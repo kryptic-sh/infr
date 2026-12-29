@@ -58,6 +58,10 @@ pub struct Identity {
     pub decode_refusal: Option<String>,
     /// [`gate::Case::emulated_prompts`], as text.
     pub emulated_prompts: String,
+    /// [`gate::Case::denoise`], as text.
+    pub denoise: String,
+    /// [`gate::Case::emulated_only`].
+    pub emulated_only: bool,
     /// Each configuration scored, with the class it is scored as.
     pub runs: Vec<(String, String)>,
 }
@@ -81,6 +85,8 @@ impl Identity {
             tail,
             deep_emulate,
             emulated_prompts,
+            denoise,
+            emulated_only,
         } = case;
         Ok(Self {
             binary: binary.to_string(),
@@ -95,6 +101,8 @@ impl Identity {
             chat_prompt: chat_prompt.clone(),
             decode_refusal: decode_refusal.map(str::to_string),
             emulated_prompts: format!("{emulated_prompts:?}"),
+            denoise: format!("{denoise:?}"),
+            emulated_only: *emulated_only,
             runs: runs
                 .iter()
                 .map(|(name, class)| (name.to_string(), format!("{class:?}")))
@@ -117,6 +125,8 @@ impl Identity {
             chat_prompt,
             decode_refusal,
             emulated_prompts,
+            denoise,
+            emulated_only,
             runs,
         } = self;
         [
@@ -137,6 +147,8 @@ impl Identity {
                 "emulated prompts",
                 *emulated_prompts != other.emulated_prompts,
             ),
+            ("denoise", *denoise != other.denoise),
+            ("emulated only", *emulated_only != other.emulated_only),
             ("configurations", *runs != other.runs),
         ]
         .into_iter()

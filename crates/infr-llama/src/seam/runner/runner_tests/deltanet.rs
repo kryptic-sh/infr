@@ -70,6 +70,8 @@ fn qwen35_forced_tapped(
         2,
         crate::seam::PrefillHead::All,
         None,
+        &[],
+        None,
         |_, row| {
             (0..row.len())
                 .max_by(|&a, &b| row[a].total_cmp(&row[b]))

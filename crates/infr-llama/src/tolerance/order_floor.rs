@@ -36,6 +36,7 @@ pub struct OrderFloor {
     first: HashMap<usize, RowFloor>,
     prefill: HashMap<usize, RowFloor>,
     decode: HashMap<usize, RowFloor>,
+    denoise: HashMap<usize, RowFloor>,
 }
 
 impl OrderFloor {
@@ -50,6 +51,7 @@ impl OrderFloor {
                 (OffsetPhase::First, &s.first),
                 (OffsetPhase::Prefill, &s.prefill),
                 (OffsetPhase::Decode, &s.decode),
+                (OffsetPhase::Denoise, &s.denoise),
             ] {
                 let map = floor.phase_mut(phase);
                 for &(pos, kl) in &run.kl_rows {
@@ -68,6 +70,7 @@ impl OrderFloor {
             OffsetPhase::First => &mut self.first,
             OffsetPhase::Prefill => &mut self.prefill,
             OffsetPhase::Decode => &mut self.decode,
+            OffsetPhase::Denoise => &mut self.denoise,
         }
     }
 
@@ -77,6 +80,7 @@ impl OrderFloor {
             OffsetPhase::First => &self.first,
             OffsetPhase::Prefill => &self.prefill,
             OffsetPhase::Decode => &self.decode,
+            OffsetPhase::Denoise => &self.denoise,
         }
     }
 }

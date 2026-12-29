@@ -302,6 +302,7 @@ fn a_run_without_a_score_or_a_shadow_verdict_is_refused() {
             first: RunScore::new(0.0),
             prefill: RunScore::new(0.0),
             decode: RunScore::new(0.0),
+            denoise: RunScore::new(0.0),
         })
     };
     let not_emulated = ShadowRunOutcome::finalize("gpu", Vec::new(), true);

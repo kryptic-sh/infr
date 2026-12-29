@@ -750,6 +750,130 @@ fn planted_bugs_fail_the_gate_on_the_cpu() {
     demonstrate(&MOE, ForcedOn::CpuReference, runs, MOE_BUGS);
 }
 
+/// Shifting `AttnMask::Canvas` (`Planted::CanvasMaskShifted`) touches only the canvas denoise
+/// path: prefill and frontier decode stay bit-for-bit identical to the clean model, while the
+/// canvas denoise phase diverges and fails the computed-bounds (`GateMode::Emulated`) gate.
+#[test]
+fn planted_canvas_mask_shift_fails_diffusion_gemma_gate_on_the_cpu() {
+    use infr_core::precision::{
+        Acc, Act, DispatchTag, OpRole, Part, Phase, Precision, PrecisionReport, Round, Weight,
+    };
+    use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
+    use infr_llama::tolerance::gate::{Comparison, GateMode};
+
+    let mut clean = forced::open_case(forced::SYNTHETIC_DIFFUSION_GEMMA).expect("clean dg");
+    clean.prompts = vec![clean.prompts.swap_remove(1)];
+    let mut planted = forced::open_case(forced::SYNTHETIC_DIFFUSION_GEMMA).expect("planted dg");
+    planted.prompts = vec![planted.prompts.swap_remove(1)];
+    planted.model.plant(Planted::CanvasMaskShifted);
+
+    let reference = forced::reference(&clean);
+    let tag = |phase: Phase| DispatchTag {
+        phase,
+        role: OpRole::Linear,
+        op: "Linear",
+        graph: 1,
+        index: 0,
+        part: Part::Whole,
+        prec: Some(Precision::Linear {
+            act: Act::F32,
+            weight: Weight::Widened,
+            acc: Acc::F32,
+        }),
+        rounds: None,
+        kv: None,
+        kernel: "native_gemm_fma",
+        router_row: false,
+        order: None,
+    };
+    let report = PrecisionReport::from_tags(
+        &[tag(Phase::Prefill), tag(Phase::Decode), tag(Phase::Denoise)],
+        &[],
+        &[],
+    );
+    let emu = || {
+        Ok(Emulation::uniform(
+            LinearEmu {
+                act: ActEmu::None,
+                weight: Round::None,
+                min: infr_core::precision::MinSum::None,
+            },
+            Round::None,
+        ))
+    };
+    let runs = [("gpu-float", Float)];
+
+    let eval_clean = gate::evaluate_with_emulation(
+        &Comparison {
+            key: forced::SYNTHETIC_DIFFUSION_GEMMA,
+            table: forced::SYNTHETIC_DIFFUSION_GEMMA,
+            reference: &reference,
+            test: &clean,
+            on: ForcedOn::CpuReference,
+            emulated: true,
+            gate_mode: GateMode::Emulated,
+        },
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| g.precision = Some(report.clone()),
+        |_| emu(),
+        &mut |_| {},
+    )
+    .expect("clean dg evaluation");
+    assert!(
+        eval_clean.failures.is_empty(),
+        "clean control failed: {:?}",
+        eval_clean.failures
+    );
+
+    let mut planted_logits: Option<ForcedLogits> = None;
+    let eval_planted = gate::evaluate_with_emulation(
+        &Comparison {
+            key: forced::SYNTHETIC_DIFFUSION_GEMMA,
+            table: forced::SYNTHETIC_DIFFUSION_GEMMA,
+            reference: &reference,
+            test: &planted,
+            on: ForcedOn::CpuReference,
+            emulated: true,
+            gate_mode: GateMode::Emulated,
+        },
+        &runs,
+        |_, _, g, _| planted_logits = Some(g.clone()),
+        |_, _, g| g.precision = Some(report.clone()),
+        |_| emu(),
+        &mut |_| {},
+    )
+    .expect("planted dg evaluation");
+
+    let got = planted_logits.expect("captured planted run");
+    let r = &reference.runs[0];
+    let non_denoise_len = (r.positions.len() - r.denoise_rows) * r.vocab;
+    assert_eq!(
+        got.logits[..non_denoise_len]
+            .iter()
+            .map(|x| x.to_bits())
+            .collect::<Vec<_>>(),
+        r.logits[..non_denoise_len]
+            .iter()
+            .map(|x| x.to_bits())
+            .collect::<Vec<_>>(),
+        "CanvasMaskShifted must not alter prefill or frontier decode"
+    );
+    assert_ne!(
+        got.denoise_logits().expect("denoise logits"),
+        r.denoise_logits().expect("ref denoise logits"),
+        "CanvasMaskShifted did not change canvas denoise logits"
+    );
+    assert!(
+        eval_planted
+            .bound_failures
+            .iter()
+            .any(|f| f.contains("denoise") && f.contains("kl_max")),
+        "CanvasMaskShifted must fail the denoise bound: {:?}",
+        eval_planted.bound_failures
+    );
+}
+
 /// A Q4_K_M dense model with an Int8 and a fine Float row, on the GPU: the shipped int8 kernels
 /// and the int8-free ones, every dense bug and the nibble map.
 fn demonstrate_quant_on_the_gpu(t: &Target) {

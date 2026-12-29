@@ -77,7 +77,7 @@ pub fn evaluate_prompt(
     routing: Option<RouteScore>,
     floor: Option<&OrderFloor>,
 ) -> ShadowVerdict {
-    let mut phases = Vec::with_capacity(3);
+    let mut phases = Vec::with_capacity(4);
     let mut reasons = Vec::new();
     let mut structured_failures = Vec::new();
     let mut reported_prefill_mixed = false;
@@ -90,6 +90,11 @@ pub fn evaluate_prompt(
             &ref_vs_emu.prefill,
         ),
         (OffsetPhase::Decode, &gpu_vs_emu.decode, &ref_vs_emu.decode),
+        (
+            OffsetPhase::Denoise,
+            &gpu_vs_emu.denoise,
+            &ref_vs_emu.denoise,
+        ),
     ] {
         if gpu_s.positions == 0 {
             continue;
@@ -104,6 +109,7 @@ pub fn evaluate_prompt(
         let phase_math = match phase {
             OffsetPhase::First | OffsetPhase::Prefill => &report.prefill,
             OffsetPhase::Decode => &report.decode,
+            OffsetPhase::Denoise => &report.denoise,
         };
         let mixed = phase_math.mixed();
 
@@ -212,12 +218,13 @@ pub fn evaluate_prompt(
                     reported_prefill_mixed = true;
                     first_time
                 }
-                OffsetPhase::Decode => true,
+                OffsetPhase::Decode | OffsetPhase::Denoise => true,
             };
             if emit {
                 let phase_label = match phase {
                     OffsetPhase::First | OffsetPhase::Prefill => "prefill",
                     OffsetPhase::Decode => "decode",
+                    OffsetPhase::Denoise => "denoise",
                 };
                 let dtypes: Vec<String> =
                     phase_math.linear.iter().map(ToString::to_string).collect();
@@ -335,6 +342,9 @@ pub struct ShadowRunOutcome {
     pub prefill: ShadowPhaseTotals,
     /// Merged `decode` counts across emulated prompts (used for [`MIN_TOP1_SCORED`]).
     pub decode: ShadowPhaseTotals,
+    /// Merged `denoise` counts across emulated prompts (used for [`MIN_TOP1_SCORED`] on
+    /// block-diffusion models).
+    pub denoise: ShadowPhaseTotals,
     /// Merged MoE routing counts across emulated prompts, when routing is present.
     pub routing: Option<ShadowRouteTotals>,
     /// Per-prompt bound/mixed/routing failures (raw, before known-defect classification).
@@ -378,6 +388,7 @@ impl ShadowRunOutcome {
         let mut emulated_prompts = 0usize;
         let mut prefill = ShadowPhaseTotals::default();
         let mut decode = ShadowPhaseTotals::default();
+        let mut denoise = ShadowPhaseTotals::default();
         let mut routing: Option<ShadowRouteTotals> = None;
         let mut bound_failures = Vec::new();
         let mut vacuity_failures = Vec::new();
@@ -398,6 +409,11 @@ impl ShadowRunOutcome {
                         decode.positions += p.positions;
                         decode.top1_scored += p.top1_scored;
                         decode.top1_misses += p.top1_misses.len();
+                    }
+                    OffsetPhase::Denoise => {
+                        denoise.positions += p.positions;
+                        denoise.top1_scored += p.top1_scored;
+                        denoise.top1_misses += p.top1_misses.len();
                     }
                     OffsetPhase::First => {}
                 }
@@ -422,7 +438,16 @@ impl ShadowRunOutcome {
                     prefill.top1_scored, prefill.positions
                 ));
             }
-            if decode.top1_scored < MIN_TOP1_SCORED {
+            if denoise.positions > 0 {
+                if denoise.top1_scored < MIN_TOP1_SCORED {
+                    vacuity_failures.push(format!(
+                        "{run_name} shadow denoise: only {} of {} emulated positions clear the \
+                         near-tie margin (at least {MIN_TOP1_SCORED} needed, or the top-1 check \
+                         is vacuous)",
+                        denoise.top1_scored, denoise.positions
+                    ));
+                }
+            } else if decode.top1_scored < MIN_TOP1_SCORED {
                 vacuity_failures.push(format!(
                     "{run_name} shadow decode: only {} of {} emulated positions clear the \
                      near-tie margin (at least {MIN_TOP1_SCORED} needed, or the top-1 check is \
@@ -483,6 +508,7 @@ impl ShadowRunOutcome {
             emulated_prompts,
             prefill,
             decode,
+            denoise,
             routing,
             bound_failures,
             vacuity_failures,

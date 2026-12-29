@@ -74,6 +74,16 @@ impl ShadowClass {
                 let kv_quant = phase_kv_quant(&report.prefill) || phase_kv_quant(&report.decode);
                 (compute, kv_quant)
             }
+            OffsetPhase::Denoise => {
+                let compute = match (report.prefill.effective(), report.denoise.effective()) {
+                    (Some(p), Some(d)) => p.max(d),
+                    (Some(p), None) => p,
+                    (None, Some(d)) => d,
+                    (None, None) => MathClass::F32,
+                };
+                let kv_quant = phase_kv_quant(&report.prefill) || phase_kv_quant(&report.denoise);
+                (compute, kv_quant)
+            }
         }
     }
 
@@ -130,11 +140,13 @@ impl ShadowClass {
 
     /// Fixed MoE routing near-tie threshold (in multiples of `1 / n_experts`) for `report`.
     pub fn route_near_tie_share(report: &PrecisionReport) -> f64 {
-        floor(
-            Self::for_phase(report, OffsetPhase::Decode),
-            OffsetPhase::Decode,
-        )
-        .route_near_tie_share
+        let decode = Self::for_phase(report, OffsetPhase::Decode);
+        let cls = if report.denoise.is_empty() {
+            decode
+        } else {
+            decode.max(Self::for_phase(report, OffsetPhase::Denoise))
+        };
+        floor(cls, OffsetPhase::Decode).route_near_tie_share
     }
 }
 

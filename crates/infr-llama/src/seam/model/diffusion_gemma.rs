@@ -3,7 +3,9 @@
 //! [`SeamModel::diffusion_gemma_cpu_session`]).
 
 use super::SeamModel;
-use crate::seam::{BindWeight, DenoiseOutcome, DenoiseReq, ForwardJob, PlacementScope, SeamKv};
+use crate::seam::{
+    BindWeight, DenoiseOutcome, DenoiseReq, ForwardJob, PlacementScope, ScLogits, SeamKv,
+};
 use anyhow::{Result, anyhow};
 use infr_core::backend::Backend;
 use infr_cpu::CpuBackend;
@@ -288,7 +290,10 @@ impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
             ForwardJob {
                 denoise_req: Some(DenoiseReq {
                     canvas_tokens,
-                    sc_logits,
+                    sc_logits: match sc_logits {
+                        None => ScLogits::Off,
+                        Some(s) => ScLogits::Kept(s),
+                    },
                     temp_inv,
                     out_logits: &mut out_logits,
                     u,

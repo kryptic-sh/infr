@@ -81,6 +81,7 @@ fn make_scored(
         first: make_run_score(2, kl_first, near_first, None),
         prefill: make_run_score(20, kl_prefill, near_prefill, prefill_miss),
         decode: make_run_score(20, kl_decode, near_decode, None),
+        denoise: RunScore::new(near_decode),
     }
 }
 
@@ -368,6 +369,7 @@ fn known_numeric_defect_is_held_to_the_largest_failing_row_under_per_row_floors(
         first: make_run_score(2, 0.0, 0.25, None),
         prefill: make_run_score(20, 0.0, 0.25, None),
         decode: rows(kls),
+        denoise: RunScore::new(0.25),
     };
     let off = scored(&[]);
     // Row 0 has no floor and fails at 6.0e-3 (the larger ratio); row 1's floor is 8.0e-3 and

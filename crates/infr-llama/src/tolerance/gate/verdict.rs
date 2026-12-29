@@ -196,6 +196,13 @@ pub fn check_on(
             )],
             ..GreedyOutcome::default()
         }
+    } else if !test.denoise.is_empty() {
+        GreedyOutcome {
+            not_exercised: vec![format!(
+                "{key}: a block-diffusion case runs no autoregressive greedy check"
+            )],
+            ..GreedyOutcome::default()
+        }
     } else {
         greedy_on(device, key, table, &reference, test, runs, &mut *log)?
     };
@@ -215,13 +222,15 @@ pub fn check_on(
     Ok(Verdict { forced, greedy })
 }
 
-/// The gate that holds `test`'s runs: the table's rows, or the emulated reference's bounds under
-/// an opt-in rope, which the rows were not measured with.
+/// The gate that holds `test`'s runs: the table's rows, or the emulated reference's bounds for a
+/// computed-bounds-only case or under an opt-in rope, which the rows were not measured with.
 fn gate_mode_of(test: &Case) -> GateMode {
-    if test.model.engine_config().rope.scaling == infr_core::config::RopeScaling::File {
-        GateMode::TableWithShadow
-    } else {
+    if test.emulated_only
+        || test.model.engine_config().rope.scaling != infr_core::config::RopeScaling::File
+    {
         GateMode::Emulated
+    } else {
+        GateMode::TableWithShadow
     }
 }
 
@@ -250,12 +259,13 @@ pub fn ask_on(
                     config: gpu_config(name)?,
                     head: reference.case.head(ids),
                     along,
+                    denoise: &reference.case.denoise,
                 })
                 .with_context(|| format!("{name} prompt {pi}"))?;
         }
     }
-    // A deep case runs no greedy check.
-    if test.tail.is_none() {
+    // Deep and block-diffusion cases run no autoregressive greedy check.
+    if test.tail.is_none() && test.denoise.is_empty() {
         ask_greedy(device, test, runs)?;
     }
     Ok(())

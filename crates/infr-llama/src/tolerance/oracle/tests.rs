@@ -33,6 +33,7 @@ fn run(seed: u32) -> ForcedLogits {
         logits: (0..6).map(|i| (i + seed) as f32 * 0.5 - 1.0).collect(),
         vocab: 2,
         prefill_rows: 2,
+        denoise_rows: 0,
         seq: vec![seed, 3, 4, 5],
         kernels: Vec::new(),
         i8_dot: false,

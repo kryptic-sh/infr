@@ -92,6 +92,7 @@ fn make_scored(near_p: f64, near_d: f64, kl: f64, agree: bool) -> Scored {
         first: make_phase_score(near_p, 2, kl, 1.0, agree),
         prefill: make_phase_score(near_p, 20, kl, 1.0, agree),
         decode: make_phase_score(near_d, 20, kl, 1.0, agree),
+        denoise: RunScore::new(near_d),
     }
 }
 
@@ -359,6 +360,7 @@ fn prefill_rows(near: f64, kls: &[f64]) -> Scored {
         first: RunScore::new(near),
         prefill,
         decode: RunScore::new(near),
+        denoise: RunScore::new(near),
     }
 }
 
@@ -652,6 +654,7 @@ fn a_mixed_report_gives_each_phase_the_floor_of_its_own_class() {
                 near_tie: near_d,
                 ..d.prefill.clone()
             },
+            denoise: RunScore::new(near_d),
         };
         let gpu = two(&gpu_p, &gpu_d, near_p, near_d);
         let zero = two(
@@ -794,6 +797,7 @@ fn shadow_run_outcome_enforces_min_top1_scored_and_not_emulated() {
         first: make_phase_score(near, 2, 0.0, 1.0, true),
         prefill: make_phase_score(near, 5, 0.0, 1.0, true),
         decode: make_phase_score(near, 5, 0.0, 1.0, true),
+        denoise: RunScore::new(near),
     };
     let v = evaluate_prompt(&f32_rep, &vacuous_scores, &zero_off, None, None);
     assert!(v.is_pass());
@@ -814,6 +818,80 @@ fn shadow_run_outcome_enforces_min_top1_scored_and_not_emulated() {
         run.vacuity_failures
     );
 
+    // Block-diffusion run: 1 frontier decode row + >= MIN_TOP1_SCORED denoise rows passes
+    // anti-vacuity (denoise is checked instead of decode); too few denoise rows fails.
+    let denoise_rep = PrecisionReport::from_tags(
+        &[
+            linear_tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+            linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Denoise, 0, Act::F32, "native_gemm_fma"),
+        ],
+        &[],
+        &[],
+    );
+    let dg_ok = Scored {
+        first: make_phase_score(near, 2, 0.0, 1.0, true),
+        prefill: make_phase_score(near, MIN_TOP1_SCORED, 0.0, 1.0, true),
+        decode: make_phase_score(near, 1, 0.0, 1.0, true),
+        denoise: make_phase_score(near, MIN_TOP1_SCORED, 0.0, 1.0, true),
+    };
+    let v_dg = evaluate_prompt(&denoise_rep, &dg_ok, &dg_ok, None, None);
+    assert!(v_dg.is_pass(), "{v_dg:?}");
+    let run_dg = ShadowRunOutcome::finalize("gpu-float", vec![(0, v_dg)], true);
+    assert_eq!(run_dg.status, ShadowRunStatus::Pass, "{run_dg:?}");
+
+    let dg_vacuous = Scored {
+        denoise: make_phase_score(near, 4, 0.0, 1.0, true),
+        ..dg_ok.clone()
+    };
+    let v_dg_vac = evaluate_prompt(&denoise_rep, &dg_vacuous, &dg_vacuous, None, None);
+    let run_dg_vac = ShadowRunOutcome::finalize("gpu-float", vec![(0, v_dg_vac)], true);
+    assert_eq!(run_dg_vac.status, ShadowRunStatus::Fail);
+    assert!(
+        run_dg_vac
+            .vacuity_failures
+            .iter()
+            .any(|f| f.contains("shadow denoise")),
+        "{:?}",
+        run_dg_vac.vacuity_failures
+    );
+
+    // Mixed Linear types in Phase::Denoise fail `evaluate_prompt` and `route_near_tie_share`
+    // reflects a coarser denoise phase.
+    let mixed_denoise_rep = PrecisionReport::from_tags(
+        &[
+            linear_tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+            linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Denoise, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Denoise, 1, int8_act(), "mmq"),
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        ShadowClass::for_phase(&mixed_denoise_rep, OffsetPhase::Denoise),
+        ShadowClass::Int8
+    );
+    assert_eq!(
+        ShadowClass::route_near_tie_share(&mixed_denoise_rep),
+        floor(ShadowClass::Int8, OffsetPhase::Decode).route_near_tie_share
+    );
+    let near_i8 = floor(ShadowClass::Int8, OffsetPhase::Denoise).near_tie;
+    let dg_i8 = Scored {
+        denoise: make_phase_score(near_i8, MIN_TOP1_SCORED, 0.0, 1.0, true),
+        ..dg_ok
+    };
+    let v_mixed = evaluate_prompt(&mixed_denoise_rep, &dg_i8, &dg_i8, None, None);
+    assert!(v_mixed.is_fail());
+    assert!(
+        v_mixed
+            .reasons()
+            .iter()
+            .any(|r| r.contains("denoise") && r.contains("mixed Linear")),
+        "{:?}",
+        v_mixed.reasons()
+    );
+
     // All prompts NotEmulated -> ShadowRunStatus::NotEmulated with zero failures.
     let ne = ShadowRunOutcome::finalize(
         "gpu-float",
@@ -830,6 +908,7 @@ fn shadow_run_outcome_enforces_min_top1_scored_and_not_emulated() {
         first: RunScore::new(near),
         prefill: RunScore::new(near),
         decode: make_phase_score(near, MIN_TOP1_SCORED, 1.0e-6, 1.0, true),
+        denoise: RunScore::new(near),
     };
     let v_no_pf = evaluate_prompt(&f32_rep, &no_prefill_scores, &zero_off, None, None);
     assert!(v_no_pf.is_pass());

@@ -1,7 +1,7 @@
 //! What a reference run is asked: its prompt and token picks, and the emulation it runs through.
 use super::hex;
 use crate::SeamModel;
-use crate::seam::{ForcedLogits, ForcedOn, GraphShape, PrefillHead, Routing};
+use crate::seam::{DenoiseStep, ForcedLogits, ForcedOn, GraphShape, PrefillHead, Routing};
 use crate::tolerance::gate::{argmax, kv_types};
 use anyhow::{Result, ensure};
 use infr_cpu::emulation::Emulation;
@@ -50,6 +50,10 @@ pub struct Query<'a> {
     pub pick: Pick<'a>,
     pub route: Option<&'a Routing>,
     pub kv: Option<(&'a str, &'a str)>,
+    pub denoise: &'a [DenoiseStep],
+    /// When `Some`, the f32 reference's denoise logits (`[denoise_rows * vocab]`): step `k >= 1`
+    /// conditions on the reference's step `k - 1` logits rather than its own.
+    pub denoise_sc: Option<&'a [f32]>,
 }
 
 impl<'a> Query<'a> {
@@ -62,6 +66,8 @@ impl<'a> Query<'a> {
             pick: Pick::Greedy,
             route: None,
             kv: None,
+            denoise: &[],
+            denoise_sc: None,
         }
     }
 
@@ -73,7 +79,7 @@ impl<'a> Query<'a> {
         route: Option<&'a Routing>,
         kv: Option<(&'a str, &'a str)>,
     ) -> Self {
-        let steps = run.positions.len() - run.prefill_rows;
+        let steps = run.decode_rows();
         let p = run.seq.len() - steps;
         Self {
             prompt: &run.seq[..p],
@@ -82,7 +88,20 @@ impl<'a> Query<'a> {
             pick: Pick::Along(&run.seq[p..]),
             route,
             kv,
+            denoise: &[],
+            denoise_sc: None,
         }
+    }
+
+    /// Attach canvas denoise steps (and optional supplied reference logits) to this query.
+    pub fn with_denoise(
+        mut self,
+        denoise: &'a [DenoiseStep],
+        denoise_sc: Option<&'a [f32]>,
+    ) -> Self {
+        self.denoise = denoise;
+        self.denoise_sc = denoise_sc;
+        self
     }
 
     /// The run itself, never through a cache.
@@ -115,16 +134,18 @@ impl<'a> Query<'a> {
             Pick::Along(t) => t[s],
         };
         match emulated {
-            None => model.forced_logits(
+            None => model.forced_logits_with_denoise(
                 ForcedOn::CpuReference,
                 edit,
                 self.prompt,
                 self.steps,
                 self.head,
                 self.route,
+                self.denoise,
+                self.denoise_sc,
                 next,
             ),
-            Some(e) => model.forced_logits_emulated(
+            Some(e) => model.forced_logits_emulated_with_denoise(
                 e.emulation.clone(),
                 e.shape,
                 edit,
@@ -132,6 +153,8 @@ impl<'a> Query<'a> {
                 self.steps,
                 self.head,
                 self.route,
+                self.denoise,
+                self.denoise_sc,
                 next,
             ),
         }
@@ -139,8 +162,21 @@ impl<'a> Query<'a> {
 
     /// The query in a few words, for the log.
     pub(super) fn summary(&self, emulated: Option<&Emulated>) -> String {
+        let denoise = if self.denoise.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", {} denoise steps{}",
+                self.denoise.len(),
+                if self.denoise_sc.is_some() {
+                    " (supplied sc)"
+                } else {
+                    ""
+                }
+            )
+        };
         format!(
-            "{}{} prompt tokens, {} steps, head {:?}, {}, kv {}, {} routing",
+            "{}{} prompt tokens, {} steps{denoise}, head {:?}, {}, kv {}, {} routing",
             if emulated.is_some() { "emulated, " } else { "" },
             self.prompt.len(),
             self.steps,

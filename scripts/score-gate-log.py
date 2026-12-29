@@ -34,14 +34,14 @@ import sys
 
 # The numbers below copy crates/infr-llama/src/tolerance/shadow/bounds.rs.
 KL_MULTIPLE = 2.5  # SHADOW_KL_MULTIPLE
-# SHADOW_FLOORS: class -> (kl_max, kl_mean, near_tie) for first, prefill, decode.
+# SHADOW_FLOORS: class -> (kl_max, kl_mean, near_tie) for first, prefill, decode, denoise.
 FLOORS = {
-    "F32": ((5e-5, 1e-5, 0.25),) * 3,
-    "F16-operand": ((1e-4, 2e-5, 0.25),) * 3,
-    "BF16-operand": ((1e-3, 2e-4, 1.0),) * 3,
-    "KV8": ((1e-3, 5e-4, 1.0), (5e-3, 1e-3, 1.0), (5e-3, 1e-3, 1.0)),
-    "Int8": ((1e-2, 5e-3, 1.5), (1e-2, 2e-3, 1.5), (1e-2, 2e-3, 1.5)),
-    "FP8": ((1e-2, 5e-3, 1.5), (1e-2, 2e-3, 1.5), (1e-2, 2e-3, 1.5)),
+    "F32": ((5e-5, 1e-5, 0.25),) * 4,
+    "F16-operand": ((1e-4, 2e-5, 0.25),) * 4,
+    "BF16-operand": ((1e-3, 2e-4, 1.0),) * 4,
+    "KV8": ((1e-3, 5e-4, 1.0), (5e-3, 1e-3, 1.0), (5e-3, 1e-3, 1.0), (5e-3, 1e-3, 1.0)),
+    "Int8": ((1e-2, 5e-3, 1.5), (1e-2, 2e-3, 1.5), (1e-2, 2e-3, 1.5), (1e-2, 2e-3, 1.5)),
+    "FP8": ((1e-2, 5e-3, 1.5), (1e-2, 2e-3, 1.5), (1e-2, 2e-3, 1.5), (1e-2, 2e-3, 1.5)),
 }
 # route_near_tie_share of the same rows, which every phase of a class shares.
 ROUTE_SHARE = {
@@ -52,7 +52,7 @@ ROUTE_SHARE = {
     "Int8": 0.50,
     "FP8": 0.50,
 }
-PHASES = ("first", "prefill", "decode")
+PHASES = ("first", "prefill", "decode", "denoise")
 # Finest first (`MathClass` in crates/infr-core/src/precision/descriptor.rs).
 MATH = ("F32", "F16-operand", "BF16-operand", "Int8", "FP8")
 FLOAT_KV = {"F32", "F16", "Bf16", "none"}
@@ -65,9 +65,9 @@ HEADER = re.compile(
     r"^\s*(?P<label>(?P<model>\S+) (?P<config>\S+) \([^)]*\) prompt (?P<prompt>\d+)[^,]*), "
     r"shadow: (?P<verdict>PASS|FAIL|NOT_EMULATED|LEFT_OUT)\b"
 )
-PHASE_START = re.compile(r"^\s*(first|prefill|decode)\s+\[")
+PHASE_START = re.compile(r"^\s*(first|prefill|decode|denoise)\s+\[")
 PHASE = re.compile(
-    r"^\s*(?P<phase>first|prefill|decode)\s+\[(?P<cls>[\w-]+)\] kl_max=(?P<kl_max>\S+) "
+    r"^\s*(?P<phase>first|prefill|decode|denoise)\s+\[(?P<cls>[\w-]+)\] kl_max=(?P<kl_max>\S+) "
     r"\(pos \d+, offset=(?P<off_max>[^\s,]+), bound=(?P<bound_max>[^\s,]+), "
     r"floor=(?P<floor>[^\s)]+)\)(?: floor_rows: .*?)? kl_mean=(?P<kl_mean>\S+) "
     r"\(offset=(?P<off_mean>[^\s,]+), bound=(?P<bound_mean>[^\s)]+)\) top1=\d+/\d+ "
@@ -75,11 +75,11 @@ PHASE = re.compile(
 )
 ROUTING = re.compile(r"^\s*routing\s+flips=\d+ misses=\d+/\d+ \(near=([^\s,]+), widest=(\S+)\)$")
 FAIL = re.compile(
-    r"^\s*FAIL: (?:(?P<routing>routing: )|(?P<phase>first|prefill|decode) \[[\w-]+\]: "
+    r"^\s*FAIL: (?:(?P<routing>routing: )|(?P<phase>first|prefill|decode|denoise) \[[\w-]+\]: "
     r"(?P<kind>kl_max |kl_mean |\d+ top-1 |mixed Linear |invalid emulated offset ))"
 )
 # A failure or phase line that no other pattern accepted is damaged, not noise.
-DAMAGED = re.compile(r"FAIL: (first|prefill|decode|routing)\b|\] kl_max=")
+DAMAGED = re.compile(r"FAIL: (first|prefill|decode|denoise|routing)\b|\] kl_max=")
 # nextest's and libtest's marks of a test that did not finish.
 ABORTED = re.compile(r"^\s*(?:SIG[A-Z]+|TIMEOUT|ABORT)\s+\[.*\s(\S+)$|(\(test aborted with .*\))")
 NOT_RUN = re.compile(r"\btests? (?:was|were) not run\b")
@@ -123,9 +123,12 @@ def math_line(text):
 
 def expected_phases(math_of_run):
     """The phases a run with this precision block is scored on."""
-    if set(math_of_run) != {"prefill", "decode"}:
+    if set(math_of_run) not in ({"prefill", "decode"}, {"prefill", "decode", "denoise"}):
         raise Unparsed("the precision block lacks a phase")
-    return list(PHASES if math_of_run["prefill"] else PHASES[2:])
+    phases = list(PHASES[:3] if math_of_run["prefill"] else PHASES[2:3])
+    if math_of_run.get("denoise"):
+        phases.append("denoise")
+    return phases
 
 
 def parse(lines):
@@ -156,8 +159,6 @@ def parse(lines):
             elif ", shadow:" in line:
                 raise Unparsed("shadow header")
             elif label and (m := MATH_LINE.match(line)):
-                if m[1] == "denoise":
-                    raise Unparsed("a canvas phase, which this script does not score")
                 latest[label]["math"][m[1]] = math_line(m[2])
             elif block and (m := PHASE.match(line)):
                 row = {k: v if k in ("phase", "cls", "mixed", "floor") else number(v)
@@ -242,9 +243,9 @@ def same(a, b):
 
 
 def quantized(math_of_run, side):
-    """Whether a phase reads a quantized KV cache; the decode reads the prefill's too."""
+    """Whether a phase reads a quantized KV cache; decode and denoise read the prefill's too."""
     prefill = math_of_run["prefill"]
-    return math_of_run[side][1] or bool(side == "decode" and prefill and prefill[1])
+    return math_of_run[side][1] or bool(side in ("decode", "denoise") and prefill and prefill[1])
 
 
 def mixed_class(math_of_run, side):
@@ -258,7 +259,7 @@ def mixed_class(math_of_run, side):
 def score(block, row):
     """(types text, class held to, bounds, failures, undecided) of one phase line."""
     phase = row["phase"]
-    side = "decode" if phase == "decode" else "prefill"
+    side = phase if phase in ("decode", "denoise") else "prefill"
     types, _, mixed, _ = block["math"][side]
     if mixed != row["mixed"]:
         raise Unparsed(f"{phase}: precision block and phase line disagree on mixed")
@@ -317,10 +318,15 @@ def score_routing(block):
     if not (mixed and block["routing"]):
         return None
     near, widest = block["routing"]
-    # The logged near tie is that of the run's coarsest class, which the decode line names. A
+    # The logged near tie is that of the run's coarsest class across decode and denoise. A
     # mixed phase has its finest type's, and the log does not say which phase flipped.
     share = min(ROUTE_SHARE[mixed_class(block["math"], side)] for side in mixed)
-    strict = near * share / ROUTE_SHARE[block["phases"][-1]["cls"]]
+    logged_share = max(
+        ROUTE_SHARE[row["cls"]]
+        for row in block["phases"]
+        if row["phase"] in ("decode", "denoise")
+    )
+    strict = near * share / logged_share
     return None if widest <= strict else "undecided"
 
 

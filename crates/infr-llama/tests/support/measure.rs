@@ -254,6 +254,8 @@ impl Measurement {
                 pick: Pick::Along(&seq[p..]),
                 route: None,
                 kv: None,
+                denoise: &[],
+                denoise_sc: None,
             };
             r = reference
                 .oracle()
@@ -283,6 +285,7 @@ impl Measurement {
                         config,
                         head,
                         along: &r,
+                        denoise: &self.case.denoise,
                     })
                     .unwrap_or_else(|e| panic!("{} prompt {pi} {}: {e:#}", self.key, config.name));
             }
@@ -337,6 +340,7 @@ impl Measurement {
                         config,
                         head,
                         along: &r,
+                        denoise: &self.case.denoise,
                     })
                     .unwrap_or_else(|e| panic!("{key} prompt {pi} {name}: {e:#}"));
                 let t_gpu = t0.elapsed();

@@ -137,7 +137,7 @@ impl Cell {
 /// decode.
 fn kl(reference: &ForcedLogits, test: &ForcedLogits) -> [[f64; 2]; 3] {
     let s = try_score(reference, test, 0.0, 0.0).expect("scoring");
-    s.phases().map(|(_, r)| [r.kl.worst.value, r.kl.mean()])
+    [&s.first, &s.prefill, &s.decode].map(|r| [r.kl.worst.value, r.kl.mean()])
 }
 
 fn bits(run: &ForcedLogits) -> Vec<u32> {

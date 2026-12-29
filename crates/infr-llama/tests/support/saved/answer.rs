@@ -48,6 +48,7 @@ pub(super) fn split_run(run: &ForcedLogits) -> Result<(Answer, Vec<u8>)> {
         logits,
         vocab,
         prefill_rows,
+        denoise_rows,
         seq,
         kernels,
         i8_dot,
@@ -69,6 +70,7 @@ pub(super) fn split_run(run: &ForcedLogits) -> Result<(Answer, Vec<u8>)> {
         logits,
         vocab,
         prefill_rows,
+        denoise_rows,
         seq,
         kernels: Vec::new(),
         i8_dot: false,
@@ -216,8 +218,13 @@ pub(super) fn forced_call(c: &ForcedCall) -> String {
         let layers: Vec<u32> = r.layers.iter().map(|&l| l as u32).collect();
         format!(" route {} {} {}", tokens(&layers), r.n_used, tokens(&r.ids))
     });
+    let denoise = if c.denoise.is_empty() {
+        String::new()
+    } else {
+        format!(" denoise {:?}", c.denoise)
+    };
     format!(
-        "forced {} head {:?} rows {} of {} along {}{routing}",
+        "forced {} head {:?} rows {} of {} along {}{routing}{denoise}",
         c.config.name,
         c.head,
         c.along.prefill_rows,

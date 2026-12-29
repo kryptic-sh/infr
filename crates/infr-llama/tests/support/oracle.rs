@@ -246,11 +246,11 @@ fn tamper(path: &Path) -> String {
 }
 
 /// Where the last logit's top byte lies in an entry's payload, walked from the front past the
-/// vocabulary size and prefill row count, the chunk starts, positions and sequence, each behind
-/// its length.
+/// vocabulary size, prefill row count and denoise row count, the chunk starts, positions and
+/// sequence, each behind its length.
 fn last_logit_top_byte(payload: &[u8]) -> usize {
     let len = |at: usize| u64::from_le_bytes(payload[at..at + 8].try_into().unwrap()) as usize;
-    let mut at = 16;
+    let mut at = 24;
     for width in [8, 8, 4] {
         at += 8 + len(at) * width;
     }
@@ -502,7 +502,15 @@ fn the_gate_scores_the_emulated_reference_beside_the_f32_one() {
     let near = (0.05, 0.05);
     let plain = gate::try_score(r, &g, near.0, near.1).unwrap();
     let scored = |table: Emulation| match reference
-        .emulated_scored(r, r, &g, table, None, (near.1, near.0, near.0), 0.25)
+        .emulated_scored(
+            r,
+            r,
+            &g,
+            table,
+            None,
+            (near.1, near.0, near.0, near.0),
+            0.25,
+        )
         .expect("an emulated run")
     {
         EmulatedOutcome::Scored { scored, .. } => scored,
@@ -788,7 +796,7 @@ fn the_emulated_reference_runs_every_order_and_its_floor_reaches_the_verdict() {
     let r = &reference.runs[1];
     let cpu = gate::forced(&case.model, ForcedOn::Cpu, |_| {}, r).expect("a forced cpu run");
     let g = with_a_report(&cpu);
-    let near = (0.05, 0.05, 0.05);
+    let near = (0.05, 0.05, 0.05, 0.05);
     let table = || rounding_table(Round::F16);
     let EmulatedOutcome::Scored { scored, floor, .. } = reference
         .emulated_scored(r, r, &g, table(), None, near, 0.25)
@@ -815,11 +823,11 @@ fn the_emulated_reference_runs_every_order_and_its_floor_reaches_the_verdict() {
     );
 
     // The GPU run is scored against the Forward run alone, not another order.
-    let forward = gate::try_score_phases(&runs[0], &g, near.0, near.1, near.2).unwrap();
+    let forward = gate::try_score_phases(&runs[0], &g, near.0, near.1, near.2, near.3).unwrap();
     assert_eq!(scored.first, forward.first);
     assert_eq!(scored.prefill, forward.prefill);
     assert_eq!(scored.decode, forward.decode);
-    let reversed = gate::try_score_phases(&runs[1], &g, near.0, near.1, near.2).unwrap();
+    let reversed = gate::try_score_phases(&runs[1], &g, near.0, near.1, near.2, near.3).unwrap();
     assert_ne!(
         scored.decode.kl_rows, reversed.decode.kl_rows,
         "the reversed order scores the same, so the check above cannot tell them apart"
@@ -830,7 +838,7 @@ fn the_emulated_reference_runs_every_order_and_its_floor_reaches_the_verdict() {
     let mut pairs = Vec::new();
     for (i, a) in runs.iter().enumerate() {
         for (j, b) in runs.iter().enumerate().skip(i + 1) {
-            let s = gate::try_score_phases(a, b, near.0, near.1, near.2).unwrap();
+            let s = gate::try_score_phases(a, b, near.0, near.1, near.2, near.3).unwrap();
             pairs.push(((SumOrder::ALL[i], SumOrder::ALL[j]), s));
         }
     }
@@ -855,6 +863,7 @@ fn the_emulated_reference_runs_every_order_and_its_floor_reaches_the_verdict() {
             OffsetPhase::First => s.first.clone(),
             OffsetPhase::Prefill => s.prefill.clone(),
             OffsetPhase::Decode => s.decode.clone(),
+            OffsetPhase::Denoise => s.denoise.clone(),
         };
         for &(pos, _) in &run.kl_rows {
             let row = floor
@@ -928,7 +937,7 @@ fn a_verify_mismatch_on_an_emulated_entry_fails_the_run() {
     let root = Root::new("emulated-verify");
     let case = synthetic();
     let (cache, _) = open(&root, FP, Mode::On);
-    let near = (0.05, 0.05, 0.05);
+    let near = (0.05, 0.05, 0.05, 0.05);
     let table = || rounding_table(Round::F16);
     let reference = Reference::cached(&case, &cache).unwrap();
     let r = &reference.runs[1];
@@ -975,7 +984,7 @@ fn a_verify_mismatch_on_an_emulated_entry_fails_the_run() {
 #[test]
 fn quantized_kv_runs_compute_no_extra_orders_and_float_or_int8_runs_every_order() {
     let case = synthetic();
-    let near = (0.05, 0.05, 0.05);
+    let near = (0.05, 0.05, 0.05, 0.05);
     let table = || rounding_table(Round::F16);
     let int8_tag = |phase| DispatchTag {
         phase,
@@ -1107,7 +1116,7 @@ fn verify_fails_on_a_tampered_entry_of_a_non_forward_order() {
     let root = Root::new("emulated-verify-order");
     let case = synthetic();
     let (cache, lines) = open(&root, FP, Mode::On);
-    let near = (0.05, 0.05, 0.05);
+    let near = (0.05, 0.05, 0.05, 0.05);
     let table = || rounding_table(Round::F16);
     let reference = Reference::cached(&case, &cache).unwrap();
     let r = &reference.runs[1];
@@ -1208,7 +1217,7 @@ fn the_canary_recomputes_the_computed_reference() {
     let root = Root::new("emulated-declared-canary");
     let case = int8_case("tolerance-emu-canary");
     let (cache, _) = open(&root, FP, Mode::On);
-    let near = (0.05, 0.05, 0.05);
+    let near = (0.05, 0.05, 0.05, 0.05);
     let (plain_table, declared_table) = int8_tables();
     let reference = Reference::cached(&case, &cache).unwrap();
     let r = &reference.runs[1];
@@ -1247,7 +1256,7 @@ fn the_canary_recomputes_the_computed_reference() {
 #[test]
 fn a_declared_order_moves_the_scored_reference_and_not_the_floor() {
     let case = int8_case("tolerance-emu-declared");
-    let near = (0.05, 0.05, 0.05);
+    let near = (0.05, 0.05, 0.05, 0.05);
     let (plain_table, declared_table) = int8_tables();
     // The emulated lookups, computed or served, and the outcome.
     let scored_with = |table: &Emulation, floored: bool, tag: &str| {
@@ -1306,8 +1315,8 @@ fn a_declared_order_moves_the_scored_reference_and_not_the_floor() {
             .oracle()
             .run_emulated(&q, &emulated_by(table.clone(), shape))
             .expect("the table's run");
-        let against_gpu = gate::try_score_phases(&own, &g, near.0, near.1, near.2).unwrap();
-        let against_f32 = gate::try_score_phases(r, &own, near.0, near.1, near.2).unwrap();
+        let against_gpu = gate::try_score_phases(&own, &g, near.0, near.1, near.2, near.3).unwrap();
+        let against_f32 = gate::try_score_phases(r, &own, near.0, near.1, near.2, near.3).unwrap();
         assert_eq!(scored.prefill, against_gpu.prefill, "{tag}");
         assert_eq!(scored.decode, against_gpu.decode, "{tag}");
         assert_eq!(offset.prefill, against_f32.prefill, "{tag}");

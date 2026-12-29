@@ -38,7 +38,7 @@ const fn b(
 }
 
 use DataTypeProfile::{Bf16Operand, F16Operand, F32, Int8, Kv8};
-use OffsetPhase::{Decode, First, Prefill};
+use OffsetPhase::{Decode, Denoise, First, Prefill};
 
 /// Per-data-type, depth-invariant offset budgets (one row per `(DataTypeProfile, OffsetPhase)`).
 ///
@@ -58,27 +58,32 @@ pub const BUDGETS: &[OffsetBudget] = &[
     b(F32, First, 0.0, 0.0, 0.0, 0.0),
     b(F32, Prefill, 0.0, 0.0, 0.0, 0.0),
     b(F32, Decode, 0.0, 0.0, 0.0, 0.0),
+    b(F32, Denoise, 0.0, 0.0, 0.0, 0.0),
     // f16-operand: cooperative-matrix float tier (worst measured short: gemma-3-1b
     // kl_max 6.50e-3, kl_mean 1.75e-4, Qwen3-0.6B widest_miss 0.009 nats).
     b(F16Operand, First, 2.5e-3, 5.0e-4, 0.25, 0.25),
     b(F16Operand, Prefill, 1.5e-2, 5.0e-4, 0.25, 0.25),
     b(F16Operand, Decode, 1.5e-2, 5.0e-4, 0.25, 0.25),
+    b(F16Operand, Denoise, 1.5e-2, 5.0e-4, 0.25, 0.25),
     // bf16-operand: bfloat16 operand tier (worst measured short: gemma-3-1b
     // kl_max 1.23e-1, kl_mean 6.15e-3, widest_miss 0.441 nats).
     b(Bf16Operand, First, 5.0e-2, 1.5e-2, 1.00, 0.50),
     b(Bf16Operand, Prefill, 3.0e-1, 2.0e-2, 1.00, 0.50),
     b(Bf16Operand, Decode, 3.0e-1, 2.0e-2, 1.00, 0.50),
+    b(Bf16Operand, Denoise, 3.0e-1, 2.0e-2, 1.00, 0.50),
     // int8: 32-element block plain int8 activations (worst measured short: gemma-3-1b
     // kl_max 7.53e-1, kl_mean 7.12e-2, widest_miss 2.026 nats).
     b(Int8, First, 1.5, 2.5e-1, 2.50, 0.50),
     b(Int8, Prefill, 1.5, 1.5e-1, 2.50, 0.50),
     b(Int8, Decode, 1.0, 1.0e-1, 2.50, 0.50),
+    b(Int8, Denoise, 1.5, 1.5e-1, 2.50, 0.50),
     // kv8: q8_0 KV cache quantized from f16 K/V over f32 compute (worst measured short:
     // Qwen3-1.7B prefill kl_max 1.14e0, gemma-3-1b decode kl_mean 3.52e-2,
     // Qwen3-0.6B widest_miss 1.627 nats).
     b(Kv8, First, 1.5e-1, 5.0e-2, 2.50, 0.25),
     b(Kv8, Prefill, 2.5, 1.0e-1, 2.50, 0.25),
     b(Kv8, Decode, 2.0, 1.0e-1, 2.50, 0.25),
+    b(Kv8, Denoise, 2.5, 1.0e-1, 2.50, 0.25),
 ];
 
 /// Look up the live [`OffsetBudget`] for `(profile, phase)`.

@@ -58,6 +58,7 @@ fn a_declared_runs_log_gives_the_offset_to_both_references() {
             first: phase(&[0]),
             prefill: phase(&[1]),
             decode: phase(&[2]),
+            denoise: RunScore::new(0.05),
         }
     };
     let outcome = |f32_offset: Option<Box<Scored>>| EmulatedOutcome::Scored {
@@ -302,6 +303,7 @@ fn an_int8_run_without_an_int8_kernel_is_reported() {
         logits: Vec::new(),
         vocab: 0,
         prefill_rows: 0,
+        denoise_rows: 0,
         seq: Vec::new(),
         kernels: Vec::new(),
         i8_dot,
@@ -318,7 +320,8 @@ fn an_int8_run_without_an_int8_kernel_is_reported() {
         precision,
         shape: crate::seam::GraphShape::default(),
     };
-    // What a run with an int8 route on reports: an int8 Linear in its prefill phase.
+    // What a run with an int8 route on reports: an int8 Linear in its prefill phase, or only in
+    // its denoise phase.
     let int8 = {
         let mut prefill = PhaseMath::default();
         prefill.linear.push(Math::Int8(Int8Act::Block32));
@@ -327,10 +330,23 @@ fn an_int8_run_without_an_int8_kernel_is_reported() {
             ..Default::default()
         }
     };
+    let int8_denoise = {
+        let mut denoise = PhaseMath::default();
+        denoise.linear.push(Math::Int8(Int8Act::Block32));
+        PrecisionReport {
+            denoise,
+            ..Default::default()
+        }
+    };
     assert!(!without_int8_kernels(
         ForcedOn::Vulkan,
         Int8,
         &run(Some(int8), true)
+    ));
+    assert!(!without_int8_kernels(
+        ForcedOn::Vulkan,
+        Int8,
+        &run(Some(int8_denoise), true)
     ));
     // The dot on and the report float-only: every int8 route was tuned off.
     assert!(without_int8_kernels(
@@ -373,6 +389,7 @@ fn an_int8_run_without_an_int8_kernel_is_reported() {
 fn a_tail_without_a_chunk_boundary_is_reported() {
     let run = |positions: std::ops::Range<usize>, chunk_starts: Vec<usize>| ForcedLogits {
         prefill_rows: positions.len(),
+        denoise_rows: 0,
         positions: positions.collect(),
         logits: Vec::new(),
         vocab: 0,
@@ -591,6 +608,8 @@ fn a_case_naming_a_prompt_it_does_not_have_is_refused() {
         tail: None,
         deep_emulate: false,
         emulated_prompts: EmulatedPrompts::All,
+        denoise: Vec::new(),
+        emulated_only: false,
     };
     for (indices, said) in [
         (&[0][..], "names prompt 0 to emulate, and has 0 prompts"),

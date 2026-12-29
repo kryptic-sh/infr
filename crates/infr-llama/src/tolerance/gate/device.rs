@@ -2,9 +2,9 @@
 //! backend under test ([`Device`]), apart from what scores it, so that the two need not run
 //! together.
 
-use super::{GpuConfig, forced_with};
+use super::{GpuConfig, forced_along_with_denoise};
 use crate::SeamModel;
-use crate::seam::{ForcedLogits, ForcedOn, GreedyTail, PrefillHead};
+use crate::seam::{DenoiseStep, ForcedLogits, ForcedOn, GreedyTail, PrefillHead};
 use anyhow::Result;
 
 /// A teacher-forced run along a CPU reference's run: its tokens, and on a routed-expert model
@@ -16,6 +16,8 @@ pub struct ForcedCall<'a> {
     pub head: PrefillHead,
     /// The reference's run to follow.
     pub along: &'a ForcedLogits,
+    /// Canvas denoise steps to run after the frontier step (empty for autoregressive models).
+    pub denoise: &'a [DenoiseStep],
 }
 
 /// A teacher-forced run that feeds its own argmax and scores no prefill row: the per-token path
@@ -80,7 +82,15 @@ impl Device for Live<'_> {
     }
 
     fn forced(&self, call: &ForcedCall) -> Result<ForcedLogits> {
-        forced_with(self.model, self.on, call.config.edit, call.head, call.along)
+        forced_along_with_denoise(
+            self.model,
+            self.on,
+            call.config.edit,
+            call.head,
+            call.along,
+            call.along.routing.as_ref(),
+            call.denoise,
+        )
     }
 
     fn driver(&self, call: &DriverCall) -> Result<ForcedLogits> {

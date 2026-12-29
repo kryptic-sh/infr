@@ -96,11 +96,13 @@ pub enum OffsetPhase {
     Prefill,
     /// Teacher-forced per-token decode positions.
     Decode,
+    /// Block-diffusion canvas denoise positions.
+    Denoise,
 }
 
 impl OffsetPhase {
     /// Every phase, in canonical order.
-    pub const ALL: [Self; 3] = [Self::First, Self::Prefill, Self::Decode];
+    pub const ALL: [Self; 4] = [Self::First, Self::Prefill, Self::Decode, Self::Denoise];
 
     /// Stable TOML name.
     pub const fn name(self) -> &'static str {
@@ -108,6 +110,7 @@ impl OffsetPhase {
             Self::First => "first",
             Self::Prefill => "prefill",
             Self::Decode => "decode",
+            Self::Denoise => "denoise",
         }
     }
 
@@ -117,6 +120,7 @@ impl OffsetPhase {
             "first" => Some(Self::First),
             "prefill" => Some(Self::Prefill),
             "decode" => Some(Self::Decode),
+            "denoise" => Some(Self::Denoise),
             _ => None,
         }
     }

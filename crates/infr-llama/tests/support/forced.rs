@@ -190,7 +190,162 @@ pub const MODELS: &[(&str, &str, &str)] = &[
         "unsloth/GLM-4.7-Flash-GGUF",
         "GLM-4.7-Flash-Q2_K.gguf",
     ),
+    (
+        "diffusion-gemma",
+        "unsloth/diffusiongemma-26B-A4B-it-GGUF",
+        "diffusiongemma-26B-A4B-it-Q4_K_M.gguf",
+    ),
 ];
+
+/// The synthetic DiffusionGemma model key (no tolerance table row; gated on computed bounds via
+/// `GateMode::Emulated`).
+pub const SYNTHETIC_DIFFUSION_GEMMA: &str = "synthetic-diffusion-gemma";
+
+/// The two configurations DiffusionGemma is held to: shipped kernels (`gpu`) and int8-free
+/// (`gpu-float`), gated on computed bounds (`GateMode::Emulated`, no measured table row).
+pub const DIFFUSION_GEMMA_RUNS: &[(&str, PathClass)] =
+    &[("gpu", PathClass::Int8), ("gpu-float", PathClass::Float)];
+
+/// The runs the gate holds `key` to: table-backed models read theirs from [`gate::runs_for`];
+/// computed-bounds-only cases (DiffusionGemma) name theirs directly.
+pub fn runs_for_key(key: &str) -> Vec<(&'static str, PathClass)> {
+    if key == "diffusion-gemma" {
+        return DIFFUSION_GEMMA_RUNS.to_vec();
+    }
+    if key == SYNTHETIC_DIFFUSION_GEMMA {
+        return vec![("gpu-float-nocoopmat", PathClass::FloatNoCoopmat)];
+    }
+    let table = table_name(key);
+    gate::runs_for(table).unwrap_or_else(|| panic!("no tolerance row for {table}"))
+}
+
+/// Four deterministic canvas denoise steps for a DiffusionGemma model, matching the sampler's
+/// varying self-conditioning temperature schedule.
+pub fn diffusion_denoise_steps(cfg: &infr_llama::Config) -> Vec<infr_llama::seam::DenoiseStep> {
+    const TEMPS_INV: [f32; 4] = [1.5, 1.25, 0.8, 2.0];
+    let cc = cfg.canvas_length.max(4);
+    let vocab = cfg.vocab;
+    TEMPS_INV
+        .iter()
+        .enumerate()
+        .map(|(step, &temp_inv)| infr_llama::seam::DenoiseStep {
+            canvas_tokens: (0..cc)
+                .map(|i| ((step * 17 + i * 7 + 3) % vocab) as u32)
+                .collect(),
+            temp_inv,
+        })
+        .collect()
+}
+
+/// A small two-layer DiffusionGemma synthetic model with quantized expert banks (so batched
+/// prefill runs) and quantized canvas projections (so Vulkan int8 kernels run), one SWA layer and
+/// one full-attention layer.
+pub fn synthetic_diffusion_gemma() -> SyntheticModel {
+    const NE: usize = 64;
+    const NFF: usize = 96;
+    const VOCAB: usize = 64;
+    const CANVAS: usize = 8;
+    const MAX_CTX: usize = 256;
+    let k = |key: &str| format!("diffusion-gemma.{key}");
+    let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
+    let meta = vec![
+        (
+            "general.architecture".to_string(),
+            Meta::Str("diffusion-gemma".into()),
+        ),
+        u("block_count", 2),
+        u("context_length", MAX_CTX),
+        u("embedding_length", NE),
+        u("feed_forward_length", NFF),
+        u("attention.head_count", 4),
+        u("attention.head_count_kv", 2),
+        u("attention.key_length", 32),
+        u("attention.value_length", 32),
+        u("attention.key_length_swa", 16),
+        u("attention.value_length_swa", 16),
+        u("rope.dimension_count", 32),
+        u("rope.dimension_count_swa", 16),
+        (k("rope.freq_base"), Meta::F32(1.0e6)),
+        (k("rope.freq_base_swa"), Meta::F32(1.0e4)),
+        (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-6)),
+        u("attention.sliding_window", 4),
+        (
+            k("attention.sliding_window_pattern"),
+            Meta::BoolArr(vec![true, false]),
+        ),
+        (
+            "tokenizer.ggml.model".to_string(),
+            Meta::Str("llama".into()),
+        ),
+        (
+            "tokenizer.ggml.tokens".to_string(),
+            Meta::StrArr((0..VOCAB).map(|i| format!("t{i}")).collect()),
+        ),
+        (
+            "tokenizer.ggml.scores".to_string(),
+            Meta::F32Arr(vec![0.0; VOCAB]),
+        ),
+        ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(2)),
+        (
+            "diffusion.canvas_length".to_string(),
+            Meta::U32(CANVAS as u32),
+        ),
+        u("expert_count", 4),
+        u("expert_used_count", 2),
+        u("expert_feed_forward_length", 32),
+    ];
+    let t = |n: String, s: Vec<usize>, f: Fill| TensorSpec::new(n, s, f);
+    let embd = TensorSpec::new("v", vec![NE, VOCAB], Fill::Rand(0.5)).values();
+    let rope: Vec<f32> = (0..16).map(|p| if p < 8 { 1.0 } else { 1.0e30 }).collect();
+    let q4 = Fill::Quant(infr_core::DType::Q4_0);
+    let q8 = Fill::Quant(infr_core::DType::Q8_0);
+    let mut tensors = vec![
+        t(
+            "token_embd.weight".into(),
+            vec![NE, VOCAB],
+            Fill::ExactF16(embd),
+        ),
+        t("output_norm.weight".into(), vec![NE], Fill::Gain),
+        t("rope_freqs.weight".into(), vec![16], Fill::Exact(rope)),
+        t("self_cond_pre_norm.weight".into(), vec![NE], Fill::Gain),
+        t("self_cond_gate.weight".into(), vec![NE, NFF], q4.clone()),
+        t("self_cond_up.weight".into(), vec![NE, NFF], q4.clone()),
+        t("self_cond_down.weight".into(), vec![NFF, NE], q4.clone()),
+    ];
+    for l in 0..2 {
+        let hd = if l == 0 { 16 } else { 32 };
+        let w = |name: &str| format!("blk.{l}.{name}.weight");
+        for n in [
+            "attn_norm",
+            "ffn_norm",
+            "post_attention_norm",
+            "post_ffw_norm",
+            "post_ffw_norm_1",
+            "pre_ffw_norm_2",
+            "post_ffw_norm_2",
+        ] {
+            tensors.push(t(w(n), vec![NE], Fill::Gain));
+        }
+        tensors.extend([
+            t(w("attn_q"), vec![NE, 4 * hd], q4.clone()),
+            t(w("attn_k"), vec![NE, 2 * hd], q4.clone()),
+            t(w("attn_v"), vec![NE, 2 * hd], q4.clone()),
+            t(w("attn_q_norm"), vec![hd], Fill::Gain),
+            t(w("attn_k_norm"), vec![hd], Fill::Gain),
+            t(w("attn_output"), vec![4 * hd, NE], q4.clone()),
+            t(w("ffn_gate"), vec![NE, NFF], q4.clone()),
+            t(w("ffn_up"), vec![NE, NFF], q4.clone()),
+            t(w("ffn_down"), vec![NFF, NE], q4.clone()),
+            t(w("layer_output_scale"), vec![1], Fill::Exact(vec![0.5])),
+            t(w("ffn_gate_inp"), vec![NE, 4], Fill::Rand(1.5)),
+            t(w("ffn_gate_up_exps"), vec![NE, 64, 4], q8.clone()),
+            t(w("ffn_down_exps"), vec![32, NE, 4], q8.clone()),
+            t(format!("blk.{l}.ffn_down_exps.scale"), vec![4], Fill::Gain),
+            t(format!("blk.{l}.ffn_gate_inp.scale"), vec![NE], Fill::Gain),
+        ]);
+    }
+    SyntheticModel { meta, tensors }
+}
 
 /// A model that is a Hugging Face directory rather than a GGUF in the HF cache, found through an
 /// environment variable that names its directory.
@@ -355,6 +510,12 @@ pub fn open_case_scaled(key: &str, scaled: Option<(&str, f32)>) -> Option<Case> 
         hold_to_gate(key, &mut case);
         return Some(case);
     }
+    if key == SYNTHETIC_DIFFUSION_GEMMA {
+        let file = TempGguf::write(&format!("tolerance-{key}"), &synthetic_diffusion_gemma());
+        let mut case = open_file(file, true, true);
+        hold_to_gate(key, &mut case);
+        return Some(case);
+    }
     let path = find_model(key)?;
     let bytes = std::fs::metadata(&path).map_or(0, |md| md.len());
     let model = load(&path);
@@ -379,6 +540,10 @@ pub fn hold_to_gate(key: &str, case: &mut gate::Case) {
         case.prompts.push(ids);
     }
     case.emulated_prompts = emulated_prompts_of(key);
+    if case.model.config().diffusion_gemma {
+        case.emulated_only = true;
+        case.denoise = diffusion_denoise_steps(case.model.config());
+    }
 }
 
 /// The prompts the gate's model `key` has after [`gate::PROMPTS`], which its own rows, greedy
@@ -459,6 +624,8 @@ pub fn open_file(file: TempGguf, synthetic: bool, batched_prefill: bool) -> Case
             tail: None,
             deep_emulate: false,
             emulated_prompts: gate::EmulatedPrompts::All,
+            denoise: Vec::new(),
+            emulated_only: false,
         }
     } else {
         gate::Case {
@@ -481,6 +648,7 @@ pub fn table_name(key: &str) -> &'static str {
         "synthetic-f16" => "synthetic-f16",
         SYNTHETIC_MOE => SYNTHETIC_MOE,
         SYNTHETIC_MLA => SYNTHETIC_MLA,
+        SYNTHETIC_DIFFUSION_GEMMA => SYNTHETIC_DIFFUSION_GEMMA,
         _ if dir_model(key).is_some() => dir_model(key).map_or("", |m| m.table),
         _ => {
             MODELS
@@ -494,6 +662,11 @@ pub fn table_name(key: &str) -> &'static str {
 
 /// The cached GGUF for a [`MODELS`] key, or `None` when it is not downloaded.
 pub fn find_model(key: &str) -> Option<std::path::PathBuf> {
+    if key == "diffusion-gemma"
+        && let Some(p) = std::env::var_os("INFR_TEST_DIFFUSION_GEMMA").filter(|p| !p.is_empty())
+    {
+        return Some(std::path::PathBuf::from(p));
+    }
     let &(_, repo, file) = MODELS
         .iter()
         .find(|m| m.0 == key)
@@ -1108,7 +1281,7 @@ pub fn gate(key: &str) {
     let cache = ref_cache();
     let t_case = std::time::Instant::now();
     let table = table_name(key);
-    let runs = gate::runs_for(table).unwrap_or_else(|| panic!("no tolerance row for {table}"));
+    let runs = runs_for_key(key);
     let plan = gate::runs_under_rope(&runs, &env_rope());
     report_rope_plan(key, &plan);
     let verdict = gate::check_cached(key, table, &reference, &case, &plan.runs, cache, &mut |e| {
@@ -1482,6 +1655,8 @@ pub fn reference_case(case: &Case) -> gate::Case {
         tail: case.tail,
         deep_emulate: case.deep_emulate,
         emulated_prompts: case.emulated_prompts,
+        denoise: case.denoise.clone(),
+        emulated_only: case.emulated_only,
     }
 }
 

@@ -3,7 +3,7 @@
 use super::harness::{bits, open_synthetic};
 use super::{Config, EngineConfig, ForwardJob, Gguf, SeamKv, generate_dense_backend};
 use crate::seam::routing::{RouteTap, assemble_routing, router_selected_layers};
-use crate::seam::{DenoiseReq, Routing, TokenEmbd};
+use crate::seam::{DenoiseReq, Routing, ScLogits, TokenEmbd};
 use infr_core::backend::{
     Backend, Bindings, Buffer, BufferUsage, Capabilities, DeviceMemory, Plan,
 };
@@ -275,11 +275,9 @@ fn previous_logits() -> Vec<f32> {
         .collect()
 }
 
-/// One canvas step through `forward`, and the canvas logits. It is self-conditioned on
-/// `previous` where given; a backend that keeps the previous step's logits itself reads those,
-/// and `previous` only on its slot's first step.
-pub(super) fn canvas_step(
-    previous: Option<&[f32]>,
+/// One canvas step through `forward`, and the canvas logits, with self-conditioning `sc_logits`.
+pub(super) fn canvas_step_with(
+    sc_logits: ScLogits<'_>,
     temp_inv: f32,
     route: Option<&mut RouteTap<'_>>,
     forward: impl FnOnce(ForwardJob<'_, '_>) -> anyhow::Result<()>,
@@ -290,7 +288,7 @@ pub(super) fn canvas_step(
     forward(ForwardJob {
         denoise_req: Some(DenoiseReq {
             canvas_tokens: &canvas,
-            sc_logits: previous,
+            sc_logits,
             temp_inv,
             out_logits: &mut logits,
             u: None,
@@ -301,6 +299,22 @@ pub(super) fn canvas_step(
         ..Default::default()
     })?;
     Ok(logits)
+}
+
+/// One canvas step through `forward`, and the canvas logits. It is self-conditioned on
+/// `previous` where given; a backend that keeps the previous step's logits itself reads those,
+/// and `previous` only on its slot's first step.
+pub(super) fn canvas_step(
+    previous: Option<&[f32]>,
+    temp_inv: f32,
+    route: Option<&mut RouteTap<'_>>,
+    forward: impl FnOnce(ForwardJob<'_, '_>) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<f32>> {
+    let sc = match previous {
+        None => ScLogits::Off,
+        Some(s) => ScLogits::Kept(s),
+    };
+    canvas_step_with(sc, temp_inv, route, forward)
 }
 
 /// `step` with a tap forced along `forced`: its logits and the routers' own selection.

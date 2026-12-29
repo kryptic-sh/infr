@@ -46,7 +46,7 @@ const fn f(
     }
 }
 
-use OffsetPhase::{Decode, First, Prefill};
+use OffsetPhase::{Decode, Denoise, First, Prefill};
 use ShadowClass::{Bf16Operand, F16Operand, F32, Fp8, Int8, Kv8};
 
 /// Per-`(ShadowClass, OffsetPhase)` noise floors and fixed near-tie thresholds.
@@ -61,29 +61,35 @@ pub const SHADOW_FLOORS: &[ShadowFloor] = &[
     f(F32, First, 5.0e-5, 1.0e-5, 0.25, 0.10),
     f(F32, Prefill, 5.0e-5, 1.0e-5, 0.25, 0.10),
     f(F32, Decode, 5.0e-5, 1.0e-5, 0.25, 0.10),
+    f(F32, Denoise, 5.0e-5, 1.0e-5, 0.25, 0.10),
     // F16-operand: cooperative-matrix float tier (absorbs WMMA accumulate noise on quiet models;
     // sensitive models scale via their f16-operand offset).
     f(F16Operand, First, 1.0e-4, 2.0e-5, 0.25, 0.25),
     f(F16Operand, Prefill, 1.0e-4, 2.0e-5, 0.25, 0.25),
     f(F16Operand, Decode, 1.0e-4, 2.0e-5, 0.25, 0.25),
+    f(F16Operand, Denoise, 1.0e-4, 2.0e-5, 0.25, 0.25),
     // BF16-operand: 7-bit mantissa tier (scaled from the bf16-operand offset budgets).
     f(Bf16Operand, First, 1.0e-3, 2.0e-4, 1.00, 0.50),
     f(Bf16Operand, Prefill, 1.0e-3, 2.0e-4, 1.00, 0.50),
     f(Bf16Operand, Decode, 1.0e-3, 2.0e-4, 1.00, 0.50),
+    f(Bf16Operand, Denoise, 1.0e-3, 2.0e-4, 1.00, 0.50),
     // KV8: float compute on a q8_0 KV cache (code-flip noise on q8_0 KV quantizer boundaries;
     // route_near_tie_share stays monotonic with BF16-operand when combined with quantized KV).
     f(Kv8, First, 1.0e-3, 5.0e-4, 1.00, 0.50),
     f(Kv8, Prefill, 5.0e-3, 1.0e-3, 1.00, 0.50),
     f(Kv8, Decode, 5.0e-3, 1.0e-3, 1.00, 0.50),
+    f(Kv8, Denoise, 5.0e-3, 1.0e-3, 1.00, 0.50),
     // Int8: 32-element block int8 activations (quantizer code flips; sensitive models like
     // gemma-3-1b scale via their int8 offset).
     f(Int8, First, 1.0e-2, 5.0e-3, 1.50, 0.50),
     f(Int8, Prefill, 1.0e-2, 2.0e-3, 1.50, 0.50),
     f(Int8, Decode, 1.0e-2, 2.0e-3, 1.50, 0.50),
+    f(Int8, Denoise, 1.0e-2, 2.0e-3, 1.50, 0.50),
     // FP8: reserved until `infr_core::emulate` emulates FP8 operands.
     f(Fp8, First, 1.0e-2, 5.0e-3, 1.50, 0.50),
     f(Fp8, Prefill, 1.0e-2, 2.0e-3, 1.50, 0.50),
     f(Fp8, Decode, 1.0e-2, 2.0e-3, 1.50, 0.50),
+    f(Fp8, Denoise, 1.0e-2, 2.0e-3, 1.50, 0.50),
 ];
 
 /// Look up the [`ShadowFloor`] for `(class, phase)`.

@@ -56,6 +56,33 @@ impl Routing {
         let i = self.slot(pos, layer)? * self.n_expert;
         self.scores.get(i..i + self.n_expert)
     }
+
+    /// A [`Routing`] holding positions `start..start + len` re-indexed from 0, as one canvas
+    /// denoise step's [`RouteTap`] expects.
+    pub(crate) fn slice(&self, start: usize, len: usize) -> AResult<Self> {
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| anyhow!("routing slice overflow"))?;
+        if end > self.positions() {
+            return Err(anyhow!(
+                "routing has {} positions, cannot slice {start}..{end}",
+                self.positions()
+            ));
+        }
+        let id_stride = self.layers.len() * self.n_used;
+        let score_stride = self.layers.len() * self.n_expert;
+        Ok(Self {
+            layers: self.layers.clone(),
+            n_used: self.n_used,
+            n_expert: self.n_expert,
+            ids: self.ids[start * id_stride..end * id_stride].to_vec(),
+            scores: if self.scores.is_empty() {
+                Vec::new()
+            } else {
+                self.scores[start * score_stride..end * score_stride].to_vec()
+            },
+        })
+    }
 }
 
 /// The [`Routing`] of a run that fed `positions` positions through the router-selected `layers`,

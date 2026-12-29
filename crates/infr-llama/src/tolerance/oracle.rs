@@ -125,7 +125,7 @@ const ROOT_NAME: &str = "tolerance-reference";
 
 /// The first six bytes of every magic here; the seventh names the kind, the eighth its version.
 const FAMILY: &[u8; 6] = b"INFRTR";
-const ENTRY_MAGIC: [u8; 8] = *b"INFRTRE4";
+const ENTRY_MAGIC: [u8; 8] = *b"INFRTRE5";
 const MARKER_MAGIC: [u8; 8] = *b"INFRTRG1";
 const STAMP_MAGIC: [u8; 8] = *b"INFRTRS1";
 
@@ -654,6 +654,25 @@ impl<'a> Oracle<'a> {
                 encode_routing(&mut bytes, r);
                 let _ = writeln!(k, "route {}", hex(&Sha256::digest(&bytes)));
             }
+        }
+        if !q.denoise.is_empty() {
+            let mut h = Sha256::new();
+            h.update((q.denoise.len() as u64).to_le_bytes());
+            for step in q.denoise {
+                h.update((step.canvas_tokens.len() as u64).to_le_bytes());
+                for &tok in &step.canvas_tokens {
+                    h.update(tok.to_le_bytes());
+                }
+                h.update(step.temp_inv.to_bits().to_le_bytes());
+            }
+            let _ = writeln!(k, "denoise {} {}", q.denoise.len(), hex(&h.finalize()));
+        }
+        if let Some(sc) = q.denoise_sc {
+            let mut h = Sha256::new();
+            for &v in sc {
+                h.update(v.to_bits().to_le_bytes());
+            }
+            let _ = writeln!(k, "denoise-sc {} {}", sc.len(), hex(&h.finalize()));
         }
         let mut ec = (**self.model.engine_config()).clone();
         if let Some((kk, v)) = q.kv {

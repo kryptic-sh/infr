@@ -33,19 +33,32 @@ pub enum PrefillHead {
     From(usize),
 }
 
+/// One canvas-denoise step in a teacher-forced run ([`forced_run`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DenoiseStep {
+    /// The canvas token ids fed at this step.
+    pub canvas_tokens: Vec<u32>,
+    /// Self-conditioning softmax temperature divisor (`probs = softmax(sc_logits * temp_inv)`).
+    /// Unused on step 0 (`ScLogits::Off`).
+    pub temp_inv: f32,
+}
+
 /// What a teacher-forced run produced: the logits at every position it scored, in position
 /// order. See [`crate::SeamModel::forced_logits`].
 #[derive(Clone, Debug)]
 pub struct ForcedLogits {
     /// The scored positions; row `r` of `logits` is the next-token distribution after
-    /// `seq[..=positions[r]]`.
+    /// `seq[..=positions[r]]` for prefill and decode rows, and the 0-based denoise row index for
+    /// the trailing [`Self::denoise_rows`] canvas-denoise rows.
     pub positions: Vec<usize>,
     /// `[positions.len() * vocab]` raw logits (post-softcap, pre-softmax).
     pub logits: Vec<f32>,
     pub vocab: usize,
-    /// How many of the leading rows came from the batched prefill; the rest came from one decode
-    /// step each.
+    /// How many of the leading rows came from the batched prefill; the middle rows came from one
+    /// decode step each, and the trailing [`Self::denoise_rows`] from canvas denoise steps.
     pub prefill_rows: usize,
+    /// How many of the trailing rows came from canvas denoise steps (`0` for non-diffusion runs).
+    pub denoise_rows: usize,
     /// The whole sequence the run fed: the prompt, then each forced token.
     pub seq: Vec<u32>,
     /// The compute kernels the backend built for the run (Vulkan) or dispatched in it (Metal);
@@ -96,6 +109,23 @@ pub struct ForcedLogits {
     /// The choices that shaped the run's graphs, which an emulated CPU reference of it makes the
     /// same way ([`crate::SeamModel::forced_logits_emulated`]).
     pub shape: GraphShape,
+}
+
+impl ForcedLogits {
+    /// How many rows came from teacher-forced decode steps (between prefill and denoise).
+    pub fn decode_rows(&self) -> usize {
+        self.positions.len() - self.prefill_rows - self.denoise_rows
+    }
+
+    /// The trailing denoise rows' logits (`[denoise_rows * vocab]`), or `None` when the run has
+    /// no denoise steps.
+    pub fn denoise_logits(&self) -> Option<&[f32]> {
+        if self.denoise_rows == 0 {
+            return None;
+        }
+        let start = (self.positions.len() - self.denoise_rows) * self.vocab;
+        Some(&self.logits[start..])
+    }
 }
 
 /// The backend choices that decide which graphs the runner builds for a model, beyond the model
@@ -199,6 +229,8 @@ pub fn forced_run(
     head: PrefillHead,
     route: Option<&Routing>,
     route_scores: bool,
+    denoise: &[DenoiseStep],
+    denoise_sc: Option<&[f32]>,
     mut next: impl FnMut(usize, &[f32]) -> u32,
 ) -> AResult<ForcedLogits> {
     let routed = !routing::router_selected_layers(cfg).is_empty();
@@ -218,7 +250,12 @@ pub fn forced_run(
             prompt.len()
         ));
     }
-    let want_ctx = forced_want_ctx(prompt.len(), n_steps);
+    let max_canvas = denoise
+        .iter()
+        .map(|s| s.canvas_tokens.len())
+        .max()
+        .unwrap_or(0);
+    let want_ctx = forced_want_ctx(prompt.len(), n_steps) + max_canvas;
     let mut state = None;
     let mut tap = runner::PrefillTap {
         rows: match head {
@@ -318,13 +355,102 @@ pub fn forced_run(
         seq.push(next(step, &row));
         logits.extend_from_slice(&row);
     }
-    // Every token but the last was fed: the last forced token is only a row's choice.
+    let mut denoise_rows = 0usize;
+    let mut prev_denoise_logits: Option<Vec<f32>> = None;
+    let mut route_pos = seq.len() - 1;
+    let mut sc_offset = 0usize;
+    if let Some(supplied) = denoise_sc {
+        let total_canvas: usize = denoise.iter().map(|s| s.canvas_tokens.len()).sum();
+        if supplied.len() != total_canvas * vocab {
+            return Err(anyhow!(
+                "denoise_sc length {} != {total_canvas}*{vocab}",
+                supplied.len()
+            ));
+        }
+    }
+    for (step_idx, dstep) in denoise.iter().enumerate() {
+        let cc = dstep.canvas_tokens.len();
+        let sc_logits = if step_idx == 0 {
+            ScLogits::Off
+        } else if let Some(supplied) = denoise_sc {
+            let prev_cc = denoise[step_idx - 1].canvas_tokens.len();
+            let prev_start = sc_offset - prev_cc * vocab;
+            ScLogits::Supplied(&supplied[prev_start..sc_offset])
+        } else {
+            ScLogits::Kept(
+                prev_denoise_logits
+                    .as_deref()
+                    .expect("step_idx > 0 implies previous denoise logits exist"),
+            )
+        };
+        let mut step_logits = Vec::new();
+        let mut reduced = None;
+        let step_forced = match route {
+            Some(r) => Some(r.slice(route_pos, cc)?),
+            None => None,
+        };
+        let mut step_tap = routed.then_some(routing::RouteTap {
+            forced: step_forced.as_ref(),
+            scores: route_scores,
+            taken: Vec::new(),
+        });
+        runner::generate_dense_backend_bound(
+            be,
+            bind_weight,
+            g,
+            cfg,
+            ec,
+            token_embd,
+            ple,
+            &[],
+            0,
+            |_| {},
+            &mut state,
+            want_ctx,
+            ForwardJob {
+                denoise_req: Some(DenoiseReq {
+                    canvas_tokens: &dstep.canvas_tokens,
+                    sc_logits,
+                    temp_inv: dstep.temp_inv,
+                    out_logits: &mut step_logits,
+                    u: None,
+                    sample_temp_inv: 1.0,
+                    reduced: &mut reduced,
+                }),
+                route: step_tap.as_mut(),
+                ..Default::default()
+            },
+        )?;
+        if step_logits.len() != cc * vocab {
+            return Err(anyhow!(
+                "denoise step {step_idx} returned {} logits, not {}",
+                step_logits.len(),
+                cc * vocab
+            ));
+        }
+        if let (Some(main_tap), Some(st)) = (route_tap.as_mut(), step_tap) {
+            for mut t in st.taken {
+                t.pos += route_pos;
+                main_tap.taken.push(t);
+            }
+        }
+        for row in 0..cc {
+            positions.push(denoise_rows + row);
+        }
+        denoise_rows += cc;
+        route_pos += cc;
+        sc_offset += cc * vocab;
+        logits.extend_from_slice(&step_logits);
+        prev_denoise_logits = Some(step_logits);
+    }
+    // Every token but the last was fed (the last forced token is only a row's choice), plus every
+    // canvas denoise row.
     let routing = match &route_tap {
         Some(t) => Some(routing::assemble_routing(
             routing::router_selected_layers(cfg),
             cfg.moe.as_ref().expect("a routed model has a MoeConfig"),
             &t.taken,
-            seq.len() - 1,
+            route_pos,
             route_scores,
         )?),
         None => None,
@@ -334,6 +460,7 @@ pub fn forced_run(
         logits,
         vocab,
         prefill_rows,
+        denoise_rows,
         seq,
         kernels: Vec::new(),
         i8_dot: false,
@@ -373,6 +500,8 @@ pub fn forced_run_cpu(
     n_steps: usize,
     head: PrefillHead,
     route: Option<&Routing>,
+    denoise: &[DenoiseStep],
+    denoise_sc: Option<&[f32]>,
     next: impl FnMut(usize, &[f32]) -> u32,
 ) -> AResult<ForcedLogits> {
     let Some((emulation, shape)) = emulated else {
@@ -383,13 +512,15 @@ pub fn forced_run_cpu(
         };
         let bind = cpu_upload_bind(&be);
         return forced_run(
-            &be, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, true, next,
+            &be, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, true, denoise,
+            denoise_sc, next,
         );
     };
     let (ec, be) = shape.emulated_reference(ec, emulation);
     let bind = cpu_upload_bind(&be);
     let run = forced_run(
-        &be, &bind, g, cfg, &ec, token_embd, ple, prompt, n_steps, head, route, true, next,
+        &be, &bind, g, cfg, &ec, token_embd, ple, prompt, n_steps, head, route, true, denoise,
+        denoise_sc, next,
     )
     .map_err(|e| relabel_refusal(e, be.emulation_refusal()))?;
     // Not a refusal: the emulated run executed other forwards than the GPU run it emulates, so
@@ -486,6 +617,8 @@ pub fn forced_run_vulkan(
     n_steps: usize,
     head: PrefillHead,
     route: Option<&Routing>,
+    denoise: &[DenoiseStep],
+    denoise_sc: Option<&[f32]>,
     next: impl FnMut(usize, &[f32]) -> u32,
 ) -> AResult<ForcedLogits> {
     crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
@@ -497,7 +630,8 @@ pub fn forced_run_vulkan(
     let bind = vulkan_upload_bind(&vk, g, cfg);
     // `moe_topk` writes a selection, not the scores it ranked by (`Op::MoeRoute::dst_scores`).
     let mut out = forced_run(
-        &vk, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false, next,
+        &vk, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false, denoise,
+        denoise_sc, next,
     )?;
     out.kernels = vk.built_kernel_names();
     out.i8_dot = vk.capabilities().i8_dot;
@@ -539,6 +673,8 @@ pub fn forced_run_metal(
     n_steps: usize,
     head: PrefillHead,
     route: Option<&Routing>,
+    denoise: &[DenoiseStep],
+    denoise_sc: Option<&[f32]>,
     next: impl FnMut(usize, &[f32]) -> u32,
 ) -> AResult<ForcedLogits> {
     crate::seam::runner::refuse_unimplemented_arch_on(cfg, "metal")?;
@@ -547,7 +683,8 @@ pub fn forced_run_metal(
     let bind = metal_upload_bind(&be);
     be.observe_dispatches(true);
     let mut out = forced_run(
-        &be, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false, next,
+        &be, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false, denoise,
+        denoise_sc, next,
     )?;
     out.kernels = be.dispatched_kernel_names();
     Ok(out)

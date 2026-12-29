@@ -50,6 +50,8 @@ fn identity() -> Identity {
         chat_prompt: None,
         decode_refusal: None,
         emulated_prompts: "All".to_string(),
+        denoise: "[]".to_string(),
+        emulated_only: false,
         runs: vec![("gpu".to_string(), "Float".to_string())],
     }
 }
@@ -287,6 +289,7 @@ fn fixed() -> Fixed {
             logits: odd_floats().to_vec(),
             vocab: 2,
             prefill_rows: 1,
+            denoise_rows: 0,
             seq: vec![3, 4],
             kernels: vec!["a_kernel", "another"],
             i8_dot: true,
@@ -349,6 +352,7 @@ fn every_field_of_an_answer_comes_back_bit_for_bit() {
         config,
         head: PrefillHead::All,
         along: &device.run,
+        denoise: &[],
     };
     let driver = DriverCall {
         config,
@@ -889,9 +893,11 @@ fn each_setting_of_a_case_shows_in_its_identity_by_name() {
         tail: _,
         deep_emulate: _,
         emulated_prompts: _,
+        denoise: _,
+        emulated_only: _,
     } = &*case;
     type Change = fn(&mut gate::Case);
-    let changes: [(&str, Change); 8] = [
+    let changes: [(&str, Change); 10] = [
         ("prompts", |c| c.prompts[0][0] ^= 1),
         ("batched prefill", |c| {
             c.batched_prefill = !c.batched_prefill
@@ -907,6 +913,13 @@ fn each_setting_of_a_case_shows_in_its_identity_by_name() {
                 why: "a test",
             }
         }),
+        ("denoise", |c| {
+            c.denoise.push(infr_llama::seam::DenoiseStep {
+                canvas_tokens: vec![0],
+                temp_inv: 1.0,
+            })
+        }),
+        ("emulated only", |c| c.emulated_only = !c.emulated_only),
     ];
     for (name, change) in changes {
         let mut other = forced::open_case(KEY).expect("synthetic model");

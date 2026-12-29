@@ -1,13 +1,13 @@
 //! A canvas step on the CPU's emulated reference: the graph the GPU ran, held to the host path,
 //! to a report of that run and to the card itself.
 use super::denoise::{
-    CANVAS, MAX_CTX, NE, NFF, VOCAB, VulkanSlot, canvas_step, diffusion_gguf, tapped_step,
-    worst_relative,
+    CANVAS, MAX_CTX, NE, NFF, VOCAB, VulkanSlot, canvas_step, canvas_step_with, diffusion_gguf,
+    tapped_step, worst_relative,
 };
 use super::denoise_feed::{Feed, assert_every_op_tapped, declares_int8_order};
 use super::harness::open_synthetic;
 use super::{Config, EngineConfig, ForwardJob, Gguf, SeamKv, generate_dense_backend};
-use crate::seam::{GraphShape, Routing, TokenEmbd};
+use crate::seam::{GraphShape, Routing, ScLogits, TokenEmbd};
 use infr_core::DType;
 use infr_core::backend::{
     Backend, Bindings, Buffer, BufferUsage, Capabilities, DeviceMemory, Plan,
@@ -626,4 +626,99 @@ fn an_emulated_canvas_step_writes_what_the_card_wrote_op_by_op() {
         compared,
         over.join("\n")
     );
+}
+
+/// On the in-graph ping path (CPU with `canvas_in_graph`), a step supplied with the previous
+/// step's kept logits via [`ScLogits::Supplied`] produces the exact same bits as a step reading
+/// those kept logits directly from `sc_ping` via [`ScLogits::Kept`]. Also verifies that supplying
+/// different logits changes the output (proving the supplied slice is actually uploaded and read).
+#[test]
+fn a_supplied_step_matches_the_kept_ping_logits_bit_for_bit() {
+    let (g, cfg) = open_synthetic("denoise-supplied-ping-cpu", &batched_prefill_gguf());
+    let ec = Arc::new(EngineConfig::default());
+    let open = || {
+        let cpu = CpuBackend::reference_with(ec.clone()).with_canvas_in_graph(true);
+        Session::new(Recording::new(cpu, "cpu"), ec.clone(), &g, &cfg).expect("prefill")
+    };
+    let mut kept_session = open();
+    let mut kept_steps = Vec::new();
+    for _ in 0..TEMPS_INV.len() {
+        kept_steps.push(kept_session.step(None).expect("kept step"));
+    }
+
+    let mut supplied_session = open();
+    for (step, &temp_inv) in TEMPS_INV.iter().enumerate() {
+        let sc = if step == 0 {
+            ScLogits::Off
+        } else {
+            ScLogits::Supplied(&kept_steps[step - 1])
+        };
+        let got = canvas_step_with(sc, temp_inv, None, |job| {
+            supplied_session.forward(&[], 0, job)
+        })
+        .expect("supplied step");
+        let got_bits: Vec<u32> = got.iter().map(|x| x.to_bits()).collect();
+        let want_bits: Vec<u32> = kept_steps[step].iter().map(|x| x.to_bits()).collect();
+        assert_eq!(got_bits, want_bits, "step {step} differed from kept ping");
+    }
+
+    // Control: supplying zeroed logits on step 1 must NOT match step 1's kept logits.
+    let mut alt_session = open();
+    let _ = canvas_step_with(ScLogits::Off, TEMPS_INV[0], None, |job| {
+        alt_session.forward(&[], 0, job)
+    })
+    .expect("alt step 0");
+    let zeros = vec![0.0f32; CANVAS * VOCAB];
+    let alt = canvas_step_with(ScLogits::Supplied(&zeros), TEMPS_INV[1], None, |job| {
+        alt_session.forward(&[], 0, job)
+    })
+    .expect("alt step 1");
+    assert_ne!(
+        alt.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+        kept_steps[1]
+            .iter()
+            .map(|x| x.to_bits())
+            .collect::<Vec<_>>(),
+        "supplied zeros unexpectedly matched kept logits"
+    );
+}
+
+/// On a live Vulkan GPU, a canvas step supplied with the card's own kept logits via
+/// [`ScLogits::Supplied`] equals, bit for bit, a step reading those kept logits directly out of
+/// `sc_ping` via [`ScLogits::Kept`].
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn a_supplied_step_matches_the_cards_kept_logits_bit_for_bit() {
+    let (g, cfg) = open_synthetic("denoise-supplied-ping-vulkan", &quantized_canvas_gguf());
+    let Some(mut kept_vk) = VulkanSlot::new(&g, &cfg) else {
+        return;
+    };
+    let mut kept_steps: Vec<Vec<f32>> = Vec::new();
+    for (step, &temp_inv) in TEMPS_INV.iter().enumerate() {
+        let sc = if step == 0 {
+            ScLogits::Off
+        } else {
+            ScLogits::Kept(&[])
+        };
+        let logits = canvas_step_with(sc, temp_inv, None, |job| kept_vk.forward(&[], 0, job))
+            .expect("kept Vulkan step");
+        kept_steps.push(logits);
+    }
+
+    let mut supplied_vk = VulkanSlot::new(&g, &cfg).expect("second Vulkan slot");
+    for (step, &temp_inv) in TEMPS_INV.iter().enumerate() {
+        let sc = if step == 0 {
+            ScLogits::Off
+        } else {
+            ScLogits::Supplied(&kept_steps[step - 1])
+        };
+        let got = canvas_step_with(sc, temp_inv, None, |job| supplied_vk.forward(&[], 0, job))
+            .expect("supplied Vulkan step");
+        let got_bits: Vec<u32> = got.iter().map(|x| x.to_bits()).collect();
+        let want_bits: Vec<u32> = kept_steps[step].iter().map(|x| x.to_bits()).collect();
+        assert_eq!(
+            got_bits, want_bits,
+            "Vulkan step {step} supplied with kept logits differed from kept ping"
+        );
+    }
 }

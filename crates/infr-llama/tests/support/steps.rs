@@ -252,11 +252,10 @@ impl<'a> Subject<'a> {
     fn plan(&self) -> (&'static str, gate::RopeRuns<'static>) {
         let table = forced::table_name(self.key);
         let runs = if self.deep.is_some() {
-            gate::deep_runs_for(table)
+            gate::deep_runs_for(table).unwrap_or_else(|| panic!("no tolerance row for {table}"))
         } else {
-            gate::runs_for(table)
+            forced::runs_for_key(self.key)
         };
-        let runs = runs.unwrap_or_else(|| panic!("no tolerance row for {table}"));
         (table, gate::runs_under_rope(&runs, &forced::env_rope()))
     }
 

@@ -2698,6 +2698,151 @@ fn gpu_seam_tolerance_exl3_qwen3() {
     steps::gate("exl3-qwen3-0.6b-3.0bpw");
 }
 
+/// DiffusionGemma 26B-A4B Q4_K_M: computed-bounds-only (`GateMode::Emulated`, no measured table
+/// row), prompt prefill, frontier step, and four canvas denoise steps conditioned on the f32
+/// reference's logits.
+#[test]
+#[ignore = "needs diffusiongemma-26B-A4B Q4_K_M and a Vulkan GPU"]
+fn gpu_seam_tolerance_diffusion_gemma() {
+    steps::gate("diffusion-gemma");
+}
+
+/// Synthetic DiffusionGemma on a live Vulkan GPU: computed-bounds-only (`GateMode::Emulated`, no
+/// table row) across `gpu` and `gpu-float`, exercising prompt prefill, frontier step, and four
+/// canvas denoise steps conditioned on the f32 reference's logits via `sc_ping`.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn gpu_seam_tolerance_synthetic_diffusion_gemma() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
+    forced::gate(forced::SYNTHETIC_DIFFUSION_GEMMA);
+}
+
+/// A computed-bounds-only (`GateMode::Emulated`, no table row) DiffusionGemma case on the CPU:
+/// - passes cleanly on `GateMode::Emulated` with denoise steps and `Phase::Denoise` precision;
+/// - fails when `Phase::Denoise` mixes Linear data types;
+/// - round-trips denoise steps and `denoise_sc` through the reference cache `Query` and invalidates
+///   the key when either changes.
+#[test]
+fn synthetic_diffusion_gemma_emulated_gate_and_refcache_query() {
+    use infr_core::precision::{Act, Phase, PrecisionReport};
+    use infr_llama::tolerance::gate::{self, Comparison, GateMode};
+    use infr_llama::tolerance::oracle::{Mode, Query, RefCache};
+    use infr_llama::tolerance::shadow::ShadowRunStatus;
+
+    let mut case = forced::open_case(forced::SYNTHETIC_DIFFUSION_GEMMA).expect("synthetic dg");
+    // Keep the medium prompt (34 tokens -> > MIN_TOP1_SCORED prefill rows) so the CPU unit test
+    // runs quickly while clearing anti-vacuity on both prefill and denoise (32 denoise rows).
+    case.prompts = vec![case.prompts.swap_remove(1)];
+    assert!(case.emulated_only);
+    assert_eq!(case.denoise.len(), 4);
+    assert!(infr_llama::tolerance::lookup(forced::SYNTHETIC_DIFFUSION_GEMMA, Float).is_none());
+
+    let cache_dir =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("diffusion-gemma-refcache-test");
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let cache = RefCache::open(&cache_dir, Mode::On, |_| {}).expect("open refcache");
+    let reference = gate::Reference::cached(&case, &cache).expect("cached reference");
+    assert_eq!(reference.runs.len(), 1);
+    assert_eq!(reference.runs[0].decode_rows(), 1);
+    assert_eq!(reference.runs[0].denoise_rows, 4 * 8);
+    assert!(reference.runs[0].denoise_logits().is_some());
+
+    // Reference cache hit + canary on the exact same denoise query.
+    let reference2 = gate::Reference::cached(&case, &cache).expect("cached reference hit");
+    assert_eq!(reference.runs[0].logits, reference2.runs[0].logits);
+
+    // Changing `denoise_sc` produces a distinct cache key and distinct output.
+    let r = &reference.runs[0];
+    let q_supplied = Query::along(r, case.head(&case.prompts[0]), r.routing.as_ref(), None)
+        .with_denoise(&case.denoise, r.denoise_logits());
+    let supplied_run = reference.oracle().run(&q_supplied).expect("supplied query");
+    assert_eq!(
+        supplied_run
+            .logits
+            .iter()
+            .map(|x| x.to_bits())
+            .collect::<Vec<_>>(),
+        r.logits.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+    );
+    let zeros = vec![0.0f32; r.denoise_rows * r.vocab];
+    let q_zeros = Query::along(r, case.head(&case.prompts[0]), r.routing.as_ref(), None)
+        .with_denoise(&case.denoise, Some(&zeros));
+    let zeros_run = reference.oracle().run(&q_zeros).expect("zero-sc query");
+    assert_ne!(zeros_run.logits, r.logits);
+
+    let clean_report = PrecisionReport::from_tags(
+        &[
+            linear_tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+            linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Denoise, 0, Act::F32, "native_gemm_fma"),
+        ],
+        &[],
+        &[],
+    );
+    let mixed_denoise_report = PrecisionReport::from_tags(
+        &[
+            linear_tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+            linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Denoise, 0, Act::F32, "native_q4k"),
+            linear_tag(Phase::Denoise, 1, Act::F16, "native_gemm_warp_q4k"),
+        ],
+        &[],
+        &[],
+    );
+
+    let runs = [("gpu-float", Float)];
+    let cmp = Comparison {
+        key: forced::SYNTHETIC_DIFFUSION_GEMMA,
+        table: forced::SYNTHETIC_DIFFUSION_GEMMA,
+        reference: &reference,
+        test: &case,
+        on: infr_llama::seam::ForcedOn::CpuReference,
+        emulated: true,
+        gate_mode: GateMode::Emulated,
+    };
+
+    // Clean run without a table row passes GateMode::Emulated.
+    let mut log = String::new();
+    let pass = gate::evaluate_with_emulation(
+        &cmp,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| g.precision = Some(clean_report.clone()),
+        |_| f32_emulation(),
+        &mut |ev| log.push_str(&ev.to_string()),
+    )
+    .expect("clean evaluation");
+    assert!(pass.failures.is_empty(), "{:?}", pass.failures);
+    assert_eq!(
+        pass.runs[0].shadow.as_ref().unwrap().status,
+        ShadowRunStatus::Pass
+    );
+    assert!(log.contains("denoise  [F32]"), "{log}");
+
+    // Mixed Linear types in Phase::Denoise fail GateMode::Emulated.
+    let mixed = gate::evaluate_with_emulation(
+        &cmp,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| g.precision = Some(mixed_denoise_report.clone()),
+        |_| f32_emulation(),
+        &mut |_| {},
+    )
+    .expect("mixed evaluation");
+    assert!(
+        mixed
+            .bound_failures
+            .iter()
+            .any(|f| f.contains("denoise") && f.contains("mixed Linear")),
+        "{:?}",
+        mixed.bound_failures
+    );
+
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
 // ─── at depth (`docs/testing/gpu-tolerance/yarn-and-depth.md`, "At depth") ─────────────────────────────
 // Opt-in, not in the GPU gate's filter: each runs a prefill `gate::DEEP_DEPTH` tokens deep by
 // default (or `INFR_TOL_DEPTH` when set) per configuration. A change to the attention kernels,

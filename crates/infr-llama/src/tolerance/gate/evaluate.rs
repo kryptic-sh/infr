@@ -20,29 +20,32 @@ use std::fmt::Write as _;
 
 /// One comparison, split by where the rows came from: the first [`FIRST_ROWS`] positions (whose
 /// hidden states carry a model's largest activations, and which every quantized path misses by
-/// the most), the rest of the batched prefill's rows, and the decode steps' rows.
+/// the most), the rest of the batched prefill's rows, the decode steps' rows, and any
+/// block-diffusion canvas denoise rows.
 #[derive(Clone, Debug)]
 pub struct Scored {
     pub first: RunScore,
     pub prefill: RunScore,
     pub decode: RunScore,
+    pub denoise: RunScore,
 }
 
 impl Scored {
-    /// The three phases with their names, first rows first.
-    pub fn phases(&self) -> [(&'static str, &RunScore); 3] {
+    /// The four phases with their names, first rows first.
+    pub fn phases(&self) -> [(&'static str, &RunScore); 4] {
         [
             ("first", &self.first),
             ("prefill", &self.prefill),
             ("decode", &self.decode),
+            ("denoise", &self.denoise),
         ]
     }
 }
 
 /// Score every row of `test` against the reference's row at the same position: the first rows at
 /// the `near_first` near-tie margin, the rest at `near_steady`. `test` may score a subset of the
-/// reference's prefill positions ([`PrefillHead::LastOfChunk`]); its decode rows are the
-/// reference's. The error is a row that cannot be scored (a NaN or infinite logit, named with
+/// reference's prefill positions ([`PrefillHead::LastOfChunk`]); its decode and denoise rows are
+/// the reference's. The error is a row that cannot be scored (a NaN or infinite logit, named with
 /// its position), or a pair of runs that are not of the same positions.
 ///
 /// [`PrefillHead::LastOfChunk`]: crate::seam::PrefillHead::LastOfChunk
@@ -52,23 +55,40 @@ pub fn try_score(
     near_steady: f64,
     near_first: f64,
 ) -> Result<Scored, String> {
-    try_score_phases(reference, test, near_first, near_steady, near_steady)
+    try_score_phases(
+        reference,
+        test,
+        near_first,
+        near_steady,
+        near_steady,
+        near_steady,
+    )
 }
 
-/// [`try_score`] with independent near-tie thresholds for `first`, `prefill`, and `decode`: needed
-/// by the shadow gate, where a run's prefill and decode phases may compute in different data types
-/// with different near-tie exemptions.
+/// [`try_score`] with independent near-tie thresholds for `first`, `prefill`, `decode`, and
+/// `denoise`: needed by the shadow gate, where phases may compute in different data types with
+/// different near-tie exemptions.
 pub fn try_score_phases(
     reference: &ForcedLogits,
     test: &ForcedLogits,
     near_first: f64,
     near_prefill: f64,
     near_decode: f64,
+    near_denoise: f64,
 ) -> Result<Scored, String> {
     let v = reference.vocab;
-    let decode = |run: &ForcedLogits| run.positions.get(run.prefill_rows..).map(<[usize]>::to_vec);
+    let decode_end = |run: &ForcedLogits| run.positions.len().checked_sub(run.denoise_rows);
+    let decode = |run: &ForcedLogits| {
+        let end = decode_end(run)?;
+        run.positions
+            .get(run.prefill_rows..end)
+            .map(<[usize]>::to_vec)
+    };
     if decode(test).is_none() || decode(test) != decode(reference) {
         return Err("the two runs' decode positions differ".to_string());
+    }
+    if test.denoise_rows != reference.denoise_rows {
+        return Err("the two runs' denoise row counts differ".to_string());
     }
     let whole = |run: &ForcedLogits| run.logits.len() == run.positions.len() * v;
     if test.vocab != v || !whole(test) || !whole(reference) {
@@ -78,10 +98,13 @@ pub fn try_score_phases(
         first: RunScore::new(near_first),
         prefill: RunScore::new(near_prefill),
         decode: RunScore::new(near_decode),
+        denoise: RunScore::new(near_denoise),
     };
-    for (r, &pos) in test.positions.iter().enumerate() {
-        let k = reference
-            .positions
+    let ref_decode_end = decode_end(reference).expect("checked above");
+    let test_decode_end = decode_end(test).expect("checked above");
+    let ref_non_denoise = &reference.positions[..ref_decode_end];
+    for (r, &pos) in test.positions[..test_decode_end].iter().enumerate() {
+        let k = ref_non_denoise
             .iter()
             .position(|&q| q == pos)
             .ok_or_else(|| format!("the reference has no row at position {pos}"))?;
@@ -93,6 +116,23 @@ pub fn try_score_phases(
             &mut s.decode
         };
         phase.add_rows(
+            &reference.logits[k * v..(k + 1) * v],
+            &test.logits[r * v..(r + 1) * v],
+            v,
+            &[pos],
+        )?;
+    }
+    for i in 0..test.denoise_rows {
+        let r = test_decode_end + i;
+        let k = ref_decode_end + i;
+        let pos = test.positions[r];
+        if reference.positions[k] != pos {
+            return Err(format!(
+                "the two runs' denoise positions differ at row {i}: {} vs {}",
+                pos, reference.positions[k]
+            ));
+        }
+        s.denoise.add_rows(
             &reference.logits[k * v..(k + 1) * v],
             &test.logits[r * v..(r + 1) * v],
             v,
@@ -168,8 +208,9 @@ pub struct RunOutcome {
     /// [`GPU_CONFIGS`]: super::GPU_CONFIGS
     pub name: String,
     pub class: PathClass,
-    /// That row.
-    pub entry: &'static Entry,
+    /// That row, or `None` for a computed-bounds-only case ([`GateMode::Emulated`]) with no
+    /// measured row in `TABLE`.
+    pub entry: Option<&'static Entry>,
     /// The settings of the configuration under test that the run's own edit wrote over, so that
     /// what ran is not what was set ([`overridden`]).
     pub overridden: Vec<Overridden>,
@@ -209,7 +250,9 @@ impl RunOutcome {
     ///
     /// [`super::Tolerance::checks`]: crate::tolerance::Tolerance::checks
     pub fn checks(&self) -> Vec<(&'static str, Check)> {
-        let entry = self.entry;
+        let Some(entry) = self.entry else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         for phase in ["first", "prefill", "decode"] {
             let tol = if phase == "first" {
@@ -540,6 +583,7 @@ impl Evaluator<'_> {
             config,
             head: reference.case.head(ids),
             along: r,
+            denoise: &reference.case.denoise,
         })?;
         (self.adjust_run)(pi, name, &mut g);
         if let Some(line) = tail_without_boundary(name, pi, &g) {
@@ -548,12 +592,11 @@ impl Evaluator<'_> {
         state.int8_off |= without_int8_kernels(self.cmp.on, class, &g);
         self.report_precision(at, &g, outcome, state);
         self.judge_routing(at, &g, outcome)?;
-        let s = match try_score(
-            &reference_run,
-            &g,
-            entry.steady.near_tie,
-            entry.first.near_tie,
-        ) {
+        let (near_steady, near_first) = match entry {
+            Some(e) => (e.steady.near_tie, e.first.near_tie),
+            None => (0.0, 0.0),
+        };
+        let s = match try_score(&reference_run, &g, near_steady, near_first) {
             Ok(s) => s,
             Err(e) => {
                 (self.seen)(pi, name, &g, None);
@@ -638,8 +681,8 @@ impl Evaluator<'_> {
             pi, r, name, class, ..
         } = *at;
         let table = self.cmp.table;
-        match (outcome.entry.route_near_tie, g.routing.is_some()) {
-            (Some(near), true) => {
+        match (outcome.entry.map(|e| e.route_near_tie), g.routing.is_some()) {
+            (Some(Some(near)), true) => {
                 let rs = score_routing(r, g, near)
                     .map_err(|e| anyhow!("{name} prompt {pi} routing: {e}"))?
                     .ok_or_else(|| {
@@ -657,8 +700,8 @@ impl Evaluator<'_> {
                     slot => *slot = Some(rs),
                 }
             }
-            (None, false) => {}
-            (near, _) => self.findings.failures.push(format!(
+            (Some(None), false) | (None, _) => {}
+            (Some(near), _) => self.findings.failures.push(format!(
                 "{name} prompt {pi} routing: the {table} {class:?} row has {} routing near \
                  tie and the run has {} routing",
                 if near.is_some() { "a" } else { "no" },
@@ -669,7 +712,7 @@ impl Evaluator<'_> {
     }
 
     /// Log each scored phase and, where the table binds, judge it against the row.
-    fn judge_phases(&mut self, at: &PromptRun, s: &Scored, entry: &Entry) {
+    fn judge_phases(&mut self, at: &PromptRun, s: &Scored, entry: Option<&Entry>) {
         let PromptRun { pi, name, .. } = *at;
         for (phase, ps) in s.phases() {
             if ps.positions == 0 {
@@ -680,7 +723,9 @@ impl Evaluator<'_> {
                 at.label,
                 ps.report()
             )));
-            if self.table_binds() {
+            if self.table_binds()
+                && let Some(entry) = entry
+            {
                 let tol = if phase == "first" {
                     &entry.first
                 } else {
@@ -846,10 +891,14 @@ impl Evaluator<'_> {
 fn start_outcomes(cmp: &Comparison, runs: &[(&str, PathClass)]) -> Result<Vec<RunOutcome>> {
     let mut outcomes = Vec::with_capacity(runs.len());
     for &(name, class) in runs {
+        let row = match cmp.gate_mode {
+            GateMode::TableWithShadow => Some(entry(cmp.reference.case.rows(), cmp.table, class)?),
+            GateMode::Emulated => entry(cmp.reference.case.rows(), cmp.table, class).ok(),
+        };
         outcomes.push(RunOutcome {
             name: name.to_string(),
             class,
-            entry: entry(cmp.reference.case.rows(), cmp.table, class)?,
+            entry: row,
             overridden: overridden(gpu_config(name)?, cmp.test.model.engine_config()),
             prompts: Vec::new(),
             prefill: None,
@@ -1004,7 +1053,7 @@ pub(super) fn tail_without_boundary(name: &str, pi: usize, g: &ForcedLogits) -> 
 /// named here.
 pub(super) fn without_int8_kernels(on: ForcedOn, class: PathClass, g: &ForcedLogits) -> bool {
     let has_int8 = match &g.precision {
-        Some(p) => [&p.prefill, &p.decode]
+        Some(p) => [&p.prefill, &p.decode, &p.denoise]
             .iter()
             .any(|ph| ph.linear.iter().any(|m| m.class() == MathClass::Int8)),
         None => g.i8_dot,

@@ -766,6 +766,8 @@ impl Checker<'_> {
                         pick: Pick::Along(&chosen[..m]),
                         route: None,
                         kv,
+                        denoise: &[],
+                        denoise_sc: None,
                     })
                     .with_context(|| format!("{at}, the reference along its tokens"))?;
                 self.along.push((seq, run));

@@ -353,6 +353,36 @@ pub(super) fn build_sc_embt(
     Ok(std::sync::Arc::from(buf))
 }
 
+/// How a denoise step obtains its previous canvas logits for self-conditioning.
+#[derive(Clone, Copy)]
+pub enum ScLogits<'a> {
+    /// Self-conditioning off (`sc_use = 0`, matching the reference's step-0 gate).
+    Off,
+    /// Self-conditioning on, reading the backend's kept ping slot on Vulkan and on an emulated
+    /// ping-path CPU backend (zero host upload; the slice may be empty on those paths past the
+    /// slot's first call), or the given `[C * vocab]` slice on the host and Metal paths.
+    Kept(&'a [f32]),
+    /// Self-conditioning on, writing the given `[C * vocab]` host logits into the backend's ping
+    /// read slot before executing (on Vulkan and emulated ping-path CPU) or using them directly on
+    /// host/Metal paths, so every side conditions on the exact same reference logits.
+    Supplied(&'a [f32]),
+}
+
+impl<'a> ScLogits<'a> {
+    /// Whether this step self-conditions.
+    pub(crate) fn is_on(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// The host slice when self-conditioning is on, or `None` when [`Self::Off`].
+    pub(crate) fn slice(self) -> Option<&'a [f32]> {
+        match self {
+            Self::Off => None,
+            Self::Kept(s) | Self::Supplied(s) => Some(s),
+        }
+    }
+}
+
 /// DiffusionGemma canvas-denoise request (see docs/models/diffusion-gemma.md): short-circuits
 /// `generate_dense_backend` into ONE forward over the `canvas_tokens.len()` canvas rows, reusing
 /// the session's already-prefilled prompt KV (rows `0..P`, `P = state.cached.len()` — the prior
@@ -361,11 +391,8 @@ pub(super) fn build_sc_embt(
 pub struct DenoiseReq<'a> {
     pub canvas_tokens: &'a [u32],
     /// Previous step's raw (pre-softmax, post-softcap) canvas logits `[C * vocab]`, for self-
-    /// conditioning. `None` = SC off (`sc_use = 0`, matching the reference's step-0 gate).
-    /// On Vulkan (`dyn_sc`) the VALUES are only ever read when `!dyn_sc` (the length
-    /// check below is scoped accordingly) — on the Vulkan ping path this is `Some` purely as a
-    /// presence marker (see `EbReduced`'s doc), so it may be a placeholder slice of any length.
-    pub sc_logits: Option<&'a [f32]>,
+    /// conditioning ([`ScLogits`]).
+    pub sc_logits: ScLogits<'a>,
     /// Self-conditioning softmax temperature divisor (`probs = softmax(sc_logits · temp_inv)`).
     /// Unused when `sc_logits` is `None`.
     pub temp_inv: f32,

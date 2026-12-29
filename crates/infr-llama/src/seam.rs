@@ -57,8 +57,8 @@ pub use runner::{
     refuse_unimplemented_arch, refuse_unimplemented_arch_on,
 };
 pub(crate) use runner::{generate_dense_backend, is_norm_weight, widen_to_f32_bytes};
-pub(crate) use sc::DenoiseReq;
 pub use sc::{DenoiseOutcome, EbReduced};
+pub(crate) use sc::{DenoiseReq, ScLogits};
 pub(crate) use weights::SeamKv;
 
 #[cfg(test)]
@@ -89,7 +89,8 @@ pub(crate) use forced::relabel_refusal;
 #[cfg(test)]
 use forced::resumed_at_boundary;
 pub use forced::{
-    EmulationRefused, ForcedLogits, ForcedOn, GraphShape, GreedyTail, PrefillHead, forced_want_ctx,
+    DenoiseStep, EmulationRefused, ForcedLogits, ForcedOn, GraphShape, GreedyTail, PrefillHead,
+    forced_want_ctx,
 };
 pub(crate) use forced::{forced_ctx_vulkan, forced_run_cpu, forced_run_vulkan, greedy_tail_vulkan};
 use host_tier::{

@@ -27,7 +27,9 @@ pub use evaluate::{
     Comparison, EmulatedOutcome, Evaluation, GateMode, RunOutcome, Scored, evaluate_with,
     evaluate_with_emulation, score_routing, try_score, try_score_phases,
 };
-pub use reference::{Reference, forced, forced_along, forced_reference, forced_with};
+pub use reference::{
+    Reference, forced, forced_along, forced_along_with_denoise, forced_reference, forced_with,
+};
 pub(super) use runs::entry;
 pub use runs::{
     FileIdentity, RopeRuns, capacity_verdict, check_file, deep_runs_for, runs_for, runs_under_rope,
@@ -37,7 +39,7 @@ pub use verdict::{Verdict, ask_on, check, check_cached, check_on};
 use super::table::DEEP_TABLE;
 use super::{Entry, TABLE};
 use crate::SeamModel;
-use crate::seam::PrefillHead;
+use crate::seam::{DenoiseStep, PrefillHead};
 use anyhow::{Context, Result};
 
 /// One thing an evaluation reports while it runs.
@@ -152,6 +154,12 @@ pub struct Case {
     /// Which prompts are also scored against the emulated CPU reference. Every prompt is scored
     /// against the rows, and generated from by the greedy check, whichever this names.
     pub emulated_prompts: EmulatedPrompts,
+    /// Canvas denoise steps run after each prompt's prefill and frontier step (block-diffusion
+    /// models only; empty for autoregressive models).
+    pub denoise: Vec<DenoiseStep>,
+    /// Gate on the emulated reference's computed bounds ([`GateMode::Emulated`]) alone, without
+    /// requiring a measured row in [`TABLE`].
+    pub emulated_only: bool,
 }
 
 /// Which of a case's [`prompts`](Case::prompts) are scored against the emulated CPU reference.
@@ -210,6 +218,8 @@ impl Case {
             tail: None,
             deep_emulate: false,
             emulated_prompts: EmulatedPrompts::All,
+            denoise: Vec::new(),
+            emulated_only: false,
         })
     }
 

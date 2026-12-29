@@ -20,6 +20,8 @@ fn with_checker(
         tail: None,
         deep_emulate: false,
         emulated_prompts: Default::default(),
+        denoise: Vec::new(),
+        emulated_only: false,
     };
     let reference = Reference::new(&test).expect("the reference of no prompt");
     let mut log = |_: Event<'_>| {};
@@ -90,6 +92,7 @@ fn nothing_stepped() -> ForcedLogits {
         logits: Vec::new(),
         vocab: 1,
         prefill_rows: 0,
+        denoise_rows: 0,
         seq: Vec::new(),
         kernels: Vec::new(),
         i8_dot: false,

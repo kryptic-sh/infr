@@ -29,6 +29,7 @@ pub fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
     let u = |out: &mut Vec<u8>, v: u64| out.extend_from_slice(&v.to_le_bytes());
     u(&mut out, f.vocab as u64);
     u(&mut out, f.prefill_rows as u64);
+    u(&mut out, f.denoise_rows as u64);
     u(&mut out, f.chunk_starts.len() as u64);
     for &p in &f.chunk_starts {
         u(&mut out, p as u64);
@@ -81,6 +82,7 @@ pub fn decode(b: &[u8]) -> Result<ForcedLogits> {
     let mut r = Reader(b);
     let vocab = r.usize()?;
     let prefill_rows = r.usize()?;
+    let denoise_rows = r.usize()?;
     let n = r.usize()?;
     let chunk_starts = (0..n).map(|_| r.usize()).collect::<Result<_>>()?;
     let n = r.usize()?;
@@ -123,17 +125,17 @@ pub fn decode(b: &[u8]) -> Result<ForcedLogits> {
         t => bail!("ubatch tag {t}"),
     };
     ensure!(r.0.is_empty(), "{} bytes past the end", r.0.len());
-    // What the gate slices a run by: a row per position, the prefill's rows among them, a token fed
-    // for every decode step, and every position inside the sequence.
+    // What the gate slices a run by: a row per position, the prefill's and denoise's rows among
+    // them, a token fed for every decode step, and every non-denoise position inside the sequence.
+    let decode_end = positions.len().checked_sub(denoise_rows);
     ensure!(
         positions.len().checked_mul(vocab) == Some(logits.len())
-            && positions
-                .len()
-                .checked_sub(prefill_rows)
+            && decode_end
+                .and_then(|end| end.checked_sub(prefill_rows))
                 .is_some_and(|steps| steps <= seq.len())
-            && positions.iter().all(|&p| p < seq.len()),
-        "the run's rows do not fit: {} positions, {prefill_rows} of them prefilled, {vocab} \
-         logits a row, {} logits, {} tokens",
+            && decode_end.is_some_and(|end| positions[..end].iter().all(|&p| p < seq.len())),
+        "the run's rows do not fit: {} positions, {prefill_rows} of them prefilled, \
+         {denoise_rows} denoised, {vocab} logits a row, {} logits, {} tokens",
         positions.len(),
         logits.len(),
         seq.len()
@@ -143,6 +145,7 @@ pub fn decode(b: &[u8]) -> Result<ForcedLogits> {
         logits,
         vocab,
         prefill_rows,
+        denoise_rows,
         seq,
         kernels: Vec::new(),
         i8_dot: false,

@@ -6,7 +6,7 @@ use super::{
     Case, DEEP_CANARY_TOKENS, EmulatedOutcome, Event, Log, N_DECODE, Scored, score_routing,
     try_score_phases,
 };
-use crate::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
+use crate::seam::{DenoiseStep, ForcedLogits, ForcedOn, PrefillHead, Routing};
 use crate::tolerance::emulated_runs;
 use crate::tolerance::offsets::OffsetPhase;
 use crate::tolerance::oracle::{Oracle, Query, RefCache};
@@ -58,12 +58,34 @@ pub fn forced_along(
     reference: &ForcedLogits,
     route: Option<&Routing>,
 ) -> Result<ForcedLogits> {
-    let steps = reference.positions.len() - reference.prefill_rows;
+    forced_along_with_denoise(model, on, edit, head, reference, route, &[])
+}
+
+/// [`forced_along`] followed by canvas `denoise` steps, each conditioned on `reference`'s previous
+/// step logits via [`ScLogits::Supplied`](crate::seam::ScLogits::Supplied).
+pub fn forced_along_with_denoise(
+    model: &SeamModel,
+    on: ForcedOn,
+    edit: impl FnOnce(&mut EngineConfig),
+    head: PrefillHead,
+    reference: &ForcedLogits,
+    route: Option<&Routing>,
+    denoise: &[DenoiseStep],
+) -> Result<ForcedLogits> {
+    let steps = reference.decode_rows();
     let p = reference.seq.len() - steps;
     let got = model
-        .forced_logits(on, edit, &reference.seq[..p], steps, head, route, |s, _| {
-            reference.seq[p + s]
-        })
+        .forced_logits_with_denoise(
+            on,
+            edit,
+            &reference.seq[..p],
+            steps,
+            head,
+            route,
+            denoise,
+            reference.denoise_logits(),
+            |s, _| reference.seq[p + s],
+        )
         .with_context(|| format!("forced run on {on:?}"))?;
     check_along(on, head, reference, got)
 }
@@ -145,11 +167,13 @@ impl<'a> Reference<'a> {
                 canaried = true;
             }
         }
+        let n_steps = if case.denoise.is_empty() { N_DECODE } else { 1 };
         for (pi, ids) in case.prompts.iter().enumerate() {
             let q = Query {
                 head: case.head(ids),
-                ..Query::greedy(ids, N_DECODE)
-            };
+                ..Query::greedy(ids, n_steps)
+            }
+            .with_denoise(&case.denoise, None);
             let (run, hit) = oracle.lookup(&q)?;
             if hit {
                 served.push(pi);
@@ -164,8 +188,9 @@ impl<'a> Reference<'a> {
             let ids = &case.prompts[pi];
             let q = Query {
                 head: case.head(ids),
-                ..Query::greedy(ids, N_DECODE)
-            };
+                ..Query::greedy(ids, n_steps)
+            }
+            .with_denoise(&case.denoise, None);
             oracle.canary(&q, &runs[pi])?;
         }
         Ok(Self { case, runs, oracle })
@@ -182,11 +207,14 @@ impl<'a> Reference<'a> {
     /// oracle.
     pub fn along_kv(&self, run: &ForcedLogits, kv: (&str, &str)) -> Result<ForcedLogits> {
         let on = ForcedOn::CpuReference;
-        let steps = run.positions.len() - run.prefill_rows;
+        let steps = run.decode_rows();
         let head = self.case.head(&run.seq[..run.seq.len() - steps]);
         let got = self
             .oracle
-            .run(&Query::along(run, head, run.routing.as_ref(), Some(kv)))
+            .run(
+                &Query::along(run, head, run.routing.as_ref(), Some(kv))
+                    .with_denoise(&self.case.denoise, run.denoise_logits()),
+            )
             .with_context(|| format!("forced run on {on:?}"))?;
         check_along(on, head, run, got)
     }
@@ -238,6 +266,7 @@ impl<'a> Reference<'a> {
             ShadowClass::near_tie_for_phase(report, OffsetPhase::First),
             ShadowClass::near_tie_for_phase(report, OffsetPhase::Prefill),
             ShadowClass::near_tie_for_phase(report, OffsetPhase::Decode),
+            ShadowClass::near_tie_for_phase(report, OffsetPhase::Denoise),
         );
         let route_share = ShadowClass::route_near_tie_share(report);
         match table(report) {
@@ -324,12 +353,13 @@ impl<'a> Reference<'a> {
         g: &ForcedLogits,
         emulation: Emulation,
         kv: Option<(&str, &str)>,
-        (near_first, near_prefill, near_decode): (f64, f64, f64),
+        (near_first, near_prefill, near_decode, near_denoise): (f64, f64, f64, f64),
         route_share: f64,
     ) -> Result<EmulatedOutcome> {
-        let steps = r.positions.len() - r.prefill_rows;
+        let steps = r.decode_rows();
         let head = self.case.head(&r.seq[..r.seq.len() - steps]);
-        let q = Query::along(r, head, r.routing.as_ref(), kv);
+        let q = Query::along(r, head, r.routing.as_ref(), kv)
+            .with_denoise(&self.case.denoise, r.denoise_logits());
         // The floor's orders only feed the floor, which only some classes take.
         let floored = g
             .precision
@@ -342,17 +372,27 @@ impl<'a> Reference<'a> {
         let mut pairs = Vec::new();
         for (i, (a_order, a)) in runs.floor.iter().enumerate() {
             for (b_order, b) in &runs.floor[i + 1..] {
-                let scored = try_score_phases(a, b, near_first, near_prefill, near_decode)
-                    .map_err(|e| anyhow!("the emulated summation orders cannot be scored: {e}"))?;
+                let scored =
+                    try_score_phases(a, b, near_first, near_prefill, near_decode, near_denoise)
+                        .map_err(|e| {
+                            anyhow!("the emulated summation orders cannot be scored: {e}")
+                        })?;
                 pairs.push(((*a_order, *b_order), scored));
             }
         }
         let floor = OrderFloor::from_pairs(pairs.iter().map(|(pair, s)| (*pair, s)));
         let run = runs.reference();
-        let scored = try_score_phases(run, g, near_first, near_prefill, near_decode)
+        let scored = try_score_phases(run, g, near_first, near_prefill, near_decode, near_denoise)
             .map_err(|e| anyhow!("the emulated run cannot be scored: {e}"))?;
-        let offset = try_score_phases(reference_run, run, near_first, near_prefill, near_decode)
-            .map_err(|e| anyhow!("the emulated reference offset cannot be scored: {e}"))?;
+        let offset = try_score_phases(
+            reference_run,
+            run,
+            near_first,
+            near_prefill,
+            near_decode,
+            near_denoise,
+        )
+        .map_err(|e| anyhow!("the emulated reference offset cannot be scored: {e}"))?;
         let f32_offset = runs
             .f32_forward_beside_computed()
             .map(|forward| {
@@ -362,6 +402,7 @@ impl<'a> Reference<'a> {
                     near_first,
                     near_prefill,
                     near_decode,
+                    near_denoise,
                 )
                 .map(Box::new)
             })

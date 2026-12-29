@@ -321,14 +321,51 @@ class ScoreGateLog(unittest.TestCase):
                 self.assertEqual(done.returncode, status, done.stdout + done.stderr)
                 self.assertIn(said, done.stdout)
 
-    def test_a_canvas_phase_is_refused_not_ignored(self):
-        for line in ("denoise: Int8 MIXED; linear F32 Int8/b32; KV F16", "denoise: no tagged op"):
-            with self.subTest(line):
-                log, n = re.subn(r"(?m)^(\s*)decode: .*$", rf"\g<0>\n\g<1>{line}", PURE)
-                self.assertEqual(n, 1)
-                done = run(log)
-                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
-                self.assertIn("a canvas phase", done.stderr)
+    def test_a_canvas_phase_is_scored_and_checked(self):
+        denoise_math = "denoise: F32; linear F32; attention F32; KV F16"
+        denoise_row = (
+            "      denoise  [F32] kl_max=1.0000e-6 (pos 0, offset=0.0000e0, bound=5.0000e-5, "
+            "floor=n/a) kl_mean=5.0000e-7 (offset=0.0000e0, bound=1.0000e-5) top1=16/16 "
+            "(near=0.25, widest=0.000) mixed=false"
+        )
+        # Pure denoise phase passes.
+        with_math, n = re.subn(r"(?m)^(\s*)decode: .*$", rf"\g<0>\n\g<1>{denoise_math}", PURE)
+        self.assertEqual(n, 1)
+        whole = with_math.rstrip("\n") + "\n" + denoise_row + "\n\n"
+        done = run(whole)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("4 phases scored: 4 pass", done.stdout)
+
+        # Mixed denoise phase over its finest type's floor fails.
+        mixed = edit(
+            edit(
+                edit(
+                    whole,
+                    denoise_math,
+                    "denoise: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16",
+                ),
+                "denoise  [F32] kl_max=1.0000e-6 (pos 0, offset=0.0000e0, bound=5.0000e-5",
+                "denoise  [Int8] kl_max=1.0000e-4 (pos 0, offset=0.0000e0, bound=1.0000e-2",
+            ),
+            "top1=16/16 (near=0.25, widest=0.000) mixed=false",
+            "top1=16/16 (near=1.50, widest=0.000) mixed=true",
+        )
+        done = run(mixed)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("FAIL: kl_max", done.stdout)
+
+        # Precision block with denoise but missing denoise phase line is damaged (exit 2).
+        done = run(with_math)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+
+        # `denoise: no tagged op` expects no denoise phase line.
+        empty, n = re.subn(
+            r"(?m)^(\s*)decode: .*$", r"\g<0>\n\g<1>denoise: no tagged op", PURE
+        )
+        self.assertEqual(n, 1)
+        done = run(empty)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("3 phases scored: 3 pass", done.stdout)
 
     def test_a_damaged_log_is_never_a_pass(self):
         for name, log in DAMAGED.items():

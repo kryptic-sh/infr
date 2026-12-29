@@ -152,6 +152,28 @@ impl SeamModel {
         route: Option<&crate::seam::Routing>,
         next: impl FnMut(usize, &[f32]) -> u32,
     ) -> Result<crate::seam::ForcedLogits> {
+        self.forced_logits_with_denoise(on, edit, prompt, n_steps, head, route, &[], None, next)
+    }
+
+    /// [`forced_logits`](Self::forced_logits) followed by canvas `denoise` steps on the same
+    /// session. When `denoise_sc` is `Some`, step `k >= 1` conditions on the supplied reference
+    /// logits of step `k - 1` (writing them into Vulkan's `sc_ping` read slot) instead of its own.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a separate input of the run"
+    )]
+    pub fn forced_logits_with_denoise(
+        &self,
+        on: crate::seam::ForcedOn,
+        edit: impl FnOnce(&mut crate::EngineConfig),
+        prompt: &[u32],
+        n_steps: usize,
+        head: crate::seam::PrefillHead,
+        route: Option<&crate::seam::Routing>,
+        denoise: &[crate::seam::DenoiseStep],
+        denoise_sc: Option<&[f32]>,
+        next: impl FnMut(usize, &[f32]) -> u32,
+    ) -> Result<crate::seam::ForcedLogits> {
         let mut ec = (*self.ecfg).clone();
         edit(&mut ec);
         let ec = std::sync::Arc::new(ec);
@@ -175,15 +197,17 @@ impl SeamModel {
                     n_steps,
                     head,
                     route,
+                    denoise,
+                    denoise_sc,
                     next,
                 )
             }
             crate::seam::ForcedOn::Vulkan => crate::seam::forced_run_vulkan(
-                g, c, &ec, embd, ple, prompt, n_steps, head, route, next,
+                g, c, &ec, embd, ple, prompt, n_steps, head, route, denoise, denoise_sc, next,
             ),
             #[cfg(target_os = "macos")]
             crate::seam::ForcedOn::Metal => crate::seam::forced_run_metal(
-                g, c, &ec, embd, ple, prompt, n_steps, head, route, next,
+                g, c, &ec, embd, ple, prompt, n_steps, head, route, denoise, denoise_sc, next,
             ),
             #[cfg(not(target_os = "macos"))]
             crate::seam::ForcedOn::Metal => Err(anyhow!("the Metal backend runs on macOS only")),
@@ -210,6 +234,38 @@ impl SeamModel {
         route: Option<&crate::seam::Routing>,
         next: impl FnMut(usize, &[f32]) -> u32,
     ) -> Result<crate::seam::ForcedLogits> {
+        self.forced_logits_emulated_with_denoise(
+            emulation,
+            shape,
+            edit,
+            prompt,
+            n_steps,
+            head,
+            route,
+            &[],
+            None,
+            next,
+        )
+    }
+
+    /// [`forced_logits_emulated`](Self::forced_logits_emulated) followed by canvas `denoise` steps.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a separate input of the run"
+    )]
+    pub fn forced_logits_emulated_with_denoise(
+        &self,
+        emulation: std::sync::Arc<infr_cpu::emulation::Emulation>,
+        shape: crate::seam::GraphShape,
+        edit: impl FnOnce(&mut crate::EngineConfig),
+        prompt: &[u32],
+        n_steps: usize,
+        head: crate::seam::PrefillHead,
+        route: Option<&crate::seam::Routing>,
+        denoise: &[crate::seam::DenoiseStep],
+        denoise_sc: Option<&[f32]>,
+        next: impl FnMut(usize, &[f32]) -> u32,
+    ) -> Result<crate::seam::ForcedLogits> {
         let mut ec = (*self.ecfg).clone();
         edit(&mut ec);
         crate::seam::forced_run_cpu(
@@ -224,6 +280,8 @@ impl SeamModel {
             n_steps,
             head,
             route,
+            denoise,
+            denoise_sc,
             next,
         )
     }

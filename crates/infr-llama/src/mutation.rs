@@ -49,6 +49,9 @@ pub enum Planted {
     /// flipped. Every sampled token is already out and none changes; what the generation leaves
     /// in the KV cache does.
     ReplayRewritesLastRow,
+    /// Every [`AttnMask::Canvas`] lower bound is shifted up by 1, dropping the oldest visible key
+    /// in the canvas attention while leaving causal prefill and decode untouched.
+    CanvasMaskShifted,
 }
 
 impl Planted {
@@ -149,11 +152,15 @@ pub(crate) fn drop_last_mla_key(
     }
 }
 
-/// The mask an attention is built with: `mask`, or for [`Planted::FullAttentionWindow`] a
-/// full-attention layer's causal mask narrowed to the planted window.
+/// The mask an attention is built with: `mask`, for [`Planted::FullAttentionWindow`] a
+/// full-attention layer's causal mask narrowed to the planted window, or for
+/// [`Planted::CanvasMaskShifted`] a canvas mask whose lower bound is shifted up by 1.
 pub(crate) fn attention_mask(c: &Config, mask: AttnMask) -> AttnMask {
     match (c.planted, mask) {
         (Some(Planted::FullAttentionWindow(w)), AttnMask::Causal) => AttnMask::SlidingWindow(w),
+        (Some(Planted::CanvasMaskShifted), AttnMask::Canvas { lo }) => {
+            AttnMask::Canvas { lo: lo + 1 }
+        }
         _ => mask,
     }
 }

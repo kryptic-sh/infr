@@ -4,7 +4,7 @@ use super::{SessionBufs, bind_layer_io, upload_step_inputs, validate_token_ids};
 use crate::seam::TokenEmbd;
 use crate::seam::routing::{RouteBufs, RouteTap};
 use crate::seam::sc::{
-    DenoiseCache, DenoiseReq, EbPlan, SelfCondWeights, build_sc_embt, diffusion_self_cond,
+    DenoiseCache, DenoiseReq, EbPlan, ScLogits, SelfCondWeights, build_sc_embt, diffusion_self_cond,
 };
 use crate::{Config, EngineConfig, GenStats};
 use anyhow::{Result as AResult, anyhow};
@@ -66,7 +66,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
         tap.check_canvas(cx.c, cc)?;
     }
     let _phase = DenoisePhase::enter(cx.be);
-    let mode = sc_mode(cx.be, cx.req.sc_logits.is_some());
+    let mode = sc_mode(cx.be, cx.req.sc_logits.is_on());
     let (plan_sc, use_ping, dyn_sc) = (mode.plan_sc(), mode.use_ping(), mode.dyn_sc());
     prepare_sc_ping(&mut cx, mode, cc)?;
 
@@ -157,10 +157,15 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     if plan_sc {
         if dyn_sc {
             // Vulkan perf: the SC input is the OTHER ping slot (this call's write target is
-            // the opposite one — see `sc_ping`'s doc) — already GPU-resident, no upload. Only
-            // the 4-byte temp_inv scalar moves host->device this step.
+            // the opposite one — see `sc_ping`'s doc). Production (`ScLogits::Kept`) reads the
+            // already GPU-resident slot with no upload; `ScLogits::Supplied` writes the caller's
+            // reference logits there so every side conditions on the same distribution.
             let ping = sc_ping.as_ref().expect("allocated above");
             let read_idx = 1 - *sc_ping_write;
+            if let ScLogits::Supplied(supplied) = req.sc_logits {
+                be.upload(ping[read_idx].as_ref(), bytemuck::cast_slice(supplied))
+                    .map_err(|e| anyhow!("{e}"))?;
+            }
             let temp_inv_buf = sc_temp_inv_buf.as_ref().expect("allocated above");
             be.upload(temp_inv_buf.as_ref(), &req.temp_inv.to_le_bytes())
                 .map_err(|e| anyhow!("{e}"))?;
@@ -373,15 +378,16 @@ fn sc_mode(be: &dyn Backend, sc: bool) -> ScMode {
 /// Make the ping pair and the `temp_inv` buffer ready for a `cc`-row canvas, where this call
 /// uses them.
 fn prepare_sc_ping(cx: &mut DenoiseCtx<'_, '_, '_>, mode: ScMode, cc: usize) -> AResult<()> {
-    let (plan_sc, use_ping) = (mode.plan_sc(), mode.use_ping());
+    let use_ping = mode.use_ping();
     let DenoiseCtx { be, c, ref req, .. } = *cx;
     let (sc_ping, sc_ping_write) = (&mut *cx.sc_ping, &*cx.sc_ping_write);
     let sc_temp_inv_buf = &mut *cx.sc_temp_inv_buf;
     let ping_bytes = cc * c.vocab * 4;
     // A canvas whose length changed has no previous step to self-condition on: the pair
-    // holds the old canvas's logits, in the old canvas's layout.
+    // holds the old canvas's logits, in the old canvas's layout. Supplied logits overwrite the
+    // read slot after reallocation, so they do not depend on the old pair.
     if use_ping
-        && plan_sc
+        && matches!(req.sc_logits, ScLogits::Kept(_))
         && sc_ping
             .as_ref()
             .is_some_and(|p| p[0].len_bytes() != ping_bytes)
@@ -402,20 +408,18 @@ fn prepare_sc_ping(cx: &mut DenoiseCtx<'_, '_, '_>, mode: ScMode, cc: usize) -> 
                         .map_err(|e| anyhow!("{e}"))?,
                 ),
             };
-            if plan_sc {
+            if let ScLogits::Kept(seed) = req.sc_logits {
                 // Defensive seed: this is the FIRST denoise call ever on this slot and it
                 // ALREADY wants self-conditioning, so the ping slot we're about to read from is
                 // freshly zero-initialized, not real data. Every actual caller
-                // (`diffusion_generate`'s `denoise_block`) resets `sc_logits` to `None` at the
+                // (`diffusion_generate`'s `denoise_block`) resets `sc_logits` to `Off` at the
                 // start of every block, so production traffic never takes this branch past the
                 // very first call ever — seed it once from the host slice the caller gave us so
-                // a hypothetical caller that DOESN'T reset stays correct too.
+                // a hypothetical caller that DOESN'T reset stays correct too. (`ScLogits::Supplied`
+                // uploads into `ping[read_idx]` on every call in `denoise_forward`.)
                 let read_idx = 1 - *sc_ping_write;
-                be.upload(
-                    pair[read_idx].as_ref(),
-                    bytemuck::cast_slice(req.sc_logits.expect("plan_sc implies sc_on")),
-                )
-                .map_err(|e| anyhow!("{e}"))?;
+                be.upload(pair[read_idx].as_ref(), bytemuck::cast_slice(seed))
+                    .map_err(|e| anyhow!("{e}"))?;
             }
             if temp_inv.is_some() {
                 *sc_temp_inv_buf = temp_inv;
@@ -468,13 +472,14 @@ fn canvas_inputs<'a>(cx: &mut DenoiseCtx<'a, '_, '_>, mode: ScMode) -> AResult<C
     // upload in `denoise_forward`. Vulkan's `dyn_sc` path never populates this — see
     // `ScMode::Ping`.
     let mut sc_logits_host: Option<Vec<f32>> = None;
-    if let Some(sc_logits) = req.sc_logits {
-        // On the Vulkan `dyn_sc` ping path the VALUES here are never read (the
-        // previous step's raw logits are already GPU-resident in `sc_ping` — see
+    if let Some(sc_logits) = req.sc_logits.slice() {
+        // On the Vulkan `dyn_sc` ping path with `ScLogits::Kept` the VALUES here are never read
+        // (the previous step's raw logits are already GPU-resident in `sc_ping` — see
         // `ScMode::Ping`), so `sc_logits` may be a placeholder slice when the GPU reducer
-        // produced the previous step's outcome (no full `[C,vocab]` host buffer to hand back).
-        // Only enforce the real shape where the values actually get read below.
-        if !dyn_sc && sc_logits.len() != cc * c.vocab {
+        // produced the previous step's outcome. Enforce the exact shape whenever the slice is
+        // actually read: on non-ping paths, or on the ping path with `ScLogits::Supplied`.
+        let needs_shape = !dyn_sc || matches!(req.sc_logits, ScLogits::Supplied(_));
+        if needs_shape && sc_logits.len() != cc * c.vocab {
             return Err(anyhow!(
                 "denoise: sc_logits length {} != {cc}*{} (canvas rows * vocab)",
                 sc_logits.len(),

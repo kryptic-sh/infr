@@ -572,7 +572,10 @@ pub(super) fn exl3_linear(
         LinearCall {
             dt: infr_core::DType::F16,
             w_off: 0,
-            ..call.with_weight(addr)
+            ..call.with_weight(QuantWeight {
+                addr,
+                buffer: Some(what),
+            })
         },
         pool,
         mmv_memo,

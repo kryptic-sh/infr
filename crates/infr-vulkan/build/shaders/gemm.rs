@@ -2238,18 +2238,112 @@ pub(super) const WARP: &[Entry] = &[
     // selection requires the device to enumerate the 8x8x16 f16 shape AND the `gemm.cm8`
     // tuning parameter (default OFF: Alchemist coopmat is a llama.cpp-documented regression;
     // the nc_mmq/nc_fma tiers stay the Arc default) — see `caps::select_f16_coopmat_shape`
-    // and the adapter's `cm8_ok`. Tile: NARROW_N+BM32 (BM=32, BN=128, BK=64) — the 8x8
+    // and the adapter's `cm8_gemm_ok`. Tile: NARROW_N+BM32 (BM=32, BN=128, BK=64) — the 8x8
     // fragments double CMS_M/CMS_N (2x4 = 8 frags/warp), so the wide 64x256 tile's 4x8 = 32
     // acc frags would blow the per-lane register budget; the small tile keeps 8 frags = the
     // default build's register footprint. -DWG_THREADS=128: pinned subgroup 16 (XMX/DPAS is
-    // SIMD16-native) x the warp math's required 8 subgroups. Hot k-quants + Q8_0 only (the
-    // field testers' model set); other formats keep the nc tier — extend after first A/B
-    // reports.
+    // SIMD16-native) x the warp math's required 8 subgroups.
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_f16_cm8",
+        &[
+            "-DFMT_F16",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_bf16_cm8",
+        &[
+            "-DFMT_BF16",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q4_0_cm8",
+        &[
+            "-DFMT_Q4_0",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q5_0_cm8",
+        &[
+            "-DFMT_Q5_0",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q5_1_cm8",
+        &[
+            "-DFMT_Q5_1",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q2k_cm8",
+        &[
+            "-DFMT_Q2K",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q3k_cm8",
+        &[
+            "-DFMT_Q3K",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
     (
         "native_gemm_warp",
         "native_gemm_warp_q4k_cm8",
         &[
             "-DFMT_Q4K",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q5k_cm8",
+        &[
+            "-DFMT_Q5K",
             "-DNARROW_N",
             "-DBM32",
             "-DCM_M=8",
@@ -2274,6 +2368,129 @@ pub(super) const WARP: &[Entry] = &[
         "native_gemm_warp_q8_0_cm8",
         &[
             "-DFMT_Q8_0",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq4nl_cm8",
+        &[
+            "-DFMT_IQ4NL",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq4xs_cm8",
+        &[
+            "-DFMT_IQ4XS",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_mxfp4_cm8",
+        &[
+            "-DFMT_MXFP4",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_nvfp4_cm8",
+        &[
+            "-DFMT_NVFP4",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q2_0_cm8",
+        &[
+            "-DFMT_Q2_0",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_pq2_0_cm8",
+        &[
+            "-DFMT_Q2_0",
+            "-DQ2_0_QK=128u",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q1_0_cm8",
+        &[
+            "-DFMT_Q1_0",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_pq1_0_cm8",
+        &[
+            "-DFMT_Q1_0",
+            "-DQ1_0_QK=64u",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_tq1_0_cm8",
+        &[
+            "-DFMT_TQ1_0",
+            "-DNARROW_N",
+            "-DBM32",
+            "-DCM_M=8",
+            "-DCM_N=8",
+            "-DWG_THREADS=128",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_ptq1_0_cm8",
+        &[
+            "-DFMT_TQ1_0",
+            "-DTQ1_0_QK=128",
             "-DNARROW_N",
             "-DBM32",
             "-DCM_M=8",

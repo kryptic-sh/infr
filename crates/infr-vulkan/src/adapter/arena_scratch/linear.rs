@@ -68,6 +68,7 @@ pub(super) fn collect_linear(
                 graph,
                 op_idx,
                 infr_core::DType::F16,
+                true,
                 0,
                 *x,
                 written_dst,
@@ -99,6 +100,7 @@ pub(super) fn collect_linear(
             graph,
             op_idx,
             dt,
+            !streamed,
             w_off,
             *x,
             written_dst,
@@ -138,6 +140,7 @@ fn collect_float_linear(
     graph: &Graph,
     op_idx: usize,
     dt: infr_core::DType,
+    resident_buf: bool,
     w_off: usize,
     x: TensorId,
     written_dst: TensorId,
@@ -163,6 +166,19 @@ fn collect_float_linear(
         env.tuning.gemm_quant_coopmat,
         coopmat,
     );
+    if is_f16
+        && cm8_gemm_ok(
+            env.caps,
+            &route_caps,
+            dt,
+            gemm_ok,
+            resident_buf,
+            in_f,
+            out_f,
+        )
+    {
+        return;
+    }
     let is_gemm = is_f16 && gemm_ok && route_caps.is_none() && env.caps.f16_coopmat();
     if is_gemm && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, env.vk) {
         if env.tuning.gemm_act_scale.is_row() {
@@ -315,12 +331,15 @@ fn collect_quant_linear(
         && !moe_verify_keep_float(env.tuning, graph, m)
         && out_f.is_multiple_of(64)
         && in_f.is_multiple_of(32);
-    let cm8_ok = gemm_ok
-        && resident_buf
-        && env.caps.f16_coopmat_8x8()
-        && out_f.is_multiple_of(128)
-        && in_f.is_multiple_of(64)
-        && crate::kernels::native_gemm_warp_cm8_build_spv(dt).is_some();
+    let cm8_ok = cm8_gemm_ok(
+        env.caps,
+        &route_caps,
+        dt,
+        gemm_ok,
+        resident_buf,
+        in_f,
+        out_f,
+    );
     let is_gemm = cm8_ok
         || (gemm_ok
             && route_caps.is_none()

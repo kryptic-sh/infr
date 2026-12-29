@@ -630,6 +630,8 @@ pub static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Exact("native_gemm_warp_f16"),
+            Stem::Exact("native_gemm_warp_f16_cm8"),
+            Stem::Exact("native_gemm_warp_f16_cm8_res"),
             Stem::Exact("native_gemm_warp_f16_fa"),
             Stem::Exact("native_gemm_warp_f16_srow"),
             Stem::Exact("native_gemm_warp_f16_fa_srow"),
@@ -728,6 +730,10 @@ pub static TABLE: &[Row] = &[
         stems: &[
             Stem::Exact("native_gemm_q2_0_srow"),
             Stem::Exact("native_gemm_pq2_0_srow"),
+            Stem::Exact("native_gemm_warp_q2_0_cm8"),
+            Stem::Exact("native_gemm_warp_q2_0_cm8_res"),
+            Stem::Exact("native_gemm_warp_pq2_0_cm8"),
+            Stem::Exact("native_gemm_warp_pq2_0_cm8_res"),
             Stem::Exact("native_gemm_warp_q2_0_ag_res"),
             Stem::Exact("native_gemm_warp_q2_0_ag_fa_res"),
             Stem::Exact("native_gemm_warp_q2_0_ag_srow"),
@@ -817,6 +823,8 @@ pub static TABLE: &[Row] = &[
             Stem::Prefix("native_gemm_warp_q6k"),
             Stem::Prefix("native_gemm_warp_q8_"),
             Stem::Exact("native_gemm_warp_bf16"),
+            Stem::Exact("native_gemm_warp_bf16_cm8"),
+            Stem::Exact("native_gemm_warp_bf16_cm8_res"),
             Stem::Exact("native_gemm_warp_bf16_fa"),
             Stem::Exact("native_gemm_warp_bf16_fa_res"),
             Stem::Exact("native_gemm_warp_bf16_res"),

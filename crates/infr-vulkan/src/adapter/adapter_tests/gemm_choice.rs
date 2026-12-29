@@ -3,9 +3,9 @@
 use super::*;
 
 /// `lower_op` sends an F16/F32 `Op::Linear` to `float_linear` ahead of the multi-row GEMV, the
-/// `_cm8` and int8 coopmat tiers and the native GEMV/GEMM arms. That order is only free while
-/// none of them has a float build: a float build added to one of them would be skipped, not
-/// taken, and this is where that shows.
+/// int8 coopmat tier and the native GEMV/GEMM arms. `F16` now carries a `_cm8` build wired
+/// directly into `float_linear` / `fused_prefill_gemm`, while `F32` has none and neither float
+/// format has a build in the quantized-only tiers below.
 #[test]
 fn float_weights_skip_native_tiers() {
     use infr_core::DType::{F16, F32};
@@ -20,14 +20,125 @@ fn float_weights_skip_native_tiers() {
             "{dt:?}"
         );
         assert!(
-            crate::kernels::native_gemm_warp_cm8_build_spv(dt).is_none(),
-            "{dt:?}"
-        );
-        assert!(
             i8cm_kq_choice(dt, 512, 4096, 4096, 0, 96, 2).is_none(),
             "{dt:?}"
         );
         assert!(crate::linear::dense_stream_supported(dt), "{dt:?}");
+    }
+    assert!(
+        crate::kernels::native_gemm_warp_cm8_build_spv(F16).is_some(),
+        "F16 has a _cm8 build routed through float_linear"
+    );
+    assert!(
+        crate::kernels::native_gemm_warp_cm8_build_spv(F32).is_none(),
+        "F32 has no _cm8 build"
+    );
+}
+
+/// The 8x8x16 `_cm8` cooperative-matrix tier (Intel Arc/Xe2 XMX) covers all 21 supported formats
+/// with paired plain + `_res` SPIR-V modules, and `cm8_gemm_ok` gates on 8x8x16 capability,
+/// resident weight buffer, `route_caps`, shape divisibility (`in_f % 64`, `out_f % 128`), and
+/// supported dtype without needing an Xe2 GPU.
+#[test]
+fn cm8_gemm_ok_routes_all_supported_formats_and_gates_caps_and_shape() {
+    use infr_core::DType::*;
+    use infr_core::backend::{COOPMAT_TILE_8, COOPMAT_TILE_16, Capabilities};
+
+    let supported = [
+        (F16, "native_gemm_warp_f16_cm8"),
+        (Bf16, "native_gemm_warp_bf16_cm8"),
+        (Q4_0, "native_gemm_warp_q4_0_cm8"),
+        (Q5_0, "native_gemm_warp_q5_0_cm8"),
+        (Q5_1, "native_gemm_warp_q5_1_cm8"),
+        (Q2K, "native_gemm_warp_q2k_cm8"),
+        (Q3K, "native_gemm_warp_q3k_cm8"),
+        (Q4K, "native_gemm_warp_q4k_cm8"),
+        (Q5K, "native_gemm_warp_q5k_cm8"),
+        (Q6K, "native_gemm_warp_q6k_cm8"),
+        (Q8_0, "native_gemm_warp_q8_0_cm8"),
+        (Iq4Nl, "native_gemm_warp_iq4nl_cm8"),
+        (Iq4Xs, "native_gemm_warp_iq4xs_cm8"),
+        (Mxfp4, "native_gemm_warp_mxfp4_cm8"),
+        (Nvfp4, "native_gemm_warp_nvfp4_cm8"),
+        (Q2_0, "native_gemm_warp_q2_0_cm8"),
+        (Pq2_0, "native_gemm_warp_pq2_0_cm8"),
+        (Q1_0, "native_gemm_warp_q1_0_cm8"),
+        (Pq1_0, "native_gemm_warp_pq1_0_cm8"),
+        (Tq1_0, "native_gemm_warp_tq1_0_cm8"),
+        (Ptq1_0, "native_gemm_warp_ptq1_0_cm8"),
+    ];
+    let unsupported = [
+        F32, Q4_1, Tq2_0, Iq1S, Iq1M, Iq2Xxs, Iq2Xs, Iq2S, Iq3Xxs, Iq3S,
+    ];
+
+    let caps_cm8 = Capabilities {
+        coopmat_f16: Some(COOPMAT_TILE_8),
+        ..Capabilities::default()
+    };
+    let caps_cm16 = Capabilities {
+        coopmat_f16: Some(COOPMAT_TILE_16),
+        ..Capabilities::default()
+    };
+    let caps_none = Capabilities::default();
+
+    for (dt, expected_stem) in supported {
+        let (name, spv) = crate::kernels::native_gemm_warp_cm8_build_spv(dt)
+            .unwrap_or_else(|| panic!("{dt:?} missing _cm8 build"));
+        assert_eq!(name, expected_stem, "{dt:?}");
+        assert!(!spv.is_empty(), "{dt:?} _cm8 spv empty");
+
+        let (res_name, res_spv) = crate::kernels::native_gemm_warp_cm8_res_build_spv(dt)
+            .unwrap_or_else(|| panic!("{dt:?} missing _cm8_res build"));
+        assert_eq!(res_name, format!("{expected_stem}_res"), "{dt:?}");
+        assert!(!res_spv.is_empty(), "{dt:?} _cm8_res spv empty");
+
+        let route_on = gemm_route_caps(&caps_cm8, dt, true, true, true);
+        assert!(route_on.is_none(), "{dt:?}");
+        assert!(
+            cm8_gemm_ok(&caps_cm8, &route_on, dt, true, true, 256, 256),
+            "{dt:?} should route to _cm8 on 8x8x16 caps"
+        );
+        // Rejects 16x16x16, non-coopmat, streamed weight, gemm_ok=false, and unaligned shapes.
+        assert!(!cm8_gemm_ok(&caps_cm16, &None, dt, true, true, 256, 256));
+        assert!(!cm8_gemm_ok(&caps_none, &None, dt, true, true, 256, 256));
+        assert!(!cm8_gemm_ok(&caps_cm8, &None, dt, true, false, 256, 256));
+        assert!(!cm8_gemm_ok(&caps_cm8, &None, dt, false, true, 256, 256));
+        assert!(!cm8_gemm_ok(&caps_cm8, &None, dt, true, true, 96, 256));
+        assert!(!cm8_gemm_ok(&caps_cm8, &None, dt, true, true, 256, 192));
+
+        // Respects gemm.float_coopmat / gemm.quant_coopmat / coopmat=false via route_caps.
+        let is_float = matches!(dt, F16 | Bf16);
+        let route_off = gemm_route_caps(&caps_cm8, dt, !is_float, is_float, true);
+        assert!(route_off.is_some(), "{dt:?}");
+        assert!(
+            !cm8_gemm_ok(&caps_cm8, &route_off, dt, true, true, 256, 256),
+            "{dt:?} must respect route_caps disable"
+        );
+        let route_no_coopmat = gemm_route_caps(&caps_cm8, dt, true, true, false);
+        assert!(!cm8_gemm_ok(
+            &caps_cm8,
+            &route_no_coopmat,
+            dt,
+            true,
+            true,
+            256,
+            256
+        ));
+    }
+
+    for dt in unsupported {
+        assert!(
+            crate::kernels::native_gemm_warp_cm8_build_spv(dt).is_none(),
+            "{dt:?} should not have a _cm8 build"
+        );
+        assert!(
+            crate::kernels::native_gemm_warp_cm8_res_build_spv(dt).is_none(),
+            "{dt:?} should not have a _cm8_res build"
+        );
+        assert!(
+            !cm8_gemm_ok(&caps_cm8, &None, dt, true, true, 256, 256),
+            "{dt:?} should not route to _cm8"
+        );
     }
 }
 

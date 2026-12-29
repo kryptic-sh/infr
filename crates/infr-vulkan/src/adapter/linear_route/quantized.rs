@@ -146,16 +146,19 @@ pub(in crate::adapter) fn quant_linear(
     // true only when the device enumerates the 8x8x16 f16 shape AND `gemm.cm8` is on —
     // NEVER on RADV, which enumerates 16x16x16 and keeps the full tier below untouched).
     // Only `native_gemm_warp`'s `_cm8` builds exist at this shape: one fixed
-    // NARROW_N+BM32 tile (BN=128, BK=64 → n%128, k%64) over the hot k-quants + Q8_0.
-    // Anything it can't cover (dtype without a `_cm8` build, non-dividing shape) keeps
-    // falling to the nc_mmq/nc_fma tier — the Arc default this knob A/Bs against.
+    // NARROW_N+BM32 tile (BN=128, BK=64 → n%128, k%64). Anything it can't cover (dtype
+    // without a `_cm8` build, non-dividing shape, or coopmat disabled) keeps falling to
+    // the nc_mmq/nc_fma tier — the Arc default this knob A/Bs against.
     // Its kernel binds the weight as a descriptor, so a streamed slot (no buffer) never takes it.
-    let cm8_ok = gemm_ok
-        && w.buffer.is_some()
-        && be_.caps().f16_coopmat_8x8()
-        && out_f.is_multiple_of(128)
-        && in_f.is_multiple_of(64)
-        && crate::kernels::native_gemm_warp_cm8_build_spv(dt).is_some();
+    let cm8_ok = cm8_gemm_ok(
+        be_.caps(),
+        &route_caps,
+        dt,
+        gemm_ok,
+        w.buffer.is_some(),
+        in_f,
+        out_f,
+    );
     let is_gemm = cm8_ok
         || (gemm_ok
             && route_caps.is_none()
@@ -800,12 +803,7 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
         && !moe_verify_keep_float(tuning, graph, m)
         && out_f.is_multiple_of(64)
         && in_f.is_multiple_of(32);
-    let cm8_ok = gemm_ok
-        && resident_buf
-        && caps.f16_coopmat_8x8()
-        && out_f.is_multiple_of(128)
-        && in_f.is_multiple_of(64)
-        && crate::kernels::native_gemm_warp_cm8_build_spv(dt).is_some();
+    let cm8_ok = cm8_gemm_ok(caps, &route_caps, dt, gemm_ok, resident_buf, in_f, out_f);
     let is_gemm = cm8_ok
         || (gemm_ok && route_caps.is_none() && caps.f16_coopmat() && native_dense_supported(dt));
     let nc = nc_gemm_choice(nc_tier, graph, dt, gemm_ok, m, in_f, out_f, w_off);

@@ -1233,6 +1233,60 @@ native_gemm_warp_q8_0_srow
   3 ctor float16_t
   2 type float16_t
 
+native_gemm_warp_bf16_cm8
+native_gemm_warp_bf16_cm8_res
+native_gemm_warp_f16_cm8
+native_gemm_warp_f16_cm8_res
+native_gemm_warp_iq4nl_cm8
+native_gemm_warp_iq4nl_cm8_res
+native_gemm_warp_iq4xs_cm8
+native_gemm_warp_iq4xs_cm8_res
+native_gemm_warp_mxfp4_cm8
+native_gemm_warp_mxfp4_cm8_res
+native_gemm_warp_nvfp4_cm8
+native_gemm_warp_nvfp4_cm8_res
+native_gemm_warp_pq1_0_cm8
+native_gemm_warp_pq1_0_cm8_res
+native_gemm_warp_pq2_0_cm8
+native_gemm_warp_pq2_0_cm8_res
+native_gemm_warp_ptq1_0_cm8
+native_gemm_warp_ptq1_0_cm8_res
+native_gemm_warp_q1_0_cm8
+native_gemm_warp_q1_0_cm8_res
+native_gemm_warp_q2_0_cm8
+native_gemm_warp_q2_0_cm8_res
+native_gemm_warp_q2k_cm8
+native_gemm_warp_q2k_cm8_res
+native_gemm_warp_q3k_cm8
+native_gemm_warp_q3k_cm8_res
+native_gemm_warp_q4_0_cm8
+native_gemm_warp_q4_0_cm8_res
+native_gemm_warp_q4k_cm8
+native_gemm_warp_q4k_cm8_res
+native_gemm_warp_q5_0_cm8
+native_gemm_warp_q5_0_cm8_res
+native_gemm_warp_q5_1_cm8
+native_gemm_warp_q5_1_cm8_res
+native_gemm_warp_q5k_cm8
+native_gemm_warp_q5k_cm8_res
+native_gemm_warp_q6k_cm8
+native_gemm_warp_q6k_cm8_res
+native_gemm_warp_q8_0_cm8
+native_gemm_warp_q8_0_cm8_res
+native_gemm_warp_tq1_0_cm8
+native_gemm_warp_tq1_0_cm8_res
+  1 call unpackHalf2x16
+  1 const BK=64u
+  1 const BM=32u
+  1 const BN=128u
+  1 const THREADS=128
+  1 const WM=16u
+  1 const WN=32u
+  2 coopmat float
+  2 coopmat float16_t
+  3 ctor float16_t
+  2 type float16_t
+
 native_gemm_warp_bf16_fa
 native_gemm_warp_bf16_fa_res
 native_gemm_warp_bf16_fa_res_srow
@@ -1844,24 +1898,6 @@ native_gemm_warp_q4k_ag_fa_srow
   4 coopmat float
   2 coopmat float16_t
   1 ctor float16_t
-  2 type float16_t
-
-native_gemm_warp_q4k_cm8
-native_gemm_warp_q4k_cm8_res
-native_gemm_warp_q6k_cm8
-native_gemm_warp_q6k_cm8_res
-native_gemm_warp_q8_0_cm8
-native_gemm_warp_q8_0_cm8_res
-  1 call unpackHalf2x16
-  1 const BK=64u
-  1 const BM=32u
-  1 const BN=128u
-  1 const THREADS=128
-  1 const WM=16u
-  1 const WN=32u
-  2 coopmat float
-  2 coopmat float16_t
-  3 ctor float16_t
   2 type float16_t
 
 native_gemm_warp_q4k_n128_ag_bk32

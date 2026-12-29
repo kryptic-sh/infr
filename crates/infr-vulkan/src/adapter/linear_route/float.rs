@@ -1,8 +1,9 @@
 //! `Op::Linear` on an F16 or F32 weight.
 
-use super::coopmat_gemm::row_scale_f16_memo;
+use super::coopmat_gemm::{cm8_gemm_ok, row_scale_f16_memo};
 use super::nc_gemm::nc_prefill_gemm;
 use super::nc_tier::{NcTier, gemm_route_caps, nc_gemm_choice};
+use super::quantized::QuantWeight;
 use super::tiled::with_padded_dst;
 use super::*;
 
@@ -43,7 +44,7 @@ use super::*;
 /// `buffer_reference_align`), which an odd-element shift breaks — an alignment rule every route
 /// would have to carry, with nothing to test it.
 pub(in crate::adapter) fn float_linear(
-    call: LinearCall<'_, '_, u64>,
+    call: LinearCall<'_, '_, QuantWeight<'_>>,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<MmvMemo>,
     coopmat: bool,
@@ -52,7 +53,7 @@ pub(in crate::adapter) fn float_linear(
         be_,
         graph,
         dt,
-        w: w_addr,
+        w,
         w_off,
         x,
         xb,
@@ -65,6 +66,7 @@ pub(in crate::adapter) fn float_linear(
         memo_prev,
         ..
     } = call;
+    let w_addr = w.addr;
     let is_f16 = match dt {
         infr_core::DType::F16 => true,
         infr_core::DType::F32 => false,
@@ -117,7 +119,17 @@ pub(in crate::adapter) fn float_linear(
         be_.tuning().gemm_quant_coopmat,
         coopmat,
     );
-    let is_gemm = is_f16 && gemm_ok && route_caps.is_none() && be_.caps().f16_coopmat();
+    let cm8_ok = is_f16
+        && cm8_gemm_ok(
+            be_.caps(),
+            &route_caps,
+            dt,
+            gemm_ok,
+            w.buffer.is_some(),
+            in_f,
+            out_f,
+        );
+    let is_gemm = cm8_ok || (is_f16 && gemm_ok && route_caps.is_none() && be_.caps().f16_coopmat());
     let nc = nc_gemm_choice(
         NcTier::with_caps(be_, &route_caps),
         graph,
@@ -143,6 +155,10 @@ pub(in crate::adapter) fn float_linear(
     if is_gemm {
         // Same padded-dst dance as every other tiled GEMM (`with_padded_dst`).
         with_padded_dst(be_, graph, rec, dst, y, m, out_f, pool, |pool, out| {
+            if let Some(wb) = w.buffer.filter(|_| cm8_ok) {
+                rec.matmul_native_cm8(dt, xb, wb, w_off, out, m, in_f, out_f);
+                return Ok(());
+            }
             let srow = if be_.tuning().gemm_act_scale.is_row() {
                 Some(row_scale_f16_memo(
                     be_, rec, *x, xb, *dst, y, m, in_f, pool, memo_prev, mmv_memo,
@@ -196,7 +212,7 @@ pub(in crate::adapter) fn float_linear(
             Ok(())
         })
     } else if let Some(kind) = nc {
-        nc_prefill_gemm(call, kind, None, pool, mmv_memo)?;
+        nc_prefill_gemm(call.with_weight(w_addr), kind, None, pool, mmv_memo)?;
         Ok(())
     } else if !is_f16 {
         // Full-precision projection weight (gemma4 E2B per-layer inp_gate/proj, DeepSeek V4's

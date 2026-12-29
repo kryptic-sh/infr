@@ -949,8 +949,8 @@ pub fn native_gemm_warp_n128_kernel_name(dtype: infr_core::DType) -> Option<&'st
 /// NARROW_N+BM32 tile, 128 threads / pinned subgroup 16) — dispatched ONLY when the device's
 /// selected f16 coopmat shape is 8x8x16 (`caps.f16_coopmat_8x8()`, which itself requires the
 /// `gemm.cm8` tuning parameter; see `caps::select_f16_coopmat_shape`). Name+SPIR-V so
-/// `kernel_sg` caches distinct pipelines. Hot k-quants + Q8_0 only; `None` routes the shape to the
-/// nc_mmq/nc_fma non-coopmat tier (the Arc default).
+/// `kernel_sg` caches distinct pipelines. `None` routes the shape to the nc_mmq/nc_fma
+/// non-coopmat tier (the Arc default).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_warp_cm8_build_spv(
     dtype: infr_core::DType,
@@ -969,9 +969,27 @@ pub fn native_gemm_warp_cm8_build_spv(
         }};
     }
     Some(match dtype {
+        F16 => v!("native_gemm_warp_f16_cm8"),
+        Bf16 => v!("native_gemm_warp_bf16_cm8"),
+        Q4_0 => v!("native_gemm_warp_q4_0_cm8"),
+        Q5_0 => v!("native_gemm_warp_q5_0_cm8"),
+        Q5_1 => v!("native_gemm_warp_q5_1_cm8"),
+        Q2K => v!("native_gemm_warp_q2k_cm8"),
+        Q3K => v!("native_gemm_warp_q3k_cm8"),
         Q4K => v!("native_gemm_warp_q4k_cm8"),
+        Q5K => v!("native_gemm_warp_q5k_cm8"),
         Q6K => v!("native_gemm_warp_q6k_cm8"),
         Q8_0 => v!("native_gemm_warp_q8_0_cm8"),
+        Iq4Nl => v!("native_gemm_warp_iq4nl_cm8"),
+        Iq4Xs => v!("native_gemm_warp_iq4xs_cm8"),
+        Mxfp4 => v!("native_gemm_warp_mxfp4_cm8"),
+        Nvfp4 => v!("native_gemm_warp_nvfp4_cm8"),
+        Q2_0 => v!("native_gemm_warp_q2_0_cm8"),
+        Pq2_0 => v!("native_gemm_warp_pq2_0_cm8"),
+        Q1_0 => v!("native_gemm_warp_q1_0_cm8"),
+        Pq1_0 => v!("native_gemm_warp_pq1_0_cm8"),
+        Tq1_0 => v!("native_gemm_warp_tq1_0_cm8"),
+        Ptq1_0 => v!("native_gemm_warp_ptq1_0_cm8"),
         _ => return None,
     })
 }
@@ -996,9 +1014,27 @@ pub fn native_gemm_warp_cm8_res_build_spv(
         }};
     }
     Some(match dtype {
+        F16 => v!("native_gemm_warp_f16_cm8_res"),
+        Bf16 => v!("native_gemm_warp_bf16_cm8_res"),
+        Q4_0 => v!("native_gemm_warp_q4_0_cm8_res"),
+        Q5_0 => v!("native_gemm_warp_q5_0_cm8_res"),
+        Q5_1 => v!("native_gemm_warp_q5_1_cm8_res"),
+        Q2K => v!("native_gemm_warp_q2k_cm8_res"),
+        Q3K => v!("native_gemm_warp_q3k_cm8_res"),
         Q4K => v!("native_gemm_warp_q4k_cm8_res"),
+        Q5K => v!("native_gemm_warp_q5k_cm8_res"),
         Q6K => v!("native_gemm_warp_q6k_cm8_res"),
         Q8_0 => v!("native_gemm_warp_q8_0_cm8_res"),
+        Iq4Nl => v!("native_gemm_warp_iq4nl_cm8_res"),
+        Iq4Xs => v!("native_gemm_warp_iq4xs_cm8_res"),
+        Mxfp4 => v!("native_gemm_warp_mxfp4_cm8_res"),
+        Nvfp4 => v!("native_gemm_warp_nvfp4_cm8_res"),
+        Q2_0 => v!("native_gemm_warp_q2_0_cm8_res"),
+        Pq2_0 => v!("native_gemm_warp_pq2_0_cm8_res"),
+        Q1_0 => v!("native_gemm_warp_q1_0_cm8_res"),
+        Pq1_0 => v!("native_gemm_warp_pq1_0_cm8_res"),
+        Tq1_0 => v!("native_gemm_warp_tq1_0_cm8_res"),
+        Ptq1_0 => v!("native_gemm_warp_ptq1_0_cm8_res"),
         _ => return None,
     })
 }

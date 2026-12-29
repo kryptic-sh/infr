@@ -74,7 +74,7 @@ impl<'a, 'r, W> LinearCall<'a, 'r, W> {
     }
 }
 
-pub(super) use coopmat_gemm::coopmat_gemm_fused;
+pub(super) use coopmat_gemm::{cm8_gemm_ok, coopmat_gemm_fused};
 pub(super) use f32_prefill::mrow_tier_of;
 pub(super) use float::{
     f16_fused_add_native_ok, f16_native_gemv_choice, f32_small_mrow_ok, float_linear,

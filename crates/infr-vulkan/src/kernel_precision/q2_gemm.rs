@@ -214,7 +214,10 @@ fn every_built_q2_coopmat_gemm_has_a_case() {
                 || ((s.starts_with("native_gemm_warp_q2_0_")
                     || s.starts_with("native_gemm_warp_pq2_0_"))
                     && !s.ends_with("_res")
-                    && !s.ends_with("_srow"))
+                    && !s.ends_with("_srow")
+                    // `_cm8` is the 8x8x16 Intel Arc/Xe2 XMX tier (`case: None` in
+                    // `precision_table`), not exercised by the 16x16x16 `q2_gemm_coopmat` suite.
+                    && !s.ends_with("_cm8"))
         },
         cased,
     );

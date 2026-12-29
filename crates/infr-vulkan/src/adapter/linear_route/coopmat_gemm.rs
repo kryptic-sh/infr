@@ -22,6 +22,29 @@ fn buffers_overlap(a: &dyn Buffer, b: &dyn Buffer) -> bool {
     a_start < b_end && b_start < a_end
 }
 
+/// Whether the 8x8x16 `_cm8` cooperative-matrix prefill tile (Intel Arc/Xe2 XMX) takes this
+/// `Op::Linear`. Requires a resident weight buffer (`resident_buf`), `caps.f16_coopmat_8x8()`
+/// (only true when the device enumerates 8x8x16 f16 AND `gemm.cm8` is on), `route_caps.is_none()`
+/// (respecting `gemm.float_coopmat` / `gemm.quant_coopmat` / `exl3_prefill_coopmat`), shape
+/// alignment (`out_f % 128 == 0 && in_f % 64 == 0`), and a compiled `_cm8` SPIR-V for `dt`.
+pub(in crate::adapter) fn cm8_gemm_ok(
+    caps: &infr_core::backend::Capabilities,
+    route_caps: &Option<infr_core::backend::Capabilities>,
+    dt: infr_core::DType,
+    gemm_ok: bool,
+    resident_buf: bool,
+    in_f: usize,
+    out_f: usize,
+) -> bool {
+    gemm_ok
+        && resident_buf
+        && route_caps.is_none()
+        && caps.f16_coopmat_8x8()
+        && out_f.is_multiple_of(128)
+        && in_f.is_multiple_of(64)
+        && crate::kernels::native_gemm_warp_cm8_build_spv(dt).is_some()
+}
+
 /// The coopmat GEMM tier's shared eligibility predicates and tile picks, evaluated once by both
 /// the unfused [`coopmat_gemm`] and fused [`coopmat_gemm_fused`] entry points.
 struct GemmEligibility {

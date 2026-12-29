@@ -162,7 +162,15 @@ fn linear_weighted(
         // A float weight runs the resident float dispatch with the slot's address in place
         // of the resident buffer's: the same kernels, the same routing, the same bytes.
         if matches!(dt, infr_core::DType::F16 | infr_core::DType::F32) {
-            return float_linear(call.with_weight(arena_addr), pool, mmv_memo, true);
+            return float_linear(
+                call.with_weight(QuantWeight {
+                    addr: arena_addr,
+                    buffer: None,
+                }),
+                pool,
+                mmv_memo,
+                true,
+            );
         }
         // Placement admits only `dense_stream_supported` dtypes, and everything past the
         // float arm above is a native one — anything else here would read the wrong bytes.
@@ -186,7 +194,15 @@ fn linear_weighted(
         let w_addr = w
             .device_addr()
             .ok_or_else(|| be("vulkan adapter: a float Linear weight without a device address"))?;
-        return float_linear(call.with_weight(w_addr), pool, mmv_memo, true);
+        return float_linear(
+            call.with_weight(QuantWeight {
+                addr: w_addr,
+                buffer: Some(w),
+            }),
+            pool,
+            mmv_memo,
+            true,
+        );
     }
     let w_addr = w
         .device_addr()
@@ -560,6 +576,38 @@ fn fused_prefill_gemm(
             true,
         );
         let gemm_ok = !f32_small_mrow && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
+        let cm8_ok = is_f16
+            && cm8_gemm_ok(
+                be_.caps(),
+                &route_caps,
+                dt,
+                gemm_ok,
+                wbuf.is_some(),
+                in_f,
+                out_f,
+            );
+        if cm8_ok {
+            let call = LinearCall {
+                be_,
+                graph,
+                dt,
+                w: QuantWeight {
+                    addr: w_addr,
+                    buffer: wbuf,
+                },
+                w_off: 0,
+                x: &x,
+                xb,
+                y: yf,
+                dst: &final_dst,
+                m,
+                in_f,
+                out_f,
+                rec,
+                memo_prev,
+            };
+            return coopmat_gemm_fused(call, cm8_ok, rr, pool, mmv_memo);
+        }
         if is_f16 && gemm_ok && route_caps.is_none() && be_.caps().f16_coopmat() {
             return Ok(false);
         }
@@ -599,12 +647,15 @@ fn fused_prefill_gemm(
     let gemm_ok = out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
     let coopmat_gemm =
         gemm_ok && route_caps.is_none() && be_.caps().f16_coopmat() && native_dense_supported(dt);
-    let cm8_ok = gemm_ok
-        && wbuf.is_some()
-        && be_.caps().f16_coopmat_8x8()
-        && out_f.is_multiple_of(128)
-        && in_f.is_multiple_of(64)
-        && crate::kernels::native_gemm_warp_cm8_build_spv(dt).is_some();
+    let cm8_ok = cm8_gemm_ok(
+        be_.caps(),
+        &route_caps,
+        dt,
+        gemm_ok,
+        wbuf.is_some(),
+        in_f,
+        out_f,
+    );
     if coopmat_gemm || cm8_ok {
         let call = LinearCall {
             be_,

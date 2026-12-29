@@ -21,14 +21,15 @@ use exec_source::{exec_files, exec_src};
 /// `max_total_threads_per_threadgroup()`. A new read
 /// site is a new cap check, which [`cap_checked_kernels`] must list: the count moving fails the
 /// test, so the list cannot silently fall behind the executor.
-const CAP_READ_SITES: usize = 24;
+const CAP_READ_SITES: usize = 34;
 
 /// The kernels whose pipeline cap the executor reads, each with the threads it needs. The need is
 /// what the executor compares against, so a `SHORT` kernel is one the executor refuses to launch,
 /// and its tests run the fallback.
 ///
-/// `lightning_indexer_f16kv` is the one entry that is not a refusal: it takes
-/// `min(256, cap)` threads instead of falling back.
+/// The `min(256, cap)` kernels (`lightning_indexer*`, `index_pool_select*`, `msa_indexer*`,
+/// `attn_res_f32`, and `penalties_f32*`) clamp their threadgroup width to the pipeline cap
+/// instead of falling back, so their caps are recorded here for CI visibility.
 fn cap_checked_kernels() -> Vec<(String, u64)> {
     let exec = exec_src();
     let mut kernels: Vec<(String, u64)> = Vec::new();
@@ -41,9 +42,26 @@ fn cap_checked_kernels() -> Vec<(String, u64)> {
         "qknormrope_wide_f32",
         "softmax_wide_f32",
         "hadamard_f32",
+        "attn_res_f32",
+        "penalties_f32",
+        "penalties_f32_dyn",
         "lightning_indexer_f16kv",
+        "lightning_indexer_f16kv_dyn",
+        "lightning_indexer_cand_dst_f16kv",
+        "lightning_indexer_cand_dst_f16kv_dyn",
+        "lightning_indexer_cand_src_f16kv",
+        "lightning_indexer_cand_src_f16kv_dyn",
+        "index_pool_select_f32",
+        "index_pool_select_f32_dyn",
+        "msa_indexer_f16kv",
+        "msa_indexer_f32",
+        "msa_indexer_f16kv_dyn",
+        "msa_indexer_f32_dyn",
     ] {
         add(name.into(), 256);
+    }
+    for name in ["mamba2_f32", "kda_f32"] {
+        add(name.into(), 32);
     }
 
     // Attention: the head width 256 instantiations run 16 simdgroups, the narrower ones 32.
@@ -155,7 +173,7 @@ fn the_kernel_list_covers_every_cap_read_site() {
 /// Every place the executor binds a pipeline to an encoder. Each must record the kernel's name
 /// (`note_dispatch`) just before, or `dispatched_kernel_names` misses it and a route assertion
 /// passes or fails for the wrong reason. A new site fails this count: record it, then raise it.
-const DISPATCH_SITES: usize = 4;
+const DISPATCH_SITES: usize = 5;
 
 #[test]
 fn every_pipeline_binding_site_records_its_kernel_name() {

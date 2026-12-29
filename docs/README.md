@@ -56,6 +56,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 
 ## Models
 
+- [models/README.md](models/README.md): the full 44-architecture support matrix
+  with CPU, Vulkan, and Metal coverage and per-family links.
 - [models/adding-an-architecture.md](models/adding-an-architecture.md): the
   step-by-step recipe for adding a model architecture.
 - [models/bitnet.md](models/bitnet.md): BitNet b1.58, `bitnet` and Microsoft's

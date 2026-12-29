@@ -1,7 +1,7 @@
 //! The gated-DeltaNet mixer's emit (`MixerW::DeltaNet`).
 use super::MixerCtx;
 use crate::hadamard::Site;
-use crate::seam::weights::DeltaW;
+use crate::seam::weights::{DeltaW, KdaW};
 use infr_core::graph::{Activation, Graph, Op};
 use infr_core::tensor::TensorId;
 
@@ -16,6 +16,7 @@ pub(super) struct DeltaScratch {
     pub(super) dn_vbuf: TensorId,
     pub(super) dn_bbuf: TensorId,
     pub(super) dn_abuf: TensorId,
+    pub(super) dn_rank: TensorId,
     pub(super) dn_out: TensorId,
     pub(super) q35_cc: usize,
     pub(super) q35_di: usize,
@@ -67,6 +68,7 @@ pub(super) fn emit_deltanet(
         q35_nv,
         q35_vd,
         q35_keydim,
+        ..
     } = *scratch;
     // gated-DeltaNet linear attention (see docs/models/qwen35.md) — no KV cache; the
     // recurrent state lives in `k_cache[l]`/`v_cache[l]` (repurposed as
@@ -238,4 +240,208 @@ pub(super) fn emit_deltanet(
     });
     // DeltaNet's residual contribution is already in `sub` — skip the attention-only
     // code below (query/key/value projections, RoPE, Attention, o-proj) entirely.
+}
+
+/// Emit a Kimi Delta Attention (KDA) layer's mixer (`MixerW::Kda`), leaving its output in `sub`.
+pub(super) fn emit_kda(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    scratch: &DeltaScratch,
+    kw: &KdaW,
+    delta_strided_ok: bool,
+) {
+    let MixerCtx {
+        c,
+        batch,
+        ne,
+        eps,
+        hn,
+        sub,
+        k_cache,
+        v_cache,
+        l,
+        mix_x,
+        ..
+    } = *cx;
+    let DeltaScratch {
+        dn_qkvbuf,
+        dn_zbuf,
+        dn_convout,
+        dn_qbuf,
+        dn_kbuf,
+        dn_vbuf,
+        dn_bbuf,
+        dn_abuf,
+        dn_rank,
+        dn_out,
+        q35_cc: kda_cc,
+        q35_di: kda_di,
+        q35_nk: kda_nh,
+        q35_kd: kda_hd,
+        ..
+    } = *scratch;
+    if let (Some(wk), Some(wv)) = (kw.wk, kw.wv) {
+        for (weight, dst, dst_off) in [
+            (kw.wq, dn_qbuf, 0usize),
+            (wk, dn_kbuf, kda_di),
+            (wv, dn_vbuf, 2 * kda_di),
+        ] {
+            g.push(Op::Linear {
+                x: mix_x,
+                weight,
+                dst,
+                m: batch as u32,
+                in_f: ne as u32,
+                out_f: kda_di as u32,
+                w_off: 0,
+            });
+            g.push(Op::CopyStrided {
+                src: dst,
+                src_off: 0,
+                src_stride: kda_di as u32,
+                dst: dn_qkvbuf,
+                dst_off: dst_off as u32,
+                dst_stride: kda_cc as u32,
+                rows: batch as u32,
+                n: kda_di as u32,
+            });
+        }
+    } else {
+        g.push(Op::Linear {
+            x: mix_x,
+            weight: kw.wq,
+            dst: dn_qkvbuf,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: kda_cc as u32,
+            w_off: 0,
+        });
+    }
+    g.push(Op::Conv1dSilu {
+        x: dn_qkvbuf,
+        weight: kw.conv1d,
+        bias: None,
+        state: k_cache[l],
+        dst: dn_convout,
+        rows: batch as u32,
+        channels: kda_cc as u32,
+        kernel: c.ssm_d_conv as u32,
+    });
+    if !delta_strided_ok {
+        for (src_off, dst) in [(0usize, dn_qbuf), (kda_di, dn_kbuf), (2 * kda_di, dn_vbuf)] {
+            g.push(Op::CopyStrided {
+                src: dn_convout,
+                src_off: src_off as u32,
+                src_stride: kda_cc as u32,
+                dst,
+                dst_off: 0,
+                dst_stride: kda_di as u32,
+                rows: batch as u32,
+                n: kda_di as u32,
+            });
+        }
+    }
+    // Per-key-dim decay input `a = f_b(f_a(hn))` and mixing `beta = beta_proj(hn)`.
+    g.push(Op::Linear {
+        x: hn,
+        weight: kw.f_a,
+        dst: dn_rank,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: kda_hd as u32,
+        w_off: 0,
+    });
+    g.push(Op::Linear {
+        x: dn_rank,
+        weight: kw.f_b,
+        dst: dn_abuf,
+        m: batch as u32,
+        in_f: kda_hd as u32,
+        out_f: kda_di as u32,
+        w_off: 0,
+    });
+    g.push(Op::Linear {
+        x: hn,
+        weight: kw.beta,
+        dst: dn_bbuf,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: kda_nh as u32,
+        w_off: 0,
+    });
+    let (q_src, k_src, v_src) = if delta_strided_ok {
+        (dn_convout, dn_convout, dn_convout)
+    } else {
+        (dn_qbuf, dn_kbuf, dn_vbuf)
+    };
+    g.push(Op::Kda {
+        q: q_src,
+        k: k_src,
+        v: v_src,
+        b: dn_bbuf,
+        a: dn_abuf,
+        a_coef: kw.ssm_a,
+        dt_bias: kw.dt_bias,
+        state: v_cache[l],
+        dst: dn_out,
+        rows: batch as u32,
+        n_vhead: kda_nh as u32,
+        n_khead: kda_nh as u32,
+        head_k: kda_hd as u32,
+        head_v: kda_hd as u32,
+        eps,
+        gate_lower_bound: None,
+        src_stride: if delta_strided_ok { kda_cc as u32 } else { 0 },
+    });
+    // Output gate `g2 = g_b(g_a(hn))`, per-head RMSNorm (`ssm_norm`), sigmoid gate, and `wo`.
+    g.push(Op::Linear {
+        x: hn,
+        weight: kw.g_a,
+        dst: dn_rank,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: kda_hd as u32,
+        w_off: 0,
+    });
+    g.push(Op::Linear {
+        x: dn_rank,
+        weight: kw.g_b,
+        dst: dn_zbuf,
+        m: batch as u32,
+        in_f: kda_hd as u32,
+        out_f: kda_di as u32,
+        w_off: 0,
+    });
+    g.push(Op::QkNorm {
+        x: dn_out,
+        weight: Some(kw.ssm_norm),
+        dst: dn_out,
+        rows: batch as u32,
+        n_head: kda_nh as u32,
+        head_dim: kda_hd as u32,
+        eps,
+        x_stride: 0,
+    });
+    g.push(Op::GatedAct {
+        gate: dn_zbuf,
+        up: dn_out,
+        dst: dn_out,
+        rows: batch as u32,
+        nff: kda_di as u32,
+        act: Activation::Sigmoid,
+        up_off: 0,
+        up_stride: 0,
+        gate_stride: 0,
+        gate_block_width: 0,
+        swiglu_clamp: None,
+    });
+    g.push(Op::Linear {
+        x: dn_out,
+        weight: kw.out,
+        dst: sub,
+        m: batch as u32,
+        in_f: kda_di as u32,
+        out_f: ne as u32,
+        w_off: 0,
+    });
 }

@@ -314,6 +314,7 @@ pub fn static_walk_live_positions(
             | Op::ShortConv { .. }
             | Op::HeadGate { .. }
             | Op::DeltaNet { .. }
+            | Op::Kda { .. }
             | Op::MoeSharedExpertAdd { .. } => {}
         }
     }

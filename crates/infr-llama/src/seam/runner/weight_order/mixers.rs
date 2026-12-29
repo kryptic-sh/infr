@@ -2,7 +2,7 @@
 use super::{Declarer, Uploader, blk};
 use crate::seam::weights::{
     AttnW, DeltaW, Dsv4CompW, Dsv4CompressorW, Dsv4IndexerW, Dsv4W, Dsv41IxSrcW, Dsv41KvCompW,
-    Dsv41W, HcTriple, IndexerW, LayerHcW, Mamba2W, MlaW, QsaIndexerW, ShortConvW,
+    Dsv41W, HcTriple, IndexerW, KdaW, LayerHcW, Mamba2W, MlaW, QsaIndexerW, ShortConvW,
 };
 use anyhow::Result as AResult;
 use infr_core::WeightSource;
@@ -37,12 +37,14 @@ pub(super) fn upload_attn_projections(up: &mut Uploader<'_>, l: usize) -> AResul
 pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
     let is_delta = c.is_delta_layer(l);
+    let is_kda = c.is_kda_layer(l);
     let is_mamba2 = c.is_mamba2_layer(l);
     let is_nemotron_ffn = c.is_nemotron_ffn_layer(l);
     let is_sc = c.is_shortconv_layer(l);
-    let is_mla = c.deepseek2 || c.hy_v4;
+    let is_mla = c.is_mla_layer(l);
     let is_dsv4 = c.deepseek4;
-    let is_attn = !is_delta && !is_sc && !is_mla && !is_dsv4 && !is_mamba2 && !is_nemotron_ffn;
+    let is_attn =
+        !is_delta && !is_kda && !is_sc && !is_mla && !is_dsv4 && !is_mamba2 && !is_nemotron_ffn;
     // Qwen2/2.5/Nemotron-H q/k/v projection biases (small f32 [out_f] vectors). Loaded AFTER the
     // q/k/v weights so the upload order matches `declare_attn`.
     if c.qkv_bias && is_attn {
@@ -50,7 +52,7 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
         up.wload_layer(l, "attn_k.bias")?;
         up.wload_layer(l, "attn_v.bias")?;
     }
-    if c.qk_norm && !is_delta && !is_sc && !is_mla && !is_mamba2 && !is_nemotron_ffn {
+    if c.qk_norm && !is_delta && !is_kda && !is_sc && !is_mla && !is_mamba2 && !is_nemotron_ffn {
         if up.cx.has_q_norm[l] {
             up.wload_layer(l, "attn_q_norm.weight")?;
         }
@@ -593,6 +595,80 @@ pub(super) fn declare_delta_net(d: &mut Declarer<'_>) -> DeltaW {
         beta: d.wpush(),
         ssm_a: d.wpush(),
         dt_bias: d.wpush(),
+        ssm_norm: d.wpush(),
+        out: d.wpush(),
+    }
+}
+
+/// Kimi-Linear KDA recurrent mixer: fused `attn_qkv` or split `attn_q`/`k`/`v`, three
+/// per-branch depthwise causal conv weights packed into one f32 `[3 * d_inner, d_conv]` buffer,
+/// `ssm_f_a`/`ssm_f_b`/`ssm_beta`/`ssm_a`/`ssm_dt.bias`/`ssm_g_a`/`ssm_g_b`/`ssm_norm`, and
+/// `attn_output`.
+pub(super) fn upload_kda(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    let c = up.cx.c;
+    if up.cx.has_disk_wqkv[l] {
+        up.wload_layer(l, "attn_qkv.weight")?;
+    } else {
+        up.wload_layer(l, "attn_q.weight")?;
+        up.wload_layer(l, "attn_k.weight")?;
+        up.wload_layer(l, "attn_v.weight")?;
+    }
+    let kda_di = c.n_head * c.kda_head_dim;
+    let part_elems = kda_di * c.ssm_d_conv;
+    let mut conv_bytes = Vec::with_capacity(3 * part_elems * std::mem::size_of::<f32>());
+    for role in [
+        "ssm_conv1d_q.weight",
+        "ssm_conv1d_k.weight",
+        "ssm_conv1d_v.weight",
+    ] {
+        let name = blk(l, role);
+        let (bytes, dt, numel) = up.read(&[&name])?;
+        anyhow::ensure!(
+            dt == infr_core::tensor::DType::F32 && numel == part_elems,
+            "{name}: expected {part_elems} f32 conv elements, got {numel} {dt:?}"
+        );
+        conv_bytes.extend_from_slice(&bytes.materialize());
+    }
+    up.upload_owned(
+        &blk(l, "ssm_conv1d_q.weight"),
+        infr_core::tensor::DType::F32,
+        conv_bytes,
+        3 * part_elems,
+    )?;
+    for name in [
+        "ssm_f_a.weight",
+        "ssm_f_b.weight",
+        "ssm_beta.weight",
+        "ssm_a",
+        "ssm_dt.bias",
+        "ssm_g_a.weight",
+        "ssm_g_b.weight",
+        "ssm_norm.weight",
+        "attn_output.weight",
+    ] {
+        up.wload_layer(l, name)?;
+    }
+    Ok(())
+}
+
+pub(super) fn declare_kda(d: &mut Declarer<'_>, l: usize) -> KdaW {
+    let (wq, wk, wv) = if d.cx.has_disk_wqkv[l] {
+        (d.wpush(), None, None)
+    } else {
+        (d.wpush(), Some(d.wpush()), Some(d.wpush()))
+    };
+    KdaW {
+        wq,
+        wk,
+        wv,
+        conv1d: d.wpush(),
+        f_a: d.wpush(),
+        f_b: d.wpush(),
+        beta: d.wpush(),
+        ssm_a: d.wpush(),
+        dt_bias: d.wpush(),
+        g_a: d.wpush(),
+        g_b: d.wpush(),
         ssm_norm: d.wpush(),
         out: d.wpush(),
     }

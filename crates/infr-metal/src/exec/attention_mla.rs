@@ -48,6 +48,11 @@ impl MetalBackend {
                 "metal Op::Mla: attention sinks are not yet implemented".into(),
             ));
         }
+        if theta == 0.0 {
+            return Err(Error::Unsupported(
+                "metal Op::Mla: unroped MLA (theta == 0) is not yet implemented".into(),
+            ));
+        }
         if let Some(b) = key_bias {
             infr_core::graph::check_score_bias(g, b, rows, kv_len, "Op::Mla key_bias")
                 .map_err(Error::Unsupported)?;

@@ -237,6 +237,10 @@ pub const HY_V4: &str = "hy_v4";
 /// skipped trailing NextN/MTP blocks. `llama.cpp: src/models/mimo2.cpp`.
 pub const MIMO2: &str = "mimo2";
 pub const STEP35: &str = "step35";
+/// Moonshot Kimi-Linear (`kimi-linear`): hybrid Kimi Delta Attention (KDA) recurrent layers
+/// interleaved with unroped absorbed MLA layers, leading dense SiLU FFN blocks, and routed MoE +
+/// ungated shared expert (`ffn_*_shexp`). `llama.cpp: src/models/kimi-linear.cpp`.
+pub const KIMI_LINEAR: &str = "kimi-linear";
 /// Z.ai GLM-5 / GLM-5.2 (`glm-dsa`): DeepSeek2-style absorbed MLA with mandatory `q_lora_rank`,
 /// NORM-paired DeepSeek Sparse Attention (DSA) lightning indexer (`attention.indexer.*`) with
 /// per-layer `attention.indexer.types` (`full` layers compute and cache indexer K and top-k masks;
@@ -278,7 +282,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | DEEPSEEK32 | DEEPSEEK4 | DEEPSEEK41 | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP
         | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS
         | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | MIMO2 | STEP35 | GLM_DSA
-        | MISTRAL_LARGE4 => Activation::Silu,
+        | MISTRAL_LARGE4 | KIMI_LINEAR => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
@@ -303,6 +307,7 @@ pub const TRANSFORMER: &[&str] = &[
     BITNET,
     BITNET_B158,
     DEEPSEEK,
+    DEEPSEEK41,
     MISTRAL4,
     SMOLLM3,
     ERNIE4_5,
@@ -321,6 +326,7 @@ pub const TRANSFORMER: &[&str] = &[
     MISTRAL_LARGE4,
     NEMOTRON_H,
     NEMOTRON_H_MOE,
+    KIMI_LINEAR,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -444,6 +450,7 @@ pub const ALL: &[&str] = &[
     MISTRAL_LARGE4,
     NEMOTRON_H,
     NEMOTRON_H_MOE,
+    KIMI_LINEAR,
 ];
 
 #[cfg(test)]

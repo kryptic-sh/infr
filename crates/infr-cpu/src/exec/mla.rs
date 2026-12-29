@@ -94,7 +94,7 @@ impl CpuBackend {
             AttnMask::Canvas { lo } => (0usize, Some(lo)),
         };
         let hf = qkr / 2; // rope pair count
-        let mla_freqs = self.rope_freqs(theta, qkr);
+        let mla_freqs = (theta != 0.0).then(|| self.rope_freqs(theta, qkr));
         let ff = freq_factors.map(|f| vals[f.0 as usize].clone());
         // deepseek32's top-k score mask `[rows, kv_len]` (0 on the selected keys,
         // -inf elsewhere) — indexed by KEY POSITION, not by the ring row. `None` on
@@ -135,15 +135,22 @@ impl CpuBackend {
                     }
                     q_full[j] = s;
                 }
-                // Rope q_pe into q_full[kv_lora..]
-                for p in 0..hf {
-                    let (i0, i1) = (2 * p, 2 * p + 1);
-                    let (s, c) =
-                        math::rope_sin_cos(abs as f32, mla_freqs[p], ff.as_ref().map(|ff| ff[p]));
-                    let a = q_pe_raw[i0];
-                    let b = q_pe_raw[i1];
-                    q_full[kv_lora + i0] = a * c - b * s;
-                    q_full[kv_lora + i1] = a * s + b * c;
+                // Rope q_pe into q_full[kv_lora..] (skip when theta == 0.0 for unroped MLA).
+                if let Some(mla_freqs) = mla_freqs.as_deref() {
+                    for p in 0..hf {
+                        let (i0, i1) = (2 * p, 2 * p + 1);
+                        let (s, c) = math::rope_sin_cos(
+                            abs as f32,
+                            mla_freqs[p],
+                            ff.as_ref().map(|ff| ff[p]),
+                        );
+                        let a = q_pe_raw[i0];
+                        let b = q_pe_raw[i1];
+                        q_full[kv_lora + i0] = a * c - b * s;
+                        q_full[kv_lora + i1] = a * s + b * c;
+                    }
+                } else {
+                    q_full[kv_lora..kv_lora + qkr].copy_from_slice(&q_pe_raw[..qkr]);
                 }
                 // SDPA: dot q_full against each cached K row, softmax, accumulate V.
                 let mut sc = vec![0f32; n_keys];

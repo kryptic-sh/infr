@@ -77,19 +77,14 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         return None;
     }
     let delta = c.is_delta_layer(l);
+    let kda = c.is_kda_layer(l);
     let shortconv = c.is_shortconv_layer(l);
     let mamba2 = c.is_mamba2_layer(l);
     let nemotron_ffn = c.is_nemotron_ffn_layer(l);
-    let mla = (c.deepseek2 || c.hy_v4) && !c.deepseek4;
-    // The standard attention mixer (`MixerW::Attn`): every arch but DeltaNet, LFM's short
+    let mla = c.is_mla_layer(l);
+    // The standard attention mixer (`MixerW::Attn`): every arch but DeltaNet, KDA, LFM's short
     // convolution, Nemotron Mamba-2 / FFN, MLA, Hy4, and V4.
-    let attn = !delta
-        && !shortconv
-        && !mamba2
-        && !nemotron_ffn
-        && !c.deepseek2
-        && !c.deepseek4
-        && !c.hy_v4;
+    let attn = !delta && !kda && !shortconv && !mamba2 && !nemotron_ffn && !mla && !c.deepseek4;
     let ple_layer = c.is_qwen4exp_ple_layer(l);
     let (hd, nkv, nh, nff) = (
         c.layer_head_dim(l),
@@ -178,6 +173,23 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "ssm_a" | "ssm_dt.bias" if delta => vec![c.q35_num_v_heads()],
         "ssm_norm.weight" if delta => vec![c.q35_head_v_dim()],
         "ssm_out.weight" if delta => vec![c.ssm_d_inner, ne],
+        // Kimi-Linear KDA recurrent mixer.
+        "attn_qkv.weight" if kda => vec![ne, 3 * c.n_head * c.kda_head_dim],
+        "attn_q.weight" | "attn_k.weight" | "attn_v.weight" if kda => {
+            vec![ne, c.n_head * c.kda_head_dim]
+        }
+        "ssm_conv1d_q.weight" | "ssm_conv1d_k.weight" | "ssm_conv1d_v.weight" if kda => {
+            vec![c.ssm_d_conv, 1, c.n_head * c.kda_head_dim]
+        }
+        "ssm_f_a.weight" | "ssm_g_a.weight" if kda => vec![ne, c.kda_head_dim],
+        "ssm_f_b.weight" | "ssm_g_b.weight" if kda => {
+            vec![c.kda_head_dim, c.n_head * c.kda_head_dim]
+        }
+        "ssm_beta.weight" if kda => vec![ne, c.n_head],
+        "ssm_a" if kda => vec![1, c.n_head],
+        "ssm_dt.bias" if kda => vec![c.n_head * c.kda_head_dim],
+        "ssm_norm.weight" if kda => vec![c.kda_head_dim],
+        "attn_output.weight" if kda => vec![c.n_head * c.kda_head_dim, ne],
         // LFM's short convolution: B | C | X in-projection, the per-channel kernel, the output.
         "shortconv.in_proj.weight" if shortconv => vec![ne, 3 * ne],
         "shortconv.conv.weight" if shortconv => vec![c.shortconv_l_cache, ne],

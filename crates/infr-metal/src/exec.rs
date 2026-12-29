@@ -281,6 +281,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::ShortConv { .. } => "ShortConv",
         Op::HeadGate { .. } => "HeadGate",
         Op::DeltaNet { .. } => "DeltaNet",
+        Op::Kda { .. } => "Kda",
         Op::Mamba2 { .. } => "Mamba2",
         Op::MoeSharedExpertAdd { .. } => "MoeSharedExpertAdd",
     }
@@ -615,6 +616,7 @@ impl MetalBackend {
             | Op::Mamba2 { .. }
             | Op::PleGate { .. }
             | Op::LightningIndexerCand { .. }
+            | Op::Kda { .. }
             | Op::Ssmax { .. } => Err(Error::Unsupported(format!(
                 "Metal Op::{} is not yet implemented",
                 op.kind()

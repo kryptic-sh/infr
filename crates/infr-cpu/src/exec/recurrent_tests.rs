@@ -586,3 +586,420 @@ fn mamba2_scan_ablations_move_output() {
         "dt_bias ablation moved nothing"
     );
 }
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "serial reference mirrors `kda_scan` without the thread pool"
+)]
+fn kda_scan_ref(
+    qf: &[f32],
+    kf: &[f32],
+    vf: &[f32],
+    bf: &[f32],
+    af: &[f32],
+    acoef: &[f32],
+    dtb: &[f32],
+    st: &mut [f32],
+    rr: usize,
+    nv: usize,
+    nk: usize,
+    kd: usize,
+    vd: usize,
+    eps: f32,
+    gate_lower_bound: Option<f32>,
+) -> Vec<f32> {
+    let mut out = vec![0f32; rr * nv * vd];
+    let qscale = 1.0 / (kd as f32).sqrt();
+    let l2 = |slice: &[f32]| -> f32 { (slice.iter().map(|x| x * x).sum::<f32>() + eps).sqrt() };
+    for t in 0..rr {
+        let (qb, vb, bb) = (t * nk * kd, t * nv * vd, t * nv);
+        for h in 0..nv {
+            let kh_idx = h % nk;
+            let mut qh = qf[qb + kh_idx * kd..qb + kh_idx * kd + kd].to_vec();
+            let mut kh = kf[qb + kh_idx * kd..qb + kh_idx * kd + kd].to_vec();
+            let vh = &vf[vb + h * vd..vb + h * vd + vd];
+            let qn = l2(&qh);
+            let kn = l2(&kh);
+            for x in qh.iter_mut() {
+                *x /= qn;
+            }
+            for x in kh.iter_mut() {
+                *x /= kn;
+            }
+            let beta = 1.0 / (1.0 + math::exp(-bf[bb + h]));
+            let sh = &mut st[h * kd * vd..(h + 1) * kd * vd];
+            for kk in 0..kd {
+                let z = af[t * nv * kd + h * kd + kk] + dtb[h * kd + kk];
+                let g = match gate_lower_bound {
+                    Some(lb) => lb * (1.0 / (1.0 + math::exp(-((-acoef[h]) * z)))),
+                    None => {
+                        let sp = z.max(0.0) + math::ln_1p(math::exp(-z.abs()));
+                        acoef[h] * sp
+                    }
+                };
+                let decay = math::exp(g);
+                let row = &mut sh[kk * vd..kk * vd + vd];
+                for x in row.iter_mut() {
+                    *x *= decay;
+                }
+            }
+            let mut kv = vec![0f32; vd];
+            for kk in 0..kd {
+                let kkv = kh[kk];
+                let row = &sh[kk * vd..kk * vd + vd];
+                for d in 0..vd {
+                    kv[d] += kkv * row[d];
+                }
+            }
+            let delta: Vec<f32> = (0..vd).map(|d| (vh[d] - kv[d]) * beta).collect();
+            for kk in 0..kd {
+                let kkv = kh[kk];
+                let row = &mut sh[kk * vd..kk * vd + vd];
+                for d in 0..vd {
+                    row[d] += kkv * delta[d];
+                }
+            }
+            let oh = &mut out[vb + h * vd..vb + h * vd + vd];
+            for kk in 0..kd {
+                let qv = qh[kk];
+                let row = &sh[kk * vd..kk * vd + vd];
+                for d in 0..vd {
+                    oh[d] += qv * row[d];
+                }
+            }
+            for x in oh.iter_mut() {
+                *x *= qscale;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn kda_scan_bit_identical_to_serial() {
+    let be = CpuBackend::new();
+    let pool = be.pool();
+    let eps = 1e-5f32;
+    for &(rr, nv, nk, kd, vd) in &[
+        (1usize, 4usize, 4usize, 16usize, 16usize),
+        (5, 4, 4, 16, 16),
+        (6, 16, 16, 128, 128),
+        (4, 8, 2, 16, 32),
+    ] {
+        let qf: Vec<f32> = (0..rr * nk * kd).map(|i| conv_pat(11, i)).collect();
+        let kf: Vec<f32> = (0..rr * nk * kd).map(|i| conv_pat(12, i)).collect();
+        let vf: Vec<f32> = (0..rr * nv * vd).map(|i| conv_pat(13, i)).collect();
+        let bf: Vec<f32> = (0..rr * nv).map(|i| conv_pat(14, i)).collect();
+        let af: Vec<f32> = (0..rr * nv * kd).map(|i| conv_pat(15, i)).collect();
+        let acoef: Vec<f32> = (0..nv).map(|i| -0.2 - 0.1 * i as f32).collect();
+        let dtb: Vec<f32> = (0..nv * kd).map(|i| conv_pat(17, i)).collect();
+        let st0: Vec<f32> = (0..nv * kd * vd).map(|i| conv_pat(18, i)).collect();
+
+        for gate_lower_bound in [None, Some(-5.0)] {
+            let mut st_ref = st0.clone();
+            let out_ref = kda_scan_ref(
+                &qf,
+                &kf,
+                &vf,
+                &bf,
+                &af,
+                &acoef,
+                &dtb,
+                &mut st_ref,
+                rr,
+                nv,
+                nk,
+                kd,
+                vd,
+                eps,
+                gate_lower_bound,
+            );
+            let mut st_par = st0.clone();
+            let out_par = kda_scan(
+                pool,
+                &qf,
+                &kf,
+                &vf,
+                &bf,
+                &af,
+                &acoef,
+                &dtb,
+                &mut st_par,
+                rr,
+                nv,
+                nk,
+                kd,
+                vd,
+                eps,
+                gate_lower_bound,
+            );
+            assert_eq!(
+                out_par, out_ref,
+                "kda output mismatch at rr={rr} nv={nv} nk={nk} kd={kd} vd={vd} lb={gate_lower_bound:?}"
+            );
+            assert_eq!(
+                st_par, st_ref,
+                "kda state mismatch at rr={rr} nv={nv} nk={nk} kd={kd} vd={vd} lb={gate_lower_bound:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn kda_scan_chunked_equals_serial_state_and_output() {
+    let be = CpuBackend::new();
+    let pool = be.pool();
+    let (rr, nv, nk, kd, vd) = (7usize, 4usize, 4usize, 16usize, 16usize);
+    let qf: Vec<f32> = (0..rr * nk * kd).map(|i| conv_pat(21, i)).collect();
+    let kf: Vec<f32> = (0..rr * nk * kd).map(|i| conv_pat(22, i)).collect();
+    let vf: Vec<f32> = (0..rr * nv * vd).map(|i| conv_pat(23, i)).collect();
+    let bf: Vec<f32> = (0..rr * nv).map(|i| conv_pat(24, i)).collect();
+    let af: Vec<f32> = (0..rr * nv * kd).map(|i| conv_pat(25, i)).collect();
+    let acoef: Vec<f32> = (0..nv).map(|i| -0.3 - 0.1 * i as f32).collect();
+    let dtb: Vec<f32> = (0..nv * kd).map(|i| conv_pat(26, i)).collect();
+    let st0: Vec<f32> = (0..nv * kd * vd).map(|i| conv_pat(27, i)).collect();
+
+    for gate_lower_bound in [None, Some(-5.0)] {
+        let mut st_whole = st0.clone();
+        let out_whole = kda_scan(
+            pool,
+            &qf,
+            &kf,
+            &vf,
+            &bf,
+            &af,
+            &acoef,
+            &dtb,
+            &mut st_whole,
+            rr,
+            nv,
+            nk,
+            kd,
+            vd,
+            1e-5,
+            gate_lower_bound,
+        );
+
+        let mut st_chunked = st0.clone();
+        let mut out_chunked = Vec::with_capacity(rr * nv * vd);
+        let mut pos = 0usize;
+        for chunk in [3usize, 2, 1, 1] {
+            let out_c = kda_scan(
+                pool,
+                &qf[pos * nk * kd..(pos + chunk) * nk * kd],
+                &kf[pos * nk * kd..(pos + chunk) * nk * kd],
+                &vf[pos * nv * vd..(pos + chunk) * nv * vd],
+                &bf[pos * nv..(pos + chunk) * nv],
+                &af[pos * nv * kd..(pos + chunk) * nv * kd],
+                &acoef,
+                &dtb,
+                &mut st_chunked,
+                chunk,
+                nv,
+                nk,
+                kd,
+                vd,
+                1e-5,
+                gate_lower_bound,
+            );
+            out_chunked.extend_from_slice(&out_c);
+            pos += chunk;
+        }
+        assert_eq!(out_chunked, out_whole);
+        assert_eq!(st_chunked, st_whole);
+    }
+}
+
+#[test]
+fn kda_per_dim_decay_and_lower_bound_ablations() {
+    let be = CpuBackend::new();
+    let pool = be.pool();
+    let (rr, nv, nk, kd, vd) = (4usize, 2usize, 2usize, 8usize, 8usize);
+    let qf: Vec<f32> = (0..rr * nk * kd).map(|i| conv_pat(31, i)).collect();
+    let kf: Vec<f32> = (0..rr * nk * kd).map(|i| conv_pat(32, i)).collect();
+    let vf: Vec<f32> = (0..rr * nv * vd).map(|i| conv_pat(33, i)).collect();
+    let bf: Vec<f32> = (0..rr * nv).map(|i| conv_pat(34, i)).collect();
+    let af: Vec<f32> = (0..rr * nv * kd).map(|i| conv_pat(35, i)).collect();
+    let acoef: Vec<f32> = (0..nv).map(|i| -0.4 - 0.2 * i as f32).collect();
+    let dtb: Vec<f32> = (0..nv * kd).map(|i| conv_pat(36, i)).collect();
+    let st0: Vec<f32> = (0..nv * kd * vd).map(|i| conv_pat(37, i)).collect();
+
+    let mut st_full = st0.clone();
+    let out_full = kda_scan(
+        pool,
+        &qf,
+        &kf,
+        &vf,
+        &bf,
+        &af,
+        &acoef,
+        &dtb,
+        &mut st_full,
+        rr,
+        nv,
+        nk,
+        kd,
+        vd,
+        1e-5,
+        None,
+    );
+
+    // Collapsing per-key-dim decay to a head-uniform scalar must change output and state.
+    let af_uniform: Vec<f32> = (0..rr * nv)
+        .flat_map(|i| std::iter::repeat_n(af[i * kd], kd))
+        .collect();
+    let mut st_uniform = st0.clone();
+    let out_uniform = kda_scan(
+        pool,
+        &qf,
+        &kf,
+        &vf,
+        &bf,
+        &af_uniform,
+        &acoef,
+        &dtb,
+        &mut st_uniform,
+        rr,
+        nv,
+        nk,
+        kd,
+        vd,
+        1e-5,
+        None,
+    );
+    assert_ne!(out_full, out_uniform);
+    assert_ne!(st_full, st_uniform);
+
+    // Lower-bounded sigmoid gate must differ from unbounded softplus gate.
+    let mut st_lb = st0;
+    let out_lb = kda_scan(
+        pool,
+        &qf,
+        &kf,
+        &vf,
+        &bf,
+        &af,
+        &acoef,
+        &dtb,
+        &mut st_lb,
+        rr,
+        nv,
+        nk,
+        kd,
+        vd,
+        1e-5,
+        Some(-5.0),
+    );
+    assert_ne!(out_full, out_lb);
+    assert_ne!(st_full, st_lb);
+}
+
+#[test]
+fn kda_strided_execution_matches_packed() {
+    use infr_core::backend::{Backend, Bindings, BufferUsage};
+    use infr_core::graph::Graph;
+    use infr_core::tensor::{DType, TensorDesc};
+
+    let be = CpuBackend::new();
+    let (rr, nv, nk, kd) = (3usize, 2usize, 2usize, 8usize);
+    let inner = nv * kd;
+    let stride = 3 * inner;
+    let qf: Vec<f32> = (0..rr * inner).map(|i| conv_pat(41, i)).collect();
+    let kf: Vec<f32> = (0..rr * inner).map(|i| conv_pat(42, i)).collect();
+    let vf: Vec<f32> = (0..rr * inner).map(|i| conv_pat(43, i)).collect();
+    let mut qkv = vec![0f32; rr * stride];
+    for t in 0..rr {
+        qkv[t * stride..t * stride + inner].copy_from_slice(&qf[t * inner..(t + 1) * inner]);
+        qkv[t * stride + inner..t * stride + 2 * inner]
+            .copy_from_slice(&kf[t * inner..(t + 1) * inner]);
+        qkv[t * stride + 2 * inner..t * stride + 3 * inner]
+            .copy_from_slice(&vf[t * inner..(t + 1) * inner]);
+    }
+    let bf: Vec<f32> = (0..rr * nv).map(|i| conv_pat(44, i)).collect();
+    let af: Vec<f32> = (0..rr * nv * kd).map(|i| conv_pat(45, i)).collect();
+    let acoef = [-0.5f32, -1.0f32];
+    let dtb: Vec<f32> = (0..nv * kd).map(|i| conv_pat(46, i)).collect();
+    let st0: Vec<f32> = (0..nv * kd * kd).map(|i| conv_pat(47, i)).collect();
+
+    let run_case = |strided: bool| {
+        let mut g = Graph::new();
+        let f32s = |dims: &[usize]| TensorDesc::new(dims.to_vec(), DType::F32);
+        let (q, k, v) = if strided {
+            let s = g.input(f32s(&[rr, stride]));
+            (s, s, s)
+        } else {
+            (
+                g.input(f32s(&[rr, inner])),
+                g.input(f32s(&[rr, inner])),
+                g.input(f32s(&[rr, inner])),
+            )
+        };
+        let b = g.input(f32s(&[rr, nv]));
+        let a = g.input(f32s(&[rr, inner]));
+        let a_coef = g.weight(f32s(&[nv]));
+        let dt_bias = g.weight(f32s(&[inner]));
+        let state = g.input(f32s(&[nv * kd * kd]));
+        let dst = g.output(f32s(&[rr, inner]));
+        g.push(Op::Kda {
+            q,
+            k,
+            v,
+            b,
+            a,
+            a_coef,
+            dt_bias,
+            state,
+            dst,
+            rows: rr as u32,
+            n_vhead: nv as u32,
+            n_khead: nk as u32,
+            head_k: kd as u32,
+            head_v: kd as u32,
+            eps: 1e-5,
+            gate_lower_bound: None,
+            src_stride: if strided { stride as u32 } else { 0 },
+        });
+        let alloc_upload = |usage, data: &[f32]| {
+            let buf = be.alloc(std::mem::size_of_val(data), usage).unwrap();
+            be.upload(buf.as_ref(), bytemuck::cast_slice(data)).unwrap();
+            buf
+        };
+        let qkv_b = alloc_upload(BufferUsage::Activations, &qkv);
+        let qb = alloc_upload(BufferUsage::Activations, &qf);
+        let kb = alloc_upload(BufferUsage::Activations, &kf);
+        let vb = alloc_upload(BufferUsage::Activations, &vf);
+        let bb = alloc_upload(BufferUsage::Activations, &bf);
+        let ab = alloc_upload(BufferUsage::Activations, &af);
+        let acb = alloc_upload(BufferUsage::Weights, &acoef);
+        let dtb_b = alloc_upload(BufferUsage::Weights, &dtb);
+        let sb = alloc_upload(BufferUsage::KvCache, &st0);
+        let ob = be.alloc(rr * inner * 4, BufferUsage::Staging).unwrap();
+        let mut bindings = Bindings::new();
+        if strided {
+            bindings.bind(q, qkv_b.as_ref());
+        } else {
+            bindings
+                .bind(q, qb.as_ref())
+                .bind(k, kb.as_ref())
+                .bind(v, vb.as_ref());
+        }
+        bindings
+            .bind(b, bb.as_ref())
+            .bind(a, ab.as_ref())
+            .bind(a_coef, acb.as_ref())
+            .bind(dt_bias, dtb_b.as_ref())
+            .bind(state, sb.as_ref())
+            .bind(dst, ob.as_ref());
+        let plan = be.compile(&g).unwrap();
+        be.execute(plan.as_ref(), &bindings).unwrap();
+        let mut out = vec![0f32; rr * inner];
+        be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut out))
+            .unwrap();
+        let mut st_out = vec![0f32; st0.len()];
+        be.download(sb.as_ref(), bytemuck::cast_slice_mut(&mut st_out))
+            .unwrap();
+        (out, st_out)
+    };
+
+    assert_eq!(run_case(true), run_case(false));
+}

@@ -1773,6 +1773,83 @@ fn recurrent_cases() -> Vec<Case> {
         d_state: ds as u32,
         n_group: ng as u32,
     }));
+
+    let (rows, nvh, nkh, kd) = (4usize, 4usize, 4usize, 8usize);
+    let mut c = Case::new("Kda");
+    let q = c.input_f32(vec![rows, nkh * kd], 113);
+    let kk = c.input_f32(vec![rows, nkh * kd], 114);
+    let vv = c.input_f32(vec![rows, nvh * kd], 115);
+    let b = c.input_f32(vec![rows, nvh], 116);
+    let a = c.input_f32(vec![rows, nvh * kd], 117);
+    let a_coef = c.weight(
+        vec![nvh],
+        DType::F32,
+        f32_bytes(&[-0.5, -1.25, -0.0625, -2.0]),
+    );
+    let dt_bias = c.weight_f32(vec![nvh * kd], 118);
+    let st = c.state(
+        vec![nvh * kd * kd],
+        DType::F32,
+        f32_bytes(&vals(119, nvh * kd * kd)),
+    );
+    let dst = c.output(vec![rows, nvh * kd], DType::F32);
+    v.push(c.push(Op::Kda {
+        q,
+        k: kk,
+        v: vv,
+        b,
+        a,
+        a_coef,
+        dt_bias,
+        state: st,
+        dst,
+        rows: rows as u32,
+        n_vhead: nvh as u32,
+        n_khead: nkh as u32,
+        head_k: kd as u32,
+        head_v: kd as u32,
+        eps: 1e-5,
+        gate_lower_bound: None,
+        src_stride: 0,
+    }));
+
+    let mut c = Case::new("Kda lower bound");
+    let q = c.input_f32(vec![rows, nkh * kd], 120);
+    let kk = c.input_f32(vec![rows, nkh * kd], 121);
+    let vv = c.input_f32(vec![rows, nvh * kd], 122);
+    let b = c.input_f32(vec![rows, nvh], 123);
+    let a = c.input_f32(vec![rows, nvh * kd], 124);
+    let a_coef = c.weight(
+        vec![nvh],
+        DType::F32,
+        f32_bytes(&[-0.5, -1.25, -0.0625, -2.0]),
+    );
+    let dt_bias = c.weight_f32(vec![nvh * kd], 125);
+    let st = c.state(
+        vec![nvh * kd * kd],
+        DType::F32,
+        f32_bytes(&vals(126, nvh * kd * kd)),
+    );
+    let dst = c.output(vec![rows, nvh * kd], DType::F32);
+    v.push(c.push(Op::Kda {
+        q,
+        k: kk,
+        v: vv,
+        b,
+        a,
+        a_coef,
+        dt_bias,
+        state: st,
+        dst,
+        rows: rows as u32,
+        n_vhead: nvh as u32,
+        n_khead: nkh as u32,
+        head_k: kd as u32,
+        head_v: kd as u32,
+        eps: 1e-5,
+        gate_lower_bound: Some(-5.0),
+        src_stride: 0,
+    }));
     v
 }
 
@@ -2006,6 +2083,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::ShortConv { .. } => "ShortConv",
         Op::HeadGate { .. } => "HeadGate",
         Op::DeltaNet { .. } => "DeltaNet",
+        Op::Kda { .. } => "Kda",
         Op::Mamba2 { .. } => "Mamba2",
         Op::MoeSharedExpertAdd { .. } => "MoeSharedExpertAdd",
     }
@@ -2013,7 +2091,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 56;
+const OP_VARIANTS: usize = 57;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -2214,6 +2292,8 @@ const EXPECTED: &[(&str, u64)] = &[
     ("Conv1dSilu bias", 0xe0a38dab14e749e4),
     ("ShortConv", 0x67a6bd345ba46fa4),
     ("DeltaNet", 0x2f0a40475d4b4085),
+    ("Kda", 0x3b9cfa2fac71b305),
+    ("Kda lower bound", 0xc4dcdc82735c1f58),
     ("Mamba2", 0xa9517ce0eb380e3c),
     ("MoeFfn softmax Q4K rows 1", 0x1d2a2edb4078ed10),
     ("MoeFfn softmax Q4K rows 9", 0x7dbc267c9f2ef97c),

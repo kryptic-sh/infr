@@ -11,6 +11,7 @@ mod gpt_oss;
 mod hunyuan;
 mod hy_v3;
 mod hy_v4;
+mod kimi_linear;
 mod lfm3;
 mod mimo2;
 mod minimax_m2;
@@ -454,6 +455,15 @@ pub struct Config {
     /// == il` when layer `il` owns its MLA cache, else `< il` pointing to an earlier own-KV
     /// layer. Empty outside `mistral-large4`.
     pub kv_source_map: Vec<usize>,
+    /// Moonshot Kimi-Linear (`arch == "kimi-linear"`): hybrid Kimi Delta Attention (KDA) recurrent
+    /// layers ([`Config::is_kda_layer`]) interleaved with unroped absorbed MLA layers, leading
+    /// dense SiLU blocks, and routed MoE + ungated shared expert. `false` for every other arch.
+    pub kimi_linear: bool,
+    /// KDA per-head dimension (`{arch}.kda.head_dim`). `0` for every non-KDA model.
+    pub kda_head_dim: usize,
+    /// Per-trunk-layer KDA flags (`true` = KDA recurrent layer, `false` = MLA attention layer).
+    /// Empty for every non-KDA model.
+    pub kda_layers: Vec<bool>,
     /// DeepSeek V4: `true` only for `arch == "deepseek4"`, and it sets NEITHER [`Config::deepseek2`]
     /// nor [`Config::deepseek32`] — V4 is not MLA (no `kv_lora_rank`, no `wk_b`/`wv_b`), so every
     /// gate those two drive is wrong for it. What V4 shares with the family is the MoE block, the
@@ -802,12 +812,32 @@ impl Config {
     }
 
     /// Whether layer `il` keeps a fixed-size recurrent state instead of a per-token KV cache: a
-    /// qwen35/qwen3next/qwen4exp gated-DeltaNet layer, a `nemotron_h` Mamba-2 layer, or an LFM3
-    /// short-convolution layer. That state lives in the layer's two cache slots
-    /// ([`Config::recurrent_state_elems`]), cannot be rewound to a shorter prefix, and is what
-    /// every session path that reuses or rewinds a cache must reset instead.
+    /// qwen35/qwen3next/qwen4exp gated-DeltaNet layer, a `kimi-linear` KDA layer, a `nemotron_h`
+    /// Mamba-2 layer, or an LFM3 short-convolution layer. That state lives in the layer's two
+    /// cache slots ([`Config::recurrent_state_elems`]), cannot be rewound to a shorter prefix,
+    /// and is what every session path that reuses or rewinds a cache must reset instead.
     pub fn is_recurrent_layer(&self, il: usize) -> bool {
-        self.is_delta_layer(il) || self.is_shortconv_layer(il) || self.is_mamba2_layer(il)
+        self.is_delta_layer(il)
+            || self.is_shortconv_layer(il)
+            || self.is_mamba2_layer(il)
+            || self.is_kda_layer(il)
+    }
+
+    /// Whether layer `il` is a Kimi Delta Attention (KDA) recurrent layer (`kimi-linear`).
+    pub fn is_kda_layer(&self, il: usize) -> bool {
+        self.kimi_linear && self.kda_layers.get(il).copied().unwrap_or(false)
+    }
+
+    /// Whether this model carries absorbed MLA layers (`deepseek2`, `deepseek32`, `mistral4`,
+    /// `glm-dsa`, `mistral-large4`, `hy_v4`, or `kimi-linear`).
+    pub fn has_mla(&self) -> bool {
+        self.deepseek2 || self.hy_v4 || self.kimi_linear
+    }
+
+    /// Whether trunk layer `il` is an absorbed MLA layer (as opposed to a recurrent layer on
+    /// hybrid arches like `kimi-linear`).
+    pub fn is_mla_layer(&self, il: usize) -> bool {
+        self.has_mla() && il < self.n_layer && !self.is_recurrent_layer(il)
     }
 
     /// Whether layer `il` is a gated-DeltaNet linear-attention layer on any hybrid arch
@@ -909,6 +939,11 @@ impl Config {
             Some((
                 (self.ssm_d_conv - 1) * self.q35_conv_channels(),
                 self.ssm_d_inner * self.ssm_d_state,
+            ))
+        } else if self.is_kda_layer(il) {
+            Some((
+                3 * (self.ssm_d_conv - 1) * self.n_head * self.kda_head_dim,
+                self.n_head * self.kda_head_dim * self.kda_head_dim,
             ))
         } else if self.is_recurrent_layer(il) {
             Some((

@@ -61,7 +61,10 @@ pub fn kv_v_fmt(cfg: &Config, k_fmt: DType, v_fmt: DType) -> DType {
 /// owns are NOT modelled here: they are per-layer (a ratio-0 layer has none), one row per BLOCK
 /// rather than per token, and the rings are fixed-size. [`dsv4_comp_bufs`] owns their geometry.
 pub fn kv_row_elems(cfg: &Config, l: usize) -> (usize, usize) {
-    if cfg.deepseek2 || cfg.hy_v4 {
+    if cfg.is_recurrent_layer(l) || cfg.is_nemotron_ffn_layer(l) {
+        return (0, 0);
+    }
+    if cfg.has_mla() {
         let k_row = if cfg.has_own_kv(l) {
             cfg.kv_lora_rank + cfg.qk_rope_dim
         } else {
@@ -73,9 +76,6 @@ pub fn kv_row_elems(cfg: &Config, l: usize) -> (usize, usize) {
             0
         };
         return (k_row, v_row);
-    }
-    if cfg.is_recurrent_layer(l) || cfg.is_nemotron_ffn_layer(l) {
-        return (0, 0);
     }
     if cfg.deepseek4 {
         // Read straight off `head_dim` rather than through `layer_head_dim`/`layer_n_kv`: those
@@ -292,7 +292,7 @@ pub fn mla_kv_fmt(
     k_fmt: DType,
     v_fmt: DType,
 ) -> AResult<(DType, DType)> {
-    if (!cfg.deepseek2 && !cfg.hy_v4) || backend == "cpu" {
+    if !cfg.has_mla() || backend == "cpu" {
         return Ok((k_fmt, v_fmt));
     }
     let named = |dt: Option<DType>| matches!(dt, Some(dt) if dt != DType::F16);

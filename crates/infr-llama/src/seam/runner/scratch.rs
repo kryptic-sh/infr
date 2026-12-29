@@ -130,12 +130,12 @@ pub(super) fn declare_scratch(
     } else {
         None
     };
-    let mla_kv_cmpr = if c.deepseek2 || c.hy_v4 {
+    let mla_kv_cmpr = if c.has_mla() {
         Some(g.internal(f32_2d(batch, c.kv_lora_rank)))
     } else {
         None
     };
-    let mla_rope = if c.deepseek2 || c.hy_v4 {
+    let mla_rope = if c.has_mla() {
         Some(g.internal(f32_2d(batch, c.qk_rope_dim)))
     } else {
         None
@@ -383,17 +383,32 @@ fn declare_indexer(g: &mut Graph, c: &Config, batch: usize, start_pos: usize) ->
     }
 }
 
-/// qwen35 gated-DeltaNet mixer scratch (see docs/models/qwen35.md), reused across every
-/// DeltaNet layer exactly like `hn`/`sub` (qwen35's SSM dims are uniform across layers, unlike
-/// gemma4's per-layer varying attention dims). `.max(1)`-guarded so a non-qwen35 model (every
-/// q35_* dim is 0) still gets a valid, harmlessly-tiny allocation.
+/// qwen35 gated-DeltaNet / KDA mixer scratch, reused across every recurrent linear-attention
+/// layer exactly like `hn`/`sub`. `.max(1)`-guarded so models without either get harmless
+/// minimal allocations.
 fn declare_delta(g: &mut Graph, c: &Config, batch: usize) -> DeltaScratch {
-    let q35_cc = c.q35_conv_channels();
-    let q35_di = c.ssm_d_inner;
-    let q35_nk = c.q35_num_k_heads();
-    let q35_kd = c.q35_head_k_dim();
-    let q35_nv = c.q35_num_v_heads();
-    let q35_vd = c.q35_head_v_dim();
+    let (q35_cc, q35_di, q35_nk, q35_kd, q35_nv, q35_vd, a_width) = if c.kimi_linear {
+        let di = c.n_head * c.kda_head_dim;
+        (
+            3 * di,
+            di,
+            c.n_head,
+            c.kda_head_dim,
+            c.n_head,
+            c.kda_head_dim,
+            di,
+        )
+    } else {
+        (
+            c.q35_conv_channels(),
+            c.ssm_d_inner,
+            c.q35_num_k_heads(),
+            c.q35_head_k_dim(),
+            c.q35_num_v_heads(),
+            c.q35_head_v_dim(),
+            c.q35_num_v_heads(),
+        )
+    };
     let q35_keydim = q35_nk * q35_kd;
     let dn_qkvbuf = g.internal(f32_2d(batch, q35_cc.max(1)));
     let dn_zbuf = g.internal(f32_2d(batch, q35_di.max(1)));
@@ -402,7 +417,8 @@ fn declare_delta(g: &mut Graph, c: &Config, batch: usize) -> DeltaScratch {
     let dn_kbuf = g.internal(f32_2d(batch, q35_keydim.max(1)));
     let dn_vbuf = g.internal(f32_2d(batch, (q35_nv * q35_vd).max(1)));
     let dn_bbuf = g.internal(f32_2d(batch, q35_nv.max(1)));
-    let dn_abuf = g.internal(f32_2d(batch, q35_nv.max(1)));
+    let dn_abuf = g.internal(f32_2d(batch, a_width.max(1)));
+    let dn_rank = g.internal(f32_2d(batch, c.kda_head_dim.max(1)));
     let dn_out = g.internal(f32_2d(batch, (q35_nv * q35_vd).max(1)));
     DeltaScratch {
         dn_qkvbuf,
@@ -413,6 +429,7 @@ fn declare_delta(g: &mut Graph, c: &Config, batch: usize) -> DeltaScratch {
         dn_vbuf,
         dn_bbuf,
         dn_abuf,
+        dn_rank,
         dn_out,
         q35_cc,
         q35_di,

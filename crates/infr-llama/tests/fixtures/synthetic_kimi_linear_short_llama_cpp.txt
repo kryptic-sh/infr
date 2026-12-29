@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic kimi-linear of synthetic_kimi_linear.rs at the
+# last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_kimi_linear -- --ignored \
+#   synthetic_kimi_linear_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 1.66893e-6
+# tokens: 3
+-2.0873886e-1
+-1.1820848e0
+9.6263707e-1
+-1.6750224e0
+-1.3057554e0
+4.773584e-1
+8.9482236e-1
+4.7712818e-1
+6.2888014e-1
+-1.1536579e0
+1.2982972e0
+-2.8168622e-1
+-2.0926097e-1
+1.5955913e-1
+1.1829851e0
+3.8273507e-1
+8.897064e-1
+2.9095832e-1
+1.9333382e0
+-2.0685613e-1
+9.042237e-1
+1.6772685e0
+1.9680053e0
+-1.2070796e0
+4.084522e-1
+1.4907919e0
+5.8913136e-1
+1.7050655e0
+6.039581e-1
+1.0707077e0
+3.92047e-1
+1.1512345e-1
+1.2419611e-1
+-5.9132004e-1
+-1.8887234e0
+7.50764e-2
+-1.3835579e-2
+-7.65467e-2
+8.7952036e-1
+-8.708641e-1
+-2.26152e0
+7.0069927e-1
+1.7966062e0
+1.5970117e-1
+-6.402149e-1
+7.4242115e-1
+-1.351732e-2
+4.860957e-1
+2.536719e0
+4.2612255e-2
+-5.9979445e-1
+1.72308e0
+-1.4584411e0
+5.011514e-1
+1.9304111e0
+2.9217422e-1
+-7.4499226e-1
+-1.4238645e0
+1.7567153e0
+5.198592e-2
+-1.2959975e0
+8.050236e-2
+7.472596e-1
+-1.6690933e0

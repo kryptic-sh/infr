@@ -247,13 +247,16 @@ impl Uploader<'_> {
         // anything else), and a directory keeps them f16 or bf16.
         let f32_wide = i.dtype != DType::F32
             && (name.ends_with("ssm_conv1d.weight")
+                || name.ends_with("ssm_conv1d_q.weight")
+                || name.ends_with("ssm_conv1d_k.weight")
+                || name.ends_with("ssm_conv1d_v.weight")
                 || name.ends_with("shortconv.conv.weight")
                 || name.ends_with(".bias")
                 || name.ends_with(".exp_probs_b")
                 || name.ends_with("attn_sinks.weight")
                 || is_norm_weight(name));
         if f32_wide
-            || (c.deepseek2 || c.hy_v4)
+            || c.has_mla()
                 && (name.ends_with("attn_k_b.weight") || name.ends_with("attn_v_b.weight"))
         {
             let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;

@@ -25,10 +25,10 @@ mod model_wide;
 pub(super) use bytes::permute_neox_rows;
 pub use bytes::{is_norm_weight, widen_to_f32_bytes};
 use mixers::{
-    declare_attn, declare_delta_net, declare_dsv4, declare_dsv41, declare_hc_triple,
+    declare_attn, declare_delta_net, declare_dsv4, declare_dsv41, declare_hc_triple, declare_kda,
     declare_mamba2, declare_mla, declare_short_conv, upload_attn_norms_and_output,
-    upload_attn_projections, upload_delta_net, upload_dsv4, upload_dsv41, upload_mamba2,
-    upload_mla, upload_short_conv,
+    upload_attn_projections, upload_delta_net, upload_dsv4, upload_dsv41, upload_kda,
+    upload_mamba2, upload_mla, upload_short_conv,
 };
 use model_wide::{
     declare_exl3_signs, declare_gather_tables, declare_hadamard, declare_head, declare_ones,
@@ -514,7 +514,7 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     } else {
         up.wload_layer(l, "attn_norm.weight")?;
     }
-    if c.deepseek2 || c.hy_v4 {
+    if c.is_mla_layer(l) {
         upload_mla(up, l)?;
         if c.hy_v4 {
             for name in [
@@ -532,6 +532,8 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         upload_dsv41(up, l)?;
     } else if c.deepseek4 {
         upload_dsv4(up, l)?;
+    } else if c.is_kda_layer(l) {
+        upload_kda(up, l)?;
     } else if c.is_delta_layer(l) {
         upload_delta_net(up, l)?;
     } else if c.is_mamba2_layer(l) {
@@ -563,13 +565,15 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     } else if c.deepseek4 {
         let (mixer, hc) = declare_dsv4(d, l);
         (MixerW::Dsv4(mixer), Some(hc))
-    } else if c.deepseek2 || c.hy_v4 {
+    } else if c.is_mla_layer(l) {
         let mla = declare_mla(d, l);
         let hc = c.hy_v4.then(|| LayerHcW {
             attn: declare_hc_triple(d),
             ffn: declare_hc_triple(d),
         });
         (MixerW::Mla(mla), hc)
+    } else if c.is_kda_layer(l) {
+        (MixerW::Kda(declare_kda(d, l)), None)
     } else if c.is_delta_layer(l) {
         (MixerW::DeltaNet(declare_delta_net(d)), None)
     } else if c.is_mamba2_layer(l) {

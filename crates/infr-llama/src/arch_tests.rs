@@ -107,6 +107,7 @@ fn every_architecture_states_its_ffn_activation() {
         (MISTRAL_LARGE4, Silu),
         (NEMOTRON_H, ReluSquared),
         (NEMOTRON_H_MOE, ReluSquared),
+        (KIMI_LINEAR, Silu),
     ];
     assert_eq!(stated.map(|(arch, _)| arch).as_slice(), ALL);
     for (arch, act) in stated {

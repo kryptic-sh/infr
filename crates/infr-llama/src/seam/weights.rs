@@ -206,6 +206,26 @@ pub(super) struct DeltaW {
     pub(super) out: TensorId,
 }
 
+/// Kimi Delta Attention (KDA) linear-attention mixer weights (`kimi-linear`): optional fused
+/// `attn_qkv` (`wk`/`wv` `None`) or split `attn_q`/`k`/`v`, packed f32 Q|K|V conv1d weights,
+/// low-rank decay projections `f_a`/`f_b` + `ssm_a` + `dt_bias`, mixing `beta`, low-rank output
+/// gate `g_a`/`g_b`, per-head `ssm_norm`, and `attn_output`.
+pub(super) struct KdaW {
+    pub(super) wq: TensorId,
+    pub(super) wk: Option<TensorId>,
+    pub(super) wv: Option<TensorId>,
+    pub(super) conv1d: TensorId,
+    pub(super) f_a: TensorId,
+    pub(super) f_b: TensorId,
+    pub(super) beta: TensorId,
+    pub(super) ssm_a: TensorId,
+    pub(super) dt_bias: TensorId,
+    pub(super) g_a: TensorId,
+    pub(super) g_b: TensorId,
+    pub(super) ssm_norm: TensorId,
+    pub(super) out: TensorId,
+}
+
 /// DeepSeek V2+ MLA (Multi-head Latent Attention) mixer weights — absorbed form. The KV cache holds
 /// ONE compressed row per token (`key_length = kv_lora_rank + qk_rope_dim`); V is an aliased prefix —
 /// no separate V cache. See `docs/models/deepseek.md` § Stage 2.
@@ -428,13 +448,14 @@ pub(super) struct Mamba2W {
     pub(super) out: TensorId,
 }
 
-/// The layer's token mixer: classic attention, qwen35 gated-DeltaNet, Mamba-2 SSM, LFM short
-/// convolution, DeepSeek MLA, DeepSeek V4, DeepSeek V4.1, or absent (FFN-only layer on
-/// `nemotron_h`).
+/// The layer's token mixer: classic attention, qwen35 gated-DeltaNet, KDA recurrent attention,
+/// Mamba-2 SSM, LFM short convolution, DeepSeek MLA, DeepSeek V4, DeepSeek V4.1, or absent
+/// (FFN-only layer on `nemotron_h`).
 pub(super) enum MixerW {
     None,
     Attn(AttnW),
     DeltaNet(DeltaW),
+    Kda(KdaW),
     Mamba2(Mamba2W),
     ShortConv(ShortConvW),
     Mla(MlaW),

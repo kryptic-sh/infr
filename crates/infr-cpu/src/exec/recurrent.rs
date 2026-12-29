@@ -186,30 +186,42 @@ fn causal_conv<R: ConvRows>(
     }
 }
 
-/// Parallel DeltaNet scan: ONE pool task per value head. The outer token scan is inherently
-/// sequential (state S carries across tokens), but heads are fully independent — head `h` touches
-/// only its own state slice `st[h*kd*vd..]`, writes only its own output columns, and otherwise
-/// READS shared inputs (`kh_idx = h / (nv / nk)` when `grouped_heads`, else `h % nk`) — so the
-/// whole per-head t-scan runs as one task. Returns `out` [rows, nv*vd]; mutates `st` [nv, kd, vd]
-/// in place. Per head the float ops (l2 norm, normalize, beta, softplus/decay, S*=decay, kv=kᵀS,
-/// delta, S+=k⊗delta, out=qᵀS) run in the order of a serial nest, and heads never interact, so
-/// cross-head order does not matter and `pool.for_chunks_mut` is pure scheduling.
+/// Decay parameterization for [`delta_rule_scan`]: scalar per head (gated-DeltaNet) or
+/// per-key-dim (Kimi Delta Attention).
+#[derive(Clone, Copy)]
+enum DecayMode<'a> {
+    Scalar {
+        af: &'a [f32],
+        dtb: &'a [f32],
+    },
+    PerKeyDim {
+        af: &'a [f32],
+        dtb: &'a [f32],
+        gate_lower_bound: Option<f32>,
+    },
+}
+
+/// Parallel gated-delta-rule / KDA scan: ONE pool task per value head. The outer token scan is
+/// inherently sequential (state S carries across tokens), but heads are fully independent — head
+/// `h` touches only its own state slice `st[h*kd*vd..]`, writes only its own output columns, and
+/// otherwise READS shared inputs (`kh_idx = h / (nv / nk)` when `grouped_heads`, else `h % nk`) —
+/// so the whole per-head t-scan runs as one task. Returns `out` [rows, nv*vd]; mutates `st`
+/// [nv, kd, vd] in place.
 ///
 /// Each task scans its head's state slice where it lies: a copy, gathered back afterwards, would
 /// move the whole state twice a call and dominate a one-row decode call.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the pool, the q, k, v, b and a rows, two coefficient vectors, the state, shape counts, eps and head-broadcast mode"
+    reason = "the pool, the q, k, v, b rows, decay parameterization, coefficient vector, state, shape counts, eps and head-broadcast mode"
 )]
-fn deltanet_scan(
+fn delta_rule_scan(
     pool: &pool::SpinPool,
     qf: &[f32], // [rows, nk*kd]
     kf: &[f32], // [rows, nk*kd]
     vf: &[f32], // [rows, nv*vd]
     bf: &[f32], // [rows, nv]
-    af: &[f32], // [rows, nv]
+    decay_mode: DecayMode<'_>,
     acoef: &[f32],
-    dtb: &[f32],
     st: &mut [f32], // [nv, kd, vd]
     rr: usize,
     nv: usize,
@@ -222,6 +234,7 @@ fn deltanet_scan(
     let qscale = 1.0 / (kd as f32).sqrt();
     let l2 = |slice: &[f32]| -> f32 { (slice.iter().map(|x| x * x).sum::<f32>() + eps).sqrt() };
     let group_size = nv / nk;
+    let is_kda = matches!(decay_mode, DecayMode::PerKeyDim { .. });
     // Per-head outputs, [nv, rows, vd]: each head's rows contiguous, so a task owns one run.
     let mut out_h = vec![0f32; nv * rr * vd];
     // One work item per value head: its state slice [kd, vd] and its output run [rows, vd],
@@ -246,17 +259,41 @@ fn deltanet_scan(
             let qn = l2(&qh);
             let kn = l2(&kh);
             for x in qh.iter_mut() {
-                *x = *x / qn * qscale;
+                *x = if is_kda { *x / qn } else { *x / qn * qscale };
             }
             for x in kh.iter_mut() {
                 *x /= kn;
             }
             let beta = math::sigmoid(bf[bb + h]);
-            // softplus(a + dt_bias), then g = a_coef * softplus (≤ 0); decay = exp(g).
-            let sp = math::softplus(af[bb + h] + dtb[h]);
-            let decay = math::exp(acoef[h] * sp);
-            for x in sh.iter_mut() {
-                *x *= decay;
+            match decay_mode {
+                DecayMode::Scalar { af, dtb } => {
+                    // softplus(a + dt_bias), then g = a_coef * softplus (<= 0); decay = exp(g).
+                    let sp = math::softplus(af[bb + h] + dtb[h]);
+                    let decay = math::exp(acoef[h] * sp);
+                    for x in sh.iter_mut() {
+                        *x *= decay;
+                    }
+                }
+                DecayMode::PerKeyDim {
+                    af,
+                    dtb,
+                    gate_lower_bound,
+                } => {
+                    let a_row = &af[t * nv * kd + h * kd..t * nv * kd + (h + 1) * kd];
+                    let dt_row = &dtb[h * kd..(h + 1) * kd];
+                    for kk in 0..kd {
+                        let z = a_row[kk] + dt_row[kk];
+                        let g = match gate_lower_bound {
+                            Some(lb) => lb * math::sigmoid((-acoef[h]) * z),
+                            None => acoef[h] * math::softplus(z),
+                        };
+                        let decay = math::exp(g);
+                        let row = &mut sh[kk * vd..kk * vd + vd];
+                        for x in row.iter_mut() {
+                            *x *= decay;
+                        }
+                    }
+                }
             }
             // kv = kᵀS  [vd]
             let mut kv = vec![0f32; vd];
@@ -283,6 +320,11 @@ fn deltanet_scan(
                 let row = &sh[kk * vd..kk * vd + vd];
                 for d in 0..vd {
                     oh[d] += qv * row[d];
+                }
+            }
+            if is_kda {
+                for v in oh.iter_mut() {
+                    *v *= qscale;
                 }
             }
         }
@@ -374,6 +416,94 @@ fn mamba2_scan(
         }
     }
     out
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches the unit-test signature across DeltaNet cases"
+)]
+fn deltanet_scan(
+    pool: &pool::SpinPool,
+    qf: &[f32],
+    kf: &[f32],
+    vf: &[f32],
+    bf: &[f32],
+    af: &[f32],
+    acoef: &[f32],
+    dtb: &[f32],
+    st: &mut [f32],
+    rr: usize,
+    nv: usize,
+    nk: usize,
+    kd: usize,
+    vd: usize,
+    eps: f32,
+    grouped_heads: bool,
+) -> Vec<f32> {
+    delta_rule_scan(
+        pool,
+        qf,
+        kf,
+        vf,
+        bf,
+        DecayMode::Scalar { af, dtb },
+        acoef,
+        st,
+        rr,
+        nv,
+        nk,
+        kd,
+        vd,
+        eps,
+        grouped_heads,
+    )
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches the unit-test signature across KDA cases"
+)]
+fn kda_scan(
+    pool: &pool::SpinPool,
+    qf: &[f32],
+    kf: &[f32],
+    vf: &[f32],
+    bf: &[f32],
+    af: &[f32],
+    acoef: &[f32],
+    dtb: &[f32],
+    st: &mut [f32],
+    rr: usize,
+    nv: usize,
+    nk: usize,
+    kd: usize,
+    vd: usize,
+    eps: f32,
+    gate_lower_bound: Option<f32>,
+) -> Vec<f32> {
+    delta_rule_scan(
+        pool,
+        qf,
+        kf,
+        vf,
+        bf,
+        DecayMode::PerKeyDim {
+            af,
+            dtb,
+            gate_lower_bound,
+        },
+        acoef,
+        st,
+        rr,
+        nv,
+        nk,
+        kd,
+        vd,
+        eps,
+        false,
+    )
 }
 
 impl CpuBackend {
@@ -471,14 +601,6 @@ impl CpuBackend {
     }
 
     pub(super) fn op_delta_net(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
-        let ExecCtx {
-            g,
-            bindings,
-            vals,
-            rc,
-            ..
-        } = cx;
-        let weight = self.weight_reader(g, bindings);
         let Op::DeltaNet {
             q,
             k,
@@ -501,6 +623,115 @@ impl CpuBackend {
         else {
             unreachable!("`exec_op` sends only `Op::DeltaNet` here")
         };
+        self.run_delta_rule(
+            cx,
+            "Op::DeltaNet",
+            q,
+            k,
+            v,
+            b,
+            a,
+            a_coef,
+            dt_bias,
+            state,
+            dst,
+            rows,
+            n_vhead,
+            n_khead,
+            head_k,
+            head_v,
+            eps,
+            grouped_heads,
+            src_stride,
+            false,
+            None,
+        )
+    }
+
+    pub(super) fn op_kda(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let Op::Kda {
+            q,
+            k,
+            v,
+            b,
+            a,
+            a_coef,
+            dt_bias,
+            state,
+            dst,
+            rows,
+            n_vhead,
+            n_khead,
+            head_k,
+            head_v,
+            eps,
+            gate_lower_bound,
+            src_stride,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::Kda` here")
+        };
+        self.run_delta_rule(
+            cx,
+            "Op::Kda",
+            q,
+            k,
+            v,
+            b,
+            a,
+            a_coef,
+            dt_bias,
+            state,
+            dst,
+            rows,
+            n_vhead,
+            n_khead,
+            head_k,
+            head_v,
+            eps,
+            false,
+            src_stride,
+            true,
+            gate_lower_bound,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared execution helper for Op::DeltaNet and Op::Kda"
+    )]
+    fn run_delta_rule(
+        &self,
+        cx: ExecCtx<'_>,
+        op_name: &str,
+        q: TensorId,
+        k: TensorId,
+        v: TensorId,
+        b: TensorId,
+        a: TensorId,
+        a_coef: TensorId,
+        dt_bias: TensorId,
+        state: TensorId,
+        dst: TensorId,
+        rows: u32,
+        n_vhead: u32,
+        n_khead: u32,
+        head_k: u32,
+        head_v: u32,
+        eps: f32,
+        grouped_heads: bool,
+        src_stride: u32,
+        per_key_decay: bool,
+        gate_lower_bound: Option<f32>,
+    ) -> Result<()> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            ..
+        } = cx;
+        let weight = self.weight_reader(g, bindings);
         let (rr, nv, nk, kd, vd) = (
             rows as usize,
             n_vhead as usize,
@@ -509,15 +740,26 @@ impl CpuBackend {
             head_v as usize,
         );
         ensure!(
-            nk > 0 && nv.is_multiple_of(nk),
-            "cpu Op::DeltaNet: n_vhead ({nv}) must be a positive multiple of n_khead ({nk})"
+            kd > 0 && vd > 0,
+            "cpu {op_name}: head_k ({kd}) and head_v ({vd}) must be positive"
+        );
+        ensure!(
+            nk > 0 && nv > 0 && nv.is_multiple_of(nk),
+            "cpu {op_name}: n_vhead ({nv}) must be a positive multiple of n_khead ({nk})"
         );
         let qf_raw = vals[q.0 as usize].clone();
         let src_stride = src_stride as usize;
-        // For strided DeltaNet, q/k/v share one buffer; extract packed arrays. Only
+        // For strided DeltaNet / KDA, q/k/v share one buffer; extract packed arrays. Only
         // `qf_raw` is read on that path — defer the k/v clones to the non-strided branch
         // that actually consumes them.
         let (qf, kf, vf) = if src_stride > 0 {
+            let need_row = 2 * nk * kd + nv * vd;
+            ensure!(
+                src_stride >= need_row && qf_raw.len() >= rr * src_stride,
+                "cpu {op_name}: strided q/k/v buffer too small (len {}, need {} with stride {src_stride})",
+                qf_raw.len(),
+                rr * src_stride
+            );
             let mut qv = vec![0f32; rr * nk * kd];
             let mut kv = vec![0f32; rr * nk * kd];
             let mut vv = vec![0f32; rr * nv * vd];
@@ -533,26 +775,67 @@ impl CpuBackend {
         } else {
             let kf_raw = vals[k.0 as usize].clone();
             let vf_raw = vals[v.0 as usize].clone();
+            ensure!(
+                qf_raw.len() >= rr * nk * kd && kf_raw.len() >= rr * nk * kd,
+                "cpu {op_name}: q/k too small for rows {rr}, n_khead {nk}, head_k {kd}"
+            );
+            ensure!(
+                vf_raw.len() >= rr * nv * vd,
+                "cpu {op_name}: v too small for rows {rr}, n_vhead {nv}, head_v {vd}"
+            );
             (qf_raw, kf_raw, vf_raw)
         };
-        // [rows, nk*kd], [rows, nk*kd], [rows, nv*vd]
         let bf = vals[b.0 as usize].clone(); // [rows, nv]
         let af = vals[a.0 as usize].clone();
+        ensure!(
+            bf.len() >= rr * nv,
+            "cpu {op_name}: beta too small (len {}, need {})",
+            bf.len(),
+            rr * nv
+        );
+        let need_a = if per_key_decay { rr * nv * kd } else { rr * nv };
+        ensure!(
+            af.len() >= need_a,
+            "cpu {op_name}: alpha too small (len {}, need {need_a})",
+            af.len()
+        );
         let acoef = weight(a_coef)?;
         let dtb = weight(dt_bias)?;
-        // [nv, kd, vd]
+        ensure!(
+            acoef.len() >= nv,
+            "cpu {op_name}: a_coef too small (len {}, need {nv})",
+            acoef.len()
+        );
+        let need_dt = if per_key_decay { nv * kd } else { nv };
+        ensure!(
+            dtb.len() >= need_dt,
+            "cpu {op_name}: dt_bias too small (len {}, need {need_dt})",
+            dtb.len()
+        );
         let st = &mut vals[state.0 as usize];
-        // The token scan is inherently sequential (state S carries across tokens), but value heads
-        // are fully independent: the per-head t-scan runs in parallel (see `deltanet_scan`).
-        let out = deltanet_scan(
+        ensure!(
+            st.len() >= nv * kd * vd,
+            "cpu {op_name}: state too small (len {}, need {})",
+            st.len(),
+            nv * kd * vd
+        );
+        let decay_mode = if per_key_decay {
+            DecayMode::PerKeyDim {
+                af: &af,
+                dtb: &dtb,
+                gate_lower_bound,
+            }
+        } else {
+            DecayMode::Scalar { af: &af, dtb: &dtb }
+        };
+        let out = delta_rule_scan(
             self.pool(),
             &qf,
             &kf,
             &vf,
             &bf,
-            &af,
+            decay_mode,
             &acoef,
-            &dtb,
             st,
             rr,
             nv,

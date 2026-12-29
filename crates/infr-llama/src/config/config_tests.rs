@@ -32,6 +32,9 @@ mod hy_v3;
 #[path = "config_tests/hy_v4.rs"]
 mod hy_v4;
 
+#[path = "config_tests/kimi_linear.rs"]
+mod kimi_linear;
+
 #[path = "config_tests/lfm3.rs"]
 mod lfm3;
 

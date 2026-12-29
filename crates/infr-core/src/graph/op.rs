@@ -554,6 +554,7 @@ pub enum Op {
         mask: AttnMask,
         pos: u32,
         /// RoPE base frequency for the internal q_pe rope (DeepSeek V2/V3 use 10000.0).
+        /// `0.0` skips the internal `q_pe` rope and copies `q_pe` verbatim (`kimi-linear`).
         theta: f32,
         /// Optional per-pair frequency divisors for the internal q_pe rope (YaRN long-context
         /// ramp, `qk_rope_dim/2` floats) — same semantic as `Op::Rope`'s `freq_factors`: the
@@ -1729,6 +1730,40 @@ pub enum Op {
         d_state: u32,
         n_group: u32,
     },
+    /// Kimi Delta Attention (KDA) linear-attention recurrence (`kimi-linear`, `kimi-k3`, `kimi-k31`,
+    /// `glm5-next`). Per VALUE head: L2-normalize `q`, `k` with `eps`; `beta = sigmoid(b)`;
+    /// per-key-dim log-decay `g[i] = a_coef * softplus(a[i] + dt_bias[i])` when
+    /// `gate_lower_bound` is `None` (`kimi-linear`) or
+    /// `lb * sigmoid((-a_coef) * (a[i] + dt_bias[i]))` when `Some(lb)` (`kimi-k3` / `glm5-next`);
+    /// `decay[i] = exp(g[i])`; update the persistent state `S[head_k, head_v]` in place:
+    /// `S[i, :] *= decay[i]`, `delta = (v - Sᵀk) * beta`, `S += k ⊗ delta`; `dst = (Sᵀq) / √head_k`.
+    /// Processes `rows` tokens sequentially, carrying `state` across rows. `q`/`k` are `[rows,
+    /// n_khead * head_k]`, `v`/`dst` are `[rows, n_vhead * head_v]`, `a` is `[rows, n_vhead *
+    /// head_k]`, `b` is `[rows, n_vhead]`, `a_coef` is `[n_vhead]`, `dt_bias` is `[n_vhead *
+    /// head_k]`, and `state` is `[n_vhead * head_k * head_v]`.
+    Kda {
+        q: TensorId,
+        k: TensorId,
+        v: TensorId,
+        b: TensorId,
+        a: TensorId,
+        a_coef: TensorId,
+        dt_bias: TensorId,
+        state: TensorId,
+        dst: TensorId,
+        rows: u32,
+        n_vhead: u32,
+        n_khead: u32,
+        head_k: u32,
+        head_v: u32,
+        eps: f32,
+        /// `None` (`kimi-linear`): `a_coef * softplus(a + dt_bias)`;
+        /// `Some(lb)` (`kimi-k3`/`kimi-k31`/`glm5-next`): `lb * sigmoid((-a_coef) * (a + dt_bias))`.
+        gate_lower_bound: Option<f32>,
+        /// When > 0, `q`/`k`/`v` are slices of one row-strided source buffer (`q` at 0, `k` at
+        /// `n_khead * head_k`, `v` at `2 * n_khead * head_k`).
+        src_stride: u32,
+    },
     /// Shared-expert combine: `rows` rows of `n` elements. `moe` is the routed-MoE branch's
     /// output (`Op::MoeFfn`'s `dst`), `shexp` the shared expert's own dense SwiGLU FFN output (a
     /// plain `Linear`→`GatedAct`→`Linear` on the SAME input, run alongside the routed branch).
@@ -1807,6 +1842,7 @@ impl Op {
             Self::ShortConv { .. } => "ShortConv",
             Self::HeadGate { .. } => "HeadGate",
             Self::DeltaNet { .. } => "DeltaNet",
+            Self::Kda { .. } => "Kda",
             Self::Mamba2 { .. } => "Mamba2",
             Self::MoeSharedExpertAdd { .. } => "MoeSharedExpertAdd",
         }
@@ -2379,6 +2415,29 @@ impl Op {
                 on_write(state);
                 on_write(dst);
             }
+            Self::Kda {
+                q,
+                k,
+                v,
+                b,
+                a,
+                a_coef,
+                dt_bias,
+                state,
+                dst,
+                ..
+            } => {
+                on_read(q);
+                on_read(k);
+                on_read(v);
+                on_read(b);
+                on_read(a);
+                on_read(a_coef);
+                on_read(dt_bias);
+                on_read(state);
+                on_write(state);
+                on_write(dst);
+            }
             Self::MoeSharedExpertAdd {
                 moe,
                 shexp,
@@ -2939,6 +2998,28 @@ impl Op {
                 r(dt);
                 r(a);
                 r(d);
+                r(dt_bias);
+                w(state);
+                w(dst);
+            }
+            Self::Kda {
+                q,
+                k,
+                v,
+                b,
+                a,
+                a_coef,
+                dt_bias,
+                state,
+                dst,
+                ..
+            } => {
+                r(q);
+                r(k);
+                r(v);
+                r(b);
+                r(a);
+                r(a_coef);
                 r(dt_bias);
                 w(state);
                 w(dst);

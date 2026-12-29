@@ -50,6 +50,11 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             "vulkan Op::Mla: attention sinks are not yet implemented",
         ));
     }
+    if *theta == 0.0 {
+        return Err(be(
+            "vulkan Op::Mla: unroped MLA (theta == 0) is not yet implemented",
+        ));
+    }
     if let Some(b) = key_bias {
         infr_core::graph::check_score_bias(graph, *b, *rows, *kv_len, "Op::Mla key_bias")
             .map_err(be)?;

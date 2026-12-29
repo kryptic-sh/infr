@@ -1,7 +1,7 @@
 //! One layer of the stack: its input norm and mixer, the residual and FFN around it, and
 //! gemma4-E2B's per-layer input.
 use super::attention::{AttnLayer, AttnScratch, Lin, emit_attention};
-use super::deltanet::emit_deltanet;
+use super::deltanet::{emit_deltanet, emit_kda};
 use super::dsv4::{emit_dsv4, emit_dsv41};
 use super::ffn::{FfnCtx, emit_ffn};
 use super::mamba2::emit_mamba2;
@@ -1179,6 +1179,8 @@ fn emit_mixer(
     } = *lc.s;
     if let MixerW::DeltaNet(dw) = &lw.mixer {
         emit_deltanet(g, cx, &dn, dw, delta_strided_ok, fuse_gated_rmsnorm);
+    } else if let MixerW::Kda(kw) = &lw.mixer {
+        emit_kda(g, cx, &dn, kw, delta_strided_ok);
     } else if let MixerW::Mamba2(mw) = &lw.mixer {
         let scratch = m2.expect("Mamba2 layer declares Mamba2Scratch");
         emit_mamba2(g, cx, &scratch, mw);

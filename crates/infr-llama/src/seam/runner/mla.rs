@@ -585,6 +585,7 @@ fn emit_kv_row(
         kv_rope,
     } = *kv_row;
     let MixerCtx {
+        c,
         batch,
         start_pos,
         ne,
@@ -696,47 +697,49 @@ fn emit_kv_row(
         rows: batch as u32,
         n: kv_lora,
     });
-    // Extract k_pe (last qk_rope columns), rope it.
-    g.push(Op::CopyStrided {
-        src: mla_k16,
-        src_off: kv_lora,
-        src_stride: key_len,
-        dst: kv_rope,
-        dst_off: 0,
-        dst_stride: qk_rope,
-        rows: batch as u32,
-        n: qk_rope,
-    });
-    g.push(Op::Rope {
-        x: kv_rope,
-        positions,
-        dst: kv_rope,
-        rows: batch as u32,
-        n_head: 1,
-        head_dim: qk_rope,
-        rope_dim: qk_rope,
-        theta,
-        freq_factors: yarn_ff,
-        x_stride: 0,
-        // NORM (interleaved pairs) — DeepSeek's main rope, and NOT the NEOX one
-        // `emit_indexer` hardcodes. All five DeepSeek arches report
-        // `LLAMA_ROPE_TYPE_NORM` from `llama_model_rope_type`.
-        neox: false,
-        backward: false,
-        x_off: 0,
-        bias: None,
-    });
-    // Copy roped k_pe back.
-    g.push(Op::CopyStrided {
-        src: kv_rope,
-        src_off: 0,
-        src_stride: qk_rope,
-        dst: mla_k16,
-        dst_off: kv_lora,
-        dst_stride: key_len,
-        rows: batch as u32,
-        n: qk_rope,
-    });
+    if !c.kimi_linear {
+        // Extract k_pe (last qk_rope columns), rope it.
+        g.push(Op::CopyStrided {
+            src: mla_k16,
+            src_off: kv_lora,
+            src_stride: key_len,
+            dst: kv_rope,
+            dst_off: 0,
+            dst_stride: qk_rope,
+            rows: batch as u32,
+            n: qk_rope,
+        });
+        g.push(Op::Rope {
+            x: kv_rope,
+            positions,
+            dst: kv_rope,
+            rows: batch as u32,
+            n_head: 1,
+            head_dim: qk_rope,
+            rope_dim: qk_rope,
+            theta,
+            freq_factors: yarn_ff,
+            x_stride: 0,
+            // NORM (interleaved pairs) — DeepSeek's main rope, and NOT the NEOX one
+            // `emit_indexer` hardcodes. All five DeepSeek arches report
+            // `LLAMA_ROPE_TYPE_NORM` from `llama_model_rope_type`.
+            neox: false,
+            backward: false,
+            x_off: 0,
+            bias: None,
+        });
+        // Copy roped k_pe back.
+        g.push(Op::CopyStrided {
+            src: kv_rope,
+            src_off: 0,
+            src_stride: qk_rope,
+            dst: mla_k16,
+            dst_off: kv_lora,
+            dst_stride: key_len,
+            rows: batch as u32,
+            n: qk_rope,
+        });
+    }
     // WriteKv.
     g.push(Op::WriteKv {
         src: mla_k16,
@@ -759,6 +762,9 @@ fn mla_score_scale(c: &Config, dims: &MlaDims) -> f32 {
     let MlaDims {
         qk_nope, qk_rope, ..
     } = *dims;
+    if c.kimi_linear {
+        return 1.0 / ((qk_nope + qk_rope) as f32).sqrt();
+    }
     // YaRN mscale² adjustment, applied as a CONSTANT — not gated on context length: the
     // interpolated frequencies soften the attention, so the score is boosted by `mscale²`. ggml's
     // rope ALSO scales the q_pe/k_pe vectors themselves; that reaches only the rotary half of the
@@ -869,7 +875,7 @@ fn emit_mla_attention(
         scale: mla_scale,
         mask,
         pos: start_pos as u32,
-        theta,
+        theta: if c.kimi_linear { 0.0 } else { theta },
         freq_factors: yarn_ff,
         key_bias: key_mask,
         sinks: mw.sinks,

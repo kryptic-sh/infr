@@ -3,8 +3,9 @@
 **Status:** in progress (2026-12-29): S1 (`mistral4`) code written, checked on
 synthetic files only; S2 (`mistral3`) checked on the CPU, its GPU checks open;
 S3 (`kimi-k2`) tokenizer and EOG done (synthetic + `llama.cpp` probe; real GGUF
-unchecked); S4 (`minimax-m2`) CPU + synthetic parity done (real GGUF and GPU
-checks open); S5–S6 not started.
+unchecked); S4 (`minimax-m2`) and S5 (`glm-dsa`) CPU + synthetic parity done
+(real GGUFs and GPU checks open); S6a (`minimax-m3`) not started; S6b
+(`kimi-linear`) CPU + synthetic parity done (real GGUF and GPU checks open).
 
 ## Goal
 
@@ -257,12 +258,43 @@ primitive:
   a dedicated index KV cache and gather/mask paths for decode vs prefill),
   per-head QK-norm, and the `swigluoai` FFN activation on top of leading-dense +
   routed/shared-expert MoE.
-- **S6b — `kimi-linear` (Kimi-Linear-48B-A3B):**
-  `ref/llama.cpp/src/models/kimi-linear.cpp` (558 lines). Hybrid Kimi Delta
-  Attention (KDA) recurrent layers interleaved with MLA attention layers and
-  shared-expert MoE (27 layers, 48B total / 3B active — locally runnable via
-  paged experts or low-bit quants). Serves as the clean stepping stone for the
-  KDA machinery needed by `kimi-k3` and `kimi-k31`.
+- **S6b — `kimi-linear` (Kimi-Linear-48B-A3B):** CPU and synthetic parity done
+  2026-12-29 (`ref/llama.cpp/src/models/kimi-linear.cpp`, 558 lines). Hybrid
+  Kimi Delta Attention (KDA) recurrent layers interleaved with unroped absorbed
+  MLA attention layers, leading dense SiLU blocks, and sigmoid-routed MoE +
+  ungated shared-expert FFN (`ffn_*_shexp`). Designed around a reusable
+  `Op::Kda` scan for `kimi-k3`, `kimi-k31`, and `glm5-next`.
+  - **Landed (CPU + synthetic parity):**
+    - `KIMI_LINEAR` registered in `crates/infr-llama/src/arch.rs`
+      (`TRANSFORMER`, `ALL`, `ffn_activation` -> `Silu`) and wired through
+      `config/parse.rs`, `config/deepseek.rs`, `config/moe.rs`,
+      `config/refusals.rs`, and `config/kimi_linear.rs` (`head_count_kv == 0`
+      KDA vs MLA layer mapping, `kda.head_dim`, `ssm.conv_kernel`, leading
+      dense + shared-expert MoE).
+    - Added `Op::Kda` (`gate_lower_bound: Option<f32>`, `src_stride: u32`) in
+      `infr-core` and unified `delta_rule_scan` in
+      `crates/infr-cpu/src/exec/recurrent.rs` (alongside unroped `Op::Mla` when
+      `theta == 0.0` in `crates/infr-cpu/src/exec/mla.rs`), with explicit
+      unsupported refusals in `infr-vulkan` and `infr-metal`.
+    - Wired `seam/kv_size.rs` (fixed recurrent K/V state on KDA layers vs
+      compressed MLA row on attention layers), `seam/wshape.rs`,
+      `seam/runner/{setup,scratch,deltanet,mla,layer}.rs`,
+      `seam/runner/weight_order/{mod,mixers,bytes}.rs`,
+      `seam/runner/refusals.rs` (CPU-only load enforcement), and
+      `seam/runner/decode/replay.rs`.
+    - Added CPU unit tests in `crates/infr-cpu/src/exec/recurrent_tests.rs` and
+      `bindings_tests.rs`, `config_tests/kimi_linear.rs`, `kv_size.rs`, and
+      `crates/infr-llama/tests/synthetic_kimi_linear.rs`: CPU logits match
+      `llama.cpp` `1.2.0-dev` (`7b923e60af`) across prompt lengths 1 and 7
+      (`tests/fixtures/synthetic_kimi_linear{,_short}_llama_cpp.txt`, max |diff|
+      `1.67e-6` and `4.05e-6`), fused `attn_qkv` matches split `attn_q`/`k`/`v`
+      (`max |diff| 0.0`), chunked prefill `[7, 3, 2, 1]` vs token-by-token
+      decode is bit-identical across 448 tensors, and planted KDA/MLA/MoE
+      ablations move logits (`>= 1.01`).
+  - **Still open:** real Kimi-Linear GGUF metadata/tokenizer/logits verification
+    (none in local cache), CPU golden, Vulkan/Metal KDA & unroped MLA kernels
+    and seam parity, `INFR_PROF_OPS=1` dispatch check, and `infr compare`
+    spot-check.
 
 - **Work:**
   - Read each builder in full before writing code; classify every new `Op`

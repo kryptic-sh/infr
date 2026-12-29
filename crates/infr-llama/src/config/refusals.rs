@@ -184,6 +184,25 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&FFN_SCALES);
             add(&SHEXP_SCALES);
         }
+        // `llama_model_kimi_linear::graph`: KDA (`attn_q/k/v/qkv`, `ssm_f_a`, `ssm_f_b`,
+        // `ssm_beta`, `ssm_g_a`, `ssm_g_b`, `attn_output`), MLA (`attn_q`, `attn_kv_a_mqa`,
+        // `attn_k_b`), dense `build_ffn`, shared-expert `build_ffn`, and `output_s`.
+        arch::KIMI_LINEAR => {
+            add(&QKV_SCALES);
+            add(&[
+                "ssm_f_a",
+                "ssm_f_b",
+                "ssm_beta",
+                "ssm_g_a",
+                "ssm_g_b",
+                "attn_kv_a_mqa",
+                "attn_k_b",
+                "attn_output",
+                "output",
+            ]);
+            add(&FFN_SCALES);
+            add(&SHEXP_SCALES);
+        }
         // `llama_model_qwen35::graph` / `llama_model_qwen35moe::graph`: the DeltaNet in-proj (`attn_qkv`), its z gate
         // (`attn_gate`), `ssm_alpha`/`ssm_beta`/`ssm_out`, the gated attention's q/k/v/o, output_s,
         // and the dense FFN (qwen35) or routed + shared experts (qwen35moe).

@@ -1077,10 +1077,25 @@ fn kv_families() -> Vec<(&'static str, Config)> {
         compress_ratios: vec![0, 0, 0, 4],
         ..Default::default()
     };
+    let kimi_linear = Config {
+        n_layer: 4,
+        n_embd: 64,
+        n_head: 4,
+        n_kv: 4,
+        head_dim: 24,
+        kv_lora_rank: 16,
+        qk_rope_dim: 8,
+        kimi_linear: true,
+        kda_head_dim: 16,
+        kda_layers: vec![true, true, true, false],
+        ssm_d_conv: 4,
+        ..Default::default()
+    };
     vec![
         ("qwen35", qwen35_small()),
         ("qwen4exp qsa", qwen4exp),
         ("lfm3", lfm3),
+        ("kimi-linear", kimi_linear),
         ("gemma3 ring", gemma3_12b()),
         ("mla", deepseek_v2_lite_kv()),
         ("mla + indexer", deepseek32),
@@ -1312,7 +1327,7 @@ fn kv_floor_is_the_cold_init_and_the_estimate_adds_the_snapshot() {
         let snapshot = snapshot_bytes(cfg);
         assert_eq!(
             snapshot > 0,
-            matches!(*name, "qwen35" | "qwen4exp qsa" | "lfm3"),
+            matches!(*name, "qwen35" | "qwen4exp qsa" | "lfm3" | "kimi-linear"),
             "{name}: a snapshot"
         );
         let estimate = super::kv_bytes_estimate_fmt(
@@ -1474,4 +1489,33 @@ fn deepseek41_comp_bufs_allocate_only_on_kv_source_layers() {
     // Shared KV consumers allocate nothing.
     assert!(super::dsv4_comp_bufs(&cfg, 3, 64, DType::F16).is_empty());
     assert!(super::dsv4_comp_bufs(&cfg, 4, 64, DType::F16).is_empty());
+}
+
+#[test]
+fn kimi_linear_kv_row_elems_and_recurrent_state_split_kda_from_mla() {
+    let cfg = Config {
+        kimi_linear: true,
+        n_layer: 4,
+        n_head: 4,
+        kda_head_dim: 16,
+        kda_layers: vec![true, true, true, false],
+        ssm_d_conv: 4,
+        kv_lora_rank: 32,
+        qk_rope_dim: 16,
+        ..Default::default()
+    };
+    for l in 0..3 {
+        assert_eq!(super::kv_row_elems(&cfg, l), (0, 0));
+        assert_eq!(
+            cfg.recurrent_state_elems(l),
+            Some((3 * 3 * 64, 4 * 16 * 16))
+        );
+    }
+    assert_eq!(super::kv_row_elems(&cfg, 3), (48, 0));
+    assert_eq!(cfg.recurrent_state_elems(3), None);
+
+    let ec = EngineConfig::default();
+    let (k, v) = super::mla_kv_fmt(&cfg, "vulkan", &ec, DType::Q8_0, DType::Q8_0)
+        .expect("default ladder on GPU forces f16 for kimi-linear MLA");
+    assert_eq!((k, v), (DType::F16, DType::F16));
 }

@@ -12,6 +12,9 @@ use super::gpt_oss::{check_gpt_oss_expert_groups, check_gpt_oss_yarn_bases, gpt_
 use super::hunyuan::{hunyuan_checks, hunyuan_dense_alpha_rope_theta};
 use super::hy_v3::{hy_v3_checks, hy_v3_dense_lead, hy_v3_shared_expert_ff};
 use super::hy_v4::{hy_v4_checks, hy_v4_hc_keys};
+use super::kimi_linear::{
+    kimi_linear_checks, kimi_linear_kda_layers, kimi_linear_shared_expert_ff,
+};
 use super::lfm3::{lfm3_layer_kinds, lfm3_sandwich_norm};
 use super::mimo2::{
     check_mimo2_moe_keys, mimo2_checks, mimo2_dense_layers, mimo2_kv_heads, mimo2_swa_pattern,
@@ -92,6 +95,7 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::MIMO2
         | crate::arch::GLM_DSA
         | crate::arch::MISTRAL_LARGE4
+        | crate::arch::KIMI_LINEAR
         | crate::arch::NEMOTRON_H
         | crate::arch::NEMOTRON_H_MOE => false,
         crate::arch::QWEN3
@@ -167,6 +171,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) hunyuan_moe: bool,
     pub(super) hy_v3: bool,
     pub(super) hy_v4: bool,
+    pub(super) kimi_linear: bool,
     pub(super) mimo2: bool,
     pub(super) step35: bool,
     pub(super) nemotron_h: bool,
@@ -259,6 +264,7 @@ impl<'a> ArchCtx<'a> {
         let hy_v3 = arch == crate::arch::HY_V3;
         // Tencent Hy4: iHC, gated MLA with sinks, NORM RoPE, optional DSA indexer, dense lead + MoE.
         let hy_v4 = arch == crate::arch::HY_V4;
+        let kimi_linear = arch == crate::arch::KIMI_LINEAR;
         // Xiaomi MiMo-V2: alternating SWA/full GQA, partial NEOX RoPE, optional sinks, value scale,
         // dense/sigmoid-MoE layers, and skipped trailing NextN blocks.
         let mimo2 = arch == crate::arch::MIMO2;
@@ -293,6 +299,7 @@ impl<'a> ArchCtx<'a> {
             hunyuan_moe,
             hy_v3,
             hy_v4,
+            kimi_linear,
             mimo2,
             step35,
             nemotron_h,
@@ -441,6 +448,7 @@ impl<'a> ArchCtx<'a> {
             deepseek4,
             glm_dsa,
             mistral_large4,
+            kimi_linear,
             minimax_m2,
             hy_v3,
             hy_v4,
@@ -500,10 +508,10 @@ impl<'a> ArchCtx<'a> {
                 // `nemotron_h_layout` inspect layer roles).
                 vec![0; blocks.trunk]
             }
-            None if glm_dsa || mistral_large4 => {
-                // `glm-dsa.cpp` and `mistral-large4.cpp` read `feed_forward_length` optionally;
-                // when every trunk layer is MoE it is unused, and the arch check refuses 0 on
-                // any leading dense layer.
+            None if glm_dsa || mistral_large4 || kimi_linear => {
+                // `glm-dsa.cpp`, `mistral-large4.cpp`, and `kimi-linear.cpp` read
+                // `feed_forward_length` optionally; when every trunk layer is MoE it is unused,
+                // and the arch check refuses 0 on any leading dense layer.
                 let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
                 vec![self.shared_experts_width(n_ff_exp)?; blocks.trunk]
             }
@@ -526,10 +534,11 @@ impl<'a> ArchCtx<'a> {
             g,
             deepseek2,
             hy_v4,
+            kimi_linear,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        Ok(if deepseek2 || hy_v4 {
+        Ok(if deepseek2 || hy_v4 || kimi_linear {
             key_length_mla
         } else {
             let key = mk("attention.key_length");
@@ -560,6 +569,7 @@ impl<'a> ArchCtx<'a> {
             hunyuan_moe,
             hy_v3,
             hy_v4,
+            kimi_linear,
             mimo2,
             step35,
             glm_dsa,
@@ -581,8 +591,8 @@ impl<'a> ArchCtx<'a> {
         }
         // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp`, `hunyuan-vl.cpp`,
         // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `qwen3next.cpp`, `seed-oss.cpp`, `hy-v3.cpp`,
-        // `hy-v4.cpp`, `mimo2.cpp`, `step35.cpp`, `glm-dsa.cpp`, and `mistral-large4.cpp` read the
-        // epsilon with a plain `get_key`: required there.
+        // `hy-v4.cpp`, `mimo2.cpp`, `step35.cpp`, `glm-dsa.cpp`, `mistral-large4.cpp`, and
+        // `kimi-linear.cpp` read the epsilon with a plain `get_key`: required there.
         if (lfm3
             || gpt_oss
             || mistral3
@@ -597,7 +607,8 @@ impl<'a> ArchCtx<'a> {
             || mimo2
             || step35
             || glm_dsa
-            || mistral_large4)
+            || mistral_large4
+            || kimi_linear)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -665,6 +676,7 @@ impl<'a> ArchCtx<'a> {
             g,
             deepseek2,
             hy_v4,
+            kimi_linear,
             lfm3,
             mimo2,
             gemma4,
@@ -676,7 +688,7 @@ impl<'a> ArchCtx<'a> {
         let mk = |k: &str| self.mk(k);
         let kv_key = mk("attention.head_count_kv");
         let head_key = mk("attention.head_count");
-        Ok(if deepseek2 || hy_v4 {
+        Ok(if deepseek2 || hy_v4 || kimi_linear {
             // MLA: one key head shared by all query heads.
             (1, 1, Vec::new())
         } else if lfm3 {
@@ -732,11 +744,12 @@ impl<'a> ArchCtx<'a> {
             g,
             deepseek2,
             hy_v4,
+            kimi_linear,
             nemotron_h,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        Ok(if deepseek2 || hy_v4 {
+        Ok(if deepseek2 || hy_v4 || kimi_linear {
             qk_rope_dim
         } else if nemotron_h {
             // Nemotron-H is NoPE (`LLAMA_ROPE_TYPE_NONE`): RoPE is never applied.
@@ -786,7 +799,7 @@ impl<'a> ArchCtx<'a> {
         let head_key = mk("attention.head_count");
         // The attention's rows are `heads x head dimension` wide, and the graph's ops carry those
         // widths as `u32`; the KV rows are no wider, since a KV head count divides the head count.
-        let key_length = if self.deepseek2 || self.hy_v4 {
+        let key_length = if self.deepseek2 || self.hy_v4 || self.kimi_linear {
             "attention.key_length_mla"
         } else {
             "attention.key_length"
@@ -837,6 +850,7 @@ impl<'a> ArchCtx<'a> {
             deepseek4,
             hy_v3,
             hy_v4,
+            kimi_linear,
             ..
         } = *self;
         // qwen35moe, ernie4_5-moe and step35 read `expert_shared_feed_forward_length` (optional,
@@ -859,6 +873,14 @@ impl<'a> ArchCtx<'a> {
                 }
             } else if hy_v3 {
                 hy_v3_shared_expert_ff(
+                    g,
+                    arch,
+                    n_layer,
+                    n_layer_dense_lead,
+                    moe.map_or(0, |m| m.n_ff_exp),
+                )?
+            } else if kimi_linear {
+                kimi_linear_shared_expert_ff(
                     g,
                     arch,
                     n_layer,
@@ -992,6 +1014,7 @@ impl Config {
             hunyuan_moe,
             hy_v3,
             hy_v4,
+            kimi_linear,
             mimo2,
             step35,
             nemotron_h,
@@ -1304,6 +1327,23 @@ impl Config {
         let eos = crate::eos_token_id(g.metadata())?;
         let vocab = token_embd_vocab(g)?;
         let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = cx.ssm_dims()?;
+        let (ssm_d_conv, kda_head_dim) = if kimi_linear {
+            (cx.req_dim("ssm.conv_kernel")?, cx.req_dim("kda.head_dim")?)
+        } else {
+            (ssm_d_conv, 0)
+        };
+        let kda_layers = if kimi_linear {
+            kimi_linear_kda_layers(
+                g,
+                &mk("attention.head_count_kv"),
+                n_layer_all,
+                n_layer,
+                &mk("attention.head_count"),
+                n_head,
+            )?
+        } else {
+            Vec::new()
+        };
         let rope_sections: [u32; 4] = if qwen35 || qwen4exp {
             qwen35_rope_sections(g, &arch)?
         } else {
@@ -1334,7 +1374,7 @@ impl Config {
         // DeepSeek: first N layers are dense FFN, the rest are MoE.
         // ernie4_5-moe reads the same key, optional (`ernie4-5.cpp::load_arch_hparams`).
         // hy_v3 reads optional `leading_dense_block_count` or infers it from absent routers.
-        let n_layer_dense_lead = if deepseek || deepseek2 || ernie4_5_moe || hy_v4 {
+        let n_layer_dense_lead = if deepseek || deepseek2 || ernie4_5_moe || hy_v4 || kimi_linear {
             meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize
         } else if hy_v3 {
             hy_v3_dense_lead(g, &arch, n_layer)?
@@ -1496,6 +1536,7 @@ impl Config {
                 || ernie4_5_moe
                 || hy_v3
                 || hy_v4
+                || kimi_linear
                 || mimo2
                 || step35,
             deepseek2,
@@ -1515,6 +1556,9 @@ impl Config {
             indexer_types,
             rope_pattern,
             kv_source_map,
+            kimi_linear,
+            kda_head_dim,
+            kda_layers,
             deepseek4,
             deepseek41,
             dsv41_kv_src,
@@ -1606,6 +1650,9 @@ impl Config {
         }
         if nemotron_h {
             nemotron_h_checks(g, &cfg)?;
+        }
+        if kimi_linear {
+            kimi_linear_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

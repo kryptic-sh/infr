@@ -136,6 +136,71 @@ fn an_output_buffer_of_another_size_is_refused() {
 }
 
 #[test]
+fn an_invalid_kda_or_short_decay_is_refused() {
+    let mut g = Graph::new();
+    let q = g.input(f32s(&[1, 4]));
+    let k = g.input(f32s(&[1, 4]));
+    let v = g.input(f32s(&[1, 4]));
+    let b = g.input(f32s(&[1, 1]));
+    let a = g.input(f32s(&[1, 4]));
+    let a_coef = g.weight(f32s(&[1]));
+    let dt_bias = g.weight(f32s(&[4]));
+    let state = g.input(f32s(&[16]));
+    let dst = g.output(f32s(&[1, 4]));
+    g.push(Op::Kda {
+        q,
+        k,
+        v,
+        b,
+        a,
+        a_coef,
+        dt_bias,
+        state,
+        dst,
+        rows: 1,
+        n_vhead: 3,
+        n_khead: 2,
+        head_k: 4,
+        head_v: 4,
+        eps: 1e-6,
+        gate_lower_bound: None,
+        src_stride: 0,
+    });
+    says(&refusal(&g), "must be a positive multiple");
+
+    let mut g = Graph::new();
+    let q = g.input(f32s(&[1, 4]));
+    let k = g.input(f32s(&[1, 4]));
+    let v = g.input(f32s(&[1, 4]));
+    let b = g.input(f32s(&[1, 1]));
+    let a = g.input(f32s(&[1, 4]));
+    let a_coef = g.weight(f32s(&[1]));
+    let dt_bias = g.weight(f32s(&[1]));
+    let state = g.input(f32s(&[16]));
+    let dst = g.output(f32s(&[1, 4]));
+    g.push(Op::Kda {
+        q,
+        k,
+        v,
+        b,
+        a,
+        a_coef,
+        dt_bias,
+        state,
+        dst,
+        rows: 1,
+        n_vhead: 1,
+        n_khead: 1,
+        head_k: 4,
+        head_v: 4,
+        eps: 1e-6,
+        gate_lower_bound: None,
+        src_stride: 0,
+    });
+    says(&refusal(&g), "dt_bias too small");
+}
+
+#[test]
 fn another_backends_plan_is_refused() {
     struct Other;
     impl Plan for Other {
@@ -1296,4 +1361,69 @@ fn an_output_declared_f16_takes_its_f32_values() {
     be.execute(be.compile(&g).unwrap().as_ref(), &b).unwrap();
     let got = refusal_with(&g, &|id| (id == dst).then_some(Some(32)), &[]);
     says(&got, "is 16 bytes, and its buffer is 32");
+}
+
+#[test]
+fn kda_with_invalid_head_counts_or_short_decay_is_refused() {
+    let mut g = Graph::new();
+    let q = g.input(f32s(&[1, 4]));
+    let k = g.input(f32s(&[1, 4]));
+    let v = g.input(f32s(&[1, 4]));
+    let b = g.input(f32s(&[1, 1]));
+    let a = g.input(f32s(&[1, 4]));
+    let a_coef = g.weight(f32s(&[1]));
+    let dt_bias = g.weight(f32s(&[4]));
+    let state = g.input(f32s(&[16]));
+    let dst = g.output(f32s(&[1, 4]));
+    g.push(Op::Kda {
+        q,
+        k,
+        v,
+        b,
+        a,
+        a_coef,
+        dt_bias,
+        state,
+        dst,
+        rows: 1,
+        n_vhead: 3,
+        n_khead: 2,
+        head_k: 4,
+        head_v: 4,
+        eps: 1e-6,
+        gate_lower_bound: None,
+        src_stride: 0,
+    });
+    says(&refusal(&g), "must be a positive multiple");
+
+    let mut g = Graph::new();
+    let q = g.input(f32s(&[1, 4]));
+    let k = g.input(f32s(&[1, 4]));
+    let v = g.input(f32s(&[1, 4]));
+    let b = g.input(f32s(&[1, 1]));
+    let a = g.input(f32s(&[1, 4]));
+    let a_coef = g.weight(f32s(&[1]));
+    let dt_bias = g.weight(f32s(&[1]));
+    let state = g.input(f32s(&[16]));
+    let dst = g.output(f32s(&[1, 4]));
+    g.push(Op::Kda {
+        q,
+        k,
+        v,
+        b,
+        a,
+        a_coef,
+        dt_bias,
+        state,
+        dst,
+        rows: 1,
+        n_vhead: 1,
+        n_khead: 1,
+        head_k: 4,
+        head_v: 4,
+        eps: 1e-6,
+        gate_lower_bound: None,
+        src_stride: 0,
+    });
+    says(&refusal(&g), "dt_bias too small");
 }

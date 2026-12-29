@@ -34,12 +34,12 @@ pub(super) fn model_dims(c: &Config) -> ModelDims {
     let max_qrow = c.max_n_head() * max_hd;
     // DeepSeek2 / Hy4 MLA: per-layer dims are uniform (no SWA/full variation), but the max calc is
     // for uniform models anyway.
-    let mla_key_len = if c.deepseek2 || c.hy_v4 {
+    let mla_key_len = if c.has_mla() {
         c.kv_lora_rank + c.qk_rope_dim
     } else {
         0
     };
-    let mla_qhead = if c.deepseek2 || c.hy_v4 {
+    let mla_qhead = if c.has_mla() {
         let has_nope = (0..c.n_layer).any(|l| c.is_nope_layer(l));
         if has_nope {
             c.key_length + c.qk_rope_dim

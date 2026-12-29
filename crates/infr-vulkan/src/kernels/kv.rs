@@ -65,6 +65,20 @@ pub fn quant_kv_kernel(dt: infr_core::DType, src_f16: bool) -> (&'static str, &'
     }
 }
 
+/// (kernel name, SPIR-V) for the record-once decode (`-DUSE_PARAMS`) KV quantize kernel of `dt`
+/// (`Q4_0` or `IQ4_NL`; `src_f16` = f16 K source, else f32 V).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn quant_kv_dyn_kernel(dt: infr_core::DType, src_f16: bool) -> (&'static str, &'static [u32]) {
+    use infr_core::DType::*;
+    match (dt, src_f16) {
+        (Q4_0, false) => ("quant_kv_q4_0_dyn", quant_kv_q4_0_dyn_spv()),
+        (Q4_0, true) => ("quant_kv_q4_0_f16_dyn", quant_kv_q4_0_f16_dyn_spv()),
+        (Iq4Nl, false) => ("quant_kv_iq4_nl_dyn", quant_kv_iq4_nl_dyn_spv()),
+        (Iq4Nl, true) => ("quant_kv_iq4_nl_f16_dyn", quant_kv_iq4_nl_f16_dyn_spv()),
+        _ => unreachable!("quant_kv_dyn_kernel for non-replay KV-quant dtype {dt:?}"),
+    }
+}
+
 /// (kernel name, SPIR-V) for the KV dequant→f16 prefix expander of `dt`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_kv_kernel(dt: infr_core::DType) -> (&'static str, &'static [u32]) {

@@ -380,8 +380,24 @@ impl<'a> Recorder<'a> {
         scale: f32,
     ) {
         self.attention_prefill_flash_impl(
-            q, kc, vc, attn, po, pm, pl, n, kv_len, nh, nkv, hd, pos_offset, stage, kv_addr, scale,
+            q,
+            kc,
+            vc,
+            attn,
+            po,
+            pm,
+            pl,
+            n,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            pos_offset,
+            stage,
+            kv_addr,
+            scale,
             None,
+            kv_len * nkv * hd,
         );
     }
 
@@ -408,6 +424,7 @@ impl<'a> Recorder<'a> {
         kv_addr: Option<(u64, u64)>,
         scale: f32,
         sinks: Option<&dyn Buffer>,
+        kv_cap: usize,
     ) {
         if hd == ATTN_FLASH_HD256_MAX_HD {
             // The hd=256 path is its own BM=16 accumulator-O build, not the shared-O hd<=128
@@ -601,8 +618,15 @@ impl<'a> Recorder<'a> {
             }
         };
         // BDA grows the push by four u32 (k_lo/k_hi/v_lo/v_hi) after the 8 base fields and the
-        // scale; bound keeps those 9 words.
-        let plen: usize = if bda { 52 } else { 36 };
+        // scale; planar Q8_0 in-flash dequant appends `cap` (1 u32 = 40 B); bound keeps 36 B.
+        let q8_planar = matches!(stage, FlashStage::Dequant(infr_core::DType::Q8_0));
+        let plen: usize = if bda {
+            52
+        } else if q8_planar {
+            40
+        } else {
+            36
+        };
         let (pname, pspv) = flash_kernel(self.be.tuning(), (pname, pspv));
         let kp = self.be.kernel_sg(pname, pspv, 6, plen as u32, 32);
         let mut pp = [0u8; 52];
@@ -623,7 +647,9 @@ impl<'a> Recorder<'a> {
         pp[24..28].copy_from_slice(&n_splits_pc.to_ne_bytes());
         pp[28..32].copy_from_slice(&ksplit.to_ne_bytes());
         pp[32..36].copy_from_slice(&scale.to_ne_bytes());
-        if let Some((k_addr, v_addr)) = kv_addr.filter(|_| bda) {
+        if q8_planar {
+            pp[36..40].copy_from_slice(&(kv_cap as u32).to_ne_bytes());
+        } else if let Some((k_addr, v_addr)) = kv_addr.filter(|_| bda) {
             pp[36..40].copy_from_slice(&(k_addr as u32).to_ne_bytes());
             pp[40..44].copy_from_slice(&((k_addr >> 32) as u32).to_ne_bytes());
             pp[44..48].copy_from_slice(&(v_addr as u32).to_ne_bytes());

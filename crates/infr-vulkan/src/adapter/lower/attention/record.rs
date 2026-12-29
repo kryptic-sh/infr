@@ -235,6 +235,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             pscale,
             chunk,
             n_chunks,
+            kv_ml,
             ..
         } = *route;
         // Coupled: the Dynamic route's kernels' q8 variant.
@@ -242,16 +243,20 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         let kb = r(*k_cache)?;
         let vb = r(*v_cache)?;
         let kv_addrs = kb.device_addr().zip(vb.device_addr());
-        let gqa = rec.attn_split_replay_gqa_heads(
-            live_kv_len,
-            nh,
-            nkv,
-            hd,
-            chunk,
-            window,
-            kv_q8,
-            kv_addrs.is_some(),
-        );
+        let gqa = if kv_ml.is_some() {
+            1
+        } else {
+            rec.attn_split_replay_gqa_heads(
+                live_kv_len,
+                nh,
+                nkv,
+                hd,
+                chunk,
+                window,
+                kv_q8,
+                kv_addrs.is_some(),
+            )
+        };
         // ONE prologue + ONE scratch set per (nh, hd, chunk, n_chunks, window, gqa) key:
         // the first Dynamic attention op of a shape records/allocates; every later
         // same-shape layer reuses (kv_len is per-token, and the layers' attention ops
@@ -325,6 +330,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
                     pscale,
                     window,
                     kv_q8,
+                    kv_ml,
                     cap,
                     kv_addrs,
                     Some([qa_b, dact_b, sact_b]),
@@ -354,6 +360,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
                     pscale,
                     window,
                     kv_q8,
+                    kv_ml,
                     cap,
                     kv_addrs,
                     None,
@@ -366,6 +373,11 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
 
     /// The record-once decode's scalar read.
     fn replay_scalar(&self, route: &ReplayRoute, params: &dyn Buffer) -> Result<()> {
+        if let Some(dt) = route.kv_ml {
+            return Err(be(format!(
+                "vulkan adapter: scalar attn_kv_dyn has no inline {dt:?} KV decoder"
+            )));
+        }
         let Recording { rec, r, .. } = *self;
         let AttnCall {
             q,
@@ -595,6 +607,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             kv_addr,
             flash_scale,
             sk,
+            self.a.cap,
         );
         Ok(())
     }

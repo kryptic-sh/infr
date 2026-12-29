@@ -157,7 +157,7 @@ impl<'a> Recorder<'a> {
         unsafe {
             self.attn_kv_split_dynac_impl(
                 q, kc, vc, o, pm, pl, pacc, params, args, kv_len, nh, nkv, hd, chunk, n_chunks,
-                scale, window, q8, cap, None, None, None,
+                scale, window, q8, None, cap, None, None, None,
             )
         };
     }
@@ -217,6 +217,7 @@ impl<'a> Recorder<'a> {
                 scale,
                 window,
                 q8,
+                None,
                 cap,
                 None,
                 Some([qa, dact, sact]),
@@ -283,6 +284,7 @@ impl<'a> Recorder<'a> {
                 scale,
                 window,
                 q8,
+                None,
                 cap,
                 Some((k_addr, v_addr)),
                 None,
@@ -348,6 +350,7 @@ impl<'a> Recorder<'a> {
                 scale,
                 window,
                 q8,
+                None,
                 cap,
                 Some((k_addr, v_addr)),
                 Some([qa, dact, sact]),
@@ -383,8 +386,11 @@ impl<'a> Recorder<'a> {
         n_chunks: usize,
         scale: f32,
         window: usize,
-        // Q8_0 KV cache (K==V==q8): coalesced planar Q8 read variant. `false` = f16 cache.
+        // Q8_0 KV cache (K==V==q8): coalesced planar Q8 read variant. `false` = f16 or inline 4-bit.
         q8: bool,
+        // Inline 4-bit KV cache (`Q4_0` / `IQ4_NL`): reads the compact cache directly via BDA
+        // (`attn_partial_dynac_ml_*_bda`). Mutually exclusive with `q8`; requires `kv_addr.is_some()`.
+        kv_ml: Option<infr_core::DType>,
         // Planar Q8 scales region base = total cache elements (`cap`). Unused when `q8` is false.
         cap: usize,
         // #74 slice 2: Some((k_addr, v_addr)) selects the `-DKV_BDA` twins; None keeps bound SSBOs.
@@ -400,31 +406,39 @@ impl<'a> Recorder<'a> {
         // `attn_live_prologue` per (nh, chunk, window, gqa) key — kv_len is identical for every
         // layer of a token, so the args buffer is shared across same-key attention ops instead of
         // re-derived per layer). Each f16 variant has a `_bda` device-address twin.
-        let (p1name, p1spv) = match (q8, crate::kernels::attn_hd_spec_disabled(self.vk()), bda) {
-            (true, _, false) => (
-                "attn_partial_dynac_q8",
-                crate::kernels::attn_partial_dynac_q8_spv(),
-            ),
-            (true, _, true) => (
-                "attn_partial_dynac_q8_bda",
-                crate::kernels::attn_partial_dynac_q8_bda_spv(),
-            ),
-            (false, true, false) => (
-                "attn_partial_dynac_nohd",
-                crate::kernels::attn_partial_dynac_nohd_spv(),
-            ),
-            (false, true, true) => (
-                "attn_partial_dynac_nohd_bda",
-                crate::kernels::attn_partial_dynac_nohd_bda_spv(),
-            ),
-            (false, false, false) => (
-                "attn_partial_dynac",
-                crate::kernels::attn_partial_dynac_spv(),
-            ),
-            (false, false, true) => (
-                "attn_partial_dynac_bda",
-                crate::kernels::attn_partial_dynac_bda_spv(),
-            ),
+        let (p1name, p1spv) = if let Some(dt) = kv_ml {
+            debug_assert!(bda && !q8);
+            crate::kernels::attn_partial_dynac_ml_kernel(
+                dt,
+                crate::kernels::attn_hd_spec_disabled(self.vk()),
+            )
+        } else {
+            match (q8, crate::kernels::attn_hd_spec_disabled(self.vk()), bda) {
+                (true, _, false) => (
+                    "attn_partial_dynac_q8",
+                    crate::kernels::attn_partial_dynac_q8_spv(),
+                ),
+                (true, _, true) => (
+                    "attn_partial_dynac_q8_bda",
+                    crate::kernels::attn_partial_dynac_q8_bda_spv(),
+                ),
+                (false, true, false) => (
+                    "attn_partial_dynac_nohd",
+                    crate::kernels::attn_partial_dynac_nohd_spv(),
+                ),
+                (false, true, true) => (
+                    "attn_partial_dynac_nohd_bda",
+                    crate::kernels::attn_partial_dynac_nohd_bda_spv(),
+                ),
+                (false, false, false) => (
+                    "attn_partial_dynac",
+                    crate::kernels::attn_partial_dynac_spv(),
+                ),
+                (false, false, true) => (
+                    "attn_partial_dynac_bda",
+                    crate::kernels::attn_partial_dynac_bda_spv(),
+                ),
+            }
         };
         // docs/backlog/decode-at-depth-workgroup-width.md slice 3a — DECODE-ONLY pass 1 on the
         // REPLAY path (`attn_decode.comp -DUSE_PARAMS -DSELF_CHUNK`). This is the one that matters
@@ -442,7 +456,11 @@ impl<'a> Recorder<'a> {
         // cannot check the row bound the static gate does, because the replayed kv_len is not known
         // at record time, so covering the ring is a precondition for covering SWA at all) and to
         // hd 256/512 (the `-DDHD4=64/128` builds). Anything else still falls back.
-        let fast = self.attn_decode_replay_kernel(kv_len, nh, nkv, hd, chunk, window, q8, bda);
+        let fast = if kv_ml.is_some() {
+            None
+        } else {
+            self.attn_decode_replay_kernel(kv_len, nh, nkv, hd, chunk, window, q8, bda)
+        };
         let (p1name, p1spv) = fast.map_or((p1name, p1spv), |(name, spv, _)| (name, spv));
         // attn_partial.comp's `layout(push_constant) uniform PC {...}` block is declared
         // UNCONDITIONALLY (11 x 4-byte members = 44 bytes) — `pos`/`rows` (offsets 36..44) are
@@ -485,7 +503,8 @@ impl<'a> Recorder<'a> {
             self.fail(infr_core::error::backend(why));
             return;
         }
-        self.math(om::ATTN_F32);
+        let kv = om::kv_inline(kv_ml);
+        self.math(om::attn_f32(kv, kv));
         let bound = [
             Self::vkb(q),
             Self::vkb(kc),

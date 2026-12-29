@@ -2905,3 +2905,352 @@ fn attention_sinks_decode_replay_is_bit_identical_to_static() {
         );
     }
 }
+
+/// End-to-end GPU-vs-CPU parity for `Q4_0`, `IQ4_NL`, and `Q8_0` KV caches across:
+/// - in-flash prefill dequant (`attn_flash.dequant = true`) at `hd = 128` and `hd = 256` with
+///   zero `dequant_kv_*` / `dequant_q8_f16` prepass dispatches;
+/// - record-once decode replay (`kv.inline_decode = true`) for `Q4_0` and `IQ4_NL` with
+///   `decode_recordings() == 1` and zero `dequant_kv_*` prepass dispatches.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn quantized_kv_inline_decode_replay_and_flash_dequant_match_cpu() {
+    use half::f16;
+    use infr_core::{AttnMask, BufferUsage};
+    use infr_cpu::CpuBackend;
+    use infr_vulkan::VulkanBackend;
+    let cpu = CpuBackend::new();
+    let Some(base_vk) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    if !base_vk.capabilities().f16_coopmat() {
+        eprintln!(
+            "skip quantized_kv_inline_decode_replay_and_flash_dequant_match_cpu: no f16 coopmat"
+        );
+        return;
+    }
+
+    let mut cfg = infr_testkit::env_config();
+    cfg.kernels.vulkan.replay = true;
+    cfg.kv.inline_decode = true;
+    cfg.kernels.vulkan.tune.pin("attn_flash.dequant", "true");
+    cfg.kernels.vulkan.tune.pin("attn_flash.hd256", "true");
+    let vk = VulkanBackend::new_with(std::sync::Arc::new(cfg)).expect("VulkanBackend");
+
+    let vals = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i + 1) as f32) * 0.371 + (salt as f32) * 1.137).sin() * 0.5)
+            .collect()
+    };
+
+    // 1. In-flash prefill dequant (Q4_0, IQ4_NL, Q8_0) at hd=128 and hd=256 against CPU.
+    for hd in [128usize, 256usize] {
+        let nh = 8usize;
+        let nkv = 2usize;
+        let rows = 64usize;
+        let kv_len = 128usize;
+        let cap_rows = 256usize;
+        let qrow = nh * hd;
+        let kvrow = nkv * hd;
+        let q_f32 = vals(rows * qrow, 11 + hd);
+        let q_f16: Vec<u16> = q_f32.iter().map(|&v| f16::from_f32(v).to_bits()).collect();
+        let k_f32 = vals(kv_len * kvrow, 29 + hd);
+        let v_f32 = vals(kv_len * kvrow, 47 + hd);
+        let k_f16: Vec<u16> = k_f32.iter().map(|&v| f16::from_f32(v).to_bits()).collect();
+
+        for dt in [DType::Q4_0, DType::Iq4Nl, DType::Q8_0] {
+            let blk_bytes = if dt == DType::Q8_0 { 34usize } else { 18usize };
+            let mut g = Graph::new();
+            let q_in = g.input(TensorDesc::new(vec![rows, qrow], DType::F16));
+            let k_in = g.input(TensorDesc::new(vec![kv_len, kvrow], DType::F16));
+            let v_in = g.input(TensorDesc::new(vec![kv_len, kvrow], DType::F32));
+            let kc = g.input(TensorDesc::new(vec![cap_rows, kvrow], dt));
+            let vc = g.input(TensorDesc::new(vec![cap_rows, kvrow], dt));
+            let q_pad = g.internal(TensorDesc::new(vec![rows, qrow], DType::F16));
+            let dst_int = g.internal(TensorDesc::new(vec![rows, qrow], DType::F32));
+            let dst = g.output(TensorDesc::new(vec![rows, qrow], DType::F32));
+            g.push(Op::Copy {
+                src: q_in,
+                src_off: 0,
+                dst: q_pad,
+                dst_off: 0,
+                n: (rows * qrow) as u32,
+            });
+            g.push(Op::WriteKv {
+                src: k_in,
+                cache: kc,
+                rows: kv_len as u32,
+                row_stride: kvrow as u32,
+                pos: 0,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
+            });
+            g.push(Op::WriteKv {
+                src: v_in,
+                cache: vc,
+                rows: kv_len as u32,
+                row_stride: kvrow as u32,
+                pos: 0,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
+            });
+            g.push(Op::Attention {
+                q: q_pad,
+                k_cache: kc,
+                v_cache: vc,
+                dst: dst_int,
+                rows: rows as u32,
+                kv_len: kv_len as u32,
+                n_head: nh as u32,
+                n_kv: nkv as u32,
+                head_dim: hd as u32,
+                scale: 1.0 / (hd as f32).sqrt(),
+                mask: AttnMask::Causal,
+                pos: (kv_len - rows) as u32,
+                sinks: None,
+                key_bias: None,
+                comp: None,
+            });
+            g.push(Op::Copy {
+                src: dst_int,
+                src_off: 0,
+                dst,
+                dst_off: 0,
+                n: (rows * qrow) as u32,
+            });
+
+            let run = |be: &dyn Backend| -> Vec<f32> {
+                let qb = be.alloc(rows * qrow * 2, BufferUsage::Activations).unwrap();
+                let kb = be
+                    .alloc(kv_len * kvrow * 2, BufferUsage::Activations)
+                    .unwrap();
+                let vb = be
+                    .alloc(kv_len * kvrow * 4, BufferUsage::Activations)
+                    .unwrap();
+                let cbytes = (cap_rows * kvrow / 32) * blk_bytes;
+                let kcb = be.alloc(cbytes, BufferUsage::KvCache).unwrap();
+                let vcb = be.alloc(cbytes, BufferUsage::KvCache).unwrap();
+                let ob = be.alloc(rows * qrow * 4, BufferUsage::Readback).unwrap();
+                be.upload(qb.as_ref(), bytemuck::cast_slice(&q_f16))
+                    .unwrap();
+                be.upload(kb.as_ref(), bytemuck::cast_slice(&k_f16))
+                    .unwrap();
+                be.upload(vb.as_ref(), bytemuck::cast_slice(&v_f32))
+                    .unwrap();
+                let plan = be.compile(&g).unwrap();
+                let mut binds = Bindings::new();
+                binds
+                    .bind(q_in, qb.as_ref())
+                    .bind(k_in, kb.as_ref())
+                    .bind(v_in, vb.as_ref())
+                    .bind(kc, kcb.as_ref())
+                    .bind(vc, vcb.as_ref())
+                    .bind(dst, ob.as_ref());
+                be.execute(plan.as_ref(), &binds).unwrap();
+                let mut out = vec![0f32; rows * qrow];
+                be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut out))
+                    .unwrap();
+                out
+            };
+
+            let cpu_out = run(&cpu);
+            let vk_out = run(&vk);
+            let err = maxerr(&vk_out, &cpu_out);
+            println!("Flash dequant hd={hd} {dt:?}: max_err={err:e}");
+            assert!(
+                err < 2e-3,
+                "Flash dequant hd={hd} {dt:?} vs CPU max_err={err:e}"
+            );
+        }
+    }
+
+    let built_after_flash = vk.built_kernel_names();
+    assert!(
+        !built_after_flash
+            .iter()
+            .any(|k| k.starts_with("dequant_kv_") || *k == "dequant_q8_f16"),
+        "in-flash dequant must skip f16 prepass dispatches: {built_after_flash:?}"
+    );
+
+    // 2. Multi-step record-once decode replay for Q4_0 and IQ4_NL against CPU.
+    let nh = 4usize;
+    let nkv = 2usize;
+    let hd = 128usize;
+    let cap_rows = 128usize;
+    let steps = 4usize;
+    for dt in [DType::Q4_0, DType::Iq4Nl] {
+        let mut cfg_dec = infr_testkit::env_config();
+        cfg_dec.kernels.vulkan.replay = true;
+        cfg_dec.kv.inline_decode = true;
+        let vk_dec = VulkanBackend::new_with(std::sync::Arc::new(cfg_dec)).expect("VulkanBackend");
+
+        let build_step = |pos_val: u32| {
+            let mut g = Graph::new();
+            let q_in = g.input(TensorDesc::new(vec![1, nh * hd], DType::F32));
+            let k_in = g.input(TensorDesc::new(vec![1, nkv * hd], DType::F32));
+            let v_in = g.input(TensorDesc::new(vec![1, nkv * hd], DType::F32));
+            let nw = g.weight(TensorDesc::new(vec![hd], DType::F32));
+            let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+            let kc = g.input(TensorDesc::new(vec![cap_rows, nkv * hd], dt));
+            let vc = g.input(TensorDesc::new(vec![cap_rows, nkv * hd], dt));
+            let qa = g.internal(TensorDesc::new(vec![1, nh * hd], DType::F16));
+            let ka = g.internal(TensorDesc::new(vec![1, nkv * hd], DType::F16));
+            let dst = g.output(TensorDesc::new(vec![1, nh * hd], DType::F32));
+            g.push(Op::QkNormRope {
+                x: q_in,
+                weight: nw,
+                positions: pos,
+                dst: qa,
+                rows: 1,
+                n_head: nh as u32,
+                head_dim: hd as u32,
+                rope_dim: hd as u32,
+                theta: 1e6,
+                eps: 1e-6,
+                freq_factors: None,
+                x_stride: 0,
+                x_off: 0,
+                x_head_stride: 0,
+            });
+            g.push(Op::QkNormRope {
+                x: k_in,
+                weight: nw,
+                positions: pos,
+                dst: ka,
+                rows: 1,
+                n_head: nkv as u32,
+                head_dim: hd as u32,
+                rope_dim: hd as u32,
+                theta: 1e6,
+                eps: 1e-6,
+                freq_factors: None,
+                x_stride: 0,
+                x_off: 0,
+                x_head_stride: 0,
+            });
+            g.push(Op::WriteKv {
+                src: ka,
+                cache: kc,
+                rows: 1,
+                row_stride: (nkv * hd) as u32,
+                pos: pos_val,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
+            });
+            g.push(Op::WriteKv {
+                src: v_in,
+                cache: vc,
+                rows: 1,
+                row_stride: (nkv * hd) as u32,
+                pos: pos_val,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
+            });
+            g.push(Op::Attention {
+                q: qa,
+                k_cache: kc,
+                v_cache: vc,
+                dst,
+                rows: 1,
+                kv_len: pos_val + 1,
+                n_head: nh as u32,
+                n_kv: nkv as u32,
+                head_dim: hd as u32,
+                scale: 1.0 / (hd as f32).sqrt(),
+                mask: AttnMask::Causal,
+                pos: pos_val,
+                sinks: None,
+                key_bias: None,
+                comp: None,
+            });
+            (g, q_in, k_in, v_in, nw, pos, kc, vc, dst)
+        };
+
+        let run_seq = |be: &dyn Backend, reuse: bool| -> Vec<Vec<f32>> {
+            let cbytes = (cap_rows * nkv * hd / 32) * 18;
+            let qb = be.alloc(nh * hd * 4, BufferUsage::Activations).unwrap();
+            let kb = be.alloc(nkv * hd * 4, BufferUsage::Activations).unwrap();
+            let vb = be.alloc(nkv * hd * 4, BufferUsage::Activations).unwrap();
+            let nwb = be.alloc(hd * 4, BufferUsage::Weights).unwrap();
+            let posb = be.alloc(4, BufferUsage::Staging).unwrap();
+            let kcb = be.alloc(cbytes, BufferUsage::KvCache).unwrap();
+            let vcb = be.alloc(cbytes, BufferUsage::KvCache).unwrap();
+            let ob = be.alloc(nh * hd * 4, BufferUsage::Readback).unwrap();
+            be.upload(nwb.as_ref(), bytemuck::cast_slice(&vals(hd, 7)))
+                .unwrap();
+            let (g0, q0, k0, v0, nw0, p0, kc0, vc0, d0) = build_step(0);
+            let plan0 = reuse.then(|| be.compile(&g0).unwrap());
+            let mut outs = Vec::with_capacity(steps);
+            for s in 0..steps {
+                be.upload(qb.as_ref(), bytemuck::cast_slice(&vals(nh * hd, 100 + s)))
+                    .unwrap();
+                be.upload(kb.as_ref(), bytemuck::cast_slice(&vals(nkv * hd, 200 + s)))
+                    .unwrap();
+                be.upload(vb.as_ref(), bytemuck::cast_slice(&vals(nkv * hd, 300 + s)))
+                    .unwrap();
+                be.upload(posb.as_ref(), &(s as i32).to_le_bytes()).unwrap();
+                if let Some(p) = plan0.as_ref() {
+                    let mut binds = Bindings::new();
+                    binds
+                        .bind(q0, qb.as_ref())
+                        .bind(k0, kb.as_ref())
+                        .bind(v0, vb.as_ref())
+                        .bind(nw0, nwb.as_ref())
+                        .bind(p0, posb.as_ref())
+                        .bind(kc0, kcb.as_ref())
+                        .bind(vc0, vcb.as_ref())
+                        .bind(d0, ob.as_ref());
+                    be.execute(p.as_ref(), &binds).unwrap();
+                } else {
+                    let (gs, qs, ks, vs, nws, ps, kcs, vcs, ds) = build_step(s as u32);
+                    let p = be.compile(&gs).unwrap();
+                    let mut binds = Bindings::new();
+                    binds
+                        .bind(qs, qb.as_ref())
+                        .bind(ks, kb.as_ref())
+                        .bind(vs, vb.as_ref())
+                        .bind(nws, nwb.as_ref())
+                        .bind(ps, posb.as_ref())
+                        .bind(kcs, kcb.as_ref())
+                        .bind(vcs, vcb.as_ref())
+                        .bind(ds, ob.as_ref());
+                    be.execute(p.as_ref(), &binds).unwrap();
+                }
+                let mut out = vec![0f32; nh * hd];
+                be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut out))
+                    .unwrap();
+                outs.push(out);
+            }
+            outs
+        };
+
+        let cpu_outs = run_seq(&cpu, false);
+        let vk_outs = run_seq(&vk_dec, true);
+        assert_eq!(
+            vk_dec.decode_refusal(),
+            None,
+            "{dt:?} must be replay-eligible"
+        );
+        assert_eq!(
+            vk_dec.decode_recordings(),
+            1,
+            "{dt:?} must replay one recording across {steps} steps"
+        );
+        let built = vk_dec.built_kernel_names();
+        assert!(
+            !built.iter().any(|k| k.starts_with("dequant_kv_")),
+            "{dt:?} inline decode replay must not dispatch dequant_kv_*: {built:?}"
+        );
+        for s in 0..steps {
+            let err = maxerr(&vk_outs[s], &cpu_outs[s]);
+            println!("Inline decode replay {dt:?} step {s}: max_err={err:e}");
+            assert!(
+                err < 2e-3,
+                "Inline decode replay {dt:?} step {s} vs CPU max_err={err:e}"
+            );
+        }
+    }
+}

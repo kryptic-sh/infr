@@ -230,11 +230,10 @@ pub(super) fn flash_shared_admits(hd: usize, max_shared: u32) -> bool {
 }
 
 /// The KV format the coopmat flash prefill decodes in-kernel (dequant-in-flash), or `None` for the
-/// `dequant_kv_f16` prepass: the flash geometry must hold, the staged tile (33,152 B at `hd=128`,
-/// 12,480 B at `hd=256`) must fit `max_shared`, K and V must share one GGUF low-bit block format
-/// (`Q4_0`/`Q4_1`/`Q5_0`/`Q5_1`, the native_decode `dqblk` substrate; Q8_0's planar cache and
-/// iq4_nl's codebook stay on the prepass — see attn_flash_partial.comp / build/shaders/attn.rs),
-/// and `attn_flash.dequant` must be on.
+/// `dequant_kv_f16` / `dequant_q8_f16` prepass: the flash geometry must hold, the staged tile
+/// (33,152 B at `hd=128`, 12,480 B at `hd=256`) must fit `max_shared`, K and V must share one
+/// supported quantized KV format (`Q4_0`/`Q4_1`/`Q5_0`/`Q5_1`/`IQ4_NL` via `native_decode`
+/// `dqblk`, or planar `Q8_0` via `attn_kv_q8_blk.glsl`), and `attn_flash.dequant` must be on.
 pub(super) fn flash_dequant_fmt(
     t: &crate::tuning::Tuning,
     flash_geom: bool,
@@ -243,7 +242,7 @@ pub(super) fn flash_dequant_fmt(
     kdt: infr_core::DType,
     vdt: infr_core::DType,
 ) -> Option<infr_core::DType> {
-    use infr_core::DType::{Q4_0, Q4_1, Q5_0, Q5_1};
+    use infr_core::DType::{Iq4Nl, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0};
     let fits = if hd == crate::recorder::ATTN_FLASH_HD256_MAX_HD {
         max_shared >= crate::recorder::flash_hd256_deq_shared_bytes()
     } else {
@@ -252,7 +251,7 @@ pub(super) fn flash_dequant_fmt(
     (flash_geom
         && fits
         && kdt == vdt
-        && matches!(kdt, Q4_0 | Q4_1 | Q5_0 | Q5_1)
+        && matches!(kdt, Q4_0 | Q4_1 | Q5_0 | Q5_1 | Iq4Nl | Q8_0)
         && t.flash_dequant)
         .then_some(kdt)
 }

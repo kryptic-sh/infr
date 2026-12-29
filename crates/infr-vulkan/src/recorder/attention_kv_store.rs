@@ -302,6 +302,43 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Record-once decode (`-DUSE_PARAMS`) variant of [`Recorder::quant_kv`]: writes one KV row
+    /// (`Q4_0` or `IQ4_NL`) at `p_pos` (wrapped modulo `cap_rows` when non-zero) read from
+    /// `params`. `dst` is written by device address and stays bound at slot 2 for hazard tracking.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding, dtype, and push constant"
+    )]
+    pub fn quant_kv_dyn(
+        &self,
+        dt: infr_core::DType,
+        src: &dyn Buffer,
+        params: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+        cap_rows: usize,
+        src_f16: bool,
+    ) {
+        let dst_addr = dst
+            .device_addr()
+            .expect("quant_kv_dyn: KV cache dst must have a device address (BufferUsage::KvCache)");
+        let (name, spv) = crate::kernels::quant_kv_dyn_kernel(dt, src_f16);
+        let k = self.be.kernel(name, spv, 3, 16);
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(om::kv_store(src_f16, dt));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(params), Self::vkb(dst)],
+            1,
+            &push,
+            ((n / 32) as u32).div_ceil(64),
+        );
+    }
+
     /// Quantize `src[0..n]` → a TurboQuant KV cache of `dt` at element offset `off` (one thread per
     /// 128-block: L2-norm + WHT + centroid). `src_f16` = f16 K source; f32 V otherwise.
     pub fn quant_turbo(

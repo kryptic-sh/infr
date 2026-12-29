@@ -1228,7 +1228,7 @@ const NARROW: &[(&str, Narrow)] = &[
     ("hadamard", Narrow::Methods(&["hadamard_q8"])),
     ("mul_sigmoid", Narrow::Methods(&["mul_sigmoid_q8"])),
     ("quant_f8_row", Narrow::Methods(&["quant_f8_row"])),
-    ("quant_kv", Narrow::Methods(&["quant_kv"])),
+    ("quant_kv", Narrow::Methods(&["quant_kv", "quant_kv_dyn"])),
     (
         "quant_q8",
         Narrow::Methods(&["quant_q8_with", "quant_q8_lo", "quant_q8_gather_with"]),
@@ -1375,7 +1375,10 @@ const KV_F16_INLINE: &[(&str, &[&str])] = &[
     ("attn_flash_own", &["attn_flash_own_hd256_deq_spv"]),
     ("attn_flash_partial", &["attn_flash_partial_deq_spv"]),
     ("attn_flash_warp", &["attn_flash_warp_deq_spv"]),
-    ("attn_partial", &["attn_partial_ml_kernel"]),
+    (
+        "attn_partial",
+        &["attn_partial_ml_kernel", "attn_partial_dynac_ml_kernel"],
+    ),
 ];
 
 /// `src` (a shader) decodes a quantized KV cache and rounds it to f16 before using it.

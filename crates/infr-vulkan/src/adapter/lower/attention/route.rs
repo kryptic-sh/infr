@@ -33,6 +33,8 @@ pub(in crate::adapter) struct ReplayRoute {
     pub(super) pscale: f32,
     pub(super) chunk: usize,
     pub(super) n_chunks: usize,
+    /// Inline 4-bit KV format (`Q4_0` / `IQ4_NL`) for record-once replay, or `None` for f16/Q8.
+    pub(super) kv_ml: Option<infr_core::DType>,
     /// Split-K, else the scalar decode.
     pub(in crate::adapter) split: bool,
 }
@@ -135,12 +137,16 @@ pub(in crate::adapter) fn replay_with(
 ) -> ReplayRoute {
     let AttnCall {
         k_cache,
+        v_cache,
         nkv,
         hd,
         scale,
         mask,
         ..
     } = *a;
+    let kdt = graph.desc(*k_cache).dtype;
+    let vdt = graph.desc(*v_cache).dtype;
+    let kv_ml = (kdt == vdt && is_kv_inline_replay(kdt)).then_some(kdt);
     // Eligibility guarantees rows==1. Scale rides a push constant (gemma4 uses 1.0;
     // 0.0 → kernel default 1/√hd) and SWA windows ride the window-aware prologue +
     // partial kernel, so gemma-family decode replays too.
@@ -171,13 +177,19 @@ pub(in crate::adapter) fn replay_with(
     let chunk = crate::attn_chunk::baked_min_chunk(cap_rows, env.tuning.attn_decode_min_chunk);
     let n_chunks = infr_core::tier::n_chunks(cap_rows, chunk);
     // A cache past `ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS` rows bakes a chunk the
-    // partial kernel cannot stage; it takes the scalar decode instead.
-    let split = hd % 4 == 0 && hd <= 512 && n_chunks > 1 && chunk <= ATTN_PARTIAL_MAX_CHUNK;
+    // partial kernel cannot stage; it takes the scalar decode instead. Inline 4-bit replay
+    // (`Q4_0`/`IQ4_NL`) always takes split-K (even at `n_chunks == 1`) because only
+    // `attn_partial_dynac_ml_*` carries its inline decoder.
+    let split = hd % 4 == 0
+        && hd <= 512
+        && (n_chunks > 1 || kv_ml.is_some())
+        && chunk <= ATTN_PARTIAL_MAX_CHUNK;
     ReplayRoute {
         window,
         pscale,
         chunk,
         n_chunks,
+        kv_ml,
         split,
     }
 }

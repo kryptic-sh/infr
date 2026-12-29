@@ -11,9 +11,11 @@ perf) done; S5 float prefill (`F32` `Fma`/`FmaWide` routing,
 (RDNA4-hardware-only tuning rows still deferred to RX 9060 XT); S6 (resident MoE
 `small_m_int8_dtype_ok` + remaining 11 `EXPERT_GRID` `live` masks) done; S8
 (decode replay for `Op::AttnTemp`, `Op::PleGate`, standalone f16 `WriteKv` on
-NoPE layers, and `rmsnorm.fuse_q8_max_dim = 8192`) done; S7a (non-coopmat FMA
+NoPE layers, and `rmsnorm.fuse_q8_max_dim = 8192`) done; S3 (coalesced inline
+4-bit KV decode + `_dyn` replay for `Q4_0`/`IQ4_NL` and planar `Q8_0` / `IQ4_NL`
+in-flash prefill dequant at `hd=128`/`256`) done; S7a (non-coopmat FMA
 `deltanet_prep_nc` for `DeltaNetRoute::ChunkedSplit` + fused `-DQ8` support for
-`Op::DeltaNet`) done; S3 and S7b open. Executes **alongside or after**
+`Op::DeltaNet`) done; S7b open. Executes **alongside or after**
 [Plan 61](61-gpu-shaders-for-new-models.md) during the GPU wave. While Plan 61
 delivers missing Vulkan shaders for newly landed model architectures, Plan 62
 closes the hardware-tier performance, residency, and dispatch gaps revealed by
@@ -97,20 +99,53 @@ records measurements before flipping any default tuning row.
   bit-identity verified across causal + SWA layers. Real-file `gpu_tolerance`
   and `infr compare` ABBA follow in Plan 61 S10.
 
-### S3 — Coalesced Inline 4-Bit KV Decode + `_dyn` Replay (`Q4_0`/`IQ4_NL`) & `Q8_0` In-Flash Prefill Dequant
+### S3 — Coalesced Inline 4-Bit KV Decode + `_dyn` Replay (`Q4_0`/`IQ4_NL`) & `Q8_0` In-Flash Prefill Dequant — done 2026-12-29
 
-- **Scope:** replace per-token full-cache F16 dequant prepasses and their
-  scratch-buffer bloat at `16k–64k` coding contexts with coalesced inline 4-bit
-  KV decode (`Q4_0`, `IQ4_NL`, including `_dyn` replay) and `Q8_0` in-flash
-  prefill dequantization across all hardware tiers.
+- **Scope:**
+  - Added coalesced inline `IQ4_NL` decoding (`dqv4` via `kv_iq4nl.glsl` +
+    `ru32u`) to `attn_partial.comp` (`attn_partial_ml_iq4_nl{,_nohd}_bda`) and
+    record-once decode replay builds (`-DUSE_PARAMS -DSELF_CHUNK`) for both
+    `Q4_0` and `IQ4_NL` (`attn_partial_dynac_ml_{q4_0,iq4_nl}{,_nohd}_bda`,
+    `quant_kv_{q4_0,iq4_nl}{,_f16}_dyn`), lifting `DecodeRefusal::KvDtype` when
+    `kv.inline_decode` is enabled.
+  - Added planar `Q8_0` (`attn_kv_q8_blk.glsl`, `-DKV_Q8_PLANAR`, `pc.cap` push
+    constant) and `IQ4_NL` in-flash prefill dequantization to
+    `attn_flash_warp.comp` (`hd=128`, `BM=64/32`), `attn_flash_partial.comp`
+    (`hd=128`, `BM=64/32`), and `attn_flash_own.comp` (`hd=256`, `BM=16`, 12,480
+    B LDS), routed via `flash_dequant_fmt` behind `attn_flash.dequant`.
+  - Measured on RX 7900 XTX (`Vulkan0`, `Qwen3-1.7B-Q4_K_M`, `d=16384`) and
+    Raphael iGPU (`Vulkan1`, `Qwen3-0.6B-Q4_K_M`, `d=4096`):
+    - **Inline 4-bit decode + `_dyn` replay (`INFR_KV_INLINE=1` vs `0`)**:
+      - `Vulkan0` `tg64@d16384`: `Q4_0` `95.0 -> 108.0 t/s` (+13.7%), `IQ4_NL`
+        `86.8 -> 99.3 t/s` (+14.4%).
+      - `Vulkan1` `tg32@d4096`: `Q4_0` `13.2 -> 15.3 t/s` (+15.9%), `IQ4_NL`
+        `11.7 -> 14.9 t/s` (+27.4%).
+      - `INFR_PROF_OPS=1` confirmed zero `dequant_kv_*` prepass dispatches
+        (`attn_partial_dynac_ml_{q4_0,iq4_nl}_bda` +
+        `quant_kv_{q4_0,iq4_nl}{,_f16}_dyn`).
+    - **In-flash prefill dequant (`attn_flash.dequant=true` vs `false`,
+      `Vulkan0` `pp512@d16384`)**: skips `dequant_q8_f16` / `dequant_kv_*`
+      prepass and f16 scratch (`Q8_0` `3,286.6` vs `6,331.7 t/s`, `Q4_0`
+      `3,231.8` vs `6,145.6 t/s`, `IQ4_NL` `3,113.4` vs `6,146.0 t/s`;
+      `INFR_PROF_OPS=1` confirmed `attn_flash_warp_deq_q8_0` with zero
+      `dequant_q8_f16`). Both `kv.inline_decode` and `attn_flash.dequant` stay
+      opt-in pending full `gpu_tolerance` and `infr compare` ABBA across tiers.
 - **Backlog:** advances
   [`long-context-priority`](../backlog/long-context-priority.md) and
   [`long-context-prefill-audit`](../backlog/long-context-prefill-audit.md) (and
   coordinates with [`kv-hadamard-rotation`](../backlog/kv-hadamard-rotation.md)
   where quantized KV accuracy bounds apply).
-- **Verification:** `seam_op_parity` for `Q4_0`, `IQ4_NL`, and `Q8_0` KV across
-  decode replay and flash prefill; `gpu_tolerance`; `INFR_PROF_OPS=1` confirming
-  zero full-cache F16 prepass dispatches; `infr compare` ABBA at `16k–32k`.
+- **Verification:**
+  `quant_4bit_kv_replay_eligibility_follows_inline_decode_flag`,
+  `quant_4bit_kv_decode_replays_bit_identically_to_static` (`Q4_0`/`IQ4_NL`,
+  `decode_recordings() == 1`), `attn_flash_warp_dequant_parity` (including
+  `IQ4_NL`), `attn_flash_q8_planar_and_iq4_nl_dequant_parity` (`Q8_0`/`IQ4_NL`
+  across `attn_flash_warp_deq`, `attn_flash_partial_deq`, and
+  `attn_flash_own_bm16_hd256_deq`, bit-identical to prepass), and
+  `seam_op_parity`
+  `quantized_kv_inline_decode_replay_and_flash_dequant_match_cpu`
+  (`max_err <= 4.2e-4` vs CPU, zero prepass dispatches) pass on `Vulkan0`. Full
+  `gpu_tolerance` and `infr compare` ABBA follow at wave end.
 
 ### S4 — Paged MoE Parity (`paged_moe.rs` & `paged_handoff.rs`) — done 2026-12-29
 

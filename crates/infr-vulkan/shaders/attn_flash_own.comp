@@ -55,6 +55,9 @@
 #if defined(DEQUANT) && !defined(STAGE)
 #error "attn_flash_own.comp: DEQUANT requires STAGE"
 #endif
+#if defined(KV_Q8_PLANAR) && !defined(DEQUANT)
+#error "attn_flash_own.comp: KV_Q8_PLANAR requires DEQUANT"
+#endif
 #include "wave64.glsl"
 #if !defined(STAGE)
 #include "attn_flash_vtile.glsl"
@@ -83,6 +86,9 @@ layout(push_constant) uniform PC {
     uint n_splits;
     uint ksplit;
     float scale;    // score scale; 0 -> 1/sqrt(hd)
+#if defined(KV_Q8_PLANAR)
+    uint cap;       // planar Q8_0 total cache elements (scales start at word cap/4)
+#endif
 } pc;
 
 layout(binding = 0) readonly buffer QB { float16_t q[]; };
@@ -98,7 +104,11 @@ uint g_kv_sel;
                                  : uvec2(vw[(w)], vw[(w) + 1u]))
 #define NW4(w) ((g_kv_sel == 0u) ? uvec4(kw[(w)], kw[(w) + 1u], kw[(w) + 2u], kw[(w) + 3u]) \
                                  : uvec4(vw[(w)], vw[(w) + 1u], vw[(w) + 2u], vw[(w) + 3u]))
+#if defined(KV_Q8_PLANAR)
+#include "attn_kv_q8_blk.glsl"
+#else
 #include "native_decode.glsl"
+#endif
 #else
 layout(binding = 1) readonly buffer KB { float16_t k[]; };
 layout(binding = 2) readonly buffer VB { float16_t v[]; };

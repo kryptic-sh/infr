@@ -165,6 +165,20 @@ const ATTN_FLASH_PARTIAL_DEQ_Q5_1_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!
     env!("OUT_DIR"),
     "/attn_flash_partial_deq_q5_1_bm32.spv"
 ));
+const ATTN_FLASH_PARTIAL_DEQ_IQ4_NL_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_partial_deq_iq4_nl.spv"
+));
+const ATTN_FLASH_PARTIAL_DEQ_IQ4_NL_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_partial_deq_iq4_nl_bm32.spv"
+));
+const ATTN_FLASH_PARTIAL_DEQ_Q8_0_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_partial_deq_q8_0.spv"));
+const ATTN_FLASH_PARTIAL_DEQ_Q8_0_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_partial_deq_q8_0_bm32.spv"
+));
 // Loop-carried O, rescale through a per-subgroup scratch (no Os slab).
 const ATTN_FLASH_OWN_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own.spv"));
@@ -189,6 +203,14 @@ const ATTN_FLASH_OWN_HD256_DEQ_Q5_0_SPV_BYTES: &[u8] = include_bytes!(concat!(
 const ATTN_FLASH_OWN_HD256_DEQ_Q5_1_SPV_BYTES: &[u8] = include_bytes!(concat!(
     env!("OUT_DIR"),
     "/attn_flash_own_bm16_hd256_deq_q5_1.spv"
+));
+const ATTN_FLASH_OWN_HD256_DEQ_IQ4_NL_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_own_bm16_hd256_deq_iq4_nl.spv"
+));
+const ATTN_FLASH_OWN_HD256_DEQ_Q8_0_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_own_bm16_hd256_deq_q8_0.spv"
 ));
 // The GQA fold (a tile row is a (token, query head) pair) over the accumulator-O
 // build; off by default behind `attn_flash.gqa_fold`.
@@ -233,6 +255,18 @@ const ATTN_FLASH_WARP_DEQ_Q5_1_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
     env!("OUT_DIR"),
     "/attn_flash_warp_deq_q5_1_bm32.spv"
 ));
+const ATTN_FLASH_WARP_DEQ_IQ4_NL_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_warp_deq_iq4_nl.spv"));
+const ATTN_FLASH_WARP_DEQ_IQ4_NL_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_warp_deq_iq4_nl_bm32.spv"
+));
+const ATTN_FLASH_WARP_DEQ_Q8_0_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_warp_deq_q8_0.spv"));
+const ATTN_FLASH_WARP_DEQ_Q8_0_BM32_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_warp_deq_q8_0_bm32.spv"
+));
 static ATTN_FLASH_PARTIAL_STAGE_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_PARTIAL_STAGE_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_PARTIAL_DEQ_Q4_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
@@ -243,6 +277,10 @@ static ATTN_FLASH_PARTIAL_DEQ_Q5_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_PARTIAL_DEQ_Q5_0_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_PARTIAL_DEQ_Q5_1_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_PARTIAL_DEQ_Q5_1_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_PARTIAL_DEQ_IQ4_NL_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_PARTIAL_DEQ_IQ4_NL_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_PARTIAL_DEQ_Q8_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_PARTIAL_DEQ_Q8_0_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_BM16_SPV: OnceLock<Vec<u32>> = OnceLock::new();
@@ -251,6 +289,8 @@ static ATTN_FLASH_OWN_HD256_DEQ_Q4_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_HD256_DEQ_Q4_1_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_HD256_DEQ_Q5_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_HD256_DEQ_Q5_1_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_HD256_DEQ_IQ4_NL_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_HD256_DEQ_Q8_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_FOLD_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_FOLD_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_FOLD_BM16_SPV: OnceLock<Vec<u32>> = OnceLock::new();
@@ -265,6 +305,10 @@ static ATTN_FLASH_WARP_DEQ_Q5_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_WARP_DEQ_Q5_0_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_WARP_DEQ_Q5_1_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_WARP_DEQ_Q5_1_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_WARP_DEQ_IQ4_NL_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_WARP_DEQ_IQ4_NL_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_WARP_DEQ_Q8_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_WARP_DEQ_Q8_0_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 /// Lever 5 (`attn_flash.stage`): f16-staged coopMatLoad build of the flash partial. Stages the K/V
 /// tile into a 32-wide `KVstg` shmem slab (reused K→V) and `coopMatLoad`s from shmem. `bm32` picks
 /// the small-tile twin.
@@ -292,7 +336,7 @@ pub fn attn_flash_partial_deq_spv(
     dt: infr_core::DType,
     bm32: bool,
 ) -> Option<(&'static str, &'static [u32])> {
-    use infr_core::DType::{Q4_0, Q4_1, Q5_0, Q5_1};
+    use infr_core::DType::{Iq4Nl, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0};
     let (name, spv): (&'static str, &'static [u32]) = match (dt, bm32) {
         (Q4_0, false) => (
             "attn_flash_partial_deq_q4_0",
@@ -333,6 +377,26 @@ pub fn attn_flash_partial_deq_spv(
             "attn_flash_partial_deq_q5_1_bm32",
             ATTN_FLASH_PARTIAL_DEQ_Q5_1_BM32_SPV
                 .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_DEQ_Q5_1_BM32_SPV_BYTES)),
+        ),
+        (Iq4Nl, false) => (
+            "attn_flash_partial_deq_iq4_nl",
+            ATTN_FLASH_PARTIAL_DEQ_IQ4_NL_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_DEQ_IQ4_NL_SPV_BYTES)),
+        ),
+        (Iq4Nl, true) => (
+            "attn_flash_partial_deq_iq4_nl_bm32",
+            ATTN_FLASH_PARTIAL_DEQ_IQ4_NL_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_DEQ_IQ4_NL_BM32_SPV_BYTES)),
+        ),
+        (Q8_0, false) => (
+            "attn_flash_partial_deq_q8_0",
+            ATTN_FLASH_PARTIAL_DEQ_Q8_0_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_DEQ_Q8_0_SPV_BYTES)),
+        ),
+        (Q8_0, true) => (
+            "attn_flash_partial_deq_q8_0_bm32",
+            ATTN_FLASH_PARTIAL_DEQ_Q8_0_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_DEQ_Q8_0_BM32_SPV_BYTES)),
         ),
         _ => return None,
     };
@@ -376,7 +440,7 @@ pub fn attn_flash_own_hd256_spv() -> (&'static str, &'static [u32]) {
 pub fn attn_flash_own_hd256_deq_spv(
     dt: infr_core::DType,
 ) -> Option<(&'static str, &'static [u32])> {
-    use infr_core::DType::{Q4_0, Q4_1, Q5_0, Q5_1};
+    use infr_core::DType::{Iq4Nl, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0};
     let (name, spv): (&'static str, &'static [u32]) = match dt {
         Q4_0 => (
             "attn_flash_own_bm16_hd256_deq_q4_0",
@@ -397,6 +461,16 @@ pub fn attn_flash_own_hd256_deq_spv(
             "attn_flash_own_bm16_hd256_deq_q5_1",
             ATTN_FLASH_OWN_HD256_DEQ_Q5_1_SPV
                 .get_or_init(|| spv_words(ATTN_FLASH_OWN_HD256_DEQ_Q5_1_SPV_BYTES)),
+        ),
+        Iq4Nl => (
+            "attn_flash_own_bm16_hd256_deq_iq4_nl",
+            ATTN_FLASH_OWN_HD256_DEQ_IQ4_NL_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_OWN_HD256_DEQ_IQ4_NL_SPV_BYTES)),
+        ),
+        Q8_0 => (
+            "attn_flash_own_bm16_hd256_deq_q8_0",
+            ATTN_FLASH_OWN_HD256_DEQ_Q8_0_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_OWN_HD256_DEQ_Q8_0_SPV_BYTES)),
         ),
         _ => return None,
     };
@@ -505,7 +579,7 @@ pub fn attn_flash_warp_deq_spv(
     dt: infr_core::DType,
     bm32: bool,
 ) -> Option<(&'static str, &'static [u32])> {
-    use infr_core::DType::{Q4_0, Q4_1, Q5_0, Q5_1};
+    use infr_core::DType::{Iq4Nl, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0};
     let (name, spv): (&'static str, &'static [u32]) = match (dt, bm32) {
         (Q4_0, false) => (
             "attn_flash_warp_deq_q4_0",
@@ -546,6 +620,26 @@ pub fn attn_flash_warp_deq_spv(
             "attn_flash_warp_deq_q5_1_bm32",
             ATTN_FLASH_WARP_DEQ_Q5_1_BM32_SPV
                 .get_or_init(|| spv_words(ATTN_FLASH_WARP_DEQ_Q5_1_BM32_SPV_BYTES)),
+        ),
+        (Iq4Nl, false) => (
+            "attn_flash_warp_deq_iq4_nl",
+            ATTN_FLASH_WARP_DEQ_IQ4_NL_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_WARP_DEQ_IQ4_NL_SPV_BYTES)),
+        ),
+        (Iq4Nl, true) => (
+            "attn_flash_warp_deq_iq4_nl_bm32",
+            ATTN_FLASH_WARP_DEQ_IQ4_NL_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_WARP_DEQ_IQ4_NL_BM32_SPV_BYTES)),
+        ),
+        (Q8_0, false) => (
+            "attn_flash_warp_deq_q8_0",
+            ATTN_FLASH_WARP_DEQ_Q8_0_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_WARP_DEQ_Q8_0_SPV_BYTES)),
+        ),
+        (Q8_0, true) => (
+            "attn_flash_warp_deq_q8_0_bm32",
+            ATTN_FLASH_WARP_DEQ_Q8_0_BM32_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_WARP_DEQ_Q8_0_BM32_SPV_BYTES)),
         ),
         _ => return None,
     };
@@ -966,6 +1060,43 @@ pub fn attn_partial_ml_kernel(dt: infr_core::DType, nohd: bool) -> (&'static str
             "attn_partial_ml_q5_1_nohd_bda",
             attn_partial_ml_q5_1_nohd_bda_spv(),
         ),
+        (Iq4Nl, false) => (
+            "attn_partial_ml_iq4_nl_bda",
+            attn_partial_ml_iq4_nl_bda_spv(),
+        ),
+        (Iq4Nl, true) => (
+            "attn_partial_ml_iq4_nl_nohd_bda",
+            attn_partial_ml_iq4_nl_nohd_bda_spv(),
+        ),
         _ => unreachable!("attn_partial_ml_kernel for non-inline-decode KV dtype {dt:?}"),
+    }
+}
+
+/// (kernel name, SPIR-V) for the record-once decode replay (`-DUSE_PARAMS -DSELF_CHUNK`)
+/// mainline-inline split-K partial pass (`Q4_0` / `IQ4_NL`, BDA-only).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn attn_partial_dynac_ml_kernel(
+    dt: infr_core::DType,
+    nohd: bool,
+) -> (&'static str, &'static [u32]) {
+    use infr_core::DType::*;
+    match (dt, nohd) {
+        (Q4_0, false) => (
+            "attn_partial_dynac_ml_q4_0_bda",
+            attn_partial_dynac_ml_q4_0_bda_spv(),
+        ),
+        (Q4_0, true) => (
+            "attn_partial_dynac_ml_q4_0_nohd_bda",
+            attn_partial_dynac_ml_q4_0_nohd_bda_spv(),
+        ),
+        (Iq4Nl, false) => (
+            "attn_partial_dynac_ml_iq4_nl_bda",
+            attn_partial_dynac_ml_iq4_nl_bda_spv(),
+        ),
+        (Iq4Nl, true) => (
+            "attn_partial_dynac_ml_iq4_nl_nohd_bda",
+            attn_partial_dynac_ml_iq4_nl_nohd_bda_spv(),
+        ),
+        _ => unreachable!("attn_partial_dynac_ml_kernel for non-replay-inline KV dtype {dt:?}"),
     }
 }

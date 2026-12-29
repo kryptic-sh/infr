@@ -542,6 +542,75 @@ pub(super) const ATTN: &[Entry] = &[
             "-DKV_BDA",
         ],
     ),
+    (
+        "attn_partial",
+        "attn_partial_ml_iq4_nl_bda",
+        &["-DKMAINLINE", "-DVMAINLINE", "-DFMT_IQ4NL", "-DKV_BDA"],
+    ),
+    (
+        "attn_partial",
+        "attn_partial_ml_iq4_nl_nohd_bda",
+        &[
+            "-DKMAINLINE",
+            "-DVMAINLINE",
+            "-DFMT_IQ4NL",
+            "-DNO_HD_SPEC",
+            "-DKV_BDA",
+        ],
+    ),
+    // Record-once decode replay (`-DUSE_PARAMS -DSELF_CHUNK`) inline 4-bit KV builds for Q4_0 and
+    // IQ4_NL: read the compact cache directly via `dqv4`, skipping the per-token f16 prepass and
+    // command-buffer re-recording.
+    (
+        "attn_partial",
+        "attn_partial_dynac_ml_q4_0_bda",
+        &[
+            "-DUSE_PARAMS",
+            "-DSELF_CHUNK",
+            "-DKMAINLINE",
+            "-DVMAINLINE",
+            "-DFMT_Q4_0",
+            "-DKV_BDA",
+        ],
+    ),
+    (
+        "attn_partial",
+        "attn_partial_dynac_ml_q4_0_nohd_bda",
+        &[
+            "-DUSE_PARAMS",
+            "-DSELF_CHUNK",
+            "-DKMAINLINE",
+            "-DVMAINLINE",
+            "-DFMT_Q4_0",
+            "-DNO_HD_SPEC",
+            "-DKV_BDA",
+        ],
+    ),
+    (
+        "attn_partial",
+        "attn_partial_dynac_ml_iq4_nl_bda",
+        &[
+            "-DUSE_PARAMS",
+            "-DSELF_CHUNK",
+            "-DKMAINLINE",
+            "-DVMAINLINE",
+            "-DFMT_IQ4NL",
+            "-DKV_BDA",
+        ],
+    ),
+    (
+        "attn_partial",
+        "attn_partial_dynac_ml_iq4_nl_nohd_bda",
+        &[
+            "-DUSE_PARAMS",
+            "-DSELF_CHUNK",
+            "-DKMAINLINE",
+            "-DVMAINLINE",
+            "-DFMT_IQ4NL",
+            "-DNO_HD_SPEC",
+            "-DKV_BDA",
+        ],
+    ),
     ("attn_qk", "attn_qk", &[]),
     ("attn_qk", "attn_qk_s16", &["-DF16_SCORES"]),
     ("attn_qk_warp", "attn_qk_warp", &[]),
@@ -630,11 +699,28 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_flash_partial_deq_q5_1_bm32",
         &["-DSTAGE", "-DDEQUANT", "-DFMT_Q5_1", "-DBM_TILE=32"],
     ),
-    // Q8_0 is DEFERRED: infr's Q8_0 KV cache is PLANAR (codes[cap] then scales[cap/32]; see
-    // store_q8 / dequant_q8_f16), NOT 34-byte interleaved GGUF Q8_0 blocks — so native_decode's
-    // FMT_Q8_0 `dqblk` (which this shared substrate uses) would misread it. A Q8 dequant-in-flash
-    // needs a bespoke planar decoder + a `cap` push constant; out of scope for the GGUF-block
-    // substrate. iq4_nl (codebook gather) is likewise left on the prepass.
+    (
+        "attn_flash_partial",
+        "attn_flash_partial_deq_iq4_nl",
+        &["-DSTAGE", "-DDEQUANT", "-DFMT_IQ4NL"],
+    ),
+    (
+        "attn_flash_partial",
+        "attn_flash_partial_deq_iq4_nl_bm32",
+        &["-DSTAGE", "-DDEQUANT", "-DFMT_IQ4NL", "-DBM_TILE=32"],
+    ),
+    // Planar Q8_0 in-flash dequant: decodes infr's planar Q8_0 cache (codes[cap] + scales[cap/32])
+    // directly in the 32-wide KVstg slab via `attn_kv_q8_blk.glsl`, skipping `dequant_q8_f16`.
+    (
+        "attn_flash_partial",
+        "attn_flash_partial_deq_q8_0",
+        &["-DSTAGE", "-DDEQUANT", "-DKV_Q8_PLANAR"],
+    ),
+    (
+        "attn_flash_partial",
+        "attn_flash_partial_deq_q8_0_bm32",
+        &["-DSTAGE", "-DDEQUANT", "-DKV_Q8_PLANAR", "-DBM_TILE=32"],
+    ),
     ("attn_flash_warp", "attn_flash_warp", &[]),
     // BM=32 tile: 31104 B shared (vs 62208 B), fits NVIDIA (48 KB) / MoltenVK (32 KB) devices
     // whose maxComputeSharedMemorySize is under the 64 KB the default BM=64 tile needs.
@@ -699,6 +785,28 @@ pub(super) const ATTN: &[Entry] = &[
             "-DSTAGE",
             "-DDEQUANT",
             "-DFMT_Q5_1",
+        ],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_bm16_hd256_deq_iq4_nl",
+        &[
+            "-DBM_TILE=16",
+            "-DHD_TILE=256u",
+            "-DSTAGE",
+            "-DDEQUANT",
+            "-DFMT_IQ4NL",
+        ],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_bm16_hd256_deq_q8_0",
+        &[
+            "-DBM_TILE=16",
+            "-DHD_TILE=256u",
+            "-DSTAGE",
+            "-DDEQUANT",
+            "-DKV_Q8_PLANAR",
         ],
     ),
     // The GQA fold over the accumulator-O build — a tile row is a (token, query
@@ -878,6 +986,26 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_flash_warp",
         "attn_flash_warp_deq_q5_1_bm32",
         &["-DSTAGE", "-DDEQUANT", "-DFMT_Q5_1", "-DBM_TILE=32"],
+    ),
+    (
+        "attn_flash_warp",
+        "attn_flash_warp_deq_iq4_nl",
+        &["-DSTAGE", "-DDEQUANT", "-DFMT_IQ4NL"],
+    ),
+    (
+        "attn_flash_warp",
+        "attn_flash_warp_deq_iq4_nl_bm32",
+        &["-DSTAGE", "-DDEQUANT", "-DFMT_IQ4NL", "-DBM_TILE=32"],
+    ),
+    (
+        "attn_flash_warp",
+        "attn_flash_warp_deq_q8_0",
+        &["-DSTAGE", "-DDEQUANT", "-DKV_Q8_PLANAR"],
+    ),
+    (
+        "attn_flash_warp",
+        "attn_flash_warp_deq_q8_0_bm32",
+        &["-DSTAGE", "-DDEQUANT", "-DKV_Q8_PLANAR", "-DBM_TILE=32"],
     ),
     ("attn_flash_reg", "attn_flash_reg", &[]),
     // BR=64 tile: 31488 B shared (vs 62976 B) for sub-64 KB shared devices (NVIDIA, MoltenVK).

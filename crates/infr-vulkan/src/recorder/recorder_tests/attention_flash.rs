@@ -377,6 +377,7 @@ fn attention_prefill_flash_sg_hd64_matches_cpu() {
                             None,
                             0.0,
                             sk_opt,
+                            kv_len * nkv * hd,
                         );
                         rec.finish().unwrap();
                     });
@@ -1787,6 +1788,7 @@ fn attn_flash_stage_dequant_parity() {
             (DType::Q4_1, 20),
             (DType::Q5_0, 22),
             (DType::Q5_1, 24),
+            (DType::Iq4Nl, 18),
         ] {
             let nblk = ne / 32;
             let kq = synth(nblk * blk, 100 + blk);
@@ -1906,6 +1908,7 @@ fn attn_flash_warp_dequant_parity() {
             (DType::Q4_1, 20),
             (DType::Q5_0, 22),
             (DType::Q5_1, 24),
+            (DType::Iq4Nl, 18),
         ] {
             let nblk = ne / 32;
             let kq = synth(nblk * blk, 100 + blk);
@@ -3601,6 +3604,7 @@ fn hd256_flash_fold_fresh_acc_sinks_and_dequant_match_cpu() {
                         None,
                         0.0,
                         bsk.as_deref(),
+                        kv_len * nkv * hd,
                     );
                     rec.finish().unwrap();
                 });
@@ -3836,6 +3840,143 @@ fn hd256_attn_partial_mrows_matches_cpu() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Planar `Q8_0` and `IQ4_NL` in-flash prefill dequantization across `attn_flash_warp_deq_*`
+/// (`hd=128`), `attn_flash_partial_deq_*` (`hd=128`, `warp=false`), and
+/// `attn_flash_own_bm16_hd256_deq_*` (`hd=256`) match the `dequant_q8_f16` / `dequant_kv_iq4_nl`
+/// prepass + direct flash path bit-for-bit, including when planar `Q8_0` cache capacity exceeds
+/// `kv_len`.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attn_flash_q8_planar_and_iq4_nl_dequant_parity() {
+    use infr_core::DType;
+    let be_warp = be_with(|v| v.tune.pin("attn_flash.splits", "2"));
+    if !crate::test_has_f16_coopmat(&be_warp, "attn_flash_q8_planar_and_iq4_nl_dequant_parity") {
+        return;
+    }
+    if !staged_flash_builds_fit(
+        "attn_flash_q8_planar_and_iq4_nl_dequant_parity",
+        "attn_flash.dequant",
+        be_warp.max_shared_memory_bytes(),
+        "nothing left to run",
+    ) {
+        return;
+    }
+    let be_partial = be_with(|v| {
+        v.tune.pin("attn_flash.splits", "2");
+        v.tune.pin("attn_flash.warp", "false");
+    });
+    let make_vals = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
+            .collect()
+    };
+
+    for &(hd, use_partial) in &[(128usize, false), (128usize, true), (256usize, false)] {
+        let be = if use_partial { &be_partial } else { &be_warp };
+        let q_len = 64usize;
+        let kv_len = 256usize;
+        let cap_rows = kv_len + 128; // cap > kv_len tests planar Q8 scale-region indexing
+        let nh = 8usize;
+        let nkv = 2usize;
+        let pos_offset = kv_len - q_len;
+        let mpad = q_len.div_ceil(64) * 64;
+        let ne = kv_len * nkv * hd;
+        let cap = cap_rows * nkv * hd;
+        let max_splits = 2usize;
+
+        let bq = {
+            let mut v = r16(&make_vals(q_len * nh * hd, 11));
+            v.resize(mpad * nh * hd, 0.0);
+            upf16(be, &v)
+        };
+        let upf32 = |be: &VulkanBackend, v: &[f32]| -> Box<dyn Buffer> {
+            let b = be.alloc(v.len() * 4, BufferUsage::Staging).unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(v)).unwrap();
+            b
+        };
+        let bk_f32 = upf32(be, &make_vals(ne, 23));
+        let bv_f32 = upf32(be, &make_vals(ne, 37));
+
+        for dt in [DType::Q8_0, DType::Iq4Nl] {
+            let blk_bytes = if dt == DType::Q8_0 { 34usize } else { 18usize };
+            let cache_bytes = (cap / 32) * blk_bytes;
+            let bkq = be.alloc(cache_bytes, BufferUsage::KvCache).unwrap();
+            let bvq = be.alloc(cache_bytes, BufferUsage::KvCache).unwrap();
+            let ksc = be
+                .alloc((kv_len + 64) * nkv * hd * 2, BufferUsage::Activations)
+                .unwrap();
+            let vsc = be
+                .alloc((kv_len + 64) * nkv * hd * 2, BufferUsage::Activations)
+                .unwrap();
+            {
+                let rec = be.recorder().unwrap();
+                if dt == DType::Q8_0 {
+                    rec.store_q8(bk_f32.as_ref(), bkq.as_ref(), ne, 0, cap, false, 0);
+                    rec.store_q8(bv_f32.as_ref(), bvq.as_ref(), ne, 0, cap, false, 0);
+                    rec.dequant_q8_f16(bkq.as_ref(), ksc.as_ref(), ne, cap);
+                    rec.dequant_q8_f16(bvq.as_ref(), vsc.as_ref(), ne, cap);
+                } else {
+                    rec.quant_kv(dt, bk_f32.as_ref(), bkq.as_ref(), ne, 0, false);
+                    rec.quant_kv(dt, bv_f32.as_ref(), bvq.as_ref(), ne, 0, false);
+                    rec.dequant_kv_f16(dt, bkq.as_ref(), ksc.as_ref(), ne);
+                    rec.dequant_kv_f16(dt, bvq.as_ref(), vsc.as_ref(), ne);
+                }
+                rec.finish().unwrap();
+            }
+
+            let run = |kc: &dyn Buffer, vc: &dyn Buffer, stage: FlashStage| -> Vec<u8> {
+                let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
+                let po = be
+                    .alloc(max_splits * mpad * nh * hd * 4, BufferUsage::Activations)
+                    .unwrap();
+                let pm = be
+                    .alloc(max_splits * mpad * nh * 4, BufferUsage::Activations)
+                    .unwrap();
+                let pl = be
+                    .alloc(max_splits * mpad * nh * 4, BufferUsage::Activations)
+                    .unwrap();
+                let rec = be.recorder().unwrap();
+                rec.attention_prefill_flash_impl(
+                    bq.as_ref(),
+                    kc,
+                    vc,
+                    bo.as_ref(),
+                    po.as_ref(),
+                    pm.as_ref(),
+                    pl.as_ref(),
+                    q_len,
+                    kv_len,
+                    nh,
+                    nkv,
+                    hd,
+                    pos_offset,
+                    stage,
+                    None,
+                    0.0,
+                    None,
+                    cap,
+                );
+                rec.finish().unwrap();
+                let mut out = vec![0u8; q_len * nh * hd * 4];
+                be.download(bo.as_ref(), &mut out).unwrap();
+                out
+            };
+
+            let ref_bytes = run(ksc.as_ref(), vsc.as_ref(), FlashStage::Off);
+            let deq_bytes = run(bkq.as_ref(), bvq.as_ref(), FlashStage::Dequant(dt));
+            let rf: &[f32] = bytemuck::cast_slice(&ref_bytes);
+            assert!(
+                rf.iter().any(|x| x.is_finite() && *x != 0.0),
+                "hd={hd} partial={use_partial} {dt:?}: degenerate reference output"
+            );
+            assert_eq!(
+                deq_bytes, ref_bytes,
+                "hd={hd} partial={use_partial} {dt:?}: in-flash dequant must be bit-identical to prepass"
+            );
         }
     }
 }

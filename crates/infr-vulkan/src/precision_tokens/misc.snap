@@ -224,6 +224,7 @@ exl3_reduce_had_res
   1 qual precise
 
 quant_kv_iq4_nl
+quant_kv_iq4_nl_dyn
   4 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u
@@ -238,6 +239,7 @@ quant_kv_iq4_nl
   1 type uint8_t
 
 quant_kv_iq4_nl_f16
+quant_kv_iq4_nl_f16_dyn
   4 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u
@@ -252,6 +254,7 @@ quant_kv_iq4_nl_f16
   1 type uint8_t
 
 quant_kv_q4_0
+quant_kv_q4_0_dyn
 quant_kv_q4_1
 quant_kv_q5_0
 quant_kv_q5_1
@@ -269,6 +272,7 @@ quant_kv_q5_1
   1 type uint8_t
 
 quant_kv_q4_0_f16
+quant_kv_q4_0_f16_dyn
 quant_kv_q4_1_f16
 quant_kv_q5_0_f16
 quant_kv_q5_1_f16

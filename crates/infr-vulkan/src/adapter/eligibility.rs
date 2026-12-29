@@ -11,7 +11,7 @@ use super::*;
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn decode_eligible(be_: &VulkanBackend, graph: &Graph) -> bool {
     let refusal = if be_.cfg().kernels.vulkan.replay {
-        compile_refusal(graph)
+        compile_refusal_with(graph, be_.cfg().kv.inline_decode)
     } else {
         Some(DecodeRefusal::NoReplayKnob)
     };
@@ -30,7 +30,15 @@ pub(super) fn graph_decode_eligible(graph: &Graph) -> bool {
 /// it holds, so it is looked for first: a prefill graph is compiled once per chunk, and the full
 /// refusal plans the KV fusions before its walk reaches that attention. Such a graph is noted as
 /// [`DecodeRefusal::AttentionShape`], unless [`unplanned_refusal`] names it.
+#[cfg(test)]
 pub(super) fn compile_refusal(graph: &Graph) -> Option<DecodeRefusal> {
+    compile_refusal_with(graph, false)
+}
+
+/// [`compile_refusal`] parameterized on `kv_inline_decode` (`kv.inline_decode`): when enabled,
+/// coupled `Q4_0` and `IQ4_NL` KV caches replay via `quant_kv_*_dyn` and
+/// `attn_partial_dynac_ml_*_bda`.
+pub(super) fn compile_refusal_with(graph: &Graph, kv_inline_decode: bool) -> Option<DecodeRefusal> {
     let batched = graph.ops.iter().enumerate().find_map(|(op, o)| match o {
         Op::Attention { rows, head_dim, .. } if *rows != 1 => Some(DecodeRefusal::AttentionShape {
             op,
@@ -41,7 +49,7 @@ pub(super) fn compile_refusal(graph: &Graph) -> Option<DecodeRefusal> {
     });
     match batched {
         Some(batched) => unplanned_refusal(graph).or(Some(batched)),
-        None => graph_decode_refusal(graph),
+        None => graph_decode_refusal_with(graph, kv_inline_decode),
     }
 }
 
@@ -164,13 +172,21 @@ pub(super) fn decode_refusal(be_: &VulkanBackend, graph: &Graph) -> Option<Decod
     if !be_.cfg().kernels.vulkan.replay {
         return Some(DecodeRefusal::NoReplayKnob);
     }
-    graph_decode_refusal(graph)
+    graph_decode_refusal_with(graph, be_.cfg().kv.inline_decode)
 }
 
 /// Why `graph` itself could not replay, whatever the configuration says: [`decode_refusal`] less
 /// `replay = false`. `None` for a single-token decode the replay lowering serves, which
 /// `execute_static` then lowers the same way when it runs one.
+#[cfg(test)]
 pub(super) fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
+    graph_decode_refusal_with(graph, false)
+}
+
+pub(super) fn graph_decode_refusal_with(
+    graph: &Graph,
+    kv_inline_decode: bool,
+) -> Option<DecodeRefusal> {
     if let Some(refusal) = unplanned_refusal(graph) {
         return Some(refusal);
     }
@@ -191,16 +207,17 @@ pub(super) fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             },
         },
     );
-    graph_decode_refusal_with_kv(graph, &kv_fused.skip, &kv_fused.kv_write)
+    graph_decode_refusal_with_kv(graph, &kv_fused.skip, &kv_fused.kv_write, kv_inline_decode)
 }
 
-/// [`graph_decode_refusal`] with the fusion skips and KV-write fusions already planned
+/// [`graph_decode_refusal_with`] with the fusion skips and KV-write fusions already planned
 /// (`plan.skip` / `plan.kv_write` from `plan_fusions` with the adapter's `FusionCfg`), so a
 /// caller that already planned the graph does not plan it again.
 pub(super) fn graph_decode_refusal_with_kv(
     graph: &Graph,
     kv_skip: &std::collections::HashSet<usize>,
     kv_write: &std::collections::HashMap<usize, infr_core::fusion::KvWrite>,
+    kv_inline_decode: bool,
 ) -> Option<DecodeRefusal> {
     if let Some(refusal) = unplanned_refusal(graph) {
         return Some(refusal);
@@ -244,12 +261,27 @@ pub(super) fn graph_decode_refusal_with_kv(
                     kind: "AddressedF16WriteKv",
                 });
             }
+            Op::WriteKv {
+                cache,
+                src_off,
+                src_stride,
+                bias,
+                ..
+            } if lower::attention::is_kv_inline_replay(graph.desc(*cache).dtype)
+                && (*src_off != 0 || *src_stride != 0 || bias.is_some()) =>
+            {
+                return Some(DecodeRefusal::NoDynKernel {
+                    op: i,
+                    kind: "AddressedQuantWriteKv",
+                });
+            }
             // Any mask (SWA windows ride push constants + the window-aware prologue) and any
             // scale (gemma4 uses 1.0) — both are baked per-layer into the recorded dispatch.
             // hd%4 ≤ 512 keeps every layer on the self-chunking split path or the scalar
             // fallback, both of which take scale/window.
             Op::Attention {
                 rows,
+                n_kv,
                 head_dim,
                 k_cache,
                 v_cache,
@@ -296,10 +328,27 @@ pub(super) fn graph_decode_refusal_with_kv(
                 // per-side mixed read only exists on the static attn_partial/attn_kv path.
                 // The dequant→f16 prepass dtypes (low-bit block quants, f32/bf16, turbo) force
                 // static too — their WriteKv/prepass have no dyn kernels.
+                // Coupled `Q4_0` / `IQ4_NL` KV caches replay via `quant_kv_*_dyn` and
+                // `attn_partial_dynac_ml_*_bda` when `kv.inline_decode` is enabled and the cache
+                // fits the split-K partial ceiling (`ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS`,
+                // above which `replay_with` falls back to scalar `attn_kv_dyn`, which has no
+                // inline 4-bit decoder). All other prepass dtypes (or decoupled sides) stay on
+                // the static path.
                 let (kdt, vdt) = (graph.desc(*k_cache).dtype, graph.desc(*v_cache).dtype);
                 let k_q8 = matches!(kdt, infr_core::DType::Q8_0);
                 let v_q8 = matches!(vdt, infr_core::DType::Q8_0);
-                if k_q8 != v_q8 || is_kv_prepass(kdt) || is_kv_prepass(vdt) {
+                let row_elems = (*n_kv as usize).saturating_mul(*head_dim as usize);
+                let inline_replay = kv_inline_decode
+                    && kdt == vdt
+                    && lower::attention::is_kv_inline_replay(kdt)
+                    && graph
+                        .desc(*k_cache)
+                        .numel()
+                        .checked_div(row_elems)
+                        .is_some_and(|cap_rows| {
+                            cap_rows <= ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS
+                        });
+                if !inline_replay && (k_q8 != v_q8 || is_kv_prepass(kdt) || is_kv_prepass(vdt)) {
                     return Some(DecodeRefusal::KvDtype {
                         op: i,
                         k: kdt,

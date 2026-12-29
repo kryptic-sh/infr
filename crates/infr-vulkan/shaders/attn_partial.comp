@@ -123,6 +123,18 @@ vec4 dqv4(uint g) {
     r.w = d * float(((w >> (24u + s0)) & 0xFu) | (((qh >> (p + 3u)) & 1u) << 4u)) + m;
     return mlround(r);
 }
+#elif defined(FMT_IQ4NL)
+// IQ4_NL [f16 d][u8 qs[16]] = 18B. y = d * kv_iq4nl(nib). Low half (pos<16) → low nibbles, high half → high.
+vec4 dqv4(uint g) {
+    uint bd = (g / 32u) * 18u; uint p = g % 32u;
+    float d = f16tof32(ru16(bd));
+    uint w = ru32u(bd + 2u + ((p < 16u) ? p : p - 16u)); // 4 code bytes, one read
+    uint s0 = (p < 16u) ? 0u : 4u;                        // low vs high nibble of each byte
+    return mlround(vec4(d * float(kv_iq4nl((w >> s0) & 0xFu)),
+                        d * float(kv_iq4nl((w >> (8u + s0)) & 0xFu)),
+                        d * float(kv_iq4nl((w >> (16u + s0)) & 0xFu)),
+                        d * float(kv_iq4nl((w >> (24u + s0)) & 0xFu))));
+}
 #endif
 #endif
 #include "attn_kv_vec4.glsl"

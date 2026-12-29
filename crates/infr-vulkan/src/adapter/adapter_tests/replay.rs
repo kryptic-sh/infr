@@ -2640,3 +2640,359 @@ fn standalone_f16_write_kv_replay_bit_identically_to_static() {
         }
     }
 }
+
+/// Coupled `Q4_0` and `IQ4_NL` decode graphs are replay-eligible when `kv.inline_decode` is on,
+/// and refused (`KvDtype`) when off or when sides are mixed / unsupported.
+#[test]
+fn quant_4bit_kv_replay_eligibility_follows_inline_decode_flag() {
+    let build = |kdt: DType, vdt: DType, addressed: bool, cap_rows: usize| -> Graph {
+        let mut g = Graph::new();
+        let nh = 4usize;
+        let nkv = 2usize;
+        let hd = 128usize;
+        let q_in = g.input(TensorDesc::new(vec![1, nh * hd], DType::F32));
+        let k_in = g.input(TensorDesc::new(vec![1, nkv * hd], DType::F32));
+        let v_in = g.input(TensorDesc::new(vec![1, nkv * hd], DType::F32));
+        let qw = g.weight(TensorDesc::new(vec![hd], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let kc = g.input(TensorDesc::new(vec![cap_rows, nkv * hd], kdt));
+        let vc = g.input(TensorDesc::new(vec![cap_rows, nkv * hd], vdt));
+        let qa = g.internal(TensorDesc::new(vec![1, nh * hd], DType::F16));
+        let ka = g.internal(TensorDesc::new(vec![1, nkv * hd], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![1, nh * hd], DType::F32));
+        g.push(Op::QkNormRope {
+            x: q_in,
+            weight: qw,
+            positions: pos,
+            dst: qa,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e6,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::QkNormRope {
+            x: k_in,
+            weight: qw,
+            positions: pos,
+            dst: ka,
+            rows: 1,
+            n_head: nkv as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e6,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::WriteKv {
+            src: ka,
+            cache: kc,
+            rows: 1,
+            row_stride: (nkv * hd) as u32,
+            pos: 0,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        g.push(Op::WriteKv {
+            src: v_in,
+            cache: vc,
+            rows: 1,
+            row_stride: (nkv * hd) as u32,
+            pos: 0,
+            src_off: if addressed { 4 } else { 0 },
+            src_stride: 0,
+            bias: None,
+        });
+        g.push(Op::Attention {
+            q: qa,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: 1,
+            kv_len: 1,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        g
+    };
+
+    let max_replay_rows = ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS;
+    for dt in [DType::Q4_0, DType::Iq4Nl] {
+        let g = build(dt, dt, false, 64);
+        assert!(
+            matches!(
+                compile_refusal_with(&g, false),
+                Some(DecodeRefusal::KvDtype { .. })
+            ),
+            "{dt:?} must be refused when kv.inline_decode is false"
+        );
+        assert!(
+            compile_refusal_with(&g, true).is_none(),
+            "{dt:?} must be replay-eligible when kv.inline_decode is true"
+        );
+        let g_at_max = build(dt, dt, false, max_replay_rows);
+        assert!(
+            compile_refusal_with(&g_at_max, true).is_none(),
+            "{dt:?} at split-K ceiling ({max_replay_rows} rows) must be replay-eligible"
+        );
+        let g_over_max = build(dt, dt, false, max_replay_rows + 1);
+        assert!(
+            matches!(
+                compile_refusal_with(&g_over_max, true),
+                Some(DecodeRefusal::KvDtype { .. })
+            ),
+            "{dt:?} past split-K ceiling ({} rows) must be refused for replay",
+            max_replay_rows + 1
+        );
+        let g_addr = build(dt, dt, true, 64);
+        assert!(
+            matches!(
+                compile_refusal_with(&g_addr, true),
+                Some(DecodeRefusal::NoDynKernel {
+                    kind: "AddressedQuantWriteKv",
+                    ..
+                })
+            ),
+            "{dt:?} addressed WriteKv must be refused"
+        );
+    }
+    for (kdt, vdt) in [
+        (DType::Q4_0, DType::F16),
+        (DType::Q4_0, DType::Iq4Nl),
+        (DType::Q4_1, DType::Q4_1),
+    ] {
+        let g = build(kdt, vdt, false, 64);
+        assert!(
+            matches!(
+                compile_refusal_with(&g, true),
+                Some(DecodeRefusal::KvDtype { .. })
+            ),
+            "{kdt:?}/{vdt:?} must still be refused"
+        );
+    }
+}
+
+/// Coupled `Q4_0` and `IQ4_NL` decode graphs replay through `quant_kv_*_dyn` +
+/// `attn_partial_dynac_ml_*_bda` bit-identically to the static `dequant_kv_*` + `attn_partial`
+/// prepass across consecutive decode positions (`decode_recordings() == 1`).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn quant_4bit_kv_decode_replays_bit_identically_to_static() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let nh = 4usize;
+    let nkv = 2usize;
+    let hd = 128usize;
+    let qrow = nh * hd;
+    let kvrow = nkv * hd;
+    let cap_rows = 128usize;
+    let build = |dt: DType, pos_val: u32, kv_len: u32| {
+        let mut g = Graph::new();
+        let q_in = g.input(TensorDesc::new(vec![1, qrow], DType::F32));
+        let k_in = g.input(TensorDesc::new(vec![1, kvrow], DType::F32));
+        let v_in = g.input(TensorDesc::new(vec![1, kvrow], DType::F32));
+        let qw = g.weight(TensorDesc::new(vec![hd], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let kc = g.input(TensorDesc::new(vec![cap_rows, kvrow], dt));
+        let vc = g.input(TensorDesc::new(vec![cap_rows, kvrow], dt));
+        let qa = g.internal(TensorDesc::new(vec![1, qrow], DType::F16));
+        let ka = g.internal(TensorDesc::new(vec![1, kvrow], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![1, qrow], DType::F32));
+        g.push(Op::QkNormRope {
+            x: q_in,
+            weight: qw,
+            positions: pos,
+            dst: qa,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e6,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::QkNormRope {
+            x: k_in,
+            weight: qw,
+            positions: pos,
+            dst: ka,
+            rows: 1,
+            n_head: nkv as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e6,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::WriteKv {
+            src: ka,
+            cache: kc,
+            rows: 1,
+            row_stride: kvrow as u32,
+            pos: pos_val,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        g.push(Op::WriteKv {
+            src: v_in,
+            cache: vc,
+            rows: 1,
+            row_stride: kvrow as u32,
+            pos: pos_val,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        g.push(Op::Attention {
+            q: qa,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: 1,
+            kv_len,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: pos_val,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        (g, q_in, k_in, v_in, qw, pos, kc, vc, dst)
+    };
+
+    let f32s = |n: usize, scale: f32, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 7 + salt * 13) % 23) as f32 - 11.0) * scale)
+            .collect()
+    };
+    let floats = |v: &[f32]| bytemuck::cast_slice::<f32, u8>(v).to_vec();
+
+    for dt in [DType::Q4_0, DType::Iq4Nl] {
+        let cache_bytes = (cap_rows * kvrow / 32) * 18;
+        let run_seq = |replay: bool, inline_decode: bool| -> Vec<Vec<u8>> {
+            let mut cfg = be_.cfg().clone();
+            cfg.kernels.vulkan.replay = replay;
+            cfg.kv.inline_decode = inline_decode;
+            let be_seq = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+            let (g0, q_in, k_in, v_in, qw, pos, kc, vc, dst) = build(dt, 0, 1);
+            let q_b = be_seq.alloc(qrow * 4, BufferUsage::Activations).unwrap();
+            let k_b = be_seq.alloc(kvrow * 4, BufferUsage::Activations).unwrap();
+            let v_b = be_seq.alloc(kvrow * 4, BufferUsage::Activations).unwrap();
+            let qw_b = be_seq.alloc(hd * 4, BufferUsage::Weights).unwrap();
+            be_seq
+                .upload(qw_b.as_ref(), &floats(&f32s(hd, 0.1, 1)))
+                .unwrap();
+            let pos_b = be_seq.alloc(4, BufferUsage::Staging).unwrap();
+            let kc_b = be_seq.alloc(cache_bytes, BufferUsage::KvCache).unwrap();
+            let vc_b = be_seq.alloc(cache_bytes, BufferUsage::KvCache).unwrap();
+            be_seq
+                .upload(kc_b.as_ref(), &vec![0u8; cache_bytes])
+                .unwrap();
+            be_seq
+                .upload(vc_b.as_ref(), &vec![0u8; cache_bytes])
+                .unwrap();
+            let dst_b = be_seq.alloc(qrow * 4, BufferUsage::Readback).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(q_in, q_b.as_ref())
+                .bind(k_in, k_b.as_ref())
+                .bind(v_in, v_b.as_ref())
+                .bind(qw, qw_b.as_ref())
+                .bind(pos, pos_b.as_ref())
+                .bind(kc, kc_b.as_ref())
+                .bind(vc, vc_b.as_ref())
+                .bind(dst, dst_b.as_ref());
+
+            let replay_plan = (replay && inline_decode).then(|| be_seq.compile(&g0).unwrap());
+            if let Some(p) = replay_plan.as_ref() {
+                let vk_plan = p.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+                assert!(vk_plan.eligible, "{dt:?} replay plan must be eligible");
+            }
+            let mut outs = Vec::new();
+            for step in 0..5u32 {
+                be_seq
+                    .upload(q_b.as_ref(), &floats(&f32s(qrow, 0.12, step as usize + 2)))
+                    .unwrap();
+                be_seq
+                    .upload(k_b.as_ref(), &floats(&f32s(kvrow, 0.15, step as usize + 5)))
+                    .unwrap();
+                be_seq
+                    .upload(v_b.as_ref(), &floats(&f32s(kvrow, 0.18, step as usize + 9)))
+                    .unwrap();
+                be_seq
+                    .upload(pos_b.as_ref(), &(step as i32).to_le_bytes())
+                    .unwrap();
+                if let Some(p) = replay_plan.as_ref() {
+                    be_seq.execute(p.as_ref(), &bind).unwrap();
+                } else {
+                    let (gs, ..) = build(dt, step, step + 1);
+                    let p = be_seq.compile(&gs).unwrap();
+                    be_seq.execute(p.as_ref(), &bind).unwrap();
+                }
+                let mut got = vec![0u8; qrow * 4];
+                be_seq.download(dst_b.as_ref(), &mut got).unwrap();
+                outs.push(got);
+            }
+            if replay && inline_decode {
+                assert_eq!(
+                    be_seq.decode_recordings(),
+                    1,
+                    "{dt:?} steps 0..4 must replay one recording"
+                );
+                let built = be_seq.built_kernel_names();
+                assert!(
+                    !built.iter().any(|k| k.starts_with("dequant_kv_")),
+                    "{dt:?} inline replay must not dispatch dequant_kv_*: {built:?}"
+                );
+            }
+            outs
+        };
+
+        let static_inline_outs = run_seq(false, true);
+        let replay_outs = run_seq(true, true);
+        let prepass_outs = run_seq(false, false);
+        for step in 0..5 {
+            assert_eq!(
+                replay_outs[step], static_inline_outs[step],
+                "{dt:?} inline replay diverged from static inline at step {step}"
+            );
+            let rf: &[f32] = bytemuck::cast_slice(&replay_outs[step]);
+            let pf: &[f32] = bytemuck::cast_slice(&prepass_outs[step]);
+            let max_diff = rf
+                .iter()
+                .zip(pf.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_diff < 2e-3,
+                "{dt:?} inline replay vs f16 prepass max_diff={max_diff:e} at step {step}"
+            );
+        }
+    }
+}

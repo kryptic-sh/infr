@@ -28,9 +28,14 @@ depth (Qwen3 on the q8 cache above all),
    the prefix updated only for new rows where memory allows; either is held to
    the tolerance gate at depth. **Measured 2026-11-30, smaller than this item's
    rank implied** (`docs/perf/vulkan-long-context.md`, "The Q8_0 KV dequant
-   prepass at depth"). It grows with depth and with the number of chunks, so it
-   matters more for long prompts cut into small chunks (an iGPU's 128-row
-   ubatch, serve's parallel cap) than here; attention (item 3) dominates first.
+   prepass at depth"). Coopmat in-flash prefill dequant (`attn_flash.dequant`,
+   opt-in) now covers planar `Q8_0` and `IQ4_NL` alongside
+   `Q4_0`/`Q4_1`/`Q5_0`/`Q5_1` at both `hd=128` and `hd=256`, skipping the f16
+   prepass and scratch when enabled; non-coopmat `nc_fa` and default
+   (`attn_flash.dequant=false`) still take the prepass. It grows with depth and
+   with the number of chunks, so it matters more for long prompts cut into small
+   chunks (an iGPU's 128-row ubatch, serve's parallel cap) than here; attention
+   (item 3) dominates first.
 2. **`attn_nc_fa` has no split over the KV length:** recorded in
    `docs/perf/vulkan-long-context.md`, "The non-coopmat flash prefill has no KV
    split".

@@ -34,6 +34,12 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_KHR_shader_subgroup_basic : require
 #include "wave64.glsl"
+#if defined(KV_Q8_PLANAR) && !defined(DEQUANT)
+#error "attn_flash_partial.comp: KV_Q8_PLANAR requires DEQUANT"
+#endif
+#if defined(KV_Q8_PLANAR) && defined(KV_COOPMAT_BDA)
+#error "attn_flash_partial.comp: KV_Q8_PLANAR and KV_COOPMAT_BDA are mutually exclusive"
+#endif
 #extension GL_GOOGLE_include_directive : require
 #include "shared_limits.glsl"
 #include "attn_flash_vtile.glsl"
@@ -62,6 +68,8 @@ layout(push_constant) uniform PC {
     // only for Recorder::sync's store→read hazard edge, never read here); the QK/PV coopMatLoad reads
     // through KvMat(k_addr) / KvMat(v_addr) instead.
     uint k_lo; uint k_hi; uint v_lo; uint v_hi;
+#elif defined(KV_Q8_PLANAR)
+    uint cap;       // planar Q8_0 total cache elements (scales start at word cap/4)
 #endif
 } pc;
 #ifdef KV_COOPMAT_BDA
@@ -81,7 +89,11 @@ uint g_kv_sel;
                                  : uvec2(vw[(w)], vw[(w) + 1u]))
 #define NW4(w) ((g_kv_sel == 0u) ? uvec4(kw[(w)], kw[(w) + 1u], kw[(w) + 2u], kw[(w) + 3u]) \
                                  : uvec4(vw[(w)], vw[(w) + 1u], vw[(w) + 2u], vw[(w) + 3u]))
+#if defined(KV_Q8_PLANAR)
+#include "attn_kv_q8_blk.glsl"
+#else
 #include "native_decode.glsl"
+#endif
 #elif defined(KV_COOPMAT_BDA)
 // K binding 1 / V binding 2 stay INERT: the recorder still binds them (Recorder::sync's store→read
 // hazard edge) but the direct QK/PV path below reads via KvMat(k_addr)/KvMat(v_addr). No k[]/v[] here.

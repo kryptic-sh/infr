@@ -918,6 +918,10 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("quant_kv_q5_1_f16"),
     unprofiled("quant_kv_iq4_nl"),
     unprofiled("quant_kv_iq4_nl_f16"),
+    unprofiled("quant_kv_q4_0_dyn"),
+    unprofiled("quant_kv_q4_0_f16_dyn"),
+    unprofiled("quant_kv_iq4_nl_dyn"),
+    unprofiled("quant_kv_iq4_nl_f16_dyn"),
     unprofiled("dequant_kv_q4_0"),
     unprofiled("dequant_kv_q4_1"),
     unprofiled("dequant_kv_q5_0"),
@@ -1088,6 +1092,12 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_partial_ml_q5_0_nohd_bda"),
     unprofiled("attn_partial_ml_q5_1_bda"),
     unprofiled("attn_partial_ml_q5_1_nohd_bda"),
+    unprofiled("attn_partial_ml_iq4_nl_bda"),
+    unprofiled("attn_partial_ml_iq4_nl_nohd_bda"),
+    unprofiled("attn_partial_dynac_ml_q4_0_bda"),
+    unprofiled("attn_partial_dynac_ml_q4_0_nohd_bda"),
+    unprofiled("attn_partial_dynac_ml_iq4_nl_bda"),
+    unprofiled("attn_partial_dynac_ml_iq4_nl_nohd_bda"),
     unprofiled("dequant_q8_f16"),
     // SPIR-V for the SELF-CHUNKING record-once split-K decode partial (adaptive chunk from the live
     // kv_len; workgroups past the live range early-exit with a zero-weight header).

@@ -428,6 +428,22 @@ fn flash_stage_modes_follow_tuning() {
     );
     assert_eq!(
         flash_dequant_fmt(&on, true, k64, 128, DType::Q8_0, DType::Q8_0),
+        Some(DType::Q8_0)
+    );
+    assert_eq!(
+        flash_dequant_fmt(&on, true, k64, 128, DType::Iq4Nl, DType::Iq4Nl),
+        Some(DType::Iq4Nl)
+    );
+    assert_eq!(
+        flash_dequant_fmt(&on, true, k32, 256, DType::Q8_0, DType::Q8_0),
+        Some(DType::Q8_0)
+    );
+    assert_eq!(
+        flash_dequant_fmt(&on, true, k32, 256, DType::Iq4Nl, DType::Iq4Nl),
+        Some(DType::Iq4Nl)
+    );
+    assert_eq!(
+        flash_dequant_fmt(&on, true, k64, 128, DType::Bf16, DType::Bf16),
         None
     );
     assert_eq!(flash_dequant_fmt(&on, true, k64, 128, f16, f16), None);
@@ -1872,11 +1888,19 @@ fn hd256_routes_flash_fold_dequant_and_forced_mrows() {
     );
     assert!(!matches!(r_off.tier, Tier::Flash(_)));
 
-    // 2. In-flash KV dequantization at hd=256 (Q4_0/Q4_1/Q5_0/Q5_1 skip f16 prepass; Q8_0 keeps it).
+    // 2. In-flash KV dequantization at hd=256 (Q4_0/Q4_1/Q5_0/Q5_1/IQ4_NL/Q8_0 skip f16 prepass;
+    // BF16 keeps it).
     let mut deq_t = crate::tuning::tests::fixture_tuning("unknown");
     deq_t.flash_dequant = true;
     deq_t.flash_hd256 = true;
-    for dt in [DType::Q4_0, DType::Q4_1, DType::Q5_0, DType::Q5_1] {
+    for dt in [
+        DType::Q4_0,
+        DType::Q4_1,
+        DType::Q5_0,
+        DType::Q5_1,
+        DType::Iq4Nl,
+        DType::Q8_0,
+    ] {
         let r = route_one(&deq_t, 128, 1024, 8, 2, 256, dt, dt, AttnMask::Causal);
         assert!(!r.deq_k && !r.deq_v, "{dt:?}: must skip f16 prepass");
         match r.tier {
@@ -1884,21 +1908,21 @@ fn hd256_routes_flash_fold_dequant_and_forced_mrows() {
             _ => panic!("{dt:?}: expected Tier::Flash Dequant"),
         }
     }
-    let r_q8 = route_one(
+    let r_bf16 = route_one(
         &deq_t,
         128,
         1024,
         8,
         2,
         256,
-        DType::Q8_0,
-        DType::Q8_0,
+        DType::Bf16,
+        DType::Bf16,
         AttnMask::Causal,
     );
-    assert!(r_q8.deq_k && r_q8.deq_v, "Q8_0 keeps f16 prepass");
-    match r_q8.tier {
+    assert!(r_bf16.deq_k && r_bf16.deq_v, "BF16 keeps f16 prepass");
+    match r_bf16.tier {
         Tier::Flash(f) => assert_eq!(f.flash_stage, crate::recorder::FlashStage::Off),
-        _ => panic!("Q8_0 prepass at hd=256 still takes Tier::Flash Off"),
+        _ => panic!("BF16 prepass at hd=256 still takes Tier::Flash Off"),
     }
 
     // 3. attn_partial_mrows at hd=256: Auto keeps hd<=128, Force admits hd=256 (and refuses hd=512).

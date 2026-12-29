@@ -395,6 +395,27 @@ pub(super) const MISC: &[Entry] = &[
         "quant_kv_iq4_nl_f16",
         &["-DFMT_IQ4NL", "-DSRC_F16"],
     ),
+    // Record-once decode replay (`-DUSE_PARAMS`) KV quantize builds for Q4_0 and IQ4_NL.
+    (
+        "quant_kv",
+        "quant_kv_q4_0_dyn",
+        &["-DFMT_Q4_0", "-DUSE_PARAMS"],
+    ),
+    (
+        "quant_kv",
+        "quant_kv_q4_0_f16_dyn",
+        &["-DFMT_Q4_0", "-DSRC_F16", "-DUSE_PARAMS"],
+    ),
+    (
+        "quant_kv",
+        "quant_kv_iq4_nl_dyn",
+        &["-DFMT_IQ4NL", "-DUSE_PARAMS"],
+    ),
+    (
+        "quant_kv",
+        "quant_kv_iq4_nl_f16_dyn",
+        &["-DFMT_IQ4NL", "-DSRC_F16", "-DUSE_PARAMS"],
+    ),
     ("dequant_kv_f16", "dequant_kv_q4_0", &["-DFMT_Q4_0"]),
     ("dequant_kv_f16", "dequant_kv_q4_1", &["-DFMT_Q4_1"]),
     ("dequant_kv_f16", "dequant_kv_q5_0", &["-DFMT_Q5_0"]),

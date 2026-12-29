@@ -11,15 +11,21 @@ pub(in crate::adapter) mod route;
 
 use record::Recording;
 
-/// Lever 1 (kv-decode-perf-levers #1): mainline low-bit block quants the DECODE split-K kernel can
-/// dequant INLINE via a coalesced block-amortized decoder (`attn_partial`'s `dqv4`,
-/// `attn_partial_ml_kernel`) — so decode reads the compact cache directly instead of a dequant→f16
-/// prepass. A strict subset of the `is_kv_quant` prepass set: exactly the formats with an inline
-/// decoder. iq4_nl (codebook gather, awkward to coalesce), bf16/f32/turbo keep the prepass.
+/// Mainline low-bit block quants the DECODE split-K kernel can dequant INLINE via a coalesced
+/// block-amortized decoder (`attn_partial`'s `dqv4`, `attn_partial_ml_kernel`) — so decode reads
+/// the compact cache directly instead of a dequant→f16 prepass.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn is_kv_inline_decode(dt: infr_core::DType) -> bool {
     use infr_core::DType::*;
-    matches!(dt, Q4_0 | Q4_1 | Q5_0 | Q5_1)
+    matches!(dt, Q4_0 | Q4_1 | Q5_0 | Q5_1 | Iq4Nl)
+}
+
+/// Low-bit block quants that also support record-once decode replay (`quant_kv_*_dyn` +
+/// `attn_partial_dynac_ml_*_bda`) when `kv.inline_decode` is enabled.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(in crate::adapter) fn is_kv_inline_replay(dt: infr_core::DType) -> bool {
+    use infr_core::DType::*;
+    matches!(dt, Q4_0 | Iq4Nl)
 }
 
 /// Widest head the scalar `attn_kv.comp` family serves: its `q_sh` shared array, and the
@@ -254,10 +260,13 @@ pub(in crate::adapter) fn write_kv(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             }
         }
         RopeMode::Dynamic(params) if cache_q8 => rec.store_q8_dyn(s, *params, c, n, cap, src_f16),
-        // Mainline low-bit KV quants: quantize into standard GGUF blocks (static only — a
-        // quantized KV cache forces static decode, so a Dynamic WriteKv never reaches here).
+        // Mainline low-bit KV quants: quantize into standard GGUF blocks. Static uses `quant_kv`;
+        // Dynamic record-once replay uses `quant_kv_dyn` for Q4_0 and IQ4_NL.
         RopeMode::Static(_) if is_kv_quant(cache_dt) => {
             rec.quant_kv(cache_dt, s, c, n, pos * rs, src_f16)
+        }
+        RopeMode::Dynamic(params) if is_kv_inline_replay(cache_dt) => {
+            rec.quant_kv_dyn(cache_dt, s, *params, c, n, cap_rows, src_f16)
         }
         // Dense f32/bf16 cache: cast-store the row (also static-only).
         RopeMode::Static(_) if is_kv_dense_alt(cache_dt) => {

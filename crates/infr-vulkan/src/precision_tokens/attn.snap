@@ -150,10 +150,12 @@ attn_flash_own_fold_bm16_hd256
   1 qual precise
   5 type float16_t
 
+attn_flash_own_bm16_hd256_deq_iq4_nl
 attn_flash_own_bm16_hd256_deq_q4_0
 attn_flash_own_bm16_hd256_deq_q4_1
 attn_flash_own_bm16_hd256_deq_q5_0
 attn_flash_own_bm16_hd256_deq_q5_1
+attn_flash_own_bm16_hd256_deq_q8_0
   1 call unpackHalf2x16
   1 const BM=16
   1 const BN=64u
@@ -282,10 +284,12 @@ attn_flash_partial_bm32_bda
   3 ctor float16_t
   6 type float16_t
 
+attn_flash_partial_deq_iq4_nl
 attn_flash_partial_deq_q4_0
 attn_flash_partial_deq_q4_1
 attn_flash_partial_deq_q5_0
 attn_flash_partial_deq_q5_1
+attn_flash_partial_deq_q8_0
   1 call unpackHalf2x16
   1 const BM=64
   1 const BN=64u
@@ -294,10 +298,12 @@ attn_flash_partial_deq_q5_1
   5 ctor float16_t
   3 type float16_t
 
+attn_flash_partial_deq_iq4_nl_bm32
 attn_flash_partial_deq_q4_0_bm32
 attn_flash_partial_deq_q4_1_bm32
 attn_flash_partial_deq_q5_0_bm32
 attn_flash_partial_deq_q5_1_bm32
+attn_flash_partial_deq_q8_0_bm32
   1 call unpackHalf2x16
   1 const BM=32
   1 const BN=64u
@@ -506,10 +512,12 @@ attn_flash_warp_bm32_fa
   1 qual precise
   5 type float16_t
 
+attn_flash_warp_deq_iq4_nl
 attn_flash_warp_deq_q4_0
 attn_flash_warp_deq_q4_1
 attn_flash_warp_deq_q5_0
 attn_flash_warp_deq_q5_1
+attn_flash_warp_deq_q8_0
   1 call unpackHalf2x16
   1 const BM=64
   1 const BN=64u
@@ -522,10 +530,12 @@ attn_flash_warp_deq_q5_1
   1 qual precise
   3 type float16_t
 
+attn_flash_warp_deq_iq4_nl_bm32
 attn_flash_warp_deq_q4_0_bm32
 attn_flash_warp_deq_q4_1_bm32
 attn_flash_warp_deq_q5_0_bm32
 attn_flash_warp_deq_q5_1_bm32
+attn_flash_warp_deq_q8_0_bm32
   1 call unpackHalf2x16
   1 const BM=32
   1 const BN=64u
@@ -726,6 +736,26 @@ attn_partial_nohd_rx
 attn_partial_rx
   3 type f16vec4
 
+attn_partial_dynac_ml_iq4_nl_bda
+attn_partial_dynac_ml_iq4_nl_nohd_bda
+attn_partial_dynac_ml_q4_0_bda
+attn_partial_dynac_ml_q4_0_nohd_bda
+attn_partial_ml_iq4_nl_bda
+attn_partial_ml_iq4_nl_nohd_bda
+attn_partial_ml_q4_0_bda
+attn_partial_ml_q4_0_nohd_bda
+attn_partial_ml_q4_1_bda
+attn_partial_ml_q4_1_nohd_bda
+attn_partial_ml_q5_0_bda
+attn_partial_ml_q5_0_nohd_bda
+attn_partial_ml_q5_1_bda
+attn_partial_ml_q5_1_nohd_bda
+  1 call unpackHalf2x16
+  1 ctor f16vec4
+  5 ctor float16_t
+  1 type f16vec4
+  2 type float16_t
+
 attn_partial_dynac_q8
 attn_partial_q8
   2 call unpackHalf2x16
@@ -747,20 +777,6 @@ attn_partial_kq8_bda
 attn_partial_vq8_bda
   3 call unpackHalf2x16
   1 ctor float16_t
-  1 type f16vec4
-  2 type float16_t
-
-attn_partial_ml_q4_0_bda
-attn_partial_ml_q4_0_nohd_bda
-attn_partial_ml_q4_1_bda
-attn_partial_ml_q4_1_nohd_bda
-attn_partial_ml_q5_0_bda
-attn_partial_ml_q5_0_nohd_bda
-attn_partial_ml_q5_1_bda
-attn_partial_ml_q5_1_nohd_bda
-  1 call unpackHalf2x16
-  1 ctor f16vec4
-  5 ctor float16_t
   1 type f16vec4
   2 type float16_t
 

@@ -363,6 +363,7 @@ fn indexer_mask_case() -> Case {
         top_k: top_k as u32,
         block_ratio: 1,
         pos: 3,
+        select_tail: false,
     });
     g.push(Op::Copy {
         src: mask,

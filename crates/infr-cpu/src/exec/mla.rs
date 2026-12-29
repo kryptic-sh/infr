@@ -170,6 +170,9 @@ impl CpuBackend {
                 if let Some(sv) = sink {
                     mx = mx.max(sv);
                 }
+                if mx == f32::NEG_INFINITY {
+                    return;
+                }
                 // Each score becomes its exponential once; the sum and the
                 // weights read the same values.
                 math::exp_sub_slice(&mut sc, mx);

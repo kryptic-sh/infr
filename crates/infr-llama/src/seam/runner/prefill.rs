@@ -264,6 +264,8 @@ fn work_list(cx: &PrefillCtx<'_, '_>) -> WorkList {
                 crate::seam::dsv4_emit::prefill_chunk_rows(c, cs, ubatch)
             } else if c.qwen4exp {
                 super::qsa::prefill_chunk_rows(c, cs, ubatch)
+            } else if c.glm5_next {
+                super::kpool::prefill_chunk_rows(c, cs, ubatch)
             } else {
                 ubatch
             };
@@ -472,7 +474,7 @@ fn upload_chunk(
             (None, None)
         };
     // Every span of a split V4 stack reads and advances it; the first fills it.
-    let wide = if (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core()) && layer_major {
+    let wide = if (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core() || c.glm5_next) && layer_major {
         Some(
             be.alloc(pf_m * c.hc_mult * ne * 4, BufferUsage::Activations)
                 .map_err(|e| anyhow!("{e}"))?,

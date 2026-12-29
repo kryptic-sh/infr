@@ -1519,3 +1519,44 @@ fn kimi_linear_kv_row_elems_and_recurrent_state_split_kda_from_mla() {
         .expect("default ladder on GPU forces f16 for kimi-linear MLA");
     assert_eq!((k, v), (DType::F16, DType::F16));
 }
+
+#[test]
+fn glm5_next_kv_row_elems_and_kpool_comp_bufs_split_kda_full_and_shared_mla() {
+    let cfg = Config {
+        glm5_next: true,
+        n_layer: 4,
+        n_head: 4,
+        kda_head_dim: 16,
+        kda_layers: vec![true, false, true, false],
+        ssm_d_conv: 4,
+        kv_lora_rank: 32,
+        qk_rope_dim: 0,
+        indexer_head_size: 16,
+        indexer_kpool: 4,
+        indexer_top_k: 8,
+        indexer_types: vec![false, true, false, false],
+        ..Default::default()
+    };
+    assert_eq!(super::kv_row_elems(&cfg, 0), (0, 0));
+    assert_eq!(
+        cfg.recurrent_state_elems(0),
+        Some((3 * 3 * 64, 4 * 16 * 16))
+    );
+    assert_eq!(super::kv_row_elems(&cfg, 1), (32, 0));
+    assert_eq!(super::kv_row_elems(&cfg, 3), (32, 0));
+    assert!(super::dsv4_comp_bufs(&cfg, 0, 16, DType::F16).is_empty());
+    assert!(super::dsv4_comp_bufs(&cfg, 3, 16, DType::F16).is_empty());
+
+    let full_bufs: Vec<(usize, DType, bool)> = super::dsv4_comp_bufs(&cfg, 1, 16, DType::F16)
+        .iter()
+        .map(|b| (b.elems, b.dtype, b.ring))
+        .collect();
+    assert_eq!(
+        full_bufs,
+        [
+            (4 * 16, DType::F16, false),
+            (4 * 16, DType::F32, true),
+            (4 * 16, DType::F32, true),
+        ]
+    );
+}

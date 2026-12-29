@@ -663,11 +663,15 @@ pub enum Op {
         kv_len: u32,
         top_k: u32,
         /// Positions per block (`1` = one key per index; `> 1` = block-to-token expansion,
-        /// masking only blocks `< (pos + t + 1) / block_ratio` and always unmasking each row's
-        /// incomplete tail `[((pos + t + 1) / block_ratio) * block_ratio .. pos + t + 1)`).
+        /// masking only blocks `< (pos + t + 1) / block_ratio`, plus the incomplete tail when
+        /// `select_tail` is true).
         block_ratio: u32,
         /// Absolute position of query row `0` (used when `block_ratio > 1`).
         pos: u32,
+        /// When `block_ratio > 1`, unmask each row's incomplete tail
+        /// `[((pos + t + 1) / block_ratio) * block_ratio .. pos + t + 1)` (`qwen4exp` and
+        /// `glm5-next`). Must be `false` when `block_ratio == 1`.
+        select_tail: bool,
     },
     /// DeepSeek V4's **hyper-connection mixing coefficients** — the whole of `deepseek4.cpp`'s
     /// `build_hc_pre` except its final collapse, i.e. llama.cpp's `ggml_dsv4_hc_comb` plus the

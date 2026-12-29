@@ -278,13 +278,15 @@ impl MetalBackend {
             top_k,
             block_ratio,
             pos: _,
+            select_tail,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::TopkMask` here");
         };
-        if block_ratio != 1 {
+        if block_ratio != 1 || select_tail {
             return Err(Error::Unsupported(format!(
-                "metal Op::TopkMask: block_ratio {block_ratio} != 1 is not yet implemented"
+                "metal Op::TopkMask: block_ratio {block_ratio} / select_tail {select_tail} is \
+                 not yet implemented"
             )));
         }
         // Every index the scatter writes must land inside the mask row; the kernel cannot

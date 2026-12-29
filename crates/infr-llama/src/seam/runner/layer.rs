@@ -54,6 +54,7 @@ pub(super) struct LayerCtx<'a> {
     pub(super) qsa_tier: Option<&'a super::qsa::QsaTier>,
     pub(super) msa_tier: Option<&'a super::msa::MsaTier>,
     pub(super) hy_v4_flash_kpool: Option<HyV4FlashKpool>,
+    pub(super) kpool_tier: Option<&'a super::kpool::KpoolTier>,
     pub(super) q_positions: TensorId,
     pub(super) per_layer_inp: Option<TensorId>,
     pub(super) q4_ple_in: Option<TensorId>,
@@ -621,10 +622,10 @@ pub(super) fn emit_layer(
     }
     let theta = c.layer_rope_theta(l); // gemma dual-rope (SWA 1e4 / full 1e6); uniform else
     let (layer, mask) = layer_attention(lc, l);
-    // DeepSeek V4's and step35's per-layer SwiGLU clamps: `swiglu_clamp_exp[il]` on the ROUTED
-    // experts and `swiglu_clamp_shexp[il]` on the shared/dense one. V4 clamps pre-SiLU
-    // (`swiglu_clamp`) while step35 clamps post-SiLU (`swiglu_clamp_post`).
-    let (clamp_exp, clamp_shexp) = if c.deepseek4 {
+    // DeepSeek V4's, GLM5-Next's, and step35's per-layer SwiGLU clamps: `swiglu_clamp_exp[il]`
+    // on the ROUTED experts and `swiglu_clamp_shexp[il]` on the shared/dense one. V4 / GLM5-Next
+    // clamp pre-SiLU (`swiglu_clamp`) while step35 clamps post-SiLU (`swiglu_clamp_post`).
+    let (clamp_exp, clamp_shexp) = if c.deepseek4 || c.glm5_next {
         (
             infr_core::graph::swiglu_clamp(c.swiglu_clamp_exp[l]),
             infr_core::graph::swiglu_clamp(c.swiglu_clamp_shexp[l]),
@@ -741,6 +742,7 @@ pub(super) fn emit_layer(
         qsa_tier: lc.qsa_tier,
         msa_tier: lc.msa_tier,
         hy_v4_flash_kpool: lc.hy_v4_flash_kpool,
+        kpool_tier: lc.kpool_tier,
         head_gate,
         attn_strided_ok: lc.attn_strided_ok,
         attn_bias_ok: lc.attn_bias_ok,
@@ -1271,7 +1273,7 @@ fn emit_mixer(
             mla_q_gain,
             ix_q_gain,
         };
-        emit_mla(g, cx, &scratch, mw, last_mla_key_mask);
+        emit_mla(g, cx, &scratch, mw, lin, last_mla_key_mask);
     } else {
         let MixerW::Attn(aw) = &lw.mixer else {
             unreachable!("every other mixer is handled above")

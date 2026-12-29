@@ -70,7 +70,7 @@ pub fn kv_row_elems(cfg: &Config, l: usize) -> (usize, usize) {
         } else {
             0
         };
-        let v_row = if cfg.has_full_indexer(l) {
+        let v_row = if cfg.has_full_indexer(l) && !cfg.glm5_next {
             if cfg.hy_v4_flash {
                 2 * cfg.indexer_head_size
             } else {
@@ -188,6 +188,28 @@ pub fn dsv4_comp_bufs(cfg: &Config, l: usize, want_ctx: usize, k_fmt: DType) -> 
             bufs.push(ring);
         }
         return bufs;
+    }
+    if cfg.glm5_next {
+        if cfg.has_full_indexer(l) && cfg.indexer_kpool > 0 {
+            return vec![
+                Dsv4CompBuf {
+                    dtype: k_fmt,
+                    elems: want_ctx.div_ceil(cfg.indexer_kpool).max(1) * cfg.indexer_head_size,
+                    ring: false,
+                },
+                Dsv4CompBuf {
+                    dtype: DType::F32,
+                    elems: cfg.indexer_kpool * cfg.indexer_head_size,
+                    ring: true,
+                },
+                Dsv4CompBuf {
+                    dtype: DType::F32,
+                    elems: cfg.indexer_kpool * cfg.indexer_head_size,
+                    ring: true,
+                },
+            ];
+        }
+        return Vec::new();
     }
     if !cfg.deepseek4 {
         return Vec::new();

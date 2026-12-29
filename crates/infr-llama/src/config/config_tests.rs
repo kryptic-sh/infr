@@ -23,6 +23,9 @@ mod gemma;
 #[path = "config_tests/glm_dsa.rs"]
 mod glm_dsa;
 
+#[path = "config_tests/glm5_next.rs"]
+mod glm5_next;
+
 #[path = "config_tests/hunyuan.rs"]
 mod hunyuan;
 

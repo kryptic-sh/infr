@@ -2017,6 +2017,7 @@ fn indexer_mask_case(unfused: bool) -> GraphCase {
         top_k: top_k as u32,
         block_ratio: 1,
         pos: 0,
+        select_tail: false,
     });
     g.push(Op::Copy {
         src: mask,

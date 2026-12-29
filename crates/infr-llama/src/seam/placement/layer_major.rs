@@ -157,7 +157,7 @@ pub const LAYER_MAJOR_CARRY_BYTES: u64 = 1 << 30;
 /// (`hc_mult` streams of `n_embd` on DeepSeek V4, one elsewhere), the embedded input row the first
 /// span reads, and its token id and position.
 pub fn layer_major_row_bytes(cfg: &Config) -> u64 {
-    let streams = if cfg.deepseek4 || cfg.qwen4exp {
+    let streams = if cfg.deepseek4 || cfg.qwen4exp || cfg.is_hy_v4_core() || cfg.glm5_next {
         cfg.hc_mult as u64
     } else {
         1

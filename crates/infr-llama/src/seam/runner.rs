@@ -51,6 +51,7 @@ mod dsv4;
 mod embed;
 mod ffn;
 mod handles;
+mod kpool;
 mod layer;
 mod mamba2;
 mod mla;
@@ -918,6 +919,7 @@ struct MixerCtx<'a> {
     qsa_tier: Option<&'a qsa::QsaTier>,
     msa_tier: Option<&'a msa::MsaTier>,
     hy_v4_flash_kpool: Option<mla::HyV4FlashKpool>,
+    kpool_tier: Option<&'a kpool::KpoolTier>,
     head_gate: Option<TensorId>,
     pub(super) attn_strided_ok: bool,
     pub(super) attn_bias_ok: bool,

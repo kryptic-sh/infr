@@ -313,6 +313,7 @@ impl CpuBackend {
             top_k,
             block_ratio,
             pos,
+            select_tail,
         } = *op
         else {
             unreachable!("`exec_op` sends only `Op::TopkMask` here")
@@ -320,6 +321,10 @@ impl CpuBackend {
         ensure!(
             block_ratio >= 1,
             "cpu Op::TopkMask: block_ratio 0 — a key covers at least one position"
+        );
+        ensure!(
+            block_ratio > 1 || !select_tail,
+            "cpu Op::TopkMask: select_tail is only valid when block_ratio > 1"
         );
         ensure!(
             kv_len > 0 && top_k > 0,
@@ -381,9 +386,11 @@ impl CpuBackend {
                         row[lo..lo + block_ratio].fill(0.0);
                     }
                 }
-                let tail_start = n_vis * block_ratio;
-                if tail_start < end {
-                    row[tail_start..end].fill(0.0);
+                if select_tail {
+                    let tail_start = n_vis * block_ratio;
+                    if tail_start < end {
+                        row[tail_start..end].fill(0.0);
+                    }
                 }
             }
         }
@@ -807,6 +814,7 @@ mod tests {
             top_k: 1,
             block_ratio: 4,
             pos: 7,
+            select_tail: true,
         });
         let plan = be.compile(&g).expect("compile");
         let ib = be
@@ -861,6 +869,7 @@ mod tests {
             top_k: 1,
             block_ratio: 4,
             pos: 2,
+            select_tail: true,
         });
         let plan = be.compile(&g).expect("compile");
         let ib = be
@@ -892,6 +901,54 @@ mod tests {
         check_row(0, &[0, 1, 2]);
         check_row(1, &[]);
         check_row(2, &[0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn topk_mask_with_block_ratio_and_select_tail_false_keeps_tail_masked() {
+        let be = CpuBackend::new();
+        let mut g = Graph::new();
+        let idx = g.input(TensorDesc::new(vec![3, 1], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![3, 9], DType::F32));
+        g.push(Op::TopkMask {
+            idx,
+            dst,
+            rows: 3,
+            kv_len: 9,
+            top_k: 1,
+            block_ratio: 4,
+            pos: 2,
+            select_tail: false,
+        });
+        let plan = be.compile(&g).expect("compile");
+        let ib = be
+            .alloc(3 * 4, BufferUsage::Activations)
+            .expect("alloc idx");
+        let ob = be
+            .alloc(3 * 9 * 4, BufferUsage::Readback)
+            .expect("alloc dst");
+        be.upload(ib.as_ref(), bytemuck::cast_slice(&[0u32, 1, 0]))
+            .expect("upload idx");
+        let mut bindings = Bindings::new();
+        bindings.bind(idx, ib.as_ref());
+        bindings.bind(dst, ob.as_ref());
+        be.execute(plan.as_ref(), &bindings).expect("execute");
+        let mut bytes = vec![0u8; 3 * 9 * 4];
+        be.download(ob.as_ref(), &mut bytes).expect("download");
+        let out: &[f32] = bytemuck::cast_slice(&bytes);
+
+        let check_row = |t: usize, kept: &[usize]| {
+            let row = &out[t * 9..(t + 1) * 9];
+            for (j, &v) in row.iter().enumerate() {
+                if kept.contains(&j) {
+                    assert_eq!(v, 0.0, "row {t} col {j} should be unmasked");
+                } else {
+                    assert_eq!(v, f32::NEG_INFINITY, "row {t} col {j} should be -inf");
+                }
+            }
+        };
+        check_row(0, &[]);
+        check_row(1, &[]);
+        check_row(2, &[0, 1, 2, 3]);
     }
 
     #[test]

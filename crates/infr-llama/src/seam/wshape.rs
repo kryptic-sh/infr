@@ -157,6 +157,13 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         }
         "hc_attn_base.weight" | "hc_ffn_base.weight" if c.is_hy_v4_core() => vec![2 * c.hc_mult],
         "hc_attn_scale.weight" | "hc_ffn_scale.weight" if c.is_hy_v4_core() => vec![2],
+        "hc_attn_fn.weight" | "hc_ffn_fn.weight" if c.glm5_next => {
+            vec![c.hc_mult * ne, (2 + c.hc_mult) * c.hc_mult]
+        }
+        "hc_attn_base.weight" | "hc_ffn_base.weight" if c.glm5_next => {
+            vec![(2 + c.hc_mult) * c.hc_mult]
+        }
+        "hc_attn_scale.weight" | "hc_ffn_scale.weight" if c.glm5_next => vec![3],
         "attn_sub_norm.weight" if attn => vec![qrow],
         // LFM3's and step35's per-head output gate: one logit per head (`Op::HeadGate`).
         "attn_gate.weight" if attn && (c.lfm3 || c.step35) => vec![ne, nh],
@@ -190,6 +197,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             vec![c.kda_head_dim, c.n_head * c.kda_head_dim]
         }
         "ssm_beta.weight" if kda => vec![ne, c.n_head],
+        "ssm_a" if kda && c.glm5_next => vec![c.n_head],
         "ssm_a" if kda => vec![1, c.n_head],
         "ssm_dt.bias" if kda => vec![c.n_head * c.kda_head_dim],
         "ssm_norm.weight" if kda => vec![c.kda_head_dim],
@@ -348,44 +356,6 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         {
             vec![c.indexer_n_head]
         }
-        "engram_kv.weight"
-            if c.hy_v4_flash
-                && c.dsv41_engram
-                    .as_ref()
-                    .and_then(|e| e.engram_index(l))
-                    .is_some() =>
-        {
-            let engram = c.dsv41_engram.as_ref()?;
-            vec![engram.row_width(), ne * (c.hc_mult + 1)]
-        }
-        "engram_kv_b.weight"
-            if c.hy_v4_flash
-                && c.dsv41_engram
-                    .as_ref()
-                    .and_then(|e| e.engram_index(l))
-                    .is_some() =>
-        {
-            vec![ne, c.hc_mult + 1]
-        }
-        "engram_gate.weight" | "engram_hc_scale.weight"
-            if c.hy_v4_flash
-                && c.dsv41_engram
-                    .as_ref()
-                    .and_then(|e| e.engram_index(l))
-                    .is_some() =>
-        {
-            vec![ne, c.hc_mult]
-        }
-        "engram_lookup_norm.weight"
-            if c.hy_v4_flash
-                && c.dsv41_engram
-                    .as_ref()
-                    .and_then(|e| e.engram_index(l))
-                    .is_some() =>
-        {
-            let engram = c.dsv41_engram.as_ref()?;
-            vec![engram.head_dim, engram.head_count]
-        }
         "engram_pre_gamma.weight"
             if c.hy_v4_flash
                 && c.dsv41_engram
@@ -394,6 +364,12 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                     .is_some() =>
         {
             vec![ne]
+        }
+        "indexer_compressor_gate.weight" if mla && c.glm5_next && c.has_full_indexer(l) => {
+            vec![ne, c.indexer_head_size]
+        }
+        "indexer_compressor_ape.weight" if mla && c.glm5_next && c.has_full_indexer(l) => {
+            vec![c.indexer_head_size, c.indexer_kpool]
         }
         _ if c.deepseek41 => return dsv41_weight_shape(c, l, role),
         _ if c.deepseek4 => return dsv4_weight_shape(c, l, role),

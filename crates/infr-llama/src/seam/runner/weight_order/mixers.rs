@@ -216,6 +216,10 @@ pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
                 up.wload_layer(l, "indexer.ssmax.bias")?;
             }
         }
+        if c.glm5_next {
+            up.wload_layer(l, "indexer_compressor_gate.weight")?;
+            up.wload_layer(l, "indexer_compressor_ape.weight")?;
+        }
     }
     Ok(())
 }
@@ -285,14 +289,19 @@ pub(super) fn declare_mla(d: &mut Declarer<'_>, l: usize) -> MlaW {
             } else {
                 (None, None)
             };
+            let (pool_gate, pool_ape) = if c.glm5_next {
+                (Some(d.wpush()), Some(d.wpush()))
+            } else {
+                (None, None)
+            };
             IndexerW {
                 q_norm,
                 q_norm_b,
                 k_norm,
                 k_norm_b,
                 pool_value: None,
-                pool_gate: None,
-                pool_ape: None,
+                pool_gate,
+                pool_ape,
                 pool_norm: None,
                 proj,
                 attn_k,

@@ -275,7 +275,7 @@ pub(super) struct IndexerW {
     /// `indexer.k_norm.bias` `[indexer_head_size]` — that LayerNorm's bias (`None` for
     /// `hy_v4_flash`, which uses weight-only RMSNorm on `indexer.k_norm`).
     pub(super) k_norm_b: Option<TensorId>,
-    /// `hy_v4_flash` pooled indexer projections (`indexer_compressor_*`).
+    /// `hy_v4_flash` / `glm5-next` pooled indexer projections (`indexer_compressor_*`).
     pub(super) pool_value: Option<TensorId>,
     pub(super) pool_gate: Option<TensorId>,
     pub(super) pool_ape: Option<TensorId>,
@@ -477,9 +477,10 @@ pub(super) enum MixerW {
 pub(super) struct LayerW {
     pub(super) attn_norm: Option<TensorId>, // the mixer INPUT norm (`None` on qwen4exp)
     pub(super) mixer: MixerW,
-    /// DeepSeek V4 / Hy4's two per-layer hyper-connection triples. `Some` for `MixerW::Dsv4` and
-    /// `hy_v4`; `None` for every other arch. They are NOT mixer weights — one of them wraps the
-    /// FFN sublayer — which is why they sit on `LayerW` beside the norms.
+    /// DeepSeek V4 / Hy4 / GLM5-Next per-layer hyper-connection triples. `Some` for
+    /// `MixerW::Dsv4`, `hy_v4`, and `glm5_next`; `None` for every other arch. They are NOT mixer
+    /// weights — one of them wraps the FFN sublayer — which is why they sit on `LayerW` beside
+    /// the norms.
     pub(super) hc: Option<LayerHcW>,
     /// `qwen4exp`'s two per-layer hyper-connection mixers (`(attn, ffn)`). `Some` only on
     /// `qwen4exp`, replacing `attn_norm` and `ffn_norm`.

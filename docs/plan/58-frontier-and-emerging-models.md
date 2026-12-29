@@ -469,7 +469,7 @@ full-attention layers, with cross-layer residual attention, latent MoE and the
   GPU seam parity per new op (KDA output gate, residual attention, latent MoE,
   `situ`, indexer), tokenizer parity.
 
-### S9 — `glm5-next` (Z.ai GLM-5.3-Flash / GLM-5.4)
+### S9 — `glm5-next` (Z.ai GLM-5.3-Flash / GLM-5.4) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
 
 Upstream llama.cpp's `glm5-next.cpp` (1075 lines): 45-layer hybrid of KDA
 recurrent layers and MLA full-attention layers, hyper-connections, a pooled-key
@@ -486,38 +486,48 @@ DSA indexer (`kpool`), clamped SwiGLU and shared-expert MoE.
   `{arch}.swiglu_clamp_exp` / `{arch}.swiglu_clamp_shexp`,
   `{arch}.attention.indexer.head_count/key_length/top_k/kpool/kpool_select_tail/types`,
   `{arch}.hyper_connection.count/sinkhorn_iterations/epsilon`, plus NextN keys.
-- **Delta over infr today:**
-  - KDA layer with `ssm_f_a`/`ssm_f_b`/`ssm_beta`/`ssm_a`, optional
-    `kda.gate_lower_bound`, and the `ssm_g_a`/`ssm_g_b` factored output gate
-    (the plain `kimi-linear` form from Plan 52 S6b).
-  - MLA layer is nope-only, absorbed-K style (`wq_a`/`wq_b`, `wkv_a_mqa`,
-    `wk_b`/`wv_b`, cache holds the latent), with no RoPE.
-  - Hyper-connections (`hc_attn_*`, `hc_ffn_*`, Sinkhorn iterations) over the
-    residual stream, matching `deepseek4`'s ops; `build_hc_mean` collapses the
-    streams at the head. mHC (`hc_mult == 4`) while `hc_attn_fn`/`hc_ffn_fn`
-    weights are shaped `[hc*embd, (2+hc)*hc]`.
-  - **Pooled-key indexer (`kpool`)**: the indexer caches per-token
-    key/gate/pooled rows, pools `kpool` consecutive tokens with a softmax gate
-    plus absolute-position embedding `indexer_kpool_ape`, scores pools with
-    `LightningIndexer`, selects `top_k / kpool` pools, expands to the cells of
-    the selected pools plus an optional incomplete tail, and produces the
-    selection mask. The tail/live/dead-cell masking used in `build_kpool_select`
-    is non-trivial. A new `Op` (or a `kpool` variant of the indexer/top-k) plus
-    host-side pool state is required; verify the exact pool-mask and tail
-    semantics against upstream before designing the op.
-  - Routed MoE with sigmoid gating, selection bias, SwiGLU clamps and a shared
-    expert; dense lead layers; MTP head loaded and parked.
-  - SwiGLU clamps (`swiglu_clamp_exp`, `swiglu_clamp_shexp`) reuse the existing
-    clamp fields.
-- **Tokenizer:** `tokenizer.ggml.pre = "glm5"` → llama-3 regex with
-  `ignore_merges = true`, already in `BPE_PRE_TYPES`; verify EOG.
-- **Work:** read `glm5-next.cpp` in full; land the KDA output-gate factor form
-  and `kpool` indexer as shared ops with tests; wire hyper-connections through
-  the existing `HyperConnect*` ops (confirm `dsv4-hyperconnect-ops` covers the
-  `hc_fn` weight shapes); support the no-RoPE absorbed MLA.
-- **Verification:** synthetic CPU logit parity vs upstream llama.cpp (a 45-layer
-  320B-A18B model is not locally runnable in full), CPU golden, GPU seam parity
-  per new op (KDA, kpool selection, hyper-connection stack), tokenizer parity.
+- **Landed (2026-12-29):**
+  - `GLM5_NEXT` registered in `crates/infr-llama/src/arch.rs` (`TRANSFORMER`,
+    `ALL`, `ffn_activation` → `Activation::Silu`).
+  - Parsed and validated in
+    `crates/infr-llama/src/config/{glm5_next,parse,deepseek,moe,dimensions,refusals}.rs`:
+    hybrid KDA / nope-only MLA layer layout, optional `kda.gate_lower_bound`,
+    `kpool` / `kpool_select_tail` / `indexer.types` checks, `hc_mult == 4`
+    Sinkhorn hyper-connection parameters, leading dense blocks, default-sigmoid
+    MoE with `exp_probs_b.bias` and ungated shared expert, per-layer
+    `swiglu_clamp_exp` / `swiglu_clamp_shexp`, and skipped inline NextN blocks.
+    Non-CPU backends refuse `glm5-next` at model load
+    (`refuse_unimplemented_arch_on`).
+  - Extended `Op::TopkMask` with `select_tail: bool` across `infr-core` and
+    `infr-cpu` (explicitly refused on Vulkan and Metal for `select_tail: true`
+    or `block_ratio != 1`), and guarded all-masked attention rows in CPU
+    `Op::Mla`.
+  - Wired into `crates/infr-llama/src/seam/` (`wshape.rs`, `kv_size.rs`,
+    `weights.rs`, and
+    `runner/{kpool,mla,deltanet,prologue,tail,layer,build,prefill,weight_order}.rs`):
+    KDA (`eps = 1e-6` + `kda.gate_lower_bound`), nope-only absorbed MLA,
+    Sinkhorn mHC wraps + `build_hc_mean` head collapse, `kpool` raw key/gate
+    tail rings + `Op::AddBias` APE + `Op::CompressPool` + `Op::LightningIndexer`
+    \+ `Op::TopkMask { select_tail }`, `SwigluClamp::PreAct`, and plain-summed
+    shared expert.
+  - Unit tests in `crates/infr-llama/src/config/config_tests/glm5_next.rs`,
+    `crates/infr-llama/src/seam/seam_helper_tests/kv_size.rs`,
+    `crates/infr-llama/src/seam/runner/refusals.rs`, and
+    `crates/infr-cpu/src/exec/key_reduction.rs`; synthetic harness in
+    `crates/infr-llama/tests/synthetic_glm5_next.rs`: CPU logits match llama.cpp
+    (`max |logit diff| 1.2218952e-6` at 1 token and `2.3245811e-6` at 13 tokens
+    with `kpool_select_tail=true`, and `6.813109e-4` with
+    `kpool_select_tail=false` against `--flash-attn on`), NextN skip and fused
+    `attn_qkv` match split (`0.0`), 12 planted ablations (`ssm_f_a`, `ssm_g_a`,
+    `hc_attn_fn`, `hc_ffn_scale`, `kpool_gate`, `kpool_ape`, `ffn_down_shexp`,
+    `exp_probs_b.bias`, `kda.gate_lower_bound`, `kpool_select_tail`,
+    `swiglu_clamp_exp`, `swiglu_clamp_shexp`) move logits, chunked `Q8_0`
+    prefill `[7, 3, 2, 1]` matches token-by-token bit-for-bit, and non-CPU loads
+    refuse cleanly.
+- **Open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre` = `"glm5"`
+  already in `BPE_PRE_TYPES`, verify EOG), CPU golden, GPU seam parity
+  (`Op::Kda`, `Op::TopkMask { select_tail }`, `HyperConnect*`), and real-file
+  verification.
 
 ### S10 — `deepseek41` (DeepSeek-V4.1 / V4.1-Flash) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
 

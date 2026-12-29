@@ -214,6 +214,7 @@ pub(in crate::adapter) fn lightning_indexer(cx: LowerCtx<'_, '_>, op: &Op) -> Re
                 top_k: mt,
                 block_ratio: 1,
                 pos: _,
+                select_tail: false,
             }) if idx == dst && mr == rows && mk == kv_len && mt == top_k => *mask_dst,
             _ => {
                 return Err(be(
@@ -268,13 +269,15 @@ pub(in crate::adapter) fn topk_mask(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
         top_k,
         block_ratio,
         pos: _,
+        select_tail,
     } = op
     else {
         unreachable!("`lower_op` sends only `Op::TopkMask` here");
     };
-    if *block_ratio != 1 {
+    if *block_ratio != 1 || *select_tail {
         return Err(be(format!(
-            "vulkan Op::TopkMask: block_ratio {block_ratio} != 1 is not yet implemented"
+            "vulkan Op::TopkMask: block_ratio {block_ratio} / select_tail {select_tail} is not \
+             yet implemented"
         )));
     }
     // Every index the scatter writes must land inside the row. The kernel cannot refuse

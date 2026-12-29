@@ -259,6 +259,9 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
     .then(|| {
         super::mla::HyV4FlashKpool::new(&mut g, c, start_pos, batch, &mut step_i32, &mut step_f32)
     });
+    let kpool_tier =
+        (c.glm5_next && c.indexer_kpool > 0 && (l_first..l_end).any(|l| c.has_full_indexer(l)))
+            .then(|| super::kpool::KpoolTier::new(&mut g, c, start_pos, batch, &mut step_i32));
 
     let cx = DeclareCtx {
         c,
@@ -403,6 +406,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         qsa_tier: qsa_tier.as_ref(),
         msa_tier: msa_tier.as_ref(),
         hy_v4_flash_kpool,
+        kpool_tier: kpool_tier.as_ref(),
         q_positions,
         per_layer_inp,
         q4_ple_in,
@@ -550,8 +554,8 @@ fn layer_span(bx: &BuildCx<'_>, args: &BuildArgs) -> LayerSpan {
     // widened from. A PARTIAL layer span therefore carries the wide stream itself, in a
     // caller-owned Input (`DecodeHandles::hc_resid`): the span that starts the stack widens
     // `hidden` into it, every span advances it in place, and no partial span runs the head.
-    let hc_carry =
-        (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core()) && (l_first, l_end) != (0, c.n_layer);
+    let hc_carry = (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core() || c.glm5_next)
+        && (l_first, l_end) != (0, c.n_layer);
     LayerSpan {
         l_first,
         l_end,

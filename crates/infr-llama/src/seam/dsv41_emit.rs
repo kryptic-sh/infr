@@ -570,6 +570,7 @@ impl Dsv41Tiers {
                 top_k,
                 block_ratio: 1,
                 pos: self.start_pos,
+                select_tail: false,
             });
         }
 

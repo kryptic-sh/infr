@@ -389,8 +389,8 @@ pub(super) fn emit_kda(
         n_khead: kda_nh as u32,
         head_k: kda_hd as u32,
         head_v: kda_hd as u32,
-        eps,
-        gate_lower_bound: None,
+        eps: if c.glm5_next { 1e-6 } else { eps },
+        gate_lower_bound: c.kda_gate_lower_bound,
         src_stride: if delta_strided_ok { kda_cc as u32 } else { 0 },
     });
     // Output gate `g2 = g_b(g_a(hn))`, per-head RMSNorm (`ssm_norm`), sigmoid gate, and `wo`.

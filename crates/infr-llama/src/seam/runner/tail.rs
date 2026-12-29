@@ -44,6 +44,7 @@ pub(super) fn emit_hc_head(g: &mut Graph, cx: &TailCtx<'_>) {
         ne,
         eps,
         hidden,
+        hn,
         hc_head,
         q4_hc_head,
         hc_carry,
@@ -110,6 +111,45 @@ pub(super) fn emit_hc_head(g: &mut Graph, cx: &TailCtx<'_>) {
     } else if let (Some(w), false) = (q4_hc_head, hc_carry) {
         let ones = hc_ones.expect("qwen4exp build always declares hc_ones");
         super::layer::emit_q4_hc_mix(g, c, batch, ne, eps, ones, hc, w, hcr[0], hidden, false);
+    } else if c.glm5_next && !hc_carry {
+        let hc_mult = c.hc_mult;
+        let hcw = hcw as u32;
+        let ne_u32 = ne as u32;
+        let batch_u32 = batch as u32;
+        g.push(Op::CopyStrided {
+            src: hcr[0],
+            src_off: 0,
+            src_stride: hcw,
+            dst: hidden,
+            dst_off: 0,
+            dst_stride: ne_u32,
+            rows: batch_u32,
+            n: ne_u32,
+        });
+        for s in 1..hc_mult {
+            g.push(Op::CopyStrided {
+                src: hcr[0],
+                src_off: (s * ne) as u32,
+                src_stride: hcw,
+                dst: hn,
+                dst_off: 0,
+                dst_stride: ne_u32,
+                rows: batch_u32,
+                n: ne_u32,
+            });
+            g.push(Op::Add {
+                a: hidden,
+                b: hn,
+                dst: hidden,
+                n: batch_u32 * ne_u32,
+            });
+        }
+        g.push(Op::Scale {
+            x: hidden,
+            dst: hidden,
+            s: 1.0 / hc_mult as f32,
+            n: batch_u32 * ne_u32,
+        });
     }
 }
 

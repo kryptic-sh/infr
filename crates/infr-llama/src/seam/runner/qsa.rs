@@ -327,6 +327,7 @@ impl QsaTier {
             top_k: sel.top_k,
             block_ratio: kpool,
             pos: cx.start_pos as u32,
+            select_tail: true,
         });
         Some(sel.bias)
     }

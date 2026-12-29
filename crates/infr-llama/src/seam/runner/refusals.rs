@@ -18,6 +18,20 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
             c.n_embd
         ));
     }
+    if c.glm5_next {
+        if c.hc_mult == 0 || c.hc_mult > infr_core::graph::HYPER_CONNECT_MAX_MULT as usize {
+            return Err(anyhow!(
+                "arch=glm5-next: glm5-next.hyper_connection.count = {} is outside 1..={}",
+                c.hc_mult,
+                infr_core::graph::HYPER_CONNECT_MAX_MULT,
+            ));
+        }
+        if c.hc_sinkhorn_iters == 0 {
+            return Err(anyhow!(
+                "arch=glm5-next: glm5-next.hyper_connection.sinkhorn_iterations = 0 is invalid"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -72,6 +86,11 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.minimax_m3 && be_name != "cpu" {
         return Err(anyhow!(
             "arch=minimax-m3 on the {be_name} backend is not yet implemented (CPU only)"
+        ));
+    }
+    if c.glm5_next && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch=glm5-next on the {be_name} backend is not yet implemented (CPU only)"
         ));
     }
     refuse_unimplemented_arch(c)
@@ -228,6 +247,26 @@ mod tests {
                 .to_string();
             assert!(
                 err.contains("minimax-m3") && err.contains("CPU only"),
+                "{be}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn glm5_next_refuses_every_non_cpu_backend() {
+        let cfg = Config {
+            glm5_next: true,
+            hc_mult: 4,
+            hc_sinkhorn_iters: 4,
+            ..Config::default()
+        };
+        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
+        for be in ["vulkan", "metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("non-CPU backend must refuse glm5-next")
+                .to_string();
+            assert!(
+                err.contains("glm5-next") && err.contains("CPU only"),
                 "{be}: {err}"
             );
         }

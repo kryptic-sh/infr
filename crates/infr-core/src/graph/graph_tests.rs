@@ -284,6 +284,7 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             top_k: _,
             block_ratio: _,
             pos: _,
+            select_tail: _,
         } => vec![idx, dst],
         Op::HyperConnectMix {
             mixes,
@@ -994,6 +995,7 @@ fn every_op() -> Vec<Op> {
             top_k: 0,
             block_ratio: 0,
             pos: 0,
+            select_tail: false,
         },
         Op::HyperConnectMix {
             mixes: t(),

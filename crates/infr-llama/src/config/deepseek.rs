@@ -125,6 +125,7 @@ impl ArchCtx<'_> {
             deepseek2,
             deepseek32,
             glm_dsa,
+            glm5_next,
             hy_v4,
             hy_v4_flash,
             mistral_large4,
@@ -132,12 +133,17 @@ impl ArchCtx<'_> {
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // MLA metadata: shared across deepseek2/32/mistral4/glm-dsa, hy_v4/hy_v4_flash, and kimi-linear.
+        // MLA metadata: shared across deepseek2/32/mistral4/glm-dsa, hy_v4/hy_v4_flash, kimi-linear, and glm5-next.
         let (q_lora_rank, kv_lora_rank, key_length_mla, value_length_mla, qk_rope_dim) =
-            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear {
-                let require_mla =
-                    deepseek32 || glm_dsa || hy_v4 || hy_v4_flash || mistral_large4 || kimi_linear;
-                let require_q_lora = deepseek32 || glm_dsa || hy_v4 || hy_v4_flash;
+            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || glm5_next {
+                let require_mla = deepseek32
+                    || glm_dsa
+                    || hy_v4
+                    || hy_v4_flash
+                    || mistral_large4
+                    || kimi_linear
+                    || glm5_next;
+                let require_q_lora = deepseek32 || glm_dsa || hy_v4 || hy_v4_flash || glm5_next;
                 if require_mla {
                     // `deepseek32.cpp`, `glm-dsa.cpp`, `mistral-large4.cpp`, `hy-v4.cpp`, and
                     // `kimi-linear.cpp` all require MLA
@@ -183,7 +189,16 @@ impl ArchCtx<'_> {
                     bail!("{value_mla} missing: {arch} MLA head dims cannot be derived");
                 };
                 let rope_key = mk("rope.dimension_count");
-                let qkr = even_rope_dimension(&rope_key, meta_u64(g, &rope_key)?.unwrap_or(64))?;
+                let qkr = if glm5_next {
+                    let raw = meta_u64(g, &rope_key)?
+                        .with_context(|| format!("{rope_key} missing (must be 0 for glm5-next)"))?;
+                    if raw != 0 {
+                        bail!("{rope_key} = {raw}: glm5-next MLA is nope-only and requires 0");
+                    }
+                    0
+                } else {
+                    even_rope_dimension(&rope_key, meta_u64(g, &rope_key)?.unwrap_or(64))?
+                };
                 let klen = model_number(&key_mla, klen)?;
                 let vlen = model_number(&value_mla, vlen)?;
                 (qlr, kvlr, klen, vlen, qkr)
@@ -208,6 +223,7 @@ impl ArchCtx<'_> {
             deepseek32,
             deepseek4,
             glm_dsa,
+            glm5_next,
             hy_v4,
             hy_v4_flash,
             mistral_large4,
@@ -216,7 +232,7 @@ impl ArchCtx<'_> {
         } = *self;
         let mk = |k: &str| self.mk(k);
         let (expert_gating_func, expert_weights_norm, rope_yarn_log_mul) =
-            if deepseek2 || deepseek4 || hy_v4 || hy_v4_flash || kimi_linear {
+            if deepseek2 || deepseek4 || hy_v4 || hy_v4_flash || kimi_linear || glm5_next {
                 // deepseek2 tolerates the key's absence (0), which the MoE mapping below fills in by
                 // `deepseek2.cpp`'s rule for files written before the key existed; `glm-dsa.cpp`
                 // defaults absent/0 to SIGMOID; `hy-v4.cpp` aborts on `NONE = 0` when MoE layers
@@ -332,7 +348,8 @@ impl ArchCtx<'_> {
         value_length_mla: usize,
         qk_rope_dim: usize,
     ) -> Result<(usize, usize)> {
-        let deepseek2 = self.deepseek2 || self.hy_v4 || self.hy_v4_flash || self.kimi_linear;
+        let deepseek2 =
+            self.deepseek2 || self.hy_v4 || self.hy_v4_flash || self.kimi_linear || self.glm5_next;
         // MLA per-head dims, derived exactly as the reference does (`src/models/deepseek2.cpp`
         // and `llama_hparams::n_embd_head_v_mla`): the NOPE width is the full per-head key width
         // minus the rotary part, and the V width is the GGUF key verbatim.
@@ -393,15 +410,16 @@ impl ArchCtx<'_> {
             deepseek32,
             deepseek4,
             glm_dsa,
+            glm5_next,
             hy_v4,
             mistral_large4,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // Lightning indexer (V3.2, V4, GLM-DSA, and Mistral Large 4 require all three keys; hy_v4
-        // enables the indexer optionally when `attention.indexer.top_k > 0`).
+        // Lightning indexer (V3.2, V4, GLM-DSA, GLM5-Next, and Mistral Large 4 require all three
+        // keys; hy_v4 enables the indexer optionally when `attention.indexer.top_k > 0`).
         let (indexer_n_head, indexer_head_size, indexer_top_k) =
-            if deepseek32 || deepseek4 || glm_dsa || mistral_large4 {
+            if deepseek32 || deepseek4 || glm_dsa || glm5_next || mistral_large4 {
                 let ix = |k: &str| -> Result<usize> {
                     let key = mk(k);
                     let v = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))?;
@@ -594,18 +612,26 @@ impl ArchCtx<'_> {
         n_layer: usize,
     ) -> Result<(Vec<f32>, Vec<f32>)> {
         let deepseek4 = self.deepseek4;
+        let glm5_next = self.glm5_next;
         let step35 = self.step35;
         let mk = |k: &str| self.mk(k);
         let clamp_arr = |k: &str| self.clamp_arr(k, n_layer_all, n_layer);
         // `get_key_or_arr(.., n_layer_all)` in the reference: ONE scalar broadcast to every layer, or a
         // per-layer array. `swiglu_clamp_shexp` is the same key with `required = 0` and falls back
-        // to the routed clamp when absent on `deepseek4`, or defaults to `0.0` on `step35`
-        // (matching `llama-model.cpp` where both arrays are zero-filled before `load_arch_hparams`).
-        // The reference sizes it by `n_layer_all` (`block_count`), so that is the length checked;
-        // only the first `n_layer` entries are layers infr runs.
+        // to the routed clamp when absent on `deepseek4` / `glm5_next`, or defaults to `0.0` on
+        // `step35` (matching `llama-model.cpp` where both arrays are zero-filled before
+        // `load_arch_hparams`). The reference sizes it by `n_layer_all` (`block_count`), so that
+        // is the length checked; only the first `n_layer` entries are layers infr runs.
         let (swiglu_clamp_exp, swiglu_clamp_shexp) = if deepseek4 {
             let key = mk("swiglu_clamp_exp");
             let exp = clamp_arr("swiglu_clamp_exp")?.with_context(|| format!("{key} missing"))?;
+            let shexp = match clamp_arr("swiglu_clamp_shexp")? {
+                Some(v) => v,
+                None => exp.clone(),
+            };
+            (exp, shexp)
+        } else if glm5_next {
+            let exp = clamp_arr("swiglu_clamp_exp")?.unwrap_or_else(|| vec![0.0; n_layer]);
             let shexp = match clamp_arr("swiglu_clamp_shexp")? {
                 Some(v) => v,
                 None => exp.clone(),

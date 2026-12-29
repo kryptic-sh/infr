@@ -120,11 +120,12 @@ pub(super) fn declare_scratch(
     } else {
         None
     };
-    let mla_q_pad = if mla_qrow > 0 && (0..c.n_layer).any(|l| c.is_nope_layer(l)) {
-        Some(g.internal(f32_2d(batch, mla_qrow)))
-    } else {
-        None
-    };
+    let mla_q_pad =
+        if mla_qrow > 0 && c.qk_rope_dim > 0 && (0..c.n_layer).any(|l| c.is_nope_layer(l)) {
+            Some(g.internal(f32_2d(batch, mla_qrow)))
+        } else {
+            None
+        };
     let mla_k16 = if mla_key_len > 0 {
         Some(g.internal(f32_2d(batch, mla_key_len)))
     } else {
@@ -135,7 +136,7 @@ pub(super) fn declare_scratch(
     } else {
         None
     };
-    let mla_rope = if c.has_mla() {
+    let mla_rope = if c.has_mla() && c.qk_rope_dim > 0 {
         Some(g.internal(f32_2d(batch, c.qk_rope_dim)))
     } else {
         None
@@ -352,7 +353,7 @@ fn declare_indexer(g: &mut Graph, c: &Config, batch: usize, start_pos: usize) ->
     // `ix_topk`/`ix_mask` are sized by the SELECTION, so they scale with the context, not with
     // the model: `batch * kv_len` f32 is the mask's whole cost (see `Op::TopkMask`).
     let ix_top_k = c.indexer_top_k.min(start_pos + batch);
-    if !c.has_indexer() {
+    if !c.has_indexer() || c.glm5_next {
         return IndexerScratch {
             ix_top_k,
             ix_q: None,
@@ -388,7 +389,7 @@ fn declare_indexer(g: &mut Graph, c: &Config, batch: usize, start_pos: usize) ->
 /// layer exactly like `hn`/`sub`. `.max(1)`-guarded so models without either get harmless
 /// minimal allocations.
 fn declare_delta(g: &mut Graph, c: &Config, batch: usize) -> DeltaScratch {
-    let (q35_cc, q35_di, q35_nk, q35_kd, q35_nv, q35_vd, a_width) = if c.kimi_linear {
+    let (q35_cc, q35_di, q35_nk, q35_kd, q35_nv, q35_vd, a_width) = if c.is_kda() {
         let di = c.n_head * c.kda_head_dim;
         (
             3 * di,

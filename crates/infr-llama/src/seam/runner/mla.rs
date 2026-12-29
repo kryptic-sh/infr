@@ -1,5 +1,7 @@
-//! The DeepSeek V2+ MLA mixer's emit (`MixerW::Mla`), with deepseek32's lightning indexer.
+//! The DeepSeek V2+ MLA mixer's emit (`MixerW::Mla`), with deepseek32's / glm5-next's
+//! lightning indexer.
 use super::MixerCtx;
+use super::attention::Lin;
 use crate::Config;
 use crate::seam::weights::{IndexerW, MlaW};
 use infr_core::graph::{Graph, Op};
@@ -117,7 +119,7 @@ pub(super) struct MlaScratch {
 struct KvRowScratch {
     mla_k16: TensorId,
     kv_cmpr: TensorId,
-    kv_rope: TensorId,
+    kv_rope: Option<TensorId>,
 }
 
 /// The MLA head widths, in the types the ops take.
@@ -139,6 +141,7 @@ pub(super) fn emit_mla(
     cx: &MixerCtx<'_>,
     scratch: &MlaScratch,
     mw: &MlaW,
+    lin: &Lin<'_>,
     last_key_mask: &mut Option<TensorId>,
 ) {
     let c = cx.c;
@@ -154,7 +157,7 @@ pub(super) fn emit_mla(
     let mla_q = mla_q.expect("deepseek2 model without mla_q scratch");
     let mla_k16 = mla_k16.expect("deepseek2 model without mla_k16 scratch");
     let kv_cmpr = mla_kv_cmpr.expect("deepseek2 model without mla_kv_cmpr scratch");
-    let kv_rope = mla_rope.expect("deepseek2 model without mla_rope scratch");
+    let kv_rope = mla_rope;
     let key_len = (c.kv_lora_rank + c.qk_rope_dim) as u32;
     let use_rope = !c.is_nope_layer(cx.l);
     let qk_nope = if use_rope { c.head_k_mla } else { c.key_length } as u32;
@@ -174,7 +177,7 @@ pub(super) fn emit_mla(
     };
 
     let active_mla_q = emit_query_proj(g, cx, mw, &dims, mla_q, mla_q_pad, kv_rope, use_rope);
-    let key_mask = emit_indexer(g, cx, scratch, mw, &dims, use_rope, last_key_mask);
+    let key_mask = emit_indexer(g, cx, scratch, mw, &dims, use_rope, lin, last_key_mask);
     if c.has_own_kv(cx.l) {
         let kv_row = KvRowScratch {
             mla_k16,
@@ -217,7 +220,7 @@ fn emit_query_proj(
     dims: &MlaDims,
     mla_q: TensorId,
     mla_q_pad: Option<TensorId>,
-    kv_rope: TensorId,
+    kv_rope: Option<TensorId>,
     use_rope: bool,
 ) -> TensorId {
     let MixerCtx {
@@ -286,6 +289,8 @@ fn emit_query_proj(
         );
         let pad_dst = mla_q_pad.expect("NoPE MLA layer without mla_q_pad scratch");
         let nh = c.layer_n_head(cx.l);
+        let kv_rope =
+            kv_rope.expect("NoPE MLA layer with qk_rope_dim > 0 without mla_rope scratch");
         let raw_qrow = (nh as u32) * qk_nope;
         g.push(Op::Linear {
             x: hn,
@@ -381,6 +386,10 @@ fn emit_tail_norm_rope(
 
 /// deepseek32's / glm-dsa's / hy_v4's / mistral-large4's lightning indexer. Returns the score mask
 /// that hides every key outside its top-k, `None` for a model without an indexer.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "lightning-indexer emit passes the layer's weights, dims, linear closure, and shared mask cursor"
+)]
 fn emit_indexer(
     g: &mut Graph,
     cx: &MixerCtx<'_>,
@@ -388,6 +397,7 @@ fn emit_indexer(
     mw: &MlaW,
     dims: &MlaDims,
     use_rope: bool,
+    lin: &Lin<'_>,
     last_key_mask: &mut Option<TensorId>,
 ) -> Option<TensorId> {
     let MixerCtx {
@@ -428,6 +438,9 @@ fn emit_indexer(
     match &mw.indexer {
         None => {
             if c.is_indexer_shared(l) {
+                if c.glm5_next {
+                    return *last_key_mask;
+                }
                 return Some(if c.hy_v4 {
                     last_key_mask
                         .expect("hy_v4 shared indexer layer must follow a full indexer layer")
@@ -444,6 +457,14 @@ fn emit_indexer(
             None
         }
         Some(ix) => {
+            if c.glm5_next {
+                let tier = cx
+                    .kpool_tier
+                    .expect("glm5-next full indexer layer without KpoolTier");
+                let bias = tier.emit(g, cx, ix, attn, &cx.comp[l], lin);
+                *last_key_mask = bias;
+                return bias;
+            }
             let ix_q = ix_q.expect("indexer model without ix_q scratch");
             let ix_k = ix_k.expect("indexer model without ix_k scratch");
             let ix_w = ix_w.expect("indexer model without ix_w scratch");
@@ -652,6 +673,7 @@ fn emit_indexer(
                 top_k: ix_top_k as u32,
                 block_ratio: 1,
                 pos: start_pos as u32,
+                select_tail: false,
             });
             *last_key_mask = Some(ix_mask);
             Some(ix_mask)
@@ -696,6 +718,37 @@ fn emit_kv_row(
     } = *dims;
     let wkv_a_mqa = mw.wkv_a_mqa.expect("own-KV MLA layer without wkv_a_mqa");
     let kv_a_norm = mw.kv_a_norm.expect("own-KV MLA layer without kv_a_norm");
+    if qk_rope == 0 {
+        g.push(Op::Linear {
+            x: hn,
+            weight: wkv_a_mqa,
+            dst: kv_cmpr,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: kv_lora,
+            w_off: 0,
+        });
+        g.push(Op::RmsNorm {
+            x: kv_cmpr,
+            weight: kv_a_norm,
+            dst: kv_cmpr,
+            rows: batch as u32,
+            dim: kv_lora,
+            eps,
+        });
+        g.push(Op::WriteKv {
+            src: kv_cmpr,
+            cache: k_cache[l],
+            rows: batch as u32,
+            row_stride: kv_lora,
+            pos: start_pos as u32,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        return;
+    }
+    let kv_rope = kv_rope.expect("MLA layer with qk_rope_dim > 0 without mla_rope scratch");
     if !use_rope {
         g.push(Op::Linear {
             x: hn,
@@ -852,7 +905,7 @@ fn mla_score_scale(c: &Config, dims: &MlaDims) -> f32 {
     let MlaDims {
         qk_nope, qk_rope, ..
     } = *dims;
-    if c.kimi_linear {
+    if c.kimi_linear || c.glm5_next {
         return 1.0 / ((qk_nope + qk_rope) as f32).sqrt();
     }
     // YaRN mscale² adjustment, applied as a CONSTANT — not gated on context length: the
@@ -920,7 +973,10 @@ fn emit_mla_attention(
     // ggml's rope also scales q_pe and k_pe by the YaRN magnitude; that is the query
     // rotary gain here (`mla_q_rope_gain`). Rope is linear, so scaling before the
     // kernel ropes q_pe is exact. NoPE layers run no rope, so they skip the gain.
-    if use_rope && let Some(gain) = mla_q_gain {
+    if use_rope
+        && c.qk_rope_dim > 0
+        && let Some(gain) = mla_q_gain
+    {
         g.push(Op::MulVec {
             x: mla_q,
             vec: gain,
@@ -966,7 +1022,11 @@ fn emit_mla_attention(
         scale: mla_scale,
         mask,
         pos: start_pos as u32,
-        theta: if c.kimi_linear { 0.0 } else { theta },
+        theta: if c.kimi_linear || c.glm5_next {
+            0.0
+        } else {
+            theta
+        },
         freq_factors: yarn_ff,
         key_bias: key_mask,
         sinks: mw.sinks,

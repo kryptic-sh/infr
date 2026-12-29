@@ -141,6 +141,7 @@ pub(crate) fn drop_last_mla_key(
                 top_k,
                 block_ratio: 1,
                 pos,
+                select_tail: false,
             });
             *key_bias = Some(dst);
         }

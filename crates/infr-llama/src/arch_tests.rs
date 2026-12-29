@@ -106,6 +106,7 @@ fn every_architecture_states_its_ffn_activation() {
         (MIMO2, Silu),
         (STEP35, Silu),
         (GLM_DSA, Silu),
+        (GLM5_NEXT, Silu),
         (MISTRAL_LARGE4, Silu),
         (NEMOTRON_H, ReluSquared),
         (NEMOTRON_H_MOE, ReluSquared),

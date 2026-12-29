@@ -2227,6 +2227,7 @@ fn the_indexer_selection_masks_two_segment_attention_as_defined() {
         top_k: top_k as u32,
         block_ratio: 1,
         pos: c.pos as u32,
+        select_tail: false,
     });
     g.push(Op::Attention {
         q,

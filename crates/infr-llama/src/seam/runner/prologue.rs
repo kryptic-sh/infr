@@ -95,7 +95,7 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
     if let (Some(sc_on), true) = (gpu_sc, prologue) {
         emit_canvas_embed(g, cx, sc_on);
     }
-    if (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core()) && prologue {
+    if (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core() || c.glm5_next) && prologue {
         emit_hc_widen(g, cx);
     }
 

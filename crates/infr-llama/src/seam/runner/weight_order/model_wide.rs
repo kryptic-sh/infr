@@ -199,10 +199,10 @@ pub(super) fn upload_ones(up: &mut Uploader<'_>) -> AResult<()> {
     if c.kq_l2norm {
         up.vector(&vec![1.0f32; c.head_dim])?;
     }
-    // DeepSeek V4 / Hy4: a weightless RMSNorm over the FLATTENED `hc_mult * n_embd` widened
-    // residual row is what feeds every hyper-connection mixing matmul (llama.cpp calls bare
-    // `ggml_rms_norm` there). One `hc_mult*n_embd`-wide vector serves all of them.
-    if c.deepseek4 || c.is_hy_v4_core() {
+    // DeepSeek V4 / Hy4 / GLM5-Next: a weightless RMSNorm over the FLATTENED `hc_mult * n_embd`
+    // widened residual row is what feeds every hyper-connection mixing matmul (llama.cpp calls
+    // bare `ggml_rms_norm` there). One `hc_mult*n_embd`-wide vector serves all of them.
+    if c.deepseek4 || c.is_hy_v4_core() || c.glm5_next {
         up.vector(&vec![1.0f32; c.hc_mult * c.n_embd])?;
     } else if c.qwen4exp {
         up.vector(&vec![1.0f32; c.n_embd])?;
@@ -222,7 +222,7 @@ pub(super) fn declare_ones(d: &mut Declarer<'_>) -> Ones {
     let v = c.gemma4.then(|| d.wpush());
     let router = c.dual_moe().then(|| d.wpush());
     let qk = c.kq_l2norm.then(|| d.wpush());
-    let hc = (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core()).then(|| d.wpush());
+    let hc = (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core() || c.glm5_next).then(|| d.wpush());
     let engram_lookup = (c.hy_v4_flash && c.dsv41_engram.is_some()).then(|| d.wpush());
     Ones {
         v,

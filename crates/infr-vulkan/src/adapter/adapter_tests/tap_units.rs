@@ -446,6 +446,7 @@ fn every_fused_dispatch_is_tapped_as_its_ops_and_what_it_writes() {
                 top_k: 2,
                 block_ratio: 1,
                 pos: 0,
+                select_tail: false,
             },
         ],
         vec![idx, mask],

@@ -533,6 +533,20 @@ fn declare_dsv41_engram(d: &mut Declarer<'_>, l: usize) -> Option<Dsv41EngramW> 
         })
 }
 
+fn upload_hc_triples(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    for name in [
+        "hc_attn_fn.weight",
+        "hc_attn_base.weight",
+        "hc_attn_scale.weight",
+        "hc_ffn_fn.weight",
+        "hc_ffn_base.weight",
+        "hc_ffn_scale.weight",
+    ] {
+        up.wload_layer(l, name)?;
+    }
+    Ok(())
+}
+
 fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
     upload_q4_ple(up, l)?;
@@ -544,17 +558,8 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     }
     if c.is_mla_layer(l) {
         upload_mla(up, l)?;
-        if c.is_hy_v4_core() {
-            for name in [
-                "hc_attn_fn.weight",
-                "hc_attn_base.weight",
-                "hc_attn_scale.weight",
-                "hc_ffn_fn.weight",
-                "hc_ffn_base.weight",
-                "hc_ffn_scale.weight",
-            ] {
-                up.wload_layer(l, name)?;
-            }
+        if c.is_hy_v4_core() || c.glm5_next {
+            upload_hc_triples(up, l)?;
         }
     } else if c.deepseek41 {
         upload_dsv41(up, l)?;
@@ -562,6 +567,9 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         upload_dsv4(up, l)?;
     } else if c.is_kda_layer(l) {
         upload_kda(up, l)?;
+        if c.glm5_next {
+            upload_hc_triples(up, l)?;
+        }
     } else if c.is_delta_layer(l) {
         upload_delta_net(up, l)?;
     } else if c.is_mamba2_layer(l) {
@@ -595,13 +603,18 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         (MixerW::Dsv4(mixer), Some(hc))
     } else if c.is_mla_layer(l) {
         let mla = declare_mla(d, l);
-        let hc = c.is_hy_v4_core().then(|| LayerHcW {
+        let hc = (c.is_hy_v4_core() || c.glm5_next).then(|| LayerHcW {
             attn: declare_hc_triple(d),
             ffn: declare_hc_triple(d),
         });
         (MixerW::Mla(mla), hc)
     } else if c.is_kda_layer(l) {
-        (MixerW::Kda(declare_kda(d, l)), None)
+        let kda = declare_kda(d, l);
+        let hc = c.glm5_next.then(|| LayerHcW {
+            attn: declare_hc_triple(d),
+            ffn: declare_hc_triple(d),
+        });
+        (MixerW::Kda(kda), hc)
     } else if c.is_delta_layer(l) {
         (MixerW::DeltaNet(declare_delta_net(d)), None)
     } else if c.is_mamba2_layer(l) {
@@ -857,8 +870,8 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
             up.layer_has_epb[l] = true;
         }
     }
-    // MiniMax M2 & M3: `exp_probs_b.bias` is created unconditionally per MoE layer.
-    if c.minimax_m2 || c.minimax_m3 {
+    // MiniMax M2 & M3 / GLM5-Next: `exp_probs_b.bias` is created unconditionally per MoE layer.
+    if c.minimax_m2 || c.minimax_m3 || c.glm5_next {
         up.wload_layer(l, "exp_probs_b.bias")?;
         up.layer_has_epb[l] = true;
     }

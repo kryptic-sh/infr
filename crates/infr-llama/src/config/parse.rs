@@ -7,7 +7,12 @@ use super::dimensions::{
 };
 use super::ernie::ernie4_5_moe_tensors;
 use super::gemma::{gemma3_linear_factor, gemma4_kv_heads, periodic_swa_layer};
-use super::glm_dsa::{glm_dsa_checks, glm_dsa_indexer_types, parse_indexer_types};
+use super::glm_dsa::{
+    glm_dsa_checks, glm_dsa_indexer_types, parse_indexer_types, parse_per_layer_bools,
+};
+use super::glm5_next::{
+    glm5_next_checks, glm5_next_hc_keys, glm5_next_kda_gate_lower_bound, glm5_next_kpool_keys,
+};
 use super::gpt_oss::{check_gpt_oss_expert_groups, check_gpt_oss_yarn_bases, gpt_oss_tensors};
 use super::hunyuan::{hunyuan_checks, hunyuan_dense_alpha_rope_theta};
 use super::hy_v3::{hy_v3_checks, hy_v3_dense_lead, hy_v3_shared_expert_ff};
@@ -100,6 +105,7 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::HY_V4_FLASH
         | crate::arch::MIMO2
         | crate::arch::GLM_DSA
+        | crate::arch::GLM5_NEXT
         | crate::arch::MISTRAL_LARGE4
         | crate::arch::KIMI_LINEAR
         | crate::arch::NEMOTRON_H
@@ -158,6 +164,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) deepseek4: bool,
     pub(super) deepseek41: bool,
     pub(super) glm_dsa: bool,
+    pub(super) glm5_next: bool,
     pub(super) mistral_large4: bool,
     pub(super) llama4: bool,
     pub(super) smollm3: bool,
@@ -206,6 +213,7 @@ impl<'a> ArchCtx<'a> {
         // expert_gating_func, the indexer).
         let deepseek32 = arch == crate::arch::DEEPSEEK32;
         let glm_dsa = arch == crate::arch::GLM_DSA;
+        let glm5_next = arch == crate::arch::GLM5_NEXT;
         let mistral_large4 = arch == crate::arch::MISTRAL_LARGE4;
         let deepseek2 = arch == crate::arch::DEEPSEEK2
             || arch == crate::arch::MISTRAL4
@@ -292,6 +300,7 @@ impl<'a> ArchCtx<'a> {
             deepseek4,
             deepseek41,
             glm_dsa,
+            glm5_next,
             mistral_large4,
             llama4,
             smollm3,
@@ -365,6 +374,7 @@ impl<'a> ArchCtx<'a> {
             arch,
             deepseek32,
             glm_dsa,
+            glm5_next,
             hy_v3,
             hy_v4_flash,
             nemotron_h,
@@ -404,12 +414,13 @@ impl<'a> ArchCtx<'a> {
             && !nemotron_h
             && !deepseek32
             && !glm_dsa
+            && !glm5_next
             && !hy_v3
             && !hy_v4_flash
             && arch != crate::arch::MIMO2
         {
             bail!(
-                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
+                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
                  (MTP/NextN); got nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
                 crate::arch::QWEN35,
                 crate::arch::QWEN35_MOE,
@@ -420,17 +431,19 @@ impl<'a> ArchCtx<'a> {
                 crate::arch::NEMOTRON_H_MOE,
                 crate::arch::DEEPSEEK32,
                 crate::arch::GLM_DSA,
+                crate::arch::GLM5_NEXT,
                 crate::arch::HY_V3,
                 crate::arch::HY_V4_FLASH,
                 crate::arch::MIMO2,
             );
         }
         // The reference caps qwen35, qwen4exp, and glm-dsa MTP graphs at a single MTP block, while
-        // infr skips trailing NextN blocks cleanly across deepseek32, glm-dsa, hy_v3, hy_v4_flash,
-        // mimo2, step35, nemotron_h*, and qwen3next.
+        // infr skips trailing NextN blocks cleanly across deepseek32, glm-dsa, glm5-next, hy_v3,
+        // hy_v4_flash, mimo2, step35, nemotron_h*, and qwen3next.
         if n_layer_nextn > 1
             && !deepseek32
             && !glm_dsa
+            && !glm5_next
             && !hy_v3
             && !hy_v4_flash
             && !nemotron_h
@@ -466,6 +479,7 @@ impl<'a> ArchCtx<'a> {
             qwen4exp,
             deepseek4,
             glm_dsa,
+            glm5_next,
             mistral_large4,
             kimi_linear,
             minimax_m2,
@@ -529,8 +543,9 @@ impl<'a> ArchCtx<'a> {
                 // `nemotron_h_layout` inspect layer roles).
                 vec![0; blocks.trunk]
             }
-            None if glm_dsa || mistral_large4 || kimi_linear || minimax_m3 => {
-                // `glm-dsa.cpp`, `mistral-large4.cpp`, `kimi-linear.cpp`, and `minimax-m3.cpp` read
+            None if glm_dsa || glm5_next || mistral_large4 || kimi_linear || minimax_m3 => {
+                // `glm-dsa.cpp`, `glm5-next.cpp`, `mistral-large4.cpp`, `kimi-linear.cpp`, and
+                // `minimax-m3.cpp` read
                 // `feed_forward_length` optionally; when every trunk layer is MoE it is unused,
                 // and the arch check refuses 0 on any leading dense layer.
                 let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
@@ -557,26 +572,29 @@ impl<'a> ArchCtx<'a> {
             hy_v4,
             hy_v4_flash,
             kimi_linear,
+            glm5_next,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        Ok(if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear {
-            key_length_mla
-        } else {
-            let key = mk("attention.key_length");
-            match meta_u64(g, &key)? {
-                Some(value) => positive_model_dimension(&key, value)?,
-                // The reference's default (`llama_model::load_hparams`), which truncates: fewer
-                // embedding columns than heads leaves no head dimension at all.
-                None if n_embd < n_head => bail!(
-                    "{} = {n_embd} gives {} = {n_head} heads no head dimension (and {key} is \
+        Ok(
+            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || glm5_next {
+                key_length_mla
+            } else {
+                let key = mk("attention.key_length");
+                match meta_u64(g, &key)? {
+                    Some(value) => positive_model_dimension(&key, value)?,
+                    // The reference's default (`llama_model::load_hparams`), which truncates: fewer
+                    // embedding columns than heads leaves no head dimension at all.
+                    None if n_embd < n_head => bail!(
+                        "{} = {n_embd} gives {} = {n_head} heads no head dimension (and {key} is \
                      absent)",
-                    mk("embedding_length"),
-                    mk("attention.head_count"),
-                ),
-                None => n_embd / n_head,
-            }
-        })
+                        mk("embedding_length"),
+                        mk("attention.head_count"),
+                    ),
+                    None => n_embd / n_head,
+                }
+            },
+        )
     }
 
     /// The norm epsilon, [`Config::rms_eps`]: required on LFM3 and gpt-oss, defaulted elsewhere.
@@ -594,6 +612,7 @@ impl<'a> ArchCtx<'a> {
             hy_v4,
             hy_v4_flash,
             kimi_linear,
+            glm5_next,
             mimo2,
             step35,
             glm_dsa,
@@ -633,6 +652,7 @@ impl<'a> ArchCtx<'a> {
             || mimo2
             || step35
             || glm_dsa
+            || glm5_next
             || mistral_large4
             || kimi_linear)
             && rms_eps.is_none()
@@ -705,6 +725,7 @@ impl<'a> ArchCtx<'a> {
             hy_v4,
             hy_v4_flash,
             kimi_linear,
+            glm5_next,
             lfm3,
             mimo2,
             gemma4,
@@ -716,56 +737,59 @@ impl<'a> ArchCtx<'a> {
         let mk = |k: &str| self.mk(k);
         let kv_key = mk("attention.head_count_kv");
         let head_key = mk("attention.head_count");
-        Ok(if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear {
-            if hy_v4_flash {
-                check_hy_v4_flash_kv_heads(g, self.arch, blocks.total, blocks.trunk)?;
-            }
-            // MLA: one key head shared by all query heads.
-            (1, 1, Vec::new())
-        } else if lfm3 {
-            // LFM3's `attention.head_count_kv` is a per-layer array whose zeros are the
-            // short-convolution layers (`lfm3.cpp`: `is_recr = n_head_kv(il) == 0`); the
-            // attention layers' shared count is the model's `n_kv`.
-            let (n_kv, shortconv) = lfm3_layer_kinds(g, &kv_key, blocks.trunk, &head_key, n_head)?;
-            (n_kv, n_kv, shortconv)
-        } else if mimo2 {
-            let (full, swa) = mimo2_kv_heads(
-                g,
-                &kv_key,
-                blocks.total,
-                blocks.trunk,
-                mimo2_swa,
-                &head_key,
-                n_head,
-            )?;
-            (full, swa, Vec::new())
-        } else if gemma4 {
-            let (full, swa) = gemma4_kv_heads(
-                g,
-                &kv_key,
-                blocks.trunk,
-                |il| periodic_swa_layer(il, swa_window, swa_pattern),
-                &head_key,
-                n_head,
-            )?;
-            (full, swa, Vec::new())
-        } else {
-            let n_kv = kv_head_count(
-                g,
-                &kv_key,
-                blocks.total,
-                // A qwen35 / qwen3next / qwen4exp file's trailing NextN entries are not held to the
-                // trunk's count: what a converter writes there is not known from any real file.
-                |il| {
-                    !(qwen35 || qwen3next || qwen4exp)
-                        || (il < blocks.trunk
-                            && !qwen35_recurrent_block(il, blocks.trunk, full_attn_interval))
-                },
-                &head_key,
-                n_head,
-            )?;
-            (n_kv, n_kv, Vec::new())
-        })
+        Ok(
+            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || glm5_next {
+                if hy_v4_flash {
+                    check_hy_v4_flash_kv_heads(g, self.arch, blocks.total, blocks.trunk)?;
+                }
+                // MLA: one key head shared by all query heads.
+                (1, 1, Vec::new())
+            } else if lfm3 {
+                // LFM3's `attention.head_count_kv` is a per-layer array whose zeros are the
+                // short-convolution layers (`lfm3.cpp`: `is_recr = n_head_kv(il) == 0`); the
+                // attention layers' shared count is the model's `n_kv`.
+                let (n_kv, shortconv) =
+                    lfm3_layer_kinds(g, &kv_key, blocks.trunk, &head_key, n_head)?;
+                (n_kv, n_kv, shortconv)
+            } else if mimo2 {
+                let (full, swa) = mimo2_kv_heads(
+                    g,
+                    &kv_key,
+                    blocks.total,
+                    blocks.trunk,
+                    mimo2_swa,
+                    &head_key,
+                    n_head,
+                )?;
+                (full, swa, Vec::new())
+            } else if gemma4 {
+                let (full, swa) = gemma4_kv_heads(
+                    g,
+                    &kv_key,
+                    blocks.trunk,
+                    |il| periodic_swa_layer(il, swa_window, swa_pattern),
+                    &head_key,
+                    n_head,
+                )?;
+                (full, swa, Vec::new())
+            } else {
+                let n_kv = kv_head_count(
+                    g,
+                    &kv_key,
+                    blocks.total,
+                    // A qwen35 / qwen3next / qwen4exp file's trailing NextN entries are not held to the
+                    // trunk's count: what a converter writes there is not known from any real file.
+                    |il| {
+                        !(qwen35 || qwen3next || qwen4exp)
+                            || (il < blocks.trunk
+                                && !qwen35_recurrent_block(il, blocks.trunk, full_attn_interval))
+                    },
+                    &head_key,
+                    n_head,
+                )?;
+                (n_kv, n_kv, Vec::new())
+            },
+        )
     }
 
     /// [`Config::rope_dim`] of the full-attention layers: `qk_rope_dim` on deepseek2/hy_v4,
@@ -777,23 +801,26 @@ impl<'a> ArchCtx<'a> {
             hy_v4,
             hy_v4_flash,
             kimi_linear,
+            glm5_next,
             nemotron_h,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        Ok(if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear {
-            qk_rope_dim
-        } else if nemotron_h {
-            // Nemotron-H is NoPE (`LLAMA_ROPE_TYPE_NONE`): RoPE is never applied.
-            head_dim
-        } else {
-            let key = mk("rope.dimension_count");
-            rope_dimension_count(
-                &key,
-                meta_u64(g, &key)?.unwrap_or(head_dim as u64),
-                head_dim,
-            )?
-        })
+        Ok(
+            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || glm5_next {
+                qk_rope_dim
+            } else if nemotron_h {
+                // Nemotron-H is NoPE (`LLAMA_ROPE_TYPE_NONE`): RoPE is never applied.
+                head_dim
+            } else {
+                let key = mk("rope.dimension_count");
+                rope_dimension_count(
+                    &key,
+                    meta_u64(g, &key)?.unwrap_or(head_dim as u64),
+                    head_dim,
+                )?
+            },
+        )
     }
 
     /// The key the rope width of the full (`""`) or the sliding-window (`"_swa"`) layers came
@@ -831,7 +858,12 @@ impl<'a> ArchCtx<'a> {
         let head_key = mk("attention.head_count");
         // The attention's rows are `heads x head dimension` wide, and the graph's ops carry those
         // widths as `u32`; the KV rows are no wider, since a KV head count divides the head count.
-        let key_length = if self.deepseek2 || self.hy_v4 || self.hy_v4_flash || self.kimi_linear {
+        let key_length = if self.deepseek2
+            || self.hy_v4
+            || self.hy_v4_flash
+            || self.kimi_linear
+            || self.glm5_next
+        {
             "attention.key_length_mla"
         } else {
             "attention.key_length"
@@ -885,6 +917,7 @@ impl<'a> ArchCtx<'a> {
             hy_v4,
             hy_v4_flash,
             kimi_linear,
+            glm5_next,
             ..
         } = *self;
         // qwen35moe, ernie4_5-moe and step35 read `expert_shared_feed_forward_length` (optional,
@@ -923,7 +956,14 @@ impl<'a> ArchCtx<'a> {
                 )?
             } else if llama4 {
                 moe.map_or(0, |m| m.n_ff_exp)
-            } else if deepseek || deepseek2 || deepseek4 || hy_v4 || hy_v4_flash || minimax_m3 {
+            } else if deepseek
+                || deepseek2
+                || deepseek4
+                || hy_v4
+                || hy_v4_flash
+                || minimax_m3
+                || glm5_next
+            {
                 self.shared_experts_width(moe.map_or(0, |m| m.n_ff_exp))?
             } else {
                 0
@@ -1029,6 +1069,7 @@ impl Config {
             deepseek4,
             deepseek41,
             glm_dsa,
+            glm5_next,
             mistral_large4,
             llama4,
             ernie4_5_moe,
@@ -1111,7 +1152,7 @@ impl Config {
             1e-6
         } else if mistral_large4 {
             cx.req_f32("attention.layer_norm_epsilon")?
-        } else if deepseek41 {
+        } else if deepseek41 || glm5_next {
             meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(0.0, |v| v as f32)
         } else {
             0.0
@@ -1129,6 +1170,7 @@ impl Config {
             || hy_v4_flash
             || kimi_linear
             || minimax_m3
+            || glm5_next
         {
             meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize
         } else if hy_v3 {
@@ -1138,6 +1180,8 @@ impl Config {
         };
         let indexer_types = if glm_dsa {
             glm_dsa_indexer_types(g, &arch, n_layer, n_ctx_train)?
+        } else if glm5_next {
+            parse_per_layer_bools(g, &mk("attention.indexer.types"), n_layer, |_| true)?
         } else if hy_v4 && indexer_top_k > 0 {
             parse_indexer_types(g, &mk("attention.indexer.types"), n_layer, |_| false)?
         } else if mistral_large4 {
@@ -1200,21 +1244,41 @@ impl Config {
         } else {
             (0, 0.0, 0.0)
         };
+        let (g5_hc_mult, g5_hc_iters, g5_hc_eps) = if glm5_next {
+            glm5_next_hc_keys(g, &arch)?
+        } else {
+            (0, 0, 0.0)
+        };
         let (q4_hc_mult, hc_low_rank) = cx.qwen4exp_hc_keys()?;
         let hc_mult = if qwen4exp {
             q4_hc_mult
         } else if hy_v4 || hy_v4_flash {
             hy_hc_mult
+        } else if glm5_next {
+            g5_hc_mult
         } else {
             hc_mult
         };
+        let hc_sinkhorn_iters = if glm5_next {
+            g5_hc_iters
+        } else {
+            hc_sinkhorn_iters
+        };
         let hc_eps = if hy_v4 || hy_v4_flash {
             hy_hc_eps
+        } else if glm5_next {
+            g5_hc_eps
         } else {
             hc_eps
         };
-        let (q4_ix_n_head, q4_ix_head_size, q4_ix_top_k, q4_compress_ratios, indexer_kpool) =
+        let (q4_ix_n_head, q4_ix_head_size, q4_ix_top_k, q4_compress_ratios, q4_kpool) =
             cx.qwen4exp_indexer_keys(n_layer_all, n_layer)?;
+        let (g5_kpool, indexer_kpool_select_tail) = if glm5_next {
+            glm5_next_kpool_keys(g, &arch, indexer_top_k)?
+        } else {
+            (0, false)
+        };
+        let indexer_kpool = if glm5_next { g5_kpool } else { q4_kpool };
         let (indexer_n_head, indexer_head_size, indexer_top_k, compress_ratios) = if qwen4exp {
             (
                 q4_ix_n_head,
@@ -1274,7 +1338,7 @@ impl Config {
                 indexer_head_size,
                 indexer_top_k,
                 indexer_kpool,
-                false,
+                indexer_kpool_select_tail,
                 indexer_types,
             )
         };
@@ -1424,12 +1488,21 @@ impl Config {
         let eos = crate::eos_token_id(g.metadata())?;
         let vocab = token_embd_vocab(g)?;
         let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = cx.ssm_dims()?;
-        let (ssm_d_conv, kda_head_dim) = if kimi_linear {
-            (cx.req_dim("ssm.conv_kernel")?, cx.req_dim("kda.head_dim")?)
+        let (ssm_d_conv, kda_head_dim, kda_gate_lower_bound) = if kimi_linear || glm5_next {
+            let lb = if glm5_next {
+                glm5_next_kda_gate_lower_bound(g, &arch)?
+            } else {
+                None
+            };
+            (
+                cx.req_dim("ssm.conv_kernel")?,
+                cx.req_dim("kda.head_dim")?,
+                lb,
+            )
         } else {
-            (ssm_d_conv, 0)
+            (ssm_d_conv, 0, None)
         };
-        let kda_layers = if kimi_linear {
+        let kda_layers = if kimi_linear || glm5_next {
             kimi_linear_kda_layers(
                 g,
                 &mk("attention.head_count_kv"),
@@ -1585,6 +1658,7 @@ impl Config {
             qwen4exp,
             hc_low_rank,
             indexer_kpool,
+            indexer_kpool_select_tail,
             qwen4_ple,
             hadamard,
             full_attn_interval,
@@ -1606,7 +1680,6 @@ impl Config {
             hy_v4,
             hy_v4_flash,
             expert_latent_length,
-            indexer_kpool_select_tail,
             hc_magnitude,
             mimo2,
             attn_value_scale,
@@ -1662,6 +1735,8 @@ impl Config {
             rope_pattern,
             kv_source_map,
             kimi_linear,
+            glm5_next,
+            kda_gate_lower_bound,
             kda_head_dim,
             kda_layers,
             deepseek4,
@@ -1764,6 +1839,9 @@ impl Config {
         }
         if kimi_linear {
             kimi_linear_checks(g, &cfg)?;
+        }
+        if glm5_next {
+            glm5_next_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

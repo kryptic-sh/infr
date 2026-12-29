@@ -6,6 +6,7 @@ mod deepseek41;
 mod dimensions;
 mod ernie;
 mod gemma;
+mod glm5_next;
 mod glm_dsa;
 mod gpt_oss;
 mod hunyuan;
@@ -233,8 +234,12 @@ pub struct Config {
     /// every other arch (`deepseek4` uses full-rank Sinkhorn HC).
     pub hc_low_rank: usize,
     /// `qwen4exp` QSA block-pooling ratio (`attention.compress_ratios`'s shared non-zero value),
-    /// or `0` when QSA pooling is inactive.
+    /// or `glm5-next` `attention.indexer.kpool`; `0` when k-pool pooling is inactive.
     pub indexer_kpool: usize,
+    /// `glm5-next` / `hy_v4_flash` (`{arch}.attention.indexer.kpool_select_tail`, default `true`):
+    /// unmask each token's incomplete trailing pool beside the selected pools in `Op::TopkMask`
+    /// (`glm5-next`) or `IndexPoolSelect` (`hy_v4_flash`).
+    pub indexer_kpool_select_tail: bool,
     /// `qwen4exp` per-layer n-gram hash embeddings (`{arch}.ple.*`), `None` when absent. Kept
     /// separate from [`Config::n_embd_per_layer`] so Gemma E2B's paths are never triggered.
     pub qwen4_ple: Option<Qwen4PleConfig>,
@@ -304,9 +309,6 @@ pub struct Config {
     /// `hy_v4_flash` (`{arch}.expert_latent_length`): bottleneck width of routed MoE experts
     /// (`ffn_routed_down`/`ffn_routed_up`); `0` when routed experts take full `n_embd`.
     pub expert_latent_length: usize,
-    /// `hy_v4_flash` (`{arch}.attention.indexer.kpool_select_tail`, default `true`): include the
-    /// token's own incomplete/current pool alongside the `top_k / kpool - 1` selected pools.
-    pub indexer_kpool_select_tail: bool,
     /// `hy_v4` (`{arch}.hyper_connection.magnitude`): post-mix gate multiplier for
     /// `Op::HyperConnectMixIndep`. `0.0` for every other arch.
     pub hc_magnitude: f32,
@@ -481,6 +483,14 @@ pub struct Config {
     /// layers ([`Config::is_kda_layer`]) interleaved with unroped absorbed MLA layers, leading
     /// dense SiLU blocks, and routed MoE + ungated shared expert. `false` for every other arch.
     pub kimi_linear: bool,
+    /// Z.ai GLM-5.3-Flash / GLM-5.4 (`arch == "glm5-next"`): hybrid KDA recurrent layers
+    /// interleaved with nope-only absorbed MLA layers carrying a pooled-key DSA indexer (`kpool`),
+    /// 4-stream Sinkhorn mHC with mean head collapse, clamped SwiGLU, sigmoid MoE + ungated shared
+    /// expert, and skipped NextN blocks. `false` for every other arch.
+    pub glm5_next: bool,
+    /// Optional KDA decay lower bound (`{arch}.kda.gate_lower_bound`), used when `glm5-next`
+    /// clamps `g1 = lb * sigmoid(-a * (f_b(f_a(x)) + dt_bias))`.
+    pub kda_gate_lower_bound: Option<f32>,
     /// KDA per-head dimension (`{arch}.kda.head_dim`). `0` for every non-KDA model.
     pub kda_head_dim: usize,
     /// Per-trunk-layer KDA flags (`true` = KDA recurrent layer, `false` = MLA attention layer).
@@ -807,7 +817,7 @@ impl Config {
     /// attention layer, `mistral-large4`'s `rope_pattern[il] == false`, llama4 iRoPE's
     /// global-attention layers, or smollm3's). `false` for models without NoPE.
     pub fn is_nope_layer(&self, il: usize) -> bool {
-        if self.nemotron_h {
+        if self.nemotron_h || self.glm5_next {
             return true;
         }
         if !self.rope_pattern.is_empty() {
@@ -845,15 +855,22 @@ impl Config {
             || self.is_kda_layer(il)
     }
 
-    /// Whether layer `il` is a Kimi Delta Attention (KDA) recurrent layer (`kimi-linear`).
+    /// Whether this model uses Kimi Delta Attention (KDA) recurrent layers (`kimi-linear`,
+    /// `glm5-next`).
+    pub fn is_kda(&self) -> bool {
+        self.kimi_linear || self.glm5_next
+    }
+
+    /// Whether layer `il` is a Kimi Delta Attention (KDA) recurrent layer (`kimi-linear`,
+    /// `glm5-next`).
     pub fn is_kda_layer(&self, il: usize) -> bool {
-        self.kimi_linear && self.kda_layers.get(il).copied().unwrap_or(false)
+        self.is_kda() && self.kda_layers.get(il).copied().unwrap_or(false)
     }
 
     /// Whether this model carries absorbed MLA layers (`deepseek2`, `deepseek32`, `mistral4`,
-    /// `glm-dsa`, `mistral-large4`, `hy_v4`, `hy_v4_flash`, or `kimi-linear`).
+    /// `glm-dsa`, `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, or `glm5-next`).
     pub fn has_mla(&self) -> bool {
-        self.deepseek2 || self.is_hy_v4_core() || self.kimi_linear
+        self.deepseek2 || self.is_hy_v4_core() || self.kimi_linear || self.glm5_next
     }
 
     /// Whether trunk layer `il` is an absorbed MLA layer (as opposed to a recurrent layer on
@@ -901,14 +918,15 @@ impl Config {
     pub fn has_unrewindable_state(&self) -> bool {
         self.has_recurrent_state()
             || (self.deepseek4 && (0..self.n_layer).any(|il| self.layer_compress_ratio(il) != 0))
-            || ((self.qwen4exp || self.hy_v4_flash) && self.indexer_kpool > 0)
+            || ((self.qwen4exp || self.hy_v4_flash || self.glm5_next) && self.indexer_kpool > 0)
     }
 
-    /// Whether this model carries a DeepSeek32-style or `hy_v4_flash` lightning indexer.
+    /// Whether this model carries a DeepSeek32-style, `hy_v4_flash`, or `glm5-next` lightning indexer.
     pub fn has_indexer(&self) -> bool {
         self.deepseek32
             || self.glm_dsa
             || self.mistral_large4
+            || self.glm5_next
             || (self.hy_v4 && self.indexer_top_k > 0)
             || (self.hy_v4_flash && self.indexer_top_k > 0)
     }
@@ -922,6 +940,9 @@ impl Config {
         if self.glm_dsa || self.mistral_large4 {
             return self.indexer_types.get(il).copied().unwrap_or(true);
         }
+        if self.glm5_next {
+            return self.is_mla_layer(il) && self.indexer_types.get(il).copied().unwrap_or(true);
+        }
         if self.hy_v4 {
             return self.indexer_top_k > 0 && self.indexer_types.get(il).copied().unwrap_or(false);
         }
@@ -934,9 +955,9 @@ impl Config {
     }
 
     /// Whether trunk layer `il` owns and executes a full lightning indexer (including its own
-    /// indexer KV cache on the V side).
+    /// indexer cache).
     pub fn has_full_indexer(&self, il: usize) -> bool {
-        self.has_indexer() && self.is_indexer_full(il)
+        self.has_indexer() && self.is_mla_layer(il) && self.is_indexer_full(il)
     }
 
     /// Whether trunk layer `il` of a `minimax-m3` model uses MiniMax Sparse Attention (MSA)
@@ -948,7 +969,10 @@ impl Config {
     /// Whether trunk layer `il` shares an earlier full layer's lightning-indexer mask rather than
     /// owning its own indexer (or using plain causal/SWA attention on `hy_v4_flash`).
     pub fn is_indexer_shared(&self, il: usize) -> bool {
-        (self.glm_dsa || self.mistral_large4 || (self.hy_v4 && self.indexer_top_k > 0))
+        (self.glm_dsa
+            || self.mistral_large4
+            || (self.glm5_next && self.is_mla_layer(il))
+            || (self.hy_v4 && self.indexer_top_k > 0))
             && !self.is_indexer_full(il)
     }
 

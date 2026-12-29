@@ -1410,6 +1410,7 @@ fn plan_indexer_mask(graph: &Graph, plan: &mut FusionPlan) {
             top_k: mtop,
             block_ratio: mratio,
             pos: _,
+            select_tail: mselect_tail,
         } = &graph.ops[a + 1]
         else {
             continue;
@@ -1419,6 +1420,7 @@ fn plan_indexer_mask(graph: &Graph, plan: &mut FusionPlan) {
             || mkv != kv_len
             || mtop != top_k
             || *mratio != 1
+            || *mselect_tail
             || mask_dst == idx_dst
             || mask_dst == q
             || mask_dst == k_cache
@@ -4015,6 +4017,7 @@ mod tests {
             top_k,
             block_ratio: 1,
             pos: 0,
+            select_tail: false,
         });
         g
     }
@@ -4278,6 +4281,7 @@ mod tests {
                 top_k,
                 block_ratio: 1,
                 pos: 0,
+                select_tail: false,
             });
             g
         };

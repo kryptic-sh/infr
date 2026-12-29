@@ -155,7 +155,7 @@ pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
         embd,
         shortconv.checked_mul(c.n_embd),
     )?;
-    if c.kimi_linear {
+    if c.kimi_linear || c.glm5_next {
         let conv_channels = c.n_head.checked_mul(c.kda_head_dim);
         let conv_history = c.ssm_d_conv.saturating_sub(1);
         pair(

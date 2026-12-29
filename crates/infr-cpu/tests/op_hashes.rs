@@ -1042,6 +1042,7 @@ fn attention_cases() -> Vec<Case> {
         top_k: top_k as u32,
         block_ratio: 1,
         pos: pos as u32,
+        select_tail: false,
     }));
 
     // Candidate-block source and consumer indexer stages (ratio 2, block_size 3).

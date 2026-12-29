@@ -426,6 +426,7 @@ fn a_top_k_mask_over_nothing_or_past_its_keys_is_refused() {
             top_k: 1,
             block_ratio: 1,
             pos: 0,
+            select_tail: false,
         });
         let be = CpuBackend::new();
         let ib = be.alloc(4, BufferUsage::Activations).unwrap();
@@ -440,6 +441,21 @@ fn a_top_k_mask_over_nothing_or_past_its_keys_is_refused() {
     says(&with(0, 0), "a mask over no keys");
     // An I32 input reaches the op as its value widened to f32, whose bits are what it reads.
     says(&with(2, 1), "is past kv_len 2");
+
+    let mut bad_tail = Graph::new();
+    let idx = bad_tail.input(i32s(&[1]));
+    let dst = bad_tail.output(f32s(&[2]));
+    bad_tail.push(Op::TopkMask {
+        idx,
+        dst,
+        rows: 1,
+        kv_len: 2,
+        top_k: 1,
+        block_ratio: 1,
+        pos: 0,
+        select_tail: true,
+    });
+    says(&refusal(&bad_tail), "select_tail is only valid");
 }
 
 #[test]

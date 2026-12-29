@@ -409,6 +409,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan 4-bit KV inline decode replay and planar `Q8_0` / `IQ4_NL` in-flash
+  prefill dequant** — added coalesced inline `IQ4_NL` KV decode
+  (`attn_partial_ml_iq4_nl*_bda`), record-once decode replay for coupled `Q4_0`
+  and `IQ4_NL` KV caches (`attn_partial_dynac_ml_*_bda` + ring-wrapping
+  `quant_kv_*_dyn` under `kv.inline_decode`; `+13.7%–14.4%` on RX 7900 XTX
+  `tg64@d16k` and `+15.9%–27.4%` on Raphael `tg32@d4k`), and planar `Q8_0` /
+  `IQ4_NL` in-flash prefill dequantization at `hd=128` and `hd=256` under
+  opt-in `attn_flash.dequant`.
 - **Vulkan non-coopmat `deltanet_prep_nc` and fused `-DQ8` `Op::DeltaNet`** —
   added a sub-32 KB (25,920 B LDS) non-coopmat FMA `deltanet_prep_nc` path for
   `DeltaNetRoute::ChunkedSplit` (lifting `f16_coopmat` and `head_k % 16 == 0`

@@ -386,6 +386,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan `AttnTemp` & F16 `WriteKv` decode replay and wider `rmsnorm` Q8
+  fusion** — added `-DUSE_PARAMS` decode replay for `Op::AttnTemp`
+  (`attn_temp_dyn`) and standalone F16 `WriteKv` (`store_f16_f16_dyn` / `_bda`)
+  for `Mistral 3` and `SmolLM3` (`decode_recordings == 1`, bit-identical vs
+  static), and raised `rmsnorm.fuse_q8_max_dim` default from `1024` to `8192`.
 - **Vulkan `hd <= 128` FlashAttention routing and `attn_flash_sg_hd64`** —
   admitted `head_dim <= 128` (multiple of 16) causal prefill to Vulkan
   FlashAttention and parameterized `attn_flash_sg.comp` with `HD_TILE=64u`

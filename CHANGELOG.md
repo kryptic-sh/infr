@@ -55,6 +55,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Granite Hybrid (CPU)** — added CPU reference support for IBM
+  `granitehybrid` interleaved Mamba-2 + NORM-RoPE GQA models (RoPE/NoPE
+  toggle, optional Granite embedding/residual/attention/logit scales, optional
+  attention/FFN biases, dense and MoE FFN with optional ungated experts and
+  shared expert), verified against `llama.cpp` (`<= 5.36e-7`); non-CPU
+  backends are explicitly refused pending GPU verification.
 - **Falcon-H1 (CPU)** — added CPU reference support for TII `falcon-h1`
   parallel Mamba-2 + NEOX-RoPE GQA hybrid models (`MixerW::AttnMamba2`, bare
   `blk.{i}.ffn_norm`, optional `ssm_norm.weight`/QKV/FFN biases), verified

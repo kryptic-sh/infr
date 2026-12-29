@@ -817,6 +817,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Discrete Intel Xe1 ANV `gemm.mmq_wide_min_m = 321` (#208)** — added
+  `intel-xe1-discrete-gemm-mmq-wide-min-m` for discrete Intel Xe1 GPUs under
+  Mesa ANV (`gemm.mmq_wide_min_m = 321`, keeping `native_gemm_mmq_*_lo` through
+  `pp320` for +10% to +36% prefill gains with `mmq_lo=true` while preserving the
+  `pp512` `wide_128x64_lo` win), and recorded the discrete-Xe1 negative checks
+  for `gemm.mmq_wide = "128x128"`, `gemv.subgroup_rotate`, and
+  `linear.lineup = "float"` in `docs/kernel-tuning/`.
 - **Removed Vulkan `wave64.glsl` emulation in favor of native `params.glsl`
   subgroups** — deleted `wave64.glsl`, `wave64_probe.comp`, `W64` spec
   constants, `SubgroupMode::Wave64`, and the startup wave64 probe; wave64-only

@@ -663,6 +663,299 @@ fn mla_three_step_arena_scratch_is_zero_on_single_and_sized_on_three_step() {
     assert_eq!(sizes, vec![64 * 8 * (128 + 32) * 4, 64 * 8 * 128 * 4]);
 }
 
+/// `mla.route=flash` engages the 576/512 cooperative-matrix flash core only for causal, unmasked,
+/// non-wrapped 576/512 latent attention with enough shared memory, and falls back cleanly to the
+/// absorbed `mla.comp` core on any other shape or feature; `arena_scratch` books the exact
+/// single-split or multi-split flash buffers when engaged.
+#[test]
+fn mla_flash_core_gates_and_arena_scratch() {
+    use infr_core::DType;
+    use infr_core::graph::{AttnMask, Graph, Op};
+    use infr_core::tensor::TensorDesc;
+    use std::collections::{HashMap, HashSet};
+
+    let t_flash = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "mla.route=flash,attn_flash.splits=1")],
+    );
+    let t_flash_multi = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "mla.route=flash,attn_flash.splits=4")],
+    );
+    let t_three = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "mla.route=three_step")],
+    );
+    assert_eq!(t_flash.mla_route, crate::tuning::MlaRoute::Flash);
+
+    let (name, spv) = crate::kernels::attn_flash_own_hd576_512_spv();
+    assert_eq!(name, "attn_flash_own_bm16_hd576_512");
+    assert!(!spv.is_empty());
+
+    // Engaged for causal 576/512 with 64-row-padded cache capacity and >= 12,480 B shared.
+    assert_eq!(
+        crate::adapter::lower::attention_mla::mla_uses_flash_core(
+            &t_flash,
+            crate::recorder::MLA_FLASH_SHARED_BYTES,
+            65_535,
+            19,
+            128,
+            20,
+            512,
+            64,
+            128,
+            &AttnMask::Causal,
+            false,
+            false,
+        ),
+        Some(1)
+    );
+    assert_eq!(
+        crate::adapter::lower::attention_mla::mla_uses_flash_core(
+            &t_flash_multi,
+            crate::recorder::MLA_FLASH_SHARED_BYTES,
+            65_535,
+            19,
+            512,
+            20,
+            512,
+            64,
+            512,
+            &AttnMask::Causal,
+            false,
+            false,
+        ),
+        Some(4)
+    );
+    // Refused on three_step, wrong dims, non-causal mask, key_bias, sinks, wrapped/unpadded cache,
+    // or insufficient shared memory.
+    assert!(
+        crate::adapter::lower::attention_mla::mla_uses_flash_core(
+            &t_three,
+            65_536,
+            65_535,
+            16,
+            128,
+            20,
+            512,
+            64,
+            128,
+            &AttnMask::Causal,
+            false,
+            false,
+        )
+        .is_none()
+    );
+    assert!(
+        crate::adapter::lower::attention_mla::mla_uses_flash_core(
+            &t_flash,
+            65_536,
+            65_535,
+            16,
+            128,
+            20,
+            256,
+            64,
+            128,
+            &AttnMask::Causal,
+            false,
+            false,
+        )
+        .is_none()
+    );
+    assert!(
+        crate::adapter::lower::attention_mla::mla_uses_flash_core(
+            &t_flash,
+            65_536,
+            65_535,
+            16,
+            128,
+            20,
+            512,
+            64,
+            128,
+            &AttnMask::SlidingWindow(64),
+            false,
+            false,
+        )
+        .is_none()
+    );
+    assert!(
+        crate::adapter::lower::attention_mla::mla_uses_flash_core(
+            &t_flash,
+            65_536,
+            65_535,
+            16,
+            128,
+            20,
+            512,
+            64,
+            128,
+            &AttnMask::Causal,
+            true,
+            false,
+        )
+        .is_none()
+    );
+    assert!(
+        crate::adapter::lower::attention_mla::mla_uses_flash_core(
+            &t_flash,
+            65_536,
+            65_535,
+            16,
+            128,
+            20,
+            512,
+            64,
+            128,
+            &AttnMask::Causal,
+            false,
+            true,
+        )
+        .is_none()
+    );
+    assert!(
+        crate::adapter::lower::attention_mla::mla_uses_flash_core(
+            &t_flash,
+            65_536,
+            65_535,
+            16,
+            100,
+            20,
+            512,
+            64,
+            100, // kv_len=100 needs cache_cap_rows >= 128
+            &AttnMask::Causal,
+            false,
+            false,
+        )
+        .is_none()
+    );
+    assert!(
+        crate::adapter::lower::attention_mla::mla_uses_flash_core(
+            &t_flash,
+            crate::recorder::MLA_FLASH_SHARED_BYTES - 1,
+            65_535,
+            16,
+            128,
+            20,
+            512,
+            64,
+            128,
+            &AttnMask::Causal,
+            false,
+            false,
+        )
+        .is_none()
+    );
+
+    // Arena scratch: 5 buffers for single split (no po), 6 buffers for multi split (with po).
+    let mut g = Graph::new();
+    let (rows, kv, nh, nope, rope, lora, vhd) = (19usize, 512usize, 20usize, 192, 64, 512, 256);
+    let q = g.input(TensorDesc::new(vec![rows * nh * (nope + rope)], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![kv * (lora + rope)], DType::F16));
+    let wk = g.weight(TensorDesc::new(vec![nh * lora * nope], DType::Q8_0));
+    let wv = g.weight(TensorDesc::new(vec![nh * vhd * lora], DType::Q8_0));
+    let dst = g.output(TensorDesc::new(vec![rows * nh * vhd], DType::F32));
+    g.push(Op::Mla {
+        q,
+        k_cache: kc,
+        wk_b: wk,
+        wv_b: wv,
+        dst,
+        rows: rows as u32,
+        kv_len: kv as u32,
+        n_head: nh as u32,
+        q_head_dim: (nope + rope) as u32,
+        kv_lora_rank: lora as u32,
+        qk_nope_dim: nope as u32,
+        qk_rope_dim: rope as u32,
+        v_head_dim: vhd as u32,
+        scale: 1.0 / ((nope + rope) as f32).sqrt(),
+        mask: AttnMask::Causal,
+        pos: (kv - rows) as u32,
+        theta: 10_000.0,
+        freq_factors: None,
+        key_bias: None,
+        sinks: None,
+    });
+    let caps = infr_core::backend::Capabilities {
+        coopmat_f16: Some(infr_core::backend::COOPMAT_TILE_16),
+        subgroup_min: 32,
+        subgroup_max: 64,
+        ..Default::default()
+    };
+    let vk = infr_core::config::VulkanCfg::default();
+    let (empty_add, empty_norm, empty_idx, empty_skip) = (
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashSet::new(),
+    );
+    let folds = crate::adapter::exl3_linear::Exl3Folds::plan(&g, false, false, &empty_norm);
+    let run = |t: &crate::tuning::Tuning| {
+        let env = crate::adapter::arena_scratch::ArenaScratchEnv {
+            caps: &caps,
+            vk: &vk,
+            kv_inline_decode: false,
+            tuning: t,
+            max_shared: 65_536,
+            max_x: 65_535,
+            i8_coopmat_ready: false,
+            i8cm_kq_ready: false,
+            rmsnorm_q8_ok: false,
+            rmsnorm_wide_q8_ok: false,
+            rmsnorm_gate_q8_ok: false,
+            add_rmsnorm_q8_ok: false,
+            add_rmsnorm_wide_q8_ok: false,
+            hadamard_q8_ok: false,
+            hadamard_narrow_q8_ok: false,
+            hadamard_s512_q8_ok: false,
+            hadamard_s1024_q8_ok: false,
+            deltanet_q8_ok: false,
+            deltanet_q8_512_ok: false,
+        };
+        crate::adapter::arena_scratch::collect_extra_scratch_with(
+            env,
+            &g,
+            &folds,
+            &empty_add,
+            &empty_norm,
+            &empty_idx,
+            &empty_skip,
+            false,
+            |_| false,
+            |_| false,
+        )
+    };
+    let mpad = rows.div_ceil(16) * 16; // 32
+    let p1 = run(&t_flash);
+    assert_eq!(p1.extra.len(), 5);
+    assert_eq!(
+        p1.extra.iter().map(|e| e.size).collect::<Vec<_>>(),
+        vec![
+            rows * nh * 576 * 4,
+            mpad * nh * 512 * 4,
+            mpad * nh * 576 * 2,
+            mpad * nh * 4,
+            mpad * nh * 4,
+        ]
+    );
+    let p4 = run(&t_flash_multi);
+    assert_eq!(p4.extra.len(), 6);
+    assert_eq!(
+        p4.extra.iter().map(|e| e.size).collect::<Vec<_>>(),
+        vec![
+            rows * nh * 576 * 4,
+            mpad * nh * 512 * 4,
+            mpad * nh * 576 * 2,
+            4 * mpad * nh * 4,
+            4 * mpad * nh * 4,
+            4 * mpad * nh * 512 * 4,
+        ]
+    );
+}
+
 /// `attn_flash.dequant`, `attn_flash.stage` and `attn_flash.kv_bda` are off by default (the
 /// direct bound read), and each tuning parameter turns its mode on where the geometry, formats
 /// and device shared-memory limit allow it; dequant wins over the stage, a 32 KB device rejects

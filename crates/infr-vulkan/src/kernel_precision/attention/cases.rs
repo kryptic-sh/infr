@@ -11,6 +11,9 @@ pub(super) enum Kind {
     Mla { sg: bool },
     /// `Recorder::attention` (`attn.comp`), which no graph op reaches.
     Online,
+    /// `Recorder::mla_flash_576_512` (`attn_flash_own_bm16_hd576_512`): unequal K/V widths
+    /// (576/512, value stride 576, MQA `nh` heads over 1 KV head).
+    MlaFlash,
 }
 
 /// One attention op to run.
@@ -46,6 +49,13 @@ impl AttnCase {
                 self.kv,
                 self.nh
             ),
+            Kind::MlaFlash => format!(
+                "mla_flash rows={} kv={} nh={} hd=576/512{}",
+                self.rows,
+                self.kv,
+                self.nh,
+                if self.ramp { " ramp" } else { "" }
+            ),
             _ => format!(
                 "rows={} kv={} nh={} nkv={} hd={}{}",
                 self.rows,
@@ -59,6 +69,34 @@ impl AttnCase {
     }
 
     /// The query row's absolute position.
+    pub(super) const fn hd_k(&self) -> usize {
+        match self.kind {
+            Kind::MlaFlash => crate::recorder::MLA_FLASH_HD_K as usize,
+            _ => self.hd,
+        }
+    }
+
+    pub(super) const fn mla_flash(
+        rows: usize,
+        kv: usize,
+        nh: usize,
+        tune: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        Self {
+            family: "attn_flash",
+            kind: Kind::MlaFlash,
+            rows,
+            kv,
+            nh,
+            nkv: 1,
+            hd: crate::recorder::MLA_FLASH_HD_V as usize,
+            stem: "attn_flash_own_bm16_hd576_512",
+            no_coopmat: false,
+            ramp: false,
+            tune,
+        }
+    }
+
     pub(super) fn pos(&self) -> usize {
         self.kv - self.rows
     }
@@ -367,6 +405,13 @@ pub(super) fn cases() -> Vec<AttnCase> {
             flash_tune!("false", "4"),
         )
         .on_ramp(),
+        // The 576/512 latent-attention flash core: unequal K/V widths (576/512, V stride 576) and
+        // 20 query heads over 1 KV head, shallow (1 split) and deep (4 splits), on both seeded
+        // and ramp inputs.
+        AttnCase::mla_flash(16, SHALLOW, 20, flash_tune!("true", "1")),
+        AttnCase::mla_flash(16, DEEP, 20, flash_tune!("true", "4")),
+        AttnCase::mla_flash(16, 512, 20, flash_tune!("true", "1")).on_ramp(),
+        AttnCase::mla_flash(16, DEEP, 20, flash_tune!("true", "4")).on_ramp(),
         // The fma flash tile, cooperative matrices masked so every device takes it.
         a(
             "attn_nc_fa",

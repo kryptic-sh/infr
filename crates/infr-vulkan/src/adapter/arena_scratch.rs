@@ -266,14 +266,19 @@ pub(super) fn collect_extra_scratch_with(
                 collect_attention(&mut b, env, graph, fused_add, is_dynamic, op_idx, op);
             }
             Op::Mla {
+                k_cache,
                 wk_b,
                 wv_b,
                 rows,
+                kv_len,
                 n_head,
                 kv_lora_rank,
                 qk_nope_dim,
                 qk_rope_dim,
                 v_head_dim,
+                mask,
+                key_bias,
+                sinks,
                 ..
             } => {
                 if *kv_lora_rank + *qk_rope_dim <= super::lower::attention_mla::MLA_MAX_KEY_LEN
@@ -292,16 +297,66 @@ pub(super) fn collect_extra_scratch_with(
                     )
                 {
                     let key_len = (*kv_lora_rank + *qk_rope_dim) as usize;
+                    let cache_cap_rows = (graph.desc(*k_cache).numel() / key_len.max(1)) as u32;
                     b.add_op_local(
                         op_idx,
                         "mla_q_abs",
                         (*rows as usize) * (*n_head as usize) * key_len * 4,
                     );
-                    b.add_op_local(
-                        op_idx,
-                        "mla_lat_out",
-                        (*rows as usize) * (*n_head as usize) * (*kv_lora_rank as usize) * 4,
-                    );
+                    if let Some(n_splits) = super::lower::attention_mla::mla_uses_flash_core(
+                        env.tuning,
+                        env.max_shared,
+                        env.max_x,
+                        *rows,
+                        *kv_len,
+                        *n_head,
+                        *kv_lora_rank,
+                        *qk_rope_dim,
+                        cache_cap_rows,
+                        mask,
+                        key_bias.is_some(),
+                        sinks.is_some(),
+                    ) {
+                        let bm = crate::recorder::MLA_FLASH_BM as usize;
+                        let lat_rows = (*rows as usize).div_ceil(bm) * bm;
+                        b.add_op_local(
+                            op_idx,
+                            "mla_lat_out",
+                            lat_rows * (*n_head as usize) * (*kv_lora_rank as usize) * 4,
+                        );
+                        b.add_op_local(
+                            op_idx,
+                            "mla_q_abs_f16",
+                            lat_rows * (*n_head as usize) * key_len * 2,
+                        );
+                        b.add_op_local(
+                            op_idx,
+                            "mla_flash_pm",
+                            (n_splits as usize) * lat_rows * (*n_head as usize) * 4,
+                        );
+                        b.add_op_local(
+                            op_idx,
+                            "mla_flash_pl",
+                            (n_splits as usize) * lat_rows * (*n_head as usize) * 4,
+                        );
+                        if n_splits > 1 {
+                            b.add_op_local(
+                                op_idx,
+                                "mla_flash_po",
+                                (n_splits as usize)
+                                    * lat_rows
+                                    * (*n_head as usize)
+                                    * (*kv_lora_rank as usize)
+                                    * 4,
+                            );
+                        }
+                    } else {
+                        b.add_op_local(
+                            op_idx,
+                            "mla_lat_out",
+                            (*rows as usize) * (*n_head as usize) * (*kv_lora_rank as usize) * 4,
+                        );
+                    }
                 }
             }
             Op::LightningIndexer {

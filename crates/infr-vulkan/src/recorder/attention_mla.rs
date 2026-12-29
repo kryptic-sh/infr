@@ -3,6 +3,21 @@
 
 use super::*;
 
+/// Query-row tile of the 576/512 MLA cooperative-matrix flash core
+/// (`attn_flash_own_bm16_hd576_512`).
+pub const MLA_FLASH_BM: u32 = 16;
+
+/// Key/query width of the 576/512 MLA flash core (`kv_lora_rank + qk_rope_dim`).
+pub const MLA_FLASH_HD_K: u32 = 576;
+
+/// Value/output width of the 576/512 MLA flash core (`kv_lora_rank`).
+pub const MLA_FLASH_HD_V: u32 = 512;
+
+/// Shared memory required by `attn_flash_own_bm16_hd576_512` (`BM=16`, `BN=64`, `WARPS_N=4`):
+/// `Ss[16*64]` f32 (4096) + `Ps[16*64]` f16 (2048) + `Oscr[4*256]` f32 (4096) + `mrow`/`lrow`/
+/// `corr` (192) + `Vt[4*256]` f16 (2048) = 12,480 B.
+pub const MLA_FLASH_SHARED_BYTES: u32 = 12_480;
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     /// MLA attention (DeepSeek V2/V3 absorbed form). One workgroup per (token, head), laid out as
@@ -350,6 +365,105 @@ impl<'a> Recorder<'a> {
             Self::wide_grid(rows * n_head, split)
         };
         self.dispatch3(k, &bufs, 1, &push, x, y, 1);
+    }
+
+    /// 576/512 cooperative-matrix flash core for absorbed MLA (`attn_flash_own_bm16_hd576_512` +
+    /// `attn_flash_combine`): `q_f16` is `[mpad, n_head, 576]` f16, `k_cache` and `v_cache` are
+    /// `[cache_cap_rows, 576]` f16 (MQA: `n_head` query heads over 1 KV head, reading values from
+    /// the first 512 columns at row stride 576), and `lat_out` is `[mpad, n_head, 512]` f32.
+    /// When `n_splits == 1`, normalizes directly into `lat_out` and ignores `po`; when
+    /// `n_splits > 1`, emits partials into `(po, pm, pl)` and merges via `attn_flash_combine`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn mla_flash_576_512(
+        &self,
+        q_f16: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        v_cache: &dyn Buffer,
+        lat_out: &dyn Buffer,
+        po: Option<&dyn Buffer>,
+        pm: &dyn Buffer,
+        pl: &dyn Buffer,
+        rows: u32,
+        kv_len: u32,
+        n_head: u32,
+        pos_offset: u32,
+        scale: f32,
+        n_splits: u32,
+    ) {
+        let mpad = rows.div_ceil(MLA_FLASH_BM) * MLA_FLASH_BM;
+        let tile_wg = (mpad / MLA_FLASH_BM) * n_head;
+        let ksplit = kv_len.div_ceil(n_splits).div_ceil(64) * 64;
+        let kv_pad_bytes = kv_len.div_ceil(64) as usize * 64 * (MLA_FLASH_HD_K as usize) * 2;
+        debug_assert!(
+            k_cache.len_bytes() >= kv_pad_bytes,
+            "mla_flash_576_512: k_cache ({} B) must cover 64-row-padded read ({kv_pad_bytes} B)",
+            k_cache.len_bytes(),
+        );
+        debug_assert!(
+            q_f16.len_bytes() >= mpad as usize * n_head as usize * MLA_FLASH_HD_K as usize * 2,
+            "mla_flash_576_512: q_f16 buffer too small",
+        );
+        debug_assert!(
+            lat_out.len_bytes() >= mpad as usize * n_head as usize * MLA_FLASH_HD_V as usize * 4,
+            "mla_flash_576_512: lat_out buffer too small",
+        );
+        let out_buf = if n_splits == 1 {
+            lat_out
+        } else {
+            let po = po.expect("mla_flash_576_512: n_splits > 1 requires po scratch");
+            debug_assert!(
+                po.len_bytes()
+                    >= n_splits as usize
+                        * mpad as usize
+                        * n_head as usize
+                        * MLA_FLASH_HD_V as usize
+                        * 4
+                    && pm.len_bytes() >= n_splits as usize * mpad as usize * n_head as usize * 4
+                    && pl.len_bytes() >= n_splits as usize * mpad as usize * n_head as usize * 4,
+                "mla_flash_576_512: partials scratch too small for {n_splits} splits",
+            );
+            po
+        };
+        let (pname, pspv) = crate::kernels::attn_flash_own_hd576_512_spv();
+        let kp = self.be.kernel_sg(pname, pspv, 6, 36, 32);
+        let mut pp = [0u8; 36];
+        pp[0..4].copy_from_slice(&mpad.to_ne_bytes());
+        pp[4..8].copy_from_slice(&kv_len.to_ne_bytes());
+        pp[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        pp[12..16].copy_from_slice(&1u32.to_ne_bytes()); // nkv = 1 (MQA over latent cache)
+        pp[16..20].copy_from_slice(&MLA_FLASH_HD_V.to_ne_bytes());
+        pp[20..24].copy_from_slice(&pos_offset.to_ne_bytes());
+        pp[24..28].copy_from_slice(&n_splits.to_ne_bytes());
+        pp[28..32].copy_from_slice(&ksplit.to_ne_bytes());
+        pp[32..36].copy_from_slice(&scale.to_ne_bytes());
+        self.math(om::ATTN_FLASH);
+        self.dispatch3(
+            kp,
+            &[
+                Self::vkb(q_f16),
+                Self::vkb(k_cache),
+                Self::vkb(v_cache),
+                Self::vkb(out_buf),
+                Self::vkb(pm),
+                Self::vkb(pl),
+            ],
+            3,
+            &pp,
+            tile_wg,
+            n_splits,
+            1,
+        );
+        if n_splits > 1 {
+            self.attn_flash_combine(
+                [out_buf, pm, pl],
+                None,
+                lat_out,
+                [mpad, n_head, MLA_FLASH_HD_V, n_splits],
+            );
+        }
     }
 
     /// Expand `Op::LightningIndexer`'s `[rows, top_k]` key (or block) indices into the additive

@@ -207,6 +207,10 @@ const ATTN_FLASH_OWN_BM16_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_bm16.spv"));
 const ATTN_FLASH_OWN_HD256_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_bm16_hd256.spv"));
+const ATTN_FLASH_OWN_HD576_512_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_own_bm16_hd576_512.spv"
+));
 const ATTN_FLASH_OWN_HD256_DEQ_Q4_0_SPV_BYTES: &[u8] = include_bytes!(concat!(
     env!("OUT_DIR"),
     "/attn_flash_own_bm16_hd256_deq_q4_0.spv"
@@ -314,6 +318,7 @@ static ATTN_FLASH_OWN_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_BM16_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_HD256_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_HD576_512_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_HD256_DEQ_Q4_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_HD256_DEQ_Q4_1_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_HD256_DEQ_Q5_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
@@ -463,6 +468,16 @@ pub fn attn_flash_own_hd256_spv() -> (&'static str, &'static [u32]) {
     (
         "attn_flash_own_bm16_hd256",
         ATTN_FLASH_OWN_HD256_SPV.get_or_init(|| spv_words(ATTN_FLASH_OWN_HD256_SPV_BYTES)),
+    )
+}
+/// The 576/512 latent-attention coopmat flash core (`attn_flash_own_bm16_hd576_512`): `BM=16`,
+/// `WARPS_N=4`, key width 576, value/output width 512 read at row stride 576 from the shared
+/// latent KV cache, split over keys with `attn_flash_combine`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn attn_flash_own_hd576_512_spv() -> (&'static str, &'static [u32]) {
+    (
+        "attn_flash_own_bm16_hd576_512",
+        ATTN_FLASH_OWN_HD576_512_SPV.get_or_init(|| spv_words(ATTN_FLASH_OWN_HD576_512_SPV_BYTES)),
     )
 }
 /// In-flash KV dequantization at hd=256 (`attn_flash.dequant`): decodes the quantized GGUF block

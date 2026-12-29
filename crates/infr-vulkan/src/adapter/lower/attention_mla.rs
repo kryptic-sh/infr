@@ -34,8 +34,10 @@ pub(in crate::adapter) fn mla_uses_three_step(
     qk_nope_dim: u32,
     v_head_dim: u32,
 ) -> bool {
-    if tuning.mla_route != crate::tuning::MlaRoute::ThreeStep
-        || wk_dt != infr_core::DType::Q8_0
+    if !matches!(
+        tuning.mla_route,
+        crate::tuning::MlaRoute::ThreeStep | crate::tuning::MlaRoute::Flash
+    ) || wk_dt != infr_core::DType::Q8_0
         || wv_dt != infr_core::DType::Q8_0
         || !caps.f16_coopmat()
         || caps.subgroup_min > 32
@@ -75,6 +77,67 @@ pub(in crate::adapter) fn mla_uses_three_step(
         / 32
         * 34;
     wk_bytes <= u64::from(u32::MAX) && wv_bytes <= u64::from(u32::MAX)
+}
+
+/// Whether a three-step `Op::Mla` dispatch replaces its absorbed `mla.comp` core with the 576/512
+/// cooperative-matrix flash core (`attn_flash_own_bm16_hd576_512` + `attn_flash_combine`).
+/// Shared by lowering and `arena_scratch` so scratch collection and dispatch never disagree.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "tuning, device limits, mask/option flags, and MLA shape dims"
+)]
+pub(in crate::adapter) fn mla_uses_flash_core(
+    tuning: &crate::tuning::Tuning,
+    max_shared: u32,
+    max_x: u32,
+    rows: u32,
+    kv_len: u32,
+    n_head: u32,
+    kv_lora_rank: u32,
+    qk_rope_dim: u32,
+    cache_cap_rows: u32,
+    mask: &AttnMask,
+    has_key_bias: bool,
+    has_sinks: bool,
+) -> Option<u32> {
+    if tuning.mla_route != crate::tuning::MlaRoute::Flash
+        || kv_lora_rank != crate::recorder::MLA_FLASH_HD_V
+        || kv_lora_rank + qk_rope_dim != crate::recorder::MLA_FLASH_HD_K
+        || !matches!(mask, AttnMask::Causal)
+        || has_key_bias
+        || has_sinks
+        || rows == 0
+        || kv_len == 0
+        || max_shared < crate::recorder::MLA_FLASH_SHARED_BYTES
+    {
+        return None;
+    }
+    let kv_pad = kv_len.checked_next_multiple_of(64)?;
+    if cache_cap_rows < kv_pad {
+        return None;
+    }
+    let mpad = rows.checked_next_multiple_of(crate::recorder::MLA_FLASH_BM)?;
+    let tile_wg = (mpad / crate::recorder::MLA_FLASH_BM).checked_mul(n_head)?;
+    if tile_wg == 0 || tile_wg > max_x {
+        return None;
+    }
+    let n_splits = tuning.flash.count(tile_wg, kv_len);
+    let q_elems = u64::from(mpad)
+        .checked_mul(u64::from(n_head))?
+        .checked_mul(u64::from(crate::recorder::MLA_FLASH_HD_K))?;
+    let po_elems = u64::from(n_splits)
+        .checked_mul(u64::from(mpad))?
+        .checked_mul(u64::from(n_head))?
+        .checked_mul(u64::from(crate::recorder::MLA_FLASH_HD_V))?;
+    let kv_elems =
+        u64::from(cache_cap_rows).checked_mul(u64::from(crate::recorder::MLA_FLASH_HD_K))?;
+    if q_elems > u64::from(u32::MAX)
+        || po_elems > u64::from(u32::MAX)
+        || kv_elems > u64::from(u32::MAX)
+    {
+        return None;
+    }
+    Some(n_splits)
 }
 
 pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
@@ -199,11 +262,31 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             "mla_q_abs",
             (*rows as usize) * (*n_head as usize) * key_len * 4,
         )?;
+        let flash_splits = mla_uses_flash_core(
+            be_.tuning(),
+            be_.max_shared_memory_bytes(),
+            max_x,
+            *rows,
+            *kv_len,
+            *n_head,
+            *kv_lora_rank,
+            *qk_rope_dim,
+            cache_cap_rows,
+            mask,
+            key_bias.is_some(),
+            sinks.is_some(),
+        );
+        let lat_rows = if flash_splits.is_some() {
+            (*rows as usize).div_ceil(crate::recorder::MLA_FLASH_BM as usize)
+                * crate::recorder::MLA_FLASH_BM as usize
+        } else {
+            *rows as usize
+        };
         let lat_out = pooled(
             pool,
             be_,
             "mla_lat_out",
-            (*rows as usize) * (*n_head as usize) * (*kv_lora_rank as usize) * 4,
+            lat_rows * (*n_head as usize) * (*kv_lora_rank as usize) * 4,
         )?;
         let key_len_u32 = key_len as u32;
         rec.matmul_native_q8_batched_heads(
@@ -232,24 +315,81 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             rf.as_deref(),
             ff,
         );
-        rec.mla_absorbed(
-            pool[&q_abs].as_ref(),
-            r(*k_cache)?,
-            pool[&lat_out].as_ref(),
-            *rows,
-            *kv_len,
-            *n_head,
-            *kv_lora_rank,
-            *qk_rope_dim,
-            *scale,
-            *pos,
-            mask_type,
-            window,
-            cache_cap_rows,
-            canvas_lo,
-            kbias,
-            sk,
-        );
+        if let Some(n_splits) = flash_splits {
+            let q_abs_f16 = pooled(
+                pool,
+                be_,
+                "mla_q_abs_f16",
+                lat_rows * (*n_head as usize) * key_len * 2,
+            )?;
+            let pm = pooled(
+                pool,
+                be_,
+                "mla_flash_pm",
+                (n_splits as usize) * lat_rows * (*n_head as usize) * 4,
+            )?;
+            let pl = pooled(
+                pool,
+                be_,
+                "mla_flash_pl",
+                (n_splits as usize) * lat_rows * (*n_head as usize) * 4,
+            )?;
+            let po = if n_splits > 1 {
+                Some(pooled(
+                    pool,
+                    be_,
+                    "mla_flash_po",
+                    (n_splits as usize)
+                        * lat_rows
+                        * (*n_head as usize)
+                        * (*kv_lora_rank as usize)
+                        * 4,
+                )?)
+            } else {
+                None
+            };
+            rec.store_f16(
+                pool[&q_abs].as_ref(),
+                pool[&q_abs_f16].as_ref(),
+                (*rows as usize) * (*n_head as usize) * key_len,
+                0,
+            );
+            let kc = r(*k_cache)?;
+            rec.mla_flash_576_512(
+                pool[&q_abs_f16].as_ref(),
+                kc,
+                kc,
+                pool[&lat_out].as_ref(),
+                po.as_ref().map(|k| pool[k].as_ref()),
+                pool[&pm].as_ref(),
+                pool[&pl].as_ref(),
+                *rows,
+                *kv_len,
+                *n_head,
+                *pos,
+                *scale,
+                n_splits,
+            );
+        } else {
+            rec.mla_absorbed(
+                pool[&q_abs].as_ref(),
+                r(*k_cache)?,
+                pool[&lat_out].as_ref(),
+                *rows,
+                *kv_len,
+                *n_head,
+                *kv_lora_rank,
+                *qk_rope_dim,
+                *scale,
+                *pos,
+                mask_type,
+                window,
+                cache_cap_rows,
+                canvas_lo,
+                kbias,
+                sk,
+            );
+        }
         rec.matmul_native_q8_batched_heads(
             pool[&lat_out].as_ref(),
             r(*wv_b)?,

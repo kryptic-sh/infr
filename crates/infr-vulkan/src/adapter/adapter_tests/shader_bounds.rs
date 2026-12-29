@@ -164,7 +164,13 @@ fn attn_flash_own_hd256_bound_matches_host() {
     );
     assert_eq!(crate::recorder::ATTN_FLASH_MAX_HD, 128);
     assert_eq!(crate::recorder::ATTN_FLASH_HD256_MAX_HD, 256);
-    assert!(src.contains("const uint HD = HD_TILE;"));
+    assert!(src.contains("const uint HD_K = HD_K_TILE;"));
+    assert!(src.contains("const uint HD_V = HD_V_TILE;"));
+    assert!(src.contains("const uint V_STRIDE = V_STRIDE_TILE;"));
+    assert!(src.contains("#define HD_K_TILE HD_TILE"));
+    assert!(src.contains("#define HD_V_TILE HD_TILE"));
+    assert!(src.contains("#define V_STRIDE_TILE HD_V_TILE"));
+    assert!(src.contains("#define WARPS_N_TILE 2"));
     // The `attn_flash_own_bm16_hd256` build is `-DBM_TILE=16` at the hd256 cap.
     let build = include_str!("../../../build/shaders/attn.rs");
     let entry = build
@@ -205,10 +211,28 @@ fn attn_flash_own_hd256_bound_matches_host() {
         "shared float corr[BM];",
         "shared float16_t Vt[WARPS_M * WARPS_N * 256u];",
         "const uint WARPS_M = BM_TILE / 16u;",
-        "const uint WARPS_N = 2u;",
+        "const uint WARPS_N = uint(WARPS_N_TILE);",
     ] {
         assert!(src.contains(decl), "attn_flash_own.comp lacks `{decl}`");
     }
+    // Also verify the 576/512 MLA flash build's defines and shared memory constant (BM=16,
+    // WARPS_N=4 -> 12,480 B).
+    let mla_entry = build
+        .split("\"attn_flash_own_bm16_hd576_512\"")
+        .nth(1)
+        .expect("attn_flash_own_bm16_hd576_512 is not in build/shaders/attn.rs");
+    let mla_entry = &mla_entry[..mla_entry.find("),").expect("unterminated build entry")];
+    for flag in [
+        "\"-DBM_TILE=16\"",
+        "\"-DHD_K_TILE=576u\"",
+        "\"-DHD_V_TILE=512u\"",
+        "\"-DV_STRIDE_TILE=576u\"",
+        "\"-DWARPS_N_TILE=4\"",
+    ] {
+        assert!(mla_entry.contains(flag), "{mla_entry}");
+    }
+    let mla_shared = 16 * 64 * 4 + 16 * 64 * 2 + 4 * 256 * 4 + 3 * 16 * 4 + 4 * 256 * 2;
+    assert_eq!(crate::recorder::MLA_FLASH_SHARED_BYTES, mla_shared);
     let bm = crate::recorder::FLASH_HD256_BM;
     let bn = 64u32;
     let subgroups = (bm / 16) * 2;

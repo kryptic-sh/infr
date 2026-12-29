@@ -140,7 +140,7 @@ use reference::{
 pub use run::check_online_attention;
 use run::{
     AttnRun, CaseInputs, Ran, case_inputs, expected_stem, reference_and_floor, run_attention,
-    run_attention_family, run_case, unreachable_reason,
+    run_attention_family, run_case, run_mla_flash, unreachable_reason,
 };
 
 /// The case ids of the attention families, as the table's rows name them.
@@ -497,6 +497,63 @@ fn a_planted_missing_q_scale_on_the_hd256_flash_build_exceeds_the_bound() {
         .unwrap_or_else(|why| panic!("the same output against a scale of 1: {why}"));
 }
 
+/// A planted V-stride fault on the 576/512 latent-attention flash build: scoring the kernel's
+/// real output (values read at row stride 576 from the latent KV cache) against a reference that
+/// reads values at row stride 512 from the same flat cache buffer fails the worst-case bound,
+/// while the exact same output passes against the true stride-576 reference.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_planted_wrong_v_stride_on_the_hd576_512_flash_build_exceeds_the_bound() {
+    let case = AttnCase::mla_flash(16, SHALLOW, 20, flash_tune!("true", "1"));
+    let inp = attn_inputs(&case, 0x576_512);
+    let scale = scale_f32(case.hd_k());
+    let Some(r) = run_mla_flash(&case, &inp, scale) else {
+        infr_testkit::note_skip(&"the planted wrong V stride: no Vulkan device");
+        return;
+    };
+    if !r.coopmat {
+        infr_testkit::note_skip(&format_args!(
+            "the planted wrong V stride on {}: no cooperative matrices for the flash build",
+            r.device
+        ));
+        return;
+    }
+    let (prec, _) = check_dispatch(&r.tags, &r.stem).expect("the 576/512 flash dispatch");
+    let order = attn_order_of(&r.stem, &case, Some(r.chunk));
+    let mut wrong_inp = AttnInputs {
+        q: inp.q.clone(),
+        k: inp.k.clone(),
+        v: vec![0.0f32; inp.v.len()],
+        cap: inp.cap,
+    };
+    // Planted fault: read each row's 512 values at stride 512 instead of stride 576 from `k`.
+    let copy_len = (case.kv * case.hd).min(inp.k.len());
+    wrong_inp.v[..copy_len].copy_from_slice(&inp.k[..copy_len]);
+    let caught = score_against(
+        &case,
+        &wrong_inp,
+        &r,
+        &prec,
+        &order,
+        f64::from(scale),
+        &r.got,
+    );
+    let err = caught
+        .verdict()
+        .expect_err("a stride-512 V reference must disagree with the stride-576 kernel");
+    say!(
+        "planted wrong V stride on {}, caught by {}: {err}",
+        r.device,
+        caught_by(&caught)
+    );
+    assert_eq!(caught_by(&caught), "the worst-case bound", "{err}");
+    score_against(&case, &inp, &r, &prec, &order, f64::from(scale), &r.got)
+        .verdict()
+        .unwrap_or_else(|why| {
+            panic!("the same output against the true stride-576 reference: {why}")
+        });
+}
+
 /// The rows-batched split-K cases (`sg32` and `sg16`) used by the `attn_mrows` planted faults.
 const PLANTED_MROWS_CASES: [AttnCase; 2] = [
     AttnCase::attention(
@@ -647,7 +704,7 @@ fn exact_inputs(case: &AttnCase) -> CaseInputs {
             }
             CaseInputs::Mla(inp)
         }
-        Kind::Attention | Kind::Online => {
+        Kind::Attention | Kind::Online | Kind::MlaFlash => {
             let mut inp = attn_inputs(case, 1);
             inp.q.fill(0.0);
             let row = case.nkv * case.hd;
@@ -1198,6 +1255,7 @@ fn every_flash_case_expects_the_tile_each_fixture_device_holds() {
                 "attn_flash_warp" => warp,
                 "attn_flash_own" => own,
                 "attn_flash_own_bm16_hd256" => "attn_flash_own_bm16_hd256",
+                "attn_flash_own_bm16_hd576_512" => "attn_flash_own_bm16_hd576_512",
                 other => panic!("no name listed for `{other}`"),
             };
             let got = expected_stem(case, facts.max_shared_memory, tuning.flash_force_bm32);

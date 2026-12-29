@@ -24,6 +24,7 @@ use super::{Backing, VkBuffer, VulkanBackend, as_vk_buf, be};
 mod attention;
 mod attention_kv_store;
 mod attention_mla;
+pub use attention_mla::{MLA_FLASH_BM, MLA_FLASH_HD_K, MLA_FLASH_HD_V, MLA_FLASH_SHARED_BYTES};
 mod attention_prefill;
 mod attention_probes;
 mod attention_replay;

@@ -757,8 +757,9 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "MLA lowering route: single dispatches mla.comp directly; three_step lowers Op::Mla \
               as batched multi-head Q8_0 absorb + query RoPE, absorbed-query mla.comp core, and \
-              batched multi-head Q8_0 project (falls back to single for non-Q8_0 weights or \
-              unsupported devices)",
+              batched multi-head Q8_0 project; flash replaces the absorbed core with the 576/512 \
+              cooperative-matrix flash kernel (falls back to the absorbed core or single when \
+              unsupported)",
         rule: "single",
         default: |_, _| Value::Text(MlaRoute::Single.name().to_string()),
         get: |t, _| Value::Text(t.mla_route.name().to_string()),

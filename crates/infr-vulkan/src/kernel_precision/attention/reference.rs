@@ -257,17 +257,19 @@ pub(super) fn attention_reference_rows(
         rounded(r.k, &inp.k),
         rounded(r.v, &inp.v),
     );
-    let hd = case.hd;
+    let hd_k = case.hd_k();
+    let hd_v = case.hd;
     let mut out = RowRef::default();
     for &row in rows {
         let n = case.pos() + row + 1;
         for h in 0..case.nh {
             let kvh = h / (case.nh / case.nkv);
-            let at = |j: usize| (j * case.nkv + kvh) * hd;
-            let keys: Vec<&[f64]> = (0..n).map(|j| &k[at(j)..at(j) + hd]).collect();
-            let vals: Vec<&[f64]> = (0..n).map(|j| &v[at(j)..at(j) + hd]).collect();
-            let qh = &q[(row * case.nh + h) * hd..][..hd];
-            let spec = row_spec(order, &r, scale, hd, n);
+            let at_k = |j: usize| (j * case.nkv + kvh) * hd_k;
+            let at_v = |j: usize| (j * case.nkv + kvh) * hd_v;
+            let keys: Vec<&[f64]> = (0..n).map(|j| &k[at_k(j)..at_k(j) + hd_k]).collect();
+            let vals: Vec<&[f64]> = (0..n).map(|j| &v[at_v(j)..at_v(j) + hd_v]).collect();
+            let qh = &q[(row * case.nh + h) * hd_k..][..hd_k];
+            let spec = row_spec(order, &r, scale, hd_k, n);
             out.extend(reference_row(&spec, qh, &keys, &vals, &vec![0.0; n]));
         }
     }

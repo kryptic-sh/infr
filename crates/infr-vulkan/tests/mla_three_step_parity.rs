@@ -676,3 +676,298 @@ fn op_mla_three_step_falls_back_cleanly_for_f32_weights() {
         "F32 fallback must be bitwise identical to single"
     );
 }
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn op_mla_flash_core_matches_three_step_and_single_shallow_and_deep() {
+    let Some(be_single) = vulkan_with_tune(&[("mla.route", "single")]) else {
+        return;
+    };
+    let Some(be_three) = vulkan_with_tune(&[("mla.route", "three_step")]) else {
+        return;
+    };
+
+    // 20 query heads over 1 KV head, 576/512 latent shape: shallow single-split, deep
+    // multi-split (with attn_flash_combine), and non-16-multiple rows (mpad padding).
+    for (splits, rows, kv_len) in [
+        ("1", 16usize, 64usize),
+        ("1", 19, 128),
+        ("4", 16, 1024),
+        ("4", 35, 2048),
+    ] {
+        let Some(be_flash) =
+            vulkan_with_tune(&[("mla.route", "flash"), ("attn_flash.splits", splits)])
+        else {
+            return;
+        };
+        let pos = kv_len - rows;
+        let (got_flash, want_single) = run_mla_pair(
+            &be_single,
+            &be_flash,
+            rows,
+            kv_len,
+            20,
+            192,
+            64,
+            512,
+            256,
+            pos,
+            10_000.0,
+            AttnMask::Causal,
+            false,
+            false,
+            false,
+            false,
+        );
+        let (got_three, _) = run_mla_pair(
+            &be_single,
+            &be_three,
+            rows,
+            kv_len,
+            20,
+            192,
+            64,
+            512,
+            256,
+            pos,
+            10_000.0,
+            AttnMask::Causal,
+            false,
+            false,
+            false,
+            false,
+        );
+        let err_vs_single = rel_l2(&got_flash, &want_single);
+        let err_vs_three = rel_l2(&got_flash, &got_three);
+        assert!(
+            err_vs_single < 4e-3,
+            "mla.route=flash splits={splits} rows={rows} kv={kv_len} vs single: rel_l2={err_vs_single:e}"
+        );
+        assert!(
+            err_vs_three < 3e-3,
+            "mla.route=flash splits={splits} rows={rows} kv={kv_len} vs three_step: rel_l2={err_vs_three:e}"
+        );
+    }
+
+    // Fallback check: non-576/512 dims, SlidingWindow, Canvas, key_bias, and sinks must fall
+    // back cleanly to three_step's absorbed mla.comp core (bit-identical to three_step).
+    let Some(be_flash) = vulkan_with_tune(&[("mla.route", "flash")]) else {
+        return;
+    };
+    let fallback_cases = [
+        (
+            "small_dims",
+            16usize,
+            64usize,
+            64usize,
+            32usize,
+            128usize,
+            128usize,
+            AttnMask::Causal,
+            false,
+            false,
+        ),
+        (
+            "sliding_window",
+            16,
+            128,
+            192,
+            64,
+            512,
+            256,
+            AttnMask::SlidingWindow(64),
+            false,
+            false,
+        ),
+        (
+            "canvas",
+            16,
+            128,
+            192,
+            64,
+            512,
+            256,
+            AttnMask::Canvas { lo: 16 },
+            false,
+            false,
+        ),
+        (
+            "key_bias",
+            16,
+            128,
+            192,
+            64,
+            512,
+            256,
+            AttnMask::Causal,
+            true,
+            false,
+        ),
+        (
+            "sinks",
+            16,
+            128,
+            192,
+            64,
+            512,
+            256,
+            AttnMask::Causal,
+            false,
+            true,
+        ),
+        (
+            "unpadded_kv",
+            16,
+            96,
+            192,
+            64,
+            512,
+            256,
+            AttnMask::Causal,
+            false,
+            false,
+        ),
+    ];
+    for (label, rows, kv_len, nope, rope, lora, vhd, mask, bias, sinks) in fallback_cases {
+        let pos = kv_len - rows;
+        let (got_flash, _) = run_mla_pair(
+            &be_single, &be_flash, rows, kv_len, 4, nope, rope, lora, vhd, pos, 10_000.0, mask,
+            false, bias, sinks, false,
+        );
+        let (got_three, _) = run_mla_pair(
+            &be_single, &be_three, rows, kv_len, 4, nope, rope, lora, vhd, pos, 10_000.0, mask,
+            false, bias, sinks, false,
+        );
+        assert_eq!(
+            got_flash, got_three,
+            "mla.route=flash fallback ({label}) must be bit-identical to three_step"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mla_flash_576_512_catches_planted_stride_512_v_fault() {
+    let Some(be) = vulkan_with_tune(&[]) else {
+        return;
+    };
+    let mut rng = Lcg::new(0x5765_1200);
+    let (rows, kv_len, n_head, hd_k, hd_v) = (16usize, 128usize, 20usize, 576usize, 512usize);
+    let pos = kv_len - rows;
+    let scale = 1.0 / (hd_k as f32).sqrt();
+
+    let q: Vec<f32> = (0..rows * n_head * hd_k)
+        .map(|_| half::f16::from_f32(rng.uniform(1.5)).to_f32())
+        .collect();
+    let k_cache: Vec<f32> = (0..kv_len * hd_k)
+        .map(|_| half::f16::from_f32(rng.uniform(1.5)).to_f32())
+        .collect();
+    // Planted fault buffer: values packed at stride 512 instead of stride 576 (padded to k_cache
+    // length so the buffer bounds are valid, while row indexing at stride 576 is misaligned).
+    let mut v_stride_512 = vec![0.0f32; k_cache.len()];
+    for j in 0..kv_len {
+        v_stride_512[j * hd_v..][..hd_v].copy_from_slice(&k_cache[j * hd_k..][..hd_v]);
+    }
+
+    let q_bytes = infr_testkit::f16_bytes(&q);
+    let k_bytes = infr_testkit::f16_bytes(&k_cache);
+    let v_bad_bytes = infr_testkit::f16_bytes(&v_stride_512);
+
+    let q_buf = be.alloc(q_bytes.len(), BufferUsage::Activations).unwrap();
+    be.upload(q_buf.as_ref(), &q_bytes).unwrap();
+    let k_buf = be.alloc(k_bytes.len(), BufferUsage::Activations).unwrap();
+    be.upload(k_buf.as_ref(), &k_bytes).unwrap();
+    let v_bad_buf = be
+        .alloc(v_bad_bytes.len(), BufferUsage::Activations)
+        .unwrap();
+    be.upload(v_bad_buf.as_ref(), &v_bad_bytes).unwrap();
+
+    let out_len = rows * n_head * hd_v;
+    let run_with = |v_buf: &dyn infr_core::backend::Buffer, n_splits: u32| -> Vec<f32> {
+        let out_buf = be.alloc(out_len * 4, BufferUsage::Activations).unwrap();
+        let pm_buf = be
+            .alloc(
+                n_splits as usize * rows * n_head * 4,
+                BufferUsage::Activations,
+            )
+            .unwrap();
+        let pl_buf = be
+            .alloc(
+                n_splits as usize * rows * n_head * 4,
+                BufferUsage::Activations,
+            )
+            .unwrap();
+        let po_buf = (n_splits > 1).then(|| {
+            be.alloc(n_splits as usize * out_len * 4, BufferUsage::Activations)
+                .unwrap()
+        });
+        let rec = be.recorder().unwrap();
+        rec.mla_flash_576_512(
+            q_buf.as_ref(),
+            k_buf.as_ref(),
+            v_buf,
+            out_buf.as_ref(),
+            po_buf.as_deref(),
+            pm_buf.as_ref(),
+            pl_buf.as_ref(),
+            rows as u32,
+            kv_len as u32,
+            n_head as u32,
+            pos as u32,
+            scale,
+            n_splits,
+        );
+        rec.finish().unwrap();
+        let mut out = vec![0.0f32; out_len];
+        be.download(out_buf.as_ref(), bytemuck::cast_slice_mut(&mut out))
+            .unwrap();
+        out
+    };
+
+    // Host f64 reference reading V from the first 512 columns at row stride 576.
+    let mut want = vec![0.0f32; out_len];
+    for r in 0..rows {
+        let n_att = pos + r + 1;
+        for h in 0..n_head {
+            let qh = &q[(r * n_head + h) * hd_k..][..hd_k];
+            let mut scores = Vec::with_capacity(n_att);
+            let mut max_s = f64::NEG_INFINITY;
+            for j in 0..n_att {
+                let kj = &k_cache[j * hd_k..][..hd_k];
+                let dot: f64 = qh
+                    .iter()
+                    .zip(kj)
+                    .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                    .sum();
+                let s = dot * f64::from(scale);
+                max_s = max_s.max(s);
+                scores.push(s);
+            }
+            let weights: Vec<f64> = scores.iter().map(|&s| (s - max_s).exp()).collect();
+            let sum_w: f64 = weights.iter().sum();
+            let dst_off = (r * n_head + h) * hd_v;
+            for d in 0..hd_v {
+                let acc: f64 = (0..n_att)
+                    .map(|j| weights[j] * f64::from(k_cache[j * hd_k + d]))
+                    .sum();
+                want[dst_off + d] = (acc / sum_w) as f32;
+            }
+        }
+    }
+
+    for n_splits in [1u32, 2] {
+        let got_ok = run_with(k_buf.as_ref(), n_splits);
+        let err_ok = rel_l2(&got_ok, &want);
+        assert!(
+            err_ok < 2e-3,
+            "mla_flash_576_512 n_splits={n_splits} stride-576 parity failed: rel_l2={err_ok:e}"
+        );
+    }
+
+    let got_bad = run_with(v_bad_buf.as_ref(), 1);
+    let err_bad = rel_l2(&got_bad, &want);
+    assert!(
+        err_bad > 0.5,
+        "planted stride-512 V fault was not caught: rel_l2={err_bad:e}"
+    );
+}

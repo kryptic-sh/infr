@@ -627,14 +627,23 @@ pub(crate) enum MlaRoute {
     /// `mla.comp` core (`-DABSORBED`), and batched multi-head `Q8_0` project. Falls back to
     /// [`Self::Single`] when weights are not `Q8_0` or the batched GEMM cannot serve the shape.
     ThreeStep,
+    /// Three-step lowering with the 576/512 cooperative-matrix flash core
+    /// (`attn_flash_own_bm16_hd576_512` + `attn_flash_combine`) in place of `mla.comp` for
+    /// causal, unmasked, non-wrapped 576/512 latent attention; falls back to the absorbed
+    /// `mla.comp` core for any other shape or feature, and to [`Self::Single`] when three-step
+    /// cannot engage.
+    Flash,
 }
 
 impl MlaRoute {
     /// Every value with its spelling, in the order `infr tune list` prints them.
-    pub(crate) const ALL: [(&'static str, Self); 2] =
-        [("single", Self::Single), ("three_step", Self::ThreeStep)];
+    pub(crate) const ALL: [(&'static str, Self); 3] = [
+        ("single", Self::Single),
+        ("three_step", Self::ThreeStep),
+        ("flash", Self::Flash),
+    ];
     /// The spellings alone, for the parameter's declared range.
-    pub(crate) const NAMES: &'static [&'static str] = &["single", "three_step"];
+    pub(crate) const NAMES: &'static [&'static str] = &["single", "three_step", "flash"];
 
     pub(crate) fn name(self) -> &'static str {
         Self::ALL

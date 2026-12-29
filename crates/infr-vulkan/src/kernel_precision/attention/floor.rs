@@ -68,6 +68,15 @@ pub(super) fn attn_order_of(stem: &str, case: &AttnCase, chunk: Option<usize>) -
             combine: Combine::Flash,
             norm: Norm::Div,
         },
+        "attn_flash_own_bm16_hd576_512" => AttnOrder {
+            qk: QkOrder::Coopmat,
+            tile: FLASH_TILE,
+            split: Some(flash_split(case.kv, case.splits())),
+            rowsum: RowSum::Threads8x8,
+            pv: PvOrder::Coopmat,
+            combine: Combine::Flash,
+            norm: Norm::Div,
+        },
         "attn_nc_fa_hd128_g2" | "attn_nc_fa_hd256_g2" => AttnOrder {
             qk: QkOrder::Sequential,
             tile: FLASH_TILE,
@@ -276,21 +285,23 @@ pub(super) fn attention_floor_rows(
     scale: f32,
     rows: &[usize],
 ) -> Vec<f32> {
-    let hd = case.hd;
+    let hd_k = case.hd_k();
+    let hd_v = case.hd;
     let q: Vec<f32> = inp.q.iter().map(|&x| emulate::round(r.q, x)).collect();
     let k: Vec<f32> = inp.k.iter().map(|&x| emulate::round(r.k, x)).collect();
     let v: Vec<f32> = inp.v.iter().map(|&x| emulate::round(r.v, x)).collect();
-    let mut out = Vec::with_capacity(rows.len() * case.nh * hd);
+    let mut out = Vec::with_capacity(rows.len() * case.nh * hd_v);
     for &row in rows {
         let n = case.pos() + row + 1;
         for h in 0..case.nh {
             let kvh = h / (case.nh / case.nkv);
-            let at = |j: usize| (j * case.nkv + kvh) * hd;
-            let qh = &q[(row * case.nh + h) * hd..][..hd];
+            let at_k = |j: usize| (j * case.nkv + kvh) * hd_k;
+            let at_v = |j: usize| (j * case.nkv + kvh) * hd_v;
+            let qh = &q[(row * case.nh + h) * hd_k..][..hd_k];
             let s: Vec<f32> = (0..n)
-                .map(|j| qk_f32(order.qk, unit, qh, &k[at(j)..at(j) + hd]) * scale)
+                .map(|j| qk_f32(order.qk, unit, qh, &k[at_k(j)..at_k(j) + hd_k]) * scale)
                 .collect();
-            let vals: Vec<&[f32]> = (0..n).map(|j| &v[at(j)..at(j) + hd]).collect();
+            let vals: Vec<&[f32]> = (0..n).map(|j| &v[at_v(j)..at_v(j) + hd_v]).collect();
             out.extend(floor_row(order, unit, r.p, &s, &vals));
         }
     }

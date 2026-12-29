@@ -46,6 +46,21 @@
 #ifndef HD_TILE
 #define HD_TILE 128u
 #endif
+#ifndef HD_K_TILE
+#define HD_K_TILE HD_TILE
+#endif
+#ifndef HD_V_TILE
+#define HD_V_TILE HD_TILE
+#endif
+#ifndef V_STRIDE_TILE
+#define V_STRIDE_TILE HD_V_TILE
+#endif
+#ifndef WARPS_N_TILE
+#define WARPS_N_TILE 2
+#endif
+#if (WARPS_N_TILE != 2) && (WARPS_N_TILE != 4)
+#error "attn_flash_own.comp: WARPS_N_TILE must be 2 or 4"
+#endif
 #if defined(STAGE) && defined(GQA_FOLD)
 #error "attn_flash_own.comp: STAGE and GQA_FOLD are mutually exclusive"
 #endif
@@ -65,16 +80,21 @@
 #include "attn_flash_softmax.glsl"
 #include "attn_flash_cluster_row.glsl"
 
-// workgroup = WARPS_M*WARPS_N subgroups of 32 lanes = (BM/16)*2*32 = BM*4 threads.
-layout(local_size_x = (BM_TILE * 4), local_size_y = 1, local_size_z = 1) in;
+// workgroup = WARPS_M*WARPS_N subgroups of 32 lanes = (BM/16)*WARPS_N*32 = BM*WARPS_N*2 threads.
+layout(local_size_x = (BM_TILE * WARPS_N_TILE * 2), local_size_y = 1, local_size_z = 1) in;
 
 const uint BM = BM_TILE;
 const uint BN = 64u;
-const uint HD = HD_TILE;
+const uint HD_K = HD_K_TILE;
+const uint HD_V = HD_V_TILE;
+const uint V_STRIDE = V_STRIDE_TILE;
 const uint WARPS_M = BM_TILE / 16u; // warp_r owns rows [warp_r*16, +16)
-const uint WARPS_N = 2u; // warp_c owns a column band
-const uint QK_CMS_N = (BN / WARPS_N) / 16u; // 2  (cols per warp / 16)
-const uint PV_CMS_N = (HD / WARPS_N) / 16u; // 4 at HD=128, 8 at HD=256
+const uint WARPS_N = uint(WARPS_N_TILE); // warp_c owns a column band
+const uint QK_CMS_N = (BN / WARPS_N) / 16u; // 2 at WARPS_N=2, 1 at WARPS_N=4
+const uint PV_CMS_N = (HD_V / WARPS_N) / 16u; // 4 at HD_V=128/W=2, 8 at HD_V=256/W=2 or HD_V=512/W=4
+const uint SM_LANES = WARPS_N * 2u; // 4 at WARPS_N=2, 8 at WARPS_N=4
+const uint SM_NCOL = BN / SM_LANES; // 16 at WARPS_N=2, 8 at WARPS_N=4
+const uint SM_ROWS_PER_WARP = 32u / SM_LANES; // 8 at WARPS_N=2, 4 at WARPS_N=4
 
 layout(push_constant) uniform PC {
     uint q_len;     // mpad
@@ -153,33 +173,35 @@ void main() {
     uint warp = gl_SubgroupID;       // 0..WARPS_M*WARPS_N-1
     uint warp_r = warp % WARPS_M;    // 0..WARPS_M-1 (rows)
     uint warp_c = warp / WARPS_M;    // 0..WARPS_N-1 (col band)
-    uint nhhd = pc.nh * HD;
-    uint nkvhd = pc.nkv * HD;
-    float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(HD));
+    uint nhhd_k = pc.nh * HD_K;
+    uint nhhd_v = pc.nh * HD_V;
+    uint nkvhd_k = pc.nkv * HD_K;
+    uint nkvhd_v = pc.nkv * V_STRIDE;
+    float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(HD_K));
 
     // O lives here for the whole kv range: the warp owns rows [warp_r*16,+16) and hd cols
-    // [warp_c*(HD/WARPS_N), +HD/WARPS_N), and the two col bands together cover each row's full
-    // head dim.
+    // [warp_c*(HD_V/WARPS_N), +HD_V/WARPS_N), and the col bands together cover each row's full
+    // value head dim.
     coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> oacc[PV_CMS_N];
     [[unroll]] for (uint j = 0u; j < PV_CMS_N; j++) {
         oacc[j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
     }
     // Q held in A fragments for the whole kv range: the tile does not change inside the loop, and
-    // reloading it from global per 64-key block (8 strided coopMatLoads) was pure latency. HD/16
-    // fragments a subgroup is 4 KB of register file at HD=128 (8 KB at HD=256), the price of not
-    // re-reading it hundreds of times a dispatch.
-    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> qf[HD / 16u];
+    // reloading it from global per 64-key block (strided coopMatLoads) was pure latency. HD_K/16
+    // fragments a subgroup is 4 KB of register file at HD_K=128 (8 KB at 256, 18 KB at 576), the
+    // price of not re-reading it hundreds of times a dispatch.
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> qf[HD_K / 16u];
 #ifdef GQA_FOLD
     // Stage the tile in the fold's row order (row r: token r/g, head h0 + r%g) through `Ps` in
     // BN-column passes so `GQA_FOLD` needs no separate `Qs` slab (same 588 B/row as the unfolded
     // build). Lane-consecutive elements are lane-consecutive head dims of one row, so the global
     // read is coalesced.
     if (li < BM) { mrow[li] = -1e30; lrow[li] = 0.0; }
-    [[unroll]] for (uint k0 = 0u; k0 < HD; k0 += BN) {
+    [[unroll]] for (uint k0 = 0u; k0 < HD_K; k0 += BN) {
         for (uint e = li; e < BM * BN; e += gl_WorkGroupSize.x) {
             uint r = e / BN;
             uint c = e % BN;
-            Ps[e] = q[(qr0 + r / g) * nhhd + (h0 + r % g) * HD + k0 + c];
+            Ps[e] = q[(qr0 + r / g) * nhhd_k + (h0 + r % g) * HD_K + k0 + c];
         }
         barrier();
         [[unroll]] for (uint kf = 0u; kf < BN; kf += 16u) {
@@ -189,8 +211,8 @@ void main() {
         barrier();
     }
 #else
-    [[unroll]] for (uint kf = 0u; kf < HD; kf += 16u) {
-        coopMatLoad(qf[kf / 16u], q, (qr0 + warp_r * 16u) * nhhd + h * HD + kf, nhhd,
+    [[unroll]] for (uint kf = 0u; kf < HD_K; kf += 16u) {
+        coopMatLoad(qf[kf / 16u], q, (qr0 + warp_r * 16u) * nhhd_k + h * HD_K + kf, nhhd_k,
                     gl_CooperativeMatrixLayoutRowMajor);
     }
     if (li < BM) { mrow[li] = -1e30; lrow[li] = 0.0; }
@@ -211,13 +233,13 @@ void main() {
         }
 #if defined(STAGE)
         // Staged QK: decode/copy a 32-wide K column block into KVstg, coopMatLoad B from shmem.
-        for (uint dcol = 0u; dcol < HD; dcol += 32u) {
+        for (uint dcol = 0u; dcol < HD_K; dcol += 32u) {
 #if defined(DEQUANT)
             g_kv_sel = 0u;
             for (uint kvl = li; kvl < BN; kvl += gl_WorkGroupSize.x) {
                 float vv[32];
                 if (kv0 + kvl < pc.kv_len) {
-                    dqblk((kv0 + kvl) * nkvhd + kvh * HD + dcol, vv);
+                    dqblk((kv0 + kvl) * nkvhd_k + kvh * HD_K + dcol, vv);
                     for (uint w = 0u; w < 32u; w++) { KVstg[kvl * 32u + w] = float16_t(vv[w]); }
                 } else {
                     for (uint w = 0u; w < 32u; w++) { KVstg[kvl * 32u + w] = float16_t(0.0); }
@@ -228,7 +250,7 @@ void main() {
                 uint kvl = i / 32u;
                 uint dl = i % 32u;
                 KVstg[i] = (kv0 + kvl < pc.kv_len)
-                    ? k[(kv0 + kvl) * nkvhd + kvh * HD + dcol + dl]
+                    ? k[(kv0 + kvl) * nkvhd_k + kvh * HD_K + dcol + dl]
                     : float16_t(0.0);
             }
 #endif
@@ -247,7 +269,7 @@ void main() {
             barrier();
         }
 #else
-        [[unroll]] for (uint kf = 0u; kf < HD; kf += 16u) {
+        [[unroll]] for (uint kf = 0u; kf < HD_K; kf += 16u) {
             coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A = qf[kf / 16u];
             [[unroll]] for (uint j = 0u; j < QK_CMS_N; j++) {
                 uint col = warp_c * (BN / WARPS_N) + j * 16u;
@@ -256,7 +278,7 @@ void main() {
                 // direct coopMatLoad can't guard per column — the over-read is bounded by the K/V
                 // ROW CAPACITY (recorder gates flash on kv_len.div_ceil(64)*64 <= att_cap_rows)
                 // and the extra columns are masked to -1e30 in the softmax below.
-                coopMatLoad(B, k, (kv0 + col) * nkvhd + kvh * HD + kf, nkvhd,
+                coopMatLoad(B, k, (kv0 + col) * nkvhd_k + kvh * HD_K + kf, nkvhd_k,
                             gl_CooperativeMatrixLayoutColumnMajor);
                 sacc[j] = coopMatMulAdd(A, B, sacc[j]);
             }
@@ -269,12 +291,13 @@ void main() {
         }
         barrier();
 
-        // Online softmax — all threads active: 4 lanes/row (cluster of 4), each owns 16 cols;
-        // subgroupClustered{Max,Add} reduce across the 4. WARPS_M*WARPS_N subgroups × 8 rows = BM rows.
+        // Online softmax — all threads active: SM_LANES lanes/row (4 at WARPS_N=2, 8 at WARPS_N=4),
+        // each owns SM_NCOL cols; subgroupClustered{Max,Add} reduce across the cluster.
+        // WARPS_M*WARPS_N subgroups × SM_ROWS_PER_WARP rows = BM rows.
         {
-            uint lane = gl_SubgroupInvocationID;        // 0..31
-            uint r = gl_SubgroupID * 8u + lane / 4u;    // 0..BM-1 (cluster of 4 consecutive lanes = 1 row)
-            uint cg = lane % 4u;                         // owns cols [cg*16, +16)
+            uint lane = gl_SubgroupInvocationID;                        // 0..31
+            uint r = gl_SubgroupID * SM_ROWS_PER_WARP + lane / SM_LANES; // 0..BM-1
+            uint cg = lane % SM_LANES;                                  // owns cols [cg*SM_NCOL, +SM_NCOL)
 #ifdef GQA_FOLD
             uint qpos = pc.pos_offset + qr0 + r / g;     // the row's token owns its causal end
 #else
@@ -282,7 +305,7 @@ void main() {
 #endif
             float oldm = mrow[r];
             float oldl = lrow[r];
-            FLASH_SOFTMAX_ROW(4u, 16u, cg, kv0, qpos, pc.kv_len, scale, oldm, oldl)
+            FLASH_SOFTMAX_ROW(SM_LANES, SM_NCOL, cg, kv0, qpos, pc.kv_len, scale, oldm, oldl)
         }
         barrier();
 
@@ -312,21 +335,21 @@ void main() {
             }
         }
 
-        // O += P·V. warp owns rows [warp_r*16,+16), hd cols [warp_c*(HD/WARPS_N), +HD/WARPS_N)
+        // O += P·V. warp owns rows [warp_r*16,+16), hd cols [warp_c*(HD_V/WARPS_N), +HD_V/WARPS_N)
         // → PV_CMS_N frags.
 #if defined(STAGE)
         // Staged PV: decode/copy a 32-wide V out-dim block into KVstg, coopMatLoad B from shmem.
         // Keys from vlim on are masked for every row of the tile: staged as 0, since 0·V is NaN
         // where V is not finite.
         uint vlim = min(pc.kv_len, qmax + 1u);
-        uint band0 = warp_c * (HD / WARPS_N);
-        for (uint dcol = 0u; dcol < HD; dcol += 32u) {
+        uint band0 = warp_c * (HD_V / WARPS_N);
+        for (uint dcol = 0u; dcol < HD_V; dcol += 32u) {
 #if defined(DEQUANT)
             g_kv_sel = 1u;
             for (uint kvl = li; kvl < BN; kvl += gl_WorkGroupSize.x) {
                 float vv[32];
                 if (kv0 + kvl < vlim) {
-                    dqblk((kv0 + kvl) * nkvhd + kvh * HD + dcol, vv);
+                    dqblk((kv0 + kvl) * nkvhd_v + kvh * V_STRIDE + dcol, vv);
                     for (uint w = 0u; w < 32u; w++) { KVstg[kvl * 32u + w] = float16_t(vv[w]); }
                 } else {
                     for (uint w = 0u; w < 32u; w++) { KVstg[kvl * 32u + w] = float16_t(0.0); }
@@ -337,12 +360,12 @@ void main() {
                 uint kvl = i / 32u;
                 uint dl = i % 32u;
                 KVstg[i] = (kv0 + kvl < vlim)
-                    ? v[(kv0 + kvl) * nkvhd + kvh * HD + dcol + dl]
+                    ? v[(kv0 + kvl) * nkvhd_v + kvh * V_STRIDE + dcol + dl]
                     : float16_t(0.0);
             }
 #endif
             barrier();
-            if (dcol >= band0 && dcol < band0 + (HD / WARPS_N)) {
+            if (dcol >= band0 && dcol < band0 + (HD_V / WARPS_N)) {
                 uint j0 = (dcol - band0) / 16u;
                 [[unroll]] for (uint kf = 0u; kf < BN; kf += 16u) {
                     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
@@ -380,12 +403,12 @@ void main() {
                             gl_CooperativeMatrixLayoutRowMajor);
             }
             [[unroll]] for (uint j = 0u; j < PV_CMS_N; j++) {
-                uint col = warp_c * (HD / WARPS_N) + j * 16u;
+                uint col = warp_c * (HD_V / WARPS_N) + j * 16u;
                 coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> t =
                     coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
                 [[unroll]] for (uint kf = 0u; kf < BN; kf += 16u) {
                     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;
-                    coopMatLoad(B, v, (kv0 + kf) * nkvhd + kvh * HD + col, nkvhd,
+                    coopMatLoad(B, v, (kv0 + kf) * nkvhd_v + kvh * V_STRIDE + col, nkvhd_v,
                                 gl_CooperativeMatrixLayoutRowMajor);
                     t = coopMatMulAdd(pa[kf / 16u], B, t);
                 }
@@ -394,7 +417,7 @@ void main() {
         } else {
             // The masked-V handling of the plain build below, with the tile sum per column.
             [[unroll]] for (uint j = 0u; j < PV_CMS_N; j++) {
-                uint col = warp_c * (HD / WARPS_N) + j * 16u;
+                uint col = warp_c * (HD_V / WARPS_N) + j * 16u;
                 coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> t =
                     coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
                 [[dont_unroll]] for (uint kf = 0u; kf < BN && kv0 + kf < vlim; kf += 16u) {
@@ -403,10 +426,10 @@ void main() {
                                 gl_CooperativeMatrixLayoutRowMajor);
                     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;
                     if (kv0 + kf + 16u > vlim) {
-                        VT_STAGE(v, kv0 + kf, vlim, kvh * HD + col, nkvhd)
+                        VT_STAGE(v, kv0 + kf, vlim, kvh * V_STRIDE + col, nkvhd_v)
                         coopMatLoad(B, Vt, warp * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
                     } else {
-                        coopMatLoad(B, v, (kv0 + kf) * nkvhd + kvh * HD + col, nkvhd,
+                        coopMatLoad(B, v, (kv0 + kf) * nkvhd_v + kvh * V_STRIDE + col, nkvhd_v,
                                     gl_CooperativeMatrixLayoutRowMajor);
                     }
                     t = coopMatMulAdd(A, B, t);
@@ -421,9 +444,9 @@ void main() {
                 coopMatLoad(A, Ps, (warp_r * 16u) * BN + kf, BN,
                             gl_CooperativeMatrixLayoutRowMajor);
                 [[unroll]] for (uint j = 0u; j < PV_CMS_N; j++) {
-                    uint col = warp_c * (HD / WARPS_N) + j * 16u;
+                    uint col = warp_c * (HD_V / WARPS_N) + j * 16u;
                     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;
-                    coopMatLoad(B, v, (kv0 + kf) * nkvhd + kvh * HD + col, nkvhd,
+                    coopMatLoad(B, v, (kv0 + kf) * nkvhd_v + kvh * V_STRIDE + col, nkvhd_v,
                                 gl_CooperativeMatrixLayoutRowMajor);
                     oacc[j] = coopMatMulAdd(A, B, oacc[j]);
                 }
@@ -438,13 +461,13 @@ void main() {
                 coopMatLoad(A, Ps, (warp_r * 16u) * BN + kf, BN,
                             gl_CooperativeMatrixLayoutRowMajor);
                 [[unroll]] for (uint j = 0u; j < PV_CMS_N; j++) {
-                    uint col = warp_c * (HD / WARPS_N) + j * 16u;
+                    uint col = warp_c * (HD_V / WARPS_N) + j * 16u;
                     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;
                     if (kv0 + kf + 16u > vlim) {
-                        VT_STAGE(v, kv0 + kf, vlim, kvh * HD + col, nkvhd)
+                        VT_STAGE(v, kv0 + kf, vlim, kvh * V_STRIDE + col, nkvhd_v)
                         coopMatLoad(B, Vt, warp * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
                     } else {
-                        coopMatLoad(B, v, (kv0 + kf) * nkvhd + kvh * HD + col, nkvhd,
+                        coopMatLoad(B, v, (kv0 + kf) * nkvhd_v + kvh * V_STRIDE + col, nkvhd_v,
                                     gl_CooperativeMatrixLayoutRowMajor);
                     }
                     oacc[j] = coopMatMulAdd(A, B, oacc[j]);
@@ -457,7 +480,7 @@ void main() {
 
     uint sl = split * pc.q_len;
     [[unroll]] for (uint j = 0u; j < PV_CMS_N; j++) {
-        uint col = warp_c * (HD / WARPS_N) + j * 16u;
+        uint col = warp_c * (HD_V / WARPS_N) + j * 16u;
 #ifdef GQA_FOLD
         // A fragment's rows are (token, head) pairs interleaved, so the destination rows are not a
         // constant stride. Stage the tile and write each element to its (token, head) row.
@@ -473,7 +496,7 @@ void main() {
                 float l = lrow[row];
                 val = (l > 0.0) ? val / l : 0.0;
             }
-            po[(sl + tok) * nhhd + head * HD + col + e % 16u] = val;
+            po[(sl + tok) * nhhd_v + head * HD_V + col + e % 16u] = val;
         }
         subgroupMemoryBarrierShared();
         subgroupBarrier();
@@ -488,12 +511,12 @@ void main() {
                 uint row = warp_r * 16u + e / 16u;
                 float l = lrow[row];
                 float val = Oscr[warp * 256u + e];
-                po[(qr0 + row) * nhhd + h * HD + col + e % 16u] = (l > 0.0) ? val / l : 0.0;
+                po[(qr0 + row) * nhhd_v + h * HD_V + col + e % 16u] = (l > 0.0) ? val / l : 0.0;
             }
             subgroupMemoryBarrierShared();
             subgroupBarrier();
         } else {
-            coopMatStore(oacc[j], po, (sl + qr0 + warp_r * 16u) * nhhd + h * HD + col, nhhd,
+            coopMatStore(oacc[j], po, (sl + qr0 + warp_r * 16u) * nhhd_v + h * HD_V + col, nhhd_v,
                          gl_CooperativeMatrixLayoutRowMajor);
         }
 #endif

@@ -49,20 +49,34 @@ pub(super) fn f32_inputs(case: &AttnCase, seed: u64) -> AttnInputs {
 }
 
 fn inputs_rounded(case: &AttnCase, seed: u64, round: Round) -> AttnInputs {
-    let mut rng = Lcg::new(seed ^ (case.rows * 7919 + case.kv * 31 + case.hd) as u64);
+    let hd_k = case.hd_k();
+    let hd_v = case.hd;
+    let mut rng = Lcg::new(seed ^ (case.rows * 7919 + case.kv * 31 + hd_k) as u64);
     let cap = cache_rows(case.kv);
-    let q = (0..case.rows * case.nh * case.hd)
+    let q = (0..case.rows * case.nh * hd_k)
         .map(|_| uniform(&mut rng, QK_SPREAD, round))
         .collect();
-    let live = case.kv * case.nkv * case.hd;
-    let mut k = vec![0.0f32; cap * case.nkv * case.hd];
-    let mut v = k.clone();
-    for x in &mut k[..live] {
+    let live_k = case.kv * case.nkv * hd_k;
+    let mut k = vec![0.0f32; cap * case.nkv * hd_k];
+    for x in &mut k[..live_k] {
         *x = uniform(&mut rng, QK_SPREAD, round);
     }
-    for x in &mut v[..live] {
-        *x = emulate::round(round, rng.value(false, V_DECADES));
-    }
+    let v = if case.kind == Kind::MlaFlash {
+        // In latent attention V is the first `hd_v` (512) columns of each `hd_k` (576)-wide key
+        // row. Keep `v` packed at width `hd_v` for the reference/floor while the GPU binds `k`
+        // for both K and V at stride `hd_k`.
+        let mut v = vec![0.0f32; cap * case.nkv * hd_v];
+        for j in 0..case.kv {
+            v[j * hd_v..][..hd_v].copy_from_slice(&k[j * hd_k..][..hd_v]);
+        }
+        v
+    } else {
+        let mut v = vec![0.0f32; cap * case.nkv * hd_v];
+        for x in &mut v[..case.kv * case.nkv * hd_v] {
+            *x = emulate::round(round, rng.value(false, V_DECADES));
+        }
+        v
+    };
     AttnInputs { q, k, v, cap }
 }
 
@@ -81,17 +95,22 @@ const RAMP_NOISE: f32 = 0.05;
 pub(super) fn ramp_inputs(case: &AttnCase, seed: u64) -> AttnInputs {
     let mut inp = attn_inputs(case, seed);
     let mut rng = Lcg::new(seed ^ 0x7a3d);
+    let hd_k = case.hd_k();
+    let hd_v = case.hd;
     for x in &mut inp.q {
         *x = emulate::round(Round::F16, 1.0 + uniform_f16(&mut rng, RAMP_NOISE));
     }
-    let step = RAMP_SCORES / (case.kv as f32 * (case.hd as f32).sqrt());
-    let row = case.nkv * case.hd;
+    let step = RAMP_SCORES / (case.kv as f32 * (hd_k as f32).sqrt());
+    let row = case.nkv * hd_k;
     for (j, krow) in inp.k[..case.kv * row].chunks_mut(row).enumerate() {
-        for x in krow {
+        for x in &mut *krow {
             *x = emulate::round(
                 Round::F16,
                 step * j as f32 + uniform_f16(&mut rng, RAMP_NOISE),
             );
+        }
+        if case.kind == Kind::MlaFlash {
+            inp.v[j * hd_v..][..hd_v].copy_from_slice(&krow[..hd_v]);
         }
     }
     inp

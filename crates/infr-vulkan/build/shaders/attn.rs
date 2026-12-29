@@ -792,6 +792,21 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_flash_own_bm16_hd256",
         &["-DBM_TILE=16", "-DHD_TILE=256u"],
     ),
+    // Latent-attention (MLA) 576/512 accumulator-O flash build: keys are 576 wide
+    // (kv_lora_rank + qk_rope_dim), values are the first 512 columns at row stride 576
+    // (MQA over the shared latent KV cache). WARPS_N=4 halves per-warp output accumulators
+    // to 8 tiles (12,480 B shared at BM=16, fitting every 32 KiB device).
+    (
+        "attn_flash_own",
+        "attn_flash_own_bm16_hd576_512",
+        &[
+            "-DBM_TILE=16",
+            "-DHD_K_TILE=576u",
+            "-DHD_V_TILE=512u",
+            "-DV_STRIDE_TILE=576u",
+            "-DWARPS_N_TILE=4",
+        ],
+    ),
     // In-flash KV dequantization at hd=256 (`attn_flash.dequant`): decodes GGUF block caches
     // (Q4_0/Q4_1/Q5_0/Q5_1) through the 32-wide KVstg slab inside `attn_flash_own` (BM=16,
     // 12,480 B shared — fits 32 KiB devices), skipping the f16 dequant prepass.

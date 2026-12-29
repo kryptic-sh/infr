@@ -45,7 +45,7 @@ fn backend(case: &AttnCase) -> Option<VulkanBackend> {
 /// `attn_flash.force_bm32` at `force_bm32`: `case.stem`, which names a flash case's 64-row build,
 /// or the tile the recorder takes instead of it ([`flash_routed_build`]).
 pub(super) fn expected_stem(case: &AttnCase, shared: u32, force_bm32: bool) -> String {
-    if case.family == "attn_flash" {
+    if case.family == "attn_flash" && case.kind != Kind::MlaFlash {
         flash_routed_build(case.stem, shared, case.rows, force_bm32)
     } else {
         case.stem.to_string()
@@ -255,6 +255,104 @@ fn run_online(case: &AttnCase, inp: &AttnInputs) -> Option<AttnRun> {
     Some(finish(&be, case, got))
 }
 
+/// Run the 576/512 latent-attention flash core (`Recorder::mla_flash_576_512`) directly: Q is
+/// `[rows, nh, 576]` f16, K/V share the `[cap, 576]` f16 latent cache (values read from the first
+/// 512 columns at row stride 576), output is `[rows, nh, 512]` f32.
+pub(super) fn run_mla_flash(case: &AttnCase, inp: &AttnInputs, scale: f32) -> Option<AttnRun> {
+    let be = backend(case)?;
+    if !be.caps().f16_coopmat() || be.caps().subgroup_min > 32 || 32 > be.caps().subgroup_max {
+        return Some(finish(&be, case, Vec::new()));
+    }
+    let hd_k = case.hd_k();
+    let hd_v = case.hd;
+    let bm = crate::recorder::MLA_FLASH_BM as usize;
+    let mpad = case.rows.div_ceil(bm) * bm;
+    let n_splits = case.splits();
+
+    let mut q_pad = vec![0.0f32; mpad * case.nh * hd_k];
+    q_pad[..inp.q.len()].copy_from_slice(&inp.q);
+    let q_bytes = infr_testkit::f16_bytes(&q_pad);
+    let k_bytes = infr_testkit::f16_bytes(&inp.k);
+
+    let q_buf = be
+        .alloc(q_bytes.len(), BufferUsage::Activations)
+        .expect("alloc q");
+    be.upload(q_buf.as_ref(), &q_bytes).expect("upload q");
+    let k_buf = be
+        .alloc(k_bytes.len(), BufferUsage::Activations)
+        .expect("alloc k");
+    be.upload(k_buf.as_ref(), &k_bytes).expect("upload k");
+    let out_buf = be
+        .alloc(mpad * case.nh * hd_v * 4, BufferUsage::Activations)
+        .expect("alloc out");
+    let pm_buf = be
+        .alloc(n_splits * mpad * case.nh * 4, BufferUsage::Activations)
+        .expect("alloc pm");
+    let pl_buf = be
+        .alloc(n_splits * mpad * case.nh * 4, BufferUsage::Activations)
+        .expect("alloc pl");
+    let po_buf = (n_splits > 1).then(|| {
+        be.alloc(
+            n_splits * mpad * case.nh * hd_v * 4,
+            BufferUsage::Activations,
+        )
+        .expect("alloc po")
+    });
+
+    // `Recorder::mla_flash_576_512` is invoked directly here, so open a precision-log op standing
+    // for it, just as `run_online` does for `Recorder::attention`.
+    let mut g = Graph::new();
+    let gq = g.input(TensorDesc::new(vec![inp.q.len()], DType::F16));
+    let gk = g.input(TensorDesc::new(vec![inp.k.len()], DType::F16));
+    let gdst = g.output(TensorDesc::new(
+        vec![case.rows * case.nh * hd_v],
+        DType::F32,
+    ));
+    let op = Op::Attention {
+        q: gq,
+        k_cache: gk,
+        v_cache: gk,
+        dst: gdst,
+        rows: case.rows as u32,
+        kv_len: case.kv as u32,
+        n_head: case.nh as u32,
+        n_kv: 1,
+        head_dim: hd_v as u32,
+        scale,
+        mask: AttnMask::Causal,
+        pos: case.pos() as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    };
+    g.push(op.clone());
+    be.precision_log().begin_op(&g, 0, &op);
+    let rec = be.recorder().expect("a recorder");
+    rec.mla_flash_576_512(
+        q_buf.as_ref(),
+        k_buf.as_ref(),
+        k_buf.as_ref(),
+        out_buf.as_ref(),
+        po_buf.as_deref(),
+        pm_buf.as_ref(),
+        pl_buf.as_ref(),
+        case.rows as u32,
+        case.kv as u32,
+        case.nh as u32,
+        case.pos() as u32,
+        scale,
+        n_splits as u32,
+    );
+    rec.finish().expect("the mla flash dispatch");
+    be.precision_log().end_op();
+
+    let mut raw = vec![0.0f32; mpad * case.nh * hd_v];
+    be.download(out_buf.as_ref(), bytemuck::cast_slice_mut(&mut raw))
+        .expect("download");
+    raw.truncate(case.rows * case.nh * hd_v);
+    Some(finish(&be, case, raw))
+}
+
 /// The inputs a case runs on, by its kind.
 pub(super) enum CaseInputs {
     Attention(AttnInputs),
@@ -264,8 +362,10 @@ pub(super) enum CaseInputs {
 pub(super) fn case_inputs(case: &AttnCase, seed: u64) -> CaseInputs {
     match case.kind {
         Kind::Mla { .. } => CaseInputs::Mla(mla_inputs(case, seed)),
-        Kind::Attention if case.ramp => CaseInputs::Attention(ramp_inputs(case, seed)),
-        Kind::Attention => CaseInputs::Attention(attn_inputs(case, seed)),
+        Kind::Attention | Kind::MlaFlash if case.ramp => {
+            CaseInputs::Attention(ramp_inputs(case, seed))
+        }
+        Kind::Attention | Kind::MlaFlash => CaseInputs::Attention(attn_inputs(case, seed)),
         Kind::Online => CaseInputs::Attention(f32_inputs(case, seed)),
     }
 }
@@ -274,6 +374,7 @@ pub(super) fn case_inputs(case: &AttnCase, seed: u64) -> CaseInputs {
 pub(super) fn run_case(case: &AttnCase, inp: &CaseInputs, scale: f32) -> Option<AttnRun> {
     match (case.kind, inp) {
         (Kind::Attention, CaseInputs::Attention(a)) => run_attention(case, a, scale),
+        (Kind::MlaFlash, CaseInputs::Attention(a)) => run_mla_flash(case, a, scale),
         (Kind::Online, CaseInputs::Attention(a)) => run_online(case, a),
         (Kind::Mla { .. }, CaseInputs::Mla(m)) => run_mla(case, m),
         _ => panic!("{}: inputs of another kind", case.label()),
@@ -340,7 +441,7 @@ fn score_run(
     got: &[f32],
 ) -> Result<Score, String> {
     let (prec, _) = check_dispatch(&run.tags, &run.stem)?;
-    let scale = scale_f32(case.hd);
+    let scale = scale_f32(case.hd_k());
     let (reference, floor, _) =
         reference_and_floor(case, inp, run.ran(), &prec, scale, f64::from(scale))?;
     let floor = reference.score(&floor).rms_ratio;
@@ -436,7 +537,7 @@ pub(super) fn run_attention_family(id: &str) {
             }
         }
         let inp = case_inputs(&case, 0x5f);
-        let Some(r) = run_case(&case, &inp, scale_f32(case.hd)) else {
+        let Some(r) = run_case(&case, &inp, scale_f32(case.hd_k())) else {
             assert!(
                 ran + skipped == 0,
                 "{id}: no device opened for `{}` after {} cases",

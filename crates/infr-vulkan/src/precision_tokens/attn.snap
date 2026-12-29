@@ -113,9 +113,11 @@ attn_flash_own
 attn_flash_own_fold
   1 const BM=64
   1 const BN=64u
-  1 const HD=128u
+  1 const HD_K=128u
+  1 const HD_V=128u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=128u
   1 const WARPS_M=64
-  1 const WARPS_N=2u
   4 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -126,9 +128,11 @@ attn_flash_own_bm16
 attn_flash_own_fold_bm16
   1 const BM=16
   1 const BN=64u
-  1 const HD=128u
+  1 const HD_K=128u
+  1 const HD_V=128u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=128u
   1 const WARPS_M=16
-  1 const WARPS_N=2u
   4 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -139,9 +143,11 @@ attn_flash_own_bm16_fa
 attn_flash_own_fold_bm16_fa
   1 const BM=16
   1 const BN=64u
-  1 const HD=128u
+  1 const HD_K=128u
+  1 const HD_V=128u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=128u
   1 const WARPS_M=16
-  1 const WARPS_N=2u
   8 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -152,9 +158,11 @@ attn_flash_own_bm16_hd256
 attn_flash_own_fold_bm16_hd256
   1 const BM=16
   1 const BN=64u
-  1 const HD=256u
+  1 const HD_K=256u
+  1 const HD_V=256u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=256u
   1 const WARPS_M=16
-  1 const WARPS_N=2u
   4 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -170,9 +178,11 @@ attn_flash_own_bm16_hd256_deq_q8_0
   1 call unpackHalf2x16
   1 const BM=16
   1 const BN=64u
-  1 const HD=256u
+  1 const HD_K=256u
+  1 const HD_V=256u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=256u
   1 const WARPS_M=16
-  1 const WARPS_N=2u
   4 coopmat float
   5 coopmat float16_t
   5 ctor float16_t
@@ -183,10 +193,26 @@ attn_flash_own_bm16_hd256_fa
 attn_flash_own_fold_bm16_hd256_fa
   1 const BM=16
   1 const BN=64u
-  1 const HD=256u
+  1 const HD_K=256u
+  1 const HD_V=256u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=256u
   1 const WARPS_M=16
-  1 const WARPS_N=2u
   8 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_own_bm16_hd576_512
+  1 const BM=16
+  1 const BN=64u
+  1 const HD_K=576u
+  1 const HD_V=512u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=576u
+  1 const WARPS_M=16
+  4 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
   1 qual precise
@@ -196,9 +222,11 @@ attn_flash_own_bm32
 attn_flash_own_fold_bm32
   1 const BM=32
   1 const BN=64u
-  1 const HD=128u
+  1 const HD_K=128u
+  1 const HD_V=128u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=128u
   1 const WARPS_M=32
-  1 const WARPS_N=2u
   4 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -209,9 +237,11 @@ attn_flash_own_bm32_fa
 attn_flash_own_fold_bm32_fa
   1 const BM=32
   1 const BN=64u
-  1 const HD=128u
+  1 const HD_K=128u
+  1 const HD_V=128u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=128u
   1 const WARPS_M=32
-  1 const WARPS_N=2u
   8 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -222,9 +252,11 @@ attn_flash_own_fa
 attn_flash_own_fold_fa
   1 const BM=64
   1 const BN=64u
-  1 const HD=128u
+  1 const HD_K=128u
+  1 const HD_V=128u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=128u
   1 const WARPS_M=64
-  1 const WARPS_N=2u
   8 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -234,9 +266,11 @@ attn_flash_own_fold_fa
 attn_flash_own_fold_bm16_hd64
   1 const BM=16
   1 const BN=64u
-  1 const HD=64u
+  1 const HD_K=64u
+  1 const HD_V=64u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=64u
   1 const WARPS_M=16
-  1 const WARPS_N=2u
   4 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -246,9 +280,11 @@ attn_flash_own_fold_bm16_hd64
 attn_flash_own_fold_bm16_hd64_fa
   1 const BM=16
   1 const BN=64u
-  1 const HD=64u
+  1 const HD_K=64u
+  1 const HD_V=64u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=64u
   1 const WARPS_M=16
-  1 const WARPS_N=2u
   8 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -258,9 +294,11 @@ attn_flash_own_fold_bm16_hd64_fa
 attn_flash_own_fold_bm32_hd256
   1 const BM=32
   1 const BN=64u
-  1 const HD=256u
+  1 const HD_K=256u
+  1 const HD_V=256u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=256u
   1 const WARPS_M=32
-  1 const WARPS_N=2u
   4 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -270,9 +308,11 @@ attn_flash_own_fold_bm32_hd256
 attn_flash_own_fold_bm32_hd256_fa
   1 const BM=32
   1 const BN=64u
-  1 const HD=256u
+  1 const HD_K=256u
+  1 const HD_V=256u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=256u
   1 const WARPS_M=32
-  1 const WARPS_N=2u
   8 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -282,9 +322,11 @@ attn_flash_own_fold_bm32_hd256_fa
 attn_flash_own_fold_bm32_hd64
   1 const BM=32
   1 const BN=64u
-  1 const HD=64u
+  1 const HD_K=64u
+  1 const HD_V=64u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=64u
   1 const WARPS_M=32
-  1 const WARPS_N=2u
   4 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -294,9 +336,11 @@ attn_flash_own_fold_bm32_hd64
 attn_flash_own_fold_bm32_hd64_fa
   1 const BM=32
   1 const BN=64u
-  1 const HD=64u
+  1 const HD_K=64u
+  1 const HD_V=64u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=64u
   1 const WARPS_M=32
-  1 const WARPS_N=2u
   8 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -306,9 +350,11 @@ attn_flash_own_fold_bm32_hd64_fa
 attn_flash_own_fold_hd256
   1 const BM=64
   1 const BN=64u
-  1 const HD=256u
+  1 const HD_K=256u
+  1 const HD_V=256u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=256u
   1 const WARPS_M=64
-  1 const WARPS_N=2u
   4 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -318,9 +364,11 @@ attn_flash_own_fold_hd256
 attn_flash_own_fold_hd256_fa
   1 const BM=64
   1 const BN=64u
-  1 const HD=256u
+  1 const HD_K=256u
+  1 const HD_V=256u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=256u
   1 const WARPS_M=64
-  1 const WARPS_N=2u
   8 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -330,9 +378,11 @@ attn_flash_own_fold_hd256_fa
 attn_flash_own_fold_hd64
   1 const BM=64
   1 const BN=64u
-  1 const HD=64u
+  1 const HD_K=64u
+  1 const HD_V=64u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=64u
   1 const WARPS_M=64
-  1 const WARPS_N=2u
   4 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
@@ -342,9 +392,11 @@ attn_flash_own_fold_hd64
 attn_flash_own_fold_hd64_fa
   1 const BM=64
   1 const BN=64u
-  1 const HD=64u
+  1 const HD_K=64u
+  1 const HD_V=64u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=64u
   1 const WARPS_M=64
-  1 const WARPS_N=2u
   8 coopmat float
   7 coopmat float16_t
   2 ctor float16_t

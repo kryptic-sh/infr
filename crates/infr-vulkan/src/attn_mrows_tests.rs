@@ -447,8 +447,26 @@ pub mod tests {
         }
     }
 
+    /// The seed of one case's input stream: `seed`, shape `(nh, nkv, hd)`, `rows`, and `kv_len`
+    /// mixed together so distinct cases do not read shifted slices of one stream.
+    pub fn case_seed(
+        seed: u64,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        rows: usize,
+        kv_len: usize,
+    ) -> u64 {
+        [nh, nkv, hd, rows, kv_len]
+            .into_iter()
+            .fold(seed, |mixed, v| {
+                rngr::SplitMix64::new(mixed ^ v as u64).next_u64()
+            })
+    }
+
     /// Noisy f16-exact Q, K and V with no planted key: Q and K normal with
-    /// `std_q * std_k = SCORE_STD`, V normal around `V_MEAN`.
+    /// `std_q * std_k = SCORE_STD`, V normal around `V_MEAN`. Mixes `seed` with the case
+    /// geometry via [`case_seed`] so each case draws an independent stream.
     pub fn noisy_inputs(
         rows: usize,
         kv_len: usize,
@@ -457,7 +475,7 @@ pub mod tests {
         hd: usize,
         seed: u64,
     ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-        let mut rng = Rng::new(seed);
+        let mut rng = Rng::new(case_seed(seed, nh, nkv, hd, rows, kv_len));
         let std_qk = SCORE_STD.sqrt();
         let mut draw = |n: usize, mean: f64, std: f64| -> Vec<f32> {
             (0..n)
@@ -696,6 +714,46 @@ pub mod tests {
             assert!(e.starts_with("sg kv 512, case 1: cannot pool"), "{e}");
         }
         assert!(pool("x", Against::PerRow, &[]).is_err());
+    }
+
+    #[test]
+    fn noisy_inputs_uses_distinct_streams_for_distinct_case_geometries() {
+        use std::collections::HashSet;
+
+        let mut seeds = HashSet::new();
+        let mut count = 0;
+        for &(nh, nkv, hd) in SHAPES {
+            for &rows in PAIR_ROWS {
+                for &kv_len in PAIR_KV_LENS {
+                    for &seed in PAIR_SEEDS {
+                        seeds.insert(case_seed(seed, nh, nkv, hd, rows, kv_len));
+                        count += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(seeds.len(), count);
+        assert_ne!(
+            case_seed(1, 32, 8, 128, 2, 16),
+            case_seed(1, 16, 8, 128, 4, 16)
+        );
+        assert_ne!(
+            case_seed(1, 16, 8, 128, 3, 16),
+            case_seed(1, 16, 8, 64, 3, 16)
+        );
+
+        let (q_r2, k_r2, v_r2) = noisy_inputs(2, 16, 16, 8, 4, 1);
+        let (q_r3, k_r3, v_r3) = noisy_inputs(3, 16, 16, 8, 4, 1);
+        assert_ne!(q_r2, q_r3[..q_r2.len()]);
+        assert_ne!(k_r2, k_r3);
+        assert_ne!(v_r2, v_r3);
+
+        let (q_32_2, k_32_2, v_32_2) = noisy_inputs(2, 16, 32, 8, 4, 1);
+        let (q_16_4, k_16_4, v_16_4) = noisy_inputs(4, 16, 16, 8, 4, 1);
+        assert_eq!(q_32_2.len(), q_16_4.len());
+        assert_ne!(q_32_2, q_16_4);
+        assert_ne!(k_32_2, k_16_4);
+        assert_ne!(v_32_2, v_16_4);
     }
 
     /// Rows-batched split-K attention against the per-row split-K pass, on noisy inputs with

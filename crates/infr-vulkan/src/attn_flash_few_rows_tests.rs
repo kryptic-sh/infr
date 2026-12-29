@@ -109,10 +109,9 @@
 //! The pooled checks are per build and depth because the builds see the same inputs and the same
 //! per-row run, so their statistics are the same measurement and pooling them would count it once
 //! per build. The cases of one build draw independent inputs, each case's stream seeded from the
-//! seed, shape, rows and depth together ([`case_seed`]; `noisy_inputs` seeded by the seed alone
-//! reads shifted slices of one stream), so they pool as independent z scores (their sum over the
-//! square root of their number). The warp build runs the same inputs as the subgroup-row one and,
-//! in this test, is held to its bits instead; in the planted test it keeps its own bound check. A
+//! seed, shape, rows and depth together (by `noisy_inputs` via `case_seed`), so they pool as
+//! independent z scores (their sum over the square root of their number). The warp build runs
+//! the same inputs as the subgroup-row one and, in this test, is held to its bits instead; in the planted test it keeps its own bound check. A
 //! single wrong non-dominant key is below the second test's bound by design (one key's weight is of
 //! order one over the keys); the first test is the one that sees a shifted mask, the second the one
 //! that sees a drifting sum.
@@ -167,14 +166,6 @@ mod tests {
     /// cases, whose t is close to Gaussian, sit far under theirs. No t quantile is computed here.
     fn case_sigmas(cases: usize) -> f64 {
         (2.0 * (cases as f64 / FAMILY_ALPHA).ln()).sqrt()
-    }
-
-    /// The seed of one case's input stream: the seed, shape, rows and depth mixed together, so
-    /// cases do not read shifted slices of one stream (`noisy_inputs` is seeded by `seed` alone).
-    fn case_seed(seed: u64, nh: usize, nkv: usize, rows: usize, kv_len: usize) -> u64 {
-        [nh, nkv, rows, kv_len].into_iter().fold(seed, |mixed, v| {
-            rngr::SplitMix64::new(mixed ^ v as u64).next_u64()
-        })
     }
 
     /// A directed round is off by up to an ulp where rounding to nearest is off by half of one.
@@ -741,14 +732,7 @@ mod tests {
         seed: u64,
     ) -> NoisyCase {
         let tag = format!("rows={rows} kv={kv_len} nh={nh}/{nkv} seed={seed}");
-        let x = noisy_inputs(
-            rows,
-            kv_len,
-            nh,
-            nkv,
-            hd,
-            case_seed(seed, nh, nkv, rows, kv_len),
-        );
+        let x = noisy_inputs(rows, kv_len, nh, nkv, hd, seed);
         let xs = (&x.0[..], &x.1[..], &x.2[..]);
         let want = reference(xs, rows, kv_len, nh, nkv, hd);
         let (got_p, dispatched) = run_route(be, Route::PerRowBda, xs, rows, kv_len, nh, nkv, hd);

@@ -19,7 +19,6 @@
 // mul_mat_vec_q.comp; see native_gemv_mrow.comp for why the m=1 native_gemv keeps its tree.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
-#include "wave64.glsl"
 
 #define P_SG_DEFAULT 32
 #define P_WARPS_DEFAULT 2

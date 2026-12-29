@@ -10,7 +10,6 @@
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_KHR_shader_subgroup_basic : require
-#include "wave64.glsl"
 // -DFRESH_ACC (the `_fa` build, `gemm.coopmat_fresh_acc`): each BK k-tile accumulates into zeroed
 // tile accumulators added into acc00..acc11 in f32 after the tile; see native_gemm_warp.comp's
 // FRESH_ACC.

@@ -33,7 +33,8 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_KHR_shader_subgroup_basic : require
-#include "wave64.glsl"
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_clustered : require
 #if defined(KV_Q8_PLANAR) && !defined(DEQUANT)
 #error "attn_flash_partial.comp: KV_Q8_PLANAR requires DEQUANT"
 #endif

@@ -203,7 +203,7 @@ pub(super) fn probe_features(
             .map_err(|e| be(format!("{e} — falling back to another backend")))?;
         (mode, probe)
     };
-    let wave64 = matches!(sg_mode, crate::caps::SubgroupMode::Wave64 { .. });
+    let wave64 = sg_mode.is_wave64();
     // i8 (int8) shader storage/math — the same `shaderFloat16Int8` feature struct carries it.
     let has_int8 = chain.shader_f16_int8 && f16_feat.shader_int8 != 0;
     // Extension presence alone doesn't guarantee the FEATURE bit (a driver may advertise

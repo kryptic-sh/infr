@@ -156,7 +156,7 @@ impl TuningReport {
             d.arch,
             d.driver.as_deref().unwrap_or("driver unreported"),
             if d.integrated { ", integrated" } else { "" },
-            if d.wave64 { ", wave64 emulation" } else { "" },
+            if d.wave64 { ", wave64" } else { "" },
             self.match_key(),
             self.hash(),
         );
@@ -206,7 +206,7 @@ impl TuningReport {
             d.arch,
             d.driver.as_deref().unwrap_or("driver unreported"),
             if d.integrated { ", integrated" } else { "" },
-            if d.wave64 { ", wave64 emulation" } else { "" },
+            if d.wave64 { ", wave64" } else { "" },
         );
         let mut out = format!(
             "device = {}\nmatch = {}\nhash = {}\n",

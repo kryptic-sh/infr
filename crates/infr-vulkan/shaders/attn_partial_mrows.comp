@@ -19,7 +19,6 @@
 #if SG != 16 && SG != 32
 #error "SG must be 16 or 32"
 #endif
-#include "wave64.glsl"
 #define P_SG_DEFAULT SG
 #define P_WARPS_DEFAULT (64 / SG)
 #include "params.glsl"

@@ -74,7 +74,6 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
-#include "wave64.glsl"
 #define P_SG_DEFAULT 32
 #define P_WARPS_DEFAULT 2
 #include "params.glsl"

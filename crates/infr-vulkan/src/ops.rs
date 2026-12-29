@@ -16,7 +16,7 @@ use super::as_vk_buf;
 use super::{VulkanBackend, be};
 
 pub use crate::compute_kernel::{ComputeKernel, destroy_compute_kernel, try_make_compute_kernel};
-pub use crate::subgroup::{SubgroupPin, WAVE64_SPEC_ID, WAVE64_WIDTH, subgroup_pin};
+pub use crate::subgroup::{SubgroupPin, WAVE64_WIDTH, subgroup_pin};
 
 #[cfg(test)]
 thread_local! {

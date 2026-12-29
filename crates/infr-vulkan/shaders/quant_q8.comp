@@ -50,7 +50,6 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
-#include "wave64.glsl"
 
 #define QUANT_Q8_BLOCKS_PER_WG 8u
 #define QUANT_Q8_HI_RATIO 16.0

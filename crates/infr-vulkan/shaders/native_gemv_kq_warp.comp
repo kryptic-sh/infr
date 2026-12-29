@@ -17,7 +17,6 @@
 #endif
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
-#include "wave64.glsl"
 
 #ifndef NR
 #define NR 2

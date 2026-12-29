@@ -27,7 +27,6 @@
 #error "lightning_indexer.comp: TOPK_MASK cannot be combined with CAND_SRC or CAND_DST"
 #endif
 
-#include "wave64.glsl"
 
 #define P_SG_DEFAULT 32
 #define P_WARPS_DEFAULT 8

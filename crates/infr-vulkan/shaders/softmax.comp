@@ -11,7 +11,6 @@
 // only a tiny 4-byte host `upload` between calls, no push-constant/plan change.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
-#include "wave64.glsl"
 
 #define P_SG_DEFAULT 32
 #define P_WARPS_DEFAULT 8

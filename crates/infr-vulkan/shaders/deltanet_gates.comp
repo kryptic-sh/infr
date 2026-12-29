@@ -6,7 +6,6 @@
 // (which left 31 lanes idle). Out-of-range lanes (t >= c) feed 0 into the scan and skip the store.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
-#include "wave64.glsl"
 
 #define P_SG_DEFAULT 32
 #include "params.glsl"

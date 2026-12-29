@@ -25,7 +25,6 @@
 #ifdef K16
 #extension GL_KHR_shader_subgroup_clustered : require
 #endif
-#include "wave64.glsl"
 
 #ifndef NR
 #define NR 2

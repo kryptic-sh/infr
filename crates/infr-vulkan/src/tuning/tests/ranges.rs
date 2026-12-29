@@ -176,14 +176,14 @@ fn attn_mrows_subgroup_16_falls_back_where_it_cannot_be_pinned() {
         ("intel-rplu-igpu-anv", 16),
         ("intel-arc-a770-anv", 16),
         ("mx550-nvidia", 32),
-        ("rx580-gcn-radv", 32),
+        ("rx580-gcn-radv", 64),
         ("unknown", 32),
     ] {
         let r = ask(&fixture(id));
         assert_eq!(r.tuning.attn_mrows_subgroup, want, "{id}");
         let (v, src) = value_of(&r, "attn_mrows.subgroup");
         assert_eq!(v, want.to_string(), "{id}");
-        assert_eq!(src.contains("cannot pin 16"), want == 32, "{id}: {src}");
+        assert_eq!(src.contains("cannot pin 16"), want != 16, "{id}: {src}");
         let plain = resolve_with(&fixture(id), &Config::default(), &[], None).unwrap();
         let plain_want = if fixture(id).wave64 { 64 } else { 32 };
         assert_eq!(plain.tuning.attn_mrows_subgroup, plain_want, "{id}");
@@ -231,11 +231,11 @@ fn attn_mrows_subgroup_16_falls_back_where_it_cannot_be_pinned() {
     let mut wave64 = fixture("intel-rplu-igpu-anv");
     wave64.wave64 = true;
     let r = ask(&wave64);
-    assert_eq!(r.tuning.attn_mrows_subgroup, 32, "wave64");
+    assert_eq!(r.tuning.attn_mrows_subgroup, 64, "wave64");
     let (v, src) = value_of(&r, "attn_mrows.subgroup");
-    assert_eq!(v, "32", "wave64");
+    assert_eq!(v, "64", "wave64");
     assert!(
-        src.contains("wave64 path") && src.contains("cannot pin 16"),
+        src.contains("native wave64") && src.contains("cannot pin 16"),
         "wave64: {src}"
     );
 }

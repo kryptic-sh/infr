@@ -75,7 +75,7 @@ fn strip_comments(src: &str) -> String {
     out
 }
 
-/// A subgroup builtin, a `subgroup*(` operation, or one of `wave64.glsl`'s `w64_*(` wrappers.
+/// A subgroup builtin or a `subgroup*(` operation.
 fn uses_subgroup_ops(code: &str) -> bool {
     if code.contains("gl_Subgroup") || code.contains("gl_NumSubgroups") {
         return true;
@@ -94,7 +94,7 @@ fn uses_subgroup_ops(code: &str) -> bool {
             before_ok && ident_end > 0 && tail[ident_end..].trim_start().starts_with('(')
         })
     };
-    call_after("subgroup") || call_after("w64_")
+    call_after("subgroup")
 }
 
 /// The inventory check is not vacuous: a class-5 assignment for a kernel that uses subgroup

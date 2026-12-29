@@ -8,7 +8,6 @@
 //
 // One 256-thread workgroup per `(row, head)` pair (`dispatch_wide`), subgroup-first block max-pool
 // and top-k reductions via `wave64.glsl`, coalesced 128-bit/32-bit f16 key loads, and sub-32 KB LDS.
-#include "wave64.glsl"
 #include "shared_limits.glsl"
 
 #define P_SG_DEFAULT 32

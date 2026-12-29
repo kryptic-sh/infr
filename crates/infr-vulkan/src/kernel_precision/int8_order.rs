@@ -535,21 +535,21 @@ fn as_read(s: &Stored, rows: usize, k: usize) -> Vec<Quantized> {
 // ─── the GEMVs ────────────────────────────────────────────────────────────────────────────────
 
 /// The width an unpinned compute pipeline of the GEMVs' 64 threads runs at on `be`'s driver:
-/// `wave64_probe` widened to that workgroup, writing `gl_SubgroupSize`. A probe of the driver's
-/// pick, not read from the GEMV's own pipeline.
+/// `spec_probe` widened to a literal 64-thread workgroup, writing `gl_SubgroupSize`. A probe of
+/// the driver's pick, not read from the GEMV's own pipeline.
 fn unpinned_width(be: &VulkanBackend) -> u32 {
     let spv = edited(
-        "wave64_probe",
-        &[
-            ("local_size_x = 32,", "local_size_x = 64,"),
-            ("= subgroupAdd(1u);", "= gl_SubgroupSize;"),
-        ],
+        "spec_probe",
+        &[(
+            "#include \"params.glsl\"",
+            "layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;\nconst uint P_ROWS = 1u;",
+        )],
     );
-    let kernel = be.kernel("wave64_probe_width_planted", &spv, 1, 0);
+    let kernel = be.kernel("spec_probe_width_planted", &spv, 1, 0);
     let out = be
-        .run_kernel(kernel, &[], 64 * 3, &[], 1)
+        .run_kernel(kernel, &[], 64 * 5, &[], 1)
         .expect("run the width probe");
-    out[1].to_bits()
+    out[0].to_bits()
 }
 
 /// What one build's cases showed.

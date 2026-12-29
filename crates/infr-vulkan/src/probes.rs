@@ -60,52 +60,6 @@ pub fn probe_uma_overflow_type(mp: &vk::PhysicalDeviceMemoryProperties) -> Optio
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {
-    /// Dispatch `wave64_probe.comp` once and return its readback (see
-    /// [`crate::caps::check_wave64_layout`] for what the words mean). Built through the fallible
-    /// kernel path, outside the kernel cache, and torn down immediately.
-    pub(crate) fn run_wave64_probe(&self) -> Result<Vec<u32>> {
-        let k = crate::ops::try_make_compute_kernel(
-            &self.shared.device,
-            self.shared.pipeline_cache,
-            "wave64_probe",
-            crate::kernels::wave64_probe_spv(),
-            1,
-            0,
-            None,
-            self.shared.push_descriptor.is_some(),
-            self.kernel_limits(),
-            false,
-            self.shared.wave64,
-        )?;
-        let words = crate::caps::WAVE64_PROBE_INVOCATIONS * 3;
-        let run = || -> Result<Vec<u32>> {
-            let dst = self.alloc(words * 4, BufferUsage::Readback)?;
-            let vk_bufs = [as_vk_buf(dst.as_ref())?.buffer];
-            let binding = self.eager_bind(&k, &vk_bufs)?;
-            let shared = &self.shared;
-            // SAFETY: `cmd` is recording (`one_shot`, which waits for it); the pipeline, its layout
-            // and the bound set are `k`'s on this device, and the buffers bound outlive the wait.
-            self.one_shot(|cmd| unsafe {
-                shared
-                    .device
-                    .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, k.pipeline);
-                binding.bind(cmd, k.pipeline_layout);
-                shared.device.cmd_dispatch(cmd, 1, 1, 1);
-            })?;
-            let mut got = vec![0u8; words * 4];
-            self.download(dst.as_ref(), &mut got)?;
-            Ok(bytemuck::cast_slice(&got).to_vec())
-        };
-        let res = run();
-        // A probe whose wait failed may still be running this pipeline (see `gpu_wait`).
-        if !self.shared.poisoned() {
-            // SAFETY: built above on this device and never cached; its only submissions were
-            // waited for (a wait that failed poisons the backend), and `k` ends here.
-            unsafe { crate::ops::destroy_compute_kernel(&self.shared.device, &k) };
-        }
-        res
-    }
-
     /// Declare round-to-nearest-even on f16 kernels only where the driver does not already do it.
     ///
     /// SPIR-V leaves f32→f16 conversion rounding to the implementation, and AMD's proprietary

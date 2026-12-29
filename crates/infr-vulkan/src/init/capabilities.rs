@@ -145,7 +145,7 @@ pub(super) fn probe_support(
     // The subgroup width itself was settled by the feature queries (`sg_mode`).
     check_required_features(has_int8, has_full_sg)?;
     match sg_mode {
-        crate::caps::SubgroupMode::Native => {}
+        crate::caps::SubgroupMode::Native { width: 32, .. } => {}
         crate::caps::SubgroupMode::Narrow {
             width: 4,
             forced: false,
@@ -167,15 +167,21 @@ pub(super) fn probe_support(
             "[infr] kernels.vulkan.subgroup_width={width}: forcing {width}-lane subgroups on a \
              wider device (testing only)"
         ),
-        crate::caps::SubgroupMode::Wave64 { forced: false } => tracing::info!(
-            "[infr] wave64-only device: running converted kernels natively at 64 lanes and \
-             unconverted kernels on 32-lane virtual subgroups; cooperative-matrix tiers off"
+        crate::caps::SubgroupMode::Native {
+            width: 64,
+            forced: false,
+        } => tracing::info!(
+            "[infr] wave64-only device: running subgroup kernels natively at 64 lanes; \
+             cooperative-matrix tiers off"
         ),
-        crate::caps::SubgroupMode::Wave64 { forced: true } => tracing::warn!(
-            "[infr] kernels.vulkan.force_wave64 / subgroup_width=64: running converted kernels \
-             natively at 64 lanes and unconverted kernels on 32-lane virtual subgroups (testing \
-             only); cooperative-matrix tiers off"
+        crate::caps::SubgroupMode::Native {
+            width: 64,
+            forced: true,
+        } => tracing::warn!(
+            "[infr] kernels.vulkan.force_wave64 / subgroup_width=64: forcing native 64-lane \
+             subgroups on a 32-capable device (testing only); cooperative-matrix tiers off"
         ),
+        crate::caps::SubgroupMode::Native { .. } => {}
     }
 
     // ── integrated GPU + compute-unit count ───────────────────────────────────────────────
@@ -195,8 +201,8 @@ pub(super) fn probe_support(
     // f32), reduced to ONE tile by `caps::select_f16_coopmat_shape` (see the shape notes
     // above). The capability masks (`kernels.vulkan.f16` / `coopmat`) and wave64 drop the
     // tier here: f16 is a coopmat prerequisite, so `!f16` ⇒ NO coopmat too — preserve that
-    // AND, it is not a bug. A cooperative matrix spans the whole subgroup, so `wave64.glsl`'s
-    // 32-lane halves cannot hold the fragment layout every coopmat kernel here is written for.
+    // AND, it is not a bug. A cooperative matrix spans the whole subgroup, and every coopmat
+    // kernel here is written for 32-lane (or 16-lane) subgroups rather than 64-lane waves.
     // The tile is picked twice: without the 8x8x16 opt-in for the tuning facts (only a
     // 16x16x16 tile sets `matrix_units`, so the opt-in cannot move them), then with the
     // resolved `gemm.cm8` below, which is the tile the device is created with.
@@ -237,7 +243,7 @@ pub(super) fn probe_support(
         compute_units,
         subgroup_min,
         subgroup_max,
-        wave64: matches!(sg_mode, crate::caps::SubgroupMode::Wave64 { .. }),
+        wave64: sg_mode.is_wave64(),
         max_shared_memory: props.limits.max_compute_shared_memory_size,
         matrix_units: f16_shape(false) == Some(infr_core::COOPMAT_TILE_16),
         dot_accelerated: device_probe.dot4x8_signed_accelerated,

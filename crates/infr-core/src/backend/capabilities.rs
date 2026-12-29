@@ -146,7 +146,7 @@ pub struct Capabilities {
     pub coopvec_f16_f32: bool,
     /// Supported subgroup-size range (`VkPhysicalDeviceSubgroupSizeControlProperties`). The Vulkan
     /// backend refuses a device that can use neither 32 nor 64: one it can pin, or its only
-    /// width. Where it can use only 64, it runs the wave64 emulation, with coopmat off; otherwise
+    /// width. Where it can use only 64, it runs native wave64, with coopmat off; otherwise
     /// it runs at 32, and another width for the kernels that take one (see `sg_pref` and
     /// `gemv_sg.width`). `(0, 0)` = a backend that pins none (CPU, Metal). A wave64-only device
     /// (AMD GCN) reports `(64, 64)`, and so does any device run with the

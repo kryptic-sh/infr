@@ -2571,11 +2571,7 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
-        stems: &[
-            Stem::Prefix("bw_"),
-            Stem::Exact("spec_probe"),
-            Stem::Prefix("wave64_"),
-        ],
+        stems: &[Stem::Prefix("bw_"), Stem::Exact("spec_probe")],
         unit: None,
         allowed: &[],
         narrow: &[],

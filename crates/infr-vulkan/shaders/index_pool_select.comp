@@ -11,7 +11,6 @@
 //
 // One 256-thread workgroup per query row; subgroup-first reductions via `wave64.glsl` with tiny
 // shared memory (264 bytes). Push-constant layout is identical across plain and `-DTAIL_IDXS`.
-#include "wave64.glsl"
 
 #define P_SG_DEFAULT 32
 #define P_WARPS_DEFAULT 8

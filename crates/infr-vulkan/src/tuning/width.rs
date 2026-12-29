@@ -4,7 +4,6 @@
 use super::families::{Param, Value};
 use super::{DeviceFacts, Tuning};
 use crate::ops::WAVE64_WIDTH;
-use crate::spec::EMULATED_WIDTH;
 
 /// One `params.glsl` family's width parameter.
 struct Width {
@@ -89,21 +88,20 @@ pub(super) fn follow<'a>(
 }
 
 /// Whether the device `f` describes can run the value `v` of `p`: a width of a `params.glsl`
-/// kernel is pinned, so it must be in the device's subgroup range, or on the wave64 path the
-/// emulated or the whole width. Every other parameter passes.
+/// kernel is pinned, so it must be in the device's subgroup range, or on native wave64 the whole
+/// 64-lane wave. Every other parameter passes.
 pub(super) fn check(p: &Param, f: &DeviceFacts, v: &Value) -> Result<(), String> {
     if width_of(p).is_none() {
         return Ok(());
     }
     let width = v.u32();
     if f.wave64 {
-        // The path pins 64; a kernel at the emulated width runs inside it.
-        if width == WAVE64_WIDTH || width == EMULATED_WIDTH {
+        if width == WAVE64_WIDTH {
             return Ok(());
         }
         return Err(format!(
-            "asks for {width} lanes, but this device runs the wave64 path, which takes \
-             {EMULATED_WIDTH} (emulated) or {WAVE64_WIDTH}"
+            "asks for {width} lanes, but this device runs native wave64, which only takes \
+             {WAVE64_WIDTH}"
         ));
     }
     if f.subgroup_min <= width && width <= f.subgroup_max {

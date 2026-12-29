@@ -7,7 +7,6 @@
 #ifdef Q8_CACHE
 // The Q8 path quantizes each 32-element head block with `subgroupMax` (or `subgroupClusteredMax`
 // at `P_SG > 32`) via `params.glsl`.
-#include "wave64.glsl"
 #if !defined(KV_BDA)
 #error "Q8_CACHE requires KV_BDA (the planar Q8 cache is written by device address)"
 #endif

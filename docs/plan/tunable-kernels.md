@@ -17,9 +17,11 @@ quantizers), S8 (Class 2 batch C DeltaNet/KDA small-workgroup kernels), S11
 (Class 3 attention split family), S14 (narrower-width devices `8`/`16`, opt-in
 `4`, and `kernels.vulkan.subgroup_width` override), S15/S16 (native
 subgroup-width dispatch across all converted `C1` `params.glsl` kernels and
-hardware-matched per-family defaults), and about half of S13 are built
-(`docs/kernel-tuning.md`, `crates/infr-vulkan/src/tuning/`). What is below is
-left; S10 moved to [reference-kernels](reference-kernels.md).
+hardware-matched per-family defaults), S17 (Wave 5 final cleanup: removed
+`wave64.glsl`, `W64`, `SubgroupMode::Wave64`, and `wave64_probe` so every
+subgroup kernel runs natively at its specialized width), and about half of S13
+are built (`docs/kernel-tuning.md`, `crates/infr-vulkan/src/tuning/`). What is
+below is left; S10 moved to [reference-kernels](reference-kernels.md).
 
 ## Every subgroup width (owner, 2026-12-22)
 
@@ -321,13 +323,17 @@ on narrower-only devices (`4`, `8`, `16`). Verified by `tuning::tests` across
 all 13 checked-in fixtures (only `rx580-gcn-radv` moves to `64`) and synthetic
 narrow-16/8/4 fixtures.
 
-**S17: remove the wave64 emulation.** Once every subgroup kernel a wave64-only
-device can reach has a native 64-lane form: delete `wave64.glsl`, `W64`,
-`SubgroupMode::Wave64` and `wave64_probe`, and make `force_wave64` pin
-native 64. What a kernel gets wrong at 64 is fixed, not sent back to 32. Checks:
-a CPU test that, for each fixture and width, every reachable subgroup kernel's
-pinned width is the width it was specialized for; the tolerance gate with 64
-forced on the RX 7900 XTX and Raphael.
+**S17 (Done): remove the wave64 emulation.** Deleted `shaders/wave64.glsl`,
+`shaders/wave64_probe.comp`, `WAVE64_SPEC_ID` (`W64`), `EMULATED_WIDTH`,
+`SubgroupMode::Wave64`, `check_wave64_layout`, and `run_wave64_probe`.
+`params.glsl` now declares the subgroup extensions directly; the remaining 16
+Class-4 cooperative-matrix `.comp` shaders and `kv_q8_store.glsl` no longer
+include `wave64.glsl`; `SubgroupMode::Native { width: 64, forced }` handles
+wave64-only devices and `force_wave64` / `subgroup_width=64` natively at 64
+lanes. `spec_tests` and `subgroup_kernels_are_wave64_safe` verify that every
+non-coopmat subgroup kernel is either `params.glsl`-specialized (with its pinned
+width equal to its specialized width and 64-aligned at `P_SG = 64`) or
+width-agnostic. Live RX 7900 XTX RADV parity verified via `params_wave_parity`.
 
 Class 4 gets no slice: its tile shapes stay builds, and the host's choice among
 them becomes a variant parameter in the table (S1, S10).

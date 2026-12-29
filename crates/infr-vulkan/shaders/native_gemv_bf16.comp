@@ -36,7 +36,6 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_control_flow_attributes : require
 #ifndef USE_SGROT
-#include "wave64.glsl"
 #endif
 #if defined(FMT_F16) && (defined(USE_BF16_DOT) || defined(USE_SGROT))
 #error "FMT_F16 has no USE_BF16_DOT or USE_SGROT build"

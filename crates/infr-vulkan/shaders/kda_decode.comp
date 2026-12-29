@@ -12,7 +12,6 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
-#include "wave64.glsl"
 #include "kda_gate.glsl"
 
 #define P_SG_DEFAULT 32

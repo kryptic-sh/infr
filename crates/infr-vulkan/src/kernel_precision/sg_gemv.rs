@@ -19,7 +19,7 @@ use super::elementwise::backend;
 use super::{Lcg, X_DECADES, reference_n};
 use crate::VulkanBackend;
 use crate::precision::F32_LINEAR;
-use crate::spec::{EMULATED_WIDTH, KernelParams};
+use crate::spec::KernelParams;
 use crate::spec_tests::tests::backend_at_width;
 use crate::work::{Family, Split};
 use infr_core::backend::BufferUsage;
@@ -288,7 +288,7 @@ fn rows_and_the_emulation_leave_the_output_bits_alone() {
     }
     let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
     let pinnable = |width: u32| backend_at_width(width, false).is_some();
-    let (mut emulated_compared, mut wave64_default_compared) = (false, false);
+    let mut wave64_default_compared = false;
     for res in [false, true] {
         for shape in SHAPES {
             // `pin_width` false leaves `gemv_sg.width` at its default.
@@ -323,18 +323,7 @@ fn rows_and_the_emulation_leave_the_output_bits_alone() {
                     );
                 }
                 let wave64 = backend_at_width(width, true).is_some();
-                if width == EMULATED_WIDTH && wave64 {
-                    for &b in group {
-                        assert_eq!(
-                            out(b, true, true),
-                            first,
-                            "{shape:?} res={res} rows {}: the emulation moved bits",
-                            b.rows
-                        );
-                    }
-                    emulated_compared = true;
-                }
-                // The wave64 path's default is the 64-lane kernel.
+                // The wave64 path's default is the native 64-lane kernel.
                 if width == 64 && wave64 {
                     for &b in group {
                         assert_eq!(
@@ -355,8 +344,7 @@ fn rows_and_the_emulation_leave_the_output_bits_alone() {
         "the wave64 default was compared wherever 64 can be pinned"
     );
     say!(
-        "rows leave the bits alone; compared on the wave64 path: emulated 32 {emulated_compared}, \
-         default 64 {wave64_default_compared}"
+        "rows leave the bits alone; compared on the wave64 path: default 64 {wave64_default_compared}"
     );
 }
 

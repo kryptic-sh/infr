@@ -14,9 +14,11 @@ found on Metal and Intel; check it for a kernel on any backend.
   across subgroups through a tiny `shared` staging array (`part[NSGMAX]`), or
   use a zero-barrier single-warp workgroup when one subgroup covers the work.
   Avoid full-workgroup tree reductions in shared memory.
-- Include `wave64.glsl` so every subgroup-using kernel compiles and runs cleanly
-  across subgroup widths 8, 16, 32 and 64 without hardcoding wave32 assumptions
-  (`NSGMAX`, lane/subgroup indexing and cross-subgroup merges).
+- Include `params.glsl` (defining `P_SG_DEFAULT` and, for multi-subgroup
+  workgroups, `P_WARPS_DEFAULT`) so every subgroup-using kernel compiles and
+  runs natively across subgroup widths 4, 8, 16, 32 and 64 without hardcoding
+  wave32 assumptions (`NSGMAX`, lane/subgroup indexing and cross-subgroup
+  merges).
 - Pin the pipeline's required subgroup width whenever two builds of a shader
   must agree bit for bit (for example decode and multi-row verify twins): an
   unpinned floating-point `subgroupAdd` can compile at different widths and

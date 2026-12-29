@@ -277,8 +277,8 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Set(&[4, 8, 16, 32, 64]),
         axis: Axis::None,
         doc: "lanes of the subgroup the dense subgroup GEMV's workgroup is pinned to and uses, \
-              one build serving each; a width the device cannot pin is refused, and on the wave64 \
-              path 64 is native and 32 runs the wave64.glsl emulation. Widths add the sums in \
+              one build serving each; a width the device cannot pin is refused, and on native \
+              wave64 only 64 is accepted. Widths add the sums in \
               different orders, so their outputs are not bit-identical",
         rule: "the width device.sg_pref resolves to; 64 on the wave64 path",
         default: |f, _| width::default_width(f),

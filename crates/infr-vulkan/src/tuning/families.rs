@@ -118,13 +118,12 @@ pub fn in_use(p: &Param, f: &DeviceFacts, v: &Value) -> Option<(Value, String)> 
     if is_sg_pin {
         let width = v.u32();
         if f.wave64 {
-            // On the wave64 path, 64 runs natively and 32 runs the wave64.glsl emulation.
-            // Any narrower width cannot be pinned on a wave64 device and falls back to 32.
-            if width != crate::ops::WAVE64_WIDTH && width != crate::spec::EMULATED_WIDTH {
+            // On native wave64 devices, only 64-lane subgroups are supported.
+            if width != crate::ops::WAVE64_WIDTH {
                 return Some((
-                    Value::Uint(u64::from(crate::spec::EMULATED_WIDTH)),
+                    Value::Uint(u64::from(crate::ops::WAVE64_WIDTH)),
                     format!(
-                        "{width} requested, but this device runs the wave64 path, which cannot \
+                        "{width} requested, but this device runs native wave64, which cannot \
                          pin {width}"
                     ),
                 ));

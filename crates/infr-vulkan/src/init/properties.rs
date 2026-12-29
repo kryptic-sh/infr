@@ -60,12 +60,17 @@ pub(super) fn query_properties(
     // Under `kernels.vulkan.force_wave64` the range reads [64, 64], so every tier decision
     // downstream sees what a wave64-only device would report.
     let (subgroup_min, subgroup_max) = match sg_mode {
-        crate::caps::SubgroupMode::Wave64 { forced: true } => (64, 64),
+        crate::caps::SubgroupMode::Native {
+            width: 64,
+            forced: true,
+        } => (64, 64),
         crate::caps::SubgroupMode::Narrow {
             width,
             forced: true,
         } => (width, width),
-        crate::caps::SubgroupMode::Native if subgroup_width == Some(32) => (32, 32),
+        crate::caps::SubgroupMode::Native { width: 32, .. } if subgroup_width == Some(32) => {
+            (32, 32)
+        }
         _ if has_sgsize => (
             sgsize_props.min_subgroup_size,
             sgsize_props.max_subgroup_size,

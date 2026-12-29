@@ -40,7 +40,6 @@
 #extension GL_KHR_shader_subgroup_shuffle : require
 #endif
 #if defined(Q8) || defined(HAD_SHUFFLE)
-#include "wave64.glsl"
 #endif
 #ifdef Q8
 #include "exact_div.glsl"

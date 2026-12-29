@@ -86,7 +86,7 @@ pub fn check_kernel_workgroup(
         .map(|p| p.for_stage(limits.unrequired_subgroup_size))
         .transpose()
         .map_err(|e| format!("kernel {name:?} {e}"))?;
-    if let Some(local) = crate::spirv::local_size_with(spv, &shape.constants(wave64, spv)) {
+    if let Some(local) = crate::spirv::local_size_with(spv, &shape.constants(spv)) {
         check_workgroup_size(name, local, pin.map(StagePin::width), limits)?;
     }
     Ok(pin)

@@ -13,7 +13,6 @@
 // dim % 4 == 0`), matching `rmsnorm_wide`.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
-#include "wave64.glsl"
 #include "exact_div.glsl"
 
 #define P_SG_DEFAULT 32

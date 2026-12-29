@@ -421,7 +421,7 @@ fn attn_decode_shape_matches_host() {
         );
         for sg in [8u32, 16, 32, 64] {
             let params = crate::spec::KernelParams::multi(sg, wg / sg);
-            let constants = crate::spec::Shape::Params(params).constants(false, spv);
+            let constants = crate::spec::Shape::Params(params).constants(spv);
             crate::spec::check_constants_supplied(spv, &constants).unwrap();
             assert_eq!(
                 crate::spirv::local_size_with(spv, &constants),

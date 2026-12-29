@@ -1498,18 +1498,24 @@ fn sg(min: u32, max: u32) -> SubgroupProbe {
 #[test]
 fn subgroup_mode_takes_wave64_only_where_32_cannot_be_pinned() {
     use SubgroupMode::*;
-    // RDNA [32, 64], NVIDIA [32, 32], Intel Arc [8, 32], Xe2 [16, 32]: native.
+    // RDNA [32, 64], NVIDIA [32, 32], Intel Arc [8, 32], Xe2 [16, 32]: native 32.
     for (lo, hi) in [(32, 64), (32, 32), (8, 32), (16, 32)] {
         assert_eq!(
             subgroup_mode(&sg(lo, hi), false, None),
-            Ok(Native),
+            Ok(Native {
+                width: 32,
+                forced: false
+            }),
             "[{lo}, {hi}]"
         );
     }
-    // GCN (Polaris, Vega): wave64-only.
+    // GCN (Polaris, Vega): native wave64-only.
     assert_eq!(
         subgroup_mode(&sg(64, 64), false, None),
-        Ok(Wave64 { forced: false })
+        Ok(Native {
+            width: 64,
+            forced: false
+        })
     );
     // Narrower-only devices (8 or 16 wide) are accepted natively by default.
     assert_eq!(
@@ -1596,11 +1602,20 @@ fn a_devices_only_width_needs_no_pin() {
     for force in [false, true] {
         assert_eq!(
             subgroup_mode(&fixed(64), force, None),
-            Ok(Wave64 { forced: false }),
+            Ok(Native {
+                width: 64,
+                forced: false
+            }),
             "force_wave64={force}"
         );
     }
-    assert_eq!(subgroup_mode(&fixed(32), false, None), Ok(Native));
+    assert_eq!(
+        subgroup_mode(&fixed(32), false, None),
+        Ok(Native {
+            width: 32,
+            forced: false
+        })
+    );
     assert_eq!(
         subgroup_mode(&fixed(16), false, None),
         Ok(Narrow {
@@ -1632,12 +1647,18 @@ fn force_wave64_needs_a_pinnable_64() {
     use SubgroupMode::*;
     assert_eq!(
         subgroup_mode(&sg(32, 64), true, None),
-        Ok(Wave64 { forced: true })
+        Ok(Native {
+            width: 64,
+            forced: true
+        })
     );
     // A wave64-only device is not "forced": it would take this path anyway.
     assert_eq!(
         subgroup_mode(&sg(64, 64), true, None),
-        Ok(Wave64 { forced: false })
+        Ok(Native {
+            width: 64,
+            forced: false
+        })
     );
     for (lo, hi) in [(32, 32), (8, 32)] {
         let err = subgroup_mode(&sg(lo, hi), true, None).unwrap_err();
@@ -1663,23 +1684,41 @@ fn subgroup_width_override_forces_supported_widths_and_refuses_unsupported_ones(
             forced: true
         })
     );
-    assert_eq!(subgroup_mode(&sg(8, 32), false, Some(32)), Ok(Native));
+    assert_eq!(
+        subgroup_mode(&sg(8, 32), false, Some(32)),
+        Ok(Native {
+            width: 32,
+            forced: false
+        })
+    );
     assert!(subgroup_mode(&sg(8, 32), false, Some(4)).is_err());
     assert!(subgroup_mode(&sg(8, 32), false, Some(64)).is_err());
 
     // RDNA [32, 64]: can force 64 (native wave64) or 32; 16 is refused.
     assert_eq!(
         subgroup_mode(&sg(32, 64), false, Some(64)),
-        Ok(Wave64 { forced: true })
+        Ok(Native {
+            width: 64,
+            forced: true
+        })
     );
-    assert_eq!(subgroup_mode(&sg(32, 64), false, Some(32)), Ok(Native));
+    assert_eq!(
+        subgroup_mode(&sg(32, 64), false, Some(32)),
+        Ok(Native {
+            width: 32,
+            forced: false
+        })
+    );
     assert!(subgroup_mode(&sg(32, 64), false, Some(16)).is_err());
 
     // Conflicting force_wave64 + subgroup_width != 64 is refused; 64 agrees.
     assert!(subgroup_mode(&sg(32, 64), true, Some(32)).is_err());
     assert_eq!(
         subgroup_mode(&sg(32, 64), true, Some(64)),
-        Ok(Wave64 { forced: true })
+        Ok(Native {
+            width: 64,
+            forced: true
+        })
     );
 }
 
@@ -1708,26 +1747,11 @@ fn subgroup_mode_refuses_a_device_missing_an_operation_or_the_compute_stage() {
     p.operations = REQUIRED_SUBGROUP_OPS;
     assert_eq!(
         subgroup_mode(&p, false, None),
-        Ok(SubgroupMode::Wave64 { forced: false })
+        Ok(SubgroupMode::Native {
+            width: 64,
+            forced: false
+        })
     );
-}
-
-#[test]
-fn wave64_layout_check_accepts_only_one_ordered_subgroup() {
-    let good: Vec<u32> = (0..WAVE64_PROBE_INVOCATIONS as u32)
-        .flat_map(|i| [1, WAVE64_PROBE_INVOCATIONS as u32, i + 1])
-        .collect();
-    assert_eq!(check_wave64_layout(&good), Ok(()));
-    // Split into two subgroups of 16, scanned out of order, or truncated: each refused.
-    let mut split = good.clone();
-    for (i, w) in split.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-        *w = [2, 16, (i % 16) as u32 + 1];
-    }
-    let mut reordered = good.clone();
-    reordered.swap(2, 5);
-    for bad in [split, reordered, good[..3].to_vec()] {
-        assert!(check_wave64_layout(&bad).is_err(), "{bad:?}");
-    }
 }
 
 #[test]

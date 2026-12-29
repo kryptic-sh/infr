@@ -6,9 +6,9 @@
 #[cfg(test)]
 pub mod tests {
     use crate::VulkanBackend;
-    use crate::ops::{SubgroupPin, WAVE64_SPEC_ID};
+    use crate::ops::SubgroupPin;
     use crate::spec::{
-        EMULATED_WIDTH, KernelParams, ROWS_SPEC_ID, SG_SPEC_ID, Shape, WARPS_SPEC_ID, WG_X_SPEC_ID,
+        KernelParams, ROWS_SPEC_ID, SG_SPEC_ID, Shape, WARPS_SPEC_ID, WG_X_SPEC_ID,
         check_constants_supplied,
     };
     use infr_core::backend::{Backend, BufferUsage};
@@ -93,20 +93,13 @@ pub mod tests {
     #[test]
     fn every_params_module_declares_the_constants_the_host_supplies() {
         let host: BTreeSet<u32> = params(32, 2)
-            .known_constants(false)
+            .known_constants()
             .into_iter()
             .map(|(id, _)| id)
             .collect();
         assert_eq!(
             host,
-            [
-                WAVE64_SPEC_ID,
-                SG_SPEC_ID,
-                WG_X_SPEC_ID,
-                ROWS_SPEC_ID,
-                WARPS_SPEC_ID,
-            ]
-            .into()
+            [SG_SPEC_ID, WG_X_SPEC_ID, ROWS_SPEC_ID, WARPS_SPEC_ID].into()
         );
         let mut with_params = Vec::new();
         let mut expected_params = Vec::new();
@@ -153,7 +146,7 @@ pub mod tests {
             }
             let spv = built(stem);
             let ids = crate::spirv::spec_ids(&spv);
-            if !ids.iter().any(|&id| id != WAVE64_SPEC_ID) {
+            if ids.is_empty() {
                 continue;
             }
             with_params.push(stem);
@@ -169,20 +162,38 @@ pub mod tests {
             for w in WIDTHS {
                 if multi {
                     let warps = 64 / w;
-                    let constants = multi_params(w, warps).known_constants(false);
+                    let shape = multi_params(w, warps);
+                    let constants = shape.known_constants();
                     check_constants_supplied(&spv, &constants).unwrap();
                     assert_eq!(
                         crate::spirv::local_size_with(&spv, &constants),
                         Some([w * warps, 1, 1]),
                         "{stem} at width {w} warps {warps}"
                     );
+                    assert_eq!(
+                        shape.pin(w == 64, &spv),
+                        Some(SubgroupPin {
+                            size: w,
+                            full: true
+                        }),
+                        "{stem}: pinned width must match specialized width {w}"
+                    );
                 } else {
-                    let constants = params(w, 4).known_constants(false);
+                    let shape = params(w, 4);
+                    let constants = shape.known_constants();
                     check_constants_supplied(&spv, &constants).unwrap();
                     assert_eq!(
                         crate::spirv::local_size_with(&spv, &constants),
                         Some([w, 1, 1]),
                         "{stem} at width {w}"
+                    );
+                    assert_eq!(
+                        shape.pin(w == 64, &spv),
+                        Some(SubgroupPin {
+                            size: w,
+                            full: true
+                        }),
+                        "{stem}: pinned width must match specialized width {w}"
                     );
                 }
             }
@@ -202,17 +213,15 @@ pub mod tests {
             let warps = 64 / w;
             let shape = multi_params(w, warps);
             assert_eq!(
-                shape.pin(false, &spv),
+                shape.pin(w == 64, &spv),
                 Some(SubgroupPin {
                     size: w,
                     full: true
                 }),
                 "native width {w} warps {warps}"
             );
-            assert_eq!(shape.known_constants(false)[0], (WAVE64_SPEC_ID, 0));
         }
-        // Wave64 path: native 64 runs with W64=0, full=true; emulated 32 runs 64 threads with
-        // W64=1, full=true (64 % 64 == 0).
+        // Native wave64: runs with full subgroups at 64.
         let native64 = multi_params(64, 1);
         assert_eq!(
             native64.pin(true, &spv),
@@ -221,16 +230,6 @@ pub mod tests {
                 full: true
             })
         );
-        assert_eq!(native64.known_constants(true)[0], (WAVE64_SPEC_ID, 0));
-        let emu32 = multi_params(EMULATED_WIDTH, 2);
-        assert_eq!(
-            emu32.pin(true, &spv),
-            Some(SubgroupPin {
-                size: 64,
-                full: true
-            })
-        );
-        assert_eq!(emu32.known_constants(true)[0], (WAVE64_SPEC_ID, 1));
     }
 
     #[test]
@@ -238,7 +237,7 @@ pub mod tests {
         let spv = built("spec_probe");
         for left_out in [SG_SPEC_ID, ROWS_SPEC_ID] {
             let constants: Vec<(u32, u32)> = params(32, 2)
-                .known_constants(false)
+                .known_constants()
                 .into_iter()
                 .filter(|&(id, _)| id != left_out)
                 .collect();
@@ -267,13 +266,13 @@ pub mod tests {
             at += words;
         }
         assert_eq!(without.len() + 4, spv.len(), "the decoration was found");
-        let constants = params(16, 2).constants(false, &without);
+        let constants = params(16, 2).constants(&without);
         assert_eq!(
             constants.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
             [SG_SPEC_ID]
         );
         check_constants_supplied(&without, &constants).unwrap();
-        assert_eq!(params(16, 2).constants(false, &spv).len(), 2);
+        assert_eq!(params(16, 2).constants(&spv).len(), 2);
     }
 
     #[test]
@@ -288,27 +287,13 @@ pub mod tests {
                 }),
                 "width {w}"
             );
-            assert_eq!(params(w, 2).known_constants(false)[0], (WAVE64_SPEC_ID, 0));
         }
-        // The wave64 path: 64 runs natively, `EMULATED_WIDTH` inside a 64-lane wave.
         assert_eq!(
             params(64, 2).pin(true, &spv),
             Some(SubgroupPin {
                 size: 64,
                 full: true
             })
-        );
-        assert_eq!(params(64, 2).known_constants(true)[0], (WAVE64_SPEC_ID, 0));
-        assert_eq!(
-            params(EMULATED_WIDTH, 2).pin(true, &spv),
-            Some(SubgroupPin {
-                size: 64,
-                full: false
-            })
-        );
-        assert_eq!(
-            params(EMULATED_WIDTH, 2).known_constants(true)[0],
-            (WAVE64_SPEC_ID, 1)
         );
     }
 
@@ -381,9 +366,8 @@ pub mod tests {
         }
     }
 
-    /// At every width the device can pin, natively and on the wave64 path, a specialized
-    /// pipeline is one subgroup of that many lanes (the whole 64-lane wave's `EMULATED_WIDTH`
-    /// invocations under the emulation), with the rows it was given.
+    /// At every width the device can pin, a specialized pipeline is one subgroup of that many
+    /// lanes, with the rows it was given.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn a_specialization_runs_the_width_and_rows_it_names() {
@@ -401,22 +385,17 @@ pub mod tests {
                     continue;
                 };
                 let wave64 = be.shared.wave64;
-                let emulated = wave64 && width == EMULATED_WIDTH;
-                let lanes = if emulated { 64 } else { width };
                 let got = probe(&be, width, 3);
                 for (i, w) in got.iter().enumerate() {
                     let [size, subgroups, wg_x, lane, rows] = *w;
                     assert_eq!(
-                        (size, subgroups, wg_x, rows),
-                        (lanes, 1, width, 3),
+                        (size, subgroups, wg_x, lane, rows),
+                        (width, 1, width, i as u32, 3),
                         "width {width} wave64={wave64}: invocation {i} saw \
-                         (lanes, subgroups, local_size_x, rows)"
+                         (lanes, subgroups, local_size_x, lane, rows)"
                     );
-                    if !emulated {
-                        assert_eq!(lane, i as u32, "width {width}: invocation {i}'s lane");
-                    }
                 }
-                println!("width {width} wave64={wave64}: {lanes}-lane subgroups, 1 per workgroup");
+                println!("width {width} wave64={wave64}: {width}-lane subgroups, 1 per workgroup");
                 ran.push((wave64, width));
             }
         }

@@ -587,13 +587,5 @@ fn native_gemv_bf16_params_pin_full_subgroups_at_every_width() {
                 full: true
             })
         );
-        let wave64_emu32 = Shape::Params(KernelParams::multi(32, 2)).pin(true, spv);
-        assert_eq!(
-            wave64_emu32,
-            Some(SubgroupPin {
-                size: 64,
-                full: true
-            })
-        );
     }
 }

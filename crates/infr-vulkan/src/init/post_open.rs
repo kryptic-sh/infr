@@ -71,19 +71,6 @@ pub(super) fn post_init_probes(
     // The int8 coopmat tier's accumulator-layout check — a real dispatch, so it can only run
     // once the backend exists. No-op unless that tier is actually asked for.
     backend.verify_i8_coopmat_layout();
-    // The wave64 path's one assumption about the driver, measured before any kernel relies on
-    // it: a failure refuses the device (or the forced path) instead of computing wrong.
-    if backend.shared.wave64 {
-        let layout = backend
-            .run_wave64_probe()
-            .and_then(|out| crate::caps::check_wave64_layout(&out).map_err(be));
-        if let Err(e) = layout {
-            return Err(be(format!(
-                "the wave64 path is unsafe on this driver ({e}) — falling back to another \
-                 backend"
-            )));
-        }
-    }
 
     Ok(())
 }

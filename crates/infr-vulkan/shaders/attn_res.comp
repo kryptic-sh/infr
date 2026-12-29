@@ -12,7 +12,6 @@
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_memory_scope_semantics : require
-#include "wave64.glsl"
 
 #define P_SG_DEFAULT 32
 #define P_WARPS_DEFAULT 8

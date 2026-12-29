@@ -1,15 +1,15 @@
-// Planar Q8_0 KV-cache block store for the fused norm/rope/write kernels: one 32-lane subgroup
-// (pinned 32, or its virtual half on the wave64 path) hands this helper one 32-element block, the
-// shader having computed `amax = subgroupMax(abs(v))`. The bytes and f16 scale are bit-identical
-// to `store_q8.comp`'s planar layout (`code byte = element index`, scale at `cap + block*2`).
-// Requires the includer to have enabled the f16/16-bit storage extensions (included via wave64
-// and the helper's own int8/int16/8bit extensions) and `k_addr` set from the push constants.
+// Planar Q8_0 KV-cache block store for the fused norm/rope/write kernels: each 32-lane cluster
+// hands this helper one 32-element block, the shader having computed `amax` over that 32-element
+// block. The bytes and f16 scale are bit-identical to `store_q8.comp`'s planar layout (`code byte
+// = element index`, scale at `cap + block*2`).
+// Requires the includer to have enabled the f16/16-bit storage extensions and `k_addr` set from
+// the push constants.
 #ifndef KV_Q8_STORE_GLSL
 #define KV_Q8_STORE_GLSL
+#extension GL_KHR_shader_subgroup_basic : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
 #extension GL_EXT_shader_8bit_storage : require
-#include "wave64.glsl"
 #include "exact_div.glsl"
 #define KV_STORE_BYTE
 #include "kv_addr.glsl"

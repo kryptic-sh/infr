@@ -23,7 +23,6 @@
 //      array, then ONLY that one thread re-scans its own (bounded) chunk to pin the exact index.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
-#include "wave64.glsl"
 
 #define P_SG_DEFAULT 32
 #define P_WARPS_DEFAULT 8

@@ -92,7 +92,6 @@
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #endif
-#include "wave64.glsl"
 
 // The row of accumulator element `csub[i]` held by a lane in half `h` (= lane>>4); its column is
 // always lane&15. The mapping is the hardware's, so the host verifies it at init

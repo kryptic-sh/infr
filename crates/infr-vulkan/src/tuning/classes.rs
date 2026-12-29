@@ -224,6 +224,5 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("store_kv_dense", C5a),
     ("store_q8", C1),
     ("topk_mask", C5a),
-    ("wave64_probe", C1),
     ("xielu", C1),
 ];

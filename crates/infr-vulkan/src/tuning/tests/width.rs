@@ -49,7 +49,7 @@ fn a_users_unpinnable_width_is_refused() {
         ("intel-arc-a770-anv", 64, false),
         ("intel-arc-a770-anv", 8, true),
         ("rx580-gcn-radv", 16, false),
-        ("rx580-gcn-radv", 32, true),
+        ("rx580-gcn-radv", 32, false),
         ("rx580-gcn-radv", 64, true),
     ] {
         match set(&fixture(id), &format!("gemv_sg.width={width}")) {

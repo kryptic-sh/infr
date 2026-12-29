@@ -54,9 +54,9 @@ cfg_struct! {
         f16: bool = true,
         /// `INFR_I8_DOT`.
         i8_dot: bool = true,
-        /// `INFR_FORCE_WAVE64`: a TESTING knob. Run the wave64 emulation (every pipeline pinned to
-        /// subgroup 64, `shaders/wave64.glsl`'s 32-lane virtual subgroups, cooperative matrix off) on a device
-        /// that could pin 32, so the path wave64-only GPUs (AMD GCN) take can be exercised on RDNA.
+        /// `INFR_FORCE_WAVE64`: a TESTING knob. Run native 64-lane subgroups (every pipeline pinned
+        /// to subgroup 64, cooperative matrix off) on a device that could pin 32, so the path
+        /// wave64-only GPUs (AMD GCN) take can be exercised on RDNA.
         /// Refuses the device if it cannot pin 64. Never faster: leave it off.
         force_wave64: bool = false,
         /// `INFR_SUBGROUP_WIDTH`: opt-in subgroup width override (`4`, `8`, `16`, `32`, or `64`).

@@ -91,9 +91,9 @@ pub struct VulkanShared {
     /// and only where the driver was OBSERVED to round an f32→f16 conversion some other way — see
     /// [`VulkanBackend::arm_f16_rounding`].
     pub(crate) rte_f16: AtomicBool,
-    /// The wave64 path ([`crate::caps::SubgroupMode::Wave64`]): a wave64-only device (GCN), or one
-    /// forced onto it by `kernels.vulkan.force_wave64`. Every pipeline runs at subgroup 64 and sets
-    /// `shaders/wave64.glsl`'s `W64`, which gives the wave32 kernels 32-lane virtual subgroups.
+    /// The native wave64 path (`SubgroupMode::Native { width: 64, .. }`): a wave64-only device
+    /// (GCN), or one forced onto it by `kernels.vulkan.force_wave64` / `subgroup_width=64`. Every
+    /// subgroup pipeline runs natively at 64 lanes, with cooperative-matrix tiers off.
     pub(crate) wave64: bool,
     /// The compute stage reports subgroup shuffle operations (`VK_SUBGROUP_FEATURE_SHUFFLE_BIT`),
     /// which `hadamard.comp`'s `-DHAD_SHUFFLE` builds (`subgroupShuffleXor`) need.

@@ -77,7 +77,7 @@ pub struct DeviceFacts {
     /// The subgroup range as the kernels see it (`[64, 64]` on the wave64 path).
     pub subgroup_min: u32,
     pub subgroup_max: u32,
-    /// The device runs the wave64 emulation (`shaders/wave64.glsl`).
+    /// The device runs native 64-lane subgroups (wave64-only GCN or forced via `force_wave64`).
     pub wave64: bool,
     /// `maxComputeSharedMemorySize`, bytes.
     pub max_shared_memory: u32,

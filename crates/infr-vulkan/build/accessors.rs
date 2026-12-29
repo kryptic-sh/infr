@@ -348,10 +348,6 @@ const ACCESSORS: &[Accessor] = &[
     // dispatched once at init when an int8 coopmat tier could run, to find which layout this driver
     // gives a 16x16 SINT32 accumulator fragment, and so which int8 coopmat GEMM build it gets.
     profiled("coopmat_i8_layout"),
-    // SPIR-V for the wave64 path's known-answer probe (`wave64_probe.comp`) — dispatched once at init
-    // on a device that takes that path, to check that a 32-wide workgroup is one subgroup scanned in
-    // invocation order.
-    profiled("wave64_probe"),
     // SPIR-V for per-token 8-bit absmax activation rounding (`act_quant.comp`, `Op::ActQuant`)
     // and its 1024-thread vec4 decode twin (`-DWIDE`).
     profiled("act_quant"),

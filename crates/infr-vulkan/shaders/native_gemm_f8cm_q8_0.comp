@@ -102,7 +102,6 @@
 #ifdef USE_CM2
 #extension GL_NV_cooperative_matrix2 : require
 #endif
-#include "wave64.glsl"
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 

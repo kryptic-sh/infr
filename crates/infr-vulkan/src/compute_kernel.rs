@@ -140,7 +140,7 @@ pub fn try_make_compute_kernel(
     crate::caps::check_push_constant_size(name, push_size, limits.push_constants).map_err(be)?;
     // Same for the workgroup size the module runs, as specialized.
     let shape = shape.into();
-    let constants = shape.constants(wave64, spv);
+    let constants = shape.constants(spv);
     crate::spec::check_constants_supplied(spv, &constants)
         .map_err(|e| be(format!("kernel {name:?}: {e}")))?;
     let pin = crate::caps::check_kernel_workgroup(name, spv, shape, wave64, &limits).map_err(be)?;

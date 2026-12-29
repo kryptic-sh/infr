@@ -62,7 +62,6 @@ ssmax
 ssmax_dyn
 swiglu_oai_mul
 swiglu_oai_mul_fused
-wave64_probe
 
 altup_predict
   9 qual precise

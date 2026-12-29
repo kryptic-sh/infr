@@ -810,6 +810,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Removed Vulkan `wave64.glsl` emulation in favor of native `params.glsl`
+  subgroups** — deleted `wave64.glsl`, `wave64_probe.comp`, `W64` spec
+  constants, `SubgroupMode::Wave64`, and the startup wave64 probe; wave64-only
+  GPUs (AMD GCN/CDNA) and `force_wave64` now run natively via
+  `SubgroupMode::Native { width: 64, .. }` and `params.glsl` specialization.
 - **Dropped C `onig` / `onig_sys` dependency from `tokenizers`** — switched
   `tokenizers` to pure-Rust `fancy-regex` (`unstable_wasm` feature, zero
   `wasm-bindgen`/`js-sys` on native targets), removing `onig`, `onig_sys`, and

@@ -1156,7 +1156,6 @@ fn fma_wide_shared_matches_shader() {
 fn attn_decode_reduction_is_not_clustered() {
     const OP_GROUP_NON_UNIFORM_FADD: u16 = 350;
     const REDUCE: u32 = 0;
-    const CLUSTERED_REDUCE: u32 = 3;
     // A SPIR-V module is a 5-word header then a stream of instructions; word 0 of each is
     // (wordcount << 16) | opcode.
     fn reduce_ops(spv: &[u32]) -> Vec<u32> {
@@ -1206,11 +1205,8 @@ fn attn_decode_reduction_is_not_clustered() {
             !ops.is_empty(),
             "{name}: found no OpGroupNonUniformFAdd at all — this check matched nothing"
         );
-        // Each ClusteredReduce must be the wave64.glsl twin of a plain Reduce (dead unless W64).
-        let reduces = ops.iter().filter(|&&o| o == REDUCE).count();
-        let clustered = ops.iter().filter(|&&o| o == CLUSTERED_REDUCE).count();
         assert!(
-            reduces + clustered == ops.len() && clustered <= reduces,
+            ops.iter().all(|&o| o == REDUCE),
             "{name}: subgroup float add is not a plain Reduce (operations {ops:?}); \
              3 = ClusteredReduce, which changes the reduction tree and breaks bit-identity"
         );
@@ -1535,7 +1531,7 @@ fn the_reg_gemv_has_a_shared_slot_for_every_eight_lane_subgroup() {
         // Specialized for every subgroup width the host can pin (`sg` in 8..=64, 64 invocations).
         for sg in [8u32, 16, 32, 64] {
             let params = crate::spec::KernelParams::multi(sg, 64 / sg);
-            let constants = crate::spec::Shape::Params(params).constants(false, words);
+            let constants = crate::spec::Shape::Params(params).constants(words);
             crate::spec::check_constants_supplied(words, &constants).unwrap();
             let [x, y, z] =
                 crate::spirv::local_size_with(words, &constants).expect("specialized LocalSize");

@@ -1,11 +1,10 @@
 //! The specialization of one pipeline: the constants the host supplies for the values
-//! `shaders/params.glsl` declares (and `W64`, `shaders/wave64.glsl`'s), and the subgroup pin that
-//! goes with them.
+//! `shaders/params.glsl` declares, and the subgroup pin that goes with them.
 //!
 //! One [`Shape`] makes both, so a pipeline's pinned width and the width its shader was
 //! specialized to come from one value and cannot disagree.
 
-use crate::ops::{SubgroupPin, WAVE64_SPEC_ID, WAVE64_WIDTH, subgroup_pin};
+use crate::ops::{SubgroupPin, subgroup_pin};
 
 /// `constant_id` of `params.glsl`'s `P_SG`: the subgroup width (and `gl_WorkGroupSize.x` for
 /// single-subgroup workgroups).
@@ -18,15 +17,11 @@ pub const ROWS_SPEC_ID: u32 = 1014;
 /// `constant_id` of `params.glsl`'s `P_WARPS`: subgroups per workgroup.
 pub const WARPS_SPEC_ID: u32 = 1015;
 
-/// The lanes of the virtual subgroup `wave64.glsl` gives a kernel on the wave64 path: a kernel
-/// specialized to this width there runs that emulation, and any other width runs natively.
-pub const EMULATED_WIDTH: u32 = 32;
-
 /// The parameters of a kernel whose source takes `params.glsl`. They are part of the kernel
 /// cache's key: one name, one pipeline per value of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KernelParams {
-    /// The subgroup width, natively (32 on the wave64 path is its emulation).
+    /// The native subgroup width (`4`, `8`, `16`, `32`, or `64`).
     pub sg: u32,
     pub rows: u32,
     /// Subgroups per workgroup (`1` for single-subgroup workgroups).
@@ -45,8 +40,8 @@ impl KernelParams {
     }
 }
 
-/// The most constants one pipeline takes: `W64` and `params.glsl`'s.
-const MAX_CONSTANTS: usize = 5;
+/// The most constants one pipeline takes: `params.glsl`'s four shape constants.
+const MAX_CONSTANTS: usize = 4;
 
 /// A pipeline's specialization, `(constant_id, value)` pairs, kept with the kernel so its
 /// `DISPATCH_BASE` twin is specialized the same way.
@@ -89,34 +84,25 @@ impl Shape {
         }
     }
 
-    /// Whether `W64` is set for this pipeline on a device where `wave64` says the backend runs the
-    /// wave64 path: a parameterized kernel wider than [`EMULATED_WIDTH`] uses the whole wave.
-    fn emulated(self, wave64: bool) -> bool {
-        wave64 && self.params().is_none_or(|p| p.sg == EMULATED_WIDTH)
-    }
-
     /// Every `(constant_id, value)` pair the host knows for this shape, whether or not a module
-    /// declares it. For a parameterized kernel `W64`, `P_SG` and `P_ROWS`; for any other, `W64`
-    /// where it is set, and nothing otherwise.
-    pub(crate) fn known_constants(self, wave64: bool) -> Vec<(u32, u32)> {
-        let w64 = u32::from(self.emulated(wave64));
+    /// declares it. For a parameterized kernel: `P_SG`, `P_WG_X`, `P_ROWS`, and `P_WARPS`; for
+    /// any other: empty.
+    pub(crate) fn known_constants(self) -> Vec<(u32, u32)> {
         match self.params() {
             Some(p) => vec![
-                (WAVE64_SPEC_ID, w64),
                 (SG_SPEC_ID, p.sg),
                 (WG_X_SPEC_ID, p.sg * p.warps),
                 (ROWS_SPEC_ID, p.rows),
                 (WARPS_SPEC_ID, p.warps),
             ],
-            None if wave64 => vec![(WAVE64_SPEC_ID, w64)],
             None => Vec::new(),
         }
     }
 
     /// The pairs the pipeline of `spv` is specialized with: a parameterized kernel gets exactly
     /// the ones its module declares, of those the host knows.
-    pub(crate) fn constants(self, wave64: bool, spv: &[u32]) -> Constants {
-        let mut known = self.known_constants(wave64);
+    pub(crate) fn constants(self, spv: &[u32]) -> Constants {
+        let mut known = self.known_constants();
         if self.params().is_some() {
             let declared = crate::spirv::spec_ids(spv);
             known.retain(|(id, _)| declared.contains(id));
@@ -136,15 +122,10 @@ impl Shape {
             Self::Driver => subgroup_pin(None, wave64, crate::spirv::local_size(spv)),
             Self::Pinned(sg) => subgroup_pin(Some(sg), wave64, crate::spirv::local_size(spv)),
             Self::Params(p) => {
-                let size = if self.emulated(wave64) {
-                    WAVE64_WIDTH
-                } else {
-                    p.sg
-                };
-                let local = crate::spirv::local_size_with(spv, &self.known_constants(wave64));
+                let local = crate::spirv::local_size_with(spv, &self.known_constants());
                 Some(SubgroupPin {
-                    size,
-                    full: local.is_some_and(|l| l[0] % size == 0),
+                    size: p.sg,
+                    full: local.is_some_and(|l| l[0] % p.sg == 0),
                 })
             }
         }
@@ -152,11 +133,10 @@ impl Shape {
 }
 
 /// Refuse a module that declares a specialization constant `constants` does not supply: it would
-/// run at the source's default while the host divides by its own value. `W64` alone may be left
-/// out, its default being the off the host means.
+/// run at the source's default while the host divides by its own value.
 pub fn check_constants_supplied(spv: &[u32], constants: &[(u32, u32)]) -> Result<(), String> {
     for id in crate::spirv::spec_ids(spv) {
-        if id != WAVE64_SPEC_ID && !constants.iter().any(|&(c, _)| c == id) {
+        if !constants.iter().any(|&(c, _)| c == id) {
             return Err(format!(
                 "the module declares specialization constant {id}, which the host does not supply"
             ));

@@ -3,7 +3,6 @@
 // q/k/v f16, o f32. hd <= ATTN_KV_MAX_HD (thread t owns output dims t, t+64, … that fall < hd).
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
-#include "wave64.glsl"
 #ifdef BIDIR
 #if defined(USE_PARAMS) || defined(COMP) || defined(SINKS) || defined(BIAS) || defined(KV_BDA) || defined(KQ8) || defined(VQ8) || defined(KV_F32) || defined(KV_BF16)
 #error "BIDIR is built for static f16 plain attn_kv only"

@@ -8,7 +8,6 @@
 // subgroup-first reductions (`wave64.glsl`), coalesced 128-bit/32-bit packed f16 loads (`qu`,
 // `ku`, `vu` — zero narrow `float16_t[]` SSBO loads), register-resident `vec2` output
 // accumulators, and sub-32 KB LDS.
-#include "wave64.glsl"
 #include "shared_limits.glsl"
 
 #define P_SG_DEFAULT 32

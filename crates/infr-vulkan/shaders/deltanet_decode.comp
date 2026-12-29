@@ -23,7 +23,6 @@
 #extension GL_EXT_shader_8bit_storage : require
 #include "exact_div.glsl"
 #endif
-#include "wave64.glsl"
 #include "deltanet_head.glsl"
 
 #ifdef Q8

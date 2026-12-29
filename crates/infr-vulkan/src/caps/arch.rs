@@ -92,7 +92,7 @@ pub enum DeviceArch {
     /// Not identified — every vendor this has no probe for, and any device whose probe extensions
     /// are missing. The neutral bucket: no rule may treat it as evidence of anything.
     Other,
-    /// Wave64-only AMD (GCN/CDNA). Runs on the wave64 path ([`SubgroupMode::Wave64`], decided from
+    /// Wave64-only AMD (GCN/CDNA). Runs on the native wave64 path (`SubgroupMode::Native { width: 64, .. }`, decided from
     /// the subgroup range, not from this bucket), which has no cooperative matrix; classified for
     /// the AMD coopmat trust rule, which is stated over architectures.
     AmdGcn,

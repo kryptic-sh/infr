@@ -1358,8 +1358,8 @@ impl<'a> Recorder<'a> {
     ) {
         let q8 = cap_rows != 0;
         if q8 {
-            // `-DQ8_CACHE` pulls in `kv_q8_store.glsl` -> `wave64.glsl`: pin wave32 on wave64
-            // GPUs and bound the shared staging, like `rope_f16_q8_at`.
+            // `-DQ8_CACHE` pulls in `kv_q8_store.glsl`: run via `params.glsl` and bound the
+            // shared staging, like `rope_f16_q8_at`.
             assert_shared_limit("rope_f16_addressed_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
         }
         let size: usize = if q8 { 52 } else { 48 };
@@ -1480,8 +1480,8 @@ impl<'a> Recorder<'a> {
     ) {
         let q8 = cap_rows != 0;
         if q8 {
-            // `-DQ8_CACHE` pulls in `kv_q8_store.glsl` -> `wave64.glsl`: pin wave32 on wave64
-            // GPUs and bound the shared staging, like `rope_f16_q8_dyn_at`.
+            // `-DQ8_CACHE` pulls in `kv_q8_store.glsl`: run via `params.glsl` and bound the
+            // shared staging, like `rope_f16_q8_dyn_at`.
             assert_shared_limit("rope_f16_addressed_dyn", "hd", hd, QK_NORM_ROPE_MAX_HD);
         }
         let size: usize = if q8 {

@@ -8,10 +8,6 @@ The known limits are in `docs/server.md`, "Chat templates"; each is pinned in
 - **`~` on a float** is the only gap a checked template reaches (GigaChat3 and
   3.1, functionary v3.2): `1e-06` prints as `0.000001`. minijinja has no hook
   for `~`. Look again when porting to 3.x.
-- **Filters `build_env` could add or wrap**, none reached by a cached template:
-  `int` and `float` with a default for text that is no number, `round` with a
-  method and Python's rounding, `replace` with a count, `center`, `wordcount`,
-  `striptags` (minijinja-contrib has the last two).
 - **The tool block follows the request, not llama-server.** llama-server
   rebuilds each tool as `{type, function: {name, description, parameters}}`,
   dropping other keys and filling an empty `description`. infr passes the

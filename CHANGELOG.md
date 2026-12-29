@@ -83,6 +83,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Jinja2/Python chat template filters (`int`, `float`, `round`, `center`,
+  `wordcount`, `striptags`, and `replace` with `count`)** — added Python/Jinja2
+  filter parity in `infr-chat` with width-bounded `center` and ties-to-even
+  `round`.
 - **Metal RoPE accuracy, masked-V NaN guards, and dense EXL3 support** — added
   host `rope_freqs` table caching + `rope_sincos` (`exact_div` / Cody-Waite
   range reduction) across Metal RoPE, QK-norm-RoPE, and MLA kernels, guarded

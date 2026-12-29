@@ -19,6 +19,7 @@ mod logprob;
 mod markers;
 mod probe;
 mod pyformat;
+mod pynum;
 mod pystr;
 mod pyvalue;
 mod reasoning;

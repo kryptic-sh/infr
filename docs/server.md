@@ -279,9 +279,10 @@ mean copying llama.cpp bugs.
 **Known limits against Python.** `KNOWN_GAPS` in
 `crates/infr-chat/tests/jinja2_text.rs` lists each one with today's output, and
 fails when one closes. They come from minijinja: `~` has no hook, there is no
-tuple or range type, and its formatter has its own rules. Not in that table:
-`replace` takes no `count`, and `striptags` does not exist. `{% generation %}`
-is compiled as `{% with %}`; where that is looser than Jinja2 is in
+tuple or range type, and its formatter has its own rules. `striptags` decodes
+only basic XML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`) and numeric
+character references, not the full HTML5 named-entity set. `{% generation %}` is
+compiled as `{% with %}`; where that is looser than Jinja2 is in
 `crates/infr-chat/src/generation.rs`. A tag with a non-ASCII space before `%}`
 is refused, where Jinja2 accepts it.
 

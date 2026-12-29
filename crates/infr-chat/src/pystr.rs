@@ -14,9 +14,11 @@
 
 use std::fmt::Write;
 
-use minijinja::value::{StringInput, ValueKind};
+use minijinja::value::{Kwargs, StringInput, ValueKind};
 use minijinja::{Error, ErrorKind, Output, State, Value};
 
+use crate::pynum::{as_strict_int, take_arg};
+use crate::template::check_width;
 use crate::tojson::NESTING_MAX;
 
 /// Python's `str(value)`: a string as it is, an undefined value as nothing, anything else as
@@ -301,28 +303,127 @@ pub fn trim_filter(value: &Value, chars: Option<String>) -> Result<Value, Error>
 /// Python's `str.isspace` for one character (also what its regex `\s` matches): the White_Space
 /// property `char::is_whitespace` tests, plus the separators U+001C..=U+001F, which Python counts
 /// for their bidirectional class.
-fn is_py_space(c: char) -> bool {
+pub fn is_py_space(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
 }
 
-/// See [`upper_filter`]; Jinja2 also takes `str()` of what to replace and its replacement.
+/// See [`upper_filter`]; Jinja2 also takes `str()` of what to replace and its replacement, and an
+/// optional `count` limit (negative or `none` replaces all occurrences).
 pub fn replace_filter(
     state: &State,
     value: &Value,
-    from: &Value,
-    to: &Value,
+    args: &[Value],
+    kwargs: Kwargs,
 ) -> Result<Value, Error> {
+    if args.len() > 3 {
+        return Err(Error::from(ErrorKind::TooManyArguments));
+    }
+    let from = take_arg(args, &kwargs, 0, "old")?
+        .ok_or_else(|| Error::from(ErrorKind::MissingArgument))?;
+    let to = take_arg(args, &kwargs, 1, "new")?
+        .ok_or_else(|| Error::from(ErrorKind::MissingArgument))?;
+    let count = match take_arg(args, &kwargs, 2, "count")? {
+        Some(c) if !c.is_none() => {
+            let n = as_strict_int(&c, "count")?;
+            if n >= 0 {
+                Some(usize::try_from(n).unwrap_or(usize::MAX))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    kwargs.assert_all_used()?;
+
     let (text, from, to) = (
         string_filter(value)?,
-        string_filter(from)?,
-        string_filter(to)?,
+        string_filter(&from)?,
+        string_filter(&to)?,
     );
-    minijinja::filters::replace(
-        state,
-        StringInput::new(state, &text)?,
-        StringInput::new(state, &from)?,
-        StringInput::new(state, &to)?,
-    )
+    match count {
+        None => minijinja::filters::replace(
+            state,
+            StringInput::new(state, &text)?,
+            StringInput::new(state, &from)?,
+            StringInput::new(state, &to)?,
+        ),
+        Some(limit) => {
+            let text_in = StringInput::new(state, &text)?;
+            let from_in = StringInput::new(state, &from)?;
+            let to_in = StringInput::new(state, &to)?;
+            Ok(Value::from(text_in.as_str().replacen(
+                from_in.as_str(),
+                to_in.as_str(),
+                limit,
+            )))
+        }
+    }
+}
+
+/// Jinja2's `center(value, width=80)`: `str(value)` centered in spaces to `width` characters,
+/// matching CPython's `str.center` parity rule and bounded by [`check_width`].
+pub fn center_filter(value: &Value, args: &[Value], kwargs: Kwargs) -> Result<Value, Error> {
+    if args.len() > 1 {
+        return Err(Error::from(ErrorKind::TooManyArguments));
+    }
+    let width = match take_arg(args, &kwargs, 0, "width")? {
+        Some(w) => {
+            let n = as_strict_int(&w, "width")?;
+            if n <= 0 {
+                kwargs.assert_all_used()?;
+                return py_str(value).map(Value::from);
+            }
+            usize::try_from(n).map_err(|_| {
+                Error::new(
+                    ErrorKind::InvalidOperation,
+                    format!(
+                        "center: {n} exceeds the chat-template limit of {}",
+                        crate::template::TEMPLATE_WIDTH_MAX
+                    ),
+                )
+            })?
+        }
+        None => 80,
+    };
+    kwargs.assert_all_used()?;
+    check_width("center", width)?;
+
+    let text = py_str(value)?;
+    let char_len = text.chars().count();
+    if char_len >= width {
+        return Ok(Value::from(text));
+    }
+    let marg = width - char_len;
+    let left = marg / 2 + (marg & width & 1);
+    let right = marg - left;
+    let mut out = String::with_capacity(text.len() + marg);
+    out.extend(std::iter::repeat_n(' ', left));
+    out.push_str(&text);
+    out.extend(std::iter::repeat_n(' ', right));
+    Ok(Value::from(out))
+}
+
+/// Jinja2's `wordcount`: count `\w+` runs in `str(value)`.
+pub fn wordcount_filter(value: &Value) -> Result<Value, Error> {
+    let text = py_str(value)?;
+    let mut count: u64 = 0;
+    let mut in_word = false;
+    for c in text.chars() {
+        let is_word = c.is_alphanumeric() || c == '_';
+        if is_word && !in_word {
+            count += 1;
+            in_word = true;
+        } else if !is_word {
+            in_word = false;
+        }
+    }
+    Ok(Value::from(count))
+}
+
+/// Jinja2's `striptags`: strip SGML/XML tags and normalize whitespace on `str(value)`.
+pub fn striptags_filter(value: &Value) -> Result<Value, Error> {
+    let text = py_str(value)?;
+    Ok(Value::from(minijinja_contrib::filters::striptags(text)))
 }
 
 /// Jinja2's `title` (`do_title`): `str(value)` split before each run of `-`, whitespace, `(`,

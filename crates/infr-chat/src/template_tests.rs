@@ -260,6 +260,7 @@ fn template_controlled_widths_are_bounded() {
         format!("{{{{ '{{0[}}]:{huge}}}'.format(1) }}}}"),
         format!("{{{{ [1, 2]|batch({huge}) }}}}"),
         format!("{{{{ [1, 2]|slice({huge}) }}}}"),
+        format!("{{{{ 'x'|center({huge}) }}}}"),
     ] {
         let err = render(&src).expect_err(&src);
         assert_eq!(
@@ -319,6 +320,14 @@ fn template_controlled_widths_are_bounded() {
         render("{{ [1, 2, 3]|slice(2)|list }}").unwrap(),
         "[[1, 2], [3]]"
     );
+    let max_w = TEMPLATE_WIDTH_MAX;
+    assert_eq!(
+        render(&format!("{{{{ 'x'|center({max_w}) }}}}"))
+            .unwrap()
+            .len(),
+        max_w
+    );
+    assert!(render(&format!("{{{{ 'x'|center({}) }}}}", max_w + 1)).is_err());
 }
 
 /// A precision the formatter cannot take is refused with an error, in every conversion that
@@ -1099,4 +1108,248 @@ fn developer_role_maps_to_system_unless_template_uses_channels() {
         rendered,
         "<|channel|>developer:be brief\n<|channel|>user:hi\n"
     );
+}
+
+#[test]
+fn int_filter_matches_jinja2_default_and_base() {
+    let cases = [
+        ("{{ '42' | int }}", "42"),
+        ("{{ ' \u{3000}+42\u{3000} ' | int }}", "42"),
+        ("{{ '1_000_000' | int }}", "1000000"),
+        ("{{ '1__000' | int }}", "0"),
+        ("{{ '_1000' | int }}", "0"),
+        ("{{ '1000_' | int }}", "0"),
+        ("{{ '42.9' | int }}", "42"),
+        ("{{ '-42.9' | int }}", "-42"),
+        ("{{ '42.9' | int(-1, 16) }}", "42"),
+        ("{{ 'abc' | int }}", "0"),
+        ("{{ '' | int }}", "0"),
+        ("{{ 'abc' | int(-1) }}", "-1"),
+        ("{{ 'abc' | int(default=-7) }}", "-7"),
+        ("{{ 'abc' | int(none) }}", "None"),
+        ("{{ 'abc' | int('fallback') }}", "fallback"),
+        ("{{ '0xff' | int(0, 16) }}", "255"),
+        ("{{ '0xff' | int(base=16) }}", "255"),
+        ("{{ '0xff' | int(base=0) }}", "255"),
+        ("{{ '0x_ff' | int(0, 16) }}", "255"),
+        ("{{ '0x_ff' | int(0, 0) }}", "255"),
+        ("{{ '0b101' | int(0, 2) }}", "5"),
+        ("{{ '0o10' | int(0, 8) }}", "8"),
+        ("{{ '  -0x10  ' | int(0, 16) }}", "-16"),
+        ("{{ '010' | int(0, 0) }}", "10"),
+        ("{{ '010' | int(-1, 8) }}", "8"),
+        ("{{ '00' | int(0, 0) }}", "0"),
+        ("{{ '0x+1' | int(-1, 16) }}", "-1"),
+        ("{{ 'ff' | int(-1, 1) }}", "-1"),
+        ("{{ 'ff' | int(-1, 37) }}", "-1"),
+        ("{{ 10 | int(0, 'bad') }}", "10"),
+        ("{{ '10' | int(0, 'bad') }}", "10"),
+        ("{{ 'inf' | int(-1) }}", "-1"),
+        ("{{ 'nan' | int(-1) }}", "-1"),
+        ("{{ none | int }}", "0"),
+        ("{{ none | int(-1) }}", "-1"),
+        ("{{ true | int }}", "1"),
+        ("{{ false | int }}", "0"),
+        ("{{ [1] | int }}", "0"),
+        ("{{ [1] | int(-1) }}", "-1"),
+        ("{{ 1e16 | int }}", "10000000000000000"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(render(src).unwrap(), want, "{src}");
+    }
+    for bad in [
+        "{{ '1' | int(0, default=1) }}",
+        "{{ '1' | int(0, 10, 2) }}",
+        "{{ '1' | int(extra=1) }}",
+    ] {
+        assert!(render(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn float_filter_matches_jinja2_default_and_parsing() {
+    let cases = [
+        ("{{ 3 | float }}", "3.0"),
+        ("{{ '3.5' | float }}", "3.5"),
+        ("{{ ' \u{3000}+3.5\u{3000} ' | float }}", "3.5"),
+        ("{{ '1_000.5_0' | float }}", "1000.5"),
+        ("{{ '1_.5' | float(-1.0) }}", "-1.0"),
+        ("{{ '1._5' | float(-1.0) }}", "-1.0"),
+        ("{{ '1_e5' | float(-1.0) }}", "-1.0"),
+        ("{{ 'abc' | float }}", "0.0"),
+        ("{{ '' | float }}", "0.0"),
+        ("{{ 'abc' | float(-1.5) }}", "-1.5"),
+        ("{{ 'abc' | float(default=2.25) }}", "2.25"),
+        ("{{ 'abc' | float(none) }}", "None"),
+        ("{{ 'inf' | float }}", "inf"),
+        ("{{ '-INF' | float }}", "-inf"),
+        ("{{ 'infinity' | float }}", "inf"),
+        ("{{ '-infinity' | float }}", "-inf"),
+        ("{{ '+nan' | float }}", "nan"),
+        ("{{ none | float }}", "0.0"),
+        ("{{ none | float(-1.0) }}", "-1.0"),
+        ("{{ true | float }}", "1.0"),
+        ("{{ false | float }}", "0.0"),
+        ("{{ [1] | float }}", "0.0"),
+        ("{{ [1] | float(9.9) }}", "9.9"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(render(src).unwrap(), want, "{src}");
+    }
+    for bad in [
+        "{{ '1' | float(0.0, default=1.0) }}",
+        "{{ '1' | float(0.0, 1.0) }}",
+        "{{ '1' | float(extra=1.0) }}",
+    ] {
+        assert!(render(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn round_filter_matches_jinja2_methods_and_ties_to_even() {
+    let cases = [
+        ("{{ 2.5 | round }}", "2.0"),
+        ("{{ 3.5 | round }}", "4.0"),
+        ("{{ -2.5 | round }}", "-2.0"),
+        ("{{ -3.5 | round }}", "-4.0"),
+        ("{{ (-0.0) | round }}", "-0.0"),
+        ("{{ (-0.5) | round }}", "-0.0"),
+        ("{{ (0.5) | round }}", "0.0"),
+        ("{{ (-0.1) | round }}", "-0.0"),
+        ("{{ 2.55 | round(1) }}", "2.5"),
+        ("{{ 2.65 | round(1) }}", "2.6"),
+        ("{{ 2.675 | round(2) }}", "2.67"),
+        ("{{ 1.005 | round(2) }}", "1.0"),
+        ("{{ 0.005 | round(2) }}", "0.01"),
+        ("{{ 0.015 | round(2) }}", "0.01"),
+        ("{{ 0.025 | round(2) }}", "0.03"),
+        ("{{ 2.567 | round(2) }}", "2.57"),
+        ("{{ 1234 | round(-2) }}", "1200"),
+        ("{{ 1250 | round(-2) }}", "1200"),
+        ("{{ 1350 | round(-2) }}", "1400"),
+        ("{{ -1250 | round(-2) }}", "-1200"),
+        ("{{ -1350 | round(-2) }}", "-1400"),
+        ("{{ 3 | round }}", "3"),
+        ("{{ 3 | round(1) }}", "3"),
+        ("{{ 3 | round(-1) }}", "0"),
+        ("{{ true | round }}", "1"),
+        ("{{ 2.5 | round(0, 'ceil') }}", "3.0"),
+        ("{{ -2.5 | round(0, 'ceil') }}", "-2.0"),
+        ("{{ 2.5 | round(0, 'floor') }}", "2.0"),
+        ("{{ -2.5 | round(0, 'floor') }}", "-3.0"),
+        ("{{ (-0.0) | round(0, 'ceil') }}", "0.0"),
+        ("{{ (-0.0) | round(0, 'floor') }}", "0.0"),
+        ("{{ (-0.1) | round(0, 'ceil') }}", "0.0"),
+        ("{{ (-0.1) | round(0, 'floor') }}", "-1.0"),
+        ("{{ 2.51 | round(1, 'floor') }}", "2.5"),
+        ("{{ 2.51 | round(1, 'ceil') }}", "2.6"),
+        ("{{ 3 | round(0, 'floor') }}", "3.0"),
+        ("{{ 3 | round(-1, 'floor') }}", "0.0"),
+        ("{{ 3 | round(-1, 'ceil') }}", "10.0"),
+        ("{{ 2.5 | round(method='floor') }}", "2.0"),
+        ("{{ 2.5 | round(precision=1, method='ceil') }}", "2.5"),
+        ("{{ ('nan' | float) | round }}", "nan"),
+        ("{{ ('inf' | float) | round }}", "inf"),
+        ("{{ 1e20 | round(2) }}", "1e+20"),
+        ("{{ 1e-20 | round(2) }}", "0.0"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(render(src).unwrap(), want, "{src}");
+    }
+    for bad in [
+        "{{ 2.5 | round(0, 'bad') }}",
+        "{{ 2.5 | round(1.0) }}",
+        "{{ '2.5' | round }}",
+        "{{ none | round }}",
+        "{{ ('nan' | float) | round(0, 'ceil') }}",
+        "{{ 2.5 | round(0, precision=1) }}",
+        "{{ 2.5 | round(0, 'floor', method='ceil') }}",
+        "{{ 2.5 | round(0, 'floor', 'extra') }}",
+    ] {
+        assert!(render(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn replace_filter_supports_count_and_non_strings() {
+    let cases = [
+        ("{{ 'aaaaargh' | replace('a', 'x', 2) }}", "xxaaargh"),
+        ("{{ 'aaaaargh' | replace('a', 'x', 0) }}", "aaaaargh"),
+        ("{{ 'aaaaargh' | replace('a', 'x', -1) }}", "xxxxxrgh"),
+        ("{{ 'aaaaargh' | replace('a', 'x', count=2) }}", "xxaaargh"),
+        ("{{ 'aaaaargh' | replace('a', 'x', none) }}", "xxxxxrgh"),
+        (
+            "{{ 'aaaaargh' | replace(old='a', new='x', count=1) }}",
+            "xaaaargh",
+        ),
+        ("{{ '' | replace('', 'x', 2) }}", "x"),
+        ("{{ 'ab' | replace('', '-', 2) }}", "-a-b"),
+        ("{{ true | replace('T', 'X', 1) }}", "Xrue"),
+        ("{{ 'aaa' | replace('a', 'b', true) }}", "baa"),
+        ("{{ 'aaa' | replace('a', 'b', false) }}", "aaa"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(render(src).unwrap(), want, "{src}");
+    }
+    for bad in [
+        "{{ 'aaa' | replace('a', 'b', 1.0) }}",
+        "{{ 'aaa' | replace('a', 'b', 1, count=2) }}",
+        "{{ 'aaa' | replace('a') }}",
+        "{{ 'aaa' | replace('a', 'b', 1, 2) }}",
+    ] {
+        assert!(render(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn center_wordcount_and_striptags_match_jinja2() {
+    let cases = [
+        ("{{ 'x' | center(0) }}", "x"),
+        ("{{ 'x' | center(-2) }}", "x"),
+        ("{{ 'x' | center(2) }}", "x "),
+        ("{{ 'x' | center(3) }}", " x "),
+        ("{{ 'x' | center(4) }}", " x  "),
+        ("{{ 'x' | center(5) }}", "  x  "),
+        ("{{ 'xx' | center(3) }}", " xx"),
+        ("{{ 'xx' | center(4) }}", " xx "),
+        ("{{ 'xx' | center(5) }}", "  xx "),
+        ("{{ 'é' | center(4) }}", " é  "),
+        ("{{ 'hello' | center(3) }}", "hello"),
+        ("{{ 'x' | center | length }}", "80"),
+        ("{{ 'x' | center(width=5) }}", "  x  "),
+        ("{{ true | center(8) }}", "  True  "),
+        ("{{ none | center(6) }}", " None "),
+        ("{{ '' | wordcount }}", "0"),
+        ("{{ '   ' | wordcount }}", "0"),
+        ("{{ 'hello world' | wordcount }}", "2"),
+        ("{{ 'hello, world! foo_bar 123' | wordcount }}", "4"),
+        ("{{ \"it's well-known\" | wordcount }}", "4"),
+        ("{{ 'café 日本' | wordcount }}", "2"),
+        ("{{ none | wordcount }}", "1"),
+        ("{{ true | wordcount }}", "1"),
+        ("{{ ['a', 'b'] | wordcount }}", "2"),
+        (
+            "{{ '<span>Hello &amp; World</span>' | striptags }}",
+            "Hello & World",
+        ),
+        ("{{ '<!-- hidden -->a   \n\t b' | striptags }}", "a b"),
+        ("{{ '<b>unclosed' | striptags }}", "unclosed"),
+        ("{{ '&lt;b&gt;hi&lt;/b&gt;' | striptags }}", "<b>hi</b>"),
+        ("{{ '&#65;&#x42;' | striptags }}", "AB"),
+        ("{{ none | striptags }}", "None"),
+        ("{{ true | striptags }}", "True"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(render(src).unwrap(), want, "{src}");
+    }
+    for bad in [
+        "{{ 'x' | center(none) }}",
+        "{{ 'x' | center(4.0) }}",
+        "{{ 'x' | center(4, width=5) }}",
+        "{{ 'x' | center(4, 5) }}",
+        "{{ 'x' | wordcount(1) }}",
+        "{{ 'x' | striptags(1) }}",
+    ] {
+        assert!(render(bad).is_err(), "{bad}");
+    }
 }

@@ -131,12 +131,6 @@ const KNOWN_GAPS: &[(&str, Option<&str>)] = &[
     ("{{ 2 ** -1 }}", None),
     ("{{ 1 / 0 }}", Some("inf")),
     ("{{ 1 < ('nan' | float) }}", Some("True")),
-    ("{{ 'abc' | float }}", None),
-    ("{{ 'abc' | int }}", None),
-    ("{{ 2.5 | round }}", Some("3.0")),
-    ("{{ 2.5 | round(0, 'floor') }}", None),
-    ("{{ true | center(8) }}", None),
-    ("{{ none | wordcount }}", None),
     ("{{ true | indent(2) }}", Some("True")),
 ];
 

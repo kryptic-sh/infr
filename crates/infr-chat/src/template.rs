@@ -173,6 +173,12 @@ fn build_env(template: &str) -> Result<minijinja::Environment<'static>, minijinj
     env.add_filter("title", crate::pystr::title_filter);
     env.add_filter("trim", crate::pystr::trim_filter);
     env.add_filter("replace", crate::pystr::replace_filter);
+    env.add_filter("center", crate::pystr::center_filter);
+    env.add_filter("wordcount", crate::pystr::wordcount_filter);
+    env.add_filter("striptags", crate::pystr::striptags_filter);
+    env.add_filter("int", crate::pynum::int_filter);
+    env.add_filter("float", crate::pynum::float_filter);
+    env.add_filter("round", crate::pynum::round_filter);
     env.add_test("iterable", is_iterable);
     env.add_test("sequence", is_sequence);
     env.add_function(

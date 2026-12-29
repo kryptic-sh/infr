@@ -62,7 +62,7 @@ impl MtpTiming {
 
 /// The base row of the NON-leading verify branch (`generate_mtp_spec_core`'s cycle-2+ path): the
 /// verify feed is `committed ++ cand`, and after a re-prefill the trunk returns `m` rows whose LAST
-/// `cand.len() + 1` are the real leading row (position `n_past-1`, re-confirming `cand[0]`) followed
+/// `cand.len() + 1` are the real leading row (position `n_past`, re-confirming `cand[0]`) followed
 /// by the `cand.len()` draft rows — so the leading row sits at `base = m - (cand.len() + 1)`.
 ///
 /// Guards the `usize` subtraction. The `debug_assert_eq!(m, cand.len())` on the LEADING
@@ -89,7 +89,7 @@ pub(super) fn nonleading_base(m: usize, cand_len: usize) -> Result<usize> {
 /// predictions is (matching the `stochastic` flag), instead of two independently-`Option`al fields a
 /// future edit could desync.
 struct Leading {
-    /// The leading row's target hidden (position `n_past-1`) — row 0 of `catchup_h_all`.
+    /// The leading row's target hidden (position `n_past`) — row 0 of `catchup_h_all`.
     pub(super) h: Vec<f32>,
     /// The leading row's prediction, in the flavor the accept rule for this run consumes.
     pred: LeadingPred,
@@ -180,9 +180,10 @@ fn verify_feed(
 
 /// What the prime leaves for the first cycle.
 struct Primed {
-    /// The target hidden at the prompt's last position.
+    /// The target hidden at position `p - 2` (or zeros when `p == 1`), pairing with
+    /// `prompt_tokens[p - 1]` at `pos = p - 1` in cycle 1's draft step 0.
     pending_h: Vec<f32>,
-    /// Cycle 1's leading row.
+    /// Cycle 1's leading row (position `p - 1`).
     leading: Leading,
 }
 
@@ -219,13 +220,18 @@ fn prime(
         h_rows0.len()
     );
 
-    let mut shifted_h = vec![0f32; p * ne];
+    // Catch the head up over `prompt_tokens[..p - 1]` (positions `0..p - 1`), leaving the last
+    // prompt token `prompt_tokens[p - 1]` for cycle 1's draft step 0 at `pos = p - 1` with
+    // `pending_h = h_{p - 2}` (or zeros when `p == 1`), matching `speculative-simple.cpp`.
     if p > 1 {
-        shifted_h[ne..].copy_from_slice(&h_rows0[..(p - 1) * ne]);
-    }
-    catch_up(head_sess, prompt_tokens, &shifted_h, 0)?;
-    if crate::sampling::abort_requested(cx.req) {
-        return Ok((prime_verify_secs, None));
+        let mut shifted_h = vec![0f32; (p - 1) * ne];
+        if p > 2 {
+            shifted_h[ne..].copy_from_slice(&h_rows0[..(p - 2) * ne]);
+        }
+        catch_up(head_sess, &prompt_tokens[..p - 1], &shifted_h, 0)?;
+        if crate::sampling::abort_requested(cx.req) {
+            return Ok((prime_verify_secs, None));
+        }
     }
 
     // First clean committed boundary: the trunk's DeltaNet state now covers the whole prompt (the
@@ -235,14 +241,19 @@ fn prime(
         st.mtp_snapshot_delta(be, cfg)?;
     }
 
-    let pending_h = h_rows0[(p - 1) * ne..].to_vec();
+    let pending_h = if p > 1 {
+        h_rows0[(p - 2) * ne..(p - 1) * ne].to_vec()
+    } else {
+        vec![0f32; ne]
+    };
+    let leading_h = h_rows0[(p - 1) * ne..].to_vec();
     // Cycle 1's virtual leading row (see `generate_mtp_spec_core`'s doc + `Leading`'s doc) —
     // `None` from cycle 2 on, once consumed. Greedy carries the row's ARGMAX ID (the GPU-resident
     // verify accept, issue #31, hands back just the ids); the stochastic path carries the row's
     // full truncated distribution instead, built from the prime verify's full logits row.
     // One `Option<Leading>` keeps `h` and the prediction present-or-absent in lock-step.
     let leading = Leading {
-        h: pending_h.clone(),
+        h: leading_h,
         pred: if stochastic {
             LeadingPred::Dist(crate::sampling::truncated_dist(
                 &logits0[(p - 1) * cfg.vocab..p * cfg.vocab],
@@ -503,13 +514,10 @@ fn reprime(cx: &SpecCx<'_>, run: &mut SpecRun) -> Result<()> {
     } else {
         LeadingPred::Id(rid)
     };
-    // The reprime pass re-decoded `next_tok` (committed's last row), so `rh` is
-    // `next_tok`'s OWN hidden `h_{n_past_new-1}` — exactly the row-0 `h` the next draft wants
-    // (position `n_past_new`, convention `(t_pos, h_{pos-1})`). Refresh `pending_h` with it,
-    // replacing the one-step-stale predicting-hidden the common-path handoff left. (On
-    // the non-reprime path `next_tok`'s own hidden isn't computed until the next verify, so
-    // the stale handoff stands there — see the `pending_h` comment in [`run_cycle`].)
-    run.pending_h.clone_from(&rh);
+    // `rh` is `next_tok`'s own hidden `h_{n_past}` (position `committed.len() - 1`), which
+    // becomes the next cycle's virtual leading row (`catchup_h_all[0]`). Leave `run.pending_h`
+    // untouched: it already holds `h_{n_past - 1}`, which pairs with `id_last = next_tok` at
+    // `pos = n_past` in the next cycle's `draft_cycle` step 0.
     run.leading = Some(Leading { h: rh, pred });
     if let Some(st) = run.trunk_state.as_mut() {
         st.mtp_snapshot_delta(be, cfg)?;
@@ -608,31 +616,25 @@ fn run_cycle(
         )?;
 
     let catchup_h_all = catchup_rows(leading_h, &h_rows, cand.len(), ne)?;
-    let mut catchup_tokens: Vec<u32> = cand[..accepted].to_vec();
-    catchup_tokens.push(next_tok);
-    let catchup_h = &catchup_h_all[..(accepted + 1) * ne];
 
     let t_catchup = std::time::Instant::now();
-    // Catch up at `n_past`, NOT `n_past + 1`. The draft appended its rows at absolute
-    // positions `n_past + s` (`draft`/`forward_draft`, matching `speculative.cpp`'s
-    // `dp.n_past + i`), so the committed tokens `[cand[..accepted] | next_tok]` occupy positions
-    // `n_past .. n_past + accepted` and MUST overwrite the head's KV at exactly those rows —
-    // `start_pos = n_past`. `catchup_h[0]` (= the leading row's h, target hidden at position
-    // `n_past-1`) pairs with token position `n_past` under the head's `(t_pos, h_{pos-1})`
-    // convention (see prime's `catch_up(..., 0)` with `shifted_h[i] = h_{i-1}`). The old `+1`
-    // stored every (token, h) pair one row too high (wrong RoPE position + a stale h) and left
-    // the draft's own stale row at `n_past` un-rewritten, corrupting the KV the NEXT cycle's
-    // attention reads (an acceptance-rate bug; token-identity is VERIFY-guarded either way).
-    catch_up(head_sess, &catchup_tokens, catchup_h, run.n_past)?;
+    // `draft_cycle` step 0 already wrote `(id_last, pending_h)` = `(t_{n_past}, h_{n_past-1})`
+    // at `n_past`. Accepted drafts `cand[..accepted]` occupy `n_past + 1 ..= n_past + accepted`
+    // and were drafted with the head's own `h_mtp`, so overwrite only those rows with their true
+    // target hidden states `catchup_h_all[..accepted]` (= `h_{n_past} .. h_{n_past+accepted-1}`).
+    // `next_tok` (at `n_past + accepted + 1`) is deferred to the next cycle's `draft_cycle`
+    // step 0 with `pending_h = catchup_h_all[accepted]` (= `h_{n_past + accepted}`), avoiding
+    // duplicate KV writes and matching `speculative-simple.cpp`.
+    if accepted > 0 {
+        catch_up(
+            head_sess,
+            &cand[..accepted],
+            &catchup_h_all[..accepted * ne],
+            run.n_past + 1,
+        )?;
+    }
     let catchup_secs = t_catchup.elapsed().as_secs_f64();
-    // `pending_h` here is `h_{n_past+accepted-1}` — the target hidden that PREDICTED
-    // `next_tok`, i.e. one step behind `next_tok`'s OWN hidden `h_{n_past+accepted}` that the
-    // convention wants for the next draft's row-0 (position `n_past_new-1`). `next_tok` is
-    // deferred through the trunk (it "never went through the trunk this cycle"), so its own
-    // hidden is NOT computed here — the row at position `n_past+accepted` was fed the REJECTED
-    // draft token, not `next_tok`. This one-step-stale handoff is the best available on the
-    // common path; `reprime`, which DOES re-decode `next_tok`, corrects it.
-    run.pending_h = catchup_h[accepted * ne..].to_vec();
+    run.pending_h = catchup_h_all[accepted * ne..(accepted + 1) * ne].to_vec();
     run.timing.catchup_secs += catchup_secs;
     if crate::sampling::abort_requested(req) {
         return Ok(ControlFlow::Break(()));
@@ -659,7 +661,7 @@ fn run_cycle(
     }
 
     run.id_last = next_tok;
-    run.n_past = run.committed.len();
+    run.n_past = run.committed.len() - 1;
 
     // Partial-accept boundary re-prime (`mtp_reprime`'s doc in [`generate_mtp_spec_core`]): when
     // the rollback window has grown enough that the NEXT verify would leave the small-m
@@ -833,7 +835,7 @@ pub(super) fn generate_mtp_spec_core(
         committed: prompt_tokens.to_vec(),
         id_last: prompt_tokens[p - 1],
         pending_h,
-        n_past: p,
+        n_past: p - 1,
         rng,
         printed: crate::StreamOffsets::default(),
         out: Vec::new(),

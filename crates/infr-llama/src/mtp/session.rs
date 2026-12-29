@@ -1,6 +1,7 @@
 //! [`MtpHeadSession`]: a session over the head's own 1-layer KV.
 
 use super::*;
+use std::borrow::Cow;
 
 /// A live MTP head: the head's OWN uploaded weights + its OWN 1-layer KV (independent of the
 /// trunk's — `docs/models/mtp.md`'s "The driver" section), driven by
@@ -25,9 +26,9 @@ pub struct MtpHeadSession<'a> {
     /// from the driver, which borrows it from the `SeamModel` (R4/R6).
     pub(super) ec: &'a crate::EngineConfig,
     /// The table `forward` gathers embedding rows from (host-side, like every other embed-gather
-    /// call site on this seam) — the main model's `token_embd`, or [`resolve_own_embed_table`]'s
-    /// result when the GGUF ships its own `nextn.embed_tokens`.
-    embed_table: &'a [f32],
+    /// call site on this seam) — [`resolve_own_embed_table`]'s dequantized `nextn.embed_tokens`
+    /// when the GGUF ships one, falling back to the caller-supplied main model `token_embd`.
+    embed_table: Cow<'a, [f32]>,
     wbufs: Vec<Box<dyn Buffer>>,
     pub(super) wspecs: Vec<(DType, usize)>,
     pub(super) k_cache: Box<dyn Buffer>,
@@ -146,6 +147,10 @@ impl<'a> MtpHeadSession<'a> {
         embed_table: &'a [f32],
         max_ctx: usize,
     ) -> Result<Self> {
+        let embed_table = match resolve_own_embed_table(g, head)? {
+            Some(own) => Cow::Owned(own),
+            None => Cow::Borrowed(embed_table),
+        };
         let (wbufs, wspecs) = upload_mtp_head_bufs(be, bind_weight, g, cfg, head)?;
         let kvrow = cfg.n_kv * cfg.head_dim;
         let k_cache = be
@@ -174,9 +179,9 @@ impl<'a> MtpHeadSession<'a> {
 
     /// The embedding row of `token`. The id is the tokenizer's, which can name more ids than the
     /// table has rows.
-    fn embed_row(&self, token: u32) -> Result<&'a [f32]> {
+    fn embed_row(&self, token: u32) -> Result<&[f32]> {
         let ne = self.cfg.n_embd;
-        let table: &'a [f32] = self.embed_table;
+        let table: &[f32] = self.embed_table.as_ref();
         table.chunks_exact(ne).nth(token as usize).ok_or_else(|| {
             anyhow!(
                 "MTP head: token {token} has no embedding row (the table has {})",
@@ -346,7 +351,8 @@ impl<'a> MtpHeadSession<'a> {
             self.max_ctx
         );
 
-        let e_raw = self.embed_row(tok)?;
+        // Validate `tok` before building/compiling the graph so an out-of-range id fails fast.
+        let _ = self.embed_row(tok)?;
         let positions = [pos as i32];
 
         let t_build = std::time::Instant::now();
@@ -354,6 +360,7 @@ impl<'a> MtpHeadSession<'a> {
         let plan = self.be.compile(&graph).map_err(|e| anyhow!("{e}"))?;
         self.build_secs += t_build.elapsed().as_secs_f64();
 
+        let e_raw = self.embed_row(tok)?;
         let t_exec = std::time::Instant::now();
         let e_buf = self
             .be

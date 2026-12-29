@@ -19,7 +19,7 @@ use super::*;
     reason = "the backend, its binder and the trunk forward's own inputs"
 )]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(super) fn run_verify(
+pub(in crate::mtp) fn run_verify(
     be: &dyn Backend,
     bind: &BindWeightFn,
     g: &Gguf,

@@ -287,7 +287,7 @@ fn mtp_cpu_uncancelled_generates_and_flushes_tail_on_request() {
     // even though `with_tail_flush(true)` was set.
     let mid_abort = RequestCtx::new(RequestSampling::default())
         .with_tail_flush(true)
-        .abort_at_poll(8);
+        .abort_at_poll(7);
     let mut aborted_out = String::new();
     let (st, _) =
         generate_mtp_spec_cpu_timed(&tail_model, &tail_head, "a", 2, Some(&mid_abort), |p| {
@@ -767,5 +767,529 @@ fn a_stop_during_an_mtp_reprimes_prefill_is_an_abort() {
             .expect_err("no token came");
             assert!(is_shutdown_abort(&*err), "{err:#}");
         },
+    );
+}
+
+/// Recorded inputs of one `MtpHeadSession::forward` / `forward_draft` execution.
+struct RecordedHeadCall {
+    positions: Vec<i32>,
+    e_raw: Vec<f32>,
+    h_in: Vec<f32>,
+    want_logits: bool,
+}
+
+/// CPU backend wrapper that records every `(positions, e_raw, h_in, want_logits)` passed to
+/// `MtpHeadSession`'s graph before executing it on `CpuBackend`.
+struct RecordingHeadBackend {
+    cpu: infr_cpu::CpuBackend,
+    calls: std::sync::Mutex<Vec<RecordedHeadCall>>,
+}
+
+impl RecordingHeadBackend {
+    fn new() -> Self {
+        Self {
+            cpu: infr_cpu::CpuBackend::new(),
+            calls: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn take_calls(&self) -> Vec<RecordedHeadCall> {
+        std::mem::take(&mut *self.calls.lock().expect("lock calls"))
+    }
+}
+
+impl Backend for RecordingHeadBackend {
+    fn name(&self) -> &str {
+        self.cpu.name()
+    }
+    fn capabilities(&self) -> infr_core::backend::Capabilities {
+        self.cpu.capabilities()
+    }
+    fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+        None
+    }
+    fn alloc(
+        &self,
+        bytes: usize,
+        usage: BufferUsage,
+    ) -> infr_core::Result<Box<dyn infr_core::backend::Buffer>> {
+        self.cpu.alloc(bytes, usage)
+    }
+    fn upload(&self, dst: &dyn infr_core::backend::Buffer, src: &[u8]) -> infr_core::Result<()> {
+        self.cpu.upload(dst, src)
+    }
+    fn download(
+        &self,
+        src: &dyn infr_core::backend::Buffer,
+        dst: &mut [u8],
+    ) -> infr_core::Result<()> {
+        self.cpu.download(src, dst)
+    }
+    fn compile(
+        &self,
+        graph: &infr_core::graph::Graph,
+    ) -> infr_core::Result<Box<dyn infr_core::backend::Plan>> {
+        self.cpu.compile(graph)
+    }
+    fn execute(
+        &self,
+        plan: &dyn infr_core::backend::Plan,
+        bindings: &infr_core::backend::Bindings,
+    ) -> infr_core::Result<()> {
+        use infr_core::tensor::TensorId;
+        // `build_mtp_graph` always declares `e_raw = TensorId(0)`, `h_in = TensorId(1)`,
+        // `positions = TensorId(2)`, and binds `TensorId(22)` iff `want_logits` is true
+        // (`logits = 21`, `h_mtp = 22`; KV-only catch-up has `h_mtp = 21` and no `22`).
+        let e_buf = bindings.get(TensorId(0)).expect("e_raw bound");
+        let h_buf = bindings.get(TensorId(1)).expect("h_in bound");
+        let p_buf = bindings.get(TensorId(2)).expect("positions bound");
+        let mut e_raw = vec![0f32; e_buf.len_bytes() / 4];
+        let mut h_in = vec![0f32; h_buf.len_bytes() / 4];
+        let mut positions = vec![0i32; p_buf.len_bytes() / 4];
+        self.cpu
+            .download(e_buf, bytemuck::cast_slice_mut(&mut e_raw))?;
+        self.cpu
+            .download(h_buf, bytemuck::cast_slice_mut(&mut h_in))?;
+        self.cpu
+            .download(p_buf, bytemuck::cast_slice_mut(&mut positions))?;
+        let want_logits = bindings.get(TensorId(22)).is_some();
+        self.calls
+            .lock()
+            .expect("lock calls")
+            .push(RecordedHeadCall {
+                positions,
+                e_raw,
+                h_in,
+                want_logits,
+            });
+        self.cpu.execute(plan, bindings)
+    }
+    fn sync(&self) -> infr_core::Result<()> {
+        self.cpu.sync()
+    }
+}
+
+fn upload_to_recording(be: &RecordingHeadBackend) -> Box<BindWeightFn<'_>> {
+    Box::new(move |_name, tb, dt, _n| {
+        let bytes = tb.materialize();
+        let buf = be.cpu.alloc(bytes.len().max(1), BufferUsage::Weights)?;
+        be.cpu.upload(buf.as_ref(), &bytes)?;
+        Ok((buf, dt))
+    })
+}
+
+fn decode_embd_token(e_row: &[f32], table: &[f32], ne: usize) -> u32 {
+    table
+        .chunks_exact(ne)
+        .position(|row| row == e_row)
+        .expect("e_raw must match an exact embedding table row") as u32
+}
+
+fn assert_slice_close(actual: &[f32], expected: &[f32], label: &str) {
+    assert_eq!(actual.len(), expected.len(), "{label}: length mismatch");
+    for (i, (&a, &b)) in actual.iter().zip(expected.iter()).enumerate() {
+        assert!(
+            (a - b).abs() <= 1e-4,
+            "{label}: element {i} mismatch: actual={a}, expected={b}"
+        );
+    }
+}
+
+/// Prime, cycle 1, cycle 2+, and reprime must feed `(t[pos], h[pos - 1])` at `pos` with
+/// `n_past = committed.len() - 1`, matching `speculative-simple.cpp` with zero duplicate KV writes.
+#[test]
+fn mtp_draft_and_catchup_align_token_h_pos_across_prime_cycles_and_reprime() {
+    let (_tmp, model, head) = load_tiny_mtp("mtp-align-cycles", false);
+    let cfg = model.config();
+    let ne = cfg.n_embd;
+    let embd = model.token_embd().expect("token_embd");
+
+    // Multi-token prompt (`p = 3`) with enough tokens (`max_new = 24`) to exercise prime,
+    // cycle 1, cycle 2+, and at least one reprime (when rollback window + DEFAULT_N_MAX > 16).
+    let prompt_tokens = model.encode("abc").expect("encode");
+    let p = prompt_tokens.len();
+    assert_eq!(p, 3);
+    let max_new = 24;
+
+    let cpu = infr_cpu::CpuBackend::new_with(model.engine_cfg().clone());
+    let head_be = RecordingHeadBackend::new();
+    let budget = MtpBudget::of(&model, p, max_new);
+    let mut head_sess = MtpHeadSession::build(
+        &head_be,
+        &*upload_to_recording(&head_be),
+        model.gguf(),
+        cfg,
+        model.engine_cfg(),
+        &head,
+        embd,
+        budget.max_ctx,
+    )
+    .expect("head session");
+
+    let trunk_bind: &BindWeightFn = &|_name, tb, dt, _n| match tb {
+        crate::seam::WBytes::Mmap(tb) => Ok((cpu.map_weight(tb), dt)),
+        other => {
+            let v = other.materialize();
+            let buf = cpu
+                .alloc(v.len().max(1), BufferUsage::Weights)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            cpu.upload(buf.as_ref(), &v)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            Ok((buf, dt))
+        }
+    };
+
+    let mut out_text = String::new();
+    let (stats, _) = generate_mtp_spec_core(
+        &cpu,
+        trunk_bind,
+        &model,
+        &mut head_sess,
+        budget,
+        &prompt_tokens,
+        None,
+        |piece| out_text.push_str(piece),
+    )
+    .expect("MTP core");
+    assert_eq!(stats.n_gen, max_new);
+
+    let mut ref_text = String::new();
+    model
+        .generate_cpu("abc", max_new, None, |piece| ref_text.push_str(piece))
+        .expect("ref decode");
+    assert_eq!(out_text, ref_text, "MTP must match target-only greedy");
+
+    // Re-encode the full committed sequence and extract exact ground-truth target hidden states.
+    let full: Vec<u32> = prompt_tokens
+        .iter()
+        .copied()
+        .chain(model.encode(&out_text).expect("encode out"))
+        .collect();
+    assert_eq!(full.len(), p + max_new);
+    let mut ref_state = None;
+    let (_, h_tgt) = super::spec::trunk::run_verify(
+        &cpu,
+        trunk_bind,
+        model.gguf(),
+        cfg,
+        model.engine_cfg(),
+        model.embd(),
+        &full,
+        &mut ref_state,
+        budget.max_ctx,
+    )
+    .expect("ground-truth target h");
+
+    let calls = head_be.take_calls();
+    assert!(calls.len() > 2, "expected prime + multiple cycles");
+
+    // 1. Prime catch-up covers ONLY `0..p - 1` (`[0, 1]`), leaving `prompt[p - 1]` for cycle 1.
+    let prime_call = &calls[0];
+    assert!(!prime_call.want_logits, "call 0 must be prime catch_up");
+    assert_eq!(
+        prime_call.positions,
+        vec![0, 1],
+        "prime catch_up must cover 0..p-1, not 0..p"
+    );
+    assert_eq!(
+        decode_embd_token(&prime_call.e_raw[..ne], embd, ne),
+        full[0]
+    );
+    assert_slice_close(&prime_call.h_in[..ne], &vec![0.0; ne], "prime row 0 h");
+    assert_eq!(
+        decode_embd_token(&prime_call.e_raw[ne..2 * ne], embd, ne),
+        full[1]
+    );
+    assert_slice_close(&prime_call.h_in[ne..2 * ne], &h_tgt[..ne], "prime row 1 h");
+
+    // 2. Walk every cycle's draft block and optional catch-up.
+    let mut idx = 1;
+    let mut expected_pos0 = p - 1;
+    let mut cycle_count = 0usize;
+    while idx < calls.len() {
+        cycle_count += 1;
+        let step0 = &calls[idx];
+        assert!(
+            step0.want_logits,
+            "cycle {cycle_count}: first call must be draft step 0"
+        );
+        assert_eq!(
+            step0.positions,
+            vec![expected_pos0 as i32],
+            "cycle {cycle_count}: draft step 0 must start at committed.len() - 1 = {expected_pos0}"
+        );
+        assert_eq!(
+            decode_embd_token(&step0.e_raw, embd, ne),
+            full[expected_pos0],
+            "cycle {cycle_count}: draft step 0 token must be committed[n_past]"
+        );
+        assert_slice_close(
+            &step0.h_in,
+            &h_tgt[(expected_pos0 - 1) * ne..expected_pos0 * ne],
+            &format!("cycle {cycle_count} draft step 0 h"),
+        );
+
+        // Consume remaining self-chained draft steps of this cycle.
+        let mut s = 1usize;
+        while idx + s < calls.len()
+            && calls[idx + s].want_logits
+            && calls[idx + s].positions == vec![(expected_pos0 + s) as i32]
+        {
+            s += 1;
+        }
+        idx += s;
+
+        // Optional catch-up (only present when accepted > 0).
+        if idx < calls.len() && !calls[idx].want_logits {
+            let cu = &calls[idx];
+            let accepted = cu.positions.len();
+            assert!(accepted > 0);
+            let expected_cu_pos: Vec<i32> = (expected_pos0 + 1..=expected_pos0 + accepted)
+                .map(|q| q as i32)
+                .collect();
+            assert_eq!(
+                cu.positions, expected_cu_pos,
+                "cycle {cycle_count}: catch_up must overwrite only accepted drafts at n_past+1..=n_past+accepted"
+            );
+            for (j, &pos_i32) in cu.positions.iter().enumerate() {
+                let pos = pos_i32 as usize;
+                assert_eq!(
+                    decode_embd_token(&cu.e_raw[j * ne..(j + 1) * ne], embd, ne),
+                    full[pos],
+                    "cycle {cycle_count} catch_up row {j} token"
+                );
+                assert_slice_close(
+                    &cu.h_in[j * ne..(j + 1) * ne],
+                    &h_tgt[(pos - 1) * ne..pos * ne],
+                    &format!("cycle {cycle_count} catch_up row {j} h"),
+                );
+            }
+            expected_pos0 += accepted + 1;
+            idx += 1;
+        } else {
+            // accepted == 0: no catch_up call, next cycle starts at expected_pos0 + 1.
+            expected_pos0 += 1;
+        }
+    }
+    assert!(
+        cycle_count >= 12,
+        "expected >= 12 cycles so reprime is exercised (got {cycle_count})"
+    );
+
+    // 3. Single-token prompt (`p = 1`): prime must skip catch_up, and cycle 1 draft step 0
+    //    must start at `pos = 0` with `(t_0, zeros)`.
+    let prompt1 = model.encode("a").expect("encode");
+    assert_eq!(prompt1.len(), 1);
+    let head_be1 = RecordingHeadBackend::new();
+    let budget1 = MtpBudget::of(&model, 1, 4);
+    let mut head_sess1 = MtpHeadSession::build(
+        &head_be1,
+        &*upload_to_recording(&head_be1),
+        model.gguf(),
+        cfg,
+        model.engine_cfg(),
+        &head,
+        embd,
+        budget1.max_ctx,
+    )
+    .expect("head session p=1");
+    generate_mtp_spec_core(
+        &cpu,
+        trunk_bind,
+        &model,
+        &mut head_sess1,
+        budget1,
+        &prompt1,
+        None,
+        |_| {},
+    )
+    .expect("MTP core p=1");
+    let calls1 = head_be1.take_calls();
+    assert!(
+        calls1[0].want_logits,
+        "p=1 must skip prime catch_up and start directly with draft step 0"
+    );
+    assert_eq!(calls1[0].positions, vec![0]);
+    assert_eq!(decode_embd_token(&calls1[0].e_raw, embd, ne), prompt1[0]);
+    assert_slice_close(&calls1[0].h_in, &vec![0.0; ne], "p=1 draft step 0 h");
+}
+
+/// When a GGUF ships `nextn.embed_tokens.weight`, `MtpHeadSession` must resolve and use it on
+/// host-path `forward`/`catch_up`/`draft`/`draft_stochastic` instead of the fallback `token_embd`,
+/// and fall back to `token_embd` when `nextn.embed_tokens.weight` is absent.
+#[test]
+fn mtp_head_session_prefers_own_embed_tokens_and_falls_back_to_token_embd() {
+    const NE: usize = 32;
+    const VOCAB: usize = 16;
+
+    // 1. Model WITH distinct `blk.1.nextn.embed_tokens.weight`.
+    let mut with_own = tiny_qwen35_mtp_model(false);
+    let own_values = synth_values(NE * VOCAB, 999, 2.0);
+    with_own.tensors.push(TensorSpec::new(
+        "blk.1.nextn.embed_tokens.weight",
+        vec![NE, VOCAB],
+        Fill::Exact(own_values.clone()),
+    ));
+    let tmp = TempGguf::write("mtp-own-embed", &with_own);
+    let mut ec = crate::EngineConfig::default();
+    ec.sampling.temp = 0.0;
+    ec.sampling.ignore_eos = true;
+    let model =
+        crate::SeamModel::load_with(tmp.path(), None, Arc::new(ec)).expect("load own-embed model");
+    let head = load_mtp_head(model.gguf(), model.config()).expect("load own-embed head");
+    assert!(head.embed_tokens.is_some());
+
+    let resolved = super::resolve_own_embed_table(model.gguf(), &head)
+        .expect("resolve_own_embed_table")
+        .expect("own table present");
+    assert_eq!(resolved, own_values);
+    let trunk_embd = model.token_embd().expect("token_embd");
+    assert_ne!(resolved, trunk_embd);
+
+    let cpu = infr_cpu::CpuBackend::new();
+    let cfg = model.config();
+    let poisoned_fallback = vec![0.0f32; NE * VOCAB];
+
+    // Two sessions: one passed `token_embd`, one passed a zeroed fallback. Both must resolve
+    // `nextn.embed_tokens` and produce bit-identical `catch_up`, `draft`, and `draft_stochastic`.
+    let mut s_main = MtpHeadSession::new_cpu(
+        &cpu,
+        model.gguf(),
+        cfg,
+        model.engine_cfg(),
+        &head,
+        trunk_embd,
+        16,
+    )
+    .expect("session with trunk fallback");
+    let mut s_poison = MtpHeadSession::new_cpu(
+        &cpu,
+        model.gguf(),
+        cfg,
+        model.engine_cfg(),
+        &head,
+        &poisoned_fallback,
+        16,
+    )
+    .expect("session with poisoned fallback");
+
+    let h0 = synth_values(NE, 77, 0.5);
+    super::catch_up(&mut s_main, &[0], &h0, 0).expect("catch_up main");
+    super::catch_up(&mut s_poison, &[0], &h0, 0).expect("catch_up poison");
+    let d_main = super::draft(&mut s_main, 1, &h0, 1, super::DEFAULT_P_MIN, 3).expect("draft");
+    let d_poison =
+        super::draft(&mut s_poison, 1, &h0, 1, super::DEFAULT_P_MIN, 3).expect("draft poison");
+    assert_eq!(
+        d_main, d_poison,
+        "host draft must use nextn.embed_tokens, ignoring fallback token_embd"
+    );
+
+    let sampler = crate::sampling::Sampler {
+        temp: 0.7,
+        top_k: 8,
+        top_p: 0.95,
+        min_p: 0.0,
+    };
+    let mut rng_a = 12345u64;
+    let mut rng_b = 12345u64;
+    let ds_main = super::draft_stochastic(&mut s_main, 1, &h0, 1, 3, sampler, &mut rng_a)
+        .expect("draft_stochastic main");
+    let ds_poison = super::draft_stochastic(&mut s_poison, 1, &h0, 1, 3, sampler, &mut rng_b)
+        .expect("draft_stochastic poison");
+    assert_eq!(
+        ds_main, ds_poison,
+        "host draft_stochastic must use nextn.embed_tokens, ignoring fallback token_embd"
+    );
+
+    // Confirm the exact `e_raw` bytes uploaded to the head graph are from `nextn.embed_tokens`.
+    let rec = RecordingHeadBackend::new();
+    let mut s_rec = MtpHeadSession::build(
+        &rec,
+        &*upload_to_recording(&rec),
+        model.gguf(),
+        cfg,
+        model.engine_cfg(),
+        &head,
+        trunk_embd,
+        16,
+    )
+    .expect("recording session");
+    super::catch_up(&mut s_rec, &[2], &h0, 0).expect("catch_up rec");
+    let calls = rec.take_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].e_raw,
+        own_values[2 * NE..3 * NE],
+        "head must upload nextn.embed_tokens row, not trunk token_embd"
+    );
+
+    // When a Vulkan device is available, also verify host-path `draft` and device-path
+    // `draft_chain` agree on `nextn.embed_tokens`.
+    if let Ok(vk) = infr_vulkan::VulkanBackend::new() {
+        let mut vk_draft = MtpHeadSession::new_vulkan(
+            &vk,
+            model.gguf(),
+            cfg,
+            model.engine_cfg(),
+            &head,
+            &poisoned_fallback,
+            16,
+        )
+        .expect("vk draft session");
+        if vk_draft.can_draft_chain() {
+            let mut vk_chain = MtpHeadSession::new_vulkan(
+                &vk,
+                model.gguf(),
+                cfg,
+                model.engine_cfg(),
+                &head,
+                &poisoned_fallback,
+                16,
+            )
+            .expect("vk chain session");
+            super::catch_up(&mut vk_draft, &[0], &h0, 0).expect("vk catch_up draft");
+            super::catch_up(&mut vk_chain, &[0], &h0, 0).expect("vk catch_up chain");
+            let host_ids: Vec<u32> =
+                super::draft(&mut vk_draft, 1, &h0, 1, super::DEFAULT_P_MIN, 3)
+                    .expect("vk host draft")
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect();
+            let chain_ids = vk_chain.draft_chain(1, &h0, 1, 3).expect("vk draft_chain");
+            assert_eq!(
+                host_ids, chain_ids,
+                "host draft and device draft_chain must agree when nextn.embed_tokens is present"
+            );
+        }
+    }
+
+    // 2. Model WITHOUT `nextn.embed_tokens.weight`: must fall back to `token_embd`.
+    let (_tmp_no, model_no, head_no) = load_tiny_mtp("mtp-fallback-embed", false);
+    assert!(head_no.embed_tokens.is_none());
+    assert!(
+        super::resolve_own_embed_table(model_no.gguf(), &head_no)
+            .expect("resolve absent")
+            .is_none()
+    );
+    let embd_no = model_no.token_embd().expect("token_embd no-own");
+    let rec_no = RecordingHeadBackend::new();
+    let mut s_rec_no = MtpHeadSession::build(
+        &rec_no,
+        &*upload_to_recording(&rec_no),
+        model_no.gguf(),
+        model_no.config(),
+        model_no.engine_cfg(),
+        &head_no,
+        embd_no,
+        16,
+    )
+    .expect("recording fallback session");
+    super::catch_up(&mut s_rec_no, &[2], &h0, 0).expect("catch_up fallback");
+    let calls_no = rec_no.take_calls();
+    assert_eq!(calls_no.len(), 1);
+    assert_eq!(
+        calls_no[0].e_raw,
+        embd_no[2 * NE..3 * NE],
+        "head must fall back to token_embd when nextn.embed_tokens is absent"
     );
 }

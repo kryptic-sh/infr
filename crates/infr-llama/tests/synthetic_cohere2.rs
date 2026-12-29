@@ -612,7 +612,7 @@ fn read_oracle_fixture(rel_path: &str) -> (Vec<u32>, Vec<f32>) {
 }
 
 #[test]
-fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_non_cpu_backends() {
+fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_metal_and_ep() {
     let c2_tmp = TempGguf::write("cohere2-refuse", &cohere2_model(Cohere2Opts::default()));
     let c2 = load_with_kv(&c2_tmp, ORACLE_KV).expect("cohere2 loads");
     let c = c2.config();
@@ -623,21 +623,30 @@ fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_non_cpu_backends() {
     assert!(c.is_swa_layer(0) && c.is_swa_layer(2) && !c.is_swa_layer(3));
     assert!(!c.is_nope_layer(0) && !c.is_nope_layer(2) && c.is_nope_layer(3));
 
-    let vk_err = c2
-        .prefill_logits_vulkan(SHORT_PROMPT)
-        .expect_err("vulkan must refuse cohere2");
+    let metal_err = c2
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Metal,
+            |_| {},
+            SHORT_PROMPT,
+            0,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, _| 0,
+        )
+        .expect_err("metal must refuse cohere2")
+        .to_string();
     assert!(
-        format!("{vk_err:#}").contains("arch=cohere2 on the vulkan backend is not yet implemented"),
-        "unexpected vulkan refusal: {vk_err:#}"
+        metal_err.contains("arch=cohere2 on the metal backend is not yet implemented")
+            || metal_err.contains("macOS only"),
+        "unexpected metal refusal: {metal_err}"
     );
-    let vk_sess_err = c2
-        .vulkan_session_default()
-        .err()
-        .expect("vulkan session must refuse cohere2");
+    let ep_err = c2
+        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+        .expect_err("EP must refuse cohere2")
+        .to_string();
     assert!(
-        format!("{vk_sess_err:#}")
-            .contains("arch=cohere2 on the vulkan backend is not yet implemented"),
-        "unexpected vulkan session refusal: {vk_sess_err:#}"
+        ep_err.contains("cohere2") && ep_err.contains("not yet implemented"),
+        "unexpected EP refusal: {ep_err}"
     );
 
     let c2m_tmp = TempGguf::write(
@@ -656,23 +665,168 @@ fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_non_cpu_backends() {
     assert!(!cm.is_swa_layer(0) && cm.is_swa_layer(1) && !cm.is_swa_layer(2));
     assert!(!cm.is_nope_layer(0) && !cm.is_nope_layer(1) && cm.is_nope_layer(2));
 
-    let vk_moe_err = c2m
-        .prefill_logits_vulkan(SHORT_PROMPT)
-        .expect_err("vulkan must refuse cohere2moe");
+    let metal_moe_err = c2m
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Metal,
+            |_| {},
+            SHORT_PROMPT,
+            0,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, _| 0,
+        )
+        .expect_err("metal must refuse cohere2moe")
+        .to_string();
     assert!(
-        format!("{vk_moe_err:#}")
-            .contains("arch=cohere2moe on the vulkan backend is not yet implemented"),
-        "unexpected vulkan refusal: {vk_moe_err:#}"
+        metal_moe_err.contains("arch=cohere2moe on the metal backend is not yet implemented")
+            || metal_moe_err.contains("macOS only"),
+        "unexpected metal refusal: {metal_moe_err}"
     );
-    let vk_moe_sess_err = c2m
-        .vulkan_session(64)
-        .err()
-        .expect("vulkan session must refuse cohere2moe");
+    let ep_moe_err = c2m
+        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+        .expect_err("EP must refuse cohere2moe")
+        .to_string();
     assert!(
-        format!("{vk_moe_sess_err:#}")
-            .contains("arch=cohere2moe on the vulkan backend is not yet implemented"),
-        "unexpected vulkan session refusal: {vk_moe_sess_err:#}"
+        ep_moe_err.contains("cohere2moe") && ep_moe_err.contains("not yet implemented"),
+        "unexpected EP refusal: {ep_moe_err}"
     );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn synthetic_cohere2_and_cohere2moe_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops = infr_testkit::env_config().prof.ops;
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    for (tag, model, bound, is_quant) in [
+        (
+            "cohere2-f32-vk",
+            cohere2_model(Cohere2Opts::default()),
+            2.0e-3f32,
+            false,
+        ),
+        (
+            "cohere2moe-ln-f32-vk",
+            cohere2moe_model(Cohere2MoeOpts::default()),
+            2.0e-3f32,
+            false,
+        ),
+        (
+            "cohere2moe-rms-f32-vk",
+            cohere2moe_model(cohere2moe_rms_opts()),
+            3.0e-3f32,
+            false,
+        ),
+        (
+            "cohere2moe-ln-q8-vk",
+            cohere2moe_model(Cohere2MoeOpts {
+                ne: 256,
+                quant: true,
+                ..Default::default()
+            }),
+            5.0e-2f32,
+            true,
+        ),
+        (
+            "cohere2moe-rms-q8-vk",
+            cohere2moe_model(Cohere2MoeOpts {
+                ne: 256,
+                quant: true,
+                ..cohere2moe_rms_opts()
+            }),
+            5.0e-2f32,
+            true,
+        ),
+        (
+            "cohere2-q8-vk",
+            cohere2_model(Cohere2Opts {
+                ne: 256,
+                quant: true,
+                ..Default::default()
+            }),
+            5.0e-2f32,
+            true,
+        ),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load_with_kv(&tmp, "f16").expect("cohere2 Vulkan load");
+        if !is_quant {
+            for prompt in PROMPTS {
+                let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let got = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&want, &got);
+                println!(
+                    "{tag} prefill ({} tok): max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "{tag} prefill ({} tok) diverges on Vulkan: {err:e} (bound {bound:e})",
+                    prompt.len()
+                );
+            }
+        }
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
+            assert!(
+                rel < bound,
+                "{tag} prefill+{}-decode rel diff on Vulkan: {rel:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
+    }
 }
 
 #[test]

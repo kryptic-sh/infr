@@ -580,6 +580,36 @@ fn op_limits_are_refused_by_name() {
     copy(DType::F32, DType::F16).expect("the F32→F16 conversion must run");
     refused(copy(DType::F16, DType::F32), "Op::Copy F16→F32");
     refused(copy(DType::I32, DType::F32), "Op::Copy I32→F32");
+
+    // QkNorm: standalone norm kernels require matching x and dst dtypes (an F32→F16 mismatch
+    // would otherwise write F32 bytes into an F16 buffer).
+    let qk_norm = |xdt: DType, ddt: DType| {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![16], xdt));
+        let w = g.weight(f32d(vec![16]));
+        let dst = g.output(TensorDesc::new(vec![16], ddt));
+        g.push(Op::QkNorm {
+            x,
+            weight: Some(w),
+            dst,
+            rows: 1,
+            n_head: 1,
+            head_dim: 16,
+            eps: 1e-6,
+            x_stride: 0,
+        });
+        run_zeroed(&be_, &g, &[])
+    };
+    qk_norm(DType::F32, DType::F32).expect("F32→F32 QkNorm must run");
+    qk_norm(DType::F16, DType::F16).expect("F16→F16 QkNorm must run");
+    refused(
+        qk_norm(DType::F32, DType::F16),
+        "Op::QkNorm x dtype F32 != dst dtype F16",
+    );
+    refused(
+        qk_norm(DType::F16, DType::F32),
+        "Op::QkNorm x dtype F16 != dst dtype F32",
+    );
 }
 
 /// `((a + b) capped at 1) + b + a + b`, as four ops of which only the second uses `softcap`,

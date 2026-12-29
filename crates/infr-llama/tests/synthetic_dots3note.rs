@@ -690,46 +690,11 @@ fn synthetic_dots3note_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_dots3note_refuses_non_cpu_backends() {
+fn synthetic_dots3note_refuses_metal_and_ep() {
     let model = dots3note_model(Dots3Opts::default());
     let tmp = TempGguf::write("dots3-refusals", &model);
 
     let seam = load(&tmp, ORACLE_KV).expect("CPU load");
-    let vk_prefill_err = seam
-        .prefill_logits_vulkan(SHORT_PROMPT)
-        .expect_err("Vulkan prefill must refuse dots3note");
-    assert!(
-        format!("{vk_prefill_err:#}")
-            .contains("arch=dots3note on the vulkan backend is not yet implemented"),
-        "{vk_prefill_err:#}"
-    );
-    let vk_sess_err = seam
-        .vulkan_session_default()
-        .err()
-        .expect("Vulkan session must refuse dots3note");
-    assert!(
-        format!("{vk_sess_err:#}")
-            .contains("arch=dots3note on the vulkan backend is not yet implemented"),
-        "{vk_sess_err:#}"
-    );
-
-    let vk_err = seam
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Vulkan,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("Vulkan must refuse dots3note")
-        .to_string();
-    assert!(
-        vk_err.contains("arch=dots3note on the vulkan backend is not yet implemented"),
-        "{vk_err}"
-    );
-
     let metal_err = seam
         .forced_logits(
             infr_llama::seam::ForcedOn::Metal,
@@ -756,6 +721,121 @@ fn synthetic_dots3note_refuses_non_cpu_backends() {
         ep_err.contains("dots3note") && ep_err.contains("not yet implemented"),
         "{ep_err}"
     );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn synthetic_dots3note_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops = infr_testkit::env_config().prof.ops;
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    for (tag, model, bound, is_quant) in [
+        (
+            "dots3-default-f32-vk",
+            dots3note_model(Dots3Opts::default()),
+            2.0e-3f32,
+            false,
+        ),
+        (
+            "dots3-alt-tied-f32-vk",
+            dots3note_model(alt_tied_opts()),
+            2.0e-3f32,
+            false,
+        ),
+        (
+            "dots3-q8-vk",
+            dots3note_model(Dots3Opts {
+                expert_dtype: DType::Q8_0,
+                ..Default::default()
+            }),
+            5.0e-3f32,
+            true,
+        ),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load(&tmp, "f16").expect("dots3note Vulkan load");
+        if !is_quant {
+            for prompt in [SHORT_PROMPT, LONG_PROMPT] {
+                let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let got = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&want, &got);
+                println!(
+                    "{tag} prefill ({} tok): max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "{tag} prefill ({} tok) diverges on Vulkan: {err:e} (bound {bound:e})",
+                    prompt.len()
+                );
+            }
+        }
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                    if is_quant {
+                        c.kernels.vulkan.tune.pin("mmv_mrow.enabled", "false");
+                        c.kernels.vulkan.tune.pin("gemm.mmq", "false");
+                        c.kernels.vulkan.tune.pin("moe.int8_experts", "false");
+                    }
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
+            assert!(
+                rel < bound,
+                "{tag} prefill+{}-decode rel diff on Vulkan: {rel:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
+    }
 }
 
 #[test]

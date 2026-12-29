@@ -1475,7 +1475,15 @@ pub(in crate::adapter) fn qk_norm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         }
         return Ok(());
     }
-    let f16 = matches!(graph.desc(*x).dtype, infr_core::DType::F16);
+    let x_dt = graph.desc(*x).dtype;
+    let dst_dt = graph.desc(*dst).dtype;
+    if x_dt != dst_dt {
+        return Err(be(format!(
+            "vulkan adapter: Op::QkNorm x dtype {x_dt:?} != dst dtype {dst_dt:?} — standalone \
+             norm kernels require matching input/output dtypes"
+        )));
+    }
+    let f16 = matches!(x_dt, infr_core::DType::F16);
     match (weight, f16) {
         (Some(w), true) => rec.rmsnorm_f16(r(*x)?, r(*w)?, r(*dst)?, rows_n, dim, *eps),
         (Some(w), false) => rec.rmsnorm(r(*x)?, r(*w)?, r(*dst)?, rows_n, dim, *eps),

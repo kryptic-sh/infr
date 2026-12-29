@@ -461,14 +461,14 @@ fn emit_kv_write(
             g.push(Op::QkNorm {
                 x: k,
                 weight: Some(kn),
-                dst: k16,
+                dst: k,
                 rows: batch as u32,
                 n_head: nkv as u32,
                 head_dim: hd as u32,
                 eps,
                 x_stride: 0,
             });
-            k16
+            k
         }
         Some(kn) if !cx.c.full_proj_qk_norm && !cx.c.post_rope_qk_norm => {
             g.push(Op::QkNormRope {
@@ -657,12 +657,19 @@ fn emit_query_rope(
             g.push(Op::QkNorm {
                 x: q,
                 weight: Some(qn),
-                dst: q16,
+                dst: q,
                 rows: batch as u32,
                 n_head: nh as u32,
                 head_dim: hd as u32,
                 eps,
                 x_stride: 0,
+            });
+            g.push(Op::Copy {
+                src: q,
+                src_off: 0,
+                dst: q16,
+                dst_off: 0,
+                n: (batch * nh * hd) as u32,
             });
             q16
         }

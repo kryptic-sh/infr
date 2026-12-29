@@ -595,7 +595,7 @@ fn with_constant(model: &SyntheticModel, name: &str, v: f32) -> SyntheticModel {
 }
 
 #[test]
-fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_non_cpu_backends() {
+fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_metal_and_ep() {
     let mc_tmp = TempGguf::write(
         "minicpm5-refuse",
         &minicpm5_moe_model(Minicpm5Opts::default()),
@@ -606,22 +606,30 @@ fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_non_cpu_backends() {
     assert_eq!((cm.n_embd, cm.n_head, cm.n_kv, cm.head_dim), (80, 4, 2, 16));
     assert_eq!(cm.shexp_ff, N_FF_EXP * 2);
 
-    let vk_mc_err = mc
-        .prefill_logits_vulkan(SHORT_PROMPT)
-        .expect_err("vulkan must refuse minicpm5_moe");
+    let metal_mc_err = mc
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Metal,
+            |_| {},
+            SHORT_PROMPT,
+            0,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, _| 0,
+        )
+        .expect_err("metal must refuse minicpm5_moe")
+        .to_string();
     assert!(
-        format!("{vk_mc_err:#}")
-            .contains("arch=minicpm5_moe on the vulkan backend is not yet implemented"),
-        "unexpected vulkan refusal: {vk_mc_err:#}"
+        metal_mc_err.contains("arch=minicpm5_moe on the metal backend is not yet implemented")
+            || metal_mc_err.contains("macOS only"),
+        "unexpected metal refusal: {metal_mc_err}"
     );
-    let vk_mc_sess_err = mc
-        .vulkan_session_default()
-        .err()
-        .expect("vulkan session must refuse minicpm5_moe");
+    let ep_mc_err = mc
+        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+        .expect_err("EP must refuse minicpm5_moe")
+        .to_string();
     assert!(
-        format!("{vk_mc_sess_err:#}")
-            .contains("arch=minicpm5_moe on the vulkan backend is not yet implemented"),
-        "unexpected vulkan session refusal: {vk_mc_sess_err:#}"
+        ep_mc_err.contains("minicpm5_moe") && ep_mc_err.contains("not yet implemented"),
+        "unexpected EP refusal: {ep_mc_err}"
     );
 
     let af_tmp = TempGguf::write("afmoe-refuse", &afmoe_model(AfmoeOpts::default()));
@@ -636,23 +644,179 @@ fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_non_cpu_backends() {
     assert!(!ca.is_nope_layer(2) && ca.is_nope_layer(3));
     assert!((ca.embed_scale() - (NE_AFMOE as f32).sqrt()).abs() < 1e-6);
 
-    let vk_af_err = af
-        .prefill_logits_vulkan(SHORT_PROMPT)
-        .expect_err("vulkan must refuse afmoe");
+    let metal_af_err = af
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Metal,
+            |_| {},
+            SHORT_PROMPT,
+            0,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, _| 0,
+        )
+        .expect_err("metal must refuse afmoe")
+        .to_string();
     assert!(
-        format!("{vk_af_err:#}")
-            .contains("arch=afmoe on the vulkan backend is not yet implemented"),
-        "unexpected vulkan refusal: {vk_af_err:#}"
+        metal_af_err.contains("arch=afmoe on the metal backend is not yet implemented")
+            || metal_af_err.contains("macOS only"),
+        "unexpected metal refusal: {metal_af_err}"
     );
-    let vk_af_sess_err = af
-        .vulkan_session(64)
-        .err()
-        .expect("vulkan session must refuse afmoe");
+    let ep_af_err = af
+        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+        .expect_err("EP must refuse afmoe")
+        .to_string();
     assert!(
-        format!("{vk_af_sess_err:#}")
-            .contains("arch=afmoe on the vulkan backend is not yet implemented"),
-        "unexpected vulkan session refusal: {vk_af_sess_err:#}"
+        ep_af_err.contains("afmoe") && ep_af_err.contains("not yet implemented"),
+        "unexpected EP refusal: {ep_af_err}"
     );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn synthetic_minicpm5_moe_and_afmoe_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops = infr_testkit::env_config().prof.ops;
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    for (tag, model, bound, is_quant) in [
+        (
+            "minicpm5-sigmoid-f32-vk",
+            minicpm5_moe_model(Minicpm5Opts {
+                ne: 96,
+                ..Default::default()
+            }),
+            2.0e-3f32,
+            false,
+        ),
+        (
+            "minicpm5-softmax-f32-vk",
+            minicpm5_moe_model(Minicpm5Opts {
+                ne: 96,
+                ..minicpm5_softmax_opts()
+            }),
+            2.0e-3f32,
+            false,
+        ),
+        (
+            "minicpm5-sigmoid-q8-vk",
+            minicpm5_moe_model(Minicpm5Opts {
+                ne: 256,
+                hd: 64,
+                rope_dim: 64,
+                quant: true,
+                ..Default::default()
+            }),
+            6.0e-2f32,
+            true,
+        ),
+        (
+            "afmoe-swa-f32-vk",
+            afmoe_model(AfmoeOpts::default()),
+            2.0e-3f32,
+            false,
+        ),
+        (
+            "afmoe-softmax-f32-vk",
+            afmoe_model(afmoe_softmax_opts()),
+            2.0e-3f32,
+            false,
+        ),
+        (
+            "afmoe-swa-q8-vk",
+            afmoe_model(AfmoeOpts {
+                ne: 256,
+                hd: 64,
+                rope_dim: 64,
+                quant: true,
+                ..Default::default()
+            }),
+            5.0e-3f32,
+            true,
+        ),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load_with_kv(&tmp, "f16").expect("minicpm5_moe/afmoe Vulkan load");
+        if !is_quant {
+            for prompt in PROMPTS {
+                let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let got = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&want, &got);
+                println!(
+                    "{tag} prefill ({} tok): max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "{tag} prefill ({} tok) diverges on Vulkan: {err:e} (bound {bound:e})",
+                    prompt.len()
+                );
+            }
+        }
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                    if is_quant {
+                        c.kernels.vulkan.tune.pin("mmv_mrow.enabled", "false");
+                        c.kernels.vulkan.tune.pin("gemm.mmq", "false");
+                        c.kernels.vulkan.tune.pin("moe.int8_experts", "false");
+                    }
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
+            assert!(
+                rel < bound,
+                "{tag} prefill+{}-decode rel diff on Vulkan: {rel:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
+    }
 }
 
 #[test]

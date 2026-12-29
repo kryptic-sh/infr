@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::Op::Mla` gains `sinks: Option<TensorId>`** for learned per-head
+  softmax denominator sinks (used by `hy_v4`); Vulkan and Metal refuse
+  `sinks.is_some()` until GPU support lands.
 - **`infr_core::Op::DeltaNet` gains `grouped_heads: bool`** (`false` = tiled
   `h % n_khead` for `qwen35`/`qwen4exp`, `true` = grouped
   `h / (n_vhead / n_khead)` for `qwen3next`); Vulkan and Metal refuse
@@ -34,6 +37,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tencent Hy4 (`hy_v4`) CPU & synthetic support** — registered `hy_v4` in
+  `infr-llama` with comb-free iHC ops (`Op::HyperConnectMixIndep`,
+  `Op::HyperConnectPostIndep`), absorbed NORM-RoPE MLA with `attn_sinks`
+  (`Op::Mla { sinks }`) and elementwise sigmoid `attn_gate`, optional DSA
+  lightning indexer (`full`/`shared` layer mask reuse and LayerNorm `k_norm`),
+  leading dense blocks, and shared-expert MoE with pre-SiLU `swiglu_clamp_exp`.
+  Synthetic CPU logits match `llama.cpp` within `2.4e-6` across DSA and no-DSA
+  configs; GPU backends refuse `hy_v4` and the new ops until GPU kernels land.
 - **Z.ai GLM-5 / GLM-5.2 (`glm-dsa`) CPU & synthetic support** — registered
   `glm-dsa` in `infr-llama` with absorbed MLA (mandatory `q_lora_rank`),
   NORM-RoPE DeepSeek Sparse Attention (DSA) lightning indexer (`f_norm_eps =

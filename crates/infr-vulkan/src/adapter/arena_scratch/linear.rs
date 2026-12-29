@@ -119,7 +119,8 @@ fn collect_float_linear(
     if is_f16 && f16_native_gemv_choice(env.caps, env.vk, env.tuning, m, in_f, out_f, 0).is_some() {
         return;
     }
-    let gemm_ok = m > 1 && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
+    let f32_small_mrow = !is_f16 && f32_small_mrow_ok(env.vk, m, in_f, w_off);
+    let gemm_ok = m > 1 && !f32_small_mrow && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
     let route_caps = gemm_route_caps(
         env.caps,
         dt,

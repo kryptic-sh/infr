@@ -466,13 +466,7 @@ impl VulkanBackend {
     /// `(bn, splits)` that the wide float FMA prefill tile (`native_gemm_fma.comp` `-DWIDE`)
     /// plans for an `m` x `in_f` → `out_f` GEMM on this device, or `None` when the device's
     /// shared memory or grid limits do not admit it.
-    #[cfg(test)]
-    pub(crate) fn fma_wide_plan(
-        &self,
-        m: usize,
-        in_f: usize,
-        out_f: usize,
-    ) -> Option<(usize, usize)> {
+    pub fn fma_wide_plan(&self, m: usize, in_f: usize, out_f: usize) -> Option<(usize, usize)> {
         super::linear_route::fma_wide_plan(
             m,
             in_f,

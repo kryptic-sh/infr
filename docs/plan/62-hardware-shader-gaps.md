@@ -4,15 +4,17 @@
 replay + quantized KV) done via [Plan 61](61-gpu-shaders-for-new-models.md) S4;
 S4 (paged MoE `SwigluOai` + biases, `Q8_0` KV snapshot/handoff, multi-row
 `native_mmv_id_multi` `-DPAGED` + `fuses_act_q8`; `moe.paged_decode_handoff`
-default stays `false` pending ABBA perf) done; S6 (resident MoE
-`small_m_int8_dtype_ok` + remaining 11 `EXPERT_GRID` `live` masks) done; S8
-(decode replay for `Op::AttnTemp`, `Op::PleGate`, standalone f16 `WriteKv` on
-NoPE layers, and `rmsnorm.fuse_q8_max_dim = 8192`) done; S1, S3, S5, S7 open.
-Executes **alongside or after** [Plan 61](61-gpu-shaders-for-new-models.md)
-during the GPU wave. While Plan 61 delivers missing Vulkan shaders for newly
-landed model architectures, Plan 62 closes the hardware-tier performance,
-residency, and dispatch gaps revealed by our cross-hardware audit under
-coding-agent contexts (`16k–64k+`).
+default stays `false` pending ABBA perf) done; S5 float prefill (`F32`
+`Fma`/`FmaWide` routing, `f32_small_mrow_ok`, `gemm.fma_wide_min_m` +
+`radv-rdna3-fma-wide-min-m`) done (RDNA4-hardware-only tuning rows still
+deferred to RX 9060 XT); S6 (resident MoE `small_m_int8_dtype_ok` + remaining 11
+`EXPERT_GRID` `live` masks) done; S8 (decode replay for `Op::AttnTemp`,
+`Op::PleGate`, standalone f16 `WriteKv` on NoPE layers, and
+`rmsnorm.fuse_q8_max_dim = 8192`) done; S1, S3, S7 open. Executes **alongside or
+after** [Plan 61](61-gpu-shaders-for-new-models.md) during the GPU wave. While
+Plan 61 delivers missing Vulkan shaders for newly landed model architectures,
+Plan 62 closes the hardware-tier performance, residency, and dispatch gaps
+revealed by our cross-hardware audit under coding-agent contexts (`16k–64k+`).
 
 ## 1. Hardware × Model Residency & Coding-KV (`16k–64k+`) Matrix
 
@@ -113,25 +115,36 @@ records measurements before flipping any default tuning row.
   on paged `gpt-oss-20b` and `infr compare` ABBA for `moe.paged_decode_handoff`
   follow at wave end.
 
-### S5 — RDNA4 Short-Turn-at-Depth Tuning & Float Prefill (`F32` `FmaWide`, `F16` >16 rows)
+### S5 — RDNA4 Short-Turn-at-Depth Tuning & Float Prefill (`F32` `FmaWide`, `F16` >16 rows) — float prefill done 2026-12-29; RDNA4 rows open
 
-- **Scope:**
+- **Scope (landed 2026-12-29):**
+  - Routed `F32` weights to `NcGemm::Fma` / `NcGemm::FmaWide` (including fused
+    `Linear+Add` in `fused_prefill_gemm`) when `gemm.float_coopmat` is disabled,
+    while keeping `m = 2..=8` on `native_gemv_f32_mrow{4,8}_v4`
+    (`f32_small_mrow_ok`), where the row-tiled GEMVs beat `FmaWide` by 16–35%.
+  - Exposed `gemm.fma_wide_min_m` (default `65` for small-CU iGPUs like Raphael,
+    where `BM=64` beats `BM=128` by 19–22% across `pp17..pp64`) and landed
+    `radv-rdna3-fma-wide-min-m` (`9` on discrete RDNA3 under Mesa RADV), closing
+    the `m = 17..64` `F16` cliff (`ERNIE-4.5-0.3B-PT-F16` 1.93x–2.17x,
+    `LFM3-1.7B-F16` +36.6% to +65.9%) and cutting `gemma-4-E2B` `F32` projection
+    kernel time 2.0x–2.77x at `pp128`/`pp512`.
+- **Remaining (RDNA4 hardware only):**
   - Land the RDNA4 tuning rows (`attn_flash.gqa_fold`, `attn_flash.min_rows`,
-    `attn_mrows.gqa_heads`) after closing their accuracy checks.
-  - Route `F32` weights to `NcGemm::Fma` / `NcGemm::FmaWide` on coopmat GPUs
-    where `gemm.float_coopmat` is disabled (fixing `float_linear` row-tiled GEMV
-    fallback).
-  - Widen the `FmaWide` threshold below `m = 64` and close the `F16` `m > 16`
-    band crossover across `RDNA3`, `RDNA4`, `MX550`, and `Raphael`.
+    `attn_mrows.gqa_heads`) once their RX 9060 XT accuracy checks and A/B runs
+    close.
 - **Backlog:** [`short-turns-at-depth`](../backlog/short-turns-at-depth.md),
   [`gqa-fold-rdna4`](../backlog/gqa-fold-rdna4.md),
   [`rdna4-flash-few-rows-row`](../backlog/rdna4-flash-few-rows-row.md),
   [`rdna4-mrows-min-rows-row`](../backlog/rdna4-mrows-min-rows-row.md),
   [`vulkan-float-prefill-gaps`](../backlog/vulkan-float-prefill-gaps.md),
   [`f16-gemv-structure`](../backlog/f16-gemv-structure.md).
-- **Verification:** `seam_op_parity` on `F32` `Fma`/`FmaWide` and `F16`
-  multi-row/FMA crossover; `gpu_tolerance` on RDNA4 short-turn rows and
-  `ERNIE F16`; `infr compare` ABBA under `gatr perf`.
+- **Verification:** `seam_op_parity`
+  (`float_prefill_f32_and_f16_crossover_parity`) across F32 (`m = 4..=65`, plain
+  and fused `Linear+Add`) and F16 (`m = 8..=65`) under both
+  `gemm.fma_wide_min_m = 65` and `9`; `adapter_tests::linear_route` and
+  `tuning::tests::match_keys::gemm` unit tests; `Vulkan0` (RX 7900 XTX) and
+  `Vulkan1` (Raphael) crossover sweeps. Full `gpu_tolerance` and RDNA4 rows
+  follow on RDNA4 hardware / wave end.
 
 ### S6 — Resident MoE `small_m_int8_dtype_ok` Beyond `Q4_K` & Remaining 11 `EXPERT_GRID` `live` Masks — done 2026-12-29
 

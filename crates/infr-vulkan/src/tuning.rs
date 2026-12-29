@@ -963,6 +963,10 @@ pub(crate) struct Tuning {
     /// `gemm.mmq_wide_min_m`: fewest rows `m` that take `gemm.mmq_wide` instead of the 64x64 mmq
     /// tile.
     pub gemm_mmq_wide_min_m: usize,
+    /// `gemm.fma_wide_min_m`: fewest rows `m` that take the wide float FMA prefill tile
+    /// (`NcGemm::FmaWide`, `native_gemm_fma.comp` `-DWIDE`) instead of the 64x64 `NcGemm::Fma`
+    /// tile.
+    pub gemm_fma_wide_min_m: usize,
     /// `deltanet.prefill_mode`: the DeltaNet kernels a batched forward takes.
     pub deltanet_prefill: DeltaNetPrefill,
     /// `rmsnorm.*`: the 1024-wide decode RMSNorm build and fused Q8 activation quantization.

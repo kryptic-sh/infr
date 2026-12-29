@@ -28,6 +28,18 @@ pub(super) const NO_KQ_FMA: &[(&str, &str)] = &[
     ("gemv.f16_rows", "1"),
 ];
 
+/// [`NO_KQ_FMA`] plus `gemm.fma_wide_min_m = 65` so `m = 64` cases explicitly targeting the 64x64
+/// `native_gemm_fma_f32` tile (planted faults, sequential order class) stay on it even on devices
+/// whose tuning row lowers `gemm.fma_wide_min_m`.
+pub(super) const NO_FMA_WIDE: &[(&str, &str)] = &[
+    ("gemv.kq_fma", "false"),
+    ("gemv.bf16_dot", "false"),
+    ("gemv.subgroup_rotate", "false"),
+    ("gemv.coopvec", "false"),
+    ("gemv.f16_rows", "1"),
+    ("gemm.fma_wide_min_m", "65"),
+];
+
 /// `gemm.coopmat_fresh_acc` on, with the pins every float case holds ([`NO_KQ_FMA`]) and
 /// `gemm.float_coopmat` on, which RDNA3 under RADV (`radv-rdna3-float-coopmat-off`) and RDNA4
 /// under RADV and the AMD Windows driver (`radv-rdna4-float-coopmat-off`,
@@ -196,7 +208,7 @@ fn plain_expected_stem(case: &Case, coopmat: bool) -> &'static str {
         (DType::F16, 1, _) => "native_gemv_f16_anyk",
         (DType::Bf16, 1, _) if kq => "native_gemv_bf16_anyk",
         (DType::Bf16, 1, _) => "native_bf16",
-        (DType::F32, 4, _) if coopmat => "native_gemv_f32_mrow4_v4",
+        (DType::F32, 4, _) => "native_gemv_f32_mrow4_v4",
         (DType::F32, ..) if coopmat => "native_gemv_f32_mrow8_v4",
         (DType::F32, ..) => "native_gemm_fma_f32",
         (DType::F16, 4, k) if k.is_multiple_of(32) => "native_mrow_f16",
@@ -210,30 +222,30 @@ fn plain_expected_stem(case: &Case, coopmat: bool) -> &'static str {
     }
 }
 
-/// [`expected_stem`] resolved against a live run's wide float FMA plan: for `m > 64` on the
-/// non-coopmat float FMA path, routes to `native_gemm_fma_wide_{f16,bf16,f32}_t{bn}` whenever
-/// `fma_wide_plan` is `Some((bn, _))`.
+/// [`expected_stem`] resolved against a live run's wide float FMA plan: for `m >= fma_wide_min_m`
+/// on the non-coopmat float FMA path, routes to `native_gemm_fma_wide_{f16,bf16,f32}_t{bn}`
+/// whenever `fma_wide_plan` is `Some((bn, _))`.
 fn expected_stem_for_run(
     case: &Case,
     coopmat: bool,
     fma_wide_plan: Option<(usize, usize)>,
+    fma_wide_min_m: usize,
 ) -> &'static str {
-    let eff_coopmat = coopmat && !case.no_coopmat;
-    if !eff_coopmat
-        && case.m > 64
+    let stem = expected_stem(case, coopmat);
+    if case.m >= fma_wide_min_m
         && let Some((bn, _)) = fma_wide_plan
     {
-        return match (case.dtype, bn) {
-            (DType::F32, 64) => "native_gemm_fma_wide_f32_t64",
-            (DType::F32, 128) => "native_gemm_fma_wide_f32_t128",
-            (DType::F16, 64) => "native_gemm_fma_wide_f16_t64",
-            (DType::F16, 128) => "native_gemm_fma_wide_f16_t128",
-            (DType::Bf16, 64) => "native_gemm_fma_wide_bf16_t64",
-            (DType::Bf16, 128) => "native_gemm_fma_wide_bf16_t128",
-            (dt, bn) => panic!("no wide float FMA build for ({dt:?}, t{bn})"),
-        };
+        match (stem, bn) {
+            ("native_gemm_fma_f32", 64) => return "native_gemm_fma_wide_f32_t64",
+            ("native_gemm_fma_f32", 128) => return "native_gemm_fma_wide_f32_t128",
+            ("native_gemm_fma_f16", 64) => return "native_gemm_fma_wide_f16_t64",
+            ("native_gemm_fma_f16", 128) => return "native_gemm_fma_wide_f16_t128",
+            ("native_gemm_fma_bf16", 64) => return "native_gemm_fma_wide_bf16_t64",
+            ("native_gemm_fma_bf16", 128) => return "native_gemm_fma_wide_bf16_t128",
+            _ => {}
+        }
     }
-    expected_stem(case, coopmat)
+    stem
 }
 
 /// The table's case id for the row of `stem`.
@@ -313,7 +325,7 @@ pub(super) fn run_family(id: &str) {
             );
         };
         ran += 1;
-        let expect = expected_stem_for_run(&case, coopmat, r.fma_wide_plan);
+        let expect = expected_stem_for_run(&case, coopmat, r.fma_wide_plan, r.fma_wide_min_m);
         match score_run(&case, &r, &r.got, &inp, expect) {
             Ok((score, order)) => {
                 let verdict = score.verdict();

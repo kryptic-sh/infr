@@ -15,14 +15,17 @@ inspection, and overrides.
   RADV (`radv-rdna4-float-coopmat-off`) and AMD Windows
   (`amd-proprietary-rdna4-float-coopmat-off`).
 
-Lets float-weight prefill Linears (`F16`, and `BF16` through the
-quantised-weight route) take the cooperative-matrix GEMMs (`native_gemm_f16`,
-`native_gemm_warp_f16`, `native_gemm_warp_f16_sk`, `native_gemm_warp_bf16*`).
-Off, those Linears take the non-coopmat fma GEMM (`native_gemm_fma_f16`,
-`native_gemm_fma_bf16`) instead, while attention, K-quant and int8 coopmat GEMMs
-stay on coopmat. One-row decode takes the GEMV path and is unaffected, while
-multi-row `F16` Linears (`m >= 2`, such as MTP verify) take the fma GEMM too
-(for `BF16`, small `m` takes the multi-row arm first). `BF16` takes the same
+Lets float-weight prefill Linears (`F16`, `BF16` through the quantised-weight
+route, and `F32` past its `m <= 8` row-tiled GEMV band) take the
+cooperative-matrix GEMMs (`native_gemm_f16`, `native_gemm_warp_f16`,
+`native_gemm_warp_f16_sk`, `native_gemm_warp_bf16*`; `F32` has no coopmat GEMM
+and stays on `native_gemv_f32_mrow8_v4`). Off, those Linears take the
+non-coopmat fma GEMMs (`native_gemm_fma_{f16,bf16,f32}` and
+`native_gemm_fma_wide_*` from `gemm.fma_wide_min_m`) instead, while attention,
+K-quant and int8 coopmat GEMMs stay on coopmat. One-row decode takes the GEMV
+path and is unaffected, while multi-row `F16` Linears (`2 <= m <= 16`) take
+`native_mrow_f16*`, `BF16` small `m` takes its multi-row arm first, and `F32`
+(`2 <= m <= 8`) keeps `native_gemv_f32_mrow{4,8}_v4`. `BF16` takes the same
 route and is unmeasured.
 
 **RDNA4 under RADV (`radv-rdna4-float-coopmat-off`, 2026-12-12):** RDNA4's
@@ -433,6 +436,33 @@ weight offsets (`256` for `Q4_K`/`Q6_K`/`TQ1_0`, `128` for
 `Q5_0`/`Q5_1`/`Q8_0`), and shared memory within the device's limit. On Arc A750,
 `Q4_K`, `Q6_K`, `Q5_0`, and `Q8_0` are measured; the others share the tile path
 without individual timing cells there.
+
+### `gemm.fma_wide_min_m`
+
+- **Type / default:** `2..=usize::MAX`, default `65`; built-in row
+  `radv-rdna3-fma-wide-min-m` lowers it to `9` on discrete RDNA3 under Mesa
+  RADV.
+
+Fewest rows `m` that take the wide float FMA prefill tile
+(`native_gemm_fma_wide_*`, `BM=128`, `NW4` 128-bit weight loads, double-buffered
+register prefetch, and optional split-K) over the 64x64 scalar-load
+`native_gemm_fma_*` tile on the non-coopmat float prefill tier. Small-batch
+multi-row GEMVs still run ahead of it (`m <= 16` for `F16`, `m <= 8` for `BF16`
+and `F32`).
+
+**RX 7900 XTX (`Vulkan0`) and Raphael iGPU (`Vulkan1`, 2 CUs) sweep (Mesa RADV
+26.3.3, 2026-12-29):** on discrete RDNA3 (`Vulkan0`), `FmaWide` beats the 64x64
+`Fma` tile across `m = 17..64` on `F16` (`ERNIE-4.5-0.3B-PT-F16`: `pp17`
+`1,118.7` -> `2,278.8`, `pp32` `2,136.5` -> `4,367.7`, `pp64` `3,734.4` ->
+`8,112.8 t/s`, 1.93x–2.17x; `LFM3-1.7B-F16`: `pp17` `512.8` -> `702.3`, `pp32`
+`922.1` -> `1,277.4`, `pp64` `1,512.8` -> `2,510.3 t/s`, +36.6% to +65.9%) and
+across `m = 9..64` on `gemma-4-E2B` `F32` projections (`pp32` `2,026.6` ->
+`2,787.8 t/s`, `pp128` F32 kernel time `2.47` -> `1.24 ms`, `pp512` `6.85` ->
+`2.47 ms`). On Raphael iGPU (`Vulkan1`), `FmaWide` (`BM=128`) loses 19–22% to
+`Fma` (`BM=64`) across `pp17..pp64` (`ERNIE-F16`: `pp17` `139.0` -> `109.0`,
+`pp32` `247.4` -> `199.9`, `pp64` `487.2` -> `377.9 t/s`), so the global default
+stays `65` and `radv-rdna3-fma-wide-min-m` scopes `9` to discrete RDNA3 under
+RADV.
 
 ## FP32 K-quant prefill GEMM (`gemm.kq_fma`, `gemm.kq_fma_split_k`, `gemm_kq_fma.*`)
 

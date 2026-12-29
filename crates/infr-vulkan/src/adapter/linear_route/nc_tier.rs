@@ -92,11 +92,10 @@ impl<'a> NcTier<'a> {
 
 /// The capabilities a `dt` Linear's route choice sees, or `None` where the device's own apply: the
 /// device without f16 coopmat, when the caller turned the coopmat tier off (`coopmat`), when
-/// `gemm.float_coopmat` is off and the weight is F16 or BF16, or when `gemm.quant_coopmat` is off
-/// and the weight is any other native format. A device seen that way sends the Linear to the
+/// `gemm.float_coopmat` is off and the weight is F16, BF16 or F32, or when `gemm.quant_coopmat` is
+/// off and the weight is any other native format. A device seen that way sends the Linear to the
 /// non-coopmat tier (`nc_gemm_choice`): the fma GEMM for a float weight, the dp4a mmq GEMM (or the
-/// fp32 K-quant tile) for a quantized one. F32 weights have no coopmat GEMM to switch and only
-/// follow `coopmat`.
+/// fp32 K-quant tile) for a quantized one.
 pub(in crate::adapter) fn gemm_route_caps(
     caps: &infr_core::backend::Capabilities,
     dt: infr_core::DType,
@@ -106,8 +105,7 @@ pub(in crate::adapter) fn gemm_route_caps(
 ) -> Option<infr_core::backend::Capabilities> {
     use infr_core::DType::{Bf16, F16, F32};
     let switched_off = match dt {
-        F16 | Bf16 => !float_coopmat,
-        F32 => false,
+        F16 | Bf16 | F32 => !float_coopmat,
         _ => !quant_coopmat,
     };
     (!coopmat || switched_off).then(|| infr_core::backend::Capabilities {
@@ -173,7 +171,7 @@ pub(in crate::adapter) fn nc_gemm_choice(
     } else if t.caps.i8_dot && t.tuning.gemm_mmq && nc_mmq_dtype_ok(dt) {
         Some(NcGemm::Mmq)
     } else if crate::kernels::native_gemm_fma_kernel_name(dt).is_some() {
-        if m > 64
+        if m >= t.tuning.gemm_fma_wide_min_m
             && w_off.is_multiple_of(8)
             && let Some((bn, splits)) = fma_wide_plan_for(t, m, in_f, out_f)
         {

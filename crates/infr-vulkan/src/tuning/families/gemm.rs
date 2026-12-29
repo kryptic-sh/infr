@@ -280,9 +280,9 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "the cooperative-matrix f16 and bf16 prefill GEMMs (native_gemm_f16, \
               native_gemm_warp_f16, native_gemm_warp_f16_sk, native_gemm_warp_bf16*) for \
-              float-weight Linears; off, those Linears take the non-coopmat fma GEMM \
-              (native_gemm_fma_f16 / native_gemm_fma_bf16). Attention, K-quant and int8 coopmat \
-              GEMMs are unaffected",
+              float-weight Linears; off, F16, BF16 and F32 Linears past their small-m GEMV bands \
+              take the non-coopmat fma GEMM (native_gemm_fma_{f16,bf16,f32} / \
+              native_gemm_fma_wide_*). Attention, K-quant and int8 coopmat GEMMs are unaffected",
         rule: "true (table rows turn it off on RDNA3 under RADV and on RDNA4 under RADV and \
                AMD Windows)",
         default: |_, _| Value::Bool(true),
@@ -418,6 +418,22 @@ pub(super) const PARAMS: &[Param] = &[
         default: |_, _| Value::Uint(65),
         get: |t, _| Value::Uint(t.gemm_mmq_wide_min_m as u64),
         set: |t, _, v| t.gemm_mmq_wide_min_m = v.usize(),
+    },
+    Param {
+        family: "gemm",
+        name: "fma_wide_min_m",
+        kind: Kind::Host,
+        ty: uint(2, USIZE),
+        axis: Axis::None,
+        doc: "fewest rows m that take the wide float FMA prefill tile (native_gemm_fma_wide_*) \
+              over the 64x64 native_gemm_fma_* tile on the non-coopmat float prefill tier",
+        rule: "65 (past one full 64-row fma tile; radv-rdna3-fma-wide-min-m lowers it to 9 on \
+               discrete RDNA3 under Mesa RADV where NW4 loads and split-K beat the 64x64 tile \
+               across m=17..64 on F16 and m=9..64 on F32, while small-CU iGPUs like Raphael keep \
+               65 because BM=64 does half the FLOPs at m<=64)",
+        default: |_, _| Value::Uint(65),
+        get: |t, _| Value::Uint(t.gemm_fma_wide_min_m as u64),
+        set: |t, _, v| t.gemm_fma_wide_min_m = v.usize(),
     },
     Param {
         family: "gemm_i8cm_kq",

@@ -25,8 +25,10 @@ use super::*;
 ///    DiffusionGemma SC soft-embedding, m=256, k=262144, n=2816: 58 ms/step on the BN=64
 ///    `native_gemm_f16` tile at ~6.5 TFLOPS against llama.cpp's 14.1 ms; the F16 decode is exact,
 ///    see native_decode.glsl FMT_F16), else the coopmat `matmul_proj`.
-///  • any float prefill without coopmat, or with `gemm.float_coopmat` off: the non-coopmat fma
-///    warptile (`nc_gemm_choice`).
+///  • any float prefill without coopmat, or with `gemm.float_coopmat` off (past the small-m
+///    multi-row GEMV bands: `m > 16` for f16, `m > 8` for f32 when `vk.mrow` is on): the
+///    non-coopmat fma warptile (`nc_gemm_choice`, `NcGemm::Fma` or `NcGemm::FmaWide` from
+///    `gemm.fma_wide_min_m`).
 ///  • everything else: the f32 GEMV (`native_gemv_f32` family) or the f16 fallback GEMV
 ///    (`native_gemv_f16_anyk` — and opt-in `native_f16_coopvec` — or `native_gemv_f16_anyk_noext`
 ///    on a device without `shaderFloat16`).
@@ -96,13 +98,15 @@ pub(in crate::adapter) fn float_linear(
         }
         return Ok(());
     }
-    let gemm_ok = m > 1 && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
+    let f32_small_mrow = !is_f16 && f32_small_mrow_ok(&be_.cfg().kernels.vulkan, m, in_f, w_off);
+    let gemm_ok = m > 1 && !f32_small_mrow && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
     // Only f16 has a coopmat GEMM (`native_gemm_f16` stages the weight as f16 for the matrix
-    // cores); an f32 prefill on a coopmat device keeps the row-tiled f32 GEMV.
+    // cores); an f32 prefill on a coopmat device with `gemm.float_coopmat` on keeps the row-tiled
+    // f32 GEMV.
     //
-    // A caller that turned the coopmat tier off, or `gemm.float_coopmat` off for an f16 weight,
-    // sees the device as one without it, so the non-coopmat tier (the f32-activation fma GEMM for
-    // f16) takes the rows.
+    // A caller that turned the coopmat tier off, or `gemm.float_coopmat` off for an f16 or f32
+    // weight, sees the device as one without it, so the non-coopmat tier (the f32-activation fma
+    // GEMM / wide fma GEMM) takes the rows past the small-m GEMV band.
     let route_caps = gemm_route_caps(
         be_.caps(),
         dt,
@@ -252,6 +256,19 @@ pub(in crate::adapter) fn f16_native_gemv_choice(
         return Some(F16NativeGemv::MultiRow);
     }
     None
+}
+
+/// Whether a small-batch (`2 <= m <= 8`) F32 `Op::Linear` stays on the row-tiled f32 GEMV
+/// (`native_gemv_f32_mrow{4,8}_v4`) instead of entering the tiled FMA prefill GEMMs: those GEMVs
+/// stream the weight once across up to 8 rows and beat both `NcGemm::Fma` and `NcGemm::FmaWide`
+/// at `m <= 8`.
+pub(in crate::adapter) fn f32_small_mrow_ok(
+    vk: &infr_core::config::VulkanCfg,
+    m: usize,
+    in_f: usize,
+    w_off: usize,
+) -> bool {
+    (2..=8).contains(&m) && vk.mrow && in_f.is_multiple_of(4) && w_off.is_multiple_of(in_f)
 }
 
 /// Whether a fused `Linear+Add` with an F16 weight takes `Recorder::linear_add_native_at`

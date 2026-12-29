@@ -122,8 +122,8 @@ mod xe1_order;
 
 pub use elementwise::{DIV_ULPS, ROUNDED_ULPS, RSQRT_ULPS};
 use float_linear::{
-    Case, FRESH_ACC, FRESH_ACC_KEY, KQ_FMA, NO_KQ_FMA, cases, expected_stem, family_of,
-    fresh_acc_twin, judge, run_family, score_run,
+    Case, FRESH_ACC, FRESH_ACC_KEY, KQ_FMA, NO_FMA_WIDE, NO_KQ_FMA, cases, expected_stem,
+    family_of, fresh_acc_twin, judge, run_family, score_run,
 };
 pub use floor::CoopmatUnit;
 use floor::{FRESH_ACC_BK, FRESH_ACC_SUFFIX, host_floor, host_floor_n, order_of};
@@ -331,8 +331,11 @@ fn a_planted_dropped_kq_fma_k_slice_exceeds_the_bound() {
 // ─── planted faults ───────────────────────────────────────────────────────────────────────────
 
 /// The fma GEMM case the planted faults corrupt: f32 weights on a device with cooperative
-/// matrices masked, so every device takes `native_gemm_fma_f32`.
-const PLANTED: Case = Case::new(DType::F32, 64, 512).without_coopmat();
+/// matrices masked and `gemm.fma_wide_min_m` pinned above 64, so every device takes
+/// `native_gemm_fma_f32`.
+const PLANTED: Case = Case::new(DType::F32, 64, 512)
+    .without_coopmat()
+    .tuned(NO_FMA_WIDE);
 
 /// The unperturbed run of [`PLANTED`] on positive operands, where an output is its own `Σ|t|`:
 /// the run and its inputs, after checking the dispatch and that every output is inside its bound.
@@ -500,7 +503,9 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 11]
         (
             "sequential",
             "native_gemm_fma_f32",
-            Case::new(DType::F32, 64, 512).without_coopmat(),
+            Case::new(DType::F32, 64, 512)
+                .without_coopmat()
+                .tuned(NO_FMA_WIDE),
             ORDER_KS,
         ),
         (

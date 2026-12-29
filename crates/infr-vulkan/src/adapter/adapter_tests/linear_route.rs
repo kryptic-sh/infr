@@ -40,6 +40,7 @@ fn kq_tuning() -> crate::tuning::Tuning {
         moe_small_m: 8,
         moe_int8_experts: true,
         gemm_mmq: true,
+        gemm_fma_wide_min_m: 65,
         mmv_mrow_enabled: true,
         mmv_decode_enabled: true,
         mmv_mw_min_elems: 2 << 20,
@@ -103,12 +104,12 @@ fn coopmat_switch_choice(
 }
 
 /// `gemm.float_coopmat` and the caller's coopmat flag decide the capabilities a Linear's route
-/// choice sees: F16 and BF16 lose f16 coopmat only when the switch is off (and so resolve to
-/// the fma GEMM on a coopmat device), K-quant and F32 weights never follow the switch, and a
-/// caller that turned coopmat off drops it for every dtype.
+/// choice sees: F16, BF16 and F32 lose f16 coopmat only when the switch is off (and so resolve to
+/// the fma GEMM on a coopmat device), K-quant weights never follow the switch, and a caller that
+/// turned coopmat off drops it for every dtype.
 #[test]
 fn float_coopmat_off_sends_f16_and_bf16_to_the_fma_gemm() {
-    for dt in [DType::F16, DType::Bf16] {
+    for dt in [DType::F16, DType::Bf16, DType::F32] {
         assert_eq!(
             coopmat_switch_choice(dt, true, true, true),
             (false, None),
@@ -120,17 +121,89 @@ fn float_coopmat_off_sends_f16_and_bf16_to_the_fma_gemm() {
             "{dt:?} switch off"
         );
     }
-    for dt in [DType::Q4K, DType::F32] {
-        assert_eq!(
-            coopmat_switch_choice(dt, false, true, true),
-            (false, None),
-            "{dt:?} switch off"
-        );
-    }
+    assert_eq!(
+        coopmat_switch_choice(DType::Q4K, false, true, true),
+        (false, None),
+        "Q4K switch off"
+    );
     for dt in [DType::F16, DType::Bf16, DType::Q4K, DType::F32] {
         assert!(
             coopmat_switch_choice(dt, true, true, false).0,
             "{dt:?} caller off"
+        );
+    }
+}
+
+/// `f32_small_mrow_ok` keeps `m = 2..=8` F32 Linears on the row-tiled GEMV when `vk.mrow` is on
+/// and alignment holds, while `gemm.fma_wide_min_m` governs the crossover between `NcGemm::Fma`
+/// and `NcGemm::FmaWide` for F32 (`m >= 9`) and F16 (`m >= 17`) on the non-coopmat float tier.
+#[test]
+fn f32_small_mrow_and_fma_wide_threshold_routing() {
+    let mut vk = infr_core::config::VulkanCfg::default();
+    assert!(!f32_small_mrow_ok(&vk, 1, 256, 0));
+    for m in 2..=8 {
+        assert!(f32_small_mrow_ok(&vk, m, 256, 0), "m={m}");
+    }
+    assert!(!f32_small_mrow_ok(&vk, 9, 256, 0));
+    assert!(!f32_small_mrow_ok(&vk, 16, 256, 0));
+    assert!(!f32_small_mrow_ok(&vk, 4, 254, 0));
+    assert!(!f32_small_mrow_ok(&vk, 4, 256, 128));
+    vk.mrow = false;
+    assert!(!f32_small_mrow_ok(&vk, 4, 256, 0));
+    vk.mrow = true;
+
+    let caps = infr_core::backend::Capabilities {
+        coopmat_f16: Some(infr_core::backend::COOPMAT_TILE_16),
+        compute_units: 96,
+        max_shared_memory_bytes: 64 * 1024,
+        ..nc_caps(true)
+    };
+    let mut tuning = kq_tuning();
+    tuning.gemm_float_coopmat = false;
+    tuning.gemm_kq_fma_split_k = true;
+    tuning.gemm_fma_wide_min_m = 9;
+
+    for (dt, m, expect_wide) in [
+        (DType::F32, 8, false),
+        (DType::F32, 9, true),
+        (DType::F32, 32, true),
+        (DType::F32, 64, true),
+        (DType::F16, 17, true),
+        (DType::F16, 64, true),
+    ] {
+        let seen = gemm_route_caps(&caps, dt, tuning.gemm_float_coopmat, true, true);
+        let t = NcTier {
+            caps: seen.as_ref().unwrap_or(&caps),
+            ..nc_tier(&caps, &vk, &tuning)
+        };
+        let g = prefill_graph(&[(dt, m, 256, 256)]);
+        let got = nc_gemm_choice(t, &g, dt, true, m, 256, 256, 0);
+        assert_eq!(
+            matches!(got, Some(NcGemm::FmaWide { .. })),
+            expect_wide,
+            "{dt:?} m={m} with fma_wide_min_m=9: {got:?}"
+        );
+    }
+
+    // With default `gemm_fma_wide_min_m = 65`, m=64 stays on `NcGemm::Fma` and m=65 takes `FmaWide`.
+    tuning.gemm_fma_wide_min_m = 65;
+    for (dt, m, expect_wide) in [
+        (DType::F32, 64, false),
+        (DType::F32, 65, true),
+        (DType::F16, 64, false),
+        (DType::F16, 65, true),
+    ] {
+        let seen = gemm_route_caps(&caps, dt, tuning.gemm_float_coopmat, true, true);
+        let t = NcTier {
+            caps: seen.as_ref().unwrap_or(&caps),
+            ..nc_tier(&caps, &vk, &tuning)
+        };
+        let g = prefill_graph(&[(dt, m, 256, 256)]);
+        let got = nc_gemm_choice(t, &g, dt, true, m, 256, 256, 0);
+        assert_eq!(
+            matches!(got, Some(NcGemm::FmaWide { .. })),
+            expect_wide,
+            "{dt:?} m={m} with fma_wide_min_m=65: {got:?}"
         );
     }
 }

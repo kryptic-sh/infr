@@ -719,3 +719,161 @@ fn kquant_quant_memo_matches_per_projection_quantization() {
         );
     }
 }
+
+/// Float prefill routing and math parity against `CpuBackend` across the F32 (`m = 4..=65`,
+/// plain and fused `Linear+Add`) and F16 (`m = 8..=65`, crossing `m = 16 -> 17` and `64 -> 65`)
+/// bands, under both `gemm.fma_wide_min_m = 65` (`NcGemm::Fma`) and `gemm.fma_wide_min_m = 9`
+/// (`NcGemm::FmaWide`) with `gemm.float_coopmat = false`.
+#[test]
+#[ignore]
+fn float_prefill_f32_and_f16_crossover_parity() {
+    let make_vk = |fma_wide_min_m: usize| -> Option<infr_vulkan::VulkanBackend> {
+        let mut cfg = infr_testkit::env_config();
+        cfg.kernels.vulkan.tune.pin("gemm.float_coopmat", "false");
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("gemm.fma_wide_min_m", &fma_wide_min_m.to_string());
+        infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
+            cfg,
+        )))
+    };
+    let Some(vk_fma) = make_vk(65) else {
+        return;
+    };
+    let Some(vk_wide) = make_vk(9) else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    let (in_f, out_f) = (256usize, 128usize);
+
+    // F32 weights: small-m GEMV (4, 8), Fma/FmaWide crossover (9, 16, 17, 32, 64, 65), plain and
+    // fused Linear+Add.
+    let w_f32 = synth(out_f * in_f, 41);
+    let w_f32_bytes: Vec<u8> = bytemuck::cast_slice(&w_f32).to_vec();
+    for &m in &[4usize, 8, 9, 16, 17, 32, 64, 65] {
+        let x = synth(m * in_f, 53 + m);
+        let r = synth(m * out_f, 71 + m);
+        for fused in [false, true] {
+            let mut g = Graph::new();
+            let xi = g.input(f32d(m * in_f));
+            let wi = g.weight(TensorDesc::new(vec![out_f, in_f], DType::F32));
+            let ri = fused.then(|| g.input(f32d(m * out_f)));
+            let lin_dst = if fused {
+                g.internal(f32d(m * out_f))
+            } else {
+                g.output(f32d(m * out_f))
+            };
+            g.push(Op::Linear {
+                x: xi,
+                weight: wi,
+                dst: lin_dst,
+                m: m as u32,
+                in_f: in_f as u32,
+                out_f: out_f as u32,
+                w_off: 0,
+            });
+            let out_id = if let Some(ri) = ri {
+                let d = g.output(f32d(m * out_f));
+                g.push(Op::Add {
+                    a: lin_dst,
+                    b: ri,
+                    dst: d,
+                    n: (m * out_f) as u32,
+                });
+                d
+            } else {
+                lin_dst
+            };
+            let mut ins: Vec<(TensorId, &[f32])> = vec![(xi, &x)];
+            if let Some(ri) = ri {
+                ins.push((ri, &r));
+            }
+            let want = run_bytes(
+                &cpu,
+                &g,
+                &ins,
+                &[(wi, &w_f32_bytes)],
+                &[(out_id, m * out_f)],
+            )
+            .pop()
+            .unwrap();
+            for (label, vk) in [("fma(65)", &vk_fma), ("wide(9)", &vk_wide)] {
+                let got = run_bytes(vk, &g, &ins, &[(wi, &w_f32_bytes)], &[(out_id, m * out_f)])
+                    .pop()
+                    .unwrap();
+                let err = maxerr(&got, &want);
+                assert!(
+                    err < 1e-3,
+                    "F32 {label} m={m} fused={fused}: maxerr {err} >= 1e-3"
+                );
+            }
+        }
+    }
+
+    // F16 weights: native_mrow_f16* (8, 16) and m > 16 crossover (17, 24, 32, 64, 65), plain and
+    // fused Linear+Add.
+    let w_f16_bytes: Vec<u8> = synth(out_f * in_f, 89)
+        .iter()
+        .flat_map(|&v| half::f16::from_f32(v).to_le_bytes())
+        .collect();
+    for &m in &[8usize, 16, 17, 24, 32, 64, 65] {
+        let x = synth(m * in_f, 101 + m);
+        let r = synth(m * out_f, 113 + m);
+        for fused in [false, true] {
+            let mut g = Graph::new();
+            let xi = g.input(f32d(m * in_f));
+            let wi = g.weight(TensorDesc::new(vec![out_f, in_f], DType::F16));
+            let ri = fused.then(|| g.input(f32d(m * out_f)));
+            let lin_dst = if fused {
+                g.internal(f32d(m * out_f))
+            } else {
+                g.output(f32d(m * out_f))
+            };
+            g.push(Op::Linear {
+                x: xi,
+                weight: wi,
+                dst: lin_dst,
+                m: m as u32,
+                in_f: in_f as u32,
+                out_f: out_f as u32,
+                w_off: 0,
+            });
+            let out_id = if let Some(ri) = ri {
+                let d = g.output(f32d(m * out_f));
+                g.push(Op::Add {
+                    a: lin_dst,
+                    b: ri,
+                    dst: d,
+                    n: (m * out_f) as u32,
+                });
+                d
+            } else {
+                lin_dst
+            };
+            let mut ins: Vec<(TensorId, &[f32])> = vec![(xi, &x)];
+            if let Some(ri) = ri {
+                ins.push((ri, &r));
+            }
+            let want = run_bytes(
+                &cpu,
+                &g,
+                &ins,
+                &[(wi, &w_f16_bytes)],
+                &[(out_id, m * out_f)],
+            )
+            .pop()
+            .unwrap();
+            for (label, vk) in [("fma(65)", &vk_fma), ("wide(9)", &vk_wide)] {
+                let got = run_bytes(vk, &g, &ins, &[(wi, &w_f16_bytes)], &[(out_id, m * out_f)])
+                    .pop()
+                    .unwrap();
+                let err = maxerr(&got, &want);
+                assert!(
+                    err < 1e-3,
+                    "F16 {label} m={m} fused={fused}: maxerr {err} >= 1e-3"
+                );
+            }
+        }
+    }
+}

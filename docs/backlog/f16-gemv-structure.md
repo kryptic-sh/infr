@@ -1,13 +1,13 @@
-# F16 weights above 16 rows run fallback kernels
+# F16 weights: order model, large prefill and attention follow-up
 
-2026-12-21.
+2026-12-21 (trimmed 2026-12-29).
 
-F16 decode and `m=2..16` now run the native GEMV builds; what they measured is
-in `docs/perf/vulkan-decode.md`, "F16 weights on the RX 7900 XTX". Left: S3, the
-order-model note, the `m>16` crossover, and the attention follow-up below.
-
-- **Crossover above 16 rows, not measured:** `m=17` and up still take the FMA
-  tile; where a wider band would stop winning against it is unknown.
+F16 decode and `m=2..16` run the native GEMV builds
+(`docs/perf/vulkan-decode.md`, "F16 weights on the RX 7900 XTX"), and `m >= 17`
+on discrete RDNA3 RADV now takes `FmaWide` via `radv-rdna3-fma-wide-min-m`
+(`docs/kernel-tuning/gemm.md`, `gemm.fma_wide_min_m`; `m <= 16` stays on
+`native_mrow_f16*`, which beats `FmaWide` 2.0x–3.7x on both RX 7900 XTX and
+Raphael). Left: S3, the order-model note, and the attention follow-up below.
 
 - **Order model, low priority:** model RADV's order for the two-chunk multi-row
   step (k > 512), which `Order::Dot8Rows` does not match bit for bit

@@ -526,22 +526,25 @@ fn fused_prefill_gemm(
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<bool> {
-    if dt == infr_core::DType::F16 {
+    if matches!(dt, infr_core::DType::F16 | infr_core::DType::F32) {
+        let is_f16 = dt == infr_core::DType::F16;
         // The f16 GEMV route (decode/multi-row) has no residual mrow build: keep its pair unfused.
         // The non-coopmat fma prefill tile does carry one, so take that when the routing picks it.
-        if f16_native_gemv_choice(
-            be_.caps(),
-            &be_.cfg().kernels.vulkan,
-            be_.tuning(),
-            m,
-            in_f,
-            out_f,
-            w_addr,
-        )
-        .is_some()
+        if is_f16
+            && f16_native_gemv_choice(
+                be_.caps(),
+                &be_.cfg().kernels.vulkan,
+                be_.tuning(),
+                m,
+                in_f,
+                out_f,
+                w_addr,
+            )
+            .is_some()
         {
             return Ok(false);
         }
+        let f32_small_mrow = !is_f16 && f32_small_mrow_ok(&be_.cfg().kernels.vulkan, m, in_f, 0);
         let route_caps = gemm_route_caps(
             be_.caps(),
             dt,
@@ -549,8 +552,8 @@ fn fused_prefill_gemm(
             be_.tuning().gemm_quant_coopmat,
             true,
         );
-        let gemm_ok = out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
-        if gemm_ok && route_caps.is_none() && be_.caps().f16_coopmat() {
+        let gemm_ok = !f32_small_mrow && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
+        if is_f16 && gemm_ok && route_caps.is_none() && be_.caps().f16_coopmat() {
             return Ok(false);
         }
         let nc_tier = NcTier::with_caps(be_, &route_caps);

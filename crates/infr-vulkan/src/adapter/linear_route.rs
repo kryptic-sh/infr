@@ -76,7 +76,10 @@ impl<'a, 'r, W> LinearCall<'a, 'r, W> {
 
 pub(super) use coopmat_gemm::coopmat_gemm_fused;
 pub(super) use f32_prefill::mrow_tier_of;
-pub(super) use float::{f16_fused_add_native_ok, f16_native_gemv_choice, float_linear};
+pub(super) use float::{
+    f16_fused_add_native_ok, f16_native_gemv_choice, f32_small_mrow_ok, float_linear,
+};
+pub(super) use kq_fma::{KqFmaFill, fma_wide_plan};
 pub(super) use mrow::{MrowArm, mrow_arm, untiled_int8_chunk};
 pub(super) use nc_gemm::{dp4a_kq_ok, mmq_wide_ok, nc_prefill_gemm};
 pub(super) use nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};
@@ -94,4 +97,4 @@ pub(super) use f32_prefill::{kq_f32_prefill, moe_prefill_runs_int8, prefill_is_f
 #[cfg(test)]
 pub(super) use float::{F16NativeGemv, f16_native_gemv_sg_ok};
 #[cfg(test)]
-pub(super) use kq_fma::{KqFmaFill, fma_wide_plan, kq_fma_plan, kq_fma_split_plan};
+pub(super) use kq_fma::{kq_fma_plan, kq_fma_split_plan};

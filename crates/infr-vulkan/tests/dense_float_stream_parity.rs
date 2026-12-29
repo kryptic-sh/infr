@@ -95,9 +95,37 @@ impl Case {
                 return "native_mrow_f16_m16";
             }
         }
-        // `float_linear`'s GEMM gate.
-        let gemm = self.m > 1 && self.out_f.is_multiple_of(64) && self.in_f.is_multiple_of(32);
-        // Off, an f16 Linear sees a device without coopmat. F32 has no coopmat GEMM to switch.
+        // `float_linear`'s GEMM gate: F32 keeps m=2..=8 on the row-tiled GEMV when `vk.mrow` is
+        // on; past that, both F16 and F32 follow `gemm.float_coopmat` and `gemm.fma_wide_min_m`.
+        let f32_small_mrow =
+            self.dt == DType::F32 && (2..=8).contains(&self.m) && self.in_f.is_multiple_of(4);
+        let gemm = self.m > 1
+            && !f32_small_mrow
+            && self.out_f.is_multiple_of(64)
+            && self.in_f.is_multiple_of(32);
+        let fma_wide_min_m: usize = param_str(be, "gemm.fma_wide_min_m")
+            .parse()
+            .expect("gemm.fma_wide_min_m");
+        let fma_kernel = |dt: DType| -> &'static str {
+            let w_off = self.skip_rows * self.in_f;
+            if self.m >= fma_wide_min_m
+                && w_off.is_multiple_of(8)
+                && let Some((bn, _)) = be.fma_wide_plan(self.m, self.in_f, self.out_f)
+            {
+                return match (dt, bn) {
+                    (DType::F16, 64) => "native_gemm_fma_wide_f16_t64",
+                    (DType::F16, 128) => "native_gemm_fma_wide_f16_t128",
+                    (DType::F32, 64) => "native_gemm_fma_wide_f32_t64",
+                    (DType::F32, 128) => "native_gemm_fma_wide_f32_t128",
+                    _ => unreachable!("unexpected fma_wide shape ({dt:?}, t{bn})"),
+                };
+            }
+            match dt {
+                DType::F16 => "native_gemm_fma_f16",
+                DType::F32 => "native_gemm_fma_f32",
+                _ => unreachable!("unexpected float dtype {dt:?}"),
+            }
+        };
         match self.dt {
             DType::F16 if gemm && caps.f16_coopmat() && flag(be, "gemm.float_coopmat") => {
                 // The split-K warptile where the planner splits (and its 64-wide k stage fits),
@@ -112,14 +140,13 @@ impl Case {
                     (false, true) => "native_gemm_f16_fa",
                 }
             }
-            DType::F16 | DType::F32 if gemm => {
-                if self.dt == DType::F16 {
-                    "native_gemm_fma_f16"
-                } else if caps.f16_coopmat() {
-                    // A coopmat device has no f32 GEMM: the row-tiled f32 GEMV.
+            DType::F16 if gemm => fma_kernel(DType::F16),
+            DType::F32 if gemm => {
+                if caps.f16_coopmat() && flag(be, "gemm.float_coopmat") {
+                    // A coopmat device with `gemm.float_coopmat` on keeps the row-tiled f32 GEMV.
                     f32_gemv_kernel(be, self.m, self.in_f)
                 } else {
-                    "native_gemm_fma_f32"
+                    fma_kernel(DType::F32)
                 }
             }
             DType::F16 if caps.f16 => "native_gemv_f16_anyk",

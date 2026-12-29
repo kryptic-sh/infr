@@ -1,28 +1,22 @@
-# Vulkan float prefill: F32 route, crossovers and the wide `lm_head`
+# Vulkan float prefill: remaining crossovers and the wide `lm_head`
 
-2026-12-26.
+2026-12-26 (trimmed 2026-12-29).
 
-Three gaps Metal closed on an M3 Pro (pull requests 43, 62, 64, 65, 67) that
-were not settled on Vulkan. Found by reading; nothing was timed.
+`F32` weights with `gemm.float_coopmat = false` now route to `NcGemm::Fma` /
+`NcGemm::FmaWide` past `m = 8` (`f32_small_mrow_ok`), and `gemm.fma_wide_min_m`
+(`radv-rdna3-fma-wide-min-m = 9` on discrete RDNA3 RADV; default `65` kept for
+small-CU iGPUs like Raphael) closes the `F16` `m = 17..64` and `F32` `m = 9..64`
+crossovers on the RX 7900 XTX (`docs/kernel-tuning/gemm.md`,
+`gemm.fma_wide_min_m`). What remains:
 
-- **F32 weights on a cooperative-matrix device** take the row-tiled f32 GEMV at
-  every row count (`float_linear`, `adapter/linear_route/float.rs`).
-  `native_gemm_fma_f32`, with its wide tile above 64 rows (`NcGemm::FmaWide`),
-  exists, but `gemm_route_caps` keeps F32 out of the switch that hands a coopmat
-  device to the non-coopmat tier, so it is never reached. On RDNA3 under RADV
-  and on RDNA4 under both drivers F16 and BF16 already take that tier
-  (`gemm.float_coopmat = false` by row). First step: route F32 to it and time
-  it, 8 to 512 rows, on gemma-4 E2B's per-layer projections. A new tile only if
-  that shows room.
-- **Float crossovers.** F16 at 9 to 16 rows is settled on the RX 7900 XTX
-  (`docs/perf/vulkan-decode.md`, "The `m=9..16` band": the multi-row GEMV beats
-  the FMA tile there) and above 16 rows is owed by
-  [`f16-gemv-structure`](f16-gemv-structure.md). F32 and BF16, and F16 on other
-  cards, have no sweep.
+- **Float crossovers on other cards and BF16.** `gemm.fma_wide_min_m` is
+  unmeasured on RX 9060 XT (RDNA4, RADV and AMDWin), Intel Xe1, and NVIDIA
+  MX550, and `BF16` has no sweep.
 - **A vocabulary-wide quantized `lm_head` at 2 to 4 rows** (speculative verify)
   takes the multi-row GEMV: `mmv_mrow.max_out_f` keeps it off int8, but the
   narrow band ignores the output ceiling, so the dequant GEMV runs. Metal gained
   8% by sending it to GEMM. See also
   [`mrow-tail-mixed-phase`](mrow-tail-mixed-phase.md).
 
-What it would take: the RX 7900 XTX and RX 9060 XT.
+What it would take: the RX 9060 XT (and Xe1 / MX550 for `gemm.fma_wide_min_m`),
+plus the RX 7900 XTX for the quantized `lm_head` A/B.

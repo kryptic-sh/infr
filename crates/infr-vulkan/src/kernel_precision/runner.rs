@@ -73,6 +73,8 @@ pub(super) struct Run {
     /// `(bn, splits)` that the wide float FMA tile picks for the case's shape on this device,
     /// or `None` when the device's shared memory or grid limits do not admit it.
     pub(super) fma_wide_plan: Option<(usize, usize)>,
+    /// Resolved `gemm.fma_wide_min_m` threshold for this run.
+    pub(super) fma_wide_min_m: usize,
     /// `maxComputeSharedMemorySize` reported by the device.
     pub(super) max_shared: u32,
     /// The device's name, architecture bucket and driver, for the report.
@@ -239,6 +241,7 @@ fn run_linear_on(
         unit: CoopmatUnit::of(facts.arch),
         splits: be.split_k_splits(m, k, n),
         fma_wide_plan,
+        fma_wide_min_m: be.tuning().gemm_fma_wide_min_m,
         max_shared: be.caps().max_shared_memory_bytes,
         device: format!(
             "{} ({}, {})",

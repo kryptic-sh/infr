@@ -466,6 +466,46 @@ fn mmq_wide_defaults_overrides_and_validation() {
     assert!(bad_min.is_err(), "gemm.mmq_wide_min_m=0 should fail");
 }
 
+/// `gemm.fma_wide_min_m` defaults to 65 everywhere except discrete RDNA3 under Mesa RADV
+/// (`radv-rdna3-fma-wide-min-m`, setting 9), honors `INFR_TUNE`, and rejects values below 2.
+#[test]
+fn gemm_fma_wide_min_m_row_and_overrides() {
+    for (id, _) in fixtures() {
+        let r = resolve_fixture(&id, &Config::default());
+        let (want, want_src) = if id == "rx7900xtx-radv" {
+            (9, "row radv-rdna3-fma-wide-min-m")
+        } else {
+            (65, "default")
+        };
+        assert_eq!(r.tuning.gemm_fma_wide_min_m, want, "{id}");
+        assert_eq!(
+            value_of(&r, "gemm.fma_wide_min_m"),
+            (want.to_string(), want_src.into()),
+            "{id}"
+        );
+    }
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    assert_eq!(
+        resolve_fixture("rx7900xtx-radv", &no_rows)
+            .tuning
+            .gemm_fma_wide_min_m,
+        65
+    );
+    let r = resolve_fixture(
+        "unknown",
+        &env_cfg(&[("INFR_TUNE", "gemm.fma_wide_min_m=17")]),
+    );
+    assert_eq!(r.tuning.gemm_fma_wide_min_m, 17);
+    let bad = resolve_with(
+        &fixture("unknown"),
+        &env_cfg(&[("INFR_TUNE", "gemm.fma_wide_min_m=1")]),
+        table::builtin(),
+        None,
+    );
+    assert!(bad.is_err(), "gemm.fma_wide_min_m=1 should fail");
+}
+
 /// `gemm.cm8` is off on every fixture and `INFR_TUNE` sets it either way, and `Capabilities`
 /// reads the tile it selects as the `_cm8` tier alone: an 8x8x16 tile is `f16_coopmat_8x8()` and
 /// never the 16x16x16 kernel set (`f16_coopmat()`), and a 16x16x16 tile the reverse. Which tile a

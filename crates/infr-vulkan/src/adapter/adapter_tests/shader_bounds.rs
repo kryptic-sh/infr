@@ -363,20 +363,44 @@ fn deltanet_decode_ncol_matches_host() {
 }
 
 /// `attn_decode.wg` and `attn_decode.dsw` report `kernels::ATTN_DECODE_WG` and
-/// `kernels::ATTN_DECODE_DSW`: the shader's workgroup must be that size, and every key's dot must
-/// be spread over that many lanes and reduced across the whole subgroup (a plain
-/// `subgroupAdd`), not a narrower cluster. The lane stride is checked in the two key-read
-/// forms (the hd 128 build's one vec4 per lane per key, and the hd 256/512 builds'
-/// `DSW`-strided vec4s) and in the hd 256/512 query load.
+/// `kernels::ATTN_DECODE_DSW`: `attn_decode.comp` parameterizes its workgroup via `params.glsl`
+/// with `P_SG_DEFAULT = ATTN_DECODE_DSW` and `P_WG_X = P_SG * P_WARPS` defaulting to
+/// `ATTN_DECODE_WG`, its `P_SG == ATTN_DECODE_DSW` path spreads every key's dot over `DSW` lanes
+/// (checked in the hd 128 build's one vec4 per lane per key, the hd 256/512 builds' `DSW`-strided
+/// vec4s, and the hd 256/512 query load), its `P_SG == 64` and narrow `P_SG` paths handle the other
+/// subgroup widths, and every reduction stays a plain `subgroupAdd` (never clustered).
 #[test]
 fn attn_decode_shape_matches_host() {
     let src = include_str!("../../../shaders/attn_decode.comp");
     let wg = crate::kernels::ATTN_DECODE_WG;
-    assert!(
-        src.contains(&format!("layout(local_size_x = {wg}, ")),
-        "attn_decode.comp's workgroup size drifted from ATTN_DECODE_WG"
-    );
     let dsw = crate::kernels::ATTN_DECODE_DSW;
+    assert!(
+        src.contains("#include \"params.glsl\""),
+        "attn_decode.comp no longer parameterizes its workgroup via params.glsl"
+    );
+    let p_sg_default = glsl_define_u32(src, "P_SG_DEFAULT");
+    let p_warps_default = glsl_define_u32(src, "P_WARPS_DEFAULT");
+    assert_eq!(
+        p_sg_default, dsw,
+        "attn_decode.comp's P_SG_DEFAULT drifted from ATTN_DECODE_DSW"
+    );
+    assert_eq!(
+        p_sg_default * p_warps_default,
+        wg,
+        "attn_decode.comp's default workgroup size drifted from ATTN_DECODE_WG"
+    );
+    for decl in [
+        "const uint WG_X = P_SG * P_WARPS;",
+        "shared float red[GQA_G * WG_X];",
+        &format!("if (P_SG == {dsw}u)"),
+        "else if (P_SG == 64u)",
+        "r += P_SG",
+    ] {
+        assert!(
+            src.contains(decl),
+            "attn_decode.comp lacks `{decl}` for its parameterized subgroup/workgroup shape"
+        );
+    }
     for form in [
         format!("kvh * {dsw}u + lane"),
         format!("attn_kread4(jr0 + kh + {dsw}u)"),
@@ -391,6 +415,25 @@ fn attn_decode_shape_matches_host() {
         !src.contains("subgroupClusteredAdd("),
         "attn_decode.comp reduces a key's dot over a cluster narrower than the subgroup"
     );
+    for hd in [64, 128, 256, 512] {
+        let (name, spv) = crate::kernels::attn_decode_kernel(hd, false, false, 1, false)
+            .unwrap_or_else(|| panic!("missing attn_decode build for hd={hd}"));
+        assert_eq!(
+            crate::spirv::local_size(spv),
+            Some([wg, 1, 1]),
+            "{name} default WorkgroupSize drifted from ATTN_DECODE_WG"
+        );
+        for sg in [8u32, 16, 32, 64] {
+            let params = crate::spec::KernelParams::multi(sg, wg / sg);
+            let constants = crate::spec::Shape::Params(params).constants(false, spv);
+            crate::spec::check_constants_supplied(spv, &constants).unwrap();
+            assert_eq!(
+                crate::spirv::local_size_with(spv, &constants),
+                Some([wg, 1, 1]),
+                "{name} specialized at sg={sg} drifted from ATTN_DECODE_WG"
+            );
+        }
+    }
 }
 
 /// `sample_topk.comp` gathers candidates into `shared float gval[KMAX]`, sized by the limit the

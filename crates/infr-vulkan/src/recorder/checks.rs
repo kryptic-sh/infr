@@ -766,8 +766,11 @@ mod tests {
             (
                 include_str!("../../shaders/native_gemv_mrow.comp"),
                 &[
+                    "#include \"params.glsl\"",
                     "#define MRV GEMV_MROW_ROWS\n#endif\nconst uint MR = MRV;",
-                    "shared float part[MR * MAX_SG];",
+                    "shared float part[MR * P_WARPS];",
+                    "part[r * P_WARPS + gl_SubgroupID] = sg;",
+                    "for (uint s = 0u; s < P_WARPS; s++)",
                     "float acc[MR];",
                 ][..],
             ),
@@ -784,8 +787,12 @@ mod tests {
             (
                 include_str!("../../shaders/native_mmv_mrow.comp"),
                 &[
+                    "#include \"params.glsl\"",
                     "#define MRV MMV_MROW_ROWS\n#endif\nconst uint MR = uint(MRV);",
-                    "shared float part[2u * MR * MAX_SG];",
+                    "shared float part[2u * MR * P_WARPS];",
+                    "part[r * P_WARPS + gl_SubgroupID] = s0;",
+                    "part[(MR + r) * P_WARPS + gl_SubgroupID] = s1;",
+                    "for (uint s = 0u; s < P_WARPS; s++)",
                     "shared float part4[4u * MR * 2u];",
                     "float acc[MR];",
                     "float acc0[MR];",

@@ -1429,11 +1429,19 @@ fn spirv_capabilities(words: &[u32]) -> Vec<u32> {
     caps
 }
 
-/// Bytes of Workgroup (shared) storage a SPIR-V module declares: every `OpVariable` of storage
-/// class Workgroup, sized as its array length (an `OpConstant`) times its element's size, the
-/// element being a scalar int/float or a vector of them. Any other type is a panic, so a shader
-/// that starts declaring one fails loudly here instead of being undercounted.
+/// Bytes of Workgroup (shared) storage a SPIR-V module declares at the defaults of any
+/// specialization constants: [`spirv_workgroup_bytes_with`] with no constants.
 fn spirv_workgroup_bytes(words: &[u32]) -> usize {
+    spirv_workgroup_bytes_with(words, &[])
+}
+
+/// Bytes of Workgroup (shared) storage a SPIR-V module declares when specialized with
+/// `constants` (`(constant_id, value)`): every `OpVariable` of storage class Workgroup, sized as
+/// its array length (an `OpConstant` or `OpSpecConstant`, overridden when `constants` names its
+/// `SpecId`) times its element's size, the element being a scalar int/float or a vector of them.
+/// Any other type is a panic, so a shader that starts declaring one fails loudly here instead of
+/// being undercounted.
+fn spirv_workgroup_bytes_with(words: &[u32], constants: &[(u32, u32)]) -> usize {
     use std::collections::HashMap;
     // SPIR-V opcodes and the Workgroup storage class (spirv.h).
     const OP_TYPE_INT: u32 = 21;
@@ -1442,7 +1450,10 @@ fn spirv_workgroup_bytes(words: &[u32]) -> usize {
     const OP_TYPE_ARRAY: u32 = 28;
     const OP_TYPE_POINTER: u32 = 32;
     const OP_CONSTANT: u32 = 43;
+    const OP_SPEC_CONSTANT: u32 = 50;
     const OP_VARIABLE: u32 = 59;
+    const OP_DECORATE: u32 = 71;
+    const DECORATION_SPEC_ID: u32 = 1;
     const WORKGROUP: u32 = 4;
     // Type id -> size in bytes (scalars and vectors), and the pointer / array / constant
     // tables.
@@ -1450,6 +1461,7 @@ fn spirv_workgroup_bytes(words: &[u32]) -> usize {
     let mut pointee: HashMap<u32, u32> = HashMap::new();
     let mut array: HashMap<u32, (u32, u32)> = HashMap::new();
     let mut constant: HashMap<u32, u32> = HashMap::new();
+    let mut spec_ids: HashMap<u32, u32> = HashMap::new();
     let mut vars = Vec::new();
     let mut i = 5;
     while i < words.len() {
@@ -1468,8 +1480,11 @@ fn spirv_workgroup_bytes(words: &[u32]) -> usize {
             OP_TYPE_POINTER if w[2] == WORKGROUP => {
                 pointee.insert(w[1], w[3]);
             }
-            OP_CONSTANT => {
+            OP_CONSTANT | OP_SPEC_CONSTANT => {
                 constant.insert(w[2], w[3]);
+            }
+            OP_DECORATE if w.get(2) == Some(&DECORATION_SPEC_ID) => {
+                spec_ids.insert(w[1], w[3]);
             }
             // A variable's result type is its pointer type, which `pointee` resolves.
             OP_VARIABLE if w[3] == WORKGROUP => vars.push(w[1]),
@@ -1481,28 +1496,57 @@ fn spirv_workgroup_bytes(words: &[u32]) -> usize {
         .map(|ptr| {
             let ty = pointee[ptr];
             let (elem, len) = array[&ty];
-            size[&elem] * constant[&len] as usize
+            let count = spec_ids
+                .get(&len)
+                .and_then(|spec| {
+                    constants
+                        .iter()
+                        .find_map(|&(c, v)| (c == *spec).then_some(v))
+                })
+                .unwrap_or_else(|| constant[&len]);
+            size[&elem] * count as usize
         })
         .sum()
 }
 
-/// The `reg` build of `native_gemv_rm_v2.comp` writes one shared slot per subgroup and its pipeline
-/// pins no width, so the array must hold every subgroup of the narrowest width a driver may pick (8
-/// lanes, Intel). Read off the SPIR-V: a write past the array can still give right results on a GPU.
+/// The `reg` build of `native_gemv_rm_v2.comp` sizes its shared `reg_part` array by `params.glsl`'s
+/// `P_WARPS` (`WARPS_SPEC_ID`), and the host specializes it via `wg64_params` for the device's
+/// subgroup width (down to 8 lanes on Intel). Read off the SPIR-V at each width and at defaults:
+/// every subgroup must have a slot, since a write past the array can still give right results on a
+/// GPU.
 #[test]
 fn the_reg_gemv_has_a_shared_slot_for_every_eight_lane_subgroup() {
-    const NARROWEST_LANES: usize = 8;
     for res in [false, true] {
         let (name, words) = native_rm_v2_streamed_build_spv("reg", infr_core::DType::Q4K, res)
             .expect("reg Q4_K build");
-        let [x, y, z] = crate::spirv::local_size(words).expect("LocalSize");
-        let subgroups = (x * y * z) as usize / NARROWEST_LANES;
-        // `reg_part` is the only shared variable of these builds.
-        let slots = spirv_workgroup_bytes(words) / size_of::<f32>();
+        let ids = crate::spirv::spec_ids(words);
         assert!(
-            slots >= subgroups,
-            "{name}: {slots} shared slots for {subgroups} subgroups of {NARROWEST_LANES} lanes"
+            ids.contains(&crate::spec::WARPS_SPEC_ID) && ids.contains(&crate::spec::WG_X_SPEC_ID),
+            "{name}: missing params.glsl specialization constants ({ids:?})"
         );
+        // Unspecialized defaults (`P_SG_DEFAULT = 32`, `P_WARPS_DEFAULT = 2`).
+        let [dx, dy, dz] = crate::spirv::local_size(words).expect("default LocalSize");
+        let default_slots = spirv_workgroup_bytes(words) / size_of::<f32>();
+        let default_subgroups = (dx * dy * dz) as usize / 32;
+        assert!(
+            default_slots >= default_subgroups,
+            "{name} defaults: {default_slots} shared slots for {default_subgroups} subgroups"
+        );
+        // Specialized for every subgroup width the host can pin (`sg` in 8..=64, 64 invocations).
+        for sg in [8u32, 16, 32, 64] {
+            let params = crate::spec::KernelParams::multi(sg, 64 / sg);
+            let constants = crate::spec::Shape::Params(params).constants(false, words);
+            crate::spec::check_constants_supplied(words, &constants).unwrap();
+            let [x, y, z] =
+                crate::spirv::local_size_with(words, &constants).expect("specialized LocalSize");
+            let subgroups = (x * y * z) as usize / sg as usize;
+            // `reg_part` is the only shared variable of these builds.
+            let slots = spirv_workgroup_bytes_with(words, &constants) / size_of::<f32>();
+            assert!(
+                slots >= subgroups,
+                "{name} (sg={sg}): {slots} shared slots for {subgroups} subgroups"
+            );
+        }
     }
 }
 

@@ -55,6 +55,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Op::MsaIndexer`, `Op::MsaAttention`, dense `SwigluOai`, and
+  `minimax-m3` GPU support** — added subgroup-parallel `msa_indexer` /
+  `msa_indexer_q16` and tiled online-softmax `msa_attention` shaders, wired
+  dense `Activation::SwigluOai` (with `-DQ8` fusion), and lifted the
+  `minimax-m3` Vulkan load refusal with synthetic Vulkan-vs-CPU parity
+  (`<= 4.38e-4`, exact greedy decode); Metal and expert-parallel remain refused.
 - **Vulkan `Op::Mamba2`, `Op::ReluSquared`, biased `Op::Conv1dSilu`,
   Latent/Ungated ReLU² MoE, and `nemotron_h` / `nemotron_h_moe` GPU support** —
   added `-DBIAS` to `conv1d_silu*`, coalesced `relu_squared` /

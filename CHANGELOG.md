@@ -55,6 +55,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Falcon-H1 (CPU)** — added CPU reference support for TII `falcon-h1`
+  parallel Mamba-2 + NEOX-RoPE GQA hybrid models (`MixerW::AttnMamba2`, bare
+  `blk.{i}.ffn_norm`, optional `ssm_norm.weight`/QKV/FFN biases), verified
+  against `llama.cpp` (`<= 2.38e-6`); non-CPU backends are explicitly refused
+  pending GPU verification.
 - **Vulkan paged MoE parity** — wired `Activation::SwigluOai` and router/expert
   biases into paged MoE layers (unblocking paged `gpt-oss` models on
   smaller-VRAM GPUs), added planar `Q8_0` KV row-range snapshot/rollback

@@ -72,6 +72,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Text diffusion (`dream`, `llada`, `llada-moe`) on CPU** — added single-pass
+  bidirectional `AttnMask::Canvas` forward, `CpuMaskedDiffusionSession`
+  (timestep and block schedules, `Origin`/`Entropy`/`Margin`/`Random`/
+  `Confidence` unmasking algorithms, shifted and unshifted logits, optional
+  low-confidence remasking), `TextDiffusionChat` wired into `infr run` and
+  `infr serve`, and CPU reference support for `dream`, `llada`, and `llada-moe`
+  verified against `llama-debug` (`2.29e-6`–`2.77e-6`); non-CPU backends are
+  explicitly refused pending Stage 2 GPU support.
 - **ModernBERT (`modern-bert`) and JinaBERT (`jina-bert-v2`, `jina-bert-v3`)
   on CPU** — added pure-Rust IEEE-754 `erf`/`gelu_erf`, `Op::GeluErf`,
   `Activation::GeluErf`, `AttnMask::BidirectionalAlibi`, and CPU reference

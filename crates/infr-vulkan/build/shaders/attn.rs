@@ -882,6 +882,21 @@ pub(super) const ATTN: &[Entry] = &[
             "-DWARPS_N_TILE=4",
         ],
     ),
+    // Head-folded twin of `attn_flash_own_bm16_hd576_512` (`-DHEAD_FOLD`): each workgroup packs
+    // 16 consecutive query heads of one token into the BM=16 tile over the shared latent KV head,
+    // cutting decode KV bandwidth by up to 16x (e.g. 2 tiles instead of 20 for 20 heads).
+    (
+        "attn_flash_own",
+        "attn_flash_own_bm16_hd576_512_hfold",
+        &[
+            "-DBM_TILE=16",
+            "-DHD_K_TILE=576u",
+            "-DHD_V_TILE=512u",
+            "-DV_STRIDE_TILE=576u",
+            "-DWARPS_N_TILE=4",
+            "-DHEAD_FOLD",
+        ],
+    ),
     // In-flash KV dequantization at hd=256 (`attn_flash.dequant`): decodes GGUF block caches
     // (Q4_0/Q4_1/Q5_0/Q5_1) through the 32-wide KVstg slab inside `attn_flash_own` (BM=16,
     // 12,480 B shared — fits 32 KiB devices), skipping the f16 dequant prepass.
@@ -1541,6 +1556,57 @@ pub(super) const NC_FA: &[Entry] = &[
         "attn_nc_fa",
         "attn_nc_fa_hd512_pvfull_g4",
         &["-DHD_MAX=512", "-DPV_FULL_UNROLL", "-DGQA_G=4u"],
+    ),
+    // Latent-attention (MLA) 576/512 non-coopmat flash builds (keys 576 wide, values first 512
+    // columns at stride 576; Q streamed per KC=32 chunk so shared memory stays at 15,936 B <= 32
+    // KiB on every Vulkan device). GQA_G=2/4 share one K/V tile across 2 or 4 heads of the MQA
+    // latent cache.
+    (
+        "attn_nc_fa",
+        "attn_nc_fa_hd576_512",
+        &[
+            "-DHD_MAX=576",
+            "-DHD_K_MAX=576",
+            "-DHD_V_MAX=512",
+            "-DV_STRIDE_MAX=576",
+            "-DUNEQUAL_KV",
+        ],
+    ),
+    (
+        "attn_nc_fa",
+        "attn_nc_fa_hd576_512_g2",
+        &[
+            "-DHD_MAX=576",
+            "-DHD_K_MAX=576",
+            "-DHD_V_MAX=512",
+            "-DV_STRIDE_MAX=576",
+            "-DUNEQUAL_KV",
+            "-DGQA_G=2u",
+        ],
+    ),
+    (
+        "attn_nc_fa",
+        "attn_nc_fa_hd576_512_g4",
+        &[
+            "-DHD_MAX=576",
+            "-DHD_K_MAX=576",
+            "-DHD_V_MAX=512",
+            "-DV_STRIDE_MAX=576",
+            "-DUNEQUAL_KV",
+            "-DGQA_G=4u",
+        ],
+    ),
+    (
+        "attn_nc_fa",
+        "attn_nc_fa_hd576_512_sinks",
+        &[
+            "-DHD_MAX=576",
+            "-DHD_K_MAX=576",
+            "-DHD_V_MAX=512",
+            "-DV_STRIDE_MAX=576",
+            "-DUNEQUAL_KV",
+            "-DSINKS",
+        ],
     ),
     // The hd<=128 and hd<=256 GQA builds again with the doubled row tile (`-DROWS64`, 64 rows a
     // workgroup): the builds `attn_nc_fa.rows = 64` selects where the device's shared memory

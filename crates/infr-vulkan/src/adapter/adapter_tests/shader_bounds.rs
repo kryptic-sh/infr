@@ -233,6 +233,18 @@ fn attn_flash_own_hd256_bound_matches_host() {
     }
     let mla_shared = 16 * 64 * 4 + 16 * 64 * 2 + 4 * 256 * 4 + 3 * 16 * 4 + 4 * 256 * 2;
     assert_eq!(crate::recorder::MLA_FLASH_SHARED_BYTES, mla_shared);
+    assert!(
+        build.contains("\"attn_flash_own_bm16_hd576_512_hfold\"")
+            && build.contains("\"-DHEAD_FOLD\""),
+        "attn_flash_own_bm16_hd576_512_hfold is not in build/shaders/attn.rs"
+    );
+    // Non-coopmat 576/512 MLA flash build (BM=16, Q_ONCE off -> QS_PITCH=9, SM_T=16 -> 15,936 B).
+    let mla_nc_shared = (16 * 9 + 64 * 16) * 8 + (16 * 68 + 2 * 16 * 16 + 3 * 16) * 4;
+    assert_eq!(crate::kernels::MLA_NC_FA_SHARED_BYTES, mla_nc_shared);
+    assert!(
+        mla_nc_shared <= 32 * 1024,
+        "mla nc_fa tile takes {mla_nc_shared} B"
+    );
     let bm = crate::recorder::FLASH_HD256_BM;
     let bn = 64u32;
     let subgroups = (bm / 16) * 2;

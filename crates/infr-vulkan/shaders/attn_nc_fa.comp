@@ -86,14 +86,23 @@
 #ifndef HD_MAX
 #define HD_MAX 128
 #endif
-#if HD_MAX > 256
-#define BM_ONE 16u // hd=512: halve the row tile to keep the output registers per thread
+#ifndef HD_K_MAX
+#define HD_K_MAX HD_MAX
+#endif
+#ifndef HD_V_MAX
+#define HD_V_MAX HD_MAX
+#endif
+#ifndef V_STRIDE_MAX
+#define V_STRIDE_MAX HD_V_MAX
+#endif
+#if HD_K_MAX > 256
+#define BM_ONE 16u // hd>256 (512 or 576/512): halve the row tile to keep output registers per thread
 #else
 #define BM_ONE 32u // rows of the one-head tile, whose window base every build's blocks follow
 #endif
 #ifdef ROWS64
-#if HD_MAX > 256
-#error ROWS64 is not built for hd=512
+#if HD_K_MAX > 256
+#error ROWS64 is not built for hd>256
 #endif
 #ifndef GQA_G
 #error ROWS64 needs GQA_G: a one-head 64-row tile spans two window bases
@@ -120,15 +129,15 @@ const uint THREADS = 256u;
 const uint KC = 32u;            // dims per QK chunk
 const uint VC = 64u;            // dims per PV chunk
 const uint QP4 = KC / 4u + 1u;  // uvec2 pitch (4 dims) of a K chunk row (+1 spreads banks)
-#if HD_MAX == 128 || HD_MAX == 512
+#if (HD_K_MAX == 128 || HD_K_MAX == 512) && !defined(UNEQUAL_KV)
 // The tile's whole Q fits next to the f16 K/V buffer within the shared memory budget of this
-// build; the hd=256 builds (BM × 256 dims) would not fit, and keep the per-block chunk.
+// build; the hd=256 and unequal 576/512 builds would exceed 32 KiB, so they keep the per-block chunk.
 #define Q_ONCE
 #endif
 #ifdef Q_ONCE
 // A Q row is read by every 32 consecutive lanes at once (rg is uniform across them), so the
 // pitch needs no padding to spread banks.
-const uint QS_PITCH = HD_MAX / 4u;
+const uint QS_PITCH = uint(HD_K_MAX) / 4u;
 #define QS_COL(k0) ((k0) >> 2u)
 #else
 const uint QS_PITCH = QP4;
@@ -230,7 +239,7 @@ vec4 f16x4_widen(uvec2 u) {
 // PV: thread (rp, dq) owns rows rp·RO .. +RO and dims dq·4 .. +4 of each V chunk.
 const uint PV_DQ = VC / 4u;
 const uint RO = BM / (THREADS / PV_DQ);
-const uint NVC = HD_MAX / VC;   // V chunks in the widest head this build takes
+const uint NVC = uint(HD_V_MAX) / VC; // V chunks in the widest value head this build takes
 // Softmax: SM_T threads per row, SM_C key columns each, fixed by the one-head tile so a row's sum
 // has the same association at every BM; a BM=64 tile makes SM_PASSES passes over its rows.
 const uint SM_T = THREADS / BM_ONE;
@@ -291,13 +300,22 @@ void main() {
     uint kvh = h / (pc.nh / pc.nkv);
 #endif
     uint li = gl_LocalInvocationIndex;
-    uint hd = pc.hd;
-    uint hd4 = hd >> 2u;
-    float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(hd));
+#ifdef UNEQUAL_KV
+    uint hd_k = uint(HD_K_MAX);
+    uint hd_v = uint(HD_V_MAX);
+    uint v_stride = uint(V_STRIDE_MAX);
+#else
+    uint hd_k = pc.hd;
+    uint hd_v = pc.hd;
+    uint v_stride = pc.hd;
+#endif
+    uint hd_k4 = hd_k >> 2u;
+    uint v_stride4 = v_stride >> 2u;
+    float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(hd_k));
     // Ring row capacity (attn_ring.glsl's RROW): position j lives at cache row j % rcap. Identity
     // on a full-context cache (every live j < kv_len <= rcap).
 #include "attn_ring.glsl"
-    uint rcap = ATTN_RING_CAPACITY(hd);
+    uint rcap = ATTN_RING_CAPACITY(hd_k);
 
     if (li < BM) {
         mrow[li] = -1e30;
@@ -306,7 +324,7 @@ void main() {
     // A tile with no live block reads lrow straight after this, with no barrier in between.
     barrier();
 #ifdef Q_ONCE
-    // stage Qs once: BM rows × HD_MAX dims (rows >= q_len and dims >= hd stage zeros — q is sized
+    // stage Qs once: BM rows × HD_K_MAX dims (rows >= q_len and dims >= hd_k stage zeros — q is sized
     // q_len rows, NOT tile-padded). Nothing writes Qs after this, so the barrier below orders it
     // against every block's reads.
     for (uint idx = li; idx < BM * QS_PITCH; idx += THREADS) {
@@ -318,7 +336,7 @@ void main() {
 #else
         uint gr = qr0 + r;
 #endif
-        Qs[idx] = (gr < pc.q_len && c4 < hd4) ? q4[(gr * pc.nh + h) * hd4 + c4] : uvec2(0u);
+        Qs[idx] = (gr < pc.q_len && c4 < hd_k4) ? q4[(gr * pc.nh + h) * hd_k4 + c4] : uvec2(0u);
     }
     barrier();
 #endif
@@ -417,9 +435,9 @@ void main() {
             s[i][0] = 0.0;
             s[i][1] = 0.0;
         }
-        for (uint k0 = 0u; k0 < hd; k0 += KC) {
+        for (uint k0 = 0u; k0 < hd_k; k0 += KC) {
 #ifndef Q_ONCE
-            // stage Qs: BM rows × KC dims (rows >= q_len and dims >= hd stage zeros — q is sized
+            // stage Qs: BM rows × KC dims (rows >= q_len and dims >= hd_k stage zeros — q is sized
             // q_len rows, NOT tile-padded)
             for (uint idx = li; idx < BM * (KC / 4u); idx += THREADS) {
                 uint r = idx / (KC / 4u);
@@ -431,8 +449,8 @@ void main() {
                 uint gr = qr0 + r;
 #endif
                 uint d = k0 + c4 * 4u;
-                Qs[r * QS_PITCH + c4] = (gr < pc.q_len && d < hd)
-                                            ? q4[(gr * pc.nh + h) * hd4 + (d >> 2u)]
+                Qs[r * QS_PITCH + c4] = (gr < pc.q_len && d < hd_k)
+                                            ? q4[(gr * pc.nh + h) * hd_k4 + (d >> 2u)]
                                             : uvec2(0u);
             }
 #endif
@@ -442,8 +460,8 @@ void main() {
                 uint c4 = idx % (KC / 4u);
                 uint kpos = b0 + j;
                 uint d = k0 + c4 * 4u;
-                KVs[j * QP4 + c4] = (kpos < pc.kv_len && d < hd)
-                                        ? k4[(RROW(kpos) * pc.nkv + kvh) * hd4 + (d >> 2u)]
+                KVs[j * QP4 + c4] = (kpos < pc.kv_len && d < hd_k)
+                                        ? k4[(RROW(kpos) * pc.nkv + kvh) * hd_k4 + (d >> 2u)]
                                         : uvec2(0u);
             }
             barrier();
@@ -571,14 +589,14 @@ void main() {
         // ── O = O·corr + P·V over VC-dim chunks of V (KVs restaged per chunk) ──
         [[unroll]] for (uint c = 0u; c < NVC; c++) {
             uint d0 = c * VC;
-            if (d0 < hd) {
+            if (d0 < hd_v) {
                 for (uint idx = li; idx < BN * VP4; idx += THREADS) {
                     uint j = idx / VP4;
                     uint c4 = idx % VP4;
                     uint kpos = b0 + j;
                     uint d = d0 + c4 * 4u;
-                    KVs[j * VP4 + c4] = (kpos < pc.kv_len && d < hd)
-                                            ? v4[(RROW(kpos) * pc.nkv + kvh) * hd4 + (d >> 2u)]
+                    KVs[j * VP4 + c4] = (kpos < pc.kv_len && d < hd_v)
+                                            ? v4[(RROW(kpos) * pc.nkv + kvh) * v_stride4 + (d >> 2u)]
                                             : uvec2(0u);
                 }
                 barrier();
@@ -647,13 +665,13 @@ void main() {
 #endif
         [[unroll]] for (uint c = 0u; c < NVC; c++) {
             uint d = c * VC + dq * 4u;
-            if (gr < pc.q_len && d < hd) {
+            if (gr < pc.q_len && d < hd_v) {
 #ifdef SINKS
                 vec4 v = (l > 0.0) ? (acc_o[i][c] * scorr) / l : vec4(0.0);
 #else
                 vec4 v = (l > 0.0) ? acc_o[i][c] / l : vec4(0.0);
 #endif
-                uint at = (gr * pc.nh + h) * hd + d;
+                uint at = (gr * pc.nh + h) * hd_v + d;
                 o[at] = v.x;
                 o[at + 1u] = v.y;
                 o[at + 2u] = v.z;

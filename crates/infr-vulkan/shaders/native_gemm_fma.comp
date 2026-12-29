@@ -33,6 +33,13 @@
 
 #ifndef WIDE
 
+#if defined(BATCHED_HEADS) && defined(USE_RES)
+#error "BATCHED_HEADS is built as a standalone bound-SSBO batched head GEMM"
+#endif
+#if defined(FMT_Q8_0) && !defined(BATCHED_HEADS)
+#error "FMT_Q8_0 in native_gemm_fma.comp is built for BATCHED_HEADS only"
+#endif
+
 const uint BM = 64u;
 const uint BN = 64u;
 const uint BK = 32u;
@@ -43,6 +50,20 @@ const uint SAK = BK + 1u; // +1 word pad de-conflicts the strided column reads
 const uint SBK = BK + 1u;
 
 layout(local_size_x = THREADS, local_size_y = 1, local_size_z = 1) in;
+#ifdef BATCHED_HEADS
+layout(push_constant) uniform PC {
+    uint m;
+    uint n;
+    uint k;
+    uint a_row_stride;
+    uint a_head_stride;
+    uint c_row_stride;
+    uint c_head_stride;
+} pc;
+layout(binding = 0) readonly buffer AB { float a[]; };
+layout(binding = 1) readonly buffer WB { uint nw[]; };
+layout(binding = 2) writeonly buffer CB { float c[]; };
+#else
 layout(push_constant) uniform PC {
     uint m; uint n; uint k; uint w_base; uint arena_lo; uint arena_hi;
 } pc;
@@ -51,9 +72,14 @@ layout(binding = 0) readonly buffer AB { float a[]; };  // [m, k] f32 activation
 layout(binding = 1) readonly buffer RB { float r[]; }; // [m, n] fused residual
 #endif
 layout(binding = 2) writeonly buffer CB { float c[]; }; // [ceil(m/64)*64, n]
+#endif
 
+#ifdef FMT_Q8_0
+#include "native_decode.glsl"
+#else
 #include "native_weight_addr.glsl"
 #define NWD(i) arena_word(i)
+#endif
 
 shared float As[BM * SAK];
 shared float Bs[BN * SBK];
@@ -61,6 +87,7 @@ shared float Bs[BN * SBK];
 // Weight element `e` (index into the [n, k] grid, w_base already applied) as f32. f16/bf16 pack
 // two elements per u32 word; the per-element word re-read is caught by L1 and keeps odd w_base
 // (a bf16 fused-QKV slice offset is only guaranteed 32-element aligned) trivially correct.
+#ifndef FMT_Q8_0
 #ifdef FMT_F16
 float wload(uint e) {
     uint w = NWD(e >> 1u);
@@ -75,8 +102,16 @@ float wload(uint e) {
 #else // FMT_F32
 float wload(uint e) { return uintBitsToFloat(NWD(e)); }
 #endif
+#endif
 
 void main() {
+#ifdef BATCHED_HEADS
+    uint h = gl_WorkGroupID.z;
+    uint w_base = h * pc.n * pc.k;
+    uint tilesN = (pc.n + BN - 1u) / BN;
+    uint wgRow = (gl_WorkGroupID.x / tilesN) * BM;
+    uint wgCol = (gl_WorkGroupID.x % tilesN) * BN;
+#else
     w_addr = arena_base(pc.arena_lo, pc.arena_hi); // resident tensor base byte address
     uint tilesN = pc.n / BN;
     // `Recorder::dispatch_wide`'s flat index: a tile grid wider than `Recorder::MAX_GROUP_COUNT_X`
@@ -86,6 +121,7 @@ void main() {
     if (tile >= ((pc.m + BM - 1u) / BM) * tilesN) { return; }
     uint wgRow = (tile / tilesN) * BM;
     uint wgCol = (tile % tilesN) * BN;
+#endif
     uint li = gl_LocalInvocationIndex;
     uint tr = li / (BN / TN);
     uint tc = li % (BN / TN);
@@ -100,14 +136,37 @@ void main() {
             uint r = idx / BK;
             uint cc = idx % BK;
             uint gr = wgRow + r;
+#ifdef BATCHED_HEADS
+            As[r * SAK + cc] = (gr < pc.m)
+                ? a[gr * pc.a_row_stride + h * pc.a_head_stride + k0 + cc]
+                : 0.0;
+#else
             As[r * SAK + cc] = (gr < pc.m) ? a[gr * pc.k + k0 + cc] : 0.0;
+#endif
         }
         // stage weights: BN cols x BK elements, decoded to f32
+#ifdef FMT_Q8_0
+        for (uint cc = li; cc < BN; cc += THREADS) {
+            uint col = wgCol + cc;
+            if (col < pc.n) {
+                float v[32];
+                dqblk(w_base + col * pc.k + k0, v);
+                [[unroll]] for (uint kk = 0u; kk < 32u; kk++) {
+                    Bs[cc * SBK + kk] = v[kk];
+                }
+            } else {
+                [[unroll]] for (uint kk = 0u; kk < 32u; kk++) {
+                    Bs[cc * SBK + kk] = 0.0;
+                }
+            }
+        }
+#else
         for (uint idx = li; idx < BN * BK; idx += THREADS) {
             uint cc = idx / BK;
             uint kk = idx % BK;
             Bs[cc * SBK + kk] = wload(pc.w_base + (wgCol + cc) * pc.k + k0 + kk);
         }
+#endif
         barrier();
 
         for (uint kk = 0u; kk < BK; kk++) {
@@ -127,11 +186,18 @@ void main() {
     [[unroll]] for (uint i = 0u; i < TM; i++) {
         uint rr = wgRow + tr * TM + i;
         [[unroll]] for (uint j = 0u; j < TN; j++) {
+#ifdef BATCHED_HEADS
+            uint col = wgCol + tc * TN + j;
+            if (rr < pc.m && col < pc.n) {
+                c[rr * pc.c_row_stride + h * pc.c_head_stride + col] = acc[i][j];
+            }
+#else
             uint idx = rr * pc.n + (wgCol + tc * TN + j);
 #ifdef USE_RES
             c[idx] = (rr < pc.m ? r[idx] : 0.0) + acc[i][j];
 #else
             c[idx] = acc[i][j];
+#endif
 #endif
         }
     }

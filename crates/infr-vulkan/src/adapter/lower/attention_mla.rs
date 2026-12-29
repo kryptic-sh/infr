@@ -15,6 +15,16 @@ pub(in crate::adapter) const MLA_MAX_KEY_LEN: u32 = crate::recorder::MLA_MAX_KEY
 pub(in crate::adapter) const MLA_MAX_KV_LORA_RANK: u32 =
     crate::recorder::MLA_MAX_KV_LORA_RANK as u32;
 
+/// Whether three-step `Op::Mla` uses the cooperative-matrix batched `Q8_0` GEMM
+/// (`native_gemm_warp -DBATCHED_HEADS`) rather than the non-coopmat FMA fallback
+/// (`native_gemm_fma -DFMT_Q8_0 -DBATCHED_HEADS`).
+#[inline]
+pub(in crate::adapter) fn mla_three_step_uses_coopmat(
+    caps: &infr_core::backend::Capabilities,
+) -> bool {
+    caps.f16_coopmat() && caps.subgroup_min <= 32 && 32 <= caps.subgroup_max
+}
+
 /// Whether the device, `mla.route`, and static MLA layer shape satisfy the three-step lowering's
 /// gates for native `Q8_0` `wk_b`/`wv_b` matrices (everything in [`mla_uses_three_step`] that
 /// does not depend on the per-dispatch `rows` or runtime weight dtypes). Shared by weight loading
@@ -32,10 +42,7 @@ pub fn mla_three_step_static_ok(
     if !matches!(
         tuning.mla_route,
         crate::tuning::MlaRoute::ThreeStep | crate::tuning::MlaRoute::Flash
-    ) || !caps.f16_coopmat()
-        || caps.subgroup_min > 32
-        || 32 > caps.subgroup_max
-        || n_head == 0
+    ) || n_head == 0
         || n_head > 65_535
         || qk_nope_dim == 0
         || !qk_nope_dim.is_multiple_of(32)
@@ -45,8 +52,13 @@ pub fn mla_three_step_static_ok(
     {
         return false;
     }
-    if u64::from(kv_lora_rank.div_ceil(128)) > u64::from(max_x)
-        || u64::from(v_head_dim.div_ceil(128)) > u64::from(max_x)
+    let bn = if mla_three_step_uses_coopmat(caps) {
+        128u32
+    } else {
+        64u32
+    };
+    if u64::from(kv_lora_rank.div_ceil(bn)) > u64::from(max_x)
+        || u64::from(v_head_dim.div_ceil(bn)) > u64::from(max_x)
     {
         return false;
     }
@@ -64,8 +76,8 @@ pub fn mla_three_step_static_ok(
 }
 
 /// Whether `Op::Mla` takes the three-step lowering (batched multi-head `Q8_0` absorb + query
-/// RoPE, absorbed-query `mla.comp` core, batched multi-head `Q8_0` project). Shared by lowering
-/// and `arena_scratch` so scratch collection and dispatch never disagree.
+/// RoPE, absorbed-query core, batched multi-head `Q8_0` project). Shared by lowering and
+/// `arena_scratch` so scratch collection and dispatch never disagree.
 #[expect(
     clippy::too_many_arguments,
     reason = "tuning, caps, workgroup limit, weight dtypes, and MLA shape dims"
@@ -97,28 +109,56 @@ pub(in crate::adapter) fn mla_uses_three_step(
     {
         return false;
     }
-    let bm = if rows <= 16 {
-        16u32
-    } else if rows <= 32 {
-        32u32
+    let (bm, bn) = if mla_three_step_uses_coopmat(caps) {
+        let bm = if rows <= 16 {
+            16u32
+        } else if rows <= 32 {
+            32u32
+        } else {
+            64u32
+        };
+        (bm, 128u32)
     } else {
-        64u32
+        (64u32, 64u32)
     };
     let tiles_m = u64::from(rows.div_ceil(bm));
-    let absorb_x = tiles_m.saturating_mul(u64::from(kv_lora_rank.div_ceil(128)));
-    let proj_x = tiles_m.saturating_mul(u64::from(v_head_dim.div_ceil(128)));
+    let absorb_x = tiles_m.saturating_mul(u64::from(kv_lora_rank.div_ceil(bn)));
+    let proj_x = tiles_m.saturating_mul(u64::from(v_head_dim.div_ceil(bn)));
     absorb_x <= u64::from(max_x) && proj_x <= u64::from(max_x)
 }
 
+/// Active 576/512 cooperative-matrix flash core configuration for three-step `Op::Mla`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::adapter) struct MlaFlashCore {
+    pub(in crate::adapter) n_splits: u32,
+    /// When true, dispatches `attn_flash_own_bm16_hd576_512_hfold` (16 heads of one token per
+    /// tile, unpadded `rows`); when false, dispatches `attn_flash_own_bm16_hd576_512` (16 tokens
+    /// of one head per tile, `mpad` rows).
+    pub(in crate::adapter) head_fold: bool,
+}
+
+impl MlaFlashCore {
+    /// Row pitch of `q_abs_f16`, `lat_out`, `pm`, `pl`, and `po` for this core pick.
+    pub(in crate::adapter) fn lat_rows(self, rows: u32) -> usize {
+        if self.head_fold {
+            rows as usize
+        } else {
+            let bm = crate::recorder::MLA_FLASH_BM as usize;
+            (rows as usize).div_ceil(bm) * bm
+        }
+    }
+}
+
 /// Whether a three-step `Op::Mla` dispatch replaces its absorbed `mla.comp` core with the 576/512
-/// cooperative-matrix flash core (`attn_flash_own_bm16_hd576_512` + `attn_flash_combine`).
+/// cooperative-matrix flash core (`attn_flash_own_bm16_hd576_512[_hfold]` + `attn_flash_combine`).
 /// Shared by lowering and `arena_scratch` so scratch collection and dispatch never disagree.
 #[expect(
     clippy::too_many_arguments,
-    reason = "tuning, device limits, mask/option flags, and MLA shape dims"
+    reason = "tuning, caps, device limits, mask/option flags, and MLA shape dims"
 )]
 pub(in crate::adapter) fn mla_uses_flash_core(
     tuning: &crate::tuning::Tuning,
+    caps: &infr_core::backend::Capabilities,
     max_shared: u32,
     max_x: u32,
     rows: u32,
@@ -130,8 +170,9 @@ pub(in crate::adapter) fn mla_uses_flash_core(
     mask: &AttnMask,
     has_key_bias: bool,
     has_sinks: bool,
-) -> Option<u32> {
+) -> Option<MlaFlashCore> {
     if tuning.mla_route != crate::tuning::MlaRoute::Flash
+        || !mla_three_step_uses_coopmat(caps)
         || kv_lora_rank != crate::recorder::MLA_FLASH_HD_V
         || kv_lora_rank + qk_rope_dim != crate::recorder::MLA_FLASH_HD_K
         || !matches!(mask, AttnMask::Causal)
@@ -147,17 +188,36 @@ pub(in crate::adapter) fn mla_uses_flash_core(
     if cache_cap_rows < kv_pad {
         return None;
     }
-    let mpad = rows.checked_next_multiple_of(crate::recorder::MLA_FLASH_BM)?;
-    let tile_wg = (mpad / crate::recorder::MLA_FLASH_BM).checked_mul(n_head)?;
-    if tile_wg == 0 || tile_wg > max_x {
-        return None;
-    }
-    let n_splits = tuning.flash.count(tile_wg, kv_len);
-    let q_elems = u64::from(mpad)
+    let bm = crate::recorder::MLA_FLASH_BM;
+    let hfold_wg = rows.checked_mul(n_head.div_ceil(bm))?;
+    let row_wg = rows.div_ceil(bm).checked_mul(n_head)?;
+    let head_fold = hfold_wg < row_wg;
+    let (lat_rows, tile_wg, n_splits) = if head_fold {
+        if hfold_wg == 0 || hfold_wg > max_x {
+            return None;
+        }
+        let n_splits = tuning.flash.fold_count(
+            hfold_wg,
+            kv_len,
+            caps.compute_units,
+            tuning.flash_fold_max_splits,
+            tuning.flash_fold_kv_per_split,
+        );
+        (rows, hfold_wg, n_splits)
+    } else {
+        let mpad = rows.checked_next_multiple_of(bm)?;
+        if row_wg == 0 || row_wg > max_x {
+            return None;
+        }
+        let n_splits = tuning.flash.count(row_wg, kv_len);
+        (mpad, row_wg, n_splits)
+    };
+    let _ = tile_wg;
+    let q_elems = u64::from(lat_rows)
         .checked_mul(u64::from(n_head))?
         .checked_mul(u64::from(crate::recorder::MLA_FLASH_HD_K))?;
     let po_elems = u64::from(n_splits)
-        .checked_mul(u64::from(mpad))?
+        .checked_mul(u64::from(lat_rows))?
         .checked_mul(u64::from(n_head))?
         .checked_mul(u64::from(crate::recorder::MLA_FLASH_HD_V))?;
     let kv_elems =
@@ -168,7 +228,69 @@ pub(in crate::adapter) fn mla_uses_flash_core(
     {
         return None;
     }
-    Some(n_splits)
+    Some(MlaFlashCore {
+        n_splits,
+        head_fold,
+    })
+}
+
+/// Whether a three-step `Op::Mla` dispatch on a device without 16x16x16 f16 coopmat takes the
+/// non-coopmat 576/512 shared-memory flash core (`attn_nc_fa_hd576_512*`). Shared by lowering and
+/// `arena_scratch` so scratch collection and dispatch never disagree.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "tuning, caps, device limits, mask/option flags, and MLA shape dims"
+)]
+pub(in crate::adapter) fn mla_uses_nc_fa_core(
+    tuning: &crate::tuning::Tuning,
+    caps: &infr_core::backend::Capabilities,
+    max_shared: u32,
+    max_x: u32,
+    rows: u32,
+    kv_len: u32,
+    n_head: u32,
+    kv_lora_rank: u32,
+    qk_rope_dim: u32,
+    cache_cap_rows: u32,
+    mask: &AttnMask,
+    has_key_bias: bool,
+    has_sinks: bool,
+) -> bool {
+    if tuning.mla_route != crate::tuning::MlaRoute::Flash
+        || mla_three_step_uses_coopmat(caps)
+        || kv_lora_rank != crate::recorder::MLA_FLASH_HD_V
+        || kv_lora_rank + qk_rope_dim != crate::recorder::MLA_FLASH_HD_K
+        || !matches!(mask, AttnMask::Causal | AttnMask::SlidingWindow(_))
+        || has_key_bias
+        || rows == 0
+        || kv_len == 0
+        || max_shared < crate::kernels::MLA_NC_FA_SHARED_BYTES
+    {
+        return false;
+    }
+    let gqa = if has_sinks {
+        1u32
+    } else {
+        crate::kernels::attn_gqa_heads(tuning.attn_nc_fa_gqa_heads, n_head as usize, 1) as u32
+    };
+    let Some(groups) = rows.div_ceil(16 / gqa).checked_mul(n_head / gqa) else {
+        return false;
+    };
+    if groups == 0 || groups > max_x {
+        return false;
+    }
+    let Some(kv_elems) =
+        u64::from(cache_cap_rows).checked_mul(u64::from(crate::recorder::MLA_FLASH_HD_K))
+    else {
+        return false;
+    };
+    let Some(q_elems) = u64::from(rows)
+        .checked_mul(u64::from(n_head))
+        .and_then(|v| v.checked_mul(u64::from(crate::recorder::MLA_FLASH_HD_K)))
+    else {
+        return false;
+    };
+    kv_elems <= u64::from(u32::MAX) && q_elems <= u64::from(u32::MAX)
 }
 
 pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
@@ -293,8 +415,9 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             "mla_q_abs",
             (*rows as usize) * (*n_head as usize) * key_len * 4,
         )?;
-        let flash_splits = mla_uses_flash_core(
+        let flash_core = mla_uses_flash_core(
             be_.tuning(),
+            be_.caps(),
             be_.max_shared_memory_bytes(),
             max_x,
             *rows,
@@ -307,12 +430,23 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             key_bias.is_some(),
             sinks.is_some(),
         );
-        let lat_rows = if flash_splits.is_some() {
-            (*rows as usize).div_ceil(crate::recorder::MLA_FLASH_BM as usize)
-                * crate::recorder::MLA_FLASH_BM as usize
-        } else {
-            *rows as usize
-        };
+        let nc_fa_core = flash_core.is_none()
+            && mla_uses_nc_fa_core(
+                be_.tuning(),
+                be_.caps(),
+                be_.max_shared_memory_bytes(),
+                max_x,
+                *rows,
+                *kv_len,
+                *n_head,
+                *kv_lora_rank,
+                *qk_rope_dim,
+                cache_cap_rows,
+                mask,
+                key_bias.is_some(),
+                sinks.is_some(),
+            );
+        let lat_rows = flash_core.map_or(*rows as usize, |fc| fc.lat_rows(*rows));
         let lat_out = pooled(
             pool,
             be_,
@@ -320,19 +454,36 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             lat_rows * (*n_head as usize) * (*kv_lora_rank as usize) * 4,
         )?;
         let key_len_u32 = key_len as u32;
-        rec.matmul_native_q8_batched_heads(
-            r(*q)?,
-            r(*wk_b)?,
-            pool[&q_abs].as_ref(),
-            *rows,
-            *n_head,
-            *kv_lora_rank,
-            *qk_nope_dim,
-            *n_head * *q_head_dim,
-            *q_head_dim,
-            *n_head * key_len_u32,
-            key_len_u32,
-        );
+        let use_cm = mla_three_step_uses_coopmat(be_.caps());
+        if use_cm {
+            rec.matmul_native_q8_batched_heads(
+                r(*q)?,
+                r(*wk_b)?,
+                pool[&q_abs].as_ref(),
+                *rows,
+                *n_head,
+                *kv_lora_rank,
+                *qk_nope_dim,
+                *n_head * *q_head_dim,
+                *q_head_dim,
+                *n_head * key_len_u32,
+                key_len_u32,
+            );
+        } else {
+            rec.matmul_native_q8_batched_heads_fma(
+                r(*q)?,
+                r(*wk_b)?,
+                pool[&q_abs].as_ref(),
+                *rows,
+                *n_head,
+                *kv_lora_rank,
+                *qk_nope_dim,
+                *n_head * *q_head_dim,
+                *q_head_dim,
+                *n_head * key_len_u32,
+                key_len_u32,
+            );
+        }
         rec.mla_q_rope(
             r(*q)?,
             pool[&q_abs].as_ref(),
@@ -346,7 +497,11 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             rf.as_deref(),
             ff,
         );
-        if let Some(n_splits) = flash_splits {
+        if let Some(MlaFlashCore {
+            n_splits,
+            head_fold,
+        }) = flash_core
+        {
             let q_abs_f16 = pooled(
                 pool,
                 be_,
@@ -386,20 +541,66 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                 0,
             );
             let kc = r(*k_cache)?;
-            rec.mla_flash_576_512(
+            if head_fold {
+                rec.mla_flash_576_512_hfold(
+                    pool[&q_abs_f16].as_ref(),
+                    kc,
+                    kc,
+                    pool[&lat_out].as_ref(),
+                    po.as_ref().map(|k| pool[k].as_ref()),
+                    pool[&pm].as_ref(),
+                    pool[&pl].as_ref(),
+                    *rows,
+                    *kv_len,
+                    *n_head,
+                    *pos,
+                    *scale,
+                    n_splits,
+                );
+            } else {
+                rec.mla_flash_576_512(
+                    pool[&q_abs_f16].as_ref(),
+                    kc,
+                    kc,
+                    pool[&lat_out].as_ref(),
+                    po.as_ref().map(|k| pool[k].as_ref()),
+                    pool[&pm].as_ref(),
+                    pool[&pl].as_ref(),
+                    *rows,
+                    *kv_len,
+                    *n_head,
+                    *pos,
+                    *scale,
+                    n_splits,
+                );
+            }
+        } else if nc_fa_core {
+            let q_abs_f16 = pooled(
+                pool,
+                be_,
+                "mla_q_abs_f16",
+                (*rows as usize) * (*n_head as usize) * key_len * 2,
+            )?;
+            rec.store_f16(
+                pool[&q_abs].as_ref(),
+                pool[&q_abs_f16].as_ref(),
+                (*rows as usize) * (*n_head as usize) * key_len,
+                0,
+            );
+            let kc = r(*k_cache)?;
+            rec.mla_nc_fa_576_512(
                 pool[&q_abs_f16].as_ref(),
                 kc,
                 kc,
                 pool[&lat_out].as_ref(),
-                po.as_ref().map(|k| pool[k].as_ref()),
-                pool[&pm].as_ref(),
-                pool[&pl].as_ref(),
                 *rows,
                 *kv_len,
                 *n_head,
                 *pos,
+                window,
                 *scale,
-                n_splits,
+                cache_cap_rows,
+                sk,
             );
         } else {
             rec.mla_absorbed(
@@ -421,25 +622,41 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                 sk,
             );
         }
-        rec.matmul_native_q8_batched_heads(
-            pool[&lat_out].as_ref(),
-            r(*wv_b)?,
-            r(*dst)?,
-            *rows,
-            *n_head,
-            *v_head_dim,
-            *kv_lora_rank,
-            *n_head * *kv_lora_rank,
-            *kv_lora_rank,
-            *n_head * *v_head_dim,
-            *v_head_dim,
-        );
+        if use_cm {
+            rec.matmul_native_q8_batched_heads(
+                pool[&lat_out].as_ref(),
+                r(*wv_b)?,
+                r(*dst)?,
+                *rows,
+                *n_head,
+                *v_head_dim,
+                *kv_lora_rank,
+                *n_head * *kv_lora_rank,
+                *kv_lora_rank,
+                *n_head * *v_head_dim,
+                *v_head_dim,
+            );
+        } else {
+            rec.matmul_native_q8_batched_heads_fma(
+                pool[&lat_out].as_ref(),
+                r(*wv_b)?,
+                r(*dst)?,
+                *rows,
+                *n_head,
+                *v_head_dim,
+                *kv_lora_rank,
+                *n_head * *kv_lora_rank,
+                *kv_lora_rank,
+                *n_head * *v_head_dim,
+                *v_head_dim,
+            );
+        }
         return Ok(());
     }
     if wk_dt != infr_core::DType::F32 || wv_dt != infr_core::DType::F32 {
         return Err(be(format!(
             "vulkan Op::Mla: single route requires F32 wk_b/wv_b (got {wk_dt:?}, {wv_dt:?}); \
-             three_step requires mla.route=three_step, Q8_0 weights, and 16x16x16 f16 coopmat"
+             three_step requires mla.route=three_step|flash and Q8_0 weights"
         )));
     }
     rec.mla(

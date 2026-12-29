@@ -1853,6 +1853,13 @@ pub(super) const WARP: &[Entry] = &[
             "-DBATCHED_HEADS",
         ],
     ),
+    // Non-coopmat batched multi-head Q8_0 FMA GEMM (`BM=64, BN=64, BK=32`, no subgroup ops or
+    // cooperative matrices): serves three-step `Op::Mla` on devices without 16x16x16 f16 coopmat.
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_q8_0_bh",
+        &["-DFMT_Q8_0", "-DBATCHED_HEADS"],
+    ),
     // 8x8x16-fragment `_cm8` builds — Intel Arc/ANV XMX, which enumerates f16 coopmat ONLY at
     // M=8,N=8,K=16 (no 16x16x16 config; all default coopmat kernels stay dark there). Runtime
     // selection requires the device to enumerate the 8x8x16 f16 shape AND the `gemm.cm8`

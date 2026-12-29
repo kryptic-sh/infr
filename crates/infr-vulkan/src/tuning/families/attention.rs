@@ -756,10 +756,11 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Choice(MlaRoute::NAMES),
         axis: Axis::None,
         doc: "MLA lowering route: single dispatches mla.comp directly; three_step lowers Op::Mla \
-              as batched multi-head Q8_0 absorb + query RoPE, absorbed-query mla.comp core, and \
-              batched multi-head Q8_0 project; flash replaces the absorbed core with the 576/512 \
-              cooperative-matrix flash kernel (falls back to the absorbed core or single when \
-              unsupported)",
+              as batched multi-head Q8_0 absorb (coopmat or non-coopmat FMA) + query RoPE, \
+              absorbed-query mla.comp core, and batched multi-head Q8_0 project; flash replaces \
+              the absorbed core with the 576/512 cooperative-matrix flash kernel (head-folded for \
+              low-row decode, row-tiled for prefill) or the 576/512 non-coopmat attn_nc_fa core \
+              (falls back to the absorbed core or single when unsupported)",
         rule: "single",
         default: |_, _| Value::Text(MlaRoute::Single.name().to_string()),
         get: |t, _| Value::Text(t.mla_route.name().to_string()),

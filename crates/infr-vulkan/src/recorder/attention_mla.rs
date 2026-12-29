@@ -219,6 +219,62 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Non-coopmat batched multi-head `Q8_0` FMA GEMM (`native_gemm_fma.comp` built with
+    /// `-DFMT_Q8_0 -DBATCHED_HEADS`, `BM=64`, `BN=64`, `BK=32`, no subgroup ops or cooperative
+    /// matrices): serves three-step `Op::Mla` on devices without `16x16x16` f16 coopmat.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding, shape, and stride push constant"
+    )]
+    pub fn matmul_native_q8_batched_heads_fma(
+        &self,
+        a: &dyn Buffer,
+        w: &dyn Buffer,
+        c: &dyn Buffer,
+        m: u32,
+        n_head: u32,
+        n: u32,
+        k: u32,
+        a_row_stride: u32,
+        a_head_stride: u32,
+        c_row_stride: u32,
+        c_head_stride: u32,
+    ) {
+        assert!(
+            k.is_multiple_of(32),
+            "matmul_native_q8_batched_heads_fma: k ({k}) must be a multiple of 32"
+        );
+        let (name, spv, bm) = crate::kernels::native_gemm_fma_q8_batched_heads_spv();
+        let kern = self.be.kernel(name, spv, 3, 28);
+        let mut push = [0u8; 28];
+        push[0..4].copy_from_slice(&m.to_ne_bytes());
+        push[4..8].copy_from_slice(&n.to_ne_bytes());
+        push[8..12].copy_from_slice(&k.to_ne_bytes());
+        push[12..16].copy_from_slice(&a_row_stride.to_ne_bytes());
+        push[16..20].copy_from_slice(&a_head_stride.to_ne_bytes());
+        push[20..24].copy_from_slice(&c_row_stride.to_ne_bytes());
+        push[24..28].copy_from_slice(&c_head_stride.to_ne_bytes());
+        let tiles_m = m.div_ceil(bm);
+        let tiles_n = n.div_ceil(64);
+        let groups_x = tiles_m * tiles_n;
+        self.tag_gemm(
+            crate::work::Family::Matrix,
+            (m as usize) * (n_head as usize),
+            k as usize,
+            n as usize,
+        );
+        self.math(om::F32_LINEAR);
+        self.dispatch3(
+            kern,
+            &[Self::vkb(a), Self::vkb(w), Self::vkb(c)],
+            1,
+            &push,
+            groups_x,
+            1,
+            n_head,
+        );
+    }
+
     /// Rotary query tail for three-step MLA (`mla_q_rope.comp`): rotates `q_pe` from `q[rows,
     /// n_head, q_head_dim]` (offset `qk_nope_dim`) and writes it into the rotary tail of
     /// `q_abs[rows, n_head, kv_lora_rank + qk_rope_dim]` (offset `kv_lora_rank`).
@@ -462,6 +518,187 @@ impl<'a> Recorder<'a> {
                 None,
                 lat_out,
                 [mpad, n_head, MLA_FLASH_HD_V, n_splits],
+            );
+        }
+    }
+
+    /// Head-folded 576/512 cooperative-matrix flash core for low-row / decode absorbed MLA
+    /// (`attn_flash_own_bm16_hd576_512_hfold` + `attn_flash_combine`): packs `BM = 16`
+    /// consecutive query heads of one token into each tile over the shared latent KV head (`nkv =
+    /// 1`), reading unpadded `[rows, n_head, 576]` f16 queries and writing unpadded `[rows,
+    /// n_head, 512]` f32 outputs.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn mla_flash_576_512_hfold(
+        &self,
+        q_f16: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        v_cache: &dyn Buffer,
+        lat_out: &dyn Buffer,
+        po: Option<&dyn Buffer>,
+        pm: &dyn Buffer,
+        pl: &dyn Buffer,
+        rows: u32,
+        kv_len: u32,
+        n_head: u32,
+        pos_offset: u32,
+        scale: f32,
+        n_splits: u32,
+    ) {
+        let tile_wg = rows * n_head.div_ceil(MLA_FLASH_BM);
+        let ksplit = kv_len.div_ceil(n_splits).div_ceil(64) * 64;
+        let kv_pad_bytes = kv_len.div_ceil(64) as usize * 64 * (MLA_FLASH_HD_K as usize) * 2;
+        debug_assert!(
+            k_cache.len_bytes() >= kv_pad_bytes,
+            "mla_flash_576_512_hfold: k_cache ({} B) must cover 64-row-padded read ({kv_pad_bytes} B)",
+            k_cache.len_bytes(),
+        );
+        debug_assert!(
+            q_f16.len_bytes() >= rows as usize * n_head as usize * MLA_FLASH_HD_K as usize * 2,
+            "mla_flash_576_512_hfold: q_f16 buffer too small",
+        );
+        debug_assert!(
+            lat_out.len_bytes() >= rows as usize * n_head as usize * MLA_FLASH_HD_V as usize * 4,
+            "mla_flash_576_512_hfold: lat_out buffer too small",
+        );
+        let out_buf = if n_splits == 1 {
+            lat_out
+        } else {
+            let po = po.expect("mla_flash_576_512_hfold: n_splits > 1 requires po scratch");
+            debug_assert!(
+                po.len_bytes()
+                    >= n_splits as usize
+                        * rows as usize
+                        * n_head as usize
+                        * MLA_FLASH_HD_V as usize
+                        * 4
+                    && pm.len_bytes() >= n_splits as usize * rows as usize * n_head as usize * 4
+                    && pl.len_bytes() >= n_splits as usize * rows as usize * n_head as usize * 4,
+                "mla_flash_576_512_hfold: partials scratch too small for {n_splits} splits",
+            );
+            po
+        };
+        let (pname, pspv) = crate::kernels::attn_flash_own_hd576_512_hfold_spv();
+        let kp = self.be.kernel_sg(pname, pspv, 6, 36, 32);
+        let mut pp = [0u8; 36];
+        pp[0..4].copy_from_slice(&rows.to_ne_bytes());
+        pp[4..8].copy_from_slice(&kv_len.to_ne_bytes());
+        pp[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        pp[12..16].copy_from_slice(&1u32.to_ne_bytes());
+        pp[16..20].copy_from_slice(&MLA_FLASH_HD_V.to_ne_bytes());
+        pp[20..24].copy_from_slice(&pos_offset.to_ne_bytes());
+        pp[24..28].copy_from_slice(&n_splits.to_ne_bytes());
+        pp[28..32].copy_from_slice(&ksplit.to_ne_bytes());
+        pp[32..36].copy_from_slice(&scale.to_ne_bytes());
+        self.math(om::ATTN_FLASH);
+        self.dispatch3(
+            kp,
+            &[
+                Self::vkb(q_f16),
+                Self::vkb(k_cache),
+                Self::vkb(v_cache),
+                Self::vkb(out_buf),
+                Self::vkb(pm),
+                Self::vkb(pl),
+            ],
+            3,
+            &pp,
+            tile_wg,
+            n_splits,
+            1,
+        );
+        if n_splits > 1 {
+            self.attn_flash_combine(
+                [out_buf, pm, pl],
+                None,
+                lat_out,
+                [rows, n_head, MLA_FLASH_HD_V, n_splits],
+            );
+        }
+    }
+
+    /// Non-coopmat 576/512 shared-memory flash core for absorbed MLA (`attn_nc_fa_hd576_512*`):
+    /// `q_f16` is unpadded `[rows, n_head, 576]` f16, `k_cache` and `v_cache` are `[cache_cap_rows,
+    /// 576]` f16 (MQA: `nkv = 1`, values read from the first 512 columns at row stride 576), and
+    /// `lat_out` is unpadded `[rows, n_head, 512]` f32. No subgroup ops or cooperative matrices.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn mla_nc_fa_576_512(
+        &self,
+        q_f16: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        v_cache: &dyn Buffer,
+        lat_out: &dyn Buffer,
+        rows: u32,
+        kv_len: u32,
+        n_head: u32,
+        pos_offset: u32,
+        window: u32,
+        scale: f32,
+        cache_cap_rows: u32,
+        sinks: Option<&dyn Buffer>,
+    ) {
+        let gqa = if sinks.is_some() {
+            1
+        } else {
+            crate::kernels::attn_gqa_heads(self.tuning().attn_nc_fa_gqa_heads, n_head as usize, 1)
+        };
+        let (name, spv, bm) = crate::kernels::attn_nc_fa_hd576_512_spv(gqa, sinks.is_some());
+        let n_bufs = if sinks.is_some() { 5 } else { 4 };
+        let k = self.be.kernel(name, spv, n_bufs, 36);
+        let cap_elems = cache_cap_rows * MLA_FLASH_HD_K;
+        let mut p = [0u8; 36];
+        p[0..4].copy_from_slice(&rows.to_ne_bytes());
+        p[4..8].copy_from_slice(&kv_len.to_ne_bytes());
+        p[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        p[12..16].copy_from_slice(&1u32.to_ne_bytes());
+        p[16..20].copy_from_slice(&MLA_FLASH_HD_V.to_ne_bytes());
+        p[20..24].copy_from_slice(&pos_offset.to_ne_bytes());
+        p[24..28].copy_from_slice(&window.to_ne_bytes());
+        p[28..32].copy_from_slice(&scale.to_ne_bytes());
+        p[32..36].copy_from_slice(&cap_elems.to_ne_bytes());
+        let groups = (rows as usize).div_ceil(bm / gqa) * (n_head as usize / gqa);
+        if rows > 1 {
+            self.work_next(
+                crate::work::Family::FloatTile,
+                4 * u64::from(rows)
+                    * u64::from(kv_len)
+                    * u64::from(MLA_FLASH_HD_K)
+                    * u64::from(n_head),
+                crate::work::Split::Flat,
+            );
+        }
+        self.math(om::ATTN_F32);
+        if let Some(sk) = sinks {
+            self.dispatch(
+                k,
+                &[
+                    Self::vkb(q_f16),
+                    Self::vkb(k_cache),
+                    Self::vkb(v_cache),
+                    Self::vkb(sk),
+                    Self::vkb(lat_out),
+                ],
+                1,
+                &p,
+                groups as u32,
+            );
+        } else {
+            self.dispatch(
+                k,
+                &[
+                    Self::vkb(q_f16),
+                    Self::vkb(k_cache),
+                    Self::vkb(v_cache),
+                    Self::vkb(lat_out),
+                ],
+                1,
+                &p,
+                groups as u32,
             );
         }
     }

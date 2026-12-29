@@ -218,6 +218,20 @@ attn_flash_own_bm16_hd576_512
   1 qual precise
   5 type float16_t
 
+attn_flash_own_bm16_hd576_512_hfold
+  1 const BM=16
+  1 const BN=64u
+  1 const HD_K=576u
+  1 const HD_V=512u
+  1 const SM_ROWS_PER_WARP=32u
+  1 const V_STRIDE=576u
+  1 const WARPS_M=16
+  4 coopmat float
+  7 coopmat float16_t
+  3 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
 attn_flash_own_bm32
 attn_flash_own_fold_bm32
   1 const BM=32
@@ -776,6 +790,7 @@ attn_kv_vq8_sinks_bda
   3 type float16_t
 
 attn_nc_fa_bidir_hd128
+attn_nc_fa_bidir_hd256
 attn_nc_fa_hd128
 attn_nc_fa_hd128_g2
 attn_nc_fa_hd128_g4
@@ -783,19 +798,6 @@ attn_nc_fa_hd128_pvfull
 attn_nc_fa_hd128_pvfull_g2
 attn_nc_fa_hd128_pvfull_g4
 attn_nc_fa_hd128_sinks
-  2 call unpackHalf2x16
-  1 const BN=64u
-  1 const KC=32u
-  1 const NVC=128
-  1 const PV_UNROLL=8u
-  1 const QS_PITCH=128
-  1 const RO=32u
-  1 const RS=32u
-  1 const SM_PASSES=32u
-  1 const THREADS=256u
-  1 const VC=64u
-
-attn_nc_fa_bidir_hd256
 attn_nc_fa_hd256
 attn_nc_fa_hd256_g2
 attn_nc_fa_hd256_g4
@@ -806,7 +808,6 @@ attn_nc_fa_hd256_sinks
   2 call unpackHalf2x16
   1 const BN=64u
   1 const KC=32u
-  1 const NVC=256
   1 const PV_UNROLL=8u
   1 const RO=32u
   1 const RS=32u
@@ -822,12 +823,14 @@ attn_nc_fa_hd512_pvfull
 attn_nc_fa_hd512_pvfull_g2
 attn_nc_fa_hd512_pvfull_g4
 attn_nc_fa_hd512_sinks
+attn_nc_fa_hd576_512
+attn_nc_fa_hd576_512_g2
+attn_nc_fa_hd576_512_g4
+attn_nc_fa_hd576_512_sinks
   2 call unpackHalf2x16
   1 const BN=64u
   1 const KC=32u
-  1 const NVC=512
   1 const PV_UNROLL=8u
-  1 const QS_PITCH=512
   1 const RO=16u
   1 const RS=16u
   1 const SM_PASSES=16u
@@ -838,18 +841,6 @@ attn_nc_fa_hd128_g2_r64
 attn_nc_fa_hd128_g4_r64
 attn_nc_fa_hd128_pvfull_g2_r64
 attn_nc_fa_hd128_pvfull_g4_r64
-  2 call unpackHalf2x16
-  1 const BN=64u
-  1 const KC=32u
-  1 const NVC=128
-  1 const PV_UNROLL=8u
-  1 const QS_PITCH=128
-  1 const RO=64u
-  1 const RS=64u
-  1 const SM_PASSES=64u
-  1 const THREADS=256u
-  1 const VC=64u
-
 attn_nc_fa_hd256_g2_r64
 attn_nc_fa_hd256_g4_r64
 attn_nc_fa_hd256_pvfull_g2_r64
@@ -857,7 +848,6 @@ attn_nc_fa_hd256_pvfull_g4_r64
   2 call unpackHalf2x16
   1 const BN=64u
   1 const KC=32u
-  1 const NVC=256
   1 const PV_UNROLL=8u
   1 const RO=64u
   1 const RS=64u

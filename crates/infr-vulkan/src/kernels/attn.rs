@@ -61,6 +61,36 @@ pub fn attn_nc_fa_spv(
         _ => return None,
     })
 }
+/// SPIR-V for the 576/512 latent-attention non-coopmat flash builds (`attn_nc_fa.comp` with
+/// `-DUNEQUAL_KV -DHD_K_MAX=576u -DHD_V_MAX=512u -DV_STRIDE_MAX=576u`). Returns `(name, spv,
+/// BM = 16)`. `sinks` always takes the one-head `-DSINKS` build; otherwise `gqa_heads` (1, 2, or
+/// 4) picks the matching `-DGQA_G` build.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn attn_nc_fa_hd576_512_spv(
+    gqa_heads: usize,
+    sinks: bool,
+) -> (&'static str, &'static [u32], usize) {
+    macro_rules! spv {
+        ($name:literal) => {{
+            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            ($name, S.get_or_init(|| spv_words(BYTES)).as_slice(), 16)
+        }};
+    }
+    if sinks {
+        return spv!("attn_nc_fa_hd576_512_sinks");
+    }
+    match gqa_heads {
+        4 => spv!("attn_nc_fa_hd576_512_g4"),
+        2 => spv!("attn_nc_fa_hd576_512_g2"),
+        _ => spv!("attn_nc_fa_hd576_512"),
+    }
+}
+
+/// Shared memory, in bytes, of the 576/512 `attn_nc_fa` builds (`BM=16`, `Q_ONCE` off, `QS_PITCH =
+/// QP4 = 9`, `SM_T = 16`): `15,936` B, fitting every 32 KiB Vulkan device.
+pub const MLA_NC_FA_SHARED_BYTES: u32 = nc_fa_shared_bytes(16, 576) as u32;
+
 /// SPIR-V for the `-DSINKS` build of `attn_nc_fa` (one-head tile, `pv_unroll8 = true`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn attn_nc_fa_sinks_spv(hd: usize) -> Option<(&'static str, &'static [u32], usize)> {
@@ -210,6 +240,10 @@ const ATTN_FLASH_OWN_HD256_SPV_BYTES: &[u8] =
 const ATTN_FLASH_OWN_HD576_512_SPV_BYTES: &[u8] = include_bytes!(concat!(
     env!("OUT_DIR"),
     "/attn_flash_own_bm16_hd576_512.spv"
+));
+const ATTN_FLASH_OWN_HD576_512_HFOLD_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_own_bm16_hd576_512_hfold.spv"
 ));
 const ATTN_FLASH_OWN_HD256_DEQ_Q4_0_SPV_BYTES: &[u8] = include_bytes!(concat!(
     env!("OUT_DIR"),
@@ -478,6 +512,18 @@ pub fn attn_flash_own_hd576_512_spv() -> (&'static str, &'static [u32]) {
     (
         "attn_flash_own_bm16_hd576_512",
         ATTN_FLASH_OWN_HD576_512_SPV.get_or_init(|| spv_words(ATTN_FLASH_OWN_HD576_512_SPV_BYTES)),
+    )
+}
+/// Head-folded twin of [`attn_flash_own_hd576_512_spv`] (`attn_flash_own_bm16_hd576_512_hfold`):
+/// packs 16 consecutive query heads of one token into the `BM=16` tile over the shared latent KV
+/// cache for low-row / decode MLA.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn attn_flash_own_hd576_512_hfold_spv() -> (&'static str, &'static [u32]) {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    (
+        "attn_flash_own_bm16_hd576_512_hfold",
+        S.get_or_init(|| spv_words(ATTN_FLASH_OWN_HD576_512_HFOLD_SPV_BYTES))
+            .as_slice(),
     )
 }
 /// In-flash KV dequantization at hd=256 (`attn_flash.dequant`): decodes the quantized GGUF block

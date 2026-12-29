@@ -971,3 +971,368 @@ fn mla_flash_576_512_catches_planted_stride_512_v_fault() {
         "planted stride-512 V fault was not caught: rel_l2={err_bad:e}"
     );
 }
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mla_flash_576_512_head_fold_matches_single_and_reference_for_decode() {
+    let Some(be_single) = vulkan_with_tune(&[("mla.route", "single")]) else {
+        return;
+    };
+    let Some(be_flash_s1) = vulkan_with_tune(&[("mla.route", "flash"), ("attn_flash.splits", "1")])
+    else {
+        return;
+    };
+    let Some(be_flash_s4) = vulkan_with_tune(&[("mla.route", "flash"), ("attn_flash.splits", "4")])
+    else {
+        return;
+    };
+
+    // Low-row decode (rows=1,4) with nh=20 (non-multiple of 16, exercising the head tail guard)
+    // and nh=16 (exact tile), single-split and multi-split through full Op::Mla lowering.
+    for (label, rows, kv_len, n_head, be_f) in [
+        ("decode_nh20_s1", 1usize, 128usize, 20usize, &be_flash_s1),
+        ("decode_nh20_s4", 1, 512, 20, &be_flash_s4),
+        ("decode_nh16_s4", 1, 512, 16, &be_flash_s4),
+        ("mtp4_nh20_s4", 4, 512, 20, &be_flash_s4),
+        ("decode_nh33_s1", 1, 128, 33, &be_flash_s1),
+    ] {
+        let pos = kv_len - rows;
+        let (got, want) = run_mla_pair(
+            &be_single,
+            be_f,
+            rows,
+            kv_len,
+            n_head,
+            192,
+            64,
+            512,
+            256,
+            pos,
+            10_000.0,
+            AttnMask::Causal,
+            false,
+            false,
+            false,
+            false,
+        );
+        let err = rel_l2(&got, &want);
+        assert!(
+            err < 2e-3,
+            "mla.route=flash head-fold ({label}) disagreed with single: rel_l2={err:e}"
+        );
+    }
+
+    // Direct Recorder check: mla_flash_576_512_hfold matches mla_flash_576_512 at rows=1, nh=20.
+    let mut rng = Lcg::new(0xDECA_F576);
+    let (rows, kv_len, n_head, hd_k, hd_v) = (1usize, 256usize, 20usize, 576usize, 512usize);
+    let pos = kv_len - rows;
+    let scale = 1.0 / (hd_k as f32).sqrt();
+    let mpad = 16usize;
+    let mut q_pad = vec![0.0f32; mpad * n_head * hd_k];
+    for x in &mut q_pad[..rows * n_head * hd_k] {
+        *x = half::f16::from_f32(rng.uniform(1.5)).to_f32();
+    }
+    let k_cache: Vec<f32> = (0..kv_len * hd_k)
+        .map(|_| half::f16::from_f32(rng.uniform(1.5)).to_f32())
+        .collect();
+    let q_bytes = infr_testkit::f16_bytes(&q_pad);
+    let k_bytes = infr_testkit::f16_bytes(&k_cache);
+    let q_buf = be_flash_s4
+        .alloc(q_bytes.len(), BufferUsage::Activations)
+        .unwrap();
+    be_flash_s4.upload(q_buf.as_ref(), &q_bytes).unwrap();
+    let k_buf = be_flash_s4
+        .alloc(k_bytes.len(), BufferUsage::Activations)
+        .unwrap();
+    be_flash_s4.upload(k_buf.as_ref(), &k_bytes).unwrap();
+
+    for n_splits in [1u32, 4] {
+        let out_row = be_flash_s4
+            .alloc(mpad * n_head * hd_v * 4, BufferUsage::Activations)
+            .unwrap();
+        let pm_row = be_flash_s4
+            .alloc(
+                n_splits as usize * mpad * n_head * 4,
+                BufferUsage::Activations,
+            )
+            .unwrap();
+        let pl_row = be_flash_s4
+            .alloc(
+                n_splits as usize * mpad * n_head * 4,
+                BufferUsage::Activations,
+            )
+            .unwrap();
+        let po_row = (n_splits > 1).then(|| {
+            be_flash_s4
+                .alloc(
+                    n_splits as usize * mpad * n_head * hd_v * 4,
+                    BufferUsage::Activations,
+                )
+                .unwrap()
+        });
+        let rec = be_flash_s4.recorder().unwrap();
+        rec.mla_flash_576_512(
+            q_buf.as_ref(),
+            k_buf.as_ref(),
+            k_buf.as_ref(),
+            out_row.as_ref(),
+            po_row.as_deref(),
+            pm_row.as_ref(),
+            pl_row.as_ref(),
+            rows as u32,
+            kv_len as u32,
+            n_head as u32,
+            pos as u32,
+            scale,
+            n_splits,
+        );
+        rec.finish().unwrap();
+        let mut want = vec![0.0f32; rows * n_head * hd_v];
+        be_flash_s4
+            .download(out_row.as_ref(), bytemuck::cast_slice_mut(&mut want))
+            .unwrap();
+
+        let out_hf = be_flash_s4
+            .alloc(rows * n_head * hd_v * 4, BufferUsage::Activations)
+            .unwrap();
+        let pm_hf = be_flash_s4
+            .alloc(
+                n_splits as usize * rows * n_head * 4,
+                BufferUsage::Activations,
+            )
+            .unwrap();
+        let pl_hf = be_flash_s4
+            .alloc(
+                n_splits as usize * rows * n_head * 4,
+                BufferUsage::Activations,
+            )
+            .unwrap();
+        let po_hf = (n_splits > 1).then(|| {
+            be_flash_s4
+                .alloc(
+                    n_splits as usize * rows * n_head * hd_v * 4,
+                    BufferUsage::Activations,
+                )
+                .unwrap()
+        });
+        let rec = be_flash_s4.recorder().unwrap();
+        rec.mla_flash_576_512_hfold(
+            q_buf.as_ref(),
+            k_buf.as_ref(),
+            k_buf.as_ref(),
+            out_hf.as_ref(),
+            po_hf.as_deref(),
+            pm_hf.as_ref(),
+            pl_hf.as_ref(),
+            rows as u32,
+            kv_len as u32,
+            n_head as u32,
+            pos as u32,
+            scale,
+            n_splits,
+        );
+        rec.finish().unwrap();
+        let mut got = vec![0.0f32; rows * n_head * hd_v];
+        be_flash_s4
+            .download(out_hf.as_ref(), bytemuck::cast_slice_mut(&mut got))
+            .unwrap();
+
+        let err = rel_l2(&got, &want);
+        assert!(
+            err < 1e-5,
+            "mla_flash_576_512_hfold n_splits={n_splits} disagreed with row-tiled flash: rel_l2={err:e}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mla_non_coopmat_fma_gemm_and_nc_fa_576_512_match_reference() {
+    // Runs on any Vulkan GPU (including coopmat GPUs) by invoking the non-coopmat FMA GEMM and
+    // attn_nc_fa_hd576_512* kernels directly across GQA=1/2/4, sinks, and SlidingWindow.
+    let mut cfg = Config::default();
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg.clone()))) else {
+        return;
+    };
+
+    // 1. Batched multi-head Q8_0 FMA GEMM parity across m=1, 19, 65 and strided layouts.
+    let mut rng = Lcg::new(0xFA11_BAC4);
+    for (m, n_head, n, k, a_extra, c_extra) in [
+        (1usize, 20usize, 512usize, 192usize, 64usize, 64usize),
+        (19, 20, 256, 512, 0, 0),
+        (65, 8, 192, 64, 32, 16),
+    ] {
+        let a_hs = k + a_extra;
+        let a_rs = n_head * a_hs;
+        let c_hs = n + c_extra;
+        let c_rs = n_head * c_hs;
+        let a: Vec<f32> = (0..m * a_rs).map(|_| rng.uniform(1.0)).collect();
+        let w_f32: Vec<f32> = (0..n_head * n * k).map(|_| rng.uniform(0.5)).collect();
+        let w_q8 = quantize_q8_0(&w_f32);
+
+        // Dequantize Q8_0 on host for exact f64 reference.
+        let mut w_deq = vec![0.0f32; n_head * n * k];
+        for (bi, blk) in w_q8.as_chunks::<34>().0.iter().enumerate() {
+            let d = half::f16::from_le_bytes([blk[0], blk[1]]).to_f32();
+            for j in 0..32 {
+                w_deq[bi * 32 + j] = d * f32::from(blk[2 + j] as i8);
+            }
+        }
+        let mut want = vec![0.0f32; m * c_rs];
+        for r in 0..m {
+            for h in 0..n_head {
+                for col in 0..n {
+                    let mut acc = 0.0f64;
+                    for kk in 0..k {
+                        acc += f64::from(a[r * a_rs + h * a_hs + kk])
+                            * f64::from(w_deq[(h * n + col) * k + kk]);
+                    }
+                    want[r * c_rs + h * c_hs + col] = acc as f32;
+                }
+            }
+        }
+
+        let a_buf = be.alloc(a.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(a_buf.as_ref(), bytemuck::cast_slice(&a)).unwrap();
+        let w_buf = be.alloc(w_q8.len(), BufferUsage::Weights).unwrap();
+        be.upload(w_buf.as_ref(), &w_q8).unwrap();
+        let c_buf = be.alloc(want.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(
+            c_buf.as_ref(),
+            bytemuck::cast_slice(&vec![0.0f32; want.len()]),
+        )
+        .unwrap();
+
+        let rec = be.recorder().unwrap();
+        rec.matmul_native_q8_batched_heads_fma(
+            a_buf.as_ref(),
+            w_buf.as_ref(),
+            c_buf.as_ref(),
+            m as u32,
+            n_head as u32,
+            n as u32,
+            k as u32,
+            a_rs as u32,
+            a_hs as u32,
+            c_rs as u32,
+            c_hs as u32,
+        );
+        rec.finish().unwrap();
+        let mut got = vec![0.0f32; want.len()];
+        be.download(c_buf.as_ref(), bytemuck::cast_slice_mut(&mut got))
+            .unwrap();
+        let err = rel_l2(&got, &want);
+        assert!(
+            err < 1e-5,
+            "matmul_native_q8_batched_heads_fma (m={m}, nh={n_head}, n={n}, k={k}) failed: rel_l2={err:e}"
+        );
+    }
+
+    // 2. Non-coopmat 576/512 flash core (attn_nc_fa_hd576_512*) across GQA=1/2/4, sinks,
+    //    SlidingWindow, and unpadded rows/kv_len.
+    let (rows, kv_len, n_head, hd_k, hd_v) = (19usize, 100usize, 20usize, 576usize, 512usize);
+    let pos = kv_len - rows;
+    let scale = 1.0 / (hd_k as f32).sqrt();
+    let q: Vec<f32> = (0..rows * n_head * hd_k)
+        .map(|_| half::f16::from_f32(rng.uniform(1.5)).to_f32())
+        .collect();
+    let k_cache: Vec<f32> = (0..kv_len * hd_k)
+        .map(|_| half::f16::from_f32(rng.uniform(1.5)).to_f32())
+        .collect();
+    let sinks_vals: Vec<f32> = (0..n_head).map(|_| rng.uniform(2.0)).collect();
+    let q_bytes = infr_testkit::f16_bytes(&q);
+    let k_bytes = infr_testkit::f16_bytes(&k_cache);
+
+    let host_ref = |window: usize, sinks: Option<&[f32]>| -> Vec<f32> {
+        let mut want = vec![0.0f32; rows * n_head * hd_v];
+        for r in 0..rows {
+            let qp = pos + r;
+            let lo = if window > 0 {
+                (qp + 1).saturating_sub(window)
+            } else {
+                0
+            };
+            let hi = (qp + 1).min(kv_len);
+            for h in 0..n_head {
+                let qh = &q[(r * n_head + h) * hd_k..][..hd_k];
+                let mut scores = Vec::with_capacity(hi - lo);
+                let mut max_s = sinks.map_or(f64::NEG_INFINITY, |s| f64::from(s[h]));
+                for j in lo..hi {
+                    let kj = &k_cache[j * hd_k..][..hd_k];
+                    let dot: f64 = qh
+                        .iter()
+                        .zip(kj)
+                        .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                        .sum();
+                    let s = dot * f64::from(scale);
+                    max_s = max_s.max(s);
+                    scores.push(s);
+                }
+                let weights: Vec<f64> = scores.iter().map(|&s| (s - max_s).exp()).collect();
+                let mut sum_w: f64 = weights.iter().sum();
+                if let Some(s) = sinks {
+                    sum_w += (f64::from(s[h]) - max_s).exp();
+                }
+                let dst_off = (r * n_head + h) * hd_v;
+                for d in 0..hd_v {
+                    let acc: f64 = (lo..hi)
+                        .enumerate()
+                        .map(|(idx, j)| weights[idx] * f64::from(k_cache[j * hd_k + d]))
+                        .sum();
+                    want[dst_off + d] = (acc / sum_w) as f32;
+                }
+            }
+        }
+        want
+    };
+
+    for (gqa_str, window, use_sinks) in [
+        ("1", 0usize, false),
+        ("2", 0, false),
+        ("4", 0, false),
+        ("4", 48, false),
+        ("1", 0, true),
+    ] {
+        cfg = Config::default();
+        cfg.kernels.vulkan.tune.pin("attn_nc_fa.gqa_heads", gqa_str);
+        let be_g = VulkanBackend::new_with(Arc::new(cfg.clone())).unwrap();
+        let q_buf = be_g.alloc(q_bytes.len(), BufferUsage::Activations).unwrap();
+        be_g.upload(q_buf.as_ref(), &q_bytes).unwrap();
+        let k_buf = be_g.alloc(k_bytes.len(), BufferUsage::Activations).unwrap();
+        be_g.upload(k_buf.as_ref(), &k_bytes).unwrap();
+        let out_buf = be_g
+            .alloc(rows * n_head * hd_v * 4, BufferUsage::Activations)
+            .unwrap();
+        let sk_buf = use_sinks.then(|| {
+            let b = be_g.alloc(n_head * 4, BufferUsage::Weights).unwrap();
+            be_g.upload(b.as_ref(), bytemuck::cast_slice(&sinks_vals))
+                .unwrap();
+            b
+        });
+        let rec = be_g.recorder().unwrap();
+        rec.mla_nc_fa_576_512(
+            q_buf.as_ref(),
+            k_buf.as_ref(),
+            k_buf.as_ref(),
+            out_buf.as_ref(),
+            rows as u32,
+            kv_len as u32,
+            n_head as u32,
+            pos as u32,
+            window as u32,
+            scale,
+            kv_len as u32,
+            sk_buf.as_deref(),
+        );
+        rec.finish().unwrap();
+        let mut got = vec![0.0f32; rows * n_head * hd_v];
+        be_g.download(out_buf.as_ref(), bytemuck::cast_slice_mut(&mut got))
+            .unwrap();
+        let want = host_ref(window, use_sinks.then_some(sinks_vals.as_slice()));
+        let err = rel_l2(&got, &want);
+        assert!(
+            err < 1e-4,
+            "mla_nc_fa_576_512 (gqa={gqa_str}, window={window}, sinks={use_sinks}) failed: rel_l2={err:e}"
+        );
+    }
+}

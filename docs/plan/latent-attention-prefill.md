@@ -1,7 +1,9 @@
 # Latent attention's prefill, tiled over rows and keys
 
-**Status:** in progress (2026-12-30). S0, S1 (`5838b6266`), S2 and S3 are done.
-The first work on the RX 9060 XT after v0.11.0.
+**Status:** in progress (2026-12-30). S0, S1 (`5838b6266`), S2 (`15abd56cb`), S3
+(`9c661792d`), S4 (code/tests), and S5 (head-folded decode kernel/dispatch) are
+done; multi-card perf sweep, default flip of `mla.route`, and optional decode
+replay remain. The first work on the RX 9060 XT after v0.11.0.
 
 Latent attention (`Op::Mla`: `deepseek2`, `deepseek32`, `mistral4`, and
 GLM-4.7-Flash, which is a `deepseek2` file) is the largest gap to llama.cpp on
@@ -199,15 +201,24 @@ Every slice reports `pp512` at depth 0, 16,384 and 32,768.
   a model or card that takes that route, and price it in
   `tensor_resident_bytes`. _Accuracy:_ no value changes; a test holds the price
   to what is allocated.
-- **S4. Cards without matrix units (D):** the same tile over shared memory, from
-  `attn_nc_fa`, which stops at a head of 512. Timed on the Ryzen 5 7600's
-  Raphael first, with GLM if the host memory allows and as kernel timings if
-  not, then on the Xe1 and the MX550 with kernel timings and the synthetic case.
-- **S5. Decode.** One row, 20 heads: the GQA fold puts the 20 heads of a token
-  in the tile's rows, so the cache is read about once, not 20 times. By its
-  rule, llama.cpp does not fold here (20 heads against a tile of 16 rows), so
-  this may win outright. A replay for `Op::Mla` is a slice of its own after S1
-  and S2, begun with the host time that a decode step costs without one.
+- **S4. Cards without matrix units (D) (code done; multi-card timing
+  deferred):** non-coopmat batched multi-head `Q8_0` FMA GEMM
+  (`native_gemm_fma_q8_0_bh`, `BM=64, BN=64, BK=32`) for absorb/project and the
+  576/512 non-coopmat shared-memory flash core (`attn_nc_fa_hd576_512*` with
+  `GQA_G=1/2/4` and `-DSINKS`, 15,936 B shared <= 32 KiB) under
+  `mla.route=flash` on devices without `16x16x16` f16 coopmat. Verified on live
+  Vulkan GPU against host f64 references. _Deferred timing:_ Ryzen 5 7600's
+  Raphael iGPU, Intel Xe1, and NVIDIA MX550.
+- **S5. Decode (head-fold done; timing & replay deferred):** head-folded 576/512
+  coopmat flash core (`attn_flash_own_bm16_hd576_512_hfold`, `-DHEAD_FOLD`)
+  packing 16 consecutive query heads of one token into each `BM=16` tile over
+  the shared latent KV head, with `fold_count` split-K scaling whenever
+  head-folding reads fewer K/V tiles than row-tiling (`rows=1, nh=20` reads 2
+  tiles instead of 20). Verified on live Vulkan GPU for single-split and
+  multi-split decode (`rows=1,4`, `nh=16,20,33`) against `mla.comp` and
+  row-tiled flash. _Deferred:_ multi-card decode timing, default flip of
+  `mla.route`, and a record-once replay for `Op::Mla` (begun with the host time
+  a decode step costs without one).
 - **S6. The experts,** as an item of its own
   ([`latent-attention-experts-prefill`](../backlog/latent-attention-experts-prefill.md)):
   370 ms of a 512-row forward against 269 ms for all of llama.cpp's.

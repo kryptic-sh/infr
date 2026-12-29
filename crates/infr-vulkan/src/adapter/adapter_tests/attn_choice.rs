@@ -460,11 +460,13 @@ fn mla_three_step_route_gates_on_tuning_dtype_and_caps() {
         );
     }
 
-    // Missing coopmat or wave64-only subgroup range falls back cleanly.
+    // Missing coopmat or wave64-only subgroup range still engages three_step through the
+    // non-coopmat FMA batched-heads Q8_0 GEMM (not the coopmat warp GEMM).
     let mut no_cm = caps.clone();
     no_cm.coopmat_f16 = None;
+    assert!(!crate::adapter::lower::attention_mla::mla_three_step_uses_coopmat(&no_cm));
     assert!(
-        !crate::adapter::lower::attention_mla::mla_uses_three_step(
+        crate::adapter::lower::attention_mla::mla_uses_three_step(
             &t_three,
             &no_cm,
             65_535,
@@ -476,14 +478,15 @@ fn mla_three_step_route_gates_on_tuning_dtype_and_caps() {
             192,
             256,
         ),
-        "no f16 coopmat must fall back to single"
+        "no f16 coopmat engages three_step via the non-coopmat FMA GEMM"
     );
 
     let mut wave64 = caps.clone();
     wave64.subgroup_min = 64;
     wave64.subgroup_max = 64;
+    assert!(!crate::adapter::lower::attention_mla::mla_three_step_uses_coopmat(&wave64));
     assert!(
-        !crate::adapter::lower::attention_mla::mla_uses_three_step(
+        crate::adapter::lower::attention_mla::mla_uses_three_step(
             &t_three,
             &wave64,
             65_535,
@@ -495,7 +498,7 @@ fn mla_three_step_route_gates_on_tuning_dtype_and_caps() {
             192,
             256,
         ),
-        "wave64-only subgroup range must fall back to single"
+        "wave64-only subgroup range engages three_step via the non-coopmat FMA GEMM"
     );
 
     // Unaligned K dims fall back cleanly.
@@ -543,6 +546,10 @@ fn mla_three_step_route_gates_on_tuning_dtype_and_caps() {
         assert_eq!(bm, want_bm, "rows={rows} picked wrong BM");
         assert!(!spv.is_empty(), "{name} has no SPIR-V");
     }
+    let (fma_name, fma_spv, fma_bm) = crate::kernels::native_gemm_fma_q8_batched_heads_spv();
+    assert_eq!(fma_name, "native_gemm_fma_q8_0_bh");
+    assert_eq!(fma_bm, 64);
+    assert!(!fma_spv.is_empty());
 }
 
 /// `arena_scratch` books zero scratch for `Op::Mla` under `mla.route=single` (or non-Q8_0
@@ -691,14 +698,41 @@ fn mla_flash_core_gates_and_arena_scratch() {
     let (name, spv) = crate::kernels::attn_flash_own_hd576_512_spv();
     assert_eq!(name, "attn_flash_own_bm16_hd576_512");
     assert!(!spv.is_empty());
+    let (hf_name, hf_spv) = crate::kernels::attn_flash_own_hd576_512_hfold_spv();
+    assert_eq!(hf_name, "attn_flash_own_bm16_hd576_512_hfold");
+    assert!(!hf_spv.is_empty());
+    for (gqa, sinks, want) in [
+        (1, false, "attn_nc_fa_hd576_512"),
+        (2, false, "attn_nc_fa_hd576_512_g2"),
+        (4, false, "attn_nc_fa_hd576_512_g4"),
+        (1, true, "attn_nc_fa_hd576_512_sinks"),
+    ] {
+        let (nc_name, nc_spv, bm) = crate::kernels::attn_nc_fa_hd576_512_spv(gqa, sinks);
+        assert_eq!(nc_name, want);
+        assert_eq!(bm, 16);
+        assert!(!nc_spv.is_empty());
+    }
+
+    let caps = infr_core::backend::Capabilities {
+        coopmat_f16: Some(infr_core::backend::COOPMAT_TILE_16),
+        subgroup_min: 32,
+        subgroup_max: 64,
+        compute_units: 64,
+        ..Default::default()
+    };
+    let mut no_cm = caps.clone();
+    no_cm.coopmat_f16 = None;
 
     // Engaged for causal 576/512 with 64-row-padded cache capacity and >= 12,480 B shared.
+    // At rows=19, nh=20: row_wg = 40 < hfold_wg = 38? No: 19*2 = 38 < 2*20 = 40 -> head_fold!
+    // At rows=32, nh=20: row_wg = 40 < hfold_wg = 64 -> row-tiled!
     assert_eq!(
         crate::adapter::lower::attention_mla::mla_uses_flash_core(
             &t_flash,
+            &caps,
             crate::recorder::MLA_FLASH_SHARED_BYTES,
             65_535,
-            19,
+            32,
             128,
             20,
             512,
@@ -708,14 +742,18 @@ fn mla_flash_core_gates_and_arena_scratch() {
             false,
             false,
         ),
-        Some(1)
+        Some(crate::adapter::lower::attention_mla::MlaFlashCore {
+            n_splits: 1,
+            head_fold: false,
+        })
     );
     assert_eq!(
         crate::adapter::lower::attention_mla::mla_uses_flash_core(
             &t_flash_multi,
+            &caps,
             crate::recorder::MLA_FLASH_SHARED_BYTES,
             65_535,
-            19,
+            32,
             512,
             20,
             512,
@@ -725,13 +763,120 @@ fn mla_flash_core_gates_and_arena_scratch() {
             false,
             false,
         ),
-        Some(4)
+        Some(crate::adapter::lower::attention_mla::MlaFlashCore {
+            n_splits: 4,
+            head_fold: false,
+        })
     );
+    // Low-row decode (rows=1, nh=20): head_fold engages (2 tiles vs 20) and raises splits via
+    // fold_count at deep KV.
+    let decode_deep = crate::adapter::lower::attention_mla::mla_uses_flash_core(
+        &crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", "mla.route=flash")]),
+        &caps,
+        crate::recorder::MLA_FLASH_SHARED_BYTES,
+        65_535,
+        1,
+        16_384,
+        20,
+        512,
+        64,
+        16_384,
+        &AttnMask::Causal,
+        false,
+        false,
+    )
+    .expect("decode 576/512 must engage head-folded flash");
+    assert!(decode_deep.head_fold);
+    assert!(
+        decode_deep.n_splits > 8,
+        "head-folded decode should raise splits past the 8-split prefill cap, got {}",
+        decode_deep.n_splits
+    );
+    // Without coopmat, coopmat flash core is refused and non-coopmat attn_nc_fa takes over.
+    assert!(
+        crate::adapter::lower::attention_mla::mla_uses_flash_core(
+            &t_flash,
+            &no_cm,
+            65_536,
+            65_535,
+            32,
+            128,
+            20,
+            512,
+            64,
+            128,
+            &AttnMask::Causal,
+            false,
+            false,
+        )
+        .is_none()
+    );
+    assert!(!crate::adapter::lower::attention_mla::mla_uses_nc_fa_core(
+        &t_flash,
+        &caps,
+        crate::kernels::MLA_NC_FA_SHARED_BYTES,
+        65_535,
+        32,
+        128,
+        20,
+        512,
+        64,
+        128,
+        &AttnMask::Causal,
+        false,
+        false,
+    ));
+    assert!(crate::adapter::lower::attention_mla::mla_uses_nc_fa_core(
+        &t_flash,
+        &no_cm,
+        crate::kernels::MLA_NC_FA_SHARED_BYTES,
+        65_535,
+        32,
+        128,
+        20,
+        512,
+        64,
+        128,
+        &AttnMask::Causal,
+        false,
+        false,
+    ));
+    assert!(crate::adapter::lower::attention_mla::mla_uses_nc_fa_core(
+        &t_flash,
+        &no_cm,
+        crate::kernels::MLA_NC_FA_SHARED_BYTES,
+        65_535,
+        19,
+        100,
+        20,
+        512,
+        64,
+        100,
+        &AttnMask::SlidingWindow(64),
+        false,
+        true,
+    ));
+    assert!(!crate::adapter::lower::attention_mla::mla_uses_nc_fa_core(
+        &t_flash,
+        &no_cm,
+        crate::kernels::MLA_NC_FA_SHARED_BYTES,
+        65_535,
+        19,
+        128,
+        20,
+        512,
+        64,
+        128,
+        &AttnMask::Causal,
+        true,
+        false,
+    ));
     // Refused on three_step, wrong dims, non-causal mask, key_bias, sinks, wrapped/unpadded cache,
     // or insufficient shared memory.
     assert!(
         crate::adapter::lower::attention_mla::mla_uses_flash_core(
             &t_three,
+            &caps,
             65_536,
             65_535,
             16,
@@ -749,6 +894,7 @@ fn mla_flash_core_gates_and_arena_scratch() {
     assert!(
         crate::adapter::lower::attention_mla::mla_uses_flash_core(
             &t_flash,
+            &caps,
             65_536,
             65_535,
             16,
@@ -766,6 +912,7 @@ fn mla_flash_core_gates_and_arena_scratch() {
     assert!(
         crate::adapter::lower::attention_mla::mla_uses_flash_core(
             &t_flash,
+            &caps,
             65_536,
             65_535,
             16,
@@ -783,6 +930,7 @@ fn mla_flash_core_gates_and_arena_scratch() {
     assert!(
         crate::adapter::lower::attention_mla::mla_uses_flash_core(
             &t_flash,
+            &caps,
             65_536,
             65_535,
             16,
@@ -800,6 +948,7 @@ fn mla_flash_core_gates_and_arena_scratch() {
     assert!(
         crate::adapter::lower::attention_mla::mla_uses_flash_core(
             &t_flash,
+            &caps,
             65_536,
             65_535,
             16,
@@ -817,6 +966,7 @@ fn mla_flash_core_gates_and_arena_scratch() {
     assert!(
         crate::adapter::lower::attention_mla::mla_uses_flash_core(
             &t_flash,
+            &caps,
             65_536,
             65_535,
             16,
@@ -834,6 +984,7 @@ fn mla_flash_core_gates_and_arena_scratch() {
     assert!(
         crate::adapter::lower::attention_mla::mla_uses_flash_core(
             &t_flash,
+            &caps,
             crate::recorder::MLA_FLASH_SHARED_BYTES - 1,
             65_535,
             16,
@@ -850,40 +1001,39 @@ fn mla_flash_core_gates_and_arena_scratch() {
     );
 
     // Arena scratch: 5 buffers for single split (no po), 6 buffers for multi split (with po).
-    let mut g = Graph::new();
-    let (rows, kv, nh, nope, rope, lora, vhd) = (19usize, 512usize, 20usize, 192, 64, 512, 256);
-    let q = g.input(TensorDesc::new(vec![rows * nh * (nope + rope)], DType::F32));
-    let kc = g.input(TensorDesc::new(vec![kv * (lora + rope)], DType::F16));
-    let wk = g.weight(TensorDesc::new(vec![nh * lora * nope], DType::Q8_0));
-    let wv = g.weight(TensorDesc::new(vec![nh * vhd * lora], DType::Q8_0));
-    let dst = g.output(TensorDesc::new(vec![rows * nh * vhd], DType::F32));
-    g.push(Op::Mla {
-        q,
-        k_cache: kc,
-        wk_b: wk,
-        wv_b: wv,
-        dst,
-        rows: rows as u32,
-        kv_len: kv as u32,
-        n_head: nh as u32,
-        q_head_dim: (nope + rope) as u32,
-        kv_lora_rank: lora as u32,
-        qk_nope_dim: nope as u32,
-        qk_rope_dim: rope as u32,
-        v_head_dim: vhd as u32,
-        scale: 1.0 / ((nope + rope) as f32).sqrt(),
-        mask: AttnMask::Causal,
-        pos: (kv - rows) as u32,
-        theta: 10_000.0,
-        freq_factors: None,
-        key_bias: None,
-        sinks: None,
-    });
-    let caps = infr_core::backend::Capabilities {
-        coopmat_f16: Some(infr_core::backend::COOPMAT_TILE_16),
-        subgroup_min: 32,
-        subgroup_max: 64,
-        ..Default::default()
+    // rows=35, nh=20 takes row-tiled (3*20=60 < 35*2=70) with mpad=48; rows=1 takes head_fold
+    // with unpadded lat_rows=1; non-coopmat takes nc_fa with 3 buffers (q_abs, lat_out, q_abs_f16).
+    let build_576_graph = |rows: usize, kv: usize| {
+        let mut g = Graph::new();
+        let (nh, nope, rope, lora, vhd) = (20usize, 192, 64, 512, 256);
+        let q = g.input(TensorDesc::new(vec![rows * nh * (nope + rope)], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv * (lora + rope)], DType::F16));
+        let wk = g.weight(TensorDesc::new(vec![nh * lora * nope], DType::Q8_0));
+        let wv = g.weight(TensorDesc::new(vec![nh * vhd * lora], DType::Q8_0));
+        let dst = g.output(TensorDesc::new(vec![rows * nh * vhd], DType::F32));
+        g.push(Op::Mla {
+            q,
+            k_cache: kc,
+            wk_b: wk,
+            wv_b: wv,
+            dst,
+            rows: rows as u32,
+            kv_len: kv as u32,
+            n_head: nh as u32,
+            q_head_dim: (nope + rope) as u32,
+            kv_lora_rank: lora as u32,
+            qk_nope_dim: nope as u32,
+            qk_rope_dim: rope as u32,
+            v_head_dim: vhd as u32,
+            scale: 1.0 / ((nope + rope) as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: (kv - rows) as u32,
+            theta: 10_000.0,
+            freq_factors: None,
+            key_bias: None,
+            sinks: None,
+        });
+        g
     };
     let vk = infr_core::config::VulkanCfg::default();
     let (empty_add, empty_norm, empty_idx, empty_skip) = (
@@ -892,10 +1042,10 @@ fn mla_flash_core_gates_and_arena_scratch() {
         HashMap::new(),
         HashSet::new(),
     );
-    let folds = crate::adapter::exl3_linear::Exl3Folds::plan(&g, false, false, &empty_norm);
-    let run = |t: &crate::tuning::Tuning| {
+    let run = |t: &crate::tuning::Tuning, c: &infr_core::backend::Capabilities, g: &Graph| {
+        let folds = crate::adapter::exl3_linear::Exl3Folds::plan(g, false, false, &empty_norm);
         let env = crate::adapter::arena_scratch::ArenaScratchEnv {
-            caps: &caps,
+            caps: c,
             vk: &vk,
             kv_inline_decode: false,
             tuning: t,
@@ -917,7 +1067,7 @@ fn mla_flash_core_gates_and_arena_scratch() {
         };
         crate::adapter::arena_scratch::collect_extra_scratch_with(
             env,
-            &g,
+            g,
             &folds,
             &empty_add,
             &empty_norm,
@@ -928,8 +1078,10 @@ fn mla_flash_core_gates_and_arena_scratch() {
             |_| false,
         )
     };
-    let mpad = rows.div_ceil(16) * 16; // 32
-    let p1 = run(&t_flash);
+    let (rows, nh) = (35usize, 20usize);
+    let g_row = build_576_graph(rows, 512);
+    let mpad = rows.div_ceil(16) * 16; // 48
+    let p1 = run(&t_flash, &caps, &g_row);
     assert_eq!(p1.extra.len(), 5);
     assert_eq!(
         p1.extra.iter().map(|e| e.size).collect::<Vec<_>>(),
@@ -941,7 +1093,7 @@ fn mla_flash_core_gates_and_arena_scratch() {
             mpad * nh * 4,
         ]
     );
-    let p4 = run(&t_flash_multi);
+    let p4 = run(&t_flash_multi, &caps, &g_row);
     assert_eq!(p4.extra.len(), 6);
     assert_eq!(
         p4.extra.iter().map(|e| e.size).collect::<Vec<_>>(),
@@ -952,6 +1104,32 @@ fn mla_flash_core_gates_and_arena_scratch() {
             4 * mpad * nh * 4,
             4 * mpad * nh * 4,
             4 * mpad * nh * 512 * 4,
+        ]
+    );
+    // Head-folded decode (rows=1): unpadded lat_rows=1.
+    let g_dec = build_576_graph(1, 512);
+    let p_dec = run(&t_flash_multi, &caps, &g_dec);
+    assert_eq!(p_dec.extra.len(), 6);
+    assert_eq!(
+        p_dec.extra.iter().map(|e| e.size).collect::<Vec<_>>(),
+        vec![
+            nh * 576 * 4,
+            nh * 512 * 4,
+            nh * 576 * 2,
+            4 * nh * 4,
+            4 * nh * 4,
+            4 * nh * 512 * 4,
+        ]
+    );
+    // Non-coopmat card: nc_fa books 3 buffers (q_abs, lat_out, q_abs_f16), unpadded.
+    let p_nc = run(&t_flash, &no_cm, &g_row);
+    assert_eq!(p_nc.extra.len(), 3);
+    assert_eq!(
+        p_nc.extra.iter().map(|e| e.size).collect::<Vec<_>>(),
+        vec![
+            rows * nh * 576 * 4,
+            rows * nh * 512 * 4,
+            rows * nh * 576 * 2
         ]
     );
 }

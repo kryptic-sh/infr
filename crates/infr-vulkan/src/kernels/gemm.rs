@@ -1055,6 +1055,24 @@ pub fn native_gemm_warp_q8_batched_heads_spv(rows: u32) -> (&'static str, &'stat
     }
 }
 
+/// Name, SPIR-V, and row-tile height (`BM = 64`) for the non-coopmat batched multi-head `Q8_0`
+/// FMA GEMM (`native_gemm_fma.comp` built with `-DFMT_Q8_0 -DBATCHED_HEADS`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_gemm_fma_q8_batched_heads_spv() -> (&'static str, &'static [u32], u32) {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    (
+        "native_gemm_fma_q8_0_bh",
+        S.get_or_init(|| {
+            spv_words(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/native_gemm_fma_q8_0_bh.spv"
+            )))
+        })
+        .as_slice(),
+        64,
+    )
+}
+
 /// Kernel-cache NAME for the SPLIT-K narrow warptile (NARROW_N + a k-split grid dimension writing partials).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_warp_sk_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {

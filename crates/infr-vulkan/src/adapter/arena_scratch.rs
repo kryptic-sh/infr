@@ -303,8 +303,9 @@ pub(super) fn collect_extra_scratch_with(
                         "mla_q_abs",
                         (*rows as usize) * (*n_head as usize) * key_len * 4,
                     );
-                    if let Some(n_splits) = super::lower::attention_mla::mla_uses_flash_core(
+                    if let Some(fc) = super::lower::attention_mla::mla_uses_flash_core(
                         env.tuning,
+                        env.caps,
                         env.max_shared,
                         env.max_x,
                         *rows,
@@ -317,8 +318,8 @@ pub(super) fn collect_extra_scratch_with(
                         key_bias.is_some(),
                         sinks.is_some(),
                     ) {
-                        let bm = crate::recorder::MLA_FLASH_BM as usize;
-                        let lat_rows = (*rows as usize).div_ceil(bm) * bm;
+                        let lat_rows = fc.lat_rows(*rows);
+                        let n_splits = fc.n_splits;
                         b.add_op_local(
                             op_idx,
                             "mla_lat_out",
@@ -350,6 +351,31 @@ pub(super) fn collect_extra_scratch_with(
                                     * 4,
                             );
                         }
+                    } else if super::lower::attention_mla::mla_uses_nc_fa_core(
+                        env.tuning,
+                        env.caps,
+                        env.max_shared,
+                        env.max_x,
+                        *rows,
+                        *kv_len,
+                        *n_head,
+                        *kv_lora_rank,
+                        *qk_rope_dim,
+                        cache_cap_rows,
+                        mask,
+                        key_bias.is_some(),
+                        sinks.is_some(),
+                    ) {
+                        b.add_op_local(
+                            op_idx,
+                            "mla_lat_out",
+                            (*rows as usize) * (*n_head as usize) * (*kv_lora_rank as usize) * 4,
+                        );
+                        b.add_op_local(
+                            op_idx,
+                            "mla_q_abs_f16",
+                            (*rows as usize) * (*n_head as usize) * key_len * 2,
+                        );
                     } else {
                         b.add_op_local(
                             op_idx,

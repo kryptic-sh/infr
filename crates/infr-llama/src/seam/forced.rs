@@ -33,7 +33,7 @@ pub enum PrefillHead {
     From(usize),
 }
 
-/// One canvas-denoise step in a teacher-forced run ([`forced_run`]).
+/// One canvas-denoise step in a teacher-forced run (`forced_run`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DenoiseStep {
     /// The canvas token ids fed at this step.

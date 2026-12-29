@@ -6,14 +6,14 @@ use crate::seam::SeamKv;
 use infr_core::DType;
 use infr_core::backend::Backend;
 
-/// The conversations a CPU chat keeps: the [`SlotPool`] a GPU session has, without a backend of
+/// The conversations a CPU chat keeps: the `SlotPool` a GPU session has, without a backend of
 /// its own. The weights and the backend are the model's CPU resident's, lent to one generation
-/// at a time ([`SeamModel::with_cpu`]), and a slot is only ever run on the weights it was made
+/// at a time (`SeamModel::with_cpu`), and a slot is only ever run on the weights it was made
 /// for.
 ///
 /// A slot's KV cache is not the whole context, which on the CPU would be host memory held for
 /// tokens that may never come: it holds what its conversation has needed, rounded up, and grows
-/// ([`SeamKv::grow`]).
+/// (`SeamKv::grow`).
 pub struct CpuSession {
     pub(super) pool: SlotPool,
     /// The host memory that could be committed now, `None` where this platform cannot say

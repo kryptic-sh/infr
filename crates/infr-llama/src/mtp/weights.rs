@@ -170,7 +170,7 @@ fn main_token_embd(g: &Gguf, cfg: &crate::Config) -> Result<MtpTensor> {
 
 /// Resolve the head's OWN embedding table (`nextn.embed_tokens`, dequantized) when the GGUF ships
 /// one — `None` when it doesn't (the shipped 4B GGUF: `docs/models/mtp.md`'s confirmed dump).
-/// [`MtpHeadSession::build`] calls this automatically and falls back to the caller-supplied
+/// `MtpHeadSession::build` calls this automatically and falls back to the caller-supplied
 /// `token_embd` when `None`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn resolve_own_embed_table(g: &Gguf, head: &MtpHeadWeights) -> Result<Option<Vec<f32>>> {

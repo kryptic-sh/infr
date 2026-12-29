@@ -62,7 +62,7 @@ pub fn forced_along(
 }
 
 /// [`forced_along`] followed by canvas `denoise` steps, each conditioned on `reference`'s previous
-/// step logits via [`ScLogits::Supplied`](crate::seam::ScLogits::Supplied).
+/// step logits via `ScLogits::Supplied`.
 pub fn forced_along_with_denoise(
     model: &SeamModel,
     on: ForcedOn,

@@ -106,7 +106,7 @@ impl MtpHeadStore<'_> {
 /// `forward`/`catch_up`/`draft`. Borrows the
 /// backend and the host embedding table for its lifetime (mirrors `seam`'s session
 /// structs) — construct via [`new_cpu`](Self::new_cpu) / [`new_vulkan`](Self::new_vulkan) or
-/// [`from_cache`](Self::from_cache).
+/// `from_cache`.
 pub struct MtpHeadSession<'a> {
     pub(super) be: &'a dyn Backend,
     pub(super) cfg: crate::Config,

@@ -46,7 +46,7 @@ impl SpecStats {
 /// Backend-generic speculative decoding loop over any [`SpecTarget`] and [`SpecDrafter`].
 ///
 /// Supports both greedy (`temp <= 0 || top_k == 1`, using [`spec_accept`]) and stochastic
-/// (`temp > 0 && top_k != 1`, using [`spec_accept_stochastic`] with [`truncated_dist`]) decoding,
+/// (`temp > 0 && top_k != 1`, using [`spec_accept_stochastic`] with `truncated_dist`) decoding,
 /// honours [`RequestCtx`] cancellation and sampling overrides, checks EOS / `max_new` / context
 /// bounds, and reports both [`crate::GenStats`] and [`SpecStats`].
 #[expect(

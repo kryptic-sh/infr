@@ -55,6 +55,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan grouped-head `Op::DeltaNet` shaders and `qwen3next` GPU support** —
+  added `-DGROUPED_HEADS` (`h / (nv / nk)`) variants across all 10 Vulkan
+  DeltaNet tiers (`deltanet`, `deltanet_decode`, `deltanet_chunked`,
+  `deltanet_scan`, `deltanet_seq` × packed/strided) via `deltanet_head.glsl`,
+  lifting the `qwen3next` Vulkan load refusal with synthetic Vulkan-vs-CPU
+  parity (`<= 9.21e-5`) and bit-identical decode replay; Metal and
+  expert-parallel remain refused.
 - **Vulkan `Op::Ssmax` shader and `mistral-large4` GPU support** — added
   vectorized `ssmax` and `-DUSE_PARAMS` `ssmax_dyn` Vulkan shaders (with
   in-place safety, `dispatch_wide` indexing, and bit-identical decode replay),

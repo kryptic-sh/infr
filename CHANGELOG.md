@@ -79,6 +79,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Full aarch64 NEON format coverage (49 quantized families + `f32`/`f16`/
+  `bf16` dots)** — added bit-identical aarch64 NEON `dotprod` kernels for
+  `MXFP4`, `NVFP4`, `Q3_K`, `Q2_K`, `IQ4_XS`, ternary/Bonsai (`TQ2_0`, `TQ1_0`,
+  `PTQ1_0`, `Q1_0`, `PQ1_0`, `Q2_0`, `PQ2_0`), and all seven `IQ1`/`IQ2`/`IQ3`
+  grid formats plus ARMv8.0-A NEON 8-lane `f32`/`f16`/`bf16` dot products in
+  `infr-cpu`.
 - **aarch64 NEON `dotprod` multi-row `Q4_K` tiles, `Q5_K`, and `block32`
   kernels** — replaced the row-by-row `Q4_K` 2-row and 8-row tile fallbacks on
   aarch64 with register-resident multi-row NEON tiles (`vec_dot_q4k_batch2`,

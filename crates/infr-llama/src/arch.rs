@@ -750,32 +750,42 @@ pub(crate) fn peek_header(path: &std::path::Path) -> infr_gguf::Result<Option<in
     }
 }
 
-/// The `general.sampling.*` keys [`SamplingHeader::declared`] holds. llama.cpp also applies the
-/// rest of the family (`min_p`, the penalties, `xtc_*`, `mirostat*`, `sequence`); see
-/// [`SamplingHeader::unapplied`].
-pub const APPLIED_SAMPLING_KEYS: [&str; 3] = [
+/// The `general.sampling.*` keys [`SamplingHeader::declared`] holds. llama.cpp also applies
+/// `xtc_*`, `mirostat*` and `sequence`; see [`SamplingHeader::unapplied`].
+pub const APPLIED_SAMPLING_KEYS: [&str; 6] = [
     "general.sampling.temp",
     "general.sampling.top_k",
     "general.sampling.top_p",
+    "general.sampling.min_p",
+    "general.sampling.penalty_repeat",
+    "general.sampling.penalty_last_n",
 ];
 
-/// `(temp, top_k, top_p)` as a file declares them.
-pub type DeclaredSampling = (Option<f32>, Option<usize>, Option<f32>);
+/// Sampling defaults declared by a GGUF header (or a `generation_config.json` sidecar).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct DeclaredSampling {
+    pub temp: Option<f32>,
+    pub top_k: Option<usize>,
+    pub top_p: Option<f32>,
+    pub min_p: Option<f32>,
+    pub repeat_penalty: Option<f32>,
+    pub repeat_last_n: Option<usize>,
+}
 
 /// What a GGUF's header says about sampling. Empty for a file infr does not read.
 #[derive(Debug, Default)]
 pub struct SamplingHeader {
     /// `general.architecture`, which picks the architecture-aware sampling defaults.
     pub arch: Option<String>,
-    /// The sampler the file itself declares: `general.sampling.temp` / `.top_k` / `.top_p`,
-    /// which llama.cpp's converter seeds from the source checkout's `generation_config.json`
-    /// (and which llama.cpp applies under any value the user set). Each field is independent; an
-    /// absent or mistyped one is `None`. A negative `top_k` is llama.cpp's "keep all" and maps to
-    /// infr's `0`.
+    /// The sampler the file itself declares (`general.sampling.*`), which llama.cpp's converter
+    /// seeds from the source checkout's `generation_config.json` (and which llama.cpp applies
+    /// under any value the user set). Each field is independent; an absent or mistyped one is
+    /// `None`. A negative `top_k` is llama.cpp's "keep all" and maps to infr's `0`; a negative
+    /// `penalty_last_n` clamps to `0` (`llama_sampler_init_penalties`).
     pub declared: DeclaredSampling,
     /// Every `general.sampling.*` key the file carries that infr does not apply, sorted. A file
-    /// that pairs a hot temperature with `min_p` or a repeat penalty gets the temperature
-    /// without its counterweight, so the caller warns with this list.
+    /// that pairs a hot temperature with an unapplied sampler (`xtc_*`, `mirostat*`, `sequence`)
+    /// warns with this list.
     pub unapplied: Vec<String>,
 }
 
@@ -808,7 +818,7 @@ pub fn sampling_header(path: &std::path::Path) -> infr_gguf::Result<SamplingHead
 
 fn declared_sampling(meta: &infr_core::loader::Metadata) -> DeclaredSampling {
     use infr_core::loader::MetaValue;
-    let [temp, top_k, top_p] = APPLIED_SAMPLING_KEYS;
+    let [temp, top_k, top_p, min_p, penalty_repeat, penalty_last_n] = APPLIED_SAMPLING_KEYS;
     let float = |key| meta.get(key).and_then(MetaValue::as_f64).map(|x| x as f32);
     let top_k = match meta.get(top_k) {
         Some(MetaValue::I64(k)) if *k < 0 => Some(0),
@@ -816,7 +826,21 @@ fn declared_sampling(meta: &infr_core::loader::Metadata) -> DeclaredSampling {
             .and_then(MetaValue::as_u64)
             .and_then(|k| usize::try_from(k).ok()),
     };
-    (float(temp), top_k, float(top_p))
+    // llama.cpp (`llama_sampler_init_penalties`) clamps negative `penalty_last_n` to 0 (disabled).
+    let repeat_last_n = match meta.get(penalty_last_n) {
+        Some(MetaValue::I64(k)) if *k < 0 => Some(0),
+        v => v
+            .and_then(MetaValue::as_u64)
+            .and_then(|k| usize::try_from(k).ok()),
+    };
+    DeclaredSampling {
+        temp: float(temp),
+        top_k,
+        top_p: float(top_p),
+        min_p: float(min_p),
+        repeat_penalty: float(penalty_repeat),
+        repeat_last_n,
+    }
 }
 
 /// Every architecture infr runs, across both paths.

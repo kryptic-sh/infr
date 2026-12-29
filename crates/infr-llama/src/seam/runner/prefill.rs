@@ -621,6 +621,7 @@ fn dispatch(
             gpu_sc: None,
             dyn_sc_scale: false,
             h_rows: embed_h_rows,
+            h_embed: embed_h_rows > 0,
             gpu_argmax: false,
             gpu_sample: false,
             gpu_penalties: false,
@@ -676,9 +677,14 @@ fn dispatch(
     if let Some((lg, out)) = &pf_logits {
         pf_b.bind(*lg, out.target());
     }
+    let h_dim = if embed_h_rows > 0 {
+        c.embed_out_dim()
+    } else {
+        cx.ne
+    };
     let pf_h_buf = if embed_h_rows > 0 {
         Some(
-            be.alloc(embed_h_rows * cx.ne * 4, BufferUsage::Readback)
+            be.alloc(embed_h_rows * h_dim * 4, BufferUsage::Readback)
                 .map_err(|e| anyhow!("{e}"))?,
         )
     } else {
@@ -706,7 +712,7 @@ fn dispatch(
             .extend(cstart + ch.m - head_rows..cstart + ch.m);
     }
     if let (Some(acc), Some(hb)) = (embed.as_deref_mut(), &pf_h_buf) {
-        let mut buf = vec![0.0f32; embed_h_rows * cx.ne];
+        let mut buf = vec![0.0f32; embed_h_rows * h_dim];
         be.download(hb.as_ref(), bytemuck::cast_slice_mut(&mut buf))
             .map_err(|e| anyhow!("{e}"))?;
         acc.push_rows(&buf, cstart);

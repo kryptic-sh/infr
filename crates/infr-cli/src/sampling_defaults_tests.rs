@@ -6,24 +6,100 @@ use infr_llama::arch::*;
 /// layer's stays, and the layer does not count as a contributor.
 #[test]
 fn a_model_layer_outside_the_sampler_range_leaves_the_earlier_layer() {
-    let arch = (0.6, 20, 0.95);
+    let base = || ResolvedSampling {
+        temp: 0.6,
+        top_k: 20,
+        top_p: 0.95,
+        min_p: 0.0,
+        repeat_penalty: 1.0,
+        repeat_last_n: 64,
+        source: "test".to_string(),
+    };
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.1, 3.0] {
-        let (out, contributed) = fold_sampling_layer("gguf", arch, (Some(bad), None, None));
-        assert_eq!(out, arch, "temp {bad}");
+        let mut cur = base();
+        let contributed = fold_sampling_layer(
+            "gguf",
+            &mut cur,
+            DeclaredSampling {
+                temp: Some(bad),
+                ..Default::default()
+            },
+        );
+        assert_eq!(cur, base(), "temp {bad}");
         assert!(!contributed, "temp {bad}");
     }
     for bad in [f32::NAN, f32::INFINITY, -0.1, 1.5] {
-        let (out, contributed) = fold_sampling_layer("gguf", arch, (None, None, Some(bad)));
-        assert_eq!(out, arch, "top_p {bad}");
+        let mut cur = base();
+        let contributed = fold_sampling_layer(
+            "gguf",
+            &mut cur,
+            DeclaredSampling {
+                top_p: Some(bad),
+                ..Default::default()
+            },
+        );
+        assert_eq!(cur, base(), "top_p {bad}");
         assert!(!contributed, "top_p {bad}");
+        let mut cur = base();
+        let contributed = fold_sampling_layer(
+            "gguf",
+            &mut cur,
+            DeclaredSampling {
+                min_p: Some(bad),
+                ..Default::default()
+            },
+        );
+        assert_eq!(cur, base(), "min_p {bad}");
+        assert!(!contributed, "min_p {bad}");
+    }
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -1.0, 1e-40] {
+        let mut cur = base();
+        let contributed = fold_sampling_layer(
+            "gguf",
+            &mut cur,
+            DeclaredSampling {
+                repeat_penalty: Some(bad),
+                ..Default::default()
+            },
+        );
+        assert_eq!(cur, base(), "repeat_penalty {bad}");
+        assert!(!contributed, "repeat_penalty {bad}");
     }
     // One bad value does not discard the layer's good ones.
-    let (out, contributed) = fold_sampling_layer("gguf", arch, (Some(f32::NAN), Some(7), None));
-    assert_eq!(out, (0.6, 7, 0.95));
+    let mut cur = base();
+    let contributed = fold_sampling_layer(
+        "gguf",
+        &mut cur,
+        DeclaredSampling {
+            temp: Some(f32::NAN),
+            top_k: Some(7),
+            min_p: Some(0.05),
+            ..Default::default()
+        },
+    );
+    assert_eq!(cur.temp, 0.6);
+    assert_eq!(cur.top_k, 7);
+    assert_eq!(cur.min_p, 0.05);
     assert!(contributed);
     // In-range values, ends included, are applied.
-    let (out, contributed) = fold_sampling_layer("gguf", arch, (Some(2.0), None, Some(0.0)));
-    assert_eq!(out, (2.0, 20, 0.0));
+    let mut cur = base();
+    let contributed = fold_sampling_layer(
+        "gguf",
+        &mut cur,
+        DeclaredSampling {
+            temp: Some(2.0),
+            top_p: Some(0.0),
+            min_p: Some(1.0),
+            repeat_penalty: Some(1.15),
+            repeat_last_n: Some(128),
+            ..Default::default()
+        },
+    );
+    assert_eq!(cur.temp, 2.0);
+    assert_eq!(cur.top_p, 0.0);
+    assert_eq!(cur.min_p, 1.0);
+    assert_eq!(cur.repeat_penalty, 1.15);
+    assert_eq!(cur.repeat_last_n, 128);
     assert!(contributed);
 }
 
@@ -86,7 +162,8 @@ fn sampling_fixture(dir: &std::path::Path, extra: Vec<(&str, infr_testkit::gguf:
 
 fn sampling_of(gguf: &std::path::Path) -> (f32, usize, f32, String) {
     let header = sampling_header(gguf).unwrap_or_default();
-    model_sampling_defaults(gguf, &header)
+    let r = model_sampling_defaults(gguf, &header);
+    (r.temp, r.top_k, r.top_p, r.source)
 }
 
 fn sampling_dir(tag: &str) -> std::path::PathBuf {
@@ -166,11 +243,11 @@ fn generation_config_is_found_up_to_the_snapshot_root() {
 
     // Above the snapshot root is the cache, not the model: never read.
     write(&base.join("models--org--repo"), 0.1);
-    let above_root = generation_config_sampling(&gguf).0;
+    let above_root = generation_config_sampling(&gguf).temp;
     write(&snap, 0.2);
-    let at_root = generation_config_sampling(&gguf).0;
+    let at_root = generation_config_sampling(&gguf).temp;
     write(gguf.parent().unwrap(), 0.3);
-    let beside = generation_config_sampling(&gguf).0;
+    let beside = generation_config_sampling(&gguf).temp;
 
     // Outside any snapshot only the file beside the GGUF counts.
     let plain = base.join("plain/sub/m.gguf");
@@ -202,7 +279,7 @@ fn a_model_directory_is_local_and_reads_its_own_generation_config() {
     .expect("generation config");
     let local = is_local_hf_dir(&model);
     let resolved = resolve(model.to_str().unwrap(), &Config::default()).expect("resolve");
-    let temp = generation_config_sampling(&model).0;
+    let temp = generation_config_sampling(&model).temp;
     std::fs::remove_dir_all(&base).expect("remove temp dir");
     assert!(!bare, "a directory without config.json is not a model");
     assert!(local);
@@ -246,7 +323,9 @@ fn a_model_directory_samples_as_its_converted_gguf_declares() {
             .expect("the header reads")
             .declared;
         assert!(
-            declared.0.is_some() && declared.1.is_some() && declared.2.is_some() == top_p,
+            declared.temp.is_some()
+                && declared.top_k.is_some()
+                && declared.top_p.is_some() == top_p,
             "{repo}: the twin declares a sampler: {declared:?}"
         );
         assert_eq!(from_dir, declared, "{repo}");
@@ -257,7 +336,8 @@ fn a_model_directory_samples_as_its_converted_gguf_declares() {
 }
 
 /// The load-time warning names every `general.sampling.*` key infr does not apply, and nothing
-/// for a file that carries only the applied ones.
+/// for a file that carries only the applied ones (`temp`, `top_k`, `top_p`, `min_p`,
+/// `penalty_repeat`, `penalty_last_n`).
 #[test]
 fn unapplied_sampling_keys_are_the_ones_infr_ignores() {
     use infr_testkit::gguf::Meta;
@@ -270,6 +350,9 @@ fn unapplied_sampling_keys_are_the_ones_infr_ignores() {
             ("general.sampling.temp", Meta::F32(1.0)),
             ("general.sampling.top_k", Meta::I32(40)),
             ("general.sampling.top_p", Meta::F32(0.9)),
+            ("general.sampling.min_p", Meta::F32(0.05)),
+            ("general.sampling.penalty_repeat", Meta::F32(1.1)),
+            ("general.sampling.penalty_last_n", Meta::I32(64)),
         ],
     );
     let applied_only = infr_llama::arch::sampling_header(&gguf)
@@ -282,6 +365,9 @@ fn unapplied_sampling_keys_are_the_ones_infr_ignores() {
             ("general.sampling.temp", Meta::F32(1.5)),
             ("general.sampling.penalty_repeat", Meta::F32(1.1)),
             ("general.sampling.min_p", Meta::F32(0.05)),
+            ("general.sampling.mirostat", Meta::I32(2)),
+            ("general.sampling.xtc_probability", Meta::F32(0.1)),
+            ("general.sampling.sequence", Meta::Str("top_k;min_p".into())),
             ("general.name", Meta::Str("not a sampling key".into())),
         ],
     );
@@ -295,8 +381,74 @@ fn unapplied_sampling_keys_are_the_ones_infr_ignores() {
     assert!(applied_only.is_empty(), "{applied_only:?}");
     assert_eq!(
         mixed,
-        ["general.sampling.min_p", "general.sampling.penalty_repeat"]
+        [
+            "general.sampling.mirostat",
+            "general.sampling.sequence",
+            "general.sampling.xtc_probability",
+        ]
     );
+}
+
+/// A GGUF carrying `general.sampling.min_p`, `penalty_repeat`, and `penalty_last_n` populates
+/// `SamplingCfg` when unspecified, clamps negative `penalty_last_n` to `0`, and yields to user
+/// `--set` / `INFR_*` overrides.
+#[test]
+fn gguf_min_p_and_penalties_apply_unless_user_specified() {
+    use infr_testkit::gguf::Meta;
+    let dir = sampling_dir("min-p-penalties");
+    let gguf = dir.join("model.gguf");
+
+    sampling_fixture(
+        &dir,
+        vec![
+            ("general.sampling.temp", Meta::F32(1.2)),
+            ("general.sampling.min_p", Meta::F32(0.08)),
+            ("general.sampling.penalty_repeat", Meta::F32(1.15)),
+            ("general.sampling.penalty_last_n", Meta::I32(128)),
+        ],
+    );
+    let applied = apply_model_sampling_defaults(
+        &Arc::new(Config::default()),
+        &PartialConfig::default(),
+        &gguf,
+    );
+    assert_eq!(applied.sampling.temp, 1.2);
+    assert_eq!(applied.sampling.min_p, 0.08);
+    assert_eq!(applied.sampling.repeat_penalty, 1.15);
+    assert_eq!(applied.sampling.repeat_last_n, 128);
+
+    // User-specified `sampling.min_p` and `sampling.repeat_penalty` win over the GGUF.
+    let mut user_cfg = Config::default();
+    user_cfg.sampling.min_p = 0.02;
+    user_cfg.sampling.repeat_penalty = 1.0;
+    let specified = infr_core::config::cli::parse_reporting(&ConfigOverrides {
+        sets: vec![
+            "sampling.min_p=0.02".into(),
+            "sampling.repeat_penalty=1.0".into(),
+        ],
+        ..Default::default()
+    })
+    .expect("valid --set")
+    .0;
+    let overridden = apply_model_sampling_defaults(&Arc::new(user_cfg), &specified, &gguf);
+    assert_eq!(overridden.sampling.min_p, 0.02);
+    assert_eq!(overridden.sampling.repeat_penalty, 1.0);
+    assert_eq!(overridden.sampling.repeat_last_n, 128);
+
+    // Negative `general.sampling.penalty_last_n` clamps to `0` (disabled).
+    sampling_fixture(
+        &dir,
+        vec![("general.sampling.penalty_last_n", Meta::I32(-1))],
+    );
+    let clamped = apply_model_sampling_defaults(
+        &Arc::new(Config::default()),
+        &PartialConfig::default(),
+        &gguf,
+    );
+    assert_eq!(clamped.sampling.repeat_last_n, 0);
+
+    std::fs::remove_file(&gguf).expect("remove gguf");
+    std::fs::remove_dir(&dir).expect("remove temp dir");
 }
 
 /// Each model hosted by `infr multi` resolves its own `generation_config.json` defaults from
@@ -356,7 +508,10 @@ fn an_unusable_generation_config_is_logged() {
     for (bytes, cause) in [(&b"\xff"[..], "UTF-8"), (&b"{"[..], "EOF")] {
         std::fs::write(dir.join("generation_config.json"), bytes).expect("write the config");
         let log = crate::test_log::logged(|| {
-            assert_eq!(generation_config_sampling(&gguf), (None, None, None));
+            assert_eq!(
+                generation_config_sampling(&gguf),
+                DeclaredSampling::default()
+            );
         });
         assert!(log.contains("generation_config.json"), "{log}");
         assert!(log.contains(cause), "{log}");

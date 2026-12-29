@@ -22,6 +22,9 @@ pub(super) struct BuildArgs {
     pub(super) gpu_sc: Option<bool>,
     pub(super) dyn_sc_scale: bool,
     pub(super) h_rows: usize,
+    /// True when `h_out` is used for sequence embedding extraction (sized by
+    /// `Config::embed_out_dim()`); false when used for MTP `h_tap` (sized by `n_embd`).
+    pub(super) h_embed: bool,
     pub(super) gpu_argmax: bool,
     pub(super) gpu_sample: bool,
     pub(super) gpu_penalties: bool,
@@ -225,6 +228,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         denoise,
         gpu_sc,
         h_rows,
+        h_embed,
         gpu_argmax,
         gpu_sample,
         gpu_penalties,
@@ -556,6 +560,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         eps,
         logits_rows,
         h_rows,
+        h_embed,
         copy_logits_to_host,
         gpu_argmax,
         gpu_sample,
@@ -667,6 +672,7 @@ fn layer_span(bx: &BuildCx<'_>, args: &BuildArgs) -> LayerSpan {
     let BuildArgs {
         logits_rows,
         h_rows,
+        h_embed: _,
         copy_logits_to_host,
         ref span,
         ..

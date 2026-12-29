@@ -108,6 +108,7 @@ pub(super) fn text_diffusion_forward(cx: TextDiffusionCtx<'_>) -> AResult<(Vec<u
             gpu_sc: None,
             dyn_sc_scale: false,
             h_rows,
+            h_embed: false,
             gpu_argmax: false,
             gpu_sample: false,
             gpu_penalties: false,

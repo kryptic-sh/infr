@@ -83,6 +83,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Engine-wide `[sampling]` penalty/min-p defaults & GGUF
+  `general.sampling.*` / `{arch}.embedding_length_out` support** — added
+  `sampling.{min_p,repeat_penalty,repeat_last_n,frequency_penalty,presence_penalty}`
+  config/env keys layered under per-request overrides, applied GGUF
+  `general.sampling.{min_p,penalty_repeat,penalty_last_n}`, and honored
+  `{arch}.embedding_length_out` for sequence embeddings without resizing logits
+  or MTP hidden taps.
 - **Jinja2/Python chat template filters (`int`, `float`, `round`, `center`,
   `wordcount`, `striptags`, and `replace` with `count`)** — added Python/Jinja2
   filter parity in `infr-chat` with width-bounded `center` and ties-to-even

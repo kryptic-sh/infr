@@ -2,7 +2,19 @@
 //! keys and `generation_config.json`, folded under what the user specified.
 
 use crate::*;
-use infr_llama::arch::SamplingHeader;
+use infr_llama::arch::{DeclaredSampling, SamplingHeader};
+
+/// Resolved model-recommended sampling defaults before user overrides are checked.
+#[derive(Debug, Clone, PartialEq)]
+struct ResolvedSampling {
+    temp: f32,
+    top_k: usize,
+    top_p: f32,
+    min_p: f32,
+    repeat_penalty: f32,
+    repeat_last_n: usize,
+    source: String,
+}
 
 /// Architecture-family recommended sampling `(temp, top_k, top_p)` — the published per-family
 /// defaults (`top_k = 0` = keep-all, i.e. top_k disabled). infr enables `<think>` by default, so
@@ -43,9 +55,9 @@ fn arch_sampling(arch: &str) -> (f32, usize, f32) {
 /// full-repo checkouts and for repos `infr pull` fetched it from; absent otherwise (then the
 /// [`arch_sampling`] table drives). Each field is independent — a config that sets only
 /// `temperature` overrides just that.
-fn generation_config_sampling(gguf: &std::path::Path) -> (Option<f32>, Option<usize>, Option<f32>) {
+fn generation_config_sampling(gguf: &std::path::Path) -> DeclaredSampling {
     let Some(path) = generation_config_path(gguf) else {
-        return (None, None, None);
+        return DeclaredSampling::default();
     };
     let read = std::fs::read_to_string(&path)
         .map_err(anyhow::Error::from)
@@ -54,19 +66,22 @@ fn generation_config_sampling(gguf: &std::path::Path) -> (Option<f32>, Option<us
         Ok(v) => v,
         Err(e) => {
             tracing::warn!("ignoring {}: {e:#}", path.display());
-            return (None, None, None);
+            return DeclaredSampling::default();
         }
     };
-    (
-        v.get("temperature")
+    DeclaredSampling {
+        temp: v
+            .get("temperature")
             .and_then(|x| x.as_f64())
             .map(|x| x as f32),
         // A negative top_k is "keep all", as in the GGUF layer.
-        v.get("top_k")
+        top_k: v
+            .get("top_k")
             .and_then(|x| x.as_i64())
             .map(|x| usize::try_from(x).unwrap_or(0)),
-        v.get("top_p").and_then(|x| x.as_f64()).map(|x| x as f32),
-    )
+        top_p: v.get("top_p").and_then(|x| x.as_f64()).map(|x| x as f32),
+        ..Default::default()
+    }
 }
 
 /// The `generation_config.json` that belongs to `gguf`: the one beside it (inside it, for a Hugging
@@ -97,64 +112,90 @@ fn generation_config_path(gguf: &std::path::Path) -> Option<std::path::PathBuf> 
 /// ([`infr_llama::arch::SamplingHeader::declared`]), each applied per field. The GGUF goes last
 /// because it is the artifact actually being run: the converter seeds the keys from the checkout's
 /// `generation_config.json`, but a `--metadata` override or a later edit can change them, and
-/// llama.cpp reads only the GGUF. Returns `(temp, top_k, top_p, source_label)` — the label is for
-/// the CLI banner so the effective sampler is never a mystery.
-fn model_sampling_defaults(
-    gguf: &std::path::Path,
-    header: &SamplingHeader,
-) -> (f32, usize, f32, String) {
+/// llama.cpp reads only the GGUF.
+fn model_sampling_defaults(gguf: &std::path::Path, header: &SamplingHeader) -> ResolvedSampling {
     let arch = &header.arch;
-    let (mut t, mut k, mut p) = arch.as_deref().map_or((0.6, 20, 0.95), arch_sampling);
-    let mut src = arch.clone().unwrap_or_else(|| "default".to_string());
+    let (temp, top_k, top_p) = arch.as_deref().map_or((0.6, 20, 0.95), arch_sampling);
+    let mut cur = ResolvedSampling {
+        temp,
+        top_k,
+        top_p,
+        min_p: 0.0,
+        repeat_penalty: 1.0,
+        repeat_last_n: 64,
+        source: arch.clone().unwrap_or_else(|| "default".to_string()),
+    };
     for (layer, found) in [
         ("generation_config", generation_config_sampling(gguf)),
         ("gguf", header.declared),
     ] {
-        let (next, contributed) = fold_sampling_layer(layer, (t, k, p), found);
-        (t, k, p) = next;
+        let contributed = fold_sampling_layer(layer, &mut cur, found);
         if contributed {
-            src = format!("{src}+{layer}");
+            cur.source = format!("{}+{layer}", cur.source);
         }
     }
-    (t, k, p, src)
+    cur
 }
 
 /// One layer of [`model_sampling_defaults`] over `current`. A model file's recommendation is not
-/// user input, so a temp or top-p outside the range the sampler accepts (`NaN`, `3.0`) is skipped
-/// with a warning naming the layer, and the lower layer's value (ultimately the arch table's)
-/// stays, rather than dropping the model to the library's greedy default. The flag says whether
-/// the layer contributed any accepted value, for the banner's source label.
+/// user input, so a value outside the range the sampler accepts (`NaN`, `3.0`) is skipped with a
+/// warning naming the layer, and the lower layer's value (ultimately the arch table's) stays,
+/// rather than dropping the model to the library's greedy default. Returns whether the layer
+/// contributed any accepted value, for the banner's source label.
 fn fold_sampling_layer(
     layer: &str,
-    current: (f32, usize, f32),
-    found: (Option<f32>, Option<usize>, Option<f32>),
-) -> ((f32, usize, f32), bool) {
-    let (mut t, mut k, mut p) = current;
+    current: &mut ResolvedSampling,
+    found: DeclaredSampling,
+) -> bool {
     let mut contributed = false;
-    let mut accept =
-        |key: &str, value: f32, range: &std::ops::RangeInclusive<f32>, slot: &mut f32| {
+    let accept_range =
+        |key: &str, value: f32, range: &std::ops::RangeInclusive<f32>, slot: &mut f32| -> bool {
             if range.contains(&value) {
                 *slot = value;
-                contributed = true;
+                true
             } else {
                 tracing::warn!(
                     "ignoring the model's recommended {key} = {value} ({layer}): outside {} to {}",
                     range.start(),
                     range.end(),
                 );
+                false
             }
         };
-    if let Some(x) = found.0 {
-        accept("sampling.temp", x, &TEMPERATURE_RANGE, &mut t);
+    if let Some(x) = found.temp {
+        contributed |= accept_range("sampling.temp", x, &TEMPERATURE_RANGE, &mut current.temp);
     }
-    if let Some(x) = found.2 {
-        accept("sampling.top_p", x, &TOP_P_RANGE, &mut p);
+    if let Some(x) = found.top_p {
+        contributed |= accept_range("sampling.top_p", x, &TOP_P_RANGE, &mut current.top_p);
     }
-    if let Some(x) = found.1 {
-        k = x;
+    if let Some(x) = found.min_p {
+        contributed |= accept_range("sampling.min_p", x, &MIN_P_RANGE, &mut current.min_p);
+    }
+    if let Some(x) = found.top_k {
+        current.top_k = x;
         contributed = true;
     }
-    ((t, k, p), contributed)
+    if let Some(x) = found.repeat_penalty {
+        if valid_repeat_penalty(x) {
+            current.repeat_penalty = x;
+            contributed = true;
+        } else {
+            tracing::warn!(
+                "ignoring the model's recommended sampling.repeat_penalty = {x} ({layer}): must be finite and > 0 with a finite reciprocal",
+            );
+        }
+    }
+    if let Some(x) = found.repeat_last_n {
+        if x <= MAX_REPEAT_LAST_N {
+            current.repeat_last_n = x;
+            contributed = true;
+        } else {
+            tracing::warn!(
+                "ignoring the model's recommended sampling.repeat_last_n = {x} ({layer}): must be at most {MAX_REPEAT_LAST_N}",
+            );
+        }
+    }
+    contributed
 }
 
 /// Fold the model's recommended sampling (see [`model_sampling_defaults`]) into the config the
@@ -191,7 +232,7 @@ pub fn apply_model_sampling_defaults(
         );
         SamplingHeader::default()
     });
-    let (t, k, p, src) = model_sampling_defaults(gguf, &header);
+    let resolved = model_sampling_defaults(gguf, &header);
     let unapplied = &header.unapplied;
     if !unapplied.is_empty() {
         tracing::warn!(
@@ -202,19 +243,43 @@ pub fn apply_model_sampling_defaults(
     }
     let mut out = (**cfg).clone();
     if !specified.is_path_set("sampling.temp") {
-        out.sampling.temp = t;
+        out.sampling.temp = resolved.temp;
     }
     if !specified.is_path_set("sampling.top_k") {
-        out.sampling.top_k = k;
+        out.sampling.top_k = resolved.top_k;
     }
     if !specified.is_path_set("sampling.top_p") {
-        out.sampling.top_p = p;
+        out.sampling.top_p = resolved.top_p;
+    }
+    if !specified.is_path_set("sampling.min_p") {
+        out.sampling.min_p = resolved.min_p;
+    }
+    if !specified.is_path_set("sampling.repeat_penalty") {
+        out.sampling.repeat_penalty = resolved.repeat_penalty;
+    }
+    if !specified.is_path_set("sampling.repeat_last_n") {
+        out.sampling.repeat_last_n = resolved.repeat_last_n;
+    }
+    let mut extras = String::new();
+    if out.sampling.min_p > 0.0 {
+        let _ =
+            std::fmt::Write::write_fmt(&mut extras, format_args!(" min_p={}", out.sampling.min_p));
+    }
+    if out.sampling.repeat_penalty != 1.0 || out.sampling.repeat_last_n != 64 {
+        let _ = std::fmt::Write::write_fmt(
+            &mut extras,
+            format_args!(
+                " repeat_penalty={} repeat_last_n={}",
+                out.sampling.repeat_penalty, out.sampling.repeat_last_n
+            ),
+        );
     }
     tracing::info!(
-        "[sampling: temp={} top_k={} top_p={} ({src}); --temp/--top-k/--top-p to override]",
+        "[sampling: temp={} top_k={} top_p={}{extras} ({}); --temp/--top-k/--top-p to override]",
         out.sampling.temp,
         out.sampling.top_k,
         out.sampling.top_p,
+        resolved.source,
     );
     Arc::new(out)
 }

@@ -262,8 +262,9 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     // record-once-replay decision. Read once, above the loop.
     let prof_dec = ec.prof.stages;
 
+    let embed_dim = c.embed_out_dim();
     let mut embed_acc = match &embed {
-        Some(tap) => Some(EmbedAccum::new(tap.pooling, ne, prompt.len())?),
+        Some(tap) => Some(EmbedAccum::new(tap.pooling, embed_dim, prompt.len())?),
         None => None,
     };
     let is_embed = embed_acc.is_some();

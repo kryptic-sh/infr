@@ -26,17 +26,24 @@ pub struct Penalties {
 }
 
 impl Penalties {
-    pub(crate) fn resolve(req: Option<&RequestCtx>) -> Option<Self> {
-        let r = req.map(RequestCtx::sampling)?;
-        if !r.patches_logits() {
+    pub(crate) fn resolve(
+        req: Option<&RequestCtx>,
+        cfg: &infr_core::config::SamplingCfg,
+    ) -> Option<Self> {
+        let bias = req.map_or_default(|r| r.sampling().logit_bias.clone());
+        let eff = match req {
+            Some(r) => r.sampling().resolve_penalties(cfg),
+            None => super::request::EffectivePenalties::from_cfg(cfg),
+        };
+        if !eff.is_active() && bias.is_empty() {
             return None;
         }
         Some(Self {
-            bias: r.logit_bias.clone(),
-            presence: r.presence_penalty,
-            frequency: r.frequency_penalty,
-            repeat: r.repeat_penalty,
-            last_n: r.repeat_last_n,
+            bias,
+            presence: eff.presence,
+            frequency: eff.frequency,
+            repeat: eff.repeat,
+            last_n: eff.last_n,
             counts: std::collections::HashMap::new(),
             recent: std::collections::VecDeque::new(),
             repeat_counts: std::collections::HashMap::new(),

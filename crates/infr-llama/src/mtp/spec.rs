@@ -1363,7 +1363,7 @@ pub(super) fn generate_mtp_spec_core_with(
     let rng = crate::sampling::resolve_seed(req, &ec.sampling);
     let draft_rng = rngr::XorShift64::from_mixed(rng ^ 0x9E37_79B9_7F4A_7C15).state();
     let stochastic = sampler.temp > 0.0 && sampler.top_k != 1;
-    let mut penalties = crate::sampling::Penalties::resolve(req);
+    let mut penalties = crate::sampling::Penalties::resolve(req, &ec.sampling);
     let logprobs_top_n = req.and_then(|r| r.sampling().logprobs);
     let check_tight_margin = !stochastic && be.capabilities().name != "cpu-reference";
     let need_host_logits =

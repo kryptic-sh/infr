@@ -17,14 +17,14 @@ shader bodies.
   `logprobs` (`SpecChat` now honors `RequestCtx` `temperature`, `top_k`,
   `top_p`, `min_p`, `seed`, and cancellation), and `serve` refuses requests
   carrying unsupported fields (`refuse_seam_only_fields`, a 400); `infr run` has
-  no `--min-p`, which needs a `sampling.min_p` config key, its env and manifest
-  entries and the flag, and the GGUF's `general.sampling.min_p` is still ignored
-  (see `SamplingHeader::unapplied`). Returning several choices is feature work
-  nobody has asked for. `sample_from_dist` (MTP's draw over `truncated_dist`, id
-  order when `top_p` is 1) keeps the zero-draw shape `sample_logits` was fixed
-  for: a uniform of exactly 0 takes the lowest id with any mass. `top_k` is
-  still typed `Option<i64>`, so `"top_k": 40.0` or a string is a body-parse 400
-  that names no parameter, where `n` and `top_logprobs` now name theirs.
+  no `--min-p` CLI flag (though `sampling.min_p`, `INFR_MIN_P`, and GGUF
+  `general.sampling.min_p` now apply via `--set sampling.min_p=…` or
+  `INFR_MIN_P`). Returning several choices is feature work nobody has asked for.
+  `sample_from_dist` (MTP's draw over `truncated_dist`, id order when `top_p`
+  is 1) keeps the zero-draw shape `sample_logits` was fixed for: a uniform of
+  exactly 0 takes the lowest id with any mass. `top_k` is still typed
+  `Option<i64>`, so `"top_k": 40.0` or a string is a body-parse 400 that names
+  no parameter, where `n` and `top_logprobs` now name theirs.
   [`serve-json-mode-leftovers`](serve-json-mode-leftovers.md) records what JSON
   mode (`response_format`) left.
 - **Speculative `residual_dist` is quadratic in the support.** `dist_prob` is a

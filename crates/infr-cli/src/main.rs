@@ -2,7 +2,10 @@
 //! See docs/architecture.md "Product surface".
 
 use clap::{Parser, Subcommand};
-use infr_core::config::{Config, ConfigOverrides, PartialConfig, TEMPERATURE_RANGE, TOP_P_RANGE};
+use infr_core::config::{
+    Config, ConfigOverrides, MAX_REPEAT_LAST_N, MIN_P_RANGE, PartialConfig, TEMPERATURE_RANGE,
+    TOP_P_RANGE, valid_repeat_penalty,
+};
 use std::sync::Arc;
 
 mod backend;

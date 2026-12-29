@@ -157,13 +157,13 @@ pub(super) fn run_step(
     let at_frontier = pos + 1 == st.cur.len();
     // MTP h-tap (issue #33) or sequence embedding extraction: capture post-`output_norm` hidden
     // state on the requested step(s).
-    let want_h = match &st.embed {
-        Some(acc) => acc.wants_step(pos),
-        None => st.h_out.is_some() && is_decode && at_frontier,
+    let (want_h, h_dim) = match &st.embed {
+        Some(acc) => (acc.wants_step(pos), c.embed_out_dim()),
+        None => (st.h_out.is_some() && is_decode && at_frontier, ne),
     };
     let h_tap_buf = if want_h {
         Some(
-            be.alloc(ne * 4, BufferUsage::Readback)
+            be.alloc(h_dim * 4, BufferUsage::Readback)
                 .map_err(|e| anyhow!("{e}"))?,
         )
     } else {
@@ -198,6 +198,7 @@ pub(super) fn run_step(
                 gpu_sc: None,
                 dyn_sc_scale: false,
                 h_rows: usize::from(want_h),
+                h_embed: is_embed,
                 gpu_argmax: !is_embed && gpu_argmax,
                 gpu_sample: use_gpu_sample,
                 gpu_penalties: !is_embed && gpu_penalties,
@@ -319,7 +320,7 @@ pub(super) fn take_token<F: FnMut(u32)>(
     if let Some(acc) = st.embed.as_mut() {
         let pos = st.last_written.expect("run_step wrote last_written");
         if let Some(hb) = &ran.h_tap_buf {
-            let mut hrow = vec![0f32; ne];
+            let mut hrow = vec![0f32; c.embed_out_dim()];
             be.download(hb.as_ref(), bytemuck::cast_slice_mut(&mut hrow))
                 .map_err(|e| anyhow!("{e}"))?;
             acc.push_rows(&hrow, pos);

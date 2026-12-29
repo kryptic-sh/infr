@@ -39,20 +39,20 @@ fn request_sampling_carries_min_p_and_logit_bias() {
     assert!(!s.patches_logits());
 }
 
-/// `request_sampling` forwards `repeat_last_n` when set and keeps `RequestSampling::default`'s
-/// window (`64`) when absent; `repeat_last_n = 0` disables `repeat_penalty`.
+/// `request_sampling` forwards `repeat_last_n` when set and leaves it `None` (inheriting
+/// `SamplingCfg`) when absent; `repeat_last_n = 0` disables `repeat_penalty`.
 #[test]
-fn request_sampling_forwards_repeat_last_n_and_defaults_to_64() {
+fn request_sampling_forwards_repeat_last_n_and_leaves_absent_none() {
     let def = request_sampling(&infr_server::GenParams::default());
-    assert_eq!(def.repeat_last_n, 64);
+    assert_eq!(def.repeat_last_n, None);
 
     let custom = request_sampling(&infr_server::GenParams {
         repeat_penalty: Some(1.2),
         repeat_last_n: Some(256),
         ..Default::default()
     });
-    assert_eq!(custom.repeat_penalty, 1.2);
-    assert_eq!(custom.repeat_last_n, 256);
+    assert_eq!(custom.repeat_penalty, Some(1.2));
+    assert_eq!(custom.repeat_last_n, Some(256));
     assert!(custom.penalties_active());
 
     let disabled = request_sampling(&infr_server::GenParams {
@@ -60,7 +60,7 @@ fn request_sampling_forwards_repeat_last_n_and_defaults_to_64() {
         repeat_last_n: Some(0),
         ..Default::default()
     });
-    assert_eq!(disabled.repeat_last_n, 0);
+    assert_eq!(disabled.repeat_last_n, Some(0));
     assert!(!disabled.penalties_active());
 }
 

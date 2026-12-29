@@ -18,6 +18,7 @@ pub(super) struct TailCtx<'a> {
     pub(super) eps: f32,
     pub(super) logits_rows: usize,
     pub(super) h_rows: usize,
+    pub(super) h_embed: bool,
     pub(super) copy_logits_to_host: bool,
     pub(super) gpu_argmax: bool,
     pub(super) gpu_sample: bool,
@@ -187,6 +188,7 @@ pub(super) fn emit_lm_head(
         eps,
         logits_rows,
         h_rows,
+        h_embed,
         copy_logits_to_host,
         gpu_argmax,
         gpu_sample,
@@ -202,6 +204,8 @@ pub(super) fn emit_lm_head(
         w_out_norm_b,
         w_lm,
         hadamard,
+        hc_carry,
+        hc,
         ln_zero,
         ..
     } = *cx;
@@ -283,11 +287,14 @@ pub(super) fn emit_lm_head(
     };
     // Post-`output_norm` hidden-state tap (used by MTP `h_tap` and sequence embeddings). For
     // `gemma-embedding2`, `output.weight` (`w_lm`) projects from `n_embd` to `embed_out_dim`
-    // before pooling; everywhere else `h_out` is a plain Copy into a fresh Output.
+    // before pooling; for hyper-connection models whose `{arch}.embedding_length_out` matches
+    // `hc_mult * n_embd`, sequence embeddings read the uncollapsed hyper-connection streams
+    // (`hc.hcr[0]`) before `emit_hc_head`; otherwise `h_out` copies `lm_in` (truncating or
+    // zero-padding rows when `{arch}.embedding_length_out` differs from `n_embd`).
     let h_out = if h_rows > 0 {
-        let out_dim = c.embed_out_dim();
+        let out_dim = if h_embed { c.embed_out_dim() } else { ne };
         let ho = g.output(f32d(out_dim * h_rows));
-        if c.gemma_embedding2 {
+        if h_embed && c.gemma_embedding2 {
             let w_proj = w_lm.expect("gemma-embedding2 requires output.weight");
             let src = if h_rows < tail_rows {
                 let sl = g.internal(f32_2d(h_rows, ne));
@@ -311,13 +318,61 @@ pub(super) fn emit_lm_head(
                 out_f: out_dim as u32,
                 w_off: 0,
             });
-        } else {
+        } else if h_embed
+            && (c.deepseek4 || c.qwen4exp || c.glm5_next || c.is_hy_v4_core())
+            && !hc_carry
+            && c.hc_mult > 1
+            && out_dim == hc.hcw
+        {
+            g.push(Op::Copy {
+                src: hc.hcr[0],
+                src_off: ((batch - h_rows) * out_dim) as u32,
+                dst: ho,
+                dst_off: 0,
+                n: (out_dim * h_rows) as u32,
+            });
+        } else if out_dim == ne {
             g.push(Op::Copy {
                 src: lm_in,
                 src_off: ((tail_rows - h_rows) * ne) as u32,
                 dst: ho,
                 dst_off: 0,
                 n: (ne * h_rows) as u32,
+            });
+        } else if out_dim < ne {
+            g.push(Op::CopyStrided {
+                src: lm_in,
+                src_off: ((tail_rows - h_rows) * ne) as u32,
+                src_stride: ne as u32,
+                dst: ho,
+                dst_off: 0,
+                dst_stride: out_dim as u32,
+                rows: h_rows as u32,
+                n: out_dim as u32,
+            });
+        } else {
+            g.push(Op::CopyStrided {
+                src: lm_in,
+                src_off: ((tail_rows - h_rows) * ne) as u32,
+                src_stride: ne as u32,
+                dst: ho,
+                dst_off: 0,
+                dst_stride: out_dim as u32,
+                rows: h_rows as u32,
+                n: ne as u32,
+            });
+            let pad = out_dim - ne;
+            let zeros = g.input(f32d(pad));
+            step_f32.push((zeros, vec![0.0f32; pad]));
+            g.push(Op::CopyStrided {
+                src: zeros,
+                src_off: 0,
+                src_stride: 0,
+                dst: ho,
+                dst_off: ne as u32,
+                dst_stride: out_dim as u32,
+                rows: h_rows as u32,
+                n: pad as u32,
             });
         }
         Some(ho)

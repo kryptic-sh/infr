@@ -243,20 +243,29 @@ GPU dropped hung the process forever with one core spinning
 detect about dropped work is in
 [`bounded-gpu-waits-unverified`](backlog/bounded-gpu-waits-unverified.md).
 
-**`[sampling]`** — `temp` (0 = greedy), `top_k`, `top_p`, `seed`, `max_new`,
-`ignore_eos`, `think` (whether the model reasons; a chat request can
+**`[sampling]`** — `temp` (0 = greedy), `top_k`, `top_p`, `min_p` (`INFR_MIN_P`,
+default `0.0`), `repeat_penalty` (`INFR_REPEAT_PENALTY`, default `1.0`),
+`repeat_last_n` (`INFR_REPEAT_LAST_N`, default `64`, `0` disables
+`repeat_penalty`), `frequency_penalty` (`INFR_FREQUENCY_PENALTY`, default
+`0.0`), `presence_penalty` (`INFR_PRESENCE_PENALTY`, default `0.0`), `seed`,
+`max_new`, `ignore_eos`, `think` (whether the model reasons; a chat request can
 [say otherwise](server.md#reasoning-per-request)). **Provenance matters here**:
-`infr run` / `infr serve` fill `temp` / `top_k` / `top_p` / `max_new` from the
-model's own recommended sampling (an arch-family table, then any
-`generation_config.json` beside the model, then the GGUF's own
-`general.sampling.*` keys, the last one winning) only for knobs that **no layer
-specified**. Putting `temp` in your config file pins it and suppresses that
-fallback. The `Config` defaults, which library callers get, are greedy:
-`temp = 0.0`, `top_k = 20`, `top_p = 0.95`, `max_new = 2048`. On `serve` these
-are the server defaults — a per-request OpenAI `temperature`/`top_p` still
-overrides them. Accepted ranges, checked after all layers are merged (file,
-`INFR_*`, flags and `--set`) and the same as the server's request check: `temp`
-0 to 2, `top_p` 0 to 1, both ends included. A `NaN`, an infinity or a value
+`infr run` / `infr serve` fill `temp` / `top_k` / `top_p` / `min_p` /
+`repeat_penalty` / `repeat_last_n` / `max_new` from the model's own recommended
+sampling (an arch-family table, then any `generation_config.json` beside the
+model, then the GGUF's own `general.sampling.*` keys — `temp`, `top_k`, `top_p`,
+`min_p`, `penalty_repeat`, `penalty_last_n` — the last one winning) only for
+knobs that **no layer specified**. Putting `temp` in your config file pins it
+and suppresses that fallback. The `Config` defaults, which library callers get,
+are greedy: `temp = 0.0`, `top_k = 20`, `top_p = 0.95`, `min_p = 0.0`,
+`repeat_penalty = 1.0`, `repeat_last_n = 64`, `frequency_penalty = 0.0`,
+`presence_penalty = 0.0`, `max_new = 2048`. On `serve` these are the server
+defaults — a per-request OpenAI `temperature`/`top_p`/`min_p`/penalty field
+still overrides them. Accepted ranges, checked after all layers are merged
+(file, `INFR_*`, flags and `--set`) and the same as the server's request check:
+`temp` 0 to 2, `top_p` 0 to 1, `min_p` 0 to 1, `frequency_penalty` and
+`presence_penalty` -2 to 2, `repeat_penalty` finite and > 0 with finite
+reciprocal, `repeat_last_n` 0 to `2147483647`. A `NaN`, an infinity or a value
 outside the range is a startup error naming the key:
 ``config `sampling.temp`: must be between 0 and 2, got NaN``.
 

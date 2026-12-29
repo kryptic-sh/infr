@@ -206,6 +206,7 @@ fn build_decode_scale_stats(be: &infr_cpu::CpuBackend, g: &Gguf, cfg: &Config) -
             gpu_sc: None,
             dyn_sc_scale: false,
             h_rows: 0,
+            h_embed: false,
             gpu_argmax: false,
             gpu_sample: false,
             gpu_penalties: false,

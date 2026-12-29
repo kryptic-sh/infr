@@ -901,8 +901,8 @@ fn runner_seeds_repeat_penalty_from_full_prompt_including_cached_prefix() {
     //    prompt window, so step 0 penalizes it (~25 < ~35) and emits token 2.
     let mut slot = None;
     let repeat_4 = crate::sampling::RequestSampling {
-        repeat_penalty: 2.0,
-        repeat_last_n: 4,
+        repeat_penalty: Some(2.0),
+        repeat_last_n: Some(4),
         logit_bias: bias.clone(),
         ..Default::default()
     };
@@ -933,8 +933,8 @@ fn runner_seeds_repeat_penalty_from_full_prompt_including_cached_prefix() {
         run(
             &mut slot,
             crate::sampling::RequestSampling {
-                repeat_penalty: 2.0,
-                repeat_last_n: 2,
+                repeat_penalty: Some(2.0),
+                repeat_last_n: Some(2),
                 logit_bias: bias.clone(),
                 ..Default::default()
             },
@@ -949,8 +949,8 @@ fn runner_seeds_repeat_penalty_from_full_prompt_including_cached_prefix() {
         run(
             &mut slot,
             crate::sampling::RequestSampling {
-                repeat_penalty: 2.0,
-                repeat_last_n: 0,
+                repeat_penalty: Some(2.0),
+                repeat_last_n: Some(0),
                 logit_bias: bias.clone(),
                 ..Default::default()
             },
@@ -967,8 +967,8 @@ fn runner_seeds_repeat_penalty_from_full_prompt_including_cached_prefix() {
         run(
             &mut slot,
             crate::sampling::RequestSampling {
-                presence_penalty: 12.0,
-                frequency_penalty: 12.0,
+                presence_penalty: Some(12.0),
+                frequency_penalty: Some(12.0),
                 logit_bias: bias,
                 ..Default::default()
             },
@@ -1589,8 +1589,8 @@ fn settle_sampling_gates_gpu_penalties() {
     // Greedy + repeat_penalty on capable backend -> gpu_argmax + gpu_penalties, host None.
     let req_greedy = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
         temp: Some(0.0),
-        repeat_penalty: 1.2,
-        repeat_last_n: 3,
+        repeat_penalty: Some(1.2),
+        repeat_last_n: Some(3),
         ..Default::default()
     });
     let s = super::super::setup::settle_sampling(
@@ -1618,10 +1618,10 @@ fn settle_sampling_gates_gpu_penalties() {
         top_k: Some(0),
         top_p: Some(0.9),
         min_p: Some(0.05),
-        repeat_penalty: 1.15,
-        repeat_last_n: 64,
-        presence_penalty: 0.4,
-        frequency_penalty: 0.2,
+        repeat_penalty: Some(1.15),
+        repeat_last_n: Some(64),
+        presence_penalty: Some(0.4),
+        frequency_penalty: Some(0.2),
         ..Default::default()
     });
     let s = super::super::setup::settle_sampling(
@@ -1643,7 +1643,7 @@ fn settle_sampling_gates_gpu_penalties() {
     // Presence/frequency only (repeat_penalty == 1.0): seed_len == 0.
     let req_pf = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
         temp: Some(0.0),
-        presence_penalty: 0.5,
+        presence_penalty: Some(0.5),
         ..Default::default()
     });
     let s =
@@ -1656,7 +1656,7 @@ fn settle_sampling_gates_gpu_penalties() {
     // logit_bias forces host penalties and disables GPU sampling/argmax.
     let req_bias = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
         temp: Some(0.0),
-        repeat_penalty: 1.2,
+        repeat_penalty: Some(1.2),
         logit_bias: vec![(1, -2.0)],
         ..Default::default()
     });
@@ -1707,7 +1707,7 @@ fn settle_sampling_gates_gpu_penalties() {
 
     let req_lp = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
         temp: Some(0.0),
-        repeat_penalty: 1.2,
+        repeat_penalty: Some(1.2),
         logprobs: Some(5),
         ..Default::default()
     });
@@ -1722,7 +1722,7 @@ fn settle_sampling_gates_gpu_penalties() {
         temp: Some(0.8),
         top_k: Some(0),
         top_p: Some(1.0),
-        repeat_penalty: 1.2,
+        repeat_penalty: Some(1.2),
         ..Default::default()
     });
     let s = super::super::setup::settle_sampling(
@@ -1819,8 +1819,8 @@ fn chained_penalties_match_host_vulkan() {
     // 1. Greedy (`temp = 0`) + `repeat_penalty`: chained vs host.
     let greedy_rs = crate::sampling::RequestSampling {
         temp: Some(0.0),
-        repeat_penalty: 1.35,
-        repeat_last_n: 8,
+        repeat_penalty: Some(1.35),
+        repeat_last_n: Some(8),
         ..Default::default()
     };
     let (want_greedy, _) = run_case(
@@ -1896,10 +1896,10 @@ fn chained_penalties_match_host_vulkan() {
         top_p: Some(0.9),
         min_p: Some(0.05),
         seed: Some(CHAIN_DRAW_SEED),
-        repeat_penalty: 1.25,
-        repeat_last_n: 6,
-        presence_penalty: 0.6,
-        frequency_penalty: 0.3,
+        repeat_penalty: Some(1.25),
+        repeat_last_n: Some(6),
+        presence_penalty: Some(0.6),
+        frequency_penalty: Some(0.3),
         ..Default::default()
     };
     let (want_stoch_single, _) = run_case(
@@ -1966,10 +1966,10 @@ fn chained_penalties_overflow_matches_host_vulkan() {
         top_k: Some(0),
         top_p: Some(0.9),
         seed: Some(CHAIN_DRAW_SEED),
-        repeat_penalty: 1.25,
-        repeat_last_n: 6,
-        presence_penalty: 0.5,
-        frequency_penalty: 0.25,
+        repeat_penalty: Some(1.25),
+        repeat_last_n: Some(6),
+        presence_penalty: Some(0.5),
+        frequency_penalty: Some(0.25),
         ..Default::default()
     };
 

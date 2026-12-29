@@ -315,3 +315,191 @@ fn llama_embedding_cli_agrees_with_synthetic_qwen3_last_pooling_when_installed()
         "cosine similarity against llama-embedding too low: {dot}"
     );
 }
+
+#[test]
+fn embedding_length_out_sizes_causal_embeddings_while_keeping_logits_on_vocab() {
+    for (tag, out_dim, pooling_raw, pooling) in [
+        ("embed-out-narrow-last", Q35_NE / 2, 3, PoolingType::Last),
+        ("embed-out-wide-mean", Q35_NE * 2, 1, PoolingType::Mean),
+        ("embed-out-wide-cls", Q35_NE + 4, 2, PoolingType::Cls),
+    ] {
+        let mut spec = qwen3_embed_model(Some(pooling_raw), false);
+        spec.meta.push((
+            "qwen3.embedding_length_out".into(),
+            Meta::U32(out_dim as u32),
+        ));
+        let tmp = TempGguf::write(tag, &spec);
+        let model = load_cpu(&tmp, |ec: &mut EngineConfig| {
+            ec.device.ubatch = Some(4);
+            ec.kernels.cpu.reference = true;
+        });
+        assert_eq!(model.config().n_embd, Q35_NE);
+        assert_eq!(model.config().n_embd_out, out_dim);
+        assert_eq!(model.config().embed_out_dim(), out_dim);
+        assert_eq!(model.config().lm_head_vocab(), Q35_VOCAB);
+
+        // Logits / generation still run with `[n_embd, vocab]` unaffected.
+        let logits = model.prefill_logits_cpu(&[1, 2, 3]).expect("logits");
+        assert_eq!(logits.len(), Q35_VOCAB);
+
+        for tokens in [vec![1], vec![1, 2, 3], vec![1, 2, 3, 4, 5, 6]] {
+            let got = model.embed_ids(&tokens).expect("embed_ids");
+            assert_eq!(got.len(), out_dim, "{tag} len={}", tokens.len());
+
+            // Independently verify against the unnormalized oracle hidden rows resized to
+            // `out_dim` (sliced or zero-padded) before pooling and L2 normalization.
+            let embd = std::sync::OnceLock::new();
+            let tok_embd = crate::seam::TokenEmbd::new(&embd, model.gguf(), model.config());
+            let (_logits, h) = crate::seam::verify_rows_cpu_with_h(
+                model.gguf(),
+                model.config(),
+                model.engine_cfg(),
+                tok_embd,
+                model.per_layer_embd(),
+                &tokens,
+            )
+            .expect("oracle rows");
+            let mut pooled = vec![0.0f64; out_dim];
+            let copy_n = Q35_NE.min(out_dim);
+            match pooling {
+                PoolingType::Last => {
+                    let row = &h[(tokens.len() - 1) * Q35_NE..];
+                    for (dst, &src) in pooled[..copy_n].iter_mut().zip(&row[..copy_n]) {
+                        *dst = f64::from(src);
+                    }
+                }
+                PoolingType::Mean => {
+                    for row in h.as_chunks::<Q35_NE>().0 {
+                        for (dst, &src) in pooled[..copy_n].iter_mut().zip(&row[..copy_n]) {
+                            *dst += f64::from(src);
+                        }
+                    }
+                    let inv = 1.0 / (tokens.len() as f64);
+                    for dst in &mut pooled {
+                        *dst *= inv;
+                    }
+                }
+                PoolingType::Cls => {
+                    for (dst, &src) in pooled[..copy_n].iter_mut().zip(&h[..copy_n]) {
+                        *dst = f64::from(src);
+                    }
+                }
+                other => panic!("unexpected pooling: {other:?}"),
+            }
+            let mut want: Vec<f32> = pooled.into_iter().map(|v| v as f32).collect();
+            l2_normalize(&mut want);
+            assert_vec_close(&got, &want, 1e-5);
+        }
+    }
+}
+
+/// When `hc_mult == 1` (`hc.hcw == n_embd`) and `{arch}.embedding_length_out` is unset (`0`),
+/// `h_embed` must copy post-`output_norm` `lm_in` rather than pre-`output_norm` `hc.hcr[0]`.
+#[test]
+fn hc_mult_one_without_embedding_length_out_reads_post_norm_lm_in() {
+    use super::super::f32d;
+    use super::super::scratch::HcScratch;
+    use super::super::tail::{TailCtx, emit_lm_head};
+    use infr_core::graph::{Graph, Op};
+    use infr_core::tensor::{DType, TensorDesc};
+
+    let build_tail = |mut cfg: crate::Config| {
+        let ne = cfg.n_embd;
+        let hcw = cfg.hc_mult * ne;
+        let mut g = Graph::new();
+        let hidden = g.internal(f32d(ne));
+        let hn = g.internal(f32d(ne));
+        let hcr0 = g.internal(f32d(hcw));
+        let w_out_norm = g.weight(TensorDesc::new(vec![ne], DType::F32));
+        let dummy = g.internal(f32d(1));
+        cfg.norm_eps = 1e-6;
+        let tail = TailCtx {
+            c: &cfg,
+            batch: 1,
+            start_pos: 0,
+            ne,
+            eps: cfg.norm_eps,
+            logits_rows: 0,
+            h_rows: 1,
+            h_embed: true,
+            copy_logits_to_host: false,
+            gpu_argmax: false,
+            gpu_sample: false,
+            gpu_penalties: None,
+            sampler: crate::sampling::Sampler::default(),
+            hidden,
+            hn,
+            res_bank: None,
+            res_cur: None,
+            output_res_score: None,
+            logits: None,
+            w_out_norm: Some(w_out_norm),
+            w_out_norm_b: None,
+            w_lm: None,
+            hadamard: &None,
+            hc_head: None,
+            q4_hc_head: None,
+            altup_unembd_proj: None,
+            hc_carry: false,
+            hc_ones: None,
+            ln_zero: None,
+            hc: HcScratch {
+                hcw,
+                hcr: [hcr0, dummy],
+                hc_normed: dummy,
+                hc_mixes: dummy,
+                hc_hmixes: dummy,
+                hc_pre: dummy,
+                hc_pre_prev: dummy,
+                hc_post: dummy,
+                hc_comb: dummy,
+                hc_lo: dummy,
+                hc_gate: dummy,
+                hc_inject: dummy,
+            },
+        };
+        let mut step_f32 = Vec::new();
+        let (h_out, _, _, _, _, _) = emit_lm_head(&mut g, &tail, &mut step_f32);
+        (g, h_out.expect("h_out"), hn, hcr0)
+    };
+
+    // hc_mult == 1 (hy_v4 / deepseek4), embedding_length_out unset (0): must read post-norm `hn`.
+    let hy1 = crate::Config {
+        hy_v4: true,
+        hc_mult: 1,
+        n_embd: 16,
+        n_embd_out: 0,
+        ..Default::default()
+    };
+    let (g1, ho1, hn1, hcr1) = build_tail(hy1);
+    let copy1 = g1
+        .ops
+        .iter()
+        .find_map(|op| match *op {
+            Op::Copy { src, dst, n, .. } if dst == ho1 => Some((src, n)),
+            _ => None,
+        })
+        .expect("h_out copy");
+    assert_eq!(copy1, (hn1, 16));
+    assert_ne!(copy1.0, hcr1);
+
+    // Contrast: hc_mult == 4 with embedding_length_out == 4 * n_embd taps uncollapsed `hcr[0]`.
+    let ds4 = crate::Config {
+        deepseek4: true,
+        hc_mult: 4,
+        n_embd: 16,
+        n_embd_out: 64,
+        ..Default::default()
+    };
+    let (g4, ho4, hn4, hcr4) = build_tail(ds4);
+    let copy4 = g4
+        .ops
+        .iter()
+        .find_map(|op| match *op {
+            Op::Copy { src, dst, n, .. } if dst == ho4 => Some((src, n)),
+            _ => None,
+        })
+        .expect("h_out copy");
+    assert_eq!(copy4, (hcr4, 64));
+    assert_ne!(copy4.0, hn4);
+}

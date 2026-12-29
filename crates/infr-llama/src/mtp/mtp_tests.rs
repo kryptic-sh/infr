@@ -1357,10 +1357,10 @@ fn mtp_request_ctx_penalties_logit_bias_logprobs_and_deterministic_seed() {
     // 2. Repetition + presence + frequency penalties in greedy mode must match plain CPU decode.
     let pen_sampling = RequestSampling {
         temp: Some(0.0),
-        repeat_penalty: 1.5,
-        repeat_last_n: 16,
-        presence_penalty: 0.8,
-        frequency_penalty: 0.4,
+        repeat_penalty: Some(1.5),
+        repeat_last_n: Some(16),
+        presence_penalty: Some(0.8),
+        frequency_penalty: Some(0.4),
         ..Default::default()
     };
     let req_pen_ref = RequestCtx::new(pen_sampling.clone());

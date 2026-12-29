@@ -6,21 +6,20 @@ use super::stops::ReplyStops;
 use super::*;
 
 /// Map the validated request params onto the seam's per-request sampling scope. An ABSENT request
-/// field stays `None`/neutral, so the decode loop keeps inheriting the CLI's `INFR_TEMP` /
-/// `INFR_TOP_K` / `INFR_TOP_P` defaults for it — only an EXPLICIT field overrides.
+/// field stays `None`, so the decode loop keeps inheriting the `SamplingCfg` defaults for it —
+/// only an EXPLICIT field overrides.
 pub(super) fn request_sampling(
     p: &infr_server::GenParams,
 ) -> infr_llama::sampling::RequestSampling {
-    let defaults = infr_llama::sampling::RequestSampling::default();
     infr_llama::sampling::RequestSampling {
         temp: p.temperature,
         top_k: p.top_k,
         top_p: p.top_p,
         seed: p.seed,
-        presence_penalty: p.presence_penalty.unwrap_or(defaults.presence_penalty),
-        frequency_penalty: p.frequency_penalty.unwrap_or(defaults.frequency_penalty),
-        repeat_penalty: p.repeat_penalty.unwrap_or(defaults.repeat_penalty),
-        repeat_last_n: p.repeat_last_n.unwrap_or(defaults.repeat_last_n),
+        presence_penalty: p.presence_penalty,
+        frequency_penalty: p.frequency_penalty,
+        repeat_penalty: p.repeat_penalty,
+        repeat_last_n: p.repeat_last_n,
         min_p: p.min_p,
         logit_bias: p.logit_bias.clone(),
         logprobs: p.logprobs.then_some(p.top_logprobs),

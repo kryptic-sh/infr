@@ -8,7 +8,9 @@ mod request;
 mod step_gate;
 
 pub(crate) use penalties::Penalties;
-pub use request::{RequestCtx, RequestSampling, UnsupportedSampling, abort_requested};
+pub use request::{
+    EffectivePenalties, RequestCtx, RequestSampling, UnsupportedSampling, abort_requested,
+};
 pub(crate) use step_gate::GatePass;
 pub use step_gate::StepGate;
 
@@ -51,8 +53,7 @@ impl Sampler {
             temp: cfg.temp,
             top_k: cfg.top_k,
             top_p: cfg.top_p,
-            // No `sampling.min_p` config key: off unless a request asks for it.
-            min_p: 0.0,
+            min_p: cfg.min_p,
         }
     }
 

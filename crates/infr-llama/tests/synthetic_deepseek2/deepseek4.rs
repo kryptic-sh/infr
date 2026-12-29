@@ -1484,6 +1484,45 @@ fn synthetic_deepseek4_derope_inverts_the_query_rope() {
     );
 }
 
+/// When `deepseek4.embedding_length_out` is set to `hc_mult * n_embd` (16384 on DeepSeek V4: the
+/// hyper-connection streams before `output_hc` collapses them), sequence embeddings are sized
+/// to `embedding_length_out` while logits stay sized by `vocab` / `n_embd`.
+#[test]
+fn synthetic_deepseek4_embedding_length_out_sizes_embeddings_not_logits() {
+    let d = dsv4_dims();
+    let hc_dim = d.hc_mult * d.n_embd;
+    let mut m = deepseek4_model();
+    m.meta.push((
+        "deepseek4.embedding_length_out".to_string(),
+        Meta::U32(hc_dim as u32),
+    ));
+
+    let tmp = TempGguf::write("ds4-embd-out", &m);
+    let model = infr_llama::SeamModel::load_with(
+        tmp.path(),
+        None,
+        std::sync::Arc::new(infr_llama::EngineConfig::default()),
+    )
+    .expect("load deepseek4 with embedding_length_out");
+    assert_eq!(model.config().n_embd, d.n_embd);
+    assert_eq!(model.config().n_embd_out, hc_dim);
+    assert_eq!(model.config().embed_out_dim(), hc_dim);
+    assert_eq!(model.config().lm_head_vocab(), d.vocab);
+
+    let logits = model.prefill_logits_cpu(PROMPT).expect("prefill logits");
+    assert_eq!(logits.len(), d.vocab);
+    assert!(logits.iter().all(|v| v.is_finite()));
+
+    let emb = model.embed_ids(PROMPT).expect("deepseek4 embed_ids");
+    assert_eq!(emb.len(), hc_dim);
+    let norm: f64 = emb.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
+    assert!((norm.sqrt() - 1.0).abs() < 1e-5, "not unit norm: {norm}");
+    assert!(
+        emb[d.n_embd..].iter().any(|&x| x != 0.0),
+        "expected uncollapsed hyper-connection stream components past n_embd"
+    );
+}
+
 /// The grouped output projection's `w_off`: **CPU vs Vulkan on the same file.** `o_group_count = 2`
 /// means group 1 reads `wo_a` rows `[o_lora_rank, 2*o_lora_rank)` through `Op::Linear::w_off`, and
 /// the fixture's `wo_a` is f32 — the dtype the Vulkan adapter refused a weight offset on until this

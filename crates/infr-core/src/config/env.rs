@@ -250,6 +250,11 @@ fn sampling(get: Get, p: &mut PartialSamplingCfg) -> Result<(), ConfigError> {
     p.temp = num(get, "INFR_TEMP")?;
     p.top_k = num(get, "INFR_TOP_K")?;
     p.top_p = num(get, "INFR_TOP_P")?;
+    p.min_p = num(get, "INFR_MIN_P")?;
+    p.repeat_penalty = num(get, "INFR_REPEAT_PENALTY")?;
+    p.repeat_last_n = num(get, "INFR_REPEAT_LAST_N")?;
+    p.frequency_penalty = num(get, "INFR_FREQUENCY_PENALTY")?;
+    p.presence_penalty = num(get, "INFR_PRESENCE_PENALTY")?;
     p.seed = opt_num(get, "INFR_SEED")?;
     p.max_new = num(get, "INFR_MAX_NEW")?;
     p.ignore_eos = switch(get, "INFR_IGNORE_EOS")?;

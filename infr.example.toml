@@ -71,6 +71,11 @@ ubatch_parallel = 256
 # temp = 0.6      # 0 = greedy/argmax
 # top_k = 40      # 0 = keep all
 # top_p = 0.95
+# min_p = 0.05    # 0.0 = off
+# repeat_penalty = 1.1    # 1.0 = off
+# repeat_last_n = 64      # 0 = disables repeat_penalty
+# frequency_penalty = 0.0 # -2.0..=2.0
+# presence_penalty = 0.0  # -2.0..=2.0
 # max_new = 2048
 
 # RNG seed. Default: unset = seeded from the clock (the CLI/diffusion paths use

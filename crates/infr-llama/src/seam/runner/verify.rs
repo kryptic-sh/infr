@@ -155,6 +155,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
             gpu_sc: None,
             dyn_sc_scale: false,
             h_rows: if want_h { m } else { 0 },
+            h_embed: false,
             gpu_argmax: gpu_verify_ids,
             gpu_sample: false,
             gpu_penalties: false,

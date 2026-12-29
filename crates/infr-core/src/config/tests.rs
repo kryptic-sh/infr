@@ -66,6 +66,11 @@ fn default_config_matches_documented_defaults() {
     assert_eq!(d.sampling.temp, 0.0);
     assert_eq!(d.sampling.top_k, 20);
     assert_eq!(d.sampling.top_p, 0.95);
+    assert_eq!(d.sampling.min_p, 0.0);
+    assert_eq!(d.sampling.repeat_penalty, 1.0);
+    assert_eq!(d.sampling.repeat_last_n, 64);
+    assert_eq!(d.sampling.frequency_penalty, 0.0);
+    assert_eq!(d.sampling.presence_penalty, 0.0);
     assert_eq!(d.sampling.seed, None);
     assert_eq!(d.sampling.max_new, 2048);
     // `Option` means "the user pinned it"; the 1024 / iGPU-adaptive chain stays at its site.
@@ -2399,6 +2404,71 @@ fn out_of_range_sampling_values_are_refused_from_every_layer() {
             "--set top_p {bad}: {msg}"
         );
     }
+    for bad in ["nan", "inf", "-inf", "-0.1", "1.5"] {
+        let msg = sampling_refusal(&[env_layer(&[("INFR_MIN_P", bad)])]);
+        assert!(msg.starts_with("sampling.min_p:"), "env min_p {bad}: {msg}");
+        let msg = sampling_refusal(&[file_layer(&format!("[sampling]\nmin_p = {bad}\n"))]);
+        assert!(
+            msg.starts_with("sampling.min_p:"),
+            "file min_p {bad}: {msg}"
+        );
+        let msg = sampling_refusal(&[cli_layer(&[&format!("sampling.min_p={bad}")])]);
+        assert!(
+            msg.starts_with("sampling.min_p:"),
+            "--set min_p {bad}: {msg}"
+        );
+    }
+    for (env, toml, dotted) in [
+        (
+            "INFR_FREQUENCY_PENALTY",
+            "frequency_penalty",
+            "sampling.frequency_penalty",
+        ),
+        (
+            "INFR_PRESENCE_PENALTY",
+            "presence_penalty",
+            "sampling.presence_penalty",
+        ),
+    ] {
+        for bad in ["nan", "inf", "-inf", "-2.5", "2.5"] {
+            let msg = sampling_refusal(&[env_layer(&[(env, bad)])]);
+            assert!(msg.starts_with(&format!("{dotted}:")), "{env} {bad}: {msg}");
+            let msg = sampling_refusal(&[file_layer(&format!("[sampling]\n{toml} = {bad}\n"))]);
+            assert!(
+                msg.starts_with(&format!("{dotted}:")),
+                "file {toml} {bad}: {msg}"
+            );
+            let msg = sampling_refusal(&[cli_layer(&[&format!("{dotted}={bad}")])]);
+            assert!(
+                msg.starts_with(&format!("{dotted}:")),
+                "--set {dotted} {bad}: {msg}"
+            );
+        }
+    }
+    for bad in ["nan", "inf", "-inf", "0.0", "-1.0", "1e-40"] {
+        let msg = sampling_refusal(&[env_layer(&[("INFR_REPEAT_PENALTY", bad)])]);
+        assert!(
+            msg.starts_with("sampling.repeat_penalty:"),
+            "env repeat_penalty {bad}: {msg}"
+        );
+        let msg = sampling_refusal(&[file_layer(&format!("[sampling]\nrepeat_penalty = {bad}\n"))]);
+        assert!(
+            msg.starts_with("sampling.repeat_penalty:"),
+            "file repeat_penalty {bad}: {msg}"
+        );
+        let msg = sampling_refusal(&[cli_layer(&[&format!("sampling.repeat_penalty={bad}")])]);
+        assert!(
+            msg.starts_with("sampling.repeat_penalty:"),
+            "--set repeat_penalty {bad}: {msg}"
+        );
+    }
+    let over = (crate::config::MAX_REPEAT_LAST_N as u64 + 1).to_string();
+    let msg = sampling_refusal(&[env_layer(&[("INFR_REPEAT_LAST_N", &over)])]);
+    assert!(msg.starts_with("sampling.repeat_last_n:"), "env: {msg}");
+    let msg = sampling_refusal(&[file_layer(&format!("[sampling]\nrepeat_last_n = {over}\n"))]);
+    assert!(msg.starts_with("sampling.repeat_last_n:"), "file: {msg}");
+    let msg = sampling_refusal(&[cli_layer(&[&format!("sampling.repeat_last_n={over}")])]);
+    assert!(msg.starts_with("sampling.repeat_last_n:"), "--set: {msg}");
 }
 
 /// The check runs on the merged value: a bad lower layer that a higher one overrides is fine, and
@@ -2416,10 +2486,43 @@ fn sampling_range_check_sees_the_merged_value() {
 /// The ends of each range are accepted, as the server accepts them, and so are the defaults.
 #[test]
 fn sampling_range_boundaries_load() {
-    let cfg = Config::resolve(&[env_layer(&[("INFR_TEMP", "2"), ("INFR_TOP_P", "0")])]).unwrap();
-    assert_eq!((cfg.sampling.temp, cfg.sampling.top_p), (2.0, 0.0));
-    let cfg = Config::resolve(&[file_layer("[sampling]\ntemp = 0.0\ntop_p = 1.0\n")]).unwrap();
-    assert_eq!((cfg.sampling.temp, cfg.sampling.top_p), (0.0, 1.0));
+    let cfg = Config::resolve(&[env_layer(&[
+        ("INFR_TEMP", "2"),
+        ("INFR_TOP_P", "0"),
+        ("INFR_MIN_P", "1"),
+        ("INFR_FREQUENCY_PENALTY", "-2"),
+        ("INFR_PRESENCE_PENALTY", "2"),
+        ("INFR_REPEAT_PENALTY", "1.1"),
+        ("INFR_REPEAT_LAST_N", "0"),
+    ])])
+    .unwrap();
+    assert_eq!(
+        (
+            cfg.sampling.temp,
+            cfg.sampling.top_p,
+            cfg.sampling.min_p,
+            cfg.sampling.frequency_penalty,
+            cfg.sampling.presence_penalty,
+            cfg.sampling.repeat_penalty,
+            cfg.sampling.repeat_last_n,
+        ),
+        (2.0, 0.0, 1.0, -2.0, 2.0, 1.1, 0)
+    );
+    let cfg = Config::resolve(&[file_layer(
+        "[sampling]\ntemp = 0.0\ntop_p = 1.0\nmin_p = 0.0\nfrequency_penalty = 2.0\npresence_penalty = -2.0\nrepeat_last_n = 2147483647\n",
+    )])
+    .unwrap();
+    assert_eq!(
+        (
+            cfg.sampling.temp,
+            cfg.sampling.top_p,
+            cfg.sampling.min_p,
+            cfg.sampling.frequency_penalty,
+            cfg.sampling.presence_penalty,
+            cfg.sampling.repeat_last_n,
+        ),
+        (0.0, 1.0, 0.0, 2.0, -2.0, crate::config::MAX_REPEAT_LAST_N)
+    );
     assert_eq!(Config::resolve(&[]).unwrap(), Config::default());
 }
 

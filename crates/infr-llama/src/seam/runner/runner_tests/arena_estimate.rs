@@ -737,6 +737,7 @@ fn build_model_graph_for_span(
         gpu_sc: None,
         dyn_sc_scale: false,
         h_rows: 0,
+        h_embed: false,
         gpu_argmax: !denoise && !is_prefill,
         gpu_sample: false,
         gpu_penalties: false,

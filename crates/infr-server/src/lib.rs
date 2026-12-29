@@ -57,7 +57,10 @@ use axum::{
 };
 use infr_chat::{ChatMessage, Delta, ToolCall};
 use infr_core::RequestCancelled;
-use infr_core::config::{Config, TEMPERATURE_RANGE, TOP_P_RANGE};
+use infr_core::config::{
+    Config, MAX_REPEAT_LAST_N, MIN_P_RANGE, PENALTY_RANGE, TEMPERATURE_RANGE, TOP_P_RANGE,
+    valid_repeat_penalty,
+};
 use serde::{Deserialize, Serialize};
 
 mod admit;

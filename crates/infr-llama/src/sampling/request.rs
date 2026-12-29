@@ -15,21 +15,21 @@ pub struct RequestSampling {
     /// Per-request RNG seed. `None` = the usual `INFR_SEED`/wall-clock seed.
     pub seed: Option<u64>,
     /// OpenAI `presence_penalty` (-2..2): flat subtraction for any token already generated
-    /// (generated tokens only, never prompt tokens).
-    pub presence_penalty: f32,
+    /// (generated tokens only, never prompt tokens). `None` = inherit the process default.
+    pub presence_penalty: Option<f32>,
     /// OpenAI `frequency_penalty` (-2..2): subtraction scaled by the token's generated count
-    /// (generated tokens only, never prompt tokens).
-    pub frequency_penalty: f32,
+    /// (generated tokens only, never prompt tokens). `None` = inherit the process default.
+    pub frequency_penalty: Option<f32>,
     /// llama.cpp `repeat_penalty` (1.0 = off): divides positive logits / multiplies negative ones
     /// for distinct tokens in the last [`repeat_last_n`](Self::repeat_last_n) tokens, seeded from
-    /// the prompt before decoding.
-    pub repeat_penalty: f32,
+    /// the prompt before decoding. `None` = inherit the process default.
+    pub repeat_penalty: Option<f32>,
     /// Window size for [`repeat_penalty`](Self::repeat_penalty) (`0` disables `repeat_penalty`;
     /// default `64`, matching llama.cpp). Does not window `presence_penalty` or
-    /// `frequency_penalty`.
-    pub repeat_last_n: usize,
+    /// `frequency_penalty`. `None` = inherit the process default.
+    pub repeat_last_n: Option<usize>,
     /// llama.cpp `min_p` (see [`Sampler::min_p`](super::Sampler::min_p)). `None` = inherit the
-    /// process default (off).
+    /// process default.
     pub min_p: Option<f32>,
     /// OpenAI `logit_bias`: `(token id, bias)` pairs added to the logits row before the penalties
     /// and before sampling, as llama.cpp's `logit_bias` sampler does. Empty = none.
@@ -38,6 +38,37 @@ pub struct RequestSampling {
     /// up to `n` most likely alternatives. `None` = no log probabilities. A request with
     /// `logprobs: true` and no `top_logprobs` sets `Some(20)`, matching llama.cpp.
     pub logprobs: Option<usize>,
+}
+
+/// Resolved penalty parameters: per-request overrides layered over [`infr_core::config::SamplingCfg`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectivePenalties {
+    pub presence: f32,
+    pub frequency: f32,
+    pub repeat: f32,
+    pub last_n: usize,
+}
+
+impl EffectivePenalties {
+    /// Resolve from the process config alone (when there is no [`RequestCtx`]).
+    pub fn from_cfg(cfg: &infr_core::config::SamplingCfg) -> Self {
+        Self {
+            presence: cfg.presence_penalty,
+            frequency: cfg.frequency_penalty,
+            repeat: cfg.repeat_penalty,
+            last_n: cfg.repeat_last_n,
+        }
+    }
+
+    /// Does `repeat_penalty` change anything? Not at `1.0`, nor with an empty window.
+    pub fn repeat_active(&self) -> bool {
+        self.repeat != 1.0 && self.last_n > 0
+    }
+
+    /// Whether any penalty is active.
+    pub fn is_active(&self) -> bool {
+        self.presence != 0.0 || self.frequency != 0.0 || self.repeat_active()
+    }
 }
 
 impl Default for RequestSampling {
@@ -52,10 +83,10 @@ impl Default for RequestSampling {
             top_k: None,
             top_p: None,
             seed: None,
-            presence_penalty: 0.0,
-            frequency_penalty: 0.0,
-            repeat_penalty: 1.0,
-            repeat_last_n: 64,
+            presence_penalty: None,
+            frequency_penalty: None,
+            repeat_penalty: None,
+            repeat_last_n: None,
             min_p: None,
             logit_bias: Vec::new(),
             logprobs: None,
@@ -64,18 +95,26 @@ impl Default for RequestSampling {
 }
 
 impl RequestSampling {
-    /// Any penalty actually active? One half of [`patches_logits`](Self::patches_logits), which
-    /// drives the decode loop's host-sampling fallback (penalties must mutate the logits row, which
-    /// the GPU-resident argmax/sample paths never download).
+    /// Layer these per-request penalty overrides over `cfg`.
+    pub fn resolve_penalties(&self, cfg: &infr_core::config::SamplingCfg) -> EffectivePenalties {
+        EffectivePenalties {
+            presence: self.presence_penalty.unwrap_or(cfg.presence_penalty),
+            frequency: self.frequency_penalty.unwrap_or(cfg.frequency_penalty),
+            repeat: self.repeat_penalty.unwrap_or(cfg.repeat_penalty),
+            last_n: self.repeat_last_n.unwrap_or(cfg.repeat_last_n),
+        }
+    }
+
+    /// Any penalty explicitly set on this request? One half of [`patches_logits`](Self::patches_logits).
     pub fn penalties_active(&self) -> bool {
-        self.presence_penalty != 0.0
-            || self.frequency_penalty != 0.0
+        self.presence_penalty.is_some_and(|p| p != 0.0)
+            || self.frequency_penalty.is_some_and(|p| p != 0.0)
             || self.repeat_penalty_active()
     }
 
     /// Does `repeat_penalty` change anything? Not at `1.0`, nor with an empty window.
     fn repeat_penalty_active(&self) -> bool {
-        self.repeat_penalty != 1.0 && self.repeat_last_n > 0
+        self.repeat_penalty.is_some_and(|p| p != 1.0) && self.repeat_last_n != Some(0)
     }
 
     /// Does this request rewrite the logits row before sampling — a penalty or a `logit_bias`?
@@ -105,9 +144,9 @@ impl RequestSampling {
             "min_p"
         } else if self.wants_logprobs() {
             "logprobs"
-        } else if self.presence_penalty != 0.0 {
+        } else if self.presence_penalty.is_some_and(|p| p != 0.0) {
             "presence_penalty"
-        } else if self.frequency_penalty != 0.0 {
+        } else if self.frequency_penalty.is_some_and(|p| p != 0.0) {
             "frequency_penalty"
         } else if self.repeat_penalty_active() {
             "repeat_penalty"

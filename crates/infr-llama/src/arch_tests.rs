@@ -59,7 +59,7 @@ fn a_header_peek_passes_over_a_file_infr_does_not_read() {
     let unread = Scratch::new("version", &bytes);
     let header = sampling_header(&unread.0).expect("passes");
     assert_eq!(header.arch, None);
-    assert_eq!(header.declared, (None, None, None));
+    assert_eq!(header.declared, DeclaredSampling::default());
     assert!(header.unapplied.is_empty());
     assert!(!crate::mtp::has_mtp_head(&unread.0).expect("passes"));
 }

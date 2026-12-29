@@ -1127,12 +1127,10 @@ impl Config {
         } else {
             0
         };
-        let n_embd_out = if gemma_embedding2 {
-            cx.opt_number("embedding_length_out")?
-        } else if gemma4_assistant {
+        let n_embd_out = if gemma4_assistant {
             cx.req_dim("embedding_length_out")?
         } else {
-            0
+            cx.opt_number("embedding_length_out")?
         };
         let (dense_2_feat_out, dense_3_feat_in) = if gemma_embedding {
             let d2_in = cx.opt_number("dense_2_feat_in")?;

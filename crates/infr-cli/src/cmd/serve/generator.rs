@@ -57,7 +57,7 @@ impl SeamGenerator {
     ) -> anyhow::Result<Self> {
         let model_cfg = model.render_model().config();
         let vocab = model_cfg.vocab;
-        let embd_dim = model_cfg.n_embd;
+        let embd_dim = model_cfg.embed_out_dim();
         let pooling_ok = !matches!(
             model_cfg.pooling_type,
             Some(infr_llama::PoolingType::None | infr_llama::PoolingType::Rank)
@@ -158,7 +158,7 @@ impl ParallelGenerator {
     ) -> anyhow::Result<Self> {
         let model_cfg = engine.model().config();
         let vocab = model_cfg.vocab;
-        let embd_dim = model_cfg.n_embd;
+        let embd_dim = model_cfg.embed_out_dim();
         let embeds = !model_cfg.diffusion_gemma
             && !matches!(
                 model_cfg.pooling_type,

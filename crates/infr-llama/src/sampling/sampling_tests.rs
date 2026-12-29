@@ -316,10 +316,10 @@ fn cancel_only_strips_request_overrides_and_keeps_cancel_state() {
             top_k: Some(40),
             top_p: Some(0.9),
             seed: Some(123),
-            presence_penalty: 0.5,
-            frequency_penalty: 0.25,
-            repeat_penalty: 1.2,
-            repeat_last_n: 32,
+            presence_penalty: Some(0.5),
+            frequency_penalty: Some(0.25),
+            repeat_penalty: Some(1.2),
+            repeat_last_n: Some(32),
             min_p: Some(0.05),
             logit_bias: vec![(1, 2.0)],
             logprobs: Some(5),
@@ -404,14 +404,54 @@ fn per_sequence_rng_is_reproducible_under_interleaving() {
 /// stay on the untouched GPU-sampled hot path (`None`) even while another sequence has them on.
 #[test]
 fn penalties_are_per_sequence() {
+    let def = infr_core::config::SamplingCfg::default();
     let plain = RequestCtx::new(RequestSampling::default());
     let penalized = RequestCtx::new(RequestSampling {
-        repeat_penalty: 1.5,
+        repeat_penalty: Some(1.5),
         ..Default::default()
     });
-    assert!(Penalties::resolve(Some(&plain)).is_none());
-    assert!(Penalties::resolve(Some(&penalized)).is_some());
-    assert!(Penalties::resolve(None).is_none());
+    assert!(Penalties::resolve(Some(&plain), &def).is_none());
+    assert!(Penalties::resolve(Some(&penalized), &def).is_some());
+    assert!(Penalties::resolve(None, &def).is_none());
+}
+
+/// Engine-wide `SamplingCfg` supplies `min_p` and penalties when no request overrides them, and
+/// explicit request fields win over the engine defaults.
+#[test]
+fn sampling_cfg_supplies_min_p_and_penalties_under_request_overrides() {
+    let cfg = infr_core::config::SamplingCfg {
+        min_p: 0.08,
+        repeat_penalty: 1.25,
+        repeat_last_n: 16,
+        frequency_penalty: 0.4,
+        presence_penalty: 0.2,
+        ..Default::default()
+    };
+
+    assert_eq!(Sampler::from_cfg(&cfg).min_p, 0.08);
+    assert_eq!(Sampler::resolve(None, &cfg).min_p, 0.08);
+    let override_min_p = RequestCtx::new(RequestSampling {
+        min_p: Some(0.0),
+        ..Default::default()
+    });
+    assert_eq!(Sampler::resolve(Some(&override_min_p), &cfg).min_p, 0.0);
+
+    let mut from_cfg = Penalties::resolve(None, &cfg).expect("cfg penalties active");
+    from_cfg.seed_prompt(&[1]);
+    from_cfg.observe(1);
+    let mut logits = vec![4.0, 4.0];
+    from_cfg.apply(&mut logits);
+    // Token 1: 4.0 / 1.25 - (0.2 + 0.4 * 1) = 3.2 - 0.6 = 2.6; token 0 untouched.
+    assert!((logits[0] - 4.0).abs() < 1e-6);
+    assert!((logits[1] - 2.6).abs() < 1e-5);
+
+    let disable_penalties = RequestCtx::new(RequestSampling {
+        repeat_penalty: Some(1.0),
+        frequency_penalty: Some(0.0),
+        presence_penalty: Some(0.0),
+        ..Default::default()
+    });
+    assert!(Penalties::resolve(Some(&disable_penalties), &cfg).is_none());
 }
 
 /// **Finding 1 — repeat penalty is per-DISTINCT-token, not per-occurrence.** llama.cpp's
@@ -421,11 +461,12 @@ fn penalties_are_per_sequence() {
 #[test]
 fn repeat_penalty_is_per_distinct_token_not_per_occurrence() {
     let ctx = RequestCtx::new(RequestSampling {
-        repeat_penalty: 2.0,
-        repeat_last_n: 64,
+        repeat_penalty: Some(2.0),
+        repeat_last_n: Some(64),
         ..Default::default()
     });
-    let mut p = Penalties::resolve(Some(&ctx)).expect("penalty active");
+    let mut p = Penalties::resolve(Some(&ctx), &infr_core::config::SamplingCfg::default())
+        .expect("penalty active");
     for _ in 0..3 {
         p.observe(5); // id 5 appears THREE times in the window
     }
@@ -444,11 +485,12 @@ fn repeat_penalty_is_per_distinct_token_not_per_occurrence() {
 #[test]
 fn repeat_penalty_seeds_from_prompt_window_and_rolls_out() {
     let ctx = RequestCtx::new(RequestSampling {
-        repeat_penalty: 2.0,
-        repeat_last_n: 3,
+        repeat_penalty: Some(2.0),
+        repeat_last_n: Some(3),
         ..Default::default()
     });
-    let mut p = Penalties::resolve(Some(&ctx)).expect("penalty active");
+    let mut p = Penalties::resolve(Some(&ctx), &infr_core::config::SamplingCfg::default())
+        .expect("penalty active");
     // Prompt has 5 tokens; window of 3 keeps only [2, 3, 4] (drops 0 and 1).
     p.seed_prompt(&[0, 1, 2, 3, 4]);
 
@@ -476,13 +518,14 @@ fn repeat_penalty_seeds_from_prompt_window_and_rolls_out() {
 #[test]
 fn presence_and_frequency_ignore_prompt_and_count_generated_tokens_only() {
     let ctx = RequestCtx::new(RequestSampling {
-        presence_penalty: 1.0,
-        frequency_penalty: 0.5,
-        repeat_penalty: 2.0,
-        repeat_last_n: 2,
+        presence_penalty: Some(1.0),
+        frequency_penalty: Some(0.5),
+        repeat_penalty: Some(2.0),
+        repeat_last_n: Some(2),
         ..Default::default()
     });
-    let mut p = Penalties::resolve(Some(&ctx)).expect("penalty active");
+    let mut p = Penalties::resolve(Some(&ctx), &infr_core::config::SamplingCfg::default())
+        .expect("penalty active");
     // Prompt repeats token 1 and ends with token 2; window of 2 holds [1, 2].
     p.seed_prompt(&[0, 1, 1, 2]);
 
@@ -519,13 +562,14 @@ fn presence_and_frequency_ignore_prompt_and_count_generated_tokens_only() {
 #[test]
 fn penalties_skip_ids_past_the_end_of_the_logits_row() {
     let ctx = RequestCtx::new(RequestSampling {
-        repeat_penalty: 2.0,
-        repeat_last_n: 64,
-        presence_penalty: 1.0,
-        frequency_penalty: 0.5,
+        repeat_penalty: Some(2.0),
+        repeat_last_n: Some(64),
+        presence_penalty: Some(1.0),
+        frequency_penalty: Some(0.5),
         ..Default::default()
     });
-    let mut p = Penalties::resolve(Some(&ctx)).expect("penalty active");
+    let mut p = Penalties::resolve(Some(&ctx), &infr_core::config::SamplingCfg::default())
+        .expect("penalty active");
     p.observe(1); // in range
     p.observe(4); // exactly one past the end of a 4-wide row
     p.observe(9_999); // far past the end
@@ -546,7 +590,8 @@ fn biased(bias: Vec<(u32, f32)>) -> Penalties {
         logit_bias: bias,
         ..Default::default()
     });
-    Penalties::resolve(Some(&ctx)).expect("a logit_bias must take the host path")
+    Penalties::resolve(Some(&ctx), &infr_core::config::SamplingCfg::default())
+        .expect("a logit_bias must take the host path")
 }
 
 /// The samplers the `logit_bias` tests draw with: greedy, the full-vocab paths (index order
@@ -640,21 +685,21 @@ fn seam_only_fields_are_refused_by_name() {
     for (s, param) in [
         (
             RequestSampling {
-                presence_penalty: 0.5,
+                presence_penalty: Some(0.5),
                 ..Default::default()
             },
             "presence_penalty",
         ),
         (
             RequestSampling {
-                frequency_penalty: -0.5,
+                frequency_penalty: Some(-0.5),
                 ..Default::default()
             },
             "frequency_penalty",
         ),
         (
             RequestSampling {
-                repeat_penalty: 1.1,
+                repeat_penalty: Some(1.1),
                 ..Default::default()
             },
             "repeat_penalty",
@@ -663,8 +708,8 @@ fn seam_only_fields_are_refused_by_name() {
         assert_eq!(r(s).unwrap_err().param, param);
     }
     let inactive = RequestSampling {
-        repeat_penalty: 1.1,
-        repeat_last_n: 0,
+        repeat_penalty: Some(1.1),
+        repeat_last_n: Some(0),
         ..Default::default()
     };
     assert_eq!(r(inactive), Ok(()));
@@ -688,7 +733,7 @@ fn logit_bias_alone_patches_the_row_on_the_host() {
         logit_bias: Vec::new(),
         ..Default::default()
     });
-    assert!(Penalties::resolve(Some(&none)).is_none());
+    assert!(Penalties::resolve(Some(&none), &infr_core::config::SamplingCfg::default()).is_none());
     let p = biased(vec![(1, 2.5)]);
     let mut row = vec![0.0f32; 4];
     p.apply(&mut row);
@@ -703,13 +748,14 @@ fn logit_bias_alone_patches_the_row_on_the_host() {
 #[test]
 fn logit_bias_applies_before_the_penalties() {
     let ctx = RequestCtx::new(RequestSampling {
-        repeat_penalty: 2.0,
-        repeat_last_n: 64,
-        presence_penalty: 0.5,
+        repeat_penalty: Some(2.0),
+        repeat_last_n: Some(64),
+        presence_penalty: Some(0.5),
         logit_bias: vec![(1, 10.0), (2, -100.0), (99, 5.0)],
         ..Default::default()
     });
-    let mut p = Penalties::resolve(Some(&ctx)).expect("active");
+    let mut p =
+        Penalties::resolve(Some(&ctx), &infr_core::config::SamplingCfg::default()).expect("active");
     p.observe(1);
     let mut row = vec![0.0f32, 2.0, f32::NEG_INFINITY, 4.0];
     p.apply(&mut row);
@@ -827,12 +873,13 @@ fn a_min_p_that_cuts_nothing_matches_min_p_zero_bit_for_bit() {
 fn penalties_keep_finite_logits_finite() {
     for repeat in [f32::MAX, f32::MIN_POSITIVE] {
         let ctx = RequestCtx::new(RequestSampling {
-            repeat_penalty: repeat,
-            repeat_last_n: 64,
-            frequency_penalty: 2.0,
+            repeat_penalty: Some(repeat),
+            repeat_last_n: Some(64),
+            frequency_penalty: Some(2.0),
             ..Default::default()
         });
-        let mut p = Penalties::resolve(Some(&ctx)).expect("penalty active");
+        let mut p = Penalties::resolve(Some(&ctx), &infr_core::config::SamplingCfg::default())
+            .expect("penalty active");
         for t in 0..3 {
             p.observe(t);
         }
@@ -848,10 +895,11 @@ fn penalties_keep_finite_logits_finite() {
     // carry, in either direction, on a token seen twice.
     for frequency in [-1e38f32, 1e38] {
         let ctx = RequestCtx::new(RequestSampling {
-            frequency_penalty: frequency,
+            frequency_penalty: Some(frequency),
             ..Default::default()
         });
-        let mut p = Penalties::resolve(Some(&ctx)).expect("penalty active");
+        let mut p = Penalties::resolve(Some(&ctx), &infr_core::config::SamplingCfg::default())
+            .expect("penalty active");
         for t in [0, 0, 1, 1, 2] {
             p.observe(t);
         }
@@ -1858,11 +1906,12 @@ fn sample_logits_picks_and_draws_as_the_reference_does() {
 #[test]
 fn repeat_penalty_duplicate_tokens_stay_penalized_until_last_copy_rolls_out() {
     let ctx = RequestCtx::new(RequestSampling {
-        repeat_penalty: 2.0,
-        repeat_last_n: 3,
+        repeat_penalty: Some(2.0),
+        repeat_last_n: Some(3),
         ..Default::default()
     });
-    let mut p = Penalties::resolve(Some(&ctx)).expect("penalty active");
+    let mut p = Penalties::resolve(Some(&ctx), &infr_core::config::SamplingCfg::default())
+        .expect("penalty active");
     // Prompt window of 3 holds [1, 2, 1]: token 1 has multiplicity 2, token 2 has multiplicity 1.
     p.seed_prompt(&[0, 1, 2, 1]);
 

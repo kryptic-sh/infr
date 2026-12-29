@@ -268,8 +268,12 @@ pub(super) fn settle_sampling<'a>(
     // backend supports them and the request needs no host-only logit modification (`logit_bias`,
     // grammar constraint, `logprobs`). Otherwise they stay on the host (`Penalties::apply`), which
     // forces the host sampling path below.
+    let resolved_penalties = match req {
+        Some(r) => r.sampling().resolve_penalties(&ec.sampling),
+        None => crate::sampling::EffectivePenalties::from_cfg(&ec.sampling),
+    };
     let has_logit_bias = req.is_some_and(|r| !r.sampling().logit_bias.is_empty());
-    let penalties_active = req.is_some_and(|r| r.sampling().penalties_active());
+    let penalties_active = resolved_penalties.is_active();
     let host_penalize = has_logit_bias || (penalties_active && !caps.gpu_penalties);
     // `infr bench`'s llama-bench workload: the ids each decode step feeds, in place of the
     // sampled ones (`RequestCtx::with_decode_feed`). A grammar forces the tokens it emits, which a
@@ -315,19 +319,18 @@ pub(super) fn settle_sampling<'a>(
         && (gpu_argmax || gpu_sample)
         && caps.gpu_penalties)
         .then(|| {
-            let rs = req.expect("penalties_active implies req").sampling();
-            let seed_len = if rs.repeat_penalty != 1.0 && rs.repeat_last_n > 0 {
-                prompt.len().min(rs.repeat_last_n)
+            let seed_len = if resolved_penalties.repeat_active() {
+                prompt.len().min(resolved_penalties.last_n)
             } else {
                 0
             };
             DevicePenalties {
                 prompt_len: prompt.len() as u32,
                 seed_len: seed_len as u32,
-                last_n: rs.repeat_last_n as u32,
-                repeat: rs.repeat_penalty,
-                presence: rs.presence_penalty,
-                frequency: rs.frequency_penalty,
+                last_n: resolved_penalties.last_n as u32,
+                repeat: resolved_penalties.repeat,
+                presence: resolved_penalties.presence,
+                frequency: resolved_penalties.frequency,
                 hist_cap: (seed_len + max_new).max(1),
             }
         });
@@ -335,7 +338,7 @@ pub(super) fn settle_sampling<'a>(
     let mut penalties = if gpu_penalties.is_some() {
         None
     } else {
-        crate::sampling::Penalties::resolve(req)
+        crate::sampling::Penalties::resolve(req, &ec.sampling)
     };
     if let Some(p) = penalties.as_mut() {
         // Seed `repeat_penalty` from the FULL prompt slice (including any cached prefix `start`

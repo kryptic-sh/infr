@@ -527,7 +527,10 @@ pub struct Config {
     /// Declared or tokenizer-resolved mask token ID (`tokenizer.ggml.mask_token_id` or special
     /// mask token); `None` when undeclared on non-diffusion or unannotated synthetic models.
     pub mask_token: Option<u32>,
-    /// `gemma-embedding2`: `{arch}.embedding_length_out` (`0` = default `n_embd`).
+    /// `{arch}.embedding_length_out` (`0` = default `n_embd`). On `gemma-embedding2` this is
+    /// the projected `output.weight` width; on `gemma4-assistant` it is the required target
+    /// model `n_embd`; on other architectures (e.g. `deepseek4`), it sizes sequence-embedding
+    /// outputs while leaving logits sized by `vocab` / `n_embd`.
     pub n_embd_out: usize,
     /// `gemma-embedding`: `{arch}.dense_2_feat_out` (`0` = no `dense_2.weight`).
     pub dense_2_feat_out: usize,
@@ -1095,10 +1098,11 @@ impl Config {
         self.n_embd_per_layer > 0 && !self.gemma_embedding2
     }
 
-    /// Output hidden dimension written by `h_out` before post-pooling dense projections (`n_embd`
-    /// everywhere except `gemma-embedding2` when `{arch}.embedding_length_out > 0`).
+    /// Output hidden dimension written for sequence embeddings before post-pooling dense
+    /// projections (`{arch}.embedding_length_out` when set and not `gemma4-assistant`, otherwise
+    /// `n_embd`).
     pub fn embed_out_dim(&self) -> usize {
-        if self.gemma_embedding2 && self.n_embd_out > 0 {
+        if !self.gemma4_assistant && self.n_embd_out > 0 {
             self.n_embd_out
         } else {
             self.n_embd

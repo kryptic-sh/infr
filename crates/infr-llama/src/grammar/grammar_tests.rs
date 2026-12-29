@@ -104,7 +104,7 @@ fn forced_tool_named_like_a_policy_forces_that_tool() {
 /// A request's frequency penalty, as `infr serve` builds it.
 fn frequency_penalty(f: f32) -> crate::sampling::RequestCtx {
     crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
-        frequency_penalty: f,
+        frequency_penalty: Some(f),
         ..Default::default()
     })
 }
@@ -170,7 +170,8 @@ c: \"a\" | \"b\""
         "without a penalty greedy repeats `a`"
     );
     let ctx = frequency_penalty(1.0);
-    let mut p = crate::sampling::Penalties::resolve(Some(&ctx)).expect("penalty active");
+    let mut p = crate::sampling::Penalties::resolve(Some(&ctx), &Default::default())
+        .expect("penalty active");
     assert_eq!(
         run(Some(&mut p)),
         [a, b, a, b],
@@ -197,7 +198,8 @@ fn a_constrained_step_applies_logit_bias() {
             logit_bias: bias,
             ..Default::default()
         });
-        let mut p = crate::sampling::Penalties::resolve(Some(&ctx)).expect("bias active");
+        let mut p = crate::sampling::Penalties::resolve(Some(&ctx), &Default::default())
+            .expect("bias active");
         let env = build_tok_env(&tok, vocab, &[eos]).expect("tok env");
         let grammar = TopLevelGrammar::from_lark(
             "start: c c c c
@@ -274,7 +276,8 @@ fn forced_tokens_reach_the_penalty_state() {
     let grammar = TopLevelGrammar::from_lark("start: \"abab\"".to_string());
     let mut c = Constraint::new(env, grammar).expect("constraint");
     let ctx = frequency_penalty(1.0);
-    let mut p = crate::sampling::Penalties::resolve(Some(&ctx)).expect("penalty active");
+    let mut p = crate::sampling::Penalties::resolve(Some(&ctx), &Default::default())
+        .expect("penalty active");
     let greedy = crate::sampling::Sampler {
         temp: 0.0,
         top_k: 0,

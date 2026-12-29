@@ -523,3 +523,42 @@ fn a_derived_or_inherited_rope_width_is_named_by_the_keys_behind_it() {
         "gemma4.attention.key_length = 1048576",
     );
 }
+
+#[test]
+fn embedding_length_out_parses_on_non_gemma_models_without_changing_lm_head_shape() {
+    let bare = config_from_fixture("bounds-embd-out-bare", &arch_fixture("llama", DENSE))
+        .expect("llama without embedding_length_out");
+    assert_eq!(bare.n_embd_out, 0);
+    assert_eq!(bare.embed_out_dim(), bare.n_embd);
+
+    let mut ds4 = deepseek4(&[("embedding_length_out", Meta::U32(16384))]);
+    let cfg = config_from_fixture("bounds-dsv4-embd-out", &ds4).expect("valid deepseek4");
+    assert_eq!(cfg.n_embd_out, 16384);
+    assert_eq!(cfg.embed_out_dim(), 16384);
+    assert_eq!(cfg.lm_head_vocab(), cfg.vocab);
+    assert_eq!(cfg.effective_output_vocab(), cfg.vocab);
+    assert_eq!(
+        crate::seam::wshape::expected_weight_shape(&cfg, "output.weight"),
+        Some(vec![cfg.n_embd, cfg.vocab])
+    );
+
+    set(
+        &mut ds4,
+        "deepseek4",
+        &[("embedding_length_out", Meta::U64(1 << 32))],
+    );
+    refused(
+        "bounds-dsv4-embd-out-overflow",
+        &ds4,
+        "deepseek4.embedding_length_out = 4294967296 does not fit 32 bits",
+    );
+
+    let dense = with("llama", DENSE, &[("embedding_length_out", Meta::U32(48))]);
+    let cfg = config_from_fixture("bounds-llama-embd-out", &dense).expect("valid llama");
+    assert_eq!(cfg.n_embd_out, 48);
+    assert_eq!(cfg.embed_out_dim(), 48);
+    assert_eq!(
+        crate::seam::wshape::expected_weight_shape(&cfg, "output.weight"),
+        Some(vec![cfg.n_embd, cfg.vocab])
+    );
+}

@@ -618,12 +618,13 @@ fn build_denoise_plan(
             denoise: true,
             gpu_sc: mode.graph_sc(),
             dyn_sc_scale: dyn_sc,
-            h_rows: 0,                  // diffusion-gemma denoise never taps hidden states
-            gpu_argmax: false,          // denoise samples via the EB reducer, not Op::Argmax
-            gpu_sample: false,          // same
-            gpu_penalties: false,       // same
+            h_rows: 0, // diffusion-gemma denoise never taps hidden states
+            h_embed: false,
+            gpu_argmax: false, // denoise samples via the EB reducer, not Op::Argmax
+            gpu_sample: false, // same
+            gpu_penalties: false, // same
             copy_logits_to_host: false, // denoise binds sc_ping or direct Readback directly
-            use_ids: false,             // the canvas rows are soft-embeds, not token ids
+            use_ids: false,    // the canvas rows are soft-embeds, not token ids
             replay_only: false,
             mtp_verify: false, // DG denoise is never an MTP-verify batch
             span: None,        // the whole model in one graph

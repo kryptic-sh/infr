@@ -79,7 +79,10 @@ pub use load::{ConfigLayer, announce_file_diagnostics};
 pub use paging::{PagingCfg, PartialPagingCfg};
 pub use partial::{ConfigValue, SetPathError};
 pub use rope::{PartialRopeCfg, RopeCfg, RopeScaling, YarnOptIn};
-pub use sampling::{PartialSamplingCfg, SamplingCfg, TEMPERATURE_RANGE, TOP_P_RANGE};
+pub use sampling::{
+    MAX_REPEAT_LAST_N, MIN_P_RANGE, PENALTY_RANGE, PartialSamplingCfg, SamplingCfg,
+    TEMPERATURE_RANGE, TOP_P_RANGE, valid_repeat_penalty,
+};
 pub use serve::{PartialServeCfg, ServeCfg};
 pub use spec::{PartialSpecCfg, SpecCfg};
 pub use tune::{TuneEntry, TuneLevel, TuneMap};

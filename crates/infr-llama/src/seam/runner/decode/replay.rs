@@ -124,6 +124,7 @@ pub(super) fn record_plan<'a>(cx: &DecodeCx<'a, '_>) -> AResult<Option<Replay<'a
             gpu_sc: None,
             dyn_sc_scale: false,
             h_rows: 0,
+            h_embed: false,
             gpu_argmax,
             gpu_sample,
             gpu_penalties,

@@ -320,7 +320,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Win back the native EXL3 path's prefill and decode dispatch cost](exl3-native-speed.md)
 - [The native EXL3 Vulkan path: what is left after S7d-3](exl3-vulkan-left.md)
 - [What the optional shared-layer K/V slice did NOT verify](gemma4-shared-kv-unverified.md)
-- [GGUF keys infr reads past](gguf-keys-not-applied.md)
 - [What a read of `infr-gguf` left open](gguf-loader-hardening.md)
 - [Hot model families: remaining real-GGUF, tolerance and iGPU checks](hot-models-real-file-checks.md)
 - [`hy_v4_flash` NextN and `DFlash2` draft path decision](hy-v4-flash-nextn-draft.md)

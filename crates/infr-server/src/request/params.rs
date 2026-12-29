@@ -86,9 +86,6 @@ const MAX_STOP_SEQUENCES: usize = 4;
 /// it grows, so their length is bounded.
 pub(super) const STOP_SEQUENCE_MAX_BYTES: usize = 4096;
 
-/// Upper bound for `repeat_last_n`, matching llama.cpp's signed 32-bit window size.
-const MAX_REPEAT_LAST_N: usize = i32::MAX as usize;
-
 impl GenParams {
     /// Validate + normalise the request's sampling fields. Out-of-range values are a 400, NEVER a
     /// silent clamp and never a panic (OpenAI's own ranges, and llama.cpp's for its extensions).
@@ -141,7 +138,7 @@ impl GenParams {
         let stop = parse_stop(req.stop.as_ref())?;
 
         if let Some(p) = req.repeat_penalty
-            && (!p.is_finite() || p <= 0.0 || !(1.0_f32 / p).is_finite())
+            && !valid_repeat_penalty(p)
         {
             return Err(ParamError {
                 param: "repeat_penalty",
@@ -167,11 +164,21 @@ impl GenParams {
             top_p: rng("top_p", req.top_p, *TOP_P_RANGE.start(), *TOP_P_RANGE.end())?,
             top_k,
             seed: req.seed,
-            presence_penalty: rng("presence_penalty", req.presence_penalty, -2.0, 2.0)?,
-            frequency_penalty: rng("frequency_penalty", req.frequency_penalty, -2.0, 2.0)?,
+            presence_penalty: rng(
+                "presence_penalty",
+                req.presence_penalty,
+                *PENALTY_RANGE.start(),
+                *PENALTY_RANGE.end(),
+            )?,
+            frequency_penalty: rng(
+                "frequency_penalty",
+                req.frequency_penalty,
+                *PENALTY_RANGE.start(),
+                *PENALTY_RANGE.end(),
+            )?,
             repeat_penalty: req.repeat_penalty,
             repeat_last_n,
-            min_p: rng("min_p", req.min_p, 0.0, 1.0)?,
+            min_p: rng("min_p", req.min_p, *MIN_P_RANGE.start(), *MIN_P_RANGE.end())?,
             logit_bias,
             logprobs,
             top_logprobs,

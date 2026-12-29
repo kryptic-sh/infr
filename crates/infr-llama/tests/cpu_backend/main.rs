@@ -556,6 +556,7 @@ fn cpu_backend_env_cfg_path_set_matches_left_out_filter() {
     let moved = |path: &str| match path {
         "device.dev" => "Vulkan7",
         "kernels.vulkan.force_wave64" => "1",
+        "kernels.vulkan.subgroup_width" => "32",
         "kernels.vulkan.coopmat" | "kernels.vulkan.f16" | "kernels.vulkan.i8_dot" => "0",
         "kernels.vulkan.tune" => "gemv_sg.rows=4",
         "kernels.vulkan.tuning.rows" => "0",

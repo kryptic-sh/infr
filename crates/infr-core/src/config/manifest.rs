@@ -109,13 +109,18 @@ knobs! {
     "INFR_GPU_WAIT_TIMEOUT_MS" => "device.gpu_wait_timeout_ms", Int,  Error,   "30000";
 
     // ── sampling ─────────────────────────────────────────────────────────────
-    "INFR_TEMP"       => "sampling.temp",       Float,  Error, "0.6";
-    "INFR_TOP_K"      => "sampling.top_k",      Int,    Error, "40";
-    "INFR_TOP_P"      => "sampling.top_p",      Float,  Error, "0.9";
-    "INFR_SEED"       => "sampling.seed",       Int,    Error, "42";
-    "INFR_MAX_NEW"    => "sampling.max_new",    Int,    Error, "256";
-    "INFR_IGNORE_EOS" => "sampling.ignore_eos", Switch, Error, "1";
-    "INFR_THINK"      => "sampling.think",      Switch, Error, "1";
+    "INFR_TEMP"              => "sampling.temp",              Float,  Error, "0.6";
+    "INFR_TOP_K"             => "sampling.top_k",             Int,    Error, "40";
+    "INFR_TOP_P"             => "sampling.top_p",             Float,  Error, "0.9";
+    "INFR_MIN_P"             => "sampling.min_p",             Float,  Error, "0.05";
+    "INFR_REPEAT_PENALTY"    => "sampling.repeat_penalty",    Float,  Error, "1.1";
+    "INFR_REPEAT_LAST_N"     => "sampling.repeat_last_n",     Int,    Error, "32";
+    "INFR_FREQUENCY_PENALTY" => "sampling.frequency_penalty", Float,  Error, "0.5";
+    "INFR_PRESENCE_PENALTY"  => "sampling.presence_penalty",  Float,  Error, "0.5";
+    "INFR_SEED"              => "sampling.seed",              Int,    Error, "42";
+    "INFR_MAX_NEW"           => "sampling.max_new",           Int,    Error, "256";
+    "INFR_IGNORE_EOS"        => "sampling.ignore_eos",        Switch, Error, "1";
+    "INFR_THINK"             => "sampling.think",             Switch, Error, "1";
 
     // ── kv ───────────────────────────────────────────────────────────────────
     "INFR_KV_TYPE_K"               => "kv.type_k",               Dtype,  Ignored, "q8_0";

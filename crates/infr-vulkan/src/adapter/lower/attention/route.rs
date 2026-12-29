@@ -476,20 +476,22 @@ fn flash_gate(
     // 30B pp8@16k). Planned here so `partials` sizes `flash_po`/`pm`/`pl` for the
     // resolved split count whenever the fold runs.
     let max_shared = env.max_shared;
-    let flash_fold =
-        if hd == crate::recorder::ATTN_FLASH_MAX_HD && crate::recorder::flash_warp_on(env.tuning) {
-            crate::recorder::flash_fold_plan(
-                env.tuning,
-                max_shared,
-                env.caps.compute_units,
-                rows,
-                nh,
-                nkv,
-                kv_len,
-            )
-        } else {
-            None
-        };
+    let hd256_flash = hd == crate::recorder::ATTN_FLASH_HD256_MAX_HD && env.tuning.flash_hd256;
+    let flash_fold = if (hd == crate::recorder::ATTN_FLASH_MAX_HD || hd256_flash)
+        && crate::recorder::flash_warp_on(env.tuning)
+    {
+        crate::recorder::flash_fold_plan(
+            env.tuning,
+            max_shared,
+            env.caps.compute_units,
+            rows,
+            nh,
+            nkv,
+            kv_len,
+        )
+    } else {
+        None
+    };
     let mpad = rows.div_ceil(64) * 64;
     let flash_row_gate = flash_prefill_admits(rows, nkv, kv_len, graph.mtp_verify, env.tuning);
     let flash_geom = flash_row_gate
@@ -519,20 +521,20 @@ fn flash_gate(
     } else {
         *scale
     };
-    // Only hd=128 has the staged/dequant-in-flash/BDA builds; other head dims
-    // (hd < 128, hd = 256) take the bound direct-read (`Off`) path.
+    // hd=128 has staged/dequant-in-flash/BDA builds; hd=256 has dequant-in-flash builds
+    // (`attn_flash_own_bm16_hd256_deq_*`) and bound direct-read (`Off`).
     let hd128 = hd == crate::recorder::ATTN_FLASH_MAX_HD;
-    let flash_deq_fmt = if hd128 {
-        flash_dequant_fmt(env.tuning, flash_geom, max_shared, kdt, vdt)
+    let flash_deq_fmt = if hd128 || hd256_flash {
+        flash_dequant_fmt(env.tuning, flash_geom, max_shared, hd, kdt, vdt)
     } else {
         None
     };
     // Coopmat prefill shmem-staging mode (Levers 2 & 5). Dequant wins over the pure-f16
-    // stage; both need the flash geometry and a device that fits the staged 32-row tile
-    // (33,152 B). `attn_flash.stage` stages the f16 KV (cache, or the prepass f16 scratch
-    // on a quant model) into shmem — the reuse experiment.
-    let flash_stage = if hd128 {
-        flash_stage_mode(env.tuning, flash_geom, max_shared, flash_deq_fmt)
+    // stage; f16 `Stage` exists only for hd=128.
+    let flash_stage = if let Some(dt) = flash_deq_fmt {
+        crate::recorder::FlashStage::Dequant(dt)
+    } else if hd128 {
+        flash_stage_mode(env.tuning, flash_geom, max_shared, None)
     } else {
         crate::recorder::FlashStage::Off
     };

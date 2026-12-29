@@ -125,9 +125,9 @@ use choose::{
 pub use choose_expert::moe_mmq_hi_ok;
 use choose_expert::{moe_mmq_desc, moe_mmq_tile_choice};
 pub use choose_prefill::{
-    FLASH_HD256_BM, flash_bm_checked, flash_fold_plan, flash_hd256_tile_shared_bytes,
-    flash_min_shared_bytes, flash_own_tile_shared_bytes, flash_reg_br, flash_tile_fits,
-    flash_tile_shared_bytes, flash_warp_on, resolve_flash_stage,
+    FLASH_HD256_BM, flash_bm_checked, flash_fold_plan, flash_hd256_deq_shared_bytes,
+    flash_hd256_tile_shared_bytes, flash_min_shared_bytes, flash_own_tile_shared_bytes,
+    flash_reg_br, flash_tile_fits, flash_tile_shared_bytes, flash_warp_on, resolve_flash_stage,
 };
 #[cfg(test)]
 pub use choose_prefill::{

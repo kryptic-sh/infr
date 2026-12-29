@@ -417,7 +417,7 @@ impl<'a> Recorder<'a> {
         }
         debug_assert!(!batched || (!k_q8 && !v_q8 && rows >= 2));
         let (mrows_sg, mrows_gqa, p1name, p1spv) =
-            self.attn_split_batched_build(batched, bda, nh, nkv, (p1name, p1spv));
+            self.attn_split_batched_build(batched, bda, nh, nkv, hd, (p1name, p1spv));
         let (fast, gqa) = self.attn_split_decode_build(SplitDecode {
             batched,
             bda,
@@ -515,6 +515,7 @@ impl<'a> Recorder<'a> {
         bda: bool,
         nh: usize,
         nkv: usize,
+        hd: usize,
         per_row: (&'static str, &'static [u32]),
     ) -> (u32, usize, &'static str, &'static [u32]) {
         let (p1name, p1spv) = per_row;
@@ -530,12 +531,13 @@ impl<'a> Recorder<'a> {
                 nkv,
                 self.be.max_shared_memory_bytes(),
                 mrows_sg,
+                hd,
             )
         } else {
             1
         };
         let (p1name, p1spv) = if batched {
-            crate::kernels::attn_mrows_kernel(mrows_gqa, bda, mrows_sg)
+            crate::kernels::attn_mrows_kernel(mrows_gqa, bda, mrows_sg, hd)
                 .expect("attn_mrows_gqa_heads returns a built count")
         } else {
             (p1name, p1spv)

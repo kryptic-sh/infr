@@ -64,6 +64,13 @@ pub const fn flash_hd256_tile_shared_bytes() -> u32 {
     flash_own_tile_shared_bytes(FLASH_HD256_BM)
 }
 
+/// Shared memory the hd=256 dequant-in-flash tile (`attn_flash_own_bm16_hd256_deq_*`) needs:
+/// `attn_flash_own`'s `BM = 16` tile without its per-subgroup `Vt` slab (`BM * 64` B) plus the
+/// 4,096 B `KVstg` staging slab (`16 * 524 + 4096 = 12,480` B — fits every 32 KiB device).
+pub const fn flash_hd256_deq_shared_bytes() -> u32 {
+    FLASH_HD256_BM * (crate::FLASH_OWN_SHARED_PER_ROW - 64) + FLASH_STAGE_SLAB_BYTES
+}
+
 /// Shared memory a `br`-row register-O flash tile (`attn_flash_reg`) needs.
 pub fn flash_reg_tile_shared_bytes(br: u32) -> u32 {
     br * crate::FLASH_REG_SHARED_PER_ROW
@@ -72,8 +79,9 @@ pub fn flash_reg_tile_shared_bytes(br: u32) -> u32 {
 /// The query-row tile `attention_prefill_flash` takes for `n` rows at head dim `hd` on a device
 /// with `shared` bytes of shared memory, or `None` when no tile for the chosen family fits
 /// `shared` (or `hd` has no tile):
-/// - `hd == 256`: always 16 for the dedicated `attn_flash_own_bm16_hd256` build (9,408 B), which
-///   exists only unstaged (`staged` returns `None`).
+/// - `hd == 256`: always 16 for the dedicated `attn_flash_own_bm16_hd256` builds — unstaged needs
+///   `flash_hd256_tile_shared_bytes()` (9,408 B), and staged dequant-in-flash (`-DSTAGE -DDEQUANT`)
+///   needs `flash_hd256_deq_shared_bytes()` (12,480 B).
 /// - `row_own` (`attn_flash_own`, unstaged): 16 for `n <= 16` (9,408 B), 64 for `n >= 64` when
 ///   `!force_bm32` and 37,632 B fits, else 32 if 18,816 B fits.
 /// - `staged` (`-DSTAGE` / `-DDEQUANT`): 64 for `n >= 64` when `!force_bm32` and 62,208 B fits,
@@ -89,7 +97,12 @@ pub fn flash_bm_checked(
     staged: bool,
 ) -> Option<u32> {
     if hd == crate::recorder::ATTN_FLASH_HD256_MAX_HD {
-        return (!staged && shared >= flash_hd256_tile_shared_bytes()).then_some(FLASH_HD256_BM);
+        let need = if staged {
+            flash_hd256_deq_shared_bytes()
+        } else {
+            flash_hd256_tile_shared_bytes()
+        };
+        return (shared >= need).then_some(FLASH_HD256_BM);
     }
     if hd > crate::recorder::ATTN_FLASH_MAX_HD {
         return None;

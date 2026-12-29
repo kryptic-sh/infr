@@ -983,6 +983,18 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_partial_mrows_c256_g2_bda_sg16"),
     unprofiled("attn_partial_mrows_c256_g4_sg16"),
     unprofiled("attn_partial_mrows_c256_g4_bda_sg16"),
+    unprofiled("attn_partial_mrows_c256_hd256"),
+    unprofiled("attn_partial_mrows_c256_hd256_bda"),
+    unprofiled("attn_partial_mrows_c256_hd256_g2"),
+    unprofiled("attn_partial_mrows_c256_hd256_g2_bda"),
+    unprofiled("attn_partial_mrows_c256_hd256_g4"),
+    unprofiled("attn_partial_mrows_c256_hd256_g4_bda"),
+    unprofiled("attn_partial_mrows_c256_hd256_sg16"),
+    unprofiled("attn_partial_mrows_c256_hd256_bda_sg16"),
+    unprofiled("attn_partial_mrows_c256_hd256_g2_sg16"),
+    unprofiled("attn_partial_mrows_c256_hd256_g2_bda_sg16"),
+    unprofiled("attn_partial_mrows_c256_hd256_g4_sg16"),
+    unprofiled("attn_partial_mrows_c256_hd256_g4_bda_sg16"),
     // DECODE-ONLY specialization of the split-K pass 1 (`attn_decode.comp`) — the same hd=128
     // f16-BDA inner loop `attn_partial_bda` runs, with every non-decode arm deleted so it fits 96
     // VGPRs instead of 120 and 2.75 KB of LDS instead of 4.75 KB. Bit-identical output (the

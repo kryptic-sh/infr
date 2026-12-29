@@ -409,7 +409,7 @@ fn flash_stage_modes_follow_tuning() {
     let staged_bm32 = flash_tile_shared_bytes(32, true);
     assert_eq!(staged_bm32, 33_152);
 
-    assert_eq!(flash_dequant_fmt(&def, true, k64, q4, q4), None);
+    assert_eq!(flash_dequant_fmt(&def, true, k64, 128, q4, q4), None);
     assert_eq!(flash_stage_mode(&def, true, k64, None), FlashStage::Off);
     assert!(!flash_kv_bda(&def, FlashStage::Off));
 
@@ -420,14 +420,17 @@ fn flash_stage_modes_follow_tuning() {
             "attn_flash.dequant=true,attn_flash.stage=true,attn_flash.kv_bda=true",
         )],
     );
-    assert_eq!(flash_dequant_fmt(&on, true, k64, q4, q4), Some(q4));
-    assert_eq!(flash_dequant_fmt(&on, false, k64, q4, q4), None);
-    assert_eq!(flash_dequant_fmt(&on, true, k64, q4, DType::Q4_1), None);
+    assert_eq!(flash_dequant_fmt(&on, true, k64, 128, q4, q4), Some(q4));
+    assert_eq!(flash_dequant_fmt(&on, false, k64, 128, q4, q4), None);
     assert_eq!(
-        flash_dequant_fmt(&on, true, k64, DType::Q8_0, DType::Q8_0),
+        flash_dequant_fmt(&on, true, k64, 128, q4, DType::Q4_1),
         None
     );
-    assert_eq!(flash_dequant_fmt(&on, true, k64, f16, f16), None);
+    assert_eq!(
+        flash_dequant_fmt(&on, true, k64, 128, DType::Q8_0, DType::Q8_0),
+        None
+    );
+    assert_eq!(flash_dequant_fmt(&on, true, k64, 128, f16, f16), None);
     assert_eq!(
         flash_stage_mode(&on, true, k64, Some(q4)),
         FlashStage::Dequant(q4)
@@ -435,13 +438,28 @@ fn flash_stage_modes_follow_tuning() {
     assert_eq!(flash_stage_mode(&on, true, k64, None), FlashStage::Stage);
     assert_eq!(flash_stage_mode(&on, false, k64, None), FlashStage::Off);
     // On a 32 KB device (and one byte below the 33,152 B staged BM=32 need), both
-    // dequant-in-flash and f16 staging are rejected so the adapter runs the f16 prepass and
-    // unstaged BM=32 (31,104 B). At exactly 33,152 B they are admitted.
+    // dequant-in-flash and f16 staging are rejected for hd=128 so the adapter runs the f16
+    // prepass and unstaged BM=32 (31,104 B). At exactly 33,152 B they are admitted.
     for small in [k32, staged_bm32 - 1] {
-        assert_eq!(flash_dequant_fmt(&on, true, small, q4, q4), None);
+        assert_eq!(flash_dequant_fmt(&on, true, small, 128, q4, q4), None);
         assert_eq!(flash_stage_mode(&on, true, small, None), FlashStage::Off);
     }
-    assert_eq!(flash_dequant_fmt(&on, true, staged_bm32, q4, q4), Some(q4));
+    assert_eq!(
+        flash_dequant_fmt(&on, true, staged_bm32, 128, q4, q4),
+        Some(q4)
+    );
+    // hd=256 dequant-in-flash needs 12,480 B (fits 32 KB devices).
+    let hd256_deq = crate::recorder::flash_hd256_deq_shared_bytes();
+    assert_eq!(hd256_deq, 12_480);
+    assert_eq!(
+        flash_dequant_fmt(&on, true, hd256_deq - 1, 256, q4, q4),
+        None
+    );
+    assert_eq!(
+        flash_dequant_fmt(&on, true, hd256_deq, 256, q4, q4),
+        Some(q4)
+    );
+    assert_eq!(flash_dequant_fmt(&on, true, k32, 256, q4, q4), Some(q4));
     assert_eq!(
         flash_stage_mode(&on, true, staged_bm32, None),
         FlashStage::Stage
@@ -1739,4 +1757,218 @@ fn hd64_deep_causal_prefill_with_sinks_takes_flash_not_split_k() {
         }
         _ => panic!("hd=64 deep causal prefill with sinks must take Tier::Flash, not Nonfa/SplitK"),
     }
+}
+
+/// `hd == 256` routing: GQA-folded small-M prefills (`flash_fold`), in-flash KV dequantization
+/// (`attn_flash.dequant` for Q4_0/Q4_1/Q5_0/Q5_1, skipping the f16 prepass while keeping Q8_0 on
+/// the prepass), and `attn_partial_mrows` (admitted under `Mode::Force`, kept off in `Mode::Auto`
+/// so RDNA3 avoids the `hd == 256` `mrows` register-spill regression).
+#[test]
+fn hd256_routes_flash_fold_dequant_and_forced_mrows() {
+    use super::super::lower::attention::{
+        AttnCall,
+        route::{AttnRouteEnv, Tier, static_route_with},
+    };
+    use infr_core::{
+        AttnMask, DType,
+        backend::{COOPMAT_TILE_16, Capabilities},
+        config::VulkanCfg,
+        graph::Graph,
+        tensor::TensorDesc,
+    };
+
+    let caps = Capabilities {
+        coopmat_f16: Some(COOPMAT_TILE_16),
+        compute_units: 96,
+        max_shared_memory_bytes: 64 * 1024,
+        ..Default::default()
+    };
+    let vk = VulkanCfg::default();
+    let route_one = |tuning: &crate::tuning::Tuning,
+                     rows: usize,
+                     kv_len: usize,
+                     nh: usize,
+                     nkv: usize,
+                     hd: usize,
+                     kdt: DType,
+                     vdt: DType,
+                     mask: AttnMask| {
+        let cap = kv_len + 256;
+        let mut g = Graph::new();
+        let q = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F16));
+        let kc = g.input(TensorDesc::new(vec![cap * nkv * hd], kdt));
+        let vc = g.input(TensorDesc::new(vec![cap * nkv * hd], vdt));
+        let dst = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+        let scale = 1.0 / (hd as f32).sqrt();
+        let env = AttnRouteEnv {
+            caps: &caps,
+            vk: &vk,
+            kv_inline_decode: false,
+            tuning,
+            max_shared: 64 * 1024,
+        };
+        let call = AttnCall {
+            q: &q,
+            k_cache: &kc,
+            v_cache: &vc,
+            dst: &dst,
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            pos: kv_len - rows,
+            scale: &scale,
+            mask: &mask,
+            k_q8: kdt == DType::Q8_0,
+            v_q8: vdt == DType::Q8_0,
+            cap: cap * nkv * hd,
+            att_cap_rows: cap,
+            fuse_q8: false,
+            sinks: None,
+        };
+        static_route_with(env, &g, &call)
+    };
+
+    // 1. GQA-folded flash prefill at hd=256 (rows = 4/8/16, nh = 16, nkv = 4, g = 4).
+    let mut fold_t = crate::tuning::tests::fixture_tuning("rx7900xtx-radv");
+    fold_t.flash_gqa_fold = true;
+    fold_t.flash_hd256 = true;
+    for (rows, want_bm) in [(4usize, 16u32), (8, 32), (16, 64)] {
+        let r = route_one(
+            &fold_t,
+            rows,
+            16_384,
+            16,
+            4,
+            256,
+            DType::F16,
+            DType::F16,
+            AttnMask::Causal,
+        );
+        match r.tier {
+            Tier::Flash(f) => {
+                let (bm, splits) = f
+                    .flash_fold
+                    .expect("hd=256 small-M GQA must activate flash_fold");
+                assert_eq!(bm, want_bm, "rows={rows}");
+                assert!(splits >= 1);
+            }
+            _ => panic!("rows={rows}: expected Tier::Flash with flash_fold"),
+        }
+    }
+    // With attn_flash.hd256=false, hd=256 must not take Tier::Flash.
+    fold_t.flash_hd256 = false;
+    let r_off = route_one(
+        &fold_t,
+        16,
+        16_384,
+        16,
+        2,
+        256,
+        DType::F16,
+        DType::F16,
+        AttnMask::Causal,
+    );
+    assert!(!matches!(r_off.tier, Tier::Flash(_)));
+
+    // 2. In-flash KV dequantization at hd=256 (Q4_0/Q4_1/Q5_0/Q5_1 skip f16 prepass; Q8_0 keeps it).
+    let mut deq_t = crate::tuning::tests::fixture_tuning("unknown");
+    deq_t.flash_dequant = true;
+    deq_t.flash_hd256 = true;
+    for dt in [DType::Q4_0, DType::Q4_1, DType::Q5_0, DType::Q5_1] {
+        let r = route_one(&deq_t, 128, 1024, 8, 2, 256, dt, dt, AttnMask::Causal);
+        assert!(!r.deq_k && !r.deq_v, "{dt:?}: must skip f16 prepass");
+        match r.tier {
+            Tier::Flash(f) => assert_eq!(f.flash_stage, crate::recorder::FlashStage::Dequant(dt)),
+            _ => panic!("{dt:?}: expected Tier::Flash Dequant"),
+        }
+    }
+    let r_q8 = route_one(
+        &deq_t,
+        128,
+        1024,
+        8,
+        2,
+        256,
+        DType::Q8_0,
+        DType::Q8_0,
+        AttnMask::Causal,
+    );
+    assert!(r_q8.deq_k && r_q8.deq_v, "Q8_0 keeps f16 prepass");
+    match r_q8.tier {
+        Tier::Flash(f) => assert_eq!(f.flash_stage, crate::recorder::FlashStage::Off),
+        _ => panic!("Q8_0 prepass at hd=256 still takes Tier::Flash Off"),
+    }
+
+    // 3. attn_partial_mrows at hd=256: Auto keeps hd<=128, Force admits hd=256 (and refuses hd=512).
+    let auto_t = crate::tuning::tests::fixture_tuning("unknown");
+    assert!(!batched_attn_ok(
+        16,
+        2,
+        256,
+        16_384,
+        usize::MAX,
+        false,
+        false,
+        false,
+        &auto_t
+    ));
+    let mut force_t = auto_t.clone();
+    force_t.attn_mrows_mode = crate::tuning::AttnMrowsMode::Force;
+    assert!(batched_attn_ok(
+        16,
+        2,
+        256,
+        16_384,
+        usize::MAX,
+        false,
+        false,
+        false,
+        &force_t
+    ));
+    assert!(!batched_attn_ok(
+        16,
+        2,
+        512,
+        16_384,
+        usize::MAX,
+        false,
+        false,
+        false,
+        &force_t
+    ));
+    assert!(!batched_attn_ok(
+        16,
+        2,
+        256,
+        16_384,
+        usize::MAX,
+        true,
+        false,
+        false,
+        &force_t
+    ));
+    assert!(!batched_attn_ok(
+        16,
+        2,
+        256,
+        16_384,
+        usize::MAX,
+        false,
+        true,
+        false,
+        &force_t
+    ));
+    assert!(!batched_attn_ok(
+        16,
+        2,
+        256,
+        16_384,
+        usize::MAX,
+        false,
+        false,
+        true,
+        &force_t
+    ));
 }

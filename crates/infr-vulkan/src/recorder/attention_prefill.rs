@@ -523,11 +523,13 @@ impl<'a> Recorder<'a> {
         // slab, bm*588 B) verified to fit `maxComputeSharedMemorySize` in `flash_plan`, and
         // covers `tile_wg` groups.
         let (pname, pspv): (&'static str, &[u32]) = match stage {
-            FlashStage::Off if hd == ATTN_FLASH_HD256_MAX_HD => {
-                crate::kernels::attn_flash_own_hd256_spv()
-            }
             FlashStage::Off if fold.is_some() => {
-                crate::kernels::attn_flash_own_fold_spv(fold.expect("checked").0)
+                let bm = fold.expect("checked").0;
+                if hd == ATTN_FLASH_HD256_MAX_HD {
+                    crate::kernels::attn_flash_own_fold_hd256_spv(bm)
+                } else {
+                    crate::kernels::attn_flash_own_fold_spv(bm)
+                }
             }
             FlashStage::Off if cm2 => ("attn_flash_cm2", crate::kernels::attn_flash_cm2_spv()),
             FlashStage::Off if sg_rows => {
@@ -540,7 +542,15 @@ impl<'a> Recorder<'a> {
                     ("attn_flash_sg", crate::kernels::attn_flash_sg_spv())
                 }
             }
+            FlashStage::Off if hd == ATTN_FLASH_HD256_MAX_HD => {
+                crate::kernels::attn_flash_own_hd256_spv()
+            }
             FlashStage::Stage => crate::kernels::attn_flash_partial_stage_spv(bm == 32),
+            FlashStage::Dequant(dt) if hd == ATTN_FLASH_HD256_MAX_HD => {
+                crate::kernels::attn_flash_own_hd256_deq_spv(dt).expect(
+                    "attention_prefill_flash: no hd=256 dequant-in-flash build for KV dtype",
+                )
+            }
             // Dequant on the warp-eligible geometry keeps the register-tiled warp path; otherwise
             // (hd!=128 impossible here, or `attn_flash.warp = false`) falls to the split-K partial
             // build.
@@ -666,13 +676,13 @@ impl<'a> Recorder<'a> {
         let staged = !matches!(stage, FlashStage::Off);
         // `attn_flash.splits`, else the `attn_flash.*` policy.
         let base_wg = (mpad / 64) * nh as u32;
-        // hd=256: the dedicated BM=16 accumulator-O build, bound direct-read (`Off`) only. Its
-        // workgroup grid is (mpad/16)*nh, four times the 64-row base, and the split policy sizes
-        // from that real grid.
+        // hd=256: supports GQA-folded `attn_flash_own_fold*_hd256`, subgroup-row
+        // `attn_flash_sg_hd256`, in-flash KV dequant `attn_flash_own_bm16_hd256_deq_*`, and the
+        // BM=16 accumulator-O `attn_flash_own_bm16_hd256` fallback. No f16 `Stage` or BDA builds.
         if hd == ATTN_FLASH_HD256_MAX_HD {
-            if staged {
+            if matches!(stage, FlashStage::Stage) {
                 return Err(be(format!(
-                    "attention_prefill_flash: hd=256 takes only the bound Off build, got {stage:?}"
+                    "attention_prefill_flash: hd=256 has no f16 Stage build, got {stage:?}"
                 )));
             }
             if kv_addr.is_some() {
@@ -681,22 +691,54 @@ impl<'a> Recorder<'a> {
                         .to_string(),
                 ));
             }
-            let bm = flash_bm_checked(hd, shared, n, false, false, staged).ok_or_else(|| {
-                be(format!(
-                    "attention_prefill_flash: hd=256 BM={FLASH_HD256_BM} tile needs {} B of \
-                     shared memory, exceeding maxComputeSharedMemorySize ({shared} B)",
-                    flash_hd256_tile_shared_bytes()
-                ))
-            })?;
-            let tile_wg = (mpad / bm) * nh as u32;
-            let n_splits = self.be.tuning().flash.count(tile_wg, kv_len as u32);
+            let bound_off_warp =
+                matches!(stage, FlashStage::Off) && flash_warp_on(self.be.tuning());
+            let fold = if bound_off_warp {
+                flash_fold_plan(
+                    self.be.tuning(),
+                    shared,
+                    self.be.caps().compute_units,
+                    n,
+                    nh,
+                    nkv,
+                    kv_len,
+                )
+            } else {
+                None
+            };
+            // Unfolded hd=256 stays on `attn_flash_own_bm16_hd256` (BM=16, 9,408 B LDS): on RDNA3
+            // it beats wider BM=32/BM=64 tiles and `attn_flash_sg` at HD=256 (which holds oacc[16]
+            // in registers and reloads Q every block). Small-M GQA calls take `fold` above.
+            let bm = match fold {
+                Some((bm, _)) => bm,
+                None => flash_bm_checked(hd, shared, n, false, false, staged).ok_or_else(|| {
+                    let need = if staged {
+                        flash_hd256_deq_shared_bytes()
+                    } else {
+                        flash_hd256_tile_shared_bytes()
+                    };
+                    be(format!(
+                        "attention_prefill_flash: hd=256 BM={FLASH_HD256_BM} tile ({stage:?}) \
+                         needs {need} B of shared memory, exceeding \
+                         maxComputeSharedMemorySize ({shared} B)"
+                    ))
+                })?,
+            };
+            let tile_wg = match fold {
+                Some((bm, _)) => (n as u32).div_ceil(bm / (nh / nkv) as u32) * nkv as u32,
+                None => (mpad / bm) * nh as u32,
+            };
+            let n_splits = match fold {
+                Some((_, splits)) => splits,
+                None => self.be.tuning().flash.count(tile_wg, kv_len as u32),
+            };
             return Ok(FlashPlan {
                 stage,
                 warp: false,
                 cm2: false,
                 row_own: false,
                 sg_rows: false,
-                fold: None,
+                fold,
                 n_splits,
                 bm,
                 tile_wg,

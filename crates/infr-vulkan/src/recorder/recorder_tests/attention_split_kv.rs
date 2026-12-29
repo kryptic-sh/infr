@@ -373,10 +373,11 @@ fn mrows_masked_nonfinite_v(gqa_heads: usize, nh: usize, subgroup: u32) {
         infr_testkit::note_skip(&format_args!("this device cannot pin subgroup {subgroup}"));
         return;
     }
+    let (rows, kv_len, nkv, hd, chunk) = (8usize, 600usize, 2usize, 128usize, 256);
     // A device whose shared memory cannot hold the build runs the narrower one: say so.
     let max_shared = be.max_shared_memory_bytes();
-    let taken = crate::kernels::attn_mrows_gqa_heads(gqa_heads, nh, 2, max_shared, subgroup);
-    if crate::kernels::attn_mrows_shared_bytes(gqa_heads, subgroup) > max_shared {
+    let taken = crate::kernels::attn_mrows_gqa_heads(gqa_heads, nh, 2, max_shared, subgroup, hd);
+    if crate::kernels::attn_mrows_shared_bytes(gqa_heads, subgroup, hd) > max_shared {
         assert!(taken < gqa_heads, "narrowing ignored {max_shared} bytes");
         infr_testkit::note_skip(&format_args!(
             "gqa_heads {gqa_heads} needs more than {max_shared} shared bytes"
@@ -384,7 +385,6 @@ fn mrows_masked_nonfinite_v(gqa_heads: usize, nh: usize, subgroup: u32) {
         return;
     }
     assert_eq!(taken, gqa_heads);
-    let (rows, kv_len, nkv, hd, chunk) = (8usize, 600usize, 2usize, 128usize, 256);
     let n_chunks = kv_len.div_ceil(chunk);
     let pos = kv_len - rows;
     let rw = nkv * hd;

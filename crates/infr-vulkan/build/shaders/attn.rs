@@ -184,6 +184,105 @@ pub(super) const ATTN: &[Entry] = &[
             "-DSG=16",
         ],
     ),
+    // hd <= 256 builds of `attn_partial_mrows_c256` (`-DHD_MAX=256u`), mirroring the 12 hd <= 128
+    // builds above across GQA_G = 1/2/4, bound/BDA, and SG = 32/16.
+    (
+        "attn_partial_mrows",
+        "attn_partial_mrows_c256_hd256",
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DHD_MAX=256"],
+    ),
+    (
+        "attn_partial_mrows",
+        "attn_partial_mrows_c256_hd256_bda",
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DHD_MAX=256", "-DKV_BDA"],
+    ),
+    (
+        "attn_partial_mrows",
+        "attn_partial_mrows_c256_hd256_g2",
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DHD_MAX=256", "-DGQA_G=2"],
+    ),
+    (
+        "attn_partial_mrows",
+        "attn_partial_mrows_c256_hd256_g2_bda",
+        &[
+            "-DSC_MAX=ATTN_MROWS_CHUNK",
+            "-DHD_MAX=256",
+            "-DGQA_G=2",
+            "-DKV_BDA",
+        ],
+    ),
+    (
+        "attn_partial_mrows",
+        "attn_partial_mrows_c256_hd256_g4",
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DHD_MAX=256", "-DGQA_G=4"],
+    ),
+    (
+        "attn_partial_mrows",
+        "attn_partial_mrows_c256_hd256_g4_bda",
+        &[
+            "-DSC_MAX=ATTN_MROWS_CHUNK",
+            "-DHD_MAX=256",
+            "-DGQA_G=4",
+            "-DKV_BDA",
+        ],
+    ),
+    (
+        "attn_partial_mrows",
+        "attn_partial_mrows_c256_hd256_sg16",
+        &["-DSC_MAX=ATTN_MROWS_CHUNK", "-DHD_MAX=256", "-DSG=16"],
+    ),
+    (
+        "attn_partial_mrows",
+        "attn_partial_mrows_c256_hd256_bda_sg16",
+        &[
+            "-DSC_MAX=ATTN_MROWS_CHUNK",
+            "-DHD_MAX=256",
+            "-DKV_BDA",
+            "-DSG=16",
+        ],
+    ),
+    (
+        "attn_partial_mrows",
+        "attn_partial_mrows_c256_hd256_g2_sg16",
+        &[
+            "-DSC_MAX=ATTN_MROWS_CHUNK",
+            "-DHD_MAX=256",
+            "-DGQA_G=2",
+            "-DSG=16",
+        ],
+    ),
+    (
+        "attn_partial_mrows",
+        "attn_partial_mrows_c256_hd256_g2_bda_sg16",
+        &[
+            "-DSC_MAX=ATTN_MROWS_CHUNK",
+            "-DHD_MAX=256",
+            "-DGQA_G=2",
+            "-DKV_BDA",
+            "-DSG=16",
+        ],
+    ),
+    (
+        "attn_partial_mrows",
+        "attn_partial_mrows_c256_hd256_g4_sg16",
+        &[
+            "-DSC_MAX=ATTN_MROWS_CHUNK",
+            "-DHD_MAX=256",
+            "-DGQA_G=4",
+            "-DSG=16",
+        ],
+    ),
+    (
+        "attn_partial_mrows",
+        "attn_partial_mrows_c256_hd256_g4_bda_sg16",
+        &[
+            "-DSC_MAX=ATTN_MROWS_CHUNK",
+            "-DHD_MAX=256",
+            "-DGQA_G=4",
+            "-DKV_BDA",
+            "-DSG=16",
+        ],
+    ),
     // PROBE (tests/attn_ktile_probe.rs only — NOTHING in production dispatches
     // these): LDS-staged K-tile flash-decoding pass 1, one whole 128-dim dot per THREAD out of
     // shared memory, so attn_partial's per-key `subgroupAdd` disappears. Four configurations:
@@ -555,6 +654,53 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_flash_own_bm16_hd256",
         &["-DBM_TILE=16", "-DHD_TILE=256u"],
     ),
+    // In-flash KV dequantization at hd=256 (`attn_flash.dequant`): decodes GGUF block caches
+    // (Q4_0/Q4_1/Q5_0/Q5_1) through the 32-wide KVstg slab inside `attn_flash_own` (BM=16,
+    // 12,480 B shared — fits 32 KiB devices), skipping the f16 dequant prepass.
+    (
+        "attn_flash_own",
+        "attn_flash_own_bm16_hd256_deq_q4_0",
+        &[
+            "-DBM_TILE=16",
+            "-DHD_TILE=256u",
+            "-DSTAGE",
+            "-DDEQUANT",
+            "-DFMT_Q4_0",
+        ],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_bm16_hd256_deq_q4_1",
+        &[
+            "-DBM_TILE=16",
+            "-DHD_TILE=256u",
+            "-DSTAGE",
+            "-DDEQUANT",
+            "-DFMT_Q4_1",
+        ],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_bm16_hd256_deq_q5_0",
+        &[
+            "-DBM_TILE=16",
+            "-DHD_TILE=256u",
+            "-DSTAGE",
+            "-DDEQUANT",
+            "-DFMT_Q5_0",
+        ],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_bm16_hd256_deq_q5_1",
+        &[
+            "-DBM_TILE=16",
+            "-DHD_TILE=256u",
+            "-DSTAGE",
+            "-DDEQUANT",
+            "-DFMT_Q5_1",
+        ],
+    ),
     // The GQA fold over the accumulator-O build — a tile row is a (token, query
     // head) pair, so a few tokens fill the BM-row tile at depth. Off by default, selected by
     // `attn_flash.gqa_fold`; stages Q through `Ps` in BN-column passes (same BM*588 B shared).
@@ -569,13 +715,28 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_flash_own_fold_bm16",
         &["-DGQA_FOLD", "-DBM_TILE=16"],
     ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_fold_hd256",
+        &["-DGQA_FOLD", "-DHD_TILE=256u"],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_fold_bm32_hd256",
+        &["-DGQA_FOLD", "-DBM_TILE=32", "-DHD_TILE=256u"],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_fold_bm16_hd256",
+        &["-DGQA_FOLD", "-DBM_TILE=16", "-DHD_TILE=256u"],
+    ),
     // Each subgroup owns 16 rows outright (attn_flash.sg_rows): bit-identical to the above.
     ("attn_flash_sg", "attn_flash_sg", &[]),
     ("attn_flash_sg", "attn_flash_sg_hd64", &["-DHD_TILE=64u"]),
-    // Fresh-accumulator twins (`-DFRESH_ACC`, `attn_flash.fresh_acc`) of the hd=128 (and hd=64 sg)
-    // builds the coopmat flash prefill takes over a bound or BDA f16 cache: each KV block's P.V
-    // sums in a zeroed tile added into the running O in f32. The plain builds stay byte-identical.
-    // The staged and dequant-in-flash builds get none.
+    // Fresh-accumulator twins (`-DFRESH_ACC`, `attn_flash.fresh_acc`) of the hd=128, hd=64, and
+    // hd=256 builds the coopmat flash prefill takes over a bound or BDA f16 cache: each KV block's
+    // P.V sums in a zeroed tile added into the running O in f32. The plain builds stay
+    // byte-identical. The staged and dequant-in-flash builds get none.
     ("attn_flash_sg", "attn_flash_sg_fa", &["-DFRESH_ACC"]),
     (
         "attn_flash_sg",
@@ -595,6 +756,11 @@ pub(super) const ATTN: &[Entry] = &[
     ),
     (
         "attn_flash_own",
+        "attn_flash_own_bm16_hd256_fa",
+        &["-DFRESH_ACC", "-DBM_TILE=16", "-DHD_TILE=256u"],
+    ),
+    (
+        "attn_flash_own",
         "attn_flash_own_fold_fa",
         &["-DFRESH_ACC", "-DGQA_FOLD"],
     ),
@@ -607,6 +773,31 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_flash_own",
         "attn_flash_own_fold_bm16_fa",
         &["-DFRESH_ACC", "-DGQA_FOLD", "-DBM_TILE=16"],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_fold_hd256_fa",
+        &["-DFRESH_ACC", "-DGQA_FOLD", "-DHD_TILE=256u"],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_fold_bm32_hd256_fa",
+        &[
+            "-DFRESH_ACC",
+            "-DGQA_FOLD",
+            "-DBM_TILE=32",
+            "-DHD_TILE=256u",
+        ],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_fold_bm16_hd256_fa",
+        &[
+            "-DFRESH_ACC",
+            "-DGQA_FOLD",
+            "-DBM_TILE=16",
+            "-DHD_TILE=256u",
+        ],
     ),
     ("attn_flash_warp", "attn_flash_warp_fa", &["-DFRESH_ACC"]),
     (

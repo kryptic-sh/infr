@@ -66,8 +66,9 @@ pub(super) fn attn_combine_ntile(hd: usize, q8: bool) -> u32 {
 /// dims and no more.
 pub const ATTN_SPLIT_MAX_HD: usize = 512;
 
-/// The widest head `attn_partial_mrows.comp` takes: one vec4 per lane over its 32-lane reduction.
-pub const ATTN_MROWS_MAX_HD: usize = 128;
+/// The widest head `attn_partial_mrows.comp` takes: one or two vec4s per lane over its 32-lane
+/// reduction (`HD_MAX = 128` or `256`).
+pub const ATTN_MROWS_MAX_HD: usize = 256;
 
 /// The log2 of `native_gemv_f32_mo.comp`'s workgroup size, which its `red[]` holds one slot a
 /// thread of.

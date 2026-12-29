@@ -230,8 +230,8 @@ pub(super) fn flash_shared_admits(hd: usize, max_shared: u32) -> bool {
 }
 
 /// The KV format the coopmat flash prefill decodes in-kernel (dequant-in-flash), or `None` for the
-/// `dequant_kv_f16` prepass: the flash geometry must hold, the staged 32-row tile (33,152 B) must
-/// fit `max_shared`, K and V must share one GGUF low-bit block format
+/// `dequant_kv_f16` prepass: the flash geometry must hold, the staged tile (33,152 B at `hd=128`,
+/// 12,480 B at `hd=256`) must fit `max_shared`, K and V must share one GGUF low-bit block format
 /// (`Q4_0`/`Q4_1`/`Q5_0`/`Q5_1`, the native_decode `dqblk` substrate; Q8_0's planar cache and
 /// iq4_nl's codebook stay on the prepass — see attn_flash_partial.comp / build/shaders/attn.rs),
 /// and `attn_flash.dequant` must be on.
@@ -239,12 +239,18 @@ pub(super) fn flash_dequant_fmt(
     t: &crate::tuning::Tuning,
     flash_geom: bool,
     max_shared: u32,
+    hd: usize,
     kdt: infr_core::DType,
     vdt: infr_core::DType,
 ) -> Option<infr_core::DType> {
     use infr_core::DType::{Q4_0, Q4_1, Q5_0, Q5_1};
+    let fits = if hd == crate::recorder::ATTN_FLASH_HD256_MAX_HD {
+        max_shared >= crate::recorder::flash_hd256_deq_shared_bytes()
+    } else {
+        crate::recorder::flash_tile_fits(max_shared, 32, true)
+    };
     (flash_geom
-        && crate::recorder::flash_tile_fits(max_shared, 32, true)
+        && fits
         && kdt == vdt
         && matches!(kdt, Q4_0 | Q4_1 | Q5_0 | Q5_1)
         && t.flash_dequant)
@@ -354,14 +360,15 @@ pub(super) fn batched_attn_ok(
         // An MTP-verify batch scores its rows as the decode step does (the decode chunk floor);
         // this tier's fixed chunk would move the result's last bits, under `force` as well.
         && !keeps_decode_split(rows, mtp_verify)
-        && hd <= 128
+        && hd <= crate::recorder::ATTN_MROWS_MAX_HD
         && kv_len <= att_cap_rows // the mrows kernel has no ring row mapping
         && kv_len <= ATTN_MROWS_CHUNK * ATTN_MAX_CHUNKS
         && !canvas
         && !kv_q8
         && t.attn_mrows_mode != Mode::Off
         && (t.attn_mrows_mode == Mode::Force
-            || (kv_len >= t.attn_mrows_min_kv
+            || (hd <= 128
+                && kv_len >= t.attn_mrows_min_kv
                 && (rows >= t.attn_mrows_min_rows
                     // Fewer KV heads than the flash prefill's floor wants
                     // (`flash_prefill_covers`'s `rows * nkv >= attn_flash.min_head_rows`) leaves 8

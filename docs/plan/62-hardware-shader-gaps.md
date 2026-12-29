@@ -1,20 +1,22 @@
 # 62 — Hardware-aware GPU shader & dispatch gap closure
 
-**Status:** in progress (2026-12-29): S2 (fast `Op::Attention` `sinks` + `_dyn`
-replay + quantized KV) done via [Plan 61](61-gpu-shaders-for-new-models.md) S4;
-S4 (paged MoE `SwigluOai` + biases, `Q8_0` KV snapshot/handoff, multi-row
-`native_mmv_id_multi` `-DPAGED` + `fuses_act_q8`; `moe.paged_decode_handoff`
-default stays `false` pending ABBA perf) done; S5 float prefill (`F32`
-`Fma`/`FmaWide` routing, `f32_small_mrow_ok`, `gemm.fma_wide_min_m` +
-`radv-rdna3-fma-wide-min-m`) done (RDNA4-hardware-only tuning rows still
-deferred to RX 9060 XT); S6 (resident MoE `small_m_int8_dtype_ok` + remaining 11
-`EXPERT_GRID` `live` masks) done; S8 (decode replay for `Op::AttnTemp`,
-`Op::PleGate`, standalone f16 `WriteKv` on NoPE layers, and
-`rmsnorm.fuse_q8_max_dim = 8192`) done; S1, S3, S7 open. Executes **alongside or
-after** [Plan 61](61-gpu-shaders-for-new-models.md) during the GPU wave. While
-Plan 61 delivers missing Vulkan shaders for newly landed model architectures,
-Plan 62 closes the hardware-tier performance, residency, and dispatch gaps
-revealed by our cross-hardware audit under coding-agent contexts (`16k–64k+`).
+**Status:** in progress (2026-12-29): S1 (`hd == 256` attention: GQA fold, `_fa`
+twins, in-flash KV dequant, `attn_partial_mrows`) done; S2 (fast `Op::Attention`
+`sinks` + `_dyn` replay + quantized KV) done via
+[Plan 61](61-gpu-shaders-for-new-models.md) S4; S4 (paged MoE `SwigluOai` +
+biases, `Q8_0` KV snapshot/handoff, multi-row `native_mmv_id_multi` `-DPAGED` +
+`fuses_act_q8`; `moe.paged_decode_handoff` default stays `false` pending ABBA
+perf) done; S5 float prefill (`F32` `Fma`/`FmaWide` routing,
+`f32_small_mrow_ok`, `gemm.fma_wide_min_m` + `radv-rdna3-fma-wide-min-m`) done
+(RDNA4-hardware-only tuning rows still deferred to RX 9060 XT); S6 (resident MoE
+`small_m_int8_dtype_ok` + remaining 11 `EXPERT_GRID` `live` masks) done; S8
+(decode replay for `Op::AttnTemp`, `Op::PleGate`, standalone f16 `WriteKv` on
+NoPE layers, and `rmsnorm.fuse_q8_max_dim = 8192`) done; S3 and S7 open.
+Executes **alongside or after** [Plan 61](61-gpu-shaders-for-new-models.md)
+during the GPU wave. While Plan 61 delivers missing Vulkan shaders for newly
+landed model architectures, Plan 62 closes the hardware-tier performance,
+residency, and dispatch gaps revealed by our cross-hardware audit under
+coding-agent contexts (`16k–64k+`).
 
 ## 1. Hardware × Model Residency & Coding-KV (`16k–64k+`) Matrix
 
@@ -33,21 +35,47 @@ device tiers. Each slice respects
 [`docs/internals/shader-guidelines.md`](../internals/shader-guidelines.md) and
 records measurements before flipping any default tuning row.
 
-### S1 — `hd == 256` Attention (`attn_flash_sg`, `flash_fold`, `attn_partial_mrows`, in-flash KV dequant)
+### S1 — `hd == 256` Attention (`attn_flash_sg`, `flash_fold`, `attn_partial_mrows`, in-flash KV dequant) — done 2026-12-29
 
-- **Scope:** lift the `hd == 128` gates in
-  `crates/infr-vulkan/src/adapter/lower/attention/route.rs` for `attn_flash_sg`,
-  `flash_fold`, `attn_partial_mrows`, and in-flash KV dequantization so
-  `hd == 256` models (`Qwen3.6-35B-A3B`, `Qwen3.8-27B`, `Qwen3.5-*`,
-  `Gemma 3/4`) take the fast subgroup/folded/mrows attention routes instead of
-  falling back.
-- **Backlog:** diagnoses and addresses
-  [`qwen36-deep-prefill-xtx`](../backlog/qwen36-deep-prefill-xtx.md) (profile
-  `pp512@d32k` and `pp32k@d0` with `INFR_PROF_OPS=1` / `INFR_PROF_VRAM=1`
-  first).
-- **Verification:** `seam_op_parity` for `hd == 256` across flash, folded,
-  partial-mrows, and quantized-KV paths; `gpu_tolerance`; `INFR_PROF_OPS=1`
-  dispatch check; `infr compare` ABBA under `gatr perf`.
+- **Scope:**
+  - Lifted the `hd == 128` gates in `adapter/lower/attention/route.rs`,
+    `adapter/choose.rs`, and `recorder/attention_prefill.rs` for `hd == 256`
+    GQA-folded flash prefill (`attn_flash_own_fold{,_bm32,_bm16}_hd256` +
+    `-DFRESH_ACC` twins + `attn_flash_own_bm16_hd256_fa`), in-flash KV
+    dequantization (`attn_flash_own_bm16_hd256_deq_{q4_0,q4_1,q5_0,q5_1}`,
+    12,480 B LDS, opt-in behind `attn_flash.dequant`), and `attn_partial_mrows`
+    (`-DHD_MAX=256`, `GQA_G = 1, 2, 4`, bound/BDA, `SG = 32/16`, opt-in behind
+    `attn_mrows.mode = force`).
+  - Measured on RX 7900 XTX (`Vulkan0`, `Qwen3.5-4B` `hd == 256`, `d=16384`):
+    - **GQA-folded small-M (`flash_fold`)**: `pp4@d16k` `138.5 -> 329.8 t/s`
+      (+138.1%, attention `6.54 -> 1.56 ms`, 4.19× faster), `pp8@d16k`
+      `336.6 -> 518.9 t/s` (+54.2%, attention `6.22 -> 1.67 ms`, 3.72× faster),
+      `pp16@d16k` `577.6 -> 765.5 t/s` (+32.5%, attention `5.34 -> 2.00 ms`,
+      2.67× faster).
+    - **Unfolded `hd == 256` (`pp512@d16k`)**: `attn_flash_own_bm16_hd256`
+      (`3.1 ms/layer`, `4,915 t/s`) beat `attn_flash_own_bm32_hd256`
+      (`3.2 ms/layer`, `4,839 t/s`), `attn_flash_sg` at `HD_TILE=256u`
+      (`3.8 ms/layer`, `4,734 t/s`, `oacc[16]` VGPR pressure + per-block Q
+      reload), and `attn_flash_own` `BM=64` (`4.1 ms/layer`, `4,374 t/s`);
+      unfolded `hd == 256` therefore stays on `attn_flash_own_bm16_hd256`.
+    - **`attn_partial_mrows` at `hd == 256`**: slower than `attn_partial_bda`
+      (`1.06 ms/layer`) on RDNA3 (`1.20 ms` at `g1`, `1.61 ms` at `g2`,
+      `6.34 ms` at `g4` due to VGPR spills), so `Mode::Auto` stays `hd <= 128`
+      while `Mode::Force` exposes `hd == 256` for non-coopmat cards to A/B.
+    - **In-flash KV dequant (`Q4_0`)**: skips the `dequant_kv_q4_0` prepass and
+      f16 scratch (`3,517` vs `4,848 t/s` on XTX), staying opt-in behind
+      `attn_flash.dequant`.
+- **Backlog:** diagnosed
+  [`qwen36-deep-prefill-xtx`](../backlog/qwen36-deep-prefill-xtx.md)
+  (`pp512@d32k` on RX 7900 XTX is dominated by 40/40 MoE expert paging at ~950
+  ms wall time beside 328.5 ms GPU time, with `attn_flash_own_bm16_hd256` at
+  115.8 ms / 35.3% of GPU time).
+- **Verification:** `hd256_routes_flash_fold_dequant_and_forced_mrows`,
+  `hd256_flash_fold_fresh_acc_sinks_and_dequant_match_cpu` (including
+  bit-identical in-flash dequant vs prepass), and
+  `hd256_attn_partial_mrows_matches_cpu` (bit-identical across
+  `GQA_G = 1, 2, 4`) pass on `Vulkan0`. Full `gpu_tolerance` and `infr compare`
+  ABBA follow at wave end.
 
 ### S2 — Fast `Op::Attention` `sinks` + `_dyn` Replay + Quantized KV — done 2026-12-29
 

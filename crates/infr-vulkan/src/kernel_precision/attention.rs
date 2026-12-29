@@ -927,8 +927,27 @@ fn the_attention_block_widths_are_the_built_kernels() {
         );
     }
     let sg16_code = built_code("attn_partial_mrows_c256_sg16");
-    assert_eq!(values_after(&sg16_code, "const uint HV =", ';'), ["2u"]);
-    assert_eq!(values_after(&sg16_code, "const uint NSG =", ';'), ["4u"]);
+    assert_eq!(
+        values_after(&sg16_code, "const uint HD4_MAX =", ';'),
+        ["uint(128) / 4u"]
+    );
+    assert_eq!(
+        values_after(&sg16_code, "const uint HV =", ';'),
+        ["HD4_MAX / uint(16)"]
+    );
+    assert_eq!(
+        values_after(&sg16_code, "const uint NSG =", ';'),
+        ["64u / uint(16)"]
+    );
+    let hd256_code = built_code("attn_partial_mrows_c256_hd256");
+    assert_eq!(
+        values_after(&hd256_code, "const uint HD4_MAX =", ';'),
+        ["uint(256) / 4u"]
+    );
+    assert_eq!(
+        values_after(&hd256_code, "const uint HV =", ';'),
+        ["HD4_MAX / uint(32)"]
+    );
     let bn = format!("{FLASH_TILE}u");
     for stem in [
         "attn_nc_fa_hd128_g2",

@@ -2734,6 +2734,10 @@ fn flash_kernel_routes_the_direct_builds_to_their_twins() {
         "attn_flash_warp_bm32",
         "attn_flash_warp_bda",
         "attn_flash_warp_bm32_bda",
+        "attn_flash_own_bm16_hd256",
+        "attn_flash_own_fold_hd256",
+        "attn_flash_own_fold_bm32_hd256",
+        "attn_flash_own_fold_bm16_hd256",
     ];
     for name in twinned {
         assert_eq!(routed(&off, name), name);
@@ -2751,7 +2755,7 @@ fn flash_kernel_routes_the_direct_builds_to_their_twins() {
         assert_eq!(flash_kernel(&on, (name, spv)).1.as_ptr(), words.as_ptr());
     }
     for name in [
-        "attn_flash_own_bm16_hd256",
+        "attn_flash_own_bm16_hd256_deq_q4_0",
         "attn_flash",
         "attn_flash_bm32",
         "attn_flash_partial",
@@ -3077,7 +3081,8 @@ fn flash_hd256_tile_is_bm16_and_fits_32kb() {
         16 * crate::FLASH_OWN_SHARED_PER_ROW
     );
     for shared in [32 * 1024, 64 * 1024] {
-        // BM=16 regardless of the requested tile / row-own knobs, and no staged hd256 build.
+        // BM=16 regardless of the requested tile / row-own knobs; staged (dequant-in-flash)
+        // needs 12,480 B and fits both 32 KB and 64 KB.
         assert_eq!(
             flash_bm_checked(256, shared, 64, false, false, false),
             Some(16)
@@ -3090,14 +3095,23 @@ fn flash_hd256_tile_is_bm16_and_fits_32kb() {
             flash_bm_checked(256, shared, 64, true, true, false),
             Some(16)
         );
-        assert_eq!(flash_bm_checked(256, shared, 64, false, false, true), None);
+        assert_eq!(
+            flash_bm_checked(256, shared, 64, false, false, true),
+            Some(16)
+        );
     }
-    // The budget is the hd=256 tile's own: 9,408 B, not the hd<=128 31,104 B floor.
+    // The budget is the hd=256 tile's own: 9,408 B unstaged, 12,480 B dequant-staged.
     assert_eq!(
         flash_bm_checked(256, 9_408, 64, false, false, false),
         Some(16)
     );
     assert_eq!(flash_bm_checked(256, 9_407, 64, false, false, false), None);
+    assert_eq!(crate::recorder::flash_hd256_deq_shared_bytes(), 12_480);
+    assert_eq!(
+        flash_bm_checked(256, 12_480, 64, false, false, true),
+        Some(16)
+    );
+    assert_eq!(flash_bm_checked(256, 12_479, 64, false, false, true), None);
     assert!(k32 > crate::recorder::flash_hd256_tile_shared_bytes());
     // No build for other head dims past ATTN_FLASH_MAX_HD: 129..=255 and > 256 stay refused.
     for hd in [129, 192, 255, 257, 512] {
@@ -3408,6 +3422,420 @@ fn single_split_flash_skips_combine_and_matches_cpu() {
                 1,
                 "{NAME}: reg splits=1 expected single dispatch, got {grids:?}"
             );
+        }
+    }
+}
+
+/// CPU f64 reference for causal / sliding-window GQA attention with optional per-head sinks.
+fn attn_hd256_ref_f64(
+    qkv: (&[f32], &[f32], &[f32]),
+    dims: [usize; 6],
+    sinks: Option<&[f32]>,
+) -> Vec<f32> {
+    let (q, k, v) = qkv;
+    let [q_len, nh, nkv, hd, pos_offset, window] = dims;
+    let scale = 1.0f64 / (hd as f64).sqrt();
+    let g = nh / nkv;
+    let mut out = vec![0.0f32; q_len * nh * hd];
+    for r in 0..q_len {
+        let end = pos_offset + r + 1;
+        let lo = if window > 0 {
+            end.saturating_sub(window)
+        } else {
+            0
+        };
+        for h in 0..nh {
+            let kvh = h / g;
+            let qrow = &q[(r * nh + h) * hd..(r * nh + h + 1) * hd];
+            let mut max_s = sinks.map_or(f64::NEG_INFINITY, |s| f64::from(s[h]));
+            let mut scores = Vec::with_capacity(end - lo);
+            for j in lo..end {
+                let krow = &k[(j * nkv + kvh) * hd..(j * nkv + kvh + 1) * hd];
+                let mut dot = 0.0f64;
+                for d in 0..hd {
+                    dot += f64::from(qrow[d]) * f64::from(krow[d]);
+                }
+                let s = dot * scale;
+                if s > max_s {
+                    max_s = s;
+                }
+                scores.push(s);
+            }
+            let mut sum = sinks.map_or(0.0f64, |s| (f64::from(s[h]) - max_s).exp());
+            let mut acc = vec![0.0f64; hd];
+            for (idx, &s) in scores.iter().enumerate() {
+                let w = (s - max_s).exp();
+                sum += w;
+                let j = lo + idx;
+                let vrow = &v[(j * nkv + kvh) * hd..(j * nkv + kvh + 1) * hd];
+                for d in 0..hd {
+                    acc[d] += w * f64::from(vrow[d]);
+                }
+            }
+            let dst = &mut out[(r * nh + h) * hd..(r * nh + h + 1) * hd];
+            for d in 0..hd {
+                dst[d] = (acc[d] / sum) as f32;
+            }
+        }
+    }
+    out
+}
+
+/// GPU parity for all `hd == 256` FlashAttention paths: unfolded (`attn_flash_own_bm16_hd256` and
+/// `_fa`), GQA-folded (`BM = 16, 32, 64` plain and `_fa`), `n_splits == 1` direct output vs
+/// split-K combine, `sinks = Some(...)` (`n_splits == 1` and `n_splits > 1`), and in-flash KV
+/// dequantization (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`) held bit-identical to `dequant_kv_f16` +
+/// `attn_flash_own_bm16_hd256` and within tolerance of the f64 CPU reference.
+#[test]
+#[ignore = "requires a Vulkan GPU with f16 cooperative matrices"]
+fn hd256_flash_fold_fresh_acc_sinks_and_dequant_match_cpu() {
+    use infr_core::DType;
+    const NAME: &str = "hd256_flash_fold_fresh_acc_sinks_and_dequant_match_cpu";
+    let probe = be_with(|_| {});
+    if !crate::test_has_f16_coopmat(&probe, NAME) {
+        return;
+    }
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 17 + salt * 7) % 31) as f32 - 15.0) * 0.04)
+            .collect()
+    };
+    let hd = 256usize;
+    let (nh, nkv) = (16usize, 2usize);
+
+    // 1. Unfolded (`n_splits = 1, 2`) + GQA-folded (`BM = 16, 32, 64` multi-split and
+    //    `BM = 16` single-split direct-out), across `fresh_acc = {false, true}` and
+    //    `sinks = {false, true}`.
+    //    (q_len, kv_len, nh, nkv, fold, pinned_splits, base_kernel)
+    type Hd256Shape<'a> = (usize, usize, usize, usize, bool, Option<u32>, &'a str);
+    let shapes: &[Hd256Shape<'_>] = &[
+        (64, 256, 16, 2, false, Some(1), "attn_flash_own_bm16_hd256"),
+        (64, 256, 16, 2, false, Some(2), "attn_flash_own_bm16_hd256"),
+        // Single-split folded direct-out (`base_wg = 128 >= 96 CUs` at `bm = 16, g = 2`).
+        (
+            4,
+            256,
+            256,
+            128,
+            true,
+            Some(1),
+            "attn_flash_own_fold_bm16_hd256",
+        ),
+        // Multi-split folded across BM=16/32/64 (`nh=16, nkv=2, g=8`, `kv_len=2048`).
+        (4, 2048, 16, 2, true, None, "attn_flash_own_fold_bm16_hd256"),
+        (8, 2048, 16, 2, true, None, "attn_flash_own_fold_bm32_hd256"),
+        (16, 2048, 16, 2, true, None, "attn_flash_own_fold_hd256"),
+    ];
+    for &(q_len, kv_len, nh, nkv, fold, pinned_splits, base_kernel) in shapes {
+        if fold
+            && probe.max_shared_memory_bytes() < crate::recorder::flash_fold_tile_shared_bytes(64)
+            && q_len == 16
+        {
+            continue;
+        }
+        let pos_offset = kv_len - q_len;
+        let mpad = q_len.div_ceil(64) * 64;
+        let q = r16(&synth(q_len * nh * hd, 1));
+        let k = r16(&synth(kv_len * nkv * hd, 2));
+        let v = r16(&synth(kv_len * nkv * hd, 3));
+        let mut qp = q.clone();
+        qp.resize(mpad * nh * hd, 0.0);
+        let mut kp = k.clone();
+        kp.resize((kv_len + 128) * nkv * hd, 0.0);
+        let mut vp = v.clone();
+        vp.resize((kv_len + 128) * nkv * hd, 0.0);
+        let sinks_vec: Vec<f32> = (0..nh).map(|h| -0.5 + ((h % 16) as f32) * 0.12).collect();
+
+        for &use_sinks in &[false, true] {
+            let want = attn_hd256_ref_f64(
+                (&q, &k, &v),
+                [q_len, nh, nkv, hd, pos_offset, 0],
+                use_sinks.then_some(sinks_vec.as_slice()),
+            );
+            for &fresh_acc in &[false, true] {
+                let be = be_with(|t| {
+                    t.tune.pin("attn_flash.hd256", "true");
+                    t.tune
+                        .pin("attn_flash.gqa_fold", if fold { "true" } else { "false" });
+                    t.tune.pin(
+                        "attn_flash.fresh_acc",
+                        if fresh_acc { "true" } else { "false" },
+                    );
+                    t.tune.pin("attn_flash.min_kv_deep", "64");
+                    if let Some(splits) = pinned_splits {
+                        t.tune.pin("attn_flash.splits", &splits.to_string());
+                    }
+                    t.tune.pin("attn_flash.fold_max_splits", "32");
+                    t.tune.pin("attn_flash.fold_kv_per_split", "64");
+                });
+                let (bq, bk, bv) = (upf16(&be, &qp), upf16(&be, &kp), upf16(&be, &vp));
+                let bsk = use_sinks.then(|| upf32(&be, &sinks_vec));
+                let max_splits = if fold { 32usize } else { 8usize };
+                let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
+                let po = be
+                    .alloc(max_splits * mpad * nh * hd * 4, BufferUsage::Activations)
+                    .unwrap();
+                let pm = be
+                    .alloc(max_splits * mpad * nh * 4, BufferUsage::Activations)
+                    .unwrap();
+                let pl = be
+                    .alloc(max_splits * mpad * nh * 4, BufferUsage::Activations)
+                    .unwrap();
+                let ((), grids) = crate::recorder::capture_test_grids(|| {
+                    let rec = be.recorder().unwrap();
+                    rec.attention_prefill_flash_impl(
+                        bq.as_ref(),
+                        bk.as_ref(),
+                        bv.as_ref(),
+                        bo.as_ref(),
+                        po.as_ref(),
+                        pm.as_ref(),
+                        pl.as_ref(),
+                        q_len,
+                        kv_len,
+                        nh,
+                        nkv,
+                        hd,
+                        pos_offset,
+                        FlashStage::Off,
+                        None,
+                        0.0,
+                        bsk.as_deref(),
+                    );
+                    rec.finish().unwrap();
+                });
+                let want_kernel = if fresh_acc {
+                    format!("{base_kernel}_fa")
+                } else {
+                    base_kernel.to_string()
+                };
+                assert!(
+                    grids.iter().any(|(name, _)| *name == want_kernel),
+                    "{NAME}: q={q_len} fold={fold} fa={fresh_acc} splits={pinned_splits:?} \
+                     sinks={use_sinks}: expected {want_kernel}, got {grids:?}"
+                );
+                let mut bytes = vec![0u8; mpad * nh * hd * 4];
+                be.download(bo.as_ref(), &mut bytes).unwrap();
+                let got: &[f32] = bytemuck::cast_slice(&bytes);
+                let err = got[..q_len * nh * hd]
+                    .iter()
+                    .zip(&want)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0f32, infr_testkit::nan_max);
+                assert!(
+                    err < 5e-3,
+                    "{NAME}: {want_kernel} splits={pinned_splits:?} sinks={use_sinks} \
+                     max_err={err:e}"
+                );
+            }
+        }
+    }
+
+    // 2. In-flash KV dequantization at hd=256 (Q4_0, Q4_1, Q5_0, Q5_1): bit-identical to
+    //    `dequant_kv_f16` + `attn_flash_own_bm16_hd256`.
+    let (q_len, kv_len) = (64usize, 192usize);
+    let pos_offset = kv_len - q_len;
+    let q = r16(&synth(q_len * nh * hd, 9));
+    let be = be_with(|t| {
+        t.tune.pin("attn_flash.hd256", "true");
+        t.tune.pin("attn_flash.gqa_fold", "false");
+        t.tune.pin("attn_flash.splits", "2");
+    });
+    let bq = upf16(&be, &q);
+    for dt in [DType::Q4_0, DType::Q4_1, DType::Q5_0, DType::Q5_1] {
+        let ne = (kv_len + 64) * nkv * hd;
+        let kb_bytes = quant_rows(dt, ne, 3);
+        let vb_bytes = quant_rows(dt, ne, 5);
+        let bk_q = be.alloc(kb_bytes.len(), BufferUsage::KvCache).unwrap();
+        let bv_q = be.alloc(vb_bytes.len(), BufferUsage::KvCache).unwrap();
+        be.upload(bk_q.as_ref(), &kb_bytes).unwrap();
+        be.upload(bv_q.as_ref(), &vb_bytes).unwrap();
+        let bk_f16 = be.alloc(ne * 2, BufferUsage::Activations).unwrap();
+        let bv_f16 = be.alloc(ne * 2, BufferUsage::Activations).unwrap();
+        let rec = be.recorder().unwrap();
+        rec.dequant_kv_f16(dt, bk_q.as_ref(), bk_f16.as_ref(), ne);
+        rec.dequant_kv_f16(dt, bv_q.as_ref(), bv_f16.as_ref(), ne);
+        rec.finish().unwrap();
+
+        let ref_bytes = run_flash_bytes(
+            &be,
+            bq.as_ref(),
+            bk_f16.as_ref(),
+            bv_f16.as_ref(),
+            q_len,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            pos_offset,
+            FlashStage::Off,
+            None,
+        );
+        let (deq_bytes, grids) = crate::recorder::capture_test_grids(|| {
+            run_flash_bytes(
+                &be,
+                bq.as_ref(),
+                bk_q.as_ref(),
+                bv_q.as_ref(),
+                q_len,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                pos_offset,
+                FlashStage::Dequant(dt),
+                None,
+            )
+        });
+        let want_deq = crate::kernels::attn_flash_own_hd256_deq_spv(dt).unwrap().0;
+        assert!(
+            grids.iter().any(|(name, _)| *name == want_deq),
+            "{NAME}: {dt:?} expected {want_deq}, got {grids:?}"
+        );
+        let n_bytes = q_len * nh * hd * 4;
+        assert_eq!(
+            &deq_bytes[..n_bytes],
+            &ref_bytes[..n_bytes],
+            "{NAME}: {dt:?} in-flash dequant must be bit-identical to prepass + direct"
+        );
+    }
+}
+
+/// GPU parity for `attn_partial_mrows_c256_hd256` across `GQA_G = 1, 2, 4`, bound & BDA,
+/// causal & sliding window, and optional `sinks`: matches f64 CPU reference and is bit-identical
+/// across `GQA_G`.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn hd256_attn_partial_mrows_matches_cpu() {
+    const NAME: &str = "hd256_attn_partial_mrows_matches_cpu";
+    let (rows, kv_len, nh, nkv, hd, chunk) = (8usize, 600usize, 8usize, 2usize, 256usize, 256usize);
+    let n_chunks = kv_len.div_ceil(chunk);
+    let pos = kv_len - rows;
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 19 + salt * 11) % 29) as f32 - 14.0) * 0.04)
+            .collect()
+    };
+    let q = r16(&synth(rows * nh * hd, 1));
+    let k = r16(&synth(kv_len * nkv * hd, 2));
+    let v = r16(&synth(kv_len * nkv * hd, 3));
+    let sinks_vec: Vec<f32> = (0..nh).map(|h| -0.4 + (h as f32) * 0.15).collect();
+
+    for &window in &[0usize, 128usize] {
+        for &use_sinks in &[false, true] {
+            let want = attn_hd256_ref_f64(
+                (&q, &k, &v),
+                [rows, nh, nkv, hd, pos, window],
+                use_sinks.then_some(sinks_vec.as_slice()),
+            );
+            let mut ref_g1: Option<Vec<u8>> = None;
+            for gqa in [1usize, 2, 4] {
+                let be = be_with(|t| {
+                    t.tune.pin("attn_mrows.mode", "force");
+                    t.tune.pin("attn_mrows.gqa_heads", &gqa.to_string());
+                    t.tune.pin("attn_mrows.subgroup", "32");
+                });
+                let taken = crate::kernels::attn_mrows_gqa_heads(
+                    gqa,
+                    nh,
+                    nkv,
+                    be.max_shared_memory_bytes(),
+                    32,
+                    hd,
+                );
+                if taken != gqa {
+                    continue;
+                }
+                for bda in [false, true] {
+                    let bq = upf16(&be, &q);
+                    let usage = if bda {
+                        BufferUsage::KvCache
+                    } else {
+                        BufferUsage::Activations
+                    };
+                    let bk = be.alloc(k.len() * 2, usage).unwrap();
+                    let bv = be.alloc(v.len() * 2, usage).unwrap();
+                    be.upload(bk.as_ref(), &infr_testkit::f16_bytes(&k))
+                        .unwrap();
+                    be.upload(bv.as_ref(), &infr_testkit::f16_bytes(&v))
+                        .unwrap();
+                    let kv_addr = if bda {
+                        bk.device_addr().zip(bv.device_addr())
+                    } else {
+                        None
+                    };
+                    let bsk = use_sinks.then(|| upf32(&be, &sinks_vec));
+                    let bo = be.alloc(rows * nh * hd * 4, BufferUsage::Readback).unwrap();
+                    let pm = be
+                        .alloc(rows * nh * n_chunks * 4, BufferUsage::Activations)
+                        .unwrap();
+                    let pl = be
+                        .alloc(rows * nh * n_chunks * 4, BufferUsage::Activations)
+                        .unwrap();
+                    let pacc = be
+                        .alloc(rows * nh * n_chunks * hd * 4, BufferUsage::Activations)
+                        .unwrap();
+                    let ((), grids) = crate::recorder::capture_test_grids(|| {
+                        let rec = be.recorder().unwrap();
+                        rec.attn_kv_split_impl(
+                            bq.as_ref(),
+                            bk.as_ref(),
+                            bv.as_ref(),
+                            bo.as_ref(),
+                            pm.as_ref(),
+                            pl.as_ref(),
+                            pacc.as_ref(),
+                            rows,
+                            pos,
+                            kv_len,
+                            nh,
+                            nkv,
+                            hd,
+                            chunk,
+                            n_chunks,
+                            0.0,
+                            window,
+                            None,
+                            false,
+                            false,
+                            0,
+                            true,
+                            kv_addr,
+                            None,
+                            None,
+                            bsk.as_deref(),
+                        );
+                        rec.finish().unwrap();
+                    });
+                    let want_k = crate::kernels::attn_mrows_kernel(gqa, kv_addr.is_some(), 32, hd)
+                        .unwrap()
+                        .0;
+                    assert!(
+                        grids.iter().any(|(name, _)| *name == want_k),
+                        "{NAME}: gqa={gqa} bda={bda} expected {want_k}, got {grids:?}"
+                    );
+                    let mut bytes = vec![0u8; rows * nh * hd * 4];
+                    be.download(bo.as_ref(), &mut bytes).unwrap();
+                    let got: &[f32] = bytemuck::cast_slice(&bytes);
+                    let err = got
+                        .iter()
+                        .zip(&want)
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0f32, infr_testkit::nan_max);
+                    assert!(
+                        err < 2e-3,
+                        "{NAME}: {want_k} window={window} sinks={use_sinks} max_err={err:e}"
+                    );
+                    if let Some(prev) = &ref_g1 {
+                        assert_eq!(
+                            &bytes, prev,
+                            "{NAME}: {want_k} window={window} sinks={use_sinks} differs from g1"
+                        );
+                    } else {
+                        ref_g1 = Some(bytes);
+                    }
+                }
+            }
         }
     }
 }

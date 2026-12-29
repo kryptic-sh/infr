@@ -390,7 +390,7 @@ fn host_only_head_and_thread_limits_match_their_shaders() {
         (
             "attn_partial_mrows.comp",
             mrows,
-            format!("shared vec4 vsh[NS * {}u];", ATTN_MROWS_MAX_HD / 4),
+            format!("#if HD_MAX != 128 && HD_MAX != {ATTN_MROWS_MAX_HD}"),
         ),
         (
             "native_gemv_f32_mo.comp",

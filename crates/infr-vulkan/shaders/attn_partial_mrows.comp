@@ -6,7 +6,8 @@
 // subgroupAdd(vec4) per key — per-key cost is then one load + 4 dots + 1 reduction, near the
 // per-row kernel's (1 + 1 + 1) while serving 4 rows from one K/V stream. Selected by the tuning
 // parameter attn_mrows.mode (auto: the rows/kv_len heuristic in the adapter's batched_attn_ok).
-// f16 KV only, hd <= 128. Same 44-byte push + pm/pl/pacc layout as attn_partial.
+// f16 KV only, hd <= HD_MAX (default 128; -DHD_MAX=256u for hd <= 256). Same 44-byte push +
+// pm/pl/pacc layout as attn_partial.
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
@@ -74,10 +75,15 @@ const uint NS = GQA_G * RB;
 #if SG != 16 && SG != 32
 #error "SG must be 16 or 32"
 #endif
-#if SG == 16
-const uint HV = 2u;   // vec4 of the head dim a lane owns
-const uint NSG = 4u;  // subgroups in the workgroup
+#ifndef HD_MAX
+#define HD_MAX 128
 #endif
+#if HD_MAX != 128 && HD_MAX != 256
+#error "HD_MAX must be 128 or 256"
+#endif
+const uint HD4_MAX = uint(HD_MAX) / 4u;
+const uint NSG = 64u / uint(SG);
+const uint HV = HD4_MAX / uint(SG); // vec4 of the head dim a lane owns (1, 2, or 4)
 // -DSC_MAX=ATTN_MROWS_CHUNK variant: less score staging, for a chunk that fits it — the residency
 // probe. The host's byte count for each build is `kernels::attn_mrows_shared_bytes`.
 #extension GL_GOOGLE_include_directive : require
@@ -88,8 +94,8 @@ const uint NSG = 4u;  // subgroups in the workgroup
 const uint SC = SC_MAX;
 shared float sc[NS * SC]; // per-(head, row) chunk scores (chunk <= SC)
 shared float red[NS * 64u]; // per-(head, row) reduction lanes
-#if SG == 16
-shared vec4 vsh[(NSG - 1u) * NS * 32u]; // per-(head, row) V partials of subgroups 1..NSG-1
+#if SG == 16 || HD_MAX > 128
+shared vec4 vsh[(NSG - 1u) * NS * HD4_MAX]; // per-(head, row) V partials of subgroups 1..NSG-1
 #else
 shared vec4 vsh[NS * 32u];  // per-(head, row) subgroup-1 V partials
 #endif
@@ -135,14 +141,14 @@ void main() {
     uint lane = gl_SubgroupInvocationID;
     uint nsg = gl_NumSubgroups;
 
-    // Each lane holds its q vec4s per (head, row): one at 32 lanes, HV at 16 (the head dim is at
-    // most 32 vec4 either way); rows past rb contribute zeros.
-#if SG == 16
+    // Each lane holds its q vec4s per (head, row): one at 32 lanes (hd<=128), HV otherwise
+    // (d4 = lane + SG * v); rows past rb contribute zeros.
+#if SG == 16 || HD_MAX > 128
     vec4 qreg[NS * HV];
     [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
         for (uint i = 0u; i < RB; i++) {
             [[unroll]] for (uint v = 0u; v < HV; v++) {
-                uint d4 = lane + 16u * v;
+                uint d4 = lane + uint(SG) * v;
                 qreg[(hi * RB + i) * HV + v] = (i < rb && d4 < hd4)
                     ? vec4(q4[((row0 + i) * pc.nh + h0 + hi) * hd4 + d4])
                     : vec4(0.0);
@@ -165,10 +171,10 @@ void main() {
     vec4 lmax[GQA_G];
     [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) { lmax[hi] = vec4(-3.0e38); }
     for (uint j = j0 + sg; j < j1; j += nsg) {
-#if SG == 16
+#if SG == 16 || HD_MAX > 128
         vec4 kv[HV];
         [[unroll]] for (uint v = 0u; v < HV; v++) {
-            uint d4 = lane + 16u * v;
+            uint d4 = lane + uint(SG) * v;
             kv[v] = (d4 < hd4) ? KVEC4((j * pc.nkv + kvh) * hd4 + d4) : vec4(0.0);
         }
 #else
@@ -178,7 +184,7 @@ void main() {
         bvec4 ok = lessThan(uvec4(j), uvec4(pc.pos + row0 + 1u, pc.pos + row0 + 2u,
                                             pc.pos + row0 + 3u, pc.pos + row0 + 4u));
         [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
-#if SG == 16
+#if SG == 16 || HD_MAX > 128
             vec4 dp = vec4(0.0);
             [[unroll]] for (uint v = 0u; v < HV; v++) {
                 vec4 part = vec4(dot(qreg[(hi * RB + 0u) * HV + v], kv[v]),
@@ -248,15 +254,16 @@ void main() {
         barrier();
     }
 
-    // V: each lane owns dim-vec4 `lane` (SG=32) or `lane` and `lane + 16` (SG=16); subgroups split
-    // keys and ONE V load serves all heads and rows (masked keys carry p = 0; re-summed below).
-#if SG == 16
+    // V: each lane owns dim-vec4 `lane` (SG=32, hd<=128) or `lane + SG * v` (v in 0..HV);
+    // subgroups split keys and ONE V load serves all heads and rows (masked keys carry p = 0;
+    // re-summed below).
+#if SG == 16 || HD_MAX > 128
     vec4 acc[NS * HV];
     for (uint k = 0u; k < NS * HV; k++) { acc[k] = vec4(0.0); }
     uint stride = pc.nkv * hd4;
     for (uint j = j0 + sg; j < j1; j += nsg) {
         [[unroll]] for (uint v = 0u; v < HV; v++) {
-            uint d4 = lane + 16u * v;
+            uint d4 = lane + uint(SG) * v;
             if (d4 < hd4) {
                 vec4 vv = VVEC4(j * stride + kvh * hd4 + d4);
                 [[unroll]] for (uint k = 0u; k < NS; k++) {
@@ -269,7 +276,7 @@ void main() {
     // keys the row masks: 0 * non-finite V is NaN though the row never attends it.
     for (uint k = 0u; k < NS; k++) {
         [[unroll]] for (uint v = 0u; v < HV; v++) {
-            uint d4 = lane + 16u * v;
+            uint d4 = lane + uint(SG) * v;
             if (d4 < hd4 && any(equal(floatBitsToUint(acc[k * HV + v]) & 0x7f800000u,
                                       uvec4(0x7f800000u)))) {
                 uint qpos1 = pc.pos + row0 + (k % RB) + 1u;
@@ -287,8 +294,8 @@ void main() {
     if (sg >= 1u) {
         for (uint k = 0u; k < NS; k++) {
             [[unroll]] for (uint v = 0u; v < HV; v++) {
-                uint d4 = lane + 16u * v;
-                if (d4 < hd4) { vsh[((sg - 1u) * NS + k) * 32u + d4] = acc[k * HV + v]; }
+                uint d4 = lane + uint(SG) * v;
+                if (d4 < hd4) { vsh[((sg - 1u) * NS + k) * HD4_MAX + d4] = acc[k * HV + v]; }
             }
         }
     }
@@ -300,11 +307,11 @@ void main() {
                     uint k = hi * RB + i;
                     uint pbase = (((row0 + i) * pc.nh + h0 + hi) * pc.n_chunks + c) * hd;
                     [[unroll]] for (uint v = 0u; v < HV; v++) {
-                        uint d4 = lane + 16u * v;
+                        uint d4 = lane + uint(SG) * v;
                         if (d4 < hd4) {
                             vec4 a = acc[k * HV + v];
                             for (uint s2 = 1u; s2 < NSG; s2++) {
-                                a += vsh[((s2 - 1u) * NS + k) * 32u + d4];
+                                a += vsh[((s2 - 1u) * NS + k) * HD4_MAX + d4];
                             }
                             pacc[pbase + 4u * d4] = a.x;
                             pacc[pbase + 4u * d4 + 1u] = a.y;

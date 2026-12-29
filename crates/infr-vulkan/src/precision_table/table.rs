@@ -196,6 +196,7 @@ pub static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
+            Stem::Prefix("attn_flash_own_bm16_hd256_deq_"),
             Stem::Prefix("attn_flash_partial_deq_"),
             Stem::Prefix("attn_flash_warp_deq_"),
         ],
@@ -233,6 +234,7 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("attn_flash_own_fa"),
             Stem::Exact("attn_flash_own_bm16"),
             Stem::Exact("attn_flash_own_bm16_fa"),
+            Stem::Exact("attn_flash_own_bm16_hd256_fa"),
             Stem::Prefix("attn_flash_own_fold"),
             Stem::Prefix("attn_flash_partial_bm32"),
             Stem::Prefix("attn_flash_partial_stage"),
@@ -333,6 +335,7 @@ pub static TABLE: &[Row] = &[
             Stem::Prefix("attn_partial_mrows_c256_bda"),
             Stem::Prefix("attn_partial_mrows_c256_g2"),
             Stem::Prefix("attn_partial_mrows_c256_g4"),
+            Stem::Prefix("attn_partial_mrows_c256_hd256"),
             Stem::Prefix("attn_partial_nohd"),
             Stem::Prefix("attn_partial_q8"),
             Stem::Prefix("attn_partial_vq8"),

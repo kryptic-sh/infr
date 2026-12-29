@@ -46,8 +46,19 @@
 #ifndef HD_TILE
 #define HD_TILE 128u
 #endif
+#if defined(STAGE) && defined(GQA_FOLD)
+#error "attn_flash_own.comp: STAGE and GQA_FOLD are mutually exclusive"
+#endif
+#if defined(STAGE) && defined(FRESH_ACC)
+#error "attn_flash_own.comp: STAGE and FRESH_ACC are mutually exclusive"
+#endif
+#if defined(DEQUANT) && !defined(STAGE)
+#error "attn_flash_own.comp: DEQUANT requires STAGE"
+#endif
 #include "wave64.glsl"
+#if !defined(STAGE)
 #include "attn_flash_vtile.glsl"
+#endif
 #include "attn_flash_softmax.glsl"
 #include "attn_flash_cluster_row.glsl"
 
@@ -75,8 +86,23 @@ layout(push_constant) uniform PC {
 } pc;
 
 layout(binding = 0) readonly buffer QB { float16_t q[]; };
+#if defined(DEQUANT)
+// Quantized K/V cache (raw GGUF blocks as u32 words); decoded in-stage via native_decode dqblk.
+// One included decode library serves both sides: the NW read chokepoint selects K (g_kv_sel==0) or
+// V (g_kv_sel==1). The select is workgroup-uniform, so the compiler folds it to one descriptor pick.
+layout(binding = 1) readonly buffer KB { uint kw[]; };
+layout(binding = 2) readonly buffer VB { uint vw[]; };
+uint g_kv_sel;
+#define NW(i)  ((g_kv_sel == 0u) ? kw[(i)] : vw[(i)])
+#define NW2(w) ((g_kv_sel == 0u) ? uvec2(kw[(w)], kw[(w) + 1u]) \
+                                 : uvec2(vw[(w)], vw[(w) + 1u]))
+#define NW4(w) ((g_kv_sel == 0u) ? uvec4(kw[(w)], kw[(w) + 1u], kw[(w) + 2u], kw[(w) + 3u]) \
+                                 : uvec4(vw[(w)], vw[(w) + 1u], vw[(w) + 2u], vw[(w) + 3u]))
+#include "native_decode.glsl"
+#else
 layout(binding = 1) readonly buffer KB { float16_t k[]; };
 layout(binding = 2) readonly buffer VB { float16_t v[]; };
+#endif
 layout(binding = 3) writeonly buffer POB { float po[]; }; // [n_splits, mpad, nh, hd]
 layout(binding = 4) writeonly buffer PMB { float pm[]; }; // [n_splits, mpad, nh]
 layout(binding = 5) writeonly buffer PLB { float pl[]; }; // [n_splits, mpad, nh]
@@ -88,8 +114,13 @@ shared float Oscr[WARPS_M * WARPS_N * 256u];
 shared float mrow[BM];
 shared float lrow[BM];
 shared float corr[BM];
+#if defined(STAGE)
+// 32-wide K-or-V column slab, reused K→V within a kv0 block. 4096 B (BN*32*2).
+shared float16_t KVstg[BN * 32u];
+#else
 // A masked V tile per subgroup (attn_flash_vtile.glsl): WARPS_M * WARPS_N subgroups.
 shared float16_t Vt[WARPS_M * WARPS_N * 256u];
+#endif
 
 void main() {
 #ifdef GQA_FOLD
@@ -168,6 +199,44 @@ void main() {
         [[unroll]] for (uint j = 0u; j < QK_CMS_N; j++) {
             sacc[j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
         }
+#if defined(STAGE)
+        // Staged QK: decode/copy a 32-wide K column block into KVstg, coopMatLoad B from shmem.
+        for (uint dcol = 0u; dcol < HD; dcol += 32u) {
+#if defined(DEQUANT)
+            g_kv_sel = 0u;
+            for (uint kvl = li; kvl < BN; kvl += gl_WorkGroupSize.x) {
+                float vv[32];
+                if (kv0 + kvl < pc.kv_len) {
+                    dqblk((kv0 + kvl) * nkvhd + kvh * HD + dcol, vv);
+                    for (uint w = 0u; w < 32u; w++) { KVstg[kvl * 32u + w] = float16_t(vv[w]); }
+                } else {
+                    for (uint w = 0u; w < 32u; w++) { KVstg[kvl * 32u + w] = float16_t(0.0); }
+                }
+            }
+#else
+            for (uint i = li; i < BN * 32u; i += gl_WorkGroupSize.x) {
+                uint kvl = i / 32u;
+                uint dl = i % 32u;
+                KVstg[i] = (kv0 + kvl < pc.kv_len)
+                    ? k[(kv0 + kvl) * nkvhd + kvh * HD + dcol + dl]
+                    : float16_t(0.0);
+            }
+#endif
+            barrier();
+            [[unroll]] for (uint kf2 = 0u; kf2 < 32u; kf2 += 16u) {
+                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A =
+                    qf[(dcol + kf2) / 16u];
+                [[unroll]] for (uint j = 0u; j < QK_CMS_N; j++) {
+                    uint col = warp_c * (BN / WARPS_N) + j * 16u;
+                    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;
+                    coopMatLoad(B, KVstg, col * 32u + kf2, 32u,
+                                gl_CooperativeMatrixLayoutColumnMajor);
+                    sacc[j] = coopMatMulAdd(A, B, sacc[j]);
+                }
+            }
+            barrier();
+        }
+#else
         [[unroll]] for (uint kf = 0u; kf < HD; kf += 16u) {
             coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A = qf[kf / 16u];
             [[unroll]] for (uint j = 0u; j < QK_CMS_N; j++) {
@@ -182,6 +251,7 @@ void main() {
                 sacc[j] = coopMatMulAdd(A, B, sacc[j]);
             }
         }
+#endif
         [[unroll]] for (uint j = 0u; j < QK_CMS_N; j++) {
             uint col = warp_c * (BN / WARPS_N) + j * 16u;
             coopMatStore(sacc[j], Ss, (warp_r * 16u) * BN + col, BN,
@@ -234,6 +304,51 @@ void main() {
 
         // O += P·V. warp owns rows [warp_r*16,+16), hd cols [warp_c*(HD/WARPS_N), +HD/WARPS_N)
         // → PV_CMS_N frags.
+#if defined(STAGE)
+        // Staged PV: decode/copy a 32-wide V out-dim block into KVstg, coopMatLoad B from shmem.
+        // Keys from vlim on are masked for every row of the tile: staged as 0, since 0·V is NaN
+        // where V is not finite.
+        uint vlim = min(pc.kv_len, qmax + 1u);
+        uint band0 = warp_c * (HD / WARPS_N);
+        for (uint dcol = 0u; dcol < HD; dcol += 32u) {
+#if defined(DEQUANT)
+            g_kv_sel = 1u;
+            for (uint kvl = li; kvl < BN; kvl += gl_WorkGroupSize.x) {
+                float vv[32];
+                if (kv0 + kvl < vlim) {
+                    dqblk((kv0 + kvl) * nkvhd + kvh * HD + dcol, vv);
+                    for (uint w = 0u; w < 32u; w++) { KVstg[kvl * 32u + w] = float16_t(vv[w]); }
+                } else {
+                    for (uint w = 0u; w < 32u; w++) { KVstg[kvl * 32u + w] = float16_t(0.0); }
+                }
+            }
+#else
+            for (uint i = li; i < BN * 32u; i += gl_WorkGroupSize.x) {
+                uint kvl = i / 32u;
+                uint dl = i % 32u;
+                KVstg[i] = (kv0 + kvl < vlim)
+                    ? v[(kv0 + kvl) * nkvhd + kvh * HD + dcol + dl]
+                    : float16_t(0.0);
+            }
+#endif
+            barrier();
+            if (dcol >= band0 && dcol < band0 + (HD / WARPS_N)) {
+                uint j0 = (dcol - band0) / 16u;
+                [[unroll]] for (uint kf = 0u; kf < BN; kf += 16u) {
+                    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
+                    coopMatLoad(A, Ps, (warp_r * 16u) * BN + kf, BN,
+                                gl_CooperativeMatrixLayoutRowMajor);
+                    [[unroll]] for (uint j2 = 0u; j2 < 2u; j2++) {
+                        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;
+                        coopMatLoad(B, KVstg, kf * 32u + j2 * 16u, 32u,
+                                    gl_CooperativeMatrixLayoutRowMajor);
+                        oacc[j0 + j2] = coopMatMulAdd(A, B, oacc[j0 + j2]);
+                    }
+                }
+            }
+            barrier();
+        }
+#else
         // Keys from vlim on are masked for all 16 rows of this warp.
 #ifdef GQA_FOLD
         uint vlim = min(pc.kv_len, pc.pos_offset + qr0 + (warp_r * 16u + 15u) / g + 1u);
@@ -326,6 +441,7 @@ void main() {
                 }
             }
         }
+#endif
 #endif
     }
 

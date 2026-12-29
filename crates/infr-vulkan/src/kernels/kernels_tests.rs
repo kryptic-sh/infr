@@ -321,11 +321,12 @@ fn attn_mrows_shared_matches_shader() {
         "const uint RB = 4u;",
         "const uint NS = GQA_G * RB;",
         "const uint SC = SC_MAX;",
+        "const uint HD4_MAX = uint(HD_MAX) / 4u;",
+        "const uint NSG = 64u / uint(SG);",
         "shared float sc[NS * SC];",
         "shared float red[NS * 64u];",
         "shared vec4 vsh[NS * 32u];",
-        "shared vec4 vsh[(NSG - 1u) * NS * 32u];",
-        "const uint NSG = 4u;",
+        "shared vec4 vsh[(NSG - 1u) * NS * HD4_MAX];",
     ] {
         assert!(src.contains(want), "attn_partial_mrows.comp lacks `{want}`");
     }
@@ -338,32 +339,42 @@ fn attn_mrows_shared_matches_shader() {
         "attn_partial_mrows.comp declares other shared memory"
     );
     let build = include_str!("../../build/shaders/attn.rs");
-    // (subgroup, gqa_heads, bytes): 4 rows of (256 scores + 64 lanes) floats and the V
-    // partials of every subgroup but the first, one vec4 per dimension vec4 (32).
-    for (sg, g, want) in [
-        (32, 1, 7168),
-        (32, 2, 14336),
-        (32, 4, 28672),
-        (16, 1, 11264),
-        (16, 2, 22528),
-        (16, 4, 45056),
+    // (hd, subgroup, gqa_heads, bytes): 4 rows of (256 scores + 64 lanes) floats and the V
+    // partials of every subgroup but the first, one vec4 per dimension vec4 (32 or 64).
+    for (hd, sg, g, want) in [
+        (128, 32, 1, 7168),
+        (128, 32, 2, 14336),
+        (128, 32, 4, 28672),
+        (128, 16, 1, 11264),
+        (128, 16, 2, 22528),
+        (128, 16, 4, 45056),
+        (256, 32, 1, 9216),
+        (256, 32, 2, 18432),
+        (256, 32, 4, 36864),
+        (256, 16, 1, 17408),
+        (256, 16, 2, 34816),
+        (256, 16, 4, 69632),
     ] {
         assert_eq!(
-            attn_mrows_shared_bytes(g, sg),
+            attn_mrows_shared_bytes(g, sg, hd),
             want,
-            "gqa_heads {g} subgroup {sg}"
+            "hd {hd} gqa_heads {g} subgroup {sg}"
         );
-        if sg == 32 {
+        if sg == 32 && hd == 128 {
             assert!(want <= 32 * 1024, "gqa_heads {g} outgrew 32 KB");
         }
         for bda in [false, true] {
-            let (name, _) = attn_mrows_kernel(g, bda, sg).expect("a build");
+            let (name, _) = attn_mrows_kernel(g, bda, sg, hd).expect("a build");
             assert_eq!(name.ends_with("_sg16"), sg == 16, "{name}");
+            assert_eq!(name.contains("_hd256"), hd == 256, "{name}");
             let at = build
                 .find(&format!("\"{name}\""))
                 .unwrap_or_else(|| panic!("{name} not in build/shaders/attn.rs"));
             let entry = &build[at..at + build[at..].find(')').expect("entry end")];
             let mut flags = vec!["\"-DSC_MAX=ATTN_MROWS_CHUNK\"".to_string()];
+            if hd == 256 {
+                flags.push("\"-DHD_MAX=256\"".to_string());
+            }
             if g > 1 {
                 flags.push(format!("\"-DGQA_G={g}\""));
             }
@@ -376,48 +387,58 @@ fn attn_mrows_shared_matches_shader() {
             for flag in flags {
                 assert!(entry.contains(&flag), "{name}: {entry} lacks {flag}");
             }
+            assert_eq!(entry.contains("HD_MAX=256"), hd == 256, "{name}: {entry}");
             assert_eq!(entry.contains("GQA_G"), g > 1, "{name}: {entry}");
             assert_eq!(entry.contains("KV_BDA"), bda, "{name}: {entry}");
             assert_eq!(entry.contains("-DSG=16"), sg == 16, "{name}: {entry}");
         }
     }
-    assert!(attn_mrows_kernel(3, false, 32).is_none());
-    assert!(attn_mrows_kernel(1, false, 8).is_none());
+    assert!(attn_mrows_kernel(3, false, 32, 128).is_none());
+    assert!(attn_mrows_kernel(1, false, 8, 128).is_none());
+    assert!(attn_mrows_kernel(1, false, 32, 512).is_none());
 }
 
 /// `attn_mrows.gqa_heads` narrows like `attn_nc_fa.gqa_heads`, then to a build whose shared
-/// memory the device has at the subgroup width in use, and every count it returns has a build
-/// in both form factors at both widths.
+/// memory the device has at the subgroup width and head dim in use, and every count it returns
+/// has a build in both form factors at both widths.
 #[test]
 fn attn_mrows_gqa_heads_narrows_to_a_built_shape() {
-    // (want, nh, nkv, max_shared, subgroup, taken)
-    for (want, nh, nkv, max_shared, sg, g) in [
-        (1, 32, 8, 65536, 32, 1),
-        (2, 32, 8, 65536, 32, 2),
-        (4, 32, 8, 65536, 32, 4),
-        (4, 32, 8, 32768, 32, 4),
-        (4, 32, 8, 28671, 32, 2),
-        (4, 32, 8, 16384, 32, 2),
-        (4, 32, 8, 14335, 32, 1),
-        (4, 16, 8, 65536, 32, 2),
-        (2, 16, 8, 65536, 32, 2),
-        (4, 8, 8, 65536, 32, 1),
-        (4, 24, 8, 65536, 32, 1),
-        (0, 32, 8, 65536, 32, 1),
-        (4, 32, 8, 65536, 16, 4),
-        (4, 32, 8, 45055, 16, 2),
-        (4, 32, 8, 32768, 16, 2),
-        (4, 32, 8, 22527, 16, 1),
-        (2, 32, 8, 22528, 16, 2),
+    // (want, nh, nkv, max_shared, subgroup, hd, taken)
+    for (want, nh, nkv, max_shared, sg, hd, g) in [
+        (1, 32, 8, 65536, 32, 128, 1),
+        (2, 32, 8, 65536, 32, 128, 2),
+        (4, 32, 8, 65536, 32, 128, 4),
+        (4, 32, 8, 32768, 32, 128, 4),
+        (4, 32, 8, 28671, 32, 128, 2),
+        (4, 32, 8, 16384, 32, 128, 2),
+        (4, 32, 8, 14335, 32, 128, 1),
+        (4, 16, 8, 65536, 32, 128, 2),
+        (2, 16, 8, 65536, 32, 128, 2),
+        (4, 8, 8, 65536, 32, 128, 1),
+        (4, 24, 8, 65536, 32, 128, 1),
+        (0, 32, 8, 65536, 32, 128, 1),
+        (4, 32, 8, 65536, 16, 128, 4),
+        (4, 32, 8, 45055, 16, 128, 2),
+        (4, 32, 8, 32768, 16, 128, 2),
+        (4, 32, 8, 22527, 16, 128, 1),
+        (2, 32, 8, 22528, 16, 128, 2),
+        // hd=256: 32-lane g4 is 36,864 B (fits 64 KB, narrows to g2=18,432 B on 32 KB);
+        // 16-lane g4 is 69,632 B (narrows to g2=34,816 B on 64 KB and g1=17,408 B on 32 KB).
+        (4, 32, 8, 65536, 32, 256, 4),
+        (4, 32, 8, 32768, 32, 256, 2),
+        (4, 32, 8, 18431, 32, 256, 1),
+        (4, 32, 8, 65536, 16, 256, 2),
+        (4, 32, 8, 32768, 16, 256, 1),
     ] {
-        let taken = attn_mrows_gqa_heads(want, nh, nkv, max_shared, sg);
+        let taken = attn_mrows_gqa_heads(want, nh, nkv, max_shared, sg, hd);
         assert_eq!(
             taken, g,
-            "want {want}, nh {nh}, nkv {nkv}, shared {max_shared}, subgroup {sg}"
+            "want {want}, nh {nh}, nkv {nkv}, shared {max_shared}, subgroup {sg}, hd {hd}"
         );
         for bda in [false, true] {
-            let (name, _) = attn_mrows_kernel(taken, bda, sg).expect("a build for every count");
+            let (name, _) = attn_mrows_kernel(taken, bda, sg, hd).expect("a build for every count");
             assert_eq!(name.contains(&format!("_g{taken}")), taken > 1, "{name}");
+            assert_eq!(name.contains("_hd256"), hd == 256, "{name}");
             assert_eq!(name.ends_with("_sg16"), sg == 16, "{name}");
             let stem = name.strip_suffix("_sg16").unwrap_or(name);
             assert_eq!(stem.ends_with("_bda"), bda, "{name}");

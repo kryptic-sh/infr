@@ -61,6 +61,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Op::Xielu` shaders and Swiss AI `apertus` GPU support** — added
+  single-body `xielu.comp` (`xielu` and fused `-DQ8` `xielu_q8` with
+  record-once decode replay and zero standalone `quant_q8` after `xielu`),
+  lifted the `apertus` Vulkan load refusal (keeping Metal and expert-parallel
+  refused), and verified `seam_op_parity` and synthetic Vulkan-vs-CPU parity
+  across split/fused+bias F32 and Q8_0 models.
 - **Vulkan GPU support for `lfm2`, `lfm2moe`, `falcon-h1`, `granitehybrid`,
   and `plamo2`** — lifted Vulkan load refusals (keeping Metal and
   expert-parallel refused), enabled load-time NEOX-to-NORM QK/norm weight

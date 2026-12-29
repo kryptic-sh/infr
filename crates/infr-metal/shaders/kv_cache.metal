@@ -377,12 +377,14 @@ inline void attnvec_q_body(device const float* q,
             float4 lov[NI];
             for (uint ii = 0; ii < NI; ii++) lov[ii] = float4(0.0f);
             for (uint cc = 0; cc < C / NE; cc++) {
-                uint rc = min(ic + NE * cc + ty, kvl - 1u);
-                uint rr = attn_kv_row(rc, p.cap_rows);
-                ulong eb = ((ulong)rr * p.n_kv + kvh) * hd;
                 float pw = ss[NE * cc + ty];
-                for (uint ii = 0; ii < NI; ii++)
-                    lov[ii] += KV::at4(v, eb + (ii * NL + tx) * 4u) * pw;
+                if (pw != 0.0f) {
+                    uint rc = min(ic + NE * cc + ty, kvl - 1u);
+                    uint rr = attn_kv_row(rc, p.cap_rows);
+                    ulong eb = ((ulong)rr * p.n_kv + kvh) * hd;
+                    for (uint ii = 0; ii < NI; ii++)
+                        lov[ii] += KV::at4(v, eb + (ii * NL + tx) * 4u) * pw;
+                }
             }
             for (uint ii = 0; ii < NI; ii++) {
                 lov[ii] += simd_shuffle_down(lov[ii], 16);
@@ -484,6 +486,7 @@ kernel void attnflash2_q8kv_t(device const half*  q   [[buffer(0)]],
     uint abs0 = p.pos + r0;
     uint abs_max = p.pos + min(p.rows - 1u, r0 + QT - 1u);
     uint lo_min = (p.window > 0u && abs0 + 1u > p.window) ? (abs0 + 1u - p.window) : 0u;
+    uint lo_max = (p.window > 0u && abs_max + 1u > p.window) ? (abs_max + 1u - p.window) : 0u;
     ulong qstride = (ulong)p.n_head * hd;
     uint tid = (uint)sgitg * 32u + tiisg;
 
@@ -582,13 +585,12 @@ kernel void attnflash2_q8kv_t(device const half*  q   [[buffer(0)]],
                 kvt[rr * hd + dsub + i] = live ? (half)(d * (float)(char)blk[2u + i]) : 0.0h;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        {
+        if (ic >= lo_max && ic + C - 1u <= abs0) {
             simdgroup_float8x8 lo[no];
             threadgroup float* sot = so + 8u * sgitg;
             for (uint ii = 0; ii < no; ii++) simdgroup_load(lo[ii], sot + 8u * NSG * ii, hd);
             threadgroup const half* pv = kvt + 8u * sgitg;
-            uint nblk = min(C / 8u, (abs_max - ic) / 8u + 1u);
-            for (uint cc = 0; cc < nblk; cc++) {
+            for (uint cc = 0; cc < C / 8u; cc++) {
                 simdgroup_float8x8 vs;
                 simdgroup_load(vs, ss + 8u * cc, SH);
                 for (uint ii = 0; ii < no; ii++) {
@@ -599,6 +601,23 @@ kernel void attnflash2_q8kv_t(device const half*  q   [[buffer(0)]],
                 pv += 8u * hd;
             }
             for (uint ii = 0; ii < no; ii++) simdgroup_store(lo[ii], sot + 8u * NSG * ii, hd);
+        } else {
+            uint nkeys = min(C, abs_max - ic + 1u);
+            for (uint jj = 0; jj < NQ; jj++) {
+                uint j = jj * NSG + sgitg;
+                if (r0 + j >= p.rows) continue;
+                threadgroup float4* so4 = (threadgroup float4*)so + j * hd4;
+                threadgroup const float* ps = ss + j * SH;
+                for (uint kk = 0; kk < nkeys; kk++) {
+                    float pw = ps[kk];
+                    if (pw != 0.0f) {
+                        threadgroup const half4* pv4 = (threadgroup const half4*)(kvt + kk * hd);
+                        for (uint i = tiisg; i < hd4; i += 32u) {
+                            so4[i] += float4(pv4[i]) * pw;
+                        }
+                    }
+                }
+            }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }

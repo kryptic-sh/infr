@@ -83,6 +83,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal RoPE accuracy, masked-V NaN guards, and dense EXL3 support** — added
+  host `rope_freqs` table caching + `rope_sincos` (`exact_div` / Cody-Waite
+  range reduction) across Metal RoPE, QK-norm-RoPE, and MLA kernels, guarded
+  masked-V NaN loads across Metal vector/decode/flash/bias attention kernels,
+  and enabled `Exl3Weights::DenseF16Unpadded` on Metal (awaiting Apple Silicon
+  CI).
 - **Metal SWA ring KV (`Capabilities::kv_swa_ring`) and plain `Op::Rope`
   decode replay** — added modulo-`cap_rows` ring wrapping across all static and
   `_dyn` KV writers, fused RoPE writers, and attention kernels in `infr-metal`,

@@ -541,3 +541,281 @@ fn rope_backward_parity() {
         "metal rope forward∘backward is not the identity",
     );
 }
+
+/// Metal counterpart of Vulkan's `ops::tests::rope_angle_matches_f64`: drives `common.metal`'s
+/// `rope_sincos` and `exact_div` directly through a tiny test kernel appended to
+/// `infr_metal::msl_source()` (compiled with `infr_metal::compile_options()`). Holds `exact_div`
+/// bit-for-bit to binary32 `/` (including subnormals, zeros, infinities, and NaN) and
+/// `rope_sincos` to `<= 2 ulp` for `|x| < pi/4` and `<= 2^-22` absolute up to `ROPE_ANGLE_MAX`,
+/// returning `NaN` past `ROPE_ANGLE_MAX`.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn rope_angle_matches_f64() {
+    const ROPE_SINCOS_ABS: f64 = 1.0 / 4_194_304.0;
+    const TEST_KERNEL: &str = r#"
+struct RopeAngleTestParams { uint n; uint mode; };
+kernel void rope_angle_test(device const float* x [[buffer(0)]],
+                            device float*       y [[buffer(1)]],
+                            constant RopeAngleTestParams& p [[buffer(2)]],
+                            uint i [[thread_position_in_grid]]) {
+    if (i >= p.n) return;
+    if (p.mode == 0u) {
+        float2 sc = rope_sincos(x[i]);
+        y[2u * i] = sc.x;
+        y[2u * i + 1u] = sc.y;
+    } else {
+        y[i] = exact_div(x[2u * i], x[2u * i + 1u]);
+    }
+}
+"#;
+    let dev = metal::Device::system_default().expect("no Metal device");
+    let queue = dev.new_command_queue();
+    let mut src = infr_metal::msl_source();
+    src.push_str(TEST_KERNEL);
+    let lib = dev
+        .new_library_with_source(&src, &infr_metal::compile_options())
+        .expect("compile MSL with rope_angle_test");
+    let func = lib
+        .get_function("rope_angle_test", None)
+        .expect("get rope_angle_test");
+    let pso = dev
+        .new_compute_pipeline_state_with_function(&func)
+        .expect("rope_angle_test pipeline");
+
+    let run_test = |mode: u32, n: usize, x: &[f32]| -> Vec<f32> {
+        let out_len = if mode == 0 { 2 * n } else { n };
+        let xb = dev.new_buffer_with_data(
+            x.as_ptr() as *const std::ffi::c_void,
+            std::mem::size_of_val(x) as u64,
+            metal::MTLResourceOptions::StorageModeShared,
+        );
+        let yb = dev.new_buffer(
+            (out_len * 4) as u64,
+            metal::MTLResourceOptions::StorageModeShared,
+        );
+        let mut params = [0u8; 8];
+        params[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        params[4..8].copy_from_slice(&mode.to_ne_bytes());
+        let cb = queue.new_command_buffer();
+        let enc = cb.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(&pso);
+        enc.set_buffer(0, Some(&xb), 0);
+        enc.set_buffer(1, Some(&yb), 0);
+        enc.set_bytes(2, params.len() as u64, params.as_ptr() as *const _);
+        let tgw = 64u64.min(pso.max_total_threads_per_threadgroup());
+        enc.dispatch_threads(
+            metal::MTLSize::new(n as u64, 1, 1),
+            metal::MTLSize::new(tgw, 1, 1),
+        );
+        enc.end_encoding();
+        cb.commit();
+        cb.wait_until_completed();
+        assert_eq!(
+            cb.status(),
+            metal::MTLCommandBufferStatus::Completed,
+            "rope_angle_test command buffer failed"
+        );
+        // SAFETY: `yb` is shared-storage, `out_len` f32s long, and GPU work has completed.
+        let slice = unsafe { std::slice::from_raw_parts(yb.contents() as *const f32, out_len) };
+        slice.to_vec()
+    };
+
+    // 1. `exact_div` bit-for-bit against binary32 `/`.
+    let mut pairs: Vec<f32> = Vec::new();
+    for pos in (0..131_072u32).step_by(509) {
+        for (i, f) in infr_core::math::rope_freqs(5e5, 64).iter().enumerate() {
+            pairs.extend([pos as f32 * f, 1.0 + i as f32 * 0.25]);
+            pairs.extend([pos as f32 * f, 1e30]);
+        }
+    }
+    let mut rng = rngr::XorShift32::new(0x2545_f491);
+    for _ in 0..1 << 16 {
+        let mut next = || {
+            let seed = rng.next_u32();
+            f32::from_bits((seed & 0x007f_ffff) | ((107 + (seed >> 23) % 41) << 23))
+        };
+        pairs.extend([next(), next()]);
+    }
+    let got = run_test(1, pairs.len() / 2, &pairs);
+    let bad: Vec<_> = pairs
+        .chunks(2)
+        .zip(&got)
+        .filter(|(ab, g)| (ab[0] / ab[1]).to_bits() != g.to_bits())
+        .take(8)
+        .map(|(ab, g)| (ab[0], ab[1], *g))
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "exact_div differs from the CPU a / b: {bad:?}"
+    );
+    let special = [
+        0.0f32,
+        -0.0,
+        1e-40,
+        -3e-41,
+        1.0,
+        3.0,
+        1e38,
+        3.4e38,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    let sp: Vec<f32> = special
+        .iter()
+        .flat_map(|&a| special.iter().flat_map(move |&b| [a, b]))
+        .collect();
+    let got_sp = run_test(1, sp.len() / 2, &sp);
+    for (ab, g) in sp.chunks(2).zip(&got_sp) {
+        let want = ab[0] / ab[1];
+        assert!(
+            want.to_bits() == g.to_bits() || (want.is_nan() && g.is_nan()),
+            "exact_div({}, {}) = {g}, the CPU's {want}",
+            ab[0],
+            ab[1]
+        );
+    }
+
+    // 2. `rope_sincos` over the RoPE domain up to `ROPE_ANGLE_MAX`.
+    let mut xs: Vec<f32> = (0..1 << 20)
+        .map(|i| i as f32 * (1.25 * 131_072.0 / (1 << 20) as f32))
+        .collect();
+    for &theta in &[1e4f32, 5e5, 1e6] {
+        let freqs = infr_core::math::rope_freqs(theta, 128);
+        for pos in (0..131_072u32).step_by(61) {
+            xs.extend(freqs.iter().step_by(7).map(|f| pos as f32 * f));
+        }
+    }
+    let mut rng = rngr::XorShift32::new(0x9e37_79b9);
+    let mut next = move || rng.next_u32();
+    let limit = infr_core::math::ROPE_ANGLE_MAX;
+    xs.extend((0..1 << 18).map(|_| 131_072.0 + (next() >> 8) as f32 * (limit - 131_072.0) / limit));
+    let odd_max = (limit as f64 / std::f64::consts::FRAC_PI_4) as u32 / 2;
+    for _ in 0..1 << 16 {
+        let j = 2 * (next() % odd_max) + 1;
+        let c = (j as f64 * std::f64::consts::FRAC_PI_4) as f32;
+        for d in -3i32..=3 {
+            let v = f32::from_bits(c.to_bits().wrapping_add_signed(d));
+            if v <= limit {
+                xs.push(v);
+            }
+        }
+    }
+    xs.push(limit);
+    xs.extend((0..126).map(|e| 2f32.powi(-e)));
+    xs.extend([1e-30f32, 3e-8]);
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+    for c in [FRAC_PI_4, FRAC_PI_2, PI, 3.0 * FRAC_PI_2, TAU] {
+        xs.extend([
+            c,
+            f32::from_bits(c.to_bits() - 1),
+            f32::from_bits(c.to_bits() + 1),
+        ]);
+    }
+    let neg: Vec<f32> = xs.iter().map(|x| -x).collect();
+    xs.extend(neg);
+    let got = run_test(0, xs.len(), &xs);
+    let ulp = |v: f64| {
+        let v = v.abs().max(f32::MIN_POSITIVE as f64);
+        2f64.powi(v.log2().floor() as i32 - 23)
+    };
+    let mut bad = Vec::new();
+    for (i, &x) in xs.iter().enumerate() {
+        let xd = x as f64;
+        for (g, w) in [(got[2 * i], xd.sin()), (got[2 * i + 1], xd.cos())] {
+            let err = (g as f64 - w).abs();
+            let ok = if xd.abs() < std::f64::consts::FRAC_PI_4 {
+                err <= 2.0 * ulp(w)
+            } else {
+                err <= ROPE_SINCOS_ABS
+            };
+            if !ok && bad.len() < 8 {
+                bad.push((x, g, w));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "rope_sincos misses its bound: {bad:?}");
+    let past = [f32::from_bits(limit.to_bits() + 1), 3e7, 1e10, -1e10];
+    let got = run_test(0, past.len(), &past);
+    assert!(
+        got.iter().all(|v| v.is_nan()),
+        "rope_sincos past 2^24 must be NaN: {past:?} -> {got:?}"
+    );
+}
+
+/// End-to-end high-position RoPE accuracy across `Op::Rope` (NORM/NEOX) and `Op::QkNormRope`
+/// (with `freq_factors`): host `rope_freqs` + `exact_div` + `rope_sincos` stay within 1e-5 of
+/// the CPU reference even at million-token positions.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn rope_high_position_accuracy_parity() {
+    let positions: Vec<i32> = vec![100_003, 1_048_573, 8_388_607];
+    let (rows, nh, hd, rd) = (positions.len(), 4usize, 128usize, 64usize);
+    let n = rows * nh * hd;
+    let ffv: Vec<f32> = (0..rd / 2)
+        .map(|i| {
+            if i == rd / 2 - 1 {
+                1e30
+            } else {
+                1.0 + i as f32 * 0.25
+            }
+        })
+        .collect();
+    for neox in [false, true] {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![rows], DType::I32));
+        let ff = g.input(TensorDesc::new(vec![rd / 2], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Rope {
+            x,
+            positions: pos,
+            dst,
+            rows: rows as u32,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: rd as u32,
+            theta: 500_000.0,
+            freq_factors: Some(ff),
+            x_stride: 0,
+            neox,
+            backward: false,
+            x_off: 0,
+            bias: None,
+        });
+        let bound = vec![
+            (x, f32_bytes(&rand_f32(n, 4301 + u64::from(neox)))),
+            (pos, i32_bytes(&positions)),
+            (ff, f32_bytes(&ffv)),
+        ];
+        assert_parity(&g, &bound, dst, n, 1e-5);
+    }
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![hd], DType::F32));
+    let pos = g.input(TensorDesc::new(vec![rows], DType::I32));
+    let ff = g.input(TensorDesc::new(vec![rd / 2], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::QkNormRope {
+        x,
+        weight: w,
+        positions: pos,
+        dst,
+        rows: rows as u32,
+        n_head: nh as u32,
+        head_dim: hd as u32,
+        rope_dim: rd as u32,
+        theta: 1_000_000.0,
+        eps: 1e-6,
+        freq_factors: Some(ff),
+        x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
+    });
+    let bound = vec![
+        (x, f32_bytes(&rand_f32(n, 4303))),
+        (w, f32_bytes(&rand_f32(hd, 4304))),
+        (pos, i32_bytes(&positions)),
+        (ff, f32_bytes(&ffv)),
+    ];
+    assert_parity(&g, &bound, dst, n, 1e-5);
+}

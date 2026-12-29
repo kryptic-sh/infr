@@ -509,6 +509,7 @@ impl MetalBackend {
             Some(f) => self.ensure_device(r, f)?,
             None => Arc::new(self.zeros_buf(1)?),
         };
+        let brf = self.rope_freq_table(theta, rope_dim as usize)?;
         let bbias = bias
             .map(|b_id| self.weight_buf(b_id, CacheUse::NonLinear, g, bindings))
             .transpose()?;
@@ -540,7 +541,6 @@ impl MetalBackend {
         p.extend_from_slice(&(nh as u32).to_ne_bytes());
         p.extend_from_slice(&(hd as u32).to_ne_bytes());
         p.extend_from_slice(&(rope_dim).to_ne_bytes());
-        p.extend_from_slice(&theta.to_ne_bytes());
         p.extend_from_slice(&(freq_factors.is_some() as u32).to_ne_bytes());
         p.extend_from_slice(&u32::from(neox).to_ne_bytes());
         p.extend_from_slice(&u32::from(backward).to_ne_bytes());
@@ -564,6 +564,7 @@ impl MetalBackend {
                 bd.as_ref(),
                 bcache.as_ref(),
                 bias_buf,
+                brf.as_ref(),
             ],
             wmask,
             &p,
@@ -624,6 +625,7 @@ impl MetalBackend {
             Some(f) => self.ensure_device(r, f)?,
             None => Arc::new(self.zeros_buf(1)?),
         };
+        let brf = self.rope_freq_table(theta, rope_dim as usize)?;
         let (bd, bcache, write_cache, wmask) = match &cache {
             Some(kv) => (kv.cache.clone(), kv.cache.clone(), 1u32, 1 << 5),
             None => {
@@ -658,7 +660,6 @@ impl MetalBackend {
         p.extend_from_slice(&(nh as u32).to_ne_bytes());
         p.extend_from_slice(&(hd as u32).to_ne_bytes());
         p.extend_from_slice(&(rope_dim).to_ne_bytes());
-        p.extend_from_slice(&theta.to_ne_bytes());
         p.extend_from_slice(&eps.to_ne_bytes());
         p.extend_from_slice(&(freq_factors.is_some() as u32).to_ne_bytes());
         p.extend_from_slice(&x_stride.to_ne_bytes());
@@ -681,6 +682,7 @@ impl MetalBackend {
                 bff.as_ref(),
                 bd.as_ref(),
                 bcache.as_ref(),
+                brf.as_ref(),
             ],
             wmask,
             &p,

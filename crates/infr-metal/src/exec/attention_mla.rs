@@ -117,6 +117,9 @@ impl MetalBackend {
         let bsk = sinks
             .map(|sk| self.weight_buf(sk, CacheUse::NonLinear, g, bindings))
             .transpose()?;
+        let brf = (theta != 0.0 && qk_rope_dim > 0)
+            .then(|| self.rope_freq_table(theta, qk_rope_dim as usize))
+            .transpose()?;
         let out_elems = rows
             .checked_mul(n_head)
             .and_then(|v| v.checked_mul(v_head_dim))
@@ -167,9 +170,9 @@ impl MetalBackend {
             bwv.as_ref(),
             bd.as_ref(),
         ];
-        // ff (if any), kbias (if any), then sinks (always bound — reuses `bq` when unused),
-        // then posb (when recording a replay tape) after dst, matching the buffer indices each
-        // `mla_f16kv*` entry point declares.
+        // ff (if any), kbias (if any), sinks (always bound — reuses `bq` when unused), rf
+        // (always bound — reuses `bq` when unroped), then posb (when recording a replay tape)
+        // after dst, matching the buffer indices each `mla_f16kv*` entry point declares.
         if let Some(bff) = &bff {
             bufs.push(bff.as_ref());
         }
@@ -177,6 +180,7 @@ impl MetalBackend {
             bufs.push(bkb.as_ref());
         }
         bufs.push(bsk.as_deref().unwrap_or_else(|| bq.as_ref()));
+        bufs.push(brf.as_deref().unwrap_or_else(|| bq.as_ref()));
         if let Some(pb) = &posbuf {
             bufs.push(pb);
         }

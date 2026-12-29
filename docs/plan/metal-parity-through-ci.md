@@ -3,19 +3,22 @@
 **Status:** unified Mac/Metal plan (2026-12-26; folds in Metal kernel speed, KV
 parity, segmented benchmarks, and Metal op-fusion parity; extended 2026-12-30
 with full MoE device-path coverage in S14 and S19–S21). Part 1 (CI parity):
-approved 2026-12-13; S0, S1, S4 (code), S9 (`Op::MoeRoute` + MoE error hygiene
-code), S10 (`MAX_HD = 512`), S11 (MoE gating code), S12
-(`Op::MoeSharedExpertAdd`), S14 (full MoE device-path expansion + `gpt-oss`
-biases code), S15 (SWA ring KV `kv_swa_ring: true` code), S16 (`RmsNormAdd` +
-plain `Op::Rope` `rope_f32_dyn` in decode replay tape code), S17 (multi-row
-`Argmax` + `ArgmaxProb` code), S18 (`GatherI32` + compressed `Attention` code),
-S19 (`half`-cast prefill GEMM row-scale overflow protection code), S20
-(`embed_gather` 7 grid-table IQ + expanded `_mrv` multi-row GEMV code), and S21
-(`_dyn` decode-replay coverage + strided inputs + `Softmax { scale_buf }` +
-`Penalties` code) landed in `crates/infr-metal` (awaiting real Apple Silicon /
-macOS CI verification). Parts 2 (op fusions) and 3 (Apple Silicon kernel speed &
-segmented benchmarks): not started (Part 3 bench-runner prep is CI-verifiable;
-kernel speed slices wait on real Apple Silicon hardware).
+approved 2026-12-13; S0, S1, S4 (code), S5 (host `rope_freqs` + MSL
+`exact_div`/`rope_sincos` code), S6 (Metal masked-V `pw != 0` vector & 8-row
+flash diagonal guards code), S9 (`Op::MoeRoute` + MoE error hygiene code), S10
+(`MAX_HD = 512`), S11 (MoE gating code), S12 (`Op::MoeSharedExpertAdd`), S13
+(`Exl3Weights::DenseF16Unpadded`), S14 (full MoE device-path expansion +
+`gpt-oss` biases code), S15 (SWA ring KV `kv_swa_ring: true` code), S16
+(`RmsNormAdd` + plain `Op::Rope` `rope_f32_dyn` in decode replay tape code), S17
+(multi-row `Argmax` + `ArgmaxProb` code), S18 (`GatherI32` + compressed
+`Attention` code), S19 (`half`-cast prefill GEMM row-scale overflow protection
+code), S20 (`embed_gather` 7 grid-table IQ + expanded `_mrv` multi-row GEMV
+code), and S21 (`_dyn` decode-replay coverage + strided inputs +
+`Softmax { scale_buf }` + `Penalties` code) landed in `crates/infr-metal`
+(awaiting real Apple Silicon / macOS CI verification). Parts 2 (op fusions) and
+3 (Apple Silicon kernel speed & segmented benchmarks): not started (Part 3
+bench-runner prep is CI-verifiable; kernel speed slices wait on real Apple
+Silicon hardware).
 
 Source: a read-only survey of the Metal backend against Vulkan, read from the
 code at 23a7096c, plus CI run 49049926541 (job `test-macos`). Every code claim
@@ -225,39 +228,37 @@ Done (`f96a26e8`): `docs/backends/metal.md`, "Tests".
 Done (`eadf0b79`, `wait_checked` in `exec/submit.rs`), but for a test: nothing
 makes a command buffer fail.
 
-### S5 — RoPE accuracy
+### S5 — RoPE accuracy (code done; macOS CI verification open)
 
-- **Does:** `rope_ffn.metal` computes the frequency in the shader with `pow`.
-  Vulkan takes host `rope_freqs` and `rope_angle.glsl`. Bind the host table and
-  port `rope_angle.glsl` to MSL, including the MLA rope in `attention.metal`.
-  Fast math is already off (`Pipelines::build` calls
-  `set_fast_math_enabled(false)`), so the defect is the `pow` and the sine and
-  cosine accuracy, not the compiler flag.
-- **Verified by:** a Metal counterpart of Vulkan's
-  `ops::tests::rope_angle_matches_f64`, red first against the current shader.
-  The bound is Vulkan's criterion: the frequency bit-identical to the host
-  `rope_freqs`, and sine and cosine matching f64. If today's shader already
-  passes it, the test stays as a guard that can fail, the red step is shown with
-  a planted fault, and the slice closes as "no defect found" rather than as a
-  fix.
+- **Implemented (`crates/infr-metal/shaders/{common,rope_ffn,attention}.metal`,
+  `src/lib.rs`, `src/exec/{norm_rope,attention_mla}.rs`,
+  `tests/parity/norm_rope.rs`, `tests/policy.rs`):** ported `exact_div.glsl` and
+  `rope_angle.glsl` (`exact_div`, `rope_two_prod`, `rope_pio2_rem`,
+  `rope_sincos` with `ROPE_SINCOS_MAX == infr_core::math::ROPE_ANGLE_MAX`) to
+  `common.metal`, added cached host `MetalBackend::rope_freq_table` buffers, and
+  bound the host `rope_freqs` table across `rope_f32`, `rope_f32_dyn`,
+  `qknormrope_f32`, `qknormrope_wide_f32`, and all 8 `mla_f16kv*` kernels (no
+  shader `pow(p.theta, ...)` remains). Added Metal's `rope_angle_matches_f64`
+  and `rope_high_position_accuracy_parity` tests in
+  `crates/infr-metal/tests/parity/norm_rope.rs`.
+- **Remaining:** macOS CI verification.
 
-### S6 — the masked key's V
+### S6 — the masked key's V (code done; macOS CI verification open)
 
-- **Does:** a masked key's V multiplied by p = 0 spreads NaN or infinity into
-  the sum (`attnvec_body`, `attnvec_q_body`, the flash diagonal). The shapes
-  that reach it: a window edge inside the 32-key block (`attnvec_body`), more
-  than one row past a row's causal end (`attnvec_q_body`), and the 8-row flash
-  diagonal. A causal single-row decode never reads a masked key. Guard the
-  product (read the Vulkan side's fix first and follow it). The Metal part of
+- **Implemented (`crates/infr-metal/shaders/{attention,kv_cache}.metal`,
+  `tests/parity/attention.rs`, `docs/backlog/masked-v-nan-left.md`):** guarded
+  masked-key V loads and products (`if (pw != 0.0f)`) in `attnvec_body`,
+  `attnvec_q_body`, `ATTN_BIAS_KERNEL`, `ATTN_SINKS_BIAS_KERNEL`, and on edge
+  and 8-row diagonal blocks in `attnflash_f16kv`, `attnflash2_f16kv_t`, and
+  `attnflash2_q8kv_t` (keeping interior flash blocks on the fast
+  `simdgroup_matrix` MMA path). Added head-width-256 non-finite V parity tests
+  (`attention_masked_nonfinite_v_hd256_vec_and_diagonal`) covering window edges
+  inside a 32-key block, multi-row past-causal keys, and the 8-row flash causal
+  and window diagonals, and trimmed the closed Metal items from
   [`masked-v-nan-left`](../backlog/masked-v-nan-left.md).
-- **Verified by:** a parity test with a non-finite V under a masked key, at head
-  width 256 (within the shader's `MAX_HD`), one case per shape above, red first.
-  The guard of the f16 cooperative flash kernels at head width 128 costs no
-  measurable occupancy on an M3 Pro (`docs/backends/metal.md`); that of the
-  other flash kernels and of the decode kernels waits for a Mac. The `attnvec_*`
-  kernels at head widths 64 and 128 are SHORT on the runner (need 1024), so a
-  masked-V case for them is untestable on CI and waits on the SHORT-kernel line
-  under "Blocked on a Mac".
+- **Remaining:** macOS CI verification (`attnvec_*` at head widths 64 and 128
+  remain SHORT on the runner and wait for a real Mac; occupancy of the other
+  guards waits for a Mac).
 
 ### S7 — review leftovers
 
@@ -327,10 +328,13 @@ makes a command buffer fail.
 - **S12 — `Op::MoeSharedExpertAdd` (implemented; CI open).** Implemented in
   `shaders/moe.metal`, `policy.rs`, `exec.rs`, `exec/moe.rs`, and
   `exec/replay.rs`; macOS CI verification remains.
-- **S13 — EXL3, dense.** Refused today (`Exl3Weights::Refused`, `seam/exl3.rs`'s
-  `refuse_unsupported`); the `DenseF16Unpadded` route is nearly free.
-  [model-formats](model-formats.md) S7e. A synthetic EXL3 weight checks it on
-  CI; the whole-model case (Qwen3-0.6B EXL3) rides S2.
+- **S13 — EXL3, dense (code done; macOS CI verification open).** Enabled
+  `Capabilities::exl3 = Exl3Weights::DenseF16Unpadded` (`policy::EXL3_WEIGHTS`)
+  in `crates/infr-metal/src/lib.rs` (admitted cleanly by `seam/exl3.rs`), with
+  policy and backend unit tests in
+  `crates/infr-metal/tests/{policy,backend}.rs`.
+  [model-formats](model-formats.md) S7e. Remaining: macOS CI verification and
+  whole-model Qwen3-0.6B EXL3 check riding S2.
 - **S14 — MoE expert coverage (code done; macOS CI verification open).**
   `moe_expert_kerns` and `shaders/moe.metal` now cover 25 on-device formats
   (`Q4K`, `Q6K`, `Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q2K`, `Q3K`, `Q5K`,

@@ -8,8 +8,8 @@
 //! ExLlamaV3's own reconstructed weight has; the CPU reference mode the tolerance gate scores
 //! against keeps the f32 `W` whole, so the reference carries none of the F16 weight's rounding.
 //! It costs `16 / K` times the packed trellis in memory for F16 and twice that for F32 (the
-//! packed bytes stay mapped beside it); the native mode removes that cost. Metal refuses an EXL3
-//! model.
+//! packed bytes stay mapped beside it); the native mode removes that cost. Metal runs EXL3
+//! weights in [`Exl3Weights::DenseF16Unpadded`] mode.
 
 use crate::Config;
 use crate::seam::wshape::expected_weight_shape;

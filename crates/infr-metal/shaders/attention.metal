@@ -187,7 +187,11 @@ kernel void NAME(device const float* q    [[buffer(0)]],                        
         float pw = none_yet ? 0.0f : exp(sc - mnew);                                               \
         l = l * corr + pw;                                                                         \
         uint t = 0;                                                                                \
-        for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * (float)v[kb + d]; t++; } \
+        if (pw != 0.0f) {                                                                          \
+            for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * (float)v[kb + d]; t++; } \
+        } else {                                                                                   \
+            for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] *= corr; t++; }                 \
+        }                                                                                          \
         m = mnew;                                                                                  \
     }                                                                                               \
     uint t = 0;                                                                                    \
@@ -239,7 +243,11 @@ kernel void NAME(device const float* q     [[buffer(0)]],                       
         float pw = none_yet ? 0.0f : exp(sc - mnew);                                               \
         l = l * corr + pw;                                                                         \
         uint t = 0;                                                                                \
-        for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * (float)v[kb + d]; t++; } \
+        if (pw != 0.0f) {                                                                          \
+            for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * (float)v[kb + d]; t++; } \
+        } else {                                                                                   \
+            for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] *= corr; t++; }                 \
+        }                                                                                          \
         m = mnew;                                                                                  \
     }                                                                                               \
     float sk = sinks[h];                                                                           \
@@ -573,56 +581,19 @@ ATTNSPLIT_CANVAS_KERNEL(attention_canvas32_f16kv, half, 32u, 128u)
 // softmax runs scalar in f32 on an 8x8 score tile per 8-position KV block, with the row-rescale
 // applied as a diagonal f32 MMA. P rounds to f16 (same trade as the half-fragment GEMM).
 // KV loads come in 16-row blocks, so the last one reads up to 15 rows past the causal limit. Those
-// columns are masked in the softmax (P = 0), and the V of a key no row of the tile can read — past
-// its newest key, or below its window floor — is staged as zero (`flash_v_frag`), so a non-finite
-// value there cannot turn a row non-finite. The host only selects this kernel when the bound K/V
-// buffers hold every row it reads (`policy::flash_kv_reads_fit`).
+// columns are masked in the softmax (P = 0), and any KV block that touches an edge or diagonal
+// (keys masked for the whole tile or for a subset of its 8 rows) runs a per-row scalar P*V pass
+// skipping `pw == 0` so a non-finite V under a masked key never contaminates a live row. The host
+// only selects this kernel when the bound K/V buffers hold every row it reads
+// (`policy::flash_kv_reads_fit`).
 // A partial final query tile falls back to the serial per-query path.
 
-// One 8-key V fragment for a flash kernel's P*V step, with the rows no query row of the tile can
-// read zeroed: keys below the tile's window floor or past its newest key multiply P = 0 in the
-// MMA, and 0 x non-finite is non-finite, so an inf or NaN V at such a key would turn a row
-// non-finite where the reference never reads it. Live keys keep their exact f16 bits through the
-// staging round trip, so their products are untouched. `scr` is this simdgroup's own 64-half
-// scratch (the flash kernels run several simdgroups per threadgroup).
-static inline simdgroup_half8x8 flash_v_frag(device const half* p, ulong stride, uint key0,
-                                             uint lo, uint hi, uint lane,
-                                             threadgroup half* scr) {
-    simdgroup_half8x8 vf;
-    if (key0 >= lo && key0 + 7u <= hi) {
-        simdgroup_load(vf, p, stride);
-        return vf;
-    }
-    // An edge fragment: copy the 8 keys' 8 elements in, zeroing the rows no row of the tile can
-    // read (the 32 lanes cover the 64 halves in two passes), then load the fragment from there.
-    for (uint e = lane; e < 64u; e += 32u) {
-        uint key = key0 + (e >> 3);
-        scr[e] = (key < lo || key > hi) ? 0.0h : p[(ulong)(e >> 3) * stride + (e & 7u)];
-    }
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-    simdgroup_load(vf, scr, 8);
-    return vf;
-}
-
-// `flash_v_frag` where the KV block touches an edge of what the tile may read (EDGE), else the load
-// alone: a branch per fragment in the innermost loop is too dear for the blocks that need no mask,
-// which are nearly all of them on a long cache.
-template<bool EDGE>
-static inline simdgroup_half8x8 flash_v_load(device const half* p, ulong stride, uint key0,
-                                             uint lo, uint hi, uint lane,
-                                             threadgroup half* scr) {
-    if (EDGE) return flash_v_frag(p, stride, key0, lo, hi, lane, scr);
-    simdgroup_half8x8 vf;
-    simdgroup_load(vf, p, stride);
-    return vf;
-}
-
-// The cooperative kernels' O += P*V over the `nblk` 8-key fragments of the KV block at `ic`:
-// paired fragments keep 2 P and 2 * NO V loads in flight.
-template<uint NO, uint NSG, bool EDGE>
+// The cooperative kernels' O += P*V over the `nblk` 8-key fragments of an interior KV block
+// (every key live for every row of the 8-row tile): paired fragments keep 2 P and 2 * NO V loads
+// in flight.
+template<uint NO, uint NSG>
 static inline void flash_pv(thread simdgroup_float8x8* o, threadgroup const float* ps, uint sh,
-                            device const half* pv, ulong stride, uint nblk, uint ic, uint lo,
-                            uint hi, uint lane, threadgroup half* scr) {
+                            device const half* pv, ulong stride, uint nblk) {
     for (uint cc = 0; cc + 1u < nblk; cc += 2u) {
         simdgroup_float8x8 vs[2];
         simdgroup_load(vs[0], ps + 8u * cc, sh);
@@ -630,9 +601,8 @@ static inline void flash_pv(thread simdgroup_float8x8* o, threadgroup const floa
         for (uint ii = 0; ii < NO; ii++) {
             device const half* col = pv + 8u * NSG * ii;
             simdgroup_half8x8 mv[2];
-            mv[0] = flash_v_load<EDGE>(col, stride, ic + 8u * cc, lo, hi, lane, scr);
-            mv[1] = flash_v_load<EDGE>(col + 8u * stride, stride, ic + 8u * cc + 8u, lo, hi, lane,
-                                       scr);
+            simdgroup_load(mv[0], col, stride);
+            simdgroup_load(mv[1], col + 8u * stride, stride);
             simdgroup_multiply_accumulate(o[ii], vs[0], mv[0], o[ii]);
             simdgroup_multiply_accumulate(o[ii], vs[1], mv[1], o[ii]);
         }
@@ -642,8 +612,8 @@ static inline void flash_pv(thread simdgroup_float8x8* o, threadgroup const floa
         simdgroup_float8x8 vs;
         simdgroup_load(vs, ps + 8u * (nblk - 1u), sh);
         for (uint ii = 0; ii < NO; ii++) {
-            simdgroup_half8x8 mv = flash_v_load<EDGE>(pv + 8u * NSG * ii, stride,
-                                                      ic + 8u * (nblk - 1u), lo, hi, lane, scr);
+            simdgroup_half8x8 mv;
+            simdgroup_load(mv, pv + 8u * NSG * ii, stride);
             simdgroup_multiply_accumulate(o[ii], vs, mv, o[ii]);
         }
     }
@@ -704,10 +674,10 @@ kernel void attnflash_f16kv(device const half*  q   [[buffer(0)]],
     threadgroup float tgS16[128];
     threadgroup float tgD[64];
     threadgroup float tgM[8], tgL[8];
-    threadgroup half tgV8[64];              // one V fragment, for the masked edge keys
     uint abs0 = p.pos + r0;                 // row i sees positions <= abs0 + i
     uint abs_max = abs0 + 7u;
     uint lo_min = (p.window > 0u && abs0 + 1u > p.window) ? (abs0 + 1u - p.window) : 0u;
+    uint lo_max = (p.window > 0u && abs_max + 1u > p.window) ? (abs_max + 1u - p.window) : 0u;
     if (lane < 8u) { tgM[lane] = -INFINITY; tgL[lane] = 0.0f; }
 
     device const half* qbase = q + ((ulong)r0 * p.n_head + h) * hd;
@@ -767,15 +737,36 @@ kernel void attnflash_f16kv(device const half*  q   [[buffer(0)]],
         simdgroup_load(pf0, tgP, 16);
         simdgroup_load(pf1, tgP + 8u, 16);
         device const half* vb = v + ((ulong)j0 * p.n_kv + kvh) * hd;
+        bool interior = (j0 >= lo_max && j0 + 15u <= abs0);
         for (uint i = 0; i < nfrag; i++) {
             simdgroup_float8x8 tmp;
             simdgroup_multiply(tmp, df, oa[i]);
-            simdgroup_half8x8 vf;
-            vf = flash_v_frag(vb + i * 8u, kvstride, j0, lo_min, abs_max, lane, tgV8);
-            simdgroup_multiply_accumulate(tmp, pf0, vf, tmp);
-            vf = flash_v_frag(vb + 8u * kvstride + i * 8u, kvstride, j0 + 8u, lo_min, abs_max,
-                              lane, tgV8);
-            simdgroup_multiply_accumulate(oa[i], pf1, vf, tmp);
+            if (interior) {
+                simdgroup_half8x8 vf;
+                simdgroup_load(vf, vb + i * 8u, kvstride);
+                simdgroup_multiply_accumulate(tmp, pf0, vf, tmp);
+                simdgroup_load(vf, vb + 8u * kvstride + i * 8u, kvstride);
+                simdgroup_multiply_accumulate(oa[i], pf1, vf, tmp);
+            } else {
+                // Edge or 8-row diagonal block: accumulate per-row in tgS16, skipping pw == 0 so
+                // a non-finite V under a masked key never contaminates a live row.
+                simdgroup_store(tmp, tgS16, 8);
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                for (uint e = lane; e < 64u; e += 32u) {
+                    uint r = e >> 3;
+                    uint d = e & 7u;
+                    float acc = tgS16[e];
+                    for (uint c = 0u; c < 16u; c++) {
+                        float pw = (float)tgP[r * 16u + c];
+                        if (pw != 0.0f) {
+                            acc += pw * (float)vb[(ulong)c * kvstride + i * 8u + d];
+                        }
+                    }
+                    tgS16[e] = acc;
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                simdgroup_load(oa[i], tgS16, 8);
+            }
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
     }
@@ -812,9 +803,9 @@ kernel void attnflash_f16kv(device const half*  q   [[buffer(0)]],
 // (the fallback serial path in attnflash_f16kv is not needed here). Score/O accumulation is f32;
 // P rounds through f32 shared and enters the V MMA as an f32 fragment against half V fragments.
 // Tail KV blocks read up to 7 rows past the causal limit (same host-checked contract as above);
-// 8-row blocks entirely past it are skipped, so reads never go further. Keys no row of the tile can
-// read — past its newest key, or below its window floor — have their V staged as zero
-// (`flash_v_frag`), as in the single-simdgroup kernel.
+// 8-row blocks entirely past it are skipped, so reads never go further. Any KV block touching an
+// edge or the 8-row diagonal runs a per-row scalar P*V pass skipping `pw == 0`, so a non-finite V
+// under a masked key never contaminates a live row.
 template<uint hd, uint NSG, uint C> // compile-time shape: fully unrolled, exact shared sizing
 kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
                                device const half*  k   [[buffer(1)]],
@@ -829,7 +820,6 @@ kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
     threadgroup half  sq[QT * hd];    // Q tile (rows x hd, half)
     threadgroup float so[QT * hd];    // O accumulator (rows x hd, f32)
     threadgroup float ss[QT * SH];    // scores, then P, per KV block (rows x C, f32)
-    threadgroup half  sv8[NSG * 64];  // one V fragment per simdgroup, for the masked edge keys
 
     uint ntq = (p.rows + QT - 1u) / QT;
     uint qt = tgpig.x % ntq;          // same-head tiles adjacent (SLC — see attnflash_f16kv)
@@ -842,6 +832,7 @@ kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
     uint abs0 = p.pos + r0;
     uint abs_max = p.pos + min(p.rows - 1u, r0 + QT - 1u);
     uint lo_min = (p.window > 0u && abs0 + 1u > p.window) ? (abs0 + 1u - p.window) : 0u;
+    uint lo_max = (p.window > 0u && abs_max + 1u > p.window) ? (abs_max + 1u - p.window) : 0u;
     ulong qstride = (ulong)p.n_head * hd;
     ulong kvstride = (ulong)p.n_kv * hd;
 
@@ -924,27 +915,35 @@ kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
             for (uint i = tiisg; i < hd4; i += 32u) so4[i] *= ms;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        // O += P*V — O column fragments split across simdgroups, held in registers; V fragments
-        // load directly from the f16 cache; fully-causal-masked 8-row KV blocks skipped (their
-        // P is all zero, and skipping keeps reads within 7 rows of the limit)
-        {
+        // O += P*V — interior blocks (every key live for all 8 rows) run the cooperative
+        // simdgroup_matrix MMA; edge and 8-row diagonal blocks accumulate per-row directly into
+        // `so`, skipping `pw == 0` so a non-finite V under a masked key never contaminates a
+        // live row.
+        if (ic >= lo_max && ic + C - 1u <= abs0) {
             simdgroup_float8x8 lo[no];
             threadgroup float* sot = so + 8u * sgitg;
             for (uint ii = 0; ii < no; ii++) simdgroup_load(lo[ii], sot + 8u * NSG * ii, hd);
             device const half* pv = v + ((ulong)ic * p.n_kv + kvh) * hd + 8u * sgitg;
-            // only KV blocks up to the causal limit (P is zero past it, and skipping keeps
-            // reads within 7 rows)
-            uint nblk = min(C / 8u, (abs_max - ic) / 8u + 1u);
-            // No key of a block inside [lo_min, abs_max] is dead for the whole tile, so none of its
-            // V needs masking.
-            if (ic >= lo_min && ic + C - 1u <= abs_max) {
-                flash_pv<no, NSG, false>(lo, ss, SH, pv, kvstride, nblk, ic, lo_min, abs_max,
-                                         tiisg, sv8 + sgitg * 64u);
-            } else {
-                flash_pv<no, NSG, true>(lo, ss, SH, pv, kvstride, nblk, ic, lo_min, abs_max,
-                                        tiisg, sv8 + sgitg * 64u);
-            }
+            flash_pv<no, NSG>(lo, ss, SH, pv, kvstride, C / 8u);
             for (uint ii = 0; ii < no; ii++) simdgroup_store(lo[ii], sot + 8u * NSG * ii, hd);
+        } else {
+            uint nkeys = min(C, abs_max - ic + 1u);
+            for (uint jj = 0; jj < NQ; jj++) {
+                uint j = jj * NSG + sgitg;
+                if (r0 + j >= p.rows) continue;
+                threadgroup float4* so4 = (threadgroup float4*)so + j * hd4;
+                threadgroup const float* ps = ss + j * SH;
+                for (uint kk = 0; kk < nkeys; kk++) {
+                    float pw = ps[kk];
+                    if (pw != 0.0f) {
+                        device const half4* pv4 =
+                            (device const half4*)(v + ((ulong)(ic + kk) * p.n_kv + kvh) * hd);
+                        for (uint i = tiisg; i < hd4; i += 32u) {
+                            so4[i] += float4(pv4[i]) * pw;
+                        }
+                    }
+                }
+            }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
@@ -1067,17 +1066,21 @@ inline void attnvec_body(device const float* q,
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
 
-        // O += P*V — same (ty, tx) fold as Q*K^T, accumulated into the ty==0 lanes' columns
+        // O += P*V — same (ty, tx) fold as Q*K^T, accumulated into the ty==0 lanes' columns.
+        // Skip V loads when `pw == 0` so a non-finite V under a masked key (window edge or
+        // past-causal row) never contaminates the sum via `0 * non-finite`.
         {
             float4 lov[NI];
             for (uint ii = 0; ii < NI; ii++) lov[ii] = float4(0.0f);
             for (uint cc = 0; cc < C / NE; cc++) {
-                uint rc = min(ic + NE * cc + ty, kvl - 1u);
-                uint rr = attn_kv_row(rc, p.cap_rows);
-                device const half4* pv = v4 + ((ulong)rr * p.n_kv + kvh) * hd4;
                 float pw = ss[NE * cc + ty];
-                for (uint ii = 0; ii < NI; ii++)
-                    lov[ii] += float4(pv[ii * NL + tx]) * pw;
+                if (pw != 0.0f) {
+                    uint rc = min(ic + NE * cc + ty, kvl - 1u);
+                    uint rr = attn_kv_row(rc, p.cap_rows);
+                    device const half4* pv = v4 + ((ulong)rr * p.n_kv + kvh) * hd4;
+                    for (uint ii = 0; ii < NI; ii++)
+                        lov[ii] += float4(pv[ii * NL + tx]) * pw;
+                }
             }
             for (uint ii = 0; ii < NI; ii++) {
                 lov[ii] += simd_shuffle_down(lov[ii], 16);
@@ -1216,7 +1219,8 @@ static inline void mla_f16kv_one(device const float* q,
                                  device const float* ff,
                                  bool has_bias,
                                  device const float* kbias,
-                                 device const float* sinks) {
+                                 device const float* sinks,
+                                 device const float* rf) {
     if (gid >= p.rows * p.n_head) return;
     uint tok = gid / p.n_head;
     uint h = gid % p.n_head;
@@ -1249,10 +1253,11 @@ static inline void mla_f16kv_one(device const float* q,
         for (uint pp = 0u; pp < hf; pp++) {
             uint i0 = 2u * pp;
             uint i1 = i0 + 1u;
-            float ang = float(abs_pos) * pow(p.theta, -2.0 * float(pp) / float(p.qk_rope_dim));
-            if (has_ff) ang /= ff[pp];
-            float s = sin(ang);
-            float c = cos(ang);
+            float ang = float(abs_pos) * rf[pp];
+            if (has_ff) ang = exact_div(ang, ff[pp]);
+            float2 sc = rope_sincos(ang);
+            float s = sc.x;
+            float c = sc.y;
             float a = q[q_pe_off + i0];
             float b = q[q_pe_off + i1];
             q_full[p.kv_lora_rank + i0] = a * c - b * s;
@@ -1353,10 +1358,10 @@ static inline void mla_f16kv_one(device const float* q,
     }
 }
 
-// Four entry points for the two independent optional inputs (`ff`, `kbias`), plus `sinks` always
-// bound right before `p` (reusing `q` as an unread placeholder when `p.has_sinks == 0`).
-// `exec/attention_mla.rs` pushes ff (if any), kbias (if any), then sinks after dst and binds the
-// params bytes at `bufs.len()` (the LAST index).
+// Four entry points for the two independent optional inputs (`ff`, `kbias`), plus `sinks` and the
+// host `rope_freqs` table `rf` always bound right before `posb`/`p` (reusing `q` as an unread
+// placeholder when unused). `exec/attention_mla.rs` pushes ff (if any), kbias (if any), sinks,
+// rf, and posb (if dyn) after dst and binds the params bytes at `bufs.len()` (the LAST index).
 
 // Plain entry point: no frequency divisors, no top-k mask (non-yarn MLA / no rope scaling).
 kernel void mla_f16kv(device const float* q       [[buffer(0)]],
@@ -1365,9 +1370,10 @@ kernel void mla_f16kv(device const float* q       [[buffer(0)]],
                       device const float* wv_b    [[buffer(3)]],
                       device float*       dst     [[buffer(4)]],
                       device const float* sinks   [[buffer(5)]],
-                      constant MlaParams& p       [[buffer(6)]],
+                      device const float* rf      [[buffer(6)]],
+                      constant MlaParams& p       [[buffer(7)]],
                       uint gid [[thread_position_in_grid]]) {
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, p.pos, p.kv_len, gid, false, nullptr, false, nullptr, sinks);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, p.pos, p.kv_len, gid, false, nullptr, false, nullptr, sinks, rf);
 }
 kernel void mla_f16kv_dyn(device const float* q       [[buffer(0)]],
                           device const half*  k_cache [[buffer(1)]],
@@ -1375,11 +1381,12 @@ kernel void mla_f16kv_dyn(device const float* q       [[buffer(0)]],
                           device const float* wv_b    [[buffer(3)]],
                           device float*       dst     [[buffer(4)]],
                           device const float* sinks   [[buffer(5)]],
-                          device const int*   posb    [[buffer(6)]],
-                          constant MlaParams& p       [[buffer(7)]],
+                          device const float* rf      [[buffer(6)]],
+                          device const int*   posb    [[buffer(7)]],
+                          constant MlaParams& p       [[buffer(8)]],
                           uint gid [[thread_position_in_grid]]) {
     uint pv = (uint)posb[0];
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, pv, pv + 1u, gid, false, nullptr, false, nullptr, sinks);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, pv, pv + 1u, gid, false, nullptr, false, nullptr, sinks, rf);
 }
 
 // YaRN freq_factors twin (DeepSeek V2+ `rope.scaling.type == "yarn"`): the internal q_pe rope
@@ -1393,9 +1400,10 @@ kernel void mla_f16kv_ff(device const float* q       [[buffer(0)]],
                          device float*       dst     [[buffer(4)]],
                          device const float* ff      [[buffer(5)]],
                          device const float* sinks   [[buffer(6)]],
-                         constant MlaParams& p       [[buffer(7)]],
+                         device const float* rf      [[buffer(7)]],
+                         constant MlaParams& p       [[buffer(8)]],
                          uint gid [[thread_position_in_grid]]) {
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, p.pos, p.kv_len, gid, true, ff, false, nullptr, sinks);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, p.pos, p.kv_len, gid, true, ff, false, nullptr, sinks, rf);
 }
 kernel void mla_f16kv_ff_dyn(device const float* q       [[buffer(0)]],
                              device const half*  k_cache [[buffer(1)]],
@@ -1404,11 +1412,12 @@ kernel void mla_f16kv_ff_dyn(device const float* q       [[buffer(0)]],
                              device float*       dst     [[buffer(4)]],
                              device const float* ff      [[buffer(5)]],
                              device const float* sinks   [[buffer(6)]],
-                             device const int*   posb    [[buffer(7)]],
-                             constant MlaParams& p       [[buffer(8)]],
+                             device const float* rf      [[buffer(7)]],
+                             device const int*   posb    [[buffer(8)]],
+                             constant MlaParams& p       [[buffer(9)]],
                              uint gid [[thread_position_in_grid]]) {
     uint pv = (uint)posb[0];
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, pv, pv + 1u, gid, true, ff, false, nullptr, sinks);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, pv, pv + 1u, gid, true, ff, false, nullptr, sinks, rf);
 }
 
 // deepseek32 without YaRN: the additive top-k score mask at buffer(5) (Vulkan's `mla_bias`).
@@ -1419,9 +1428,10 @@ kernel void mla_f16kv_bias(device const float* q       [[buffer(0)]],
                            device float*       dst     [[buffer(4)]],
                            device const float* kbias   [[buffer(5)]],
                            device const float* sinks   [[buffer(6)]],
-                           constant MlaParams& p       [[buffer(7)]],
+                           device const float* rf      [[buffer(7)]],
+                           constant MlaParams& p       [[buffer(8)]],
                            uint gid [[thread_position_in_grid]]) {
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, p.pos, p.kv_len, gid, false, nullptr, true, kbias, sinks);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, p.pos, p.kv_len, gid, false, nullptr, true, kbias, sinks, rf);
 }
 kernel void mla_f16kv_bias_dyn(device const float* q       [[buffer(0)]],
                                device const half*  k_cache [[buffer(1)]],
@@ -1430,11 +1440,12 @@ kernel void mla_f16kv_bias_dyn(device const float* q       [[buffer(0)]],
                                device float*       dst     [[buffer(4)]],
                                device const float* kbias   [[buffer(5)]],
                                device const float* sinks   [[buffer(6)]],
-                               device const int*   posb    [[buffer(7)]],
-                               constant MlaParams& p       [[buffer(8)]],
+                               device const float* rf      [[buffer(7)]],
+                               device const int*   posb    [[buffer(8)]],
+                               constant MlaParams& p       [[buffer(9)]],
                                uint gid [[thread_position_in_grid]]) {
     uint pv = (uint)posb[0];
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, pv, pv + 1u, gid, false, nullptr, true, kbias, sinks);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, pv, pv + 1u, gid, false, nullptr, true, kbias, sinks, rf);
 }
 
 // deepseek32's production shape: YaRN divisors AND the top-k mask (Vulkan's `mla_ff_bias`).
@@ -1446,9 +1457,10 @@ kernel void mla_f16kv_ff_bias(device const float* q       [[buffer(0)]],
                               device const float* ff      [[buffer(5)]],
                               device const float* kbias   [[buffer(6)]],
                               device const float* sinks   [[buffer(7)]],
-                              constant MlaParams& p       [[buffer(8)]],
+                              device const float* rf      [[buffer(8)]],
+                              constant MlaParams& p       [[buffer(9)]],
                               uint gid [[thread_position_in_grid]]) {
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, p.pos, p.kv_len, gid, true, ff, true, kbias, sinks);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, p.pos, p.kv_len, gid, true, ff, true, kbias, sinks, rf);
 }
 kernel void mla_f16kv_ff_bias_dyn(device const float* q       [[buffer(0)]],
                                   device const half*  k_cache [[buffer(1)]],
@@ -1458,11 +1470,12 @@ kernel void mla_f16kv_ff_bias_dyn(device const float* q       [[buffer(0)]],
                                   device const float* ff      [[buffer(5)]],
                                   device const float* kbias   [[buffer(6)]],
                                   device const float* sinks   [[buffer(7)]],
-                                  device const int*   posb    [[buffer(8)]],
-                                  constant MlaParams& p       [[buffer(9)]],
+                                  device const float* rf      [[buffer(8)]],
+                                  device const int*   posb    [[buffer(9)]],
+                                  constant MlaParams& p       [[buffer(10)]],
                                   uint gid [[thread_position_in_grid]]) {
     uint pv = (uint)posb[0];
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, pv, pv + 1u, gid, true, ff, true, kbias, sinks);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, pv, pv + 1u, gid, true, ff, true, kbias, sinks, rf);
 }
 
 // ---- `Op::TopkMask`: expand `Op::LightningIndexer`'s `[rows, top_k]` key (or block) indices into

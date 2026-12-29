@@ -29,6 +29,10 @@ fn backend_reports_metal_name() {
     let be = MetalBackend::new().expect("open metal backend");
     assert_eq!(be.name(), "metal");
     assert!(!be.capabilities().name.is_empty(), "device name populated");
+    assert_eq!(
+        be.capabilities().exl3,
+        infr_core::Exl3Weights::DenseF16Unpadded
+    );
 }
 
 /// A buffer Metal cannot make is an error naming its size. A request past the device's

@@ -405,15 +405,11 @@ fn attention_flash2_sliding_window_parity() {
     assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
 }
 
-// ── docs/backlog/masked-v-nan-left.md, the flash prefill kernels ──────────────────────────────
-// A flash kernel's P*V step multiplies every key of its KV block by P, and a key the causal,
-// window or kv_len mask removes carries P = 0. Where such a key is dead for the WHOLE query tile
-// — past its newest key, or below its window floor — the reference never reads its V, so
-// `0 * inf` / `0 * NaN` turning every row of the tile non-finite is a defect the kernels now
-// avoid by staging a zero V for those keys (`flash_v_frag` in attention.metal; the V staging
-// loop of `attnflash2_q8kv_t`). A key dead for only PART of a tile (the causal diagonal: masked
-// for the earlier rows, live for the later ones) still multiplies its V, as on Vulkan — closing
-// that needs a per-row select in the P*V step — so only keys dead for every row are planted here.
+// ── docs/backlog/masked-v-nan-left.md, Metal flash & vector masked-V guards ──────────────────
+// A flash or vector attention kernel's P*V step skips `pw == 0` on edge/diagonal blocks and in
+// `attnvec_body` / `attnvec_q_body`, so a non-finite V (`Inf` or `NaN`) under a masked key —
+// whether dead for the whole tile, on a window edge inside a 32-key block, past a row's causal
+// end, or on the 8-row flash diagonal — never contaminates a live row.
 
 /// One masked-V case: a single `Op::Attention` over a `dt` KV cache holding `cache_rows` rows, plus
 /// the key positions dead for every query row.
@@ -827,6 +823,186 @@ fn attention_prefill_flash_masked_nonfinite_v() {
                 "{}: elem {i} moved when the dead V rows' finite values changed ({x} vs {y})",
                 c.what
             );
+        }
+    }
+}
+
+/// Non-finite V under masked keys at head width 256 (512-thread vector kernels and 128-thread
+/// cooperative flash, all runnable on CI):
+/// 1. `attnvec_f16kv_hd256` & `attnvec_q8kv_hd256`: window edge inside a 32-key block.
+/// 2. `attnvec_f16kv_hd256` & `attnvec_q8kv_hd256`: multi-row past-causal keys inside a block.
+/// 3. `attnflash2_f16kv_hd256`: 8-row flash causal diagonal and sliding-window diagonal.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_masked_nonfinite_v_hd256_vec_and_diagonal() {
+    struct PartialMaskCase {
+        what: &'static str,
+        kernel: &'static str,
+        rows: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        pos: usize,
+        mask: AttnMask,
+        dt: DType,
+        cache_rows: usize,
+        planted_keys: Vec<usize>,
+        /// Query rows for which every `planted_keys` entry is masked and must remain finite.
+        clean_rows: std::ops::Range<usize>,
+        seed: u64,
+    }
+
+    let cases = [
+        // Window edge inside a 32-key block (lo = 150 falls inside ic = 128..160).
+        PartialMaskCase {
+            what: "attnvec_f16kv_hd256 window edge inside 32-key block",
+            kernel: "attnvec_f16kv_hd256",
+            rows: 1,
+            kv_len: 200,
+            nh: 4,
+            nkv: 2,
+            hd: 256,
+            pos: 199,
+            mask: AttnMask::SlidingWindow(50),
+            dt: DType::F16,
+            cache_rows: 208,
+            planted_keys: (128..150).collect(),
+            clean_rows: 0..1,
+            seed: 651,
+        },
+        PartialMaskCase {
+            what: "attnvec_q8kv_hd256 window edge inside 32-key block",
+            kernel: "attnvec_q8kv_hd256",
+            rows: 1,
+            kv_len: 200,
+            nh: 4,
+            nkv: 2,
+            hd: 256,
+            pos: 199,
+            mask: AttnMask::SlidingWindow(50),
+            dt: DType::Q8_0,
+            cache_rows: 208,
+            planted_keys: (128..150).collect(),
+            clean_rows: 0..1,
+            seed: 652,
+        },
+        // Multi-row decode: key 199 is past rows 0..3's causal end (abs = 196..198), inside
+        // block ic = 192..224.
+        PartialMaskCase {
+            what: "attnvec_f16kv_hd256 past-causal rows",
+            kernel: "attnvec_f16kv_hd256",
+            rows: 4,
+            kv_len: 200,
+            nh: 4,
+            nkv: 2,
+            hd: 256,
+            pos: 196,
+            mask: AttnMask::Causal,
+            dt: DType::F16,
+            cache_rows: 208,
+            planted_keys: vec![199],
+            clean_rows: 0..3,
+            seed: 653,
+        },
+        PartialMaskCase {
+            what: "attnvec_q8kv_hd256 past-causal rows",
+            kernel: "attnvec_q8kv_hd256",
+            rows: 4,
+            kv_len: 200,
+            nh: 4,
+            nkv: 2,
+            hd: 256,
+            pos: 196,
+            mask: AttnMask::Causal,
+            dt: DType::Q8_0,
+            cache_rows: 208,
+            planted_keys: vec![199],
+            clean_rows: 0..3,
+            seed: 654,
+        },
+        // 8-row flash causal diagonal: tile 1 covers rows 8..16 (abs = 192..199). Key 199 is live
+        // for row 15 and masked for rows 8..15 in the same 8-row tile.
+        PartialMaskCase {
+            what: "attnflash2_f16kv_hd256 8-row causal diagonal",
+            kernel: "attnflash2_f16kv_hd256",
+            rows: 16,
+            kv_len: 200,
+            nh: 8,
+            nkv: 2,
+            hd: 256,
+            pos: 184,
+            mask: AttnMask::Causal,
+            dt: DType::F16,
+            cache_rows: 208,
+            planted_keys: vec![199],
+            clean_rows: 0..15,
+            seed: 655,
+        },
+        // 8-row flash sliding-window diagonal: tile 1 covers rows 8..16 (abs = 192..199), window
+        // 64 gives lo(192) = 129 and lo(193) = 130. Key 129 is live for row 8 and masked for
+        // rows 9..15 in the same 8-row tile.
+        PartialMaskCase {
+            what: "attnflash2_f16kv_hd256 8-row window diagonal",
+            kernel: "attnflash2_f16kv_hd256",
+            rows: 16,
+            kv_len: 200,
+            nh: 8,
+            nkv: 2,
+            hd: 256,
+            pos: 184,
+            mask: AttnMask::SlidingWindow(64),
+            dt: DType::F16,
+            cache_rows: 208,
+            planted_keys: vec![129],
+            clean_rows: 9..16,
+            seed: 656,
+        },
+    ];
+
+    let cpu = CpuBackend::new();
+    let mtl = MetalBackend::new().expect("metal backend");
+    for c in &cases {
+        let mc = MaskedVCase {
+            what: c.what,
+            kernel: c.kernel,
+            not_kernel: "",
+            rows: c.rows,
+            kv_len: c.kv_len,
+            nh: c.nh,
+            nkv: c.nkv,
+            hd: c.hd,
+            pos: c.pos,
+            mask: c.mask,
+            dt: c.dt,
+            cache_rows: c.cache_rows,
+            dead: c.planted_keys.clone(),
+            seed: c.seed,
+        };
+        let row_elems = c.nh * c.hd;
+        for plant in [f32::INFINITY, f32::NAN] {
+            mtl.observe_dispatches(true);
+            let got = mc.run_on(&mtl, plant);
+            mtl.assert_kernel_dispatched(c.kernel);
+            mtl.observe_dispatches(false);
+            let want = mc.run_on(&cpu, plant);
+            for r in c.clean_rows.clone() {
+                let lo = r * row_elems;
+                let hi = lo + row_elems;
+                for (i, (&w, &m)) in want[lo..hi].iter().zip(&got[lo..hi]).enumerate() {
+                    assert!(
+                        m.is_finite(),
+                        "{}: planted {plant}, row {r} elem {i} = {m} (non-finite under masked V)",
+                        c.what
+                    );
+                    let err = (w - m).abs() / w.abs().max(1.0);
+                    assert!(
+                        err <= 5e-3,
+                        "{}: planted {plant}, row {r} elem {i}: cpu={w} metal={m} rel_err={err}",
+                        c.what
+                    );
+                }
+            }
         }
     }
 }

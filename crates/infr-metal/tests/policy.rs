@@ -931,3 +931,44 @@ fn swa_ring_kv_decode_position_and_plain_rope_static_walk_rules() {
     assert!(policy::check_decode_position(&g_hybrid, 31, 1).is_ok());
     assert!(policy::check_decode_position(&g_hybrid, 32, 1).is_err());
 }
+
+#[test]
+fn metal_advertises_exl3_dense_f16_unpadded() {
+    assert_eq!(
+        policy::EXL3_WEIGHTS,
+        infr_core::Exl3Weights::DenseF16Unpadded
+    );
+}
+
+#[test]
+fn rope_sincos_max_matches_core_rope_angle_max_and_no_shader_uses_pow_on_theta() {
+    let common = include_str!("../shaders/common.metal");
+    let line = common
+        .lines()
+        .find(|l| l.contains("ROPE_SINCOS_MAX ="))
+        .expect("ROPE_SINCOS_MAX definition in common.metal");
+    let val_str = line
+        .split('=')
+        .nth(1)
+        .expect("ROPE_SINCOS_MAX RHS")
+        .trim()
+        .trim_end_matches(';')
+        .trim_end_matches('f');
+    let parsed: f32 = val_str.parse().expect("parse ROPE_SINCOS_MAX");
+    assert_eq!(
+        parsed.to_bits(),
+        infr_core::math::ROPE_ANGLE_MAX.to_bits(),
+        "ROPE_SINCOS_MAX in common.metal drifted from infr_core::math::ROPE_ANGLE_MAX"
+    );
+
+    let rope_ffn = include_str!("../shaders/rope_ffn.metal");
+    let attn = include_str!("../shaders/attention.metal");
+    assert!(
+        !rope_ffn.contains("pow(p.theta"),
+        "rope_ffn.metal must read host rope_freqs instead of shader pow(p.theta, ...)"
+    );
+    assert!(
+        !attn.contains("pow(p.theta"),
+        "attention.metal must read host rope_freqs instead of shader pow(p.theta, ...)"
+    );
+}

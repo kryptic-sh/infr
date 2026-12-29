@@ -207,6 +207,11 @@ pub struct MetalBackend {
     /// writes after the previous layer's reads.
     pub(crate) scratch:
         std::sync::Mutex<std::collections::HashMap<u8, (usize, std::sync::Arc<metal::Buffer>)>>,
+    /// Cached host [`infr_core::math::rope_freqs`] tables in device buffers, keyed by
+    /// `(theta.to_bits(), rope_dim)`. Kept for the backend's life so recorded decode-replay
+    /// tapes that bind one never outlive it.
+    pub(crate) rope_freq_tables:
+        std::sync::Mutex<std::collections::HashMap<(u32, usize), Arc<MtlBuffer>>>,
     /// The engine configuration this backend reads its knobs from — HANDED IN by the caller
     /// ([`MetalBackend::new_with`]), held for the backend's whole life, and borrowed (never
     /// cloned) at every read site, including the per-forward exec walk. The
@@ -305,6 +310,7 @@ impl MetalBackend {
             replay: std::sync::Mutex::new(None),
             dispatch_log: route::DispatchLog::default(),
             scratch: std::sync::Mutex::new(std::collections::HashMap::new()),
+            rope_freq_tables: std::sync::Mutex::new(std::collections::HashMap::new()),
             cfg,
         })
     }
@@ -472,8 +478,9 @@ impl Backend for MetalBackend {
             // Same write-back set as the CPU reference (`infr_core::exec::writes_back`): a mutated
             // f32 `Input` is copied back into its bound buffer at the end of the call.
             graph_input_inplace: true,
-            // No EXL3 kernel or dense upload is wired for Metal.
-            exl3: infr_core::Exl3Weights::Refused,
+            // EXL3 weights dequantize once at load to dense unpadded F16 and run on Metal's
+            // native F16 linear kernels (`seam/exl3.rs`).
+            exl3: policy::EXL3_WEIGHTS,
         }
     }
 

@@ -27,10 +27,10 @@ pub enum FlashKernel {
 }
 
 /// KV rows a causal f16 flash prefill kernel reads for `rows` queries starting at position `pos`
-/// — exactly, from the kernels' loops. The extra rows past the newest key are multiplied by P = 0
-/// for their V only after `flash_v_frag` stages that V as zero, so they need not hold finite V
-/// values; they must still EXIST in the bound buffer, because it is the K fragment loads (the score
-/// stage) that read them, and a K row is read before any masking applies.
+/// — exactly, from the kernels' loops. The extra rows past the newest key are skipped in the
+/// edge/diagonal P*V pass (`pw == 0`), so they need not hold finite V values; they must still
+/// EXIST in the bound buffer, because it is the K fragment loads (the score stage) that read
+/// them, and a K row is read before any masking applies.
 ///
 /// - `Single`: each full 8-query tile loads 16-row blocks from a 16-aligned start while the block
 ///   start is at or before the tile's newest key, so the last full tile (newest key
@@ -57,6 +57,11 @@ pub fn flash_kv_rows_read(kernel: FlashKernel, pos: usize, rows: usize) -> usize
 pub fn flash_kv_reads_fit(kernel: FlashKernel, pos: usize, rows: usize, cap_rows: usize) -> bool {
     flash_kv_rows_read(kernel, pos, rows) <= cap_rows
 }
+
+/// The EXL3 weight mode [`MetalBackend::capabilities`](crate::MetalBackend) advertises: dense
+/// unpadded F16 weights dequantized once at load by `seam/exl3.rs` and run on Metal's native F16
+/// linear kernels.
+pub const EXL3_WEIGHTS: infr_core::Exl3Weights = infr_core::Exl3Weights::DenseF16Unpadded;
 
 /// The multiple Metal's KV caches (and the f16 dequant scratch) round their row capacity up to:
 /// the largest flash block, so a cache holding the context rounded up to it holds every row

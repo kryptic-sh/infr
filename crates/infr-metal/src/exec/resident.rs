@@ -223,6 +223,24 @@ impl MetalBackend {
         Ok(buf)
     }
 
+    /// [`infr_core::math::rope_freqs`]`(theta, rope_dim)` in a device buffer, the per-pair
+    /// frequencies every rotary kernel binds so each angle matches the CPU reference's
+    /// `pos * freq` bit for bit. Uploaded on first use of a `(theta, rope_dim)` shape and kept
+    /// for the backend's life so recorded decode-replay tapes never outlive it.
+    pub(super) fn rope_freq_table(&self, theta: f32, rope_dim: usize) -> Result<Arc<MtlBuffer>> {
+        let mut tables = self
+            .rope_freq_tables
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(b) = tables.get(&(theta.to_bits(), rope_dim)) {
+            return Ok(Arc::clone(b));
+        }
+        let freqs = infr_core::math::rope_freqs(theta, rope_dim);
+        let b = Arc::new(self.f32_buf(&freqs)?);
+        tables.insert((theta.to_bits(), rope_dim), Arc::clone(&b));
+        Ok(b)
+    }
+
     /// A zeroed device buffer of `n` f32s.
     pub(super) fn zeros_buf(&self, n: usize) -> Result<MtlBuffer> {
         let bytes = n

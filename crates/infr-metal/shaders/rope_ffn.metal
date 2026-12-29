@@ -11,7 +11,6 @@ struct RopeParams {
     uint n_head;
     uint head_dim;
     uint rope_dim;
-    float theta;
     uint has_ff;
     uint neox;
     uint backward;
@@ -38,6 +37,7 @@ static inline void rope_f32_body(device const float* x,
                                  device float*       dst,
                                  device half*        cache,
                                  device const float* bias,
+                                 device const float* rf,
                                  constant RopeParams& p,
                                  bool is_dyn,
                                  uint gid) {
@@ -67,9 +67,11 @@ static inline void rope_f32_body(device const float* x,
     }
     uint i0 = p.neox != 0 ? k : 2 * k;
     uint i1 = p.neox != 0 ? k + hf : 2 * k + 1;
-    float ang = p0 * pow(p.theta, -2.0f * (float)k / (float)p.rope_dim);
-    if (p.has_ff != 0) ang /= ff[k];
-    float c = cos(ang), s = p.backward != 0 ? -sin(ang) : sin(ang);
+    float ang = p0 * rf[k];
+    if (p.has_ff != 0) ang = exact_div(ang, ff[k]);
+    float2 sc = rope_sincos(ang);
+    float s = p.backward != 0 ? -sc.x : sc.x;
+    float c = sc.y;
     float a = x[xbase + i0] + (p.has_bias != 0u ? bias[bbase + i0] : 0.0f);
     float b = x[xbase + i1] + (p.has_bias != 0u ? bias[bbase + i1] : 0.0f);
     float y0 = a * c - b * s;
@@ -89,9 +91,10 @@ kernel void rope_f32(device const float* x     [[buffer(0)]],
                      device float*       dst   [[buffer(3)]],
                      device half*        cache [[buffer(4)]],
                      device const float* bias  [[buffer(5)]],
-                     constant RopeParams& p    [[buffer(6)]],
+                     device const float* rf    [[buffer(6)]],
+                     constant RopeParams& p    [[buffer(7)]],
                      uint gid [[thread_position_in_grid]]) {
-    rope_f32_body(x, pos, ff, dst, cache, bias, p, false, gid);
+    rope_f32_body(x, pos, ff, dst, cache, bias, rf, p, false, gid);
 }
 
 // Single-row decode-replay variant of `rope_f32`: reads live `pos[0]` from the bound i32
@@ -102,9 +105,10 @@ kernel void rope_f32_dyn(device const float* x     [[buffer(0)]],
                          device float*       dst   [[buffer(3)]],
                          device half*        cache [[buffer(4)]],
                          device const float* bias  [[buffer(5)]],
-                         constant RopeParams& p    [[buffer(6)]],
+                         device const float* rf    [[buffer(6)]],
+                         constant RopeParams& p    [[buffer(7)]],
                          uint gid [[thread_position_in_grid]]) {
-    rope_f32_body(x, pos, ff, dst, cache, bias, p, true, gid);
+    rope_f32_body(x, pos, ff, dst, cache, bias, rf, p, true, gid);
 }
 
 // ---- Fused per-head RMSNorm + RoPE (QkNormRope): rmsnorm (× weight) then rotate the normed head.
@@ -120,7 +124,6 @@ struct QkRopeParams {
     uint n_head;
     uint head_dim;
     uint rope_dim;
-    float theta;
     float eps;
     uint has_ff;
     uint x_stride;
@@ -138,7 +141,8 @@ kernel void qknormrope_f32(device const float* x   [[buffer(0)]],
                            device const float* ff  [[buffer(3)]],
                            device float*       dst [[buffer(4)]],
                            device half*        cache [[buffer(5)]],
-                           constant QkRopeParams& p [[buffer(6)]],
+                           device const float* rf  [[buffer(6)]],
+                           constant QkRopeParams& p [[buffer(7)]],
                            uint gid  [[thread_position_in_grid]],
                            uint lane [[thread_index_in_simdgroup]]) {
     uint grp = gid / 32u;
@@ -164,10 +168,11 @@ kernel void qknormrope_f32(device const float* x   [[buffer(0)]],
     float p0 = (float)pos[r];  // bound i32 read directly; exact widening
     for (uint pp = lane; pp < hf; pp += 32u) {
         uint i0 = pp, i1 = pp + hf;
-        float ang = p0 * pow(p.theta, -2.0f * (float)pp / (float)p.rope_dim);
-        if (p.has_ff != 0) ang /= ff[pp];
-        float c;
-        float sn = sincos(ang, c);
+        float ang = p0 * rf[pp];
+        if (p.has_ff != 0) ang = exact_div(ang, ff[pp]);
+        float2 sc = rope_sincos(ang);
+        float sn = sc.x;
+        float c = sc.y;
         float a = x[xbase + i0] * s * w[i0];
         float b = x[xbase + i1] * s * w[i1];
         float y0 = a * c - b * sn;
@@ -196,7 +201,8 @@ kernel void qknormrope_wide_f32(device const float* x   [[buffer(0)]],
                                 device const float* ff  [[buffer(3)]],
                                 device float*       dst [[buffer(4)]],
                                 device half*        cache [[buffer(5)]],
-                                constant QkRopeParams& p [[buffer(6)]],
+                                device const float* rf  [[buffer(6)]],
+                                constant QkRopeParams& p [[buffer(7)]],
                                 uint tid  [[thread_position_in_threadgroup]],
                                 uint grp  [[threadgroup_position_in_grid]],
                                 uint sg   [[simdgroup_index_in_threadgroup]],
@@ -230,10 +236,11 @@ kernel void qknormrope_wide_f32(device const float* x   [[buffer(0)]],
     float p0 = (float)pos[r];
     for (uint pp = tid; pp < hf; pp += 256u) {
         uint i0 = pp, i1 = pp + hf;
-        float ang = p0 * pow(p.theta, -2.0f * (float)pp / (float)p.rope_dim);
-        if (p.has_ff != 0) ang /= ff[pp];
-        float c;
-        float sn = sincos(ang, c);
+        float ang = p0 * rf[pp];
+        if (p.has_ff != 0) ang = exact_div(ang, ff[pp]);
+        float2 sc = rope_sincos(ang);
+        float sn = sc.x;
+        float c = sc.y;
         float a = x[xbase + i0] * s * w[i0];
         float b = x[xbase + i1] * s * w[i1];
         float y0 = a * c - b * sn;

@@ -4,8 +4,9 @@ OpenAI's gpt-oss-20b and gpt-oss-120b (`gpt-oss`, llama.cpp's `openai-moe.cpp`):
 a routed MoE with grouped-query attention, one attention sink per head,
 sliding-window layers alternating with full ones, biases on the q/k/v and output
 projections and on the router and experts, `swiglu_oai`, YaRN and MXFP4 experts.
-The keys and tensors, and what is left to build, are in
-[frontier-and-emerging-models](../plan/frontier-and-emerging-models.md) (S2).
+Refused paths (EP/TP/PP and Metal) and remaining real-file checks are in
+[`gpt-oss-refused-paths`](../backlog/gpt-oss-refused-paths.md) and
+[`hot-models-real-file-checks`](../backlog/hot-models-real-file-checks.md).
 
 ## What runs
 

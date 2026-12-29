@@ -2,11 +2,9 @@
 
 **Status:** in progress; D1 to D3 decided by the owner 2026-12-21 (the
 recommendations). The plan itself is the owner's decision of 2026-12-20, option
-(c) of [`int8-floor-lane-layouts`](../backlog/int8-floor-lane-layouts.md); it
-builds what
-[`emulation-reduction-orders`](../backlog/emulation-reduction-orders.md)
-describes. S0a to S0c are done, and S1's kernel side, the emulation's int8 arm
-and the op tap are in the tree.
+(c) of [`int8-floor-lane-layouts`](../backlog/int8-floor-lane-layouts.md). S0a
+to S0c are done, and S1's kernel side, the emulation's int8 arm and the op tap
+are in the tree.
 
 ## Why
 
@@ -381,8 +379,7 @@ found, each modelled and tested as above. If it is the float GEMV family
 (`native_gemv`: `native_q4k`, `native_q6k`, `native_q5_0`, `native_q8_0`,
 declared `F32_LINEAR`), that row has no precision case and no order class
 (`precision_table/table.rs`, a row whose `reason` says so;
-`SumOrder::LaneTree64` is its shape as a floor variant only): model it per
-[`emulation-reduction-orders`](../backlog/emulation-reduction-orders.md) (64
+`SumOrder::LaneTree64` is its shape as a floor variant only): model it (64
 lanes, 32-element sub-blocks strided by 64, each summed in order before it is
 added, then the fixed halving tree; only the inner loop's association and fma
 contraction are the driver's) and give the row its precision case. If it is the
@@ -406,8 +403,7 @@ and the slice stops and reports which.
 **S5.** The float and K-quant decode GEMVs on the office devices: `native_gemv`
 (gemma3-1b's float prefill runs it there: the Xe1 `ub32` evidence in
 `docs/testing/gpu-tolerance/precision-and-op-tap.md`) and
-`native_gemv_kq_warp_*`, whose `subgroupAdd` order follows the subgroup size
-([`emulation-reduction-orders`](../backlog/emulation-reduction-orders.md)),
+`native_gemv_kq_warp_*`, whose `subgroupAdd` order follows the subgroup size,
 which the Xe1 and MX550 tuning rows turn on. The inventory is re-taken on those
 devices first.
 
@@ -436,8 +432,8 @@ depends on the build and, in some builds, on the output column
 
 ## What it unblocks
 
-- **[`shadow-gate-switch-over`](../backlog/shadow-gate-switch-over.md)**, on
-  RDNA2 and RDNA3 RADV: its blocker there is this cell pair
+- **The shadow-gate switch-over** ([computed-limits](computed-limits.md) Step
+  3), on RDNA2 and RDNA3 RADV: its blocker there is this cell pair
   ([`int8-floor-lane-layouts`](../backlog/int8-floor-lane-layouts.md) blocks
   it). Once S4 passes, those machines' default sweeps have no `UNEXPECTED` cell,
   and the switch-over can make the shadow verdicts binding there.

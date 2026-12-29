@@ -2,9 +2,12 @@
 
 **Status:** unified Mac/Metal plan (2026-12-26; folds in Metal kernel speed, KV
 parity, segmented benchmarks, and Metal op-fusion parity). Part 1 (CI parity):
-approved 2026-12-13; S0 and S1 done (`docs/backends/metal.md`), S4 done but for
-its test; S2 and S3 next. Parts 2 (op fusions) and 3 (Apple Silicon kernel speed
-& segmented benchmarks): not started (Part 3 bench-runner prep is CI-verifiable;
+approved 2026-12-13; S0, S1, S4 (code), S10 (`MAX_HD = 512`), S11 (MoE gating
+code), S12 (`Op::MoeSharedExpertAdd`), S14 (`router_ne != ne`), S16
+(`RmsNormAdd` in tape), and S18 (`GatherI32` + compressed `Attention` code)
+landed in `crates/infr-metal` (awaiting real Apple Silicon / macOS CI
+verification). Parts 2 (op fusions) and 3 (Apple Silicon kernel speed &
+segmented benchmarks): not started (Part 3 bench-runner prep is CI-verifiable;
 kernel speed slices wait on real Apple Silicon hardware).
 
 Source: a read-only survey of the Metal backend against Vulkan, read from the
@@ -292,76 +295,64 @@ makes a command buffer fail.
   `Unsupported`, not a panic. A MoE whole-model case (`SYNTHETIC_MOE`) joins
   S2's list.
 
-### S10 — head width 512 (Gemma 4), early
+### S10 — head width 512 (Gemma 4), `replay_shape` hd512 & CI verification (`MAX_HD = 512` implemented)
 
-- **Does:** `MAX_HD` in `shaders/attention.metal` caps `acc[]`, and the executor
-  refuses larger heads ("exceeds MAX_HD 256"). Gemma 4 alternates head widths
-  256 and 512 (the sliding layers and the global ones), so every Gemma 4 model
-  fails on Metal today. Vulkan's `ATTN_KV_MAX_HD` (`adapter/lower/attention.rs`)
-  bounds `attn_kv.comp`, and its `hd512` cases
-  (`crates/infr-vulkan/src/kernel_precision/attention/decode.rs`) test the
-  `attn_decode` kernel: two Vulkan kernels, neither the Metal one. Raise the
-  Metal cap, write Metal cases at both widths modeled on those, and keep the
-  loud refusal above the new cap.
-- **Why here:** the owner moved it ahead of the other features: Gemma 4 is the
-  family it unblocks.
-- **Default:** replaces a refusal, not a GPU kernel; it is on.
-- **Verified by:** parity cases at head widths 256 and 512 with route
-  assertions. The tape's `attnvec_dyn_*` kernels need 512 threads at head width
-  256 and 1024 at the narrower widths, and `replay_shape` and `replay_blocker`
-  admit only head widths 64, 128 and 256. So S10 runs on the static attention
-  path unless it also extends `replay_shape` and `dyn_attnvec_kern` to 512
-  (which the slice may leave to a later one, saying so). Which kernel CI runs is
-  decided by the static kernels' own cap checks against the runner's caps; if
-  the runner's cap is too low the slice says so and the head-512 kernel waits
-  for a Mac, with the refusal lifted only after a run that took the kernel. S10
-  adds no head width 64 or 128 cases, so the runner's SHORT kernels do not
-  affect it.
-- **Also unblocks:** `Op::RmsNormAdd`'s host loop matters for Gemma 4 E2B (S16);
-  unreachable until this slice.
+- **Implemented (`crates/infr-metal/shaders/attention.metal`,
+  `exec/attention.rs`, `exec/msa.rs`):** `MAX_HD` is raised to `512` and static
+  attention / MSA accept `head_dim <= 512` while refusing larger heads.
+- **Remaining:** `replay_shape` and `dyn_attnvec_kern` still admit only head
+  widths 64, 128, and 256 (so `head_dim == 512` stays on static attention unless
+  extended), and macOS CI parity (`head_dim = 256` and `512` with route
+  assertions; `head_dim = 512` may require a real Mac if the runner's thread cap
+  falls short).
 
 ### Features, after S10 (all on by default per the owner, unless they replace a GPU kernel)
 
-- **S11 — MoE gating.** Sigmoid and square-root-softplus gating, `norm_w` false,
-  `weight_before`, and expert groups above one in the `Op::MoeFfn` arm; today
-  they are refused (S9 makes that an error). `moe_topk.comp` is the Vulkan
-  reference. Group-limited routing masks all but the top `n_expert_groups_used`
-  groups, scored by their top-2 sum. V2-Lite (`norm_topk_prob = false`), V3
-  (sigmoid) and llama4 need these; the softmax bias is held by
-  `moe_ffn_softmax_bias_device_parity` and `_host_parity`.
-- **S12 — `Op::MoeSharedExpertAdd`.** Refused today (qwen35moe).
+- **S11 — MoE gating (implemented for `MoeGating`, `norm_w`,
+  `n_expert_groups > 1`; CI open).**
+  `MoeGating::{Sigmoid, SqrtSoftplus, SoftmaxWeight}`, `norm_w: false`, and
+  `n_expert_groups > 1` are implemented in `shaders/moe.metal`, `policy.rs`, and
+  `exec/moe.rs`; `weight_before: true` still falls back to `moe_ffn_host` via
+  `moe_ffn_on_device`. Remaining: macOS CI verification and a device path for
+  `weight_before` if needed.
+- **S12 — `Op::MoeSharedExpertAdd` (implemented; CI open).** Implemented in
+  `shaders/moe.metal`, `policy.rs`, `exec.rs`, `exec/moe.rs`, and
+  `exec/replay.rs`; macOS CI verification remains.
 - **S13 — EXL3, dense.** Refused today (`Exl3Weights::Refused`, `seam/exl3.rs`'s
   `refuse_unsupported`); the `DenseF16Unpadded` route is nearly free.
   [model-formats](model-formats.md) S7e. A synthetic EXL3 weight checks it on
   CI; the whole-model case (Qwen3-0.6B EXL3) rides S2.
-- **S14 — MoE expert coverage.** `moe_ffn_on_device` takes the device path only
-  for Q4_K and Q6_K expert banks, separate gate and up, no per-expert down
-  scale, `router_x == x`, `n_used <= 16` and widths that are multiples of 256.
-  Lift each limit that a Vulkan kernel already passes.
-  [`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md).
+- **S14 — MoE expert coverage (`router_ne != ne` implemented; remaining
+  exclusions & CI open).** `moe_ffn_on_device` now supports separate router
+  widths (`router_ne != ne`, LatentMoE), while still limiting the device path to
+  `Q4_K`/`Q6_K`, separate gate/up (`!fused_gate_up`), `!ungated`,
+  `!weight_before`, `down_scale.is_none()`, `n_used <= 16`, `n_expert <= 1024`,
+  `n_expert_groups <= 64`, and `ne % 256 == 0` / `n_ff_exp % 256 == 0`. Lift
+  remaining limits needed on device (including DiffusionGemma's fused
+  `gate_up_exps` + `down_scale`,
+  [`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md))
+  and verify on macOS CI.
 - **S15 — the SWA ring KV.** `kv_swa_ring: false` in the Metal capabilities.
   Per-op parity first, then Gemma 3 1B as the whole-model case. Replaces nothing
   on the GPU, so it is on when it passes.
-- **S16 — `Op::RmsNormAdd` and plain `Op::Rope` in the tape.** `RmsNormAdd` runs
-  on the host and `replay_shape` refuses it: its kernel replaces a host loop, so
-  it is on. Plain `Rope` is refused until an i32-positions `rope_f32` variant
-  exists; that variant replaces the static `rope_f32` GPU dispatch, so under the
-  owner's rule it is off by default behind a switch. The llama family tapes only
-  with the plain-`Rope` switch on. Gemma 4 E2B tapes only once `replay_shape`
-  and `dyn_attnvec_kern` admit head width 512 (its global layers), through S10
-  or the slice it defers that to; `RmsNormAdd` alone does not put it on the
-  tape. The taped `attnvec_dyn_*` kernels at head widths 64 and 128 are SHORT on
-  the runner (need 1024), so a tape test at those widths is untestable on CI and
-  waits on the SHORT-kernel line under "Blocked on a Mac".
+- **S16 — plain `Op::Rope` in the tape (`Op::RmsNormAdd` done).**
+  `Op::RmsNormAdd` runs on GPU and is admitted by `replay_shape`
+  (`exec/replay.rs`, `exec_tests.rs`). Plain `Op::Rope` remains excluded from
+  replay until an i32-positions `rope_f32` variant exists (off by default behind
+  a switch, unlocking replay for the llama family). The taped `attnvec_dyn_*`
+  kernels at head widths 64 and 128 are SHORT on the runner (need 1024), so a
+  tape test at those widths waits on a Mac.
 - **S17 — multi-row argmax and `ArgmaxProb`.** MTP needs `ArgmaxProb`.
-- **S18 — DeepSeek V4.** `Op::GatherI32` (hash routing) and `Op::Attention` with
-  compressed keys are refused. Sinks and the key bias exist only on coupled
-  caches and are not taped, and a canvas mask over Q8_0 is refused: DeepSeek V4
-  and DiffusionGemma only, and not in the backlog today; S18 files them. The
-  `attention_canvas32_*` kernels are SHORT on the runner (need 1024, cap 704),
-  so a canvas-mask case that reaches them takes `attention_canvas_*` there:
-  untestable on CI, and it waits on the SHORT-kernel line under "Blocked on a
-  Mac".
+- **S18 — DeepSeek V4 (`Op::GatherI32` & compressed `Attention` implemented;
+  remaining exclusions & CI open).** `Op::GatherI32`
+  (`shaders/elementwise_norms.metal`, `exec/data_movement.rs`, `exec/replay.rs`)
+  and `Op::Attention { comp: Some(_) }` (`attention_comp_f16kv`,
+  `attention_comp_f32` in `shaders/attention.metal`, `exec/attention.rs`) are
+  implemented and `refuse_dsv4_compressed_on_gpu` allows Metal. Remaining:
+  `AttnMask::Canvas` over a `Q8_0` KV cache (`exec/attention.rs`) and decode
+  replay for `comp` / `sinks` remain refused, and macOS CI parity remains open
+  (`attention_canvas32_*` kernels are SHORT on the runner, needing 1024 vs cap
+  704).
 
 ## Blocked on a Mac
 

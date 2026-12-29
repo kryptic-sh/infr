@@ -44,6 +44,12 @@ Open on the Raphael:
   there is in [`float-prefill-tile-formats`](float-prefill-tile-formats.md).
 - Qwen3.5's gate logs `UNEXPECTED` on `gpu` prompt 1 decode, `kl_max`
   `1.0987e-2` at pos 49 over its row limit `1.0000e-2`; cause not looked for.
+- **`mistral3` real-file Windows driver checks** (`93c5b8ad3` landed the
+  architecture and synthetic GPU tests on `main`):
+  `gpu_prefill_matches_llama_debug_dump` on Ministral 3 3B `Q4_K_M` at 6, 579,
+  and 17,697 tokens, `infr serve` with tool calls on GPU, decode speed, and the
+  tolerance gate under AMD's Windows driver (RADV checks live on
+  `infr-linux-9060xt`).
 - Six runner tests (`cpu_backend`: one each of `dense_stream`, `llama4` and
   `multi_gpu`, three of `qwen3moe`) and the router gate above are unchecked,
   failing only for models this PC lacks: Qwen3-14B `Q8_0`, Llama-4-Scout and

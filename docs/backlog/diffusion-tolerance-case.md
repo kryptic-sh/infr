@@ -1,17 +1,23 @@
 # DiffusionGemma has no tolerance case
 
-2026-12-23, last updated 2026-12-27.
+2026-12-23, last updated 2026-12-30.
 
 **Tag:** tests · vulkan · DiffusionGemma
 
-`gpu_tolerance.rs` has no DiffusionGemma model. What stands in the way, read in
-the code and not run:
+Slices 1–3 of the DiffusionGemma tolerance-gate setup landed (`69728a5ae`:
+`Phase::Denoise`, `RouteTap` `DenoiseReq`, `ScLogits::Supplied`,
+`GraphShape::canvas_in_graph`, `DenoiseStep` through `forced_run` / `Query` /
+`RefCache` `INFRTRE5`, `GateMode::Emulated` without table rows,
+`Planted::CanvasMaskShifted`, and `scripts/score-gate-log.py` support), passing
+on the synthetic model on the RX 7900 XTX. Remaining:
 
-- **No row.** `TABLE` has none for the model, and a row is measured. The
-  emulated reference's computed bounds (`GateMode::Emulated`) need none for
-  their verdict, but the harness still takes each run's near ties from a row,
-  and that mode is otherwise used only under YaRN.
-- `forced_run` and the reference cache's `Query` know no denoise step.
+- **Real 26B `Q4_K_M` GGUF run on the RX 7900 XTX:** run the computed-bounds
+  case (`GateMode::Emulated`, no table row) on the 16,806,810,208-byte GGUF with
+  the planted fault (`Planted::CanvasMaskShifted`) failing it, and record what
+  the reference of the real model costs in time and memory in
+  `docs/testing/gpu-tolerance.md`. Forced steps refuse paged MoE, so verify that
+  every expert bank stays resident beside the KV cache and activations on the 24
+  GB card.
 - **What the card test of the emulated canvas step leaves open**
   (`an_emulated_canvas_step_writes_what_the_card_wrote_op_by_op`, run on the
   Raphael and the RX 7900 XTX): F16-operand and float sum orders, which neither
@@ -20,11 +26,8 @@ the code and not run:
   order, since no Linear of the model is wider than three blocks: only a lane
   count under four, or another tree over the lanes (a halving one in place of
   the adjacent one), changes a bit. Nor is the emulation's own f16 rounding of
-  Q, K and V covered, which slice 3 of the plan relies on: the test allows half
-  an f16 step and then feeds the card's rounded value, so an emulation that
-  never rounds them passes.
+  Q, K and V covered: the test allows half an f16 step and then feeds the card's
+  rounded value, so an emulation that never rounds them passes.
 
-**To do:** the [plan](../plan/diffusion-gemma-tolerance.md), on the computed
-bounds and with a planted canvas-mask fault. The existing
-`gpu_seam_matches_cpu_diffusion_gemma*` tests compare by cosine and top-5
-meanwhile.
+The existing `gpu_seam_matches_cpu_diffusion_gemma*` tests compare by cosine and
+top-5 meanwhile.

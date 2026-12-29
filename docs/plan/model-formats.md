@@ -151,12 +151,40 @@ EXL3 work continues from here as ordinary slices: S7d-4's speed items, Metal
 
 ## Decisions owed
 
-- **The dependency policy** that
-  [`model-formats-left`](../backlog/model-formats-left.md) asked for: what earns
-  a dependency (hardened parsing of untrusted formats, versus arithmetic we
-  already have), whether it must be optional, limits on its transitive tree,
-  `unsafe`, and licences (`deny.toml`). The plan assumes no new crate for
-  safetensors, since its header is JSON and `serde_json` is already here.
+- **S1–S2b safetensors notes (verified on `qwen2`, `qwen3`, `lfm3`):**
+  - **GGUF preference in `pick`:** a repo with both a GGUF and safetensors is
+    always pulled as its GGUF, and there is no ref syntax that asks for the
+    directory instead; a local path to the directory works.
+  - **`infr pull` skips `tokenizer.model`:** no arch on the safetensors path
+    reads it until S2f adds it to `infr_gguf::hf_layout::SIDE_FILES`.
+  - **Transform limits:** only shape-only changes (`Arch::gguf_shape`) and
+    tensors built at load (`Gguf::with_built`, held in memory without a file
+    range, so the disk tier never pages them) exist today; nothing rewrites
+    mapped tensor bytes (row permutes in S2c, splits/fuses, or expert stacking
+    in S2g). LFM3 VL / audio / omni checkpoints are refused.
+  - **Widened biases, convs, and norms:** `wload` widens bf16/f16 `.bias`, bf16
+    `shortconv.conv.weight`, and norm weights (`NORM_WEIGHT_STEMS`) to f32; only
+    F16/BF16 norms have run on Vulkan
+    (`f16_and_bf16_norms_in_a_directory_run_on_vulkan_as_on_the_cpu`), while
+    widened biases, LFM3's widened conv / bf16 attention gate, built
+    `rope_freqs`, Metal directory loads, and disk-tiered shard paging remain
+    CPU-only / unrun.
+  - **`repetition_penalty` warning:** a directory carries no
+    `general.sampling.*` keys, so its `generation_config.json`
+    `repetition_penalty` is ignored without `SamplingHeader::unapplied`'s CLI
+    warning (though the applied sampler matches its converted GGUF twin).
+  - **Tokenizer & rope scaling gaps:** non-`ByteLevel` post-processors
+    (`TemplateProcessing`, `RobertaProcessing`), non-printable-ASCII or
+    space-containing added tokens, named chat-template lists /
+    `additional_chat_templates/*.jinja`, and SentencePiece vocabularies are
+    still refused; `qwen3` `linear` `rope_scaling` is refused alongside GGUFs
+    ([`rope-scaling-left`](../backlog/rope-scaling-left.md)) while YaRN applies.
+
+- **The dependency policy:** what earns a dependency (hardened parsing of
+  untrusted formats, versus arithmetic we already have), whether it must be
+  optional, limits on its transitive tree, `unsafe`, and licences (`deny.toml`).
+  The plan assumes no new crate for safetensors, since its header is JSON and
+  `serde_json` is already here.
 - **Python references:** decided (owner, 2026-12-06): transformers and MLX run
   as oracles from `ref/.venv`; ExLlamaV3 has `ref/.venv-exl3`. It needs CUDA or
   ROCm, and upstream does not support ROCm on Windows, so the Windows ROCm route

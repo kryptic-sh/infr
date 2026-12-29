@@ -31,13 +31,12 @@ a silent fallback.
   with the bias, so a CSA layer's cost grows with `n_visible` (ctx/4) where the
   reference's flash path compacts to the top-k (`docs/models/deepseek-v4.md`,
   "Where upstream's fused DeepSeek kernels live"). The tensor-parallel lowering
-  refuses it (the compressed cache has no per-rank split). **Metal refuses
-  `comp`** outright: V4's head dim 512 is past its attention bound, so a kernel
-  there would serve no model yet
-  ([deepseek-v4-compressed](../plan/deepseek-v4-compressed.md) S10). Metal's
-  indexer kernel takes `block_ratio` but has not run anywhere; the macOS CI job
-  runs `crates/infr-metal/tests/parity/indexer.rs`, whose indexer case is
-  ratio 1.
+  refuses it (the compressed cache has no per-rank split). **On Metal**,
+  `Op::Attention { comp }` (`attention_comp_f16kv` / `attention_comp_f32`,
+  `MAX_HD = 512`) is implemented (`exec/attention.rs`), awaiting macOS CI
+  verification (`decode_eligible` / `replay_shape` still refuse `comp`). Metal's
+  indexer kernel takes `block_ratio` and
+  `crates/infr-metal/tests/parity/indexer.rs` runs on the macOS CI job.
 - **The CPU attention arm widens the compressed prefix to f32 on every call**
   (2026-11-16): `len` rows per op, the same pattern as its raw cache, so a CSA
   layer at long context converts `ctx/4` rows per decode step before attending

@@ -11,17 +11,10 @@ Hash routing now EMITS and generates on CPU + Vulkan: `Op::GatherI32`
 refuses a hash-routed layer. See `docs/models/deepseek-v4.md` § "Hash routing
 and the SwiGLU clamp". What is left:
 
-- **`Op::GatherI32` is REFUSED on Metal**, by name, in `run_op`, and a V4 MoE
-  layer cannot run there anyway: the Metal DEVICE `Op::MoeFfn` path refuses any
-  gating but `MoeGating::Softmax` with an error and V4's gating is mandatory
-  `SqrtSoftplus` (recorded since 2026-08-10), so implementing the gather alone
-  would only move the failure one op later. Hash routing and the clamp are
-  implemented there (`moe_topk`'s `hash` flag, `gatedact_f32`'s
-  `do_clamp`/`limit`) and `moe_ffn_hash_routing_parity` covers the softmax
-  shape; the sqrt-softplus refusal is the real blocker and is untouched. Whoever
-  lifts the refusal owns the gather too: one small MSL kernel, or a host arm
-  beside `Op::MoeFfn`'s existing host fallback, which already implements
-  `expert_ids`.
+- **On Metal**, `Op::GatherI32` (`gather_i32` in `exec/data_movement.rs` and
+  `shaders/elementwise_norms.metal`) and `MoeGating::SqrtSoftplus`
+  (`moe_gating_code` + `moe_topk` in `shaders/moe.metal`) are implemented; only
+  macOS CI verification on a real `deepseek4` model remains.
 - **The gather has NO `_dyn` twin and was not considered for the replay tape.**
   It falls through `decode_eligible`'s `_ => {}`, i.e. it is treated as
   replay-safe (it is: pos-independent, and its `ids` input is the same buffer

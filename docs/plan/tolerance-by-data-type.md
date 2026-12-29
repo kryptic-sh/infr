@@ -382,8 +382,7 @@ The shadow gate holds a GPU run to its emulated reference at `kl_max` bound =
 offset x `SHADOW_KL_MULTIPLE`. One emulated run cannot say where a legitimate
 GPU accumulation puts an f16 rounding flip at an ill-conditioned row, and
 `gemma3-1b`'s float prefill on the Xe1 missed its bound there (`ub32` prompt 2,
-position 115; the diagnosis is evidence in
-[`emulation-reduction-orders`](../backlog/emulation-reduction-orders.md)).
+position 115; planned in [gpu-order-emulation](gpu-order-emulation.md)).
 
 **Method.** The emulated reference is run once per accumulation order of the
 Linear dots (`infr_cpu::emulation::SumOrder::ALL`: `Forward`, `Reversed`,
@@ -520,9 +519,9 @@ doing the passing shows in the log
 **Not done.** The floor is a bound on the emulation's own spread, so a defect
 smaller than that spread at a row is not seen at that row; it is held at every
 other row. Reproducing the GPU's actual orders is
-[`emulation-reduction-orders`](../backlog/emulation-reduction-orders.md). An
-entry the floor passes goes stale and fails the gate. The Int8 `kl_max` entries
-on every machine have been re-judged against the floor
+[gpu-order-emulation](gpu-order-emulation.md). An entry the floor passes goes
+stale and fails the gate. The Int8 `kl_max` entries on every machine have been
+re-judged against the floor
 (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report",
 records the Xe1, MX550 and AMD Windows results under the per-row `kl_max`
 floor); the quantized-KV ones are not (the Kv8 class takes no floor), and the

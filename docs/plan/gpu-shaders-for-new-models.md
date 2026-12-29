@@ -28,10 +28,9 @@ speed remains tracked in
 real-file sweeps stay open). Executes **after** all CPU reference and CPU
 production implementations for `mistral-large4`,
 [deepseek-v4-compressed](deepseek-v4-compressed.md),
-[`models/qwen4exp.md`](../models/qwen4exp.md), `mistral4` / `mistral3` /
-`minimax-m2` / `glm-dsa` / `minimax-m3` / `kimi-linear`,
-[tencent-hunyuan-and-hy4-flash](tencent-hunyuan-and-hy4-flash.md), and
-[frontier-and-emerging-models](frontier-and-emerging-models.md) are complete.
+[`models/qwen4exp.md`](../models/qwen4exp.md), and the `mistral4` / `mistral3` /
+`minimax-m2` / `glm-dsa` / `minimax-m3` / `kimi-linear` / Hunyuan / Hy4 /
+frontier model families are complete.
 
 ## Goal & Execution Order
 
@@ -80,21 +79,18 @@ they emit is already implemented on Vulkan. They need GPU seam parity,
 `gpu_tolerance` rows, real-file verification, and perf measurement (folded into
 S10, with fast-kernel sinks in S4 lifting `mimo2`'s scalar fallback):
 
-- `hunyuan-dense` and `hunyuan-moe`
-  ([tencent-hunyuan-and-hy4-flash](tencent-hunyuan-and-hy4-flash.md) Track 1)
-- `hy_v3` ([tencent-hunyuan-and-hy4-flash](tencent-hunyuan-and-hy4-flash.md)
-  Track 1)
-- `seed_oss` ([frontier-and-emerging-models](frontier-and-emerging-models.md)
-  S1)
-- `mimo2` ([frontier-and-emerging-models](frontier-and-emerging-models.md) S4;
-  fast-kernel sinks in S4 lifts the scalar `attn_kv -DSINKS` fallback)
+- `hunyuan-dense` and `hunyuan-moe` (CPU + Vulkan landed)
+- `hy_v3` (CPU + Vulkan landed)
+- `seed_oss` (CPU + Vulkan landed)
+- `mimo2` (CPU + Vulkan landed; fast-kernel sinks in S4 lifts the scalar
+  `attn_kv -DSINKS` fallback)
 - `minimax-m2` (CPU + Vulkan landed)
 - `glm-dsa` (CPU + Vulkan landed)
 - Real-file, tolerance, and sweep follow-ups on `mistral4` and `mistral3` (CPU +
   Vulkan landed), `qwen35` ([`models/qwen35.md`](../models/qwen35.md),
   [`qwen38-27b-real-file-checks`](../backlog/qwen38-27b-real-file-checks.md)),
-  and `gpt-oss` ([frontier-and-emerging-models](frontier-and-emerging-models.md)
-  S2)
+  and `gpt-oss` ([`models/gpt-oss.md`](../models/gpt-oss.md),
+  [`hot-models-real-file-checks`](../backlog/hot-models-real-file-checks.md))
 
 ## Deduplicated Performant Shader Slices (S1–S10)
 
@@ -286,9 +282,9 @@ Covers `nemotron_h`, `nemotron_h_moe`, and LatentMoE for `hy_v4_flash` /
   decode-replay eligibility (`eligibility.rs`), `precision_table/table.rs`, and
   `precision_tokens/*.snap`.
 - **Refusal lift:** lifted `nemotron_h` and `nemotron_h_moe` Vulkan refusals in
-  `crates/infr-llama/src/seam/runner/refusals.rs` (Metal and `expert_parallel`
-  remain refused;
-  [frontier-and-emerging-models](frontier-and-emerging-models.md) S7).
+  `crates/infr-llama/src/seam/runner/refusals.rs` (`expert_parallel` remains
+  refused; real-file & Metal CI checks in
+  [`hot-models-real-file-checks`](../backlog/hot-models-real-file-checks.md)).
 - **Verification:** `seam_op_parity` (`relu_squared_parity`,
   `conv1d_silu_bias_parity`, `mamba2_parity` including `6+3+1` chunked state
   continuity, `moe_ungated_latent_relu2_parity` across small-M, batched

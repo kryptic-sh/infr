@@ -21,7 +21,8 @@ eight on prompt 0. The reasons are:
   them, but it was set from these same runs.
 
 Open: the cause of the routing misses; then a fix, or known-defect entries. Both
-are needed before [`shadow-gate-switch-over`](shadow-gate-switch-over.md). The
-case emulates only the prompt that `emulated_prompts_of` names, so once the f32
-rows stop binding, its other prompts would be held to nothing: decide then
-whether they are emulated too or dropped.
+are needed before the shadow-gate switch-over
+([computed-limits](../plan/computed-limits.md#steps) Step 3). The case emulates
+only the prompt that `emulated_prompts_of` names, so once the f32 rows stop
+binding, its other prompts would be held to nothing: decide then whether they
+are emulated too or dropped.

@@ -1,6 +1,6 @@
 # Large activations still overflow on Metal and in coopmat GEMMs
 
-2026-12-26.
+2026-12-26, updated 2026-12-30.
 
 **Tag:** accuracy · **Blocked on:** nothing for the GEMM; a Mac for Metal
 
@@ -19,20 +19,26 @@ The Vulkan int8 quantizers store a block's sum as an integer (the fix, tests
   (`simdgroup_float8x8`). None of Metal's float casts were run on hardware;
   row-level power-of-two scaling (or `float` staging) and Metal twins of the
   large-activation tests are left.
-- **The cooperative-matrix GEMMs** (`native_gemm`, `native_gemm_warp`, Vulkan
-  prefill) read their activations as f16, so an element past 65504 reads inf and
-  the outputs NaN. The pre-cast `native_gemm_warp_*_ag` path (`store_f16` into
-  `lin_a16`, where `out_f` is a multiple of 128) now has opt-in row-level
-  power-of-two scaling behind `gemm.act_scale = row` (verified by
-  `linear_large_activations_act_scale_row_on_vulkan`). The builds that cast in
-  their own staging (`native_gemm` tiles, direct/staged warp paths, `_f16`
-  builds) and flipping `gemm.act_scale` to `row` by default are still open (see
-  [`coopmat-activation-scale`](../plan/coopmat-activation-scale.md)). Under
-  AMD's Windows driver below RDNA4 the default is the int8 cooperative-matrix
-  GEMM (`gemm_i8cm_kq`), where the shape fits its tile; it reads the integer sum
-  and does not cast. `linear_large_activations_on_vulkan` (1e5 every 32nd
-  element) asserts that the cells which dispatched an unscaled f16 GEMM come out
-  non-finite; `F16` and `BF16` take float FMA kernels.
-
-**Not known:** whether any real model reaches it. llama.cpp's commit `0a8b29a6`
-reports activations of about 1e5 at a Mistral Small 4 expert down projection.
+- **Vulkan cooperative-matrix GEMMs:** S1–S4 landed (`5e58f6ae6`, `7dde14264`,
+  `55c07e8fb`), adding opt-in row-level power-of-two scaling behind
+  `gemm.act_scale = row` (default `off`) across the pre-cast
+  (`native_gemm_warp_*_ag` via `store_f16_row` / `MmvMemo`,
+  `splitk_reduce_srow`, `*_srow` epilogues) and staged (`native_gemm`,
+  `native_gemm_warp`, `native_gemm_f16`, `native_gemm_warp_f16` via
+  `store_f16.comp -DMAX_ONLY` and `-DACT_SCALE` `_srow` twins) paths plus CPU
+  emulation (`Act::F16RowScaled`). Remaining on Vulkan:
+  - **T0 real-model loudness check:** run `infr_cpu::linear_tap` on CPU for the
+    largest input of each `Linear` (above all `ffn_down` and attention output)
+    across Gemma 3, `gpt-oss-20b`, Qwen3, and Mistral 3 to record a table in the
+    topic doc and check whether any dense `Linear` reaches `>= 65504` in
+    practice (llama.cpp's `0a8b29a6` reports `~1e5` at a Mistral Small 4 expert
+    down projection, which the integer block sum already covers).
+  - **S5 timing and default flip (`gemm.act_scale = row`):** benchmark RX 7900
+    XTX and RX 9060 XT (both drivers) on `Q4_K_M` 8B and a small model at
+    `pp512`, `pp2048`, 17–32 tokens, and `pp512` at 16k and 32k, plus an F16
+    model on RX 7900 XTX Windows (if short prompts lose speed, skip the pass
+    where input is an RMSNorm output). Once verified, flip `gemm.act_scale` to
+    `row` by default and remove `takes_coopmat_gemm` and the Vulkan part of this
+    item.
+  - **Opt-in unscaled paths** (off by default): `gemm_warp.direct_a`,
+    `gemm.cm8`, and `gemv.coopvec` remain unscaled.

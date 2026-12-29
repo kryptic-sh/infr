@@ -155,7 +155,10 @@ Every comparison with llama.cpp states the tool, the input and the tolerance.
   merge, the interpolated position table) and IMROPE in the text model: Qwen3.5
   / 3.6, Qwen3.8-27B, and Bonsai 2 if its `mmproj` is the same type.
 - **Later, each its own slice when wanted:** Gemma 3, Llama 4 (tiles), LFM3-VL
-  (conv blocks), DeepSeek 4 vision, Kimi on `deepseek2`, and audio.
+  (conv blocks), DeepSeek 4 vision, Kimi on `deepseek2`, `hy_v4_flash`
+  (`hy_v4_flash` SigLIP + conv2d merge projector, 2D position table, M-RoPE
+  image layout), `hunyuanvl` / HunyuanOCR (perceiver / conv2d merge projector,
+  BOI/EOI/newline layout, XD-RoPE positions), and audio.
 
 ## Decisions owed
 

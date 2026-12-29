@@ -1,21 +1,26 @@
-# aarch64: most weight formats have no NEON kernel
+# aarch64: host Apple Silicon checks and `i8mm` tier
 
-2026-11-18.
+2026-11-18, updated 2026-12-30.
 
-The `dotprod` tier covers Q4_K, Q6_K and Q8_0. Figures: `docs/perf/cpu.md`,
-"aarch64 `dotprod` against scalar". In this order:
+`a424f38bd` (`Q4_K` 2- and 8-row NEON `dotprod` multi-row tiles, `Q5_K`, and
+`block32` batch family) and `3cb209d67` (remaining `Q3_K`, `Q2_K`, `IQ4_XS`,
+`MXFP4`/`NVFP4`, all seven `IQ1`/`IQ2`/`IQ3` grid formats, ternary/Bonsai
+formats, and ARMv8.0-A NEON 8-lane `f32`/`f16`/`bf16` dots) implemented NEON
+coverage across all 49 quantized families and float dots, verified bit-identical
+under `qemu-aarch64-static -cpu max`.
 
-1. **A packed or tiled GEMM for prefill.** That prefill time goes there is
-   inferred from its low gain (1.9 times, decode 8.5), not profiled.
-2. **NEON kernels**, by use: Q5_K; the 32-element batch family (Q4_0, Q4_1,
-   Q5_0, Q5_1, narrow Q8_0, IQ4_NL, MXFP4, NVFP4); Q3_K; Q2_K; IQ4_XS; the grid
-   and ternary formats; the f32, f16 and bf16 dots.
-3. **The Q4_K 2- and 8-row tiles**, which run the batch kernel row by row.
-4. **An `i8mm` tier**, once `vmmlaq_s32` is stable Rust (still unstable in
-   1.100).
+Open:
 
-Owed on a quiet Mac (issue 100's owner has the commands):
-
-- `b0dbceea`'s scale hoist, before and after in one process: the Q8_0 batch
-  ratio fell from 1.68 to 1.27 across two CI runs, which cannot be attributed.
-- `measure_math_against_std`, for the math slices against Apple's libm.
+- **Quiet-Mac host checks** (issue 100's owner has the commands):
+  - Measure `b0dbceea`'s scale hoist before and after in one process: the `Q8_0`
+    batch ratio fell from 1.68 to 1.27 across two noisy CI runs, which cannot be
+    attributed.
+  - Run `measure_math_against_std` (`crates/infr-core/tests/math_bench.rs`) on
+    macOS against Apple's `libm`.
+  - Profile aarch64 prefill on host Apple Silicon to verify whether a packed
+    GEMM layout is still needed after `a424f38bd`, and record before/after
+    prefill and decode numbers in `docs/perf/cpu.md`.
+- **Toolchain-blocked `i8mm` tier** (`crates/infr-cpu/src/simd.rs`,
+  `crates/infr-cpu/src/kernels/neon.rs`): `vmmlaq_s32` is still unstable in Rust
+  `stdarch`; once stabilized, verify tier parity and benchmark prefill/decode on
+  `i8mm`-capable ARM64 hardware.

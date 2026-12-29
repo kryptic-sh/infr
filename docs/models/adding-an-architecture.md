@@ -217,9 +217,9 @@ runs of one may
 [overflow on large expert activations](../backlog/gpu-large-activation-overflow.md).
 
 **Supported since 2026-12-28:** [`gpt-oss`](gpt-oss.md) (gpt-oss-20b / 120b),
-experts resident on one device;
-[frontier-and-emerging-models](../plan/frontier-and-emerging-models.md) keeps
-what is left of it.
+experts resident and paged on Vulkan; EP/TP/PP and Metal/real-file `20b`/`120b`
+checks are in [`gpt-oss-refused-paths`](../backlog/gpt-oss-refused-paths.md) and
+[`hot-models-real-file-checks`](../backlog/hot-models-real-file-checks.md).
 
 **Supported since 2026-12-29:** `mistral3` (Ministral 3, Mistral Small 3.1/3.2,
 Devstral Small — `llama` + YaRN + `Op::AttnTemp`), on the CPU compared with
@@ -246,21 +246,24 @@ real-GGUF checks remain in
 and
 [`mistral-large4-real-file-check.md`](../backlog/mistral-large4-real-file-check.md).
 
-**Planned in
-[tencent-hunyuan-and-hy4-flash](../plan/tencent-hunyuan-and-hy4-flash.md) (text
-decoders live on CPU + Vulkan):** `hunyuan-dense`, `hunyuan-moe`, `hy_v3`
-(Tencent Hunyuan-Dense / Hunyuan-MoE / Hunyuan-TurboS, Track 1), `hy_v4`,
-`hy_v4_flash` (Tencent Hy4 / Hy4-Flash / Hy4.1-Flash, Track 2) and `hunyuan_vl`
-(Track 3 S9 text decoder live; `hunyuanvl` vision projector under
-[image-input](../plan/image-input.md)).
+**Supported since 2026-12-29 (CPU + Vulkan text decoders live; real-file & Metal
+CI checks in
+[`hot-models-real-file-checks`](../backlog/hot-models-real-file-checks.md)):**
+`hunyuan-dense`, `hunyuan-moe`, `hy_v3` (Tencent Hunyuan-Dense / Hunyuan-MoE /
+Hunyuan-TurboS), `hy_v4`, `hy_v4_flash` (Tencent Hy4 / Hy4-Flash / Hy4.1-Flash;
+NextN/`DFlash2` draft decision in
+[`hy-v4-flash-nextn-draft`](../backlog/hy-v4-flash-nextn-draft.md)), and
+`hunyuan_vl` (text decoder live; `hunyuanvl` and `hy_v4_flash` vision projectors
+under [image-input](../plan/image-input.md)).
 
-**Planned in
-[frontier-and-emerging-models](../plan/frontier-and-emerging-models.md) (S1,
-S4–S10 live on CPU + Vulkan):** `seed_oss` (ByteDance Seed-OSS-36B), `mimo2`
-(Xiaomi MiMo-V2-Flash), `step35` (StepFun Step-3.5-Flash), `qwen3next`
-(Qwen3-Next-80B-A3B), `nemotron_h` and `nemotron_h_moe` (NVIDIA Nemotron-H /
-Nemotron-3), `kimi-k3` and `kimi-k31` (Moonshot Kimi-K3 / K3.1 Pro), `glm5-next`
-(Z.ai GLM-5.3-Flash / GLM-5.4) and `deepseek41` (DeepSeek-V4.1 / V4.1-Flash).
+**Supported since 2026-12-29 (CPU + Vulkan synthetic parity; real-file & Metal
+CI checks in
+[`hot-models-real-file-checks`](../backlog/hot-models-real-file-checks.md)):**
+`seed_oss` (ByteDance Seed-OSS-36B), `mimo2` (Xiaomi MiMo-V2-Flash), `step35`
+(StepFun Step-3.5-Flash), `qwen3next` (Qwen3-Next-80B-A3B), `nemotron_h` and
+`nemotron_h_moe` (NVIDIA Nemotron-H / Nemotron-3), `kimi-k3` and `kimi-k31`
+(Moonshot Kimi-K3 / K3.1 Pro), `glm5-next` (Z.ai GLM-5.3-Flash / GLM-5.4), and
+`deepseek41` (DeepSeek-V4.1 / V4.1-Flash).
 
 **Still without a phase:** none — every family read so far is planned or
 declined above.
@@ -287,9 +290,9 @@ Where each stands: `deepseek4` is
 was read in full on 2026-11-13 and is now live on CPU and Vulkan (the guess in
 the table held for the tensors it named and missed the removals: no query LoRA,
 no router bias, no YaRN boost on the score); `glm5-next`, `deepseek41` and
-`kimi-k31` are
-[frontier-and-emerging-models](../plan/frontier-and-emerging-models.md) (S9, S10
-and S8); `qwen4exp` is [qwen4exp.md](qwen4exp.md). `deepseek4` already has the
+`kimi-k31` are live on CPU + Vulkan (remaining real-file & Metal CI checks in
+[`hot-models-real-file-checks`](../backlog/hot-models-real-file-checks.md));
+`qwen4exp` is [qwen4exp.md](qwen4exp.md). `deepseek4` already has the
 hyper-connection ops that `glm5-next`, `deepseek41` and `qwen4exp` need;
 generalising them is in
 [`dsv4-hyperconnect-ops`](../backlog/dsv4-hyperconnect-ops.md).

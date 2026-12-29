@@ -74,6 +74,19 @@ Open:
   0.31 times), ERNIE-0.3B Q4 (0.35 to 1.03 times) and LFM3 Q4 (0.55 to 1.08
   times) mostly come closer. Whether gemma-3's smaller margin is acceptable is
   open; S8's full float lineup would make the question moot.
+- **GCN / Renoir (#207) numbers and gate:** a GCN card has no packed int8 dot
+  and no cooperative matrix, so with `gemm.kq_fma` off its K-quant prefill falls
+  to the one-row GEMV (`native_q4k`, `native_q6k`; `gemv.kq_fma` is already on
+  by default). Measured by the reporter of issue #207 on a Renoir (Ryzen 5
+  5600G, Vega 7, RADV, Mesa 25.0.7, build `617cbb4`), `pp512` in t/s, off → on:
+  `gemma-4-E4B` `Q4_K_M` `9.8` → `91.7` (3 reps), `gemma-4-26B-A4B` UD-`Q4_K_XL`
+  `12.0` → `20.4` (2 reps). Still needed for GCN: run the tolerance gate on
+  `kernels.vulkan.force_wave64` with `kernels.vulkan.i8_dot` off (`gemma-3`
+  included, whose `FloatNoCoopmat` row reopened with the tile's earlier sum over
+  `k` and has no recorded full gate for the current order), then add a
+  `table.toml` row and reply on #207. Note also that in the 26B-A4B profile with
+  `gemm.kq_fma` on, `native_idm_q4_0` takes 83.3% of device time and has no fast
+  float build for cards without int8 dot.
 - `gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only` skipped as a
   whole on the integrated GPU under `INFR_TUNE=gemv.kq_fma=true` ("ernie-21b-moe
   cannot run on this device") where the default run went through; not looked

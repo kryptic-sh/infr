@@ -22,5 +22,16 @@ have not been re-measured.
   `docs/perf/devices/rx7900xtx-radv.md`), rerun at a 1-minute load below 1: the
   recorded run started at load 9.95.
 
+- **AMD iGPU (Raphael, RADV) prefill-at-depth checks (2026-11-10):**
+  - Profile `pp512` at 16k and 32k (`Qwen3-0.6B` `Q4_K_M` read 61 vs 79 t/s at
+    `pp512@d16k` and 64 vs 92 t/s at `pp4@d4k` on RADV without coopmat) and
+    re-audit how much room the unified-memory placement (`4771cda`) leaves;
+    never let a timeout kill `infr` mid-submit (`docs/backends/igpu.md`).
+  - Measure a prefill chunk above 128 rows on 2 CUs (`submit.ubatch_rows`:
+    `integrated_ubatch_rows` says GPU time is nearly flat in row count and
+    splitting the submit is the watchdog fix, so 128 probably costs throughput).
+  - Re-check whether the default context still falls to `MIN_SESSION_CTX` on
+    models that have room (seen in the 2026-11-10 survey, not re-checked since).
+
 Shape parameters that need a new kernel build are in
 [`kernel-shapes-needing-builds`](kernel-shapes-needing-builds.md).

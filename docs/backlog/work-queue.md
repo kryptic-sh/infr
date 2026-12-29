@@ -19,14 +19,14 @@ Bonsai 2, `lfm3_q4` and `ernie_q4`; a new defect means a fix release.
 and none of this is on `main`.
 
 - **infr-linux-9060xt:** first `gemm.kq_fma` for GCN cards
-  ([`gcn-kq-fma-default`](gcn-kq-fma-default.md)); `rdna4-linux/streamed-fit` (a
-  small context gets no room for its KV cache; CPU checks green, review open,
+  ([`kq-fma-gemm-default`](kq-fma-gemm-default.md)); `rdna4-linux/streamed-fit`
+  (a small context gets no room for its KV cache; CPU checks green, review open,
   not measured); `rdna4-linux/gate-switch` (CPU checks green, review open, no
   card switched); the f32 reference for Qwen3.8-27B; then `mistral3` (landed as
   `93c5b8ad3`, leaving only its tolerance gate and speed), `qwen4exp`, and steps
   1 and 5 of "Faster tests" in [`computed-limits`](../plan/computed-limits.md).
 - **infr-windows-9060xt:** only what needs AMD's Windows driver
-  ([`amdwin-parked-2026-12-28`](amdwin-parked-2026-12-28.md)).
+  ([`amdwin-gates-owed`](amdwin-gates-owed.md)).
 - **infr-linux-intel-xe1-mx550:** `intel/mrow16-width`
   ([`xe1-16-row-prefill-width`](xe1-16-row-prefill-width.md)); then
   [`mx550-16-row-turns`](mx550-16-row-turns.md) and the sweeps of both cards,
@@ -124,11 +124,12 @@ of coders is a start: each session adjusts it to what its machine carries.
   switch; [`rmsnorm-q8-wide-sum-order`](rmsnorm-q8-wide-sum-order.md) and
   [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
   [`gpu-large-activation-overflow`](gpu-large-activation-overflow.md), then
-  `gpt-oss`
-  ([frontier-and-emerging-models](../plan/frontier-and-emerging-models.md));
+  `gpt-oss` ([`gpt-oss-refused-paths`](gpt-oss-refused-paths.md),
+  [`hot-models-real-file-checks`](hot-models-real-file-checks.md));
   [retire-exact-tests](../plan/retire-exact-tests.md)'s S9;
   [`moe-gap-rx7900xtx`](moe-gap-rx7900xtx.md);
-  [cpu-kernel-speed](../plan/cpu-kernel-speed.md);
+  [`aarch64-cpu-kernels`](aarch64-cpu-kernels.md) /
+  [`bonsai-cpu-speed`](bonsai-cpu-speed.md);
   [`qwen36-deep-prefill-xtx`](qwen36-deep-prefill-xtx.md);
   [`int8-quantize-fusion`](int8-quantize-fusion.md) (Raphael parity and ABBA
   first); [`f16-gemv-structure`](f16-gemv-structure.md) S3;
@@ -148,9 +149,7 @@ of coders is a start: each session adjusts it to what its machine carries.
   S9); [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md);
   [`int8-tests-other-cards`](int8-tests-other-cards.md).
 - **infr-windows-9060xt**, only what needs AMD's Windows driver: its part of the
-  full round and the runs in
-  [`amdwin-parked-2026-12-28`](amdwin-parked-2026-12-28.md);
-  [`amdwin-gates-owed`](amdwin-gates-owed.md) and
+  full round, [`amdwin-gates-owed`](amdwin-gates-owed.md), and
   [`amdwin-big-moe-gates`](amdwin-big-moe-gates.md);
   [`amdwin-int8-decode-drift`](amdwin-int8-decode-drift.md);
   [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md);
@@ -169,8 +168,8 @@ of coders is a start: each session adjusts it to what its machine carries.
   to mxaddict-pc, Codex recorded fixtures (done in `docs/server.md`) and the
   server's backlog items, [`bonsai-gpu-speed`](bonsai-gpu-speed.md) on the RX
   7900 XTX, step 4 of "Faster tests", the largest `Linear` inputs per model for
-  [`coopmat-activation-scale`](../plan/coopmat-activation-scale.md), and
-  `windows-9060xt/refcache-floor-entries` (not on `main`; waits for S9).
+  [`gpu-large-activation-overflow`](gpu-large-activation-overflow.md) (T0/S5),
+  and `windows-9060xt/refcache-floor-entries` (not on `main`; waits for S9).
 - **infr-linux-9060xt:** the
   [latent attention's prefill](../plan/latent-attention-prefill.md); the submit
   limit for the kernels in [`work-bound-gaps`](work-bound-gaps.md); byte ranges

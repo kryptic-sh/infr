@@ -4,8 +4,9 @@
 
 **Tag:** tolerance · gate ·
 [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S9 · **Blocked on:**
-[`emulation-reduction-orders`](emulation-reduction-orders.md); blocks
-[`shadow-gate-switch-over`](shadow-gate-switch-over.md) on RDNA2/RDNA3 RADV
+[gpu-order-emulation](../plan/gpu-order-emulation.md); blocks the shadow-gate
+switch-over ([computed-limits](../plan/computed-limits.md#steps) Step 3) on
+RDNA2/RDNA3 RADV
 
 Since `8bef1c62` (`mmv_mw.min_elems` 2M to 0, `mmv_mrow.min_elems` 8M to 0,
 `mmv_mrow.min_m` 3 to 2), two shadow cells fail on the RX 7900 XTX and the
@@ -61,11 +62,10 @@ order of distance (the same doc, "Int8 amplification of small differences"); and
 (5.1350e-3 against 4.9787e-3).
 
 **The fix (owner's call, 2026-12-20):** full GPU-order emulation, planned in
-`docs/plan/gpu-order-emulation.md`
-([`emulation-reduction-orders`](emulation-reduction-orders.md)), so the
-reference tracks each valid lane layout (mixed, all four-output and all
-two-output, as `docs/plan/gpu-order-emulation.md` pins them) and the ops outside
-the int8 Linears. Until it lands these cells stay advisory `UNEXPECTED` lines.
+[`gpu-order-emulation`](../plan/gpu-order-emulation.md), so the reference tracks
+each valid lane layout (mixed, all four-output and all two-output, as
+`docs/plan/gpu-order-emulation.md` pins them) and the ops outside the int8
+Linears. Until it lands these cells stay advisory `UNEXPECTED` lines.
 
 **Also from `8bef1c62`, unconfirmed against the old tuning:** prefill on 12-row
 prompts mixes the F16-operand LM-head GEMM with the int8 `_m16` builds

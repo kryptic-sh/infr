@@ -624,7 +624,7 @@ proves equivalent move the row alone
 fixes were declined on 2026-12-20: widening the floor with a GPU-side spread
 (rerunning the Int8 cell in each valid layout), and keeping these Int8 checks
 advisory after S9. The fix taken is full GPU-order emulation
-([`emulation-reduction-orders`](../../backlog/emulation-reduction-orders.md)).
+([`gpu-order-emulation`](../../plan/gpu-order-emulation.md)).
 
 **What computing the int8 Linears in the GPU's order moved**
 ([gpu-order-emulation](../../plan/gpu-order-emulation.md) S1, RDNA2 and RDNA3

@@ -29,10 +29,18 @@ its inventory until the steps that use them are done.
      so that no single unlucky run decides.
 3. **Switch card by card**, each on its own machine: Intel Xe1 and MX550 first,
    then RX 7900 XTX, RX 9060 XT and Raphael under Linux, then the AMD cards
-   under Windows. A switched card ignores the old rows
-   ([`shadow-gate-switch-over`](../backlog/shadow-gate-switch-over.md)). A card
-   that misses a computed limit for a known cause is switched, and that one case
-   is listed as a known defect.
+   under Windows. A switched card ignores the old rows (failing `forced::settle`
+   in `crates/infr-llama/tests/support/forced.rs` on
+   `gate::Verdict::unexpected_shadow_failures`, carrying them into
+   `infr tune check` via `gate::evaluate_with` under `GateMode::Emulated` only,
+   adding a test that an `UNEXPECTED` verdict fails while a matched known defect
+   does not, and updating [tolerance-by-data-type](tolerance-by-data-type.md)
+   S9, `docs/testing/gpu-tolerance/precision-and-op-tap.md`, and `CHANGELOG.md`;
+   known limit: `SHADOW_KL_MULTIPLE` × emulated offset lets a bias smaller than
+   the prompt's offset pass there, e.g. LFM3-F16 prompts 1–2 `first` on RX 9060
+   XT where prompt 1's `1.8629e-4` offset lifts the bound to `4.6573e-4` while
+   prompt 0 fails). A card that misses a computed limit for a known cause is
+   switched, and that one case is listed as a known defect.
 4. **Move the deep tests** (16k and more) to computed limits.
 5. **Cover what has no such test:** DiffusionGemma beyond its first case,
    gpt-oss, the large MoE models (before each release rather than per slice,
@@ -70,14 +78,25 @@ it. Each step gives the time before and after.
    `interconnect_probe` and `decode_gemv_bw` took 262 s of the 2,218 s that the
    626 timed tests of `infr-vulkan`'s ignored suite took.
 3. **One machine computes a reference, the others copy it.** The CPU's output is
-   meant to be bit-identical on every platform. First show that for these files:
-   the same case computed on Linux and Windows and on AMD and Intel CPUs, every
-   plain greedy entry in every list and equal; other entries add to it where
-   they match ([`share-cpu-references`](../backlog/share-cpu-references.md) has
-   the rest). Then find a key that does not name the machine (today's
-   fingerprint holds the compiler's version and host), and a way to copy that
-   rejects a damaged or foreign entry. The canary, which recomputes one served
-   entry per case, stays.
+   meant to be bit-identical on every platform. First prove the bits match at
+   one commit across Linux and Windows, and across an AMD CPU with AVX-512 and
+   an Intel one without (`aarch64` not covered), on one small case and
+   `ERNIE-4.5-0.3B` `F16` (verifying `F16` stays bit-identical in reference mode
+   despite `crates/infr-cpu/src/simd.rs`'s AVX-512 non-reference exception): on
+   each machine run
+   `python3 scripts/refcache-payload-hashes.py list --name NAME --gen GENERATION --out FILE`
+   and `compare --greedy`, requiring every plain entry of the reference's own
+   greedy runs to match with no key holding two payloads (other entries add
+   where matched and say nothing where missing). Then find a key that does not
+   name the machine (decoupling `CARGO_CFG_TARGET_FEATURE` from
+   `.cargo/config.toml` `target-cpu=native`, `CARGO_ENCODED_RUSTFLAGS`,
+   `TARGET`, `HOST`, `CARGO_CFG_TARGET_OS`, `rustc -vV`'s `host:`, the key's
+   `machine <arch> <os>` line, and the configuration path + `config-debug`), and
+   a safe way to copy that rejects damaged or foreign entries. Emulated
+   references may be shared only between cards running the same kernels and
+   orders (`emulation` line; unproven candidates: RX 9060 XT across RADV and AMD
+   Windows, Raphael iGPU across two PCs). The canary, which recomputes one
+   served entry per case, stays.
 4. **Slim down the slowest tests.** In that run 16 of the 626 took 55% of the
    time, and two of `attn_flash_few_rows` 325 s alone. Fewer or smaller cases,
    chosen by which planted mistakes each one catches.

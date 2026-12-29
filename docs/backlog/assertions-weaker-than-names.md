@@ -35,10 +35,9 @@
     attention is checked only through what it writes into later layers' cache,
     not row by row.
 - **Reported, not re-read:** `mtp_head_trunk_acceptance_rate` prints the rate
-  and asserts nothing about it (its model is not cached); no Metal parity test
-  names `Op::CopyStrided`, `MulVec`, `Softmax`, `TopkMask` or `RmsNormAdd`.
-  Metal's own `mla_parity` was not checked for the identical-K-rows weakness the
-  infr-llama one had.
+  and asserts nothing about it (its model is not cached). Metal's own
+  `mla_parity` was not checked for the identical-K-rows weakness the infr-llama
+  one had.
 - **Hygiene, reported:** `test_serial_lock` and `gpu_serial_lock` are in-process
   mutexes, which do nothing under nextest's process-per-test model if the
   ignored GPU tests are ever run that way; the SIMD tier tests cover only the

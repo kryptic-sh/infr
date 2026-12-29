@@ -1,13 +1,12 @@
 # The `PQ2_0M` KV cache
 
 **Status:** planned. Owner, 2026-12-13: "Schedule the PQ2_0M work after the
-accuracy fixes." Code slices start only once the accuracy fixes are done:
-[`shadow-gate-switch-over`](../backlog/shadow-gate-switch-over.md) is done
-([tolerance-by-data-type](tolerance-by-data-type.md) S8, the known-defects list,
-is already done), and the cells in
-[`shadow-gate-findings`](../backlog/shadow-gate-findings.md) are fixed or
-entered as known defects. Until then this plan is read, not built. S0 below is a
-measurement and may run earlier only if the owner says so.
+accuracy fixes." Code slices start only once the accuracy fixes are done: the
+shadow-gate switch-over ([computed-limits](computed-limits.md) Step 3,
+[tolerance-by-data-type](tolerance-by-data-type.md) S8 is already done), and the
+cells in [`shadow-gate-findings`](../backlog/shadow-gate-findings.md) are fixed
+or entered as known defects. Until then this plan is read, not built. S0 below
+is a measurement and may run earlier only if the owner says so.
 
 Closes S6 of the Bonsai support plan (closed 2026-12-15, its record
 `docs/models/bonsai.md`).
@@ -201,11 +200,11 @@ emulated reference.
 
 **The rule changes, and the owner confirms it.** The owner's 2026-12-06 ruling
 (`B-PQ2_0M-BOUNDS`: a quantized-KV row is the model's Float row plus 4 times the
-CPU reference's floor) assumed hand-set `TABLE` rows. After
-[`shadow-gate-switch-over`](../backlog/shadow-gate-switch-over.md), the shadow
-gate replaces `TABLE` and `DEEP_TABLE`, so that rule cannot apply. The bound is
-the shadow gate's: the emulated noise floor times the fixed multiple. S2 takes
-this change of rule to the owner and does not land until the owner confirms. The
+CPU reference's floor) assumed hand-set `TABLE` rows. After the shadow-gate
+switch-over ([computed-limits](computed-limits.md) Step 3), the shadow gate
+replaces `TABLE` and `DEEP_TABLE`, so that rule cannot apply. The bound is the
+shadow gate's: the emulated noise floor times the fixed multiple. S2 takes this
+change of rule to the owner and does not land until the owner confirms. The
 ruling's floor measurements stay as the expectations to compare with.
 
 **The code S2 adds**, named from `crates/infr-llama/src/tolerance/shadow.rs` and

@@ -17,9 +17,11 @@ in the emit" and "Buffers and rewind"; `docs/models/deepseek-v4-prefill.md`;
 - **The LID cache's width under the KV formats.** The compressed caches take the
   raw cache's format (`check_attention` demands one dtype across segments). No
   quantized KV format has been run on a V4 file (§ the rotation bullet below).
-- **GPU backends.** A compressed layer on Vulkan or Metal is refused by name
-  (`gpu_synthetic_deepseek4_refuses_a_compressed_layer_on_vulkan`). Nothing in
-  the compressed tier has run on a GPU, and no GPU-vs-CPU test of the whole tier
+- **Vulkan compressed layers.** A `deepseek4` compressed layer on Vulkan is
+  refused by name (`refuse_dsv4_compressed_on_gpu` /
+  `gpu_synthetic_deepseek4_refuses_a_compressed_layer_on_vulkan`; Metal already
+  implements compressed layers, awaiting macOS CI). Nothing in the `deepseek4`
+  compressed tier has run on Vulkan, and no GPU-vs-CPU test of the whole tier
   exists. Batched prefill is the CPU's only
   (`docs/models/deepseek-v4-prefill.md`), and a multi-row ratio-0 V4 graph (the
   hyper-connection ops, `Op::GatherI32`, the sinks attention at `rows > 1`) has

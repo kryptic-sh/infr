@@ -1458,3 +1458,33 @@ rounds of six warm requests, prompt time in ms:
 
 The kept pool is about 10% slower, spread over every op. The cause was not
 found, so each generation ends with `CpuBackend::release_pool`.
+
+## CPU kernel speed and SIMD format coverage (2026-12-30)
+
+Landed from the CPU kernel speed and format coverage wave (S4 `34f67f38a` and S5
+`38ad3d184` are measured in "AVX-512 F16 dots and bit-identical op fusion,
+measured (2026-12-25)" above):
+
+- **Bonsai `Q2_0` zero-alloc register unpack (`1705b41a9`):**
+  `crates/infr-cpu/src/kernels/ternary.rs` unpacks 2-bit codes in registers via
+  shift, mask, and `pshufb`, eliminating the two per-row heap `Vec` allocations
+  in `q2_0_expand_codes` (bit-identical against scalar).
+- **256-bit `avxvnni` tier and remaining Bonsai formats (`7092ebc89`):** added a
+  256-bit `avxvnni` (`vpdpbusd`) dispatch tier (`crates/infr-cpu/src/simd.rs`)
+  for CPUs without AVX-512 plus AVX2 and AVX-VNNI register-unpack kernels for
+  `TQ2_0`, `TQ1_0`, `PTQ1_0`, `Q1_0`, and `PQ1_0` (`kernels/ternary.rs`,
+  bit-identical against scalar). Cross-block vector accumulators and optional
+  repack stay in [`bonsai-cpu-speed`](../backlog/bonsai-cpu-speed.md).
+- **`IQ4_XS` AVX-512 VNNI tier (`133fdf18f`):** extended
+  `crates/infr-cpu/src/kernels/iq4xs.rs` past AVX-512BW with a bit-identical
+  AVX-512 VNNI dot-product tier.
+- **aarch64 `Q4_K` multi-row NEON tiles and 49-family NEON wave (`a424f38bd`,
+  `3cb209d67`):** replaced the row-by-row `Q4_K` 2-/8-row fallbacks on aarch64
+  with multi-row NEON `dotprod` tiles (`kernels/neon.rs`, `q4k.rs`), and added
+  NEON coverage across all 49 quantized families (`Q5_K`, `block32` including
+  `MXFP4`/`NVFP4`, `Q3_K`/`Q2_K`/`IQ4_XS`, all 7 `IQ1`/`IQ2`/`IQ3` grid formats,
+  ternary/Bonsai formats) plus ARMv8.0-A NEON 8-lane `f32`/`f16`/`bf16` dots
+  (`kernels/neon/dots.rs`), verified bit-identical under
+  `qemu-aarch64-static -cpu max`. Quiet-Mac host checks (prefill profile/A/B,
+  `b0dbceea` scale hoist, `measure_math_against_std`) and toolchain-blocked
+  `i8mm` remain in [`aarch64-cpu-kernels`](../backlog/aarch64-cpu-kernels.md).

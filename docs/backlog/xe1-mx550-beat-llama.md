@@ -105,8 +105,10 @@ is 67.6% of GPU time (4.4 ms/layer). `attn_mrows.gqa_heads` and
 `INFR_PROF_OPS=1` on `Xe1 B17 pp4@d0` and `pp8@d0`: 93.7%–94.0% of GPU time is
 in `native_mmv_mrow_q2_0_o4`. Allow `native_mmv_q2_warp_mrow.comp` (built and
 verified bit-exact) to serve ordinary `m = 2..8` `Q2_0` prefills under a tuning
-gate. On the MX550, `B17` is `tg128@d0` 0.994 (124 / 125 t/s), ahead at
-`tg64@d4k` and level at `tg256@d4k` (2026-12-28).
+gate; see also [`bonsai-gpu-speed`](bonsai-gpu-speed.md) (and
+[`mx550-16-row-turns`](mx550-16-row-turns.md)). On the MX550, `B17` is
+`tg128@d0` 0.994 (124 / 125 t/s), ahead at `tg64@d4k` and level at `tg256@d4k`
+(2026-12-28).
 
 ## Slice 18 — Intel Xe1 `pp512` (`-10.5%` to `-33%`) and a full fresh re-sweep
 

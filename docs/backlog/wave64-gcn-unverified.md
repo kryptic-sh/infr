@@ -31,7 +31,7 @@ filter on `coopmat_f16`).
   26B-A4B pp512 12.0, tg128 9.4 (experts paged, ubatch 64). No llama.cpp figure,
   and no accuracy test: the tolerance gate has not run on GCN.
 - **E4B's slow prefill there** has its cause and its fix in
-  [`gcn-kq-fma-default`](gcn-kq-fma-default.md).
+  [`kq-fma-gemm-default`](kq-fma-gemm-default.md).
 - **Verified here (2026-11-16/17):** the same path on RDNA, forced with
   `kernels.vulkan.force_wave64` (`INFR_FORCE_WAVE64=1`), under AMD's Windows
   driver on the RX 7900 XTX and the RDNA2 iGPU: the GPU gate (op parity, the

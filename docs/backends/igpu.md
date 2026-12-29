@@ -12,7 +12,7 @@ Correctness is done: every README-table model that fits loads and generates
 coherent text on the iGPU, the seam suite passes on the non-coopmat tier, and
 UMA support landed (`4771cda`). The remaining work is perf (beat llama.cpp's
 Vulkan backend on the iGPU) and lives in
-[`igpu-prefill-at-depth`](../backlog/igpu-prefill-at-depth.md).
+[`tunable-shape-cells-behind`](../backlog/tunable-shape-cells-behind.md).
 
 ## The hardware (this box)
 

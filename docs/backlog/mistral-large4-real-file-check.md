@@ -8,8 +8,9 @@ fixtures (`crates/infr-llama/tests/synthetic_mistral_large4.rs`), covering
 `attention.indexer.types`, `rope_freqs.weight` + YaRN, and
 `final_logit_softcapping`. No real Mistral Large 4 GGUF has been dumped.
 
-Still open (Metal `Op::Ssmax` parity stays in
-[`metal-parity-through-ci`](../plan/metal-parity-through-ci.md)):
+Still open (`Op::Ssmax` is implemented in `crates/infr-metal` and `refusals.rs`
+allows Metal; macOS CI / real-file verification stays in
+[`metal-new-models`](../plan/metal-new-models.md)):
 
 - Dump a real `mistral-large4` GGUF and confirm its dimensions, actual
   `rope_pattern` / `kv_source_map` / `indexer.types` usage, and whether its MLA

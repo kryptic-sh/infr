@@ -23,13 +23,10 @@ unless marked. The decisions and what JSON mode does are in `docs/server.md`,
   and `GenBackend::generate_ids` (`975847611`). Removing the remaining double
   tokenization needs a token-input path on every backend. The render and the
   grammar compile happen once.
-- **MTP sessions report no context limit before generation**, so an over-long
-  prompt there is still refused by the runner, as a typed error frame on a
-  stream.
 - **Not compiled or run here:** the macOS-only `supports_constraint` and
-  `max_prompt_tokens` overrides in `chat/metal.rs`; JSON mode on Metal; the
-  DiffusionGemma reply trim on a real model (its sizing is tested as a pure
-  function).
+  `max_prompt_tokens` overrides on `SpecMetalChat` in `chat/metal.rs`; JSON mode
+  on Metal; the DiffusionGemma reply trim on a real model (its sizing is tested
+  as a pure function).
 
 Known issue:
 [`llguidance`'s decimal arithmetic cannot enforce some number limits](../known-issues.md#llguidances-decimal-arithmetic-cannot-enforce-some-number-limits),

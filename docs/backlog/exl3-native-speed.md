@@ -28,10 +28,12 @@ evidence points:
   because each has its own `suh` and `svh`; their forward rotations read the
   same input, so one input rotation per distinct `suh` is still needed, but the
   trellis GEMVs of a group can be one dispatch over a concatenated output.
-- **Fused trellis GEMM for prefill.** Prefill runs `exl3_dequant` into the
-  `W_hat` scratch followed by a separate F16 GEMM (`(c)` above); fusing the two
-  avoids the dispatch and the scratch round trip. For native EXL3 on the CPU
-  (today dequantized to dense F16 at load), see
+- **Fused trellis GEMM for prefill (S11c).** S11a (`51f3aadfc`: `saddr` BDA,
+  `wave64.glsl`, `-DUSE_RES`) and S11b (`-DMROW` `exl3_mmv_mrow_w{1,2,4}` for
+  `m = 2..=8`) landed; prefill for larger `m` still runs `exl3_dequant` into the
+  `W_hat` scratch followed by a separate F16 GEMM (`(c)` above). Fusing the two
+  avoids the dispatch and scratch round trip. For native EXL3 on the CPU (today
+  dequantized to dense F16 at load), see
   [`exl3-cpu-dense-copy`](exl3-cpu-dense-copy.md). Rough cross-run figures (not
   a controlled A/B): EXL3 runs at about 0.2 to 0.4 times GGUF Q4_K_M on
   Qwen3-0.6B.

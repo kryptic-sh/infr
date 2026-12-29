@@ -10,10 +10,11 @@ Owner request.
 XTX and the Raphael iGPU here (AMD Windows driver), plus Xe1 / MX550 / RDNA4
 through the other sessions.
 
-- **Open for `Q2_0`:** Raphael `Bonsai-1.7B` `pp2@8k` / `pp8@8k` / `tg`, and
-  testing the 1-warp `Q2_0` GEMV `706a435c` on Raphael; and
-  [`xe1-mx550-beat-llama`](xe1-mx550-beat-llama.md) Slice 17 (Bonsai short turns
-  on Xe1, MX550 `tg128@d0`, 0.6% behind).
+- **Open for `Q2_0`:** Raphael `Bonsai-1.7B` `pp2@8k` / `pp8@8k` / `tg`, testing
+  the 1-warp `Q2_0` GEMV `706a435c` on Raphael, and Xe1 / MX550 short turns and
+  `tg128@d0`
+  ([`xe1-mx550-beat-llama`](xe1-mx550-beat-llama.md#slice-17--bonsai-short-turns--mx550-b17-decode-xe1-b17-pp2pp4pp8d0--11-to--33-mx550-b17-tg128--06),
+  [`mx550-16-row-turns`](mx550-16-row-turns.md)).
 - **Gaps on the RX 9060 XT (AMD Windows, `e154a719` against fork `ba8becb`,
   2026-12-22), biggest first; owner of the work: infr-windows-9060xt.**
   - The `PTQ1_0` and `Q1_0` figures here predate their int8 tiers
@@ -22,11 +23,11 @@ through the other sessions.
     / 492 (0.080), measured also before the run decode. With it, `pp512` is
     0.854 of the fork at d16k and 0.688 at d32k
     ([what infr gained](../perf/devices/rx9060xt-amdwin.md)).
-  - **Prefill, `Q2_0` / `PQ2_0`:** 0.37 to 0.64 from pp512 up. The plain
-    `native_gemm_*` tile is 79% (2-2B) to 89% (1.7B) of pp512's device time;
-    `native_gemm_warp.comp` has `Q2_0` / `PQ2_0` builds behind `gemm.q2_warp`,
-    off by default ([`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md)). At d16k
-    it is only 55% on 2-2B, so the warp tile alone cannot close that cell.
+  - **Prefill, `Q2_0` / `PQ2_0`:** 0.37 to 0.64 from pp512 up; warp builds and
+    MX550 16-row turns are tracked in
+    [`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md) and
+    [`mx550-16-row-turns`](mx550-16-row-turns.md) (at d16k the plain tile is
+    only 55% on 2-2B, so the warp tile alone cannot close that cell).
   - **`Q1_0`, everything:** pp512 616 / 9479 (0.065), pp2 13.0 / 520 (0.025),
     tg128 114 / 340 (0.334) on 1.7B, all measured before the run decode
     (`dqblk`). With it, `pp512@d16k` is 0.693 of the fork

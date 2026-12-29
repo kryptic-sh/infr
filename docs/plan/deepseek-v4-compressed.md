@@ -18,8 +18,7 @@ unchanged.
 | #   | Slice                                                                                                                                                                                                                                            | Verification that can fail                                                                                  |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
 | S8  | Real-file CPU oracle against llama.cpp. Delivers: the shipped V4-Flash file's numbers checked, which no oracle has done yet ([`dsv4-graph-left`](../backlog/dsv4-graph-left.md), [`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)) | `cpu_prefill_matches_llama_debug_dump` on V4-Flash, one prompt under 100 tokens and one over 300 (HCA live) |
-| S9  | Vulkan whole model; then paged MoE with hash routing and the SwiGLU clamp (both refused today; the model exceeds 24 GB). Delivers: a V4 file with compressed layers on a GPU backend                                                             | synthetic GPU-vs-CPU of the whole tier and of the chunked graph; the real-file dump comparison on Vulkan    |
-| S10 | Metal: gather, two-segment attention, the indexer ratio (written in S4b), sqrt-softplus router, `GatherI32`                                                                                                                                      | macOS CI only                                                                                               |
+| S9  | Vulkan whole model; then paged MoE with hash routing and the SwiGLU clamp (both refused today; the model exceeds 24 GB). Delivers: a V4 file with compressed layers on Vulkan                                                                    | synthetic GPU-vs-CPU of the whole tier and of the chunked graph; the real-file dump comparison on Vulkan    |
 
 ### S8: the real file against llama.cpp
 
@@ -51,11 +50,13 @@ in `docs/models/deepseek-v4-oracle.md` § "The synthetic llama.cpp oracle". The
 holds twelve strings to `llama-tokenize`'s ids;
 [`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)).
 
-### S9: the GPU backends
+### S9: Vulkan
 
-A compressed layer on a GPU backend is refused by name in
-`generate_dense_backend`
-(`gpu_synthetic_deepseek4_refuses_a_compressed_layer_on_vulkan`).
+A compressed layer on Vulkan is refused by name in
+`refuse_dsv4_compressed_on_gpu`
+(`gpu_synthetic_deepseek4_refuses_a_compressed_layer_on_vulkan`; Metal already
+implements compressed layers, `Op::GatherI32`, `MAX_HD = 512`, and
+`SqrtSoftplus` in `crates/infr-metal`, awaiting macOS CI verification).
 `Op::GatherRows`, `Op::CompressPool`, `Op::EmbedGather` over an f32 APE table,
 the ring persisted by `Op::Copy` into an f32 Input and the two-segment attention
 all exist on Vulkan, but no GPU-vs-CPU test of the whole tier exists, and a
@@ -65,16 +66,6 @@ CPU's. The Vulkan paged MoE path refuses `expert_ids` and the clamp
 ([`dsv4-hash-moe-clamp`](../backlog/dsv4-hash-moe-clamp.md)). Lifting the
 refusal needs a GPU-vs-CPU test of the tier and of the chunked graph first
 ([`dsv4-graph-left`](../backlog/dsv4-graph-left.md)).
-
-### S10: Metal
-
-Metal refuses `Op::Attention::comp` (V4's head dim 512 is past its attention
-bound), `Op::GatherI32`, and its device MoE path asserts softmax gating where V4
-is mandatory sqrt-softplus. Lifting the sqrt-softplus assert is what makes the
-gather worth writing
-([`dsv4-attention-primitives`](../backlog/dsv4-attention-primitives.md),
-[`dsv4-hash-moe-clamp`](../backlog/dsv4-hash-moe-clamp.md)). Metal has never
-been executed on this project's hardware: macOS CI is the only check.
 
 ## 2. Performance, after correctness
 

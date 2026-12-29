@@ -10,14 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **`infr_core::Op::Conv1dSilu` gains `bias: Option<TensorId>` and `Op::MoeFfn`
   gains `ungated: bool` and `router_ne: u32`** (alongside new `Op::Mamba2`,
-  `Op::ReluSquared`, and `Op::Kda`) for `nemotron_h` / `nemotron_h_moe` and
-  `kimi-linear`; Vulkan and Metal refuse the new ops and fields until GPU
-  support lands.
-- **`infr_core::Op::Conv1dSilu` gains `bias: Option<TensorId>`, `Op::MoeFfn`
-  gains `ungated: bool` and `router_ne: u32`**, and `Op::Mamba2`,
-  `Op::ReluSquared`, and `Op::Kda` are added (plus unroped `Op::Mla` with
-  `theta == 0.0`) for `nemotron_h`/`nemotron_h_moe` and `kimi-linear`; Vulkan
-  and Metal explicitly refuse the new ops/modes until GPU kernels land.
+  `Op::ReluSquared`, and `Op::Kda`, plus unroped `Op::Mla` with `theta == 0.0`)
+  for `nemotron_h` / `nemotron_h_moe` and `kimi-linear`; Vulkan and Metal
+  refuse the new ops and fields until GPU support lands.
 - **`infr_core::Op::PleGate` gains `copysign: bool`** (and
   `Op::LightningIndexerCand` is added) for `deepseek41` Engram PLE gating and
   two-stage candidate-block indexer selection; Vulkan and Metal refuse both
@@ -65,21 +60,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   skipped inline NextN blocks; synthetic CPU logits match `llama.cpp` within
   `2.15e-6`, while non-CPU backends refuse both arches and the new ops until
   GPU kernels land.
-- **Moonshot Kimi-Linear (`kimi-linear`, Kimi-Linear-48B-A3B) CPU & synthetic
-  support** — registered `kimi-linear` in `infr-llama` with `Op::Kda`
-  (per-key-dimension decay and optional lower bound), unroped `Op::Mla`
-  (`theta == 0.0`), and shared-expert MoE; synthetic CPU logits match
-  `llama.cpp` within `4.05e-6` at 1 and 7 tokens, while Vulkan and Metal
-  explicitly refuse `kimi-linear`, `Op::Kda`, and unroped `Op::Mla` until GPU
-  kernels land.
-- **NVIDIA Nemotron-H & Nemotron-3 (`nemotron_h` / `nemotron_h_moe`) CPU &
-  synthetic support** — registered both architectures in `infr-llama` with
-  `Op::Mamba2`, `Op::ReluSquared`, optional `Op::Conv1dSilu` bias, and
-  `Op::MoeFfn` `ungated` / `router_ne` (LatentMoE) support, heterogeneous
-  Mamba-2 / NoPE GQA / ReLU² dense FFN and latent sigmoid MoE + shared expert
-  layers, and skipped inline NextN blocks; synthetic CPU logits match
-  `llama.cpp` within `2.15e-6`, while non-CPU backends refuse both until GPU
-  kernels land.
 - **Mistral Large 4 (`mistral-large4`) CPU & synthetic support** — registered
   `mistral-large4` in `infr-llama` with `Op::Ssmax` (`s * ln(pos + 1) + b` on
   attention and indexer queries before ReLU), `LayerNorm` indexer queries with

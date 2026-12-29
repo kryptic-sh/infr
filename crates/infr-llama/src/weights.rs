@@ -230,7 +230,7 @@ fn footprint_of(
 
 /// The weight footprint of `g` on a backend whose EXL3 mode is `mode`, pricing quantized MLA
 /// `attn_k_b`/`attn_v_b` conservatively at their widened `f32` size (the `single` route). Use
-/// [`weight_footprint_for_backend`] when a backend is available so native `Q8_0` MLA routes price
+/// `weight_footprint_for_backend` when a backend is available so native `Q8_0` MLA routes price
 /// their un-widened `Q8_0` size.
 pub fn weight_footprint_for(g: &Gguf, mode: infr_core::Exl3Weights) -> WeightFootprint {
     footprint_of(g.tensors(), mode, |_, _, _, _| false)

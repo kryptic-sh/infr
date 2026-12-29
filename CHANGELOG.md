@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::Op::PleGate` gains optional `hc_scale` and `valid`** (alongside
+  new `Op::IndexPool` and `Op::IndexPoolSelect`) for `hy_v4_flash` pooled
+  sparse MLA and Engram n-gram lookup; Vulkan and Metal explicitly refuse the
+  new ops and fields until GPU kernels land.
 - **`infr_core::Op::Conv1dSilu` gains `bias: Option<TensorId>` and `Op::MoeFfn`
   gains `ungated: bool` and `router_ne: u32`** (alongside new `Op::Mamba2`,
   `Op::ReluSquared`, and `Op::Kda`, plus unroped `Op::Mla` with `theta == 0.0`)
@@ -46,6 +50,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tencent Hy4-Flash (`hy_v4_flash`, Hy4-Flash / Hy4.1-Flash) CPU & synthetic
+  support** — registered `hy_v4_flash` in `infr-llama` with hybrid SWA + pooled
+  sparse MLA (`Op::IndexPool` / `Op::IndexPoolSelect` packed `[value | gate]`
+  indexer cache with per-channel softmax and optional tail cells), per-layer
+  head counts, sandwich norms (`post_attention_norm`, `post_ffw_norm`),
+  independent hyper-connections, LatentMoE (`ffn_routed_down`/`ffn_routed_up`
+  with full-width router), optional IMROPE `rope.dimension_sections`, and
+  Engram PLE n-gram lookup (`engram_lookup_norm`, `engram_kv_b`,
+  `engram_pre_gamma`, `engram_hc_scale` via `Op::PleGate`). Synthetic CPU
+  logits match `llama.cpp` within `5.01e-6`; non-CPU backends refuse
+  `hy_v4_flash` and the new ops until GPU kernels land.
 - **MiniMax M3 (`minimax-m3`) CPU & synthetic support** — registered
   `minimax-m3` in `infr-llama` with `Op::MsaIndexer` and `Op::MsaAttention`
   (MiniMax Sparse Attention: dedicated non-ring indexer K cache, block

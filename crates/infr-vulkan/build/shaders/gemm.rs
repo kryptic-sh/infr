@@ -17,6 +17,29 @@ pub(super) const PROJ: &[Entry] = &[
         &["-DUSE_CM2", "-DFMT_BF16"],
     ),
     ("native_gemm_warp_f16", "native_gemm_warp_f16", &[]),
+    // The 8x8x16 float tiles (Intel DG2/Alchemist XMX, `gemm.float_cm8`): the same source's -DCM8
+    // body, an f16 or a bf16 weight, pinned at subgroup 8 by `Recorder::matmul_float_cm8_at`.
+    (
+        "native_gemm_warp_f16",
+        "native_gemm_warp_f16_cm8_sg8",
+        &["-DCM8", "-DFMT_F16"],
+    ),
+    (
+        "native_gemm_warp_f16",
+        "native_gemm_warp_bf16_cm8_sg8",
+        &["-DCM8", "-DFMT_BF16"],
+    ),
+    // The same tile with wide, grouped staging reads, for k % 8 == 0 and an even weight offset.
+    (
+        "native_gemm_warp_f16",
+        "native_gemm_warp_f16_cm8_sg8_wr",
+        &["-DCM8", "-DFMT_F16", "-DWIDE_READS"],
+    ),
+    (
+        "native_gemm_warp_f16",
+        "native_gemm_warp_bf16_cm8_sg8_wr",
+        &["-DCM8", "-DFMT_BF16", "-DWIDE_READS"],
+    ),
 ];
 
 pub(super) const KQ_FMA: &[Entry] = &[
@@ -2372,8 +2395,8 @@ pub(super) const WARP: &[Entry] = &[
     // and the adapter's `cm8_gemm_ok`. Tile: NARROW_N+BM32 (BM=32, BN=128, BK=64) — the 8x8
     // fragments double CMS_M/CMS_N (2x4 = 8 frags/warp), so the wide 64x256 tile's 4x8 = 32
     // acc frags would blow the per-lane register budget; the small tile keeps 8 frags = the
-    // default build's register footprint. -DWG_THREADS=128: pinned subgroup 16 (XMX/DPAS is
-    // SIMD16-native) x the warp math's required 8 subgroups.
+    // default build's register footprint. -DWG_THREADS=128: pinned subgroup 16 x the warp
+    // math's required 8 subgroups (DG2's `dpas` is SIMD8-native; the `_cm8_sg8` float builds pin 8).
     (
         "native_gemm_warp",
         "native_gemm_warp_f16_cm8",

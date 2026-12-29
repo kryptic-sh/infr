@@ -42,8 +42,9 @@ pooled descriptor fallback via `INFR_PUSH_DESC=0`), `VK_EXT_memory_budget`,
 `VK_EXT_external_memory_host`, and `VK_EXT_device_fault`.
 
 - **Subgroups (`SubgroupMode`):** Wave32-capable devices pin subgroup size 32
-  via `VK_EXT_subgroup_size_control` (`device.sg_pref`); Intel `_cm8` builds pin
-  16 (`pins_16`); wave64-only devices (AMD GCN) run
+  via `VK_EXT_subgroup_size_control` (`device.sg_pref`); the Intel
+  `native_gemm_warp` `_cm8` builds pin 16 (`pins_16`), the `_cm8_sg8` ones and
+  `attn_flash_cm8` 8; wave64-only devices (AMD GCN) run
   `SubgroupMode::Native { width: 64, .. }` with cooperative matrix off (testable
   on RDNA via `kernels.vulkan.force_wave64` / `INFR_FORCE_WAVE64=1`).
   Subgroups-using shaders include `params.glsl` and specialize `P_SG` /
@@ -51,11 +52,11 @@ pooled descriptor fallback via `INFR_PUSH_DESC=0`), `VK_EXT_memory_budget`,
 - **Cooperative-matrix trust (`CoopmatTrust`):** 16×16×16 F16 cooperative
   matrices (`Enumerated`) are enabled by default on trusted drivers (AMD RDNA3+,
   NVIDIA Turing+, Intel Xe2+); Intel Xe1/Alchemist refuses 16×16×16
-  (`Tile8Only`: 8×8×16 XMX is opt-in through `gemm.cm8`, and `attn_flash.cm8` is
-  on by default on discrete Xe1 via `intel-xe1-discrete-attn-flash-cm8`);
-  non-coopmat parts (RDNA2 iGPUs, GCN, NVIDIA Pre-Turing such as MX550, and Xe1
-  iGPUs) take the `gemm.mmq` / `dp4a` and non-coopmat flash attention
-  (`attn_nc_fa` / `attn_mrows`) tiers.
+  (`Tile8Only`: 8×8×16 XMX is opt-in through `gemm.cm8` and `gemm.float_cm8`,
+  and `attn_flash.cm8` is on by default on discrete Xe1 via
+  `intel-xe1-discrete-attn-flash-cm8`); non-coopmat parts (RDNA2 iGPUs, GCN,
+  NVIDIA Pre-Turing such as MX550, and Xe1 iGPUs) take the `gemm.mmq` / `dp4a`
+  and non-coopmat flash attention (`attn_nc_fa` / `attn_mrows`) tiers.
 
 ## Memory architecture, BDA arenas, and UMA vs. discrete
 

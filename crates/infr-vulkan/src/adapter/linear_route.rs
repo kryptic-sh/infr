@@ -7,6 +7,7 @@ use super::*;
 mod coopmat_gemm;
 mod f32_prefill;
 mod float;
+mod float_cm8;
 mod kq_fma;
 mod mrow;
 mod nc_gemm;
@@ -86,6 +87,7 @@ pub use float::sc_softmax_linear_plan;
 pub(super) use float::{
     f16_fused_add_native_ok, f16_native_gemv_choice, f32_small_mrow_ok, float_linear,
 };
+pub(super) use float_cm8::float_cm8_ok;
 pub(super) use kq_fma::{KqFmaFill, fma_wide_plan};
 pub(super) use mrow::{MrowArm, moe_verify_keep_float, mrow_arm, untiled_int8_chunk};
 #[cfg(test)]

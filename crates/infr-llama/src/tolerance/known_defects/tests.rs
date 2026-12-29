@@ -1395,8 +1395,9 @@ pub(super) const F32_F16_INT8: &[Math] =
 /// `f16_coopmat_usable`); `has_i8_dot` needs `kernels.vulkan.i8_dot`. Each of
 /// `float_coopmat`, `quant_coopmat` and `coopmat_fresh_acc` is the device's resolved tuning
 /// value unless the configuration pins that key, read with the resolver's own boolean parser.
-/// The `gemm.cm8` tuning pin, which picks the coopmat tile shape, is not mirrored: no gate
-/// configuration sets it. A device that is natively wave64 is already in `device`'s flags.
+/// The `gemm.cm8` and `gemm.float_cm8` tuning pins, which pick the coopmat tile shape, are not
+/// mirrored: no gate configuration sets them. A device that is natively wave64 is already in
+/// `device`'s flags.
 pub(super) fn run_env_for(config: &str, device: &RunEnv) -> RunEnv {
     let mut engine = EngineConfig::default();
     (gpu_config(config).expect("a GPU_CONFIGS name").edit)(&mut engine);

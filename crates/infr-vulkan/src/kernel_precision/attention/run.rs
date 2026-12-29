@@ -583,8 +583,10 @@ pub(super) fn run_attention_family(id: &str) {
         match score_run(&case, &inp, &r, &r.got) {
             Ok(score) => {
                 let verdict = score.verdict();
-                let unit = if matches!(r.unit, CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4)
-                    && id == "attn_flash"
+                let unit = if matches!(
+                    r.unit,
+                    CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4 | CoopmatUnit::Xe1
+                ) && id == "attn_flash"
                 {
                     "; attention tiles are not modelled on this coopmat unit, floored as sequential"
                 } else {

@@ -146,3 +146,71 @@ fn scratch_pool_padded_destination_is_one_buffer_taken_and_returned() {
     pool.drain_into(&mut transient);
     assert_eq!(transient.len(), 2);
 }
+
+/// The 8x8x16 float GEMM pools nothing: an F16 or BF16 prefill Linear whose wide fma tile would
+/// reserve split-K partials reserves none once `gemm.float_cm8` takes it, the BF16 one streamed
+/// as well as resident.
+#[test]
+fn float_cm8_linears_reserve_no_scratch() {
+    const M: usize = 128;
+    const IN_F: usize = 4096;
+    const OUT_F: usize = 256;
+    let caps = infr_core::backend::Capabilities {
+        coopmat_f16: Some(infr_core::backend::COOPMAT_TILE_8),
+        coopmat_bf16: Some(infr_core::backend::COOPMAT_TILE_8),
+        compute_units: 28,
+        ..nc_caps(true)
+    };
+    let cfg = crate::test_config();
+    for dt in [DType::F16, DType::Bf16] {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![M, IN_F], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![OUT_F, IN_F], dt));
+        let y = g.output(TensorDesc::new(vec![M, OUT_F], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w,
+            dst: y,
+            m: M as u32,
+            in_f: IN_F as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+        for streamed in [false, true] {
+            let tags = |float_cm8: bool| {
+                let set = format!("gemm.float_cm8={float_cm8},gemm.float_cm8_min_grid=0");
+                let tuning = crate::tuning::tests::fixture_tuning_env(
+                    "intel-arc-a770-anv",
+                    &[("INFR_TUNE", set.as_str())],
+                );
+                let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+                let plan = arena_scratch::collect_extra_scratch_with(
+                    env,
+                    &g,
+                    &exl3_linear::Exl3Folds::plan(
+                        &g,
+                        env.tuning.exl3_mmv_fuse_had,
+                        env.vk.fuse_add,
+                        &HashMap::new(),
+                    ),
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    &std::collections::HashSet::new(),
+                    false,
+                    |_| streamed,
+                    |_| false,
+                );
+                let mut tags: Vec<_> = plan.planned.keys().map(|&(_, tag, _)| tag).collect();
+                tags.sort_unstable();
+                tags
+            };
+            assert_eq!(
+                tags(false),
+                ["kq_splitk_part"],
+                "{dt:?} {streamed}: the fma tile"
+            );
+            assert!(tags(true).is_empty(), "{dt:?} {streamed}: {:?}", tags(true));
+        }
+    }
+}

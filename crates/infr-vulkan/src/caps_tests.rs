@@ -228,6 +228,48 @@ fn each_8x8_opt_in_stays_on_only_where_it_engaged_and_says_why_otherwise() {
     }
 }
 
+/// The bf16 tile follows `gemm.float_cm8` as device init settled it, and never `gemm.cm8`, which
+/// has no kernel with bf16 operands: on its own that parameter must leave the device's bf16
+/// feature off.
+#[test]
+fn the_8x8_bf16_tile_follows_float_cm8_alone() {
+    use crate::tuning::tests::fixture_tuning_env;
+    for flags in four_flags() {
+        let [cm8, float_cm8, pins_8, pins_16] = flags;
+        let says = format!("cm8={cm8} float_cm8={float_cm8} pins_8={pins_8} pins_16={pins_16}");
+        let tune = format!("gemm.cm8={cm8},gemm.float_cm8={float_cm8}");
+        let mut tuned = fixture_tuning_env("intel-arc-a770-anv", &[("INFR_TUNE", tune.as_str())]);
+        assert_eq!((tuned.gemm_cm8, tuned.gemm_float_cm8), (cm8, float_cm8));
+        // Device init's steps: the f16 tile, both settles, then the bf16 tile.
+        let bf16 = |tuned: &mut crate::tuning::Tuning, shapes: &[(u32, u32, u32)]| {
+            let f16 = select_f16_coopmat_shape(
+                shapes.iter().copied(),
+                tuned.gemm_cm8,
+                tuned.gemm_float_cm8,
+                true,
+                pins_8,
+                pins_16,
+            );
+            let _ = settle_cm8(&mut tuned.gemm_cm8, f16, 16, pins_16);
+            let _ = settle_cm8(&mut tuned.gemm_float_cm8, f16, 8, pins_8);
+            select_coopmat_shape(shapes.iter().copied(), bf16_coopmat_8x8_allowed(tuned))
+        };
+        let got = bf16(&mut tuned.clone(), &[COOPMAT_TILE_8]);
+        let want = (float_cm8 && pins_8).then_some(COOPMAT_TILE_8);
+        assert_eq!(got, want, "{says}");
+        let caps = infr_core::Capabilities {
+            coopmat_bf16: got,
+            ..Default::default()
+        };
+        assert_eq!(caps.bf16_coopmat_8x8(), want.is_some(), "{says}");
+        assert!(!caps.bf16_coopmat(), "{says}: the 16x16x16 tier");
+        // A 16x16x16 device turns the parameter off and keeps its own tile.
+        let got = bf16(&mut tuned, &[COOPMAT_TILE_8, COOPMAT_TILE_16]);
+        assert_eq!(got, Some(COOPMAT_TILE_16), "{says}");
+        assert!(!bf16_coopmat_8x8_allowed(&tuned), "{says}");
+    }
+}
+
 #[test]
 fn flash_sg_rows_stays_on_only_when_shuffle_and_vote_are_supported() {
     let settle = |on: bool, ops| {

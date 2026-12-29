@@ -44,4 +44,4 @@ The Vulkan int8 quantizers store a block's sum as an integer (the fix, tests
     RMSNorm output). Once verified, flip `gemm.act_scale` to `row` by default
     and remove `takes_coopmat_gemm` and the Vulkan part of this item.
   - **Opt-in unscaled paths** (off by default): `gemm_warp.direct_a`,
-    `gemm.cm8`, and `gemv.coopvec` remain unscaled.
+    `gemm.cm8`, `gemm.float_cm8`, and `gemv.coopvec` remain unscaled.

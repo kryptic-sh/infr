@@ -369,6 +369,93 @@ fn nc_gemm_split_grid_matches_unsplit() {
     assert!(ran > 0, "no GEMM ran");
 }
 
+/// `matmul_float_cm8_at` writes the same bits from a grid `dispatch_wide` split in two dimensions
+/// as from the flat one, and nothing past its output from either:
+/// [`nc_gemm_split_grid_matches_unsplit`] for the 8x8x16 float GEMM. It has inputs of its own
+/// because that test's byte patterns, read as f32 activations, overflow f16, and an output of
+/// infinities would hide a misplaced tile.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn float_cm8_split_grid_matches_unsplit() {
+    use infr_core::DType;
+    const NAME: &str = "float_cm8_split_grid_matches_unsplit";
+    const SPLIT_AT: u32 = 3;
+    const GUARD: usize = 256;
+    const K: usize = 48;
+    // Two column tiles each: 128 stores whole fragments straight to the output, and 70, no multiple
+    // of 4, clips every one of them through shared memory.
+    const NS: [usize; 2] = [128, 64 + 6];
+    // 6 tiles fill two rows of the split grid; 8 leave one padding workgroup in a third.
+    const MS: [usize; 2] = [2 * 64 + 5, 3 * 64 + 5];
+    let be = be_with(|vk| vk.tune.pin("gemm.float_cm8", "true"));
+    if !be.caps().f16_coopmat_8x8() {
+        eprintln!("skip: this device has no usable 8x8x16 f16 cooperative matrix");
+        return;
+    }
+    let sentinel = f32::from_bits(0xDEAD_BEEF);
+    let w: Vec<f32> = (0..NS[0] * K)
+        .map(|i| (i as f32 * 0.031).sin() * 0.4)
+        .collect();
+    for dt in [DType::F16, DType::Bf16] {
+        if dt == DType::Bf16 && !be.caps().bf16_coopmat_8x8() {
+            infr_testkit::not_exercised(NAME, "no 8x8x16 bf16 cooperative matrix");
+            continue;
+        }
+        let wb: Vec<u8> = w
+            .iter()
+            .flat_map(|&v| match dt {
+                DType::F16 => half::f16::from_f32(v).to_le_bytes(),
+                _ => half::bf16::from_f32(v).to_le_bytes(),
+            })
+            .collect();
+        let w_buf = be.alloc(wb.len(), BufferUsage::Weights).unwrap();
+        be.upload(w_buf.as_ref(), &wb).unwrap();
+        for (m, n) in MS.into_iter().flat_map(|m| NS.map(|n| (m, n))) {
+            // No two rows alike, so a tile written in another's place changes the output.
+            let x: Vec<f32> = (0..m * K).map(|i| (i as f32 * 0.017).sin()).collect();
+            let x_buf = be.alloc(m * K * 4, BufferUsage::Activations).unwrap();
+            be.upload(x_buf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+            let tiles = (m.div_ceil(64) * n.div_ceil(64)) as u32;
+            let run = |split: Option<u32>| {
+                let out = be
+                    .alloc((m * n + GUARD) * 4, BufferUsage::Activations)
+                    .unwrap();
+                let init = vec![sentinel; m * n + GUARD];
+                be.upload(out.as_ref(), bytemuck::cast_slice(&init))
+                    .unwrap();
+                let (n_split, _) = record_counting_grids(&be, split, |rec| {
+                    let w_addr = w_buf.device_addr().unwrap();
+                    rec.matmul_float_cm8_at(dt, x_buf.as_ref(), w_addr, 0, out.as_ref(), m, K, n);
+                });
+                assert_eq!(
+                    n_split,
+                    u32::from(split.is_some()),
+                    "{dt:?} m={m} n={n} {tiles} tiles"
+                );
+                let bits: Vec<u32> = download_f32(&be, out.as_ref(), m * n + GUARD)
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect();
+                let (body, guard) = bits.split_at(m * n);
+                assert!(
+                    guard.iter().all(|&b| b == sentinel.to_bits()),
+                    "{dt:?} m={m} n={n} split={split:?}: wrote past the output"
+                );
+                assert!(
+                    body.iter()
+                        .all(|&b| b != sentinel.to_bits() && f32::from_bits(b).is_finite()),
+                    "{dt:?} m={m} n={n} split={split:?}: an element was not written or is not finite"
+                );
+                body.to_vec()
+            };
+            assert!(
+                run(None) == run(Some(SPLIT_AT)),
+                "{dt:?} m={m} n={n}: the split grid wrote different bits"
+            );
+        }
+    }
+}
+
 /// `gemm.coopmat_fresh_acc` picks the `_fa` twin of the f16 projection GEMM `matmul_proj_at`
 /// dispatches and leaves the tile pick alone: off (the default) is `native_gemm_f16` and
 /// `native_gemm_warp_f16`, on is their twins, at each shape, and every name is a built kernel.

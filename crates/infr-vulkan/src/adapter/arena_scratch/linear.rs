@@ -166,6 +166,17 @@ fn collect_float_linear(
         env.tuning.gemm_quant_coopmat,
         coopmat,
     );
+    if float_cm8_ok(
+        env.caps,
+        env.vk,
+        env.tuning,
+        graph,
+        route_caps.as_ref(),
+        dt,
+        (m, in_f, out_f),
+    ) {
+        return; // `matmul_float_cm8_at` pools nothing
+    }
     if is_f16
         && cm8_gemm_ok(
             env.caps,
@@ -342,6 +353,15 @@ fn collect_quant_linear(
         in_f,
         out_f,
     );
+    let bf16_cm8_ok = float_cm8_ok(
+        env.caps,
+        env.vk,
+        env.tuning,
+        graph,
+        route_caps.as_ref(),
+        dt,
+        (m, in_f, out_f),
+    );
     let is_gemm = cm8_ok
         || (gemm_ok
             && route_caps.is_none()
@@ -353,7 +373,10 @@ fn collect_quant_linear(
         return;
     }
 
-    // 4. Coopmat tiled GEMM (`coopmat_gemm`).
+    // 4. Coopmat tiled GEMM (`coopmat_gemm`); its bf16 8x8x16 arm pools nothing.
+    if bf16_cm8_ok {
+        return;
+    }
     if is_gemm {
         collect_coopmat_gemm(
             b,

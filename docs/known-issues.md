@@ -289,6 +289,18 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 
+## ANV rounds an f32 to bf16 toward zero
+
+- **Affects:** Mesa ANV 26.3.3 on an Arc A750, `VK_KHR_shader_bfloat16`; other
+  versions and cards not checked.
+- **Looks like:** `bfloat16_t(x)` returns `x` with its low 16 bits cut, so a
+  bf16 kernel's error is one-signed and larger than its bound allows.
+- **Cause:** not looked for.
+- **Avoid it:** round on the bits first, so that the cast is exact (`round_act`
+  in `native_gemm_warp_f16.comp`).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
 ## ANV returns `VK_SUCCESS` with a null pipeline
 
 - **Affects:** Mesa ANV, a cooperative-matrix tile size the device does not

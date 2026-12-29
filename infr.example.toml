@@ -587,6 +587,13 @@ replay = true # false records no decode replay tape
 # 8x8x16 f16 cooperative-matrix tile and its native_gemm_warp _cm8 prefill GEMM
 # (Intel Arc / ANV XMX; no effect where 16x16x16 exists). Default: false.
 # "gemm.cm8" = false
+# The same 8x8x16 tile for F16 and BF16 weights, at the subgroup of 8 Intel
+# DG2/Alchemist XMX runs at (native_gemm_warp_f16_cm8_sg8, native_gemm_warp_bf16_cm8_sg8;
+# no effect where 16x16x16 exists or with gemm.float_coopmat off). Default: false.
+# "gemm.float_cm8" = false
+# Fewest 64x64 tiles (rows / 64 times out_f / 64, each rounded up) for which a
+# Linear takes gemm.float_cm8. Default: 64.
+# "gemm.float_cm8_min_grid" = 64
 # Coopmat warp-GEMM enablement and tile selection (bm32/bm16 row cutoffs, BN=256
 # grid floor, A_GLOBAL wide tile and direct-A f32 staging opt-ins).
 # "gemm_warp.enabled" = true

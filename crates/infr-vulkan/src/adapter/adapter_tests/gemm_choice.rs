@@ -916,7 +916,7 @@ fn native_gemv_bf16_params_pin_full_subgroups_at_every_width() {
 /// small-row f16 GEMV shape, and a device with the coopmat tier on (no fused build) answer none.
 #[test]
 fn the_fused_softmax_gemm_plans_the_sc_embt_tile_on_radv() {
-    use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
+    use infr_core::backend::{COOPMAT_TILE_8, COOPMAT_TILE_16, Capabilities};
 
     let t = crate::tuning::tests::fixture_tuning("rx7900xtx-radv");
     let facts = crate::tuning::tests::fixture("rx7900xtx-radv");
@@ -959,4 +959,13 @@ fn the_fused_softmax_gemm_plans_the_sc_embt_tile_on_radv() {
     let mut coopmat_on = t.clone();
     coopmat_on.gemm_float_coopmat = true;
     assert_eq!(plan(&caps, &coopmat_on, 256, 262144, 2816), None);
+    // An 8x8x16 device keeps the fused build, unless `gemm.float_cm8` takes the projection.
+    let tile_8 = Capabilities {
+        coopmat_f16: Some(COOPMAT_TILE_8),
+        ..caps
+    };
+    assert_eq!(plan(&tile_8, &coopmat_on, 256, 262144, 2816), Some((64, 8)));
+    let mut float_cm8 = coopmat_on.clone();
+    float_cm8.gemm_float_cm8 = true;
+    assert_eq!(plan(&tile_8, &float_cm8, 256, 262144, 2816), None);
 }

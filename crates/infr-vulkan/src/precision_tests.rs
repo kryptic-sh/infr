@@ -1209,6 +1209,8 @@ const NARROW: &[(&str, Narrow)] = &[
         "mla_kv_norm_rope_write",
         Narrow::Methods(&["mla_kv_norm_rope_write"]),
     ),
+    // Its `-DWIDE_READS` build packs the activations it stages for the f16 multiply.
+    ("native_gemm_warp_f16", Narrow::Math),
     (
         "qk_norm_rope",
         Narrow::Methods(&[

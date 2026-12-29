@@ -1383,6 +1383,34 @@ native_gemm_warp_tq1_0_cm8_res
   3 ctor float16_t
   2 type float16_t
 
+native_gemm_warp_bf16_cm8_sg8
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=64u
+  1 const CM_K=16u
+  1 const CM_M=8u
+  1 const CM_N=8u
+  1 const THREADS=128u
+  1 const WM=16u
+  1 const WN=16u
+  2 coopmat bfloat16_t
+  2 coopmat float
+  7 ctor bfloat16_t
+  8 type bfloat16_t
+
+native_gemm_warp_bf16_cm8_sg8_wr
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=64u
+  1 const CM_K=16u
+  1 const CM_M=8u
+  1 const CM_N=8u
+  1 const THREADS=128u
+  1 const WM=16u
+  1 const WN=16u
+  2 coopmat bfloat16_t
+  2 coopmat float
+
 native_gemm_warp_bf16_fa
 native_gemm_warp_bf16_fa_res
 native_gemm_warp_bf16_fa_res_srow
@@ -1635,6 +1663,36 @@ native_gemm_warp_f16_srow
   2 coopmat float16_t
   3 ctor float16_t
   2 type float16_t
+
+native_gemm_warp_f16_cm8_sg8
+  2 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=64u
+  1 const CM_K=16u
+  1 const CM_M=8u
+  1 const CM_N=8u
+  1 const THREADS=128u
+  1 const WM=16u
+  1 const WN=16u
+  2 coopmat float
+  2 coopmat float16_t
+  7 ctor float16_t
+  7 type float16_t
+
+native_gemm_warp_f16_cm8_sg8_wr
+  1 call packHalf2x16
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=64u
+  1 const CM_K=16u
+  1 const CM_M=8u
+  1 const CM_N=8u
+  1 const THREADS=128u
+  1 const WM=16u
+  1 const WN=16u
+  2 coopmat float
+  2 coopmat float16_t
 
 native_gemm_warp_f16_fa
 native_gemm_warp_f16_fa_srow

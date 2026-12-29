@@ -1,6 +1,7 @@
 //! `Op::Linear` on an F16 or F32 weight.
 
 use super::coopmat_gemm::{cm8_gemm_ok, row_scale_f16_memo};
+use super::float_cm8::float_cm8_ok;
 use super::nc_gemm::nc_prefill_gemm;
 use super::nc_tier::{NcTier, gemm_route_caps, nc_gemm_choice};
 use super::quantized::QuantWeight;
@@ -27,6 +28,9 @@ use super::*;
 ///    DiffusionGemma SC soft-embedding, m=256, k=262144, n=2816: 58 ms/step on the BN=64
 ///    `native_gemm_f16` tile at ~6.5 TFLOPS against llama.cpp's 14.1 ms; the F16 decode is exact,
 ///    see native_decode.glsl FMT_F16), else the coopmat `matmul_proj`.
+///  • f16 prefill of any shape the multi-row GEMV above does not take, on a device whose f16
+///    coopmat tile is 8x8x16, with `gemm.float_cm8` and `gemm.float_coopmat` on
+///    ([`float_cm8_ok`]): the SIMD8 `matmul_float_cm8_at`.
 ///  • any float prefill without coopmat, or with `gemm.float_coopmat` off (past the small-m
 ///    multi-row GEMV bands: `m > 16` for f16, `m > 8` for f32 when `vk.mrow` is on): the
 ///    non-coopmat fma warptile (`nc_gemm_choice`, `NcGemm::Fma` or `NcGemm::FmaWide` from
@@ -119,7 +123,17 @@ pub(in crate::adapter) fn float_linear(
         be_.tuning().gemm_quant_coopmat,
         coopmat,
     );
-    let cm8_ok = is_f16
+    let float_cm8 = float_cm8_ok(
+        be_.caps(),
+        &be_.cfg().kernels.vulkan,
+        be_.tuning(),
+        graph,
+        route_caps.as_ref(),
+        dt,
+        (m, in_f, out_f),
+    );
+    let cm8_ok = !float_cm8
+        && is_f16
         && cm8_gemm_ok(
             be_.caps(),
             be_.tuning(),
@@ -143,6 +157,7 @@ pub(in crate::adapter) fn float_linear(
     );
     // The tiled GEMMs decode a 64-row weight tile that cannot be split into single input rows, so a
     // `>= 2^32`-element weight fails loudly there rather than wrap (issue #77).
+    // `float_cm8_ok` has already declined one.
     if (is_gemm || nc.is_some())
         && crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan)
     {
@@ -152,6 +167,12 @@ pub(in crate::adapter) fn float_linear(
              the per-row GEMV (issue #77). This is a multi-row lm_head (speculative verify / \
              all-position logits) on a big-vocab model."
         )));
+    }
+    if float_cm8 {
+        return with_padded_dst(be_, graph, rec, dst, y, m, out_f, pool, |_, out| {
+            rec.matmul_float_cm8_at(dt, xb, w_addr, 0, out, m, in_f, out_f);
+            Ok(())
+        });
     }
     if is_gemm {
         // Same padded-dst dance as every other tiled GEMM (`with_padded_dst`).
@@ -369,8 +390,17 @@ pub fn sc_softmax_linear_plan(
         true,
     );
     let gemm_ok = ne.is_multiple_of(64) && vocab.is_multiple_of(32);
-    // The coopmat tier owns the shape where it runs, and has no fused softmax build.
-    if cm8_gemm_ok(
+    // The coopmat tiers own the shape where they run, and have no fused softmax build. The graph
+    // is read only for a MoE verify batch, which a canvas is not.
+    if float_cm8_ok(
+        caps,
+        vk,
+        tuning,
+        &Graph::new(),
+        route_caps.as_ref(),
+        infr_core::DType::F16,
+        (rows, vocab, ne),
+    ) || cm8_gemm_ok(
         caps,
         tuning,
         &route_caps,

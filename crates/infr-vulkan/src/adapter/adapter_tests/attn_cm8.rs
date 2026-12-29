@@ -79,6 +79,7 @@ fn attention_kernels(
 /// `attn_flash.cm8` hands head dims 128 and 256 to `attn_flash_cm8`, and nothing else moves: with
 /// it off, with cooperative matrices masked, at another head dim, with attention sinks (it has no
 /// term for them) or under a bidirectional mask (it would read it as causal), `attn_nc_fa` runs.
+/// `gemm.float_cm8` changes neither.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn attn_flash_cm8_dispatches_only_where_it_is_asked_and_verified() {
@@ -92,7 +93,14 @@ fn attn_flash_cm8_dispatches_only_where_it_is_asked_and_verified() {
         return;
     }
     let (causal, both) = (AttnMask::Causal, AttnMask::BidirectionalSwa(64));
-    let cases: [(Pins, bool, usize, AttnMask, bool, bool); 10] = [
+    // Pinned, since the table turns the parameter on for some devices.
+    let off = [("attn_flash.cm8", "false")];
+    // `gemm.float_cm8` selects the same tile, for GEMMs alone.
+    let (float_on, float_only) = (
+        [on[0], ("gemm.float_cm8", "true")],
+        [off[0], ("gemm.float_cm8", "true")],
+    );
+    let cases: [(Pins, bool, usize, AttnMask, bool, bool); 14] = [
         (&on, true, 128, causal, false, true),
         (&on, true, 256, causal, false, true),
         (&on, true, 128, causal, true, false),
@@ -101,8 +109,12 @@ fn attn_flash_cm8_dispatches_only_where_it_is_asked_and_verified() {
         (&on, true, 256, both, false, false),
         (&on, true, 64, causal, false, false),
         (&on, false, 128, causal, false, false),
-        (&[], true, 128, causal, false, false),
-        (&[], true, 256, causal, false, false),
+        (&off, true, 128, causal, false, false),
+        (&off, true, 256, causal, false, false),
+        (&float_on, true, 128, causal, false, true),
+        (&float_on, true, 256, causal, false, true),
+        (&float_only, true, 128, causal, false, false),
+        (&float_only, true, 256, causal, false, false),
     ];
     for (tune, coopmat, hd, mask, sinks, matrix) in cases {
         let (built, _) =

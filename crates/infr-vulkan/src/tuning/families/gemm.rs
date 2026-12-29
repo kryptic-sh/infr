@@ -418,6 +418,37 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "gemm",
+        name: "float_cm8",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the 8x8x16 f16 and bf16 cooperative-matrix prefill GEMMs for F16 and BF16 weights \
+              (native_gemm_warp_f16_cm8_sg8 and native_gemm_warp_bf16_cm8_sg8, and their _wr \
+              builds) on a device whose only trusted f16 tile it is and that can pin a subgroup of 8 \
+              (Intel DG2/Alchemist XMX under Mesa ANV); no effect where 16x16x16 is available, or \
+              with gemm.float_coopmat off. Quantized weights never follow it",
+        rule: "false everywhere: cooperative matrix on Intel pre-Xe2 is a documented regression \
+               (llama.cpp); a table row turns it on for a class where it is measured to beat the \
+               fma GEMMs",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_float_cm8),
+        set: |t, _, v| t.gemm_float_cm8 = v.flag(),
+    },
+    Param {
+        family: "gemm",
+        name: "float_cm8_min_grid",
+        kind: Kind::Host,
+        ty: uint(0, 65536),
+        axis: Axis::None,
+        doc: "fewest 64x64 tiles (rows / 64 times out_f / 64, each rounded up) for which a Linear \
+              takes gemm.float_cm8; a smaller grid keeps the fma GEMM",
+        rule: "64",
+        default: |_, _| Value::Uint(64),
+        get: |t, _| Value::Uint(t.gemm_float_cm8_min_grid as u64),
+        set: |t, _, v| t.gemm_float_cm8_min_grid = v.usize(),
+    },
+    Param {
+        family: "gemm",
         name: "mmq_lo",
         kind: Kind::Variant,
         ty: Ty::Bool,

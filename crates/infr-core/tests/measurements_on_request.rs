@@ -45,6 +45,10 @@ const WHOLE: &[Listed] = &[
         "dsv4_cpu_fixture_bench",
     ),
     (
+        "infr-vulkan/src/adapter/adapter_tests/float_cm8.rs",
+        "float_cm8_vs_fma_wide_bench",
+    ),
+    (
         "infr-vulkan/src/kernels/kernels_tests.rs",
         "coopmat_gemm_bench",
     ),

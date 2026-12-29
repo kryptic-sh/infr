@@ -31,9 +31,10 @@
 //! RX 7900 XTX, and RDNA4's ([`Order::CoopmatRdna4`], [`coopmat_rdna4_dot`]), fitted bit for bit
 //! on the RX 9060 XT, each of which rounds coarser than an f32 add. On any other coopmat device the
 //! floor is the sequential placeholder and each case's line says the unit is unmodelled there
-//! ([`CoopmatUnit`]); the same [`bound::RMS_MULTIPLE`] applies either way. The accumulate of Xe1's
-//! 8x8x16 tile is known too ([`Order::CoopmatXe1`], held to the Arc A750 by [`xe1_order`]), but no
-//! case here runs that tile, so no floor uses it.
+//! ([`CoopmatUnit`]); the same [`bound::RMS_MULTIPLE`] applies either way. Xe1's
+//! accumulate is known on the 8x8x16 tile only ([`Order::CoopmatXe1`], held to the Arc A750 by
+//! [`xe1_order`] and [`float_cm8`]), so it is the floor of the 8x8x16 float GEMMs and of nothing
+//! else.
 //!
 //! **When a floor looks off** (a case's RMS far from its floor), run `measure_reduction_orders` on
 //! that device under `INFR_MEASURE=1`: it prints, per reduction order class, whether the GPU adds
@@ -47,6 +48,8 @@
 //!
 //! **The Q2_0 and PQ2_0 coopmat GEMMs** (the 64x64 tile and `gemm.q2_warp`'s warp tiles) are
 //! [`q2_gemm`]'s, with the same bound and floor.
+//! **The 8x8x16 float prefill GEMM** (`gemm.float_cm8`) is the family of [`float_cm8`], whose cases
+//! add ragged widths and weight offsets.
 //!
 //! **The int8 kernels** (the dp4a GEMVs, the dense `mmq` GEMM, the dp4a K-quant GEMM and the
 //! int8 cooperative-matrix GEMM) are the families of [`int8`], which share this module's runner,
@@ -103,6 +106,7 @@ mod direct;
 mod elementwise;
 mod exl3;
 mod f16_gemv;
+mod float_cm8;
 mod float_linear;
 mod floor;
 mod int8;
@@ -617,10 +621,11 @@ fn measure_reduction_orders() {
         let expect = measured_stem(&case, plain);
         for &k in ks {
             let case = Case { k, ..case };
-            // The unit only steers the coopmat stems; an unmodelled one is measured as RDNA3's.
+            // The unit only steers the coopmat stems; one without a model of these tiles is
+            // measured as RDNA3's.
             let model = |r: &Run| {
                 let unit = match r.unit {
-                    CoopmatUnit::Unmodelled => CoopmatUnit::Rdna3,
+                    CoopmatUnit::Xe1 | CoopmatUnit::Unmodelled => CoopmatUnit::Rdna3,
                     modelled => modelled,
                 };
                 order_of(expect, unit, r.splits)
@@ -718,7 +723,7 @@ fn a_wrongly_modelled_order_disagrees_with_the_gpu() {
 }
 
 /// The share of outputs, in percent, on which modelling `native_gemm_f16` as a plain f32 sum must
-/// disagree with a GPU whose coopmat unit is `unit` (`None` for an unmodelled unit), on
+/// disagree with a GPU whose coopmat unit is `unit` (`None` where that tile is unmodelled), on
 /// [`exact_inputs`] at m = 64 and k = 512. Each is set under what that unit's rule measures against
 /// a plain sum on the host (`plain_f32_and_the_coopmat_accumulates_disagree_on_most_exact_inputs`);
 /// the measured shares of both are in docs/testing/gpu-tolerance/findings.md, "The RDNA4 cooperative-matrix
@@ -727,7 +732,7 @@ fn min_coopmat_rne_disagreement_percent(unit: CoopmatUnit) -> Option<usize> {
     match unit {
         CoopmatUnit::Rdna3 => Some(90),
         CoopmatUnit::Rdna4 => Some(60),
-        CoopmatUnit::Unmodelled => None,
+        CoopmatUnit::Xe1 | CoopmatUnit::Unmodelled => None,
     }
 }
 
@@ -755,20 +760,19 @@ fn a_planted_round_to_nearest_model_disagrees_with_a_modelled_coopmat_unit() {
             return;
         }
     };
-    if d.unit == CoopmatUnit::Unmodelled {
+    let Some(min) = min_coopmat_rne_disagreement_percent(d.unit) else {
         infr_testkit::note_skip(&format_args!(
-            "the planted round-to-nearest model on {}: its coopmat unit is unmodelled",
+            "the planted round-to-nearest model on {}: its coopmat unit is unmodelled for `{stem}`",
             d.device
         ));
         return;
-    }
+    };
     say!(
         "{stem} modelled as a plain f32 sum on {}: {} of {} outputs differ",
         d.device,
         d.differ,
         d.n
     );
-    let min = min_coopmat_rne_disagreement_percent(d.unit).expect("a modelled unit");
     assert!(d.differ * 100 >= d.n * min, "{} of {}", d.differ, d.n);
 }
 
@@ -904,6 +908,7 @@ fn the_table_and_the_harness_name_the_same_cases() {
             .chain(&moe_mmq::CASE_IDS)
             .chain(&exl3::CASE_IDS)
             .chain(&f16_gemv::CASE_IDS)
+            .chain(&float_cm8::CASE_IDS)
             .chain(&recurrent::CASE_IDS)
             .chain(&sg_gemv::CASE_IDS)
             .chain(&kq_gemv::CASE_IDS)
@@ -1157,6 +1162,7 @@ fn every_expected_stem_has_a_reduction_order_and_the_orders_are_sums() {
             for unit in [
                 CoopmatUnit::Rdna3,
                 CoopmatUnit::Rdna4,
+                CoopmatUnit::Xe1,
                 CoopmatUnit::Unmodelled,
             ] {
                 order_of(expected_stem(&case, coopmat), unit, 1);
@@ -1291,13 +1297,14 @@ fn the_xe1_coopmat_split_k_sums_its_ranges_partials_in_order() {
     assert_split_k_sums_its_ranges_partials_in_order(coopmat_xe1_dot);
 }
 
-/// The coopmat unit of each architecture bucket: `AmdRdna3` and `AmdRdna4` each have their own
-/// model, every other bucket is unmodelled.
+/// The coopmat unit of each architecture bucket: `AmdRdna3`, `AmdRdna4` and `IntelXe1` each have
+/// their own model, every other bucket is unmodelled.
 #[test]
 fn the_coopmat_unit_follows_the_architecture_bucket() {
     use crate::tuning::{arch_from_name, arch_name};
     assert_eq!(CoopmatUnit::of("AmdRdna3"), CoopmatUnit::Rdna3);
     assert_eq!(CoopmatUnit::of("AmdRdna4"), CoopmatUnit::Rdna4);
+    assert_eq!(CoopmatUnit::of("IntelXe1"), CoopmatUnit::Xe1);
     for name in ["Other", "AmdGcn", "AmdRdna2", "IntelXe2", "NvidiaAda"] {
         let arch = arch_from_name(name).expect("a real bucket name");
         assert_eq!(

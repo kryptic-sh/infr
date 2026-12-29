@@ -15,6 +15,8 @@ mod attn_choice;
 mod attn_cm8;
 #[path = "adapter_tests/exl3_fold.rs"]
 mod exl3_fold;
+#[path = "adapter_tests/float_cm8.rs"]
+mod float_cm8;
 #[path = "adapter_tests/fusion.rs"]
 mod fusion;
 #[path = "adapter_tests/gemm_choice.rs"]

@@ -61,6 +61,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan GPU support for `lfm2`, `lfm2moe`, `falcon-h1`, `granitehybrid`,
+  and `plamo2`** — lifted Vulkan load refusals (keeping Metal and
+  expert-parallel refused), enabled load-time NEOX-to-NORM QK/norm weight
+  permutation for `plamo2` so it runs on Vulkan's f16-out and record-once
+  decode-replay RoPE kernels, and verified synthetic Vulkan-vs-CPU parity
+  across prefill, 4-step decode, chunking, and F32/Q8_0 weights.
 - **Google Gemma 3n (`gemma3n`) on CPU** — added `Op::GaussianTopk`,
   `Op::MatchMagnitude`, `Op::AltupPredict`, and CPU reference support for
   `gemma3n` (AltUp 4-stream widening/predict/correct/unembed, LAUREL low-rank

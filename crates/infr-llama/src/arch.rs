@@ -366,6 +366,18 @@ pub const COHERE2MOE: &str = "cohere2moe";
 /// required `output.weight`, and skipped trailing NextN/MTP blocks (`nextn_predict_layers`).
 /// Runs on CPU only. `llama.cpp: src/models/bailingmoe2.cpp`.
 pub const BAILINGMOE2: &str = "bailingmoe2";
+/// Ant Group / InclusionAI Ling 3.0 (`bailingmoe3`): hybrid KDA recurrent layers
+/// (`attention.head_count_kv[il] == 0`, full-rank `ssm_f_a` and `ssm_g_a` without `ssm_f_b`/
+/// `ssm_g_b`, positive `exp(A_log)` in `ssm_a`, `kda.safe_gate`, negative `kda.gate_lower_bound`)
+/// interleaved with NORM-RoPE absorbed MLA layers (optional `q_lora_rank`, head-wise sigmoid
+/// `attn_gate` `[n_embd, n_head]`, `1 / sqrt(key_length_mla)` score scale), optional
+/// `rope.dimension_sections` M-RoPE, required `leading_dense_block_count` + routed MoE
+/// (`expert_gating_func`, `exp_probs_b.bias`, optional `expert_weights_norm` /
+/// `expert_weights_scale`) + ungated shared SwiGLU expert (`expert_shared_count`, optional
+/// `expert_shared_feed_forward_length`), optional `output.weight` tied to `token_embd.weight`, and
+/// skipped trailing NextN/MTP blocks (`nextn_predict_layers`). Runs on CPU only.
+/// `llama.cpp: src/models/bailingmoe3.cpp`.
+pub const BAILINGMOE3: &str = "bailingmoe3";
 /// RedNote dots.llm1 (`dots1`): GQA/MHA attention (`create_tensor_qkv`, sizing K/V projections by
 /// `n_embd_head_k * n_head`, so `head_count_kv == head_count`), per-head pre-RoPE Q/K RMSNorm
 /// (`attn_q_norm`, `attn_k_norm`), full-head NEOX RoPE (`rope_dim == head_dim`), optional
@@ -417,9 +429,8 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM2 | LFM2MOE | LFM3 | MISTRAL3 | MINIMAX_M2
         | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
         | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
-        | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | DOTS1 | MINICPM5_MOE | AFMOE | MELLUM => {
-            Activation::Silu
-        }
+        | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | MINICPM5_MOE
+        | AFMOE | MELLUM => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
@@ -478,6 +489,7 @@ pub const TRANSFORMER: &[&str] = &[
     COHERE2,
     COHERE2MOE,
     BAILINGMOE2,
+    BAILINGMOE3,
     DOTS1,
     MINICPM5_MOE,
     AFMOE,
@@ -619,6 +631,7 @@ pub const ALL: &[&str] = &[
     COHERE2,
     COHERE2MOE,
     BAILINGMOE2,
+    BAILINGMOE3,
     DOTS1,
     MINICPM5_MOE,
     AFMOE,

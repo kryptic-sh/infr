@@ -1,6 +1,7 @@
 //! [`Config::from_gguf_file`]: parsing a [`Config`] from GGUF metadata and tensor headers.
 
 use super::super::bailingmoe2::bailingmoe2_dots1_checks;
+use super::super::bailingmoe3::bailingmoe3_checks;
 use super::super::cohere2::{
     cohere2_checks, cohere2_logit_scale, cohere2_swa_and_rope, parse_swa_pattern,
 };
@@ -154,6 +155,7 @@ impl Config {
             cohere2,
             cohere2_moe,
             bailingmoe2,
+            bailingmoe3,
             dots1,
             minicpm5_moe,
             afmoe,
@@ -247,7 +249,7 @@ impl Config {
             || afmoe
         {
             meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize
-        } else if cohere2_moe || minicpm5_moe {
+        } else if cohere2_moe || minicpm5_moe || bailingmoe3 {
             model_number(
                 &mk("leading_dense_block_count"),
                 cx.req_u64("leading_dense_block_count")?,
@@ -608,13 +610,25 @@ impl Config {
         let vocab = token_embd_vocab(g)?;
         let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = cx.ssm_dims()?;
         let (ssm_d_conv, kda_head_dim, kda_gate_lower_bound) =
-            if kimi_linear || glm5_next || kimi_k3 {
+            if kimi_linear || glm5_next || kimi_k3 || bailingmoe3 {
                 let lb = if glm5_next {
                     glm5_next_kda_gate_lower_bound(g, &arch)?
                 } else if kimi_k3 {
                     meta_f64(g, &mk("kda.gate_lower_bound"))?
                         .map(|v| v as f32)
                         .filter(|v| v.is_finite())
+                } else if bailingmoe3 {
+                    if meta_bool(g, &mk("kda.safe_gate"))? == Some(false) {
+                        bail!("{} = false is not supported on {arch}", mk("kda.safe_gate"));
+                    }
+                    let lb = cx.req_f32("kda.gate_lower_bound")?;
+                    if !lb.is_finite() || lb >= 0.0 {
+                        bail!(
+                            "{} = {lb} must be finite and negative",
+                            mk("kda.gate_lower_bound")
+                        );
+                    }
+                    Some(lb)
                 } else {
                     None
                 };
@@ -626,7 +640,7 @@ impl Config {
             } else {
                 (ssm_d_conv, 0, None)
             };
-        let kda_layers = if kimi_linear || glm5_next || kimi_k3 {
+        let kda_layers = if kimi_linear || glm5_next || kimi_k3 || bailingmoe3 {
             kimi_linear_kda_layers(
                 g,
                 &mk("attention.head_count_kv"),
@@ -640,7 +654,7 @@ impl Config {
         };
         let rope_sections: [u32; 4] = if qwen35 || qwen4exp {
             qwen35_rope_sections(g, &arch)?
-        } else if hy_v4_flash {
+        } else if hy_v4_flash || bailingmoe3 {
             hy_v4_flash_rope_sections(g, &arch, qk_rope_dim)?
         } else {
             [0u32; 4]
@@ -876,6 +890,7 @@ impl Config {
             plamo2,
             cohere2,
             bailingmoe2,
+            bailingmoe3,
             dots1,
             minicpm5_moe,
             afmoe,
@@ -1070,6 +1085,9 @@ impl Config {
         }
         if bailingmoe2 || dots1 {
             bailingmoe2_dots1_checks(g, &cfg, dots1)?;
+        }
+        if bailingmoe3 {
+            bailingmoe3_checks(g, &cfg)?;
         }
         if minicpm5_moe || afmoe {
             minicpm5_afmoe_checks(g, &cfg, afmoe)?;

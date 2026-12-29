@@ -287,6 +287,27 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&FFN_SCALES);
             add(&SHEXP_SCALES);
         }
+        // `llama_model_bailingmoe3::graph`: KDA (`attn_q/k/v/qkv`, `ssm_f_a`, `ssm_beta`,
+        // `ssm_g_a`, `attn_output`), MLA (`attn_q_a`, `attn_q_b`, `attn_q`, `attn_kv_a_mqa`,
+        // `attn_k_b`, `attn_gate`, `attn_output`), dense `build_ffn`, shared-expert `build_ffn`,
+        // and `output`.
+        arch::BAILINGMOE3 => {
+            add(&QKV_SCALES);
+            add(&[
+                "ssm_f_a",
+                "ssm_beta",
+                "ssm_g_a",
+                "attn_q_a",
+                "attn_q_b",
+                "attn_kv_a_mqa",
+                "attn_k_b",
+                "attn_gate",
+                "attn_output",
+                "output",
+            ]);
+            add(&FFN_SCALES);
+            add(&SHEXP_SCALES);
+        }
         // `llama_model_glm5_next::graph`: mHC mixers, KDA projections, nope MLA projections,
         // kpool indexer, dense `build_ffn`, shared-expert `build_ffn`, and `output`.
         arch::GLM5_NEXT => {

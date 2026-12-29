@@ -911,7 +911,7 @@ fn mla_score_scale(c: &Config, dims: &MlaDims) -> f32 {
     let MlaDims {
         qk_nope, qk_rope, ..
     } = *dims;
-    if c.kimi_linear || c.kimi_k3 || c.glm5_next {
+    if c.kimi_linear || c.kimi_k3 || c.glm5_next || c.bailingmoe3 {
         return 1.0 / ((qk_nope + qk_rope) as f32).sqrt();
     }
     // YaRN mscale² adjustment, applied as a CONSTANT — not gated on context length: the
@@ -1061,6 +1061,25 @@ fn emit_mla_attention(
             gate_stride: 0,
             gate_block_width: 0,
             swiglu_clamp: None,
+        });
+    } else if let Some(hgate) = mw.head_gate {
+        let gate_buf = g.internal(super::f32_2d(batch, nh));
+        g.push(Op::Linear {
+            x: hn,
+            weight: hgate,
+            dst: gate_buf,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: nh as u32,
+            w_off: 0,
+        });
+        g.push(Op::HeadGate {
+            x: attn,
+            gate: gate_buf,
+            dst: attn,
+            rows: batch as u32,
+            n_head: nh as u32,
+            head_dim: v_hd,
         });
     }
     // wo projection into `sub`. The residual add is NOT emitted here: every mixer arm

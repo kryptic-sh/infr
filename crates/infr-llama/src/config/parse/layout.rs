@@ -36,6 +36,7 @@ impl ArchCtx<'_> {
             hy_v4_flash,
             nemotron_h,
             bailingmoe2,
+            bailingmoe3,
             mellum,
             ..
         } = *self;
@@ -79,10 +80,11 @@ impl ArchCtx<'_> {
             && arch != crate::arch::MIMO2
             && arch != crate::arch::COHERE2MOE
             && !bailingmoe2
+            && !bailingmoe3
             && !mellum
         {
             bail!(
-                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
+                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
                  (MTP/NextN); got nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
                 crate::arch::QWEN35,
                 crate::arch::QWEN35_MOE,
@@ -99,12 +101,14 @@ impl ArchCtx<'_> {
                 crate::arch::MIMO2,
                 crate::arch::COHERE2MOE,
                 crate::arch::BAILINGMOE2,
+                crate::arch::BAILINGMOE3,
                 crate::arch::MELLUM,
             );
         }
         // The reference caps qwen35, qwen4exp, and glm-dsa MTP graphs at a single MTP block, while
         // infr skips trailing NextN blocks cleanly across deepseek32, glm-dsa, glm5-next, hy_v3,
-        // hy_v4_flash, mimo2, step35, nemotron_h*, cohere2moe, bailingmoe2, mellum, and qwen3next.
+        // hy_v4_flash, mimo2, step35, nemotron_h*, cohere2moe, bailingmoe2, bailingmoe3, mellum,
+        // and qwen3next.
         if n_layer_nextn > 1
             && !deepseek32
             && !glm_dsa
@@ -113,6 +117,7 @@ impl ArchCtx<'_> {
             && !hy_v4_flash
             && !nemotron_h
             && !bailingmoe2
+            && !bailingmoe3
             && !mellum
             && arch != crate::arch::MIMO2
             && arch != crate::arch::STEP35
@@ -212,6 +217,7 @@ impl ArchCtx<'_> {
                 || lfm2_moe
                 || cohere2_moe
                 || self.bailingmoe2
+                || self.bailingmoe3
                 || self.dots1
                 || self.minicpm5_moe
                 || self.afmoe
@@ -268,11 +274,19 @@ impl ArchCtx<'_> {
             kimi_linear,
             kimi_k3,
             glm5_next,
+            bailingmoe3,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         Ok(
-            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || kimi_k3 || glm5_next {
+            if deepseek2
+                || hy_v4
+                || hy_v4_flash
+                || kimi_linear
+                || kimi_k3
+                || glm5_next
+                || bailingmoe3
+            {
                 key_length_mla
             } else {
                 let key = mk("attention.key_length");
@@ -310,6 +324,7 @@ impl ArchCtx<'_> {
             kimi_linear,
             kimi_k3,
             glm5_next,
+            bailingmoe3,
             mimo2,
             step35,
             glm_dsa,
@@ -375,6 +390,7 @@ impl ArchCtx<'_> {
             || mistral_large4
             || kimi_linear
             || kimi_k3
+            || bailingmoe3
             || falcon_h1
             || granite_hybrid
             || plamo2
@@ -465,6 +481,7 @@ impl ArchCtx<'_> {
             kimi_linear,
             kimi_k3,
             glm5_next,
+            bailingmoe3,
             lfm2,
             lfm3,
             granite_hybrid,
@@ -480,7 +497,14 @@ impl ArchCtx<'_> {
         let kv_key = mk("attention.head_count_kv");
         let head_key = mk("attention.head_count");
         Ok(
-            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || kimi_k3 || glm5_next {
+            if deepseek2
+                || hy_v4
+                || hy_v4_flash
+                || kimi_linear
+                || kimi_k3
+                || glm5_next
+                || bailingmoe3
+            {
                 if hy_v4_flash {
                     check_hy_v4_flash_kv_heads(g, self.arch, blocks.total, blocks.trunk)?;
                 }
@@ -559,12 +583,20 @@ impl ArchCtx<'_> {
             kimi_linear,
             kimi_k3,
             glm5_next,
+            bailingmoe3,
             nemotron_h,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         Ok(
-            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || kimi_k3 || glm5_next {
+            if deepseek2
+                || hy_v4
+                || hy_v4_flash
+                || kimi_linear
+                || kimi_k3
+                || glm5_next
+                || bailingmoe3
+            {
                 qk_rope_dim
             } else if nemotron_h {
                 // Nemotron-H is NoPE (`LLAMA_ROPE_TYPE_NONE`): RoPE is never applied.
@@ -621,6 +653,7 @@ impl ArchCtx<'_> {
             || self.kimi_linear
             || self.kimi_k3
             || self.glm5_next
+            || self.bailingmoe3
         {
             "attention.key_length_mla"
         } else {
@@ -754,6 +787,22 @@ impl ArchCtx<'_> {
                     model_number(
                         &format!("{count_key} x expert_shared_feed_forward_length"),
                         base as u64 * n_shared as u64,
+                    )?
+                }
+            } else if self.bailingmoe3 {
+                let count_key = self.mk("expert_shared_count");
+                let n_shared = model_number(
+                    &count_key,
+                    meta_u64(g, &count_key)?.with_context(|| format!("{count_key} missing"))?,
+                )?;
+                let shexp_len = self.opt_number("expert_shared_feed_forward_length")?;
+                if shexp_len > 0 {
+                    shexp_len
+                } else {
+                    let n_ff_exp = moe.map_or(0, |m| m.n_ff_exp);
+                    model_number(
+                        &format!("{count_key} x expert_feed_forward_length"),
+                        n_ff_exp as u64 * n_shared.max(1) as u64,
                     )?
                 }
             } else if self.dots1 || self.minicpm5_moe || self.afmoe {

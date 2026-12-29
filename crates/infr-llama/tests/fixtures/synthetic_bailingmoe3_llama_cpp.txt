@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic bailingmoe3 of synthetic_bailingmoe3.rs at the
+# last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_bailingmoe3 -- --ignored \
+#   synthetic_bailingmoe3_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 3.5762787e-6
+# tokens: 3 11 5 40 27 8 61
+6.726043e-1
+1.0361904e0
+1.5970758e0
+-2.3234603e0
+2.547772e-1
+1.783156e-1
+-1.9977257e0
+-1.920211e-1
+2.3015437e0
+-6.8958926e-1
+-1.7989438e0
+4.4634843e-1
+-9.6421695e-1
+-7.4676275e-3
+-1.591488e0
+1.0140805e0
+9.1019785e-1
+1.4430406e0
+-1.7199881e0
+2.2398117e0
+6.6997856e-1
+-6.1785042e-2
+-1.2335424e0
+2.207209e-1
+-1.4370971e0
+-7.5763977e-1
+2.5935605e-1
+-5.9380645e-1
+1.1455524e0
+-7.766344e-1
+1.5526667e0
+-1.5302303e0
+-6.657985e-1
+5.1945336e-2
+-6.425643e-1
+5.8863544e-1
+5.14288e-1
+-6.6183496e-1
+4.5279843e-1
+1.4647051e0
+1.1872876e0
+1.5163201e0
+-9.863657e-1
+-7.9757655e-1
+8.401778e-1
+-1.1896459e0
+-2.0760155e0
+5.1407263e-2
+3.6800292e-1
+5.788989e-1
+-7.048331e-1
+-6.226176e-2
+-4.016949e-1
+-1.291421e0
+6.909102e-1
+-3.0758494e-1
+-1.0395734e0
+-1.6284455e0
+5.929618e-1
+1.0297673e0
+8.517016e-1
+-1.0614896e0
+1.6122417e0
+1.5046356e0

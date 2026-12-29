@@ -115,7 +115,7 @@ pub(super) fn declare_scratch(
     // the CPU (its store is f32 regardless).
     let q16 = g.internal(f16_2d(batch, max_qrow));
     let k16 = g.internal(f16_2d(batch, max_kvrow));
-    let attn = g.internal(f32_2d(batch, max_qrow));
+    let attn = g.internal(f32_2d(batch, max_qrow.max(nh * c.v_head_dim)));
     // DeepSeek2 MLA scratch: mla_q (f32 query with [nope|rope] per head, roped by the kernel),
     // mla_k16 (f32 K row staging; cast to f16 only at WriteKv — raw wkv_a_mqa outputs exceed f16 max before RMSNorm), mla_kv_cmpr (f32 latent for norm), mla_rope (f32 k_pe).
     let mla_q = if mla_qrow > 0 {

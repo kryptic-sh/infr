@@ -182,6 +182,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_gate.weight" if c.is_hy_v4_core() || (mla && c.kimi_k3) => {
             vec![ne, nh * c.v_head_dim]
         }
+        "attn_gate.weight" if mla && c.bailingmoe3 => vec![ne, nh],
         "hc_attn_fn.weight" | "hc_ffn_fn.weight" if c.is_hy_v4_core() => {
             vec![c.hc_mult * ne, 2 * c.hc_mult]
         }
@@ -224,10 +225,30 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "ssm_conv1d_q.weight" | "ssm_conv1d_k.weight" | "ssm_conv1d_v.weight" if kda => {
             vec![c.ssm_d_conv, 1, c.n_head * c.kda_head_dim]
         }
-        "ssm_f_a.weight" if kda => vec![ne, c.kda_head_dim],
-        "ssm_f_b.weight" if kda => vec![c.kda_head_dim, c.n_head * c.kda_head_dim],
-        "ssm_g_a.weight" if kda && !c.kimi_k3 => vec![ne, c.kda_head_dim],
-        "ssm_g_b.weight" if kda && !c.kimi_k3 => {
+        "ssm_f_a.weight" if kda => {
+            vec![
+                ne,
+                if c.bailingmoe3 {
+                    c.n_head * c.kda_head_dim
+                } else {
+                    c.kda_head_dim
+                },
+            ]
+        }
+        "ssm_f_b.weight" if kda && !c.bailingmoe3 => {
+            vec![c.kda_head_dim, c.n_head * c.kda_head_dim]
+        }
+        "ssm_g_a.weight" if kda && !c.kimi_k3 => {
+            vec![
+                ne,
+                if c.bailingmoe3 {
+                    c.n_head * c.kda_head_dim
+                } else {
+                    c.kda_head_dim
+                },
+            ]
+        }
+        "ssm_g_b.weight" if kda && !c.kimi_k3 && !c.bailingmoe3 => {
             vec![c.kda_head_dim, c.n_head * c.kda_head_dim]
         }
         "ssm_g.weight" if kda && c.kimi_k3 => vec![ne, c.n_head * c.kda_head_dim],
@@ -1801,6 +1822,62 @@ mod tests {
         assert_checked(&cfg, "blk.0.ffn_gate_exps.weight", &[48, 16, 4]);
         assert_checked(&cfg, "blk.0.ffn_up_exps.weight", &[48, 16, 4]);
         assert_checked(&cfg, "blk.0.ffn_down_exps.weight", &[16, 48, 4]);
+        assert_eq!(expected_weight_shape(&cfg, "blk.2.attn_norm.weight"), None);
+    }
+
+    #[test]
+    fn bailingmoe3_shapes_are_checked() {
+        let cfg = Config {
+            bailingmoe3: true,
+            n_layer: 2,
+            n_layer_dense_lead: 1,
+            n_layer_nextn: 1,
+            n_embd: 48,
+            n_ff: 64,
+            shexp_ff: 32,
+            n_head: 4,
+            n_kv: 1,
+            head_dim: 16,
+            q_lora_rank: 12,
+            kv_lora_rank: 8,
+            head_k_mla: 12,
+            qk_rope_dim: 4,
+            v_head_dim: 10,
+            kda_head_dim: 8,
+            kda_layers: vec![true, false],
+            ssm_d_conv: 4,
+            vocab: 40,
+            moe: Some(moe(4, 2, 16)),
+            ..Config::default()
+        };
+        assert_checked(&cfg, "output.weight", &[48, 40]);
+        // Layer 0: KDA + dense lead.
+        assert_checked(&cfg, "blk.0.attn_q.weight", &[48, 32]);
+        assert_checked(&cfg, "blk.0.attn_k.weight", &[48, 32]);
+        assert_checked(&cfg, "blk.0.attn_v.weight", &[48, 32]);
+        assert_checked(&cfg, "blk.0.ssm_conv1d_q.weight", &[4, 1, 32]);
+        assert_checked(&cfg, "blk.0.ssm_f_a.weight", &[48, 32]);
+        assert_eq!(expected_weight_shape(&cfg, "blk.0.ssm_f_b.weight"), None);
+        assert_checked(&cfg, "blk.0.ssm_beta.weight", &[48, 4]);
+        assert_checked(&cfg, "blk.0.ssm_a", &[1, 4]);
+        assert_checked(&cfg, "blk.0.ssm_dt.bias", &[32]);
+        assert_checked(&cfg, "blk.0.ssm_g_a.weight", &[48, 32]);
+        assert_eq!(expected_weight_shape(&cfg, "blk.0.ssm_g_b.weight"), None);
+        assert_checked(&cfg, "blk.0.ssm_norm.weight", &[8]);
+        assert_checked(&cfg, "blk.0.attn_output.weight", &[32, 48]);
+        assert_checked(&cfg, "blk.0.ffn_gate.weight", &[48, 64]);
+        // Layer 1: Q-LoRA MLA + head-wise attn_gate + MoE + shared expert.
+        assert_checked(&cfg, "blk.1.attn_q_a.weight", &[48, 12]);
+        assert_checked(&cfg, "blk.1.attn_q_a_norm.weight", &[12]);
+        assert_checked(&cfg, "blk.1.attn_q_b.weight", &[12, 64]);
+        assert_checked(&cfg, "blk.1.attn_kv_a_mqa.weight", &[48, 12]);
+        assert_checked(&cfg, "blk.1.attn_kv_a_norm.weight", &[8]);
+        assert_checked(&cfg, "blk.1.attn_k_b.weight", &[12, 8, 4]);
+        assert_checked(&cfg, "blk.1.attn_v_b.weight", &[8, 10, 4]);
+        assert_checked(&cfg, "blk.1.attn_gate.weight", &[48, 4]);
+        assert_checked(&cfg, "blk.1.attn_output.weight", &[40, 48]);
+        assert_checked(&cfg, "blk.1.ffn_gate_shexp.weight", &[48, 32]);
+        // Trailing NextN layer is ignored.
         assert_eq!(expected_weight_shape(&cfg, "blk.2.attn_norm.weight"), None);
     }
 }

@@ -11,6 +11,9 @@ use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 #[path = "config_tests/bailingmoe2.rs"]
 mod bailingmoe2;
 
+#[path = "config_tests/bailingmoe3.rs"]
+mod bailingmoe3;
+
 #[path = "config_tests/bounds.rs"]
 mod bounds;
 

@@ -108,6 +108,7 @@ impl ArchCtx<'_> {
             lfm2_moe,
             cohere2_moe,
             bailingmoe2,
+            bailingmoe3,
             dots1,
             minicpm5_moe,
             afmoe,
@@ -156,6 +157,7 @@ impl ArchCtx<'_> {
             || lfm2_moe
             || cohere2_moe
             || bailingmoe2
+            || bailingmoe3
             || dots1
             || minicpm5_moe
             || afmoe
@@ -224,6 +226,7 @@ impl ArchCtx<'_> {
                 || hy_v4_flash
                 || lfm2_moe
                 || bailingmoe2
+                || bailingmoe3
                 || dots1
                 || minicpm5_moe
                 || afmoe
@@ -448,7 +451,7 @@ impl ArchCtx<'_> {
                     scale_raw as f32
                 };
                 (gating, norm, false, scale)
-            } else if bailingmoe2 {
+            } else if bailingmoe2 || bailingmoe3 {
                 let key = mk("expert_gating_func");
                 let gf = meta_u8(g, &key)?.with_context(|| format!("{key} missing"))?;
                 let gating = match gf {

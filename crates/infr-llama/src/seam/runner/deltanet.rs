@@ -341,25 +341,38 @@ pub(super) fn emit_kda(
             });
         }
     }
-    // Per-key-dim decay input `a = f_b(f_a(hn))` and mixing `beta = beta_proj(hn)`.
-    g.push(Op::Linear {
-        x: hn,
-        weight: kw.f_a,
-        dst: dn_rank,
-        m: batch as u32,
-        in_f: ne as u32,
-        out_f: kda_hd as u32,
-        w_off: 0,
-    });
-    g.push(Op::Linear {
-        x: dn_rank,
-        weight: kw.f_b,
-        dst: dn_abuf,
-        m: batch as u32,
-        in_f: kda_hd as u32,
-        out_f: kda_di as u32,
-        w_off: 0,
-    });
+    // Per-key-dim decay input `a = f_b(f_a(hn))` (or direct `f_a(hn)` on `bailingmoe3`) and
+    // mixing `beta = beta_proj(hn)`.
+    if let Some(f_b) = kw.f_b {
+        g.push(Op::Linear {
+            x: hn,
+            weight: kw.f_a,
+            dst: dn_rank,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: kda_hd as u32,
+            w_off: 0,
+        });
+        g.push(Op::Linear {
+            x: dn_rank,
+            weight: f_b,
+            dst: dn_abuf,
+            m: batch as u32,
+            in_f: kda_hd as u32,
+            out_f: kda_di as u32,
+            w_off: 0,
+        });
+    } else {
+        g.push(Op::Linear {
+            x: hn,
+            weight: kw.f_a,
+            dst: dn_abuf,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: kda_di as u32,
+            w_off: 0,
+        });
+    }
     g.push(Op::Linear {
         x: hn,
         weight: kw.beta,

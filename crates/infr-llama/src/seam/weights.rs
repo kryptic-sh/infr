@@ -216,17 +216,18 @@ pub(super) struct DeltaW {
     pub(super) out: TensorId,
 }
 
-/// Kimi Delta Attention (KDA) linear-attention mixer weights (`kimi-linear`): optional fused
-/// `attn_qkv` (`wk`/`wv` `None`) or split `attn_q`/`k`/`v`, packed f32 Q|K|V conv1d weights,
-/// low-rank decay projections `f_a`/`f_b` + `ssm_a` + `dt_bias`, mixing `beta`, low-rank output
-/// gate `g_a`/`g_b`, per-head `ssm_norm`, and `attn_output`.
+/// Kimi Delta Attention (KDA) linear-attention mixer weights (`kimi-linear`, `kimi-k3`,
+/// `glm5-next`, `bailingmoe3`): optional fused `attn_qkv` (`wk`/`wv` `None`) or split
+/// `attn_q`/`k`/`v`, packed f32 Q|K|V conv1d weights, decay projections `f_a` (and optional
+/// `f_b`) + `ssm_a` + `dt_bias`, mixing `beta`, output gate `g_a` (and optional `g_b`), per-head
+/// `ssm_norm`, and `attn_output`.
 pub(super) struct KdaW {
     pub(super) wq: TensorId,
     pub(super) wk: Option<TensorId>,
     pub(super) wv: Option<TensorId>,
     pub(super) conv1d: TensorId,
     pub(super) f_a: TensorId,
-    pub(super) f_b: TensorId,
+    pub(super) f_b: Option<TensorId>,
     pub(super) beta: TensorId,
     pub(super) ssm_a: TensorId,
     pub(super) dt_bias: TensorId,
@@ -263,8 +264,10 @@ pub(super) struct MlaW {
     pub(super) wo: TensorId,
     /// `hy_v4` `attn_sinks.weight` `[n_head]`, joining MLA softmax max and denominator.
     pub(super) sinks: Option<TensorId>,
-    /// `hy_v4` `attn_gate.weight` `[n_embd, n_head * v_head_dim]`, elementwise sigmoid gate.
+    /// `hy_v4` / `kimi-k3` `attn_gate.weight` `[n_embd, n_head * v_head_dim]`, elementwise sigmoid gate.
     pub(super) wqkv_gate: Option<TensorId>,
+    /// `bailingmoe3` `attn_gate.weight` `[n_embd, n_head]`, head-wise sigmoid gate (`Op::HeadGate`).
+    pub(super) head_gate: Option<TensorId>,
     /// `mistral-large4`: `attn_ssmax.weight` / `.bias` (`[n_head]`) for `Op::Ssmax` on Q.
     pub(super) attn_ssmax_s: Option<TensorId>,
     pub(super) attn_ssmax_b: Option<TensorId>,

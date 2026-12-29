@@ -1544,6 +1544,30 @@ fn kimi_linear_kv_row_elems_and_recurrent_state_split_kda_from_mla() {
 }
 
 #[test]
+fn bailingmoe3_kv_row_elems_and_recurrent_state_split_kda_from_mla() {
+    let cfg = Config {
+        bailingmoe3: true,
+        n_layer: 4,
+        n_head: 4,
+        kda_head_dim: 16,
+        kda_layers: vec![true, true, false, true],
+        ssm_d_conv: 4,
+        kv_lora_rank: 32,
+        qk_rope_dim: 16,
+        ..Default::default()
+    };
+    for l in [0, 1, 3] {
+        assert_eq!(super::kv_row_elems(&cfg, l), (0, 0));
+        assert_eq!(
+            cfg.recurrent_state_elems(l),
+            Some((3 * 3 * 64, 4 * 16 * 16))
+        );
+    }
+    assert_eq!(super::kv_row_elems(&cfg, 2), (48, 0));
+    assert_eq!(cfg.recurrent_state_elems(2), None);
+}
+
+#[test]
 fn glm5_next_kv_row_elems_and_kpool_comp_bufs_split_kda_full_and_shared_mla() {
     let cfg = Config {
         glm5_next: true,

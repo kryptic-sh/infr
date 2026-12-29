@@ -88,15 +88,48 @@ impl Uploader<'_> {
         Some((heads, c.head_dim, c.rope_dim))
     }
 
+    /// Whether `(name)` is a `bailingmoe3` MLA weight whose trailing rotary rows need a NEOX→NORM
+    /// permute when VL `rope.dimension_sections` switches `llama.cpp` to `LLAMA_ROPE_TYPE_MROPE`
+    /// (`(heads, nope_rows, rope_dim, in_f)`).
+    fn mrope_mla_tail_spec(&self, name: &str) -> Option<(usize, usize, usize, usize)> {
+        let c = self.cx.c;
+        if !(c.bailingmoe3 && c.rope_sections[0] > 0 && c.rope_sections[1] > 0) {
+            return None;
+        }
+        let l = layer_index(name)?;
+        if !c.is_mla_layer(l) {
+            return None;
+        }
+        let role = name.strip_prefix("blk.")?.split_once('.')?.1;
+        match role {
+            "attn_q.weight" if c.is_lite => {
+                Some((c.layer_n_head(l), c.head_k_mla, c.qk_rope_dim, c.n_embd))
+            }
+            "attn_q_b.weight" if !c.is_lite => Some((
+                c.layer_n_head(l),
+                c.head_k_mla,
+                c.qk_rope_dim,
+                c.q_lora_rank,
+            )),
+            "attn_kv_a_mqa.weight" => Some((1, c.kv_lora_rank, c.qk_rope_dim, c.n_embd)),
+            _ => None,
+        }
+    }
+
     fn needs_qk_permute(&self, name: &str) -> bool {
         let c = self.cx.c;
         self.qk_perm_spec(name).is_some()
+            || self.mrope_mla_tail_spec(name).is_some()
             || (c.permute_qk_neox
                 && layer_index(name).is_some()
                 && name.ends_with(".attn_qkv.weight"))
     }
 
     fn permute_weight_bytes(&self, name: &str, src: &[u8], dt: DType) -> AResult<Vec<u8>> {
+        if let Some((heads, nope, rd, in_f)) = self.mrope_mla_tail_spec(name) {
+            let row_b = infr_gguf::nbytes(dt, in_f);
+            return permute_neox_tail_rows(src, heads, nope, rd, row_b);
+        }
         let row_b = self.row_bytes(name, dt);
         if name.ends_with(".attn_qkv.weight")
             && let Some(l) = layer_index(name)
@@ -440,6 +473,35 @@ pub(in crate::seam::runner) fn permute_neox_rows(
             "NEOX row permute: rope_dim ({rd}) exceeds head_dim ({hd})"
         ));
     }
+    permute_neox_window(src, heads, 0, hd, rd, row_b)
+}
+
+/// Reorder each head's trailing `rd` rows (`nope..nope + rd`) from NEOX (rotate-half) order into
+/// NORM (interleaved) order while keeping the leading `nope` rows unchanged.
+fn permute_neox_tail_rows(
+    src: &[u8],
+    heads: usize,
+    nope: usize,
+    rd: usize,
+    row_b: usize,
+) -> AResult<Vec<u8>> {
+    permute_neox_window(src, heads, nope, nope + rd, rd, row_b)
+}
+
+fn permute_neox_window(
+    src: &[u8],
+    heads: usize,
+    off: usize,
+    hd: usize,
+    rd: usize,
+    row_b: usize,
+) -> AResult<Vec<u8>> {
+    if off + rd > hd {
+        return Err(anyhow!(
+            "NEOX row permute: window {off}..{} exceeds head_dim ({hd})",
+            off + rd
+        ));
+    }
     if !rd.is_multiple_of(2) {
         return Err(anyhow!("NEOX row permute: rope_dim ({rd}) must be even"));
     }
@@ -457,8 +519,9 @@ pub(in crate::seam::runner) fn permute_neox_rows(
     let mut out = vec![0u8; src.len()];
     for h in 0..heads {
         for j in 0..hd {
-            let sj = if j < rd {
-                if j % 2 == 0 { j / 2 } else { j / 2 + rd / 2 }
+            let sj = if j >= off && j < off + rd {
+                let r = j - off;
+                off + if r % 2 == 0 { r / 2 } else { r / 2 + rd / 2 }
             } else {
                 j
             };

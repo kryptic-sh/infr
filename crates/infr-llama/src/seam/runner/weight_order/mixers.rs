@@ -188,7 +188,7 @@ pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     up.wload_layer(l, "attn_k_b.weight")?;
     up.wload_layer(l, "attn_v_b.weight")?;
     up.wload_layer(l, "attn_output.weight")?;
-    if c.is_hy_v4_core() || (c.kimi_k3 && up.cx.has_attn_gate[l]) {
+    if c.is_hy_v4_core() || (c.kimi_k3 && up.cx.has_attn_gate[l]) || c.bailingmoe3 {
         up.wload_layer(l, "attn_gate.weight")?;
     }
     if c.mistral_large4 {
@@ -253,6 +253,7 @@ pub(super) fn declare_mla(d: &mut Declarer<'_>, l: usize) -> MlaW {
     let wv_b = d.wpush();
     let wo = d.wpush();
     let wqkv_gate = (c.is_hy_v4_core() || (c.kimi_k3 && d.cx.has_attn_gate[l])).then(|| d.wpush());
+    let head_gate = c.bailingmoe3.then(|| d.wpush());
     let (attn_ssmax_s, attn_ssmax_b) = if c.mistral_large4 {
         (Some(d.wpush()), Some(d.wpush()))
     } else {
@@ -333,6 +334,7 @@ pub(super) fn declare_mla(d: &mut Declarer<'_>, l: usize) -> MlaW {
         wo,
         sinks,
         wqkv_gate,
+        head_gate,
         attn_ssmax_s,
         attn_ssmax_b,
         indexer,
@@ -700,20 +702,44 @@ pub(super) fn upload_kda(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         conv_bytes,
         3 * part_elems,
     )?;
-    for name in [
-        "ssm_f_a.weight",
-        "ssm_f_b.weight",
-        "ssm_beta.weight",
-        "ssm_a",
-        "ssm_dt.bias",
-    ] {
-        up.wload_layer(l, name)?;
-    }
-    if c.kimi_k3 {
-        up.wload_layer(l, "ssm_g.weight")?;
-    } else {
+    if c.bailingmoe3 {
+        up.wload_layer(l, "ssm_f_a.weight")?;
+        up.wload_layer(l, "ssm_beta.weight")?;
+        let name = blk(l, "ssm_a");
+        let (bytes, dt, numel) = up.read(&[&name])?;
+        anyhow::ensure!(
+            dt == infr_core::tensor::DType::F32 && numel == c.n_head,
+            "{name}: expected {} f32 elements, got {numel} {dt:?}",
+            c.n_head
+        );
+        // `conversion/bailingmoe3.py` stores `+exp(A_log)` and `bailingmoe3.cpp` multiplies
+        // `gate * ssm_a` without a minus sign, whereas `Op::Kda` evaluates
+        // `lb * sigmoid((-a_coef) * z)`.
+        let raw = bytes.materialize();
+        let mut negated = Vec::with_capacity(raw.len());
+        for &chunk in raw.as_chunks::<4>().0 {
+            let v = f32::from_le_bytes(chunk);
+            negated.extend_from_slice(&(-v).to_le_bytes());
+        }
+        up.upload_owned(&name, infr_core::tensor::DType::F32, negated, numel)?;
+        up.wload_layer(l, "ssm_dt.bias")?;
         up.wload_layer(l, "ssm_g_a.weight")?;
-        up.wload_layer(l, "ssm_g_b.weight")?;
+    } else {
+        for name in [
+            "ssm_f_a.weight",
+            "ssm_f_b.weight",
+            "ssm_beta.weight",
+            "ssm_a",
+            "ssm_dt.bias",
+        ] {
+            up.wload_layer(l, name)?;
+        }
+        if c.kimi_k3 {
+            up.wload_layer(l, "ssm_g.weight")?;
+        } else {
+            up.wload_layer(l, "ssm_g_a.weight")?;
+            up.wload_layer(l, "ssm_g_b.weight")?;
+        }
     }
     for name in ["ssm_norm.weight", "attn_output.weight"] {
         up.wload_layer(l, name)?;
@@ -733,12 +759,12 @@ pub(super) fn declare_kda(d: &mut Declarer<'_>, l: usize) -> KdaW {
         wv,
         conv1d: d.wpush(),
         f_a: d.wpush(),
-        f_b: d.wpush(),
+        f_b: (!d.cx.c.bailingmoe3).then(|| d.wpush()),
         beta: d.wpush(),
         ssm_a: d.wpush(),
         dt_bias: d.wpush(),
         g_a: d.wpush(),
-        g_b: (!d.cx.c.kimi_k3).then(|| d.wpush()),
+        g_b: (!(d.cx.c.kimi_k3 || d.cx.c.bailingmoe3)).then(|| d.wpush()),
         ssm_norm: d.wpush(),
         out: d.wpush(),
     }

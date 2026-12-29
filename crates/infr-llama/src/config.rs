@@ -2,6 +2,7 @@
 //! getters derived from it. `config/parse.rs` reads it from the file.
 
 mod bailingmoe2;
+mod bailingmoe3;
 mod cohere2;
 mod deepseek;
 mod deepseek41;
@@ -375,6 +376,12 @@ pub struct Config {
     /// optional `exp_probs_b.bias`, ungated shared expert, and skipped trailing NextN blocks.
     /// `false` for every other arch.
     pub bailingmoe2: bool,
+    /// Ant Group / InclusionAI Ling 3.0 (`arch::BAILINGMOE3`): hybrid KDA recurrent layers
+    /// (full-rank `ssm_f_a`/`ssm_g_a`, positive `ssm_a` + `kda.gate_lower_bound`) interleaved with
+    /// NORM-RoPE absorbed MLA layers (optional `q_lora_rank`, head-wise `attn_gate`), dense lead +
+    /// routed MoE (`exp_probs_b.bias`) + ungated shared expert, optional tied `output.weight`, and
+    /// skipped trailing NextN blocks. `false` for every other arch.
+    pub bailingmoe3: bool,
     /// RedNote dots.llm1 (`arch::DOTS1`): MHA (`head_count_kv == head_count`), per-head pre-RoPE
     /// QK-norm, full-head NEOX RoPE, leading dense + routed MoE with optional `exp_probs_b.bias`,
     /// and ungated shared expert. `false` for every other arch.
@@ -958,22 +965,27 @@ impl Config {
     }
 
     /// Whether this model uses Kimi Delta Attention (KDA) recurrent layers (`kimi-linear`,
-    /// `kimi-k3`, `kimi-k31`, `glm5-next`).
+    /// `kimi-k3`, `kimi-k31`, `glm5-next`, `bailingmoe3`).
     pub fn is_kda(&self) -> bool {
-        self.kimi_linear || self.kimi_k3 || self.glm5_next
+        self.kimi_linear || self.kimi_k3 || self.glm5_next || self.bailingmoe3
     }
 
     /// Whether layer `il` is a Kimi Delta Attention (KDA) recurrent layer (`kimi-linear`,
-    /// `kimi-k3`, `kimi-k31`, `glm5-next`).
+    /// `kimi-k3`, `kimi-k31`, `glm5-next`, `bailingmoe3`).
     pub fn is_kda_layer(&self, il: usize) -> bool {
         self.is_kda() && self.kda_layers.get(il).copied().unwrap_or(false)
     }
 
     /// Whether this model carries absorbed MLA layers (`deepseek2`, `deepseek32`, `mistral4`,
     /// `glm-dsa`, `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`,
-    /// or `glm5-next`).
+    /// `glm5-next`, or `bailingmoe3`).
     pub fn has_mla(&self) -> bool {
-        self.deepseek2 || self.is_hy_v4_core() || self.kimi_linear || self.kimi_k3 || self.glm5_next
+        self.deepseek2
+            || self.is_hy_v4_core()
+            || self.kimi_linear
+            || self.kimi_k3
+            || self.glm5_next
+            || self.bailingmoe3
     }
 
     /// Whether trunk layer `il` is an absorbed MLA layer (as opposed to a recurrent layer on

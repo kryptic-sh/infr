@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Removed `kernels.vulkan.nc_fa` (`INFR_NC_FA`)** — replaced by the Vulkan
+  tuning parameter `attn_nc_fa.enabled` (`bool`, default `true`), controlling
+  the non-coopmat flash attention tier (`attn_nc_fa`) on devices without f16
+  cooperative matrices and bidirectional masks. Set
+  `INFR_TUNE=attn_nc_fa.enabled=false` (or `"attn_nc_fa.enabled" = false` under
+  `[kernels.vulkan.tune]`) to disable it and fall through to split-K or scalar
+  attention.
 - **`infr compare` self-describing output** — replaced `--json` with
   `--format md|json` (default `md`), moved `--standard` top-level metadata
   fields under `"run"`, and changed Markdown output to the 7-column device-page

@@ -800,6 +800,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **CPU 32-element activation outlier split (`Q8x32`)** — split spiky 32-element
+  activation blocks in `infr-cpu`'s `quantize_q8_32` across all 13 `blk32`
+  formats (`Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `IQ4_NL`, `MXFP4`, `NVFP4`,
+  `Q2_0`, `PQ2_0`, `Q1_0`, `PQ1_0`, `PTQ1_0`), preserving bit-identity and zero
+  overhead on normal-range rows while keeping precision on outlier blocks.
 - **Per-row quantized compressed KV dequant & bounded CPU indexer score
   buffers** — updated `infr-cpu`'s `attn_kv::comp_rows` to dequantize only the
   unique kept rows across all 12 KV formats (including TurboQuant rotated

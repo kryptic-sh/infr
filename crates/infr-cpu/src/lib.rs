@@ -69,14 +69,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use kernels::{
-    Dots, HiBatch, gated_act_row, vec_dot_hi, vec_dot_iq1m_batch, vec_dot_iq1s_batch,
-    vec_dot_iq2s_batch, vec_dot_iq2xs_batch, vec_dot_iq2xxs_batch, vec_dot_iq3s_batch,
-    vec_dot_iq3xxs_batch, vec_dot_iq4nl_32_batch, vec_dot_iq4xs_batch, vec_dot_mxfp4_32_batch,
-    vec_dot_nvfp4_batch, vec_dot_ptq1_0_batch, vec_dot_q1_0_batch, vec_dot_q2_0_batch,
-    vec_dot_q2k_batch, vec_dot_q3k_batch, vec_dot_q4_0_32_batch, vec_dot_q4_1_32_batch,
-    vec_dot_q4k_batch, vec_dot_q4k_batch2, vec_dot_q4k_batch8, vec_dot_q5_0_32_batch,
-    vec_dot_q5_1_32_batch, vec_dot_q5k_batch, vec_dot_q6k_batch, vec_dot_q8_0_32_batch,
-    vec_dot_q8_0_batch, vec_dot_q8_any, vec_dot_tq1_0_batch, vec_dot_tq2_0_batch,
+    Dots, HiBatch, HiBatch32, gated_act_row, vec_dot_hi, vec_dot_hi_32, vec_dot_iq1m_batch,
+    vec_dot_iq1s_batch, vec_dot_iq2s_batch, vec_dot_iq2xs_batch, vec_dot_iq2xxs_batch,
+    vec_dot_iq3s_batch, vec_dot_iq3xxs_batch, vec_dot_iq4nl_32_batch, vec_dot_iq4xs_batch,
+    vec_dot_mxfp4_32_batch, vec_dot_nvfp4_batch, vec_dot_ptq1_0_batch, vec_dot_q1_0_batch,
+    vec_dot_q2_0_batch, vec_dot_q2k_batch, vec_dot_q3k_batch, vec_dot_q4_0_32_batch,
+    vec_dot_q4_1_32_batch, vec_dot_q4k_batch, vec_dot_q4k_batch2, vec_dot_q4k_batch8,
+    vec_dot_q5_0_32_batch, vec_dot_q5_1_32_batch, vec_dot_q5k_batch, vec_dot_q6k_batch,
+    vec_dot_q8_0_32_batch, vec_dot_q8_0_batch, vec_dot_q8_any, vec_dot_tq1_0_batch,
+    vec_dot_tq2_0_batch,
 };
 use moe::{ActsKind, ExpertActs, expert_acts_kind, expert_gemm_range};
 use quant::{Q8, Q8x32, quantize_q8, quantize_q8_32};

@@ -23,6 +23,25 @@ pub const Q8_DTYPES: [DType; 16] = [
     DType::Tq1_0,
 ];
 
+/// Every weight format whose activations take the 32-element quantizer (`quantize_q8_32`), and
+/// so can meet a sparse part (`Q8x32::hi`). `Q8_0` takes it at widths that are not a multiple of
+/// 256 (e.g. 640).
+pub const Q8_32_DTYPES: [DType; 13] = [
+    DType::Q8_0,
+    DType::Q4_0,
+    DType::Q4_1,
+    DType::Q5_0,
+    DType::Q5_1,
+    DType::Iq4Nl,
+    DType::Mxfp4,
+    DType::Nvfp4,
+    DType::Q2_0,
+    DType::Pq2_0,
+    DType::Q1_0,
+    DType::Pq1_0,
+    DType::Ptq1_0,
+];
+
 /// `rows` weight rows of `in_f` in format `dt`: LCG payloads (every code pattern), each
 /// block's scales the format's own magnitudes times `scales[k]`, `k` cycling through the
 /// list block by block (`(b * 5 + b / 7) % len`) so neighbouring blocks differ.

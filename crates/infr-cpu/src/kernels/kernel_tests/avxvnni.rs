@@ -93,7 +93,12 @@ fn adversarial_q8x32s(in_f: usize, m: usize) -> Vec<Q8x32> {
                     bsum[b] += v as i32;
                 }
             }
-            Q8x32 { qs, d, bsum }
+            Q8x32 {
+                qs,
+                d,
+                bsum,
+                hi: Vec::new(),
+            }
         })
         .collect()
 }

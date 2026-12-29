@@ -285,7 +285,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The shipped DeepSeek V4-Flash file on the CPU: unchecked numbers, slow decode](dsv4-real-file-on-cpu.md)
 - [The EXL3 CPU path keeps a dense F16 copy of every weight](exl3-cpu-dense-copy.md)
 - [One thread per physical core is the default on Windows only](physical-core-threads-off-windows.md)
-- [The 32-element activation path is not split](q8-32-scale-split.md)
 
 ## Metal
 

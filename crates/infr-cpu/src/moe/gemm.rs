@@ -5,8 +5,9 @@ use super::{ActsKind, ExpertActs};
 use crate::dequant_row::dequant_dot_rows;
 use crate::f32_row;
 use crate::kernels::{
-    Dots, HiBatch, vec_dot_q4k_batch, vec_dot_q4k_batch8, vec_dot_q5_0_32_batch, vec_dot_q5k_batch,
-    vec_dot_q6k_batch, vec_dot_q8_0_32_batch, vec_dot_q8_0_batch, vec_dot_q32_batch8,
+    Dots, HiBatch, HiBatch32, vec_dot_q4k_batch, vec_dot_q4k_batch8, vec_dot_q5_0_32_batch,
+    vec_dot_q5k_batch, vec_dot_q6k_batch, vec_dot_q8_0_32_batch, vec_dot_q8_0_batch,
+    vec_dot_q32_batch8,
 };
 use crate::prefill::{Kernel, Shape, Tiling};
 #[cfg(target_arch = "x86_64")]
@@ -556,6 +557,11 @@ pub fn expert_gemm_range<const CAPPED: bool>(
             while o < o1 {
                 dot_col(o, &mut out_t[(o - o0) * count..(o - o0 + 1) * count]);
                 o += 1;
+            }
+            // The sparse activation parts, as every `Q8x32` route adds them (`vec_dot_hi_32`'s
+            // bits).
+            if let Some(hb) = HiBatch32::new(dt, in_f, q8s) {
+                hb.add_o_major(wbytes, bpr, o0, o1 - o0, out_t, count);
             }
             if blocked { held } else { ExpertRoute::Fixed }
         }

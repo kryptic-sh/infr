@@ -492,3 +492,121 @@ fn first_token_spikes_keep_the_rest_of_their_block() {
         "only {checked} dtypes take 256-element int8 activations"
     );
 }
+
+/// Same property as [`first_token_spikes_keep_the_rest_of_their_block`] for the 32-element
+/// activation path (`quantize_q8_32` / `Q8x32`: `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `IQ4_NL`, `MXFP4`,
+/// `NVFP4`, `Q2_0`, `PQ2_0`, `Q1_0`, `PQ1_0`, `PTQ1_0`, and non-256-multiple `Q8_0`): a spiked
+/// 32-element block splits cleanly so the rest of the block keeps its own precision (tighter than
+/// unsplit quantization), and row 0 of a multi-row prefill matches 1-row decode bit-identically.
+#[test]
+fn first_token_spikes_keep_the_rest_of_their_32_block() {
+    // 640 = 5 * 128: whole blocks for 32-, 64- and 128-element formats, and not a multiple of 256
+    // so Q8_0 exercises the 32-element path too.
+    let (in_f, out_f) = (640usize, 16usize);
+    let spikes = [(3usize, 310.0f32), (25, -185.0), (41, 95.0), (130, -240.0)];
+    let row0: Vec<f32> = (0..in_f)
+        .map(|i| {
+            spikes
+                .iter()
+                .find(|s| s.0 == i)
+                .map_or_else(|| uniform(0x5eed, i) * 0.5, |s| s.1)
+        })
+        .collect();
+    let rows: Vec<Vec<f32>> = std::iter::once(row0.clone())
+        .chain((1..4).map(|r| (0..in_f).map(|i| uniform(0x77 + r, i) * 0.5).collect()))
+        .collect();
+    let step: Vec<f64> = row0
+        .chunks(32)
+        .flat_map(|b| {
+            let kept = split_off(b);
+            let rest = (0..32)
+                .filter(|i| !kept.contains(i))
+                .fold(0f32, |m, i| m.max(b[i].abs()));
+            std::iter::repeat_n(rest as f64 / 127.0, 32)
+        })
+        .collect();
+    assert!(
+        !split_off(&row0[0..32]).is_empty()
+            && !split_off(&row0[32..64]).is_empty()
+            && !split_off(&row0[128..160]).is_empty(),
+        "the spikes do not split their 32-element blocks"
+    );
+    // Unsplit 32-block quantization of row0, to confirm the split actually improves accuracy.
+    let row0_unsplit: Vec<f32> = row0
+        .chunks(32)
+        .flat_map(|b| {
+            let amax = b.iter().fold(0f32, |m, &v| m.max(v.abs()));
+            let d = amax / 127.0;
+            let id = 1.0 / d;
+            b.iter()
+                .map(move |&v| (v * id).round().clamp(-127.0, 127.0) * d)
+        })
+        .collect();
+    let be = CpuBackend::new_with(Arc::new(Config::default()));
+    let mut checked = 0;
+    for &dt in WEIGHT_QUANTS {
+        if acts(dt, in_f, false) != Acts::Int8(32) {
+            continue;
+        }
+        let wbytes = weight(dt, in_f, out_f, 0x3d);
+        let wvals = infr_testkit::dequant_oracle(dt, &wbytes);
+        let wbuf = be
+            .alloc(wbytes.len(), BufferUsage::Weights)
+            .expect("alloc w");
+        be.upload(wbuf.as_ref(), &wbytes).expect("upload w");
+        let alone = LinearRun::new(&be, dt, 1, in_f, out_f).run(wbuf.as_ref(), &row0);
+        let batch =
+            LinearRun::new(&be, dt, rows.len(), in_f, out_f).run(wbuf.as_ref(), &rows.concat());
+        let mut unsplit_worse = 0usize;
+        for o in 0..out_f {
+            let w = &wvals[o * in_f..(o + 1) * in_f];
+            let exact: f64 = w
+                .iter()
+                .zip(&row0)
+                .map(|(&a, &b)| a as f64 * b as f64)
+                .sum();
+            let unsplit_dot: f64 = w
+                .iter()
+                .zip(&row0_unsplit)
+                .map(|(&a, &b)| a as f64 * b as f64)
+                .sum();
+            let mag: f64 = w
+                .iter()
+                .zip(&row0)
+                .map(|(&a, &b)| (a as f64 * b as f64).abs())
+                .sum();
+            let sigma = w
+                .iter()
+                .zip(&step)
+                .map(|(&a, &s)| (a as f64 * s).powi(2) / 12.0)
+                .sum::<f64>()
+                .sqrt();
+            let bound = 6.0 * sigma + 64.0 * f32::EPSILON as f64 * mag;
+            let got = batch[o];
+            let err = (got as f64 - exact).abs();
+            let unsplit_err = (unsplit_dot - exact).abs();
+            if unsplit_err > bound {
+                unsplit_worse += 1;
+            }
+            assert!(
+                err <= bound,
+                "{dt:?} o={o}: {got:e} vs exact {exact:e}: error {err:e} over {bound:e} (sigma {sigma:e})"
+            );
+            assert_eq!(
+                got.to_bits(),
+                alone[o].to_bits(),
+                "{dt:?} o={o}: row 0 of the prefill {got:e} != alone {:e}",
+                alone[o]
+            );
+        }
+        assert!(
+            unsplit_worse > 0,
+            "{dt:?}: unsplit error never exceeded the split bound"
+        );
+        checked += 1;
+    }
+    assert!(
+        checked >= 13,
+        "only {checked} dtypes take 32-element int8 activations at width {in_f}"
+    );
+}

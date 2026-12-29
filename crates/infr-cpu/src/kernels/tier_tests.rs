@@ -780,6 +780,67 @@ fn the_fast_sparse_dot_gives_the_one_row_kernels_bits() {
     assert_eq!(checked, Q8_DTYPES.len() * 2 * rows.len() * ROWS);
 }
 
+/// The 32-element sparse part's fast dot (`vec_dot_hi_32`) gives the bits of the batch kernels
+/// that define it (`vec_dot_hi_32_reference`) at every tier the host has, for every format that
+/// takes `Q8x32` activations: across every spike pattern (including 1-code, 2-code, last-block,
+/// last-index, multi-level, and overflow-scale patterns) and both finite and non-finite weight
+/// scales.
+#[test]
+fn the_blk32_fast_sparse_dot_gives_the_batch_kernels_bits() {
+    use crate::synth::{Q8_32_DTYPES, spike_patterns, spiky_row};
+    let host: Vec<SimdTier> = SimdTier::ALL
+        .into_iter()
+        .filter(|t| t.supported())
+        .collect();
+    // 640 = 5 * 128: whole blocks for 32-, 64- and 128-element formats, and not a multiple of 256
+    // so Q8_0 takes the 32-element path too.
+    let in_f = 640usize;
+    let rows: Vec<Q8x32> = (0..spike_patterns(in_f).len())
+        .map(|r| quantize_q8_32(&spiky_row(r, in_f)))
+        .collect();
+    let parts = || rows.iter().flat_map(|q| &q.hi);
+    assert!(
+        rows.iter().all(|q| !q.hi.is_empty()),
+        "a pattern did not split"
+    );
+    assert!(parts().any(|p| p.codes().len() == 2));
+    assert!(parts().any(|p| p.b == in_f / 32 - 1));
+    assert!(parts().any(|p| p.codes().iter().any(|c| c.0 == 31)));
+    assert!(
+        rows.iter()
+            .any(|q| q.hi.windows(2).any(|w| w[0].b == w[1].b))
+    );
+    let mut checked = 0usize;
+    for dt in Q8_32_DTYPES {
+        for (k, scales) in HI_SCALES.iter().enumerate() {
+            let w = crate::synth::synth_weights(dt, ROWS, in_f, 0x71 + k as u32, scales);
+            let bpr = w.len() / ROWS;
+            for (r, q8) in rows.iter().enumerate() {
+                for o in 0..ROWS {
+                    let row = &w[o * bpr..(o + 1) * bpr];
+                    let got = vec_dot_hi_32(dt, row, q8, in_f).to_bits();
+                    for &t in &host {
+                        let (want, _) =
+                            with_tier(t, || vec_dot_hi_32_reference::<true>(dt, row, q8, in_f));
+                        assert_eq!(
+                            got,
+                            want.to_bits(),
+                            "{dt:?} scales {k} pattern {r} weight row {o} at {}: fast {} \
+                             reference {want}",
+                            t.name(),
+                            f32::from_bits(got)
+                        );
+                    }
+                    let want = vec_dot_hi_32_reference::<false>(dt, row, q8, in_f);
+                    assert_eq!(got, want.to_bits(), "{dt:?} {k} {r} {o} uncapped");
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(checked, Q8_32_DTYPES.len() * 2 * rows.len() * ROWS);
+}
+
 /// The fast sparse dot against its reference at EVERY element position of a block, for every
 /// format that takes `Q8` activations and every tier: a one-code part at each of the 256
 /// positions, and two-code parts at the pairs that meet each 8-element boundary (the last

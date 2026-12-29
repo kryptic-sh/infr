@@ -240,6 +240,81 @@ fn expert_gemm_range_adds_the_reference_sparse_dot_bitwise() {
     assert!(split > 0, "no row split");
 }
 
+/// An expert bank's GEMM on `Q8x32` activations (`Q5_0`, and `Q8_0` at a non-256-multiple width)
+/// gives, on every element, the dense `blk32` kernel plus `vec_dot_hi_32_reference`, at bucket
+/// sizes 1, 2, 5 and 19 and an o-range starting past the first 8-row tile and ending in a partial
+/// one, on spiky rows.
+#[test]
+fn expert_gemm_range_blk32_adds_the_reference_sparse_dot_bitwise() {
+    use crate::kernels::{vec_dot_hi_32_reference, vec_dot_q5_0_32_batch, vec_dot_q8_0_32_batch};
+    use crate::quant::{Q8x32, quantize_q8_32};
+    use crate::synth::{spiky_row, synth_weights};
+    let (in_f, out_f) = (640usize, 28usize);
+    let mut split = 0usize;
+    for dt in [DType::Q5_0, DType::Q8_0] {
+        let w = synth_weights(dt, out_f, in_f, 0x4d, &[(1.0, 1.0), (-0.5, 2.0)]);
+        let bpr = w.len() / out_f;
+        for count in [1usize, 2, 5, 19] {
+            let q8s: Vec<Q8x32> = (0..count)
+                .map(|r| quantize_q8_32(&spiky_row(r, in_f)))
+                .collect();
+            let (o0, o1) = (8, out_f);
+            let mut out_t = vec![f32::NAN; (o1 - o0) * count];
+            expert_gemm_range::<false>(
+                &w,
+                dt,
+                in_f,
+                out_f,
+                &ExpertActs::Blk32(&q8s),
+                None,
+                ExpertBlocking::NONE,
+                PackedTile::T8,
+                o0,
+                o1,
+                &mut out_t,
+            );
+            for o in o0..o1 {
+                let row = &w[o * bpr..(o + 1) * bpr];
+                for (r, q8) in q8s.iter().enumerate() {
+                    let mut dense = [0f32; 1];
+                    match dt {
+                        DType::Q5_0 => {
+                            vec_dot_q5_0_32_batch::<false>(
+                                row,
+                                std::slice::from_ref(q8),
+                                in_f,
+                                &mut dense,
+                            );
+                        }
+                        DType::Q8_0 => {
+                            vec_dot_q8_0_32_batch::<false>(
+                                row,
+                                std::slice::from_ref(q8),
+                                in_f,
+                                &mut dense,
+                            );
+                        }
+                        _ => unreachable!(),
+                    }
+                    let want = if q8.hi.is_empty() {
+                        dense[0]
+                    } else {
+                        split += 1;
+                        dense[0] + vec_dot_hi_32_reference::<false>(dt, row, q8, in_f)
+                    };
+                    let got = out_t[(o - o0) * count + r];
+                    assert_eq!(
+                        got.to_bits(),
+                        want.to_bits(),
+                        "{dt:?} count={count} o={o} r={r}: got {got}, want {want}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(split > 0, "no row split");
+}
+
 /// An expert bank's K-quant GEMM gives the single-token kernel's bits for every bucket size
 /// and packed token tile, on both sides of each dtype's packed threshold
 /// (`packed_min_tokens`) — a bucket of one routed token is common — and for an o-range that

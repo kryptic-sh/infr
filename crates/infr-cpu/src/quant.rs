@@ -44,11 +44,11 @@ impl Q8 {
     }
 }
 
-/// One sparse part of a split block ([`Q8::hi`]): the one-block activation whose codes are
-/// [`Self::codes`] at their indices and zero everywhere else, on the scale [`Self::d`].
+/// One sparse part of a split block ([`Q8::hi`] or [`Q8x32::hi`]): the one-block activation whose
+/// codes are [`Self::codes`] at their indices and zero everywhere else, on the scale [`Self::d`].
 #[derive(Clone, Debug)]
 pub struct HiPart {
-    /// The 256-element block it adds to.
+    /// The block it adds to (256-element block for [`Q8`], 32-element block for [`Q8x32`]).
     pub(crate) b: usize,
     /// Its scale.
     pub(crate) d: f32,
@@ -72,6 +72,31 @@ impl HiPart {
             qs[i as usize] = q;
         }
         from_codes(qs, vec![self.d])
+    }
+
+    /// The part as a one-weight-block `Q8x32` over `qk` elements (`qk` a multiple of 32): the
+    /// 32-element sub-block `self.b % (qk / 32)` holds the part's codes, scale and block sum, and
+    /// any sibling sub-blocks of that weight block are zero. Used by `vec_dot_hi_32_reference`.
+    #[cfg(test)]
+    pub(crate) fn to_q8x32_in_block(&self, qk: usize) -> Q8x32 {
+        let subs = qk / 32;
+        let sub = self.b % subs;
+        let mut qs = vec![0i8; qk];
+        let mut d = vec![0f32; subs];
+        let mut bsum = vec![0i32; subs];
+        d[sub] = self.d;
+        let mut s = 0i32;
+        for &(i, q) in self.codes() {
+            qs[sub * 32 + i as usize] = q;
+            s += q as i32;
+        }
+        bsum[sub] = s;
+        Q8x32 {
+            qs,
+            d,
+            bsum,
+            hi: Vec::new(),
+        }
     }
 }
 
@@ -129,6 +154,15 @@ fn cannot_split(amax: f32, sum: f32) -> bool {
     sum.is_finite() && HI_RATIO as f64 * (sum as f64 - 2.0 * amax as f64) >= 254.25 * amax as f64
 }
 
+/// Same no-split bound as [`cannot_split`] for a 32-element block: the 30 magnitudes after the top
+/// two are at most `a3` each, so `HI_RATIO·(Σ − 2·a1) ≥ 30·a1` implies `HI_RATIO·a3 ≥ a1` (no
+/// split). The 32-term f32 sum overstates `Σ` by under `1.9e-6·32·a1`, so `30.25·a1` leaves a
+/// `0.25·a1` margin evaluated in f64.
+#[inline]
+fn cannot_split_32(amax: f32, sum: f32) -> bool {
+    sum.is_finite() && HI_RATIO as f64 * (sum as f64 - 2.0 * amax as f64) >= 30.25 * amax as f64
+}
+
 /// Quantize `blk` to codes in `q` on the scale `amax/127` (`amax` its [`block_max`]), returning
 /// the scale.
 #[inline]
@@ -143,6 +177,66 @@ fn quantize_block(blk: &[f32], amax: f32, q: &mut [i8]) -> f32 {
         *o = (v * id).round().clamp(-127.0, 127.0) as i8;
     }
     dd
+}
+
+/// Quantize a 32-element block `blk` to codes in `q` on `amax/127`, returning `(scale, bsum)`.
+#[inline]
+fn quantize_block_32(blk: &[f32], amax: f32, q: &mut [i8]) -> (f32, i32) {
+    let dd = amax / 127.0;
+    let id = 1.0 / dd;
+    if !(dd > 0.0 && id.is_finite()) {
+        q.fill(0);
+        return (0.0, 0);
+    }
+    let mut s = 0i32;
+    for (o, &v) in q.iter_mut().zip(blk) {
+        let qi = (v * id).round().clamp(-127.0, 127.0) as i8;
+        *o = qi;
+        s += qi as i32;
+    }
+    (dd, s)
+}
+
+/// Peel up to [`HI_LEVELS`] sparse parts off `dense` for the `kept` indices of block `b`, leaving
+/// their remainders in `dense` to be quantized with the rest of the block.
+fn split_levels(
+    blk: &[f32],
+    b: usize,
+    amax: f32,
+    kept: &[usize],
+    dense: &mut [f32],
+    hi: &mut Vec<HiPart>,
+) {
+    let rest = (0..blk.len())
+        .filter(|i| !kept.contains(i))
+        .fold(0f32, |m, i| m.max(blk[i].abs()));
+    for _ in 0..HI_LEVELS {
+        let a = kept.iter().fold(0f32, |m, &i| m.max(dense[i].abs()));
+        if !(a > rest && a > amax * f32::EPSILON && a.is_finite()) {
+            break;
+        }
+        let dh = a / 127.0;
+        let id = 1.0 / dh;
+        if !id.is_finite() {
+            break;
+        }
+        let mut part = HiPart {
+            b,
+            d: dh,
+            at: [(0, 0); HI_KEEP],
+            len: 0,
+        };
+        for &i in kept {
+            let q = (dense[i] * id).round().clamp(-127.0, 127.0) as i8;
+            dense[i] -= q as f32 * dh;
+            if q != 0 {
+                part.at[part.len as usize] = (i as u8, q);
+                part.len += 1;
+            }
+        }
+        part.at[..part.len as usize].sort_unstable_by_key(|&(i, _)| i);
+        hi.push(part);
+    }
 }
 
 /// The elements of a 256-element block that move to the sparse part, in magnitude order (lowest
@@ -210,36 +304,7 @@ pub fn quantize_q8(x: &[f32]) -> Q8 {
         // The split-off elements, quantized on their own scale level by level; what the last
         // level leaves of them stays in the dense block with the rest.
         let mut dense: [f32; 256] = blk.try_into().expect("a 256-element block");
-        let rest = (0..256)
-            .filter(|i| !kept.contains(i))
-            .fold(0f32, |m, i| m.max(blk[i].abs()));
-        for _ in 0..HI_LEVELS {
-            let a = kept.iter().fold(0f32, |m, &i| m.max(dense[i].abs()));
-            if !(a > rest && a > amax * f32::EPSILON && a.is_finite()) {
-                break;
-            }
-            let dh = a / 127.0;
-            let id = 1.0 / dh;
-            if !id.is_finite() {
-                break;
-            }
-            let mut part = HiPart {
-                b,
-                d: dh,
-                at: [(0, 0); HI_KEEP],
-                len: 0,
-            };
-            for &i in &kept {
-                let q = (dense[i] * id).round().clamp(-127.0, 127.0) as i8;
-                dense[i] -= q as f32 * dh;
-                if q != 0 {
-                    part.at[part.len as usize] = (i as u8, q);
-                    part.len += 1;
-                }
-            }
-            part.at[..part.len as usize].sort_unstable_by_key(|&(i, _)| i);
-            hi.push(part);
-        }
+        split_levels(blk, b, amax, &kept, &mut dense, &mut hi);
         d[b] = quantize_block(&dense, block_max(&dense), q);
     }
     Q8 {
@@ -297,15 +362,24 @@ pub fn hadd_i32_xmm(v: std::arch::x86_64::__m128i) -> i32 {
 /// Activation quantized to int8 per NATIVE 32-element block (mirrors [`Q8`] but without the
 /// 256-superblock grouping). `bsum` is `Σqs` per block — Q5_0's constant `-16` offset needs `Σx`,
 /// which `d[b] * bsum[b]` approximates the same way `Q8::bsums` does for the K-quant min term.
+///
+/// Outlier blocks split the same way [`Q8`] does ([`HI_KEEP`], [`HI_RATIO`], [`HI_LEVELS`]):
+/// split-off elements move to [`Self::hi`], and the dense codes take the scale of what is left.
+/// A block with nothing to split quantizes identically to the unsplit quantizer.
 #[derive(Clone)]
 pub struct Q8x32 {
     pub(crate) qs: Vec<i8>,
     pub(crate) d: Vec<f32>,
     pub(crate) bsum: Vec<i32>,
+    /// The sparse part, in 32-element block order: each [`HiPart`] adds up to [`HI_KEEP`] codes
+    /// on a scale of their own to one 32-element block (`p.b`, indices in `0..32`). Dotted against
+    /// the weight's matching block by [`crate::kernels::vec_dot_hi_32`].
+    pub(crate) hi: Vec<HiPart>,
 }
 
 impl Q8x32 {
-    /// The bytes a kernel streams from this row: its codes, scales and block sums.
+    /// The bytes a kernel streams from this row: its codes, scales and block sums. The sparse
+    /// part is left out, as in [`Q8::bytes`].
     pub(crate) fn bytes(&self) -> usize {
         self.qs.len() + 4 * (self.d.len() + self.bsum.len())
     }
@@ -317,24 +391,42 @@ pub fn quantize_q8_32(x: &[f32]) -> Q8x32 {
     let mut qs = vec![0i8; nb * 32];
     let mut d = vec![0f32; nb];
     let mut bsum = vec![0i32; nb];
+    let mut hi = Vec::new();
     for b in 0..nb {
         let blk = &x[b * 32..b * 32 + 32];
-        let amax = blk.iter().fold(0f32, |m, &v| m.max(v.abs()));
-        let dd = amax / 127.0;
-        let id = 1.0 / dd;
-        if !(dd > 0.0 && id.is_finite()) {
+        let q = &mut qs[b * 32..b * 32 + 32];
+        let (amax, sum) = block_max_sum(blk);
+        if cannot_split_32(amax, sum) {
+            (d[b], bsum[b]) = quantize_block_32(blk, amax, q);
             continue;
         }
-        d[b] = dd;
-        let mut s = 0i32;
-        for (i, &v) in blk.iter().enumerate() {
-            let q = (v * id).round().clamp(-127.0, 127.0) as i8;
-            qs[b * 32 + i] = q;
-            s += q as i32;
+        let kept = split_off(blk, amax);
+        if kept.is_empty() {
+            (d[b], bsum[b]) = quantize_block_32(blk, amax, q);
+            continue;
         }
-        bsum[b] = s;
+        let mut dense: [f32; 32] = blk.try_into().expect("a 32-element block");
+        split_levels(blk, b, amax, &kept, &mut dense, &mut hi);
+        (d[b], bsum[b]) = quantize_block_32(&dense, block_max(&dense), q);
     }
-    Q8x32 { qs, d, bsum }
+    Q8x32 { qs, d, bsum, hi }
+}
+
+/// The activation a `Q8x32` stands for: each element's dense code times its block scale, plus its
+/// codes in every sparse part times theirs, summed in [`Q8x32::hi`]'s order.
+pub fn dequantize_q8_32(q8: &Q8x32) -> Vec<f32> {
+    let mut x: Vec<f32> = q8
+        .qs
+        .iter()
+        .enumerate()
+        .map(|(i, &q)| q as f32 * q8.d[i / 32])
+        .collect();
+    for part in &q8.hi {
+        for &(i, q) in part.codes() {
+            x[part.b * 32 + i as usize] += q as f32 * part.d;
+        }
+    }
+    x
 }
 
 #[cfg(test)]
@@ -351,6 +443,24 @@ mod tests {
             d[b] = quantize_block(blk, block_max(blk), &mut qs[b * 256..b * 256 + 256]);
         }
         from_codes(qs, d)
+    }
+
+    /// The 32-element quantizer without the split, for verifying ordinary rows stay bit-identical.
+    fn quantize_q8_32_unsplit(x: &[f32]) -> Q8x32 {
+        let nb = x.len() / 32;
+        let mut qs = vec![0i8; nb * 32];
+        let mut d = vec![0f32; nb];
+        let mut bsum = vec![0i32; nb];
+        for b in 0..nb {
+            let blk = &x[b * 32..b * 32 + 32];
+            (d[b], bsum[b]) = quantize_block_32(blk, block_max(blk), &mut qs[b * 32..b * 32 + 32]);
+        }
+        Q8x32 {
+            qs,
+            d,
+            bsum,
+            hi: Vec::new(),
+        }
     }
 
     /// [`cannot_split`] never clears a block that splits: blocks at the edge of the bound (two
@@ -415,6 +525,59 @@ mod tests {
             (split.qs, split.d, split.bsums16),
             (unsplit.qs, unsplit.d, unsplit.bsums16)
         );
+
+        let (split32, unsplit32) = (quantize_q8_32(&x), quantize_q8_32_unsplit(&x));
+        assert!(split32.hi.is_empty());
+        assert_eq!(
+            (split32.qs, split32.d, split32.bsum),
+            (unsplit32.qs, unsplit32.d, unsplit32.bsum)
+        );
+    }
+
+    /// [`cannot_split_32`] never clears a 32-element block that splits: edge blocks a few ulps
+    /// either side of `HI_RATIO` times the other 30, from subnormal to near overflow, plus NaN,
+    /// infinity, and an ordinary block that it does clear.
+    #[test]
+    fn the_no_split_bound_32_never_clears_a_block_that_splits() {
+        let mut split = 0usize;
+        for a3 in [1e-42f32, 1e-30, 0.37, 1.0, 3.0e3, 1.0e35] {
+            for k in -6i32..=6 {
+                let a1 = HI_RATIO * a3 * (1.0 + k as f32 * f32::EPSILON);
+                for (i, j) in [(0usize, 1usize), (7, 31), (15, 16)] {
+                    for second in [a1, -a1, a3] {
+                        let mut blk = [a3; 32];
+                        for (n, v) in blk.iter_mut().enumerate() {
+                            if n % 3 == 1 {
+                                *v = -*v;
+                            }
+                        }
+                        blk[i] = a1;
+                        blk[j] = second;
+                        let amax = block_max(&blk);
+                        let (m, s) = block_max_sum(&blk);
+                        assert_eq!(m.to_bits(), amax.to_bits());
+                        let splits = !split_off(&blk, amax).is_empty();
+                        split += usize::from(splits);
+                        if cannot_split_32(m, s) {
+                            assert!(!splits, "a3 {a3:e} k {k} at {i},{j}: cleared a split");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(split > 0, "no edge block split");
+        let mut odd = [0.5f32; 32];
+        odd[3] = f32::NAN;
+        let (m, s) = block_max_sum(&odd);
+        assert!(!cannot_split_32(m, s), "a NaN element was cleared");
+        odd[3] = f32::INFINITY;
+        let (m, s) = block_max_sum(&odd);
+        assert!(!cannot_split_32(m, s), "an infinite element was cleared");
+        let ordinary: Vec<f32> = (0..32)
+            .map(|i| ((i * 37 % 101) as f32 - 50.0) / 7.0)
+            .collect();
+        let (m, s) = block_max_sum(&ordinary);
+        assert!(cannot_split_32(m, s), "an ordinary block was not cleared");
     }
 
     /// Tiny subnormal inputs whose `amax / 127.0` underflows to `0.0` or makes `1.0 / d` overflow
@@ -449,14 +612,29 @@ mod tests {
                 "tiny={tiny:e}"
             );
 
-            // 32-element quantizer.
+            // 32-element quantizer (both spiky and uniform subnormal blocks).
             let q32 = quantize_q8_32(&spiky);
+            assert!(q32.hi.is_empty(), "tiny={tiny:e}: unexpected sparse parts");
             assert!(
                 q32.d.iter().all(|&s| s == 0.0 && s.is_finite()),
                 "tiny={tiny:e}"
             );
             assert!(q32.qs.iter().all(|&q| q == 0), "tiny={tiny:e}");
             assert!(q32.bsum.iter().all(|&s| s == 0), "tiny={tiny:e}");
+            let dec32 = dequantize_q8_32(&q32);
+            assert!(
+                dec32.iter().all(|v| v.is_finite() && *v == 0.0),
+                "tiny={tiny:e}"
+            );
+
+            let q32u = quantize_q8_32(&uniform);
+            assert!(q32u.hi.is_empty(), "tiny={tiny:e}");
+            assert!(
+                q32u.d.iter().all(|&s| s == 0.0 && s.is_finite()),
+                "tiny={tiny:e}"
+            );
+            assert!(q32u.qs.iter().all(|&q| q == 0), "tiny={tiny:e}");
+            assert!(q32u.bsum.iter().all(|&s| s == 0), "tiny={tiny:e}");
         }
     }
 

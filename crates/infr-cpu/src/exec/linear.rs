@@ -204,6 +204,27 @@ impl CpuBackend {
             });
     }
 
+    /// Same as [`Self::add_hi`] for the 32-element activation path ([`Q8x32::hi`],
+    /// [`vec_dot_hi_32`]): no-op when no row has a sparse part.
+    fn add_hi_32(
+        &self,
+        dt: DType,
+        wbytes: &[u8],
+        bpr: usize,
+        in_f: usize,
+        q8s: &[Q8x32],
+        out: &mut [f32],
+    ) {
+        let Some(hb) = HiBatch32::new(dt, in_f, q8s) else {
+            return;
+        };
+        let m = q8s.len();
+        self.pool()
+            .for_chunks_mut(out, HI_ROWS * m, 1, &|c, block| {
+                hb.add_o_major(wbytes, bpr, c * HI_ROWS, block.len() / m, block, m);
+            });
+    }
+
     /// Record one `Op::Linear` for the test tap (`linear_tap`): the `rows` of its activation
     /// `l.xs` (`m × in_f`), its output `out` (`m × out_f`), and each row recomputed exactly from
     /// the weight rows `l.wbytes` (`l.bpr` bytes each, stored as `l.dt`).
@@ -221,15 +242,6 @@ impl CpuBackend {
         } = *l;
         // Each row as it is, and after a round trip through each production
         // activation quantizer.
-        let sim = |block| linear_tap::ActSim {
-            block,
-            keep: 0,
-            ratio: 0,
-            qmax: 127,
-            split: false,
-            sub: 0,
-            emax: 0,
-        };
         let variants: Vec<[Vec<f32>; 3]> = rows
             .iter()
             .map(|&r| {
@@ -237,7 +249,7 @@ impl CpuBackend {
                 [
                     x.to_vec(),
                     quant::dequantize_q8(&quantize_q8(x)),
-                    sim(32).round_trip(x),
+                    quant::dequantize_q8_32(&quantize_q8_32(x)),
                 ]
             })
             .collect();
@@ -895,7 +907,11 @@ impl CpuBackend {
             } else if let (Some(kernel), Some(q)) = (blk32, q8s32) {
                 let mut v = [0.0f32; 1];
                 kernel(row, q, in_f, &mut v);
-                v[0]
+                if q[0].hi.is_empty() {
+                    v[0]
+                } else {
+                    v[0] + vec_dot_hi_32(dt, row, &q[0], in_f)
+                }
             } else {
                 let xrow = &xs[..in_f];
                 match dt {
@@ -986,9 +1002,12 @@ impl CpuBackend {
             } else if !self.linear_rows::<CAPPED>(dt, in_f, q8s, &[], &row, &mut out_t) {
                 self.linear_per_row_batch::<CAPPED>(l, tiling, q8s, &mut out_t);
             }
-            // The sparse activation parts (empty `q8s` on the 32-block and float
-            // routes, so nothing runs there).
+            // The sparse activation parts (empty slice on routes that do not use that quantizer,
+            // so nothing runs there).
             self.add_hi(dt, wbytes, bpr, in_f, q8s, &mut out_t);
+            if let Some(q8s32) = q8_32_slice {
+                self.add_hi_32(dt, wbytes, bpr, in_f, q8s32, &mut out_t);
+            }
             self.transpose_o_major_add(&out_t, m, out_f, out, add);
             rc.give(out_t);
         }

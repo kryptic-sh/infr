@@ -538,6 +538,7 @@ mod block32;
 mod dots;
 mod fp4;
 mod hi;
+mod hi32;
 mod iq4xs;
 mod iquant;
 #[cfg(target_arch = "aarch64")]
@@ -557,6 +558,9 @@ pub use fp4::*;
 #[cfg(test)]
 pub use hi::vec_dot_hi_reference;
 pub use hi::{HiBatch, vec_dot_hi};
+#[cfg(test)]
+pub use hi32::vec_dot_hi_32_reference;
+pub use hi32::{HiBatch32, vec_dot_hi_32};
 pub use iq4xs::*;
 pub use iquant::*;
 pub use q2k::*;

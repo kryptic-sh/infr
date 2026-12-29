@@ -367,9 +367,9 @@ const SPLIT_FORMATS: [DType; 16] = [
     DType::Tq2_0,
 ];
 
-/// Outlier rows through every route that dots a `Q8`: one row, a small batch, and 19 rows (the
-/// tiles and, at AVX-512 VNNI, the packed GEMM). The 32-element quantizer (`Q4_0`, `Q5_0` here)
-/// does not split; its cases pin how it meets the same rows.
+/// Outlier rows through every route that dots a `Q8` (one row, a small batch, and 19 rows: the
+/// tiles and, at AVX-512 VNNI, the packed GEMM) and the 32-element quantizer (`Q4_0`, `Q5_0`),
+/// which splits its 32-element blocks by the same rule.
 fn spiky_linear_cases() -> Vec<Case> {
     let mut v = Vec::new();
     for dt in SPLIT_FORMATS {
@@ -2645,8 +2645,8 @@ const EXPECTED: &[(&str, u64)] = &[
     ("Linear spiky Tq2_0 m1 2048x20", 0x4e80f8113381b3e2),
     ("Linear spiky Tq2_0 m5 2048x20", 0xcf6b12c6b8bff7e4),
     ("Linear spiky Tq2_0 m19 2048x20", 0x852341c157b979ff),
-    ("Linear spiky Q4_0 m5 2048x20", 0x0d7f967eecaa70d3),
-    ("Linear spiky Q5_0 m5 2048x20", 0x135f583fad126509),
+    ("Linear spiky Q4_0 m5 2048x20", 0xf181a6b0696a2c5b),
+    ("Linear spiky Q5_0 m5 2048x20", 0x819334608ef82ad6),
     ("MoeFfn spiky Q4K rows 1", 0x4af77004ed01ec62),
     ("MoeFfn spiky Q4K rows 9", 0x3ebab35b901e370a),
     ("MoeFfn spiky Q6K rows 9", 0x1cc32f28e1efc6e5),

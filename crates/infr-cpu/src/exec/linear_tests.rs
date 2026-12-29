@@ -186,6 +186,63 @@ fn linear_routes_add_the_reference_sparse_dot_bitwise() {
     assert!(split > 0, "no row split");
 }
 
+/// Every `Op::Linear` route on `Q8x32` activations (one row, prefill batch, and Q5_0 decode-once)
+/// gives, on every element, the dense `blk32` kernel plus `vec_dot_hi_32_reference`, for every
+/// format that takes `Q8x32` activations (`Q8_0` at non-256-multiple width included), at 1, 2, 5
+/// and 19 rows, mixing spiky and ordinary rows.
+#[test]
+fn linear_blk32_routes_add_the_reference_sparse_dot_bitwise() {
+    use crate::kernels::vec_dot_hi_32_reference;
+    use crate::synth::{Q8_32_DTYPES, spiky_row, synth_weights};
+    let (in_f, out_f) = (640usize, 19usize);
+    let row = |r: usize| -> Vec<f32> {
+        if r % 4 == 3 {
+            (0..in_f)
+                .map(|i| ((i * 7 + r) % 23) as f32 / 9.0 - 1.2)
+                .collect()
+        } else {
+            spiky_row(r, in_f)
+        }
+    };
+    let mut split = 0usize;
+    for dt in Q8_32_DTYPES {
+        let kernel = blk32_batch::<false>(dt, in_f).expect("blk32 dtype");
+        let w = synth_weights(
+            dt,
+            out_f,
+            in_f,
+            0x8b,
+            &[(1.0, 1.0), (-0.5, 2.0), (3.0, 0.0)],
+        );
+        let bpr = w.len() / out_f;
+        for m in [1usize, 2, 5, 19] {
+            let xs: Vec<Vec<f32>> = (0..m).map(row).collect();
+            let got = run_linear(dt, &w, &xs.concat(), m, in_f, out_f);
+            for (r, x) in xs.iter().enumerate() {
+                let q8 = quantize_q8_32(x);
+                for o in 0..out_f {
+                    let wr = &w[o * bpr..(o + 1) * bpr];
+                    let mut dense = [0f32; 1];
+                    kernel(wr, std::slice::from_ref(&q8), in_f, &mut dense);
+                    let want = if q8.hi.is_empty() {
+                        dense[0]
+                    } else {
+                        split += 1;
+                        dense[0] + vec_dot_hi_32_reference::<false>(dt, wr, &q8, in_f)
+                    };
+                    let g = got[r * out_f + o];
+                    assert_eq!(
+                        g.to_bits(),
+                        want.to_bits(),
+                        "{dt:?} m={m} row {r} o={o}: got {g}, want {want}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(split > 0, "no row split");
+}
+
 /// Prefill `Op::Linear` on K-quant weights gives the single-token kernel's bits on every
 /// element, whichever route this host takes: the packed GEMM (AVX-512 VNNI) or the per-row
 /// batch kernels (any other CPU), and on both sides of each dtype's packed threshold

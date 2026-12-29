@@ -20,7 +20,23 @@ use anyhow::{Result as AResult, anyhow};
 pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     let ne = c.n_embd;
     match name {
-        "token_embd.weight" | "output.weight" => return Some(vec![ne, c.vocab]),
+        "token_embd.weight" => return Some(vec![ne, c.vocab]),
+        "output.weight" => {
+            return Some(vec![
+                ne,
+                if c.gemma_embedding2 {
+                    c.embed_out_dim()
+                } else {
+                    c.vocab
+                },
+            ]);
+        }
+        "dense_2.weight" if c.gemma_embedding && c.dense_2_feat_out > 0 => {
+            return Some(vec![ne, c.dense_2_feat_out]);
+        }
+        "dense_3.weight" if c.gemma_embedding && c.dense_3_feat_in > 0 => {
+            return Some(vec![c.dense_3_feat_in, ne]);
+        }
         "output_norm.weight" if !c.lfm2 && !c.nomic_bert => return Some(vec![ne]),
         "token_embd_norm.weight" if c.lfm2 => return Some(vec![ne]),
         "token_embd_norm.weight" | "token_embd_norm.bias" if c.nomic_bert => return Some(vec![ne]),
@@ -54,7 +70,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         }
         "per_layer_token_embd.scale" if c.qwen4_ple.is_some() => return Some(vec![1]),
         // gemma4 E2B / E4B top-level per-layer embedding tensors.
-        "per_layer_token_embd.weight" if c.n_embd_per_layer > 0 => {
+        "per_layer_token_embd.weight" if c.has_per_layer_tok_embd() => {
             return Some(vec![c.n_embd_per_layer * c.n_layer, c.vocab]);
         }
         "per_layer_model_proj.weight" if c.n_embd_per_layer > 0 => {
@@ -198,7 +214,8 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                     || c.nemotron_h
                     || c.granite_hybrid
                     || c.apertus
-                    || c.nomic_bert) =>
+                    || c.nomic_bert
+                    || c.llama_embed) =>
         {
             vec![ne]
         }
@@ -309,14 +326,26 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         }
         "ffn_up.weight" if dense_ffn => vec![ne, if c.plamo2 { 2 * nff } else { nff }],
         "ffn_down.weight" if dense_ffn => vec![nff, ne],
-        "ffn_gate.bias" if dense_ffn && (c.falcon_h1 || c.granite_hybrid) => vec![nff],
+        "ffn_gate.bias" if dense_ffn && (c.falcon_h1 || c.granite_hybrid || c.llama_embed) => {
+            vec![nff]
+        }
         "ffn_up.bias"
-            if dense_ffn && (c.nemotron_h || c.falcon_h1 || c.granite_hybrid || c.nomic_bert) =>
+            if dense_ffn
+                && (c.nemotron_h
+                    || c.falcon_h1
+                    || c.granite_hybrid
+                    || c.nomic_bert
+                    || c.llama_embed) =>
         {
             vec![nff]
         }
         "ffn_down.bias"
-            if dense_ffn && (c.nemotron_h || c.falcon_h1 || c.granite_hybrid || c.nomic_bert) =>
+            if dense_ffn
+                && (c.nemotron_h
+                    || c.falcon_h1
+                    || c.granite_hybrid
+                    || c.nomic_bert
+                    || c.llama_embed) =>
         {
             vec![ne]
         }
@@ -1923,5 +1952,63 @@ mod tests {
         assert_checked(&cfg, "blk.1.ffn_gate_shexp.weight", &[48, 32]);
         // Trailing NextN layer is ignored.
         assert_eq!(expected_weight_shape(&cfg, "blk.2.attn_norm.weight"), None);
+    }
+
+    #[test]
+    fn gemma_embed_and_llama_embed_shapes_are_checked() {
+        let ge = Config {
+            gemma_embedding: true,
+            n_layer: 1,
+            n_embd: 32,
+            n_ff: 64,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 16,
+            vocab: 64,
+            dense_2_feat_out: 48,
+            dense_3_feat_in: 48,
+            ..Config::default()
+        };
+        assert_checked(&ge, "dense_2.weight", &[32, 48]);
+        assert_checked(&ge, "dense_3.weight", &[48, 32]);
+        assert_checked(&ge, "output.weight", &[32, 64]);
+
+        let ge2 = Config {
+            gemma_embedding2: true,
+            gemma4: true,
+            n_layer: 1,
+            n_embd: 32,
+            n_embd_out: 24,
+            n_embd_per_layer: 16,
+            n_ff: 64,
+            n_head: 4,
+            n_kv: 1,
+            head_dim: 16,
+            vocab: 64,
+            ..Config::default()
+        };
+        assert_checked(&ge2, "output.weight", &[32, 24]);
+        assert_checked(&ge2, "per_layer_model_proj.weight", &[32, 16]);
+        assert_checked(&ge2, "per_layer_proj_norm.weight", &[16]);
+        assert_eq!(
+            expected_weight_shape(&ge2, "per_layer_token_embd.weight"),
+            None
+        );
+
+        let le = Config {
+            llama_embed: true,
+            n_layer: 1,
+            n_embd: 32,
+            n_ff: 64,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            vocab: 64,
+            ..Config::default()
+        };
+        assert_checked(&le, "blk.0.attn_output.bias", &[32]);
+        assert_checked(&le, "blk.0.ffn_gate.bias", &[64]);
+        assert_checked(&le, "blk.0.ffn_up.bias", &[64]);
+        assert_checked(&le, "blk.0.ffn_down.bias", &[32]);
     }
 }

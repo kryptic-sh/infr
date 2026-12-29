@@ -87,12 +87,6 @@ impl CpuBackend {
                 sk.len()
             );
         }
-        // Masking
-        let (window, canvas_lo) = match mask {
-            AttnMask::Causal => (0usize, None),
-            AttnMask::SlidingWindow(w) => (w, None),
-            AttnMask::Canvas { lo } => (0usize, Some(lo)),
-        };
         let hf = qkr / 2; // rope pair count
         let mla_freqs = (theta != 0.0).then(|| self.rope_freqs(theta, qkr));
         let ff = freq_factors.map(|f| vals[f.0 as usize].clone());
@@ -106,17 +100,7 @@ impl CpuBackend {
                 let ti = i / nh;
                 let h = i % nh;
                 let abs = pos as usize + ti;
-                let (lo, hi) = match canvas_lo {
-                    Some(clo) => (clo, kv_len),
-                    None => {
-                        let lo = if window > 0 && abs + 1 > window {
-                            abs + 1 - window
-                        } else {
-                            0
-                        };
-                        (lo, abs + 1)
-                    }
-                };
+                let (lo, hi) = super::attention::mask_bounds(mask, abs, kv_len);
                 let n_keys = hi - lo;
                 // Build q_full: absorb q_nope, rope q_pe.
                 let qhead_off = (ti * nh + h) * qhd;

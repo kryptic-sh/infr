@@ -570,6 +570,10 @@ pub struct WeightLayout {
     pub(super) exl3_sign_start: usize,
     /// Weight-list slot of each native EXL3 weight, in sign-vector order.
     pub(super) exl3_weights: Vec<usize>,
+    /// `gemma-embedding`: weight-list slot of optional `dense_2.weight`.
+    pub(super) dense_2: Option<usize>,
+    /// `gemma-embedding`: weight-list slot of optional `dense_3.weight`.
+    pub(super) dense_3: Option<usize>,
 }
 
 /// The upload-once half of a [`SeamKv`]: weight buffers + their declared (dtype, numel) specs and

@@ -449,9 +449,13 @@ pub fn check_attention(g: &Graph, op: &Op) -> Result<(), String> {
                 .into(),
         );
     }
-    if matches!(mask, AttnMask::Canvas { .. }) {
+    if matches!(
+        mask,
+        AttnMask::Canvas { .. } | AttnMask::BidirectionalSwa(_)
+    ) {
         return Err(
-            "Op::Attention comp: AttnMask::Canvas — compressed visibility is causal by definition"
+            "Op::Attention comp: AttnMask::Canvas / AttnMask::BidirectionalSwa — \
+             compressed visibility is causal by definition"
                 .into(),
         );
     }

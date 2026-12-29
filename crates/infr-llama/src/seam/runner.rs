@@ -430,11 +430,17 @@ pub fn generate_dense_backend_bound(
 ) -> AResult<(Vec<u32>, GenStats)> {
     let c = cfg;
     refuse_unimplemented_arch_on(c, be.name())?;
-    if c.nomic_bert && embed.is_none() {
+    if c.is_embedding_only() && embed.is_none() {
         let arch = if c.nomic_bert_moe {
             crate::arch::NOMIC_BERT_MOE
-        } else {
+        } else if c.nomic_bert {
             crate::arch::NOMIC_BERT
+        } else if c.gemma_embedding2 {
+            crate::arch::GEMMA_EMBEDDING2
+        } else if c.gemma_embedding {
+            crate::arch::GEMMA_EMBEDDING
+        } else {
+            crate::arch::LLAMA_EMBED
         };
         return Err(anyhow!(
             "arch={arch} is an embedding-only encoder without an LM head"

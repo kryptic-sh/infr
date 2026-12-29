@@ -552,6 +552,7 @@ pub fn kv_ring_wanted(cfg: &Config, ec: &EngineConfig) -> bool {
     };
     cfg.swa_window > 0
         && !cfg.diffusion_gemma
+        && !cfg.non_causal
         && ec.kv.ring
         && fmt_ok(ec.kv.type_k_specified, ec.kv.type_k)
         && (kv_v_follows_k(cfg) || fmt_ok(ec.kv.type_v_specified, ec.kv.type_v))
@@ -749,6 +750,11 @@ pub fn kv_ladder_fmts(cfg: &Config, ec: &EngineConfig, backend: &str) -> (DType,
     let align_ok = kv_row_align_ok(cfg);
     let blk_ok = backend_ok && align_ok;
     let turbo_ok = backend_ok && kv_turbo_align_ok(cfg);
+    let default_dt = if cfg.is_embedding_only() && backend == "cpu" {
+        DType::F32
+    } else {
+        DType::F16
+    };
     let side = |want: Option<DType>| match want {
         Some(dt @ (DType::Turbo2 | DType::Turbo3 | DType::Turbo4)) if turbo_ok => dt,
         Some(
@@ -761,7 +767,7 @@ pub fn kv_ladder_fmts(cfg: &Config, ec: &EngineConfig, backend: &str) -> (DType,
         ) if blk_ok => dt,
         Some(dt @ (DType::Bf16 | DType::F32)) if backend_ok => dt,
         Some(DType::F16) => DType::F16,
-        _ => DType::F16,
+        _ => default_dt,
     };
     let k = side(ec.kv.type_k);
     let v = kv_v_fmt(cfg, k, side(ec.kv.type_v));

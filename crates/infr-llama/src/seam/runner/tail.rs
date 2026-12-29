@@ -272,17 +272,45 @@ pub(super) fn emit_lm_head(
     } else {
         normed
     };
-    // Post-`output_norm` hidden-state tap (used by MTP `h_tap` and sequence embeddings). A plain
-    // Copy into a fresh Output so it never disturbs any downstream LM-head consumer.
+    // Post-`output_norm` hidden-state tap (used by MTP `h_tap` and sequence embeddings). For
+    // `gemma-embedding2`, `output.weight` (`w_lm`) projects from `n_embd` to `embed_out_dim`
+    // before pooling; everywhere else `h_out` is a plain Copy into a fresh Output.
     let h_out = if h_rows > 0 {
-        let ho = g.output(f32d(ne * h_rows));
-        g.push(Op::Copy {
-            src: lm_in,
-            src_off: ((tail_rows - h_rows) * ne) as u32,
-            dst: ho,
-            dst_off: 0,
-            n: (ne * h_rows) as u32,
-        });
+        let out_dim = c.embed_out_dim();
+        let ho = g.output(f32d(out_dim * h_rows));
+        if c.gemma_embedding2 {
+            let w_proj = w_lm.expect("gemma-embedding2 requires output.weight");
+            let src = if h_rows < tail_rows {
+                let sl = g.internal(f32_2d(h_rows, ne));
+                g.push(Op::Copy {
+                    src: lm_in,
+                    src_off: ((tail_rows - h_rows) * ne) as u32,
+                    dst: sl,
+                    dst_off: 0,
+                    n: (ne * h_rows) as u32,
+                });
+                sl
+            } else {
+                lm_in
+            };
+            g.push(Op::Linear {
+                x: src,
+                weight: w_proj,
+                dst: ho,
+                m: h_rows as u32,
+                in_f: ne as u32,
+                out_f: out_dim as u32,
+                w_off: 0,
+            });
+        } else {
+            g.push(Op::Copy {
+                src: lm_in,
+                src_off: ((tail_rows - h_rows) * ne) as u32,
+                dst: ho,
+                dst_off: 0,
+                n: (ne * h_rows) as u32,
+            });
+        }
         Some(ho)
     } else {
         None

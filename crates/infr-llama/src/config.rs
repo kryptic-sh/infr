@@ -13,6 +13,7 @@ mod ernie;
 mod falcon_h1;
 mod gemma;
 mod gemma3n;
+mod gemma_embed;
 mod glm5_next;
 mod glm_dsa;
 mod gpt_oss;
@@ -436,8 +437,26 @@ pub struct Config {
     /// Nomic BERT MoE (`arch::NOMIC_BERT_MOE`): interleaved ungated GELU dense FFN and ungated
     /// GELU softmax-routed MoE (`il % moe_every_n_layers == 1`). `false` for every other arch.
     pub nomic_bert_moe: bool,
+    /// Gemma Embedding (`arch::GEMMA_EMBEDDING`): Gemma 3 bidirectional encoder with optional
+    /// post-pooling `dense_2` / `dense_3` linear projection layers. `false` for every other arch.
+    pub gemma_embedding: bool,
+    /// Gemma Embedding 2 (`arch::GEMMA_EMBEDDING2`): Gemma 4 bidirectional encoder with per-layer
+    /// model projection (without `per_layer_token_embd.weight`) and `output.weight` projection to
+    /// `n_embd_out`. `false` for every other arch.
+    pub gemma_embedding2: bool,
+    /// Llama Embed (`arch::LLAMA_EMBED`): Llama-family embedding-only encoder (causal by default,
+    /// or non-causal bidirectional when `{arch}.attention.causal = false`). `false` for every
+    /// other arch.
+    pub llama_embed: bool,
+    /// `gemma-embedding2`: `{arch}.embedding_length_out` (`0` = default `n_embd`).
+    pub n_embd_out: usize,
+    /// `gemma-embedding`: `{arch}.dense_2_feat_out` (`0` = no `dense_2.weight`).
+    pub dense_2_feat_out: usize,
+    /// `gemma-embedding`: `{arch}.dense_3_feat_in` (`0` = no `dense_3.weight`).
+    pub dense_3_feat_in: usize,
     /// Non-causal bidirectional attention (`!attention.causal`): full sequence runs in one pass
-    /// with `AttnMask::Canvas { lo: 0 }` and no causal chunking / KV prefix reuse.
+    /// with `AttnMask::Canvas { lo: 0 }` (or `AttnMask::BidirectionalSwa` on SWA layers) and no
+    /// causal chunking / KV prefix reuse.
     pub non_causal: bool,
     /// Vocabulary token-type count (`tokenizer.ggml.token_type_count`), required > 0 on
     /// `nomic-bert` / `nomic-bert-moe`.
@@ -862,14 +881,36 @@ pub struct Config {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Config {
     /// The pooling strategy used when computing embeddings: the GGUF's `<arch>.pooling_type`
-    /// when declared, defaulting to [`PoolingType::Mean`] for `nomic-bert` / `nomic-bert-moe`
-    /// encoders and [`PoolingType::Last`] for causal decoders that omit it.
+    /// when declared, defaulting to [`PoolingType::Mean`] for non-causal bidirectional encoders
+    /// and [`PoolingType::Last`] for causal models that omit it.
     pub fn effective_pooling_type(&self) -> PoolingType {
-        self.pooling_type.unwrap_or(if self.nomic_bert {
+        self.pooling_type.unwrap_or(if self.non_causal {
             PoolingType::Mean
         } else {
             PoolingType::Last
         })
+    }
+
+    /// Whether this architecture is an embedding-only encoder without a generative LM head.
+    pub fn is_embedding_only(&self) -> bool {
+        self.nomic_bert || self.gemma_embedding || self.gemma_embedding2 || self.llama_embed
+    }
+
+    /// Whether this model carries a host/device-gathered `per_layer_token_embd.weight` table.
+    /// `gemma-embedding2` projects per-layer inputs from `per_layer_model_proj.weight` alone and
+    /// has no token table.
+    pub fn has_per_layer_tok_embd(&self) -> bool {
+        self.n_embd_per_layer > 0 && !self.gemma_embedding2
+    }
+
+    /// Output hidden dimension written by `h_out` before post-pooling dense projections (`n_embd`
+    /// everywhere except `gemma-embedding2` when `{arch}.embedding_length_out > 0`).
+    pub fn embed_out_dim(&self) -> usize {
+        if self.gemma_embedding2 && self.n_embd_out > 0 {
+            self.n_embd_out
+        } else {
+            self.n_embd
+        }
     }
 
     /// Whether `id` is an end-of-generation token for this model: in [`Config::eos_ids`] or equal
@@ -1222,6 +1263,7 @@ impl Config {
     /// ring KV cache (`swa_window > 0` or any SWA layer), or DiffusionGemma.
     pub fn can_truncate_to_depth(&self) -> bool {
         !self.has_unrewindable_state()
+            && !self.non_causal
             && self.swa_window == 0
             && !self.swa_layers.iter().any(|&swa| swa)
             && !self.diffusion_gemma

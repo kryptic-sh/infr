@@ -200,6 +200,9 @@ struct Uploader<'a> {
     native_names: Vec<String>,
     /// The `wspecs` slot of each native EXL3 weight, in `native_names` order.
     exl3_weights: Vec<usize>,
+    /// `gemma-embedding`: optional `dense_2.weight` / `dense_3.weight` slots.
+    dense_2: Option<usize>,
+    dense_3: Option<usize>,
 }
 
 impl<'a> Uploader<'a> {
@@ -214,6 +217,8 @@ impl<'a> Uploader<'a> {
             layer_has_epb: vec![false; cx.c.n_layer],
             native_names: Vec::new(),
             exl3_weights: Vec::new(),
+            dense_2: None,
+            dense_3: None,
         })
     }
 
@@ -342,6 +347,8 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
             layers: layer_slots,
             exl3_sign_start,
             exl3_weights: up.exl3_weights,
+            dense_2: up.dense_2,
+            dense_3: up.dense_3,
         },
         layer_has_epb: up.layer_has_epb,
     })

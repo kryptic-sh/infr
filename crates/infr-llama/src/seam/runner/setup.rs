@@ -54,8 +54,9 @@ pub(super) fn model_dims(c: &Config) -> ModelDims {
     let act = c
         .ffn_act
         .expect("`Config::from_gguf` sets the FFN activation");
-    // gemma4 E2B (gemma3n): per-layer input embeddings + KV-layer sharing.
-    let e2b = c.n_embd_per_layer > 0;
+    // gemma4 E2B (gemma3n): per-layer token embeddings (`has_per_layer_tok_embd()`);
+    // `gemma-embedding2` has `n_embd_per_layer > 0` via projection alone (no token table).
+    let e2b = c.has_per_layer_tok_embd();
     let npl = c.n_embd_per_layer;
     ModelDims {
         ne,

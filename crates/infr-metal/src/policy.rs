@@ -243,8 +243,11 @@ pub fn static_walk_live_positions(
                 }
                 // A causal or sliding window is measured from the overridden `pos`; a canvas
                 // window's `lo` is a baked position.
-                if matches!(mask, AttnMask::Canvas { .. }) {
-                    return Err("a canvas Attention's window starts at a baked position");
+                if matches!(
+                    mask,
+                    AttnMask::Canvas { .. } | AttnMask::BidirectionalSwa(_)
+                ) {
+                    return Err("a bidirectional Attention's window is incompatible with replay");
                 }
                 // The score bias is `[rows, kv_len]` at the baked length (`TopkMask` makes it).
                 // Sinks are a per-head weight and read no position.

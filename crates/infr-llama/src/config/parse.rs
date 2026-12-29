@@ -76,13 +76,16 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::DOTS3NOTE
         | crate::arch::MINICPM5_MOE
         | crate::arch::NOMIC_BERT
-        | crate::arch::NOMIC_BERT_MOE => false,
+        | crate::arch::NOMIC_BERT_MOE
+        | crate::arch::LLAMA_EMBED => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
         | crate::arch::GEMMA3N
         | crate::arch::GEMMA4
         | crate::arch::DIFFUSION_GEMMA
+        | crate::arch::GEMMA_EMBEDDING
+        | crate::arch::GEMMA_EMBEDDING2
         | crate::arch::LFM2
         | crate::arch::LFM2MOE
         | crate::arch::LFM3
@@ -187,6 +190,9 @@ pub(super) struct ArchCtx<'a> {
     pub(super) apertus: bool,
     pub(super) nomic_bert: bool,
     pub(super) nomic_bert_moe: bool,
+    pub(super) gemma_embedding: bool,
+    pub(super) gemma_embedding2: bool,
+    pub(super) llama_embed: bool,
     pub(super) mistral3: bool,
 }
 
@@ -237,12 +243,13 @@ impl<'a> ArchCtx<'a> {
         let ernie4_5_moe = arch == crate::arch::ERNIE4_5_MOE;
         let diffusion_gemma = arch == crate::arch::DIFFUSION_GEMMA;
         let gemma3n = arch == crate::arch::GEMMA3N;
-        // diffusion-gemma's backbone IS gemma4's (heterogeneous per-layer dims, V-norm,
-        // freq_factors, softcap) verbatim — see docs/models/diffusion-gemma.md — so it folds into the same
-        // gate as every other gemma4-shared parse below. `diffusion_gemma` gates only what's
-        // actually different (dual FFN, canvas/mask fields, encoder-scalar tensor name).
-        let gemma4 = arch == crate::arch::GEMMA4 || diffusion_gemma;
-        let gemma = arch == crate::arch::GEMMA3 || gemma4 || gemma3n;
+        let gemma_embedding = arch == crate::arch::GEMMA_EMBEDDING;
+        let gemma_embedding2 = arch == crate::arch::GEMMA_EMBEDDING2;
+        let llama_embed = arch == crate::arch::LLAMA_EMBED;
+        // diffusion-gemma and gemma-embedding2 share gemma4's backbone (heterogeneous per-layer
+        // dims, V-norm, attention scale = 1.0, per-layer residual projection).
+        let gemma4 = arch == crate::arch::GEMMA4 || diffusion_gemma || gemma_embedding2;
+        let gemma = arch == crate::arch::GEMMA3 || gemma4 || gemma3n || gemma_embedding;
         // gemma4 MoE (26B-A4B): the same gemma4 backbone with a routed-expert FFN — structurally
         // identical to diffusion-gemma's dual FFN (dense GeGLU ∥ 128-expert MoE, fused `gate_up_exps`
         // + per-expert `down_exps` scale + router-input rmsnorm/scale, summed), minus the diffusion
@@ -365,6 +372,9 @@ impl<'a> ArchCtx<'a> {
             apertus,
             nomic_bert,
             nomic_bert_moe,
+            gemma_embedding,
+            gemma_embedding2,
+            llama_embed,
             mistral3,
         })
     }

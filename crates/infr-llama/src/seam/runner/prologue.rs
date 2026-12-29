@@ -156,7 +156,7 @@ fn emit_per_layer_input(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<TensorId>
     // the model_proj GEMV + RMSNorm + combine). `hidden` here is already the scaled token
     // embedding (`emb = token_embd[tok] * embed_scale`), so it is the `emb` that `model_proj` dots
     // against.
-    if let (Some(mp_w), Some(pn_w), Some(pl_tok_in)) = (mp_w, pn_w, pl_tok_in) {
+    if let (Some(mp_w), Some(pn_w)) = (mp_w, pn_w) {
         let nlnpl = c.n_layer * npl;
         let acc = g.internal(f32_2d(batch, nlnpl));
         g.push(Op::Linear {
@@ -183,20 +183,24 @@ fn emit_per_layer_input(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<TensorId>
             dim: npl as u32,
             eps,
         });
-        let ipl = g.internal(f32d(batch * nlnpl));
-        g.push(Op::Add {
-            a: normed,
-            b: pl_tok_in,
-            dst: ipl,
-            n: (batch * nlnpl) as u32,
-        });
-        g.push(Op::Scale {
-            x: ipl,
-            dst: ipl,
-            s: 1.0 / 2f32.sqrt(),
-            n: (batch * nlnpl) as u32,
-        });
-        Some(ipl)
+        if let Some(pl_tok_in) = pl_tok_in {
+            let ipl = g.internal(f32d(batch * nlnpl));
+            g.push(Op::Add {
+                a: normed,
+                b: pl_tok_in,
+                dst: ipl,
+                n: (batch * nlnpl) as u32,
+            });
+            g.push(Op::Scale {
+                x: ipl,
+                dst: ipl,
+                s: 1.0 / 2f32.sqrt(),
+                n: (batch * nlnpl) as u32,
+            });
+            Some(ipl)
+        } else {
+            Some(normed)
+        }
     } else {
         None
     }

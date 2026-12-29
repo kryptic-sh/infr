@@ -529,3 +529,100 @@ fn msa_attention_attends_only_selected_causal_blocks_per_kv_head() {
     );
     assert!((got[3] - 2.0).abs() < 1e-6, "got[3]={}", got[3]);
 }
+
+#[test]
+fn bidirectional_swa_attends_symmetric_window() {
+    let be = CpuBackend::new();
+    let (rows, kv_len, nh, nkv, hd, pos) = (5usize, 7usize, 4usize, 2usize, 4usize, 1usize);
+    let q: Vec<f32> = (0..rows * nh * hd)
+        .map(|i| ((i * 19) % 37) as f32 * 0.05 - 0.8)
+        .collect();
+    let ks: Vec<f32> = (0..kv_len * nkv * hd)
+        .map(|i| ((i * 23 + 3) % 41) as f32 * 0.05 - 0.9)
+        .collect();
+    let vs: Vec<f32> = (0..kv_len * nkv * hd)
+        .map(|i| ((i * 29 + 7) % 43) as f32 * 0.06 - 1.1)
+        .collect();
+    let scale = 1.0 / (hd as f32).sqrt();
+
+    for window in [3usize, 4usize] {
+        let mut g = Graph::new();
+        let qi = g.input(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+        let ki = g.input(TensorDesc::new(vec![kv_len, nkv * hd], DType::F32));
+        let vi = g.input(TensorDesc::new(vec![kv_len, nkv * hd], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+        g.push(Op::Attention {
+            q: qi,
+            k_cache: ki,
+            v_cache: vi,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale,
+            mask: AttnMask::BidirectionalSwa(window),
+            pos: pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let plan = be.compile(&g).expect("compile");
+        let up = |xs: &[f32]| {
+            let b = be.alloc(xs.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(xs)).unwrap();
+            b
+        };
+        let (qb, kb, vb) = (up(&q), up(&ks), up(&vs));
+        let ob = be.alloc(rows * nh * hd * 4, BufferUsage::Readback).unwrap();
+        let mut b = Bindings::new();
+        b.bind(qi, qb.as_ref())
+            .bind(ki, kb.as_ref())
+            .bind(vi, vb.as_ref())
+            .bind(dst, ob.as_ref());
+        be.execute(plan.as_ref(), &b).expect("execute");
+        let mut got = vec![0f32; rows * nh * hd];
+        be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut got))
+            .unwrap();
+
+        let half = window / 2;
+        let group = nh / nkv;
+        for ti in 0..rows {
+            let abs = pos + ti;
+            let lo = abs.saturating_sub(half);
+            let hi = (abs + half + 1).min(kv_len);
+            for h in 0..nh {
+                let kvh = h / group;
+                let qrow = &q[(ti * nh + h) * hd..][..hd];
+                let mut scores = Vec::with_capacity(hi - lo);
+                let mut mx = f64::NEG_INFINITY;
+                for j in lo..hi {
+                    let krow = &ks[(j * nkv + kvh) * hd..][..hd];
+                    let dot: f64 = qrow
+                        .iter()
+                        .zip(krow)
+                        .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                        .sum();
+                    let s = dot * f64::from(scale);
+                    mx = mx.max(s);
+                    scores.push(s);
+                }
+                let exps: Vec<f64> = scores.into_iter().map(|s| (s - mx).exp()).collect();
+                let sum: f64 = exps.iter().sum();
+                for d in 0..hd {
+                    let mut ref_v = 0.0f64;
+                    for (jj, &e) in exps.iter().enumerate() {
+                        let j = lo + jj;
+                        ref_v += (e / sum) * f64::from(vs[(j * nkv + kvh) * hd + d]);
+                    }
+                    let g_v = got[(ti * nh + h) * hd + d];
+                    assert!(
+                        (f64::from(g_v) - ref_v).abs() < 1e-6,
+                        "w={window} ti={ti} h={h} d={d}: got={g_v} ref={ref_v}"
+                    );
+                }
+            }
+        }
+    }
+}

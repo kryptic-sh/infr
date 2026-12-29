@@ -57,8 +57,8 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         }
         let window = match mask {
             AttnMask::SlidingWindow(w) => *w,
-            // `check_attention` refused a canvas mask.
-            AttnMask::Causal | AttnMask::Canvas { .. } => 0,
+            // `check_attention` refused Canvas/BidirectionalSwa.
+            AttnMask::Causal | AttnMask::Canvas { .. } | AttnMask::BidirectionalSwa(_) => 0,
         };
         let sk = sinks.map(r).transpose()?;
         let cb = c.bias.map(r).transpose()?;
@@ -123,11 +123,11 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         let window = match mask {
             AttnMask::Causal => 0,
             AttnMask::SlidingWindow(w) => *w,
-            AttnMask::Canvas { .. } => {
+            AttnMask::Canvas { .. } | AttnMask::BidirectionalSwa(_) => {
                 return Err(be(
-                    "vulkan adapter: Op::Attention with sinks/key_bias under \
-                     AttnMask::Canvas has no kernel — the scalar path carries no \
-                     bidirectional `lo`",
+                    "vulkan adapter: Op::Attention with sinks/key_bias under a \
+                     bidirectional mask has no kernel — the scalar path carries no \
+                     bidirectional bounds",
                 ));
             }
         };
@@ -634,7 +634,9 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         let window = match mask {
             AttnMask::Causal => 0,
             AttnMask::SlidingWindow(w) => *w,
-            AttnMask::Canvas { .. } => unreachable!("nonfa_ok excludes Canvas"),
+            AttnMask::Canvas { .. } | AttnMask::BidirectionalSwa(_) => {
+                unreachable!("nonfa_ok excludes bidirectional masks")
+            }
         };
         // Pooled scores scratch [nh, mpad, kv_pad], f32 (f16 on the `nonfa_f16` route;
         // the softmax overwrites it with f16 P) + split-K PV partials (≤8 splits) f32
@@ -698,7 +700,9 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         let window = match mask {
             AttnMask::Causal => 0,
             AttnMask::SlidingWindow(w) => *w,
-            AttnMask::Canvas { .. } => unreachable!("nc_fa_ok excludes Canvas"),
+            AttnMask::Canvas { .. } | AttnMask::BidirectionalSwa(_) => {
+                unreachable!("nc_fa_ok excludes bidirectional masks")
+            }
         };
         let kcb = match &kc_key {
             Some(k) => pool[k].as_ref(),
@@ -775,7 +779,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         let window = match mask {
             AttnMask::Causal => 0,
             AttnMask::SlidingWindow(w) => *w,
-            AttnMask::Canvas { .. } => 0,
+            AttnMask::Canvas { .. } | AttnMask::BidirectionalSwa(_) => 0,
         };
         let n_chunks = span.div_ceil(chunk);
         // Scratch scales with rows (rows*nh partial planes); rows==1 keeps the old
@@ -900,11 +904,10 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         let window = match mask {
             AttnMask::Causal => 0,
             AttnMask::SlidingWindow(w) => *w,
-            AttnMask::Canvas { .. } => {
+            AttnMask::Canvas { .. } | AttnMask::BidirectionalSwa(_) => {
                 return Err(be(
-                    "vulkan adapter: AttnMask::Canvas requires the split-K attention \
-                         path (split_ok) — the scalar attn_kv fallback doesn't carry \
-                         a bidirectional `lo` override",
+                    "vulkan adapter: bidirectional AttnMask requires the split-K attention \
+                         path (Canvas) or CPU (BidirectionalSwa)",
                 ));
             }
         };

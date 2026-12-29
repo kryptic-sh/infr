@@ -1077,6 +1077,8 @@ pub(super) fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMa
             0
         };
         AttnMask::Canvas { lo }
+    } else if c.non_causal && swa {
+        AttnMask::BidirectionalSwa(c.swa_window)
     } else if c.non_causal {
         AttnMask::Canvas { lo: 0 }
     } else if swa {

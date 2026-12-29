@@ -33,10 +33,8 @@ struct Attend<'a> {
     pos: usize,
     /// The cache's rows: position `j` lives at row `j % cap_rows`.
     cap_rows: usize,
-    /// The sliding window's span, 0 for none.
-    window: usize,
-    /// A bidirectional mask's first key.
-    canvas_lo: Option<usize>,
+    /// Attention masking mode.
+    mask: AttnMask,
     cs: Option<&'a CompKeys<'a>>,
     /// One sink logit per head.
     sk: Option<&'a [f32]>,
@@ -54,8 +52,7 @@ impl Attend<'_> {
             nh,
             hd,
             pos,
-            window,
-            canvas_lo,
+            mask,
             group,
             ..
         } = *self;
@@ -64,19 +61,7 @@ impl Attend<'_> {
         let kvh = h / group;
         let qb = (ti * nh + h) * hd;
         let abs = pos + ti; // absolute position of this query
-        let (lo, hi) = match canvas_lo {
-            // bidirectional: every row attends the same fixed [lo, kv_len).
-            Some(clo) => (clo, kv_len),
-            // causal (± SWA): [lo, abs] — SWA clips lo to abs-window+1.
-            None => {
-                let lo = if window > 0 && abs + 1 > window {
-                    abs + 1 - window
-                } else {
-                    0
-                };
-                (lo, abs + 1)
-            }
-        };
+        let (lo, hi) = mask_bounds(mask, abs, kv_len);
         let n_keys = hi - lo;
         // The compressed keys that can carry weight, scored after the raw ones in
         // the same buffer so one max, one denominator and one weighted sum cover
@@ -235,6 +220,25 @@ impl Attend<'_> {
     fn comp_row(&self, j: u32, kvh: usize) -> &[f32] {
         let seg = &self.cs.expect("n_comp > 0 implies comp").0;
         seg.row(j, kvh, self.hd, self.nkv)
+    }
+}
+
+/// Key range `[lo, hi)` attended by a query at absolute position `abs` over `kv_len` keys.
+#[inline(always)]
+pub(super) fn mask_bounds(mask: AttnMask, abs: usize, kv_len: usize) -> (usize, usize) {
+    match mask {
+        AttnMask::Causal => (0, abs + 1),
+        AttnMask::SlidingWindow(w) => {
+            let lo = if w > 0 && abs + 1 > w { abs + 1 - w } else { 0 };
+            (lo, abs + 1)
+        }
+        AttnMask::Canvas { lo } => (lo, kv_len),
+        AttnMask::BidirectionalSwa(w) => {
+            let half = w / 2;
+            let lo = abs.saturating_sub(half);
+            let hi = (abs + half + 1).min(kv_len);
+            (lo.min(hi), hi)
+        }
     }
 }
 
@@ -397,15 +401,6 @@ impl CpuBackend {
             )));
         }
         let group = nh / nkv;
-        // `Causal`/`SlidingWindow` clip the causal END at `abs+1` (per-row, from
-        // `pos`); `Canvas` (DiffusionGemma denoise — see `AttnMask::Canvas`'s doc)
-        // ignores `pos` entirely and gives every row the SAME fixed bidirectional
-        // range `[lo, kv_len)`.
-        let (window, canvas_lo) = match mask {
-            AttnMask::Causal => (0usize, None),
-            AttnMask::SlidingWindow(w) => (w, None),
-            AttnMask::Canvas { lo } => (0usize, Some(lo)),
-        };
         let mut out = rc.for_overwrite(rows * nh * hd);
         let attend = Attend {
             dots,
@@ -421,8 +416,7 @@ impl CpuBackend {
             scale,
             pos: pos as usize,
             cap_rows,
-            window,
-            canvas_lo,
+            mask,
             cs: cs.as_ref(),
             sk: sk.as_ref().map(|w| w.as_slice()),
             kbias: kbias.as_deref(),
@@ -520,6 +514,17 @@ impl CpuBackend {
         assert_eq!(out.len(), rows * nh * hd);
         let outp = pool::SendPtr::new(out.as_mut_ptr());
         if attn.needs_rows() {
+            let (window, canvas_lo) = match a.mask {
+                AttnMask::Causal => (0usize, None),
+                AttnMask::SlidingWindow(w) => (w, None),
+                AttnMask::Canvas { lo } => (0usize, Some(lo)),
+                AttnMask::BidirectionalSwa(_) => {
+                    return Err(self.refuse(format!(
+                        "cpu backend: emulation: op {op_idx}: AttnMask::BidirectionalSwa \
+                         has no GPU kernel to emulate"
+                    )));
+                }
+            };
             let geometry = attn_emu::Geometry {
                 qs: a.qs,
                 ks: a.ks.f32(),
@@ -532,8 +537,8 @@ impl CpuBackend {
                 scale: a.scale,
                 pos: a.pos,
                 cap_rows: a.cap_rows,
-                window: a.window,
-                canvas_lo: a.canvas_lo,
+                window,
+                canvas_lo,
                 extras: a.cs.is_some() || a.sk.is_some() || a.kbias.is_some(),
             };
             attn.attend(self.pool(), a.dots, &geometry, out)

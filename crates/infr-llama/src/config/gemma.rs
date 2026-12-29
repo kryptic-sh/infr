@@ -314,9 +314,14 @@ impl ArchCtx<'_> {
     /// gemma4's `(final_softcap, n_embd_per_layer, n_layer_kv_from_start)`; `(0.0, 0, n_layer)` on
     /// every other arch.
     pub(super) fn gemma4_keys(&self, n_layer: usize) -> Result<(f32, usize, usize)> {
-        let Self { g, gemma4, .. } = *self;
+        let Self {
+            g,
+            gemma4,
+            gemma_embedding2,
+            ..
+        } = *self;
         let mk = |k: &str| self.mk(k);
-        let final_softcap = if gemma4 {
+        let final_softcap = if gemma4 && !gemma_embedding2 {
             meta_f64(g, &mk("final_logit_softcapping"))?.unwrap_or(0.0) as f32
         } else {
             0.0
@@ -326,7 +331,7 @@ impl ArchCtx<'_> {
         } else {
             0
         };
-        let n_layer_kv_from_start = if gemma4 {
+        let n_layer_kv_from_start = if gemma4 && !gemma_embedding2 {
             let key = mk("attention.shared_kv_layers");
             let shared = meta_u64(g, &key)?.unwrap_or(0) as usize;
             let own = n_layer.saturating_sub(shared);

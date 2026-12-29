@@ -1,16 +1,19 @@
 //! Full-sequence single-pass non-causal forward for bidirectional embedding encoders
-//! (`nomic-bert`, `nomic-bert-moe`): embeds all `prompt.len()` tokens together under
-//! `AttnMask::Canvas { lo: 0 }`, reads post-layer-stack hidden states via `h_out`, pools, and
-//! L2-normalizes.
+//! (`nomic-bert`, `nomic-bert-moe`, `gemma-embedding`, `gemma-embedding2`, and non-causal
+//! `llama-embed`): embeds all `prompt.len()` tokens together under bidirectional masks, reads
+//! post-layer-stack hidden states via `h_out`, pools, optionally projects through `dense_2` /
+//! `dense_3` (`gemma-embedding`), and L2-normalizes.
 
 use super::build::{BuildArgs, BuildCx, build_graph};
 use super::embed::EmbedAccum;
-use super::{SessionBufs, bind_layer_io, upload_step_inputs};
+use super::{SessionBufs, bind_layer_io, f32d, upload_step_inputs};
 use crate::seam::TokenEmbd;
 use crate::seam::job::EmbedTap;
-use crate::{Config, GenStats};
+use crate::{Config, GenStats, l2_normalize};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, BufferUsage};
+use infr_core::graph::{Graph, Op};
+use infr_core::tensor::TensorDesc;
 
 pub(super) struct EmbedNonCausalCtx<'a> {
     pub(super) be: &'a dyn Backend,
@@ -48,6 +51,7 @@ pub(super) fn embed_non_causal(cx: EmbedNonCausalCtx<'_>) -> AResult<(Vec<u32>, 
         hidden_vals.extend(token_embd[base..base + ne].iter().map(|&x| x * scale));
     }
     let positions: Vec<i32> = (0..m as i32).collect();
+    let out_dim = c.embed_out_dim();
     let hidden_buf = be
         .alloc(m * ne * 4, BufferUsage::Staging)
         .map_err(|e| anyhow!("{e}"))?;
@@ -55,7 +59,7 @@ pub(super) fn embed_non_causal(cx: EmbedNonCausalCtx<'_>) -> AResult<(Vec<u32>, 
         .alloc(m * 4, BufferUsage::Staging)
         .map_err(|e| anyhow!("{e}"))?;
     let h_buf = be
-        .alloc(m * ne * 4, BufferUsage::Readback)
+        .alloc(m * out_dim * 4, BufferUsage::Readback)
         .map_err(|e| anyhow!("{e}"))?;
     be.upload(hidden_buf.as_ref(), bytemuck::cast_slice(&hidden_vals))
         .map_err(|e| anyhow!("{e}"))?;
@@ -95,14 +99,22 @@ pub(super) fn embed_non_causal(cx: EmbedNonCausalCtx<'_>) -> AResult<(Vec<u32>, 
 
     let t0 = std::time::Instant::now();
     be.execute(plan.as_ref(), &eb)?;
-    let mut h_rows = vec![0.0f32; m * ne];
+    let mut h_rows = vec![0.0f32; m * out_dim];
     be.download(h_buf.as_ref(), bytemuck::cast_slice_mut(&mut h_rows))
         .map_err(|e| anyhow!("{e}"))?;
     let prompt_secs = t0.elapsed().as_secs_f64();
 
-    let mut accum = EmbedAccum::new(tap.pooling, ne, m)?;
+    let mut accum = EmbedAccum::new(tap.pooling, out_dim, m)?;
     accum.push_rows(&h_rows, 0);
-    *tap.out = accum.finish();
+    let mut pooled = if c.gemma_embedding
+        && (build.layout.dense_2.is_some() || build.layout.dense_3.is_some())
+    {
+        apply_dense_out(be, c, &bufs, build, accum.finish_unnormalized())?
+    } else {
+        accum.finish_unnormalized()
+    };
+    l2_normalize(&mut pooled);
+    *tap.out = pooled;
 
     cached.clear();
     *written_end = 0;
@@ -122,4 +134,73 @@ pub(super) fn embed_non_causal(cx: EmbedNonCausalCtx<'_>) -> AResult<(Vec<u32>, 
             decode_chain_allowed: None,
         },
     ))
+}
+
+/// Apply `gemma-embedding`'s post-pooling `dense_2` / `dense_3` linear projection layers before L2
+/// normalization, matching `llama_graph_context::build_dense_out`.
+fn apply_dense_out(
+    be: &dyn Backend,
+    c: &Config,
+    bufs: &SessionBufs<'_>,
+    build: &BuildCx<'_>,
+    pooled: Vec<f32>,
+) -> AResult<Vec<f32>> {
+    let mut g = Graph::new();
+    let x_in = g.input(f32d(pooled.len()));
+    let mut cur = x_in;
+    let mut cur_dim = pooled.len();
+    let mut weight_binds = Vec::new();
+
+    let stages = [
+        (build.layout.dense_2, c.dense_2_feat_out),
+        (build.layout.dense_3, c.n_embd),
+    ];
+    let last_stage = if build.layout.dense_3.is_some() { 1 } else { 0 };
+    for (idx, (slot_opt, out_dim)) in stages.into_iter().enumerate() {
+        let Some(slot) = slot_opt else {
+            continue;
+        };
+        let (dt, numel) = build.wspecs[slot];
+        let w = g.weight(TensorDesc::new(vec![numel], dt));
+        let dst = if idx == last_stage {
+            g.output(f32d(out_dim))
+        } else {
+            g.internal(f32d(out_dim))
+        };
+        g.push(Op::Linear {
+            x: cur,
+            weight: w,
+            dst,
+            m: 1,
+            in_f: cur_dim as u32,
+            out_f: out_dim as u32,
+            w_off: 0,
+        });
+        weight_binds.push((w, slot));
+        cur = dst;
+        cur_dim = out_dim;
+    }
+
+    let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;
+    let in_buf = be
+        .alloc(pooled.len() * 4, BufferUsage::Staging)
+        .map_err(|e| anyhow!("{e}"))?;
+    let out_buf = be
+        .alloc(cur_dim * 4, BufferUsage::Readback)
+        .map_err(|e| anyhow!("{e}"))?;
+    be.upload(in_buf.as_ref(), bytemuck::cast_slice(&pooled))
+        .map_err(|e| anyhow!("{e}"))?;
+
+    let mut b = Bindings::new();
+    b.bind(x_in, in_buf.as_ref());
+    for (w_id, slot) in weight_binds {
+        b.bind(w_id, bufs.wbufs[slot].as_ref());
+    }
+    b.bind(cur, out_buf.as_ref());
+    be.execute(plan.as_ref(), &b)?;
+
+    let mut out = vec![0.0f32; cur_dim];
+    be.download(out_buf.as_ref(), bytemuck::cast_slice_mut(&mut out))
+        .map_err(|e| anyhow!("{e}"))?;
+    Ok(out)
 }

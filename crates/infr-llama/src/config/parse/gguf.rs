@@ -16,6 +16,7 @@ use super::super::dots3note::{
 use super::super::ernie::ernie4_5_moe_tensors;
 use super::super::falcon_h1::falcon_h1_checks;
 use super::super::gemma::gemma3_linear_factor;
+use super::super::gemma_embed::gemma_embed_checks;
 use super::super::gemma3n::{
     GEMMA3N_FINAL_SOFTCAP, GEMMA3N_LAUREL_RANK, GEMMA3N_N_ALTUP, GEMMA3N_N_EMBD_ALTUP,
     GEMMA3N_N_LAYER_KV_FROM_START, GEMMA3N_N_LAYER_SPARSITY, GEMMA3N_SPARSITY_STD_MUL,
@@ -176,6 +177,9 @@ impl Config {
             apertus,
             nomic_bert,
             nomic_bert_moe,
+            gemma_embedding,
+            gemma_embedding2,
+            llama_embed,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -872,7 +876,36 @@ impl Config {
             granite_hybrid && !meta_bool(g, &mk("rope.scaling.finetuned"))?.unwrap_or(true);
         let qkv_bias = qkv_projection_biases(g, &arch, n_layer, attn_mask.as_deref())?;
         let attn_output_bias = attn_output_biases(g, &arch, n_layer)?;
-        let non_causal = nomic_bert;
+        let non_causal = nomic_bert
+            || gemma_embedding
+            || gemma_embedding2
+            || (llama_embed && !meta_bool(g, &mk("attention.causal"))?.unwrap_or(true));
+        let n_embd_out = if gemma_embedding2 {
+            cx.opt_number("embedding_length_out")?
+        } else {
+            0
+        };
+        let (dense_2_feat_out, dense_3_feat_in) = if gemma_embedding {
+            let d2_in = cx.opt_number("dense_2_feat_in")?;
+            let d2_out = cx.opt_number("dense_2_feat_out")?;
+            let d3_in = cx.opt_number("dense_3_feat_in")?;
+            let d3_out = cx.opt_number("dense_3_feat_out")?;
+            if d2_in != 0 && d2_in != n_embd {
+                bail!(
+                    "{} = {d2_in} must equal embedding_length ({n_embd})",
+                    mk("dense_2_feat_in")
+                );
+            }
+            if d3_out != 0 && d3_out != n_embd {
+                bail!(
+                    "{} = {d3_out} must equal embedding_length ({n_embd})",
+                    mk("dense_3_feat_out")
+                );
+            }
+            (d2_out, d3_in)
+        } else {
+            (0, 0)
+        };
         let pooling_type = match meta_u64(g, &mk("pooling_type"))? {
             None => None,
             Some(0) => Some(PoolingType::None),
@@ -919,9 +952,10 @@ impl Config {
             attn_output_bias,
             permute_qk_neox,
             rope_freq_factors: arch == crate::arch::LLAMA
+                || arch == crate::arch::LLAMA_EMBED
                 || cx.mistral3
                 || llama4
-                || gemma4
+                || (gemma4 && !gemma_embedding2)
                 || lfm3
                 || step35
                 || mistral_large4
@@ -1003,6 +1037,12 @@ impl Config {
             apertus,
             nomic_bert,
             nomic_bert_moe,
+            gemma_embedding,
+            gemma_embedding2,
+            llama_embed,
+            n_embd_out,
+            dense_2_feat_out,
+            dense_3_feat_in,
             non_causal,
             n_token_types,
             moe_every_n_layers,
@@ -1221,6 +1261,9 @@ impl Config {
         }
         if nomic_bert {
             nomic_bert_checks(g, &cfg)?;
+        }
+        if gemma_embedding || gemma_embedding2 || llama_embed {
+            gemma_embed_checks(g, &cfg)?;
         }
         if gemma3n {
             gemma3n_checks(g, &cfg)?;

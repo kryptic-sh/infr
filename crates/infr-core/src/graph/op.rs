@@ -18,6 +18,11 @@ pub enum AttnMask {
     /// `lo` from the prompt length `P` and the layer's SWA window; this variant only carries the
     /// already-resolved value.
     Canvas { lo: usize },
+    /// Bidirectional symmetric sliding-window attention (e.g. `gemma-embedding` and
+    /// `gemma-embedding2` SWA layers, matching llama.cpp's `LLAMA_SWA_TYPE_SYMMETRIC` with
+    /// `causal_attn = false`): query row at absolute position `abs` attends keys in
+    /// `[abs.saturating_sub(w / 2), (abs + w / 2 + 1).min(kv_len))`.
+    BidirectionalSwa(usize),
 }
 
 /// The slope of [`Activation::SwigluOai`]'s sigmoid.

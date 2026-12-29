@@ -453,6 +453,25 @@ pub const NOMIC_BERT: &str = "nomic-bert";
 /// `ffn_down_exps`, `norm_w = false`). Runs on CPU only.
 /// `llama.cpp: src/models/nomic-bert-moe.cpp`.
 pub const NOMIC_BERT_MOE: &str = "nomic-bert-moe";
+/// Gemma Embedding (`gemma-embedding`, e.g. EmbeddingGemma-300M): Gemma 3 bidirectional encoder
+/// (`LLAMA_SWA_TYPE_SYMMETRIC` with `causal_attn = false`, `attention_scale = 1 / sqrt(head_dim)`,
+/// pre-RoPE Q/K RMSNorm + NEOX RoPE, dual RoPE base `rope.freq_base_swa`, GeGLU FFN, sandwich
+/// norms), optional `dense_2.weight` / `dense_3.weight` post-pooling projection layers, and no
+/// LM head. Runs on CPU only. `llama.cpp: src/models/gemma-embedding.cpp`.
+pub const GEMMA_EMBEDDING: &str = "gemma-embedding";
+/// Gemma Embedding 2 (`gemma-embedding2`): Gemma 4 bidirectional encoder
+/// (`LLAMA_SWA_TYPE_SYMMETRIC` with `causal_attn = false`, `attention_scale = 1.0`, weightless
+/// per-head V-norm, heterogeneous SWA head/RoPE dims, sandwich norms, GeGLU FFN, per-layer
+/// residual projections without `per_layer_token_embd`, `blk.*.layer_output_scale.weight`), and
+/// required `output.weight` projecting `[n_embd, n_embd_out]`. Runs on CPU only.
+/// `llama.cpp: src/models/gemma-embedding2.cpp`.
+pub const GEMMA_EMBEDDING2: &str = "gemma-embedding2";
+/// Llama Embed (`llama-embed`): Llama-family embedding-only encoder (`llama_model_llama::graph<true>`
+/// without `t_logits`), supporting either causal (`attention.causal = true` / omitted) or
+/// bidirectional non-causal (`attention.causal = false`) attention, optional fused or split QKV
+/// with optional biases, optional `attn_output.bias` / `ffn_*.bias` / `rope_freqs.weight`, and
+/// unused optional `output.weight`. Runs on CPU only. `llama.cpp: src/models/llama-embed.cpp`.
+pub const LLAMA_EMBED: &str = "llama-embed";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -470,8 +489,9 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
         | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
         | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | DOTS3NOTE
-        | MINICPM5_MOE | AFMOE | MELLUM | APERTUS | NOMIC_BERT => Activation::Silu,
-        GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA | NOMIC_BERT_MOE => Activation::Gelu,
+        | MINICPM5_MOE | AFMOE | MELLUM | APERTUS | NOMIC_BERT | LLAMA_EMBED => Activation::Silu,
+        GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA | NOMIC_BERT_MOE | GEMMA_EMBEDDING
+        | GEMMA_EMBEDDING2 => Activation::Gelu,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
         KIMI_K3 | KIMI_K31 => Activation::Situ {
@@ -539,6 +559,9 @@ pub const TRANSFORMER: &[&str] = &[
     APERTUS,
     NOMIC_BERT,
     NOMIC_BERT_MOE,
+    GEMMA_EMBEDDING,
+    GEMMA_EMBEDDING2,
+    LLAMA_EMBED,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,
@@ -686,6 +709,9 @@ pub const ALL: &[&str] = &[
     APERTUS,
     NOMIC_BERT,
     NOMIC_BERT_MOE,
+    GEMMA_EMBEDDING,
+    GEMMA_EMBEDDING2,
+    LLAMA_EMBED,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,

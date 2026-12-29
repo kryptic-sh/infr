@@ -121,7 +121,7 @@ pub fn build_per_layer_embd(g: &Gguf, cfg: &Config) -> Result<Option<PerLayerEmb
         let _ = build_dsv41_engram_meta(g, cfg)?;
         return Ok(None);
     }
-    if cfg.n_embd_per_layer == 0 {
+    if !cfg.has_per_layer_tok_embd() {
         return Ok(None);
     }
     let te = g

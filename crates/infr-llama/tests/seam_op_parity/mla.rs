@@ -167,6 +167,13 @@ fn mla_attends(mask: AttnMask, abs: usize, kv_len: usize) -> std::ops::Range<usi
         AttnMask::SlidingWindow(w) => (abs + 1).saturating_sub(w)..(abs + 1).min(kv_len),
         // One fixed span for EVERY row — `abs` is not consulted at all.
         AttnMask::Canvas { lo } => lo..kv_len,
+        // Symmetric bidirectional sliding-window attention around `abs`.
+        AttnMask::BidirectionalSwa(w) => {
+            let half = w / 2;
+            let lo = abs.saturating_sub(half);
+            let hi = (abs + half + 1).min(kv_len);
+            lo.min(hi)..hi
+        }
     }
 }
 

@@ -44,11 +44,17 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// and are refused on Metal and EP; `nomic-bert` and `nomic-bert-moe` run on CPU only and are
 /// refused on Vulkan, Metal, and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
-    if c.nomic_bert && be_name != "cpu" {
+    if c.is_embedding_only() && be_name != "cpu" {
         let arch = if c.nomic_bert_moe {
             crate::arch::NOMIC_BERT_MOE
-        } else {
+        } else if c.nomic_bert {
             crate::arch::NOMIC_BERT
+        } else if c.gemma_embedding2 {
+            crate::arch::GEMMA_EMBEDDING2
+        } else if c.gemma_embedding {
+            crate::arch::GEMMA_EMBEDDING
+        } else {
+            crate::arch::LLAMA_EMBED
         };
         return Err(anyhow!(
             "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
@@ -860,6 +866,45 @@ mod tests {
             for be in ["vulkan", "metal", "expert_parallel"] {
                 let err = refuse_unimplemented_arch_on(&cfg, be)
                     .expect_err("non-CPU backend must refuse nomic-bert")
+                    .to_string();
+                assert!(
+                    err.contains(name) && err.contains("CPU only"),
+                    "{name} on {be}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gemma_embed_and_llama_embed_allow_cpu_and_refuse_vulkan_metal_and_ep() {
+        for (mut cfg, name) in [
+            (
+                Config {
+                    gemma_embedding: true,
+                    ..Config::default()
+                },
+                "gemma-embedding",
+            ),
+            (
+                Config {
+                    gemma_embedding2: true,
+                    ..Config::default()
+                },
+                "gemma-embedding2",
+            ),
+            (
+                Config {
+                    llama_embed: true,
+                    ..Config::default()
+                },
+                "llama-embed",
+            ),
+        ] {
+            cfg.n_layer = 1;
+            assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
+            for be in ["vulkan", "metal", "expert_parallel"] {
+                let err = refuse_unimplemented_arch_on(&cfg, be)
+                    .expect_err("non-CPU backend must refuse encoder")
                     .to_string();
                 assert!(
                     err.contains(name) && err.contains("CPU only"),

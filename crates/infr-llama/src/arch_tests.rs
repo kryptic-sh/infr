@@ -128,6 +128,9 @@ fn every_architecture_states_its_ffn_activation() {
         (APERTUS, Silu),
         (NOMIC_BERT, Silu),
         (NOMIC_BERT_MOE, Gelu),
+        (GEMMA_EMBEDDING, Gelu),
+        (GEMMA_EMBEDDING2, Gelu),
+        (LLAMA_EMBED, Silu),
         (KIMI_LINEAR, Silu),
         (
             KIMI_K3,

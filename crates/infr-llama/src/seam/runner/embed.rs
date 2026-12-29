@@ -95,14 +95,19 @@ impl EmbedAccum {
         }
     }
 
-    /// Finalize the pooled vector and L2-normalize it.
-    pub(super) fn finish(self) -> Vec<f32> {
+    /// Finalize the pooled vector without L2 normalization.
+    pub(super) fn finish_unnormalized(self) -> Vec<f32> {
         debug_assert!(self.wrote, "embedding accumulator received no hidden rows");
         let denom = match self.pooling {
             PoolingType::Mean => self.n_tokens.max(1) as f64,
             _ => 1.0,
         };
-        let mut out: Vec<f32> = self.sum.into_iter().map(|v| (v / denom) as f32).collect();
+        self.sum.into_iter().map(|v| (v / denom) as f32).collect()
+    }
+
+    /// Finalize the pooled vector and L2-normalize it.
+    pub(super) fn finish(self) -> Vec<f32> {
+        let mut out = self.finish_unnormalized();
         l2_normalize(&mut out);
         out
     }

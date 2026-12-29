@@ -232,6 +232,12 @@ fn mla_mask_ring_parity() {
             (abs + 1).saturating_sub(w)..(abs + 1).min(kv_len)
         }
         infr_core::graph::AttnMask::Canvas { lo } => lo..kv_len,
+        infr_core::graph::AttnMask::BidirectionalSwa(w) => {
+            let half = w / 2;
+            let lo = abs.saturating_sub(half);
+            let hi = (abs + half + 1).min(kv_len);
+            lo.min(hi)..hi
+        }
     };
 
     let cases = [

@@ -1120,6 +1120,8 @@ fn weight_layout(spec: &ModelSpec, gpu_embed: bool) -> (usize, crate::seam::weig
             layers,
             exl3_sign_start: count,
             exl3_weights: Vec::new(),
+            dense_2: None,
+            dense_3: None,
         },
     )
 }

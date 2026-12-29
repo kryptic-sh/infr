@@ -78,6 +78,28 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&["attn_output"]);
             add(&FFN_SCALES);
         }
+        arch::GEMMA_EMBEDDING => {
+            add(&QKV_SCALES);
+            add(&["attn_output", "output"]);
+        }
+        arch::GEMMA_EMBEDDING2 => {
+            add(&[
+                "attn_q",
+                "attn_k",
+                "attn_v",
+                "attn_output",
+                "output",
+                "per_layer_model_proj",
+                "inp_gate",
+                "proj",
+            ]);
+            add(&FFN_SCALES);
+        }
+        arch::LLAMA_EMBED => {
+            add(&QKV_SCALES);
+            add(&["attn_output"]);
+            add(&FFN_SCALES);
+        }
         arch::LFM2 | arch::LFM2MOE => {
             add(&QKV_SCALES);
             add(&[
@@ -505,7 +527,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 35] = [
+const QKV_BIAS_ARCHS: [&str; 37] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -541,6 +563,8 @@ const QKV_BIAS_ARCHS: [&str; 35] = [
     crate::arch::APERTUS,
     crate::arch::NOMIC_BERT,
     crate::arch::NOMIC_BERT_MOE,
+    crate::arch::GEMMA_EMBEDDING,
+    crate::arch::LLAMA_EMBED,
 ];
 
 pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {
@@ -591,7 +615,13 @@ pub(super) fn qkv_projection_biases(
     const BIASES: [&str; 3] = ["attn_q.bias", "attn_k.bias", "attn_v.bias"];
     let names: std::collections::HashSet<&str> =
         g.tensors().iter().map(|t| t.name.as_str()).collect();
-    if matches!(arch, crate::arch::NOMIC_BERT | crate::arch::NOMIC_BERT_MOE) {
+    if matches!(
+        arch,
+        crate::arch::NOMIC_BERT
+            | crate::arch::NOMIC_BERT_MOE
+            | crate::arch::GEMMA_EMBEDDING
+            | crate::arch::LLAMA_EMBED
+    ) {
         let mut any_qkv_b = Vec::new();
         let mut missing_qkv_b = Vec::new();
         let mut any_split = Vec::new();
@@ -854,6 +884,8 @@ pub(super) fn refuse_unapplied_rope(
         crate::arch::GEMMA3
             | crate::arch::GEMMA3N
             | crate::arch::GEMMA4
+            | crate::arch::GEMMA_EMBEDDING
+            | crate::arch::GEMMA_EMBEDDING2
             | crate::arch::LFM3
             | crate::arch::LLAMA4
             | crate::arch::MIMO2

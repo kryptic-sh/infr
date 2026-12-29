@@ -30,6 +30,27 @@ pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
         }
         return Ok(());
     }
+    if up.cx.c.gemma_embedding {
+        up.wload(&["output_norm.weight"])?;
+        if up.cx.c.dense_2_feat_out > 0 {
+            up.dense_2 = Some(up.wspecs.len());
+            up.wload(&["dense_2.weight"])?;
+        }
+        if up.cx.c.dense_3_feat_in > 0 {
+            up.dense_3 = Some(up.wspecs.len());
+            up.wload(&["dense_3.weight"])?;
+        }
+        return Ok(());
+    }
+    if up.cx.c.llama_embed {
+        up.wload(&["output_norm.weight"])?;
+        return Ok(());
+    }
+    if up.cx.c.gemma_embedding2 {
+        up.wload(&["output_norm.weight"])?;
+        up.wload(&["output.weight"])?;
+        return Ok(());
+    }
     if up.cx.c.qwen4exp {
         up.wload(&["output_hc_norm.weight"])?;
         up.wload(&["output_hc_down.weight"])?;
@@ -83,6 +104,52 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             output_res_score: None,
         };
     }
+    if d.cx.c.gemma_embedding {
+        let w_out_norm = Some(d.wpush());
+        if d.cx.c.dense_2_feat_out > 0 {
+            let _ = d.wpush();
+        }
+        if d.cx.c.dense_3_feat_in > 0 {
+            let _ = d.wpush();
+        }
+        return HeadDeclared {
+            w_out_norm,
+            w_lm: None,
+            tok_norm: None,
+            tok_norm_b: None,
+            tok_type_b: None,
+            hc_head: None,
+            q4_hc_head: None,
+            output_res_score: None,
+        };
+    }
+    if d.cx.c.llama_embed {
+        let w_out_norm = Some(d.wpush());
+        return HeadDeclared {
+            w_out_norm,
+            w_lm: None,
+            tok_norm: None,
+            tok_norm_b: None,
+            tok_type_b: None,
+            hc_head: None,
+            q4_hc_head: None,
+            output_res_score: None,
+        };
+    }
+    if d.cx.c.gemma_embedding2 {
+        let w_out_norm = Some(d.wpush());
+        let w_lm = Some(d.wpush());
+        return HeadDeclared {
+            w_out_norm,
+            w_lm,
+            tok_norm: None,
+            tok_norm_b: None,
+            tok_type_b: None,
+            hc_head: None,
+            q4_hc_head: None,
+            output_res_score: None,
+        };
+    }
     let (w_out_norm, q4_hc_head) = if d.cx.c.qwen4exp {
         (None, Some(declare_q4_hc(d, false)))
     } else {
@@ -113,9 +180,9 @@ pub(super) fn upload_gather_tables(up: &mut Uploader<'_>) -> AResult<()> {
     let cx = up.cx;
     // GPU embed gather: untied (or LM-headless encoder) models upload token_embd as one extra
     // weight slot (tied models reuse the lm_head slot — same tensor).
-    if cx.gpu_embed && (cx.untied_lm || cx.c.nomic_bert) {
+    if cx.gpu_embed && (cx.untied_lm || cx.c.is_embedding_only()) {
         up.wload(&["token_embd.weight"])?;
-    } else if cx.untied_lm || cx.c.nomic_bert {
+    } else if cx.untied_lm || cx.c.is_embedding_only() {
         // Host-only embedding path (e.g. CPU backend with an untied `output.weight` or encoder):
         // `token_embd.weight` is never uploaded, so validate its shape here rather than waiting
         // for the first host gather.
@@ -146,7 +213,7 @@ pub(super) fn declare_gather_tables(
     w_lm: Option<TensorId>,
 ) -> (Option<TensorId>, Option<TensorId>) {
     let cx = d.cx;
-    let w_embd = if cx.gpu_embed && (cx.untied_lm || cx.c.nomic_bert) {
+    let w_embd = if cx.gpu_embed && (cx.untied_lm || cx.c.is_embedding_only()) {
         Some(d.wpush())
     } else if cx.gpu_embed {
         w_lm // tied: the lm_head slot IS the token_embd table

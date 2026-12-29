@@ -130,6 +130,11 @@ impl MetalBackend {
         // causal position entirely. `window` stays meaningless for it (the dedicated
         // canvas kernel below never reads the field) — extract `lo` separately and route
         // around the ordinary flash/split/vec tiers further down (see `canvas_lo`'s use).
+        if matches!(mask, infr_core::graph::AttnMask::BidirectionalSwa(_)) {
+            return Err(Error::Unsupported(
+                "metal attention: AttnMask::BidirectionalSwa is not supported on Metal".into(),
+            ));
+        }
         let canvas_lo = match mask {
             infr_core::graph::AttnMask::Canvas { lo } => Some(lo),
             _ => None,
@@ -137,7 +142,8 @@ impl MetalBackend {
         let window: u32 = match mask {
             infr_core::graph::AttnMask::Causal => 0,
             infr_core::graph::AttnMask::SlidingWindow(w) => w as u32,
-            infr_core::graph::AttnMask::Canvas { .. } => 0,
+            infr_core::graph::AttnMask::Canvas { .. }
+            | infr_core::graph::AttnMask::BidirectionalSwa(_) => 0,
         };
         // Canvas is a denoise-prefill mask, never autoregressive decode, so it should
         // never reach the record-once replay tape (rows==1, dyn-pos) — no dyn-pos canvas

@@ -758,13 +758,14 @@ pub(super) fn session_stable(
                 || ((c.is_nemotron_attn_layer(l)
                     || (c.granite_hybrid && !c.is_mamba2_layer(l))
                     || c.apertus
-                    || c.nomic_bert)
+                    || c.nomic_bert
+                    || c.llama_embed)
                     && tensor_present(l, "attn_output.bias"))
         })
         .collect();
     let has_ffn_gate_bias: Vec<bool> = (0..c.n_layer)
         .map(|l| {
-            (c.falcon_h1 || (c.granite_hybrid && c.moe.is_none()))
+            (c.falcon_h1 || (c.granite_hybrid && c.moe.is_none()) || c.llama_embed)
                 && tensor_present(l, "ffn_gate.bias")
         })
         .collect();
@@ -773,7 +774,8 @@ pub(super) fn session_stable(
             ((c.nemotron_h && c.is_nemotron_ffn_layer(l) && c.moe.is_none())
                 || c.falcon_h1
                 || (c.granite_hybrid && c.moe.is_none())
-                || (c.nomic_bert_moe && !c.is_moe_layer(l)))
+                || (c.nomic_bert_moe && !c.is_moe_layer(l))
+                || c.llama_embed)
                 && tensor_present(l, "ffn_up.bias")
         })
         .collect();
@@ -782,7 +784,8 @@ pub(super) fn session_stable(
             ((c.nemotron_h && c.is_nemotron_ffn_layer(l) && c.moe.is_none())
                 || c.falcon_h1
                 || (c.granite_hybrid && c.moe.is_none())
-                || (c.nomic_bert_moe && !c.is_moe_layer(l)))
+                || (c.nomic_bert_moe && !c.is_moe_layer(l))
+                || c.llama_embed)
                 && tensor_present(l, "ffn_down.bias")
         })
         .collect();

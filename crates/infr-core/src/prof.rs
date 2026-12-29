@@ -53,26 +53,69 @@ pub fn enabled(cfg: &ProfCfg) -> bool {
     cfg.ops && !suppressed()
 }
 
-/// Account for `replays` forwards replayed from a recorded decode tape (decode steps, MTP
+pub use infr_prof_rt::UntimedReplayKind;
+
+/// Account for `replays` Vulkan forwards replayed from a recorded decode tape (decode steps, MTP
 /// draft-head forwards), which carries no per-op timestamps, while profiling is [`enabled`]. Logs
 /// one notice per process naming the knob that times them, and counts the forwards for the exit
 /// report's note. A no-op with profiling off or suppressed, so warmup replays neither log nor
 /// count.
 #[inline]
 pub fn note_untimed_replay(cfg: &ProfCfg, replays: u64) {
-    note_untimed_replay_into(cfg, replays, infr_prof_rt::note_untimed_replay);
+    note_untimed_replay_for(cfg, UntimedReplayKind::Vulkan, replays);
 }
 
-/// [`note_untimed_replay`] with the runtime's counter passed in, so the gate in front of it is
-/// testable without arming the process's exit report.
+/// Account for `replays` Metal forwards replayed from a recorded decode tape under
+/// `prof.metal_device_time=flush`: the recorded token is walked and attributed, while replayed
+/// tokens re-encode the tape without walking ops. Logs one Metal-specific notice per process and
+/// counts the replayed forwards for the exit report's note. A no-op with profiling off or
+/// suppressed, so warmup replays neither log nor count.
 #[inline]
-fn note_untimed_replay_into(cfg: &ProfCfg, replays: u64, count: impl FnOnce(u64) -> bool) {
-    if enabled(cfg) && count(replays) {
-        tracing::warn!(
+pub fn note_metal_untimed_replay(cfg: &ProfCfg, replays: u64) {
+    note_untimed_replay_for(cfg, UntimedReplayKind::Metal, replays);
+}
+
+/// Account for `replays` untimed replayed forwards of `kind` while profiling is [`enabled`].
+#[inline]
+pub fn note_untimed_replay_for(cfg: &ProfCfg, kind: UntimedReplayKind, replays: u64) {
+    note_untimed_replay_into(cfg, kind, replays, |n| {
+        infr_prof_rt::note_untimed_replay_for(kind, n)
+    });
+}
+
+/// The process-wide notice logged once when `kind` replays untimed forwards under `INFR_PROF_OPS`.
+pub fn untimed_replay_notice(kind: UntimedReplayKind) -> &'static str {
+    match kind {
+        UntimedReplayKind::Vulkan => {
             "INFR_PROF_OPS: decode runs from the replay tape, which carries no timestamps, so its \
              dispatches are not timed; set INFR_SEAM_REPLAY=0 to time them"
-        );
+        }
+        UntimedReplayKind::Metal => {
+            "INFR_PROF_OPS: Metal decode replays the recorded tape without walking ops, so the \
+             recorded token is attributed and replayed ones are not; set INFR_SEAM_REPLAY=0 to \
+             time them"
+        }
     }
+}
+
+/// [`note_untimed_replay_for`] with the runtime's counter passed in, so the gate in front of it is
+/// testable without arming the process's exit report.
+#[inline]
+fn note_untimed_replay_into(
+    cfg: &ProfCfg,
+    kind: UntimedReplayKind,
+    replays: u64,
+    count: impl FnOnce(u64) -> bool,
+) {
+    if enabled(cfg) && count(replays) {
+        tracing::warn!("{}", untimed_replay_notice(kind));
+    }
+}
+
+/// Untimed replayed forwards counted for `kind` since the last runtime reset.
+#[inline]
+pub fn untimed_replays_for(kind: UntimedReplayKind) -> u64 {
+    infr_prof_rt::untimed_replays_for(kind)
 }
 
 /// Is per-op profiling currently suppressed by a warmup / untimed-work scope?
@@ -301,22 +344,58 @@ mod tests {
     fn untimed_replays_count_only_while_profiling() {
         let _lock = SUPPRESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let counted = std::cell::Cell::new(0u64);
-        let note = |cfg: &Config| {
-            note_untimed_replay_into(&cfg.prof, 3, |n| {
+        let note = |cfg: &Config, kind: UntimedReplayKind| {
+            note_untimed_replay_into(&cfg.prof, kind, 3, |n| {
                 counted.set(counted.get() + n);
                 false
             })
         };
         let mut cfg = Config::default();
-        note(&cfg);
+        note(&cfg, UntimedReplayKind::Vulkan);
+        note(&cfg, UntimedReplayKind::Metal);
         assert_eq!(counted.get(), 0, "knob off");
         cfg.prof.ops = true;
         let prev = infr_prof_rt::set_profiling_suppressed(true);
-        note(&cfg);
+        note(&cfg, UntimedReplayKind::Vulkan);
+        note(&cfg, UntimedReplayKind::Metal);
         infr_prof_rt::set_profiling_suppressed(prev);
         assert_eq!(counted.get(), 0, "suppressed");
-        note(&cfg);
-        assert_eq!(counted.get(), 3, "profiling on");
+        note(&cfg, UntimedReplayKind::Vulkan);
+        note(&cfg, UntimedReplayKind::Metal);
+        assert_eq!(counted.get(), 6, "profiling on");
+    }
+
+    /// Metal's untimed-replay notice fires once with Metal-specific wording (recorded token
+    /// attributed, replayed ones not; no "carries no timestamps") and leaves Vulkan's intact.
+    #[test]
+    fn metal_untimed_replay_notice_logs_once_with_accurate_wording() {
+        let _lock = SUPPRESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let vk_msg = untimed_replay_notice(UntimedReplayKind::Vulkan);
+        assert!(vk_msg.contains("carries no timestamps"), "{vk_msg}");
+        assert!(vk_msg.contains("INFR_SEAM_REPLAY=0"), "{vk_msg}");
+
+        let metal_msg = untimed_replay_notice(UntimedReplayKind::Metal);
+        assert!(
+            metal_msg.contains("recorded token is attributed and replayed ones are not"),
+            "{metal_msg}"
+        );
+        assert!(!metal_msg.contains("carries no timestamps"), "{metal_msg}");
+        assert!(metal_msg.contains("INFR_SEAM_REPLAY=0"), "{metal_msg}");
+
+        let mut cfg = Config::default();
+        cfg.prof.ops = true;
+        let noticed = std::cell::Cell::new(false);
+        let total = std::cell::Cell::new(0u64);
+        let ((), warns) = infr_testkit::log_capture::capture_warns(|| {
+            for n in [2u64, 5] {
+                note_untimed_replay_into(&cfg.prof, UntimedReplayKind::Metal, n, |replays| {
+                    total.set(total.get() + replays);
+                    !noticed.replace(true)
+                });
+            }
+        });
+        assert_eq!(total.get(), 7);
+        assert_eq!(warns, vec![metal_msg]);
     }
 
     #[test]

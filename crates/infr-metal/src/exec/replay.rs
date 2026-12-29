@@ -535,10 +535,10 @@ impl MetalBackend {
 
     /// Under `prof.metal_device_time=flush` a replayed token is never walked op by op, so the
     /// per-op device rows describe the one recorded token; tell the profiler (`counters` mode
-    /// disables the tape instead).
+    /// disables the tape instead). Respects profiling suppression (warmup).
     fn note_flush_replay(&self, replays: u64) {
-        if self.flush_per_op {
-            infr_core::prof::note_untimed_replay(&self.cfg().prof, replays);
+        if self.flush_per_op && self.profiling_enabled() {
+            infr_core::prof::note_metal_untimed_replay(&self.cfg().prof, replays);
         }
     }
 
@@ -553,6 +553,9 @@ impl MetalBackend {
         g: &infr_core::graph::Graph,
         bindings: &Bindings,
     ) -> Option<&'static str> {
+        if !self.cfg().kernels.vulkan.replay {
+            return Some("decode replay is switched off (INFR_SEAM_REPLAY=0)");
+        }
         if self.active_counter_set().is_some() {
             return Some("GPU-counter profiling is on, which disables the tape");
         }

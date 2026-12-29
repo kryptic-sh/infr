@@ -479,13 +479,13 @@ op is a separate axis, because on Metal it is never free:
 `--set prof.metal_device_time=flush` flushes after each op to attribute GPU wall
 per op — costs the batching AND, because the replay tape re-executes decode
 tokens without walking ops, only ever attributes the RECORDED token (a replay
-under `flush` logs a notice and counts the replayed forwards in the exit report,
-as Vulkan's does; written blind, not yet checked on a Mac).
-`--set prof.metal_device_time=counters` is the honest mode:
-`MTLCounterSampleBuffer` stage-boundary timestamps, one encoder per op inside
-ONE command buffer — true in-context per-op GPU time, with the tape disabled so
-every token attributes. (Apple silicon samples at stage boundaries only, not
-dispatch boundaries; metal-rs 0.33's `resolve_counter_range` returns
+under `flush` logs a Metal-specific notice once, counts the replayed forwards in
+the exit report, and is disabled by `INFR_SEAM_REPLAY=0`; the Metal GPU test is
+written and awaits macOS CI). `--set prof.metal_device_time=counters` is the
+honest mode: `MTLCounterSampleBuffer` stage-boundary timestamps, one encoder per
+op inside ONE command buffer — true in-context per-op GPU time, with the tape
+disabled so every token attributes. (Apple silicon samples at stage boundaries
+only, not dispatch boundaries; metal-rs 0.33's `resolve_counter_range` returns
 uninitialized memory, so the resolve reads the NSData directly.)
 
 ## Tests

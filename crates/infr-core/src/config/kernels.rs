@@ -110,8 +110,8 @@ cfg_struct! {
         max_vram: Option<SizeSpec> = None,
         /// `INFR_MOE_SM_POOL`: take the small-batch MoE path's scratch buffers from a pool.
         moe_sm_pool: bool = true,
-        /// `INFR_SEAM_REPLAY`: record a decode once and replay it. Read by the Vulkan adapter and
-        /// the llama runner.
+        /// `INFR_SEAM_REPLAY`: record a decode once and replay it. Read by the Vulkan adapter,
+        /// the Metal backend and the llama runner.
         replay: bool = true,
         /// `INFR_GPU_POS`. Also read in `infr-llama`'s runner.
         gpu_pos: bool = true,

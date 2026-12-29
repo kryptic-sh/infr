@@ -1,5 +1,5 @@
 use super::*;
-use crate::device::{DEVICE_REPORT_ARMED, GPU, GPU_NONFINITE, UNTIMED_REPLAYS};
+use crate::device::{DEVICE_REPORT_ARMED, GPU, GPU_NONFINITE, UNTIMED_REPLAYS, untimed_replays};
 use crate::report::{
     DeviceNotes, PROFILE_OUT, device_report_note, json_escape, profile_out, write_json,
     write_json_to, write_report,
@@ -151,6 +151,7 @@ fn a_non_finite_device_time_does_not_poison_the_report() {
         DeviceNotes {
             armed: true,
             untimed: 0,
+            metal_untimed: 0,
             nonfinite: dropped,
         },
         1,
@@ -182,6 +183,7 @@ fn write_report_mentions_dropped_samples_when_nothing_else_is_there() {
     let notes = DeviceNotes {
         armed: false,
         untimed: 0,
+        metal_untimed: 0,
         nonfinite: 2,
     };
     let wrote = write_report(&mut out, &[], &[], notes, 1, 1_000).unwrap();
@@ -194,25 +196,68 @@ fn write_report_mentions_dropped_samples_when_nothing_else_is_there() {
 /// profiling was never asked for or nothing is missing.
 #[test]
 fn device_report_note_explains_an_empty_or_short_table() {
-    assert_eq!(device_report_note(false, false, 7), None, "never asked for");
-    assert_eq!(device_report_note(true, true, 0), None, "nothing missing");
-    let empty_replay = device_report_note(true, false, 7).unwrap();
+    assert_eq!(
+        device_report_note(false, false, 7, 0),
+        None,
+        "never asked for"
+    );
+    assert_eq!(
+        device_report_note(false, false, 0, 7),
+        None,
+        "never asked for (metal)"
+    );
+    assert_eq!(
+        device_report_note(true, true, 0, 0),
+        None,
+        "nothing missing"
+    );
+    let empty_replay = device_report_note(true, false, 7, 0).unwrap();
     assert!(empty_replay.starts_with("== per-op device report: empty."));
     assert!(empty_replay.contains("7 replayed forwards ran from the replay tape"));
+    assert!(empty_replay.contains("carries no timestamps"));
     assert!(empty_replay.contains("INFR_SEAM_REPLAY=0"));
-    let empty_other = device_report_note(true, false, 0).unwrap();
+    let empty_other = device_report_note(true, false, 0, 0).unwrap();
     assert!(empty_other.starts_with("== per-op device report: empty."));
     assert!(!empty_other.contains("replay"));
-    let short = device_report_note(true, true, 3).unwrap();
+    let short = device_report_note(true, true, 3, 0).unwrap();
     assert!(short.contains("3 replayed forwards are not in this table"));
+    assert!(short.contains("carries no timestamps"));
     assert!(short.contains("INFR_SEAM_REPLAY=0"));
-    for line in [empty_replay, empty_other, short] {
+
+    let metal_short = device_report_note(true, true, 0, 4).unwrap();
+    assert!(metal_short.contains("4 replayed forwards are not in this table"));
+    assert!(metal_short.contains("recorded token is attributed and replayed ones are not"));
+    assert!(!metal_short.contains("carries no timestamps"));
+    assert!(metal_short.contains("INFR_SEAM_REPLAY=0"));
+    let metal_empty = device_report_note(true, false, 0, 4).unwrap();
+    assert!(metal_empty.starts_with("== per-op device report: empty."));
+    assert!(metal_empty.contains("4 replayed forwards ran on Metal without walking ops"));
+    assert!(metal_empty.contains("only the recorded token is attributed"));
+    assert!(!metal_empty.contains("carries no timestamps"));
+    assert!(metal_empty.contains("INFR_SEAM_REPLAY=0"));
+
+    let mixed_short = device_report_note(true, true, 2, 3).unwrap();
+    assert!(mixed_short.contains("5 replayed forwards are not in this table"));
+    assert!(mixed_short.contains("2 Vulkan"));
+    assert!(mixed_short.contains("3 Metal"));
+    let mixed_empty = device_report_note(true, false, 2, 3).unwrap();
+    assert!(mixed_empty.contains("5 replayed forwards were not timed"));
+
+    for line in [
+        empty_replay,
+        empty_other,
+        short,
+        metal_short,
+        metal_empty,
+        mixed_short,
+        mixed_empty,
+    ] {
         assert!(!line.contains('\n'), "one line: {line:?}");
     }
 }
 
-/// The notice fires once per process, and every call counts its replays into the window that
-/// [`gpu_reset`] clears with the aggregate.
+/// The notice fires once per process per backend kind, and every call counts its replays into the
+/// window that [`gpu_reset`] clears with the aggregate.
 #[test]
 fn untimed_replay_notice_fires_once_and_counts_every_step() {
     let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -220,27 +265,54 @@ fn untimed_replay_notice_fires_once_and_counts_every_step() {
     gpu_reset();
     assert!(
         note_untimed_replay(1),
-        "the first replay asks for the notice"
+        "the first Vulkan replay asks for the notice"
     );
-    assert!(!note_untimed_replay(4), "later replays do not");
-    assert_eq!(UNTIMED_REPLAYS.load(Relaxed), 5);
+    assert!(!note_untimed_replay(4), "later Vulkan replays do not");
+    assert!(
+        note_metal_untimed_replay(2),
+        "the first Metal replay asks for its own notice independently"
+    );
+    assert!(!note_metal_untimed_replay(3), "later Metal replays do not");
+    assert_eq!(untimed_replays_for(UntimedReplayKind::Vulkan), 5);
+    assert_eq!(untimed_replays_for(UntimedReplayKind::Metal), 5);
+    assert_eq!(untimed_replays(), 10);
     assert!(
         DEVICE_REPORT_ARMED.load(Relaxed),
         "a noted replay arms the report"
     );
     gpu_reset();
-    assert_eq!(UNTIMED_REPLAYS.load(Relaxed), 0, "reset with the aggregate");
+    assert_eq!(
+        UNTIMED_REPLAYS[0].load(Relaxed),
+        0,
+        "Vulkan count resets with the aggregate"
+    );
+    assert_eq!(
+        UNTIMED_REPLAYS[1].load(Relaxed),
+        0,
+        "Metal count resets with the aggregate"
+    );
     assert!(
         !note_untimed_replay(2),
-        "still once per process after a reset"
+        "Vulkan still once per process after a reset"
     );
-    assert_eq!(UNTIMED_REPLAYS.load(Relaxed), 2);
+    assert!(
+        !note_metal_untimed_replay(6),
+        "Metal still once per process after a reset"
+    );
+    assert_eq!(untimed_replays_for(UntimedReplayKind::Vulkan), 2);
+    assert_eq!(untimed_replays_for(UntimedReplayKind::Metal), 6);
+    assert_eq!(untimed_replays(), 8);
     // Leave nothing for this test binary's own exit report to print.
     gpu_reset();
     DEVICE_REPORT_ARMED.store(armed_before, Relaxed);
 }
 
-fn report_text(gpu: &[(String, f64, u64)], armed: bool, untimed: u64) -> (bool, String) {
+fn report_text(
+    gpu: &[(String, f64, u64)],
+    armed: bool,
+    untimed: u64,
+    metal_untimed: u64,
+) -> (bool, String) {
     let mut out = Vec::new();
     let wrote = write_report(
         &mut out,
@@ -249,6 +321,7 @@ fn report_text(gpu: &[(String, f64, u64)], armed: bool, untimed: u64) -> (bool, 
         DeviceNotes {
             armed,
             untimed,
+            metal_untimed,
             nonfinite: 0,
         },
         1,
@@ -263,23 +336,31 @@ fn report_text(gpu: &[(String, f64, u64)], armed: bool, untimed: u64) -> (bool, 
 /// which is also what keeps [`report`] from writing its JSON.
 #[test]
 fn write_report_says_why_an_armed_device_section_is_empty() {
-    assert_eq!(report_text(&[], false, 0), (false, String::new()));
-    let (wrote, text) = report_text(&[], true, 0);
+    assert_eq!(report_text(&[], false, 0, 0), (false, String::new()));
+    let (wrote, text) = report_text(&[], true, 0, 0);
     assert!(wrote);
     assert!(
         text.contains("== per-op device report: empty. No dispatch was device-timed"),
         "{text}"
     );
-    let (wrote, text) = report_text(&[], true, 4);
+    let (wrote, text) = report_text(&[], true, 4, 0);
     assert!(wrote);
     assert!(text.contains("empty. 4 replayed forwards ran"), "{text}");
-    let (wrote, text) = report_text(&[("add".to_string(), 2.0, 1)], true, 3);
+    let (wrote, text) = report_text(&[("add".to_string(), 2.0, 1)], true, 3, 0);
     assert!(wrote);
     let table = text.find("== per-op device report: 1 ops").expect(&text);
     let note = text
         .find("(3 replayed forwards are not in this table")
         .expect(&text);
     assert!(table < note, "the note follows the table: {text}");
+
+    let (wrote, text) = report_text(&[("Linear".to_string(), 5.0, 1)], true, 0, 4);
+    assert!(wrote);
+    let table = text.find("== per-op device report: 1 ops").expect(&text);
+    let note = text
+        .find("(4 replayed forwards are not in this table: on Metal the recorded token is")
+        .expect(&text);
+    assert!(table < note, "the Metal note follows the table: {text}");
 }
 
 /// The JSON carries the untimed count beside the two tables, so a run that timed nothing

@@ -1419,3 +1419,179 @@ fn half_cast_gemms_bind_row_scale_in_msl() {
     ));
     assert!(contains_tokens(moe, "dst[gid] = s * srow[gid / p.out_f];"));
 }
+
+struct ReplayProbeBufs {
+    graph: Graph,
+    tensors: DecodeTensors,
+    bufs: Vec<(TensorId, Box<dyn Buffer>)>,
+}
+
+fn alloc_replay_probe_bufs(be: &MetalBackend, hd: usize) -> ReplayProbeBufs {
+    let (graph, tensors) = replayable_decode_graph(hd);
+    let zeros_f32 = vec![0u8; hd * 4];
+    let zeros_f16_cache = vec![0u8; 8 * hd * 2];
+    let table_values: Vec<u16> = (0..8)
+        .flat_map(|row| std::iter::repeat_n(half::f16::from_f32(row as f32).to_bits(), hd))
+        .collect();
+    let mut uniform_values = [0.0f32; 64];
+    uniform_values[0] = 0.01;
+    let logits_values: Vec<f32> = (0..128).map(|i| -(i as f32) * 0.1).collect();
+    let entries: Vec<(TensorId, Vec<u8>)> = vec![
+        (tensors.rope_x, zeros_f32.clone()),
+        (
+            tensors.rope_weight,
+            bytemuck::cast_slice(&vec![1.0f32; hd]).to_vec(),
+        ),
+        (
+            tensors.norm_weight,
+            bytemuck::cast_slice(&vec![1.0f32; hd]).to_vec(),
+        ),
+        (tensors.positions, bytemuck::cast_slice(&[0i32]).to_vec()),
+        (tensors.q, zeros_f32),
+        (tensors.k_cache, zeros_f16_cache.clone()),
+        (tensors.v_cache, zeros_f16_cache),
+        (tensors.ids, bytemuck::cast_slice(&[1i32]).to_vec()),
+        (tensors.table, bytemuck::cast_slice(&table_values).to_vec()),
+        (tensors.gathered, vec![0u8; hd * 4]),
+        (
+            tensors.logits,
+            bytemuck::cast_slice(&logits_values).to_vec(),
+        ),
+        (
+            tensors.uniform,
+            bytemuck::cast_slice(&uniform_values).to_vec(),
+        ),
+        (tensors.greedy, vec![0u8; 4]),
+    ];
+    let bufs = entries
+        .into_iter()
+        .map(|(id, bytes)| {
+            let buf = be
+                .alloc(bytes.len().max(4), BufferUsage::Activations)
+                .unwrap();
+            be.upload(buf.as_ref(), &bytes).unwrap();
+            (id, buf)
+        })
+        .collect();
+    ReplayProbeBufs {
+        graph,
+        tensors,
+        bufs,
+    }
+}
+
+fn bind_replay_probe<'a>(probe: &'a ReplayProbeBufs) -> (Bindings<'a>, &'a dyn Buffer) {
+    let mut bindings = Bindings::new();
+    for (id, buf) in &probe.bufs {
+        bindings.bind(*id, buf.as_ref());
+    }
+    let ids_buf = probe
+        .bufs
+        .iter()
+        .find(|(id, _)| *id == probe.tensors.ids)
+        .expect("ids bound")
+        .1
+        .as_ref();
+    bindings.bind(probe.tensors.sampled, ids_buf);
+    let pos_buf = probe
+        .bufs
+        .iter()
+        .find(|(id, _)| *id == probe.tensors.positions)
+        .expect("positions bound")
+        .1
+        .as_ref();
+    (bindings, pos_buf)
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn flush_replay_logs_metal_notice_once_and_counts_forwards() {
+    use infr_core::config::{Config, MetalDeviceTime};
+    use infr_core::prof::{UntimedReplayKind, untimed_replay_notice, untimed_replays_for};
+
+    const HD: usize = 256;
+    const TEST: &str = "flush_replay_logs_metal_notice_once_and_counts_forwards";
+
+    let mut cfg = Config::default();
+    cfg.prof.ops = true;
+    cfg.prof.metal_device_time = MetalDeviceTime::Flush;
+    let be = MetalBackend::new_with(Arc::new(cfg)).expect("Metal backend");
+    let kernel = dyn_attnvec_kern(DType::F16, HD);
+    if let Err(why) = be.kernel_fits(kernel, attnvec_threads(HD)) {
+        infr_testkit::not_exercised(TEST, &why);
+        return;
+    }
+
+    let probe = alloc_replay_probe_bufs(&be, HD);
+    let (bindings, pos_buf) = bind_replay_probe(&probe);
+    assert_eq!(be.replay_blocker(&probe.graph, &bindings), None);
+
+    let plan = be.compile(&probe.graph).unwrap();
+    let count = || untimed_replays_for(UntimedReplayKind::Metal);
+    let before = count();
+
+    // Step 0 records the tape while walking every op (attributed, not counted as untimed).
+    be.execute(plan.as_ref(), &bindings).unwrap();
+    assert!(be.replay.lock().unwrap().is_some());
+    assert_eq!(count(), before);
+
+    // Step 1 replays the tape: counts 1 and logs the Metal notice once.
+    let ((), warns1) = infr_testkit::log_capture::capture_warns(|| {
+        be.execute(plan.as_ref(), &bindings).unwrap();
+    });
+    assert_eq!(count(), before + 1);
+    assert_eq!(
+        warns1,
+        vec![untimed_replay_notice(UntimedReplayKind::Metal)]
+    );
+
+    // Step 2 replays again: counts 1 more and logs nothing.
+    let ((), warns2) = infr_testkit::log_capture::capture_warns(|| {
+        be.execute(plan.as_ref(), &bindings).unwrap();
+    });
+    assert_eq!(count(), before + 2);
+    assert!(warns2.is_empty(), "notice must log once per process");
+
+    // Recompiling clears the tape; a 3-step chain records step 0 and replays 2 remaining steps.
+    let chain_plan = be.compile(&probe.graph).unwrap();
+    be.upload(pos_buf, bytemuck::cast_slice(&[0i32])).unwrap();
+    be.execute_chain(chain_plan.as_ref(), &bindings, 3)
+        .unwrap()
+        .expect("chain runs");
+    assert_eq!(count(), before + 4);
+
+    // A second 3-step chain with the tape already recorded replays all 3 steps.
+    be.upload(pos_buf, bytemuck::cast_slice(&[0i32])).unwrap();
+    be.execute_chain(chain_plan.as_ref(), &bindings, 3)
+        .unwrap()
+        .expect("chain runs");
+    assert_eq!(count(), before + 7);
+
+    // Suppressed replays (warmup) neither count nor log.
+    {
+        let _sup = be.suppress_profiling();
+        be.upload(pos_buf, bytemuck::cast_slice(&[0i32])).unwrap();
+        be.execute(chain_plan.as_ref(), &bindings).unwrap();
+    }
+    assert_eq!(count(), before + 7);
+
+    // INFR_SEAM_REPLAY=0 disables Metal's tape directly on the backend, so repeated executes of
+    // one compiled plan walk every op and never trigger untimed replays.
+    let mut cfg_off = Config::default();
+    cfg_off.prof.ops = true;
+    cfg_off.prof.metal_device_time = MetalDeviceTime::Flush;
+    cfg_off.kernels.vulkan.replay = false;
+    let be_off = MetalBackend::new_with(Arc::new(cfg_off)).expect("Metal backend");
+    let probe_off = alloc_replay_probe_bufs(&be_off, HD);
+    let (bindings_off, _) = bind_replay_probe(&probe_off);
+    assert!(
+        be_off
+            .replay_blocker(&probe_off.graph, &bindings_off)
+            .is_some_and(|why| why.contains("INFR_SEAM_REPLAY=0"))
+    );
+    let plan_off = be_off.compile(&probe_off.graph).unwrap();
+    be_off.execute(plan_off.as_ref(), &bindings_off).unwrap();
+    be_off.execute(plan_off.as_ref(), &bindings_off).unwrap();
+    assert!(be_off.replay.lock().unwrap().is_none());
+    assert_eq!(count(), before + 7);
+}

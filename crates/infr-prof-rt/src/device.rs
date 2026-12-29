@@ -40,6 +40,26 @@ pub fn gpu_add(label: &str, us: f64, count: u64) {
     }
 }
 
+/// Which backend's decode replay tape produced an untimed forward.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UntimedReplayKind {
+    /// Vulkan's recorded command buffer: carries no timestamps, so neither the recording nor
+    /// its replays are timed per op.
+    Vulkan,
+    /// Metal's recorded tape under `prof.metal_device_time=flush`: the recorded token is walked
+    /// and attributed per op, while replayed tokens re-encode the tape without walking ops.
+    Metal,
+}
+
+impl UntimedReplayKind {
+    const fn index(self) -> usize {
+        match self {
+            Self::Vulkan => 0,
+            Self::Metal => 1,
+        }
+    }
+}
+
 /// Clear the GPU aggregate. Benches call this after their untimed warmup so warmup dispatches
 /// (pipeline compiles' first submits, cache-warming turns) don't pollute the exit report. The
 /// untimed-replay and dropped-sample counts go with it, so the report's note covers the same
@@ -47,7 +67,9 @@ pub fn gpu_add(label: &str, us: f64, count: u64) {
 pub fn gpu_reset() {
     GPU.lock().unwrap_or_else(|e| e.into_inner()).clear();
     GPU_NONFINITE.store(0, Relaxed);
-    UNTIMED_REPLAYS.store(0, Relaxed);
+    for count in &UNTIMED_REPLAYS {
+        count.store(0, Relaxed);
+    }
 }
 
 /// Set once per-op profiling has been asked for (see [`arm_device_report`]), so an exit report
@@ -55,19 +77,20 @@ pub fn gpu_reset() {
 pub static DEVICE_REPORT_ARMED: AtomicBool = AtomicBool::new(false);
 
 /// Forwards replayed from a recorded decode tape while profiling was on, since the last
-/// [`gpu_reset`]: decode steps (a chain of `n` counts `n`) and MTP draft-head forwards. A replay
-/// carries no timestamps, so its dispatches are missing from the aggregate. A decode split across
-/// devices adds nothing: `infr-vulkan`'s multi-device wrappers run every segment on the static
-/// path, which is timed.
-pub static UNTIMED_REPLAYS: AtomicU64 = AtomicU64::new(0);
+/// [`gpu_reset`], indexed by [`UntimedReplayKind::index`]: decode steps (a chain of `n` counts
+/// `n`) and MTP draft-head forwards. A decode split across devices adds nothing:
+/// `infr-vulkan`'s multi-device wrappers run every segment on the static path, which is timed.
+pub static UNTIMED_REPLAYS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
-/// Whether [`note_untimed_replay`] has already told its caller to log the notice.
-static UNTIMED_REPLAY_NOTICED: AtomicBool = AtomicBool::new(false);
+/// Whether [`note_untimed_replay_for`] has already told its caller to log the notice for each
+/// backend kind.
+static UNTIMED_REPLAY_NOTICED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
 /// Record that per-op profiling was asked for: registers the exit report, which then prints a
 /// device section even when no backend timed a dispatch. `infr-cli`'s `main` calls this once from
-/// the resolved `prof.ops`, beside [`set_profile_out`]; [`note_untimed_replay`] calls it too, so a
-/// library caller that replays is covered without the CLI. Cheap after the first call (one load).
+/// the resolved `prof.ops`, beside [`set_profile_out`]; [`note_untimed_replay_for`] calls it too,
+/// so a library caller that replays is covered without the CLI. Cheap after the first call (one
+/// load).
 pub fn arm_device_report() {
     if !DEVICE_REPORT_ARMED.load(Relaxed) {
         let _ = global(); // ensure the atexit report hook exists
@@ -75,22 +98,44 @@ pub fn arm_device_report() {
     }
 }
 
-/// Count `replays` forwards replayed from a recorded decode tape, which the per-op profile cannot
-/// time. Returns true on the first call in the process, so the caller logs its notice exactly
-/// once.
+/// Count `replays` forwards replayed from a recorded decode tape for `kind`, which the per-op
+/// profile cannot time. Returns true on the first call for `kind` in the process, so the caller
+/// logs its notice exactly once.
 ///
-/// Call this through `infr_core::prof::note_untimed_replay`, not directly — that is what applies
-/// the knob and the warmup suppression, and what logs the notice.
-pub fn note_untimed_replay(replays: u64) -> bool {
+/// Call this through `infr_core::prof::note_untimed_replay` or
+/// `infr_core::prof::note_metal_untimed_replay`, not directly — that is what applies the knob and
+/// the warmup suppression, and what logs the notice.
+pub fn note_untimed_replay_for(kind: UntimedReplayKind, replays: u64) -> bool {
     arm_device_report();
-    UNTIMED_REPLAYS.fetch_add(replays, Relaxed);
+    let idx = kind.index();
+    UNTIMED_REPLAYS[idx].fetch_add(replays, Relaxed);
     // A load first: this runs every decode step, and after the first one the flag is set.
-    !UNTIMED_REPLAY_NOTICED.load(Relaxed) && !UNTIMED_REPLAY_NOTICED.swap(true, Relaxed)
+    !UNTIMED_REPLAY_NOTICED[idx].load(Relaxed) && !UNTIMED_REPLAY_NOTICED[idx].swap(true, Relaxed)
 }
 
-/// Untimed replayed forwards counted since the last [`gpu_reset`].
+/// Count `replays` Vulkan forwards replayed from a recorded decode tape.
+///
+/// Call this through `infr_core::prof::note_untimed_replay`, not directly.
+pub fn note_untimed_replay(replays: u64) -> bool {
+    note_untimed_replay_for(UntimedReplayKind::Vulkan, replays)
+}
+
+/// Count `replays` Metal forwards replayed from a recorded decode tape under
+/// `prof.metal_device_time=flush`.
+///
+/// Call this through `infr_core::prof::note_metal_untimed_replay`, not directly.
+pub fn note_metal_untimed_replay(replays: u64) -> bool {
+    note_untimed_replay_for(UntimedReplayKind::Metal, replays)
+}
+
+/// Untimed replayed forwards counted for `kind` since the last [`gpu_reset`].
+pub fn untimed_replays_for(kind: UntimedReplayKind) -> u64 {
+    UNTIMED_REPLAYS[kind.index()].load(Relaxed)
+}
+
+/// Total untimed replayed forwards counted across all backends since the last [`gpu_reset`].
 pub fn untimed_replays() -> u64 {
-    UNTIMED_REPLAYS.load(Relaxed)
+    untimed_replays_for(UntimedReplayKind::Vulkan) + untimed_replays_for(UntimedReplayKind::Metal)
 }
 
 /// Runtime "suppress per-op GPU profiling" flag — the non-env replacement for the old

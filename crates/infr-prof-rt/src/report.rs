@@ -1,8 +1,11 @@
 //! The exit report: the two tables and the note as text, and the JSON.
 
-use crate::device::{DEVICE_REPORT_ARMED, GPU, GPU_NONFINITE, untimed_replays};
+use crate::device::{
+    DEVICE_REPORT_ARMED, GPU, GPU_NONFINITE, UntimedReplayKind, untimed_replays,
+    untimed_replays_for,
+};
 #[cfg(doc)]
-use crate::device::{arm_device_report, gpu_add, note_untimed_replay};
+use crate::device::{arm_device_report, gpu_add, note_metal_untimed_replay, note_untimed_replay};
 use crate::span::{GLOBAL, Row, collect};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -10,24 +13,47 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// The exit report's one line about what its device section is missing, or `None` when it
 /// misses nothing worth saying. `has_rows` is whether the device section has any rows.
-pub fn device_report_note(armed: bool, has_rows: bool, untimed: u64) -> Option<String> {
+pub fn device_report_note(
+    armed: bool,
+    has_rows: bool,
+    vulkan_untimed: u64,
+    metal_untimed: u64,
+) -> Option<String> {
     if !armed {
         return None;
     }
-    match (has_rows, untimed) {
-        (true, 0) => None,
-        (true, n) => Some(format!(
+    match (has_rows, vulkan_untimed, metal_untimed) {
+        (true, 0, 0) => None,
+        (true, n, 0) => Some(format!(
             "  ({n} replayed forwards are not in this table: the replay tape carries no \
              timestamps. INFR_SEAM_REPLAY=0 times them.)"
         )),
-        (false, 0) => Some(
+        (true, 0, n) => Some(format!(
+            "  ({n} replayed forwards are not in this table: on Metal the recorded token is \
+             attributed and replayed ones are not. INFR_SEAM_REPLAY=0 times them.)"
+        )),
+        (true, v, m) => Some(format!(
+            "  ({} replayed forwards are not in this table ({v} Vulkan without timestamps, {m} \
+             Metal unwalked replays). INFR_SEAM_REPLAY=0 times them.)",
+            v + m
+        )),
+        (false, 0, 0) => Some(
             "== per-op device report: empty. No dispatch was device-timed (on Metal, device \
              time needs prof.metal_device_time) =="
                 .to_string(),
         ),
-        (false, n) => Some(format!(
+        (false, n, 0) => Some(format!(
             "== per-op device report: empty. {n} replayed forwards ran from the replay tape, \
              which carries no timestamps. INFR_SEAM_REPLAY=0 times them =="
+        )),
+        (false, 0, n) => Some(format!(
+            "== per-op device report: empty. {n} replayed forwards ran on Metal without walking \
+             ops (only the recorded token is attributed). INFR_SEAM_REPLAY=0 times them =="
+        )),
+        (false, v, m) => Some(format!(
+            "== per-op device report: empty. {} replayed forwards were not timed ({v} Vulkan \
+             without timestamps, {m} Metal unwalked replays). INFR_SEAM_REPLAY=0 times them ==",
+            v + m
         )),
     }
 }
@@ -96,6 +122,8 @@ pub fn report() {
     // panicking here would abort the whole process from inside the atexit reporter. total_cmp
     // is a total order (NaN sorts deterministically) so the report always prints.
     gpu.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let vulkan_untimed = untimed_replays_for(UntimedReplayKind::Vulkan);
+    let metal_untimed = untimed_replays_for(UntimedReplayKind::Metal);
     let untimed = untimed_replays();
     let nonfinite = GPU_NONFINITE.load(Relaxed);
     let armed = DEVICE_REPORT_ARMED.load(Relaxed);
@@ -110,7 +138,8 @@ pub fn report() {
         &gpu,
         DeviceNotes {
             armed,
-            untimed,
+            untimed: vulkan_untimed,
+            metal_untimed,
             nonfinite,
         },
         n_threads,
@@ -145,8 +174,10 @@ pub fn report() {
 pub struct DeviceNotes {
     /// Per-op profiling was asked for ([`arm_device_report`]).
     pub armed: bool,
-    /// Forwards replayed untimed ([`note_untimed_replay`]).
+    /// Vulkan forwards replayed untimed ([`note_untimed_replay`]).
     pub untimed: u64,
+    /// Metal forwards replayed untimed ([`note_metal_untimed_replay`]).
+    pub metal_untimed: u64,
     /// Samples [`gpu_add`] dropped for a non-finite time.
     pub nonfinite: u64,
 }
@@ -165,9 +196,10 @@ pub fn write_report(
     let DeviceNotes {
         armed,
         untimed,
+        metal_untimed,
         nonfinite,
     } = notes;
-    let note = device_report_note(armed, !gpu.is_empty(), untimed);
+    let note = device_report_note(armed, !gpu.is_empty(), untimed, metal_untimed);
     if rows.is_empty() && gpu.is_empty() && note.is_none() && nonfinite == 0 {
         return Ok(false);
     }

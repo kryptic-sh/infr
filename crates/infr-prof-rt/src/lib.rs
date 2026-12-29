@@ -32,8 +32,9 @@ mod report;
 mod span;
 
 pub use device::{
-    arm_device_report, gpu_add, gpu_reset, note_untimed_replay, profiling_suppressed,
-    set_profiling_suppressed,
+    UntimedReplayKind, arm_device_report, gpu_add, gpu_reset, note_metal_untimed_replay,
+    note_untimed_replay, note_untimed_replay_for, profiling_suppressed, set_profiling_suppressed,
+    untimed_replays_for,
 };
 pub use report::{report, set_profile_out};
 pub use span::{Guard, Site, enter};

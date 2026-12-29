@@ -296,7 +296,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Metal's only numbers are from July, with no device page](metal-perf-sweep.md)
 - [Metal's prefill levers, in order, once a Mac can measure them](metal-prefill-levers.md)
 - [Metal: what the slice written without a Mac left](metal-replay-leftovers.md)
-- [Metal's notice for untimed replays is untested and worded for Vulkan](metal-replay-notice.md)
+- [Metal's notice for untimed replays awaits macOS CI execution](metal-replay-notice.md)
 - [Measure what the MSL front end costs a real launch](metal-shader-front-end-cost.md)
 - [Metal shaders and tests: what the 2026-11-12 read left](metal-shader-read-leftovers.md)
 

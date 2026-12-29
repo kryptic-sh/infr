@@ -55,6 +55,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Op::IndexPool` and `Op::IndexPoolSelect` shaders** — added 0-LDS
+  packed `[value | gate]` F16 `index_pool` (`<= 5.96e-7` vs CPU) and
+  subgroup-parallel `index_pool_select` / `index_pool_select_tail` shaders
+  (exact bit-for-bit parity vs CPU).
 - **Vulkan `Op::MsaIndexer`, `Op::MsaAttention`, dense `SwigluOai`, and
   `minimax-m3` GPU support** — added subgroup-parallel `msa_indexer` /
   `msa_indexer_q16` and tiled online-softmax `msa_attention` shaders, wired

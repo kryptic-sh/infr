@@ -528,6 +528,7 @@ pub(super) enum MixerW {
 /// The order they're declared in MUST match the upload order so `weights[i]` binds to `wbufs[i]`.
 pub(super) struct LayerW {
     pub(super) attn_norm: Option<TensorId>, // the mixer INPUT norm (`None` on qwen4exp)
+    pub(super) attn_norm_b: Option<TensorId>,
     pub(super) attn_res_score: Option<TensorId>,
     pub(super) ffn_res_score: Option<TensorId>,
     pub(super) mixer: MixerW,
@@ -551,6 +552,7 @@ pub(super) struct LayerW {
     pub(super) post_attn_2: Option<TensorId>,
     pub(super) post_attn_2_b: Option<TensorId>,
     pub(super) ffn_norm: Option<TensorId>,
+    pub(super) ffn_norm_b: Option<TensorId>,
     pub(super) ffn: FfnW,
     /// bitnet SubLN: RMSNorm on the FFN intermediate (`[n_ff]`) BEFORE `ffn_down`. `Some` only for
     /// bitnet; `None` elsewhere.

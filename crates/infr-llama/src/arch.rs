@@ -562,6 +562,18 @@ pub const DFLASH: &str = "dflash";
 /// logits, and `nextn.post_projection` recurrent `h_next`. Runs on CPU only.
 /// `llama.cpp: src/models/gemma4-assistant.cpp`.
 pub const GEMMA4_ASSISTANT: &str = "gemma4-assistant";
+/// Moshi (`moshi`, e.g. Hibiki): full-duplex speech backbone with RMSNorm, fused or split QKV
+/// with optional biases, NORM/interleaved RoPE, all-layer sliding-window attention
+/// (`attention.sliding_window`), SwiGLU FFN, and `output.weight` whose head width `n_vocab_out`
+/// (`1..=vocab`) pads trailing input-only vocab entries with `-inf`. Runs on CPU only.
+/// `llama.cpp: src/models/moshi.cpp`.
+pub const MOSHI: &str = "moshi";
+/// PocketTTS (`pockettts`): streaming TTS transformer backbone with mean-centered LayerNorm and
+/// learned biases (`attn_norm.bias`, `ffn_norm.bias`, `output_norm.bias`,
+/// `attention.layer_norm_epsilon`), fused or split QKV with optional biases, NORM/interleaved RoPE,
+/// ungated GELU FFN (`Op::Gelu`), and `token_embd.weight`-tied LM head (no `output.weight`).
+/// Runs on CPU only. `llama.cpp: src/models/pockettts.cpp`.
+pub const POCKETTTS: &str = "pockettts";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -581,9 +593,11 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | FALCON_H1 | GRANITE_HYBRID | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2
         | BAILINGMOE3 | DOTS1 | DOTS3NOTE | MINICPM5_MOE | AFMOE | MELLUM | APERTUS
         | NOMIC_BERT | LLAMA_EMBED | DREAM | LLADA | LLADA_MOE | EAGLE3 | DFLASH | QWEN2VL
-        | PADDLEOCR | DEEPSEEK2_OCR => Activation::Silu,
+        | PADDLEOCR | DEEPSEEK2_OCR | MOSHI => Activation::Silu,
         GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA | NOMIC_BERT_MOE | GEMMA_EMBEDDING
-        | GEMMA_EMBEDDING2 | JINA_BERT_V2 | JINA_BERT_V3 | GEMMA4_ASSISTANT => Activation::Gelu,
+        | GEMMA_EMBEDDING2 | JINA_BERT_V2 | JINA_BERT_V3 | GEMMA4_ASSISTANT | POCKETTTS => {
+            Activation::Gelu
+        }
         MODERN_BERT => Activation::GeluErf,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
@@ -672,6 +686,8 @@ pub const TRANSFORMER: &[&str] = &[
     QWEN2VL,
     PADDLEOCR,
     DEEPSEEK2_OCR,
+    MOSHI,
+    POCKETTTS,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -836,6 +852,8 @@ pub const ALL: &[&str] = &[
     QWEN2VL,
     PADDLEOCR,
     DEEPSEEK2_OCR,
+    MOSHI,
+    POCKETTTS,
 ];
 
 #[cfg(test)]

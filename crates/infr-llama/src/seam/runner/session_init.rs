@@ -209,7 +209,7 @@ pub(super) fn init_session(
     };
     // Its device buffer, where it has one, is priced in the activation reserve
     // (`dense_act_reserve_at`'s `logits_row_bytes` term).
-    let logits = crate::seam::logits::HostLogits::session_row(be, c.vocab * 4)?;
+    let logits = crate::seam::logits::HostLogits::session_row(be, c.effective_output_vocab() * 4)?;
     // `prof.vram`: the device once a fresh load's session init is done — its weights, KV
     // cache and step buffers allocated. Through a weight buffer, as the checkpoint in `alloc_kv`.
     if ec.prof.vram

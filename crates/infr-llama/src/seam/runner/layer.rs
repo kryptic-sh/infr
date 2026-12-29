@@ -797,13 +797,14 @@ pub(super) fn emit_layer(
     };
     if let Some(an) = lw.attn_norm {
         if c.layer_norm {
-            let ln_zero = lc
-                .ln_zero
-                .expect("layer_norm build always declares ln_zero");
+            let bias = lw
+                .attn_norm_b
+                .or(lc.ln_zero)
+                .expect("layer_norm build always declares attn_norm.bias or ln_zero");
             g.push(Op::LayerNorm {
                 x: attn_in,
                 weight: an,
-                bias: ln_zero,
+                bias,
                 dst: hn,
                 rows: batch as u32,
                 dim: ne as u32,
@@ -1333,13 +1334,14 @@ fn emit_ffn_input(g: &mut Graph, lc: &LayerCtx<'_>, l: usize, lw: &LayerW) {
         // ffn
         let fn_w = lw.ffn_norm.expect("non-qwen4exp layer always has ffn_norm");
         if c.layer_norm {
-            let ln_zero = lc
-                .ln_zero
-                .expect("layer_norm build always declares ln_zero");
+            let bias = lw
+                .ffn_norm_b
+                .or(lc.ln_zero)
+                .expect("layer_norm build always declares ffn_norm.bias or ln_zero");
             g.push(Op::LayerNorm {
                 x: hidden,
                 weight: fn_w,
-                bias: ln_zero,
+                bias,
                 dst: hn,
                 rows: batch as u32,
                 dim: ne as u32,

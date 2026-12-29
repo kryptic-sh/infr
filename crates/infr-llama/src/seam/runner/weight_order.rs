@@ -134,6 +134,7 @@ pub(super) struct Declared {
     /// Per-layer handles for the graph's layer span, in layer order.
     pub(super) lw: Vec<LayerW>,
     pub(super) w_out_norm: Option<TensorId>,
+    pub(super) w_out_norm_b: Option<TensorId>,
     pub(super) w_lm: Option<TensorId>,
     pub(super) tok_norm: Option<TensorId>,
     pub(super) tok_norm_b: Option<TensorId>,
@@ -196,6 +197,7 @@ struct PreFfnNorms {
     post_attn_2: Option<TensorId>,
     post_attn_2_b: Option<TensorId>,
     ffn_norm: Option<TensorId>,
+    ffn_norm_b: Option<TensorId>,
     q4_ffn_hc: Option<Qwen4HcMixW>,
 }
 
@@ -424,6 +426,7 @@ pub(super) fn declare_weights(
     d.next = cx.layout.layers.last().map_or(0, |slots| slots.end);
     let HeadDeclared {
         w_out_norm,
+        w_out_norm_b,
         w_lm,
         tok_norm,
         tok_norm_b,
@@ -466,6 +469,7 @@ pub(super) fn declare_weights(
         weight_bufs: d.weight_bufs,
         lw,
         w_out_norm,
+        w_out_norm_b,
         w_lm,
         tok_norm,
         tok_norm_b,
@@ -635,6 +639,9 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         upload_q4_hc(up, l, "hc_attn")?;
     } else if !c.is_bert_encoder() && (l > 0 || !c.modern_bert || up.cx.has_layer0_attn_norm) {
         up.wload_layer(l, "attn_norm.weight")?;
+        if c.pockettts {
+            up.wload_layer(l, "attn_norm.bias")?;
+        }
         if c.eagle3 {
             up.wload_layer(l, "attn_norm_2.weight")?;
         }
@@ -684,12 +691,17 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     let c = d.cx.c;
     let q4_ple = declare_q4_ple(d, l);
     let dsv41_engram = declare_dsv41_engram(d, l);
-    let (attn_norm, attn_norm_2, q4_attn_hc) = if c.qwen4exp {
-        (None, None, Some(declare_q4_hc(d, true)))
+    let (attn_norm, attn_norm_b, attn_norm_2, q4_attn_hc) = if c.qwen4exp {
+        (None, None, None, Some(declare_q4_hc(d, true)))
     } else if c.is_bert_encoder() || (l == 0 && c.modern_bert && !d.cx.has_layer0_attn_norm) {
-        (None, None, None)
+        (None, None, None, None)
     } else {
-        (Some(d.wpush()), c.eagle3.then(|| d.wpush()), None)
+        (
+            Some(d.wpush()),
+            c.pockettts.then(|| d.wpush()),
+            c.eagle3.then(|| d.wpush()),
+            None,
+        )
     };
     let (attn_res_score, ffn_res_score) = if c.attn_res_block_size > 0 {
         (Some(d.wpush()), Some(d.wpush()))
@@ -739,6 +751,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         post_attn_2,
         post_attn_2_b,
         ffn_norm,
+        ffn_norm_b,
         q4_ffn_hc,
     } = declare_pre_ffn_norms(d, l);
     let q4_hc = q4_attn_hc.zip(q4_ffn_hc);
@@ -748,6 +761,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     let gemma3n = declare_gemma3n_layer(d);
     LayerW {
         attn_norm,
+        attn_norm_b,
         attn_res_score,
         ffn_res_score,
         mixer,
@@ -761,6 +775,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         post_attn_2,
         post_attn_2_b,
         ffn_norm,
+        ffn_norm_b,
         ffn,
         ffn_sub_norm,
         post_ffw,
@@ -820,7 +835,11 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     } else {
         "ffn_norm.weight"
     };
-    up.wload_layer(l, ffn_norm_name)
+    up.wload_layer(l, ffn_norm_name)?;
+    if c.pockettts {
+        up.wload_layer(l, "ffn_norm.bias")?;
+    }
+    Ok(())
 }
 
 fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
@@ -840,6 +859,7 @@ fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
             post_attn_2,
             post_attn_2_b,
             ffn_norm: None,
+            ffn_norm_b: None,
             q4_ffn_hc: None,
         };
     }
@@ -851,15 +871,16 @@ fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
             post_attn_2: None,
             post_attn_2_b: None,
             ffn_norm: None,
+            ffn_norm_b: None,
             q4_ffn_hc: None,
         };
     }
     let attn_sub_norm = (c.sub_norm && !c.is_qwen35_delta_layer(l)).then(|| d.wpush());
     let post_attn = d.cx.has_attn_post_norm[l].then(|| d.wpush());
-    let (ffn_norm, q4_ffn_hc) = if c.qwen4exp {
-        (None, Some(declare_q4_hc(d, true)))
+    let (ffn_norm, ffn_norm_b, q4_ffn_hc) = if c.qwen4exp {
+        (None, None, Some(declare_q4_hc(d, true)))
     } else {
-        (Some(d.wpush()), None)
+        (Some(d.wpush()), c.pockettts.then(|| d.wpush()), None)
     };
     PreFfnNorms {
         attn_sub_norm,
@@ -868,6 +889,7 @@ fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
         post_attn_2: None,
         post_attn_2_b: None,
         ffn_norm,
+        ffn_norm_b,
         q4_ffn_hc,
     }
 }
@@ -1324,7 +1346,7 @@ fn upload_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         upload_dual_moe(up, l)
     } else if c.moe.is_some() && c.is_moe_layer(l) {
         upload_moe(up, l)
-    } else if c.nomic_bert_moe || c.jina_bert_v3 {
+    } else if c.nomic_bert_moe || c.jina_bert_v3 || c.pockettts {
         upload_nomic_dense_ffn(up, l)
     } else {
         upload_dense_ffn(up, l)
@@ -1345,7 +1367,7 @@ fn declare_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
         declare_dual_moe(d)
     } else if c.moe.is_some() && c.is_moe_layer(l) {
         declare_moe(d, l)
-    } else if c.nomic_bert_moe || c.jina_bert_v3 {
+    } else if c.nomic_bert_moe || c.jina_bert_v3 || c.pockettts {
         declare_nomic_dense_ffn(d, l)
     } else {
         declare_dense_ffn(d, l)

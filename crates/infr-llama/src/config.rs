@@ -40,6 +40,7 @@ mod mistral3;
 mod mistral_large4;
 mod modern_bert;
 mod moe;
+mod moshi_pockettts;
 mod nemotron_h;
 mod nomic_bert;
 mod parse;
@@ -538,6 +539,17 @@ pub struct Config {
     /// ungated shared-expert decoder without MLA (`n_head_kv == n_head`, NEOX RoPE). `false` for
     /// every other arch.
     pub deepseek2_ocr: bool,
+    /// Moshi (`arch::MOSHI`): full-duplex speech backbone with RMSNorm, NORM RoPE, all-layer
+    /// sliding-window attention, SwiGLU FFN, and optional truncated `output.weight`. `false` for
+    /// every other arch.
+    pub moshi: bool,
+    /// PocketTTS (`arch::POCKETTTS`): streaming TTS backbone with pre-norm mean-centered
+    /// LayerNorm + learned biases, NORM RoPE, ungated GELU FFN, and `token_embd`-tied output.
+    /// `false` for every other arch.
+    pub pockettts: bool,
+    /// Truncated output vocabulary width when `output.weight` has fewer rows than `vocab`
+    /// (`moshi` input-only trailing vocab tokens padded with `-inf`); `0` = full `vocab`.
+    pub output_vocab: usize,
     /// Maximum ALiBi head slope bias (`8.0` for `jina-bert-v2`, `0.0` elsewhere).
     pub max_alibi_bias: f32,
     /// Non-causal bidirectional attention (`!attention.causal`): full sequence runs in one pass
@@ -1024,10 +1036,12 @@ impl Config {
     }
 
     /// Output vocabulary size projected by `output.weight` (`draft_vocab` when a `d2t` mapping is
-    /// present on `eagle3`/`dflash`, otherwise `vocab` or `embed_out_dim`).
+    /// present on `eagle3`/`dflash`, `output_vocab` when truncated on `moshi`, otherwise `vocab`).
     pub fn effective_output_vocab(&self) -> usize {
         if self.draft_vocab > 0 {
             self.draft_vocab
+        } else if self.output_vocab > 0 {
+            self.output_vocab
         } else {
             self.vocab
         }
@@ -1066,7 +1080,7 @@ impl Config {
     /// is checked directly. Its long-range recall comes from the compressed caches instead
     /// ([`Config::layer_compress_ratio`]), not from a wider window on some layers.
     pub fn is_swa_layer(&self, il: usize) -> bool {
-        if self.deepseek4 {
+        if self.deepseek4 || self.moshi {
             return self.swa_window > 0;
         }
         if !self.swa_layers.is_empty() {

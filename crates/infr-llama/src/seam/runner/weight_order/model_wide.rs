@@ -94,6 +94,9 @@ pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
         up.wload(&["token_embd_norm.weight"])?;
     } else {
         up.wload(&["output_norm.weight"])?;
+        if up.cx.c.pockettts {
+            up.wload(&["output_norm.bias"])?;
+        }
     }
     if up.cx.g.tensors().iter().any(|t| t.name == "output.weight") {
         up.wload(&["output.weight"])?;
@@ -113,6 +116,7 @@ pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
 
 pub(super) struct HeadDeclared {
     pub(super) w_out_norm: Option<TensorId>,
+    pub(super) w_out_norm_b: Option<TensorId>,
     pub(super) w_lm: Option<TensorId>,
     pub(super) tok_norm: Option<TensorId>,
     pub(super) tok_norm_b: Option<TensorId>,
@@ -134,6 +138,7 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
         let tok_type_b = d.cx.has_type_embd.then(|| d.wpush());
         return HeadDeclared {
             w_out_norm: None,
+            w_out_norm_b: None,
             w_lm: None,
             tok_norm,
             tok_norm_b,
@@ -157,6 +162,7 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
         }
         return HeadDeclared {
             w_out_norm,
+            w_out_norm_b: None,
             w_lm: None,
             tok_norm: None,
             tok_norm_b: None,
@@ -174,6 +180,7 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
         let w_out_norm = Some(d.wpush());
         return HeadDeclared {
             w_out_norm,
+            w_out_norm_b: None,
             w_lm: None,
             tok_norm: None,
             tok_norm_b: None,
@@ -192,6 +199,7 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
         let w_lm = Some(d.wpush());
         return HeadDeclared {
             w_out_norm,
+            w_out_norm_b: None,
             w_lm,
             tok_norm: None,
             tok_norm_b: None,
@@ -210,6 +218,7 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
         let w_out_norm = Some(d.wpush());
         return HeadDeclared {
             w_out_norm,
+            w_out_norm_b: None,
             w_lm: None,
             tok_norm,
             tok_norm_b: None,
@@ -230,6 +239,7 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
         let w_lm = d.cx.has_lm_head.then(|| d.wpush());
         return HeadDeclared {
             w_out_norm,
+            w_out_norm_b: None,
             w_lm,
             tok_norm: None,
             tok_norm_b: None,
@@ -251,6 +261,7 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
         let w_lm = d.cx.has_lm_head.then(|| d.wpush());
         return HeadDeclared {
             w_out_norm,
+            w_out_norm_b: None,
             w_lm,
             tok_norm,
             tok_norm_b: None,
@@ -271,6 +282,7 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
         let nextn_proj_post = Some(d.wpush());
         return HeadDeclared {
             w_out_norm,
+            w_out_norm_b: None,
             w_lm,
             tok_norm: None,
             tok_norm_b: None,
@@ -284,10 +296,10 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             output_res_score: None,
         };
     }
-    let (w_out_norm, q4_hc_head) = if d.cx.c.qwen4exp {
-        (None, Some(declare_q4_hc(d, false)))
+    let (w_out_norm, w_out_norm_b, q4_hc_head) = if d.cx.c.qwen4exp {
+        (None, None, Some(declare_q4_hc(d, false)))
     } else {
-        (Some(d.wpush()), None)
+        (Some(d.wpush()), d.cx.c.pockettts.then(|| d.wpush()), None)
     };
     let w_lm = Some(d.wpush());
     // `output_hc_fn` is `{hc_dim, hc}` rather than `{hc_dim, (2+hc)*hc}`: the head has no
@@ -299,6 +311,7 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
     let output_res_score = (d.cx.c.attn_res_block_size > 0).then(|| d.wpush());
     HeadDeclared {
         w_out_norm,
+        w_out_norm_b,
         w_lm,
         tok_norm: None,
         tok_norm_b: None,

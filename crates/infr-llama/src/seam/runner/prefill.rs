@@ -660,10 +660,11 @@ fn dispatch(
     );
     // Written directly: a chunk's head rows times the vocabulary is unpriced and can
     // be large. Bounded device-side staging is in the backlog.
+    let out_vocab = c.effective_output_vocab();
     let pf_logits = match pf_h.logits {
         Some(lg) => Some((
             lg,
-            crate::seam::logits::HostLogits::direct(be, head_rows * c.vocab * 4)?,
+            crate::seam::logits::HostLogits::direct(be, head_rows * out_vocab * 4)?,
         )),
         None => None,
     };
@@ -689,7 +690,13 @@ fn dispatch(
     if let (Some(tap), Some((_, out))) = (prefill_logits.as_deref_mut(), &pf_logits) {
         let at = tap.logits.len();
         tap.logits.resize(at + head_rows * c.vocab, 0.0);
-        out.read(be, &mut tap.logits[at..])?;
+        if out_vocab < c.vocab {
+            let mut raw = vec![0.0f32; head_rows * out_vocab];
+            out.read(be, &mut raw)?;
+            super::pad_neg_inf_logits(&raw, &mut tap.logits[at..], out_vocab, c.vocab, head_rows);
+        } else {
+            out.read(be, &mut tap.logits[at..])?;
+        }
         tap.positions
             .extend(cstart + ch.m - head_rows..cstart + ch.m);
     }

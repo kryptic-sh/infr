@@ -176,6 +176,11 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
         let mut raw = vec![0.0f32; m * out_vocab];
         vf_logits.read(be, &mut raw)?;
         *out_logits = super::scatter_d2t_logits(&raw, d2t, c.vocab, m);
+    } else if out_vocab < c.vocab {
+        let mut raw = vec![0.0f32; m * out_vocab];
+        vf_logits.read(be, &mut raw)?;
+        out_logits.resize(m * c.vocab, 0.0);
+        super::pad_neg_inf_logits(&raw, out_logits, out_vocab, c.vocab, m);
     } else {
         out_logits.resize(m * c.vocab, 0.0);
         vf_logits.read(be, out_logits)?;

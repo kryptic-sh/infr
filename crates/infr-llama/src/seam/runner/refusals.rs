@@ -47,6 +47,16 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// `jina-bert-v2`, `jina-bert-v3`, `gemma-embedding`, `gemma-embedding2`, `llama-embed`) run on
 /// CPU and Vulkan and are refused on Metal and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
+    if (c.moshi || c.pockettts) && be_name != "cpu" {
+        let arch = if c.moshi {
+            crate::arch::MOSHI
+        } else {
+            crate::arch::POCKETTTS
+        };
+        return Err(anyhow!(
+            "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
+        ));
+    }
     if (c.qwen2vl || c.paddleocr || c.deepseek2_ocr) && be_name != "cpu" {
         let arch = if c.qwen2vl {
             crate::arch::QWEN2VL
@@ -1162,6 +1172,37 @@ mod tests {
                     .to_string();
                 assert!(
                     err.contains(name) && err.contains("CPU only"),
+                    "{name} on {be}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn moshi_and_pockettts_allow_cpu_and_refuse_non_cpu() {
+        for (cfg, name) in [
+            (
+                Config {
+                    moshi: true,
+                    ..Config::default()
+                },
+                "moshi",
+            ),
+            (
+                Config {
+                    pockettts: true,
+                    ..Config::default()
+                },
+                "pockettts",
+            ),
+        ] {
+            assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
+            for be in ["vulkan", "metal", "expert_parallel"] {
+                let err = refuse_unimplemented_arch_on(&cfg, be)
+                    .expect_err("non-CPU backend must refuse audio arch")
+                    .to_string();
+                assert!(
+                    err.contains(name) && err.contains("CPU only") && err.contains(be),
                     "{name} on {be}: {err}"
                 );
             }

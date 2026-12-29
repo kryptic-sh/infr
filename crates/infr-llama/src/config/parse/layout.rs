@@ -439,7 +439,8 @@ impl ArchCtx<'_> {
             || self.dflash
             || self.gemma4_assistant
             || self.paddleocr
-            || self.deepseek2_ocr)
+            || self.deepseek2_ocr
+            || self.moshi)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -492,6 +493,7 @@ impl ArchCtx<'_> {
             || gemma_embedding
             || gemma_embedding2
             || self.gemma4_assistant
+            || self.moshi
         {
             self.req_dim("attention.sliding_window")?
         } else if gemma || (lfm2 && !lfm2_moe) || afmoe || mellum || modern_bert || self.dflash {
@@ -512,7 +514,7 @@ impl ArchCtx<'_> {
             // `openai-moe.cpp`, `afmoe.cpp`, and `mellum.cpp` start the window layers' base at the
             // model's own, which the key overrides when present.
             meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(rope_theta, |f| f as f32)
-        } else if swa_window > 0 && !deepseek4 && !lfm2 && !cohere2 && !self.dflash {
+        } else if swa_window > 0 && !deepseek4 && !lfm2 && !cohere2 && !self.dflash && !self.moshi {
             meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(10000.0, |f| f as f32)
         } else {
             rope_theta

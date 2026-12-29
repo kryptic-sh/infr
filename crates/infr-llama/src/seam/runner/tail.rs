@@ -30,6 +30,7 @@ pub(super) struct TailCtx<'a> {
     pub(super) output_res_score: Option<TensorId>,
     pub(super) logits: Option<TensorId>,
     pub(super) w_out_norm: Option<TensorId>,
+    pub(super) w_out_norm_b: Option<TensorId>,
     pub(super) w_lm: Option<TensorId>,
     pub(super) hadamard: &'a Option<crate::hadamard::HadamardOps>,
     pub(super) hc_head: Option<HcTriple>,
@@ -197,6 +198,7 @@ pub(super) fn emit_lm_head(
         output_res_score,
         logits,
         w_out_norm,
+        w_out_norm_b,
         w_lm,
         hadamard,
         ln_zero,
@@ -233,11 +235,13 @@ pub(super) fn emit_lm_head(
         };
     let normed = if let Some(w_out_norm) = w_out_norm {
         if c.layer_norm {
-            let zero_bias = ln_zero.expect("layer_norm build always declares ln_zero");
+            let bias = w_out_norm_b
+                .or(ln_zero)
+                .expect("layer_norm build always declares output_norm.bias or ln_zero");
             g.push(Op::LayerNorm {
                 x: tail_in,
                 weight: w_out_norm,
-                bias: zero_bias,
+                bias,
                 dst: hn,
                 rows: batch as u32,
                 dim: ne as u32,

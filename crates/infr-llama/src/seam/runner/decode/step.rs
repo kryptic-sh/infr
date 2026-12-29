@@ -328,12 +328,16 @@ pub(super) fn take_token<F: FnMut(u32)>(
         // GPU-sampled paths (argmax or stochastic): skip the [vocab] logits download
         // entirely — the sampled id is read below (4 bytes). The one-time `logits_out` hook
         // still wants the full row.
+        let out_vocab = c.effective_output_vocab();
         let logits_downloaded = !(gpu_argmax || use_gpu_sample) || st.logits_out.is_some();
         if logits_downloaded {
             if ran.step_copied_logits {
-                host_logits.read_copied(be, &mut st.logits)?;
+                host_logits.read_copied(be, &mut st.logits[..out_vocab])?;
             } else {
-                host_logits.read(be, &mut st.logits)?;
+                host_logits.read(be, &mut st.logits[..out_vocab])?;
+            }
+            if out_vocab < c.vocab {
+                st.logits[out_vocab..].fill(f32::NEG_INFINITY);
             }
         }
         // DiffusionGemma validation hook (see the param doc): this is the FIRST
@@ -406,7 +410,10 @@ pub(super) fn take_token<F: FnMut(u32)>(
                     // and sample on the host.
                     sample_overflowed = true;
                     if !logits_downloaded {
-                        host_logits.read(be, &mut st.logits)?;
+                        host_logits.read(be, &mut st.logits[..out_vocab])?;
+                        if out_vocab < c.vocab {
+                            st.logits[out_vocab..].fill(f32::NEG_INFINITY);
+                        }
                     }
                     st.rng = st.step_rng_prev;
                     crate::sampling::sample_logits(&st.logits, sampler, &mut st.rng)

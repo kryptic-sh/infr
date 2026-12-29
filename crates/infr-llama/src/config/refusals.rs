@@ -33,13 +33,19 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
     let mut v: Vec<&'static str> = Vec::new();
     let mut add = |names: &[&'static str]| v.extend_from_slice(names);
     match arch {
-        // `llama_model_llama::graph`, `llama_model_mimo2::graph`: build_qkv, build_attn(wo_s),
-        // build_ffn(up/gate/down_s), build_moe_ffn(*_exps_s), output_s.
-        arch::LLAMA | arch::MIMO2 => {
+        // `llama_model_llama::graph`, `llama_model_mimo2::graph`, `llama_model_moshi::graph`:
+        // build_qkv, build_attn(wo_s), build_ffn(up/gate/down_s), build_moe_ffn(*_exps_s),
+        // output_s.
+        arch::LLAMA | arch::MIMO2 | arch::MOSHI => {
             add(&QKV_SCALES);
             add(&["attn_output", "output"]);
             add(&FFN_SCALES);
             add(&EXPS_SCALES);
+        }
+        // `llama_model_pockettts::graph`: build_qkv, build_attn(wo_s), ungated build_ffn(up/down_s).
+        arch::POCKETTTS => {
+            add(&QKV_SCALES);
+            add(&["attn_output", "ffn_up", "ffn_down"]);
         }
         // `llama_model_llama4::graph`, `llama_model_qwen2::graph`, `llama_model_gemma3::graph`,
         // `llama_model_deepseek::graph`, `llama_model_smollm3::graph`, `llama_model_ernie4_5::graph`,
@@ -674,6 +680,8 @@ pub(super) fn qkv_projection_biases(
             | crate::arch::DREAM
             | crate::arch::LLADA
             | crate::arch::LLADA_MOE
+            | crate::arch::MOSHI
+            | crate::arch::POCKETTTS
     ) {
         let mut any_qkv_b = Vec::new();
         let mut missing_qkv_b = Vec::new();

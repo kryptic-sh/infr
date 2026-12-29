@@ -160,6 +160,8 @@ fn every_architecture_states_its_ffn_activation() {
         (QWEN2VL, Silu),
         (PADDLEOCR, Silu),
         (DEEPSEEK2_OCR, Silu),
+        (MOSHI, Silu),
+        (POCKETTTS, Gelu),
     ];
     assert_eq!(stated.map(|(arch, _)| arch).as_slice(), ALL);
     for (arch, act) in stated {

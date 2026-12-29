@@ -25,6 +25,25 @@ use decode::{Drive, drive};
 pub(super) use denoise::canvas_in_graph;
 use denoise::{DenoiseCtx, denoise_forward};
 pub(super) use drafter::scatter_d2t_logits;
+
+/// Expand truncated `[rows * out_vocab]` logits (`moshi` with `n_vocab_out < vocab`) into
+/// `[rows * vocab]` rows padded with `-inf` for trailing input-only tokens.
+pub(super) fn pad_neg_inf_logits(
+    raw: &[f32],
+    dst: &mut [f32],
+    out_vocab: usize,
+    vocab: usize,
+    rows: usize,
+) {
+    debug_assert_eq!(raw.len(), rows * out_vocab);
+    debug_assert_eq!(dst.len(), rows * vocab);
+    for r in 0..rows {
+        let src = &raw[r * out_vocab..(r + 1) * out_vocab];
+        let row = &mut dst[r * vocab..(r + 1) * vocab];
+        row[..out_vocab].copy_from_slice(src);
+        row[out_vocab..].fill(f32::NEG_INFINITY);
+    }
+}
 pub use drafter::{
     DflashCpuSession, DflashDraftOutput, DflashSession, Eagle3CpuSession, Eagle3Session,
     Eagle3StepOutput, Gemma4AssistantCpuSession, Gemma4AssistantSession, Gemma4AssistantStepOutput,

@@ -48,6 +48,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             return Some(vec![c.dense_3_feat_in, ne]);
         }
         "output_norm.weight" if !c.lfm2 && !c.is_bert_encoder() => return Some(vec![ne]),
+        "output_norm.bias" if c.pockettts => return Some(vec![ne]),
         "token_embd_norm.weight" if c.lfm2 || c.is_non_causal_encoder() || c.dflash => {
             return Some(vec![ne]);
         }
@@ -141,6 +142,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     let dense_ffn = !moe_layer && (!c.nemotron_h || nemotron_ffn);
     let shape = match role {
         "attn_norm.weight" if !c.qwen4exp && !c.is_bert_encoder() => vec![ne],
+        "attn_norm.bias" | "ffn_norm.bias" if c.pockettts => vec![ne],
         "post_attention_norm.weight" | "post_ffw_norm.weight"
             if !c.qwen4exp && !c.nemotron_h && !c.plamo2 =>
         {
@@ -366,7 +368,8 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                 && !c.apertus
                 && !c.nomic_bert_moe
                 && !c.modern_bert
-                && !c.jina_bert_v3 =>
+                && !c.jina_bert_v3
+                && !c.pockettts =>
         {
             vec![ne, nff]
         }
@@ -2141,5 +2144,44 @@ mod tests {
         assert_checked(&lm, "blk.0.attn_q_norm.weight", &[8]);
         assert_checked(&lm, "blk.0.attn_k_norm.weight", &[8]);
         assert_checked(&lm, "blk.0.ffn_gate_exps.weight", &[32, 16, 4]);
+
+        let moshi = Config {
+            moshi: true,
+            n_layer: 1,
+            n_embd: 32,
+            n_ff: 48,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            vocab: 24,
+            output_vocab: 18,
+            ..Config::default()
+        };
+        assert_checked(&moshi, "token_embd.weight", &[32, 24]);
+        assert_checked(&moshi, "output.weight", &[32, 18]);
+        assert_checked(&moshi, "blk.0.ffn_gate.weight", &[32, 48]);
+
+        let pockettts = Config {
+            pockettts: true,
+            layer_norm: true,
+            n_layer: 1,
+            n_embd: 32,
+            n_ff: 48,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            vocab: 24,
+            ..Config::default()
+        };
+        assert_checked(&pockettts, "output_norm.weight", &[32]);
+        assert_checked(&pockettts, "output_norm.bias", &[32]);
+        assert_checked(&pockettts, "blk.0.attn_norm.bias", &[32]);
+        assert_checked(&pockettts, "blk.0.ffn_norm.bias", &[32]);
+        assert_checked(&pockettts, "blk.0.ffn_up.weight", &[32, 48]);
+        assert_checked(&pockettts, "blk.0.ffn_down.weight", &[48, 32]);
+        assert_eq!(
+            expected_weight_shape(&pockettts, "blk.0.ffn_gate.weight"),
+            None
+        );
     }
 }

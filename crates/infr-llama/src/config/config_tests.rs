@@ -113,6 +113,9 @@ mod modern_bert;
 #[path = "config_tests/moe.rs"]
 mod moe;
 
+#[path = "config_tests/moshi_pockettts.rs"]
+mod moshi_pockettts;
+
 #[path = "config_tests/nemotron_h.rs"]
 mod nemotron_h;
 

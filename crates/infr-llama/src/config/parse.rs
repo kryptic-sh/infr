@@ -85,7 +85,9 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::EAGLE3
         | crate::arch::QWEN2VL
         | crate::arch::PADDLEOCR
-        | crate::arch::DEEPSEEK2_OCR => false,
+        | crate::arch::DEEPSEEK2_OCR
+        | crate::arch::MOSHI
+        | crate::arch::POCKETTTS => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::QWEN3VL
@@ -222,6 +224,8 @@ pub(super) struct ArchCtx<'a> {
     pub(super) qwen2vl: bool,
     pub(super) paddleocr: bool,
     pub(super) deepseek2_ocr: bool,
+    pub(super) moshi: bool,
+    pub(super) pockettts: bool,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -358,6 +362,8 @@ impl<'a> ArchCtx<'a> {
         let qwen2vl = arch == crate::arch::QWEN2VL;
         let paddleocr = arch == crate::arch::PADDLEOCR;
         let deepseek2_ocr = arch == crate::arch::DEEPSEEK2_OCR;
+        let moshi = arch == crate::arch::MOSHI;
+        let pockettts = arch == crate::arch::POCKETTTS;
         Ok(Self {
             g,
             arch,
@@ -432,6 +438,8 @@ impl<'a> ArchCtx<'a> {
             qwen2vl,
             paddleocr,
             deepseek2_ocr,
+            moshi,
+            pockettts,
         })
     }
 

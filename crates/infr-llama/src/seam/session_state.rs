@@ -509,7 +509,7 @@ impl SeamKv {
         // Before the cache, so the KV placement under `kv.overflow` sees it: the spill reserve
         // holds one row, the cold slot's, and each fork's row is priced beside its cache instead
         // (`seam::extra_slot_logits_rows`).
-        let logits = self.logits.fork_row(be, cfg.vocab * 4)?;
+        let logits = self.logits.fork_row(be, cfg.effective_output_vocab() * 4)?;
         let mut kbufs: Vec<Box<dyn Buffer>> = Vec::new();
         let mut vbufs: Vec<Box<dyn Buffer>> = Vec::new();
         for l in 0..cfg.n_layer {

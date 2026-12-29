@@ -66,6 +66,7 @@ use super::super::mistral_large4::{
 };
 use super::super::mistral3::check_mistral3;
 use super::super::modern_bert::{modern_bert_activation, modern_bert_checks};
+use super::super::moshi_pockettts::moshi_pockettts_checks;
 use super::super::nemotron_h::{nemotron_h_checks, nemotron_h_layout};
 use super::super::nomic_bert::nomic_bert_checks;
 use super::super::plamo2::plamo2_checks;
@@ -210,6 +211,8 @@ impl Config {
             qwen2vl,
             paddleocr,
             deepseek2_ocr,
+            moshi,
+            pockettts,
             ..
         } = cx;
         if dflash {
@@ -283,12 +286,12 @@ impl Config {
             cx.req_f32("attention.layer_norm_epsilon")?
         } else if cohere2_moe {
             meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(0.0, |v| v as f32)
-        } else if nomic_bert || modern_bert || jina_bert_v2 || jina_bert_v3 {
+        } else if nomic_bert || modern_bert || jina_bert_v2 || jina_bert_v3 || pockettts {
             cx.req_f32("attention.layer_norm_epsilon")?
         } else {
             0.0
         };
-        if (nomic_bert || modern_bert || jina_bert_v2 || jina_bert_v3)
+        if (nomic_bert || modern_bert || jina_bert_v2 || jina_bert_v3 || pockettts)
             && (!norm_eps.is_finite() || norm_eps < 0.0)
         {
             bail!(
@@ -620,8 +623,10 @@ impl Config {
             rope_theta
         };
         let rms_eps = cx.rms_eps()?;
-        let layer_norm =
-            (cohere2 && !cohere2_moe) || (cohere2_moe && rms_eps == 0.0) || modern_bert;
+        let layer_norm = (cohere2 && !cohere2_moe)
+            || (cohere2_moe && rms_eps == 0.0)
+            || modern_bert
+            || pockettts;
         if layer_norm && (!norm_eps.is_finite() || norm_eps < 0.0) {
             bail!(
                 "{} = {norm_eps} must be finite and non-negative",
@@ -757,6 +762,21 @@ impl Config {
             0
         };
         let vocab = token_embd_vocab(g, &arch, eagle3, dflash, draft_vocab)?;
+        let output_vocab = if moshi {
+            if let Some(t) = g.tensors().iter().find(|t| t.name == "output.weight") {
+                let rows = *t.shape.get(1).unwrap_or(&0);
+                if rows == 0 || rows > vocab {
+                    bail!(
+                        "moshi: output.weight has invalid head size {rows} (expected 1..={vocab})"
+                    );
+                }
+                if rows < vocab { rows } else { 0 }
+            } else {
+                0
+            }
+        } else {
+            0
+        };
         let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = cx.ssm_dims()?;
         let (ssm_d_conv, kda_head_dim, kda_gate_lower_bound) =
             if kimi_linear || glm5_next || kimi_k3 || bailingmoe3 {
@@ -1249,6 +1269,9 @@ impl Config {
             qwen2vl,
             paddleocr,
             deepseek2_ocr,
+            moshi,
+            pockettts,
+            output_vocab,
             max_alibi_bias,
             non_causal,
             n_token_types,
@@ -1500,6 +1523,9 @@ impl Config {
         }
         if qwen2vl || paddleocr || deepseek2_ocr {
             vlm_ocr_checks(g, &cfg)?;
+        }
+        if moshi || pockettts {
+            moshi_pockettts_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

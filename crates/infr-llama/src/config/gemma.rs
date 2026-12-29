@@ -260,6 +260,7 @@ impl ArchCtx<'_> {
             modern_bert,
             dflash,
             gemma4_assistant,
+            moshi,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -290,6 +291,7 @@ impl ArchCtx<'_> {
             || modern_bert
             || dflash
             || gemma4_assistant
+            || moshi
         {
             0
         } else if let Some(arr) = g

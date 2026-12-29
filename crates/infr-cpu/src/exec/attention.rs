@@ -10,6 +10,17 @@ pub const ATTN_QUERY_BLOCK: usize = 16;
 /// bit-identical to a lone `dot`.
 const KEYS: usize = 4;
 
+/// Query heads sharing a KV head processed together per [`Dots::dot_mn`] / [`Dots::axpy_m`] call.
+const HEAD_PANEL: usize = 4;
+
+/// Keys scored together against a [`HEAD_PANEL`] of query heads (`4 × 2 = 8` accumulators, fitting
+/// in AVX2's 16 YMM and NEON's 32 vector registers without spills).
+const GROUP_KEYS: usize = 2;
+
+/// Maximum query heads held simultaneously in a task's score buffer so memory stays bounded even
+/// when a single thread handles a wide MQA group over a long context.
+const MAX_GROUP_SC_HEADS: usize = 16;
+
 /// A compressed segment as one `Op::Attention` reads it: its rows, the score bias and the op's
 /// segment.
 type CompKeys<'a> = (attn_kv::CompRows, Option<&'a [f32]>, CompSegment);
@@ -45,6 +56,374 @@ struct Attend<'a> {
 }
 
 impl Attend<'_> {
+    /// Heads `h0..h0 + g_len` (all sharing `kvh`) of query row `ti`, into `ob_group` (`g_len * hd`
+    /// contiguous f32s). Each raw and compressed KV row is loaded (and f16-widened) once per
+    /// panel of query heads instead of once per head, with bit-identical per-head arithmetic.
+    fn attend_group(
+        &self,
+        ti: usize,
+        kvh: usize,
+        h0: usize,
+        g_len: usize,
+        ob_group: &mut [f32],
+        sc_buf: &mut Vec<f32>,
+    ) {
+        let hd = self.hd;
+        let mut off = 0;
+        while off < g_len {
+            let chunk = MAX_GROUP_SC_HEADS.min(g_len - off);
+            let dst = &mut ob_group[off * hd..(off + chunk) * hd];
+            if chunk == 1 {
+                self.attend(ti, h0 + off, dst);
+            } else {
+                self.attend_group_chunk(ti, kvh, h0 + off, chunk, dst, sc_buf);
+            }
+            off += chunk;
+        }
+    }
+
+    /// Run [`Attend::attend_group`] on at most [`MAX_GROUP_SC_HEADS`] heads sharing `kvh`.
+    fn attend_group_chunk(
+        &self,
+        ti: usize,
+        kvh: usize,
+        h0: usize,
+        g_len: usize,
+        ob_group: &mut [f32],
+        sc_buf: &mut Vec<f32>,
+    ) {
+        debug_assert!((2..=MAX_GROUP_SC_HEADS).contains(&g_len));
+        let Attend {
+            kv_len, pos, mask, ..
+        } = *self;
+        ob_group.fill(0.0);
+        let abs = pos + ti;
+        let (lo, hi) = mask_bounds(mask, abs, kv_len);
+        let n_keys = hi - lo;
+        let kept_j: &[u32] = self.cs.map_or(&[], |(seg, _, _)| &seg.keys[ti]);
+        let n_comp = kept_j.len();
+        let total_keys = n_keys + n_comp;
+        sc_buf.resize(g_len * total_keys, 0.0);
+        let sc = &mut sc_buf[..g_len * total_keys];
+
+        let mut mx = self.raw_scores_group(ti, kvh, h0, g_len, lo, n_keys, total_keys, abs, sc);
+        if n_comp > 0 {
+            self.comp_scores_group(ti, kvh, h0, g_len, n_keys, kept_j, total_keys, sc, &mut mx);
+        }
+
+        let mut ls = [0f32; MAX_GROUP_SC_HEADS];
+        for m in 0..g_len {
+            let h = h0 + m;
+            let sink = self.sk.map(|w| w[h]);
+            if let Some(sv) = sink {
+                mx[m] = mx[m].max(sv);
+            }
+            let sc_m = &mut sc[m * total_keys..(m + 1) * total_keys];
+            math::exp_sub_slice(sc_m, mx[m]);
+            let mut l = 0f32;
+            for &s in sc_m.iter() {
+                l += s;
+            }
+            if let Some(sv) = sink {
+                l += math::exp(sv - mx[m]);
+            }
+            ls[m] = l;
+        }
+
+        self.add_values_group(
+            kvh,
+            lo,
+            n_keys,
+            kept_j,
+            total_keys,
+            sc,
+            &ls[..g_len],
+            ob_group,
+        );
+    }
+
+    /// Raw-key scores for `g_len` heads sharing `kvh`, loading each key pair once across the group.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "grouped attention score inputs for one KV head"
+    )]
+    fn raw_scores_group(
+        &self,
+        ti: usize,
+        kvh: usize,
+        h0: usize,
+        g_len: usize,
+        lo: usize,
+        n_keys: usize,
+        total_keys: usize,
+        abs: usize,
+        sc: &mut [f32],
+    ) -> [f32; MAX_GROUP_SC_HEADS] {
+        let Attend {
+            kv_len,
+            scale,
+            cap_rows,
+            kbias,
+            ..
+        } = *self;
+        let krow = |jr: usize| self.key_at(jr, kvh);
+        let mut key_rows = ring_rows(lo, cap_rows);
+        let pairs = n_keys / GROUP_KEYS;
+        for p in 0..pairs {
+            let jr: [usize; GROUP_KEYS] =
+                std::array::from_fn(|_| key_rows.next().expect("one item per array slot"));
+            self.score_raw_keys(ti, h0, g_len, jr.map(krow), p * GROUP_KEYS, total_keys, sc);
+        }
+        for jj in pairs * GROUP_KEYS..n_keys {
+            let jr = key_rows.next().expect("one item per remaining key");
+            self.score_raw_keys(ti, h0, g_len, [krow(jr)], jj, total_keys, sc);
+        }
+        let mut mx = [f32::NEG_INFINITY; MAX_GROUP_SC_HEADS];
+        for (m, mx_m) in mx.iter_mut().enumerate().take(g_len) {
+            let h = h0 + m;
+            let alibi_slope = self.alibi_slopes.map_or(0.0, |slopes| slopes[h]);
+            let sc_raw = &mut sc[m * total_keys..m * total_keys + n_keys];
+            let mut m_mx = f32::NEG_INFINITY;
+            for (jj, scj) in sc_raw.iter_mut().enumerate() {
+                let j = lo + jj;
+                *scj *= scale;
+                if alibi_slope != 0.0 {
+                    *scj += alibi_slope * (-(j.abs_diff(abs) as f32));
+                }
+                if let Some(kbias) = kbias {
+                    *scj += kbias[ti * kv_len + j];
+                }
+                m_mx = m_mx.max(*scj);
+            }
+            *mx_m = m_mx;
+        }
+        mx
+    }
+
+    /// Dot `g_len` query heads against `N` raw cache rows at element offsets `at`.
+    #[inline(always)]
+    #[expect(clippy::too_many_arguments, reason = "grouped raw-key dot inputs")]
+    fn score_raw_keys<const N: usize>(
+        &self,
+        ti: usize,
+        h0: usize,
+        g_len: usize,
+        at: [usize; N],
+        jj: usize,
+        total_keys: usize,
+        sc: &mut [f32],
+    ) {
+        let Attend {
+            dots,
+            qs,
+            ks,
+            nh,
+            hd,
+            ..
+        } = *self;
+        let qrow = |m: usize| {
+            let qb = (ti * nh + h0 + m) * hd;
+            &qs[qb..qb + hd]
+        };
+        let mut p0 = 0;
+        while p0 + HEAD_PANEL <= g_len {
+            let q_panel: [&[f32]; HEAD_PANEL] = std::array::from_fn(|m| qrow(p0 + m));
+            let d = ks.dot_mn(dots, q_panel, at, hd);
+            for (m, dm) in d.iter().enumerate() {
+                sc[(p0 + m) * total_keys + jj..][..N].copy_from_slice(dm);
+            }
+            p0 += HEAD_PANEL;
+        }
+        if p0 + 2 <= g_len {
+            let q_panel = [qrow(p0), qrow(p0 + 1)];
+            let d = ks.dot_mn(dots, q_panel, at, hd);
+            for (m, dm) in d.iter().enumerate() {
+                sc[(p0 + m) * total_keys + jj..][..N].copy_from_slice(dm);
+            }
+            p0 += 2;
+        }
+        if p0 < g_len {
+            let d = ks.dot_n(dots, qrow(p0), at, hd);
+            sc[p0 * total_keys + jj..][..N].copy_from_slice(&d);
+        }
+    }
+
+    /// Compressed-key scores for `g_len` heads sharing `kvh`, loading each compressed key pair
+    /// once across the group.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "grouped compressed-key score inputs"
+    )]
+    fn comp_scores_group(
+        &self,
+        ti: usize,
+        kvh: usize,
+        h0: usize,
+        g_len: usize,
+        n_keys: usize,
+        kept_j: &[u32],
+        total_keys: usize,
+        sc: &mut [f32],
+        mx: &mut [f32; MAX_GROUP_SC_HEADS],
+    ) {
+        let Attend { scale, .. } = *self;
+        let (kpairs, ktail) = kept_j.as_chunks::<GROUP_KEYS>();
+        for (p, js) in kpairs.iter().enumerate() {
+            let ks = js.map(|j| self.comp_row(j, kvh));
+            self.score_comp_keys(ti, h0, g_len, ks, n_keys + p * GROUP_KEYS, total_keys, sc);
+        }
+        for (t, &j) in ktail.iter().enumerate() {
+            let jj = n_keys + kpairs.len() * GROUP_KEYS + t;
+            self.score_comp_keys(ti, h0, g_len, [self.comp_row(j, kvh)], jj, total_keys, sc);
+        }
+        let cbias = self.cs.and_then(|(_, b, c)| b.map(|b| (b, c.len)));
+        for (m, mx_m) in mx.iter_mut().enumerate().take(g_len) {
+            let sc_comp = &mut sc[m * total_keys + n_keys..(m + 1) * total_keys];
+            let mut m_mx = *mx_m;
+            for (scj, &j) in sc_comp.iter_mut().zip(kept_j) {
+                *scj *= scale;
+                if let Some((b, len)) = cbias {
+                    *scj += b[ti * len as usize + j as usize];
+                }
+                m_mx = m_mx.max(*scj);
+            }
+            *mx_m = m_mx;
+        }
+    }
+
+    /// Dot `g_len` query heads against `N` compressed f32 key rows `ks`.
+    #[inline(always)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "grouped compressed-key dot inputs"
+    )]
+    fn score_comp_keys<const N: usize>(
+        &self,
+        ti: usize,
+        h0: usize,
+        g_len: usize,
+        ks: [&[f32]; N],
+        jj: usize,
+        total_keys: usize,
+        sc: &mut [f32],
+    ) {
+        let Attend {
+            dots, qs, nh, hd, ..
+        } = *self;
+        let qrow = |m: usize| {
+            let qb = (ti * nh + h0 + m) * hd;
+            &qs[qb..qb + hd]
+        };
+        let mut p0 = 0;
+        while p0 + HEAD_PANEL <= g_len {
+            let q_panel: [&[f32]; HEAD_PANEL] = std::array::from_fn(|m| qrow(p0 + m));
+            let d = dots.dot_mn(q_panel, ks);
+            for (m, dm) in d.iter().enumerate() {
+                sc[(p0 + m) * total_keys + jj..][..N].copy_from_slice(dm);
+            }
+            p0 += HEAD_PANEL;
+        }
+        if p0 + 2 <= g_len {
+            let q_panel = [qrow(p0), qrow(p0 + 1)];
+            let d = dots.dot_mn(q_panel, ks);
+            for (m, dm) in d.iter().enumerate() {
+                sc[(p0 + m) * total_keys + jj..][..N].copy_from_slice(dm);
+            }
+            p0 += 2;
+        }
+        if p0 < g_len {
+            let d = dots.dot_n(qrow(p0), ks);
+            sc[p0 * total_keys + jj..][..N].copy_from_slice(&d);
+        }
+    }
+
+    /// Accumulate weighted raw and compressed V rows across `g_len` heads sharing `kvh`, reading
+    /// (and f16-widening) each V row once per panel of heads.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "grouped value accumulation inputs"
+    )]
+    fn add_values_group(
+        &self,
+        kvh: usize,
+        lo: usize,
+        n_keys: usize,
+        kept_j: &[u32],
+        total_keys: usize,
+        sc: &[f32],
+        ls: &[f32],
+        ob_group: &mut [f32],
+    ) {
+        let Attend {
+            dots,
+            vs,
+            hd,
+            cap_rows,
+            ..
+        } = *self;
+        for (jj, jr) in (0..n_keys).zip(ring_rows(lo, cap_rows)) {
+            let at = self.key_at(jr, kvh);
+            let mut p0 = 0;
+            let mut rest = &mut *ob_group;
+            while rest.len() >= HEAD_PANEL * hd {
+                let (chunk, next) = rest.split_at_mut(HEAD_PANEL * hd);
+                let (o0, r1) = chunk.split_at_mut(hd);
+                let (o1, r2) = r1.split_at_mut(hd);
+                let (o2, o3) = r2.split_at_mut(hd);
+                let ps = std::array::from_fn(|m| sc[(p0 + m) * total_keys + jj] / ls[p0 + m]);
+                vs.axpy_m(dots, [o0, o1, o2, o3], at, hd, ps);
+                p0 += HEAD_PANEL;
+                rest = next;
+            }
+            if rest.len() >= 2 * hd {
+                let (chunk, next) = rest.split_at_mut(2 * hd);
+                let (o0, o1) = chunk.split_at_mut(hd);
+                let ps = [
+                    sc[p0 * total_keys + jj] / ls[p0],
+                    sc[(p0 + 1) * total_keys + jj] / ls[p0 + 1],
+                ];
+                vs.axpy_m(dots, [o0, o1], at, hd, ps);
+                p0 += 2;
+                rest = next;
+            }
+            if !rest.is_empty() {
+                let p = sc[p0 * total_keys + jj] / ls[p0];
+                vs.axpy(dots, rest, at, hd, p);
+            }
+        }
+        for (t, &j) in kept_j.iter().enumerate() {
+            let jj = n_keys + t;
+            let vrow = self.comp_row(j, kvh);
+            let mut p0 = 0;
+            let mut rest = &mut *ob_group;
+            while rest.len() >= HEAD_PANEL * hd {
+                let (chunk, next) = rest.split_at_mut(HEAD_PANEL * hd);
+                let (o0, r1) = chunk.split_at_mut(hd);
+                let (o1, r2) = r1.split_at_mut(hd);
+                let (o2, o3) = r2.split_at_mut(hd);
+                let ps = std::array::from_fn(|m| sc[(p0 + m) * total_keys + jj] / ls[p0 + m]);
+                dots.axpy_m([o0, o1, o2, o3], vrow, ps);
+                p0 += HEAD_PANEL;
+                rest = next;
+            }
+            if rest.len() >= 2 * hd {
+                let (chunk, next) = rest.split_at_mut(2 * hd);
+                let (o0, o1) = chunk.split_at_mut(hd);
+                let ps = [
+                    sc[p0 * total_keys + jj] / ls[p0],
+                    sc[(p0 + 1) * total_keys + jj] / ls[p0 + 1],
+                ];
+                dots.axpy_m([o0, o1], vrow, ps);
+                p0 += 2;
+                rest = next;
+            }
+            if !rest.is_empty() {
+                let p = sc[p0 * total_keys + jj] / ls[p0];
+                dots.axpy(rest, vrow, p);
+            }
+        }
+    }
+
     /// Head `h` of query row `ti`, into `ob_slice`, that pair's `head_dim` values of the output.
     #[inline(always)]
     fn attend(&self, ti: usize, h: usize, ob_slice: &mut [f32]) {
@@ -597,20 +976,49 @@ impl CpuBackend {
             attn.attend(self.pool(), a.dots, &geometry, out)
                 .map_err(|m| self.refuse(format!("cpu backend: emulation: op {op_idx}: {m}")))?;
         } else {
-            self.pool().run(n_blocks * nh, &|task| {
-                let blk = n_blocks - 1 - task / nh;
-                let h = task % nh;
+            // Group query heads that share a KV head (`kvh`) into one task so each raw and
+            // compressed KV row is loaded and f16-widened once per head panel instead of once per
+            // query head. When `n_blocks * nkv` is smaller than the pool's thread count (e.g.
+            // single-row decode with `n_kv = 1` or `n_kv = 8`), split each KV head's query group
+            // into balanced sub-groups of at least `HEAD_PANEL` heads so cores stay busy while
+            // still amortizing every KV load.
+            let Attend { nkv, group, .. } = *a;
+            let base_tasks = n_blocks * nkv;
+            let threads = self.pool().threads().max(1);
+            let min_heads = HEAD_PANEL.min(group);
+            let max_splits = group.div_ceil(min_heads);
+            let g_splits = if base_tasks == 0 {
+                1
+            } else {
+                threads.div_ceil(base_tasks).clamp(1, max_splits)
+            };
+            let tasks_per_block = nkv * g_splits;
+            self.pool().run(n_blocks * tasks_per_block, &|task| {
+                let blk = n_blocks - 1 - task / tasks_per_block;
+                let rem = task % tasks_per_block;
+                let kvh = rem / g_splits;
+                let gs = rem % g_splits;
+                let h0 = kvh * group + (gs * group) / g_splits;
+                let h1 = kvh * group + ((gs + 1) * group) / g_splits;
+                let g_len = h1 - h0;
                 let t1 = ((blk + 1) * qblk).min(rows);
+                let mut sc_buf = Vec::new();
                 for ti in blk * qblk..t1 {
-                    assert!(ti < rows && h < nh, "attention task outside the output");
-                    // SAFETY: `(ti, h)` with `ti < rows` and `h < nh` (both asserted) is
-                    // in bounds of `out` (asserted length), and each pair belongs to exactly
-                    // one task, so no two tasks touch the same slice; `out` outlives the
-                    // `run`.
-                    let ob_slice = unsafe {
-                        std::slice::from_raw_parts_mut(outp.get().add((ti * nh + h) * hd), hd)
+                    assert!(
+                        ti < rows && h1 <= nh && g_len > 0,
+                        "attention task outside the output"
+                    );
+                    // SAFETY: `ti < rows` and `h0 < h1 <= nh` (asserted) are in bounds of `out`
+                    // (asserted length), and the `(kvh, gs)` partition assigns each `(ti, h)` to
+                    // exactly one task, so no two tasks touch overlapping slices; `out` outlives
+                    // the `run`.
+                    let ob_group = unsafe {
+                        std::slice::from_raw_parts_mut(
+                            outp.get().add((ti * nh + h0) * hd),
+                            g_len * hd,
+                        )
                     };
-                    a.attend(ti, h, ob_slice);
+                    a.attend_group(ti, kvh, h0, g_len, ob_group, &mut sc_buf);
                 }
             });
         }

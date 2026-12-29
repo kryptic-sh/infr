@@ -100,6 +100,22 @@ impl<'a> KvRows<'a> {
         }
     }
 
+    /// `qs` against the `hd`-wide rows starting at each element offset of `at`, sharing each key
+    /// load (and f16 widening) across all `M` query heads.
+    #[inline(always)]
+    pub(crate) fn dot_mn<const M: usize, const N: usize>(
+        self,
+        dots: Dots,
+        qs: [&[f32]; M],
+        at: [usize; N],
+        hd: usize,
+    ) -> [[f32; N]; M] {
+        match self {
+            Self::F32(v) => dots.dot_mn(qs, at.map(|i| &v[i..i + hd])),
+            Self::F16(b) => dots.dot_mn_f16(qs, at.map(|i| &b[2 * i..2 * (i + hd)])),
+        }
+    }
+
     /// `q` against the `hd`-wide row at element offset `at`.
     #[inline(always)]
     pub(crate) fn dot(self, dots: Dots, q: &[f32], at: usize, hd: usize) -> f32 {
@@ -115,6 +131,23 @@ impl<'a> KvRows<'a> {
         match self {
             Self::F32(v) => dots.axpy(o, &v[at..at + hd], p),
             Self::F16(b) => dots.axpy_f16(o, &b[2 * at..2 * (at + hd)], p),
+        }
+    }
+
+    /// `os[m] += ps[m] * row` for every `m`, sharing the load (and f16 widening) of the `hd`-wide
+    /// row at element offset `at` across all `M` accumulators.
+    #[inline(always)]
+    pub(crate) fn axpy_m<const M: usize>(
+        self,
+        dots: Dots,
+        os: [&mut [f32]; M],
+        at: usize,
+        hd: usize,
+        ps: [f32; M],
+    ) {
+        match self {
+            Self::F32(v) => dots.axpy_m(os, &v[at..at + hd], ps),
+            Self::F16(b) => dots.axpy_m_f16(os, &b[2 * at..2 * (at + hd)], ps),
         }
     }
 }

@@ -282,7 +282,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [CPU prefill blocking: what is left](cpu-prefill-blocking-left.md)
 - [What the CPU backend still leaves on prefill and decode](cpu-prefill-decode-remaining.md)
 - [CPU tuning per CPU and per data type](cpu-tuning-table.md)
-- [DeepSeek V4 on the CPU: the attention reads the kept rows once per head](dsv4-cpu-attention-rereads.md)
+- [DeepSeek V4 on the CPU: remaining attention and prefill work](dsv4-cpu-attention-rereads.md)
 - [The shipped DeepSeek V4-Flash file on the CPU: unchecked numbers, slow decode](dsv4-real-file-on-cpu.md)
 - [The EXL3 CPU path keeps a dense F16 copy of every weight](exl3-cpu-dense-copy.md)
 - [One thread per physical core is the default on Windows only](physical-core-threads-off-windows.md)

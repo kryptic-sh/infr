@@ -178,6 +178,23 @@ impl Dots {
         dot_n_f16_scalar(a, bs)
     }
 
+    /// [`Dots::dot_mn`] over rows of f16 bytes (2 bytes per element, little-endian): each `bs`
+    /// chunk is widened once and shared across all `M` rows of `a_s`. Widening is exact, so each
+    /// value is bit-identical to `dot` on the widened row.
+    #[inline(always)]
+    pub(crate) fn dot_mn_f16<const M: usize, const N: usize>(
+        self,
+        a_s: [&[f32]; M],
+        bs: [&[u8]; N],
+    ) -> [[f32; N]; M] {
+        #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
+        if self.fma {
+            // SAFETY: as in `dot`.
+            return unsafe { dot_mn_f16_fma(a_s, bs) };
+        }
+        dot_mn_f16_scalar(a_s, bs)
+    }
+
     /// [`Dots::axpy`] with `v` a row of f16 bytes, widened on the fly (exact), so the result is
     /// bit-identical to `axpy` on the widened row.
     #[inline(always)]
@@ -188,6 +205,19 @@ impl Dots {
             return unsafe { axpy_f16_fma(o, v, s) };
         }
         axpy_f16_scalar(o, v, s)
+    }
+
+    /// [`Dots::axpy_m`] with `v` a row of f16 bytes, widened once per chunk and shared across all
+    /// `M` accumulators. Widening is exact, so each accumulator is bit-identical to `axpy` on the
+    /// widened row.
+    #[inline(always)]
+    pub(crate) fn axpy_m_f16<const M: usize>(self, os: [&mut [f32]; M], v: &[u8], ss: [f32; M]) {
+        #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
+        if self.fma {
+            // SAFETY: as in `dot`.
+            return unsafe { axpy_m_f16_fma(os, v, ss) };
+        }
+        axpy_m_f16_scalar(os, v, ss)
     }
 
     /// `Σ bf16_weight·x` (bf16 = top 16 bits of f32). Uses 16-wide AVX-512F when enabled and not
@@ -225,6 +255,18 @@ impl Dots {
             return unsafe { axpy_fma(o, v, s) };
         }
         axpy_scalar(o, v, s)
+    }
+
+    /// `os[m][i] = v[i].mul_add(ss[m], os[m][i])` for every `m` and `i`, sharing each load of `v`
+    /// across all `M` accumulators. Bit-identical to calling [`Dots::axpy`] on each accumulator.
+    #[inline(always)]
+    pub(crate) fn axpy_m<const M: usize>(self, os: [&mut [f32]; M], v: &[f32], ss: [f32; M]) {
+        #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
+        if self.fma {
+            // SAFETY: as in `dot`.
+            return unsafe { axpy_m_fma(os, v, ss) };
+        }
+        axpy_m_scalar(os, v, ss)
     }
 
     /// `o[i] = v[i].mul_add(e[i], o[i])` for every `i` (all three of one length): an element-wise
@@ -411,6 +453,81 @@ pub(super) unsafe fn dot_n_f16_fma<const N: usize>(a: &[f32], bs: [&[u8]; N]) ->
     dot_n_f16_body!(a, bs, N, widen8_f16c)
 }
 
+/// `[[dot(a_s[m], widen(bs[k])) for k] for m]` over rows of f16 bytes, widening each chunk of
+/// `bs[k]` once and sharing it across all `M` rows of `a_s`.
+macro_rules! dot_mn_f16_body {
+    ($a_s:ident, $bs:ident, $m:ident, $n:ident, $widen:ident) => {{
+        let len = $a_s.first().map_or(0, |a| a.len());
+        for a in &$a_s {
+            assert_eq!(a.len(), len, "dot_mn_f16: every a must have one length");
+        }
+        for b in &$bs {
+            assert!(
+                b.len() >= 2 * len,
+                "dot_mn_f16: {} bytes for {len} elements",
+                b.len()
+            );
+        }
+        let chunks = len / 8;
+        let mut acc = [[[0f32; 8]; $n]; $m];
+        let a8: [&[[f32; 8]]; $m] = $a_s.map(|a| a[..chunks * 8].as_chunks::<8>().0);
+        for c in 0..chunks {
+            let bv: [[f32; 8]; $n] = std::array::from_fn(|k| {
+                $widen(
+                    $bs[k][c * 16..c * 16 + 16]
+                        .first_chunk::<16>()
+                        .expect("the slice has the array's length"),
+                )
+            });
+            for m in 0..$m {
+                let av = a8[m][c];
+                for k in 0..$n {
+                    for j in 0..8 {
+                        acc[m][k][j] = av[j].mul_add(bv[k][j], acc[m][k][j]);
+                    }
+                }
+            }
+        }
+        std::array::from_fn(|m| {
+            std::array::from_fn(|k| {
+                let mut s: f32 = acc[m][k].iter().sum();
+                for i in chunks * 8..len {
+                    s = $a_s[m][i].mul_add(
+                        half::f16::from_le_bytes([$bs[k][i * 2], $bs[k][i * 2 + 1]]).to_f32(),
+                        s,
+                    );
+                }
+                s
+            })
+        })
+    }};
+}
+
+/// [`Dots::dot_mn_f16`]'s definition, widening as [`dot_f16_scalar`] does.
+// per-call leaf, too small to probe (see docs/perf/playbook.md)
+#[cfg_attr(feature = "profile", infr_prof::skip)]
+#[inline]
+pub fn dot_mn_f16_scalar<const M: usize, const N: usize>(
+    a_s: [&[f32]; M],
+    bs: [&[u8]; N],
+) -> [[f32; N]; M] {
+    dot_mn_f16_body!(a_s, bs, M, N, widen8_f16)
+}
+
+/// [`dot_mn_f16_scalar`] compiled with FMA and F16C.
+///
+/// # Safety
+/// The CPU must have AVX2, FMA and F16C ([`crate::simd::fma`]). No length is the caller's duty: the
+/// body is the safe scalar form's, over checked chunks.
+#[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
+#[target_feature(enable = "avx2,fma,f16c")]
+pub(super) unsafe fn dot_mn_f16_fma<const M: usize, const N: usize>(
+    a_s: [&[f32]; M],
+    bs: [&[u8]; N],
+) -> [[f32; N]; M] {
+    dot_mn_f16_body!(a_s, bs, M, N, widen8_f16c)
+}
+
 /// `o[i] = widen(v[i]).mul_add(s, o[i])` over a row of f16 bytes, [`axpy_scalar`]'s arithmetic
 /// with the chunk widened by `$widen` (exact).
 macro_rules! axpy_f16_body {
@@ -452,6 +569,67 @@ pub fn axpy_f16_scalar(o: &mut [f32], v: &[u8], s: f32) {
 #[target_feature(enable = "avx2,fma,f16c")]
 pub(super) unsafe fn axpy_f16_fma(o: &mut [f32], v: &[u8], s: f32) {
     axpy_f16_body!(o, v, s, widen8_f16c)
+}
+
+/// `os[m][i] = widen(v[i]).mul_add(ss[m], os[m][i])` over a row of f16 bytes, widening each
+/// 8-element chunk once and sharing it across all `M` accumulators.
+macro_rules! axpy_m_f16_body {
+    ($os:ident, $v:ident, $ss:ident, $widen:ident) => {{
+        let len = $os.first().map_or(0, |o| o.len());
+        for o in &$os {
+            assert_eq!(o.len(), len, "axpy_m_f16: every o must have one length");
+        }
+        assert!(
+            $v.len() >= 2 * len,
+            "axpy_m_f16: {} bytes for {len} elements",
+            $v.len()
+        );
+        let n_chunks = len / 8;
+        let (vc, _) = $v[..n_chunks * 16].as_chunks::<16>();
+        let vt = &$v[n_chunks * 16..];
+        for (c, vb) in vc.iter().enumerate() {
+            let vv = $widen(vb);
+            let base = c * 8;
+            for (o, &s) in $os.iter_mut().zip(&$ss) {
+                let ob: &mut [f32; 8] = (&mut o[base..base + 8])
+                    .try_into()
+                    .expect("the slice has the array's length");
+                for j in 0..8 {
+                    ob[j] = vv[j].mul_add(s, ob[j]);
+                }
+            }
+        }
+        let tail_base = n_chunks * 8;
+        for i in 0..len - tail_base {
+            let vv = half::f16::from_le_bytes([vt[i * 2], vt[i * 2 + 1]]).to_f32();
+            for (o, &s) in $os.iter_mut().zip(&$ss) {
+                o[tail_base + i] = vv.mul_add(s, o[tail_base + i]);
+            }
+        }
+    }};
+}
+
+/// [`Dots::axpy_m_f16`]'s definition.
+// per-call leaf, too small to probe (see docs/perf/playbook.md)
+#[cfg_attr(feature = "profile", infr_prof::skip)]
+#[inline]
+pub fn axpy_m_f16_scalar<const M: usize>(mut os: [&mut [f32]; M], v: &[u8], ss: [f32; M]) {
+    axpy_m_f16_body!(os, v, ss, widen8_f16)
+}
+
+/// [`axpy_m_f16_scalar`] compiled with FMA and F16C.
+///
+/// # Safety
+/// The CPU must have AVX2, FMA and F16C ([`crate::simd::fma`]). No length is the caller's duty: the
+/// body is the safe scalar form's, over checked chunks.
+#[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
+#[target_feature(enable = "avx2,fma,f16c")]
+pub(super) unsafe fn axpy_m_f16_fma<const M: usize>(
+    mut os: [&mut [f32]; M],
+    v: &[u8],
+    ss: [f32; M],
+) {
+    axpy_m_f16_body!(os, v, ss, widen8_f16c)
 }
 
 /// `dst[i] = f16(src[i])` (the bits, round to nearest even, as `half::f16::from_f32`), eight at a
@@ -645,6 +823,44 @@ fma_twin! {
         debug_assert_eq!(o.len(), v.len(), "axpy: o and v must have one length");
         for (o, &v) in o.iter_mut().zip(v) {
             *o = v.mul_add(s, *o);
+        }
+    }
+}
+
+fma_twin! {
+    /// [`Dots::axpy_m`]'s definition: one load of each 8-element chunk of `v` shared across `M`
+    /// accumulators.
+    // per-call leaf, too small to probe (see docs/perf/playbook.md)
+    #[cfg_attr(feature = "profile", infr_prof::skip)]
+    #[inline]
+    fn axpy_m_scalar / axpy_m_fma <const M: usize> (
+        os: [&mut [f32]; M],
+        v: &[f32],
+        ss: [f32; M],
+    ) {
+        let len = v.len();
+        for o in &os {
+            assert_eq!(o.len(), len, "axpy_m: every o must have v's length");
+        }
+        let mut os = os;
+        let (vc, vt) = v.as_chunks::<8>();
+        let n_chunks = vc.len();
+        for (c, vv) in vc.iter().enumerate() {
+            let base = c * 8;
+            for (o, &s) in os.iter_mut().zip(&ss) {
+                let ob: &mut [f32; 8] = (&mut o[base..base + 8])
+                    .try_into()
+                    .expect("the slice has the array's length");
+                for j in 0..8 {
+                    ob[j] = vv[j].mul_add(s, ob[j]);
+                }
+            }
+        }
+        let tail_base = n_chunks * 8;
+        for (i, &vv) in vt.iter().enumerate() {
+            for (o, &s) in os.iter_mut().zip(&ss) {
+                o[tail_base + i] = vv.mul_add(s, o[tail_base + i]);
+            }
         }
     }
 }

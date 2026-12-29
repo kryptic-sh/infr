@@ -1,17 +1,10 @@
-# DeepSeek V4 on the CPU: the attention reads the kept rows once per head
+# DeepSeek V4 on the CPU: remaining attention and prefill work
 
 2026-11-16.
 
 **Plan:** 09, § 2 item 1. Figures: docs/perf/cpu.md, "DeepSeek V4 compressed
 layers" and the section after it.
 
-- **Main cost.** `Op::Attention` runs one task per head, so V4's 64 heads each
-  stream the same 512 converted rows (1 MiB of f32) twice. Group the heads that
-  share a KV head into one task, load each kept row once and dot it with every
-  head's query. The per-head arithmetic does not change, so
-  `attention_blocks_match_one_pair_per_task_bitwise` and the two-segment
-  concatenation test stay bit for bit. Every model uses this dispatch, so
-  measure across models.
 - **Quantized compressed caches convert a prefix.** At f16 and f32 only the kept
   rows are converted; at any other format `attn_kv::comp_rows` dequantizes up to
   the last kept row, most of the cache at 64k. Needs a per-row dequant for every

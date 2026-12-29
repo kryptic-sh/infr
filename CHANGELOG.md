@@ -779,6 +779,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Grouped CPU GQA attention across shared KV heads (`1.17×–1.58×` faster)** —
+  grouped query heads sharing a KV head in `infr-cpu`'s `Op::Attention`
+  (`dot_mn_f16`, `axpy_m`, `axpy_m_f16`), amortizing each KV row load across
+  query-head panels while staying bit-for-bit identical across all SIMD tiers
+  and thread counts.
 - **Unified single-pass CPU affine block decoders (`Q8_0`, `Q2_K`, `Q3_K`
   3.5×–11× faster)** — replaced duplicate block decoders in
   `infr-cpu/src/dequant_row.rs` with register-resident single-pass

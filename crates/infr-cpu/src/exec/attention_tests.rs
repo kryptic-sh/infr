@@ -626,3 +626,195 @@ fn bidirectional_swa_attends_symmetric_window() {
         }
     }
 }
+
+/// Grouped GQA/MQA attention (`Attend::attend_group`) matches single-head `Attend::attend`
+/// bit-for-bit across panel sizes (`1`, `2`, `3`, `4`, `5`, `6`, `8`, `17`, `20` >
+/// `MAX_GROUP_SC_HEADS`, including a 1-head trailing chunk), F16 and F32 caches, odd key counts,
+/// sub-8 head-dim tails, sliding-window rings, compressed segments with and without bias, per-head
+/// sinks, `key_bias`, and ALiBi slopes.
+#[test]
+fn grouped_attention_matches_single_head_attend_bitwise() {
+    let dots = Dots::resolve::<false>();
+    // (nh, nkv, hd, rows, kv_len, cap_rows, pos, mask, use_f16, use_comp, use_sinks, use_kbias)
+    let cases = [
+        (
+            3,
+            1,
+            36,
+            2,
+            7,
+            7,
+            5,
+            AttnMask::Causal,
+            true,
+            false,
+            false,
+            false,
+        ),
+        (
+            5,
+            1,
+            40,
+            2,
+            9,
+            9,
+            7,
+            AttnMask::Causal,
+            false,
+            false,
+            true,
+            true,
+        ),
+        (
+            6,
+            2,
+            64,
+            3,
+            11,
+            11,
+            8,
+            AttnMask::Causal,
+            true,
+            true,
+            true,
+            false,
+        ),
+        (
+            8,
+            2,
+            36,
+            2,
+            39,
+            12,
+            37,
+            AttnMask::SlidingWindow(5),
+            true,
+            true,
+            true,
+            false,
+        ),
+        (
+            17,
+            1,
+            36,
+            2,
+            9,
+            9,
+            7,
+            AttnMask::Causal,
+            true,
+            true,
+            true,
+            false,
+        ),
+        (
+            20,
+            1,
+            36,
+            2,
+            11,
+            11,
+            9,
+            AttnMask::BidirectionalAlibi {
+                max_bias_bits: 8.0f32.to_bits(),
+            },
+            true,
+            false,
+            false,
+            false,
+        ),
+    ];
+    for (nh, nkv, hd, rows, kv_len, cap_rows, pos, mask, use_f16, use_comp, use_sinks, use_kbias) in
+        cases
+    {
+        let group = nh / nkv;
+        let qs: Vec<f32> = (0..rows * nh * hd)
+            .map(|i| ((i * 31 % 97) as f32 - 48.0) / 40.0)
+            .collect();
+        let k_f16 = kv_bytes(DType::F16, cap_rows * nkv * hd, 3);
+        let v_f16 = kv_bytes(DType::F16, cap_rows * nkv * hd, 11);
+        let k_f32: Vec<f32> = (0..cap_rows * nkv * hd)
+            .map(|i| ((i * 17 + 3) % 89) as f32 / 30.0 - 1.4)
+            .collect();
+        let v_f32: Vec<f32> = (0..cap_rows * nkv * hd)
+            .map(|i| ((i * 19 + 11) % 83) as f32 / 30.0 - 1.3)
+            .collect();
+        let (ks, vs) = if use_f16 {
+            (attn_kv::KvRows::F16(&k_f16), attn_kv::KvRows::F16(&v_f16))
+        } else {
+            (attn_kv::KvRows::F32(&k_f32), attn_kv::KvRows::F32(&v_f32))
+        };
+        let sinks: Vec<f32> = (0..nh).map(|h| (h as f32 - 3.0) * 0.15).collect();
+        let kbias: Vec<f32> = (0..rows * kv_len)
+            .map(|i| if i % 5 == 0 { -0.25 } else { 0.0 })
+            .collect();
+        let alibi: Vec<f32> = (0..nh).map(|h| 0.5f32.powi((h + 1) as i32)).collect();
+        let comp_len = 5usize;
+        let comp_bias: Vec<f32> = (0..rows * comp_len)
+            .map(|i| if i % 3 == 1 { -0.1 } else { 0.05 })
+            .collect();
+        let comp_rows = attn_kv::CompRows {
+            keys: (0..rows)
+                .map(|ti| {
+                    (0..comp_len as u32)
+                        .filter(|&j| j != (ti as u32 % 4))
+                        .collect()
+                })
+                .collect(),
+            slot: (0..comp_len as u32).collect(),
+            rows: (0..comp_len * nkv * hd)
+                .map(|i| ((i * 29 + 7) % 79) as f32 / 28.0 - 1.2)
+                .collect(),
+        };
+        let comp_keys = (
+            comp_rows,
+            Some(&comp_bias[..]),
+            CompSegment {
+                cache: TensorId(0),
+                len: comp_len as u32,
+                ratio: 2,
+                bias: None,
+            },
+        );
+        let attend = Attend {
+            dots,
+            qs: &qs,
+            ks,
+            vs,
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            group,
+            scale: 1.0 / (hd as f32).sqrt(),
+            pos,
+            cap_rows,
+            mask,
+            alibi_slopes: matches!(mask, AttnMask::BidirectionalAlibi { .. }).then_some(&alibi),
+            cs: use_comp.then_some(&comp_keys),
+            sk: use_sinks.then_some(&sinks),
+            kbias: use_kbias.then_some(&kbias),
+        };
+        let mut sc_buf = Vec::new();
+        for ti in 0..rows {
+            for kvh in 0..nkv {
+                let h0 = kvh * group;
+                let mut want = vec![0f32; group * hd];
+                for m in 0..group {
+                    attend.attend(ti, h0 + m, &mut want[m * hd..(m + 1) * hd]);
+                }
+                let mut got = vec![0f32; group * hd];
+                attend.attend_group(ti, kvh, h0, group, &mut got, &mut sc_buf);
+                assert!(want.iter().any(|&v| v != 0.0), "vacuous test output");
+                for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                    assert_eq!(
+                        g.to_bits(),
+                        w.to_bits(),
+                        "nh={nh} nkv={nkv} hd={hd} f16={use_f16} comp={use_comp} ti={ti} kvh={kvh} elem={i}: {g} vs {w}"
+                    );
+                }
+            }
+        }
+    }
+}

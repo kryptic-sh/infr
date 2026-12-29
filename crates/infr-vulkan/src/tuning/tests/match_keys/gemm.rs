@@ -466,6 +466,30 @@ fn mmq_wide_defaults_overrides_and_validation() {
     assert!(bad_min.is_err(), "gemm.mmq_wide_min_m=0 should fail");
 }
 
+/// `gemm.act_scale` defaults to `off` on every fixture, accepts `off` and `row` via `INFR_TUNE`,
+/// and rejects unknown values.
+#[test]
+fn gemm_act_scale_defaults_off_and_honors_env() {
+    use crate::kernels::ActScale::{Off, Row};
+    for (id, _) in table::builtin_fixtures() {
+        assert_eq!(fixture_tuning(id).gemm_act_scale, Off, "{id}");
+    }
+    for (word, want) in [("off", Off), ("row", Row)] {
+        let r = resolve_fixture(
+            "unknown",
+            &env_cfg(&[("INFR_TUNE", &format!("gemm.act_scale={word}"))]),
+        );
+        assert_eq!(r.tuning.gemm_act_scale, want, "{word}");
+    }
+    let bad = resolve_with(
+        &fixture("unknown"),
+        &env_cfg(&[("INFR_TUNE", "gemm.act_scale=tensor")]),
+        table::builtin(),
+        None,
+    );
+    assert!(bad.is_err(), "unknown gemm.act_scale value should fail");
+}
+
 /// `gemm.fma_wide_min_m` defaults to 65 everywhere except discrete RDNA3 under Mesa RADV
 /// (`radv-rdna3-fma-wide-min-m`, setting 9), honors `INFR_TUNE`, and rejects values below 2.
 #[test]

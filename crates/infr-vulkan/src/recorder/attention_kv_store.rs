@@ -10,6 +10,44 @@ impl<'a> Recorder<'a> {
         self.store_f16_cast(src, dst, n, off, 0, Rounds::F16)
     }
 
+    /// Row-scaled f32 → f16 cast (`store_f16.comp` `-DROW_SCALE`, `gemm.act_scale = row`): one
+    /// workgroup per row (`m` rows of width `k`). Rows whose max magnitude fits in f16
+    /// (`<= 65504.0`) or contains a non-finite element cast unchanged with `srow[row] = 1.0`;
+    /// louder rows scale by `2^-e` before casting and record `srow[row] = 2^e`.
+    pub fn store_f16_row(
+        &self,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        srow: &dyn Buffer,
+        m: usize,
+        k: usize,
+    ) {
+        let kern = self.be.kernel_sg(
+            "store_f16_row",
+            crate::kernels::store_f16_row_spv(),
+            3,
+            8,
+            32,
+        );
+        let mut push = [0u8; 8];
+        push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
+        self.rounds_tail(
+            Rounds::ActF16RowScaled,
+            Outputs {
+                full: 0,
+                rounded: 2,
+            },
+        );
+        self.dispatch_wide(
+            kern,
+            &[Self::vkb(src), Self::vkb(dst), Self::vkb(srow)],
+            2,
+            &push,
+            m as u32,
+        );
+    }
+
     /// [`Self::store_f16`] into the f16 KV cache, with a SOURCE element offset — the second half
     /// of a KV write that crosses an SWA ring cache's wrap boundary reads the source's tail
     /// (`src[src_off..]`).

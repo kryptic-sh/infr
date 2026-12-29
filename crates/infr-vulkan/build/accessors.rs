@@ -252,6 +252,7 @@ const ACCESSORS: &[Accessor] = &[
     profiled("moe_weight_scale"),
     // SPIR-V for the split-K reduce (sum the partials planes).
     profiled("splitk_reduce"),
+    profiled("splitk_reduce_srow"),
     profiled("native_gemm_ab_f16").test_only(),
     profiled("native_gemm_warp_ab_f16").test_only(),
     // SPIR-V for the activation int8 quantize pass (Q8 per block) feeding the dp4a mmq matmul.
@@ -778,6 +779,7 @@ const ACCESSORS: &[Accessor] = &[
     profiled("relu2_mul_fused"),
     // SPIR-V for the f32→f16 cast-store into an f16 cache.
     profiled("store_f16"),
+    profiled("store_f16_row"),
     // SPIR-V for RoPE (ggml NORM, interleaved pairs).
     profiled("rope"),
     // SPIR-V for RoPE with YaRN freq_factors (`rope.comp`'s -DFREQ_FACTORS build): the rotation

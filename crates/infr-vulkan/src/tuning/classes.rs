@@ -218,7 +218,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("spec_probe", C1),
     ("splitk_reduce", C5a),
     ("ssmax", C5a),
-    ("store_f16", C5a),
+    ("store_f16", C2),
     ("store_kv_dense", C5a),
     ("store_q8", C2),
     ("topk_mask", C5a),

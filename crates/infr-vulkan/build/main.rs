@@ -151,6 +151,27 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                     })
                     .collect();
                 out.extend(twins);
+                // Row-scaled activation epilogue twin (`-DACT_SCALE`, suffix `_srow`) of every
+                // non-split-K `A_GLOBAL` `native_gemm_warp` build (including `_fa` and `_res`
+                // twins): multiplies scaled output rows by `srow[row]` after `coopMatStore` (and
+                // before adding the residual in `_res`). Split-K undoes the scale in
+                // `splitk_reduce_srow` instead.
+                let srow_twins: Vec<_> = out
+                    .iter()
+                    .filter_map(|(family, (src, dst, defines))| {
+                        if !defines.iter().any(|d| d == "-DA_GLOBAL")
+                            || defines
+                                .iter()
+                                .any(|d| d == "-DSPLIT_K" || d == "-DACT_SCALE")
+                        {
+                            return None;
+                        }
+                        let mut as_defines = defines.clone();
+                        as_defines.push("-DACT_SCALE".to_string());
+                        Some((*family, (src.clone(), format!("{dst}_srow"), as_defines)))
+                    })
+                    .collect();
+                out.extend(srow_twins);
             }
             if SG16_SOURCES.contains(&src_stem) {
                 let mut sg_defines = base.2.clone();

@@ -158,6 +158,9 @@ layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; } pc;
 #if defined(USE_RES) && defined(SPLIT_K)
 #error "USE_RES is built for the non-split-K coopmat GEMM only"
 #endif
+#if defined(ACT_SCALE) && defined(SPLIT_K)
+#error "ACT_SCALE is undone in splitk_reduce for SPLIT_K builds"
+#endif
 #ifdef A_DIRECT
 // A read directly as f32 from the caller's activation buffer (no separate store_f16 pass):
 // staged to As with an f32→f16 cast, then coopMatLoad from As. Saves one dispatch + barrier
@@ -176,6 +179,14 @@ layout(binding = 1) readonly buffer WBuf { uint nw[]; };   // weights: raw GGUF 
 #endif
 #ifdef USE_RES
 layout(binding = 2) readonly buffer RES { float res[]; };  // [m, n] fused residual
+#ifdef ACT_SCALE
+layout(binding = 3) readonly buffer SROW { float srow[]; }; // [m] per-row activation scale
+layout(binding = 4) buffer CBuf { float c[]; };            // [Mpad, n], read back for the epilogue
+#else
+layout(binding = 3) buffer CBuf { float c[]; };            // [Mpad, n], read back for the epilogue
+#endif
+#elif defined(ACT_SCALE)
+layout(binding = 2) readonly buffer SROW { float srow[]; }; // [m] per-row activation scale
 layout(binding = 3) buffer CBuf { float c[]; };            // [Mpad, n], read back for the epilogue
 #else
 layout(binding = 2) writeonly buffer CBuf { float c[]; };
@@ -185,6 +196,9 @@ layout(binding = 2) writeonly buffer CBuf { float c[]; };
 shared CMTYPE As[BM * SAK];
 #endif
 shared CMTYPE Bs[BN * SBK];
+#if defined(ACT_SCALE) && !defined(USE_RES)
+shared uint tile_any_scaled;
+#endif
 
 #ifdef STREAMED
 #include "native_weight_addr.glsl"
@@ -318,8 +332,40 @@ void main() {
     for (uint idx = li; idx < rows_left * BN; idx += THREADS) {
         uint r = idx / BN;
         uint col = idx % BN;
-        uint off = (wgRow + r) * pc.n + (wgCol + col);
+        uint gr = wgRow + r;
+        uint off = gr * pc.n + (wgCol + col);
+#ifdef ACT_SCALE
+        float s = srow[gr];
+        c[off] = res[off] + ((s != 1.0) ? (c[off] * s) : c[off]);
+#else
         c[off] = res[off] + c[off];
+#endif
+    }
+#elif defined(ACT_SCALE)
+    // Undo per-row power-of-two activation scale only on rows that were actually scaled
+    // (srow[gr] != 1.0). When every row in the tile is quiet (scale 1.0), skip the buffer
+    // read-back entirely so outputs stay bit-identical to the unscaled build.
+    memoryBarrierBuffer();
+    if (li == 0u) {
+        tile_any_scaled = 0u;
+    }
+    barrier();
+    uint rows_left = pc.m > wgRow ? min(BM, pc.m - wgRow) : 0u;
+    if (li < rows_left && srow[wgRow + li] != 1.0) {
+        atomicOr(tile_any_scaled, 1u);
+    }
+    barrier();
+    if (tile_any_scaled != 0u) {
+        for (uint idx = li; idx < rows_left * BN; idx += THREADS) {
+            uint r = idx / BN;
+            uint gr = wgRow + r;
+            float s = srow[gr];
+            if (s != 1.0) {
+                uint col = idx % BN;
+                uint off = gr * pc.n + (wgCol + col);
+                c[off] = c[off] * s;
+            }
+        }
     }
 #endif
 }

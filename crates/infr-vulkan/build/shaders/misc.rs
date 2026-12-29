@@ -361,6 +361,7 @@ pub(super) const MISC: &[Entry] = &[
     ),
     ("silu_mul_fused", "relu2_mul_fused", &["-DRELU2"]),
     ("store_f16", "store_f16", &[]),
+    ("store_f16", "store_f16_row", &["-DROW_SCALE"]),
     ("store_f16", "store_f16_dyn", &["-DUSE_PARAMS"]),
     (
         "store_f16",
@@ -479,6 +480,7 @@ pub(super) const MISC: &[Entry] = &[
 
 pub(super) const PROBES: &[Entry] = &[
     ("splitk_reduce", "splitk_reduce", &[]),
+    ("splitk_reduce", "splitk_reduce_srow", &["-DROW_SCALE"]),
     ("bw_scan", "bw_scan", &[]),
     ("bw_check", "bw_check", &[]),
     // The last-level cache sweep's read (`llc/sweep.rs`), run when the figure is first read.

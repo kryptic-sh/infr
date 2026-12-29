@@ -413,13 +413,17 @@ impl Precision {
                 }
             }
             (Rounds::ActFp8, Self::Linear { act, .. }) => act == Act::Fp8,
+            (Rounds::ActF16RowScaled, Self::Linear { act, .. }) => act == Act::F16RowScaled,
             (Rounds::WeightFp8, Self::Linear { weight, .. }) => weight == Weight::Fp8,
             (Rounds::F16, Self::Linear { act, .. }) => act == Act::F16,
             (Rounds::ProbsF16, Self::Attention { p, .. }) => p == Round::F16,
             (Rounds::KvDequantF16, Self::Attention { k, v, .. }) => {
                 k == KvRead::Stored && v == KvRead::Stored
             }
-            (Rounds::ActInt8(_) | Rounds::ActFp8 | Rounds::WeightFp8, Self::Attention { .. })
+            (
+                Rounds::ActInt8(_) | Rounds::ActFp8 | Rounds::ActF16RowScaled | Rounds::WeightFp8,
+                Self::Attention { .. },
+            )
             | (Rounds::ProbsF16 | Rounds::KvDequantF16, Self::Linear { .. }) => false,
             (Rounds::F16 | Rounds::Kv { .. }, _) => true,
         }
@@ -447,6 +451,8 @@ pub enum Rounds {
     ActInt8(Int8Quant),
     /// Activations scaled per row into FP8.
     ActFp8,
+    /// Activations scaled per row by a power of two into f16.
+    ActF16RowScaled,
     /// A Q8_0 weight repacked into FP8.
     WeightFp8,
     /// f32 values stored as f16: a cast, RoPE or a norm writing f16.

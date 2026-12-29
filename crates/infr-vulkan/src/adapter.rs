@@ -773,7 +773,10 @@ pub(in crate::adapter) enum MemoScratch {
         sact: ScratchKey,
         lo: Option<(ScratchKey, ScratchKey)>,
     },
-    F16(ScratchKey),
+    F16 {
+        a16: ScratchKey,
+        srow: Option<ScratchKey>,
+    },
 }
 
 /// Pre-converted activation memo: records which activation tensor and shape `(tid, m, in_f, tag)`
@@ -840,14 +843,26 @@ impl MmvMemo {
         }
     }
 
-    /// Construct a memo for `native_warp_gemm`'s pre-cast f16 activation buffer (`lin_a16`).
-    pub(in crate::adapter) fn f16(tid: TensorId, m: usize, in_f: usize, a16: ScratchKey) -> Self {
+    /// Construct a memo for `native_warp_gemm`'s pre-cast f16 activation buffer (`lin_a16`),
+    /// with its optional per-row power-of-two scale buffer (`lin_a16_srow`) when
+    /// `gemm.act_scale = row`.
+    pub(in crate::adapter) fn f16(
+        tid: TensorId,
+        m: usize,
+        in_f: usize,
+        a16: ScratchKey,
+        srow: Option<ScratchKey>,
+    ) -> Self {
         Self {
             tid,
             m,
             in_f,
-            tag: "lin_a16",
-            scratch: MemoScratch::F16(a16),
+            tag: if srow.is_some() {
+                "lin_a16_row"
+            } else {
+                "lin_a16"
+            },
+            scratch: MemoScratch::F16 { a16, srow },
         }
     }
 

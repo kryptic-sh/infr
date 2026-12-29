@@ -78,6 +78,7 @@ situ_mul
 situ_mul_fused
 softcap
 splitk_reduce
+splitk_reduce_srow
 ssmax
 ssmax_dyn
 swiglu_oai_mul
@@ -435,6 +436,10 @@ store_f16_dyn
 
 store_f16_f16_dyn
   3 type float16_t
+
+store_f16_row
+  2 ctor float16_t
+  1 type float16_t
 
 store_kv_bf16
   1 ctor float16_t

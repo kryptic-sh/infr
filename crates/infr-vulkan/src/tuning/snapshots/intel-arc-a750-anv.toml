@@ -1,6 +1,6 @@
 device = "Intel(R) Arc(tm) A750 Graphics (DG2) (IntelXe1, INTEL_OPEN_SOURCE_MESA)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=false device_id=0x56a1 cu=28 subgroup=8-32 driver_version=0x6803003"
-hash = "6cf75c99"
+hash = "77f0661d"
 rows = [
   "intel-xe1-discrete-no-dp4a-kq [class row, contributor] sets gemm.dp4a_kq",
   "intel-xe1-discrete-gemm-mmq-wide [class row, contributor] sets gemm.mmq_wide",
@@ -211,6 +211,7 @@ rows = [
 "gemm.mmq_lo@nvfp4" = { value = "true", source = "row intel-xe1-discrete-gemm-mmq-lo" }
 "gemm.mmq_lo@q2_0" = { value = "false", source = "row intel-xe1-discrete-gemm-mmq-lo" }
 "gemm.mmq_lo@pq2_0" = { value = "false", source = "row intel-xe1-discrete-gemm-mmq-lo" }
+"gemm.act_scale" = { value = "off", source = "default" }
 "gemm.mmq_wide" = { value = "128x64", source = "row intel-xe1-discrete-gemm-mmq-wide" }
 "gemm.mmq_wide_min_m" = { value = "65", source = "default" }
 "gemm.fma_wide_min_m" = { value = "65", source = "default" }

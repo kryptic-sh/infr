@@ -353,7 +353,29 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        self.matmul_native_f16a_impl(dtype, a16, w_addr, w_base, c, None, m, k, n);
+        self.matmul_native_f16a_impl(dtype, a16, None, w_addr, w_base, c, None, m, k, n);
+    }
+
+    /// [`Self::matmul_native_f16a`] with per-row power-of-two activation scaling (`-DACT_SCALE`,
+    /// `gemm.act_scale = row`): reads `srow[0..m]` written by [`Self::store_f16_row`] and
+    /// multiplies scaled output rows by `srow[row]`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_native_f16a_scaled(
+        &self,
+        dtype: infr_core::DType,
+        a16: &dyn Buffer,
+        srow: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_native_f16a_impl(dtype, a16, Some(srow), w_addr, w_base, c, None, m, k, n);
     }
 
     /// [`Self::matmul_native_f16a`] with the fused `Linear+Add` residual epilogue (`-DUSE_RES`).
@@ -373,7 +395,40 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        self.matmul_native_f16a_impl(dtype, a16, w_addr, w_base, c, Some(residual), m, k, n);
+        self.matmul_native_f16a_impl(dtype, a16, None, w_addr, w_base, c, Some(residual), m, k, n);
+    }
+
+    /// [`Self::matmul_native_f16a_res`] with per-row power-of-two activation scaling
+    /// (`-DUSE_RES -DACT_SCALE`, `gemm.act_scale = row`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_native_f16a_res_scaled(
+        &self,
+        dtype: infr_core::DType,
+        a16: &dyn Buffer,
+        srow: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        residual: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_native_f16a_impl(
+            dtype,
+            a16,
+            Some(srow),
+            w_addr,
+            w_base,
+            c,
+            Some(residual),
+            m,
+            k,
+            n,
+        );
     }
 
     #[expect(
@@ -384,6 +439,7 @@ impl<'a> Recorder<'a> {
         &self,
         dtype: infr_core::DType,
         a16: &dyn Buffer,
+        srow: Option<&dyn Buffer>,
         w_addr: u64,
         w_base: usize,
         c: &dyn Buffer,
@@ -442,12 +498,16 @@ impl<'a> Recorder<'a> {
         let base_name =
             crate::kernels::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
         let name = gemm_res_name(base_name, residual);
+        let name = match srow {
+            Some(_) => std::borrow::Cow::Owned(format!("{name}_srow")),
+            None => name,
+        };
         self.label_gemm(&name, m, k, n);
         // Weight read by its 64-bit address (`w_addr`): the picked A_GLOBAL tile, arena base
         // appended to the push, `a16` doubles as the binding-1 filler.
         let (kname, kspv) = crate::kernels::native_gemm_spv(&name);
         let push_size: u32 = 24;
-        let nbufs = if residual.is_some() { 4 } else { 3 };
+        let nbufs = 3 + usize::from(residual.is_some()) + usize::from(srow.is_some());
         let kern = self.be.kernel_sg(kname, kspv, nbufs, push_size, 32);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
@@ -458,10 +518,17 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&((w_addr >> 32) as u32).to_ne_bytes());
         let groups = (m.div_ceil(bm) * (n / bn)) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
-        self.math(om::f16_operand(dtype));
+        self.math(if srow.is_some() {
+            om::f16_row_scaled_operand(dtype)
+        } else {
+            om::f16_operand(dtype)
+        });
         let mut bufs = vec![Self::vkb(a16), Self::vkb(a16)];
         if let Some(r) = residual {
             bufs.push(Self::vkb(r));
+        }
+        if let Some(s) = srow {
+            bufs.push(Self::vkb(s));
         }
         bufs.push(Self::vkb(c));
         self.dispatch(kern, &bufs, 1, &push[..push_size as usize], groups);
@@ -604,6 +671,68 @@ impl<'a> Recorder<'a> {
         splits: usize,
         a_is_f16: bool,
     ) {
+        self.matmul_native_splitk_impl(
+            dtype, a, None, w_addr, w_base, partials, c, m, k, n, splits, a_is_f16,
+        );
+    }
+
+    /// [`Self::matmul_native_splitk`] with per-row power-of-two activation scaling
+    /// (`gemm.act_scale = row`): `a` was written by [`Self::store_f16_row`], and
+    /// `splitk_reduce_srow` multiplies each real row's reduced output by `srow[row]`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_native_splitk_scaled(
+        &self,
+        dtype: infr_core::DType,
+        a: &dyn Buffer,
+        srow: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        partials: &dyn Buffer,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+        splits: usize,
+        a_is_f16: bool,
+    ) {
+        self.matmul_native_splitk_impl(
+            dtype,
+            a,
+            Some(srow),
+            w_addr,
+            w_base,
+            partials,
+            c,
+            m,
+            k,
+            n,
+            splits,
+            a_is_f16,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    fn matmul_native_splitk_impl(
+        &self,
+        dtype: infr_core::DType,
+        a: &dyn Buffer,
+        srow: Option<&dyn Buffer>,
+        w_addr: u64,
+        w_base: usize,
+        partials: &dyn Buffer,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+        splits: usize,
+        a_is_f16: bool,
+    ) {
         // NB: `dense_small_m_row_tile_bench` also probed a BM=32 tile here (mirroring
         // `matmul_native_f16a`'s small-m gate) and found a NET LOSS across the whole m≈4-64
         // sweep on every sk_ag shape tested (down/attn_out/kv/q_proj/o_small) — split-K's own
@@ -642,7 +771,11 @@ impl<'a> Recorder<'a> {
         push[28..32].copy_from_slice(&((w_addr >> 32) as u32).to_ne_bytes());
         let groups = ((mpad / 64) * (n / 128) * splits) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
-        self.math(om::f16_operand(dtype));
+        self.math(if srow.is_some() {
+            om::f16_row_scaled_operand(dtype)
+        } else {
+            om::f16_operand(dtype)
+        });
         self.dispatch(
             kern,
             &[Self::vkb(a), Self::vkb(a), Self::vkb(partials)],
@@ -650,23 +783,47 @@ impl<'a> Recorder<'a> {
             &push[..push_size as usize],
             groups,
         );
-        // reduce: out[i] = Σ_s partials[s·plane + i]
-        self.label_gemm("splitk_reduce", m, k, n);
-        let rk = self
-            .be
-            .kernel("splitk_reduce", crate::kernels::splitk_reduce_spv(), 2, 12);
+        // reduce: out[i] = Σ_s partials[s·plane + i] (multiplied by srow[row] when scaled)
         let n_elems = mpad * n;
-        let mut rp = [0u8; 12];
-        rp[0..4].copy_from_slice(&(n_elems as u32).to_ne_bytes());
-        rp[4..8].copy_from_slice(&(splits as u32).to_ne_bytes());
-        rp[8..12].copy_from_slice(&(n_elems as u32).to_ne_bytes());
-        self.neutral();
-        self.dispatch_wide(
-            rk,
-            &[Self::vkb(partials), Self::vkb(c)],
-            1,
-            &rp,
-            (n_elems as u32).div_ceil(SPLITK_REDUCE_WG as u32),
-        );
+        if let Some(srow) = srow {
+            self.label_gemm("splitk_reduce_srow", m, k, n);
+            let rk = self.be.kernel(
+                "splitk_reduce_srow",
+                crate::kernels::splitk_reduce_srow_spv(),
+                3,
+                20,
+            );
+            let mut rp = [0u8; 20];
+            rp[0..4].copy_from_slice(&(n_elems as u32).to_ne_bytes());
+            rp[4..8].copy_from_slice(&(splits as u32).to_ne_bytes());
+            rp[8..12].copy_from_slice(&(n_elems as u32).to_ne_bytes());
+            rp[12..16].copy_from_slice(&(m as u32).to_ne_bytes());
+            rp[16..20].copy_from_slice(&(n as u32).to_ne_bytes());
+            self.neutral();
+            self.dispatch_wide(
+                rk,
+                &[Self::vkb(partials), Self::vkb(srow), Self::vkb(c)],
+                1,
+                &rp,
+                (n_elems as u32).div_ceil(SPLITK_REDUCE_WG as u32),
+            );
+        } else {
+            self.label_gemm("splitk_reduce", m, k, n);
+            let rk = self
+                .be
+                .kernel("splitk_reduce", crate::kernels::splitk_reduce_spv(), 2, 12);
+            let mut rp = [0u8; 12];
+            rp[0..4].copy_from_slice(&(n_elems as u32).to_ne_bytes());
+            rp[4..8].copy_from_slice(&(splits as u32).to_ne_bytes());
+            rp[8..12].copy_from_slice(&(n_elems as u32).to_ne_bytes());
+            self.neutral();
+            self.dispatch_wide(
+                rk,
+                &[Self::vkb(partials), Self::vkb(c)],
+                1,
+                &rp,
+                (n_elems as u32).div_ceil(SPLITK_REDUCE_WG as u32),
+            );
+        }
     }
 }

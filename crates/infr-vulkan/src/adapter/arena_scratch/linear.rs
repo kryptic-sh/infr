@@ -459,12 +459,21 @@ fn collect_coopmat_gemm(
         && env.vk.gemm_warp;
     let mpad = m.div_ceil(64) * 64;
     if use_ag {
-        b.use_memo(
-            op_idx,
-            memo_prev,
-            (x, m, in_f, "lin_a16"),
-            &[("lin_a16", mpad * in_f * 2)],
-        );
+        if env.tuning.gemm_act_scale.is_row() {
+            b.use_memo(
+                op_idx,
+                memo_prev,
+                (x, m, in_f, "lin_a16_row"),
+                &[("lin_a16", mpad * in_f * 2), ("lin_a16_srow", m * 4)],
+            );
+        } else {
+            b.use_memo(
+                op_idx,
+                memo_prev,
+                (x, m, in_f, "lin_a16"),
+                &[("lin_a16", mpad * in_f * 2)],
+            );
+        }
         if written_dst == x {
             b.active_memo = None;
         }

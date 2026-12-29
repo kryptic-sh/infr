@@ -1280,17 +1280,37 @@ fn lin_a16_memo_chain_spans_qkv_and_breaks_on_input_write() {
     assert_eq!(arena.verify_no_overlaps(), Ok(()));
 }
 
-/// `MmvMemo::f16` reuses only on matching `(tid, m, in_f, ScratchKey)` and refuses Arena/Pool,
-/// distinct-slot, shape, and Q8-vs-F16 mismatches.
+/// `MmvMemo::f16` reuses only on matching `(tid, m, in_f, ScratchKey, srow)` and refuses
+/// Arena/Pool, distinct-slot, scaled-vs-unscaled, shape, and Q8-vs-F16 mismatches.
 #[test]
 fn f16_memo_scratch_key_mismatch_forces_recast() {
     let tid = TensorId(3);
-    let arena0 = MmvMemo::f16(tid, 64, 256, ScratchKey::Arena(0));
-    let arena1 = MmvMemo::f16(tid, 64, 256, ScratchKey::Arena(1));
-    let pool0 = MmvMemo::f16(tid, 64, 256, ScratchKey::Pool(("lin_a16", 64 * 256 * 2)));
-    let diff_m = MmvMemo::f16(tid, 32, 256, ScratchKey::Arena(0));
-    let diff_k = MmvMemo::f16(tid, 64, 512, ScratchKey::Arena(0));
-    let diff_tid = MmvMemo::f16(TensorId(4), 64, 256, ScratchKey::Arena(0));
+    let arena0 = MmvMemo::f16(tid, 64, 256, ScratchKey::Arena(0), None);
+    let arena1 = MmvMemo::f16(tid, 64, 256, ScratchKey::Arena(1), None);
+    let scaled0 = MmvMemo::f16(
+        tid,
+        64,
+        256,
+        ScratchKey::Arena(0),
+        Some(ScratchKey::Arena(1)),
+    );
+    let scaled1 = MmvMemo::f16(
+        tid,
+        64,
+        256,
+        ScratchKey::Arena(0),
+        Some(ScratchKey::Arena(2)),
+    );
+    let pool0 = MmvMemo::f16(
+        tid,
+        64,
+        256,
+        ScratchKey::Pool(("lin_a16", 64 * 256 * 2)),
+        None,
+    );
+    let diff_m = MmvMemo::f16(tid, 32, 256, ScratchKey::Arena(0), None);
+    let diff_k = MmvMemo::f16(tid, 64, 512, ScratchKey::Arena(0), None);
+    let diff_tid = MmvMemo::f16(TensorId(4), 64, 256, ScratchKey::Arena(0), None);
     let q8_same_slot = MmvMemo::q8(
         tid,
         64,
@@ -1304,9 +1324,12 @@ fn f16_memo_scratch_key_mismatch_forces_recast() {
     );
 
     assert!(MmvMemo::can_reuse(Some(arena0), arena0));
+    assert!(MmvMemo::can_reuse(Some(scaled0), scaled0));
     assert!(MmvMemo::can_reuse(Some(pool0), pool0));
     assert!(!MmvMemo::can_reuse(None, arena0));
     assert!(!MmvMemo::can_reuse(Some(arena0), arena1));
+    assert!(!MmvMemo::can_reuse(Some(arena0), scaled0));
+    assert!(!MmvMemo::can_reuse(Some(scaled0), scaled1));
     assert!(!MmvMemo::can_reuse(Some(arena0), pool0));
     assert!(!MmvMemo::can_reuse(Some(arena0), diff_m));
     assert!(!MmvMemo::can_reuse(Some(arena0), diff_k));

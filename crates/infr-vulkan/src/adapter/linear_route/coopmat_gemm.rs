@@ -543,17 +543,27 @@ fn native_warp_gemm(
         && k64
         && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some()
         && be_.cfg().kernels.vulkan.gemm_warp;
+    let act_scale_row = be_.tuning().gemm_act_scale.is_row();
     let a16 = if use_ag {
         let mpad = m.div_ceil(64) * 64;
         let key = pooled(pool, be_, "lin_a16", mpad * in_f * 2)?;
-        let memo_cur = MmvMemo::f16(*x, m, in_f, key);
+        let srow = if act_scale_row {
+            Some(pooled(pool, be_, "lin_a16_srow", m * 4)?)
+        } else {
+            None
+        };
+        let memo_cur = MmvMemo::f16(*x, m, in_f, key, srow);
         if !MmvMemo::can_reuse(memo_prev, memo_cur) {
-            rec.store_f16(xb, pool[&key].as_ref(), m * in_f, 0);
+            if let Some(sk) = srow {
+                rec.store_f16_row(xb, pool[&key].as_ref(), pool[&sk].as_ref(), m, in_f);
+            } else {
+                rec.store_f16(xb, pool[&key].as_ref(), m * in_f, 0);
+            }
         }
         if *dst != *x && !buffers_overlap(xb, y) {
             *mmv_memo = Some(memo_cur);
         }
-        Some(key)
+        Some((key, srow))
     } else {
         None
     };
@@ -567,22 +577,40 @@ fn native_warp_gemm(
         let mpad = m.div_ceil(64) * 64;
         let pk = pooled(pool, be_, "splitk_part", splits * mpad * out_f * 4)?;
         let a: &dyn Buffer = match &a16 {
-            Some(k16) => pool[k16].as_ref(),
+            Some((k16, _)) => pool[k16].as_ref(),
             None => xb,
         };
-        rec.matmul_native_splitk(
-            dt,
-            a,
-            w_addr,
-            w_off,
-            pool[&pk].as_ref(),
-            out,
-            m,
-            in_f,
-            out_f,
-            splits,
-            a16.is_some(),
-        );
+        let srow = a16.and_then(|(_, sk)| sk);
+        if let Some(sk) = srow {
+            rec.matmul_native_splitk_scaled(
+                dt,
+                a,
+                pool[&sk].as_ref(),
+                w_addr,
+                w_off,
+                pool[&pk].as_ref(),
+                out,
+                m,
+                in_f,
+                out_f,
+                splits,
+                a16.is_some(),
+            );
+        } else {
+            rec.matmul_native_splitk(
+                dt,
+                a,
+                w_addr,
+                w_off,
+                pool[&pk].as_ref(),
+                out,
+                m,
+                in_f,
+                out_f,
+                splits,
+                a16.is_some(),
+            );
+        }
     } else if use_direct {
         match residual {
             Some(r) => {
@@ -590,9 +618,23 @@ fn native_warp_gemm(
             }
             None => rec.matmul_native_f32a(dt, xb, w_addr, w_off, out, m, in_f, out_f),
         }
-    } else if let Some(k16) = &a16 {
-        match residual {
-            Some(r) => {
+    } else if let Some((k16, srow)) = &a16 {
+        match (residual, srow) {
+            (Some(r), Some(sk)) => {
+                rec.matmul_native_f16a_res_scaled(
+                    dt,
+                    pool[k16].as_ref(),
+                    pool[sk].as_ref(),
+                    w_addr,
+                    w_off,
+                    out,
+                    r,
+                    m,
+                    in_f,
+                    out_f,
+                );
+            }
+            (Some(r), None) => {
                 rec.matmul_native_f16a_res(
                     dt,
                     pool[k16].as_ref(),
@@ -605,7 +647,20 @@ fn native_warp_gemm(
                     out_f,
                 );
             }
-            None => {
+            (None, Some(sk)) => {
+                rec.matmul_native_f16a_scaled(
+                    dt,
+                    pool[k16].as_ref(),
+                    pool[sk].as_ref(),
+                    w_addr,
+                    w_off,
+                    out,
+                    m,
+                    in_f,
+                    out_f,
+                );
+            }
+            (None, None) => {
                 rec.matmul_native_f16a(dt, pool[k16].as_ref(), w_addr, w_off, out, m, in_f, out_f)
             }
         }

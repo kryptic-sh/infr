@@ -1,11 +1,21 @@
 #version 460
 // Split-K reduce: out[i] = Σ_s part[s·plane + i] over `splits` planes — the deterministic
 // (fixed-order) sum that closes a split-K GEMM. One thread per output element.
+// -DROW_SCALE (gemm.act_scale = row): multiplies each real row's reduced output by its per-row
+// activation scale `srow[row]` (rows past `m` read scale 1.0; quiet rows with scale 1.0 skip the
+// multiply so outputs stay bit-identical).
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
+#ifdef ROW_SCALE
+layout(push_constant) uniform PC { uint n_elems; uint splits; uint plane; uint m; uint n; } pc;
+layout(binding = 0) readonly buffer PB { float part[]; };
+layout(binding = 1) readonly buffer SROW { float srow[]; };
+layout(binding = 2) writeonly buffer OB { float o[]; };
+#else
 layout(push_constant) uniform PC { uint n_elems; uint splits; uint plane; } pc;
 layout(binding = 0) readonly buffer PB { float part[]; };
 layout(binding = 1) writeonly buffer OB { float o[]; };
+#endif
 
 void main() {
     // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
@@ -15,5 +25,11 @@ void main() {
     if (i >= pc.n_elems) { return; }
     float acc = 0.0;
     for (uint s = 0u; s < pc.splits; s++) { acc += part[s * pc.plane + i]; }
+#ifdef ROW_SCALE
+    uint row = i / pc.n;
+    float sc = (row < pc.m) ? srow[row] : 1.0;
+    o[i] = (sc != 1.0) ? (acc * sc) : acc;
+#else
     o[i] = acc;
+#endif
 }

@@ -2,8 +2,89 @@
 // Cast-copy f32 src[src_off..src_off+n] -> f16 dst[off..off+n] (write f32 activations into an f16
 // cache). `src_off` lets a ring-boundary-crossing KV write split into two dispatches whose second
 // half reads the source's tail (0 for every other caller).
+//
+// -DROW_SCALE (gemm.act_scale = row): one workgroup per row (256 threads = 8 wave32 subgroups,
+// matching quant_f8_row.comp). Finds the row's max magnitude; if amax <= 65504.0 or any element is
+// non-finite, writes srow[row] = 1.0 and casts float16_t(x) unchanged (bit-identical to plain
+// store_f16). Otherwise sets e = floor(log2(amax)) - 14 from the f32 exponent bits, writes
+// float16_t(x * 2^-e) and stores srow[row] = 2^e so the GEMM (or splitk_reduce) restores the
+// output row by multiplying by srow[row].
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#ifdef ROW_SCALE
+#if defined(SRC_F16) || defined(STRIDED) || defined(BIAS) || defined(USE_PARAMS) || defined(KV_BDA)
+#error "ROW_SCALE is mutually exclusive with SRC_F16, STRIDED, BIAS, USE_PARAMS, and KV_BDA"
+#endif
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "wave64.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC { uint m; uint k; } pc;
+layout(binding = 0) readonly buffer SB { float src[]; };
+layout(binding = 1) writeonly buffer DB { float16_t dst[]; };
+layout(binding = 2) writeonly buffer SROW { float srow[]; };
+
+shared float red[32]; // one subgroupMax partial per subgroup (covers wave8..wave64 for 256 threads)
+shared float rowMaxSh;
+
+void main() {
+    uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= pc.m) { return; }
+    uint t = gl_LocalInvocationID.x;
+    uint base = row * pc.k;
+
+    float lmax = 0.0;
+    for (uint i = t; i < pc.k; i += 256u) {
+        uint bits = floatBitsToUint(src[base + i]);
+        // Non-finite (NaN or +-inf) has exponent 0xFF: fold to +inf so subgroupMax never sees NaN
+        // and reliably flags the row as non-finite.
+        float av = ((bits & 0x7F800000u) == 0x7F800000u)
+            ? uintBitsToFloat(0x7F800000u)
+            : uintBitsToFloat(bits & 0x7FFFFFFFu);
+        lmax = max(lmax, av);
+    }
+    float sgmax = subgroupMax(lmax);
+    if (gl_SubgroupInvocationID == 0u) {
+        red[gl_SubgroupID] = sgmax;
+    }
+    barrier();
+    if (t == 0u) {
+        float rmax = red[0];
+        for (uint s = 1u; s < gl_NumSubgroups; s++) {
+            rmax = max(rmax, red[s]);
+        }
+        rowMaxSh = rmax;
+    }
+    barrier();
+
+    float amax = rowMaxSh;
+    uint abits = floatBitsToUint(amax);
+    if (amax <= 65504.0 || (abits & 0x7F800000u) == 0x7F800000u) {
+        for (uint i = t; i < pc.k; i += 256u) {
+            dst[base + i] = float16_t(src[base + i]);
+        }
+        if (t == 0u) {
+            srow[row] = 1.0;
+        }
+    } else {
+        // amax > 65504.0 and finite: biased exponent is in [142, 254], so
+        // e = (exp_biased - 127) - 14 = exp_biased - 141 in [1, 113].
+        // 2^-e has biased exponent 127 - e = 268 - exp_biased in [14, 126];
+        // 2^e  has biased exponent 127 + e = exp_biased - 14  in [128, 240].
+        uint exp_biased = (abits >> 23u) & 0xFFu;
+        float inv_scale = uintBitsToFloat((268u - exp_biased) << 23u);
+        float scale = uintBitsToFloat((exp_biased - 14u) << 23u);
+        for (uint i = t; i < pc.k; i += 256u) {
+            dst[base + i] = float16_t(src[base + i] * inv_scale);
+        }
+        if (t == 0u) {
+            srow[row] = scale;
+        }
+    }
+}
+#else
 #if defined(SRC_F16) && (defined(STRIDED) || defined(BIAS))
 #error "SRC_F16 is mutually exclusive with STRIDED and BIAS"
 #endif
@@ -94,3 +175,4 @@ void main() {
 #endif
 #endif
 }
+#endif

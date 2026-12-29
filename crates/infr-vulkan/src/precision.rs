@@ -843,6 +843,16 @@ pub fn f16_operand(dt: DType) -> Precision {
     }
 }
 
+/// An f16 cooperative-matrix kernel over row-scaled f16 activations (`gemm.act_scale = row`) and
+/// a weight of format `dt` staged as f16.
+pub fn f16_row_scaled_operand(dt: DType) -> Precision {
+    Precision::Linear {
+        act: Act::F16RowScaled,
+        weight: Weight::f16_from(dt),
+        acc: Acc::F32,
+    }
+}
+
 /// A bf16 kernel over a weight of format `dt` staged as bf16.
 pub fn bf16_operand(dt: DType) -> Precision {
     Precision::Linear {

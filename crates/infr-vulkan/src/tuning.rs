@@ -957,6 +957,9 @@ pub(crate) struct Tuning {
     /// GEMMs run on two int8 codes per activation (`quant_q8.comp`'s `-DLO` and the GEMMs'
     /// `-DACT_LO` builds; [`Tuning::gemm_mmq_lo`]).
     pub gemm_mmq_lo: [bool; MMQ_DTYPES.len()],
+    /// `gemm.act_scale`: per-row power-of-two activation scaling before f16 casts in the
+    /// cooperative-matrix GEMMs (`off` or `row`).
+    pub gemm_act_scale: crate::kernels::ActScale,
     /// `gemm.mmq_wide`: tile width of the wide, low-register non-coopmat dp4a prefill MMQ GEMM
     /// (`native_gemm_mmq_wide.comp`): `off`, `128x64`, or `128x128`.
     pub gemm_mmq_wide: crate::kernels::MmqWideTile,

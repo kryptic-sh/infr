@@ -560,6 +560,39 @@ pub fn native_gemm_dp4a_kq_lo_spv(
     })
 }
 
+/// Per-row power-of-two activation scaling before f16 casts in the cooperative-matrix GEMMs
+/// (`gemm.act_scale`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActScale {
+    #[default]
+    Off,
+    Row,
+}
+
+impl ActScale {
+    /// Every value with its spelling, in the order `infr tune list` prints them.
+    pub(crate) const ALL: [(&'static str, Self); 2] = [("off", Self::Off), ("row", Self::Row)];
+    /// The spellings alone, for the parameter's declared range.
+    pub(crate) const NAMES: &'static [&'static str] = &["off", "row"];
+
+    pub(crate) fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, v)| *v == self)
+            .map(|(n, _)| *n)
+            .expect("every ActScale variant is listed")
+    }
+
+    pub(crate) fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+
+    /// Whether per-row power-of-two activation scaling is active.
+    pub(crate) const fn is_row(self) -> bool {
+        matches!(self, Self::Row)
+    }
+}
+
 /// Tile width selection for the wide, low-register non-coopmat dp4a prefill MMQ GEMM
 /// (`gemm.mmq_wide`, `native_gemm_mmq_wide.comp`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

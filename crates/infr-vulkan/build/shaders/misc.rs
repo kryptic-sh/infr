@@ -11,11 +11,27 @@ pub(super) const SPEC_PROBE: &[Entry] = &[
 
 pub(super) const MISC: &[Entry] = &[
     ("deltanet", "deltanet", &[]),
+    ("deltanet", "deltanet_grouped", &["-DGROUPED_HEADS"]),
     // Strided variant: q/k/v read from single convout buffer with offsets (env-gated).
     ("deltanet_strided", "deltanet_strided", &[]),
+    (
+        "deltanet_strided",
+        "deltanet_grouped_strided",
+        &["-DGROUPED_HEADS"],
+    ),
     // Single-token (rows==1) 0-LDS, 0-barrier single-warp DeltaNet decode at kd==128.
     ("deltanet_decode", "deltanet_decode", &[]),
     ("deltanet_decode", "deltanet_decode_strided", &["-DSTRIDED"]),
+    (
+        "deltanet_decode",
+        "deltanet_decode_grouped",
+        &["-DGROUPED_HEADS"],
+    ),
+    (
+        "deltanet_decode",
+        "deltanet_decode_grouped_strided",
+        &["-DSTRIDED", "-DGROUPED_HEADS"],
+    ),
     ("deltanet_chunked", "deltanet_chunked", &[]),
     // The multi-row DeltaNet kernels reading q/k/v from the packed conv output.
     (
@@ -23,11 +39,31 @@ pub(super) const MISC: &[Entry] = &[
         "deltanet_chunked_strided",
         &["-DSTRIDED"],
     ),
+    (
+        "deltanet_chunked",
+        "deltanet_chunked_grouped",
+        &["-DGROUPED_HEADS"],
+    ),
+    (
+        "deltanet_chunked",
+        "deltanet_chunked_grouped_strided",
+        &["-DSTRIDED", "-DGROUPED_HEADS"],
+    ),
     ("deltanet_prep", "deltanet_prep", &[]),
     ("deltanet_prep", "deltanet_prep_strided", &["-DSTRIDED"]),
     ("deltanet_gates", "deltanet_gates", &[]),
     ("deltanet_scan", "deltanet_scan", &[]),
     ("deltanet_scan", "deltanet_scan_strided", &["-DSTRIDED"]),
+    (
+        "deltanet_scan",
+        "deltanet_scan_grouped",
+        &["-DGROUPED_HEADS"],
+    ),
+    (
+        "deltanet_scan",
+        "deltanet_scan_grouped_strided",
+        &["-DSTRIDED", "-DGROUPED_HEADS"],
+    ),
     // Token-serial prefill scan with the state column register-resident (norm + gates + seq).
     // Replaces the chunked prep/gates/scan trio at kd==128; see deltanet_seq.comp.
     ("deltanet_norm", "deltanet_norm", &[]),
@@ -35,6 +71,12 @@ pub(super) const MISC: &[Entry] = &[
     ("deltanet_gates_seq", "deltanet_gates_seq", &[]),
     ("deltanet_seq", "deltanet_seq", &[]),
     ("deltanet_seq", "deltanet_seq_strided", &["-DSTRIDED"]),
+    ("deltanet_seq", "deltanet_seq_grouped", &["-DGROUPED_HEADS"]),
+    (
+        "deltanet_seq",
+        "deltanet_seq_grouped_strided",
+        &["-DSTRIDED", "-DGROUPED_HEADS"],
+    ),
     ("conv1d_silu", "conv1d_silu", &[]),
     ("conv1d_silu_par", "conv1d_silu_par", &[]),
     ("conv1d_shift", "conv1d_shift", &[]),

@@ -34,6 +34,7 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_control_flow_attributes : require
 #include "wave64.glsl"
+#include "deltanet_head.glsl"
 
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
@@ -66,7 +67,7 @@ void main() {
     uint nblk = pc.vd / NCOL;
     uint h = gl_WorkGroupID.x / nblk;             // value head
     uint d0 = (gl_WorkGroupID.x % nblk) * NCOL;   // first of this subgroup's NCOL columns
-    uint khid = h % pc.nk;                        // GQA: nk q/k heads tile up to nv value heads
+    uint khid = deltanet_khid(h, pc.nv, pc.nk);
     uint kd = pc.kd;
     uint sbase = h * kd * pc.vd;
 

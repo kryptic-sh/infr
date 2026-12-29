@@ -1361,6 +1361,8 @@ fn a_cached_admission_is_the_uncached_one_and_is_worked_out_once() {
         k::add_rmsnorm_wide_spv(),
         k::deltanet_decode_spv(),
         k::deltanet_decode_strided_spv(),
+        k::deltanet_decode_grouped_spv(),
+        k::deltanet_decode_grouped_strided_spv(),
         k::hadamard_narrow_q8_spv(),
         k::hadamard_q8_spv(),
         k::hadamard_s1024_q8_spv(),

@@ -582,31 +582,41 @@ const ACCESSORS: &[Accessor] = &[
     profiled("silu_mul_q8_weight_before"),
     // SPIR-V for the gated-DeltaNet recurrence step (qwen35/Qwen3.5 SSM).
     profiled("deltanet"),
+    profiled("deltanet_grouped"),
     // SPIR-V for DeltaNet reading q/k/v from a single strided source buffer (env-gated).
     profiled("deltanet_strided"),
+    profiled("deltanet_grouped_strided"),
     // SPIR-V for the single-token 0-LDS single-warp DeltaNet decode (kd==128), contiguous and strided.
     profiled("deltanet_decode"),
     profiled("deltanet_decode_strided"),
+    profiled("deltanet_decode_grouped"),
+    profiled("deltanet_decode_grouped_strided"),
     // SPIR-V for the chunked-DeltaNet PREP pass (normalize + intra-chunk dot matrices).
     profiled("deltanet_prep"),
     // SPIR-V for the chunked-DeltaNet GATES pass (β + prefix log-decay per chunk/head).
     profiled("deltanet_gates"),
     // SPIR-V for the chunked-DeltaNet SCAN pass (the sequential state-coupled part).
     profiled("deltanet_scan"),
+    profiled("deltanet_scan_grouped"),
     // SPIR-V for the sequential-DeltaNet NORM pass (q/k L2-normalize; prep without the D/Dq dots).
     profiled("deltanet_norm"),
     // SPIR-V for the sequential-DeltaNet GATES pass (β + per-token decay, flat rows·nv grid).
     profiled("deltanet_gates_seq"),
     // SPIR-V for the token-serial DeltaNet SCAN with the state column register-resident.
     profiled("deltanet_seq"),
+    profiled("deltanet_seq_grouped"),
     // SPIR-V for the CHUNKED gated-DeltaNet prefill (chunkwise delta rule, C=32).
     profiled("deltanet_chunked"),
+    profiled("deltanet_chunked_grouped"),
     // SPIR-V for the multi-row DeltaNet kernels reading q/k/v from the packed conv output.
     profiled("deltanet_chunked_strided"),
+    profiled("deltanet_chunked_grouped_strided"),
     profiled("deltanet_prep_strided"),
     profiled("deltanet_scan_strided"),
+    profiled("deltanet_scan_grouped_strided"),
     profiled("deltanet_norm_strided"),
     profiled("deltanet_seq_strided"),
+    profiled("deltanet_seq_grouped_strided"),
     // SPIR-V for the BATCH depthwise conv1d history rebuild (pass 2; never reads the weight, so it
     // has no STREAMED twin — the same build serves both the sequential and batch conv paths).
     profiled("conv1d_shift"),

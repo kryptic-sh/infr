@@ -495,3 +495,233 @@ fn deltanet_parity() {
     );
     assert!(maxerr(&c, &vv) < 1e-2, "DeltaNet diverges");
 }
+
+/// Grouped-head DeltaNet (`grouped_heads: true`, `kh = h / (nv / nk)`) matches the CPU reference
+/// across all Vulkan tiers (decode, seq, chunked_split, chunked, serial fallback, and strided),
+/// including non-power-of-two `nv / nk = 3`, and differs from `grouped_heads: false` (tiled).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn deltanet_grouped_parity() {
+    let Some(_) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+
+    // Cover every tier:
+    // - rows=1, kd=128 -> deltanet_decode_grouped[_strided]
+    // - rows=1, kd=16  -> deltanet_grouped[_strided]
+    // - rows=70, kd=128, prefill_mode=seq -> deltanet_seq_grouped[_strided]
+    // - rows=70, kd=128, prefill_mode=chunked_split -> deltanet_scan_grouped[_strided]
+    // - rows=130, kd=128, prefill_mode=chunked -> deltanet_chunked_grouped[_strided]
+    // - rows=70, kd=64, prefill_mode=chunked_split/chunked -> chunked_split or chunked
+    struct GroupedCase {
+        label: &'static str,
+        mode: &'static str,
+        rows: usize,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        strided: bool,
+    }
+    let case = |label, mode, rows, nv, nk, kd, vd, strided| GroupedCase {
+        label,
+        mode,
+        rows,
+        nv,
+        nk,
+        kd,
+        vd,
+        strided,
+    };
+    let cases = [
+        case("decode-3x", "seq", 1, 6, 2, 128, 128, false),
+        case("decode-3x-strided", "seq", 1, 6, 2, 128, 128, true),
+        case("serial-3x", "seq", 1, 6, 2, 16, 16, false),
+        case("serial-3x-strided", "seq", 1, 6, 2, 16, 16, true),
+        case("seq-3x", "seq", 70, 6, 2, 128, 128, false),
+        case("seq-3x-strided", "seq", 70, 6, 2, 128, 128, true),
+        case(
+            "chunked-split-3x",
+            "chunked_split",
+            70,
+            6,
+            2,
+            128,
+            128,
+            false,
+        ),
+        case(
+            "chunked-split-3x-strided",
+            "chunked_split",
+            70,
+            6,
+            2,
+            128,
+            128,
+            true,
+        ),
+        case("chunked-3x", "chunked", 130, 6, 2, 128, 128, false),
+        case("chunked-3x-strided", "chunked", 130, 6, 2, 128, 128, true),
+        case("chunked-kd64-2x", "seq", 70, 8, 4, 64, 64, false),
+        case("chunked-kd64-2x-strided", "seq", 70, 8, 4, 64, 64, true),
+    ];
+
+    for GroupedCase {
+        label,
+        mode,
+        rows,
+        nv,
+        nk,
+        kd,
+        vd,
+        strided,
+    } in cases
+    {
+        let mut ec = infr_llama::EngineConfig::default();
+        ec.kernels.vulkan.tune.pin("deltanet.prefill_mode", mode);
+        let vk = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(ec))
+            .expect("vulkan backend with prefill_mode override");
+
+        let (keydim, vdim) = (nk * kd, nv * vd);
+        let q = synth(rows * keydim, 101);
+        let k = synth(rows * keydim, 102);
+        let v = synth(rows * vdim, 103);
+        let b = synth(rows * nv, 104);
+        let a = synth(rows * nv, 105);
+        let aci: Vec<f32> = synth(nv, 106).iter().map(|x| -x.abs() - 0.1).collect();
+        let dti = synth(nv, 107);
+        let st = synth(nv * kd * vd, 108);
+
+        let build = |grouped: bool| {
+            let mut g = Graph::new();
+            let tb = g.input(f32d(rows * nv));
+            let ta = g.input(f32d(rows * nv));
+            let tw = g.weight(f32d(nv));
+            let td = g.weight(f32d(nv));
+            let tstate = g.input(f32d(nv * kd * vd));
+            let dst = g.output(f32d(rows * vdim));
+            if strided {
+                let stride = 2 * keydim + vdim;
+                let ts = g.input(f32d(rows * stride));
+                g.push(Op::DeltaNet {
+                    q: ts,
+                    k: ts,
+                    v: ts,
+                    b: tb,
+                    a: ta,
+                    a_coef: tw,
+                    dt_bias: td,
+                    state: tstate,
+                    dst,
+                    rows: rows as u32,
+                    n_vhead: nv as u32,
+                    n_khead: nk as u32,
+                    head_k: kd as u32,
+                    head_v: vd as u32,
+                    eps: 1e-6,
+                    grouped_heads: grouped,
+                    src_stride: stride as u32,
+                });
+                (g, Some(ts), None, None, None, tb, ta, tw, td, tstate, dst)
+            } else {
+                let tq = g.input(f32d(rows * keydim));
+                let tk = g.input(f32d(rows * keydim));
+                let tv = g.input(f32d(rows * vdim));
+                g.push(Op::DeltaNet {
+                    q: tq,
+                    k: tk,
+                    v: tv,
+                    b: tb,
+                    a: ta,
+                    a_coef: tw,
+                    dt_bias: td,
+                    state: tstate,
+                    dst,
+                    rows: rows as u32,
+                    n_vhead: nv as u32,
+                    n_khead: nk as u32,
+                    head_k: kd as u32,
+                    head_v: vd as u32,
+                    eps: 1e-6,
+                    grouped_heads: grouped,
+                    src_stride: 0,
+                });
+                (
+                    g,
+                    None,
+                    Some(tq),
+                    Some(tk),
+                    Some(tv),
+                    tb,
+                    ta,
+                    tw,
+                    td,
+                    tstate,
+                    dst,
+                )
+            }
+        };
+
+        let (g, ts, tq, tk, tv, tb, ta, tw, td, tstate, dst) = build(true);
+        let mut src = Vec::new();
+        let mut ins: Vec<(TensorId, &[f32])> = Vec::new();
+        if let Some(ts) = ts {
+            let stride = 2 * keydim + vdim;
+            src.resize(rows * stride, 0.0);
+            for t in 0..rows {
+                let row = t * stride;
+                src[row..row + keydim].copy_from_slice(&q[t * keydim..(t + 1) * keydim]);
+                src[row + keydim..row + 2 * keydim]
+                    .copy_from_slice(&k[t * keydim..(t + 1) * keydim]);
+                src[row + 2 * keydim..row + stride].copy_from_slice(&v[t * vdim..(t + 1) * vdim]);
+            }
+            ins.push((ts, &src[..]));
+        } else {
+            ins.push((tq.unwrap(), &q[..]));
+            ins.push((tk.unwrap(), &k[..]));
+            ins.push((tv.unwrap(), &v[..]));
+        }
+        ins.push((tb, &b[..]));
+        ins.push((ta, &a[..]));
+        ins.push((tstate, &st[..]));
+        let ws = [(tw, &aci[..]), (td, &dti[..])];
+
+        let c = run_and_read(&cpu, &g, &ins, &ws, dst, rows * vdim, &[tstate]);
+        let vv = run_and_read(&vk, &g, &ins, &ws, dst, rows * vdim, &[tstate]);
+        let out_err = maxerr(&c.0, &vv.0);
+        let state_err = maxerr(&c.1[0], &vv.1[0]);
+        println!("DeltaNet-grouped {label}: out_err={out_err:e} state_err={state_err:e}");
+        assert!(
+            out_err < 1e-2 && state_err < 1e-2,
+            "{label}: grouped DeltaNet diverges from CPU (out={out_err:e}, state={state_err:e})"
+        );
+
+        // Confirm grouped_heads=true actually selects the grouped kernel, not the tiled one.
+        let (gt, ts2, tq2, tk2, tv2, tb2, ta2, tw2, td2, tstate2, dst2) = build(false);
+        let mut ins2: Vec<(TensorId, &[f32])> = Vec::new();
+        if let Some(ts2) = ts2 {
+            ins2.push((ts2, &src[..]));
+        } else {
+            ins2.push((tq2.unwrap(), &q[..]));
+            ins2.push((tk2.unwrap(), &k[..]));
+            ins2.push((tv2.unwrap(), &v[..]));
+        }
+        ins2.push((tb2, &b[..]));
+        ins2.push((ta2, &a[..]));
+        ins2.push((tstate2, &st[..]));
+        let vt = run(
+            &vk,
+            &gt,
+            &ins2,
+            &[(tw2, &aci[..]), (td2, &dti[..])],
+            dst2,
+            rows * vdim,
+        );
+        assert!(
+            maxerr(&vv.0, &vt) > 1e-3,
+            "{label}: grouped and tiled outputs did not diverge ({:e})",
+            maxerr(&vv.0, &vt)
+        );
+    }
+}

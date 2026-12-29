@@ -12,6 +12,7 @@
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "wave64.glsl"
+#include "deltanet_head.glsl"
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
@@ -56,7 +57,7 @@ void main() {
     uint h = gl_WorkGroupID.x / nblk;
     uint blk = gl_WorkGroupID.x % nblk;
     uint d0 = blk * COLS;
-    uint khid = h % pc.nk;
+    uint khid = deltanet_khid(h, pc.nv, pc.nk);
     uint sbase = h * pc.kd * pc.vd;
     uint kd = pc.kd;
 

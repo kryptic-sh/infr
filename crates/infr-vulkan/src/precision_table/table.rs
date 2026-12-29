@@ -2185,14 +2185,24 @@ pub static TABLE: &[Row] = &[
         stems: &[
             Stem::Prefix("deltanet_gates"),
             Stem::Exact("deltanet_chunked"),
+            Stem::Exact("deltanet_chunked_grouped"),
+            Stem::Exact("deltanet_chunked_grouped_strided"),
             Stem::Exact("deltanet_chunked_strided"),
             Stem::Exact("deltanet_decode"),
+            Stem::Exact("deltanet_decode_grouped"),
+            Stem::Exact("deltanet_decode_grouped_strided"),
             Stem::Exact("deltanet_decode_strided"),
+            Stem::Exact("deltanet_grouped"),
+            Stem::Exact("deltanet_grouped_strided"),
             Stem::Exact("deltanet_norm"),
             Stem::Exact("deltanet_norm_strided"),
             Stem::Exact("deltanet_scan"),
+            Stem::Exact("deltanet_scan_grouped"),
+            Stem::Exact("deltanet_scan_grouped_strided"),
             Stem::Exact("deltanet_scan_strided"),
             Stem::Exact("deltanet_seq"),
+            Stem::Exact("deltanet_seq_grouped"),
+            Stem::Exact("deltanet_seq_grouped_strided"),
             Stem::Exact("deltanet_seq_strided"),
             Stem::Exact("deltanet_strided"),
         ],
@@ -2203,8 +2213,8 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet: the chunked and sequence-split DeltaNet kernels and the \
-             strided builds (docs/backlog/per-kernel-moe-recurrent-cases.md)",
+            "no per-kernel case yet: the chunked, sequence-split, grouped-head, and strided \
+             DeltaNet kernels (docs/backlog/per-kernel-moe-recurrent-cases.md)",
         ),
     },
     Row {

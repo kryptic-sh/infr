@@ -322,7 +322,7 @@ clamps.
   (`SwigluClamp::PostAct` + partial RoPE + head gate on Metal), and
   `infr compare` on a local quant.
 
-### S6 — `qwen3next` (Qwen3-Next-80B-A3B) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
+### S6 — `qwen3next` (Qwen3-Next-80B-A3B) — CPU, Vulkan, and synthetic parity done 2026-12-29, Metal/real-file open
 
 Upstream llama.cpp's `qwen3next.cpp` (792 lines).
 
@@ -339,10 +339,12 @@ Upstream llama.cpp's `qwen3next.cpp` (792 lines).
     `qwen35` gate or requiring `rope.dimension_sections`.
   - Extended `Op::DeltaNet` with `grouped_heads: bool`
     (`h / (n_vhead / n_khead)` grouped broadcast for `qwen3next` vs
-    `h % n_khead` tiled for `qwen35` / `qwen4exp`) in `infr-cpu`; Vulkan and
-    Metal explicitly refuse `grouped_heads: true` (and
-    `refuse_unimplemented_arch_on` refuses non-CPU backends for `qwen3next`)
-    until GPU kernels land.
+    `h % n_khead` tiled for `qwen35` / `qwen4exp`) in `infr-cpu` and
+    `infr-vulkan` (`-DGROUPED_HEADS` across `deltanet_decode`, `deltanet_seq`,
+    `deltanet_chunked`, `deltanet_scan`, `deltanet`, `deltanet_strided`, and
+    their `-DSTRIDED` twins); Metal explicitly refuses `grouped_heads: true`
+    (and `refuse_unimplemented_arch_on` allows CPU + Vulkan while refusing Metal
+    and `expert_parallel`).
   - `seam` weight loading handles `ssm_ba.weight` (`[beta_g | alpha_g]` grouped
     de-interleave), `attn_qkv.weight` + `attn_gate.weight` as well as legacy
     `ssm_in.weight` (`[q_g | k_g | v_g | z_g]` row split),
@@ -352,10 +354,12 @@ Upstream llama.cpp's `qwen3next.cpp` (792 lines).
     skipped inline NextN/MTP blocks.
   - Synthetic `llama.cpp` CPU logit parity (`max |diff| < 1e-4`), chunked ==
     token-by-token `Q8_0` parity, modern vs legacy `ssm_in` + fused expert
-    parity, and planted ablations (`synthetic_qwen3next.rs`).
+    parity, planted ablations, and Vulkan-vs-CPU parity + decode-replay
+    bit-identity across `deltanet_seq_grouped*`, `deltanet_decode_grouped*`,
+    `deltanet_scan_grouped*`, and `deltanet_chunked_grouped*`
+    (`synthetic_qwen3next.rs`).
 - **Remaining open:** real-file check (`tokenizer.ggml.pre` + EOG verification,
-  `infr compare`), and GPU (`infr-vulkan` / `infr-metal`) `grouped_heads`
-  DeltaNet kernel support + seam parity on a recurrent and full-attention layer.
+  `infr compare`) and `infr-metal` `grouped_heads` DeltaNet kernel support.
 
 ### S7 — `nemotron_h` and `nemotron_h_moe` (NVIDIA Nemotron-H / Nemotron-3) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
 

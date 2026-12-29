@@ -1,9 +1,11 @@
 # 61 — Performant Vulkan GPU shaders for new models
 
 **Status:** in progress (2026-12-29): S1 (`SwigluClamp::PostAct`, `step35`
-Vulkan refusal lifted) and S3 (`Op::Ssmax`, `mistral-large4` Vulkan refusal
-lifted) done; S2 and S4–S10 open. Executes **after** all CPU reference and CPU
+Vulkan refusal lifted), S2 (`Op::DeltaNet { grouped_heads: true }`, `qwen3next`
+Vulkan refusal lifted), and S3 (`Op::Ssmax`, `mistral-large4` Vulkan refusal
+lifted) done; S4–S10 open. Executes **after** all CPU reference and CPU
 production implementations in [Plan 07](07-mistral-large4.md),
+[Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
 [Plan 52](52-hot-model-families.md),
 [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
 [Plan 58](58-frontier-and-emerging-models.md) are complete.
@@ -91,20 +93,29 @@ S10, with fast-kernel sinks in S4 lifting `mimo2`'s scalar fallback):
   dispatch check, and synthetic `step35` Vulkan-vs-CPU parity + decode-replay
   bit-identity. Real-file `step35` checks remain under S10.
 
-### S2 — `Op::DeltaNet { grouped_heads: true }` (`qwen3next`)
+### S2 — `Op::DeltaNet { grouped_heads: true }` (`qwen3next`) — done 2026-12-29
 
-- **Scope:** add `-DGROUPED_HEADS` (`kh = h / (nv / nk)`) to all fast Vulkan
-  DeltaNet tiers: `deltanet_decode.comp`, `deltanet_chunked.comp`,
-  `deltanet_prep.comp`, `deltanet_scan.comp`, `deltanet_seq.comp`,
-  `deltanet.comp`, and `deltanet_strided.comp`.
-- **Performance & invariants:** preserve decode-replay eligibility and chunked
-  prefill speed across arbitrary `nv / nk` ratios without branching in inner
-  loops.
-- **Refusal lift:** lift the `qwen3next` Vulkan refusal
-  ([Plan 58](58-frontier-and-emerging-models.md) S6).
-- **Verification:** `seam_op_parity` across all DeltaNet tiers (decode, chunked,
-  seq, strided), decode-replay bit-identity, and synthetic `qwen3next`
-  Vulkan-vs-CPU parity.
+- **Scope:** added `-DGROUPED_HEADS` (`kh = h / (nv / nk)` via
+  `deltanet_head.glsl`) across all Vulkan DeltaNet value-head tiers:
+  `deltanet.comp`, `deltanet_strided.comp`, `deltanet_decode.comp`,
+  `deltanet_chunked.comp`, `deltanet_scan.comp`, and `deltanet_seq.comp` (both
+  contiguous and `-DSTRIDED`; `deltanet_prep.comp`, `deltanet_norm.comp`,
+  `deltanet_gates.comp`, and `deltanet_gates_seq.comp` iterate over `0..nk` or
+  `0..nv` directly and share one build across head layouts), updated
+  `precision_table.rs` and `precision_tokens/misc.snap`.
+- **Performance & invariants:** preserves decode-replay eligibility
+  (`recordings == 1`, zero host readbacks, bit-identical against static decode)
+  and chunked/seq prefill speed across arbitrary `nv / nk` ratios with a single
+  `deltanet_khid` calculation outside inner loops.
+- **Refusal lift:** lifted the `qwen3next` Vulkan refusal in
+  `crates/infr-llama/src/seam/runner/refusals.rs` (Metal and `expert_parallel`
+  remain refused).
+- **Verification:** `seam_op_parity` (`deltanet_grouped_parity` across decode,
+  seq, chunked_split, chunked, serial fallback, and strided), `ssm_tests`
+  (`deltanet_grouped_heads_matches_cpu_and_differs_from_tiled`),
+  `INFR_PROF_OPS=1` dispatch check confirming `deltanet_seq_grouped*` and
+  `deltanet_decode_grouped*`, and `synthetic_qwen3next` Vulkan-vs-CPU parity +
+  decode-replay bit-identity.
 
 ### S3 — `Op::Ssmax` (`mistral-large4`) — done (Vulkan)
 

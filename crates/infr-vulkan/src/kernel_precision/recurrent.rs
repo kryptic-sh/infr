@@ -513,7 +513,7 @@ fn run_delta(be: &VulkanBackend, c: &Delta, inp: &DeltaInputs) -> Result<Vec<f32
         let b: Vec<&dyn infr_core::backend::Buffer> = bufs.iter().map(|b| b.as_ref()).collect();
         rec.deltanet(
             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], c.rows, c.nv, c.nk, c.kd, c.vd,
-            DELTA_EPS,
+            DELTA_EPS, false,
         );
         Ok(())
     })?;

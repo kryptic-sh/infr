@@ -124,6 +124,7 @@ fn deltanet_matches_cpu() {
         kd,
         vd,
         eps,
+        false,
     );
     rec.finish().unwrap();
     let out_gpu = read(&be, ob.as_ref(), nv * vd);
@@ -225,6 +226,7 @@ fn deltanet_decode_matches_cpu_and_deltanet() {
         kd,
         vd,
         eps,
+        false,
     );
     rec.finish().unwrap();
     let out_base = read(&be, o_base.as_ref(), nv * vd);
@@ -249,6 +251,7 @@ fn deltanet_decode_matches_cpu_and_deltanet() {
         kd,
         vd,
         eps,
+        false,
     );
     rec.finish().unwrap();
     let out_dec = read(&be, o_dec.as_ref(), nv * vd);
@@ -278,6 +281,7 @@ fn deltanet_decode_matches_cpu_and_deltanet() {
         kd,
         vd,
         eps,
+        false,
     );
     rec.finish().unwrap();
     let out_str = read(&be, o_str.as_ref(), nv * vd);
@@ -320,6 +324,196 @@ fn deltanet_decode_matches_cpu_and_deltanet() {
     assert_eq!(
         state_dec, state_str,
         "deltanet_decode_strided state differed from contiguous deltanet_decode"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn deltanet_grouped_heads_matches_cpu_and_differs_from_tiled() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    if !be.kernel_limits().admits(
+        crate::kernels::deltanet_decode_grouped_spv(),
+        crate::spec::Shape::Pinned(32),
+        be.shared.wave64,
+    ) {
+        return;
+    }
+    // Non-power-of-two ratio nv / nk = 3 so grouped (h / 3) differs from tiled (h % 2) on h = 1..=4.
+    let (nv, nk, kd, vd) = (6usize, 2usize, 128usize, 128usize);
+    let eps = 1e-6f32;
+    let q = det(nk * kd, 0.25);
+    let k = det(nk * kd, 0.85);
+    let v = det(nv * vd, 1.45);
+    let blog = det(nv, 2.1);
+    let alpha = det(nv, 0.4);
+    let acoef: Vec<f32> = (0..nv).map(|i| -(0.2 + 0.08 * i as f32)).collect();
+    let dtbias = det(nv, -0.35);
+    let state0 = det(nv * kd * vd, 0.07);
+
+    let qscale = 1.0 / (kd as f32).sqrt();
+    let mut s_cpu = state0.clone();
+    let mut out_cpu = vec![0f32; nv * vd];
+    let group_size = nv / nk;
+    for h in 0..nv {
+        let khid = h / group_size;
+        let mut qh = q[khid * kd..khid * kd + kd].to_vec();
+        let mut kh = k[khid * kd..khid * kd + kd].to_vec();
+        let qn = (qh.iter().map(|x| x * x).sum::<f32>() + eps).sqrt();
+        let kn = (kh.iter().map(|x| x * x).sum::<f32>() + eps).sqrt();
+        for x in qh.iter_mut() {
+            *x = *x / qn * qscale;
+        }
+        for x in kh.iter_mut() {
+            *x /= kn;
+        }
+        let beta = sigmoid(blog[h]);
+        let decay = (acoef[h] * softplus(alpha[h] + dtbias[h])).exp();
+        let sb = h * kd * vd;
+        for d in 0..vd {
+            let mut kvv = 0.0;
+            for kk in 0..kd {
+                let sv = s_cpu[sb + kk * vd + d] * decay;
+                s_cpu[sb + kk * vd + d] = sv;
+                kvv += kh[kk] * sv;
+            }
+            let delta = (v[h * vd + d] - kvv) * beta;
+            let mut o = 0.0;
+            for kk in 0..kd {
+                let sv = s_cpu[sb + kk * vd + d] + kh[kk] * delta;
+                s_cpu[sb + kk * vd + d] = sv;
+                o += qh[kk] * sv;
+            }
+            out_cpu[h * vd + d] = o;
+        }
+    }
+
+    let (qb, kb, vb) = (dev(&be, &q), dev(&be, &k), dev(&be, &v));
+    let (bb, ab) = (dev(&be, &blog), dev(&be, &alpha));
+    let (acb, dtb) = (dev(&be, &acoef), dev(&be, &dtbias));
+    let mut packed = Vec::with_capacity(2 * nk * kd + nv * vd);
+    packed.extend_from_slice(&q);
+    packed.extend_from_slice(&k);
+    packed.extend_from_slice(&v);
+    let qkvb = dev(&be, &packed);
+
+    let run_one = |which: u8, grouped: bool| -> (Vec<f32>, Vec<f32>) {
+        let sbuf = dev(&be, &state0);
+        let obuf = be.alloc(nv * vd * 4, BufferUsage::Activations).unwrap();
+        let rec = be.recorder().unwrap();
+        match which {
+            0 => rec.deltanet(
+                qb.as_ref(),
+                kb.as_ref(),
+                vb.as_ref(),
+                bb.as_ref(),
+                ab.as_ref(),
+                acb.as_ref(),
+                dtb.as_ref(),
+                sbuf.as_ref(),
+                obuf.as_ref(),
+                1,
+                nv,
+                nk,
+                kd,
+                vd,
+                eps,
+                grouped,
+            ),
+            1 => rec.deltanet_strided(
+                qkvb.as_ref(),
+                qkvb.as_ref(),
+                qkvb.as_ref(),
+                bb.as_ref(),
+                ab.as_ref(),
+                acb.as_ref(),
+                dtb.as_ref(),
+                sbuf.as_ref(),
+                obuf.as_ref(),
+                1,
+                nv,
+                nk,
+                kd,
+                vd,
+                eps,
+                2 * nk * kd + nv * vd,
+                grouped,
+            ),
+            2 => rec.deltanet_decode(
+                qb.as_ref(),
+                kb.as_ref(),
+                vb.as_ref(),
+                bb.as_ref(),
+                ab.as_ref(),
+                acb.as_ref(),
+                dtb.as_ref(),
+                sbuf.as_ref(),
+                obuf.as_ref(),
+                nv,
+                nk,
+                kd,
+                vd,
+                eps,
+                grouped,
+            ),
+            _ => rec.deltanet_decode_strided(
+                qkvb.as_ref(),
+                qkvb.as_ref(),
+                qkvb.as_ref(),
+                bb.as_ref(),
+                ab.as_ref(),
+                acb.as_ref(),
+                dtb.as_ref(),
+                sbuf.as_ref(),
+                obuf.as_ref(),
+                nv,
+                nk,
+                kd,
+                vd,
+                eps,
+                grouped,
+            ),
+        }
+        rec.finish().unwrap();
+        (
+            read(&be, obuf.as_ref(), nv * vd),
+            read(&be, sbuf.as_ref(), nv * kd * vd),
+        )
+    };
+
+    let (o_base, s_base) = run_one(0, true);
+    let (o_str, s_str) = run_one(1, true);
+    let (o_dec, s_dec) = run_one(2, true);
+    let (o_dec_str, s_dec_str) = run_one(3, true);
+    let (o_tiled, _) = run_one(2, false);
+
+    for (label, og, sg) in [
+        ("deltanet_grouped", &o_base, &s_base),
+        ("deltanet_grouped_strided", &o_str, &s_str),
+        ("deltanet_decode_grouped", &o_dec, &s_dec),
+        ("deltanet_decode_grouped_strided", &o_dec_str, &s_dec_str),
+    ] {
+        assert!(
+            maxerr(&out_cpu, og) < 1e-4,
+            "{label} out err {}",
+            maxerr(&out_cpu, og)
+        );
+        assert!(
+            maxerr(&s_cpu, sg) < 1e-4,
+            "{label} state err {}",
+            maxerr(&s_cpu, sg)
+        );
+    }
+    assert_eq!(o_dec, o_dec_str, "grouped decode strided vs contiguous out");
+    assert_eq!(
+        s_dec, s_dec_str,
+        "grouped decode strided vs contiguous state"
+    );
+    assert!(
+        maxerr(&o_dec, &o_tiled) > 1e-3,
+        "grouped and tiled decode produced nearly identical outputs: {}",
+        maxerr(&o_dec, &o_tiled)
     );
 }
 

@@ -462,6 +462,44 @@ fn op_limits_are_refused_by_name() {
     };
     let f32d = |d: Vec<usize>| TensorDesc::new(d, DType::F32);
 
+    let deltanet_heads = |nv: usize, nk: usize| {
+        let (rows, kd, vd) = (1usize, 16usize, 32usize);
+        let mut g = Graph::new();
+        let q = g.input(f32d(vec![rows, nk * kd]));
+        let k = g.input(f32d(vec![rows, nk * kd]));
+        let v = g.input(f32d(vec![rows, nv * vd]));
+        let b = g.input(f32d(vec![rows, nv]));
+        let a = g.input(f32d(vec![rows, nv]));
+        let a_coef = g.weight(f32d(vec![nv]));
+        let dt_bias = g.weight(f32d(vec![nv]));
+        let state = g.input(f32d(vec![nv * kd * vd]));
+        let dst = g.output(f32d(vec![rows, nv * vd]));
+        g.push(Op::DeltaNet {
+            q,
+            k,
+            v,
+            b,
+            a,
+            a_coef,
+            dt_bias,
+            state,
+            dst,
+            rows: rows as u32,
+            n_vhead: nv as u32,
+            n_khead: nk as u32,
+            head_k: kd as u32,
+            head_v: vd as u32,
+            eps: 1e-6,
+            grouped_heads: true,
+            src_stride: 0,
+        });
+        run_zeroed(&be_, &g, &[])
+    };
+    deltanet_heads(6, 2).expect("a non-power-of-two grouped head ratio must run");
+    for (nv, nk) in [(0, 2), (4, 0), (5, 2)] {
+        refused(deltanet_heads(nv, nk), "non-zero multiple of n_khead");
+    }
+
     // DeltaNet: key head width.
     let deltanet = |rows: usize, kd: usize| {
         let (nv, nk, vd) = (1usize, 1usize, 32usize);

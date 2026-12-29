@@ -15,9 +15,10 @@ pub const DELTANET_SPLIT_SHARED_BYTES: u32 =
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
-    /// Gated-DeltaNet recurrence, one token (qwen35 SSM). The persistent `state` buffer
+    /// Gated-DeltaNet recurrence, one token (qwen35/qwen3next SSM). The persistent `state` buffer
     /// `[nv*kd*vd]` is updated in place; `out` is `[nv*vd]`. One workgroup per value head; the
-    /// `nk` q/k heads are tiled up to `nv`. See shaders/deltanet.comp.
+    /// `nk` q/k heads broadcast tiled (`h % nk`) or grouped (`h / (nv / nk)` when `grouped_heads`).
+    /// See shaders/deltanet.comp.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"
@@ -39,38 +40,26 @@ impl<'a> Recorder<'a> {
         kd: usize,
         vd: usize,
         eps: f32,
+        grouped_heads: bool,
     ) {
-        assert_shared_limit("deltanet", "kd", kd, DN_MAX_KD);
-        let kern = self
-            .be
-            .kernel("deltanet", crate::kernels::deltanet_spv(), 9, 28);
-        let mut push = [0u8; 28];
-        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
-        push[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
-        push[8..12].copy_from_slice(&(nk as u32).to_ne_bytes());
-        push[12..16].copy_from_slice(&(kd as u32).to_ne_bytes());
-        push[16..20].copy_from_slice(&(vd as u32).to_ne_bytes());
-        push[20..24].copy_from_slice(&eps.to_ne_bytes());
-        push[24..28].copy_from_slice(&(1.0f32 / (kd as f32).sqrt()).to_ne_bytes());
-        // One workgroup per (value head, block of 32 state columns); local_size_x=32.
-        let n_blk = vd.div_ceil(32);
-        self.neutral();
-        self.dispatch(
-            kern,
-            &[
-                Self::vkb(q),
-                Self::vkb(k),
-                Self::vkb(v),
-                Self::vkb(blog),
-                Self::vkb(alpha),
-                Self::vkb(acoef),
-                Self::vkb(dtbias),
-                Self::vkb(state),
-                Self::vkb(out),
-            ],
-            2, // state (in/out) + out
-            &push,
-            (nv * n_blk) as u32,
+        self.deltanet_serial_impl(
+            0,
+            grouped_heads,
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            rows,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
         );
     }
 
@@ -98,14 +87,74 @@ impl<'a> Recorder<'a> {
         vd: usize,
         eps: f32,
         src_stride: usize,
+        grouped_heads: bool,
     ) {
-        assert_shared_limit("deltanet_strided", "kd", kd, DN_MAX_KD);
-        let kern = self.be.kernel(
-            "deltanet_strided",
-            crate::kernels::deltanet_strided_spv(),
-            9,
-            32,
+        self.deltanet_serial_impl(
+            src_stride,
+            grouped_heads,
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            rows,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
         );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    fn deltanet_serial_impl(
+        &self,
+        src_stride: usize,
+        grouped_heads: bool,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        rows: usize,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+    ) {
+        let strided = src_stride > 0;
+        let (name, spv, push_len) = match (strided, grouped_heads) {
+            (false, false) => ("deltanet", crate::kernels::deltanet_spv(), 28usize),
+            (true, false) => (
+                "deltanet_strided",
+                crate::kernels::deltanet_strided_spv(),
+                32usize,
+            ),
+            (false, true) => (
+                "deltanet_grouped",
+                crate::kernels::deltanet_grouped_spv(),
+                28usize,
+            ),
+            (true, true) => (
+                "deltanet_grouped_strided",
+                crate::kernels::deltanet_grouped_strided_spv(),
+                32usize,
+            ),
+        };
+        assert_shared_limit(name, "kd", kd, DN_MAX_KD);
+        let kern = self.be.kernel(name, spv, 9, push_len as u32);
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
@@ -114,7 +163,10 @@ impl<'a> Recorder<'a> {
         push[16..20].copy_from_slice(&(vd as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&eps.to_ne_bytes());
         push[24..28].copy_from_slice(&(1.0f32 / (kd as f32).sqrt()).to_ne_bytes());
-        push[28..32].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        if strided {
+            push[28..32].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        }
+        // One workgroup per (value head, block of 32 state columns); local_size_x=32.
         let n_blk = vd.div_ceil(32);
         self.neutral();
         self.dispatch(
@@ -130,8 +182,8 @@ impl<'a> Recorder<'a> {
                 Self::vkb(state),
                 Self::vkb(out),
             ],
-            2,
-            &push,
+            2, // state (in/out) + out
+            &push[..push_len],
             (nv * n_blk) as u32,
         );
     }
@@ -160,9 +212,25 @@ impl<'a> Recorder<'a> {
         kd: usize,
         vd: usize,
         eps: f32,
+        grouped_heads: bool,
     ) {
         self.deltanet_decode_impl(
-            false, q, k, v, blog, alpha, acoef, dtbias, state, out, nv, nk, kd, vd, eps,
+            false,
+            grouped_heads,
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
         );
     }
 
@@ -189,9 +257,25 @@ impl<'a> Recorder<'a> {
         kd: usize,
         vd: usize,
         eps: f32,
+        grouped_heads: bool,
     ) {
         self.deltanet_decode_impl(
-            true, q, k, v, blog, alpha, acoef, dtbias, state, out, nv, nk, kd, vd, eps,
+            true,
+            grouped_heads,
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
         );
     }
 
@@ -202,6 +286,7 @@ impl<'a> Recorder<'a> {
     fn deltanet_decode_impl(
         &self,
         strided: bool,
+        grouped_heads: bool,
         q: &dyn Buffer,
         k: &dyn Buffer,
         v: &dyn Buffer,
@@ -226,13 +311,20 @@ impl<'a> Recorder<'a> {
             vd.is_multiple_of(DN_DECODE_NCOL),
             "deltanet_decode's NCOL={DN_DECODE_NCOL} column blocking needs NCOL | vd, got vd={vd}"
         );
-        let (name, spv) = if strided {
-            (
+        let (name, spv) = match (strided, grouped_heads) {
+            (false, false) => ("deltanet_decode", crate::kernels::deltanet_decode_spv()),
+            (true, false) => (
                 "deltanet_decode_strided",
                 crate::kernels::deltanet_decode_strided_spv(),
-            )
-        } else {
-            ("deltanet_decode", crate::kernels::deltanet_decode_spv())
+            ),
+            (false, true) => (
+                "deltanet_decode_grouped",
+                crate::kernels::deltanet_decode_grouped_spv(),
+            ),
+            (true, true) => (
+                "deltanet_decode_grouped_strided",
+                crate::kernels::deltanet_decode_grouped_strided_spv(),
+            ),
         };
         let kern = self.be.kernel_sg(name, spv, 9, 20, 32);
         let mut push = [0u8; 20];
@@ -291,21 +383,31 @@ impl<'a> Recorder<'a> {
         vd: usize,
         eps: f32,
         src_stride: usize,
+        grouped_heads: bool,
     ) {
         assert_shared_limit("deltanet_chunked", "kd", kd, DN_MAX_KD);
         let strided = src_stride > 0;
-        let (name, spv, push_len) = if strided {
-            (
-                "deltanet_chunked_strided",
-                crate::kernels::deltanet_chunked_strided_spv(),
-                32usize,
-            )
-        } else {
-            (
+        let (name, spv, push_len) = match (strided, grouped_heads) {
+            (false, false) => (
                 "deltanet_chunked",
                 crate::kernels::deltanet_chunked_spv(),
                 28usize,
-            )
+            ),
+            (true, false) => (
+                "deltanet_chunked_strided",
+                crate::kernels::deltanet_chunked_strided_spv(),
+                32usize,
+            ),
+            (false, true) => (
+                "deltanet_chunked_grouped",
+                crate::kernels::deltanet_chunked_grouped_spv(),
+                28usize,
+            ),
+            (true, true) => (
+                "deltanet_chunked_grouped_strided",
+                crate::kernels::deltanet_chunked_grouped_strided_spv(),
+                32usize,
+            ),
         };
         let kern = self.be.kernel(name, spv, 9, push_len as u32);
         let mut push = [0u8; 32];
@@ -380,8 +482,8 @@ impl<'a> Recorder<'a> {
         vd: usize,
         eps: f32,
         src_stride: usize,
+        grouped_heads: bool,
     ) {
-        assert_shared_limit("deltanet_chunked_split", "kd", kd, DN_MAX_KD);
         debug_assert!(
             kd.is_multiple_of(16),
             "deltanet_prep's coopmat D/Dq tiles assume kd a multiple of 16, got {kd}"
@@ -459,18 +561,27 @@ impl<'a> Recorder<'a> {
             (nchunk * nv) as u32,
         );
         // pass 3: scan — (value head, column block) grid, sequential over chunks inside
-        let (scan_name, scan_spv, scan_push) = if strided {
-            (
-                "deltanet_scan_strided",
-                crate::kernels::deltanet_scan_strided_spv(),
-                24usize,
-            )
-        } else {
-            (
+        let (scan_name, scan_spv, scan_push) = match (strided, grouped_heads) {
+            (false, false) => (
                 "deltanet_scan",
                 crate::kernels::deltanet_scan_spv(),
                 20usize,
-            )
+            ),
+            (true, false) => (
+                "deltanet_scan_strided",
+                crate::kernels::deltanet_scan_strided_spv(),
+                24usize,
+            ),
+            (false, true) => (
+                "deltanet_scan_grouped",
+                crate::kernels::deltanet_scan_grouped_spv(),
+                20usize,
+            ),
+            (true, true) => (
+                "deltanet_scan_grouped_strided",
+                crate::kernels::deltanet_scan_grouped_strided_spv(),
+                24usize,
+            ),
         };
         let ks = self
             .be
@@ -547,12 +658,8 @@ impl<'a> Recorder<'a> {
         vd: usize,
         eps: f32,
         src_stride: usize,
+        grouped_heads: bool,
     ) {
-        assert!(
-            kd == 128,
-            "deltanet_seq_split: kd={kd}, its shader takes kd=128 only (RPL=4 register shards); \
-             the caller falls back"
-        );
         debug_assert!(
             vd.is_multiple_of(DN_SEQ_NCOL),
             "deltanet_seq's NCOL={DN_SEQ_NCOL} column blocking needs NCOL | vd, got vd={vd}"
@@ -618,14 +725,23 @@ impl<'a> Recorder<'a> {
             (rows * nv).div_ceil(256) as u32,
         );
         // pass 3: seq scan — one 32-lane workgroup per (value head, state column)
-        let (seq_name, seq_spv, seq_push) = if strided {
-            (
+        let (seq_name, seq_spv, seq_push) = match (strided, grouped_heads) {
+            (false, false) => ("deltanet_seq", crate::kernels::deltanet_seq_spv(), 20usize),
+            (true, false) => (
                 "deltanet_seq_strided",
                 crate::kernels::deltanet_seq_strided_spv(),
                 24usize,
-            )
-        } else {
-            ("deltanet_seq", crate::kernels::deltanet_seq_spv(), 20usize)
+            ),
+            (false, true) => (
+                "deltanet_seq_grouped",
+                crate::kernels::deltanet_seq_grouped_spv(),
+                20usize,
+            ),
+            (true, true) => (
+                "deltanet_seq_grouped_strided",
+                crate::kernels::deltanet_seq_grouped_strided_spv(),
+                24usize,
+            ),
         };
         let ks = self.be.kernel_sg(seq_name, seq_spv, 7, seq_push as u32, 32);
         let mut p3 = [0u8; 24];

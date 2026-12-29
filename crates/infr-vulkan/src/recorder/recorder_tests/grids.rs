@@ -710,6 +710,7 @@ fn elementwise_ops_split_wide_grids() {
                     DN_SEQ_NCOL,
                     1e-6,
                     0,
+                    false,
                 )
             }),
         ),
@@ -1541,7 +1542,7 @@ fn deltanet_strided_selects_the_strided_kernels() {
     let (dk, dq) = (alloc(nk * 1024), alloc(nk * 1024));
     let (betag, gg) = (alloc(nv * 32), alloc(nv * 32));
 
-    let captured = |strided: bool, which: u8| {
+    let captured = |strided: bool, grouped: bool, which: u8| {
         let (q, k, v) = if strided {
             (src.as_ref(), src.as_ref(), src.as_ref())
         } else {
@@ -1571,6 +1572,7 @@ fn deltanet_strided_selects_the_strided_kernels() {
                     vd,
                     1e-6,
                     if strided { stride } else { 0 },
+                    grouped,
                 ),
                 1 => rec.deltanet_chunked_split(
                     q,
@@ -1595,6 +1597,7 @@ fn deltanet_strided_selects_the_strided_kernels() {
                     vd,
                     1e-6,
                     if strided { stride } else { 0 },
+                    grouped,
                 ),
                 _ => rec.deltanet_chunked(
                     q,
@@ -1613,6 +1616,7 @@ fn deltanet_strided_selects_the_strided_kernels() {
                     vd,
                     1e-6,
                     if strided { stride } else { 0 },
+                    grouped,
                 ),
             }
             rec.finish().unwrap();
@@ -1621,42 +1625,69 @@ fn deltanet_strided_selects_the_strided_kernels() {
     };
 
     let names = |g: &[(&'static str, [u32; 3])]| g.iter().map(|&(k, _)| k).collect::<Vec<_>>();
-    let seq = |strided: bool| {
-        let want = if strided {
-            vec![
+    let seq = |strided: bool, grouped: bool| {
+        let want = match (strided, grouped) {
+            (false, false) => vec!["deltanet_norm", "deltanet_gates_seq", "deltanet_seq"],
+            (true, false) => vec![
                 "deltanet_norm_strided",
                 "deltanet_gates_seq",
                 "deltanet_seq_strided",
-            ]
-        } else {
-            vec!["deltanet_norm", "deltanet_gates_seq", "deltanet_seq"]
+            ],
+            (false, true) => vec![
+                "deltanet_norm",
+                "deltanet_gates_seq",
+                "deltanet_seq_grouped",
+            ],
+            (true, true) => vec![
+                "deltanet_norm_strided",
+                "deltanet_gates_seq",
+                "deltanet_seq_grouped_strided",
+            ],
         };
-        let g = captured(strided, 0);
-        assert_eq!(names(&g), want, "seq route strided={strided}");
+        let g = captured(strided, grouped, 0);
+        assert_eq!(
+            names(&g),
+            want,
+            "seq route strided={strided} grouped={grouped}"
+        );
         assert_eq!(g.len(), 3);
     };
-    let split = |strided: bool| {
-        let want = if strided {
-            vec![
+    let split = |strided: bool, grouped: bool| {
+        let want = match (strided, grouped) {
+            (false, false) => vec!["deltanet_prep", "deltanet_gates", "deltanet_scan"],
+            (true, false) => vec![
                 "deltanet_prep_strided",
                 "deltanet_gates",
                 "deltanet_scan_strided",
-            ]
-        } else {
-            vec!["deltanet_prep", "deltanet_gates", "deltanet_scan"]
+            ],
+            (false, true) => vec!["deltanet_prep", "deltanet_gates", "deltanet_scan_grouped"],
+            (true, true) => vec![
+                "deltanet_prep_strided",
+                "deltanet_gates",
+                "deltanet_scan_grouped_strided",
+            ],
         };
-        let g = captured(strided, 1);
-        assert_eq!(names(&g), want, "chunked-split route strided={strided}");
+        let g = captured(strided, grouped, 1);
+        assert_eq!(
+            names(&g),
+            want,
+            "chunked-split route strided={strided} grouped={grouped}"
+        );
         assert_eq!(g.len(), 3);
     };
-    let chunked = |strided: bool| {
-        let want = if strided {
-            vec!["deltanet_chunked_strided"]
-        } else {
-            vec!["deltanet_chunked"]
+    let chunked = |strided: bool, grouped: bool| {
+        let want = match (strided, grouped) {
+            (false, false) => vec!["deltanet_chunked"],
+            (true, false) => vec!["deltanet_chunked_strided"],
+            (false, true) => vec!["deltanet_chunked_grouped"],
+            (true, true) => vec!["deltanet_chunked_grouped_strided"],
         };
-        let g = captured(strided, 2);
-        assert_eq!(names(&g), want, "chunked route strided={strided}");
+        let g = captured(strided, grouped, 2);
+        assert_eq!(
+            names(&g),
+            want,
+            "chunked route strided={strided} grouped={grouped}"
+        );
         assert_eq!(g.len(), 1);
     };
     // `deltanet_prep` needs f16 cooperative matrices, which `deltanet_route` asks for, and its
@@ -1678,12 +1709,14 @@ fn deltanet_strided_selects_the_strided_kernels() {
         ));
     }
     for strided in [false, true] {
-        seq(strided);
-        if has_split {
-            split(strided);
-        }
-        if has_chunked {
-            chunked(strided);
+        for grouped in [false, true] {
+            seq(strided, grouped);
+            if has_split {
+                split(strided, grouped);
+            }
+            if has_chunked {
+                chunked(strided, grouped);
+            }
         }
     }
 }

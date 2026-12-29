@@ -20,6 +20,7 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 // (`DN_MAX_KD`, which this file and the host are both built with).
 #extension GL_GOOGLE_include_directive : require
 #include "shared_limits.glsl"
+#include "deltanet_head.glsl"
 #define COLS 32u
 
 layout(push_constant) uniform PC {
@@ -65,7 +66,7 @@ void main() {
     uint h = gl_WorkGroupID.x / nblk;
     uint blk = gl_WorkGroupID.x % nblk;
     uint d0 = blk * COLS;
-    uint khid = h % pc.nk;
+    uint khid = deltanet_khid(h, pc.nv, pc.nk);
     uint sbase = h * pc.kd * pc.vd;
     uint kd = pc.kd;
 

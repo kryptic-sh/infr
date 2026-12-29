@@ -158,33 +158,6 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
     else {
         unreachable!("`lower_op` sends only `Op::DeltaNet` here");
     };
-    if *grouped_heads {
-        return Err(be(
-            "vulkan adapter: Op::DeltaNet grouped_heads is not yet implemented",
-        ));
-    }
-    // Prefill AND multi-row batches (rows ≥ 2): the chunkwise delta rule processes up to 32
-    // tokens per state traversal (matmuls + a triangular solve) instead of the token-serial
-    // recurrence — the difference between rows and ⌈rows/32⌉ sequential state sweeps. The
-    // partial-chunk case (rows < 32, one chunk) is the SAME shader path prefill already uses
-    // for its tail chunk (c = min(32, rows-base) is masked throughout deltanet_chunked.comp /
-    // deltanet_prep.comp), so this isn't a new code path — just a lower row count triggering
-    // it. Threshold was 32 (i.e. only prefill); MTP verify runs a batched trunk forward over
-    // only m≈2-19 rows (committed_suffix ++ drafted, prefix-diffed) and was stranded on the
-    // sequential kernel below 32, capping the whole spec-decode cycle (verify was 68-69% of
-    // it). Measured crossover (gemm_bench.rs microbench, qwen35 dims nv=nk=16 kd=vd=128,
-    // isolated dispatch cost): chunked_split beats sequential at EVERY row count from 1..32
-    // (2.0x at rows=1 up to 8.2x at rows=32; rows=2..8, the MTP-verify range, is 3.2-4.4x).
-    // rows=1 stays on the sequential kernel anyway — this is plain single-token decode, out
-    // of scope here (decode has its own hot path; the extra transient-buffer allocs below
-    // aren't free at decode's much higher call frequency, unlike prep+scan's per-call cost
-    // which the microbench doesn't include either but easily amortizes at rows≥2). The
-    // real-workload win: MTP 4B, `deltanet` total dropped 116.3ms→~28ms (prep+gates+scan) at
-    // an identical (bit-exact) accept pattern across a 128-token run. The default is the
-    // SPLIT form (parallel prep/gates passes + a light state-coupled scan; the monolithic
-    // kernel duplicated the prep work per column block). `deltanet.prefill_mode` picks the
-    // kernels ([`deltanet_route`]): `serial` forces sequential (A/B, also the m==1-decode
-    // behavior); `chunked` keeps the chunked math but in the monolithic kernel (A/B).
     let (rows_, nv_, nk_, kd_, vd_) = (
         *rows as usize,
         *n_vhead as usize,
@@ -192,6 +165,12 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         *head_k as usize,
         *head_v as usize,
     );
+    if nv_ == 0 || nk_ == 0 || !nv_.is_multiple_of(nk_) {
+        return Err(be(format!(
+            "vulkan adapter: Op::DeltaNet n_vhead {nv_} must be a non-zero multiple of \
+             n_khead {nk_}"
+        )));
+    }
     // Every DeltaNet kernel caches a key head in shared memory sized by `DN_MAX_KD`.
     if kd_ > DN_MAX_KD {
         return Err(be(format!(
@@ -251,6 +230,7 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             vd_,
             *eps,
             *src_stride as usize,
+            *grouped_heads,
         );
         return Ok(());
     }
@@ -298,12 +278,14 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             vd_,
             *eps,
             *src_stride as usize,
+            *grouped_heads,
         );
     } else {
-        let decode_spv = if *src_stride > 0 {
-            crate::kernels::deltanet_decode_strided_spv()
-        } else {
-            crate::kernels::deltanet_decode_spv()
+        let decode_spv = match (*src_stride > 0, *grouped_heads) {
+            (false, false) => crate::kernels::deltanet_decode_spv(),
+            (true, false) => crate::kernels::deltanet_decode_strided_spv(),
+            (false, true) => crate::kernels::deltanet_decode_grouped_spv(),
+            (true, true) => crate::kernels::deltanet_decode_grouped_strided_spv(),
         };
         let fast_decode = !chunked
             && rows_ == 1
@@ -332,6 +314,7 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
                 kd_,
                 vd_,
                 *eps,
+                *grouped_heads,
             );
         } else if chunked {
             // The chunked route has a strided build of the monolithic kernel (and, above, of
@@ -353,6 +336,7 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
                 vd_,
                 *eps,
                 *src_stride as usize,
+                *grouped_heads,
             );
         } else if *src_stride > 0 {
             // Strided DeltaNet: q/k/v are per-row slices of one buffer (`Op::DeltaNet`'s
@@ -376,6 +360,7 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
                 vd_,
                 *eps,
                 stride,
+                *grouped_heads,
             );
         } else {
             rec.deltanet(
@@ -394,6 +379,7 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
                 kd_,
                 vd_,
                 *eps,
+                *grouped_heads,
             );
         }
     }

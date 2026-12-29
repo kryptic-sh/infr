@@ -41,7 +41,6 @@ const D_STATE: usize = 8;
 const N_GROUP: usize = 2;
 const DT_RANK: usize = 4; // nv = 2 * nk so grouped vs tiled broadcast differs
 const D_INNER: usize = D_STATE * DT_RANK; // 32
-const CC: usize = D_INNER + 2 * N_GROUP * D_STATE; // 64
 const ROPE_THETA: f32 = 1.0e7;
 const RMS_EPS: f32 = 1.0e-6;
 
@@ -66,6 +65,18 @@ fn varied_gain(n: usize, phase: usize) -> Vec<f32> {
 }
 
 fn qwen3next_model(expert_dtype: DType, with_output: bool) -> SyntheticModel {
+    qwen3next_model_with_ssm(D_STATE, DT_RANK, N_GROUP, expert_dtype, with_output)
+}
+
+fn qwen3next_model_with_ssm(
+    d_state: usize,
+    dt_rank: usize,
+    n_group: usize,
+    expert_dtype: DType,
+    with_output: bool,
+) -> SyntheticModel {
+    let d_inner = d_state * dt_rank;
+    let cc = d_inner + 2 * n_group * d_state;
     let fill_exps = || {
         if expert_dtype == DType::F32 {
             Fill::Rand(0.25)
@@ -88,10 +99,10 @@ fn qwen3next_model(expert_dtype: DType, with_output: bool) -> SyntheticModel {
         (mk("rope.freq_base"), Meta::F32(ROPE_THETA)),
         (mk("full_attention_interval"), Meta::U32(INTERVAL as u32)),
         (mk("ssm.conv_kernel"), Meta::U32(D_CONV as u32)),
-        (mk("ssm.state_size"), Meta::U32(D_STATE as u32)),
-        (mk("ssm.inner_size"), Meta::U32(D_INNER as u32)),
-        (mk("ssm.group_count"), Meta::U32(N_GROUP as u32)),
-        (mk("ssm.time_step_rank"), Meta::U32(DT_RANK as u32)),
+        (mk("ssm.state_size"), Meta::U32(d_state as u32)),
+        (mk("ssm.inner_size"), Meta::U32(d_inner as u32)),
+        (mk("ssm.group_count"), Meta::U32(n_group as u32)),
+        (mk("ssm.time_step_rank"), Meta::U32(dt_rank as u32)),
         (mk("expert_count"), Meta::U32(N_EXPERT as u32)),
         (mk("expert_used_count"), Meta::U32(N_USED as u32)),
         (
@@ -172,20 +183,20 @@ fn qwen3next_model(expert_dtype: DType, with_output: bool) -> SyntheticModel {
                 tensors.push(TensorSpec::new(p(name), shape, fill));
             }
         } else {
-            let decays: Vec<f32> = (0..DT_RANK).map(|h| -0.7 - 0.15 * (h as f32)).collect();
+            let decays: Vec<f32> = (0..dt_rank).map(|h| -0.7 - 0.15 * (h as f32)).collect();
             for (name, shape, fill) in [
-                ("attn_qkv.weight", vec![NE, CC], Fill::Rand(0.25)),
-                ("attn_gate.weight", vec![NE, D_INNER], Fill::Rand(0.3)),
-                ("ssm_conv1d.weight", vec![D_CONV, CC], Fill::Rand(0.2)),
-                ("ssm_dt.bias", vec![DT_RANK], Fill::Rand(0.2)),
-                ("ssm_a", vec![DT_RANK], Fill::Exact(decays)),
-                ("ssm_ba.weight", vec![NE, 2 * DT_RANK], Fill::Rand(0.25)),
+                ("attn_qkv.weight", vec![NE, cc], Fill::Rand(0.25)),
+                ("attn_gate.weight", vec![NE, d_inner], Fill::Rand(0.3)),
+                ("ssm_conv1d.weight", vec![D_CONV, cc], Fill::Rand(0.2)),
+                ("ssm_dt.bias", vec![dt_rank], Fill::Rand(0.2)),
+                ("ssm_a", vec![dt_rank], Fill::Exact(decays)),
+                ("ssm_ba.weight", vec![NE, 2 * dt_rank], Fill::Rand(0.25)),
                 (
                     "ssm_norm.weight",
-                    vec![D_STATE],
-                    Fill::Exact(varied_gain(D_STATE, l * 3 + 1)),
+                    vec![d_state],
+                    Fill::Exact(varied_gain(d_state, l * 3 + 1)),
                 ),
-                ("ssm_out.weight", vec![D_INNER, NE], Fill::Rand(0.25)),
+                ("ssm_out.weight", vec![d_inner, NE], Fill::Rand(0.25)),
             ] {
                 tensors.push(TensorSpec::new(p(name), shape, fill));
             }
@@ -451,7 +462,7 @@ fn synthetic_qwen3next_planted_changes_move_logits() {
 }
 
 #[test]
-fn synthetic_qwen3next_skips_inline_mtp_ties_output_and_refuses_non_cpu() {
+fn synthetic_qwen3next_skips_inline_mtp_ties_output_and_refuses_metal_and_ep() {
     let base_model = qwen3next_model(DType::F32, true);
     let base = cpu_logits("q3n-mtp-base", &base_model, LONG_PROMPT);
 
@@ -537,15 +548,235 @@ fn synthetic_qwen3next_skips_inline_mtp_ties_output_and_refuses_non_cpu() {
         "omitted output.weight did not match token_embd.weight"
     );
 
-    // Non-CPU backends refuse qwen3next cleanly.
+    // Metal still refuses qwen3next (Vulkan is tested in the GPU suite below).
     let tmp = TempGguf::write("q3n-refusals", &base_model);
     let seam = load(&tmp, ORACLE_KV).expect("load");
-    let vk_err = seam
-        .vulkan_session(32)
-        .err()
-        .expect("vulkan_session refuses qwen3next")
+    let metal_err = seam
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Metal,
+            |_| {},
+            SHORT_PROMPT,
+            0,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, _| 0,
+        )
+        .expect_err("Metal must refuse qwen3next")
         .to_string();
-    assert!(vk_err.contains("not yet implemented"), "{vk_err}");
+    assert!(
+        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
+        "{metal_err}"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn synthetic_qwen3next_vulkan_matches_cpu_and_replays_bit_identical() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops =
+        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+
+    // d_state=128 with dt_rank=6, n_group=2 (nv/nk = 3) exercises the fast kd==128 tiers:
+    // deltanet_seq_grouped[_strided] on prefill and deltanet_decode_grouped[_strided] on decode,
+    // plus full-attention Q-gate with partial NEOX RoPE and MoE + gated shared expert.
+    let fast_model = qwen3next_model_with_ssm(128, 6, 2, DType::F32, true);
+    let fast_tmp = TempGguf::write("q3n-vk-fast", &fast_model);
+    let fast_loaded = load(&fast_tmp, "f16").expect("synthetic qwen3next fast load");
+
+    let cpu_forced = fast_loaded
+        .forced_logits(
+            infr_llama::seam::ForcedOn::CpuReference,
+            |_| {},
+            LONG_PROMPT,
+            4,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, row| {
+                (0..row.len())
+                    .max_by(|&a, &b| row[a].total_cmp(&row[b]))
+                    .expect("a logit row") as u32
+            },
+        )
+        .expect("cpu forced_logits");
+
+    for (label, strided, mode) in [
+        ("seq-packed", false, "seq"),
+        ("seq-strided", true, "seq"),
+        ("chunked-split-strided", true, "chunked_split"),
+        ("chunked-strided", true, "chunked"),
+    ] {
+        let vk_forced = fast_loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                    c.kernels.vulkan.delta_strided = strided;
+                    c.kernels.vulkan.tune.pin("deltanet.prefill_mode", mode);
+                },
+                LONG_PROMPT,
+                4,
+                infr_llama::seam::PrefillHead::All,
+                cpu_forced.routing.as_ref(),
+                |_, row| {
+                    (0..row.len())
+                        .max_by(|&a, &b| row[a].total_cmp(&row[b]))
+                        .expect("a logit row") as u32
+                },
+            )
+            .unwrap_or_else(|e| panic!("vulkan forced_logits ({label}): {e}"));
+        let err = max_abs_diff(&cpu_forced.logits, &vk_forced.logits);
+        println!("synthetic qwen3next {label} cpu-vs-vulkan max |logit diff| {err:e}");
+        assert!(
+            err < 2.0e-3,
+            "synthetic qwen3next {label} Vulkan misses CPU by {err:e}"
+        );
+    }
+
+    // Record-once decode replay bit-identity against static per-execute decode (`replay = false`).
+    let replay_tail = fast_loaded
+        .greedy_tail_vulkan(
+            |c| {
+                c.sampling.ignore_eos = true;
+                c.kernels.vulkan.replay = true;
+                c.spec.decode_chain = 0;
+            },
+            LONG_PROMPT,
+            4,
+        )
+        .expect("replayed greedy_tail_vulkan");
+    assert_eq!(
+        replay_tail.recordings, 1,
+        "qwen3next decode must record once and replay (refusal: {:?})",
+        replay_tail.decode_refusal
+    );
+    assert_eq!(replay_tail.decode_refusal, None);
+
+    let static_tail = fast_loaded
+        .greedy_tail_vulkan(
+            |c| {
+                c.prof.ops = prof_ops;
+                c.sampling.ignore_eos = true;
+                c.kernels.vulkan.replay = false;
+                c.spec.decode_chain = 0;
+            },
+            LONG_PROMPT,
+            4,
+        )
+        .expect("static greedy_tail_vulkan");
+    assert_eq!(static_tail.recordings, 0);
+    assert_eq!(
+        replay_tail.ids, static_tail.ids,
+        "qwen3next replayed decode ids differ from static"
+    );
+    let replay_diff = max_abs_diff(&replay_tail.row, &static_tail.row);
+    println!("synthetic qwen3next decode-replay vs static max |logit diff| {replay_diff:e}");
+    assert_eq!(
+        replay_diff, 0.0,
+        "qwen3next decode replay is not bit-identical to static decode ({replay_diff:e})"
+    );
+
+    // Also verify quantized (Q8_0) experts so MoE prefill batches through `deltanet_seq_grouped`
+    // and decode runs `deltanet_decode_grouped` (and replays bit-identically).
+    let q8_model = qwen3next_model_with_ssm(128, 6, 2, DType::Q8_0, true);
+    let q8_tmp = TempGguf::write("q3n-vk-q8", &q8_model);
+    let q8_loaded = load(&q8_tmp, "f16").expect("synthetic qwen3next q8 load");
+    let q8_cpu = q8_loaded
+        .forced_logits(
+            infr_llama::seam::ForcedOn::CpuReference,
+            |_| {},
+            LONG_PROMPT,
+            4,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, row| {
+                (0..row.len())
+                    .max_by(|&a, &b| row[a].total_cmp(&row[b]))
+                    .expect("a logit row") as u32
+            },
+        )
+        .expect("q8 cpu forced_logits");
+    let q8_vk = q8_loaded
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Vulkan,
+            |c| {
+                c.prof.ops = prof_ops;
+                c.kernels.vulkan.delta_strided = true;
+            },
+            LONG_PROMPT,
+            4,
+            infr_llama::seam::PrefillHead::All,
+            q8_cpu.routing.as_ref(),
+            |_, row| {
+                (0..row.len())
+                    .max_by(|&a, &b| row[a].total_cmp(&row[b]))
+                    .expect("a logit row") as u32
+            },
+        )
+        .expect("q8 vulkan forced_logits");
+    let q8_err = max_abs_diff(&q8_cpu.logits, &q8_vk.logits);
+    println!("synthetic qwen3next q8-seq-strided cpu-vs-vulkan max |logit diff| {q8_err:e}");
+    assert!(
+        q8_err < 5.0e-3,
+        "q8 synthetic qwen3next Vulkan misses CPU by {q8_err:e}"
+    );
+    let q8_replay = q8_loaded
+        .greedy_tail_vulkan(
+            |c| {
+                c.sampling.ignore_eos = true;
+                c.kernels.vulkan.replay = true;
+                c.spec.decode_chain = 0;
+            },
+            LONG_PROMPT,
+            4,
+        )
+        .expect("q8 replayed greedy_tail_vulkan");
+    assert_eq!(q8_replay.recordings, 1);
+    let q8_static = q8_loaded
+        .greedy_tail_vulkan(
+            |c| {
+                c.prof.ops = prof_ops;
+                c.sampling.ignore_eos = true;
+                c.kernels.vulkan.replay = false;
+                c.spec.decode_chain = 0;
+            },
+            LONG_PROMPT,
+            4,
+        )
+        .expect("q8 static greedy_tail_vulkan");
+    assert_eq!(q8_replay.ids, q8_static.ids);
+    assert_eq!(max_abs_diff(&q8_replay.row, &q8_static.row), 0.0);
+
+    // Also verify the legacy-ssm_in + fused-expert variant on Vulkan (monolithic chunked route at
+    // d_state=8, matching the llama.cpp fixture's model dimensions).
+    let oracle_model = qwen3next_model(DType::F32, true);
+    let oracle_tmp = TempGguf::write("q3n-vk-oracle", &oracle_model);
+    let mut cfg = kv_config("f16");
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("deltanet.prefill_mode", "chunked");
+    let oracle_loaded =
+        infr_llama::SeamModel::load_with(oracle_tmp.path(), None, std::sync::Arc::new(cfg))
+            .expect("oracle qwen3next load");
+    for prompt in PROMPTS {
+        let want = oracle_loaded
+            .prefill_logits_cpu(prompt)
+            .expect("cpu prefill");
+        let got = oracle_loaded
+            .prefill_logits_vulkan(prompt)
+            .expect("vulkan prefill");
+        let err = max_abs_diff(&want, &got);
+        println!(
+            "synthetic qwen3next d_state=8 len={} cpu-vs-vulkan max |logit diff| {err:e}",
+            prompt.len()
+        );
+        assert!(err < 2.0e-3, "d_state=8 Vulkan misses CPU by {err:e}");
+    }
 }
 
 #[test]

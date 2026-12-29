@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::DType::I64` and `AttnMask::BidirectionalLeftWindow(usize)`
+  added** for `d2t` draft-to-target token maps and DFlash left-windowed
+  bidirectional attention; Vulkan and Metal explicitly refuse
+  `BidirectionalLeftWindow` until Stage 2 GPU shaders land.
 - **`infr_core::Op::GeluErf`, `Activation::GeluErf`, and
   `AttnMask::BidirectionalAlibi` added** (plus pure-Rust `infr_core::math::erf`
   and `gelu_erf`) for `modern-bert` and `jina-bert-v2`; Vulkan and Metal
@@ -72,6 +76,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Speculative drafters (`eagle3`, `dflash`, `gemma4-assistant`) on CPU** —
+  added `DType::I64`, `AttnMask::BidirectionalLeftWindow`, metadata/tensor
+  validation, and stateful CPU drafter sessions (`Eagle3CpuSession`,
+  `DflashCpuSession`, `Gemma4AssistantCpuSession`) plus standalone
+  bidirectional `dflash` logits verified against `llama-debug`; non-CPU
+  backends are explicitly refused pending Stage 2 GPU support.
 - **Vulkan GPU support for `dream`, `llada`, and `llada-moe` text diffusion** —
   wired on-device `Op::EmbedGather`, persistent `DenseVulkanSession` / `SeamKv`,
   `VulkanMaskedDiffusionSession`, and `TextDiffusionChat::new_vulkan` (used by

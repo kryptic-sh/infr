@@ -423,7 +423,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Build, CI and tests
 
-- [The arena-estimate test mirrors the attention router instead of calling it](arena-estimate-router-mirror.md)
 - [Assertions weaker than the tests' names](assertions-weaker-than-names.md)
 - [Write a hub doc for the Vulkan and CPU backends](backend-doc-hubs.md)
 - [A bench test fails on a GPU time 1% over its budget](bench-budget-test-timing.md)

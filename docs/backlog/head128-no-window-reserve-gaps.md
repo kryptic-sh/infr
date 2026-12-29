@@ -34,6 +34,7 @@ change (the tile-pin price, whose tile term is zero here).
 **What it would take:** price the larger of the adaptive (up to 1024-key chunks)
 and rows-batched (256-key, up to 1024 chunks) grids instead of the floor in
 `head128_split_bound`, and `kvdeq_k`/`kvdeq_v` independently of the tile. The
-[router mirror](arena-estimate-router-mirror.md) needs its `kv_q8`/`q8_eff` and
-prepass terms first; its model list has no one-KV-head head-128 no-window shape
-at the depths that hit the batched cap.
+arena-estimate test's model list
+(`crates/infr-llama/src/seam/runner/runner_tests/arena_estimate.rs`) has no
+one-KV-head head-128 no-window shape at the depths that hit the batched cap (and
+builds F16 KV caches).

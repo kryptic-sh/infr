@@ -704,6 +704,147 @@ fn folds_e2b_gate(
     )
 }
 
+/// Result of [`collect_fixture_extra_scratch`] for CPU-only arena sizing tests.
+#[doc(hidden)]
+pub struct FixtureExtraScratch {
+    pub extra: Vec<ExtraScratch>,
+    pub pooled_bytes: usize,
+    pub has_attn_split_k: bool,
+    op_last_ops: Vec<(usize, usize)>,
+}
+
+impl FixtureExtraScratch {
+    /// Whether any planned scratch used at `op_idx` remains live through at least `op_idx + 1`.
+    pub fn op_scratch_reaches_next(&self, op_idx: usize) -> bool {
+        self.op_last_ops
+            .iter()
+            .any(|&(op, last)| op == op_idx && last > op_idx)
+    }
+}
+
+/// `(id, has_score_tile)` for each built-in tuning fixture in
+/// [`crate::tuning::table::builtin_fixtures`].
+#[doc(hidden)]
+pub fn builtin_fixture_ids() -> Vec<(&'static str, bool)> {
+    crate::tuning::table::builtin_fixtures()
+        .iter()
+        .map(|(id, facts)| (id.as_str(), facts.matrix_units))
+        .collect()
+}
+
+/// Collect op-internal arena scratch for `graph` under the built-in tuning fixture `fixture_id`
+/// without a Vulkan device, using the adapter's real fusion, attention-routing, and scratch
+/// planners. `graph` should already be SSA-split via [`Graph::ssa_split_internals`] (matching
+/// `execute_static`).
+#[doc(hidden)]
+pub fn collect_fixture_extra_scratch(
+    fixture_id: &str,
+    graph: &Graph,
+    replay: bool,
+    nc_fa: bool,
+) -> FixtureExtraScratch {
+    let (_, facts) = crate::tuning::table::builtin_fixtures()
+        .iter()
+        .find(|(id, _)| id == fixture_id)
+        .unwrap_or_else(|| panic!("unknown vulkan fixture `{fixture_id}`"));
+    let mut cfg = infr_core::config::Config::default();
+    cfg.kernels.vulkan.nc_fa = nc_fa;
+    let tuning = crate::tuning::resolve::resolve_with_file_quiet(facts, &cfg, None)
+        .expect("built-in fixture resolves")
+        .tuning;
+    let caps = infr_core::backend::Capabilities {
+        name: facts.name.clone(),
+        f16: true,
+        coopmat_f16: facts
+            .matrix_units
+            .then_some(infr_core::backend::COOPMAT_TILE_16),
+        i8: true,
+        i8_dot: facts.dot_accelerated,
+        subgroup_min: facts.subgroup_min,
+        subgroup_max: facts.subgroup_max,
+        sg_pref: tuning.sg_pref,
+        integrated: facts.integrated,
+        unified_memory: facts.integrated,
+        compute_units: facts.compute_units,
+        default_ubatch: Some(tuning.submit_ubatch_rows),
+        max_shared_memory_bytes: facts.max_shared_memory,
+        decode_replay: true,
+        combined_gu: true,
+        embed_gather: true,
+        gpu_sample: true,
+        ..infr_core::backend::Capabilities::default()
+    };
+    let fusion_cfg = super::fusion_cfg_for(&caps, &cfg.kernels.vulkan);
+    let plan = infr_core::fusion::plan_fusions(graph, &fusion_cfg);
+    let folds = exl3_linear::Exl3Folds::plan(
+        graph,
+        tuning.exl3_mmv_fuse_had,
+        cfg.kernels.vulkan.fuse_add,
+        &plan.add_rms_norm,
+    );
+    let is_dynamic = replay
+        && super::eligibility::graph_decode_refusal_with_kv(
+            graph,
+            &plan.skip,
+            cfg.kv.inline_decode,
+        )
+        .is_none();
+    let env = ArenaScratchEnv {
+        caps: &caps,
+        vk: &cfg.kernels.vulkan,
+        kv_inline_decode: cfg.kv.inline_decode,
+        tuning: &tuning,
+        max_shared: facts.max_shared_memory,
+        max_x: 65_535,
+        i8_coopmat_ready: false,
+        i8cm_kq_ready: false,
+        rmsnorm_q8_ok: true,
+        rmsnorm_wide_q8_ok: true,
+        rmsnorm_gate_q8_ok: true,
+        add_rmsnorm_q8_ok: true,
+        add_rmsnorm_wide_q8_ok: true,
+        hadamard_q8_ok: true,
+        hadamard_narrow_q8_ok: true,
+        hadamard_s512_q8_ok: true,
+        hadamard_s1024_q8_ok: true,
+        deltanet_q8_ok: true,
+        deltanet_q8_512_ok: true,
+    };
+    let extra_plan = collect_extra_scratch_with(
+        env,
+        graph,
+        &folds,
+        &plan.linear_add,
+        &plan.add_rms_norm,
+        &plan.indexer_mask,
+        &plan.skip,
+        is_dynamic,
+        |_| false,
+        |_| false,
+    );
+    let unique_pool: HashSet<(&'static str, usize)> = extra_plan
+        .planned
+        .keys()
+        .map(|&(_, tag, bytes)| (tag, bytes))
+        .collect();
+    let pooled_bytes = unique_pool.into_iter().map(|(_, b)| b).sum();
+    let has_attn_split_k = extra_plan
+        .planned
+        .keys()
+        .any(|(_, tag, _)| *tag == "split_pm");
+    let op_last_ops = extra_plan
+        .planned
+        .iter()
+        .map(|(&(op_idx, _, _), &idx)| (op_idx, extra_plan.extra[idx].last_op))
+        .collect();
+    FixtureExtraScratch {
+        extra: extra_plan.extra,
+        pooled_bytes,
+        has_attn_split_k,
+        op_last_ops,
+    }
+}
+
 /// Debug builds check that no scratch still live lies under a tensor an absorbed op writes (see
 /// `ArenaPlan::verify_absorbed_writes`). Skipped, as `plan_arena_with_fallback`'s overlap check
 /// is, only when a test plants an overlap.

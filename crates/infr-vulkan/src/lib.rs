@@ -94,6 +94,8 @@ mod wddm_probe;
 mod work;
 
 pub use adapter::{ATTN_MROWS_CHUNK, ATTN_SPLIT, SPLIT_K_END_ROWS};
+#[doc(hidden)]
+pub use adapter::{FixtureExtraScratch, builtin_fixture_ids, collect_fixture_extra_scratch};
 pub use alloc::{GENERIC_WEIGHT_OVERHEAD_BP, VRAM_GUARD_MIN_ALLOC};
 pub use buffer::{decode_logits_direct, decode_logits_direct_for, mapped_device_local};
 pub use device_select::{DeviceInfo, resolve_infr_dev_index};

@@ -20,6 +20,7 @@ use std::sync::Mutex;
 use crate::recorder::RecordedCmd;
 
 mod arena_scratch;
+pub use arena_scratch::{FixtureExtraScratch, builtin_fixture_ids, collect_fixture_extra_scratch};
 mod bindings;
 mod choose;
 mod eligibility;
@@ -720,9 +721,16 @@ static LINEAR_ADD_WEIGHT_OK_NO_F16: fn(infr_core::DType) -> bool = linear_add_we
 /// (`INFR_FUSE_ADD=0` hatch) and the `Rope/QkNormRope→WriteKv` KV-write fusion. The adapter
 /// hands it to `plan_fusions`, which returns the fused op indices and the absorbed ops to skip.
 fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
+    fusion_cfg_for(be_.caps(), &be_.cfg().kernels.vulkan)
+}
+
+fn fusion_cfg_for(
+    caps: &infr_core::backend::Capabilities,
+    vk: &infr_core::config::VulkanCfg,
+) -> infr_core::fusion::FusionCfg<'static> {
     infr_core::fusion::FusionCfg {
         linear_add: Some(infr_core::fusion::LinearAddCfg {
-            weight_ok: if be_.caps().f16 {
+            weight_ok: if caps.f16 {
                 &LINEAR_ADD_WEIGHT_OK
             } else {
                 &LINEAR_ADD_WEIGHT_OK_NO_F16
@@ -731,7 +739,7 @@ fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
             // off. Prefill `m > 1` pairs fuse where the selected route has a residual epilogue
             // (multi-row GEMVs and the dense mmq / fma prefill GEMMs); a route without one
             // keeps the pair unfused in the lowering.
-            enabled: be_.cfg().kernels.vulkan.fuse_add,
+            enabled: vk.fuse_add,
             allow_prefill: true,
         }),
         kv_write: Some(infr_core::fusion::KvWriteMode::Full),

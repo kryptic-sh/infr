@@ -50,6 +50,7 @@ use super::super::hy_v4_flash::{
 use super::super::jina_bert::jina_bert_checks;
 use super::super::kimi_k3::kimi_k3_checks;
 use super::super::kimi_linear::{kimi_linear_checks, kimi_linear_kda_layers};
+use super::super::kokoro::kokoro_checks;
 use super::super::lfm2::lfm2_checks;
 use super::super::lfm3::lfm3_sandwich_norm;
 use super::super::mellum::mellum_checks;
@@ -218,6 +219,7 @@ impl Config {
             moshi,
             pockettts,
             zonos3,
+            kokoro,
             ..
         } = cx;
         if dflash {
@@ -291,12 +293,12 @@ impl Config {
             cx.req_f32("attention.layer_norm_epsilon")?
         } else if cohere2_moe {
             meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(0.0, |v| v as f32)
-        } else if nomic_bert || modern_bert || jina_bert_v2 || jina_bert_v3 || pockettts {
+        } else if nomic_bert || modern_bert || jina_bert_v2 || jina_bert_v3 || pockettts || kokoro {
             cx.req_f32("attention.layer_norm_epsilon")?
         } else {
             0.0
         };
-        if (nomic_bert || modern_bert || jina_bert_v2 || jina_bert_v3 || pockettts)
+        if (nomic_bert || modern_bert || jina_bert_v2 || jina_bert_v3 || pockettts || kokoro)
             && (!norm_eps.is_finite() || norm_eps < 0.0)
         {
             bail!(
@@ -631,7 +633,8 @@ impl Config {
         let layer_norm = (cohere2 && !cohere2_moe)
             || (cohere2_moe && rms_eps == 0.0)
             || modern_bert
-            || pockettts;
+            || pockettts
+            || kokoro;
         if layer_norm && (!norm_eps.is_finite() || norm_eps < 0.0) {
             bail!(
                 "{} = {norm_eps} must be finite and non-negative",
@@ -1046,6 +1049,7 @@ impl Config {
             || jina_bert_v3
             || gemma_embedding
             || gemma_embedding2
+            || kokoro
             || ((llama_embed || dflash) && !meta_bool(g, &mk("attention.causal"))?.unwrap_or(true))
             || dream
             || llada
@@ -1099,6 +1103,32 @@ impl Config {
             (mask_token_id, None)
         };
         let max_alibi_bias = if jina_bert_v2 { 8.0 } else { 0.0 };
+        let n_embd_tok = if kokoro {
+            let pos_t = g
+                .tensors()
+                .iter()
+                .find(|t| t.name == "position_embd.weight")
+                .context("kokoro: position_embd.weight is missing")?;
+            if pos_t.shape.len() != 2 {
+                bail!(
+                    "kokoro: position_embd.weight must be 2D, got shape {:?}",
+                    pos_t.shape
+                );
+            }
+            let tok_dim = pos_t.shape[0];
+            if tok_dim == 0 || tok_dim > n_embd {
+                bail!("kokoro: position_embd.weight ne[0] = {tok_dim} must be in 1..={n_embd}");
+            }
+            if pos_t.shape[1] != n_ctx_train {
+                bail!(
+                    "kokoro: position_embd.weight shape {:?} does not match context_length {n_ctx_train}",
+                    pos_t.shape
+                );
+            }
+            tok_dim
+        } else {
+            0
+        };
         let n_embd_out = if gemma_embedding2 {
             cx.opt_number("embedding_length_out")?
         } else if gemma4_assistant {
@@ -1296,6 +1326,8 @@ impl Config {
             pockettts,
             zonos3,
             zonos3_recr_layers,
+            kokoro,
+            n_embd_tok,
             max_alibi_bias,
             non_causal,
             n_token_types,
@@ -1553,6 +1585,9 @@ impl Config {
         }
         if zonos3 {
             zonos3_checks(g, &cfg)?;
+        }
+        if kokoro {
+            kokoro_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

@@ -799,13 +799,15 @@ pub(super) fn session_stable(
         .collect();
     let has_disk_wqkv: Vec<bool> = (0..c.n_layer)
         .map(|l| {
+            let probe = if c.kokoro { 0 } else { l };
             g.tensors()
                 .iter()
-                .any(|t| t.name == format!("blk.{l}.attn_qkv.weight"))
+                .any(|t| t.name == format!("blk.{probe}.attn_qkv.weight"))
         })
         .collect();
     let tensor_present = |l: usize, role: &str| {
-        let name = format!("blk.{l}.{role}");
+        let probe = if c.kokoro { 0 } else { l };
+        let name = format!("blk.{probe}.{role}");
         g.tensors().iter().any(|t| t.name == name)
     };
     let has_ssm_conv_bias: Vec<bool> = (0..c.n_layer)
@@ -844,7 +846,8 @@ pub(super) fn session_stable(
                 || (c.nomic_bert_moe && !c.is_moe_layer(l))
                 || c.llama_embed
                 || c.jina_bert_v2
-                || c.jina_bert_v3)
+                || c.jina_bert_v3
+                || c.kokoro)
                 && tensor_present(l, "ffn_up.bias")
         })
         .collect();
@@ -856,7 +859,8 @@ pub(super) fn session_stable(
                 || (c.nomic_bert_moe && !c.is_moe_layer(l))
                 || c.llama_embed
                 || c.jina_bert_v2
-                || c.jina_bert_v3)
+                || c.jina_bert_v3
+                || c.kokoro)
                 && tensor_present(l, "ffn_down.bias")
         })
         .collect();
@@ -883,8 +887,9 @@ pub(super) fn session_stable(
                     || (c.granite_hybrid && !tensor_present(l, "ffn_gate_exps.weight")))
         })
         .collect();
-    let has_type_embd =
-        c.is_bert_encoder() && g.tensors().iter().any(|t| t.name == "token_types.weight");
+    let has_type_embd = c.is_bert_encoder()
+        && !c.kokoro
+        && g.tensors().iter().any(|t| t.name == "token_types.weight");
     // gemma4 per-layer output scale (`layer_output_scale.weight`, a single scalar multiplying the
     // layer output before the next layer). Read host-side; applied as an `Op::Scale`. diffusion-
     // gemma ships TWO per-layer scalars (encoder for the prompt, decoder for the canvas); the

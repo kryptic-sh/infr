@@ -87,7 +87,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::PADDLEOCR
         | crate::arch::DEEPSEEK2_OCR
         | crate::arch::MOSHI
-        | crate::arch::POCKETTTS => false,
+        | crate::arch::POCKETTTS
+        | crate::arch::KOKORO => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::QWEN3VL
@@ -232,6 +233,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) moshi: bool,
     pub(super) pockettts: bool,
     pub(super) zonos3: bool,
+    pub(super) kokoro: bool,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -373,6 +375,7 @@ impl<'a> ArchCtx<'a> {
         let moshi = arch == crate::arch::MOSHI;
         let pockettts = arch == crate::arch::POCKETTTS;
         let zonos3 = arch == crate::arch::ZONOS3;
+        let kokoro = arch == crate::arch::KOKORO;
         Ok(Self {
             g,
             arch,
@@ -452,6 +455,7 @@ impl<'a> ArchCtx<'a> {
             moshi,
             pockettts,
             zonos3,
+            kokoro,
         })
     }
 

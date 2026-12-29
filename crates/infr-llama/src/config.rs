@@ -29,6 +29,7 @@ mod hy_v4_flash;
 mod jina_bert;
 mod kimi_k3;
 mod kimi_linear;
+mod kokoro;
 mod lfm2;
 mod lfm3;
 mod mellum;
@@ -569,6 +570,14 @@ pub struct Config {
     pub zonos3: bool,
     /// Per-trunk-layer recurrent (gated-DeltaNet) flags for `zonos3`. Empty for every other arch.
     pub zonos3_recr_layers: Vec<bool>,
+    /// Kokoro (`arch::KOKORO`): PL-BERT / ALBERT phoneme encoder with bottleneck `n_embd_tok`
+    /// token+position embeddings, `token_embd_norm` + `token_embd_proj`, weight-tied `blk.0.*`
+    /// layers repeated `n_layer` times, NoPE bidirectional attention, post-norm LayerNorms, and
+    /// ungated GELU FFN. `false` for every other arch.
+    pub kokoro: bool,
+    /// `kokoro`: token/position embedding width from `position_embd.ne[0]` (`<= n_embd`); `0` for
+    /// every other arch.
+    pub n_embd_tok: usize,
     /// Maximum ALiBi head slope bias (`8.0` for `jina-bert-v2`, `0.0` elsewhere).
     pub max_alibi_bias: f32,
     /// Non-causal bidirectional attention (`!attention.causal`): full sequence runs in one pass
@@ -998,11 +1007,10 @@ pub struct Config {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Config {
     /// Whether this model is a post-norm BERT-style encoder (`nomic-bert`, `nomic-bert-moe`,
-    /// `jina-bert-v2`, `jina-bert-v3`): `token_embd_norm` + optional row-0 `token_types.weight`,
-    /// post-attention and post-FFN LayerNorms (`attn_output_norm`, `layer_output_norm`), and no
-    /// `output_norm` / LM head.
+    /// `jina-bert-v2`, `jina-bert-v3`, `kokoro`): `token_embd_norm`, post-attention and post-FFN
+    /// LayerNorms (`attn_output_norm`, `layer_output_norm`), and no `output_norm` / LM head.
     pub fn is_bert_encoder(&self) -> bool {
-        self.nomic_bert || self.jina_bert_v2 || self.jina_bert_v3
+        self.nomic_bert || self.jina_bert_v2 || self.jina_bert_v3 || self.kokoro
     }
 
     /// Whether this model is an embedding-only non-causal encoder (`nomic-bert`, `nomic-bert-moe`,
@@ -1259,7 +1267,12 @@ impl Config {
     /// `mistral-large4`'s `rope_pattern[il] == false`, llama4 iRoPE's global-attention layers, or
     /// smollm3's). `false` for models without NoPE.
     pub fn is_nope_layer(&self, il: usize) -> bool {
-        if self.nemotron_h || self.glm5_next || self.granite_nope || self.jina_bert_v2 {
+        if self.nemotron_h
+            || self.glm5_next
+            || self.granite_nope
+            || self.jina_bert_v2
+            || self.kokoro
+        {
             return true;
         }
         if !self.rope_pattern.is_empty() {

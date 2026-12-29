@@ -668,6 +668,7 @@ impl ArchCtx<'_> {
             dots3note,
             nemotron_h,
             jina_bert_v2,
+            kokoro,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -682,8 +683,9 @@ impl ArchCtx<'_> {
                 || dots3note
             {
                 qk_rope_dim
-            } else if nemotron_h || jina_bert_v2 {
-                // Nemotron-H and JinaBERT v2 are NoPE (`LLAMA_ROPE_TYPE_NONE`): RoPE is never applied.
+            } else if nemotron_h || jina_bert_v2 || kokoro {
+                // Nemotron-H, JinaBERT v2, and Kokoro are NoPE (`LLAMA_ROPE_TYPE_NONE`): RoPE is
+                // never applied.
                 head_dim
             } else {
                 let key = mk("rope.dimension_count");

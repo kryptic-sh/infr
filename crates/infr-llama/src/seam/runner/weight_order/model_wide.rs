@@ -14,6 +14,14 @@ use std::collections::HashMap;
 /// model-level triple that collapses the `hc_mult` parallel residual streams back to one vector
 /// before `output_norm`. It is model-level, not per-layer (`output_hc_*`, no `blk.` prefix).
 pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
+    if up.cx.c.kokoro {
+        up.wload(&["position_embd.weight"])?;
+        up.wload(&["token_embd_norm.weight"])?;
+        up.wload(&["token_embd_norm.bias"])?;
+        up.wload(&["token_embd_proj.weight"])?;
+        up.wload(&["token_embd_proj.bias"])?;
+        return Ok(());
+    }
     if up.cx.c.is_bert_encoder() {
         up.wload(&["token_embd_norm.weight"])?;
         up.wload(&["token_embd_norm.bias"])?;
@@ -118,8 +126,11 @@ pub(super) struct HeadDeclared {
     pub(super) w_out_norm: Option<TensorId>,
     pub(super) w_out_norm_b: Option<TensorId>,
     pub(super) w_lm: Option<TensorId>,
+    pub(super) pos_embd: Option<TensorId>,
     pub(super) tok_norm: Option<TensorId>,
     pub(super) tok_norm_b: Option<TensorId>,
+    pub(super) tok_embd_proj: Option<TensorId>,
+    pub(super) tok_embd_proj_b: Option<TensorId>,
     pub(super) tok_type_b: Option<TensorId>,
     pub(super) fc: Option<TensorId>,
     pub(super) enc_output_norm: Option<TensorId>,
@@ -132,6 +143,31 @@ pub(super) struct HeadDeclared {
 
 /// Declare model-wide head / prologue norm & type-embedding weights.
 pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
+    if d.cx.c.kokoro {
+        let pos_embd = Some(d.wpush());
+        let tok_norm = Some(d.wpush());
+        let tok_norm_b = Some(d.wpush());
+        let tok_embd_proj = Some(d.wpush());
+        let tok_embd_proj_b = Some(d.wpush());
+        return HeadDeclared {
+            w_out_norm: None,
+            w_out_norm_b: None,
+            w_lm: None,
+            pos_embd,
+            tok_norm,
+            tok_norm_b,
+            tok_embd_proj,
+            tok_embd_proj_b,
+            tok_type_b: None,
+            fc: None,
+            enc_output_norm: None,
+            nextn_proj_pre: None,
+            nextn_proj_post: None,
+            hc_head: None,
+            q4_hc_head: None,
+            output_res_score: None,
+        };
+    }
     if d.cx.c.is_bert_encoder() {
         let tok_norm = Some(d.wpush());
         let tok_norm_b = Some(d.wpush());
@@ -140,8 +176,11 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             w_out_norm: None,
             w_out_norm_b: None,
             w_lm: None,
+            pos_embd: None,
             tok_norm,
             tok_norm_b,
+            tok_embd_proj: None,
+            tok_embd_proj_b: None,
             tok_type_b,
             fc: None,
             enc_output_norm: None,
@@ -164,8 +203,11 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             w_out_norm,
             w_out_norm_b: None,
             w_lm: None,
+            pos_embd: None,
             tok_norm: None,
             tok_norm_b: None,
+            tok_embd_proj: None,
+            tok_embd_proj_b: None,
             tok_type_b: None,
             fc: None,
             enc_output_norm: None,
@@ -182,8 +224,11 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             w_out_norm,
             w_out_norm_b: None,
             w_lm: None,
+            pos_embd: None,
             tok_norm: None,
             tok_norm_b: None,
+            tok_embd_proj: None,
+            tok_embd_proj_b: None,
             tok_type_b: None,
             fc: None,
             enc_output_norm: None,
@@ -201,8 +246,11 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             w_out_norm,
             w_out_norm_b: None,
             w_lm,
+            pos_embd: None,
             tok_norm: None,
             tok_norm_b: None,
+            tok_embd_proj: None,
+            tok_embd_proj_b: None,
             tok_type_b: None,
             fc: None,
             enc_output_norm: None,
@@ -220,8 +268,11 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             w_out_norm,
             w_out_norm_b: None,
             w_lm: None,
+            pos_embd: None,
             tok_norm,
             tok_norm_b: None,
+            tok_embd_proj: None,
+            tok_embd_proj_b: None,
             tok_type_b: None,
             fc: None,
             enc_output_norm: None,
@@ -241,8 +292,11 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             w_out_norm,
             w_out_norm_b: None,
             w_lm,
+            pos_embd: None,
             tok_norm: None,
             tok_norm_b: None,
+            tok_embd_proj: None,
+            tok_embd_proj_b: None,
             tok_type_b: None,
             fc,
             enc_output_norm,
@@ -263,8 +317,11 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             w_out_norm,
             w_out_norm_b: None,
             w_lm,
+            pos_embd: None,
             tok_norm,
             tok_norm_b: None,
+            tok_embd_proj: None,
+            tok_embd_proj_b: None,
             tok_type_b: None,
             fc,
             enc_output_norm,
@@ -284,8 +341,11 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             w_out_norm,
             w_out_norm_b: None,
             w_lm,
+            pos_embd: None,
             tok_norm: None,
             tok_norm_b: None,
+            tok_embd_proj: None,
+            tok_embd_proj_b: None,
             tok_type_b: None,
             fc: None,
             enc_output_norm: None,
@@ -313,8 +373,11 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
         w_out_norm,
         w_out_norm_b,
         w_lm,
+        pos_embd: None,
         tok_norm: None,
         tok_norm_b: None,
+        tok_embd_proj: None,
+        tok_embd_proj_b: None,
         tok_type_b: None,
         fc: None,
         enc_output_norm: None,

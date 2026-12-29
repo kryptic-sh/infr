@@ -80,6 +80,9 @@ mod kimi_k3;
 #[path = "config_tests/kimi_linear.rs"]
 mod kimi_linear;
 
+#[path = "config_tests/kokoro.rs"]
+mod kokoro;
+
 #[path = "config_tests/lfm2.rs"]
 mod lfm2;
 

@@ -47,6 +47,12 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// `nomic-bert-moe`, `modern-bert`, `jina-bert-v2`, `jina-bert-v3`, `gemma-embedding`,
 /// `gemma-embedding2`, `llama-embed`) run on CPU and Vulkan and are refused on Metal and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
+    if c.kokoro && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            crate::arch::KOKORO
+        ));
+    }
     if (c.moshi || c.pockettts) && !matches!(be_name, "cpu" | "vulkan") {
         let arch = if c.moshi {
             crate::arch::MOSHI
@@ -1290,6 +1296,24 @@ mod tests {
             assert!(
                 err.contains("zonos3") && err.contains("CPU only") && err.contains(be),
                 "zonos3 on {be}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn kokoro_allows_cpu_and_refuses_non_cpu_backends() {
+        let cfg = Config {
+            kokoro: true,
+            ..Config::default()
+        };
+        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
+        for be in ["vulkan", "metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("non-CPU backend must refuse kokoro")
+                .to_string();
+            assert!(
+                err.contains("kokoro") && err.contains("CPU only") && err.contains(be),
+                "kokoro on {be}: {err}"
             );
         }
     }

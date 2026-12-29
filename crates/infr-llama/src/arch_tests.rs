@@ -165,6 +165,7 @@ fn every_architecture_states_its_ffn_activation() {
         (MOSHI, Silu),
         (POCKETTTS, Gelu),
         (ZONOS3, Silu),
+        (KOKORO, Gelu),
     ];
     assert_eq!(stated.map(|(arch, _)| arch).as_slice(), ALL);
     for (arch, act) in stated {

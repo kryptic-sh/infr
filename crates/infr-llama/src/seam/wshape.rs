@@ -49,11 +49,18 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         }
         "output_norm.weight" if !c.lfm2 && !c.is_bert_encoder() => return Some(vec![ne]),
         "output_norm.bias" if c.pockettts => return Some(vec![ne]),
+        "position_embd.weight" if c.kokoro => return Some(vec![c.n_embd_tok, c.n_ctx_train]),
         "token_embd_norm.weight" if c.lfm2 || c.is_non_causal_encoder() || c.dflash => {
-            return Some(vec![ne]);
+            return Some(vec![if c.kokoro { c.n_embd_tok } else { ne }]);
         }
-        "token_embd_norm.bias" if c.is_bert_encoder() => return Some(vec![ne]),
-        "token_types.weight" if c.is_bert_encoder() => return Some(vec![ne, c.n_token_types]),
+        "token_embd_norm.bias" if c.is_bert_encoder() => {
+            return Some(vec![if c.kokoro { c.n_embd_tok } else { ne }]);
+        }
+        "token_embd_proj.weight" if c.kokoro => return Some(vec![c.n_embd_tok, ne]),
+        "token_embd_proj.bias" if c.kokoro => return Some(vec![ne]),
+        "token_types.weight" if c.is_bert_encoder() && !c.kokoro => {
+            return Some(vec![ne, c.n_token_types]);
+        }
         "output.bias" if c.dream => return Some(vec![c.vocab]),
         "output_res_score.weight" if c.attn_res_block_size > 0 || c.zonos3 => {
             return Some(vec![ne]);
@@ -114,6 +121,9 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         if c.qwen35 && l < c.n_layer + c.n_layer_nextn {
             return qwen35_mtp_weight_shape(c, role);
         }
+        return None;
+    }
+    if c.kokoro && l > 0 {
         return None;
     }
     let delta = c.is_delta_layer(l);
@@ -373,7 +383,8 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                 && !c.nomic_bert_moe
                 && !c.modern_bert
                 && !c.jina_bert_v3
-                && !c.pockettts =>
+                && !c.pockettts
+                && !c.kokoro =>
         {
             vec![ne, nff]
         }
@@ -2191,5 +2202,38 @@ mod tests {
             expected_weight_shape(&pockettts, "blk.0.ffn_gate.weight"),
             None
         );
+
+        let kokoro = Config {
+            kokoro: true,
+            layer_norm: true,
+            n_layer: 2,
+            n_ctx_train: 64,
+            n_embd: 32,
+            n_embd_tok: 16,
+            n_ff: 48,
+            n_head: 4,
+            n_kv: 4,
+            head_dim: 8,
+            vocab: 24,
+            ..Config::default()
+        };
+        assert_checked(&kokoro, "token_embd.weight", &[32, 24]);
+        assert_checked(&kokoro, "position_embd.weight", &[16, 64]);
+        assert_checked(&kokoro, "token_embd_norm.weight", &[16]);
+        assert_checked(&kokoro, "token_embd_norm.bias", &[16]);
+        assert_checked(&kokoro, "token_embd_proj.weight", &[16, 32]);
+        assert_checked(&kokoro, "token_embd_proj.bias", &[32]);
+        assert_checked(&kokoro, "blk.0.attn_output.bias", &[32]);
+        assert_checked(&kokoro, "blk.0.attn_output_norm.weight", &[32]);
+        assert_checked(&kokoro, "blk.0.ffn_up.weight", &[32, 48]);
+        assert_checked(&kokoro, "blk.0.ffn_up.bias", &[48]);
+        assert_checked(&kokoro, "blk.0.ffn_down.weight", &[48, 32]);
+        assert_checked(&kokoro, "blk.0.ffn_down.bias", &[32]);
+        assert_checked(&kokoro, "blk.0.layer_output_norm.bias", &[32]);
+        assert_eq!(
+            expected_weight_shape(&kokoro, "blk.0.ffn_gate.weight"),
+            None
+        );
+        assert_eq!(expected_weight_shape(&kokoro, "blk.1.attn_q.weight"), None);
     }
 }

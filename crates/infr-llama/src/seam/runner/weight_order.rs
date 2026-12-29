@@ -136,8 +136,11 @@ pub(super) struct Declared {
     pub(super) w_out_norm: Option<TensorId>,
     pub(super) w_out_norm_b: Option<TensorId>,
     pub(super) w_lm: Option<TensorId>,
+    pub(super) pos_embd: Option<TensorId>,
     pub(super) tok_norm: Option<TensorId>,
     pub(super) tok_norm_b: Option<TensorId>,
+    pub(super) tok_embd_proj: Option<TensorId>,
+    pub(super) tok_embd_proj_b: Option<TensorId>,
     pub(super) tok_type_b: Option<TensorId>,
     pub(super) fc: Option<TensorId>,
     pub(super) enc_output_norm: Option<TensorId>,
@@ -356,7 +359,9 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
     let mut layer_slots = Vec::with_capacity(cx.c.n_layer);
     for l in 0..cx.c.n_layer {
         let start = up.wspecs.len();
-        upload_layer(&mut up, l)?;
+        if !cx.c.kokoro || l == 0 {
+            upload_layer(&mut up, l)?;
+        }
         layer_slots.push(start..up.wspecs.len());
     }
     upload_head(&mut up)?;
@@ -412,6 +417,13 @@ pub(super) fn declare_weights(
                 panic!("declare_weights: layer {l} has no uploaded weight slots")
             });
         d.next = slots.start;
+        if cx.c.kokoro && l > 0 {
+            assert_eq!(
+                slots.start, slots.end,
+                "declare_weights: kokoro layer {l} must have no weight slots"
+            );
+            continue;
+        }
         let layer = declare_layer(&mut d, l);
         assert_eq!(
             d.next,
@@ -428,8 +440,11 @@ pub(super) fn declare_weights(
         w_out_norm,
         w_out_norm_b,
         w_lm,
+        pos_embd,
         tok_norm,
         tok_norm_b,
+        tok_embd_proj,
+        tok_embd_proj_b,
         tok_type_b,
         fc,
         enc_output_norm,
@@ -471,8 +486,11 @@ pub(super) fn declare_weights(
         w_out_norm,
         w_out_norm_b,
         w_lm,
+        pos_embd,
         tok_norm,
         tok_norm_b,
+        tok_embd_proj,
+        tok_embd_proj_b,
         tok_type_b,
         fc,
         enc_output_norm,
@@ -1353,7 +1371,7 @@ fn upload_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         upload_dual_moe(up, l)
     } else if c.moe.is_some() && c.is_moe_layer(l) {
         upload_moe(up, l)
-    } else if c.nomic_bert_moe || c.jina_bert_v3 || c.pockettts {
+    } else if c.nomic_bert_moe || c.jina_bert_v3 || c.pockettts || c.kokoro {
         upload_nomic_dense_ffn(up, l)
     } else {
         upload_dense_ffn(up, l)
@@ -1374,7 +1392,7 @@ fn declare_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
         declare_dual_moe(d)
     } else if c.moe.is_some() && c.is_moe_layer(l) {
         declare_moe(d, l)
-    } else if c.nomic_bert_moe || c.jina_bert_v3 || c.pockettts {
+    } else if c.nomic_bert_moe || c.jina_bert_v3 || c.pockettts || c.kokoro {
         declare_nomic_dense_ffn(d, l)
     } else {
         declare_dense_ffn(d, l)

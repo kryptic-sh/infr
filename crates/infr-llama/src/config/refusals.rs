@@ -42,8 +42,9 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&FFN_SCALES);
             add(&EXPS_SCALES);
         }
-        // `llama_model_pockettts::graph`: build_qkv, build_attn(wo_s), ungated build_ffn(up/down_s).
-        arch::POCKETTTS => {
+        // `llama_model_pockettts::graph` / `llama_model_kokoro::graph`: build_qkv,
+        // build_attn(wo_s), ungated build_ffn(up/down_s).
+        arch::POCKETTTS | arch::KOKORO => {
             add(&QKV_SCALES);
             add(&["attn_output", "ffn_up", "ffn_down"]);
         }
@@ -588,7 +589,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 49] = [
+const QKV_BIAS_ARCHS: [&str; 50] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -638,6 +639,7 @@ const QKV_BIAS_ARCHS: [&str; 49] = [
     crate::arch::DREAM,
     crate::arch::LLADA,
     crate::arch::LLADA_MOE,
+    crate::arch::KOKORO,
 ];
 
 pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {
@@ -701,12 +703,18 @@ pub(super) fn qkv_projection_biases(
             | crate::arch::LLADA_MOE
             | crate::arch::MOSHI
             | crate::arch::POCKETTTS
+            | crate::arch::KOKORO
     ) {
         let mut any_qkv_b = Vec::new();
         let mut missing_qkv_b = Vec::new();
         let mut any_split = Vec::new();
         let mut missing_split = Vec::new();
-        for l in 0..n_layer {
+        let check_layers = if arch == crate::arch::KOKORO {
+            1
+        } else {
+            n_layer
+        };
+        for l in 0..check_layers {
             let qkv_b = format!("blk.{l}.attn_qkv.bias");
             let has_qkv = names.contains(qkv_b.as_str());
             let split_names = BIASES.map(|b| format!("blk.{l}.{b}"));

@@ -19,10 +19,15 @@ pub(super) struct PrologueCtx<'a> {
     pub(super) eps: f32,
     pub(super) hidden: TensorId,
     pub(super) hn: TensorId,
+    pub(super) positions: TensorId,
+    pub(super) kokoro_tok_in: Option<TensorId>,
     pub(super) tok_ids: Option<TensorId>,
     pub(super) w_embd: Option<TensorId>,
+    pub(super) pos_embd: Option<TensorId>,
     pub(super) tok_norm: Option<TensorId>,
     pub(super) tok_norm_b: Option<TensorId>,
+    pub(super) tok_embd_proj: Option<TensorId>,
+    pub(super) tok_embd_proj_b: Option<TensorId>,
     pub(super) tok_type_b: Option<TensorId>,
     pub(super) ln_zero: Option<TensorId>,
     pub(super) pl_gathered: bool,
@@ -100,7 +105,69 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
         h.inverse(g, hidden, hidden, batch, ne);
     }
 
-    if c.is_non_causal_encoder() && prologue {
+    if c.kokoro && prologue {
+        let tok_in = cx
+            .kokoro_tok_in
+            .expect("kokoro prologue always declares kokoro_tok_in");
+        let pos_embd = cx
+            .pos_embd
+            .expect("kokoro prologue always declares position_embd.weight");
+        let tn = cx
+            .tok_norm
+            .expect("kokoro prologue always declares token_embd_norm.weight");
+        let tnb = cx
+            .tok_norm_b
+            .expect("kokoro prologue always declares token_embd_norm.bias");
+        let proj = cx
+            .tok_embd_proj
+            .expect("kokoro prologue always declares token_embd_proj.weight");
+        let proj_b = cx
+            .tok_embd_proj_b
+            .expect("kokoro prologue always declares token_embd_proj.bias");
+        let n_tok = c.n_embd_tok;
+        let pos_out = g.internal(f32_2d(batch, n_tok));
+        let embd_sum = g.internal(f32_2d(batch, n_tok));
+        let normed = g.internal(f32_2d(batch, n_tok));
+        g.push(Op::EmbedGather {
+            ids: cx.positions,
+            table: pos_embd,
+            dst: pos_out,
+            rows: batch as u32,
+            ne: n_tok as u32,
+            scale: 1.0,
+        });
+        g.push(Op::Add {
+            a: tok_in,
+            b: pos_out,
+            dst: embd_sum,
+            n: (batch * n_tok) as u32,
+        });
+        g.push(Op::LayerNorm {
+            x: embd_sum,
+            weight: tn,
+            bias: tnb,
+            dst: normed,
+            rows: batch as u32,
+            dim: n_tok as u32,
+            eps: c.norm_eps,
+        });
+        g.push(Op::Linear {
+            x: normed,
+            weight: proj,
+            dst: hidden,
+            m: batch as u32,
+            in_f: n_tok as u32,
+            out_f: ne as u32,
+            w_off: 0,
+        });
+        g.push(Op::AddBias {
+            x: hidden,
+            bias: proj_b,
+            dst: hidden,
+            rows: batch as u32,
+            n: ne as u32,
+        });
+    } else if c.is_non_causal_encoder() && prologue {
         if let Some(tb) = cx.tok_type_b {
             g.push(Op::AddBias {
                 x: hidden,

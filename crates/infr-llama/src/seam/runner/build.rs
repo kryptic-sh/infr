@@ -232,6 +232,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
     let mut g = new_graph(c, &args);
     let GraphInputs {
         tok_ids,
+        kokoro_tok_in,
         hidden,
         positions,
         rope_freqs,
@@ -347,8 +348,11 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         w_out_norm_b,
         output_res_score,
         w_lm,
+        pos_embd,
         tok_norm,
         tok_norm_b,
+        tok_embd_proj,
+        tok_embd_proj_b,
         tok_type_b,
         fc: _,
         enc_output_norm: _,
@@ -420,10 +424,15 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         eps,
         hidden,
         hn,
+        positions,
+        kokoro_tok_in,
         tok_ids,
         w_embd,
+        pos_embd,
         tok_norm,
         tok_norm_b,
+        tok_embd_proj,
+        tok_embd_proj_b,
         tok_type_b,
         ln_zero,
         pl_gathered,
@@ -494,12 +503,13 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         hadamard: &hadamard,
     };
     let mut last_mla_key_mask = None;
-    for (l, lw) in (l_first..l_end).zip(&lw) {
+    for l in l_first..l_end {
+        let layer_w = if c.kokoro { &lw[0] } else { &lw[l - l_first] };
         emit_layer(
             &mut g,
             &lc,
             l,
-            lw,
+            layer_w,
             &lin,
             &mut route_h,
             &mut last_mla_key_mask,
@@ -545,6 +555,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         g,
         DecodeHandles {
             hidden,
+            kokoro_tok_in,
             positions,
             rope_freqs,
             yarn_ff,
@@ -669,6 +680,7 @@ fn new_graph(c: &Config, args: &BuildArgs) -> Graph {
 /// the graph gathers the embedding itself, and so is `pl_tok_in` with `pl_gathered`.
 struct GraphInputs {
     tok_ids: Option<TensorId>,
+    kokoro_tok_in: Option<TensorId>,
     hidden: TensorId,
     positions: TensorId,
     rope_freqs: Option<TensorId>,
@@ -721,7 +733,8 @@ fn declare_inputs(
     // layer span asked for it in a caller-owned buffer, where the gather writes the Input.
     let tok_ids =
         (use_ids || hash_gather).then(|| g.input(TensorDesc::new(vec![batch], DType::I32)));
-    let hidden = if use_ids && span.is_none() {
+    let kokoro_tok_in = c.kokoro.then(|| g.input(f32d(batch * c.n_embd_tok)));
+    let hidden = if (use_ids && span.is_none()) || c.kokoro {
         g.internal(f32_2d(batch, ne))
     } else {
         g.input(f32d(batch * ne))
@@ -786,6 +799,7 @@ fn declare_inputs(
     };
     GraphInputs {
         tok_ids,
+        kokoro_tok_in,
         hidden,
         positions,
         rope_freqs,

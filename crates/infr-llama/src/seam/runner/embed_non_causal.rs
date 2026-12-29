@@ -43,17 +43,26 @@ pub(super) fn embed_non_causal(cx: EmbedNonCausalCtx<'_>) -> AResult<(Vec<u32>, 
         build,
     } = cx;
     let m = prompt.len();
+    if c.kokoro && m > c.n_ctx_train {
+        return Err(crate::ContextOverflow {
+            prompt: m,
+            r#gen: 0,
+            max_ctx: c.n_ctx_train,
+        }
+        .into());
+    }
+    let in_dim = if c.kokoro { c.n_embd_tok } else { ne };
     let scale = c.embed_scale();
-    let mut hidden_vals = Vec::with_capacity(m * ne);
+    let mut hidden_vals = Vec::with_capacity(m * in_dim);
     let token_embd = token_embd.get()?;
     for &tok in prompt {
         let base = tok as usize * ne;
-        hidden_vals.extend(token_embd[base..base + ne].iter().map(|&x| x * scale));
+        hidden_vals.extend(token_embd[base..base + in_dim].iter().map(|&x| x * scale));
     }
     let positions: Vec<i32> = (0..m as i32).collect();
     let out_dim = c.embed_out_dim();
     let hidden_buf = be
-        .alloc(m * ne * 4, BufferUsage::Staging)
+        .alloc(m * in_dim * 4, BufferUsage::Staging)
         .map_err(|e| anyhow!("{e}"))?;
     let pos_buf = be
         .alloc(m * 4, BufferUsage::Staging)
@@ -89,7 +98,15 @@ pub(super) fn embed_non_causal(cx: EmbedNonCausalCtx<'_>) -> AResult<(Vec<u32>, 
     let plan = be.compile(&eg).map_err(|e| anyhow!("{e}"))?;
     let step_bufs = upload_step_inputs(be, &eh)?;
     let mut eb = Bindings::new();
-    eb.bind(eh.hidden, hidden_buf.as_ref());
+    if c.kokoro {
+        eb.bind(
+            eh.kokoro_tok_in
+                .expect("kokoro non-causal build has kokoro_tok_in"),
+            hidden_buf.as_ref(),
+        );
+    } else {
+        eb.bind(eh.hidden, hidden_buf.as_ref());
+    }
     eb.bind(eh.positions, pos_buf.as_ref());
     bind_layer_io(&mut eb, &eh, 0..c.n_layer, &bufs, &step_bufs[..]);
     eb.bind(

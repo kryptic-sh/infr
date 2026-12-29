@@ -145,8 +145,9 @@ pub fn fuse_gu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
             .iter()
             .any(|t| t.name.ends_with(".ffn_gate.bias") || t.name.ends_with(".ffn_up.bias"))
         && (0..c.n_layer).all(|l| {
+            let probe = if c.kokoro { 0 } else { l };
             let dt = |s: &str| {
-                let name = format!("blk.{l}.{s}");
+                let name = format!("blk.{probe}.{s}");
                 g.tensors().iter().find(|t| t.name == name).map(|t| t.dtype)
             };
             dt("ffn_gate.weight").is_some() && dt("ffn_gate.weight") == dt("ffn_up.weight")
@@ -188,8 +189,9 @@ pub fn fuse_qkv_decision(combined_gu: bool, g: &Gguf, c: &Config, ec: &EngineCon
         && !c.gemma4_assistant
         && ec.kernels.qkv_fuse
         && (0..c.n_layer).all(|l| {
+            let probe = if c.kokoro { 0 } else { l };
             let dt = |s: &str| {
-                let name = format!("blk.{l}.{s}");
+                let name = format!("blk.{probe}.{s}");
                 g.tensors().iter().find(|t| t.name == name).map(|t| t.dtype)
             };
             let q = dt("attn_q.weight");
@@ -472,6 +474,8 @@ pub fn generate_dense_backend_bound(
     if c.is_embedding_only() && embed.is_none() {
         let arch = if c.modern_bert {
             crate::arch::MODERN_BERT
+        } else if c.kokoro {
+            crate::arch::KOKORO
         } else if c.jina_bert_v2 {
             crate::arch::JINA_BERT_V2
         } else if c.jina_bert_v3 {

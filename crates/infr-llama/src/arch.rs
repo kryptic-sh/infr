@@ -598,6 +598,14 @@ pub const POCKETTTS: &str = "pockettts";
 /// `SoftmaxWeight` top-k-then-softmax gating), and `output` tied to `token_embd.weight`. Runs on
 /// CPU only. `llama.cpp: src/models/zonos3.cpp`.
 pub const ZONOS3: &str = "zonos3";
+/// Kokoro (`kokoro`): PL-BERT / ALBERT phoneme encoder backbone for Kokoro TTS with bottleneck
+/// token/position embeddings (`position_embd.weight` width `n_embd_tok <= n_embd`,
+/// `token_embd_norm.{weight,bias}` at `n_embd_tok`, `token_embd_proj.{weight,bias}` projecting
+/// `n_embd_tok -> n_embd`), weight-tied `blk.0.*` layers applied `n_layer` times, NoPE
+/// bidirectional MHA (`scale = 1 / sqrt(head_dim)`), post-attention and post-FFN LayerNorms,
+/// ungated GELU FFN (`Op::Gelu`), and no `output_norm`. Runs on CPU only until Vulkan enablement.
+/// `llama.cpp: src/models/kokoro.cpp`.
+pub const KOKORO: &str = "kokoro";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -619,9 +627,8 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | MELLUM | APERTUS | NOMIC_BERT | LLAMA_EMBED | DREAM | LLADA | LLADA_MOE | EAGLE3
         | DFLASH | QWEN2VL | PADDLEOCR | DEEPSEEK2_OCR | MOSHI | ZONOS3 => Activation::Silu,
         GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA | NOMIC_BERT_MOE | GEMMA_EMBEDDING
-        | GEMMA_EMBEDDING2 | JINA_BERT_V2 | JINA_BERT_V3 | GEMMA4_ASSISTANT | POCKETTTS => {
-            Activation::Gelu
-        }
+        | GEMMA_EMBEDDING2 | JINA_BERT_V2 | JINA_BERT_V3 | GEMMA4_ASSISTANT | POCKETTTS
+        | KOKORO => Activation::Gelu,
         MODERN_BERT => Activation::GeluErf,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
@@ -715,6 +722,7 @@ pub const TRANSFORMER: &[&str] = &[
     MOSHI,
     POCKETTTS,
     ZONOS3,
+    KOKORO,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -884,6 +892,7 @@ pub const ALL: &[&str] = &[
     MOSHI,
     POCKETTTS,
     ZONOS3,
+    KOKORO,
 ];
 
 #[cfg(test)]

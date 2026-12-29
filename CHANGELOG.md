@@ -79,6 +79,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal bidirectional attention masks and sinks** — extended
+  `attention_canvas*` in `infr-metal` with `AttnBidirParams` supporting
+  `AttnMask::BidirectionalSwa`, `BidirectionalAlibi`, `BidirectionalLeftWindow`,
+  and optional `sinks`, lifting Metal load refusals for 5 more architectures
+  (`gemma-embedding`, `gemma-embedding2`, `modern-bert`, `jina-bert-v2`,
+  `dflash`).
 - **Draft-free prompt-lookup / n-gram speculative decoding (`--spec-ngram`)** —
   added `PromptLookupDrafter` (zero-VRAM rolling suffix index, longest-match
   with most-recent tie-break, supporting both greedy and unbiased stochastic

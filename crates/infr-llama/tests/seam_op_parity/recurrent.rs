@@ -936,7 +936,7 @@ fn kda_parity() {
     {
         let mut ec = infr_llama::EngineConfig::default();
         ec.kernels.vulkan.tune.pin("deltanet.prefill_mode", mode);
-        ec.prof.ops = std::env::var_os("INFR_PROF_OPS").is_some();
+        ec.prof.ops = infr_testkit::env_config().prof.ops;
         let vk = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(ec))
             .expect("vulkan backend with prefill_mode override");
 

@@ -647,8 +647,7 @@ fn synthetic_hunyuan_dense_vulkan_matches_cpu() {
     let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
         return;
     };
-    let prof_ops =
-        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    let prof_ops = infr_testkit::env_config().prof.ops;
     if prof_ops {
         infr_prof_rt::arm_device_report();
     }
@@ -715,8 +714,7 @@ fn synthetic_hunyuan_moe_vulkan_matches_cpu() {
     let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
         return;
     };
-    let prof_ops =
-        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    let prof_ops = infr_testkit::env_config().prof.ops;
     if prof_ops {
         infr_prof_rt::arm_device_report();
     }

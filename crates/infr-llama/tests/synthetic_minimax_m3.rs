@@ -638,8 +638,7 @@ fn minimax_m3_vulkan_matches_cpu() {
         let model = minimax_m3_model(&spec);
         let tmp = TempGguf::write(&format!("mm3-vk-{label}"), &model);
         let mut cfg = kv_config(ORACLE_KV);
-        cfg.prof.ops =
-            infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+        cfg.prof.ops = infr_testkit::env_config().prof.ops;
         let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
             .expect("synthetic minimax-m3 load");
         for prompt in PROMPTS {

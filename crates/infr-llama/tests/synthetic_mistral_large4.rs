@@ -1076,8 +1076,7 @@ fn mistral_large4_vulkan_matches_cpu() {
         let tmp = TempGguf::write(&format!("ml4-vk-{label}"), &model);
         let mut cfg = kv_config("f16");
         cfg.kernels.cpu.reference = true;
-        cfg.prof.ops =
-            infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+        cfg.prof.ops = infr_testkit::env_config().prof.ops;
         let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
             .expect("synthetic mistral-large4 load");
         for prompt in PROMPTS {

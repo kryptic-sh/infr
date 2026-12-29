@@ -682,7 +682,7 @@ fn synthetic_nemotron_h_vulkan_matches_cpu() {
         return;
     }
     let decode_tokens: [u32; 4] = [9, 17, 25, 33];
-    let prof_ops = std::env::var("INFR_PROF_OPS").is_ok_and(|v| v != "0" && !v.is_empty());
+    let prof_ops = infr_testkit::env_config().prof.ops;
     for (tag, model, kv, bound, is_quant) in [
         (
             "nh-dense-f32-vk",

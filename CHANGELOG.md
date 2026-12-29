@@ -55,6 +55,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **RedNote Dots3Note (`dots3note`) on CPU** — added CPU reference support for
+  absorbed MLA with per-layer SWA MLA geometry (`kv_lora_rank_swa`,
+  `key_length_mla_swa`, `value_length_mla_swa`, `rope.freq_base_swa`),
+  per-layer `head_count`, pre-RoPE RMSNorm `attn_k_norm`, head-wise sigmoid
+  `attn_gate`, DSA lightning indexer on full-attention layers, leading dense +
+  routed MoE (`exp_probs_b.bias`) + ungated shared expert, optional tied
+  `output.weight`, and skipped NextN blocks, verified against `llama.cpp`
+  (`<= 1.64e-6`); non-CPU backends are explicitly refused pending GPU
+  verification.
 - **BailingMoe3 (`bailingmoe3`) on CPU** — added CPU reference support for
   hybrid KDA recurrent layers (full-rank `ssm_f_a`/`ssm_g_a`, `kda.safe_gate`,
   negative `kda.gate_lower_bound`) interleaved with NORM-RoPE / M-RoPE absorbed

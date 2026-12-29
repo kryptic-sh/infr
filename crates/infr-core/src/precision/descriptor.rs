@@ -235,6 +235,10 @@ impl Int8Quant {
 pub enum Act {
     F32,
     F16,
+    /// Rounded to f16 per row after scaling each row by `2^-e` (`e = 0` when every element's
+    /// magnitude is at most `65504.0` or non-finite, else `floor(log2(amax)) - 14`), undone by
+    /// multiplying the row's result by `2^e`.
+    F16RowScaled,
     Bf16,
     /// Quantized to int8. `fused`: by the GEMV itself, in registers, rather than by a quantizer
     /// dispatch whose output the GEMM reads.
@@ -382,7 +386,7 @@ impl Precision {
         match self {
             Self::Linear { act, .. } => match act {
                 Act::F32 => Math::F32,
-                Act::F16 => Math::F16Operand,
+                Act::F16 | Act::F16RowScaled => Math::F16Operand,
                 Act::Bf16 => Math::Bf16Operand,
                 Act::Int8 { quant, .. } => Math::Int8(quant.act()),
                 Act::Fp8 => Math::Fp8,

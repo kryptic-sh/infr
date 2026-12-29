@@ -14,6 +14,8 @@ pub enum ActEmu {
     None,
     /// Rounded to f16 or bf16.
     Round(Round),
+    /// Rounded to f16 per row with a power-of-two row scale (`2^e * f16(x * 2^-e)`).
+    F16RowScaled,
     /// Quantized by the GPU's int8 quantizer, then decoded as its consumers read them.
     Int8(Int8Quant),
     /// A quantizer for the CPU's quantized weights only (a candidate under study, or the
@@ -50,6 +52,7 @@ impl LinearEmu {
         let act = match act {
             Act::F32 => ActEmu::None,
             Act::F16 => ActEmu::Round(Round::F16),
+            Act::F16RowScaled => ActEmu::F16RowScaled,
             Act::Bf16 => ActEmu::Round(Round::Bf16),
             Act::Int8 { quant, .. } => {
                 emulate::quantize(quant, &[0.0; emulate::BLOCK]).map_err(|e| e.to_string())?;
@@ -76,7 +79,7 @@ impl LinearEmu {
         let act = match self.act {
             ActEmu::None => true,
             ActEmu::Candidate { .. } => is_float(dt),
-            ActEmu::Round(_) | ActEmu::Int8(_) => false,
+            ActEmu::Round(_) | ActEmu::F16RowScaled | ActEmu::Int8(_) => false,
         };
         act && self.weight == Round::None && self.min == MinSum::None
     }
@@ -102,6 +105,13 @@ impl LinearEmu {
         Ok(Some(match self.act {
             ActEmu::None => return Ok(None),
             ActEmu::Round(r) => x.iter().map(|&v| emulate::round(r, v)).collect(),
+            ActEmu::F16RowScaled => {
+                let mut out = Vec::with_capacity(x.len());
+                for r in rows() {
+                    emulate::round_f16_row_into(r, &mut out);
+                }
+                out
+            }
             ActEmu::Int8(q) => {
                 let mut out = Vec::with_capacity(x.len());
                 for r in rows() {

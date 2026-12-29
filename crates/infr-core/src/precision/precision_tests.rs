@@ -222,6 +222,14 @@ fn a_precision_files_under_its_data_type() {
         acc: Acc::F32,
     };
     assert_eq!(coopmat.math(), Math::F16Operand);
+    let row_scaled = Precision::Linear {
+        act: Act::F16RowScaled,
+        weight: Weight::f16_from(DType::Q4K),
+        acc: Acc::F32,
+    };
+    assert_eq!(row_scaled.math(), Math::F16Operand);
+    assert!(!row_scaled.accepts(Rounds::F16));
+    assert!(row_scaled.needs().is_none());
     assert_eq!(Weight::f16_from(DType::F16), Weight::F16 { exact: true });
     assert_eq!(Weight::bf16_from(DType::F16), Weight::Bf16 { exact: false });
     let attn = |s, p| Precision::Attention {

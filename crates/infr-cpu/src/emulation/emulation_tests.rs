@@ -1961,3 +1961,126 @@ fn a_canvas_step_is_emulated_under_its_own_phase() {
     be.execute(plan.as_ref(), &bind)
         .unwrap_or_else(|e| panic!("{e}"));
 }
+
+/// `Act::F16RowScaled` converts to `ActEmu::F16RowScaled` with its own fingerprint, matches
+/// `Act::F16` bit for bit on normal rows (`amax <= 65504.0`), and keeps loud `1e5` rows finite.
+#[test]
+fn row_scaled_f16_activations_match_f16_when_quiet_and_stay_finite_when_loud() {
+    use infr_core::backend::{Backend, Bindings, BufferUsage};
+    use infr_core::graph::Op;
+    use infr_core::tensor::TensorDesc;
+    let (m, in_f, out_f) = (2usize, 64usize, 8usize);
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![out_f, in_f], DType::F32));
+    let yi = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: yi,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let gid = graph_id(&g);
+    let table = |act: Act| {
+        let t = DispatchTag {
+            graph: gid,
+            index: 0,
+            ..tag(
+                Phase::Prefill,
+                OpRole::Linear,
+                "Linear",
+                0,
+                Part::Whole,
+                Some(linear(act, Weight::Widened)),
+                None,
+            )
+        };
+        Emulation::from_report(&report(&[t])).unwrap_or_else(|r| panic!("{r}"))
+    };
+    let plain_table = table(Act::F16);
+    let scaled_table = table(Act::F16RowScaled);
+    assert_eq!(
+        scaled_table
+            .linear(Phase::Prefill, gid, 0, 0, Part::Whole)
+            .map(|l| l.act),
+        Some(ActEmu::F16RowScaled)
+    );
+    assert_ne!(scaled_table.fingerprint(), plain_table.fingerprint());
+
+    let run = |emu: Emulation, x_vals: &[f32]| -> Vec<f32> {
+        let be = crate::CpuBackend::reference_emulating(
+            std::sync::Arc::new(infr_core::config::Config::default()),
+            std::sync::Arc::new(emu),
+            false,
+            false,
+        );
+        let upload = |v: &[f32], usage| {
+            let b = be.alloc(v.len() * 4, usage).unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(v)).unwrap();
+            b
+        };
+        let w: Vec<f32> = (0..out_f * in_f)
+            .map(|i| (i as f32 * 0.11).cos() * 0.25)
+            .collect();
+        let xb = upload(x_vals, BufferUsage::Activations);
+        let wb = upload(&w, BufferUsage::Weights);
+        let yb = be.alloc(m * out_f * 4, BufferUsage::Activations).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(xi, xb.as_ref());
+        bind.bind(wi, wb.as_ref());
+        bind.bind(yi, yb.as_ref());
+        let plan = be.compile(&g).unwrap();
+        be.op_phase(Phase::Prefill);
+        be.execute(plan.as_ref(), &bind).unwrap();
+        let mut out = vec![0u8; m * out_f * 4];
+        be.download(yb.as_ref(), &mut out).unwrap();
+        bytemuck::cast_slice::<u8, f32>(&out).to_vec()
+    };
+
+    // Row 0 is quiet (amax <= 65504), row 1 is loud (1e5 / -1e5).
+    let quiet: Vec<f32> = (0..m * in_f)
+        .map(|i| (i as f32 * 0.37).sin() * 100.0)
+        .collect();
+    let q_plain = run(plain_table.clone(), &quiet);
+    let q_scaled = run(scaled_table.clone(), &quiet);
+    assert_eq!(
+        q_plain.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        q_scaled.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+    );
+
+    let mut mixed = quiet.clone();
+    mixed[in_f] = 1.0e5;
+    mixed[in_f + 1] = -1.0e5;
+    let m_plain = run(plain_table, &mixed);
+    let m_scaled = run(scaled_table, &mixed);
+    let m_f32 = run(table(Act::F32), &mixed);
+    // Row 0 remains bit-identical to plain f16, while row 1 overflows under plain f16 and
+    // stays finite and close to f32 under row scaling.
+    assert_eq!(
+        m_plain[..out_f]
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        m_scaled[..out_f]
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+    );
+    assert!(
+        m_plain[out_f..].iter().any(|v| !v.is_finite()),
+        "{m_plain:?}"
+    );
+    assert!(
+        m_scaled[out_f..].iter().all(|v| v.is_finite()),
+        "{m_scaled:?}"
+    );
+    for (&got, &ref_v) in m_scaled[out_f..].iter().zip(&m_f32[out_f..]) {
+        assert!(
+            (got - ref_v).abs() <= ref_v.abs() * 1e-2 + 1.0,
+            "got {got} against f32 {ref_v}"
+        );
+    }
+}

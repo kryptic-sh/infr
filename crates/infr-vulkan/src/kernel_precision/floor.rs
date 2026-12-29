@@ -127,9 +127,7 @@ pub(super) fn host_floor_n(
     want: &[f64],
     mag: &[f64],
 ) -> Result<f64, String> {
-    let (ra, rw) = operand_roundings(prec)?;
-    let x: Vec<f32> = x.iter().map(|&v| emulate::round(ra, v)).collect();
-    let w: Vec<f32> = w.iter().map(|&v| emulate::round(rw, v)).collect();
+    let (x, w) = round_operands(prec, x, w, k)?;
     let mut got = Vec::with_capacity(m * n);
     for r in 0..m {
         for o in 0..n {

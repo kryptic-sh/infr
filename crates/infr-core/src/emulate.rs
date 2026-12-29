@@ -70,6 +70,48 @@ pub fn round(r: Round, x: f32) -> f32 {
     }
 }
 
+/// The power-of-two exponent `e` a row of activations `x` scales by before rounding to `f16`:
+/// `0` when every element's magnitude fits in `f16` (`<= 65504.0`) or any element is non-finite,
+/// else `floor(log2(amax)) - 14`, so `amax * 2^-e` sits in `[16384, 32768)` and no element
+/// overflows `f16`.
+pub fn f16_row_scale_exp(x: &[f32]) -> i32 {
+    let mut amax = 0.0f32;
+    for &v in x {
+        if !v.is_finite() {
+            return 0;
+        }
+        amax = amax.max(v.abs());
+    }
+    if amax <= F16_MAX {
+        return 0;
+    }
+    let exp = ((amax.to_bits() >> 23) & 0xFF) as i32 - 127;
+    exp - 14
+}
+
+/// Append one activation row `x` rounded to `f16` with per-row power-of-two scaling
+/// (`e = f16_row_scale_exp(x)`): each element is scaled by `2^-e`, rounded to the nearest
+/// `f16` (ties to even), and scaled back by `2^e`. When `e == 0`, every element matches
+/// `round(Round::F16, v)` bit for bit.
+pub fn round_f16_row_into(x: &[f32], out: &mut Vec<f32>) {
+    let e = f16_row_scale_exp(x);
+    if e == 0 {
+        out.extend(x.iter().map(|&v| round(Round::F16, v)));
+        return;
+    }
+    let inv_scale = f32::from_bits(((127 - e) as u32) << 23);
+    let scale = f32::from_bits(((127 + e) as u32) << 23);
+    out.extend(x.iter().map(|&v| round(Round::F16, v * inv_scale) * scale));
+}
+
+/// One activation row `x` rounded to `f16` with per-row power-of-two scaling
+/// (`round_f16_row_into`).
+pub fn round_f16_row(x: &[f32]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(x.len());
+    round_f16_row_into(x, &mut out);
+    out
+}
+
 /// The least value f16 holds exactly at or above a non-negative `x`: a multiple of 2^-24 in the
 /// subnormal range, else `x` with the 13 mantissa bits f16 lacks rounded up. `x` past f16's
 /// largest finite value, and NaN, come back unchanged. `quant_q8.comp`'s `f16_ceil`.
@@ -559,5 +601,98 @@ mod tests {
         let q = quantize(two, &[0.0; BLOCK]).unwrap();
         assert_eq!((q.dact[0], q.sact[0], q.slo[0]), (0.0, 0.0, 0.0));
         assert!(q.qlo.iter().all(|&c| c == 0));
+    }
+
+    #[test]
+    fn a_normal_f16_row_keeps_plain_f16_bits() {
+        let empty: [f32; 0] = [];
+        assert_eq!(f16_row_scale_exp(&empty), 0);
+        assert!(round_f16_row(&empty).is_empty());
+
+        let row = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            2049.0,
+            2051.0,
+            65504.0,
+            -65504.0,
+            1.5 * 2f32.powi(-24),
+            2.5 * 2f32.powi(-24),
+        ];
+        assert_eq!(f16_row_scale_exp(&row), 0);
+        let got = round_f16_row(&row);
+        for (g, &x) in got.iter().zip(&row) {
+            assert_eq!(g.to_bits(), round(Round::F16, x).to_bits(), "element {x}");
+        }
+    }
+
+    #[test]
+    fn a_loud_f16_row_scales_by_a_power_of_two_and_stays_finite() {
+        // 1e5 sits in [2^16, 2^17), so e = 16 - 14 = 2.
+        let loud = [
+            1.0e5f32,
+            -1.0e5,
+            65504.0,
+            2049.0,
+            0.0,
+            2f32.powi(-12),
+            2f32.powi(-13),
+            1.5 * 2f32.powi(-22),
+            0.25 * 2f32.powi(-22),
+        ];
+        assert_eq!(f16_row_scale_exp(&loud), 2);
+        assert!(round(Round::F16, loud[0]).is_infinite());
+        let got = round_f16_row(&loud);
+        assert!(got.iter().all(|v| v.is_finite()), "{got:?}");
+        let scale = 4.0f32;
+        let inv = 0.25f32;
+        for (g, &x) in got.iter().zip(&loud) {
+            let want = round(Round::F16, x * inv) * scale;
+            assert_eq!(g.to_bits(), want.to_bits(), "element {x}");
+        }
+        // Elements under 2^(e - 14) = 2^-12 round as f16 subnormals (grid 2^-22).
+        assert_eq!(got[6], 2f32.powi(-13));
+        assert_eq!(got[7], 2f32.powi(-21));
+        assert_eq!(got[8], 0.0);
+
+        // Negative loud value as the row maximum: 1e6 sits in [2^19, 2^20), e = 5.
+        let neg_loud = [-1.0e6f32, 1.0, -3.5];
+        assert_eq!(f16_row_scale_exp(&neg_loud), 5);
+        let got = round_f16_row(&neg_loud);
+        assert!(got.iter().all(|v| v.is_finite()), "{got:?}");
+        for (g, &x) in got.iter().zip(&neg_loud) {
+            let want = f16::from_f32(x * 2f32.powi(-5)).to_f32() * 2f32.powi(5);
+            assert_eq!(g.to_bits(), want.to_bits(), "element {x}");
+        }
+
+        // Just above 65504.0 (e = 1): 65520.0 stays finite instead of overflowing to inf.
+        let border = [65520.0f32, 65504.5];
+        assert_eq!(f16_row_scale_exp(&border), 1);
+        let got = round_f16_row(&border);
+        assert!(got.iter().all(|v| v.is_finite()), "{got:?}");
+        assert_eq!(got[0], 65536.0);
+        assert_eq!(got[1], 65504.0);
+    }
+
+    #[test]
+    fn a_non_finite_f16_row_uses_zero_scale_and_preserves_non_finiteness() {
+        for row in [
+            [1.0e5f32, f32::NAN],
+            [f32::INFINITY, 1.0e6],
+            [f32::NEG_INFINITY, -1.0e5],
+            [1.0, f32::NAN],
+        ] {
+            assert_eq!(f16_row_scale_exp(&row), 0, "{row:?}");
+            let got = round_f16_row(&row);
+            for (g, &x) in got.iter().zip(&row) {
+                if x.is_nan() {
+                    assert!(g.is_nan(), "{row:?}");
+                } else {
+                    assert_eq!(g.to_bits(), round(Round::F16, x).to_bits(), "{row:?}");
+                }
+            }
+        }
     }
 }

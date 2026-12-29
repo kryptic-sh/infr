@@ -130,7 +130,7 @@ use floor::{FRESH_ACC_BK, FRESH_ACC_SUFFIX, host_floor, host_floor_n, order_of};
 use kq_fma::{KqFmaCase, kq_fma_cases, kq_fma_inputs, score_kq_fma_run};
 use operands::{Inputs, Lcg, W_DECADES, X_DECADES, add_outlier, inputs, pack_weight, zero_block};
 pub use reference::store_ulp;
-use reference::{operand_roundings, reference, reference_n, slack};
+use reference::{reference, reference_n, round_operands, slack};
 use rounding::{SAMPLED_ROWS, assert_most_round, exact_and_host, measured_stem, rounded_of};
 use runner::{
     LinearRun, Run, assert_built_stems_are_cased, check_dispatch, linear_run_config, run,

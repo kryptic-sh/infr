@@ -3,20 +3,27 @@
 
 use super::*;
 
-/// The roundings a Linear's descriptor puts on its operands: `(activation, weight)`.
-pub(super) fn operand_roundings(prec: &Precision) -> Result<(Round, Round), String> {
+/// Round a Linear's float activations `x` and weights `w` (activation rows of `k` elements) as
+/// `prec` declares.
+pub(super) fn round_operands(
+    prec: &Precision,
+    x: &[f32],
+    w: &[f32],
+    k: usize,
+) -> Result<(Vec<f32>, Vec<f32>), String> {
     let Precision::Linear { act, weight, .. } = *prec else {
         return Err(format!("{prec:?} is not a Linear's precision"));
     };
-    let act = match act {
-        Act::F32 => Round::None,
-        Act::F16 => Round::F16,
-        Act::Bf16 => Round::Bf16,
+    let x: Vec<f32> = match act {
+        Act::F32 => x.to_vec(),
+        Act::F16 => x.iter().map(|&v| emulate::round(Round::F16, v)).collect(),
+        Act::F16RowScaled => x.chunks_exact(k).flat_map(emulate::round_f16_row).collect(),
+        Act::Bf16 => x.iter().map(|&v| emulate::round(Round::Bf16, v)).collect(),
         Act::Int8 { .. } | Act::Fp8 => {
             return Err(format!("{act:?} activations are not a float case"));
         }
     };
-    let weight = match weight {
+    let rw = match weight {
         Weight::F32 | Weight::Widened => Round::None,
         Weight::F16 { .. } => Round::F16,
         Weight::Bf16 { .. } => Round::Bf16,
@@ -24,7 +31,8 @@ pub(super) fn operand_roundings(prec: &Precision) -> Result<(Round, Round), Stri
             return Err(format!("{weight:?} is not a float weight"));
         }
     };
-    Ok((act, weight))
+    let w: Vec<f32> = w.iter().map(|&v| emulate::round(rw, v)).collect();
+    Ok((x, w))
 }
 
 /// The f64 reference of `x · wᵀ` over the operands `prec` rounds, and each output's `Σ|t_i|`, for
@@ -35,15 +43,9 @@ pub(super) fn reference_n(
     w: &[f32],
     (m, k, n): (usize, usize, usize),
 ) -> Result<(Vec<f64>, Vec<f64>), String> {
-    let (ra, rw) = operand_roundings(prec)?;
-    let x: Vec<f64> = x
-        .iter()
-        .map(|&v| f64::from(emulate::round(ra, v)))
-        .collect();
-    let w: Vec<f64> = w
-        .iter()
-        .map(|&v| f64::from(emulate::round(rw, v)))
-        .collect();
+    let (x, w) = round_operands(prec, x, w, k)?;
+    let x: Vec<f64> = x.into_iter().map(f64::from).collect();
+    let w: Vec<f64> = w.into_iter().map(f64::from).collect();
     let (mut want, mut mag) = (Vec::with_capacity(m * n), Vec::with_capacity(m * n));
     for r in 0..m {
         for o in 0..n {

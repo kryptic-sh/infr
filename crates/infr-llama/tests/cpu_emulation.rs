@@ -173,6 +173,11 @@ fn every_rounding_moves_the_output() {
     );
     let f16 = run(uniform_act(ActEmu::Round(Round::F16)));
     assert!(!same_bits(&f16, &r), "f16 activations");
+    let row_scaled = run(uniform_act(ActEmu::F16RowScaled));
+    assert!(
+        same_bits(&row_scaled, &f16),
+        "a normal model's row-scaled f16 activations differ from plain f16"
+    );
     let weights = run(Emulation::uniform(
         LinearEmu {
             act: ActEmu::None,
@@ -182,6 +187,82 @@ fn every_rounding_moves_the_output() {
         Round::None,
     ));
     assert!(!same_bits(&weights, &r), "bf16 weights");
+}
+
+#[test]
+fn row_scaled_f16_emulates_a_loud_activation_model_finitely() {
+    let mut spec = synthetic_llama(Fill::Quant(DType::Q8_0));
+    let norm = spec
+        .tensors
+        .iter_mut()
+        .find(|t| t.name == "blk.0.ffn_norm.weight")
+        .expect("layer 0 ffn_norm");
+    let n = norm.shape.iter().product();
+    norm.fill = infr_testkit::gguf::Fill::Exact(vec![1.0e5; n]);
+    let (_f, model) = open("emu-loud-f16", &spec);
+    let r = reference(&model, no_edit);
+    assert!(r.logits.iter().all(|v| v.is_finite()), "f32 reference");
+
+    let plain = emulated(
+        &model,
+        uniform_act(ActEmu::Round(Round::F16)),
+        r.shape,
+        no_edit,
+        &r,
+    )
+    .unwrap();
+    assert!(
+        plain.logits.iter().any(|v| !v.is_finite()),
+        "plain f16 did not overflow on 1e5 activations"
+    );
+
+    let scaled = emulated(
+        &model,
+        uniform_act(ActEmu::F16RowScaled),
+        r.shape,
+        no_edit,
+        &r,
+    )
+    .unwrap();
+    assert!(
+        scaled.logits.iter().all(|v| v.is_finite()),
+        "row-scaled f16 produced non-finite logits"
+    );
+    let dev = max_dev(&scaled, &r);
+    let scale = largest_logit(&r);
+    assert!(
+        dev < scale * 5.0e-2,
+        "row-scaled f16 deviated {dev:e} on logits of {scale:e}"
+    );
+
+    // Round-trip `Act::F16RowScaled` through `PrecisionReport` serialization and `Emulation::from_report`.
+    let tag = infr_core::precision::DispatchTag {
+        phase: infr_core::precision::Phase::Prefill,
+        role: infr_core::precision::OpRole::Linear,
+        op: "Linear",
+        graph: 1,
+        index: 0,
+        part: Part::Whole,
+        prec: Some(infr_core::precision::Precision::Linear {
+            act: infr_core::precision::Act::F16RowScaled,
+            weight: infr_core::precision::Weight::f16_from(DType::Q8_0),
+            acc: infr_core::precision::Acc::F32,
+        }),
+        rounds: None,
+        kv: None,
+        kernel: "native_gemm_warp_q8_0",
+        router_row: false,
+        order: None,
+    };
+    let report = PrecisionReport::from_tags([&tag], [], &[]);
+    let json = serde_json::to_string(&report).expect("serialize precision report");
+    let decoded: PrecisionReport =
+        serde_json::from_str(&json).expect("deserialize precision report");
+    assert_eq!(decoded, report);
+    let from_report = Emulation::from_report(&decoded).expect("emulation from report");
+    let from_orig = Emulation::from_report(&report).expect("emulation from original");
+    assert_eq!(from_report.fingerprint(), from_orig.fingerprint());
+    assert!(from_report.fingerprint().contains("F16RowScaled"));
 }
 
 /// A non-default summation order changes only the order of each emulated Linear's f32 sum: the

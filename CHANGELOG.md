@@ -83,6 +83,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan codebook (`IQ1`/`IQ2`/`IQ3`) and `TQ2_0` prefill & int8 multi-row
+  parity** — added `IQ2_S`/`IQ3_S` `native_gemm_warp` and `native_gemm_mmq_wide`
+  prefill tiles, `IQ1_S`/`IQ1_M`/`IQ2_XXS`/`IQ2_XS`/`IQ3_XXS` dense `mmq`
+  tiles, and `native_mmv_mrow` int8 multi-row kernels across all 8 formats
+  (expanding `MMV_MW_DTYPES` to all 28 quantized formats), verified live on
+  Vulkan GPU.
 - **Self-describing `infr compare` runs & `--out-dir` archival** — added
   structured JSON and device-page Markdown output for `--sweep` (`models`,
   `biggest_gaps`) and single-model mode (`sections`), `--out-dir` no-replace

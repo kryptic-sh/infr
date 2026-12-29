@@ -1,6 +1,6 @@
 # Vulkan format completeness and next-generation kernels
 
-**Status:** in progress (2026-12-30; Slices 1–2 done, Slices 3–5 not started).
+**Status:** in progress (2026-12-30; Slices 1–3 done, Slices 4–5 not started).
 Follows
 [`docs/internals/shader-guidelines.md`](../internals/shader-guidelines.md):
 single-body `#ifdef` variants, `spirv-val` (`shader_builtin_lint`), CPU/oracle
@@ -48,21 +48,28 @@ synchronization, and decode-replay eligibility.
   `precision_table.rs`, `precision_tokens/*.snap`, and
   `tuning/snapshots/*.toml`.
 
-## Slice 3 — Codebook (`IQ1`/`IQ2`/`IQ3`) and `TQ2_0` prefill/multi-row
+## Slice 3 — Codebook (`IQ1`/`IQ2`/`IQ3`) and `TQ2_0` prefill/multi-row (done)
 
-- **`IQ2_S` & `IQ3_S`:** add `native_gemm_warp`, `native_gemm_mmq_wide`, and
-  `native_mrow` / `native_mmv_mrow` builds.
+- **`IQ2_S` & `IQ3_S`:** add `native_gemm_warp` (wide, narrow, `A_GLOBAL`,
+  `SPLIT_K`, plus `_res`/`_srow` twins), `native_gemm_mmq_wide` (`128x64` /
+  `128x128`, plain + `_lo`), and `native_mmv_mrow` builds (`native_mrow` /
+  `native_mrow_*_m16` already landed in `float-lineup` S6).
 - **`IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ2_XS`, `IQ3_XXS` non-coopmat prefill
-  tiles:** add `native_gemm_mmq_dense_spv` (`mmq_dense`) / `native_mrow_spv` /
-  `native_mmv_mrow` builds. Without cooperative matrices (Intel Xe1, NVIDIA
-  MX550, Raphael iGPU), a `Linear` in these formats previously fell back to
-  one-row GEMV per row because `native_gemm_mmq_dense_spv` covered only `IQ2_S`
-  and `IQ3_S` of the `IQ2`/`IQ3` family and `native_mrow_spv` lacked `IQ1`,
-  `IQ2`, and `IQ3` builds; record `IQ2_XXS` and `IQ3_XXS` prefill timings on
-  those three devices once built (see also
+  tiles:** add `native_gemm_mmq_dense_spv` (`mmq_dense`, plain + `_res`) and
+  `native_mmv_mrow` builds (`native_mrow` / `native_mrow_*_m16` already landed
+  in `float-lineup` S6). Without cooperative matrices (Intel Xe1, NVIDIA MX550,
+  Raphael iGPU), a `Linear` in these formats previously fell back to one-row
+  GEMV per row because `native_gemm_mmq_dense_spv` covered only `IQ2_S` and
+  `IQ3_S` of the `IQ2`/`IQ3` family; record `IQ2_XXS` and `IQ3_XXS` prefill
+  timings on those three devices once built (see also
   [`iq1-gemv-slow-mx550`](../backlog/iq1-gemv-slow-mx550.md)).
-- **`TQ2_0` prefill and multi-row:** add `native_gemm_mmq_dense_spv`
-  (`mmq_dense`), `native_mrow`, and `native_mmv_mrow` builds.
+- **`TQ2_0` prefill and multi-row:** `native_gemm_mmq_dense_spv` (landed in
+  Slice 2), `native_mrow` / `native_mrow_*_m16` (landed in `float-lineup` S6),
+  and `native_mmv_mrow` builds.
+- **Verified by:** `every_compiled_spv_passes_spirv_val`,
+  `codebook_prefill_parity` live RX 7900 XTX GPU parity tests,
+  `precision_table.rs`, `precision_tokens/*.snap`, and
+  `tuning/snapshots/*.toml`.
 
 ## Slice 4 — Next-gen vendor extensions
 

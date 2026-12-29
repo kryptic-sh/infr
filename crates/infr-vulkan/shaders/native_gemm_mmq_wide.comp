@@ -40,8 +40,8 @@
 #include "quant_lo.glsl"
 #endif
 
-#if !defined(FMT_Q4K) && !defined(FMT_Q6K) && !defined(FMT_Q5_0) && !defined(FMT_Q5_1) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_Q4_1) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS) && !defined(FMT_MXFP4) && !defined(FMT_Q2_0) && !defined(FMT_Q1_0) && !defined(FMT_TQ1_0)
-#error "native_gemm_mmq_wide: define one of FMT_Q4K, FMT_Q6K, FMT_Q5_0, FMT_Q5_1, FMT_Q8_0, FMT_Q4_0, FMT_Q4_1, FMT_IQ4_NL, FMT_IQ4_XS, FMT_MXFP4, FMT_Q2_0, FMT_Q1_0, FMT_TQ1_0"
+#if !defined(FMT_Q4K) && !defined(FMT_Q6K) && !defined(FMT_Q5_0) && !defined(FMT_Q5_1) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_Q4_1) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS) && !defined(FMT_MXFP4) && !defined(FMT_Q2_0) && !defined(FMT_Q1_0) && !defined(FMT_TQ1_0) && !defined(FMT_IQ2S) && !defined(FMT_IQ3S)
+#error "native_gemm_mmq_wide: define one of FMT_Q4K, FMT_Q6K, FMT_Q5_0, FMT_Q5_1, FMT_Q8_0, FMT_Q4_0, FMT_Q4_1, FMT_IQ4_NL, FMT_IQ4_XS, FMT_MXFP4, FMT_Q2_0, FMT_Q1_0, FMT_TQ1_0, FMT_IQ2S, FMT_IQ3S"
 #endif
 
 #ifndef BN_TILE
@@ -112,13 +112,19 @@ shared float Alo[BK_BLKS * BM];
 #endif
 shared float Bdl[BK_BLKS * BN];
 shared float Bmm[BK_BLKS * BN];
-#elif defined(FMT_Q6K)
+#elif defined(FMT_Q6K) || defined(FMT_IQ2S)
 shared float Bdl[BK_BLKS * 2u * BN];    // two 16-elem scales per 32-block
 #else
 shared float Bdl[BK_BLKS * BN];
 #endif
 #if defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS) || defined(FMT_MXFP4)
 shared uint pair_lut[256];
+#endif
+#if defined(FMT_IQ2S) || defined(FMT_IQ3S)
+#include "native_grids.glsl"
+#define NW(i) arena_word(i)
+#include "wb_rb.glsl"
+#include "wb_ru16.glsl"
 #endif
 
 #include "wb_f16.glsl"
@@ -190,6 +196,9 @@ uint arena_read4(uint off) {
 #endif
 
 void main() {
+#if defined(FMT_IQ2S) || defined(FMT_IQ3S)
+    grid_init(); // barrier inside — must precede the (workgroup-uniform) early return below
+#endif
     w_addr = arena_base(pc.arena_lo, pc.arena_hi);
     uint tilesN = pc.n / BN;
     // `Recorder::dispatch_wide` flat tile index; uniform across the workgroup.
@@ -742,13 +751,75 @@ void main() {
 #endif
             Bdl[b * BN + cc] = wb_f16tof32(arena_word(sbd >> 2u) >> ((sbd & 2u) * 8u));
         }
+#elif defined(FMT_IQ2S)
+        if (li < BN * BK_BLKS) {
+            uint cc = li & (BN - 1u);
+            uint b = li / BN;
+            uint gelem = pc.w_base + (wgCol + cc) * pc.k + (k0 + b) * BLK;
+            uint bd = (gelem / 256u) * 82u;
+            uint ib32 = (gelem % 256u) / 32u;
+            float d = wb_f16tof32(wb_ru16(bd));
+            uint sc = wb_rb(bd + 74u + ib32);
+            Bdl[(b * 2u + 0u) * BN + cc] = d * (0.5 + float(sc & 0xFu)) * 0.25;
+            Bdl[(b * 2u + 1u) * BN + cc] = d * (0.5 + float(sc >> 4u)) * 0.25;
+            uint qh = wb_rb(bd + 66u + ib32);
+            uint w0 = b * WPB;
+            [[unroll]] for (uint l = 0u; l < 4u; l++) {
+                uint qsb = wb_rb(bd + 2u + ib32 * 4u + l);
+                uint grididx = qsb | ((qh << (8u - 2u * l)) & 0x300u);
+                uint signs_all = wb_rb(bd + 34u + ib32 * 4u + l);
+                [[unroll]] for (uint h = 0u; h < 2u; h++) {
+                    int gw = int(G_IQ2S[2u * grididx + h]);
+                    uint signs = signs_all >> (h * 4u);
+                    uint packed = 0u;
+                    [[unroll]] for (uint byte_i = 0u; byte_i < 4u; byte_i++) {
+                        int q = bitfieldExtract(gw, int(8u * byte_i), 8);
+                        if (((signs >> byte_i) & 1u) != 0u) { q = -q; }
+                        packed |= (uint(q) & 0xFFu) << (byte_i * 8u);
+                    }
+                    Bs[(w0 + l * 2u + h) * BN + cc] = packed;
+                }
+            }
+        }
+#elif defined(FMT_IQ3S)
+        if (li < BN * BK_BLKS) {
+            uint cc = li & (BN - 1u);
+            uint b = li / BN;
+            uint gelem = pc.w_base + (wgCol + cc) * pc.k + (k0 + b) * BLK;
+            uint bd = (gelem / 256u) * 110u;
+            uint p0 = gelem % 256u;
+            uint pair = p0 / 64u;
+            uint grp = (p0 % 64u) / 32u;
+            float d = wb_f16tof32(wb_ru16(bd));
+            uint sc = wb_rb(bd + 106u + pair);
+            Bdl[b * BN + cc] = (grp == 1u) ? (d * (1.0 + 2.0 * float(sc >> 4u)))
+                                           : (d * (1.0 + 2.0 * float(sc & 0xFu)));
+            uint qh = wb_rb(bd + 66u + pair * 2u + grp);
+            uint w0 = b * WPB;
+            [[unroll]] for (uint p = 0u; p < 8u; p++) {
+                uint l = p >> 1u;
+                uint hi4 = (p & 1u) * 4u;
+                uint qsb = wb_rb(bd + 2u + pair * 16u + grp * 8u + p);
+                uint grididx = ((p & 1u) == 0u) ? (qsb | ((qh << (8u - 2u * l)) & 256u))
+                                                : (qsb | ((qh << (7u - 2u * l)) & 256u));
+                uint signs = wb_rb(bd + 74u + pair * 8u + grp * 4u + l) >> hi4;
+                int gw = int(G_IQ3S[grididx]);
+                uint packed = 0u;
+                [[unroll]] for (uint byte_i = 0u; byte_i < 4u; byte_i++) {
+                    int q = bitfieldExtract(gw, int(8u * byte_i), 8);
+                    if (((signs >> byte_i) & 1u) != 0u) { q = -q; }
+                    packed |= (uint(q) & 0xFFu) << (byte_i * 8u);
+                }
+                Bs[(w0 + p) * BN + cc] = packed;
+            }
+        }
 #endif
         barrier();
 
         // Register-cached compute: keep TN_CHUNK columns of packed weights in registers
         // (`bw[TN_CHUNK][8]`), stream one activation row `i` at a time via `uvec4` loads into
         // scalar `int` dot sums via non-saturating `dotPacked4x8EXT`.
-#ifdef FMT_Q6K
+#if defined(FMT_Q6K) || defined(FMT_IQ2S)
         [[unroll]] for (uint b = 0u; b < BK_BLKS; b++) {
             [[unroll]] for (uint j0 = 0u; j0 < TN; j0 += TN_CHUNK) {
                 int bw[TN_CHUNK][8];

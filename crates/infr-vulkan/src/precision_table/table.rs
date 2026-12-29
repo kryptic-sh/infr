@@ -798,6 +798,8 @@ pub static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
+            Stem::Prefix("native_gemm_warp_iq2s"),
+            Stem::Prefix("native_gemm_warp_iq3s"),
             Stem::Prefix("native_gemm_warp_iq4nl"),
             Stem::Prefix("native_gemm_warp_iq4xs"),
             Stem::Prefix("native_gemm_warp_mxfp4"),
@@ -1507,6 +1509,9 @@ pub static TABLE: &[Row] = &[
             Stem::Prefix("native_mmv_id_"),
             Stem::Prefix("native_mmv_idm_"),
             Stem::Prefix("native_mmv_iq4xs"),
+            Stem::Prefix("native_mmv_mrow_iq1"),
+            Stem::Prefix("native_mmv_mrow_iq2"),
+            Stem::Prefix("native_mmv_mrow_iq3"),
             Stem::Prefix("native_mmv_mrow_iq4nl"),
             Stem::Prefix("native_mmv_mrow_iq4xs"),
             Stem::Prefix("native_mmv_mrow_mxfp4"),
@@ -1523,6 +1528,7 @@ pub static TABLE: &[Row] = &[
             Stem::Prefix("native_mmv_mrow_q5_"),
             Stem::Prefix("native_mmv_mrow_q5k"),
             Stem::Prefix("native_mmv_mrow_tq1_"),
+            Stem::Prefix("native_mmv_mrow_tq2_"),
             Stem::Prefix("native_mmv_mw_"),
             Stem::Prefix("native_mmv_pq1_"),
             Stem::Prefix("native_mmv_pq2_"),

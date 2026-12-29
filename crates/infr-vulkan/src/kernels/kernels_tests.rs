@@ -910,6 +910,38 @@ fn mmq_wide_shared_matches_shader() {
             27_648
         );
     }
+    assert_eq!(
+        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x64, false),
+        22_528
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x64, true),
+        30_720
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x128, false),
+        27_648
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x128, true),
+        35_840
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x64, false),
+        15_872
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x64, true),
+        24_064
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x128, false),
+        20_480
+    );
+    assert_eq!(
+        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x128, true),
+        28_672
+    );
 }
 
 /// [`DP4A_KQ_TILE`] is what the recorder sizes the grid and the adapter gates shapes by; the

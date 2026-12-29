@@ -245,9 +245,23 @@ fn quant_coopmat_off_sends_quantized_weights_to_the_non_coopmat_tier() {
             "{dt:?} float switch off"
         );
     }
+    for dt in [
+        DType::Iq1S,
+        DType::Iq1M,
+        DType::Iq2Xxs,
+        DType::Iq2Xs,
+        DType::Iq3Xxs,
+        DType::Tq2_0,
+    ] {
+        assert_eq!(
+            coopmat_switch_choice(dt, true, false, true),
+            (true, Some(NcGemm::Mmq)),
+            "{dt:?} now routes to dense mmq"
+        );
+    }
     // No dp4a mmq build and no kq_fma tile: the tier has no GEMM for it.
     assert_eq!(
-        coopmat_switch_choice(DType::Iq1S, true, false, true),
+        coopmat_switch_choice(DType::U32, true, false, true),
         (true, None)
     );
     for dt in [DType::F16, DType::Bf16, DType::F32] {

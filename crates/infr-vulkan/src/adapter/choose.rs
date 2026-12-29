@@ -636,8 +636,8 @@ pub(super) fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// `native_mmv_mrow` kernel.
 pub fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Mxfp4, Nvfp4, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K,
-        Q5_0, Q5_1, Q5K, Q6K, Q8_0, Tq1_0,
+        Iq1M, Iq1S, Iq2S, Iq2Xs, Iq2Xxs, Iq3S, Iq3Xxs, Iq4Nl, Iq4Xs, Mxfp4, Nvfp4, Pq1_0, Pq2_0,
+        Ptq1_0, Q1_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0, Tq1_0, Tq2_0,
     };
     matches!(
         dt,
@@ -660,6 +660,14 @@ pub fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
             | Pq1_0
             | Tq1_0
             | Ptq1_0
+            | Tq2_0
+            | Iq2Xxs
+            | Iq2Xs
+            | Iq2S
+            | Iq3Xxs
+            | Iq3S
+            | Iq1S
+            | Iq1M
     )
 }
 

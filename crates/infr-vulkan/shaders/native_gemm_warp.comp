@@ -241,6 +241,7 @@ shared uint tile_any_scaled;
 #include "native_decode.glsl"
 
 void main() {
+    GRID_INIT; // barrier inside — must run in uniform control flow before any dqblk()
 #ifdef STREAMED
     w_addr = arena_base(pc.arena_lo, pc.arena_hi); // resident slot base byte address; NO slot multiply
 #endif

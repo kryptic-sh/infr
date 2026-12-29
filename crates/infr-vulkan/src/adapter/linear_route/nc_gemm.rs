@@ -335,7 +335,9 @@ pub(in crate::adapter) fn mmq_wide_ok(
         infr_core::DType::Q4K
         | infr_core::DType::Q6K
         | infr_core::DType::Tq1_0
-        | infr_core::DType::Iq4Xs => 256,
+        | infr_core::DType::Iq4Xs
+        | infr_core::DType::Iq2S
+        | infr_core::DType::Iq3S => 256,
         infr_core::DType::Pq2_0 | infr_core::DType::Q1_0 | infr_core::DType::Ptq1_0 => 128,
         infr_core::DType::Q2_0 | infr_core::DType::Pq1_0 => 64,
         _ => 32,

@@ -245,6 +245,56 @@ pub(super) const MMQ: &[Entry] = &[
         "native_gemm_mmq_iq3_s_res",
         &["-DUSE_RES"],
     ),
+    (
+        "native_gemm_mmq_iq3_s",
+        "native_gemm_mmq_iq2_xxs",
+        &["-DFMT_IQ2XXS"],
+    ),
+    (
+        "native_gemm_mmq_iq3_s",
+        "native_gemm_mmq_iq2_xxs_res",
+        &["-DFMT_IQ2XXS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemm_mmq_iq2_s",
+        "native_gemm_mmq_iq2_xs",
+        &["-DFMT_IQ2XS"],
+    ),
+    (
+        "native_gemm_mmq_iq2_s",
+        "native_gemm_mmq_iq2_xs_res",
+        &["-DFMT_IQ2XS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemm_mmq_iq3_s",
+        "native_gemm_mmq_iq3_xxs",
+        &["-DFMT_IQ3XXS"],
+    ),
+    (
+        "native_gemm_mmq_iq3_s",
+        "native_gemm_mmq_iq3_xxs_res",
+        &["-DFMT_IQ3XXS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemm_mmq_iq3_s",
+        "native_gemm_mmq_iq1_s",
+        &["-DFMT_IQ1S"],
+    ),
+    (
+        "native_gemm_mmq_iq3_s",
+        "native_gemm_mmq_iq1_s_res",
+        &["-DFMT_IQ1S", "-DUSE_RES"],
+    ),
+    (
+        "native_gemm_mmq_iq2_s",
+        "native_gemm_mmq_iq1_m",
+        &["-DFMT_IQ1M"],
+    ),
+    (
+        "native_gemm_mmq_iq2_s",
+        "native_gemm_mmq_iq1_m_res",
+        &["-DFMT_IQ1M", "-DUSE_RES"],
+    ),
     // Q2_0 / PQ2_0 (Bonsai ternary): symmetric small-int — codes-1 = {-1,0,+1,+2} feed dp4a
     // directly (IQ4_NL's treatment minus the codebook; see the shader's doc comment).
     ("native_gemm_mmq_q2_0", "native_gemm_mmq_q2_0", &[]),
@@ -1227,6 +1277,46 @@ pub(super) const INT8: &[Entry] = &[
         "native_gemm_mmq_wide_mxfp4_128x128_lo",
         &["-DFMT_MXFP4", "-DBN_TILE=128", "-DACT_LO"],
     ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_iq2_s_128x64",
+        &["-DFMT_IQ2S", "-DBN_TILE=64"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_iq2_s_128x64_lo",
+        &["-DFMT_IQ2S", "-DBN_TILE=64", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_iq2_s_128x128",
+        &["-DFMT_IQ2S", "-DBN_TILE=128"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_iq2_s_128x128_lo",
+        &["-DFMT_IQ2S", "-DBN_TILE=128", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_iq3_s_128x64",
+        &["-DFMT_IQ3S", "-DBN_TILE=64"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_iq3_s_128x64_lo",
+        &["-DFMT_IQ3S", "-DBN_TILE=64", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_iq3_s_128x128",
+        &["-DFMT_IQ3S", "-DBN_TILE=128"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_iq3_s_128x128_lo",
+        &["-DFMT_IQ3S", "-DBN_TILE=128", "-DACT_LO"],
+    ),
     // Row-wise activation quant for the int8-coopmat GEMM's "Idea 2" measurement (whole-K
     // scale instead of per-32-block; see quant_q8_row.comp). Gated by INFR_I8_ROW_SCALE=1.
     ("quant_q8_row", "quant_q8_row", &[]),
@@ -1879,6 +1969,78 @@ pub(super) const WARP: &[Entry] = &[
         "native_gemm_warp",
         "native_gemm_warp_nvfp4_sk_ag",
         &["-DFMT_NVFP4", "-DNARROW_N", "-DSPLIT_K", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq2s",
+        &["-DFMT_IQ2S", "-DUSE_GRID"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq2s_n128",
+        &["-DFMT_IQ2S", "-DUSE_GRID", "-DNARROW_N"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq2s_sk",
+        &["-DFMT_IQ2S", "-DUSE_GRID", "-DNARROW_N", "-DSPLIT_K"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq2s_ag",
+        &["-DFMT_IQ2S", "-DUSE_GRID", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq2s_n128_ag",
+        &["-DFMT_IQ2S", "-DUSE_GRID", "-DNARROW_N", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq2s_sk_ag",
+        &[
+            "-DFMT_IQ2S",
+            "-DUSE_GRID",
+            "-DNARROW_N",
+            "-DSPLIT_K",
+            "-DA_GLOBAL",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq3s",
+        &["-DFMT_IQ3S", "-DUSE_GRID"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq3s_n128",
+        &["-DFMT_IQ3S", "-DUSE_GRID", "-DNARROW_N"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq3s_sk",
+        &["-DFMT_IQ3S", "-DUSE_GRID", "-DNARROW_N", "-DSPLIT_K"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq3s_ag",
+        &["-DFMT_IQ3S", "-DUSE_GRID", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq3s_n128_ag",
+        &["-DFMT_IQ3S", "-DUSE_GRID", "-DNARROW_N", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_iq3s_sk_ag",
+        &[
+            "-DFMT_IQ3S",
+            "-DUSE_GRID",
+            "-DNARROW_N",
+            "-DSPLIT_K",
+            "-DA_GLOBAL",
+        ],
     ),
     ("native_gemm_warp", "native_gemm_warp_q5k", &["-DFMT_Q5K"]),
     (

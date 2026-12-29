@@ -43,7 +43,9 @@ const uint SP = WPB + 1u;
 #error "USE_RES is built for the dense single-code mmq GEMM only"
 #endif
 layout(local_size_x = THREADS, local_size_y = 1, local_size_z = 1) in;
+#if !defined(FMT_IQ3XXS) && !defined(FMT_IQ2XXS) && !defined(FMT_IQ1S)
 #define FMT_IQ3S 1
+#endif
 #include "native_grids.glsl"
 #ifdef PAGED
 // -DPAGED appends the arena's 64-bit base address (lo/hi) + per-slot byte stride — see
@@ -110,6 +112,9 @@ shared float Bdl[BN];
 #include "wb_rb.glsl"
 #include "wb_ru16.glsl"
 #include "wb_f16.glsl"
+#if defined(FMT_IQ3XXS) || defined(FMT_IQ2XXS)
+#include "wb_ru32u.glsl"
+#endif
 
 void main() {
 #ifdef STREAMED
@@ -187,6 +192,7 @@ void main() {
         // 256-aligned when k%256==0 — same lesson as native_gemm_mmq_q3_k's `si`).
         for (uint cc = li; cc < BN; cc += THREADS) {
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
+#ifdef FMT_IQ3S
             uint bd = (gelem / 256u) * 110u;
             uint p0 = gelem % 256u;
             uint pair = p0 / 64u;
@@ -195,14 +201,32 @@ void main() {
             uint sc = wb_rb(bd + 106u + pair);
             Bdl[cc] = (grp == 1u) ? (d * (1.0 + 2.0 * float(sc >> 4u)))
                                   : (d * (1.0 + 2.0 * float(sc & 0xFu)));
+#elif defined(FMT_IQ3XXS)
+            uint bd = (gelem / 256u) * 98u;
+            uint ib32 = (gelem % 256u) / 32u;
+            float d = wb_f16tof32(wb_ru16(bd));
+            uint aux32 = wb_ru32u(bd + 66u + 4u * ib32);
+            Bdl[cc] = d * (0.5 + float(aux32 >> 28u)) * 0.5;
+#elif defined(FMT_IQ2XXS)
+            uint bd = (gelem / 256u) * 66u;
+            uint ib32 = (gelem % 256u) / 32u;
+            float d = wb_f16tof32(wb_ru16(bd));
+            uint aux1 = wb_ru32u(bd + 6u + ib32 * 8u);
+            Bdl[cc] = d * (0.5 + float(aux1 >> 28u)) * 0.25;
+#elif defined(FMT_IQ1S)
+            uint bd = (gelem / 256u) * 50u;
+            uint ib = (gelem % 256u) / 32u;
+            float d = wb_f16tof32(wb_ru16(bd));
+            uint qh = wb_ru16(bd + 34u + 2u * ib);
+            Bdl[cc] = d * (2.0 * float((qh >> 12u) & 7u) + 1.0) * 0.125;
+#endif
         }
-        // stage weights: BN cols × WPB words — 9-bit grid index → shared grid u32 (four signed
-        // |code| bytes) → per-byte sign flip → packed int8. Word p covers j8 = (p&1)*4 .. +3 of
-        // 8-element sign group l = p/2, so ONE grid gather + one sign nibble serve all 4 bytes.
+        // stage weights: BN cols × WPB words — codebook grid gather -> packed signed int8.
         for (uint idx = li; idx < BN * WPB; idx += THREADS) {
             uint cc = idx / WPB;
             uint p = idx % WPB;
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
+#ifdef FMT_IQ3S
             uint bd = (gelem / 256u) * 110u;
             uint p0 = gelem % 256u;
             uint pair = p0 / 64u;
@@ -222,6 +246,54 @@ void main() {
                 packed |= (uint(q) & 0xFFu) << (b * 8u);
             }
             Bs[cc * SP + p] = packed;
+#elif defined(FMT_IQ3XXS)
+            uint bd = (gelem / 256u) * 98u;
+            uint ib32 = (gelem % 256u) / 32u;
+            uint l = p >> 1u;
+            uint hi4 = (p & 1u) * 4u;
+            uint aux32 = wb_ru32u(bd + 66u + 4u * ib32);
+            uint gidx = wb_rb(bd + 2u + ib32 * 8u + p);
+            uint signs = KSIGNS[(aux32 >> (7u * l)) & 127u] >> hi4;
+            int gw = int(G_IQ3XXS[gidx]);
+            uint packed = 0u;
+            [[unroll]] for (uint b = 0u; b < 4u; b++) {
+                int q = bitfieldExtract(gw, int(8u * b), 8);
+                if (((signs >> b) & 1u) != 0u) { q = -q; }
+                packed |= (uint(q) & 0xFFu) << (b * 8u);
+            }
+            Bs[cc * SP + p] = packed;
+#elif defined(FMT_IQ2XXS)
+            uint bd = (gelem / 256u) * 66u;
+            uint ib32 = (gelem % 256u) / 32u;
+            uint l = p >> 1u;
+            uint hi4 = (p & 1u) * 4u;
+            uint aux0 = wb_ru32u(bd + 2u + ib32 * 8u);
+            uint aux1 = wb_ru32u(bd + 6u + ib32 * 8u);
+            uint grididx = (aux0 >> (8u * l)) & 0xFFu;
+            uint signs = KSIGNS[(aux1 >> (7u * l)) & 127u] >> hi4;
+            int gw = int(G_IQ2XXS[2u * grididx + (p & 1u)]);
+            uint packed = 0u;
+            [[unroll]] for (uint b = 0u; b < 4u; b++) {
+                int q = bitfieldExtract(gw, int(8u * b), 8);
+                if (((signs >> b) & 1u) != 0u) { q = -q; }
+                packed |= (uint(q) & 0xFFu) << (b * 8u);
+            }
+            Bs[cc * SP + p] = packed;
+#elif defined(FMT_IQ1S)
+            uint bd = (gelem / 256u) * 50u;
+            uint ib = (gelem % 256u) / 32u;
+            uint l = p >> 1u;
+            uint qh = wb_ru16(bd + 34u + 2u * ib);
+            int delta_i8 = ((qh & 0x8000u) != 0u) ? -1 : 1;
+            uint grididx = wb_rb(bd + 2u + ib * 4u + l) | (((qh >> (3u * l)) & 7u) << 8u);
+            int gw = int(G_IQ1S[2u * grididx + (p & 1u)]);
+            uint packed = 0u;
+            [[unroll]] for (uint b = 0u; b < 4u; b++) {
+                int q = bitfieldExtract(gw, int(8u * b), 8) * 8 + delta_i8;
+                packed |= (uint(q) & 0xFFu) << (b * 8u);
+            }
+            Bs[cc * SP + p] = packed;
+#endif
         }
         barrier();
 

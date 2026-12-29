@@ -70,6 +70,16 @@ pub fn native_gemm_mmq_dense_spv(
         (Iq2S, true) => spv!("native_gemm_mmq_iq2_s_res"),
         (Iq3S, false) => spv!("native_gemm_mmq_iq3_s"),
         (Iq3S, true) => spv!("native_gemm_mmq_iq3_s_res"),
+        (Iq2Xxs, false) => spv!("native_gemm_mmq_iq2_xxs"),
+        (Iq2Xxs, true) => spv!("native_gemm_mmq_iq2_xxs_res"),
+        (Iq2Xs, false) => spv!("native_gemm_mmq_iq2_xs"),
+        (Iq2Xs, true) => spv!("native_gemm_mmq_iq2_xs_res"),
+        (Iq3Xxs, false) => spv!("native_gemm_mmq_iq3_xxs"),
+        (Iq3Xxs, true) => spv!("native_gemm_mmq_iq3_xxs_res"),
+        (Iq1S, false) => spv!("native_gemm_mmq_iq1_s"),
+        (Iq1S, true) => spv!("native_gemm_mmq_iq1_s_res"),
+        (Iq1M, false) => spv!("native_gemm_mmq_iq1_m"),
+        (Iq1M, true) => spv!("native_gemm_mmq_iq1_m_res"),
         (Mxfp4, false) => spv!("native_gemm_mmq_mxfp4"),
         (Mxfp4, true) => spv!("native_gemm_mmq_mxfp4_res"),
         (Nvfp4, false) => spv!("native_gemm_mmq_nvfp4"),
@@ -827,6 +837,14 @@ pub fn native_gemm_mmq_wide_spv(
         (Mxfp4, Tile128x64, true) => spv!("native_gemm_mmq_wide_mxfp4_128x64_lo"),
         (Mxfp4, Tile128x128, false) => spv!("native_gemm_mmq_wide_mxfp4_128x128"),
         (Mxfp4, Tile128x128, true) => spv!("native_gemm_mmq_wide_mxfp4_128x128_lo"),
+        (Iq2S, Tile128x64, false) => spv!("native_gemm_mmq_wide_iq2_s_128x64"),
+        (Iq2S, Tile128x64, true) => spv!("native_gemm_mmq_wide_iq2_s_128x64_lo"),
+        (Iq2S, Tile128x128, false) => spv!("native_gemm_mmq_wide_iq2_s_128x128"),
+        (Iq2S, Tile128x128, true) => spv!("native_gemm_mmq_wide_iq2_s_128x128_lo"),
+        (Iq3S, Tile128x64, false) => spv!("native_gemm_mmq_wide_iq3_s_128x64"),
+        (Iq3S, Tile128x64, true) => spv!("native_gemm_mmq_wide_iq3_s_128x64_lo"),
+        (Iq3S, Tile128x128, false) => spv!("native_gemm_mmq_wide_iq3_s_128x128"),
+        (Iq3S, Tile128x128, true) => spv!("native_gemm_mmq_wide_iq3_s_128x128_lo"),
         _ => return None,
     })
 }
@@ -855,6 +873,12 @@ pub fn mmq_wide_shared_bytes(dtype: infr_core::DType, tile: MmqWideTile, lo: boo
         }
         infr_core::DType::Iq4Nl | infr_core::DType::Iq4Xs | infr_core::DType::Mxfp4 => {
             words += bn * BK_BLKS + 256; // Bdl[BK_BLKS * BN] + pair_lut[256]
+        }
+        infr_core::DType::Iq2S => {
+            words += 2 * bn * BK_BLKS + 2048; // Bdl[BK_BLKS * 2 * BN] + G_IQ2S[2048]
+        }
+        infr_core::DType::Iq3S => {
+            words += bn * BK_BLKS + 512; // Bdl[BK_BLKS * BN] + G_IQ3S[512]
         }
         _ => {
             words += bn * BK_BLKS; // Bdl[BK_BLKS * BN]
@@ -891,6 +915,8 @@ pub fn native_gemm_warp_kernel_name(dtype: infr_core::DType) -> Option<&'static 
         Q4_1 => "native_gemm_warp_q4_1",
         Mxfp4 => "native_gemm_warp_mxfp4",
         Nvfp4 => "native_gemm_warp_nvfp4",
+        Iq2S => "native_gemm_warp_iq2s",
+        Iq3S => "native_gemm_warp_iq3s",
         Q4K => "native_gemm_warp_q4k",
         Q5K => "native_gemm_warp_q5k",
         Q6K => "native_gemm_warp_q6k",
@@ -916,6 +942,8 @@ pub fn native_gemm_warp_n128_kernel_name(dtype: infr_core::DType) -> Option<&'st
         Q4_1 => "native_gemm_warp_q4_1_n128",
         Mxfp4 => "native_gemm_warp_mxfp4_n128",
         Nvfp4 => "native_gemm_warp_nvfp4_n128",
+        Iq2S => "native_gemm_warp_iq2s_n128",
+        Iq3S => "native_gemm_warp_iq3s_n128",
         Q4K => "native_gemm_warp_q4k_n128",
         Q5K => "native_gemm_warp_q5k_n128",
         Q6K => "native_gemm_warp_q6k_n128",
@@ -998,6 +1026,8 @@ pub fn native_gemm_warp_ag_kernel_name(dtype: infr_core::DType) -> Option<&'stat
         Q4_1 => "native_gemm_warp_q4_1_ag",
         Mxfp4 => "native_gemm_warp_mxfp4_ag",
         Nvfp4 => "native_gemm_warp_nvfp4_ag",
+        Iq2S => "native_gemm_warp_iq2s_ag",
+        Iq3S => "native_gemm_warp_iq3s_ag",
         Q4K => "native_gemm_warp_q4k_ag",
         Q5K => "native_gemm_warp_q5k_ag",
         Q6K => "native_gemm_warp_q6k_ag",
@@ -1066,6 +1096,8 @@ pub fn native_gemm_warp_n128_ag_kernel_name(dtype: infr_core::DType) -> Option<&
         Q4_1 => "native_gemm_warp_q4_1_n128_ag",
         Mxfp4 => "native_gemm_warp_mxfp4_n128_ag",
         Nvfp4 => "native_gemm_warp_nvfp4_n128_ag",
+        Iq2S => "native_gemm_warp_iq2s_n128_ag",
+        Iq3S => "native_gemm_warp_iq3s_n128_ag",
         Q4K => "native_gemm_warp_q4k_n128_ag",
         Q5K => "native_gemm_warp_q5k_n128_ag",
         Q6K => "native_gemm_warp_q6k_n128_ag",
@@ -1120,6 +1152,8 @@ pub fn native_gemm_warp_sk_ag_kernel_name(dtype: infr_core::DType) -> Option<&'s
         Q4_1 => "native_gemm_warp_q4_1_sk_ag",
         Mxfp4 => "native_gemm_warp_mxfp4_sk_ag",
         Nvfp4 => "native_gemm_warp_nvfp4_sk_ag",
+        Iq2S => "native_gemm_warp_iq2s_sk_ag",
+        Iq3S => "native_gemm_warp_iq3s_sk_ag",
         Q4K => "native_gemm_warp_q4k_sk_ag",
         Q5K => "native_gemm_warp_q5k_sk_ag",
         Q6K => "native_gemm_warp_q6k_sk_ag",
@@ -1272,6 +1306,8 @@ pub fn native_gemm_warp_sk_kernel_name(dtype: infr_core::DType) -> Option<&'stat
         Q4_1 => "native_gemm_warp_q4_1_sk",
         Mxfp4 => "native_gemm_warp_mxfp4_sk",
         Nvfp4 => "native_gemm_warp_nvfp4_sk",
+        Iq2S => "native_gemm_warp_iq2s_sk",
+        Iq3S => "native_gemm_warp_iq3s_sk",
         Q4K => "native_gemm_warp_q4k_sk",
         Q5K => "native_gemm_warp_q5k_sk",
         Q6K => "native_gemm_warp_q6k_sk",

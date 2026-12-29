@@ -700,20 +700,8 @@ pub fn env_cfg() -> EngineConfig {
 /// be a secret. Written past libtest's capture, as [`infr_testkit::note_skip`] is.
 fn note_settings_left_out() {
     static NOTED: std::sync::Once = std::sync::Once::new();
-    NOTED.call_once(|| {
-        let set = std::env::vars_os().map(|(name, _)| name);
-        // `env_rope` takes the `rope` section.
-        let left_out = infr_testkit::env_settings_left_out(set, |path| path.starts_with("rope."));
-        if !left_out.is_empty() {
-            use std::io::Write as _;
-            writeln!(
-                std::io::stderr(),
-                "harness: set but not in the tolerance harness's config: {}",
-                left_out.join(", ")
-            )
-            .expect("stderr");
-        }
-    });
+    // `env_rope` takes the `rope` section.
+    infr_testkit::note_env_settings_left_out(&NOTED, "harness", |path| path.starts_with("rope."));
 }
 
 pub fn load(path: &std::path::Path) -> SeamModel {

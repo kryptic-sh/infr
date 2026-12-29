@@ -77,8 +77,42 @@ pub fn env_settings_left_out(
         .collect()
 }
 
+/// Format the warning line for any `INFR_*` config settings among `set` that neither
+/// [`env_device_config`] takes nor `also_taken` answers for, or `None` when none are left out.
+/// Only variable names are included, never values, because values can hold secrets.
+pub fn env_settings_left_out_line(
+    set: impl Iterator<Item = OsString>,
+    label: &str,
+    also_taken: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let left_out = env_settings_left_out(set, also_taken);
+    if left_out.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{label}: set but not in this config: {}",
+        left_out.join(", ")
+    ))
+}
+
+/// Name, once per `noted`, the `INFR_*` config settings in the process environment that neither
+/// [`env_device_config`] takes nor `also_taken` answers for. Names only, since a value can be
+/// a secret. Written past libtest's capture, as [`note_skip`] is.
+pub fn note_env_settings_left_out(
+    noted: &std::sync::Once,
+    label: &str,
+    also_taken: impl Fn(&str) -> bool,
+) {
+    noted.call_once(|| {
+        let set = std::env::vars_os().map(|(name, _)| name);
+        if let Some(line) = env_settings_left_out_line(set, label, also_taken) {
+            writeln!(std::io::stderr(), "{line}").expect("stderr");
+        }
+    });
+}
+
 /// [`env_device_config`] over an environment layer the caller parsed.
-fn env_device_config_in(layer: &PartialConfig) -> Config {
+pub fn env_device_config_in(layer: &PartialConfig) -> Config {
     let mut cfg = Config::default();
     cfg.device.dev = Config::load_from_layers(std::slice::from_ref(layer))
         .device
@@ -439,6 +473,62 @@ mod tests {
             |path| path.starts_with("rope."),
         );
         assert_eq!(rope, ["INFR_FUSE_ADD"], "what the caller takes itself");
+    }
+
+    /// The warning line formats only left-out `INFR_*` names with the caller's label, returns
+    /// `None` when every set variable is honored or not a config setting, and respects `Once`.
+    #[test]
+    fn env_settings_left_out_line_formats_with_label_and_once_guard() {
+        let vars = |names: &[&str]| {
+            names
+                .iter()
+                .map(OsString::from)
+                .collect::<Vec<_>>()
+                .into_iter()
+        };
+        assert_eq!(
+            env_settings_left_out_line(vars(&["INFR_DEV", "HOME"]), "cpu_backend", |_| false),
+            None
+        );
+        assert_eq!(
+            env_settings_left_out_line(
+                vars(&["INFR_ROPE_SCALE", "INFR_DEV"]),
+                "cpu_backend",
+                |path| path.starts_with("rope."),
+            ),
+            None
+        );
+        assert_eq!(
+            env_settings_left_out_line(
+                vars(&[
+                    "INFR_ROPE_SCALE",
+                    "INFR_FUSE_ADD",
+                    "INFR_DEV",
+                    "INFR_API_KEYS",
+                    "HOME",
+                ]),
+                "harness",
+                |path| path.starts_with("rope."),
+            )
+            .as_deref(),
+            Some("harness: set but not in this config: INFR_FUSE_ADD, INFR_API_KEYS")
+        );
+        assert_eq!(
+            env_settings_left_out_line(
+                vars(&["INFR_ROPE_SCALE", "INFR_FUSE_ADD"]),
+                "synthetic_deepseek2",
+                |_| false,
+            )
+            .as_deref(),
+            Some("synthetic_deepseek2: set but not in this config: INFR_FUSE_ADD, INFR_ROPE_SCALE")
+        );
+
+        let noted = std::sync::Once::new();
+        assert!(!noted.is_completed());
+        note_env_settings_left_out(&noted, "unit_test", |_| true);
+        assert!(noted.is_completed());
+        note_env_settings_left_out(&noted, "unit_test", |_| false);
+        assert!(noted.is_completed());
     }
 
     /// What is listed and what [`env_device_config`] applies agree for every setting: one that

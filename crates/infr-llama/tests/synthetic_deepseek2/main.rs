@@ -187,10 +187,30 @@ fn gpu_serial_lock() -> std::sync::MutexGuard<'static, ()> {
     GPU_SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The config paths [`env_cfg`] reads from the environment beyond
+/// [`infr_testkit::env_device_config`].
+const ENV_CFG_PATHS: &[&str] = &[];
+
+/// Name, once a process, the settings in the environment that [`env_cfg`] does not take: an A/B
+/// by one of them would otherwise read as if it made no difference. Names only, since a value can
+/// be a secret.
+fn note_settings_left_out() {
+    static NOTED: std::sync::Once = std::sync::Once::new();
+    infr_testkit::note_env_settings_left_out(&NOTED, "synthetic_deepseek2", |path| {
+        ENV_CFG_PATHS.contains(&path)
+    });
+}
+
+/// [`env_cfg`] over an environment layer the caller parsed.
+fn env_cfg_in(layer: &infr_core::config::PartialConfig) -> infr_llama::EngineConfig {
+    infr_testkit::gpu_env::env_device_config_in(layer)
+}
+
 /// The shipped defaults plus the GPU knobs of the environment: which GPU the Vulkan cases run on
 /// (`INFR_DEV`; unset keeps the backend's default) and [`infr_testkit::honour_env`]'s.
 fn env_cfg() -> infr_llama::EngineConfig {
-    infr_testkit::env_device_config()
+    note_settings_left_out();
+    env_cfg_in(&infr_core::config::ConfigLayer::env().expect("test environment config"))
 }
 
 fn load_with(tmp: &TempGguf, cfg: infr_llama::EngineConfig) -> infr_llama::SeamModel {
@@ -455,6 +475,127 @@ fn oracle_prompt(len: usize) -> Vec<u32> {
     (0..len as u64)
         .map(|i| ids[(infr_testkit::gguf::splitmix64(i) % ids.len() as u64) as usize])
         .collect()
+}
+
+/// [`env_cfg`] honors only `env_device_config` (no rope or CPU settings), and every other
+/// `INFR_*` setting in the manifest is listed as left out.
+#[test]
+fn synthetic_deepseek2_env_cfg_path_set_matches_left_out_filter() {
+    use infr_core::config::manifest::{Grammar, KEYS};
+    let env_layer = |vars: &[(&str, &str)]| {
+        infr_core::config::env::parse(&|k| {
+            vars.iter()
+                .find(|(name, _)| *name == k)
+                .map(|(_, v)| (*v).to_string())
+        })
+        .expect("environment layer")
+    };
+    let moved = |path: &str| match path {
+        "device.dev" => "Vulkan7",
+        "kernels.vulkan.force_wave64" => "1",
+        "kernels.vulkan.coopmat" | "kernels.vulkan.f16" | "kernels.vulkan.i8_dot" => "0",
+        "kernels.vulkan.tune" => "gemv_sg.rows=4",
+        "kernels.vulkan.tuning.rows" => "0",
+        "kernels.vulkan.tuning.file" => "env-tune.toml",
+        "kernels.vulkan.tuning.disable" => "row-a",
+        other => panic!("{other} is taken: give it a value here"),
+    };
+
+    let base = env_cfg_in(&env_layer(&[]));
+    for key in KEYS {
+        let listed = !infr_testkit::env_settings_left_out(
+            [std::ffi::OsString::from(key.env)].into_iter(),
+            |path| ENV_CFG_PATHS.contains(&path),
+        )
+        .is_empty();
+        let switch = key.grammar == Grammar::Switch;
+        let values = match (listed, switch) {
+            (false, _) => vec![moved(key.path)],
+            (true, true) => vec!["0", "1"],
+            (true, false) => vec![key.sample],
+        };
+        for value in values {
+            let layer = env_layer(&[(key.env, value)]);
+            let changed = env_cfg_in(&layer) != base;
+            assert_eq!(changed, !listed, "{}={value}", key.env);
+        }
+    }
+
+    let left_out = infr_testkit::env_settings_left_out(
+        [
+            "INFR_DEV",
+            "INFR_ROPE_SCALING",
+            "INFR_ROPE_SCALE",
+            "INFR_ROPE_YARN_ORIG_CTX",
+            "INFR_CPU_OP_HASH",
+            "INFR_FUSE_ADD",
+        ]
+        .into_iter()
+        .map(std::ffi::OsString::from),
+        |path| ENV_CFG_PATHS.contains(&path),
+    );
+    assert_eq!(
+        left_out,
+        [
+            "INFR_FUSE_ADD",
+            "INFR_CPU_OP_HASH",
+            "INFR_ROPE_SCALING",
+            "INFR_ROPE_SCALE",
+            "INFR_ROPE_YARN_ORIG_CTX",
+        ]
+    );
+}
+
+/// `synthetic_deepseek2`'s config names, once, each setting in the environment it does not take
+/// (including `rope.*`), without its value, and none that it does.
+#[test]
+fn synthetic_deepseek2_names_the_settings_it_leaves_out() {
+    const SELF: &str = "synthetic_deepseek2_names_the_settings_it_leaves_out";
+    const CHILD: &str = "synthetic-deepseek2-left-out-settings-child";
+    if std::env::var("INFR_TEST_OWN_PROCESS_CHILD").as_deref() == Ok(CHILD) {
+        let _ = env_cfg();
+        let _ = env_cfg();
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args([SELF, "--exact", "--nocapture"])
+        .env("INFR_TEST_OWN_PROCESS_CHILD", CHILD)
+        .env("INFR_DEV", "Vulkan0")
+        .env("INFR_ROPE_SCALING", "yarn")
+        .env("INFR_ROPE_SCALE", "4")
+        .env("INFR_ROPE_YARN_ORIG_CTX", "8192")
+        .env("INFR_FUSE_ADD", "0")
+        .env("INFR_API_KEYS", "a-secret-value")
+        .stdin(std::process::Stdio::null());
+    let out = infr_testkit::console::no_console_window(&mut cmd)
+        .output()
+        .expect("spawn child test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{stderr}"
+    );
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.starts_with("synthetic_deepseek2: set but not in"))
+        .collect();
+    let [line] = lines[..] else {
+        panic!("expected the line once:\n{stderr}");
+    };
+    for named in [
+        "INFR_ROPE_SCALING",
+        "INFR_ROPE_SCALE",
+        "INFR_ROPE_YARN_ORIG_CTX",
+        "INFR_FUSE_ADD",
+        "INFR_API_KEYS",
+    ] {
+        assert!(line.contains(named), "{line}");
+    }
+    for unnamed in ["INFR_DEV", "INFR_TEST_OWN_PROCESS_CHILD", "a-secret-value"] {
+        assert!(!line.contains(unnamed), "{line}");
+    }
 }
 
 mod deepseek2;

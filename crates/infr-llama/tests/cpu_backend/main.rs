@@ -456,6 +456,38 @@ fn model_cfg(
     infr_llama::SeamModel::load_with(path, None, std::sync::Arc::new(cfg)).expect("model load")
 }
 
+/// The config paths [`env_cfg`] reads from the environment beyond
+/// [`infr_testkit::env_device_config`].
+const ENV_CFG_PATHS: &[&str] = &[
+    "debug.cpu_op_hash",
+    "kernels.cpu.max_tier",
+    "kernels.cpu.prefill_rows",
+    "kernels.cpu.prefill_tokens",
+    "kernels.cpu.prefill_span_tokens",
+];
+
+/// Name, once a process, the settings in the environment that [`env_cfg`] does not take: an A/B
+/// by one of them would otherwise read as if it made no difference. Names only, since a value can
+/// be a secret.
+fn note_settings_left_out() {
+    static NOTED: std::sync::Once = std::sync::Once::new();
+    infr_testkit::note_env_settings_left_out(&NOTED, "cpu_backend", |path| {
+        ENV_CFG_PATHS.contains(&path)
+    });
+}
+
+/// [`env_cfg`] over an environment layer the caller parsed.
+fn env_cfg_in(layer: &infr_core::config::PartialConfig) -> infr_llama::EngineConfig {
+    let env = infr_llama::EngineConfig::load_from_layers(std::slice::from_ref(layer));
+    let mut cfg = infr_testkit::gpu_env::env_device_config_in(layer);
+    cfg.debug.cpu_op_hash = env.debug.cpu_op_hash;
+    cfg.kernels.cpu.max_tier = env.kernels.cpu.max_tier;
+    cfg.kernels.cpu.prefill_rows = env.kernels.cpu.prefill_rows;
+    cfg.kernels.cpu.prefill_tokens = env.kernels.cpu.prefill_tokens;
+    cfg.kernels.cpu.prefill_span_tokens = env.kernels.cpu.prefill_span_tokens;
+    cfg
+}
+
 /// The shipped defaults plus the environment knobs these tests honour: WHICH GPU they run on
 /// (`INFR_DEV`), so a box with more than one (a dGPU beside an iGPU) can test either (unset keeps
 /// the first-discrete default); `INFR_FORCE_WAVE64`, so the wave64 path AMD GCN takes can be
@@ -465,14 +497,8 @@ fn model_cfg(
 /// and `INFR_CPU_PREFILL_ROWS` / `_TOKENS` / `_SPAN`, so they can be run under a forced prefill
 /// cache blocking (`kernels.cpu.prefill_*`), which must not move them.
 fn env_cfg() -> infr_llama::EngineConfig {
-    let env = infr_testkit::env_config();
-    let mut cfg = infr_testkit::env_device_config();
-    cfg.debug.cpu_op_hash = env.debug.cpu_op_hash;
-    cfg.kernels.cpu.max_tier = env.kernels.cpu.max_tier;
-    cfg.kernels.cpu.prefill_rows = env.kernels.cpu.prefill_rows;
-    cfg.kernels.cpu.prefill_tokens = env.kernels.cpu.prefill_tokens;
-    cfg.kernels.cpu.prefill_span_tokens = env.kernels.cpu.prefill_span_tokens;
-    cfg
+    note_settings_left_out();
+    env_cfg_in(&infr_core::config::ConfigLayer::env().expect("test environment config"))
 }
 
 /// [`model_cfg`] on the shipped defaults — greedy sampling (`SamplingCfg::default()`), f16 KV, no
@@ -487,6 +513,135 @@ fn kv_types(cfg: &mut infr_llama::EngineConfig, k: &str, v: &str) {
     cfg.kv.type_k_specified = true;
     cfg.kv.type_v = infr_core::budget::parse_kv_dtype(v);
     cfg.kv.type_v_specified = true;
+}
+
+/// [`env_cfg`] honors only `env_device_config` and [`ENV_CFG_PATHS`], and every other `INFR_*`
+/// setting in the manifest is listed as left out.
+#[test]
+fn cpu_backend_env_cfg_path_set_matches_left_out_filter() {
+    use infr_core::config::manifest::{Grammar, KEYS};
+    let env_layer = |vars: &[(&str, &str)]| {
+        infr_core::config::env::parse(&|k| {
+            vars.iter()
+                .find(|(name, _)| *name == k)
+                .map(|(_, v)| (*v).to_string())
+        })
+        .expect("environment layer")
+    };
+    let moved = |path: &str| match path {
+        "device.dev" => "Vulkan7",
+        "kernels.vulkan.force_wave64" => "1",
+        "kernels.vulkan.coopmat" | "kernels.vulkan.f16" | "kernels.vulkan.i8_dot" => "0",
+        "kernels.vulkan.tune" => "gemv_sg.rows=4",
+        "kernels.vulkan.tuning.rows" => "0",
+        "kernels.vulkan.tuning.file" => "env-tune.toml",
+        "kernels.vulkan.tuning.disable" => "row-a",
+        "debug.cpu_op_hash" => "op-hash.txt",
+        "kernels.cpu.max_tier" => "scalar",
+        "kernels.cpu.prefill_rows" => "64",
+        "kernels.cpu.prefill_tokens" => "32",
+        "kernels.cpu.prefill_span_tokens" => "512",
+        other => panic!("{other} is taken: give it a value here"),
+    };
+
+    let base = env_cfg_in(&env_layer(&[]));
+    for key in KEYS {
+        let listed = !infr_testkit::env_settings_left_out(
+            [std::ffi::OsString::from(key.env)].into_iter(),
+            |path| ENV_CFG_PATHS.contains(&path),
+        )
+        .is_empty();
+        let switch = key.grammar == Grammar::Switch;
+        let values = match (listed, switch) {
+            (false, _) => vec![moved(key.path)],
+            (true, true) => vec!["0", "1"],
+            (true, false) => vec![key.sample],
+        };
+        for value in values {
+            let layer = env_layer(&[(key.env, value)]);
+            let changed = env_cfg_in(&layer) != base;
+            assert_eq!(changed, !listed, "{}={value}", key.env);
+        }
+    }
+
+    let left_out = infr_testkit::env_settings_left_out(
+        [
+            "INFR_CPU_OP_HASH",
+            "INFR_CPU_MAX_TIER",
+            "INFR_CPU_PREFILL_ROWS",
+            "INFR_CPU_PREFILL_TOKENS",
+            "INFR_CPU_PREFILL_SPAN_TOKENS",
+            "INFR_DEV",
+            "INFR_ROPE_SCALE",
+            "INFR_FUSE_ADD",
+            "INFR_API_KEYS",
+        ]
+        .into_iter()
+        .map(std::ffi::OsString::from),
+        |path| ENV_CFG_PATHS.contains(&path),
+    );
+    assert_eq!(
+        left_out,
+        ["INFR_FUSE_ADD", "INFR_API_KEYS", "INFR_ROPE_SCALE"]
+    );
+}
+
+/// `cpu_backend`'s config names, once, each setting in the environment it does not take, without
+/// its value, and none that it does.
+#[test]
+fn cpu_backend_names_the_settings_it_leaves_out() {
+    const SELF: &str = "cpu_backend_names_the_settings_it_leaves_out";
+    const CHILD: &str = "cpu-backend-left-out-settings-child";
+    if std::env::var("INFR_TEST_OWN_PROCESS_CHILD").as_deref() == Ok(CHILD) {
+        let _ = env_cfg();
+        let _ = env_cfg();
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args([SELF, "--exact", "--nocapture"])
+        .env("INFR_TEST_OWN_PROCESS_CHILD", CHILD)
+        .env("INFR_CPU_OP_HASH", "op-hash.txt")
+        .env("INFR_CPU_MAX_TIER", "scalar")
+        .env("INFR_CPU_PREFILL_ROWS", "64")
+        .env("INFR_CPU_PREFILL_TOKENS", "32")
+        .env("INFR_CPU_PREFILL_SPAN_TOKENS", "512")
+        .env("INFR_DEV", "Vulkan0")
+        .env("INFR_ROPE_SCALE", "4")
+        .env("INFR_FUSE_ADD", "0")
+        .env("INFR_API_KEYS", "a-secret-value")
+        .stdin(std::process::Stdio::null());
+    let out = infr_testkit::console::no_console_window(&mut cmd)
+        .output()
+        .expect("spawn child test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{stderr}"
+    );
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.starts_with("cpu_backend: set but not in"))
+        .collect();
+    let [line] = lines[..] else {
+        panic!("expected the line once:\n{stderr}");
+    };
+    for named in ["INFR_ROPE_SCALE", "INFR_FUSE_ADD", "INFR_API_KEYS"] {
+        assert!(line.contains(named), "{line}");
+    }
+    for unnamed in [
+        "INFR_DEV",
+        "INFR_CPU_OP_HASH",
+        "INFR_CPU_MAX_TIER",
+        "INFR_CPU_PREFILL_ROWS",
+        "INFR_CPU_PREFILL_TOKENS",
+        "INFR_CPU_PREFILL_SPAN_TOKENS",
+        "INFR_TEST_OWN_PROCESS_CHILD",
+        "a-secret-value",
+    ] {
+        assert!(!line.contains(unnamed), "{line}");
+    }
 }
 
 /// The device-memory rule decides without a GPU: a run fits exactly at the room the guard admits,

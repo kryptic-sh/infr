@@ -17,8 +17,15 @@ and S9 (`S9a` `Op::MsaIndexer`/`Op::MsaAttention`/dense `SwigluOai` with
 `minimax-m3` refusal lifted; `S9b` `Op::IndexPool`/`Op::IndexPoolSelect` with
 `hy_v4_flash` refusal lifted and synthetic Vulkan-vs-CPU parity verified; `S9c`
 `Activation::Situ`/`Op::AttnRes` with `kimi-k3`/`kimi-k31` refusals lifted);
-only S10 remains open. Executes **after** all CPU reference and CPU production
-implementations in [Plan 07](07-mistral-large4.md),
+**S10 is in progress** (`7c53196e` RX 7900 XTX `--standard --ctx 16384` ABBA
+sweep recorded for `Ministral-3-3B-Instruct-2512` `Q4_K_M` and `gpt-oss-20b`
+`MXFP4` on
+[`docs/perf/devices/rx7900xtx-radv.md`](../perf/devices/rx7900xtx-radv.md) as
+Run 19, and `gpt-oss-20b` bottleneck items opened in
+[`gpt-oss-deep-prefill-mrows-cliff`](../backlog/gpt-oss-deep-prefill-mrows-cliff.md)
+and [`mxfp4-moe-vulkan-speed`](../backlog/mxfp4-moe-vulkan-speed.md); remaining
+real-file sweeps stay open). Executes **after** all CPU reference and CPU
+production implementations in [Plan 07](07-mistral-large4.md),
 [Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
 [Plan 52](52-hot-model-families.md),
 [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
@@ -378,7 +385,7 @@ Executed as each architecture's CPU slice finishes:
   `kimi-k3`, `kimi-k31`) are lifted (S1–S9 100% done; Metal and
   `expert_parallel` remain refused where unsupported).
 
-### S10 — Full GPU Verification Sweep, RX 7900 XTX Perf Page & Post-Perf Optimization Plans
+### S10 — Full GPU Verification Sweep, RX 7900 XTX Perf Page & Post-Perf Optimization Plans — in progress 2026-12-29
 
 1. **Full GPU verification sweep:** run Vulkan seam parity, `gpu_tolerance`,
    decode-replay bit-identity, and `INFR_PROF_OPS=1` dispatch checks across
@@ -390,6 +397,28 @@ Executed as each architecture's CPU slice finishes:
    [`docs/perf/README.md`](../perf/README.md)) and record the results on
    [`docs/perf/devices/rx7900xtx-radv.md`](../perf/devices/rx7900xtx-radv.md)
    using standardized `infr/llama` speed ratios.
+   - **Recorded (2026-12-29, Run 19 at `7c53196e`, Mesa RADV 26.3.3, `llama.cpp`
+     `7b923e60af` build 13368, `--standard --ctx 16384`, `-r 3`):**
+     - `Ministral-3-3B-Instruct-2512` (`Q4_K_M`): 14 winning (`pp512@d0`
+       `1.295×`, `tg128@d0` `1.013×`, `pp8k@d0` `1.233×`, `pp16k@d0` `1.185×`,
+       `pp512@d16k` `1.223×`, `pp4k@d16k` `1.133×`, `pp16@d16k` `1.267×`,
+       `tg256@d16k` `1.006×`, `pg2048,256@d16k` `1.042×`) and 4 lagging
+       (`pp4@d4k` `0.774×`, `pp2@d16k` `0.659×`, `pp4@d16k` `0.833×`, `pp8@d16k`
+       `0.959×`).
+     - `gpt-oss-20b` (`MXFP4`): 18 lagging (`0.123×`–`0.865×`; `pp512@d0`
+       `0.458×`, `tg128@d0` `0.687×`, `pp4k@d16k` `0.123×`, `pg2048,256@d16k`
+       `0.247×`).
+   - Remaining architectures' real-file sweeps and verification checks stay
+     open.
 3. **Post-perf gap-closing optimization plans:** audit every lagging model and
    shape (`infr/llama < 1.0`), profile bottlenecks with `INFR_PROF_OPS=1`, and
    create targeted follow-up optimization plans for the slow kernels/ops.
+   - Opened backlog items from `gpt-oss-20b` `INFR_PROF_OPS=1` profiles:
+     [`gpt-oss-deep-prefill-mrows-cliff`](../backlog/gpt-oss-deep-prefill-mrows-cliff.md)
+     (`pp4k@d16k`: `attn_partial_mrows_c256_g4_bda` 83.86% of GPU time,
+     7.62s/9.09s, 158.8ms/ea × 48 dispatches instead of FlashAttention on
+     `head_dim = 64` + `sinks` + `ubatch = 1024`) and
+     [`mxfp4-moe-vulkan-speed`](../backlog/mxfp4-moe-vulkan-speed.md)
+     (`pp512@d0`: `expert_gateup` 52.7% + `expert_down` 27.3% = 80.0%, 2.2ms/ea;
+     `tg128@d0`: `native_idm_mxfp4` 50.4%, 37.9us/ea, no multi-SG `MXFP4`
+     id-GEMV yet).

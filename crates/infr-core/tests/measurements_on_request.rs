@@ -180,6 +180,11 @@ const KEPT: &[(&str, &str, &str)] = &[
         "the Metal gate's numbers, run by name",
     ),
     (
+        "infr-llama/tests/synthetic_deepseek2/mistral3_vulkan.rs",
+        "gpu_synthetic_mistral3_straddling_chunk_matches_one_row_at_a_time",
+        "a parity check",
+    ),
+    (
         "infr-llama/tests/synthetic_deepseek2/mistral_large3.rs",
         "gpu_synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time",
         "a parity check",

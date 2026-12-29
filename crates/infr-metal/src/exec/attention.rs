@@ -93,14 +93,30 @@ impl MetalBackend {
                  uint element index"
             )));
         };
+        let pos = match (r.dynpos, rows) {
+            (Some(dp), 1) => dp,
+            _ => pos,
+        };
         let bx = self.ensure_device(r, x)?;
         let bd = self.dev_dst(r, dst, total)?;
-        let pso = self.pipelines.get("attn_temp_f32")?;
         let mut p = Vec::with_capacity(24);
         for w in [n, total32, pos, floor_scale, scale.to_bits(), offset] {
             p.extend_from_slice(&w.to_ne_bytes());
         }
-        self.encode_w(r, &pso, &[bx.as_ref(), bd.as_ref()], 1 << 1, &p, total);
+        if let Some(posbuf) = r.posbuf.clone() {
+            let pso = self.pipelines.get("attn_temp_f32_dyn")?;
+            self.encode_w(
+                r,
+                &pso,
+                &[bx.as_ref(), &posbuf, bd.as_ref()],
+                1 << 2,
+                &p,
+                total,
+            );
+        } else {
+            let pso = self.pipelines.get("attn_temp_f32")?;
+            self.encode_w(r, &pso, &[bx.as_ref(), bd.as_ref()], 1 << 1, &p, total);
+        }
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
     }

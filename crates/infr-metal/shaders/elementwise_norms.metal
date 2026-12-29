@@ -90,14 +90,28 @@ kernel void hadamard_f32(device const float* x     [[buffer(0)]],
 // `total = rows*n` elements. The quotient is an integer division (see the op's doc); a quotient
 // of 0 is the factor 1 exactly, written out rather than left to `log(1.0f)` being exactly 0.
 struct AttnTempParams { uint n; uint total; uint pos; uint floor_scale; float scale; uint offset; };
+inline void attn_temp_f32_body(device const float* x,
+                               device float* dst,
+                               constant AttnTempParams& p,
+                               uint pos_val,
+                               uint gid) {
+    if (gid >= p.total) return;
+    uint k = (pos_val + gid / p.n + p.offset) / p.floor_scale;
+    float t = k == 0u ? 1.0f : log(float(k) + 1.0f) * p.scale + 1.0f;
+    dst[gid] = x[gid] * t;
+}
 kernel void attn_temp_f32(device const float* x   [[buffer(0)]],
                           device float*       dst [[buffer(1)]],
                           constant AttnTempParams& p [[buffer(2)]],
                           uint gid [[thread_position_in_grid]]) {
-    if (gid >= p.total) return;
-    uint k = (p.pos + gid / p.n + p.offset) / p.floor_scale;
-    float t = k == 0u ? 1.0f : log(float(k) + 1.0f) * p.scale + 1.0f;
-    dst[gid] = x[gid] * t;
+    attn_temp_f32_body(x, dst, p, p.pos, gid);
+}
+kernel void attn_temp_f32_dyn(device const float* x    [[buffer(0)]],
+                              device const int*   posb [[buffer(1)]],
+                              device float*       dst  [[buffer(2)]],
+                              constant AttnTempParams& p [[buffer(3)]],
+                              uint gid [[thread_position_in_grid]]) {
+    attn_temp_f32_body(x, dst, p, (uint)posb[0], gid);
 }
 
 // LFM3 attention output gate (Op::HeadGate): one sigmoid per (row, head), `g` holding one logit
@@ -380,10 +394,11 @@ kernel void layernorm_f32(device const float* x   [[buffer(0)]],
 // (vocab) is large. NOTE: unlike the rest of this backend, this kernel is UNVERIFIED on real
 // Metal hardware (added blind, following the CPU/Vulkan implementations — see infr-vulkan's
 // `softmax.comp` for the sibling shader this mirrors).
-struct SoftmaxParams { uint rows; uint dim; float scale; };
-kernel void softmax_wide_f32(device const float* x   [[buffer(0)]],
-                             device float*       dst [[buffer(1)]],
-                             constant SoftmaxParams& p [[buffer(2)]],
+struct SoftmaxParams { uint rows; uint dim; float scale; uint has_scale_buf; };
+kernel void softmax_wide_f32(device const float* x         [[buffer(0)]],
+                             device const float* scale_buf [[buffer(1)]],
+                             device float*       dst       [[buffer(2)]],
+                             constant SoftmaxParams& p     [[buffer(3)]],
                              uint tid  [[thread_position_in_threadgroup]],
                              uint row  [[threadgroup_position_in_grid]],
                              uint sg   [[simdgroup_index_in_threadgroup]],
@@ -391,11 +406,12 @@ kernel void softmax_wide_f32(device const float* x   [[buffer(0)]],
     threadgroup float red[8];
     if (row >= p.rows) return;
     uint base = row * p.dim;
+    float sc = (p.has_scale_buf != 0u) ? scale_buf[0] : p.scale;
 
     // row max (numerically stable exp)
     float m = -INFINITY;
     for (uint i = tid; i < p.dim; i += 256u) {
-        m = max(m, x[base + i] * p.scale);
+        m = max(m, x[base + i] * sc);
     }
     m = simd_max(m);
     if (lane == 0u) red[sg] = m;
@@ -404,10 +420,10 @@ kernel void softmax_wide_f32(device const float* x   [[buffer(0)]],
                    max(max(red[4], red[5]), max(red[6], red[7])));
     threadgroup_barrier(mem_flags::mem_threadgroup); // every thread read `red[]` before it's reused
 
-    // row sum of exp(x*scale - m0)
+    // row sum of exp(x*sc - m0)
     float s = 0.0f;
     for (uint i = tid; i < p.dim; i += 256u) {
-        s += exp(x[base + i] * p.scale - m0);
+        s += exp(x[base + i] * sc - m0);
     }
     s = simd_sum(s);
     if (lane == 0u) red[sg] = s;
@@ -416,12 +432,12 @@ kernel void softmax_wide_f32(device const float* x   [[buffer(0)]],
     float inv = 1.0f / tot;
 
     for (uint i = tid; i < p.dim; i += 256u) {
-        dst[base + i] = exp(x[base + i] * p.scale - m0) * inv;
+        dst[base + i] = exp(x[base + i] * sc - m0) * inv;
     }
 }
 
 // per-head RMSNorm: one SIMD group (32 lanes) per (row, head), weight indexed within head_dim.
-struct QkNormParams { uint rows; uint n_head; uint head_dim; float eps; };
+struct QkNormParams { uint rows; uint n_head; uint head_dim; float eps; uint x_stride; };
 kernel void qknorm_f32(device const float* x   [[buffer(0)]],
                        device const float* w   [[buffer(1)]],
                        device float*       dst [[buffer(2)]],
@@ -430,12 +446,17 @@ kernel void qknorm_f32(device const float* x   [[buffer(0)]],
                        uint lane [[thread_index_in_simdgroup]]) {
     uint grp = gid / 32u;
     if (grp >= p.rows * p.n_head) return;
-    uint base = grp * p.head_dim;
+    uint r = grp / p.n_head;
+    uint h = grp - r * p.n_head;
+    uint dbase = grp * p.head_dim;
+    ulong xbase = (p.x_stride > 0u)
+        ? ((ulong)r * p.x_stride + (ulong)h * (p.x_stride / p.n_head))
+        : (ulong)dbase;
     float ss = 0.0f;
-    for (uint i = lane; i < p.head_dim; i += 32u) { float v = x[base + i]; ss += v * v; }
+    for (uint i = lane; i < p.head_dim; i += 32u) { float v = x[xbase + i]; ss += v * v; }
     ss = simd_sum(ss) / (float)p.head_dim;
     float s = 1.0f / sqrt(ss + p.eps);
-    for (uint i = lane; i < p.head_dim; i += 32u) dst[base + i] = x[base + i] * s * w[i];
+    for (uint i = lane; i < p.head_dim; i += 32u) dst[dbase + i] = x[xbase + i] * s * w[i];
 }
 
 // WEIGHTLESS per-head RMSNorm (Op::QkNorm { weight: None }) — deepseek4's bare per-head
@@ -450,12 +471,17 @@ kernel void qknorm_nw_f32(device const float* x   [[buffer(0)]],
                           uint lane [[thread_index_in_simdgroup]]) {
     uint grp = gid / 32u;
     if (grp >= p.rows * p.n_head) return;
-    uint base = grp * p.head_dim;
+    uint r = grp / p.n_head;
+    uint h = grp - r * p.n_head;
+    uint dbase = grp * p.head_dim;
+    ulong xbase = (p.x_stride > 0u)
+        ? ((ulong)r * p.x_stride + (ulong)h * (p.x_stride / p.n_head))
+        : (ulong)dbase;
     float ss = 0.0f;
-    for (uint i = lane; i < p.head_dim; i += 32u) { float v = x[base + i]; ss += v * v; }
+    for (uint i = lane; i < p.head_dim; i += 32u) { float v = x[xbase + i]; ss += v * v; }
     ss = simd_sum(ss) / (float)p.head_dim;
     float s = 1.0f / sqrt(ss + p.eps);
-    for (uint i = lane; i < p.head_dim; i += 32u) dst[base + i] = x[base + i] * s;
+    for (uint i = lane; i < p.head_dim; i += 32u) dst[dbase + i] = x[xbase + i] * s;
 }
 
 // Qwen3.5 DeltaNet output normalization: per-head RMSNorm followed by an elementwise SiLU gate.
@@ -1312,20 +1338,152 @@ kernel void compress_pool_f32(device const float* values [[buffer(0)]],
 //   dst[r, h, d] = x[r, h, d] * (s[h] * ln(pos + r + 1) + b[h])
 // In-place safe (each thread reads `x[gid]` before writing `dst[gid]`).
 struct SsmaxParams { uint n_head; uint head_dim; uint total; uint pos; };
+inline void ssmax_f32_body(device const float* x,
+                           device const float* s,
+                           device const float* b,
+                           device float* dst,
+                           constant SsmaxParams& p,
+                           uint pos_val,
+                           uint gid) {
+    if (gid >= p.total) return;
+    uint rh = gid / p.head_dim;
+    uint r = rh / p.n_head;
+    uint h = rh - r * p.n_head;
+    uint pos_r = pos_val + r;
+    float log_p1 = (pos_r == 0u) ? 0.0f : log((float)(pos_r + 1u));
+    float factor = s[h] * log_p1 + b[h];
+    dst[gid] = x[gid] * factor;
+}
 kernel void ssmax_f32(device const float* x   [[buffer(0)]],
                       device const float* s   [[buffer(1)]],
                       device const float* b   [[buffer(2)]],
                       device float*       dst [[buffer(3)]],
                       constant SsmaxParams& p [[buffer(4)]],
                       uint gid [[thread_position_in_grid]]) {
-    if (gid >= p.total) return;
-    uint rh = gid / p.head_dim;
-    uint r = rh / p.n_head;
-    uint h = rh - r * p.n_head;
-    uint pos_r = p.pos + r;
-    float log_p1 = (pos_r == 0u) ? 0.0f : log((float)(pos_r + 1u));
-    float factor = s[h] * log_p1 + b[h];
-    dst[gid] = x[gid] * factor;
+    ssmax_f32_body(x, s, b, dst, p, p.pos, gid);
+}
+kernel void ssmax_f32_dyn(device const float* x    [[buffer(0)]],
+                          device const float* s    [[buffer(1)]],
+                          device const float* b    [[buffer(2)]],
+                          device const int*   posb [[buffer(3)]],
+                          device float*       dst  [[buffer(4)]],
+                          constant SsmaxParams& p  [[buffer(5)]],
+                          uint gid [[thread_position_in_grid]]) {
+    ssmax_f32_body(x, s, b, dst, p, (uint)posb[0], gid);
+}
+
+// On-device repetition, presence, and frequency penalties (`Op::Penalties`): patches `logits` in
+// place from `hist` using zero-initialized `[vocab]` scratch `state` (sparse-cleared back to 0).
+struct PenaltiesParams {
+    uint vocab;
+    uint prompt_len;
+    uint seed_len;
+    uint last_n;
+    float repeat;
+    float presence;
+    float frequency;
+    uint pos;
+};
+inline float penalties_clamp_finite(float orig, float updated) {
+    if (!isinf(orig) && !isnan(orig)) {
+        float f32_max = as_type<float>(0x7F7FFFFFu);
+        return clamp(updated, -f32_max, f32_max);
+    }
+    return updated;
+}
+inline void penalties_f32_body(device const uint*   hist,
+                               device float*        logits,
+                               device atomic_uint*  state,
+                               constant PenaltiesParams& p,
+                               uint pos_val,
+                               uint tid,
+                               uint ntgr) {
+    uint ntg = min(ntgr, 256u);
+    if (p.prompt_len == 0u || pos_val + 1u < p.prompt_len) {
+        return;
+    }
+    uint cursor = p.seed_len + (pos_val - (p.prompt_len - 1u));
+    bool do_repeat = (p.repeat != 1.0f) && (p.last_n > 0u);
+    bool do_pf = (p.presence != 0.0f) || (p.frequency != 0.0f);
+    if (!do_repeat && !do_pf) {
+        return;
+    }
+    uint win_lo = (cursor > p.last_n) ? (cursor - p.last_n) : 0u;
+    uint scan_lo = do_repeat
+        ? (do_pf ? min(win_lo, p.seed_len) : win_lo)
+        : p.seed_len;
+    if (scan_lo >= cursor) {
+        return;
+    }
+
+    for (uint i = scan_lo + tid; i < cursor; i += ntg) {
+        uint t = hist[i];
+        if (t >= p.vocab) {
+            continue;
+        }
+        if (do_repeat && i >= win_lo) {
+            atomic_fetch_or_explicit(&state[t], 0x80000000u, memory_order_relaxed);
+        }
+        if (do_pf && i >= p.seed_len) {
+            atomic_fetch_add_explicit(&state[t], 1u, memory_order_relaxed);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+
+    for (uint i = scan_lo + tid; i < cursor; i += ntg) {
+        uint t = hist[i];
+        if (t >= p.vocab) {
+            continue;
+        }
+        uint s = atomic_exchange_explicit(&state[t], 0u, memory_order_relaxed);
+        if (s == 0u) {
+            continue;
+        }
+        float l = logits[t];
+        if ((s & 0x80000000u) != 0u) {
+            float scaled = (l > 0.0f) ? (l / p.repeat) : (l * p.repeat);
+            l = penalties_clamp_finite(l, scaled);
+        }
+        uint g = s & 0x7FFFFFFFu;
+        if (g > 0u) {
+            float shifted = l - (p.presence + p.frequency * float(g));
+            l = penalties_clamp_finite(l, shifted);
+        }
+        logits[t] = l;
+    }
+}
+kernel void penalties_f32(device const uint*  hist   [[buffer(0)]],
+                          device float*       logits [[buffer(1)]],
+                          device atomic_uint* state  [[buffer(2)]],
+                          constant PenaltiesParams& p [[buffer(3)]],
+                          uint tid  [[thread_position_in_threadgroup]],
+                          uint ntgr [[threads_per_threadgroup]]) {
+    penalties_f32_body(hist, logits, state, p, p.pos, tid, ntgr);
+}
+kernel void penalties_f32_dyn(device const uint*  hist   [[buffer(0)]],
+                              device const int*   posb   [[buffer(1)]],
+                              device float*       logits [[buffer(2)]],
+                              device atomic_uint* state  [[buffer(3)]],
+                              constant PenaltiesParams& p [[buffer(4)]],
+                              uint tid  [[thread_position_in_threadgroup]],
+                              uint ntgr [[threads_per_threadgroup]]) {
+    penalties_f32_body(hist, logits, state, p, (uint)posb[0], tid, ntgr);
+}
+
+// Chained-decode history log: writes the sampled token ID into `hist` at the live cursor so
+// subsequent chained decode steps observe earlier tokens without a host round-trip.
+struct HistLogParams { uint prompt_len; uint seed_len; uint hist_len; };
+kernel void hist_log_f32(device const int*  posb [[buffer(0)]],
+                         device const uint* id   [[buffer(1)]],
+                         device uint*       hist [[buffer(2)]],
+                         constant HistLogParams& p [[buffer(3)]]) {
+    uint pos = (uint)posb[0];
+    if (p.prompt_len > 0u && pos + 1u >= p.prompt_len) {
+        uint idx = p.seed_len + (pos - (p.prompt_len - 1u));
+        if (idx < p.hist_len) {
+            hist[idx] = id[0];
+        }
+    }
 }
 
 // Cross-layer residual attention (`Op::AttnRes`, Kimi-K3 / Kimi-K3.1 / Zonos3): one threadgroup

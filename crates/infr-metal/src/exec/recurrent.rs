@@ -336,7 +336,7 @@ impl MetalBackend {
             head_v,
             eps,
             grouped_heads,
-            src_stride: _,
+            src_stride,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::DeltaNet` here");
@@ -349,6 +349,28 @@ impl MetalBackend {
             head_k as usize,
             head_v as usize,
         );
+        if src_stride > 0 {
+            let need_row = n_khead
+                .checked_mul(head_k)
+                .and_then(|v| v.checked_mul(2))
+                .and_then(|v| n_vhead.checked_mul(head_v).and_then(|vv| v.checked_add(vv)))
+                .ok_or_else(|| {
+                    Error::Backend(format!(
+                        "metal Op::DeltaNet: strided row size overflow (n_khead={nk}, head_k={kd}, n_vhead={nv}, head_v={vd})"
+                    ))
+                })?;
+            let need_total = rows.checked_mul(src_stride).ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::DeltaNet: strided q/k/v buffer overflow ({rr} x {src_stride})"
+                ))
+            })?;
+            if src_stride < need_row || g.desc(q).numel() < need_total as usize {
+                return Err(Error::Backend(format!(
+                    "metal Op::DeltaNet: strided q/k/v buffer too small (len {}, need {need_total} with stride {src_stride} >= {need_row})",
+                    g.desc(q).numel()
+                )));
+            }
+        }
         // Device path: one SIMDGROUP per (value-dim, head) — 32 lanes split the k-dim
         // (kd/32 state entries per lane, register-resident for the whole chunk), so the
         // row scan needs only simd_sums; 4 simdgroups share a threadgroup for occupancy
@@ -403,8 +425,16 @@ impl MetalBackend {
             });
             if fits {
                 let bq = self.ensure_device(r, q)?;
-                let bk = self.ensure_device(r, k)?;
-                let bv = self.ensure_device(r, v)?;
+                let bk = if src_stride > 0 {
+                    bq.clone()
+                } else {
+                    self.ensure_device(r, k)?
+                };
+                let bv = if src_stride > 0 {
+                    bq.clone()
+                } else {
+                    self.ensure_device(r, v)?
+                };
                 let bb = self.ensure_device(r, b)?;
                 let ba = self.ensure_device(r, a)?;
                 let bac = self.weight_buf(a_coef, CacheUse::NonLinear, g, bindings)?;
@@ -435,6 +465,7 @@ impl MetalBackend {
                 p.extend_from_slice(&(vd as u32).to_ne_bytes());
                 p.extend_from_slice(&eps.to_ne_bytes());
                 p.extend_from_slice(&u32::from(grouped_heads).to_ne_bytes());
+                p.extend_from_slice(&src_stride.to_ne_bytes());
                 if gate_prep {
                     let gpso = self.pipelines.get("deltanet_gates_f32")?;
                     let mut gp = (rr as u32).to_ne_bytes().to_vec();
@@ -460,6 +491,7 @@ impl MetalBackend {
                     np.extend_from_slice(&(nk as u32).to_ne_bytes());
                     np.extend_from_slice(&(kd as u32).to_ne_bytes());
                     np.extend_from_slice(&eps.to_ne_bytes());
+                    np.extend_from_slice(&src_stride.to_ne_bytes());
                     self.encode_tg_w(
                         r,
                         &npso,
@@ -494,12 +526,33 @@ impl MetalBackend {
                 return Ok(());
             }
         }
-        for id in [q, k, v, b, a, state] {
+        for id in [q, b, a, state] {
             self.ensure_host(r, g, id)?;
         }
-        let qf = r.vals[q.0 as usize].clone(); // [rows, nk*kd]
-        let kf = r.vals[k.0 as usize].clone();
-        let vf = r.vals[v.0 as usize].clone(); // [rows, nv*vd]
+        let (qf, kf, vf) = if src_stride > 0 {
+            let stride = src_stride as usize;
+            let raw = &r.vals[q.0 as usize];
+            let mut qv = vec![0f32; rr * nk * kd];
+            let mut kv = vec![0f32; rr * nk * kd];
+            let mut vv = vec![0f32; rr * nv * vd];
+            for t in 0..rr {
+                let row = t * stride;
+                qv[t * nk * kd..(t + 1) * nk * kd].copy_from_slice(&raw[row..row + nk * kd]);
+                kv[t * nk * kd..(t + 1) * nk * kd]
+                    .copy_from_slice(&raw[row + nk * kd..row + 2 * nk * kd]);
+                vv[t * nv * vd..(t + 1) * nv * vd]
+                    .copy_from_slice(&raw[row + 2 * nk * kd..row + 2 * nk * kd + nv * vd]);
+            }
+            (qv, kv, vv)
+        } else {
+            self.ensure_host(r, g, k)?;
+            self.ensure_host(r, g, v)?;
+            (
+                r.vals[q.0 as usize].clone(),
+                r.vals[k.0 as usize].clone(),
+                r.vals[v.0 as usize].clone(),
+            )
+        };
         let bf = r.vals[b.0 as usize].clone(); // [rows, nv]
         let af = r.vals[a.0 as usize].clone();
         let acoef = self.weight_host(a_coef, g, bindings)?;

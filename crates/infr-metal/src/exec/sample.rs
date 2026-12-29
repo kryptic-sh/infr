@@ -236,12 +236,91 @@ impl MetalBackend {
         Ok(())
     }
 
-    pub(super) fn penalties(&self) -> Result<()> {
-        Err(Error::Unsupported(
-            "metal backend: Op::Penalties not implemented (gpu_penalties capability is \
-             false; penalized requests use the host sampling path on Metal)"
-                .into(),
-        ))
+    pub(super) fn penalties(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::Penalties {
+            x,
+            hist,
+            state,
+            n,
+            prompt_len,
+            seed_len,
+            last_n,
+            repeat,
+            presence,
+            frequency,
+            pos,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::Penalties` here");
+        };
+        let pos = r.dynpos.unwrap_or(pos);
+        if g.desc(state).numel() < n as usize {
+            return Err(Error::Backend(format!(
+                "metal Op::Penalties: state len {} < vocab {n}",
+                g.desc(state).numel()
+            )));
+        }
+        if r.posbuf.is_none() && prompt_len > 0 && pos + 1 >= prompt_len {
+            let cursor = (seed_len + (pos - (prompt_len - 1))) as usize;
+            if g.desc(hist).numel() < cursor {
+                return Err(Error::Backend(format!(
+                    "metal Op::Penalties: hist len {} < cursor {cursor}",
+                    g.desc(hist).numel()
+                )));
+            }
+        }
+        let bx = self.ensure_device(r, x)?;
+        let bh = self.ensure_device_i32(r, g, bindings, hist)?;
+        let bs = metal_buf(
+            bindings
+                .get(state)
+                .ok_or_else(|| Error::Backend("metal Op::Penalties: unbound state".into()))?,
+        );
+        let mut p = Vec::with_capacity(32);
+        for w in [
+            n,
+            prompt_len,
+            seed_len,
+            last_n,
+            repeat.to_bits(),
+            presence.to_bits(),
+            frequency.to_bits(),
+            pos,
+        ] {
+            p.extend_from_slice(&w.to_ne_bytes());
+        }
+        if let Some(posbuf) = r.posbuf.clone() {
+            let pso = self.pipelines.get("penalties_f32_dyn")?;
+            let tgw = 256
+                .min(pso.max_total_threads_per_threadgroup() as usize)
+                .max(1);
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[bh.as_ref(), &posbuf, bx.as_ref(), &bs.raw],
+                (1 << 2) | (1 << 3),
+                &p,
+                tgw,
+                tgw,
+            );
+        } else {
+            let pso = self.pipelines.get("penalties_f32")?;
+            let tgw = 256
+                .min(pso.max_total_threads_per_threadgroup() as usize)
+                .max(1);
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[bh.as_ref(), bx.as_ref(), &bs.raw],
+                (1 << 1) | (1 << 2),
+                &p,
+                tgw,
+                tgw,
+            );
+        }
+        r.loc[x.0 as usize] = Loc::Device;
+        Ok(())
     }
 
     pub(super) fn argmax_prob(&self) -> Result<()> {

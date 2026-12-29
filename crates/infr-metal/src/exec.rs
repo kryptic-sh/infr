@@ -259,10 +259,14 @@ fn op_name(op: &Op) -> &'static str {
 /// position-consuming arms. Single-execute callers bind positions equal to the baked value, so
 /// this is the identity for them; the seam's replay loop is where they differ.
 fn live_position(g: &infr_core::graph::Graph, bindings: &Bindings) -> Option<i32> {
-    let decode_shaped = g
-        .ops
-        .iter()
-        .any(|op| matches!(op, Op::Attention { rows: 1, .. }));
+    let decode_shaped = g.ops.iter().any(|op| {
+        matches!(
+            op,
+            Op::Attention { rows: 1, .. }
+                | Op::Mla { rows: 1, .. }
+                | Op::MsaAttention { rows: 1, .. }
+        )
+    });
     if !decode_shaped {
         return None;
     }
@@ -551,7 +555,7 @@ impl MetalBackend {
             Op::Hadamard { .. } | Op::HadamardPerm { .. } => self.hadamard(cx, op),
             Op::AttnTemp { .. } => self.attn_temp(cx, op),
             Op::Softcap { .. } => self.softcap(cx, op),
-            Op::Penalties { .. } => self.penalties(),
+            Op::Penalties { .. } => self.penalties(cx, op),
             Op::Sample { .. } => self.sample(cx, op),
             Op::EbSample { .. } => self.eb_sample(cx, op),
             Op::EmbedGather { .. } => self.embed_gather(cx, op),

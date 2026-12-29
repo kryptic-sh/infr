@@ -1201,6 +1201,8 @@ static inline void mla_f16kv_one(device const float* q,
                                  device const float* wv_b,
                                  device float*       dst,
                                  constant MlaParams& p,
+                                 uint pos_val,
+                                 uint kv_len_val,
                                  uint gid,
                                  bool has_ff,
                                  device const float* ff,
@@ -1210,7 +1212,7 @@ static inline void mla_f16kv_one(device const float* q,
     if (gid >= p.rows * p.n_head) return;
     uint tok = gid / p.n_head;
     uint h = gid % p.n_head;
-    uint abs_pos = p.pos + tok;
+    uint abs_pos = pos_val + tok;
     uint key_len = p.kv_lora_rank + p.qk_rope_dim;
 
     // ── Load q for this head ──
@@ -1255,7 +1257,7 @@ static inline void mla_f16kv_one(device const float* q,
     if (p.mask_type == 0u) {
         // Causal
         lo = 0u;
-        hi = min(abs_pos + 1u, p.kv_len);
+        hi = min(abs_pos + 1u, kv_len_val);
         if (p.window > 0u && abs_pos + 1u > p.window) {
             lo = abs_pos + 1u - p.window;
         }
@@ -1268,10 +1270,10 @@ static inline void mla_f16kv_one(device const float* q,
         // The clamp is not cosmetic: `n_keys = hi - lo` is unsigned, so a `canvas_lo` past `kv_len`
         // would wrap to ~4e9 and the score loop would read gigabytes past the cache. Clamping to
         // `kv_len` makes that an empty span (the zero-output path below) instead.
-        lo = min(p.canvas_lo, p.kv_len);
-        hi = p.kv_len;
+        lo = min(p.canvas_lo, kv_len_val);
+        hi = kv_len_val;
     }
-    hi = min(hi, p.kv_len);
+    hi = min(hi, kv_len_val);
     uint n_keys = hi - lo;
     uint d_off = gid * p.v_head_dim;
     if (n_keys == 0u) {
@@ -1283,7 +1285,7 @@ static inline void mla_f16kv_one(device const float* q,
     }
 
     // ── Pass 1: compute scores, find max ──
-    uint cap = (p.cache_cap_rows > 0u) ? p.cache_cap_rows : p.kv_len;
+    uint cap = (p.cache_cap_rows > 0u) ? p.cache_cap_rows : kv_len_val;
     float lmax = -INFINITY;
     for (uint jj = 0u; jj < n_keys; jj++) {
         uint jr = (lo + jj) % cap;
@@ -1293,7 +1295,7 @@ static inline void mla_f16kv_one(device const float* q,
             d += q_full[di] * (float)k_cache[jr * key_len + di];
         }
         d *= p.scale;
-        if (has_bias) d += kbias[tok * p.kv_len + (lo + jj)];
+        if (has_bias) d += kbias[tok * kv_len_val + (lo + jj)];
         lmax = max(lmax, d);
     }
     if (p.has_sinks != 0u) {
@@ -1317,7 +1319,7 @@ static inline void mla_f16kv_one(device const float* q,
             d += q_full[di] * (float)k_cache[jr * key_len + di];
         }
         d *= p.scale;
-        if (has_bias) d += kbias[tok * p.kv_len + (lo + jj)];
+        if (has_bias) d += kbias[tok * kv_len_val + (lo + jj)];
         float pr = exp(d - lmax);
         sumw += pr;
         // V = first kv_lora_rank columns of K[jr]
@@ -1357,7 +1359,19 @@ kernel void mla_f16kv(device const float* q       [[buffer(0)]],
                       device const float* sinks   [[buffer(5)]],
                       constant MlaParams& p       [[buffer(6)]],
                       uint gid [[thread_position_in_grid]]) {
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, gid, false, nullptr, false, nullptr, sinks);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, p.pos, p.kv_len, gid, false, nullptr, false, nullptr, sinks);
+}
+kernel void mla_f16kv_dyn(device const float* q       [[buffer(0)]],
+                          device const half*  k_cache [[buffer(1)]],
+                          device const float* wk_b    [[buffer(2)]],
+                          device const float* wv_b    [[buffer(3)]],
+                          device float*       dst     [[buffer(4)]],
+                          device const float* sinks   [[buffer(5)]],
+                          device const int*   posb    [[buffer(6)]],
+                          constant MlaParams& p       [[buffer(7)]],
+                          uint gid [[thread_position_in_grid]]) {
+    uint pv = (uint)posb[0];
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, pv, pv + 1u, gid, false, nullptr, false, nullptr, sinks);
 }
 
 // YaRN freq_factors twin (DeepSeek V2+ `rope.scaling.type == "yarn"`): the internal q_pe rope
@@ -1373,7 +1387,20 @@ kernel void mla_f16kv_ff(device const float* q       [[buffer(0)]],
                          device const float* sinks   [[buffer(6)]],
                          constant MlaParams& p       [[buffer(7)]],
                          uint gid [[thread_position_in_grid]]) {
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, gid, true, ff, false, nullptr, sinks);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, p.pos, p.kv_len, gid, true, ff, false, nullptr, sinks);
+}
+kernel void mla_f16kv_ff_dyn(device const float* q       [[buffer(0)]],
+                             device const half*  k_cache [[buffer(1)]],
+                             device const float* wk_b    [[buffer(2)]],
+                             device const float* wv_b    [[buffer(3)]],
+                             device float*       dst     [[buffer(4)]],
+                             device const float* ff      [[buffer(5)]],
+                             device const float* sinks   [[buffer(6)]],
+                             device const int*   posb    [[buffer(7)]],
+                             constant MlaParams& p       [[buffer(8)]],
+                             uint gid [[thread_position_in_grid]]) {
+    uint pv = (uint)posb[0];
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, pv, pv + 1u, gid, true, ff, false, nullptr, sinks);
 }
 
 // deepseek32 without YaRN: the additive top-k score mask at buffer(5) (Vulkan's `mla_bias`).
@@ -1386,7 +1413,20 @@ kernel void mla_f16kv_bias(device const float* q       [[buffer(0)]],
                            device const float* sinks   [[buffer(6)]],
                            constant MlaParams& p       [[buffer(7)]],
                            uint gid [[thread_position_in_grid]]) {
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, gid, false, nullptr, true, kbias, sinks);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, p.pos, p.kv_len, gid, false, nullptr, true, kbias, sinks);
+}
+kernel void mla_f16kv_bias_dyn(device const float* q       [[buffer(0)]],
+                               device const half*  k_cache [[buffer(1)]],
+                               device const float* wk_b    [[buffer(2)]],
+                               device const float* wv_b    [[buffer(3)]],
+                               device float*       dst     [[buffer(4)]],
+                               device const float* kbias   [[buffer(5)]],
+                               device const float* sinks   [[buffer(6)]],
+                               device const int*   posb    [[buffer(7)]],
+                               constant MlaParams& p       [[buffer(8)]],
+                               uint gid [[thread_position_in_grid]]) {
+    uint pv = (uint)posb[0];
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, pv, pv + 1u, gid, false, nullptr, true, kbias, sinks);
 }
 
 // deepseek32's production shape: YaRN divisors AND the top-k mask (Vulkan's `mla_ff_bias`).
@@ -1400,7 +1440,21 @@ kernel void mla_f16kv_ff_bias(device const float* q       [[buffer(0)]],
                               device const float* sinks   [[buffer(7)]],
                               constant MlaParams& p       [[buffer(8)]],
                               uint gid [[thread_position_in_grid]]) {
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, gid, true, ff, true, kbias, sinks);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, p.pos, p.kv_len, gid, true, ff, true, kbias, sinks);
+}
+kernel void mla_f16kv_ff_bias_dyn(device const float* q       [[buffer(0)]],
+                                  device const half*  k_cache [[buffer(1)]],
+                                  device const float* wk_b    [[buffer(2)]],
+                                  device const float* wv_b    [[buffer(3)]],
+                                  device float*       dst     [[buffer(4)]],
+                                  device const float* ff      [[buffer(5)]],
+                                  device const float* kbias   [[buffer(6)]],
+                                  device const float* sinks   [[buffer(7)]],
+                                  device const int*   posb    [[buffer(8)]],
+                                  constant MlaParams& p       [[buffer(9)]],
+                                  uint gid [[thread_position_in_grid]]) {
+    uint pv = (uint)posb[0];
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, pv, pv + 1u, gid, true, ff, true, kbias, sinks);
 }
 
 // ---- `Op::TopkMask`: expand `Op::LightningIndexer`'s `[rows, top_k]` key (or block) indices into
@@ -1416,31 +1470,34 @@ struct TopkMaskParams {
     uint pos;
     uint select_tail;
 };
-kernel void topk_mask_fill_f32(device float*       dst [[buffer(0)]],
-                               constant TopkMaskParams& p [[buffer(1)]],
-                               uint gid [[thread_position_in_grid]]) {
+static inline void topk_mask_fill_f32_body(device float* dst,
+                                           constant TopkMaskParams& p,
+                                           uint pos_val,
+                                           uint gid) {
     if (gid >= p.rows * p.kv_len) return;
     if (p.block_ratio > 1u && p.select_tail != 0u) {
         uint row = gid / p.kv_len;
         uint j = gid - row * p.kv_len;
         uint n_blocks = p.kv_len / p.block_ratio;
-        uint end = min(p.pos + row + 1u, p.kv_len);
-        uint n_vis = min((p.pos + row + 1u) / p.block_ratio, n_blocks);
+        uint end = min(pos_val + row + 1u, p.kv_len);
+        uint n_vis = min((pos_val + row + 1u) / p.block_ratio, n_blocks);
         uint tail_start = n_vis * p.block_ratio;
         dst[gid] = (j >= tail_start && j < end) ? 0.0f : -INFINITY;
     } else {
         dst[gid] = -INFINITY; // exp(-inf - finite_max) == 0 exactly
     }
 }
-kernel void topk_mask_set_f32(device const uint*  idx [[buffer(0)]],
-                              device float*       dst [[buffer(1)]],
-                              constant TopkMaskParams& p [[buffer(2)]],
-                              uint gid [[thread_position_in_grid]]) {
+static inline void topk_mask_set_f32_body(device const uint* idx,
+                                          device float* dst,
+                                          constant TopkMaskParams& p,
+                                          uint pos_val,
+                                          uint kv_len_lim,
+                                          uint gid) {
     if (p.block_ratio == 1u) {
         if (gid >= p.rows * p.top_k) return;
         uint row = gid / p.top_k;
         uint j = idx[gid];
-        if (j < p.kv_len) {
+        if (j < kv_len_lim) {
             dst[row * p.kv_len + j] = 0.0f;
         }
     } else {
@@ -1451,12 +1508,37 @@ kernel void topk_mask_set_f32(device const uint*  idx [[buffer(0)]],
         uint k = rem / p.block_ratio;
         uint off = rem - k * p.block_ratio;
         uint n_blocks = p.kv_len / p.block_ratio;
-        uint n_vis = min((p.pos + row + 1u) / p.block_ratio, n_blocks);
+        uint n_vis = min((pos_val + row + 1u) / p.block_ratio, n_blocks);
         uint b = idx[row * p.top_k + k];
         if (b < n_vis) {
             dst[row * p.kv_len + b * p.block_ratio + off] = 0.0f;
         }
     }
+}
+kernel void topk_mask_fill_f32(device float*       dst [[buffer(0)]],
+                               constant TopkMaskParams& p [[buffer(1)]],
+                               uint gid [[thread_position_in_grid]]) {
+    topk_mask_fill_f32_body(dst, p, p.pos, gid);
+}
+kernel void topk_mask_fill_f32_dyn(device const int*   posb [[buffer(0)]],
+                                   device float*       dst  [[buffer(1)]],
+                                   constant TopkMaskParams& p [[buffer(2)]],
+                                   uint gid [[thread_position_in_grid]]) {
+    topk_mask_fill_f32_body(dst, p, (uint)posb[0], gid);
+}
+kernel void topk_mask_set_f32(device const uint*  idx [[buffer(0)]],
+                              device float*       dst [[buffer(1)]],
+                              constant TopkMaskParams& p [[buffer(2)]],
+                              uint gid [[thread_position_in_grid]]) {
+    topk_mask_set_f32_body(idx, dst, p, p.pos, p.kv_len, gid);
+}
+kernel void topk_mask_set_f32_dyn(device const uint*  idx  [[buffer(0)]],
+                                  device const int*   posb [[buffer(1)]],
+                                  device float*       dst  [[buffer(2)]],
+                                  constant TopkMaskParams& p [[buffer(3)]],
+                                  uint gid [[thread_position_in_grid]]) {
+    uint pv = (uint)posb[0];
+    topk_mask_set_f32_body(idx, dst, p, pv, min(pv + 1u, p.kv_len), gid);
 }
 
 // ---- DeepSeek V3.2 lightning indexer (`Op::LightningIndexer`) — the top-k KEY SELECTOR that
@@ -1505,36 +1587,28 @@ static inline bool lidx_ranks_above(uint ai, float av, uint bi, float bv, uint h
     return ai < bi;
 }
 
-kernel void lightning_indexer_f16kv(device const float* q       [[buffer(0)]],
-                                    device const half*  k_cache [[buffer(1)]],
-                                    device const float* w       [[buffer(2)]],
-                                    device float*       scores  [[buffer(3)]],
-                                    device uint*        dst     [[buffer(4)]],
-                                    constant LidxParams& p      [[buffer(5)]],
-                                    uint t    [[thread_position_in_threadgroup]],
-                                    uint row  [[threadgroup_position_in_grid]],
-                                    uint ntgr [[threads_per_threadgroup]]) {
-    threadgroup float sval[LIDX_NTHREAD];
-    threadgroup uint  sidx[LIDX_NTHREAD];
-    threadgroup uint  prev_idx;
-    threadgroup float prev_val;
+static inline void lightning_indexer_f16kv_body(device const float* q,
+                                                device const half*  k_cache,
+                                                device const float* w,
+                                                device float*       scores,
+                                                device uint*        dst,
+                                                constant LidxParams& p,
+                                                uint pos_val,
+                                                uint kv_len_val,
+                                                threadgroup float* sval,
+                                                threadgroup uint*  sidx,
+                                                threadgroup uint&  prev_idx,
+                                                threadgroup float& prev_val,
+                                                uint t,
+                                                uint row,
+                                                uint ntgr) {
     if (row >= p.rows) return;
-    // The encoder asks for LIDX_NTHREAD threads but Metal CLAMPS to the pipeline's
-    // maxTotalThreadsPerThreadgroup, so the real width is whatever was launched: stride the key
-    // loop by it and never read a `sval`/`sidx` slot no thread wrote.
     uint ntg = min(ntgr, LIDX_NTHREAD);
-
-    // Causal bound: a key whose block the query has not completed is not eligible (with one
-    // position per key, any key past the query's own position), and only `kv_len` keys are cached.
-    uint hi = min((p.pos + row + 1u) / p.block_ratio, p.kv_len);
+    uint hi = min((pos_val + row + 1u) / p.block_ratio, kv_len_val);
     uint sbase = row * p.kv_len;
 
-    // -- Phase 1: score every key --
-    for (uint j = t; j < p.kv_len; j += ntg) {
+    for (uint j = t; j < kv_len_val; j += ntg) {
         if (j >= hi) {
-            // Ineligible: `lidx_ranks_above` never reads this slot, but it is still initialized —
-            // the scratch is reused across dispatches and a stale NaN here would be read back by
-            // the reduction's `av != bv` on a thread that carried it.
             scores[sbase + j] = 0.0f;
             continue;
         }
@@ -1543,27 +1617,19 @@ kernel void lightning_indexer_f16kv(device const float* q       [[buffer(0)]],
             uint qo = (row * p.n_head + h) * p.head_dim;
             float d = 0.0f;
             for (uint i = 0u; i < p.head_dim; i++) {
-                // Key j is row j: no ring fold (the host rejects cap_rows < kv_len — causal
-                // masking makes position 0 eligible for every query, so a wrapped cache has
-                // already lost it).
                 d += q[qo + i] * (float)k_cache[j * p.head_dim + i];
             }
             acc += (w[row * p.n_head + h] * p.scale) * max(d, 0.0f);
         }
         scores[sbase + j] = acc;
     }
-    // Phase 2 reads slots other threads wrote, so the device stores must be VISIBLE, not merely
-    // retired — hence `mem_device` and not the threadgroup-only flag used inside the rounds.
     threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
 
-    // -- Phase 2: `top_k` selection rounds --
     for (uint k = 0u; k < p.top_k; k++) {
         uint bi = LIDX_INVALID;
         float bv = 0.0f;
-        for (uint j = t; j < p.kv_len; j += ntg) {
+        for (uint j = t; j < kv_len_val; j += ntg) {
             float s = scores[sbase + j];
-            // Already picked: rounds go in descending rank, so anything at or above the previous
-            // winner is spent.
             if (k > 0u && !lidx_ranks_above(prev_idx, prev_val, j, s, hi)) continue;
             if (bi == LIDX_INVALID || lidx_ranks_above(j, s, bi, bv, hi)) { bi = j; bv = s; }
         }
@@ -1583,8 +1649,44 @@ kernel void lightning_indexer_f16kv(device const float* q       [[buffer(0)]],
             prev_idx = sidx[0];
             prev_val = sval[0];
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup); // publish the winner before the next round
+        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
+}
+
+kernel void lightning_indexer_f16kv(device const float* q       [[buffer(0)]],
+                                    device const half*  k_cache [[buffer(1)]],
+                                    device const float* w       [[buffer(2)]],
+                                    device float*       scores  [[buffer(3)]],
+                                    device uint*        dst     [[buffer(4)]],
+                                    constant LidxParams& p      [[buffer(5)]],
+                                    uint t    [[thread_position_in_threadgroup]],
+                                    uint row  [[threadgroup_position_in_grid]],
+                                    uint ntgr [[threads_per_threadgroup]]) {
+    threadgroup float sval[LIDX_NTHREAD];
+    threadgroup uint  sidx[LIDX_NTHREAD];
+    threadgroup uint  prev_idx;
+    threadgroup float prev_val;
+    lightning_indexer_f16kv_body(q, k_cache, w, scores, dst, p, p.pos, p.kv_len, sval, sidx, prev_idx, prev_val, t, row, ntgr);
+}
+
+kernel void lightning_indexer_f16kv_dyn(device const float* q       [[buffer(0)]],
+                                        device const half*  k_cache [[buffer(1)]],
+                                        device const float* w       [[buffer(2)]],
+                                        device float*       scores  [[buffer(3)]],
+                                        device uint*        dst     [[buffer(4)]],
+                                        device const int*   posb    [[buffer(5)]],
+                                        constant LidxParams& p      [[buffer(6)]],
+                                        uint t    [[thread_position_in_threadgroup]],
+                                        uint row  [[threadgroup_position_in_grid]],
+                                        uint ntgr [[threads_per_threadgroup]]) {
+    threadgroup float sval[LIDX_NTHREAD];
+    threadgroup uint  sidx[LIDX_NTHREAD];
+    threadgroup uint  prev_idx;
+    threadgroup float prev_val;
+    uint pv = (uint)posb[0];
+    uint hi_cap = min((pv + 1u) / p.block_ratio, p.kv_len);
+    uint kvl = max(hi_cap, min(p.top_k, p.kv_len));
+    lightning_indexer_f16kv_body(q, k_cache, w, scores, dst, p, pv, kvl, sval, sidx, prev_idx, prev_val, t, row, ntgr);
 }
 
 // ---- Pooled sparse-indexer key builder (`Op::IndexPool`): gathers packed `[value | gate]` f16
@@ -1659,30 +1761,30 @@ static inline bool ips_ranks_above(uint ai, float av, uint bi, float bv) {
     return ai < bi;
 }
 
-kernel void index_pool_select_f32(device const float* q         [[buffer(0)]],
-                                  device const float* k_pooled  [[buffer(1)]],
-                                  device const float* w         [[buffer(2)]],
-                                  device const float* pool_mask [[buffer(3)]],
-                                  device const uint*  pool_idxs [[buffer(4)]],
-                                  device const uint*  tail_idxs [[buffer(5)]],
-                                  device float*       scores    [[buffer(6)]],
-                                  device float*       dst       [[buffer(7)]],
-                                  constant IndexPoolSelectParams& p [[buffer(8)]],
-                                  uint t    [[thread_position_in_threadgroup]],
-                                  uint row  [[threadgroup_position_in_grid]],
-                                  uint ntgr [[threads_per_threadgroup]]) {
-    threadgroup float sval[LIDX_NTHREAD];
-    threadgroup uint  sidx[LIDX_NTHREAD];
-    threadgroup uint  prev_idx;
-    threadgroup float prev_val;
+static inline void index_pool_select_f32_body(device const float* q,
+                                              device const float* k_pooled,
+                                              device const float* w,
+                                              device const float* pool_mask,
+                                              device const uint*  pool_idxs,
+                                              device const uint*  tail_idxs,
+                                              device float*       scores,
+                                              device float*       dst,
+                                              constant IndexPoolSelectParams& p,
+                                              uint pos_val,
+                                              threadgroup float* sval,
+                                              threadgroup uint*  sidx,
+                                              threadgroup uint&  prev_idx,
+                                              threadgroup float& prev_val,
+                                              uint t,
+                                              uint row,
+                                              uint ntgr) {
     if (row >= p.rows) return;
     uint ntg = min(ntgr, LIDX_NTHREAD);
 
     uint sbase = row * p.n_pool;
     uint dbase = row * p.kv_len;
-    uint causal_end = min(p.pos + row + 1u, p.kv_len);
+    uint causal_end = min(pos_val + row + 1u, p.kv_len);
 
-    // Phase 1: score unmasked pools and pre-fill dst row with -inf.
     for (uint pool_i = t; pool_i < p.n_pool; pool_i += ntg) {
         float pm = pool_mask[sbase + pool_i];
         if (isinf(pm) && pm < 0.0f) {
@@ -1706,7 +1808,6 @@ kernel void index_pool_select_f32(device const float* q         [[buffer(0)]],
     }
     threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
 
-    // Phase 2: select top `n_top_pool` pools with score > -inf and expand their cells.
     for (uint k = 0u; k < p.n_top_pool; ++k) {
         uint bi = LIDX_INVALID;
         float bv = -INFINITY;
@@ -1746,7 +1847,6 @@ kernel void index_pool_select_f32(device const float* q         [[buffer(0)]],
         }
     }
 
-    // Phase 3: expand per-row own-pool tail cells under the causal bound.
     if (p.has_tail != 0u) {
         uint tbase = row * p.kpool;
         for (uint m = t; m < p.kpool; m += ntg) {
@@ -1756,6 +1856,51 @@ kernel void index_pool_select_f32(device const float* q         [[buffer(0)]],
             }
         }
     }
+}
+
+kernel void index_pool_select_f32(device const float* q         [[buffer(0)]],
+                                  device const float* k_pooled  [[buffer(1)]],
+                                  device const float* w         [[buffer(2)]],
+                                  device const float* pool_mask [[buffer(3)]],
+                                  device const uint*  pool_idxs [[buffer(4)]],
+                                  device const uint*  tail_idxs [[buffer(5)]],
+                                  device float*       scores    [[buffer(6)]],
+                                  device float*       dst       [[buffer(7)]],
+                                  constant IndexPoolSelectParams& p [[buffer(8)]],
+                                  uint t    [[thread_position_in_threadgroup]],
+                                  uint row  [[threadgroup_position_in_grid]],
+                                  uint ntgr [[threads_per_threadgroup]]) {
+    threadgroup float sval[LIDX_NTHREAD];
+    threadgroup uint  sidx[LIDX_NTHREAD];
+    threadgroup uint  prev_idx;
+    threadgroup float prev_val;
+    index_pool_select_f32_body(
+        q, k_pooled, w, pool_mask, pool_idxs, tail_idxs, scores, dst, p, p.pos,
+        sval, sidx, prev_idx, prev_val, t, row, ntgr
+    );
+}
+
+kernel void index_pool_select_f32_dyn(device const float* q         [[buffer(0)]],
+                                      device const float* k_pooled  [[buffer(1)]],
+                                      device const float* w         [[buffer(2)]],
+                                      device const float* pool_mask [[buffer(3)]],
+                                      device const uint*  pool_idxs [[buffer(4)]],
+                                      device const uint*  tail_idxs [[buffer(5)]],
+                                      device float*       scores    [[buffer(6)]],
+                                      device float*       dst       [[buffer(7)]],
+                                      device const int*   posb      [[buffer(8)]],
+                                      constant IndexPoolSelectParams& p [[buffer(9)]],
+                                      uint t    [[thread_position_in_threadgroup]],
+                                      uint row  [[threadgroup_position_in_grid]],
+                                      uint ntgr [[threads_per_threadgroup]]) {
+    threadgroup float sval[LIDX_NTHREAD];
+    threadgroup uint  sidx[LIDX_NTHREAD];
+    threadgroup uint  prev_idx;
+    threadgroup float prev_val;
+    index_pool_select_f32_body(
+        q, k_pooled, w, pool_mask, pool_idxs, tail_idxs, scores, dst, p, (uint)posb[0],
+        sval, sidx, prev_idx, prev_val, t, row, ntgr
+    );
 }
 
 // ---- DeepSeek V4.1 two-stage candidate-block lightning indexer (`Op::LightningIndexerCand`).
@@ -1798,31 +1943,33 @@ static inline float lidx_score_key(device const float* q,
     return acc;
 }
 
-kernel void lightning_indexer_cand_src_f16kv(device const float* q        [[buffer(0)]],
-                                             device const half*  k_cache  [[buffer(1)]],
-                                             device const float* w        [[buffer(2)]],
-                                             device const uint*  cand_src [[buffer(3)]],
-                                             device float*       scores   [[buffer(4)]],
-                                             device uint*        dst      [[buffer(5)]],
-                                             constant LidxCandParams& p   [[buffer(6)]],
-                                             uint t    [[thread_position_in_threadgroup]],
-                                             uint row  [[threadgroup_position_in_grid]],
-                                             uint ntgr [[threads_per_threadgroup]]) {
-    threadgroup float sval[LIDX_NTHREAD];
-    threadgroup uint  sidx[LIDX_NTHREAD];
-    threadgroup uint  prev_idx;
-    threadgroup float prev_val;
+static inline void lightning_indexer_cand_src_f16kv_body(device const float* q,
+                                                         device const half*  k_cache,
+                                                         device const float* w,
+                                                         device const uint*  cand_src,
+                                                         device float*       scores,
+                                                         device uint*        dst,
+                                                         constant LidxCandParams& p,
+                                                         uint pos_val,
+                                                         uint kv_len_val,
+                                                         threadgroup float* sval,
+                                                         threadgroup uint*  sidx,
+                                                         threadgroup uint&  prev_idx,
+                                                         threadgroup float& prev_val,
+                                                         uint t,
+                                                         uint row,
+                                                         uint ntgr) {
     if (row >= p.rows) return;
     uint ntg = min(ntgr, LIDX_NTHREAD);
-    uint hi = min((p.pos + row + 1u) / p.block_ratio, p.kv_len);
+    uint hi = min((pos_val + row + 1u) / p.block_ratio, kv_len_val);
     ulong sbase = (ulong)row * p.kv_len;
 
-    for (uint j = t; j < p.kv_len; j += ntg) {
+    for (uint j = t; j < kv_len_val; j += ntg) {
         scores[sbase + j] = (j < hi) ? -INFINITY : 0.0f;
     }
     threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
 
-    uint n_blk = (p.kv_len + p.cand_block_size - 1u) / p.cand_block_size;
+    uint n_blk = (kv_len_val + p.cand_block_size - 1u) / p.cand_block_size;
     uint total_cand = p.cand_top_k * p.cand_block_size;
     for (uint idx = t; idx < total_cand; idx += ntg) {
         uint ci = idx / p.cand_block_size;
@@ -1840,7 +1987,7 @@ kernel void lightning_indexer_cand_src_f16kv(device const float* q        [[buff
     for (uint k = 0u; k < p.top_k; k++) {
         uint bi = LIDX_INVALID;
         float bv = 0.0f;
-        for (uint j = t; j < p.kv_len; j += ntg) {
+        for (uint j = t; j < kv_len_val; j += ntg) {
             float s = scores[sbase + j];
             if (k > 0u && !lidx_ranks_above(prev_idx, prev_val, j, s, hi)) continue;
             if (bi == LIDX_INVALID || lidx_ranks_above(j, s, bi, bv, hi)) { bi = j; bv = s; }
@@ -1865,14 +2012,13 @@ kernel void lightning_indexer_cand_src_f16kv(device const float* q        [[buff
     }
 }
 
-kernel void lightning_indexer_cand_dst_f16kv(device const float* q        [[buffer(0)]],
+kernel void lightning_indexer_cand_src_f16kv(device const float* q        [[buffer(0)]],
                                              device const half*  k_cache  [[buffer(1)]],
                                              device const float* w        [[buffer(2)]],
-                                             device float*       scores   [[buffer(3)]],
-                                             device float*       bmax     [[buffer(4)]],
+                                             device const uint*  cand_src [[buffer(3)]],
+                                             device float*       scores   [[buffer(4)]],
                                              device uint*        dst      [[buffer(5)]],
-                                             device uint*        cand_dst [[buffer(6)]],
-                                             constant LidxCandParams& p   [[buffer(7)]],
+                                             constant LidxCandParams& p   [[buffer(6)]],
                                              uint t    [[thread_position_in_threadgroup]],
                                              uint row  [[threadgroup_position_in_grid]],
                                              uint ntgr [[threads_per_threadgroup]]) {
@@ -1880,12 +2026,59 @@ kernel void lightning_indexer_cand_dst_f16kv(device const float* q        [[buff
     threadgroup uint  sidx[LIDX_NTHREAD];
     threadgroup uint  prev_idx;
     threadgroup float prev_val;
+    lightning_indexer_cand_src_f16kv_body(
+        q, k_cache, w, cand_src, scores, dst, p, p.pos, p.kv_len,
+        sval, sidx, prev_idx, prev_val, t, row, ntgr
+    );
+}
+
+kernel void lightning_indexer_cand_src_f16kv_dyn(device const float* q        [[buffer(0)]],
+                                                 device const half*  k_cache  [[buffer(1)]],
+                                                 device const float* w        [[buffer(2)]],
+                                                 device const uint*  cand_src [[buffer(3)]],
+                                                 device float*       scores   [[buffer(4)]],
+                                                 device uint*        dst      [[buffer(5)]],
+                                                 device const int*   posb     [[buffer(6)]],
+                                                 constant LidxCandParams& p   [[buffer(7)]],
+                                                 uint t    [[thread_position_in_threadgroup]],
+                                                 uint row  [[threadgroup_position_in_grid]],
+                                                 uint ntgr [[threads_per_threadgroup]]) {
+    threadgroup float sval[LIDX_NTHREAD];
+    threadgroup uint  sidx[LIDX_NTHREAD];
+    threadgroup uint  prev_idx;
+    threadgroup float prev_val;
+    uint pv = (uint)posb[0];
+    uint hi_cap = min((pv + 1u) / p.block_ratio, p.kv_len);
+    uint kvl = max(hi_cap, min(p.top_k, p.kv_len));
+    lightning_indexer_cand_src_f16kv_body(
+        q, k_cache, w, cand_src, scores, dst, p, pv, kvl,
+        sval, sidx, prev_idx, prev_val, t, row, ntgr
+    );
+}
+
+static inline void lightning_indexer_cand_dst_f16kv_body(device const float* q,
+                                                         device const half*  k_cache,
+                                                         device const float* w,
+                                                         device float*       scores,
+                                                         device float*       bmax,
+                                                         device uint*        dst,
+                                                         device uint*        cand_dst,
+                                                         constant LidxCandParams& p,
+                                                         uint pos_val,
+                                                         uint kv_len_val,
+                                                         threadgroup float* sval,
+                                                         threadgroup uint*  sidx,
+                                                         threadgroup uint&  prev_idx,
+                                                         threadgroup float& prev_val,
+                                                         uint t,
+                                                         uint row,
+                                                         uint ntgr) {
     if (row >= p.rows) return;
     uint ntg = min(ntgr, LIDX_NTHREAD);
-    uint hi = min((p.pos + row + 1u) / p.block_ratio, p.kv_len);
+    uint hi = min((pos_val + row + 1u) / p.block_ratio, kv_len_val);
     ulong sbase = (ulong)row * p.kv_len;
 
-    for (uint j = t; j < p.kv_len; j += ntg) {
+    for (uint j = t; j < kv_len_val; j += ntg) {
         if (j >= hi) {
             scores[sbase + j] = 0.0f;
             continue;
@@ -1897,7 +2090,7 @@ kernel void lightning_indexer_cand_dst_f16kv(device const float* q        [[buff
     for (uint k = 0u; k < p.top_k; k++) {
         uint bi = LIDX_INVALID;
         float bv = 0.0f;
-        for (uint j = t; j < p.kv_len; j += ntg) {
+        for (uint j = t; j < kv_len_val; j += ntg) {
             float s = scores[sbase + j];
             if (k > 0u && !lidx_ranks_above(prev_idx, prev_val, j, s, hi)) continue;
             if (bi == LIDX_INVALID || lidx_ranks_above(j, s, bi, bv, hi)) { bi = j; bv = s; }
@@ -1921,9 +2114,10 @@ kernel void lightning_indexer_cand_dst_f16kv(device const float* q        [[buff
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    uint n_blk = (p.kv_len + p.cand_block_size - 1u) / p.cand_block_size;
+    uint n_blk = (kv_len_val + p.cand_block_size - 1u) / p.cand_block_size;
+    uint max_n_blk = (p.kv_len + p.cand_block_size - 1u) / p.cand_block_size;
     uint newest_blk = (hi > 0u) ? ((hi - 1u) / p.cand_block_size) : LIDX_INVALID;
-    ulong bbase = (ulong)row * n_blk;
+    ulong bbase = (ulong)row * max_n_blk;
     for (uint b = t; b < n_blk; b += ntg) {
         uint j0 = b * p.cand_block_size;
         uint j1 = (j0 < hi) ? min(j0 + p.cand_block_size, hi) : j0;
@@ -1966,6 +2160,53 @@ kernel void lightning_indexer_cand_dst_f16kv(device const float* q        [[buff
     }
 }
 
+kernel void lightning_indexer_cand_dst_f16kv(device const float* q        [[buffer(0)]],
+                                             device const half*  k_cache  [[buffer(1)]],
+                                             device const float* w        [[buffer(2)]],
+                                             device float*       scores   [[buffer(3)]],
+                                             device float*       bmax     [[buffer(4)]],
+                                             device uint*        dst      [[buffer(5)]],
+                                             device uint*        cand_dst [[buffer(6)]],
+                                             constant LidxCandParams& p   [[buffer(7)]],
+                                             uint t    [[thread_position_in_threadgroup]],
+                                             uint row  [[threadgroup_position_in_grid]],
+                                             uint ntgr [[threads_per_threadgroup]]) {
+    threadgroup float sval[LIDX_NTHREAD];
+    threadgroup uint  sidx[LIDX_NTHREAD];
+    threadgroup uint  prev_idx;
+    threadgroup float prev_val;
+    lightning_indexer_cand_dst_f16kv_body(
+        q, k_cache, w, scores, bmax, dst, cand_dst, p, p.pos, p.kv_len,
+        sval, sidx, prev_idx, prev_val, t, row, ntgr
+    );
+}
+
+kernel void lightning_indexer_cand_dst_f16kv_dyn(device const float* q        [[buffer(0)]],
+                                                 device const half*  k_cache  [[buffer(1)]],
+                                                 device const float* w        [[buffer(2)]],
+                                                 device float*       scores   [[buffer(3)]],
+                                                 device float*       bmax     [[buffer(4)]],
+                                                 device uint*        dst      [[buffer(5)]],
+                                                 device uint*        cand_dst [[buffer(6)]],
+                                                 device const int*   posb     [[buffer(7)]],
+                                                 constant LidxCandParams& p   [[buffer(8)]],
+                                                 uint t    [[thread_position_in_threadgroup]],
+                                                 uint row  [[threadgroup_position_in_grid]],
+                                                 uint ntgr [[threads_per_threadgroup]]) {
+    threadgroup float sval[LIDX_NTHREAD];
+    threadgroup uint  sidx[LIDX_NTHREAD];
+    threadgroup uint  prev_idx;
+    threadgroup float prev_val;
+    uint pv = (uint)posb[0];
+    uint hi_cap = min((pv + 1u) / p.block_ratio, p.kv_len);
+    uint kvl = max(hi_cap, min(p.top_k, p.kv_len));
+    kvl = max(kvl, min(p.cand_top_k * p.cand_block_size, p.kv_len));
+    lightning_indexer_cand_dst_f16kv_body(
+        q, k_cache, w, scores, bmax, dst, cand_dst, p, pv, kvl,
+        sval, sidx, prev_idx, prev_val, t, row, ntgr
+    );
+}
+
 // ---- MiniMax M3 sparse attention indexer (`Op::MsaIndexer`): per `(row, head)` pair, max-pool
 // `dot(q[row, h], k_cache[j])` over blocks of `block_size` causally visible keys, add `+1e30` to
 // the `local_blocks` blocks ending at `(pos + row) / block_size`, and select the top `top_k`
@@ -1982,6 +2223,81 @@ struct MsaIdxParams {
     uint n_blk;
 };
 
+template<typename KVT>
+static inline void msa_indexer_body(device const float* q,
+                                    device const KVT*   k_cache,
+                                    device float*       bmax,
+                                    device uint*        dst,
+                                    constant MsaIdxParams& p,
+                                    uint pos_val,
+                                    uint kv_len_val,
+                                    uint n_blk_val,
+                                    threadgroup float* q_sh,
+                                    threadgroup float* sval,
+                                    threadgroup uint*  sidx,
+                                    threadgroup uint&  prev_idx,
+                                    threadgroup float& prev_val,
+                                    uint t,
+                                    uint pair,
+                                    uint ntgr) {
+    if (pair >= p.rows * p.n_head) return;
+    uint ntg = min(ntgr, LIDX_NTHREAD);
+    uint row = pair / p.n_head;
+    ulong qbase = (ulong)pair * p.head_dim;
+    for (uint i = t; i < p.head_dim; i += ntg) {
+        q_sh[i] = q[qbase + i];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint abs_pos = pos_val + row;
+    uint hi = min(abs_pos + 1u, kv_len_val);
+    uint cur_blk = abs_pos / p.block_size;
+    ulong bbase = (ulong)pair * p.n_blk;
+    for (uint b = t; b < n_blk_val; b += ntg) {
+        uint j0 = b * p.block_size;
+        uint j1 = (j0 < hi) ? min(j0 + p.block_size, hi) : j0;
+        float mx = -INFINITY;
+        for (uint j = j0; j < j1; j++) {
+            ulong kbase = (ulong)j * p.head_dim;
+            float d = 0.0f;
+            for (uint i = 0u; i < p.head_dim; i++) {
+                d += q_sh[i] * (float)k_cache[kbase + i];
+            }
+            mx = max(mx, d);
+        }
+        if (p.local_blocks > 0u && hi > 0u && b <= cur_blk && (cur_blk - b) < p.local_blocks) {
+            mx += 1e30f;
+        }
+        bmax[bbase + b] = mx;
+    }
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+    for (uint k = 0u; k < p.top_k; k++) {
+        uint bi = LIDX_INVALID;
+        float bv = 0.0f;
+        for (uint b = t; b < n_blk_val; b += ntg) {
+            float s = bmax[bbase + b];
+            if (k > 0u && !lidx_ranks_above(prev_idx, prev_val, b, s, n_blk_val)) continue;
+            if (bi == LIDX_INVALID || lidx_ranks_above(b, s, bi, bv, n_blk_val)) { bi = b; bv = s; }
+        }
+        sval[t] = bv;
+        sidx[t] = bi;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint stride = LIDX_NTHREAD / 2u; stride > 0u; stride >>= 1u) {
+            if (t < stride && t + stride < ntg
+                && lidx_ranks_above(sidx[t + stride], sval[t + stride], sidx[t], sval[t], n_blk_val)) {
+                sval[t] = sval[t + stride];
+                sidx[t] = sidx[t + stride];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (t == 0u) {
+            dst[(ulong)pair * p.top_k + k] = sidx[0];
+            prev_idx = sidx[0];
+            prev_val = sval[0];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
 #define MSA_INDEXER_KERNEL(NAME, KVT)                                                              \
 kernel void NAME(device const float* q       [[buffer(0)]],                                        \
                  device const KVT*   k_cache [[buffer(1)]],                                        \
@@ -1996,65 +2312,38 @@ kernel void NAME(device const float* q       [[buffer(0)]],                     
     threadgroup uint  sidx[LIDX_NTHREAD];                                                          \
     threadgroup uint  prev_idx;                                                                    \
     threadgroup float prev_val;                                                                    \
-    if (pair >= p.rows * p.n_head) return;                                                         \
-    uint ntg = min(ntgr, LIDX_NTHREAD);                                                            \
-    uint row = pair / p.n_head;                                                                    \
-    ulong qbase = (ulong)pair * p.head_dim;                                                        \
-    for (uint i = t; i < p.head_dim; i += ntg) {                                                   \
-        q_sh[i] = q[qbase + i];                                                                    \
-    }                                                                                              \
-    threadgroup_barrier(mem_flags::mem_threadgroup);                                               \
-    uint abs_pos = p.pos + row;                                                                    \
-    uint hi = min(abs_pos + 1u, p.kv_len);                                                         \
-    uint cur_blk = abs_pos / p.block_size;                                                         \
-    ulong bbase = (ulong)pair * p.n_blk;                                                           \
-    for (uint b = t; b < p.n_blk; b += ntg) {                                                      \
-        uint j0 = b * p.block_size;                                                                \
-        uint j1 = (j0 < hi) ? min(j0 + p.block_size, hi) : j0;                                     \
-        float mx = -INFINITY;                                                                      \
-        for (uint j = j0; j < j1; j++) {                                                           \
-            ulong kbase = (ulong)j * p.head_dim;                                                   \
-            float d = 0.0f;                                                                        \
-            for (uint i = 0u; i < p.head_dim; i++) {                                               \
-                d += q_sh[i] * (float)k_cache[kbase + i];                                          \
-            }                                                                                      \
-            mx = max(mx, d);                                                                       \
-        }                                                                                          \
-        if (p.local_blocks > 0u && hi > 0u && b <= cur_blk && (cur_blk - b) < p.local_blocks) {    \
-            mx += 1e30f;                                                                           \
-        }                                                                                          \
-        bmax[bbase + b] = mx;                                                                      \
-    }                                                                                              \
-    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);                       \
-    for (uint k = 0u; k < p.top_k; k++) {                                                          \
-        uint bi = LIDX_INVALID;                                                                    \
-        float bv = 0.0f;                                                                           \
-        for (uint b = t; b < p.n_blk; b += ntg) {                                                  \
-            float s = bmax[bbase + b];                                                             \
-            if (k > 0u && !lidx_ranks_above(prev_idx, prev_val, b, s, p.n_blk)) continue;          \
-            if (bi == LIDX_INVALID || lidx_ranks_above(b, s, bi, bv, p.n_blk)) { bi = b; bv = s; } \
-        }                                                                                          \
-        sval[t] = bv;                                                                              \
-        sidx[t] = bi;                                                                              \
-        threadgroup_barrier(mem_flags::mem_threadgroup);                                           \
-        for (uint stride = LIDX_NTHREAD / 2u; stride > 0u; stride >>= 1u) {                        \
-            if (t < stride && t + stride < ntg                                                     \
-                && lidx_ranks_above(sidx[t + stride], sval[t + stride], sidx[t], sval[t], p.n_blk)) { \
-                sval[t] = sval[t + stride];                                                        \
-                sidx[t] = sidx[t + stride];                                                        \
-            }                                                                                      \
-            threadgroup_barrier(mem_flags::mem_threadgroup);                                       \
-        }                                                                                          \
-        if (t == 0u) {                                                                             \
-            dst[(ulong)pair * p.top_k + k] = sidx[0];                                              \
-            prev_idx = sidx[0];                                                                    \
-            prev_val = sval[0];                                                                    \
-        }                                                                                          \
-        threadgroup_barrier(mem_flags::mem_threadgroup);                                           \
-    }                                                                                              \
+    msa_indexer_body<KVT>(                                                                         \
+        q, k_cache, bmax, dst, p, p.pos, p.kv_len, p.n_blk,                                        \
+        q_sh, sval, sidx, prev_idx, prev_val, t, pair, ntgr                                        \
+    );                                                                                             \
+}
+#define MSA_INDEXER_DYN_KERNEL(NAME, KVT)                                                          \
+kernel void NAME(device const float* q       [[buffer(0)]],                                        \
+                 device const KVT*   k_cache [[buffer(1)]],                                        \
+                 device float*       bmax    [[buffer(2)]],                                        \
+                 device uint*        dst     [[buffer(3)]],                                        \
+                 device const int*   posb    [[buffer(4)]],                                        \
+                 constant MsaIdxParams& p    [[buffer(5)]],                                        \
+                 uint t    [[thread_position_in_threadgroup]],                                     \
+                 uint pair [[threadgroup_position_in_grid]],                                       \
+                 uint ntgr [[threads_per_threadgroup]]) {                                          \
+    threadgroup float q_sh[MAX_HD];                                                                \
+    threadgroup float sval[LIDX_NTHREAD];                                                          \
+    threadgroup uint  sidx[LIDX_NTHREAD];                                                          \
+    threadgroup uint  prev_idx;                                                                    \
+    threadgroup float prev_val;                                                                    \
+    uint pv = (uint)posb[0];                                                                       \
+    uint kvl = min(pv + 1u, p.kv_len);                                                             \
+    uint nb = max((kvl + p.block_size - 1u) / p.block_size, min(p.top_k, p.n_blk));                \
+    msa_indexer_body<KVT>(                                                                         \
+        q, k_cache, bmax, dst, p, pv, kvl, nb,                                                     \
+        q_sh, sval, sidx, prev_idx, prev_val, t, pair, ntgr                                        \
+    );                                                                                             \
 }
 MSA_INDEXER_KERNEL(msa_indexer_f32, float)
 MSA_INDEXER_KERNEL(msa_indexer_f16kv, half)
+MSA_INDEXER_DYN_KERNEL(msa_indexer_f32_dyn, float)
+MSA_INDEXER_DYN_KERNEL(msa_indexer_f16kv_dyn, half)
 
 // ---- MiniMax M3 sparse grouped-query attention (`Op::MsaAttention`): one simdgroup (32 lanes)
 // per `(row, head)` attends to every causally visible key `j < min(pos + row + 1, kv_len)` whose
@@ -2072,6 +2361,63 @@ struct MsaAttnParams {
     uint n_blk;
 };
 
+template<typename KVT>
+static inline void msa_attention_body(device const float* q,
+                                      device const KVT*   k,
+                                      device const KVT*   v,
+                                      device const uint*  block_idx,
+                                      device float*       dst,
+                                      constant MsaAttnParams& p,
+                                      uint pos_val,
+                                      uint kv_len_val,
+                                      uint n_blk_val,
+                                      uint gid,
+                                      uint lane) {
+    uint sg = gid / 32u;
+    if (sg >= p.rows * p.n_head) return;
+    uint ti = sg / p.n_head;
+    uint h = sg % p.n_head;
+    uint group = p.n_head / p.n_kv;
+    uint kvh = h / group;
+    ulong qb = (ulong)sg * p.head_dim;
+    uint hi = min(pos_val + ti + 1u, kv_len_val);
+    ulong slot_base = ((ulong)ti * p.n_kv + kvh) * p.top_k;
+    float acc[MAX_DPL];
+    for (uint t = 0u; t < MAX_DPL; t++) acc[t] = 0.0f;
+    float m = -INFINITY, l = 0.0f;
+    for (uint s = 0u; s < p.top_k; s++) {
+        uint b = block_idx[slot_base + s];
+        if (b >= n_blk_val) continue;
+        bool dup = false;
+        for (uint prev = 0u; prev < s; prev++) {
+            if (block_idx[slot_base + prev] == b) { dup = true; break; }
+        }
+        if (dup) continue;
+        uint j0 = b * p.block_size;
+        if (j0 >= hi) continue;
+        uint j1 = min(j0 + p.block_size, hi);
+        for (uint j = j0; j < j1; j++) {
+            ulong kb = ((ulong)j * p.n_kv + kvh) * p.head_dim;
+            float part = 0.0f;
+            for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];
+            float sc = simd_sum(part) * p.scale;
+            float mnew = max(m, sc);
+            float corr = exp(m - mnew);
+            float pw = exp(sc - mnew);
+            l = l * corr + pw;
+            uint t = 0u;
+            for (uint d = lane; d < p.head_dim; d += 32u) {
+                acc[t] = acc[t] * corr + pw * (float)v[kb + d];
+                t++;
+            }
+            m = mnew;
+        }
+    }
+    float inv_l = (l > 0.0f) ? (1.0f / l) : 0.0f;
+    uint t = 0u;
+    for (uint d = lane; d < p.head_dim; d += 32u) { dst[qb + d] = acc[t] * inv_l; t++; }
+}
+
 #define MSA_ATTN_KERNEL(NAME, KVT)                                                                 \
 kernel void NAME(device const float* q         [[buffer(0)]],                                      \
                  device const KVT*   k         [[buffer(1)]],                                      \
@@ -2081,49 +2427,24 @@ kernel void NAME(device const float* q         [[buffer(0)]],                   
                  constant MsaAttnParams& p     [[buffer(5)]],                                      \
                  uint gid  [[thread_position_in_grid]],                                            \
                  uint lane [[thread_index_in_simdgroup]]) {                                        \
-    uint sg = gid / 32u;                                                                           \
-    if (sg >= p.rows * p.n_head) return;                                                           \
-    uint ti = sg / p.n_head;                                                                       \
-    uint h = sg % p.n_head;                                                                        \
-    uint group = p.n_head / p.n_kv;                                                                \
-    uint kvh = h / group;                                                                          \
-    ulong qb = (ulong)sg * p.head_dim;                                                             \
-    uint hi = min(p.pos + ti + 1u, p.kv_len);                                                      \
-    ulong slot_base = ((ulong)ti * p.n_kv + kvh) * p.top_k;                                        \
-    float acc[MAX_DPL];                                                                            \
-    for (uint t = 0u; t < MAX_DPL; t++) acc[t] = 0.0f;                                             \
-    float m = -INFINITY, l = 0.0f;                                                                 \
-    for (uint s = 0u; s < p.top_k; s++) {                                                          \
-        uint b = block_idx[slot_base + s];                                                         \
-        if (b >= p.n_blk) continue;                                                                \
-        bool dup = false;                                                                          \
-        for (uint prev = 0u; prev < s; prev++) {                                                   \
-            if (block_idx[slot_base + prev] == b) { dup = true; break; }                           \
-        }                                                                                          \
-        if (dup) continue;                                                                         \
-        uint j0 = b * p.block_size;                                                                \
-        if (j0 >= hi) continue;                                                                    \
-        uint j1 = min(j0 + p.block_size, hi);                                                      \
-        for (uint j = j0; j < j1; j++) {                                                           \
-            ulong kb = ((ulong)j * p.n_kv + kvh) * p.head_dim;                                     \
-            float part = 0.0f;                                                                     \
-            for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];    \
-            float sc = simd_sum(part) * p.scale;                                                   \
-            float mnew = max(m, sc);                                                               \
-            float corr = exp(m - mnew);                                                            \
-            float pw = exp(sc - mnew);                                                             \
-            l = l * corr + pw;                                                                     \
-            uint t = 0u;                                                                           \
-            for (uint d = lane; d < p.head_dim; d += 32u) {                                        \
-                acc[t] = acc[t] * corr + pw * (float)v[kb + d];                                    \
-                t++;                                                                               \
-            }                                                                                      \
-            m = mnew;                                                                              \
-        }                                                                                          \
-    }                                                                                              \
-    float inv_l = (l > 0.0f) ? (1.0f / l) : 0.0f;                                                  \
-    uint t = 0u;                                                                                   \
-    for (uint d = lane; d < p.head_dim; d += 32u) { dst[qb + d] = acc[t] * inv_l; t++; }           \
+    msa_attention_body<KVT>(q, k, v, block_idx, dst, p, p.pos, p.kv_len, p.n_blk, gid, lane);      \
+}
+#define MSA_ATTN_DYN_KERNEL(NAME, KVT)                                                             \
+kernel void NAME(device const float* q         [[buffer(0)]],                                      \
+                 device const KVT*   k         [[buffer(1)]],                                      \
+                 device const KVT*   v         [[buffer(2)]],                                      \
+                 device const uint*  block_idx [[buffer(3)]],                                      \
+                 device float*       dst       [[buffer(4)]],                                      \
+                 device const int*   posb      [[buffer(5)]],                                      \
+                 constant MsaAttnParams& p     [[buffer(6)]],                                      \
+                 uint gid  [[thread_position_in_grid]],                                            \
+                 uint lane [[thread_index_in_simdgroup]]) {                                        \
+    uint pv = (uint)posb[0];                                                                       \
+    uint kvl = min(pv + 1u, p.kv_len);                                                             \
+    uint nb = (kvl + p.block_size - 1u) / p.block_size;                                            \
+    msa_attention_body<KVT>(q, k, v, block_idx, dst, p, pv, kvl, nb, gid, lane);                   \
 }
 MSA_ATTN_KERNEL(msa_attention_f32, float)
 MSA_ATTN_KERNEL(msa_attention_f16kv, half)
+MSA_ATTN_DYN_KERNEL(msa_attention_f32_dyn, float)
+MSA_ATTN_DYN_KERNEL(msa_attention_f16kv_dyn, half)

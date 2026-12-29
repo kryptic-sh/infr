@@ -719,3 +719,68 @@ fn moe_ffn_biases_are_accepted_at_compile_and_invalid_combinations_are_refused()
             .contains("gate_exps_b")
     );
 }
+
+#[test]
+fn every_dyn_replay_kernel_exists_in_the_msl_library() {
+    let kv = include_str!("../shaders/kv_cache.metal");
+    for kern in [
+        "writekv_dyn_f16",
+        "writekv_dyn_f32",
+        "writekv_dyn_bf16",
+        "writekv_dyn_q8",
+        "writekv_dyn_q4_0",
+        "writekv_dyn_q4_1",
+        "writekv_dyn_q5_0",
+        "writekv_dyn_q5_1",
+        "writekv_dyn_iq4_nl",
+    ] {
+        assert!(
+            kv.contains(&format!("kernel void {kern}(")),
+            "{kern} is missing from kv_cache.metal"
+        );
+    }
+
+    let elem = include_str!("../shaders/elementwise_norms.metal");
+    for kern in [
+        "attn_temp_f32_dyn",
+        "ssmax_f32_dyn",
+        "penalties_f32",
+        "penalties_f32_dyn",
+        "hist_log_f32",
+    ] {
+        assert!(
+            elem.contains(&format!("kernel void {kern}(")),
+            "{kern} is missing from elementwise_norms.metal"
+        );
+    }
+
+    let attn = include_str!("../shaders/attention.metal");
+    for kern in [
+        "mla_f16kv_dyn",
+        "mla_f16kv_ff_dyn",
+        "mla_f16kv_bias_dyn",
+        "mla_f16kv_ff_bias_dyn",
+        "topk_mask_fill_f32_dyn",
+        "topk_mask_set_f32_dyn",
+        "lightning_indexer_f16kv_dyn",
+        "lightning_indexer_cand_src_f16kv_dyn",
+        "lightning_indexer_cand_dst_f16kv_dyn",
+        "index_pool_select_f32_dyn",
+    ] {
+        assert!(
+            attn.contains(&format!("kernel void {kern}(")),
+            "{kern} is missing from attention.metal"
+        );
+    }
+    for macro_call in [
+        "MSA_INDEXER_DYN_KERNEL(msa_indexer_f32_dyn,",
+        "MSA_INDEXER_DYN_KERNEL(msa_indexer_f16kv_dyn,",
+        "MSA_ATTN_DYN_KERNEL(msa_attention_f32_dyn,",
+        "MSA_ATTN_DYN_KERNEL(msa_attention_f16kv_dyn,",
+    ] {
+        assert!(
+            attn.contains(macro_call),
+            "{macro_call} is missing from attention.metal"
+        );
+    }
+}

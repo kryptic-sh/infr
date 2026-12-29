@@ -7,11 +7,13 @@ approved 2026-12-13; S0, S1, S4 (code), S10 (`MAX_HD = 512`), S11 (MoE gating
 code), S12 (`Op::MoeSharedExpertAdd`), S14 (full MoE device-path expansion +
 `gpt-oss` biases code), S16 (`RmsNormAdd` in tape), S18 (`GatherI32` +
 compressed `Attention` code), S19 (`half`-cast prefill GEMM row-scale overflow
-protection code), and S20 (`embed_gather` 7 grid-table IQ + expanded `_mrv`
-multi-row GEMV code) landed in `crates/infr-metal` (awaiting real Apple Silicon
-/ macOS CI verification). Parts 2 (op fusions) and 3 (Apple Silicon kernel speed
-& segmented benchmarks): not started (Part 3 bench-runner prep is CI-verifiable;
-kernel speed slices wait on real Apple Silicon hardware).
+protection code), S20 (`embed_gather` 7 grid-table IQ + expanded `_mrv`
+multi-row GEMV code), and S21 (`_dyn` decode-replay coverage + strided inputs +
+`Softmax { scale_buf }` + `Penalties` code) landed in `crates/infr-metal`
+(awaiting real Apple Silicon / macOS CI verification). Parts 2 (op fusions) and
+3 (Apple Silicon kernel speed & segmented benchmarks): not started (Part 3
+bench-runner prep is CI-verifiable; kernel speed slices wait on real Apple
+Silicon hardware).
 
 Source: a read-only survey of the Metal backend against Vulkan, read from the
 code at 23a7096c, plus CI run 49049926541 (job `test-macos`). Every code claim
@@ -385,16 +387,20 @@ makes a command buffer fail.
   grid-table IQ `embed_gather` kernels (`Iq1S`, `Iq1M`, `Iq2Xxs`, `Iq2Xs`,
   `Iq2S`, `Iq3Xxs`, `Iq3S` in `shaders/embed_gather.metal` and
   `exec/embed_kernels.rs`). Remaining: Apple Silicon CI verification.
-- **S21 — Metal `_dyn` decode-replay coverage.** Close the remaining `_dyn`
-  decode-replay exclusions in `crates/infr-metal/src/exec/replay.rs` and
-  `policy.rs`: `Q4_1`/`Q5_0`/`Q5_1`/`Bf16`/`F32` KV writes, `Penalties`,
-  `AttnTemp`, `Ssmax`, `Mla`, `TopkMask`, `LightningIndexer*`
-  (`LightningIndexer`, `LightningIndexerCand`), `Msa*` (`MsaIndexer`,
-  `MsaAttention`), `IndexPool*` (`IndexPool`, `IndexPoolSelect`), strided
-  `QkNorm`/`Rope`/`WriteKv`/`DeltaNet`, and `Softmax { scale_buf }`. Ops not yet
-  ported to static Metal execution first land in
-  [metal-new-models](metal-new-models.md); S21 admits them to `replay_shape` and
-  `_dyn` replay with record-once parity tests.
+- **S21 — Metal `_dyn` decode-replay coverage (code done, awaiting Apple Silicon
+  CI).** Closed the remaining `_dyn` decode-replay exclusions in
+  `crates/infr-metal/src/exec/replay.rs` and `policy.rs`: added single-body
+  `writekv_dyn_{q4_1,q5_0,q5_1,bf16,f32}` kernels in `shaders/kv_cache.metal`,
+  `penalties_f32` / `penalties_f32_dyn` / `hist_log_f32`
+  (`gpu_penalties: true`), `attn_temp_f32_dyn`, `ssmax_f32_dyn`,
+  `mla_f16kv*_dyn`, `topk_mask_*_dyn`, `lightning_indexer_f16kv_dyn`,
+  `lightning_indexer_cand_{src,dst}_f16kv_dyn`, `msa_indexer_{f32,f16kv}_dyn`,
+  `msa_attention_{f32,f16kv}_dyn`, `index_pool_select_f32_dyn`, live `i32`
+  positions + strided inputs on `QkNorm`, `Rope`, `QkNormRope`, `WriteKv`, and
+  `DeltaNet`, and `Softmax { scale_buf }`, plus `policy.rs` bounds validation
+  and record-once replay parity tests in
+  `crates/infr-metal/tests/parity/decode_tape_dyn.rs`. Remaining: Apple Silicon
+  CI verification.
 
 ## Blocked on a Mac
 

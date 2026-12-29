@@ -83,6 +83,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal `_dyn` decode-replay coverage** — admitted `Q4_1`/`Q5_0`/`Q5_1`/
+  `BF16`/`F32` KV writes, `Penalties`, `AttnTemp`, `Ssmax`, `Mla`, `TopkMask`,
+  `LightningIndexer*`, `Msa*`, `IndexPool*`, strided `QkNorm`/`Rope`/`WriteKv`/
+  `DeltaNet`, and `Softmax { scale_buf }` to Metal decode replay (`replay_shape`
+  and `_dyn` MSL kernels), with record-once parity tests awaiting Apple Silicon
+  CI.
 - **Vulkan frontier `_dyn` decode replay, `F32`/`BF16` KV replay, and
   `Op::MoeRoute` score emission** — added `-DUSE_PARAMS` decode-replay builds
   and eligibility for `LightningIndexer*`, `MsaIndexer`, `MsaAttention`, and

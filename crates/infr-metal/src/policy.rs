@@ -210,11 +210,14 @@ pub fn static_walk_live_positions(
             _ => None,
         })
         .ok_or("no rope op names a positions buffer for the walk to read the live position from")?;
-    if !g
-        .ops
-        .iter()
-        .any(|op| matches!(op, Op::Attention { rows: 1, .. }))
-    {
+    if !g.ops.iter().any(|op| {
+        matches!(
+            op,
+            Op::Attention { rows: 1, .. }
+                | Op::Mla { rows: 1, .. }
+                | Op::MsaAttention { rows: 1, .. }
+        )
+    }) {
         return Err("no single-row attention, so the walk does not take the live position");
     }
     for op in &g.ops {
@@ -262,28 +265,60 @@ pub fn static_walk_live_positions(
                     return Err("an Attention comp segment keeps its baked length");
                 }
             }
-            // Each bakes a position or a length the walk does not override.
-            Op::Mla { .. } => return Err("Mla keeps its baked position and length"),
-            Op::TopkMask { .. } => return Err("TopkMask keeps its baked length"),
-            Op::LightningIndexer { .. } => {
-                return Err("LightningIndexer keeps its baked position and length");
+            Op::Mla { rows, mask, .. } => {
+                if *rows != 1 {
+                    return Err("a multi-row Mla keeps its baked position and length");
+                }
+                if !matches!(mask, AttnMask::Causal | AttnMask::SlidingWindow(_)) {
+                    return Err("a non-causal Mla mask is incompatible with decode replay");
+                }
             }
-            Op::LightningIndexerCand { .. } => {
-                return Err("LightningIndexerCand keeps its baked position and length");
+            Op::TopkMask { rows, .. } => {
+                if *rows != 1 {
+                    return Err("a multi-row TopkMask keeps its baked length");
+                }
             }
-            Op::MsaIndexer { .. } => {
-                return Err("MsaIndexer keeps its baked position and length");
+            Op::LightningIndexer { rows, .. } => {
+                if *rows != 1 {
+                    return Err("a multi-row LightningIndexer keeps its baked position and length");
+                }
             }
-            Op::MsaAttention { .. } => {
-                return Err("MsaAttention keeps its baked position and length");
+            Op::LightningIndexerCand { rows, .. } => {
+                if *rows != 1 {
+                    return Err(
+                        "a multi-row LightningIndexerCand keeps its baked position and length",
+                    );
+                }
+            }
+            Op::MsaIndexer { rows, .. } => {
+                if *rows != 1 {
+                    return Err("a multi-row MsaIndexer keeps its baked position and length");
+                }
+            }
+            Op::MsaAttention { rows, .. } => {
+                if *rows != 1 {
+                    return Err("a multi-row MsaAttention keeps its baked position and length");
+                }
             }
             Op::CompressPool { .. } => return Err("CompressPool pools a baked number of rows"),
-            Op::IndexPool { .. } => return Err("IndexPool pools a baked number of rows"),
-            Op::IndexPoolSelect { .. } => return Err("IndexPoolSelect keeps its baked length"),
+            Op::IndexPool { .. } => {}
+            Op::IndexPoolSelect { rows, .. } => {
+                if *rows != 1 {
+                    return Err("a multi-row IndexPoolSelect keeps its baked length");
+                }
+            }
             Op::GatherRows { .. } => return Err("GatherRows gathers a baked number of rows"),
-            Op::AttnTemp { .. } => return Err("AttnTemp scales by its baked position"),
-            Op::Ssmax { .. } => return Err("Ssmax scales by its baked position"),
-            Op::Penalties { .. } => return Err("Penalties reads its baked position"),
+            Op::AttnTemp { rows, .. } => {
+                if *rows != 1 {
+                    return Err("a multi-row AttnTemp scales by its baked position");
+                }
+            }
+            Op::Ssmax { rows, .. } => {
+                if *rows != 1 {
+                    return Err("a multi-row Ssmax scales by its baked position");
+                }
+            }
+            Op::Penalties { .. } => {}
             // No position: elementwise, norms, projections, sampling, gathers, copies, MoE and
             // the recurrent ops (whose state is the bound buffer, read and written in place).
             Op::ActQuant { .. }
@@ -387,6 +422,75 @@ pub fn check_decode_position(
             } => {
                 bound(cache, row_stride as usize);
                 write_rows = write_rows.max(rows as usize);
+            }
+            Op::Mla {
+                rows,
+                k_cache,
+                kv_lora_rank,
+                qk_rope_dim,
+                key_bias,
+                ..
+            } => {
+                if let (1, Some(bias)) = (rows, key_bias) {
+                    bias_keys = bias_keys.min(g.desc(bias).numel());
+                }
+                let row = (kv_lora_rank as usize).saturating_add(qk_rope_dim as usize);
+                bound(k_cache, row);
+            }
+            Op::MsaAttention {
+                k_cache,
+                v_cache,
+                n_kv,
+                head_dim,
+                ..
+            } => {
+                let row = (n_kv as usize).saturating_mul(head_dim as usize);
+                bound(k_cache, row);
+                bound(v_cache, row);
+            }
+            Op::MsaIndexer {
+                k_cache, head_dim, ..
+            }
+            | Op::LightningIndexer {
+                k_cache, head_dim, ..
+            }
+            | Op::LightningIndexerCand {
+                k_cache, head_dim, ..
+            } => {
+                bound(k_cache, head_dim as usize);
+            }
+            Op::TopkMask { rows: 1, dst, .. } | Op::IndexPoolSelect { rows: 1, dst, .. } => {
+                bias_keys = bias_keys.min(g.desc(dst).numel());
+            }
+            Op::Penalties {
+                hist,
+                prompt_len,
+                seed_len,
+                ..
+            } => {
+                let hist_len = g.desc(hist).numel();
+                let last_pos = first.checked_add(steps.saturating_sub(1));
+                if prompt_len > 0 {
+                    match last_pos {
+                        Some(lp) if lp + 1 >= prompt_len as usize => {
+                            let cursor =
+                                (seed_len as usize).checked_add(lp - (prompt_len as usize - 1));
+                            if cursor.is_none_or(|c| c > hist_len) {
+                                return Err(format!(
+                                    "metal backend: a decode of {steps} step(s) from position \
+                                     {pos} runs past the {hist_len}-entry penalty history"
+                                ));
+                            }
+                        }
+                        None => {
+                            return Err(format!(
+                                "metal backend: a decode of {steps} step(s) from position {pos} \
+                                 overflows the penalty history cursor"
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
             }
             _ => {}
         }
@@ -537,47 +641,12 @@ pub fn moe_gating_code(gating: infr_core::graph::MoeGating) -> u32 {
     }
 }
 
-/// The op fields the Vulkan or CPU backend reads and no Metal kernel does: strided inputs and
-/// the softmax's scale buffer. The runner does not set them on a Metal graph, and ignoring one
-/// would give wrong values, so it is refused.
-pub fn check_implemented_fields(op: &infr_core::graph::Op) -> Result<(), String> {
-    use infr_core::graph::Op;
-    let why = match *op {
-        Op::QkNorm { x_stride, .. } if x_stride != 0 => {
-            "Metal QkNorm: x_stride is not supported (the runner emits packed rows)"
-        }
-        Op::Rope {
-            x_stride,
-            x_off,
-            bias,
-            ..
-        } if x_stride != 0 || x_off != 0 || bias.is_some() => {
-            "Metal Rope: x_stride / x_off / bias is not supported (the runner emits packed rows)"
-        }
-        Op::QkNormRope {
-            x_off,
-            x_head_stride,
-            ..
-        } if x_off != 0 || x_head_stride != 0 => {
-            "Metal QkNormRope: x_off / x_head_stride is not supported (the runner emits the legacy q+g form)"
-        }
-        Op::WriteKv {
-            src_off,
-            src_stride,
-            bias,
-            ..
-        } if src_off != 0 || src_stride != 0 || bias.is_some() => {
-            "Metal WriteKv: strided source / bias prologue is not supported (the runner emits packed rows)"
-        }
-        Op::DeltaNet { src_stride, .. } if src_stride != 0 => {
-            "Metal DeltaNet: src_stride is not supported (the runner emits packed q/k/v buffers)"
-        }
-        Op::Softmax {
-            scale_buf: Some(_), ..
-        } => "Metal Softmax: scale_buf is Vulkan-only, unimplemented here",
-        _ => return Ok(()),
-    };
-    Err(why.into())
+/// The op fields the Vulkan or CPU backend reads and no Metal kernel does. All strided inputs
+/// (`QkNorm`, `Rope`, `QkNormRope`, `WriteKv`, `DeltaNet`) and `Softmax { scale_buf }` are now
+/// implemented on Metal, so this hook stays as the single place to refuse any future unimplemented
+/// field.
+pub fn check_implemented_fields(_op: &infr_core::graph::Op) -> Result<(), String> {
+    Ok(())
 }
 
 /// Refuses ops, activations, or masks that the Metal backend does not implement yet at compile

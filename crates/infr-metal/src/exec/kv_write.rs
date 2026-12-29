@@ -41,9 +41,9 @@ impl MetalBackend {
             rows,
             row_stride,
             pos,
-            src_off: _,
-            src_stride: _,
-            bias: _,
+            src_off,
+            src_stride,
+            bias,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::WriteKv` here");
@@ -56,7 +56,40 @@ impl MetalBackend {
         if let (Some(dp), 1) = (r.dynpos, rows) {
             pos = dp as usize;
         }
+        let eff_stride = if src_stride == 0 {
+            rs
+        } else {
+            src_stride as usize
+        };
+        if rows > 0 {
+            let need = (rows - 1)
+                .checked_mul(eff_stride)
+                .and_then(|v| v.checked_add(src_off as usize))
+                .and_then(|v| v.checked_add(rs))
+                .ok_or_else(|| {
+                    Error::Backend("metal Op::WriteKv: strided source range overflow".into())
+                })?;
+            if g.desc(src).numel() < need {
+                return Err(Error::Backend(format!(
+                    "metal Op::WriteKv: src holds {} elements, need {need}",
+                    g.desc(src).numel()
+                )));
+            }
+        }
+        if let Some(b_id) = bias
+            && g.desc(b_id).numel() < rs
+        {
+            return Err(Error::Backend(format!(
+                "metal Op::WriteKv: bias holds {} elements, need {rs}",
+                g.desc(b_id).numel()
+            )));
+        }
         let bsrc = self.ensure_device(r, src)?;
+        let bbias = bias
+            .map(|b_id| self.weight_buf(b_id, CacheUse::NonLinear, g, bindings))
+            .transpose()?;
+        let bias_buf: &MtlBuffer = bbias.as_deref().unwrap_or_else(|| bsrc.as_ref());
+        let has_bias = u32::from(bias.is_some());
         let cbuf = metal_buf(
             bindings
                 .get(cache)
@@ -69,21 +102,30 @@ impl MetalBackend {
             .map_err(Error::Unsupported)?;
         let base = pos * rs;
         let n = rows * rs;
+        let dt = g.desc(cache).dtype;
         if let Some(posbuf) = r.posbuf.clone() {
             // Recording a replay tape: the row offset must come from the positions buffer
-            // (the baked `pos` is this token's only) — f16/q8/q4_0/iq4_nl cache
-            // guaranteed by the gate; the quantizing variants run one thread per block.
-            let dt = g.desc(cache).dtype;
+            // (the baked `pos` is this token's only) — block quants run one thread per block.
             let kern = match dt {
                 DType::Q8_0 => "writekv_dyn_q8",
                 DType::Q4_0 => "writekv_dyn_q4_0",
+                DType::Q4_1 => "writekv_dyn_q4_1",
+                DType::Q5_0 => "writekv_dyn_q5_0",
+                DType::Q5_1 => "writekv_dyn_q5_1",
                 DType::Iq4Nl => "writekv_dyn_iq4_nl",
+                DType::Bf16 => "writekv_dyn_bf16",
+                DType::F32 => "writekv_dyn_f32",
                 _ => "writekv_dyn_f16",
             };
             let pso = self.pipelines.get(kern)?;
-            let mut p = (n as u32).to_ne_bytes().to_vec();
-            p.extend_from_slice(&(rs as u32).to_ne_bytes());
-            let threads = if matches!(dt, DType::Q8_0 | DType::Q4_0 | DType::Iq4Nl) {
+            let mut p = Vec::with_capacity(20);
+            for w in [n as u32, rs as u32, src_off, src_stride, has_bias] {
+                p.extend_from_slice(&w.to_ne_bytes());
+            }
+            let threads = if matches!(
+                dt,
+                DType::Q8_0 | DType::Q4_0 | DType::Q4_1 | DType::Q5_0 | DType::Q5_1 | DType::Iq4Nl
+            ) {
                 n / 32
             } else {
                 n
@@ -91,18 +133,15 @@ impl MetalBackend {
             self.encode_w(
                 r,
                 &pso,
-                &[bsrc.as_ref(), &cbuf.raw, &posbuf],
+                &[bsrc.as_ref(), &cbuf.raw, &posbuf, bias_buf],
                 1 << 1,
                 &p,
                 threads,
             );
         } else {
-            // Static per-token write. The decoupled quant formats (block quants, bf16,
-            // turbo) force static decode (the replay gate rejects them), so their WriteKv
-            // only ever lands here — one thread per block (32-elem blocks, 128 for turbo)
+            // Static per-token write: one thread per block (32-elem blocks, 128 for turbo)
             // or per element (dense). `base` is in elements; each quantize kernel converts
             // to its block byte offset internally.
-            let dt = g.desc(cache).dtype;
             let kern = match dt {
                 DType::Q8_0 => "writekv_q8",
                 DType::F16 => "writekv_f16",
@@ -118,8 +157,17 @@ impl MetalBackend {
                 _ => "writekv_f32",
             };
             let pso = self.pipelines.get(kern)?;
-            let mut p = (n as u32).to_ne_bytes().to_vec();
-            p.extend_from_slice(&(base as u32).to_ne_bytes());
+            let mut p = Vec::with_capacity(24);
+            for w in [
+                n as u32,
+                base as u32,
+                rs as u32,
+                src_off,
+                src_stride,
+                has_bias,
+            ] {
+                p.extend_from_slice(&w.to_ne_bytes());
+            }
             // One thread per block for a block quant or turbo, one per element otherwise. The
             // write mask names binding 1, the cache, for the replay tape's barriers.
             let threads = match dt {
@@ -132,7 +180,14 @@ impl MetalBackend {
                 DType::Turbo2 | DType::Turbo3 | DType::Turbo4 => n / 128,
                 _ => n,
             };
-            self.encode_w(r, &pso, &[bsrc.as_ref(), &cbuf.raw], 1 << 1, &p, threads);
+            self.encode_w(
+                r,
+                &pso,
+                &[bsrc.as_ref(), &cbuf.raw, bias_buf],
+                1 << 1,
+                &p,
+                threads,
+            );
         }
         Ok(())
     }

@@ -30,19 +30,33 @@ impl MetalBackend {
             k_cache,
             dst,
             rows,
-            kv_len,
+            mut kv_len,
             n_head,
             head_dim,
             block_size,
             top_k,
             local_blocks,
-            pos,
+            mut pos,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::MsaIndexer` here");
         };
         let (n_blk_usize, _) =
             infr_core::graph::check_msa_indexer(g, op).map_err(Error::Unsupported)?;
+        if let (Some(dp), 1) = (r.dynpos, rows) {
+            pos = dp;
+            kv_len = dp + 1;
+        }
+        let cap_rows = (g.desc(k_cache).numel() / (head_dim as usize).max(1)) as u32;
+        let dyn_replay = r.posbuf.is_some();
+        if dyn_replay {
+            kv_len = cap_rows;
+        }
+        let n_blk_usize = if dyn_replay || (r.dynpos.is_some() && rows == 1) {
+            (kv_len as usize).div_ceil(block_size as usize)
+        } else {
+            n_blk_usize
+        };
         if head_dim > MSA_MAX_HD {
             return Err(Error::Unsupported(format!(
                 "metal Op::MsaIndexer: head_dim {head_dim} exceeds MAX_HD {MSA_MAX_HD}"
@@ -137,10 +151,11 @@ impl MetalBackend {
         ] {
             p.extend_from_slice(&w.to_ne_bytes());
         }
-        let kern = if f16 {
-            "msa_indexer_f16kv"
-        } else {
-            "msa_indexer_f32"
+        let kern = match (f16, r.posbuf.is_some()) {
+            (true, true) => "msa_indexer_f16kv_dyn",
+            (false, true) => "msa_indexer_f32_dyn",
+            (true, false) => "msa_indexer_f16kv",
+            (false, false) => "msa_indexer_f32",
         };
         let pso = self.pipelines.get(kern)?;
         let tgw = 256
@@ -149,15 +164,27 @@ impl MetalBackend {
         let grid = (pairs as usize)
             .checked_mul(tgw)
             .ok_or_else(|| Error::Backend("metal Op::MsaIndexer: grid overflow".into()))?;
-        self.encode_tg_w(
-            r,
-            &pso,
-            &[bq.as_ref(), k_raw, bm.as_ref(), bd.as_ref()],
-            (1 << 2) | (1 << 3),
-            &p,
-            grid,
-            tgw,
-        );
+        if let Some(posbuf) = r.posbuf.clone() {
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[bq.as_ref(), k_raw, bm.as_ref(), bd.as_ref(), &posbuf],
+                (1 << 2) | (1 << 3),
+                &p,
+                grid,
+                tgw,
+            );
+        } else {
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[bq.as_ref(), k_raw, bm.as_ref(), bd.as_ref()],
+                (1 << 2) | (1 << 3),
+                &p,
+                grid,
+                tgw,
+            );
+        }
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
     }
@@ -171,20 +198,36 @@ impl MetalBackend {
             block_idx,
             dst,
             rows,
-            kv_len,
+            mut kv_len,
             n_head,
             n_kv,
             head_dim,
             scale,
             block_size,
             top_k,
-            pos,
+            mut pos,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::MsaAttention` here");
         };
         let (n_blk_usize, _) =
             infr_core::graph::check_msa_attention(g, op).map_err(Error::Unsupported)?;
+        if let (Some(dp), 1) = (r.dynpos, rows) {
+            pos = dp;
+            kv_len = dp + 1;
+        }
+        let row_elems = (n_kv as usize).saturating_mul(head_dim as usize).max(1);
+        let cap_rows =
+            (g.desc(k_cache).numel() / row_elems).min(g.desc(v_cache).numel() / row_elems) as u32;
+        let dyn_replay = r.posbuf.is_some();
+        if dyn_replay {
+            kv_len = cap_rows;
+        }
+        let n_blk_usize = if dyn_replay || (r.dynpos.is_some() && rows == 1) {
+            (kv_len as usize).div_ceil(block_size as usize)
+        } else {
+            n_blk_usize
+        };
         if head_dim > MSA_MAX_HD {
             return Err(Error::Unsupported(format!(
                 "metal Op::MsaAttention: head_dim {head_dim} exceeds MAX_HD {MSA_MAX_HD}"
@@ -305,21 +348,41 @@ impl MetalBackend {
         ] {
             p.extend_from_slice(&w.to_ne_bytes());
         }
-        let kern = if f16 {
-            "msa_attention_f16kv"
-        } else {
-            "msa_attention_f32"
+        let kern = match (f16, r.posbuf.is_some()) {
+            (true, true) => "msa_attention_f16kv_dyn",
+            (false, true) => "msa_attention_f32_dyn",
+            (true, false) => "msa_attention_f16kv",
+            (false, false) => "msa_attention_f32",
         };
         let pso = self.pipelines.get(kern)?;
-        self.encode_tg_w(
-            r,
-            &pso,
-            &[bq.as_ref(), k_raw, v_raw, bidx.as_ref(), bd.as_ref()],
-            1 << 4,
-            &p,
-            threads,
-            32,
-        );
+        if let Some(posbuf) = r.posbuf.clone() {
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[
+                    bq.as_ref(),
+                    k_raw,
+                    v_raw,
+                    bidx.as_ref(),
+                    bd.as_ref(),
+                    &posbuf,
+                ],
+                1 << 4,
+                &p,
+                threads,
+                32,
+            );
+        } else {
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[bq.as_ref(), k_raw, v_raw, bidx.as_ref(), bd.as_ref()],
+                1 << 4,
+                &p,
+                threads,
+                32,
+            );
+        }
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
     }

@@ -16,6 +16,7 @@ mod attention;
 mod attention_kv;
 mod compress_pool;
 mod decode_tape;
+mod decode_tape_dyn;
 mod elementwise;
 mod empty_tensors;
 mod gated;

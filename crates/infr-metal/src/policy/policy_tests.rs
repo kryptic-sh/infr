@@ -588,7 +588,7 @@ mod static_walk {
     }
 
     #[test]
-    fn mla_keeps_its_baked_position() {
+    fn single_row_mla_takes_live_position_and_multi_row_keeps_baked() {
         let g = llama_decode(|g, ids| {
             g.push(Op::Mla {
                 q: ids.q,
@@ -613,11 +613,63 @@ mod static_walk {
                 sinks: None,
             })
         });
-        assert!(static_walk_live_positions(&g).is_err());
+        assert!(static_walk_live_positions(&g).is_ok());
+
+        let g_multi = llama_decode(|g, ids| {
+            g.push(Op::Mla {
+                q: ids.q,
+                k_cache: ids.k_cache,
+                wk_b: ids.scratch,
+                wv_b: ids.scratch,
+                dst: ids.scratch,
+                rows: 2,
+                kv_len: 2,
+                n_head: 1,
+                q_head_dim: HD as u32,
+                kv_lora_rank: 32,
+                qk_nope_dim: 32,
+                qk_rope_dim: 32,
+                v_head_dim: 32,
+                scale: 0.125,
+                mask: AttnMask::Causal,
+                pos: 0,
+                theta: 1e4,
+                freq_factors: None,
+                key_bias: None,
+                sinks: None,
+            })
+        });
+        assert!(static_walk_live_positions(&g_multi).is_err());
+
+        let g_canvas = llama_decode(|g, ids| {
+            g.push(Op::Mla {
+                q: ids.q,
+                k_cache: ids.k_cache,
+                wk_b: ids.scratch,
+                wv_b: ids.scratch,
+                dst: ids.scratch,
+                rows: 1,
+                kv_len: 1,
+                n_head: 1,
+                q_head_dim: HD as u32,
+                kv_lora_rank: 32,
+                qk_nope_dim: 32,
+                qk_rope_dim: 32,
+                v_head_dim: 32,
+                scale: 0.125,
+                mask: AttnMask::Canvas { lo: 0 },
+                pos: 0,
+                theta: 1e4,
+                freq_factors: None,
+                key_bias: None,
+                sinks: None,
+            })
+        });
+        assert!(static_walk_live_positions(&g_canvas).is_err());
     }
 
     #[test]
-    fn topk_mask_keeps_its_baked_length() {
+    fn single_row_topk_mask_and_indexers_take_live_position() {
         let g = llama_decode(|g, ids| {
             g.push(Op::TopkMask {
                 idx: ids.scratch,
@@ -628,14 +680,7 @@ mod static_walk {
                 block_ratio: 1,
                 pos: 0,
                 select_tail: false,
-            })
-        });
-        assert!(static_walk_live_positions(&g).is_err());
-    }
-
-    #[test]
-    fn the_lightning_indexer_keeps_its_baked_position() {
-        let g = llama_decode(|g, ids| {
+            });
             g.push(Op::LightningIndexer {
                 q: ids.q,
                 k_cache: ids.k_cache,
@@ -649,9 +694,100 @@ mod static_walk {
                 scale: 0.125,
                 pos: 0,
                 block_ratio: 1,
+            });
+            g.push(Op::AttnTemp {
+                x: ids.q,
+                dst: ids.scratch,
+                rows: 1,
+                n: HD as u32,
+                pos: 0,
+                floor_scale: 8,
+                scale: 0.1,
+                offset: 0,
+            });
+            g.push(Op::Ssmax {
+                x: ids.q,
+                s: ids.scratch,
+                b: ids.scratch,
+                dst: ids.scratch,
+                rows: 1,
+                n_head: 1,
+                head_dim: HD as u32,
+                pos: 0,
+            });
+            g.push(Op::Penalties {
+                x: ids.scratch,
+                hist: ids.positions,
+                state: ids.scratch,
+                n: 16,
+                prompt_len: 1,
+                seed_len: 1,
+                last_n: 8,
+                repeat: 1.1,
+                presence: 0.0,
+                frequency: 0.0,
+                pos: 0,
+            });
+        });
+        assert!(static_walk_live_positions(&g).is_ok());
+
+        let g_multi = llama_decode(|g, ids| {
+            g.push(Op::TopkMask {
+                idx: ids.scratch,
+                dst: ids.scratch,
+                rows: 2,
+                kv_len: 2,
+                top_k: 1,
+                block_ratio: 1,
+                pos: 0,
+                select_tail: false,
             })
         });
-        assert!(static_walk_live_positions(&g).is_err());
+        assert!(static_walk_live_positions(&g_multi).is_err());
+
+        let g_multi_lidx = llama_decode(|g, ids| {
+            g.push(Op::LightningIndexer {
+                q: ids.q,
+                k_cache: ids.k_cache,
+                weights: ids.scratch,
+                dst: ids.scratch,
+                rows: 2,
+                kv_len: 2,
+                n_head: 1,
+                head_dim: HD as u32,
+                top_k: 1,
+                scale: 0.125,
+                pos: 0,
+                block_ratio: 1,
+            })
+        });
+        assert!(static_walk_live_positions(&g_multi_lidx).is_err());
+    }
+
+    #[test]
+    fn penalties_history_bounds_decode_position() {
+        let g = llama_decode(|g, ids| {
+            let hist = g.input(TensorDesc::new(vec![8], DType::U32));
+            let state = g.input(TensorDesc::new(vec![16], DType::U32));
+            g.push(Op::Penalties {
+                x: ids.scratch,
+                hist,
+                state,
+                n: 16,
+                prompt_len: 4,
+                seed_len: 4,
+                last_n: 8,
+                repeat: 1.1,
+                presence: 0.0,
+                frequency: 0.0,
+                pos: 3,
+            });
+        });
+        // pos=7 => cursor = 4 + (7 - 3) = 8 <= 8: fits.
+        check_decode_position(&g, 7, 1).expect("cursor equals hist len");
+        // pos=8 => cursor = 9 > 8: refused.
+        let e = check_decode_position(&g, 8, 1).expect_err("past penalty history");
+        assert!(e.contains("8-entry penalty history"), "{e}");
     }
 
     #[test]
@@ -885,15 +1021,15 @@ mod implemented_fields {
     }
 
     #[test]
-    fn a_field_no_kernel_reads_is_refused_by_name() {
-        for (op, name) in [
-            (qk_norm(64), "x_stride"),
-            (rope(64), "x_stride"),
-            (delta_net(64, false), "src_stride"),
-            (softmax(Some(T)), "scale_buf"),
+    fn strided_inputs_and_scale_buf_are_accepted() {
+        for op in [
+            qk_norm(64),
+            rope(64),
+            delta_net(64, false),
+            delta_net(64, true),
+            softmax(Some(T)),
         ] {
-            let why = check_implemented_fields(&op).unwrap_err();
-            assert!(why.contains(name), "{why}");
+            assert_eq!(check_implemented_fields(&op), Ok(()));
         }
     }
 }

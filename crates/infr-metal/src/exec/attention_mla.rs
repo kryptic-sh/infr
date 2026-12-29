@@ -25,7 +25,7 @@ impl MetalBackend {
             wv_b,
             dst,
             rows,
-            kv_len,
+            mut kv_len,
             n_head,
             q_head_dim,
             kv_lora_rank,
@@ -34,7 +34,7 @@ impl MetalBackend {
             v_head_dim,
             scale,
             mask,
-            pos,
+            mut pos,
             theta,
             freq_factors,
             key_bias,
@@ -43,6 +43,10 @@ impl MetalBackend {
         else {
             unreachable!("`run_op` sends only `Op::Mla` here");
         };
+        if let (Some(dp), 1) = (r.dynpos, rows) {
+            pos = dp;
+            kv_len = dp + 1;
+        }
         if let Some(b) = key_bias {
             infr_core::graph::check_score_bias(g, b, rows, kv_len, "Op::Mla key_bias")
                 .map_err(Error::Unsupported)?;
@@ -139,11 +143,21 @@ impl MetalBackend {
         p.extend_from_slice(&cache_cap_rows.to_ne_bytes());
         p.extend_from_slice(&canvas_lo.to_ne_bytes());
         p.extend_from_slice(&u32::from(bsk.is_some()).to_ne_bytes());
-        let pso = match (bff.is_some(), bkb.is_some()) {
-            (false, false) => self.pipelines.get("mla_f16kv")?,
-            (true, false) => self.pipelines.get("mla_f16kv_ff")?,
-            (false, true) => self.pipelines.get("mla_f16kv_bias")?,
-            (true, true) => self.pipelines.get("mla_f16kv_ff_bias")?,
+        let posbuf = r.posbuf.clone();
+        if posbuf.is_some() && (rows != 1 || mask_type == 2) {
+            return Err(Error::Unsupported(
+                "metal Op::Mla: decode-replay tape requires rows == 1 and causal/SWA mask".into(),
+            ));
+        }
+        let pso = match (bff.is_some(), bkb.is_some(), posbuf.is_some()) {
+            (false, false, false) => self.pipelines.get("mla_f16kv")?,
+            (true, false, false) => self.pipelines.get("mla_f16kv_ff")?,
+            (false, true, false) => self.pipelines.get("mla_f16kv_bias")?,
+            (true, true, false) => self.pipelines.get("mla_f16kv_ff_bias")?,
+            (false, false, true) => self.pipelines.get("mla_f16kv_dyn")?,
+            (true, false, true) => self.pipelines.get("mla_f16kv_ff_dyn")?,
+            (false, true, true) => self.pipelines.get("mla_f16kv_bias_dyn")?,
+            (true, true, true) => self.pipelines.get("mla_f16kv_ff_bias_dyn")?,
         };
         let threads = (rows as usize) * (n_head as usize);
         let mut bufs: Vec<&MtlBuffer> = vec![
@@ -153,8 +167,9 @@ impl MetalBackend {
             bwv.as_ref(),
             bd.as_ref(),
         ];
-        // ff (if any), kbias (if any), then sinks (always bound — reuses `bq` when unused)
-        // after dst, matching the buffer indices each `mla_f16kv*` entry point declares.
+        // ff (if any), kbias (if any), then sinks (always bound — reuses `bq` when unused),
+        // then posb (when recording a replay tape) after dst, matching the buffer indices each
+        // `mla_f16kv*` entry point declares.
         if let Some(bff) = &bff {
             bufs.push(bff.as_ref());
         }
@@ -162,6 +177,9 @@ impl MetalBackend {
             bufs.push(bkb.as_ref());
         }
         bufs.push(bsk.as_deref().unwrap_or_else(|| bq.as_ref()));
+        if let Some(pb) = &posbuf {
+            bufs.push(pb);
+        }
         self.encode_tg_w(r, &pso, &bufs, 1 << 4, &p, threads, 0);
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
@@ -175,12 +193,12 @@ impl MetalBackend {
             weights,
             dst,
             rows,
-            kv_len,
+            mut kv_len,
             n_head,
             head_dim,
             top_k,
             scale,
-            pos,
+            mut pos,
             block_ratio,
         } = *op
         else {
@@ -193,10 +211,6 @@ impl MetalBackend {
                     .into(),
             ));
         }
-        // DeepSeek V3.2's top-k key selector, ported from the Vulkan
-        // `lightning_indexer.comp`: one threadgroup of 256 threads per query row scores
-        // every cached key and then runs `top_k` argmax rounds over those scores. Like
-        // `Op::Mla` the kernel reads the cache in its native f16 (`device const half*`).
         if g.desc(k_cache).dtype != DType::F16 {
             return Err(Error::Unsupported(
                 "metal Op::LightningIndexer: f16 indexer KV cache required (kernel reads \
@@ -204,9 +218,17 @@ impl MetalBackend {
                     .into(),
             ));
         }
-        // Every output slot must name a key that exists. llama.cpp clamps at graph-build
-        // time (`n_top_k = min(indexer_score->ne[0], n_indexer_top_k)`); the kernel cannot
-        // refuse the work, so refuse it here rather than emit a duplicated index.
+        let cap_rows = (g.desc(k_cache).numel() / (head_dim as usize).max(1)) as u32;
+        let posbuf = r.posbuf.clone();
+        if let (Some(dp), 1) = (r.dynpos, rows) {
+            pos = dp;
+            if block_ratio == 1 {
+                kv_len = (dp + 1).min(cap_rows);
+            }
+        }
+        if posbuf.is_some() {
+            kv_len = cap_rows;
+        }
         if kv_len == 0 || top_k == 0 {
             return Err(Error::Unsupported(format!(
                 "metal Op::LightningIndexer: kv_len {kv_len} / top_k {top_k} — an \
@@ -220,11 +242,6 @@ impl MetalBackend {
                  there are not that many keys to name"
             )));
         }
-        // Key `j` is row `j` — no ring fold (see `Op::LightningIndexer`'s doc: causal
-        // masking makes position 0 eligible for every query, so a wrapped cache has
-        // already lost a key this op must score). Refuse one rather than read a row that
-        // holds another position.
-        let cap_rows = (g.desc(k_cache).numel() / (head_dim as usize).max(1)) as u32;
         if cap_rows < kv_len {
             return Err(Error::Unsupported(format!(
                 "metal Op::LightningIndexer: indexer cache holds {cap_rows} rows but \
@@ -252,14 +269,21 @@ impl MetalBackend {
         p.extend_from_slice(&scale.to_ne_bytes());
         p.extend_from_slice(&pos.to_ne_bytes());
         p.extend_from_slice(&block_ratio.to_ne_bytes());
-        let pso = self.pipelines.get("lightning_indexer_f16kv")?;
-        let bufs: Vec<&MtlBuffer> = vec![
+        let pso = if posbuf.is_some() {
+            self.pipelines.get("lightning_indexer_f16kv_dyn")?
+        } else {
+            self.pipelines.get("lightning_indexer_f16kv")?
+        };
+        let mut bufs: Vec<&MtlBuffer> = vec![
             bq.as_ref(),
             &bcache.raw,
             bw.as_ref(),
             bs.as_ref(),
             bd.as_ref(),
         ];
+        if let Some(pb) = &posbuf {
+            bufs.push(pb);
+        }
         // ONE threadgroup per row — the kernel reads its row from
         // `threadgroup_position_in_grid`, so the thread count must be an exact multiple of
         // the width actually launched. Metal clamps a requested width to the pipeline's
@@ -292,14 +316,14 @@ impl MetalBackend {
             cand_src,
             cand_dst,
             rows,
-            kv_len,
+            mut kv_len,
             n_head,
             head_dim,
             top_k,
             cand_block_size,
             cand_top_k,
             scale,
-            pos,
+            mut pos,
             block_ratio,
         } = *op
         else {
@@ -316,6 +340,17 @@ impl MetalBackend {
             return Err(Error::Unsupported(
                 "metal Op::LightningIndexerCand: f16 indexer KV cache required".into(),
             ));
+        }
+        let cap_rows = (g.desc(k_cache).numel() / (head_dim as usize).max(1)) as u32;
+        let posbuf = r.posbuf.clone();
+        if let (Some(dp), 1) = (r.dynpos, rows) {
+            pos = dp;
+            if block_ratio == 1 {
+                kv_len = (dp + 1).min(cap_rows);
+            }
+        }
+        if posbuf.is_some() {
+            kv_len = cap_rows;
         }
         if kv_len == 0 || top_k == 0 {
             return Err(Error::Unsupported(format!(
@@ -423,25 +458,33 @@ impl MetalBackend {
             }
             let bm = self.scratch_buf(bmax_elems, 25)?;
             let bcd = self.dev_dst(r, cdst, cand_elems)?;
-            let pso = self.pipelines.get("lightning_indexer_cand_dst_f16kv")?;
+            let pso = if posbuf.is_some() {
+                self.pipelines.get("lightning_indexer_cand_dst_f16kv_dyn")?
+            } else {
+                self.pipelines.get("lightning_indexer_cand_dst_f16kv")?
+            };
             let tgw = 256
                 .min(pso.max_total_threads_per_threadgroup() as usize)
                 .max(1);
             let grid = (rows as usize).checked_mul(tgw).ok_or_else(|| {
                 Error::Backend("metal Op::LightningIndexerCand: grid overflow".into())
             })?;
+            let mut bufs: Vec<&MtlBuffer> = vec![
+                bq.as_ref(),
+                &bcache.raw,
+                bw.as_ref(),
+                bs.as_ref(),
+                bm.as_ref(),
+                bd.as_ref(),
+                bcd.as_ref(),
+            ];
+            if let Some(pb) = &posbuf {
+                bufs.push(pb);
+            }
             self.encode_tg_w(
                 r,
                 &pso,
-                &[
-                    bq.as_ref(),
-                    &bcache.raw,
-                    bw.as_ref(),
-                    bs.as_ref(),
-                    bm.as_ref(),
-                    bd.as_ref(),
-                    bcd.as_ref(),
-                ],
+                &bufs,
                 (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6),
                 &p,
                 grid,
@@ -457,29 +500,29 @@ impl MetalBackend {
                 )));
             }
             let bcs = self.ensure_device_i32(r, g, bindings, csrc)?;
-            let pso = self.pipelines.get("lightning_indexer_cand_src_f16kv")?;
+            let pso = if posbuf.is_some() {
+                self.pipelines.get("lightning_indexer_cand_src_f16kv_dyn")?
+            } else {
+                self.pipelines.get("lightning_indexer_cand_src_f16kv")?
+            };
             let tgw = 256
                 .min(pso.max_total_threads_per_threadgroup() as usize)
                 .max(1);
             let grid = (rows as usize).checked_mul(tgw).ok_or_else(|| {
                 Error::Backend("metal Op::LightningIndexerCand: grid overflow".into())
             })?;
-            self.encode_tg_w(
-                r,
-                &pso,
-                &[
-                    bq.as_ref(),
-                    &bcache.raw,
-                    bw.as_ref(),
-                    bcs.as_ref(),
-                    bs.as_ref(),
-                    bd.as_ref(),
-                ],
-                (1 << 4) | (1 << 5),
-                &p,
-                grid,
-                tgw,
-            );
+            let mut bufs: Vec<&MtlBuffer> = vec![
+                bq.as_ref(),
+                &bcache.raw,
+                bw.as_ref(),
+                bcs.as_ref(),
+                bs.as_ref(),
+                bd.as_ref(),
+            ];
+            if let Some(pb) = &posbuf {
+                bufs.push(pb);
+            }
+            self.encode_tg_w(r, &pso, &bufs, (1 << 4) | (1 << 5), &p, grid, tgw);
         }
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
@@ -491,15 +534,26 @@ impl MetalBackend {
             idx,
             dst,
             rows,
-            kv_len,
+            mut kv_len,
             top_k,
             block_ratio,
-            pos,
+            mut pos,
             select_tail,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::TopkMask` here");
         };
+        let posbuf = r.posbuf.clone();
+        let dst_cap = u32::try_from(g.desc(dst).numel()).unwrap_or(u32::MAX);
+        if let (Some(dp), 1) = (r.dynpos, rows) {
+            pos = dp;
+            if block_ratio == 1 {
+                kv_len = (dp + 1).min(dst_cap);
+            }
+        }
+        if posbuf.is_some() && rows == 1 {
+            kv_len = dst_cap;
+        }
         if block_ratio == 0 {
             return Err(Error::Unsupported(
                 "metal Op::TopkMask: block_ratio 0 — a key covers at least one position".into(),
@@ -557,17 +611,31 @@ impl MetalBackend {
         ] {
             p.extend_from_slice(&w.to_ne_bytes());
         }
-        let fill = self.pipelines.get("topk_mask_fill_f32")?;
-        self.encode_w(r, &fill, &[bd.as_ref()], 1, &p, slots);
-        let set = self.pipelines.get("topk_mask_set_f32")?;
-        self.encode_w(
-            r,
-            &set,
-            &[bi.as_ref(), bd.as_ref()],
-            1 << 1,
-            &p,
-            set_threads,
-        );
+        if let Some(pb) = &posbuf {
+            let fill = self.pipelines.get("topk_mask_fill_f32_dyn")?;
+            self.encode_w(r, &fill, &[pb, bd.as_ref()], 1 << 1, &p, slots);
+            let set = self.pipelines.get("topk_mask_set_f32_dyn")?;
+            self.encode_w(
+                r,
+                &set,
+                &[bi.as_ref(), pb, bd.as_ref()],
+                1 << 2,
+                &p,
+                set_threads,
+            );
+        } else {
+            let fill = self.pipelines.get("topk_mask_fill_f32")?;
+            self.encode_w(r, &fill, &[bd.as_ref()], 1, &p, slots);
+            let set = self.pipelines.get("topk_mask_set_f32")?;
+            self.encode_w(
+                r,
+                &set,
+                &[bi.as_ref(), bd.as_ref()],
+                1 << 1,
+                &p,
+                set_threads,
+            );
+        }
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
     }
@@ -648,7 +716,7 @@ impl MetalBackend {
     }
 
     pub(super) fn index_pool_select(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
-        let RunCtx { bindings, r, .. } = cx;
+        let RunCtx { g, bindings, r, .. } = cx;
         let Op::IndexPoolSelect {
             q,
             k_pooled,
@@ -658,18 +726,25 @@ impl MetalBackend {
             tail_idxs,
             dst,
             rows,
-            kv_len,
+            mut kv_len,
             n_pool,
             kpool,
             n_head,
             head_dim,
             n_top_pool,
             scale,
-            pos,
+            mut pos,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::IndexPoolSelect` here");
         };
+        let posbuf = r.posbuf.clone();
+        if let (Some(dp), 1) = (r.dynpos, rows) {
+            pos = dp;
+        }
+        if posbuf.is_some() && rows == 1 {
+            kv_len = u32::try_from(g.desc(dst).numel()).unwrap_or(kv_len);
+        }
         if n_pool == 0
             || kpool == 0
             || n_head == 0
@@ -761,23 +836,31 @@ impl MetalBackend {
         ] {
             p.extend_from_slice(&w.to_ne_bytes());
         }
-        let pso = self.pipelines.get("index_pool_select_f32")?;
+        let pso = if posbuf.is_some() {
+            self.pipelines.get("index_pool_select_f32_dyn")?
+        } else {
+            self.pipelines.get("index_pool_select_f32")?
+        };
         let tgw = 256
             .min(pso.max_total_threads_per_threadgroup() as usize)
             .max(1);
+        let mut bufs: Vec<&MtlBuffer> = vec![
+            bq.as_ref(),
+            bk.as_ref(),
+            bw.as_ref(),
+            bpm.as_ref(),
+            &bp.raw,
+            bt,
+            bs.as_ref(),
+            bd.as_ref(),
+        ];
+        if let Some(pb) = &posbuf {
+            bufs.push(pb);
+        }
         self.encode_tg_w(
             r,
             &pso,
-            &[
-                bq.as_ref(),
-                bk.as_ref(),
-                bw.as_ref(),
-                bpm.as_ref(),
-                &bp.raw,
-                bt,
-                bs.as_ref(),
-                bd.as_ref(),
-            ],
+            &bufs,
             (1 << 6) | (1 << 7),
             &p,
             (rows as usize) * tgw,

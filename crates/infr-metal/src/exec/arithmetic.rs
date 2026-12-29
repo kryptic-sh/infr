@@ -240,19 +240,35 @@ impl MetalBackend {
         let bx = self.ensure_device(r, x)?;
         let bs = self.weight_buf(s, CacheUse::NonLinear, g, bindings)?;
         let bb = self.weight_buf(b, CacheUse::NonLinear, g, bindings)?;
+        let pos = match (r.dynpos, rows) {
+            (Some(dp), 1) => dp,
+            _ => pos,
+        };
         let mut p = Vec::with_capacity(16);
         for w in [n_head, head_dim, total, pos] {
             p.extend_from_slice(&w.to_ne_bytes());
         }
-        let pso = self.pipelines.get("ssmax_f32")?;
-        self.encode_w(
-            r,
-            &pso,
-            &[bx.as_ref(), bs.as_ref(), bb.as_ref(), bd.as_ref()],
-            1 << 3,
-            &p,
-            total as usize,
-        );
+        if let Some(posbuf) = r.posbuf.clone() {
+            let pso = self.pipelines.get("ssmax_f32_dyn")?;
+            self.encode_w(
+                r,
+                &pso,
+                &[bx.as_ref(), bs.as_ref(), bb.as_ref(), &posbuf, bd.as_ref()],
+                1 << 4,
+                &p,
+                total as usize,
+            );
+        } else {
+            let pso = self.pipelines.get("ssmax_f32")?;
+            self.encode_w(
+                r,
+                &pso,
+                &[bx.as_ref(), bs.as_ref(), bb.as_ref(), bd.as_ref()],
+                1 << 3,
+                &p,
+                total as usize,
+            );
+        }
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
     }

@@ -155,7 +155,7 @@ kernel void shortconv_shift_f32(device const float* bcx [[buffer(0)]],
 // nv * vd/DN_VPT threadgroups of DN_VPT*32 threads — vd/DN_VPT times the old
 // one-threadgroup-per-head grid, which left the GPU idle at qwen35's 32 heads). State
 // reads/writes touch device memory once per chunk instead of 2*rows times.
-struct DeltaNetParams { uint rows; uint nv; uint nk; uint kd; uint vd; float eps; uint grouped_heads; };
+struct DeltaNetParams { uint rows; uint nv; uint nk; uint kd; uint vd; float eps; uint grouped_heads; uint src_stride; };
 struct DeltaNetGateParams { uint rows; uint nv; };
 
 // Multi-row gate prep: compute the token/head scalars once instead of repeating four
@@ -176,7 +176,7 @@ kernel void deltanet_gates_f32(device const float* b       [[buffer(0)]],
 }
 
 #define DN_VPT 4u
-struct DeltaNetNormParams { uint rows; uint nk; uint kd; float eps; };
+struct DeltaNetNormParams { uint rows; uint nk; uint kd; float eps; uint src_stride; };
 
 // Multi-row norm prep: one simdgroup per token/key-head computes q/k L2 norms once,
 // instead of repeating both reductions for every value-head state column.
@@ -191,13 +191,21 @@ kernel void deltanet_norm_f32_t(device const float* q      [[buffer(0)]],
                                 uint sgid  [[simdgroup_index_in_threadgroup]]) {
     uint i = tgpig * DN_VPT + sgid;
     if (i >= p.rows * p.nk) return;
-    ulong base = (ulong)i * p.kd + lane * KPL;
+    uint row = i / p.nk;
+    uint kh = i - row * p.nk;
+    ulong out_base = (ulong)i * p.kd + lane * KPL;
+    ulong q_base = (p.src_stride > 0u)
+        ? ((ulong)row * p.src_stride + (ulong)kh * p.kd + lane * KPL)
+        : out_base;
+    ulong k_base = (p.src_stride > 0u)
+        ? (q_base + (ulong)p.nk * p.kd)
+        : out_base;
     float qv[KPL], kv[KPL];
     float sq = 0.0f, sk = 0.0f;
 #pragma unroll
     for (uint j = 0; j < KPL; j++) {
-        qv[j] = q[base + j];
-        kv[j] = k[base + j];
+        qv[j] = q[q_base + j];
+        kv[j] = k[k_base + j];
         sq += qv[j] * qv[j];
         sk += kv[j] * kv[j];
     }
@@ -206,8 +214,8 @@ kernel void deltanet_norm_f32_t(device const float* q      [[buffer(0)]],
     float qscale = rsqrt((float)p.kd);
 #pragma unroll
     for (uint j = 0; j < KPL; j++) {
-        q_norm[base + j] = qv[j] / qn * qscale;
-        k_norm[base + j] = kv[j] / kn;
+        q_norm[out_base + j] = qv[j] / qn * qscale;
+        k_norm[out_base + j] = kv[j] / kn;
     }
 }
 
@@ -254,13 +262,18 @@ kernel void deltanet_f32_t(device const float* q       [[buffer(0)]],
     for (uint t = 0; t < p.rows; t++) {
         // This row's q/k head slice: each lane loads its kpl entries; L2 norms via simd_sum
         // (q also x 1/sqrt(kd)) — same formulas as the CPU reference.
-        ulong qb = (ulong)t * p.nk * p.kd + (ulong)kh_idx * p.kd + lane * KPL;
+        ulong qb = (!PREPARED_NORM && p.src_stride > 0u)
+            ? ((ulong)t * p.src_stride + (ulong)kh_idx * p.kd + lane * KPL)
+            : ((ulong)t * p.nk * p.kd + (ulong)kh_idx * p.kd + lane * KPL);
+        ulong kb = (!PREPARED_NORM && p.src_stride > 0u)
+            ? (qb + (ulong)p.nk * p.kd)
+            : qb;
         float qv[KPL], kv[KPL];
         float sq = 0.0f, sk = 0.0f;
 #pragma unroll
         for (uint j = 0; j < KPL; j++) {
             qv[j] = q[qb + j];
-            kv[j] = k[qb + j];
+            kv[j] = k[kb + j];
             if (!PREPARED_NORM) {
                 sq += qv[j] * qv[j];
                 sk += kv[j] * kv[j];
@@ -297,7 +310,10 @@ kernel void deltanet_f32_t(device const float* q       [[buffer(0)]],
             s_k += ls[j] * kv[j];
         }
         s_k = simd_sum(s_k);
-        float delta = (v[(ulong)t * p.nv * p.vd + (ulong)h * p.vd + d] - s_k) * beta;
+        ulong vb = (p.src_stride > 0u)
+            ? ((ulong)t * p.src_stride + 2ul * (ulong)p.nk * p.kd + (ulong)h * p.vd + d)
+            : ((ulong)t * p.nv * p.vd + (ulong)h * p.vd + d);
+        float delta = (v[vb] - s_k) * beta;
         float y = 0.0f;
 #pragma unroll
         for (uint j = 0; j < KPL; j++) {

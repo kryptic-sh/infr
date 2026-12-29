@@ -106,21 +106,13 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             | Op::Add { .. }
             // Qwen2 q/k/v bias: pos-independent elementwise over a bound weight — replay-safe.
             | Op::AddBias { .. } => {}
-            Op::QkNormRope { .. } => has_rope = true,
-            // Plain llama-family Rope must NOT tape. The `rope_f32` shader reads a `device const
-            // float* pos` buffer (buffer(1)); the arm binds it via `ensure_device`, a FRESH f32
-            // buffer widened from the host mirror at record time — so a recorded tape freezes
-            // token-0's angle while the seam rewrites the LIVE i32 positions buffer between
-            // replays. QkNormRope reads the bound i32 buffer directly and stays replay-valid, but
-            // plain Rope has no i32 `rope_f32` variant to bind the live buffer to (adding one is a
-            // new, GPU-unverifiable shader). So exclude Rope from replay and keep such graphs
-            // (llama-family plain Rope + f16 KV) on the correct per-token walk.
-            Op::Rope { .. } => return false,
+            Op::QkNormRope { .. } | Op::Rope { .. } => has_rope = true,
             // qwen35 (Qwen3-Next) decode ops: all pos-independent, on-device, recurrent state
             // updated in the BOUND buffer — tape-safe when the arm's device gate holds (the
             // host fallbacks can't tape, so the gates mirror the arms').
             // HeadGate (LFM3) is pos-independent elementwise and always on the device.
             Op::QkNorm { .. }
+            | Op::Softmax { .. }
             | Op::GatedRmsNorm { .. }
             | Op::Scale { .. }
             | Op::Silu { .. }
@@ -218,25 +210,188 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
                     return false;
                 }
             }
-            Op::WriteKv { cache, .. } => {
-                if !matches!(
-                    g.desc(*cache).dtype,
-                    DType::F16 | DType::Q8_0 | DType::Q4_0 | DType::Iq4Nl
-                ) {
+            Op::WriteKv { cache, rows, .. } => {
+                if *rows != 1
+                    || !matches!(
+                        g.desc(*cache).dtype,
+                        DType::F16
+                            | DType::F32
+                            | DType::Bf16
+                            | DType::Q8_0
+                            | DType::Q4_0
+                            | DType::Q4_1
+                            | DType::Q5_0
+                            | DType::Q5_1
+                            | DType::Iq4Nl
+                    )
+                {
                     return false;
                 }
             }
-            // MLA has no params-driven twin, and the lightning/MSA indexers bake their causal
-            // bound from the `pos` param at encode time — a replayed tape would select keys for
-            // the position it was recorded at. The attention temperature and SSMax bake their
-            // position the same way.
-            Op::Mla { .. }
-            | Op::LightningIndexer { .. }
-            | Op::LightningIndexerCand { .. }
-            | Op::MsaIndexer { .. }
-            | Op::MsaAttention { .. }
-            | Op::AttnTemp { .. }
-            | Op::Ssmax { .. } => return false,
+            Op::Penalties { hist, state, .. } => {
+                if bindings.get(*hist).is_none() || bindings.get(*state).is_none() {
+                    return false;
+                }
+            }
+            Op::AttnTemp {
+                rows, floor_scale, ..
+            } => {
+                if *rows != 1 || *floor_scale == 0 {
+                    return false;
+                }
+            }
+            Op::Ssmax { rows, .. } => {
+                if *rows != 1 {
+                    return false;
+                }
+            }
+            Op::Mla {
+                rows,
+                k_cache,
+                kv_lora_rank,
+                qk_rope_dim,
+                mask,
+                ..
+            } => {
+                if *rows != 1
+                    || g.desc(*k_cache).dtype != DType::F16
+                    || *kv_lora_rank + *qk_rope_dim > attention_mla::MLA_MAX_KEY_LEN
+                    || *kv_lora_rank > attention_mla::MLA_MAX_KV_LORA_RANK
+                    || !matches!(
+                        mask,
+                        infr_core::graph::AttnMask::Causal
+                            | infr_core::graph::AttnMask::SlidingWindow(_)
+                    )
+                    || bindings.get(*k_cache).is_none()
+                {
+                    return false;
+                }
+                has_attn = true;
+            }
+            Op::TopkMask {
+                rows,
+                block_ratio,
+                top_k,
+                dst,
+                ..
+            } => {
+                if *rows != 1
+                    || *block_ratio == 0
+                    || *top_k == 0
+                    || g.desc(*dst).numel() < *top_k as usize
+                {
+                    return false;
+                }
+            }
+            Op::LightningIndexer {
+                rows,
+                k_cache,
+                block_ratio,
+                top_k,
+                ..
+            } => {
+                if *rows != 1
+                    || g.desc(*k_cache).dtype != DType::F16
+                    || *block_ratio == 0
+                    || *top_k == 0
+                    || bindings.get(*k_cache).is_none()
+                {
+                    return false;
+                }
+            }
+            Op::LightningIndexerCand {
+                rows,
+                k_cache,
+                block_ratio,
+                top_k,
+                cand_block_size,
+                cand_top_k,
+                ..
+            } => {
+                if *rows != 1
+                    || g.desc(*k_cache).dtype != DType::F16
+                    || *block_ratio == 0
+                    || *top_k == 0
+                    || *cand_block_size == 0
+                    || *cand_top_k == 0
+                    || bindings.get(*k_cache).is_none()
+                {
+                    return false;
+                }
+            }
+            Op::MsaIndexer {
+                rows,
+                k_cache,
+                head_dim,
+                ..
+            } => {
+                if *rows != 1
+                    || !matches!(g.desc(*k_cache).dtype, DType::F16 | DType::F32)
+                    || *head_dim > 512
+                    || bindings.get(*k_cache).is_none()
+                {
+                    return false;
+                }
+            }
+            Op::MsaAttention {
+                rows,
+                k_cache,
+                v_cache,
+                head_dim,
+                ..
+            } => {
+                let (kdt, vdt) = (g.desc(*k_cache).dtype, g.desc(*v_cache).dtype);
+                if *rows != 1
+                    || kdt != vdt
+                    || !matches!(kdt, DType::F16 | DType::F32)
+                    || *head_dim > 512
+                    || bindings.get(*k_cache).is_none()
+                    || bindings.get(*v_cache).is_none()
+                {
+                    return false;
+                }
+                has_attn = true;
+            }
+            Op::IndexPool {
+                k_cache,
+                pool_idxs,
+                kpool,
+                n_embd,
+                ..
+            } => {
+                if g.desc(*k_cache).dtype != DType::F16
+                    || *kpool == 0
+                    || *n_embd == 0
+                    || bindings.get(*k_cache).is_none()
+                    || bindings.get(*pool_idxs).is_none()
+                {
+                    return false;
+                }
+            }
+            Op::IndexPoolSelect {
+                rows,
+                pool_idxs,
+                tail_idxs,
+                n_pool,
+                kpool,
+                n_head,
+                head_dim,
+                n_top_pool,
+                ..
+            } => {
+                if *rows != 1
+                    || *n_pool == 0
+                    || *kpool == 0
+                    || *n_head == 0
+                    || *head_dim == 0
+                    || *n_top_pool == 0
+                    || *n_top_pool > *n_pool
+                    || bindings.get(*pool_idxs).is_none()
+                    || tail_idxs.is_some_and(|t| bindings.get(t).is_none())
+                {
+                    return false;
+                }
+            }
             Op::Attention {
                 rows,
                 head_dim,
@@ -398,7 +553,19 @@ impl MetalBackend {
         if !replay_shape(g, bindings, self.metal()) {
             return Some("the graph is not a shape the replay tape records (see `replay_shape`)");
         }
-        let Some((kern, need)) = g.ops.iter().find_map(|op| match op {
+        if g.ops.iter().any(|op| matches!(op, Op::Softmax { .. })) {
+            let fits = self
+                .pipelines
+                .get("softmax_wide_f32")
+                .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= 256);
+            if !fits {
+                return Some(
+                    "this device's softmax pipeline allows fewer than 256 threads per \
+                     threadgroup, so Softmax falls back to the host",
+                );
+            }
+        }
+        if let Some((kern, need)) = g.ops.iter().find_map(|op| match op {
             Op::Attention {
                 head_dim: hd @ (64 | 128 | 256),
                 k_cache,
@@ -408,17 +575,19 @@ impl MetalBackend {
                 attnvec_threads(*hd as usize) as u64,
             )),
             _ => None,
-        }) else {
-            return Some("no attention with a dynamic-position kernel instantiation");
-        };
-        let fits = self
-            .pipelines
-            .get(kern)
-            .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= need);
-        (!fits).then_some(
-            "this device's dynamic-position attention pipeline allows fewer threads per \
-             threadgroup than the kernel needs",
-        )
+        }) {
+            let fits = self
+                .pipelines
+                .get(kern)
+                .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= need);
+            if !fits {
+                return Some(
+                    "this device's dynamic-position attention pipeline allows fewer threads per \
+                     threadgroup than the kernel needs",
+                );
+            }
+        }
+        None
     }
 
     /// Does the STATIC walk of `g` over `bindings` decode the position the bound positions
@@ -543,6 +712,35 @@ impl MetalBackend {
         // fails, which is an error.
         let result = new_shared_buffer(&self.device, n * std::mem::size_of::<u32>())?;
         let advance = self.pipelines.get("advance_position_i32")?;
+        let hist_log = g
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                Op::Penalties {
+                    hist,
+                    prompt_len,
+                    seed_len,
+                    ..
+                } => bindings.get(*hist).map(|b| {
+                    (
+                        metal_buf(b),
+                        *prompt_len,
+                        *seed_len,
+                        g.desc(*hist).numel() as u32,
+                    )
+                }),
+                _ => None,
+            })
+            .map(|(hb, prompt_len, seed_len, hist_len)| -> Result<_> {
+                Ok((
+                    self.pipelines.get("hist_log_f32")?,
+                    hb,
+                    prompt_len,
+                    seed_len,
+                    hist_len,
+                ))
+            })
+            .transpose()?;
         let fp = replay_fp(g, bindings);
         let mut ids = Vec::with_capacity(n);
         let tape_ready = self
@@ -594,6 +792,21 @@ impl MetalBackend {
                     enc.end_encoding();
                 }
                 self.encode_tape(cb, tape);
+                if let Some((ref hl_pso, hb, prompt_len, seed_len, hist_len)) = hist_log {
+                    let mut hp = Vec::with_capacity(12);
+                    hp.extend_from_slice(&prompt_len.to_ne_bytes());
+                    hp.extend_from_slice(&seed_len.to_ne_bytes());
+                    hp.extend_from_slice(&hist_len.to_ne_bytes());
+                    let enc = cb.new_compute_command_encoder();
+                    self.note_dispatch(hl_pso, DispatchVia::Encode);
+                    enc.set_compute_pipeline_state(hl_pso);
+                    enc.set_buffer(0, Some(&pos_buf.raw), 0);
+                    enc.set_buffer(1, Some(&sampled_buf.raw), 0);
+                    enc.set_buffer(2, Some(&hb.raw), 0);
+                    enc.set_bytes(3, hp.len() as u64, hp.as_ptr() as *const c_void);
+                    enc.dispatch_threads(MTLSize::new(1, 1, 1), MTLSize::new(1, 1, 1));
+                    enc.end_encoding();
+                }
                 let blit = cb.new_blit_command_encoder();
                 blit.copy_from_buffer(&sampled_buf.raw, 0, &result, (i * 4) as u64, 4);
                 blit.end_encoding();

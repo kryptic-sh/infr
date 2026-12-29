@@ -302,8 +302,8 @@ impl MetalBackend {
             dst,
             rows,
             dim,
-            scale,
-            scale_buf: _,
+            mut scale,
+            scale_buf,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::Softmax` here");
@@ -319,15 +319,18 @@ impl MetalBackend {
             .map_or(0, |pl| pl.max_total_threads_per_threadgroup() as usize);
         if let (SoftmaxTier::Wide, Some(pso)) = (softmax_tier(cap), &wide_pso) {
             let bx = self.ensure_device(r, x)?;
+            let bsb = scale_buf.map(|sb| self.ensure_device(r, sb)).transpose()?;
+            let sb_buf: &MtlBuffer = bsb.as_deref().unwrap_or_else(|| bx.as_ref());
             let bd = self.dev_dst(r, dst, rows * dim)?;
             let mut p = (rows as u32).to_ne_bytes().to_vec();
             p.extend_from_slice(&(dim as u32).to_ne_bytes());
             p.extend_from_slice(&scale.to_ne_bytes());
+            p.extend_from_slice(&u32::from(scale_buf.is_some()).to_ne_bytes());
             self.encode_tg_w(
                 r,
                 pso,
-                &[bx.as_ref(), bd.as_ref()],
-                1 << 1,
+                &[bx.as_ref(), sb_buf, bd.as_ref()],
+                1 << 2,
                 &p,
                 rows * 256,
                 256,
@@ -335,6 +338,10 @@ impl MetalBackend {
             r.loc[dst.0 as usize] = Loc::Device;
         } else {
             self.ensure_host(r, g, x)?;
+            if let Some(sb) = scale_buf {
+                self.ensure_host(r, g, sb)?;
+                scale = r.vals[sb.0 as usize][0];
+            }
             let xs = &r.vals[x.0 as usize];
             let mut ds = vec![0f32; rows * dim];
             for ri in 0..rows {
@@ -370,20 +377,27 @@ impl MetalBackend {
             n_head,
             head_dim,
             eps,
-            x_stride: _,
+            x_stride,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::QkNorm` here");
         };
-        // Strided reads (the qwen35 q+g interleave) are wired only into QkNormRope.
         policy::check_implemented_fields(op).map_err(Error::Unsupported)?;
         let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
+        if x_stride > 0
+            && (nh == 0 || (x_stride as usize) < nh * hd || !(x_stride as usize).is_multiple_of(nh))
+        {
+            return Err(Error::Backend(format!(
+                "metal Op::QkNorm: invalid x_stride {x_stride} for n_head={nh}, head_dim={hd}"
+            )));
+        }
         let bx = self.ensure_device(r, x)?;
         let bd = self.dev_dst(r, dst, rows * nh * hd)?;
         let mut p = (rows as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(nh as u32).to_ne_bytes());
         p.extend_from_slice(&(hd as u32).to_ne_bytes());
         p.extend_from_slice(&eps.to_ne_bytes());
+        p.extend_from_slice(&x_stride.to_ne_bytes());
         // One simdgroup per (row, head) — see `qknorm_f32`. `weight: None` (deepseek4's
         // bare per-head `ggml_rms_norm` on Q) takes the weightless kernel: same reduction,
         // one buffer fewer, so the write mask shifts with the binding count.
@@ -475,25 +489,30 @@ impl MetalBackend {
             rope_dim,
             theta,
             freq_factors,
-            x_stride: _,
-            x_off: _,
-            bias: _,
+            x_stride,
+            x_off,
+            bias,
             neox,
             backward,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::Rope` here");
         };
-        // The runner only strides the fused QkNormRope; the llama-family Rope reads packed rows.
         policy::check_implemented_fields(op).map_err(Error::Unsupported)?;
         let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
         let cache = fused_kv_cache(g, bindings, r, idx, fused_kv_write.get(&idx).copied(), rows)?;
         let bx = self.ensure_device(r, x)?;
-        let bpos = self.ensure_device(r, positions)?;
+        // Read the bound i32 positions buffer directly (exact widening in the shader), matching
+        // `qk_norm_rope` so decode-replay tapes observe live position updates.
+        let bpos = self.ensure_device_i32(r, g, bindings, positions)?;
         let bff = match freq_factors {
             Some(f) => self.ensure_device(r, f)?,
             None => Arc::new(self.zeros_buf(1)?),
         };
+        let bbias = bias
+            .map(|b_id| self.weight_buf(b_id, CacheUse::NonLinear, g, bindings))
+            .transpose()?;
+        let bias_buf: &MtlBuffer = bbias.as_deref().unwrap_or_else(|| bx.as_ref());
         let (bd, bcache, write_cache, wmask) = match &cache {
             Some(kv) => (kv.cache.clone(), kv.cache.clone(), 1u32, 1 << 4),
             None => {
@@ -518,6 +537,9 @@ impl MetalBackend {
         p.extend_from_slice(&write_cache.to_ne_bytes());
         p.extend_from_slice(&write_pos.to_ne_bytes());
         p.extend_from_slice(&dynamic_pos.to_ne_bytes());
+        p.extend_from_slice(&x_stride.to_ne_bytes());
+        p.extend_from_slice(&x_off.to_ne_bytes());
+        p.extend_from_slice(&u32::from(bias.is_some()).to_ne_bytes());
         // One thread per (row, head, pair) + pass-through dims — see `rope_f32`.
         let per = (rope_dim as usize / 2) + (hd - rope_dim as usize);
         self.encode_w(
@@ -529,6 +551,7 @@ impl MetalBackend {
                 bff.as_ref(),
                 bd.as_ref(),
                 bcache.as_ref(),
+                bias_buf,
             ],
             wmask,
             &p,
@@ -562,8 +585,8 @@ impl MetalBackend {
             eps,
             freq_factors,
             x_stride,
-            x_off: _,
-            x_head_stride: _,
+            x_off,
+            x_head_stride,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::QkNormRope` here");
@@ -624,6 +647,8 @@ impl MetalBackend {
         p.extend_from_slice(&write_cache.to_ne_bytes());
         p.extend_from_slice(&write_pos.to_ne_bytes());
         p.extend_from_slice(&dynamic_pos.to_ne_bytes());
+        p.extend_from_slice(&x_off.to_ne_bytes());
+        p.extend_from_slice(&x_head_stride.to_ne_bytes());
         // One simdgroup per (row, head) — 8 on the wide decode form.
         let tgw = if wide { 256 } else { 32 };
         self.encode_tg_w(

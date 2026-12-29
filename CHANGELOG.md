@@ -55,6 +55,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **JetBrains Mellum (`mellum`) on CPU** — added CPU reference support for
+  `mellum` (per-head pre-RoPE Q/K RMSNorm + full-head NEOX RoPE, optional
+  `dense_first = false` SWA with `rope.freq_base_swa`, fused/split QKV with
+  optional biases, routed MoE with default softmax gating and
+  `expert_weights_norm = true`, skipped trailing NextN blocks, and `mellum2`
+  tokenizer pre-type), verified against `llama.cpp` (`<= 4.77e-7`); non-CPU
+  backends are explicitly refused pending GPU verification.
 - **MiniCPM5 MoE & AFMoE (CPU)** — added CPU reference support for OpenBMB
   `minicpm5_moe` and Arcee `afmoe` MoE decoders (elementwise sigmoid
   `attn_gate`, NEOX RoPE, `sqrt(n_embd)` embedding scaling + SWA/NoPE +

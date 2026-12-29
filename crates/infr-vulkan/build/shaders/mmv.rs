@@ -718,6 +718,414 @@ pub(super) const GEMV: &[Entry] = &[
         "native_mrow_ptq1_0_res",
         &["-DFMT_TQ1_0", "-DTQ1_0_QK=128", "-DUSE_RES"],
     ),
+    ("native_gemv_mrow", "native_mrow_tq2_0", &["-DFMT_TQ2_0"]),
+    (
+        "native_gemv_mrow",
+        "native_mrow_tq2_0_res",
+        &["-DFMT_TQ2_0", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq2xxs",
+        &["-DFMT_IQ2XXS", "-DUSE_GRID"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq2xxs_res",
+        &["-DFMT_IQ2XXS", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq2xs",
+        &["-DFMT_IQ2XS", "-DUSE_GRID"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq2xs_res",
+        &["-DFMT_IQ2XS", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq2s",
+        &["-DFMT_IQ2S", "-DUSE_GRID"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq2s_res",
+        &["-DFMT_IQ2S", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq3xxs",
+        &["-DFMT_IQ3XXS", "-DUSE_GRID"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq3xxs_res",
+        &["-DFMT_IQ3XXS", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq3s",
+        &["-DFMT_IQ3S", "-DUSE_GRID"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq3s_res",
+        &["-DFMT_IQ3S", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq1s",
+        &["-DFMT_IQ1S", "-DUSE_GRID"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq1s_res",
+        &["-DFMT_IQ1S", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq1m",
+        &["-DFMT_IQ1M", "-DUSE_GRID"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq1m_res",
+        &["-DFMT_IQ1M", "-DUSE_GRID", "-DUSE_RES"],
+    ),
+    // Wide multi-row f32 GEMV (m = 9..=16, -DMRV=GEMV_MROW_M16_ROWS) for every quantized format
+    // with a native dequant GEMV, plus its -DUSE_RES fused-residual twin.
+    (
+        "native_gemv_mrow",
+        "native_mrow_q8_0_m16",
+        &["-DFMT_Q8_0", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q8_0_m16_res",
+        &["-DFMT_Q8_0", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q4_0_m16",
+        &["-DFMT_Q4_0", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q4_0_m16_res",
+        &["-DFMT_Q4_0", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q4_1_m16",
+        &["-DFMT_Q4_1", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q4_1_m16_res",
+        &["-DFMT_Q4_1", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_mxfp4_m16",
+        &["-DFMT_MXFP4", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_mxfp4_m16_res",
+        &["-DFMT_MXFP4", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_nvfp4_m16",
+        &["-DFMT_NVFP4", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_nvfp4_m16_res",
+        &["-DFMT_NVFP4", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q5_0_m16",
+        &["-DFMT_Q5_0", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q5_0_m16_res",
+        &["-DFMT_Q5_0", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q5_1_m16",
+        &["-DFMT_Q5_1", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q5_1_m16_res",
+        &["-DFMT_Q5_1", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q2k_m16",
+        &["-DFMT_Q2K", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q2k_m16_res",
+        &["-DFMT_Q2K", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q3k_m16",
+        &["-DFMT_Q3K", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q3k_m16_res",
+        &["-DFMT_Q3K", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q4k_m16",
+        &["-DFMT_Q4K", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q4k_m16_res",
+        &["-DFMT_Q4K", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q5k_m16",
+        &["-DFMT_Q5K", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q5k_m16_res",
+        &["-DFMT_Q5K", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q6k_m16",
+        &["-DFMT_Q6K", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q6k_m16_res",
+        &["-DFMT_Q6K", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq4nl_m16",
+        &["-DFMT_IQ4NL", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq4nl_m16_res",
+        &["-DFMT_IQ4NL", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq4xs_m16",
+        &["-DFMT_IQ4XS", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq4xs_m16_res",
+        &["-DFMT_IQ4XS", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q2_0_m16",
+        &["-DFMT_Q2_0", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q2_0_m16_res",
+        &["-DFMT_Q2_0", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_pq2_0_m16",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_pq2_0_m16_res",
+        &[
+            "-DFMT_Q2_0",
+            "-DQ2_0_QK=128u",
+            "-DMRV=GEMV_MROW_M16_ROWS",
+            "-DUSE_RES",
+        ],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q1_0_m16",
+        &["-DFMT_Q1_0", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_q1_0_m16_res",
+        &["-DFMT_Q1_0", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_pq1_0_m16",
+        &["-DFMT_Q1_0", "-DQ1_0_QK=64u", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_pq1_0_m16_res",
+        &[
+            "-DFMT_Q1_0",
+            "-DQ1_0_QK=64u",
+            "-DMRV=GEMV_MROW_M16_ROWS",
+            "-DUSE_RES",
+        ],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_tq1_0_m16",
+        &["-DFMT_TQ1_0", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_tq1_0_m16_res",
+        &["-DFMT_TQ1_0", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_ptq1_0_m16",
+        &["-DFMT_TQ1_0", "-DTQ1_0_QK=128", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_ptq1_0_m16_res",
+        &[
+            "-DFMT_TQ1_0",
+            "-DTQ1_0_QK=128",
+            "-DMRV=GEMV_MROW_M16_ROWS",
+            "-DUSE_RES",
+        ],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_tq2_0_m16",
+        &["-DFMT_TQ2_0", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_tq2_0_m16_res",
+        &["-DFMT_TQ2_0", "-DMRV=GEMV_MROW_M16_ROWS", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq2xxs_m16",
+        &["-DFMT_IQ2XXS", "-DUSE_GRID", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq2xxs_m16_res",
+        &[
+            "-DFMT_IQ2XXS",
+            "-DUSE_GRID",
+            "-DMRV=GEMV_MROW_M16_ROWS",
+            "-DUSE_RES",
+        ],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq2xs_m16",
+        &["-DFMT_IQ2XS", "-DUSE_GRID", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq2xs_m16_res",
+        &[
+            "-DFMT_IQ2XS",
+            "-DUSE_GRID",
+            "-DMRV=GEMV_MROW_M16_ROWS",
+            "-DUSE_RES",
+        ],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq2s_m16",
+        &["-DFMT_IQ2S", "-DUSE_GRID", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq2s_m16_res",
+        &[
+            "-DFMT_IQ2S",
+            "-DUSE_GRID",
+            "-DMRV=GEMV_MROW_M16_ROWS",
+            "-DUSE_RES",
+        ],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq3xxs_m16",
+        &["-DFMT_IQ3XXS", "-DUSE_GRID", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq3xxs_m16_res",
+        &[
+            "-DFMT_IQ3XXS",
+            "-DUSE_GRID",
+            "-DMRV=GEMV_MROW_M16_ROWS",
+            "-DUSE_RES",
+        ],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq3s_m16",
+        &["-DFMT_IQ3S", "-DUSE_GRID", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq3s_m16_res",
+        &[
+            "-DFMT_IQ3S",
+            "-DUSE_GRID",
+            "-DMRV=GEMV_MROW_M16_ROWS",
+            "-DUSE_RES",
+        ],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq1s_m16",
+        &["-DFMT_IQ1S", "-DUSE_GRID", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq1s_m16_res",
+        &[
+            "-DFMT_IQ1S",
+            "-DUSE_GRID",
+            "-DMRV=GEMV_MROW_M16_ROWS",
+            "-DUSE_RES",
+        ],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq1m_m16",
+        &["-DFMT_IQ1M", "-DUSE_GRID", "-DMRV=GEMV_MROW_M16_ROWS"],
+    ),
+    (
+        "native_gemv_mrow",
+        "native_mrow_iq1m_m16_res",
+        &[
+            "-DFMT_IQ1M",
+            "-DUSE_GRID",
+            "-DMRV=GEMV_MROW_M16_ROWS",
+            "-DUSE_RES",
+        ],
+    ),
     (
         "native_gemv",
         "native_q8_0_res",

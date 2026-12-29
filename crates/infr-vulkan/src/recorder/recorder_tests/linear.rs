@@ -25,10 +25,15 @@ fn fused_add_residual_builds_are_selected_for_multi_row_and_streamed_shapes() {
             "rows={rows} picked non-residual {name}"
         );
     }
-    for dt in [DType::Q4K, DType::Q8_0] {
+    for dt in [DType::Q4K, DType::Q8_0, DType::Tq2_0, DType::Iq2S] {
         let (name, _) = crate::kernels::native_mrow_spv(dt, true)
             .unwrap_or_else(|| panic!("no residual native mrow build for {dt:?}"));
         assert!(name.ends_with("_res"), "{dt:?}: {name}");
+        let (name, _) = crate::kernels::native_mrow_m16_spv(dt, true)
+            .unwrap_or_else(|| panic!("no residual native mrow m16 build for {dt:?}"));
+        assert!(name.ends_with("_m16_res"), "{dt:?}: {name}");
+    }
+    for dt in [DType::Q4K, DType::Q8_0] {
         let (name, _) = crate::kernels::native_mmv_mrow_variant_spv(dt, false, false, true)
             .unwrap_or_else(|| panic!("no residual int8 mrow build for {dt:?}"));
         assert!(name.ends_with("_res"), "{dt:?}: {name}");
@@ -138,6 +143,14 @@ fn entries_refuse_a_dispatch_past_the_shader_limits() {
             format!("rows={}", GEMV_MROW_ROWS + 1),
             Box::new(|| {
                 let rows = GEMV_MROW_ROWS + 1;
+                rec.linear_native_mrow_at(DType::Bf16, addr, 0, x, None, y, rows, k, n)
+            }),
+        ),
+        (
+            "linear_native_mrow_at",
+            format!("rows={}", GEMV_MROW_M16_ROWS + 1),
+            Box::new(|| {
+                let rows = GEMV_MROW_M16_ROWS + 1;
                 rec.linear_native_mrow_at(DType::Q8_0, addr, 0, x, None, y, rows, k, n)
             }),
         ),

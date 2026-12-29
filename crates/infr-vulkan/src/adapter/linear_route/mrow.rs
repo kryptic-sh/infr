@@ -59,11 +59,16 @@ fn mrow_arm_from(
         ),
     );
     let in_band = |b: usize| mrow_tier == infr_core::tier::LinearTier::MultiRow { band: b };
-    let mrow16 = in_band(MROW16_BAND)
+    let int8_mrow16 = in_band(MROW16_BAND)
         && mmv_gate
         && crate::kernels::native_mmv_mrow_m16_kernel_name(dt).is_some()
         && t.vk.mrow16;
-    if (in_band(MROW_BAND) || mrow16)
+    let f32_mrow16 = in_band(MROW16_BAND)
+        && (!t.caps.i8_dot || t.demote_int8_mrow)
+        && !mmv_gate
+        && crate::kernels::native_mrow_m16_kernel_name(dt).is_some()
+        && t.vk.mrow16;
+    if (in_band(MROW_BAND) || int8_mrow16 || f32_mrow16)
         && in_f.is_multiple_of(32)
         && crate::kernels::native_mrow_kernel_name(dt).is_some()
         && t.vk.mrow

@@ -766,7 +766,7 @@ mod tests {
             (
                 include_str!("../../shaders/native_gemv_mrow.comp"),
                 &[
-                    "const uint MR = GEMV_MROW_ROWS;",
+                    "#define MRV GEMV_MROW_ROWS\n#endif\nconst uint MR = MRV;",
                     "shared float part[MR * MAX_SG];",
                     "float acc[MR];",
                 ][..],

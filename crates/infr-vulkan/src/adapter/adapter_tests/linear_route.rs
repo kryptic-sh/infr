@@ -619,14 +619,14 @@ fn kq_fma_takes_every_row_count_of_a_covered_prefill_off_the_int8_arms() {
             // Every row count the tile covers leaves the int8 arms.
             let on = match m {
                 1 => Gemm(None),
-                2..=8 => MrowF32,
+                2..=16 => MrowF32,
                 _ => Gemm(Some(NcGemm::KqFma { bn: 0, splits: 0 })),
             };
             assert_eq!(route(&kq_on, &covered), on, "kq_fma on, {what}");
-            // One Linear the tile cannot cover and that runs int8: from 9 rows up, past the f32
-            // multi-row band, every Linear keeps today's routes. Up to 8 rows that Linear has
-            // an f32 multi-row arm too, so the whole graph is f32 there.
-            let mixed = if m <= 8 { &on } else { &today };
+            // One Linear the tile cannot cover and that runs int8: from 17 rows up, past the f32
+            // multi-row bands (m = 2..=16), every Linear keeps today's routes. Up to 16 rows that
+            // Linear has an f32 multi-row arm too, so the whole graph is f32 there.
+            let mixed = if m <= 16 { &on } else { &today };
             assert_eq!(
                 &route(&kq_on, &with_mxfp4),
                 mixed,
@@ -634,7 +634,7 @@ fn kq_fma_takes_every_row_count_of_a_covered_prefill_off_the_int8_arms() {
             );
         }
         // The MXFP4 Linear's own route: today's int8 arms, which under `gemm.kq_fma` it loses
-        // up to 8 rows (no int8 multi-row arm in an f32 graph) and keeps beyond them.
+        // up to 16 rows (no int8 multi-row arm in an f32 graph) and keeps beyond them.
         let mxfp4 = |t: &crate::tuning::Tuning| {
             prefill_route(
                 nc_tier(&caps, &vk, t),
@@ -652,9 +652,8 @@ fn kq_fma_takes_every_row_count_of_a_covered_prefill_off_the_int8_arms() {
             _ => Gemm(Some(NcGemm::Mmq)),
         };
         let mxfp4_on = match m {
-            2..=8 => MrowF32,
+            2..=16 => MrowF32,
             1 => Gemm(None),
-            9..=16 => MrowInt8,
             _ => Gemm(Some(NcGemm::Mmq)),
         };
         assert_eq!(mxfp4(&kq_off), mxfp4_today, "MXFP4 kq_fma off, m={m}");
@@ -1445,6 +1444,41 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
         !moe_verify_keep_float(&open, &non_verify, 12),
         "ordinary prefill on a routed graph still uses tiled GEMM"
     );
+
+    // Without native int8 (`!i8_dot`), or when `demote_int8_mrow` is active (all-float prefill),
+    // every quantized format takes `MrowArm::F32` across both `MROW_BAND` (m = 2..=8) and
+    // `MROW16_BAND` (m = 9..=16), including TQ2_0 and the grid i-quants.
+    let no_dot = infr_core::backend::Capabilities::default();
+    let t_no_dot = nc_tier(&no_dot, &vk, &open);
+    let t_demoted = t_open.demoting_int8_mrow();
+    for dt in [
+        DType::Q4K,
+        DType::Q6K,
+        DType::Q8_0,
+        DType::Q4_0,
+        DType::Q5_0,
+        DType::Tq2_0,
+        DType::Iq2Xxs,
+        DType::Iq2Xs,
+        DType::Iq2S,
+        DType::Iq3Xxs,
+        DType::Iq3S,
+        DType::Iq1S,
+        DType::Iq1M,
+    ] {
+        for m in [2usize, 4, 8, 9, 16] {
+            assert_eq!(
+                mrow_arm(t_no_dot, &g, dt, m, 1024, 1024),
+                Some(MrowArm::F32),
+                "!i8_dot {dt:?} m={m}"
+            );
+            assert_eq!(
+                mrow_arm(t_demoted, &g, dt, m, 1024, 1024),
+                Some(MrowArm::F32),
+                "demoted {dt:?} m={m}"
+            );
+        }
+    }
 }
 
 /// `deltanet.prefill_mode` picks the batched DeltaNet kernels, each mode falling down the list

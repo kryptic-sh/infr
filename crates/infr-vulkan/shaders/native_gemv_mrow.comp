@@ -1,5 +1,5 @@
 #version 460
-// Multi-row native-block dequant GEMV: y[r] = x[r]·Wᵀ for r in 0..rows (rows ≤ GEMV_MROW_ROWS)
+// Multi-row native-block dequant GEMV: y[r] = x[r]·Wᵀ for r in 0..rows (rows ≤ MR)
 // with the weight streamed ONCE — the spec-decode verify / short-suffix-prefill shape. The m=1 GEMV
 // grid re-streams the whole weight per row (m× bandwidth), and the coopmat GEMM at a single
 // M-tile launches only n/64 workgroups (underfills the GPU: measured 51-182 GB/s effective vs the
@@ -7,8 +7,9 @@
 // over-K shape — one workgroup per OUTPUT, 64 threads own whole 32-elem sub-blocks, decode each
 // weight sub-block once (dqblk), then dot it against ALL rows' activations (L2-resident: m·k·4 is
 // a few hundred KB) — so the per-call cost stays near the m=1 GEMV for every m it takes.
-// -DFMT_* selects the format (shared native_decode.glsl). MR is GEMV_MROW_ROWS; the r-loops are
-// compile-time unrolled with uniform `r < pc.rows` guards, keeping acc[] in registers.
+// -DFMT_* selects the format (shared native_decode.glsl; -DUSE_GRID for codebook i-quants). MR
+// defaults to GEMV_MROW_ROWS (8) and expands to GEMV_MROW_M16_ROWS (16) via -DMRV=GEMV_MROW_M16_ROWS;
+// the r-loops are compile-time unrolled with uniform `r < pc.rows` guards, keeping acc[] in registers.
 // Reduction: per-row subgroupAdd within each wave + one shared combine across the gl_NumSubgroups
 // waves (one barrier total, wave-size-agnostic — same pattern as rmsnorm.comp/mul_mat_vec_q.comp)
 // — replaces the old 8-row shared-tree reduce (6 levels / 7 barriers over 2KB of LDS). The m=1
@@ -42,7 +43,10 @@ layout(binding = 2) buffer YB { float y_buf[]; };
 #endif
 
 #include "shared_limits.glsl"
-const uint MR = GEMV_MROW_ROWS;
+#ifndef MRV
+#define MRV GEMV_MROW_ROWS
+#endif
+const uint MR = MRV;
 shared float part[MR * P_WARPS];    // one partial per (row, subgroup)
 
 #include "native_weight_addr.glsl"
@@ -51,6 +55,7 @@ shared float part[MR * P_WARPS];    // one partial per (row, subgroup)
 #include "native_decode.glsl"
 
 void main() {
+    GRID_INIT; // barrier inside — must precede the (workgroup-uniform) early return below
     // Flat-index recovery for a possibly-2-D dispatch grid — see native_mmv.comp's main() for why
     // an explicit early return is needed (the final `y_buf[...+o]` write below is unconditional on
     // o, unlike native_gemv_rm/sg's per-output-guarded writes).

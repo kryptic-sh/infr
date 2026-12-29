@@ -13,6 +13,14 @@ pub fn native_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'static str> 
     native_mrow_spv(dtype, false).map(|(name, _)| name)
 }
 
+/// Kernel-cache NAME of the wide (`m = 9..=16`, `-DMRV=GEMV_MROW_M16_ROWS`) multi-row native GEMV
+/// for `dtype`, or `None` for formats without an `m16` build. Availability + name oracle; the
+/// SPIR-V is loaded via [`native_mrow_m16_spv`].
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_mrow_m16_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+    native_mrow_m16_spv(dtype, false).map(|(name, _)| name)
+}
+
 /// Which `native_gemv_bf16.comp` build variant to dispatch for `DType::Bf16`.
 ///
 /// Precedence when multiple opt-in tuning parameters are enabled:
@@ -344,6 +352,104 @@ pub fn native_mrow_spv(
         (Tq1_0, true) => v!("native_mrow_tq1_0_res"),
         (Ptq1_0, false) => v!("native_mrow_ptq1_0"),
         (Ptq1_0, true) => v!("native_mrow_ptq1_0_res"),
+        (Tq2_0, false) => v!("native_mrow_tq2_0"),
+        (Tq2_0, true) => v!("native_mrow_tq2_0_res"),
+        (Iq2Xxs, false) => v!("native_mrow_iq2xxs"),
+        (Iq2Xxs, true) => v!("native_mrow_iq2xxs_res"),
+        (Iq2Xs, false) => v!("native_mrow_iq2xs"),
+        (Iq2Xs, true) => v!("native_mrow_iq2xs_res"),
+        (Iq2S, false) => v!("native_mrow_iq2s"),
+        (Iq2S, true) => v!("native_mrow_iq2s_res"),
+        (Iq3Xxs, false) => v!("native_mrow_iq3xxs"),
+        (Iq3Xxs, true) => v!("native_mrow_iq3xxs_res"),
+        (Iq3S, false) => v!("native_mrow_iq3s"),
+        (Iq3S, true) => v!("native_mrow_iq3s_res"),
+        (Iq1S, false) => v!("native_mrow_iq1s"),
+        (Iq1S, true) => v!("native_mrow_iq1s_res"),
+        (Iq1M, false) => v!("native_mrow_iq1m"),
+        (Iq1M, true) => v!("native_mrow_iq1m_res"),
+        _ => None,
+    }
+}
+
+/// SPIR-V (kernel-cache name + words) for [`native_mrow_m16_kernel_name`]'s pick — the wide
+/// (`m = 9..=16`, `-DMRV=GEMV_MROW_M16_ROWS`) multi-row f32 GEMV reading from a
+/// `bufferDeviceAddress` arena, plus its `-DUSE_RES` fused-residual twin when `res` is set.
+/// Production dispatches it via [`crate::recorder::Recorder::linear_native_mrow_at`].
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_mrow_m16_spv(
+    dtype: infr_core::DType,
+    res: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::*;
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            Some(($name, s))
+        }};
+    }
+    match (dtype, res) {
+        (Q8_0, false) => v!("native_mrow_q8_0_m16"),
+        (Q8_0, true) => v!("native_mrow_q8_0_m16_res"),
+        (Q4_0, false) => v!("native_mrow_q4_0_m16"),
+        (Q4_0, true) => v!("native_mrow_q4_0_m16_res"),
+        (Q4_1, false) => v!("native_mrow_q4_1_m16"),
+        (Q4_1, true) => v!("native_mrow_q4_1_m16_res"),
+        (Mxfp4, false) => v!("native_mrow_mxfp4_m16"),
+        (Mxfp4, true) => v!("native_mrow_mxfp4_m16_res"),
+        (Nvfp4, false) => v!("native_mrow_nvfp4_m16"),
+        (Nvfp4, true) => v!("native_mrow_nvfp4_m16_res"),
+        (Q5_0, false) => v!("native_mrow_q5_0_m16"),
+        (Q5_0, true) => v!("native_mrow_q5_0_m16_res"),
+        (Q5_1, false) => v!("native_mrow_q5_1_m16"),
+        (Q5_1, true) => v!("native_mrow_q5_1_m16_res"),
+        (Q2K, false) => v!("native_mrow_q2k_m16"),
+        (Q2K, true) => v!("native_mrow_q2k_m16_res"),
+        (Q3K, false) => v!("native_mrow_q3k_m16"),
+        (Q3K, true) => v!("native_mrow_q3k_m16_res"),
+        (Q4K, false) => v!("native_mrow_q4k_m16"),
+        (Q4K, true) => v!("native_mrow_q4k_m16_res"),
+        (Q5K, false) => v!("native_mrow_q5k_m16"),
+        (Q5K, true) => v!("native_mrow_q5k_m16_res"),
+        (Q6K, false) => v!("native_mrow_q6k_m16"),
+        (Q6K, true) => v!("native_mrow_q6k_m16_res"),
+        (Iq4Nl, false) => v!("native_mrow_iq4nl_m16"),
+        (Iq4Nl, true) => v!("native_mrow_iq4nl_m16_res"),
+        (Iq4Xs, false) => v!("native_mrow_iq4xs_m16"),
+        (Iq4Xs, true) => v!("native_mrow_iq4xs_m16_res"),
+        (Q2_0, false) => v!("native_mrow_q2_0_m16"),
+        (Q2_0, true) => v!("native_mrow_q2_0_m16_res"),
+        (Pq2_0, false) => v!("native_mrow_pq2_0_m16"),
+        (Pq2_0, true) => v!("native_mrow_pq2_0_m16_res"),
+        (Q1_0, false) => v!("native_mrow_q1_0_m16"),
+        (Q1_0, true) => v!("native_mrow_q1_0_m16_res"),
+        (Pq1_0, false) => v!("native_mrow_pq1_0_m16"),
+        (Pq1_0, true) => v!("native_mrow_pq1_0_m16_res"),
+        (Tq1_0, false) => v!("native_mrow_tq1_0_m16"),
+        (Tq1_0, true) => v!("native_mrow_tq1_0_m16_res"),
+        (Ptq1_0, false) => v!("native_mrow_ptq1_0_m16"),
+        (Ptq1_0, true) => v!("native_mrow_ptq1_0_m16_res"),
+        (Tq2_0, false) => v!("native_mrow_tq2_0_m16"),
+        (Tq2_0, true) => v!("native_mrow_tq2_0_m16_res"),
+        (Iq2Xxs, false) => v!("native_mrow_iq2xxs_m16"),
+        (Iq2Xxs, true) => v!("native_mrow_iq2xxs_m16_res"),
+        (Iq2Xs, false) => v!("native_mrow_iq2xs_m16"),
+        (Iq2Xs, true) => v!("native_mrow_iq2xs_m16_res"),
+        (Iq2S, false) => v!("native_mrow_iq2s_m16"),
+        (Iq2S, true) => v!("native_mrow_iq2s_m16_res"),
+        (Iq3Xxs, false) => v!("native_mrow_iq3xxs_m16"),
+        (Iq3Xxs, true) => v!("native_mrow_iq3xxs_m16_res"),
+        (Iq3S, false) => v!("native_mrow_iq3s_m16"),
+        (Iq3S, true) => v!("native_mrow_iq3s_m16_res"),
+        (Iq1S, false) => v!("native_mrow_iq1s_m16"),
+        (Iq1S, true) => v!("native_mrow_iq1s_m16_res"),
+        (Iq1M, false) => v!("native_mrow_iq1m_m16"),
+        (Iq1M, true) => v!("native_mrow_iq1m_m16_res"),
         _ => None,
     }
 }

@@ -692,6 +692,20 @@ native_mrow_f16_m16
   1 const MAX_SG=8u
   1 const MR=16u
 
+native_mrow_iq1m
+native_mrow_iq1m_res
+native_mrow_iq1s
+native_mrow_iq1s_res
+native_mrow_iq2s
+native_mrow_iq2s_res
+native_mrow_iq2xs
+native_mrow_iq2xs_res
+native_mrow_iq2xxs
+native_mrow_iq2xxs_res
+native_mrow_iq3s
+native_mrow_iq3s_res
+native_mrow_iq3xxs
+native_mrow_iq3xxs_res
 native_mrow_iq4nl
 native_mrow_iq4nl_res
 native_mrow_iq4xs
@@ -732,8 +746,71 @@ native_mrow_q8_0
 native_mrow_q8_0_res
 native_mrow_tq1_0
 native_mrow_tq1_0_res
+native_mrow_tq2_0
+native_mrow_tq2_0_res
   1 call unpackHalf2x16
   1 const MR=8u
+  1 const P_SG=32
+  1 const P_WARPS=2
+
+native_mrow_iq1m_m16
+native_mrow_iq1m_m16_res
+native_mrow_iq1s_m16
+native_mrow_iq1s_m16_res
+native_mrow_iq2s_m16
+native_mrow_iq2s_m16_res
+native_mrow_iq2xs_m16
+native_mrow_iq2xs_m16_res
+native_mrow_iq2xxs_m16
+native_mrow_iq2xxs_m16_res
+native_mrow_iq3s_m16
+native_mrow_iq3s_m16_res
+native_mrow_iq3xxs_m16
+native_mrow_iq3xxs_m16_res
+native_mrow_iq4nl_m16
+native_mrow_iq4nl_m16_res
+native_mrow_iq4xs_m16
+native_mrow_iq4xs_m16_res
+native_mrow_mxfp4_m16
+native_mrow_mxfp4_m16_res
+native_mrow_nvfp4_m16
+native_mrow_nvfp4_m16_res
+native_mrow_pq1_0_m16
+native_mrow_pq1_0_m16_res
+native_mrow_pq2_0_m16
+native_mrow_pq2_0_m16_res
+native_mrow_ptq1_0_m16
+native_mrow_ptq1_0_m16_res
+native_mrow_q1_0_m16
+native_mrow_q1_0_m16_res
+native_mrow_q2_0_m16
+native_mrow_q2_0_m16_res
+native_mrow_q2k_m16
+native_mrow_q2k_m16_res
+native_mrow_q3k_m16
+native_mrow_q3k_m16_res
+native_mrow_q4_0_m16
+native_mrow_q4_0_m16_res
+native_mrow_q4_1_m16
+native_mrow_q4_1_m16_res
+native_mrow_q4k_m16
+native_mrow_q4k_m16_res
+native_mrow_q5_0_m16
+native_mrow_q5_0_m16_res
+native_mrow_q5_1_m16
+native_mrow_q5_1_m16_res
+native_mrow_q5k_m16
+native_mrow_q5k_m16_res
+native_mrow_q6k_m16
+native_mrow_q6k_m16_res
+native_mrow_q8_0_m16
+native_mrow_q8_0_m16_res
+native_mrow_tq1_0_m16
+native_mrow_tq1_0_m16_res
+native_mrow_tq2_0_m16
+native_mrow_tq2_0_m16_res
+  1 call unpackHalf2x16
+  1 const MR=16u
   1 const P_SG=32
   1 const P_WARPS=2
 

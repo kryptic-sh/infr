@@ -333,7 +333,9 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
-        let max_rows = if dtype == infr_core::DType::F16 {
+        let max_rows = if dtype == infr_core::DType::F16
+            || crate::kernels::native_mrow_m16_spv(dtype, residual.is_some()).is_some()
+        {
             GEMV_MROW_M16_ROWS
         } else {
             GEMV_MROW_ROWS
@@ -374,8 +376,13 @@ impl<'a> Recorder<'a> {
             );
             return;
         }
-        let (name, spv) = crate::kernels::native_mrow_spv(dtype, residual.is_some())
-            .unwrap_or_else(|| panic!("native_mrow_spv: no mrow build for {dtype:?}"));
+        let (name, spv) = if rows > GEMV_MROW_ROWS {
+            crate::kernels::native_mrow_m16_spv(dtype, residual.is_some())
+                .unwrap_or_else(|| panic!("native_mrow_m16_spv: no m16 mrow build for {dtype:?}"))
+        } else {
+            crate::kernels::native_mrow_spv(dtype, residual.is_some())
+                .unwrap_or_else(|| panic!("native_mrow_spv: no mrow build for {dtype:?}"))
+        };
         let k = self.be.kernel_params(
             name,
             spv,

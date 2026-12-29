@@ -593,7 +593,8 @@ mod tests {
             (
                 "native_gemv_mrow.comp",
                 "linear_native.rs::native_gemv_build (sg: 0): static scan sees native_mrow_spv in \
-                 the dead quantized mrow arm; linear_native_mrow_at pins via kernel_params",
+                 the dead quantized mrow arm; linear_native_mrow_at pins m=2..=16 via \
+                 kernel_params",
             ),
             (
                 "native_gemv_rm_v2.comp",

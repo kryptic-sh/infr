@@ -515,6 +515,26 @@ mod tests {
                 "native_mrow gate vs spv disagree for {d:?}"
             );
             assert_eq!(
+                kernels::native_mrow_m16_kernel_name(d),
+                kernels::native_mrow_m16_spv(d, false).map(|(n, _)| n),
+                "native_mrow_m16 gate vs spv disagree for {d:?}"
+            );
+            // Every quantized format with a streamed decode GEMV also has both m=2..=8 and
+            // m=9..=16 f32 multi-row GEMV builds (plain and fused residual).
+            if d != infr_core::DType::Bf16 && kernels::native_streamed_build_spv(d, false).is_some()
+            {
+                for res in [false, true] {
+                    assert!(
+                        kernels::native_mrow_spv(d, res).is_some(),
+                        "quantized format {d:?} lacks native_mrow_spv(res={res})"
+                    );
+                    assert!(
+                        kernels::native_mrow_m16_spv(d, res).is_some(),
+                        "quantized format {d:?} lacks native_mrow_m16_spv(res={res})"
+                    );
+                }
+            }
+            assert_eq!(
                 kernels::native_gemm_fma_kernel_name(d),
                 kernels::native_gemm_fma_spv(d, false).map(|(n, _)| n),
                 "native_gemm_fma gate vs spv disagree for {d:?}"

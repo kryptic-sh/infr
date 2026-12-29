@@ -298,7 +298,12 @@ fn fused_add_gemv(
                     );
                     return Ok(true);
                 }
-                Some(MrowArm::F32) if crate::kernels::native_mrow_spv(dt, true).is_some() => {
+                Some(MrowArm::F32)
+                    if (m <= crate::recorder::GEMV_MROW_ROWS
+                        && crate::kernels::native_mrow_spv(dt, true).is_some())
+                        || (m > crate::recorder::GEMV_MROW_ROWS
+                            && crate::kernels::native_mrow_m16_spv(dt, true).is_some()) =>
+                {
                     rec.linear_native_mrow_at(dt, w_addr, 0, xb, Some(rr), yf, m, in_f, out_f);
                     return Ok(true);
                 }

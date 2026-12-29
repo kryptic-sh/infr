@@ -114,6 +114,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("match_magnitude", C2),
     ("mla", C3),
     ("mla_kv_norm_rope_write", C2),
+    ("mla_q_rope", C1),
     ("moe_accumulate", C5a),
     ("moe_accumulate_scaled", C5a),
     ("moe_bucket_count", C5a),

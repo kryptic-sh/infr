@@ -421,6 +421,7 @@ pub static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
+            Stem::Prefix("mla_abs"),
             Stem::Prefix("mla_bias"),
             Stem::Prefix("mla_ff"),
             Stem::Prefix("mla_norope"),
@@ -434,7 +435,19 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet: the YaRN frequency-factor (_ff) and key-bias (_bias) latent attention builds (docs/backlog/per-kernel-attention-cases.md)",
+            "no per-kernel case yet: the YaRN frequency-factor (_ff), key-bias (_bias), absorbed-query (_abs) and sinks latent attention builds (docs/backlog/per-kernel-attention-cases.md)",
+        ),
+    },
+    Row {
+        stems: &[Stem::Prefix("mla_q_rope")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: three-step MLA rotary query tail (same rotation as rope / mla.comp)",
         ),
     },
     Row {

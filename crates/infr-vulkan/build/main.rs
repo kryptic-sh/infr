@@ -158,10 +158,12 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                 let twins: Vec<_> = out
                     .iter()
                     .filter_map(|(family, (src, dst, defines))| {
-                        if defines
-                            .iter()
-                            .any(|d| d == "-DUSE_RES" || d == "-DSPLIT_K" || d == "-DBF16CM")
-                        {
+                        if defines.iter().any(|d| {
+                            d == "-DUSE_RES"
+                                || d == "-DSPLIT_K"
+                                || d == "-DBF16CM"
+                                || d == "-DBATCHED_HEADS"
+                        }) {
                             return None;
                         }
                         let mut res_defines = defines.clone();
@@ -183,6 +185,7 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                             || has("-DA_DIRECT")
                             || has("-DCM_M=8")
                             || has("-DBF16CM")
+                            || has("-DBATCHED_HEADS")
                             || (has("-DA_GLOBAL") && has("-DSPLIT_K"))
                         {
                             return None;
@@ -277,7 +280,8 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
 fn wants_streamed_twin(src_stem: &str, defines: &[String]) -> bool {
     match src_stem {
         "native_gemv" => true,
-        "native_gemm" | "native_gemm_warp" => true,
+        "native_gemm" => true,
+        "native_gemm_warp" => !defines.iter().any(|d| d == "-DBATCHED_HEADS"),
         "native_gemv_mrow" | "native_gemv_sg" | "native_gemv_rm" | "native_gemv_rm_v2" => true,
         // Token-embedding gather (Op::EmbedGather): reads the GGUF table via the shared NW()
         // chokepoint, same as native_gemv. Every format variant gets a twin.

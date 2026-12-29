@@ -265,6 +265,45 @@ pub(super) fn collect_extra_scratch_with(
             Op::Attention { .. } => {
                 collect_attention(&mut b, env, graph, fused_add, is_dynamic, op_idx, op);
             }
+            Op::Mla {
+                wk_b,
+                wv_b,
+                rows,
+                n_head,
+                kv_lora_rank,
+                qk_nope_dim,
+                qk_rope_dim,
+                v_head_dim,
+                ..
+            } => {
+                if *kv_lora_rank + *qk_rope_dim <= super::lower::attention_mla::MLA_MAX_KEY_LEN
+                    && *kv_lora_rank <= super::lower::attention_mla::MLA_MAX_KV_LORA_RANK
+                    && super::lower::attention_mla::mla_uses_three_step(
+                        env.tuning,
+                        env.caps,
+                        env.max_x,
+                        graph.desc(*wk_b).dtype,
+                        graph.desc(*wv_b).dtype,
+                        *rows,
+                        *n_head,
+                        *kv_lora_rank,
+                        *qk_nope_dim,
+                        *v_head_dim,
+                    )
+                {
+                    let key_len = (*kv_lora_rank + *qk_rope_dim) as usize;
+                    b.add_op_local(
+                        op_idx,
+                        "mla_q_abs",
+                        (*rows as usize) * (*n_head as usize) * key_len * 4,
+                    );
+                    b.add_op_local(
+                        op_idx,
+                        "mla_lat_out",
+                        (*rows as usize) * (*n_head as usize) * (*kv_lora_rank as usize) * 4,
+                    );
+                }
+            }
             Op::LightningIndexer {
                 rows,
                 kv_len,

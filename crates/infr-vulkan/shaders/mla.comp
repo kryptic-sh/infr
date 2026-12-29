@@ -49,32 +49,24 @@ layout(push_constant) uniform PC {
 
 #define KEY_LEN (pc.kv_lora_rank + pc.qk_rope_dim)
 
-// Q: [rows, n_head, q_head_dim] — f32, un-roped q_pe
+#if defined(NO_ROPE) && defined(FREQ_FACTORS)
+#error "mla.comp: NO_ROPE and FREQ_FACTORS are mutually exclusive"
+#endif
+#if defined(ABSORBED) && (defined(NO_ROPE) || defined(FREQ_FACTORS))
+#error "mla.comp: ABSORBED takes a pre-absorbed, pre-roped query and needs neither NO_ROPE nor FREQ_FACTORS"
+#endif
+
+// Q: [rows, n_head, q_head_dim] (raw) or [rows, n_head, KEY_LEN] (under -DABSORBED)
 layout(binding = 0) readonly buffer QB { float q[]; };
 // K cache: [cap_rows, key_len] — f16 (quantized), one row per token
 layout(binding = 1) readonly buffer KB { uint ku[]; };
+#ifdef ABSORBED
+#define MLA_B_BIAS 2
+#else
 // wk_b: [n_head, kv_lora_rank, qk_nope_dim] — f32
 layout(binding = 2) readonly buffer WKB { float wk_b[]; };
 // wv_b: [n_head, kv_lora_rank, v_head_dim] — f32
 layout(binding = 3) readonly buffer WVB { float wv_b[]; };
-// The optional read bindings come BEFORE dst, in this order, because the hazard tracker treats
-// the TRAILING binding as the write: the recorder binds [q, k_cache, wk_b, wv_b, (rf), (ff),
-// (kbias), (sinks), dst], so `dst` must stay last or a read-only buffer would be marked written
-// and `dst` left untracked (no store→read barrier before the wo-projection reads it).
-//
-//   -DNO_ROPE       Unroped MLA (theta == 0): omits the `rf` binding and copies `q_pe` into `sq`
-//                   without rotation. Mutually exclusive with `-DFREQ_FACTORS`.
-//   -DFREQ_FACTORS  YaRN per-pair frequency divisors (`qk_rope_dim/2` floats): the internal q_pe
-//                   rope's rotation angle is DIVIDED by ff[p].
-//   -DKEY_BIAS      Additive per-(row, key) score mask `[rows, kv_len]` (`Op::Mla::key_bias`) —
-//                   deepseek32's lightning-indexer top-k, 0 on the selected keys and -inf
-//                   elsewhere. Indexed by KEY POSITION, not by the ring row.
-//   -DSINKS         Per-head attention-sink logits `[n_head]` (`Op::Mla::sinks`): one extra logit
-//                   per head joining the softmax max and denominator without contributing a value.
-#if defined(NO_ROPE) && defined(FREQ_FACTORS)
-#error "mla.comp: NO_ROPE and FREQ_FACTORS are mutually exclusive"
-#endif
-
 #ifdef NO_ROPE
 #define MLA_B_FF 4
 #else
@@ -90,6 +82,7 @@ layout(binding = MLA_B_FF) readonly buffer FB { float ff[]; };
 #define MLA_B_BIAS (MLA_B_FF + 1)
 #else
 #define MLA_B_BIAS MLA_B_FF
+#endif
 #endif
 
 #ifdef KEY_BIAS
@@ -119,7 +112,7 @@ layout(binding = MLA_B_DST) writeonly buffer DB { float dst[]; };
 #define ADD_KEY_BIAS(d, tok, j) (d)
 #endif
 
-#ifndef NO_ROPE
+#if !defined(NO_ROPE) && !defined(ABSORBED)
 #include "rope_angle.glsl"
 #endif
 
@@ -216,6 +209,14 @@ void main() {
     if (tok >= pc.rows) return;
 
     uint abs_pos = pc.pos + tok;
+#ifdef ABSORBED
+    // Pre-absorbed, pre-roped query `[rows, n_head, KEY_LEN]` loaded directly into `sq`.
+    uint q_off = (tok * pc.n_head + h) * KEY_LEN;
+    for (uint j = tid; j < KEY_LEN; j += 128u) {
+        sq[j] = q[q_off + j];
+    }
+    barrier();
+#else
     uint q_off = (tok * pc.n_head + h) * pc.q_head_dim;
 
     // ── Build q_full = [wk_b[h]^T · q_nope | rope(q_pe)] in shared memory ──
@@ -257,6 +258,7 @@ void main() {
     }
 #endif
     barrier();
+#endif
 
     // ── Mask range ──
     uint lo, hi;
@@ -281,6 +283,15 @@ void main() {
     }
     hi = min(hi, pc.kv_len);
     uint n_keys = hi - lo;
+#ifdef ABSORBED
+    uint d_off = (tok * pc.n_head + h) * pc.kv_lora_rank;
+    if (n_keys == 0u) {
+        for (uint d = tid; d < pc.kv_lora_rank; d += 128u) {
+            dst[d_off + d] = 0.0;
+        }
+        return;
+    }
+#else
     uint d_off = (tok * pc.n_head + h) * pc.v_head_dim;
     if (n_keys == 0u) {
         // No keys to attend to: zero output.
@@ -289,6 +300,7 @@ void main() {
         }
         return;
     }
+#endif
 
     uint cap = (pc.cache_cap_rows > 0u) ? pc.cache_cap_rows : pc.kv_len;
     uint key_pairs = KEY_LEN >> 1u;
@@ -510,6 +522,13 @@ void main() {
     float inv_sum = 1.0 / max(red[0], 1e-20);
 #endif
 
+#ifdef ABSORBED
+    // Write latent attention output `[rows, n_head, kv_lora_rank]` directly; the caller's
+    // batched projection applies `wv_b`.
+    for (uint d = tid; d < pc.kv_lora_rank; d += 128u) {
+        dst[d_off + d] = sv[d] * inv_sum;
+    }
+#else
     // ── wv_b[h] applied to V_accum → output. Each lane writes its slice of v_head_dim. ──
     // wv_b[h] is the per-head [kv_lora_rank, v_head_dim] matrix as stored in the GGUF — element
     // [i][d] with i the FAST (row) dim: flat = i + d*kv_lora_rank within the head slice.
@@ -521,4 +540,5 @@ void main() {
         }
         dst[d_off + d] = s;
     }
+#endif
 }

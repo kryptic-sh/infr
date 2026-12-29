@@ -15,10 +15,76 @@ pub(in crate::adapter) const MLA_MAX_KEY_LEN: u32 = crate::recorder::MLA_MAX_KEY
 pub(in crate::adapter) const MLA_MAX_KV_LORA_RANK: u32 =
     crate::recorder::MLA_MAX_KV_LORA_RANK as u32;
 
+/// Whether `Op::Mla` takes the three-step lowering (batched multi-head `Q8_0` absorb + query
+/// RoPE, absorbed-query `mla.comp` core, batched multi-head `Q8_0` project). Shared by lowering
+/// and `arena_scratch` so scratch collection and dispatch never disagree.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "tuning, caps, workgroup limit, weight dtypes, and MLA shape dims"
+)]
+pub(in crate::adapter) fn mla_uses_three_step(
+    tuning: &crate::tuning::Tuning,
+    caps: &infr_core::backend::Capabilities,
+    max_x: u32,
+    wk_dt: infr_core::DType,
+    wv_dt: infr_core::DType,
+    rows: u32,
+    n_head: u32,
+    kv_lora_rank: u32,
+    qk_nope_dim: u32,
+    v_head_dim: u32,
+) -> bool {
+    if tuning.mla_route != crate::tuning::MlaRoute::ThreeStep
+        || wk_dt != infr_core::DType::Q8_0
+        || wv_dt != infr_core::DType::Q8_0
+        || !caps.f16_coopmat()
+        || caps.subgroup_min > 32
+        || 32 > caps.subgroup_max
+        || rows == 0
+        || n_head == 0
+        || n_head > 65_535
+        || qk_nope_dim == 0
+        || !qk_nope_dim.is_multiple_of(32)
+        || kv_lora_rank == 0
+        || !kv_lora_rank.is_multiple_of(32)
+        || v_head_dim == 0
+    {
+        return false;
+    }
+    let bm = if rows <= 16 {
+        16u32
+    } else if rows <= 32 {
+        32u32
+    } else {
+        64u32
+    };
+    let tiles_m = u64::from(rows.div_ceil(bm));
+    let absorb_x = tiles_m.saturating_mul(u64::from(kv_lora_rank.div_ceil(128)));
+    let proj_x = tiles_m.saturating_mul(u64::from(v_head_dim.div_ceil(128)));
+    if absorb_x > u64::from(max_x) || proj_x > u64::from(max_x) {
+        return false;
+    }
+    let wk_bytes = u64::from(n_head)
+        .saturating_mul(u64::from(kv_lora_rank))
+        .saturating_mul(u64::from(qk_nope_dim))
+        / 32
+        * 34;
+    let wv_bytes = u64::from(n_head)
+        .saturating_mul(u64::from(v_head_dim))
+        .saturating_mul(u64::from(kv_lora_rank))
+        / 32
+        * 34;
+    wk_bytes <= u64::from(u32::MAX) && wv_bytes <= u64::from(u32::MAX)
+}
+
 pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
     let LowerCtx {
-        be_, graph, rec, ..
+        be_,
+        graph,
+        rec,
+        pool,
+        ..
     } = cx;
     let Op::Mla {
         q,
@@ -112,6 +178,99 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             freq_factors.map(r).transpose()?,
         )
     };
+    let wk_dt = graph.desc(*wk_b).dtype;
+    let wv_dt = graph.desc(*wv_b).dtype;
+    let max_x = be_.kernel_limits().workgroup_count[0];
+    if mla_uses_three_step(
+        be_.tuning(),
+        be_.caps(),
+        max_x,
+        wk_dt,
+        wv_dt,
+        *rows,
+        *n_head,
+        *kv_lora_rank,
+        *qk_nope_dim,
+        *v_head_dim,
+    ) {
+        let q_abs = pooled(
+            pool,
+            be_,
+            "mla_q_abs",
+            (*rows as usize) * (*n_head as usize) * key_len * 4,
+        )?;
+        let lat_out = pooled(
+            pool,
+            be_,
+            "mla_lat_out",
+            (*rows as usize) * (*n_head as usize) * (*kv_lora_rank as usize) * 4,
+        )?;
+        let key_len_u32 = key_len as u32;
+        rec.matmul_native_q8_batched_heads(
+            r(*q)?,
+            r(*wk_b)?,
+            pool[&q_abs].as_ref(),
+            *rows,
+            *n_head,
+            *kv_lora_rank,
+            *qk_nope_dim,
+            *n_head * *q_head_dim,
+            *q_head_dim,
+            *n_head * key_len_u32,
+            key_len_u32,
+        );
+        rec.mla_q_rope(
+            r(*q)?,
+            pool[&q_abs].as_ref(),
+            *rows,
+            *n_head,
+            *q_head_dim,
+            *kv_lora_rank,
+            *qk_nope_dim,
+            *qk_rope_dim,
+            *pos,
+            rf.as_deref(),
+            ff,
+        );
+        rec.mla_absorbed(
+            pool[&q_abs].as_ref(),
+            r(*k_cache)?,
+            pool[&lat_out].as_ref(),
+            *rows,
+            *kv_len,
+            *n_head,
+            *kv_lora_rank,
+            *qk_rope_dim,
+            *scale,
+            *pos,
+            mask_type,
+            window,
+            cache_cap_rows,
+            canvas_lo,
+            kbias,
+            sk,
+        );
+        rec.matmul_native_q8_batched_heads(
+            pool[&lat_out].as_ref(),
+            r(*wv_b)?,
+            r(*dst)?,
+            *rows,
+            *n_head,
+            *v_head_dim,
+            *kv_lora_rank,
+            *n_head * *kv_lora_rank,
+            *kv_lora_rank,
+            *n_head * *v_head_dim,
+            *v_head_dim,
+        );
+        return Ok(());
+    }
+    if wk_dt != infr_core::DType::F32 || wv_dt != infr_core::DType::F32 {
+        return Err(be(format!(
+            "vulkan Op::Mla: single route requires F32 wk_b/wv_b (got {wk_dt:?}, {wv_dt:?}); \
+             three_step requires mla.route=three_step, Q8_0 weights, and 16x16x16 f16 coopmat"
+        )));
+    }
     rec.mla(
         r(*q)?,
         r(*k_cache)?,

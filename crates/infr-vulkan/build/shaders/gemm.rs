@@ -1823,6 +1823,36 @@ pub(super) const WARP: &[Entry] = &[
         "native_gemm_warp_q8_0_n128_direct_bm16",
         &["-DFMT_Q8_0", "-DNARROW_N", "-DA_DIRECT", "-DBM16"],
     ),
+    // Batched multi-head Q8_0 GEMM (`-DBATCHED_HEADS`, grid Z = n_head, `BN=128`, `BK=32`,
+    // per-warp shared-memory epilogue with exact `r < m && col < n` bounds and arbitrary row/head
+    // strides): used by three-step `Op::Mla` for `wk_b` absorption and `wv_b` projection.
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q8_0_n128_bh",
+        &["-DFMT_Q8_0", "-DNARROW_N", "-DBK32", "-DBATCHED_HEADS"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q8_0_n128_bh_bm32",
+        &[
+            "-DFMT_Q8_0",
+            "-DNARROW_N",
+            "-DBK32",
+            "-DBM32",
+            "-DBATCHED_HEADS",
+        ],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q8_0_n128_bh_bm16",
+        &[
+            "-DFMT_Q8_0",
+            "-DNARROW_N",
+            "-DBK32",
+            "-DBM16",
+            "-DBATCHED_HEADS",
+        ],
+    ),
     // 8x8x16-fragment `_cm8` builds — Intel Arc/ANV XMX, which enumerates f16 coopmat ONLY at
     // M=8,N=8,K=16 (no 16x16x16 config; all default coopmat kernels stay dark there). Runtime
     // selection requires the device to enumerate the 8x8x16 f16 shape AND the `gemm.cm8`

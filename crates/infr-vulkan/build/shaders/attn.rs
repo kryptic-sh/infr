@@ -1193,6 +1193,38 @@ pub(super) const ATTN: &[Entry] = &[
         "mla_sg_norope_bias_sinks",
         &["-DMLA_SG", "-DNO_ROPE", "-DKEY_BIAS", "-DSINKS"],
     ),
+    // `-DABSORBED`: three-step MLA core — starts from a pre-absorbed, pre-roped query
+    // `[rows, n_head, kv_lora_rank + qk_rope_dim]` and writes the latent attention output
+    // `[rows, n_head, kv_lora_rank]` without the scalar `wk_b`/`wv_b` loops.
+    ("mla", "mla_abs", &["-DABSORBED"]),
+    ("mla", "mla_abs_bias", &["-DABSORBED", "-DKEY_BIAS"]),
+    ("mla", "mla_abs_sinks", &["-DABSORBED", "-DSINKS"]),
+    (
+        "mla",
+        "mla_abs_bias_sinks",
+        &["-DABSORBED", "-DKEY_BIAS", "-DSINKS"],
+    ),
+    ("mla", "mla_sg_abs", &["-DMLA_SG", "-DABSORBED"]),
+    (
+        "mla",
+        "mla_sg_abs_bias",
+        &["-DMLA_SG", "-DABSORBED", "-DKEY_BIAS"],
+    ),
+    (
+        "mla",
+        "mla_sg_abs_sinks",
+        &["-DMLA_SG", "-DABSORBED", "-DSINKS"],
+    ),
+    (
+        "mla",
+        "mla_sg_abs_bias_sinks",
+        &["-DMLA_SG", "-DABSORBED", "-DKEY_BIAS", "-DSINKS"],
+    ),
+    // Three-step MLA rotary query tail: rotates (or copies verbatim under `-DNO_ROPE`) `q_pe`
+    // into the rotary tail of the absorbed query buffer.
+    ("mla_q_rope", "mla_q_rope", &[]),
+    ("mla_q_rope", "mla_q_rope_ff", &["-DFREQ_FACTORS"]),
+    ("mla_q_rope", "mla_q_rope_norope", &["-DNO_ROPE"]),
 ];
 
 pub(super) const ATTN_KV: &[Entry] = &[

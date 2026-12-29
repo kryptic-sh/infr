@@ -617,6 +617,38 @@ impl AttnMrowsMode {
     }
 }
 
+/// `mla.route`: how `Op::Mla` is lowered on Vulkan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MlaRoute {
+    /// Single-kernel `mla.comp` (scalar or subgroup tier).
+    #[default]
+    Single,
+    /// Three-step lowering: batched multi-head `Q8_0` absorb + query RoPE, absorbed-query
+    /// `mla.comp` core (`-DABSORBED`), and batched multi-head `Q8_0` project. Falls back to
+    /// [`Self::Single`] when weights are not `Q8_0` or the batched GEMM cannot serve the shape.
+    ThreeStep,
+}
+
+impl MlaRoute {
+    /// Every value with its spelling, in the order `infr tune list` prints them.
+    pub(crate) const ALL: [(&'static str, Self); 2] =
+        [("single", Self::Single), ("three_step", Self::ThreeStep)];
+    /// The spellings alone, for the parameter's declared range.
+    pub(crate) const NAMES: &'static [&'static str] = &["single", "three_step"];
+
+    pub(crate) fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, v)| *v == self)
+            .map(|(n, _)| *n)
+            .expect("every value is listed")
+    }
+
+    pub(crate) fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+}
+
 /// `deltanet.prefill_mode`: which DeltaNet kernels a batched (`rows >= 2`) forward takes. Each
 /// mode falls back down the same chain when its own kernel cannot serve the shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -863,6 +895,8 @@ pub(crate) struct Tuning {
     pub canvas_chunks: usize,
     /// `mla.sg_enabled`: the subgroup single-pass MLA tier (`crate::kernels::mla_sg_tier`).
     pub mla_sg_enabled: bool,
+    /// `mla.route`: single-kernel `mla.comp` or three-step absorb / core / project lowering.
+    pub mla_route: MlaRoute,
     /// `moe.small_m`: the small-batch MoE path's row ceiling.
     pub moe_small_m: usize,
     /// `moe.int8_experts`: the routed experts' batched and paged int8 expert GEMMs past

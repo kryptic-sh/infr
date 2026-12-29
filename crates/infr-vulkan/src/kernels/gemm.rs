@@ -1029,6 +1029,32 @@ pub fn native_gemm_warp_n128_direct_bm16_kernel_name(
     })
 }
 
+/// Name, SPIR-V, and row-tile height (`BM`) for the batched multi-head `Q8_0` coopmat GEMM
+/// (`native_gemm_warp.comp` built with `-DFMT_Q8_0 -DNARROW_N -DBK32 -DBATCHED_HEADS`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_gemm_warp_q8_batched_heads_spv(rows: u32) -> (&'static str, &'static [u32], u32) {
+    macro_rules! bh_build {
+        ($name:literal, $bm:expr) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            (
+                $name,
+                S.get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice(),
+                $bm,
+            )
+        }};
+    }
+    if rows <= 16 {
+        bh_build!("native_gemm_warp_q8_0_n128_bh_bm16", 16)
+    } else if rows <= 32 {
+        bh_build!("native_gemm_warp_q8_0_n128_bh_bm32", 32)
+    } else {
+        bh_build!("native_gemm_warp_q8_0_n128_bh", 64)
+    }
+}
+
 /// Kernel-cache NAME for the SPLIT-K narrow warptile (NARROW_N + a k-split grid dimension writing partials).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_warp_sk_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {

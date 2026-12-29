@@ -1,0 +1,69 @@
+#version 460
+#include "wave64.glsl"
+// MLA rotary query tail: rotates `q_pe` from `q[rows, n_head, q_head_dim]` (starting at
+// `qk_nope_dim`) and writes it into the rotary tail of `q_abs[rows, n_head, kv_lora_rank +
+// qk_rope_dim]` (starting at `kv_lora_rank`). Matches `mla.comp`'s internal `q_pe` RoPE
+// bit-for-bit, including `-DNO_ROPE` (verbatim copy) and `-DFREQ_FACTORS` (YaRN per-pair
+// divisors).
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint rows;
+    uint n_head;
+    uint q_head_dim;
+    uint kv_lora_rank;
+    uint qk_nope_dim;
+    uint qk_rope_dim;
+    uint pos;
+} pc;
+
+#if defined(NO_ROPE) && defined(FREQ_FACTORS)
+#error "mla_q_rope.comp: NO_ROPE and FREQ_FACTORS are mutually exclusive"
+#endif
+
+layout(binding = 0) readonly buffer QB { float q[]; };
+#ifdef NO_ROPE
+layout(binding = 1) writeonly buffer DB { float dst[]; };
+#else
+layout(binding = 1) readonly buffer RFB { float rf[]; };
+#ifdef FREQ_FACTORS
+layout(binding = 2) readonly buffer FB { float ff[]; };
+layout(binding = 3) writeonly buffer DB { float dst[]; };
+#else
+layout(binding = 2) writeonly buffer DB { float dst[]; };
+#endif
+#include "rope_angle.glsl"
+#endif
+
+void main() {
+    uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint idx = wg * 64u + gl_LocalInvocationID.x;
+    uint hf = pc.qk_rope_dim >> 1u;
+    uint total = pc.rows * pc.n_head * hf;
+    if (idx >= total) return;
+
+    uint p = idx % hf;
+    uint th = idx / hf;
+    uint h = th % pc.n_head;
+    uint tok = th / pc.n_head;
+
+    uint q_off = (tok * pc.n_head + h) * pc.q_head_dim + pc.qk_nope_dim;
+    uint dst_off = (tok * pc.n_head + h) * (pc.kv_lora_rank + pc.qk_rope_dim) + pc.kv_lora_rank;
+    uint i0 = 2u * p;
+    uint i1 = i0 + 1u;
+    float a = q[q_off + i0];
+    float b = q[q_off + i1];
+#ifdef NO_ROPE
+    dst[dst_off + i0] = a;
+    dst[dst_off + i1] = b;
+#else
+    uint abs_pos = pc.pos + tok;
+    precise float ang = float(abs_pos) * rf[p];
+#ifdef FREQ_FACTORS
+    ang = exact_div(ang, ff[p]);
+#endif
+    vec2 sc = rope_sincos(ang);
+    dst[dst_off + i0] = a * sc.y - b * sc.x;
+    dst[dst_off + i1] = a * sc.x + b * sc.y;
+#endif
+}

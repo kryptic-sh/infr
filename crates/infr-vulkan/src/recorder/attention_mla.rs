@@ -148,6 +148,210 @@ impl<'a> Recorder<'a> {
         self.dispatch3(k, &bufs, 1, &push, x, y, 1);
     }
 
+    /// Batched multi-head `Q8_0` coopmat GEMM (`native_gemm_warp.comp` built with `-DFMT_Q8_0
+    /// -DNARROW_N -DBK32 -DBATCHED_HEADS`): for each head `h` in `0..n_head` (grid Z), computes
+    /// `C[m, h, n] = A[m, h, k] · W[h, n, k]^T` with arbitrary row/head strides on `A` and `C`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding, shape, and stride push constant"
+    )]
+    pub fn matmul_native_q8_batched_heads(
+        &self,
+        a: &dyn Buffer,
+        w: &dyn Buffer,
+        c: &dyn Buffer,
+        m: u32,
+        n_head: u32,
+        n: u32,
+        k: u32,
+        a_row_stride: u32,
+        a_head_stride: u32,
+        c_row_stride: u32,
+        c_head_stride: u32,
+    ) {
+        assert!(
+            k.is_multiple_of(32),
+            "matmul_native_q8_batched_heads: k ({k}) must be a multiple of 32"
+        );
+        let (name, spv, bm) = crate::kernels::native_gemm_warp_q8_batched_heads_spv(m);
+        let kern = self.be.kernel_sg(name, spv, 3, 28, 32);
+        let mut push = [0u8; 28];
+        push[0..4].copy_from_slice(&m.to_ne_bytes());
+        push[4..8].copy_from_slice(&n.to_ne_bytes());
+        push[8..12].copy_from_slice(&k.to_ne_bytes());
+        push[12..16].copy_from_slice(&a_row_stride.to_ne_bytes());
+        push[16..20].copy_from_slice(&a_head_stride.to_ne_bytes());
+        push[20..24].copy_from_slice(&c_row_stride.to_ne_bytes());
+        push[24..28].copy_from_slice(&c_head_stride.to_ne_bytes());
+        let tiles_m = m.div_ceil(bm);
+        let tiles_n = n.div_ceil(128);
+        let groups_x = tiles_m * tiles_n;
+        self.tag_gemm(
+            crate::work::Family::Matrix,
+            (m as usize) * (n_head as usize),
+            k as usize,
+            n as usize,
+        );
+        self.math(om::f16_operand(infr_core::DType::Q8_0));
+        self.dispatch3(
+            kern,
+            &[Self::vkb(a), Self::vkb(w), Self::vkb(c)],
+            1,
+            &push,
+            groups_x,
+            1,
+            n_head,
+        );
+    }
+
+    /// Rotary query tail for three-step MLA (`mla_q_rope.comp`): rotates `q_pe` from `q[rows,
+    /// n_head, q_head_dim]` (offset `qk_nope_dim`) and writes it into the rotary tail of
+    /// `q_abs[rows, n_head, kv_lora_rank + qk_rope_dim]` (offset `kv_lora_rank`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn mla_q_rope(
+        &self,
+        q: &dyn Buffer,
+        q_abs: &dyn Buffer,
+        rows: u32,
+        n_head: u32,
+        q_head_dim: u32,
+        kv_lora_rank: u32,
+        qk_nope_dim: u32,
+        qk_rope_dim: u32,
+        pos: u32,
+        freqs: Option<&dyn Buffer>,
+        freq_factors: Option<&dyn Buffer>,
+    ) {
+        if qk_rope_dim == 0 {
+            return;
+        }
+        assert!(
+            qk_rope_dim.is_multiple_of(2),
+            "mla_q_rope: qk_rope_dim ({qk_rope_dim}) must be even"
+        );
+        let mut push = [0u8; 28];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&n_head.to_ne_bytes());
+        push[8..12].copy_from_slice(&q_head_dim.to_ne_bytes());
+        push[12..16].copy_from_slice(&kv_lora_rank.to_ne_bytes());
+        push[16..20].copy_from_slice(&qk_nope_dim.to_ne_bytes());
+        push[20..24].copy_from_slice(&qk_rope_dim.to_ne_bytes());
+        push[24..28].copy_from_slice(&pos.to_ne_bytes());
+        let mut bufs = vec![Self::vkb(q)];
+        let rope = match (freqs, freq_factors) {
+            (None, _) => crate::kernels::MlaRope::NoRope,
+            (Some(rf), Some(ff)) => {
+                bufs.push(Self::vkb(rf));
+                bufs.push(Self::vkb(ff));
+                crate::kernels::MlaRope::FreqFactors
+            }
+            (Some(rf), None) => {
+                bufs.push(Self::vkb(rf));
+                crate::kernels::MlaRope::Plain
+            }
+        };
+        bufs.push(Self::vkb(q_abs));
+        let (name, spv) = crate::kernels::mla_q_rope_kernel(rope);
+        let k = self.be.kernel(name, spv, bufs.len(), 28);
+        let total = rows * n_head * (qk_rope_dim / 2);
+        self.neutral();
+        self.dispatch_wide(k, &bufs, 1, &push, total.div_ceil(64));
+    }
+
+    /// Absorbed-query MLA core (`mla.comp` built with `-DABSORBED`): reads a pre-absorbed,
+    /// pre-roped query `[rows, n_head, kv_lora_rank + qk_rope_dim]` and writes the latent
+    /// attention output `[rows, n_head, kv_lora_rank]`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn mla_absorbed(
+        &self,
+        q_abs: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        lat_out: &dyn Buffer,
+        rows: u32,
+        kv_len: u32,
+        n_head: u32,
+        kv_lora_rank: u32,
+        qk_rope_dim: u32,
+        scale: f32,
+        pos: u32,
+        mask_type: u32,
+        window: u32,
+        cache_cap_rows: u32,
+        canvas_lo: u32,
+        key_bias: Option<&dyn Buffer>,
+        sinks: Option<&dyn Buffer>,
+    ) {
+        let key_len = (kv_lora_rank + qk_rope_dim) as usize;
+        assert_shared_limit("mla_absorbed", "key_len", key_len, MLA_MAX_KEY_LEN);
+        let lora = kv_lora_rank as usize;
+        assert_shared_limit("mla_absorbed", "kv_lora_rank", lora, MLA_MAX_KV_LORA_RANK);
+        assert!(
+            kv_lora_rank.is_multiple_of(2) && qk_rope_dim.is_multiple_of(2),
+            "mla_absorbed: kv_lora_rank={kv_lora_rank} and qk_rope_dim={qk_rope_dim} must both be even"
+        );
+        let mut push = [0u8; 60];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&kv_len.to_ne_bytes());
+        push[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        push[12..16].copy_from_slice(&(key_len as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&kv_lora_rank.to_ne_bytes());
+        push[20..24].copy_from_slice(&0u32.to_ne_bytes());
+        push[24..28].copy_from_slice(&qk_rope_dim.to_ne_bytes());
+        push[28..32].copy_from_slice(&kv_lora_rank.to_ne_bytes());
+        push[32..36].copy_from_slice(&scale.to_ne_bytes());
+        push[36..40].copy_from_slice(&pos.to_ne_bytes());
+        push[40..44].copy_from_slice(&mask_type.to_ne_bytes());
+        push[44..48].copy_from_slice(&window.to_ne_bytes());
+        push[48..52].copy_from_slice(&0.0f32.to_ne_bytes());
+        push[52..56].copy_from_slice(&cache_cap_rows.to_ne_bytes());
+        push[56..60].copy_from_slice(&canvas_lo.to_ne_bytes());
+        let mut bufs = vec![Self::vkb(q_abs), Self::vkb(k_cache)];
+        bufs.extend(key_bias.map(Self::vkb));
+        bufs.extend(sinks.map(Self::vkb));
+        bufs.push(Self::vkb(lat_out));
+        let sg = crate::kernels::mla_sg_tier(self.be.tuning(), self.be.caps());
+        let (name, spv) =
+            crate::kernels::mla_absorbed_kernel(sg, key_bias.is_some(), sinks.is_some());
+        let k = if sg {
+            self.be
+                .kernel_sg(name, spv, bufs.len(), 60, crate::kernels::MLA_SG_WIDTH)
+        } else {
+            self.be.kernel(name, spv, bufs.len(), 60)
+        };
+        self.math(om::ATTN_F32_Q);
+        let work = crate::work::MlaWork {
+            rows,
+            n_head,
+            kv_len,
+            pos,
+            mask_type,
+            window,
+            canvas_lo,
+            kv_lora_rank,
+            qk_nope_dim: 0,
+            qk_rope_dim,
+            v_head_dim: 0,
+        };
+        self.work_next(
+            crate::work::Family::Latent,
+            work.flops(),
+            crate::work::Split::WideGrid,
+        );
+        let split = Self::split_point_x();
+        let (x, y) = if rows.max(n_head) <= split {
+            (n_head, rows)
+        } else {
+            Self::wide_grid(rows * n_head, split)
+        };
+        self.dispatch3(k, &bufs, 1, &push, x, y, 1);
+    }
+
     /// Expand `Op::LightningIndexer`'s `[rows, top_k]` key (or block) indices into the additive
     /// `[rows, kv_len]` f32 score mask `Op::Mla` / `Op::Attention` adds (`topk_mask.comp`,
     /// `Op::TopkMask`): one workgroup per query row, `-inf` fill then a coalesced scatter of `0.0`

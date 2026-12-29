@@ -784,6 +784,58 @@ pub fn mla_kernel(
     }
 }
 
+/// Name + SPIR-V for absorbed-query MLA core (`mla.comp` built with `-DABSORBED`): reads a
+/// pre-absorbed, pre-roped query `[rows, n_head, kv_lora_rank + qk_rope_dim]` and writes the
+/// latent attention output `[rows, n_head, kv_lora_rank]`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn mla_absorbed_kernel(sg: bool, bias: bool, sinks: bool) -> (&'static str, &'static [u32]) {
+    macro_rules! mla_abs_build {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            (
+                $name,
+                S.get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice(),
+            )
+        }};
+    }
+    match (sg, bias, sinks) {
+        (false, false, false) => mla_abs_build!("mla_abs"),
+        (false, true, false) => mla_abs_build!("mla_abs_bias"),
+        (false, false, true) => mla_abs_build!("mla_abs_sinks"),
+        (false, true, true) => mla_abs_build!("mla_abs_bias_sinks"),
+        (true, false, false) => mla_abs_build!("mla_sg_abs"),
+        (true, true, false) => mla_abs_build!("mla_sg_abs_bias"),
+        (true, false, true) => mla_abs_build!("mla_sg_abs_sinks"),
+        (true, true, true) => mla_abs_build!("mla_sg_abs_bias_sinks"),
+    }
+}
+
+/// Name + SPIR-V for `mla_q_rope.comp`: copies or rotates `q_pe` into the rotary tail of the
+/// absorbed query buffer.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn mla_q_rope_kernel(rope: MlaRope) -> (&'static str, &'static [u32]) {
+    macro_rules! mla_q_rope_build {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            (
+                $name,
+                S.get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice(),
+            )
+        }};
+    }
+    match rope {
+        MlaRope::Plain => mla_q_rope_build!("mla_q_rope"),
+        MlaRope::FreqFactors => mla_q_rope_build!("mla_q_rope_ff"),
+        MlaRope::NoRope => mla_q_rope_build!("mla_q_rope_norope"),
+    }
+}
+
 /// `INFR_ATTN_HD_SPEC=0` (`kernels.vulkan.attn_hd_spec = false`) — select the `-DNO_HD_SPEC`
 /// attn_partial variants (general loops only).
 ///

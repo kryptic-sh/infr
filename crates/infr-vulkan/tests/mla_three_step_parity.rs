@@ -1,0 +1,678 @@
+//! Live Vulkan GPU parity tests for three-step `Op::Mla` lowering (`mla.route=three_step`):
+//! batched multi-head `Q8_0` absorb + query RoPE, absorbed-query `mla.comp` core, and batched
+//! multi-head `Q8_0` project. Includes planted transposed-matrix fault checks confirming that
+//! transposing `wk_b` or `wv_b` fails parity loudly.
+
+use infr_core::DType;
+use infr_core::backend::{Backend, BufferUsage};
+use infr_core::config::Config;
+use infr_core::graph::{AttnMask, Graph, Op};
+use infr_core::tensor::{TensorDesc, TensorId};
+use infr_vulkan::VulkanBackend;
+use std::sync::Arc;
+
+/// Deterministic LCG producing values in `[-scale, scale)`.
+struct Lcg(u64);
+
+impl Lcg {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 32) as u32
+    }
+
+    fn uniform(&mut self, scale: f32) -> f32 {
+        let u = (self.next_u32() & 0xFF_FFFF) as f32 / (1u32 << 24) as f32;
+        (2.0 * u - 1.0) * scale
+    }
+}
+
+/// Quantize `f32` values (length a multiple of 32) to raw `Q8_0` GGUF blocks (34 bytes / 32 elems).
+fn quantize_q8_0(src: &[f32]) -> Vec<u8> {
+    assert!(src.len().is_multiple_of(32));
+    let mut out = Vec::with_capacity(src.len() / 32 * 34);
+    for blk in src.as_chunks::<32>().0 {
+        let amax = blk.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        let d = amax / 127.0;
+        let d16 = half::f16::from_f32(d);
+        let d_eff = d16.to_f32();
+        let inv = if d_eff > 0.0 { 1.0 / d_eff } else { 0.0 };
+        out.extend_from_slice(&d16.to_le_bytes());
+        for &x in blk {
+            let q = (x * inv).round().clamp(-127.0, 127.0) as i8;
+            out.push(q as u8);
+        }
+    }
+    out
+}
+
+/// Transpose each head's `[n, k]` row-major matrix to `[k, n]` row-major (for square `n == k`,
+/// produces a valid-sized buffer with transposed orientation — the classic porting fault).
+fn transpose_per_head(src: &[f32], n_head: usize, n: usize, k: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; src.len()];
+    for h in 0..n_head {
+        let base = h * n * k;
+        for row in 0..n {
+            for col in 0..k {
+                out[base + col * n + row] = src[base + row * k + col];
+            }
+        }
+    }
+    out
+}
+
+fn rel_l2(got: &[f32], want: &[f32]) -> f64 {
+    assert_eq!(got.len(), want.len());
+    let (num, den) = got
+        .iter()
+        .zip(want)
+        .fold((0.0f64, 0.0f64), |(e, m), (&g, &w)| {
+            let diff = f64::from(g) - f64::from(w);
+            (e + diff * diff, m + f64::from(w) * f64::from(w))
+        });
+    assert!(den > 0.0, "reference output is all-zero");
+    (num / den).sqrt()
+}
+
+fn vulkan_with_tune(pairs: &[(&str, &str)]) -> Option<VulkanBackend> {
+    let mut cfg = Config::default();
+    for &(k, v) in pairs {
+        cfg.kernels.vulkan.tune.pin(k, v);
+    }
+    let be = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg)))?;
+    if !be.capabilities().f16_coopmat() {
+        infr_testkit::note_skip(&"no 16x16x16 f16 coopmat on this device");
+        return None;
+    }
+    if be.capabilities().subgroup_min > 32 || 32 > be.capabilities().subgroup_max {
+        infr_testkit::note_skip(&"device cannot pin subgroup size 32");
+        return None;
+    }
+    Some(be)
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn batched_heads_q8_absorb_matches_host_and_catches_transposed_wk() {
+    let Some(be) = vulkan_with_tune(&[]) else {
+        return;
+    };
+    let mut rng = Lcg::new(0xA850_0001);
+    let n_head = 6usize;
+    let qk_nope = 64usize;
+    let qk_rope = 32usize;
+    let q_head_dim = qk_nope + qk_rope;
+    // Non-multiple of BN=128 to exercise the `col < pc.n` guard as well as multi-tile N.
+    let kv_lora = 160usize;
+    let key_len = kv_lora + qk_rope;
+
+    let wk_raw: Vec<f32> = (0..n_head * kv_lora * qk_nope)
+        .map(|_| rng.uniform(0.5))
+        .collect();
+    let wk_q8 = quantize_q8_0(&wk_raw);
+    let wk_f32 = infr_gguf::dequant::dequant_block(DType::Q8_0, &wk_q8).unwrap();
+    let wk_buf = be.alloc(wk_q8.len(), BufferUsage::Weights).unwrap();
+    be.upload(wk_buf.as_ref(), &wk_q8).unwrap();
+
+    for rows in [7usize, 25, 73] {
+        let q: Vec<f32> = (0..rows * n_head * q_head_dim)
+            .map(|_| rng.uniform(1.5))
+            .collect();
+        let q_buf = be.alloc(q.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(q_buf.as_ref(), bytemuck::cast_slice(&q)).unwrap();
+
+        let q_abs_len = rows * n_head * key_len;
+        let q_abs_buf = be.alloc(q_abs_len * 4, BufferUsage::Activations).unwrap();
+        // Sentinel fill in rotary tail to confirm absorb never writes past kv_lora.
+        let sentinel = vec![42.0f32; q_abs_len];
+        be.upload(q_abs_buf.as_ref(), bytemuck::cast_slice(&sentinel))
+            .unwrap();
+
+        let rec = be.recorder().unwrap();
+        rec.matmul_native_q8_batched_heads(
+            q_buf.as_ref(),
+            wk_buf.as_ref(),
+            q_abs_buf.as_ref(),
+            rows as u32,
+            n_head as u32,
+            kv_lora as u32,
+            qk_nope as u32,
+            (n_head * q_head_dim) as u32,
+            q_head_dim as u32,
+            (n_head * key_len) as u32,
+            key_len as u32,
+        );
+        rec.finish().unwrap();
+
+        let mut got_bytes = vec![0u8; q_abs_len * 4];
+        be.download(q_abs_buf.as_ref(), &mut got_bytes).unwrap();
+        let got: &[f32] = bytemuck::cast_slice(&got_bytes);
+
+        let mut got_nope = Vec::with_capacity(rows * n_head * kv_lora);
+        let mut want_nope = Vec::with_capacity(rows * n_head * kv_lora);
+        for tok in 0..rows {
+            for h in 0..n_head {
+                let q_off = (tok * n_head + h) * q_head_dim;
+                let dst_off = (tok * n_head + h) * key_len;
+                for j in 0..kv_lora {
+                    let wk_base = (h * kv_lora + j) * qk_nope;
+                    let s: f64 = (0..qk_nope)
+                        .map(|i| f64::from(q[q_off + i]) * f64::from(wk_f32[wk_base + i]))
+                        .sum();
+                    got_nope.push(got[dst_off + j]);
+                    want_nope.push(s as f32);
+                }
+                for d in 0..qk_rope {
+                    assert_eq!(
+                        got[dst_off + kv_lora + d],
+                        42.0,
+                        "absorb overwrote rotary tail at tok={tok} h={h} d={d}"
+                    );
+                }
+            }
+        }
+        let err = rel_l2(&got_nope, &want_nope);
+        assert!(
+            err < 2e-3,
+            "absorb rows={rows}: relative L2 error {err:e} exceeds 2e-3"
+        );
+    }
+
+    // Planted transposed-matrix fault: square 128x128 wk_b transposed per head must fail loudly.
+    let (rows, dim) = (17usize, 128usize);
+    let q: Vec<f32> = (0..rows * n_head * dim).map(|_| rng.uniform(1.5)).collect();
+    let wk_sq_raw: Vec<f32> = (0..n_head * dim * dim).map(|_| rng.uniform(0.5)).collect();
+    let wk_sq_t_raw = transpose_per_head(&wk_sq_raw, n_head, dim, dim);
+    let wk_sq_q8 = quantize_q8_0(&wk_sq_raw);
+    let wk_sq_f32 = infr_gguf::dequant::dequant_block(DType::Q8_0, &wk_sq_q8).unwrap();
+    let wk_sq_t_q8 = quantize_q8_0(&wk_sq_t_raw);
+
+    let q_buf = be.alloc(q.len() * 4, BufferUsage::Activations).unwrap();
+    be.upload(q_buf.as_ref(), bytemuck::cast_slice(&q)).unwrap();
+    let wt_buf = be.alloc(wk_sq_t_q8.len(), BufferUsage::Weights).unwrap();
+    be.upload(wt_buf.as_ref(), &wk_sq_t_q8).unwrap();
+    let out_buf = be.alloc(q.len() * 4, BufferUsage::Activations).unwrap();
+
+    let rec = be.recorder().unwrap();
+    rec.matmul_native_q8_batched_heads(
+        q_buf.as_ref(),
+        wt_buf.as_ref(),
+        out_buf.as_ref(),
+        rows as u32,
+        n_head as u32,
+        dim as u32,
+        dim as u32,
+        (n_head * dim) as u32,
+        dim as u32,
+        (n_head * dim) as u32,
+        dim as u32,
+    );
+    rec.finish().unwrap();
+
+    let mut got_bytes = vec![0u8; q.len() * 4];
+    be.download(out_buf.as_ref(), &mut got_bytes).unwrap();
+    let got: &[f32] = bytemuck::cast_slice(&got_bytes);
+    let mut want = vec![0.0f32; q.len()];
+    for tok in 0..rows {
+        for h in 0..n_head {
+            let off = (tok * n_head + h) * dim;
+            for j in 0..dim {
+                let s: f64 = (0..dim)
+                    .map(|i| f64::from(q[off + i]) * f64::from(wk_sq_f32[(h * dim + j) * dim + i]))
+                    .sum();
+                want[off + j] = s as f32;
+            }
+        }
+    }
+    let fault_err = rel_l2(got, &want);
+    assert!(
+        fault_err > 0.5,
+        "planted transposed wk_b fault was not caught: rel_l2={fault_err:e}"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn batched_heads_q8_project_matches_host_and_catches_transposed_wv() {
+    let Some(be) = vulkan_with_tune(&[]) else {
+        return;
+    };
+    let mut rng = Lcg::new(0x9007_0002);
+    let n_head = 6usize;
+    let kv_lora = 128usize;
+
+    for v_head_dim in [96usize, 128] {
+        let wv_raw: Vec<f32> = (0..n_head * v_head_dim * kv_lora)
+            .map(|_| rng.uniform(0.5))
+            .collect();
+        let wv_q8 = quantize_q8_0(&wv_raw);
+        let wv_f32 = infr_gguf::dequant::dequant_block(DType::Q8_0, &wv_q8).unwrap();
+        let wv_buf = be.alloc(wv_q8.len(), BufferUsage::Weights).unwrap();
+        be.upload(wv_buf.as_ref(), &wv_q8).unwrap();
+
+        for rows in [7usize, 25, 73] {
+            let lat: Vec<f32> = (0..rows * n_head * kv_lora)
+                .map(|_| rng.uniform(1.5))
+                .collect();
+            let lat_buf = be.alloc(lat.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(lat_buf.as_ref(), bytemuck::cast_slice(&lat))
+                .unwrap();
+            let dst_len = rows * n_head * v_head_dim;
+            let dst_buf = be.alloc(dst_len * 4, BufferUsage::Activations).unwrap();
+
+            let rec = be.recorder().unwrap();
+            rec.matmul_native_q8_batched_heads(
+                lat_buf.as_ref(),
+                wv_buf.as_ref(),
+                dst_buf.as_ref(),
+                rows as u32,
+                n_head as u32,
+                v_head_dim as u32,
+                kv_lora as u32,
+                (n_head * kv_lora) as u32,
+                kv_lora as u32,
+                (n_head * v_head_dim) as u32,
+                v_head_dim as u32,
+            );
+            rec.finish().unwrap();
+
+            let mut got_bytes = vec![0u8; dst_len * 4];
+            be.download(dst_buf.as_ref(), &mut got_bytes).unwrap();
+            let got: &[f32] = bytemuck::cast_slice(&got_bytes);
+
+            let mut want = vec![0.0f32; dst_len];
+            for tok in 0..rows {
+                for h in 0..n_head {
+                    let lat_off = (tok * n_head + h) * kv_lora;
+                    let dst_off = (tok * n_head + h) * v_head_dim;
+                    for d in 0..v_head_dim {
+                        let wv_base = (h * v_head_dim + d) * kv_lora;
+                        let s: f64 = (0..kv_lora)
+                            .map(|i| f64::from(lat[lat_off + i]) * f64::from(wv_f32[wv_base + i]))
+                            .sum();
+                        want[dst_off + d] = s as f32;
+                    }
+                }
+            }
+            let err = rel_l2(got, &want);
+            assert!(
+                err < 2e-3,
+                "project v_head_dim={v_head_dim} rows={rows}: rel_l2={err:e} exceeds 2e-3"
+            );
+        }
+
+        // Planted transposed-matrix fault on square 128x128 wv_b.
+        if v_head_dim == kv_lora {
+            let rows = 19usize;
+            let lat: Vec<f32> = (0..rows * n_head * kv_lora)
+                .map(|_| rng.uniform(1.5))
+                .collect();
+            let wv_t_q8 = quantize_q8_0(&transpose_per_head(&wv_raw, n_head, v_head_dim, kv_lora));
+            let lat_buf = be.alloc(lat.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(lat_buf.as_ref(), bytemuck::cast_slice(&lat))
+                .unwrap();
+            let wv_t_buf = be.alloc(wv_t_q8.len(), BufferUsage::Weights).unwrap();
+            be.upload(wv_t_buf.as_ref(), &wv_t_q8).unwrap();
+            let dst_buf = be.alloc(lat.len() * 4, BufferUsage::Activations).unwrap();
+
+            let rec = be.recorder().unwrap();
+            rec.matmul_native_q8_batched_heads(
+                lat_buf.as_ref(),
+                wv_t_buf.as_ref(),
+                dst_buf.as_ref(),
+                rows as u32,
+                n_head as u32,
+                v_head_dim as u32,
+                kv_lora as u32,
+                (n_head * kv_lora) as u32,
+                kv_lora as u32,
+                (n_head * v_head_dim) as u32,
+                v_head_dim as u32,
+            );
+            rec.finish().unwrap();
+
+            let mut got_bytes = vec![0u8; lat.len() * 4];
+            be.download(dst_buf.as_ref(), &mut got_bytes).unwrap();
+            let got: &[f32] = bytemuck::cast_slice(&got_bytes);
+            let mut want = vec![0.0f32; lat.len()];
+            for tok in 0..rows {
+                for h in 0..n_head {
+                    let off = (tok * n_head + h) * kv_lora;
+                    for d in 0..v_head_dim {
+                        let wv_base = (h * v_head_dim + d) * kv_lora;
+                        let s: f64 = (0..kv_lora)
+                            .map(|i| f64::from(lat[off + i]) * f64::from(wv_f32[wv_base + i]))
+                            .sum();
+                        want[off + d] = s as f32;
+                    }
+                }
+            }
+            let fault_err = rel_l2(got, &want);
+            assert!(
+                fault_err > 0.5,
+                "planted transposed wv_b fault was not caught: rel_l2={fault_err:e}"
+            );
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "all Op::Mla parity case knobs in one helper"
+)]
+fn run_mla_pair(
+    be_single: &VulkanBackend,
+    be_three: &VulkanBackend,
+    rows: usize,
+    kv_len: usize,
+    n_head: usize,
+    qk_nope: usize,
+    qk_rope: usize,
+    kv_lora: usize,
+    v_head_dim: usize,
+    pos: usize,
+    theta: f32,
+    mask: AttnMask,
+    use_ff: bool,
+    use_bias: bool,
+    use_sinks: bool,
+    transpose_wk: bool,
+) -> (Vec<f32>, Vec<f32>) {
+    let mut rng = Lcg::new(
+        0x51A0_0000
+            ^ (rows as u64 * 131)
+            ^ (kv_len as u64 * 17)
+            ^ (n_head as u64 * 7)
+            ^ u64::from(use_ff)
+            ^ (u64::from(use_bias) << 1)
+            ^ (u64::from(use_sinks) << 2),
+    );
+    let q_head_dim = qk_nope + qk_rope;
+    let key_len = kv_lora + qk_rope;
+    let out_len = rows * n_head * v_head_dim;
+
+    let q: Vec<f32> = (0..rows * n_head * q_head_dim)
+        .map(|_| rng.uniform(1.2))
+        .collect();
+    let k_cache: Vec<f32> = (0..kv_len * key_len)
+        .map(|_| half::f16::from_f32(rng.uniform(1.2)).to_f32())
+        .collect();
+    let wk_scale = 1.0 / (qk_nope as f32).sqrt();
+    let wv_scale = 1.0 / (kv_lora as f32).sqrt();
+    let wk_raw: Vec<f32> = (0..n_head * kv_lora * qk_nope)
+        .map(|_| rng.uniform(wk_scale))
+        .collect();
+    let wv_raw: Vec<f32> = (0..n_head * v_head_dim * kv_lora)
+        .map(|_| rng.uniform(wv_scale))
+        .collect();
+
+    let wk_q8 = quantize_q8_0(&wk_raw);
+    let wv_q8 = quantize_q8_0(&wv_raw);
+    let wk_f32 = infr_gguf::dequant::dequant_block(DType::Q8_0, &wk_q8).unwrap();
+    let wv_f32 = infr_gguf::dequant::dequant_block(DType::Q8_0, &wv_q8).unwrap();
+    let wk_q8_for_three = if transpose_wk {
+        assert_eq!(kv_lora, qk_nope);
+        quantize_q8_0(&transpose_per_head(&wk_raw, n_head, kv_lora, qk_nope))
+    } else {
+        wk_q8.clone()
+    };
+
+    let ff_data: Vec<f32> = (0..qk_rope / 2).map(|i| 1.0 + 0.1 * i as f32).collect();
+    let bias_data: Vec<f32> = (0..rows * kv_len)
+        .map(|i| if i % 5 == 0 { f32::NEG_INFINITY } else { 0.0 })
+        .collect();
+    let sinks_data: Vec<f32> = (0..n_head).map(|_| rng.uniform(1.0)).collect();
+
+    let build_and_run = |be: &VulkanBackend, w_dt: DType, wk_bytes: &[u8], wv_bytes: &[u8]| {
+        let mut g = Graph::new();
+        let qt = g.input(TensorDesc::new(vec![q.len()], DType::F32));
+        let kt = g.input(TensorDesc::new(vec![k_cache.len()], DType::F16));
+        let wkt = g.weight(TensorDesc::new(vec![n_head * kv_lora * qk_nope], w_dt));
+        let wvt = g.weight(TensorDesc::new(vec![n_head * v_head_dim * kv_lora], w_dt));
+        let fft = use_ff.then(|| g.weight(TensorDesc::new(vec![ff_data.len()], DType::F32)));
+        let biast = use_bias.then(|| g.input(TensorDesc::new(vec![bias_data.len()], DType::F32)));
+        let sinkst =
+            use_sinks.then(|| g.weight(TensorDesc::new(vec![sinks_data.len()], DType::F32)));
+        let dst = g.output(TensorDesc::new(vec![out_len], DType::F32));
+        g.push(Op::Mla {
+            q: qt,
+            k_cache: kt,
+            wk_b: wkt,
+            wv_b: wvt,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: n_head as u32,
+            q_head_dim: q_head_dim as u32,
+            kv_lora_rank: kv_lora as u32,
+            qk_nope_dim: qk_nope as u32,
+            qk_rope_dim: qk_rope as u32,
+            v_head_dim: v_head_dim as u32,
+            scale: 1.0 / (q_head_dim as f32).sqrt(),
+            mask,
+            pos: pos as u32,
+            theta,
+            freq_factors: fft,
+            key_bias: biast,
+            sinks: sinkst,
+        });
+        let mut inputs: Vec<(TensorId, Vec<u8>)> = vec![
+            (qt, infr_testkit::f32_bytes(&q)),
+            (kt, infr_testkit::f16_bytes(&k_cache)),
+            (wkt, wk_bytes.to_vec()),
+            (wvt, wv_bytes.to_vec()),
+        ];
+        if let Some(id) = fft {
+            inputs.push((id, infr_testkit::f32_bytes(&ff_data)));
+        }
+        if let Some(id) = biast {
+            inputs.push((id, infr_testkit::f32_bytes(&bias_data)));
+        }
+        if let Some(id) = sinkst {
+            inputs.push((id, infr_testkit::f32_bytes(&sinks_data)));
+        }
+        infr_testkit::run_graph(be, &g, &inputs, dst, out_len)
+    };
+
+    let want = build_and_run(
+        be_single,
+        DType::F32,
+        &infr_testkit::f32_bytes(&wk_f32),
+        &infr_testkit::f32_bytes(&wv_f32),
+    );
+    let got = build_and_run(be_three, DType::Q8_0, &wk_q8_for_three, &wv_q8);
+    (got, want)
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn op_mla_three_step_matches_single_across_tiles_and_variants() {
+    for sg in ["true", "false"] {
+        let Some(be_single) = vulkan_with_tune(&[("mla.route", "single"), ("mla.sg_enabled", sg)])
+        else {
+            return;
+        };
+        let Some(be_three) =
+            vulkan_with_tune(&[("mla.route", "three_step"), ("mla.sg_enabled", sg)])
+        else {
+            return;
+        };
+
+        // GLM-like shape across BM=16, BM=32, BM=64 tiles.
+        for rows in [1usize, 19, 70] {
+            let kv_len = 128;
+            let pos = kv_len - rows;
+            let (got, want) = run_mla_pair(
+                &be_single,
+                &be_three,
+                rows,
+                kv_len,
+                8,
+                192,
+                64,
+                512,
+                256,
+                pos,
+                10_000.0,
+                AttnMask::Causal,
+                false,
+                false,
+                false,
+                false,
+            );
+            let err = rel_l2(&got, &want);
+            assert!(
+                err < 3e-3,
+                "GLM-like Op::Mla sg={sg} rows={rows}: rel_l2={err:e} exceeds 3e-3"
+            );
+        }
+
+        // Optional feature matrix: YaRN freq_factors, key_bias, sinks, unroped, sliding window,
+        // and canvas mask.
+        let variants = [
+            (
+                "ff+bias+sinks",
+                10_000.0,
+                AttnMask::Causal,
+                true,
+                true,
+                true,
+            ),
+            ("norope+bias", 0.0, AttnMask::Causal, false, true, false),
+            (
+                "sliding_window",
+                10_000.0,
+                AttnMask::SlidingWindow(32),
+                false,
+                false,
+                true,
+            ),
+            (
+                "canvas",
+                10_000.0,
+                AttnMask::Canvas { lo: 16 },
+                false,
+                false,
+                false,
+            ),
+        ];
+        for (label, theta, mask, ff, bias, sinks) in variants {
+            let (got, want) = run_mla_pair(
+                &be_single, &be_three, 11, 96, 4, 64, 32, 128, 128, 85, theta, mask, ff, bias,
+                sinks, false,
+            );
+            let err = rel_l2(&got, &want);
+            assert!(
+                err < 3e-3,
+                "variant {label} sg={sg}: rel_l2={err:e} exceeds 3e-3"
+            );
+        }
+    }
+
+    // Planted transposed-matrix fault on full Op::Mla must fail loudly.
+    let Some(be_single) = vulkan_with_tune(&[("mla.route", "single")]) else {
+        return;
+    };
+    let Some(be_three) = vulkan_with_tune(&[("mla.route", "three_step")]) else {
+        return;
+    };
+    let (got_bad, want) = run_mla_pair(
+        &be_single,
+        &be_three,
+        16,
+        64,
+        4,
+        128,
+        32,
+        128,
+        128,
+        48,
+        10_000.0,
+        AttnMask::Causal,
+        false,
+        false,
+        false,
+        true,
+    );
+    let fault_err = rel_l2(&got_bad, &want);
+    assert!(
+        fault_err > 0.3,
+        "planted transposed wk_b fault in Op::Mla was not caught: rel_l2={fault_err:e}"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn op_mla_three_step_falls_back_cleanly_for_f32_weights() {
+    let Some(be_single) = vulkan_with_tune(&[("mla.route", "single")]) else {
+        return;
+    };
+    let Some(be_three) = vulkan_with_tune(&[("mla.route", "three_step")]) else {
+        return;
+    };
+    let mut rng = Lcg::new(0xF320_0003);
+    let (rows, kv_len, n_head, qk_nope, qk_rope, kv_lora, v_head_dim) = (8, 32, 4, 64, 32, 128, 64);
+    let q_head_dim = qk_nope + qk_rope;
+    let key_len = kv_lora + qk_rope;
+    let out_len = rows * n_head * v_head_dim;
+
+    let q: Vec<f32> = (0..rows * n_head * q_head_dim)
+        .map(|_| rng.uniform(1.0))
+        .collect();
+    let k_cache: Vec<f32> = (0..kv_len * key_len)
+        .map(|_| half::f16::from_f32(rng.uniform(1.0)).to_f32())
+        .collect();
+    let wk: Vec<f32> = (0..n_head * kv_lora * qk_nope)
+        .map(|_| rng.uniform(0.2))
+        .collect();
+    let wv: Vec<f32> = (0..n_head * v_head_dim * kv_lora)
+        .map(|_| rng.uniform(0.2))
+        .collect();
+
+    let mut g = Graph::new();
+    let qt = g.input(TensorDesc::new(vec![q.len()], DType::F32));
+    let kt = g.input(TensorDesc::new(vec![k_cache.len()], DType::F16));
+    let wkt = g.weight(TensorDesc::new(vec![wk.len()], DType::F32));
+    let wvt = g.weight(TensorDesc::new(vec![wv.len()], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![out_len], DType::F32));
+    g.push(Op::Mla {
+        q: qt,
+        k_cache: kt,
+        wk_b: wkt,
+        wv_b: wvt,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: n_head as u32,
+        q_head_dim: q_head_dim as u32,
+        kv_lora_rank: kv_lora as u32,
+        qk_nope_dim: qk_nope as u32,
+        qk_rope_dim: qk_rope as u32,
+        v_head_dim: v_head_dim as u32,
+        scale: 1.0 / (q_head_dim as f32).sqrt(),
+        mask: AttnMask::Causal,
+        pos: (kv_len - rows) as u32,
+        theta: 10_000.0,
+        freq_factors: None,
+        key_bias: None,
+        sinks: None,
+    });
+    let inputs = [
+        (qt, infr_testkit::f32_bytes(&q)),
+        (kt, infr_testkit::f16_bytes(&k_cache)),
+        (wkt, infr_testkit::f32_bytes(&wk)),
+        (wvt, infr_testkit::f32_bytes(&wv)),
+    ];
+    let want = infr_testkit::run_graph(&be_single, &g, &inputs, dst, out_len);
+    let got = infr_testkit::run_graph(&be_three, &g, &inputs, dst, out_len);
+    assert_eq!(
+        got, want,
+        "F32 fallback must be bitwise identical to single"
+    );
+}

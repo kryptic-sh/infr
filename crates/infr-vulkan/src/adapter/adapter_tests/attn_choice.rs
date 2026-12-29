@@ -394,6 +394,275 @@ fn mla_sg_tier_degrades_without_the_pinnable_width() {
     }
 }
 
+/// `mla.route` defaults to `single`, and `three_step` engages only for `Q8_0` `wk_b`/`wv_b`,
+/// 16×16×16 f16 cooperative matrix support, a pinnable subgroup width of 32, and 32-aligned
+/// `qk_nope_dim`/`kv_lora_rank`; any other dtype or capability falls back cleanly to `single`.
+#[test]
+fn mla_three_step_route_gates_on_tuning_dtype_and_caps() {
+    use infr_core::DType;
+    let caps = infr_core::backend::Capabilities {
+        coopmat_f16: Some(infr_core::backend::COOPMAT_TILE_16),
+        subgroup_min: 32,
+        subgroup_max: 64,
+        ..Default::default()
+    };
+
+    let t_default = crate::tuning::tests::fixture_tuning("unknown");
+    assert_eq!(t_default.mla_route, crate::tuning::MlaRoute::Single);
+    assert!(
+        !crate::adapter::lower::attention_mla::mla_uses_three_step(
+            &t_default,
+            &caps,
+            65_535,
+            DType::Q8_0,
+            DType::Q8_0,
+            64,
+            20,
+            512,
+            192,
+            256,
+        ),
+        "default mla.route = single must not take three_step"
+    );
+
+    let t_three = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "mla.route=three_step")],
+    );
+    assert_eq!(t_three.mla_route, crate::tuning::MlaRoute::ThreeStep);
+    assert!(
+        crate::adapter::lower::attention_mla::mla_uses_three_step(
+            &t_three,
+            &caps,
+            65_535,
+            DType::Q8_0,
+            DType::Q8_0,
+            64,
+            20,
+            512,
+            192,
+            256,
+        ),
+        "three_step with Q8_0 weights and 16x16x16 f16 coopmat must engage"
+    );
+
+    // Non-Q8_0 weights fall back cleanly to single.
+    for (wk, wv) in [
+        (DType::F32, DType::F32),
+        (DType::Q8_0, DType::F32),
+        (DType::Q5_0, DType::Q4K),
+    ] {
+        assert!(
+            !crate::adapter::lower::attention_mla::mla_uses_three_step(
+                &t_three, &caps, 65_535, wk, wv, 64, 20, 512, 192, 256,
+            ),
+            "non-Q8_0 weights ({wk:?}, {wv:?}) must fall back to single"
+        );
+    }
+
+    // Missing coopmat or wave64-only subgroup range falls back cleanly.
+    let mut no_cm = caps.clone();
+    no_cm.coopmat_f16 = None;
+    assert!(
+        !crate::adapter::lower::attention_mla::mla_uses_three_step(
+            &t_three,
+            &no_cm,
+            65_535,
+            DType::Q8_0,
+            DType::Q8_0,
+            64,
+            20,
+            512,
+            192,
+            256,
+        ),
+        "no f16 coopmat must fall back to single"
+    );
+
+    let mut wave64 = caps.clone();
+    wave64.subgroup_min = 64;
+    wave64.subgroup_max = 64;
+    assert!(
+        !crate::adapter::lower::attention_mla::mla_uses_three_step(
+            &t_three,
+            &wave64,
+            65_535,
+            DType::Q8_0,
+            DType::Q8_0,
+            64,
+            20,
+            512,
+            192,
+            256,
+        ),
+        "wave64-only subgroup range must fall back to single"
+    );
+
+    // Unaligned K dims fall back cleanly.
+    assert!(
+        !crate::adapter::lower::attention_mla::mla_uses_three_step(
+            &t_three,
+            &caps,
+            65_535,
+            DType::Q8_0,
+            DType::Q8_0,
+            64,
+            20,
+            512,
+            100,
+            256,
+        ),
+        "non-32-aligned qk_nope_dim must fall back to single"
+    );
+
+    // Every absorbed-core, q_rope, and batched-heads SPIR-V module loads and is distinct.
+    let mut names = std::collections::HashSet::new();
+    let mut modules = std::collections::HashSet::new();
+    for sg in [false, true] {
+        for bias in [false, true] {
+            for sinks in [false, true] {
+                let (name, spv) = crate::kernels::mla_absorbed_kernel(sg, bias, sinks);
+                assert!(!spv.is_empty(), "{name} has no SPIR-V");
+                assert!(names.insert(name), "duplicate name {name}");
+                assert!(modules.insert(spv), "{name} collapsed SPIR-V");
+            }
+        }
+    }
+    for rope in [
+        crate::kernels::MlaRope::Plain,
+        crate::kernels::MlaRope::FreqFactors,
+        crate::kernels::MlaRope::NoRope,
+    ] {
+        let (name, spv) = crate::kernels::mla_q_rope_kernel(rope);
+        assert!(!spv.is_empty(), "{name} has no SPIR-V");
+        assert!(names.insert(name), "duplicate name {name}");
+        assert!(modules.insert(spv), "{name} collapsed SPIR-V");
+    }
+    for (rows, want_bm) in [(1, 16), (16, 16), (17, 32), (32, 32), (33, 64), (512, 64)] {
+        let (name, spv, bm) = crate::kernels::native_gemm_warp_q8_batched_heads_spv(rows);
+        assert_eq!(bm, want_bm, "rows={rows} picked wrong BM");
+        assert!(!spv.is_empty(), "{name} has no SPIR-V");
+    }
+}
+
+/// `arena_scratch` books zero scratch for `Op::Mla` under `mla.route=single` (or non-Q8_0
+/// weights), and books `mla_q_abs` and `mla_lat_out` under `mla.route=three_step` with `Q8_0`
+/// weights and coopmat.
+#[test]
+fn mla_three_step_arena_scratch_is_zero_on_single_and_sized_on_three_step() {
+    use infr_core::DType;
+    use infr_core::graph::{AttnMask, Graph, Op};
+    use infr_core::tensor::TensorDesc;
+    use std::collections::{HashMap, HashSet};
+
+    let build_graph = |w_dt: DType| {
+        let mut g = Graph::new();
+        let (rows, kv, nh, nope, rope, lora, vhd) = (64usize, 128usize, 8usize, 64, 32, 128, 128);
+        let q = g.input(TensorDesc::new(vec![rows * nh * (nope + rope)], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv * (lora + rope)], DType::F16));
+        let wk = g.weight(TensorDesc::new(vec![nh * lora * nope], w_dt));
+        let wv = g.weight(TensorDesc::new(vec![nh * vhd * lora], w_dt));
+        let dst = g.output(TensorDesc::new(vec![rows * nh * vhd], DType::F32));
+        g.push(Op::Mla {
+            q,
+            k_cache: kc,
+            wk_b: wk,
+            wv_b: wv,
+            dst,
+            rows: rows as u32,
+            kv_len: kv as u32,
+            n_head: nh as u32,
+            q_head_dim: (nope + rope) as u32,
+            kv_lora_rank: lora as u32,
+            qk_nope_dim: nope as u32,
+            qk_rope_dim: rope as u32,
+            v_head_dim: vhd as u32,
+            scale: 1.0 / ((nope + rope) as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: 64,
+            theta: 10_000.0,
+            freq_factors: None,
+            key_bias: None,
+            sinks: None,
+        });
+        g
+    };
+
+    let caps = infr_core::backend::Capabilities {
+        coopmat_f16: Some(infr_core::backend::COOPMAT_TILE_16),
+        subgroup_min: 32,
+        subgroup_max: 64,
+        ..Default::default()
+    };
+    let vk = infr_core::config::VulkanCfg::default();
+    let empty_add = HashMap::new();
+    let empty_norm = HashMap::new();
+    let empty_idx = HashMap::new();
+    let empty_skip = HashSet::new();
+
+    let run = |t: &crate::tuning::Tuning, g: &Graph| {
+        let folds = crate::adapter::exl3_linear::Exl3Folds::plan(g, false, false, &empty_norm);
+        let env = crate::adapter::arena_scratch::ArenaScratchEnv {
+            caps: &caps,
+            vk: &vk,
+            kv_inline_decode: false,
+            tuning: t,
+            max_shared: 65_536,
+            max_x: 65_535,
+            i8_coopmat_ready: false,
+            i8cm_kq_ready: false,
+            rmsnorm_q8_ok: false,
+            rmsnorm_wide_q8_ok: false,
+            rmsnorm_gate_q8_ok: false,
+            add_rmsnorm_q8_ok: false,
+            add_rmsnorm_wide_q8_ok: false,
+            hadamard_q8_ok: false,
+            hadamard_narrow_q8_ok: false,
+            hadamard_s512_q8_ok: false,
+            hadamard_s1024_q8_ok: false,
+            deltanet_q8_ok: false,
+            deltanet_q8_512_ok: false,
+        };
+        crate::adapter::arena_scratch::collect_extra_scratch_with(
+            env,
+            g,
+            &folds,
+            &empty_add,
+            &empty_norm,
+            &empty_idx,
+            &empty_skip,
+            false,
+            |_| false,
+            |_| false,
+        )
+    };
+
+    let g_q8 = build_graph(DType::Q8_0);
+    let g_f32 = build_graph(DType::F32);
+    let t_single = crate::tuning::tests::fixture_tuning("unknown");
+    let t_three = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "mla.route=three_step")],
+    );
+
+    assert!(
+        run(&t_single, &g_q8).extra.is_empty(),
+        "single route must book zero MLA scratch"
+    );
+    assert!(
+        run(&t_three, &g_f32).extra.is_empty(),
+        "three_step with F32 weights must fall back to single with zero scratch"
+    );
+    let plan = run(&t_three, &g_q8);
+    assert_eq!(
+        plan.extra.len(),
+        2,
+        "three_step must book q_abs and lat_out"
+    );
+    let sizes: Vec<usize> = plan.extra.iter().map(|e| e.size).collect();
+    assert_eq!(sizes, vec![64 * 8 * (128 + 32) * 4, 64 * 8 * 128 * 4]);
+}
+
 /// `attn_flash.dequant`, `attn_flash.stage` and `attn_flash.kv_bda` are off by default (the
 /// direct bound read), and each tuning parameter turns its mode on where the geometry, formats
 /// and device shared-memory limit allow it; dequant wins over the stage, a 32 KB device rejects

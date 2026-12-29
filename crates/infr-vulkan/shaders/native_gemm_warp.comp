@@ -139,7 +139,20 @@ const uint SBK = BK + 8u;     // Bs is [BN][BK]
 // with every tile/format define (NARROW_N/A_GLOBAL/SPLIT_K/BM*/…): STREAMED touches only the
 // weight binding, push tail, and NW macro, all orthogonal to the tiling. The default (non-STREAMED)
 // build is byte-identical — additive, exactly like the -DBF16CM and -DSPLIT_K arms.
-#ifdef SPLIT_K
+#ifdef BATCHED_HEADS
+#if defined(SPLIT_K) || defined(STREAMED) || defined(USE_RES) || defined(ACT_SCALE) || defined(A_GLOBAL)
+#error "BATCHED_HEADS is built as a standalone bound-SSBO f32-staged batched head GEMM"
+#endif
+layout(push_constant) uniform PC {
+    uint m;
+    uint n;
+    uint k;
+    uint a_row_stride;
+    uint a_head_stride;
+    uint c_row_stride;
+    uint c_head_stride;
+} pc;
+#elif defined(SPLIT_K)
 // Split-K (narrow-n occupancy fix, rides NARROW_N): the grid gains a k-split dimension — split s
 // computes a partial over its k-range and stores it at plane s of the [splits, mpad, n] partials
 // buffer; a tiny reduce pass sums the planes. mpad = tilesM·BM (the store plane's row pitch).
@@ -206,6 +219,9 @@ shared float srow_sh[BM];
 #endif
 #endif
 shared CMTYPE Bs[BN * SBK];
+#ifdef BATCHED_HEADS
+shared float Cs[(WARPS_M * WARPS_N) * CM_M * CM_N];
+#endif
 #if defined(ACT_SCALE) && !defined(USE_RES) && !defined(SPLIT_K)
 shared uint tile_any_scaled;
 #endif
@@ -221,6 +237,13 @@ void main() {
 #ifdef STREAMED
     w_addr = arena_base(pc.arena_lo, pc.arena_hi); // resident slot base byte address; NO slot multiply
 #endif
+#ifdef BATCHED_HEADS
+    uint h = gl_WorkGroupID.z;
+    uint w_base = h * pc.n * pc.k;
+    uint tilesN = (pc.n + BN - 1u) / BN;
+    uint wgRow = (gl_WorkGroupID.x / tilesN) * BM;
+    uint wgCol = (gl_WorkGroupID.x % tilesN) * BN;
+#else
     uint tilesN = pc.n / BN;
 #ifdef SPLIT_K
     uint tilesMN = (pc.mpad / BM) * tilesN;
@@ -235,6 +258,7 @@ void main() {
 #else
     uint wgRow = (gl_WorkGroupID.x / tilesN) * BM;
     uint wgCol = (gl_WorkGroupID.x % tilesN) * BN;
+#endif
 #endif
     uint warp = gl_SubgroupID;
     uint warp_r = warp % WARPS_M;
@@ -282,7 +306,11 @@ void main() {
             uint r = idx / BK;
             uint cc = idx % BK;
             uint gr = wgRow + r;
-#ifdef ACT_SCALE
+#ifdef BATCHED_HEADS
+            As[r * SAK + cc] = (gr < pc.m)
+                ? CMTYPE(a[gr * pc.a_row_stride + h * pc.a_head_stride + k0 + cc])
+                : CMTYPE(0.0);
+#elif defined(ACT_SCALE)
             if (gr < pc.m) {
                 float v = a[gr * pc.k + k0 + cc];
                 float inv_s = inv_srow_sh[r];
@@ -300,11 +328,26 @@ void main() {
         for (uint slot = li; slot < BN * (BK / 32u); slot += THREADS) {
             uint cc = slot % BN;
             uint kb = (slot / BN) * 32u;
+#ifdef BATCHED_HEADS
+            uint col = wgCol + cc;
+            if (col < pc.n) {
+                float v[32];
+                dqblk(w_base + col * pc.k + k0 + kb, v);
+                [[unroll]] for (uint kk = 0u; kk < 32u; kk++) {
+                    Bs[cc * SBK + kb + kk] = CMTYPE(v[kk]);
+                }
+            } else {
+                [[unroll]] for (uint kk = 0u; kk < 32u; kk++) {
+                    Bs[cc * SBK + kb + kk] = CMTYPE(0.0);
+                }
+            }
+#else
             float v[32];
             dqblk(pc.w_base + (wgCol + cc) * pc.k + k0 + kb, v);
             [[unroll]] for (uint kk = 0u; kk < 32u; kk++) {
                 Bs[cc * SBK + kb + kk] = CMTYPE(v[kk]);
             }
+#endif
         }
         barrier();
 #ifdef FRESH_ACC
@@ -352,6 +395,28 @@ void main() {
         barrier();
     }
 
+#ifdef BATCHED_HEADS
+    uint lane = gl_SubgroupInvocationID;
+    uint cs_base = warp * (CM_M * CM_N);
+    [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
+        [[unroll]] for (uint j = 0u; j < CMS_N; j++) {
+            uint cr = wgRow + warp_r * WM + i * CM_M;
+            uint cc = wgCol + warp_c * WN + j * CM_N;
+            coopMatStore(acc[i][j], Cs, cs_base, CM_N, gl_CooperativeMatrixLayoutRowMajor);
+            subgroupMemoryBarrierShared();
+            subgroupBarrier();
+            for (uint e = lane; e < CM_M * CM_N; e += gl_SubgroupSize) {
+                uint r = cr + (e / CM_N);
+                uint col = cc + (e % CM_N);
+                if (r < pc.m && col < pc.n) {
+                    c[r * pc.c_row_stride + h * pc.c_head_stride + col] = Cs[cs_base + e];
+                }
+            }
+            subgroupMemoryBarrierShared();
+            subgroupBarrier();
+        }
+    }
+#else
     [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
         [[unroll]] for (uint j = 0u; j < CMS_N; j++) {
             uint cr = wgRow + warp_r * WM + i * CM_M;
@@ -364,6 +429,7 @@ void main() {
 #endif
         }
     }
+#endif
 #ifdef USE_RES
     // The residual epilogue reads back the tile just stored, so it covers rows past `m` without
     // touching the caller's `[m, n]` residual buffer, and works for every tile/fragment shape.

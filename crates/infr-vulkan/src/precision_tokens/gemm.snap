@@ -1888,6 +1888,45 @@ native_gemm_warp_q6k_n128_direct_bm32_fa_res
   3 ctor float16_t
   2 type float16_t
 
+native_gemm_warp_q8_0_n128_bh
+  1 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=128u
+  1 const THREADS=256
+  1 const WM=32u
+  1 const WN=32u
+  2 coopmat float
+  2 coopmat float16_t
+  4 ctor float16_t
+  2 type float16_t
+
+native_gemm_warp_q8_0_n128_bh_bm16
+  1 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=16u
+  1 const BN=128u
+  1 const THREADS=256
+  1 const WM=16u
+  1 const WN=16u
+  2 coopmat float
+  2 coopmat float16_t
+  4 ctor float16_t
+  2 type float16_t
+
+native_gemm_warp_q8_0_n128_bh_bm32
+  1 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=32u
+  1 const BN=128u
+  1 const THREADS=256
+  1 const WM=16u
+  1 const WN=32u
+  2 coopmat float
+  2 coopmat float16_t
+  4 ctor float16_t
+  2 type float16_t
+
 quant_f8_row
   3 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16

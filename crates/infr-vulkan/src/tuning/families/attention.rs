@@ -4,7 +4,7 @@ use super::types::{Axis, Kind, Param, Ty, U32, USIZE, Value, fixed_set, uint};
 use crate::tuning::ladder::Schedule;
 use crate::tuning::{
     ATTN_PREFILL_MAX_SPLITS, AttnMrowsMode, FLASH_FOLD_MAX_SPLITS, FLASH_FOLD_MIN_KV_PER_SPLIT,
-    ShortPipeline,
+    MlaRoute, ShortPipeline,
 };
 
 pub(super) const PARAMS: &[Param] = &[
@@ -748,5 +748,22 @@ pub(super) const PARAMS: &[Param] = &[
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.mla_sg_enabled),
         set: |t, _, v| t.mla_sg_enabled = v.flag(),
+    },
+    Param {
+        family: "mla",
+        name: "route",
+        kind: Kind::Variant,
+        ty: Ty::Choice(MlaRoute::NAMES),
+        axis: Axis::None,
+        doc: "MLA lowering route: single dispatches mla.comp directly; three_step lowers Op::Mla \
+              as batched multi-head Q8_0 absorb + query RoPE, absorbed-query mla.comp core, and \
+              batched multi-head Q8_0 project (falls back to single for non-Q8_0 weights or \
+              unsupported devices)",
+        rule: "single",
+        default: |_, _| Value::Text(MlaRoute::Single.name().to_string()),
+        get: |t, _| Value::Text(t.mla_route.name().to_string()),
+        set: |t, _, v| {
+            t.mla_route = MlaRoute::from_name(v.text()).expect("validated as an mla route");
+        },
     },
 ];

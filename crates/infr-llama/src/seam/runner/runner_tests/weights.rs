@@ -1456,6 +1456,7 @@ fn declare_no_layers(uploaded: usize) {
         has_latent_moe: &[],
         has_routed_norm: &[],
         has_ungated_exps: &[],
+        has_type_embd: false,
         fuse_qkv: false,
         fuse_gu: false,
         shexp_wgu: false,

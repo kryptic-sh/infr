@@ -1249,6 +1249,7 @@ fn build_model_graph_for_span(
         has_latent_moe: &has_latent_moe,
         has_routed_norm: &has_routed_norm,
         has_ungated_exps: &has_ungated_exps,
+        has_type_embd: false,
         fuse_qkv: spec.fuse_qkv,
         fuse_gu: spec.fuse_gu,
         shexp_wgu: spec.shexp_wgu,

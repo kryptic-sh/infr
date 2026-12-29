@@ -1610,6 +1610,83 @@ fn xielu_matches_ggml_formula_and_refuses_short_input() {
 }
 
 #[test]
+fn gelu_computes_and_checks_inputs() {
+    let cpu = CpuBackend::new();
+    let xs = vec![-3.0f32, -1.25, -0.5, 0.0, 0.25, 1.0, 2.5, 5.0];
+    let mut g = Graph::new();
+    let x = g.input(f32s(&[xs.len()]));
+    let dst = g.output(f32s(&[xs.len()]));
+    g.push(Op::Gelu {
+        x,
+        dst,
+        n: xs.len() as u32,
+    });
+    let mut got = vec![0.0f32; xs.len()];
+    let x_buf = cpu
+        .alloc(xs.len() * 4, BufferUsage::Staging)
+        .expect("alloc x");
+    cpu.upload(x_buf.as_ref(), bytemuck::cast_slice(&xs))
+        .expect("upload x");
+    let dst_buf = cpu
+        .alloc(xs.len() * 4, BufferUsage::Staging)
+        .expect("alloc dst");
+    let plan = cpu.compile(&g).expect("compile Op::Gelu");
+    let mut b = Bindings::new();
+    b.bind(x, x_buf.as_ref());
+    b.bind(dst, dst_buf.as_ref());
+    cpu.execute(plan.as_ref(), &b).expect("execute Op::Gelu");
+    cpu.download(dst_buf.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .expect("download dst");
+
+    let k = (2.0f64 / std::f64::consts::PI).sqrt();
+    for (i, &xv) in xs.iter().enumerate() {
+        let xf = xv as f64;
+        let want = 0.5 * xf * (1.0 + (k * (xf + 0.044715 * xf * xf * xf)).tanh());
+        let err = (got[i] as f64 - want).abs();
+        assert!(
+            err < 1e-6,
+            "gelu[{i}] (x={xv}): got {}, want {want}",
+            got[i]
+        );
+    }
+
+    let mut g_in = Graph::new();
+    let x_in = g_in.input(f32s(&[xs.len()]));
+    g_in.push(Op::Gelu {
+        x: x_in,
+        dst: x_in,
+        n: xs.len() as u32,
+    });
+    let x_in_buf = cpu
+        .alloc(xs.len() * 4, BufferUsage::Staging)
+        .expect("alloc x_in");
+    cpu.upload(x_in_buf.as_ref(), bytemuck::cast_slice(&xs))
+        .expect("upload x_in");
+    let plan_in = cpu.compile(&g_in).expect("compile in-place Op::Gelu");
+    let mut b_in = Bindings::new();
+    b_in.bind(x_in, x_in_buf.as_ref());
+    cpu.execute(plan_in.as_ref(), &b_in)
+        .expect("execute in-place Op::Gelu");
+    let mut got_in = vec![0.0f32; xs.len()];
+    cpu.download(x_in_buf.as_ref(), bytemuck::cast_slice_mut(&mut got_in))
+        .expect("download x_in");
+    assert_eq!(
+        got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        got_in.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
+
+    let mut g_short = Graph::new();
+    let xs_short = g_short.input(f32s(&[2]));
+    let dst_short = g_short.output(f32s(&[4]));
+    g_short.push(Op::Gelu {
+        x: xs_short,
+        dst: dst_short,
+        n: 4,
+    });
+    says(&refusal(&g_short), "short of 4");
+}
+
+#[test]
 fn gaussian_topk_match_magnitude_and_altup_predict_validate_and_compute() {
     let cpu = CpuBackend::new();
 

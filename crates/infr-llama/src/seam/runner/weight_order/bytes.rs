@@ -399,6 +399,8 @@ const NORM_WEIGHT_STEMS: &[&str] = &[
     "attn_q_a_norm",
     "attn_kv_a_norm",
     "attn_sub_norm",
+    "attn_output_norm",
+    "layer_output_norm",
     "attn_compressor_norm",
     "indexer_compressor_norm",
     "indexer.q_norm",

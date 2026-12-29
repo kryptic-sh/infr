@@ -73,6 +73,11 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&["attn_output", "output"]);
             add(&FFN_SCALES);
         }
+        arch::NOMIC_BERT | arch::NOMIC_BERT_MOE => {
+            add(&QKV_SCALES);
+            add(&["attn_output"]);
+            add(&FFN_SCALES);
+        }
         arch::LFM2 | arch::LFM2MOE => {
             add(&QKV_SCALES);
             add(&[
@@ -500,7 +505,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 33] = [
+const QKV_BIAS_ARCHS: [&str; 35] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -534,6 +539,8 @@ const QKV_BIAS_ARCHS: [&str; 33] = [
     crate::arch::AFMOE,
     crate::arch::MELLUM,
     crate::arch::APERTUS,
+    crate::arch::NOMIC_BERT,
+    crate::arch::NOMIC_BERT_MOE,
 ];
 
 pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {
@@ -584,6 +591,70 @@ pub(super) fn qkv_projection_biases(
     const BIASES: [&str; 3] = ["attn_q.bias", "attn_k.bias", "attn_v.bias"];
     let names: std::collections::HashSet<&str> =
         g.tensors().iter().map(|t| t.name.as_str()).collect();
+    if matches!(arch, crate::arch::NOMIC_BERT | crate::arch::NOMIC_BERT_MOE) {
+        let mut any_qkv_b = Vec::new();
+        let mut missing_qkv_b = Vec::new();
+        let mut any_split = Vec::new();
+        let mut missing_split = Vec::new();
+        for l in 0..n_layer {
+            let qkv_b = format!("blk.{l}.attn_qkv.bias");
+            let has_qkv = names.contains(qkv_b.as_str());
+            let split_names = BIASES.map(|b| format!("blk.{l}.{b}"));
+            let split_present: Vec<_> = split_names
+                .iter()
+                .filter(|n| names.contains(n.as_str()))
+                .cloned()
+                .collect();
+            if has_qkv && !split_present.is_empty() {
+                bail!(
+                    "{qkv_b} cannot appear beside split {} on layer {l}",
+                    split_present[0]
+                );
+            }
+            if has_qkv {
+                any_qkv_b.push(qkv_b);
+            } else {
+                missing_qkv_b.push(qkv_b);
+            }
+            for s in split_names {
+                if names.contains(s.as_str()) {
+                    any_split.push(s);
+                } else {
+                    missing_split.push(s);
+                }
+            }
+        }
+        if !any_qkv_b.is_empty() && !any_split.is_empty() {
+            bail!(
+                "{} cannot be mixed with {} across layers",
+                any_qkv_b[0],
+                any_split[0]
+            );
+        }
+        if !any_qkv_b.is_empty() {
+            if let Some(first) = missing_qkv_b.first() {
+                bail!(
+                    "{first} is missing while {} is present: infr adds qkv biases only when every layer carries one ({} of {} found)",
+                    any_qkv_b[0],
+                    any_qkv_b.len(),
+                    n_layer
+                );
+            }
+            return Ok(true);
+        }
+        if !any_split.is_empty() {
+            if let Some(first) = missing_split.first() {
+                bail!(
+                    "{first} is missing while {} is present: infr adds q/k/v projection biases only when every layer carries all three ({} of {} found)",
+                    any_split[0],
+                    any_split.len(),
+                    any_split.len() + missing_split.len()
+                );
+            }
+            return Ok(true);
+        }
+        return Ok(false);
+    }
     let wanted = (0..n_layer)
         .filter(|&l| attn_mask.is_none_or(|m| m.get(l).copied().unwrap_or(false)))
         .flat_map(|l| BIASES.map(|b| format!("blk.{l}.{b}")));

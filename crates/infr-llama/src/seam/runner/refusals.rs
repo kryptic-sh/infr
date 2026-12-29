@@ -41,9 +41,19 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// `glm5-next`, `nemotron_h` / `nemotron_h_moe`, `lfm2` / `lfm2moe`, `falcon-h1`,
 /// `granitehybrid`, `plamo2`, `apertus`, and `gemma3n` run on CPU and Vulkan and are refused on
 /// Metal and EP; `cohere2` / `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`, `dots3note`,
-/// `minicpm5_moe`, `afmoe`, and `mellum` run on CPU only and are refused on Vulkan, Metal, and
-/// EP).
+/// `minicpm5_moe`, `afmoe`, `mellum`, `nomic-bert`, and `nomic-bert-moe` run on CPU only and are
+/// refused on Vulkan, Metal, and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
+    if c.nomic_bert && be_name != "cpu" {
+        let arch = if c.nomic_bert_moe {
+            crate::arch::NOMIC_BERT_MOE
+        } else {
+            crate::arch::NOMIC_BERT
+        };
+        return Err(anyhow!(
+            "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
+        ));
+    }
     if c.gemma3n && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
             "arch={} on the {be_name} backend is not yet implemented (CPU and Vulkan only)",
@@ -820,6 +830,27 @@ mod tests {
                 err.contains("apertus") && err.contains("CPU and Vulkan only"),
                 "apertus on {be}: {err}"
             );
+        }
+    }
+
+    #[test]
+    fn nomic_bert_allows_cpu_and_refuses_vulkan_metal_and_ep() {
+        for (moe, name) in [(false, "nomic-bert"), (true, "nomic-bert-moe")] {
+            let cfg = Config {
+                nomic_bert: true,
+                nomic_bert_moe: moe,
+                ..Config::default()
+            };
+            assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
+            for be in ["vulkan", "metal", "expert_parallel"] {
+                let err = refuse_unimplemented_arch_on(&cfg, be)
+                    .expect_err("non-CPU backend must refuse nomic-bert")
+                    .to_string();
+                assert!(
+                    err.contains(name) && err.contains("CPU only"),
+                    "{name} on {be}: {err}"
+                );
+            }
         }
     }
 }

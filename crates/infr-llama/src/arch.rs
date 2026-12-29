@@ -440,6 +440,19 @@ pub const MELLUM: &str = "mellum";
 /// -> `ffn_down`), and required `output.weight`. Runs on CPU only.
 /// `llama.cpp: src/models/apertus.cpp`.
 pub const APERTUS: &str = "apertus";
+/// Nomic BERT (`nomic-bert`): non-causal bidirectional embedding encoder with `token_embd_norm`
+/// (and optional row-0 `token_types.weight`), full-head or partial NEOX RoPE, fused or split QKV
+/// with optional Q/K/V biases and optional `attn_output.bias`, post-attention and post-FFN
+/// LayerNorm (`attn_output_norm`, `layer_output_norm`), SwiGLU FFN (`ffn_gate`, `ffn_up`,
+/// `ffn_down`), and no LM head (`output.weight` / `output_norm.weight` absent). Runs on CPU only.
+/// `llama.cpp: src/models/nomic-bert.cpp`.
+pub const NOMIC_BERT: &str = "nomic-bert";
+/// Nomic BERT MoE (`nomic-bert-moe`): [`NOMIC_BERT`] with interleaved ungated GELU dense FFN
+/// (`ffn_up` + optional bias -> `Op::Gelu` -> `ffn_down` + optional bias) and ungated GELU
+/// softmax-routed MoE (`il % moe_every_n_layers == 1`, `ffn_up_exps` `[ne, n_ff, n_expert]`,
+/// `ffn_down_exps`, `norm_w = false`). Runs on CPU only.
+/// `llama.cpp: src/models/nomic-bert-moe.cpp`.
+pub const NOMIC_BERT_MOE: &str = "nomic-bert-moe";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -457,8 +470,8 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
         | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
         | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | DOTS3NOTE
-        | MINICPM5_MOE | AFMOE | MELLUM | APERTUS => Activation::Silu,
-        GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
+        | MINICPM5_MOE | AFMOE | MELLUM | APERTUS | NOMIC_BERT => Activation::Silu,
+        GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA | NOMIC_BERT_MOE => Activation::Gelu,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
         KIMI_K3 | KIMI_K31 => Activation::Situ {
@@ -524,6 +537,8 @@ pub const TRANSFORMER: &[&str] = &[
     AFMOE,
     MELLUM,
     APERTUS,
+    NOMIC_BERT,
+    NOMIC_BERT_MOE,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,
@@ -669,6 +684,8 @@ pub const ALL: &[&str] = &[
     AFMOE,
     MELLUM,
     APERTUS,
+    NOMIC_BERT,
+    NOMIC_BERT_MOE,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,

@@ -21,6 +21,9 @@ pub(super) struct PrologueCtx<'a> {
     pub(super) hn: TensorId,
     pub(super) tok_ids: Option<TensorId>,
     pub(super) w_embd: Option<TensorId>,
+    pub(super) tok_norm: Option<TensorId>,
+    pub(super) tok_norm_b: Option<TensorId>,
+    pub(super) tok_type_b: Option<TensorId>,
     pub(super) pl_gathered: bool,
     pub(super) w_ple: Option<TensorId>,
     pub(super) pl_tok_in: Option<TensorId>,
@@ -90,6 +93,33 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
     // (gathered here or on the host) take the inverse transform before the first layer.
     if let Some(h) = hadamard.as_ref().filter(|h| prologue && h.latent_embd) {
         h.inverse(g, hidden, hidden, batch, ne);
+    }
+
+    if c.nomic_bert && prologue {
+        if let Some(tb) = cx.tok_type_b {
+            g.push(Op::AddBias {
+                x: hidden,
+                bias: tb,
+                dst: hidden,
+                rows: batch as u32,
+                n: ne as u32,
+            });
+        }
+        let tn = cx
+            .tok_norm
+            .expect("nomic-bert prologue always declares token_embd_norm.weight");
+        let tnb = cx
+            .tok_norm_b
+            .expect("nomic-bert prologue always declares token_embd_norm.bias");
+        g.push(Op::LayerNorm {
+            x: hidden,
+            weight: tn,
+            bias: tnb,
+            dst: hidden,
+            rows: batch as u32,
+            dim: ne as u32,
+            eps: c.norm_eps,
+        });
     }
 
     let per_layer_inp = emit_per_layer_input(g, cx);

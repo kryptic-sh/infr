@@ -24,6 +24,7 @@ use build::BuildCx;
 use decode::{Drive, drive};
 pub(super) use denoise::canvas_in_graph;
 use denoise::{DenoiseCtx, denoise_forward};
+use embed_non_causal::{EmbedNonCausalCtx, embed_non_causal};
 pub(super) use handles::DecodeHandles;
 pub(in crate::seam) use handles::LayerSlice;
 use handles::{SessionBufs, bind_layer_io, upload_step_inputs};
@@ -49,6 +50,7 @@ mod deltanet;
 mod denoise;
 mod dsv4;
 mod embed;
+mod embed_non_causal;
 mod ffn;
 mod gemma3n;
 mod handles;
@@ -428,6 +430,16 @@ pub fn generate_dense_backend_bound(
 ) -> AResult<(Vec<u32>, GenStats)> {
     let c = cfg;
     refuse_unimplemented_arch_on(c, be.name())?;
+    if c.nomic_bert && embed.is_none() {
+        let arch = if c.nomic_bert_moe {
+            crate::arch::NOMIC_BERT_MOE
+        } else {
+            crate::arch::NOMIC_BERT
+        };
+        return Err(anyhow!(
+            "arch={arch} is an embedding-only encoder without an LM head"
+        ));
+    }
     if let Some(tap) = embed.as_ref() {
         if c.diffusion_gemma {
             return Err(crate::EmbeddingsUnsupported(
@@ -522,6 +534,7 @@ pub fn generate_dense_backend_bound(
     let has_latent_moe = &stable.has_latent_moe;
     let has_routed_norm = &stable.has_routed_norm;
     let has_ungated_exps = &stable.has_ungated_exps;
+    let has_type_embd = stable.has_type_embd;
     let out_scale = &stable.out_scale;
     let dec_out_scale = &stable.dec_out_scale;
     let fuse_gu = stable.fuse_gu;
@@ -692,11 +705,11 @@ pub fn generate_dense_backend_bound(
     // caller — so `start`/`cached` are left untouched: the denoise guards in `session_start` and
     // `settle_start` make both a no-op). `P` for the denoise graph is this, NOT `start`.
     let denoise_p = cached.len();
-    // Mean and Cls pooling need post-output_norm hidden states starting at position 0, so do not
-    // skip a cached prefix on those modes.
+    // Mean, Cls, and non-causal encoders need hidden states over the whole prompt starting at
+    // position 0, so do not skip a cached prefix on those modes.
     if embed
         .as_ref()
-        .is_some_and(|e| e.pooling != crate::PoolingType::Last)
+        .is_some_and(|e| e.pooling != crate::PoolingType::Last || c.non_causal)
     {
         cached.clear();
         *written_end = 0;
@@ -774,6 +787,7 @@ pub fn generate_dense_backend_bound(
         has_latent_moe,
         has_routed_norm,
         has_ungated_exps,
+        has_type_embd,
         fuse_qkv,
         fuse_gu,
         shexp_wgu,
@@ -842,6 +856,23 @@ pub fn generate_dense_backend_bound(
             out_logits,
             verify_ids,
             h_out,
+            bufs,
+            cached,
+            written_end,
+            build: &build,
+        });
+    }
+
+    if c.non_causal {
+        let tap = embed
+            .ok_or_else(|| anyhow!("non-causal encoder forward requires an embedding request"))?;
+        return embed_non_causal(EmbedNonCausalCtx {
+            be,
+            c,
+            token_embd,
+            prompt,
+            ne,
+            tap,
             bufs,
             cached,
             written_end,

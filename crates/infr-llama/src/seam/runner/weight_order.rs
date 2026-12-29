@@ -31,8 +31,8 @@ use mixers::{
     upload_mamba2, upload_mla, upload_short_conv,
 };
 use model_wide::{
-    declare_altup_proj, declare_exl3_signs, declare_gather_tables, declare_hadamard, declare_head,
-    declare_ones, declare_per_layer_projection, declare_rope_gain, declare_self_cond,
+    HeadDeclared, declare_altup_proj, declare_exl3_signs, declare_gather_tables, declare_hadamard,
+    declare_head, declare_ones, declare_per_layer_projection, declare_rope_gain, declare_self_cond,
     upload_altup_proj, upload_exl3_signs, upload_gather_tables, upload_hadamard, upload_head,
     upload_ones, upload_per_layer_projection, upload_rope_gain, upload_self_cond,
 };
@@ -60,6 +60,7 @@ pub(super) struct LoadCtx<'a> {
     pub(super) has_latent_moe: &'a [bool],
     pub(super) has_routed_norm: &'a [bool],
     pub(super) has_ungated_exps: &'a [bool],
+    pub(super) has_type_embd: bool,
     pub(super) fuse_qkv: bool,
     pub(super) fuse_gu: bool,
     pub(super) shexp_wgu: bool,
@@ -92,6 +93,7 @@ pub(super) struct DeclareCtx<'a> {
     pub(super) has_latent_moe: &'a [bool],
     pub(super) has_routed_norm: &'a [bool],
     pub(super) has_ungated_exps: &'a [bool],
+    pub(super) has_type_embd: bool,
     pub(super) fuse_qkv: bool,
     pub(super) fuse_gu: bool,
     pub(super) shexp_wgu: bool,
@@ -111,7 +113,10 @@ pub(super) struct Declared {
     /// Per-layer handles for the graph's layer span, in layer order.
     pub(super) lw: Vec<LayerW>,
     pub(super) w_out_norm: Option<TensorId>,
-    pub(super) w_lm: TensorId,
+    pub(super) w_lm: Option<TensorId>,
+    pub(super) tok_norm: Option<TensorId>,
+    pub(super) tok_norm_b: Option<TensorId>,
+    pub(super) tok_type_b: Option<TensorId>,
     pub(super) output_res_score: Option<TensorId>,
     pub(super) hc_head: Option<HcTriple>,
     pub(super) q4_hc_head: Option<Qwen4HcMixW>,
@@ -162,6 +167,7 @@ pub(super) struct Ones {
 struct PreFfnNorms {
     attn_sub_norm: Option<TensorId>,
     post_attn: Option<TensorId>,
+    post_attn_b: Option<TensorId>,
     ffn_norm: Option<TensorId>,
     q4_ffn_hc: Option<Qwen4HcMixW>,
 }
@@ -382,7 +388,16 @@ pub(super) fn declare_weights(
     }
     // The model-wide weights are uploaded after every layer's.
     d.next = cx.layout.layers.last().map_or(0, |slots| slots.end);
-    let (w_out_norm, w_lm, hc_head, q4_hc_head, output_res_score) = declare_head(&mut d);
+    let HeadDeclared {
+        w_out_norm,
+        w_lm,
+        tok_norm,
+        tok_norm_b,
+        tok_type_b,
+        hc_head,
+        q4_hc_head,
+        output_res_score,
+    } = declare_head(&mut d);
     let (w_embd, w_ple) = declare_gather_tables(&mut d, w_lm);
     let self_cond = declare_self_cond(&mut d);
     let (mp_w, pn_w) = declare_per_layer_projection(&mut d);
@@ -414,6 +429,9 @@ pub(super) fn declare_weights(
         lw,
         w_out_norm,
         w_lm,
+        tok_norm,
+        tok_norm_b,
+        tok_type_b,
         output_res_score,
         hc_head,
         q4_hc_head,
@@ -573,7 +591,7 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     upload_dsv41_engram(up, l)?;
     if c.qwen4exp {
         upload_q4_hc(up, l, "hc_attn")?;
-    } else {
+    } else if !c.nomic_bert {
         up.wload_layer(l, "attn_norm.weight")?;
     }
     if c.attn_res_block_size > 0 {
@@ -623,6 +641,8 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     let dsv41_engram = declare_dsv41_engram(d, l);
     let (attn_norm, q4_attn_hc) = if c.qwen4exp {
         (None, Some(declare_q4_hc(d, true)))
+    } else if c.nomic_bert {
+        (None, None)
     } else {
         (Some(d.wpush()), None)
     };
@@ -670,12 +690,13 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     let PreFfnNorms {
         attn_sub_norm,
         post_attn,
+        post_attn_b,
         ffn_norm,
         q4_ffn_hc,
     } = declare_pre_ffn_norms(d, l);
     let q4_hc = q4_attn_hc.zip(q4_ffn_hc);
     let ffn = declare_ffn(d, l);
-    let (ffn_sub_norm, post_ffw) = declare_post_ffn(d);
+    let (ffn_sub_norm, post_ffw, post_ffw_b) = declare_post_ffn(d);
     let [pl_inp_gate, pl_proj, pl_post_norm] = declare_per_layer_input(d);
     let gemma3n = declare_gemma3n_layer(d);
     LayerW {
@@ -689,10 +710,12 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         dsv41_engram,
         attn_sub_norm,
         post_attn,
+        post_attn_b,
         ffn_norm,
         ffn,
         ffn_sub_norm,
         post_ffw,
+        post_ffw_b,
         pl_inp_gate,
         pl_proj,
         pl_post_norm,
@@ -705,6 +728,11 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
 /// The norms between the mixer and the FFN.
 fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
+    if c.nomic_bert {
+        up.wload_layer(l, "attn_output_norm.weight")?;
+        up.wload_layer(l, "attn_output_norm.bias")?;
+        return Ok(());
+    }
     if c.nemotron_h || c.cohere2 {
         return Ok(());
     }
@@ -743,10 +771,20 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 
 fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
     let c = d.cx.c;
+    if c.nomic_bert {
+        return PreFfnNorms {
+            attn_sub_norm: None,
+            post_attn: Some(d.wpush()),
+            post_attn_b: Some(d.wpush()),
+            ffn_norm: None,
+            q4_ffn_hc: None,
+        };
+    }
     if c.nemotron_h || c.cohere2 {
         return PreFfnNorms {
             attn_sub_norm: None,
             post_attn: None,
+            post_attn_b: None,
             ffn_norm: None,
             q4_ffn_hc: None,
         };
@@ -761,8 +799,36 @@ fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
     PreFfnNorms {
         attn_sub_norm,
         post_attn,
+        post_attn_b: None,
         ffn_norm,
         q4_ffn_hc,
+    }
+}
+
+/// Ungated GELU dense FFN (`nomic-bert-moe` dense layers): `ffn_up`, `ffn_down`, and optional
+/// biases.
+fn upload_nomic_dense_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    up.wload_layer(l, "ffn_up.weight")?;
+    up.wload_layer(l, "ffn_down.weight")?;
+    if up.cx.has_ffn_up_bias[l] {
+        up.wload_layer(l, "ffn_up.bias")?;
+    }
+    if up.cx.has_ffn_down_bias[l] {
+        up.wload_layer(l, "ffn_down.bias")?;
+    }
+    Ok(())
+}
+
+fn declare_nomic_dense_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
+    let wup = d.wpush();
+    let wdown = d.wpush();
+    let up_b = d.cx.has_ffn_up_bias[l].then(|| d.wpush());
+    let down_b = d.cx.has_ffn_down_bias[l].then(|| d.wpush());
+    FfnW::DenseGelu {
+        wup,
+        wdown,
+        up_b,
+        down_b,
     }
 }
 
@@ -1132,6 +1198,8 @@ fn upload_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         upload_dual_moe(up, l)
     } else if c.moe.is_some() && c.is_moe_layer(l) {
         upload_moe(up, l)
+    } else if c.nomic_bert_moe {
+        upload_nomic_dense_ffn(up, l)
     } else {
         upload_dense_ffn(up, l)
     }
@@ -1151,6 +1219,8 @@ fn declare_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
         declare_dual_moe(d)
     } else if c.moe.is_some() && c.is_moe_layer(l) {
         declare_moe(d, l)
+    } else if c.nomic_bert_moe {
+        declare_nomic_dense_ffn(d, l)
     } else {
         declare_dense_ffn(d, l)
     }
@@ -1159,6 +1229,11 @@ fn declare_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
 /// The norms after the FFN weights.
 fn upload_post_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
+    if c.nomic_bert {
+        up.wload_layer(l, "layer_output_norm.weight")?;
+        up.wload_layer(l, "layer_output_norm.bias")?;
+        return Ok(());
+    }
     // bitnet SubLN: the FFN-intermediate RMSNorm (`[n_ff]`) applied BEFORE `ffn_down` in the
     // graph; loaded here, after the FFN weights. Only bitnet is dense-gated AND `sub_norm`, so
     // this never fires on a MoE/dual-FFN layer.
@@ -1178,12 +1253,17 @@ fn upload_post_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     Ok(())
 }
 
-/// `(ffn_sub_norm, post_ffw)`.
-fn declare_post_ffn(d: &mut Declarer<'_>) -> (Option<TensorId>, Option<TensorId>) {
+/// `(ffn_sub_norm, post_ffw, post_ffw_b)`.
+fn declare_post_ffn(
+    d: &mut Declarer<'_>,
+) -> (Option<TensorId>, Option<TensorId>, Option<TensorId>) {
     let c = d.cx.c;
+    if c.nomic_bert {
+        return (None, Some(d.wpush()), Some(d.wpush()));
+    }
     let ffn_sub_norm = c.sub_norm.then(|| d.wpush());
     let post_ffw = c.sandwich_norm.then(|| d.wpush());
-    (ffn_sub_norm, post_ffw)
+    (ffn_sub_norm, post_ffw, None)
 }
 
 /// gemma4 E2B's per-layer input-embedding application weights.

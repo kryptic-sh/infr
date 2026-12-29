@@ -74,7 +74,9 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::COHERE2MOE
         | crate::arch::BAILINGMOE3
         | crate::arch::DOTS3NOTE
-        | crate::arch::MINICPM5_MOE => false,
+        | crate::arch::MINICPM5_MOE
+        | crate::arch::NOMIC_BERT
+        | crate::arch::NOMIC_BERT_MOE => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
@@ -183,6 +185,8 @@ pub(super) struct ArchCtx<'a> {
     pub(super) afmoe: bool,
     pub(super) mellum: bool,
     pub(super) apertus: bool,
+    pub(super) nomic_bert: bool,
+    pub(super) nomic_bert_moe: bool,
     pub(super) mistral3: bool,
 }
 
@@ -303,6 +307,8 @@ impl<'a> ArchCtx<'a> {
         let afmoe = arch == crate::arch::AFMOE;
         let mellum = arch == crate::arch::MELLUM;
         let apertus = arch == crate::arch::APERTUS;
+        let nomic_bert_moe = arch == crate::arch::NOMIC_BERT_MOE;
+        let nomic_bert = nomic_bert_moe || arch == crate::arch::NOMIC_BERT;
         Ok(Self {
             g,
             arch,
@@ -357,6 +363,8 @@ impl<'a> ArchCtx<'a> {
             afmoe,
             mellum,
             apertus,
+            nomic_bert,
+            nomic_bert_moe,
             mistral3,
         })
     }

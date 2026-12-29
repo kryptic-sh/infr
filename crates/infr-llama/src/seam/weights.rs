@@ -39,6 +39,14 @@ pub(super) enum FfnW {
         wup: TensorId,
         wdown: TensorId,
     },
+    /// Ungated GELU FFN (`nomic-bert-moe` dense layers): `ffn_up` (+ optional bias) -> `Op::Gelu`
+    /// -> `ffn_down` (+ optional bias).
+    DenseGelu {
+        wup: TensorId,
+        wdown: TensorId,
+        up_b: Option<TensorId>,
+        down_b: Option<TensorId>,
+    },
     Moe {
         router: TensorId,
         gate_exps: TensorId,
@@ -536,12 +544,14 @@ pub(super) struct LayerW {
     /// o-projection (`AttnW::wo`). `Some` only when `Config::sub_norm` (bitnet); `None` elsewhere.
     pub(super) attn_sub_norm: Option<TensorId>,
     pub(super) post_attn: Option<TensorId>,
+    pub(super) post_attn_b: Option<TensorId>,
     pub(super) ffn_norm: Option<TensorId>,
     pub(super) ffn: FfnW,
     /// bitnet SubLN: RMSNorm on the FFN intermediate (`[n_ff]`) BEFORE `ffn_down`. `Some` only for
     /// bitnet; `None` elsewhere.
     pub(super) ffn_sub_norm: Option<TensorId>,
     pub(super) post_ffw: Option<TensorId>,
+    pub(super) post_ffw_b: Option<TensorId>,
     // gemma4 E2B per-layer input embedding: inp_gate, proj, post_norm.
     pub(super) pl_inp_gate: Option<TensorId>,
     pub(super) pl_proj: Option<TensorId>,

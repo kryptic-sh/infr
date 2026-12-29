@@ -114,6 +114,7 @@ impl ArchCtx<'_> {
             minicpm5_moe,
             afmoe,
             mellum,
+            nomic_bert_moe,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -164,6 +165,7 @@ impl ArchCtx<'_> {
             || minicpm5_moe
             || afmoe
             || mellum
+            || nomic_bert_moe
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -276,6 +278,7 @@ impl ArchCtx<'_> {
                 let key = mk("expert_feed_forward_length");
                 match meta_u64(g, &key)? {
                     Some(v) => model_number(&key, v)?,
+                    None if nomic_bert_moe => n_ff,
                     None => n_ff / n_used,
                 }
             };
@@ -492,6 +495,8 @@ impl ArchCtx<'_> {
                 };
                 let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(true);
                 (gating, norm, false, 1.0)
+            } else if nomic_bert_moe {
+                (infr_core::graph::MoeGating::Softmax, false, false, 1.0)
             } else {
                 // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma, gpt-oss (whose builder asks
                 // for a softmax over the selected biased logits, the same weights as a full-row
@@ -605,6 +610,12 @@ impl Config {
         }
         if self.step35 {
             return self.moe.is_some() && self.moe_layers.get(il).copied().unwrap_or(false);
+        }
+        if self.nomic_bert_moe {
+            return self.moe.is_some()
+                && il < self.n_layer
+                && self.moe_every_n_layers > 0
+                && il % self.moe_every_n_layers == 1;
         }
         self.moe.is_some()
             && il >= self.n_layer_dense_lead

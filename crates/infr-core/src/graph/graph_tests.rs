@@ -360,6 +360,7 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             n_embd: _,
         } => vec![x, residual, post, dst],
         Op::Silu { x, dst, n: _ }
+        | Op::Gelu { x, dst, n: _ }
         | Op::ReluSquared { x, dst, n: _ }
         | Op::Xielu {
             x,
@@ -1124,6 +1125,11 @@ fn every_op() -> Vec<Op> {
             eps: 0.0,
         },
         Op::ReluSquared {
+            x: t(),
+            dst: t(),
+            n: 0,
+        },
+        Op::Gelu {
             x: t(),
             dst: t(),
             n: 0,

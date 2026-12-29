@@ -51,6 +51,8 @@ pub struct SessionStable {
     /// Per-layer absence of `ffn_gate_exps.weight` (`nemotron_h_moe` always; optional on
     /// `granitehybrid`, where an absent gate switches MoE experts to ungated SiLU).
     pub(super) has_ungated_exps: Vec<bool>,
+    /// Whether the file carries `token_types.weight` (`nomic-bert` / `nomic-bert-moe`).
+    pub(super) has_type_embd: bool,
     /// gemma4 per-layer output scalar (`layer_output_scale` / `enc_layer_output_scale`), dequanted.
     pub(super) out_scale: Vec<Option<f32>>,
     /// diffusion-gemma DECODER per-layer output scalar (`layer_output_scale`), dequanted.

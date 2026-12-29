@@ -878,6 +878,10 @@ pub enum Op {
     /// Elementwise SiLU activation: `dst[i] = x[i] / (1 + exp(-x[i]))` over `n` f32 elements.
     /// In place when `dst == x`.
     Silu { x: TensorId, dst: TensorId, n: u32 },
+    /// Elementwise tanh-approximated GELU activation (`ggml_gelu`, matching
+    /// [`crate::math::gelu_tanh_slice`]): `dst[i] = 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))`
+    /// over `n` f32 elements. In place when `dst == x`.
+    Gelu { x: TensorId, dst: TensorId, n: u32 },
     /// Elementwise squared ReLU: `dst[i] = max(x[i], 0)²`, length `n` (Nemotron-H dense FFN and
     /// ungated shared expert).
     ReluSquared { x: TensorId, dst: TensorId, n: u32 },
@@ -1990,6 +1994,7 @@ impl Op {
             Self::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",
             Self::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
             Self::Silu { .. } => "Silu",
+            Self::Gelu { .. } => "Gelu",
             Self::ReluSquared { .. } => "ReluSquared",
             Self::Xielu { .. } => "Xielu",
             Self::GaussianTopk { .. } => "GaussianTopk",
@@ -2334,6 +2339,7 @@ impl Op {
                 on_write(dst);
             }
             Self::Silu { x, dst, .. }
+            | Self::Gelu { x, dst, .. }
             | Self::ReluSquared { x, dst, .. }
             | Self::Xielu { x, dst, .. }
             | Self::GaussianTopk { x, dst, .. } => {
@@ -3034,6 +3040,7 @@ impl Op {
                 w(dst);
             }
             Self::Silu { x, dst, .. }
+            | Self::Gelu { x, dst, .. }
             | Self::ReluSquared { x, dst, .. }
             | Self::Xielu { x, dst, .. }
             | Self::GaussianTopk { x, dst, .. } => {

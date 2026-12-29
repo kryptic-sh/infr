@@ -253,6 +253,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",
         Op::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
         Op::Silu { .. } => "Silu",
+        Op::Gelu { .. } => "Gelu",
         Op::ReluSquared { .. } => "ReluSquared",
         Op::Xielu { .. } => "Xielu",
         Op::GaussianTopk { .. } => "GaussianTopk",
@@ -621,6 +622,7 @@ impl MetalBackend {
             | Op::HyperConnectMixIndep { .. }
             | Op::HyperConnectPostIndep { .. }
             | Op::Silu { .. }
+            | Op::Gelu { .. }
             | Op::ReluSquared { .. }
             | Op::Xielu { .. }
             | Op::GaussianTopk { .. }

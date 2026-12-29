@@ -14,6 +14,22 @@ use std::collections::HashMap;
 /// model-level triple that collapses the `hc_mult` parallel residual streams back to one vector
 /// before `output_norm`. It is model-level, not per-layer (`output_hc_*`, no `blk.` prefix).
 pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
+    if up.cx.c.nomic_bert {
+        up.wload(&["token_embd_norm.weight"])?;
+        up.wload(&["token_embd_norm.bias"])?;
+        if up.cx.has_type_embd {
+            let info = up.info("token_types.weight")?;
+            let tb = up
+                .cx
+                .g
+                .tensor_bytes_arc("token_types.weight")
+                .map_err(|e| anyhow!("{e}"))?;
+            let all = crate::dequant_block(info.dtype, &tb).map_err(|e| anyhow!("{e}"))?;
+            let ne = up.cx.c.n_embd;
+            up.vector(&all[..ne])?;
+        }
+        return Ok(());
+    }
     if up.cx.c.qwen4exp {
         up.wload(&["output_hc_norm.weight"])?;
         up.wload(&["output_hc_down.weight"])?;
@@ -39,22 +55,40 @@ pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
     Ok(())
 }
 
-/// `(output_norm, lm_head, hc head, qwen4exp hc head, output_res_score)`.
-pub(super) fn declare_head(
-    d: &mut Declarer<'_>,
-) -> (
-    Option<TensorId>,
-    TensorId,
-    Option<HcTriple>,
-    Option<Qwen4HcMixW>,
-    Option<TensorId>,
-) {
+pub(super) struct HeadDeclared {
+    pub(super) w_out_norm: Option<TensorId>,
+    pub(super) w_lm: Option<TensorId>,
+    pub(super) tok_norm: Option<TensorId>,
+    pub(super) tok_norm_b: Option<TensorId>,
+    pub(super) tok_type_b: Option<TensorId>,
+    pub(super) hc_head: Option<HcTriple>,
+    pub(super) q4_hc_head: Option<Qwen4HcMixW>,
+    pub(super) output_res_score: Option<TensorId>,
+}
+
+/// Declare model-wide head / prologue norm & type-embedding weights.
+pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
+    if d.cx.c.nomic_bert {
+        let tok_norm = Some(d.wpush());
+        let tok_norm_b = Some(d.wpush());
+        let tok_type_b = d.cx.has_type_embd.then(|| d.wpush());
+        return HeadDeclared {
+            w_out_norm: None,
+            w_lm: None,
+            tok_norm,
+            tok_norm_b,
+            tok_type_b,
+            hc_head: None,
+            q4_hc_head: None,
+            output_res_score: None,
+        };
+    }
     let (w_out_norm, q4_hc_head) = if d.cx.c.qwen4exp {
         (None, Some(declare_q4_hc(d, false)))
     } else {
         (Some(d.wpush()), None)
     };
-    let w_lm = d.wpush();
+    let w_lm = Some(d.wpush());
     // `output_hc_fn` is `{hc_dim, hc}` rather than `{hc_dim, (2+hc)*hc}`: the head has no
     // sublayer to wrap, so its `mixes` IS the `pre` chunk and
     // `Op::HyperConnectMix { gates: None }` reads it at the same `scale[0]`/`base[0..hc]`
@@ -62,18 +96,27 @@ pub(super) fn declare_head(
     let hc_head = ((d.cx.c.deepseek4 && !d.cx.c.deepseek41) || d.cx.c.is_hy_v4_core())
         .then(|| declare_hc_triple(d));
     let output_res_score = (d.cx.c.attn_res_block_size > 0).then(|| d.wpush());
-    (w_out_norm, w_lm, hc_head, q4_hc_head, output_res_score)
+    HeadDeclared {
+        w_out_norm,
+        w_lm,
+        tok_norm: None,
+        tok_norm_b: None,
+        tok_type_b: None,
+        hc_head,
+        q4_hc_head,
+        output_res_score,
+    }
 }
 
 /// The tables the on-device gathers read: the token embedding and gemma4 E2B's per-layer one.
 pub(super) fn upload_gather_tables(up: &mut Uploader<'_>) -> AResult<()> {
     let cx = up.cx;
-    // GPU embed gather: untied models upload the quantized token_embd as one extra weight
-    // slot (tied models reuse the lm_head slot — same tensor).
-    if cx.gpu_embed && cx.untied_lm {
+    // GPU embed gather: untied (or LM-headless encoder) models upload token_embd as one extra
+    // weight slot (tied models reuse the lm_head slot — same tensor).
+    if cx.gpu_embed && (cx.untied_lm || cx.c.nomic_bert) {
         up.wload(&["token_embd.weight"])?;
-    } else if cx.untied_lm {
-        // Host-only embedding path (e.g. CPU backend with an untied `output.weight`):
+    } else if cx.untied_lm || cx.c.nomic_bert {
+        // Host-only embedding path (e.g. CPU backend with an untied `output.weight` or encoder):
         // `token_embd.weight` is never uploaded, so validate its shape here rather than waiting
         // for the first host gather.
         let t =
@@ -100,13 +143,13 @@ pub(super) fn upload_gather_tables(up: &mut Uploader<'_>) -> AResult<()> {
 /// buffer off.
 pub(super) fn declare_gather_tables(
     d: &mut Declarer<'_>,
-    w_lm: TensorId,
+    w_lm: Option<TensorId>,
 ) -> (Option<TensorId>, Option<TensorId>) {
     let cx = d.cx;
-    let w_embd = if cx.gpu_embed && cx.untied_lm {
+    let w_embd = if cx.gpu_embed && (cx.untied_lm || cx.c.nomic_bert) {
         Some(d.wpush())
     } else if cx.gpu_embed {
-        Some(w_lm) // tied: the lm_head slot IS the token_embd table
+        w_lm // tied: the lm_head slot IS the token_embd table
     } else {
         None
     };

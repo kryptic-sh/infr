@@ -30,7 +30,7 @@ pub(super) struct TailCtx<'a> {
     pub(super) output_res_score: Option<TensorId>,
     pub(super) logits: Option<TensorId>,
     pub(super) w_out_norm: Option<TensorId>,
-    pub(super) w_lm: TensorId,
+    pub(super) w_lm: Option<TensorId>,
     pub(super) hadamard: &'a Option<crate::hadamard::HadamardOps>,
     pub(super) hc_head: Option<HcTriple>,
     pub(super) q4_hc_head: Option<Qwen4HcMixW>,
@@ -288,6 +288,7 @@ pub(super) fn emit_lm_head(
         None
     };
     if let Some(logits) = logits {
+        let w_lm = w_lm.expect("logits build requires w_lm");
         let head_x = match hadamard {
             Some(h) if h.head => h.forward(g, lm_in, logits_rows, ne),
             _ => lm_in,

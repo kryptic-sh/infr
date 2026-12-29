@@ -180,6 +180,7 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             | Op::LightningIndexer { .. }
             | Op::AttnTemp { .. }
             | Op::Ssmax { .. }
+            | Op::Gelu { .. }
             | Op::ReluSquared { .. }
             | Op::Xielu { .. }
             | Op::GaussianTopk { .. }

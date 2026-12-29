@@ -831,9 +831,18 @@ pub(super) fn emit_layer(
     // input projections share one transformed copy of `hn`; DeltaNet's alpha/beta, never
     // folded, read `hn` itself.
     let hfold = |site| c.hadamard.as_ref().is_some_and(|h| h.folded(l, site));
+    let mixer_inp = if lw.attn_norm.is_some()
+        || lw.hc.is_some()
+        || lw.q4_hc.is_some()
+        || c.attn_res_block_size > 0
+    {
+        hn
+    } else {
+        attn_in
+    };
     let mix_x = match hadamard {
-        Some(h) if hfold(Site::MixerIn) => h.forward(g, hn, batch, ne),
-        _ => hn,
+        Some(h) if hfold(Site::MixerIn) => h.forward(g, mixer_inp, batch, ne),
+        _ => mixer_inp,
     };
     let cx = MixerCtx {
         c,
@@ -926,6 +935,51 @@ pub(super) fn emit_layer(
             b: par_attn,
             dst: hidden,
             n: (batch * ne) as u32,
+        });
+        return;
+    }
+    if c.nomic_bert {
+        // Post-norm BERT encoder: attention residual -> LayerNorm(attn_output_norm) -> FFN ->
+        // FFN residual -> LayerNorm(layer_output_norm). `hn` holds `ffn_inp` untouched by `emit_ffn`.
+        emit_mixer(g, lc, &cx, &layer, lw, lin, last_mla_key_mask);
+        g.push(Op::Add {
+            a: hidden,
+            b: sub,
+            dst: hidden,
+            n: (batch * ne) as u32,
+        });
+        g.push(Op::LayerNorm {
+            x: hidden,
+            weight: lw
+                .post_attn
+                .expect("nomic-bert layer always declares attn_output_norm.weight"),
+            bias: lw
+                .post_attn_b
+                .expect("nomic-bert layer always declares attn_output_norm.bias"),
+            dst: hn,
+            rows: batch as u32,
+            dim: ne as u32,
+            eps: c.norm_eps,
+        });
+        emit_ffn(g, &cx, &ffn, lin, route_h);
+        g.push(Op::Add {
+            a: hn,
+            b: sub,
+            dst: hidden,
+            n: (batch * ne) as u32,
+        });
+        g.push(Op::LayerNorm {
+            x: hidden,
+            weight: lw
+                .post_ffw
+                .expect("nomic-bert layer always declares layer_output_norm.weight"),
+            bias: lw
+                .post_ffw_b
+                .expect("nomic-bert layer always declares layer_output_norm.bias"),
+            dst: hidden,
+            rows: batch as u32,
+            dim: ne as u32,
+            eps: c.norm_eps,
         });
         return;
     }
@@ -1023,6 +1077,8 @@ pub(super) fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMa
             0
         };
         AttnMask::Canvas { lo }
+    } else if c.non_causal {
+        AttnMask::Canvas { lo: 0 }
     } else if swa {
         AttnMask::SlidingWindow(c.swa_window)
     } else {
@@ -1511,7 +1567,11 @@ pub(super) fn emit_mixer(
         emit_attention(g, cx, &scratch, layer, lw, aw, lin);
     } // else (MixerW::Attn) — matches the `if let MixerW::DeltaNet` above
     // gemma sandwich: post-attention norm on the sublayer output BEFORE the residual add.
-    if let Some(pa) = lw.post_attn {
+    // Post-norm BERT encoders (`nomic-bert`) store `attn_output_norm.weight` in `lw.post_attn`
+    // and apply `Op::LayerNorm` AFTER the residual add instead.
+    if let Some(pa) = lw.post_attn
+        && !cx.c.nomic_bert
+    {
         g.push(Op::RmsNorm {
             x: sub,
             weight: pa,

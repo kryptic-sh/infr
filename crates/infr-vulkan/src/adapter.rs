@@ -1026,6 +1026,10 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::GaussianTopk { .. } => lower::arithmetic::gaussian_topk(cx, op),
         Op::MatchMagnitude { .. } => lower::hyper::match_magnitude(cx, op),
         Op::AltupPredict { .. } => lower::hyper::altup_predict(cx, op),
+        Op::Gelu { .. } => Err(Error::Unsupported(format!(
+            "vulkan backend: Op::{} is not yet implemented",
+            op.kind()
+        ))),
         Op::PleGate { .. } => lower::hyper::ple_gate(cx, op),
         Op::AttnRes { .. } => lower::hyper::attn_res(cx, op),
         Op::Mamba2 { .. } => lower::recurrent::mamba2(cx, op),

@@ -21,8 +21,10 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     let ne = c.n_embd;
     match name {
         "token_embd.weight" | "output.weight" => return Some(vec![ne, c.vocab]),
-        "output_norm.weight" if !c.lfm2 => return Some(vec![ne]),
+        "output_norm.weight" if !c.lfm2 && !c.nomic_bert => return Some(vec![ne]),
         "token_embd_norm.weight" if c.lfm2 => return Some(vec![ne]),
+        "token_embd_norm.weight" | "token_embd_norm.bias" if c.nomic_bert => return Some(vec![ne]),
+        "token_types.weight" if c.nomic_bert => return Some(vec![ne, c.n_token_types]),
         "output_res_score.weight" if c.attn_res_block_size > 0 => return Some(vec![ne]),
         "rope_freqs.weight" if c.mistral_large4 => return Some(vec![c.qk_rope_dim / 2]),
         // V4 / Hy4 hyper-connection head, collapsing the `hc_mult` residual streams before
@@ -109,14 +111,24 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     let moe_layer = !dual_moe && c.moe.is_some() && c.is_moe_layer(l);
     let dense_ffn = !moe_layer && (!c.nemotron_h || nemotron_ffn);
     let shape = match role {
-        "attn_norm.weight" if !c.qwen4exp => vec![ne],
+        "attn_norm.weight" if !c.qwen4exp && !c.nomic_bert => vec![ne],
         "post_attention_norm.weight" | "post_ffw_norm.weight"
             if !c.qwen4exp && !c.nemotron_h && !c.plamo2 =>
         {
             vec![ne]
         }
         "post_attention_norm" | "post_ffw_norm" if c.plamo2 => vec![ne],
-        "ffn_norm.weight" if !c.qwen4exp && !c.nemotron_h && !c.falcon_h1 && !c.cohere2 => {
+        "attn_output_norm.weight"
+        | "attn_output_norm.bias"
+        | "layer_output_norm.weight"
+        | "layer_output_norm.bias"
+            if c.nomic_bert =>
+        {
+            vec![ne]
+        }
+        "ffn_norm.weight"
+            if !c.qwen4exp && !c.nemotron_h && !c.falcon_h1 && !c.cohere2 && !c.nomic_bert =>
+        {
             vec![ne]
         }
         "ffn_norm" if c.falcon_h1 => vec![ne],
@@ -162,6 +174,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         // Covers a KV-sharing layer's `attn_k`/`attn_v` too when the file ships them
         // (`gemma4.cpp` checks present shared-layer tensors against the same dimensions).
         "attn_k.weight" | "attn_v.weight" if attn => vec![ne, kvrow],
+        "attn_qkv.bias" if attn => vec![qrow + 2 * kvrow],
         "attn_q.bias" if attn => vec![qrow],
         "attn_k.bias" | "attn_v.bias" if attn => vec![kvrow],
         "attn_q_norm.weight" if attn => {
@@ -180,7 +193,12 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         }
         "attn_output.weight" if attn => vec![qrow, ne],
         "attn_output.bias"
-            if attn && (c.attn_output_bias || c.nemotron_h || c.granite_hybrid || c.apertus) =>
+            if attn
+                && (c.attn_output_bias
+                    || c.nemotron_h
+                    || c.granite_hybrid
+                    || c.apertus
+                    || c.nomic_bert) =>
         {
             vec![ne]
         }
@@ -284,16 +302,22 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             vec![c.ssm_d_inner / c.ssm_n_group, c.ssm_n_group]
         }
         "ssm_out.weight" if mamba2 => vec![c.ssm_d_inner, ne],
-        "ffn_gate.weight" if dense_ffn && !c.nemotron_h && !c.plamo2 && !c.apertus => {
+        "ffn_gate.weight"
+            if dense_ffn && !c.nemotron_h && !c.plamo2 && !c.apertus && !c.nomic_bert_moe =>
+        {
             vec![ne, nff]
         }
         "ffn_up.weight" if dense_ffn => vec![ne, if c.plamo2 { 2 * nff } else { nff }],
         "ffn_down.weight" if dense_ffn => vec![nff, ne],
         "ffn_gate.bias" if dense_ffn && (c.falcon_h1 || c.granite_hybrid) => vec![nff],
-        "ffn_up.bias" if dense_ffn && (c.nemotron_h || c.falcon_h1 || c.granite_hybrid) => {
+        "ffn_up.bias"
+            if dense_ffn && (c.nemotron_h || c.falcon_h1 || c.granite_hybrid || c.nomic_bert) =>
+        {
             vec![nff]
         }
-        "ffn_down.bias" if dense_ffn && (c.nemotron_h || c.falcon_h1 || c.granite_hybrid) => {
+        "ffn_down.bias"
+            if dense_ffn && (c.nemotron_h || c.falcon_h1 || c.granite_hybrid || c.nomic_bert) =>
+        {
             vec![ne]
         }
         "ffn_sub_norm.weight" if dense_ffn && !c.nemotron_h => vec![nff],
@@ -337,7 +361,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                 _ => vec![moe_ne, mc.n_ff_exp, mc.n_expert],
             }
         }
-        "ffn_gate_exps.weight" if moe_layer && !c.nemotron_h => {
+        "ffn_gate_exps.weight" if moe_layer && !c.nemotron_h && !c.nomic_bert_moe => {
             let mc = c.moe?;
             vec![c.moe_n_embd(), mc.n_ff_exp, mc.n_expert]
         }

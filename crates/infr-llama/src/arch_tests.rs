@@ -126,6 +126,8 @@ fn every_architecture_states_its_ffn_activation() {
         (AFMOE, Silu),
         (MELLUM, Silu),
         (APERTUS, Silu),
+        (NOMIC_BERT, Silu),
+        (NOMIC_BERT_MOE, Gelu),
         (KIMI_LINEAR, Silu),
         (
             KIMI_K3,

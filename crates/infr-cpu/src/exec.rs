@@ -575,6 +575,7 @@ impl CpuBackend {
             Op::HyperConnectMixIndep { .. } => self.op_hyper_connect_mix_indep(cx, op)?,
             Op::HyperConnectPostIndep { .. } => self.op_hyper_connect_post_indep(cx, op)?,
             Op::Silu { .. } => self.op_silu(cx, op)?,
+            Op::Gelu { .. } => self.op_gelu(cx, op)?,
             Op::ReluSquared { .. } => self.op_relu_squared(cx, op)?,
             Op::Xielu { .. } => self.op_xielu(cx, op)?,
             Op::GaussianTopk { .. } => self.op_gaussian_topk(cx, op)?,

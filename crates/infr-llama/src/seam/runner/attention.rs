@@ -517,7 +517,7 @@ fn emit_kv_write(
                 } else {
                     None
                 },
-                neox: false,
+                neox: cx.c.nomic_bert,
                 backward: false,
             });
             if let Some(norm_w) = l2norm.or_else(|| aw.k_norm.filter(|_| cx.c.post_rope_qk_norm)) {
@@ -719,7 +719,7 @@ fn emit_query_rope(
                 } else {
                     None
                 },
-                neox: false,
+                neox: cx.c.nomic_bert,
                 backward: false,
             });
             if let Some(norm_w) = l2norm.or_else(|| aw.q_norm.filter(|_| c.post_rope_qk_norm)) {

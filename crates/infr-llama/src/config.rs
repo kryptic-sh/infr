@@ -34,6 +34,7 @@ mod mistral3;
 mod mistral_large4;
 mod moe;
 mod nemotron_h;
+mod nomic_bert;
 mod parse;
 mod plamo2;
 mod qwen35;
@@ -427,6 +428,23 @@ pub struct Config {
     /// `attn_output` biases, ungated `Op::Xielu` FFN, and required `output.weight`. `false` for
     /// every other arch.
     pub apertus: bool,
+    /// Nomic BERT family (`arch::NOMIC_BERT` and `arch::NOMIC_BERT_MOE`): bidirectional non-causal
+    /// embedding encoder with `token_embd_norm`, optional `token_types.weight`, NEOX RoPE,
+    /// post-attention and post-FFN LayerNorms (`attn_output_norm`, `layer_output_norm`), and no
+    /// LM head. `false` for every other arch.
+    pub nomic_bert: bool,
+    /// Nomic BERT MoE (`arch::NOMIC_BERT_MOE`): interleaved ungated GELU dense FFN and ungated
+    /// GELU softmax-routed MoE (`il % moe_every_n_layers == 1`). `false` for every other arch.
+    pub nomic_bert_moe: bool,
+    /// Non-causal bidirectional attention (`!attention.causal`): full sequence runs in one pass
+    /// with `AttnMask::Canvas { lo: 0 }` and no causal chunking / KV prefix reuse.
+    pub non_causal: bool,
+    /// Vocabulary token-type count (`tokenizer.ggml.token_type_count`), required > 0 on
+    /// `nomic-bert` / `nomic-bert-moe`.
+    pub n_token_types: usize,
+    /// `nomic-bert-moe`: `{arch}.moe_every_n_layers` (`0` = all dense; `> 0` = layer `il` is MoE
+    /// iff `il % moe_every_n_layers == 1`).
+    pub moe_every_n_layers: usize,
     /// Per-layer `xielu.alpha_n`, `xielu.alpha_p`, `xielu.beta`, `xielu.eps` parameters for
     /// `arch::APERTUS` (`n_layer` entries each when `apertus` is true, empty otherwise).
     pub xielu_alpha_n: Vec<f32>,
@@ -844,9 +862,14 @@ pub struct Config {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Config {
     /// The pooling strategy used when computing embeddings: the GGUF's `<arch>.pooling_type`
-    /// when declared, defaulting to [`PoolingType::Last`] for causal decoders that omit it.
+    /// when declared, defaulting to [`PoolingType::Mean`] for `nomic-bert` / `nomic-bert-moe`
+    /// encoders and [`PoolingType::Last`] for causal decoders that omit it.
     pub fn effective_pooling_type(&self) -> PoolingType {
-        self.pooling_type.unwrap_or(PoolingType::Last)
+        self.pooling_type.unwrap_or(if self.nomic_bert {
+            PoolingType::Mean
+        } else {
+            PoolingType::Last
+        })
     }
 
     /// Whether `id` is an end-of-generation token for this model: in [`Config::eos_ids`] or equal

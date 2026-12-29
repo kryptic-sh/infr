@@ -101,6 +101,9 @@ mod moe;
 #[path = "config_tests/nemotron_h.rs"]
 mod nemotron_h;
 
+#[path = "config_tests/nomic_bert.rs"]
+mod nomic_bert;
+
 #[path = "config_tests/plamo2.rs"]
 mod plamo2;
 

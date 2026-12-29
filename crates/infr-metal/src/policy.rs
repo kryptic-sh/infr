@@ -296,6 +296,7 @@ pub fn static_walk_live_positions(
             | Op::HyperConnectMixIndep { .. }
             | Op::HyperConnectPostIndep { .. }
             | Op::Silu { .. }
+            | Op::Gelu { .. }
             | Op::ReluSquared { .. }
             | Op::Xielu { .. }
             | Op::GaussianTopk { .. }

@@ -316,6 +316,7 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     let has_latent_moe = &stable.has_latent_moe;
     let has_routed_norm = &stable.has_routed_norm;
     let has_ungated_exps = &stable.has_ungated_exps;
+    let has_type_embd = stable.has_type_embd;
     let fuse_gu = stable.fuse_gu;
     let shexp_wgu = stable.shexp_wgu;
     let fuse_qkv = stable.fuse_qkv;
@@ -356,6 +357,7 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
             has_latent_moe,
             has_routed_norm,
             has_ungated_exps,
+            has_type_embd,
             fuse_qkv,
             fuse_gu,
             shexp_wgu,
@@ -755,7 +757,8 @@ pub(super) fn session_stable(
             c.attn_output_bias
                 || ((c.is_nemotron_attn_layer(l)
                     || (c.granite_hybrid && !c.is_mamba2_layer(l))
-                    || c.apertus)
+                    || c.apertus
+                    || c.nomic_bert)
                     && tensor_present(l, "attn_output.bias"))
         })
         .collect();
@@ -769,7 +772,8 @@ pub(super) fn session_stable(
         .map(|l| {
             ((c.nemotron_h && c.is_nemotron_ffn_layer(l) && c.moe.is_none())
                 || c.falcon_h1
-                || (c.granite_hybrid && c.moe.is_none()))
+                || (c.granite_hybrid && c.moe.is_none())
+                || (c.nomic_bert_moe && !c.is_moe_layer(l)))
                 && tensor_present(l, "ffn_up.bias")
         })
         .collect();
@@ -777,7 +781,8 @@ pub(super) fn session_stable(
         .map(|l| {
             ((c.nemotron_h && c.is_nemotron_ffn_layer(l) && c.moe.is_none())
                 || c.falcon_h1
-                || (c.granite_hybrid && c.moe.is_none()))
+                || (c.granite_hybrid && c.moe.is_none())
+                || (c.nomic_bert_moe && !c.is_moe_layer(l)))
                 && tensor_present(l, "ffn_down.bias")
         })
         .collect();
@@ -800,9 +805,11 @@ pub(super) fn session_stable(
             c.moe.is_some()
                 && c.is_moe_layer(l)
                 && (c.nemotron_h
+                    || c.nomic_bert_moe
                     || (c.granite_hybrid && !tensor_present(l, "ffn_gate_exps.weight")))
         })
         .collect();
+    let has_type_embd = c.nomic_bert && g.tensors().iter().any(|t| t.name == "token_types.weight");
     // gemma4 per-layer output scale (`layer_output_scale.weight`, a single scalar multiplying the
     // layer output before the next layer). Read host-side; applied as an `Op::Scale`. diffusion-
     // gemma ships TWO per-layer scalars (encoder for the prompt, decoder for the canvas); the
@@ -1014,6 +1021,7 @@ pub(super) fn session_stable(
         has_latent_moe,
         has_routed_norm,
         has_ungated_exps,
+        has_type_embd,
         out_scale,
         dec_out_scale,
         rope_freqs,

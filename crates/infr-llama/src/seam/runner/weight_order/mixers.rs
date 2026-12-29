@@ -50,12 +50,37 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
         && !is_dsv4
         && (!is_mamba2 || c.falcon_h1)
         && !is_nemotron_ffn;
-    // Qwen2/2.5/Nemotron-H q/k/v projection biases (small f32 [out_f] vectors). Loaded AFTER the
-    // q/k/v weights so the upload order matches `declare_attn`.
+    // Qwen2/2.5/Nemotron-H/Nomic-BERT q/k/v projection biases (small f32 [out_f] vectors). Loaded
+    // AFTER the q/k/v weights so the upload order matches `declare_attn`.
     if c.qkv_bias && is_attn {
-        up.wload_layer(l, "attn_q.bias")?;
-        up.wload_layer(l, "attn_k.bias")?;
-        up.wload_layer(l, "attn_v.bias")?;
+        let qkv_bias_name = blk(l, "attn_qkv.bias");
+        if up.cx.g.tensors().iter().any(|t| t.name == qkv_bias_name) {
+            let info = up.info(&qkv_bias_name)?;
+            let tb = up
+                .cx
+                .g
+                .tensor_bytes_arc(&qkv_bias_name)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let vals = crate::dequant_block(info.dtype, &tb).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let hd = c.layer_head_dim(l);
+            let qrow = c.layer_n_head(l) * hd;
+            let kvrow = c.layer_n_kv(l) * hd;
+            for (suffix, start, len) in [
+                ("attn_q.bias", 0usize, qrow),
+                ("attn_k.bias", qrow, kvrow),
+                ("attn_v.bias", qrow + kvrow, kvrow),
+            ] {
+                let bytes: Vec<u8> = vals[start..start + len]
+                    .iter()
+                    .flat_map(|&x| x.to_le_bytes())
+                    .collect();
+                up.upload_owned(&blk(l, suffix), infr_core::tensor::DType::F32, bytes, len)?;
+            }
+        } else {
+            up.wload_layer(l, "attn_q.bias")?;
+            up.wload_layer(l, "attn_k.bias")?;
+            up.wload_layer(l, "attn_v.bias")?;
+        }
     }
     if c.qk_norm && !is_delta && !is_kda && !is_sc && !is_mla && !is_mamba2 && !is_nemotron_ffn {
         if up.cx.has_q_norm[l] {

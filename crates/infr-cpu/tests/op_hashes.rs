@@ -1228,6 +1228,15 @@ fn hyper_cases() -> Vec<Case> {
         n: (rows * ne) as u32,
     }));
 
+    let mut c = Case::new("Gelu");
+    let x = c.input_f32(vec![rows, ne], 169);
+    let dst = c.output(vec![rows, ne], DType::F32);
+    v.push(c.push(Op::Gelu {
+        x,
+        dst,
+        n: (rows * ne) as u32,
+    }));
+
     let mut c = Case::new("ReluSquared");
     let x = c.input_f32(vec![rows, ne], 159);
     let dst = c.output(vec![rows, ne], DType::F32);
@@ -2258,6 +2267,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",
         Op::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
         Op::Silu { .. } => "Silu",
+        Op::Gelu { .. } => "Gelu",
         Op::AttnRes { .. } => "AttnRes",
         Op::ReluSquared { .. } => "ReluSquared",
         Op::Xielu { .. } => "Xielu",
@@ -2305,7 +2315,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 66;
+const OP_VARIANTS: usize = 67;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -2474,6 +2484,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("HyperConnectMixIndep", 0xa5ea265cee2743c9),
     ("HyperConnectPostIndep", 0xd0b34d3e4532343f),
     ("Silu", 0x0316bcb0a8d52f1a),
+    ("Gelu", 0xe43699e28aad7cea),
     ("ReluSquared", 0x388bf93c00686d5b),
     ("Xielu", 0x020ba56f5da5201b),
     ("AttnRes", 0x3320f28892fdece1),

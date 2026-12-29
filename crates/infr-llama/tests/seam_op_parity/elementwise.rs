@@ -1053,6 +1053,65 @@ fn situ_gated_act_parity() {
     }
 }
 
+/// CPU reference check for `Op::Gelu` (`nomic-bert-moe` dense FFN): verifies tanh-approximated
+/// GELU (`ggml_gelu`) out-of-place and bit-identical in-place execution against an `f64` oracle.
+#[test]
+fn gelu_cpu_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let xs = vec![-5.0f32, -1.5, -0.25, 0.0, 0.25, 1.5, 4.0, 8.0];
+    let k = (2.0f64 / std::f64::consts::PI).sqrt();
+
+    let mut g = Graph::new();
+    let x = g.input(f32d(xs.len()));
+    let dst = g.output(f32d(xs.len()));
+    g.push(Op::Gelu {
+        x,
+        dst,
+        n: xs.len() as u32,
+    });
+    let got = run(&cpu, &g, &[(x, &xs)], &[], dst, xs.len());
+    for (i, &xv) in xs.iter().enumerate() {
+        let xf = xv as f64;
+        let want = 0.5 * xf * (1.0 + (k * (xf + 0.044715 * xf * xf * xf)).tanh());
+        let err = (got[i] as f64 - want).abs();
+        assert!(
+            err < 1e-6 * want.abs().max(1.0),
+            "Op::Gelu[{i}] x={xv}: got {}, want {want} (err={err})",
+            got[i]
+        );
+    }
+
+    let mut gi = Graph::new();
+    let xi = gi.input(f32d(xs.len()));
+    let buf = gi.internal(f32d(xs.len()));
+    let dst_i = gi.output(f32d(xs.len()));
+    gi.push(Op::Copy {
+        src: xi,
+        src_off: 0,
+        dst: buf,
+        dst_off: 0,
+        n: xs.len() as u32,
+    });
+    gi.push(Op::Gelu {
+        x: buf,
+        dst: buf,
+        n: xs.len() as u32,
+    });
+    gi.push(Op::Copy {
+        src: buf,
+        src_off: 0,
+        dst: dst_i,
+        dst_off: 0,
+        n: xs.len() as u32,
+    });
+    let got_in = run(&cpu, &gi, &[(xi, &xs)], &[], dst_i, xs.len());
+    assert_eq!(
+        got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        got_in.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        "Op::Gelu in-place must be bit-identical to out-of-place"
+    );
+}
+
 /// CPU reference check for `Op::Xielu` (`apertus`): verifies the `beta + softplus(alpha_n)` and
 /// `softplus(alpha_p)` parameter transform, positive quadratic branch, negative `expm1(min(x,
 /// eps))` branch, and in-place execution against an `f64` oracle.

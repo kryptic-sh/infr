@@ -58,7 +58,8 @@ pub(super) fn emit_ffn(
         FfnW::DenseFused { .. }
         | FfnW::Dense { .. }
         | FfnW::DenseReluSquared { .. }
-        | FfnW::DenseXielu { .. } => emit_dense(g, cx, f, ffn_x, lin),
+        | FfnW::DenseXielu { .. }
+        | FfnW::DenseGelu { .. } => emit_dense(g, cx, f, ffn_x, lin),
         FfnW::Moe { .. } => emit_moe(g, cx, f, lin, route_h),
         FfnW::DiffusionMoe { .. } => emit_diffusion_moe(g, cx, f, route_h),
     }
@@ -277,6 +278,38 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
                 eps: xielu_eps,
             });
             lin(g, actbuf, wdown, sub, batch, nff_l, ne);
+        }
+        FfnW::DenseGelu {
+            wup,
+            wdown,
+            up_b,
+            down_b,
+        } => {
+            lin(g, ffn_x, wup, ubuf, batch, ne, nff_l);
+            if let Some(bias) = up_b {
+                g.push(Op::AddBias {
+                    x: ubuf,
+                    bias,
+                    dst: ubuf,
+                    rows: batch as u32,
+                    n: nff_l as u32,
+                });
+            }
+            g.push(Op::Gelu {
+                x: ubuf,
+                dst: actbuf,
+                n: (batch * nff_l) as u32,
+            });
+            lin(g, actbuf, wdown, sub, batch, nff_l, ne);
+            if let Some(bias) = down_b {
+                g.push(Op::AddBias {
+                    x: sub,
+                    bias,
+                    dst: sub,
+                    rows: batch as u32,
+                    n: ne as u32,
+                });
+            }
         }
         _ => unreachable!("the other FFNs have their own emit"),
     }

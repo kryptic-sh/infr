@@ -115,6 +115,7 @@ pub(super) fn prepare_server(
     specified: &PartialConfig,
 ) -> anyhow::Result<ReadyServer> {
     crate::chat_model::validate_spec_cfg(cfg)?;
+    cfg.rope.yarn_opt_in().map_err(anyhow::Error::msg)?;
     if cfg!(target_os = "macos") && matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
         return Err(vulkan_unavailable());
     }

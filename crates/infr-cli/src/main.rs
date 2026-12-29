@@ -218,19 +218,22 @@ fn cli_flag_layer(cmd: &Cmd) -> anyhow::Result<PartialConfig> {
             device,
             sampling,
             spec,
+            rope,
             chat_template_file,
             ..
         } => {
             device.overrides(&mut layer)?;
             sampling.overrides(&mut layer);
             spec.overrides(&mut layer);
+            rope.overrides(&mut layer)?;
             if let Some(path) = chat_template_file {
                 layer.chat.template_file = Some(Some(path.clone()));
             }
         }
         Cmd::Serve { serve, .. } | Cmd::Launch { serve, .. } => serve.overrides(&mut layer)?,
-        Cmd::Bench { device, .. } => {
+        Cmd::Bench { device, rope, .. } => {
             device.overrides(&mut layer)?;
+            rope.overrides(&mut layer)?;
             // Benchmarks decode a FIXED token count (llama-bench semantics): never stop at EOS — a
             // model that emits EOS instantly on the dummy context would otherwise report fictional
             // tok/s. `cmd_bench` used to `set_var("INFR_IGNORE_EOS", "1")` itself; as a flag-level

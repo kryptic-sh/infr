@@ -265,8 +265,56 @@ impl SpecOpts {
     }
 }
 
+/// The shared run-time rope-scaling flags for `run`/`serve`/`launch`/`bench` — the sibling of
+/// [`DeviceOpts`]. Folds into `rope.scaling` / `rope.scale` / `rope.yarn_orig_ctx`
+/// (`INFR_ROPE_SCALING` / `INFR_ROPE_SCALE` / `INFR_ROPE_YARN_ORIG_CTX`), matching llama.cpp's
+/// `--rope-scaling yarn --rope-scale N --yarn-orig-ctx M`.
+#[derive(clap::Args)]
+pub struct RopeOpts {
+    /// Run-time rope scaling mode (`file` or `yarn`). Config `rope.scaling` / INFR_ROPE_SCALING.
+    /// Default: `file` (use whatever the model file declares).
+    #[arg(long = "rope-scaling", value_name = "MODE")]
+    pub(super) rope_scaling: Option<String>,
+    /// YaRN rope scale factor (finite number above 1; required with `--rope-scaling yarn`).
+    /// Config `rope.scale` / INFR_ROPE_SCALE.
+    #[arg(long = "rope-scale", value_name = "FACTOR")]
+    pub(super) rope_scale: Option<f32>,
+    /// Original trained context length for YaRN's ramp (`n_ctx_orig_yarn`). Unset = the file's
+    /// `rope.scaling.original_context_length`, else its `context_length`. Config
+    /// `rope.yarn_orig_ctx` / INFR_ROPE_YARN_ORIG_CTX.
+    #[arg(long = "yarn-orig-ctx", value_name = "N")]
+    pub(super) yarn_orig_ctx: Option<usize>,
+}
+
+impl RopeOpts {
+    /// Fold the passed run-time rope-scaling flags into the CLI config layer.
+    pub(super) fn overrides(&self, layer: &mut PartialConfig) -> anyhow::Result<()> {
+        if let Some(mode) = self.rope_scaling.as_deref() {
+            let scaling: infr_core::config::RopeScaling = mode.parse().map_err(|()| {
+                anyhow::anyhow!("invalid --rope-scaling `{mode}` (expected `file` or `yarn`)")
+            })?;
+            layer.rope.scaling = Some(scaling);
+        }
+        if let Some(scale) = self.rope_scale {
+            anyhow::ensure!(
+                scale.is_finite() && scale > 1.0,
+                "invalid --rope-scale `{scale}`: YaRN needs a finite factor above 1"
+            );
+            layer.rope.scale = Some(Some(scale));
+        }
+        if let Some(orig_ctx) = self.yarn_orig_ctx {
+            anyhow::ensure!(
+                orig_ctx > 0,
+                "invalid --yarn-orig-ctx `0`: expected a context length"
+            );
+            layer.rope.yarn_orig_ctx = Some(Some(orig_ctx));
+        }
+        Ok(())
+    }
+}
+
 /// The flags `infr serve` and `infr launch` share: a chat-template override, plus the device,
-/// sampling, and speculative flags every served model resolves from the config.
+/// sampling, speculative, and rope-scaling flags every served model resolves from the config.
 #[derive(clap::Args)]
 pub struct ServeOpts {
     /// Path to a Jinja2 chat-template file overriding the model's embedded
@@ -285,15 +333,19 @@ pub struct ServeOpts {
     /// Speculative decoding flags (`--draft`, `--spec-k`, `--spec-ngram`).
     #[command(flatten)]
     pub(super) spec: SpecOpts,
+    /// Run-time rope-scaling flags (`--rope-scaling`, `--rope-scale`, `--yarn-orig-ctx`).
+    #[command(flatten)]
+    pub(super) rope: RopeOpts,
 }
 
 impl ServeOpts {
-    /// Fold the flags into the CLI config layer, as [`DeviceOpts`], [`SamplingOpts`], and
-    /// [`SpecOpts`] do.
+    /// Fold the flags into the CLI config layer, as [`DeviceOpts`], [`SamplingOpts`],
+    /// [`SpecOpts`], and [`RopeOpts`] do.
     pub(super) fn overrides(&self, layer: &mut PartialConfig) -> anyhow::Result<()> {
         self.device.overrides(layer)?;
         self.sampling.overrides(layer);
         self.spec.overrides(layer);
+        self.rope.overrides(layer)?;
         if let Some(path) = &self.chat_template_file {
             layer.chat.template_file = Some(Some(path.clone()));
         }
@@ -489,6 +541,8 @@ pub enum Cmd {
         sampling: SamplingOpts,
         #[command(flatten)]
         spec: SpecOpts,
+        #[command(flatten)]
+        rope: RopeOpts,
     },
     /// Start the HTTP API, OpenAI's and Anthropic's Messages (auto-pulls if missing).
     Serve {
@@ -627,6 +681,8 @@ pub enum Cmd {
         /// (`--ctx` is accepted too; it just sets INFR_CTX).
         #[command(flatten)]
         device: DeviceOpts,
+        #[command(flatten)]
+        rope: RopeOpts,
     },
     /// Compare infr vs llama.cpp on coding-agent-shaped workloads (long context, replies at depth,
     /// whole turns). Shells out to `infr bench` and `llama-bench` with matching flags, same model+GPU.

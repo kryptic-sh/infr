@@ -98,6 +98,7 @@ pub fn cmd_bench(
         rep_pause.is_zero() || matches!(backend, Backend::Vulkan(_)),
         "`--rep-pause-ms` is for the Vulkan backend"
     );
+    cfg.rope.yarn_opt_in().map_err(anyhow::Error::msg)?;
     let (gguf, tok) = resolve(model, cfg)?;
     // Stamped before the model loads and checked before any arm reports, so the timed window is
     // covered end to end. Each sub-bench arm below stamps its own for the same reason.

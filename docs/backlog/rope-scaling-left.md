@@ -19,8 +19,6 @@ a file declares").
   takes the `INFR_ROPE_*` variables), for qwen3 and for smollm3, whose per-layer
   gain has been checked against `smollm3.cpp` and `get_rope_params` by reading
   only.
-- **A dedicated `--rope-scaling` / `--rope-scale` / `--yarn-orig-ctx` CLI flag**
-  (none in `crates/infr-cli/src` today; `--set rope.…` covers it).
 - **The gemma-3 4B tolerance row:** the next `measure_gpu_tolerance` run adds
   `gemma-3-4b-it-Q4_K_M.gguf` on Vulkan0 and Vulkan1 and a gate for it (no row
   reads a `linear` file today).

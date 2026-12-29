@@ -169,8 +169,8 @@ infr run "$M" "hi" --set kv.type_k=q8_0 --set kv.type_v=q8_0
 
 ### The dedicated flags
 
-`--config` and `--set` are global. The rest are on `run` / `serve` (device flags
-also on `bench`); `infr <cmd> --help` is the authority.
+`--config` and `--set` are global. The rest are on `run` / `serve` / `launch`
+(device and rope flags also on `bench`); `infr <cmd> --help` is the authority.
 
 | Flag                     | Config path          | Env                       |
 | ------------------------ | -------------------- | ------------------------- |
@@ -189,6 +189,9 @@ also on `bench`); `infr <cmd> --help` is the authority.
 | `--draft`                | `spec.draft`         | `INFR_SPEC_DRAFT`         |
 | `--spec-k`               | `spec.k`             | `INFR_SPEC_K`             |
 | `--spec-ngram`           | `spec.ngram`         | `INFR_SPEC_NGRAM`         |
+| `--rope-scaling`         | `rope.scaling`       | `INFR_ROPE_SCALING`       |
+| `--rope-scale`           | `rope.scale`         | `INFR_ROPE_SCALE`         |
+| `--yarn-orig-ctx`        | `rope.yarn_orig_ctx` | `INFR_ROPE_YARN_ORIG_CTX` |
 
 `device.threads` has no `INFR_*` twin — `infr-cli` configures rayon's global
 thread pool directly (leaving an inherited `RAYON_NUM_THREADS` alone when
@@ -862,8 +865,8 @@ default changes nothing:
 | `rope.yarn_orig_ctx` | `INFR_ROPE_YARN_ORIG_CTX` | unset   | The context the model was trained for, which the ramp is computed against. Unset is the file's `rope.scaling.original_context_length` when it has one, else its `context_length` (`n_ctx_orig_yarn`). |
 
 ```sh
-infr run model.gguf "hi" --set rope.scaling=yarn --set rope.scale=4 \
-  --set rope.yarn_orig_ctx=32768 --ctx 131072
+infr run model.gguf "hi" --rope-scaling yarn --rope-scale 4 \
+  --yarn-orig-ctx 32768 --ctx 131072
 ```
 
 It runs through the one YaRN path a file declaring YaRN takes (the per-pair

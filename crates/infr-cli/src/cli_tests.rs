@@ -153,6 +153,7 @@ fn bench_pins_ignore_eos_through_the_cli_layer() {
             spec_k: None,
             spec_ngram: false,
         },
+        rope: no_rope_opts(),
     })
     .unwrap();
     assert!(!layer.is_path_set("sampling.ignore_eos"));
@@ -227,6 +228,15 @@ fn bench_cmd() -> Cmd {
         workload: None,
         rep_pause_ms: 0.0,
         device: device_opts(None),
+        rope: no_rope_opts(),
+    }
+}
+
+fn no_rope_opts() -> RopeOpts {
+    RopeOpts {
+        rope_scaling: None,
+        rope_scale: None,
+        yarn_orig_ctx: None,
     }
 }
 
@@ -623,5 +633,167 @@ fn launch_flags_reach_the_config_like_serve() {
             cfg.chat.template_file.as_deref(),
             Some(Path::new("custom.jinja"))
         );
+    }
+}
+
+#[test]
+fn rope_flags_reach_config_on_inference_commands_and_beat_env_and_set() {
+    use infr_core::config::{RopeScaling, YarnOptIn};
+
+    for argv in [
+        vec![
+            "infr",
+            "run",
+            "m",
+            "--rope-scaling",
+            "yarn",
+            "--rope-scale",
+            "4",
+            "--yarn-orig-ctx",
+            "32768",
+        ],
+        vec![
+            "infr",
+            "serve",
+            "m",
+            "--rope-scaling",
+            "yarn",
+            "--rope-scale",
+            "4",
+            "--yarn-orig-ctx",
+            "32768",
+        ],
+        vec![
+            "infr",
+            "launch",
+            "claude",
+            "m",
+            "--rope-scaling",
+            "yarn",
+            "--rope-scale",
+            "4",
+            "--yarn-orig-ctx",
+            "32768",
+        ],
+        vec![
+            "infr",
+            "bench",
+            "m",
+            "--rope-scaling",
+            "yarn",
+            "--rope-scale",
+            "4",
+            "--yarn-orig-ctx",
+            "32768",
+        ],
+    ] {
+        let cli = Cli::try_parse_from(&argv).expect("rope flags parse");
+        let flags = cli_flag_layer(&cli.cmd.expect("subcommand")).unwrap();
+        assert!(flags.is_path_set("rope.scaling"));
+        assert!(flags.is_path_set("rope.scale"));
+        assert!(flags.is_path_set("rope.yarn_orig_ctx"));
+
+        let cfg = resolve_cfg(
+            &[
+                ("INFR_ROPE_SCALING", "file"),
+                ("INFR_ROPE_SCALE", "2"),
+                ("INFR_ROPE_YARN_ORIG_CTX", "8192"),
+            ],
+            flags,
+            &[
+                "rope.scaling=file",
+                "rope.scale=3",
+                "rope.yarn_orig_ctx=16384",
+            ],
+        );
+        assert_eq!(cfg.rope.scaling, RopeScaling::Yarn, "{argv:?}");
+        assert_eq!(cfg.rope.scale, Some(4.0), "{argv:?}");
+        assert_eq!(cfg.rope.yarn_orig_ctx, Some(32768), "{argv:?}");
+        assert_eq!(
+            cfg.rope.yarn_opt_in(),
+            Ok(Some(YarnOptIn {
+                factor: 4.0,
+                orig_ctx: Some(32768),
+            })),
+            "{argv:?}"
+        );
+    }
+
+    // `--rope-scaling` is case-insensitive like `INFR_ROPE_SCALING` and `--set`, and a partial
+    // flag layer merges cleanly with `INFR_ROPE_*` via `Config::resolve`.
+    let cli = Cli::try_parse_from(["infr", "run", "m", "--rope-scale", "2.5"]).unwrap();
+    let flags = cli_flag_layer(&cli.cmd.expect("subcommand")).unwrap();
+    let cfg = resolve_cfg(&[("INFR_ROPE_SCALING", "YaRN")], flags, &[]);
+    assert_eq!(
+        cfg.rope.yarn_opt_in(),
+        Ok(Some(YarnOptIn {
+            factor: 2.5,
+            orig_ctx: None,
+        }))
+    );
+
+    let cli = Cli::try_parse_from(["infr", "run", "m", "--rope-scaling", "FILE"]).unwrap();
+    let flags = cli_flag_layer(&cli.cmd.expect("subcommand")).unwrap();
+    let cli_layer = infr_core::config::ConfigLayer::cli(&ConfigOverrides {
+        flags,
+        ..Default::default()
+    })
+    .unwrap();
+    let cfg = Config::resolve(&[cli_layer]).unwrap();
+    assert_eq!(cfg.rope.scaling, RopeScaling::File);
+    assert_eq!(cfg.rope.yarn_opt_in(), Ok(None));
+}
+
+#[test]
+fn rope_flags_refuse_invalid_values_cleanly() {
+    for bad in ["linear", "banana", ""] {
+        let cli = Cli::try_parse_from(["infr", "run", "m", "--rope-scaling", bad])
+            .expect("clap parses mode string");
+        let err = cli_flag_layer(&cli.cmd.expect("subcommand"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--rope-scaling"), "{bad:?}: {err}");
+    }
+
+    for bad in ["1", "0.5", "-2", "NaN", "inf"] {
+        let cli = Cli::try_parse_from(["infr", "run", "m", &format!("--rope-scale={bad}")])
+            .expect("clap parses numeric token");
+        let err = cli_flag_layer(&cli.cmd.expect("subcommand"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--rope-scale"), "{bad:?}: {err}");
+    }
+
+    let cli = Cli::try_parse_from(["infr", "run", "m", "--yarn-orig-ctx", "0"])
+        .expect("clap parses usize");
+    let err = cli_flag_layer(&cli.cmd.expect("subcommand"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("--yarn-orig-ctx"), "{err}");
+
+    for argv in [
+        vec!["infr", "run", "m", "--rope-scale", "four"],
+        vec!["infr", "run", "m", "--yarn-orig-ctx", "-1"],
+        vec!["infr", "run", "m", "--yarn-orig-ctx", "four"],
+    ] {
+        assert!(Cli::try_parse_from(&argv).is_err(), "{argv:?}");
+    }
+
+    // Cross-field mismatches (scale/orig_ctx without yarn, or yarn without scale) resolve to an
+    // error naming the missing/conflicting key.
+    for argv in [
+        vec!["infr", "run", "m", "--rope-scaling", "yarn"],
+        vec!["infr", "run", "m", "--rope-scale", "4"],
+        vec!["infr", "run", "m", "--yarn-orig-ctx", "8192"],
+    ] {
+        let cli = Cli::try_parse_from(&argv).expect("parses");
+        let flags = cli_flag_layer(&cli.cmd.expect("subcommand")).unwrap();
+        let cli_layer = infr_core::config::ConfigLayer::cli(&ConfigOverrides {
+            flags,
+            ..Default::default()
+        })
+        .unwrap();
+        let cfg = Config::resolve(&[cli_layer]).unwrap();
+        assert!(cfg.rope.yarn_opt_in().is_err(), "{argv:?}");
     }
 }

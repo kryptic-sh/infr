@@ -155,6 +155,7 @@ pub fn cmd_run(
     // Fail fast on a missing/unreadable/malformed template file or invalid spec combination before
     // downloading or loading weights.
     crate::chat_model::validate_spec_cfg(cfg)?;
+    cfg.rope.yarn_opt_in().map_err(anyhow::Error::msg)?;
     if let Some(path) = cfg.chat.template_file.as_deref() {
         infr_chat::load_template_file(path)?;
     }

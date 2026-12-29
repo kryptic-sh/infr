@@ -30,7 +30,8 @@
 #ifndef SG
 #define SG 32
 #endif
-layout(local_size_x = SG, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT SG
+#include "params.glsl"
 
 #ifndef NR
 #define NR 2
@@ -451,10 +452,10 @@ void main() {
     uint unit = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (unit >= pc.rows * pc.n_used * og) { return; }
 #ifdef FMT_IQ4NL
-    if (lane < 16u) { iq4_lut[lane] = uint(kv_iq4nl(lane)) & 0xFFu; }
+    for (uint i = lane; i < 16u; i += P_SG) { iq4_lut[i] = uint(kv_iq4nl(i)) & 0xFFu; }
     barrier();
 #elif defined(FMT_MXFP4) || defined(FMT_NVFP4)
-    if (lane < 16u) { mxfp4_lut[lane] = uint(kv_mxfp4(lane)) & 0xFFu; }
+    for (uint i = lane; i < 16u; i += P_SG) { mxfp4_lut[i] = uint(kv_mxfp4(i)) & 0xFFu; }
     barrier();
 #endif
     uint slot_global = unit / og;
@@ -474,7 +475,7 @@ void main() {
     uint ds_row_base = x_row * nsub;
     float acc[NR];
     [[unroll]] for (uint rr = 0u; rr < uint(NR); rr++) { acc[rr] = 0.0; }
-    for (uint s = lane; s < nsub; s += uint(SG)) {
+    for (uint s = lane; s < nsub; s += P_SG) {
         float da = float(dact[ds_row_base + s]);
 #ifndef ARM_NO_MIN
         float sa = da * float(int(sact[ds_row_base + s]));

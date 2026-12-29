@@ -777,9 +777,12 @@ mod tests {
             (
                 include_str!("../../shaders/native_gemv_bf16.comp"),
                 &[
+                    "#include \"params.glsl\"",
                     "#define MRV GEMV_MROW_ROWS\n#endif\nconst uint MR = MRV;",
-                    "shared float part[NR * MR * MAX_SG];",
-                    "shared float part[MR * MAX_SG];",
+                    "shared float part[NR * MR * P_WARPS];",
+                    "shared float part[MR * P_WARPS];",
+                    "part[ACC_OF(r) * P_WARPS + gl_SubgroupID] = sg;",
+                    "part[r * P_WARPS + gl_SubgroupID] = sg;",
                     "float acc[NR * MR];",
                     "float acc[MR];",
                 ][..],

@@ -63,7 +63,9 @@
 #endif
 const uint MR = 4u;
 
-layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 1
+#include "params.glsl"
 layout(push_constant) uniform PC {
     uint rows; uint in_f; uint out_f; uint w_base; uint arena_lo; uint arena_hi;
 } pc;
@@ -74,11 +76,7 @@ layout(binding = 2) writeonly buffer YB { float y[]; };
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
 
-#ifdef K16
-shared float red[2u * uint(NR) * 2u]; // SIMD8 fallback partials (used only when gl_SubgroupSize < 16u)
-#else
-shared float red[NR * 4u]; // per-subgroup partials when gl_NumSubgroups > 1u (e.g. SIMD8/SIMD16)
-#endif
+shared float red[NR * P_WARPS]; // per-subgroup partials when P_WARPS > 1u (or P_SG < 16u under -DK16)
 
 #ifdef FMT_Q1_0
 #include "mmv_unpack_q1.glsl"
@@ -94,7 +92,8 @@ void main() {
 #ifdef K16
     uint cl = tid >> 4u;
     uint sl = tid & 15u;
-    uint tiles = (pc.out_f + 2u * uint(NR) - 1u) / (2u * uint(NR));
+    uint n_cl = P_WG_X >> 4u;
+    uint tiles = (pc.out_f + n_cl * uint(NR) - 1u) / (n_cl * uint(NR));
 #else
     uint tiles = (pc.out_f + uint(NR) - 1u) / uint(NR);
 #endif
@@ -105,7 +104,7 @@ void main() {
     if (tile >= tiles || grp >= groups) { return; }
 
 #ifdef K16
-    uint o0 = (tile * 2u + cl) * uint(NR);
+    uint o0 = (tile * n_cl + cl) * uint(NR);
 #else
     uint o0 = tile * uint(NR);
 #endif
@@ -129,7 +128,7 @@ void main() {
 #ifdef K16
     for (uint s = sl; s < nsub; s += 16u) {
 #else
-    for (uint s = tid; s < nsub; s += 32u) {
+    for (uint s = tid; s < nsub; s += P_WG_X) {
 #endif
         uint blk = s >> W_SUB_SHIFT;
         uint sbb = blk * W_BPB;
@@ -254,7 +253,7 @@ void main() {
     [[unroll]] for (uint mr = 0u; mr < MR; mr++) {
         if (g0 + mr < pc.rows) {
 #ifdef K16
-            if (gl_SubgroupSize >= 16u) {
+            if (P_SG >= 16u) {
                 [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
                     float sum = subgroupClusteredAdd(acc[mr][r], 16u);
                     if (sl == 0u && o0 + r < pc.out_f) {
@@ -262,18 +261,21 @@ void main() {
                     }
                 }
             } else {
+                uint sg_per_cl = 16u / P_SG;
                 [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
-                    float s8 = subgroupAdd(acc[mr][r]);
+                    float s_sub = subgroupAdd(acc[mr][r]);
                     if (subgroupElect()) {
-                        red[(cl * uint(NR) + r) * 2u + (sl >> 3u)] = s8;
+                        red[gl_SubgroupID * uint(NR) + r] = s_sub;
                     }
                 }
                 barrier();
                 if (sl == 0u) {
                     [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
                         if (o0 + r < pc.out_f) {
-                            float sum = red[(cl * uint(NR) + r) * 2u]
-                                      + red[(cl * uint(NR) + r) * 2u + 1u];
+                            float sum = 0.0;
+                            for (uint s = 0u; s < sg_per_cl; s++) {
+                                sum += red[(cl * sg_per_cl + s) * uint(NR) + r];
+                            }
                             y[(g0 + mr) * pc.out_f + o0 + r] = sum;
                         }
                     }
@@ -285,7 +287,7 @@ void main() {
             [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
                 sum[r] = subgroupAdd(acc[mr][r]);
             }
-            if (gl_NumSubgroups > 1u) {
+            if (P_WARPS > 1u) {
                 if (subgroupElect()) {
                     [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
                         red[gl_SubgroupID * uint(NR) + r] = sum[r];
@@ -295,7 +297,7 @@ void main() {
                 if (tid == 0u) {
                     [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
                         float v = 0.0;
-                        for (uint s = 0u; s < gl_NumSubgroups; s++) {
+                        for (uint s = 0u; s < P_WARPS; s++) {
                             v += red[s * uint(NR) + r];
                         }
                         sum[r] = v;

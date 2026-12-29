@@ -403,12 +403,13 @@ impl Recorder<'_> {
         if splits > 1 {
             need_bytes("exl3_mmv", "partials", partials, splits * out_f * 4)?;
         }
-        let groups = tn.div_ceil(warps) * splits;
+        let (params, effective_strips) = self.exl3_mmv_params(warps);
+        let groups = tn.div_ceil(effective_strips) * splits;
         let Ok(groups) = u32::try_from(groups) else {
             return Err(be(format!("exl3_mmv: {groups} workgroups exceed u32")));
         };
         let nbind = if res.is_some() { 3 } else { 2 };
-        let k = self.be.kernel_sg(name, spv, nbind, 24, 32);
+        let k = self.be.kernel_params(name, spv, nbind, 24, params);
         let mut pc = Vec::with_capacity(24);
         for w in [
             in_f as u32,
@@ -557,12 +558,13 @@ impl Recorder<'_> {
                 })?;
             need_bytes(WHAT, "partials", partials, p_elems * 4)?;
         }
-        let groups = tn.div_ceil(warps) * splits;
+        let (params, effective_strips) = self.exl3_mmv_params(warps);
+        let groups = tn.div_ceil(effective_strips) * splits;
         let Ok(groups) = u32::try_from(groups) else {
             return Err(be(format!("{WHAT}: {groups} workgroups exceed u32")));
         };
         let nbind = if residual.is_some() { 3 } else { 2 };
-        let k = self.be.kernel_sg(name, spv, nbind, 28, 32);
+        let k = self.be.kernel_params(name, spv, nbind, 28, params);
         let mut pc = Vec::with_capacity(28);
         for w in [
             in_f as u32,
@@ -784,11 +786,12 @@ impl Recorder<'_> {
             need_bytes(WHAT, "res", r, out_f * 4)?;
         }
         need_bytes(WHAT, "dst", dst, out_f * 4)?;
-        let groups = tn.div_ceil(warps) * splits;
+        let (params, effective_strips) = self.exl3_mmv_params(warps);
+        let groups = tn.div_ceil(effective_strips) * splits;
         let Ok(groups) = u32::try_from(groups) else {
             return Err(be(format!("{WHAT}: {groups} workgroups exceed u32")));
         };
-        let k = self.be.kernel_sg(name, spv, 3, 24, 32);
+        let k = self.be.kernel_params(name, spv, 3, 24, params);
         let mut pc = Vec::with_capacity(24);
         for w in [
             in_f as u32,

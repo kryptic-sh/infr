@@ -23,7 +23,9 @@
 #define NR 2
 #endif
 
-layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 1
+#include "params.glsl"
 layout(push_constant) uniform PC {
     uint in_f; uint out_f; uint w_base; uint arena_lo; uint arena_hi;
 } pc;
@@ -46,7 +48,7 @@ layout(binding = 2) writeonly buffer YB { float y[]; };
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
 
-shared float red[NR * 4u]; // per-subgroup partials when gl_NumSubgroups > 1u (e.g. SIMD8/SIMD16)
+shared float red[NR * P_WARPS]; // per-subgroup partials when P_WARPS > 1u (e.g. SIMD4/8/16)
 
 // Explicit `fma()` inside `precise`: keeps hardware FFMA contraction while guaranteeing
 // bit-identical rounding between the decode kernel and its multi-row verify twin.
@@ -94,7 +96,8 @@ void main() {
     uint y_offset = 64u * v_im + l0;
     uint sh = v_im * 16u;
 
-    for (uint sb = ix; sb < nsb; sb += 2u) {
+    uint n_sb_step = P_WG_X >> 4u;
+    for (uint sb = ix; sb < nsb; sb += n_sb_step) {
         uint yb = (sb * 256u + y_offset) >> 2u;
 #ifdef INT8
         KqAct xa = kq4k_i8_act(yb, sb * 8u + 2u * v_im);
@@ -167,7 +170,8 @@ void main() {
     uint qh_offset = 32u * v_im + l0;
     uint y_offset = 128u * v_im + l0;
 
-    for (uint sb = ix; sb < nsb; sb += 2u) {
+    uint n_sb_step = P_WG_X >> 4u;
+    for (uint sb = ix; sb < nsb; sb += n_sb_step) {
         uint yb = (sb * 256u + y_offset) >> 2u;
 #ifdef INT8
         KqAct xa = kq6k_i8_act(yb, sb * 8u + 4u * v_im);
@@ -248,7 +252,7 @@ void main() {
     [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
         sum[r] = subgroupAdd(acc[r]);
     }
-    if (gl_NumSubgroups > 1u) {
+    if (P_WARPS > 1u) {
         if (subgroupElect()) {
             [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
                 red[gl_SubgroupID * uint(NR) + r] = sum[r];
@@ -258,7 +262,7 @@ void main() {
         if (tid == 0u) {
             [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
                 float v = 0.0;
-                for (uint s = 0u; s < gl_NumSubgroups; s++) {
+                for (uint s = 0u; s < P_WARPS; s++) {
                     v += red[s * uint(NR) + r];
                 }
                 sum[r] = v;

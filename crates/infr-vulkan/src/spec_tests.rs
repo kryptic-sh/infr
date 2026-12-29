@@ -18,7 +18,7 @@ pub mod tests {
 
     /// The shader sources that include `params.glsl` unconditionally (conditional `params.glsl`
     /// builds are listed in `every_params_module_declares_the_constants_the_host_supplies`).
-    const PARAMS_SOURCES: [&str; 39] = [
+    const PARAMS_SOURCES: [&str; 49] = [
         "act_quant.comp",
         "add_rmsnorm.comp",
         "attn_decode.comp",
@@ -30,6 +30,7 @@ pub mod tests {
         "deltanet_norm.comp",
         "deltanet_seq.comp",
         "dg_eb_sample.comp",
+        "exl3_mmv.comp",
         "gaussian_topk.comp",
         "index_pool_select.comp",
         "indexer_kv_write.comp",
@@ -42,14 +43,23 @@ pub mod tests {
         "mla_kv_norm_rope_write.comp",
         "msa_attention.comp",
         "msa_indexer.comp",
+        "native_gemv_bf16.comp",
+        "native_gemv_bf16_anyk.comp",
         "native_gemv_id.comp",
         "native_gemv_id_multi.comp",
         "native_gemv_id_multi_sg.comp",
+        "native_gemv_kq_fma.comp",
+        "native_gemv_kq_fma_mrow.comp",
+        "native_gemv_kq_warp.comp",
+        "native_gemv_kq_warp_mrow.comp",
         "native_gemv_mrow.comp",
         "native_gemv_rm_v2.comp",
         "native_gemv_sg.comp",
+        "native_mmv_id_multi.comp",
         "native_mmv_mrow.comp",
         "native_mmv_mw.comp",
+        "native_mmv_q2_warp.comp",
+        "native_mmv_q2_warp_mrow.comp",
         "ple_gate.comp",
         "quant_f8_row.comp",
         "quant_q8.comp",

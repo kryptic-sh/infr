@@ -193,11 +193,12 @@ impl<'a> Recorder<'a> {
         out_f: usize,
     ) {
         self.label_gemv("lin_bf16", rows, in_f, out_f);
-        let k = self.be.kernel(
+        let k = self.be.kernel_params(
             "native_gemv_bf16_anyk",
             crate::kernels::native_gemv_bf16_anyk_spv(),
             3,
             20,
+            self.wg64_native_params(),
         );
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());

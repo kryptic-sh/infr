@@ -9,7 +9,8 @@
 //! Run:
 //! `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --test params_wave_parity -- --ignored --nocapture --test-threads=1`
 
-use half::f16;
+use half::{bf16, f16};
+use infr_core::DType;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::VulkanBackend;
 use std::sync::Arc;
@@ -1230,5 +1231,672 @@ fn elementwise_rope_and_kv_write_kernels_match_between_wave32_and_native_wave64(
             &deq_q8(&rl2q_64),
             2e-2,
         );
+    }
+}
+
+fn seeded_bf16_u16(seed: u64, n_elems: usize, scale: f32) -> Vec<u16> {
+    seeded_f32(seed, n_elems, scale)
+        .into_iter()
+        .map(|v| bf16::from_f32(v).to_bits())
+        .collect()
+}
+
+fn seeded_u32(seed: u64, n: usize) -> Vec<u32> {
+    let mut rng = rngr::Lcg64::new(seed);
+    (0..n).map(|_| rng.next_u64() as u32).collect()
+}
+
+fn upload_bytes(be: &VulkanBackend, bytes: &[u8]) -> Box<dyn Buffer> {
+    let buf = be.alloc(bytes.len().max(4), BufferUsage::Weights).unwrap();
+    be.upload(buf.as_ref(), bytes).unwrap();
+    buf
+}
+
+fn quantize_q8(
+    be: &VulkanBackend,
+    x: &[f32],
+    rows: usize,
+    in_f: usize,
+) -> (Box<dyn Buffer>, Box<dyn Buffer>, Box<dyn Buffer>) {
+    let bx = upload(be, x);
+    let nblk = rows * (in_f / 32);
+    let bqa = be.alloc(rows * in_f, BufferUsage::Activations).unwrap();
+    let bda = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
+    let bsa = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
+    let rec = be.recorder().unwrap();
+    rec.quant_q8(
+        bx.as_ref(),
+        bqa.as_ref(),
+        bda.as_ref(),
+        bsa.as_ref(),
+        rows,
+        in_f,
+    );
+    rec.finish().unwrap();
+    (bqa, bda, bsa)
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU supporting both 32-lane and 64-lane subgroups"]
+fn gemv_and_exl3_kernels_match_between_wave32_and_native_wave64() {
+    let Some((be32, be64)) = open_pair() else {
+        return;
+    };
+
+    // 1. native_gemv_bf16 (F16 & BF16: decode, residual, multi-row m=3, F16 wide m=10)
+    {
+        let (in_f, out_f) = (512usize, 37usize);
+        let x1 = seeded_f32(2101, in_f, 0.75);
+        let x3 = seeded_f32(2102, 3 * in_f, 0.75);
+        let x10 = seeded_f32(2103, 10 * in_f, 0.75);
+        let res = seeded_f32(2104, out_f, 0.5);
+        let w_f16 = seeded_f16_u32(2105, out_f * in_f, 0.5);
+        let w_bf16 = seeded_bf16_u16(2106, out_f * in_f, 0.5);
+        let run = |be: &VulkanBackend| {
+            let bw_f16 = upload(be, &w_f16);
+            let bw_bf16 = upload(be, &w_bf16);
+            let bx1 = upload(be, &x1);
+            let bx3 = upload(be, &x3);
+            let bx10 = upload(be, &x10);
+            let bres = upload(be, &res);
+
+            let yf16_1 = alloc_out(be, out_f * 4);
+            let yf16_res = alloc_out(be, out_f * 4);
+            let yf16_3 = alloc_out(be, 3 * out_f * 4);
+            let yf16_10 = alloc_out(be, 10 * out_f * 4);
+            let ybf16_1 = alloc_out(be, out_f * 4);
+            let ybf16_res = alloc_out(be, out_f * 4);
+            let ybf16_3 = alloc_out(be, 3 * out_f * 4);
+
+            let rec = be.recorder().unwrap();
+            rec.linear_native(
+                DType::F16,
+                bw_f16.as_ref(),
+                0,
+                bx1.as_ref(),
+                yf16_1.as_ref(),
+                1,
+                in_f,
+                out_f,
+            );
+            rec.linear_add_native(
+                DType::F16,
+                bw_f16.as_ref(),
+                bx1.as_ref(),
+                bres.as_ref(),
+                yf16_res.as_ref(),
+                1,
+                in_f,
+                out_f,
+            );
+            rec.linear_native_mrow(
+                DType::F16,
+                bw_f16.as_ref(),
+                0,
+                bx3.as_ref(),
+                None,
+                yf16_3.as_ref(),
+                3,
+                in_f,
+                out_f,
+            );
+            rec.linear_native_mrow(
+                DType::F16,
+                bw_f16.as_ref(),
+                0,
+                bx10.as_ref(),
+                None,
+                yf16_10.as_ref(),
+                10,
+                in_f,
+                out_f,
+            );
+            rec.linear_native(
+                DType::Bf16,
+                bw_bf16.as_ref(),
+                0,
+                bx1.as_ref(),
+                ybf16_1.as_ref(),
+                1,
+                in_f,
+                out_f,
+            );
+            rec.linear_add_native(
+                DType::Bf16,
+                bw_bf16.as_ref(),
+                bx1.as_ref(),
+                bres.as_ref(),
+                ybf16_res.as_ref(),
+                1,
+                in_f,
+                out_f,
+            );
+            rec.linear_native_mrow(
+                DType::Bf16,
+                bw_bf16.as_ref(),
+                0,
+                bx3.as_ref(),
+                None,
+                ybf16_3.as_ref(),
+                3,
+                in_f,
+                out_f,
+            );
+            rec.finish().unwrap();
+            (
+                download::<f32>(be, yf16_1.as_ref(), out_f),
+                download::<f32>(be, yf16_res.as_ref(), out_f),
+                download::<f32>(be, yf16_3.as_ref(), 3 * out_f),
+                download::<f32>(be, yf16_10.as_ref(), 10 * out_f),
+                download::<f32>(be, ybf16_1.as_ref(), out_f),
+                download::<f32>(be, ybf16_res.as_ref(), out_f),
+                download::<f32>(be, ybf16_3.as_ref(), 3 * out_f),
+            )
+        };
+        let (f1_32, fr_32, f3_32, f10_32, b1_32, br_32, b3_32) = run(&be32);
+        let (f1_64, fr_64, f3_64, f10_64, b1_64, br_64, b3_64) = run(&be64);
+        assert_close("native_gemv_bf16 f16 m=1", &f1_32, &f1_64, 1e-4);
+        assert_close("native_gemv_bf16 f16 res", &fr_32, &fr_64, 1e-4);
+        assert_close("native_gemv_bf16 f16 m=3", &f3_32, &f3_64, 1e-4);
+        assert_close("native_gemv_bf16 f16 m=10", &f10_32, &f10_64, 1e-4);
+        assert_close("native_gemv_bf16 bf16 m=1", &b1_32, &b1_64, 1e-4);
+        assert_close("native_gemv_bf16 bf16 res", &br_32, &br_64, 1e-4);
+        assert_close("native_gemv_bf16 bf16 m=3", &b3_32, &b3_64, 1e-4);
+    }
+
+    // 2. native_gemv_bf16_anyk (fast uvec4 path in_f=512 and odd fallback in_f=135)
+    for in_f in [512usize, 135usize] {
+        let (rows, out_f) = (2usize, 29usize);
+        let x = seeded_f32(2200 + in_f as u64, rows * in_f, 0.75);
+        let w = seeded_bf16_u16(2250 + in_f as u64, out_f * in_f, 0.5);
+        let run = |be: &VulkanBackend| {
+            let bw = upload(be, &w);
+            let bx = upload(be, &x);
+            let by = alloc_out(be, rows * out_f * 4);
+            let rec = be.recorder().unwrap();
+            rec.linear_bf16(bw.as_ref(), bx.as_ref(), by.as_ref(), rows, in_f, out_f);
+            rec.finish().unwrap();
+            download::<f32>(be, by.as_ref(), rows * out_f)
+        };
+        assert_close(
+            &format!("native_gemv_bf16_anyk in_f={in_f}"),
+            &run(&be32),
+            &run(&be64),
+            1e-4,
+        );
+    }
+
+    // 3. native_gemv_kq_fma + native_gemv_kq_fma_mrow (Q4K & Q6K, nr=4 & nr=8, plain + res + mrow)
+    for dtype in [DType::Q4K, DType::Q6K] {
+        let (in_f, out_f, rows) = (512usize, 37usize, 5usize);
+        let w_bytes = infr_testkit::synth_weight(dtype, out_f * in_f, 2301);
+        let x = seeded_f32(2302, rows * in_f, 0.5);
+        let res = seeded_f32(2303, out_f, 0.25);
+        for nr in [4usize, 8usize] {
+            let run = |be: &VulkanBackend| {
+                let bw = upload_bytes(be, &w_bytes);
+                let bx = upload(be, &x);
+                let bres = upload(be, &res);
+                let y1 = alloc_out(be, out_f * 4);
+                let y1_res = alloc_out(be, out_f * 4);
+                let ym = alloc_out(be, rows * out_f * 4);
+                let rec = be.recorder().unwrap();
+                rec.linear_kq_fma_nr(
+                    dtype,
+                    bw.as_ref(),
+                    0,
+                    bx.as_ref(),
+                    None,
+                    y1.as_ref(),
+                    in_f,
+                    out_f,
+                    nr,
+                );
+                rec.linear_kq_fma_nr(
+                    dtype,
+                    bw.as_ref(),
+                    0,
+                    bx.as_ref(),
+                    Some(bres.as_ref()),
+                    y1_res.as_ref(),
+                    in_f,
+                    out_f,
+                    nr,
+                );
+                rec.linear_kq_fma_mrow_nr(
+                    dtype,
+                    bw.as_ref(),
+                    0,
+                    bx.as_ref(),
+                    ym.as_ref(),
+                    rows,
+                    in_f,
+                    out_f,
+                    nr,
+                );
+                rec.finish().unwrap();
+                let v1 = download::<f32>(be, y1.as_ref(), out_f);
+                let vr = download::<f32>(be, y1_res.as_ref(), out_f);
+                let vm = download::<f32>(be, ym.as_ref(), rows * out_f);
+                // Decode row 0 vs mrow row 0 must be bit-identical at every subgroup width.
+                let bits1: Vec<u32> = v1.iter().map(|v| v.to_bits()).collect();
+                let bitsm: Vec<u32> = vm[..out_f].iter().map(|v| v.to_bits()).collect();
+                assert_eq!(
+                    bits1, bitsm,
+                    "kq_fma decode vs mrow row 0 mismatch ({dtype:?}, nr={nr})"
+                );
+                (v1, vr, vm)
+            };
+            let (v1_32, vr_32, vm_32) = run(&be32);
+            let (v1_64, vr_64, vm_64) = run(&be64);
+            assert_close(
+                &format!("native_gemv_kq_fma {dtype:?} nr={nr}"),
+                &v1_32,
+                &v1_64,
+                1e-4,
+            );
+            assert_close(
+                &format!("native_gemv_kq_fma_res {dtype:?} nr={nr}"),
+                &vr_32,
+                &vr_64,
+                1e-4,
+            );
+            assert_close(
+                &format!("native_gemv_kq_fma_mrow {dtype:?} nr={nr}"),
+                &vm_32,
+                &vm_64,
+                1e-4,
+            );
+        }
+    }
+
+    // 4. native_gemv_kq_warp + native_gemv_kq_warp_mrow (Q4K & Q6K, F32 + ExpInt8, nr=2 & nr=4)
+    for dtype in [DType::Q4K, DType::Q6K] {
+        let (in_f, out_f, rows) = (1024usize, 37usize, 5usize);
+        let w_bytes = infr_testkit::synth_weight(dtype, out_f * in_f, 2401);
+        let x = seeded_f32(2402, rows * in_f, 0.5);
+        let res = seeded_f32(2403, out_f, 0.25);
+        for nr in [2usize, 4usize] {
+            let run = |be: &VulkanBackend| {
+                let bw = upload_bytes(be, &w_bytes);
+                let bx = upload(be, &x);
+                let bres = upload(be, &res);
+                let (bqa, bda, _bsa) = quantize_q8(be, &x, rows, in_f);
+                let y1 = alloc_out(be, out_f * 4);
+                let y1_res = alloc_out(be, out_f * 4);
+                let ym = alloc_out(be, rows * out_f * 4);
+                let y1_i8 = alloc_out(be, out_f * 4);
+                let ym_i8 = alloc_out(be, rows * out_f * 4);
+                let rec = be.recorder().unwrap();
+                rec.linear_kq_warp_nr(
+                    dtype,
+                    bw.as_ref(),
+                    0,
+                    bx.as_ref(),
+                    None,
+                    y1.as_ref(),
+                    in_f,
+                    out_f,
+                    nr,
+                );
+                rec.linear_kq_warp_nr(
+                    dtype,
+                    bw.as_ref(),
+                    0,
+                    bx.as_ref(),
+                    Some(bres.as_ref()),
+                    y1_res.as_ref(),
+                    in_f,
+                    out_f,
+                    nr,
+                );
+                rec.linear_kq_warp_mrow_nr(
+                    dtype,
+                    bw.as_ref(),
+                    0,
+                    bx.as_ref(),
+                    ym.as_ref(),
+                    rows,
+                    in_f,
+                    out_f,
+                    nr,
+                );
+                rec.linear_exp_kq_warp_i8_nr(
+                    dtype,
+                    bw.as_ref(),
+                    0,
+                    bqa.as_ref(),
+                    bda.as_ref(),
+                    None,
+                    y1_i8.as_ref(),
+                    in_f,
+                    out_f,
+                    nr,
+                );
+                rec.linear_exp_kq_warp_mrow_i8_nr(
+                    dtype,
+                    bw.as_ref(),
+                    0,
+                    bqa.as_ref(),
+                    bda.as_ref(),
+                    ym_i8.as_ref(),
+                    rows,
+                    in_f,
+                    out_f,
+                    nr,
+                );
+                rec.finish().unwrap();
+                let v1 = download::<f32>(be, y1.as_ref(), out_f);
+                let vr = download::<f32>(be, y1_res.as_ref(), out_f);
+                let vm = download::<f32>(be, ym.as_ref(), rows * out_f);
+                let vi1 = download::<f32>(be, y1_i8.as_ref(), out_f);
+                let vim = download::<f32>(be, ym_i8.as_ref(), rows * out_f);
+                assert_eq!(
+                    v1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    vm[..out_f].iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "kq_warp f32 decode vs mrow row 0 ({dtype:?}, nr={nr})"
+                );
+                assert_eq!(
+                    vi1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    vim[..out_f].iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "kq_warp i8 decode vs mrow row 0 ({dtype:?}, nr={nr})"
+                );
+                (v1, vr, vm, vi1, vim)
+            };
+            let (v1_32, vr_32, vm_32, vi1_32, vim_32) = run(&be32);
+            let (v1_64, vr_64, vm_64, vi1_64, vim_64) = run(&be64);
+            assert_close(
+                &format!("native_gemv_kq_warp {dtype:?} nr={nr}"),
+                &v1_32,
+                &v1_64,
+                5e-4,
+            );
+            assert_close(
+                &format!("native_gemv_kq_warp_res {dtype:?} nr={nr}"),
+                &vr_32,
+                &vr_64,
+                5e-4,
+            );
+            assert_close(
+                &format!("native_gemv_kq_warp_mrow {dtype:?} nr={nr}"),
+                &vm_32,
+                &vm_64,
+                5e-4,
+            );
+            assert_close(
+                &format!("exp_native_gemv_kq_warp_i8 {dtype:?} nr={nr}"),
+                &vi1_32,
+                &vi1_64,
+                5e-4,
+            );
+            assert_close(
+                &format!("exp_native_gemv_kq_warp_mrow_i8 {dtype:?} nr={nr}"),
+                &vim_32,
+                &vim_64,
+                5e-4,
+            );
+        }
+    }
+
+    // 5. native_mmv_id_multi (Q4K, Q6K, IQ4NL, MXFP4; shared and per-slot activations)
+    for dtype in [DType::Q4K, DType::Q6K, DType::Iq4Nl, DType::Mxfp4] {
+        let (n_experts, rows, n_used, in_f, out_f) = (4usize, 2usize, 2usize, 512usize, 37usize);
+        let stride = out_f * in_f;
+        let w_bytes = infr_testkit::synth_weight(dtype, n_experts * stride, 2501);
+        let ids: Vec<u32> = vec![2, 0, 1, 3];
+        let x_shared = seeded_f32(2502, rows * in_f, 0.5);
+        let x_slot = seeded_f32(2503, rows * n_used * in_f, 0.5);
+        for x_per_slot in [false, true] {
+            let x_rows = if x_per_slot { rows * n_used } else { rows };
+            let x_ref = if x_per_slot { &x_slot } else { &x_shared };
+            let run = |be: &VulkanBackend| {
+                let bw = upload_bytes(be, &w_bytes);
+                let bids = upload(be, &ids);
+                let (bqa, bda, bsa) = quantize_q8(be, x_ref, x_rows, in_f);
+                let by = alloc_out(be, rows * n_used * out_f * 4);
+                let rec = be.recorder().unwrap();
+                rec.linear_mmv_id_multi(
+                    dtype,
+                    bw.as_ref(),
+                    bqa.as_ref(),
+                    bda.as_ref(),
+                    bsa.as_ref(),
+                    bids.as_ref(),
+                    n_used,
+                    stride,
+                    x_per_slot,
+                    by.as_ref(),
+                    in_f,
+                    out_f,
+                    rows,
+                );
+                rec.finish().unwrap();
+                download::<f32>(be, by.as_ref(), rows * n_used * out_f)
+            };
+            assert_close(
+                &format!("native_mmv_id_multi {dtype:?} x_per_slot={x_per_slot}"),
+                &run(&be32),
+                &run(&be64),
+                1e-4,
+            );
+        }
+    }
+
+    // 6. native_mmv_q2_warp + native_mmv_q2_warp_mrow (Q2_0 & TQ1_0, nr2 / k16_nr1 / k16_nr2)
+    for mode in ["nr2", "k16_nr1", "k16_nr2"] {
+        let mut cfg32 = infr_testkit::env_device_config();
+        cfg32.kernels.vulkan.subgroup_width = Some(32);
+        cfg32.kernels.vulkan.tune.pin("mmv_mw.q2_warp", mode);
+        let Some(mbe32) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg32)))
+        else {
+            return;
+        };
+        let mut cfg64 = infr_testkit::env_device_config();
+        cfg64.kernels.vulkan.subgroup_width = Some(64);
+        cfg64.kernels.vulkan.tune.pin("mmv_mw.q2_warp", mode);
+        let Some(mbe64) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg64)))
+        else {
+            return;
+        };
+        for dtype in [DType::Q2_0, DType::Tq1_0] {
+            let (in_f, out_f, rows) = (1024usize, 37usize, 5usize);
+            let w_bytes = infr_testkit::synth_weight(dtype, out_f * in_f, 2601);
+            let x = seeded_f32(2602, rows * in_f, 0.5);
+            let res = seeded_f32(2603, out_f, 0.25);
+            let run = |be: &VulkanBackend| {
+                let bw = upload_bytes(be, &w_bytes);
+                let addr = bw.device_addr().unwrap();
+                let bres = upload(be, &res);
+                let (bqa, bda, _bsa) = quantize_q8(be, &x, rows, in_f);
+                let y1 = alloc_out(be, out_f * 4);
+                let y1_res = alloc_out(be, out_f * 4);
+                let ym = alloc_out(be, rows * out_f * 4);
+                let rec = be.recorder().unwrap();
+                rec.linear_mmv_q2_warp_at(
+                    dtype,
+                    addr,
+                    0,
+                    bqa.as_ref(),
+                    bda.as_ref(),
+                    None,
+                    y1.as_ref(),
+                    in_f,
+                    out_f,
+                );
+                rec.linear_mmv_q2_warp_at(
+                    dtype,
+                    addr,
+                    0,
+                    bqa.as_ref(),
+                    bda.as_ref(),
+                    Some(bres.as_ref()),
+                    y1_res.as_ref(),
+                    in_f,
+                    out_f,
+                );
+                rec.linear_mmv_q2_warp_mrow_at(
+                    dtype,
+                    addr,
+                    0,
+                    bqa.as_ref(),
+                    bda.as_ref(),
+                    ym.as_ref(),
+                    rows,
+                    in_f,
+                    out_f,
+                );
+                rec.finish().unwrap();
+                let v1 = download::<f32>(be, y1.as_ref(), out_f);
+                let vr = download::<f32>(be, y1_res.as_ref(), out_f);
+                let vm = download::<f32>(be, ym.as_ref(), rows * out_f);
+                assert_eq!(
+                    v1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    vm[..out_f].iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "q2_warp decode vs mrow row 0 ({dtype:?}, {mode})"
+                );
+                (v1, vr, vm)
+            };
+            let (v1_32, vr_32, vm_32) = run(&mbe32);
+            let (v1_64, vr_64, vm_64) = run(&mbe64);
+            if mode.starts_with("k16") {
+                // Each 16-lane cluster runs the identical 16-lane loop and clustered-16 reduction.
+                assert_eq!(
+                    v1_32.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    v1_64.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "q2_warp {dtype:?} {mode} wave32 vs wave64 bit-identical"
+                );
+                assert_eq!(
+                    vm_32.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    vm_64.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "q2_warp_mrow {dtype:?} {mode} wave32 vs wave64 bit-identical"
+                );
+            }
+            assert_close(
+                &format!("native_mmv_q2_warp {dtype:?} {mode}"),
+                &v1_32,
+                &v1_64,
+                1e-4,
+            );
+            assert_close(
+                &format!("native_mmv_q2_warp_res {dtype:?} {mode}"),
+                &vr_32,
+                &vr_64,
+                1e-4,
+            );
+            assert_close(
+                &format!("native_mmv_q2_warp_mrow {dtype:?} {mode}"),
+                &vm_32,
+                &vm_64,
+                1e-4,
+            );
+        }
+    }
+
+    // 7. exl3_mmv (plain, res, mrow, rotated across warps ∈ {1, 2, 4} and splits ∈ {1, 2})
+    {
+        let (in_f, out_f, bits, rows) = (256usize, 128usize, 3usize, 3usize);
+        let n_tiles = (in_f / 16) * (out_f / 16);
+        let trellis = seeded_u32(2701, n_tiles * 8 * bits);
+        let x1 = seeded_f32(2702, in_f, 0.5);
+        let xm = seeded_f32(2703, rows * in_f, 0.5);
+        let res = seeded_f32(2704, out_f, 0.25);
+        let suh: Vec<f32> = seeded_f32(2705, in_f, 1.0)
+            .into_iter()
+            .map(|v| if v >= 0.0 { 1.0 } else { -1.0 })
+            .collect();
+        let svh: Vec<f32> = seeded_f32(2706, out_f, 1.0)
+            .into_iter()
+            .map(|v| if v >= 0.0 { 1.0 / 128.0 } else { -1.0 / 128.0 })
+            .collect();
+        for warps in [1usize, 2, 4] {
+            for splits in [1usize, 2] {
+                let run = |be: &VulkanBackend| {
+                    let bt = upload(be, &trellis);
+                    let bx1 = upload(be, &x1);
+                    let bxm = upload(be, &xm);
+                    let bres = upload(be, &res);
+                    let bsuh = upload(be, &suh);
+                    let bsvh = upload(be, &svh);
+                    let bp1 = alloc_out(be, splits * out_f * 4);
+                    let bpm = alloc_out(be, splits * rows * out_f * 4);
+                    let by1 = alloc_out(be, out_f * 4);
+                    let by_res = alloc_out(be, out_f * 4);
+                    let bym = alloc_out(be, rows * out_f * 4);
+                    let by_rot = alloc_out(be, out_f * 4);
+                    let rec = be.recorder().unwrap();
+                    rec.exl3_mmv_warps(
+                        bt.as_ref(),
+                        bx1.as_ref(),
+                        bp1.as_ref(),
+                        by1.as_ref(),
+                        in_f,
+                        out_f,
+                        bits,
+                        splits,
+                        warps,
+                    )
+                    .unwrap();
+                    if splits == 1 {
+                        rec.exl3_mmv_res_warps(
+                            bt.as_ref(),
+                            bx1.as_ref(),
+                            bres.as_ref(),
+                            by_res.as_ref(),
+                            in_f,
+                            out_f,
+                            bits,
+                            warps,
+                        )
+                        .unwrap();
+                    }
+                    rec.exl3_mmv_mrow_warps(
+                        bt.as_ref(),
+                        bxm.as_ref(),
+                        None,
+                        bpm.as_ref(),
+                        bym.as_ref(),
+                        rows,
+                        in_f,
+                        out_f,
+                        bits,
+                        splits,
+                        warps,
+                    )
+                    .unwrap();
+                    rec.exl3_mmv_rotated_warps(
+                        bt.as_ref(),
+                        bx1.as_ref(),
+                        bsuh.as_ref(),
+                        bp1.as_ref(),
+                        bsvh.as_ref(),
+                        by_rot.as_ref(),
+                        in_f,
+                        out_f,
+                        bits,
+                        splits,
+                        warps,
+                    )
+                    .unwrap();
+                    rec.finish().unwrap();
+                    (
+                        download::<u32>(be, by1.as_ref(), out_f),
+                        if splits == 1 {
+                            download::<u32>(be, by_res.as_ref(), out_f)
+                        } else {
+                            Vec::new()
+                        },
+                        download::<u32>(be, bym.as_ref(), rows * out_f),
+                        download::<u32>(be, by_rot.as_ref(), out_f),
+                    )
+                };
+                let (p32, r32, m32, h32) = run(&be32);
+                let (p64, r64, m64, h64) = run(&be64);
+                // Every 32-lane strip reduces 4-lane clusters identically at wave32 and wave64.
+                assert_eq!(p32, p64, "exl3_mmv w={warps} s={splits}");
+                assert_eq!(r32, r64, "exl3_mmv_res w={warps} s={splits}");
+                assert_eq!(m32, m64, "exl3_mmv_mrow w={warps} s={splits}");
+                assert_eq!(h32, h64, "exl3_mmv_rotated w={warps} s={splits}");
+            }
+        }
     }
 }

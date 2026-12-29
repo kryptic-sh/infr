@@ -548,13 +548,14 @@ fn f16_native_gemv_routing_and_subgroup_guard() {
     }
 }
 
-/// Every `native_gemv_bf16.comp` build (F16 and BF16, one-row, residual and multi-row) pinned
-/// with `Shape::Pinned(32)` resolves to >= 8 lanes on both native (32) and wave64 (64) paths, so
-/// its 64-thread workgroup never exceeds `MAX_SG = 8` subgroups.
+/// Every `native_gemv_bf16.comp` build (F16 and BF16, one-row, residual and multi-row) takes
+/// `Shape::Params(KernelParams::multi(sg, 64 / sg))` across all subgroup widths `[4, 8, 16, 32,
+/// 64]` on native devices, and pins full 64-lane subgroups on wave64 (both native 64 and emulated
+/// 32).
 #[test]
-fn native_gemv_bf16_pin_guarantees_at_least_eight_lanes() {
+fn native_gemv_bf16_params_pin_full_subgroups_at_every_width() {
     use crate::ops::SubgroupPin;
-    use crate::spec::Shape;
+    use crate::spec::{KernelParams, Shape};
     for (_, spv) in [
         crate::kernels::native_f16_build_spv(1, false),
         crate::kernels::native_f16_build_spv(2, true),
@@ -567,17 +568,28 @@ fn native_gemv_bf16_pin_guarantees_at_least_eight_lanes() {
         ),
         crate::kernels::native_mrow_bf16_spv(crate::kernels::Bf16GemvVariant::Bf16Dot),
     ] {
-        let native = Shape::Pinned(32).pin(false, spv);
+        for sg in [4, 8, 16, 32, 64] {
+            let native = Shape::Params(KernelParams::multi(sg, 64 / sg)).pin(false, spv);
+            assert_eq!(
+                native,
+                Some(SubgroupPin {
+                    size: sg,
+                    full: true
+                }),
+                "sg={sg}"
+            );
+        }
+        let wave64_native = Shape::Params(KernelParams::multi(64, 1)).pin(true, spv);
         assert_eq!(
-            native,
+            wave64_native,
             Some(SubgroupPin {
-                size: 32,
+                size: 64,
                 full: true
             })
         );
-        let wave64 = Shape::Pinned(32).pin(true, spv);
+        let wave64_emu32 = Shape::Params(KernelParams::multi(32, 2)).pin(true, spv);
         assert_eq!(
-            wave64,
+            wave64_emu32,
             Some(SubgroupPin {
                 size: 64,
                 full: true

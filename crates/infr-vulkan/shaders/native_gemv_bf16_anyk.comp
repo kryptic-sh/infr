@@ -11,7 +11,9 @@
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #include "wave64.glsl"
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
 
 layout(push_constant) uniform PC {
     uint rows; uint in_f; uint out_f; uint arena_lo; uint arena_hi;
@@ -23,8 +25,7 @@ uint64_t w_ptr = 0ul;
 layout(binding = 1) readonly buffer XB { float x[]; }; // [rows, in]
 layout(binding = 2) buffer YB { float y[]; };          // [rows, out]
 
-const uint MAX_SG = 8u; // 64 threads / min 8-wide subgroup
-shared float part[MAX_SG];
+shared float part[P_WARPS];
 
 void main() {
     // Flat workgroup index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
@@ -41,14 +42,15 @@ void main() {
     if ((pc.in_f & 7u) == 0u) {
         // Coalesced uvec4 fast path: 8 BF16 elements (16 bytes) per lane per iteration, 2x unrolled.
         uint64_t row_addr = w_ptr + uint64_t(o) * uint64_t(pc.in_f) * 2ul;
+        uint k_stride = P_WG_X * 8u;
         uint k = t * 8u;
-        for (; k + 512u < pc.in_f; k += 1024u) {
+        for (; k + k_stride < pc.in_f; k += 2u * k_stride) {
             ArenaW4 pA = ArenaW4(row_addr + uint64_t(k << 1u));
-            ArenaW4 pB = ArenaW4(row_addr + uint64_t((k + 512u) << 1u));
+            ArenaW4 pB = ArenaW4(row_addr + uint64_t((k + k_stride) << 1u));
             uvec4 wA = uvec4(pA.v[0], pA.v[1], pA.v[2], pA.v[3]);
             uvec4 wB = uvec4(pB.v[0], pB.v[1], pB.v[2], pB.v[3]);
             uint xkA = xbase + k;
-            uint xkB = xkA + 512u;
+            uint xkB = xkA + k_stride;
             vec4 wA0 = vec4(uintBitsToFloat(wA.x << 16u), uintBitsToFloat(wA.x & 0xFFFF0000u),
                             uintBitsToFloat(wA.y << 16u), uintBitsToFloat(wA.y & 0xFFFF0000u));
             vec4 wA1 = vec4(uintBitsToFloat(wA.z << 16u), uintBitsToFloat(wA.z & 0xFFFF0000u),
@@ -79,7 +81,7 @@ void main() {
         }
     } else {
         uint wbase = o * pc.in_f;
-        for (uint i = t; i < pc.in_f; i += 64u) {
+        for (uint i = t; i < pc.in_f; i += P_WG_X) {
             uint gi = wbase + i;
             uint word = WV(gi >> 1u);
             uint bits16 = ((gi & 1u) == 1u) ? (word >> 16u) : (word & 0xffffu);
@@ -91,7 +93,7 @@ void main() {
     barrier();
     if (t == 0u) {
         float tot = 0.0;
-        for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[s]; }
+        for (uint s = 0u; s < P_WARPS; s++) { tot += part[s]; }
         y[unit] = tot;
     }
 }

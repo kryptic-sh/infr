@@ -40,6 +40,7 @@
 // Weights are the fp16 `W_hat` of `exl3_dequant.comp`, widened exactly, summed with f32 fma: no
 // bit match with the host's order of summation is claimed (nothing is `precise` but the codebook).
 #extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_clustered : require
 #ifndef WARPS
 #error "WARPS must be defined"
 #endif
@@ -49,7 +50,9 @@
 #if defined(MROW) && defined(FWD_HAD)
 #error "MROW is mutually exclusive with FWD_HAD"
 #endif
-layout(local_size_x = 32 * WARPS, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT WARPS
+#include "params.glsl"
 
 layout(push_constant) uniform PC {
     uint in_f; uint out_f; uint bits; uint splits; uint arena_lo; uint arena_hi;
@@ -73,7 +76,6 @@ layout(binding = 2) writeonly buffer YB { float y[]; };
 layout(binding = 1) writeonly buffer YB { float y[]; };
 #endif
 
-#include "wave64.glsl"
 #include "exl3.glsl"
 
 // The activation element `i` of the tile loop: the input itself, or the rotated copy in shared
@@ -142,16 +144,18 @@ void exl3_accumulate(uint kta, uint ktb, uint xoff, uint strip, uint strips, uin
 
 void main() {
     uint strips = pc.out_f >> 4;
-    uint per_split = (strips + uint(WARPS) - 1u) / uint(WARPS);
+    uint n_strips = P_WG_X >> 5u;
+    uint per_split = (strips + n_strips - 1u) / n_strips;
     // Flat workgroup index across `Recorder::dispatch_wide`'s 2-D split of a wide grid.
     uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     // A padding workgroup of that split: the whole group leaves before any barrier or subgroup op.
     if (wg >= per_split * pc.splits) { return; }
     w_addr = arena_base(pc.arena_lo, pc.arena_hi);
     uint split = wg / per_split;
-    uint warp = gl_SubgroupID;
-    uint lane = gl_SubgroupInvocationID;
-    uint strip = (wg % per_split) * uint(WARPS) + warp;
+    uint tid = gl_LocalInvocationID.x;
+    uint warp = tid >> 5u;
+    uint lane = tid & 31u;
+    uint strip = (wg % per_split) * n_strips + warp;
     uint tk = pc.in_f >> 4;
     uint per = (tk + pc.splits - 1u) / pc.splits;
     uint kt0 = min(split * per, tk);
@@ -195,17 +199,16 @@ void main() {
     float acc1 = 0.0;
 #ifdef FWD_HAD
     // Every invocation reaches the barriers of each pass, the ones of a warp past the output too.
-    uint tid = gl_LocalInvocationID.x;
     uint nb0 = kt0 / 8u;
     uint nb1 = (kt1 + 7u) / 8u;
     for (uint cb = nb0; cb < nb1; cb += EXL3_HAD_CHUNK) {
         uint nb = min(EXL3_HAD_CHUNK, nb1 - cb);
         uint xoff = cb * EXL3_HAD_BLOCK;
-        for (uint i = tid; i < nb * EXL3_HAD_BLOCK; i += 32u * uint(WARPS)) {
+        for (uint i = tid; i < nb * EXL3_HAD_BLOCK; i += P_WG_X) {
             exl3_xs[i] = x[xoff + i] * suh[xoff + i];
         }
         barrier();
-        HAD_STAGES(exl3_xs, nb * (EXL3_HAD_BLOCK / 2u), EXL3_HAD_BLOCK, tid, 32u * uint(WARPS))
+        HAD_STAGES(exl3_xs, nb * (EXL3_HAD_BLOCK / 2u), EXL3_HAD_BLOCK, tid, P_WG_X)
         // The last warp of the last workgroup may stand past the output; it takes part in the
         // barriers with nothing to sum.
         if (strip < strips) {

@@ -108,10 +108,10 @@ impl<'a> Recorder<'a> {
             return;
         }
         self.label_gemv(name, 1, in_f, out_f);
-        // Pin `sg_pref` (16 on Intel, 32 elsewhere; wave64 overrides to 64/VW_HALVES) so the
+        // Pin `sg_pref` via `params.glsl` (64 native on wave64, 16 on Intel, 32 elsewhere) so the
         // decode kernel and its multi-row verify twin always compile at the same subgroup width
         // and execute the exact same reduction tree (bit-identical row for row).
-        let kern = self.be.kernel_sg(name, spv, 3, 20, self.sgp());
+        let kern = self.be.kernel_params(name, spv, 3, 20, self.wg64_params());
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
@@ -218,9 +218,9 @@ impl<'a> Recorder<'a> {
             return;
         }
         self.label_gemv(name, rows, in_f, out_f);
-        // Match `linear_kq_fma_nr`'s subgroup pin so verify and decode always share the same
+        // Match `linear_kq_fma_nr`'s subgroup params so verify and decode always share the same
         // subgroup width and reduction tree.
-        let kern = self.be.kernel_sg(name, spv, 2, 24, self.sgp());
+        let kern = self.be.kernel_params(name, spv, 2, 24, self.wg64_params());
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -450,7 +450,9 @@ impl<'a> Recorder<'a> {
         let mut bufs: Vec<_> = acts.iter().map(|b| Self::vkb(*b)).collect();
         bufs.push(Self::vkb(residual.unwrap_or(acts[0])));
         bufs.push(Self::vkb(y));
-        let kern = self.be.kernel_sg(name, spv, bufs.len(), 20, self.sgp());
+        let kern = self
+            .be
+            .kernel_params(name, spv, bufs.len(), 20, self.wg32_params());
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
@@ -620,7 +622,9 @@ impl<'a> Recorder<'a> {
         // subgroup width and reduction tree.
         let mut bufs: Vec<_> = acts.iter().map(|b| Self::vkb(*b)).collect();
         bufs.push(Self::vkb(y));
-        let kern = self.be.kernel_sg(name, spv, bufs.len(), 24, self.sgp());
+        let kern = self
+            .be
+            .kernel_params(name, spv, bufs.len(), 24, self.wg32_params());
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());

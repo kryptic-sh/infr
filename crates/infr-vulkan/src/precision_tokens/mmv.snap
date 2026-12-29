@@ -13,6 +13,8 @@ exp_native_gemv_kq_warp_i8_q4k_res
 exp_native_gemv_kq_warp_i8_q4k_res_nr4
   1 call unpackHalf2x16
   1 const BLK=144u
+  1 const P_SG=32
+  1 const P_WARPS=1
   6 qual precise
   1 type float16_t
 
@@ -22,6 +24,8 @@ exp_native_gemv_kq_warp_i8_q6k_res
 exp_native_gemv_kq_warp_i8_q6k_res_nr4
   1 call unpackHalf2x16
   1 const BLK=210u
+  1 const P_SG=32
+  1 const P_WARPS=1
   6 qual precise
   1 type float16_t
 
@@ -30,6 +34,8 @@ exp_native_gemv_kq_warp_mrow_i8_q4k_nr4
   1 call unpackHalf2x16
   1 const BLK=144u
   1 const MR=4u
+  1 const P_SG=32
+  1 const P_WARPS=1
   6 qual precise
   1 type float16_t
 
@@ -38,6 +44,8 @@ exp_native_gemv_kq_warp_mrow_i8_q6k_nr4
   1 call unpackHalf2x16
   1 const BLK=210u
   1 const MR=4u
+  1 const P_SG=32
+  1 const P_WARPS=1
   6 qual precise
   1 type float16_t
 
@@ -46,11 +54,13 @@ native_bf16_res
 native_bf16_sgrot
 native_bf16_sgrot_res
 native_gemv_bf16_anyk
-  1 const MAX_SG=8u
+  1 const P_SG=32
+  1 const P_WARPS=2
 
 native_bf16_dot
 native_bf16_dot_res
-  1 const MAX_SG=8u
+  1 const P_SG=32
+  1 const P_WARPS=2
   2 ctor bf16vec4
   4 type bf16vec4
 
@@ -61,7 +71,8 @@ native_f16_rm2_res
 native_f16_rm4
 native_f16_rm4_res
   4 call unpackHalf2x16
-  1 const MAX_SG=8u
+  1 const P_SG=32
+  1 const P_WARPS=2
 
 native_f16_coopvec
 native_f16_coopvec_res
@@ -148,6 +159,8 @@ native_gemv_kq_fma_mrow_q6k
 native_gemv_kq_fma_mrow_q6k_nr4
   2 call unpackHalf2x16
   1 const MR=4u
+  1 const P_SG=32
+  1 const P_WARPS=2
   2 qual precise
 
 native_gemv_kq_fma_q4k
@@ -156,6 +169,8 @@ native_gemv_kq_fma_q4k_res
 native_gemv_kq_fma_q4k_res_nr4
   2 call unpackHalf2x16
   1 const BLK=144u
+  1 const P_SG=32
+  1 const P_WARPS=2
   2 qual precise
 
 native_gemv_kq_fma_q6k
@@ -164,6 +179,8 @@ native_gemv_kq_fma_q6k_res
 native_gemv_kq_fma_q6k_res_nr4
   2 call unpackHalf2x16
   1 const BLK=210u
+  1 const P_SG=32
+  1 const P_WARPS=2
   2 qual precise
 
 native_gemv_kq_warp_mrow_q4k
@@ -171,6 +188,8 @@ native_gemv_kq_warp_mrow_q4k_nr4
   1 call unpackHalf2x16
   1 const BLK=144u
   1 const MR=4u
+  1 const P_SG=32
+  1 const P_WARPS=1
   5 qual precise
 
 native_gemv_kq_warp_mrow_q6k
@@ -178,6 +197,8 @@ native_gemv_kq_warp_mrow_q6k_nr4
   1 call unpackHalf2x16
   1 const BLK=210u
   1 const MR=4u
+  1 const P_SG=32
+  1 const P_WARPS=1
   7 qual precise
 
 native_gemv_kq_warp_q4k
@@ -186,6 +207,8 @@ native_gemv_kq_warp_q4k_res
 native_gemv_kq_warp_q4k_res_nr4
   1 call unpackHalf2x16
   1 const BLK=144u
+  1 const P_SG=32
+  1 const P_WARPS=1
   5 qual precise
 
 native_gemv_kq_warp_q6k
@@ -194,6 +217,8 @@ native_gemv_kq_warp_q6k_res
 native_gemv_kq_warp_q6k_res_nr4
   1 call unpackHalf2x16
   1 const BLK=210u
+  1 const P_SG=32
+  1 const P_WARPS=1
   7 qual precise
 
 native_mmv_iq4xs
@@ -723,6 +748,8 @@ native_mmv_tq1_warp_k16_nr2_res
 native_mmv_tq1_warp_nr2
 native_mmv_tq1_warp_nr2_res
   1 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=1
   3 qual precise
   1 type float16_t
 
@@ -746,17 +773,21 @@ native_mmv_tq1_warp_mrow_k16_nr2
 native_mmv_tq1_warp_mrow_nr2
   1 call unpackHalf2x16
   1 const MR=4u
+  1 const P_SG=32
+  1 const P_WARPS=1
   3 qual precise
   1 type float16_t
 
 native_mrow_bf16
 native_mrow_bf16_sgrot
-  1 const MAX_SG=8u
   1 const MR=8u
+  1 const P_SG=32
+  1 const P_WARPS=2
 
 native_mrow_bf16_dot
-  1 const MAX_SG=8u
   1 const MR=8u
+  1 const P_SG=32
+  1 const P_WARPS=2
   2 ctor bf16vec4
   12 type bf16vec4
 
@@ -764,13 +795,15 @@ native_mrow_f16
 native_mrow_f16_rm2
 native_mrow_f16_rm4
   20 call unpackHalf2x16
-  1 const MAX_SG=8u
   1 const MR=8u
+  1 const P_SG=32
+  1 const P_WARPS=2
 
 native_mrow_f16_m16
   20 call unpackHalf2x16
-  1 const MAX_SG=8u
   1 const MR=16u
+  1 const P_SG=32
+  1 const P_WARPS=2
 
 native_mrow_iq1m
 native_mrow_iq1m_res

@@ -13,7 +13,9 @@
 #endif
 const uint RG = uint(NR) / 4u;
 
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
 layout(push_constant) uniform PC {
     uint in_f; uint out_f; uint w_base; uint arena_lo; uint arena_hi;
 } pc;
@@ -27,7 +29,7 @@ layout(binding = 2) writeonly buffer YB { float y[]; };
 #define NW(i) arena_word(i)
 #include "native_decode.glsl"
 
-shared float red[NR * 64]; // per-subgroup partials when a workgroup spans several subgroups
+shared float red[NR * P_WARPS]; // per-subgroup partials when a workgroup spans several subgroups
 
 // `precise` here and on each item's result: the decode kernel and its multi-row twin must give
 // the same bits for a row (the MTP verify contract), and they only do if neither compiler
@@ -169,6 +171,7 @@ void main() {
     uint g = 0u;
     uint sb = slot;
     while (g < RG && sb >= nsb) { sb -= nsb; g++; }
+    uint nslots = P_WG_X >> 3u;
     while (g < RG) {
         uvec4 rb = rbs[0];
         [[unroll]] for (uint k = 1u; k < RG; k++) {
@@ -178,20 +181,20 @@ void main() {
         [[unroll]] for (uint k = 0u; k < RG; k++) {
             if (g == k) acc[k] += v;
         }
-        sb += 8u;
+        sb += nslots;
         while (g < RG && sb >= nsb) { sb -= nsb; g++; }
     }
     float part[NR];
     [[unroll]] for (uint g = 0u; g < RG; g++)
         [[unroll]] for (uint r = 0u; r < 4u; r++) part[4u * g + r] = subgroupAdd(acc[g][r]);
-    if (gl_NumSubgroups > 1u) {
+    if (P_WARPS > 1u) {
         if (subgroupElect()) {
             [[unroll]] for (uint r = 0u; r < uint(NR); r++) red[gl_SubgroupID * uint(NR) + r] = part[r];
         }
         barrier();
         if (lane < uint(NR)) {
             float v = 0.0;
-            for (uint s = 0u; s < gl_NumSubgroups; s++) v += red[s * uint(NR) + lane];
+            for (uint s = 0u; s < P_WARPS; s++) v += red[s * uint(NR) + lane];
             red[lane] = v;
         }
         barrier();

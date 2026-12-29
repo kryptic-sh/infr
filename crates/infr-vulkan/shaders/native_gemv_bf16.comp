@@ -57,7 +57,9 @@
 #define OUT_ACC acc
 #endif
 
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
 
 layout(push_constant) uniform PC {
     uint rows; uint in_f; uint out_f; uint w_base; uint arena_lo; uint arena_hi;
@@ -139,14 +141,13 @@ float subgroup_sum(float v) {
 #define MRV GEMV_MROW_ROWS
 #endif
 const uint MR = MRV;
-const uint MAX_SG = 8u; // 64 threads / min 8-wide subgroup
 #ifdef NR
 // Accumulator and shared-sum slot of activation row `r`, for the output row of the FOR_OUT loop.
 #define ACC_OF(r) (j * MR + (r))
-shared float part[NR * MR * MAX_SG];
+shared float part[NR * MR * P_WARPS];
 #else
 #define ACC_OF(r) r
-shared float part[MR * MAX_SG];
+shared float part[MR * P_WARPS];
 #endif
 
 void main() {
@@ -179,12 +180,14 @@ void main() {
     [[unroll]] for (uint r = 0u; r < MR; r++) { acc[r] = 0.0; }
 #endif
 
+    uint k_stride = P_WG_X * 8u;
+    uint k_stride4 = P_WG_X * 2u;
     if ((pc.w_base & 1u) == 0u) {
         uint k = t * 8u;
-        for (; k + 512u < pc.in_f; k += 1024u) {
+        for (; k + k_stride < pc.in_f; k += 2u * k_stride) {
 #ifdef USE_BF16_DOT
             ArenaW8Bf16Aligned pA = ArenaW8Bf16Aligned(row_addr + uint64_t(k << 1u));
-            ArenaW8Bf16Aligned pB = ArenaW8Bf16Aligned(row_addr + uint64_t((k + 512u) << 1u));
+            ArenaW8Bf16Aligned pB = ArenaW8Bf16Aligned(row_addr + uint64_t((k + k_stride) << 1u));
             bf16vec4 wA0 = pA.v[0];
             bf16vec4 wA1 = pA.v[1];
             bf16vec4 wB0 = pB.v[0];
@@ -194,13 +197,13 @@ void main() {
                 if (r < pc.rows) {
                     uint b = r * in_f4 + k4;
                     acc[r] += dot_bf16_8_native(wA0, wA1, x4[b], x4[b + 1u])
-                            + dot_bf16_8_native(wB0, wB1, x4[b + 128u], x4[b + 129u]);
+                            + dot_bf16_8_native(wB0, wB1, x4[b + k_stride4], x4[b + k_stride4 + 1u]);
                 }
             }
 #else
             FOR_OUT {
                 uvec4 wA = load_8_aligned(OUT_ROW_ADDR, k);
-                uvec4 wB = load_8_aligned(OUT_ROW_ADDR, k + 512u);
+                uvec4 wB = load_8_aligned(OUT_ROW_ADDR, k + k_stride);
                 vec4 wA0 = UNPACK4(wA.x, wA.y);
                 vec4 wA1 = UNPACK4(wA.z, wA.w);
                 vec4 wB0 = UNPACK4(wB.x, wB.y);
@@ -210,7 +213,7 @@ void main() {
                     if (r < pc.rows) {
                         uint b = r * in_f4 + k4;
                         vec4 a = wA0 * x4[b] + wA1 * x4[b + 1u]
-                               + wB0 * x4[b + 128u] + wB1 * x4[b + 129u];
+                               + wB0 * x4[b + k_stride4] + wB1 * x4[b + k_stride4 + 1u];
                         acc[ACC_OF(r)] += (a.x + a.y) + (a.z + a.w);
                     }
                 }
@@ -246,7 +249,7 @@ void main() {
 #endif
         }
     } else {
-        for (uint k = t * 8u; k < pc.in_f; k += 512u) {
+        for (uint k = t * 8u; k < pc.in_f; k += k_stride) {
 #ifdef USE_BF16_DOT
             ArenaW8Bf16Odd p = ArenaW8Bf16Odd(row_addr + uint64_t(k << 1u));
             bf16vec4 w0 = p.v[0];
@@ -276,12 +279,17 @@ void main() {
         }
     }
 
+#ifdef USE_SGROT
+    uint nsg = gl_NumSubgroups;
+#else
+    uint nsg = P_WARPS;
+#endif
 #ifdef NR
     FOR_OUT {
         [[unroll]] for (uint r = 0u; r < MR; r++) {
             if (r < pc.rows) {
                 float sg = subgroup_sum(acc[ACC_OF(r)]);
-                if (subgroupElect()) { part[ACC_OF(r) * MAX_SG + gl_SubgroupID] = sg; }
+                if (subgroupElect()) { part[ACC_OF(r) * P_WARPS + gl_SubgroupID] = sg; }
             }
         }
     }
@@ -292,7 +300,7 @@ void main() {
         if (col < pc.out_f) {
             uint a = (t / pc.rows) * MR + r;
             float tot = 0.0;
-            for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[a * MAX_SG + s]; }
+            for (uint s = 0u; s < nsg; s++) { tot += part[a * P_WARPS + s]; }
             y_buf[r * pc.out_f + col] = tot;
         }
     }
@@ -300,13 +308,13 @@ void main() {
     [[unroll]] for (uint r = 0u; r < MR; r++) {
         if (r < pc.rows) {
             float sg = subgroup_sum(acc[r]);
-            if (subgroupElect()) { part[r * MAX_SG + gl_SubgroupID] = sg; }
+            if (subgroupElect()) { part[r * P_WARPS + gl_SubgroupID] = sg; }
         }
     }
     barrier();
     if (t < pc.rows) {
         float tot = 0.0;
-        for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[t * MAX_SG + s]; }
+        for (uint s = 0u; s < nsg; s++) { tot += part[t * P_WARPS + s]; }
         y_buf[t * pc.out_f + o] = tot;
     }
 #endif
@@ -314,11 +322,10 @@ void main() {
 
 #else
 
-const uint MAX_SG = 8u; // 64 threads / min 8-wide subgroup
 #ifdef NR
-shared float part[NR * MAX_SG];
+shared float part[NR * P_WARPS];
 #else
-shared float part[MAX_SG];
+shared float part[P_WARPS];
 #endif
 
 void main() {
@@ -353,23 +360,25 @@ void main() {
 #else
     float acc = 0.0;
 #endif
+    uint k_stride = P_WG_X * 8u;
+    uint k_stride4 = P_WG_X * 2u;
     if ((pc.w_base & 1u) == 0u) {
         uint k = t * 8u;
-        for (; k + 512u < pc.in_f; k += 1024u) {
+        for (; k + k_stride < pc.in_f; k += 2u * k_stride) {
             uint xkA = xbase4 + (k >> 2u);
             vec4 xA0 = x4[xkA];
             vec4 xA1 = x4[xkA + 1u];
-            vec4 xB0 = x4[xkA + 128u];
-            vec4 xB1 = x4[xkA + 129u];
+            vec4 xB0 = x4[xkA + k_stride4];
+            vec4 xB1 = x4[xkA + k_stride4 + 1u];
 #ifdef USE_BF16_DOT
             ArenaW8Bf16Aligned pA = ArenaW8Bf16Aligned(row_addr + uint64_t(k << 1u));
-            ArenaW8Bf16Aligned pB = ArenaW8Bf16Aligned(row_addr + uint64_t((k + 512u) << 1u));
+            ArenaW8Bf16Aligned pB = ArenaW8Bf16Aligned(row_addr + uint64_t((k + k_stride) << 1u));
             acc += dot_bf16_8_native(pA.v[0], pA.v[1], xA0, xA1)
                  + dot_bf16_8_native(pB.v[0], pB.v[1], xB0, xB1);
 #else
             FOR_OUT {
                 uvec4 wA = load_8_aligned(OUT_ROW_ADDR, k);
-                uvec4 wB = load_8_aligned(OUT_ROW_ADDR, k + 512u);
+                uvec4 wB = load_8_aligned(OUT_ROW_ADDR, k + k_stride);
                 OUT_ACC += dot_8(wA, xA0, xA1) + dot_8(wB, xB0, xB1);
             }
 #endif
@@ -387,7 +396,7 @@ void main() {
 #endif
         }
     } else {
-        for (uint k = t * 8u; k < pc.in_f; k += 512u) {
+        for (uint k = t * 8u; k < pc.in_f; k += k_stride) {
             uint xkA = xbase4 + (k >> 2u);
 #ifdef USE_BF16_DOT
             ArenaW8Bf16Odd pA = ArenaW8Bf16Odd(row_addr + uint64_t(k << 1u));
@@ -401,15 +410,20 @@ void main() {
         }
     }
 
+#ifdef USE_SGROT
+    uint nsg = gl_NumSubgroups;
+#else
+    uint nsg = P_WARPS;
+#endif
 #ifdef NR
     FOR_OUT {
         float sg = subgroup_sum(accs[j]);
-        if (subgroupElect()) { part[j * MAX_SG + gl_SubgroupID] = sg; }
+        if (subgroupElect()) { part[j * P_WARPS + gl_SubgroupID] = sg; }
     }
     barrier();
     if (t < NR && o0 + t < pc.out_f) {
         float tot = 0.0;
-        for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[t * MAX_SG + s]; }
+        for (uint s = 0u; s < nsg; s++) { tot += part[t * P_WARPS + s]; }
         uint dst = r * pc.out_f + o0 + t;
 #ifdef USE_RES
         y_buf[dst] = r_buf[dst] + tot;
@@ -423,7 +437,7 @@ void main() {
     barrier();
     if (t == 0u) {
         float tot = 0.0;
-        for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[s]; }
+        for (uint s = 0u; s < nsg; s++) { tot += part[s]; }
 #ifdef USE_RES
         y_buf[unit] = r_buf[unit] + tot;
 #else

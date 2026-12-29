@@ -13,14 +13,14 @@ enum NativeGemv {
 }
 
 /// One build chosen by [`Recorder::native_gemv_build`]: its cache name, SPIR-V, declared
-/// precision, output rows per workgroup, and subgroup pin (`0` for unpinned shared-tree builds,
-/// `32` for `native_gemv_bf16.comp` builds).
+/// precision, output rows per workgroup, and whether it uses `params.glsl` (`true` for
+/// `native_gemv_bf16.comp` builds, `false` for unpinned shared-tree `native_gemv.comp` builds).
 struct NativeGemvBuild {
     name: &'static str,
     spv: &'static [u32],
     math: Precision,
     per_wg: u32,
-    sg: u32,
+    use_params: bool,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -159,7 +159,12 @@ impl<'a> Recorder<'a> {
         }
         self.label_gemv("gemv_streamed", rows, in_f, out_f);
         let b = self.native_gemv_build(dtype, NativeGemv::Plain);
-        let k = self.be.kernel_sg(b.name, b.spv, 3, 24, b.sg);
+        let k = if b.use_params {
+            self.be
+                .kernel_params(b.name, b.spv, 3, 24, self.wg64_native_params())
+        } else {
+            self.be.kernel(b.name, b.spv, 3, 24)
+        };
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -211,11 +216,9 @@ impl<'a> Recorder<'a> {
 
     /// The plain native GEMV build of `dtype` of the given `kind`: its kernel name and SPIR-V,
     /// the precision its dispatch declares, the output rows one of its workgroups owns (more than
-    /// one only for an F16 build, `gemv.f16_rows`), and the subgroup width to pin (`32` for every
-    /// `native_gemv_bf16.comp` build, F16 and BF16 alike, because it sizes `part` by `MAX_SG = 8`
-    /// for subgroups of at least 8 lanes and a driver offering 4..32 that picked 4 would overrun
-    /// shared memory; `32` always works on native devices and `subgroup_pin` maps it to `64` on
-    /// wave64). Panics on a dtype without a build.
+    /// one only for an F16 build, `gemv.f16_rows`), and whether it takes `params.glsl` (`true` for
+    /// every `native_gemv_bf16.comp` build, F16 and BF16 alike, sizing `part` by `P_WARPS` across
+    /// all subgroup widths). Panics on a dtype without a build.
     fn native_gemv_build(&self, dtype: infr_core::DType, kind: NativeGemv) -> NativeGemvBuild {
         let mrow = matches!(kind, NativeGemv::MultiRow | NativeGemv::MultiRow16);
         let res = kind == NativeGemv::Residual;
@@ -227,7 +230,7 @@ impl<'a> Recorder<'a> {
                     spv,
                     math: om::F32_LINEAR,
                     per_wg: 1,
-                    sg: 32,
+                    use_params: true,
                 };
             }
             let per_wg = self.tuning().gemv_f16_rows;
@@ -241,7 +244,7 @@ impl<'a> Recorder<'a> {
                 spv,
                 math: om::F32_LINEAR,
                 per_wg,
-                sg: 32,
+                use_params: true,
             };
         }
         if dtype == infr_core::DType::Bf16 {
@@ -261,7 +264,7 @@ impl<'a> Recorder<'a> {
                 spv,
                 math,
                 per_wg: 1,
-                sg: 32,
+                use_params: true,
             };
         }
         let (name, spv) = if mrow {
@@ -274,7 +277,7 @@ impl<'a> Recorder<'a> {
             spv,
             math: om::F32_LINEAR,
             per_wg: 1,
-            sg: 0,
+            use_params: false,
         }
     }
 
@@ -365,7 +368,9 @@ impl<'a> Recorder<'a> {
                 NativeGemv::MultiRow
             };
             let b = self.native_gemv_build(dtype, kind);
-            let k = self.be.kernel_sg(b.name, b.spv, 3, 24, b.sg);
+            let k = self
+                .be
+                .kernel_params(b.name, b.spv, 3, 24, self.wg64_native_params());
             self.math(b.math);
             self.dispatch_wide(
                 k,
@@ -690,7 +695,12 @@ impl<'a> Recorder<'a> {
             }
         }
         let b = self.native_gemv_build(dtype, NativeGemv::Residual);
-        let k = self.be.kernel_sg(b.name, b.spv, 4, 24, b.sg);
+        let k = if b.use_params {
+            self.be
+                .kernel_params(b.name, b.spv, 4, 24, self.wg64_native_params())
+        } else {
+            self.be.kernel(b.name, b.spv, 4, 24)
+        };
         self.math(b.math);
         let groups = rows as u32 * (out_f as u32).div_ceil(b.per_wg);
         self.dispatch_wide(k, &bufs, 1, &push, groups);

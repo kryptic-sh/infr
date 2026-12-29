@@ -24,7 +24,9 @@
 const uint RG = uint(NR) / 4u;
 const uint MR = 4u;
 
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
 layout(push_constant) uniform PC {
     uint rows; uint in_f; uint out_f; uint w_base; uint arena_lo; uint arena_hi;
 } pc;
@@ -35,7 +37,7 @@ layout(binding = 1) writeonly buffer YB { float y[]; };
 #define NW(i) arena_word(i)
 #include "native_decode.glsl"
 
-shared float red[NR * 64];
+shared float red[NR * P_WARPS];
 
 // Unaligned-safe word funnel: sh in {0,8,16,24}; (hi<<1)<<(31-sh) is 0 when sh==0.
 uint fun(uint lo, uint hi, uint sh) { return (lo >> sh) | ((hi << 1u) << (31u - sh)); }
@@ -164,10 +166,11 @@ void main() {
     vec4 acc[MR][RG];
     [[unroll]] for (uint mr = 0u; mr < MR; mr++)
         [[unroll]] for (uint g = 0u; g < RG; g++) acc[mr][g] = vec4(0.0);
+    uint nslots = P_WG_X >> 3u;
 #if defined(FMT_Q4K)
     uint g = l8 >> 1u;
     uint h = l8 & 1u;
-    for (uint it = slot; it < RG * nsb; it += 8u) {
+    for (uint it = slot; it < RG * nsb; it += nslots) {
         uint gg = it / nsb;
         uint sb = it - gg * nsb;
         uvec4 hdr[4]; uvec4 qq[4];
@@ -181,7 +184,7 @@ void main() {
 #elif defined(FMT_Q6K)
     uint hf = l8 >> 2u;
     uint j = l8 & 3u;
-    for (uint it = slot; it < RG * nsb; it += 8u) {
+    for (uint it = slot; it < RG * nsb; it += nslots) {
         uint gg = it / nsb;
         uint sb = it - gg * nsb;
         uint la[8]; uint lb[8]; uint hh[8]; uint sw[8]; float dd[4];
@@ -200,14 +203,14 @@ void main() {
             float part[NR];
             [[unroll]] for (uint g = 0u; g < RG; g++)
                 [[unroll]] for (uint r = 0u; r < 4u; r++) part[4u * g + r] = subgroupAdd(acc[mr][g][r]);
-            if (gl_NumSubgroups > 1u) {
+            if (P_WARPS > 1u) {
                 if (subgroupElect()) {
                     [[unroll]] for (uint r = 0u; r < uint(NR); r++) red[gl_SubgroupID * uint(NR) + r] = part[r];
                 }
                 barrier();
                 if (lane < uint(NR)) {
                     float v = 0.0;
-                    for (uint s = 0u; s < gl_NumSubgroups; s++) v += red[s * uint(NR) + lane];
+                    for (uint s = 0u; s < P_WARPS; s++) v += red[s * uint(NR) + lane];
                     red[lane] = v;
                 }
                 barrier();

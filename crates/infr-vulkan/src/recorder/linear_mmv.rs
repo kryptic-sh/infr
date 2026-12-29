@@ -258,7 +258,7 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         mode: crate::kernels::Q2WarpMode,
     ) {
-        let outs = mode
+        let _ = mode
             .outputs_per_wg()
             .expect("linear_mmv_q2_warp_mode_at: Q2WarpMode::Off cannot be dispatched");
         let (name, spv) = crate::kernels::native_mmv_q2_warp_spv(dtype, mode, residual.is_some())
@@ -272,9 +272,19 @@ impl<'a> Recorder<'a> {
             return;
         }
         self.label_gemv(name, 1, in_f, out_f);
-        // Pin `sg_pref` so decode and its multi-row MTP-verify twin always compile at the same
-        // subgroup width and execute the exact same reduction tree (bit-identical row for row).
-        let kern = self.be.kernel_sg(name, spv, 4, 20, self.sgp());
+        // Pin `sg_pref` via `params.glsl` so decode and its multi-row MTP-verify twin always
+        // compile at the same subgroup width and execute the exact same reduction tree
+        // (bit-identical row for row). Under `-DK16`, each 16-lane cluster owns `NR` outputs so a
+        // 64-lane wave handles 4 clusters (`2x` the 32-lane workgroup's outputs).
+        let params = self.wg32_params();
+        let n_cl = ((params.sg * params.warps) / 16) as usize;
+        let outs = match mode {
+            crate::kernels::Q2WarpMode::K16Nr1 => n_cl,
+            crate::kernels::Q2WarpMode::K16Nr2 => n_cl * 2,
+            crate::kernels::Q2WarpMode::Nr2 => 2,
+            crate::kernels::Q2WarpMode::Off => unreachable!(),
+        };
+        let kern = self.be.kernel_params(name, spv, 4, 20, params);
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
@@ -336,7 +346,7 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         mode: crate::kernels::Q2WarpMode,
     ) {
-        let outs = mode
+        let _ = mode
             .outputs_per_wg()
             .expect("linear_mmv_q2_warp_mrow_mode_at: Q2WarpMode::Off cannot be dispatched");
         let (name, spv) = crate::kernels::native_mmv_q2_warp_mrow_spv(dtype, mode).expect(
@@ -354,9 +364,17 @@ impl<'a> Recorder<'a> {
         if rows > 1 {
             self.be.note_linear_tier(crate::LinearTierEvent::MrowInt8);
         }
-        // Match `linear_mmv_q2_warp_mode_at`'s subgroup pin so verify and decode always share the
-        // same subgroup width and reduction tree.
-        let kern = self.be.kernel_sg(name, spv, 3, 24, self.sgp());
+        // Match `linear_mmv_q2_warp_mode_at`'s subgroup params so verify and decode always share
+        // the same subgroup width and reduction tree.
+        let params = self.wg32_params();
+        let n_cl = ((params.sg * params.warps) / 16) as usize;
+        let outs = match mode {
+            crate::kernels::Q2WarpMode::K16Nr1 => n_cl,
+            crate::kernels::Q2WarpMode::K16Nr2 => n_cl * 2,
+            crate::kernels::Q2WarpMode::Nr2 => 2,
+            crate::kernels::Q2WarpMode::Off => unreachable!(),
+        };
+        let kern = self.be.kernel_params(name, spv, 3, 24, params);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -894,7 +912,13 @@ impl<'a> Recorder<'a> {
         }
         let (name, spv) = crate::kernels::native_mmv_idm_build_spv(dtype, self.sg16())
             .expect("native mmv idm spv");
-        let k = self.be.kernel_sg(name, spv, 6, 32, self.sgp());
+        let k = self.be.kernel_params(
+            name,
+            spv,
+            6,
+            32,
+            crate::spec::KernelParams::single(self.sgp(), 1),
+        );
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
@@ -976,7 +1000,13 @@ impl<'a> Recorder<'a> {
         }
         let (name, spv) = crate::kernels::native_mmv_idm_paged_build_spv(dtype, self.sg16())
             .expect("native mmv idm paged spv");
-        let k = self.be.kernel_sg(name, spv, 7, 36, self.sgp());
+        let k = self.be.kernel_params(
+            name,
+            spv,
+            7,
+            36,
+            crate::spec::KernelParams::single(self.sgp(), 1),
+        );
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
@@ -1083,7 +1113,13 @@ impl<'a> Recorder<'a> {
         }
         let (name, spv) = crate::kernels::native_mmv_idm_paged_build_spv(dtype, self.sg16())
             .expect("native mmv idm paged spv");
-        let k = self.be.kernel_sg(name, spv, 7, 36, self.sgp());
+        let k = self.be.kernel_params(
+            name,
+            spv,
+            7,
+            36,
+            crate::spec::KernelParams::single(self.sgp(), 1),
+        );
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());

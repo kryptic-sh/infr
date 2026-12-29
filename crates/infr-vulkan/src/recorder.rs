@@ -476,6 +476,26 @@ impl<'a> Recorder<'a> {
         crate::spec::KernelParams::single(self.tuning().gemv_sg_width, rows)
     }
 
+    /// Parameters of a 32-invocation (1-warp) multi-subgroup `params.glsl` kernel at `self.sgp()`
+    /// (`native_gemv_kq_warp*`, `native_mmv_q2_warp*`): `(64, 1)` on wave64 (native 64),
+    /// `(32, 1)` on wave32, `(16, 2)` on Intel, `(8, 4)` / `(4, 8)` on narrower devices.
+    fn wg32_params(&self) -> crate::spec::KernelParams {
+        let sg = self.sgp();
+        crate::spec::KernelParams::multi(sg, self.capped_warps(sg, 32))
+    }
+
+    /// Parameters and effective 32-lane strips per workgroup for `exl3_mmv.comp` at a requested
+    /// `warps` (1, 2, or 4 strips). On wave64 (`sg = 64`), `warps = 1` rounds up to 1 native
+    /// 64-lane wave covering 2 strips; on narrower devices `P_WARPS` scales to keep `32 * warps`
+    /// invocations per workgroup.
+    fn exl3_mmv_params(&self, warps: usize) -> (crate::spec::KernelParams, usize) {
+        let sg = self.native_sg();
+        let k_warps = self.capped_warps(sg, 32 * warps as u32);
+        let params = crate::spec::KernelParams::multi(sg, k_warps);
+        let effective_strips = ((params.sg * params.warps) / 32).max(1) as usize;
+        (params, effective_strips)
+    }
+
     /// The parameters of a 64-invocation multi-subgroup `params.glsl` kernel at `self.sgp()`
     /// lanes per subgroup (`P_WARPS = 64 / P_SG`, capped to device limits).
     fn wg64_params(&self) -> crate::spec::KernelParams {

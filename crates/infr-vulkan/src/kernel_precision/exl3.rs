@@ -195,9 +195,13 @@ fn a_planted_f16_trellis_accumulate_exceeds_the_bound() {
         if rotated {
             inputs.push(&inp.suh);
         }
-        let groups = (c.out_f / infr_gguf::exl3::TILE) as u32;
+        let sg = crate::Recorder::native_sg_of(&be);
+        let k_warps = (32 / sg).max(1);
+        let params = crate::spec::KernelParams::multi(sg, k_warps);
+        let effective_strips = ((params.sg * params.warps) / 32).max(1) as usize;
+        let groups = (c.out_f / infr_gguf::exl3::TILE).div_ceil(effective_strips) as u32;
         let run = |name: &'static str, spv: &[u32]| {
-            let kern = be.kernel_sg(name, spv, inputs.len() + 1, 24, 32);
+            let kern = be.kernel_params(name, spv, inputs.len() + 1, 24, params);
             be.run_kernel(kern, &inputs, c.out_f, &push, groups)
                 .expect("run the trellis GEMV")
         };

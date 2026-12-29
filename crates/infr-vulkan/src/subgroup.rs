@@ -199,7 +199,10 @@ mod tests {
         // `native_bf16_sgrot*` / `native_mrow_bf16_sgrot` reduce with a `subgroupRotate` butterfly
         // over `gl_SubgroupSize` and walk `gl_NumSubgroups` partials (handling 8/16/32/64 natively);
         // `hadamard_s512` and `hadamard_s1024` only call `subgroupShuffleXor` with masks < 32
-        // (verified below), which stays inside each 32-lane half on both wave32 and wave64.
+        // (verified below), which stays inside each 32-lane half on both wave32 and wave64;
+        // `exl3_mmv*` derives strip/lane from `gl_LocalInvocationID.x` and only calls
+        // `subgroupClusteredAdd(..., 4u)`, which stays inside 4-lane clusters for any subgroup
+        // width >= 4.
         const WIDTH_AGNOSTIC: &[&str] = &[
             "moe_topk",
             "spec_probe",
@@ -208,6 +211,7 @@ mod tests {
             "native_mrow_bf16_sgrot",
             "hadamard_s512",
             "hadamard_s1024",
+            "exl3_mmv",
         ];
 
         let (mut covered, mut agnostic, mut coopmat) = (0, 0, 0);
@@ -578,23 +582,6 @@ mod tests {
                 "attention_mla.rs::mla routes only the scalar builds (sg == false, no \
                  OpGroupNonUniformFAdd) to be.kernel; all sg == true builds pin MLA_SG_WIDTH via \
                  be.kernel_sg",
-            ),
-            (
-                "native_gemv_bf16.comp",
-                "linear_native.rs::native_gemv_build intercepts F16 and Bf16 early and pins sg: \
-                 32; the trailing sg: 0 fallback calls native_streamed_build_spv / \
-                 native_mrow_spv (which statically list Bf16 arms) only for quantized dtypes",
-            ),
-            (
-                "native_gemv_bf16_anyk.comp",
-                "linear.rs::linear_bf16_at: single fallback build for non-multiple-of-32 in_f \
-                 bf16 weights; no cross-build bit-identity promise",
-            ),
-            (
-                "native_gemv_mrow.comp",
-                "linear_native.rs::native_gemv_build (sg: 0): static scan sees native_mrow_spv in \
-                 the dead quantized mrow arm; linear_native_mrow_at pins m=2..=16 via \
-                 kernel_params",
             ),
             (
                 "native_gemv_rm_v2.comp",

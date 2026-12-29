@@ -23,6 +23,10 @@ pub fn vec_dot_q5k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 
             // assertions at the top of this file, `qh`'s on the literal `blk[16..48]`.
             return unsafe { vec_dot_q5k_avx512bw(row, q8, in_f) };
         }
+        if crate::simd::avxvnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX2 and AVX-VNNI; lengths as on the arm above.
+            return unsafe { vec_dot_q5k_avxvnni(row, q8, in_f) };
+        }
         if crate::simd::avx2::<CAPPED>() {
             // SAFETY: the check licenses AVX2; lengths as on the arm above.
             return unsafe { vec_dot_q5k_avx2(row, q8, in_f) };
@@ -142,6 +146,71 @@ pub(super) unsafe fn vec_dot_q5k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
                 let prod_o = _mm256_maddubs_epi16(q5_o, q8_o);
                 let sum32_o = _mm256_madd_epi16(prod_o, ones);
                 let iprod_o = hadd_i32_ymm(sum32_o);
+                let isum_e = q8.bsums[b * 8 + 2 * j];
+                let isum_o = q8.bsums[b * 8 + 2 * j + 1];
+                sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
+                sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
+                u1 <<= 2;
+                u2 <<= 2;
+            }
+            sumf += q8.d[b] * (d * sd as f32 - dmin * sm as f32);
+        }
+    }
+    sumf
+}
+
+/// 256-bit AVX-VNNI kernel for `vec_dot_q5k`: same nibble + `qh` high-bit unpack as
+/// [`vec_dot_q5k_avx2`], replacing the `maddubs`+`madd` pair with `_mm256_dpbusd_avx_epi32`.
+///
+/// # Safety
+/// The CPU must have AVX2 and AVX-VNNI. No length is the caller's duty: every load is inside a
+/// range-checked sub-slice (of the weight row or the activation's codes), and the other fields are
+/// indexed with checks. The load widths rest on the `const` assertions at the top of this file,
+/// `qh`'s on the literal `blk[16..48]`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avxvnni")]
+#[inline]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) unsafe fn vec_dot_q5k_avxvnni(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+    use std::arch::x86_64::*;
+    let nb = in_f / Q5K_QK;
+    let mut sumf = 0f32;
+    let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);
+    let sixteen = _mm256_set1_epi8(0x10_u8 as i8);
+    let zero = _mm256_setzero_si256();
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for b in 0..nb {
+            let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
+            let d = rdf16(&blk[Q5K_D..Q5K_D + 2]);
+            let dmin = rdf16(&blk[Q5K_MIN..Q5K_MIN + 2]);
+            let scales = &blk[4..16];
+            let qh = &blk[16..48];
+            let ql = &blk[48..Q5K_BYTES];
+            let q8b = &q8.qs[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
+            let qh_ymm = load256(qh, 0);
+            let (mut sd, mut sm) = (0i32, 0i32);
+            let mut u1 = 1u8;
+            let mut u2 = 2u8;
+            for j in 0..4usize {
+                let (sc_e, m_e) = k4(2 * j, scales);
+                let (sc_o, m_o) = k4(2 * j + 1, scales);
+                let nibbles = load256(ql, j * 32);
+                let lo_nib = _mm256_and_si256(nibbles, mask_lo);
+                let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
+                let u1v = _mm256_set1_epi8(u1 as i8);
+                let u2v = _mm256_set1_epi8(u2 as i8);
+                let has_e = _mm256_and_si256(qh_ymm, u1v);
+                let has_o = _mm256_and_si256(qh_ymm, u2v);
+                let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero), sixteen);
+                let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero), sixteen);
+                let q5_e = _mm256_or_si256(lo_nib, high_e);
+                let q5_o = _mm256_or_si256(hi_nib, high_o);
+                let q8_e = load256(q8b, 2 * j * 32);
+                let q8_o = load256(q8b, (2 * j + 1) * 32);
+                let iprod_e = hadd_i32_ymm(_mm256_dpbusd_avx_epi32(zero, q5_e, q8_e));
+                let iprod_o = hadd_i32_ymm(_mm256_dpbusd_avx_epi32(zero, q5_o, q8_o));
                 let isum_e = q8.bsums[b * 8 + 2 * j];
                 let isum_o = q8.bsums[b * 8 + 2 * j + 1];
                 sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
@@ -505,6 +574,108 @@ pub(super) unsafe fn vec_dot_q5k_batch_avx512bw(
     }
 }
 
+/// 256-bit AVX-VNNI batch kernel for Q5_K: decodes the weight row once into `q5_flat`, then uses
+/// `_mm256_dpbusd_avx_epi32` per 32-element sub-block.
+///
+/// # Safety
+/// The CPU must have AVX2 and AVX-VNNI. No length is the caller's duty: every load is inside a
+/// range-checked sub-slice (of the weight row, the activation's codes, or a buffer built here),
+/// and the other fields are indexed with checks. The load widths rest on the `const` assertions at
+/// the top of this file, `qh`'s on the literal `blk[16..48]`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avxvnni")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) unsafe fn vec_dot_q5k_batch_avxvnni(
+    row: &[u8],
+    q8s: &[Q8],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let m = q8s.len();
+    let nb = in_f / Q5K_QK;
+    let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);
+    let sixteen = _mm256_set1_epi8(0x10_u8 as i8);
+    let zero = _mm256_setzero_si256();
+
+    let mut d_arr = vec![0f32; nb];
+    let mut dmin_arr = vec![0f32; nb];
+    let mut sc_arr = vec![[0u32; 8]; nb];
+    let mut m_arr = vec![[0u32; 8]; nb];
+    let mut q5_flat = vec![0u8; nb * Q5K_QK];
+
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives. Each store writes
+    // 32 bytes of the 256-byte piece `flat`, at `k * 64` or `k * 64 + 32` with `k < 4`. The CPU
+    // features the calls need are among this fn's.
+    unsafe {
+        for b in 0..nb {
+            let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
+            d_arr[b] = rdf16(&blk[Q5K_D..Q5K_D + 2]);
+            dmin_arr[b] = rdf16(&blk[Q5K_MIN..Q5K_MIN + 2]);
+            let scales = &blk[4..16];
+            let qh = &blk[16..48];
+            let ql = &blk[48..Q5K_BYTES];
+            for s in 0..8usize {
+                let (sc, mv) = k4(s, scales);
+                sc_arr[b][s] = sc;
+                m_arr[b][s] = mv;
+            }
+            let qh_ymm = load256(qh, 0);
+            let flat = &mut q5_flat[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
+            let mut u1 = 1u8;
+            let mut u2 = 2u8;
+            for k in 0..4usize {
+                let nibbles = load256(ql, k * 32);
+                let lo_nib = _mm256_and_si256(nibbles, mask_lo);
+                let hi_nib = _mm256_and_si256(_mm256_srli_epi16(nibbles, 4), mask_lo);
+                let u1v = _mm256_set1_epi8(u1 as i8);
+                let u2v = _mm256_set1_epi8(u2 as i8);
+                let has_e = _mm256_and_si256(qh_ymm, u1v);
+                let has_o = _mm256_and_si256(qh_ymm, u2v);
+                let high_e = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_e, zero), sixteen);
+                let high_o = _mm256_andnot_si256(_mm256_cmpeq_epi8(has_o, zero), sixteen);
+                let q5_e = _mm256_or_si256(lo_nib, high_e);
+                let q5_o = _mm256_or_si256(hi_nib, high_o);
+                _mm256_storeu_si256(flat[k * 64..].as_mut_ptr() as *mut __m256i, q5_e);
+                _mm256_storeu_si256(flat[k * 64 + 32..].as_mut_ptr() as *mut __m256i, q5_o);
+                u1 <<= 2;
+                u2 <<= 2;
+            }
+        }
+    }
+
+    // SAFETY: Each load is inside a range-checked 256-byte piece of the decoded codes or of the
+    // activation; the widths rest on the assertion on `Q5K_QK` above. The CPU features the calls
+    // need are among this fn's.
+    unsafe {
+        for r in 0..m {
+            let q8 = &q8s[r];
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let (mut sd, mut sm) = (0i32, 0i32);
+                let flat = &q5_flat[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
+                let q8b = &q8.qs[b * Q5K_QK..b * Q5K_QK + Q5K_QK];
+                for j in 0..4usize {
+                    let (sc_e, m_e) = (sc_arr[b][2 * j], m_arr[b][2 * j]);
+                    let (sc_o, m_o) = (sc_arr[b][2 * j + 1], m_arr[b][2 * j + 1]);
+                    let q5_e = load256(flat, j * 64);
+                    let q5_o = load256(flat, j * 64 + 32);
+                    let q8_e = load256(q8b, 2 * j * 32);
+                    let q8_o = load256(q8b, (2 * j + 1) * 32);
+                    let iprod_e = hadd_i32_ymm(_mm256_dpbusd_avx_epi32(zero, q5_e, q8_e));
+                    let iprod_o = hadd_i32_ymm(_mm256_dpbusd_avx_epi32(zero, q5_o, q8_o));
+                    let isum_e = q8.bsums[b * 8 + 2 * j];
+                    let isum_o = q8.bsums[b * 8 + 2 * j + 1];
+                    sd += sc_e as i32 * iprod_e + sc_o as i32 * iprod_o;
+                    sm += m_e as i32 * isum_e + m_o as i32 * isum_o;
+                }
+                sumf += q8.d[b] * (d_arr[b] * sd as f32 - dmin_arr[b] * sm as f32);
+            }
+            out[r] = sumf;
+        }
+    }
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn vec_dot_q5k_batch<const CAPPED: bool>(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
@@ -520,6 +691,10 @@ pub fn vec_dot_q5k_batch<const CAPPED: bool>(row: &[u8], q8s: &[Q8], in_f: usize
             // indexes `out` with checks. The load widths rest on the `const` assertions at the top
             // of this file, `qh`'s on the literal `blk[16..48]`.
             return unsafe { vec_dot_q5k_batch_avx512bw(row, q8s, in_f, out) };
+        }
+        if crate::simd::avxvnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX2 and AVX-VNNI; lengths as on the arm above.
+            return unsafe { vec_dot_q5k_batch_avxvnni(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAPPED>() {
             // SAFETY: the check licenses AVX2; lengths as on the arms above.

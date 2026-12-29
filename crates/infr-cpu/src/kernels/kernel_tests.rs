@@ -11,6 +11,8 @@ use infr_core::tensor::DType;
 use infr_gguf::dequant::dequant_block;
 
 mod act;
+#[cfg(target_arch = "x86_64")]
+mod avxvnni;
 mod block32;
 mod dots;
 mod fp4;

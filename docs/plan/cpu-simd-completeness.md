@@ -1,6 +1,6 @@
 # CPU SIMD completeness and next-generation ISA tiers
 
-**Status:** in progress (2026-12-30): Slice 1 done; Slices 2–4 not started.
+**Status:** in progress (2026-12-30): Slices 1–2 done; Slices 3–4 not started.
 Continues CPU kernel work after the closed CPU kernel speed and format coverage
 plan ([`docs/perf/cpu.md`](../perf/cpu.md)), preserving bit-identity across all
 `CAPPED` tiers and host `SimdTierGuard` tests.
@@ -16,15 +16,16 @@ plan ([`docs/perf/cpu.md`](../perf/cpu.md)), preserving bit-identity across all
   the scalar oracle across all 7 formats and every active `SimdTierGuard` tier,
   plus direct AVX2 / AVX-VNNI / AVX-512-VNNI kernel parity tests.
 
-## Slice 2 — `x86_64` 256-bit `avxvnni` (`vpdpbusd`) rollout
+## Slice 2 — `x86_64` 256-bit `avxvnni` (`vpdpbusd`) rollout — done
 
-- Extend `simd::avxvnni` (`crates/infr-cpu/src/simd.rs`, currently used only in
-  `crates/infr-cpu/src/kernels/ternary.rs`) across `q4k`, `q5k`, `q6k`, `q3k`,
-  `q2k`, `q8_0`, `block32/*` (`q4_0`, `q4_1`, `q5_0`, `q5_1`, `q8_0`), `fp4`
+- Extended `simd::avxvnni` (`_mm256_dpbusd_avx_epi32`) across `q4k`, `q5k`,
+  `q6k`, `q3k`, `q2k`, `q8_0`, `rows.rs` (`Q4kRows`, `Q6kRows`, `Q8_0Rows`,
+  `Q5_0Rows`), `block32/*` (`q4_0`, `q4_1`, `q5_0`, `q5_1`, `q8_0`), `fp4`
   (`IQ4_NL`, `MXFP4`, `NVFP4`), `iq4xs`, and `q2_0` / `pq2_0` (`ternary.rs`).
-- **Verified by:** bit-identical `tier_tests` / `batch_tier_tests` against
-  scalar, `avx2`, and `avx512bw`/`vnni` tiers across single-row and batched
-  calls.
+- **Verified by:** bit-identical `tier_tests`, `batch_tier_tests`
+  (`Host::AvxVnni` pairings), and direct `avxvnni` unit tests
+  (`kernel_tests/avxvnni.rs`) against scalar across single-row, batched, and
+  adversarial `i8::MIN`/`i8::MAX` inputs.
 
 ## Slice 3 — Stack-buffered block decode for codebook, FP4, and `Q2_0` routed experts
 

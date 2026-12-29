@@ -797,6 +797,10 @@ pub fn vec_dot_q2_0_batch<const CAPPED: bool, const QK: usize>(
             // assertion is involved).
             return unsafe { vec_dot_q2_0_batch_vnni::<QK>(row, q8s, in_f, out) };
         }
+        if crate::simd::avxvnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX2 and AVX-VNNI; lengths as on the first arm.
+            return unsafe { vec_dot_q2_0_batch_avxvnni::<QK>(row, q8s, in_f, out) };
+        }
         if crate::simd::avx2::<CAPPED>() {
             // SAFETY: the check licenses AVX2; lengths as on the first arm.
             return unsafe { vec_dot_q2_0_batch_avx2::<QK>(row, q8s, in_f, out) };
@@ -954,6 +958,92 @@ pub(super) unsafe fn vec_dot_q2_0_batch_avx2<const QK: usize>(
                     let q8v1 = load256(&q8.qs, s1 * 32);
                     let iprod1 =
                         hadd_i32_ymm(_mm256_madd_epi16(_mm256_maddubs_epi16(code1, q8v1), ones));
+                    *o += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
+                }
+            }
+        }
+    }
+}
+
+/// 256-bit AVX-VNNI kernel for `vec_dot_q2_0_batch`: same in-register 64-weight unpack as
+/// [`vec_dot_q2_0_batch_avx2`], replacing `maddubs`+`madd` with `_mm256_dpbusd_avx_epi32`.
+///
+/// # Safety
+/// The CPU must have AVX2 and AVX-VNNI. No length is the caller's duty: `assert_q8x32_batch_bounds`
+/// runs before the first load and bounds `row`, every activation in `q8s`, and `out`. Within each
+/// block of `2 + QK / 4` bytes (`QK ∈ {64, 128}`), `pair < QK / 64` keeps
+/// `load128(blk, 2 + pair * 16)` inside `blk`, and `s1 < nb * (QK / 32)` keeps both
+/// `load256(&q8.qs, s * 32)` inside `q8.qs`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avxvnni")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) unsafe fn vec_dot_q2_0_batch_avxvnni<const QK: usize>(
+    row: &[u8],
+    q8s: &[Q8x32],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    const {
+        assert!(QK == Q2_0_QK || QK == PQ2_0_QK);
+    };
+    let nb = in_f / QK;
+    let subs = QK / 32;
+    let bpr = q2_0_block_bytes(QK);
+    assert_q8x32_batch_bounds(
+        "vec_dot_q2_0_batch_avxvnni",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(QK),
+        true,
+        out,
+    );
+    if q8s.is_empty() {
+        return;
+    }
+    let zero = _mm256_setzero_si256();
+    if let [q8] = q8s {
+        let mut sumf = 0f32;
+        // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and this fn
+        // has the CPU features of the functions it calls.
+        unsafe {
+            for b in 0..nb {
+                let blk = &row[b * bpr..b * bpr + bpr];
+                let d = rdf16(&blk[0..2]);
+                for pair in 0..subs / 2 {
+                    let (code0, code1) = q2_0_unpack_64_avx2(load128(blk, 2 + pair * 16));
+                    let s0 = subs * b + 2 * pair;
+                    let s1 = s0 + 1;
+                    let q8v0 = load256(&q8.qs, s0 * 32);
+                    let iprod0 = hadd_i32_ymm(_mm256_dpbusd_avx_epi32(zero, code0, q8v0));
+                    sumf += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
+                    let q8v1 = load256(&q8.qs, s1 * 32);
+                    let iprod1 = hadd_i32_ymm(_mm256_dpbusd_avx_epi32(zero, code1, q8v1));
+                    sumf += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
+                }
+            }
+        }
+        out[0] = sumf;
+        return;
+    }
+    out[..q8s.len()].fill(0.0);
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and this fn has
+    // the CPU features of the functions it calls.
+    unsafe {
+        for b in 0..nb {
+            let blk = &row[b * bpr..b * bpr + bpr];
+            let d = rdf16(&blk[0..2]);
+            for pair in 0..subs / 2 {
+                let (code0, code1) = q2_0_unpack_64_avx2(load128(blk, 2 + pair * 16));
+                let s0 = subs * b + 2 * pair;
+                let s1 = s0 + 1;
+                for (q8, o) in q8s.iter().zip(out.iter_mut()) {
+                    let q8v0 = load256(&q8.qs, s0 * 32);
+                    let iprod0 = hadd_i32_ymm(_mm256_dpbusd_avx_epi32(zero, code0, q8v0));
+                    *o += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
+                    let q8v1 = load256(&q8.qs, s1 * 32);
+                    let iprod1 = hadd_i32_ymm(_mm256_dpbusd_avx_epi32(zero, code1, q8v1));
                     *o += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
                 }
             }

@@ -28,6 +28,10 @@ pub fn vec_dot_q6k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 
             // `blk[0..128]` and `blk[128..192]`.
             return unsafe { vec_dot_q6k_avx512bw(row, q8, in_f) };
         }
+        if crate::simd::avxvnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX2 and AVX-VNNI; lengths as on the arm above.
+            return unsafe { vec_dot_q6k_avxvnni(row, q8, in_f) };
+        }
         if crate::simd::avx2::<CAPPED>() {
             // SAFETY: the check licenses AVX2. The kernel loads only from range-checked sub-slices.
             // The activation's widths rest on the `const` assertions at the top of this file;
@@ -208,6 +212,93 @@ pub(super) unsafe fn vec_dot_q6k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
                     let sub_1 = sco + ci * 2 + 1;
                     s += scales[sub_0] as i8 as i32 * (iprod_0 - 32 * bs_0);
                     s += scales[sub_1] as i8 as i32 * (iprod_1 - 32 * bs_1);
+                }
+            }
+            sumf += d * q8.d[b] * s as f32;
+        }
+    }
+    sumf
+}
+
+/// 256-bit AVX-VNNI kernel for `vec_dot_q6k`: same 6-bit column unpack as [`vec_dot_q6k_avx2`],
+/// replacing `maddubs`+`madd` with `_mm256_dpbusd_avx_epi32` and reading precomputed `q8.bsums16`
+/// for the `−32·bsum` correction.
+///
+/// # Safety
+/// The CPU must have AVX2 and AVX-VNNI. No length is the caller's duty: every load is inside a
+/// range-checked sub-slice (of the weight row or the activation's codes), and the other fields are
+/// indexed with checks. The activation's widths rest on the `const` assertions at the top of this
+/// file; `ql`'s and `qh`'s on the literals `blk[0..128]` and `blk[128..192]`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avxvnni")]
+#[inline]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) unsafe fn vec_dot_q6k_avxvnni(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+    use std::arch::x86_64::*;
+    let nb = in_f / Q6K_QK;
+    assert!(
+        q8.bsums16.len() >= nb.saturating_mul(16),
+        "vec_dot_q6k_avxvnni: q8.bsums16 too short for {nb} blocks"
+    );
+    let mut sumf = 0f32;
+
+    let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
+    let mask_30 = _mm256_set1_epi8(0x30_u8 as i8);
+    let mask_03 = _mm256_set1_epi8(0x03_u8 as i8);
+    let zero = _mm256_setzero_si256();
+
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for b in 0..nb {
+            let blk = &row[b * Q6K_BYTES..b * Q6K_BYTES + Q6K_BYTES];
+            let ql = &blk[0..128];
+            let qh = &blk[128..192];
+            let scales = &blk[192..Q6K_D];
+            let d = rdf16(&blk[Q6K_D..Q6K_D + 2]);
+            let q8b = &q8.qs[b * Q6K_QK..b * Q6K_QK + Q6K_QK];
+
+            let mut s = 0i32;
+
+            for half in 0..2usize {
+                let qlo = half * 64;
+                let qho = half * 32;
+                let sco = half * 8;
+                let base = half * 128;
+
+                let qh_ymm = load256(qh, qho);
+                let ql_lo = load256(ql, qlo);
+                let ql_hi = load256(ql, qlo + 32);
+
+                let qh_sr2 = _mm256_and_si256(_mm256_srli_epi16(qh_ymm, 2), mask_03);
+
+                let q6_c0 = _mm256_or_si256(
+                    _mm256_and_si256(ql_lo, mask_0f),
+                    _mm256_slli_epi16(_mm256_and_si256(qh_ymm, mask_03), 4),
+                );
+                let q6_c2 = _mm256_or_si256(
+                    _mm256_and_si256(ql_hi, mask_0f),
+                    _mm256_slli_epi16(qh_sr2, 4),
+                );
+                let q6_c4 = _mm256_or_si256(
+                    _mm256_and_si256(_mm256_srli_epi16(ql_lo, 4), mask_0f),
+                    _mm256_and_si256(qh_ymm, mask_30),
+                );
+                let q6_c6 = _mm256_or_si256(
+                    _mm256_and_si256(_mm256_srli_epi16(ql_hi, 4), mask_0f),
+                    _mm256_and_si256(_mm256_srli_epi16(qh_ymm, 2), mask_30),
+                );
+
+                for (ci, q6_col) in [q6_c0, q6_c2, q6_c4, q6_c6].iter().enumerate() {
+                    let q8_ymm = load256(q8b, base + ci * 32);
+                    let sum32 = _mm256_dpbusd_avx_epi32(zero, *q6_col, q8_ymm);
+                    let iprod_0 = hadd_i32_xmm(_mm256_castsi256_si128(sum32));
+                    let iprod_1 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(sum32));
+
+                    let sub_0 = sco + ci * 2;
+                    let sub_1 = sco + ci * 2 + 1;
+                    s += scales[sub_0] as i8 as i32 * (iprod_0 - 32 * q8.bsums16[b * 16 + sub_0]);
+                    s += scales[sub_1] as i8 as i32 * (iprod_1 - 32 * q8.bsums16[b * 16 + sub_1]);
                 }
             }
             sumf += d * q8.d[b] * s as f32;
@@ -528,6 +619,61 @@ pub(super) unsafe fn vec_dot_q6k_dec_avx2(dec: &rows::Q6kDec, q8s: &[Q8], out: &
                         let sub_1 = sco + ci * 2 + 1;
                         s += scales_arr[b * 16 + sub_0] as i32 * (iprod_0 - 32 * bs_0);
                         s += scales_arr[b * 16 + sub_1] as i32 * (iprod_1 - 32 * bs_1);
+                    }
+                }
+                sumf += d * q8.d[b] * s as f32;
+            }
+            out[r] = sumf;
+        }
+    }
+}
+
+/// The 256-bit AVX-VNNI per-token dots of [`vec_dot_q6k_batch`] over a row [`q6k_decode_avx2`]
+/// (or [`q6k_decode_vnni`]) decoded.
+///
+/// # Safety
+/// AVX2 and AVX-VNNI must be available, and `dec` must be a whole decoded row.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avxvnni")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) unsafe fn vec_dot_q6k_dec_avxvnni(dec: &rows::Q6kDec, q8s: &[Q8], out: &mut [f32]) {
+    use std::arch::x86_64::*;
+    let m = q8s.len();
+    let nb = dec.nb();
+    assert_q8_batch_bounds("vec_dot_q6k_dec_avxvnni", q8s, nb, true, out);
+    let zero = _mm256_setzero_si256();
+    let (d_arr, scales_arr, q6_flat) = (&dec.d, &dec.scales, &dec.q6);
+
+    // SAFETY: Each load is inside a range-checked piece of the decoded codes or of the activation;
+    // `assert_q8_batch_bounds` checks `bsums16`; the widths rest on the assertion on `Q6K_QK`
+    // above. The CPU features the calls need are among this fn's.
+    unsafe {
+        for r in 0..m {
+            let q8 = &q8s[r];
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let d = d_arr[b];
+                let flat = &q6_flat[b * Q6K_QK..b * Q6K_QK + Q6K_QK];
+                let q8b = &q8.qs[b * Q6K_QK..b * Q6K_QK + Q6K_QK];
+
+                let mut s = 0i32;
+                for half in 0..2usize {
+                    let sco = half * 8;
+                    let base = half * 128;
+
+                    for ci in 0..4usize {
+                        let q6_ymm = load256(flat, half * 128 + ci * 32);
+                        let q8_ymm = load256(q8b, base + ci * 32);
+                        let sum32 = _mm256_dpbusd_avx_epi32(zero, q6_ymm, q8_ymm);
+                        let iprod_0 = hadd_i32_xmm(_mm256_castsi256_si128(sum32));
+                        let iprod_1 = hadd_i32_xmm(_mm256_extracti128_si256::<1>(sum32));
+
+                        let sub_0 = sco + ci * 2;
+                        let sub_1 = sco + ci * 2 + 1;
+                        s += scales_arr[b * 16 + sub_0] as i32
+                            * (iprod_0 - 32 * q8.bsums16[b * 16 + sub_0]);
+                        s += scales_arr[b * 16 + sub_1] as i32
+                            * (iprod_1 - 32 * q8.bsums16[b * 16 + sub_1]);
                     }
                 }
                 sumf += d * q8.d[b] * s as f32;

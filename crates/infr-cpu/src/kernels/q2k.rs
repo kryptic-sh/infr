@@ -29,6 +29,10 @@ pub fn vec_dot_q2k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 
             // assertions at the top of this file.
             return unsafe { vec_dot_q2k_avx512bw(row, q8, in_f) };
         }
+        if crate::simd::avxvnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX2 and AVX-VNNI; lengths as on the arm above.
+            return unsafe { vec_dot_q2k_avxvnni(row, q8, in_f) };
+        }
         if crate::simd::avx2::<CAPPED>() {
             // SAFETY: the check licenses AVX2; lengths as on the arm above.
             return unsafe { vec_dot_q2k_avx2(row, q8, in_f) };
@@ -143,6 +147,58 @@ pub(super) unsafe fn vec_dot_q2k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
                 }
             }
             // sm (min correction) — order-free i32 sum over the per-16 activation sub-block sums.
+            let mut sm = 0i32;
+            for is in 0..16usize {
+                sm += (scales[is] >> 4) as i32 * q8.bsums16[b * 16 + is];
+            }
+            sumf += q8.d[b] * (d * sd as f32 - dmin * sm as f32);
+        }
+    }
+    sumf
+}
+
+/// 256-bit AVX-VNNI kernel for `vec_dot_q2k`: same 2-bit shift+mask unpack as
+/// [`vec_dot_q2k_avx2`], replacing `maddubs`+`madd` with `_mm256_dpbusd_avx_epi32`.
+///
+/// # Safety
+/// The CPU must have AVX2 and AVX-VNNI. No length is the caller's duty: every load is inside a
+/// range-checked sub-slice (of the weight row or the activation's codes), and the other fields are
+/// indexed with checks. The load widths rest on the `const` assertions at the top of this file.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avxvnni")]
+#[inline]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) unsafe fn vec_dot_q2k_avxvnni(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+    use std::arch::x86_64::*;
+    let nb = in_f / Q2K_QK;
+    let mut sumf = 0f32;
+    let mask_03 = _mm256_set1_epi8(0x03_u8 as i8);
+    let zero = _mm256_setzero_si256();
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for b in 0..nb {
+            let blk = &row[b * Q2K_BYTES..b * Q2K_BYTES + Q2K_BYTES];
+            let scales = &blk[0..16];
+            let qs = &blk[16..Q2K_D];
+            let d = rdf16(&blk[Q2K_D..Q2K_D + 2]);
+            let dmin = rdf16(&blk[Q2K_MIN..Q2K_MIN + 2]);
+            let q8b = &q8.qs[b * Q2K_QK..b * Q2K_QK + Q2K_QK];
+            let mut sd = 0i32;
+            for n in 0..2usize {
+                let mut cur = load256(qs, n * 32);
+                for k in 0..4usize {
+                    let q2 = _mm256_and_si256(cur, mask_03);
+                    let q8v = load256(q8b, n * 128 + k * 32);
+                    let sum32 = _mm256_dpbusd_avx_epi32(zero, q2, q8v);
+                    let iprod_lo = hadd_i32_xmm(_mm256_castsi256_si128(sum32));
+                    let iprod_hi = hadd_i32_xmm(_mm256_extracti128_si256::<1>(sum32));
+                    let is0 = 8 * n + 2 * k;
+                    sd += (scales[is0] & 0xF) as i32 * iprod_lo
+                        + (scales[is0 + 1] & 0xF) as i32 * iprod_hi;
+                    cur = _mm256_srli_epi16(cur, 2);
+                }
+            }
             let mut sm = 0i32;
             for is in 0..16usize {
                 sm += (scales[is] >> 4) as i32 * q8.bsums16[b * 16 + is];
@@ -316,6 +372,57 @@ pub(super) unsafe fn vec_dot_q2k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize,
                     let a = load256(q8b, c * 32);
                     let prod = _mm256_maddubs_epi16(f, a);
                     let sum32 = _mm256_madd_epi16(prod, ones);
+                    let iprod_lo = hadd_i32_xmm(_mm256_castsi256_si128(sum32));
+                    let iprod_hi = hadd_i32_xmm(_mm256_extracti128_si256::<1>(sum32));
+                    sd += sc_arr[b * 16 + 2 * c] * iprod_lo + sc_arr[b * 16 + 2 * c + 1] * iprod_hi;
+                }
+                let mut sm = 0i32;
+                for is in 0..16usize {
+                    sm += min_arr[b * 16 + is] * q8.bsums16[b * 16 + is];
+                }
+                sumf += q8.d[b] * (d_arr[b] * sd as f32 - dmin_arr[b] * sm as f32);
+            }
+            out[r] = sumf;
+        }
+    }
+}
+
+/// 256-bit AVX-VNNI Q2_K batch: same decode-once flat buffer as [`vec_dot_q2k_batch_avx2`],
+/// replacing `maddubs`+`madd` with `_mm256_dpbusd_avx_epi32`.
+///
+/// # Safety
+/// The CPU must have AVX2 and AVX-VNNI. No length is the caller's duty: every load is inside a
+/// range-checked sub-slice (of the weight row, the activation's codes or a buffer built here), and
+/// the other fields are indexed with checks. The load widths rest on the `const` assertions at the
+/// top of this file.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avxvnni")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) unsafe fn vec_dot_q2k_batch_avxvnni(
+    row: &[u8],
+    q8s: &[Q8],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let m = q8s.len();
+    let nb = in_f / Q2K_QK;
+    let zero = _mm256_setzero_si256();
+    let (d_arr, dmin_arr, sc_arr, min_arr, q2_flat) = q2k_decode_row(row, nb);
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for r in 0..m {
+            let q8 = &q8s[r];
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let mut sd = 0i32;
+                let flat = &q2_flat[b * Q2K_QK..b * Q2K_QK + Q2K_QK];
+                let q8b = &q8.qs[b * Q2K_QK..b * Q2K_QK + Q2K_QK];
+                for c in 0..8usize {
+                    let f = load256(flat, c * 32);
+                    let a = load256(q8b, c * 32);
+                    let sum32 = _mm256_dpbusd_avx_epi32(zero, f, a);
                     let iprod_lo = hadd_i32_xmm(_mm256_castsi256_si128(sum32));
                     let iprod_hi = hadd_i32_xmm(_mm256_extracti128_si256::<1>(sum32));
                     sd += sc_arr[b * 16 + 2 * c] * iprod_lo + sc_arr[b * 16 + 2 * c + 1] * iprod_hi;
@@ -513,6 +620,10 @@ pub fn vec_dot_q2k_batch<const CAPPED: bool>(row: &[u8], q8s: &[Q8], in_f: usize
         if crate::simd::avx512::<CAPPED>() {
             // SAFETY: the check licenses AVX-512BW; lengths as on the VNNI arm.
             return unsafe { vec_dot_q2k_batch_avx512bw(row, q8s, in_f, out) };
+        }
+        if crate::simd::avxvnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX2 and AVX-VNNI; lengths as on the arms above.
+            return unsafe { vec_dot_q2k_batch_avxvnni(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAPPED>() {
             // SAFETY: the check licenses AVX2; lengths as on the arms above.

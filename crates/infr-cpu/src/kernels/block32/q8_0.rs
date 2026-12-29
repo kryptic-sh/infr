@@ -120,6 +120,10 @@ pub fn vec_dot_q8_0_32_batch<const CAPPED: bool>(
             // SAFETY: the check licenses AVX-512BW; lengths as on the first arm.
             return unsafe { vec_dot_q8_0_32_batch_avx512bw(row, q8s, in_f, out) };
         }
+        if crate::simd::avxvnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX2 and AVX-VNNI; lengths as on the first arm.
+            return unsafe { vec_dot_q8_0_32_batch_avxvnni(row, q8s, in_f, out) };
+        }
         if crate::simd::avx2::<CAPPED>() {
             // SAFETY: the check licenses AVX2; lengths as on the first arm.
             return unsafe { vec_dot_q8_0_32_batch_avx2(row, q8s, in_f, out) };
@@ -211,6 +215,59 @@ pub(in crate::kernels) unsafe fn vec_dot_q8_0_32_batch_avx2(
                 let prod = _mm256_maddubs_epi16(qw_abs, qx_signed);
                 let sum32 = _mm256_madd_epi16(prod, ones);
                 let iprod = hadd_i32_ymm(sum32);
+                sumf += d_arr[b] * q8.d[b] * iprod as f32;
+            }
+            out[r] = sumf;
+        }
+    }
+}
+
+/// 256-bit AVX-VNNI kernel for `vec_dot_q8_0_32_batch`: biases signed weight bytes by `+128`
+/// (`xor 0x80`) into `u8`, runs `_mm256_dpbusd_avx_epi32`, and subtracts `128 * q8.bsum[b]`.
+/// Exact for all `qw, q8 ∈ i8::MIN..=i8::MAX`, including `(-128, -128)`.
+///
+/// # Safety
+/// The CPU must have AVX2 and AVX-VNNI. No length is the caller's duty: `assert_q8x32_batch_bounds`
+/// runs before the first load and bounds the row, every activation (including `bsum`) and `out`;
+/// the load widths and the offset into each weight block rest on the assertions on `Q8_0_QK` and
+/// `Q8_0_BYTES` at the top of this file.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avxvnni")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(in crate::kernels) unsafe fn vec_dot_q8_0_32_batch_avxvnni(
+    row: &[u8],
+    q8s: &[Q8x32],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let nb = in_f / Q8_0_QK;
+    let bpr = Q8_0_BYTES;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q8_0_32_batch_avxvnni",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(Q8_0_QK),
+        true,
+        out,
+    );
+    let bias = _mm256_set1_epi8(-128i8);
+    let zero = _mm256_setzero_si256();
+    let mut d_arr = vec![0f32; nb];
+    for b in 0..nb {
+        d_arr[b] = rdf16(&row[b * bpr + Q8_0_D..b * bpr + Q8_0_D + 2]);
+    }
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let qw_u8 = _mm256_xor_si256(load256(row, b * bpr + 2), bias);
+                let q8v = load256(&q8.qs, b * Q8_0_QK);
+                let sum32 = _mm256_dpbusd_avx_epi32(zero, qw_u8, q8v);
+                let iprod = hadd_i32_ymm(sum32) - 128 * q8.bsum[b];
                 sumf += d_arr[b] * q8.d[b] * iprod as f32;
             }
             out[r] = sumf;

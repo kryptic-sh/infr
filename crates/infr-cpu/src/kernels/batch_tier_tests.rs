@@ -33,6 +33,8 @@ type Batch = fn(&[u8], usize, &[Q8], usize, &mut [f32]);
 enum Host {
     Scalar,
     Avx2,
+    /// AVX2 + 256-bit AVX-VNNI without AVX-512.
+    AvxVnni,
     /// AVX-512BW without VNNI.
     Avx512bw,
     Vnni,
@@ -44,6 +46,9 @@ impl Host {
         match self {
             Self::Scalar => true,
             Self::Avx2 => is_x86_feature_detected!("avx2"),
+            Self::AvxVnni => {
+                is_x86_feature_detected!("avx2") && is_x86_feature_detected!("avxvnni")
+            }
             Self::Avx512bw => is_x86_feature_detected!("avx512bw"),
             Self::Vnni => {
                 is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512vnni")
@@ -166,6 +171,13 @@ fn pairings() -> Vec<Pairing> {
         ),
         (
             DType::Q4K,
+            AvxVnni,
+            "batch",
+            dot!(vec_dot_q4k_avxvnni),
+            per_row!(at SimdTier::Avx2 => SimdTier::Avx2, vec_dot_q4k_batch),
+        ),
+        (
+            DType::Q4K,
             Avx512bw,
             "batch",
             dot!(vec_dot_q4k_avx512bw),
@@ -213,6 +225,13 @@ fn pairings() -> Vec<Pairing> {
             dot!(vec_dot_q5k_avx2),
             per_row!(vec_dot_q5k_batch_avx2),
         ),
+        (
+            DType::Q5K,
+            AvxVnni,
+            "batch",
+            dot!(vec_dot_q5k_avxvnni),
+            per_row!(vec_dot_q5k_batch_avxvnni),
+        ),
         // No VNNI form: both AVX-512 hosts run this one.
         (
             DType::Q5K,
@@ -233,6 +252,13 @@ fn pairings() -> Vec<Pairing> {
             Avx2,
             "batch",
             dot!(vec_dot_q6k_avx2),
+            per_row!(at SimdTier::Avx2 => SimdTier::Avx2, vec_dot_q6k_batch),
+        ),
+        (
+            DType::Q6K,
+            AvxVnni,
+            "batch",
+            dot!(vec_dot_q6k_avxvnni),
             per_row!(at SimdTier::Avx2 => SimdTier::Avx2, vec_dot_q6k_batch),
         ),
         // No AVX-512BW batch form: without VNNI the batch drops to AVX2.
@@ -266,6 +292,13 @@ fn pairings() -> Vec<Pairing> {
         ),
         (
             DType::Q2K,
+            AvxVnni,
+            "batch",
+            dot!(vec_dot_q2k_avxvnni),
+            per_row!(vec_dot_q2k_batch_avxvnni),
+        ),
+        (
+            DType::Q2K,
             Avx512bw,
             "batch",
             dot!(vec_dot_q2k_avx512bw),
@@ -291,6 +324,13 @@ fn pairings() -> Vec<Pairing> {
             "batch",
             dot!(vec_dot_q3k_avx2),
             per_row!(vec_dot_q3k_batch_avx2),
+        ),
+        (
+            DType::Q3K,
+            AvxVnni,
+            "batch",
+            dot!(vec_dot_q3k_avxvnni),
+            per_row!(vec_dot_q3k_batch_avxvnni),
         ),
         (
             DType::Q3K,
@@ -320,6 +360,13 @@ fn pairings() -> Vec<Pairing> {
             dot!(vec_dot_q8_0_avx2),
             per_row!(at SimdTier::Avx2 => SimdTier::Avx2, vec_dot_q8_0_batch),
         ),
+        (
+            DType::Q8_0,
+            AvxVnni,
+            "batch",
+            dot!(vec_dot_q8_0_avxvnni),
+            per_row!(at SimdTier::Avx2 => SimdTier::Avx2, vec_dot_q8_0_batch),
+        ),
         // No VNNI form: both AVX-512 hosts run this one.
         (
             DType::Q8_0,
@@ -341,6 +388,13 @@ fn pairings() -> Vec<Pairing> {
             "batch",
             dot!(vec_dot_iq4xs_avx2),
             per_row!(vec_dot_iq4xs_batch_avx2),
+        ),
+        (
+            DType::Iq4Xs,
+            AvxVnni,
+            "batch",
+            dot!(vec_dot_iq4xs_avxvnni),
+            per_row!(vec_dot_iq4xs_batch_avxvnni),
         ),
         // No AVX-512BW batch form: without VNNI the batch drops to AVX2.
         (

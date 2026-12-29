@@ -31,6 +31,10 @@ pub fn vec_dot_q4_0_32_batch<const CAPPED: bool>(
             // `Q4_0_QK` at the top of this file.
             return unsafe { vec_dot_q4_0_32_batch_vnni(row, q8s, in_f, out) };
         }
+        if crate::simd::avxvnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX2 and AVX-VNNI; lengths as on the first arm.
+            return unsafe { vec_dot_q4_0_32_batch_avxvnni(row, q8s, in_f, out) };
+        }
         if crate::simd::avx2::<CAPPED>() {
             // SAFETY: the check licenses AVX2; lengths as on the first arm.
             return unsafe { vec_dot_q4_0_32_batch_avx2(row, q8s, in_f, out) };
@@ -111,6 +115,54 @@ pub(in crate::kernels) unsafe fn vec_dot_q4_0_32_batch_avx2(
                 let q8v = load256(&q8.qs, b * Q4_0_QK);
                 let prod = _mm256_maddubs_epi16(code, q8v);
                 let sum32 = _mm256_madd_epi16(prod, ones);
+                let iprod = hadd_i32_ymm(sum32);
+                sumf += d_arr[b] * q8.d[b] * (iprod as f32 - 8.0 * q8.bsum[b] as f32);
+            }
+            out[r] = sumf;
+        }
+    }
+}
+
+/// 256-bit AVX-VNNI kernel for `vec_dot_q4_0_32_batch`: replaces the AVX2 `maddubs`+`madd` pair
+/// with `_mm256_dpbusd_avx_epi32`.
+///
+/// # Safety
+/// The CPU must have AVX2 and AVX-VNNI. No length is the caller's duty: `assert_q8x32_batch_bounds`
+/// runs before the first load and bounds the row, every activation and `out`; the decoded codes
+/// are allocated for this call's blocks. The load widths rest on the assertion on `Q4_0_QK` at the
+/// top of this file.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avxvnni")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(in crate::kernels) unsafe fn vec_dot_q4_0_32_batch_avxvnni(
+    row: &[u8],
+    q8s: &[Q8x32],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let nb = in_f / Q4_0_QK;
+    let bpr = Q4_0_BYTES;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q4_0_32_batch_avxvnni",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(Q4_0_QK),
+        true,
+        out,
+    );
+    let zero = _mm256_setzero_si256();
+    let (flat, d_arr) = q4_0_expand_codes(row, nb, bpr);
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let code = load256(&flat, b * Q4_0_QK);
+                let q8v = load256(&q8.qs, b * Q4_0_QK);
+                let sum32 = _mm256_dpbusd_avx_epi32(zero, code, q8v);
                 let iprod = hadd_i32_ymm(sum32);
                 sumf += d_arr[b] * q8.d[b] * (iprod as f32 - 8.0 * q8.bsum[b] as f32);
             }

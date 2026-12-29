@@ -35,6 +35,10 @@ pub fn vec_dot_iq4xs<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f3
             // SAFETY: the check licenses AVX-512BW; lengths as on the arm above.
             return unsafe { vec_dot_iq4xs_avx512bw(row, q8, in_f) };
         }
+        if crate::simd::avxvnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX2 and AVX-VNNI; lengths as on the arm above.
+            return unsafe { vec_dot_iq4xs_avxvnni(row, q8, in_f) };
+        }
         if crate::simd::avx2::<CAPPED>() {
             // SAFETY: the check licenses AVX2; lengths as on the arm above.
             return unsafe { vec_dot_iq4xs_avx2(row, q8, in_f) };
@@ -145,6 +149,60 @@ pub(super) unsafe fn vec_dot_iq4xs_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32
                 let a_signed = _mm256_sign_epi8(a, w);
                 let prod = _mm256_maddubs_epi16(w_abs, a_signed);
                 let sum32 = _mm256_madd_epi16(prod, ones_i16);
+                let dot = hadd_i32_ymm(sum32);
+                isum += iq4xs_ls_minus_32(scales_h, scales_l, ib) * dot;
+            }
+            sumf += d * q8.d[b] * isum as f32;
+        }
+    }
+    sumf
+}
+
+/// 256-bit AVX-VNNI kernel for `vec_dot_iq4xs`: uses `dpbusd(abs(a), sign(w, a))` so `a` may hit
+/// `i8::MIN` (`abs(a) = 128u8` is exact and `sign(w, a) = -w` never wraps because every
+/// `KVALUES_IQ4NL` entry satisfies `|w| <= 127`).
+///
+/// # Safety
+/// The CPU must have AVX2 and AVX-VNNI. No length is the caller's duty: every load is inside a
+/// range-checked sub-slice (of the weight row or the activation's codes) or the fixed codebook,
+/// and the other fields are indexed with checks. The load widths rest on the `const` assertions at
+/// the top of this file, the codebook's on the one on `KVALUES_IQ4NL` in `fp4.rs`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avxvnni")]
+#[inline]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) unsafe fn vec_dot_iq4xs_avxvnni(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+    use std::arch::x86_64::*;
+    let nb = in_f / IQ4XS_QK;
+    let mut sumf = 0f32;
+    let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
+    let zero = _mm256_setzero_si256();
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
+    // CPU features of the functions it calls.
+    unsafe {
+        let table = _mm256_broadcastsi128_si256(load128(&KVALUES_IQ4NL, 0));
+        for b in 0..nb {
+            let blk = &row[b * IQ4XS_BYTES..b * IQ4XS_BYTES + IQ4XS_BYTES];
+            let d = rdf16(&blk[IQ4XS_D..IQ4XS_D + 2]);
+            let scales_h = u16::from_le_bytes([blk[2], blk[3]]);
+            let scales_l = &blk[4..8];
+            let qs = &blk[8..IQ4XS_BYTES];
+            let q8b = &q8.qs[b * IQ4XS_QK..b * IQ4XS_QK + IQ4XS_QK];
+            let mut isum = 0i32;
+            for ib in 0..8usize {
+                let codes16 = load128(qs, ib * 16);
+                let lo =
+                    _mm256_castsi128_si256(_mm_and_si128(codes16, _mm256_castsi256_si128(mask_0f)));
+                let hi = _mm256_castsi128_si256(_mm_and_si128(
+                    _mm_srli_epi16(codes16, 4),
+                    _mm256_castsi256_si128(mask_0f),
+                ));
+                let codes = _mm256_inserti128_si256::<1>(lo, _mm256_castsi256_si128(hi));
+                let w = _mm256_shuffle_epi8(table, codes);
+                let a = load256(q8b, ib * 32);
+                let a_abs = _mm256_abs_epi8(a);
+                let w_signed = _mm256_sign_epi8(w, a);
+                let sum32 = _mm256_dpbusd_avx_epi32(zero, a_abs, w_signed);
                 let dot = hadd_i32_ymm(sum32);
                 isum += iq4xs_ls_minus_32(scales_h, scales_l, ib) * dot;
             }
@@ -328,6 +386,10 @@ pub fn vec_dot_iq4xs_batch<const CAPPED: bool>(
             // of this file, the codebook's on the one on `KVALUES_IQ4NL` in `fp4.rs`.
             return unsafe { vec_dot_iq4xs_batch_vnni(row, q8s, in_f, out) };
         }
+        if crate::simd::avxvnni::<CAPPED>() {
+            // SAFETY: the check licenses AVX2 and AVX-VNNI; lengths as on the arm above.
+            return unsafe { vec_dot_iq4xs_batch_avxvnni(row, q8s, in_f, out) };
+        }
         if crate::simd::avx2::<CAPPED>() {
             // SAFETY: the check licenses AVX2; lengths as on the arm above.
             return unsafe { vec_dot_iq4xs_batch_avx2(row, q8s, in_f, out) };
@@ -479,6 +541,56 @@ pub(super) unsafe fn vec_dot_iq4xs_batch_avx2(
                     let a_signed = _mm256_sign_epi8(a, w);
                     let prod = _mm256_maddubs_epi16(w_abs, a_signed);
                     let sum32 = _mm256_madd_epi16(prod, ones_i16);
+                    let dot = hadd_i32_ymm(sum32);
+                    isum += ls_arr[b * 8 + ib] * dot;
+                }
+                sumf += d_arr[b] * q8.d[b] * isum as f32;
+            }
+            out[r] = sumf;
+        }
+    }
+}
+
+/// 256-bit AVX-VNNI batch kernel for IQ4_XS: expands the weight row once via
+/// [`iq4xs_decode_row_avx2`], then per token uses `dpbusd(abs(a), sign(w, a))` (exact even for
+/// `a == i8::MIN` since every `KVALUES_IQ4NL` entry has `|w| <= 127`).
+///
+/// # Safety
+/// The CPU must have AVX2 and AVX-VNNI. No length is the caller's duty: the row's blocks and the
+/// activation's codes are cut with checked slicing, and the decoded codes are allocated here at
+/// `IQ4XS_QK` a block and loaded inside their block. The load widths rest on the `const`
+/// assertions at the top of this file, the codebook's on the one on `KVALUES_IQ4NL` in `fp4.rs`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avxvnni")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) unsafe fn vec_dot_iq4xs_batch_avxvnni(
+    row: &[u8],
+    q8s: &[Q8],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let m = q8s.len();
+    let nb = in_f / IQ4XS_QK;
+    let zero = _mm256_setzero_si256();
+    // SAFETY: `iq4xs_decode_row_avx2` checks each block slice of `row` and allocates `w_flat` at
+    // `nb * IQ4XS_QK`. Every subsequent load is inside block `b` of `w_flat` or of the activation's
+    // codes; the widths rest on the assertions on `IQ4XS_QK` above. The CPU features the calls
+    // need are among this fn's.
+    unsafe {
+        let (d_arr, ls_arr, w_flat) = iq4xs_decode_row_avx2(row, nb);
+        for r in 0..m {
+            let q8 = &q8s[r];
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let q8b = &q8.qs[b * IQ4XS_QK..b * IQ4XS_QK + IQ4XS_QK];
+                let mut isum = 0i32;
+                for ib in 0..8usize {
+                    let w = load256(&w_flat, b * IQ4XS_QK + ib * 32);
+                    let a = load256(q8b, ib * 32);
+                    let a_abs = _mm256_abs_epi8(a);
+                    let w_signed = _mm256_sign_epi8(w, a);
+                    let sum32 = _mm256_dpbusd_avx_epi32(zero, a_abs, w_signed);
                     let dot = hadd_i32_ymm(sum32);
                     isum += ls_arr[b * 8 + ib] * dot;
                 }

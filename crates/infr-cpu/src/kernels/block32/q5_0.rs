@@ -113,6 +113,50 @@ pub(in crate::kernels) unsafe fn vec_dot_q5_0_32_dec_avx2(
     }
 }
 
+/// The 256-bit AVX-VNNI per-token dots of [`vec_dot_q5_0_32_batch`] over a row
+/// [`q5_0_expand_codes`] decoded.
+///
+/// # Safety
+/// The CPU must have `avx2,avxvnni`, and `dec` must be a whole decoded row.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avxvnni")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(in crate::kernels) unsafe fn vec_dot_q5_0_32_dec_avxvnni(
+    dec: &rows::Q5_0Dec,
+    q8s: &[Q8x32],
+    out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let nb = dec.nb();
+    assert_q8x32_batch_bounds(
+        "vec_dot_q5_0_32_dec_avxvnni",
+        &[],
+        0,
+        q8s,
+        nb.saturating_mul(Q5_0_QK),
+        true,
+        out,
+    );
+    let zero = _mm256_setzero_si256();
+    let (flat, d_arr) = (&dec.codes, &dec.d);
+    // SAFETY: `dec.nb()` checked the decoded row and `assert_q8x32_batch_bounds` every activation
+    // for its blocks, so each load is inside them; the widths rest on the assertion on `Q5_0_QK` in
+    // this file. The CPU features the calls need are among this fn's.
+    unsafe {
+        for (r, q8) in q8s.iter().enumerate() {
+            let mut sumf = 0f32;
+            for b in 0..nb {
+                let code = load256(flat, b * Q5_0_QK);
+                let q8v = load256(&q8.qs, b * Q5_0_QK);
+                let sum32 = _mm256_dpbusd_avx_epi32(zero, code, q8v);
+                let iprod = hadd_i32_ymm(sum32);
+                sumf += d_arr[b] * q8.d[b] * (iprod as f32 - 16.0 * q8.bsum[b] as f32);
+            }
+            out[r] = sumf;
+        }
+    }
+}
+
 /// The AVX-512 VNNI per-token dots of [`vec_dot_q5_0_32_batch`] over a row
 /// [`q5_0_expand_codes`] decoded.
 ///

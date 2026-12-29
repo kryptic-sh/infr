@@ -193,6 +193,10 @@ impl<const CAPPED: bool> RowDots for Q8_0Rows<CAPPED> {
             // assertions on `Q8_0_QK` in `q8_0.rs`.
             return unsafe { vec_dot_q8_0_dec_avx512bw(dec, acts, out) };
         }
+        if simd::avxvnni::<CAPPED>() {
+            // SAFETY: as above, for AVX2 and AVX-VNNI.
+            return unsafe { vec_dot_q8_0_dec_avxvnni(dec, acts, out) };
+        }
         if simd::avx2::<CAPPED>() {
             // SAFETY: as above, for AVX2.
             return unsafe { vec_dot_q8_0_dec_avx2(dec, acts, out) };
@@ -245,6 +249,10 @@ impl<const CAPPED: bool> RowDots for Q4kRows<CAPPED> {
         if simd::avx512::<CAPPED>() {
             // SAFETY: as on the VNNI arm, for AVX-512BW.
             return unsafe { vec_dot_q4k_dec_avx512bw(dec, acts, out) };
+        }
+        if simd::avxvnni::<CAPPED>() {
+            // SAFETY: as on the VNNI arm, for AVX2 and AVX-VNNI.
+            return unsafe { vec_dot_q4k_dec_avxvnni(dec, acts, out) };
         }
         if simd::avx2::<CAPPED>() {
             // SAFETY: as on the VNNI arm, for AVX2.
@@ -300,6 +308,10 @@ impl<const CAPPED: bool> RowDots for Q6kRows<CAPPED> {
             // assertions on `Q6K_QK` in `q6k.rs`.
             return unsafe { vec_dot_q6k_dec_vnni(dec, acts, out) };
         }
+        if simd::avxvnni::<CAPPED>() {
+            // SAFETY: as on the arm above, for AVX2 and AVX-VNNI.
+            return unsafe { vec_dot_q6k_dec_avxvnni(dec, acts, out) };
+        }
         if simd::avx2::<CAPPED>() {
             // SAFETY: as on the arm above, for AVX2.
             return unsafe { vec_dot_q6k_dec_avx2(dec, acts, out) };
@@ -343,6 +355,10 @@ impl<const CAPPED: bool> RowDots for Q5_0Rows<CAPPED> {
             // `check_q8x32` every activation field the dot reads. The load widths rest on the
             // assertion on `Q5_0_QK` in `block32/q5_0.rs`.
             return unsafe { vec_dot_q5_0_32_dec_vnni(dec, acts, out) };
+        }
+        if simd::avxvnni::<CAPPED>() {
+            // SAFETY: as on the arm above, for AVX2 and AVX-VNNI.
+            return unsafe { vec_dot_q5_0_32_dec_avxvnni(dec, acts, out) };
         }
         if simd::avx2::<CAPPED>() {
             // SAFETY: as on the arm above, for AVX2.

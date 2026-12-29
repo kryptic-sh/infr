@@ -55,6 +55,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan block-sparse `Op::TopkMask`, `Op::LightningIndexerCand`, and paged
+  MoE hash routing** — extended `topk_mask` and fused `lightning_indexer_mask`
+  with `block_ratio > 1` and `select_tail`, added two-stage
+  `lightning_indexer_cand_dst` / `lightning_indexer_cand_src` shaders (exact
+  bit-for-bit parity vs CPU), and wired `expert_ids` hash routing in paged MoE.
 - **Vulkan `Op::Silu`, `Op::PleGate`, and hyper-connection shaders** — added
   coalesced `vec4` / subgroup-reduced Vulkan shaders (`silu`, `ple_gate` across
   all `(copysign, hc_scale, valid)` flags, `hyper_pre_gated`,

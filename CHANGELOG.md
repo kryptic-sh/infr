@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::Op::GaussianTopk`, `Op::MatchMagnitude`, and `Op::AltupPredict`
+  added** for Google `gemma3n`; Vulkan and Metal explicitly refuse all three
+  until Stage 2 GPU shaders land.
 - **`infr_core::Op::Xielu` added** for Swiss AI `apertus` (softplus-parameterized
   xIELU activation using deterministic `infr_core::math::expm1`); Vulkan and
   Metal explicitly refuse `Op::Xielu` until GPU shaders land.
@@ -58,6 +61,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Google Gemma 3n (`gemma3n`) on CPU** — added `Op::GaussianTopk`,
+  `Op::MatchMagnitude`, `Op::AltupPredict`, and CPU reference support for
+  `gemma3n` (AltUp 4-stream widening/predict/correct/unembed, LAUREL low-rank
+  residual, per-layer token/model input embeddings on inactive streams,
+  leading-layer Gaussian top-k FFN sparsity, SWA pattern 5 with dual-RoPE and
+  weightless per-head V-norm, KV sharing past layer 20, and final logit softcap
+  `30.0`), verified against `llama.cpp` synthetic fixtures; non-CPU backends
+  are explicitly refused pending Stage 2 GPU shaders.
 - **Swiss AI Apertus (`apertus`) on CPU** — added `Op::Xielu` and CPU reference
   support for `apertus` (scalar or per-layer `xielu.{alpha_n,alpha_p,beta,eps}`,
   per-head pre-RoPE Q/K RMSNorm + full-head NEOX RoPE, optional

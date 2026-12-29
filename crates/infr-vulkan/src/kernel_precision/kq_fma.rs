@@ -124,7 +124,17 @@ pub(super) fn kq_fma_cases() -> Vec<KqFmaCase> {
     // Q8_0.
     let real = [(128, 33, 1152, 256, 0, 1), (128, 180, 1152, 256, 0, 1)];
     for (dtypes, shapes) in [
-        (&[DType::Q4K, DType::Q6K][..], &superblocks[..]),
+        (
+            &[
+                DType::Q4K,
+                DType::Q5K,
+                DType::Q6K,
+                DType::Q3K,
+                DType::Q2K,
+                DType::Iq4Xs,
+            ][..],
+            &superblocks[..],
+        ),
         (
             &[
                 DType::Q4_0,

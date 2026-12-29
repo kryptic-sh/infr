@@ -1135,7 +1135,11 @@ fn kq_fma_gemm_streamed_matches_resident_and_repeats() {
     let mut ran = 0;
     for (dt, block) in [
         (Q4K, 256),
+        (Q5K, 256),
         (Q6K, 256),
+        (Q3K, 256),
+        (Q2K, 256),
+        (Iq4Xs, 256),
         (Q4_0, 32),
         (Q5_0, 32),
         (Q8_0, 32),

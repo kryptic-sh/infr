@@ -225,9 +225,13 @@ mod kq_fma_gate_tests {
 
     /// The formats the fp32 quantized-weight tile has a build for, with the k block each one's
     /// inner width and weight offset must be multiples of.
-    const BLOCKS: [(DType, usize); 8] = [
+    const BLOCKS: [(DType, usize); 12] = [
         (DType::Q4K, 256),
+        (DType::Q5K, 256),
         (DType::Q6K, 256),
+        (DType::Q3K, 256),
+        (DType::Q2K, 256),
+        (DType::Iq4Xs, 256),
         (DType::Q4_0, 32),
         (DType::Q5_0, 32),
         (DType::Q8_0, 32),
@@ -266,7 +270,13 @@ mod kq_fma_gate_tests {
                 assert_eq!(covers(dt, 4 * 256, v), v % block == 0, "{dt:?} w_off={v}");
             }
         }
-        for dt in [DType::Q5K, DType::Q3K, DType::Q2K, DType::Iq4Xs, DType::F32] {
+        for dt in [
+            DType::Mxfp4,
+            DType::Q2_0,
+            DType::Iq2S,
+            DType::Iq3S,
+            DType::F32,
+        ] {
             assert!(!covers(dt, 4 * 256, 0), "{dt:?} has no build");
         }
     }

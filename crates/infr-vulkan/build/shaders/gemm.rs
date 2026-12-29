@@ -46,6 +46,46 @@ pub(super) const KQ_FMA: &[Entry] = &[
     ),
     (
         "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5k_t64",
+        &["-DFMT_Q5K", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5k_t128",
+        &["-DFMT_Q5K", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q3k_t64",
+        &["-DFMT_Q3K", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q3k_t128",
+        &["-DFMT_Q3K", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q2k_t64",
+        &["-DFMT_Q2K", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q2k_t128",
+        &["-DFMT_Q2K", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_iq4_xs_t64",
+        &["-DFMT_IQ4XS", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_iq4_xs_t128",
+        &["-DFMT_IQ4XS", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
         "native_gemm_kq_fma_q5_0_t64",
         &["-DFMT_Q5_0", "-DBN=64"],
     ),

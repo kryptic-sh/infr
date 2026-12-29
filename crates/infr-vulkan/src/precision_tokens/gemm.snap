@@ -782,10 +782,18 @@ native_gemm_kq_fma_iq4_nl_t64
   1 const QS=2u
   1 const THREADS=256u
 
+native_gemm_kq_fma_iq4_xs_t128
+native_gemm_kq_fma_iq4_xs_t64
+native_gemm_kq_fma_q2k_t128
+native_gemm_kq_fma_q2k_t64
+native_gemm_kq_fma_q3k_t128
+native_gemm_kq_fma_q3k_t64
 native_gemm_kq_fma_q4_0_t128
 native_gemm_kq_fma_q4_0_t64
 native_gemm_kq_fma_q4k_t128
 native_gemm_kq_fma_q4k_t64
+native_gemm_kq_fma_q5k_t128
+native_gemm_kq_fma_q5k_t64
 native_gemm_kq_fma_q6k_t128
 native_gemm_kq_fma_q6k_t64
   2 call unpackHalf2x16

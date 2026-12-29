@@ -987,7 +987,11 @@ fn kq_fma_shared_matches_shader() {
     for (dtype, fmt) in [
         (Q4_0, "Q4_0"),
         (Q4K, "Q4K"),
+        (Q5K, "Q5K"),
         (Q6K, "Q6K"),
+        (Q3K, "Q3K"),
+        (Q2K, "Q2K"),
+        (Iq4Xs, "IQ4XS"),
         (Q5_0, "Q5_0"),
         (Q8_0, "Q8_0"),
         (Q4_1, "Q4_1"),

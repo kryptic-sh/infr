@@ -204,6 +204,14 @@ pub fn native_gemm_kq_fma_spv(
         (Q4K, 128) => spv!("native_gemm_kq_fma_q4k_t128"),
         (Q6K, 64) => spv!("native_gemm_kq_fma_q6k_t64"),
         (Q6K, 128) => spv!("native_gemm_kq_fma_q6k_t128"),
+        (Q5K, 64) => spv!("native_gemm_kq_fma_q5k_t64"),
+        (Q5K, 128) => spv!("native_gemm_kq_fma_q5k_t128"),
+        (Q3K, 64) => spv!("native_gemm_kq_fma_q3k_t64"),
+        (Q3K, 128) => spv!("native_gemm_kq_fma_q3k_t128"),
+        (Q2K, 64) => spv!("native_gemm_kq_fma_q2k_t64"),
+        (Q2K, 128) => spv!("native_gemm_kq_fma_q2k_t128"),
+        (Iq4Xs, 64) => spv!("native_gemm_kq_fma_iq4_xs_t64"),
+        (Iq4Xs, 128) => spv!("native_gemm_kq_fma_iq4_xs_t128"),
         (Q5_0, 64) => spv!("native_gemm_kq_fma_q5_0_t64"),
         (Q5_0, 128) => spv!("native_gemm_kq_fma_q5_0_t128"),
         (Q8_0, 64) => spv!("native_gemm_kq_fma_q8_0_t64"),
@@ -231,7 +239,7 @@ pub fn native_gemm_kq_fma_supported(dtype: infr_core::DType) -> bool {
 pub fn native_gemm_kq_fma_block(dtype: infr_core::DType) -> Option<usize> {
     use infr_core::DType::*;
     match dtype {
-        Q4K | Q6K => Some(256),
+        Q4K | Q5K | Q6K | Q3K | Q2K | Iq4Xs => Some(256),
         Q4_0 | Q5_0 | Q8_0 | Q4_1 | Q5_1 | Iq4Nl => Some(KQ_FMA_BK),
         _ => None,
     }

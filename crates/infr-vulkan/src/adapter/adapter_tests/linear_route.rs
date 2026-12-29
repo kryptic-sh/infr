@@ -219,10 +219,14 @@ fn quant_coopmat_off_sends_quantized_weights_to_the_non_coopmat_tier() {
     let kq = Some(NcGemm::KqFma { bn: 64, splits: 1 });
     for (dt, off) in [
         (DType::Q4K, kq),
+        (DType::Q5K, kq),
         (DType::Q6K, kq),
+        (DType::Q3K, kq),
+        (DType::Q2K, kq),
+        (DType::Iq4Xs, kq),
         (DType::Q4_0, kq),
         (DType::Q8_0, kq),
-        (DType::Q5K, Some(NcGemm::Mmq)),
+        (DType::Mxfp4, Some(NcGemm::Mmq)),
     ] {
         assert_eq!(
             coopmat_switch_choice(dt, true, true, true),
@@ -256,9 +260,9 @@ fn quant_coopmat_off_sends_quantized_weights_to_the_non_coopmat_tier() {
 }
 
 /// `gemm.kq_fma` may be chosen only when the whole prefill is f32: a graph of Q4_K Linears the
-/// fp32 tile covers takes the tile; the same graph with one Q5_K Linear the tile cannot cover
+/// fp32 tile covers takes the tile; the same graph with one MXFP4 Linear the tile cannot cover
 /// (it falls to the int8 `mmq` tile) takes the int8 `mmq` for every Linear instead, the Q4_K
-/// ones included. On a device without the packed int8 dot that Q5_K Linear has no int8 arm, so
+/// ones included. On a device without the packed int8 dot that MXFP4 Linear has no int8 arm, so
 /// the phase stays f32 and the Q4_K Linears keep the tile.
 #[test]
 fn the_fp32_kq_tile_is_chosen_only_into_an_f32_prefill() {
@@ -275,16 +279,16 @@ fn the_fp32_kq_tile_is_chosen_only_into_an_f32_prefill() {
         nc_gemm_choice(t, &covered, DType::Q4K, true, 32, 1024, 1024, 0),
         Some(NcGemm::KqFma { .. })
     ));
-    // Q5_K has no fp32 tile, so it takes the int8 `mmq` tile. The Q4_K Linear beside it must
+    // MXFP4 has no fp32 tile, so it takes the int8 `mmq` tile. The Q4_K Linear beside it must
     // not take the fp32 tile into the same phase.
-    let mixed = prefill_graph(&[(DType::Q4K, 32, 1024, 1024), (DType::Q5K, 32, 1280, 1280)]);
+    let mixed = prefill_graph(&[(DType::Q4K, 32, 1024, 1024), (DType::Mxfp4, 32, 1280, 1280)]);
     assert!(!prefill_is_f32_only(t, &mixed));
     assert_eq!(
         nc_gemm_choice(t, &mixed, DType::Q4K, true, 32, 1024, 1024, 0),
         Some(NcGemm::Mmq)
     );
     assert_eq!(
-        nc_gemm_choice(t, &mixed, DType::Q5K, true, 32, 1280, 1280, 0),
+        nc_gemm_choice(t, &mixed, DType::Mxfp4, true, 32, 1280, 1280, 0),
         Some(NcGemm::Mmq)
     );
     // The Q1 formats have dense dp4a mmq builds without a MoE mmq gate (`Q1_0`, `PQ1_0`,
@@ -304,7 +308,7 @@ fn the_fp32_kq_tile_is_chosen_only_into_an_f32_prefill() {
             "{dt:?} mixed Q1 phase"
         );
     }
-    // Without the packed int8 dot Q5_K has no int8 arm: the phase is f32 and the tile stays.
+    // Without the packed int8 dot MXFP4 has no int8 arm: the phase is f32 and the tile stays.
     let no_dot = nc_caps(false);
     let t = nc_tier(&no_dot, &vk, &tuning);
     assert!(prefill_is_f32_only(t, &mixed));
@@ -314,7 +318,7 @@ fn the_fp32_kq_tile_is_chosen_only_into_an_f32_prefill() {
     ));
     // `gemm.mmq` off is the same phase: no Linear takes the int8 mmq tile, so the prefill is
     // f32 and the Q4_K Linear takes the fp32 tile beside it. A weight that tile does not cover
-    // (Q5_K) has no int8 arm and no fma tile, so it keeps the scalar GEMV.
+    // (MXFP4) has no int8 arm and no fma tile, so it keeps the scalar GEMV.
     let mmq_off = crate::tuning::Tuning {
         gemm_mmq: false,
         ..kq_tuning()
@@ -326,7 +330,7 @@ fn the_fp32_kq_tile_is_chosen_only_into_an_f32_prefill() {
         Some(NcGemm::KqFma { .. })
     ));
     assert_eq!(
-        nc_gemm_choice(t, &mixed, DType::Q5K, true, 32, 1280, 1280, 0),
+        nc_gemm_choice(t, &mixed, DType::Mxfp4, true, 32, 1280, 1280, 0),
         None
     );
 }
@@ -563,7 +567,7 @@ fn prefill_route(
 /// `mmv_mrow.min_elems`) take the f32 dequant multi-row GEMV up to the 2..=8 band and the tile
 /// above it — the 12-token prompt that ran `mmvr_streamed` and `native_gemm_mmq_*_streamed`.
 /// With the parameter off every route is today's. Any Linear still int8 after the demotion
-/// keeps the whole graph on today's routes: a Q5_K weight (`in_f = 1280`, past the 8M floor)
+/// keeps the whole graph on today's routes: an MXFP4 weight (`in_f = 1280`, past the 8M floor)
 /// the tile cannot cover does so from 9 rows up, where it has no f32 multi-row arm; up to 8
 /// rows it loses its int8 multi-row arm too and the graph is f32.
 #[test]
@@ -584,8 +588,8 @@ fn kq_fma_takes_every_row_count_of_a_covered_prefill_off_the_int8_arms() {
     };
     for m in [1usize, 2, 3, 8, 9, 12, 16, 17, 64] {
         let covered = prefill_graph(&SHAPES.map(|(i, o)| (DType::Q4K, m, i, o)));
-        let with_q5k = prefill_graph(
-            &[(DType::Q5K, m, 1280, 8192)]
+        let with_mxfp4 = prefill_graph(
+            &[(DType::Mxfp4, m, 1280, 8192)]
                 .into_iter()
                 .chain(SHAPES.map(|(i, o)| (DType::Q4K, m, i, o)))
                 .collect::<Vec<_>>(),
@@ -623,27 +627,38 @@ fn kq_fma_takes_every_row_count_of_a_covered_prefill_off_the_int8_arms() {
             // multi-row band, every Linear keeps today's routes. Up to 8 rows that Linear has
             // an f32 multi-row arm too, so the whole graph is f32 there.
             let mixed = if m <= 8 { &on } else { &today };
-            assert_eq!(&route(&kq_on, &with_q5k), mixed, "uncovered Linear, {what}");
+            assert_eq!(
+                &route(&kq_on, &with_mxfp4),
+                mixed,
+                "uncovered Linear, {what}"
+            );
         }
-        // The Q5_K Linear's own route: today's int8 arms, which under `gemm.kq_fma` it loses
+        // The MXFP4 Linear's own route: today's int8 arms, which under `gemm.kq_fma` it loses
         // up to 8 rows (no int8 multi-row arm in an f32 graph) and keeps beyond them.
-        let q5k = |t: &crate::tuning::Tuning| {
-            prefill_route(nc_tier(&caps, &vk, t), &with_q5k, DType::Q5K, m, 1280, 8192)
+        let mxfp4 = |t: &crate::tuning::Tuning| {
+            prefill_route(
+                nc_tier(&caps, &vk, t),
+                &with_mxfp4,
+                DType::Mxfp4,
+                m,
+                1280,
+                8192,
+            )
         };
-        let q5k_today = match m {
+        let mxfp4_today = match m {
             1 => Gemm(None),
             2 => MrowF32,
             3..=16 => MrowInt8,
             _ => Gemm(Some(NcGemm::Mmq)),
         };
-        let q5k_on = match m {
+        let mxfp4_on = match m {
             2..=8 => MrowF32,
             1 => Gemm(None),
             9..=16 => MrowInt8,
             _ => Gemm(Some(NcGemm::Mmq)),
         };
-        assert_eq!(q5k(&kq_off), q5k_today, "Q5_K kq_fma off, m={m}");
-        assert_eq!(q5k(&kq_on), q5k_on, "Q5_K kq_fma on, m={m}");
+        assert_eq!(mxfp4(&kq_off), mxfp4_today, "MXFP4 kq_fma off, m={m}");
+        assert_eq!(mxfp4(&kq_on), mxfp4_on, "MXFP4 kq_fma on, m={m}");
     }
 }
 
@@ -915,15 +930,15 @@ fn an_f32_multi_row_gemv_does_not_refuse_the_tile() {
         kq_tuning(),
     );
     let t = nc_tier(&caps, &vk, &tuning);
-    // A Q5_K `[1280, 1152]` at m = 4: under the int8 multi-row floor, and a format the fp32
+    // An MXFP4 `[1280, 1152]` at m = 4: under the int8 multi-row floor, and a format the fp32
     // tile has no build for, so only the f32 multi-row arm keeps the phase f32. The int8 `mmq`
     // test further down would refuse it.
-    let g = prefill_graph(&[(DType::Q5K, 4, 1280, 1152)]);
+    let g = prefill_graph(&[(DType::Mxfp4, 4, 1280, 1152)]);
     assert_eq!(
-        mrow_arm(t, &g, DType::Q5K, 4, 1280, 1152),
+        mrow_arm(t, &g, DType::Mxfp4, 4, 1280, 1152),
         Some(MrowArm::F32)
     );
-    assert_eq!(crate::kernels::native_gemm_kq_fma_block(DType::Q5K), None);
+    assert_eq!(crate::kernels::native_gemm_kq_fma_block(DType::Mxfp4), None);
     assert!(prefill_is_f32_only(t, &g));
 }
 

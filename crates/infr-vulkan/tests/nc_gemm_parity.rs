@@ -721,7 +721,15 @@ fn nc_kq_fma_gemm_parity_and_determinism() {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
-    for dt in [DType::Q4_0, DType::Q4K, DType::Q6K] {
+    for dt in [
+        DType::Q4_0,
+        DType::Q4K,
+        DType::Q5K,
+        DType::Q6K,
+        DType::Q3K,
+        DType::Q2K,
+        DType::Iq4Xs,
+    ] {
         for bn in [64, 128] {
             // k=768 gives 3 blocks per row, so Q6_K columns alternate 2-byte block alignment.
             for (m, k, n) in [
@@ -749,7 +757,15 @@ fn nc_kq_fma_splitk_matches_the_direct_tile() {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
-    for dt in [DType::Q4_0, DType::Q4K, DType::Q6K] {
+    for dt in [
+        DType::Q4_0,
+        DType::Q4K,
+        DType::Q5K,
+        DType::Q6K,
+        DType::Q3K,
+        DType::Q2K,
+        DType::Iq4Xs,
+    ] {
         for bn in [64, 128] {
             for (m, k, n, splits) in [(2, 1024, 128, 4), (130, 1024, 256, 4), (512, 1024, 256, 2)] {
                 run_kq_fma(&be, dt, bn, m, k, n, 0, Some(splits));

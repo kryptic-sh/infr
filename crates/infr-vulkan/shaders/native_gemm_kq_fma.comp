@@ -1,9 +1,9 @@
 #version 460
 // fp32 quantized-weight prefill GEMM (C = A·Wᵀ, BMxBN tile) for GPUs without fast int8 dot or
 // coopmat, where the dp4a mmq tile would emulate the int8 dot in ALU.
-// -DFMT_Q4K|-DFMT_Q6K|-DFMT_Q4_0|-DFMT_Q5_0|-DFMT_Q8_0|-DFMT_Q4_1|-DFMT_Q5_1|-DFMT_IQ4NL, -DBN
+// -DFMT_Q4K|-DFMT_Q5K|-DFMT_Q6K|-DFMT_Q3K|-DFMT_Q2K|-DFMT_IQ4XS|-DFMT_Q4_0|-DFMT_Q5_0|-DFMT_Q8_0|-DFMT_Q4_1|-DFMT_Q5_1|-DFMT_IQ4NL, -DBN
 // (build.rs); requires n%BN, and k and w_base multiples of the format's weight block: 256 for
-// Q4_K/Q6_K, 32 for the rest (kernels/gemm.rs native_gemm_kq_fma_block). No subgroup ops, so the
+// Q4_K/Q5_K/Q6_K/Q3_K/Q2_K/IQ4_XS, 32 for the rest (kernels/gemm.rs native_gemm_kq_fma_block). No subgroup ops, so the
 // workgroup does not depend on the subgroup width. The shared arrays below are
 // what the host's shared-memory gate counts (kernels/gemm.rs
 // native_gemm_kq_fma_shared_bytes).
@@ -87,6 +87,30 @@ uvec4 wq;
 #else
 uvec2 wq;
 #endif
+#elif defined(FMT_Q5K)
+uvec4 wh;
+#if BN == 128
+uvec4 wq;
+uvec4 wqh;
+#else
+uvec2 wq;
+uvec2 wqh;
+#endif
+#elif defined(FMT_Q2K)
+#if BN == 128
+uvec4 wq;
+#else
+uvec2 wq;
+#endif
+uint wsc;
+uint wd;
+#elif defined(FMT_Q3K)
+uint wql[EPT / 4u + 1u];
+uint whm[EPT / 4u + 1u];
+uvec4 wsc;
+#elif defined(FMT_IQ4XS)
+uvec2 wh;
+uint wq[BN / 64];
 #elif defined(FMT_Q6K)
 uint wl[EPT / 4u + 1u];
 uint wqh[EPT / 4u + 1u];
@@ -131,6 +155,57 @@ void loadRaw(uint k0) {
     wq = NW4(qw);
 #else
     wq = NW2(qw);
+#endif
+#elif defined(FMT_Q5K)
+    uint bd = (elem >> 8u) * 176u;
+    uint sub = (elem >> 5u) & 7u;
+    wh = NW4(bd >> 2u);
+    uint qw = ((bd + 48u + (sub >> 1u) * 32u) >> 2u) + part * (EPT / 4u);
+    uint hw = ((bd + 16u) >> 2u) + part * (EPT / 4u);
+#if BN == 128
+    wq = NW4(qw);
+    wqh = NW4(hw);
+#else
+    wq = NW2(qw);
+    wqh = NW2(hw);
+#endif
+#elif defined(FMT_Q2K)
+    uint bd = (elem >> 8u) * 84u;
+    uint p0 = elem & 255u;
+    uint hf = p0 >> 7u;
+    uint is = (p0 >> 4u) + ((part * EPT) >> 4u);
+    uint qw = ((bd + 16u + hf * 32u) >> 2u) + part * (EPT / 4u);
+#if BN == 128
+    wq = NW4(qw);
+#else
+    wq = NW2(qw);
+#endif
+    wsc = NW((bd + is) >> 2u);
+    wd = NW((bd + 80u) >> 2u);
+#elif defined(FMT_Q3K)
+    uint bd = (elem >> 8u) * 110u;
+    uint p0 = elem & 255u;
+    uint hf = p0 >> 7u;
+    uint lo = part * EPT;
+    uint qlb = (bd + 32u + hf * 32u + lo) >> 2u;
+    uint hmb = (bd + lo) >> 2u;
+#if BN == 128
+    uvec4 x = NW4(qlb); wql[0] = x.x; wql[1] = x.y; wql[2] = x.z; wql[3] = x.w; wql[4] = NW(qlb + 4u);
+    uvec4 y = NW4(hmb); whm[0] = y.x; whm[1] = y.y; whm[2] = y.z; whm[3] = y.w; whm[4] = NW(hmb + 4u);
+#else
+    uvec2 x = NW2(qlb); wql[0] = x.x; wql[1] = x.y; wql[2] = NW(qlb + 2u);
+    uvec2 y = NW2(hmb); whm[0] = y.x; whm[1] = y.y; whm[2] = NW(hmb + 2u);
+#endif
+    wsc = NW4((bd + 96u) >> 2u);
+#elif defined(FMT_IQ4XS)
+    uint bd = (elem >> 8u) * 136u;
+    uint ib = (elem >> 5u) & 7u;
+    wh = NW2(bd >> 2u);
+    uint qw = ((bd + 8u + 16u * ib) >> 2u) + part * uint(BN / 64);
+#if BN == 128
+    uvec2 x = NW2(qw); wq[0] = x.x; wq[1] = x.y;
+#else
+    wq[0] = NW(qw);
 #endif
 #elif defined(FMT_Q6K)
     uint bd = (elem >> 8u) * 210u;
@@ -211,6 +286,87 @@ void storeTile(uint k0) {
         uint q = (wq[w] >> nsh) & 0x0F0F0F0Fu;
         [[unroll]] for (uint b = 0u; b < 4u; b++) {
             Ws[part * EPT + w * 4u + b][col >> 2u][col & 3u] = dl * float((q >> (8u * b)) & 0xFFu) - mm;
+        }
+    }
+#elif defined(FMT_Q5K)
+    uint sub = (elem >> 5u) & 7u;
+    vec2 dm = unpackHalf2x16(wh.x);
+    uvec2 sm = k4w(sub, wh);
+    float dl = dm.x * float(sm.x);
+    float mm = dm.y * float(sm.y);
+    uint nsh = (sub & 1u) * 4u;
+    [[unroll]] for (uint w = 0u; w < EPT / 4u; w++) {
+        uint q = (wq[w] >> nsh) & 0x0F0F0F0Fu;
+        uint h = ((wqh[w] >> sub) & 0x01010101u) << 4u;
+        uint packed = q | h;
+        [[unroll]] for (uint b = 0u; b < 4u; b++) {
+            uint val = bitfieldExtract(packed, int(8u * b), 5);
+            Ws[part * EPT + w * 4u + b][col >> 2u][col & 3u] = dl * float(val) - mm;
+        }
+    }
+#elif defined(FMT_Q2K)
+    uint p0 = elem & 255u;
+    uint jj = (p0 >> 5u) & 3u;
+    uint shift = jj * 2u;
+    uint is = (p0 >> 4u) + ((part * EPT) >> 4u);
+    uint sb = (wsc >> ((is & 3u) * 8u)) & 0xFFu;
+    vec2 dm = unpackHalf2x16(wd);
+    float dl = dm.x * float(sb & 0xFu);
+    float ml = dm.y * float(sb >> 4u);
+    [[unroll]] for (uint w = 0u; w < EPT / 4u; w++) {
+        uint q4 = (wq[w] >> shift) & 0x03030303u;
+        [[unroll]] for (uint b = 0u; b < 4u; b++) {
+            uint q2 = bitfieldExtract(q4, int(8u * b), 2);
+            Ws[part * EPT + w * 4u + b][col >> 2u][col & 3u] = dl * float(q2) - ml;
+        }
+    }
+#elif defined(FMT_Q3K)
+    uint bd = (elem >> 8u) * 110u;
+    uint p0 = elem & 255u;
+    uint hf = p0 >> 7u;
+    uint jj = (p0 >> 5u) & 3u;
+    uint shift = jj * 2u;
+    uint jg = 4u * hf + jj;
+    uint sh = (bd & 3u) * 8u;
+    float d_all = unpackHalf2x16(wsc.w >> sh).x;
+    uint a0 = fun(wsc.x, wsc.y, sh);
+    uint a1 = fun(wsc.y, wsc.z, sh);
+    uint a2 = fun(wsc.z, wsc.w, sh);
+    uint k1 = 0x03030303u;
+    uint k2 = 0x0F0F0F0Fu;
+    uint is = (p0 >> 4u) + ((part * EPT) >> 4u);
+    uint qidx = is >> 2u;
+    uint auxw;
+    if (qidx == 0u)      auxw = (a0 & k2) | ((a2 & k1) << 4u);
+    else if (qidx == 1u) auxw = (a1 & k2) | (((a2 >> 2u) & k1) << 4u);
+    else if (qidx == 2u) auxw = ((a0 >> 4u) & k2) | (((a2 >> 4u) & k1) << 4u);
+    else                 auxw = ((a1 >> 4u) & k2) | (((a2 >> 6u) & k1) << 4u);
+    uint sb = (auxw >> ((is & 3u) * 8u)) & 0xFFu;
+    float dl = d_all * float(sgn8(sb) - 32);
+    [[unroll]] for (uint w = 0u; w < EPT / 4u; w++) {
+        uint qlo = fun(wql[w], wql[w + 1u], sh);
+        uint hbits = fun(whm[w], whm[w + 1u], sh);
+        uint q4 = ((qlo >> shift) & 0x03030303u)
+            | (((hbits >> jg) & 0x01010101u) << 2u);
+        int q4s = int(q4 ^ 0x04040404u);
+        [[unroll]] for (uint b = 0u; b < 4u; b++) {
+            Ws[part * EPT + w * 4u + b][col >> 2u][col & 3u] =
+                dl * float(bitfieldExtract(q4s, int(8u * b), 3));
+        }
+    }
+#elif defined(FMT_IQ4XS)
+    uint ib = (elem >> 5u) & 7u;
+    float d = unpackHalf2x16(wh.x).x;
+    uint lo = (wh.y >> (4u * ib)) & 0xFu;
+    uint hi = (wh.x >> (16u + 2u * ib)) & 3u;
+    float dl = d * float(int(lo | (hi << 4u)) - 32);
+    [[unroll]] for (uint w = 0u; w < uint(BN / 64); w++) {
+        uint q = wq[w];
+        uint e = part * uint(BN / 16) + w * 4u;
+        [[unroll]] for (uint b = 0u; b < 4u; b++) {
+            uint byteq = (q >> (8u * b)) & 0xFFu;
+            Ws[e + b][col >> 2u][col & 3u] = dl * float(kv_iq4nl(byteq & 0xFu));
+            Ws[16u + e + b][col >> 2u][col & 3u] = dl * float(kv_iq4nl(byteq >> 4u));
         }
     }
 #elif defined(FMT_Q6K)

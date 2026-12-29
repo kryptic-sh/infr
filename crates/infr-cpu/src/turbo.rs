@@ -263,21 +263,28 @@ pub fn quantize_block(dt: DType, src: &[f32], dst: &mut [u8]) {
     norm_b.copy_from_slice(&f16::from_f32(corrected).to_bits().to_le_bytes());
 }
 
-/// Dequant the first `need` elements (a multiple of 128) to the ORIGINAL domain (rotated dequant +
-/// inverse WHT), so the CPU reference attention reads normal-domain K/V. Mirrors
-/// `crate::dequant_prefix_q8_0`.
+/// Dequant `dst.len()` elements (a multiple of [`QK`]) to the ORIGINAL domain (rotated dequant +
+/// inverse WHT) into `dst`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn dequant_prefix_orig(dt: DType, bytes: &[u8], need: usize) -> Vec<f32> {
+pub fn dequant_orig_into(dt: DType, bytes: &[u8], dst: &mut [f32]) {
     let c = codec(dt);
-    let nb = need / QK;
-    let mut out = vec![0f32; need];
+    let nb = dst.len() / QK;
     for b in 0..nb {
         let blk = &bytes[b * c.block_bytes..(b + 1) * c.block_bytes];
         let mut v = [0f32; QK];
         unpack_rot(c, blk, &mut v);
         fwht_inverse(&mut v);
-        out[b * QK..(b + 1) * QK].copy_from_slice(&v);
+        dst[b * QK..(b + 1) * QK].copy_from_slice(&v);
     }
+}
+
+/// Dequant the first `need` elements (a multiple of 128) to the ORIGINAL domain (rotated dequant +
+/// inverse WHT), so the CPU reference attention reads normal-domain K/V. Mirrors
+/// `crate::dequant_prefix_q8_0`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn dequant_prefix_orig(dt: DType, bytes: &[u8], need: usize) -> Vec<f32> {
+    let mut out = vec![0f32; need];
+    dequant_orig_into(dt, bytes, &mut out);
     out
 }
 

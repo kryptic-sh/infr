@@ -46,13 +46,13 @@ pub(crate) use dequant::{
     bytes_to_f32, dequant_cache_prefix, dequant_prefix_q8_0, f32_row, tensor_slice,
 };
 use emulation::LinearEmu;
-use exec::ATTN_QUERY_BLOCK;
 pub use exec::CpuPlan;
 pub(crate) use exec::blk32_batch;
 pub use exec::eb_sample_rows;
 pub use exec::q4k_expert_repack_available;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use exec::q8_0_decodes_once;
+use exec::{ATTN_QUERY_BLOCK, INDEXER_SCORE_BYTES};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, GraphPlan, Plan};
 use infr_core::config::Config;
 use infr_core::error::Result;
@@ -196,6 +196,10 @@ pub struct CpuBackend {
     /// Query rows one `Op::Attention` task runs for one head: [`ATTN_QUERY_BLOCK`]. A field so a
     /// test can set 1, the unblocked one-pair-per-task decomposition.
     attn_query_block: usize,
+    /// Maximum bytes `Op::LightningIndexer` / `Op::LightningIndexerCand` may allocate for its
+    /// `rows × keys` f32 score buffer before chunking query rows: [`INDEXER_SCORE_BYTES`]. A field
+    /// so a test can lower it and verify bit-identical chunking on small shapes.
+    indexer_score_bytes: usize,
     /// Whether `Op::Attention` reads an f16 or f32 KV cache in place when it can. A field so a
     /// test can switch it off and get the prefix materialized to f32, the other path.
     attn_kv_in_place: bool,
@@ -300,6 +304,7 @@ impl CpuBackend {
             tiling: std::sync::OnceLock::new(),
             cfg,
             attn_query_block: ATTN_QUERY_BLOCK,
+            indexer_score_bytes: INDEXER_SCORE_BYTES,
             attn_kv_in_place: true,
             op_hash: op_hash::TapCounter::default(),
             emulation: None,

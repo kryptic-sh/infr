@@ -273,6 +273,8 @@ fn work_list(cx: &PrefillCtx<'_, '_>) -> WorkList {
                 super::qsa::prefill_chunk_rows(c, cs, ubatch)
             } else if c.glm5_next {
                 super::kpool::prefill_chunk_rows(c, cs, ubatch)
+            } else if c.has_indexer() {
+                super::mla::prefill_chunk_rows(c, cs, ubatch)
             } else {
                 ubatch
             };

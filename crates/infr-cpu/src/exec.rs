@@ -32,6 +32,7 @@ pub use fusion::CpuPlan;
 #[cfg(target_arch = "x86_64")]
 pub use fusion::add_ordered;
 pub use fusion::plan_cpu_fusions;
+pub use key_reduction::INDEXER_SCORE_BYTES;
 pub use linear::blk32_batch;
 #[cfg(target_arch = "x86_64")]
 pub use linear::q8_0_decodes_once;

@@ -81,20 +81,22 @@ pub fn dequant_cache_prefix(b: &[u8], dtype: DType, need: usize) -> Vec<f32> {
     }
 }
 
+/// Dequantize `dst.len()` elements of a Q8_0-block buffer (34 B / 32 elems, y = d*q) into `dst`.
+pub fn dequant_q8_0_into(bytes: &[u8], dst: &mut [f32]) {
+    for (b, chunk) in dst.chunks_mut(Q8_0_QK).enumerate() {
+        let off = b * Q8_0_BYTES + Q8_0_D;
+        let d = half::f16::from_le_bytes([bytes[off], bytes[off + 1]]).to_f32();
+        for (i, o) in chunk.iter_mut().enumerate() {
+            *o = d * (bytes[off + 2 + i] as i8) as f32;
+        }
+    }
+}
+
 /// Dequantize the first `need` elements of a Q8_0-block buffer (34 B / 32 elems, y = d*q).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_prefix_q8_0(bytes: &[u8], need: usize) -> Vec<f32> {
-    let mut out = Vec::with_capacity(need);
-    for b in 0..need.div_ceil(Q8_0_QK) {
-        let off = b * Q8_0_BYTES + Q8_0_D;
-        let d = half::f16::from_le_bytes([bytes[off], bytes[off + 1]]).to_f32();
-        for i in 0..Q8_0_QK {
-            if out.len() == need {
-                break;
-            }
-            out.push(d * (bytes[off + 2 + i] as i8) as f32);
-        }
-    }
+    let mut out = vec![0f32; need];
+    dequant_q8_0_into(bytes, &mut out);
     out
 }
 

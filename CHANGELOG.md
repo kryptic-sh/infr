@@ -791,6 +791,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Per-row quantized compressed KV dequant & bounded CPU indexer score
+  buffers** — updated `infr-cpu`'s `attn_kv::comp_rows` to dequantize only the
+  unique kept rows across all 12 KV formats (including TurboQuant rotated
+  blocks), and bounded `Op::LightningIndexer` / `Op::LightningIndexerCand` and
+  MLA indexer prefill score buffers to 64 MiB while staying bit-identical.
 - **Multi-turn CPU MTP KV prefix reuse** — kept per-slot `MtpHeadCache` and
   `MtpDraftState` beside `CpuSession`, carried `SeamKv::mtp_snapshot_delta`
   across cache growth, and reused both trunk and MTP-head KV prefixes across

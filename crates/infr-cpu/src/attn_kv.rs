@@ -6,6 +6,7 @@ use crate::kernels::Dots;
 use crate::pool::SpinPool;
 use crate::recycle::Recycler;
 use infr_core::DType;
+use infr_core::decode_spec::block_layout;
 use infr_core::graph::{CompSegment, comp_visible};
 
 /// Elements of the f16 KV prefix one pool task widens to f32 in `Op::Attention`: large enough
@@ -177,8 +178,10 @@ impl CompRows {
 /// to, and convert to f32 only the cache rows among them — at long context a top-k bias keeps a
 /// small share of the `len` committed rows. `b` is the bound cache at `dt`, rows `row_w` wide.
 ///
-/// An f16 or f32 cache converts row by row; any other dtype converts its prefix up to the last
-/// kept row, as [`kv_prefix_f32`] does for the raw cache, the slots then naming every row.
+/// Every supported KV format (`F32`, `F16`, `Bf16`, `Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`,
+/// `Iq4Nl`, and TurboQuant's rotated `Turbo2`/`Turbo3`/`Turbo4` blocks) converts row by row when
+/// `row_w` is a multiple of the format's block size; any other dtype or unaligned width falls back
+/// to converting the prefix up to the last kept row via [`kv_prefix_f32`], with identity slots.
 #[expect(
     clippy::too_many_arguments,
     reason = "the pool and recycler, the cache's bytes, dtype and row width, the key bias, the query rows and their position, and the segment"
@@ -229,12 +232,14 @@ pub fn comp_rows(
             order.push(j);
         }
         let mut out = rc.for_overwrite(order.len() * row_w);
-        let per = (KV_WIDEN_CHUNK / row_w.max(1)).max(1);
-        pool.for_chunks_mut(&mut out, per * row_w, 1, &|c, piece| {
-            for (dst, &j) in piece.chunks_exact_mut(row_w).zip(&order[c * per..]) {
-                src_row(j, dst);
-            }
-        });
+        if !out.is_empty() {
+            let per = (KV_WIDEN_CHUNK / row_w.max(1)).max(1);
+            pool.for_chunks_mut(&mut out, per * row_w, 1, &|c, piece| {
+                for (dst, &j) in piece.chunks_exact_mut(row_w).zip(&order[c * per..]) {
+                    src_row(j, dst);
+                }
+            });
+        }
         (slot, out)
     };
     let (slot, rows) = match dt {
@@ -254,10 +259,227 @@ pub fn comp_rows(
                 rc,
             )
         }
+        DType::Bf16 => {
+            let row_bytes = row_w * 2;
+            gather(
+                &|j, dst| {
+                    let src = &b[j * row_bytes..(j + 1) * row_bytes];
+                    for (o, &c) in dst.iter_mut().zip(src.as_chunks::<2>().0) {
+                        *o = f32::from_bits((u16::from_le_bytes(c) as u32) << 16);
+                    }
+                },
+                rc,
+            )
+        }
+        DType::Q8_0 if row_w.is_multiple_of(crate::kernels::Q8_0_QK) => {
+            let row_bytes = (row_w / crate::kernels::Q8_0_QK) * crate::kernels::Q8_0_BYTES;
+            gather(
+                &|j, dst| {
+                    crate::dequant::dequant_q8_0_into(&b[j * row_bytes..(j + 1) * row_bytes], dst)
+                },
+                rc,
+            )
+        }
+        dt @ (DType::Turbo2 | DType::Turbo3 | DType::Turbo4)
+            if row_w.is_multiple_of(crate::turbo::QK) =>
+        {
+            let row_bytes = (row_w / crate::turbo::QK) * crate::turbo::block_bytes(dt);
+            gather(
+                &|j, dst| {
+                    crate::turbo::dequant_orig_into(dt, &b[j * row_bytes..(j + 1) * row_bytes], dst)
+                },
+                rc,
+            )
+        }
+        dt @ (DType::Q4_0 | DType::Q4_1 | DType::Q5_0 | DType::Q5_1)
+            if row_w.is_multiple_of(block_layout(dt).0) =>
+        {
+            let (qpb, bpb) = block_layout(dt);
+            let row_bytes = (row_w / qpb) * bpb;
+            gather(
+                &|j, dst| {
+                    infr_gguf::dequant::dequant_affine_into(
+                        dt,
+                        &b[j * row_bytes..(j + 1) * row_bytes],
+                        dst,
+                    )
+                },
+                rc,
+            )
+        }
+        DType::Iq4Nl if row_w.is_multiple_of(block_layout(DType::Iq4Nl).0) => {
+            let (qpb, bpb) = block_layout(DType::Iq4Nl);
+            let row_bytes = (row_w / qpb) * bpb;
+            gather(
+                &|j, dst| {
+                    let src = &b[j * row_bytes..(j + 1) * row_bytes];
+                    for (blk, o) in src.chunks_exact(bpb).zip(dst.chunks_exact_mut(qpb)) {
+                        let d = half::f16::from_le_bytes([blk[0], blk[1]]).to_f32();
+                        let qs = &blk[2..18];
+                        for i in 0..16 {
+                            o[i] = d * infr_gguf::dequant::KVALUES_IQ4NL[(qs[i] & 0xF) as usize]
+                                as f32;
+                            o[i + 16] =
+                                d * infr_gguf::dequant::KVALUES_IQ4NL[(qs[i] >> 4) as usize] as f32;
+                        }
+                    }
+                },
+                rc,
+            )
+        }
         _ => (
             (0..n_rows as u32).collect(),
             kv_prefix_f32(pool, rc, b, dt, n_rows * row_w),
         ),
     };
     CompRows { keys, slot, rows }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use infr_core::config::CpuCfg;
+    use infr_core::tensor::TensorId;
+
+    fn encode_cache(dt: DType, src: &[f32]) -> Vec<u8> {
+        match dt {
+            DType::F32 => bytemuck::cast_slice(src).to_vec(),
+            DType::F16 => src
+                .iter()
+                .flat_map(|&v| half::f16::from_f32(v).to_le_bytes())
+                .collect(),
+            DType::Bf16 => src
+                .iter()
+                .flat_map(|&v| half::bf16::from_f32(v).to_le_bytes())
+                .collect(),
+            DType::Q8_0 => {
+                let mut dst = vec![0u8; infr_gguf::nbytes(dt, src.len())];
+                crate::kvquant::quantize_q8_0_row(src, &mut dst);
+                dst
+            }
+            DType::Q4_0 | DType::Q4_1 | DType::Q5_0 | DType::Q5_1 | DType::Iq4Nl => {
+                let mut dst = vec![0u8; infr_gguf::nbytes(dt, src.len())];
+                crate::kvquant::quantize_row(dt, src, &mut dst);
+                dst
+            }
+            DType::Turbo2 | DType::Turbo3 | DType::Turbo4 => {
+                let bb = crate::turbo::block_bytes(dt);
+                let mut dst = vec![0u8; (src.len() / crate::turbo::QK) * bb];
+                for (b, chunk) in src.as_chunks::<{ crate::turbo::QK }>().0.iter().enumerate() {
+                    crate::turbo::quantize_block(dt, chunk, &mut dst[b * bb..(b + 1) * bb]);
+                }
+                dst
+            }
+            _ => unreachable!("unsupported test KV dtype {dt:?}"),
+        }
+    }
+
+    /// Per-row `comp_rows` dequantization matches `kv_prefix_f32` bit-for-bit across every
+    /// supported KV format (float, integer/codebook quants, and TurboQuant rotated blocks) on a
+    /// sparse high-index `kept` set, and materializes only the unique kept rows.
+    #[test]
+    fn comp_rows_per_row_dequant_matches_prefix_bitwise_for_every_kv_format() {
+        let pool = SpinPool::new(&CpuCfg::default());
+        let (n_kv, hd) = (2usize, 128usize);
+        let row_w = n_kv * hd;
+        let len = 32usize;
+        let rows = 3usize;
+        let ratio = 4u32;
+        // Position high enough that all `len` compressed rows are visible.
+        let pos = len as u32 * ratio;
+        let src: Vec<f32> = (0..len * row_w)
+            .map(|i| (((i * 37 + 13) % 199) as f32 - 99.0) * 0.03)
+            .collect();
+
+        // Sparse high-index kept set:
+        //   row 0 keeps [2, 29]
+        //   row 1 keeps [15, 29, 31]
+        //   row 2 keeps nothing (all -inf)
+        // Unique kept rows: {2, 15, 29, 31} (4 rows out of 32).
+        let mut bias = vec![f32::NEG_INFINITY; rows * len];
+        for &(ti, j) in &[(0usize, 2usize), (0, 29), (1, 15), (1, 29), (1, 31)] {
+            bias[ti * len + j] = 0.0;
+        }
+        let seg = CompSegment {
+            cache: TensorId(0),
+            len: len as u32,
+            ratio,
+            bias: None,
+        };
+
+        let dtypes = [
+            DType::F32,
+            DType::F16,
+            DType::Bf16,
+            DType::Q8_0,
+            DType::Q4_0,
+            DType::Q4_1,
+            DType::Q5_0,
+            DType::Q5_1,
+            DType::Iq4Nl,
+            DType::Turbo2,
+            DType::Turbo3,
+            DType::Turbo4,
+        ];
+        for dt in dtypes {
+            let bytes = encode_cache(dt, &src);
+            let mut rc = Recycler::default();
+            let prefix = kv_prefix_f32(&pool, &mut rc, &bytes, dt, len * row_w);
+            let got = comp_rows(
+                &pool,
+                &mut rc,
+                &bytes,
+                dt,
+                row_w,
+                Some(&bias),
+                rows,
+                pos,
+                seg,
+            );
+            assert_eq!(got.keys, vec![vec![2, 29], vec![15, 29, 31], vec![]]);
+            // Only the 4 unique kept rows should be materialized, not the 32-row prefix.
+            assert_eq!(
+                got.rows.len(),
+                4 * row_w,
+                "{dt:?}: expected 4 materialized rows, got {}",
+                got.rows.len() / row_w
+            );
+            for &j in &[2u32, 15, 29, 31] {
+                for kvh in 0..n_kv {
+                    let actual = got.row(j, kvh, hd, n_kv);
+                    let base = (j as usize * n_kv + kvh) * hd;
+                    let expected = &prefix[base..base + hd];
+                    for (d, (a, e)) in actual.iter().zip(expected).enumerate() {
+                        assert_eq!(
+                            a.to_bits(),
+                            e.to_bits(),
+                            "{dt:?} row {j} kvh {kvh} dim {d}: {a} vs {e}"
+                        );
+                    }
+                }
+            }
+
+            // Empty kept set (all -inf) materializes zero rows cleanly.
+            let empty_bias = vec![f32::NEG_INFINITY; rows * len];
+            let empty = comp_rows(
+                &pool,
+                &mut rc,
+                &bytes,
+                dt,
+                row_w,
+                Some(&empty_bias),
+                rows,
+                pos,
+                seg,
+            );
+            assert!(
+                empty.rows.is_empty(),
+                "{dt:?}: empty kept set must produce 0 rows"
+            );
+            assert!(
+                empty.slot.is_empty(),
+                "{dt:?}: empty kept set must have 0 slots"
+            );
+        }
+    }
 }

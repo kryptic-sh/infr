@@ -1,6 +1,6 @@
 //! The MLA score scale's arch-string rule.
 
-use super::{MlaDims, mla_score_scale};
+use super::{MLA_INDEXER_PREFILL_SCORE_BYTES, MlaDims, mla_score_scale, prefill_chunk_rows};
 use crate::Config;
 
 /// llama.cpp's `kq_scale` for a YaRN file (`deepseek2.cpp`, with `get_yarn_attn_factor` and
@@ -68,4 +68,33 @@ fn mistral4_scores_with_the_generic_yarn_factor() {
             "yarn={yarn}: score scale {got}, want {want}"
         );
     }
+}
+
+/// DeepSeek V3.2 (and other MLA lightning-indexer models) shrink their prefill chunk height as the
+/// context grows so each `rows × kv_len` f32 score/mask buffer stays within
+/// [`MLA_INDEXER_PREFILL_SCORE_BYTES`]; models without an indexer keep `max_rows`.
+#[test]
+fn mla_indexer_prefill_chunk_rows_bound_the_score_buffer() {
+    let v32 = Config {
+        deepseek2: true,
+        deepseek32: true,
+        ..Default::default()
+    };
+    assert!(v32.has_indexer());
+    // Short context keeps the requested chunk height.
+    assert_eq!(prefill_chunk_rows(&v32, 0, 512), 512);
+    // At 160k context, 512 rows would allocate ~320 MiB; shrinking bounds it to <= 64 MiB.
+    let rows_160k = prefill_chunk_rows(&v32, 160_000, 512);
+    assert!((1..512).contains(&rows_160k));
+    assert!(rows_160k * (160_000 + rows_160k) * 4 <= MLA_INDEXER_PREFILL_SCORE_BYTES);
+    assert!((rows_160k + 1) * (160_000 + rows_160k + 1) * 4 > MLA_INDEXER_PREFILL_SCORE_BYTES);
+    // Extreme context still advances by at least 1 row.
+    assert_eq!(prefill_chunk_rows(&v32, 64 << 20, 512), 1);
+
+    let v2 = Config {
+        deepseek2: true,
+        ..Default::default()
+    };
+    assert!(!v2.has_indexer());
+    assert_eq!(prefill_chunk_rows(&v2, 160_000, 512), 512);
 }

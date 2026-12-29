@@ -7,6 +7,30 @@ use crate::seam::weights::{IndexerW, MlaW};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 
+/// Bytes one `rows × kv_len` f32 score/mask buffer of a lightning-indexer MLA layer (DeepSeek
+/// V3.2 and siblings) may take in a prefill chunk.
+pub(super) const MLA_INDEXER_PREFILL_SCORE_BYTES: usize = 64 << 20;
+
+/// Maximum prefill chunk height starting at `start` so the lightning-indexer score and mask
+/// buffers `[rows, start + rows]` each stay within [`MLA_INDEXER_PREFILL_SCORE_BYTES`], and never
+/// less than one row.
+pub(super) fn prefill_chunk_rows(c: &Config, start: usize, max_rows: usize) -> usize {
+    if !c.has_indexer() {
+        return max_rows;
+    }
+    let bytes = |rows: usize| rows * (start + rows) * std::mem::size_of::<f32>();
+    let (mut lo, mut hi) = (1, max_rows.max(1));
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if bytes(mid) <= MLA_INDEXER_PREFILL_SCORE_BYTES {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
 /// Shared per-graph inputs for `hy_v4_flash`'s pooled sparse indexer (`IndexPool` +
 /// `IndexPoolSelect`).
 #[derive(Clone, Copy)]

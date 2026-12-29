@@ -3,14 +3,30 @@
 
 use super::*;
 
+/// Maximum bytes `Op::LightningIndexer` / `Op::LightningIndexerCand` may allocate for its
+/// `rows × keys` f32 score buffer before chunking query rows (matching the 64 MiB prefill budget).
+pub const INDEXER_SCORE_BYTES: usize = 64 << 20;
+
 impl CpuBackend {
+    /// Maximum query rows scored in one chunk so the `rows × keys` f32 score buffer stays within
+    /// `self.indexer_score_bytes` (never fewer than one row).
+    fn indexer_chunk_rows(&self, rows: usize, max_hi: usize) -> usize {
+        if max_hi == 0 || rows <= 1 {
+            return rows.max(1);
+        }
+        let budget_elems = self.indexer_score_bytes / std::mem::size_of::<f32>();
+        (budget_elems / max_hi).max(1).min(rows)
+    }
+
     /// Validate shared lightning-indexer geometry and score every eligible key `[0..his[ti])` for
-    /// each query row `ti`. Returns `(scores_key_major, his)`.
+    /// each query row `ti`, chunking query rows so the `chunk_rows × keys` f32 score buffer stays
+    /// within `self.indexer_score_bytes`. Calls `on_chunk(r0, chunk_his, scores_key_major, vals)`
+    /// for each contiguous row chunk `r0..r0 + chunk_his.len()`.
     #[expect(
         clippy::too_many_arguments,
         reason = "op fields shared between plain and candidate-block lightning indexers"
     )]
-    fn score_indexer_keys<const CAPPED: bool>(
+    fn run_indexer_chunks<const CAPPED: bool>(
         &self,
         cx: &mut ExecCtx<'_>,
         op_name: &str,
@@ -25,7 +41,8 @@ impl CpuBackend {
         scale: f32,
         pos: usize,
         block_ratio: usize,
-    ) -> Result<(Vec<f32>, Vec<usize>)> {
+        mut on_chunk: impl FnMut(usize, &[usize], &[f32], &[Vec<f32>]),
+    ) -> Result<()> {
         let ExecCtx {
             g,
             bindings,
@@ -69,7 +86,8 @@ impl CpuBackend {
         let his: Vec<usize> = (0..rows)
             .map(|ti| ((pos + ti + 1) / block_ratio).min(kv_len))
             .collect();
-        let n_read = his.iter().copied().max().unwrap_or(0) * hd;
+        let max_hi = his.iter().copied().max().unwrap_or(0);
+        let n_read = max_hi * hd;
         let kdt = g.desc(k_cache).dtype;
         let wide_keys;
         let keys = if kdt == DType::F16 {
@@ -82,11 +100,30 @@ impl CpuBackend {
             indexer::Keys::F32(&wide_keys)
         };
         // Split across the pool by keys, so that one decode row scores on every core.
-        // `rows × keys` f32, in a buffer an earlier op of this execute freed when one
-        // fits (the previous CSA layer's scores, given back below).
-        let buf = rc.for_overwrite(his.iter().copied().max().unwrap_or(0) * rows);
-        let sc = indexer::score::<CAPPED>(self.pool(), buf, qs, ws, keys, nh, hd, scale, &his);
-        Ok((sc, his))
+        // `chunk_rows × keys` f32, bounded by `self.indexer_score_bytes` and reused across
+        // chunks and across layers via the recycler.
+        let chunk_rows = self.indexer_chunk_rows(rows, max_hi);
+        let mut sc = rc.for_overwrite(max_hi * chunk_rows.min(rows));
+        for r0 in (0..rows).step_by(chunk_rows) {
+            let r1 = (r0 + chunk_rows).min(rows);
+            let q_chunk = &qs[r0 * nh * hd..r1 * nh * hd];
+            let w_chunk = &ws[r0 * nh..r1 * nh];
+            let his_chunk = &his[r0..r1];
+            sc = indexer::score::<CAPPED>(
+                self.pool(),
+                sc,
+                q_chunk,
+                w_chunk,
+                keys,
+                nh,
+                hd,
+                scale,
+                his_chunk,
+            );
+            on_chunk(r0, his_chunk, &sc, vals);
+        }
+        rc.give(sc);
+        Ok(())
     }
 
     pub(super) fn op_lightning_indexer<const CAPPED: bool>(
@@ -120,7 +157,9 @@ impl CpuBackend {
             pos as usize,
             block_ratio as usize,
         );
-        let (sc, his) = self.score_indexer_keys::<CAPPED>(
+        let mut out = vec![0f32; rows * top_k];
+        let tap = indexer_tap::active().then(|| std::sync::Mutex::new(Vec::new()));
+        self.run_indexer_chunks::<CAPPED>(
             &mut cx,
             "Op::LightningIndexer",
             q,
@@ -134,18 +173,24 @@ impl CpuBackend {
             scale,
             pos,
             block_ratio,
+            |r0, his_chunk, sc, _vals| {
+                let c_rows = his_chunk.len();
+                let out_chunk = &mut out[r0 * top_k..(r0 + c_rows) * top_k];
+                self.pool()
+                    .for_chunks_mut(out_chunk, top_k, 1, &|local_ti, slots| {
+                        let row: Vec<f32> = (0..his_chunk[local_ti])
+                            .map(|j| sc[j * c_rows + local_ti])
+                            .collect();
+                        indexer::select_top_k(&row, slots);
+                        if let Some(tap) = &tap {
+                            tap.lock()
+                                .expect("indexer tap lock")
+                                .push((r0 + local_ti, row));
+                        }
+                    });
+            },
         )?;
         let ExecCtx { vals, rc, .. } = cx;
-        let mut out = vec![0f32; rows * top_k];
-        let tap = indexer_tap::active().then(|| std::sync::Mutex::new(Vec::new()));
-        self.pool()
-            .for_chunks_mut(&mut out, top_k, 1, &|ti, slots| {
-                let row: Vec<f32> = (0..his[ti]).map(|j| sc[j * rows + ti]).collect();
-                indexer::select_top_k(&row, slots);
-                if let Some(tap) = &tap {
-                    tap.lock().expect("indexer tap lock").push((ti, row));
-                }
-            });
         if let Some(tap) = tap {
             let mut scored = tap.into_inner().expect("indexer tap lock");
             scored.sort_by_key(|&(ti, _)| ti);
@@ -164,7 +209,6 @@ impl CpuBackend {
                     })
             });
         }
-        rc.give(sc);
         rc.set(vals, dst.0 as usize, out);
         Ok(())
     }
@@ -237,7 +281,9 @@ impl CpuBackend {
                 );
             }
         }
-        let (sc, his) = self.score_indexer_keys::<CAPPED>(
+        let mut out = vec![0f32; rows * top_k];
+        let mut cand_out = cand_dst.map(|_| vec![0f32; rows * cand_top_k]);
+        self.run_indexer_chunks::<CAPPED>(
             &mut cx,
             "Op::LightningIndexerCand",
             q,
@@ -251,54 +297,56 @@ impl CpuBackend {
             scale,
             pos,
             block_ratio,
+            |r0, his_chunk, sc, vals| {
+                let c_rows = his_chunk.len();
+                if let Some(cand_out) = cand_out.as_mut() {
+                    for (local_ti, &hi) in his_chunk.iter().enumerate() {
+                        let ti = r0 + local_ti;
+                        let row: Vec<f32> = (0..hi).map(|j| sc[j * c_rows + local_ti]).collect();
+                        indexer::select_top_k(&row, &mut out[ti * top_k..(ti + 1) * top_k]);
+                        let mut bmax = vec![f32::NEG_INFINITY; n_blk];
+                        for (j, &s) in row.iter().enumerate() {
+                            let b = j / bs;
+                            bmax[b] = bmax[b].max(s);
+                        }
+                        if hi > 0 {
+                            // Pin the block holding the newest visible compressed row, matching
+                            // `deepseek41.cpp`'s `+1e30f` finite pin.
+                            let newest_blk = (hi - 1) / bs;
+                            bmax[newest_blk] += 1e30f32;
+                        }
+                        indexer::select_top_k(
+                            &bmax,
+                            &mut cand_out[ti * cand_top_k..(ti + 1) * cand_top_k],
+                        );
+                    }
+                } else {
+                    let csrc = cand_src.expect("checked above");
+                    let sel = &vals[csrc.0 as usize];
+                    for (local_ti, &hi) in his_chunk.iter().enumerate() {
+                        let ti = r0 + local_ti;
+                        let mut allowed = vec![false; n_blk];
+                        for &v in &sel[ti * cand_top_k..(ti + 1) * cand_top_k] {
+                            allowed[v.to_bits() as usize] = true;
+                        }
+                        let row: Vec<f32> = (0..hi)
+                            .map(|j| {
+                                if allowed[j / bs] {
+                                    sc[j * c_rows + local_ti]
+                                } else {
+                                    f32::NEG_INFINITY
+                                }
+                            })
+                            .collect();
+                        indexer::select_top_k(&row, &mut out[ti * top_k..(ti + 1) * top_k]);
+                    }
+                }
+            },
         )?;
         let ExecCtx { vals, rc, .. } = cx;
-
-        let mut out = vec![0f32; rows * top_k];
-        if let Some(cdst) = cand_dst {
-            let mut cand_out = vec![0f32; rows * cand_top_k];
-            for ti in 0..rows {
-                let hi = his[ti];
-                let row: Vec<f32> = (0..hi).map(|j| sc[j * rows + ti]).collect();
-                indexer::select_top_k(&row, &mut out[ti * top_k..(ti + 1) * top_k]);
-                let mut bmax = vec![f32::NEG_INFINITY; n_blk];
-                for (j, &s) in row.iter().enumerate() {
-                    let b = j / bs;
-                    bmax[b] = bmax[b].max(s);
-                }
-                if hi > 0 {
-                    // Pin the block holding the newest visible compressed row, matching
-                    // `deepseek41.cpp`'s `+1e30f` finite pin.
-                    let newest_blk = (hi - 1) / bs;
-                    bmax[newest_blk] += 1e30f32;
-                }
-                indexer::select_top_k(&bmax, &mut cand_out[ti * cand_top_k..(ti + 1) * cand_top_k]);
-            }
-            rc.give(sc);
-            rc.set(vals, dst.0 as usize, out);
+        rc.set(vals, dst.0 as usize, out);
+        if let (Some(cdst), Some(cand_out)) = (cand_dst, cand_out) {
             rc.set(vals, cdst.0 as usize, cand_out);
-        } else {
-            let csrc = cand_src.expect("checked above");
-            let sel = &vals[csrc.0 as usize];
-            for ti in 0..rows {
-                let hi = his[ti];
-                let mut allowed = vec![false; n_blk];
-                for &v in &sel[ti * cand_top_k..(ti + 1) * cand_top_k] {
-                    allowed[v.to_bits() as usize] = true;
-                }
-                let row: Vec<f32> = (0..hi)
-                    .map(|j| {
-                        if allowed[j / bs] {
-                            sc[j * rows + ti]
-                        } else {
-                            f32::NEG_INFINITY
-                        }
-                    })
-                    .collect();
-                indexer::select_top_k(&row, &mut out[ti * top_k..(ti + 1) * top_k]);
-            }
-            rc.give(sc);
-            rc.set(vals, dst.0 as usize, out);
         }
         Ok(())
     }
@@ -1243,5 +1291,185 @@ mod tests {
         };
         check_row(0, &[0, 1, 4]);
         check_row(1, &[2, 3, 4, 5]);
+    }
+
+    /// Chunking query rows in `Op::LightningIndexer` and `Op::LightningIndexerCand` to keep the
+    /// score buffer within `indexer_score_bytes` gives the exact bits of an unchunked run across
+    /// F16 and F32 key caches, V3.2 (`block_ratio = 1`) and V4 (`block_ratio = 4`) geometries, and
+    /// both candidate-producing and candidate-consuming modes.
+    #[test]
+    fn lightning_indexer_chunked_score_buffer_matches_unchunked_bitwise() {
+        let (rows, nh, hd, top_k) = (9usize, 5usize, 32usize, 6usize);
+        let q: Vec<f32> = (0..rows * nh * hd)
+            .map(|i| (((i * 31 + 7) % 97) as f32 - 48.0) / 35.0)
+            .collect();
+        let ws: Vec<f32> = (0..rows * nh)
+            .map(|i| (((i * 19 + 3) % 53) as f32 - 20.0) / 25.0)
+            .collect();
+
+        for (kdt, block_ratio, kv_len, pos) in [
+            (DType::F16, 1usize, 48usize, 39usize),
+            (DType::F32, 1usize, 48usize, 39usize),
+            (DType::F16, 4usize, 24usize, 52usize),
+        ] {
+            let k_f32: Vec<f32> = (0..kv_len * hd)
+                .map(|i| (((i * 23 + 11) % 89) as f32 - 44.0) / 30.0)
+                .collect();
+            let k_bytes: Vec<u8> = match kdt {
+                DType::F16 => k_f32
+                    .iter()
+                    .flat_map(|&v| half::f16::from_f32(v).to_le_bytes())
+                    .collect(),
+                DType::F32 => bytemuck::cast_slice(&k_f32).to_vec(),
+                _ => unreachable!(),
+            };
+
+            let run_plain = |budget: usize| -> Vec<u32> {
+                let mut be = CpuBackend::new();
+                be.indexer_score_bytes = budget;
+                let mut g = Graph::new();
+                let qt = g.input(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+                let kt = g.input(TensorDesc::new(vec![kv_len, hd], kdt));
+                let wt = g.input(TensorDesc::new(vec![rows, nh], DType::F32));
+                let dst = g.output(TensorDesc::new(vec![rows, top_k], DType::F32));
+                g.push(Op::LightningIndexer {
+                    q: qt,
+                    k_cache: kt,
+                    weights: wt,
+                    dst,
+                    rows: rows as u32,
+                    kv_len: kv_len as u32,
+                    n_head: nh as u32,
+                    head_dim: hd as u32,
+                    top_k: top_k as u32,
+                    scale: 0.25,
+                    pos: pos as u32,
+                    block_ratio: block_ratio as u32,
+                });
+                let plan = be.compile(&g).unwrap();
+                let up = |b: &[u8]| {
+                    let buf = be.alloc(b.len(), BufferUsage::Activations).unwrap();
+                    be.upload(buf.as_ref(), b).unwrap();
+                    buf
+                };
+                let (qb, kb, wb) = (
+                    up(bytemuck::cast_slice(&q)),
+                    up(&k_bytes),
+                    up(bytemuck::cast_slice(&ws)),
+                );
+                let ob = be.alloc(rows * top_k * 4, BufferUsage::Readback).unwrap();
+                let mut bind = Bindings::new();
+                bind.bind(qt, qb.as_ref())
+                    .bind(kt, kb.as_ref())
+                    .bind(wt, wb.as_ref())
+                    .bind(dst, ob.as_ref());
+                be.execute(plan.as_ref(), &bind).unwrap();
+                let mut raw = vec![0u8; rows * top_k * 4];
+                be.download(ob.as_ref(), &mut raw).unwrap();
+                bytemuck::cast_slice::<u8, u32>(&raw).to_vec()
+            };
+
+            let unchunked = run_plain(usize::MAX);
+            // Budget for ~2 rows at a time (2 * kv_len * 4 bytes) and 1 row at a time (1 byte).
+            for budget in [2 * kv_len * 4, 1] {
+                let chunked = run_plain(budget);
+                assert_eq!(
+                    chunked, unchunked,
+                    "Op::LightningIndexer mismatch for kdt={kdt:?} ratio={block_ratio} budget={budget}"
+                );
+            }
+        }
+
+        // Also exercise Op::LightningIndexerCand (producer + consumer chained) with chunking.
+        let (kv_len, pos, block_ratio, bs, cand_top_k) = (32usize, 23usize, 1usize, 4usize, 3usize);
+        let k_f32: Vec<f32> = (0..kv_len * hd)
+            .map(|i| (((i * 29 + 5) % 83) as f32 - 41.0) / 30.0)
+            .collect();
+        let run_cand = |budget: usize| -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+            let mut be = CpuBackend::new();
+            be.indexer_score_bytes = budget;
+            let mut g = Graph::new();
+            let qt = g.input(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+            let kt = g.input(TensorDesc::new(vec![kv_len, hd], DType::F32));
+            let wt = g.input(TensorDesc::new(vec![rows, nh], DType::F32));
+            let dst1 = g.output(TensorDesc::new(vec![rows, top_k], DType::F32));
+            let cand = g.output(TensorDesc::new(vec![rows, cand_top_k], DType::F32));
+            let dst2 = g.output(TensorDesc::new(vec![rows, top_k], DType::F32));
+            g.push(Op::LightningIndexerCand {
+                q: qt,
+                k_cache: kt,
+                weights: wt,
+                dst: dst1,
+                cand_src: None,
+                cand_dst: Some(cand),
+                rows: rows as u32,
+                kv_len: kv_len as u32,
+                n_head: nh as u32,
+                head_dim: hd as u32,
+                top_k: top_k as u32,
+                cand_block_size: bs as u32,
+                cand_top_k: cand_top_k as u32,
+                scale: 0.25,
+                pos: pos as u32,
+                block_ratio: block_ratio as u32,
+            });
+            g.push(Op::LightningIndexerCand {
+                q: qt,
+                k_cache: kt,
+                weights: wt,
+                dst: dst2,
+                cand_src: Some(cand),
+                cand_dst: None,
+                rows: rows as u32,
+                kv_len: kv_len as u32,
+                n_head: nh as u32,
+                head_dim: hd as u32,
+                top_k: top_k as u32,
+                cand_block_size: bs as u32,
+                cand_top_k: cand_top_k as u32,
+                scale: 0.25,
+                pos: pos as u32,
+                block_ratio: block_ratio as u32,
+            });
+            let plan = be.compile(&g).unwrap();
+            let up = |xs: &[f32]| {
+                let buf = be.alloc(xs.len() * 4, BufferUsage::Activations).unwrap();
+                be.upload(buf.as_ref(), bytemuck::cast_slice(xs)).unwrap();
+                buf
+            };
+            let (qb, kb, wb) = (up(&q), up(&k_f32), up(&ws));
+            let o1 = be.alloc(rows * top_k * 4, BufferUsage::Readback).unwrap();
+            let oc = be
+                .alloc(rows * cand_top_k * 4, BufferUsage::Readback)
+                .unwrap();
+            let o2 = be.alloc(rows * top_k * 4, BufferUsage::Readback).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(qt, qb.as_ref())
+                .bind(kt, kb.as_ref())
+                .bind(wt, wb.as_ref())
+                .bind(dst1, o1.as_ref())
+                .bind(cand, oc.as_ref())
+                .bind(dst2, o2.as_ref());
+            be.execute(plan.as_ref(), &bind).unwrap();
+            let dl = |buf: &dyn Buffer, n: usize| {
+                let mut raw = vec![0u8; n * 4];
+                be.download(buf, &mut raw).unwrap();
+                bytemuck::cast_slice::<u8, u32>(&raw).to_vec()
+            };
+            (
+                dl(o1.as_ref(), rows * top_k),
+                dl(oc.as_ref(), rows * cand_top_k),
+                dl(o2.as_ref(), rows * top_k),
+            )
+        };
+
+        let unchunked = run_cand(usize::MAX);
+        for budget in [2 * kv_len * 4, 1] {
+            assert_eq!(
+                run_cand(budget),
+                unchunked,
+                "Op::LightningIndexerCand mismatch for budget={budget}"
+            );
+        }
     }
 }

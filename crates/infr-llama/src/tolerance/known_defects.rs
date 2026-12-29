@@ -5,8 +5,9 @@
 //! No blanket wildcards exist here:
 //! - [`DefectMatch::MixedPhase`] matches ONLY when a phase is mixed AND its sorted canonical
 //!   `PhaseMath::linear` math names match `linear_math` **exactly**.
-//! - [`DefectMatch::Numeric`] matches ONLY when the named phase and metric failed the shadow gate
-//!   AND the measured value stays finite and `<= max_measured` (worse regressions fail loudly).
+//! - [`DefectMatch::Numeric`] matches ONLY when the prompt index is in `prompts`, the named
+//!   phase and metric failed the shadow gate AND the measured value stays finite and
+//!   `<= max_measured` (worse regressions fail loudly); staleness is checked per scoped prompt.
 //! - [`DefectMatch::NotEmulated`] matches ONLY when `ShadowVerdict::NotEmulated(reason)` contains
 //!   the exact `reason_contains` substring (never broken `inconsistent` / `untagged` reports).
 //!
@@ -176,11 +177,13 @@ pub enum DefectMatch {
         phase: &'static str,
         linear_math: &'static [&'static str],
     },
-    /// Matches ONLY when `phase` (`"first"`, `"prefill"`, `"decode"`, or `"routing"`) fails shadow
-    /// on `metric` (`"kl_max"`, `"kl_mean"`, `"top1"`, or `"route_flips"`) AND the measured value
-    /// is finite and `<= max_measured`. For `"top1"`, `widest_miss` (in nats) is bounded by
-    /// `max_measured`. Any worse regression (`> max_measured` or non-finite) fails loudly.
+    /// Matches ONLY when the prompt index is in `prompts`, `phase` (`"first"`, `"prefill"`,
+    /// `"decode"`, or `"routing"`) fails shadow on `metric` (`"kl_max"`, `"kl_mean"`, `"top1"`,
+    /// or `"route_flips"`), AND the measured value is finite and `<= max_measured`. For `"top1"`,
+    /// `widest_miss` (in nats) is bounded by `max_measured`. Any other prompt or any worse
+    /// regression (`> max_measured` or non-finite) fails loudly.
     Numeric {
+        prompts: &'static [usize],
         phase: &'static str,
         metric: &'static str,
         max_measured: f64,
@@ -233,23 +236,34 @@ impl MatchedDefect {
     }
 }
 
-/// An applicable [`KnownDefect`] for `(model, config, env)` that matched zero times during a run:
-/// the path no longer mixes or no longer fails, so the entry is stale and must be removed.
+/// An applicable [`KnownDefect`] for `(model, config, env)` (or one of its scoped prompts for
+/// [`DefectMatch::Numeric`]) that matched zero times during a run: the path no longer mixes or no
+/// longer fails, so the prompt or entry is stale and must be removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StaleDefect {
     pub id: &'static str,
     pub backlog: &'static str,
     pub model: &'static str,
     pub config: &'static str,
+    /// The specific scoped prompt that stopped failing for a [`DefectMatch::Numeric`] entry, or
+    /// `None` for run-wide matchers ([`DefectMatch::MixedPhase`], [`DefectMatch::NotEmulated`]).
+    pub prompt: Option<usize>,
 }
 
 impl StaleDefect {
     pub fn summary(&self) -> String {
-        format!(
-            "stale known defect {} ({}) on {} `{}`: run no longer mixes or no longer fails; \
-             remove this entry from KNOWN_DEFECTS",
-            self.id, self.backlog, self.model, self.config
-        )
+        match self.prompt {
+            Some(prompt) => format!(
+                "stale known defect {} ({}) on {} `{}` [prompt {prompt}]: prompt no longer \
+                 fails; remove this prompt or entry from KNOWN_DEFECTS",
+                self.id, self.backlog, self.model, self.config
+            ),
+            None => format!(
+                "stale known defect {} ({}) on {} `{}`: run no longer mixes or no longer fails; \
+                 remove this entry from KNOWN_DEFECTS",
+                self.id, self.backlog, self.model, self.config
+            ),
+        }
     }
 }
 
@@ -296,6 +310,7 @@ pub fn evaluate_run(
         .filter(|d| d.model == model && d.config == config && d.scope.matches(env))
         .collect();
     let mut hit_counts = vec![0usize; applicable.len()];
+    let mut hit_prompts = vec![std::collections::BTreeSet::new(); applicable.len()];
     let mut report = KnownDefectReport::default();
 
     for (pi, verdict) in prompts {
@@ -345,16 +360,19 @@ pub fn evaluate_run(
                         } => {
                             for (idx, d) in applicable.iter().enumerate() {
                                 if let DefectMatch::Numeric {
+                                    prompts: want_prompts,
                                     phase: want_phase,
                                     metric: want_metric,
                                     max_measured,
                                 } = d.matcher
+                                    && want_prompts.contains(pi)
                                     && want_phase == *phase
                                     && want_metric == *metric
                                     && measured.is_finite()
                                     && *measured <= max_measured
                                 {
                                     hit_counts[idx] += 1;
+                                    hit_prompts[idx].insert(*pi);
                                     matched_any = true;
                                     report.matched_known.push(MatchedDefect {
                                         id: d.id,
@@ -407,14 +425,32 @@ pub fn evaluate_run(
         report.unexpected_failures.push(vf.clone());
     }
 
-    for (d, count) in applicable.into_iter().zip(hit_counts) {
-        if count == 0 {
-            report.stale_defects.push(StaleDefect {
-                id: d.id,
-                backlog: d.backlog,
-                model: d.model,
-                config: d.config,
-            });
+    for ((d, count), matched_prompts) in applicable.into_iter().zip(hit_counts).zip(hit_prompts) {
+        match d.matcher {
+            DefectMatch::Numeric { prompts, .. } => {
+                for &prompt in prompts {
+                    if !matched_prompts.contains(&prompt) {
+                        report.stale_defects.push(StaleDefect {
+                            id: d.id,
+                            backlog: d.backlog,
+                            model: d.model,
+                            config: d.config,
+                            prompt: Some(prompt),
+                        });
+                    }
+                }
+            }
+            DefectMatch::MixedPhase { .. } | DefectMatch::NotEmulated { .. } => {
+                if count == 0 {
+                    report.stale_defects.push(StaleDefect {
+                        id: d.id,
+                        backlog: d.backlog,
+                        model: d.model,
+                        config: d.config,
+                        prompt: None,
+                    });
+                }
+            }
         }
     }
 

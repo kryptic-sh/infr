@@ -77,7 +77,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [One int8 decode row of Qwen3-0.6B crosses its shadow limit on the Raphael](igpu-qwen3-decode-position-39.md)
 - [The order floor cannot cover the int8 GEMV's own valid lane layouts](int8-floor-lane-layouts.md)
 - [No int8 order is declared under AMD's Windows driver](int8-reading-amdwin.md)
-- [A numeric known defect excuses every prompt of its config](known-defect-prompt-scope.md)
 - [The RMS check of the Q6_K GEMV cases is looser than its multiple](kq-gemv-q6k-rms-floor.md)
 - [llama.cpp rotates every quantized KV cache; infr rotates none on main](kv-hadamard-rotation.md)
 - [Should a quantized KV cache take the per-row `kl_max` floor?](kv8-order-floor.md)

@@ -169,6 +169,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             device_id: None,
         },
         matcher: DefectMatch::Numeric {
+            prompts: &[2],
             phase: "prefill",
             metric: "top1",
             max_measured: 1.80,
@@ -779,6 +780,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::Numeric {
+            prompts: &[2],
             phase: "first",
             metric: "kl_mean",
             max_measured: 6.6e-1,
@@ -803,6 +805,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::Numeric {
+            prompts: &[2],
             phase: "first",
             metric: "top1",
             max_measured: 1.7,
@@ -827,6 +830,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::Numeric {
+            prompts: &[2],
             phase: "prefill",
             metric: "top1",
             max_measured: 1.8,
@@ -874,6 +878,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::Numeric {
+            prompts: &[2],
             phase: "first",
             metric: "kl_mean",
             max_measured: 6.6e-1,
@@ -898,6 +903,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             device_id: Some(MX550_ID),
         },
         matcher: DefectMatch::Numeric {
+            prompts: &[2],
             phase: "first",
             metric: "top1",
             max_measured: 1.7,
@@ -1362,6 +1368,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         config: "gpu-float",
         scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
         matcher: DefectMatch::Numeric {
+            prompts: &[0],
             phase: "first",
             metric: "kl_mean",
             max_measured: 3.0e-5,
@@ -1397,6 +1404,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         config: "gpu-float-ub32",
         scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
         matcher: DefectMatch::Numeric {
+            prompts: &[0],
             phase: "first",
             metric: "kl_mean",
             max_measured: 3.0e-5,
@@ -1432,6 +1440,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         config: "gpu-float-static",
         scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
         matcher: DefectMatch::Numeric {
+            prompts: &[0],
             phase: "first",
             metric: "kl_mean",
             max_measured: 3.0e-5,
@@ -1529,6 +1538,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         config: "gpu-float-nocoopmat-ub32",
         scope: RDNA4_NOCOOPMAT,
         matcher: DefectMatch::Numeric {
+            prompts: &[2],
             phase: "prefill",
             metric: "kl_max",
             max_measured: 1.44e-4,
@@ -1583,6 +1593,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         config: "gpu-float",
         scope: RDNA4_FLOAT,
         matcher: DefectMatch::Numeric {
+            prompts: &[0],
             phase: "first",
             metric: "kl_mean",
             max_measured: 3.56e-5,
@@ -1610,6 +1621,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         config: "gpu-float-ub32",
         scope: RDNA4_FLOAT,
         matcher: DefectMatch::Numeric {
+            prompts: &[0],
             phase: "first",
             metric: "kl_mean",
             max_measured: 3.56e-5,
@@ -1637,6 +1649,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         config: "gpu-float-static",
         scope: RDNA4_FLOAT,
         matcher: DefectMatch::Numeric {
+            prompts: &[0],
             phase: "first",
             metric: "kl_mean",
             max_measured: 3.56e-5,
@@ -1664,6 +1677,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         config: "gpu",
         scope: float_coopmat_on(RDNA4_QUANT),
         matcher: DefectMatch::Numeric {
+            prompts: &[0],
             phase: "first",
             metric: "kl_mean",
             max_measured: 2.85e-5,
@@ -1694,6 +1708,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         config: "gpu-ub32",
         scope: float_coopmat_on(RDNA4_QUANT),
         matcher: DefectMatch::Numeric {
+            prompts: &[0],
             phase: "first",
             metric: "kl_mean",
             max_measured: 2.85e-5,
@@ -1724,6 +1739,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         config: "gpu-float-static",
         scope: float_coopmat_on(RDNA4_FLOAT),
         matcher: DefectMatch::Numeric {
+            prompts: &[0],
             phase: "first",
             metric: "kl_mean",
             max_measured: 2.85e-5,

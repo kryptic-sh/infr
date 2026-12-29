@@ -1030,10 +1030,11 @@ does not run the row
   (`"prefill"` or `"decode"`) is mixed **and** its sorted canonical
   `PhaseMath::linear` math names equal `linear_math` exactly (a new or wider mix
   never matches).
-- `DefectMatch::Numeric { phase, metric, max_measured }` matches only when the
-  named phase and metric (`"kl_max"`, `"kl_mean"`, `"top1"` widest miss in nats,
-  or `"route_flips"`) failed shadow **and** the measured value stays finite and
-  `<= max_measured` (worse regressions still fail loudly).
+- `DefectMatch::Numeric { prompts, phase, metric, max_measured }` matches only
+  when `prompts` contains the prompt index, the named phase and metric
+  (`"kl_max"`, `"kl_mean"`, `"top1"` widest miss in nats, or `"route_flips"`)
+  failed shadow **and** the measured value stays finite and `<= max_measured`
+  (worse regressions still fail loudly); staleness is checked per scoped prompt.
 - `DefectMatch::NotEmulated { reason_contains }` matches only when a
   `NotEmulated` refusal contains the exact `reason_contains` substring (never
   broken `inconsistent` or `untagged` precision reports).

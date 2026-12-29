@@ -209,9 +209,30 @@ fn planted_closed_backlog_id_fails_table_validation() {
         KnownDefect {
             id: "bad-numeric",
             matcher: DefectMatch::Numeric {
+                prompts: &[0],
                 phase: "decode",
                 metric: "kl_max",
                 max_measured: 0.0,
+            },
+            ..valid_entry
+        },
+        KnownDefect {
+            id: "empty-numeric-prompts",
+            matcher: DefectMatch::Numeric {
+                prompts: &[],
+                phase: "decode",
+                metric: "kl_max",
+                max_measured: 1e-2,
+            },
+            ..valid_entry
+        },
+        KnownDefect {
+            id: "duplicate-numeric-prompts",
+            matcher: DefectMatch::Numeric {
+                prompts: &[0, 0],
+                phase: "decode",
+                metric: "kl_max",
+                max_measured: 1e-2,
             },
             ..valid_entry
         },
@@ -238,6 +259,47 @@ fn planted_closed_backlog_id_fails_table_validation() {
             bad.id
         );
     }
+
+    // Overlapping Numeric prompt lists on the same (model, config, scope, phase, metric) are
+    // rejected; disjoint prompt lists are allowed.
+    let numeric_p0 = KnownDefect {
+        id: "numeric-p0",
+        matcher: DefectMatch::Numeric {
+            prompts: &[0, 1],
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 1e-2,
+        },
+        ..valid_entry
+    };
+    let numeric_p1_overlap = KnownDefect {
+        id: "numeric-p1-overlap",
+        matcher: DefectMatch::Numeric {
+            prompts: &[1, 2],
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 5e-3,
+        },
+        ..valid_entry
+    };
+    let numeric_p2_disjoint = KnownDefect {
+        id: "numeric-p2-disjoint",
+        matcher: DefectMatch::Numeric {
+            prompts: &[2],
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 5e-3,
+        },
+        ..valid_entry
+    };
+    assert!(
+        !validate_table(&[numeric_p0, numeric_p1_overlap], open_list).is_empty(),
+        "expected validation failure for overlapping Numeric prompts"
+    );
+    assert!(
+        validate_table(&[numeric_p0, numeric_p2_disjoint], open_list).is_empty(),
+        "disjoint Numeric prompts on the same cell must validate cleanly"
+    );
 }
 
 #[test]
@@ -333,6 +395,7 @@ fn known_numeric_defect_is_held_to_the_largest_failing_row_under_per_row_floors(
         config: "gpu-kv-q8-float",
         scope: DeviceScope::CoopmatOnly,
         matcher: DefectMatch::Numeric {
+            prompts: &[0],
             phase: "decode",
             metric: "kl_max",
             max_measured: 7.0e-3,
@@ -421,6 +484,7 @@ fn known_numeric_defect_matches_within_ceiling_and_fails_worse_regression() {
             config: "gpu-kv-q8-float",
             scope: DeviceScope::CoopmatOnly,
             matcher: DefectMatch::Numeric {
+                prompts: &[0],
                 phase: "decode",
                 metric: "kl_max",
                 max_measured: 7.0e-3,
@@ -434,6 +498,7 @@ fn known_numeric_defect_matches_within_ceiling_and_fails_worse_regression() {
             config: "gpu",
             scope: DeviceScope::NoCoopmatOnly,
             matcher: DefectMatch::Numeric {
+                prompts: &[2],
                 phase: "prefill",
                 metric: "top1",
                 max_measured: 1.80,
@@ -746,6 +811,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
             config: "gpu",
             scope: DeviceScope::NoCoopmatOnly,
             matcher: DefectMatch::Numeric {
+                prompts: &[0],
                 phase: "prefill",
                 metric: "kl_max",
                 max_measured: 1e-2,
@@ -2241,4 +2307,144 @@ fn a_discrete_arc_is_not_held_to_the_integrated_xe1_entries() {
         }
     }
     assert!(checked > 0, "no Xe1 entry was checked");
+}
+
+#[test]
+fn numeric_defect_scoped_to_prompt_zero_does_not_excuse_prompt_two() {
+    let table = [KnownDefect {
+        id: "prompt-zero-only",
+        backlog: "shadow-gate-findings",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float",
+        scope: DeviceScope::Any,
+        matcher: DefectMatch::Numeric {
+            prompts: &[0],
+            phase: "first",
+            metric: "kl_mean",
+            max_measured: 3.0e-5,
+        },
+        note: "prompt 0 only",
+    }];
+    let fail = |kl| failing(vec![numeric("first", "kl_mean", kl)]);
+    let pass = || ShadowVerdict::Pass {
+        phases: Vec::new(),
+        routing: None,
+    };
+
+    // Prompt 0 fails within ceiling (excused); prompt 2 also fails on the same phase/metric and
+    // below the same ceiling, and must NOT be excused.
+    let rep_both = evaluate_run(
+        &table,
+        "LFM3-1.7B-Q4_K_M.gguf",
+        "gpu-float",
+        &RunEnv::coopmat(),
+        &[(0, fail(2.8e-5)), (1, pass()), (2, fail(2.5e-5))],
+        &[],
+    );
+    assert_eq!(rep_both.matched_known.len(), 1);
+    assert_eq!(rep_both.matched_known[0].prompt, 0);
+    assert_eq!(rep_both.unexpected_bound_failures.len(), 1);
+    assert!(
+        rep_both.unexpected_bound_failures[0].contains("prompt 2"),
+        "{:?}",
+        rep_both.unexpected_bound_failures
+    );
+    assert_eq!(rep_both.unexpected_failures.len(), 1);
+    assert!(
+        rep_both.stale_defects.is_empty(),
+        "{:?}",
+        rep_both.stale_defects
+    );
+
+    // If prompt 0 passes cleanly while prompt 2 fails, prompt 0 goes stale AND prompt 2 fails.
+    let rep_p2_only = evaluate_run(
+        &table,
+        "LFM3-1.7B-Q4_K_M.gguf",
+        "gpu-float",
+        &RunEnv::coopmat(),
+        &[(0, pass()), (1, pass()), (2, fail(2.5e-5))],
+        &[],
+    );
+    assert!(rep_p2_only.matched_known.is_empty());
+    assert_eq!(rep_p2_only.unexpected_failures.len(), 1);
+    assert_eq!(rep_p2_only.stale_defects.len(), 1);
+    assert_eq!(rep_p2_only.stale_defects[0].id, "prompt-zero-only");
+    assert_eq!(rep_p2_only.stale_defects[0].prompt, Some(0));
+}
+
+#[test]
+fn numeric_defect_stale_check_fires_per_scoped_prompt() {
+    let table = [KnownDefect {
+        id: "prompts-zero-and-two",
+        backlog: "shadow-gate-findings",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float",
+        scope: DeviceScope::Any,
+        matcher: DefectMatch::Numeric {
+            prompts: &[0, 2],
+            phase: "first",
+            metric: "kl_mean",
+            max_measured: 3.0e-5,
+        },
+        note: "prompts 0 and 2",
+    }];
+    let fail = |kl| failing(vec![numeric("first", "kl_mean", kl)]);
+    let pass = || ShadowVerdict::Pass {
+        phases: Vec::new(),
+        routing: None,
+    };
+
+    // Both scoped prompts fail within ceiling -> both matched, zero stale.
+    let rep_all_fail = evaluate_run(
+        &table,
+        "LFM3-1.7B-Q4_K_M.gguf",
+        "gpu-float",
+        &RunEnv::coopmat(),
+        &[(0, fail(2.8e-5)), (1, pass()), (2, fail(2.5e-5))],
+        &[],
+    );
+    assert_eq!(rep_all_fail.matched_known.len(), 2);
+    assert!(rep_all_fail.unexpected_failures.is_empty());
+    assert!(rep_all_fail.stale_defects.is_empty());
+
+    // Prompt 0 still fails while prompt 2 passes cleanly -> stale check must catch prompt 2!
+    let rep_p2_fixed = evaluate_run(
+        &table,
+        "LFM3-1.7B-Q4_K_M.gguf",
+        "gpu-float",
+        &RunEnv::coopmat(),
+        &[(0, fail(2.8e-5)), (1, pass()), (2, pass())],
+        &[],
+    );
+    assert_eq!(rep_p2_fixed.matched_known.len(), 1);
+    assert_eq!(rep_p2_fixed.matched_known[0].prompt, 0);
+    assert!(rep_p2_fixed.unexpected_failures.is_empty());
+    assert_eq!(rep_p2_fixed.stale_defects.len(), 1);
+    assert_eq!(rep_p2_fixed.stale_defects[0].id, "prompts-zero-and-two");
+    assert_eq!(rep_p2_fixed.stale_defects[0].prompt, Some(2));
+    assert!(
+        rep_p2_fixed.stale_defects[0]
+            .summary()
+            .contains("[prompt 2]"),
+        "{}",
+        rep_p2_fixed.stale_defects[0].summary()
+    );
+
+    // Both scoped prompts pass cleanly -> both prompts reported stale.
+    let rep_all_pass = evaluate_run(
+        &table,
+        "LFM3-1.7B-Q4_K_M.gguf",
+        "gpu-float",
+        &RunEnv::coopmat(),
+        &[(0, pass()), (1, pass()), (2, pass())],
+        &[],
+    );
+    assert!(rep_all_pass.matched_known.is_empty());
+    assert!(rep_all_pass.unexpected_failures.is_empty());
+    let stale_prompts: Vec<Option<usize>> = rep_all_pass
+        .stale_defects
+        .iter()
+        .map(|s| s.prompt)
+        .collect();
+    assert_eq!(stale_prompts, [Some(0), Some(2)]);
 }

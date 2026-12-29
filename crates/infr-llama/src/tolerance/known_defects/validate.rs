@@ -140,10 +140,25 @@ pub fn validate_table(table: &[KnownDefect], backlog_readme: &str) -> Vec<String
                 }
             }
             DefectMatch::Numeric {
+                prompts,
                 phase,
                 metric,
                 max_measured,
             } => {
+                if prompts.is_empty() {
+                    errors.push(format!("{}: Numeric prompts must not be empty", d.id));
+                } else {
+                    let mut seen_prompts = BTreeSet::new();
+                    for &p in prompts {
+                        if !seen_prompts.insert(p) {
+                            errors.push(format!(
+                                "{}: Numeric prompts {prompts:?} contains duplicate prompt {p}",
+                                d.id
+                            ));
+                            break;
+                        }
+                    }
+                }
                 let valid = match phase {
                     "first" | "prefill" | "decode" => {
                         matches!(metric, "kl_max" | "kl_mean" | "top1")
@@ -186,15 +201,35 @@ pub fn validate_table(table: &[KnownDefect], backlog_readme: &str) -> Vec<String
         }
 
         for prev in &table[..i] {
-            if prev.model == d.model
-                && prev.config == d.config
-                && prev.scope == d.scope
-                && prev.matcher == d.matcher
-            {
-                errors.push(format!(
-                    "{}: duplicates matcher/scope of earlier entry {}",
-                    d.id, prev.id
-                ));
+            if prev.model == d.model && prev.config == d.config && prev.scope == d.scope {
+                if prev.matcher == d.matcher {
+                    errors.push(format!(
+                        "{}: duplicates matcher/scope of earlier entry {}",
+                        d.id, prev.id
+                    ));
+                } else if let (
+                    DefectMatch::Numeric {
+                        prompts: prev_prompts,
+                        phase: prev_phase,
+                        metric: prev_metric,
+                        ..
+                    },
+                    DefectMatch::Numeric {
+                        prompts: cur_prompts,
+                        phase: cur_phase,
+                        metric: cur_metric,
+                        ..
+                    },
+                ) = (prev.matcher, d.matcher)
+                    && prev_phase == cur_phase
+                    && prev_metric == cur_metric
+                    && cur_prompts.iter().any(|p| prev_prompts.contains(p))
+                {
+                    errors.push(format!(
+                        "{}: Numeric prompts overlap with earlier entry {}",
+                        d.id, prev.id
+                    ));
+                }
             }
         }
     }

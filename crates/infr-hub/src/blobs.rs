@@ -27,6 +27,10 @@ pub fn sized_blob(blobs: &Path, want: &LfsOid) -> Option<(PathBuf, u64)> {
     (meta.is_file() && meta.len() == size).then_some((blob, size))
 }
 
+/// Read buffer size when SHA-256 hashing a downloaded blob (2 MiB keeps syscall overhead low
+/// while updating verification progress smoothly on multi-GiB files).
+const HASH_CHUNK_BYTES: usize = 2 << 20;
+
 /// The committed blob for `want` and its length, when one is on disk and confirmed intact: of the
 /// stated size ([`sized_blob`]), or else, when the size differs or HF sent none, hashing to
 /// `want.sha`.
@@ -34,7 +38,18 @@ pub fn sized_blob(blobs: &Path, want: &LfsOid) -> Option<(PathBuf, u64)> {
 /// Any other blob is treated as absent, so the download runs again and its commit replaces it. The
 /// name alone is not proof of content: a crash between a blob's rename and its bytes reaching the
 /// disk can leave the right name on a short or empty file.
+#[cfg(test)]
 pub fn present_blob(blobs: &Path, want: &LfsOid) -> Option<(PathBuf, u64)> {
+    present_blob_with_progress(blobs, want, |_| {})
+}
+
+/// [`present_blob`] reporting each hashed chunk's byte count through `on_chunk` when a full-file
+/// SHA-256 verification is needed.
+pub fn present_blob_with_progress(
+    blobs: &Path,
+    want: &LfsOid,
+    on_chunk: impl FnMut(u64),
+) -> Option<(PathBuf, u64)> {
     if let Some(hit) = sized_blob(blobs, want) {
         return Some(hit);
     }
@@ -43,7 +58,7 @@ pub fn present_blob(blobs: &Path, want: &LfsOid) -> Option<(PathBuf, u64)> {
         return None;
     }
     let mut hasher = Sha256::new();
-    let len = hash_file(&blob, &mut hasher).ok()?;
+    let len = hash_file_with_progress(&blob, &mut hasher, on_chunk).ok()?;
     finalize_hex(hasher)
         .eq_ignore_ascii_case(&want.sha)
         .then_some((blob, len))
@@ -60,10 +75,15 @@ pub fn verify_sha(label: &str, hex: &str, expected: Option<&str>) -> Result<()> 
     }
 }
 
-/// Read an existing file fully through `hasher` and return the number of bytes hashed.
-pub fn hash_file(path: &Path, hasher: &mut Sha256) -> Result<u64> {
+/// Read an existing file in chunks through `hasher`, invoking `on_chunk` with each chunk's byte
+/// count and returning the total number of bytes hashed.
+pub fn hash_file_with_progress(
+    path: &Path,
+    hasher: &mut Sha256,
+    mut on_chunk: impl FnMut(u64),
+) -> Result<u64> {
     let mut f = fs::File::open(path).map_err(Error::from)?;
-    let mut buf = [0u8; 1 << 16];
+    let mut buf = vec![0u8; HASH_CHUNK_BYTES];
     let mut total = 0u64;
     loop {
         let n = f.read(&mut buf).map_err(Error::from)?;
@@ -71,9 +91,17 @@ pub fn hash_file(path: &Path, hasher: &mut Sha256) -> Result<u64> {
             break;
         }
         hasher.update(&buf[..n]);
-        total += n as u64;
+        let read = n as u64;
+        total += read;
+        on_chunk(read);
     }
     Ok(total)
+}
+
+/// Read an existing file fully through `hasher` and return the number of bytes hashed.
+#[cfg(test)]
+pub fn hash_file(path: &Path, hasher: &mut Sha256) -> Result<u64> {
+    hash_file_with_progress(path, hasher, |_| {})
 }
 
 pub fn finalize_hex(hasher: Sha256) -> String {

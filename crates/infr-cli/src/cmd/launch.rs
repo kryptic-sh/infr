@@ -529,12 +529,16 @@ fn run_with_server(
     server: tokio::task::JoinHandle<anyhow::Result<()>>,
     rt: &tokio::runtime::Runtime,
 ) -> anyhow::Result<ExitStatus> {
+    // Silence all tracing output from the embedded server while the child harness owns the
+    // terminal, and restore it once the child exits and the server drains.
+    let _mute = crate::log_gate::mute();
     let wait = match command.spawn() {
         Ok(mut child) => wait_for_child(&mut child),
         Err(e) => Err(e),
     };
     let _ = stop.send(());
     let served = rt.block_on(server);
+    drop(_mute);
     let status = match wait {
         Ok(status) => status,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

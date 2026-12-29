@@ -10,6 +10,7 @@ mod chat_model;
 mod cli;
 mod cmd;
 mod compare;
+mod log_gate;
 mod sampling_defaults;
 mod tune_check;
 
@@ -160,7 +161,7 @@ fn run() -> anyhow::Result<()> {
     // and for anything piping `infr run`. The split is the contract: stdout = results, stderr =
     // logs.
     tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
+        .with_writer(log_gate::stderr_make_writer())
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )

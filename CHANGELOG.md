@@ -760,6 +760,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Cleaner `infr pull` progress and quiet `infr launch` handoff** — replaced
+  raw `tracing` pull status lines with clean stderr summaries, high-contrast
+  `█▓░` progress bars with percentages, live `Verifying` (SHA-256) and
+  `Finalizing` progress stages, and fixed the initial `0 B/...` glued-line
+  glitch; `infr launch` now mutes `infr` tracing output while the child harness
+  runs.
 - **macOS builds are CPU + Metal only (no Vulkan or `glslc`/shaderc required)**
   — gated `infr-vulkan` out of `target_os = "macos"` builds, switched the macOS
   default backend to Metal (`--dev vulkan` returns a clear error on macOS),

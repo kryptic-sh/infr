@@ -14,7 +14,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 /// One commit of a repo as a fetch's target: the hub, the cache's directory for the repo, the repo
 /// and the commit.
@@ -190,7 +190,7 @@ pub fn fetch_all(
         .collect();
     let workers = primaries.len();
     if files.len() > 1 {
-        info!(
+        debug!(
             "hf:{repo}: {} files to fetch, {workers} at a time",
             files.len()
         );
@@ -375,7 +375,7 @@ pub fn fetch_companions(target: &Target<'_>, siblings: &[String], progress: &Mul
             progress,
         );
         match dl.and_then(|(_, hex, _)| link_into_snapshot(snap, name, &hex)) {
-            Ok(_) => info!("hf:{repo}: cached companion {name}"),
+            Ok(_) => debug!("hf:{repo}: cached companion {name}"),
             Err(e) => debug!("hf:{repo}: companion {name} not cached ({e})"),
         }
     }

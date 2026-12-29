@@ -1,5 +1,5 @@
 use super::*;
-use crate::blobs::{sanitise, temp_stem};
+use crate::blobs::{present_blob, sanitise, temp_stem};
 use crate::fetch::MAX_COMPANION_BYTES;
 use crate::testhttp::{RangeFault, TestHub};
 
@@ -258,7 +258,7 @@ fn a_file_being_hashed_no_longer_holds_back_growth() {
     let mut claim = budget.claim();
     assert!(budget.try_grow().is_none());
 
-    assert!(held_blob(dir.path(), &want, &mut claim).is_none());
+    assert!(held_blob(dir.path(), &want, "f", &mut claim, &progress::group()).is_none());
     assert!(
         budget.try_grow().is_some(),
         "the file still counts as starting"
@@ -417,4 +417,111 @@ fn a_short_ranged_partial_with_all_cells_done_restarts() {
     let size = (parts::chunk_bytes() * 3 + 500) as usize;
     let partial = vec![0xEE; size - 100];
     assert_ranged_partial_restarts(&partial, &[0, 1, 2, 3]);
+}
+
+/// Chunked SHA-256 hashing reports every read chunk's byte count and produces the exact same digest
+/// as [`hash_file`].
+#[test]
+fn hash_file_with_progress_reports_chunks_and_matches_digest() {
+    let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+    let file = dir.path().join("multi-chunk.bin");
+    // 5 MiB (> two 2 MiB hash chunks) so the callback fires multiple times.
+    let payload: Vec<u8> = (0..(5 * 1024 * 1024 + 123))
+        .map(|i| (i % 251) as u8)
+        .collect();
+    fs::write(&file, &payload).unwrap();
+
+    let mut plain = Sha256::new();
+    let plain_len = crate::blobs::hash_file(&file, &mut plain).unwrap();
+    let plain_hex = finalize_hex(plain);
+
+    let mut chunked = Sha256::new();
+    let mut chunks = Vec::new();
+    let chunked_len = hash_file_with_progress(&file, &mut chunked, |n| chunks.push(n)).unwrap();
+    let chunked_hex = finalize_hex(chunked);
+
+    assert_eq!(chunked_len, payload.len() as u64);
+    assert_eq!(chunked_len, plain_len);
+    assert_eq!(chunked_hex, plain_hex);
+    assert!(
+        chunks.len() >= 3,
+        "expected >= 3 chunk callbacks for 5 MiB file, got {chunks:?}"
+    );
+    assert_eq!(chunks.iter().sum::<u64>(), payload.len() as u64);
+}
+
+/// Downloading and committing an LFS-verified file drives both the download bar and the
+/// `Verifying`/`Finalizing` phases cleanly through `MultiProgress` without leaving a glued `0 B`
+/// line behind.
+#[test]
+fn download_and_commit_draws_verifying_and_finalizing_cleanly() {
+    #[derive(Debug, Default, Clone)]
+    struct CaptureTerm(std::sync::Arc<std::sync::Mutex<String>>);
+    impl indicatif::TermLike for CaptureTerm {
+        fn width(&self) -> u16 {
+            120
+        }
+        fn move_cursor_up(&self, _n: usize) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn move_cursor_down(&self, _n: usize) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn move_cursor_right(&self, _n: usize) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn move_cursor_left(&self, _n: usize) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn write_line(&self, s: &str) -> std::io::Result<()> {
+            let mut g = self.0.lock().unwrap();
+            g.push_str(s);
+            g.push('\n');
+            Ok(())
+        }
+        fn write_str(&self, s: &str) -> std::io::Result<()> {
+            self.0.lock().unwrap().push_str(s);
+            Ok(())
+        }
+        fn clear_line(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn flush(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let hub = TestHub::start();
+    // > 1 MiB so commit forces an initial tick on `Verifying` as well as streaming chunks.
+    let name = hub.add_shards("m-verify", 1, 1_500_000).remove(0);
+    let expected = LfsOid {
+        sha: hub.sha(&name),
+        size: Some(hub.body(&name).len() as u64),
+    };
+    let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+    let url = format!("{}/org/repo/resolve/main/{name}", hub.origin());
+
+    let term = CaptureTerm::default();
+    let mp = MultiProgress::with_draw_target(indicatif::ProgressDrawTarget::term_like(Box::new(
+        term.clone(),
+    )));
+
+    let (blob, hex, size) = download_to_blob(
+        &url,
+        dir.path(),
+        &name,
+        Some(&expected),
+        None,
+        crate::http::ConnBudget::new(1).claim(),
+        &mp,
+    )
+    .expect("download + verify + commit must succeed");
+    assert_eq!(hex, expected.sha);
+    assert_eq!(size, 1_500_000);
+    assert!(blob.is_file());
+
+    let drawn = term.0.lock().unwrap().clone();
+    assert!(drawn.contains(&format!("Verifying {name}")), "{drawn:?}");
+    assert!(drawn.contains('%'), "{drawn:?}");
+    assert!(!drawn.contains('━') && !drawn.contains('─'), "{drawn:?}");
 }

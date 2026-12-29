@@ -7,8 +7,8 @@
 //! belongs to [`crate::ranged`], and what an interrupted split leaves on disk to [`crate::parts`].
 
 use crate::blobs::{
-    LfsOid, finalize_hex, hash_file, partial_name, present_blob, ranged_partial_name, sized_blob,
-    verify_sha,
+    LfsOid, finalize_hex, hash_file_with_progress, partial_name, present_blob_with_progress,
+    ranged_partial_name, sized_blob, verify_sha,
 };
 use crate::http::{Claim, describe, download_client_for, token};
 use crate::parts;
@@ -26,7 +26,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 /// Stream `url` into `blobs/<sha256>` (HF's content-addressed blob name), resuming a prior partial if
 /// present. Returns `(blob_path, hex_digest, total_bytes)`. On a transport error the partial temp file
@@ -131,7 +131,7 @@ pub fn download_to_blob(
     // Checked again now that we hold the lock, this time by content where the size does not
     // settle it: a racing process may have finished this exact blob while we waited.
     if let Some(want) = expected {
-        if let Some((blob, size)) = held_blob(blobs, want, &mut claim) {
+        if let Some((blob, size)) = held_blob(blobs, want, label, &mut claim, progress) {
             debug!(
                 "blob {} already present ({size} bytes); skipping download of {label}",
                 want.sha
@@ -152,17 +152,38 @@ pub fn download_to_blob(
         Some(done) => done,
         None => fetch_stream(&obj, &temps, max_bytes, progress)?,
     };
-    commit(&obj, &temps, &tmp, blobs, &pb, progress)
+    commit(&obj, &temps, &tmp, blobs, pb, progress)
 }
 
-/// [`present_blob`] for the holder of the file's download lock. Where there is a blob to hash, the
-/// file first stops counting as one that is starting ([`Claim::stand_aside`]), since the hash can
-/// take long and the running downloads may use the spare connections meanwhile.
-fn held_blob(blobs: &Path, want: &LfsOid, claim: &mut Claim<'_>) -> Option<(PathBuf, u64)> {
-    if sized_blob(blobs, want).is_none() && blobs.join(&want.sha).is_file() {
-        claim.stand_aside();
+/// [`present_blob_with_progress`] for the holder of the file's download lock. Where there is a
+/// blob to hash, the file first stops counting as one that is starting ([`Claim::stand_aside`]),
+/// since the hash can take long and the running downloads may use the spare connections meanwhile.
+fn held_blob(
+    blobs: &Path,
+    want: &LfsOid,
+    label: &str,
+    claim: &mut Claim<'_>,
+    progress: &MultiProgress,
+) -> Option<(PathBuf, u64)> {
+    if let Some(hit) = sized_blob(blobs, want) {
+        return Some(hit);
     }
-    present_blob(blobs, want)
+    let blob = blobs.join(&want.sha);
+    let len = fs::metadata(&blob).ok().filter(|m| m.is_file())?.len();
+    claim.stand_aside();
+    let pb = progress::bar_in(
+        progress,
+        Some(len),
+        &format!("Verifying {}", progress::compact_label(label, 28)),
+        Unit::Bytes,
+    );
+    if len >= (1 << 20) {
+        pb.tick();
+    }
+    let hit = present_blob_with_progress(blobs, want, |n| pb.inc(n));
+    pb.finish_and_clear();
+    progress.remove(&pb);
+    hit
 }
 
 /// The object being fetched: where it is, what to call it on screen, and the LFS sha256 and size HF
@@ -199,37 +220,83 @@ fn commit(
     temps: &Temps,
     tmp: &Path,
     blobs: &Path,
-    pb: &ProgressBar,
+    pb: ProgressBar,
     progress: &MultiProgress,
 ) -> Result<(PathBuf, String, u64)> {
     let label = obj.label;
+
+    // Retire the download bar before starting verification so percentage, rate, and ETA reflect
+    // the SHA-256 disk read rather than the network transfer (and clear it even if `metadata`
+    // fails).
+    pb.finish_and_clear();
+    progress.remove(&pb);
+
+    let file_len = fs::metadata(tmp).map_err(Error::from)?.len();
+
+    let short_label = progress::compact_label(label, 28);
+    let verify_label = if obj.oid.is_some() {
+        format!("Verifying {short_label}")
+    } else {
+        format!("Hashing {short_label}")
+    };
+    let verify_pb = progress::bar_in(progress, Some(file_len), &verify_label, Unit::Bytes);
+    if file_len >= (1 << 20) {
+        verify_pb.tick();
+    }
+
     // Hash the COMPLETE file ONCE at the end, not while streaming: a resume would then have to fold
     // the on-disk prefix into the digest again, and over retries on a flaky link that rereads it
     // every time.
     let mut hasher = Sha256::new();
-    let size = hash_file(tmp, &mut hasher)?;
+    let hash_res = hash_file_with_progress(tmp, &mut hasher, |n| {
+        verify_pb.inc(n);
+    });
+    let size = match hash_res {
+        Ok(size) => size,
+        Err(e) => {
+            verify_pb.abandon_with_message(format!("⚠ {label} read failed"));
+            return Err(e);
+        }
+    };
     let hex = finalize_hex(hasher);
 
     // Integrity gate: the body MUST hash to HF's advertised LFS sha256. On mismatch discard the temp
     // (do NOT keep it for resume — a resumed corrupt prefix stays corrupt) and fail loudly.
     if let Err(e) = verify_sha(label, &hex, obj.oid) {
-        pb.abandon_with_message(format!("⚠ {label} sha256 mismatch"));
+        verify_pb.abandon_with_message(format!("⚠ {label} sha256 mismatch"));
         let _ = fs::remove_file(tmp);
         let _ = fs::remove_file(&temps.meta);
         parts::discard(&temps.ranged);
         return Err(e);
     }
-    pb.finish_with_message(format!("✓ {label} ({} MiB)", size / (1024 * 1024)));
+    verify_pb.finish_and_clear();
+    progress.remove(&verify_pb);
 
     // HF blob name = bare sha256 hex.
     let blob = blobs.join(&hex);
+    let fin_pb = progress::spinner_in(
+        progress,
+        &format!("Finalizing {}", progress::compact_label(label, 28)),
+    );
     // Durably: the bytes are on disk before the blob's name is, so a crash cannot leave the name
     // on unwritten blocks (the single-stream path never synced them; see `present_blob` for the
     // check that catches a short blob anyway).
-    infr_plat::persist::commit_file(tmp, &blob).map_err(Error::from)?;
+    let committed = infr_plat::persist::commit_file(tmp, &blob).map_err(Error::from);
+    fin_pb.disable_steady_tick();
+    if let Err(e) = committed {
+        fin_pb.abandon_with_message(format!("⚠ {label} commit failed"));
+        return Err(e);
+    }
     let _ = fs::remove_file(&temps.meta); // partial committed; validator no longer needed
     let _ = fs::remove_file(parts::plan_path(&temps.ranged));
-    progress.suspend(|| info!("Saved blob: {blob:?}"));
+    fin_pb.finish_and_clear();
+    progress.remove(&fin_pb);
+
+    progress::status_line(
+        progress,
+        &format!("✓ {label} ({})", progress::format_bytes(size)),
+    );
+    debug!("Saved blob: {blob:?}");
     Ok((blob, hex, size))
 }
 
@@ -301,7 +368,12 @@ fn fetch_ranged(
         return Ok(None); // one cell: splitting it would be one request either way
     }
 
-    let pb = progress::bar_in(progress, Some(probe.total), label, Unit::Bytes);
+    let pb = progress::bar_in(
+        progress,
+        Some(probe.total),
+        &progress::compact_label(label, 32),
+        Unit::Bytes,
+    );
     let mut existing = existing;
     let mut restarted = false;
     loop {
@@ -422,8 +494,13 @@ fn fetch_stream(
     if have > 0 && status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
         let total = content_range(&resp).and_then(parse_unsatisfied_range);
         if total == Some(have) {
-            progress.suspend(|| info!("{label}: the partial is already complete ({have} bytes)"));
-            let pb = progress::bar_in(progress, Some(have), label, Unit::Bytes);
+            debug!("{label}: the partial is already complete ({have} bytes)");
+            let pb = progress::bar_in(
+                progress,
+                Some(have),
+                &progress::compact_label(label, 32),
+                Unit::Bytes,
+            );
             pb.set_position(have);
             return Ok((tmp.to_path_buf(), pb));
         }
@@ -478,10 +555,11 @@ fn fetch_stream(
     }
 
     let mut file = if resuming {
-        // Through `suspend`, like every log line emitted while bars are on screen: `tracing` writes
-        // straight to stderr and would otherwise land in the middle of the bar block, which is the
-        // legibility problem several concurrent downloads make N times worse.
-        progress.suspend(|| info!("resuming {label} at {have} bytes"));
+        debug!("resuming {label} at {have} bytes");
+        progress::status_line(
+            progress,
+            &format!("Resuming {label} from {}", progress::format_bytes(have)),
+        );
         fs::OpenOptions::new()
             .append(true)
             .open(tmp)
@@ -491,7 +569,12 @@ fn fetch_stream(
     };
     let start = if resuming { have } else { 0 };
 
-    let pb = progress::bar_in(progress, total, label, Unit::Bytes);
+    let pb = progress::bar_in(
+        progress,
+        total,
+        &progress::compact_label(label, 32),
+        Unit::Bytes,
+    );
     pb.set_position(start);
     // A resumed bar jumps from 0 to `start` in no time at all, and the rate/ETA estimator counts
     // that jump as transferred bytes — a 4 GiB partial reads as "77 TiB/s ETA 0s" until real bytes

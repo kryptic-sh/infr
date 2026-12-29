@@ -14,7 +14,7 @@ use infr_core::config::Config;
 use infr_core::error::Result;
 use infr_core::progress;
 use std::path::PathBuf;
-use tracing::{debug, info};
+use tracing::debug;
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -63,6 +63,7 @@ fn pull_repo_latest_from(
     sel: Option<&str>,
     cfg: &Config,
 ) -> Result<PathBuf> {
+    let progress = progress::group();
     // Ask HF for the current commit + concrete gguf filename. If the API is unreachable (offline),
     // serve the cached copy matching `sel` (default quant or safetensors directory when `sel` is
     // `None`) rather than failing.
@@ -71,7 +72,9 @@ fn pull_repo_latest_from(
         Err(e) => {
             return match store.resolve_repo(repo, sel) {
                 Some(p) => {
-                    info!("hf:{repo}: update check failed ({e}); using cached copy");
+                    let msg = format!("hf:{repo}: update check failed ({e}); using cached copy");
+                    debug!("{msg}");
+                    progress::status_line(&progress, &msg);
                     Ok(p)
                 }
                 None => Err(e),
@@ -87,17 +90,20 @@ fn pull_repo_latest_from(
         commit: &commit,
     };
     let snap = target.snapshot();
-    let progress = progress::group();
     let filename = match pick {
         Pick::Gguf(f) => {
-            log_download_fallback(repo, sel, &f);
+            log_download_fallback(repo, sel, &f, &progress);
             f
         }
         Pick::Dir => {
             if crate::hf_dir::cached(&snap) {
-                info!("hf:{repo} already up to date ({commit})");
+                let msg = format!("hf:{repo} already up to date ({commit})");
+                debug!("{msg}");
+                progress::status_line(&progress, &msg);
             } else {
-                info!("Updating hf:{repo} (safetensors directory) → {commit}");
+                let msg = format!("Updating hf:{repo} (safetensors directory) → {commit}");
+                debug!("{msg}");
+                progress::status_line(&progress, &msg);
             }
             return crate::hf_dir::populate(&target, &siblings, cfg.hub.pull_jobs, &progress);
         }
@@ -106,11 +112,15 @@ fn pull_repo_latest_from(
     let shards = crate::store::shard_set(&filename);
     // Up to date when THIS commit's snapshot already links every present shard blob.
     if shards.iter().all(|f| snap.join(f).exists()) {
-        info!("hf:{repo}:{filename} already up to date ({commit})");
+        let msg = format!("hf:{repo}:{filename} already up to date ({commit})");
+        debug!("{msg}");
+        progress::status_line(&progress, &msg);
     } else {
         // `fetch_and_link` content-addresses each shard, so a commit that only moved a sibling
         // (file bytes unchanged) relinks the cached blob — no re-download.
-        info!("Updating hf:{repo}:{filename} → {commit}");
+        let msg = format!("Updating hf:{repo}:{filename} → {commit}");
+        debug!("{msg}");
+        progress::status_line(&progress, &msg);
     }
     // Run either way: an up-to-date snapshot still gets companions a pull from before they existed
     // did not fetch, and a `refs/main` a crash kept from being written.
@@ -148,19 +158,17 @@ fn pull_repo_from(
         repo,
         commit: &commit,
     };
+    let progress = progress::group();
     let filename = match pick {
         Pick::Gguf(f) => {
-            log_download_fallback(repo, sel, &f);
+            log_download_fallback(repo, sel, &f, &progress);
             f
         }
         Pick::Dir => {
-            info!("Pulling hf:{repo} (safetensors directory)");
-            return crate::hf_dir::populate(
-                &target,
-                &siblings,
-                cfg.hub.pull_jobs,
-                &progress::group(),
-            );
+            let msg = format!("Pulling hf:{repo} (safetensors directory)");
+            debug!("{msg}");
+            progress::status_line(&progress, &msg);
+            return crate::hf_dir::populate(&target, &siblings, cfg.hub.pull_jobs, &progress);
         }
     };
 
@@ -171,15 +179,11 @@ fn pull_repo_from(
     if shards.iter().all(|f| snap.join(f).exists()) {
         debug!("hf:{repo}:{filename} already cached ({commit})");
     } else {
-        info!("Pulling hf:{repo}:{filename}");
+        let msg = format!("Pulling hf:{repo}:{filename}");
+        debug!("{msg}");
+        progress::status_line(&progress, &msg);
     }
-    populate_snapshot(
-        &target,
-        &shards,
-        &siblings,
-        cfg.hub.pull_jobs,
-        &progress::group(),
-    )
+    populate_snapshot(&target, &shards, &siblings, cfg.hub.pull_jobs, &progress)
 }
 
 #[cfg(test)]

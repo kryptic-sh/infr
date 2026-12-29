@@ -3,8 +3,10 @@
 use crate::http::{api_client, token};
 use crate::snapshot::check_relative;
 use crate::store::{check_repo_id, is_commit_sha};
+use indicatif::MultiProgress;
 use infr_core::error::{Error, Result};
-use tracing::{debug, info};
+use infr_core::progress;
+use tracing::debug;
 
 /// What a repo is pulled as.
 #[derive(Debug, PartialEq, Eq)]
@@ -77,9 +79,10 @@ pub fn repo_info(
 }
 
 /// Log which file a bare `repo` fell back to, where the download path commits to pulling it.
-pub fn log_download_fallback(repo: &str, sel: Option<&str>, file: &str) {
+pub fn log_download_fallback(repo: &str, sel: Option<&str>, file: &str, progress: &MultiProgress) {
     if let Some(msg) = crate::store::fallback_notice(repo, sel, file) {
-        info!("{msg}");
+        debug!("{msg}");
+        progress::status_line(progress, &msg);
     }
 }
 

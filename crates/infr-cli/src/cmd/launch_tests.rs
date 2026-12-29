@@ -399,9 +399,16 @@ fn a_childs_exit_status_maps_to_its_exit_code() {
     assert_eq!(exit_code(status), 7);
 }
 
+/// Serializes tests that exercise the process-wide `log_gate` mute counter so parallel `cargo
+/// test` threads do not observe each other's active `MuteGuard`.
+static GLOBAL_MUTE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The child's exit code comes back only after the server has been told to stop and has ended.
 #[test]
 fn the_childs_exit_code_is_propagated_after_the_server_stops() {
+    let _lock = GLOBAL_MUTE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for harness in [
         LaunchHarness::Claude,
         LaunchHarness::Codex,
@@ -431,6 +438,9 @@ fn the_childs_exit_code_is_propagated_after_the_server_stops() {
 /// A missing harness binary is named with its fix, and the server still stops cleanly.
 #[test]
 fn a_missing_harness_binary_stops_the_server_and_names_the_fix() {
+    let _lock = GLOBAL_MUTE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for harness in [
         LaunchHarness::Claude,
         LaunchHarness::Codex,
@@ -463,4 +473,132 @@ fn a_missing_harness_binary_stops_the_server_and_names_the_fix() {
             "the server stopped cleanly when the child could not start"
         );
     }
+}
+
+/// Muting the `SwitchableMakeWriter` silences all `tracing` output (even across in-flight writers)
+/// while muted, and resumes emitting logs once unmuted.
+#[test]
+fn switchable_log_gate_emits_zero_bytes_while_muted_and_resumes() {
+    use std::io::Write as _;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+    use tracing_subscriber::fmt::MakeWriter as _;
+
+    #[derive(Clone)]
+    struct BufMakeWriter(Arc<Mutex<Vec<u8>>>);
+    struct BufWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for BufWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("log buffer").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for BufMakeWriter {
+        type Writer = BufWriter;
+        fn make_writer(&'a self) -> Self::Writer {
+            BufWriter(Arc::clone(&self.0))
+        }
+    }
+
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let depth = Arc::new(AtomicUsize::new(0));
+    let gate = crate::log_gate::SwitchableMakeWriter::new(
+        Arc::clone(&depth),
+        BufMakeWriter(Arc::clone(&buf)),
+    );
+    let subscriber = tracing_subscriber::fmt().with_writer(gate.clone()).finish();
+
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::info!("before-mute");
+        let mut inflight = gate.make_writer();
+
+        let guard = crate::log_gate::MuteGuard::on(Arc::clone(&depth));
+        tracing::info!("during-mute");
+        tracing::warn!("warn-during-mute");
+        writeln!(inflight, "inflight-after-mute").expect("muted write succeeds");
+        inflight.flush().expect("muted flush succeeds");
+
+        drop(guard);
+        tracing::info!("after-unmute");
+    });
+
+    let logged = String::from_utf8(buf.lock().expect("log buffer").clone()).expect("UTF-8 logs");
+    assert!(logged.contains("before-mute"), "{logged:?}");
+    assert!(!logged.contains("during-mute"), "{logged:?}");
+    assert!(!logged.contains("warn-during-mute"), "{logged:?}");
+    assert!(!logged.contains("inflight-after-mute"), "{logged:?}");
+    assert!(logged.contains("after-unmute"), "{logged:?}");
+}
+
+/// Overlapping `MuteGuard`s dropped out of LIFO order keep the gate muted until the last guard
+/// drops and never leak the muted state.
+#[test]
+fn overlapping_mute_guards_dropped_out_of_order_stay_balanced() {
+    use std::sync::atomic::AtomicUsize;
+    use tracing_subscriber::fmt::MakeWriter as _;
+
+    let depth = Arc::new(AtomicUsize::new(0));
+    let gate = crate::log_gate::SwitchableMakeWriter::new(Arc::clone(&depth), std::io::sink);
+
+    let first = crate::log_gate::MuteGuard::on(Arc::clone(&depth));
+    let second = crate::log_gate::MuteGuard::on(Arc::clone(&depth));
+    assert_eq!(depth.load(Ordering::Acquire), 2);
+    assert!(matches!(
+        gate.make_writer(),
+        crate::log_gate::SwitchableWriter::Muted
+    ));
+
+    // Drop in FIFO (non-LIFO) order: `second` is still alive, so the gate must remain muted.
+    drop(first);
+    assert_eq!(depth.load(Ordering::Acquire), 1);
+    assert!(matches!(
+        gate.make_writer(),
+        crate::log_gate::SwitchableWriter::Muted
+    ));
+
+    drop(second);
+    assert_eq!(depth.load(Ordering::Acquire), 0);
+    assert!(matches!(
+        gate.make_writer(),
+        crate::log_gate::SwitchableWriter::Active { .. }
+    ));
+}
+
+/// The global `log_gate::mute()` RAII guard silences `stderr_make_writer()` until dropped.
+#[test]
+fn global_mute_guard_restores_flag_on_drop() {
+    use std::io::Write as _;
+    use tracing_subscriber::fmt::MakeWriter as _;
+
+    let _lock = GLOBAL_MUTE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let first = crate::log_gate::mute();
+    let second = crate::log_gate::mute();
+    let writer = crate::log_gate::stderr_make_writer().make_writer();
+    assert!(
+        matches!(writer, crate::log_gate::SwitchableWriter::Muted),
+        "stderr_make_writer must return Muted while guards are held"
+    );
+    drop(first);
+    assert!(
+        matches!(
+            crate::log_gate::stderr_make_writer().make_writer(),
+            crate::log_gate::SwitchableWriter::Muted
+        ),
+        "stderr_make_writer must stay Muted until all overlapping guards drop"
+    );
+    drop(second);
+
+    let mut active = crate::log_gate::stderr_make_writer().make_writer();
+    assert!(
+        matches!(active, crate::log_gate::SwitchableWriter::Active { .. }),
+        "stderr_make_writer must resume Active once last guard drops"
+    );
+    active.flush().expect("flush active");
 }

@@ -1465,7 +1465,7 @@ fn regrant(hub: &TestHub, files: &[&str], want: usize) -> bool {
         if !hub.wait_parked_total(files, released, GATE_DEADLINE) {
             return false;
         }
-        if hub.wait_parked_total(files, want, REGRANT_AFTER) {
+        if hub.wait_parked_total_for(files, want, REGRANT_AFTER) {
             return true;
         }
         if progress.stalled(hub, GATE_DEADLINE) {

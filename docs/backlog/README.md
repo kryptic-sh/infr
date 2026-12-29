@@ -440,7 +440,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [A one-layer DeepSeek V4 fixture with `hc_mult = 1`](dsv4-hc1-fixture.md)
 - [No fuzz targets; the tool-call parser is the first one to write](fuzz-tool-call-parser.md)
 - [Catch out-of-bounds and freed-buffer bugs in the shaders](gpu-memory-safety-net.md)
-- [A download test fails on a machine under heavy load](hub-fanout-test-deadline.md)
 - [Int8 tests that expect an int8 decode kernel or a variable](int8-tests-other-cards.md)
 - [The llama.cpp logit check passes a wrong ERNIE graph](llama-debug-oracle-bounds.md)
 - [Tests that capture the log each do it their own way](log-capture-helpers.md)

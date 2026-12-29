@@ -511,36 +511,80 @@ impl TestHub {
         self.state.gate.notify_all();
     }
 
-    /// Wait until `n` bodies of the held file `name` are parked at once, and say whether that
-    /// happened within `limit`.
-    pub(crate) fn wait_parked(&self, name: &str, n: usize, limit: Duration) -> bool {
-        let holds = self.state.holds.lock().unwrap();
-        let (holds, _) = self
-            .state
-            .gate
-            .wait_timeout_while(holds, limit, |h| h.get(name).is_some_and(|h| h.parked < n))
-            .unwrap();
-        holds.get(name).is_some_and(|h| h.parked >= n)
+    /// Wait until `n` bodies of the held file `name` are parked at once, failing once the hub
+    /// stands still (no request received and no parked count change) for `stall`, or the hold is
+    /// lifted.
+    pub(crate) fn wait_parked(&self, name: &str, n: usize, stall: Duration) -> bool {
+        self.wait_parked_while_moving(
+            stall,
+            |h| h.contains_key(name),
+            |h| h.get(name).is_some_and(|h| h.parked >= n),
+        )
     }
 
-    /// Wait until the held files `names` have `n` bodies parked between them, and say whether that
-    /// happened within `limit`. For a claim about connections spread over several files, where
-    /// how they divide is the scheduler's business and only the total is fixed.
-    pub(crate) fn wait_parked_total(&self, names: &[&str], n: usize, limit: Duration) -> bool {
-        let total = |h: &HashMap<String, Hold>| -> usize {
-            names
-                .iter()
-                .filter_map(|f| h.get(*f))
-                .map(|h| h.parked)
-                .sum()
-        };
+    /// Wait until the held files `names` have `n` bodies parked between them, failing once the hub
+    /// stands still for `stall`, or none of `names` remain held. For a claim about connections
+    /// spread over several files, where how they divide is the scheduler's business and only the
+    /// total is fixed.
+    pub(crate) fn wait_parked_total(&self, names: &[&str], n: usize, stall: Duration) -> bool {
+        self.wait_parked_while_moving(
+            stall,
+            |h| names.iter().any(|f| h.contains_key(*f)),
+            |h| parked_total(h, names) >= n,
+        )
+    }
+
+    /// Wait up to `limit` of wall clock until the held files `names` have `n` bodies parked
+    /// between them, for a short polling pause between release rounds rather than a failure
+    /// deadline.
+    pub(crate) fn wait_parked_total_for(&self, names: &[&str], n: usize, limit: Duration) -> bool {
         let holds = self.state.holds.lock().unwrap();
         let (holds, _) = self
             .state
             .gate
-            .wait_timeout_while(holds, limit, |h| total(h) < n)
+            .wait_timeout_while(holds, limit, |h| {
+                names.iter().any(|f| h.contains_key(*f)) && parked_total(h, names) < n
+            })
             .unwrap();
-        total(&holds) >= n
+        parked_total(&holds, names) >= n
+    }
+
+    /// Wait on `gate` until `ready(holds)` holds or `held(holds)` ceases to hold, failing once
+    /// neither any hub request arrives nor the total parked count changes for `stall`.
+    fn wait_parked_while_moving(
+        &self,
+        stall: Duration,
+        held: impl Fn(&HashMap<String, Hold>) -> bool,
+        ready: impl Fn(&HashMap<String, Hold>) -> bool,
+    ) -> bool {
+        const STALL_POLL: Duration = Duration::from_millis(250);
+        let mut holds = self.state.holds.lock().unwrap();
+        let mut progress = (
+            self.state.requests.load(Ordering::SeqCst),
+            holds.values().map(|h| h.parked).sum::<usize>(),
+        );
+        let mut quiet_since = Instant::now();
+        loop {
+            if ready(&holds) {
+                return true;
+            }
+            if !held(&holds) {
+                return false;
+            }
+            let wait = stall.saturating_sub(quiet_since.elapsed()).min(STALL_POLL);
+            let (next, _) = self.state.gate.wait_timeout(holds, wait).unwrap();
+            holds = next;
+            let now = (
+                self.state.requests.load(Ordering::SeqCst),
+                holds.values().map(|h| h.parked).sum::<usize>(),
+            );
+            if now != progress {
+                progress = now;
+                quiet_since = Instant::now();
+            } else if quiet_since.elapsed() >= stall {
+                return ready(&holds);
+            }
+        }
     }
 
     /// Bodies of the held file `name` parked right now.
@@ -630,6 +674,15 @@ impl Drop for TestHub {
         // Unblock the `accept` sitting in the listener thread so it can see the flag.
         let _ = TcpStream::connect(self.addr);
     }
+}
+
+/// Total bodies parked across `names` right now.
+fn parked_total(holds: &HashMap<String, Hold>, names: &[&str]) -> usize {
+    names
+        .iter()
+        .filter_map(|f| holds.get(*f))
+        .map(|h| h.parked)
+        .sum()
 }
 
 /// `bytes=A-B` → `(A, Some(B))`, `bytes=A-` → `(A, None)`. Anything else is not a range this

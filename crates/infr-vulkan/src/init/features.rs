@@ -199,7 +199,7 @@ pub(super) fn probe_features(
             stages: sg_props.supported_stages,
             required_size_stages: sgsize_props.required_subgroup_size_stages,
         };
-        let mode = crate::caps::subgroup_mode(&probe, vkcfg.force_wave64)
+        let mode = crate::caps::subgroup_mode(&probe, vkcfg.force_wave64, vkcfg.subgroup_width)
             .map_err(|e| be(format!("{e} — falling back to another backend")))?;
         (mode, probe)
     };

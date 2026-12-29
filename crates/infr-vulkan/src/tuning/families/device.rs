@@ -8,12 +8,13 @@ pub(super) const PARAMS: &[Param] = &[
         family: "device",
         name: "sg_pref",
         kind: Kind::Pin,
-        ty: Ty::Set(&[16, 32]),
+        ty: Ty::Set(&[4, 8, 16, 32, 64]),
         axis: Axis::None,
         doc: "subgroup width the decode GEMV/reduction kernels that take one are pinned to \
               (the dense subgroup GEMV has its own, gemv_sg.width, which follows this one)",
-        rule: "16 (or the minimum, if above 16) when the device can pin 16 or less, else 32; a \
-               16 the device cannot pin falls back to 32",
+        rule: "64 on wave64-only (GCN) devices, 16 when the device can pin 16 (Intel), \
+               subgroup_max on narrower-only devices (8 or 4), else 32 (RDNA, NVIDIA); a width \
+               the device cannot pin falls back to the device's default",
         default: |f, _| width::sg_pref_default(f),
         get: |t, _| Value::Uint(u64::from(t.sg_pref)),
         set: |t, _, v| t.sg_pref = v.u32(),

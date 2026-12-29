@@ -71,7 +71,8 @@ pub use error::ConfigError;
 pub use hub::{HubCfg, PartialHubCfg};
 pub use kernels::{
     CpuCfg, KernelCfg, MIN_BDA_CHUNK_SIZE, MetalCfg, PackedTile, PartialCpuCfg, PartialKernelCfg,
-    PartialMetalCfg, PartialTuningCfg, PartialVulkanCfg, TuningCfg, VulkanCfg,
+    PartialMetalCfg, PartialTuningCfg, PartialVulkanCfg, TuningCfg, VALID_SUBGROUP_WIDTHS,
+    VulkanCfg,
 };
 pub use kv::{KvCfg, PartialKvCfg};
 pub use load::{ConfigLayer, announce_file_diagnostics};

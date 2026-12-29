@@ -14,7 +14,7 @@ pub mod tests {
     use infr_core::backend::{Backend, BufferUsage};
     use std::collections::BTreeSet;
 
-    const WIDTHS: [u32; 4] = [8, 16, 32, 64];
+    const WIDTHS: [u32; 5] = [4, 8, 16, 32, 64];
 
     /// The shader sources that include `params.glsl` (for `native_gemv_rm_v2.comp`, only the
     /// subgroup variants `VARIANT_SG` / `VARIANT_REG`; for `attn_combine.comp`, only `-DQ8`).
@@ -370,5 +370,42 @@ pub mod tests {
             }
         }
         assert!(!ran.is_empty(), "no width ran");
+    }
+
+    /// Live check that `kernels.vulkan.subgroup_width = Some(64)` (and `force_wave64 = true`)
+    /// resolves `sg_pref = 64` and `attn_mrows_subgroup = 64` and runs `spec_probe` natively at
+    /// `P_SG = 64` (`W64 = false`) on a wave64-capable GPU (e.g. RX 7900 XTX).
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn native_wave64_mode_runs_converted_kernels_at_64_lanes() {
+        let mut cfg = infr_testkit::env_device_config();
+        cfg.kernels.vulkan.subgroup_width = Some(64);
+        let Some(be) =
+            infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+        else {
+            return;
+        };
+        assert!(be.shared.wave64, "subgroup_width=64 engages wave64 mode");
+        assert_eq!(be.caps().sg_pref, 64, "sg_pref defaults to native 64");
+        assert_eq!(
+            be.tuning().gemv_sg_width,
+            64,
+            "gemv_sg.width defaults to native 64"
+        );
+        assert_eq!(
+            be.tuning().attn_mrows_subgroup,
+            64,
+            "attn_mrows.subgroup defaults to native 64"
+        );
+        let got = probe(&be, 64, 2);
+        assert_eq!(got.len(), 64);
+        for (i, w) in got.iter().enumerate() {
+            let [size, subgroups, wg_x, lane, rows] = *w;
+            assert_eq!(
+                (size, subgroups, wg_x, lane, rows),
+                (64, 1, 64, i as u32, 2),
+                "invocation {i} must see native 64-lane subgroup"
+            );
+        }
     }
 }

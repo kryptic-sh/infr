@@ -373,13 +373,16 @@ and these exist to force one off when bisecting a correctness or perf problem.
 
 - **`[kernels.vulkan]`** (the biggest section): capability masks (`coopmat`,
   `f16`, `i8_dot`), the `force_wave64` testing knob (runs the wave64 path that
-  AMD GCN takes on a device that can pin 32), GEMM/GEMV tiers (`gemm_warp`,
-  `mmv`, `mrow`), and the plumbing switches (`push_desc`, `pipeline_cache_disk`,
-  `replay`, `vram_guard`, the BDA chunk caps). Note `f16 = false` also disables
-  coopmat regardless of `coopmat`, matching `INFR_F16=0`'s effect today. The
-  hardware-shaped numbers (split counts, thresholds, rows per workgroup,
-  subgroup pins) are per-device tuning parameters, set under
-  `[kernels.vulkan.tune]`; see the next section.
+  AMD GCN takes on a device that can pin 32) and `subgroup_width`
+  (`INFR_SUBGROUP_WIDTH`: optional subgroup width override — `4`, `8`, `16`,
+  `32`, or `64` — required to opt in on 4-wide-only devices or to force a
+  supported narrower width / native 64 on a wider device), GEMM/GEMV tiers
+  (`gemm_warp`, `mmv`, `mrow`), and the plumbing switches (`push_desc`,
+  `pipeline_cache_disk`, `replay`, `vram_guard`, the BDA chunk caps). Note
+  `f16 = false` also disables coopmat regardless of `coopmat`, matching
+  `INFR_F16=0`'s effect today. The hardware-shaped numbers (split counts,
+  thresholds, rows per workgroup, subgroup pins) are per-device tuning
+  parameters, set under `[kernels.vulkan.tune]`; see the next section.
 - **`[kernels.metal]`** — the Apple backend's native/CMM/RT kernel families per
   dtype, plus `deltanet`, `moe` and `pipeline_cache` (persist the compiled
   `MTLComputePipelineState`s as an `MTLBinaryArchive` under `~/.cache/infr`, so

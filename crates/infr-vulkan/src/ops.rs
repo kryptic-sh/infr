@@ -259,7 +259,23 @@ impl VulkanBackend {
         dim: usize,
         eps: f32,
     ) -> Result<Vec<f32>> {
-        let k = self.kernel_sg("rmsnorm", crate::kernels::rmsnorm_spv(), 3, 12, 32);
+        let sg = if self.shared.wave64 {
+            crate::ops::WAVE64_WIDTH
+        } else {
+            let max_sg = self.caps().subgroup_max;
+            if max_sg > 0 && max_sg < 32 {
+                max_sg
+            } else {
+                32
+            }
+        };
+        let k = self.kernel_params(
+            "rmsnorm",
+            crate::kernels::rmsnorm_spv(),
+            3,
+            12,
+            crate::spec::KernelParams::multi(sg, (256 / sg).max(1)),
+        );
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());

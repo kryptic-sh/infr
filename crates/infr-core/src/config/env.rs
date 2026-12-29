@@ -292,6 +292,15 @@ fn vulkan(get: Get, v: &mut PartialVulkanCfg) -> Result<(), ConfigError> {
     v.f16 = switch(get, "INFR_F16")?;
     v.i8_dot = switch(get, "INFR_I8_DOT")?;
     v.force_wave64 = switch(get, "INFR_FORCE_WAVE64")?;
+    if let Some(s) = get("INFR_SUBGROUP_WIDTH") {
+        let width = s
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|w| super::VALID_SUBGROUP_WIDTHS.contains(w))
+            .ok_or_else(|| bad_value("INFR_SUBGROUP_WIDTH", "one of 4, 8, 16, 32, 64", &s))?;
+        v.subgroup_width = Some(Some(width));
+    }
 
     v.gemm_warp = switch(get, "INFR_GEMM_WARP")?;
     v.mmq_fallback = switch(get, "INFR_MMQ_FALLBACK")?;

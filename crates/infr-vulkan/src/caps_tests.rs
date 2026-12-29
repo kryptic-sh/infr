@@ -1501,19 +1501,60 @@ fn subgroup_mode_takes_wave64_only_where_32_cannot_be_pinned() {
     // RDNA [32, 64], NVIDIA [32, 32], Intel Arc [8, 32], Xe2 [16, 32]: native.
     for (lo, hi) in [(32, 64), (32, 32), (8, 32), (16, 32)] {
         assert_eq!(
-            subgroup_mode(&sg(lo, hi), false),
+            subgroup_mode(&sg(lo, hi), false, None),
             Ok(Native),
             "[{lo}, {hi}]"
         );
     }
     // GCN (Polaris, Vega): wave64-only.
     assert_eq!(
-        subgroup_mode(&sg(64, 64), false),
+        subgroup_mode(&sg(64, 64), false, None),
         Ok(Wave64 { forced: false })
+    );
+    // Narrower-only devices (8 or 16 wide) are accepted natively by default.
+    assert_eq!(
+        subgroup_mode(&sg(8, 16), false, None),
+        Ok(Narrow {
+            width: 16,
+            forced: false
+        })
+    );
+    assert_eq!(
+        subgroup_mode(&sg(16, 16), false, None),
+        Ok(Narrow {
+            width: 16,
+            forced: false
+        })
+    );
+    assert_eq!(
+        subgroup_mode(&sg(4, 8), false, None),
+        Ok(Narrow {
+            width: 8,
+            forced: false
+        })
+    );
+    assert_eq!(
+        subgroup_mode(&sg(8, 8), false, None),
+        Ok(Narrow {
+            width: 8,
+            forced: false
+        })
+    );
+    // Width-4-only devices are refused by default, naming the opt-in setting, and accepted with it.
+    let err4 = subgroup_mode(&sg(4, 4), false, None).unwrap_err();
+    assert!(
+        err4.contains("kernels.vulkan.subgroup_width=4") && err4.contains("INFR_SUBGROUP_WIDTH=4"),
+        "{err4}"
+    );
+    assert_eq!(
+        subgroup_mode(&sg(4, 4), false, Some(4)),
+        Ok(Narrow {
+            width: 4,
+            forced: false
+        })
     );
     // Neither width, or no size control at all: refused, naming the range.
     for p in [
-        sg(8, 16),
         sg(128, 128),
         SubgroupProbe {
             size_control: false,
@@ -1522,8 +1563,8 @@ fn subgroup_mode_takes_wave64_only_where_32_cannot_be_pinned() {
             ..sg(0, 0)
         },
     ] {
-        let err = subgroup_mode(&p, false).unwrap_err();
-        assert!(err.contains("32 or 64"), "{err}");
+        let err = subgroup_mode(&p, false, None).unwrap_err();
+        assert!(err.contains("8, 16, 32, or 64"), "{err}");
     }
 }
 
@@ -1535,15 +1576,15 @@ fn a_width_compute_cannot_require_cannot_be_pinned() {
         required_size_stages: vk::ShaderStageFlags::FRAGMENT,
         ..sg(32, 64)
     };
-    let err = subgroup_mode(&p, false).unwrap_err();
-    assert!(err.contains("32 or 64"), "{err}");
-    let err = subgroup_mode(&p, true).unwrap_err();
+    let err = subgroup_mode(&p, false, None).unwrap_err();
+    assert!(err.contains("8, 16, 32, or 64"), "{err}");
+    let err = subgroup_mode(&p, true, None).unwrap_err();
     assert!(err.contains("cannot pin a subgroup size of 64"), "{err}");
 }
 
 /// RADV before GFX10 (Polaris, Vega, Renoir): one width, 64, and no stage in
 /// `requiredSubgroupSizeStages`. There is nothing to pin, so the device is accepted, as is one
-/// whose only width is 32.
+/// whose only width is 32, 16, or 8 (and 4 behind opt-in).
 #[test]
 fn a_devices_only_width_needs_no_pin() {
     use SubgroupMode::*;
@@ -1554,35 +1595,92 @@ fn a_devices_only_width_needs_no_pin() {
     assert!(!fixed(64).can_require_size());
     for force in [false, true] {
         assert_eq!(
-            subgroup_mode(&fixed(64), force),
+            subgroup_mode(&fixed(64), force, None),
             Ok(Wave64 { forced: false }),
             "force_wave64={force}"
         );
     }
-    assert_eq!(subgroup_mode(&fixed(32), false), Ok(Native));
-    let err = subgroup_mode(&fixed(32), true).unwrap_err();
+    assert_eq!(subgroup_mode(&fixed(32), false, None), Ok(Native));
+    assert_eq!(
+        subgroup_mode(&fixed(16), false, None),
+        Ok(Narrow {
+            width: 16,
+            forced: false
+        })
+    );
+    assert_eq!(
+        subgroup_mode(&fixed(8), false, None),
+        Ok(Narrow {
+            width: 8,
+            forced: false
+        })
+    );
+    assert_eq!(
+        subgroup_mode(&fixed(4), false, Some(4)),
+        Ok(Narrow {
+            width: 4,
+            forced: false
+        })
+    );
+    let err = subgroup_mode(&fixed(32), true, None).unwrap_err();
     assert!(err.contains("cannot pin a subgroup size of 64"), "{err}");
-    for w in [16, 128] {
-        assert!(subgroup_mode(&fixed(w), false).is_err(), "{w}");
-    }
+    assert!(subgroup_mode(&fixed(128), false, None).is_err());
 }
 
 #[test]
 fn force_wave64_needs_a_pinnable_64() {
     use SubgroupMode::*;
     assert_eq!(
-        subgroup_mode(&sg(32, 64), true),
+        subgroup_mode(&sg(32, 64), true, None),
         Ok(Wave64 { forced: true })
     );
     // A wave64-only device is not "forced": it would take this path anyway.
     assert_eq!(
-        subgroup_mode(&sg(64, 64), true),
+        subgroup_mode(&sg(64, 64), true, None),
         Ok(Wave64 { forced: false })
     );
     for (lo, hi) in [(32, 32), (8, 32)] {
-        let err = subgroup_mode(&sg(lo, hi), true).unwrap_err();
+        let err = subgroup_mode(&sg(lo, hi), true, None).unwrap_err();
         assert!(err.contains("force_wave64"), "[{lo}, {hi}]: {err}");
     }
+}
+
+#[test]
+fn subgroup_width_override_forces_supported_widths_and_refuses_unsupported_ones() {
+    use SubgroupMode::*;
+    // Intel Xe1 [8, 32]: can force 8, 16, or 32; 4 and 64 are refused.
+    assert_eq!(
+        subgroup_mode(&sg(8, 32), false, Some(8)),
+        Ok(Narrow {
+            width: 8,
+            forced: true
+        })
+    );
+    assert_eq!(
+        subgroup_mode(&sg(8, 32), false, Some(16)),
+        Ok(Narrow {
+            width: 16,
+            forced: true
+        })
+    );
+    assert_eq!(subgroup_mode(&sg(8, 32), false, Some(32)), Ok(Native));
+    assert!(subgroup_mode(&sg(8, 32), false, Some(4)).is_err());
+    assert!(subgroup_mode(&sg(8, 32), false, Some(64)).is_err());
+
+    // RDNA [32, 64]: can force 64 (native wave64) or 32; 16 is refused.
+    assert_eq!(
+        subgroup_mode(&sg(32, 64), false, Some(64)),
+        Ok(Wave64 { forced: true })
+    );
+    assert_eq!(subgroup_mode(&sg(32, 64), false, Some(32)), Ok(Native));
+    assert!(subgroup_mode(&sg(32, 64), false, Some(16)).is_err());
+
+    // Conflicting force_wave64 + subgroup_width != 64 is refused; 64 agrees.
+    assert!(subgroup_mode(&sg(32, 64), true, Some(32)).is_err());
+    assert_eq!(
+        subgroup_mode(&sg(32, 64), true, Some(64)),
+        Ok(Wave64 { forced: true })
+    );
 }
 
 #[test]
@@ -1592,21 +1690,24 @@ fn subgroup_mode_refuses_a_device_missing_an_operation_or_the_compute_stage() {
         vk::SubgroupFeatureFlags::ARITHMETIC,
         vk::SubgroupFeatureFlags::CLUSTERED,
     ] {
-        for (lo, hi) in [(32, 64), (64, 64)] {
+        for (lo, hi) in [(32, 64), (64, 64), (8, 16)] {
             let mut p = sg(lo, hi);
             p.operations &= !missing;
-            let err = subgroup_mode(&p, false).unwrap_err();
+            let err = subgroup_mode(&p, false, None).unwrap_err();
             assert!(err.contains("clustered subgroup"), "{missing:?}: {err}");
         }
     }
     let mut p = sg(64, 64);
     p.stages = vk::ShaderStageFlags::FRAGMENT;
-    assert!(subgroup_mode(&p, false).is_err(), "no subgroups in compute");
+    assert!(
+        subgroup_mode(&p, false, None).is_err(),
+        "no subgroups in compute"
+    );
     // Shuffle, ballot, vote and quad are not required: no kernel uses them.
     let mut p = sg(64, 64);
     p.operations = REQUIRED_SUBGROUP_OPS;
     assert_eq!(
-        subgroup_mode(&p, false),
+        subgroup_mode(&p, false, None),
         Ok(SubgroupMode::Wave64 { forced: false })
     );
 }

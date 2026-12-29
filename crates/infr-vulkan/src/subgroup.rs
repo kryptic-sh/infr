@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn a_device_that_cannot_require_a_size_has_none_chained() {
-        for size in [32, 64] {
+        for size in [4, 8, 16, 32, 64] {
             for full in [false, true] {
                 let pin = SubgroupPin { size, full };
                 let device = pin.for_stage(Some(size)).unwrap();

@@ -417,12 +417,14 @@ impl<'a> Recorder<'a> {
             })?;
         self.label_gemv("mmv_mw_streamed", 1, in_f, out_f);
         let nbind = if res { 6 } else { 5 };
+        let sg = self.sgp();
+        let effective_warps = self.capped_warps(sg, sg * warps);
         let k = self.be.kernel_params(
             name,
             spv,
             nbind,
             24,
-            crate::spec::KernelParams::multi(self.sgp(), warps),
+            crate::spec::KernelParams::multi(sg, effective_warps),
         );
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&1u32.to_ne_bytes());
@@ -442,7 +444,7 @@ impl<'a> Recorder<'a> {
         }
         bufs.push(Self::vkb(y));
         self.math(om::int8(Q8_PLAIN));
-        self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(warps));
+        self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(effective_warps));
         Ok(())
     }
 

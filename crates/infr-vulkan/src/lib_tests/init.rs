@@ -134,7 +134,7 @@ fn tuned_sg_pref_drives_caps_sg_pref() {
         Err(e) => e.to_string(),
     };
     assert!(
-        msg.contains("must be 16 or 32") && msg.contains("device.sg_pref"),
+        msg.contains("must be one of 4|8|16|32|64") && msg.contains("device.sg_pref"),
         "the loud rejection kept its wording: {msg}"
     );
 }

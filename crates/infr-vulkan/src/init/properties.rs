@@ -21,6 +21,7 @@ pub(super) fn query_properties(
     physical_device: vk::PhysicalDevice,
     chain: crate::caps::ChainSupport,
     sg_mode: crate::caps::SubgroupMode,
+    subgroup_width: Option<u32>,
     has_sgsize: bool,
 ) -> PropertyFacts {
     // Query base limits + the subgroup-size range together via properties2 (the coopmat GEMM
@@ -60,14 +61,18 @@ pub(super) fn query_properties(
     // downstream sees what a wave64-only device would report.
     let (subgroup_min, subgroup_max) = match sg_mode {
         crate::caps::SubgroupMode::Wave64 { forced: true } => (64, 64),
+        crate::caps::SubgroupMode::Narrow {
+            width,
+            forced: true,
+        } => (width, width),
+        crate::caps::SubgroupMode::Native if subgroup_width == Some(32) => (32, 32),
         _ if has_sgsize => (
             sgsize_props.min_subgroup_size,
             sgsize_props.max_subgroup_size,
         ),
         _ => (0, 0),
     };
-    let pins_16 =
-        has_sgsize && sgsize_props.min_subgroup_size <= 16 && 16 <= sgsize_props.max_subgroup_size;
+    let pins_16 = has_sgsize && subgroup_min <= 16 && 16 <= subgroup_max;
     let max_compute_workgroup_subgroups = sgsize_props.max_compute_workgroup_subgroups;
     PropertyFacts {
         props,

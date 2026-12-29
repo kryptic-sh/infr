@@ -426,8 +426,8 @@ impl<'a> Recorder<'a> {
         self.gqa.borrow_mut().drain(..).collect()
     }
 
-    /// Pinned subgroup size for the decode GEMV/reduction family (`caps.sg_pref`: 16 on Intel,
-    /// 32 everywhere else — see the caps field doc). Every other pinned kernel stays at 32.
+    /// Pinned subgroup size for the decode GEMV/reduction family (`caps.sg_pref`: 64 on
+    /// wave64-only GCN, 16 on Intel, `subgroup_max` on narrower-only devices, 32 elsewhere).
     fn sgp(&self) -> u32 {
         self.be.caps().sg_pref
     }
@@ -437,6 +437,35 @@ impl<'a> Recorder<'a> {
         self.sgp() == 16
     }
 
+    /// Native subgroup width for converted `params.glsl` kernels that previously pinned 32:
+    /// `64` on the wave64 path (native 64, `W64 = false`), `subgroup_max` on narrow-only or
+    /// forced-narrow devices (`subgroup_max < 32`), and `32` elsewhere (RDNA, NVIDIA, Intel
+    /// `[8, 32]`).
+    fn native_sg(&self) -> u32 {
+        if self.be.shared.wave64 {
+            return crate::ops::WAVE64_WIDTH;
+        }
+        let max_sg = self.be.caps().subgroup_max;
+        if max_sg > 0 && max_sg < 32 {
+            max_sg
+        } else {
+            32
+        }
+    }
+
+    /// Subgroups per workgroup for a `params.glsl` kernel aiming at `target_wg` invocations at
+    /// subgroup width `sg`, capped to `maxComputeWorkGroupInvocations`, `maxComputeWorkGroupSize[0]`,
+    /// and (when reported) `maxComputeWorkgroupSubgroups`.
+    fn capped_warps(&self, sg: u32, target_wg: u32) -> u32 {
+        let limits = self.be.kernel_limits();
+        let max_wg = limits.workgroup_invocations.min(limits.workgroup_size[0]);
+        let mut warps = (target_wg.min(max_wg) / sg).max(1);
+        if limits.workgroup_subgroups > 0 {
+            warps = warps.min(limits.workgroup_subgroups);
+        }
+        warps
+    }
+
     /// The parameters of the subgroup decode GEMV (`native_gemv_sg.comp`) at `rows` output rows a
     /// workgroup: the width `gemv_sg.width` resolved to.
     fn gemv_sg_params(&self, rows: u32) -> crate::spec::KernelParams {
@@ -444,33 +473,58 @@ impl<'a> Recorder<'a> {
     }
 
     /// The parameters of a 64-invocation multi-subgroup `params.glsl` kernel at `self.sgp()`
-    /// lanes per subgroup (`P_WARPS = 64 / P_SG`).
+    /// lanes per subgroup (`P_WARPS = 64 / P_SG`, capped to device limits).
     fn wg64_params(&self) -> crate::spec::KernelParams {
         let sg = self.sgp();
-        crate::spec::KernelParams::multi(sg, 64 / sg)
+        crate::spec::KernelParams::multi(sg, self.capped_warps(sg, 64))
     }
 
-    /// Default parameters of a 256-invocation multi-subgroup `params.glsl` kernel (norms,
-    /// softmax, row quantizers): 8 subgroups of 32 lanes.
+    /// Parameters of a 256-invocation multi-subgroup `params.glsl` kernel (norms, softmax, row
+    /// quantizers) at `self.native_sg()`, capped to device workgroup limits.
     fn wg256_params(&self) -> crate::spec::KernelParams {
-        crate::spec::KernelParams::multi(32, 8)
+        let sg = self.native_sg();
+        crate::spec::KernelParams::multi(sg, self.capped_warps(sg, 256))
     }
 
-    /// Default parameters of a 1024-invocation `-DWIDE` multi-subgroup `params.glsl` kernel:
-    /// 32 subgroups of 32 lanes.
+    /// Parameters of a 1024-invocation `-DWIDE` multi-subgroup `params.glsl` kernel at
+    /// `self.native_sg()`. Callers gate on `self.be.admits(...)` and fall back to
+    /// [`Self::wg256_params`] when the device's limits cannot hold 1024 invocations.
     fn wg1024_params(&self) -> crate::spec::KernelParams {
-        crate::spec::KernelParams::multi(32, 32)
+        let sg = self.native_sg();
+        crate::spec::KernelParams::multi(sg, (1024 / sg).max(1))
     }
 
-    /// Default parameters of a single-subgroup 32-lane `params.glsl` kernel (`store_q8`).
+    /// Parameters of a single-subgroup Q8 store kernel (`store_q8`): 32 lanes (1 block/wg) on
+    /// wave32 devices, 64 lanes (2 blocks/wg, native `W64 = false`) on wave64 devices.
     fn sg32_params(&self) -> crate::spec::KernelParams {
-        crate::spec::KernelParams::single(32, 1)
+        crate::spec::KernelParams::single(self.native_sg().max(32), 1)
     }
 
-    /// Default parameters of `quant_q8.comp`: `QUANT_Q8_BLOCKS_PER_WG` 32-lane blocks per
-    /// workgroup (256 invocations).
+    /// Parameters of `quant_q8.comp`: targets `QUANT_Q8_BLOCKS_PER_WG` 32-element blocks (256
+    /// invocations) at `self.native_sg().max(32)`, capped to device workgroup limits.
     fn quant_q8_params(&self) -> crate::spec::KernelParams {
-        crate::spec::KernelParams::multi(32, QUANT_Q8_BLOCKS_PER_WG as u32)
+        let sg = self.native_sg().max(32);
+        crate::spec::KernelParams::multi(
+            sg,
+            self.capped_warps(sg, 32 * QUANT_Q8_BLOCKS_PER_WG as u32),
+        )
+    }
+
+    /// Parameters of a 16-warp fused-Q8 DeltaNet kernel (`deltanet_decode -DQ8`,
+    /// `deltanet_seq -DQ8`), which requires 16 subgroups × 2 columns = 32 columns per Q8 block.
+    /// Uses `self.native_sg()` when `sg * 16` fits device limits, else falls back to 32 (emulated
+    /// on wave64).
+    fn deltanet_q8_params(&self) -> crate::spec::KernelParams {
+        let sg = self.native_sg();
+        let limits = self.be.kernel_limits();
+        let max_wg = limits.workgroup_invocations.min(limits.workgroup_size[0]);
+        let fits_subgroups = limits.workgroup_subgroups == 0 || 16 <= limits.workgroup_subgroups;
+        let sg = if sg * 16 <= max_wg && fits_subgroups {
+            sg
+        } else {
+            32
+        };
+        crate::spec::KernelParams::multi(sg, 16)
     }
 
     /// Largest `top_k` the GPU stochastic sampler handles; above this the caller samples on the host.

@@ -440,17 +440,16 @@ impl<'a> Recorder<'a> {
         // The -DKV_BDA push grows by k_lo/k_hi/v_lo/v_hi (uvec2 splits) → 60 bytes; the bound push is
         // the base 44. n_buf stays 6 (q, kc, vc, pm, pl, pacc): kc/vc are inert-but-bound under BDA.
         let plen: usize = if bda { 60 } else { 44 };
-        let p1_sg = if batched {
-            mrows_sg
-        } else {
-            crate::kernels::ATTN_DECODE_DSW
-        };
+        let p1_sg = if batched { mrows_sg } else { self.native_sg() };
         let k1 = self.be.kernel_params(
             p1name,
             p1spv,
             6,
             plen as u32,
-            crate::spec::KernelParams::multi(p1_sg, crate::kernels::ATTN_DECODE_WG / p1_sg),
+            crate::spec::KernelParams::multi(
+                p1_sg,
+                self.capped_warps(p1_sg, crate::kernels::ATTN_DECODE_WG),
+            ),
         );
         let mut p1 = [0u8; 60];
         p1[0..4].copy_from_slice(&(kv_len as u32).to_ne_bytes());
@@ -751,7 +750,7 @@ impl<'a> Recorder<'a> {
                 crate::kernels::attn_combine_q8_sinks_spv(),
                 8,
                 20,
-                crate::spec::KernelParams::single(32, 1),
+                crate::spec::KernelParams::single(self.native_sg(), 1),
             );
             self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
             self.dispatch_wide(
@@ -776,7 +775,7 @@ impl<'a> Recorder<'a> {
                 crate::kernels::attn_combine_q8_spv(),
                 7,
                 16,
-                crate::spec::KernelParams::single(32, 1),
+                crate::spec::KernelParams::single(self.native_sg(), 1),
             );
             self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
             self.dispatch_wide(

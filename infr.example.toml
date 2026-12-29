@@ -159,6 +159,7 @@ coopmat = true
 f16 = true
 i8_dot = true
 force_wave64 = false # testing only: run the wave64 (AMD GCN) path on a wave32 device
+# subgroup_width = 32 # optional override: 4 (opt-in for 4-wide-only devices), 8, 16, 32, or 64 (INFR_SUBGROUP_WIDTH)
 
 # GEMM / GEMV tiers.
 gemm_warp = true

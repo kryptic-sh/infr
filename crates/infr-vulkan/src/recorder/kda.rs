@@ -123,9 +123,13 @@ impl<'a> Recorder<'a> {
         } else {
             ("kda_decode", crate::kernels::kda_decode_spv())
         };
-        let kern =
-            self.be
-                .kernel_params(name, spv, 9, 28, crate::spec::KernelParams::single(32, 1));
+        let kern = self.be.kernel_params(
+            name,
+            spv,
+            9,
+            28,
+            crate::spec::KernelParams::single(self.native_sg(), 1),
+        );
         let (has_lb, lb) = match gate_lower_bound {
             Some(v) => (1u32, v),
             None => (0u32, 0.0f32),
@@ -288,7 +292,7 @@ impl<'a> Recorder<'a> {
             norm_spv,
             4,
             norm_push as u32,
-            crate::spec::KernelParams::single(32, 1),
+            crate::spec::KernelParams::single(self.native_sg(), 1),
         );
         let mut p1 = [0u8; 24];
         p1[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -353,7 +357,7 @@ impl<'a> Recorder<'a> {
             seq_spv,
             7,
             seq_push as u32,
-            crate::spec::KernelParams::single(32, 1),
+            crate::spec::KernelParams::single(self.native_sg(), 1),
         );
         let mut p3 = [0u8; 28];
         p3[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());

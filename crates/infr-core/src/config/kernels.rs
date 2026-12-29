@@ -59,6 +59,11 @@ cfg_struct! {
         /// that could pin 32, so the path wave64-only GPUs (AMD GCN) take can be exercised on RDNA.
         /// Refuses the device if it cannot pin 64. Never faster: leave it off.
         force_wave64: bool = false,
+        /// `INFR_SUBGROUP_WIDTH`: opt-in subgroup width override (`4`, `8`, `16`, `32`, or `64`).
+        /// Required to opt in to untested width-4-only devices (`4`), and forces a supported
+        /// narrower width (`4`, `8`, `16`) or native `64` on a device whose range includes it.
+        /// Refuses the device if it cannot pin the requested width.
+        subgroup_width: Option<u32> = None,
 
         /// `INFR_GEMM_WARP`.
         gemm_warp: bool = true,
@@ -332,10 +337,22 @@ impl std::fmt::Display for PackedTile {
 /// source: environment, config file, and `--set`).
 pub const MIN_BDA_CHUNK_SIZE: u64 = 2;
 
+/// The valid values for [`VulkanCfg::subgroup_width`].
+pub const VALID_SUBGROUP_WIDTHS: [u32; 5] = [4, 8, 16, 32, 64];
+
 impl VulkanCfg {
-    /// Refuse a BDA chunk cap below [`MIN_BDA_CHUNK_SIZE`] (`0` or `1`). Runs on the merged config
-    /// so the file and `--set` paths enforce the same lower bound as the environment layer.
+    /// Refuse a BDA chunk cap below [`MIN_BDA_CHUNK_SIZE`] (`0` or `1`) and an invalid
+    /// `subgroup_width`. Runs on the merged config so the file and `--set` paths enforce the same
+    /// rules as the environment layer.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if let Some(w) = self.subgroup_width
+            && !VALID_SUBGROUP_WIDTHS.contains(&w)
+        {
+            return Err(ConfigError::Value {
+                path: "kernels.vulkan.subgroup_width".to_string(),
+                message: format!("expected one of 4, 8, 16, 32, 64, got {w}"),
+            });
+        }
         let check = |path: &str, cap: Option<u64>| {
             if let Some(n) = cap.filter(|&n| n < MIN_BDA_CHUNK_SIZE) {
                 return Err(ConfigError::Value {

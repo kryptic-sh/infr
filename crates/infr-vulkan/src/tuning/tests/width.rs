@@ -65,7 +65,7 @@ fn a_users_unpinnable_width_is_refused() {
     }
     let e = set(&fixture("rx7900xtx-amdwin"), "gemv_sg.width=24").unwrap_err();
     assert!(
-        e.contains("gemv_sg.width") && e.contains("8|16|32|64"),
+        e.contains("gemv_sg.width") && e.contains("4|8|16|32|64"),
         "{e}"
     );
 }
@@ -87,4 +87,67 @@ params = { "gemv_sg.width" = 16 }
         ("32".into(), "default".into())
     );
     assert!(r.report.rows[0].params.is_empty());
+}
+
+/// Hardware-matched subgroup-width defaults across GCN wave64-only, RDNA, NVIDIA, Intel Xe1, and
+/// narrow-only (16, 8, 4) synthetic device fixtures.
+#[test]
+fn per_family_width_defaults_match_hardware_class() {
+    // GCN wave64-only: native 64 across sg_pref, gemv_sg.width, and attn_mrows.subgroup.
+    let gcn = resolve_fixture("rx580-gcn-radv", &Config::default()).tuning;
+    assert_eq!(
+        (gcn.sg_pref, gcn.gemv_sg_width, gcn.attn_mrows_subgroup),
+        (64, 64, 64)
+    );
+
+    // RDNA & NVIDIA: 32 across all three.
+    for id in [
+        "rx7900xtx-radv",
+        "rx7900xtx-amdwin",
+        "rx9060xt-radv",
+        "raphael-igpu-radv",
+        "mx550-nvidia",
+        "nvidia-rtx2080ti",
+    ] {
+        let t = resolve_fixture(id, &Config::default()).tuning;
+        assert_eq!(
+            (t.sg_pref, t.gemv_sg_width, t.attn_mrows_subgroup),
+            (32, 32, 32),
+            "{id}"
+        );
+    }
+
+    // Intel Xe1: 16 for sg_pref & gemv_sg.width; attn_mrows.subgroup 16 on iGPU (table row), 32 on discrete.
+    let igpu = resolve_fixture("intel-rplu-igpu-anv", &Config::default()).tuning;
+    assert_eq!(
+        (igpu.sg_pref, igpu.gemv_sg_width, igpu.attn_mrows_subgroup),
+        (16, 16, 16)
+    );
+    let arc = resolve_fixture("intel-arc-a750-anv", &Config::default()).tuning;
+    assert_eq!(
+        (arc.sg_pref, arc.gemv_sg_width, arc.attn_mrows_subgroup),
+        (16, 16, 32)
+    );
+
+    // Narrow-only synthetic fixtures ([8, 16], [8, 8], [4, 4]): resolve to their largest width.
+    for (lo, hi, want) in [(8, 16, 16), (16, 16, 16), (4, 8, 8), (8, 8, 8), (4, 4, 4)] {
+        let mut narrow = fixture("unknown");
+        narrow.subgroup_min = lo;
+        narrow.subgroup_max = hi;
+        let t = resolve_with(&narrow, &Config::default(), table::builtin(), None)
+            .unwrap()
+            .tuning;
+        assert_eq!(
+            (t.sg_pref, t.gemv_sg_width, t.attn_mrows_subgroup),
+            (want, want, want),
+            "narrow [{lo}, {hi}]"
+        );
+        // Asking for 32 on a narrow-only device falls back to `want` for sg_pref and attn_mrows.
+        let r = set(&narrow, "device.sg_pref=32,attn_mrows.subgroup=32").unwrap();
+        assert_eq!(
+            (r.tuning.sg_pref, r.tuning.attn_mrows_subgroup),
+            (want, want),
+            "narrow [{lo}, {hi}] fallback from 32"
+        );
+    }
 }

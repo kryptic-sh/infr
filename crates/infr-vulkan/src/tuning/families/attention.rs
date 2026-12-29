@@ -711,15 +711,16 @@ pub(super) const PARAMS: &[Param] = &[
         family: "attn_mrows",
         name: "subgroup",
         kind: Kind::Variant,
-        ty: Ty::Set(&[16, 32]),
+        ty: Ty::Set(&[4, 8, 16, 32, 64]),
         axis: Axis::None,
         doc: "lanes of the subgroup a rows-batched split-K attention (attn_mrows) workgroup is \
-              pinned to: 32 the base builds, 16 the _sg16 builds, which give each lane two \
-              vec4 of the head dim and add the keys' dots over 16 lanes (a different summation \
-              order, so not bit-identical to 32). A device that cannot pin 16, or runs the wave64 \
-              path, takes 32",
-        rule: "32 on every device (rows can turn 16 on where it is measured faster)",
-        default: |_, _| Value::Uint(32),
+              pinned to: 64 on wave64-only (GCN) devices, 32 on RDNA/NVIDIA/Intel (with rows \
+              selecting 16 where measured faster), and subgroup_max on narrower-only devices. \
+              Different widths add the keys' dots in different orders, so they are not \
+              bit-identical. A width the device cannot pin falls back to the device's default",
+        rule: "64 on wave64-only (GCN) devices, subgroup_max on narrower-only devices, else 32 \
+               (rows can turn 16 on where it is measured faster)",
+        default: |f, _| crate::tuning::width::native_width_default(f),
         get: |t, _| Value::Uint(u64::from(t.attn_mrows_subgroup)),
         set: |t, _, v| t.attn_mrows_subgroup = v.u32(),
     },

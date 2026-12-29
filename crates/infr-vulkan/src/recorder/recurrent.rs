@@ -614,9 +614,9 @@ impl<'a> Recorder<'a> {
                 vd.is_multiple_of(32),
                 "{name}: fused Q8 requires vd % 32 == 0, got vd={vd}"
             );
-            let kern =
-                self.be
-                    .kernel_params(name, spv, 12, 20, crate::spec::KernelParams::multi(32, 16));
+            let kern = self
+                .be
+                .kernel_params(name, spv, 12, 20, self.deltanet_q8_params());
             self.neutral();
             self.dispatch(
                 kern,
@@ -639,9 +639,13 @@ impl<'a> Recorder<'a> {
                 (nv * (vd / 32)) as u32,
             );
         } else {
-            let kern =
-                self.be
-                    .kernel_params(name, spv, 9, 20, crate::spec::KernelParams::single(32, 1));
+            let kern = self.be.kernel_params(
+                name,
+                spv,
+                9,
+                20,
+                crate::spec::KernelParams::single(self.native_sg(), 1),
+            );
             self.neutral();
             self.dispatch(
                 kern,
@@ -1125,12 +1129,14 @@ impl<'a> Recorder<'a> {
             (nchunk * nk) as u32,
         );
         // pass 2: gates — (chunk, value-head) grid, specialized via `params.glsl`.
+        // At P_SG = 64 each workgroup packs 2 chunks (`units_per_wg = P_SG / 32`).
+        let gates_sg = self.native_sg();
         let kg = self.be.kernel_params(
             "deltanet_gates",
             crate::kernels::deltanet_gates_spv(),
             6,
             8,
-            crate::spec::KernelParams::single(32, 1),
+            crate::spec::KernelParams::single(gates_sg, 1),
         );
         let mut p2 = [0u8; 8];
         p2[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -1148,7 +1154,7 @@ impl<'a> Recorder<'a> {
             ],
             2, // betag, gg
             &p2,
-            (nchunk * nv) as u32,
+            ((nchunk * nv) as u32).div_ceil((gates_sg / 32).max(1)),
         );
         // pass 3: scan — (value head, column block) grid, sequential over chunks inside
         let (scan_name, scan_spv, scan_push) = match (strided, grouped_heads, q8.is_some()) {
@@ -1443,7 +1449,7 @@ impl<'a> Recorder<'a> {
             norm_spv,
             4,
             norm_push as u32,
-            crate::spec::KernelParams::single(32, 1),
+            crate::spec::KernelParams::single(self.native_sg(), 1),
         );
         let mut p1 = [0u8; 24];
         p1[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -1545,7 +1551,7 @@ impl<'a> Recorder<'a> {
                 seq_spv,
                 10,
                 seq_push as u32,
-                crate::spec::KernelParams::multi(32, 16),
+                self.deltanet_q8_params(),
             );
             self.neutral();
             self.dispatch(
@@ -1572,7 +1578,7 @@ impl<'a> Recorder<'a> {
                 seq_spv,
                 7,
                 seq_push as u32,
-                crate::spec::KernelParams::single(32, 1),
+                crate::spec::KernelParams::single(self.native_sg(), 1),
             );
             self.neutral();
             self.dispatch(

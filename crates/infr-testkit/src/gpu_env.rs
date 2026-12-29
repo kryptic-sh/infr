@@ -128,6 +128,7 @@ const DEVICE_PATH: &str = "device.dev";
 /// layer that holds only these, so a knob it applies and this list lacks does nothing.
 const GPU_KNOBS: &[&str] = &[
     "kernels.vulkan.force_wave64",
+    "kernels.vulkan.subgroup_width",
     "kernels.vulkan.coopmat",
     "kernels.vulkan.f16",
     "kernels.vulkan.i8_dot",
@@ -154,6 +155,9 @@ fn carry_gpu_knobs(layer: &PartialConfig, cfg: &mut Config) {
     }
     let env = Config::load_from_layers(std::slice::from_ref(&taken));
     cfg.kernels.vulkan.force_wave64 |= env.kernels.vulkan.force_wave64;
+    if env.kernels.vulkan.subgroup_width.is_some() {
+        cfg.kernels.vulkan.subgroup_width = env.kernels.vulkan.subgroup_width;
+    }
     cfg.kernels.vulkan.coopmat &= env.kernels.vulkan.coopmat;
     cfg.kernels.vulkan.f16 &= env.kernels.vulkan.f16;
     cfg.kernels.vulkan.i8_dot &= env.kernels.vulkan.i8_dot;

@@ -274,7 +274,7 @@ pub(super) const PARAMS: &[Param] = &[
         family: "gemv_sg",
         name: "width",
         kind: Kind::Pin,
-        ty: Ty::Set(&[8, 16, 32, 64]),
+        ty: Ty::Set(&[4, 8, 16, 32, 64]),
         axis: Axis::None,
         doc: "lanes of the subgroup the dense subgroup GEMV's workgroup is pinned to and uses, \
               one build serving each; a width the device cannot pin is refused, and on the wave64 \

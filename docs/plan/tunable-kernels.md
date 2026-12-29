@@ -12,20 +12,14 @@ or run, **[I]** inferred, **[U]** unknown until measured.
 
 **Status:** the table, the resolver, `infr tune`, the specialization-constant
 mechanism (including `P_WARPS` / `P_WG_X`), the `native_gemv_sg` conversion, S6
-<<<<<<< ours <<<<<<< ours (Class 2 batch A decode GEMVs), S8 (Class 2 batch C
-DeltaNet/KDA small-workgroup kernels), and about half of S13 are built (`docs/kernel-tuning.md`,
-=======
-
 (Class 2 batch A decode GEMVs), S7 (Class 2 batch B norms, softmax, and
-quantizers), and about half of S13 are built (`docs/kernel-tuning.md`,
-
-> > > > > > > theirs `crates/infr-vulkan/src/tuning/`). What is below is left;
-> > > > > > > S10 moved to [reference-kernels](reference-kernels.md). =======
-> > > > > > > (Class 2 batch A decode GEMVs), S8 (Class 2 batch C DeltaNet/KDA
-> > > > > > > small-workgroup kernels), S11 (Class 3 attention split family),
-> > > > > > > and about half of S13 are built (`docs/kernel-tuning.md`,
-> > > > > > > `crates/infr-vulkan/src/tuning/`). What is below is left; S10
-> > > > > > > moved to [reference-kernels](reference-kernels.md). theirs
+quantizers), S8 (Class 2 batch C DeltaNet/KDA small-workgroup kernels), S11
+(Class 3 attention split family), S14 (narrower-width devices `8`/`16`, opt-in
+`4`, and `kernels.vulkan.subgroup_width` override), S15/S16 (native
+subgroup-width dispatch across all converted `C1` `params.glsl` kernels and
+hardware-matched per-family defaults), and about half of S13 are built
+(`docs/kernel-tuning.md`, `crates/infr-vulkan/src/tuning/`). What is below is
+left; S10 moved to [reference-kernels](reference-kernels.md).
 
 ## Every subgroup width (owner, 2026-12-22)
 
@@ -296,25 +290,36 @@ Widths 8 and 16 are checked on the Xe1/MX550 laptop, 64 on any AMD GPU.
 | S11 | **Done (kernel slice, off by default at existing defaults):** Class 3 attention split family (`attn_decode`, `attn_partial`, `attn_partial_mrows`, and `attn_combine -DQ8`) converted to `params.glsl` (`P_SG`/`P_WARPS`/`P_WG_X` for the 64-thread pass-1 kernels; `P_SG` for `attn_combine -DQ8`). Native `P_SG = 64` spreads the head dimension across all 64 lanes (1 scalar/lane at `hd=64`, 1 `vec2`/lane at `hd=128`, 1 `vec4`/lane at `hd=256`, 2 `vec4`/lane at `hd=512`; two 32-element Q8 blocks per 64-lane wave in `attn_combine -DQ8`). Wired through `kernel_params`, `spec_tests`, `tuning/classes.rs`, and `attn_split_sg_tests`                                    | RX 7900 XTX RADV live parity passed (`P_SG = 32` native vs wave64-emulated bit-identical; native `P_SG = 64` verified against `P_SG = 32` and host reference across all 4 shaders, `attn_combine_q8` bit-identical); widths 8/16 on Intel Xe1 and GCN/gemma-3-12b perf guard unchecked here                                              |
 | S12 | Class 5b in batches, as Intel or NVIDIA numbers ask for it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | parity; perf guard                                                                                                                                                                                                                                                                                                                       |
 
-**S14: devices only 4, 8 or 16 wide.** Once S6, S7 and S11 are in,
-`caps::subgroup_mode` accepts them: 8 and 16 by default once S16's condition
-holds, with a line at start that the card's class is untested, and 4 under an
-opt-in width setting. That setting, beside `force_wave64`, also forces a
-narrower width on a device that has it. Checks: the whole tolerance gate on the
-Xe1 forced to 8 and to 16, and a CPU test that every kernel a model can reach
-resolves to a build on a fixture of each width.
+**S14 (Done): devices only 4, 8 or 16 wide.** `caps::subgroup_mode` now accepts
+devices whose largest usable subgroup width is `8` or `16` natively
+(`SubgroupMode::Narrow`, logging an untested-class startup warning), refuses
+width-4-only devices by default naming `kernels.vulkan.subgroup_width=4`
+(`INFR_SUBGROUP_WIDTH=4`), and honors `kernels.vulkan.subgroup_width` (`4`, `8`,
+`16`, `32`, or `64`) alongside `force_wave64` to force any supported narrower
+width or native `64` on a wider device. Verified by unit tests in `caps_tests`,
+`subgroup::tests`, `tuning::tests`, and `spec_tests`; live Intel Xe1 forced to
+`8`/`16` remains unchecked on this box.
 
-**S15: no usable subgroup.** A route of kernels without subgroup operations
-(class 5, plus shared-memory reductions for what has none) for width 1, for a
-device without subgroup size control and for one without the arithmetic
-operations. Checks: the tolerance gate with the operations masked off. Opt-in
-until a device that needs it has run it.
+**S15 (Done for C1 native-width dispatch; no-subgroup fallback route still
+open):** All converted `C1` `params.glsl` kernels (S4 `native_gemv_sg`, S6
+decode GEMVs, S7 norms/softmax/quantizers, S8 DeltaNet/KDA, S11 attention split
+family) now route through the device's resolved native subgroup width (`P_SG` /
+`P_WARPS` / `P_WG_X`), capping `P_WARPS` against
+`maxComputeWorkGroupInvocations`, `maxComputeWorkGroupSize[0]`, and
+`maxComputeWorkgroupSubgroups`. On wave64-only (GCN) cards and under
+`force_wave64` / `subgroup_width=64`, converted `C1` kernels run natively at
+`P_SG = 64` (`W64 = false`) while unconverted `C2`/`C3` kernels remain safely on
+`wave64.glsl` until S17 removes it. Verified live on RX 7900 XTX RADV at native
+`P_SG = 64`. The width-1 / no-subgroup-ops fallback route stays open until a
+device needing it is tested.
 
-**S16: defaults that match the hardware**, by the rule in "Every subgroup
-width". Checks: a test over the device fixtures that names the width each kernel
-family resolves to; the tolerance gate on each of our GPUs whose default moves;
-the A/B on the Xe1. RDNA and NVIDIA already run 32, so their fixtures must not
-change.
+**S16 (Done): defaults that match the hardware.** `device.sg_pref`,
+`gemv_sg.width`, and `attn_mrows.subgroup` default to native `64` on wave64-only
+(GCN) devices, `32` on RDNA and NVIDIA, `16` where appropriate on Intel
+(preserving every tested RDNA3/4, Xe1, and MX550 snapshot), and `subgroup_max`
+on narrower-only devices (`4`, `8`, `16`). Verified by `tuning::tests` across
+all 13 checked-in fixtures (only `rx580-gcn-radv` moves to `64`) and synthetic
+narrow-16/8/4 fixtures.
 
 **S17: remove the wave64 emulation.** Once every subgroup kernel a wave64-only
 device can reach has a native 64-lane form: delete `wave64.glsl`, `W64`,

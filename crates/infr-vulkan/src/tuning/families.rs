@@ -109,28 +109,52 @@ pub fn lookup(key: &str) -> Result<(&'static Param, Qual), String> {
 }
 
 /// The value a device can actually USE for `p` when the resolved value is `v`, if different, with
-/// the reason: a 16-wide `device.sg_pref` or `attn_mrows.subgroup` on a device that cannot pin 16
-/// runs at 32 (the rule the backend has always applied, now part of resolution so the report and
-/// its hash show the width in use).
+/// the reason: a `device.sg_pref` or `attn_mrows.subgroup` width that the device cannot pin falls
+/// back to the device's usable default width (32 on standard/wave64 devices, `subgroup_max` on
+/// narrow-only devices), so the report and its hash always show the width in use.
 pub fn in_use(p: &Param, f: &DeviceFacts, v: &Value) -> Option<(Value, String)> {
-    let is_16_pin = (p.family == "device" && p.name == "sg_pref")
+    let is_sg_pin = (p.family == "device" && p.name == "sg_pref")
         || (p.family == "attn_mrows" && p.name == "subgroup");
-    if is_16_pin && *v == Value::Uint(16) {
-        // The wave64 path pins 64 for every pipeline whatever a kernel asks for
-        // (`ops::subgroup_pin`), which would run a 16-lane build wrong. It already reads [64, 64]
-        // here, so the `wave64` test is defensive: it keeps 16 refused should that range change.
-        let wave64 = f.wave64;
-        if wave64 || f.subgroup_min > 16 || 16 > f.subgroup_max {
-            let why = if wave64 {
-                "16 requested, but this device runs the wave64 path, which cannot pin 16"
-                    .to_string()
-            } else {
+    if is_sg_pin {
+        let width = v.u32();
+        if f.wave64 {
+            // On the wave64 path, 64 runs natively and 32 runs the wave64.glsl emulation.
+            // Any narrower width cannot be pinned on a wave64 device and falls back to 32.
+            if width != crate::ops::WAVE64_WIDTH && width != crate::spec::EMULATED_WIDTH {
+                return Some((
+                    Value::Uint(u64::from(crate::spec::EMULATED_WIDTH)),
+                    format!(
+                        "{width} requested, but this device runs the wave64 path, which cannot \
+                         pin {width}"
+                    ),
+                ));
+            }
+        } else if f.subgroup_max > 0 && f.subgroup_max < 32 {
+            // Narrow-only device (`subgroup_max < 32`): must lie in [subgroup_min, subgroup_max].
+            if width < f.subgroup_min || width > f.subgroup_max {
+                return Some((
+                    Value::Uint(u64::from(f.subgroup_max)),
+                    format!(
+                        "{width} requested, but this device's subgroup range [{}, {}] cannot pin \
+                         {width}",
+                        f.subgroup_min, f.subgroup_max
+                    ),
+                ));
+            }
+        } else if width != 32
+            && (f.subgroup_min == 0
+                || f.subgroup_max == 0
+                || width < f.subgroup_min
+                || width > f.subgroup_max)
+        {
+            return Some((
+                Value::Uint(32),
                 format!(
-                    "16 requested, but this device's subgroup range [{}, {}] cannot pin 16",
+                    "{width} requested, but this device's subgroup range [{}, {}] cannot pin \
+                     {width}",
                     f.subgroup_min, f.subgroup_max
-                )
-            };
-            return Some((Value::Uint(32), why));
+                ),
+            ));
         }
     }
     None

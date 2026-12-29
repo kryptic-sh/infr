@@ -9,9 +9,13 @@ use super::*;
 fn defaults_are_the_pre_table_rules() {
     for (id, f) in fixtures() {
         let t = fixture_tuning(&id);
-        // The pre-table sg_pref rule.
-        let sg = if f.subgroup_min <= 16 {
-            16u32.max(f.subgroup_min)
+        // Hardware-matched sg_pref default: 64 on wave64-only (GCN), 16 on Intel, 32 elsewhere.
+        let sg = if f.wave64 {
+            64
+        } else if f.subgroup_min > 0 && f.subgroup_min <= 16 && f.subgroup_max >= 16 {
+            16
+        } else if f.subgroup_max > 0 && f.subgroup_max < 32 {
+            f.subgroup_max
         } else {
             32
         };
@@ -129,7 +133,13 @@ fn defaults_are_the_pre_table_rules() {
         );
         assert_eq!(
             t.attn_mrows_subgroup,
-            if xe1_anv_igpu { 16 } else { 32 },
+            if f.wave64 {
+                64
+            } else if xe1_anv_igpu {
+                16
+            } else {
+                32
+            },
             "{id}"
         );
         assert_eq!(

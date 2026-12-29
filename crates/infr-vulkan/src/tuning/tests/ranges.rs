@@ -26,7 +26,7 @@ fn values_past_each_bound_are_refused() {
         ("memory.block_min_mib", "0", "1..=4096"),
         ("memory.block_max_mib", "4097", "1..=4096"),
         ("memory.retain_mib", "65537", "0..=65536"),
-        ("device.sg_pref", "64", "16 or 32"),
+        ("device.sg_pref", "24", "4|8|16|32|64"),
         ("mmv_mw.decode_int8", "2", "true or false"),
         ("mmv_mw.decode_int8@q4_k", "maybe", "true or false"),
         ("gemv.variant", "bogus", "reg|sg|dbuf|wg128|none"),
@@ -185,9 +185,16 @@ fn attn_mrows_subgroup_16_falls_back_where_it_cannot_be_pinned() {
         assert_eq!(v, want.to_string(), "{id}");
         assert_eq!(src.contains("cannot pin 16"), want == 32, "{id}: {src}");
         let plain = resolve_with(&fixture(id), &Config::default(), &[], None).unwrap();
-        assert_eq!(plain.tuning.attn_mrows_subgroup, 32, "{id}");
+        let plain_want = if fixture(id).wave64 { 64 } else { 32 };
+        assert_eq!(plain.tuning.attn_mrows_subgroup, plain_want, "{id}");
         let builtin = resolve_fixture(id, &Config::default());
-        let builtin_want = if id == "intel-rplu-igpu-anv" { 16 } else { 32 };
+        let builtin_want = if fixture(id).wave64 {
+            64
+        } else if id == "intel-rplu-igpu-anv" {
+            16
+        } else {
+            32
+        };
         assert_eq!(builtin.tuning.attn_mrows_subgroup, builtin_want, "{id}");
         let (bv, bsrc) = value_of(&builtin, "attn_mrows.subgroup");
         assert_eq!(bv, builtin_want.to_string(), "{id}");

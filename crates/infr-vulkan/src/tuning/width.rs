@@ -25,13 +25,36 @@ fn width_of(p: &Param) -> Option<&'static Width> {
     WIDTHS.iter().find(|w| w.key == p.key())
 }
 
-/// `device.sg_pref`'s generic default.
+/// `device.sg_pref`'s generic default:
+/// - `64` on wave64-only (GCN) / wave64-path devices (converted kernels run natively at 64);
+/// - `16` when the device can pin 16 (Intel Xe1/Xe2, narrow-16 devices);
+/// - `subgroup_max` on narrow-only devices whose largest width is below 16 (`8` or `4`);
+/// - `32` everywhere else (RDNA, NVIDIA, unknown).
 pub(super) fn sg_pref_default(f: &DeviceFacts) -> Value {
-    Value::Uint(if f.subgroup_min <= 16 {
-        16u64.max(u64::from(f.subgroup_min))
+    if f.wave64 {
+        return Value::Uint(u64::from(WAVE64_WIDTH));
+    }
+    if f.subgroup_min > 0 && f.subgroup_min <= 16 && f.subgroup_max >= 16 {
+        return Value::Uint(16);
+    }
+    if f.subgroup_max > 0 && f.subgroup_max < 32 {
+        return Value::Uint(u64::from(f.subgroup_max));
+    }
+    Value::Uint(32)
+}
+
+/// Generic default for kernel families that were pinned to 32 before parameterization (e.g.
+/// `attn_mrows.subgroup`): `64` on the wave64 path, `subgroup_max` on narrow-only devices
+/// (`subgroup_max < 32`), and `32` on RDNA, NVIDIA, and Intel `[8, 32]` (where table rows move
+/// measured families to 16).
+pub(super) fn native_width_default(f: &DeviceFacts) -> Value {
+    if f.wave64 {
+        Value::Uint(u64::from(WAVE64_WIDTH))
+    } else if f.subgroup_max > 0 && f.subgroup_max < 32 {
+        Value::Uint(u64::from(f.subgroup_max))
     } else {
-        32
-    })
+        Value::Uint(32)
+    }
 }
 
 /// `gemv_sg.width`'s generic default: the whole wave on the wave64 path, else what

@@ -142,7 +142,8 @@ knobs! {
     "INFR_I8_ROW_SCALE" => "kernels.vulkan.i8_row_scale", Switch, Error, "1";
     "INFR_F16"          => "kernels.vulkan.f16",          Switch, Error, "1";
     "INFR_I8_DOT"       => "kernels.vulkan.i8_dot",       Switch, Error, "1";
-    "INFR_FORCE_WAVE64" => "kernels.vulkan.force_wave64", Switch, Error, "1";
+    "INFR_FORCE_WAVE64"   => "kernels.vulkan.force_wave64",   Switch, Error, "1";
+    "INFR_SUBGROUP_WIDTH" => "kernels.vulkan.subgroup_width", Int,    Error, "32";
 
     // ── kernels.vulkan — GEMM / GEMV tiers ───────────────────────────────────
     "INFR_GEMM_WARP"    => "kernels.vulkan.gemm_warp",    Switch, Error, "1";

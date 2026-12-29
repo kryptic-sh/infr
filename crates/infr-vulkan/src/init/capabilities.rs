@@ -134,18 +134,47 @@ pub(super) fn probe_support(
         subgroup_max,
         pins_16,
         max_compute_workgroup_subgroups,
-    } = query_properties(instance, physical_device, chain, sg_mode, has_sgsize);
+    } = query_properties(
+        instance,
+        physical_device,
+        chain,
+        sg_mode,
+        vkcfg.subgroup_width,
+        has_sgsize,
+    );
     // The subgroup width itself was settled by the feature queries (`sg_mode`).
     check_required_features(has_int8, has_full_sg)?;
     match sg_mode {
         crate::caps::SubgroupMode::Native => {}
+        crate::caps::SubgroupMode::Narrow {
+            width: 4,
+            forced: false,
+        } => tracing::warn!(
+            "[infr] subgroup-4-only device (opt-in via kernels.vulkan.subgroup_width=4): this \
+             device class is untested; running converted kernels natively at 4 lanes"
+        ),
+        crate::caps::SubgroupMode::Narrow {
+            width,
+            forced: false,
+        } => tracing::warn!(
+            "[infr] subgroup-{width}-only device: this device class is untested; running \
+             converted kernels natively at {width} lanes"
+        ),
+        crate::caps::SubgroupMode::Narrow {
+            width,
+            forced: true,
+        } => tracing::warn!(
+            "[infr] kernels.vulkan.subgroup_width={width}: forcing {width}-lane subgroups on a \
+             wider device (testing only)"
+        ),
         crate::caps::SubgroupMode::Wave64 { forced: false } => tracing::info!(
-            "[infr] wave64-only device: running the wave32 kernels on 32-lane virtual \
-             subgroups; cooperative-matrix tiers off"
+            "[infr] wave64-only device: running converted kernels natively at 64 lanes and \
+             unconverted kernels on 32-lane virtual subgroups; cooperative-matrix tiers off"
         ),
         crate::caps::SubgroupMode::Wave64 { forced: true } => tracing::warn!(
-            "[infr] kernels.vulkan.force_wave64: running the wave64 emulation on a device that \
-             can pin 32 (testing only); cooperative-matrix tiers off"
+            "[infr] kernels.vulkan.force_wave64 / subgroup_width=64: running converted kernels \
+             natively at 64 lanes and unconverted kernels on 32-lane virtual subgroups (testing \
+             only); cooperative-matrix tiers off"
         ),
     }
 
@@ -177,6 +206,8 @@ pub(super) fn probe_support(
         .filter(trusted)
         .filter(|&&(_, _, _, a, b, _, _, _)| a == f16c && b == f16c)
         .map(|&(m, n, k, ..)| (m, n, k))
+        // 16x16x16 coopmat kernels pin subgroup 32; drop them on narrower-only/forced devices.
+        .filter(|&s| s != infr_core::COOPMAT_TILE_16 || subgroup_max >= 32)
         .collect();
     let has_f16 = has_f16 && vkcfg.f16;
     let f16_coopmat_usable = has_f16 && vkcfg.coopmat && !wave64;

@@ -760,6 +760,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Native subgroup-width Vulkan dispatch and hardware-matched defaults** —
+  parameterized decode GEMVs, norms, softmax, quantizers, DeltaNet/KDA, and
+  split attention over `params.glsl` (`P_SG` / `P_WARPS` / `P_WG_X`), enabled
+  native 64-lane defaults on GCN/wave64 AMD cards, accepted 8- and 16-lane-only
+  devices (and opt-in 4-lane via `kernels.vulkan.subgroup_width` /
+  `INFR_SUBGROUP_WIDTH`), and kept RDNA, NVIDIA, and Intel defaults intact.
 - **All-float Vulkan lineup default on GPUs without accelerated int8 dot** —
   added `linear.lineup` (`auto` | `float` | `int8`) and defaulted cards without
   accelerated int8 dot (GCN, Vega, Polaris, older GPUs) to the full fp32

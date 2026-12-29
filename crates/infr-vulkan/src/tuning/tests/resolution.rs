@@ -403,7 +403,7 @@ params = { "moe.small_m" = 65, "gemv_sg.rows" = 4, "no_such.param" = 1, "quant_q
         None,
     ));
     assert!(
-        e.contains("must be 16 or 32") && e.contains("INFR_TUNE (device.sg_pref)"),
+        e.contains("must be one of 4|8|16|32|64") && e.contains("INFR_TUNE (device.sg_pref)"),
         "{e}"
     );
 }

@@ -41,9 +41,9 @@ fn iq2s_batch_matches_single() {
             .map(|r| quantize_q8(&det_x(in_f, 81 + r as u64)))
             .collect();
         let mut batch_out = vec![0f32; m];
-        vec_dot_iq2s_batch(&w, &q8s, in_f, &mut batch_out);
+        vec_dot_iq2s_batch::<false>(&w, &q8s, in_f, &mut batch_out);
         for (r, q8) in q8s.iter().enumerate() {
-            let single = vec_dot_iq2s(&w, q8, in_f);
+            let single = vec_dot_iq2s::<false>(&w, q8, in_f);
             assert_eq!(
                 batch_out[r].to_bits(),
                 single.to_bits(),
@@ -75,7 +75,7 @@ fn iq2s_matches_dequant_reference() {
 
         // Batch (m>1).
         let mut got = vec![0f32; xs.len()];
-        vec_dot_iq2s_batch(&w, &q8s, in_f, &mut got);
+        vec_dot_iq2s_batch::<false>(&w, &q8s, in_f, &mut got);
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
@@ -92,7 +92,7 @@ fn iq2s_matches_dequant_reference() {
         }
         // Single-row (m=1).
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
-            let got1 = vec_dot_iq2s(&w, q8, in_f);
+            let got1 = vec_dot_iq2s::<false>(&w, q8, in_f);
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
                 rel_err(got1, want_q) < 1e-3,
@@ -146,9 +146,9 @@ fn iq2xxs_batch_matches_single() {
             .map(|r| quantize_q8(&det_x(in_f, 81 + r as u64)))
             .collect();
         let mut batch_out = vec![0f32; m];
-        vec_dot_iq2xxs_batch(&w, &q8s, in_f, &mut batch_out);
+        vec_dot_iq2xxs_batch::<false>(&w, &q8s, in_f, &mut batch_out);
         for (r, q8) in q8s.iter().enumerate() {
-            let single = vec_dot_iq2xxs(&w, q8, in_f);
+            let single = vec_dot_iq2xxs::<false>(&w, q8, in_f);
             assert_eq!(
                 batch_out[r].to_bits(),
                 single.to_bits(),
@@ -184,7 +184,7 @@ fn iq2xxs_matches_dequant_reference() {
 
         // Batch (m>1).
         let mut got = vec![0f32; xs.len()];
-        vec_dot_iq2xxs_batch(&w, &q8s, in_f, &mut got);
+        vec_dot_iq2xxs_batch::<false>(&w, &q8s, in_f, &mut got);
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
@@ -201,7 +201,7 @@ fn iq2xxs_matches_dequant_reference() {
         }
         // Single-row (m=1).
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
-            let got1 = vec_dot_iq2xxs(&w, q8, in_f);
+            let got1 = vec_dot_iq2xxs::<false>(&w, q8, in_f);
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
                 rel_err(got1, want_q) < 1e-3,
@@ -229,9 +229,9 @@ fn iq1s_batch_matches_single() {
             .map(|r| quantize_q8(&det_x(in_f, 91 + r as u64)))
             .collect();
         let mut batch_out = vec![0f32; m];
-        vec_dot_iq1s_batch(&w, &q8s, in_f, &mut batch_out);
+        vec_dot_iq1s_batch::<false>(&w, &q8s, in_f, &mut batch_out);
         for (r, q8) in q8s.iter().enumerate() {
-            let single = vec_dot_iq1s(&w, q8, in_f);
+            let single = vec_dot_iq1s::<false>(&w, q8, in_f);
             assert_eq!(
                 batch_out[r].to_bits(),
                 single.to_bits(),
@@ -266,7 +266,7 @@ fn iq1s_matches_dequant_reference() {
 
         // Batch (m>1).
         let mut got = vec![0f32; xs.len()];
-        vec_dot_iq1s_batch(&w, &q8s, in_f, &mut got);
+        vec_dot_iq1s_batch::<false>(&w, &q8s, in_f, &mut got);
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
@@ -283,7 +283,7 @@ fn iq1s_matches_dequant_reference() {
         }
         // Single-row (m=1).
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
-            let got1 = vec_dot_iq1s(&w, q8, in_f);
+            let got1 = vec_dot_iq1s::<false>(&w, q8, in_f);
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
                 rel_err(got1, want_q) < 1e-3,
@@ -312,9 +312,9 @@ fn iq1m_batch_matches_single() {
             .map(|r| quantize_q8(&det_x(in_f, 91 + r as u64)))
             .collect();
         let mut batch_out = vec![0f32; m];
-        vec_dot_iq1m_batch(&w, &q8s, in_f, &mut batch_out);
+        vec_dot_iq1m_batch::<false>(&w, &q8s, in_f, &mut batch_out);
         for (r, q8) in q8s.iter().enumerate() {
-            let single = vec_dot_iq1m(&w, q8, in_f);
+            let single = vec_dot_iq1m::<false>(&w, q8, in_f);
             assert_eq!(
                 batch_out[r].to_bits(),
                 single.to_bits(),
@@ -349,7 +349,7 @@ fn iq1m_matches_dequant_reference() {
 
         // Batch (m>1).
         let mut got = vec![0f32; xs.len()];
-        vec_dot_iq1m_batch(&w, &q8s, in_f, &mut got);
+        vec_dot_iq1m_batch::<false>(&w, &q8s, in_f, &mut got);
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
@@ -366,7 +366,7 @@ fn iq1m_matches_dequant_reference() {
         }
         // Single-row (m=1).
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
-            let got1 = vec_dot_iq1m(&w, q8, in_f);
+            let got1 = vec_dot_iq1m::<false>(&w, q8, in_f);
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
                 rel_err(got1, want_q) < 1e-3,
@@ -419,9 +419,9 @@ fn iq2xs_batch_matches_single() {
             .map(|r| quantize_q8(&det_x(in_f, 81 + r as u64)))
             .collect();
         let mut batch_out = vec![0f32; m];
-        vec_dot_iq2xs_batch(&w, &q8s, in_f, &mut batch_out);
+        vec_dot_iq2xs_batch::<false>(&w, &q8s, in_f, &mut batch_out);
         for (r, q8) in q8s.iter().enumerate() {
-            let single = vec_dot_iq2xs(&w, q8, in_f);
+            let single = vec_dot_iq2xs::<false>(&w, q8, in_f);
             assert_eq!(
                 batch_out[r].to_bits(),
                 single.to_bits(),
@@ -457,7 +457,7 @@ fn iq2xs_matches_dequant_reference() {
 
         // Batch (m>1).
         let mut got = vec![0f32; xs.len()];
-        vec_dot_iq2xs_batch(&w, &q8s, in_f, &mut got);
+        vec_dot_iq2xs_batch::<false>(&w, &q8s, in_f, &mut got);
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
@@ -474,7 +474,7 @@ fn iq2xs_matches_dequant_reference() {
         }
         // Single-row (m=1).
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
-            let got1 = vec_dot_iq2xs(&w, q8, in_f);
+            let got1 = vec_dot_iq2xs::<false>(&w, q8, in_f);
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
                 rel_err(got1, want_q) < 1e-3,
@@ -527,9 +527,9 @@ fn iq3s_batch_matches_single() {
             .map(|r| quantize_q8(&det_x(in_f, 91 + r as u64)))
             .collect();
         let mut batch_out = vec![0f32; m];
-        vec_dot_iq3s_batch(&w, &q8s, in_f, &mut batch_out);
+        vec_dot_iq3s_batch::<false>(&w, &q8s, in_f, &mut batch_out);
         for (r, q8) in q8s.iter().enumerate() {
-            let single = vec_dot_iq3s(&w, q8, in_f);
+            let single = vec_dot_iq3s::<false>(&w, q8, in_f);
             assert_eq!(
                 batch_out[r].to_bits(),
                 single.to_bits(),
@@ -564,7 +564,7 @@ fn iq3s_matches_dequant_reference() {
 
         // Batch (m>1).
         let mut got = vec![0f32; xs.len()];
-        vec_dot_iq3s_batch(&w, &q8s, in_f, &mut got);
+        vec_dot_iq3s_batch::<false>(&w, &q8s, in_f, &mut got);
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
@@ -581,7 +581,7 @@ fn iq3s_matches_dequant_reference() {
         }
         // Single-row (m=1).
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
-            let got1 = vec_dot_iq3s(&w, q8, in_f);
+            let got1 = vec_dot_iq3s::<false>(&w, q8, in_f);
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
                 rel_err(got1, want_q) < 1e-3,
@@ -637,9 +637,9 @@ fn iq3xxs_batch_matches_single() {
             .map(|r| quantize_q8(&det_x(in_f, 91 + r as u64)))
             .collect();
         let mut batch_out = vec![0f32; m];
-        vec_dot_iq3xxs_batch(&w, &q8s, in_f, &mut batch_out);
+        vec_dot_iq3xxs_batch::<false>(&w, &q8s, in_f, &mut batch_out);
         for (r, q8) in q8s.iter().enumerate() {
-            let single = vec_dot_iq3xxs(&w, q8, in_f);
+            let single = vec_dot_iq3xxs::<false>(&w, q8, in_f);
             assert_eq!(
                 batch_out[r].to_bits(),
                 single.to_bits(),
@@ -675,7 +675,7 @@ fn iq3xxs_matches_dequant_reference() {
 
         // Batch (m>1).
         let mut got = vec![0f32; xs.len()];
-        vec_dot_iq3xxs_batch(&w, &q8s, in_f, &mut got);
+        vec_dot_iq3xxs_batch::<false>(&w, &q8s, in_f, &mut got);
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
@@ -692,7 +692,7 @@ fn iq3xxs_matches_dequant_reference() {
         }
         // Single-row (m=1).
         for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
-            let got1 = vec_dot_iq3xxs(&w, q8, in_f);
+            let got1 = vec_dot_iq3xxs::<false>(&w, q8, in_f);
             let want_q = dot_scalar(&wref, &dequant_q8(q8));
             assert!(
                 rel_err(got1, want_q) < 1e-3,

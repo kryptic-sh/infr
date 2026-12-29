@@ -98,6 +98,12 @@ impl Dots {
             // SAFETY: `resolve` set `fma` only after `simd::fma` found AVX2, FMA and F16C.
             return unsafe { dot_fma(a, b) };
         }
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: NEON is part of every aarch64 target.
+            unsafe { super::neon::dots::dot_f32(a, b) }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
         dot_scalar(a, b)
     }
 
@@ -150,6 +156,12 @@ impl Dots {
             // SAFETY: as in `dot`.
             return unsafe { dot_f16_fma(w, x) };
         }
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: NEON (`fcvtl`/`fcvtl2` + `vfmaq_f32`) is part of every aarch64 target.
+            unsafe { super::neon::dots::dot_f16(w, x) }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
         dot_f16_scalar(w, x)
     }
 
@@ -193,6 +205,12 @@ impl Dots {
             // SAFETY: as in `dot`.
             return unsafe { dot_bf16_fma(w, x) };
         }
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: NEON (`shll`/`shll2` + `vfmaq_f32`) is part of every aarch64 target.
+            unsafe { super::neon::dots::dot_bf16(w, x) }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
         dot_bf16_scalar(w, x)
     }
 
@@ -282,7 +300,15 @@ fn widen8_f16(b: &[u8; 16]) -> [f32; 8] {
         };
         out
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "f16c")))]
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON (`fcvtl`/`fcvtl2`) is part of every aarch64 target.
+        unsafe { super::neon::dots::widen8_f16_array(b) }
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "f16c"),
+        target_arch = "aarch64"
+    )))]
     std::array::from_fn(|j| half::f16::from_le_bytes([b[2 * j], b[2 * j + 1]]).to_f32())
 }
 
@@ -306,6 +332,10 @@ fn widen8_f16c(b: &[u8; 16]) -> [f32; 8] {
 /// [`Dots::dot_f16`]'s definition. A build with F16C (`target-cpu=native` here) widens each chunk
 /// with one conversion; `half`'s per-element `to_f32` is not merged into one by the compiler, and
 /// made the native dot three times slower than the baseline build's FMA tier.
+#[cfg_attr(
+    all(target_arch = "aarch64", not(test)),
+    allow(dead_code, reason = "used on non-aarch64 targets and in aarch64 tests")
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dot_f16_scalar(w: &[u8], x: &[f32]) -> f32 {
     dot_f16_body!(w, x, widen8_f16)
@@ -487,6 +517,10 @@ unsafe fn f16_from_f32_fma(dst: &mut [u16], src: &[f32]) {
 
 fma_twin! {
     /// [`Dots::dot_bf16`]'s definition.
+    #[cfg_attr(
+        all(target_arch = "aarch64", not(test)),
+        allow(dead_code, reason = "used on non-aarch64 targets and in aarch64 tests")
+    )]
     #[cfg_attr(feature = "profile", infr_prof::instrument)]
     fn dot_bf16_scalar / dot_bf16_fma (w: &[u8], x: &[f32]) -> f32 {
         let mut acc = [0f32; 8];

@@ -428,6 +428,11 @@ pub fn vec_dot_tq2_0_batch<const CAPPED: bool>(
             return unsafe { tq2_0::vec_dot_tq2_0_batch_avx2(row, q8s, in_f, out) };
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::vec_dot_tq2_0_batch(row, q8s, in_f, out) };
+    }
     vec_dot_tq2_0_batch_scalar(row, q8s, in_f, out);
 }
 
@@ -554,6 +559,11 @@ pub fn vec_dot_tq1_0_batch<const CAPPED: bool>(
             return unsafe { base3::vec_dot_tq1_0_batch_avx2(row, q8s, in_f, out) };
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::vec_dot_tq1_0_batch(row, q8s, in_f, out) };
+    }
     vec_dot_tq1_0_batch_scalar(row, q8s, in_f, out);
 }
 
@@ -635,6 +645,11 @@ pub fn vec_dot_ptq1_0_batch<const CAPPED: bool>(
             return unsafe { base3::vec_dot_ptq1_0_batch_avx2(row, q8s, in_f, out) };
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::vec_dot_ptq1_0_batch(row, q8s, in_f, out) };
+    }
     vec_dot_ptq1_0_batch_scalar(row, q8s, in_f, out);
 }
 
@@ -701,6 +716,11 @@ pub fn vec_dot_q1_0_batch<const CAPPED: bool, const QK: usize>(
             // SAFETY: the check licenses AVX2; bounds checked inside.
             return unsafe { onebit::vec_dot_q1_0_batch_avx2::<QK>(row, q8s, in_f, out) };
         }
+    }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::vec_dot_q1_0_batch::<QK>(row, q8s, in_f, out) };
     }
     vec_dot_q1_0_batch_scalar::<QK>(row, q8s, in_f, out);
 }
@@ -781,6 +801,11 @@ pub fn vec_dot_q2_0_batch<const CAPPED: bool, const QK: usize>(
             // SAFETY: the check licenses AVX2; lengths as on the first arm.
             return unsafe { vec_dot_q2_0_batch_avx2::<QK>(row, q8s, in_f, out) };
         }
+    }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::vec_dot_q2_0_batch::<QK>(row, q8s, in_f, out) };
     }
     vec_dot_q2_0_batch_scalar::<QK>(row, q8s, in_f, out);
 }

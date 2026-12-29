@@ -1,6 +1,8 @@
 //! The NEON kernels of the aarch64 `dotprod` tier ([`crate::simd::dotprod`]): Q4_K (one-row,
-//! batch, and 2-/8-row multi-row tiles), Q5_K, Q6_K and Q8_0 (one-row and batch), and the
-//! native-32-block batch kernels of Q4_0, Q4_1, Q5_0, Q5_1, Q8_0 and IQ4_NL.
+//! batch, and 2-/8-row multi-row tiles), Q5_K, Q6_K, Q8_0, Q3_K, Q2_K, IQ4_XS (one-row and batch),
+//! the native-32-block and FP4 batch kernels (Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ4_NL, MXFP4,
+//! NVFP4), the ternary and 1/2-bit formats (`ternary`), the grid-codebook formats (`iquant`), and
+//! the baseline NEON float dots (`dots`).
 //!
 //! Each computes its family's scalar kernel's value bit for bit, by one shape: the weight codes
 //! become signed bytes (Q4_K/Q4_0/Q4_1 nibbles as `0..=15`, Q5_K/Q5_0/Q5_1 codes as `0..=31`,
@@ -25,6 +27,8 @@
 
 use super::*;
 use std::arch::aarch64::*;
+
+pub(super) mod dots;
 
 /// Activation rows a batch kernel dots against each weight load.
 const TILE: usize = 4;
@@ -156,6 +160,20 @@ macro_rules! tiled {
         }
     }};
 }
+
+mod iquant;
+mod kquants;
+mod ternary;
+
+pub(super) use iquant::{iquant_dot_groups, iquant_dot_groups_delta};
+pub(super) use kquants::{
+    vec_dot_iq4xs, vec_dot_iq4xs_batch, vec_dot_q2k, vec_dot_q2k_batch, vec_dot_q3k,
+    vec_dot_q3k_batch,
+};
+pub(super) use ternary::{
+    vec_dot_ptq1_0_batch, vec_dot_q1_0_batch, vec_dot_q2_0_batch, vec_dot_tq1_0_batch,
+    vec_dot_tq2_0_batch,
+};
 
 // ─── Q4_K ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -860,4 +878,91 @@ pub(super) fn vec_dot_iq4nl_32_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out
     blk32_dot_tiled(&w, nb, q8s, out, |b, q, iprod, sumf| {
         sumf + d_arr[b] * q.d[b] * iprod as f32
     });
+}
+
+/// `vec_dot_mxfp4_32_batch` at the `dotprod` tier.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) fn vec_dot_mxfp4_32_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+    let nb = in_f / MXFP4_QK;
+    let mut w = vec![0i8; nb * MXFP4_QK];
+    let mut d_arr = vec![0f32; nb];
+    let table = ld_s8(&KVALUES_MXFP4, 0);
+    let mask = vdupq_n_u8(0x0F);
+    for b in 0..nb {
+        let blk = &row[b * MXFP4_BYTES..b * MXFP4_BYTES + MXFP4_BYTES];
+        d_arr[b] = e8m0_to_fp32_half(blk[MXFP4_D]);
+        let n = ld_u8(&blk[1..MXFP4_BYTES], 0);
+        st_s8(&mut w, b * MXFP4_QK, vqtbl1q_s8(table, vandq_u8(n, mask)));
+        st_s8(
+            &mut w,
+            b * MXFP4_QK + 16,
+            vqtbl1q_s8(table, vshrq_n_u8::<4>(n)),
+        );
+    }
+    blk32_dot_tiled(&w, nb, q8s, out, |b, q, iprod, sumf| {
+        sumf + d_arr[b] * q.d[b] * iprod as f32
+    });
+}
+
+/// `N` `Q8x32` activation rows against `nb` decoded 64-element NVFP4 blocks in `w` and `nb * 4`
+/// UE4M3 sub-block scales in `d_arr`.
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+fn nvfp4_tile<const N: usize>(w: &[i8], d_arr: &[f32], nb: usize, q: [&Q8x32; N]) -> [f32; N] {
+    let mut sumf = [0f32; N];
+    for b in 0..nb {
+        let mut acc = [[vdupq_n_s32(0); 4]; N];
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "`s` is the sub-block: it places the loads as well as the accumulators"
+        )]
+        for s in 0..4usize {
+            let off = b * NVFP4_QK + s * 16;
+            let wv = ld_s8(w, off);
+            for t in 0..N {
+                acc[t][s] = vdotq_s32(vdupq_n_s32(0), wv, ld_s8(&q[t].qs, off));
+            }
+        }
+        for t in 0..N {
+            let iprods = hsum4(acc[t]);
+            for (s, &iprod) in iprods.iter().enumerate() {
+                let act_blk = 2 * b + s / 2;
+                sumf[t] += d_arr[b * 4 + s] * q[t].d[act_blk] * iprod as f32;
+            }
+        }
+    }
+    sumf
+}
+
+/// `vec_dot_nvfp4_batch` at the `dotprod` tier.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) fn vec_dot_nvfp4_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+    let nb = in_f / NVFP4_QK;
+    let mut w = vec![0i8; nb * NVFP4_QK];
+    let mut d_arr = vec![0f32; nb * 4];
+    let table = ld_s8(&KVALUES_MXFP4, 0);
+    let mask8 = vdup_n_u8(0x0F);
+    for b in 0..nb {
+        let blk = &row[b * NVFP4_BYTES..b * NVFP4_BYTES + NVFP4_BYTES];
+        for s in 0..4usize {
+            d_arr[b * 4 + s] = ue4m3_to_fp32(blk[NVFP4_D + s]);
+            let c8: &[u8; 8] = blk[4 + s * 8..4 + s * 8 + 8]
+                .try_into()
+                .expect("the slice has the array's length");
+            // SAFETY: `c8` is 8 readable bytes.
+            let raw = unsafe { vld1_u8(c8.as_ptr()) };
+            let codes = vcombine_u8(vand_u8(raw, mask8), vshr_n_u8::<4>(raw));
+            st_s8(&mut w, b * NVFP4_QK + s * 16, vqtbl1q_s8(table, codes));
+        }
+    }
+    let mut r = 0;
+    while r + TILE <= q8s.len() {
+        let v = nvfp4_tile::<TILE>(&w, &d_arr, nb, std::array::from_fn(|t| &q8s[r + t]));
+        out[r..r + TILE].copy_from_slice(&v);
+        r += TILE;
+    }
+    while r < q8s.len() {
+        out[r] = nvfp4_tile::<1>(&w, &d_arr, nb, [&q8s[r]])[0];
+        r += 1;
+    }
 }

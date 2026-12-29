@@ -8,9 +8,9 @@
 //! Every tier of a family computes the scalar kernel's value bit for bit (the rule is in
 //! `crate::simd`, and `kernels/tier_tests.rs` enforces it at every tier the host has); the one
 //! exception is `dots`' 16-wide AVX-512F f16/bf16 dots outside reference mode. On aarch64 the
-//! `dotprod` tier's NEON kernels (`kernels/neon.rs`) cover Q4_K (one-row, batch, and 2-/8-row
-//! tiles), Q5_K, Q6_K and Q8_0 (one-row and batch), and the native-32-block Q4_0, Q4_1, Q5_0,
-//! Q5_1, Q8_0 and IQ4_NL batch kernels; every other family runs its scalar kernel there.
+//! `dotprod` tier's NEON kernels (`kernels/neon.rs` and `kernels/neon/`) cover every quantized
+//! format (one-row, batch, and multi-row tiles), and baseline NEON accelerates `dots`' f32, f16,
+//! and bf16 dot products bit-identically.
 use crate::quant::{Q8, Q8x32};
 #[cfg(target_arch = "x86_64")]
 use crate::quant::{hadd_i32_xmm, hadd_i32_ymm};
@@ -358,13 +358,13 @@ pub fn vec_dot_q8_any<const CAPPED: bool>(
         DType::Q2K => vec_dot_q2k::<CAPPED>(row, q8, in_f),
         DType::Q3K => vec_dot_q3k::<CAPPED>(row, q8, in_f),
         DType::Iq4Xs => vec_dot_iq4xs::<CAPPED>(row, q8, in_f),
-        DType::Iq2S => vec_dot_iq2s(row, q8, in_f),
-        DType::Iq2Xs => vec_dot_iq2xs(row, q8, in_f),
-        DType::Iq2Xxs => vec_dot_iq2xxs(row, q8, in_f),
-        DType::Iq1S => vec_dot_iq1s(row, q8, in_f),
-        DType::Iq1M => vec_dot_iq1m(row, q8, in_f),
-        DType::Iq3S => vec_dot_iq3s(row, q8, in_f),
-        DType::Iq3Xxs => vec_dot_iq3xxs(row, q8, in_f),
+        DType::Iq2S => vec_dot_iq2s::<CAPPED>(row, q8, in_f),
+        DType::Iq2Xs => vec_dot_iq2xs::<CAPPED>(row, q8, in_f),
+        DType::Iq2Xxs => vec_dot_iq2xxs::<CAPPED>(row, q8, in_f),
+        DType::Iq1S => vec_dot_iq1s::<CAPPED>(row, q8, in_f),
+        DType::Iq1M => vec_dot_iq1m::<CAPPED>(row, q8, in_f),
+        DType::Iq3S => vec_dot_iq3s::<CAPPED>(row, q8, in_f),
+        DType::Iq3Xxs => vec_dot_iq3xxs::<CAPPED>(row, q8, in_f),
         DType::Tq2_0 => vec_dot_tq2_0::<CAPPED>(row, q8, in_f),
         DType::Tq1_0 => vec_dot_tq1_0::<CAPPED>(row, q8, in_f),
         other => unreachable!("{other:?} does not take Q8 activations"),

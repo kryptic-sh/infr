@@ -34,6 +34,11 @@ pub fn vec_dot_q2k<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 
             return unsafe { vec_dot_q2k_avx2(row, q8, in_f) };
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::vec_dot_q2k(row, q8, in_f) };
+    }
     vec_dot_q2k_scalar(row, q8, in_f)
 }
 
@@ -513,6 +518,11 @@ pub fn vec_dot_q2k_batch<const CAPPED: bool>(row: &[u8], q8s: &[Q8], in_f: usize
             // SAFETY: the check licenses AVX2; lengths as on the arms above.
             return unsafe { vec_dot_q2k_batch_avx2(row, q8s, in_f, out) };
         }
+    }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::vec_dot_q2k_batch(row, q8s, in_f, out) };
     }
     vec_dot_q2k_batch_scalar(row, q8s, in_f, out);
 }

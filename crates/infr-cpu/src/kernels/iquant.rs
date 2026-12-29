@@ -59,30 +59,20 @@ pub(super) fn iq2s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 /// and zero-centred. Same per-sub-block→super-block accumulation shape as `vec_dot_iq4xs`, minus the
 /// SIMD dot (the grid gather is inherently scalar). `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq2s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq2s<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ2S_QK,
         0,
         "vec_dot_iq2s: in_f must be a multiple of 256"
     );
-    let nb = in_f / IQ2S_QK;
-    let (weights, dls) = iq2s_expand_row(row, in_f);
-    let mut sumf = 0f32;
-    for b in 0..nb {
-        let q8b = &q8.qs[b * IQ2S_QK..b * IQ2S_QK + IQ2S_QK];
-        let mut block_sum = 0f32;
-        for g in 0..32usize {
-            let w = &weights[b * IQ2S_QK + g * 8..b * IQ2S_QK + g * 8 + 8];
-            let a = &q8b[g * 8..g * 8 + 8];
-            let mut iprod = 0i32;
-            for k in 0..8usize {
-                iprod += w[k] as i32 * a[k] as i32;
-            }
-            block_sum += dls[b * 32 + g] * iprod as f32;
-        }
-        sumf += q8.d[b] * block_sum;
-    }
-    sumf
+    let mut out = 0.0f32;
+    vec_dot_iq2s_batch::<CAPPED>(
+        row,
+        std::slice::from_ref(q8),
+        in_f,
+        std::slice::from_mut(&mut out),
+    );
+    out
 }
 
 /// Batched `Σ weight·x` for one IQ2_S row against `m` Q8 activations (`out[r]`). Expands the
@@ -90,15 +80,25 @@ pub fn vec_dot_iq2s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq2s` (same group order, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq2s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq2s_batch<const CAPPED: bool>(
+    row: &[u8],
+    q8s: &[Q8],
+    in_f: usize,
+    out: &mut [f32],
+) {
     debug_assert_eq!(
         in_f % IQ2S_QK,
         0,
         "vec_dot_iq2s_batch: in_f must be a multiple of 256"
     );
-    let m = q8s.len();
     let nb = in_f / IQ2S_QK;
     let (weights, dls) = iq2s_expand_row(row, in_f);
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::iquant_dot_groups(&weights, &dls, q8s, nb, out) };
+    }
+    let m = q8s.len();
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
@@ -190,30 +190,20 @@ pub(super) fn iq2xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) 
 /// signed and zero-centred. Same per-group→super-block accumulation shape as `vec_dot_iq2s` (the
 /// grid gather is inherently scalar). `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq2xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq2xxs<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ2XXS_QK,
         0,
         "vec_dot_iq2xxs: in_f must be a multiple of 256"
     );
-    let nb = in_f / IQ2XXS_QK;
-    let (weights, dls) = iq2xxs_expand_row(row, in_f);
-    let mut sumf = 0f32;
-    for b in 0..nb {
-        let q8b = &q8.qs[b * IQ2XXS_QK..b * IQ2XXS_QK + IQ2XXS_QK];
-        let mut block_sum = 0f32;
-        for g in 0..32usize {
-            let w = &weights[b * IQ2XXS_QK + g * 8..b * IQ2XXS_QK + g * 8 + 8];
-            let a = &q8b[g * 8..g * 8 + 8];
-            let mut iprod = 0i32;
-            for k in 0..8usize {
-                iprod += w[k] as i32 * a[k] as i32;
-            }
-            block_sum += dls[b * 32 + g] * iprod as f32;
-        }
-        sumf += q8.d[b] * block_sum;
-    }
-    sumf
+    let mut out = 0.0f32;
+    vec_dot_iq2xxs_batch::<CAPPED>(
+        row,
+        std::slice::from_ref(q8),
+        in_f,
+        std::slice::from_mut(&mut out),
+    );
+    out
 }
 
 /// Batched `Σ weight·x` for one IQ2_XXS row against `m` Q8 activations (`out[r]`). Expands the
@@ -221,15 +211,25 @@ pub fn vec_dot_iq2xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq2xxs` (same group order, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq2xxs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq2xxs_batch<const CAPPED: bool>(
+    row: &[u8],
+    q8s: &[Q8],
+    in_f: usize,
+    out: &mut [f32],
+) {
     debug_assert_eq!(
         in_f % IQ2XXS_QK,
         0,
         "vec_dot_iq2xxs_batch: in_f must be a multiple of 256"
     );
-    let m = q8s.len();
     let nb = in_f / IQ2XXS_QK;
     let (weights, dls) = iq2xxs_expand_row(row, in_f);
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::iquant_dot_groups(&weights, &dls, q8s, nb, out) };
+    }
+    let m = q8s.len();
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
@@ -315,32 +315,20 @@ pub(super) fn iq1s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Ve
 /// folded into the i8 grid. ONE multiply by the super-block activation scale `q8.d[b]` per 256.
 /// `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq1s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq1s<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ1S_QK,
         0,
         "vec_dot_iq1s: in_f must be a multiple of 256"
     );
-    let nb = in_f / IQ1S_QK;
-    let (weights, dls, deltas) = iq1s_expand_row(row, in_f);
-    let mut sumf = 0f32;
-    for b in 0..nb {
-        let q8b = &q8.qs[b * IQ1S_QK..b * IQ1S_QK + IQ1S_QK];
-        let mut block_sum = 0f32;
-        for g in 0..32usize {
-            let w = &weights[b * IQ1S_QK + g * 8..b * IQ1S_QK + g * 8 + 8];
-            let a = &q8b[g * 8..g * 8 + 8];
-            let mut iprod = 0i32;
-            let mut asum = 0i32;
-            for k in 0..8usize {
-                iprod += w[k] as i32 * a[k] as i32;
-                asum += a[k] as i32;
-            }
-            block_sum += dls[b * 32 + g] * (iprod as f32 + deltas[b * 32 + g] * asum as f32);
-        }
-        sumf += q8.d[b] * block_sum;
-    }
-    sumf
+    let mut out = 0.0f32;
+    vec_dot_iq1s_batch::<CAPPED>(
+        row,
+        std::slice::from_ref(q8),
+        in_f,
+        std::slice::from_mut(&mut out),
+    );
+    out
 }
 
 /// Batched `Σ weight·x` for one IQ1_S row against `m` Q8 activations (`out[r]`). Expands the grid
@@ -348,15 +336,25 @@ pub fn vec_dot_iq1s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// amortisation the single-token path can't do. Bit-identical accumulation to `vec_dot_iq1s` (same
 /// group order, same `iprod`/`asum` split, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq1s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq1s_batch<const CAPPED: bool>(
+    row: &[u8],
+    q8s: &[Q8],
+    in_f: usize,
+    out: &mut [f32],
+) {
     debug_assert_eq!(
         in_f % IQ1S_QK,
         0,
         "vec_dot_iq1s_batch: in_f must be a multiple of 256"
     );
-    let m = q8s.len();
     let nb = in_f / IQ1S_QK;
     let (weights, dls, deltas) = iq1s_expand_row(row, in_f);
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::iquant_dot_groups_delta(&weights, &dls, &deltas, q8s, nb, out) };
+    }
+    let m = q8s.len();
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
@@ -498,32 +496,20 @@ pub(super) fn iq1m_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Ve
 /// folded into the i8 grid. ONE multiply by the super-block activation scale `q8.d[b]` per 256.
 /// Bit-identical accumulation to `vec_dot_iq1s`. `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq1m(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq1m<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ1M_QK,
         0,
         "vec_dot_iq1m: in_f must be a multiple of 256"
     );
-    let nb = in_f / IQ1M_QK;
-    let (weights, dls, deltas) = iq1m_expand_row(row, in_f);
-    let mut sumf = 0f32;
-    for b in 0..nb {
-        let q8b = &q8.qs[b * IQ1M_QK..b * IQ1M_QK + IQ1M_QK];
-        let mut block_sum = 0f32;
-        for g in 0..32usize {
-            let w = &weights[b * IQ1M_QK + g * 8..b * IQ1M_QK + g * 8 + 8];
-            let a = &q8b[g * 8..g * 8 + 8];
-            let mut iprod = 0i32;
-            let mut asum = 0i32;
-            for k in 0..8usize {
-                iprod += w[k] as i32 * a[k] as i32;
-                asum += a[k] as i32;
-            }
-            block_sum += dls[b * 32 + g] * (iprod as f32 + deltas[b * 32 + g] * asum as f32);
-        }
-        sumf += q8.d[b] * block_sum;
-    }
-    sumf
+    let mut out = 0.0f32;
+    vec_dot_iq1m_batch::<CAPPED>(
+        row,
+        std::slice::from_ref(q8),
+        in_f,
+        std::slice::from_mut(&mut out),
+    );
+    out
 }
 
 /// Batched `Σ weight·x` for one IQ1_M row against `m` Q8 activations (`out[r]`). Expands the grid row
@@ -531,15 +517,25 @@ pub fn vec_dot_iq1m(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// amortisation the single-token path can't do. Bit-identical accumulation to `vec_dot_iq1m` (same
 /// group order, same `iprod`/`asum` split, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq1m_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq1m_batch<const CAPPED: bool>(
+    row: &[u8],
+    q8s: &[Q8],
+    in_f: usize,
+    out: &mut [f32],
+) {
     debug_assert_eq!(
         in_f % IQ1M_QK,
         0,
         "vec_dot_iq1m_batch: in_f must be a multiple of 256"
     );
-    let m = q8s.len();
     let nb = in_f / IQ1M_QK;
     let (weights, dls, deltas) = iq1m_expand_row(row, in_f);
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::iquant_dot_groups_delta(&weights, &dls, &deltas, q8s, nb, out) };
+    }
+    let m = q8s.len();
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
@@ -631,30 +627,20 @@ pub(super) fn iq2xs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 /// signed and zero-centred. Same per-group→super-block accumulation shape as `vec_dot_iq2s` (the
 /// grid gather is inherently scalar). `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq2xs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq2xs<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ2XS_QK,
         0,
         "vec_dot_iq2xs: in_f must be a multiple of 256"
     );
-    let nb = in_f / IQ2XS_QK;
-    let (weights, dls) = iq2xs_expand_row(row, in_f);
-    let mut sumf = 0f32;
-    for b in 0..nb {
-        let q8b = &q8.qs[b * IQ2XS_QK..b * IQ2XS_QK + IQ2XS_QK];
-        let mut block_sum = 0f32;
-        for g in 0..32usize {
-            let w = &weights[b * IQ2XS_QK + g * 8..b * IQ2XS_QK + g * 8 + 8];
-            let a = &q8b[g * 8..g * 8 + 8];
-            let mut iprod = 0i32;
-            for k in 0..8usize {
-                iprod += w[k] as i32 * a[k] as i32;
-            }
-            block_sum += dls[b * 32 + g] * iprod as f32;
-        }
-        sumf += q8.d[b] * block_sum;
-    }
-    sumf
+    let mut out = 0.0f32;
+    vec_dot_iq2xs_batch::<CAPPED>(
+        row,
+        std::slice::from_ref(q8),
+        in_f,
+        std::slice::from_mut(&mut out),
+    );
+    out
 }
 
 /// Batched `Σ weight·x` for one IQ2_XS row against `m` Q8 activations (`out[r]`). Expands the
@@ -662,15 +648,25 @@ pub fn vec_dot_iq2xs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq2xs` (same group order, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq2xs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq2xs_batch<const CAPPED: bool>(
+    row: &[u8],
+    q8s: &[Q8],
+    in_f: usize,
+    out: &mut [f32],
+) {
     debug_assert_eq!(
         in_f % IQ2XS_QK,
         0,
         "vec_dot_iq2xs_batch: in_f must be a multiple of 256"
     );
-    let m = q8s.len();
     let nb = in_f / IQ2XS_QK;
     let (weights, dls) = iq2xs_expand_row(row, in_f);
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::iquant_dot_groups(&weights, &dls, q8s, nb, out) };
+    }
+    let m = q8s.len();
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
@@ -769,30 +765,20 @@ pub(super) fn iq3s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 /// super-block activation scale `q8.d[b]`. No offset/min/bsum term — grid weights are already signed
 /// and zero-centred. Identical accumulation shape to `vec_dot_iq2s`. `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq3s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq3s<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ3S_QK,
         0,
         "vec_dot_iq3s: in_f must be a multiple of 256"
     );
-    let nb = in_f / IQ3S_QK;
-    let (weights, dls) = iq3s_expand_row(row, in_f);
-    let mut sumf = 0f32;
-    for b in 0..nb {
-        let q8b = &q8.qs[b * IQ3S_QK..b * IQ3S_QK + IQ3S_QK];
-        let mut block_sum = 0f32;
-        for g in 0..32usize {
-            let w = &weights[b * IQ3S_QK + g * 8..b * IQ3S_QK + g * 8 + 8];
-            let a = &q8b[g * 8..g * 8 + 8];
-            let mut iprod = 0i32;
-            for k in 0..8usize {
-                iprod += w[k] as i32 * a[k] as i32;
-            }
-            block_sum += dls[b * 32 + g] * iprod as f32;
-        }
-        sumf += q8.d[b] * block_sum;
-    }
-    sumf
+    let mut out = 0.0f32;
+    vec_dot_iq3s_batch::<CAPPED>(
+        row,
+        std::slice::from_ref(q8),
+        in_f,
+        std::slice::from_mut(&mut out),
+    );
+    out
 }
 
 /// Batched `Σ weight·x` for one IQ3_S row against `m` Q8 activations (`out[r]`). Expands the
@@ -800,15 +786,25 @@ pub fn vec_dot_iq3s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq3s` (same group order, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq3s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq3s_batch<const CAPPED: bool>(
+    row: &[u8],
+    q8s: &[Q8],
+    in_f: usize,
+    out: &mut [f32],
+) {
     debug_assert_eq!(
         in_f % IQ3S_QK,
         0,
         "vec_dot_iq3s_batch: in_f must be a multiple of 256"
     );
-    let m = q8s.len();
     let nb = in_f / IQ3S_QK;
     let (weights, dls) = iq3s_expand_row(row, in_f);
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::iquant_dot_groups(&weights, &dls, q8s, nb, out) };
+    }
+    let m = q8s.len();
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;
@@ -900,30 +896,20 @@ pub(super) fn iq3xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) 
 /// super-block activation scale `q8.d[b]`. No offset/min/bsum term — grid weights are already signed
 /// and zero-centred. Identical accumulation shape to `vec_dot_iq3s`. `in_f` must be a multiple of 256.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq3xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+pub fn vec_dot_iq3xxs<const CAPPED: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % IQ3XXS_QK,
         0,
         "vec_dot_iq3xxs: in_f must be a multiple of 256"
     );
-    let nb = in_f / IQ3XXS_QK;
-    let (weights, dls) = iq3xxs_expand_row(row, in_f);
-    let mut sumf = 0f32;
-    for b in 0..nb {
-        let q8b = &q8.qs[b * IQ3XXS_QK..b * IQ3XXS_QK + IQ3XXS_QK];
-        let mut block_sum = 0f32;
-        for g in 0..32usize {
-            let w = &weights[b * IQ3XXS_QK + g * 8..b * IQ3XXS_QK + g * 8 + 8];
-            let a = &q8b[g * 8..g * 8 + 8];
-            let mut iprod = 0i32;
-            for k in 0..8usize {
-                iprod += w[k] as i32 * a[k] as i32;
-            }
-            block_sum += dls[b * 32 + g] * iprod as f32;
-        }
-        sumf += q8.d[b] * block_sum;
-    }
-    sumf
+    let mut out = 0.0f32;
+    vec_dot_iq3xxs_batch::<CAPPED>(
+        row,
+        std::slice::from_ref(q8),
+        in_f,
+        std::slice::from_mut(&mut out),
+    );
+    out
 }
 
 /// Batched `Σ weight·x` for one IQ3_XXS row against `m` Q8 activations (`out[r]`). Expands the
@@ -931,15 +917,25 @@ pub fn vec_dot_iq3xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq3xxs` (same group order, same f32 epilogue), so batch and single agree to the bit.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn vec_dot_iq3xxs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+pub fn vec_dot_iq3xxs_batch<const CAPPED: bool>(
+    row: &[u8],
+    q8s: &[Q8],
+    in_f: usize,
+    out: &mut [f32],
+) {
     debug_assert_eq!(
         in_f % IQ3XXS_QK,
         0,
         "vec_dot_iq3xxs_batch: in_f must be a multiple of 256"
     );
-    let m = q8s.len();
     let nb = in_f / IQ3XXS_QK;
     let (weights, dls) = iq3xxs_expand_row(row, in_f);
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::iquant_dot_groups(&weights, &dls, q8s, nb, out) };
+    }
+    let m = q8s.len();
     for r in 0..m {
         let q8 = &q8s[r];
         let mut sumf = 0f32;

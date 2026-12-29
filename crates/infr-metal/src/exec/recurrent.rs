@@ -58,6 +58,7 @@ impl MetalBackend {
         let Op::Conv1dSilu {
             x,
             weight,
+            bias,
             state,
             dst,
             rows,
@@ -67,6 +68,11 @@ impl MetalBackend {
         else {
             unreachable!("`run_op` sends only `Op::Conv1dSilu` here");
         };
+        if bias.is_some() {
+            return Err(Error::Unsupported(
+                "Metal Op::Conv1dSilu with bias is not supported".into(),
+            ));
+        }
         let (rr, cc, kk) = (rows as usize, channels as usize, kernel as usize);
         // Device path: each thread owns one channel and its state column — no cross-
         // thread deps, rows loop in-kernel, state updated in the BOUND buffer (the

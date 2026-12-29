@@ -253,6 +253,8 @@ pub(in crate::adapter) fn moe_ffn(
         down_exps,
         down_scale,
         fused_gate_up,
+        ungated,
+        router_ne,
         dst,
         ne,
         n_expert,
@@ -277,6 +279,16 @@ pub(in crate::adapter) fn moe_ffn(
     else {
         unreachable!("`lower_op` sends only `Op::MoeFfn` here");
     };
+    if *ungated {
+        return Err(be(
+            "vulkan adapter: Op::MoeFfn ungated is not yet implemented",
+        ));
+    }
+    if *router_ne != 0 && *router_ne != *ne {
+        return Err(be(
+            "vulkan adapter: Op::MoeFfn router_ne != ne is not yet implemented",
+        ));
+    }
     // BitNet, the one squared-ReLU model, has no experts: no expert arm has a kernel for it.
     if *act == Activation::ReluSquared {
         return Err(be(MOE_RELU_SQUARED_REFUSAL));

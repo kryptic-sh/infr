@@ -74,7 +74,7 @@ pub fn kv_row_elems(cfg: &Config, l: usize) -> (usize, usize) {
         };
         return (k_row, v_row);
     }
-    if cfg.is_recurrent_layer(l) {
+    if cfg.is_recurrent_layer(l) || cfg.is_nemotron_ffn_layer(l) {
         return (0, 0);
     }
     if cfg.deepseek4 {

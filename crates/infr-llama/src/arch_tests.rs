@@ -105,6 +105,8 @@ fn every_architecture_states_its_ffn_activation() {
         (STEP35, Silu),
         (GLM_DSA, Silu),
         (MISTRAL_LARGE4, Silu),
+        (NEMOTRON_H, ReluSquared),
+        (NEMOTRON_H_MOE, ReluSquared),
     ];
     assert_eq!(stated.map(|(arch, _)| arch).as_slice(), ALL);
     for (arch, act) in stated {

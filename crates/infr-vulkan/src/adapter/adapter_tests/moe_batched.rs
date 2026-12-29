@@ -110,6 +110,8 @@ fn moe_ffn_llama4_batched_matches_host() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         let mk = |bytes: &[u8], usage| {
             let b = be_.alloc(bytes.len(), usage).unwrap();
@@ -286,6 +288,8 @@ fn moe_ffn_batched_fused_scaled_matches_host() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         let mk = |bytes: &[u8], usage| {
             let b = be_.alloc(bytes.len(), usage).unwrap();
@@ -443,6 +447,8 @@ fn moe_ffn_batched_split_q5k_down_matches_host() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         let mk = |bytes: &[u8], usage| {
             let b = be_.alloc(bytes.len(), usage).unwrap();
@@ -587,6 +593,8 @@ fn moe_ffn_batched_split_q5k_gate_up_matches_host() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         let mk = |bytes: &[u8], usage| {
             let b = be_.alloc(bytes.len(), usage).unwrap();
@@ -725,6 +733,8 @@ fn moe_ffn_batched_fused_q5_1_down_matches_host() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         let mk = |bytes: &[u8], usage| {
             let b = be_.alloc(bytes.len(), usage).unwrap();
@@ -867,6 +877,8 @@ fn fused_down_parity_check(
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         let mk = |bytes: &[u8], usage| {
             let b = be_.alloc(bytes.len(), usage).unwrap();
@@ -1048,6 +1060,8 @@ fn moe_ffn_batched_split_q2_k_q3_k_scout_shape_matches_host() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         let mk = |bytes: &[u8], usage| {
             let b = be_.alloc(bytes.len(), usage).unwrap();

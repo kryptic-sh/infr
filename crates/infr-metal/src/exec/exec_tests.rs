@@ -593,6 +593,8 @@ fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: 
         norm_w: true,
         weight_before: false,
         fused_gate_up,
+        ungated: false,
+        router_ne: 0,
         ep_band: None,
         exp_probs_b: None,
         router_b: None,

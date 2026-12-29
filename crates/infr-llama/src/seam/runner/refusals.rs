@@ -54,6 +54,11 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch=mistral-large4 on the {be_name} backend is not yet implemented (CPU only)"
         ));
     }
+    if c.nemotron_h && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch=nemotron_h on the {be_name} backend is not yet implemented (CPU only)"
+        ));
+    }
     refuse_unimplemented_arch(c)
 }
 

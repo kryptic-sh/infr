@@ -253,6 +253,16 @@ pub const GLM_DSA: &str = "glm-dsa";
 /// `1/sqrt(key_length_mla)` score scale, required `expert_gating_func` and `output.weight`,
 /// `final_logit_softcapping`, and no `exp_probs_b`. `llama.cpp: src/models/mistral-large4.cpp`.
 pub const MISTRAL_LARGE4: &str = "mistral-large4";
+/// NVIDIA Nemotron-H (`nemotron_h`): hybrid sequential Mamba-2 + NoPE GQA attention + ungated
+/// ReLU² dense (or MoE) FFN trunk, with single-sublayer pre-RMSNorm blocks, optional `attn_output`,
+/// `ssm_conv1d`, and dense `ffn_up`/`ffn_down` biases, optional `output.weight` tied to embeddings,
+/// and inline NextN/MTP blocks skipped in the trunk pass. `llama.cpp: src/models/nemotron-h.cpp`.
+pub const NEMOTRON_H: &str = "nemotron_h";
+/// NVIDIA Nemotron-3 / Nemotron-H MoE (`nemotron_h_moe`): the [`NEMOTRON_H`] trunk with sigmoid
+/// MoE FFN layers (required `exp_probs_b.bias`, optional `moe_latent_size` with
+/// `ffn_latent_down`/`ffn_latent_up`, and ungated ReLU² shared expert) and skipped trailing MTP
+/// blocks. `llama.cpp: src/models/nemotron-h-moe.cpp`.
+pub const NEMOTRON_H_MOE: &str = "nemotron_h_moe";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -271,7 +281,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | MISTRAL_LARGE4 => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS => Activation::SwigluOai,
-        BITNET_B158 => Activation::ReluSquared,
+        BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
         _ => return None,
     })
 }
@@ -309,6 +319,8 @@ pub const TRANSFORMER: &[&str] = &[
     STEP35,
     GLM_DSA,
     MISTRAL_LARGE4,
+    NEMOTRON_H,
+    NEMOTRON_H_MOE,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -430,6 +442,8 @@ pub const ALL: &[&str] = &[
     STEP35,
     GLM_DSA,
     MISTRAL_LARGE4,
+    NEMOTRON_H,
+    NEMOTRON_H_MOE,
 ];
 
 #[cfg(test)]

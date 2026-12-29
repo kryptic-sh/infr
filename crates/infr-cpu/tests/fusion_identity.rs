@@ -435,6 +435,8 @@ fn moe_ffn_add_case(m: usize, router_dt: DType, dst_is_a: bool, in_place: bool) 
         down_exps,
         down_scale: None,
         fused_gate_up: true,
+        ungated: false,
+        router_ne: 0,
         dst: moe_dst,
         ne: ne as u32,
         n_expert: n_expert as u32,

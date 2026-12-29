@@ -329,7 +329,7 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             hc: _,
             n_embd: _,
         } => vec![x, residual, post, dst],
-        Op::Silu { x, dst, n: _ } => vec![x, dst],
+        Op::Silu { x, dst, n: _ } | Op::ReluSquared { x, dst, n: _ } => vec![x, dst],
         Op::PleGate {
             key,
             query,
@@ -562,6 +562,8 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             down_exps,
             down_scale,
             fused_gate_up: _,
+            ungated: _,
+            router_ne: _,
             dst,
             ne: _,
             n_expert: _,
@@ -617,12 +619,18 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
         Op::Conv1dSilu {
             x,
             weight,
+            bias,
             state,
             dst,
             rows: _,
             channels: _,
             kernel: _,
-        } => vec![x, weight, state, dst],
+        } => {
+            let mut v = vec![x, weight];
+            v.extend(bias);
+            v.extend([state, dst]);
+            v
+        }
         Op::ShortConv {
             bcx,
             weight,
@@ -659,6 +667,22 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             grouped_heads: _,
             src_stride: _,
         } => vec![q, k, v, b, a, a_coef, dt_bias, state, dst],
+        Op::Mamba2 {
+            x,
+            b,
+            c,
+            dt,
+            a,
+            d,
+            dt_bias,
+            state,
+            dst,
+            rows: _,
+            n_head: _,
+            head_dim: _,
+            d_state: _,
+            n_group: _,
+        } => vec![x, b, c, dt, a, d, dt_bias, state, dst],
         Op::MoeSharedExpertAdd {
             moe,
             shexp,
@@ -922,6 +946,11 @@ fn every_op() -> Vec<Op> {
             dst: t(),
             n: 0,
         },
+        Op::ReluSquared {
+            x: t(),
+            dst: t(),
+            n: 0,
+        },
         Op::PleGate {
             key: t(),
             query: t(),
@@ -1153,6 +1182,8 @@ fn every_op() -> Vec<Op> {
             down_exps: t(),
             down_scale: Some(t()),
             fused_gate_up: false,
+            ungated: false,
+            router_ne: 0,
             dst: t(),
             ne: 0,
             n_expert: 0,
@@ -1191,6 +1222,7 @@ fn every_op() -> Vec<Op> {
         Op::Conv1dSilu {
             x: t(),
             weight: t(),
+            bias: Some(t()),
             state: t(),
             dst: t(),
             rows: 0,
@@ -1232,6 +1264,22 @@ fn every_op() -> Vec<Op> {
             eps: 0.0,
             grouped_heads: false,
             src_stride: 0,
+        },
+        Op::Mamba2 {
+            x: t(),
+            b: t(),
+            c: t(),
+            dt: t(),
+            a: t(),
+            d: t(),
+            dt_bias: t(),
+            state: t(),
+            dst: t(),
+            rows: 0,
+            n_head: 0,
+            head_dim: 0,
+            d_state: 0,
+            n_group: 0,
         },
         Op::MoeSharedExpertAdd {
             moe: t(),
@@ -1446,6 +1494,8 @@ fn op_io_moe_ffn_optional_reads() {
         down_exps: t(5),
         down_scale,
         fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
         dst: t(6),
         ne: 8,
         n_expert: 4,
@@ -1916,6 +1966,8 @@ fn gated_fields_are_refused_by_name() {
             down_exps: x,
             down_scale: None,
             fused_gate_up: false,
+            ungated: false,
+            router_ne: 0,
             dst: x,
             ne: 4,
             n_expert: 1,

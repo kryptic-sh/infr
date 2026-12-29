@@ -631,23 +631,31 @@ fn classify_op_read(
             gate_exps,
             up_exps,
             fused_gate_up,
+            ungated,
+            router_ne,
             ne,
             expert_ids,
             ..
         } => {
-            let shape_ok = ne as usize == dim && graph.desc(dst).numel() == rows * dim;
-            if !shape_ok || expert_ids == Some(dst) || (x != dst && router_x != dst) {
+            let r_ne = if router_ne == 0 { ne } else { router_ne };
+            if expert_ids == Some(dst) || (x != dst && router_x != dst) {
                 *need_f32 = true;
                 return;
             }
             if x == dst {
-                mark_acts_kind(
-                    expert_acts_kind(graph.desc(gate_exps).dtype, dim, true),
-                    need_q8,
-                    need_q8_32,
-                    need_f32,
-                );
-                if !fused_gate_up {
+                if ne as usize != dim || graph.desc(dst).numel() != rows * dim {
+                    *need_f32 = true;
+                    return;
+                }
+                if !ungated {
+                    mark_acts_kind(
+                        expert_acts_kind(graph.desc(gate_exps).dtype, dim, true),
+                        need_q8,
+                        need_q8_32,
+                        need_f32,
+                    );
+                }
+                if !fused_gate_up || ungated {
                     mark_acts_kind(
                         expert_acts_kind(graph.desc(up_exps).dtype, dim, true),
                         need_q8,
@@ -657,6 +665,10 @@ fn classify_op_read(
                 }
             }
             if router_x == dst {
+                if r_ne as usize != dim || graph.desc(dst).numel() != rows * dim {
+                    *need_f32 = true;
+                    return;
+                }
                 mark_acts_kind(
                     expert_acts_kind(graph.desc(router).dtype, dim, true),
                     need_q8,
@@ -716,16 +728,23 @@ fn quant_reads_of(graph: &Graph, op: &Op) -> Vec<(TensorId, usize, usize, bool, 
             gate_exps,
             up_exps,
             fused_gate_up,
+            ungated,
+            router_ne,
             ne,
             ..
         } => {
+            let r_ne = (if router_ne == 0 { ne } else { router_ne }) as usize;
             let ne = ne as usize;
             if let Some(rows) = graph.desc(x).numel().checked_div(ne)
                 && rows > 0
                 && rows * ne == graph.desc(x).numel()
             {
-                let gk = expert_acts_kind(graph.desc(gate_exps).dtype, ne, true);
-                let uk = if fused_gate_up {
+                let gk = if ungated {
+                    expert_acts_kind(graph.desc(up_exps).dtype, ne, true)
+                } else {
+                    expert_acts_kind(graph.desc(gate_exps).dtype, ne, true)
+                };
+                let uk = if fused_gate_up || ungated {
                     gk
                 } else {
                     expert_acts_kind(graph.desc(up_exps).dtype, ne, true)
@@ -736,15 +755,15 @@ fn quant_reads_of(graph: &Graph, op: &Op) -> Vec<(TensorId, usize, usize, bool, 
                     out.push((x, rows, ne, q8, q8_32));
                 }
             }
-            if let Some(rrows) = graph.desc(router_x).numel().checked_div(ne)
+            if let Some(rrows) = graph.desc(router_x).numel().checked_div(r_ne)
                 && rrows > 0
-                && rrows * ne == graph.desc(router_x).numel()
+                && rrows * r_ne == graph.desc(router_x).numel()
             {
-                let rk = expert_acts_kind(graph.desc(router).dtype, ne, true);
+                let rk = expert_acts_kind(graph.desc(router).dtype, r_ne, true);
                 let q8 = rk == ActsKind::Super;
                 let q8_32 = rk == ActsKind::Blk32;
                 if q8 || q8_32 {
-                    out.push((router_x, rrows, ne, q8, q8_32));
+                    out.push((router_x, rrows, r_ne, q8, q8_32));
                 }
             }
         }

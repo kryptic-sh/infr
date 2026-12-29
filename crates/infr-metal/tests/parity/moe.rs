@@ -42,6 +42,8 @@ fn moe_f32_test(act: infr_core::graph::Activation) {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     let bound = vec![
         (x, f32_bytes(&rand_f32(ne, 60))),
@@ -111,6 +113,8 @@ fn moe_quant_test(
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     let bound = vec![
         (x, f32_bytes(&rand_f32(ne, seed as u64))),
@@ -203,6 +207,8 @@ fn moe_softmax_bias_test(dtype: DType, synth: fn(usize, u32) -> Vec<u8>, seed: u
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         let mut xi = vec![0f32; ne];
         xi[0] = 1.0;
@@ -302,6 +308,8 @@ fn moe_batched_rows_test(act: infr_core::graph::Activation) {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     // x scaled down: the ~50x-real synthetic weights would push gate/up activations past f16
     // range (the kernels' operand precision) with unit-scale inputs — real hidden states don't.
@@ -446,6 +454,8 @@ fn moe_ffn_hash_routing_parity() {
         n_expert_groups_used: 0,
         swiglu_clamp: infr_core::graph::swiglu_clamp(0.5),
         expert_ids: Some(eids),
+        ungated: false,
+        router_ne: 0,
     });
     let bound = vec![
         (x, f32_bytes(&rand_f32(rows * ne, 920))),
@@ -504,6 +514,8 @@ fn moe_ffn_relu_squared_with_a_clamp_is_refused() {
         n_expert_groups_used: 0,
         swiglu_clamp: infr_core::graph::swiglu_clamp(1.0),
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     let zeros = |n: usize| f32_bytes(&vec![0.0; n]);
     refused(

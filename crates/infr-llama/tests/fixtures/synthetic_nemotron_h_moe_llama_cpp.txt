@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic nemotron_h_moe of synthetic_nemotron_h.rs at
+# the last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_nemotron_h -- --ignored \
+#   synthetic_nemotron_h_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 1.3709068e-6
+# tokens: 3 11 5 40 27 8 61
+-7.0187366e-1
+-3.5471547e-1
+-5.7452813e-2
+-1.3334908e0
+-1.4673562e0
+-2.5742602e-1
+-1.3067487e0
+-1.0465512e0
+-4.5967615e-1
+1.079227e-1
+4.9791417e-1
+1.5691471e-1
+8.6333096e-1
+1.089553e0
+2.0226827e-1
+-1.3684049e0
+1.5012889e0
+-1.2476164e-1
+-1.4456646e0
+4.8779935e-2
+-4.0422124e-1
+-8.980989e-1
+3.586213e-1
+-1.563835e0
+4.6114272e-1
+-3.851956e-2
+2.0881888e-1
+2.0031214e-2
+-1.8256786e-1
+1.4022627e0
+3.5723287e-1
+3.8872272e-1
+-2.1422997e0
+-2.5405198e-1
+-1.5421995e0
+8.879166e-1
+7.4138033e-1
+-4.897375e-1
+6.9089156e-1
+-9.6514726e-1
+-2.7084603e0
+-6.4804554e-1
+3.669722e-1
+-1.2370518e0
+-5.052429e-1
+-1.5728858e0
+1.5376804e0
+-2.1949112e-3
+-1.7703776e0
+-1.0064446e0
+-5.563816e-1
+-4.0873206e-1
+-1.2196245e0
+6.5109575e-1
+-2.4589208e-1
+-5.58863e-1
+2.2165745e-1
+7.0798635e-1
+-3.207032e-1
+1.0365549e0
+-1.286279e0
+7.0580775e-1
+8.549065e-1
+3.5608205e-1

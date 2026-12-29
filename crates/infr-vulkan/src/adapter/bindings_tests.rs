@@ -256,6 +256,8 @@ fn moe(fused: bool) -> (Graph, [TensorId; 3]) {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     (g, [gate_exps, up_exps, down_exps])
 }

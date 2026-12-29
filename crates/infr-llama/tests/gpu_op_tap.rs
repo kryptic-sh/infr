@@ -233,6 +233,7 @@ fn state_units(phase: Phase, forward: u32, unused: usize, states: &[(u8, u8)]) -
         g.push(Op::Conv1dSilu {
             x,
             weight,
+            bias: None,
             state,
             dst,
             rows: 1,

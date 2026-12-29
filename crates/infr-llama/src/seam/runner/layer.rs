@@ -4,6 +4,7 @@ use super::attention::{AttnLayer, AttnScratch, Lin, emit_attention};
 use super::deltanet::emit_deltanet;
 use super::dsv4::{emit_dsv4, emit_dsv41};
 use super::ffn::{FfnCtx, emit_ffn};
+use super::mamba2::emit_mamba2;
 use super::mla::{MlaScratch, emit_mla};
 use super::scratch::{HcScratch, Scratch};
 use super::shortconv::emit_shortconv;
@@ -360,6 +361,7 @@ fn emit_q4_ple(g: &mut Graph, lc: &LayerCtx<'_>, pw: Qwen4PleW, lin: &Lin<'_>) {
     g.push(Op::Conv1dSilu {
         x: ple_normed,
         weight: pw.conv1d,
+        bias: None,
         state,
         dst: ple_conv_out,
         rows: batch as u32,
@@ -532,6 +534,7 @@ pub(super) fn emit_layer(
         router_tmp,
         moe_in,
         moe_out,
+        moe_latent,
         shexp_gate,
         lfm_scratch,
         head_gate,
@@ -672,8 +675,6 @@ pub(super) fn emit_layer(
         attn_strided_ok: lc.attn_strided_ok,
         attn_bias_ok: lc.attn_bias_ok,
     };
-    emit_mixer(g, lc, &cx, &layer, lw, lin, last_mla_key_mask);
-    emit_ffn_input(g, lc, l, lw);
     let ffn = FfnCtx {
         lw,
         nff_l,
@@ -687,12 +688,30 @@ pub(super) fn emit_layer(
         router_tmp,
         moe_in,
         moe_out,
+        moe_latent,
         shexp_gate,
         tok_ids,
         route_ask,
         clamp_exp,
         clamp_shexp,
     };
+    if c.nemotron_h {
+        // Each `nemotron_h` / `nemotron_h_moe` block runs a single sublayer behind `attn_norm`.
+        if matches!(lw.mixer, MixerW::None) {
+            emit_ffn(g, &cx, &ffn, lin, route_h);
+        } else {
+            emit_mixer(g, lc, &cx, &layer, lw, lin, last_mla_key_mask);
+        }
+        g.push(Op::Add {
+            a: hidden,
+            b: sub,
+            dst: hidden,
+            n: (batch * ne) as u32,
+        });
+        return;
+    }
+    emit_mixer(g, lc, &cx, &layer, lw, lin, last_mla_key_mask);
+    emit_ffn_input(g, lc, l, lw);
     emit_ffn(g, &cx, &ffn, lin, route_h);
     // gemma4: scale the whole layer output by the per-layer scalar before the next layer.
     // DiffusionGemma denoise reads the DECODER scalar (`layer_output_scale`) instead of
@@ -1155,10 +1174,14 @@ fn emit_mixer(
         sub,
         qg,
         dn,
+        m2,
         ..
     } = *lc.s;
     if let MixerW::DeltaNet(dw) = &lw.mixer {
         emit_deltanet(g, cx, &dn, dw, delta_strided_ok, fuse_gated_rmsnorm);
+    } else if let MixerW::Mamba2(mw) = &lw.mixer {
+        let scratch = m2.expect("Mamba2 layer declares Mamba2Scratch");
+        emit_mamba2(g, cx, &scratch, mw);
     } else if let MixerW::ShortConv(sw) = &lw.mixer {
         emit_shortconv(g, cx, sw);
     } else if let MixerW::Dsv4(mw) = &lw.mixer {

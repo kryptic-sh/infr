@@ -71,6 +71,8 @@ fn small_m_q4k_moe_scratch_serves_every_moe_sm_tag_from_the_planned_arena() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
 
         let mut expected = vec![
@@ -214,6 +216,8 @@ fn small_m_q4k_moe_publishes_xb_q8_for_a_following_linear() {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     g.push(Op::Linear {
         x,
@@ -337,6 +341,8 @@ fn small_m_q4k_moe_reuses_a_preceding_linears_xb_q8_memo() {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     g.push(Op::Linear {
         x,

@@ -656,6 +656,8 @@ mod tests {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         if consumed {
             g.push(Op::Copy {
@@ -746,6 +748,8 @@ mod tests {
                 n_expert_groups_used: 0,
                 swiglu_clamp: None,
                 expert_ids: None,
+                ungated: false,
+                router_ne: 0,
             });
         }
         g.push(Op::Copy {

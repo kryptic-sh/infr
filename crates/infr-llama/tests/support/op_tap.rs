@@ -166,7 +166,7 @@ fn op_family(op: &Op) -> &'static str {
         Op::Conv1dSilu { .. } | Op::ShortConv { .. } => "convolution",
         Op::Attention { .. } => "attention",
         Op::RmsNorm { .. } | Op::QkNorm { .. } | Op::GatedRmsNorm { .. } => "norm",
-        Op::GatedAct { .. } | Op::GatedActFused { .. } => "activation",
+        Op::GatedAct { .. } | Op::GatedActFused { .. } | Op::ReluSquared { .. } => "activation",
         Op::Rope { .. } | Op::QkNormRope { .. } => "RoPE",
         Op::EmbedGather { .. } => "embedding",
         other => other.kind(),
@@ -176,9 +176,10 @@ fn op_family(op: &Op) -> &'static str {
 /// The recurrent state `op` reads and leaves updated, if it keeps one.
 fn state_of(op: &Op) -> Option<TensorId> {
     match *op {
-        Op::Conv1dSilu { state, .. } | Op::ShortConv { state, .. } | Op::DeltaNet { state, .. } => {
-            Some(state)
-        }
+        Op::Conv1dSilu { state, .. }
+        | Op::ShortConv { state, .. }
+        | Op::DeltaNet { state, .. }
+        | Op::Mamba2 { state, .. } => Some(state),
         _ => None,
     }
 }
@@ -534,6 +535,15 @@ pub fn row_width(graph: &Graph, end: usize, tensor: TensorId) -> usize {
             Op::HadamardPerm { n, .. } => n,
             Op::CopyStrided { dst_stride, .. } => dst_stride,
             Op::Conv1dSilu { channels, .. } | Op::ShortConv { channels, .. } => channels,
+            Op::Mamba2 {
+                state,
+                head_dim,
+                d_state,
+                ..
+            } if state == tensor => head_dim * d_state,
+            Op::Mamba2 {
+                n_head, head_dim, ..
+            } => n_head * head_dim,
             // A state row is one value head's `head_k x head_v` matrix.
             Op::DeltaNet {
                 state,
@@ -545,6 +555,7 @@ pub fn row_width(graph: &Graph, end: usize, tensor: TensorId) -> usize {
                 n_vhead, head_v, ..
             } => n_vhead * head_v,
             Op::GatedAct { nff, .. } => nff,
+            Op::ReluSquared { n, .. } => n,
             Op::RmsNorm { dim, .. } => dim,
             Op::Add { a, .. } => row_width(graph, i, a) as u32,
             Op::GatedActFused { nff, .. } => nff,

@@ -420,6 +420,8 @@ impl Fixture {
             down_exps: down,
             down_scale: None,
             fused_gate_up: f.fused,
+            ungated: false,
+            router_ne: 0,
             dst: moe_dst,
             ne: NE as u32,
             n_expert: N_EXPERT as u32,

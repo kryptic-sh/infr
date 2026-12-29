@@ -8,6 +8,7 @@ use super::glm_dsa::glm_dsa_expert_ff;
 use super::hy_v3::hy_v3_expert_ff;
 use super::hy_v4::hy_v4_expert_ff;
 use super::mimo2::mimo2_expert_ff;
+use super::nemotron_h::{nemotron_h_expert_ff, nemotron_h_expert_used};
 use super::qwen3next::qwen3next_expert_ff;
 use super::qwen4exp::qwen4exp_expert_ff;
 use super::step35::{step35_expert_ff, step35_moe_gating};
@@ -52,9 +53,9 @@ impl ArchCtx<'_> {
     pub(super) fn moe(
         &self,
         blocks: super::parse::BlockCounts,
+        n_ff_layers: &[usize],
         n_ff: usize,
-        n_expert_groups: u32,
-        n_expert_groups_used: u32,
+        (n_expert_groups, n_expert_groups_used): (u32, u32),
         expert_gating_func: u8,
         expert_weights_norm: bool,
     ) -> Result<Option<MoeConfig>> {
@@ -84,11 +85,14 @@ impl ArchCtx<'_> {
             hy_v4,
             mimo2,
             step35,
+            nemotron_h,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         let mimo2_has_moe = mimo2 && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
         let hy_v4_has_moe = hy_v4 && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
+        let nemotron_h_has_moe =
+            nemotron_h && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
         // diffusion-gemma's MoE shape (128 experts / 8 used, softmax gating, no extra routed-weight
         // scale) is parsed identically to qwen3moe's — only the FFN it feeds differs (dual FFN:
         // dense ∥ MoE, summed, vs qwen3moe's MoE-only), which is a `seam` graph-build detail.
@@ -114,6 +118,7 @@ impl ArchCtx<'_> {
             || hy_v4_has_moe
             || mimo2_has_moe
             || step35
+            || nemotron_h_has_moe
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -124,13 +129,18 @@ impl ArchCtx<'_> {
             let held = largest_tensor_dimension(g);
             held_count(&exp_key, n_expert, held, "largest tensor dimension")?;
             let used_key = mk("expert_used_count");
-            let n_used = positive_model_dimension(
-                &used_key,
-                meta_u64(g, &used_key)?.with_context(|| format!("{used_key} missing"))?,
-            )?;
-            if n_used > n_expert {
-                bail!("{used_key} ({n_used}) exceeds {exp_key} ({n_expert})");
-            }
+            let n_used = if nemotron_h {
+                nemotron_h_expert_used(g, &used_key, n_layer_all, n_ff_layers, n_expert)?
+            } else {
+                let u = positive_model_dimension(
+                    &used_key,
+                    meta_u64(g, &used_key)?.with_context(|| format!("{used_key} missing"))?,
+                )?;
+                if u > n_expert {
+                    bail!("{used_key} ({u}) exceeds {exp_key} ({n_expert})");
+                }
+                u
+            };
             if n_expert_groups > 0 {
                 let grp_key = mk("expert_group_count");
                 let grp_used_key = mk("expert_group_used_count");
@@ -175,6 +185,14 @@ impl ArchCtx<'_> {
                 mimo2_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if step35 {
                 step35_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
+            } else if nemotron_h {
+                nemotron_h_expert_ff(
+                    g,
+                    &mk("expert_feed_forward_length"),
+                    n_layer_all,
+                    n_ff_layers,
+                    n_used,
+                )?
             } else if qwen3next {
                 qwen3next_expert_ff(
                     g,
@@ -323,6 +341,14 @@ impl ArchCtx<'_> {
             } else if step35 {
                 let (gating, norm_w, scale) = step35_moe_gating(g, arch)?;
                 (gating, norm_w, false, scale)
+            } else if nemotron_h {
+                let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
+                (
+                    infr_core::graph::MoeGating::Sigmoid,
+                    norm,
+                    false,
+                    routed_weights_scale()?,
+                )
             } else {
                 // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma, gpt-oss (whose builder asks
                 // for a softmax over the selected biased logits, the same weights as a full-row
@@ -425,6 +451,9 @@ impl Config {
     /// llama4 a step, and every other MoE arch (V4 included) neither, which makes every layer MoE.
     /// `false` for dense models (`self.moe` is `None`).
     pub fn is_moe_layer(&self, il: usize) -> bool {
+        if self.nemotron_h {
+            return self.moe.is_some() && self.is_nemotron_ffn_layer(il);
+        }
         if self.mimo2 {
             return self.moe.is_some()
                 && il < self.n_layer

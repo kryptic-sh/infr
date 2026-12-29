@@ -121,6 +121,8 @@ fn run_moe(be: &VulkanBackend, rows: usize, ne: usize, nff: usize) {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     infr_testkit::run_graph(
         be,

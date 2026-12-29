@@ -23,6 +23,7 @@ fn state_persists_across_executes() {
         g.push(Op::Conv1dSilu {
             x,
             weight: w,
+            bias: None,
             state,
             dst,
             rows: 1,
@@ -86,6 +87,7 @@ fn conv1d_silu_parity() {
     g.push(Op::Conv1dSilu {
         x,
         weight: w,
+        bias: None,
         state,
         dst,
         rows: rows as u32,

@@ -70,6 +70,8 @@ fn large_case(rows: usize, pattern: Pattern, down_dtype: DType) -> (Graph, Vec<B
         down_exps: down,
         down_scale: None,
         fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
         dst,
         ne: NE as u32,
         n_expert: N_EXPERT as u32,

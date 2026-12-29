@@ -154,6 +154,7 @@ fn build_graph() -> (Graph, Ids) {
     g.push(Op::Conv1dSilu {
         x: mx,
         weight: cw,
+        bias: None,
         state,
         dst: conv,
         rows: 1,
@@ -194,6 +195,8 @@ fn build_graph() -> (Graph, Ids) {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     (
         g,

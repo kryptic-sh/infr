@@ -155,6 +155,24 @@ pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
         embd,
         shortconv.checked_mul(c.n_embd),
     )?;
+    if c.nemotron_h && !size_fits(Some(c.mamba2_in_proj_dim())) {
+        bail!(
+            "{arch}: Mamba-2 in_proj width ({}) does not fit 32 bits",
+            c.mamba2_in_proj_dim()
+        );
+    }
+    if c.nemotron_h {
+        let conv_hist = c.ssm_d_conv.saturating_sub(1);
+        pair(
+            ("ssm.conv_kernel", c.ssm_d_conv),
+            ("ssm.inner_size + 2*group*state", c.q35_conv_channels()),
+            conv_hist.checked_mul(c.q35_conv_channels()),
+        )?;
+        product(
+            ("ssm.inner_size", c.ssm_d_inner),
+            ("ssm.state_size", c.ssm_d_state),
+        )?;
+    }
     pair(
         ("attention.kv_lora_rank", c.kv_lora_rank),
         ("rope.dimension_count", c.qk_rope_dim),

@@ -139,6 +139,8 @@ fn promoting_every_paged_layer_drops_the_pager_and_restores_decode_replay() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
     }
     g.push(Op::Attention {
@@ -588,6 +590,8 @@ fn ep_matches_single_device_synthetic() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         g.push(Op::Copy {
             src: sub,
@@ -768,6 +772,8 @@ fn ep_refuses_scratch_live_across_the_moe_cut() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         if dense {
             g.push(Op::Add {

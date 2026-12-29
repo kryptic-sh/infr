@@ -824,6 +824,9 @@ pub enum Op {
     /// Elementwise SiLU activation: `dst[i] = x[i] / (1 + exp(-x[i]))` over `n` f32 elements.
     /// In place when `dst == x`.
     Silu { x: TensorId, dst: TensorId, n: u32 },
+    /// Elementwise squared ReLU: `dst[i] = max(x[i], 0)²`, length `n` (Nemotron-H dense FFN and
+    /// ungated shared expert).
+    ReluSquared { x: TensorId, dst: TensorId, n: u32 },
     /// Per-layer n-gram hash embedding gate (`qwen4exp` PLE and `deepseek41` Engram):
     ///
     /// ```text
@@ -1576,6 +1579,14 @@ pub enum Op {
         ///
         /// `None` = ordinary top-k routing, the path every other arch and every non-hash V4 layer
         /// takes.
+        /// `false` = normal gated MoE (`gate_exps` + `up_exps` or fused `gate_exps`);
+        /// `true` = ungated MoE (Nemotron-H MoE: `gate_exps` is ignored, only `up_exps` is
+        /// projected and `act(up)` is fed directly to `down_exps` with no gate multiply).
+        ungated: bool,
+        /// Router input width when it differs from the expert width `ne` (Nemotron-H latent MoE,
+        /// where `router_x` is `[rows, n_embd]` while `x`, `up_exps`, `down_exps`, and `dst` have
+        /// width `moe_latent_size`). `0` means the router reads `ne`.
+        router_ne: u32,
         expert_ids: Option<TensorId>,
     },
     /// The selection half of [`Op::MoeFfn`] on its own: the router's top-`n_used` experts for each
@@ -1611,15 +1622,18 @@ pub enum Op {
         n_expert_groups: u32,
         n_expert_groups_used: u32,
     },
-    /// Depthwise causal 1-D conv over `channels` followed by SiLU (qwen35 gated DeltaNet).
+    /// Depthwise causal 1-D conv over `channels` followed by optional per-channel `bias` and SiLU
+    /// (qwen35 gated DeltaNet and Nemotron-H Mamba-2).
     /// Processes `rows` tokens sequentially, carrying the rolling history in `state` across rows and
     /// leaving it updated after the last row. `x`/`dst` are `[rows, channels]`; `weight` is the
-    /// per-channel kernel `[channels, kernel]`; `state` is the rolling `[(kernel-1), channels]`
-    /// history (oldest row first). Per token: `dst[ch] = silu(Σ_{j<kernel-1} state[j,ch]·w[ch,j] +
-    /// x[ch]·w[ch,K-1])`, then history shifts (drop oldest, append raw `x`). `rows=1` = one token.
+    /// per-channel kernel `[channels, kernel]`; optional `bias` is `[channels]`; `state` is the
+    /// rolling `[(kernel-1), channels]` history (oldest row first). Per token: `dst[ch] =
+    /// silu(Σ_{j<kernel-1} state[j,ch]·w[ch,j] + x[ch]·w[ch,K-1] + bias[ch])`, then history shifts
+    /// (drop oldest, append raw `x`). `rows=1` = one token.
     Conv1dSilu {
         x: TensorId,
         weight: TensorId,
+        bias: Option<TensorId>,
         state: TensorId,
         dst: TensorId,
         rows: u32,
@@ -1689,6 +1703,32 @@ pub enum Op {
         /// Eliminates 3 CopyStrided dispatches per DeltaNet layer (qwen35).
         src_stride: u32,
     },
+    /// Mamba-2 scalar-decay selective state-space scan (`build_mamba2_layer` /
+    /// `ggml_compute_forward_ssm_scan_f32` with scalar per-head `A`), over `rows` tokens in
+    /// order. Per token `t` and head `h` in `0..n_head` (group `g = h / (n_head / n_group)`):
+    /// `dt_sp = softplus(dt[t, h] + dt_bias[h])`, `dA = exp(dt_sp * a[h])`, then for each lane
+    /// `i1` in `0..head_dim` and state slot `i0` in `0..d_state`:
+    /// `s = s * dA + b[t, g, i0] * (x[t, h, i1] * dt_sp)`, `sum += s * c[t, g, i0]`, and
+    /// `dst[t, h, i1] = sum + x[t, h, i1] * d[h]`. `x` and `dst` are `[rows, n_head * head_dim]`,
+    /// `b` and `c` are `[rows, n_group * d_state]`, `dt` is `[rows, n_head]`, `a`/`d`/`dt_bias`
+    /// are `[n_head]` weights, and `state` is `[n_head * head_dim * d_state]` (mutated in
+    /// place).
+    Mamba2 {
+        x: TensorId,
+        b: TensorId,
+        c: TensorId,
+        dt: TensorId,
+        a: TensorId,
+        d: TensorId,
+        dt_bias: TensorId,
+        state: TensorId,
+        dst: TensorId,
+        rows: u32,
+        n_head: u32,
+        head_dim: u32,
+        d_state: u32,
+        n_group: u32,
+    },
     /// Shared-expert combine: `rows` rows of `n` elements. `moe` is the routed-MoE branch's
     /// output (`Op::MoeFfn`'s `dst`), `shexp` the shared expert's own dense SwiGLU FFN output (a
     /// plain `Linear`→`GatedAct`→`Linear` on the SAME input, run alongside the routed branch).
@@ -1737,6 +1777,7 @@ impl Op {
             Self::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",
             Self::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
             Self::Silu { .. } => "Silu",
+            Self::ReluSquared { .. } => "ReluSquared",
             Self::PleGate { .. } => "PleGate",
             Self::CompressPool { .. } => "CompressPool",
             Self::GatedAct { .. } => "GatedAct",
@@ -1766,6 +1807,7 @@ impl Op {
             Self::ShortConv { .. } => "ShortConv",
             Self::HeadGate { .. } => "HeadGate",
             Self::DeltaNet { .. } => "DeltaNet",
+            Self::Mamba2 { .. } => "Mamba2",
             Self::MoeSharedExpertAdd { .. } => "MoeSharedExpertAdd",
         }
     }
@@ -2049,7 +2091,7 @@ impl Op {
                 on_read(post);
                 on_write(dst);
             }
-            Self::Silu { x, dst, .. } => {
+            Self::Silu { x, dst, .. } | Self::ReluSquared { x, dst, .. } => {
                 on_read(x);
                 on_write(dst);
             }
@@ -2199,6 +2241,7 @@ impl Op {
                 up_exps,
                 down_exps,
                 down_scale,
+                ungated,
                 exp_probs_b,
                 expert_ids,
                 router_b,
@@ -2211,7 +2254,9 @@ impl Op {
                 on_read(x);
                 on_read(router_x);
                 on_read(router);
-                on_read(gate_exps);
+                if !ungated {
+                    on_read(gate_exps);
+                }
                 on_read(up_exps);
                 on_read(down_exps);
                 if let Some(t) = down_scale {
@@ -2256,12 +2301,16 @@ impl Op {
             Self::Conv1dSilu {
                 x,
                 weight,
+                bias,
                 state,
                 dst,
                 ..
             } => {
                 on_read(x);
                 on_read(weight);
+                if let Some(t) = bias {
+                    on_read(t);
+                }
                 on_read(state);
                 on_write(state);
                 on_write(dst);
@@ -2302,6 +2351,29 @@ impl Op {
                 on_read(b);
                 on_read(a);
                 on_read(a_coef);
+                on_read(dt_bias);
+                on_read(state);
+                on_write(state);
+                on_write(dst);
+            }
+            Self::Mamba2 {
+                x,
+                b,
+                c,
+                dt,
+                a,
+                d,
+                dt_bias,
+                state,
+                dst,
+                ..
+            } => {
+                on_read(x);
+                on_read(b);
+                on_read(c);
+                on_read(dt);
+                on_read(a);
+                on_read(d);
                 on_read(dt_bias);
                 on_read(state);
                 on_write(state);
@@ -2610,7 +2682,7 @@ impl Op {
                 r(post);
                 w(dst);
             }
-            Self::Silu { x, dst, .. } => {
+            Self::Silu { x, dst, .. } | Self::ReluSquared { x, dst, .. } => {
                 r(x);
                 w(dst);
             }
@@ -2799,12 +2871,14 @@ impl Op {
             Self::Conv1dSilu {
                 x,
                 weight,
+                bias,
                 state,
                 dst,
                 ..
             } => {
                 r(x);
                 r(weight);
+                r_opt(bias);
                 w(state);
                 w(dst);
             }
@@ -2843,6 +2917,28 @@ impl Op {
                 r(b);
                 r(a);
                 r(a_coef);
+                r(dt_bias);
+                w(state);
+                w(dst);
+            }
+            Self::Mamba2 {
+                x,
+                b,
+                c,
+                dt,
+                a,
+                d,
+                dt_bias,
+                state,
+                dst,
+                ..
+            } => {
+                r(x);
+                r(b);
+                r(c);
+                r(dt);
+                r(a);
+                r(d);
                 r(dt_bias);
                 w(state);
                 w(dst);

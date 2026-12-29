@@ -21,6 +21,7 @@ use super::mistral_large4::{
     mistral_large4_checks, mistral_large4_kv_source_map, mistral_large4_rope_pattern,
 };
 use super::mistral3::check_mistral3;
+use super::nemotron_h::{nemotron_h_checks, nemotron_h_layout};
 use super::qwen3next::qwen3next_checks;
 use super::qwen4exp::qwen4exp_checks;
 use super::qwen35::{check_recurrent_layers, qwen35_recurrent_block, qwen35_rope_sections};
@@ -33,7 +34,7 @@ use super::seed_oss::seed_oss_checks;
 use super::step35::{
     step35_checks, step35_head_counts, step35_kv_heads, step35_moe_layers, step35_swa_pattern,
 };
-use super::{Config, LLAMA4_ATTN_CHUNK, MoeConfig, PoolingType};
+use super::{Config, LLAMA4_ATTN_CHUNK, MoeConfig, NemotronLayerRole, PoolingType};
 use crate::yarn::Yarn;
 use crate::{check_per_layer_len, meta_f64, meta_u64, meta_value_kind};
 use anyhow::{Context, Result, bail};
@@ -90,7 +91,9 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::HY_V4
         | crate::arch::MIMO2
         | crate::arch::GLM_DSA
-        | crate::arch::MISTRAL_LARGE4 => false,
+        | crate::arch::MISTRAL_LARGE4
+        | crate::arch::NEMOTRON_H
+        | crate::arch::NEMOTRON_H_MOE => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
@@ -166,6 +169,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) hy_v4: bool,
     pub(super) mimo2: bool,
     pub(super) step35: bool,
+    pub(super) nemotron_h: bool,
     pub(super) mistral3: bool,
 }
 
@@ -259,6 +263,7 @@ impl<'a> ArchCtx<'a> {
         // dense/sigmoid-MoE layers, and skipped trailing NextN blocks.
         let mimo2 = arch == crate::arch::MIMO2;
         let step35 = arch == crate::arch::STEP35;
+        let nemotron_h = arch == crate::arch::NEMOTRON_H || arch == crate::arch::NEMOTRON_H_MOE;
         Ok(Self {
             g,
             arch,
@@ -290,6 +295,7 @@ impl<'a> ArchCtx<'a> {
             hy_v4,
             mimo2,
             step35,
+            nemotron_h,
             mistral3,
         })
     }
@@ -338,6 +344,7 @@ impl<'a> ArchCtx<'a> {
             deepseek32,
             glm_dsa,
             hy_v3,
+            nemotron_h,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -371,19 +378,22 @@ impl<'a> ArchCtx<'a> {
             && arch != crate::arch::QWEN3NEXT
             && arch != crate::arch::QWEN4EXP
             && arch != crate::arch::STEP35
+            && !nemotron_h
             && !deepseek32
             && !glm_dsa
             && !hy_v3
             && arch != crate::arch::MIMO2
         {
             bail!(
-                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{} \
+                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
                  (MTP/NextN); got nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
                 crate::arch::QWEN35,
                 crate::arch::QWEN35_MOE,
                 crate::arch::QWEN3NEXT,
                 crate::arch::QWEN4EXP,
                 crate::arch::STEP35,
+                crate::arch::NEMOTRON_H,
+                crate::arch::NEMOTRON_H_MOE,
                 crate::arch::DEEPSEEK32,
                 crate::arch::GLM_DSA,
                 crate::arch::HY_V3,
@@ -392,11 +402,12 @@ impl<'a> ArchCtx<'a> {
         }
         // The reference caps qwen35, qwen4exp, and glm-dsa MTP graphs at a single MTP block, while
         // infr skips trailing NextN blocks cleanly across deepseek32, glm-dsa, hy_v3, mimo2,
-        // step35, and qwen3next.
+        // step35, nemotron_h*, and qwen3next.
         if n_layer_nextn > 1
             && !deepseek32
             && !glm_dsa
             && !hy_v3
+            && !nemotron_h
             && arch != crate::arch::MIMO2
             && arch != crate::arch::STEP35
             && arch != crate::arch::QWEN3NEXT
@@ -483,10 +494,10 @@ impl<'a> ArchCtx<'a> {
                 let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
                 vec![self.shared_experts_width(n_ff_exp)?; blocks.trunk]
             }
-            None if minimax_m2 || self.mimo2 => {
-                // `minimax-m2.cpp` never reads `feed_forward_length`, and an all-MoE `mimo2` file
-                // needs no dense FFN scratch (a `mimo2` file with any dense layer that omits it is
-                // refused in `mimo2_checks`).
+            None if minimax_m2 || self.mimo2 || self.nemotron_h => {
+                // `minimax-m2.cpp` never reads `feed_forward_length`, and an all-MoE `mimo2` or
+                // FFN-less `nemotron_h` file needs no dense FFN scratch (`mimo2_checks` /
+                // `nemotron_h_layout` inspect layer roles).
                 vec![0; blocks.trunk]
             }
             None if glm_dsa || mistral_large4 => {
@@ -553,6 +564,7 @@ impl<'a> ArchCtx<'a> {
             step35,
             glm_dsa,
             mistral_large4,
+            nemotron_h,
             qwen35,
             qwen3next,
             qwen4exp,
@@ -561,6 +573,12 @@ impl<'a> ArchCtx<'a> {
         } = *self;
         let mk = |k: &str| self.mk(k);
         let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
+        if nemotron_h {
+            // `nemotron-h.cpp`: `layer_norm_epsilon` required; `layer_norm_rms_epsilon` falls back
+            // to it when absent.
+            let norm_eps = self.req_f32("attention.layer_norm_epsilon")?;
+            return Ok(rms_eps.unwrap_or(norm_eps));
+        }
         // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp`, `hunyuan-vl.cpp`,
         // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `qwen3next.cpp`, `seed-oss.cpp`, `hy-v3.cpp`,
         // `hy-v4.cpp`, `mimo2.cpp`, `step35.cpp`, `glm-dsa.cpp`, and `mistral-large4.cpp` read the
@@ -714,11 +732,15 @@ impl<'a> ArchCtx<'a> {
             g,
             deepseek2,
             hy_v4,
+            nemotron_h,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         Ok(if deepseek2 || hy_v4 {
             qk_rope_dim
+        } else if nemotron_h {
+            // Nemotron-H is NoPE (`LLAMA_ROPE_TYPE_NONE`): RoPE is never applied.
+            head_dim
         } else {
             let key = mk("rope.dimension_count");
             rope_dimension_count(
@@ -808,6 +830,7 @@ impl<'a> ArchCtx<'a> {
             ernie4_5_moe,
             hunyuan_moe,
             step35,
+            nemotron_h,
             llama4,
             deepseek,
             deepseek2,
@@ -826,28 +849,30 @@ impl<'a> ArchCtx<'a> {
         // when 0.
         // hy_v3 reads optional `expert_shared_feed_forward_length`, falling back to `n_ff_exp` when
         // shared-expert tensors are present on MoE layers (`hy-v3.cpp::load_arch_tensors`).
-        Ok(if qwen35_moe || ernie4_5_moe || step35 {
-            self.opt_number("expert_shared_feed_forward_length")?
-        } else if qwen4exp || qwen3next || hunyuan_moe {
-            match self.opt_number("expert_shared_feed_forward_length")? {
-                0 => n_ff,
-                w => w,
-            }
-        } else if hy_v3 {
-            hy_v3_shared_expert_ff(
-                g,
-                arch,
-                n_layer,
-                n_layer_dense_lead,
-                moe.map_or(0, |m| m.n_ff_exp),
-            )?
-        } else if llama4 {
-            moe.map_or(0, |m| m.n_ff_exp)
-        } else if deepseek || deepseek2 || deepseek4 || hy_v4 {
-            self.shared_experts_width(moe.map_or(0, |m| m.n_ff_exp))?
-        } else {
-            0
-        })
+        Ok(
+            if qwen35_moe || ernie4_5_moe || step35 || (nemotron_h && moe.is_some()) {
+                self.opt_number("expert_shared_feed_forward_length")?
+            } else if qwen4exp || qwen3next || hunyuan_moe {
+                match self.opt_number("expert_shared_feed_forward_length")? {
+                    0 => n_ff,
+                    w => w,
+                }
+            } else if hy_v3 {
+                hy_v3_shared_expert_ff(
+                    g,
+                    arch,
+                    n_layer,
+                    n_layer_dense_lead,
+                    moe.map_or(0, |m| m.n_ff_exp),
+                )?
+            } else if llama4 {
+                moe.map_or(0, |m| m.n_ff_exp)
+            } else if deepseek || deepseek2 || deepseek4 || hy_v4 {
+                self.shared_experts_width(moe.map_or(0, |m| m.n_ff_exp))?
+            } else {
+                0
+            },
+        )
     }
 }
 
@@ -969,6 +994,7 @@ impl Config {
             hy_v4,
             mimo2,
             step35,
+            nemotron_h,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -1137,6 +1163,13 @@ impl Config {
         } else {
             Vec::new()
         };
+        let n_ff_layers = cx.ff_widths(blocks, &moe_layers)?;
+        let n_ff = n_ff_layers.iter().copied().max().unwrap_or(0);
+        let (nemotron_layers, nemotron_nh, nemotron_nkv) = if nemotron_h {
+            nemotron_h_layout(g, &arch, n_layer_all, n_layer, &n_ff_layers)?
+        } else {
+            (Vec::new(), None, None)
+        };
         let (n_head, n_head_swa, head_count_0) = if step35 {
             step35_head_counts(
                 g,
@@ -1144,6 +1177,9 @@ impl Config {
                 n_layer_all,
                 &step35_swa_layers,
             )?
+        } else if nemotron_h {
+            let nh = nemotron_nh.unwrap_or(1);
+            (nh, nh, nh)
         } else {
             let nh = positive_model_dimension(
                 &mk("attention.head_count"),
@@ -1151,17 +1187,22 @@ impl Config {
             )?;
             (nh, nh, nh)
         };
-        let n_ff_layers = cx.ff_widths(blocks, &moe_layers)?;
-        let n_ff = n_ff_layers.iter().copied().max().unwrap_or(0);
         let moe = cx.moe(
             blocks,
+            &n_ff_layers,
             n_ff,
-            n_expert_groups,
-            n_expert_groups_used,
+            (n_expert_groups, n_expert_groups_used),
             expert_gating_func,
             expert_weights_norm,
         )?;
-        let head_dim = cx.head_dim(key_length_mla, n_embd, head_count_0)?;
+        let head_dim = if nemotron_h && nemotron_nh.is_none() {
+            match meta_u64(g, &mk("attention.key_length"))? {
+                Some(v) => positive_model_dimension(&mk("attention.key_length"), v)?,
+                None => 1,
+            }
+        } else {
+            cx.head_dim(key_length_mla, n_embd, head_count_0)?
+        };
         let rope_theta = meta_f64(g, &mk("rope.freq_base"))?
             .map_or(if qwen35 || qwen4exp { 1e7 } else { 10000.0 }, |f| f as f32);
         let rope_theta = if hunyuan_dense {
@@ -1197,6 +1238,9 @@ impl Config {
                 n_head_swa,
             )?;
             (full, swa, Vec::new())
+        } else if nemotron_h {
+            let nkv = nemotron_nkv.unwrap_or(1);
+            (nkv, nkv, Vec::new())
         } else {
             cx.kv_layout(
                 blocks,
@@ -1311,8 +1355,19 @@ impl Config {
             eb_stability_threshold,
             eb_confidence_threshold,
         ) = cx.diffusion_sampler()?;
+        let moe_latent_size = if nemotron_h {
+            cx.opt_number("moe_latent_size")?
+        } else {
+            0
+        };
         refuse_unapplied_weight_scales(g, &arch, gemma4_moe || diffusion_gemma)?;
-        let qkv_bias = qkv_projection_biases(g, &arch, n_layer)?;
+        let nemotron_attn_mask: Option<Vec<bool>> = nemotron_h.then(|| {
+            nemotron_layers
+                .iter()
+                .map(|r| *r == NemotronLayerRole::Attention)
+                .collect()
+        });
+        let qkv_bias = qkv_projection_biases(g, &arch, n_layer, nemotron_attn_mask.as_deref())?;
         let attn_output_bias = attn_output_biases(g, &arch, n_layer)?;
         let pooling_type = match meta_u64(g, &mk("pooling_type"))? {
             None => None,
@@ -1416,6 +1471,9 @@ impl Config {
             mimo2_dense_layers,
             step35,
             moe_layers,
+            nemotron_h,
+            nemotron_layers,
+            moe_latent_size,
             shortconv_layers,
             shortconv_l_cache,
             swa_layers,
@@ -1545,6 +1603,9 @@ impl Config {
         }
         if mistral_large4 {
             mistral_large4_checks(g, &cfg)?;
+        }
+        if nemotron_h {
+            nemotron_h_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

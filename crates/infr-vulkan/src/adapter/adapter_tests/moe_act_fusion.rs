@@ -122,6 +122,8 @@ fn moe_ffn_batched_fused_act_q8_matches_outlier_reference_bit_for_bit() {
                 n_expert_groups_used: 0,
                 swiglu_clamp: clamp,
                 expert_ids: None,
+                ungated: false,
+                router_ne: 0,
             });
             let mk = |bytes: &[u8], usage| {
                 let b = be_.alloc(bytes.len(), usage).unwrap();
@@ -266,6 +268,8 @@ fn paged_batched_ffn_fuses_act_q8() {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     let plan = be_.compile(&g).unwrap();
 

@@ -219,6 +219,8 @@ fn run(ne: usize, nff: usize, fused: bool) {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         let mk = |bytes: &[u8], usage| {
             let padded = pad_to_u32_align(bytes);

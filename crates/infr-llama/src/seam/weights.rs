@@ -8,16 +8,28 @@ pub(super) use super::recurrent_ckpt::{
 pub(super) use super::session_state::alloc_dsv4_comp_bufs;
 pub use super::session_state::{SeamKv, SessionStable};
 
-/// FFN weight handles: a dense gated FFN, a qwen3moe routed-expert bank (router + stacked
-/// per-expert gate/up/down), or diffusion-gemma's dual FFN (dense ∥ MoE, summed).
+/// FFN weight handles: a dense gated FFN, an ungated ReLU² FFN, a routed-expert bank (router +
+/// stacked per-expert weights), diffusion-gemma's dual FFN, or absent (mixer-only layer).
 pub(super) enum FfnW {
+    None,
     Dense {
         wgate: TensorId,
         wup: TensorId,
         wdown: TensorId,
     },
     /// Combined gate+up weight `[2*nff, ne]` (one GEMV/GEMM + `GatedActFused`); see `fuse_gu`.
-    DenseFused { wgu: TensorId, wdown: TensorId },
+    DenseFused {
+        wgu: TensorId,
+        wdown: TensorId,
+    },
+    /// Ungated ReLU² FFN (`nemotron_h`): `ffn_up` (+ optional bias) -> `Op::ReluSquared` ->
+    /// `ffn_down` (+ optional bias).
+    DenseReluSquared {
+        wup: TensorId,
+        wdown: TensorId,
+        up_b: Option<TensorId>,
+        down_b: Option<TensorId>,
+    },
     Moe {
         router: TensorId,
         gate_exps: TensorId,
@@ -25,12 +37,15 @@ pub(super) enum FfnW {
         /// `gate_exps` and `up_exps` are one handle, the layer's `ffn_gate_up_exps` bank
         /// ([`Config::is_fused_exps_layer`](crate::Config::is_fused_exps_layer)).
         fused_gate_up: bool,
+        /// Experts have no `ffn_gate_exps` bank (ungated `Op::ReluSquared`); `gate_exps` aliases
+        /// `up_exps` and `Op::MoeFfn::ungated` is true (`nemotron_h_moe`).
+        ungated: bool,
         down_exps: TensorId,
-        /// Shared expert (qwen35moe / llama4): `Some` when `Config::shexp_ff > 0` — a dense SwiGLU
-        /// branch run on the SAME input as the routed bank and summed with its output. qwen35moe
-        /// gates it by a per-token sigmoid (`Op::MoeSharedExpertAdd`, `gate_inp = Some`); llama4
-        /// sums it in PLAIN (`Op::Add`, `gate_inp = None` — `Config::shexp_gated == false`). `None`
-        /// for qwen3moe (no shared expert).
+        /// Optional latent MoE projections (`nemotron_h_moe`): `ffn_latent_down` `[ne, moe_ne]`
+        /// before the expert bank and `ffn_latent_up` `[moe_ne, ne]` after it.
+        latent_down: Option<TensorId>,
+        latent_up: Option<TensorId>,
+        /// Shared expert (qwen35moe / llama4 / nemotron_h_moe): `Some` when `Config::shexp_ff > 0`.
         shexp: Option<MoeSharedW>,
         /// DeepSeek V2+: per-layer router bias `[n_expert]` added to logits for selection only
         /// (the unbias'd probs are still used for routing weights). `None` = no bias.
@@ -119,6 +134,9 @@ pub(super) enum MoeSharedW {
         wup: TensorId,
         wdown: TensorId,
     },
+    /// Ungated shared expert (`nemotron_h_moe`): `wup` -> `Op::ReluSquared` -> `wdown`, summed
+    /// directly onto the routed output.
+    Ungated { wup: TensorId, wdown: TensorId },
 }
 
 /// Attention-mixer weights (the classic transformer token mixer: QKV projections + output;
@@ -398,11 +416,26 @@ pub(super) struct Dsv41EngramW {
     pub(super) gate: TensorId,
 }
 
-/// The layer's token mixer: classic attention, qwen35 gated-DeltaNet, LFM short convolution,
-/// DeepSeek MLA, DeepSeek V4, or DeepSeek V4.1.
+/// `nemotron_h` / `nemotron_h_moe` Mamba-2 selective state-space mixer weights.
+pub(super) struct Mamba2W {
+    pub(super) ssm_in: TensorId,
+    pub(super) conv1d: TensorId,
+    pub(super) conv1d_b: Option<TensorId>,
+    pub(super) dt_bias: TensorId,
+    pub(super) ssm_a: TensorId,
+    pub(super) ssm_d: TensorId,
+    pub(super) ssm_norm: TensorId,
+    pub(super) out: TensorId,
+}
+
+/// The layer's token mixer: classic attention, qwen35 gated-DeltaNet, Mamba-2 SSM, LFM short
+/// convolution, DeepSeek MLA, DeepSeek V4, DeepSeek V4.1, or absent (FFN-only layer on
+/// `nemotron_h`).
 pub(super) enum MixerW {
+    None,
     Attn(AttnW),
     DeltaNet(DeltaW),
+    Mamba2(Mamba2W),
     ShortConv(ShortConvW),
     Mla(MlaW),
     Dsv4(Dsv4W),

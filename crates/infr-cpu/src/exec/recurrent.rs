@@ -10,12 +10,13 @@ struct ConvShape {
     kk: usize,
 }
 
-/// qwen35's `Op::Conv1dSilu`: [`causal_conv`] over the `[rows, channels]` input `xs`, then SiLU.
-/// Returns the output and leaves `st` holding the trailing `kk-1` rows of `xs`.
+/// `Op::Conv1dSilu`: [`causal_conv`] over the `[rows, channels]` input `xs`, optional per-channel
+/// `bias`, then SiLU. Leaves `st` holding the trailing `kk-1` rows of `xs`.
 fn conv1d_silu(
     pool: &pool::SpinPool,
     xs: &[f32],
     ws: &[f32],
+    bias: Option<&[f32]>,
     st: &mut [f32],
     out: &mut [f32],
     shape: ConvShape,
@@ -27,7 +28,14 @@ fn conv1d_silu(
         st,
         out,
         shape,
-        &|_, orow| math::silu_slice(orow),
+        &|_, orow| {
+            if let Some(bs) = bias {
+                for (o, &b) in orow.iter_mut().zip(bs) {
+                    *o += b;
+                }
+            }
+            math::silu_slice(orow);
+        },
     );
 }
 
@@ -296,6 +304,78 @@ fn deltanet_scan(
     out
 }
 
+/// Parallel Mamba-2 scalar-decay selective state-space scan: ONE pool task per head `h` in
+/// `0..nh`. Heads are independent and share read-only inputs (`x`, `b`, `c`, `dt`, `a`, `d`,
+/// `dt_bias`), while each head owns its disjoint state slice `st[h*hd*ds..]` and per-head output
+/// run. Returns `out` `[rows, nh*hd]`; mutates `st` `[nh, hd, ds]` in place.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pool, x/b/c/dt activations, a/d/dt_bias weights, state, and shape counts"
+)]
+fn mamba2_scan(
+    pool: &pool::SpinPool,
+    xf: &[f32],
+    bf: &[f32],
+    cf: &[f32],
+    dtf: &[f32],
+    af: &[f32],
+    df: &[f32],
+    dtb: &[f32],
+    st: &mut [f32],
+    rr: usize,
+    nh: usize,
+    hd: usize,
+    ds: usize,
+    ng: usize,
+) -> Vec<f32> {
+    let group_size = nh / ng;
+    let mut out_h = vec![0f32; nh * rr * hd];
+    let mut work: Vec<(&mut [f32], &mut [f32])> = st[..nh * hd * ds]
+        .chunks_mut(hd * ds)
+        .zip(out_h.chunks_mut(rr * hd))
+        .collect();
+    pool.for_chunks_mut(&mut work, 1, 1, &|h, item| {
+        let (sh, oh_all) = &mut item[0];
+        let g = h / group_size;
+        let a_h = af[h];
+        let d_h = df[h];
+        let dtb_h = dtb[h];
+        for t in 0..rr {
+            let dt_sp = math::softplus(dtf[t * nh + h] + dtb_h);
+            let da = math::exp(dt_sp * a_h);
+            let b_g = &bf[(t * ng + g) * ds..][..ds];
+            let c_g = &cf[(t * ng + g) * ds..][..ds];
+            let x_h = &xf[t * nh * hd + h * hd..][..hd];
+            let y_h = &mut oh_all[t * hd..][..hd];
+            for i1 in 0..hd {
+                let x_val = x_h[i1];
+                let x_dt = x_val * dt_sp;
+                let s_row = &mut sh[i1 * ds..][..ds];
+                let mut sum = 0.0f32;
+                for i0 in 0..ds {
+                    let s = s_row[i0] * da + b_g[i0] * x_dt;
+                    sum += s * c_g[i0];
+                    s_row[i0] = s;
+                }
+                y_h[i1] = sum + x_val * d_h;
+            }
+        }
+    });
+    drop(work);
+    if rr == 1 {
+        return out_h;
+    }
+    let mut out = vec![0f32; rr * nh * hd];
+    for h in 0..nh {
+        for t in 0..rr {
+            let dst = t * nh * hd + h * hd;
+            let src = (h * rr + t) * hd;
+            out[dst..dst + hd].copy_from_slice(&out_h[src..src + hd]);
+        }
+    }
+    out
+}
+
 impl CpuBackend {
     pub(super) fn op_conv1d_silu(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
         let ExecCtx {
@@ -309,6 +389,7 @@ impl CpuBackend {
         let Op::Conv1dSilu {
             x,
             weight: w,
+            bias,
             state,
             dst,
             rows,
@@ -321,6 +402,14 @@ impl CpuBackend {
         let (rr, cc, kk) = (rows as usize, channels as usize, kernel as usize);
         ensure!(kk >= 1, "cpu Op::Conv1dSilu: a kernel of no taps");
         let ws = weight(w)?; // [channels, kernel] row-major (per-channel kernel)
+        let bs = bias.map(weight).transpose()?;
+        if let Some(bs) = &bs {
+            ensure!(
+                bs.len() >= cc,
+                "cpu Op::Conv1dSilu: bias holds {} elements, short of {cc}",
+                bs.len()
+            );
+        }
         debug_assert_ne!(x, state, "Conv1dSilu reads its own history as input");
         // Taken out for the call so the history can be written while `x` is read.
         let mut st = std::mem::take(&mut vals[state.0 as usize]);
@@ -330,6 +419,7 @@ impl CpuBackend {
             self.pool(),
             xs,
             &ws,
+            bs.as_deref().map(Vec::as_slice),
             &mut st,
             &mut out,
             ConvShape { rr, cc, kk },
@@ -472,6 +562,96 @@ impl CpuBackend {
             eps,
             grouped_heads,
         );
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
+    pub(super) fn op_mamba2(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            ..
+        } = cx;
+        let weight = self.weight_reader(g, bindings);
+        let Op::Mamba2 {
+            x,
+            b,
+            c,
+            dt,
+            a,
+            d,
+            dt_bias,
+            state,
+            dst,
+            rows,
+            n_head,
+            head_dim,
+            d_state,
+            n_group,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::Mamba2` here")
+        };
+        let (rr, nh, hd, ds, ng) = (
+            rows as usize,
+            n_head as usize,
+            head_dim as usize,
+            d_state as usize,
+            n_group as usize,
+        );
+        ensure!(
+            ng > 0 && nh > 0 && hd > 0 && ds > 0 && nh.is_multiple_of(ng),
+            "cpu Op::Mamba2: invalid shape (n_head={nh}, head_dim={hd}, d_state={ds}, n_group={ng})"
+        );
+        let af = weight(a)?;
+        let df = weight(d)?;
+        let dtb = weight(dt_bias)?;
+        ensure!(
+            af.len() >= nh && df.len() >= nh && dtb.len() >= nh,
+            "cpu Op::Mamba2: weight lengths ({}, {}, {}) short of n_head={nh}",
+            af.len(),
+            df.len(),
+            dtb.len()
+        );
+        debug_assert!(
+            state != x && state != b && state != c && state != dt,
+            "Mamba2 state must not alias an input"
+        );
+        let mut st = std::mem::take(&mut vals[state.0 as usize]);
+        let res = (|| -> Result<Vec<f32>> {
+            let xf = &vals[x.0 as usize];
+            let bf = &vals[b.0 as usize];
+            let cf = &vals[c.0 as usize];
+            let dtf = &vals[dt.0 as usize];
+            ensure!(
+                xf.len() >= rr * nh * hd
+                    && bf.len() >= rr * ng * ds
+                    && cf.len() >= rr * ng * ds
+                    && dtf.len() >= rr * nh
+                    && st.len() >= nh * hd * ds,
+                "cpu Op::Mamba2: operand too short for rows={rr} n_head={nh} head_dim={hd} d_state={ds} n_group={ng}"
+            );
+            Ok(mamba2_scan(
+                self.pool(),
+                xf,
+                bf,
+                cf,
+                dtf,
+                &af,
+                &df,
+                &dtb,
+                &mut st,
+                rr,
+                nh,
+                hd,
+                ds,
+                ng,
+            ))
+        })();
+        vals[state.0 as usize] = st;
+        let out = res?;
         rc.set(vals, dst.0 as usize, out);
         Ok(())
     }

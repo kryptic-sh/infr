@@ -97,6 +97,8 @@ fn served(op: &Op, id: TensorId, held: &impl Fn(TensorId, Held) -> bool) -> bool
             exp_probs_b,
             expert_ids,
             fused_gate_up: _,
+            ungated: _,
+            router_ne: _,
             dst: _,
             ne: _,
             n_expert: _,

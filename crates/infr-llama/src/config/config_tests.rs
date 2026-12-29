@@ -50,6 +50,9 @@ mod mistral_large4;
 #[path = "config_tests/moe.rs"]
 mod moe;
 
+#[path = "config_tests/nemotron_h.rs"]
+mod nemotron_h;
+
 #[path = "config_tests/qwen35.rs"]
 mod qwen35;
 

@@ -673,6 +673,8 @@ mod moe_routing {
             down_exps: t,
             down_scale: None,
             fused_gate_up: false,
+            ungated: false,
+            router_ne: 0,
             dst: t,
             ne: 32,
             n_expert: 4,
@@ -745,6 +747,18 @@ mod moe_routing {
             }
         });
         assert!(hash.contains("exp_probs_b"), "{hash}");
+        let ungated = refused(|op| {
+            if let Op::MoeFfn { ungated, .. } = op {
+                *ungated = true;
+            }
+        });
+        assert!(ungated.contains("ungated"), "{ungated}");
+        let rne = refused(|op| {
+            if let Op::MoeFfn { router_ne, .. } = op {
+                *router_ne = 16;
+            }
+        });
+        assert!(rne.contains("router_ne"), "{rne}");
     }
 }
 

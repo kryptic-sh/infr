@@ -127,11 +127,18 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             | Op::CopyStrided { .. }
             | Op::HeadGate { .. } => {}
             // LFM's ShortConv takes the same device gate as Conv1dSilu.
-            Op::Conv1dSilu { state, kernel, .. } | Op::ShortConv { state, kernel, .. } => {
-                if *kernel > 8
-                    || !m.deltanet
-                    || bindings.get(*state).is_none()
-                {
+            Op::Conv1dSilu {
+                bias,
+                state,
+                kernel,
+                ..
+            } => {
+                if bias.is_some() || *kernel > 8 || !m.deltanet || bindings.get(*state).is_none() {
+                    return false;
+                }
+            }
+            Op::ShortConv { state, kernel, .. } => {
+                if *kernel > 8 || !m.deltanet || bindings.get(*state).is_none() {
                     return false;
                 }
             }
@@ -169,9 +176,12 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             // MLA has no params-driven twin, and the lightning indexer bakes its causal bound from
             // the `pos` param at encode time — a replayed tape would select keys for the position
             // it was recorded at. The attention temperature bakes its position the same way.
-            Op::Mla { .. } | Op::LightningIndexer { .. } | Op::AttnTemp { .. } | Op::Ssmax { .. } => {
-                return false;
-            }
+            Op::Mla { .. }
+            | Op::LightningIndexer { .. }
+            | Op::AttnTemp { .. }
+            | Op::Ssmax { .. }
+            | Op::ReluSquared { .. }
+            | Op::Mamba2 { .. } => return false,
             Op::Attention {
                 rows,
                 head_dim,

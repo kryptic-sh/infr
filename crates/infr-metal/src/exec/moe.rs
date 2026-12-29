@@ -85,6 +85,8 @@ impl MetalBackend {
             down_exps,
             down_scale,
             fused_gate_up,
+            ungated: _,
+            router_ne: _,
             dst,
             ne,
             n_expert,

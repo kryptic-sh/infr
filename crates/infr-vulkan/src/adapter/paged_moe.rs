@@ -104,6 +104,8 @@ pub(super) fn execute_paged_moe<'a>(
         down_exps,
         down_scale,
         fused_gate_up,
+        ungated,
+        router_ne,
         dst,
         ne,
         n_expert,
@@ -124,6 +126,16 @@ pub(super) fn execute_paged_moe<'a>(
     else {
         unreachable!("execute_paged_moe only ever called for an Op::MoeFfn");
     };
+    if *ungated {
+        return Err(be(
+            "vulkan adapter: paged MoeFfn ungated is not yet implemented",
+        ));
+    }
+    if *router_ne != 0 && *router_ne != *ne {
+        return Err(be(
+            "vulkan adapter: paged MoeFfn router_ne != ne is not yet implemented",
+        ));
+    }
     // `compile` refuses these with a pager installed; one installed since is refused here.
     if let Some(fields) = GatedFields::of(op) {
         refuse_paged(fields)?;

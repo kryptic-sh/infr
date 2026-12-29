@@ -211,6 +211,7 @@ fn a_replayed_state_is_captured_as_each_forward_found_and_left_it() {
     graph.g.push(Op::Conv1dSilu {
         x: graph.dst,
         weight,
+        bias: None,
         state,
         dst: conv,
         rows: 1,

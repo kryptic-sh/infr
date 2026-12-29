@@ -83,6 +83,7 @@ fn conv1d_silu_bit_identical_to_serial() {
                 pool,
                 &xs,
                 &ws,
+                None,
                 &mut st_par,
                 &mut out_par,
                 ConvShape { rr, cc, kk },
@@ -98,6 +99,39 @@ fn conv1d_silu_bit_identical_to_serial() {
             );
         }
     }
+}
+
+#[test]
+fn conv1d_silu_with_bias_matches_serial_with_bias() {
+    let be = CpuBackend::new();
+    let (rr, cc, kk) = (5usize, 64usize, 4usize);
+    let xs: Vec<f32> = (0..rr * cc).map(|i| conv_pat(10, i)).collect();
+    let ws: Vec<f32> = (0..cc * kk).map(|i| conv_pat(11, i)).collect();
+    let bs: Vec<f32> = (0..cc).map(|i| conv_pat(12, i) * 0.5).collect();
+    let st0: Vec<f32> = (0..(kk - 1) * cc).map(|i| conv_pat(13, i)).collect();
+
+    let mut st_ref = st0.clone();
+    let mut out_ref = conv1d_silu_ref(&xs, &ws, &mut st_ref, rr, cc, kk, false);
+    for t in 0..rr {
+        for ch in 0..cc {
+            let v = out_ref[t * cc + ch] + bs[ch];
+            out_ref[t * cc + ch] = v / (1.0 + math::exp(-v));
+        }
+    }
+
+    let mut st_par = st0;
+    let mut out_par = vec![f32::NAN; rr * cc];
+    conv1d_silu(
+        be.pool(),
+        &xs,
+        &ws,
+        Some(&bs),
+        &mut st_par,
+        &mut out_par,
+        ConvShape { rr, cc, kk },
+    );
+    assert_eq!(out_par, out_ref);
+    assert_eq!(st_par, st_ref);
 }
 
 // `short_conv` must be BIT-IDENTICAL to the composition it fuses — `B ⊙ X`, the serial
@@ -383,5 +417,172 @@ fn deltanet_grouped_heads_differs_from_tiled() {
     assert_ne!(
         out_grouped, out_tiled,
         "grouped head broadcast must differ from tiled when n_vhead > n_khead"
+    );
+}
+
+/// Naive serial reference: Mamba-2 selective scan as `for t { for h }` matching
+/// `ggml_compute_forward_ssm_scan_f32` plus `ssm_d`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches mamba2_scan arguments minus the pool"
+)]
+fn mamba2_scan_ref(
+    xf: &[f32],
+    bf: &[f32],
+    cf: &[f32],
+    dtf: &[f32],
+    af: &[f32],
+    df: &[f32],
+    dtb: &[f32],
+    st: &mut [f32],
+    rr: usize,
+    nh: usize,
+    hd: usize,
+    ds: usize,
+    ng: usize,
+) -> Vec<f32> {
+    let mut out = vec![0f32; rr * nh * hd];
+    let group_size = nh / ng;
+    for t in 0..rr {
+        for h in 0..nh {
+            let dt_sp = math::softplus(dtf[t * nh + h] + dtb[h]);
+            let da = math::exp(dt_sp * af[h]);
+            let g = h / group_size;
+            let b_g = &bf[(t * ng + g) * ds..][..ds];
+            let c_g = &cf[(t * ng + g) * ds..][..ds];
+            for i1 in 0..hd {
+                let x_val = xf[t * nh * hd + h * hd + i1];
+                let x_dt = x_val * dt_sp;
+                let s_row = &mut st[(h * hd + i1) * ds..][..ds];
+                let mut sum = 0.0f32;
+                for i0 in 0..ds {
+                    let s = s_row[i0] * da + b_g[i0] * x_dt;
+                    sum += s * c_g[i0];
+                    s_row[i0] = s;
+                }
+                out[t * nh * hd + h * hd + i1] = sum + x_val * df[h];
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn mamba2_scan_bit_identical_to_serial_and_chunked_equals_single_token() {
+    let be = CpuBackend::new();
+    let pool = be.pool();
+    for &(rr, nh, hd, ds, ng) in &[
+        (1usize, 4usize, 8usize, 16usize, 1usize),
+        (5, 4, 8, 16, 1),
+        (6, 16, 8, 16, 2),
+        (3, 8, 4, 12, 4),
+        (7, 32, 16, 32, 8),
+    ] {
+        let xf: Vec<f32> = (0..rr * nh * hd).map(|i| conv_pat(21, i)).collect();
+        let bf: Vec<f32> = (0..rr * ng * ds).map(|i| conv_pat(22, i)).collect();
+        let cf: Vec<f32> = (0..rr * ng * ds).map(|i| conv_pat(23, i)).collect();
+        let dtf: Vec<f32> = (0..rr * nh).map(|i| conv_pat(24, i)).collect();
+        let af: Vec<f32> = (0..nh).map(|i| -0.5 - 0.1 * (i as f32)).collect();
+        let df: Vec<f32> = (0..nh).map(|i| conv_pat(25, i)).collect();
+        let dtb: Vec<f32> = (0..nh).map(|i| conv_pat(26, i)).collect();
+        let st0: Vec<f32> = (0..nh * hd * ds).map(|i| conv_pat(27, i)).collect();
+
+        let mut st_ref = st0.clone();
+        let out_ref = mamba2_scan_ref(
+            &xf,
+            &bf,
+            &cf,
+            &dtf,
+            &af,
+            &df,
+            &dtb,
+            &mut st_ref,
+            rr,
+            nh,
+            hd,
+            ds,
+            ng,
+        );
+
+        let mut st_par = st0.clone();
+        let out_par = mamba2_scan(
+            pool,
+            &xf,
+            &bf,
+            &cf,
+            &dtf,
+            &af,
+            &df,
+            &dtb,
+            &mut st_par,
+            rr,
+            nh,
+            hd,
+            ds,
+            ng,
+        );
+        assert_eq!(out_par, out_ref, "output mismatch rr={rr} nh={nh}");
+        assert_eq!(st_par, st_ref, "state mismatch rr={rr} nh={nh}");
+
+        // Stepping one token at a time must match chunked execution bit for bit.
+        let mut st_step = st0;
+        let mut out_step = Vec::with_capacity(out_par.len());
+        for t in 0..rr {
+            let o = mamba2_scan(
+                pool,
+                &xf[t * nh * hd..(t + 1) * nh * hd],
+                &bf[t * ng * ds..(t + 1) * ng * ds],
+                &cf[t * ng * ds..(t + 1) * ng * ds],
+                &dtf[t * nh..(t + 1) * nh],
+                &af,
+                &df,
+                &dtb,
+                &mut st_step,
+                1,
+                nh,
+                hd,
+                ds,
+                ng,
+            );
+            out_step.extend_from_slice(&o);
+        }
+        assert_eq!(out_step, out_par, "stepped output mismatch rr={rr}");
+        assert_eq!(st_step, st_par, "stepped state mismatch rr={rr}");
+    }
+}
+
+#[test]
+fn mamba2_scan_ablations_move_output() {
+    let be = CpuBackend::new();
+    let pool = be.pool();
+    let (rr, nh, hd, ds, ng) = (3usize, 4usize, 4usize, 8usize, 2usize);
+    let xf: Vec<f32> = (0..rr * nh * hd).map(|i| conv_pat(31, i)).collect();
+    let bf: Vec<f32> = (0..rr * ng * ds).map(|i| conv_pat(32, i)).collect();
+    let cf: Vec<f32> = (0..rr * ng * ds).map(|i| conv_pat(33, i)).collect();
+    let dtf: Vec<f32> = (0..rr * nh).map(|i| conv_pat(34, i)).collect();
+    let af: Vec<f32> = vec![-0.4, -0.7, -1.1, -1.5];
+    let df: Vec<f32> = vec![0.3, -0.2, 0.5, 0.8];
+    let dtb: Vec<f32> = vec![0.1, -0.3, 0.2, 0.4];
+    let st0: Vec<f32> = (0..nh * hd * ds).map(|i| conv_pat(35, i)).collect();
+
+    let run = |a: &[f32], d: &[f32], dt_b: &[f32]| {
+        let mut st = st0.clone();
+        mamba2_scan(
+            pool, &xf, &bf, &cf, &dtf, a, d, dt_b, &mut st, rr, nh, hd, ds, ng,
+        )
+    };
+    let base = run(&af, &df, &dtb);
+    let mut alt_a = af.clone();
+    alt_a[0] = -3.0;
+    assert_ne!(run(&alt_a, &df, &dtb), base, "ssm_a ablation moved nothing");
+    let mut alt_d = df.clone();
+    alt_d[0] = 0.0;
+    assert_ne!(run(&af, &alt_d, &dtb), base, "ssm_d ablation moved nothing");
+    let mut alt_dtb = dtb.clone();
+    alt_dtb[0] = 2.0;
+    assert_ne!(
+        run(&af, &df, &alt_dtb),
+        base,
+        "dt_bias ablation moved nothing"
     );
 }

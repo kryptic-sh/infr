@@ -674,6 +674,8 @@ fn routed_prefill_graph(rows: usize, ne: usize) -> Graph {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     g
 }
@@ -728,6 +730,8 @@ fn q4k_moe_graph(rows: usize) -> Graph {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     g
 }

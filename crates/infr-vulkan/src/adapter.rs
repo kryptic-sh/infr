@@ -964,6 +964,8 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         | Op::HyperConnectMixIndep { .. }
         | Op::HyperConnectPostIndep { .. }
         | Op::Silu { .. }
+        | Op::ReluSquared { .. }
+        | Op::Mamba2 { .. }
         | Op::PleGate { .. }
         | Op::LightningIndexerCand { .. }
         | Op::Ssmax { .. } => Err(Error::Unsupported(format!(

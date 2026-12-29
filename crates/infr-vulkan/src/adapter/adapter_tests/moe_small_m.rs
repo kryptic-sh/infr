@@ -116,6 +116,8 @@ fn moe_ffn_graph_matches_host() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         let mk = |bytes: &[u8], usage| {
             let b = be_.alloc(bytes.len(), usage).unwrap();
@@ -265,6 +267,8 @@ fn moe_ffn_fused_scaled_matches_host() {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     let mk = |bytes: &[u8], usage| {
         let b = be_.alloc(bytes.len(), usage).unwrap();
@@ -394,6 +398,8 @@ fn moe_ffn_llama4_small_m_matches_host() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         let mk = |bytes: &[u8], usage| {
             let b = be_.alloc(bytes.len(), usage).unwrap();
@@ -585,6 +591,8 @@ fn moe_ffn_small_m_q4k_int8_id_gemv_matches_host() {
                 n_expert_groups_used: 0,
                 swiglu_clamp: None,
                 expert_ids: None,
+                ungated: false,
+                router_ne: 0,
             });
             let mk = |bytes: &[u8], usage| {
                 let b = be_.alloc(bytes.len(), usage).unwrap();

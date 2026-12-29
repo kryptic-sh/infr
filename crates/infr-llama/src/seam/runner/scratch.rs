@@ -2,6 +2,7 @@
 use super::build::BuildCx;
 use super::deltanet::DeltaScratch;
 use super::dsv4::Dsv4Scratch;
+use super::mamba2::{Mamba2Scratch, declare_mamba2_scratch};
 use super::mla::IndexerScratch;
 use super::{f16_2d, f32_2d, f32d};
 use crate::Config;
@@ -59,9 +60,11 @@ pub(super) struct Scratch {
     pub(super) router_tmp: TensorId,
     pub(super) moe_in: TensorId,
     pub(super) moe_out: TensorId,
+    pub(super) moe_latent: Option<TensorId>,
     pub(super) shexp_gate: TensorId,
     pub(super) qg: TensorId,
     pub(super) dn: DeltaScratch,
+    pub(super) m2: Option<Mamba2Scratch>,
     pub(super) lfm_scratch: Option<(TensorId, TensorId, TensorId)>,
     pub(super) head_gate: Option<TensorId>,
 }
@@ -182,7 +185,8 @@ pub(super) fn declare_scratch(
     let d_out = g.internal(f32_2d(batch, ne));
     let router_tmp = g.internal(f32_2d(batch, ne));
     let moe_in = g.internal(f32_2d(batch, ne));
-    let moe_out = g.internal(f32_2d(batch, ne));
+    let moe_out = g.internal(f32_2d(batch, ne.max(c.moe_latent_size)));
+    let moe_latent = (c.moe_latent_size > 0).then(|| g.internal(f32_2d(batch, c.moe_latent_size)));
     // qwen35moe shared-expert gate scratch: one raw (pre-sigmoid) logit per token, the
     // `Op::Linear(out_f=1)` output that `Op::MoeSharedExpertAdd` sigmoids — see its doc.
     // Harmlessly allocated (but unused) on every other arch, like the scratch above.
@@ -196,6 +200,7 @@ pub(super) fn declare_scratch(
     let qg = g.internal(f32_2d(batch, max_qrow * 2));
 
     let dn = declare_delta(g, c, batch);
+    let m2 = c.nemotron_h.then(|| declare_mamba2_scratch(g, c, batch));
     // LFM3 scratch, declared only for LFM3: the short convolution's B | C | X in-projection and
     // its output, and the attention layers' per-head gate logits.
     let lfm_scratch = c.lfm3.then(|| {
@@ -238,9 +243,11 @@ pub(super) fn declare_scratch(
         router_tmp,
         moe_in,
         moe_out,
+        moe_latent,
         shexp_gate,
         qg,
         dn,
+        m2,
         lfm_scratch,
         head_gate,
     }

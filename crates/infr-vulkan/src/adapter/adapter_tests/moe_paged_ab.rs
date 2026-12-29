@@ -117,6 +117,8 @@ fn build_model(rows: usize, n_expert: usize, n_used: usize) -> Model {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         // Residual between layers: without it the decaying expert activations over three
         // tiny-weight layers drive layer 2's int8 activation scale under the f16 subnormal

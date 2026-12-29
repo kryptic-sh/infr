@@ -80,7 +80,9 @@ fn add_expert_rows_fused(
 /// The sizes of one `Op::MoeFfn`, and what it selects experts by.
 struct FfnShape {
     ne: usize,
+    r_ne: usize,
     nffx: usize,
+    ungated: bool,
     sel: Selection,
 }
 
@@ -126,6 +128,7 @@ fn bind_ffn<'a>(g: &Graph, bindings: &'a Bindings<'a>, op: &Op) -> Result<FfnBuf
         down_exps,
         down_scale,
         fused_gate_up,
+        ungated,
         exp_probs_b,
         router_b,
         gate_exps_b,
@@ -137,21 +140,22 @@ fn bind_ffn<'a>(g: &Graph, bindings: &'a Bindings<'a>, op: &Op) -> Result<FfnBuf
         unreachable!("`exec_op` sends only `Op::MoeFfn` here")
     };
     let rbuf = bound(g, bindings, router)?;
-    let gbuf = bound(g, bindings, gate_exps)?;
+    let gbuf = bound(g, bindings, if ungated { up_exps } else { gate_exps })?;
     let dbuf = bound(g, bindings, down_exps)?;
     // The op holds the router's lock and then every bank's together: the router may share an
     // owned buffer with none of the others, and no two banks one with each other. `down_scale`,
     // `exp_probs_b` and the biases are read under the router's lock alone, so they may share
     // with each other or with a bank.
-    let ubuf_any = (!fused_gate_up)
+    let ubuf_any = (!fused_gate_up && !ungated)
         .then(|| bound(g, bindings, up_exps))
         .transpose()?;
     let opt = |id: Option<TensorId>| id.and_then(|id| bindings.get(id));
+    let g_name = if ungated { "up_exps" } else { "gate_exps" };
     check_relock(
         "Op::MoeFfn",
         ("router", rbuf),
         &[
-            ("gate_exps", Some(gbuf)),
+            (g_name, Some(gbuf)),
             ("up_exps", ubuf_any),
             ("down_exps", Some(dbuf)),
             ("down_scale", opt(down_scale)),
@@ -165,7 +169,7 @@ fn bind_ffn<'a>(g: &Graph, bindings: &'a Bindings<'a>, op: &Op) -> Result<FfnBuf
     .map_err(infr_core::error::Error::backend)?;
     check_relock(
         "Op::MoeFfn",
-        ("gate_exps", gbuf),
+        (g_name, gbuf),
         &[("up_exps", ubuf_any), ("down_exps", Some(dbuf))],
     )
     .map_err(infr_core::error::Error::backend)?;
@@ -200,9 +204,12 @@ impl CpuBackend {
     fn ffn_shape(&self, op: &Op) -> Result<FfnShape> {
         let Op::MoeFfn {
             ne,
+            router_ne,
             n_expert,
             n_used,
             n_ff_exp,
+            fused_gate_up,
+            ungated,
             scale,
             act,
             gating,
@@ -222,6 +229,18 @@ impl CpuBackend {
         else {
             unreachable!("`exec_op` sends only `Op::MoeFfn` here")
         };
+        ensure!(
+            !(ungated && fused_gate_up),
+            "cpu Op::MoeFfn: ungated is incompatible with fused_gate_up"
+        );
+        ensure!(
+            !(ungated && gate_exps_b.is_some()),
+            "cpu Op::MoeFfn: ungated Op::MoeFfn takes no gate_exps_b"
+        );
+        ensure!(
+            !(ungated && swiglu_clamp.is_some()),
+            "cpu Op::MoeFfn: swiglu_clamp applies to gated activations only"
+        );
         // `weight_before` folds the routing weight into gate/up BEFORE the activation,
         // so a clamp alongside it would clamp the weighted values — a combination no
         // reference defines (llama4 has no clamp, V4 has no weight_before).
@@ -266,6 +285,11 @@ impl CpuBackend {
             n_used as usize,
             n_ff_exp as usize,
         );
+        let r_ne = if router_ne == 0 {
+            ne
+        } else {
+            router_ne as usize
+        };
         if n_expert_groups > 1
             && n_expert_groups_used > 0
             && (n_expert == 0 || !n_expert.is_multiple_of(n_expert_groups as usize))
@@ -277,7 +301,9 @@ impl CpuBackend {
         }
         Ok(FfnShape {
             ne,
+            r_ne,
             nffx,
+            ungated,
             sel: Selection {
                 n_expert,
                 n_used,
@@ -435,6 +461,8 @@ impl CpuBackend {
             down_exps,
             down_scale,
             fused_gate_up,
+            ungated: _,
+            router_ne: _,
             dst,
             ne: _,
             n_expert: _,
@@ -459,18 +487,23 @@ impl CpuBackend {
         else {
             unreachable!("`exec_op` sends only `Op::MoeFfn` here")
         };
-        let FfnShape { ne, nffx, sel } = self.ffn_shape(op)?;
+        let FfnShape {
+            ne,
+            r_ne,
+            nffx,
+            ungated,
+            sel,
+        } = self.ffn_shape(op)?;
         let n_expert = sel.n_expert;
         let bufs = bind_ffn(g, bindings, op)?;
         // The router stays locked to the end of the op, the banks from `moe_banks` on.
         let rbytes = cpu_buf(bufs.router).read();
         let rdt = g.desc(router).dtype;
-        let gdt = g.desc(gate_exps).dtype;
+        let gdt = g.desc(if ungated { up_exps } else { gate_exps }).dtype;
         let ddt = g.desc(down_exps).dtype;
         // Fused: `gate_exps` holds BOTH roles ([ne, 2*n_ff_exp, n_expert], gate rows
-        // first); split gets its own separate up_exps/up buffer. The banks themselves
-        // are bound only once routing has picked the experts: a bank paged per expert
-        // has nothing to read before then.
+        // first); split gets its own separate up_exps/up buffer. Ungated: `bufs.gate`
+        // holds `up_exps` and `bufs.up` is `None`.
         let udt = match bufs.up {
             None => gdt,
             Some(_) => g.desc(up_exps).dtype,
@@ -494,9 +527,9 @@ impl CpuBackend {
         // REFERENCE mode (`CpuBackend::reference`) forces every bank onto
         // `ActsKind::Raw`, so an oracle run has no int8-activation error anywhere.
         let int8_ok = !reference;
-        let r_kind = expert_acts_kind(rdt, ne, int8_ok);
+        let r_kind = expert_acts_kind(rdt, r_ne, int8_ok);
         let g_kind = expert_acts_kind(gdt, ne, int8_ok);
-        let u_kind = if fused_gate_up {
+        let u_kind = if fused_gate_up || ungated {
             g_kind
         } else {
             expert_acts_kind(udt, ne, int8_ok)
@@ -519,7 +552,8 @@ impl CpuBackend {
         };
         let pool = self.pool();
         // Populate `q8_cache` / `q8_32_cache` on a miss when `router_x == x` shares quantization
-        // between router and gate_up, or when a sibling consumer reads the same tensor later.
+        // between router and gate_up (requiring `r_ne == ne`), or when a sibling consumer reads
+        // the same tensor later.
         let cache_q8_op = fusion.is_some_and(|f| f.cache_q8_on_read.contains(&op_idx));
         let cache_q8_32_op = fusion.is_some_and(|f| f.cache_q8_32_on_read.contains(&op_idx));
         let gu_needs_q8 = g_kind == ActsKind::Super || u_kind == ActsKind::Super;
@@ -527,23 +561,24 @@ impl CpuBackend {
         if int8_ok && r_kind == ActsKind::Super {
             let hit = matches!(
                 q8_cache[router_x.0 as usize].as_ref(),
-                Some((ci, v)) if *ci == ne && v.len() == rows
+                Some((ci, v)) if *ci == r_ne && v.len() == rows
             );
-            if !hit && ((router_x == x && gu_needs_q8) || cache_q8_op) {
+            if !hit && ((router_x == x && r_ne == ne && gu_needs_q8) || cache_q8_op) {
                 let src = &vals[router_x.0 as usize];
-                let q8s = pool.collect(rows, &|r| quantize_q8(&src[r * ne..r * ne + ne]));
-                q8_cache[router_x.0 as usize] = Some((ne, q8s));
+                let q8s = pool.collect(rows, &|r| quantize_q8(&src[r * r_ne..r * r_ne + r_ne]));
+                q8_cache[router_x.0 as usize] = Some((r_ne, q8s));
             }
         }
         if int8_ok && r_kind == ActsKind::Blk32 {
             let hit = matches!(
                 q8_32_cache[router_x.0 as usize].as_ref(),
-                Some((ci, v)) if *ci == ne && v.len() == rows
+                Some((ci, v)) if *ci == r_ne && v.len() == rows
             );
-            if !hit && ((router_x == x && gu_needs_q8_32) || cache_q8_32_op) {
+            if !hit && ((router_x == x && r_ne == ne && gu_needs_q8_32) || cache_q8_32_op) {
                 let src = &vals[router_x.0 as usize];
-                let q8s32 = pool.collect(rows, &|r| quantize_q8_32(&src[r * ne..r * ne + ne]));
-                q8_32_cache[router_x.0 as usize] = Some((ne, q8s32));
+                let q8s32 =
+                    pool.collect(rows, &|r| quantize_q8_32(&src[r * r_ne..r * r_ne + r_ne]));
+                q8_32_cache[router_x.0 as usize] = Some((r_ne, q8s32));
             }
         }
         if int8_ok && gu_needs_q8 && cache_q8_op {
@@ -572,7 +607,7 @@ impl CpuBackend {
             .then(|| {
                 q8_cache[router_x.0 as usize]
                     .as_ref()
-                    .filter(|(ci, v)| *ci == ne && v.len() == rows)
+                    .filter(|(ci, v)| *ci == r_ne && v.len() == rows)
                     .map(|(_, v)| v.as_slice())
             })
             .flatten();
@@ -580,7 +615,7 @@ impl CpuBackend {
             .then(|| {
                 q8_32_cache[router_x.0 as usize]
                     .as_ref()
-                    .filter(|(ci, v)| *ci == ne && v.len() == rows)
+                    .filter(|(ci, v)| *ci == r_ne && v.len() == rows)
                     .map(|(_, v)| v.as_slice())
             })
             .flatten();
@@ -612,10 +647,15 @@ impl CpuBackend {
         } else {
             Vec::new()
         };
-        // `router_x` is usually the SAME tensor as `x` (qwen3moe); diffusion-gemma binds
-        // a differently-normalized row (see the `Op::MoeFfn` doc). Clone independently —
-        // it may legitimately be a different handle with its own row layout.
+        // `router_x` is usually the SAME tensor as `x` (qwen3moe); diffusion-gemma and
+        // latent-MoE Nemotron-H bind a separate tensor (and for latent-MoE, width `r_ne`).
         let rxs = if router_needs_raw {
+            ensure!(
+                vals[router_x.0 as usize].len() >= rows * r_ne,
+                "cpu Op::MoeFfn: router_x holds {} elements, short of {} (rows={rows}, router_ne={r_ne})",
+                vals[router_x.0 as usize].len(),
+                rows * r_ne
+            );
             rc.copy_of(&vals[router_x.0 as usize])
         } else {
             Vec::new()
@@ -623,7 +663,7 @@ impl CpuBackend {
         // The emulated reference's three parts: the router, the gate/up GEMMs and the
         // down GEMMs each take their activations as the GPU fed them.
         let feed = if emu.is_some() {
-            self.emulate_router(emu, op_idx, rdt, ne, &rxs)?
+            self.emulate_router(emu, op_idx, rdt, r_ne, &rxs)?
         } else {
             super::route::RouterFeed {
                 activations: None,
@@ -634,13 +674,13 @@ impl CpuBackend {
             Some(r) => r,
             None => rxs,
         };
-        // ── Router: ONE batched matvec over every row (router_x is tiny, `[n_expert, ne]`), so
+        // ── Router: ONE batched matvec over every row (router_x is tiny, `[n_expert, r_ne]`), so
         // its weight is read once for all the rows rather than once a row.
         let mut logits_all: Vec<f32> = moe::router_logits_cached::<CAPPED>(
             pool,
             &rbytes,
             rdt,
-            ne,
+            r_ne,
             n_expert,
             &rxs,
             rx_q8,
@@ -723,6 +763,7 @@ impl CpuBackend {
             udt,
             ddt,
             fused_gate_up,
+            ungated,
             int8_ok,
             moe_blocking,
             largest_first,

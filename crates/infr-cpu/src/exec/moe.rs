@@ -140,6 +140,7 @@ struct FfnStage<'a> {
     udt: DType,
     ddt: DType,
     fused_gate_up: bool,
+    ungated: bool,
     int8_ok: bool,
     moe_blocking: bool,
     largest_first: bool,

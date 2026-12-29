@@ -52,6 +52,7 @@ mod embed;
 mod ffn;
 mod handles;
 mod layer;
+mod mamba2;
 mod mla;
 mod prefill;
 mod prologue;
@@ -145,6 +146,7 @@ pub fn shexp_wgu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
 /// for A/B. Shared with the seam's dense-streaming plan — see [`fuse_gu_decision`].
 pub fn fuse_qkv_decision(combined_gu: bool, g: &Gguf, c: &Config, ec: &EngineConfig) -> bool {
     combined_gu
+        && !c.nemotron_h
         && ec.kernels.qkv_fuse
         && (0..c.n_layer).all(|l| {
             let dt = |s: &str| {
@@ -504,6 +506,11 @@ pub fn generate_dense_backend_bound(
     let has_sinks = &stable.has_sinks;
     let has_disk_wqkv = &stable.has_disk_wqkv;
     let has_attn_gate = &stable.has_attn_gate;
+    let has_ssm_conv_bias = &stable.has_ssm_conv_bias;
+    let has_attn_out_bias = &stable.has_attn_out_bias;
+    let has_ffn_up_bias = &stable.has_ffn_up_bias;
+    let has_ffn_down_bias = &stable.has_ffn_down_bias;
+    let has_latent_moe = &stable.has_latent_moe;
     let out_scale = &stable.out_scale;
     let dec_out_scale = &stable.dec_out_scale;
     let fuse_gu = stable.fuse_gu;
@@ -746,6 +753,11 @@ pub fn generate_dense_backend_bound(
         has_sinks,
         has_disk_wqkv,
         has_attn_gate,
+        has_ssm_conv_bias,
+        has_attn_out_bias,
+        has_ffn_up_bias,
+        has_ffn_down_bias,
+        has_latent_moe,
         fuse_qkv,
         fuse_gu,
         shexp_wgu,

@@ -126,6 +126,8 @@ fn router_exemption_in_int8_moe_phase() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         let dense_pair = with_dense_f32.then(|| {
             let dwi = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));

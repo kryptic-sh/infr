@@ -92,6 +92,7 @@ pub(super) fn emit_deltanet(
     g.push(Op::Conv1dSilu {
         x: dn_qkvbuf,
         weight: dw.conv1d,
+        bias: None,
         state: k_cache[l],
         dst: dn_convout,
         rows: batch as u32,

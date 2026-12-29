@@ -1227,6 +1227,15 @@ fn hyper_cases() -> Vec<Case> {
         n: (rows * ne) as u32,
     }));
 
+    let mut c = Case::new("ReluSquared");
+    let x = c.input_f32(vec![rows, ne], 159);
+    let dst = c.output(vec![rows, ne], DType::F32);
+    v.push(c.push(Op::ReluSquared {
+        x,
+        dst,
+        n: (rows * ne) as u32,
+    }));
+
     for (name, copysign) in [("PleGate", false), ("PleGate copysign", true)] {
         let mut c = Case::new(name);
         let mut k_vals = vals(156, rows * hc * ne);
@@ -1642,6 +1651,28 @@ fn recurrent_cases() -> Vec<Case> {
     v.push(c.push(Op::Conv1dSilu {
         x,
         weight: w,
+        bias: None,
+        state: st,
+        dst,
+        rows: rows as u32,
+        channels: ch as u32,
+        kernel: k as u32,
+    }));
+
+    let mut c = Case::new("Conv1dSilu bias");
+    let x = c.input_f32(vec![rows, ch], 100);
+    let w = c.weight_f32(vec![ch, k], 101);
+    let b = c.weight_f32(vec![ch], 113);
+    let st = c.state(
+        vec![k - 1, ch],
+        DType::F32,
+        f32_bytes(&vals(102, (k - 1) * ch)),
+    );
+    let dst = c.output(vec![rows, ch], DType::F32);
+    v.push(c.push(Op::Conv1dSilu {
+        x,
+        weight: w,
+        bias: Some(b),
         state: st,
         dst,
         rows: rows as u32,
@@ -1706,6 +1737,42 @@ fn recurrent_cases() -> Vec<Case> {
         grouped_heads: false,
         src_stride: 0,
     }));
+
+    let (rows, nh, hd, ds, ng) = (4usize, 8usize, 8usize, 16usize, 2usize);
+    let mut c = Case::new("Mamba2");
+    let x = c.input_f32(vec![rows, nh * hd], 114);
+    let mb = c.input_f32(vec![rows, ng * ds], 115);
+    let mc = c.input_f32(vec![rows, ng * ds], 116);
+    let mdt = c.input_f32(vec![rows, nh], 117);
+    let ma = c.weight(
+        vec![nh],
+        DType::F32,
+        f32_bytes(&[-0.5, -1.0, -0.25, -1.5, -0.75, -2.0, -0.125, -0.5]),
+    );
+    let md = c.weight_f32(vec![nh], 118);
+    let mdtb = c.weight_f32(vec![nh], 119);
+    let mst = c.state(
+        vec![nh * hd * ds],
+        DType::F32,
+        f32_bytes(&vals(126, nh * hd * ds)),
+    );
+    let mdst = c.output(vec![rows, nh * hd], DType::F32);
+    v.push(c.push(Op::Mamba2 {
+        x,
+        b: mb,
+        c: mc,
+        dt: mdt,
+        a: ma,
+        d: md,
+        dt_bias: mdtb,
+        state: mst,
+        dst: mdst,
+        rows: rows as u32,
+        n_head: nh as u32,
+        head_dim: hd as u32,
+        d_state: ds as u32,
+        n_group: ng as u32,
+    }));
     v
 }
 
@@ -1736,6 +1803,8 @@ fn moe(name: &str, dt: DType, rows: usize, gating: MoeGating, variant: u8) -> Ca
         down_exps: down,
         down_scale: None,
         fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
         dst,
         ne: ne as u32,
         n_expert: n_expert as u32,
@@ -1811,6 +1880,48 @@ fn moe_cases() -> Vec<Case> {
         2,
     ));
     v.push(moe("weight before", DType::Q4K, 5, MoeGating::Sigmoid, 3));
+    let mut c = Case::new("MoeFfn ungated latent Q8_0 rows 5");
+    let (rows, ne, r_ne, n_expert, n_used, nff) =
+        (5usize, 256usize, 512usize, 8usize, 3usize, 256usize);
+    let x = c.input_f32(vec![rows, ne], 130);
+    let rx = c.input_f32(vec![rows, r_ne], 131);
+    let router = c.weight_f32(vec![n_expert, r_ne], 132);
+    let up = c.weight_q(DType::Q8_0, n_expert * nff, ne, 133);
+    let down = c.weight_q(DType::Q8_0, n_expert * ne, nff, 134);
+    let exp_probs_b = c.weight_f32(vec![n_expert], 135);
+    let dst = c.output(vec![rows, ne], DType::F32);
+    v.push(c.push(Op::MoeFfn {
+        x,
+        router_x: rx,
+        router,
+        gate_exps: up,
+        up_exps: up,
+        down_exps: down,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: true,
+        router_ne: r_ne as u32,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.5,
+        act: Activation::ReluSquared,
+        swiglu_clamp: None,
+        gating: MoeGating::Sigmoid,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: Some(exp_probs_b),
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        expert_ids: None,
+    }));
     v.push(moe_route("softmax", 9, MoeGating::Softmax, false));
     v.push(moe_route("grouped biased", 5, MoeGating::Sigmoid, true));
     v.push(moe_spiky(DType::Q4K, 1));
@@ -1863,6 +1974,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",
         Op::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
         Op::Silu { .. } => "Silu",
+        Op::ReluSquared { .. } => "ReluSquared",
         Op::PleGate { .. } => "PleGate",
         Op::CompressPool { .. } => "CompressPool",
         Op::LightningIndexer { .. } => "LightningIndexer",
@@ -1894,13 +2006,14 @@ fn op_name(op: &Op) -> &'static str {
         Op::ShortConv { .. } => "ShortConv",
         Op::HeadGate { .. } => "HeadGate",
         Op::DeltaNet { .. } => "DeltaNet",
+        Op::Mamba2 { .. } => "Mamba2",
         Op::MoeSharedExpertAdd { .. } => "MoeSharedExpertAdd",
     }
 }
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 54;
+const OP_VARIANTS: usize = 56;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -2069,6 +2182,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("HyperConnectMixIndep", 0xa5ea265cee2743c9),
     ("HyperConnectPostIndep", 0xd0b34d3e4532343f),
     ("Silu", 0x0316bcb0a8d52f1a),
+    ("ReluSquared", 0x388bf93c00686d5b),
     ("PleGate", 0xf9db39d1015d06fa),
     ("PleGate copysign", 0xc0851e69141aa383),
     ("CompressPool", 0x02de0a1248a5cb3b),
@@ -2097,8 +2211,10 @@ const EXPECTED: &[(&str, u64)] = &[
     ("EmbedGather Q8_0", 0xa84e5c4eb092a6b9),
     ("GatherI32 Copy CopyStrided", 0xd1399384859a0a91),
     ("Conv1dSilu", 0x0352fc2a7484d21a),
+    ("Conv1dSilu bias", 0xe0a38dab14e749e4),
     ("ShortConv", 0x67a6bd345ba46fa4),
     ("DeltaNet", 0x2f0a40475d4b4085),
+    ("Mamba2", 0xa9517ce0eb380e3c),
     ("MoeFfn softmax Q4K rows 1", 0x1d2a2edb4078ed10),
     ("MoeFfn softmax Q4K rows 9", 0x7dbc267c9f2ef97c),
     ("MoeFfn softmax Q6K rows 1", 0xfd869ffe8d226e93),
@@ -2112,6 +2228,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("MoeFfn grouped biased Q4K rows 5", 0x10423bc2d8e420c5),
     ("MoeFfn hash routed Q4K rows 5", 0x187b3a67fc5c9f74),
     ("MoeFfn weight before Q4K rows 5", 0x900aebc15c5f130a),
+    ("MoeFfn ungated latent Q8_0 rows 5", 0xb305abd485723f13),
     ("MoeRoute softmax rows 9", 0xf53a2f7458baa5a4),
     ("MoeRoute grouped biased rows 5", 0x5cdbb9b7690ae42f),
     ("Linear spiky Q8_0 m1 2048x20", 0x40f8b4137666ffa0),

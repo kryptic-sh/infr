@@ -25,22 +25,43 @@ pub fn check_multi_device_fields(graph: &Graph) -> Result<()> {
     infr_core::graph::check_unimplemented_gated_fields(graph)
         .map_err(|e| be(format!("vulkan adapter: multi-device: {e}")))?;
     for (i, op) in graph.ops.iter().enumerate() {
-        let (Op::GatedAct {
-            swiglu_clamp: clamp,
-            ..
+        match *op {
+            Op::Conv1dSilu { bias: Some(_), .. } => {
+                return Err(be(format!(
+                    "vulkan adapter: multi-device op {i} (Conv1dSilu) with bias is not yet implemented"
+                )));
+            }
+            Op::MoeFfn {
+                ungated,
+                router_ne,
+                ne,
+                swiglu_clamp: clamp,
+                ..
+            } => {
+                if ungated {
+                    return Err(be(format!(
+                        "vulkan adapter: multi-device op {i} (MoeFfn) ungated is not yet implemented"
+                    )));
+                }
+                if router_ne != 0 && router_ne != ne {
+                    return Err(be(format!(
+                        "vulkan adapter: multi-device op {i} (MoeFfn) router_ne != ne is not yet implemented"
+                    )));
+                }
+                pre_act_clamp(clamp, &format!("multi-device op {i} ({})", op.kind()))?;
+            }
+            Op::GatedAct {
+                swiglu_clamp: clamp,
+                ..
+            }
+            | Op::GatedActFused {
+                swiglu_clamp: clamp,
+                ..
+            } => {
+                pre_act_clamp(clamp, &format!("multi-device op {i} ({})", op.kind()))?;
+            }
+            _ => {}
         }
-        | Op::GatedActFused {
-            swiglu_clamp: clamp,
-            ..
-        }
-        | Op::MoeFfn {
-            swiglu_clamp: clamp,
-            ..
-        }) = *op
-        else {
-            continue;
-        };
-        pre_act_clamp(clamp, &format!("multi-device op {i} ({})", op.kind()))?;
     }
     Ok(())
 }
@@ -99,6 +120,11 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
             Op::MoeRoute {
                 router_b, n_expert, ..
             } => check_bias(graph, router_b, "router_b", n_expert as usize)?,
+            Op::Conv1dSilu { bias: Some(_), .. } => {
+                return Err(at(
+                    "uses bias, which the Vulkan Conv1dSilu kernel does not compute".into(),
+                ));
+            }
             Op::MoeFfn {
                 act,
                 router_b,
@@ -109,11 +135,23 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
                 weight_before,
                 swiglu_clamp,
                 ep_band,
+                ungated,
+                router_ne,
                 ne,
                 n_expert,
                 n_ff_exp,
                 ..
             } => {
+                if ungated {
+                    return Err(at(
+                        "uses ungated MoeFfn, which this backend does not implement".into(),
+                    ));
+                }
+                if router_ne != 0 && router_ne != ne {
+                    return Err(at(
+                        "uses router_ne != ne, which this backend does not implement".into(),
+                    ));
+                }
                 pre_act_clamp(swiglu_clamp, &format!("op {i} ({})", op.kind()))?;
                 let Some(fields) = GatedFields::of(op) else {
                     continue;

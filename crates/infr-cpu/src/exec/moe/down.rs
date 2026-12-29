@@ -27,6 +27,7 @@ impl CpuBackend {
             nffx,
             ddt,
             fused_gate_up,
+            ungated,
             int8_ok,
             ..
         } = st;
@@ -54,7 +55,17 @@ impl CpuBackend {
             // w·gate(x)`): `silu(w·gate)·(w·up)` == applying `w` to the FFN input.
             let wp = if weight_before { pair_w[p] } else { 1.0 };
             let mut row = vec![0f32; nffx];
-            if fused_gate_up {
+            if ungated {
+                let ut = &gu_all[gu_off[b]..gu_off[b] + nffx * count];
+                let ub = biases
+                    .up
+                    .as_ref()
+                    .map(|bvec| &bvec[buckets[b].0 * nffx..(buckets[b].0 + 1) * nffx]);
+                for f in 0..nffx {
+                    row[f] = wp * ut[f * count + i] + ub.map_or(0.0, |bvec| bvec[f]);
+                }
+                kernels::act_slice(act, &mut row);
+            } else if fused_gate_up {
                 let gu = &gu_all[gu_off[b]..gu_off[b] + 2 * nffx * count];
                 biases.gated_row(
                     buckets[b].0,

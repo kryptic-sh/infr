@@ -430,6 +430,7 @@ mod tests {
         g.push(Op::Conv1dSilu {
             x: state,
             weight,
+            bias: None,
             state,
             dst,
             rows: 1,

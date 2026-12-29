@@ -25,9 +25,10 @@ mod model_wide;
 pub(super) use bytes::permute_neox_rows;
 pub use bytes::{is_norm_weight, widen_to_f32_bytes};
 use mixers::{
-    declare_attn, declare_delta_net, declare_dsv4, declare_dsv41, declare_hc_triple, declare_mla,
-    declare_short_conv, upload_attn_norms_and_output, upload_attn_projections, upload_delta_net,
-    upload_dsv4, upload_dsv41, upload_mla, upload_short_conv,
+    declare_attn, declare_delta_net, declare_dsv4, declare_dsv41, declare_hc_triple,
+    declare_mamba2, declare_mla, declare_short_conv, upload_attn_norms_and_output,
+    upload_attn_projections, upload_delta_net, upload_dsv4, upload_dsv41, upload_mamba2,
+    upload_mla, upload_short_conv,
 };
 use model_wide::{
     declare_exl3_signs, declare_gather_tables, declare_hadamard, declare_head, declare_ones,
@@ -50,6 +51,11 @@ pub(super) struct LoadCtx<'a> {
     pub(super) has_sinks: &'a [bool],
     pub(super) has_disk_wqkv: &'a [bool],
     pub(super) has_attn_gate: &'a [bool],
+    pub(super) has_ssm_conv_bias: &'a [bool],
+    pub(super) has_attn_out_bias: &'a [bool],
+    pub(super) has_ffn_up_bias: &'a [bool],
+    pub(super) has_ffn_down_bias: &'a [bool],
+    pub(super) has_latent_moe: &'a [bool],
     pub(super) fuse_qkv: bool,
     pub(super) fuse_gu: bool,
     pub(super) shexp_wgu: bool,
@@ -73,6 +79,11 @@ pub(super) struct DeclareCtx<'a> {
     pub(super) has_sinks: &'a [bool],
     pub(super) has_disk_wqkv: &'a [bool],
     pub(super) has_attn_gate: &'a [bool],
+    pub(super) has_ssm_conv_bias: &'a [bool],
+    pub(super) has_attn_out_bias: &'a [bool],
+    pub(super) has_ffn_up_bias: &'a [bool],
+    pub(super) has_ffn_down_bias: &'a [bool],
+    pub(super) has_latent_moe: &'a [bool],
     pub(super) fuse_qkv: bool,
     pub(super) fuse_gu: bool,
     pub(super) shexp_wgu: bool,
@@ -523,9 +534,11 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         upload_dsv4(up, l)?;
     } else if c.is_delta_layer(l) {
         upload_delta_net(up, l)?;
+    } else if c.is_mamba2_layer(l) {
+        upload_mamba2(up, l)?;
     } else if c.is_shortconv_layer(l) {
         upload_short_conv(up, l)?;
-    } else {
+    } else if !c.is_nemotron_ffn_layer(l) {
         upload_attn_projections(up, l)?;
     }
     upload_attn_norms_and_output(up, l)?;
@@ -559,8 +572,12 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         (MixerW::Mla(mla), hc)
     } else if c.is_delta_layer(l) {
         (MixerW::DeltaNet(declare_delta_net(d)), None)
+    } else if c.is_mamba2_layer(l) {
+        (MixerW::Mamba2(declare_mamba2(d, l)), None)
     } else if c.is_shortconv_layer(l) {
         (MixerW::ShortConv(declare_short_conv(d)), None)
+    } else if c.is_nemotron_ffn_layer(l) {
+        (MixerW::None, None)
     } else {
         (MixerW::Attn(declare_attn(d, l)), None)
     };
@@ -598,6 +615,9 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
 /// The norms between the mixer and the FFN.
 fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
+    if c.nemotron_h {
+        return Ok(());
+    }
     // bitnet SubLN: the attention-output RMSNorm sits BETWEEN the attention op and `wo` in
     // the graph, but load order is arbitrary as long as `declare_pre_ffn_norms` mirrors it —
     // kept right after `attn_output` (its logical neighbor). `[n_embd]`, resident (small f32
@@ -624,6 +644,14 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 
 fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
     let c = d.cx.c;
+    if c.nemotron_h {
+        return PreFfnNorms {
+            attn_sub_norm: None,
+            post_attn: None,
+            ffn_norm: None,
+            q4_ffn_hc: None,
+        };
+    }
     let attn_sub_norm = (c.sub_norm && !c.is_qwen35_delta_layer(l)).then(|| d.wpush());
     let post_attn = c.sandwich_norm.then(|| d.wpush());
     let (ffn_norm, q4_ffn_hc) = if c.qwen4exp {
@@ -636,6 +664,32 @@ fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
         post_attn,
         ffn_norm,
         q4_ffn_hc,
+    }
+}
+
+/// Ungated ReLU² dense FFN (`nemotron_h`): `ffn_up`, `ffn_down`, and optional biases.
+fn upload_nemotron_dense_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    up.wload_layer(l, "ffn_up.weight")?;
+    up.wload_layer(l, "ffn_down.weight")?;
+    if up.cx.has_ffn_up_bias[l] {
+        up.wload_layer(l, "ffn_up.bias")?;
+    }
+    if up.cx.has_ffn_down_bias[l] {
+        up.wload_layer(l, "ffn_down.bias")?;
+    }
+    Ok(())
+}
+
+fn declare_nemotron_dense_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
+    let wup = d.wpush();
+    let wdown = d.wpush();
+    let up_b = d.cx.has_ffn_up_bias[l].then(|| d.wpush());
+    let down_b = d.cx.has_ffn_down_bias[l].then(|| d.wpush());
+    FfnW::DenseReluSquared {
+        wup,
+        wdown,
+        up_b,
+        down_b,
     }
 }
 
@@ -722,6 +776,21 @@ fn declare_dual_moe(d: &mut Declarer<'_>) -> FfnW {
 fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
     up.wload_layer(l, "ffn_gate_inp.weight")?;
+    if c.nemotron_h {
+        up.wload_layer(l, "ffn_up_exps.weight")?;
+        up.wload_layer(l, "ffn_down_exps.weight")?;
+        up.wload_layer(l, "exp_probs_b.bias")?;
+        up.layer_has_epb[l] = true;
+        if up.cx.has_latent_moe[l] {
+            up.wload_layer(l, "ffn_latent_down.weight")?;
+            up.wload_layer(l, "ffn_latent_up.weight")?;
+        }
+        if c.shexp_ff > 0 {
+            up.wload_layer(l, "ffn_up_shexp.weight")?;
+            up.wload_layer(l, "ffn_down_shexp.weight")?;
+        }
+        return Ok(());
+    }
     if c.is_fused_exps_layer(l) {
         up.wload_layer(l, "ffn_gate_up_exps.weight")?;
     } else {
@@ -795,6 +864,34 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
     let cx = d.cx;
     let c = cx.c;
     let router = d.wpush();
+    if c.nemotron_h {
+        let up_exps = d.wpush();
+        let down_exps = d.wpush();
+        let exp_probs_b = cx.layer_has_epb[l].then(|| d.wpush());
+        let (latent_down, latent_up) = if cx.has_latent_moe[l] {
+            (Some(d.wpush()), Some(d.wpush()))
+        } else {
+            (None, None)
+        };
+        let shexp = (c.shexp_ff > 0).then(|| MoeSharedW::Ungated {
+            wup: d.wpush(),
+            wdown: d.wpush(),
+        });
+        return FfnW::Moe {
+            router,
+            gate_exps: up_exps,
+            up_exps,
+            fused_gate_up: false,
+            ungated: true,
+            down_exps,
+            latent_down,
+            latent_up,
+            exp_probs_b,
+            tid2eid: None,
+            bias: None,
+            shexp,
+        };
+    }
     let gate_exps = d.wpush();
     let fused_gate_up = c.is_fused_exps_layer(l);
     // A fused bank is one upload: `up_exps` is the SAME handle as `gate_exps`, never read.
@@ -812,7 +909,10 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
         gate_exps,
         up_exps,
         fused_gate_up,
+        ungated: false,
         down_exps,
+        latent_down: None,
+        latent_up: None,
         bias,
         // ONE slot, two possible tensors: on deepseek4 `upload_moe` uploads
         // `ffn_gate_tid2eid.weight` on a hash-routed layer and `exp_probs_b.bias` on every
@@ -845,7 +945,15 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
 /// off the interleave step) take the dense weights.
 fn upload_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
-    if c.dual_moe() {
+    if c.nemotron_h {
+        if !c.is_nemotron_ffn_layer(l) {
+            Ok(())
+        } else if c.moe.is_some() {
+            upload_moe(up, l)
+        } else {
+            upload_nemotron_dense_ffn(up, l)
+        }
+    } else if c.dual_moe() {
         upload_dual_moe(up, l)
     } else if c.moe.is_some() && c.is_moe_layer(l) {
         upload_moe(up, l)
@@ -856,7 +964,15 @@ fn upload_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 
 fn declare_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
     let c = d.cx.c;
-    if c.dual_moe() {
+    if c.nemotron_h {
+        if !c.is_nemotron_ffn_layer(l) {
+            FfnW::None
+        } else if c.moe.is_some() {
+            declare_moe(d, l)
+        } else {
+            declare_nemotron_dense_ffn(d, l)
+        }
+    } else if c.dual_moe() {
         declare_dual_moe(d)
     } else if c.moe.is_some() && c.is_moe_layer(l) {
         declare_moe(d, l)

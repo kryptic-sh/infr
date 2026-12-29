@@ -262,6 +262,28 @@ impl CpuBackend {
         Ok(())
     }
 
+    pub(super) fn op_relu_squared(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx { vals, rc, .. } = cx;
+        let Op::ReluSquared { x, dst, n } = *op else {
+            unreachable!("`exec_op` sends only `Op::ReluSquared` here")
+        };
+        let n = n as usize;
+        let xs = &vals[x.0 as usize];
+        ensure!(
+            xs.len() >= n,
+            "cpu Op::ReluSquared: x holds {} elements, short of {n}",
+            xs.len()
+        );
+        let mut out = rc.for_overwrite(n);
+        self.pool().for_chunks_mut(&mut out, 4096, 4, &|c, oc| {
+            let base = c * 4096;
+            oc.copy_from_slice(&xs[base..base + oc.len()]);
+            kernels::act_slice(Activation::ReluSquared, oc);
+        });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
     // Broadcast multiply: the length-`n` `vec` scales every one of `rows` rows
     // (diffusion-gemma's router input scale — the multiplicative twin of `AddBias`).
     pub(super) fn op_mul_vec(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {

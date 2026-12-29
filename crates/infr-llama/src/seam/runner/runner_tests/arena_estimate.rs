@@ -1187,6 +1187,11 @@ fn build_model_graph_for_span(
     let has_sinks = vec![spec.cfg.gpt_oss; n];
     let has_disk_wqkv = vec![false; n];
     let has_attn_gate = vec![spec.cfg.lfm3; n];
+    let has_ssm_conv_bias = vec![spec.cfg.nemotron_h; n];
+    let has_attn_out_bias = vec![spec.cfg.attn_output_bias; n];
+    let has_ffn_up_bias = vec![false; n];
+    let has_ffn_down_bias = vec![false; n];
+    let has_latent_moe = vec![spec.cfg.moe_latent_size > 0; n];
     let out_scale = vec![None; n];
     let dec_out_scale = vec![None; n];
     let rf_buf: Option<(Box<dyn Buffer>, usize)> = spec.rope_freqs_len.map(|len| {
@@ -1232,6 +1237,11 @@ fn build_model_graph_for_span(
         has_sinks: &has_sinks,
         has_disk_wqkv: &has_disk_wqkv,
         has_attn_gate: &has_attn_gate,
+        has_ssm_conv_bias: &has_ssm_conv_bias,
+        has_attn_out_bias: &has_attn_out_bias,
+        has_ffn_up_bias: &has_ffn_up_bias,
+        has_ffn_down_bias: &has_ffn_down_bias,
+        has_latent_moe: &has_latent_moe,
         fuse_qkv: spec.fuse_qkv,
         fuse_gu: spec.fuse_gu,
         shexp_wgu: spec.shexp_wgu,

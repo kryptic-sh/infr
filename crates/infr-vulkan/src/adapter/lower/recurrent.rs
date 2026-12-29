@@ -17,6 +17,7 @@ pub(in crate::adapter) fn conv1d_silu(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
     let Op::Conv1dSilu {
         x,
         weight,
+        bias,
         state,
         dst,
         rows,
@@ -26,6 +27,11 @@ pub(in crate::adapter) fn conv1d_silu(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
     else {
         unreachable!("`lower_op` sends only `Op::Conv1dSilu` here");
     };
+    if bias.is_some() {
+        return Err(be(
+            "vulkan adapter: Op::Conv1dSilu with bias is not yet implemented",
+        ));
+    }
     // Batch (rows ≥ kconv-1): all rows·cc outputs in parallel + a history rebuild pass,
     // instead of the token-serial history walk. Decode keeps the sequential kernel.
     let cv = if *rows as usize >= (*kernel as usize).saturating_sub(1).max(2) {

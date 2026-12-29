@@ -1088,6 +1088,8 @@ fn squared_relu_moe_graph() -> (Graph, TensorId) {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     (g, gate_exps)
 }

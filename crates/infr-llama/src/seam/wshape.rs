@@ -78,10 +78,18 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     }
     let delta = c.is_delta_layer(l);
     let shortconv = c.is_shortconv_layer(l);
+    let mamba2 = c.is_mamba2_layer(l);
+    let nemotron_ffn = c.is_nemotron_ffn_layer(l);
     let mla = (c.deepseek2 || c.hy_v4) && !c.deepseek4;
     // The standard attention mixer (`MixerW::Attn`): every arch but DeltaNet, LFM's short
-    // convolution, MLA, Hy4, and V4.
-    let attn = !delta && !shortconv && !c.deepseek2 && !c.deepseek4 && !c.hy_v4;
+    // convolution, Nemotron Mamba-2 / FFN, MLA, Hy4, and V4.
+    let attn = !delta
+        && !shortconv
+        && !mamba2
+        && !nemotron_ffn
+        && !c.deepseek2
+        && !c.deepseek4
+        && !c.hy_v4;
     let ple_layer = c.is_qwen4exp_ple_layer(l);
     let (hd, nkv, nh, nff) = (
         c.layer_head_dim(l),
@@ -92,13 +100,13 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     let (qrow, kvrow) = (nh * hd, nkv * hd);
     let dual_moe = c.dual_moe();
     let moe_layer = !dual_moe && c.moe.is_some() && c.is_moe_layer(l);
-    let dense_ffn = !moe_layer;
+    let dense_ffn = !moe_layer && (!c.nemotron_h || nemotron_ffn);
     let shape = match role {
         "attn_norm.weight"
         | "ffn_norm.weight"
         | "post_attention_norm.weight"
         | "post_ffw_norm.weight"
-            if !c.qwen4exp =>
+            if !c.qwen4exp && (!c.nemotron_h || role == "attn_norm.weight") =>
         {
             vec![ne]
         }
@@ -142,7 +150,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_q_norm.weight" if attn => vec![if c.full_proj_qk_norm { qrow } else { hd }],
         "attn_k_norm.weight" if attn => vec![if c.full_proj_qk_norm { kvrow } else { hd }],
         "attn_output.weight" if attn => vec![qrow, ne],
-        "attn_output.bias" if attn && c.attn_output_bias => vec![ne],
+        "attn_output.bias" if attn && (c.attn_output_bias || c.nemotron_h) => vec![ne],
         "attn_sinks.weight" if (attn && (c.gpt_oss || c.mimo2)) || c.hy_v4 => vec![c.n_head],
         "attn_gate.weight" if c.hy_v4 => vec![ne, c.n_head * c.v_head_dim],
         "hc_attn_fn.weight" | "hc_ffn_fn.weight" if c.hy_v4 => {
@@ -174,9 +182,20 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "shortconv.in_proj.weight" if shortconv => vec![ne, 3 * ne],
         "shortconv.conv.weight" if shortconv => vec![c.shortconv_l_cache, ne],
         "shortconv.out_proj.weight" if shortconv => vec![ne, ne],
-        "ffn_gate.weight" | "ffn_up.weight" if dense_ffn => vec![ne, nff],
+        // Nemotron-H / Nemotron-3 Mamba-2 mixer.
+        "ssm_in.weight" if mamba2 => vec![ne, c.mamba2_in_proj_dim()],
+        "ssm_conv1d.weight" if mamba2 => vec![c.ssm_d_conv, c.q35_conv_channels()],
+        "ssm_conv1d.bias" if mamba2 => vec![c.q35_conv_channels()],
+        "ssm_dt.bias" if mamba2 => vec![c.ssm_dt_rank],
+        "ssm_a" | "ssm_d" if mamba2 => vec![1, c.ssm_dt_rank],
+        "ssm_norm.weight" if mamba2 => vec![c.ssm_d_inner / c.ssm_n_group, c.ssm_n_group],
+        "ssm_out.weight" if mamba2 => vec![c.ssm_d_inner, ne],
+        "ffn_gate.weight" if dense_ffn && !c.nemotron_h => vec![ne, nff],
+        "ffn_up.weight" if dense_ffn => vec![ne, nff],
         "ffn_down.weight" if dense_ffn => vec![nff, ne],
-        "ffn_sub_norm.weight" if dense_ffn => vec![nff],
+        "ffn_up.bias" if dense_ffn && c.nemotron_h => vec![nff],
+        "ffn_down.bias" if dense_ffn && c.nemotron_h => vec![ne],
+        "ffn_sub_norm.weight" if dense_ffn && !c.nemotron_h => vec![nff],
         // Dual-FFN (gemma4 MoE / DiffusionGemma): dense GeGLU branch (`dense_ffn` above) in
         // parallel with a fused-gate-up routed-expert bank, router input scale, per-expert down
         // scale, and branch norms.
@@ -203,19 +222,29 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             }
         }
         "ffn_gate_inp.weight"
-        | "ffn_gate_exps.weight"
         | "ffn_up_exps.weight"
         | "ffn_down_exps.weight"
         | "exp_probs_b.bias"
             if moe_layer =>
         {
             let mc = c.moe?;
+            let moe_ne = c.moe_n_embd();
             match role {
                 "ffn_gate_inp.weight" => vec![ne, mc.n_expert],
-                "ffn_down_exps.weight" => vec![mc.n_ff_exp, ne, mc.n_expert],
+                "ffn_down_exps.weight" => vec![mc.n_ff_exp, moe_ne, mc.n_expert],
                 "exp_probs_b.bias" => vec![mc.n_expert],
-                _ => vec![ne, mc.n_ff_exp, mc.n_expert],
+                _ => vec![moe_ne, mc.n_ff_exp, mc.n_expert],
             }
+        }
+        "ffn_gate_exps.weight" if moe_layer && !c.nemotron_h => {
+            let mc = c.moe?;
+            vec![ne, mc.n_ff_exp, mc.n_expert]
+        }
+        "ffn_latent_down.weight" if moe_layer && c.nemotron_h && c.moe_latent_size > 0 => {
+            vec![ne, c.moe_latent_size]
+        }
+        "ffn_latent_up.weight" if moe_layer && c.nemotron_h && c.moe_latent_size > 0 => {
+            vec![c.moe_latent_size, ne]
         }
         "exp_probs_b" if moe_layer && c.hy_v3 => vec![c.moe?.n_expert],
         "ffn_gate_inp.bias" if moe_layer && c.gpt_oss => vec![c.moe?.n_expert],
@@ -228,8 +257,9 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             let mc = c.moe?;
             vec![ne, 2 * mc.n_ff_exp, mc.n_expert]
         }
-        "ffn_gate_inp_shexp.weight" if moe_layer => vec![ne],
-        "ffn_gate_shexp.weight" | "ffn_up_shexp.weight" if moe_layer => vec![ne, c.shexp_ff],
+        "ffn_gate_inp_shexp.weight" if moe_layer && !c.nemotron_h => vec![ne],
+        "ffn_gate_shexp.weight" if moe_layer && !c.nemotron_h => vec![ne, c.shexp_ff],
+        "ffn_up_shexp.weight" if moe_layer => vec![ne, c.shexp_ff],
         "ffn_down_shexp.weight" if moe_layer => vec![c.shexp_ff, ne],
         // gemma4 E2B / E4B per-layer input-embedding application weights.
         "inp_gate.weight" if c.n_embd_per_layer > 0 => vec![ne, c.n_embd_per_layer],
@@ -472,6 +502,15 @@ pub fn check_weight_shape(c: &Config, name: &str, shape: &[usize]) -> AResult<()
             || name.ends_with(".ple_norm_query.weight")
             || name.ends_with(".ple_norm_conv.weight"));
     if is_q4_hc_norm && trim(shape) == [c.n_embd * c.hc_mult] {
+        return Ok(());
+    }
+    if c.nemotron_h && (name.ends_with(".ssm_a") || name.ends_with(".ssm_d")) {
+        let t = trim(shape);
+        if t == [c.ssm_dt_rank] || t == [1, c.ssm_dt_rank] {
+            return Ok(());
+        }
+    }
+    if c.nemotron_h && name.ends_with(".ssm_norm.weight") && trim(shape) == [c.ssm_d_inner] {
         return Ok(());
     }
     let folded;
@@ -1153,5 +1192,103 @@ mod tests {
         // Layer 1 (NoPE + shared indexer): full `key_length = 24` nope, no rope tail on KV.
         assert_checked(&cfg, "blk.1.attn_kv_a_mqa.weight", &[32, 16]);
         assert_checked(&cfg, "blk.1.attn_k_b.weight", &[24, 16, 4]);
+    }
+
+    #[test]
+    fn nemotron_h_and_moe_shapes_are_checked() {
+        use crate::config::NemotronLayerRole;
+        let dense_cfg = Config {
+            nemotron_h: true,
+            n_layer: 3,
+            n_layer_nextn: 1,
+            nemotron_layers: vec![
+                NemotronLayerRole::Mamba2,
+                NemotronLayerRole::Attention,
+                NemotronLayerRole::Ffn,
+            ],
+            n_embd: 32,
+            n_ff: 64,
+            n_ff_layers: vec![0, 0, 64],
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 16,
+            ssm_d_conv: 4,
+            ssm_d_state: 8,
+            ssm_d_inner: 32,
+            ssm_n_group: 2,
+            ssm_dt_rank: 4,
+            vocab: 40,
+            ..Config::default()
+        };
+        assert_checked(
+            &dense_cfg,
+            "blk.0.ssm_in.weight",
+            &[32, dense_cfg.mamba2_in_proj_dim()],
+        );
+        assert_checked(&dense_cfg, "blk.0.ssm_conv1d.weight", &[4, 32 + 2 * 2 * 8]);
+        assert_checked(&dense_cfg, "blk.0.ssm_conv1d.bias", &[32 + 2 * 2 * 8]);
+        assert_checked(&dense_cfg, "blk.0.ssm_dt.bias", &[4]);
+        assert_eq!(
+            expected_weight_shape(&dense_cfg, "blk.0.ssm_a").as_deref(),
+            Some(&[1, 4][..])
+        );
+        check_weight_shape(&dense_cfg, "blk.0.ssm_a", &[1, 4]).expect("2D ssm_a shape accepted");
+        check_weight_shape(&dense_cfg, "blk.0.ssm_a", &[4]).expect("1D ssm_a shape accepted");
+        assert!(check_weight_shape(&dense_cfg, "blk.0.ssm_a", &[1, 5]).is_err());
+        assert!(check_weight_shape(&dense_cfg, "blk.0.ssm_a", &[5]).is_err());
+        assert_eq!(
+            expected_weight_shape(&dense_cfg, "blk.0.ssm_d").as_deref(),
+            Some(&[1, 4][..])
+        );
+        check_weight_shape(&dense_cfg, "blk.0.ssm_d", &[1, 4]).expect("2D ssm_d shape accepted");
+        check_weight_shape(&dense_cfg, "blk.0.ssm_d", &[4]).expect("1D ssm_d shape accepted");
+        assert!(check_weight_shape(&dense_cfg, "blk.0.ssm_d", &[1, 5]).is_err());
+        assert_checked(&dense_cfg, "blk.0.ssm_norm.weight", &[16, 2]);
+        check_weight_shape(&dense_cfg, "blk.0.ssm_norm.weight", &[32])
+            .expect("1D ssm_norm shape accepted");
+        assert_checked(&dense_cfg, "blk.0.ssm_out.weight", &[32, 32]);
+        assert_checked(&dense_cfg, "blk.1.attn_q.weight", &[32, 64]);
+        assert_checked(&dense_cfg, "blk.1.attn_k.weight", &[32, 32]);
+        assert_checked(&dense_cfg, "blk.1.attn_output.weight", &[64, 32]);
+        assert_checked(&dense_cfg, "blk.1.attn_output.bias", &[32]);
+        assert_checked(&dense_cfg, "blk.2.ffn_up.weight", &[32, 64]);
+        assert_checked(&dense_cfg, "blk.2.ffn_up.bias", &[64]);
+        assert_checked(&dense_cfg, "blk.2.ffn_down.weight", &[64, 32]);
+        assert_checked(&dense_cfg, "blk.2.ffn_down.bias", &[32]);
+        assert_eq!(
+            expected_weight_shape(&dense_cfg, "blk.2.ffn_gate.weight"),
+            None
+        );
+        assert_eq!(
+            expected_weight_shape(&dense_cfg, "blk.2.ffn_norm.weight"),
+            None
+        );
+        assert_eq!(
+            expected_weight_shape(&dense_cfg, "blk.3.attn_norm.weight"),
+            None,
+            "skipped NextN blocks must not be checked"
+        );
+
+        let moe_cfg = Config {
+            moe: Some(MoeConfig {
+                gating: MoeGating::Sigmoid,
+                ..moe(6, 2, 24)
+            }),
+            moe_latent_size: 16,
+            shexp_ff: 48,
+            ..dense_cfg
+        };
+        assert_checked(&moe_cfg, "blk.2.ffn_gate_inp.weight", &[32, 6]);
+        assert_checked(&moe_cfg, "blk.2.exp_probs_b.bias", &[6]);
+        assert_checked(&moe_cfg, "blk.2.ffn_latent_down.weight", &[32, 16]);
+        assert_checked(&moe_cfg, "blk.2.ffn_latent_up.weight", &[16, 32]);
+        assert_checked(&moe_cfg, "blk.2.ffn_up_exps.weight", &[16, 24, 6]);
+        assert_checked(&moe_cfg, "blk.2.ffn_down_exps.weight", &[24, 16, 6]);
+        assert_checked(&moe_cfg, "blk.2.ffn_up_shexp.weight", &[32, 48]);
+        assert_checked(&moe_cfg, "blk.2.ffn_down_shexp.weight", &[48, 32]);
+        assert_eq!(
+            expected_weight_shape(&moe_cfg, "blk.2.ffn_gate_exps.weight"),
+            None
+        );
     }
 }

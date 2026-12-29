@@ -116,6 +116,23 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&FFN_SCALES);
             add(&SHEXP_SCALES);
         }
+        // `llama_model_nemotron_h::graph`: Mamba-2 (`ssm_in`, `ssm_out`), attention (`build_qkv`,
+        // `attn_output`), dense FFN (`ffn_up`, `ffn_down`), MoE (`ffn_latent_down`, `ffn_latent_up`,
+        // `ffn_up_exps`, `ffn_down_exps`, `ffn_up_shexp`, `ffn_down_shexp`), and `output`.
+        arch::NEMOTRON_H | arch::NEMOTRON_H_MOE => {
+            add(&["ssm_in", "ssm_out"]);
+            add(&QKV_SCALES);
+            add(&["attn_output", "output"]);
+            add(&["ffn_up", "ffn_down"]);
+            add(&[
+                "ffn_latent_down",
+                "ffn_latent_up",
+                "ffn_up_exps",
+                "ffn_down_exps",
+                "ffn_up_shexp",
+                "ffn_down_shexp",
+            ]);
+        }
         // `llama_model_qwen3moe::graph`: build_qkv, build_attn(wo_s), build_moe_ffn(*_exps_s), output_s.
         arch::QWEN3_MOE => {
             add(&QKV_SCALES);
@@ -266,7 +283,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 19] = [
+const QKV_BIAS_ARCHS: [&str; 21] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -286,6 +303,8 @@ const QKV_BIAS_ARCHS: [&str; 19] = [
     crate::arch::HY_V3,
     crate::arch::MIMO2,
     crate::arch::STEP35,
+    crate::arch::NEMOTRON_H,
+    crate::arch::NEMOTRON_H_MOE,
 ];
 
 pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {
@@ -327,11 +346,18 @@ pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result
 /// build through `build_qkv`, but infr's gated-Q attention takes no bias, so a file carrying one
 /// is refused. The other archs' builders never load these tensors, so they are left unread as the
 /// reference leaves them.
-pub(super) fn qkv_projection_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {
+pub(super) fn qkv_projection_biases(
+    g: &Gguf,
+    arch: &str,
+    n_layer: usize,
+    attn_mask: Option<&[bool]>,
+) -> Result<bool> {
     const BIASES: [&str; 3] = ["attn_q.bias", "attn_k.bias", "attn_v.bias"];
     let names: std::collections::HashSet<&str> =
         g.tensors().iter().map(|t| t.name.as_str()).collect();
-    let wanted = (0..n_layer).flat_map(|l| BIASES.map(|b| format!("blk.{l}.{b}")));
+    let wanted = (0..n_layer)
+        .filter(|&l| attn_mask.is_none_or(|m| m.get(l).copied().unwrap_or(false)))
+        .flat_map(|l| BIASES.map(|b| format!("blk.{l}.{b}")));
     let (present, missing): (Vec<String>, Vec<String>) =
         wanted.partition(|n| names.contains(n.as_str()));
     if present.is_empty() {

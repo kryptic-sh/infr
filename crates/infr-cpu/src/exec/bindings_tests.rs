@@ -415,6 +415,8 @@ fn moe_ffn(change: impl FnOnce(&mut Op)) -> (Graph, [TensorId; 4]) {
         down_exps: down,
         down_scale: None,
         fused_gate_up: true,
+        ungated: false,
+        router_ne: 0,
         dst,
         ne: 4,
         n_expert: 1,
@@ -467,6 +469,151 @@ fn an_expert_ffn_that_means_nothing_is_refused() {
         }
     });
     says(&refusal(&g), "hash routing");
+    let (g, _) = moe_ffn(|op| {
+        if let Op::MoeFfn { ungated, .. } = op {
+            *ungated = true;
+        }
+    });
+    says(&refusal(&g), "ungated is incompatible with fused_gate_up");
+    let (g, _) = moe_ffn(|op| {
+        if let Op::MoeFfn {
+            ungated,
+            fused_gate_up,
+            swiglu_clamp,
+            ..
+        } = op
+        {
+            *ungated = true;
+            *fused_gate_up = false;
+            *swiglu_clamp = Some(infr_core::graph::SwigluClamp::PreAct(1.0));
+        }
+    });
+    says(&refusal(&g), "gated activations only");
+}
+
+#[test]
+fn mamba2_invalid_shape_or_short_operands_are_refused() {
+    let build = |nh: u32, ng: u32, a_len: usize, st_len: usize| {
+        let mut g = Graph::new();
+        let x = g.input(f32s(&[1, 8]));
+        let b = g.input(f32s(&[1, 4]));
+        let c = g.input(f32s(&[1, 4]));
+        let dt = g.input(f32s(&[1, 4]));
+        let a = g.weight(f32s(&[a_len]));
+        let d = g.weight(f32s(&[4]));
+        let dtb = g.weight(f32s(&[4]));
+        let st = g.input(f32s(&[st_len]));
+        let dst = g.output(f32s(&[1, 8]));
+        g.push(Op::Mamba2 {
+            x,
+            b,
+            c,
+            dt,
+            a,
+            d,
+            dt_bias: dtb,
+            state: st,
+            dst,
+            rows: 1,
+            n_head: nh,
+            head_dim: 2,
+            d_state: 4,
+            n_group: ng,
+        });
+        g
+    };
+    says(&refusal(&build(3, 2, 4, 32)), "invalid shape");
+    says(&refusal(&build(4, 1, 2, 32)), "weight lengths");
+    says(&refusal(&build(4, 1, 4, 8)), "operand too short");
+}
+
+#[test]
+fn ungated_latent_moe_ffn_matches_hand_calculation() {
+    // 1 row, router width r_ne=6, expert latent width ne=4, n_expert=2, n_used=1, nff=2.
+    let mut g = Graph::new();
+    let x = g.input(f32s(&[1, 4]));
+    let rx = g.input(f32s(&[1, 6]));
+    let router = g.weight(f32s(&[2, 6]));
+    let up = g.weight(f32s(&[2, 2, 4]));
+    let down = g.weight(f32s(&[2, 4, 2]));
+    let dst = g.output(f32s(&[1, 4]));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: rx,
+        router,
+        gate_exps: up,
+        up_exps: up,
+        down_exps: down,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: true,
+        router_ne: 6,
+        dst,
+        ne: 4,
+        n_expert: 2,
+        n_used: 1,
+        n_ff_exp: 2,
+        scale: 2.0,
+        act: Activation::ReluSquared,
+        swiglu_clamp: None,
+        gating: MoeGating::Sigmoid,
+        norm_w: false,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        expert_ids: None,
+    });
+    let be = CpuBackend::new();
+    let upload = |v: &[f32], usage| {
+        let buf = be.alloc(v.len() * 4, usage).unwrap();
+        be.upload(buf.as_ref(), bytemuck::cast_slice(v)).unwrap();
+        buf
+    };
+    let x_v = [1.0f32, -2.0, 0.5, 0.0];
+    let rx_v = [0.5f32, -1.0, 2.0, 0.0, 1.0, 1.0];
+    let router_v = [0.0f32; 6]
+        .into_iter()
+        .chain([0.0, 0.0, 0.5, 0.0, 0.0, 0.0])
+        .collect::<Vec<_>>();
+    let mut up_v = vec![0.0f32; 2 * 2 * 4];
+    up_v[8] = 1.0;
+    up_v[12] = -1.0;
+    let mut down_v = vec![0.0f32; 2 * 4 * 2];
+    down_v[8] = 3.0;
+    down_v[9] = 5.0;
+    down_v[12] = -2.0;
+    down_v[13] = 7.0;
+    down_v[14] = 1.0;
+    down_v[15] = 1.0;
+
+    let xb = upload(&x_v, BufferUsage::Activations);
+    let rxb = upload(&rx_v, BufferUsage::Activations);
+    let rb = upload(&router_v, BufferUsage::Weights);
+    let ub = upload(&up_v, BufferUsage::Weights);
+    let db = upload(&down_v, BufferUsage::Weights);
+    let ob = be.alloc(16, BufferUsage::Activations).unwrap();
+    let mut b = Bindings::new();
+    b.bind(x, xb.as_ref())
+        .bind(rx, rxb.as_ref())
+        .bind(router, rb.as_ref())
+        .bind(up, ub.as_ref())
+        .bind(down, db.as_ref())
+        .bind(dst, ob.as_ref());
+    be.execute(be.compile(&g).unwrap().as_ref(), &b).unwrap();
+    let mut raw = [0u8; 16];
+    be.download(ob.as_ref(), &mut raw).unwrap();
+    let got: &[f32] = bytemuck::cast_slice(&raw);
+    let w = 2.0 * infr_core::math::sigmoid(1.0);
+    let want = [3.0 * w, 0.0, -2.0 * w, 1.0 * w];
+    for (g, w) in got.iter().zip(want) {
+        assert!((g - w).abs() < 1e-6, "got={got:?} want={want:?}");
+    }
 }
 
 #[test]
@@ -884,6 +1031,8 @@ fn an_unbound_expert_ffn_operand_is_refused() {
         down_exps: down,
         down_scale: Some(scale),
         fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
         dst,
         ne: 4,
         n_expert: 1,
@@ -958,6 +1107,7 @@ fn a_convolution_of_no_taps_is_refused() {
             Op::Conv1dSilu {
                 x,
                 weight,
+                bias: None,
                 state,
                 dst,
                 rows: 1,

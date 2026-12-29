@@ -288,6 +288,8 @@ pub fn static_walk_live_positions(
             | Op::HyperConnectMixIndep { .. }
             | Op::HyperConnectPostIndep { .. }
             | Op::Silu { .. }
+            | Op::ReluSquared { .. }
+            | Op::Mamba2 { .. }
             | Op::PleGate { .. }
             | Op::GatedAct { .. }
             | Op::GatedActFused { .. }
@@ -438,6 +440,9 @@ pub fn check_moe_routing(op: &infr_core::graph::Op) -> Result<(), String> {
         gating,
         norm_w,
         weight_before,
+        ungated,
+        router_ne,
+        ne,
         exp_probs_b,
         n_expert_groups,
         n_expert_groups_used,
@@ -447,6 +452,12 @@ pub fn check_moe_routing(op: &infr_core::graph::Op) -> Result<(), String> {
     else {
         return Ok(());
     };
+    if ungated {
+        return Err("Metal MoeFfn: ungated MoeFfn is not supported".into());
+    }
+    if router_ne != 0 && router_ne != ne {
+        return Err("Metal MoeFfn: router_ne != ne is not supported".into());
+    }
     if !matches!(gating, MoeGating::Softmax) || !norm_w || weight_before {
         return Err(
             "Metal MoeFfn: only softmax + renorm + output-weighting supported (this model's MoE \
@@ -514,6 +525,11 @@ pub fn check_implemented_fields(op: &infr_core::graph::Op) -> Result<(), String>
             grouped_heads: true,
             ..
         } => "Metal DeltaNet: grouped_heads is not supported",
+        Op::Conv1dSilu { bias: Some(_), .. } => "Metal Conv1dSilu: bias is not supported",
+        Op::MoeFfn { ungated: true, .. } => "Metal MoeFfn: ungated MoeFfn is not supported",
+        Op::MoeFfn { router_ne, ne, .. } if router_ne != 0 && router_ne != ne => {
+            "Metal MoeFfn: router_ne != ne is not supported"
+        }
         Op::Softmax {
             scale_buf: Some(_), ..
         } => "Metal Softmax: scale_buf is Vulkan-only, unimplemented here",

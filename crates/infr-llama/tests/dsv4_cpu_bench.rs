@@ -434,6 +434,8 @@ fn dsv4_cpu_moe_prefill_bench() {
             down_exps: wdn,
             down_scale: None,
             fused_gate_up: false,
+            ungated: false,
+            router_ne: 0,
             dst,
             ne: MOE_NE as u32,
             n_expert: MOE_EXPERTS as u32,

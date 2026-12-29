@@ -128,6 +128,8 @@ fn moe_ffn_batched_experts_hi_switch() {
             n_expert_groups_used: 0,
             swiglu_clamp: None,
             expert_ids: None,
+            ungated: false,
+            router_ne: 0,
         });
         let mk = |bytes: &[u8], usage| {
             let b = be_.alloc(bytes.len(), usage).unwrap();
@@ -482,6 +484,8 @@ fn moe_decode_float_switch() {
                 n_expert_groups_used: 0,
                 swiglu_clamp: None,
                 expert_ids: None,
+                ungated: false,
+                router_ne: 0,
             });
             outs.push((y3i, ne));
             weights.extend([(rti, &router), (gi, &gq), (ui, &uq), (di, &dq)]);

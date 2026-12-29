@@ -363,6 +363,9 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             Op::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",
             Op::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
             Op::Silu { .. } => "Silu",
+            Op::ReluSquared { .. } => "ReluSquared",
+            Op::Mamba2 { .. } => "Mamba2",
+            Op::Conv1dSilu { bias: Some(_), .. } => "Conv1dSilu",
             Op::PleGate { .. } => "PleGate",
             _ => return None,
         };

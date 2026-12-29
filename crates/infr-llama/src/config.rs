@@ -17,6 +17,7 @@ mod minimax_m2;
 mod mistral3;
 mod mistral_large4;
 mod moe;
+mod nemotron_h;
 mod parse;
 mod qwen35;
 mod qwen3next;
@@ -64,6 +65,15 @@ pub enum PoolingType {
     Last,
     /// 4: rerank classification head.
     Rank,
+}
+
+/// `Config` trunk layer role for `nemotron_h` / `nemotron_h_moe`: each trunk block is
+/// exclusively Mamba-2 SSM, NoPE GQA attention, or FFN/MoE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NemotronLayerRole {
+    Mamba2,
+    Attention,
+    Ffn,
 }
 
 /// `Default` is an ALL-ZERO placeholder, not a runnable model: [`Config::from_gguf`] is the only
@@ -301,6 +311,15 @@ pub struct Config {
     /// `step35` per-layer MoE flags (`blk.{l}.ffn_gate_inp.weight` present). Empty for every
     /// other arch.
     pub moe_layers: Vec<bool>,
+    /// NVIDIA Nemotron-H & Nemotron-3 (`arch::NEMOTRON_H` / `arch::NEMOTRON_H_MOE`): hybrid
+    /// Mamba-2 + NoPE GQA + ungated ReLU² dense FFN / latent MoE.
+    pub nemotron_h: bool,
+    /// Per-trunk-layer role (`Mamba2`, `Attention`, or `Ffn`) for `nemotron_h` /
+    /// `nemotron_h_moe`. Empty for every other arch.
+    pub nemotron_layers: Vec<NemotronLayerRole>,
+    /// Optional latent MoE projection width (`{arch}.moe_latent_size`, `nemotron_h_moe`);
+    /// `0` means routed experts operate at full `n_embd`.
+    pub moe_latent_size: usize,
     /// LFM3: which layers are short-convolution layers (`attention.head_count_kv[il] == 0`, as
     /// `lfm3.cpp::load_arch_hparams` decides). Empty for every other arch.
     pub shortconv_layers: Vec<bool>,
@@ -752,10 +771,13 @@ impl Config {
         self.n_head.max(self.n_head_swa)
     }
 
-    /// Whether layer `il` SKIPS rope (a NoPE layer: `mistral-large4`'s `rope_pattern[il] ==
-    /// false`, llama4 iRoPE's global-attention layers, or smollm3's). `false` for every model
-    /// with `no_rope_step == 0` and empty `rope_pattern`.
+    /// Whether layer `il` SKIPS rope (a NoPE layer: every `nemotron_h` / `nemotron_h_moe`
+    /// attention layer, `mistral-large4`'s `rope_pattern[il] == false`, llama4 iRoPE's
+    /// global-attention layers, or smollm3's). `false` for models without NoPE.
     pub fn is_nope_layer(&self, il: usize) -> bool {
+        if self.nemotron_h {
+            return true;
+        }
         if !self.rope_pattern.is_empty() {
             return !self.rope_pattern.get(il).copied().unwrap_or(true);
         }
@@ -780,12 +802,12 @@ impl Config {
     }
 
     /// Whether layer `il` keeps a fixed-size recurrent state instead of a per-token KV cache: a
-    /// qwen35/qwen3next/qwen4exp gated-DeltaNet layer or an LFM3 short-convolution layer. That
-    /// state lives in the layer's two cache slots ([`Config::recurrent_state_elems`]), cannot be
-    /// rewound to a shorter prefix, and is what every session path that reuses or rewinds a cache
-    /// must reset instead.
+    /// qwen35/qwen3next/qwen4exp gated-DeltaNet layer, a `nemotron_h` Mamba-2 layer, or an LFM3
+    /// short-convolution layer. That state lives in the layer's two cache slots
+    /// ([`Config::recurrent_state_elems`]), cannot be rewound to a shorter prefix, and is what
+    /// every session path that reuses or rewinds a cache must reset instead.
     pub fn is_recurrent_layer(&self, il: usize) -> bool {
-        self.is_delta_layer(il) || self.is_shortconv_layer(il)
+        self.is_delta_layer(il) || self.is_shortconv_layer(il) || self.is_mamba2_layer(il)
     }
 
     /// Whether layer `il` is a gated-DeltaNet linear-attention layer on any hybrid arch
@@ -883,6 +905,11 @@ impl Config {
     pub fn recurrent_state_elems(&self, il: usize) -> Option<(usize, usize)> {
         if self.is_shortconv_layer(il) {
             Some(((self.shortconv_l_cache - 1) * self.n_embd, 1))
+        } else if self.is_mamba2_layer(il) {
+            Some((
+                (self.ssm_d_conv - 1) * self.q35_conv_channels(),
+                self.ssm_d_inner * self.ssm_d_state,
+            ))
         } else if self.is_recurrent_layer(il) {
             Some((
                 (self.ssm_d_conv - 1) * self.q35_conv_channels(),

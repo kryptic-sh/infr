@@ -913,6 +913,8 @@ fn a_replayed_decode_routes_the_biased_experts_afresh() {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
 
     let floats = |v: &[f32]| bytemuck::cast_slice::<f32, u8>(v).to_vec();

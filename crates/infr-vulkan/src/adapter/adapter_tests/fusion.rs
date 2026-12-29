@@ -145,6 +145,8 @@ fn moe_graph_for_arena() -> (Graph, TensorId, TensorId, TensorId) {
         n_expert_groups: 0,
         n_expert_groups_used: 0,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     g.push(Op::Add {
         a: moe_dst,
@@ -735,6 +737,8 @@ fn moe_add_graph(rows: usize, unfused: bool, dst_is_a: bool) -> (Graph, Vec<Tens
         n_expert_groups: 0,
         n_expert_groups_used: 0,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     });
     let add_a = if unfused {
         let tmp = g.internal(TensorDesc::new(vec![rows, NE], DType::F32));

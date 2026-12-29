@@ -737,6 +737,8 @@ fn router_ops() -> RouterOps {
         n_expert_groups_used: 0,
         swiglu_clamp: None,
         expert_ids: None,
+        ungated: false,
+        router_ne: 0,
     };
     RouterOps {
         g,

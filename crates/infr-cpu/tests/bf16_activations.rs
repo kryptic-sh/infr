@@ -278,6 +278,8 @@ fn a_bf16_moe_keeps_f32_activations() {
             down_exps: down_w,
             down_scale: None,
             fused_gate_up: false,
+            ungated: false,
+            router_ne: 0,
             dst,
             ne: NE as u32,
             n_expert: 1,

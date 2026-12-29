@@ -1,12 +1,13 @@
 # 58 — Frontier and emerging model families
 
 **Status:** in progress (2026-12-29): S1 (`seed_oss`), S4 (`mimo2`), S5
-(`step35`), S6 (`qwen3next`), and S10 (`deepseek41`) CPU + synthetic `llama.cpp`
-parity done (GPU/real-file open); S2 (`gpt-oss`) runs with resident experts on
-one device (S2a, S2d, S2b in part); S7–S9 wait on the Plan 52 primitives whose
-architecture lands first ([Plan 52](52-hot-model-families.md): `glm-dsa`,
-`kimi-linear`, `kimi-k2` pre-tokenizer, `minimax-m3`) and on
-[Plan 09](09-deepseek-v4-compressed.md) for the DeepSeek V4 base.
+(`step35`), S6 (`qwen3next`), S7 (`nemotron_h`, `nemotron_h_moe`), and S10
+(`deepseek41`) CPU + synthetic `llama.cpp` parity done (GPU/real-file open); S2
+(`gpt-oss`) runs with resident experts on one device (S2a, S2d, S2b in part);
+S8–S9 wait on the Plan 52 primitives whose architecture lands first
+([Plan 52](52-hot-model-families.md): `glm-dsa`, `kimi-linear`, `kimi-k2`
+pre-tokenizer, `minimax-m3`) and on [Plan 09](09-deepseek-v4-compressed.md) for
+the DeepSeek V4 base.
 
 ## Goal
 
@@ -356,7 +357,7 @@ Upstream llama.cpp's `qwen3next.cpp` (792 lines).
   `infr compare`), and GPU (`infr-vulkan` / `infr-metal`) `grouped_heads`
   DeltaNet kernel support + seam parity on a recurrent and full-attention layer.
 
-### S7 — `nemotron_h` and `nemotron_h_moe` (NVIDIA Nemotron-H / Nemotron-3)
+### S7 — `nemotron_h` and `nemotron_h_moe` (NVIDIA Nemotron-H / Nemotron-3) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
 
 Two upstream llama.cpp builders: `nemotron-h.cpp` (339 lines) and
 `nemotron-h-moe.cpp` (153 lines). Hybrid Mamba2 SSM + Transformer attention,
@@ -366,40 +367,47 @@ with per-layer dense or MoE FFNs and an appended MTP block in the MoE variant.
   `{arch}.ssm.state_size`, `{arch}.ssm.time_step_rank`,
   `{arch}.ssm.group_count`, `{arch}.attention.layer_norm_epsilon` and
   `{arch}.attention.layer_norm_rms_epsilon`, `{arch}.expert_feed_forward_length`
-  (array), `{arch}.expert_shared_feed_forward_length`,
-  `{arch}.expert_shared_count`, `{arch}.expert_weights_norm`,
-  `{arch}.expert_weights_scale`, `{arch}.moe_latent_size`, plus standard
-  block/embedding/rope keys.
-- **Delta over infr today:**
-  - Layer roles are decoded from the same hparams: recurrent (Mamba2) iff
-    `n_head_kv == 0 && n_ff == 0`; attention iff `n_ff == 0 && n_head_kv != 0`;
-    FFN layer otherwise.
-  - **Mamba2 SSM is a new primitive**: conv1d over the fused `ssm_in` projection
-    (`d_in_proj = 2*d_inner + 2*n_group*d_state + n_ssm_head`), selective scan
-    with `ssm_a`/`ssm_d` per head, `ssm_dt` bias, grouped RMSNorm `ssm_norm`,
-    and `ssm_out`. Infr has `Op::Conv1dSilu` and `Op::DeltaNet` but no Mamba2
-    scan — a new `Op::Mamba2` (with state buffers in the recurrent state slots,
-    like DeltaNet) is required on CPU, Vulkan and Metal.
-  - Attention layers use optional `attn_output.bias` and GQA; FFN layers are
-    `ReluSquared` (already an `Activation` for `bitnet-b1.58`) dense MLPs or MoE
-    with sigmoid gating, an optional latent projection
-    (`ffn_latent_down`/`ffn_latent_up`, `moe_latent_size`) and a shared expert
-    (`ffn_up_shexp`/`ffn_down_shexp`, ReLU²), summed.
-  - MTP head in `nemotron_h_moe` is one dense-attention + MoE block; parked.
-- **Tokenizer:** verify `tokenizer.ggml.pre` on a real Nemotron-H header (if it
-  is `nemotron-3.5-embed`, the backlog note says it has Tekken's regex plus a
-  ZWNJ strip infr cannot do yet; port that pre-type with the slice). EOG markers
-  are unverified.
-- **Work:** register both arch strings; add `Op::Mamba2` (CPU reference plus
-  Vulkan/Metal seam parity and `Op::io()` completeness), the `is_recr` layer
-  role decoder, latent/shared MoE plumbing and ReLU² FFN path; synthetic state
-  tests for the Mamba2 scan against upstream llama.cpp; check the backlog
-  "Nemotron's llama.cpp Mamba-hybrid oracle is weak" note — use per-op reference
-  comparisons as the primary oracle where the full model's logits are
-  unreliable.
-- **Verification:** per-op Mamba2 parity against upstream CPU (and a reference
-  implementation of the same recurrence), synthetic/real-file CPU logit parity
-  vs upstream llama.cpp, CPU golden, GPU seam parity, tokenizer parity.
+  (scalar or array, falling back to `n_ff / n_used`),
+  `{arch}.expert_shared_feed_forward_length`, `{arch}.expert_shared_count`,
+  `{arch}.expert_weights_norm`, `{arch}.expert_weights_scale`,
+  `{arch}.moe_latent_size`, plus standard block/embedding/head/FFN keys.
+- **Landed (2026-12-29, CPU + synthetic `llama.cpp` parity):**
+  - Registered `NEMOTRON_H` (`"nemotron_h"`) and `NEMOTRON_H_MOE`
+    (`"nemotron_h_moe"`) in `crates/infr-llama/src/arch.rs` (`TRANSFORMER`,
+    `ALL`, `ffn_activation` → `Activation::ReluSquared`).
+  - Parsed and validated in
+    `crates/infr-llama/src/config/{parse,moe,refusals,dimensions,nemotron_h}.rs`:
+    per-layer role decoding (`Ffn` when `feed_forward_length > 0`, `Mamba2` when
+    `head_count_kv == 0`, `Attention` otherwise), NoPE GQA,
+    `layer_norm_rms_epsilon` fallback to `layer_norm_epsilon`, optional
+    per-layer `attn_output.bias` / `ssm_conv1d.bias` / `ffn_{up,down}.bias`,
+    sigmoid-gated MoE with `exp_probs_b.bias`, `moe_latent_size` + paired
+    `ffn_latent_down`/`ffn_latent_up`, ungated ReLU² shared expert
+    (`ffn_{up,down}_shexp`), and inline NextN/MTP block skipping.
+  - Added `Op::Mamba2`, `Op::ReluSquared`, `bias: Option<TensorId>` on
+    `Op::Conv1dSilu`, and `ungated: bool` / `router_ne: u32` on `Op::MoeFfn` in
+    `infr-core` + `infr-cpu`, with `op_hashes.rs` (`Scalar`, `Avx2`, `Avx512`,
+    `Avx512Vnni`) and CPU `Op::Mamba2` serial vs chunked state equivalence and
+    ablation unit tests (`recurrent_tests.rs`). Explicitly refused the new ops
+    and architectures on `infr-vulkan`, `infr-metal`, and
+    `refuse_unimplemented_arch_on` (CPU-only for now).
+  - Wired single-sublayer blocks, Mamba-2 graph emission (`mamba2.rs`:
+    `ssm_in` + `Conv1dSilu` + `Op::Mamba2` + SiLU `z`-gate + grouped RMSNorm via
+    `Op::QkNorm { weight: None }` + `Op::MulVec` + `ssm_out`), ReLU² dense FFN,
+    and latent/shared MoE into `crates/infr-llama/src/seam/`.
+  - Synthetic `llama.cpp` parity
+    (`crates/infr-llama/tests/synthetic_nemotron_h.rs`): CPU logits match
+    `llama.cpp` (`max |logit diff| 1.37e-6` at 1 token and `2.15e-6` at 7 tokens
+    for `nemotron_h`; `7.75e-7` at 1 token and `1.37e-6` at 7 tokens for
+    `nemotron_h_moe`), 11 planted ablations (`ssm_a`, `ssm_d`, `ssm_dt.bias`,
+    `ssm_conv1d.bias`, `ssm_norm.weight`, `attn_output.bias`, `ffn_up.bias`,
+    `ffn_down.bias`, `ffn_latent_up`, `ffn_down_shexp`, `exp_probs_b.bias`) move
+    logits, `Q8_0` chunked prefill `[5, 3, 2, 1]` matches token-by-token
+    bit-for-bit, and non-CPU loads are refused.
+- **Remaining open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre` +
+  EOG markers, `infr compare`), CPU golden, and GPU (`infr-vulkan` /
+  `infr-metal`) `Op::Mamba2`, `Op::ReluSquared`, conv bias, and latent/ungated
+  MoE kernel + seam parity.
 
 ### S8 — `kimi-k3` and `kimi-k31` (Moonshot Kimi-K3 / Kimi-K3.1 Pro)
 

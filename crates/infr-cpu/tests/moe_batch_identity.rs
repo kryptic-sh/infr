@@ -149,6 +149,8 @@ fn run(be: &CpuBackend, bank: &Bank, x: &[f32], rows: usize) -> Vec<f32> {
         down_exps: down,
         down_scale: None,
         fused_gate_up: bank.fused,
+        ungated: false,
+        router_ne: 0,
         dst,
         ne: ne as u32,
         n_expert: N_EXPERT as u32,

@@ -298,6 +298,11 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     let has_sinks = &stable.has_sinks;
     let has_disk_wqkv = &stable.has_disk_wqkv;
     let has_attn_gate = &stable.has_attn_gate;
+    let has_ssm_conv_bias = &stable.has_ssm_conv_bias;
+    let has_attn_out_bias = &stable.has_attn_out_bias;
+    let has_ffn_up_bias = &stable.has_ffn_up_bias;
+    let has_ffn_down_bias = &stable.has_ffn_down_bias;
+    let has_latent_moe = &stable.has_latent_moe;
     let fuse_gu = stable.fuse_gu;
     let shexp_wgu = stable.shexp_wgu;
     let fuse_qkv = stable.fuse_qkv;
@@ -329,6 +334,11 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
             has_sinks,
             has_disk_wqkv,
             has_attn_gate,
+            has_ssm_conv_bias,
+            has_attn_out_bias,
+            has_ffn_up_bias,
+            has_ffn_down_bias,
+            has_latent_moe,
             fuse_qkv,
             fuse_gu,
             shexp_wgu,
@@ -705,6 +715,38 @@ pub(super) fn session_stable(
                 .any(|t| t.name == format!("blk.{l}.attn_qkv.weight"))
         })
         .collect();
+    let tensor_present = |l: usize, role: &str| {
+        let name = format!("blk.{l}.{role}");
+        g.tensors().iter().any(|t| t.name == name)
+    };
+    let has_ssm_conv_bias: Vec<bool> = (0..c.n_layer)
+        .map(|l| c.is_mamba2_layer(l) && tensor_present(l, "ssm_conv1d.bias"))
+        .collect();
+    let has_attn_out_bias: Vec<bool> = (0..c.n_layer)
+        .map(|l| {
+            c.attn_output_bias
+                || (c.is_nemotron_attn_layer(l) && tensor_present(l, "attn_output.bias"))
+        })
+        .collect();
+    let has_ffn_up_bias: Vec<bool> = (0..c.n_layer)
+        .map(|l| {
+            c.nemotron_h
+                && c.is_nemotron_ffn_layer(l)
+                && c.moe.is_none()
+                && tensor_present(l, "ffn_up.bias")
+        })
+        .collect();
+    let has_ffn_down_bias: Vec<bool> = (0..c.n_layer)
+        .map(|l| {
+            c.nemotron_h
+                && c.is_nemotron_ffn_layer(l)
+                && c.moe.is_none()
+                && tensor_present(l, "ffn_down.bias")
+        })
+        .collect();
+    let has_latent_moe: Vec<bool> = (0..c.n_layer)
+        .map(|l| c.nemotron_h && c.is_moe_layer(l) && tensor_present(l, "ffn_latent_down.weight"))
+        .collect();
     // gemma4 per-layer output scale (`layer_output_scale.weight`, a single scalar multiplying the
     // layer output before the next layer). Read host-side; applied as an `Op::Scale`. diffusion-
     // gemma ships TWO per-layer scalars (encoder for the prompt, decoder for the canvas); the
@@ -883,7 +925,9 @@ pub(super) fn session_stable(
                 })
             } else {
                 moe_layers().all(|l| {
-                    let gate_up: &[&str] = if c.is_fused_exps_layer(l) {
+                    let gate_up: &[&str] = if c.nemotron_h {
+                        &["ffn_up_exps"]
+                    } else if c.is_fused_exps_layer(l) {
                         &["ffn_gate_up_exps"]
                     } else {
                         &["ffn_gate_exps", "ffn_up_exps"]
@@ -905,6 +949,11 @@ pub(super) fn session_stable(
         has_sinks,
         has_disk_wqkv,
         has_attn_gate,
+        has_ssm_conv_bias,
+        has_attn_out_bias,
+        has_ffn_up_bias,
+        has_ffn_down_bias,
+        has_latent_moe,
         out_scale,
         dec_out_scale,
         rope_freqs,

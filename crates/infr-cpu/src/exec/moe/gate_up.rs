@@ -31,6 +31,7 @@ impl CpuBackend {
             gdt,
             udt,
             fused_gate_up,
+            ungated,
             int8_ok,
             ..
         } = st;
@@ -41,7 +42,7 @@ impl CpuBackend {
         let emu_err = self.emu_err_mapper();
         let min_err = |op_idx: usize| self.min_err_mapper(op_idx);
         let g_kind = expert_acts_kind(gdt, ne, int8_ok);
-        let u_kind = if fused_gate_up {
+        let u_kind = if fused_gate_up || ungated {
             g_kind
         } else {
             expert_acts_kind(udt, ne, int8_ok)
@@ -81,18 +82,18 @@ impl CpuBackend {
             });
             let gu = moe_emu(op_idx, Part::ExpertsGateUp)?;
             g_corr = gu.min_corrections(gdt, ne, &v).map_err(min_err(op_idx))?;
-            if !fused_gate_up {
+            if !fused_gate_up && !ungated {
                 u_corr = gu.min_corrections(udt, ne, &v).map_err(min_err(op_idx))?;
             }
             let gate = gu.activations(gdt, ne, &v).map_err(emu_err)?;
-            let up = if fused_gate_up {
+            let up = if fused_gate_up || ungated {
                 None
             } else {
                 gu.activations(udt, ne, &v).map_err(emu_err)?
             };
             let up = match (&gate, up) {
                 (_, Some(u)) => Some(u),
-                (Some(_), None) if !fused_gate_up => Some(v.clone()),
+                (Some(_), None) if !fused_gate_up && !ungated => Some(v.clone()),
                 _ => None,
             };
             (gate.unwrap_or(v), up)
@@ -174,6 +175,7 @@ impl CpuBackend {
             gdt,
             udt,
             fused_gate_up,
+            ungated,
             moe_blocking,
             largest_first,
             tile,
@@ -214,7 +216,7 @@ impl CpuBackend {
         // thread.
         let gemm_tasks = |out_f: usize| moe::gemm_tasks(counts, out_f, largest_first);
         let mut gu_all = rc.for_overwrite(gu_off[buckets.len()]);
-        let mut up_all: Vec<f32> = if fused_gate_up {
+        let mut up_all: Vec<f32> = if fused_gate_up || ungated {
             Vec::new()
         } else {
             rc.for_overwrite(gu_off[buckets.len()])
@@ -260,7 +262,7 @@ impl CpuBackend {
                     dst,
                 ));
             });
-            if !fused_gate_up {
+            if !fused_gate_up && !ungated {
                 let ub = ub.expect("`bind_ffn` binds `up_exps` wherever the bank is split");
                 let u_blk = moe::stage_blocking::<CAPPED>(
                     self.tiling(),

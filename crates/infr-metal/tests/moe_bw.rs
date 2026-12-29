@@ -60,6 +60,8 @@ fn moe_layer_wall() {
             down_exps: down,
             down_scale: None,
             fused_gate_up: false,
+            ungated: false,
+            router_ne: 0,
             dst,
             ne: ne as u32,
             n_expert: n_expert as u32,

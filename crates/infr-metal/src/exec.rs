@@ -251,6 +251,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",
         Op::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
         Op::Silu { .. } => "Silu",
+        Op::ReluSquared { .. } => "ReluSquared",
         Op::PleGate { .. } => "PleGate",
         Op::CompressPool { .. } => "CompressPool",
         Op::GatedAct { .. } => "GatedAct",
@@ -280,6 +281,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::ShortConv { .. } => "ShortConv",
         Op::HeadGate { .. } => "HeadGate",
         Op::DeltaNet { .. } => "DeltaNet",
+        Op::Mamba2 { .. } => "Mamba2",
         Op::MoeSharedExpertAdd { .. } => "MoeSharedExpertAdd",
     }
 }
@@ -609,6 +611,8 @@ impl MetalBackend {
             | Op::HyperConnectMixIndep { .. }
             | Op::HyperConnectPostIndep { .. }
             | Op::Silu { .. }
+            | Op::ReluSquared { .. }
+            | Op::Mamba2 { .. }
             | Op::PleGate { .. }
             | Op::LightningIndexerCand { .. }
             | Op::Ssmax { .. } => Err(Error::Unsupported(format!(

@@ -2,7 +2,7 @@
 use super::{Declarer, Uploader, blk};
 use crate::seam::weights::{
     AttnW, DeltaW, Dsv4CompW, Dsv4CompressorW, Dsv4IndexerW, Dsv4W, Dsv41IxSrcW, Dsv41KvCompW,
-    Dsv41W, HcTriple, IndexerW, LayerHcW, MlaW, QsaIndexerW, ShortConvW,
+    Dsv41W, HcTriple, IndexerW, LayerHcW, Mamba2W, MlaW, QsaIndexerW, ShortConvW,
 };
 use anyhow::Result as AResult;
 use infr_core::WeightSource;
@@ -33,21 +33,24 @@ pub(super) fn upload_attn_projections(up: &mut Uploader<'_>, l: usize) -> AResul
 /// What the upload order puts after a layer's mixer weights: the attention mixer's q/k/v biases,
 /// q/k norms, output projection and head gate. It runs for every mixer, while [`declare_attn`]
 /// takes these only for the attention one, so its guards must be false for the others. The
-/// `qkv_bias` guard excludes no mixer and the `qk_norm` guard does not exclude V4.
+/// `qk_norm` guard does not exclude V4.
 pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
     let is_delta = c.is_delta_layer(l);
+    let is_mamba2 = c.is_mamba2_layer(l);
+    let is_nemotron_ffn = c.is_nemotron_ffn_layer(l);
     let is_sc = c.is_shortconv_layer(l);
     let is_mla = c.deepseek2 || c.hy_v4;
     let is_dsv4 = c.deepseek4;
-    // Qwen2/2.5 q/k/v projection biases (small f32 [out_f] vectors). Loaded AFTER the q/k/v
-    // weights so the upload order matches `declare_attn`.
-    if c.qkv_bias {
+    let is_attn = !is_delta && !is_sc && !is_mla && !is_dsv4 && !is_mamba2 && !is_nemotron_ffn;
+    // Qwen2/2.5/Nemotron-H q/k/v projection biases (small f32 [out_f] vectors). Loaded AFTER the
+    // q/k/v weights so the upload order matches `declare_attn`.
+    if c.qkv_bias && is_attn {
         up.wload_layer(l, "attn_q.bias")?;
         up.wload_layer(l, "attn_k.bias")?;
         up.wload_layer(l, "attn_v.bias")?;
     }
-    if c.qk_norm && !is_delta && !is_sc && !is_mla {
+    if c.qk_norm && !is_delta && !is_sc && !is_mla && !is_mamba2 && !is_nemotron_ffn {
         if up.cx.has_q_norm[l] {
             up.wload_layer(l, "attn_q_norm.weight")?;
         }
@@ -56,8 +59,9 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
         }
     }
     // V4's output projection is the low-rank `attn_output_a`/`_b` pair `upload_dsv4` loads; it has
-    // no single `attn_output` tensor, so it is excluded here alongside MLA and DeltaNet.
-    if !is_delta && !is_sc && !is_mla && !is_dsv4 {
+    // no single `attn_output` tensor, so it is excluded here alongside MLA, DeltaNet, Mamba-2,
+    // and Nemotron FFN-only layers.
+    if is_attn {
         up.wload_layer(l, "attn_output.weight")?;
     }
     if c.is_qwen4exp_attn_layer(l) {
@@ -74,9 +78,8 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
     if up.cx.has_attn_gate[l] {
         up.wload_layer(l, "attn_gate.weight")?;
     }
-    // gpt-oss: the attention sinks on every layer (its output bias is loaded by the shared
-    // `attn_output_bias` path above).
-    if c.attn_output_bias {
+    // gpt-oss / mistral3 / nemotron_h attention output bias, and gpt-oss / mimo2 sinks.
+    if up.cx.has_attn_out_bias[l] {
         up.wload_layer(l, "attn_output.bias")?;
     }
     if up.cx.has_sinks[l] {
@@ -125,9 +128,9 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
     });
     // LFM3's / step35's `attn_gate`, loaded right after `attn_output`.
     let head_gate = cx.has_attn_gate[l].then(|| d.wpush());
-    // The attention output bias (gpt-oss always, mistral3 when the file carries one), then
-    // gpt-oss's sinks, in upload order.
-    let out_bias = c.attn_output_bias.then(|| d.wpush());
+    // The attention output bias (gpt-oss always, mistral3 / nemotron_h when the file carries one),
+    // then gpt-oss's sinks, in upload order.
+    let out_bias = cx.has_attn_out_bias[l].then(|| d.wpush());
     let sinks = cx.has_sinks[l].then(|| d.wpush());
     AttnW {
         wq,
@@ -607,5 +610,37 @@ pub(super) fn declare_short_conv(d: &mut Declarer<'_>) -> ShortConvW {
         in_proj: d.wpush(),
         conv: d.wpush(),
         out_proj: d.wpush(),
+    }
+}
+
+/// `nemotron_h` / `nemotron_h_moe` Mamba-2 selective state-space mixer weights.
+pub(super) fn upload_mamba2(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    up.wload_layer(l, "ssm_in.weight")?;
+    up.wload_layer(l, "ssm_conv1d.weight")?;
+    if up.cx.has_ssm_conv_bias[l] {
+        up.wload_layer(l, "ssm_conv1d.bias")?;
+    }
+    for name in [
+        "ssm_dt.bias",
+        "ssm_a",
+        "ssm_d",
+        "ssm_norm.weight",
+        "ssm_out.weight",
+    ] {
+        up.wload_layer(l, name)?;
+    }
+    Ok(())
+}
+
+pub(super) fn declare_mamba2(d: &mut Declarer<'_>, l: usize) -> Mamba2W {
+    Mamba2W {
+        ssm_in: d.wpush(),
+        conv1d: d.wpush(),
+        conv1d_b: d.cx.has_ssm_conv_bias[l].then(|| d.wpush()),
+        dt_bias: d.wpush(),
+        ssm_a: d.wpush(),
+        ssm_d: d.wpush(),
+        ssm_norm: d.wpush(),
+        out: d.wpush(),
     }
 }

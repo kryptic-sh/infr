@@ -31,6 +31,16 @@ pub struct SessionStable {
     pub(super) has_disk_wqkv: Vec<bool>,
     /// Per-layer presence of `attn_gate.weight` (LFM3 attention layers; optional on `step35`).
     pub(super) has_attn_gate: Vec<bool>,
+    /// Per-layer presence of `attn_output.bias` (`gpt-oss`, `mistral3`, optional per attention
+    /// layer on `nemotron_h`).
+    pub(super) has_attn_out_bias: Vec<bool>,
+    /// Per-layer presence of `ssm_conv1d.bias` (optional on `nemotron_h` Mamba-2 layers).
+    pub(super) has_ssm_conv_bias: Vec<bool>,
+    /// Per-layer presence of `ffn_up.bias` / `ffn_down.bias` (optional on `nemotron_h` dense FFN).
+    pub(super) has_ffn_up_bias: Vec<bool>,
+    pub(super) has_ffn_down_bias: Vec<bool>,
+    /// Per-layer presence of `ffn_latent_down.weight` & `ffn_latent_up.weight` (`nemotron_h_moe`).
+    pub(super) has_latent_moe: Vec<bool>,
     /// gemma4 per-layer output scalar (`layer_output_scale` / `enc_layer_output_scale`), dequanted.
     pub(super) out_scale: Vec<Option<f32>>,
     /// diffusion-gemma DECODER per-layer output scalar (`layer_output_scale`), dequanted.

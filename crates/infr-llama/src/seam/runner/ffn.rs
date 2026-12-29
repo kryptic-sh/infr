@@ -24,6 +24,7 @@ pub(super) struct FfnCtx<'a> {
     pub(super) router_tmp: TensorId,
     pub(super) moe_in: TensorId,
     pub(super) moe_out: TensorId,
+    pub(super) moe_latent: Option<TensorId>,
     pub(super) shexp_gate: TensorId,
     pub(super) tok_ids: Option<TensorId>,
     pub(super) route_ask: Option<RouteAsk>,
@@ -53,8 +54,11 @@ pub(super) fn emit_ffn(
         _ => hn,
     };
     match f.lw.ffn {
-        FfnW::DenseFused { .. } | FfnW::Dense { .. } => emit_dense(g, cx, f, ffn_x, lin),
-        FfnW::Moe { .. } => emit_moe(g, cx, f, route_h),
+        FfnW::None => {}
+        FfnW::DenseFused { .. } | FfnW::Dense { .. } | FfnW::DenseReluSquared { .. } => {
+            emit_dense(g, cx, f, ffn_x, lin)
+        }
+        FfnW::Moe { .. } => emit_moe(g, cx, f, lin, route_h),
         FfnW::DiffusionMoe { .. } => emit_diffusion_moe(g, cx, f, route_h),
     }
 }
@@ -175,12 +179,50 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
             let down_in = down_x(g);
             lin(g, down_in, wdown, sub, batch, nff_l, ne);
         }
+        FfnW::DenseReluSquared {
+            wup,
+            wdown,
+            up_b,
+            down_b,
+        } => {
+            lin(g, ffn_x, wup, ubuf, batch, ne, nff_l);
+            if let Some(bias) = up_b {
+                g.push(Op::AddBias {
+                    x: ubuf,
+                    bias,
+                    dst: ubuf,
+                    rows: batch as u32,
+                    n: nff_l as u32,
+                });
+            }
+            g.push(Op::ReluSquared {
+                x: ubuf,
+                dst: actbuf,
+                n: (batch * nff_l) as u32,
+            });
+            lin(g, actbuf, wdown, sub, batch, nff_l, ne);
+            if let Some(bias) = down_b {
+                g.push(Op::AddBias {
+                    x: sub,
+                    bias,
+                    dst: sub,
+                    rows: batch as u32,
+                    n: ne as u32,
+                });
+            }
+        }
         _ => unreachable!("the other FFNs have their own emit"),
     }
 }
 
 /// The routed expert bank and, where the layer has one, its shared expert.
-fn emit_moe(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, route_h: &mut Vec<RouteHandles>) {
+fn emit_moe(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    f: &FfnCtx<'_>,
+    lin: &Lin<'_>,
+    route_h: &mut Vec<RouteHandles>,
+) {
     let MixerCtx {
         c,
         batch,
@@ -197,7 +239,9 @@ fn emit_moe(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, route_h: &mut Vec<
         ubuf,
         actbuf,
         d_out,
+        moe_in,
         moe_out,
+        moe_latent,
         shexp_gate,
         tok_ids,
         route_ask,
@@ -210,7 +254,10 @@ fn emit_moe(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, route_h: &mut Vec<
         gate_exps,
         up_exps,
         fused_gate_up,
+        ungated,
         down_exps,
+        latent_down,
+        latent_up,
         exp_probs_b,
         tid2eid,
         shexp,
@@ -220,10 +267,14 @@ fn emit_moe(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, route_h: &mut Vec<
         unreachable!("the other FFNs have their own emit")
     };
     let mc = c.moe.expect("moe layer without MoeConfig");
-    // With a shared expert, the routed branch lands in `moe_out` and
-    // `Op::MoeSharedExpertAdd` combines it into `sub` below; with none (qwen3moe)
-    // it writes `sub` directly, unchanged from before this arm grew a `shexp` field.
-    let moe_dst = if shexp.is_some() { moe_out } else { sub };
+    let moe_ne = c.moe_n_embd();
+    // With a shared expert or latent up-projection, the routed branch lands in `moe_out`
+    // rather than writing `sub` directly.
+    let moe_dst = if shexp.is_some() || latent_up.is_some() {
+        moe_out
+    } else {
+        sub
+    };
     // DeepSeek V4 hash routing: this layer's experts are the token's row of
     // `ffn_gate_tid2eid`, not the router's top-k. `Op::GatherI32` reads that row
     // out of the I32 table by TOKEN ID — llama.cpp's
@@ -272,22 +323,31 @@ fn emit_moe(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, route_h: &mut Vec<
             (mc.n_expert_groups, mc.n_expert_groups_used),
         ),
     };
+    let moe_in_x = if let Some(ld) = latent_down {
+        let lat = moe_latent.expect("latent MoE declares moe_latent scratch");
+        lin(g, hn, ld, lat, batch, ne, moe_ne);
+        lat
+    } else {
+        hn
+    };
     g.push(Op::MoeFfn {
-        x: hn,
-        router_x: hn, // qwen3moe/qwen35moe: router reads the SAME normed input as the experts
+        x: moe_in_x,
+        router_x: hn, // router always reads the full `n_embd` normed input
         router,
         gate_exps,
         up_exps,
         down_exps,
         down_scale: None,
         fused_gate_up,
+        ungated,
+        router_ne: if latent_down.is_some() { ne as u32 } else { 0 },
         dst: moe_dst,
-        ne: ne as u32,
+        ne: moe_ne as u32,
         n_expert: mc.n_expert as u32,
         n_used: mc.n_used as u32,
         n_ff_exp: mc.n_ff_exp as u32,
         scale: mc.scale,
-        act, // qwen3moe/qwen35moe/llama4: SwiGLU (act == Silu)
+        act, // qwen3moe/qwen35moe/llama4: SwiGLU (act == Silu); nemotron_h_moe: ReluSquared
         gating: mc.gating,
         norm_w: mc.norm_w,
         weight_before: mc.weight_before,
@@ -307,6 +367,13 @@ fn emit_moe(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, route_h: &mut Vec<
         // is the router's own top-k.
         expert_ids,
     });
+    let routed_out = if let Some(lu) = latent_up {
+        let proj_dst = if shexp.is_some() { moe_in } else { sub };
+        lin(g, moe_dst, lu, proj_dst, batch, moe_ne, ne);
+        proj_dst
+    } else {
+        moe_dst
+    };
     if let Some(shexp) = shexp {
         // Shared expert (qwen35moe / llama4): a dense SwiGLU FFN on the SAME input
         // (`hn`) as the routed bank, summed with the routed output. Width is
@@ -318,6 +385,7 @@ fn emit_moe(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, route_h: &mut Vec<
         let sff = c.shexp_ff as u32;
         let gate_inp = match shexp {
             MoeSharedW::Fused { gate_inp, .. } | MoeSharedW::Split { gate_inp, .. } => gate_inp,
+            MoeSharedW::Ungated { .. } => None,
         };
         // qwen35moe only: per-token sigmoid gate logit (`Op::Linear` out_f=1).
         // llama4's shared expert has no gate — it's summed in plain (`gate: None`).
@@ -391,6 +459,23 @@ fn emit_moe(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, route_h: &mut Vec<
                 });
                 wdown
             }
+            MoeSharedW::Ungated { wup, wdown } => {
+                g.push(Op::Linear {
+                    x: hn,
+                    weight: wup,
+                    dst: ubuf,
+                    m: batch as u32,
+                    in_f: ne as u32,
+                    out_f: sff,
+                    w_off: 0,
+                });
+                g.push(Op::ReluSquared {
+                    x: ubuf,
+                    dst: actbuf,
+                    n: batch as u32 * sff,
+                });
+                wdown
+            }
         };
         g.push(Op::Linear {
             x: actbuf,
@@ -401,9 +486,9 @@ fn emit_moe(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, route_h: &mut Vec<
             out_f: ne as u32,
             w_off: 0,
         });
-        // qwen35moe: `moe_out + sigmoid(gate) · shexp`; llama4: plain `moe_out + shexp`.
+        // qwen35moe: `moe_out + sigmoid(gate) · shexp`; llama4 / nemotron_h_moe: plain `routed_out + shexp`.
         g.push(Op::MoeSharedExpertAdd {
-            moe: moe_out,
+            moe: routed_out,
             shexp: d_out,
             gate: gate_inp.map(|_| shexp_gate),
             dst: sub,
@@ -576,6 +661,8 @@ fn emit_diffusion_moe(
         down_exps,
         down_scale: Some(down_scale),
         fused_gate_up: true,
+        ungated: false,
+        router_ne: 0,
         dst: moe_out,
         ne: ne as u32,
         n_expert: mc.n_expert as u32,

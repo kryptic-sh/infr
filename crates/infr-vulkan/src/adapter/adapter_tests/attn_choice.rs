@@ -1598,3 +1598,68 @@ fn hd256_prefill_dispatches_flash_only_while_attn_flash_hd256_is_on() {
         );
     }
 }
+
+/// A `cap_short` or `ring_past` prefill with `rows >= SPLIT_K_END_ROWS` and `64 < span <= 512`
+/// (e.g. an SWA layer on a tight `< 256`-row cache) must fall back to adaptive split-K
+/// (`chunk = 64`, `Tier::SplitK`) rather than forcing `chunk = 512`, which would fail
+/// `span > chunk` and drop into the scalar `attn_kv` fallback.
+#[test]
+fn cap_short_shallow_swa_prefill_takes_split_k_not_scalar() {
+    use infr_core::AttnMask;
+    use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
+    use infr_core::config::VulkanCfg;
+    use lower::attention::AttnCall;
+    use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
+
+    let (rows, kv_len, nh, nkv, hd, cap) = (71usize, 71usize, 4usize, 2usize, 128usize, 128usize);
+    let caps = Capabilities {
+        coopmat_f16: Some(COOPMAT_TILE_16),
+        compute_units: 64,
+        max_shared_memory_bytes: 64 * 1024,
+        ..Default::default()
+    };
+    let vk = VulkanCfg::default();
+    let tuning = crate::tuning::tests::fixture_tuning("unknown");
+    let env = AttnRouteEnv {
+        caps: &caps,
+        vk: &vk,
+        kv_inline_decode: false,
+        tuning: &tuning,
+        max_shared: 64 * 1024,
+    };
+    let mut g = Graph::new();
+    let q = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F16));
+    let kc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
+    let dst = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+    let scale = 1.0 / (hd as f32).sqrt();
+    let mask = AttnMask::SlidingWindow(96);
+    let call = AttnCall {
+        q: &q,
+        k_cache: &kc,
+        v_cache: &vc,
+        dst: &dst,
+        rows,
+        kv_len,
+        nh,
+        nkv,
+        hd,
+        pos: 0,
+        scale: &scale,
+        mask: &mask,
+        k_q8: false,
+        v_q8: false,
+        cap: cap * nkv * hd,
+        att_cap_rows: cap,
+        fuse_q8: false,
+        sinks: None,
+    };
+    let route = static_route_with(env, &g, &call);
+    match route.tier {
+        Tier::SplitK(split) => {
+            assert_eq!(split.chunk, 64);
+            assert_eq!(split.span, 71);
+        }
+        _ => panic!("cap_short SWA prefill at 71 tokens must take Tier::SplitK, not Scalar"),
+    }
+}

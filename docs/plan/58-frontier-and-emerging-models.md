@@ -1,11 +1,10 @@
 # 58 — Frontier and emerging model families
 
-**Status:** in progress (2026-12-29): S1 (`seed_oss`), S4 (`mimo2`), and S8
-(`kimi-k3`, `kimi-k31`) CPU + synthetic `llama.cpp` parity done (GPU/real-file
-open); S5 (`step35`), S6 (`qwen3next`), S7 (`nemotron_h`, `nemotron_h_moe`), S9
-(`glm5-next`), and S10 (`deepseek41`) CPU, Vulkan, and synthetic parity done
-(Metal/real-file open); S2 (`gpt-oss`) runs with resident experts on one device
-(S2a, S2d, S2b in part).
+**Status:** in progress (2026-12-29): S1 (`seed_oss`), S4 (`mimo2`), S5
+(`step35`), S6 (`qwen3next`), S7 (`nemotron_h`, `nemotron_h_moe`), S8
+(`kimi-k3`, `kimi-k31`), S9 (`glm5-next`), and S10 (`deepseek41`) CPU, Vulkan,
+and synthetic parity done (Metal/real-file open); S2 (`gpt-oss`) runs with
+resident experts on one device (S2a, S2d, S2b in part).
 
 ## Goal
 
@@ -76,7 +75,7 @@ architectures:
 
 ## Ordered slices
 
-### S1 — `seed_oss` (ByteDance Seed-OSS-36B) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
+### S1 — `seed_oss` (ByteDance Seed-OSS-36B) — CPU, Vulkan, and synthetic parity done 2026-12-29, Metal/real-file open
 
 Smallest delta in this plan: a standard dense `llama`-style GQA transformer in
 upstream llama.cpp's `seed-oss.cpp` (140 lines), mapped to
@@ -102,11 +101,15 @@ in `conversion/olmo.py` keeping HF Q/K order.
     synthetic harness in `crates/infr-llama/tests/synthetic_seed_oss.rs`: CPU
     logits match llama.cpp at prompt lengths 1 and 7, tied and untied
     `output.weight` and optional Q/K/V biases match an analytical reference,
-    planted `post_attention_norm.weight` changes move logits, and chunked Q8_0
-    prefill matches token-by-token.
+    post-attention RMSNorm, and `Q8_0` chunked prefill matches token-by-token;
+    `synthetic_seed_oss_vulkan_matches_cpu` passes on `Vulkan0` with
+    `INFR_PROF_OPS=1` across `f32` (1-tok `4.17e-7`, 7-tok `4.53e-4`,
+    prefill+4-decode `8.23e-4`, `rel 3.35e-4`) and `Q8_0` (`f32-act` vs
+    `CpuReference` `6.61e-3`, `rel 2.11e-3`), exercising `rope_f16`,
+    `rope_f16_bda`, `rope_f16_strided`, `rope_f16_strided_bda`,
+    `silu_mul_fused`, and `attn_kv_bda` with record-once decode replay.
 - **Open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre`), CPU golden,
-  GPU seam parity (`synthetic_seed_oss_vulkan_matches_cpu` and real-file seam),
-  and `infr compare` on a local quant.
+  real-file Vulkan seam, Metal seam parity, and `infr compare` on a local quant.
 
 ### S2 — `gpt-oss` (OpenAI gpt-oss-20b / gpt-oss-120b)
 
@@ -232,7 +235,7 @@ router bias and plain summed shared expert that GLM-4.5 uses are carried by the
 `glm5-next` slice (S9) as the shared post-norm MoE skeleton; no `glm4moe` arch
 is registered. Do not start S3 without an owner decision reversing the decline.
 
-### S4 — `mimo2` (Xiaomi MiMo-V2-Flash) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
+### S4 — `mimo2` (Xiaomi MiMo-V2-Flash) — CPU, Vulkan, and synthetic parity done 2026-12-29, real-file open
 
 Upstream llama.cpp's `mimo2.cpp` (375 lines): a 48-layer MoE with alternating
 SWA/full attention, optional fused QKV, and an MTP head.
@@ -270,10 +273,26 @@ SWA/full attention, optional fused QKV, and an MTP head.
     ablations prove SWA, `attn_sinks`, `exp_probs_b.bias`, `value_scale`, and
     `rope.freq_base_swa` move logits; Q8_0 chunked prefill `[5, 3, 2, 1]`
     matches token-by-token.
+  - Fixed `cap_short` SWA split-K chunk routing in
+    `crates/infr-vulkan/src/adapter/lower/attention/route.rs` (`split_chunk`:
+    only take `split_k_fixed_chunk` when `nonfa_too_big || span > 512` so
+    shallow `64 < span <= 512` SWA prefill falls through to `adaptive_chunk`
+    instead of scalar `attn_kv`; regression unit test
+    `cap_short_shallow_swa_prefill_takes_split_k_not_scalar` in
+    `attn_choice.rs`).
+  - Synthetic Vulkan-vs-CPU parity (`synthetic_mimo2_vulkan_matches_cpu` on
+    `Vulkan0` with `INFR_PROF_OPS=1`) passes across `f32` (1-tok `8.05e-4`,
+    11-tok & 4-decode `1.85e-3`, `rel 6.85e-4`), `Q8_0` (`f32-act` vs
+    `CpuReference` `1.29e-2`, `rel 4.93e-3`), and an `HD=128`, `WINDOW=192`,
+    256-token prefill + 4-decode fast `attn_sinks` suite across both `kv=f16`
+    (`1.48e-2`, `rel 3.79e-3`) and `kv=q8_0` (`1.23e-1`, `rel 3.11e-2`) with
+    bit-identical decode replay (`0.0`) and **zero** scalar `attn_kv*` fallback
+    (`attn_flash_sg`, `attn_flash_combine_sinks`, `attn_qk_warp`,
+    `attn_softmax_sinks`, `attn_pv_warp`, `attn_partial_bda`,
+    `attn_combine_sinks`, `attn_decode`, `attn_decode_swa`,
+    `attn_partial_dynac_q8_bda`, and `attn_combine_live_sinks`).
 - **Open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre`, EOG), CPU
-  golden, GPU seam parity on SWA and full layers
-  (`synthetic_mimo2_vulkan_matches_cpu` and real-file seam), and `infr compare`
-  on a local quant.
+  golden, real-file GPU seam, and `infr compare` on a local quant.
 
 ### S5 — `step35` (StepFun Step-3.5-Flash) — CPU, Vulkan, and synthetic parity done 2026-12-29, Metal/real-file open
 

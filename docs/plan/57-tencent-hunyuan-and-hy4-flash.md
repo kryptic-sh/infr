@@ -114,9 +114,9 @@ Already tracked elsewhere:
 
 | Track | Slice | Arch / models                                          | Upstream builder                                               | Core delta over infr today                                                                                                                                                                  |
 | ----- | ----- | ------------------------------------------------------ | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | S1    | `hunyuan-dense` (0.5B/1.8B/4B/7B, Hy-MT1.5/2/3-7B)     | `src/models/hunyuan-dense.cpp` + `hunyuan-vl.cpp`              | Post-rope Q/K RMSNorm on GQA + SwiGLU; tokenizer/EOG verification                                                                                                                           |
-| 1     | S1    | `hunyuan-moe` (Hunyuan-A13B)                           | `src/models/hunyuan-moe.cpp`                                   | Same attention; routed MoE + ungated always-active shared FFN summed in parallel                                                                                                            |
-| 1     | S2    | `hy_v3` (Hy3 / Hy-MT3 30B-A3B cohort)                  | `src/models/hy-v3.cpp`                                         | Pre-rope Q/K RMSNorm, sigmoid router + selection bias, fused gate/up experts, dense lead blocks, NextN (**CPU + synthetic parity done; real GGUF & GPU open**)                              |
+| 1     | S1    | `hunyuan-dense` (0.5B/1.8B/4B/7B, Hy-MT1.5/2/3-7B)     | `src/models/hunyuan-dense.cpp` + `hunyuan-vl.cpp`              | Post-rope Q/K RMSNorm on GQA + SwiGLU; tokenizer/EOG verification (**CPU + Vulkan synthetic parity done; real GGUF & Metal open**)                                                          |
+| 1     | S1    | `hunyuan-moe` (Hunyuan-A13B)                           | `src/models/hunyuan-moe.cpp`                                   | Same attention; routed MoE + ungated always-active shared FFN summed in parallel (**CPU + Vulkan synthetic parity done; real GGUF open**)                                                   |
+| 1     | S2    | `hy_v3` (Hy3 / Hy-MT3 30B-A3B cohort)                  | `src/models/hy-v3.cpp`                                         | Pre-rope Q/K RMSNorm, sigmoid router + selection bias, fused gate/up experts, dense lead blocks, NextN (**CPU + Vulkan synthetic parity done; real GGUF open**)                             |
 | 2     | S3    | `hy_v4` (Hy4 / Hy4-preview)                            | `src/models/hy-v4.cpp`                                         | iHC (no comb), gated MLA + sinks, NORM RoPE, optional DSA indexer with full/shared layers, shared-expert MoE + clamp (**CPU + Vulkan synthetic parity done; real GGUF & Metal open**)       |
 | 2     | S4    | `hy_v4_flash` text core (Hy4-Flash / Hy4.1-Flash)      | `src/models/hy-v4-flash.cpp`                                   | Hybrid SWA + sparse MLA, sandwich norms, LatentMoE, M-RoPE/IMROPE reorder (**CPU + Vulkan synthetic parity done; real GGUF & Metal open**)                                                  |
 | 2     | S5    | `hy_v4_flash` pooled sparse indexer                    | `src/models/hy-v4-flash.cpp`, `llama-kv-cache-dsa.cpp`         | `IndexPool`: packed value/gate cache, pool softmax/APE, pooled-key norm+rope, top-k over pools + own pool + tail cells (**CPU + Vulkan synthetic parity done; real GGUF & Metal open**)     |
@@ -187,14 +187,19 @@ plus a MoE FFN.
   prompt, CPU golden (capture, read the text, then lock), strict token-identical
   GPU seam test for `hunyuan-dense` and loose top-k/cosine seam test for
   `hunyuan-moe` on Vulkan, and Metal CI parity.
-- **Status (2026-12-28):** CPU implementation and synthetic `llama.cpp` parity
-  done for `hunyuan-dense` and `hunyuan-moe` (config/tensor validation in
+- **Status (2026-12-29):** CPU and Vulkan synthetic parity done for
+  `hunyuan-dense` and `hunyuan-moe` (config/tensor validation in
   `crates/infr-llama/src/config/hunyuan.rs`, post-RoPE per-head Q/K RMSNorm and
   ungated shared FFN parallel sum in `seam/runner/`, EOG marker checks in
-  `eog.rs`, and `synthetic_hunyuan.rs` passing at prompt lengths 1 and 7 with
+  `eog.rs`, `synthetic_hunyuan.rs` CPU parity at prompt lengths 1 and 7 with
   post-RoPE QK-norm and shared-expert ablations and chunked/token-by-token bit
-  identity); real-GGUF dumps/goldens and Vulkan/Metal GPU seam checks remain
-  open.
+  identity, plus `synthetic_hunyuan_dense_vulkan_matches_cpu` and
+  `synthetic_hunyuan_moe_vulkan_matches_cpu` on `Vulkan0` with
+  `INFR_PROF_OPS=1`: `hunyuan-dense` 1-tok `7.15e-7`, 7-tok & 4-decode `1.49e-3`
+  (`rel 3.39e-4`); `hunyuan-moe` `f32` `1.05e-3` (`rel 2.75e-4`) and `Q8_0`
+  `3.00e-3` (`rel 6.82e-4`), exercising `rope_f16_l2norm_bda`, `rmsnorm_f16`,
+  `moe_topk`, `native_idm_q8_0`, and `moe_shared_expert_add`); real-GGUF
+  dumps/goldens and Metal checks (`hunyuan-dense`) remain open.
 
 ### S2 — `hy_v3` (Hy3 / Hy-MT3 30B-A3B cohort)
 
@@ -242,16 +247,20 @@ classifies it as `hy_v3` (`src/models/hy-v3.cpp`, 48-layer type switch), not
     (upstream splits trunk and head; infr's MTP is parked) — refuse a
     `n_layer_nextn > 0` run with `INFR_MTP=1` unless/until S7 unparkes the
     driver; single-token logits must be identical to upstream's trunk.
-- **Status (2026-12-29):** CPU trunk execution + synthetic `llama.cpp` parity
-  landed (`hy_v3.rs` config/tensor parser, `Op::QkNormRope`, leading dense
-  blocks, sigmoid MoE + `exp_probs_b` bias, fused `ffn_gate_up_exps` and split
-  expert banks, ungated shared expert, NextN block skip; synthetic CPU logits
-  match `llama.cpp` within `2.4e-6` and chunked prefill matches token-by-token
-  bit-for-bit). Real `hy_v3` GGUF dump, tokenizer/EOG verification, CPU golden,
-  Vulkan seam test, and Metal CI parity remain open.
+- **Status (2026-12-29):** CPU trunk execution + Vulkan synthetic parity landed
+  (`hy_v3.rs` config/tensor parser, `Op::QkNormRope`, leading dense blocks,
+  sigmoid MoE + `exp_probs_b` bias, fused `ffn_gate_up_exps` and split expert
+  banks, ungated shared expert, NextN block skip; synthetic CPU logits match
+  `llama.cpp` within `2.4e-6` and chunked prefill matches token-by-token
+  bit-for-bit; `synthetic_hy_v3_vulkan_matches_cpu` passes on `Vulkan0` with
+  `INFR_PROF_OPS=1` across `f32-fused` (`8.45e-4`, `rel 1.90e-4`), `f32-split`
+  (`8.45e-4`, `rel 1.90e-4`), and `Q8_0-fused` (`2.96e-3`, `rel 6.63e-4`),
+  exercising `qk_norm_rope`, `qk_norm_rope_bda`, `moe_topk`, `native_idm_q8_0`,
+  `moe_shared_expert_add`, and decode replay). Real `hy_v3` GGUF dump,
+  tokenizer/EOG verification, CPU golden, and real-file GPU seam remain open.
 - **Verification:** CPU logit parity vs upstream (synthetic done, real GGUF
-  open), CPU golden (open), loose MoE GPU seam test on Vulkan (open), Metal CI
-  build and parity (open).
+  open), CPU golden (open), synthetic GPU parity on Vulkan (done; real-file
+  open).
 
 ## Track 2 — Hy4 and Hy4-Flash text core
 

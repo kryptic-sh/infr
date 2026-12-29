@@ -3,9 +3,10 @@
 **Status:** in progress (2026-12-29): S1 (`mistral4`) code written, checked on
 synthetic files only; S2 (`mistral3`) checked on the CPU, its GPU checks open;
 S3 (`kimi-k2`) tokenizer and EOG done (synthetic + `llama.cpp` probe; real GGUF
-unchecked); S4 (`minimax-m2`) and S5 (`glm-dsa`) CPU + synthetic parity done
-(real GGUFs and GPU checks open); S6a (`minimax-m3`) and S6b (`kimi-linear`)
-CPU + Vulkan synthetic parity done (real GGUFs and Metal checks open).
+unchecked); S4 (`minimax-m2`) and S5 (`glm-dsa`) CPU + Vulkan synthetic parity
+done (real GGUFs, CPU goldens, and Metal checks open); S6a (`minimax-m3`) and
+S6b (`kimi-linear`) CPU + Vulkan synthetic parity done (real GGUFs and Metal
+checks open).
 
 ## Goal
 
@@ -174,7 +175,7 @@ new model builder is needed.
 - **Still unchecked:** token IDs and metadata on a real Kimi-K2 / Kimi-K2.5 GGUF
   (none in the local cache).
 
-### S4 — `minimax-m2` (MiniMax M2) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
+### S4 — `minimax-m2` (MiniMax M2) — CPU, Vulkan, and synthetic parity done 2026-12-29, real-file open
 
 Compact builder in `ref/llama.cpp` (`src/models/minimax-m2.cpp`, 157 lines): GQA
 with full-projection QK-norm (applied across flat Q `[n_head * head_dim]` and
@@ -205,12 +206,17 @@ NEOX RoPE (`rope.dimension_count < head_dim`), and a routed-only MoE FFN
     (`tests/fixtures/synthetic_minimax_m2_llama_cpp.txt`, max |diff| `8.94e-7`)
     and an analytical unpermuted f32 reference (`2.15e-6`, plus QKV-bias parity
     and chunked prefill row identity).
+  - Synthetic Vulkan-vs-CPU parity (`synthetic_minimax_m2_vulkan_matches_cpu` on
+    `Vulkan0` with `INFR_PROF_OPS=1`) passes across prefill and 4-step forced
+    decode for `f32` (prefill `3.95e-4`, prefill+4-decode `5.21e-4`,
+    `rel 1.26e-4`) and `Q8_0` (prefill+4-decode `1.24e-3`, `rel 2.73e-4`),
+    dispatching `moe_topk`, `native_idm_q8_0`, `rope_f16`, `rope_f16_bda`,
+    `attn_kv_bda`, `moe_accumulate_res`, and `store_f16_bda` (with record-once
+    decode replay active).
 - **Still open:** real MiniMax M2 GGUF metadata/logits verification (none in
-  local cache), CPU golden, Vulkan GPU seam parity
-  (`synthetic_minimax_m2_vulkan_matches_cpu` and real-file seam),
-  `INFR_PROF_OPS=1` dispatch check, and `infr compare` spot-check.
+  local cache), CPU golden, real-file GPU seam, and `infr compare` spot-check.
 
-### S5 — `glm-dsa` (GLM-5 / GLM-5.2) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
+### S5 — `glm-dsa` (GLM-5 / GLM-5.2) — CPU, Vulkan, and synthetic parity done 2026-12-29, real-file open
 
 MLA + DeepSeek Sparse Attention (DSA) lightning indexer + shared-expert MoE
 (`ref/llama.cpp/src/models/glm-dsa.cpp`, 710 lines). Shares core machinery with
@@ -243,10 +249,17 @@ optional MTP tensors (ignored while MTP is parked).
     max |diff| `<= 1.49e-6`), analytical f32 forward (`<= 1.55e-6`), chunked
     prefill row identity, NextN skipping, and planted indexer/shared-expert
     ablations.
+  - Synthetic Vulkan-vs-CPU parity (`glm_dsa_vulkan_matches_cpu` on `Vulkan0`
+    with `INFR_PROF_OPS=1`) passes across prefill (1 and 7 tokens) and 4-step
+    forced decode for full-indexer and shared-indexer configs in both `f32` and
+    `Q8_0` (`<= 1.37e-6` `full-f32`, `<= 1.19e-6` `shared-f32`, `<= 1.33e-6`
+    `full-q8`, `<= 3.52e-6` `shared-q8`), exercising `mla_sg_ff_bias`,
+    `mla_kv_norm_rope_write_ff`, `lightning_indexer`, `lightning_indexer_mask`,
+    `topk_mask`, `layernorm`, `rope_ff`, `moe_shared_expert_add`, and
+    `moe_accumulate`.
 - **Still open:** real GLM-5 / GLM-5.2 GGUF metadata/logits verification (none
-  in local cache), CPU golden, Vulkan GPU seam parity
-  (`glm_dsa_vulkan_matches_cpu` and real-file seam), `INFR_PROF_OPS=1` dispatch
-  check, Metal CI build/parity, and `infr compare` spot-check.
+  in local cache), CPU golden, real-file Vulkan seam, Metal CI build/parity, and
+  `infr compare` spot-check.
 
 ### S6 — `minimax-m3` (MiniMax M3) and `kimi-linear` (Kimi-Linear-48B-A3B)
 

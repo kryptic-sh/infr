@@ -790,15 +790,20 @@ fn split_chunk(
         canvas_chunk(kv_len, env.tuning.canvas_chunks)
     } else if batched_attn {
         ATTN_MROWS_CHUNK
-    } else if split_k_fixed_chunk(rows, ring_past, cap_short, nonfa_too_big) {
+    } else if split_k_fixed_chunk(rows, ring_past, cap_short, nonfa_too_big)
+        && (nonfa_too_big || span > 512)
+    {
         // Large-rows ring/capacity-limited prefill, or one whose non-FA score tile is
         // too big to bind: the pm/pl/pacc partials are [rows, nh, n_chunks, hd] — the
         // ordinary ~32-chunk policy would balloon them (1024 rows x 32 chunks x hd 256
         // ≈ 1 GB), and the span is already bounded (window + rows for a ring, kv_len
         // itself otherwise), so a few big chunks keep the scratch ~100s of MB with
-        // plenty of workgroups (nh * n_chunks * rows). A non-FA-refused chunk is deep
-        // enough that 512 can overflow the partials' binding: it takes the smallest
-        // larger chunk that fits.
+        // plenty of workgroups (nh * n_chunks * rows). When `span <= 512` (e.g. an SWA
+        // layer on a tight `cap < 256` context with 64..512 rows), fall through to
+        // `adaptive_chunk` below instead of forcing chunk=512, which would fail
+        // `span > chunk` and drop into the scalar `attn_kv` fallback. A non-FA-refused
+        // chunk is deep enough that 512 can overflow the partials' binding: it takes
+        // the smallest larger chunk that fits.
         if nonfa_too_big {
             nonfa_refused_split_chunk(span, rows, nh, hd, bind_range)
         } else {

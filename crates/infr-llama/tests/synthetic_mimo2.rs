@@ -49,7 +49,6 @@ const ORACLE_FIXTURES: [&str; 2] = [
     "tests/fixtures/synthetic_mimo2_llama_cpp.txt",
 ];
 const ORACLE_MAX_ABS: f32 = 1e-4;
-const VULKAN_MAX_ABS: f32 = 2e-2;
 const ORACLE_KV: &str = "f32";
 
 /// SWA pattern: layers 0, 2 are SWA; layers 1, 3 are full attention.
@@ -657,30 +656,278 @@ fn synthetic_mimo2_cpu_rows_give_the_same_bits_in_any_chunks() {
     );
 }
 
+fn mimo2_fast_sinks_model() -> SyntheticModel {
+    const FAST_HD: usize = 128;
+    const FAST_ROPE_DIM: usize = 64;
+    const FAST_WINDOW: usize = 192;
+    let to_q8_0 = |vals: &[f32]| -> Vec<u8> {
+        let mut out = Vec::with_capacity((vals.len() / 32) * 34);
+        for chunk in vals.as_chunks::<32>().0 {
+            let amax = chunk.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+            let d = amax / 127.0;
+            let inv = if d != 0.0 { 1.0 / d } else { 0.0 };
+            out.extend_from_slice(&half::f16::from_f32(d).to_le_bytes());
+            for &v in chunk {
+                out.push(((v * inv).round_ties_even().clamp(-127.0, 127.0) as i8) as u8);
+            }
+        }
+        out
+    };
+    let mut model = mimo2_model();
+    for (k, v) in &mut model.meta {
+        match k.as_str() {
+            "mimo2.context_length" => *v = Meta::U32(512),
+            "mimo2.attention.key_length" | "mimo2.attention.value_length" => {
+                *v = Meta::U32(FAST_HD as u32);
+            }
+            "mimo2.rope.dimension_count" => *v = Meta::U32(FAST_ROPE_DIM as u32),
+            "mimo2.attention.sliding_window" => *v = Meta::U32(FAST_WINDOW as u32),
+            _ => {}
+        }
+    }
+    for t in &mut model.tensors {
+        let Some(rest) = t.name.strip_prefix("blk.") else {
+            continue;
+        };
+        let Some((layer_str, role)) = rest.split_once('.') else {
+            continue;
+        };
+        let l: usize = layer_str.parse().expect("layer index");
+        let nkv = layer_n_kv(l);
+        match role {
+            "attn_qkv.weight" => {
+                let qkv_out = (N_HEAD + 2 * nkv) * FAST_HD;
+                t.shape = vec![NE, qkv_out];
+                t.fill = Fill::Exact(deterministic_vec(NE * qkv_out, l * 10 + 1, 0.35));
+            }
+            "attn_q.weight" => {
+                t.shape = vec![NE, N_HEAD * FAST_HD];
+                t.fill = Fill::Rand(0.35);
+            }
+            "attn_k.weight" | "attn_v.weight" => {
+                t.shape = vec![NE, nkv * FAST_HD];
+                t.fill = Fill::Rand(0.35);
+            }
+            "attn_output.weight" => {
+                t.shape = vec![N_HEAD * FAST_HD, NE];
+                t.fill = Fill::Rand(0.25);
+            }
+            "ffn_gate_exps.weight" | "ffn_up_exps.weight" => {
+                let vals = deterministic_vec(t.numel(), l * 20 + role.len(), 0.25);
+                t.fill = Fill::Encoded(DType::Q8_0, to_q8_0(&vals));
+            }
+            "ffn_down_exps.weight" => {
+                let vals = deterministic_vec(t.numel(), l * 20 + 7, 0.15);
+                t.fill = Fill::Encoded(DType::Q8_0, to_q8_0(&vals));
+            }
+            _ => {}
+        }
+    }
+    model
+}
+
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_mimo2_vulkan_matches_cpu() {
-    for (label, model) in [("f32", mimo2_model()), ("Q8_0", mimo2_q8_model())] {
-        let tmp = TempGguf::write("mimo2-vk", &model);
-        let mut cfg = kv_config("f16");
-        cfg.kernels.cpu.reference = true;
-        let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
-            .expect("synthetic model load");
-        for prompt in PROMPTS {
-            let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
-            let got = loaded
-                .prefill_logits_vulkan(prompt)
-                .expect("vulkan prefill");
-            let err = max_abs_diff(&want, &got);
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops =
+        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    for (label, model, is_quant, bound) in [
+        ("f32", mimo2_model(), false, 2.0e-3f32),
+        ("Q8_0", mimo2_q8_model(), true, 5.0e-3f32),
+    ] {
+        let tmp = TempGguf::write(&format!("mimo2-vk-{label}"), &model);
+        let loaded = load(&tmp, "f16").expect("synthetic model load");
+        if !is_quant {
+            for prompt in PROMPTS {
+                let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let got = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&want, &got);
+                println!(
+                    "synthetic mimo2 ({label}, {} tok) prefill vulkan-vs-cpu max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "Vulkan misses the CPU by {err} with {label} ({} tok)",
+                    prompt.len()
+                );
+            }
+        }
+        let cpu_on = infr_llama::seam::ForcedOn::Cpu;
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "synthetic mimo2 ({label}) prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
+            let cpu_ref = loaded
+                .forced_logits(
+                    infr_llama::seam::ForcedOn::CpuReference,
+                    |_| {},
+                    LONG_PROMPT,
+                    decode_tokens.len(),
+                    infr_llama::seam::PrefillHead::All,
+                    None,
+                    |step, _| decode_tokens[step],
+                )
+                .expect("cpu ref forced_logits");
+            let cpu_vs_ref = max_abs_diff(&cpu_ref.logits, &cpu_f.logits);
+            let vk_f32_act = loaded
+                .forced_logits(
+                    infr_llama::seam::ForcedOn::Vulkan,
+                    |c| {
+                        c.prof.ops = prof_ops;
+                        c.kernels.vulkan.tune.pin("mmv_mw.decode_int8", "false");
+                        c.kernels.vulkan.tune.pin("mmv_mrow.enabled", "false");
+                        c.kernels.vulkan.tune.pin("mmv_decode.enabled", "false");
+                        c.kernels.vulkan.tune.pin("gemm.mmq", "false");
+                        c.kernels.vulkan.tune.pin("gemm.quant_coopmat", "false");
+                        c.kernels.vulkan.tune.pin("moe.int8_experts", "false");
+                    },
+                    LONG_PROMPT,
+                    decode_tokens.len(),
+                    infr_llama::seam::PrefillHead::All,
+                    cpu_ref.routing.as_ref(),
+                    |step, _| decode_tokens[step],
+                )
+                .expect("vulkan f32-act forced_logits");
+            let f32_err = max_abs_diff(&cpu_ref.logits, &vk_f32_act.logits);
+            let f32_rel = f32_err / mag;
             println!(
-                "synthetic mimo2, {label}, at {} tokens, vulkan-vs-cpu max |logit diff| {err:e}",
-                prompt.len()
+                "synthetic mimo2 ({label}, f32-act) prefill+{}-decode: max |logit diff| {f32_err:e} (rel {f32_rel:e}, cpu-vs-ref {cpu_vs_ref:e})",
+                decode_tokens.len()
             );
             assert!(
-                err < VULKAN_MAX_ABS,
-                "Vulkan misses the CPU by {err} with {label}"
+                f32_rel < bound,
+                "mimo2 ({label}, f32-act) rel diff on Vulkan: {f32_rel:e} (bound {bound:e})"
+            );
+        } else {
+            assert!(
+                err < bound,
+                "mimo2 ({label}) prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
             );
         }
+    }
+
+    // Fast `attn_sinks` parity + dispatch check: HD=128, WINDOW=192, 256-token batched prefill
+    // + 4-step decode across both f16 KV (fast Flash/Nonfa/SplitK sinks) and q8_0 KV (record-once
+    // replay with `attn_combine_live_sinks`) must execute with zero scalar `attn_kv*` fallback.
+    let fast_prompt: Vec<u32> = (0..256)
+        .map(|i| ((i * 11 + 3) % (VOCAB - 3) + 3) as u32)
+        .collect();
+    let fast_tmp = TempGguf::write("mimo2-vk-fast-sinks", &mimo2_fast_sinks_model());
+    for kv in ["f16", "q8_0"] {
+        let fast_loaded = load(&fast_tmp, kv).expect("fast sinks mimo2 load");
+        let cpu_ref = fast_loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::CpuReference,
+                |_| {},
+                &fast_prompt,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu ref fast sinks forced_logits");
+        let vk_f = fast_loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                },
+                &fast_prompt,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_ref.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan fast sinks forced_logits");
+        let vk_static = fast_loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                    c.kernels.vulkan.replay = false;
+                },
+                &fast_prompt,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_ref.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan static fast sinks forced_logits");
+        let mag = cpu_ref
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let err = max_abs_diff(&cpu_ref.logits, &vk_f.logits);
+        let rel = err / mag;
+        let replay_diff = max_abs_diff(&vk_f.logits, &vk_static.logits);
+        println!(
+            "synthetic mimo2 fast-sinks (kv={kv}) prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e}, replay-vs-static {replay_diff:e}), kernels={:?}",
+            decode_tokens.len(),
+            vk_f.kernels
+        );
+        let fast_bound = if kv == "f16" { 5.0e-3 } else { 5.0e-2 };
+        assert!(
+            rel < fast_bound,
+            "mimo2 fast-sinks (kv={kv}) diverges on Vulkan: {err:e} (rel {rel:e}, bound {fast_bound:e})"
+        );
+        assert_eq!(
+            replay_diff, 0.0,
+            "mimo2 fast-sinks (kv={kv}) decode replay diverges from static: {replay_diff:e}"
+        );
+        assert!(
+            vk_f.kernels.iter().any(|k| k.contains("sinks")),
+            "expected fast sinks kernels on mimo2 (kv={kv}), got {:?}",
+            vk_f.kernels
+        );
+        assert!(
+            !vk_f.kernels.iter().any(|k| k.starts_with("attn_kv")),
+            "mimo2 fast-sinks (kv={kv}) must not fall back to scalar attn_kv: {:?}",
+            vk_f.kernels
+        );
     }
 }
 

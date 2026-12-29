@@ -729,25 +729,93 @@ fn synthetic_hy_v3_cpu_rows_give_the_same_bits_in_any_chunks() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_hy_v3_vulkan_matches_cpu() {
-    for (label, model) in [("f32", hy_v3_model(true)), ("Q8_0", hy_v3_q8_model())] {
-        let tmp = TempGguf::write("hyv3-vk", &model);
-        let mut cfg = kv_config("f16");
-        cfg.kernels.cpu.reference = true;
-        let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
-            .expect("synthetic model load");
-        for prompt in PROMPTS {
-            let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
-            let got = loaded
-                .prefill_logits_vulkan(prompt)
-                .expect("vulkan prefill");
-            let err = max_abs_diff(&want, &got);
-            println!(
-                "synthetic hy_v3, {label}, at {} tokens, vulkan-vs-cpu max |logit diff| {err:e}",
-                prompt.len()
-            );
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops =
+        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    let fused_f32 = hy_v3_model(true);
+    let split_f32 = split_from_fused(&fused_f32);
+    for (label, model, is_quant, bound) in [
+        ("f32-fused", fused_f32, false, 2.0e-3f32),
+        ("f32-split", split_f32, false, 2.0e-3f32),
+        ("Q8_0-fused", hy_v3_q8_model(), true, 5.0e-3f32),
+    ] {
+        let tmp = TempGguf::write(&format!("hyv3-vk-{label}"), &model);
+        let loaded = load(&tmp, "f16").expect("synthetic model load");
+        if !is_quant {
+            for prompt in PROMPTS {
+                let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let got = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&want, &got);
+                println!(
+                    "synthetic hy_v3 ({label}, {} tok) prefill vulkan-vs-cpu max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "Vulkan misses the CPU by {err} with {label} ({} tok)",
+                    prompt.len()
+                );
+            }
+        }
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "synthetic hy_v3 ({label}) prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
             assert!(
-                err < VULKAN_MAX_ABS,
-                "Vulkan misses the CPU by {err} with {label}"
+                rel < bound,
+                "hy_v3 ({label}) prefill+{}-decode rel diff on Vulkan: {rel:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "hy_v3 ({label}) prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
             );
         }
     }

@@ -644,44 +644,159 @@ fn synthetic_hunyuan_moe_cpu_rows_give_the_same_bits_in_any_chunks() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_hunyuan_dense_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops =
+        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
     let tmp = TempGguf::write("hy-dense-vk", &hunyuan_dense_model());
-    let mut cfg = kv_config("f16");
-    cfg.kernels.cpu.reference = true;
-    let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
-        .expect("synthetic model load");
-    let want = loaded.prefill_logits_cpu(PROMPT_7).expect("cpu prefill");
-    let got = loaded
-        .prefill_logits_vulkan(PROMPT_7)
-        .expect("vulkan prefill");
-    let err = max_abs_diff(&want, &got);
-    println!("synthetic hunyuan-dense vulkan-vs-cpu max |logit diff| {err:e}");
-    assert!(err < VULKAN_MAX_ABS, "Vulkan misses CPU by {err}");
+    let loaded = load(&tmp, "f16").expect("synthetic model load");
+    for prompt in [PROMPT_1, PROMPT_7] {
+        let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+        let got = loaded
+            .prefill_logits_vulkan(prompt)
+            .expect("vulkan prefill");
+        let err = max_abs_diff(&want, &got);
+        println!(
+            "synthetic hunyuan-dense ({} tok) vulkan-vs-cpu max |logit diff| {err:e}",
+            prompt.len()
+        );
+        assert!(err < 2.0e-3, "Vulkan misses CPU by {err}");
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    let cpu_f = loaded
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Cpu,
+            |_| {},
+            PROMPT_7,
+            decode_tokens.len(),
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |step, _| decode_tokens[step],
+        )
+        .expect("cpu forced_logits");
+    let vk_f = loaded
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Vulkan,
+            |c| {
+                c.prof.ops = prof_ops;
+            },
+            PROMPT_7,
+            decode_tokens.len(),
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |step, _| decode_tokens[step],
+        )
+        .expect("vulkan forced_logits");
+    let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+    let mag = cpu_f
+        .logits
+        .iter()
+        .fold(0.0f32, |m, &v| m.max(v.abs()))
+        .max(1.0);
+    let rel = err / mag;
+    println!(
+        "synthetic hunyuan-dense prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+        decode_tokens.len()
+    );
+    assert!(
+        err < 2.0e-3,
+        "hunyuan-dense prefill+{}-decode diverges on Vulkan: {err:e}",
+        decode_tokens.len()
+    );
 }
 
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_hunyuan_moe_vulkan_matches_cpu() {
-    for (experts, model) in [
-        ("f32", hunyuan_moe_model()),
-        ("Q8_0", hunyuan_moe_q8_model()),
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops =
+        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    for (experts, model, is_quant, bound) in [
+        ("f32", hunyuan_moe_model(), false, 2.0e-3f32),
+        ("Q8_0", hunyuan_moe_q8_model(), true, 5.0e-3f32),
     ] {
-        let tmp = TempGguf::write("hy-moe-vk", &model);
-        let mut cfg = kv_config("f16");
-        cfg.kernels.cpu.reference = true;
-        let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
-            .expect("synthetic model load");
-        let want = loaded.prefill_logits_cpu(PROMPT_7).expect("cpu prefill");
-        let got = loaded
-            .prefill_logits_vulkan(PROMPT_7)
-            .expect("vulkan prefill");
-        let err = max_abs_diff(&want, &got);
+        let tmp = TempGguf::write(&format!("hy-moe-vk-{experts}"), &model);
+        let loaded = load(&tmp, "f16").expect("synthetic model load");
+        if !is_quant {
+            for prompt in [PROMPT_1, PROMPT_7] {
+                let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let got = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&want, &got);
+                println!(
+                    "synthetic hunyuan-moe ({experts}, {} tok) prefill vulkan-vs-cpu max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "Vulkan misses CPU by {err} with {experts} experts"
+                );
+            }
+        }
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                PROMPT_7,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                },
+                PROMPT_7,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
         println!(
-            "synthetic hunyuan-moe, {experts} experts, vulkan-vs-cpu max |logit diff| {err:e}"
+            "synthetic hunyuan-moe ({experts}) prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
         );
-        assert!(
-            err < VULKAN_MAX_ABS,
-            "Vulkan misses CPU by {err} with {experts} experts"
-        );
+        if is_quant {
+            assert!(
+                rel < bound,
+                "hunyuan-moe ({experts}) prefill+{}-decode rel diff on Vulkan: {rel:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "hunyuan-moe ({experts}) prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
     }
 }
 

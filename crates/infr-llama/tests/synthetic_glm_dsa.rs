@@ -65,7 +65,6 @@ const SHARED_FIXTURES: [&str; 2] = [
 ];
 
 const ORACLE_MAX_ABS: f32 = 1e-4;
-const VULKAN_MAX_ABS: f32 = 2e-2;
 const ORACLE_KV: &str = "f32";
 
 #[derive(Clone)]
@@ -996,26 +995,109 @@ fn glm_dsa_cpu_rows_give_the_same_bits_in_any_chunks() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn glm_dsa_vulkan_matches_cpu() {
-    for (label, spec) in [("full", full_spec()), ("shared", shared_spec())] {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops =
+        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    for (label, spec, is_quant, bound) in [
+        ("full-f32", full_spec(), false, 2.0e-3f32),
+        ("shared-f32", shared_spec(), false, 2.0e-3f32),
+        (
+            "full-q8",
+            ModelSpec {
+                quantize_exps: true,
+                ..full_spec()
+            },
+            true,
+            5.0e-3f32,
+        ),
+        (
+            "shared-q8",
+            ModelSpec {
+                quantize_exps: true,
+                ..shared_spec()
+            },
+            true,
+            5.0e-3f32,
+        ),
+    ] {
         let model = glm_dsa_model(&spec);
         let tmp = TempGguf::write(&format!("glm-dsa-vk-{label}"), &model);
-        let mut cfg = kv_config("f16");
-        cfg.kernels.cpu.reference = true;
-        let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
-            .expect("synthetic model load");
-        for prompt in PROMPTS {
-            let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
-            let got = loaded
-                .prefill_logits_vulkan(prompt)
-                .expect("vulkan prefill");
-            let err = max_abs_diff(&want, &got);
-            println!(
-                "synthetic glm-dsa {label} at {} tokens, vulkan-vs-cpu max |logit diff| {err:e}",
-                prompt.len()
-            );
+        let loaded = load(&tmp, "f16").expect("synthetic model load");
+        if !is_quant {
+            for prompt in PROMPTS {
+                let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let got = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&want, &got);
+                println!(
+                    "synthetic glm-dsa ({label}, {} tok) prefill vulkan-vs-cpu max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "Vulkan misses the CPU by {err} on {label} ({} tok)",
+                    prompt.len()
+                );
+            }
+        }
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "synthetic glm-dsa ({label}) prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
             assert!(
-                err < VULKAN_MAX_ABS,
-                "Vulkan misses the CPU by {err} on {label}"
+                rel < bound,
+                "glm-dsa ({label}) prefill+{}-decode rel diff on Vulkan: {rel:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "glm-dsa ({label}) prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
             );
         }
     }

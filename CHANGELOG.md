@@ -55,6 +55,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan shallow SWA prefill fix and 7-architecture GPU parity** — restricted
+  `split_k_fixed_chunk` in `attention/route.rs` to `nonfa_too_big || span > 512`
+  so shallow `cap_short`/`ring_past` SWA prefills stay on `SplitK` instead of
+  dropping to scalar `attn_kv`, and verified Vulkan-vs-CPU parity for
+  `hunyuan-dense`, `hunyuan-moe`, `hy_v3`, `seed_oss`, `mimo2` (zero `attn_kv`
+  fallback + bit-identical decode replay), `minimax-m2`, and `glm-dsa`.
 - **Vulkan `hy_v4_flash` GPU support** — lifted the final Vulkan load refusal
   and fixed `HyV4FlashKpool` `pool_pos` uniform RoPE stride, verifying
   synthetic Vulkan-vs-CPU parity across tail, non-tail, IMROPE, and Q8_0

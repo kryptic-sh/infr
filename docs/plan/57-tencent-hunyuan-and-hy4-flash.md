@@ -112,18 +112,18 @@ Already tracked elsewhere:
 
 ## Slice overview
 
-| Track | Slice | Arch / models                                          | Upstream builder                                               | Core delta over infr today                                                                                                                                                            |
-| ----- | ----- | ------------------------------------------------------ | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | S1    | `hunyuan-dense` (0.5B/1.8B/4B/7B, Hy-MT1.5/2/3-7B)     | `src/models/hunyuan-dense.cpp` + `hunyuan-vl.cpp`              | Post-rope Q/K RMSNorm on GQA + SwiGLU; tokenizer/EOG verification                                                                                                                     |
-| 1     | S1    | `hunyuan-moe` (Hunyuan-A13B)                           | `src/models/hunyuan-moe.cpp`                                   | Same attention; routed MoE + ungated always-active shared FFN summed in parallel                                                                                                      |
-| 1     | S2    | `hy_v3` (Hy3 / Hy-MT3 30B-A3B cohort)                  | `src/models/hy-v3.cpp`                                         | Pre-rope Q/K RMSNorm, sigmoid router + selection bias, fused gate/up experts, dense lead blocks, NextN (**CPU + synthetic parity done; real GGUF & GPU open**)                        |
-| 2     | S3    | `hy_v4` (Hy4 / Hy4-preview)                            | `src/models/hy-v4.cpp`                                         | iHC (no comb), gated MLA + sinks, NORM RoPE, optional DSA indexer with full/shared layers, shared-expert MoE + clamp (**CPU + Vulkan synthetic parity done; real GGUF & Metal open**) |
-| 2     | S4    | `hy_v4_flash` text core (Hy4-Flash / Hy4.1-Flash)      | `src/models/hy-v4-flash.cpp`                                   | Hybrid SWA + sparse MLA, sandwich norms, LatentMoE, M-RoPE/IMROPE reorder (**CPU + synthetic parity done; real GGUF & GPU open**)                                                     |
-| 2     | S5    | `hy_v4_flash` pooled sparse indexer                    | `src/models/hy-v4-flash.cpp`, `llama-kv-cache-dsa.cpp`         | `IndexPool`: packed value/gate cache, pool softmax/APE, pooled-key norm+rope, top-k over pools + own pool + tail cells (**CPU + synthetic parity done; real GGUF & GPU open**)        |
-| 2     | S6    | `hy_v4_flash` Engram n-gram lookup                     | `src/models/hy-v4-flash.cpp`                                   | Host n-gram hashing, shared giant table gather, valid mask, fused KV gate, disk-backed row streaming (**CPU + synthetic parity done; real GGUF, large disk-paged run & GPU open**)    |
-| 3     | S7    | `hy_v4_flash` MTP/NextN and DFly2/DFlash2 drafter      | `src/models/hy-v4-flash.cpp`, `dflash2.cpp`                    | Draft-block tensors today; scoped decision on implementing the draft path vs refusing it like upstream                                                                                |
-| 3     | S8    | `hy_v4_flash` vision projector (`hy_v4_flash`)         | `tools/mtmd/models/hy-v4.cpp`                                  | SigLIP-style ViT + conv2d merge projector, 2D position table, M-RoPE image layout, image markers                                                                                      |
-| 3     | S9    | `hunyuan_vl` text + `hunyuanvl` projector (HunyuanOCR) | `src/models/hunyuan-vl.cpp`, `tools/mtmd/models/hunyuanvl.cpp` | `hunyuan_vl` text graph + XD-RoPE alpha base scaling; ViT + perceiver projector, BOI/EOI/newline layout, OCR task                                                                     |
+| Track | Slice | Arch / models                                          | Upstream builder                                               | Core delta over infr today                                                                                                                                                                  |
+| ----- | ----- | ------------------------------------------------------ | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | S1    | `hunyuan-dense` (0.5B/1.8B/4B/7B, Hy-MT1.5/2/3-7B)     | `src/models/hunyuan-dense.cpp` + `hunyuan-vl.cpp`              | Post-rope Q/K RMSNorm on GQA + SwiGLU; tokenizer/EOG verification                                                                                                                           |
+| 1     | S1    | `hunyuan-moe` (Hunyuan-A13B)                           | `src/models/hunyuan-moe.cpp`                                   | Same attention; routed MoE + ungated always-active shared FFN summed in parallel                                                                                                            |
+| 1     | S2    | `hy_v3` (Hy3 / Hy-MT3 30B-A3B cohort)                  | `src/models/hy-v3.cpp`                                         | Pre-rope Q/K RMSNorm, sigmoid router + selection bias, fused gate/up experts, dense lead blocks, NextN (**CPU + synthetic parity done; real GGUF & GPU open**)                              |
+| 2     | S3    | `hy_v4` (Hy4 / Hy4-preview)                            | `src/models/hy-v4.cpp`                                         | iHC (no comb), gated MLA + sinks, NORM RoPE, optional DSA indexer with full/shared layers, shared-expert MoE + clamp (**CPU + Vulkan synthetic parity done; real GGUF & Metal open**)       |
+| 2     | S4    | `hy_v4_flash` text core (Hy4-Flash / Hy4.1-Flash)      | `src/models/hy-v4-flash.cpp`                                   | Hybrid SWA + sparse MLA, sandwich norms, LatentMoE, M-RoPE/IMROPE reorder (**CPU + Vulkan synthetic parity done; real GGUF & Metal open**)                                                  |
+| 2     | S5    | `hy_v4_flash` pooled sparse indexer                    | `src/models/hy-v4-flash.cpp`, `llama-kv-cache-dsa.cpp`         | `IndexPool`: packed value/gate cache, pool softmax/APE, pooled-key norm+rope, top-k over pools + own pool + tail cells (**CPU + Vulkan synthetic parity done; real GGUF & Metal open**)     |
+| 2     | S6    | `hy_v4_flash` Engram n-gram lookup                     | `src/models/hy-v4-flash.cpp`                                   | Host n-gram hashing, shared giant table gather, valid mask, fused KV gate, disk-backed row streaming (**CPU + Vulkan synthetic parity done; real GGUF, large disk-paged run & Metal open**) |
+| 3     | S7    | `hy_v4_flash` MTP/NextN and DFly2/DFlash2 drafter      | `src/models/hy-v4-flash.cpp`, `dflash2.cpp`                    | Draft-block tensors today; scoped decision on implementing the draft path vs refusing it like upstream                                                                                      |
+| 3     | S8    | `hy_v4_flash` vision projector (`hy_v4_flash`)         | `tools/mtmd/models/hy-v4.cpp`                                  | SigLIP-style ViT + conv2d merge projector, 2D position table, M-RoPE image layout, image markers                                                                                            |
+| 3     | S9    | `hunyuan_vl` text + `hunyuanvl` projector (HunyuanOCR) | `src/models/hunyuan-vl.cpp`, `tools/mtmd/models/hunyuanvl.cpp` | `hunyuan_vl` text graph + XD-RoPE alpha base scaling; ViT + perceiver projector, BOI/EOI/newline layout, OCR task                                                                           |
 
 ## Track 1 — Hunyuan-Dense, Hunyuan-MoE and Hy3
 
@@ -434,17 +434,22 @@ everything except the pooled indexer (S5) and Engram (S6).
   seam parity on Vulkan and Metal, and a depth sweep including a VL-shaped
   synthetic prompt once S8 lands. Confirm text-only identity with and without
   `rope_sections` (a test, not a comment).
-- **Status (2026-12-29):** CPU reference execution + synthetic `llama.cpp`
-  parity landed (`config/hy_v4_flash.rs` config/tensor parser, hybrid SWA +
-  sparse MLA caches with per-layer `head_count`, `rope.freq_base_swa`, sandwich
-  norms `post_attention_norm`/`post_ffw_norm`, LatentMoE `ffn_routed_down`/`up`
-  with full-width `router_x` in `Op::MoeFfn`, `rope.dimension_sections`
-  validation and text-only identity check, and explicit Vulkan/Metal backend
-  refusals; `synthetic_hy_v4_flash.rs` verifies CPU logits match `llama-debug`
-  within `2.62e-6` with IMROPE sections and `0.0` text-only vs IMROPE delta,
-  chunked prefill bit-identity, planted SWA / sandwich-norm / LatentMoE
-  ablations, and non-CPU load refusal). Real GGUF verification, NextN skipping
-  check, GPU backends, and VL multimodal positions (S8) remain open.
+- **Status (2026-12-29):** CPU + Vulkan synthetic parity landed
+  (`config/hy_v4_flash.rs` config/tensor parser, hybrid SWA + sparse MLA caches
+  with per-layer `head_count`, `rope.freq_base_swa`, sandwich norms
+  `post_attention_norm`/`post_ffw_norm`, LatentMoE `ffn_routed_down`/`up` with
+  full-width `router_x` in `Op::MoeFfn`, `rope.dimension_sections` validation
+  and text-only identity check, and explicit Metal/EP backend refusals; Vulkan
+  refusal lifted in [Plan 61](61-gpu-shaders-for-new-models.md) S4/S5/S7/S9b;
+  `synthetic_hy_v4_flash.rs` verifies CPU logits match `llama-debug` within
+  `2.62e-6` with IMROPE sections and `0.0` text-only vs IMROPE delta, chunked
+  prefill bit-identity, planted SWA / sandwich-norm / LatentMoE ablations,
+  Metal/EP refusals, and Vulkan-vs-CPU parity on `Vulkan0` across short
+  (`2.25e-6`), tail (`2.38e-6` prefill, `2.55e-4` prefill+decode), non-tail
+  (`2.26e-6` prefill, `2.38e-6` prefill+decode), IMROPE (`2.38e-6` prefill,
+  `2.55e-4` prefill+decode), and `Q8_0` (`7.02e-5` prefill+decode, rel
+  `1.12e-5`)). Real GGUF verification, NextN skipping check, Metal backend, and
+  VL multimodal positions (S8) remain open.
 
 ### S5 — `hy_v4_flash` pooled sparse indexer (`IndexPool`)
 
@@ -514,20 +519,23 @@ everything except the pooled indexer (S5) and Engram (S6).
   and partial pools), CPU logit parity against upstream on a synthetic fixture
   with the pooled indexer, CPU golden, Vulkan/Metal seam parity, and a
   `INFR_PROF_OPS=1` dispatch check that the pool ops run per sparse layer.
-- **Status (2026-12-29):** CPU reference execution + synthetic `llama.cpp`
-  parity landed (`Op::IndexPool` + `Op::IndexPoolSelect` in `infr-core` /
-  `infr-cpu` with explicit Vulkan/Metal refusals, packed `[value | gate]`
+- **Status (2026-12-29):** CPU + Vulkan synthetic parity landed
+  (`Op::IndexPool` + `Op::IndexPoolSelect` in `infr-core` / `infr-cpu` /
+  `infr-vulkan` with explicit Metal/EP refusals, packed `[value | gate]`
   `2 * indexer_head_size` DSA key cache in `kv_size.rs`, per-ubatch host-built
-  `pool_idxs` / `pool_pos` / `pool_mask` / `tail_idxs` inputs in
+  `pool_idxs` / `pool_pos` (trailing unused pool slot kept on the `kpool` stride
+  for Vulkan uniform-step `Op::Rope`) / `pool_mask` / `tail_idxs` inputs in
   `HyV4FlashKpool`, weight-only `indexer.k_norm` RMSNorm, trailing-RoPE pooled
   keys, `Op::LightningIndexer` scoring over pools, and `kpool_select_tail` cell
   expansion; `synthetic_hy_v4_flash.rs` verifies CPU logits match `llama-debug`
   within `5.01e-6` at length 1 and `2.38e-6` at length 11, chunked prefill
-  bit-identity, and planted `IndexPool` ablation). Note: `infr` supports
-  `kpool_select_tail = false` cleanly (tested in ablation), whereas upstream
-  `llama.cpp` currently aborts at `ggml_backend_tensor_set` because `tail_idxs`
-  is allocated as an unused graph input. Real GGUF verification, multi-sequence
-  pools, `INFR_PROF_OPS=1` check, and GPU kernels remain open.
+  bit-identity, planted `IndexPool` ablation, and Vulkan-vs-CPU parity with
+  `INFR_PROF_OPS=1` confirming `index_pool`, `index_pool_select_tail`, and
+  `index_pool_select`). Note: `infr` supports `kpool_select_tail = false`
+  cleanly on both CPU and Vulkan, whereas upstream `llama.cpp` currently aborts
+  at `ggml_backend_tensor_set` because `tail_idxs` is allocated as an unused
+  graph input. Real GGUF verification, multi-sequence pools, and Metal kernels
+  remain open.
 
 ### S6 — `hy_v4_flash` Engram n-gram lookup tables
 
@@ -618,15 +626,17 @@ no `deepseek41`/Engram port; this slice builds it.
   logit parity and golden on a real `hy_v4_flash` file if its table fits disk, a
   disk-streamed run at a reduced table, and GPU seam parity on Vulkan and Metal
   with the gathered-row input.
-- **Status (2026-12-29):** CPU reference execution + synthetic `llama.cpp`
-  parity landed (`hy_v4_flash_engram_rows` non-cascading dead-predecessor hash
-  and dead-row zeroing in `seam.rs`, shared `per_layer_token_embd.weight` gather
-  plus `engram_lookup_norm`, `engram_kv_b`, `engram_pre_gamma`, and
+- **Status (2026-12-29):** CPU + Vulkan synthetic parity landed
+  (`hy_v4_flash_engram_rows` non-cascading dead-predecessor hash and dead-row
+  zeroing in `seam.rs`, shared `per_layer_token_embd.weight` gather plus
+  `engram_lookup_norm`, `engram_kv_b`, `engram_pre_gamma`, and
   `Op::PleGate { hc_scale, valid, copysign: true }` with
   `HY_V4_FLASH_ENGRAM_EPS = 1.1920929e-7`; `synthetic_hy_v4_flash.rs` verifies
   CPU logits with Engram and dead token `13` match `llama-debug` within
-  `2.38e-6`, plus planted Engram and dead-token-mask ablations). Real-file disk
-  streaming at full ~118 GiB scale and GPU parity remain open.
+  `2.38e-6`, planted Engram and dead-token-mask ablations, and Vulkan-vs-CPU
+  prefill + decode parity including dead token `13` with `INFR_PROF_OPS=1`
+  confirming `ple_gate`). Real-file disk streaming at full ~118 GiB scale and
+  Metal parity remain open.
 
 ## Track 3 — Hy4-Flash ecosystem and multimodal
 

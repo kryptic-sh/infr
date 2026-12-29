@@ -653,28 +653,143 @@ fn synthetic_hy_v4_flash_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_hy_v4_flash_refuses_non_cpu_backends() {
+fn synthetic_hy_v4_flash_refuses_metal_and_ep_backends() {
     let model = hy_v4_flash_model(true, false, true);
     let tmp = TempGguf::write("hyv4flash-refuse", &model);
     let loaded = load(&tmp, ORACLE_KV).expect("cpu load");
-    let vk_err = loaded
-        .vulkan_session(32)
-        .err()
-        .expect("vulkan_session refuses hy_v4_flash")
+    let metal_err = loaded
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Metal,
+            |_| {},
+            SHORT_PROMPT,
+            0,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, _| 0,
+        )
+        .expect_err("Metal must refuse hy_v4_flash")
         .to_string();
     assert!(
-        vk_err.contains("hy_v4_flash") && vk_err.contains("CPU only"),
-        "unexpected vulkan_session refusal {vk_err:?}"
+        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
+        "{metal_err}"
     );
-    let def_err = loaded
-        .vulkan_session_default()
-        .err()
-        .expect("vulkan_session_default refuses hy_v4_flash")
+    let ep_err = loaded
+        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+        .expect_err("EP must refuse hy_v4_flash")
         .to_string();
     assert!(
-        def_err.contains("hy_v4_flash") && def_err.contains("CPU only"),
-        "unexpected vulkan_session_default refusal {def_err:?}"
+        ep_err.contains("hy_v4_flash") && ep_err.contains("not yet implemented"),
+        "{ep_err}"
     );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn synthetic_hy_v4_flash_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops =
+        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [9, DEAD_TOKEN, 25, 33];
+    for (tag, model, bound, is_quant) in [
+        (
+            "hyv4flash-tail-f32-vk",
+            hy_v4_flash_model(true, false, true),
+            2.0e-3f32,
+            false,
+        ),
+        (
+            "hyv4flash-notail-f32-vk",
+            hy_v4_flash_model(false, false, true),
+            2.0e-3f32,
+            false,
+        ),
+        (
+            "hyv4flash-imrope-f32-vk",
+            hy_v4_flash_model(true, true, true),
+            2.0e-3f32,
+            false,
+        ),
+        ("hyv4flash-q8-vk", hy_v4_flash_q8_model(), 5.0e-3f32, true),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load(&tmp, "f16").expect("hy_v4_flash Vulkan load");
+        if !is_quant {
+            for prompt in [SHORT_PROMPT, LONG_PROMPT] {
+                let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let got = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&want, &got);
+                println!(
+                    "{tag} prefill ({} tok): max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "{tag} prefill ({} tok) diverges on Vulkan: {err:e} (bound {bound:e})",
+                    prompt.len()
+                );
+            }
+        }
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
+            assert!(
+                rel < bound,
+                "{tag} prefill+{}-decode rel diff on Vulkan: {rel:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
+    }
 }
 
 #[test]

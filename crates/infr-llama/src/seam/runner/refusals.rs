@@ -35,11 +35,11 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
     Ok(())
 }
 
-/// Refuse an architecture on backends where it is not yet implemented (`hy_v4_flash`, `kimi-k3`,
-/// and `kimi-k31` run on CPU only so far; `step35` runs on CPU, Vulkan, and EP and is refused on
-/// Metal; `deepseek41`, `qwen4exp`, `qwen3next`, `mistral-large4`, `hy_v4`, `kimi-linear`,
-/// `minimax-m3`, `glm5-next`, and `nemotron_h` / `nemotron_h_moe` run on CPU and Vulkan and are
-/// refused on Metal and EP).
+/// Refuse an architecture on backends where it is not yet implemented (`step35` runs on CPU,
+/// Vulkan, and EP and is refused on Metal; `deepseek41`, `qwen4exp`, `qwen3next`,
+/// `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `minimax-m3`,
+/// `glm5-next`, and `nemotron_h` / `nemotron_h_moe` run on CPU and Vulkan and are refused on
+/// Metal and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.deepseek41 && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
@@ -66,9 +66,9 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch=hy_v4 on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
-    if c.hy_v4_flash && be_name != "cpu" {
+    if c.hy_v4_flash && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch=hy_v4_flash on the {be_name} backend is not yet implemented (CPU only)"
+            "arch=hy_v4_flash on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
     if c.mistral_large4 && !matches!(be_name, "cpu" | "vulkan") {
@@ -332,6 +332,25 @@ mod tests {
                 .to_string();
             assert!(
                 err.contains("hy_v4") && err.contains("CPU and Vulkan only"),
+                "{be}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn hy_v4_flash_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+        let cfg = Config {
+            hy_v4_flash: true,
+            ..Config::default()
+        };
+        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
+        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
+        for be in ["metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("metal/EP backend must refuse hy_v4_flash")
+                .to_string();
+            assert!(
+                err.contains("hy_v4_flash") && err.contains("CPU and Vulkan only"),
                 "{be}: {err}"
             );
         }

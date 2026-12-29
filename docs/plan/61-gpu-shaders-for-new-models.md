@@ -1,25 +1,26 @@
 # 61 — Performant Vulkan GPU shaders for new models
 
-**Status:** in progress (2026-12-29): S1 (`SwigluClamp::PostAct`, `step35`
-Vulkan refusal lifted), S2 (`Op::DeltaNet { grouped_heads: true }`, `qwen3next`
-Vulkan refusal lifted), S3 (`Op::Ssmax`, `mistral-large4` Vulkan refusal
-lifted), S4 (fast `Op::Mla` `-DSINKS`/`-DNO_ROPE` and fast-kernel `attn_sinks`
-across decode/partial/flash/nonfa/`nc_fa` + `_dyn` replay), S5
-(hyper-connections & elementwise gates), S6 (block-sparse `TopkMask`,
-`LightningIndexerCand`, paged MoE `expert_ids` + `SwigluClamp::PreAct`;
-`qwen4exp` and `deepseek41` Vulkan refusals lifted with synthetic Vulkan-vs-CPU
-parity verified on `Vulkan0`), S7 (`Op::Conv1dSilu { bias }`, `Op::ReluSquared`,
-ungated/LatentMoE ReLU² `Op::MoeFfn`, `Op::Mamba2`, `nemotron_h` /
-`nemotron_h_moe` Vulkan refusal lifted), S8 (`Op::Kda` Vulkan shaders & replay;
-`kimi-linear`, `hy_v4`, and `glm5-next` Vulkan refusals lifted and synthetic
-Vulkan-vs-CPU parity verified), S9a (`Op::MsaIndexer`, `Op::MsaAttention`, dense
-`SwigluOai`, `minimax-m3` Vulkan refusal lifted), S9b (`Op::IndexPool` and
-`Op::IndexPoolSelect` Vulkan shaders), and S9c (`Activation::Situ`
-`-DSITU`/`-DQ8`, `Op::AttnRes`, `kimi-k3` / `kimi-k31` Vulkan refusals lifted)
-done; only the `hy_v4_flash` refusal lift and S10 open. Executes **after** all
-CPU reference and CPU production implementations in
-[Plan 07](07-mistral-large4.md), [Plan 09](09-deepseek-v4-compressed.md),
-[Plan 33](33-qwen38-support.md), [Plan 52](52-hot-model-families.md),
+**Status:** in progress (2026-12-29): **S1–S9 100% done** — S1
+(`SwigluClamp::PostAct`, `step35` Vulkan refusal lifted), S2
+(`Op::DeltaNet { grouped_heads: true }`, `qwen3next` Vulkan refusal lifted), S3
+(`Op::Ssmax`, `mistral-large4` Vulkan refusal lifted), S4 (fast `Op::Mla`
+`-DSINKS`/`-DNO_ROPE` and fast-kernel `attn_sinks` across
+decode/partial/flash/nonfa/`nc_fa` + `_dyn` replay), S5 (hyper-connections &
+elementwise gates), S6 (block-sparse `TopkMask`, `LightningIndexerCand`, paged
+MoE `expert_ids` + `SwigluClamp::PreAct`; `qwen4exp` and `deepseek41` Vulkan
+refusals lifted with synthetic Vulkan-vs-CPU parity verified on `Vulkan0`), S7
+(`Op::Conv1dSilu { bias }`, `Op::ReluSquared`, ungated/LatentMoE ReLU²
+`Op::MoeFfn`, `Op::Mamba2`, `nemotron_h` / `nemotron_h_moe` Vulkan refusal
+lifted), S8 (`Op::Kda` Vulkan shaders & replay; `kimi-linear`, `hy_v4`, and
+`glm5-next` Vulkan refusals lifted and synthetic Vulkan-vs-CPU parity verified),
+and S9 (`S9a` `Op::MsaIndexer`/`Op::MsaAttention`/dense `SwigluOai` with
+`minimax-m3` refusal lifted; `S9b` `Op::IndexPool`/`Op::IndexPoolSelect` with
+`hy_v4_flash` refusal lifted and synthetic Vulkan-vs-CPU parity verified; `S9c`
+`Activation::Situ`/`Op::AttnRes` with `kimi-k3`/`kimi-k31` refusals lifted);
+only S10 remains open. Executes **after** all CPU reference and CPU production
+implementations in [Plan 07](07-mistral-large4.md),
+[Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
+[Plan 52](52-hot-model-families.md),
 [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
 [Plan 58](58-frontier-and-emerging-models.md) are complete.
 
@@ -315,7 +316,7 @@ Covers `nemotron_h`, `nemotron_h_moe`, and LatentMoE for `hy_v4_flash` /
   `deltanet_norm*` + `kda_gates_seq` + `kda_seq*`, `kda_chunked*`, `kda*`, and
   `mla_sg_norope`.
 
-### S9 — Emerging Architecture Primitives (`hy_v4_flash`, `minimax-m3`, `kimi-k3` / `kimi-k31`)
+### S9 — Emerging Architecture Primitives (`hy_v4_flash`, `minimax-m3`, `kimi-k3` / `kimi-k31`) — done 2026-12-29
 
 Executed as each architecture's CPU slice finishes:
 
@@ -327,9 +328,16 @@ Executed as each architecture's CPU slice finishes:
   on `-inf` pools, parallel pool-to-cell and optional tail-cell causal mask
   expansion, op-local `index_pool_scores` arena scratch), wired
   `recorder/index_pool.rs`, `adapter/lower/index_pool.rs`, `tuning/classes.rs`,
-  `precision_table/table.rs`, and `precision_tokens/sample.snap`, and verified
-  with `seam_op_parity` (`index_pool::*`) + `INFR_PROF_OPS=1`. The `hy_v4_flash`
-  Vulkan refusal lift follows next.
+  `precision_table/table.rs`, and `precision_tokens/sample.snap`, kept the
+  trailing unused `pool_pos` slot in `HyV4FlashKpool` on the `kpool` stride for
+  Vulkan uniform-step `Op::Rope`, and lifted the `hy_v4_flash` Vulkan refusal in
+  `crates/infr-llama/src/seam/runner/refusals.rs` (Metal and `expert_parallel`
+  remain refused). Verified with `seam_op_parity` (`index_pool::*`),
+  `synthetic_hy_v4_flash_vulkan_matches_cpu` (short, tail+dead-token, non-tail,
+  IMROPE, and `Q8_0` prefill + 4-step decode), and `INFR_PROF_OPS=1` confirming
+  `index_pool`, `index_pool_select_tail`, `index_pool_select`, `ple_gate`,
+  `hyper_mix_indep`, `hyper_post_indep`, `mla_sg_bias_sinks`, and
+  `mla_sg_sinks`.
 - **S9a — MiniMax Sparse Attention (`MSA`, `minimax-m3`) — done 2026-12-29:**
   implemented `msa_indexer.comp` (`msa_indexer` / `msa_indexer_q16`, subgroup
   block max-pool + local-block forcing + top-k block selection via
@@ -364,9 +372,11 @@ Executed as each architecture's CPU slice finishes:
   `INFR_PROF_OPS=1` dispatch check (`attn_res`, `situ_mul`, `situ_mul_fused`),
   and `synthetic_kimi_k3` Vulkan-vs-CPU parity for both `kimi-k3` and `kimi-k31`
   (F32 and Q8_0, prefill + decode).
-- **Refusal lift:** lift remaining join Vulkan refusals for `qwen4exp`,
-  `deepseek41`, and `hy_v4_flash` (`minimax-m3`, `glm5-next`, and
-  `kimi-k3`/`kimi-k31` lifted).
+- **Refusal lift:** all S1–S9 Vulkan refusals (`step35`, `qwen3next`,
+  `mistral-large4`, `hy_v4`, `hy_v4_flash`, `qwen4exp`, `deepseek41`,
+  `nemotron_h`, `nemotron_h_moe`, `kimi-linear`, `glm5-next`, `minimax-m3`,
+  `kimi-k3`, `kimi-k31`) are lifted (S1–S9 100% done; Metal and
+  `expert_parallel` remain refused where unsupported).
 
 ### S10 — Full GPU Verification Sweep, RX 7900 XTX Perf Page & Post-Perf Optimization Plans
 

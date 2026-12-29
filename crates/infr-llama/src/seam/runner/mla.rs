@@ -39,9 +39,14 @@ impl HyV4FlashKpool {
         let n_top_pool = n_pool.min(c.indexer_top_k / kpool - tail_reserve).max(1);
 
         let mut pool_idxs_vals = vec![0i32; n_pool * kpool];
-        let mut pool_pos_vals = vec![0i32; n_pool];
+        let mut pool_pos_vals = Vec::with_capacity(n_pool);
+        for p in 0..n_pool {
+            // Keep the trailing dummy slot on the same `kpool` stride as the complete pools;
+            // `pool_mask` masks it to `-inf` for every token, and Vulkan `Op::Rope` requires a
+            // uniform position step across rows.
+            pool_pos_vals.push((p * kpool) as i32);
+        }
         for p in 0..n_complete {
-            pool_pos_vals[p] = (p * kpool) as i32;
             for m in 0..kpool {
                 pool_idxs_vals[p * kpool + m] = (p * kpool + m) as i32;
             }

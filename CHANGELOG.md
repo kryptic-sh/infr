@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::AttnMask::BidirectionalSwa(usize)` added** for symmetric
+  bidirectional sliding-window attention (`gemma-embedding` /
+  `gemma-embedding2`); Vulkan and Metal explicitly refuse it until Stage 2 GPU
+  shaders land.
 - **`infr_core::Op::Gelu` added** (`ggml_gelu` tanh approximation) for
   `nomic-bert-moe`; Vulkan and Metal explicitly refuse `Op::Gelu` until Stage 2
   GPU shaders land.
@@ -64,6 +68,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Gemma Embedding (`gemma-embedding`, `gemma-embedding2`) and `llama-embed`
+  on CPU** — added `AttnMask::BidirectionalSwa` and CPU reference support for
+  bidirectional `gemma3`/`gemma4`/`llama` embedding encoders (optional
+  `dense_2`/`dense_3` projection heads, `gemma-embedding2` projection PLE
+  without `per_layer_token_embd` + `layer_output_scale` + `output.weight`
+  projection, `llama-embed` optional `attention.causal` / biases /
+  `rope_freqs.weight`, and `Mean`/`Cls`/`Last` pooling + L2 normalization),
+  verified against `llama-embedding` (`1.07e-7`–`1.10e-4`, cosine
+  `>= 0.999999955`); non-CPU backends are explicitly refused pending Stage 2
+  GPU shaders.
 - **Vulkan GPU support for `cohere2`, `cohere2moe`, `bailingmoe2`,
   `bailingmoe3`, `dots1`, `dots3note`, `minicpm5_moe`, `mellum`, and `afmoe`**
   — lifted Vulkan load refusals (keeping Metal and expert-parallel refused),

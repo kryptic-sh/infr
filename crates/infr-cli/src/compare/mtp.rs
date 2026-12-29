@@ -155,6 +155,7 @@ pub(super) fn should_compare_mtp(has_head: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compare::reps::Run;
 
     #[test]
     fn a_base_figure_with_slow_reps_gives_no_mtp_speedup() {

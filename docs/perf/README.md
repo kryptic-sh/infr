@@ -146,19 +146,43 @@ goes in neither table: record it under its run as a `Not comparable:`
 sub-bullet, naming the model, the shape, and both tools' fastest and slowest
 rep. In the details table the slowest is the low end of a tool's `min-max`, and
 the fastest is the `(fastest …)` beside a marked side and the high end of the
-other's, whose `min-max` covers counted reps only; `--json` has every
+other's, whose `min-max` covers counted reps only; `--format json` has every
 `fastest_t_s`.
 
 Under the two tables, `### Runs` is a concise **bullet-only** provenance list
-containing **only** the runs referenced by the two tables. A `Runs` entry gives
-the date, the `infr` sha, the compared engine's `build_commit` (and fork or
-engine name, when not upstream `llama.cpp`) and build type, the driver, the
-exact command, the arm order, the reps, the load range or `gatr perf` window
-(start–end), and each tool's ubatch. For each cell at depth it also gives the
-restore time infr's reps paused (`--rep-pause-ms`), which changes with the
-model, the depth and the run. Per-run per-cell spread/load sub-tables are
-explicitly not kept; the load range (min–max / start–end) is folded into the
-run's bullet.
+containing **only** the runs referenced by the two tables. Every `infr compare`
+mode emits its Markdown output directly in this layout (`Run` filled with `1`)
+followed by a `### Runs` block built from its run record, mapping:
+
+- **Header bullet:** UTC date and `start_utc–end_utc` window with compare mode
+  (`single`, `sweep`, or `standard`).
+- **`infr`:** `infr.sha` (`INFR_BUILD_SHA` + `-dirty`), crate version, and
+  backend KV types/ubatch/threads (`settings` + per-model provenance).
+- **`llama.cpp`:** `llama-bench` binary name, `build_commit`, `build_number`,
+  detected git fork URL (redacted; noting checkout divergence when `checkout` !=
+  `build_commit`), `--llama-build-type`, and `llama.cpp` KV types/ubatch.
+- **`Device`:** the resolved `infr bench` device (`backend`, `name`, `index`,
+  `vendor`, `driver_name`, `driver_version`) beside `llama-bench`'s own
+  `gpu_info`, `backends`, and `cpu_info`.
+- **`Host`:** OS/kernel, CPU model, RAM, and optional `--host-label` (hostname
+  is never recorded).
+- **`Command`:** redacted CLI invocation (`~` for home, `repo:quant` or filename
+  for models, filename for binaries, secret `--set` values stripped).
+- **`Arm order` & `Settings`:** arm alternation, `-r` reps and rounds, flags,
+  config path, tuning report hash and match key, redacted `--set` and
+  `INFR_TUNE` overrides, and `--standard` spread/warm-up rules.
+- **`gatr perf` & `Load`:** lock `what` and run start–end window (when
+  `GATR_PERF_ID` matches `gatr status --json`), and start/end plus per-cell
+  1-minute load range.
+- **`Rep pauses (ms)` & `Models`:** per-cell `--rep-pause-ms` restores and each
+  model's trained context.
+
+Fields the record could not determine print `not recorded`; paste the block onto
+the device page, renumber `Run 1` to the next run number, fill in any
+`not recorded` fields known locally (or leave them as `not recorded`), and add
+concise `Not run:` / `Not comparable:` sub-bullets where cells did not produce
+ratios. Per-run per-cell spread/load sub-tables are explicitly not kept; the
+load range (min–max / start–end) is folded into the run's bullet.
 
 `infr compare`'s figures leave out each run's warm-up reps
 ([the rule](benchmarking.md#the-warm-up-before-a-figure)). A figure recorded

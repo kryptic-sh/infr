@@ -368,11 +368,70 @@ fn json_out_is_refused_without_standard() {
         Cli::try_parse_from(argv.iter().chain(args))
     };
     assert!(parse(&["--standard"]).is_ok());
-    assert!(parse(&["--standard", "--json"]).is_ok());
+    assert!(parse(&["--standard", "--format", "json"]).is_ok());
     for args in [&[][..], &["--sweep"]] {
         let err = parse(args).err().expect("refused").to_string();
         assert!(err.contains("--json-out"), "{args:?}: {err}");
     }
+}
+
+#[test]
+fn compare_format_replaces_json_and_accepts_new_metadata_flags() {
+    // `--json` is gone (replaced by `--format md|json`).
+    assert!(Cli::try_parse_from(["infr", "compare", "m", "--standard", "--json"]).is_err());
+
+    // Default format is `md` across all modes.
+    for argv in [
+        vec!["infr", "compare", "m"],
+        vec!["infr", "compare", "m", "--sweep"],
+        vec!["infr", "compare", "m", "--standard"],
+    ] {
+        let cli = Cli::try_parse_from(&argv).expect("parses default compare");
+        let Some(Cmd::Compare {
+            format,
+            out_dir,
+            host_label,
+            llama_build_type,
+            ..
+        }) = cli.cmd
+        else {
+            panic!("expected Compare");
+        };
+        assert_eq!(format, CompareFormat::Md);
+        assert_eq!(out_dir, None);
+        assert_eq!(host_label, None);
+        assert_eq!(llama_build_type, None);
+    }
+
+    let cli = Cli::try_parse_from([
+        "infr",
+        "compare",
+        "m",
+        "--sweep",
+        "--format",
+        "json",
+        "--out-dir",
+        "perf-out",
+        "--host-label",
+        "workstation",
+        "--llama-build-type",
+        "Release",
+    ])
+    .expect("parses new compare flags");
+    let Some(Cmd::Compare {
+        format,
+        out_dir,
+        host_label,
+        llama_build_type,
+        ..
+    }) = cli.cmd
+    else {
+        panic!("expected Compare");
+    };
+    assert_eq!(format, CompareFormat::Json);
+    assert_eq!(out_dir.as_deref(), Some(Path::new("perf-out")));
+    assert_eq!(host_label.as_deref(), Some("workstation"));
+    assert_eq!(llama_build_type.as_deref(), Some("Release"));
 }
 
 /// `infr launch <harness> <model>` parses all four harnesses like `serve`, with `--slots` (and

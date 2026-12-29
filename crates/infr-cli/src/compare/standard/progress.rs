@@ -2,6 +2,7 @@
 //! `--json-out` keeps of the run.
 
 use super::{Cell, CellRow, ModelRun, Side, sanitize};
+use crate::compare::runner::{STOPPED, STOPPED_CAUSE};
 use anyhow::Context;
 use serde_json::Value;
 use std::io;
@@ -9,16 +10,12 @@ use std::path::{Path, PathBuf};
 
 /// A cell or model the run has not come to yet.
 const NOT_REACHED: &str = "not run: not reached";
-/// A cell or model a stop left out, what [`Failure::reason`](super::Failure) says of it too.
-pub(super) const STOPPED: &str = "not run: stopped";
-/// The [`Failure::cause`](super::Failure) of a side a stop cut.
-pub(super) const STOPPED_CAUSE: &str = "stopped";
 
 impl Side {
     /// Whether the plan's runs of this side are not all there for want of running them.
     fn cut(&self) -> bool {
         match self {
-            Self::Ran(_) => false,
+            Self::Ran(_) | Self::Scalar(_) => false,
             Self::Partial(_, why) => why == STOPPED_CAUSE,
             Self::NotRun(why) => why == NOT_REACHED || why == STOPPED,
         }
@@ -35,7 +32,7 @@ impl CellRow {
         why: &str,
     ) -> Self {
         let side = || Side::NotRun(why.to_string());
-        Self::new(run, cell, false, load, side(), side())
+        Self::new(&run.name, &run.quant, cell, false, load, side(), side())
     }
 }
 

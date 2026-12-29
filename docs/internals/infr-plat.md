@@ -21,22 +21,23 @@ it that way.
 
 ## What it owns
 
-| module      | capability                                     |
-| ----------- | ---------------------------------------------- |
-| `cache`     | data-cache sizes and sharing per level         |
-| `cpu`       | physical core count, compute-thread placement  |
-| `fileio`    | positioned reads and writes                    |
-| `helper`    | this program as a helper process, and its cap  |
-| `host`      | OS/kernel version and CPU model                |
-| `link`      | the content-addressed store's link step        |
-| `load`      | 1-minute system load average                   |
-| `localtime` | `strftime` over local and UTC time             |
-| `lock`      | an exclusive, crash-safe file lock             |
-| `mem`       | committable host memory, mapped-page residency |
-| `paths`     | config / cache / home directory resolution     |
-| `proc`      | process liveness                               |
-| `signal`    | `SIGINT` / `SIGTERM`, or the local equivalent  |
-| `stdin`     | an interruptible byte read from fd 0           |
+| module      | capability                                      |
+| ----------- | ----------------------------------------------- |
+| `cache`     | data-cache sizes and sharing per level          |
+| `cpu`       | physical core count, compute-thread placement   |
+| `fileio`    | positioned reads and writes                     |
+| `helper`    | this program as a helper process, and its cap   |
+| `host`      | OS/kernel version and CPU model                 |
+| `link`      | the content-addressed store's link step         |
+| `load`      | 1-minute system load average                    |
+| `localtime` | `strftime` over local and UTC time              |
+| `lock`      | an exclusive, crash-safe file lock              |
+| `mem`       | committable host memory, mapped-page residency  |
+| `paths`     | config / cache / home directory resolution      |
+| `persist`   | crash-safe file commits (replace and exclusive) |
+| `proc`      | process liveness and headless spawn options     |
+| `signal`    | `SIGINT` / `SIGTERM`, or the local equivalent   |
+| `stdin`     | an interruptible byte read from fd 0            |
 
 `cache` reads the OS's report on each OS that has one: Windows
 (`GetLogicalProcessorInformationEx`), Linux (the sysfs walk under
@@ -137,6 +138,13 @@ review:
   2026-11-12, does not ("Access is denied", run 2026-11-13). `commit_file` now
   falls back to std's rename plus a flush of the renamed file when `MoveFileExW`
   refuses, and `a_commit_replaces_a_mapped_file` holds the case on every OS.
+- `persist::commit_file_noreplace` commits a file without replacing an existing
+  destination (`renameat2` with `RENAME_NOREPLACE` on Linux, falling back to
+  hard link + unlink; `renamex_np` with `RENAME_EXCL` on macOS; `MoveFileExW`
+  without `MOVEFILE_REPLACE_EXISTING` on Windows, retrying briefly on
+  `ERROR_ACCESS_DENIED`), returning `AlreadyExists` when taken and preserving
+  the source temporary file if every non-replacing mechanism fails.
+  `proc::headless` applies `CREATE_NO_WINDOW` to child commands on Windows.
 
 ## What is deliberately outside it
 

@@ -59,6 +59,10 @@ pub enum BadValue {
     Error,
 }
 
+/// Config paths that hold credentials and must have their values redacted from run records and
+/// command-line logs. Every entry must exist in `Config::all_paths()`, verified by a test.
+pub const SECRET_KEYS: &[&str] = &["serve.api_keys"];
+
 /// One `INFR_*` knob.
 #[derive(Debug, Clone, Copy)]
 pub struct KnobKey {

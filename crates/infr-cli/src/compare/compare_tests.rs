@@ -1,6 +1,8 @@
 use super::diffusion::parse_llama_diffusion_cli_output;
+use super::reps::Run;
+use super::runner::{CellRow, Side};
 use super::stop::Stopped;
-use super::sweep::{nan_safe_ratio_cmp, resolve_failed_row};
+use super::sweep::{RankedGap, nan_safe_ratio_cmp, push_ranked};
 use super::*;
 use crate::test_log::logged;
 
@@ -240,87 +242,30 @@ fn parse_llama_diffusion_cli_output_handles_multibyte_utf8() {
 }
 
 #[test]
-fn a_failed_infr_cell_logs_what_it_said() {
-    let log = logged(|| {
-        print_compare_row(
-            "pp512@d0".into(),
-            Err(anyhow::anyhow!("the child ran out of memory")),
-            Some(Figure::plain(1.0)),
-            "",
-        )
-    });
-    assert!(log.contains("pp512@d0"), "{log}");
-    assert!(log.contains("the child ran out of memory"), "{log}");
-}
-
-#[test]
-fn a_model_that_does_not_resolve_names_the_cause() {
-    let e = anyhow::anyhow!("HTTP 404").context("pulling org/repo");
-    let row = resolve_failed_row("repo", &e);
-    assert!(
-        row.contains("resolve failed: pulling org/repo: HTTP 404"),
-        "{row}"
-    );
-}
-
-/// A `llama-bench` or `llama-cli` that cannot be started says why, instead of an unexplained
-/// `NA` in the table.
-#[test]
-fn a_llama_tool_that_cannot_start_is_logged() {
-    let dir = std::env::temp_dir().join(format!("infr-no-such-{}", std::process::id()));
-    let mut mb = bench_harness("infr".into(), Vec::new());
-    mb.llama_bench = dir.join("llama-bench").to_string_lossy().into_owned();
-    let log = logged(|| assert_eq!(mb.llama(&Cell::pp(512, 0)), None));
-    assert!(
-        log.contains("llama-bench") && log.contains("np=512"),
-        "{log}"
-    );
-    let log = logged(|| assert_eq!(mb.llama_cli_mtp(1), None));
-    assert!(log.contains("llama-cli"), "{log}");
-}
-
-/// A `llama-bench` that has no row for the shape says so. Unix only: the stub is a script.
-#[cfg(unix)]
-#[test]
-fn a_llama_bench_without_the_row_is_logged() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("infr-no-row-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("stub directory");
-    let exe = dir.join("llama-bench");
-    std::fs::write(&exe, "#!/bin/sh\necho '[]'\n").expect("write the stub");
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let mut mb = bench_harness("infr".into(), Vec::new());
-    mb.llama_bench = exe.to_string_lossy().into_owned();
-    let log = logged(|| assert_eq!(mb.llama(&Cell::pp(512, 0)), None));
-    std::fs::remove_dir_all(&dir).ok();
-    assert!(log.contains("no row for np=512"), "{log}");
-}
-
-/// `cmd_compare` and `cmd_compare_sweep` both gate the MTP arm on `mtp_enabled()`.
-#[test]
-fn compare_mtp_arm_respects_mtp_enabled() {
-    assert!(!should_compare_mtp(false));
-    assert_eq!(should_compare_mtp(true), infr_llama::mtp::mtp_enabled());
-}
-
-#[test]
 fn a_bad_turn_is_refused_before_the_model_is_resolved() {
     let cfg = Arc::new(Config::default());
     let turns = ["nope".to_string()];
+    let common = CompareOpts {
+        dev: "Vulkan0",
+        ngl: 99,
+        threads: 0,
+        reps: 1,
+        ubatch: 0,
+        llama_bench: "",
+        format: CompareFormat::Md,
+        out_dir: None,
+        host_label: None,
+        llama_build_type: None,
+    };
     // A repo id the hub refuses before any request, so resolving it fails too.
     let err = cmd_compare(
         "org/re po",
-        "Vulkan0",
-        99,
-        0,
-        1,
-        0,
         &[],
         1,
         &turns,
-        "",
+        &common,
         &cfg,
-        &[],
+        &ConfigOverrides::default(),
     )
     .expect_err("a bad --turn");
     assert!(err.to_string().contains("--turn"), "{err}");
@@ -500,17 +445,34 @@ fn compare_commands_refuse_infr_only_kv_types_before_resolving_a_model() {
     let model = "org/re po".to_string();
     let turns = ["2048,256".to_string()];
     let depths = [16384usize];
-    let opts = StandardOpts {
-        depths: &depths,
-        gen_tokens: 256,
-        turns: &turns,
+    let common = CompareOpts {
         dev: "Vulkan0",
         ngl: 99,
         threads: 0,
         reps: 1,
         ubatch: 0,
         llama_bench: "llama-bench",
-        json: true,
+        format: CompareFormat::Json,
+        out_dir: None,
+        host_label: None,
+        llama_build_type: None,
+    };
+    let opts = StandardOpts {
+        common: CompareOpts {
+            dev: "Vulkan0",
+            ngl: 99,
+            threads: 0,
+            reps: 1,
+            ubatch: 0,
+            llama_bench: "llama-bench",
+            format: CompareFormat::Json,
+            out_dir: None,
+            host_label: None,
+            llama_build_type: None,
+        },
+        depths: &depths,
+        gen_tokens: 256,
+        turns: &turns,
         json_out: None,
     };
     for (dt, spelling) in [
@@ -526,28 +488,16 @@ fn compare_commands_refuse_infr_only_kv_types_before_resolving_a_model() {
                 cfg.kv.type_v = Some(dt);
             }
             let cfg = Arc::new(cfg);
+            let overrides = ConfigOverrides::default();
             let checks = [
                 (
                     "cmd_compare",
-                    cmd_compare(
-                        "org/re po",
-                        "Vulkan0",
-                        99,
-                        0,
-                        1,
-                        0,
-                        &[],
-                        1,
-                        &turns,
-                        "",
-                        &cfg,
-                        &[],
-                    )
-                    .expect_err("cmd_compare refuses an infr-only KV type"),
+                    cmd_compare("org/re po", &[], 1, &turns, &common, &cfg, &overrides)
+                        .expect_err("cmd_compare refuses an infr-only KV type"),
                 ),
                 (
                     "cmd_compare_standard",
-                    cmd_compare_standard(std::slice::from_ref(&model), &opts, &cfg, &[])
+                    cmd_compare_standard(std::slice::from_ref(&model), &opts, &cfg, &overrides)
                         .expect_err("cmd_compare_standard refuses an infr-only KV type"),
                 ),
                 (
@@ -555,14 +505,9 @@ fn compare_commands_refuse_infr_only_kv_types_before_resolving_a_model() {
                     cmd_compare_sweep(
                         std::slice::from_ref(&model),
                         4096,
-                        "Vulkan0",
-                        99,
-                        0,
-                        1,
-                        0,
-                        "llama-bench",
+                        &common,
                         &cfg,
-                        &[],
+                        &overrides,
                     )
                     .expect_err("cmd_compare_sweep refuses an infr-only KV type"),
                 ),
@@ -614,66 +559,77 @@ fn compare_cli_arms_forward_configured_kv_types() {
     }
 }
 
-/// Both tables of a plain `infr compare` show each tool's first rep beside its figure, each in
-/// its own column.
+/// `cmd_compare` and `cmd_compare_sweep` both gate the MTP arm on `mtp_enabled()`.
 #[test]
-fn the_compare_and_sweep_rows_show_each_tool_s_first_rep() {
-    let figure = |first: f64| {
-        let reps = [first, 50.0].map(|ts| reps::Rep { ts, secs: 2.0 }).to_vec();
-        Figure::of(&[Run::new(&Cell::pp(512, 0), reps, 1)])
-    };
-    let cells =
-        |row: &str| -> Vec<String> { row.split('|').map(|c| c.trim().to_string()).collect() };
-    let row = compare_row("pp512@d0", Ok(figure(7.0)), Some(figure(9.0)));
-    assert_eq!(
-        cells(&row),
-        ["pp512@d0", "50.0", "50.0", "1.000", "7.0", "9.0"]
-    );
-    assert_eq!(
-        figure_cells(&Ok(figure(7.0)), Some(&figure(9.0))),
-        ["50.0", "50.0", "1.000", "7.0", "9.0"]
-    );
-    let row = sweep::sweep_row("m", "p", ["a", "b", "c", "d", "e"]);
-    assert_eq!(cells(&row)[1..], ["a", "b", "c", "d", "e"]);
+fn compare_mtp_arm_respects_mtp_enabled() {
+    assert!(!should_compare_mtp(false));
+    assert_eq!(should_compare_mtp(true), infr_llama::mtp::mtp_enabled());
 }
 
-/// A row at depth says how long infr's reps paused, or that the restore could not be read.
+/// A `llama-bench` or `llama-cli` that cannot be started says why, instead of an unexplained
+/// failure.
 #[test]
-fn a_row_says_its_rep_pause() {
-    assert_eq!(pause_note(false, None), "");
-    assert_eq!(pause_note(true, Some(21.64)), "  rep pause 21.6 ms");
-    assert_eq!(pause_note(true, None), "  rep pause not read");
+fn a_llama_tool_that_cannot_start_is_logged() {
+    let dir = std::env::temp_dir().join(format!("infr-no-such-{}", std::process::id()));
+    let mut mb = bench_harness("infr".into(), Vec::new());
+    mb.llama_bench = dir.join("llama-bench").to_string_lossy().into_owned();
+    let log = logged(|| assert_eq!(mb.llama(&Cell::pp(512, 0)), None));
+    assert!(
+        log.contains("llama-bench") && log.contains("np=512"),
+        "{log}"
+    );
+    let log = logged(|| assert_eq!(mb.llama_cli_mtp(1), None));
+    assert!(log.contains("llama-cli"), "{log}");
+}
+
+/// A `llama-bench` that has no row for the shape says so. Unix only: the stub is a script.
+#[cfg(unix)]
+#[test]
+fn a_llama_bench_without_the_row_is_logged() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("infr-no-row-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("stub directory");
+    let exe = dir.join("llama-bench");
+    std::fs::write(&exe, "#!/bin/sh\necho '[]'\n").expect("write the stub");
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let mut mb = bench_harness("infr".into(), Vec::new());
+    mb.llama_bench = exe.to_string_lossy().into_owned();
+    let log = logged(|| assert_eq!(mb.llama(&Cell::pp(512, 0)), None));
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(log.contains("no row for np=512"), "{log}");
 }
 
 #[test]
 fn a_compare_or_sweep_cell_with_slow_reps_has_no_ratio_and_is_not_ranked() {
-    let figure = |rates: [f64; 3]| {
+    let side = |rates: [f64; 3]| {
         let reps = rates.map(|ts| Rep { ts, secs: 2.0 }).to_vec();
-        Figure::of(&[Run::new(&Cell::pp(512, 0), reps, 1)])
+        Side::Ran(vec![Run::new(&Cell::pp(512, 0), reps, 1)])
     };
-    let steady = || figure([100.0, 100.0, 100.0]);
-    let bad = || figure([100.0, 100.0, 10.0]);
-    let row = compare_row("pp512@d0", Ok(steady()), Some(bad()));
-    assert!(
-        row.ends_with("not comparable: slow reps (llama.cpp)"),
-        "{row}"
+    let steady = || side([100.0, 100.0, 100.0]);
+    let bad = || side([100.0, 100.0, 10.0]);
+    let row = CellRow::new("m", "q", &Cell::pp(512, 0), false, None, steady(), bad());
+    assert_eq!(
+        row.table_row(),
+        "| m | q | pp512@d0 | 100 | 55.0\u{a7} | not comparable: slow reps (llama.cpp) | 1 |"
     );
-    assert_eq!(figure_cells(&Ok(steady()), Some(&bad()))[2], "-");
+    assert_eq!(row.ratio(), None);
 
     let mut ranked = Vec::new();
     for (infr, llama) in [(bad(), steady()), (steady(), bad()), (steady(), steady())] {
-        sweep::print_sweep_cell(
-            "m",
-            "p",
-            Ok(infr),
-            Some(llama),
-            "",
-            "",
-            &mut ranked,
-            &mut |_| {},
-        );
+        let r = CellRow::new("m", "q", &Cell::pp(512, 0), false, None, infr, llama);
+        push_ranked(&r, &mut ranked);
     }
-    assert_eq!(ranked, [("m".to_string(), "p".to_string(), 100.0, 100.0)]);
+    assert_eq!(
+        ranked,
+        [RankedGap {
+            model: "m".to_string(),
+            quant: "q".to_string(),
+            metric: "pp512@d0".to_string(),
+            infr_ts: 100.0,
+            llama_ts: 100.0,
+            ratio: 1.0,
+        }]
+    );
 }
 
 /// The diffusion run compare makes in its own process is not started once a stop is requested:

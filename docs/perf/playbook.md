@@ -114,7 +114,7 @@ per-campaign directory or the path straight from the cache both work:
 infr bench ~/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/<hash>/Qwen3-0.6B-Q4_K_M.gguf -p 512 -n 0 -r 3
 ```
 
-The `scripts/perf-sweep.sh` accepts any path — symlink a set of models into a
+`infr compare --sweep` accepts any model path — symlink a set of models into a
 single directory to keep the repeated sweep list short.
 
 ## Benchmarking & comparing
@@ -167,9 +167,10 @@ Rules that exist because we got burned:
 
 ## Archiving sweeps
 
-`scripts/perf-sweep.sh <models...>` (with `--metal` first on macOS) runs the
-sweep and archives the matrix under `target/perf/<utc>-<sha>.txt` — keep the
-model list fixed so every commit's ratios are a diff away, and paste the matrix
+`cargo build --release -p infr-cli && ./target/release/infr compare --sweep --out-dir target/perf <models...>`
+(adding `--dev MTL0` on macOS) runs the sweep and archives the output under
+`target/perf/<utc>-<sha>[-dirty]-<device>.md` — keep the model list fixed so
+every commit's ratios are a diff away, and paste the table and `### Runs` entry
 into the PR when a slice lands.
 
 **Sweep rows are not regression evidence.** A multi-model sweep heats the chip;

@@ -1,8 +1,8 @@
 # One benchmark standard for every device page
 
 **Status:** approved by the owner (2026-12-14); S1 done (`80b9b612`), S2 half
-done; then [self-describing-runs](self-describing-runs.md), S3 and S4. Source:
-an audit of `docs/perf/devices/`.
+done; self-describing runs done; S3 and S4 next. Source: an audit of
+`docs/perf/devices/`.
 
 ## Goal
 
@@ -105,8 +105,8 @@ Every page uses
 `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama | Run`; `Run`
 keys a row to the `Runs` list under the table (date, infr sha, llama.cpp
 `build_commit` and build type, driver, exact command, arm order, reps, load or
-`gatr perf` window, each tool's ubatch). `infr compare --standard` prints no
-`Run` column; it is appended when the output is pasted onto a page.
+`gatr perf` window, each tool's ubatch). `infr compare` prints `Run` filled with
+`1`, which is renumbered when the output is pasted onto a page.
 
 - t/s to 1 decimal below 100, otherwise integers.
 - The ratio at the source's own precision: `0.000` only for a ratio computed

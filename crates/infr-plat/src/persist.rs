@@ -3,6 +3,36 @@
 use std::fs::OpenOptions;
 use std::io;
 use std::path::Path;
+#[cfg(any(windows, test, feature = "test-support"))]
+use std::time::Duration;
+
+/// How many times [`retry_denied_with`] calls its closure before giving up.
+#[cfg(any(windows, test, feature = "test-support"))]
+pub(crate) const DENIED_ATTEMPTS: u32 = 6;
+
+/// How long [`retry_denied_with`] waits before its first retry; each later wait doubles it.
+#[cfg(any(windows, test, feature = "test-support"))]
+pub(crate) const DENIED_BACKOFF: Duration = Duration::from_millis(20);
+
+/// Run `op`, retrying with exponential backoff when it fails with `PermissionDenied`
+/// (`ERROR_ACCESS_DENIED` on Windows from antivirus or the search indexer).
+#[cfg(any(windows, test, feature = "test-support"))]
+pub(crate) fn retry_denied_with<T>(
+    backoff: Duration,
+    mut op: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let mut wait = backoff;
+    for _ in 1..DENIED_ATTEMPTS {
+        match op() {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(wait);
+                wait *= 2;
+            }
+            done => return done,
+        }
+    }
+    op()
+}
 
 /// Move the fully written file `tmp` to `dest` (replacing any file there) so that, once this
 /// returns, a crash or power loss leaves `dest` holding the complete bytes of `tmp` — never a
@@ -29,9 +59,24 @@ pub fn commit_file(tmp: &Path, dest: &Path) -> io::Result<()> {
     rename_durably(tmp, dest)
 }
 
+/// Move the fully written file `tmp` to `dest` without replacing an existing `dest`, durably.
+///
+/// Returns `AlreadyExists` when `dest` is already taken (leaving `tmp` untouched so a caller can
+/// retry under another name). Fails loudly and keeps `tmp` if the filesystem refuses every
+/// non-replacing move mechanism.
+///
+/// **Linux**: `renameat2` with `RENAME_NOREPLACE`, falling back to `hard_link` + `remove_file`
+/// when the filesystem refuses `RENAME_NOREPLACE`, then directory `fsync`. **macOS**: `renamex_np`
+/// with `RENAME_EXCL` (falling back to `hard_link` + `remove_file` when unsupported), then
+/// directory `fsync`. **Windows**: `MoveFileExW` with `MOVEFILE_WRITE_THROUGH` (no
+/// `MOVEFILE_REPLACE_EXISTING`), retrying briefly on `ERROR_ACCESS_DENIED`.
+pub fn commit_file_noreplace(tmp: &Path, dest: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).open(tmp)?.sync_all()?;
+    rename_durably_noreplace(tmp, dest)
+}
+
 #[cfg(unix)]
-fn rename_durably(tmp: &Path, dest: &Path) -> io::Result<()> {
-    std::fs::rename(tmp, dest)?;
+fn sync_parent_dir(dest: &Path) -> io::Result<()> {
     let dir = match dest.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -40,6 +85,133 @@ fn rename_durably(tmp: &Path, dest: &Path) -> io::Result<()> {
         Err(e) if dir_sync_unsupported(&e) => Ok(()),
         other => other,
     }
+}
+
+#[cfg(unix)]
+fn rename_durably(tmp: &Path, dest: &Path) -> io::Result<()> {
+    std::fs::rename(tmp, dest)?;
+    sync_parent_dir(dest)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn noreplace_unsupported(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(
+            e.raw_os_error(),
+            Some(code) if code == libc::ENOSYS
+                || code == libc::EINVAL
+                || code == libc::ENOTSUP
+                || code == libc::EOPNOTSUPP
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        e.kind() == io::ErrorKind::Unsupported
+    }
+}
+
+#[cfg(any(unix, test))]
+fn hard_link_unlink(tmp: &Path, dest: &Path) -> io::Result<()> {
+    std::fs::hard_link(tmp, dest)?;
+    std::fs::remove_file(tmp)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn rename_noreplace_with(
+    tmp: &Path,
+    dest: &Path,
+    primary: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    fallback: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match primary(tmp, dest) {
+        Err(e) if noreplace_unsupported(&e) => fallback(tmp, dest),
+        other => other,
+    }
+}
+
+#[cfg(unix)]
+fn path_cstr(path: &Path) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path contains an interior NUL byte",
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn renameat2_noreplace(tmp: &Path, dest: &Path) -> io::Result<()> {
+    let (from, to) = (path_cstr(tmp)?, path_cstr(dest)?);
+    // SAFETY: `from` and `to` are live NUL-terminated paths for the duration of the syscall.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn rename_durably_noreplace(tmp: &Path, dest: &Path) -> io::Result<()> {
+    rename_noreplace_with(tmp, dest, renameat2_noreplace, hard_link_unlink)?;
+    sync_parent_dir(dest)
+}
+
+#[cfg(target_os = "macos")]
+fn renamex_excl(tmp: &Path, dest: &Path) -> io::Result<()> {
+    let (from, to) = (path_cstr(tmp)?, path_cstr(dest)?);
+    // SAFETY: `from` and `to` are live NUL-terminated paths for the duration of the call.
+    let rc = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn rename_durably_noreplace(tmp: &Path, dest: &Path) -> io::Result<()> {
+    rename_noreplace_with(tmp, dest, renamex_excl, hard_link_unlink)?;
+    sync_parent_dir(dest)
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn rename_durably_noreplace(tmp: &Path, dest: &Path) -> io::Result<()> {
+    hard_link_unlink(tmp, dest)?;
+    sync_parent_dir(dest)
+}
+
+#[cfg(windows)]
+fn rename_durably_noreplace(tmp: &Path, dest: &Path) -> io::Result<()> {
+    use windows::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    use windows::core::HSTRING;
+
+    let (from, to) = (HSTRING::from(tmp), HSTRING::from(dest));
+    retry_denied_with(DENIED_BACKOFF, || {
+        // SAFETY: both arguments are NUL-terminated wide strings owned by this frame for the call.
+        unsafe { MoveFileExW(&from, &to, MOVEFILE_WRITE_THROUGH) }
+            .map_err(|_| io::Error::last_os_error())
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn rename_durably_noreplace(tmp: &Path, dest: &Path) -> io::Result<()> {
+    let _ = (tmp, dest);
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "no durable non-replacing rename on this platform",
+    ))
 }
 
 /// Is this a directory `fsync` the filesystem cannot do at all, rather than one that failed?
@@ -172,5 +344,65 @@ mod tests {
             .expect_err("nothing to commit");
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
         assert!(!dir.path().join("blob").exists());
+    }
+
+    #[test]
+    fn noreplace_moves_new_file_and_refuses_existing_destination() {
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
+        let tmp = dir.path().join(".partial");
+        let dest = dir.path().join("run.md");
+        fs::write(&tmp, b"run output").expect("temp");
+
+        commit_file_noreplace(&tmp, &dest).expect("fresh commit succeeds");
+        assert_eq!(fs::read(&dest).expect("read dest"), b"run output");
+        assert!(!tmp.exists(), "temp must be removed after commit");
+
+        let tmp2 = dir.path().join(".partial2");
+        fs::write(&tmp2, b"second run").expect("temp2");
+        let err = commit_file_noreplace(&tmp2, &dest).expect_err("existing dest must be refused");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            fs::read(&dest).expect("existing dest untouched"),
+            b"run output"
+        );
+        assert_eq!(
+            fs::read(&tmp2).expect("temp2 kept on collision"),
+            b"second run"
+        );
+    }
+
+    #[test]
+    fn noreplace_falls_back_to_hard_link_on_unsupported_and_keeps_tmp_when_both_fail() {
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
+        let tmp = dir.path().join(".partial");
+        let dest = dir.path().join("fallback.md");
+        fs::write(&tmp, b"payload").expect("temp");
+
+        #[cfg(unix)]
+        let unsupported = || io::Error::from_raw_os_error(libc::ENOTSUP);
+        #[cfg(not(unix))]
+        let unsupported = || io::Error::from(io::ErrorKind::Unsupported);
+
+        rename_noreplace_with(&tmp, &dest, |_, _| Err(unsupported()), hard_link_unlink)
+            .expect("hard-link fallback succeeds");
+        assert_eq!(fs::read(&dest).expect("read fallback"), b"payload");
+        assert!(!tmp.exists(), "temp unlinked by fallback");
+
+        let tmp2 = dir.path().join(".partial-keep");
+        let dest2 = dir.path().join("never.md");
+        fs::write(&tmp2, b"keep me").expect("temp2");
+        let err = rename_noreplace_with(
+            &tmp2,
+            &dest2,
+            |_, _| Err(unsupported()),
+            |_, _| Err(io::Error::new(io::ErrorKind::Unsupported, "no link")),
+        )
+        .expect_err("failing both primary and fallback must error");
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            fs::read(&tmp2).expect("partial must be preserved when noreplace fails"),
+            b"keep me"
+        );
+        assert!(!dest2.exists());
     }
 }

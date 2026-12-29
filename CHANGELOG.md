@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr compare` self-describing output** — replaced `--json` with
+  `--format md|json` (default `md`), moved `--standard` top-level metadata
+  fields under `"run"`, and changed Markdown output to the 7-column device-page
+  table (`Run` key `1`) with `### Runs` provenance.
 - **`infr_core::graph::MoeGating::SoftmaxWeight` added** (top-k on biased
   logits, softmax over selected unbiased logits) for `zonos3`; Vulkan and Metal
   explicitly refuse it until GPU support lands.
@@ -79,6 +83,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Self-describing `infr compare` runs & `--out-dir` archival** — added
+  structured JSON and device-page Markdown output for `--sweep` (`models`,
+  `biggest_gaps`) and single-model mode (`sections`), `--out-dir` no-replace
+  archival (`<utc>-<sha>[-dirty]-<device>.<md|json>`), `--host-label`, and
+  `--llama-build-type`, removed `scripts/perf-sweep.sh`, and added
+  `persist::commit_file_noreplace` and `proc::headless` in `infr-plat`.
 - **Full aarch64 NEON format coverage (49 quantized families + `f32`/`f16`/
   `bf16` dots)** — added bit-identical aarch64 NEON `dotprod` kernels for
   `MXFP4`, `NVFP4`, `Q3_K`, `Q2_K`, `IQ4_XS`, ternary/Bonsai (`TQ2_0`, `TQ1_0`,

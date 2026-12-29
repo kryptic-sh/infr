@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use super::manifest::{BadValue, Grammar, KEYS, NOT_KNOBS, NOT_MIGRATED};
+use super::manifest::{BadValue, Grammar, KEYS, NOT_KNOBS, NOT_MIGRATED, SECRET_KEYS};
 use super::{
     Config, ConfigError, ConfigOverrides, MetalDeviceTime, PartialConfig, SetPathError, cli, env,
     file,
@@ -1082,6 +1082,8 @@ const FOREIGN_ENV_NAMES: &[&str] = &[
     "PATH",
     // `CI` selects the tolerance gate's cache default (`tests/support/forced.rs`).
     "CI",
+    // `gatr` sets `GATR_PERF_ID` for processes holding the `gatr perf` lock.
+    "GATR_PERF_ID",
     // A Windows machine's CPU name, which `math_bench` records beside its numbers.
     "PROCESSOR_IDENTIFIER",
     // What cargo and rustc set for build scripts and tests, and the Vulkan SDK's location.
@@ -2890,5 +2892,24 @@ fn a_section_written_as_anything_but_a_table_is_refused() {
         let refused = file::parse_str(text, Path::new("infr.toml")).unwrap_err();
         let want = format!("must be written as `[{section}]`");
         assert!(refused.to_string().contains(&want), "{text}: {refused}");
+    }
+}
+
+/// Every key in `SECRET_KEYS` must exist in `Config::all_paths()`, with no duplicates.
+#[test]
+fn secret_keys_are_in_config_schema() {
+    let schema: HashSet<String> = Config::all_paths().into_iter().collect();
+    assert!(
+        !SECRET_KEYS.is_empty(),
+        "SECRET_KEYS must list credential keys"
+    );
+    assert!(SECRET_KEYS.contains(&"serve.api_keys"));
+    let mut seen = HashSet::new();
+    for &key in SECRET_KEYS {
+        assert!(
+            schema.contains(key),
+            "SECRET_KEYS entry `{key}` is missing from Config::all_paths()"
+        );
+        assert!(seen.insert(key), "duplicate SECRET_KEYS entry `{key}`");
     }
 }

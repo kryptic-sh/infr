@@ -338,6 +338,16 @@ pub enum Against {
     CpuReference,
 }
 
+/// Output format for `infr compare` (stdout and `--out-dir`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum CompareFormat {
+    /// Device-page Markdown summary table (`Run` column filled) and `### Runs` provenance list.
+    #[default]
+    Md,
+    /// One JSON document carrying a top-level `run` provenance object and the measured rows.
+    Json,
+}
+
 /// `infr tune` actions.
 #[derive(Subcommand)]
 pub enum TuneCmd {
@@ -642,16 +652,27 @@ pub enum Cmd {
         /// fit the time.
         #[arg(long, conflicts_with = "sweep")]
         standard: bool,
-        /// With `--standard`: print one JSON object on stdout instead of the table, with each
-        /// round's reps, their times and whether each counted (infr's rates as `infr bench --json`
-        /// writes them, llama.cpp's at full precision), the means computed from them unrounded, the
-        /// load, both tools' build and placement, and every model including those that did not run.
-        /// The progress rows go to stderr. A run ended by `SIGINT` or `SIGTERM` starts no further
-        /// process and still prints all of it, what was not measured as `not run: stopped` (or
-        /// `partial: stopped`), with `complete` false.
-        #[arg(long, requires = "standard")]
-        json: bool,
-        /// With `--standard`: keep the `--json` object in FILE, replaced whole before the first
+        /// Output format for stdout and `--out-dir` across all `compare` modes: `md` (default,
+        /// device-page Markdown table with `Run` filled and `### Runs` provenance) or `json` (one
+        /// JSON object with a top-level `run` record and the measured rows). In `--standard`,
+        /// progress rows go to stderr when `--format json` is selected; a run ended by `SIGINT`
+        /// or `SIGTERM` starts no further process and still prints the whole plan (`complete`
+        /// false, unmeasured cells as `not run: stopped` or `partial: stopped`).
+        #[arg(long, value_enum, default_value_t = CompareFormat::Md)]
+        format: CompareFormat,
+        /// Write the completed run's output (in the chosen `--format`) to
+        /// `<DIR>/<utc>-<sha>[-dirty]-<device>.<md|json>` without replacing existing files, and
+        /// print the written path on stderr. Interrupted or failed runs write no final file.
+        #[arg(long = "out-dir", value_name = "DIR")]
+        out_dir: Option<PathBuf>,
+        /// Optional host label recorded in the run provenance (the hostname is never recorded).
+        #[arg(long = "host-label", value_name = "NAME")]
+        host_label: Option<String>,
+        /// Build type of the `llama-bench` binary (for example `Release`), recorded as given or
+        /// `not recorded` when omitted.
+        #[arg(long = "llama-build-type", value_name = "TYPE")]
+        llama_build_type: Option<String>,
+        /// With `--standard`: keep the JSON object in FILE, replaced whole before the first
         /// cell and after every cell, so that a run that is killed or crashes leaves what it
         /// measured. Until the run ends `complete` is false and the cells not come to are
         /// `not run: not reached`. A FILE that cannot be written fails before anything is

@@ -13,10 +13,10 @@ pub(crate) fn note_skip(why: &dyn std::fmt::Display) {
 }
 
 /// How many times [`retry_denied`] calls its closure before it gives up.
-pub const DENIED_ATTEMPTS: u32 = 6;
+pub const DENIED_ATTEMPTS: u32 = crate::persist::DENIED_ATTEMPTS;
 
 /// How long [`retry_denied`] waits before its first retry; each later wait doubles it.
-pub const DENIED_BACKOFF: Duration = Duration::from_millis(20);
+pub const DENIED_BACKOFF: Duration = crate::persist::DENIED_BACKOFF;
 
 /// `create()`, called again after a wait that doubles each time while it fails with
 /// `PermissionDenied`, at most [`DENIED_ATTEMPTS`] times in all. For a test that creates a
@@ -25,30 +25,13 @@ pub const DENIED_BACKOFF: Duration = Duration::from_millis(20);
 /// after `AlreadyExists`. Any other error, and the last denial, come back as they are.
 /// Known issue: docs/known-issues.md, "Creating a temp file on a Windows runner is denied".
 pub fn retry_denied<T>(create: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    retry_denied_with(DENIED_BACKOFF, create)
-}
-
-/// [`retry_denied`] with `backoff` as its first wait.
-fn retry_denied_with<T>(
-    backoff: Duration,
-    mut create: impl FnMut() -> io::Result<T>,
-) -> io::Result<T> {
-    let mut wait = backoff;
-    for _ in 1..DENIED_ATTEMPTS {
-        match create() {
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                std::thread::sleep(wait);
-                wait *= 2;
-            }
-            done => return done,
-        }
-    }
-    create()
+    crate::persist::retry_denied_with(DENIED_BACKOFF, create)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::persist::retry_denied_with;
 
     /// A closure that fails with `kind` for its first `fails` calls, then succeeds, and counts
     /// its calls in `calls`.

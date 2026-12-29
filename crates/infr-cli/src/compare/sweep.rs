@@ -1,7 +1,23 @@
-//! `infr compare --sweep`: the survey over many models, ranked by the gap to llama.cpp.
+//! `infr compare --sweep`: the survey over many models, formatted as the device-page Markdown
+//! table + `### Runs` provenance + worst-first gap ranking (or JSON with `--format json`).
 
-use super::*;
-use cells::fmt_k;
+use super::cells::{Cell, fmt_k, fmt_ratio, fmt_ts};
+use super::diffusion::DG_N_GEN;
+use super::record::{CompareMode, ModelSummary, RunInfo, RunProbe};
+use super::reps::{depth_note, rule_note};
+use super::runner::{
+    BenchRunner, CellRow, Failure, Provenance, Side, measure_single_cell, sanitize,
+};
+use super::stop::Stop;
+use super::writer::{CompareWriter, DEVICE_TABLE_HEADER, format_device_row};
+use super::{
+    BUILD_SHA, CRATE_VERSION, CompareOpts, ModelBench, global_flag_args, llama_kv_flags,
+    model_name_quant, reads_restore, warn_stopped,
+};
+use crate::cli::CompareFormat;
+use infr_core::config::{Config, ConfigOverrides};
+use serde_json::{Value, json};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Total-order comparison of two f64 ratios for the sweep's worst-first ranking. `total_cmp` never
@@ -11,293 +27,431 @@ pub(super) fn nan_safe_ratio_cmp(a: f64, b: f64) -> std::cmp::Ordering {
     a.total_cmp(&b)
 }
 
-/// The sweep's row for a model that did not resolve, with the whole chain of causes.
-pub(super) fn resolve_failed_row(short: &str, e: &anyhow::Error) -> String {
-    format!("{short:<22} {:<10} | resolve failed: {e:#}", "-")
+/// One ranked entry in the sweep's biggest-gaps list.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct RankedGap {
+    pub model: String,
+    pub quant: String,
+    pub metric: String,
+    pub infr_ts: f64,
+    pub llama_ts: f64,
+    pub ratio: f64,
+}
+
+impl RankedGap {
+    fn to_json(&self) -> Value {
+        json!({
+            "model": self.model,
+            "quant": self.quant,
+            "metric": self.metric,
+            "infr_t_s": self.infr_ts,
+            "llama_cpp_t_s": self.llama_ts,
+            "ratio": self.ratio,
+        })
+    }
+}
+
+/// Informational `dg-e2e` measurement (step counts differ between tools, so not in the summary
+/// table or ranking).
+#[derive(Debug, Clone)]
+pub(super) struct DgE2eInfo {
+    pub model: String,
+    pub quant: String,
+    pub infr: Option<(f64, f64)>,
+    pub llama: Option<(f64, f64)>,
+}
+
+impl DgE2eInfo {
+    pub(super) fn to_json(&self) -> Value {
+        let side = |v: Option<(f64, f64)>| match v {
+            Some((ts, steps)) => json!({ "status": "ok", "t_s": ts, "steps": steps }),
+            None => json!({ "status": "not run" }),
+        };
+        json!({
+            "shape": "dg-e2e",
+            "informational": true,
+            "infr": side(self.infr),
+            "llama_cpp": side(self.llama),
+            "ratio": Value::Null,
+        })
+    }
+
+    pub(super) fn md_line(&self) -> String {
+        let fmt_st = |v: Option<(f64, f64)>| match v {
+            Some((ts, st)) => format!("{ts:.1} t/s @ {st:.0} steps"),
+            None => "-".into(),
+        };
+        format!(
+            "  dg-e2e (informational — step counts differ, not apples-to-apples): {} {}: infr {}   llama {}",
+            self.model,
+            self.quant,
+            fmt_st(self.infr),
+            fmt_st(self.llama),
+        )
+    }
+}
+
+/// One model's collected sweep results.
+pub(super) struct SweepModelRun {
+    pub model: String,
+    pub quant: String,
+    pub status: Option<String>,
+    pub prov: Provenance,
+    pub metrics: Vec<CellRow>,
+    pub dg_e2e: Option<DgE2eInfo>,
+    pub rep_pauses_ms: Vec<(String, Option<f64>)>,
+}
+
+impl SweepModelRun {
+    fn to_json(&self) -> Value {
+        let mut metrics: Vec<Value> = self.metrics.iter().map(CellRow::to_json).collect();
+        if let Some(e2e) = &self.dg_e2e {
+            metrics.push(e2e.to_json());
+        }
+        json!({
+            "model": self.model,
+            "quant": self.quant,
+            "status": self.status.as_deref().unwrap_or("ok"),
+            "infr": self.prov.infr,
+            "llama_cpp": self.prov.llama,
+            "metrics": metrics,
+        })
+    }
+
+    fn summary(&self) -> ModelSummary {
+        ModelSummary {
+            model: self.model.clone(),
+            quant: self.quant.clone(),
+            n_ctx_train: None,
+            infr: self.prov.infr.clone(),
+            llama_cpp: self.prov.llama.clone(),
+            rep_pauses_ms: self.rep_pauses_ms.clone(),
+            cell_loads: self.metrics.iter().filter_map(|m| m.load).collect(),
+        }
+    }
 }
 
 /// The pause before each model and each metric, to reduce thermal skew and coupling.
 const COOLDOWN: Duration = Duration::from_secs(10);
 
-/// The sweep's rows of every model, each to `out` as it is measured and `open` resolving each as
-/// the sweep comes to it, with `cooldown` between them. Returns (model, metric, infr,
-/// llama.cpp) of the cells that have a ratio. A `stop` ends it at the cell it came in.
-fn sweep_models(
+pub(super) fn sweep_arm_order(dev: &str, ngl: usize) -> String {
+    if reads_restore(dev, ngl) {
+        "single round per tool (not ABBA; llama.cpp first at depth)".to_string()
+    } else {
+        "single round per tool (not ABBA; infr first)".to_string()
+    }
+}
+
+/// Run `--sweep` across `models` using the provided `open` factory, `stop` signal, `run_info`,
+/// and `writer`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared test/production sweep entry point"
+)]
+pub(super) fn run_sweep_with<R: BenchRunner>(
     models: &[String],
     depth: usize,
+    reps: usize,
+    dev: &str,
+    ngl: usize,
     stop: &Stop,
     cooldown: Duration,
-    mut open: impl FnMut(&str) -> anyhow::Result<ModelBench>,
-    out: &mut dyn FnMut(String),
-) -> Vec<(String, String, f64, f64)> {
-    const METRICS: [&str; 4] = ["pp512@d0", "tg128@d0", "tg64@d", "pp4@d"];
-    let mut rows = Vec::new();
+    run_info: &mut RunInfo,
+    mut writer: CompareWriter,
+    mut open: impl FnMut(&str) -> anyhow::Result<(R, String, String)>,
+) -> anyhow::Result<()> {
+    writer.md_line(DEVICE_TABLE_HEADER);
+
+    let mut model_runs = Vec::with_capacity(models.len());
+    let mut ranked = Vec::new();
+    let mut dg_e2e_lines = Vec::new();
+
     for model in models {
-        // `Path`, not a split on `/`: a Windows `.gguf` path separates with `\`.
-        let short = std::path::Path::new(model)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(model);
-        // Cooldown between models to reduce thermal skew across the sweep.
         stop.sleep(cooldown);
         if stop.requested() {
             break;
         }
-        let mut mb = match open(model) {
-            Ok(mb) => mb,
-            // A pull that the stop aborted is no failure of the model.
+        let (mut runner, name, quant) = match open(model) {
+            Ok(opened) => opened,
             Err(_) if stop.requested() => break,
             Err(e) => {
-                out(resolve_failed_row(short, &e));
+                let why = Failure::Error(format!("{e:#}")).reason();
+                let name = sanitize(super::record::file_name_any(model));
+                writer.md_line(&format_device_row(&name, "-", "-", &why, &why, "-"));
+                model_runs.push(SweepModelRun {
+                    model: name,
+                    quant: "-".to_string(),
+                    status: Some(why),
+                    prov: Provenance::default(),
+                    metrics: Vec::new(),
+                    dg_e2e: None,
+                    rep_pauses_ms: Vec::new(),
+                });
                 continue;
             }
         };
-        mb.stop = stop.clone();
-        // diffusion-gemma: entirely different measurement shape (no upstream
-        // llama-bench support — see `ModelBench::is_dg`'s doc comment), so it prints its own two
-        // rows and skips the standard pp/tg/mtp metrics below entirely.
-        if mb.is_dg {
-            print_dg_sweep_rows(&mb, short, &mut rows, out);
+        runner.set_stop(stop.clone());
+
+        let mut prov = Provenance::default();
+        let mut metrics = Vec::new();
+        let mut summary = ModelSummary {
+            model: name.clone(),
+            quant: quant.clone(),
+            n_ctx_train: None,
+            infr: None,
+            llama_cpp: None,
+            rep_pauses_ms: Vec::new(),
+            cell_loads: Vec::new(),
+        };
+
+        if runner.is_dg() {
+            let load = run_info.read_load();
+            let infr = runner.run_dg_infr(DG_N_GEN);
+            if let Ok(r) = &infr
+                && let Some(dev) = &r.device
+            {
+                run_info.observe_infr_device(dev);
+            }
+            let llama = runner.run_dg_llama(DG_N_GEN);
+            let infr_side = match &infr {
+                Ok(r) => Side::Scalar(r.parallel_ts),
+                Err(e) => {
+                    if !stop.requested() {
+                        tracing::warn!("infr DG bench failed ({name}): {e:#}");
+                    }
+                    Side::NotRun(Failure::Error(format!("{e:#}")).reason())
+                }
+            };
+            let llama_side = match &llama {
+                Some(r) => Side::Scalar(r.step_ts),
+                None => Side::NotRun("not run: unavailable".to_string()),
+            };
+            let row = CellRow::scalar(&name, &quant, "dg-step", load, infr_side, llama_side);
+            push_ranked(&row, &mut ranked);
+            writer.md_line(&row.table_row());
+            metrics.push(row);
+
+            let e2e = DgE2eInfo {
+                model: name.clone(),
+                quant: quant.clone(),
+                infr: infr.ok().map(|r| (r.gen_ts, r.steps)),
+                llama: llama.map(|r| (r.e2e_ts, r.steps)),
+            };
+            dg_e2e_lines.push(e2e.md_line());
+            model_runs.push(SweepModelRun {
+                model: name,
+                quant,
+                status: None,
+                prov,
+                metrics,
+                dg_e2e: Some(e2e),
+                rep_pauses_ms: summary.rep_pauses_ms,
+            });
             continue;
         }
-        // pp4@d: the tiny-suffix-turn shape (m=2..8 Linears at session depth) — the multi-row
-        // GEMV / spec-verify path; invisible in pp512/tg but it IS multi-turn serve TTFT.
-        let runs: [(&str, Cell); 4] = [
-            (METRICS[0], Cell::pp(512, 0)),
-            (METRICS[1], Cell::tg(128, 0)),
-            (METRICS[2], Cell::tg(64, depth)),
-            (METRICS[3], Cell::pp(4, depth)),
+
+        let cells = [
+            Cell::pp(512, 0),
+            Cell::tg(128, 0),
+            Cell::tg(64, depth),
+            Cell::pp(4, depth),
         ];
-        for (metric, cell) in runs {
-            let metric_label = if metric.ends_with("@d") {
-                format!("{metric}{}", fmt_k(depth)) // "tg64@d" -> "tg64@d4k"
-            } else {
-                metric.to_string()
-            };
-            // Cooldown between metric pairs (infr + llama.cpp) to reduce thermal coupling.
+        for cell in cells {
             stop.sleep(cooldown);
             if stop.requested() {
                 break;
             }
-            let name = format!("{short} {metric_label}");
-            let (iv, lv) = mb.measure_both(&cell, Some(&name));
-            let note = pause_note(
-                mb.matches_restore(&cell),
-                lv.as_ref().and_then(Run::pause_ms),
+            let load = run_info.read_load();
+            let metric_label = cell.label();
+            let tag = format!("{name} {metric_label}");
+            let (infr_side, llama_side, _) = measure_single_cell(
+                &runner,
+                &cell,
+                reps,
+                Some(&tag),
+                &mut prov,
+                run_info,
+                &mut summary,
             );
-            print_sweep_cell(
-                short,
-                &metric_label,
-                iv.map(|r| Figure::of(&[r])),
-                lv.map(|r| Figure::of(&[r])),
-                &format!("infr bench failed ({name})"),
-                &note,
-                &mut rows,
-                out,
+            let row = CellRow::new(
+                &name,
+                &quant,
+                &cell,
+                runner.matches_restore(&cell),
+                load,
+                infr_side,
+                llama_side,
             );
+            push_ranked(&row, &mut ranked);
+            writer.md_line(&row.table_row());
+            metrics.push(row);
         }
-        // mtp column: infr-vs-llama at the SAME tg128 shape above, but with
-        // both tools' MTP spec decode on — MTP-capable models only (the cell costs one llama-cli
-        // run + one infr mtp run; every other model prints a blank row instantly, keeping the
-        // sweep's runtime dominated by the metrics above, not this column).
-        if stop.requested() {
-            break;
-        }
-        let metric_label = "mtp128".to_string();
-        // Gated on `should_compare_mtp` (`infr_llama::mtp::mtp_enabled() && has_head`); models
-        // without a head (or when `mtp_enabled()` is false) keep a blank row so the sweep
-        // archive's columns line up across archives.
-        if should_compare_mtp(mb.has_mtp_head()) {
-            let iv = mb.infr_mtp(&["-p", "0", "-n", "128"]);
-            let lv = mb.llama_cli_mtp(128);
-            print_sweep_cell(
-                short,
-                &metric_label,
-                iv.map(Figure::plain),
-                lv.map(Figure::plain),
-                &format!("infr mtp bench failed ({short})"),
-                "",
-                &mut rows,
-                out,
-            );
-        } else {
-            out(sweep_row(short, &metric_label, ["-"; 5]));
-        }
-    }
-    rows
-}
 
-/// The recurring "where are we behind llama.cpp" survey: for EVERY model given, measure
-/// pp512 (prefill), tg128 (decode) and tg64 at `--sweep-depth` on both tools, print the matrix
-/// as it fills (a sweep is long — partial results beat silence), and finish with the ratios
-/// ranked worst-first so the next perf target is the top of the list.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one parameter per `infr compare` setting"
-)]
-pub fn cmd_compare_sweep(
-    models: &[String],
-    depth: usize,
-    dev: &str,
-    ngl: usize,
-    threads: usize,
-    reps: usize,
-    ubatch: usize,
-    llama_bench: &str,
-    cfg: &Arc<Config>,
-    globals: &[std::ffi::OsString],
-) -> anyhow::Result<()> {
-    anyhow::ensure!(reps > 0, "-r needs at least one repetition");
-    llama_kv_flags(cfg)?;
-    // print-ok: program OUTPUT — the line that explains the table's figures.
-    println!("\n{}", rule_note());
-    // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-    println!(
-        "\n{:<22} {:<10} | {:>9} | {:>9} | {:>10} | {:>9} | {:>9}",
-        "model", "metric", "infr", "llama.cpp", "infr/llama", "infr 1st", "llama 1st"
-    );
-    // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-    println!(
-        "{:-<23}{:-<11}+{:-<11}+{:-<11}+{:-<12}+{:-<11}+{:-<10}",
-        "", "", "", "", "", "", ""
-    );
-    let stop = Stop::latch();
-    let open = |model: &str| {
-        ModelBench::new(
-            model,
-            dev,
-            ngl,
-            threads,
-            reps,
-            ubatch,
-            llama_bench,
-            cfg.clone(),
-            globals,
-        )
-    };
-    // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-    let mut out = |line: String| println!("{line}");
-    let mut rows = sweep_models(models, depth, &stop, COOLDOWN, open, &mut out);
-    if depth > 0 {
-        // print-ok: program OUTPUT — the line under the table about its cells at depth.
-        println!("\n{}", depth_note(reads_restore(dev, ngl)));
+        if !stop.requested() && super::mtp::should_compare_mtp(runner.has_mtp_head()) {
+            let load = run_info.read_load();
+            let iv = runner.run_infr_mtp(128);
+            let lv = runner.run_llama_mtp(128);
+            let infr_side = match iv {
+                Ok(ts) => Side::Scalar(ts),
+                Err(e) => {
+                    if !stop.requested() {
+                        tracing::warn!("infr mtp bench failed ({name}): {e:#}");
+                    }
+                    Side::NotRun(Failure::Error(format!("{e:#}")).reason())
+                }
+            };
+            let llama_side = match lv {
+                Some(ts) => Side::Scalar(ts),
+                None => Side::NotRun("not run: unavailable".to_string()),
+            };
+            let row = CellRow::scalar(&name, &quant, "mtp128", load, infr_side, llama_side);
+            push_ranked(&row, &mut ranked);
+            writer.md_line(&row.table_row());
+            metrics.push(row);
+        }
+
+        model_runs.push(SweepModelRun {
+            model: name,
+            quant,
+            status: None,
+            prov,
+            metrics,
+            dg_e2e: None,
+            rep_pauses_ms: summary.rep_pauses_ms,
+        });
     }
-    // Worst-first: the top of this list is the next perf target. NaN-safe (`total_cmp`) so a single
-    // malformed subprocess-JSON value (→ a NaN ratio) sorts to the end instead of panicking the
-    // `partial_cmp().unwrap()` and discarding the whole sweep's results.
-    rows.sort_by(|a, b| nan_safe_ratio_cmp(a.2 / a.3, b.2 / b.3));
-    // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-    println!("\nBIGGEST GAPS (infr/llama, worst first):");
-    for (m, metric, i, l) in rows.iter().take(10) {
-        // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-        println!(
-            "  {:>6}  {m:<22} {metric:<10} ({} vs {})",
-            fmt_ratio(i / l),
-            fmt_ts(*i),
-            fmt_ts(*l)
-        );
+
+    ranked.sort_by(|a, b| nan_safe_ratio_cmp(a.ratio, b.ratio));
+
+    let has_depth = depth > 0
+        && model_runs
+            .iter()
+            .flat_map(|m| &m.metrics)
+            .any(|c| c.at_depth);
+    let d_note = has_depth.then(|| depth_note(reads_restore(dev, ngl)));
+    run_info.close(!stop.requested(), d_note);
+
+    if writer.format() == CompareFormat::Md {
+        let summaries: Vec<ModelSummary> = model_runs.iter().map(SweepModelRun::summary).collect();
+        writer.md_lines(&run_info.render_md_runs(&summaries));
+        if let Some(note) = d_note {
+            writer.md_line(&format!("\n{note}"));
+        }
+        writer.md_line(&format!("\n{}", rule_note()));
+        for line in &dg_e2e_lines {
+            writer.md_line(line);
+        }
+        writer.md_line("\nBIGGEST GAPS (infr/llama, worst first):");
+        for g in ranked.iter().take(10) {
+            writer.md_line(&format!(
+                "  {:>6}  {:<22} {:<10} {:<12} ({} vs {})",
+                fmt_ratio(g.ratio),
+                g.model,
+                g.quant,
+                g.metric,
+                fmt_ts(g.infr_ts),
+                fmt_ts(g.llama_ts),
+            ));
+        }
     }
+
+    let doc = json!({
+        "run": run_info.to_json(),
+        "sweep_depth": depth,
+        "sweep_depth_label": format!("d{}", fmt_k(depth)),
+        "models": model_runs.iter().map(SweepModelRun::to_json).collect::<Vec<_>>(),
+        "biggest_gaps": ranked.iter().map(RankedGap::to_json).collect::<Vec<_>>(),
+    });
+    writer.finish(run_info, Some(&doc), stop.requested())?;
     if stop.requested() {
         warn_stopped();
     }
     Ok(())
 }
 
-/// One `infr vs llama` cell of the comparison sweep: format both sides, print the table row, and
-/// feed the ranked summary.
-///
-/// The row's LAYOUT is the point of this helper. The sweep's output is diffed against archived runs
-/// (`docs/`-committed sweep tables), so the column widths and the fallbacks — `ERR` when
-/// infr's run failed, `NA` when llama-bench produced nothing, `-` for a ratio that has no two
-/// finite numbers to divide — are a stable format, not a cosmetic choice (the digits follow
-/// [`fmt_ts`] and [`fmt_ratio`]). `cmd_compare_sweep` wrote this block out twice (once for the
-/// standard metrics, once for the `mtp128` column) and the two copies could drift a space
-/// apart without any test noticing; they are one copy now.
-///
-/// Only cells with a [`ratio`] are pushed to `rows`: the summary ranks by `infr/llama`, so a
-/// missing side or slow reps keep a cell out of it. `err_ctx` is the caller's stderr prefix
-/// for a failed infr run (the standard cells name the metric, the MTP cell does not) — it is
-/// diagnostic text on stderr, deliberately NOT part of the archived table on stdout.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the cell's two figures, what names them, and the two places the result goes"
-)]
-pub(super) fn print_sweep_cell(
-    short: &str,
-    metric_label: &str,
-    iv: anyhow::Result<Figure>,
-    lv: Option<Figure>,
-    err_ctx: &str,
-    note: &str,
-    rows: &mut Vec<(String, String, f64, f64)>,
-    out: &mut dyn FnMut(String),
-) {
-    if let Err(e) = &iv {
-        tracing::warn!("{err_ctx}: {e:#}");
-    }
-    if ratio(iv.as_ref().ok(), lv.as_ref()).is_some()
-        && let (Ok(i), Some(l)) = (&iv, &lv)
-        && let (Some(i), Some(l)) = (i.ts, l.ts)
+pub(super) fn push_ranked(row: &CellRow, ranked: &mut Vec<RankedGap>) {
+    if let Some(r) = row.ratio()
+        && let (Some(i), Some(l)) = (row.infr.avg(), row.llama.avg())
     {
-        rows.push((short.to_string(), metric_label.to_string(), i, l));
+        ranked.push(RankedGap {
+            model: row.model.clone(),
+            quant: row.quant.clone(),
+            metric: row.shape.clone(),
+            infr_ts: i,
+            llama_ts: l,
+            ratio: r,
+        });
     }
-    let why = slow_suffix(&iv, lv.as_ref());
-    let cells = figure_cells(&iv, lv.as_ref());
-    let row = sweep_row(short, metric_label, cells.each_ref().map(String::as_str));
-    out(format!("{row}{why}{note}"));
 }
 
-/// The sweep table's row of `cells`: infr, llama.cpp, their ratio and each tool's first rep.
-pub(super) fn sweep_row(short: &str, metric: &str, cells: [&str; 5]) -> String {
-    let [is, ls, ratio, ifirst, lfirst] = cells;
-    format!(
-        "{short:<22} {metric:<10} | {is:>9} | {ls:>9} | {ratio:>10} | {ifirst:>9} | {lfirst:>9}"
-    )
-}
+/// The recurring "where are we behind llama.cpp" survey: for EVERY model given, measure
+/// `pp512@d0`, `tg128@d0`, `tg64@d<--sweep-depth>`, and `pp4@d<--sweep-depth>` on both tools,
+/// stream the device-page Markdown table + `### Runs` + worst-first gap ranking (or JSON with
+/// `--format json`), and optionally save to `--out-dir`.
+pub fn cmd_compare_sweep(
+    models: &[String],
+    depth: usize,
+    opts: &CompareOpts,
+    cfg: &Arc<Config>,
+    overrides: &ConfigOverrides,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(opts.reps > 0, "-r needs at least one repetition");
+    llama_kv_flags(cfg)?;
 
-/// `cmd_compare_sweep`'s DG rows: `dg-step` (in-step-parallel ratio — the real gap metric, feeds
-/// `rows`/the ranked summary) and `dg-e2e` (informational, own-step-count e2e, NOT fed into
-/// `rows`). See [`dg_compare_measure`]'s doc comment for why the split.
-fn print_dg_sweep_rows(
-    mb: &ModelBench,
-    short: &str,
-    rows: &mut Vec<(String, String, f64, f64)>,
-    out: &mut dyn FnMut(String),
-) {
-    let (infr, llama) = dg_compare_measure(mb);
-    let step_label = "dg-step".to_string();
-    let is = infr.as_ref().map_or_else(
-        |e| {
-            tracing::warn!("infr DG bench failed ({short}): {e:#}");
-            "ERR".into()
-        },
-        |r| fmt_ts(r.parallel_ts),
+    let globals = global_flag_args(overrides);
+    let probe = RunProbe::collect(
+        opts.dev,
+        opts.ngl,
+        opts.llama_bench,
+        opts.host_label,
+        cfg,
+        overrides,
+        &globals,
     );
-    let ls = llama
-        .as_ref()
-        .map_or_else(|| "NA".into(), |r| fmt_ts(r.step_ts));
-    let ratio = match (infr.as_ref().ok(), llama.as_ref()) {
-        (Some(i), Some(l)) if l.step_ts > 0.0 => {
-            rows.push((
-                short.to_string(),
-                step_label.clone(),
-                i.parallel_ts,
-                l.step_ts,
-            ));
-            fmt_ratio(i.parallel_ts / l.step_ts)
-        }
-        _ => "-".into(),
+    let mut run_info = RunInfo::start(
+        CompareMode::Sweep,
+        BUILD_SHA,
+        CRATE_VERSION,
+        opts.dev,
+        opts.ngl,
+        opts.reps,
+        1,
+        sweep_arm_order(opts.dev, opts.ngl),
+        opts.ubatch,
+        opts.threads,
+        opts.llama_bench,
+        opts.llama_build_type,
+        probe,
+    );
+    let writer = CompareWriter::new(opts.format, opts.out_dir, &run_info.start_utc)?;
+    let stop = Stop::latch();
+    let open = |model: &str| {
+        let mb = ModelBench::new(
+            model,
+            opts.dev,
+            opts.ngl,
+            opts.threads,
+            opts.reps,
+            opts.ubatch,
+            opts.llama_bench,
+            cfg.clone(),
+            &globals,
+        )?;
+        let (name, quant) = model_name_quant(model, &mb.gguf_path);
+        Ok((mb, name, quant))
     };
-    out(sweep_row(short, &step_label, [&is, &ls, &ratio, "-", "-"]));
-
-    let e2e_label = "dg-e2e".to_string();
-    match (&infr, &llama) {
-        (Ok(i), Some(l)) => out(format!(
-            "{short:<22} {e2e_label:<10} | {:>6.1}t/s@{:.0}st | {:>6.1}t/s@{:.0}st | informational (steps differ)",
-            i.gen_ts, i.steps, l.e2e_ts, l.steps
-        )),
-        _ => out(sweep_row(short, &e2e_label, ["-"; 5])),
-    }
+    run_sweep_with(
+        models,
+        depth,
+        opts.reps,
+        opts.dev,
+        opts.ngl,
+        &stop,
+        COOLDOWN,
+        &mut run_info,
+        writer,
+        open,
+    )
 }
 
 #[cfg(all(test, unix))]

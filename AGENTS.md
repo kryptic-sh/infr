@@ -583,12 +583,17 @@ on every command. Run GPU commands one at a time.
   at least `-r` counted reps each after a warm-up left out of both tools'
   figures (`docs/perf/benchmarking.md`, "The warm-up before a figure"); at depth
   llama.cpp goes first and infr's reps pause as long as its restore took
-  (`infr bench --rep-pause-ms`). It prints a
-  `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` markdown table
-  (`--json` for one JSON object), with an unrunnable cell listed as
-  `not run: context` or `not run: memory`, and one with slow reps as
-  `not comparable: slow reps`. `--json-out <FILE>` keeps that object on disk
-  after every cell, and a signal stops the run with the whole plan reported. It
+  (`infr bench --rep-pause-ms`). It emits the device-page layout
+  (`Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama | Run` plus
+  `### Runs` provenance) by default (`--format md`, or `--format json` for one
+  JSON object with the run record under `"run"`), with an unrunnable cell listed
+  as `not run: context` or `not run: memory`, and one with slow reps as
+  `not comparable: slow reps`. `--out-dir <DIR>` writes the identical output to
+  `<DIR>/<utc>-<sha>[-dirty]-<device>.<md|json>` without replacing existing
+  files (`--host-label <NAME>` and `--llama-build-type <TYPE>` fill the host
+  label and llama.cpp build type in the record). `--json-out <FILE>` keeps the
+  `--standard` JSON object on disk after every cell, and a signal stops the run
+  with the whole plan reported (`--out-dir` writes no file on stop or error). It
   shells out to `llama-bench` (on `PATH`, or `--llama-bench <path>`; build it
   from `ref/llama.cpp` with Vulkan), same device and `-ngl` for both. For Prism
   ML Bonsai models, always pass `--llama-bench` pointing to a `llama-bench`

@@ -1,5 +1,51 @@
 use super::*;
-use crate::compare::reps::{DEPTH_NOTE, DEPTH_NOTE_UNMATCHED};
+use crate::compare::record::{RunHost, RunProbe};
+use crate::compare::reps::{DEPTH_NOTE, DEPTH_NOTE_UNMATCHED, MAX_RUN_REPS};
+use crate::compare::writer::DEVICE_TABLE_HEADER;
+
+pub(in crate::compare) struct TestDir(pub std::path::PathBuf);
+
+impl TestDir {
+    pub(in crate::compare) fn new(tag: &str) -> Self {
+        let dir = infr_testkit::unique_path(&std::env::temp_dir(), tag, "");
+        std::fs::create_dir_all(&dir).expect("create TestDir");
+        Self(dir)
+    }
+
+    pub(in crate::compare) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(in crate::compare) fn test_probe() -> RunProbe {
+    RunProbe {
+        start_utc: "20261230T000000Z".to_string(),
+        start_load: Some(0.5),
+        command: vec!["infr".into(), "compare".into(), "--standard".into()],
+        host: RunHost {
+            os: Some("Linux 6.12".into()),
+            cpu: Some("Test CPU".into()),
+            ram_bytes: Some(16 * 1024 * 1024 * 1024),
+            label: None,
+        },
+        fork: None,
+        checkout_commit: None,
+        gatr_perf_what: None,
+        config_file: None,
+        tuning_hash: None,
+        tuning_match_key: None,
+        set_overrides: Vec::new(),
+        infr_tune: Vec::new(),
+        utc_reader: || "20261230T000100Z".to_string(),
+        load_reader: || Some(0.5),
+    }
+}
 
 /// A run that counts `rates`: one warm-up rep of 2 s, then they.
 fn run_of(rates: &[f64]) -> Run {
@@ -76,7 +122,7 @@ fn a_failure_in_the_second_round_keeps_the_first_and_says_so() {
     // the rounds.
     assert_eq!(
         row.table_row(),
-        "| m | q | pp512@d0 | 101 (partial: memory) | 50.0 | - |"
+        "| m | q | pp512@d0 | 101 (partial: memory) | 50.0 | - | 1 |"
     );
     assert_eq!(row.to_json()["infr"]["status"], "partial");
     assert_eq!(row.to_json()["infr"]["failure"], "memory");
@@ -248,16 +294,21 @@ fn row(infr: Side, llama: Side) -> CellRow {
 }
 
 #[test]
-fn a_table_row_has_the_plan_s_six_columns() {
+fn a_table_row_has_the_plan_s_seven_columns() {
     let r = row(ran(&[&[2764.0]]), ran(&[&[2649.0]]));
     assert_eq!(
         r.table_row(),
-        "| Qwen3-0.6B | Q4_K_M | pp512@d0 | 2764 | 2649 | 1.043 |"
+        "| Qwen3-0.6B | Q4_K_M | pp512@d0 | 2764 | 2649 | 1.043 | 1 |"
     );
     assert_eq!(
-        TABLE_HEADER.lines().next().unwrap().matches('|').count(),
-        7,
-        "six columns"
+        DEVICE_TABLE_HEADER
+            .lines()
+            .next()
+            .unwrap()
+            .matches('|')
+            .count(),
+        8,
+        "seven columns"
     );
     assert_eq!(
         r.detail_row(),
@@ -270,13 +321,13 @@ fn a_cell_that_did_not_run_stays_in_the_table() {
     let none = || Side::NotRun("not run: context".into());
     assert_eq!(
         row(none(), none()).table_row(),
-        "| Qwen3-0.6B | Q4_K_M | pp512@d0 | not run: context | not run: context | - |"
+        "| Qwen3-0.6B | Q4_K_M | pp512@d0 | not run: context | not run: context | - | 1 |"
     );
     // One tool's figure is kept, the ratio is not invented.
     let r = row(ran(&[&[50.0]]), Side::NotRun("not run: memory".into()));
     assert_eq!(
         r.table_row(),
-        "| Qwen3-0.6B | Q4_K_M | pp512@d0 | 50.0 | not run: memory | - |"
+        "| Qwen3-0.6B | Q4_K_M | pp512@d0 | 50.0 | not run: memory | - | 1 |"
     );
     assert_eq!(r.to_json()["ratio"], Value::Null);
     assert_eq!(r.to_json()["llama_cpp"]["status"], "not run: memory");
@@ -284,16 +335,21 @@ fn a_cell_that_did_not_run_stays_in_the_table() {
 
 fn opts<'a>(turns: &'a [String], depths: &'a [usize]) -> StandardOpts<'a> {
     StandardOpts {
+        common: CompareOpts {
+            dev: "Vulkan0",
+            ngl: 99,
+            threads: 0,
+            reps: 1,
+            ubatch: 0,
+            llama_bench: "llama-bench",
+            format: CompareFormat::Json,
+            out_dir: None,
+            host_label: None,
+            llama_build_type: None,
+        },
         depths,
         gen_tokens: 256,
         turns,
-        dev: "Vulkan0",
-        ngl: 99,
-        threads: 0,
-        reps: 1,
-        ubatch: 0,
-        llama_bench: "llama-bench",
-        json: true,
         json_out: None,
     }
 }
@@ -335,8 +391,8 @@ fn a_model_that_cannot_run_is_an_entry_not_a_missing_one() {
     let row = bad.status_row().unwrap();
     assert_eq!(
         row.matches('|').count(),
-        7,
-        "six cells, whatever the error says: {row}"
+        8,
+        "seven cells, whatever the error says: {row}"
     );
     assert!(
         row.contains(&format!("| {bad_status} | {bad_status} |")),
@@ -355,7 +411,8 @@ fn a_model_that_cannot_run_is_an_entry_not_a_missing_one() {
     }
     assert_eq!(unreadable.name, "junk");
 
-    let json = standard_json(&o, &[bad, *unreadable, *gone]);
+    let run_info = start_standard_run_info(&o.common, test_probe());
+    let json = standard_json(&run_info, &[bad, *unreadable, *gone]);
     let models = json["models"].as_array().unwrap();
     assert_eq!(models.len(), 3, "every model is in the object");
     assert_eq!(models[0]["status"], bad_status.as_str());
@@ -367,10 +424,11 @@ fn a_model_that_cannot_run_is_an_entry_not_a_missing_one() {
     );
     assert_eq!(models[1]["cells"], json!([]));
     assert!(models[1]["n_ctx_train"].is_null());
+    assert_eq!(json["run"]["mode"], "standard");
 }
 
 #[test]
-fn a_model_that_did_run_has_status_ok_and_a_footer() {
+fn a_model_that_did_run_has_status_ok_and_a_run_summary() {
     let run = ModelRun {
         name: "Qwen3-0.6B".into(),
         quant: "Q4_K_M".into(),
@@ -382,11 +440,11 @@ fn a_model_that_did_run_has_status_ok_and_a_footer() {
     assert_eq!(run.to_json()["status"], "ok");
     assert_eq!(run.to_json()["cells"].as_array().unwrap().len(), 1);
     assert!(run.status_row().is_none());
-    assert!(
-        run.footer().contains("trained context 40960"),
-        "{}",
-        run.footer()
-    );
+    let o = opts(&[], &[]);
+    let mut run_info = start_standard_run_info(&o.common, test_probe());
+    run_info.close(true, None);
+    let md_runs = run_info.render_md_runs(&[run.summary()]).join("\n");
+    assert!(md_runs.contains("trained context 40960"), "{md_runs}");
 }
 
 /// Scripts standing in for the two tools, so the spawn, the parse and the row match run end to
@@ -566,7 +624,10 @@ echo '[{"n_prompt": 4, "n_gen": 0, "samples_ts": [1000, 1000], "samples_ns": [1,
         let cell = Cell::pp(4, 4096);
         let mut pause_ms = None;
         let mut prov = Provenance::default();
-        let mut run = |tool| standard_run(&mb, &cell, 1, tool, &mut pause_ms, &mut prov);
+        let o = opts(&[], &[]);
+        let mut run_info = start_standard_run_info(&o.common, test_probe());
+        let mut run =
+            |tool| standard_run(&mb, &cell, 1, tool, &mut pause_ms, &mut prov, &mut run_info);
         let (i, l) = run_cell(mb.round_order(&cell), &mut run);
         let restored: f64 = l.pauses(true).split(", ").next().unwrap().parse().unwrap();
         // Well under the stub's sleep: a loaded machine can read the lines before it late.
@@ -670,15 +731,24 @@ fn the_depth_note_goes_with_a_cell_at_depth() {
         }
     };
     let o = opts(&[], &[]);
-    assert_eq!(standard_json(&o, &[run(false)])["depth_note"], Value::Null);
-    assert_eq!(standard_json(&o, &[run(true)])["depth_note"], DEPTH_NOTE);
-    // Where no restore is read, the note says that infr did not pause.
-    let metal = StandardOpts {
-        dev: "metal",
-        ..opts(&[], &[])
-    };
+    let mut ri = start_standard_run_info(&o.common, test_probe());
+    ri.close(true, note_at_depth(&[run(false)], &o.common));
     assert_eq!(
-        standard_json(&metal, &[run(true)])["depth_note"],
+        standard_json(&ri, &[run(false)])["run"]["settings"]["depth_note"],
+        Value::Null
+    );
+    ri.close(true, note_at_depth(&[run(true)], &o.common));
+    assert_eq!(
+        standard_json(&ri, &[run(true)])["run"]["settings"]["depth_note"],
+        DEPTH_NOTE
+    );
+    // Where no restore is read, the note says that infr did not pause.
+    let mut metal = opts(&[], &[]);
+    metal.common.dev = "metal";
+    let mut ri_metal = start_standard_run_info(&metal.common, test_probe());
+    ri_metal.close(true, note_at_depth(&[run(true)], &metal.common));
+    assert_eq!(
+        standard_json(&ri_metal, &[run(true)])["run"]["settings"]["depth_note"],
         DEPTH_NOTE_UNMATCHED
     );
 }
@@ -740,25 +810,20 @@ fn each_tool_s_first_rep_is_in_its_own_column() {
 fn a_row_knows_whether_its_cell_is_at_depth() {
     let run = ModelRun::failed("m".into(), "q".into(), None, "x".into());
     let none = || Side::NotRun("x".into());
-    let at = |cell| CellRow::new(&run, &cell, false, None, none(), none()).at_depth;
+    let at = |cell: Cell| {
+        CellRow::new(&run.name, &run.quant, &cell, false, None, none(), none()).at_depth
+    };
     assert!(at(Cell::pp(4, 4096)));
     assert!(!at(Cell::pp(4096, 0)));
 }
 
-/// The header says that llama.cpp goes first at depth only where it does.
+/// The arm order says that llama.cpp goes first at depth only where it does.
 #[test]
 fn the_header_gives_the_order_the_cells_run_in() {
-    let on = |dev, ngl| {
-        header(&StandardOpts {
-            dev,
-            ngl,
-            ..opts(&[], &[])
-        })
-    };
-    let first = "ABBA order (llama.cpp first at depth), llama-bench";
-    assert!(on("Vulkan0", 99).contains(first));
+    let on = |dev, ngl| standard_arm_order(dev, ngl);
+    assert_eq!(on("Vulkan0", 99), "ABBA (llama.cpp first at depth)");
     for other in [on("metal", 99), on("Vulkan0", 0)] {
-        assert!(other.contains("ABBA order, llama-bench"), "{other}");
+        assert_eq!(other, "ABBA");
     }
 }
 
@@ -770,7 +835,7 @@ fn a_cell_with_slow_reps_has_marked_figures_and_no_ratio() {
     assert_eq!(
         r.table_row(),
         "| Qwen3-0.6B | Q4_K_M | pp512@d0 | 871 | 66.0\u{a7} | not comparable: slow reps \
-         (llama.cpp) |"
+         (llama.cpp) | 1 |"
     );
     let json = r.to_json();
     assert_eq!(json["ratio"], Value::Null);
@@ -790,7 +855,8 @@ fn a_cell_with_slow_reps_has_marked_figures_and_no_ratio() {
 
     let both = row(bad(), bad());
     assert!(
-        both.table_row().ends_with("slow reps (infr, llama.cpp) |"),
+        both.table_row()
+            .ends_with("slow reps (infr, llama.cpp) | 1 |"),
         "{}",
         both.table_row()
     );
@@ -810,17 +876,18 @@ fn a_cell_with_slow_reps_has_marked_figures_and_no_ratio() {
     assert_eq!(
         partial.table_row(),
         "| Qwen3-0.6B | Q4_K_M | pp512@d0 | 66.0\u{a7} (partial: memory) | 871 | not \
-         comparable: slow reps (infr) |"
+         comparable: slow reps (infr) | 1 |"
     );
     let alone = row(bad(), Side::NotRun("not run: memory".into()));
     assert_eq!(
         alone.table_row(),
         "| Qwen3-0.6B | Q4_K_M | pp512@d0 | 66.0\u{a7} | not run: memory | not comparable: slow \
-         reps (infr) |"
+         reps (infr) | 1 |"
     );
     assert_eq!(alone.to_json()["ratio"], Value::Null);
+    let ri = start_standard_run_info(&opts(&[], &[]).common, test_probe());
     assert_eq!(
-        standard_json(&opts(&[], &[]), &[])["slow_rep_share"],
-        SLOW_REP_SHARE
+        standard_json(&ri, &[])["run"]["settings"]["slow_rep_share"],
+        super::super::reps::SLOW_REP_SHARE
     );
 }

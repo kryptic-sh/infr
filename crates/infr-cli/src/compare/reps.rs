@@ -411,11 +411,6 @@ impl Figure {
         self.slow
     }
 
-    /// The first rep as a table shows it.
-    pub fn first_text(&self) -> String {
-        self.first.map_or_else(|| "-".to_string(), fmt_ts)
-    }
-
     pub fn text(&self) -> String {
         let ts = self.ts.map_or_else(|| "-".to_string(), fmt_ts);
         format!("{ts}{}", self.marks)

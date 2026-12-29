@@ -1,5 +1,19 @@
 //! Facts about processes: is one alive, and how this one reacts to a signal.
 
+/// Configure `cmd` so spawning it on Windows creates no console window. No-op on other targets.
+pub fn headless(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+        cmd.creation_flags(CREATE_NO_WINDOW.0);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
 /// Is `pid` still running?
 ///
 /// A caller uses this as a tripwire — "did the process that seeded this cache die holding it?" —

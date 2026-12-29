@@ -140,14 +140,14 @@ impl ModelBench {
     /// [`llama_diffusion_cli_path`](Self::llama_diffusion_cli_path) for the resolution precedence)
     /// at a fixed `-n <n_gen>` decode and parse its own throughput/in-step-parallel/step-count
     /// numbers straight out of combined stdout+stderr (this binary has no `-o json` mode). `-ngl
-    /// 999 -dev <dev>` for the GPU compare, `-ngl 0` for CPU — mirrors [`Self::llama`]'s handling.
+    /// 999 -dev <dev>` for the GPU compare, `-ngl 0` for CPU — mirrors `llama-bench`'s handling.
     ///
     /// FALLBACK: if the resolved binary loads but rejects the model with "unknown model
     /// architecture" (the tier-2 PATH caveat documented on `llama_diffusion_cli_path` — a mainline
     /// install's generic diffusion CLI lacking this arch), retry against
     /// [`fork_diffusion_cli_path`](Self::fork_diffusion_cli_path) directly instead of reporting a
     /// hard failure. Detected once per call and then stuck to for the remaining reps.
-    fn llama_diffusion(&self, n_gen: usize) -> Option<DgLlamaResult> {
+    pub(super) fn llama_diffusion(&self, n_gen: usize) -> Option<DgLlamaResult> {
         let cpu = self.ngl == 0;
         let mut cli = Self::llama_diffusion_cli_path(cpu);
         if !cli.is_file() {
@@ -236,10 +236,10 @@ impl ModelBench {
 /// `e2e_ts` ("throughput:") and `step_ts` ("in-step parallel ... tok/s") both come off the SECOND
 /// line; `steps` (total denoising steps run) comes off the FIRST line's "N steps over" — parsed
 /// separately since it's the one number not repeated on the throughput line.
-pub(super) struct DgLlamaResult {
-    pub(super) e2e_ts: f64,
-    pub(super) step_ts: f64,
-    pub(super) steps: f64,
+pub struct DgLlamaResult {
+    pub e2e_ts: f64,
+    pub step_ts: f64,
+    pub steps: f64,
 }
 
 /// Pull a `float` out of `s` immediately after the first occurrence of `needle` (shared by
@@ -285,31 +285,4 @@ pub(super) fn parse_llama_diffusion_cli_output(output: &str) -> Option<DgLlamaRe
 /// diffusion-gemma's fixed decode length for the compare arm — mirrors the oracle invocation quoted
 /// in `docs/models/diffusion-gemma.md` (`-n 256`), so numbers seen here line up with numbers
 /// already captured there.
-const DG_N_GEN: usize = 256;
-
-/// diffusion-gemma's compare arm (`docs/models/diffusion-gemma.md`): shared by
-/// `cmd_compare`/`cmd_compare_sweep` at the point their old hard bail on `arch=diffusion-gemma`
-/// used to sit (`ModelBench::new` no longer bails — see `is_dg`'s doc comment). Runs BOTH tools'
-/// DG decode once at a fixed `-n 256` and returns the raw measurements; callers format their own
-/// rows because `cmd_compare` prints a labeled table and `cmd_compare_sweep` needs `(model,
-/// metric, infr, llama)` tuples for the ranked summary.
-///
-/// METRIC HONESTY: DG is entropy-bound — both implementations run a DIFFERENT NUMBER of denoise
-/// steps for the same `-n 256` request (the early-stop point is content/implementation-sensitive:
-/// see `dg_bench_run`'s comment on why the dummy prompt is a fixed real sentence, not raw ids), so
-/// wall-clock end-to-end tok/s is NOT apples-to-apples between infr and llama.cpp — whichever tool
-/// happens to trim its canvas earlier looks faster for free, independent of actual GPU work done.
-/// The number that DOES reflect forward-pass work is per-step throughput
-/// (`canvas_length * steps / decode_secs`): llama.cpp's own oracle already reports this as
-/// "in-step parallel N tok/s", and infr's `dg_bench_run` computes the IDENTICAL formula
-/// (`DgBenchResult::parallel_ts`), so `dg-step` is the metric this arm treats as the real
-/// infr-vs-llama ratio (it's what feeds the sweep's "BIGGEST GAPS" ranking). `dg-e2e` is still
-/// printed for visibility — informational only, each side's OWN step count folded into the row
-/// text so the mismatch is visible instead of hidden.
-pub(super) fn dg_compare_measure(
-    mb: &ModelBench,
-) -> (anyhow::Result<DgBenchResult>, Option<DgLlamaResult>) {
-    let infr = mb.dg_infr(DG_N_GEN);
-    let llama = mb.llama_diffusion(DG_N_GEN);
-    (infr, llama)
-}
+pub(super) const DG_N_GEN: usize = 256;

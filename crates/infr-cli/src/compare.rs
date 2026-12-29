@@ -1,30 +1,57 @@
 //! `infr compare`: the infr-vs-llama.cpp comparison harness. This module owns the coding-agent
 //! scenarios and the `ModelBench` harness that runs `infr bench` and `llama-bench` with matched
-//! flags; its modules own the `--sweep` survey, the standard set and the MTP and diffusion-gemma
-//! arms.
+//! flags; its modules own the `--sweep` survey, the standard set, the run record, output writer,
+//! and the MTP and diffusion-gemma arms.
 
 use super::*;
+use crate::cli::CompareFormat;
+use cells::{Cell, model_dir_name, parse_turn, split_model_name};
+use diffusion::DG_N_GEN;
+use mtp::{mtp_speedup, should_compare_mtp};
+use record::{CompareMode, ModelSummary, RunInfo, RunProbe};
+use reps::{Figure, Rep, depth_note, rule_note};
+#[cfg(test)]
+use reps::{Run, infr_reps, llama_reps, measure, rep_secs};
+#[cfg(test)]
+use restore::restore_ms;
+use restore::run_timing_stderr;
+use runner::{BenchRunner, CellRow, DgInfrMeasure, Failure, Provenance, Side, measure_single_cell};
+use serde_json::{Value, json};
+pub use standard::{StandardOpts, cmd_compare_standard};
+use stop::Stop;
+pub use sweep::cmd_compare_sweep;
+use writer::{CompareWriter, DEVICE_TABLE_HEADER};
 
 mod cells;
 mod diffusion;
 mod mtp;
+pub mod record;
 mod reps;
 mod restore;
+pub mod runner;
 mod standard;
 mod stop;
 mod sweep;
+pub mod writer;
 
-use cells::{Cell, fmt_ratio, fmt_ts, parse_turn};
-use diffusion::dg_compare_measure;
-use mtp::{mtp_speedup, should_compare_mtp};
-use reps::{
-    Figure, Rep, Run, depth_note, infr_reps, llama_reps, measure, ratio, ratio_text, rep_secs,
-    rule_note, slow_note,
-};
-use restore::{restore_ms, run_timing_stderr};
-pub use standard::{StandardOpts, cmd_compare_standard};
-use stop::Stop;
-pub use sweep::cmd_compare_sweep;
+/// Build commit embedded by `infr-cli/build.rs`.
+pub const BUILD_SHA: &str = env!("INFR_BUILD_SHA");
+/// Crate version embedded at compile time.
+pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Options shared across every `infr compare` mode (single-model, `--sweep`, `--standard`).
+pub struct CompareOpts<'a> {
+    pub dev: &'a str,
+    pub ngl: usize,
+    pub threads: usize,
+    pub reps: usize,
+    pub ubatch: usize,
+    pub llama_bench: &'a str,
+    pub format: CompareFormat,
+    pub out_dir: Option<&'a Path>,
+    pub host_label: Option<&'a str>,
+    pub llama_build_type: Option<&'a str>,
+}
 
 /// The global `--config` / `--set` flags this invocation was given, spelled for a child `infr`.
 ///
@@ -52,6 +79,15 @@ fn compare_infr_dev(dev: &str) -> &str {
     } else {
         dev
     }
+}
+
+/// Canonical `(model_name, quant)` pair extracted from a resolved path or user model reference.
+pub fn model_name_quant(model: &str, resolved_path: &Path) -> (String, String) {
+    let file = model_dir_name(resolved_path)
+        .filter(|_| resolved_path.is_dir())
+        .or_else(|| resolved_path.file_name()?.to_str().map(str::to_string))
+        .unwrap_or_else(|| model.to_string());
+    split_model_name(&file)
 }
 
 /// Turn a model spec (such as `org/repo:Q4_K_M` or a local path) into a filename-safe tag on
@@ -189,17 +225,7 @@ impl ModelBench {
         globals: &[std::ffi::OsString],
     ) -> anyhow::Result<Self> {
         let exe = std::env::current_exe().context("locating the infr binary")?;
-        // infr and llama.cpp share the HF Hub cache and the same `org/repo:quant` ref grammar, so
-        // hand BOTH tools the same reference: `infr bench` takes `model` verbatim, and llama-bench
-        // gets the matching `-hf`/`--hf-file` (or `-m` for a local path). Pull once up front so
-        // `--offline` holds.
         let (resolved, tok_path) = resolve(model, &cfg)?;
-        // diffusion-gemma (docs/models/diffusion-gemma.md): the arch's PR isn't merged into
-        // mainline llama.cpp, so `llama-bench` can't run it — but the reference fork at
-        // `~/Projects/mxaddict/llama.cpp-dg` builds `llama-diffusion-cli`, which IS a usable
-        // oracle (see `ModelBench::llama_diffusion`/`llama_diffusion_cli_path`). `is_dg` routes
-        // `cmd_compare`/`cmd_compare_sweep` to the DG-shaped measurement pair instead of bailing.
-        // Not an error here: the model stays an entry of the result.
         let is_dg = infr_llama::diffusion::is_diffusion_gemma(&resolved).unwrap_or_else(|e| {
             tracing::warn!(
                 "no diffusion-gemma measurement: {:#}",
@@ -246,16 +272,14 @@ impl ModelBench {
     }
 
     /// Run `infr bench --json` and return the parsed row object (`[{"avg_ts": .., ..}]`'s first
-    /// element) — shared by [`infr`](Self::infr) (`reps_ts`) and [`infr_mtp`](Self::infr_mtp)
-    /// (`mtp_ts`), so both read one shelled-out call's worth of plumbing. `reps` is the child's
-    /// `-r`.
-    fn infr_json(&self, reps: usize, args: &[&str]) -> anyhow::Result<serde_json::Value> {
+    /// element) — shared by [`run_infr`](Self::run_infr) (`reps_ts`) and
+    /// [`infr_mtp`](Self::infr_mtp) (`mtp_ts`), so both read one shelled-out call's worth of
+    /// plumbing. `reps` is the child's `-r`.
+    fn infr_json(&self, reps: usize, args: &[&str]) -> anyhow::Result<Value> {
         let out = self
             .bench_command(reps, args)
             .output()
             .context("running `infr bench`")?;
-        // A failed child is that cell's error, with what it said: reading its (empty) stdout as
-        // JSON instead reported only "parsing infr bench output" and threw the cause away.
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
             let tail: Vec<&str> = stderr
@@ -356,8 +380,8 @@ impl ModelBench {
     /// Both tools on `cell`, each once: llama.cpp first where its restore is matched, so that
     /// infr's reps can pause as long, else infr first. With `retry`, a tool that fails is run
     /// once more, the warning naming the cell by it.
+    #[cfg(test)]
     fn measure_both(&self, cell: &Cell, retry: Option<&str>) -> (anyhow::Result<Run>, Option<Run>) {
-        // A cold card can flub the device start of the first process after an idle while.
         const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
         let llama = || {
             let mut run = self.llama(cell);
@@ -402,8 +426,8 @@ impl ModelBench {
         args
     }
 
-    /// Measure `cell` with `infr bench` (this binary): the counted reps of its row. Its own
-    /// `avg_ts` counts every rep, so it is not read.
+    /// Measure `cell` with `infr bench` (this binary): the counted reps of its row.
+    #[cfg(test)]
     fn infr(&self, cell: &Cell, pause_ms: Option<f64>) -> anyhow::Result<Run> {
         let args = self.infr_cell_args(cell, pause_ms);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -415,6 +439,7 @@ impl ModelBench {
     }
 
     /// Measure `cell` with `llama-bench`, `None` (and why, in the log) where there is no figure.
+    #[cfg(test)]
     fn llama(&self, cell: &Cell) -> Option<Run> {
         let mut pause_ms = None;
         measure("llama-bench", cell, self.reps, &self.stop, |n| {
@@ -428,7 +453,7 @@ impl ModelBench {
     }
 
     /// Run `llama-bench` once; where [`matches_restore`](Self::matches_restore), with
-    /// `--progress`, keeping when each of its lines came ([`restore_ms`]).
+    /// `--progress`, keeping when each of its lines came ([`restore::restore_ms`]).
     fn llama_output(
         &self,
         cell: &Cell,
@@ -443,6 +468,7 @@ impl ModelBench {
 
     /// One `llama-bench -o json` run of `n` reps, its row picked by (n_prompt, n_gen): -pg adds
     /// extra rows.
+    #[cfg(test)]
     fn llama_once(&self, cell: &Cell, n: usize) -> anyhow::Result<(Vec<Rep>, Option<f64>)> {
         let (np, ng) = cell.prompt_gen();
         let args = cell.llama_args();
@@ -453,7 +479,7 @@ impl ModelBench {
         let (out, lines) = self
             .llama_output(cell, cmd)
             .with_context(|| format!("running `{}` (np={np} ng={ng})", self.llama_bench))?;
-        let rows: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| {
+        let rows: Value = serde_json::from_slice(&out.stdout).map_err(|_| {
             anyhow::anyhow!(
                 "llama-bench failed (np={np} ng={ng}): {}",
                 String::from_utf8_lossy(&out.stderr).trim()
@@ -472,9 +498,9 @@ impl ModelBench {
         Ok((reps, pause_ms))
     }
 
-    /// The `llama-bench -o json` child [`llama`](Self::llama) runs: this harness's model, device,
-    /// repetitions and configured KV cache formats, then the bench arguments matched to the infr
-    /// arm.
+    /// The `llama-bench -o json` child [`run_llama`](Self::run_llama) runs: this harness's
+    /// model, device, repetitions and configured KV cache formats, then the bench arguments matched
+    /// to the infr arm.
     fn llama_command(&self, reps: usize, args: &[&str]) -> anyhow::Result<std::process::Command> {
         use std::process::Command;
         let mut c = Command::new(&self.llama_bench);
@@ -503,38 +529,64 @@ impl ModelBench {
     }
 }
 
-/// What a row of `infr compare` or `--sweep` says of its two figures: infr, llama.cpp, their
-/// ratio and each tool's first rep.
-fn figure_cells(i: &anyhow::Result<Figure>, l: Option<&Figure>) -> [String; 5] {
-    let is = i.as_ref().map_or_else(|_| "ERR".into(), Figure::text);
-    let ls = l.map_or_else(|| "NA".into(), Figure::text);
-    let ratio = ratio_text(ratio(i.as_ref().ok(), l));
-    let ifirst = i.as_ref().map_or_else(|_| "-".into(), Figure::first_text);
-    let lfirst = l.map_or_else(|| "-".into(), Figure::first_text);
-    [is, ls, ratio, ifirst, lfirst]
-}
-
-/// One row of [`cmd_compare`]'s tables: the figures, their ratio and each tool's first rep. A
-/// failed infr run is `ERR` in its cell, and what it said goes to the log: the cell has no room
-/// for it. A row that is not comparable says why at its end ([`slow_suffix`]).
-fn compare_row(label: &str, i: anyhow::Result<Figure>, l: Option<Figure>) -> String {
-    if let Err(e) = &i {
-        tracing::warn!("infr bench failed ({label}): {e:#}");
+impl BenchRunner for ModelBench {
+    fn is_dg(&self) -> bool {
+        self.is_dg
     }
-    let why = slow_suffix(&i, l.as_ref());
-    let [is, ls, ratio, ifirst, lfirst] = figure_cells(&i, l.as_ref());
-    format!("{label:<17} | {is:>10} | {ls:>10} | {ratio:>10} | {ifirst:>10} | {lfirst:>11}{why}")
-}
 
-/// What follows a row of `infr compare` or `--sweep` that has no ratio for its slow reps, whose
-/// column has no room to say so.
-fn slow_suffix(i: &anyhow::Result<Figure>, l: Option<&Figure>) -> String {
-    slow_note(i.as_ref().ok(), l).map_or_else(String::new, |why| format!("  {why}"))
-}
+    fn has_mtp_head(&self) -> bool {
+        Self::has_mtp_head(self)
+    }
 
-fn print_compare_row(label: String, i: anyhow::Result<Figure>, l: Option<Figure>, note: &str) {
-    // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-    println!("{}{note}", compare_row(&label, i, l));
+    fn matches_restore(&self, cell: &Cell) -> bool {
+        Self::matches_restore(self, cell)
+    }
+
+    fn round_order(&self, cell: &Cell) -> [cells::Tool; 4] {
+        Self::round_order(self, cell)
+    }
+
+    fn stop(&self) -> &Stop {
+        &self.stop
+    }
+
+    fn set_stop(&mut self, stop: Stop) {
+        self.stop = stop;
+    }
+
+    fn run_infr(
+        &self,
+        cell: &Cell,
+        reps: usize,
+        pause_ms: Option<f64>,
+    ) -> Result<(Vec<Rep>, Value), Failure> {
+        self.standard_infr_row(cell, reps, pause_ms)
+    }
+
+    fn run_llama(
+        &self,
+        cell: &Cell,
+        reps: usize,
+    ) -> Result<(Vec<Rep>, Value, Option<f64>), Failure> {
+        self.standard_llama_row(cell, reps)
+    }
+
+    fn run_infr_mtp(&self, n_gen: usize) -> anyhow::Result<f64> {
+        let ns = n_gen.to_string();
+        self.infr_mtp(&["-p", "0", "-n", &ns])
+    }
+
+    fn run_llama_mtp(&self, n_gen: usize) -> Option<f64> {
+        self.llama_cli_mtp(n_gen)
+    }
+
+    fn run_dg_infr(&self, n_gen: usize) -> anyhow::Result<DgInfrMeasure> {
+        self.dg_infr(n_gen).map(DgInfrMeasure::from)
+    }
+
+    fn run_dg_llama(&self, n_gen: usize) -> Option<diffusion::DgLlamaResult> {
+        self.llama_diffusion(n_gen)
+    }
 }
 
 /// Whether llama-bench's restore is read off its run and matched at depth, on this device.
@@ -542,217 +594,432 @@ fn reads_restore(dev: &str, ngl: usize) -> bool {
     ngl > 0 && dev.to_ascii_lowercase().starts_with("vulkan")
 }
 
-/// What a row says of its rep pause, where the cell's restore is matched.
-fn pause_note(matched: bool, pause_ms: Option<f64>) -> String {
-    match (matched, pause_ms) {
-        (false, _) => String::new(),
-        (true, Some(ms)) => format!("  rep pause {ms:.1} ms"),
-        (true, None) => "  rep pause not read".to_string(),
+/// Single-model sections collected for JSON serialization and post-table Markdown summaries.
+#[derive(Default)]
+struct SingleSections {
+    context_load: Vec<CellRow>,
+    reply: Vec<CellRow>,
+    mtp: Option<MtpSection>,
+    short_turn: Vec<CellRow>,
+    turns: Vec<(String, Vec<CellRow>)>,
+    diffusion_gemma: Option<DgSection>,
+}
+
+struct MtpSection {
+    base: CellRow,
+    mtp: CellRow,
+    infr_speedup: Option<f64>,
+    llama_speedup: Option<f64>,
+}
+
+struct DgSection {
+    dg_step: CellRow,
+    dg_e2e: sweep::DgE2eInfo,
+}
+
+impl SingleSections {
+    fn to_json(&self) -> Value {
+        let mtp = self.mtp.as_ref().map(|m| {
+            json!({
+                "base": m.base.to_json(),
+                "mtp": m.mtp.to_json(),
+                "speedup": {
+                    "infr": m.infr_speedup,
+                    "llama_cpp": m.llama_speedup,
+                },
+            })
+        });
+        let turns: Vec<Value> = self
+            .turns
+            .iter()
+            .map(|(t, cells)| {
+                json!({
+                    "turn": t,
+                    "cells": cells.iter().map(CellRow::to_json).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let diffusion_gemma = self.diffusion_gemma.as_ref().map(|dg| {
+            json!({
+                "dg_step": dg.dg_step.to_json(),
+                "dg_e2e": dg.dg_e2e.to_json(),
+            })
+        });
+        json!({
+            "context_load": self.context_load.iter().map(CellRow::to_json).collect::<Vec<_>>(),
+            "reply": self.reply.iter().map(CellRow::to_json).collect::<Vec<_>>(),
+            "mtp": mtp,
+            "short_turn": self.short_turn.iter().map(CellRow::to_json).collect::<Vec<_>>(),
+            "turns": turns,
+            "diffusion_gemma": diffusion_gemma,
+        })
     }
 }
 
-/// Compare infr vs llama.cpp on coding-agent-shaped workloads. Shells out to `infr bench` (this
-/// same binary) and `llama-bench` with matching flags, so both run the SAME model + GPU under one
-/// driver. Scenarios (the target workload, a coding agent):
-///   • CONTEXT LOAD — cold prefill of a repo/file dump (pp at each ctx size)
-///   • REPLY @depth — decode a `gen_tokens`-token reply with a session already in context (tg @ depth)
-///   • SESSION TURN — ingest P then generate G at session depth (pg, the realistic per-turn unit)
+/// Run single-model `infr compare` through `runner` and `writer` (shared by production and
+/// childless tests).
 #[expect(
     clippy::too_many_arguments,
-    reason = "one parameter per `infr compare` setting"
+    reason = "shared test/production single-model compare entry point"
 )]
-pub fn cmd_compare(
-    model: &str,
-    dev: &str,
-    ngl: usize,
-    threads: usize,
-    reps: usize,
-    ubatch: usize,
+pub fn run_single_with(
+    runner: &dyn BenchRunner,
+    name: &str,
+    quant: &str,
     ctx: &[usize],
     gen_tokens: usize,
-    turns: &[String],
-    llama_bench: &str,
-    cfg: &Arc<Config>,
-    globals: &[std::ffi::OsString],
+    turns: &[(&String, (usize, usize))],
+    reps: usize,
+    dev: &str,
+    ngl: usize,
+    run_info: &mut RunInfo,
+    mut writer: CompareWriter,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(reps > 0, "-r needs at least one repetition");
-    // Parsed before anything is loaded or run: a typo must not cost the cells before it.
-    let turns = turns
-        .iter()
-        .map(|t| Ok((t, parse_turn(t)?)))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    // Also before resolving the model: a KV format llama-bench cannot hold refuses the run up front.
-    llama_kv_flags(cfg)?;
-    let mb = ModelBench::new(
-        model,
-        dev,
-        ngl,
-        threads,
-        reps,
-        ubatch,
-        llama_bench,
-        cfg.clone(),
-        globals,
-    )?;
-    let infr_b = |cell: Cell| mb.infr(&cell, None).map(|r| Figure::of(&[r]));
-    let llama_b = |cell: Cell| mb.llama(&cell).map(|r| Figure::of(&[r]));
-    let row = |cell: Cell| {
-        if mb.stop.requested() {
-            return;
-        }
-        let (infr, llama) = mb.measure_both(&cell, None);
-        let pause_ms = llama.as_ref().and_then(Run::pause_ms);
-        print_compare_row(
-            cell.label(),
-            infr.map(|r| Figure::of(&[r])),
-            llama.map(|r| Figure::of(&[r])),
-            &pause_note(mb.matches_restore(&cell), pause_ms),
-        );
+    let mut prov = Provenance::default();
+    let mut summary = ModelSummary {
+        model: name.to_string(),
+        quant: quant.to_string(),
+        n_ctx_train: None,
+        infr: None,
+        llama_cpp: None,
+        rep_pauses_ms: Vec::new(),
+        cell_loads: Vec::new(),
     };
+    let mut sections = SingleSections::default();
 
-    let model_name = Path::new(model)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(model);
-    let ub_s = if ubatch > 0 {
-        ubatch.to_string()
+    writer.md_line(DEVICE_TABLE_HEADER);
+
+    if runner.is_dg() {
+        if !runner.stop().requested() {
+            let load = run_info.read_load();
+            if let Some(l) = load {
+                summary.cell_loads.push(l);
+            }
+            let infr = runner.run_dg_infr(DG_N_GEN);
+            if let Ok(r) = &infr
+                && let Some(dev) = &r.device
+            {
+                run_info.observe_infr_device(dev);
+            }
+            let llama = runner.run_dg_llama(DG_N_GEN);
+            let infr_side = match &infr {
+                Ok(r) => Side::Scalar(r.parallel_ts),
+                Err(e) => {
+                    if !runner.stop().requested() {
+                        tracing::warn!("infr DG bench failed ({name}): {e:#}");
+                    }
+                    Side::NotRun(Failure::Error(format!("{e:#}")).reason())
+                }
+            };
+            let llama_side = match &llama {
+                Some(r) => Side::Scalar(r.step_ts),
+                None => Side::NotRun("not run: unavailable".to_string()),
+            };
+            let step_row = CellRow::scalar(name, quant, "dg-step", load, infr_side, llama_side);
+            writer.md_line(&step_row.table_row());
+            let e2e = sweep::DgE2eInfo {
+                model: name.to_string(),
+                quant: quant.to_string(),
+                infr: infr.ok().map(|r| (r.gen_ts, r.steps)),
+                llama: llama.map(|r| (r.e2e_ts, r.steps)),
+            };
+            sections.diffusion_gemma = Some(DgSection {
+                dg_step: step_row,
+                dg_e2e: e2e,
+            });
+        }
     } else {
-        "tool-default".into()
-    };
-    // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-    println!("\nmodel: {model_name}   reps: {reps}   ubatch: {ub_s}");
-    // print-ok: program OUTPUT — the line that explains the tables' figures.
-    println!("{}", rule_note());
-
-    let hdr = |title: &str| {
-        if mb.stop.requested() {
-            return;
+        for &n in ctx {
+            if let Some(r) = measure_and_emit_cell(
+                runner,
+                name,
+                quant,
+                reps,
+                &Cell::pp(n, 0),
+                &mut prov,
+                run_info,
+                &mut summary,
+                &mut writer,
+            ) {
+                sections.context_load.push(r);
+            }
         }
-        // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-        println!(
-            "\n{title:<17} | {:>10} | {:>10} | {:>10} | {:>10} | {:>11}",
-            "infr", "llama.cpp", "infr/llama", "infr 1st", "llama 1st"
-        );
-        // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-        println!(
-            "{:-<18}+{:-<12}+{:-<12}+{:-<12}+{:-<12}+{:-<12}",
-            "", "", "", "", "", ""
-        );
-    };
-
-    // diffusion-gemma: entirely different measurement shape (no upstream llama-bench
-    // support for this arch — see `ModelBench::is_dg`'s doc comment), so it skips every AR
-    // scenario below (CONTEXT LOAD / REPLY @depth / MTP / SHORT TURN / TURN all assume a
-    // prefill-then-decode AR turn shape DG doesn't have) and returns after its own two rows.
-    if mb.is_dg {
-        if mb.stop.requested() {
-            warn_stopped();
-            return Ok(());
-        }
-        hdr("DIFFUSION-GEMMA DECODE"); // entropy-bound block-diffusion decode, fixed -n 256
-        let (infr, llama) = dg_compare_measure(&mb);
-        let infr_steps = infr.as_ref().ok().map(|r| r.steps);
-        let infr_e2e = infr.as_ref().ok().map(|r| r.gen_ts);
-        print_compare_row(
-            "dg-step".to_string(),
-            infr.map(|r| Figure::plain(r.parallel_ts)),
-            llama.as_ref().map(|r| Figure::plain(r.step_ts)),
-            "",
-        );
-        let fmt_st = |ts: Option<f64>, st: Option<f64>| match (ts, st) {
-            (Some(t), Some(s)) => format!("{t:.1} t/s @ {s:.0} steps"),
-            _ => "-".into(),
-        };
-        // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-        println!(
-            "  dg-e2e (informational — step counts differ, not apples-to-apples): infr {}   llama {}",
-            fmt_st(infr_e2e, infr_steps),
-            fmt_st(
-                llama.as_ref().map(|r| r.e2e_ts),
-                llama.as_ref().map(|r| r.steps)
-            ),
-        );
-        if mb.stop.requested() {
-            warn_stopped();
-        }
-        return Ok(());
-    }
-
-    hdr("CONTEXT LOAD"); // cold prefill of a repo/file dump
-    for &n in ctx {
-        row(Cell::pp(n, 0));
-    }
-
-    hdr("REPLY @depth"); // decode a reply with a session already in context
-    for &d in ctx {
-        row(Cell::tg(gen_tokens, d));
-    }
-
-    // MTP DECODE: the self-speculative decode path against llama.cpp's. It prints infr/llama at
-    // baseline tg and with MTP on, plus each tool's own mtp/base speedup, so a gap shows whether
-    // infr's speculation or its baseline is the slower one.
-    if should_compare_mtp(mb.has_mtp_head()) && !mb.stop.requested() {
-        hdr("MTP DECODE"); // self-speculative decode: baseline tg vs MTP-spec tg, both tools
-        const N: usize = 128;
-        let ns = N.to_string();
-        let infr_base = infr_b(Cell::tg(N, 0));
-        let infr_mtp = mb.infr_mtp(&["-p", "0", "-n", &ns]);
-        let llama_base = llama_b(Cell::tg(N, 0));
-        let llama_mtp = mb.llama_cli_mtp(N);
-        // Each tool's own speedup (mtp/base) — NOT an infr-vs-llama ratio, so computed here rather
-        // than through `print_compare_row`'s ratio column (which is always infr/llama at one
-        // shape).
-        let infr_speedup = mtp_speedup(infr_base.as_ref().ok(), infr_mtp.as_ref().ok().copied());
-        let llama_speedup = mtp_speedup(llama_base.as_ref(), llama_mtp);
-        // infr-vs-llama @ baseline
-        print_compare_row(Cell::tg(N, 0).label(), infr_base, llama_base, "");
-        // infr-vs-llama @ MTP
-        print_compare_row(
-            format!("mtp{N}"),
-            infr_mtp.map(Figure::plain),
-            llama_mtp.map(Figure::plain),
-            "",
-        );
-        let fmt_x = |v: Option<f64>| v.map_or_else(|| "-".into(), |v| format!("{v:.2}x"));
-        // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-        println!(
-            "  own-tool speedup (mtp/base): infr {}   llama {}",
-            fmt_x(infr_speedup),
-            fmt_x(llama_speedup),
-        );
-    }
-
-    // SHORT TURN — the tiny suffix prefill (m = 2..8 Linears): what a brief follow-up costs in a
-    // warm multi-turn session (KV prefix reused, only the new tokens forward). This is the
-    // multi-row-GEMV / spec-verify shape; 16 sits past the mrow gate (the first GEMM point) as
-    // the cliff-edge reference. Cold (@0) isolates the kernels; @depth adds the attention term.
-    hdr("SHORT TURN"); // tiny suffix prefill on a warm session
-    for &n in &[2usize, 4, 8, 16] {
-        row(Cell::pp(n, 0));
         for &d in ctx {
-            row(Cell::pp(n, d));
+            if let Some(r) = measure_and_emit_cell(
+                runner,
+                name,
+                quant,
+                reps,
+                &Cell::tg(gen_tokens, d),
+                &mut prov,
+                run_info,
+                &mut summary,
+                &mut writer,
+            ) {
+                sections.reply.push(r);
+            }
+        }
+
+        if should_compare_mtp(runner.has_mtp_head()) && !runner.stop().requested() {
+            const N: usize = 128;
+            let base_cell = Cell::tg(N, 0);
+            if let Some(base_row) = measure_and_emit_cell(
+                runner,
+                name,
+                quant,
+                reps,
+                &base_cell,
+                &mut prov,
+                run_info,
+                &mut summary,
+                &mut writer,
+            ) {
+                let mtp_load = run_info.read_load();
+                if let Some(l) = mtp_load {
+                    summary.cell_loads.push(l);
+                }
+                let infr_mtp = runner.run_infr_mtp(N);
+                let llama_mtp = runner.run_llama_mtp(N);
+                let infr_speedup = mtp_speedup(
+                    Some(&base_row.infr.figure()),
+                    infr_mtp.as_ref().ok().copied(),
+                );
+                let llama_speedup = mtp_speedup(Some(&base_row.llama.figure()), llama_mtp);
+
+                let infr_mtp_side = match infr_mtp {
+                    Ok(ts) => Side::Scalar(ts),
+                    Err(e) => {
+                        if !runner.stop().requested() {
+                            tracing::warn!("infr mtp bench failed ({name}): {e:#}");
+                        }
+                        Side::NotRun(Failure::Error(format!("{e:#}")).reason())
+                    }
+                };
+                let llama_mtp_side = match llama_mtp {
+                    Some(ts) => Side::Scalar(ts),
+                    None => Side::NotRun("not run: unavailable".to_string()),
+                };
+                let mtp_row = CellRow::scalar(
+                    name,
+                    quant,
+                    &format!("mtp{N}"),
+                    mtp_load,
+                    infr_mtp_side,
+                    llama_mtp_side,
+                );
+                writer.md_line(&mtp_row.table_row());
+                sections.mtp = Some(MtpSection {
+                    base: base_row,
+                    mtp: mtp_row,
+                    infr_speedup,
+                    llama_speedup,
+                });
+            }
+        }
+
+        for &n in &[2usize, 4, 8, 16] {
+            if let Some(r) = measure_and_emit_cell(
+                runner,
+                name,
+                quant,
+                reps,
+                &Cell::pp(n, 0),
+                &mut prov,
+                run_info,
+                &mut summary,
+                &mut writer,
+            ) {
+                sections.short_turn.push(r);
+            }
+            for &d in ctx {
+                if let Some(r) = measure_and_emit_cell(
+                    runner,
+                    name,
+                    quant,
+                    reps,
+                    &Cell::pp(n, d),
+                    &mut prov,
+                    run_info,
+                    &mut summary,
+                    &mut writer,
+                ) {
+                    sections.short_turn.push(r);
+                }
+            }
+        }
+
+        for (t, (pn, gn)) in turns {
+            let mut turn_rows = Vec::new();
+            for &d in ctx {
+                if let Some(r) = measure_and_emit_cell(
+                    runner,
+                    name,
+                    quant,
+                    reps,
+                    &Cell::pg(*pn, *gn, d),
+                    &mut prov,
+                    run_info,
+                    &mut summary,
+                    &mut writer,
+                ) {
+                    turn_rows.push(r);
+                }
+            }
+            sections.turns.push(((*t).clone(), turn_rows));
         }
     }
 
-    for (t, (pn, gn)) in turns {
-        hdr(&format!("TURN {t}")); // ingest P then generate G at session depth
-        for &d in ctx {
-            row(Cell::pg(pn, gn, d));
+    let has_depth = !runner.is_dg() && ctx.iter().any(|&d| d > 0);
+    let d_note = has_depth.then(|| depth_note(reads_restore(dev, ngl)));
+    run_info.close(!runner.stop().requested(), d_note);
+
+    if writer.format() == CompareFormat::Md {
+        writer.md_lines(&run_info.render_md_runs(&[summary]));
+        if let Some(note) = d_note {
+            writer.md_line(&format!("\n{note}"));
+        }
+        writer.md_line(&format!("\n{}", rule_note()));
+        if let Some(mtp) = &sections.mtp {
+            let fmt_x = |v: Option<f64>| v.map_or_else(|| "-".into(), |v| format!("{v:.2}x"));
+            writer.md_line(&format!(
+                "  own-tool speedup (mtp/base): infr {}   llama {}",
+                fmt_x(mtp.infr_speedup),
+                fmt_x(mtp.llama_speedup),
+            ));
+        }
+        if let Some(dg) = &sections.diffusion_gemma {
+            writer.md_line(&dg.dg_e2e.md_line());
         }
     }
-    if ctx.iter().any(|&d| d > 0) {
-        // print-ok: program OUTPUT — the line under the tables about their cells at depth.
-        println!("\n{}", depth_note(reads_restore(dev, ngl)));
-    }
-    if mb.stop.requested() {
+
+    let doc = json!({
+        "run": run_info.to_json(),
+        "model": name,
+        "quant": quant,
+        "status": if runner.stop().requested() { "stopped" } else { "ok" },
+        "infr": prov.infr,
+        "llama_cpp": prov.llama,
+        "sections": sections.to_json(),
+    });
+    writer.finish(run_info, Some(&doc), runner.stop().requested())?;
+    if runner.stop().requested() {
         warn_stopped();
     }
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "single-cell measurement helper updating provenance, run record, and writer together"
+)]
+fn measure_and_emit_cell(
+    runner: &dyn BenchRunner,
+    name: &str,
+    quant: &str,
+    reps: usize,
+    cell: &Cell,
+    prov: &mut Provenance,
+    run_info: &mut RunInfo,
+    summary: &mut ModelSummary,
+    writer: &mut CompareWriter,
+) -> Option<CellRow> {
+    if runner.stop().requested() {
+        return None;
+    }
+    let load = run_info.read_load();
+    if let Some(l) = load {
+        summary.cell_loads.push(l);
+    }
+    let (infr, llama, _) = measure_single_cell(runner, cell, reps, None, prov, run_info, summary);
+    let row = CellRow::new(
+        name,
+        quant,
+        cell,
+        runner.matches_restore(cell),
+        load,
+        infr,
+        llama,
+    );
+    writer.md_line(&row.table_row());
+    Some(row)
+}
+
+/// Compare infr vs llama.cpp on coding-agent-shaped workloads for a single model.
+pub fn cmd_compare(
+    model: &str,
+    ctx: &[usize],
+    gen_tokens: usize,
+    turns: &[String],
+    opts: &CompareOpts,
+    cfg: &Arc<Config>,
+    overrides: &ConfigOverrides,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(opts.reps > 0, "-r needs at least one repetition");
+    let turns = turns
+        .iter()
+        .map(|t| Ok((t, parse_turn(t)?)))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    llama_kv_flags(cfg)?;
+
+    let globals = global_flag_args(overrides);
+    let probe = RunProbe::collect(
+        opts.dev,
+        opts.ngl,
+        opts.llama_bench,
+        opts.host_label,
+        cfg,
+        overrides,
+        &globals,
+    );
+    let mut run_info = RunInfo::start(
+        CompareMode::Single,
+        BUILD_SHA,
+        CRATE_VERSION,
+        opts.dev,
+        opts.ngl,
+        opts.reps,
+        1,
+        sweep::sweep_arm_order(opts.dev, opts.ngl),
+        opts.ubatch,
+        opts.threads,
+        opts.llama_bench,
+        opts.llama_build_type,
+        probe,
+    );
+    let writer = CompareWriter::new(opts.format, opts.out_dir, &run_info.start_utc)?;
+
+    let mb = ModelBench::new(
+        model,
+        opts.dev,
+        opts.ngl,
+        opts.threads,
+        opts.reps,
+        opts.ubatch,
+        opts.llama_bench,
+        cfg.clone(),
+        &globals,
+    )?;
+    let (name, quant) = model_name_quant(model, &mb.gguf_path);
+    run_single_with(
+        &mb,
+        &name,
+        &quant,
+        ctx,
+        gen_tokens,
+        &turns,
+        opts.reps,
+        opts.dev,
+        opts.ngl,
+        &mut run_info,
+        writer,
+    )
+}
+
 /// What the modes without a list of their cells say on stderr when a stop cut them.
 fn warn_stopped() {
-    tracing::warn!("stopped: the cells not printed, and any marked ERR or NA, were not measured");
+    tracing::warn!(
+        "stopped: the cells not printed, and any marked error or not run, were not measured"
+    );
 }
 
 #[cfg(test)]

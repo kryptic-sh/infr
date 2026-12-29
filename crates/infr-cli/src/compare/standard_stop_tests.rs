@@ -1,9 +1,12 @@
 //! Stopping a `--standard` run, and the file `--json-out` keeps of it, run through stub tools.
 //! The stop asked here is the test's own, never the process's latch.
 
-use super::tests::stubs::Stub;
+use super::tests::{stubs::Stub, test_probe};
 use super::*;
+use crate::cli::CompareFormat;
+use crate::compare::CompareOpts;
 use crate::compare::tests::bench_harness;
+use crate::compare::writer::CompareWriter;
 use std::cell::Cell as Count;
 use std::path::PathBuf;
 
@@ -117,20 +120,27 @@ fn run_of(
 ) -> anyhow::Result<()> {
     let (turns, depths) = (Vec::new(), Vec::new());
     let opts = StandardOpts {
+        common: CompareOpts {
+            dev: "Vulkan0",
+            ngl: 99,
+            threads: 0,
+            reps: 1,
+            ubatch: 0,
+            llama_bench: "llama-bench",
+            format: CompareFormat::Json,
+            out_dir: None,
+            host_label: None,
+            llama_build_type: None,
+        },
         depths: &depths,
         gen_tokens: 1,
         turns: &turns,
-        dev: "Vulkan0",
-        ngl: 99,
-        threads: 0,
-        reps: 1,
-        ubatch: 0,
-        llama_bench: "llama-bench",
-        json: true,
         json_out: Some(out),
     };
+    let mut run_info = start_standard_run_info(&opts.common, test_probe());
+    let writer = CompareWriter::buffered(opts.common.format, None, &run_info.start_utc)?;
     let models = ["a".to_string(), "b".to_string()];
-    run_models(&models, &opts, cells, stop, open)
+    run_models(&models, &opts, cells, stop, &mut run_info, writer, open)
 }
 
 fn runs_in(log: &std::path::Path) -> Vec<String> {
@@ -172,7 +182,7 @@ fn a_stop_before_the_first_cell_starts_nothing_and_lists_the_plan() {
     let object = tools.object(&Stop::when(|| true));
     assert!(tools.runs().is_empty());
     assert_eq!(tools.opened.get(), 0, "no model is resolved");
-    assert_eq!(object["complete"], false);
+    assert_eq!(object["run"]["complete"], false);
     assert_eq!(sides(&object), [LEFT; 8]);
     assert_eq!(object["models"][1]["model"], "b");
     assert_eq!(object["models"][1]["status"], LEFT);
@@ -185,7 +195,7 @@ fn a_stop_between_cells_keeps_the_finished_one_and_starts_no_more() {
     let object = tools.object(&tools.stop_in_run(4));
     assert_eq!(tools.runs(), ["infr", "llama", "llama", "infr"]);
     assert_eq!(tools.opened.get(), 1);
-    assert_eq!(object["complete"], false);
+    assert_eq!(object["run"]["complete"], false);
     assert_eq!(sides(&object), [OK, OK, LEFT, LEFT, LEFT, LEFT, LEFT, LEFT]);
     let cells = &object["models"][0]["cells"];
     assert_eq!(cells[0]["ratio"], 1.0);
@@ -199,7 +209,7 @@ fn a_stop_in_a_cell_keeps_its_whole_rounds_with_no_ratio() {
     let object = tools.object(&tools.stop_in_run(3));
     assert_eq!(tools.runs(), ["infr", "llama", "llama"]);
     assert_eq!(sides(&object)[..4], [CUT, OK, LEFT, LEFT]);
-    assert_eq!(object["complete"], false);
+    assert_eq!(object["run"]["complete"], false);
     let cell = &object["models"][0]["cells"][0];
     assert!(cell["ratio"].is_null());
     assert_eq!(cell["infr"]["rounds"].as_array().unwrap().len(), 1);
@@ -248,12 +258,12 @@ fn the_file_after_each_cell_lists_the_whole_plan_and_says_it_is_incomplete() {
     assert_eq!(tools.runs().len(), 16);
     for cell in 0..4 {
         let seen = read(&tools.file(&format!("seen.{}", 4 * cell + 1)));
-        assert_eq!(seen["complete"], false, "before cell {cell}");
+        assert_eq!(seen["run"]["complete"], false, "before cell {cell}");
         let mut want = vec![OK; 2 * cell];
         want.resize(8, WAITING);
         assert_eq!(sides(&seen), want, "before cell {cell}");
     }
-    assert_eq!(last["complete"], true);
+    assert_eq!(last["run"]["complete"], true);
     assert_eq!(sides(&last), [OK; 8]);
 }
 
@@ -291,7 +301,7 @@ fn a_write_that_succeeds_again_leaves_the_run_successful() {
     let then = format!("{BLOCK}\n[ \"$n\" -eq 6 ] && rmdir \"$dir/out.json\"");
     let tools = Tools::new(LONG, &then);
     let object = tools.object(&Stop::when(|| false));
-    assert_eq!(object["complete"], true);
+    assert_eq!(object["run"]["complete"], true);
 }
 
 /// A pull that the stop aborts is no error of the model.

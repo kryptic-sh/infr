@@ -483,10 +483,53 @@ Cells print under canonical names: `pp<P>@d<D>`, `tg<G>@d<D>` and
 `pg<P>,<G>@d<D>`, always with `@d`. D, and the size of a `pp`, print in k when
 exactly divisible by 1024 (`pp4k@d16k`, `pp512@d0`), so 8000 stays `8000`. `tg`
 and `pg` token counts stay plain digits. Figures print to one decimal below 100
-`t/s` and as integers from 100; the ratio prints as `0.000`. `--json` carries
-every rep with its time and whether it counted (infr's rate at 2 decimals,
-llama.cpp's at full precision) and the means unrounded. Which reps count is
-[the warm-up rule](#the-warm-up-before-a-figure).
+`t/s` and as integers from 100; the ratio prints as `0.000`.
+
+Every `infr compare` mode (single-model, `--sweep`, `--standard`) emits the same
+self-describing run record and supports two output formats via
+`--format md|json` (default `md`). `compare` is the only command with
+`--format`, while `infr bench`, `infr tune show`, and `infr tune check` keep
+`--json`:
+
+- **Markdown (`--format md`, the default):** emits the device-page layout first
+  — the 7-column summary table
+  (`Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama | Run`, with
+  `Run` filled with `1`) and the `### Runs` provenance list built from the run
+  record — followed by mode-specific details (`--standard` adds the per-cell
+  spread/load detail table; `--sweep` adds the `BIGGEST GAPS` ranking; single
+  model adds the MTP speedup and `dg-e2e` lines).
+- **JSON (`--format json`):** carries the run record under `"run"` beside each
+  mode's structural rows (`"models"` / `"cells"` for `--standard`, `"models"` +
+  `"biggest_gaps"` for `--sweep`, `"sections"` for single model), with every rep
+  and its time and whether it counted (infr's rate at 2 decimals, llama.cpp's at
+  full precision) and the means unrounded. Which reps count is
+  [the warm-up rule](#the-warm-up-before-a-figure).
+- **`--out-dir <DIR>`:** optional archive output (`--out-dir` is the only way to
+  write an archive file; stdout is unchanged). The output is streamed into a
+  temporary `.partial` file in `DIR` and committed without replacing existing
+  files (`-2`, `-3` on collision) as
+  `<DIR>/<utc>-<sha>[-dirty]-<device>.<md|json>` when the run completes (even if
+  cells recorded `error:` or `not run:`), printing `wrote <path>` on stderr; an
+  interrupted or errored run removes `.partial` and writes no final file.
+- **Provenance and redaction:** `--host-label <NAME>` attaches an optional host
+  label to the record (hostname is never recorded), and
+  `--llama-build-type <TYPE>` records llama.cpp's build type (such as `Release`
+  or `RelWithDebInfo`; `llama-bench` does not report it, so unset prints
+  `not recorded`). The command line, config paths, and overrides are redacted:
+  the home directory becomes `~`, models become `repo:quant` or file name,
+  binaries become their file name, and secret config keys (`serve.api_keys`) are
+  recorded by key without values.
+
+```bash
+# Default Markdown table + `### Runs` block and archive file:
+infr compare --standard "$M" --out-dir target/perf --host-label xtx-linux --llama-build-type Release
+
+# Sweep archive (replaces the old perf-sweep wrapper): build first, `--dev MTL0` on macOS:
+cargo build --release -p infr-cli && ./target/release/infr compare --sweep --out-dir target/perf "$M"
+
+# JSON output (with `--out-dir` writing `<utc>-<sha>-<device>.json`):
+infr compare "$M" --format json --out-dir target/perf --host-label xtx-linux --llama-build-type Release
+```
 
 `infr compare` forwards configured `kv.type_k` / `kv.type_v` formats (for
 example `--set kv.type_k=q8_0 --set kv.type_v=q8_0`) to `llama-bench`, and to
@@ -519,24 +562,30 @@ provenance records each tool's actual KV formats (`kv_k` / `kv_v` for `infr`,
   each side's `min-max` over the counted reps, each run's first rep, the rep
   pause (`infr rep pause ms` beside `llama.cpp restore ms`) and the 1-minute
   load at the cell's start (read from `/proc/loadavg`, so `n/a` off Linux).
-- What it records: the infr build (`INFR_BUILD_SHA`, the short git sha, `-dirty`
-  when the tree had changes, `unknown` outside a checkout), llama.cpp's
-  `build_commit` and `build_number` (`llama-bench` does not report its build
-  type), each tool's ubatch and KV types, and the model's trained context.
+- What it records: the run record under `"run"` / `### Runs` — UTC start/end,
+  infr build (`INFR_BUILD_SHA`, the short git sha, `-dirty` when the tree had
+  changes, `unknown` outside a checkout) and crate version, resolved
+  `infr bench` device + `llama-bench` device fields, OS/CPU/RAM and optional
+  `--host-label`, `llama-bench` file name / `build_commit` / `build_number` /
+  git fork (when running from a checkout) / `--llama-build-type`, `gatr perf`
+  window (when `GATR_PERF_ID` matches `gatr status --json`), redacted command
+  line, each tool's ubatch and KV types, tuning report hash and match key,
+  redacted `--set` and `INFR_TUNE` overrides, start/end and per-cell 1-minute
+  load, and each model's trained context.
 - A cell whose depth + prompt + reply passes the model's `context_length` is not
   run (`not run: context`). One that does not fit the device is
   `not run: memory`: `infr bench` refuses after its measured context clamp, and
   `llama-bench` fails to allocate. Any other tool failure shows as `error:` and
   its last line. No cell is dropped.
 - A model that does not run at all is a row of its own, and an entry in the
-  `--json` object with `"cells": []`: `error: …` when it does not resolve,
-  `not run: unsupported` for a diffusion-gemma model, and
+  `--format json` object with `"cells": []`: `error: …` when it does not
+  resolve, `not run: unsupported` for a diffusion-gemma model, and
   `not run: context unknown (…)` when its trained context cannot be read.
-- `--json-out <FILE>` keeps the `--json` object in FILE, with or without
-  `--json`. FILE is replaced whole (written beside it, then renamed) before the
-  first cell and after every cell, so a run that is killed or crashes leaves a
-  valid object with `complete` false and the cells not come to listed as
-  `not run: not reached`. It replaces what an earlier run left there, so give
+- `--json-out <FILE>` keeps the `--format json` object in FILE, with or without
+  `--format json`. FILE is replaced whole (written beside it, then renamed)
+  before the first cell and after every cell, so a run that is killed or crashes
+  leaves a valid object with `complete` false and the cells not come to listed
+  as `not run: not reached`. It replaces what an earlier run left there, so give
   each run its own. A FILE that cannot be written fails before anything is
   measured; a later write that fails is warned of, and fails the command where
   the last one did.
@@ -619,9 +668,9 @@ both tools' reps by one rule (`crates/infr-cli/src/compare/reps.rs`):
   the ratio column, the other modes at the end of the row), `--sweep` leaves it
   out of its ranking, and the MTP speedup is not taken of such a base figure.
   `--standard`'s details table gives that fastest rate beside the side's
-  `min-max`, and `--json` gives it per round (`fastest_t_s`), each side that ran
-  a `slow_reps` flag, each cell the sides in `not_comparable` and the object
-  `slow_rep_share`. The tool cannot know the cause; the
+  `min-max`, and `--format json` gives it per round (`fastest_t_s`), each side
+  that ran a `slow_reps` flag, each cell the sides in `not_comparable` and the
+  run settings `slow_rep_share`. The tool cannot know the cause; the
   [MX550's slow mode](../known-issues.md#the-nvidia-mx550-drops-into-a-slow-mode-under-sustained-prefill)
   looks like this. A rep at that share or above is not marked, so no mark does
   not mean the reps agree, and a cell where every rep is slow is not caught,
@@ -629,11 +678,10 @@ both tools' reps by one rule (`crates/infr-cli/src/compare/reps.rs`):
 
 The first rep and the figure answer different questions: the first is a short
 request after a pause, the figure is taken after the warm-up. The details table
-of `--standard` and the other modes' tables show the first rep beside the
-figure, and `--json` holds every rep. Both tools still do their own warm-up
-before it. The MTP arms and the DiffusionGemma oracle run one process per rep
-and count every one, so the slow-rep rule does not apply to them; `infr bench`
-on its own is unchanged.
+of `--standard` shows the first rep beside the figure, and `--format json` holds
+every rep. Both tools still do their own warm-up before it. The MTP arms and the
+DiffusionGemma oracle run one process per rep and count every one, so the
+slow-rep rule does not apply to them; `infr bench` on its own is unchanged.
 
 **Figures recorded before this rule include every rep** from the first, so a
 short cell's recorded ratio can be far from what the same builds give now.
@@ -703,8 +751,9 @@ Raphael: 65 ms for both). The owner's choice is that both tools start cold:
 - Its infr children get that as `infr bench --rep-pause-ms`: a busy-wait before
   each rep, after the cache is truncated back, restored or refilled.
   `infr bench` on its own does not pause.
-- The pause is in the details table and in `--json` (`rep_pause_ms`). Where it
-  could not be read, infr does not pause and the row says so.
+- The pause is in the details table, in `### Runs`, and in `--format json`
+  (`rep_pause_ms`). Where it could not be read, infr does not pause and the row
+  says so.
 
 infr's thread spins in the pause (`std::hint::spin_loop`), because
 `llama-bench`'s host thread is busy for the whole of its restore where the

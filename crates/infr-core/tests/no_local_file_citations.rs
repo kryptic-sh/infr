@@ -73,11 +73,6 @@ const EXEMPTIONS: &[Exemption] = &[
         "tool-call argument in parser test data",
     ),
     exempt(
-        "crates/infr-cli/src/compare.rs",
-        "~/Projects/mxaddict/llama.cpp-dg",
-        "a directory `infr compare` itself searches for `llama-diffusion-cli`",
-    ),
-    exempt(
         "crates/infr-cli/src/compare/diffusion.rs",
         "~/Projects/mxaddict/llama.cpp-dg",
         "a directory `infr compare` itself searches for `llama-diffusion-cli`",

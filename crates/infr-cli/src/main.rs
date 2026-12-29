@@ -25,9 +25,7 @@ use cmd::launch::{LaunchExit, cmd_launch};
 use cmd::run::cmd_run;
 use cmd::serve::{cmd_multi, cmd_serve};
 use cmd::tune::{cmd_tune, ensure_vulkan_backend, tune_backend};
-use compare::{
-    StandardOpts, cmd_compare, cmd_compare_standard, cmd_compare_sweep, global_flag_args,
-};
+use compare::{CompareOpts, StandardOpts, cmd_compare, cmd_compare_standard, cmd_compare_sweep};
 use sampling_defaults::apply_model_sampling_defaults;
 
 // ---------------------------------------------------------------------------
@@ -347,7 +345,10 @@ fn dispatch(
             models,
             sweep,
             standard,
-            json,
+            format,
+            out_dir,
+            host_label,
+            llama_build_type,
             json_out,
             sweep_depth,
             dev,
@@ -360,38 +361,33 @@ fn dispatch(
             turns,
             llama_bench,
         } => {
+            let common = CompareOpts {
+                dev: &dev,
+                ngl,
+                threads,
+                reps,
+                ubatch,
+                llama_bench: &llama_bench,
+                format,
+                out_dir: out_dir.as_deref(),
+                host_label: host_label.as_deref(),
+                llama_build_type: llama_build_type.as_deref(),
+            };
             if standard {
                 cmd_compare_standard(
                     &models,
                     &StandardOpts {
+                        common,
                         depths: &ctx,
                         gen_tokens,
                         turns: &turns,
-                        dev: &dev,
-                        ngl,
-                        threads,
-                        reps,
-                        ubatch,
-                        llama_bench: &llama_bench,
-                        json,
                         json_out: json_out.as_deref(),
                     },
                     cfg,
-                    &global_flag_args(overrides),
+                    overrides,
                 )
             } else if sweep {
-                cmd_compare_sweep(
-                    &models,
-                    sweep_depth,
-                    &dev,
-                    ngl,
-                    threads,
-                    reps,
-                    ubatch,
-                    &llama_bench,
-                    cfg,
-                    &global_flag_args(overrides),
-                )
+                cmd_compare_sweep(&models, sweep_depth, &common, cfg, overrides)
             } else {
                 let [model] = models.as_slice() else {
                     anyhow::bail!(
@@ -400,20 +396,7 @@ fn dispatch(
                         models.len()
                     );
                 };
-                cmd_compare(
-                    model,
-                    &dev,
-                    ngl,
-                    threads,
-                    reps,
-                    ubatch,
-                    &ctx,
-                    gen_tokens,
-                    &turns,
-                    &llama_bench,
-                    cfg,
-                    &global_flag_args(overrides),
-                )
+                cmd_compare(model, &ctx, gen_tokens, &turns, &common, cfg, overrides)
             }
         }
     }

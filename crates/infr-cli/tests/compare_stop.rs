@@ -93,15 +93,22 @@ fn sigterm_ends_a_single_model_run_after_its_row() {
     );
     let rows: Vec<&str> = stdout
         .lines()
-        .filter(|l| ["pp", "tg", "pg"].iter().any(|shape| l.starts_with(shape)))
+        .filter(|l| {
+            l.starts_with("| ")
+                && !l.starts_with("| Model ")
+                && !l.starts_with("| --- ")
+                && ["pp", "tg", "pg"]
+                    .iter()
+                    .any(|shape| l.contains(&format!("| {shape}")))
+        })
         .collect();
     assert_eq!(rows.len(), 1, "{stdout}");
     // Both tools' runs ended whole, so both figures are there.
     assert!(
-        !rows[0].contains("ERR") && !rows[0].contains("NA"),
+        !rows[0].contains("error:") && !rows[0].contains("not run:"),
         "{stdout}"
     );
-    assert!(!stdout.contains("REPLY @depth"), "{stdout}");
+    assert!(!stdout.contains("tg16@d"), "{stdout}");
     assert!(stderr.contains("stopped:"), "{stderr}");
 }
 
@@ -171,13 +178,19 @@ fn sigterm_ends_a_standard_run_with_the_whole_plan_reported() {
     std::fs::write(&cfg.0, "").expect("write empty config");
     signalling_llama_bench(&llama.0, &log.0);
 
+    let out_dir = temp("out-dir");
+    std::fs::create_dir_all(&out_dir.0).expect("create out-dir");
+
     let output = run_infr_headless(
         &cfg.0,
         &[
             "compare",
             gguf.path().to_str().expect("utf8 path"),
             "--standard",
-            "--json",
+            "--format",
+            "json",
+            "--out-dir",
+            out_dir.0.to_str().expect("utf8 path"),
             "--json-out",
             out.0.to_str().expect("utf8 path"),
             "--llama-bench",
@@ -196,12 +209,22 @@ fn sigterm_ends_a_standard_run_with_the_whole_plan_reported() {
     assert_eq!(output.status.code(), Some(128 + 15), "{stderr}");
     let runs = std::fs::read_to_string(&log.0).expect("llama-bench ran");
     assert_eq!(runs, "run\n", "no run after the signal: {stderr}");
+    // An interrupted run must write NO final file and leave NO `.partial` in `--out-dir`.
+    let leftover: Vec<_> = std::fs::read_dir(&out_dir.0)
+        .expect("read out-dir")
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    std::fs::remove_dir_all(&out_dir.0).ok();
+    assert!(
+        leftover.is_empty(),
+        "interrupted run must leave --out-dir empty, got {leftover:?}"
+    );
 
     let printed: Value = serde_json::from_slice(&output.stdout).expect("stdout is the object");
     let kept: Value = serde_json::from_slice(&std::fs::read(&out.0).expect("the file"))
         .expect("the file is JSON");
     assert_eq!(printed, kept);
-    assert_eq!(printed["complete"], false);
+    assert_eq!(printed["run"]["complete"], false);
     let cells = printed["models"][0]["cells"].as_array().expect("cells");
     let shapes: Vec<&str> = cells.iter().filter_map(|c| c["shape"].as_str()).collect();
     assert_eq!(shapes.first(), Some(&"pp512@d0"), "{shapes:?}");
@@ -233,7 +256,7 @@ fn sigterm_ends_a_sweep_in_its_cooldown() {
     .expect("spawn infr binary");
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
     let mut line = String::new();
-    while !line.starts_with("model ") {
+    while !line.starts_with("| Model ") {
         line.clear();
         let read = stdout.read_line(&mut line).expect("read stdout");
         assert_ne!(read, 0, "no table header");
@@ -250,4 +273,60 @@ fn sigterm_ends_a_sweep_in_its_cooldown() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(128 + 15), "{stderr}");
     assert!(stderr.contains("stopped:"), "{stderr}");
+}
+
+#[test]
+fn completed_out_dir_file_matches_stdout_byte_for_byte() {
+    let cfg = temp("outdir.toml");
+    std::fs::write(&cfg.0, "").expect("write empty config");
+
+    for fmt in ["md", "json"] {
+        let out_dir = temp(&format!("outdir-{fmt}"));
+        std::fs::create_dir_all(&out_dir.0).expect("mkdir out-dir");
+        let output = run_infr_headless(
+            &cfg.0,
+            &[
+                "compare",
+                "no-such-model.gguf",
+                "--standard",
+                "--dev",
+                "cpu",
+                "--ngl",
+                "0",
+                "-r",
+                "1",
+                "--format",
+                fmt,
+                "--out-dir",
+                path(&out_dir),
+            ],
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{fmt} failed: {stderr}");
+
+        let files: Vec<_> = std::fs::read_dir(&out_dir.0)
+            .expect("read out-dir")
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(
+            files[0].extension().and_then(|e| e.to_str()) == Some(fmt),
+            "{:?}",
+            files[0]
+        );
+        let file_bytes = std::fs::read(&files[0]).expect("read written out-dir file");
+        let file_name = files[0]
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap()
+            .to_string();
+        std::fs::remove_dir_all(&out_dir.0).ok();
+
+        let wrote_line = stderr
+            .lines()
+            .find(|l| l.starts_with("wrote "))
+            .unwrap_or_else(|| panic!("missing `wrote <path>` on stderr: {stderr}"));
+        assert!(wrote_line.contains(&file_name), "{wrote_line}");
+        assert_eq!(output.stdout, file_bytes);
+    }
 }

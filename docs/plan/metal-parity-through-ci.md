@@ -513,15 +513,14 @@ macOS compute timeout limits before tuning any Metal kernel. **Must precede
 K2–K5.**
 
 - **Targets:** new device page `docs/perf/devices/<mac>.md` (following
-  `docs/perf/README.md` and [benchmark-standard](benchmark-standard.md) /
-  [self-describing-runs](self-describing-runs.md) provenance rules),
-  `docs/perf/results.md` Metal rows, drop the stale 2026-07-05 table in
-  `docs/backends/metal.md`, and a Metal equivalent of
-  `crates/infr-vulkan/tests/dispatch_budget_probe.rs`.
+  `docs/perf/README.md` provenance rules and
+  [benchmark-standard](benchmark-standard.md)), `docs/perf/results.md` Metal
+  rows, drop the stale 2026-07-05 table in `docs/backends/metal.md`, and a Metal
+  equivalent of `crates/infr-vulkan/tests/dispatch_budget_probe.rs`.
 - **Verification:** `infr compare --sweep --dev MTL0` plus the
-  [benchmark-standard](benchmark-standard.md) /
-  [self-describing-runs](self-describing-runs.md) standard set against llama.cpp
-  Metal, including 16k and 32k depth cells.
+  [benchmark-standard](benchmark-standard.md) standard set against llama.cpp
+  Metal (following `docs/perf/benchmarking.md`), including 16k and 32k depth
+  cells.
 - **Tracks:** [`metal-perf-sweep`](../backlog/metal-perf-sweep.md),
   [`dispatch-seam-unknowns`](../backlog/dispatch-seam-unknowns.md).
 

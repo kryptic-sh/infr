@@ -175,8 +175,8 @@ pub const DEEPSEEK2: &str = "deepseek2";
 /// rather than inherited: `llama_model_deepseek2::get_yarn_attn_factor` takes its
 /// `mscale = mscale_all_dim` special case only when `arch == LLM_ARCH_DEEPSEEK2`, so a `mistral4`
 /// file with a non-unit `rope.scaling.yarn_log_multiplier` uses the generic ratio (as
-/// [`DEEPSEEK32`] does), which `Config::mla_rope_magnitude` and the MLA score scale mirror. A
-/// `mistral4` file's `rope.scaling.yarn_*` keys are read too (`ArchCtx::rope_scaling`).
+/// [`DEEPSEEK32`] does), which `Config::mla_rope_magnitude` and the MLA score scale mirror. Like
+/// [`DEEPSEEK2`], `mistral4`'s `rope.scaling.yarn_*` keys are read by `ArchCtx::rope_scaling`.
 pub const MISTRAL4: &str = "mistral4";
 /// DeepSeek V3.2: [`DEEPSEEK2`]'s absorbed MLA + group-limited MoE verbatim, plus the per-layer
 /// "lightning indexer" that scores every (query, key) pair and keeps the top

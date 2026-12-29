@@ -1062,8 +1062,7 @@ pub(super) fn session_stable(
             Some(rf)
         }
     } else if c.rope_scaling_yarn && c.qk_rope_dim > 0 {
-        // The two ramp corners are `beta_fast`/`beta_slow` (`ggml_rope_yarn_corr_dims`): see
-        // `Config::rope_yarn_beta_fast` for which arches take the file's.
+        // The two ramp corners are `beta_fast`/`beta_slow` (`ggml_rope_yarn_corr_dims`).
         Some(crate::yarn::yarn_freq_divisors(
             c.qk_rope_dim,
             c.rope_theta,

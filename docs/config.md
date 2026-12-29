@@ -994,13 +994,12 @@ naming the arch and the key, type or factor:
   real `[11, 11, 10, 0]` over 32 pairs loads);
 - a `rope.scaling.type` that is not a string (llama.cpp's typed read throws).
 
-deepseek2 / deepseek32 now take their factor where llama.cpp does
-(`rope.scaling.factor`, else `rope.scale_linear`, zero as none), so the refusal
-and the parse read the same value. mistral4 parses as deepseek2 does, and it
-reads the file's `rope.scaling.yarn_beta_fast` / `yarn_beta_slow`,
-`yarn_ext_factor` and `yarn_attn_factor` as llama.cpp does: the last applies
-only when the extrapolation factor is 0. On the deepseek arch strings infr uses
-the fixed defaults ([rope scaling left](backlog/rope-scaling-left.md)).
+deepseek2 / deepseek32 / glm-dsa / mistral4 / mistral-large4 take their factor
+where llama.cpp does (`rope.scaling.factor`, else `rope.scale_linear`, zero as
+none), so the refusal and the parse read the same value, and read
+`rope.scaling.yarn_beta_fast` / `yarn_beta_slow`, `yarn_ext_factor` and
+`yarn_attn_factor` as llama.cpp does (`llama_model_base::load_hparams` and
+`llama-context.cpp`): the last applies only when the extrapolation factor is 0.
 
 A `mistral3` file's `yarn` takes every key above and
 `rope.scaling.yarn_log_multiplier` as `mistral3.cpp` and llama.cpp's generic
@@ -1012,10 +1011,7 @@ type is refused, as are a negative or NaN `yarn_beta_fast` / `yarn_beta_slow`
 and `attention.causal = false` (the Nemotron embedding models).
 
 The owner's rule (2026-12-06): refuse flat out any rope format infr does not
-apply, and support every format real models of the listed architectures use. For
-the DeepSeek YaRN keys llama.cpp now reads for every arch, the decision is to
-follow the reference (orchestrator, 2026-12-24); it is not built yet
-([`rope-scaling-left`](backlog/rope-scaling-left.md)).
+apply, and support every format real models of the listed architectures use.
 
 **`[chat]`** — chat prompt rendering (`infr run`, `infr serve`). One knob:
 `template_file` (`INFR_CHAT_TEMPLATE_FILE`, `--chat-template-file <PATH>`,

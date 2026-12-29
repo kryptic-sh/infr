@@ -145,8 +145,8 @@ fn mistral4_reads_the_yarn_ramp_corners() {
 }
 
 /// `rope.scaling.yarn_ext_factor` / `yarn_attn_factor` as llama.cpp reads them
-/// (`llama-context.cpp`): a `mistral4` file's are honoured, the `deepseek2` arch strings keep
-/// theirs unread.
+/// (`llama-context.cpp`): `mistral4` and `deepseek2` both honour the file's values, and an
+/// unset (negative or absent) `yarn_ext_factor` resolves to 1 under `yarn` and 0 otherwise.
 #[test]
 fn mistral4_reads_the_yarn_extrapolation_and_attention_factors() {
     let parse = |arch: &str, tag: &str, ty: &str, factors: &[(&str, f32)]| {
@@ -180,7 +180,7 @@ fn mistral4_reads_the_yarn_extrapolation_and_attention_factors() {
         read("mistral4", "m4-ext-negative", "yarn", &negative),
         (1.0, 1.0)
     );
-    assert_eq!(read("deepseek2", "ds2-ext-set", "yarn", &both), (1.0, 1.0));
+    assert_eq!(read("deepseek2", "ds2-ext-set", "yarn", &both), (0.5, 1.5));
     let Err(why) = parse(
         "mistral4",
         "m4-ext-inf",
@@ -360,18 +360,11 @@ fn explicit_zero_gating_is_refused_where_the_reference_cannot_run_it() {
     );
 }
 
-/// The YaRN knobs: `rope.scaling.attn_factor` is read, while the ramp corners of the `deepseek2`
-/// and `deepseek32` arch strings stay at llama.cpp's `llama_hparams` defaults even when the file
-/// declares others. Current llama.cpp does read them; following it is an open owner decision
-/// (docs/backlog/rope-scaling-left.md), so this pins the recorded behaviour.
+/// The YaRN knobs: `rope.scaling.attn_factor`, the ramp corners (`yarn_beta_fast` / `_slow`),
+/// `yarn_ext_factor`, and `yarn_attn_factor` are read from the file for `deepseek2` and
+/// `deepseek32`, matching `llama_model_base::load_hparams` and `llama-context.cpp`.
 #[test]
 fn deepseek2_yarn_knobs_match_the_reference() {
-    let cfg = config_from_fixture("ds2-yarn-default", &deepseek2_fixture(DEEPSEEK2_BASE_KEYS))
-        .expect("base deepseek2 fixture must parse");
-    assert_eq!(cfg.rope_attn_factor, 1.0);
-    assert_eq!(cfg.rope_yarn_beta_fast, 32.0);
-    assert_eq!(cfg.rope_yarn_beta_slow, 1.0);
-
     let mut keys = DEEPSEEK2_BASE_KEYS.to_vec();
     keys.push(("rope.scaling.yarn_beta_fast", 16));
     keys.push(("rope.scaling.yarn_beta_slow", 2));
@@ -387,10 +380,27 @@ fn deepseek2_yarn_knobs_match_the_reference() {
                 ("attention.indexer.top_k", 2048),
             ]);
         }
-        let cfg = config_from_fixture(&format!("{arch}-yarn-set"), &arch_fixture(arch, &arch_keys))
-            .unwrap_or_else(|e| panic!("{arch} fixture with YaRN betas must parse: {e:#}"));
-        assert_eq!(cfg.rope_yarn_beta_fast, 32.0, "{arch}");
-        assert_eq!(cfg.rope_yarn_beta_slow, 1.0, "{arch}");
+        let mut model = arch_fixture(arch, &arch_keys);
+        model.meta.extend([
+            (
+                format!("{arch}.rope.scaling.type"),
+                Meta::Str("yarn".into()),
+            ),
+            (
+                format!("{arch}.rope.scaling.yarn_ext_factor"),
+                Meta::F32(0.5),
+            ),
+            (
+                format!("{arch}.rope.scaling.yarn_attn_factor"),
+                Meta::F32(1.5),
+            ),
+        ]);
+        let cfg = config_from_fixture(&format!("{arch}-yarn-set"), &model)
+            .unwrap_or_else(|e| panic!("{arch} fixture with YaRN knobs must parse: {e:#}"));
+        assert_eq!(cfg.rope_yarn_beta_fast, 16.0, "{arch}");
+        assert_eq!(cfg.rope_yarn_beta_slow, 2.0, "{arch}");
+        assert_eq!(cfg.rope_yarn_ext_factor, 0.5, "{arch}");
+        assert_eq!(cfg.rope_yarn_attn_factor, 1.5, "{arch}");
     }
 
     // A non-unit `rope.scaling.attn_factor` scales the rotary halves of Q and K
@@ -400,6 +410,107 @@ fn deepseek2_yarn_knobs_match_the_reference() {
         .expect("rope.scaling.attn_factor = 3 must parse");
     assert_eq!(cfg.rope_attn_factor, 3.0);
     assert_eq!(cfg.mla_rope_magnitude(), 3.0);
+}
+
+/// Mistral-converted `deepseek2` files write `rope.scaling.yarn_beta_fast`, `_slow`,
+/// `yarn_ext_factor`, and `yarn_attn_factor`: all four are honoured, and when `yarn_ext_factor`
+/// is 0, `yarn_attn_factor` sets the rope's attention magnitude alongside `attn_factor`.
+#[test]
+fn deepseek2_honors_mistral_converted_yarn_keys() {
+    let build = |ext: f32| {
+        let mut keys = DEEPSEEK2_BASE_KEYS.to_vec();
+        keys.push(("rope.scaling.factor", 40));
+        keys.push(("rope.scaling.original_context_length", 4096));
+        let mut model = deepseek2_fixture(&keys);
+        model.meta.extend([
+            (
+                "deepseek2.rope.scaling.type".to_string(),
+                Meta::Str("yarn".into()),
+            ),
+            (
+                "deepseek2.rope.scaling.yarn_beta_fast".to_string(),
+                Meta::F32(16.0),
+            ),
+            (
+                "deepseek2.rope.scaling.yarn_beta_slow".to_string(),
+                Meta::F32(2.0),
+            ),
+            (
+                "deepseek2.rope.scaling.yarn_ext_factor".to_string(),
+                Meta::F32(ext),
+            ),
+            (
+                "deepseek2.rope.scaling.yarn_attn_factor".to_string(),
+                Meta::F32(1.5),
+            ),
+            (
+                "deepseek2.rope.scaling.attn_factor".to_string(),
+                Meta::F32(1.25),
+            ),
+        ]);
+        model
+    };
+    let cfg = config_from_fixture("ds2-mistral-yarn", &build(0.5))
+        .expect("Mistral-converted deepseek2 YaRN file must parse");
+    assert!(cfg.rope_scaling_yarn);
+    assert_eq!(cfg.rope_scaling_factor, 40.0);
+    assert_eq!(cfg.rope_scaling_orig_ctx, 4096);
+    assert_eq!(cfg.rope_yarn_beta_fast, 16.0);
+    assert_eq!(cfg.rope_yarn_beta_slow, 2.0);
+    assert_eq!(cfg.rope_yarn_ext_factor, 0.5);
+    assert_eq!(cfg.rope_yarn_attn_factor, 1.5);
+    assert_eq!(cfg.rope_attn_factor, 1.25);
+
+    let no_ramp = config_from_fixture("ds2-mistral-yarn-ext0", &build(0.0))
+        .expect("Mistral-converted deepseek2 YaRN file with ext_factor 0 must parse");
+    assert_eq!(no_ramp.rope_yarn_ext_factor, 0.0);
+    assert_eq!(no_ramp.mla_rope_magnitude(), 1.5 * 1.25);
+}
+
+/// When `rope.scaling.yarn_beta_fast` / `_slow`, `yarn_ext_factor`, `yarn_attn_factor`, and
+/// `attn_factor` are omitted on `deepseek2` or `deepseek32`, llama.cpp's defaults stay unchanged.
+#[test]
+fn deepseek2_omitted_yarn_keys_keep_reference_defaults() {
+    for arch in ["deepseek2", "deepseek32"] {
+        let mut keys = DEEPSEEK2_BASE_KEYS.to_vec();
+        if arch == "deepseek32" {
+            keys.extend([
+                ("expert_gating_func", 2),
+                ("attention.q_lora_rank", 1536),
+                ("attention.indexer.head_count", 64),
+                ("attention.indexer.key_length", 128),
+                ("attention.indexer.top_k", 2048),
+            ]);
+        }
+        let plain = config_from_fixture(
+            &format!("{arch}-yarn-omit-plain"),
+            &arch_fixture(arch, &keys),
+        )
+        .unwrap_or_else(|e| panic!("{arch} default fixture must parse: {e:#}"));
+        assert!(!plain.rope_scaling_yarn, "{arch}");
+        assert_eq!(plain.rope_attn_factor, 1.0, "{arch}");
+        assert_eq!(plain.rope_yarn_beta_fast, 32.0, "{arch}");
+        assert_eq!(plain.rope_yarn_beta_slow, 1.0, "{arch}");
+        assert_eq!(plain.rope_yarn_ext_factor, 0.0, "{arch}");
+        assert_eq!(plain.rope_yarn_attn_factor, 1.0, "{arch}");
+
+        let mut yarn_model = arch_fixture(arch, &keys);
+        yarn_model.meta.extend([
+            (
+                format!("{arch}.rope.scaling.type"),
+                Meta::Str("yarn".into()),
+            ),
+            (format!("{arch}.rope.scaling.factor"), Meta::F32(40.0)),
+        ]);
+        let yarn = config_from_fixture(&format!("{arch}-yarn-omit-yarn"), &yarn_model)
+            .unwrap_or_else(|e| panic!("{arch} yarn fixture must parse: {e:#}"));
+        assert!(yarn.rope_scaling_yarn, "{arch}");
+        assert_eq!(yarn.rope_attn_factor, 1.0, "{arch}");
+        assert_eq!(yarn.rope_yarn_beta_fast, 32.0, "{arch}");
+        assert_eq!(yarn.rope_yarn_beta_slow, 1.0, "{arch}");
+        assert_eq!(yarn.rope_yarn_ext_factor, 1.0, "{arch}");
+        assert_eq!(yarn.rope_yarn_attn_factor, 1.0, "{arch}");
+    }
 }
 
 /// ggml's rope multiplies MLA's `q_pe`/`k_pe` by llama.cpp's `attn_factor_org`, which reaches

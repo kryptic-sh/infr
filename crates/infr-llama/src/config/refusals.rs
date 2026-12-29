@@ -282,8 +282,8 @@ pub(super) struct RopeReads {
 /// `rope_freqs.weight` is applied wherever llama.cpp applies it (`Config::rope_freq_factors`), and
 /// `rope.scaling.alpha`, which only other archs' loaders read, cannot change these archs' math.
 /// The `yarn_*` keys are not checked here: what each path reads of them is `ArchCtx::rope_scaling`'s
-/// (the ramp corners and the extrapolation and attention factors of a `mistral4` file, not those
-/// of a `deepseek*` one; a `mistral3` file's are checked by `check_mistral3` too).
+/// (the ramp corners and the extrapolation and attention factors of the `deepseek2` family; a
+/// `mistral3` file's are checked by `check_mistral3` too).
 pub(super) fn refuse_unapplied_rope(
     g: &Gguf,
     arch: &str,

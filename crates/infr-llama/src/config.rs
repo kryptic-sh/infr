@@ -974,22 +974,20 @@ pub struct Config {
     pub rope_attn_factor: f32,
     /// YaRN: the ramp's high-frequency corner, the `beta_fast` of
     /// `ggml_rope_yarn_corr_dims`'s START dim. `rope.scaling.yarn_beta_fast` on the generic archs
-    /// and `mistral4`; always `YARN_BETA_FAST` on the `deepseek*` arch strings, which do not read
-    /// it here (docs/backlog/rope-scaling-left.md).
+    /// and the `deepseek2` family, else `YARN_BETA_FAST`.
     pub rope_yarn_beta_fast: f32,
     /// YaRN: the ramp's low-frequency corner, the `beta_slow` of
     /// `ggml_rope_yarn_corr_dims`'s END dim. `rope.scaling.yarn_beta_slow` on the generic archs
-    /// and `mistral4`; always `YARN_BETA_SLOW` on the `deepseek*` arch strings.
+    /// and the `deepseek2` family, else `YARN_BETA_SLOW`.
     pub rope_yarn_beta_slow: f32,
     /// YaRN: how much of the ramp applies (`cparams.yarn_ext_factor`). On the generic archs and
-    /// `mistral4` it is `rope.scaling.yarn_ext_factor`, else 1 for a `"yarn"` file and 0 for any
-    /// other; on the `deepseek2` and `deepseek32` arch strings it is 1 under YaRN and 0 without,
-    /// whatever the file says. `0.0` on every other model, `deepseek4` among them, whose rope
-    /// takes `YARN_EXT_FACTOR` itself.
+    /// the `deepseek2` family it is `rope.scaling.yarn_ext_factor`, else 1 for a `"yarn"` file and
+    /// 0 for any other. `0.0` on every other model, `deepseek4` among them, whose rope takes
+    /// `YARN_EXT_FACTOR` itself.
     pub rope_yarn_ext_factor: f32,
-    /// `rope.scaling.yarn_attn_factor` of a `mistral4` or `mistral3` file, which llama.cpp takes
-    /// as the rope's attention factor when [`Config::rope_yarn_ext_factor`] is 0 and computes its
-    /// own over otherwise; `1.0` (llama.cpp's default) on every other model.
+    /// `rope.scaling.yarn_attn_factor` of a `deepseek2`-family or `mistral3` file, which
+    /// llama.cpp takes as the rope's attention factor when [`Config::rope_yarn_ext_factor`] is 0
+    /// and computes its own over otherwise; `1.0` (llama.cpp's default) on every other model.
     pub rope_yarn_attn_factor: f32,
     /// gemma3's `linear` rope scaling: the factor (`rope.scaling.factor`) that divides every angle
     /// of the global (non-sliding-window) layers, which llama.cpp's

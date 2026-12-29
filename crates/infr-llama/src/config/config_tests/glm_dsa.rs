@@ -218,7 +218,50 @@ fn glm_dsa_parses_full_and_shared_indexer_configs_and_defaults() {
         infr_core::graph::MoeGating::Sigmoid
     );
     assert_eq!(explicit.rope_yarn_log_mul, 0.0);
+    assert_eq!(
+        (
+            explicit.rope_yarn_beta_fast,
+            explicit.rope_yarn_beta_slow,
+            explicit.rope_yarn_ext_factor,
+            explicit.rope_yarn_attn_factor
+        ),
+        (32.0, 1.0, 1.0, 1.0)
+    );
     assert!((explicit.mla_rope_magnitude() - (1.0 + 0.1 * infr_core::math::ln(40.0))).abs() < 1e-6);
+
+    let mut yarn_knobs = glm_dsa_fixture(GlmDsaSpec {
+        yarn_log_mul: Some(0.0707),
+        ..Default::default()
+    });
+    yarn_knobs.meta.extend([
+        (
+            "glm-dsa.rope.scaling.yarn_beta_fast".to_string(),
+            Meta::F32(16.0),
+        ),
+        (
+            "glm-dsa.rope.scaling.yarn_beta_slow".to_string(),
+            Meta::F32(2.0),
+        ),
+        (
+            "glm-dsa.rope.scaling.yarn_ext_factor".to_string(),
+            Meta::F32(0.5),
+        ),
+        (
+            "glm-dsa.rope.scaling.yarn_attn_factor".to_string(),
+            Meta::F32(1.5),
+        ),
+    ]);
+    let cfg = config_from_fixture("glm-dsa-yarn-knobs", &yarn_knobs)
+        .expect("glm-dsa with declared YaRN knobs must parse");
+    assert_eq!(
+        (
+            cfg.rope_yarn_beta_fast,
+            cfg.rope_yarn_beta_slow,
+            cfg.rope_yarn_ext_factor,
+            cfg.rope_yarn_attn_factor
+        ),
+        (16.0, 2.0, 0.5, 1.5)
+    );
 }
 
 #[test]

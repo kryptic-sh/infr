@@ -3,7 +3,7 @@
 use super::dimensions::positive_model_dimension;
 use super::{ArchCtx, Config};
 use crate::yarn::{YARN_BETA_FAST, YARN_BETA_SLOW, YARN_EXT_FACTOR, Yarn, rope_scaling_factor};
-use crate::{meta_f64, meta_u64, meta_value_kind};
+use crate::{meta_u64, meta_value_kind};
 use anyhow::{Result, bail};
 use infr_core::WeightSource;
 use infr_core::config::RopeCfg;
@@ -62,13 +62,10 @@ impl ArchCtx<'_> {
         // the GGUF omits it), and `rope.scaling.original_context_length` (the corr_dim ramp's
         // `n_ctx_orig`; absent or zero, it falls back to `context_length` like llama.cpp's
         // `n_ctx_orig_yarn`).
-        // `rope.scaling.attn_factor` and the two ramp corners come along here: all three feed the
-        // same YaRN arithmetic (`seam::runner`'s `yarn_ff` ramp and `mla_scale`), and their
-        // defaults are llama.cpp's `llama_hparams` initializers. `llama_model_base::load_hparams`
-        // reads the corners (`rope.scaling.yarn_beta_fast` / `_slow`) for every arch. `mistral4`
-        // takes them from the file, and `rope.scaling.yarn_ext_factor` / `yarn_attn_factor` with
-        // them; the `deepseek2` and `deepseek32` arch strings keep the defaults, an open owner
-        // decision (docs/backlog/rope-scaling-left.md).
+        // `rope.scaling.attn_factor`, the two ramp corners (`rope.scaling.yarn_beta_fast` / `_slow`),
+        // `rope.scaling.yarn_ext_factor` and `rope.scaling.yarn_attn_factor` come from the file
+        // through `Yarn::with_file_knobs`, matching `llama_model_base::load_hparams` and
+        // `llama-context.cpp`.
         let scaling = if deepseek2 {
             let type_key = mk("rope.scaling.type");
             let yarn = match g.metadata().get(&type_key) {
@@ -91,39 +88,17 @@ impl ArchCtx<'_> {
             } else {
                 1.0
             };
-            let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))?
-                .filter(|&n| n != 0)
-                .map_or(n_ctx_train, |n| n as usize);
-            let attn_factor = meta_f64(g, &mk("rope.scaling.attn_factor"))?.unwrap_or(1.0) as f32;
-            let knob = |key: &str, default: f32| -> Result<f32> {
-                if self.arch != crate::arch::MISTRAL4 && !self.mistral_large4 {
-                    return Ok(default);
-                }
-                Ok(meta_f64(g, &mk(key))?.map_or(default, |b| b as f32))
-            };
-            // `llama-context.cpp` reads a negative extrapolation factor as unset, which a `"yarn"`
-            // type resolves to 1 and every other to 0.
             let unset_ext = if yarn { YARN_EXT_FACTOR } else { 0.0 };
-            let ext_factor = knob("rope.scaling.yarn_ext_factor", -1.0)?;
-            if !ext_factor.is_finite() {
-                bail!(
-                    "{} = {ext_factor} is not a finite number",
-                    mk("rope.scaling.yarn_ext_factor")
-                );
-            }
+            let y = Yarn::with_file_knobs(g, self.arch, factor, n_ctx_train, unset_ext, true)?;
             RopeScaling {
                 yarn,
-                factor,
-                orig_ctx,
-                attn_factor,
-                beta_fast: knob("rope.scaling.yarn_beta_fast", YARN_BETA_FAST)?,
-                beta_slow: knob("rope.scaling.yarn_beta_slow", YARN_BETA_SLOW)?,
-                ext_factor: if ext_factor < 0.0 {
-                    unset_ext
-                } else {
-                    ext_factor
-                },
-                yarn_attn_factor: knob("rope.scaling.yarn_attn_factor", 1.0)?,
+                factor: y.factor,
+                orig_ctx: y.orig_ctx,
+                attn_factor: y.attn_factor,
+                beta_fast: y.beta_fast,
+                beta_slow: y.beta_slow,
+                ext_factor: y.ext_factor,
+                yarn_attn_factor: y.attn_override,
             }
         } else if deepseek4 {
             // V4 reads only what the generic `llama_model::load_hparams` reads — no deepseek4

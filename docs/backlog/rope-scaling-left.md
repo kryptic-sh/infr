@@ -11,21 +11,6 @@ file declares"), the checks against llama.cpp in
 `docs/testing/gpu-tolerance/yarn-and-depth.md` ("Against llama.cpp: rope scaling
 a file declares").
 
-**Open: DeepSeek and the keys llama.cpp now reads for every arch.**
-`llama_model_base::load_hparams` at `89a6a470` (upstream #33032) reads
-`rope.scaling.yarn_beta_fast` / `_slow` / `yarn_ext_factor` / `yarn_attn_factor`
-for every arch, deepseek2 and deepseek32 included; the earlier reading, that
-llama.cpp ignores the betas on `deepseek2`, held for the older loaders it was
-taken from, and `deepseek2_yarn_knobs_match_the_reference` pins the old
-behaviour. infr's DeepSeek path still ignores them (corners 32 / 1, full ramp,
-`Config`'s `rope_yarn_beta_fast` / `_slow`), so it differs from the current
-reference only for a file declaring them. Such files exist: llama.cpp's
-converter writes the betas into Mistral-converted `deepseek2` files
-(`set_mistral_config` and `TextModel.set_gguf_parameters`). **Follow the
-reference** (orchestrator, 2026-12-24): `Config::from_gguf` reads them for
-deepseek2 / deepseek32 through `Yarn::declared`'s helpers, and that test
-changes. Not built.
-
 **Owed:**
 
 - **Run-time opt-in YaRN against llama.cpp** (`rope.scaling = yarn`,

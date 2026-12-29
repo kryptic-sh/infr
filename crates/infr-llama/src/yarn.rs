@@ -119,7 +119,7 @@ impl Yarn {
             return Ok(None);
         }
         let factor = rope_scaling_factor(g, arch)?;
-        let yarn = Self::with_file_knobs(g, arch, factor, n_ctx_train)?;
+        let yarn = Self::with_file_knobs(g, arch, factor, n_ctx_train, YARN_EXT_FACTOR, false)?;
         let no_ramp = yarn.ext_factor == 0.0;
         let plain =
             factor == 1.0 && yarn.attn_factor == 1.0 && (!no_ramp || yarn.attn_override == 1.0);
@@ -131,14 +131,31 @@ impl Yarn {
 
     /// A YaRN of `factor` with every other knob read from the file as `load_hparams` reads it:
     /// the original context (`rope.scaling.original_context_length`, else `n_ctx_train`), the
-    /// extrapolation mix, `rope.scaling.attn_factor` and the two ramp corners. Whether the file
-    /// declares YaRN does not matter here; the callers decide that.
-    fn with_file_knobs(g: &Gguf, arch: &str, factor: f32, n_ctx_train: usize) -> Result<Self> {
+    /// extrapolation mix (`unset_ext` when absent or negative: [`YARN_EXT_FACTOR`] for a `"yarn"`
+    /// file, `0.0` otherwise), `rope.scaling.attn_factor` and the two ramp corners. Whether the
+    /// file declares YaRN does not matter here; the callers decide that.
+    ///
+    /// `rope.scaling.yarn_attn_factor` is read when `read_attn_override` is true (on `mistral3`,
+    /// the only generic arch that keeps an `ext_factor` of 0, and on the `deepseek2` family).
+    pub(crate) fn with_file_knobs(
+        g: &Gguf,
+        arch: &str,
+        factor: f32,
+        n_ctx_train: usize,
+        unset_ext: f32,
+        read_attn_override: bool,
+    ) -> Result<Self> {
         let mk = |k: &str| format!("{arch}.{k}");
-        // A negative `ext_factor` is llama.cpp's "not set", which a `"yarn"` type resolves to 1.
-        let ext_factor = meta_f64(g, &mk("rope.scaling.yarn_ext_factor"))?
-            .filter(|&e| e >= 0.0)
-            .map_or(YARN_EXT_FACTOR, |e| e as f32);
+        // A negative `ext_factor` is llama.cpp's "not set", which a `"yarn"` type resolves to 1
+        // (`YARN_EXT_FACTOR`) and every other type to 0.
+        let ext_raw = meta_f64(g, &mk("rope.scaling.yarn_ext_factor"))?.map_or(-1.0, |e| e as f32);
+        if !ext_raw.is_finite() {
+            bail!(
+                "{} = {ext_raw} is not a finite number",
+                mk("rope.scaling.yarn_ext_factor")
+            );
+        }
+        let ext_factor = if ext_raw < 0.0 { unset_ext } else { ext_raw };
         let attn_factor = meta_f64(g, &mk("rope.scaling.attn_factor"))?.map_or(1.0, |a| a as f32);
         let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))?
             .filter(|&n| n != 0)
@@ -146,13 +163,15 @@ impl Yarn {
         let knob = |key: &str, default: f32| -> Result<f32> {
             Ok(meta_f64(g, &mk(key))?.map_or(default, |b| b as f32))
         };
-        let (log_mul, attn_override) = if arch == crate::arch::MISTRAL3 {
-            (
-                knob("rope.scaling.yarn_log_multiplier", 0.0)?,
-                knob("rope.scaling.yarn_attn_factor", 1.0)?,
-            )
+        let log_mul = if arch == crate::arch::MISTRAL3 {
+            knob("rope.scaling.yarn_log_multiplier", 0.0)?
         } else {
-            (0.0, 1.0)
+            0.0
+        };
+        let attn_override = if arch == crate::arch::MISTRAL3 || read_attn_override {
+            knob("rope.scaling.yarn_attn_factor", 1.0)?
+        } else {
+            1.0
         };
         Ok(Self {
             factor,
@@ -191,8 +210,8 @@ impl Yarn {
                 OPT_IN_ARCHS.join(", ")
             ));
         }
-        let mut yarn =
-            Self::with_file_knobs(g, arch, factor, n_ctx_train).map_err(|e| e.to_string())?;
+        let mut yarn = Self::with_file_knobs(g, arch, factor, n_ctx_train, YARN_EXT_FACTOR, false)
+            .map_err(|e| e.to_string())?;
         if let Some(n) = orig_ctx {
             yarn.orig_ctx = n;
         }

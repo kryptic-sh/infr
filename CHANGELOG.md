@@ -932,6 +932,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **DeepSeek / GLM-DSA YaRN scaling metadata keys** — `Config::from_gguf` now
+  reads `rope.scaling.yarn_beta_fast`, `yarn_beta_slow`, `yarn_ext_factor`, and
+  `yarn_attn_factor` for `deepseek2`, `deepseek32`, and `glm-dsa` (matching
+  `mistral4`/`mistral-large4` and current `llama.cpp`), preserving defaults when
+  omitted.
 - **`deepseek2` models with trailing MTP layers (such as GLM 4.7 Lite) now
   load cleanly** — allowed `nextn_predict_layers` on `deepseek2` (`n_layer =
   block_count - nextn_predict_layers`, skipping trailing `blk.{l}.*` and

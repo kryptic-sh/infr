@@ -46,7 +46,7 @@ pub fn yarn_mscale_ratio(deepseek2_arch: bool, factor: f32, log_mul: f32) -> f32
 /// `rope.scaling.attn_factor` alone. The two `1 + 0.1·ln(f)` cancel, leaving the ratio times
 /// `rope.scaling.attn_factor`, which on `deepseek2` with a multiplier is that factor alone.
 ///
-/// With `ext_factor == 0` (a `mistral4` file's to declare) neither `get_yarn_attn_factor` nor
+/// With `ext_factor == 0` (a `deepseek2`-family file's to declare) neither `get_yarn_attn_factor` nor
 /// `rope_yarn` computes anything: `attn_factor` is `rope.scaling.yarn_attn_factor` (`yarn_attn`)
 /// times `rope.scaling.attn_factor`, YaRN or not.
 ///

@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::Op::GeluErf`, `Activation::GeluErf`, and
+  `AttnMask::BidirectionalAlibi` added** (plus pure-Rust `infr_core::math::erf`
+  and `gelu_erf`) for `modern-bert` and `jina-bert-v2`; Vulkan and Metal
+  explicitly refuse them until Stage 2 GPU shaders land.
 - **`infr_core::AttnMask::BidirectionalSwa(usize)` added** for symmetric
   bidirectional sliding-window attention (`gemma-embedding` /
   `gemma-embedding2`); Vulkan and Metal explicitly refuse it until Stage 2 GPU
@@ -68,6 +72,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **ModernBERT (`modern-bert`) and JinaBERT (`jina-bert-v2`, `jina-bert-v3`)
+  on CPU** — added pure-Rust IEEE-754 `erf`/`gelu_erf`, `Op::GeluErf`,
+  `Activation::GeluErf`, `AttnMask::BidirectionalAlibi`, and CPU reference
+  support for `modern-bert` (pre-norm biasless LayerNorm, alternating symmetric
+  SWA, fused `GeluErf`/`Gelu`/`Silu` FFN), `jina-bert-v2` (bidirectional ALiBi
+  NoPE, full-projection QK LayerNorm, `attn_norm_2`, split/fused/ungated FFN),
+  and `jina-bert-v3` (post-norm NEOX RoPE ungated GELU), verified against
+  `llama-embedding` (`3.8e-5`–`7.1e-5`, cosine `>= 0.999999933`); non-CPU
+  backends are explicitly refused pending Stage 2 GPU shaders.
 - **Gemma Embedding (`gemma-embedding`, `gemma-embedding2`) and `llama-embed`
   on CPU** — added `AttnMask::BidirectionalSwa` and CPU reference support for
   bidirectional `gemma3`/`gemma4`/`llama` embedding encoders (optional

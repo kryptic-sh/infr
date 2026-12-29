@@ -36,8 +36,8 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 }
 
 /// Refuse an architecture on backends where it is not yet implemented (`deepseek41`, `qwen4exp`,
-/// and `hy_v4` run on CPU only so far; `step35`, `qwen3next`, and `mistral-large4` run on CPU
-/// and Vulkan, and are refused on Metal).
+/// and `hy_v4` run on CPU only so far; `step35`, `qwen3next`, `mistral-large4`, and `nemotron_h` /
+/// `nemotron_h_moe` run on CPU and Vulkan, and are refused on Metal).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.deepseek41 && be_name != "cpu" {
         return Err(anyhow!(
@@ -74,9 +74,9 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch=mistral-large4 on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
-    if c.nemotron_h && be_name != "cpu" {
+    if c.nemotron_h && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch=nemotron_h on the {be_name} backend is not yet implemented (CPU only)"
+            "arch=nemotron_h on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
     if c.kimi_linear && be_name != "cpu" {
@@ -272,6 +272,25 @@ mod tests {
                 .to_string();
             assert!(
                 err.contains("mistral-large4") && err.contains("CPU and Vulkan only"),
+                "{be}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn nemotron_h_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+        let cfg = Config {
+            nemotron_h: true,
+            ..Config::default()
+        };
+        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
+        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
+        for be in ["metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("metal/EP backend must refuse nemotron_h")
+                .to_string();
+            assert!(
+                err.contains("nemotron_h") && err.contains("CPU and Vulkan only"),
                 "{be}: {err}"
             );
         }

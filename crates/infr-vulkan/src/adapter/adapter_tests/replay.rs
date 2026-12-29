@@ -1705,3 +1705,322 @@ fn kda_replays_bit_identically_to_static() {
         );
     }
 }
+
+/// Record-once decode replay bit-identity for biased `Op::Conv1dSilu { bias: Some(_) }`,
+/// `Op::Mamba2` (both `d_state = 128` fast build and `d_state = 16` general build),
+/// `Op::ReluSquared`, and ungated LatentMoE `Op::MoeFfn { ungated: true, router_ne != ne,
+/// act: Activation::ReluSquared }`.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn mamba2_conv_bias_relu2_and_latent_moe_replay_bit_identically_to_static() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let (ne, router_ne, n_expert, n_used, nff) = (32usize, 64usize, 4usize, 2usize, 32usize);
+    let (nh, hd, ds, ng, kconv, cap) = (4usize, 8usize, 128usize, 2usize, 4usize, 8usize);
+    let cc = nh * hd; // 32
+    let f32s = |n: usize, scale: f32, seed: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 37 + seed * 13) % 41) as f32 - 20.0) * scale)
+            .collect()
+    };
+    let floats = |v: &[f32]| -> Vec<u8> { bytemuck::cast_slice(v).to_vec() };
+    let build = |pos_val: u32, kv_len: u32| {
+        let mut g = Graph::new();
+        let x_in = g.input(TensorDesc::new(vec![1, cc], DType::F32));
+        let conv_w = g.weight(TensorDesc::new(vec![cc, kconv], DType::F32));
+        let conv_b = g.weight(TensorDesc::new(vec![cc], DType::F32));
+        let conv_st = g.input(TensorDesc::new(vec![kconv - 1, cc], DType::F32));
+        let m_b = g.input(TensorDesc::new(vec![1, ng * ds], DType::F32));
+        let m_c = g.input(TensorDesc::new(vec![1, ng * ds], DType::F32));
+        let m_dt = g.input(TensorDesc::new(vec![1, nh], DType::F32));
+        let m_a = g.weight(TensorDesc::new(vec![nh], DType::F32));
+        let m_d = g.weight(TensorDesc::new(vec![nh], DType::F32));
+        let m_dtb = g.weight(TensorDesc::new(vec![nh], DType::F32));
+        let m_st = g.input(TensorDesc::new(vec![nh, hd, ds], DType::F32));
+        let r_x = g.input(TensorDesc::new(vec![1, router_ne], DType::F32));
+        let router_w = g.weight(TensorDesc::new(vec![n_expert, router_ne], DType::F32));
+        let up_exps = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+        let down_exps = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+        let qw = g.weight(TensorDesc::new(vec![cc], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let kc = g.input(TensorDesc::new(vec![1, cap, cc], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![1, cap, cc], DType::F16));
+
+        let conv_out = g.internal(TensorDesc::new(vec![1, cc], DType::F32));
+        let m_out = g.internal(TensorDesc::new(vec![1, cc], DType::F32));
+        let r2_out = g.internal(TensorDesc::new(vec![1, cc], DType::F32));
+        let moe_out = g.internal(TensorDesc::new(vec![1, cc], DType::F32));
+        let qr = g.internal(TensorDesc::new(vec![1, cc], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![1, cc], DType::F32));
+
+        g.push(Op::Conv1dSilu {
+            x: x_in,
+            weight: conv_w,
+            bias: Some(conv_b),
+            state: conv_st,
+            dst: conv_out,
+            rows: 1,
+            channels: cc as u32,
+            kernel: kconv as u32,
+        });
+        g.push(Op::Mamba2 {
+            x: conv_out,
+            b: m_b,
+            c: m_c,
+            dt: m_dt,
+            a: m_a,
+            d: m_d,
+            dt_bias: m_dtb,
+            state: m_st,
+            dst: m_out,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            d_state: ds as u32,
+            n_group: ng as u32,
+        });
+        g.push(Op::ReluSquared {
+            x: m_out,
+            dst: r2_out,
+            n: cc as u32,
+        });
+        g.push(Op::MoeFfn {
+            x: r2_out,
+            router_x: r_x,
+            router: router_w,
+            gate_exps: up_exps,
+            up_exps,
+            down_exps,
+            down_scale: None,
+            fused_gate_up: false,
+            ungated: true,
+            router_ne: router_ne as u32,
+            dst: moe_out,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: n_used as u32,
+            n_ff_exp: nff as u32,
+            scale: 1.5,
+            act: Activation::ReluSquared,
+            gating: infr_core::graph::MoeGating::Sigmoid,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            router_b: None,
+            gate_exps_b: None,
+            up_exps_b: None,
+            down_exps_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+        });
+        g.push(Op::QkNormRope {
+            x: moe_out,
+            weight: qw,
+            positions: pos,
+            dst: qr,
+            rows: 1,
+            n_head: 1,
+            head_dim: cc as u32,
+            rope_dim: cc as u32,
+            theta: 10000.0,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::Attention {
+            q: qr,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: 1,
+            kv_len,
+            n_head: 1,
+            n_kv: 1,
+            head_dim: cc as u32,
+            scale: 1.0 / (cc as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: pos_val,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        (
+            g, x_in, conv_w, conv_b, conv_st, m_b, m_c, m_dt, m_a, m_d, m_dtb, m_st, r_x, router_w,
+            up_exps, down_exps, qw, pos, kc, vc, dst,
+        )
+    };
+
+    let (g0, ..) = build(0, 1);
+    assert!(
+        decode_refusal(&be_, &g0).is_none(),
+        "Mamba2 + Conv1dSilu(bias) + ReluSquared + LatentMoE decode graph must be replay-eligible"
+    );
+
+    let q8_bytes = |v: &[f32]| -> Vec<u8> {
+        let mut out = Vec::with_capacity((v.len() / 32) * 34);
+        for blk in v.as_chunks::<32>().0 {
+            let amax = blk.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+            let d = amax / 127.0;
+            let inv = if d > 0.0 { 1.0 / d } else { 0.0 };
+            out.extend_from_slice(&half::f16::from_f32(d).to_le_bytes());
+            for &x in blk {
+                out.push((x * inv).round().clamp(-127.0, 127.0) as i8 as u8);
+            }
+        }
+        out
+    };
+    let up_q8 = q8_bytes(&f32s(n_expert * nff * ne, 0.04, 11));
+    let down_q8 = q8_bytes(&f32s(n_expert * ne * nff, 0.04, 12));
+    let f16s: Vec<u8> = (0..cap * cc)
+        .flat_map(|i| half::f16::from_f32((i % 7) as f32 * 0.1).to_le_bytes())
+        .collect();
+
+    let run_seq = |replay: bool| -> Vec<Vec<u8>> {
+        let (
+            g0,
+            x_in,
+            conv_w,
+            conv_b,
+            conv_st,
+            m_b,
+            m_c,
+            m_dt,
+            m_a,
+            m_d,
+            m_dtb,
+            m_st,
+            r_x,
+            router_w,
+            up_exps,
+            down_exps,
+            qw,
+            pos,
+            kc,
+            vc,
+            dst,
+        ) = build(0, 1);
+        let mut cfg = be_.cfg().clone();
+        cfg.kernels.vulkan.replay = replay;
+        let be_seq = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+        let alloc_upload = |usage: BufferUsage, bytes: &[u8]| {
+            let buf = be_seq.alloc(bytes.len(), usage).unwrap();
+            be_seq.upload(buf.as_ref(), bytes).unwrap();
+            buf
+        };
+        let x_in_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(cc, 0.08, 1)));
+        let conv_w_b = alloc_upload(BufferUsage::Weights, &floats(&f32s(cc * kconv, 0.05, 2)));
+        let conv_b_b = alloc_upload(BufferUsage::Weights, &floats(&f32s(cc, 0.03, 3)));
+        let conv_st_b = alloc_upload(
+            BufferUsage::Activations,
+            &floats(&f32s((kconv - 1) * cc, 0.02, 4)),
+        );
+        let m_b_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(ng * ds, 0.04, 5)));
+        let m_c_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(ng * ds, 0.04, 6)));
+        let m_dt_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(nh, 0.05, 7)));
+        let m_a_b = alloc_upload(
+            BufferUsage::Weights,
+            &floats(&[-0.6f32, -0.75, -0.9, -1.05]),
+        );
+        let m_d_b = alloc_upload(BufferUsage::Weights, &floats(&[0.4f32, 0.5, 0.6, 0.7]));
+        let m_dtb_b = alloc_upload(BufferUsage::Weights, &floats(&[-1.0f32, -0.5, 0.2, 0.8]));
+        let m_st_b = alloc_upload(
+            BufferUsage::Activations,
+            &floats(&f32s(nh * hd * ds, 0.01, 8)),
+        );
+        let r_x_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(router_ne, 0.06, 9)));
+        let router_w_b = alloc_upload(
+            BufferUsage::Weights,
+            &floats(&f32s(n_expert * router_ne, 0.05, 10)),
+        );
+        let up_exps_b = alloc_upload(BufferUsage::Weights, &up_q8);
+        let down_exps_b = alloc_upload(BufferUsage::Weights, &down_q8);
+        let qw_b = alloc_upload(BufferUsage::Weights, &floats(&f32s(cc, 0.05, 13)));
+        let pos_b = alloc_upload(BufferUsage::Staging, &0i32.to_le_bytes());
+        let kc_b = alloc_upload(BufferUsage::KvCache, &f16s);
+        let vc_b = alloc_upload(BufferUsage::KvCache, &f16s);
+        let dst_b = be_seq.alloc(cc * 4, BufferUsage::Readback).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(x_in, x_in_b.as_ref())
+            .bind(conv_w, conv_w_b.as_ref())
+            .bind(conv_b, conv_b_b.as_ref())
+            .bind(conv_st, conv_st_b.as_ref())
+            .bind(m_b, m_b_b.as_ref())
+            .bind(m_c, m_c_b.as_ref())
+            .bind(m_dt, m_dt_b.as_ref())
+            .bind(m_a, m_a_b.as_ref())
+            .bind(m_d, m_d_b.as_ref())
+            .bind(m_dtb, m_dtb_b.as_ref())
+            .bind(m_st, m_st_b.as_ref())
+            .bind(r_x, r_x_b.as_ref())
+            .bind(router_w, router_w_b.as_ref())
+            .bind(up_exps, up_exps_b.as_ref())
+            .bind(down_exps, down_exps_b.as_ref())
+            .bind(qw, qw_b.as_ref())
+            .bind(pos, pos_b.as_ref())
+            .bind(kc, kc_b.as_ref())
+            .bind(vc, vc_b.as_ref())
+            .bind(dst, dst_b.as_ref());
+
+        let mut outs = Vec::new();
+        let replay_plan = replay.then(|| be_seq.compile(&g0).unwrap());
+        if let Some(p) = replay_plan.as_ref() {
+            let vk_plan = p.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+            assert!(
+                vk_plan.eligible,
+                "Mamba2 + Conv1dSilu(bias) + ReluSquared + LatentMoE decode plan must be eligible"
+            );
+        }
+        for step in 0..3u32 {
+            be_seq
+                .upload(pos_b.as_ref(), &(step as i32).to_le_bytes())
+                .unwrap();
+            be_seq
+                .upload(
+                    x_in_b.as_ref(),
+                    &floats(&f32s(cc, 0.08, 20 + step as usize)),
+                )
+                .unwrap();
+            if let Some(p) = replay_plan.as_ref() {
+                be_seq.execute(p.as_ref(), &bind).unwrap();
+            } else {
+                let (gs, ..) = build(step, step + 1);
+                let p = be_seq.compile(&gs).unwrap();
+                be_seq.execute(p.as_ref(), &bind).unwrap();
+            }
+            let mut got = vec![0u8; cc * 4];
+            be_seq.download(dst_b.as_ref(), &mut got).unwrap();
+            outs.push(got);
+        }
+        if replay {
+            assert_eq!(
+                be_seq.decode_recordings(),
+                1,
+                "steps 0..3 must replay one recording"
+            );
+        }
+        outs
+    };
+
+    let static_outs = run_seq(false);
+    let replay_outs = run_seq(true);
+    assert_ne!(
+        static_outs[0], static_outs[1],
+        "step 0 vs step 1 must differ"
+    );
+    assert_ne!(
+        static_outs[1], static_outs[2],
+        "step 1 vs step 2 must differ"
+    );
+    for step in 0..3 {
+        assert_eq!(
+            replay_outs[step], static_outs[step],
+            "Mamba2 + Conv1dSilu(bias) + ReluSquared + LatentMoE replay diverged at step {step}"
+        );
+    }
+}

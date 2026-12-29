@@ -7,7 +7,9 @@ bw_scan
 bw_sweep
 conv1d_shift
 conv1d_silu
+conv1d_silu_bias
 conv1d_silu_par
+conv1d_silu_par_bias
 copy_strided
 deltanet
 deltanet_chunked
@@ -50,12 +52,15 @@ kda_gates_seq
 kda_seq
 kda_seq_strided
 kda_strided
+mamba2
+mamba2_d128
 moe_shared_expert_add
 mul_sigmoid
 mul_vec
 ple_gate
 relu2_mul
 relu2_mul_fused
+relu_squared
 scale
 shortconv
 shortconv_par
@@ -164,6 +169,7 @@ hadamard_s128_q8
 hadamard_s512_q8
 head_gate_q8
 mul_sigmoid_q8
+relu_squared_q8
 shortconv_par_q8
 shortconv_q8
 silu_mul_fused_q8

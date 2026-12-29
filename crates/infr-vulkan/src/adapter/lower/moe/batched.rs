@@ -20,6 +20,7 @@ pub(super) fn batched_ffn(
         router_x,
         dst,
         fused_gate_up,
+        ungated,
         act,
         gdt,
         udt,
@@ -34,38 +35,28 @@ pub(super) fn batched_ffn(
         ..
     } = ffn;
     let r = |id: TensorId| resolve(scratch, bindings, aliases, id);
-    // `matmul_mmq_experts` is dtype-generic (dp4a mmq kernels exist for every dtype in
-    // `infr_core::tensor::MOE_MMQ_DTYPES` — that's why `down_ok` already covered the
-    // wider set) and role-agnostic (gate/up/down all call the SAME function, just with
-    // a different weight handle and stride) — so gate/up get the SAME coverage as
-    // down. The uncovered grid i-quants (IQ1_*/IQ2_XXS/IQ2_XS/IQ3_XXS), ternary (TQ*),
-    // and float banks have no dp4a-mmq kernel (deliberate — see `MOE_MMQ_DTYPES`'s
-    // EXCLUSIONS doc) and stay out; those experts keep the per-token path (`small_m`).
-    //
-    // `MOE_MMQ_DTYPES` is the SINGLE SOURCE OF TRUTH this gate and infr-llama/seam/
-    // runner/session_init.rs's `moe_mmq_ok` both derive from — see its doc for why a mismatch
-    // here either silently falls back to per-token prefill (this gate stricter) or compiles
-    // a batched graph this adapter then rejects (that gate stricter), and
-    // `moe_mmq_drift_test` (this crate's test suite) for the guard that catches drift.
     let mmq_ok = infr_core::tensor::moe_mmq_ok;
     let down_ok = mmq_ok(ddt);
-    let act_ok = if fused_gate_up {
+    let act_ok = if ungated {
+        matches!(act, Activation::ReluSquared | Activation::Silu)
+    } else if fused_gate_up {
         matches!(
             act,
-            Activation::Silu | Activation::Gelu | Activation::SwigluOai
+            Activation::Silu | Activation::Gelu | Activation::SwigluOai | Activation::ReluSquared
         )
     } else {
-        // qwen3moe/llama4/gpt-oss (the split-gate_up batched callers) ship SiLU or SwigluOai; a
-        // non-fused GELU batched kernel doesn't exist (no caller needs it today).
-        matches!(act, Activation::Silu | Activation::SwigluOai)
+        matches!(
+            act,
+            Activation::Silu | Activation::SwigluOai | Activation::ReluSquared
+        )
     };
     if !(mmq_ok(gdt) && mmq_ok(udt) && down_ok && act_ok) {
         return Err(be(format!(
             "vulkan adapter: batched MoeFfn needs a dtype in \
                  infr_core::tensor::MOE_MMQ_DTYPES for gate/up/down \
-                 (+ SiLU or SwigluOai, or GELU when fused_gate_up) \
+                 (+ SiLU, SwigluOai, or ReluSquared, or GELU when fused_gate_up) \
                  (got gate={gdt:?} up={udt:?} \
-                 down={ddt:?} act={act:?} fused={fused_gate_up})"
+                 down={ddt:?} act={act:?} fused={fused_gate_up} ungated={ungated})"
         )));
     }
     let n_pairs = rows * n_used;
@@ -121,7 +112,7 @@ pub(super) fn batched_ffn(
     let qda = pooled(pool, be_, "moe_qda", npad * (ne / 32) * 2)?;
     let qsa = pooled(pool, be_, "moe_qsa", npad * (ne / 32) * 2)?;
     let ge = pooled(pool, be_, "moe_ge", npad * gu_width * 4)?;
-    let ue = if fused_gate_up {
+    let ue = if fused_gate_up || ungated {
         None
     } else {
         Some(pooled(pool, be_, "moe_ue", npad * nff * 4)?)
@@ -136,7 +127,7 @@ pub(super) fn batched_ffn(
     let hi = be_.tuning().quant_q8_experts_hi;
     let gu_hi = hi
         && crate::recorder::moe_mmq_hi_ok(gdt)
-        && (fused_gate_up || crate::recorder::moe_mmq_hi_ok(udt));
+        && (fused_gate_up || ungated || crate::recorder::moe_mmq_hi_ok(udt));
     let down_hi = hi && crate::recorder::moe_mmq_hi_ok(ddt);
     let qha = if gu_hi {
         Some(pooled(pool, be_, "moe_qha", npad * (ne / 32) * 8)?)
@@ -220,7 +211,7 @@ fn route_into_buckets(
         n_expert_groups,
         n_expert_groups_used,
         ep_band,
-        ne,
+        r_ne,
         n_expert,
         n_used,
         rows,
@@ -252,11 +243,11 @@ fn route_into_buckets(
     let rw = r(router)?;
     rec.op_part(Part::Router);
     if native_dense_supported(rdt) {
-        rec.linear_native(rdt, rw, 0, rxb, logits, rows, ne, n_expert);
+        rec.linear_native(rdt, rw, 0, rxb, logits, rows, r_ne, n_expert);
     } else if matches!(rdt, infr_core::DType::F32) {
-        rec.linear_f32(rw, rxb, logits, rows, ne, n_expert);
+        rec.linear_f32(rw, rxb, logits, rows, r_ne, n_expert);
     } else {
-        rec.linear(rw, rxb, logits, rows, ne, n_expert);
+        rec.linear(rw, rxb, logits, rows, r_ne, n_expert);
     }
     rec.op_part(Part::ExpertsGateUp);
     rec.moe_topk_biased(
@@ -364,6 +355,7 @@ fn run_bucketed_experts(
         gate_exps,
         up_exps,
         down_exps,
+        ungated,
         weight_before,
         act,
         swiglu_clamp,
@@ -412,9 +404,9 @@ fn run_bucketed_experts(
         qha,
         dha,
     } = pass;
-    let (gw, dw) = (r(gate_exps)?, r(down_exps)?);
+    let (gw, dw) = (r(if ungated { up_exps } else { gate_exps })?, r(down_exps)?);
     // `ae` stays allocated as an unread sink: the `-DQ8` shaders unconditionally write `y[i] = v`.
-    let fuse_act_q8 = super::fuses_act_q8(act, dha.is_some(), n_pairs, nff);
+    let fuse_act_q8 = super::fuses_act_q8(act, ungated, dha.is_some(), n_pairs, nff);
     // `Activation::SwigluOai`, over either gate/up layout, adding the expert biases by each packed
     // row's expert.
     let swiglu_oai = |gate_up: GateUp<'_>| {
@@ -563,6 +555,13 @@ fn run_bucketed_experts(
                 nff,
                 swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             );
+        } else if act == Activation::ReluSquared {
+            rec.relu2_mul(
+                pool[&ge].as_ref(),
+                pool[&ue].as_ref(),
+                pool[&ae].as_ref(),
+                n_pairs * nff,
+            );
         } else {
             rec.silu_mul(
                 pool[&ge].as_ref(),
@@ -571,6 +570,36 @@ fn run_bucketed_experts(
                 n_pairs * nff,
                 swiglu_clamp,
             );
+        }
+    } else if ungated {
+        // Ungated: `ge` holds [n_pairs, nff] from the single `up_exps` GEMM above.
+        if weight_before {
+            rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, nff);
+        }
+        match act {
+            Activation::ReluSquared if fuse_act_q8 => rec.relu_squared_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs * nff,
+            ),
+            Activation::ReluSquared => rec.relu_squared(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                (n_pairs * nff) as u32,
+            ),
+            Activation::Silu => rec.silu(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                (n_pairs * nff) as u32,
+            ),
+            _ => {
+                return Err(be(format!(
+                    "vulkan adapter: ungated batched MoeFfn does not implement {act:?}"
+                )));
+            }
         }
     } else {
         // Fused: `ge` already holds [n_pairs, 2*nff] (gate half first, up half second
@@ -640,7 +669,9 @@ fn run_bucketed_experts(
                     "vulkan adapter: fused_gate_up batched MoeFfn Sigmoid unsupported",
                 ));
             }
-            Activation::ReluSquared => return Err(be(super::MOE_RELU_SQUARED_REFUSAL)),
+            Activation::ReluSquared => {
+                rec.relu2_mul_fused(pool[&ge].as_ref(), pool[&ae].as_ref(), n_pairs, nff)
+            }
             Activation::SwigluOai => swiglu_oai(GateUp::Fused(pool[&ge].as_ref()))?,
             Activation::Situ { .. } => {
                 return Err(be("vulkan adapter: batched MoeFfn Situ unsupported"));

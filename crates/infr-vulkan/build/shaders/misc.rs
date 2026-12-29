@@ -89,8 +89,14 @@ pub(super) const MISC: &[Entry] = &[
     ("kda_seq", "kda_seq", &[]),
     ("kda_seq", "kda_seq_strided", &["-DSTRIDED"]),
     ("conv1d_silu", "conv1d_silu", &[]),
+    ("conv1d_silu", "conv1d_silu_bias", &["-DBIAS"]),
     ("conv1d_silu_par", "conv1d_silu_par", &[]),
+    ("conv1d_silu_par", "conv1d_silu_par_bias", &["-DBIAS"]),
     ("conv1d_shift", "conv1d_shift", &[]),
+    // Mamba-2 scalar-decay selective scan (`Op::Mamba2`): general wave-portable build and
+    // pinned-32 `d_state == 128` 0-LDS fast build.
+    ("mamba2", "mamba2", &[]),
+    ("mamba2", "mamba2_d128", &["-DFAST128"]),
     // LFM's gated short convolution (Op::ShortConv): the same three conv sources, reading
     // B ⊙ X from the [rows, 3*cc] in-projection and writing C ⊙ conv (no SiLU).
     ("conv1d_silu", "shortconv", &["-DSHORTCONV"]),
@@ -191,6 +197,8 @@ pub(super) const MISC: &[Entry] = &[
     ("scale", "scale", &[]),
     ("softcap", "softcap", &[]),
     ("silu", "silu", &[]),
+    ("relu_squared", "relu_squared", &[]),
+    ("relu_squared", "relu_squared_q8", &["-DQ8"]),
     ("ple_gate", "ple_gate", &[]),
     ("silu_mul", "silu_mul", &[]),
     ("silu_mul", "silu_mul_q8", &["-DQ8"]),

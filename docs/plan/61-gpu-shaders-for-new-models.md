@@ -6,10 +6,12 @@ Vulkan refusal lifted), S3 (`Op::Ssmax`, `mistral-large4` Vulkan refusal
 lifted), S4 (fast `Op::Mla` `-DSINKS`/`-DNO_ROPE` and fast-kernel `attn_sinks`
 across decode/partial/flash/nonfa/`nc_fa` + `_dyn` replay), S5
 (hyper-connections & elementwise gates), S6 (block-sparse `TopkMask`,
-`LightningIndexerCand`, paged MoE `expert_ids` + `SwigluClamp::PreAct`), and S8
-(`Op::Kda` Vulkan shaders & replay; `kimi-linear` refusal lift follows in the
-S4+S8 join) done; S7, S9, and S10 open. Executes **after** all CPU reference and
-CPU production implementations in [Plan 07](07-mistral-large4.md),
+`LightningIndexerCand`, paged MoE `expert_ids` + `SwigluClamp::PreAct`), S7
+(`Op::Conv1dSilu { bias }`, `Op::ReluSquared`, ungated/LatentMoE ReLU²
+`Op::MoeFfn`, `Op::Mamba2`, `nemotron_h` / `nemotron_h_moe` Vulkan refusal
+lifted), and S8 (`Op::Kda` Vulkan shaders & replay; `kimi-linear` refusal lift
+follows in the S4+S8 join) done; S9 and S10 open. Executes **after** all CPU
+reference and CPU production implementations in [Plan 07](07-mistral-large4.md),
 [Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
 [Plan 52](52-hot-model-families.md),
 [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
@@ -228,26 +230,36 @@ Covers `qwen4exp` QSA, `deepseek41`, `hy_v4_flash`, and `glm5-next`:
   `lightning_indexer_mask`, `lightning_indexer_cand_dst`,
   `lightning_indexer_cand_src`, `topk_mask`, `silu_mul`, and `silu_mul_q8`.
 
-### S7 — `Op::Conv1dSilu { bias }`, `Op::ReluSquared`, Latent/Ungated ReLU² MoE, & `Op::Mamba2`
+### S7 — `Op::Conv1dSilu { bias }`, `Op::ReluSquared`, Latent/Ungated ReLU² MoE, & `Op::Mamba2` — done 2026-12-29
 
 Covers `nemotron_h`, `nemotron_h_moe`, and LatentMoE for `hy_v4_flash` /
 `kimi-k3` / `glm5-next`:
 
-- **Biased conv1d:** add `-DBIAS` to `conv1d_silu.comp` and
-  `conv1d_silu_par.comp`.
-- **ReLU² & LatentMoE:** add `Op::ReluSquared` (`vec4` elementwise + `-DQ8`
-  fusion where helpful) and extend `Op::MoeFfn` Vulkan routes (batched, small-M,
-  paged) for `act: ReluSquared`, `ungated: true`, and `router_ne != ne`
+- **Biased conv1d:** added `-DBIAS` to `conv1d_silu.comp` (`conv1d_silu_bias`)
+  and `conv1d_silu_par.comp` (`conv1d_silu_par_bias`), plus strided-gate
+  `silu_mul` / `silu_mul_q8` lowering for Mamba-2 `z`-gates.
+- **ReLU² & LatentMoE:** added coalesced `vec4` `relu_squared.comp` and
+  `-DQ8`-fused `relu_squared_q8`, and extended `Op::MoeFfn` Vulkan routes
+  (small-M, batched with `relu_squared_q8` fusion, and paged) for
+  `act: Activation::ReluSquared`, `ungated: true`, and `router_ne != ne`
   (LatentMoE).
-- **Performant `Op::Mamba2`:** implement `mamba2.comp` / `mamba2_decode.comp` /
-  `mamba2_chunked.comp` using a shared-memory tiled selective scan (`d_state` in
-  registers/LDS, subgroup-parallel head/channel mapping, fused softplus `dt` +
-  `exp(dt * A)` + `D * x` skip, decode-replayable).
-- **Refusal lift:** lift `nemotron_h` and `nemotron_h_moe` Vulkan refusals
-  ([Plan 58](58-frontier-and-emerging-models.md) S7).
-- **Verification:** `seam_op_parity` per op (including state continuity across
-  chunked prefill and decode replay), `INFR_PROF_OPS=1` check, and synthetic
-  `nemotron_h` / `nemotron_h_moe` Vulkan-vs-CPU parity.
+- **Performant `Op::Mamba2`:** implemented single-body `mamba2.comp` with a
+  wave-portable `mamba2` build (register-resident state for `d_state <= 256`,
+  streaming for larger `d_state`, subgroup-first reduction) and a pinned-32
+  0-LDS `mamba2_d128` (`-DFAST128`, `NCOL = 2`, `RPL = 4`) fast build; wired
+  decode-replay eligibility (`eligibility.rs`), `precision_table/table.rs`, and
+  `precision_tokens/*.snap`.
+- **Refusal lift:** lifted `nemotron_h` and `nemotron_h_moe` Vulkan refusals in
+  `crates/infr-llama/src/seam/runner/refusals.rs` (Metal and `expert_parallel`
+  remain refused; [Plan 58](58-frontier-and-emerging-models.md) S7).
+- **Verification:** `seam_op_parity` (`relu_squared_parity`,
+  `conv1d_silu_bias_parity`, `mamba2_parity` including `6+3+1` chunked state
+  continuity, `moe_ungated_latent_relu2_parity` across small-M, batched
+  `relu_squared_q8`, and paged), decode-replay bit-identity
+  (`mamba2_conv_bias_relu2_and_latent_moe_replay_bit_identically_to_static`),
+  `INFR_PROF_OPS=1` dispatch check, and `synthetic_nemotron_h` Vulkan-vs-CPU
+  parity (dense F32/Q8_0, latent MoE F32/Q8_0, unlatent MoE Q8_0, prefill +
+  decode). Real-file checks remain under S10.
 
 ### S8 — Performant `Op::Kda` (`kimi-linear`, `kimi-k3` / `kimi-k31`, `glm5-next`) — done (Vulkan kernels & replay)
 

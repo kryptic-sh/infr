@@ -23,6 +23,65 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Elementwise squared ReLU activation (`relu_squared.comp`, `Op::ReluSquared`):
+    /// `dst[i] = max(x[i], 0)^2`. In-place safe — bind `x == dst`.
+    pub fn relu_squared(&self, x: &dyn Buffer, dst: &dyn Buffer, n: u32) {
+        if n == 0 {
+            return;
+        }
+        let k = self
+            .be
+            .kernel("relu_squared", crate::kernels::relu_squared_spv(), 2, 4);
+        let push = n.to_ne_bytes();
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(x), Self::vkb(dst)],
+            1,
+            &push,
+            n.div_ceil(256),
+        );
+    }
+
+    /// Fused squared ReLU + Q8 activation quantizer (`relu_squared.comp -DQ8`): writes both
+    /// `dst` (`f32`) and `(qa, dact, sact)` in one dispatch. Caller guarantees `n % 32 == 0`.
+    pub fn relu_squared_q8(
+        &self,
+        x: &dyn Buffer,
+        dst: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        n: usize,
+    ) {
+        debug_assert!(n.is_multiple_of(32), "relu_squared_q8 requires n % 32 == 0");
+        if n == 0 {
+            return;
+        }
+        let k = self.be.kernel_sg(
+            "relu_squared_q8",
+            crate::kernels::relu_squared_q8_spv(),
+            5,
+            4,
+            32,
+        );
+        let push = (n as u32).to_ne_bytes();
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(x),
+                Self::vkb(dst),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+            ],
+            4,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
     /// Per-layer n-gram hash embedding gate (`ple_gate.comp`, `Op::PleGate`): single-pass
     /// coalesced `vec4` + subgroup-reduction kernel, one workgroup per `(row, hc)`.
     #[expect(

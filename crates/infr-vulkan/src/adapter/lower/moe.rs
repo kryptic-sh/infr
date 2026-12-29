@@ -147,6 +147,7 @@ struct MoeFfnCx<'a, 'c> {
     residual: Option<(TensorId, bool)>,
     down_scale: Option<TensorId>,
     fused_gate_up: bool,
+    ungated: bool,
     weight_before: bool,
     act: Activation,
     swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
@@ -159,6 +160,7 @@ struct MoeFfnCx<'a, 'c> {
     udt: infr_core::DType,
     ddt: infr_core::DType,
     ne: usize,
+    r_ne: usize,
     n_expert: usize,
     n_used: usize,
     nff: usize,
@@ -182,25 +184,21 @@ struct MoeFfnCx<'a, 'c> {
     memo_prev: Option<MmvMemo>,
 }
 
-/// Why every routed-expert arm, resident and paged, refuses [`Activation::ReluSquared`].
-pub(in crate::adapter) const MOE_RELU_SQUARED_REFUSAL: &str =
-    "vulkan adapter: MoeFfn does not implement Activation::ReluSquared";
-
 /// What the dense and paged activation arms answer for [`Activation::SwigluOai`], which
 /// `compile` refuses first.
 pub(in crate::adapter) const SWIGLU_OAI_REFUSAL: &str =
     "vulkan adapter: this route does not compute Activation::SwigluOai";
 
-/// Whether the batched MoE arms fuse the gated activation's output Q8 quantization into its own
-/// dispatch (`silu_mul_q8` / `silu_mul_fused_q8` / `gelu_mul_fused_q8` / `gelu_mul_q8` /
-/// `swiglu_oai_mul_q8` / `swiglu_oai_mul_fused_q8`) instead
-/// of writing `ae` for a separate `quant_q8` pass. Requires the down-projection on the plain
-/// quantizer (`down_hi == false`, so no outlier remainder buffer), a 32-aligned FFN width whose
+/// Whether the batched and small-m MoE arms fuse the activation's output Q8 quantization into its
+/// own dispatch (`silu_mul_q8` / `silu_mul_fused_q8` / `gelu_mul_fused_q8` / `gelu_mul_q8` /
+/// `swiglu_oai_mul_q8` / `swiglu_oai_mul_fused_q8` / `relu_squared_q8`) instead of writing `ae`
+/// for a separate `quant_q8` pass. Requires the down-projection on the plain quantizer
+/// (`down_hi == false`, so no outlier remainder buffer), a 32-aligned FFN width whose
 /// `n_pairs * nff` total fits in `u32` (the fused kernels' push-constant element count), and an
-/// activation with a `-DQ8` build: SiLU, GELU or SwigluOai, split or fused. Sigmoid and
-/// ReluSquared have none.
+/// activation with a `-DQ8` build: ungated ReLU², or gated SiLU, GELU, or SwigluOai.
 pub(in crate::adapter) fn fuses_act_q8(
     act: Activation,
+    ungated: bool,
     down_hi: bool,
     n_pairs: usize,
     nff: usize,
@@ -212,10 +210,14 @@ pub(in crate::adapter) fn fuses_act_q8(
             .checked_mul(nff)
             .and_then(|n| u32::try_from(n).ok())
             .is_some()
-        && matches!(
-            act,
-            Activation::Silu | Activation::Gelu | Activation::SwigluOai
-        )
+        && if ungated {
+            act == Activation::ReluSquared
+        } else {
+            matches!(
+                act,
+                Activation::Silu | Activation::Gelu | Activation::SwigluOai
+            )
+        }
 }
 
 /// MoE FFN over any number of rows: router GEMV → GPU-resident top-k (gating-dependent weighting,
@@ -279,19 +281,10 @@ pub(in crate::adapter) fn moe_ffn(
     else {
         unreachable!("`lower_op` sends only `Op::MoeFfn` here");
     };
-    if *ungated {
+    if *ungated && *fused_gate_up {
         return Err(be(
-            "vulkan adapter: Op::MoeFfn ungated is not yet implemented",
+            "vulkan adapter: Op::MoeFfn ungated is incompatible with fused_gate_up",
         ));
-    }
-    if *router_ne != 0 && *router_ne != *ne {
-        return Err(be(
-            "vulkan adapter: Op::MoeFfn router_ne != ne is not yet implemented",
-        ));
-    }
-    // BitNet, the one squared-ReLU model, has no experts: no expert arm has a kernel for it.
-    if *act == Activation::ReluSquared {
-        return Err(be(MOE_RELU_SQUARED_REFUSAL));
     }
     if matches!(act, Activation::Situ { .. }) {
         return Err(be("vulkan adapter: MoeFfn Situ unsupported"));
@@ -341,7 +334,11 @@ pub(in crate::adapter) fn moe_ffn(
     }
     let swiglu_clamp =
         crate::adapter::moe_fields::check_swiglu_clamp(*swiglu_clamp, *act, "MoeFfn")?;
-    if swiglu_clamp.is_some() && (matches!(act, Activation::Sigmoid) || *weight_before) {
+    if swiglu_clamp.is_some()
+        && (*ungated
+            || matches!(act, Activation::Sigmoid | Activation::ReluSquared)
+            || *weight_before)
+    {
         return Err(be(
             "vulkan adapter: MoeFfn swiglu_clamp needs a gated SiLU/GELU with \
              output-side weighting",
@@ -353,10 +350,14 @@ pub(in crate::adapter) fn moe_ffn(
         *n_used as usize,
         *n_ff_exp as usize,
     );
-    if graph.desc(*router).numel() != ne * n_expert {
-        return Err(Error::Unsupported(format!(
-            "vulkan adapter: LatentMoE Op::MoeFfn (router numel {} != ne {ne} * n_expert {n_expert}) \
-             is not yet implemented",
+    let r_ne = if *router_ne == 0 {
+        ne
+    } else {
+        *router_ne as usize
+    };
+    if graph.desc(*router).numel() != r_ne * n_expert {
+        return Err(be(format!(
+            "vulkan adapter: Op::MoeFfn router numel {} != router_ne {r_ne} * n_expert {n_expert}",
             graph.desc(*router).numel()
         )));
     }
@@ -379,7 +380,9 @@ pub(in crate::adapter) fn moe_ffn(
     let stride = if *fused_gate_up { 2 * nff } else { nff } * ne;
     let down_stride = nff * ne;
     let (gdt, udt, ddt) = (
-        graph.desc(*gate_exps).dtype,
+        graph
+            .desc(if *ungated { *up_exps } else { *gate_exps })
+            .dtype,
         graph.desc(*up_exps).dtype,
         graph.desc(*down_exps).dtype,
     );
@@ -392,6 +395,13 @@ pub(in crate::adapter) fn moe_ffn(
         ));
     }
     let rows = graph.desc(*x).numel() / ne;
+    if graph.desc(*router_x).numel() < rows * r_ne {
+        return Err(be(format!(
+            "vulkan adapter: Op::MoeFfn router_x holds {} elements, short of {} (rows={rows}, router_ne={r_ne})",
+            graph.desc(*router_x).numel(),
+            rows * r_ne
+        )));
+    }
     // ── The BATCHED arm (`batched_ffn`: the seam's prefill chunks and DiffusionGemma's canvas
     // denoise) routes on the GPU and runs the int8 expert GEMMs over per-expert buckets with no
     // host readback; see it for the pipeline. Its GEMMs take the
@@ -442,6 +452,7 @@ pub(in crate::adapter) fn moe_ffn(
         residual: fused.map(|f| (f.residual, f.dst_is_a)),
         down_scale: *down_scale,
         fused_gate_up: *fused_gate_up,
+        ungated: *ungated,
         weight_before: *weight_before,
         act: *act,
         swiglu_clamp,
@@ -454,6 +465,7 @@ pub(in crate::adapter) fn moe_ffn(
         udt,
         ddt,
         ne,
+        r_ne,
         n_expert,
         n_used,
         nff,

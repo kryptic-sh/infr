@@ -43,20 +43,13 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     let eb = graph.desc(*up).dtype.dense_bytes(1).unwrap_or(4);
     match act {
         Activation::Silu => {
-            // `silu_mul` reads the gate contiguously, so a strided gate (unlike the
-            // Sigmoid arm's `mul_sigmoid`, which honors gate_stride/gate_block_width)
-            // would be computed silently wrong — guard it like the up_off/up_stride cases.
             if *up_off != 0 || *up_stride != 0 {
                 return Err(be(
                     "vulkan adapter: GatedAct Silu up_off/stride!=0 unsupported",
                 ));
             }
-            if *gate_stride != 0 || *gate_block_width != 0 {
-                return Err(be(
-                    "vulkan adapter: GatedAct Silu gate_stride/gate_block_width!=0 unsupported",
-                ));
-            }
             let (rows_n, nff_n) = (*rows as usize, *nff as usize);
+            let (g_stride, g_block) = (*gate_stride as usize, *gate_block_width as usize);
             if rows_n > 0
                 && nff_n > 0
                 && nff_n.is_multiple_of(32)
@@ -71,17 +64,35 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                 )
             {
                 let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff_n, consumer.tags)?;
-                rec.silu_mul_q8(
-                    g_,
-                    u_,
-                    y,
-                    pool[&q8.qa].as_ref(),
-                    pool[&q8.dact].as_ref(),
-                    pool[&q8.sact].as_ref(),
-                    n,
-                    swiglu_clamp,
-                );
+                if g_stride != 0 || g_block != 0 {
+                    rec.silu_mul_q8_strided(
+                        g_,
+                        u_,
+                        y,
+                        pool[&q8.qa].as_ref(),
+                        pool[&q8.dact].as_ref(),
+                        pool[&q8.sact].as_ref(),
+                        n,
+                        nff_n,
+                        g_stride,
+                        g_block,
+                        swiglu_clamp,
+                    );
+                } else {
+                    rec.silu_mul_q8(
+                        g_,
+                        u_,
+                        y,
+                        pool[&q8.qa].as_ref(),
+                        pool[&q8.dact].as_ref(),
+                        pool[&q8.sact].as_ref(),
+                        n,
+                        swiglu_clamp,
+                    );
+                }
                 *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
+            } else if g_stride != 0 || g_block != 0 {
+                rec.silu_mul_strided(g_, u_, y, n, nff_n, g_stride, g_block, swiglu_clamp);
             } else {
                 rec.silu_mul(g_, u_, y, n, swiglu_clamp);
             }

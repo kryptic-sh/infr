@@ -126,22 +126,14 @@ pub(super) fn execute_paged_moe<'a>(
     else {
         unreachable!("execute_paged_moe only ever called for an Op::MoeFfn");
     };
-    if *ungated {
+    if *ungated && *fused_gate_up {
         return Err(be(
-            "vulkan adapter: paged MoeFfn ungated is not yet implemented",
-        ));
-    }
-    if *router_ne != 0 && *router_ne != *ne {
-        return Err(be(
-            "vulkan adapter: paged MoeFfn router_ne != ne is not yet implemented",
+            "vulkan adapter: paged MoeFfn ungated is incompatible with fused_gate_up",
         ));
     }
     // `compile` refuses these with a pager installed; one installed since is refused here.
     if let Some(fields) = GatedFields::of(op) {
         refuse_paged(fields)?;
-    }
-    if *act == Activation::ReluSquared {
-        return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL));
     }
     let gating_u32 = match gating {
         infr_core::graph::MoeGating::Softmax => 0u32,
@@ -154,10 +146,14 @@ pub(super) fn execute_paged_moe<'a>(
         *n_used as usize,
         *n_ff_exp as usize,
     );
-    if graph.desc(*router).numel() != ne * n_expert {
-        return Err(Error::Unsupported(format!(
-            "vulkan adapter: LatentMoE paged MoeFfn (router numel {} != ne {ne} * n_expert {n_expert}) \
-             is not yet implemented",
+    let r_ne = if *router_ne == 0 {
+        ne
+    } else {
+        *router_ne as usize
+    };
+    if graph.desc(*router).numel() != r_ne * n_expert {
+        return Err(be(format!(
+            "vulkan adapter: paged MoeFfn router numel {} != router_ne {r_ne} * n_expert {n_expert}",
             graph.desc(*router).numel()
         )));
     }
@@ -165,12 +161,20 @@ pub(super) fn execute_paged_moe<'a>(
     // mirrors the resident arms' `gu_width`, which sizes the arm functions' pooled scratch
     // (`stride` is unused by the paged kernels themselves, the LUT bakes the base).
     let gu_width = if *fused_gate_up { 2 * nff } else { nff };
+    let primary_gate_exps = if *ungated { *up_exps } else { *gate_exps };
     let (gdt, udt, ddt) = (
-        graph.desc(*gate_exps).dtype,
+        graph.desc(primary_gate_exps).dtype,
         graph.desc(*up_exps).dtype,
         graph.desc(*down_exps).dtype,
     );
     let rows = graph.desc(*x).numel() / ne;
+    if graph.desc(*router_x).numel() < rows * r_ne {
+        return Err(be(format!(
+            "vulkan adapter: paged MoeFfn router_x holds {} elements, short of {} (rows={rows}, router_ne={r_ne})",
+            graph.desc(*router_x).numel(),
+            rows * r_ne
+        )));
+    }
     let n_slots = rows * n_used;
     // Never an alias: `execute_static` takes this path only for a `MoeFfn` whose gate bank is
     // still registered, and a promoted layer is unregistered after its aliases go in.
@@ -198,7 +202,11 @@ pub(super) fn execute_paged_moe<'a>(
         ));
     }
     let swiglu_clamp = moe_fields::check_swiglu_clamp(*swiglu_clamp, *act, "paged MoeFfn")?;
-    if swiglu_clamp.is_some() && (matches!(act, Activation::Sigmoid) || *weight_before) {
+    if swiglu_clamp.is_some()
+        && (*ungated
+            || matches!(act, Activation::Sigmoid | Activation::ReluSquared)
+            || *weight_before)
+    {
         return Err(be(
             "vulkan adapter: paged MoeFfn swiglu_clamp needs a gated SiLU/GELU with \
              output-side weighting",
@@ -226,11 +234,20 @@ pub(super) fn execute_paged_moe<'a>(
         let rdt = graph.desc(*router).dtype;
         rc.op_part(Part::Router);
         if native_dense_supported(rdt) {
-            rc.linear_native(rdt, rw, 0, rxb, pool[&logits].as_ref(), rows, ne, n_expert);
+            rc.linear_native(
+                rdt,
+                rw,
+                0,
+                rxb,
+                pool[&logits].as_ref(),
+                rows,
+                r_ne,
+                n_expert,
+            );
         } else if matches!(rdt, infr_core::DType::F32) {
-            rc.linear_f32(rw, rxb, pool[&logits].as_ref(), rows, ne, n_expert);
+            rc.linear_f32(rw, rxb, pool[&logits].as_ref(), rows, r_ne, n_expert);
         } else {
-            rc.linear(rw, rxb, pool[&logits].as_ref(), rows, ne, n_expert);
+            rc.linear(rw, rxb, pool[&logits].as_ref(), rows, r_ne, n_expert);
         }
         rc.op_part(Part::ExpertsGateUp);
         rc.moe_topk(
@@ -252,8 +269,18 @@ pub(super) fn execute_paged_moe<'a>(
         )?;
     }
 
-    let batched_arm =
-        paged_batched_arm_ok(be_, gdt, udt, ddt, *act, *fused_gate_up, gu_width, ne, rows);
+    let batched_arm = paged_batched_arm_ok(
+        be_,
+        gdt,
+        udt,
+        ddt,
+        *act,
+        *fused_gate_up,
+        *ungated,
+        gu_width,
+        ne,
+        rows,
+    );
     let spec_target = if batched_arm {
         None
     } else {
@@ -270,13 +297,14 @@ pub(super) fn execute_paged_moe<'a>(
         scratch,
         bindings,
         x: *x,
-        gate_exps: *gate_exps,
+        gate_exps: primary_gate_exps,
         up_exps: *up_exps,
         down_exps: *down_exps,
         dst: moe_add.map_or(*dst, |f| f.dst),
         residual: moe_add.map(|f| (f.residual, f.dst_is_a)),
         down_scale: *down_scale,
         fused_gate_up: *fused_gate_up,
+        ungated: *ungated,
         weight_before: *weight_before,
         act: *act,
         swiglu_clamp,
@@ -321,9 +349,10 @@ pub(super) fn execute_paged_moe<'a>(
             [gx, gy]
         };
         let gate_grid = grid(gu_width);
-        let up_grid = if *fused_gate_up { [0, 1] } else { grid(nff) };
+        let single_gu = *fused_gate_up || *ungated;
+        let up_grid = if single_gu { [0, 1] } else { grid(nff) };
         let down_grid = grid(ne);
-        let roles = if *fused_gate_up { 2u32 } else { 3u32 };
+        let roles = if single_gu { 2u32 } else { 3u32 };
         let guard = be_.moe_pager().lock().expect("moe pager poisoned");
         let sess = guard.as_ref().expect("paged execution requires a session");
         rc.moe_paged_hit(
@@ -367,17 +396,22 @@ fn paged_batched_arm_ok(
     ddt: infr_core::DType,
     act: Activation,
     fused_gate_up: bool,
+    ungated: bool,
     gu_width: usize,
     ne: usize,
     rows: usize,
 ) -> bool {
     let paged_mmq_ok = infr_core::tensor::moe_paged_mmq_ok;
-    let act_ok = if fused_gate_up {
-        // Fused callers ship GeGLU (gemma-4 MoE / DiffusionGemma) or SwiGLU — same set the
-        // resident fused arm accepts.
-        matches!(act, Activation::Silu | Activation::Gelu)
+    let act_ok = if ungated {
+        matches!(act, Activation::ReluSquared | Activation::Silu)
+    } else if fused_gate_up {
+        // Fused callers ship GeGLU (gemma-4 MoE / DiffusionGemma), SwiGLU, or ReLU².
+        matches!(
+            act,
+            Activation::Silu | Activation::Gelu | Activation::ReluSquared
+        )
     } else {
-        matches!(act, Activation::Silu)
+        matches!(act, Activation::Silu | Activation::ReluSquared)
     };
     rows > moe_small_m_threshold(be_)
         && be_.caps().i8_dot
@@ -403,6 +437,7 @@ struct PagedFfn<'a, 'c> {
     residual: Option<(TensorId, bool)>,
     down_scale: Option<TensorId>,
     fused_gate_up: bool,
+    ungated: bool,
     weight_before: bool,
     act: Activation,
     swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
@@ -462,6 +497,7 @@ fn stage_paged_experts<'a>(
         up_exps,
         down_exps,
         fused_gate_up,
+        ungated,
         n_expert,
         n_used,
         rows,
@@ -469,6 +505,7 @@ fn stage_paged_experts<'a>(
         ids_key,
         ..
     } = cx;
+    let single_gu = fused_gate_up || ungated;
     let r = |id: TensorId| resolve(scratch, bindings, None, id);
     let gate_buf = r(gate_exps)?;
     let up_buf = r(up_exps)?;
@@ -488,7 +525,7 @@ fn stage_paged_experts<'a>(
     // tensors (a fused gate_up bank has no Up source).
     let mut fill = false;
     let mut spec_used = false;
-    let roles: &[usize] = if fused_gate_up {
+    let roles: &[usize] = if single_gu {
         &[gate_id, down_id]
     } else {
         &[gate_id, up_id, down_id]
@@ -501,7 +538,7 @@ fn stage_paged_experts<'a>(
         // one half, so it falls back to the per-expert path below.
         let layer_roles = crate::pager::LayerRoles {
             gate: gate_id,
-            up: if fused_gate_up { None } else { Some(up_id) },
+            up: if single_gu { None } else { Some(up_id) },
             down: down_id,
         };
         if let Some(bank) = stage_whole_layer(be_, rec, ps, layer_roles, n_expert)? {
@@ -515,10 +552,9 @@ fn stage_paged_experts<'a>(
                 .as_ref()
                 .expect("execute_static only reaches here when be_.moe_paged() is true");
             sess.all_resident(gate_id, n_expert)
-                // Fused gate_up: `up_exps` is the SAME handle as `gate_exps` (never separately
-                // read, per `Op::MoeFfn`'s doc) and the bank was registered once under
-                // `Role::Gate` — there is no Up source to check or touch.
-                && (fused_gate_up || sess.all_resident(up_id, n_expert))
+                // Fused gate_up or ungated: single bank registered once under `Role::Gate` —
+                // there is no separate Up source to check or touch.
+                && (single_gu || sess.all_resident(up_id, n_expert))
                 && sess.all_resident(down_id, n_expert)
         };
         if inline_ok {
@@ -638,6 +674,7 @@ fn paged_batched_ffn(
         dst,
         down_scale,
         fused_gate_up,
+        ungated,
         weight_before,
         act,
         swiglu_clamp,
@@ -673,7 +710,7 @@ fn paged_batched_ffn(
     // Fused: `ge` holds the single wide [n_pairs, 2*nff] gate|up GEMM output (the
     // resident batched fused arm's shape); `ue` is unused/unallocated.
     let ge = pooled(pool, be_, "moe_pgb_ge", npad * gu_width * 4)?;
-    let ue = if fused_gate_up {
+    let ue = if fused_gate_up || ungated {
         None
     } else {
         Some(pooled(pool, be_, "moe_pgb_ue", npad * nff * 4)?)
@@ -684,7 +721,7 @@ fn paged_batched_ffn(
     let dsa = pooled(pool, be_, "moe_pgb_dsa", npad * (nff / 32) * 2)?;
     let ye = pooled(pool, be_, "moe_pgb_ye", npad * ne * 4)?;
     // `ae` stays allocated as an unread sink: the `-DQ8` shaders unconditionally write `y[i] = v`.
-    let fuse_act_q8 = lower::moe::fuses_act_q8(act, false, n_pairs, nff);
+    let fuse_act_q8 = lower::moe::fuses_act_q8(act, ungated, false, n_pairs, nff);
 
     let xb = r(x)?;
     rec.zero(pool[&counts].as_ref(), n_expert);
@@ -882,6 +919,12 @@ fn paged_batched_ffn(
             nff,
             swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
         ),
+        Some(ue) if act == Activation::ReluSquared => rec.relu2_mul(
+            pool[&ge].as_ref(),
+            pool[ue].as_ref(),
+            pool[&ae].as_ref(),
+            n_pairs * nff,
+        ),
         Some(ue) => rec.silu_mul(
             pool[&ge].as_ref(),
             pool[ue].as_ref(),
@@ -889,6 +932,31 @@ fn paged_batched_ffn(
             n_pairs * nff,
             swiglu_clamp,
         ),
+        None if ungated => match act {
+            Activation::ReluSquared if fuse_act_q8 => rec.relu_squared_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs * nff,
+            ),
+            Activation::ReluSquared => rec.relu_squared(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                (n_pairs * nff) as u32,
+            ),
+            Activation::Silu => rec.silu(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                (n_pairs * nff) as u32,
+            ),
+            _ => {
+                return Err(be(format!(
+                    "vulkan adapter: ungated paged batched MoeFfn does not implement {act:?}"
+                )));
+            }
+        },
         // Fused: `ge` already holds [n_pairs, 2*nff] (gate half first, up half second per
         // row) from the single wide GEMM above — the resident batched fused arm's shape.
         None => match act {
@@ -947,7 +1015,9 @@ fn paged_batched_ffn(
                 swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
             Activation::Sigmoid => unreachable!("`execute_paged_moe` sends no Sigmoid here"),
-            Activation::ReluSquared => return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL)),
+            Activation::ReluSquared => {
+                rec.relu2_mul_fused(pool[&ge].as_ref(), pool[&ae].as_ref(), n_pairs, nff)
+            }
             Activation::SwigluOai => return Err(be(lower::moe::SWIGLU_OAI_REFUSAL)),
             Activation::Situ { .. } => {
                 return Err(be("vulkan adapter: paged MoeFfn Situ unsupported"));
@@ -1055,6 +1125,7 @@ fn paged_small_m_ffn(
         dst,
         down_scale,
         fused_gate_up,
+        ungated,
         weight_before,
         act,
         swiglu_clamp,
@@ -1074,7 +1145,7 @@ fn paged_small_m_ffn(
     } = cx;
     let r = |id: TensorId| resolve(scratch, bindings, None, id);
     let gbuf = pooled(pool, be_, "moe_paged_g", n_slots * gu_width * 4)?;
-    let ubuf = if fused_gate_up {
+    let ubuf = if fused_gate_up || ungated {
         None
     } else {
         Some(pooled(pool, be_, "moe_paged_u", n_slots * nff * 4)?)
@@ -1204,10 +1275,26 @@ fn paged_small_m_ffn(
                 pool[&abuf].as_ref(),
                 n_act,
             ),
-            Activation::ReluSquared => return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL)),
+            Activation::ReluSquared => rec.relu2_mul(
+                pool[&gbuf].as_ref(),
+                pool[ubuf].as_ref(),
+                pool[&abuf].as_ref(),
+                n_act,
+            ),
             Activation::SwigluOai => return Err(be(lower::moe::SWIGLU_OAI_REFUSAL)),
             Activation::Situ { .. } => {
                 return Err(be("vulkan adapter: paged MoeFfn Situ unsupported"));
+            }
+        },
+        None if ungated => match act {
+            Activation::ReluSquared => {
+                rec.relu_squared(pool[&gbuf].as_ref(), pool[&abuf].as_ref(), n_act as u32)
+            }
+            Activation::Silu => rec.silu(pool[&gbuf].as_ref(), pool[&abuf].as_ref(), n_act as u32),
+            _ => {
+                return Err(be(format!(
+                    "vulkan adapter: ungated paged MoeFfn does not implement {act:?}"
+                )));
             }
         },
         // Fused: `gbuf` is [n_slots, 2*nff] gate|up rows; the fused activation kernels split it
@@ -1241,7 +1328,9 @@ fn paged_small_m_ffn(
                     "vulkan adapter: fused_gate_up paged MoeFfn Sigmoid unsupported",
                 ));
             }
-            Activation::ReluSquared => return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL)),
+            Activation::ReluSquared => {
+                rec.relu2_mul_fused(pool[&gbuf].as_ref(), pool[&abuf].as_ref(), n_slots, nff)
+            }
             Activation::SwigluOai => return Err(be(lower::moe::SWIGLU_OAI_REFUSAL)),
             Activation::Situ { .. } => {
                 return Err(be("vulkan adapter: paged MoeFfn Situ unsupported"));

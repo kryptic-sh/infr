@@ -148,7 +148,11 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
-        stems: &[Stem::Exact("silu"), Stem::Exact("ple_gate")],
+        stems: &[
+            Stem::Exact("relu_squared"),
+            Stem::Exact("silu"),
+            Stem::Exact("ple_gate"),
+        ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -156,7 +160,7 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet: elementwise SiLU and per-layer n-gram hash embedding gate (docs/backlog/per-kernel-elementwise-cases.md)",
+            "no per-kernel case yet: elementwise squared ReLU, SiLU, and per-layer n-gram hash embedding gate (docs/backlog/per-kernel-elementwise-cases.md)",
         ),
     },
     Row {
@@ -1625,6 +1629,7 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("gelu_mul_fused_q8"),
             Stem::Exact("gelu_mul_q8"),
             Stem::Exact("mul_sigmoid_q8"),
+            Stem::Exact("relu_squared_q8"),
             Stem::Exact("silu_mul_fused_q8"),
             Stem::Exact("silu_mul_fused_q8_post_clamp"),
             Stem::Exact("silu_mul_fused_q8_weight_before"),
@@ -2168,6 +2173,18 @@ pub static TABLE: &[Row] = &[
         case: None,
         reason: Some(
             "no per-kernel case yet: the chunked DeltaNet's preparation, which multiplies on cooperative matrices but declares no Precision at its dispatch, so the allowed set stays empty (docs/backlog/per-kernel-moe-recurrent-cases.md, docs/backlog/precision-tags-undeclared.md)",
+        ),
+    },
+    Row {
+        stems: &[Stem::Exact("mamba2"), Stem::Exact("mamba2_d128")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: Mamba-2 selective state-space scan (docs/backlog/per-kernel-moe-recurrent-cases.md)",
         ),
     },
     Row {

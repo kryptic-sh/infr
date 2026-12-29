@@ -104,6 +104,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("kda_seq", C2),
     ("layernorm", C2),
     ("lightning_indexer", C2),
+    ("mamba2", C2),
     ("mla", C3),
     ("mla_kv_norm_rope_write", C2),
     ("moe_accumulate", C5a),
@@ -191,6 +192,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("quant_q8_row", C1),
     ("quant_turbo", C5a),
     ("repack_q8_to_f8", C5a),
+    ("relu_squared", C3),
     ("rmsnorm", C2),
     // C2: `subgroupMax` under `-DQ8_CACHE`, `subgroupAdd` under `-DPOST_L2NORM`; `SHADER_CLASSES`
     // keys on the `.comp` file, so the class covers every build variant.

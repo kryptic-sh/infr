@@ -30,11 +30,6 @@ pub fn check_multi_device_fields(graph: &Graph) -> Result<()> {
         .map_err(|e| be(format!("vulkan adapter: multi-device: {e}")))?;
     for (i, op) in graph.ops.iter().enumerate() {
         match *op {
-            Op::Conv1dSilu { bias: Some(_), .. } => {
-                return Err(be(format!(
-                    "vulkan adapter: multi-device op {i} (Conv1dSilu) with bias is not yet implemented"
-                )));
-            }
             Op::MoeFfn {
                 act,
                 ungated,
@@ -132,11 +127,6 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
             Op::MoeRoute {
                 router_b, n_expert, ..
             } => check_bias(graph, router_b, "router_b", n_expert as usize)?,
-            Op::Conv1dSilu { bias: Some(_), .. } => {
-                return Err(at(
-                    "uses bias, which the Vulkan Conv1dSilu kernel does not compute".into(),
-                ));
-            }
             Op::MoeFfn {
                 act,
                 router_b,
@@ -147,8 +137,8 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
                 weight_before,
                 swiglu_clamp,
                 ep_band,
+                fused_gate_up,
                 ungated,
-                router_ne,
                 ne,
                 n_expert,
                 n_ff_exp,
@@ -159,15 +149,14 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
                         "uses Activation::Situ, which no Vulkan kernel computes".into()
                     ));
                 }
-                if ungated {
-                    return Err(at(
-                        "uses ungated MoeFfn, which this backend does not implement".into(),
-                    ));
+                if ungated && fused_gate_up {
+                    return Err(at("ungated is incompatible with fused_gate_up".into()));
                 }
-                if router_ne != 0 && router_ne != ne {
-                    return Err(at(
-                        "uses router_ne != ne, which this backend does not implement".into(),
-                    ));
+                if ungated && gate_exps_b.is_some() {
+                    return Err(at("ungated Op::MoeFfn takes no gate_exps_b".into()));
+                }
+                if ungated && swiglu_clamp.is_some() {
+                    return Err(at("swiglu_clamp applies to gated activations only".into()));
                 }
                 check_swiglu_clamp(swiglu_clamp, act, &format!("op {i} ({})", op.kind()))?;
                 let Some(fields) = GatedFields::of(op) else {

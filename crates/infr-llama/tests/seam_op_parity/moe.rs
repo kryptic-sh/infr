@@ -1468,3 +1468,274 @@ fn paged_moe_hash_routing_and_preact_clamp_parity() {
         }
     }
 }
+
+/// Ungated ReLU² LatentMoE (`ungated: true`, `router_ne != ne`, `act: Activation::ReluSquared`,
+/// sigmoid gating + `exp_probs_b` + `norm_w` + `scale`) across small-M (`rows = 1, 4`), batched
+/// (`rows = 16`, Q8_0 with fused `relu_squared_q8`), and paged Vulkan routes against CPU.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn moe_ungated_latent_relu2_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    let (ne, router_ne, n_expert, n_used, nff) = (64usize, 128usize, 6usize, 2usize, 64usize);
+
+    let r_f32: Vec<f32> = synth(n_expert * router_ne, 501)
+        .into_iter()
+        .map(|v| v * 0.25)
+        .collect();
+    let u_f32: Vec<f32> = synth(n_expert * nff * ne, 502)
+        .into_iter()
+        .map(|v| v * 0.25)
+        .collect();
+    let d_f32: Vec<f32> = synth(n_expert * ne * nff, 503)
+        .into_iter()
+        .map(|v| v * 0.25)
+        .collect();
+    let epb: Vec<f32> = (0..n_expert).map(|e| (e as f32 - 2.5) * 0.4).collect();
+    let encode_q8_0 = |src: &[f32]| -> Vec<u8> {
+        let mut out = Vec::with_capacity((src.len() / 32) * 34);
+        for blk in src.as_chunks::<32>().0 {
+            let amax = blk.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+            let d = amax / 127.0;
+            let inv = if d > 0.0 { 1.0 / d } else { 0.0 };
+            out.extend_from_slice(&half::f16::from_f32(d).to_le_bytes());
+            for &x in blk {
+                out.push((x * inv).round().clamp(-127.0, 127.0) as i8 as u8);
+            }
+        }
+        out
+    };
+    let rq = encode_q8_0(&r_f32);
+    let uq = encode_q8_0(&u_f32);
+    let dq = encode_q8_0(&d_f32);
+
+    let mk_graph = |rows: usize| {
+        let mut g = Graph::new();
+        let x = g.input(f32d(rows * ne));
+        let router_x = g.input(f32d(rows * router_ne));
+        let router = g.weight(TensorDesc::new(vec![n_expert, router_ne], DType::Q8_0));
+        let up_exps = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+        let down_exps = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+        let exp_probs_b = g.weight(f32d(n_expert));
+        let dst = g.output(f32d(rows * ne));
+        g.push(Op::MoeFfn {
+            x,
+            router_x,
+            router,
+            gate_exps: up_exps,
+            up_exps,
+            down_exps,
+            down_scale: None,
+            fused_gate_up: false,
+            ungated: true,
+            router_ne: router_ne as u32,
+            dst,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: n_used as u32,
+            n_ff_exp: nff as u32,
+            scale: 1.75,
+            act: Activation::ReluSquared,
+            gating: MoeGating::Sigmoid,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: Some(exp_probs_b),
+            router_b: None,
+            gate_exps_b: None,
+            up_exps_b: None,
+            down_exps_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+        });
+        (g, x, router_x, router, up_exps, down_exps, exp_probs_b, dst)
+    };
+
+    for rows in [1usize, 4, 16] {
+        let xi: Vec<f32> = synth(rows * ne, 510 + rows)
+            .into_iter()
+            .map(|v| v * 0.25)
+            .collect();
+        let rxi: Vec<f32> = synth(rows * router_ne, 520 + rows)
+            .into_iter()
+            .map(|v| v * 0.25)
+            .collect();
+        let (g, x, router_x, router, up_exps, down_exps, exp_probs_b, dst) = mk_graph(rows);
+        let run_be = |be: &dyn Backend| {
+            let plan = be.compile(&g).expect("compile");
+            let alloc_up = |usage: BufferUsage, bytes: &[u8]| {
+                let b = be.alloc(bytes.len(), usage).unwrap();
+                be.upload(b.as_ref(), bytes).unwrap();
+                b
+            };
+            let xb = alloc_up(BufferUsage::Activations, bytemuck::cast_slice(&xi));
+            let rxb = alloc_up(BufferUsage::Activations, bytemuck::cast_slice(&rxi));
+            let rb = alloc_up(BufferUsage::Weights, &rq);
+            let ub = alloc_up(BufferUsage::Weights, &uq);
+            let db = alloc_up(BufferUsage::Weights, &dq);
+            let eb = alloc_up(BufferUsage::Weights, bytemuck::cast_slice(&epb));
+            let yb = be.alloc(rows * ne * 4, BufferUsage::Readback).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(x, xb.as_ref())
+                .bind(router_x, rxb.as_ref())
+                .bind(router, rb.as_ref())
+                .bind(up_exps, ub.as_ref())
+                .bind(down_exps, db.as_ref())
+                .bind(exp_probs_b, eb.as_ref())
+                .bind(dst, yb.as_ref());
+            be.execute(plan.as_ref(), &bind).expect("execute");
+            let mut out = vec![0f32; rows * ne];
+            be.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut out))
+                .unwrap();
+            out
+        };
+        let c = run_be(&cpu);
+        let v = run_be(&vk);
+        let err = maxerr(&c, &v);
+        println!("MoeFfn(ungated, latent, ReluSquared, rows={rows}) max_err={err:e}");
+        assert!(
+            err < 2e-2,
+            "MoeFfn(ungated, latent, ReluSquared, rows={rows}) diverges: {err:e}"
+        );
+        if rows == 16 && vk.capabilities().i8_dot {
+            let built = vk.built_kernel_names();
+            assert!(
+                built.contains(&"relu_squared_q8"),
+                "expected batched ungated ReluSquared MoE to fuse relu_squared_q8: {built:?}"
+            );
+        }
+    }
+
+    // Paged ungated LatentMoE (batched rows = 16) on a fresh VulkanBackend.
+    if let Some(vk_paged) = gpu() {
+        use infr_vulkan::pager::{
+            ExpertBytes, ExpertSource, MoePagerLayout, MoePoolSpec, Role, buffer_identity,
+        };
+        use std::sync::Arc;
+
+        let rows = 16usize;
+        let xi: Vec<f32> = synth(rows * ne, 510 + rows)
+            .into_iter()
+            .map(|v| v * 0.25)
+            .collect();
+        let rxi: Vec<f32> = synth(rows * router_ne, 520 + rows)
+            .into_iter()
+            .map(|v| v * 0.25)
+            .collect();
+        let (g, x, router_x, router, up_exps, down_exps, exp_probs_b, dst) = mk_graph(rows);
+        let plan = vk_paged.compile(&g).expect("compile paged");
+        let spec = |role: Role, bytes: usize| MoePoolSpec {
+            role,
+            slot_bytes: bytes / n_expert,
+            n_slots: n_expert,
+            host: None,
+        };
+        vk_paged
+            .init_moe_pager(MoePagerLayout {
+                n_blocks: n_expert,
+                pools: vec![spec(Role::Gate, uq.len()), spec(Role::Down, dq.len())],
+                ring_bytes: 0,
+            })
+            .expect("init moe pager");
+        let up_ph = vk_paged.alloc(4, BufferUsage::Weights).unwrap();
+        vk_paged
+            .register_paged_expert(
+                Role::Gate,
+                buffer_identity(up_ph.as_ref()),
+                ExpertSource {
+                    bytes: ExpertBytes::Mmap(Arc::new(uq.clone())),
+                    stride_bytes: uq.len() / n_expert,
+                    layer_base: 0,
+                },
+                n_expert,
+            )
+            .expect("register paged up/gate");
+        let dn_ph = vk_paged.alloc(4, BufferUsage::Weights).unwrap();
+        vk_paged
+            .register_paged_expert(
+                Role::Down,
+                buffer_identity(dn_ph.as_ref()),
+                ExpertSource {
+                    bytes: ExpertBytes::Mmap(Arc::new(dq.clone())),
+                    stride_bytes: dq.len() / n_expert,
+                    layer_base: 0,
+                },
+                n_expert,
+            )
+            .expect("register paged down");
+        let xb = vk_paged
+            .alloc(xi.len() * 4, BufferUsage::Activations)
+            .unwrap();
+        vk_paged
+            .upload(xb.as_ref(), bytemuck::cast_slice(&xi))
+            .unwrap();
+        let rxb = vk_paged
+            .alloc(rxi.len() * 4, BufferUsage::Activations)
+            .unwrap();
+        vk_paged
+            .upload(rxb.as_ref(), bytemuck::cast_slice(&rxi))
+            .unwrap();
+        let rb = vk_paged.alloc(rq.len(), BufferUsage::Weights).unwrap();
+        vk_paged.upload(rb.as_ref(), &rq).unwrap();
+        let eb = vk_paged.alloc(epb.len() * 4, BufferUsage::Weights).unwrap();
+        vk_paged
+            .upload(eb.as_ref(), bytemuck::cast_slice(&epb))
+            .unwrap();
+        let yb = vk_paged
+            .alloc(rows * ne * 4, BufferUsage::Readback)
+            .unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(x, xb.as_ref())
+            .bind(router_x, rxb.as_ref())
+            .bind(router, rb.as_ref())
+            .bind(up_exps, up_ph.as_ref())
+            .bind(down_exps, dn_ph.as_ref())
+            .bind(exp_probs_b, eb.as_ref())
+            .bind(dst, yb.as_ref());
+        vk_paged
+            .execute(plan.as_ref(), &bind)
+            .expect("execute paged");
+        let mut v_paged = vec![0f32; rows * ne];
+        vk_paged
+            .download(yb.as_ref(), bytemuck::cast_slice_mut(&mut v_paged))
+            .unwrap();
+        let c = {
+            let plan = cpu.compile(&g).unwrap();
+            let alloc_up = |usage: BufferUsage, bytes: &[u8]| {
+                let b = cpu.alloc(bytes.len(), usage).unwrap();
+                cpu.upload(b.as_ref(), bytes).unwrap();
+                b
+            };
+            let xb = alloc_up(BufferUsage::Activations, bytemuck::cast_slice(&xi));
+            let rxb = alloc_up(BufferUsage::Activations, bytemuck::cast_slice(&rxi));
+            let rb = alloc_up(BufferUsage::Weights, &rq);
+            let ub = alloc_up(BufferUsage::Weights, &uq);
+            let db = alloc_up(BufferUsage::Weights, &dq);
+            let eb = alloc_up(BufferUsage::Weights, bytemuck::cast_slice(&epb));
+            let yb = cpu.alloc(rows * ne * 4, BufferUsage::Readback).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(x, xb.as_ref())
+                .bind(router_x, rxb.as_ref())
+                .bind(router, rb.as_ref())
+                .bind(up_exps, ub.as_ref())
+                .bind(down_exps, db.as_ref())
+                .bind(exp_probs_b, eb.as_ref())
+                .bind(dst, yb.as_ref());
+            cpu.execute(plan.as_ref(), &bind).unwrap();
+            let mut out = vec![0f32; rows * ne];
+            cpu.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut out))
+                .unwrap();
+            out
+        };
+        let err = maxerr(&c, &v_paged);
+        println!("MoeFfn(paged, ungated, latent, ReluSquared, rows={rows}) max_err={err:e}");
+        assert!(
+            err < 2e-2,
+            "MoeFfn(paged, ungated, latent, ReluSquared) diverges: {err:e}"
+        );
+    }
+}

@@ -964,10 +964,10 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::HyperConnectMixIndep { .. } => lower::hyper::hyper_connect_mix_indep(cx, op),
         Op::HyperConnectPostIndep { .. } => lower::hyper::hyper_connect_post_indep(cx, op),
         Op::Silu { .. } => lower::arithmetic::silu(cx, op),
+        Op::ReluSquared { .. } => lower::arithmetic::relu_squared(cx, op),
         Op::PleGate { .. } => lower::hyper::ple_gate(cx, op),
-        Op::ReluSquared { .. }
-        | Op::Mamba2 { .. }
-        | Op::IndexPool { .. }
+        Op::Mamba2 { .. } => lower::recurrent::mamba2(cx, op),
+        Op::IndexPool { .. }
         | Op::IndexPoolSelect { .. }
         | Op::MsaIndexer { .. }
         | Op::MsaAttention { .. }

@@ -789,10 +789,39 @@ impl<'a> Recorder<'a> {
         cc: usize,
         kconv: usize,
     ) {
+        self.conv1d_silu_biased(qkv, w, None, state, out, rows, cc, kconv);
+    }
+
+    /// Biased or unbiased depthwise causal conv1d + SiLU, token-serial.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn conv1d_silu_biased(
+        &self,
+        qkv: &dyn Buffer,
+        w: &dyn Buffer,
+        bias: Option<&dyn Buffer>,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        rows: usize,
+        cc: usize,
+        kconv: usize,
+    ) {
         let arena_addr = w
             .device_addr()
             .expect("resident-BDA weight: conv1d_silu requires a u64 BDA device address");
-        self.conv1d_silu_at(qkv, arena_addr, state, out, rows, cc, kconv);
+        self.conv_seq_at(
+            ConvKind::Silu,
+            qkv,
+            arena_addr,
+            bias,
+            state,
+            out,
+            rows,
+            cc,
+            kconv,
+        );
     }
 
     /// BATCH depthwise conv1d + SiLU (rows ≥ kconv-1): pass 1 computes ALL rows·cc outputs in
@@ -817,10 +846,39 @@ impl<'a> Recorder<'a> {
         cc: usize,
         kconv: usize,
     ) {
+        self.conv1d_silu_batch_biased(qkv, w, None, state, out, rows, cc, kconv);
+    }
+
+    /// Biased or unbiased batch depthwise causal conv1d + SiLU (pass 1 parallel + pass 2 shift).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn conv1d_silu_batch_biased(
+        &self,
+        qkv: &dyn Buffer,
+        w: &dyn Buffer,
+        bias: Option<&dyn Buffer>,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        rows: usize,
+        cc: usize,
+        kconv: usize,
+    ) {
         let arena_addr = w
             .device_addr()
             .expect("resident-BDA weight: conv1d_silu_batch requires a u64 BDA device address");
-        self.conv1d_silu_batch_at(qkv, arena_addr, state, out, rows, cc, kconv);
+        self.conv_batch_at(
+            ConvKind::Silu,
+            qkv,
+            arena_addr,
+            bias,
+            state,
+            out,
+            rows,
+            cc,
+            kconv,
+        );
     }
 
     /// Arena-addressed body of [`Self::conv1d_silu`] (the qwen35 SSM input conv weight read
@@ -842,7 +900,17 @@ impl<'a> Recorder<'a> {
         cc: usize,
         kconv: usize,
     ) {
-        self.conv_seq_at(ConvKind::Silu, qkv, arena_addr, state, out, rows, cc, kconv);
+        self.conv_seq_at(
+            ConvKind::Silu,
+            qkv,
+            arena_addr,
+            None,
+            state,
+            out,
+            rows,
+            cc,
+            kconv,
+        );
     }
 
     /// LFM's gated short convolution (`Op::ShortConv`), token-serial: `bcx` is the
@@ -870,6 +938,7 @@ impl<'a> Recorder<'a> {
             ConvKind::Short,
             bcx,
             arena_addr,
+            None,
             state,
             out,
             rows,
@@ -901,6 +970,7 @@ impl<'a> Recorder<'a> {
             ConvKind::Short,
             bcx,
             arena_addr,
+            None,
             state,
             out,
             rows,
@@ -1058,20 +1128,29 @@ impl<'a> Recorder<'a> {
         kind: ConvKind,
         qkv: &dyn Buffer,
         arena_addr: u64,
+        bias: Option<&dyn Buffer>,
         state: &dyn Buffer,
         out: &dyn Buffer,
         rows: usize,
         cc: usize,
         kconv: usize,
     ) {
-        let kern = match kind {
-            ConvKind::Silu => {
+        let kern = match (kind, bias.is_some()) {
+            (ConvKind::Silu, false) => {
                 self.be
                     .kernel("conv1d_silu", crate::kernels::conv1d_silu_spv(), 4, 20)
             }
-            ConvKind::Short => self
-                .be
-                .kernel("shortconv", crate::kernels::shortconv_spv(), 4, 20),
+            (ConvKind::Silu, true) => self.be.kernel(
+                "conv1d_silu_bias",
+                crate::kernels::conv1d_silu_bias_spv(),
+                4,
+                20,
+            ),
+            (ConvKind::Short, _) => {
+                debug_assert!(bias.is_none(), "shortconv does not take a bias");
+                self.be
+                    .kernel("shortconv", crate::kernels::shortconv_spv(), 4, 20)
+            }
         };
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -1079,12 +1158,13 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(kconv as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let b1 = bias.unwrap_or(qkv);
         self.neutral();
         self.dispatch(
             kern,
             &[
                 Self::vkb(qkv),
-                Self::vkb(qkv),
+                Self::vkb(b1),
                 Self::vkb(state),
                 Self::vkb(out),
             ],
@@ -1114,7 +1194,17 @@ impl<'a> Recorder<'a> {
         cc: usize,
         kconv: usize,
     ) {
-        self.conv_batch_at(ConvKind::Silu, qkv, arena_addr, state, out, rows, cc, kconv);
+        self.conv_batch_at(
+            ConvKind::Silu,
+            qkv,
+            arena_addr,
+            None,
+            state,
+            out,
+            rows,
+            cc,
+            kconv,
+        );
     }
 
     /// The two-pass batch conv dispatch [`Self::conv1d_silu_batch_at`] and
@@ -1128,6 +1218,7 @@ impl<'a> Recorder<'a> {
         kind: ConvKind,
         qkv: &dyn Buffer,
         arena_addr: u64,
+        bias: Option<&dyn Buffer>,
         state: &dyn Buffer,
         out: &dyn Buffer,
         rows: usize,
@@ -1141,24 +1232,32 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(kconv as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
-        let k1 = match kind {
-            ConvKind::Silu => self.be.kernel(
+        let k1 = match (kind, bias.is_some()) {
+            (ConvKind::Silu, false) => self.be.kernel(
                 "conv1d_silu_par",
                 crate::kernels::conv1d_silu_par_spv(),
                 4,
                 20,
             ),
-            ConvKind::Short => {
+            (ConvKind::Silu, true) => self.be.kernel(
+                "conv1d_silu_par_bias",
+                crate::kernels::conv1d_silu_par_bias_spv(),
+                4,
+                20,
+            ),
+            (ConvKind::Short, _) => {
+                debug_assert!(bias.is_none(), "shortconv does not take a bias");
                 self.be
                     .kernel("shortconv_par", crate::kernels::shortconv_par_spv(), 4, 20)
             }
         };
+        let b1 = bias.unwrap_or(qkv);
         self.neutral();
         self.dispatch_wide(
             k1,
             &[
                 Self::vkb(qkv),
-                Self::vkb(qkv),
+                Self::vkb(b1),
                 Self::vkb(state),
                 Self::vkb(out),
             ],
@@ -1204,5 +1303,80 @@ impl<'a> Recorder<'a> {
             &push2,
             (((kconv - 1) * cc) as u32).div_ceil(256),
         );
+    }
+
+    /// Mamba-2 scalar-decay selective state-space scan (`mamba2.comp`, `Op::Mamba2`).
+    /// Mutates `state` (`[nh, hd, ds]`) in place and writes `dst` (`[rows, nh, hd]`).
+    /// Selects the pinned-32 0-LDS `mamba2_d128` build when `ds == 128` and `hd` is even,
+    /// otherwise the wave-portable `mamba2` build (register-resident for `ds <= 256`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn mamba2(
+        &self,
+        x: &dyn Buffer,
+        b: &dyn Buffer,
+        c: &dyn Buffer,
+        dt: &dyn Buffer,
+        a: &dyn Buffer,
+        d: &dyn Buffer,
+        dt_bias: &dyn Buffer,
+        state: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: usize,
+        nh: usize,
+        hd: usize,
+        ds: usize,
+        ng: usize,
+    ) -> Result<()> {
+        if rows == 0 {
+            return Ok(());
+        }
+        let total_ch = nh
+            .checked_mul(hd)
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| {
+                be(format!(
+                    "mamba2: n_head ({nh}) * head_dim ({hd}) exceeds u32 workgroup count"
+                ))
+            })?;
+        let mut push = [0u8; 20];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(ds as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(ng as u32).to_ne_bytes());
+        let bufs = [
+            Self::vkb(x),
+            Self::vkb(b),
+            Self::vkb(c),
+            Self::vkb(dt),
+            Self::vkb(a),
+            Self::vkb(d),
+            Self::vkb(dt_bias),
+            Self::vkb(state),
+            Self::vkb(dst),
+        ];
+        let fast_d128 = ds == 128
+            && hd.is_multiple_of(2)
+            && self.be.admits(
+                crate::kernels::mamba2_d128_spv(),
+                crate::spec::Shape::Pinned(32),
+            );
+        if fast_d128 {
+            let k = self
+                .be
+                .kernel_sg("mamba2_d128", crate::kernels::mamba2_d128_spv(), 9, 20, 32);
+            self.neutral();
+            self.dispatch_wide(k, &bufs, 2, &push, total_ch / 2);
+        } else {
+            let k = self
+                .be
+                .kernel_sg("mamba2", crate::kernels::mamba2_spv(), 9, 20, 32);
+            self.neutral();
+            self.dispatch_wide(k, &bufs, 2, &push, total_ch);
+        }
+        Ok(())
     }
 }

@@ -361,7 +361,7 @@ Upstream llama.cpp's `qwen3next.cpp` (792 lines).
 - **Remaining open:** real-file check (`tokenizer.ggml.pre` + EOG verification,
   `infr compare`) and `infr-metal` `grouped_heads` DeltaNet kernel support.
 
-### S7 — `nemotron_h` and `nemotron_h_moe` (NVIDIA Nemotron-H / Nemotron-3) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
+### S7 — `nemotron_h` and `nemotron_h_moe` (NVIDIA Nemotron-H / Nemotron-3) — CPU, Vulkan, and synthetic parity done 2026-12-29, Metal/real-file open
 
 Two upstream llama.cpp builders: `nemotron-h.cpp` (339 lines) and
 `nemotron-h-moe.cpp` (153 lines). Hybrid Mamba2 SSM + Transformer attention,
@@ -407,7 +407,15 @@ with per-layer dense or MoE FFNs and an appended MTP block in the MoE variant.
     `ssm_conv1d.bias`, `ssm_norm.weight`, `attn_output.bias`, `ffn_up.bias`,
     `ffn_down.bias`, `ffn_latent_up`, `ffn_down_shexp`, `exp_probs_b.bias`) move
     logits, `Q8_0` chunked prefill `[5, 3, 2, 1]` matches token-by-token
-    bit-for-bit, and non-CPU loads are refused.
+    bit-for-bit, and Metal/EP loads are refused.
+  - **Vulkan GPU support (2026-12-29,
+    [Plan 61](61-gpu-shaders-for-new-models.md) S7):** added `-DBIAS` to
+    `conv1d_silu.comp` / `conv1d_silu_par.comp`, strided-gate `silu_mul`
+    lowering, `relu_squared.comp` (+ `-DQ8`), ungated ReLU² / LatentMoE
+    `Op::MoeFfn` across small-M, batched, and paged routes, and `mamba2.comp`
+    (`mamba2` + `mamba2_d128`); lifted the Vulkan refusal for `nemotron_h` /
+    `nemotron_h_moe` and verified synthetic Vulkan-vs-CPU prefill + decode
+    parity and decode-replay bit-identity.
 - **Remaining open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre` +
   EOG markers, `infr compare`), CPU golden, and GPU (`infr-vulkan` /
   `infr-metal`) `Op::Mamba2`, `Op::ReluSquared`, conv bias, and latent/ungated

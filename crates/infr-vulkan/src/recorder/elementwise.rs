@@ -733,6 +733,96 @@ impl<'a> Recorder<'a> {
         self.gated_mul("relu2_mul", spv, gate, up, None, y, n, 0, None);
     }
 
+    /// SwiGLU over separate `gate`/`up` buffers with optional per-row `gate_stride` /
+    /// `gate_block_width` (e.g. Mamba-2 `z`-gate sliced out of `ssm_in`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn silu_mul_strided(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        y: &dyn Buffer,
+        n: usize,
+        row_width: usize,
+        gate_stride: usize,
+        gate_block_width: usize,
+        clamp: Option<SwigluClamp>,
+    ) {
+        let (name, spv) = match clamp {
+            Some(SwigluClamp::PostAct(_)) => (
+                "silu_mul_post_clamp",
+                crate::kernels::silu_mul_post_clamp_spv(),
+            ),
+            None | Some(SwigluClamp::PreAct(_)) => ("silu_mul", crate::kernels::silu_mul_spv()),
+        };
+        self.gated_mul_strided(
+            name,
+            spv,
+            gate,
+            up,
+            None,
+            y,
+            n,
+            row_width,
+            gate_stride,
+            row_width,
+            gate_block_width,
+            clamp.map(SwigluClamp::limit),
+        );
+    }
+
+    /// SwiGLU + `quant_q8` over separate `gate`/`up` buffers with optional per-row `gate_stride` /
+    /// `gate_block_width`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn silu_mul_q8_strided(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        n: usize,
+        row_width: usize,
+        gate_stride: usize,
+        gate_block_width: usize,
+        clamp: Option<SwigluClamp>,
+    ) {
+        let (name, spv) = match clamp {
+            Some(SwigluClamp::PostAct(_)) => (
+                "silu_mul_q8_post_clamp",
+                crate::kernels::silu_mul_q8_post_clamp_spv(),
+            ),
+            None | Some(SwigluClamp::PreAct(_)) => {
+                ("silu_mul_q8", crate::kernels::silu_mul_q8_spv())
+            }
+        };
+        self.gated_mul_q8(
+            name,
+            spv,
+            gate,
+            up,
+            None,
+            y,
+            qa,
+            dact,
+            sact,
+            n,
+            0,
+            0,
+            row_width,
+            gate_stride,
+            row_width,
+            gate_block_width,
+            clamp.map(SwigluClamp::limit),
+        );
+    }
+
     /// The dispatch of a contiguous `silu_mul.comp` build `name`.
     #[expect(
         clippy::too_many_arguments,
@@ -750,12 +840,40 @@ impl<'a> Recorder<'a> {
         row_width: usize,
         clamp: Option<f32>,
     ) {
+        self.gated_mul_strided(
+            name, spv, gate, up, weights, y, n, row_width, 0, 0, 0, clamp,
+        );
+    }
+
+    /// The dispatch of a `silu_mul.comp` build `name` with optional gate stride/block width.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the kernel, then one argument per binding and push constant"
+    )]
+    fn gated_mul_strided(
+        &self,
+        name: &'static str,
+        spv: &[u32],
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        weights: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        n: usize,
+        row_width: usize,
+        gate_stride: usize,
+        gate_row_width: usize,
+        gate_block_width: usize,
+        clamp: Option<f32>,
+    ) {
         let k = self
             .be
             .kernel(name, spv, 3 + usize::from(weights.is_some()), 36);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(row_width as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(gate_stride as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(gate_row_width as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(gate_block_width as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());
         push[32..36].copy_from_slice(&clamp.unwrap_or(0.0).to_ne_bytes());
         let groups = (n as u32).div_ceil(64);

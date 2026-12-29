@@ -1129,21 +1129,6 @@ fn squared_relu_moe_graph() -> (Graph, TensorId) {
     (g, gate_exps)
 }
 
-/// No routed-expert kernel computes squared ReLU (BitNet b1.58, the model that needs it, has no
-/// experts), so an `Op::MoeFfn` asking for it is refused by name when it is lowered, rather than
-/// run through another activation's kernel.
-#[test]
-#[ignore = "requires a Vulkan-capable GPU"]
-fn moe_ffn_with_squared_relu_is_refused() {
-    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
-        return; // no GPU — self-skip
-    };
-    refused(
-        run_zeroed(&be_, &squared_relu_moe_graph().0, &[]),
-        "MoeFfn does not implement Activation::ReluSquared",
-    );
-}
-
 /// Install a MoE pager on `be_` that holds `gate`, `n_expert` experts' gate bank, so that a
 /// `MoeFfn` reading it takes the paged route.
 fn page_gate(be_: &VulkanBackend, gate: &dyn Buffer, n_expert: usize) {
@@ -1175,36 +1160,6 @@ fn page_gate(be_: &VulkanBackend, gate: &dyn Buffer, n_expert: usize) {
         n_expert,
     )
     .unwrap();
-}
-
-/// The paged expert path, taken when the `gate_exps` buffer is registered with the pager, refuses
-/// squared ReLU the same way.
-#[test]
-#[ignore = "requires a Vulkan-capable GPU"]
-fn paged_moe_ffn_with_squared_relu_is_refused() {
-    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
-        return; // no GPU — self-skip
-    };
-    let (g, gate_exps) = squared_relu_moe_graph();
-    let bufs = zeroed(&be_, &g, &[]).unwrap();
-    let gate = &bufs.iter().find(|(id, _)| *id == gate_exps).unwrap().1;
-    page_gate(&be_, gate.as_ref(), g.desc(gate_exps).shape[0]);
-    // The resident path refuses with the same words: what makes this run take the paged one is the
-    // pager holding the gate buffer.
-    assert!(
-        be_.moe_pager()
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|pager| pager.is_paged(
-                crate::pager::Role::Gate,
-                crate::pager::buffer_identity(gate.as_ref())
-            ))
-    );
-    refused(
-        execute_bound(&be_, &g, &bufs),
-        "MoeFfn does not implement Activation::ReluSquared",
-    );
 }
 
 /// No clamped squared-ReLU kernel exists, so a `swiglu_clamp` beside it is refused by name, on

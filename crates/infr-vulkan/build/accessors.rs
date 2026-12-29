@@ -466,6 +466,10 @@ const ACCESSORS: &[Accessor] = &[
     profiled("softcap"),
     // SPIR-V for elementwise SiLU `y = x / (1 + exp(-x))` (`silu.comp`, `Op::Silu`).
     profiled("silu"),
+    // SPIR-V for elementwise squared ReLU `y = max(x, 0)^2` (`relu_squared.comp`, `Op::ReluSquared`).
+    profiled("relu_squared"),
+    // SPIR-V for fused squared ReLU + Q8 activation quantizer (`relu_squared.comp -DQ8`).
+    profiled("relu_squared_q8"),
     // SPIR-V for per-layer n-gram hash embedding gate (`ple_gate.comp`, `Op::PleGate`).
     profiled("ple_gate"),
     // PAGED expert-grid variants — the batched-MoE mmq GEMM reading a GpuPager
@@ -655,11 +659,18 @@ const ACCESSORS: &[Accessor] = &[
     // resident build died with `Recorder::conv1d_silu`'s own resident dispatch, its sole consumer).
     // Production entry: [`crate::recorder::Recorder::conv1d_silu`].
     profiled("conv1d_silu"),
+    // Biased `-DBIAS` build of `conv1d_silu.comp` (`Op::Conv1dSilu { bias: Some(_) }`).
+    profiled("conv1d_silu_bias"),
     // BATCH pass 1 of the qwen35 SSM input conv (`conv1d_silu_par.comp`; same STREAMED convention as
     // `conv1d_silu`) — the ONLY weight build (the bound-SSBO resident build died with
     // `Recorder::conv1d_silu_batch`'s own resident dispatch, its sole consumer). Production entry:
     // [`crate::recorder::Recorder::conv1d_silu_batch`].
     profiled("conv1d_silu_par"),
+    // Biased `-DBIAS` build of `conv1d_silu_par.comp` (`Op::Conv1dSilu { bias: Some(_) }`).
+    profiled("conv1d_silu_par_bias"),
+    // Mamba-2 selective scan (`mamba2.comp`, `Op::Mamba2`): general and `d_state == 128` fast build.
+    profiled("mamba2"),
+    profiled("mamba2_d128"),
     // The `-DSHORTCONV` builds of `conv1d_silu.comp`, `conv1d_silu_par.comp` and `conv1d_shift.comp`:
     // LFM's gated short convolution (`Op::ShortConv`), token-serial, batch pass 1 and the batch history
     // rebuild. Production entries: [`crate::recorder::Recorder::shortconv`] and

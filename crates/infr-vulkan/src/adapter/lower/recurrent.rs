@@ -27,28 +27,32 @@ pub(in crate::adapter) fn conv1d_silu(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
     else {
         unreachable!("`lower_op` sends only `Op::Conv1dSilu` here");
     };
-    if bias.is_some() {
-        return Err(be(
-            "vulkan adapter: Op::Conv1dSilu with bias is not yet implemented",
-        ));
-    }
+    let bias_buf = bias.map(r).transpose()?;
     // Batch (rows ≥ kconv-1): all rows·cc outputs in parallel + a history rebuild pass,
     // instead of the token-serial history walk. Decode keeps the sequential kernel.
-    let cv = if *rows as usize >= (*kernel as usize).saturating_sub(1).max(2) {
-        Recorder::conv1d_silu_batch
+    if *rows as usize >= (*kernel as usize).saturating_sub(1).max(2) {
+        rec.conv1d_silu_batch_biased(
+            r(*x)?,
+            r(*weight)?,
+            bias_buf,
+            r(*state)?,
+            r(*dst)?,
+            *rows as usize,
+            *channels as usize,
+            *kernel as usize,
+        );
     } else {
-        Recorder::conv1d_silu
-    };
-    cv(
-        rec,
-        r(*x)?,
-        r(*weight)?,
-        r(*state)?,
-        r(*dst)?,
-        *rows as usize,
-        *channels as usize,
-        *kernel as usize,
-    );
+        rec.conv1d_silu_biased(
+            r(*x)?,
+            r(*weight)?,
+            bias_buf,
+            r(*state)?,
+            r(*dst)?,
+            *rows as usize,
+            *channels as usize,
+            *kernel as usize,
+        );
+    }
     Ok(())
 }
 
@@ -544,4 +548,58 @@ pub(in crate::adapter) fn kda(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Mamba-2 scalar-decay selective state-space scan (`Op::Mamba2`, persistent `state` mutated in
+/// place).
+pub(in crate::adapter) fn mamba2(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx { rec, .. } = cx;
+    let Op::Mamba2 {
+        x,
+        b,
+        c,
+        dt,
+        a,
+        d,
+        dt_bias,
+        state,
+        dst,
+        rows,
+        n_head,
+        head_dim,
+        d_state,
+        n_group,
+    } = op
+    else {
+        unreachable!("`lower_op` sends only `Op::Mamba2` here");
+    };
+    let (rr, nh, hd, ds, ng) = (
+        *rows as usize,
+        *n_head as usize,
+        *head_dim as usize,
+        *d_state as usize,
+        *n_group as usize,
+    );
+    if ng == 0 || nh == 0 || hd == 0 || ds == 0 || !nh.is_multiple_of(ng) {
+        return Err(be(format!(
+            "vulkan adapter: Op::Mamba2 invalid shape (n_head={nh}, head_dim={hd}, d_state={ds}, n_group={ng})"
+        )));
+    }
+    rec.mamba2(
+        r(*x)?,
+        r(*b)?,
+        r(*c)?,
+        r(*dt)?,
+        r(*a)?,
+        r(*d)?,
+        r(*dt_bias)?,
+        r(*state)?,
+        r(*dst)?,
+        rr,
+        nh,
+        hd,
+        ds,
+        ng,
+    )
 }

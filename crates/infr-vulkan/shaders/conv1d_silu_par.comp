@@ -47,6 +47,13 @@ layout(binding = 6) writeonly buffer SBuf { int16_t sact[]; };
 // -DSHORTCONV builds LFM's gated short convolution (`Op::ShortConv`) from this same source: binding
 // 0 is then the `[rows, 3*cc]` in-projection output, read per row as B | C | X; the conv input is
 // B ⊙ X and the output C ⊙ conv, with no activation.
+// -DBIAS adds a per-channel bias (`binding = 1`, `[cc]`) before SiLU (`Op::Conv1dSilu { bias }`).
+#if defined(BIAS) && defined(SHORTCONV)
+#error "BIAS and SHORTCONV are mutually exclusive"
+#endif
+#ifdef BIAS
+layout(binding = 1) readonly buffer BB { float bias[]; };  // [cc]
+#endif
 #ifdef SHORTCONV
 #define CONV_IN(t, ch) (qkv[(t) * 3u * pc.cc + (ch)] * qkv[(t) * 3u * pc.cc + 2u * pc.cc + (ch)])
 #define CONV_OUT(t, ch, acc) (qkv[(t) * 3u * pc.cc + pc.cc + (ch)] * (acc))
@@ -87,6 +94,9 @@ void main() {
             acc += x * WV(ch * pc.kconv + k);
         }
     }
+#ifdef BIAS
+    acc += bias[ch];
+#endif
 #ifdef Q8
     float v = CONV_OUT(t, ch, acc);
     outp[idx] = v;

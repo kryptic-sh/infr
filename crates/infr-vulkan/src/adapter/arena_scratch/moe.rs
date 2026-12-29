@@ -24,6 +24,7 @@ pub(super) fn collect_moe_ffn(
         up_exps,
         down_exps,
         fused_gate_up,
+        ungated,
         ne,
         n_expert,
         n_used,
@@ -37,9 +38,6 @@ pub(super) fn collect_moe_ffn(
     else {
         return;
     };
-    if *act == Activation::ReluSquared {
-        return;
-    }
     let (ne, n_expert, n_used, nff) = (
         *ne as usize,
         *n_expert as usize,
@@ -49,22 +47,29 @@ pub(super) fn collect_moe_ffn(
     let n_expert_local = ep_band.map_or(n_expert, |(_, nl)| nl as usize);
     let rows = graph.desc(*x).numel() / ne.max(1);
     let gu_width = if *fused_gate_up { 2 * nff } else { nff };
+    let primary_gate_exps = if *ungated { *up_exps } else { *gate_exps };
     let (gdt, udt, ddt) = (
-        graph.desc(*gate_exps).dtype,
+        graph.desc(primary_gate_exps).dtype,
         graph.desc(*up_exps).dtype,
         graph.desc(*down_exps).dtype,
     );
     let n_slots = rows * n_used;
+    let single_gu = *fused_gate_up || *ungated;
 
-    if is_paged_moe(*gate_exps) {
+    if is_paged_moe(primary_gate_exps) {
         // Note: `"moe_paged_ids"` is host-visible `BufferUsage::Staging` and intentionally
         // stays in `ScratchPool::fallback` (never placed in the device-local arena).
         b.add_op_local(op_idx, "moe_paged_logits", rows * n_expert * 4);
         b.add_op_local(op_idx, "moe_paged_wts", n_slots * 4);
-        let act_ok = if *fused_gate_up {
-            matches!(act, Activation::Silu | Activation::Gelu)
+        let act_ok = if *ungated {
+            matches!(act, Activation::ReluSquared | Activation::Silu)
+        } else if *fused_gate_up {
+            matches!(
+                act,
+                Activation::Silu | Activation::Gelu | Activation::ReluSquared
+            )
         } else {
-            matches!(act, Activation::Silu)
+            matches!(act, Activation::Silu | Activation::ReluSquared)
         };
         if rows > env.tuning.moe_small_m
             && env.caps.i8_dot
@@ -87,7 +92,7 @@ pub(super) fn collect_moe_ffn(
             b.add_op_local(op_idx, "moe_pgb_qda", npad * (ne / 32) * 2);
             b.add_op_local(op_idx, "moe_pgb_qsa", npad * (ne / 32) * 2);
             b.add_op_local(op_idx, "moe_pgb_ge", npad * gu_width * 4);
-            if !*fused_gate_up {
+            if !single_gu {
                 b.add_op_local(op_idx, "moe_pgb_ue", npad * nff * 4);
             }
             b.add_op_local(op_idx, "moe_pgb_ae", npad * nff * 4);
@@ -97,7 +102,7 @@ pub(super) fn collect_moe_ffn(
             b.add_op_local(op_idx, "moe_pgb_ye", npad * ne * 4);
         } else {
             b.add_op_local(op_idx, "moe_paged_g", n_slots * gu_width * 4);
-            if !*fused_gate_up {
+            if !single_gu {
                 b.add_op_local(op_idx, "moe_paged_u", n_slots * nff * 4);
             }
             b.add_op_local(op_idx, "moe_paged_a", n_slots * nff * 4);
@@ -130,7 +135,7 @@ pub(super) fn collect_moe_ffn(
         b.add_op_local(op_idx, "moe_qda", npad * (ne / 32) * 2);
         b.add_op_local(op_idx, "moe_qsa", npad * (ne / 32) * 2);
         b.add_op_local(op_idx, "moe_ge", npad * gu_width * 4);
-        if !*fused_gate_up {
+        if !single_gu {
             b.add_op_local(op_idx, "moe_ue", npad * nff * 4);
         }
         b.add_op_local(op_idx, "moe_ae", npad * nff * 4);
@@ -141,7 +146,7 @@ pub(super) fn collect_moe_ffn(
         let hi = env.tuning.quant_q8_experts_hi;
         if hi
             && crate::recorder::moe_mmq_hi_ok(gdt)
-            && (*fused_gate_up || crate::recorder::moe_mmq_hi_ok(udt))
+            && (single_gu || crate::recorder::moe_mmq_hi_ok(udt))
         {
             b.add_op_local(op_idx, "moe_qha", npad * (ne / 32) * 8);
         }
@@ -154,6 +159,8 @@ pub(super) fn collect_moe_ffn(
         b.add_op_local(op_idx, "moe_sm_wts", n_slots * 4);
         if *fused_gate_up {
             b.add_op_local(op_idx, "moe_sm_gu", n_slots * 2 * nff * 4);
+        } else if *ungated {
+            b.add_op_local(op_idx, "moe_sm_u", n_slots * nff * 4);
         } else {
             b.add_op_local(op_idx, "moe_sm_g", n_slots * nff * 4);
             b.add_op_local(op_idx, "moe_sm_u", n_slots * nff * 4);
@@ -164,7 +171,7 @@ pub(super) fn collect_moe_ffn(
             rows,
             env.caps,
             env.tuning.moe_int8_experts,
-            *fused_gate_up,
+            single_gu,
             gdt,
             udt,
             ddt,

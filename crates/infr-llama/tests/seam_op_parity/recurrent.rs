@@ -1245,3 +1245,260 @@ fn kda_parity() {
         );
     }
 }
+
+/// Biased `Op::Conv1dSilu { bias: Some(_) }` across token-serial (`rows = 1, 2`) and two-pass
+/// parallel batch (`rows = 16`) routes from a non-zero initial state, verifying both output and
+/// updated conv history against CPU.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn conv1d_silu_bias_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    let (cc, kernel) = (64usize, 4usize);
+    for rows in [1usize, 2, 16] {
+        let mut g = Graph::new();
+        let x = g.input(f32d(rows * cc));
+        let w = g.weight(f32d(cc * kernel));
+        let bias = g.weight(f32d(cc));
+        let state = g.input(f32d((kernel - 1) * cc));
+        let dst = g.output(f32d(rows * cc));
+        g.push(Op::Conv1dSilu {
+            x,
+            weight: w,
+            bias: Some(bias),
+            state,
+            dst,
+            rows: rows as u32,
+            channels: cc as u32,
+            kernel: kernel as u32,
+        });
+        let xi = synth(rows * cc, 201 + rows);
+        let wi = synth(cc * kernel, 202);
+        let bi = synth(cc, 203);
+        let st = synth((kernel - 1) * cc, 204);
+        let go = |be: &dyn Backend| {
+            run_and_read(
+                be,
+                &g,
+                &[(x, &xi), (state, &st)],
+                &[(w, &wi), (bias, &bi)],
+                dst,
+                rows * cc,
+                &[state],
+            )
+        };
+        let (c, cs) = go(&cpu);
+        let (v, vs) = go(&vk);
+        let (out_err, state_err) = (maxerr(&c, &v), maxerr(&cs[0], &vs[0]));
+        println!("Conv1dSilu+bias rows={rows} out_err={out_err:e} state_err={state_err:e}");
+        assert!(
+            out_err < 1e-4,
+            "Conv1dSilu+bias rows={rows} output diverges"
+        );
+        assert!(
+            state_err < 1e-5,
+            "Conv1dSilu+bias rows={rows} state diverges"
+        );
+    }
+}
+
+/// `Op::Mamba2` parity across all kernel tiers:
+/// - `d_state = 8` / `64` (register-resident `mamba2`),
+/// - `d_state = 128` (pinned-32 0-LDS `mamba2_d128`),
+/// - `d_state = 300` (streaming `ds > 256` fallback).
+///
+/// Covers decode (`rows = 1`), multi-row prefill, and multi-step state continuity
+/// (splitting 10 tokens into `6 + 3 + 1` reusing one persistent state buffer).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mamba2_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+
+    for (label, rows, nh, hd, ds, ng) in [
+        ("decode-ds8", 1usize, 4usize, 8usize, 8usize, 2usize),
+        ("prefill-ds8", 11, 4, 8, 8, 2),
+        ("decode-ds64", 1, 8, 16, 64, 2),
+        ("prefill-ds64", 9, 8, 16, 64, 2),
+        ("decode-ds128-fast", 1, 8, 16, 128, 2),
+        ("prefill-ds128-fast", 17, 8, 16, 128, 2),
+        ("prefill-ds300-stream", 5, 4, 4, 300, 2),
+    ] {
+        let mut g = Graph::new();
+        let x = g.input(f32d(rows * nh * hd));
+        let b = g.input(f32d(rows * ng * ds));
+        let c = g.input(f32d(rows * ng * ds));
+        let dt = g.input(f32d(rows * nh));
+        let a = g.weight(f32d(nh));
+        let d = g.weight(f32d(nh));
+        let dt_bias = g.weight(f32d(nh));
+        let state = g.input(f32d(nh * hd * ds));
+        let dst = g.output(f32d(rows * nh * hd));
+        g.push(Op::Mamba2 {
+            x,
+            b,
+            c,
+            dt,
+            a,
+            d,
+            dt_bias,
+            state,
+            dst,
+            rows: rows as u32,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            d_state: ds as u32,
+            n_group: ng as u32,
+        });
+        let xi = synth(rows * nh * hd, 301 + ds);
+        let bi = synth(rows * ng * ds, 302 + ds);
+        let ci = synth(rows * ng * ds, 303 + ds);
+        let dti = synth(rows * nh, 304 + ds);
+        let ai: Vec<f32> = (0..nh).map(|h| -0.6 - 0.1 * h as f32).collect();
+        let di: Vec<f32> = (0..nh).map(|h| 0.35 + 0.15 * h as f32).collect();
+        let dtbi: Vec<f32> = (0..nh).map(|h| -1.2 + 0.5 * h as f32).collect();
+        let sti = synth(nh * hd * ds, 305 + ds);
+        let go = |be: &dyn Backend| {
+            run_and_read(
+                be,
+                &g,
+                &[(x, &xi), (b, &bi), (c, &ci), (dt, &dti), (state, &sti)],
+                &[(a, &ai), (d, &di), (dt_bias, &dtbi)],
+                dst,
+                rows * nh * hd,
+                &[state],
+            )
+        };
+        let (co, cs) = go(&cpu);
+        let (vo, vs) = go(&vk);
+        let (out_err, state_err) = (maxerr(&co, &vo), maxerr(&cs[0], &vs[0]));
+        println!("Mamba2 {label}: out_err={out_err:e} state_err={state_err:e}");
+        assert!(
+            out_err < 1e-4 && state_err < 1e-4,
+            "Mamba2 {label} diverges: out={out_err:e} state={state_err:e}"
+        );
+    }
+
+    // State continuity across chunked prefill + decode (6 + 3 + 1 == 10 tokens) on `mamba2_d128`.
+    let (total, nh, hd, ds, ng) = (10usize, 4usize, 8usize, 128usize, 2usize);
+    let xi = synth(total * nh * hd, 401);
+    let bi = synth(total * ng * ds, 402);
+    let ci = synth(total * ng * ds, 403);
+    let dti = synth(total * nh, 404);
+    let ai: Vec<f32> = (0..nh).map(|h| -0.7 - 0.1 * h as f32).collect();
+    let di: Vec<f32> = (0..nh).map(|h| 0.5 + 0.1 * h as f32).collect();
+    let dtbi: Vec<f32> = (0..nh).map(|h| -0.8 + 0.4 * h as f32).collect();
+    let st0 = synth(nh * hd * ds, 405);
+
+    let run_chunks = |be: &dyn Backend, chunks: &[usize]| -> (Vec<f32>, Vec<f32>) {
+        let sbuf = be
+            .alloc(nh * hd * ds * 4, BufferUsage::Activations)
+            .unwrap();
+        be.upload(sbuf.as_ref(), bytemuck::cast_slice(&st0))
+            .unwrap();
+        let abuf = be.alloc(nh * 4, BufferUsage::Weights).unwrap();
+        be.upload(abuf.as_ref(), bytemuck::cast_slice(&ai)).unwrap();
+        let dbuf = be.alloc(nh * 4, BufferUsage::Weights).unwrap();
+        be.upload(dbuf.as_ref(), bytemuck::cast_slice(&di)).unwrap();
+        let dtbbuf = be.alloc(nh * 4, BufferUsage::Weights).unwrap();
+        be.upload(dtbbuf.as_ref(), bytemuck::cast_slice(&dtbi))
+            .unwrap();
+
+        let mut all_out = Vec::with_capacity(total * nh * hd);
+        let mut off = 0usize;
+        for &r in chunks {
+            let mut g = Graph::new();
+            let x = g.input(f32d(r * nh * hd));
+            let b = g.input(f32d(r * ng * ds));
+            let c = g.input(f32d(r * ng * ds));
+            let dt = g.input(f32d(r * nh));
+            let a = g.weight(f32d(nh));
+            let d = g.weight(f32d(nh));
+            let dt_bias = g.weight(f32d(nh));
+            let state = g.input(f32d(nh * hd * ds));
+            let dst = g.output(f32d(r * nh * hd));
+            g.push(Op::Mamba2 {
+                x,
+                b,
+                c,
+                dt,
+                a,
+                d,
+                dt_bias,
+                state,
+                dst,
+                rows: r as u32,
+                n_head: nh as u32,
+                head_dim: hd as u32,
+                d_state: ds as u32,
+                n_group: ng as u32,
+            });
+            let plan = be.compile(&g).unwrap();
+            let xb = be.alloc(r * nh * hd * 4, BufferUsage::Activations).unwrap();
+            be.upload(
+                xb.as_ref(),
+                bytemuck::cast_slice(&xi[off * nh * hd..(off + r) * nh * hd]),
+            )
+            .unwrap();
+            let bb = be.alloc(r * ng * ds * 4, BufferUsage::Activations).unwrap();
+            be.upload(
+                bb.as_ref(),
+                bytemuck::cast_slice(&bi[off * ng * ds..(off + r) * ng * ds]),
+            )
+            .unwrap();
+            let cb = be.alloc(r * ng * ds * 4, BufferUsage::Activations).unwrap();
+            be.upload(
+                cb.as_ref(),
+                bytemuck::cast_slice(&ci[off * ng * ds..(off + r) * ng * ds]),
+            )
+            .unwrap();
+            let dtb = be.alloc(r * nh * 4, BufferUsage::Activations).unwrap();
+            be.upload(
+                dtb.as_ref(),
+                bytemuck::cast_slice(&dti[off * nh..(off + r) * nh]),
+            )
+            .unwrap();
+            let ob = be.alloc(r * nh * hd * 4, BufferUsage::Readback).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(x, xb.as_ref())
+                .bind(b, bb.as_ref())
+                .bind(c, cb.as_ref())
+                .bind(dt, dtb.as_ref())
+                .bind(a, abuf.as_ref())
+                .bind(d, dbuf.as_ref())
+                .bind(dt_bias, dtbbuf.as_ref())
+                .bind(state, sbuf.as_ref())
+                .bind(dst, ob.as_ref());
+            be.execute(plan.as_ref(), &bind).unwrap();
+            let mut chunk_out = vec![0f32; r * nh * hd];
+            be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut chunk_out))
+                .unwrap();
+            all_out.extend_from_slice(&chunk_out);
+            off += r;
+        }
+        let mut final_st = vec![0f32; nh * hd * ds];
+        be.download(sbuf.as_ref(), bytemuck::cast_slice_mut(&mut final_st))
+            .unwrap();
+        (all_out, final_st)
+    };
+
+    let (whole_out, whole_st) = run_chunks(&vk, &[total]);
+    let (chunk_out, chunk_st) = run_chunks(&vk, &[6, 3, 1]);
+    let (cpu_out, cpu_st) = run_chunks(&cpu, &[total]);
+    assert_eq!(
+        whole_out, chunk_out,
+        "Mamba2 chunked prefill + decode must be bit-identical to whole-batch on Vulkan"
+    );
+    assert_eq!(
+        whole_st, chunk_st,
+        "Mamba2 chunked final state must be bit-identical to whole-batch on Vulkan"
+    );
+    assert!(
+        maxerr(&cpu_out, &chunk_out) < 1e-4 && maxerr(&cpu_st, &chunk_st) < 1e-4,
+        "Mamba2 chunked diverges from CPU"
+    );
+}

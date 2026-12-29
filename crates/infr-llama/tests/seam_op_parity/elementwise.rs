@@ -804,3 +804,64 @@ fn ple_gate_parity() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn relu_squared_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    for n in [1usize, 3, 4, 7, 255, 256, 259, 1024] {
+        let mut xi = synth(n, 141 + n);
+        // Ensure negatives, zero, and positives are all exercised.
+        if n >= 3 {
+            xi[0] = -2.5;
+            xi[1] = 0.0;
+            xi[2] = 3.25;
+        }
+        let mut g = Graph::new();
+        let x = g.input(f32d(n));
+        let dst = g.output(f32d(n));
+        g.push(Op::ReluSquared {
+            x,
+            dst,
+            n: n as u32,
+        });
+        let c = run(&cpu, &g, &[(x, &xi)], &[], dst, n);
+        let v = run(&vk, &g, &[(x, &xi)], &[], dst, n);
+        let err = maxerr(&c, &v);
+        println!("ReluSquared n={n} max_err={err:e}");
+        assert!(err < 1e-6, "ReluSquared n={n} diverges: {err}");
+
+        // In-place safety (dst == x on an internal buffer).
+        let mut gi = Graph::new();
+        let ix = gi.input(f32d(n));
+        let mid = gi.internal(f32d(n));
+        let idst = gi.output(f32d(n));
+        gi.push(Op::Copy {
+            src: ix,
+            src_off: 0,
+            dst: mid,
+            dst_off: 0,
+            n: n as u32,
+        });
+        gi.push(Op::ReluSquared {
+            x: mid,
+            dst: mid,
+            n: n as u32,
+        });
+        gi.push(Op::Copy {
+            src: mid,
+            src_off: 0,
+            dst: idst,
+            dst_off: 0,
+            n: n as u32,
+        });
+        let vi = run(&vk, &gi, &[(ix, &xi)], &[], idst, n);
+        assert_eq!(
+            v, vi,
+            "ReluSquared n={n} in-place must be bit-identical to out-of-place"
+        );
+    }
+}

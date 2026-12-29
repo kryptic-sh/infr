@@ -190,3 +190,14 @@ pub(in crate::adapter) fn silu(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     rec.silu(r(*x)?, r(*dst)?, *n);
     Ok(())
 }
+
+/// Elementwise squared ReLU activation `y = max(x, 0)^2` (in-place safe).
+pub(in crate::adapter) fn relu_squared(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx { rec, .. } = cx;
+    let Op::ReluSquared { x, dst, n } = op else {
+        unreachable!("`lower_op` sends only `Op::ReluSquared` here");
+    };
+    rec.relu_squared(r(*x)?, r(*dst)?, *n);
+    Ok(())
+}

@@ -1,0 +1,254 @@
+#version 460
+// Mamba-2 scalar-decay selective state-space scan (`Op::Mamba2`), single-body `#ifdef` shader
+// covering both decode (`rows == 1`, replay-eligible) and multi-row prefill (`rows >= 1`).
+//
+// Formula (mirrors `crates/infr-cpu/src/exec/recurrent.rs`'s `mamba2_scan`):
+//   g = h / (nh / ng)
+//   for t in 0..rows:
+//     dt_sp = softplus(dt[t, h] + dt_bias[h])
+//     da    = exp(dt_sp * a[h])
+//     for i1 in 0..hd:
+//       x_val = x[t, h, i1]
+//       x_dt  = x_val * dt_sp
+//       sum   = 0
+//       for i0 in 0..ds:
+//         s = state[h, i1, i0] * da + b[t, g, i0] * x_dt
+//         sum += s * c[t, g, i0]
+//         state[h, i1, i0] = s
+//       dst[t, h, i1] = sum + x_val * d[h]
+//
+// Two builds sharing one push-constant and descriptor layout:
+// - Default (`mamba2`): `local_size_x = 64` (wave-width portable via `wave64.glsl`), one workgroup
+//   per `(h, i1)` via `dispatch_wide`. For `ds <= 256` the entire state row stays register-resident
+//   across all `rows` tokens (single load before the token loop, single store after); for `ds > 256`
+//   it streams coalesced 64-lane tiles through `state`. Subgroup-first reduction with a tiny
+//   `shared float part[8]` cross-subgroup merge.
+// - `-DFAST128` (`mamba2_d128`): pinned 32-lane single-subgroup workgroup (`Shape::Pinned(32)`),
+//   ZERO LDS, ZERO barriers, `ds == 128` (`RPL = 4` elements/lane), `NCOL = 2` adjacent `i1`
+//   channels per subgroup so `b` and `c` loads amortize 2x and all inner loops fully unroll.
+//   Requires `ds == 128` and `hd % NCOL == 0`.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_control_flow_attributes : require
+#include "wave64.glsl"
+
+#ifdef FAST128
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#define DS_FIXED 128u
+#define RPL 4u
+#ifndef NCOL
+#define NCOL 2u
+#endif
+#else
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+// 64 invocations / min subgroup width 8 = at most 8 subgroups per workgroup.
+shared float part[8];
+#endif
+
+layout(push_constant) uniform PC {
+    uint rows;
+    uint nh;
+    uint hd;
+    uint ds;
+    uint ng;
+} pc;
+
+layout(binding = 0) readonly buffer XB { float x[]; };        // [rows, nh, hd]
+layout(binding = 1) readonly buffer BB { float b[]; };        // [rows, ng, ds]
+layout(binding = 2) readonly buffer CB { float c[]; };        // [rows, ng, ds]
+layout(binding = 3) readonly buffer DTB { float dt[]; };      // [rows, nh]
+layout(binding = 4) readonly buffer AB { float a[]; };        // [nh]
+layout(binding = 5) readonly buffer DB { float d[]; };        // [nh]
+layout(binding = 6) readonly buffer DTBB { float dt_bias[]; }; // [nh]
+layout(binding = 7) buffer SB { float state[]; };             // [nh, hd, ds] in/out
+layout(binding = 8) writeonly buffer OB { float dst[]; };     // [rows, nh, hd]
+
+void main() {
+    uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint lane = gl_LocalInvocationID.x;
+    uint group_size = pc.nh / pc.ng;
+
+#ifdef FAST128
+    uint nblk = pc.hd / NCOL;
+    if (wg >= pc.nh * nblk) {
+        return;
+    }
+    uint h = wg / nblk;
+    uint i1_0 = (wg % nblk) * NCOL;
+    uint g = h / group_size;
+    float a_h = a[h];
+    float d_h = d[h];
+    float dtb_h = dt_bias[h];
+    uint sbase = (h * pc.hd + i1_0) * DS_FIXED;
+
+    // Load NCOL adjacent state rows into registers once for the entire token scan.
+    float s[NCOL][RPL];
+    [[unroll]] for (uint ch = 0u; ch < NCOL; ch++) {
+        uint row_s = sbase + ch * DS_FIXED;
+        [[unroll]] for (uint r = 0u; r < RPL; r++) {
+            s[ch][r] = state[row_s + r * 32u + lane];
+        }
+    }
+
+    for (uint tk = 0u; tk < pc.rows; tk++) {
+        float z = dt[tk * pc.nh + h] + dtb_h;
+        float dt_sp = max(z, 0.0) + log(1.0 + exp(-abs(z)));
+        float da = exp(dt_sp * a_h);
+
+        uint bc_base = (tk * pc.ng + g) * DS_FIXED;
+        float br[RPL], cr[RPL];
+        [[unroll]] for (uint r = 0u; r < RPL; r++) {
+            uint i0 = r * 32u + lane;
+            br[r] = b[bc_base + i0];
+            cr[r] = c[bc_base + i0];
+        }
+
+        uint x_base = (tk * pc.nh + h) * pc.hd + i1_0;
+        [[unroll]] for (uint ch = 0u; ch < NCOL; ch++) {
+            float x_val = x[x_base + ch];
+            float x_dt = x_val * dt_sp;
+            float acc = 0.0;
+            [[unroll]] for (uint r = 0u; r < RPL; r++) {
+                float sv = s[ch][r] * da + br[r] * x_dt;
+                s[ch][r] = sv;
+                acc += sv * cr[r];
+            }
+            float y = subgroupAdd(acc) + x_val * d_h;
+            if (lane == ch) {
+                dst[x_base + ch] = y;
+            }
+        }
+    }
+
+    // Store updated state rows back once after the token scan.
+    [[unroll]] for (uint ch = 0u; ch < NCOL; ch++) {
+        uint row_s = sbase + ch * DS_FIXED;
+        [[unroll]] for (uint r = 0u; r < RPL; r++) {
+            state[row_s + r * 32u + lane] = s[ch][r];
+        }
+    }
+#else
+    if (wg >= pc.nh * pc.hd) {
+        return;
+    }
+    uint h = wg / pc.hd;
+    uint i1 = wg % pc.hd;
+    uint g = h / group_size;
+    float a_h = a[h];
+    float d_h = d[h];
+    float dtb_h = dt_bias[h];
+    uint sbase = (h * pc.hd + i1) * pc.ds;
+
+    if (pc.ds <= 256u) {
+        // Register-resident state row across all `rows` tokens (up to 4 elements per lane).
+        float s0 = (lane < pc.ds) ? state[sbase + lane] : 0.0;
+        float s1 = (lane + 64u < pc.ds) ? state[sbase + lane + 64u] : 0.0;
+        float s2 = (lane + 128u < pc.ds) ? state[sbase + lane + 128u] : 0.0;
+        float s3 = (lane + 192u < pc.ds) ? state[sbase + lane + 192u] : 0.0;
+
+        for (uint tk = 0u; tk < pc.rows; tk++) {
+            float z = dt[tk * pc.nh + h] + dtb_h;
+            float dt_sp = max(z, 0.0) + log(1.0 + exp(-abs(z)));
+            float da = exp(dt_sp * a_h);
+            uint x_idx = (tk * pc.nh + h) * pc.hd + i1;
+            float x_val = x[x_idx];
+            float x_dt = x_val * dt_sp;
+            uint bc_base = (tk * pc.ng + g) * pc.ds;
+
+            float acc = 0.0;
+            if (lane < pc.ds) {
+                s0 = s0 * da + b[bc_base + lane] * x_dt;
+                acc += s0 * c[bc_base + lane];
+            }
+            if (lane + 64u < pc.ds) {
+                uint i0 = lane + 64u;
+                s1 = s1 * da + b[bc_base + i0] * x_dt;
+                acc += s1 * c[bc_base + i0];
+            }
+            if (lane + 128u < pc.ds) {
+                uint i0 = lane + 128u;
+                s2 = s2 * da + b[bc_base + i0] * x_dt;
+                acc += s2 * c[bc_base + i0];
+            }
+            if (lane + 192u < pc.ds) {
+                uint i0 = lane + 192u;
+                s3 = s3 * da + b[bc_base + i0] * x_dt;
+                acc += s3 * c[bc_base + i0];
+            }
+
+            float sg = subgroupAdd(acc);
+            uint nsg = gl_NumSubgroups;
+            if (nsg == 1u) {
+                if (lane == 0u) {
+                    dst[x_idx] = sg + x_val * d_h;
+                }
+            } else {
+                if (gl_SubgroupInvocationID == 0u) {
+                    part[gl_SubgroupID] = sg;
+                }
+                barrier();
+                if (lane == 0u) {
+                    float total = 0.0;
+                    for (uint s = 0u; s < nsg; s++) {
+                        total += part[s];
+                    }
+                    dst[x_idx] = total + x_val * d_h;
+                }
+                barrier();
+            }
+        }
+
+        if (lane < pc.ds) {
+            state[sbase + lane] = s0;
+        }
+        if (lane + 64u < pc.ds) {
+            state[sbase + lane + 64u] = s1;
+        }
+        if (lane + 128u < pc.ds) {
+            state[sbase + lane + 128u] = s2;
+        }
+        if (lane + 192u < pc.ds) {
+            state[sbase + lane + 192u] = s3;
+        }
+    } else {
+        // General streaming path for ds > 256.
+        for (uint tk = 0u; tk < pc.rows; tk++) {
+            float z = dt[tk * pc.nh + h] + dtb_h;
+            float dt_sp = max(z, 0.0) + log(1.0 + exp(-abs(z)));
+            float da = exp(dt_sp * a_h);
+            uint x_idx = (tk * pc.nh + h) * pc.hd + i1;
+            float x_val = x[x_idx];
+            float x_dt = x_val * dt_sp;
+            uint bc_base = (tk * pc.ng + g) * pc.ds;
+
+            float acc = 0.0;
+            for (uint i0 = lane; i0 < pc.ds; i0 += 64u) {
+                float sv = state[sbase + i0] * da + b[bc_base + i0] * x_dt;
+                state[sbase + i0] = sv;
+                acc += sv * c[bc_base + i0];
+            }
+
+            float sg = subgroupAdd(acc);
+            uint nsg = gl_NumSubgroups;
+            if (nsg == 1u) {
+                if (lane == 0u) {
+                    dst[x_idx] = sg + x_val * d_h;
+                }
+            } else {
+                if (gl_SubgroupInvocationID == 0u) {
+                    part[gl_SubgroupID] = sg;
+                }
+                barrier();
+                if (lane == 0u) {
+                    float total = 0.0;
+                    for (uint s = 0u; s < nsg; s++) {
+                        total += part[s];
+                    }
+                    dst[x_idx] = total + x_val * d_h;
+                }
+                barrier();
+            }
+        }
+    }
+#endif
+}

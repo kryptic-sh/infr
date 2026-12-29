@@ -676,17 +676,129 @@ fn synthetic_nemotron_h_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_nemotron_h_refuses_non_cpu_backends() {
-    for (tag, model) in [
-        ("nh-dense-refuse", nemotron_h_dense_model(DType::F32)),
-        ("nh-moe-refuse", nemotron_h_moe_model(DType::F32, true)),
+#[ignore = "requires a Vulkan GPU"]
+fn synthetic_nemotron_h_vulkan_matches_cpu() {
+    if infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()).is_none() {
+        return;
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    let prof_ops = std::env::var("INFR_PROF_OPS").is_ok_and(|v| v != "0" && !v.is_empty());
+    for (tag, model, kv, bound, is_quant) in [
+        (
+            "nh-dense-f32-vk",
+            nemotron_h_dense_model(DType::F32),
+            "f16",
+            5.0e-3f32,
+            false,
+        ),
+        (
+            "nh-dense-q8-vk",
+            nemotron_h_dense_model(DType::Q8_0),
+            "f16",
+            6.0e-2f32,
+            true,
+        ),
+        (
+            "nh-moe-latent-f32-vk",
+            nemotron_h_moe_model(DType::F32, true),
+            "f16",
+            5.0e-3f32,
+            false,
+        ),
+        (
+            "nh-moe-latent-q8-vk",
+            nemotron_h_moe_model(DType::Q8_0, true),
+            "f16",
+            5.0e-3f32,
+            true,
+        ),
+        (
+            "nh-moe-unlatent-q8-vk",
+            nemotron_h_moe_model(DType::Q8_0, false),
+            "f16",
+            5.0e-3f32,
+            true,
+        ),
     ] {
         let tmp = TempGguf::write(tag, &model);
-        let loaded = load(&tmp, ORACLE_KV).expect("nemotron_h model loads");
-        let err = loaded
-            .prefill_logits_vulkan(LONG_PROMPT)
-            .expect_err("nemotron_h on Vulkan must be refused while CPU-only");
-        assert!(err.to_string().contains("CPU only"), "{err}");
+        let loaded = load(&tmp, kv).expect("nemotron_h model loads");
+        if !is_quant {
+            for prompt in PROMPTS {
+                let cpu_p = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let vk_p = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&cpu_p, &vk_p);
+                println!(
+                    "{tag} prefill ({} tok): max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "{tag} prefill ({} tok) diverges on Vulkan: {err:e} (bound {bound:e})",
+                    prompt.len()
+                );
+            }
+        }
+        // Multi-step decode parity (prefill + 4 teacher-forced decode steps) via `forced_logits`.
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                    if is_quant {
+                        c.kernels.vulkan.tune.pin("mmv_mrow.enabled", "false");
+                        c.kernels.vulkan.tune.pin("gemm.mmq", "false");
+                        c.kernels.vulkan.tune.pin("moe.int8_experts", "false");
+                    }
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
+            assert!(
+                rel < bound,
+                "{tag} prefill+{}-decode rel diff on Vulkan: {rel:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
     }
 }
 

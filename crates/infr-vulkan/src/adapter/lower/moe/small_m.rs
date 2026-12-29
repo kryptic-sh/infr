@@ -129,6 +129,7 @@ pub(super) fn small_m_ffn(
         residual,
         down_scale,
         fused_gate_up,
+        ungated,
         weight_before,
         scale,
         act,
@@ -140,6 +141,7 @@ pub(super) fn small_m_ffn(
         udt,
         ddt,
         ne,
+        r_ne,
         n_expert,
         n_used,
         nff,
@@ -198,13 +200,14 @@ pub(super) fn small_m_ffn(
     let ids = sm_buf(pool, be_, no_pool, "moe_sm_ids", n_slots)?;
     let wts = sm_buf(pool, be_, no_pool, "moe_sm_wts", n_slots)?;
     // Fused: one [n_slots, 2*nff] gate|up buffer (gate half first, up half second per row —
-    // `Op::GatedActFused`'s convention); split: separate [n_slots, nff] gate/up buffers.
+    // `Op::GatedActFused`'s convention); ungated: only [n_slots, nff] up buffer; split: separate
+    // [n_slots, nff] gate/up buffers.
     let gubuf = if fused_gate_up {
         Some(sm_buf(pool, be_, no_pool, "moe_sm_gu", n_slots * 2 * nff)?)
     } else {
         None
     };
-    let gbuf = if fused_gate_up {
+    let gbuf = if fused_gate_up || ungated {
         None
     } else {
         Some(sm_buf(pool, be_, no_pool, "moe_sm_g", n_slots * nff)?)
@@ -223,7 +226,7 @@ pub(super) fn small_m_ffn(
         rows,
         be_.caps(),
         be_.tuning().moe_int8_experts,
-        fused_gate_up,
+        fused_gate_up || ungated,
         gdt,
         udt,
         ddt,
@@ -262,7 +265,7 @@ pub(super) fn small_m_ffn(
     } else {
         None
     };
-    let fuse_act_q8 = down_q8.is_some() && fuses_act_q8(act, false, n_slots, nff);
+    let fuse_act_q8 = down_q8.is_some() && fuses_act_q8(act, ungated, false, n_slots, nff);
     // All `sm_buf` allocations are done — from here `pool` is only indexed immutably (via
     // `SmB::get`), so multiple pooled buffers can be resolved at once (the batched arm's
     // `pool[&k]` discipline).
@@ -276,13 +279,13 @@ pub(super) fn small_m_ffn(
     let rw = r(router)?;
     rec.op_part(Part::Router);
     if native_dense_supported(rdt) {
-        rec.linear_native(rdt, rw, 0, rxb, logits.get(pool), rows, ne, n_expert);
+        rec.linear_native(rdt, rw, 0, rxb, logits.get(pool), rows, r_ne, n_expert);
     } else if matches!(rdt, infr_core::DType::F32) {
         // qwen3moe ships the router (ffn_gate_inp) as F32 — the f16 GEMV would read its
         // bytes as f16 garbage and route to arbitrary experts.
-        rec.linear_f32(rw, rxb, logits.get(pool), rows, ne, n_expert);
+        rec.linear_f32(rw, rxb, logits.get(pool), rows, r_ne, n_expert);
     } else {
-        rec.linear(rw, rxb, logits.get(pool), rows, ne, n_expert);
+        rec.linear(rw, rxb, logits.get(pool), rows, r_ne, n_expert);
     }
     rec.op_part(Part::ExpertsGateUp);
     // Top-`n_used` per token (gating-dependent weighting), weights pre-scaled by `scale`.
@@ -497,6 +500,7 @@ fn small_m_gate_up(
         aliases,
         gate_exps,
         up_exps,
+        ungated,
         weight_before,
         act,
         swiglu_clamp,
@@ -547,7 +551,62 @@ fn small_m_gate_up(
             nff,
         )
     };
-    if let Some(gubuf) = &gubuf {
+    if ungated {
+        // Ungated per-role expert GEMV: ONE `up_exps` projection followed by unary activation.
+        let ubuf = ubuf
+            .as_ref()
+            .expect("ungated small-m pooled the up buffer above");
+        if let Some((qa, qda, qsa)) = gu_q8
+            && small_m_int8_dtype_ok(udt)
+        {
+            rec.linear_mmv_id_multi(
+                udt,
+                r(up_exps)?,
+                qa.get(pool),
+                qda.get(pool),
+                qsa.get(pool),
+                ids.get(pool),
+                n_used,
+                stride,
+                false,
+                ubuf.get(pool),
+                ne,
+                nff,
+                rows,
+            );
+        } else {
+            rec.linear_native_id_multi(
+                udt,
+                r(up_exps)?,
+                ids.get(pool),
+                n_used,
+                stride,
+                xb,
+                false,
+                ubuf.get(pool),
+                ne,
+                nff,
+                rows,
+            );
+        }
+        if weight_before {
+            rec.moe_weight_scale(ubuf.get(pool), wts.get(pool), n_slots, nff);
+        }
+        match (act, down_q8) {
+            (Activation::ReluSquared, Some((dqa, dda, dsa))) => {
+                rec.relu_squared_q8(ubuf.get(pool), abuf.get(pool), dqa, dda, dsa, n_act)
+            }
+            (Activation::ReluSquared, None) => {
+                rec.relu_squared(ubuf.get(pool), abuf.get(pool), n_act as u32)
+            }
+            (Activation::Silu, None) => rec.silu(ubuf.get(pool), abuf.get(pool), n_act as u32),
+            (act, _) => {
+                return Err(be(format!(
+                    "vulkan adapter: ungated small-m MoeFfn does not implement {act:?}"
+                )));
+            }
+        }
+    } else if let Some(gubuf) = &gubuf {
         // Fused per-role expert GEMV: ONE dispatch over all rows' [ne, 2*nff] expert slices.
         if let Some((qa, qda, qsa)) = gu_q8
             && small_m_int8_dtype_ok(gdt)
@@ -655,7 +714,7 @@ fn small_m_gate_up(
             }
             (Activation::SwigluOai, _) => swiglu_oai(GateUp::Fused(gubuf.get(pool)))?,
             (Activation::ReluSquared, _) => {
-                return Err(be(super::MOE_RELU_SQUARED_REFUSAL));
+                rec.relu2_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff)
             }
             (Activation::Situ { .. }, _) => {
                 return Err(be("vulkan adapter: small-m MoeFfn Situ unsupported"));
@@ -831,7 +890,7 @@ fn small_m_gate_up(
                 swiglu_oai(GateUp::Split(gbuf.get(pool), ubuf.get(pool)))?
             }
             (Activation::ReluSquared, _) => {
-                return Err(be(super::MOE_RELU_SQUARED_REFUSAL));
+                rec.relu2_mul(gbuf.get(pool), ubuf.get(pool), abuf.get(pool), n_act)
             }
             (Activation::Situ { .. }, _) => {
                 return Err(be("vulkan adapter: small-m MoeFfn Situ unsupported"));

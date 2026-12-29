@@ -36,36 +36,62 @@ fn small_m_int8_roles_are_q4k_only_above_one_row() {
         );
     }
     for act in [Activation::Silu, Activation::Gelu] {
-        assert!(crate::adapter::lower::moe::fuses_act_q8(act, false, 8, 256));
-        assert!(crate::adapter::lower::moe::fuses_act_q8(act, false, 8, 256));
+        assert!(crate::adapter::lower::moe::fuses_act_q8(
+            act, false, false, 8, 256
+        ));
     }
+    assert!(crate::adapter::lower::moe::fuses_act_q8(
+        Activation::ReluSquared,
+        true,
+        false,
+        8,
+        256
+    ));
 }
 
 /// The batched MoE activation→Q8 fusion predicate: only the plain down quantizer (`down_hi`
 /// false) with a 32-aligned FFN width fuses, and only for activations that have a `-DQ8` build
-/// (SiLU or GELU, split or fused) — never Sigmoid, ReluSquared or an unaligned width.
+/// (gated SiLU / GELU / SwigluOai, or ungated ReluSquared) — never Sigmoid, gated ReluSquared,
+/// or an unaligned width.
 #[test]
 fn batched_moe_act_q8_fusion_requires_plain_down_and_a_q8_activation() {
     use crate::adapter::lower::moe::fuses_act_q8;
     // Split SiLU: fused only when plain down, 32-aligned nff, and `n_pairs * nff` fits u32.
-    assert!(fuses_act_q8(Activation::Silu, false, 16, 256));
-    assert!(!fuses_act_q8(Activation::Silu, true, 16, 256));
-    assert!(!fuses_act_q8(Activation::Silu, false, 16, 48));
-    assert!(!fuses_act_q8(Activation::Silu, false, 16, 0));
+    assert!(fuses_act_q8(Activation::Silu, false, false, 16, 256));
+    assert!(!fuses_act_q8(Activation::Silu, false, true, 16, 256));
+    assert!(!fuses_act_q8(Activation::Silu, false, false, 16, 48));
+    assert!(!fuses_act_q8(Activation::Silu, false, false, 16, 0));
     // Fused gate_up: SiLU and GELU both have fused `-DQ8` builds; GELU split has one too now.
-    assert!(fuses_act_q8(Activation::Silu, false, 16, 32));
-    assert!(fuses_act_q8(Activation::Gelu, false, 16, 32));
-    assert!(!fuses_act_q8(Activation::Gelu, true, 16, 32));
-    assert!(fuses_act_q8(Activation::Gelu, false, 16, 256));
-    assert!(!fuses_act_q8(Activation::Gelu, true, 16, 256));
-    // No `-DQ8` build for the other activations.
-    assert!(!fuses_act_q8(Activation::Sigmoid, false, 16, 256));
-    assert!(!fuses_act_q8(Activation::ReluSquared, false, 16, 256));
+    assert!(fuses_act_q8(Activation::Silu, false, false, 16, 32));
+    assert!(fuses_act_q8(Activation::Gelu, false, false, 16, 32));
+    assert!(!fuses_act_q8(Activation::Gelu, false, true, 16, 32));
+    assert!(fuses_act_q8(Activation::Gelu, false, false, 16, 256));
+    assert!(!fuses_act_q8(Activation::Gelu, false, true, 16, 256));
+    // Ungated ReluSquared fuses via `relu_squared_q8`; gated ReluSquared and Sigmoid do not.
+    assert!(fuses_act_q8(Activation::ReluSquared, true, false, 16, 256));
+    assert!(!fuses_act_q8(Activation::ReluSquared, true, true, 16, 256));
+    assert!(!fuses_act_q8(Activation::ReluSquared, true, false, 16, 48));
+    assert!(!fuses_act_q8(Activation::Silu, true, false, 16, 256));
+    assert!(!fuses_act_q8(Activation::Sigmoid, false, false, 16, 256));
+    assert!(!fuses_act_q8(
+        Activation::ReluSquared,
+        false,
+        false,
+        16,
+        256
+    ));
     // `n_pairs * nff` overflowing `usize` or `u32` is rejected: the fused kernel's push
     // constant is a u32.
-    assert!(!fuses_act_q8(Activation::Silu, false, usize::MAX, 32));
     assert!(!fuses_act_q8(
         Activation::Silu,
+        false,
+        false,
+        usize::MAX,
+        32
+    ));
+    assert!(!fuses_act_q8(
+        Activation::Silu,
+        false,
         false,
         (u32::MAX as usize / 32) + 1,
         32

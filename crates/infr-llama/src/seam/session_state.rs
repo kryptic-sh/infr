@@ -244,6 +244,10 @@ pub struct SeamKv {
     /// the OTHER slot holds the value to read as that call's self-conditioning input, already
     /// GPU-resident from the call that wrote it).
     pub(super) sc_ping_write: usize,
+    /// Whether `sc_ping[1 - sc_ping_write]` holds the immediately preceding denoise step's valid
+    /// output. Cleared when `sc_ping` is allocated, when the slot is reset/rewound, and at the
+    /// start of every denoise step before execution; set only at the flip after a step succeeds.
+    pub(super) sc_ping_valid: bool,
     /// The entropy-bound sampler's plan, built by the first denoise call that asks for the reduced
     /// outcome and rebuilt only when the canvas length changes. `None` forever on Metal/CPU.
     pub(super) eb_plan: Option<super::sc::EbPlan>,
@@ -320,6 +324,7 @@ impl SeamKv {
     pub(crate) fn reset_tokens(&mut self) {
         self.cached.clear();
         self.written_end = 0;
+        self.sc_ping_valid = false;
         invalidate_delta(&mut self.mtp_delta_ckpt);
     }
 
@@ -373,6 +378,7 @@ impl SeamKv {
     pub(crate) fn reset(&mut self) {
         self.cached.clear();
         self.written_end = 0;
+        self.sc_ping_valid = false;
         invalidate_delta(&mut self.mtp_delta_ckpt);
     }
 
@@ -390,6 +396,7 @@ impl SeamKv {
         );
         self.cached.truncate(depth);
         self.written_end = self.written_end.min(depth);
+        self.sc_ping_valid = false;
         invalidate_delta(&mut self.mtp_delta_ckpt);
     }
 
@@ -632,6 +639,7 @@ impl SeamKv {
             // lazily on this slot's first Vulkan denoise call, exactly like `denoise_cache`.
             sc_ping: None,
             sc_ping_write: 0,
+            sc_ping_valid: false,
             sc_temp_inv_buf: None,
             eb_plan: None,
             mtp_delta_ckpt: None,

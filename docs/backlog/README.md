@@ -148,7 +148,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [A recorded decode replay keeps its segmentation after the dispatch cap ratchets](decode-replay-frozen-cap.md)
 - [Deep-context performance: the model matrix is only partly measured](deep-context-model-matrix.md)
 - [DeepSeek attention has one subgroup tier now; the occupancy arm is still missing](deepseek-mla-occupancy-arm.md)
-- [Denoise may self-condition on stale logits after a failed step](denoise-seed-stale.md)
 - [Device-limit refusals are tested through overrides, not on such a device](device-limit-overrides-only.md)
 - [Dispatch-seam questions that were never measured](dispatch-seam-unknowns.md)
 - [Dma-buf sharing across Vulkan drivers: what is left](dmabuf-cross-driver.md)

@@ -124,6 +124,8 @@ enum Refuse {
     TempInvAlloc,
     /// The upload that seeds the ping pair.
     SeedUpload,
+    /// The graph execution itself (mid-step failure after `prepare_sc_ping`).
+    Execute,
 }
 
 /// The CPU backend under Vulkan's name, so the denoise keeps its logits in the ping pair and
@@ -178,6 +180,9 @@ impl Backend for FailingCpu {
         self.cpu.compile(graph)
     }
     fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> infr_core::Result<()> {
+        if self.refuses(Refuse::Execute) {
+            return Err(infr_core::Error::Backend("refused".into()));
+        }
         self.executed
             .lock()
             .unwrap()
@@ -349,6 +354,10 @@ fn the_next_step_is_unharmed_by_a_refused(call: Refuse, tag: &str) {
     let kv = slot.state.as_ref().expect("the prefilled slot");
     assert!(kv.sc_ping.is_none(), "the slot kept a ping pair");
     assert!(
+        !kv.sc_ping_valid,
+        "the slot marked an unallocated ping pair valid"
+    );
+    assert!(
         kv.sc_temp_inv_buf.is_none(),
         "the slot kept a `temp_inv` buffer"
     );
@@ -365,6 +374,118 @@ fn a_failed_temp_inv_allocation_leaves_the_denoise_slot_as_it_was() {
 #[test]
 fn a_failed_seed_upload_leaves_the_denoise_slot_as_it_was() {
     the_next_step_is_unharmed_by_a_refused(Refuse::SeedUpload, "denoise-seed");
+}
+
+/// A failed step leaves `sc_ping_valid` clear so a subsequent `ScLogits::Kept(&[])` cannot
+/// silently read zeroed or stale ping logits, while full-length kept logits re-seed and
+/// `ScLogits::Supplied` works cleanly and restores validity on success.
+#[test]
+fn a_failed_step_clears_ping_validity_and_refuses_empty_kept_logits() {
+    let (g, cfg) = open_synthetic("denoise-stale-ping-after-fail", &diffusion_gguf());
+    let seed = previous_logits();
+    let expected_seeded = Slot::new(&g, &cfg)
+        .self_conditioned_step()
+        .expect("reference seeded step");
+
+    // 1. First step (`Off`) allocates `sc_ping` and fails in `execute`: `sc_ping_valid` must
+    // remain `false`, so `Kept(&[])` errors instead of reading zeros, and `Kept(&seed)` re-seeds.
+    let mut slot = Slot::new(&g, &cfg);
+    *slot.be.refuse.lock().unwrap() = Some(Refuse::Execute);
+    canvas_step_with(ScLogits::Off, TEMP_INV, None, |job| {
+        slot.forward(&[], 0, job)
+    })
+    .expect_err("the refused step 0");
+    {
+        let kv = slot.state.as_ref().expect("slot initialized");
+        assert!(kv.sc_ping.is_some(), "ping pair was allocated");
+        assert!(!kv.sc_ping_valid, "failed step 0 must not mark ping valid");
+    }
+    let err = canvas_step_with(ScLogits::Kept(&[]), TEMP_INV, None, |job| {
+        slot.forward(&[], 0, job)
+    })
+    .expect_err("Kept(&[]) after failed step 0 must be rejected");
+    assert!(err.to_string().contains("seed logits"), "{err:#}");
+
+    let reseeded = canvas_step_with(ScLogits::Kept(&seed), TEMP_INV, None, |job| {
+        slot.forward(&[], 0, job)
+    })
+    .expect("full-length Kept(&seed) after failed step 0 must re-seed");
+    assert_eq!(bits(&reseeded), bits(&expected_seeded));
+    assert!(
+        slot.state.as_ref().expect("slot").sc_ping_valid,
+        "successful step must mark ping valid"
+    );
+
+    // 2. After a valid step, a failed `Kept(&[])` step clears `sc_ping_valid` before execution,
+    // so the next `Kept(&[])` errors instead of reading the older step's stale logits.
+    *slot.be.refuse.lock().unwrap() = Some(Refuse::Execute);
+    canvas_step_with(ScLogits::Kept(&[]), TEMP_INV, None, |job| {
+        slot.forward(&[], 0, job)
+    })
+    .expect_err("the refused step 1");
+    assert!(
+        !slot.state.as_ref().expect("slot").sc_ping_valid,
+        "failed step 1 must clear sc_ping_valid"
+    );
+    let err = canvas_step_with(ScLogits::Kept(&[]), TEMP_INV, None, |job| {
+        slot.forward(&[], 0, job)
+    })
+    .expect_err("Kept(&[]) after failed step 1 must be rejected");
+    assert!(err.to_string().contains("seed logits"), "{err:#}");
+
+    // 3. `ScLogits::Supplied` works cleanly when `sc_ping_valid` is clear, and on success sets
+    // `sc_ping_valid` so the following `Kept(&[])` matches an unhindered `Supplied` -> `Kept`.
+    let mut ref_slot = Slot::new(&g, &cfg);
+    let ref_supplied = canvas_step_with(ScLogits::Supplied(&seed), TEMP_INV, None, |job| {
+        ref_slot.forward(&[], 0, job)
+    })
+    .expect("reference supplied step");
+    let ref_kept = canvas_step_with(ScLogits::Kept(&[]), TEMP_INV, None, |job| {
+        ref_slot.forward(&[], 0, job)
+    })
+    .expect("reference kept step after supplied");
+
+    let got_supplied = canvas_step_with(ScLogits::Supplied(&seed), TEMP_INV, None, |job| {
+        slot.forward(&[], 0, job)
+    })
+    .expect("Supplied after failed step must work");
+    assert_eq!(bits(&got_supplied), bits(&ref_supplied));
+    assert!(slot.state.as_ref().expect("slot").sc_ping_valid);
+    let got_kept = canvas_step_with(ScLogits::Kept(&[]), TEMP_INV, None, |job| {
+        slot.forward(&[], 0, job)
+    })
+    .expect("Kept(&[]) after successful Supplied");
+    assert_eq!(bits(&got_kept), bits(&ref_kept));
+
+    // 4. Starting a non-SC step (`Off`) that fails also clears `sc_ping_valid`.
+    *slot.be.refuse.lock().unwrap() = Some(Refuse::Execute);
+    canvas_step_with(ScLogits::Off, TEMP_INV, None, |job| {
+        slot.forward(&[], 0, job)
+    })
+    .expect_err("the refused Off step");
+    assert!(
+        !slot.state.as_ref().expect("slot").sc_ping_valid,
+        "failed Off step must clear sc_ping_valid"
+    );
+    canvas_step_with(ScLogits::Kept(&[]), TEMP_INV, None, |job| {
+        slot.forward(&[], 0, job)
+    })
+    .expect_err("Kept(&[]) after failed Off step must be rejected");
+
+    // 5. Resetting the slot clears `sc_ping_valid`.
+    let _ = canvas_step_with(ScLogits::Off, TEMP_INV, None, |job| {
+        slot.forward(&[], 0, job)
+    })
+    .expect("valid Off step before reset");
+    assert!(slot.state.as_ref().expect("slot").sc_ping_valid);
+    slot.state.as_mut().expect("slot").reset();
+    assert!(!slot.state.as_ref().expect("slot").sc_ping_valid);
+    slot.forward(&[3, 1, 4, 1, 5], 1, ForwardJob::default())
+        .expect("re-prefill after reset");
+    canvas_step_with(ScLogits::Kept(&[]), TEMP_INV, None, |job| {
+        slot.forward(&[], 0, job)
+    })
+    .expect_err("Kept(&[]) after slot reset must be rejected");
 }
 
 /// DiffusionGemma's router input is one pre-scaled `RmsNorm` (no `Scale` + `MulVec`), and its

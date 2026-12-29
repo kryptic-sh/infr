@@ -263,6 +263,7 @@ pub(super) fn init_session(
         sc_embt: None,
         sc_ping: None,
         sc_ping_write: 0,
+        sc_ping_valid: false,
         sc_temp_inv_buf: None,
         eb_plan: None,
         mtp_delta_ckpt: None,

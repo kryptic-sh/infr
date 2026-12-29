@@ -723,6 +723,7 @@ pub fn generate_dense_backend_bound(
         sc_embt,
         sc_ping,
         sc_ping_write,
+        sc_ping_valid,
         sc_temp_inv_buf,
         eb_plan,
         mtp_delta_ckpt,
@@ -785,6 +786,7 @@ pub fn generate_dense_backend_bound(
     {
         cached.clear();
         *written_end = 0;
+        *sc_ping_valid = false;
         crate::seam::weights::invalidate_delta(mtp_delta_ckpt);
     }
     let start = settle_start(SlotStartCtx {
@@ -805,6 +807,9 @@ pub fn generate_dense_backend_bound(
         written_end: &mut *written_end,
         mtp_delta_ckpt: &mut *mtp_delta_ckpt,
     })?;
+    if denoise_req.is_none() && start < denoise_p {
+        *sc_ping_valid = false;
+    }
 
     let Sampling {
         sampler,
@@ -912,6 +917,7 @@ pub fn generate_dense_backend_bound(
             sc_embt,
             sc_ping,
             sc_ping_write,
+            sc_ping_valid,
             sc_temp_inv_buf,
             eb_plan,
             build: &build,

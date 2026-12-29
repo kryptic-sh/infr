@@ -35,6 +35,7 @@ pub(super) struct DenoiseCtx<'a, 'r, 't> {
     pub(super) sc_embt: &'a mut Option<std::sync::Arc<dyn Buffer>>,
     pub(super) sc_ping: &'a mut Option<[Box<dyn Buffer>; 2]>,
     pub(super) sc_ping_write: &'a mut usize,
+    pub(super) sc_ping_valid: &'a mut bool,
     pub(super) sc_temp_inv_buf: &'a mut Option<Box<dyn Buffer>>,
     pub(super) eb_plan: &'a mut Option<EbPlan>,
     pub(super) build: &'a BuildCx<'a>,
@@ -47,6 +48,10 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
             "canvas denoise forward: diffusion-gemma models only"
         ));
     }
+    // Clear the ping-read validity flag before any validation or execution so a failed step (or
+    // a non-SC step that later fails) never leaves stale logits marked valid for a subsequent
+    // `ScLogits::Kept` call.
+    let was_valid = std::mem::replace(cx.sc_ping_valid, false);
     // Per-step timing, gated on INFR_PROF_STAGES=1 (stderr, one line/step). On Vulkan and Metal
     // the SC math runs in the graph, so `sc` reports only the host prep and `exec` includes it.
     let time_diffusion = cx.ec.prof.stages;
@@ -68,7 +73,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     let _phase = DenoisePhase::enter(cx.be);
     let mode = sc_mode(cx.be, cx.req.sc_logits.is_on());
     let (plan_sc, use_ping, dyn_sc) = (mode.plan_sc(), mode.use_ping(), mode.dyn_sc());
-    prepare_sc_ping(&mut cx, mode, cc)?;
+    prepare_sc_ping(&mut cx, mode, cc, was_valid)?;
 
     let t_sc0 = std::time::Instant::now();
     let CanvasInputs {
@@ -106,6 +111,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
         sc_embt,
         sc_ping,
         sc_ping_write,
+        sc_ping_valid,
         sc_temp_inv_buf,
         eb_plan,
         ..
@@ -251,6 +257,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     // GPU-resident (see `sc_ping`'s doc).
     if use_ping {
         *sc_ping_write = 1 - *sc_ping_write;
+        *sc_ping_valid = true;
     }
     if time_diffusion {
         tracing::info!(
@@ -376,9 +383,17 @@ fn sc_mode(be: &dyn Backend, sc: bool) -> ScMode {
 }
 
 /// Make the ping pair and the `temp_inv` buffer ready for a `cc`-row canvas, where this call
-/// uses them.
-fn prepare_sc_ping(cx: &mut DenoiseCtx<'_, '_, '_>, mode: ScMode, cc: usize) -> AResult<()> {
-    let use_ping = mode.use_ping();
+/// uses them. `was_valid` records whether the read half of `sc_ping` held the immediately
+/// preceding step's valid output on entry (before this step cleared `sc_ping_valid`).
+fn prepare_sc_ping(
+    cx: &mut DenoiseCtx<'_, '_, '_>,
+    mode: ScMode,
+    cc: usize,
+    was_valid: bool,
+) -> AResult<()> {
+    if !mode.use_ping() {
+        return Ok(());
+    }
     let DenoiseCtx { be, c, ref req, .. } = *cx;
     let (sc_ping, sc_ping_write) = (&mut *cx.sc_ping, &*cx.sc_ping_write);
     let sc_temp_inv_buf = &mut *cx.sc_temp_inv_buf;
@@ -386,8 +401,7 @@ fn prepare_sc_ping(cx: &mut DenoiseCtx<'_, '_, '_>, mode: ScMode, cc: usize) -> 
     // A canvas whose length changed has no previous step to self-condition on: the pair
     // holds the old canvas's logits, in the old canvas's layout. Supplied logits overwrite the
     // read slot after reallocation, so they do not depend on the old pair.
-    if use_ping
-        && matches!(req.sc_logits, ScLogits::Kept(_))
+    if matches!(req.sc_logits, ScLogits::Kept(_))
         && sc_ping
             .as_ref()
             .is_some_and(|p| p[0].len_bytes() != ping_bytes)
@@ -397,35 +411,55 @@ fn prepare_sc_ping(cx: &mut DenoiseCtx<'_, '_, '_>, mode: ScMode, cc: usize) -> 
              previous step's logits"
         ));
     }
-    if use_ping {
-        // The slot takes the pair and the `temp_inv` buffer only once both and the seed are
-        // made: a slot holding some of them would skip the rest on its next call.
-        crate::seam::sc::ensure_sc_ping(be, sc_ping, ping_bytes, |pair| {
-            let temp_inv = match sc_temp_inv_buf {
-                Some(_) => None,
-                None => Some(
-                    be.alloc(4, BufferUsage::Staging)
-                        .map_err(|e| anyhow!("{e}"))?,
-                ),
-            };
-            if let ScLogits::Kept(seed) = req.sc_logits {
-                // Defensive seed: this is the FIRST denoise call ever on this slot and it
-                // ALREADY wants self-conditioning, so the ping slot we're about to read from is
-                // freshly zero-initialized, not real data. Every actual caller
-                // (`diffusion_generate`'s `denoise_block`) resets `sc_logits` to `Off` at the
-                // start of every block, so production traffic never takes this branch past the
-                // very first call ever — seed it once from the host slice the caller gave us so
-                // a hypothetical caller that DOESN'T reset stays correct too. (`ScLogits::Supplied`
-                // uploads into `ping[read_idx]` on every call in `denoise_forward`.)
-                let read_idx = 1 - *sc_ping_write;
-                be.upload(pair[read_idx].as_ref(), bytemuck::cast_slice(seed))
-                    .map_err(|e| anyhow!("{e}"))?;
+    // When `sc_ping` does not hold the previous step's valid output (first call ever, after a
+    // failed step, or after a slot reset), `ScLogits::Kept` must carry full-length logits to
+    // seed from rather than silently reading zeros or stale logits. `ScLogits::Supplied` always
+    // uploads its own reference logits in `denoise_forward` and does not depend on `was_valid`.
+    let need_seed = match req.sc_logits {
+        ScLogits::Kept(seed) if !was_valid => {
+            if seed.len() != cc * c.vocab {
+                return Err(anyhow!(
+                    "denoise: self-conditioning with kept logits requires a valid previous step \
+                     or full-length seed logits (got {} != {cc}*{})",
+                    seed.len(),
+                    c.vocab
+                ));
             }
-            if temp_inv.is_some() {
-                *sc_temp_inv_buf = temp_inv;
-            }
-            Ok(())
-        })?;
+            Some(seed)
+        }
+        _ => None,
+    };
+    let mut seeded = false;
+    // The slot takes the pair and the `temp_inv` buffer only once both and the initial seed are
+    // made: a slot holding some of them would skip the rest on its next call.
+    crate::seam::sc::ensure_sc_ping(be, sc_ping, ping_bytes, |pair| {
+        let temp_inv = match sc_temp_inv_buf {
+            Some(_) => None,
+            None => Some(
+                be.alloc(4, BufferUsage::Staging)
+                    .map_err(|e| anyhow!("{e}"))?,
+            ),
+        };
+        if let Some(seed) = need_seed {
+            let read_idx = 1 - *sc_ping_write;
+            be.upload(pair[read_idx].as_ref(), bytemuck::cast_slice(seed))
+                .map_err(|e| anyhow!("{e}"))?;
+            seeded = true;
+        }
+        if temp_inv.is_some() {
+            *sc_temp_inv_buf = temp_inv;
+        }
+        Ok(())
+    })?;
+    if let Some(seed) = need_seed
+        && !seeded
+    {
+        // `sc_ping` already existed (so `ensure_sc_ping` kept it) while `was_valid` was false:
+        // seed the read slot explicitly so we never read zeros or stale logits from a failed step.
+        let ping = sc_ping.as_ref().expect("ensured present above");
+        let read_idx = 1 - *sc_ping_write;
+        be.upload(ping[read_idx].as_ref(), bytemuck::cast_slice(seed))
+            .map_err(|e| anyhow!("{e}"))?;
     }
     Ok(())
 }

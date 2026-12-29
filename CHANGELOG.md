@@ -61,6 +61,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `gemma3n` shaders and Google Gemma 3n GPU support** — added
+  coalesced `vec4` Vulkan shaders for `Op::GaussianTopk`, `Op::MatchMagnitude`,
+  and `Op::AltupPredict` (with `wave64` subgroup reductions, in-place
+  `controlBarrier` safety, register-cached `n_altup == 4` fast path, and
+  bit-identical record-once decode replay), lifted the `gemma3n` Vulkan load
+  refusal (keeping Metal and expert-parallel refused), and verified
+  `seam_op_parity` and synthetic 12L/25L Vulkan-vs-CPU parity.
 - **Vulkan `Op::Xielu` shaders and Swiss AI `apertus` GPU support** — added
   single-body `xielu.comp` (`xielu` and fused `-DQ8` `xielu_q8` with
   record-once decode replay and zero standalone `quant_q8` after `xielu`),

@@ -55,6 +55,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **BailingMoe3 (`bailingmoe3`) on CPU** — added CPU reference support for
+  hybrid KDA recurrent layers (full-rank `ssm_f_a`/`ssm_g_a`, `kda.safe_gate`,
+  negative `kda.gate_lower_bound`) interleaved with NORM-RoPE / M-RoPE absorbed
+  MLA layers (optional `q_lora_rank`, head-wise `attn_gate`), dense lead +
+  routed MoE (`exp_probs_b.bias`) + ungated shared expert, optional tied
+  `output.weight`, and skipped NextN blocks, verified against `llama.cpp`
+  (`<= 9.18e-6`); non-CPU backends are explicitly refused pending GPU
+  verification.
 - **JetBrains Mellum (`mellum`) on CPU** — added CPU reference support for
   `mellum` (per-head pre-RoPE Q/K RMSNorm + full-head NEOX RoPE, optional
   `dense_first = false` SWA with `rope.freq_base_swa`, fused/split QKV with

@@ -300,6 +300,14 @@ fn cases(n: usize) -> Vec<Case> {
             libm,
         ),
         case(
+            "expm1 (-20..0)",
+            lin(n, -20.0, 0.0),
+            vec![],
+            unary(math::expm1),
+            unary(f32::exp_m1),
+            libm,
+        ),
+        case(
             "ln (1e-6..4)",
             lin(n, 1e-6, 4.0),
             vec![],

@@ -55,6 +55,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Op::Silu`, `Op::PleGate`, and hyper-connection shaders** — added
+  coalesced `vec4` / subgroup-reduced Vulkan shaders (`silu`, `ple_gate` across
+  all `(copysign, hc_scale, valid)` flags, `hyper_pre_gated`,
+  `hyper_post_indep`, `hyper_post_gated`, and `hyper_mix_indep`) with
+  `dispatch_wide` 2-D grid splitting and bit-identical decode replay, verified
+  against CPU (`<= 2.38e-7`).
 - **Vulkan grouped-head `Op::DeltaNet` shaders and `qwen3next` GPU support** —
   added `-DGROUPED_HEADS` (`h / (nv / nk)`) variants across all 10 Vulkan
   DeltaNet tiers (`deltanet`, `deltanet_decode`, `deltanet_chunked`,

@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::Op::Xielu` added** for Swiss AI `apertus` (softplus-parameterized
+  xIELU activation using deterministic `infr_core::math::expm1`); Vulkan and
+  Metal explicitly refuse `Op::Xielu` until GPU shaders land.
 - **`infr_core::Activation::Situ` and `infr_core::Op::AttnRes` added** for
   Moonshot `kimi-k3` / `kimi-k31` (gated SiTU activation and cross-layer
   residual attention); Vulkan and Metal explicitly refuse both until GPU
@@ -55,6 +58,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Swiss AI Apertus (`apertus`) on CPU** — added `Op::Xielu` and CPU reference
+  support for `apertus` (scalar or per-layer `xielu.{alpha_n,alpha_p,beta,eps}`,
+  per-head pre-RoPE Q/K RMSNorm + full-head NEOX RoPE, optional
+  `rope_freqs.weight`, fused/split QKV with optional Q/K/V and `attn_output`
+  biases, ungated xIELU FFN, and required `output.weight`), verified against
+  `llama.cpp` (`<= 5.96e-7`); non-CPU backends are explicitly refused pending
+  Stage 2 GPU shaders.
 - **RedNote Dots3Note (`dots3note`) on CPU** — added CPU reference support for
   absorbed MLA with per-layer SWA MLA geometry (`kv_lora_rank_swa`,
   `key_length_mla_swa`, `value_length_mla_swa`, `rope.freq_base_swa`),

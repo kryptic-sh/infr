@@ -762,6 +762,8 @@ fn pre_types_split_and_merge_like_the_reference() {
         &["HelloWorld", " it", "'s"],
         &["3", "333", " x"],
     ];
+    // Zonos3 SuperBPE: no split on whitespace or single punctuation/marks; digits in threes.
+    const ZONOS3: Chunks = [&["e\u{301}x"], &["HelloWorld it's"], &["333", "3", " x"]];
     // (names, probe chunks, ids of "2024", ids of "abc"), by what llama.cpp does with them.
     let expected: &[Row] = &[
         (
@@ -816,6 +818,7 @@ fn pre_types_split_and_merge_like_the_reference() {
         (&["command-r", "mellum2"], COMMAND_R, &SINGLES, &MERGED),
         (&["tiny_aya", "cohere2moe"], TINY_AYA, &SINGLES, &MERGED),
         (&["afmoe"], AFMOE, &SINGLES, &MERGED),
+        (&["zonos3"], ZONOS3, &TRIPLES, &MERGED),
         (&["minicpm5"], LLAMA3, &TRIPLES, &IGNORED),
         (
             &["bailingmoe", "bailingmoe2", "llada-moe"],

@@ -1536,3 +1536,197 @@ fn gemma3n_ops_cpu_parity() {
         }
     }
 }
+
+/// Vulkan-vs-CPU op parity for `Op::GaussianTopk`, `Op::MatchMagnitude`, and `Op::AltupPredict`
+/// (`gemma3n`), covering aligned and tail dimensions, in-place aliasing, and `n_altup == 4` vs
+/// general `n_altup`.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn gemma3n_ops_vulkan_parity() {
+    let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+
+    // Op::GaussianTopk: out-of-place and in-place, aligned and tail dims (incl. > 256).
+    for (rows, dim, std_mul, in_place) in [
+        (3usize, 12usize, 1.644_853_4f32, false),
+        (2, 13, 1.644_853_4, true),
+        (4, 300, 1.281_551_6, true),
+        (2, 301, 0.0, false),
+    ] {
+        let gx = synth(rows * dim, 51 + dim);
+        let mut g = Graph::new();
+        let x = g.input(f32d(rows * dim));
+        let dst = if in_place {
+            let tmp = g.internal(f32d(rows * dim));
+            let out = g.output(f32d(rows * dim));
+            g.push(Op::Copy {
+                src: x,
+                src_off: 0,
+                dst: tmp,
+                dst_off: 0,
+                n: (rows * dim) as u32,
+            });
+            g.push(Op::GaussianTopk {
+                x: tmp,
+                dst: tmp,
+                rows: rows as u32,
+                dim: dim as u32,
+                std_mul,
+            });
+            g.push(Op::Copy {
+                src: tmp,
+                src_off: 0,
+                dst: out,
+                dst_off: 0,
+                n: (rows * dim) as u32,
+            });
+            out
+        } else {
+            let out = g.output(f32d(rows * dim));
+            g.push(Op::GaussianTopk {
+                x,
+                dst: out,
+                rows: rows as u32,
+                dim: dim as u32,
+                std_mul,
+            });
+            out
+        };
+        let want = run(&cpu, &g, &[(x, &gx)], &[], dst, rows * dim);
+        let got = run(&vk, &g, &[(x, &gx)], &[], dst, rows * dim);
+        let err = maxerr(&want, &got);
+        println!("GaussianTopk({rows}x{dim} in_place={in_place}): vk-vs-cpu max_err={err:e}");
+        assert!(
+            err < 1e-5,
+            "GaussianTopk({rows}x{dim} in_place={in_place}) diverges: {err:e}"
+        );
+    }
+
+    // Op::MatchMagnitude: out-of-place and in-place, aligned and tail dims.
+    for (rows, dim, in_place) in [
+        (3usize, 12usize, false),
+        (2, 13, true),
+        (4, 256, true),
+        (2, 259, false),
+    ] {
+        let mx = synth(rows * dim, 61 + dim);
+        let mt = synth(rows * dim, 71 + dim);
+        let mut g = Graph::new();
+        let x = g.input(f32d(rows * dim));
+        let target = g.input(f32d(rows * dim));
+        let dst = if in_place {
+            let tmp = g.internal(f32d(rows * dim));
+            let out = g.output(f32d(rows * dim));
+            g.push(Op::Copy {
+                src: x,
+                src_off: 0,
+                dst: tmp,
+                dst_off: 0,
+                n: (rows * dim) as u32,
+            });
+            g.push(Op::MatchMagnitude {
+                x: tmp,
+                target,
+                dst: tmp,
+                rows: rows as u32,
+                dim: dim as u32,
+            });
+            g.push(Op::Copy {
+                src: tmp,
+                src_off: 0,
+                dst: out,
+                dst_off: 0,
+                n: (rows * dim) as u32,
+            });
+            out
+        } else {
+            let out = g.output(f32d(rows * dim));
+            g.push(Op::MatchMagnitude {
+                x,
+                target,
+                dst: out,
+                rows: rows as u32,
+                dim: dim as u32,
+            });
+            out
+        };
+        let want = run(&cpu, &g, &[(x, &mx), (target, &mt)], &[], dst, rows * dim);
+        let got = run(&vk, &g, &[(x, &mx), (target, &mt)], &[], dst, rows * dim);
+        let err = maxerr(&want, &got);
+        println!("MatchMagnitude({rows}x{dim} in_place={in_place}): vk-vs-cpu max_err={err:e}");
+        assert!(
+            err < 1e-5,
+            "MatchMagnitude({rows}x{dim} in_place={in_place}) diverges: {err:e}"
+        );
+    }
+
+    // Op::AltupPredict: fast path n_altup == 4 (aligned, tail, in-place) + general n_altup == 3.
+    for (rows, na, ne, in_place) in [
+        (3usize, 4usize, 64usize, false),
+        (2, 4, 13, false),
+        (2, 4, 64, true),
+        (2, 4, 13, true),
+        (3, 3, 10, false),
+    ] {
+        let ax = synth(rows * na * ne, 81 + ne + na);
+        let ac = synth(rows * na * na, 91 + ne + na);
+        let mut g = Graph::new();
+        let x = g.input(f32d(rows * na * ne));
+        let coefs = g.input(f32d(rows * na * na));
+        let dst = if in_place {
+            let tmp = g.internal(f32d(rows * na * ne));
+            let out = g.output(f32d(rows * na * ne));
+            g.push(Op::Copy {
+                src: x,
+                src_off: 0,
+                dst: tmp,
+                dst_off: 0,
+                n: (rows * na * ne) as u32,
+            });
+            g.push(Op::AltupPredict {
+                x: tmp,
+                coefs,
+                dst: tmp,
+                rows: rows as u32,
+                n_altup: na as u32,
+                n_embd: ne as u32,
+            });
+            g.push(Op::Copy {
+                src: tmp,
+                src_off: 0,
+                dst: out,
+                dst_off: 0,
+                n: (rows * na * ne) as u32,
+            });
+            out
+        } else {
+            let out = g.output(f32d(rows * na * ne));
+            g.push(Op::AltupPredict {
+                x,
+                coefs,
+                dst: out,
+                rows: rows as u32,
+                n_altup: na as u32,
+                n_embd: ne as u32,
+            });
+            out
+        };
+        let want = run(
+            &cpu,
+            &g,
+            &[(x, &ax), (coefs, &ac)],
+            &[],
+            dst,
+            rows * na * ne,
+        );
+        let got = run(&vk, &g, &[(x, &ax), (coefs, &ac)], &[], dst, rows * na * ne);
+        let err = maxerr(&want, &got);
+        println!("AltupPredict({rows}x{na}x{ne} in_place={in_place}): vk-vs-cpu max_err={err:e}");
+        assert!(
+            err < 1e-5,
+            "AltupPredict({rows}x{na}x{ne} in_place={in_place}) diverges: {err:e}"
+        );
+    }
+}

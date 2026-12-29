@@ -39,13 +39,14 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// Vulkan, and EP and is refused on Metal; `deepseek41`, `qwen4exp`, `qwen3next`,
 /// `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `minimax-m3`,
 /// `glm5-next`, `nemotron_h` / `nemotron_h_moe`, `lfm2` / `lfm2moe`, `falcon-h1`,
-/// `granitehybrid`, `plamo2`, and `apertus` run on CPU and Vulkan and are refused on Metal and EP;
-/// `cohere2` / `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`, `dots3note`, `minicpm5_moe`,
-/// `afmoe`, `mellum`, and `gemma3n` run on CPU only and are refused on Vulkan, Metal, and EP).
+/// `granitehybrid`, `plamo2`, `apertus`, and `gemma3n` run on CPU and Vulkan and are refused on
+/// Metal and EP; `cohere2` / `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`, `dots3note`,
+/// `minicpm5_moe`, `afmoe`, and `mellum` run on CPU only and are refused on Vulkan, Metal, and
+/// EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
-    if c.gemma3n && be_name != "cpu" {
+    if c.gemma3n && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            "arch={} on the {be_name} backend is not yet implemented (CPU and Vulkan only)",
             crate::arch::GEMMA3N
         ));
     }
@@ -785,18 +786,19 @@ mod tests {
     }
 
     #[test]
-    fn gemma3n_allows_cpu_and_refuses_vulkan_metal_and_ep() {
+    fn gemma3n_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
         let cfg = Config {
             gemma3n: true,
             ..Config::default()
         };
         assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        for be in ["vulkan", "metal", "expert_parallel"] {
+        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
+        for be in ["metal", "expert_parallel"] {
             let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("non-CPU backend must refuse gemma3n")
+                .expect_err("metal/EP backend must refuse gemma3n")
                 .to_string();
             assert!(
-                err.contains("gemma3n") && err.contains("CPU only"),
+                err.contains("gemma3n") && err.contains("CPU and Vulkan only"),
                 "gemma3n on {be}: {err}"
             );
         }

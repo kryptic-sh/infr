@@ -264,3 +264,35 @@ pub(in crate::adapter) fn xielu(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     rec.xielu(x_buf, dst_buf, *n, *alpha_n, *alpha_p, *beta, *eps);
     Ok(())
 }
+
+/// Per-row Gaussian top-k activation sparsity (`Op::GaussianTopk`, in-place safe).
+pub(in crate::adapter) fn gaussian_topk(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx { graph, rec, .. } = cx;
+    let Op::GaussianTopk {
+        x,
+        dst,
+        rows,
+        dim,
+        std_mul,
+    } = *op
+    else {
+        unreachable!("`lower_op` sends only `Op::GaussianTopk` here");
+    };
+    if dim < 2 || !std_mul.is_finite() {
+        return Err(be(format!(
+            "vulkan Op::GaussianTopk: dim ({dim}) must be >= 2 and std_mul ({std_mul}) must be finite"
+        )));
+    }
+    let total = (rows as usize).checked_mul(dim as usize).ok_or_else(|| {
+        be(format!(
+            "vulkan Op::GaussianTopk: shape overflow ({rows} x {dim})"
+        ))
+    })?;
+    if graph.desc(x).numel() < total || graph.desc(dst).numel() < total {
+        return Err(be(format!(
+            "vulkan Op::GaussianTopk: operand buffer too small for {rows}x{dim}"
+        )));
+    }
+    rec.gaussian_topk(r(x)?, r(dst)?, rows, dim, std_mul)
+}

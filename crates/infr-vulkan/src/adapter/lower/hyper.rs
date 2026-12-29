@@ -211,3 +211,81 @@ pub(in crate::adapter) fn attn_res(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         eps,
     )
 }
+
+pub(in crate::adapter) fn match_magnitude(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx { graph, rec, .. } = cx;
+    let Op::MatchMagnitude {
+        x,
+        target,
+        dst,
+        rows,
+        dim,
+    } = *op
+    else {
+        unreachable!("`lower_op` sends only `Op::MatchMagnitude` here");
+    };
+    if dim < 1 {
+        return Err(be("vulkan Op::MatchMagnitude: dim must be >= 1"));
+    }
+    let total = (rows as usize).checked_mul(dim as usize).ok_or_else(|| {
+        be(format!(
+            "vulkan Op::MatchMagnitude: shape overflow ({rows} x {dim})"
+        ))
+    })?;
+    if graph.desc(x).numel() < total
+        || graph.desc(target).numel() < total
+        || graph.desc(dst).numel() < total
+    {
+        return Err(be(format!(
+            "vulkan Op::MatchMagnitude: operand buffer too small for {rows}x{dim}"
+        )));
+    }
+    rec.match_magnitude(r(x)?, r(target)?, r(dst)?, rows, dim)
+}
+
+pub(in crate::adapter) fn altup_predict(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx { graph, rec, .. } = cx;
+    let Op::AltupPredict {
+        x,
+        coefs,
+        dst,
+        rows,
+        n_altup,
+        n_embd,
+    } = *op
+    else {
+        unreachable!("`lower_op` sends only `Op::AltupPredict` here");
+    };
+    if n_altup < 1 || n_embd < 1 {
+        return Err(be(format!(
+            "vulkan Op::AltupPredict: n_altup ({n_altup}) and n_embd ({n_embd}) must be >= 1"
+        )));
+    }
+    if x == dst && n_altup != 4 {
+        return Err(be(format!(
+            "vulkan Op::AltupPredict: in-place dst == x is only supported for n_altup == 4 (got {n_altup})"
+        )));
+    }
+    let (rows_n, na, ne) = (rows as usize, n_altup as usize, n_embd as usize);
+    let na2 = na
+        .checked_mul(na)
+        .ok_or_else(|| be("vulkan Op::AltupPredict: n_altup^2 overflow"))?;
+    let need_x = rows_n
+        .checked_mul(na)
+        .and_then(|rn| rn.checked_mul(ne))
+        .ok_or_else(|| be("vulkan Op::AltupPredict: x size overflow"))?;
+    let need_c = rows_n
+        .checked_mul(na2)
+        .ok_or_else(|| be("vulkan Op::AltupPredict: coefs size overflow"))?;
+    if graph.desc(x).numel() < need_x
+        || graph.desc(coefs).numel() < need_c
+        || graph.desc(dst).numel() < need_x
+    {
+        return Err(be(format!(
+            "vulkan Op::AltupPredict: operand buffer too small for {rows}x{n_altup}x{n_embd}"
+        )));
+    }
+    rec.altup_predict(r(x)?, r(coefs)?, r(dst)?, rows, n_altup, n_embd)
+}

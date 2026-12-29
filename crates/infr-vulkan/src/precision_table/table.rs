@@ -150,7 +150,10 @@ pub static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
+            Stem::Exact("altup_predict"),
             Stem::Exact("attn_res"),
+            Stem::Exact("gaussian_topk"),
+            Stem::Exact("match_magnitude"),
             Stem::Exact("ple_gate"),
             Stem::Exact("relu_squared"),
             Stem::Exact("silu"),

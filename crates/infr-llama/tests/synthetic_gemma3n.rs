@@ -3,7 +3,7 @@
 //! `Op::MatchMagnitude`), LAUREL low-rank residual, per-layer embeddings (`n_embd_per_layer =
 //! 256`), `Op::GaussianTopk` FFN sparsity on the leading 10 layers, SWA pattern 5 + dual-RoPE,
 //! weightless per-head V-norm (`scale = 1.0`), KV-cache sharing past layer 20 (`n_layer = 25`),
-//! chunked prefill bit-identity, and explicit non-CPU backend refusals.
+//! chunked prefill bit-identity, and Vulkan-vs-CPU parity.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_gemma3n --locked
@@ -377,8 +377,8 @@ fn with_constant(model: &SyntheticModel, name: &str, v: f32) -> SyntheticModel {
 }
 
 #[test]
-fn synthetic_gemma3n_parses_and_refuses_non_cpu_backends() {
-    let tmp = TempGguf::write("gemma3n-refuse", &gemma3n_model(Gemma3nOpts::default()));
+fn synthetic_gemma3n_parses() {
+    let tmp = TempGguf::write("gemma3n-parse", &gemma3n_model(Gemma3nOpts::default()));
     let loaded = load_with_kv(&tmp, ORACLE_KV).expect("gemma3n loads");
     let c = loaded.config();
     assert!(c.gemma3n && c.gemma && c.qk_norm && !c.permute_qk_neox);
@@ -398,23 +398,6 @@ fn synthetic_gemma3n_parses_and_refuses_non_cpu_backends() {
         (12, 4, 2, 16, 4, 64, 256, 20, 10, 5)
     );
     assert_eq!(c.final_softcap, 30.0);
-
-    let vk_err = loaded
-        .prefill_logits_vulkan(SHORT_PROMPT)
-        .expect_err("vulkan must refuse gemma3n");
-    assert!(
-        format!("{vk_err:#}").contains("arch=gemma3n on the vulkan backend is not yet implemented"),
-        "unexpected vulkan refusal: {vk_err:#}"
-    );
-    let vk_sess_err = loaded
-        .vulkan_session_default()
-        .err()
-        .expect("vulkan session must refuse gemma3n");
-    assert!(
-        format!("{vk_sess_err:#}")
-            .contains("arch=gemma3n on the vulkan backend is not yet implemented"),
-        "unexpected vulkan session refusal: {vk_sess_err:#}"
-    );
 }
 
 #[test]
@@ -611,6 +594,164 @@ fn synthetic_gemma3n_cpu_rows_give_the_same_bits_in_any_chunks() {
             4,
             &[64, 5, 3, 1],
         );
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn synthetic_gemma3n_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops = infr_testkit::env_config().prof.ops;
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    for (tag, model, bound, is_quant) in [
+        (
+            "gemma3n-12l-split-f32-vk",
+            gemma3n_model(Gemma3nOpts::default()),
+            2.5e-2f32,
+            false,
+        ),
+        (
+            "gemma3n-25l-fused-tied-f32-vk",
+            gemma3n_model(gemma3n_25l_opts()),
+            2.5e-2f32,
+            false,
+        ),
+        (
+            "gemma3n-12l-split-q8-vk",
+            gemma3n_model(Gemma3nOpts {
+                ne: 256,
+                hd: 64,
+                quant: true,
+                ..Default::default()
+            }),
+            1.0e-2f32,
+            true,
+        ),
+        (
+            "gemma3n-25l-fused-tied-q8-vk",
+            gemma3n_model(Gemma3nOpts {
+                ne: 256,
+                hd: 64,
+                quant: true,
+                ..gemma3n_25l_opts()
+            }),
+            8.0e-2f32,
+            true,
+        ),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load_with_kv(&tmp, "f16").expect("gemma3n Vulkan load");
+        if !is_quant {
+            for prompt in [SHORT_PROMPT, LONG_PROMPT] {
+                let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let got = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&want, &got);
+                println!(
+                    "{tag} prefill ({} tok): max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "{tag} prefill ({} tok) diverges on Vulkan: {err:e} (bound {bound:e})",
+                    prompt.len()
+                );
+            }
+        }
+        let cpu_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Cpu,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
+            let cpu_ref = loaded
+                .forced_logits(
+                    infr_llama::seam::ForcedOn::CpuReference,
+                    |_| {},
+                    LONG_PROMPT,
+                    decode_tokens.len(),
+                    infr_llama::seam::PrefillHead::All,
+                    None,
+                    |step, _| decode_tokens[step],
+                )
+                .expect("cpu ref forced_logits");
+            let cpu_vs_ref = max_abs_diff(&cpu_ref.logits, &cpu_f.logits);
+            let vk_f32_act = loaded
+                .forced_logits(
+                    infr_llama::seam::ForcedOn::Vulkan,
+                    |c| {
+                        c.prof.ops = prof_ops;
+                        c.kernels.vulkan.tune.pin("mmv_mw.decode_int8", "false");
+                        c.kernels.vulkan.tune.pin("mmv_mrow.enabled", "false");
+                        c.kernels.vulkan.tune.pin("mmv_decode.enabled", "false");
+                        c.kernels.vulkan.tune.pin("gemm.mmq", "false");
+                        c.kernels.vulkan.tune.pin("gemm.quant_coopmat", "false");
+                    },
+                    LONG_PROMPT,
+                    decode_tokens.len(),
+                    infr_llama::seam::PrefillHead::All,
+                    None,
+                    |step, _| decode_tokens[step],
+                )
+                .expect("vulkan f32-act forced_logits");
+            let f32_err = max_abs_diff(&cpu_ref.logits, &vk_f32_act.logits);
+            let ref_mag = cpu_ref
+                .logits
+                .iter()
+                .fold(0.0f32, |m, &v| m.max(v.abs()))
+                .max(1.0);
+            let f32_rel = f32_err / ref_mag;
+            println!(
+                "{tag} (f32-act) prefill+{}-decode: max |logit diff| {f32_err:e} (rel {f32_rel:e}, cpu-vs-ref {cpu_vs_ref:e})",
+                decode_tokens.len()
+            );
+            assert!(
+                f32_rel < bound,
+                "{tag} (f32-act) rel diff on Vulkan: {f32_rel:e} (bound {bound:e})"
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
     }
 }
 

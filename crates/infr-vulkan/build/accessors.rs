@@ -491,6 +491,12 @@ const ACCESSORS: &[Accessor] = &[
     profiled("ple_gate"),
     // SPIR-V for cross-layer residual attention (`attn_res.comp`, `Op::AttnRes`).
     profiled("attn_res"),
+    // SPIR-V for Gaussian top-k activation sparsity (`gaussian_topk.comp`, `Op::GaussianTopk`).
+    profiled("gaussian_topk"),
+    // SPIR-V for per-row L2 magnitude match (`match_magnitude.comp`, `Op::MatchMagnitude`).
+    profiled("match_magnitude"),
+    // SPIR-V for AltUp stream prediction mix (`altup_predict.comp`, `Op::AltupPredict`).
+    profiled("altup_predict"),
     // PAGED expert-grid variants — the batched-MoE mmq GEMM reading a GpuPager
     // arena through the word-base LUT (Scout's batched paged prefill; see the shaders' PAGED doc).
     profiled("native_gemm_mmq_q2_k_xpg"),

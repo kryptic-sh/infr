@@ -419,6 +419,9 @@ pub(super) fn graph_decode_refusal_with_kv(
             | Op::Xielu { .. }
             | Op::PleGate { .. }
             | Op::AttnRes { .. }
+            | Op::GaussianTopk { .. }
+            | Op::MatchMagnitude { .. }
+            | Op::AltupPredict { .. }
             | Op::HyperConnectPreGated { .. }
             | Op::HyperConnectPostGated { .. }
             | Op::HyperConnectMixIndep { .. }
@@ -466,9 +469,6 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             Op::MsaAttention { .. } => "MsaAttention",
             Op::IndexPool { .. } => "IndexPool",
             Op::IndexPoolSelect { .. } => "IndexPoolSelect",
-            Op::GaussianTopk { .. } => "GaussianTopk",
-            Op::MatchMagnitude { .. } => "MatchMagnitude",
-            Op::AltupPredict { .. } => "AltupPredict",
             _ => return None,
         };
         Some(DecodeRefusal::NoDynKernel { op, kind })

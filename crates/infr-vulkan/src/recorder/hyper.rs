@@ -354,4 +354,106 @@ impl<'a> Recorder<'a> {
         );
         Ok(())
     }
+
+    /// Per-row L2 magnitude match (`match_magnitude.comp`, `Op::MatchMagnitude`):
+    /// `dst[r, i] = (x[r, i] * ||target[r, :]||_2) / ||x[r, :]||_2`. One workgroup per row;
+    /// in-place safe (`x == dst`).
+    pub fn match_magnitude(
+        &self,
+        x: &dyn Buffer,
+        target: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        dim: u32,
+    ) -> Result<()> {
+        if dim < 1 {
+            return Err(be("match_magnitude: dim must be >= 1"));
+        }
+        rows.checked_mul(dim).ok_or_else(|| {
+            be(format!(
+                "match_magnitude: {rows} x {dim} exceeds match_magnitude.comp's u32 element index"
+            ))
+        })?;
+        if rows == 0 {
+            return Ok(());
+        }
+        let k = self.be.kernel_sg(
+            "match_magnitude",
+            crate::kernels::match_magnitude_spv(),
+            3,
+            8,
+            32,
+        );
+        let mut push = [0u8; 8];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&dim.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(x), Self::vkb(target), Self::vkb(dst)],
+            1,
+            &push,
+            rows,
+        );
+        Ok(())
+    }
+
+    /// AltUp prediction step (`altup_predict.comp`, `Op::AltupPredict`):
+    /// `dst[t, dst_s, d] = sum_{src_s} x[t, src_s, d] * coefs[t, dst_s * n_altup + src_s] + x[t, dst_s, d]`.
+    pub fn altup_predict(
+        &self,
+        x: &dyn Buffer,
+        coefs: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        n_altup: u32,
+        n_embd: u32,
+    ) -> Result<()> {
+        if n_altup < 1 || n_embd < 1 {
+            return Err(be(format!(
+                "altup_predict: n_altup ({n_altup}) and n_embd ({n_embd}) must be >= 1"
+            )));
+        }
+        let na2 = n_altup
+            .checked_mul(n_altup)
+            .ok_or_else(|| be("altup_predict: n_altup^2 overflows u32"))?;
+        rows.checked_mul(na2).ok_or_else(|| {
+            be(format!(
+                "altup_predict: {rows} x {n_altup}^2 exceeds altup_predict.comp's u32 coefs index"
+            ))
+        })?;
+        rows.checked_mul(n_altup)
+            .and_then(|rn| rn.checked_mul(n_embd))
+            .ok_or_else(|| {
+                be(format!(
+                    "altup_predict: {rows} x {n_altup} x {n_embd} exceeds altup_predict.comp's u32 index"
+                ))
+            })?;
+        let n4_stride = n_embd.div_ceil(4);
+        let total_threads = rows.checked_mul(n4_stride).ok_or_else(|| {
+            be(format!(
+                "altup_predict: {rows} x {n4_stride} exceeds altup_predict.comp's u32 thread index"
+            ))
+        })?;
+        if total_threads == 0 {
+            return Ok(());
+        }
+        let k = self
+            .be
+            .kernel("altup_predict", crate::kernels::altup_predict_spv(), 3, 16);
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&n_altup.to_ne_bytes());
+        push[8..12].copy_from_slice(&n_embd.to_ne_bytes());
+        push[12..16].copy_from_slice(&n4_stride.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(x), Self::vkb(coefs), Self::vkb(dst)],
+            1,
+            &push,
+            total_threads.div_ceil(64),
+        );
+        Ok(())
+    }
 }

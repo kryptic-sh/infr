@@ -84,6 +84,9 @@ swiglu_oai_mul
 swiglu_oai_mul_fused
 wave64_probe
 
+altup_predict
+  9 qual precise
+
 coopmat_i8_layout
   2 coopmat int
   2 coopmat int8_t
@@ -222,6 +225,10 @@ exl3_mmv_w4_res
 
 exl3_reduce_had_res
   1 qual precise
+
+gaussian_topk
+match_magnitude
+  4 qual precise
 
 quant_kv_iq4_nl
 quant_kv_iq4_nl_dyn

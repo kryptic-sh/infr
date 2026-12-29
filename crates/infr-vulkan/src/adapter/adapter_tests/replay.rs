@@ -2283,6 +2283,195 @@ fn attn_res_and_situ_replay_bit_identically_to_static() {
     }
 }
 
+/// `Op::GaussianTopk`, `Op::MatchMagnitude`, and `Op::AltupPredict` (`gemma3n`) stay decode-replay
+/// eligible and produce bit-identical outputs across advancing decode steps compared to freshly
+/// compiled static executes.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn gemma3n_ops_replay_bit_identically_to_static() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    const ROWS: usize = 4;
+    let (nh, nkv, hd, na) = (4usize, 1usize, 64usize, 4usize);
+    let ne = nh * hd;
+    let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
+    let build = |pos_val: u32, kv_len: u32| {
+        let mut g = Graph::new();
+        let x_streams = g.input(f32d(na * ne));
+        let coefs = g.input(f32d(na * na));
+        let target = g.input(f32d(ne));
+        let qw = g.weight(f32d(hd));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let kc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+
+        let pred = g.internal(f32d(na * ne));
+        let active = g.internal(f32d(ne));
+        let qa = g.internal(f32d(ne));
+        let attn_out = g.internal(f32d(ne));
+        let sparsed = g.internal(f32d(ne));
+        let dst = g.output(f32d(ne));
+
+        g.push(Op::AltupPredict {
+            x: x_streams,
+            coefs,
+            dst: pred,
+            rows: 1,
+            n_altup: na as u32,
+            n_embd: ne as u32,
+        });
+        g.push(Op::CopyStrided {
+            src: pred,
+            src_off: 0,
+            src_stride: (na * ne) as u32,
+            dst: active,
+            dst_off: 0,
+            dst_stride: ne as u32,
+            rows: 1,
+            n: ne as u32,
+        });
+        g.push(Op::QkNormRope {
+            x: active,
+            weight: qw,
+            positions: pos,
+            dst: qa,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e6,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::Attention {
+            q: qa,
+            k_cache: kc,
+            v_cache: vc,
+            dst: attn_out,
+            rows: 1,
+            kv_len,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: pos_val,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        g.push(Op::GaussianTopk {
+            x: attn_out,
+            dst: sparsed,
+            rows: 1,
+            dim: ne as u32,
+            std_mul: 0.5,
+        });
+        g.push(Op::MatchMagnitude {
+            x: sparsed,
+            target,
+            dst,
+            rows: 1,
+            dim: ne as u32,
+        });
+        (g, x_streams, coefs, target, qw, pos, kc, vc, dst)
+    };
+    let (g0, x_streams, coefs, target, qw, pos, kc, vc, dst) = build(0, 1);
+    assert!(
+        decode_refusal(&be_, &g0).is_none(),
+        "gemma3n ops decode graph must be replay eligible"
+    );
+
+    let f32s = |n: usize, scale: f32, off: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 13 + off) % 19) as f32 - 9.0) * scale)
+            .collect()
+    };
+    let floats = |v: &[f32]| bytemuck::cast_slice::<f32, u8>(v).to_vec();
+    let f16s: Vec<u8> = (0..ROWS * nkv * hd)
+        .flat_map(|i| half::f16::from_f32((i % 7) as f32 * 0.1).to_le_bytes())
+        .collect();
+
+    let run_seq = |replay: bool| -> Vec<Vec<u8>> {
+        let mut cfg = be_.cfg().clone();
+        cfg.kernels.vulkan.replay = replay;
+        let be_seq = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+        let alloc_upload = |usage: BufferUsage, bytes: &[u8]| {
+            let buf = be_seq.alloc(bytes.len(), usage).unwrap();
+            be_seq.upload(buf.as_ref(), bytes).unwrap();
+            buf
+        };
+        let xs_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(na * ne, 0.1, 1)));
+        let coefs_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(na * na, 0.08, 2)));
+        let target_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(ne, 0.15, 3)));
+        let qw_b = alloc_upload(BufferUsage::Weights, &floats(&f32s(hd, 0.05, 4)));
+        let pos_b = alloc_upload(BufferUsage::Staging, &0i32.to_le_bytes());
+        let kc_b = alloc_upload(BufferUsage::KvCache, &f16s);
+        let vc_b = alloc_upload(BufferUsage::KvCache, &f16s);
+        let dst_b = be_seq.alloc(ne * 4, BufferUsage::Readback).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(x_streams, xs_b.as_ref())
+            .bind(coefs, coefs_b.as_ref())
+            .bind(target, target_b.as_ref())
+            .bind(qw, qw_b.as_ref())
+            .bind(pos, pos_b.as_ref())
+            .bind(kc, kc_b.as_ref())
+            .bind(vc, vc_b.as_ref())
+            .bind(dst, dst_b.as_ref());
+
+        let mut outs = Vec::new();
+        let replay_plan = replay.then(|| be_seq.compile(&g0).unwrap());
+        if let Some(p) = replay_plan.as_ref() {
+            let vk_plan = p.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+            assert!(vk_plan.eligible, "gemma3n ops decode plan must be eligible");
+        }
+        for step in 0..3u32 {
+            be_seq
+                .upload(pos_b.as_ref(), &(step as i32).to_le_bytes())
+                .unwrap();
+            if let Some(p) = replay_plan.as_ref() {
+                be_seq.execute(p.as_ref(), &bind).unwrap();
+            } else {
+                let (gs, ..) = build(step, step + 1);
+                let p = be_seq.compile(&gs).unwrap();
+                be_seq.execute(p.as_ref(), &bind).unwrap();
+            }
+            let mut got = vec![0u8; ne * 4];
+            be_seq.download(dst_b.as_ref(), &mut got).unwrap();
+            outs.push(got);
+        }
+        if replay {
+            assert_eq!(
+                be_seq.decode_recordings(),
+                1,
+                "steps 0..3 must replay one recording"
+            );
+        }
+        outs
+    };
+
+    let static_outs = run_seq(false);
+    let replay_outs = run_seq(true);
+    assert_ne!(
+        static_outs[0], static_outs[1],
+        "step 0 vs step 1 must differ"
+    );
+    assert_ne!(
+        static_outs[1], static_outs[2],
+        "step 1 vs step 2 must differ"
+    );
+    for step in 0..3 {
+        assert_eq!(
+            replay_outs[step], static_outs[step],
+            "gemma3n ops replay diverged at step {step}"
+        );
+    }
+}
+
 /// `Op::AttnTemp` replays via `attn_temp_dyn` (reading `p_pos` from `params`) and produces exact
 /// bit-identical outputs across steps below and past `floor_scale` compared to freshly compiled
 /// static executes.

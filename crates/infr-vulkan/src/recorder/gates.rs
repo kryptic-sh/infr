@@ -43,6 +43,46 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Activation sparsity (`gaussian_topk.comp`, `Op::GaussianTopk`): per-row mean/sample-std
+    /// threshold `dst[r, i] = max(x[r, i] - (mean + std * std_mul), 0)`. One workgroup per row;
+    /// in-place safe (`x == dst`).
+    pub fn gaussian_topk(
+        &self,
+        x: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        dim: u32,
+        std_mul: f32,
+    ) -> Result<()> {
+        if dim < 2 || !std_mul.is_finite() {
+            return Err(be(format!(
+                "gaussian_topk: dim ({dim}) must be >= 2 and std_mul ({std_mul}) must be finite"
+            )));
+        }
+        rows.checked_mul(dim).ok_or_else(|| {
+            be(format!(
+                "gaussian_topk: {rows} x {dim} exceeds gaussian_topk.comp's u32 element index"
+            ))
+        })?;
+        if rows == 0 {
+            return Ok(());
+        }
+        let k = self.be.kernel_sg(
+            "gaussian_topk",
+            crate::kernels::gaussian_topk_spv(),
+            2,
+            12,
+            32,
+        );
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&dim.to_ne_bytes());
+        push[8..12].copy_from_slice(&std_mul.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(k, &[Self::vkb(x), Self::vkb(dst)], 1, &push, rows);
+        Ok(())
+    }
+
     /// Fused squared ReLU + Q8 activation quantizer (`relu_squared.comp -DQ8`): writes both
     /// `dst` (`f32`) and `(qa, dact, sact)` in one dispatch. Caller guarantees `n % 32 == 0`.
     pub fn relu_squared_q8(

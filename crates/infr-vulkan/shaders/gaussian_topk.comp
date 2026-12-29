@@ -1,0 +1,120 @@
+#version 460
+// Activation sparsity (`Op::GaussianTopk`, gemma3n FFN gate on leading layers):
+// one workgroup per row, coalesced vec4 loads/stores + subgroup-first reductions:
+//
+//   mean   = (sum_{i=0..dim-1} x[r, i]) / dim
+//   std    = sqrt((sum_{i=0..dim-1} (x[r, i] - mean)^2) / (dim - 1))
+//   cutoff = mean + std * std_mul
+//   dst[r, i] = max(x[r, i] - cutoff, 0.0)
+//
+// In-place safe when `dst == x`.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_memory_scope_semantics : require
+#include "wave64.glsl"
+
+#define NTHREAD 256u
+// Covers subgroup widths 8, 16, 32 and virtual wave32 on wave64 without overflow.
+#define NSGMAX 32
+
+layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint  rows;
+    uint  dim;
+    float std_mul;
+} pc;
+
+layout(binding = 0) readonly buffer XB { float x[]; };
+layout(binding = 1) buffer DB { float dst[]; };
+
+shared float part[NSGMAX];
+
+void main() {
+    // Flat workgroup index across `Recorder::dispatch_wide`'s 2-D split; early return is uniform
+    // across the entire workgroup before any subgroup op or barrier.
+    uint r = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (r >= pc.rows || pc.dim < 2u) {
+        return;
+    }
+
+    uint tid = gl_LocalInvocationIndex;
+    uint row_base = r * pc.dim;
+    uint n4 = pc.dim >> 2u;
+    uint tail_base = n4 << 2u;
+    uint nsg = gl_NumSubgroups;
+
+    // Pass 1: row mean.
+    precise float sum = 0.0;
+    for (uint i = tid; i < n4; i += NTHREAD) {
+        uint o = row_base + (i << 2u);
+        vec4 x4 = vec4(x[o], x[o + 1u], x[o + 2u], x[o + 3u]);
+        sum = sum + ((x4.x + x4.y) + (x4.z + x4.w));
+    }
+    if (tail_base + tid < pc.dim) {
+        sum = sum + x[row_base + tail_base + tid];
+    }
+
+    sum = subgroupAdd(sum);
+    if (subgroupElect()) {
+        part[gl_SubgroupID] = sum;
+    }
+    barrier();
+
+    precise float tot = 0.0;
+    for (uint s = 0u; s < nsg; ++s) {
+        tot = tot + part[s];
+    }
+    float mean = tot / float(pc.dim);
+
+    // Ensure all threads finish reading `part[]` before pass 2 overwrites it.
+    barrier();
+
+    // Pass 2: sample variance sum((x - mean)^2).
+    precise float vsum = 0.0;
+    for (uint i = tid; i < n4; i += NTHREAD) {
+        uint o = row_base + (i << 2u);
+        vec4 x4 = vec4(x[o], x[o + 1u], x[o + 2u], x[o + 3u]);
+        vec4 d4 = x4 - vec4(mean);
+        vsum = vsum + ((d4.x * d4.x + d4.y * d4.y) + (d4.z * d4.z + d4.w * d4.w));
+    }
+    if (tail_base + tid < pc.dim) {
+        float d = x[row_base + tail_base + tid] - mean;
+        vsum = vsum + d * d;
+    }
+
+    vsum = subgroupAdd(vsum);
+    if (subgroupElect()) {
+        part[gl_SubgroupID] = vsum;
+    }
+    // Order shared-memory partial writes AND all pass-1/pass-2 buffer reads ahead of pass-3
+    // stores (required for in-place `dst == x`).
+    controlBarrier(
+        gl_ScopeWorkgroup,
+        gl_ScopeWorkgroup,
+        gl_StorageSemanticsBuffer | gl_StorageSemanticsShared,
+        gl_SemanticsAcquireRelease
+    );
+
+    precise float vtot = 0.0;
+    for (uint s = 0u; s < nsg; ++s) {
+        vtot = vtot + part[s];
+    }
+    float std_dev = sqrt(vtot / float(pc.dim - 1u));
+    float cutoff = mean + std_dev * pc.std_mul;
+
+    // Pass 3: threshold and write.
+    for (uint i = tid; i < n4; i += NTHREAD) {
+        uint o = row_base + (i << 2u);
+        vec4 x4 = vec4(x[o], x[o + 1u], x[o + 2u], x[o + 3u]);
+        vec4 out4 = max(x4 - vec4(cutoff), vec4(0.0));
+        dst[o]      = out4.x;
+        dst[o + 1u] = out4.y;
+        dst[o + 2u] = out4.z;
+        dst[o + 3u] = out4.w;
+    }
+    if (tail_base + tid < pc.dim) {
+        uint o = row_base + tail_base + tid;
+        dst[o] = max(x[o] - cutoff, 0.0);
+    }
+}

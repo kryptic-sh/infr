@@ -1,0 +1,105 @@
+#version 460
+// AltUp prediction step (`Op::AltupPredict`, gemma3n per-layer stream mix):
+// given widened streams `x: [rows, n_altup, n_embd]` and per-token mixing matrices
+// `coefs: [rows, n_altup * n_altup]`, computes:
+//
+//   dst[t, dst_s, d] = sum_{src_s=0..n_altup-1} x[t, src_s, d] * coefs[t, dst_s * n_altup + src_s]
+//                      + x[t, dst_s, d]
+//
+// Four contiguous elements of `n_embd` per thread across all `n_altup` streams. When `n_altup == 4`
+// (gemma3n), all four input streams are loaded once into registers so `x` is read once per token
+// and `dst == x` is also in-place safe.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint rows;
+    uint n_altup;
+    uint n_embd;
+    uint n4_stride; // ceil(n_embd / 4)
+} pc;
+
+layout(binding = 0) readonly buffer XB { float x[]; };
+layout(binding = 1) readonly buffer CB { float coefs[]; };
+layout(binding = 2) buffer DB { float dst[]; };
+
+void main() {
+    // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
+    // `maxComputeWorkGroupCount[0]`; equal to `gl_GlobalInvocationID.x` when unsplit.
+    uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
+        + gl_LocalInvocationID.x;
+    uint total_threads = pc.rows * pc.n4_stride;
+    if (idx >= total_threads || pc.n_altup == 0u || pc.n_embd == 0u) {
+        return;
+    }
+
+    uint t = idx / pc.n4_stride;
+    uint e = (idx - t * pc.n4_stride) << 2u;
+    uint x_base = t * pc.n_altup * pc.n_embd;
+    uint c_base = t * pc.n_altup * pc.n_altup;
+
+    if (pc.n_altup == 4u) {
+        uint ne = pc.n_embd;
+        if (e + 3u < ne) {
+            uint o0 = x_base + e;
+            uint o1 = o0 + ne;
+            uint o2 = o1 + ne;
+            uint o3 = o2 + ne;
+            vec4 x0 = vec4(x[o0], x[o0 + 1u], x[o0 + 2u], x[o0 + 3u]);
+            vec4 x1 = vec4(x[o1], x[o1 + 1u], x[o1 + 2u], x[o1 + 3u]);
+            vec4 x2 = vec4(x[o2], x[o2 + 1u], x[o2 + 2u], x[o2 + 3u]);
+            vec4 x3 = vec4(x[o3], x[o3 + 1u], x[o3 + 2u], x[o3 + 3u]);
+
+            precise vec4 y0 = (((x0 * coefs[c_base] + x1 * coefs[c_base + 1u])
+                + x2 * coefs[c_base + 2u]) + x3 * coefs[c_base + 3u]) + x0;
+            precise vec4 y1 = (((x0 * coefs[c_base + 4u] + x1 * coefs[c_base + 5u])
+                + x2 * coefs[c_base + 6u]) + x3 * coefs[c_base + 7u]) + x1;
+            precise vec4 y2 = (((x0 * coefs[c_base + 8u] + x1 * coefs[c_base + 9u])
+                + x2 * coefs[c_base + 10u]) + x3 * coefs[c_base + 11u]) + x2;
+            precise vec4 y3 = (((x0 * coefs[c_base + 12u] + x1 * coefs[c_base + 13u])
+                + x2 * coefs[c_base + 14u]) + x3 * coefs[c_base + 15u]) + x3;
+
+            dst[o0]      = y0.x; dst[o0 + 1u] = y0.y; dst[o0 + 2u] = y0.z; dst[o0 + 3u] = y0.w;
+            dst[o1]      = y1.x; dst[o1 + 1u] = y1.y; dst[o1 + 2u] = y1.z; dst[o1 + 3u] = y1.w;
+            dst[o2]      = y2.x; dst[o2 + 1u] = y2.y; dst[o2 + 2u] = y2.z; dst[o2 + 3u] = y2.w;
+            dst[o3]      = y3.x; dst[o3 + 1u] = y3.y; dst[o3 + 2u] = y3.z; dst[o3 + 3u] = y3.w;
+        } else {
+            for (uint k = 0u; k < 4u && e + k < ne; ++k) {
+                uint o0 = x_base + e + k;
+                uint o1 = o0 + ne;
+                uint o2 = o1 + ne;
+                uint o3 = o2 + ne;
+                float x0 = x[o0];
+                float x1 = x[o1];
+                float x2 = x[o2];
+                float x3 = x[o3];
+
+                precise float y0 = (((x0 * coefs[c_base] + x1 * coefs[c_base + 1u])
+                    + x2 * coefs[c_base + 2u]) + x3 * coefs[c_base + 3u]) + x0;
+                precise float y1 = (((x0 * coefs[c_base + 4u] + x1 * coefs[c_base + 5u])
+                    + x2 * coefs[c_base + 6u]) + x3 * coefs[c_base + 7u]) + x1;
+                precise float y2 = (((x0 * coefs[c_base + 8u] + x1 * coefs[c_base + 9u])
+                    + x2 * coefs[c_base + 10u]) + x3 * coefs[c_base + 11u]) + x2;
+                precise float y3 = (((x0 * coefs[c_base + 12u] + x1 * coefs[c_base + 13u])
+                    + x2 * coefs[c_base + 14u]) + x3 * coefs[c_base + 15u]) + x3;
+
+                dst[o0] = y0;
+                dst[o1] = y1;
+                dst[o2] = y2;
+                dst[o3] = y3;
+            }
+        }
+    } else {
+        for (uint k = 0u; k < 4u && e + k < pc.n_embd; ++k) {
+            uint d = e + k;
+            for (uint dst_s = 0u; dst_s < pc.n_altup; ++dst_s) {
+                precise float sum = 0.0;
+                uint coff = c_base + dst_s * pc.n_altup;
+                for (uint src_s = 0u; src_s < pc.n_altup; ++src_s) {
+                    sum = sum + x[x_base + src_s * pc.n_embd + d] * coefs[coff + src_s];
+                }
+                uint doff = x_base + dst_s * pc.n_embd + d;
+                dst[doff] = sum + x[doff];
+            }
+        }
+    }
+}

@@ -272,9 +272,14 @@ pub(super) struct IndexerW {
     /// `indexer.k_norm.weight` `[indexer_head_size]` — the gain of a mean-centred LayerNorm
     /// (`Op::LayerNorm`), the only non-RMS norm anywhere in the DeepSeek family.
     pub(super) k_norm: TensorId,
-    /// `indexer.k_norm.bias` `[indexer_head_size]` — that LayerNorm's bias. Not optional: the
-    /// reference always loads it, and an RMSNorm-shaped port would silently drop it.
-    pub(super) k_norm_b: TensorId,
+    /// `indexer.k_norm.bias` `[indexer_head_size]` — that LayerNorm's bias (`None` for
+    /// `hy_v4_flash`, which uses weight-only RMSNorm on `indexer.k_norm`).
+    pub(super) k_norm_b: Option<TensorId>,
+    /// `hy_v4_flash` pooled indexer projections (`indexer_compressor_*`).
+    pub(super) pool_value: Option<TensorId>,
+    pub(super) pool_gate: Option<TensorId>,
+    pub(super) pool_ape: Option<TensorId>,
+    pub(super) pool_norm: Option<TensorId>,
     /// `indexer.proj.weight` `[n_embd, indexer_n_head]` — projects the layer input to ONE weight
     /// per indexer head per token (`w` in the score formula), applied to the attn-normed input.
     pub(super) proj: TensorId,
@@ -429,11 +434,15 @@ pub(super) struct Dsv41IxSrcW {
     pub(super) proj: TensorId,
 }
 
-/// DeepSeek V4.1 Engram PLE module weights on an Engram layer.
+/// DeepSeek V4.1 / `hy_v4_flash` Engram PLE module weights on an Engram layer.
 #[derive(Clone, Copy)]
 pub(super) struct Dsv41EngramW {
     pub(super) kv: TensorId,
+    pub(super) kv_b: Option<TensorId>,
     pub(super) gate: TensorId,
+    pub(super) lookup_norm: Option<TensorId>,
+    pub(super) pre_gamma: Option<TensorId>,
+    pub(super) hc_scale: Option<TensorId>,
 }
 
 /// `nemotron_h` / `nemotron_h_moe` Mamba-2 selective state-space mixer weights.

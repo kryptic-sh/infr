@@ -26,7 +26,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         // V4 / Hy4 hyper-connection head, collapsing the `hc_mult` residual streams before
         // `output_norm`.
         "output_hc_fn.weight" | "output_hc_base.weight" | "output_hc_scale.weight"
-            if (c.deepseek4 && !c.deepseek41) || c.hy_v4 =>
+            if (c.deepseek4 && !c.deepseek41) || c.is_hy_v4_core() =>
         {
             let elems = match name {
                 "output_hc_fn.weight" => vec![c.hc_mult * ne, c.hc_mult],
@@ -81,7 +81,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     let shortconv = c.is_shortconv_layer(l);
     let mamba2 = c.is_mamba2_layer(l);
     let nemotron_ffn = c.is_nemotron_ffn_layer(l);
-    let mla = c.is_mla_layer(l);
+    let mla = c.is_mla_layer(l) && !c.deepseek4;
     // The standard attention mixer (`MixerW::Attn`): every arch but DeltaNet, KDA, LFM's short
     // convolution, Nemotron Mamba-2 / FFN, MLA, Hy4, and V4.
     let attn = !delta && !kda && !shortconv && !mamba2 && !nemotron_ffn && !mla && !c.deepseek4;
@@ -150,13 +150,13 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_k_norm.weight" if attn => vec![if c.full_proj_qk_norm { kvrow } else { hd }],
         "attn_output.weight" if attn => vec![qrow, ne],
         "attn_output.bias" if attn && (c.attn_output_bias || c.nemotron_h) => vec![ne],
-        "attn_sinks.weight" if (attn && (c.gpt_oss || c.mimo2)) || c.hy_v4 => vec![c.n_head],
-        "attn_gate.weight" if c.hy_v4 => vec![ne, c.n_head * c.v_head_dim],
-        "hc_attn_fn.weight" | "hc_ffn_fn.weight" if c.hy_v4 => {
+        "attn_sinks.weight" if (attn && (c.gpt_oss || c.mimo2)) || c.is_hy_v4_core() => vec![nh],
+        "attn_gate.weight" if c.is_hy_v4_core() => vec![ne, nh * c.v_head_dim],
+        "hc_attn_fn.weight" | "hc_ffn_fn.weight" if c.is_hy_v4_core() => {
             vec![c.hc_mult * ne, 2 * c.hc_mult]
         }
-        "hc_attn_base.weight" | "hc_ffn_base.weight" if c.hy_v4 => vec![2 * c.hc_mult],
-        "hc_attn_scale.weight" | "hc_ffn_scale.weight" if c.hy_v4 => vec![2],
+        "hc_attn_base.weight" | "hc_ffn_base.weight" if c.is_hy_v4_core() => vec![2 * c.hc_mult],
+        "hc_attn_scale.weight" | "hc_ffn_scale.weight" if c.is_hy_v4_core() => vec![2],
         "attn_sub_norm.weight" if attn => vec![qrow],
         // LFM3's and step35's per-head output gate: one logit per head (`Op::HeadGate`).
         "attn_gate.weight" if attn && (c.lfm3 || c.step35) => vec![ne, nh],
@@ -254,13 +254,19 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         }
         "ffn_gate_exps.weight" if moe_layer && !c.nemotron_h => {
             let mc = c.moe?;
-            vec![ne, mc.n_ff_exp, mc.n_expert]
+            vec![c.moe_n_embd(), mc.n_ff_exp, mc.n_expert]
         }
         "ffn_latent_down.weight" if moe_layer && c.nemotron_h && c.moe_latent_size > 0 => {
             vec![ne, c.moe_latent_size]
         }
         "ffn_latent_up.weight" if moe_layer && c.nemotron_h && c.moe_latent_size > 0 => {
             vec![c.moe_latent_size, ne]
+        }
+        "ffn_routed_down.weight" if moe_layer && c.hy_v4_flash && c.expert_latent_length > 0 => {
+            vec![ne, c.expert_latent_length]
+        }
+        "ffn_routed_up.weight" if moe_layer && c.hy_v4_flash && c.expert_latent_length > 0 => {
+            vec![c.expert_latent_length, ne]
         }
         "exp_probs_b" if moe_layer && c.hy_v3 => vec![c.moe?.n_expert],
         "ffn_gate_inp.bias" if moe_layer && c.gpt_oss => vec![c.moe?.n_expert],
@@ -289,8 +295,8 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         // tensors.
         "attn_q_a.weight" if mla => vec![ne, c.q_lora_rank],
         "attn_q_a_norm.weight" if mla => vec![c.q_lora_rank],
-        "attn_q_b.weight" if mla => vec![c.q_lora_rank, c.n_head * mla_q_head_dim(c)],
-        "attn_q.weight" if mla => vec![ne, c.n_head * mla_q_head_dim(c)],
+        "attn_q_b.weight" if mla => vec![c.q_lora_rank, nh * mla_q_head_dim(c)],
+        "attn_q.weight" if mla => vec![ne, nh * mla_q_head_dim(c)],
         "attn_kv_a_mqa.weight" if mla => {
             let rope = if c.is_nope_layer(l) { 0 } else { c.qk_rope_dim };
             vec![ne, c.kv_lora_rank + rope]
@@ -302,17 +308,33 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             } else {
                 c.head_k_mla
             };
-            vec![nope, c.kv_lora_rank, c.n_head]
+            vec![nope, c.kv_lora_rank, nh]
         }
-        "attn_v_b.weight" if mla => vec![c.kv_lora_rank, c.v_head_dim, c.n_head],
-        "attn_output.weight" if mla => vec![c.n_head * c.v_head_dim, ne],
-        "attn_ssmax.weight" | "attn_ssmax.bias" if mla && c.mistral_large4 => vec![c.n_head],
+        "attn_v_b.weight" if mla => vec![c.kv_lora_rank, c.v_head_dim, nh],
+        "attn_output.weight" if mla => vec![nh * c.v_head_dim, ne],
+        "attn_ssmax.weight" | "attn_ssmax.bias" if mla && c.mistral_large4 => vec![nh],
         "indexer.q_norm.weight" | "indexer.q_norm.bias"
             if mla && c.mistral_large4 && c.has_full_indexer(l) =>
         {
             vec![ne]
         }
-        "indexer.k_norm.weight" | "indexer.k_norm.bias" if mla && c.has_full_indexer(l) => {
+        "indexer.k_norm.weight" if c.hy_v4_flash && c.has_full_indexer(l) => {
+            vec![c.indexer_head_size]
+        }
+        "indexer_compressor_value.weight" | "indexer_compressor_gate.weight"
+            if c.hy_v4_flash && c.has_full_indexer(l) =>
+        {
+            vec![c.indexer_head_size, c.indexer_head_size]
+        }
+        "indexer_compressor_ape.weight" if c.hy_v4_flash && c.has_full_indexer(l) => {
+            vec![c.indexer_head_size, c.indexer_kpool]
+        }
+        "indexer_compressor_norm.weight" if c.hy_v4_flash && c.has_full_indexer(l) => {
+            vec![c.indexer_head_size]
+        }
+        "indexer.k_norm.weight" | "indexer.k_norm.bias"
+            if !c.hy_v4_flash && mla && c.has_full_indexer(l) =>
+        {
             vec![c.indexer_head_size]
         }
         "indexer.proj.weight" if mla && c.has_full_indexer(l) => vec![ne, c.indexer_n_head],
@@ -325,6 +347,53 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             if mla && c.mistral_large4 && c.has_full_indexer(l) =>
         {
             vec![c.indexer_n_head]
+        }
+        "engram_kv.weight"
+            if c.hy_v4_flash
+                && c.dsv41_engram
+                    .as_ref()
+                    .and_then(|e| e.engram_index(l))
+                    .is_some() =>
+        {
+            let engram = c.dsv41_engram.as_ref()?;
+            vec![engram.row_width(), ne * (c.hc_mult + 1)]
+        }
+        "engram_kv_b.weight"
+            if c.hy_v4_flash
+                && c.dsv41_engram
+                    .as_ref()
+                    .and_then(|e| e.engram_index(l))
+                    .is_some() =>
+        {
+            vec![ne, c.hc_mult + 1]
+        }
+        "engram_gate.weight" | "engram_hc_scale.weight"
+            if c.hy_v4_flash
+                && c.dsv41_engram
+                    .as_ref()
+                    .and_then(|e| e.engram_index(l))
+                    .is_some() =>
+        {
+            vec![ne, c.hc_mult]
+        }
+        "engram_lookup_norm.weight"
+            if c.hy_v4_flash
+                && c.dsv41_engram
+                    .as_ref()
+                    .and_then(|e| e.engram_index(l))
+                    .is_some() =>
+        {
+            let engram = c.dsv41_engram.as_ref()?;
+            vec![engram.head_dim, engram.head_count]
+        }
+        "engram_pre_gamma.weight"
+            if c.hy_v4_flash
+                && c.dsv41_engram
+                    .as_ref()
+                    .and_then(|e| e.engram_index(l))
+                    .is_some() =>
+        {
+            vec![ne]
         }
         _ if c.deepseek41 => return dsv41_weight_shape(c, l, role),
         _ if c.deepseek4 => return dsv4_weight_shape(c, l, role),

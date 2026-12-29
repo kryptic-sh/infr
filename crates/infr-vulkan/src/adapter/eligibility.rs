@@ -370,6 +370,8 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             Op::Conv1dSilu { bias: Some(_), .. } => "Conv1dSilu",
             Op::PleGate { .. } => "PleGate",
             Op::Kda { .. } => "Kda",
+            Op::IndexPool { .. } => "IndexPool",
+            Op::IndexPoolSelect { .. } => "IndexPoolSelect",
             _ => return None,
         };
         Some(DecodeRefusal::NoDynKernel { op, kind })

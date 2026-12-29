@@ -207,6 +207,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         q4_ple_in,
         q4_ple_state,
         dsv41_engram_in,
+        hy_v4_flash_engram_valid_in,
         sc_logits_in,
         temp_inv_id,
     } = declare_inputs(&mut g, bx, &args, l_first..l_end);
@@ -252,6 +253,12 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
     .then(|| super::qsa::QsaTier::new(&mut g, c, start_pos, batch, &mut step_i32, &mut step_f32));
     let msa_tier = (c.minimax_m3 && (l_first..l_end).any(|l| c.is_msa_layer(l)))
         .then(|| super::msa::MsaTier::new(&mut g, c, start_pos, batch));
+    let hy_v4_flash_kpool = (c.hy_v4_flash
+        && c.has_indexer()
+        && (l_first..l_end).any(|l| c.is_indexer_full(l)))
+    .then(|| {
+        super::mla::HyV4FlashKpool::new(&mut g, c, start_pos, batch, &mut step_i32, &mut step_f32)
+    });
 
     let cx = DeclareCtx {
         c,
@@ -298,6 +305,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
                 router: router_ones,
                 qk: qk_ones,
                 hc: hc_ones,
+                engram_lookup: engram_lookup_ones,
             },
         mla_q_gain,
         ix_q_gain,
@@ -394,14 +402,17 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         dsv41_tiers: &dsv41_tiers,
         qsa_tier: qsa_tier.as_ref(),
         msa_tier: msa_tier.as_ref(),
+        hy_v4_flash_kpool,
         q_positions,
         per_layer_inp,
         q4_ple_in,
         q4_ple_state,
         dsv41_engram_in,
+        hy_v4_flash_engram_valid_in,
         v_ones,
         qk_ones,
         hc_ones,
+        engram_lookup_ones,
         mla_q_gain,
         ix_q_gain,
         hadamard: &hadamard,
@@ -458,6 +469,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             q4_ple_in,
             q4_ple_state,
             dsv41_engram_in,
+            hy_v4_flash_engram_valid_in,
             sc_logits: sc_logits_in,
             sc_embt: self_cond.embt,
             temp_inv: temp_inv_id,
@@ -529,7 +541,7 @@ fn layer_span(bx: &BuildCx<'_>, args: &BuildArgs) -> LayerSpan {
          read an earlier layer's state)"
     );
     assert!(
-        !c.has_indexer() || c.is_indexer_full(l_first),
+        !c.is_indexer_shared(l_first),
         "cannot start a layer span at layer {l_first}: it is a shared indexer layer without a \
          preceding full indexer layer in the span"
     );
@@ -538,7 +550,8 @@ fn layer_span(bx: &BuildCx<'_>, args: &BuildArgs) -> LayerSpan {
     // widened from. A PARTIAL layer span therefore carries the wide stream itself, in a
     // caller-owned Input (`DecodeHandles::hc_resid`): the span that starts the stack widens
     // `hidden` into it, every span advances it in place, and no partial span runs the head.
-    let hc_carry = (c.deepseek4 || c.qwen4exp || c.hy_v4) && (l_first, l_end) != (0, c.n_layer);
+    let hc_carry =
+        (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core()) && (l_first, l_end) != (0, c.n_layer);
     LayerSpan {
         l_first,
         l_end,
@@ -581,6 +594,7 @@ struct GraphInputs {
     q4_ple_in: Option<TensorId>,
     q4_ple_state: Option<TensorId>,
     dsv41_engram_in: Option<TensorId>,
+    hy_v4_flash_engram_valid_in: Option<TensorId>,
     sc_logits_in: Option<TensorId>,
     temp_inv_id: Option<TensorId>,
 }
@@ -666,6 +680,8 @@ fn declare_inputs(
             .any(|l| (layers.start..layers.end).contains(l))
             .then(|| g.input(f32d(engram.layers.len() * batch * engram.row_width())))
     });
+    let hy_v4_flash_engram_valid_in =
+        (c.hy_v4_flash && dsv41_engram_in.is_some()).then(|| g.input(f32d(batch)));
     // The previous step's canvas logits `[batch, vocab]`. Without `dyn_sc_scale` the HOST
     // premultiplies them by temp_inv before upload (keeps `Op::Softmax`'s `scale` a constant 1.0
     // across steps whose temp_inv legitimately changes, so this same plan replays — see the
@@ -695,6 +711,7 @@ fn declare_inputs(
         q4_ple_in,
         q4_ple_state,
         dsv41_engram_in,
+        hy_v4_flash_engram_valid_in,
         sc_logits_in,
         temp_inv_id,
     }

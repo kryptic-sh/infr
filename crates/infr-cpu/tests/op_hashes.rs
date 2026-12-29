@@ -1249,6 +1249,8 @@ fn hyper_cases() -> Vec<Case> {
             key,
             query,
             value,
+            hc_scale: None,
+            valid: None,
             dst,
             rows: rows as u32,
             hc: hc as u32,
@@ -1256,6 +1258,85 @@ fn hyper_cases() -> Vec<Case> {
             copysign,
         }));
     }
+
+    let mut c = Case::new("PleGate hc_scale valid");
+    let mut k_vals = vals(159, rows * hc * ne);
+    k_vals[ne..2 * ne].fill(0.0);
+    let key = c.input(vec![rows, hc, ne], DType::F32, f32_bytes(&k_vals));
+    let query = c.input_f32(vec![rows, hc, ne], 160);
+    let value = c.input_f32(vec![rows, ne], 161);
+    let hc_scale = c.weight_f32(vec![hc, ne], 162);
+    let mut vmask = vec![1.0f32; rows];
+    vmask[rows - 1] = 0.0;
+    let valid = c.input(vec![rows], DType::F32, f32_bytes(&vmask));
+    let dst = c.output(vec![rows, hc, ne], DType::F32);
+    v.push(c.push(Op::PleGate {
+        key,
+        query,
+        value,
+        hc_scale: Some(hc_scale),
+        valid: Some(valid),
+        dst,
+        rows: rows as u32,
+        hc: hc as u32,
+        n_embd: ne as u32,
+        copysign: true,
+    }));
+
+    let mut c = Case::new("IndexPool and Select");
+    let (n_pool, kpool, pool_ne, idx_heads) = (3usize, 2usize, 8usize, 2usize);
+    let k_cache = c.input(
+        vec![6, 2 * pool_ne],
+        DType::F16,
+        f16_bytes(&vals(163, 6 * 2 * pool_ne)),
+    );
+    let pool_idxs = c.input(
+        vec![n_pool, kpool],
+        DType::I32,
+        i32_bytes(&[0, 1, 2, 3, 4, 5]),
+    );
+    let ape = c.weight_f32(vec![kpool, pool_ne], 164);
+    let pooled = c.output(vec![n_pool, pool_ne], DType::F32);
+    let q = c.input_f32(vec![2, idx_heads, pool_ne], 165);
+    let weights = c.input_f32(vec![2, idx_heads], 166);
+    let pm = [
+        0.0f32,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+        0.0,
+        0.0,
+        f32::NEG_INFINITY,
+    ];
+    let pool_mask = c.input(vec![2, n_pool], DType::F32, f32_bytes(&pm));
+    let tail_idxs = c.input(vec![2, kpool], DType::I32, i32_bytes(&[4, 4, 4, 5]));
+    let sel = c.output(vec![2, 6], DType::F32);
+    let c = c.push(Op::IndexPool {
+        k_cache,
+        pool_idxs,
+        ape,
+        dst: pooled,
+        n_pool: n_pool as u32,
+        kpool: kpool as u32,
+        n_embd: pool_ne as u32,
+    });
+    v.push(c.push(Op::IndexPoolSelect {
+        q,
+        k_pooled: pooled,
+        weights,
+        pool_mask,
+        pool_idxs,
+        tail_idxs: Some(tail_idxs),
+        dst: sel,
+        rows: 2,
+        kv_len: 6,
+        n_pool: n_pool as u32,
+        kpool: kpool as u32,
+        n_head: idx_heads as u32,
+        head_dim: pool_ne as u32,
+        n_top_pool: 1,
+        scale: 0.25,
+        pos: 4,
+    }));
 
     let (blocks, window, ne) = (3usize, 4usize, 8usize);
     let mut c = Case::new("CompressPool");
@@ -2093,6 +2174,8 @@ fn op_name(op: &Op) -> &'static str {
         Op::Silu { .. } => "Silu",
         Op::ReluSquared { .. } => "ReluSquared",
         Op::PleGate { .. } => "PleGate",
+        Op::IndexPool { .. } => "IndexPool",
+        Op::IndexPoolSelect { .. } => "IndexPoolSelect",
         Op::CompressPool { .. } => "CompressPool",
         Op::LightningIndexer { .. } => "LightningIndexer",
         Op::LightningIndexerCand { .. } => "LightningIndexerCand",
@@ -2131,7 +2214,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 59;
+const OP_VARIANTS: usize = 61;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -2303,6 +2386,8 @@ const EXPECTED: &[(&str, u64)] = &[
     ("ReluSquared", 0x388bf93c00686d5b),
     ("PleGate", 0xf9db39d1015d06fa),
     ("PleGate copysign", 0xc0851e69141aa383),
+    ("PleGate hc_scale valid", 0xef3b73dadf4eb00e),
+    ("IndexPool and Select", 0x28208ebddd1a8714),
     ("CompressPool", 0x02de0a1248a5cb3b),
     ("GatherRows", 0xd292f25f2bdda8ee),
     ("GatedAct Silu clamp None", 0x67bb2a472166fa61),

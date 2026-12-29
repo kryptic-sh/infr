@@ -371,6 +371,8 @@ const NORM_WEIGHT_STEMS: &[&str] = &[
     "ple_norm_key",
     "ple_norm_query",
     "ple_norm_conv",
+    "engram_lookup_norm",
+    "engram_pre_gamma",
     "ssm_norm",
     "nextn.enorm",
     "nextn.hnorm",

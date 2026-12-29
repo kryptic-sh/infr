@@ -548,6 +548,236 @@ impl CpuBackend {
         rc.set(vals, dst.0 as usize, out);
         Ok(())
     }
+
+    pub(super) fn op_index_pool(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            ..
+        } = cx;
+        let weight = self.weight_reader(g, bindings);
+        let Op::IndexPool {
+            k_cache,
+            pool_idxs,
+            ape,
+            dst,
+            n_pool,
+            kpool,
+            n_embd,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::IndexPool` here")
+        };
+        let (n_pool, kpool, ne) = (n_pool as usize, kpool as usize, n_embd as usize);
+        ensure!(
+            kpool >= 1 && ne >= 1,
+            "cpu Op::IndexPool: kpool ({kpool}) and n_embd ({ne}) must be >= 1"
+        );
+        let pidxs_f = &vals[pool_idxs.0 as usize];
+        let need_idxs = n_pool * kpool;
+        ensure!(
+            pidxs_f.len() >= need_idxs,
+            "cpu Op::IndexPool: pool_idxs holds {} entries, need {need_idxs}",
+            pidxs_f.len()
+        );
+        let aps = weight(ape)?;
+        ensure!(
+            aps.len() >= kpool * ne,
+            "cpu Op::IndexPool: ape holds {} entries, need {}",
+            aps.len(),
+            kpool * ne
+        );
+        let row_w = 2 * ne;
+        let cap_rows = g.desc(k_cache).numel() / row_w;
+        let mut idxs = Vec::with_capacity(need_idxs);
+        let mut max_row = 0usize;
+        for &raw in &pidxs_f[..need_idxs] {
+            let r = checked_row_index(raw, cap_rows, "cpu Op::IndexPool pool_idxs")
+                .map_err(infr_core::error::Error::backend)?;
+            max_row = max_row.max(r);
+            idxs.push(r);
+        }
+        let mut out = rc.zeroed(n_pool * ne);
+        if n_pool > 0 {
+            let kbuf = bound(g, bindings, k_cache)?;
+            let kguard = cpu_buf(kbuf).read();
+            let kdt = g.desc(k_cache).dtype;
+            let wide_cache = dequant_cache_prefix(&kguard, kdt, (max_row + 1) * row_w);
+            self.pool().for_chunks_mut(&mut out, ne, 1, &|p, o| {
+                let mut m_max = vec![f32::NEG_INFINITY; ne];
+                for m in 0..kpool {
+                    let row = idxs[p * kpool + m];
+                    let pg = &wide_cache[row * row_w + ne..][..ne];
+                    let ap = &aps[m * ne..][..ne];
+                    for c in 0..ne {
+                        m_max[c] = m_max[c].max(pg[c] + ap[c]);
+                    }
+                }
+                let mut den = vec![0.0f32; ne];
+                let mut exps = vec![0.0f32; kpool * ne];
+                for m in 0..kpool {
+                    let row = idxs[p * kpool + m];
+                    let pg = &wide_cache[row * row_w + ne..][..ne];
+                    let ap = &aps[m * ne..][..ne];
+                    let erow = &mut exps[m * ne..][..ne];
+                    for c in 0..ne {
+                        erow[c] = (pg[c] + ap[c]) - m_max[c];
+                    }
+                    math::exp_slice(erow);
+                    for c in 0..ne {
+                        den[c] += erow[c];
+                    }
+                }
+                o.fill(0.0);
+                for m in 0..kpool {
+                    let row = idxs[p * kpool + m];
+                    let pv = &wide_cache[row * row_w..][..ne];
+                    let erow = &exps[m * ne..][..ne];
+                    for c in 0..ne {
+                        o[c] += (erow[c] / den[c]) * pv[c];
+                    }
+                }
+            });
+        }
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
+    pub(super) fn op_index_pool_select<const CAPPED: bool>(
+        &self,
+        cx: ExecCtx<'_>,
+        op: &Op,
+    ) -> Result<()> {
+        let ExecCtx { vals, rc, .. } = cx;
+        let Op::IndexPoolSelect {
+            q,
+            k_pooled,
+            weights,
+            pool_mask,
+            pool_idxs,
+            tail_idxs,
+            dst,
+            rows,
+            kv_len,
+            n_pool,
+            kpool,
+            n_head,
+            head_dim,
+            n_top_pool,
+            scale,
+            pos,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::IndexPoolSelect` here")
+        };
+        let (rows, kv_len, n_pool, kpool, nh, hd, n_top_pool, pos) = (
+            rows as usize,
+            kv_len as usize,
+            n_pool as usize,
+            kpool as usize,
+            n_head as usize,
+            head_dim as usize,
+            n_top_pool as usize,
+            pos as usize,
+        );
+        ensure!(
+            n_pool >= 1 && kpool >= 1 && nh >= 1 && hd >= 1 && kv_len >= 1 && n_top_pool >= 1,
+            "cpu Op::IndexPoolSelect: invalid zero dimension"
+        );
+        ensure!(
+            n_top_pool <= n_pool,
+            "cpu Op::IndexPoolSelect: n_top_pool ({n_top_pool}) exceeds n_pool ({n_pool})"
+        );
+        let qs = &vals[q.0 as usize];
+        let ks = &vals[k_pooled.0 as usize];
+        let ws = &vals[weights.0 as usize];
+        let pm = &vals[pool_mask.0 as usize];
+        let pidxs_f = &vals[pool_idxs.0 as usize];
+        ensure!(
+            qs.len() >= rows * nh * hd
+                && ks.len() >= n_pool * hd
+                && ws.len() >= rows * nh
+                && pm.len() >= rows * n_pool
+                && pidxs_f.len() >= n_pool * kpool,
+            "cpu Op::IndexPoolSelect: operand buffer too small"
+        );
+        let mut pidxs = Vec::with_capacity(n_pool * kpool);
+        for &raw in &pidxs_f[..n_pool * kpool] {
+            pidxs.push(
+                checked_row_index(raw, kv_len, "cpu Op::IndexPoolSelect pool_idxs")
+                    .map_err(infr_core::error::Error::backend)?,
+            );
+        }
+        let tidxs = tail_idxs
+            .map(|id| {
+                let raw_t = &vals[id.0 as usize];
+                ensure!(
+                    raw_t.len() >= rows * kpool,
+                    "cpu Op::IndexPoolSelect: tail_idxs holds {} entries, need {}",
+                    raw_t.len(),
+                    rows * kpool
+                );
+                let mut out = Vec::with_capacity(rows * kpool);
+                for &raw in &raw_t[..rows * kpool] {
+                    out.push(
+                        checked_row_index(raw, kv_len, "cpu Op::IndexPoolSelect tail_idxs")
+                            .map_err(infr_core::error::Error::backend)?,
+                    );
+                }
+                Ok::<_, infr_core::error::Error>(out)
+            })
+            .transpose()?;
+
+        let his = vec![n_pool; rows];
+        let buf = rc.for_overwrite(n_pool * rows);
+        let sc = indexer::score::<CAPPED>(
+            self.pool(),
+            buf,
+            qs,
+            ws,
+            indexer::Keys::F32(ks),
+            nh,
+            hd,
+            scale,
+            &his,
+        );
+        let mut out = rc.for_overwrite(rows * kv_len);
+        self.pool()
+            .for_chunks_mut(&mut out, kv_len, 1, &|ti, dst_row| {
+                dst_row.fill(f32::NEG_INFINITY);
+                let mut row_scores = Vec::with_capacity(n_pool);
+                for p in 0..n_pool {
+                    row_scores.push(sc[p * rows + ti] + pm[ti * n_pool + p]);
+                }
+                let mut top_slots = vec![0.0f32; n_top_pool];
+                indexer::select_top_k(&row_scores, &mut top_slots);
+                let causal_end = (pos + ti + 1).min(kv_len);
+                for slot in top_slots {
+                    let p = slot.to_bits() as usize;
+                    if row_scores[p] > f32::NEG_INFINITY {
+                        for m in 0..kpool {
+                            let c = pidxs[p * kpool + m];
+                            if c < causal_end {
+                                dst_row[c] = 0.0;
+                            }
+                        }
+                    }
+                }
+                if let Some(ref ts) = tidxs {
+                    for m in 0..kpool {
+                        let c = ts[ti * kpool + m];
+                        if c < causal_end {
+                            dst_row[c] = 0.0;
+                        }
+                    }
+                }
+            });
+        rc.give(sc);
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -823,5 +1053,138 @@ mod tests {
         //   head 0: block 3 forced (+1e30), tie between block 0 and block 1 -> 0!
         //   head 1: block 3 forced (+1e30), best remaining is block 0 (5.0).
         assert_eq!(got, &[2, 0, 2, 0, 3, 0, 3, 0]);
+    }
+
+    #[test]
+    fn index_pool_and_select_pools_keys_skips_masked_pools_and_keeps_tail() {
+        // 6 cache rows, 2-row pools (pool 0: [0, 1], pool 1: [2, 3], pool 2: [4, 5]), n_embd=2,
+        // 1 indexer head. Write packed [value | gate] into F16 k_cache, pool via IndexPool, and
+        // run IndexPoolSelect for 2 query rows starting at pos = 4 (abs = 4, 5).
+        // Row 0 (pos=4): only pool 0 visible in pool_mask ([0, -inf, -inf]), tail = [4, 4]
+        //   -> selects pool 0 ([0, 1]) + tail ([4]) + skips -inf pool picks + causal c <= 4.
+        // Row 1 (pos=5): pools 0 and 1 visible ([0, 0, -inf]), pool 1 scores higher,
+        //   n_top_pool = 1, tail = [4, 5] -> selects pool 1 ([2, 3]) + tail ([4, 5]).
+        let be = CpuBackend::new();
+        let mut g = Graph::new();
+        let k_cache = g.input(TensorDesc::new(vec![6, 4], DType::F16));
+        let pool_idxs = g.input(TensorDesc::new(vec![3, 2], DType::I32));
+        let ape = g.weight(TensorDesc::new(vec![2, 2], DType::F32));
+        let pooled = g.output(TensorDesc::new(vec![3, 2], DType::F32));
+        let q = g.input(TensorDesc::new(vec![2, 1, 2], DType::F32));
+        let weights = g.input(TensorDesc::new(vec![2, 1], DType::F32));
+        let pool_mask = g.input(TensorDesc::new(vec![2, 3], DType::F32));
+        let tail_idxs = g.input(TensorDesc::new(vec![2, 2], DType::I32));
+        let sel = g.output(TensorDesc::new(vec![2, 6], DType::F32));
+
+        g.push(Op::IndexPool {
+            k_cache,
+            pool_idxs,
+            ape,
+            dst: pooled,
+            n_pool: 3,
+            kpool: 2,
+            n_embd: 2,
+        });
+        g.push(Op::IndexPoolSelect {
+            q,
+            k_pooled: pooled,
+            weights,
+            pool_mask,
+            pool_idxs,
+            tail_idxs: Some(tail_idxs),
+            dst: sel,
+            rows: 2,
+            kv_len: 6,
+            n_pool: 3,
+            kpool: 2,
+            n_head: 1,
+            head_dim: 2,
+            n_top_pool: 1,
+            scale: 1.0,
+            pos: 4,
+        });
+
+        let plan = be.compile(&g).expect("compile");
+        let kv_f32: [f32; 6 * 4] = [
+            // row 0..5: [v0, v1, g0, g1]
+            1.0, 0.0, 0.0, 0.0, // row 0
+            3.0, 2.0, 0.0, 0.0, // row 1 -> uniform softmax pool 0 => [2.0, 1.0]
+            10.0, 0.0, 0.0, 0.0, // row 2
+            10.0, 4.0, 0.0, 0.0, // row 3 -> pool 1 => [10.0, 2.0]
+            0.0, 0.0, 0.0, 0.0, // row 4
+            0.0, 0.0, 0.0, 0.0, // row 5
+        ];
+        let kv_f16: Vec<u16> = kv_f32
+            .iter()
+            .map(|&v| half::f16::from_f32(v).to_bits())
+            .collect();
+        let kb = be
+            .alloc(kv_f16.len() * 2, BufferUsage::Activations)
+            .unwrap();
+        be.upload(kb.as_ref(), bytemuck::cast_slice(&kv_f16))
+            .unwrap();
+        let pib = be.alloc(6 * 4, BufferUsage::Activations).unwrap();
+        be.upload(pib.as_ref(), bytemuck::cast_slice(&[0i32, 1, 2, 3, 4, 5]))
+            .unwrap();
+        let ab = be.alloc(4 * 4, BufferUsage::Weights).unwrap();
+        be.upload(ab.as_ref(), bytemuck::cast_slice(&[0.0f32; 4]))
+            .unwrap();
+        let pb = be.alloc(6 * 4, BufferUsage::Readback).unwrap();
+        let qb = be.alloc(4 * 4, BufferUsage::Activations).unwrap();
+        be.upload(qb.as_ref(), bytemuck::cast_slice(&[1.0f32, 0.0, 1.0, 0.0]))
+            .unwrap();
+        let wb = be.alloc(2 * 4, BufferUsage::Activations).unwrap();
+        be.upload(wb.as_ref(), bytemuck::cast_slice(&[1.0f32, 1.0]))
+            .unwrap();
+        let pmb = be.alloc(6 * 4, BufferUsage::Activations).unwrap();
+        be.upload(
+            pmb.as_ref(),
+            bytemuck::cast_slice(&[
+                0.0f32,
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+                0.0,
+                0.0,
+                f32::NEG_INFINITY,
+            ]),
+        )
+        .unwrap();
+        let tib = be.alloc(4 * 4, BufferUsage::Activations).unwrap();
+        be.upload(tib.as_ref(), bytemuck::cast_slice(&[4i32, 4, 4, 5]))
+            .unwrap();
+        let sb = be.alloc(12 * 4, BufferUsage::Readback).unwrap();
+
+        let mut b = Bindings::new();
+        b.bind(k_cache, kb.as_ref())
+            .bind(pool_idxs, pib.as_ref())
+            .bind(ape, ab.as_ref())
+            .bind(pooled, pb.as_ref())
+            .bind(q, qb.as_ref())
+            .bind(weights, wb.as_ref())
+            .bind(pool_mask, pmb.as_ref())
+            .bind(tail_idxs, tib.as_ref())
+            .bind(sel, sb.as_ref());
+        be.execute(plan.as_ref(), &b).expect("execute");
+
+        let mut p_bytes = vec![0u8; 6 * 4];
+        be.download(pb.as_ref(), &mut p_bytes).unwrap();
+        let pooled_out: &[f32] = bytemuck::cast_slice(&p_bytes);
+        assert_eq!(pooled_out, &[2.0, 1.0, 10.0, 2.0, 0.0, 0.0]);
+
+        let mut s_bytes = vec![0u8; 12 * 4];
+        be.download(sb.as_ref(), &mut s_bytes).unwrap();
+        let sel_out: &[f32] = bytemuck::cast_slice(&s_bytes);
+        let check_row = |t: usize, kept: &[usize]| {
+            for c in 0..6 {
+                let got = sel_out[t * 6 + c];
+                if kept.contains(&c) {
+                    assert_eq!(got, 0.0, "row {t} col {c}");
+                } else {
+                    assert_eq!(got, f32::NEG_INFINITY, "row {t} col {c}");
+                }
+            }
+        };
+        check_row(0, &[0, 1, 4]);
+        check_row(1, &[2, 3, 4, 5]);
     }
 }

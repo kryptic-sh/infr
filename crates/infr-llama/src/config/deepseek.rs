@@ -126,16 +126,18 @@ impl ArchCtx<'_> {
             deepseek32,
             glm_dsa,
             hy_v4,
+            hy_v4_flash,
             mistral_large4,
             kimi_linear,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // MLA metadata: shared across deepseek2/32/mistral4/glm-dsa, hy_v4, and kimi-linear.
+        // MLA metadata: shared across deepseek2/32/mistral4/glm-dsa, hy_v4/hy_v4_flash, and kimi-linear.
         let (q_lora_rank, kv_lora_rank, key_length_mla, value_length_mla, qk_rope_dim) =
-            if deepseek2 || hy_v4 || kimi_linear {
-                let require_mla = deepseek32 || glm_dsa || hy_v4 || mistral_large4 || kimi_linear;
-                let require_q_lora = deepseek32 || glm_dsa || hy_v4;
+            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear {
+                let require_mla =
+                    deepseek32 || glm_dsa || hy_v4 || hy_v4_flash || mistral_large4 || kimi_linear;
+                let require_q_lora = deepseek32 || glm_dsa || hy_v4 || hy_v4_flash;
                 if require_mla {
                     // `deepseek32.cpp`, `glm-dsa.cpp`, `mistral-large4.cpp`, `hy-v4.cpp`, and
                     // `kimi-linear.cpp` all require MLA
@@ -207,13 +209,14 @@ impl ArchCtx<'_> {
             deepseek4,
             glm_dsa,
             hy_v4,
+            hy_v4_flash,
             mistral_large4,
             kimi_linear,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         let (expert_gating_func, expert_weights_norm, rope_yarn_log_mul) =
-            if deepseek2 || deepseek4 || hy_v4 || kimi_linear {
+            if deepseek2 || deepseek4 || hy_v4 || hy_v4_flash || kimi_linear {
                 // deepseek2 tolerates the key's absence (0), which the MoE mapping below fills in by
                 // `deepseek2.cpp`'s rule for files written before the key existed; `glm-dsa.cpp`
                 // defaults absent/0 to SIGMOID; `hy-v4.cpp` aborts on `NONE = 0` when MoE layers
@@ -329,7 +332,7 @@ impl ArchCtx<'_> {
         value_length_mla: usize,
         qk_rope_dim: usize,
     ) -> Result<(usize, usize)> {
-        let deepseek2 = self.deepseek2 || self.hy_v4 || self.kimi_linear;
+        let deepseek2 = self.deepseek2 || self.hy_v4 || self.hy_v4_flash || self.kimi_linear;
         // MLA per-head dims, derived exactly as the reference does (`src/models/deepseek2.cpp`
         // and `llama_hparams::n_embd_head_v_mla`): the NOPE width is the full per-head key width
         // minus the rotary part, and the V width is the GGUF key verbatim.

@@ -636,6 +636,8 @@ fn ple_gate_copysign_and_sgn_differ_only_at_zero_dot_product() {
             key,
             query,
             value,
+            hc_scale: None,
+            valid: None,
             dst,
             rows: rows as u32,
             hc: hc as u32,
@@ -666,4 +668,51 @@ fn ple_gate_copysign_and_sgn_differ_only_at_zero_dot_product() {
     let want_zero_copy = 1.0 / (1.0 + (-1.0e-3f32).exp());
     assert!((copy_out[2] - want_zero_copy).abs() < 1e-7);
     assert!((copy_out[3] - 2.0 * want_zero_copy).abs() < 1e-7);
+}
+
+#[test]
+fn ple_gate_applies_hc_scale_offset_and_zeroes_invalid_tokens() {
+    let (rows, hc, ne) = (2usize, 2usize, 2usize);
+    let mut g = Graph::new();
+    let key = g.input(TensorDesc::new(vec![rows, hc, ne], DType::F32));
+    let query = g.input(TensorDesc::new(vec![rows, hc, ne], DType::F32));
+    let value = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+    let hc_scale = g.weight(TensorDesc::new(vec![hc, ne], DType::F32));
+    let valid = g.input(TensorDesc::new(vec![rows], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![rows, hc, ne], DType::F32));
+    g.push(Op::PleGate {
+        key,
+        query,
+        value,
+        hc_scale: Some(hc_scale),
+        valid: Some(valid),
+        dst,
+        rows: rows as u32,
+        hc: hc as u32,
+        n_embd: ne as u32,
+        copysign: true,
+    });
+    let k = vec![0.0f32; rows * hc * ne];
+    let q = vec![1.0f32; rows * hc * ne];
+    let v = [1.5f32, -2.0, 3.0, 4.0];
+    let hs = [0.25f32, -0.5, 1.0, 0.0];
+    let valid_v = [1.0f32, 0.0];
+    let raw = run_cpu_graph(
+        &g,
+        &[
+            (key, f32_bytes(&k)),
+            (query, f32_bytes(&q)),
+            (value, f32_bytes(&v)),
+            (hc_scale, f32_bytes(&hs)),
+            (valid, f32_bytes(&valid_v)),
+        ],
+        &[(dst, rows * hc * ne * 4)],
+    );
+    let out = bytemuck::cast_slice::<u8, f32>(&raw[0]);
+    let g0 = 1.0 / (1.0 + (-1.0e-3f32).exp());
+    assert!((out[0] - 1.5 * (g0 + 0.25)).abs() < 1e-6);
+    assert!((out[1] - (-2.0) * (g0 - 0.5)).abs() < 1e-6);
+    assert!((out[2] - 1.5 * (g0 + 1.0)).abs() < 1e-6);
+    assert!((out[3] - (-2.0) * g0).abs() < 1e-6);
+    assert_eq!(&out[4..8], &[0.0, 0.0, 0.0, 0.0]);
 }

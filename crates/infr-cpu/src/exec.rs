@@ -577,6 +577,8 @@ impl CpuBackend {
             Op::Silu { .. } => self.op_silu(cx, op)?,
             Op::ReluSquared { .. } => self.op_relu_squared(cx, op)?,
             Op::PleGate { .. } => self.op_ple_gate(cx, op)?,
+            Op::IndexPool { .. } => self.op_index_pool(cx, op)?,
+            Op::IndexPoolSelect { .. } => self.op_index_pool_select::<CAPPED>(cx, op)?,
             Op::Conv1dSilu { .. } => self.op_conv1d_silu(cx, op)?,
             Op::ShortConv { .. } => self.op_short_conv(cx, op)?,
             Op::DeltaNet { .. } => self.op_delta_net(cx, op)?,

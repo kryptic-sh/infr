@@ -7,7 +7,7 @@ use super::super::{
 use super::replay::{Replay, bind_step_input};
 use super::{DecodeCx, DecodeState};
 use crate::seam::routing::RouteTap;
-use crate::seam::{dsv41_engram_rows, e2b_ipl_rows, qwen4_ple_rows};
+use crate::seam::{dsv41_engram_rows, e2b_ipl_rows, hy_v4_flash_engram_rows, qwen4_ple_rows};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Bindings, Buffer, BufferUsage};
 
@@ -65,6 +65,7 @@ pub(super) fn run_step(
         ipl_buf,
         q4_ple_buf,
         dsv41_engram_buf,
+        engram_valid_buf,
         host_logits,
         ..
     } = bufs;
@@ -115,9 +116,19 @@ pub(super) fn run_step(
     if let (Some(engram), Some(meta), Some(eng_buf)) =
         (&c.dsv41_engram, build.dsv41_engram, dsv41_engram_buf)
     {
-        let row = dsv41_engram_rows(g, engram, meta, &st.cur, pos..pos + 1)?;
-        be.upload(eng_buf.as_ref(), bytemuck::cast_slice(&row))
-            .map_err(|e| anyhow!("{e}"))?;
+        if c.hy_v4_flash {
+            let (row, valid) = hy_v4_flash_engram_rows(g, engram, meta, &st.cur, pos..pos + 1)?;
+            be.upload(eng_buf.as_ref(), bytemuck::cast_slice(&row))
+                .map_err(|e| anyhow!("{e}"))?;
+            if let Some(vb) = engram_valid_buf {
+                be.upload(vb.as_ref(), bytemuck::cast_slice(&valid))
+                    .map_err(|e| anyhow!("{e}"))?;
+            }
+        } else {
+            let row = dsv41_engram_rows(g, engram, meta, &st.cur, pos..pos + 1)?;
+            be.upload(eng_buf.as_ref(), bytemuck::cast_slice(&row))
+                .map_err(|e| anyhow!("{e}"))?;
+        }
     }
 
     let is_embed = st.embed.is_some();
@@ -208,6 +219,9 @@ pub(super) fn run_step(
         }
         if let (Some(eid), Some(eb)) = (h.dsv41_engram_in, dsv41_engram_buf) {
             b.bind(eid, eb.as_ref());
+        }
+        if let (Some(vid), Some(vb)) = (h.hy_v4_flash_engram_valid_in, engram_valid_buf) {
+            b.bind(vid, vb.as_ref());
         }
         if let Some(bufs) = &dec_route {
             bufs.bind(&mut b, &h.route);

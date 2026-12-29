@@ -58,7 +58,7 @@ impl Dsv41EngramConfig {
     }
 }
 
-fn read_u32_layer_list(arr: &[MetaValue], key: &str) -> Result<Vec<usize>> {
+pub(super) fn read_u32_layer_list(arr: &[MetaValue], key: &str) -> Result<Vec<usize>> {
     arr.iter()
         .enumerate()
         .map(|(i, v)| match v {
@@ -73,7 +73,7 @@ fn read_u32_layer_list(arr: &[MetaValue], key: &str) -> Result<Vec<usize>> {
         .collect()
 }
 
-fn read_signed_i32_scalar(v: &MetaValue, key: &str) -> Result<i32> {
+pub(super) fn read_signed_i32_scalar(v: &MetaValue, key: &str) -> Result<i32> {
     match v {
         MetaValue::I64(n) => {
             i32::try_from(*n).map_err(|_| anyhow::anyhow!("{key} = {n} is outside i32 range"))

@@ -1,9 +1,90 @@
 //! The DeepSeek V2+ MLA mixer's emit (`MixerW::Mla`), with deepseek32's lightning indexer.
 use super::MixerCtx;
 use crate::Config;
-use crate::seam::weights::MlaW;
+use crate::seam::weights::{IndexerW, MlaW};
 use infr_core::graph::{Graph, Op};
-use infr_core::tensor::TensorId;
+use infr_core::tensor::{DType, TensorDesc, TensorId};
+
+/// Shared per-graph inputs for `hy_v4_flash`'s pooled sparse indexer (`IndexPool` +
+/// `IndexPoolSelect`).
+#[derive(Clone, Copy)]
+pub(super) struct HyV4FlashKpool {
+    pub(super) pool_idxs: TensorId,
+    pub(super) pool_pos: TensorId,
+    pub(super) pool_mask: TensorId,
+    pub(super) tail_idxs: Option<TensorId>,
+    pub(super) n_pool: u32,
+    pub(super) kpool: u32,
+    pub(super) n_top_pool: u32,
+}
+
+impl HyV4FlashKpool {
+    /// Build `pool_idxs`, `pool_pos`, `pool_mask`, and optional `tail_idxs` step inputs for
+    /// single-sequence positions `[0..start_pos + batch)`.
+    pub(super) fn new(
+        g: &mut Graph,
+        c: &Config,
+        start_pos: usize,
+        batch: usize,
+        step_i32: &mut Vec<(TensorId, Vec<i32>)>,
+        step_f32: &mut Vec<(TensorId, Vec<f32>)>,
+    ) -> Self {
+        let kv_len = start_pos + batch;
+        let kpool = c.indexer_kpool;
+        let n_pool = kv_len / kpool + 1;
+        let n_complete = kv_len / kpool;
+        let tail_reserve = usize::from(c.indexer_kpool_select_tail);
+        let n_top_pool = n_pool.min(c.indexer_top_k / kpool - tail_reserve).max(1);
+
+        let mut pool_idxs_vals = vec![0i32; n_pool * kpool];
+        let mut pool_pos_vals = vec![0i32; n_pool];
+        for p in 0..n_complete {
+            pool_pos_vals[p] = (p * kpool) as i32;
+            for m in 0..kpool {
+                pool_idxs_vals[p * kpool + m] = (p * kpool + m) as i32;
+            }
+        }
+        let mut pool_mask_vals = vec![f32::NEG_INFINITY; batch * n_pool];
+        for t in 0..batch {
+            let group = (start_pos + t) / kpool;
+            for p in 0..group {
+                pool_mask_vals[t * n_pool + p] = 0.0;
+            }
+        }
+
+        let pool_idxs = g.input(TensorDesc::new(vec![n_pool, kpool], DType::I32));
+        step_i32.push((pool_idxs, pool_idxs_vals));
+        let pool_pos = g.input(TensorDesc::new(vec![n_pool], DType::I32));
+        step_i32.push((pool_pos, pool_pos_vals));
+        let pool_mask = g.input(super::f32_2d(batch, n_pool));
+        step_f32.push((pool_mask, pool_mask_vals));
+
+        let tail_idxs = c.indexer_kpool_select_tail.then(|| {
+            let mut vals = Vec::with_capacity(batch * kpool);
+            for t in 0..batch {
+                let r = start_pos + t;
+                let group = r / kpool;
+                for m in 0..kpool {
+                    let rm = group * kpool + m;
+                    vals.push(if rm <= r { rm as i32 } else { r as i32 });
+                }
+            }
+            let id = g.input(super::row_2d(batch, kpool, DType::I32));
+            step_i32.push((id, vals));
+            id
+        });
+
+        Self {
+            pool_idxs,
+            pool_pos,
+            pool_mask,
+            tail_idxs,
+            n_pool: n_pool as u32,
+            kpool: kpool as u32,
+            n_top_pool: n_top_pool as u32,
+        }
+    }
+}
 
 /// deepseek32's lightning-indexer scratch tensors, and how many keys it selects.
 #[derive(Clone, Copy)]
@@ -79,7 +160,7 @@ pub(super) fn emit_mla(
     let qk_nope = if use_rope { c.head_k_mla } else { c.key_length } as u32;
     let qk_rope = c.qk_rope_dim as u32;
     let q_head_dim = qk_nope + qk_rope;
-    let qrow = (c.n_head as u32) * q_head_dim;
+    let qrow = (c.layer_n_head(cx.l) as u32) * q_head_dim;
     let kv_lora = c.kv_lora_rank as u32;
     let v_hd = c.v_head_dim as u32;
     let dims = MlaDims {
@@ -204,7 +285,8 @@ fn emit_query_proj(
             "embedding_length {ne} must be at least qk_rope_dim {qk_rope}"
         );
         let pad_dst = mla_q_pad.expect("NoPE MLA layer without mla_q_pad scratch");
-        let raw_qrow = (c.n_head as u32) * qk_nope;
+        let nh = c.layer_n_head(cx.l);
+        let raw_qrow = (nh as u32) * qk_nope;
         g.push(Op::Linear {
             x: hn,
             weight: mw.wq_b,
@@ -222,7 +304,7 @@ fn emit_query_proj(
             dst: pad_dst,
             dst_off: 0,
             dst_stride: q_head_dim,
-            rows: (batch * c.n_head) as u32,
+            rows: (batch * nh) as u32,
             n: qk_nope,
         });
         g.push(Op::CopyStrided {
@@ -232,7 +314,7 @@ fn emit_query_proj(
             dst: pad_dst,
             dst_off: qk_nope,
             dst_stride: q_head_dim,
-            rows: (batch * c.n_head) as u32,
+            rows: (batch * nh) as u32,
             n: qk_rope,
         });
         pad_dst
@@ -345,7 +427,7 @@ fn emit_indexer(
     // instead of quietly running the deepseek2 graph over every key.
     match &mw.indexer {
         None => {
-            if c.has_indexer() && !c.is_indexer_full(l) {
+            if c.is_indexer_shared(l) {
                 return Some(if c.hy_v4 {
                     last_key_mask
                         .expect("hy_v4 shared indexer layer must follow a full indexer layer")
@@ -354,7 +436,7 @@ fn emit_indexer(
                 });
             }
             assert!(
-                !c.has_indexer(),
+                !c.has_full_indexer(l),
                 "full indexer layer reached the MLA emit with no lightning-indexer \
                  weights captured — running the deepseek2 graph here would attend \
                  every key instead of the indexer's top-k"
@@ -365,11 +447,19 @@ fn emit_indexer(
             let ix_q = ix_q.expect("indexer model without ix_q scratch");
             let ix_k = ix_k.expect("indexer model without ix_k scratch");
             let ix_w = ix_w.expect("indexer model without ix_w scratch");
-            let ix_topk = ix_topk.expect("indexer model without ix_topk scratch");
             let ix_mask = ix_mask.expect("indexer model without ix_mask scratch");
             let ix_nh = c.indexer_n_head as u32;
             let ix_hd = c.indexer_head_size as u32;
             let kv_len = (start_pos + batch) as u32;
+            if c.hy_v4_flash {
+                let kpool_tier = cx
+                    .hy_v4_flash_kpool
+                    .expect("hy_v4_flash indexer layer requires HyV4FlashKpool");
+                return Some(emit_hy_v4_flash_pooled_indexer(
+                    g, cx, ix, kpool_tier, ix_q, ix_k, ix_w, ix_mask, ix_nh, ix_hd, qk_rope, kv_len,
+                ));
+            }
+            let ix_topk = ix_topk.expect("indexer model without ix_topk scratch");
             let neox = !(c.glm_dsa || c.mistral_large4);
             // The indexer head is `[rope | nope]` — rope FIRST, the OPPOSITE of the
             // MLA head's `[nope | rope]`. `deepseek32` requires a non-empty nope tail while
@@ -405,7 +495,7 @@ fn emit_indexer(
             g.push(Op::LayerNorm {
                 x: ix_k,
                 weight: ix.k_norm,
-                bias: ix.k_norm_b,
+                bias: ix.k_norm_b.expect("LayerNorm indexer requires k_norm bias"),
                 dst: ix_k,
                 rows: batch as u32,
                 dim: ix_hd,
@@ -824,6 +914,7 @@ fn emit_mla_attention(
         ..
     } = *dims;
     let kv_src = c.kv_src_layer(l);
+    let nh = c.layer_n_head(l);
     // MLA attention (the kernel handles q_pe rope internally).
     let mla_scale = mla_score_scale(c, dims);
     // ggml's rope also scales q_pe and k_pe by the YaRN magnitude; that is the query
@@ -834,7 +925,7 @@ fn emit_mla_attention(
             x: mla_q,
             vec: gain,
             dst: mla_q,
-            rows: (batch * c.n_head) as u32,
+            rows: (batch * nh) as u32,
             n: q_head_dim,
         });
     }
@@ -853,7 +944,7 @@ fn emit_mla_attention(
             b: sb,
             dst: mla_q,
             rows: batch as u32,
-            n_head: c.n_head as u32,
+            n_head: nh as u32,
             head_dim: q_head_dim,
             pos: start_pos as u32,
         });
@@ -866,7 +957,7 @@ fn emit_mla_attention(
         dst: attn,
         rows: batch as u32,
         kv_len: (start_pos + batch) as u32,
-        n_head: c.n_head as u32,
+        n_head: nh as u32,
         q_head_dim,
         kv_lora_rank: kv_lora,
         qk_nope_dim: qk_nope,
@@ -881,7 +972,7 @@ fn emit_mla_attention(
         sinks: mw.sinks,
     });
     if let Some(wgate) = mw.wqkv_gate {
-        let gate_dim = (c.n_head as u32) * v_hd;
+        let gate_dim = (nh as u32) * v_hd;
         let gate_buf = g.internal(super::f32_2d(batch, gate_dim as usize));
         g.push(Op::Linear {
             x: hn,
@@ -918,10 +1009,201 @@ fn emit_mla_attention(
         weight: mw.wo,
         dst: sub,
         m: batch as u32,
-        in_f: (c.n_head as u32) * v_hd,
+        in_f: (nh as u32) * v_hd,
         out_f: ne as u32,
         w_off: 0,
     });
+}
+
+/// Emit `hy_v4_flash`'s pooled sparse indexer (`IndexPool` + `RmsNorm` + tail RoPE +
+/// `IndexPoolSelect`), returning the expanded additive key mask `[batch, kv_len]`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pooled indexer emit passes the layer weights, pool tier, scratch handles, and dimensions"
+)]
+fn emit_hy_v4_flash_pooled_indexer(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    ix: &IndexerW,
+    kpool_tier: HyV4FlashKpool,
+    ix_q: TensorId,
+    ix_k: TensorId,
+    ix_w: TensorId,
+    ix_mask: TensorId,
+    ix_nh: u32,
+    ix_hd: u32,
+    qk_rope: u32,
+    kv_len: u32,
+) -> TensorId {
+    let MixerCtx {
+        c,
+        batch,
+        start_pos,
+        ne,
+        hn,
+        attn,
+        positions,
+        yarn_ff,
+        v_cache,
+        l,
+        theta,
+        ..
+    } = *cx;
+    let pool_v = ix
+        .pool_value
+        .expect("hy_v4_flash pooled indexer requires pool_value");
+    let pool_g = ix
+        .pool_gate
+        .expect("hy_v4_flash pooled indexer requires pool_gate");
+    let pool_ape = ix
+        .pool_ape
+        .expect("hy_v4_flash pooled indexer requires pool_ape");
+    let pool_norm = ix
+        .pool_norm
+        .expect("hy_v4_flash pooled indexer requires pool_norm");
+
+    // 1. Key projection + weight-only RMSNorm, then value & gate projections packed [v | g].
+    g.push(Op::Linear {
+        x: hn,
+        weight: ix.attn_k,
+        dst: ix_k,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: ix_hd,
+        w_off: 0,
+    });
+    g.push(Op::RmsNorm {
+        x: ix_k,
+        weight: ix.k_norm,
+        dst: ix_k,
+        rows: batch as u32,
+        dim: ix_hd,
+        eps: c.rms_eps,
+    });
+    let iv = g.internal(super::f32_2d(batch, ix_hd as usize));
+    let ig = g.internal(super::f32_2d(batch, ix_hd as usize));
+    g.push(Op::Linear {
+        x: ix_k,
+        weight: pool_v,
+        dst: iv,
+        m: batch as u32,
+        in_f: ix_hd,
+        out_f: ix_hd,
+        w_off: 0,
+    });
+    g.push(Op::Linear {
+        x: ix_k,
+        weight: pool_g,
+        dst: ig,
+        m: batch as u32,
+        in_f: ix_hd,
+        out_f: ix_hd,
+        w_off: 0,
+    });
+    let packed = g.internal(super::f32_2d(batch, 2 * ix_hd as usize));
+    g.push(Op::CopyStrided {
+        src: iv,
+        src_off: 0,
+        src_stride: ix_hd,
+        dst: packed,
+        dst_off: 0,
+        dst_stride: 2 * ix_hd,
+        rows: batch as u32,
+        n: ix_hd,
+    });
+    g.push(Op::CopyStrided {
+        src: ig,
+        src_off: 0,
+        src_stride: ix_hd,
+        dst: packed,
+        dst_off: ix_hd,
+        dst_stride: 2 * ix_hd,
+        rows: batch as u32,
+        n: ix_hd,
+    });
+    g.push(Op::WriteKv {
+        src: packed,
+        cache: v_cache[l],
+        rows: batch as u32,
+        row_stride: 2 * ix_hd,
+        pos: start_pos as u32,
+        src_off: 0,
+        src_stride: 0,
+        bias: None,
+    });
+
+    // 2. Gather pools via IndexPool, norm, and tail-rope at pool_pos.
+    let pooled = g.internal(super::f32_2d(kpool_tier.n_pool as usize, ix_hd as usize));
+    g.push(Op::IndexPool {
+        k_cache: v_cache[l],
+        pool_idxs: kpool_tier.pool_idxs,
+        ape: pool_ape,
+        dst: pooled,
+        n_pool: kpool_tier.n_pool,
+        kpool: kpool_tier.kpool,
+        n_embd: ix_hd,
+    });
+    g.push(Op::RmsNorm {
+        x: pooled,
+        weight: pool_norm,
+        dst: pooled,
+        rows: kpool_tier.n_pool,
+        dim: ix_hd,
+        eps: c.rms_eps,
+    });
+    emit_tail_norm_rope(
+        g,
+        pooled,
+        qk_rope,
+        ix_hd,
+        1,
+        kpool_tier.n_pool as usize,
+        kpool_tier.pool_pos,
+        theta,
+        yarn_ff,
+    );
+
+    // 3. Query projection off attn_q_a_norm output (`attn`), tail-rope, weights, and pool select.
+    g.push(Op::Linear {
+        x: attn,
+        weight: ix.attn_q_b,
+        dst: ix_q,
+        m: batch as u32,
+        in_f: c.q_lora_rank as u32,
+        out_f: ix_nh * ix_hd,
+        w_off: 0,
+    });
+    emit_tail_norm_rope(
+        g, ix_q, qk_rope, ix_hd, ix_nh, batch, positions, theta, yarn_ff,
+    );
+    g.push(Op::Linear {
+        x: hn,
+        weight: ix.proj,
+        dst: ix_w,
+        m: batch as u32,
+        in_f: ne as u32,
+        out_f: ix_nh,
+        w_off: 0,
+    });
+    g.push(Op::IndexPoolSelect {
+        q: ix_q,
+        k_pooled: pooled,
+        weights: ix_w,
+        pool_mask: kpool_tier.pool_mask,
+        pool_idxs: kpool_tier.pool_idxs,
+        tail_idxs: kpool_tier.tail_idxs,
+        dst: ix_mask,
+        rows: batch as u32,
+        kv_len,
+        n_pool: kpool_tier.n_pool,
+        kpool: kpool_tier.kpool,
+        n_head: ix_nh,
+        head_dim: ix_hd,
+        n_top_pool: kpool_tier.n_top_pool,
+        scale: 1.0 / ((ix_hd * ix_nh) as f32).sqrt(),
+        pos: start_pos as u32,
+    });
+    ix_mask
 }
 
 #[cfg(test)]

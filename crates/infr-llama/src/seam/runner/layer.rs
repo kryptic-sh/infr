@@ -5,7 +5,7 @@ use super::deltanet::{emit_deltanet, emit_kda};
 use super::dsv4::{emit_dsv4, emit_dsv41};
 use super::ffn::{FfnCtx, emit_ffn};
 use super::mamba2::emit_mamba2;
-use super::mla::{MlaScratch, emit_mla};
+use super::mla::{HyV4FlashKpool, MlaScratch, emit_mla};
 use super::scratch::{HcScratch, Scratch};
 use super::shortconv::emit_shortconv;
 use super::{LayerSlice, MixerCtx};
@@ -53,14 +53,17 @@ pub(super) struct LayerCtx<'a> {
     pub(super) dsv41_tiers: &'a Option<Dsv41Tiers>,
     pub(super) qsa_tier: Option<&'a super::qsa::QsaTier>,
     pub(super) msa_tier: Option<&'a super::msa::MsaTier>,
+    pub(super) hy_v4_flash_kpool: Option<HyV4FlashKpool>,
     pub(super) q_positions: TensorId,
     pub(super) per_layer_inp: Option<TensorId>,
     pub(super) q4_ple_in: Option<TensorId>,
     pub(super) q4_ple_state: Option<TensorId>,
     pub(super) dsv41_engram_in: Option<TensorId>,
+    pub(super) hy_v4_flash_engram_valid_in: Option<TensorId>,
     pub(super) v_ones: Option<TensorId>,
     pub(super) qk_ones: Option<TensorId>,
     pub(super) hc_ones: Option<TensorId>,
+    pub(super) engram_lookup_ones: Option<TensorId>,
     pub(super) mla_q_gain: Option<TensorId>,
     pub(super) ix_q_gain: Option<TensorId>,
     pub(super) hadamard: &'a Option<HadamardOps>,
@@ -108,7 +111,7 @@ fn hc_compute_mix(
         dim: hcw as u32,
         eps,
     });
-    if c.hy_v4 {
+    if c.is_hy_v4_core() {
         g.push(Op::Linear {
             x: hc_normed,
             weight: t.w_fn,
@@ -334,6 +337,8 @@ fn emit_q4_ple(g: &mut Graph, lc: &LayerCtx<'_>, pw: Qwen4PleW, lin: &Lin<'_>) {
         key: ple_kn,
         query: ple_qn,
         value: ple_v,
+        hc_scale: None,
+        valid: None,
         dst: ple_gated,
         rows: batch as u32,
         hc: hc as u32,
@@ -384,30 +389,41 @@ fn emit_q4_ple(g: &mut Graph, lc: &LayerCtx<'_>, pw: Qwen4PleW, lin: &Lin<'_>) {
     });
 }
 
-/// `deepseek41` Engram n-gram hash embedding module: project host-gathered hash buckets into
-/// `[key, value]`, weightless per-stream RMSNorm on `hcr[0]` and `key`, multiply normalized
-/// residual streams by `engram_gate`, `Op::PleGate { copysign: true }`, and residual add into
-/// `hcr[0]`.
+/// `deepseek41` and `hy_v4_flash` Engram n-gram hash embedding module.
+///
+/// `deepseek41` projects raw buckets directly into `[key, value]` with `c.rms_eps`;
+/// `hy_v4_flash` first normalizes and scales bucket rows by `engram_lookup_norm`, adds
+/// `engram_kv_b` to `[key, value]`, normalizes `value` by `engram_pre_gamma`, adds
+/// `engram_hc_scale` inside `Op::PleGate`, masks dead tokens via `valid`, and uses fp32 machine
+/// epsilon (`HY_V4_FLASH_ENGRAM_EPS = 1.1920929e-7`).
 fn emit_dsv41_engram(g: &mut Graph, lc: &LayerCtx<'_>, e: usize, ew: Dsv41EngramW, lin: &Lin<'_>) {
+    const HY_V4_FLASH_ENGRAM_EPS: f32 = 1.192_092_9e-7;
     let LayerCtx {
         c,
         batch,
         ne,
         eps,
         hc_ones,
+        engram_lookup_ones,
         dsv41_engram_in,
+        hy_v4_flash_engram_valid_in,
         ..
     } = *lc;
     let engram = c
         .dsv41_engram
         .as_ref()
         .expect("emit_dsv41_engram requires Config::dsv41_engram");
-    let engram_in = dsv41_engram_in.expect("deepseek41 Engram layer declares dsv41_engram_in");
-    let ones = hc_ones.expect("deepseek41 build declares hc_ones");
+    let engram_in = dsv41_engram_in.expect("Engram layer declares dsv41_engram_in");
+    let ones = hc_ones.expect("Engram build declares hc_ones");
     let hc = c.hc_mult;
     let hcw = hc * ne;
     let hcr0 = lc.s.hc.hcr[0];
     let row_w = engram.row_width();
+    let engram_eps = if c.hy_v4_flash {
+        HY_V4_FLASH_ENGRAM_EPS
+    } else {
+        eps
+    };
     let rows = if engram.layers.len() == 1 {
         engram_in
     } else {
@@ -421,8 +437,39 @@ fn emit_dsv41_engram(g: &mut Graph, lc: &LayerCtx<'_>, e: usize, ew: Dsv41Engram
         });
         r
     };
+    let proj_in = if let Some(lookup_norm) = ew.lookup_norm {
+        let lookup_ones = engram_lookup_ones.expect("hy_v4_flash Engram declares lookup_ones");
+        let r_norm = g.internal(super::f32_2d(batch, row_w));
+        g.push(Op::RmsNorm {
+            x: rows,
+            weight: lookup_ones,
+            dst: r_norm,
+            rows: (batch * engram.head_count) as u32,
+            dim: engram.head_dim as u32,
+            eps: engram_eps,
+        });
+        g.push(Op::MulVec {
+            x: r_norm,
+            vec: lookup_norm,
+            dst: r_norm,
+            rows: batch as u32,
+            n: row_w as u32,
+        });
+        r_norm
+    } else {
+        rows
+    };
     let kv = g.internal(super::f32_2d(batch, (hc + 1) * ne));
-    lin(g, rows, ew.kv, kv, batch, row_w, (hc + 1) * ne);
+    lin(g, proj_in, ew.kv, kv, batch, row_w, (hc + 1) * ne);
+    if let Some(kv_b) = ew.kv_b {
+        g.push(Op::AddBias {
+            x: kv,
+            bias: kv_b,
+            dst: kv,
+            rows: batch as u32,
+            n: ((hc + 1) * ne) as u32,
+        });
+    }
     let key = g.internal(super::f32_2d(batch, hcw));
     let val = g.internal(super::f32_2d(batch, ne));
     g.push(Op::CopyStrided {
@@ -452,7 +499,7 @@ fn emit_dsv41_engram(g: &mut Graph, lc: &LayerCtx<'_>, e: usize, ew: Dsv41Engram
         dst: kn,
         rows: (batch * hc) as u32,
         dim: ne as u32,
-        eps,
+        eps: engram_eps,
     });
     let xn = g.internal(super::f32_2d(batch, hcw));
     g.push(Op::RmsNorm {
@@ -461,7 +508,7 @@ fn emit_dsv41_engram(g: &mut Graph, lc: &LayerCtx<'_>, e: usize, ew: Dsv41Engram
         dst: xn,
         rows: (batch * hc) as u32,
         dim: ne as u32,
-        eps,
+        eps: engram_eps,
     });
     g.push(Op::MulVec {
         x: xn,
@@ -470,11 +517,31 @@ fn emit_dsv41_engram(g: &mut Graph, lc: &LayerCtx<'_>, e: usize, ew: Dsv41Engram
         rows: batch as u32,
         n: hcw as u32,
     });
+    let signal = if let Some(pre_gamma) = ew.pre_gamma {
+        let sig = g.internal(super::f32_2d(batch, ne));
+        g.push(Op::RmsNorm {
+            x: val,
+            weight: pre_gamma,
+            dst: sig,
+            rows: batch as u32,
+            dim: ne as u32,
+            eps: engram_eps,
+        });
+        sig
+    } else {
+        val
+    };
     let gated = g.internal(super::f32_2d(batch, hcw));
     g.push(Op::PleGate {
         key: kn,
         query: xn,
-        value: val,
+        value: signal,
+        hc_scale: ew.hc_scale,
+        valid: if c.hy_v4_flash {
+            hy_v4_flash_engram_valid_in
+        } else {
+            None
+        },
         dst: gated,
         rows: batch as u32,
         hc: hc as u32,
@@ -567,7 +634,7 @@ pub(super) fn emit_layer(
             infr_core::graph::swiglu_clamp_post(c.swiglu_clamp_exp[l]),
             infr_core::graph::swiglu_clamp_post(c.swiglu_clamp_shexp[l]),
         )
-    } else if c.hy_v4 {
+    } else if c.is_hy_v4_core() {
         (
             c.swiglu_clamp_exp
                 .get(l)
@@ -673,6 +740,7 @@ pub(super) fn emit_layer(
         lfm_scratch,
         qsa_tier: lc.qsa_tier,
         msa_tier: lc.msa_tier,
+        hy_v4_flash_kpool: lc.hy_v4_flash_kpool,
         head_gate,
         attn_strided_ok: lc.attn_strided_ok,
         attn_bias_ok: lc.attn_bias_ok,
@@ -887,7 +955,7 @@ fn emit_ffn_input(
     // `hcr[1] -> hcr[0]` at the FFN tail (`emit_ffn_residual`), returning to `hcr[0]` at
     // each layer boundary. The FFN's own wrap then collapses the NEW stream into `hn`.
     if let Some(hcl) = &lw.hc {
-        if c.hy_v4 {
+        if c.is_hy_v4_core() {
             g.push(Op::HyperConnectPostIndep {
                 x: sub,
                 residual: hcr[0],
@@ -1026,7 +1094,7 @@ fn emit_ffn_residual(g: &mut Graph, lc: &LayerCtx<'_>, lw: &LayerW, post_ffw_sca
     if lw.hc.is_some() {
         // Close the FFN wrap, ping-ponging back to `hcr[0]` — the stream the NEXT layer's
         // attention wrap (and, after the last layer, the model head) reads.
-        if c.hy_v4 {
+        if c.is_hy_v4_core() {
             g.push(Op::HyperConnectPostIndep {
                 x: sub,
                 residual: hcr[1],

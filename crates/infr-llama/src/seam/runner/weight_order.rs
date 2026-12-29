@@ -139,6 +139,8 @@ pub(super) struct Ones {
     pub(super) qk: Option<TensorId>,
     /// DeepSeek V4's norm before each hyper-connection mix.
     pub(super) hc: Option<TensorId>,
+    /// `hy_v4_flash` Engram's `[head_dim]` ones vector for weightless bucket-row RMSNorm.
+    pub(super) engram_lookup: Option<TensorId>,
 }
 
 /// The handles of a layer's norms between its mixer and its FFN.
@@ -480,28 +482,54 @@ fn declare_q4_ple(d: &mut Declarer<'_>, l: usize) -> Option<Qwen4PleW> {
 }
 
 fn upload_dsv41_engram(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
-    if up
-        .cx
-        .c
-        .dsv41_engram
+    let c = up.cx.c;
+    if c.dsv41_engram
         .as_ref()
         .and_then(|e| e.engram_index(l))
         .is_some()
     {
         up.wload_layer(l, "engram_kv.weight")?;
         up.wload_layer(l, "engram_gate.weight")?;
+        if c.hy_v4_flash {
+            for name in [
+                "engram_kv_b.weight",
+                "engram_lookup_norm.weight",
+                "engram_pre_gamma.weight",
+                "engram_hc_scale.weight",
+            ] {
+                up.wload_layer(l, name)?;
+            }
+        }
     }
     Ok(())
 }
 
 fn declare_dsv41_engram(d: &mut Declarer<'_>, l: usize) -> Option<Dsv41EngramW> {
-    d.cx.c
-        .dsv41_engram
+    let c = d.cx.c;
+    c.dsv41_engram
         .as_ref()
         .and_then(|e| e.engram_index(l))
-        .map(|_| Dsv41EngramW {
-            kv: d.wpush(),
-            gate: d.wpush(),
+        .map(|_| {
+            let kv = d.wpush();
+            let gate = d.wpush();
+            let (kv_b, lookup_norm, pre_gamma, hc_scale) = if c.hy_v4_flash {
+                (
+                    Some(d.wpush()),
+                    Some(d.wpush()),
+                    Some(d.wpush()),
+                    Some(d.wpush()),
+                )
+            } else {
+                (None, None, None, None)
+            };
+            Dsv41EngramW {
+                kv,
+                kv_b,
+                gate,
+                lookup_norm,
+                pre_gamma,
+                hc_scale,
+            }
         })
 }
 
@@ -516,7 +544,7 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     }
     if c.is_mla_layer(l) {
         upload_mla(up, l)?;
-        if c.hy_v4 {
+        if c.is_hy_v4_core() {
             for name in [
                 "hc_attn_fn.weight",
                 "hc_attn_base.weight",
@@ -567,7 +595,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         (MixerW::Dsv4(mixer), Some(hc))
     } else if c.is_mla_layer(l) {
         let mla = declare_mla(d, l);
-        let hc = c.hy_v4.then(|| LayerHcW {
+        let hc = c.is_hy_v4_core().then(|| LayerHcW {
             attn: declare_hc_triple(d),
             ffn: declare_hc_triple(d),
         });
@@ -776,7 +804,7 @@ fn declare_dual_moe(d: &mut Declarer<'_>) -> FfnW {
 }
 
 /// qwen3moe / qwen35moe / llama4 / deepseek / ernie4_5-moe (MoE layer): router + stacked
-/// per-expert gate/up/down banks.
+/// per-expert gate/up/down banks (plus optional `hy_v4_flash` LatentMoE down/up projections).
 fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
     up.wload_layer(l, "ffn_gate_inp.weight")?;
@@ -794,6 +822,10 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
             up.wload_layer(l, "ffn_down_shexp.weight")?;
         }
         return Ok(());
+    }
+    if c.hy_v4_flash && c.expert_latent_length > 0 {
+        up.wload_layer(l, "ffn_routed_down.weight")?;
+        up.wload_layer(l, "ffn_routed_up.weight")?;
     }
     if c.is_fused_exps_layer(l) {
         up.wload_layer(l, "ffn_gate_up_exps.weight")?;
@@ -896,6 +928,11 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
             shexp,
         };
     }
+    let (latent_down, latent_up) = if c.hy_v4_flash && c.expert_latent_length > 0 {
+        (Some(d.wpush()), Some(d.wpush()))
+    } else {
+        (None, None)
+    };
     let gate_exps = d.wpush();
     let fused_gate_up = c.is_fused_exps_layer(l);
     // A fused bank is one upload: `up_exps` is the SAME handle as `gate_exps`, never read.
@@ -915,8 +952,8 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
         fused_gate_up,
         ungated: false,
         down_exps,
-        latent_down: None,
-        latent_up: None,
+        latent_down,
+        latent_up,
         bias,
         // ONE slot, two possible tensors: on deepseek4 `upload_moe` uploads
         // `ffn_gate_tid2eid.weight` on a hash-routed layer and `exp_probs_b.bias` on every

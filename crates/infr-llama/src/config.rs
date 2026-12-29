@@ -11,6 +11,7 @@ mod gpt_oss;
 mod hunyuan;
 mod hy_v3;
 mod hy_v4;
+mod hy_v4_flash;
 mod kimi_linear;
 mod lfm3;
 mod mimo2;
@@ -296,6 +297,16 @@ pub struct Config {
     /// DSA lightning indexer (`indexer_types` full/shared), and dense lead + routed/shared MoE.
     /// `false` for every other arch.
     pub hy_v4: bool,
+    /// Tencent Hy4-Flash / Hy4.1-Flash (`arch::HY_V4_FLASH`): hybrid SWA + pooled-sparse-indexer
+    /// MLA, sandwich norms, iHC, optional LatentMoE projection, and optional Engram PLE modules.
+    /// `false` for every other arch.
+    pub hy_v4_flash: bool,
+    /// `hy_v4_flash` (`{arch}.expert_latent_length`): bottleneck width of routed MoE experts
+    /// (`ffn_routed_down`/`ffn_routed_up`); `0` when routed experts take full `n_embd`.
+    pub expert_latent_length: usize,
+    /// `hy_v4_flash` (`{arch}.attention.indexer.kpool_select_tail`, default `true`): include the
+    /// token's own incomplete/current pool alongside the `top_k / kpool - 1` selected pools.
+    pub indexer_kpool_select_tail: bool,
     /// `hy_v4` (`{arch}.hyper_connection.magnitude`): post-mix gate multiplier for
     /// `Op::HyperConnectMixIndep`. `0.0` for every other arch.
     pub hc_magnitude: f32,
@@ -840,9 +851,9 @@ impl Config {
     }
 
     /// Whether this model carries absorbed MLA layers (`deepseek2`, `deepseek32`, `mistral4`,
-    /// `glm-dsa`, `mistral-large4`, `hy_v4`, or `kimi-linear`).
+    /// `glm-dsa`, `mistral-large4`, `hy_v4`, `hy_v4_flash`, or `kimi-linear`).
     pub fn has_mla(&self) -> bool {
-        self.deepseek2 || self.hy_v4 || self.kimi_linear
+        self.deepseek2 || self.is_hy_v4_core() || self.kimi_linear
     }
 
     /// Whether trunk layer `il` is an absorbed MLA layer (as opposed to a recurrent layer on
@@ -870,6 +881,11 @@ impl Config {
         (0..self.n_layer).any(|il| self.is_recurrent_layer(il))
     }
 
+    /// Whether this model uses the `hy_v4` iHC + gated-MLA core (`hy_v4` or `hy_v4_flash`).
+    pub fn is_hy_v4_core(&self) -> bool {
+        self.hy_v4 || self.hy_v4_flash
+    }
+
     /// Whether a session of this model can only be continued, never rewound: some layer keeps
     /// state that truncating the token list cannot take back. A recurrent layer
     /// ([`Config::has_recurrent_state`]) is one; a DeepSeek V4 compressed layer
@@ -885,16 +901,16 @@ impl Config {
     pub fn has_unrewindable_state(&self) -> bool {
         self.has_recurrent_state()
             || (self.deepseek4 && (0..self.n_layer).any(|il| self.layer_compress_ratio(il) != 0))
-            || (self.qwen4exp && self.indexer_kpool > 0)
+            || ((self.qwen4exp || self.hy_v4_flash) && self.indexer_kpool > 0)
     }
 
-    /// Whether this model carries a DeepSeek32-style MLA lightning indexer (`deepseek32`,
-    /// `glm-dsa`, `mistral-large4`, or `hy_v4` with `indexer_top_k > 0`).
+    /// Whether this model carries a DeepSeek32-style or `hy_v4_flash` lightning indexer.
     pub fn has_indexer(&self) -> bool {
         self.deepseek32
             || self.glm_dsa
             || self.mistral_large4
             || (self.hy_v4 && self.indexer_top_k > 0)
+            || (self.hy_v4_flash && self.indexer_top_k > 0)
     }
 
     /// Whether trunk layer `il` runs its own full lightning indexer (`true`) vs reusing the
@@ -908,6 +924,11 @@ impl Config {
         }
         if self.hy_v4 {
             return self.indexer_top_k > 0 && self.indexer_types.get(il).copied().unwrap_or(false);
+        }
+        if self.hy_v4_flash {
+            return self.indexer_top_k > 0
+                && !self.is_swa_layer(il)
+                && self.indexer_types.get(il).copied().unwrap_or(false);
         }
         false
     }
@@ -924,10 +945,16 @@ impl Config {
         self.minimax_m3 && self.indexer_types.get(il).copied().unwrap_or(false)
     }
 
+    /// Whether trunk layer `il` shares an earlier full layer's lightning-indexer mask rather than
+    /// owning its own indexer (or using plain causal/SWA attention on `hy_v4_flash`).
+    pub fn is_indexer_shared(&self, il: usize) -> bool {
+        (self.glm_dsa || self.mistral_large4 || (self.hy_v4 && self.indexer_top_k > 0))
+            && !self.is_indexer_full(il)
+    }
+
     /// Whether any trunk layer shares an earlier full layer's lightning-indexer mask.
     pub fn has_shared_indexer(&self) -> bool {
-        (self.glm_dsa || self.mistral_large4 || (self.hy_v4 && self.indexer_top_k > 0))
-            && (0..self.n_layer).any(|il| !self.is_indexer_full(il))
+        (0..self.n_layer).any(|il| self.is_indexer_shared(il))
     }
 
     /// Whether a session of this model can safely rewind to an earlier depth `d` by truncating the

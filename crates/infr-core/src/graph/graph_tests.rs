@@ -363,12 +363,58 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             key,
             query,
             value,
+            hc_scale,
+            valid,
             dst,
             rows: _,
             hc: _,
             n_embd: _,
             copysign: _,
-        } => vec![key, query, value, dst],
+        } => {
+            let mut ids = vec![key, query, value];
+            if let Some(s) = hc_scale {
+                ids.push(s);
+            }
+            if let Some(v) = valid {
+                ids.push(v);
+            }
+            ids.push(dst);
+            ids
+        }
+        Op::IndexPool {
+            k_cache,
+            pool_idxs,
+            ape,
+            dst,
+            n_pool: _,
+            kpool: _,
+            n_embd: _,
+        } => vec![k_cache, pool_idxs, ape, dst],
+        Op::IndexPoolSelect {
+            q,
+            k_pooled,
+            weights,
+            pool_mask,
+            pool_idxs,
+            tail_idxs,
+            dst,
+            rows: _,
+            kv_len: _,
+            n_pool: _,
+            kpool: _,
+            n_head: _,
+            head_dim: _,
+            n_top_pool: _,
+            scale: _,
+            pos: _,
+        } => {
+            let mut ids = vec![q, k_pooled, weights, pool_mask, pool_idxs];
+            if let Some(tail) = tail_idxs {
+                ids.push(tail);
+            }
+            ids.push(dst);
+            ids
+        }
         Op::CompressPool {
             values,
             scores,
@@ -1032,11 +1078,40 @@ fn every_op() -> Vec<Op> {
             key: t(),
             query: t(),
             value: t(),
+            hc_scale: Some(t()),
+            valid: Some(t()),
             dst: t(),
             rows: 0,
             hc: 0,
             n_embd: 0,
             copysign: false,
+        },
+        Op::IndexPool {
+            k_cache: t(),
+            pool_idxs: t(),
+            ape: t(),
+            dst: t(),
+            n_pool: 0,
+            kpool: 0,
+            n_embd: 0,
+        },
+        Op::IndexPoolSelect {
+            q: t(),
+            k_pooled: t(),
+            weights: t(),
+            pool_mask: t(),
+            pool_idxs: t(),
+            tail_idxs: Some(t()),
+            dst: t(),
+            rows: 0,
+            kv_len: 0,
+            n_pool: 0,
+            kpool: 0,
+            n_head: 0,
+            head_dim: 0,
+            n_top_pool: 0,
+            scale: 0.0,
+            pos: 0,
         },
         Op::CompressPool {
             values: t(),

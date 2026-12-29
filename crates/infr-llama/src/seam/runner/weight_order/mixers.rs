@@ -151,11 +151,11 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
     }
 }
 
-/// MLA: attn_sinks (hy_v4), wq_a → q_a_norm → wq_b (or wq for lite), wkv_a_mqa, kv_a_norm,
-/// wk_b, wv_b, wo, attn_gate (hy_v4), and optional DSA lightning indexer.
+/// MLA: attn_sinks (hy_v4 core), wq_a → q_a_norm → wq_b (or wq for lite), wkv_a_mqa, kv_a_norm,
+/// wk_b, wv_b, wo, attn_gate (hy_v4 core), and optional DSA / pooled lightning indexer.
 pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
-    if c.hy_v4 {
+    if c.is_hy_v4_core() {
         up.wload_layer(l, "attn_sinks.weight")?;
     }
     if !c.is_lite {
@@ -177,7 +177,7 @@ pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     up.wload_layer(l, "attn_k_b.weight")?;
     up.wload_layer(l, "attn_v_b.weight")?;
     up.wload_layer(l, "attn_output.weight")?;
-    if c.hy_v4 {
+    if c.is_hy_v4_core() {
         up.wload_layer(l, "attn_gate.weight")?;
     }
     if c.mistral_large4 {
@@ -185,21 +185,36 @@ pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         up.wload_layer(l, "attn_ssmax.bias")?;
     }
     if c.has_full_indexer(l) {
-        // Lightning indexer (`deepseek32` on every layer; `glm-dsa`, DSA `hy_v4`, and
-        // `mistral-large4` on full layers): `k_norm` (and `mistral-large4`'s `q_norm`) are
-        // mean-centred LayerNorms with both weight and bias.
-        if c.mistral_large4 {
-            up.wload_layer(l, "indexer.q_norm.weight")?;
-            up.wload_layer(l, "indexer.q_norm.bias")?;
-        }
-        up.wload_layer(l, "indexer.k_norm.weight")?;
-        up.wload_layer(l, "indexer.k_norm.bias")?;
-        up.wload_layer(l, "indexer.proj.weight")?;
-        up.wload_layer(l, "indexer.attn_k.weight")?;
-        up.wload_layer(l, "indexer.attn_q_b.weight")?;
-        if c.mistral_large4 {
-            up.wload_layer(l, "indexer.ssmax.weight")?;
-            up.wload_layer(l, "indexer.ssmax.bias")?;
+        if c.hy_v4_flash {
+            for n in [
+                "indexer.k_norm.weight",
+                "indexer_compressor_value.weight",
+                "indexer_compressor_gate.weight",
+                "indexer_compressor_ape.weight",
+                "indexer_compressor_norm.weight",
+                "indexer.proj.weight",
+                "indexer.attn_k.weight",
+                "indexer.attn_q_b.weight",
+            ] {
+                up.wload_layer(l, n)?;
+            }
+        } else {
+            // Lightning indexer (`deepseek32` on every layer; `glm-dsa`, DSA `hy_v4`, and
+            // `mistral-large4` on full layers): `k_norm` (and `mistral-large4`'s `q_norm`) are
+            // mean-centred LayerNorms with both weight and bias.
+            if c.mistral_large4 {
+                up.wload_layer(l, "indexer.q_norm.weight")?;
+                up.wload_layer(l, "indexer.q_norm.bias")?;
+            }
+            up.wload_layer(l, "indexer.k_norm.weight")?;
+            up.wload_layer(l, "indexer.k_norm.bias")?;
+            up.wload_layer(l, "indexer.proj.weight")?;
+            up.wload_layer(l, "indexer.attn_k.weight")?;
+            up.wload_layer(l, "indexer.attn_q_b.weight")?;
+            if c.mistral_large4 {
+                up.wload_layer(l, "indexer.ssmax.weight")?;
+                up.wload_layer(l, "indexer.ssmax.bias")?;
+            }
         }
     }
     Ok(())
@@ -207,7 +222,7 @@ pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 
 pub(super) fn declare_mla(d: &mut Declarer<'_>, l: usize) -> MlaW {
     let c = d.cx.c;
-    let sinks = c.hy_v4.then(|| d.wpush());
+    let sinks = c.is_hy_v4_core().then(|| d.wpush());
     let (wq_a, q_a_norm) = if c.is_lite {
         (None, None)
     } else {
@@ -222,7 +237,7 @@ pub(super) fn declare_mla(d: &mut Declarer<'_>, l: usize) -> MlaW {
     let wk_b = d.wpush();
     let wv_b = d.wpush();
     let wo = d.wpush();
-    let wqkv_gate = c.hy_v4.then(|| d.wpush());
+    let wqkv_gate = c.is_hy_v4_core().then(|| d.wpush());
     let (attn_ssmax_s, attn_ssmax_b) = if c.mistral_large4 {
         (Some(d.wpush()), Some(d.wpush()))
     } else {
@@ -230,31 +245,61 @@ pub(super) fn declare_mla(d: &mut Declarer<'_>, l: usize) -> MlaW {
     };
     // Lightning-indexer slots, in the SAME order as `upload_mla`.
     let indexer = c.has_full_indexer(l).then(|| {
-        let (q_norm, q_norm_b) = if c.mistral_large4 {
-            (Some(d.wpush()), Some(d.wpush()))
+        if c.hy_v4_flash {
+            let k_norm = d.wpush();
+            let pool_value = Some(d.wpush());
+            let pool_gate = Some(d.wpush());
+            let pool_ape = Some(d.wpush());
+            let pool_norm = Some(d.wpush());
+            let proj = d.wpush();
+            let attn_k = d.wpush();
+            let attn_q_b = d.wpush();
+            IndexerW {
+                q_norm: None,
+                q_norm_b: None,
+                k_norm,
+                k_norm_b: None,
+                pool_value,
+                pool_gate,
+                pool_ape,
+                pool_norm,
+                proj,
+                attn_k,
+                attn_q_b,
+                ssmax_s: None,
+                ssmax_b: None,
+            }
         } else {
-            (None, None)
-        };
-        let k_norm = d.wpush();
-        let k_norm_b = d.wpush();
-        let proj = d.wpush();
-        let attn_k = d.wpush();
-        let attn_q_b = d.wpush();
-        let (ssmax_s, ssmax_b) = if c.mistral_large4 {
-            (Some(d.wpush()), Some(d.wpush()))
-        } else {
-            (None, None)
-        };
-        IndexerW {
-            q_norm,
-            q_norm_b,
-            k_norm,
-            k_norm_b,
-            proj,
-            attn_k,
-            attn_q_b,
-            ssmax_s,
-            ssmax_b,
+            let (q_norm, q_norm_b) = if c.mistral_large4 {
+                (Some(d.wpush()), Some(d.wpush()))
+            } else {
+                (None, None)
+            };
+            let k_norm = d.wpush();
+            let k_norm_b = Some(d.wpush());
+            let proj = d.wpush();
+            let attn_k = d.wpush();
+            let attn_q_b = d.wpush();
+            let (ssmax_s, ssmax_b) = if c.mistral_large4 {
+                (Some(d.wpush()), Some(d.wpush()))
+            } else {
+                (None, None)
+            };
+            IndexerW {
+                q_norm,
+                q_norm_b,
+                k_norm,
+                k_norm_b,
+                pool_value: None,
+                pool_gate: None,
+                pool_ape: None,
+                pool_norm: None,
+                proj,
+                attn_k,
+                attn_q_b,
+                ssmax_s,
+                ssmax_b,
+            }
         }
     });
     MlaW {

@@ -1188,11 +1188,20 @@ impl CpuBackend {
     }
 
     pub(super) fn op_ple_gate(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
-        let ExecCtx { vals, rc, .. } = cx;
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            ..
+        } = cx;
+        let weight = self.weight_reader(g, bindings);
         let Op::PleGate {
             key,
             query,
             value,
+            hc_scale,
+            valid,
             dst,
             rows,
             hc,
@@ -1210,6 +1219,23 @@ impl CpuBackend {
         let ks = &vals[key.0 as usize];
         let qs = &vals[query.0 as usize];
         let vs = &vals[value.0 as usize];
+        let hc_scale_w = hc_scale.map(weight).transpose()?;
+        if let Some(ref hs) = hc_scale_w {
+            ensure!(
+                hs.len() >= hc * ne,
+                "cpu Op::PleGate: hc_scale holds {} elements, need {}",
+                hs.len(),
+                hc * ne
+            );
+        }
+        let valid_v = valid.map(|v| vals[v.0 as usize].as_slice());
+        if let Some(vv) = valid_v {
+            ensure!(
+                vv.len() >= rows,
+                "cpu Op::PleGate: valid holds {} elements, need {rows}",
+                vv.len()
+            );
+        }
         let need_kq = rows * hc * ne;
         let need_v = rows * ne;
         ensure!(
@@ -1220,6 +1246,7 @@ impl CpuBackend {
         let mut out = rc.for_overwrite(need_kq);
         self.pool().for_chunks_mut(&mut out, hc * ne, 1, &|t, o| {
             let vrow = &vs[t * ne..(t + 1) * ne];
+            let mask = valid_v.map(|vv| vv[t]);
             for h in 0..hc {
                 let off = (t * hc + h) * ne;
                 let krow = &ks[off..off + ne];
@@ -1240,8 +1267,29 @@ impl CpuBackend {
                 };
                 let gate = math::sigmoid(sgn * s.abs().max(1.0e-6).sqrt());
                 let dst_h = &mut o[h * ne..(h + 1) * ne];
-                for i in 0..ne {
-                    dst_h[i] = vrow[i] * gate;
+                match (hc_scale_w.as_deref(), mask) {
+                    (Some(hs), Some(m)) => {
+                        let hs_h = &hs[h * ne..(h + 1) * ne];
+                        for i in 0..ne {
+                            dst_h[i] = (vrow[i] * (gate + hs_h[i])) * m;
+                        }
+                    }
+                    (Some(hs), None) => {
+                        let hs_h = &hs[h * ne..(h + 1) * ne];
+                        for i in 0..ne {
+                            dst_h[i] = vrow[i] * (gate + hs_h[i]);
+                        }
+                    }
+                    (None, Some(m)) => {
+                        for i in 0..ne {
+                            dst_h[i] = (vrow[i] * gate) * m;
+                        }
+                    }
+                    (None, None) => {
+                        for i in 0..ne {
+                            dst_h[i] = vrow[i] * gate;
+                        }
+                    }
                 }
             }
         });

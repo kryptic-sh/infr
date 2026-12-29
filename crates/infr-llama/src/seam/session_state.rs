@@ -98,8 +98,10 @@ pub struct SeamKv {
     pub(super) q4_ple_buf: Option<Box<dyn Buffer>>,
     /// `qwen4exp` PLE dilated depthwise causal conv1d recurrent state (`[(conv_kernel - 1) * ngram_size, hc_mult * n_embd]` f32).
     pub(super) q4_ple_state: Option<Box<dyn Buffer>>,
-    /// `deepseek41` host-gathered Engram PLE embedding rows staging buffer.
+    /// `deepseek41` / `hy_v4_flash` host-gathered Engram PLE embedding rows staging buffer.
     pub(super) dsv41_engram_buf: Option<Box<dyn Buffer>>,
+    /// `hy_v4_flash` host-gathered Engram per-token validity mask staging buffer (`[1]` f32).
+    pub(super) engram_valid_buf: Option<Box<dyn Buffer>>,
     /// The decode step's logits row: what the LM head writes and how the host reads it.
     pub(super) logits: super::logits::HostLogits,
     /// The context this slot's KV cache was ACTUALLY allocated for. Usually the `want_ctx` the
@@ -527,6 +529,14 @@ impl SeamKv {
             ),
             None => None,
         };
+        let engram_valid_buf = if cfg.hy_v4_flash && cfg.dsv41_engram.is_some() {
+            Some(
+                be.alloc(4, BufferUsage::Staging)
+                    .map_err(|e| anyhow!("{e}"))?,
+            )
+        } else {
+            None
+        };
         Ok(Self {
             weights: std::sync::Arc::clone(&self.weights),
             stable: std::sync::Arc::clone(&self.stable),
@@ -552,6 +562,7 @@ impl SeamKv {
             q4_ple_buf,
             q4_ple_state,
             dsv41_engram_buf,
+            engram_valid_buf,
             logits,
             max_ctx,
             #[cfg(test)]

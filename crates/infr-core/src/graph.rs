@@ -226,7 +226,8 @@ impl Graph {
                     Op::Mla { k_cache, .. }
                     | Op::LightningIndexer { k_cache, .. }
                     | Op::LightningIndexerCand { k_cache, .. }
-                    | Op::MsaIndexer { k_cache, .. } => {
+                    | Op::MsaIndexer { k_cache, .. }
+                    | Op::IndexPool { k_cache, .. } => {
                         set.insert(*k_cache);
                     }
                     Op::MsaAttention {

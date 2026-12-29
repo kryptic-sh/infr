@@ -272,6 +272,8 @@ pub fn static_walk_live_positions(
                 return Err("MsaAttention keeps its baked position and length");
             }
             Op::CompressPool { .. } => return Err("CompressPool pools a baked number of rows"),
+            Op::IndexPool { .. } => return Err("IndexPool pools a baked number of rows"),
+            Op::IndexPoolSelect { .. } => return Err("IndexPoolSelect keeps its baked length"),
             Op::GatherRows { .. } => return Err("GatherRows gathers a baked number of rows"),
             Op::AttnTemp { .. } => return Err("AttnTemp scales by its baked position"),
             Op::Ssmax { .. } => return Err("Ssmax scales by its baked position"),

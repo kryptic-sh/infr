@@ -564,3 +564,114 @@ fn dense_gated_ops_compute_swiglu_oai_and_take_no_clamp() {
         }
     }
 }
+
+/// `Op::MoeFfn` scores a full-width `router_x` against `[n_expert, router_ne]` while running the
+/// expert banks over a narrower latent `x` (`ne != router_ne`).
+#[test]
+fn moe_ffn_routes_full_width_input_over_latent_experts() {
+    let (rows, router_ne, latent_ne, n_expert, n_used, nff) = (3, 16, 8, 4, 2, 6);
+    let x = values(11, rows * latent_ne, 1.0);
+    let router_x = values(12, rows * router_ne, 1.0);
+    let router = values(13, n_expert * router_ne, 0.4);
+    let gate = values(14, n_expert * nff * latent_ne, 0.5);
+    let up = values(15, n_expert * nff * latent_ne, 0.5);
+    let down = values(16, n_expert * latent_ne * nff, 0.3);
+
+    let be = CpuBackend::new();
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![rows, latent_ne], DType::F32));
+    let rxi = g.input(TensorDesc::new(vec![rows, router_ne], DType::F32));
+    let rw = g.weight(TensorDesc::new(vec![n_expert, router_ne], DType::F32));
+    let gw = g.weight(TensorDesc::new(vec![n_expert, nff, latent_ne], DType::F32));
+    let uw = g.weight(TensorDesc::new(vec![n_expert, nff, latent_ne], DType::F32));
+    let dw = g.weight(TensorDesc::new(vec![n_expert, latent_ne, nff], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![rows, latent_ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x: xi,
+        router_x: rxi,
+        router: rw,
+        gate_exps: gw,
+        up_exps: uw,
+        down_exps: dw,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: false,
+        router_ne: router_ne as u32,
+        dst,
+        ne: latent_ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.5,
+        act: Activation::Silu,
+        gating: MoeGating::Sigmoid,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    let got = run_graph(
+        &be,
+        &g,
+        &[
+            (xi, &x),
+            (rxi, &router_x),
+            (rw, &router),
+            (gw, &gate),
+            (uw, &up),
+            (dw, &down),
+        ],
+        dst,
+    )
+    .expect("latent MoE run");
+
+    for r in 0..rows {
+        let rx_row = &router_x[r * router_ne..(r + 1) * router_ne];
+        let x_row = &x[r * latent_ne..(r + 1) * latent_ne];
+        let mut probs: Vec<(usize, f64)> = router
+            .chunks(router_ne)
+            .enumerate()
+            .map(|(e, w)| {
+                let z: f64 = w
+                    .iter()
+                    .zip(rx_row)
+                    .map(|(&wv, &xv)| wv as f64 * xv as f64)
+                    .sum();
+                (e, 1.0 / (1.0 + (-z).exp()))
+            })
+            .collect();
+        probs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        probs.truncate(n_used);
+        let sum: f64 = probs.iter().map(|&(_, p)| p).sum();
+        let mut want = vec![0.0f64; latent_ne];
+        for (e, p) in probs {
+            let weight = (p / sum) * 1.5;
+            for o in 0..latent_ne {
+                let mut acc = 0.0f64;
+                for f in 0..nff {
+                    let gv: f64 = (0..latent_ne)
+                        .map(|k| gate[(e * nff + f) * latent_ne + k] as f64 * x_row[k] as f64)
+                        .sum();
+                    let uv: f64 = (0..latent_ne)
+                        .map(|k| up[(e * nff + f) * latent_ne + k] as f64 * x_row[k] as f64)
+                        .sum();
+                    let silu = gv / (1.0 + (-gv).exp());
+                    acc += down[(e * latent_ne + o) * nff + f] as f64 * (silu * uv);
+                }
+                want[o] += weight * acc;
+            }
+        }
+        for o in 0..latent_ne {
+            let diff = (got[r * latent_ne + o] as f64 - want[o]).abs();
+            assert!(diff < 1e-5, "row {r} col {o}: diff {diff}");
+        }
+    }
+}

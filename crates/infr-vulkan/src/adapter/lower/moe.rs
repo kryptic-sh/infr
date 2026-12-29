@@ -349,6 +349,13 @@ pub(in crate::adapter) fn moe_ffn(
         *n_used as usize,
         *n_ff_exp as usize,
     );
+    if graph.desc(*router).numel() != ne * n_expert {
+        return Err(Error::Unsupported(format!(
+            "vulkan adapter: LatentMoE Op::MoeFfn (router numel {} != ne {ne} * n_expert {n_expert}) \
+             is not yet implemented",
+            graph.desc(*router).numel()
+        )));
+    }
     // Expert-parallel (multi-GPU EP) band: under EP this rank's bound expert banks
     // (`gate_exps`/`up_exps`/`down_exps`) hold ONLY experts `[ep_lo, ep_lo+n_expert_local)`
     // of the global `n_expert`. Both arms' router GEMV + `moe_topk` still run over the FULL

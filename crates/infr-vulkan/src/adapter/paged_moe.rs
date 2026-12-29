@@ -154,6 +154,13 @@ pub(super) fn execute_paged_moe<'a>(
         *n_used as usize,
         *n_ff_exp as usize,
     );
+    if graph.desc(*router).numel() != ne * n_expert {
+        return Err(Error::Unsupported(format!(
+            "vulkan adapter: LatentMoE paged MoeFfn (router numel {} != ne {ne} * n_expert {n_expert}) \
+             is not yet implemented",
+            graph.desc(*router).numel()
+        )));
+    }
     // Fused gate_up: the expert slice (and thus the GEMV/GEMM output width) is [ne, 2*nff] —
     // mirrors the resident arms' `gu_width`, which sizes the arm functions' pooled scratch
     // (`stride` is unused by the paged kernels themselves, the LUT bakes the base).

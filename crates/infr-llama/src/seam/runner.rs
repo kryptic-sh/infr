@@ -601,6 +601,7 @@ pub fn generate_dense_backend_bound(
         q4_ple_buf,
         q4_ple_state,
         dsv41_engram_buf,
+        engram_valid_buf,
         logits: host_logits,
         max_ctx,
         #[cfg(test)]
@@ -665,6 +666,7 @@ pub fn generate_dense_backend_bound(
         q4_ple_buf,
         q4_ple_state,
         dsv41_engram_buf,
+        engram_valid_buf,
         host_logits,
     };
     let max_new = reply_room(
@@ -915,6 +917,7 @@ struct MixerCtx<'a> {
     lfm_scratch: Option<(TensorId, TensorId, TensorId)>,
     qsa_tier: Option<&'a qsa::QsaTier>,
     msa_tier: Option<&'a msa::MsaTier>,
+    hy_v4_flash_kpool: Option<mla::HyV4FlashKpool>,
     head_gate: Option<TensorId>,
     pub(super) attn_strided_ok: bool,
     pub(super) attn_bias_ok: bool,

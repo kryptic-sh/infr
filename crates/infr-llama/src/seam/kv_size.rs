@@ -71,7 +71,11 @@ pub fn kv_row_elems(cfg: &Config, l: usize) -> (usize, usize) {
             0
         };
         let v_row = if cfg.has_full_indexer(l) {
-            cfg.indexer_head_size
+            if cfg.hy_v4_flash {
+                2 * cfg.indexer_head_size
+            } else {
+                cfg.indexer_head_size
+            }
         } else {
             0
         };

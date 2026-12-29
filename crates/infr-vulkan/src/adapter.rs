@@ -967,6 +967,8 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         | Op::ReluSquared { .. }
         | Op::Mamba2 { .. }
         | Op::PleGate { .. }
+        | Op::IndexPool { .. }
+        | Op::IndexPoolSelect { .. }
         | Op::LightningIndexerCand { .. }
         | Op::Kda { .. }
         | Op::MsaIndexer { .. }

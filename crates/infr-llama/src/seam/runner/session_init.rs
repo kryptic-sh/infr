@@ -199,6 +199,14 @@ pub(super) fn init_session(
         ),
         None => None,
     };
+    let engram_valid_buf = if c.hy_v4_flash && c.dsv41_engram.is_some() {
+        Some(
+            be.alloc(4, BufferUsage::Staging)
+                .map_err(|e| anyhow!("{e}"))?,
+        )
+    } else {
+        None
+    };
     // Its device buffer, where it has one, is priced in the activation reserve
     // (`dense_act_reserve_at`'s `logits_row_bytes` term).
     let logits = crate::seam::logits::HostLogits::session_row(be, c.vocab * 4)?;
@@ -224,6 +232,7 @@ pub(super) fn init_session(
         q4_ple_buf,
         q4_ple_state,
         dsv41_engram_buf,
+        engram_valid_buf,
         logits,
         max_ctx: want_ctx,
         #[cfg(test)]

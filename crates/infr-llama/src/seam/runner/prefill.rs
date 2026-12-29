@@ -4,7 +4,9 @@ use super::build::{BuildArgs, BuildCx, build_graph};
 use super::embed::EmbedAccum;
 use super::{DecodeHandles, PrefillTap, SessionBufs, bind_layer_io, upload_step_inputs};
 use crate::seam::routing::RouteBufs;
-use crate::seam::{TokenEmbd, dsv41_engram_rows, e2b_ipl_rows, qwen4_ple_rows};
+use crate::seam::{
+    TokenEmbd, dsv41_engram_rows, e2b_ipl_rows, hy_v4_flash_engram_rows, qwen4_ple_rows,
+};
 use crate::{Config, EngineConfig, PerLayerEmbd};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities};
@@ -328,8 +330,10 @@ struct PfChunk {
     ipl: Option<Box<dyn Buffer>>,
     /// `qwen4exp` host-gathered PLE embedding rows.
     q4_ple: Option<Box<dyn Buffer>>,
-    /// `deepseek41` host-gathered Engram PLE embedding rows.
+    /// `deepseek41` / `hy_v4_flash` host-gathered Engram PLE embedding rows.
     dsv41_engram: Option<Box<dyn Buffer>>,
+    /// `hy_v4_flash` host-gathered Engram per-token validity mask (`[m]` f32).
+    hy_v4_flash_engram_valid: Option<Box<dyn Buffer>>,
     /// DeepSeek V4 split into layer spans: the `[m, hc_mult * n_embd]` widened residual
     /// stream the spans hand each other (`DecodeHandles::hc_resid`).
     wide: Option<Box<dyn Buffer>>,
@@ -442,19 +446,33 @@ fn upload_chunk(
     } else {
         None
     };
-    let dsv41_engram = if let (Some(engram), Some(meta)) = (&c.dsv41_engram, build.dsv41_engram) {
-        let rows = dsv41_engram_rows(g, engram, meta, prompt, cstart..cend)?;
-        let b = be
-            .alloc(rows.len() * 4, BufferUsage::Staging)
-            .map_err(|e| anyhow!("{e}"))?;
-        be.upload(b.as_ref(), bytemuck::cast_slice(&rows))
-            .map_err(|e| anyhow!("{e}"))?;
-        Some(b)
-    } else {
-        None
-    };
+    let (dsv41_engram, hy_v4_flash_engram_valid) =
+        if let (Some(engram), Some(meta)) = (&c.dsv41_engram, build.dsv41_engram) {
+            let (rows, valid_buf) = if c.hy_v4_flash {
+                let (rows, valid) = hy_v4_flash_engram_rows(g, engram, meta, prompt, cstart..cend)?;
+                let vb = be
+                    .alloc(valid.len() * 4, BufferUsage::Staging)
+                    .map_err(|e| anyhow!("{e}"))?;
+                be.upload(vb.as_ref(), bytemuck::cast_slice(&valid))
+                    .map_err(|e| anyhow!("{e}"))?;
+                (rows, Some(vb))
+            } else {
+                (
+                    dsv41_engram_rows(g, engram, meta, prompt, cstart..cend)?,
+                    None,
+                )
+            };
+            let b = be
+                .alloc(rows.len() * 4, BufferUsage::Staging)
+                .map_err(|e| anyhow!("{e}"))?;
+            be.upload(b.as_ref(), bytemuck::cast_slice(&rows))
+                .map_err(|e| anyhow!("{e}"))?;
+            (Some(b), valid_buf)
+        } else {
+            (None, None)
+        };
     // Every span of a split V4 stack reads and advances it; the first fills it.
-    let wide = if (c.deepseek4 || c.qwen4exp || c.hy_v4) && layer_major {
+    let wide = if (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core()) && layer_major {
         Some(
             be.alloc(pf_m * c.hc_mult * ne * 4, BufferUsage::Activations)
                 .map_err(|e| anyhow!("{e}"))?,
@@ -471,6 +489,7 @@ fn upload_chunk(
         ipl,
         q4_ple,
         dsv41_engram,
+        hy_v4_flash_engram_valid,
         wide,
     })
 }
@@ -497,6 +516,12 @@ impl PfChunk {
         }
         if let (Some(eid), Some(eb)) = (pf_h.dsv41_engram_in, &self.dsv41_engram) {
             pf_b.bind(eid, eb.as_ref());
+        }
+        if let (Some(vid), Some(vb)) = (
+            pf_h.hy_v4_flash_engram_valid_in,
+            &self.hy_v4_flash_engram_valid,
+        ) {
+            pf_b.bind(vid, vb.as_ref());
         }
         if let Some(hr) = pf_h.hc_resid {
             let wide = self

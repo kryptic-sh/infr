@@ -32,8 +32,8 @@ pub(super) fn model_dims(c: &Config) -> ModelDims {
     let max_hd = c.max_head_dim();
     let max_kvrow = c.max_n_kv() * max_hd;
     let max_qrow = c.max_n_head() * max_hd;
-    // DeepSeek2 / Hy4 MLA: per-layer dims are uniform (no SWA/full variation), but the max calc is
-    // for uniform models anyway.
+    // DeepSeek2 / Hy4 MLA: `hy_v4_flash` widens SWA head count (`n_head_swa`) over the same MLA
+    // geometry, so size query scratch for `max_n_head()`.
     let mla_key_len = if c.has_mla() {
         c.kv_lora_rank + c.qk_rope_dim
     } else {
@@ -49,7 +49,7 @@ pub(super) fn model_dims(c: &Config) -> ModelDims {
     } else {
         0
     };
-    let mla_qrow = nh * mla_qhead;
+    let mla_qrow = c.max_n_head() * mla_qhead;
     let nff = c.n_ff; // max FFN width
     let gemma = c.gemma;
     let gemma4 = c.gemma4;

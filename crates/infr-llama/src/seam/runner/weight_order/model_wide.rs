@@ -26,7 +26,7 @@ pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
     } else {
         up.wload(&["token_embd.weight"])?;
     }
-    if (up.cx.c.deepseek4 && !up.cx.c.deepseek41) || up.cx.c.hy_v4 {
+    if (up.cx.c.deepseek4 && !up.cx.c.deepseek41) || up.cx.c.is_hy_v4_core() {
         up.wload(&["output_hc_fn.weight"])?;
         up.wload(&["output_hc_base.weight"])?;
         up.wload(&["output_hc_scale.weight"])?;
@@ -53,8 +53,8 @@ pub(super) fn declare_head(
     // sublayer to wrap, so its `mixes` IS the `pre` chunk and
     // `Op::HyperConnectMix { gates: None }` reads it at the same `scale[0]`/`base[0..hc]`
     // indices.
-    let hc_head =
-        ((d.cx.c.deepseek4 && !d.cx.c.deepseek41) || d.cx.c.hy_v4).then(|| declare_hc_triple(d));
+    let hc_head = ((d.cx.c.deepseek4 && !d.cx.c.deepseek41) || d.cx.c.is_hy_v4_core())
+        .then(|| declare_hc_triple(d));
     (w_out_norm, w_lm, hc_head, q4_hc_head)
 }
 
@@ -199,13 +199,20 @@ pub(super) fn upload_ones(up: &mut Uploader<'_>) -> AResult<()> {
     if c.kq_l2norm {
         up.vector(&vec![1.0f32; c.head_dim])?;
     }
-    // DeepSeek V4: a weightless RMSNorm over the FLATTENED `hc_mult * n_embd` widened residual
-    // row is what feeds every hyper-connection mixing matmul (llama.cpp calls bare
+    // DeepSeek V4 / Hy4: a weightless RMSNorm over the FLATTENED `hc_mult * n_embd` widened
+    // residual row is what feeds every hyper-connection mixing matmul (llama.cpp calls bare
     // `ggml_rms_norm` there). One `hc_mult*n_embd`-wide vector serves all of them.
-    if c.deepseek4 || c.hy_v4 {
+    if c.deepseek4 || c.is_hy_v4_core() {
         up.vector(&vec![1.0f32; c.hc_mult * c.n_embd])?;
     } else if c.qwen4exp {
         up.vector(&vec![1.0f32; c.n_embd])?;
+    }
+    // `hy_v4_flash` Engram: weightless RMSNorm over each `[head_dim]` looked-up bucket row
+    // before multiplying by `engram_lookup_norm`.
+    if c.hy_v4_flash
+        && let Some(engram) = c.dsv41_engram.as_ref()
+    {
+        up.vector(&vec![1.0f32; engram.head_dim])?;
     }
     Ok(())
 }
@@ -215,8 +222,15 @@ pub(super) fn declare_ones(d: &mut Declarer<'_>) -> Ones {
     let v = c.gemma4.then(|| d.wpush());
     let router = c.dual_moe().then(|| d.wpush());
     let qk = c.kq_l2norm.then(|| d.wpush());
-    let hc = (c.deepseek4 || c.qwen4exp || c.hy_v4).then(|| d.wpush());
-    Ones { v, router, qk, hc }
+    let hc = (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core()).then(|| d.wpush());
+    let engram_lookup = (c.hy_v4_flash && c.dsv41_engram.is_some()).then(|| d.wpush());
+    Ones {
+        v,
+        router,
+        qk,
+        hc,
+        engram_lookup,
+    }
 }
 
 /// DeepSeek MLA whose YaRN magnitude is not 1: the query rotary gain rows (see

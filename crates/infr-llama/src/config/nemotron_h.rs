@@ -414,10 +414,13 @@ impl Config {
         }
     }
 
-    /// Effective expert bank input/output width (`moe_latent_size` when > 0, else `n_embd`).
+    /// Effective expert bank input/output width (`moe_latent_size` or `expert_latent_length` when
+    /// > 0, else `n_embd`).
     pub fn moe_n_embd(&self) -> usize {
         if self.moe_latent_size > 0 {
             self.moe_latent_size
+        } else if self.hy_v4_flash && self.expert_latent_length > 0 {
+            self.expert_latent_length
         } else {
             self.n_embd
         }

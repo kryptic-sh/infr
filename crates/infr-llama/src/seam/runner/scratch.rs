@@ -185,8 +185,9 @@ pub(super) fn declare_scratch(
     let d_out = g.internal(f32_2d(batch, ne));
     let router_tmp = g.internal(f32_2d(batch, ne));
     let moe_in = g.internal(f32_2d(batch, ne));
-    let moe_out = g.internal(f32_2d(batch, ne.max(c.moe_latent_size)));
-    let moe_latent = (c.moe_latent_size > 0).then(|| g.internal(f32_2d(batch, c.moe_latent_size)));
+    let moe_out = g.internal(f32_2d(batch, ne.max(c.moe_n_embd())));
+    let moe_latent = (c.moe_latent_size > 0 || (c.hy_v4_flash && c.expert_latent_length > 0))
+        .then(|| g.internal(f32_2d(batch, c.moe_n_embd())));
     // qwen35moe shared-expert gate scratch: one raw (pre-sigmoid) logit per token, the
     // `Op::Linear(out_f=1)` output that `Op::MoeSharedExpertAdd` sigmoids — see its doc.
     // Harmlessly allocated (but unused) on every other arch, like the scratch above.

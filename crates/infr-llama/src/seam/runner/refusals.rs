@@ -49,6 +49,11 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch=hy_v4 on the {be_name} backend is not yet implemented (CPU only)"
         ));
     }
+    if c.hy_v4_flash && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch=hy_v4_flash on the {be_name} backend is not yet implemented (CPU only)"
+        ));
+    }
     if c.mistral_large4 && be_name != "cpu" {
         return Err(anyhow!(
             "arch=mistral-large4 on the {be_name} backend is not yet implemented (CPU only)"

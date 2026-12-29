@@ -890,11 +890,56 @@ pub enum Op {
         key: TensorId,
         query: TensorId,
         value: TensorId,
+        /// Optional additive per-stream, per-channel gate offset `[hc, n_embd]` (`hy_v4_flash`
+        /// `engram_hc_scale`), added to `gate` before multiplying `value`.
+        hc_scale: Option<TensorId>,
+        /// Optional per-token F32 validity multiplier `[rows]` (`hy_v4_flash` `engram_valid`),
+        /// masking out tokens outside the Engram token map (including any bias-only signal).
+        valid: Option<TensorId>,
         dst: TensorId,
         rows: u32,
         hc: u32,
         n_embd: u32,
         copysign: bool,
+    },
+    /// Pooled sparse-indexer key builder (`hy-v4-flash.cpp`'s `build_pool_select`): gathers packed
+    /// `[value | gate]` rows `[cap_rows, 2 * n_embd]` from the indexer cache via `pool_idxs`
+    /// (`[n_pool, kpool]` I32), adds per-slot position bias `ape` (`[kpool, n_embd]`) to the
+    /// gate half, takes a per-channel softmax across `kpool`, and writes the weighted sum of the
+    /// value half to `dst` (`[n_pool, n_embd]` F32).
+    IndexPool {
+        k_cache: TensorId,
+        pool_idxs: TensorId,
+        ape: TensorId,
+        dst: TensorId,
+        n_pool: u32,
+        kpool: u32,
+        n_embd: u32,
+    },
+    /// Pooled sparse-indexer scoring, top-`n_top_pool` pool selection, and mask expansion
+    /// (`hy-v4-flash.cpp`'s `build_pool_select`): scores `q` (`[rows, n_head, head_dim]`) against
+    /// pooled & roped keys `k_pooled` (`[n_pool, head_dim]`) with `max(dot, 0) * (weights[t, h] *
+    /// scale) + pool_mask[t, p]`, picks the top `n_top_pool` finite pools (by score DESC, pool
+    /// index ASC), expands them through `pool_idxs` (`[n_pool, kpool]`) plus optional own-pool
+    /// `tail_idxs` (`[rows, kpool]`), and applies the causal bound `c <= pos + t` into `dst`
+    /// (`[rows, kv_len]`, `0.0` kept / `-inf` masked).
+    IndexPoolSelect {
+        q: TensorId,
+        k_pooled: TensorId,
+        weights: TensorId,
+        pool_mask: TensorId,
+        pool_idxs: TensorId,
+        tail_idxs: Option<TensorId>,
+        dst: TensorId,
+        rows: u32,
+        kv_len: u32,
+        n_pool: u32,
+        kpool: u32,
+        n_head: u32,
+        head_dim: u32,
+        n_top_pool: u32,
+        scale: f32,
+        pos: u32,
     },
     /// DeepSeek V4 compressor **pooling** — the shared core of both compressor variants
     /// (`deepseek4.cpp`'s `build_hca_compressed_kv_from_state` and
@@ -1861,6 +1906,8 @@ impl Op {
             Self::Silu { .. } => "Silu",
             Self::ReluSquared { .. } => "ReluSquared",
             Self::PleGate { .. } => "PleGate",
+            Self::IndexPool { .. } => "IndexPool",
+            Self::IndexPoolSelect { .. } => "IndexPoolSelect",
             Self::CompressPool { .. } => "CompressPool",
             Self::GatedAct { .. } => "GatedAct",
             Self::GatedActFused { .. } => "GatedActFused",
@@ -2203,12 +2250,52 @@ impl Op {
                 key,
                 query,
                 value,
+                hc_scale,
+                valid,
                 dst,
                 ..
             } => {
                 on_read(key);
                 on_read(query);
                 on_read(value);
+                if let Some(s) = hc_scale {
+                    on_read(s);
+                }
+                if let Some(v) = valid {
+                    on_read(v);
+                }
+                on_write(dst);
+            }
+            Self::IndexPool {
+                k_cache,
+                pool_idxs,
+                ape,
+                dst,
+                ..
+            } => {
+                on_read(k_cache);
+                on_read(pool_idxs);
+                on_read(ape);
+                on_write(dst);
+            }
+            Self::IndexPoolSelect {
+                q,
+                k_pooled,
+                weights,
+                pool_mask,
+                pool_idxs,
+                tail_idxs,
+                dst,
+                ..
+            } => {
+                on_read(q);
+                on_read(k_pooled);
+                on_read(weights);
+                on_read(pool_mask);
+                on_read(pool_idxs);
+                if let Some(tail) = tail_idxs {
+                    on_read(tail);
+                }
                 on_write(dst);
             }
             Self::CompressPool {
@@ -2838,12 +2925,46 @@ impl Op {
                 key,
                 query,
                 value,
+                hc_scale,
+                valid,
                 dst,
                 ..
             } => {
                 r(key);
                 r(query);
                 r(value);
+                r_opt(hc_scale);
+                r_opt(valid);
+                w(dst);
+            }
+            Self::IndexPool {
+                k_cache,
+                pool_idxs,
+                ape,
+                dst,
+                ..
+            } => {
+                r(k_cache);
+                r(pool_idxs);
+                r(ape);
+                w(dst);
+            }
+            Self::IndexPoolSelect {
+                q,
+                k_pooled,
+                weights,
+                pool_mask,
+                pool_idxs,
+                tail_idxs,
+                dst,
+                ..
+            } => {
+                r(q);
+                r(k_pooled);
+                r(weights);
+                r(pool_mask);
+                r(pool_idxs);
+                r_opt(tail_idxs);
                 w(dst);
             }
             Self::CompressPool {

@@ -1086,27 +1086,25 @@ pub(crate) fn qwen4_ple_rows(
     Ok(out)
 }
 
-/// `deepseek41`: hash the n-gram token windows for `tokens[range]` across every Engram module in
-/// `engram.layers` and lazily gather + dequantize the selected rows from the mmap'd
-/// `per_layer_token_embd.weight`.
+/// Shared Engram bucket gather over `tokens[range]` across `engram.layers`.
 ///
-/// Any dead token (`engram.token_map[tok] == -1`, or out-of-range token id) or sequence-start
-/// predecessor blocks its shift and all longer shifts (`blocked`), filling them with the mapped
-/// `pad_token_id` entry (`engram_token_map[pad_token_id]`).
-/// Returns `[engram.layers.len(), range.len(), engram.head_count * engram.head_dim]` f32
-/// module-major so each Engram module reads one contiguous `[range.len(), row_width]` slice.
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn dsv41_engram_rows(
+/// With `cascade_dead` (`deepseek41`), any dead token (`token_map[tok] == -1`) or short-history
+/// predecessor blocks longer shifts onto `pad_token_id`. Without `cascade_dead` (`hy_v4_flash`),
+/// only that missing shift falls back to `pad_token_id`, while `dead` on the current token zeroes
+/// its returned `valid[t]` (`0.0` vs `1.0`) and (when `zero_dead_rows`) zeroes its gathered rows.
+fn gather_engram_rows(
     g: &Gguf,
     engram: &crate::config::Dsv41EngramConfig,
     meta: crate::Dsv41EngramMeta,
     tokens: &[u32],
     range: std::ops::Range<usize>,
-) -> AResult<Vec<f32>> {
+    cascade_dead: bool,
+    zero_dead_rows: bool,
+) -> AResult<(Vec<f32>, Vec<f32>)> {
     use rayon::prelude::*;
     if range.end > tokens.len() {
         return Err(anyhow!(
-            "dsv41_engram_rows: range {:?} exceeds token buffer length {}",
+            "engram_rows: range {:?} exceeds token buffer length {}",
             range,
             tokens.len()
         ));
@@ -1137,6 +1135,9 @@ pub(crate) fn dsv41_engram_rows(
             .copied()
             .map_or(-1, i64::from)
     };
+    let valid: Vec<f32> = (range.start..range.end)
+        .map(|pos| if cid(tokens[pos]) == -1 { 0.0 } else { 1.0 })
+        .collect();
     let mut out = vec![0f32; n_e * mod_elems];
     for e in 0..n_e {
         let mult = &engram.layer_multipliers[e * n_gram..(e + 1) * n_gram];
@@ -1144,14 +1145,24 @@ pub(crate) fn dsv41_engram_rows(
         let primes = &engram.head_vocab_sizes[e * n_cols..(e + 1) * n_cols];
         let mod_out = &mut out[e * mod_elems..(e + 1) * mod_elems];
         let gather_one = |pos: usize, dst: &mut [f32]| -> AResult<()> {
-            let mut toks = [0u64; crate::config::MAX_PLE_NGRAM];
+            let mut toks = vec![0u64; n_gram];
             let c0 = cid(tokens[pos]);
-            let mut blocked = c0 == -1;
-            toks[0] = if blocked { pad } else { c0 as u64 };
+            let dead = c0 == -1;
+            if dead && zero_dead_rows {
+                dst.fill(0.0);
+                return Ok(());
+            }
+            let mut blocked = dead;
+            toks[0] = if dead { pad } else { c0 as u64 };
             for (s, slot) in toks.iter_mut().enumerate().take(n_gram).skip(1) {
                 let cs = if pos < s { -1 } else { cid(tokens[pos - s]) };
-                blocked = blocked || cs == -1;
-                *slot = if blocked { pad } else { cs as u64 };
+                let use_pad = if cascade_dead {
+                    blocked = blocked || cs == -1;
+                    blocked
+                } else {
+                    cs == -1
+                };
+                *slot = if use_pad { pad } else { cs as u64 };
             }
             let mut rolling = toks[0].wrapping_mul(mult[0]);
             for o in 1..n_gram {
@@ -1180,7 +1191,42 @@ pub(crate) fn dsv41_engram_rows(
                 .try_for_each(|(dst, pos)| gather_one(pos, dst))?;
         }
     }
-    Ok(out)
+    Ok((out, valid))
+}
+
+/// `deepseek41`: hash the n-gram token windows for `tokens[range]` across every Engram module in
+/// `engram.layers` and lazily gather + dequantize the selected rows from the mmap'd
+/// `per_layer_token_embd.weight`.
+///
+/// Any dead token (`engram.token_map[tok] == -1`, or out-of-range token id) or sequence-start
+/// predecessor blocks its shift and all longer shifts (`blocked`), filling them with the mapped
+/// `pad_token_id` entry (`engram_token_map[pad_token_id]`).
+/// Returns `[engram.layers.len(), range.len(), engram.head_count * engram.head_dim]` f32
+/// module-major so each Engram module reads one contiguous `[range.len(), row_width]` slice.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn dsv41_engram_rows(
+    g: &Gguf,
+    engram: &crate::config::Dsv41EngramConfig,
+    meta: crate::Dsv41EngramMeta,
+    tokens: &[u32],
+    range: std::ops::Range<usize>,
+) -> AResult<Vec<f32>> {
+    let (rows, _) = gather_engram_rows(g, engram, meta, tokens, range, true, false)?;
+    Ok(rows)
+}
+
+/// `hy_v4_flash`: hash the n-gram token windows for `tokens[range]` across every Engram module
+/// without cascading dead predecessors onto older shifts, returning `(rows, valid)` where `valid`
+/// holds one `0.0` / `1.0` mask float per token in `range`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn hy_v4_flash_engram_rows(
+    g: &Gguf,
+    engram: &crate::config::Dsv41EngramConfig,
+    meta: crate::Dsv41EngramMeta,
+    tokens: &[u32],
+    range: std::ops::Range<usize>,
+) -> AResult<(Vec<f32>, Vec<f32>)> {
+    gather_engram_rows(g, engram, meta, tokens, range, false, true)
 }
 
 #[cfg(test)]

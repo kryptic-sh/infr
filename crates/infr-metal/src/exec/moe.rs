@@ -127,6 +127,13 @@ impl MetalBackend {
             n_used as usize,
             n_ff_exp as usize,
         );
+        if g.desc(router).numel() != ne * n_expert {
+            return Err(Error::Unsupported(format!(
+                "Metal LatentMoE Op::MoeFfn (router numel {} != ne {ne} * n_expert {n_expert}) \
+                 is not yet implemented",
+                g.desc(router).numel()
+            )));
+        }
         let args = MoeArgs {
             x,
             router_x,

@@ -84,6 +84,7 @@ impl ArchCtx<'_> {
             hunyuan_moe,
             hy_v3,
             hy_v4,
+            hy_v4_flash,
             kimi_linear,
             mimo2,
             step35,
@@ -92,7 +93,8 @@ impl ArchCtx<'_> {
         } = *self;
         let mk = |k: &str| self.mk(k);
         let mimo2_has_moe = mimo2 && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
-        let hy_v4_has_moe = hy_v4 && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
+        let hy_v4_has_moe =
+            (hy_v4 || hy_v4_flash) && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
         let nemotron_h_has_moe =
             nemotron_h && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
         // diffusion-gemma's MoE shape (128 experts / 8 used, softmax gating, no extra routed-weight
@@ -183,7 +185,7 @@ impl ArchCtx<'_> {
                     n_ff,
                     n_used,
                 )?
-            } else if hy_v4 {
+            } else if hy_v4 || hy_v4_flash {
                 hy_v4_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if mimo2 {
                 mimo2_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
@@ -338,7 +340,7 @@ impl ArchCtx<'_> {
                 };
                 let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
                 (gating, norm, false, routed_weights_scale()?)
-            } else if hy_v4 {
+            } else if hy_v4 || hy_v4_flash {
                 // `hy-v4.cpp` reads optional `expert_gating_func` (aborts on `NONE = 0` when MoE
                 // layers run), `expert_weights_norm` (default false), and `expert_weights_scale`
                 // (0 = unscaled = 1.0).

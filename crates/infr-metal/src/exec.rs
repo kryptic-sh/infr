@@ -255,6 +255,8 @@ fn op_name(op: &Op) -> &'static str {
         Op::Silu { .. } => "Silu",
         Op::ReluSquared { .. } => "ReluSquared",
         Op::PleGate { .. } => "PleGate",
+        Op::IndexPool { .. } => "IndexPool",
+        Op::IndexPoolSelect { .. } => "IndexPoolSelect",
         Op::CompressPool { .. } => "CompressPool",
         Op::GatedAct { .. } => "GatedAct",
         Op::GatedActFused { .. } => "GatedActFused",
@@ -617,6 +619,8 @@ impl MetalBackend {
             | Op::ReluSquared { .. }
             | Op::Mamba2 { .. }
             | Op::PleGate { .. }
+            | Op::IndexPool { .. }
+            | Op::IndexPoolSelect { .. }
             | Op::LightningIndexerCand { .. }
             | Op::Kda { .. }
             | Op::MsaIndexer { .. }

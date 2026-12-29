@@ -107,10 +107,11 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
         // `llama_model_hy_v4::graph`: iHC mixers, MLA projections + gate + wo, indexer q/k/proj,
         // dense build_ffn, shared-expert build_ffn, and output_s (build_moe_ffn takes no
         // `*_exps_s`).
-        arch::HY_V4 => {
+        arch::HY_V4 | arch::HY_V4_FLASH => {
             add(&[
                 "hc_attn_fn",
                 "hc_ffn_fn",
+                "output_hc_fn",
                 "attn_q_a",
                 "attn_q_b",
                 "attn_kv_a_mqa",
@@ -121,6 +122,11 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
                 "indexer.attn_q_b",
                 "indexer.attn_k",
                 "indexer.proj",
+                "indexer_compressor_value",
+                "indexer_compressor_gate",
+                "engram_kv",
+                "ffn_routed_down",
+                "ffn_routed_up",
             ]);
             add(&FFN_SCALES);
             add(&SHEXP_SCALES);

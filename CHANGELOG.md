@@ -79,6 +79,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal Gemma 3n, independent/gated Hyper-Connections, and `PleGate`** —
+  implemented `gaussian_topk_f32`, `match_magnitude_f32`, `altup_predict_f32`,
+  `hyper_mix_indep_f32`, `hyper_post_indep_f32`, `hyper_pre_gated_f32`,
+  `hyper_post_gated_f32`, and `ple_gate_f32` in `infr-metal` (with decode
+  replay admission), lifting the Metal load refusal for `gemma3n`.
 - **Metal `Op::Mamba2` and `Op::Conv1dSilu` bias support** — implemented
   `mamba2_f32` (32-lane simdgroup kernel with `d_state <= 128` register fast
   path + streaming/host fallbacks) and `Conv1dSilu` optional bias in

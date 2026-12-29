@@ -79,6 +79,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Kokoro phoneme encoder (`kokoro`) on CPU** — added the PL-BERT / ALBERT
+  phoneme encoder backbone (bottleneck `n_embd_tok <= n_embd` embeddings with
+  `token_embd_norm` + `token_embd_proj`, weight-tied `blk.0` layers, NoPE
+  bidirectional attention, post-norm LayerNorms, and ungated `Op::Gelu` FFN),
+  verified against `llama-debug` on CPU; non-CPU backends are explicitly
+  refused pending GPU support.
 - **Vulkan GPU support for `qwen3tts` and `hunyuan_vl` decoders** — lifted
   Vulkan load refusals (keeping Metal and expert-parallel refused) and added
   live Vulkan-vs-CPU prefill and multi-step decode parity tests (including

@@ -69,6 +69,12 @@ impl RecordedCmd {
     ) -> Self {
         Self::from_shared_segments(std::sync::Arc::clone(&be_.shared), segments)
     }
+
+    /// Number of command-buffer segments in this recording.
+    #[cfg(test)]
+    pub(crate) fn segment_count(&self) -> usize {
+        self.segments.len()
+    }
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

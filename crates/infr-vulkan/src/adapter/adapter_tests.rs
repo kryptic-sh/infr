@@ -55,6 +55,8 @@ mod quant_blocks;
 mod refusals;
 #[path = "adapter_tests/replay.rs"]
 mod replay;
+#[path = "adapter_tests/replay_cap.rs"]
+mod replay_cap;
 #[path = "adapter_tests/shader_bounds.rs"]
 mod shader_bounds;
 #[path = "adapter_tests/tap_units.rs"]

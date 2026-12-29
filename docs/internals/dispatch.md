@@ -157,8 +157,9 @@ hard-coded 2 s, measured only on RADV (2.06 s) and AMD Windows TDR.
     op tagged at rows=1, and the early submit. A model with it always decodes by
     this walk: the replay refuses `Op::Mla` (`DecodeRefusal::NoDynKernel`), so
     it is not chained either.
-  - Replay (`record_decode_replay`): cap frozen at record time, no work bound,
-    no timestamps, no ratchet feedback.
+  - Replay (`record_decode_replay`): tracks the decode cap it was recorded under
+    and re-records when `observe_forward` ratchets it tighter; no work bound, no
+    timestamps, no ratchet feedback.
   - Chained (`execute_chain`): `max_chain` reads the live cap.
 - **MTP verify:** tagged.
 - **Multi-GPU:** each rank's own splitter.
@@ -176,7 +177,6 @@ closes a submit between ops. `SegmentLimits::cut` is called from the adapter's
 release builds rather than dropping it silently.
 
 The known gaps in this coverage are in the backlog:
-[`decode-replay-frozen-cap`](../backlog/decode-replay-frozen-cap.md),
 [`chained-decode-unbounded`](../backlog/chained-decode-unbounded.md),
 [`work-bound-gaps`](../backlog/work-bound-gaps.md) (untagged dispatches and the
 never-raised prior on a cap-0 device),

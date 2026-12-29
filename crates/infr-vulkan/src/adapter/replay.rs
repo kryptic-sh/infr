@@ -519,6 +519,7 @@ fn record_decode_replay(
         epoch,
         aliases_rev,
         gqa,
+        submit_cap: limits.dispatch_cap,
         tap,
         _transient: transient,
         depth,

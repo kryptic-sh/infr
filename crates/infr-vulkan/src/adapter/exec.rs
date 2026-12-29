@@ -45,6 +45,13 @@ fn bindings_unchanged(replay: &DecodeReplay, bindings: &Bindings) -> bool {
         .all(|&(id, want)| bindings.get(id).map(bound_id) == Some(want))
 }
 
+/// Whether the decode dispatch cap a tape was recorded under still holds (`0` = unlimited): if
+/// `observe_forward` has tightened `live` below `recorded` (including arming from `0` to
+/// non-zero), the tape kept the old cut points and must be recorded again.
+pub(super) fn submit_cap_current(recorded: usize, live: usize) -> bool {
+    live == 0 || (recorded != 0 && live >= recorded)
+}
+
 /// Does `execute` replay `plan`, rather than record it statically each call? The plan's own
 /// eligibility, unless a pager forces the static path (see [`execute`]): a paged MoE model always,
 /// a dense streaming one whose cache cannot hold every block — and a promoted-bank recording is
@@ -178,6 +185,14 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
     {
         *guard = None;
     }
+    // A tighter dispatch cap from `observe_forward` invalidates a tape cut under the looser cap:
+    // drop it here so `current_replay` records again with the tighter segmentation.
+    if guard
+        .as_ref()
+        .is_some_and(|replay| !submit_cap_current(replay.submit_cap, be_.decode_submit_cap()))
+    {
+        *guard = None;
+    }
     // Recorded under another op-tap state: record again, with the copies or without.
     if guard
         .as_ref()
@@ -280,6 +295,16 @@ pub fn execute_chain(
     if guard
         .as_ref()
         .is_some_and(|replay| !bindings_unchanged(replay, bindings))
+    {
+        *guard = None;
+        return Ok(None);
+    }
+    // A tighter dispatch cap from `observe_forward` invalidates a tape cut under the looser cap.
+    // Decline the chain (nothing has run) and drop the recording; the caller's per-token
+    // `execute` records it again at the tighter segmentation.
+    if guard
+        .as_ref()
+        .is_some_and(|replay| !submit_cap_current(replay.submit_cap, be_.decode_submit_cap()))
     {
         *guard = None;
         return Ok(None);

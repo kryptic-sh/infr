@@ -138,7 +138,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Verification gaps from the 2026-08-02 decode-attention and KV-fit slices](decode-attention-kv-fit-checks.md)
 - [The windowed head-256 decode attention may leave the A750 idle](decode-attention-windowed-few-threads.md)
 - [What the grouped decode attention leaves](decode-gqa-left.md)
-- [A recorded decode replay keeps its segmentation after the dispatch cap ratchets](decode-replay-frozen-cap.md)
 - [Deep-context performance: the model matrix is only partly measured](deep-context-model-matrix.md)
 - [DeepSeek attention has one subgroup tier now; the occupancy arm is still missing](deepseek-mla-occupancy-arm.md)
 - [Device-limit refusals are tested through overrides, not on such a device](device-limit-overrides-only.md)

@@ -135,6 +135,10 @@ struct DecodeReplay {
     /// again when the live depth moves a layer into another band of
     /// `attn_split.decode_gqa_heads`'s ladder.
     gqa: Vec<crate::kernels::DecodeGqa>,
+    /// The decode dispatch cap (`VulkanBackend::decode_submit_cap`) this recording was cut under
+    /// (`0` = unlimited). When `observe_forward` tightens the live cap below it (including arming
+    /// from `0` to non-zero), the tape is dropped and re-recorded at the tighter segmentation.
+    submit_cap: usize,
     /// The op tap's copies this tape makes, when a test tapped the thread that recorded it.
     tap: Option<ForwardTap>,
     /// Transient GEMM/attention scratch the recording references. Empty for an eligible decode (all

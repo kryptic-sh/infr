@@ -174,7 +174,7 @@ on 2026-12-26.
   Metal reads them natively by default (`kernels.metal.kquant_native`).
   Elsewhere: on Vulkan, without cooperative matrices, IQ2_XXS, IQ2_XS and
   IQ3_XXS have no tile, and no device has a multi-row build
-  ([open](../backlog/vulkan-codebook-prefill-tiles.md)).
+  ([planned](../plan/vulkan-format-and-nextgen-kernels.md)).
 - **Small row counts restream the weight** (#59, #60, #63). A multi-row batch in
   a one-row GEMV; time grows with rows. A row tile: BF16 1.9x to 3.9x (2 to 32
   rows), F32 1.8x to 5.6x (2 to 8). Elsewhere: Vulkan has multi-row builds for

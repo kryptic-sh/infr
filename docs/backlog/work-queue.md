@@ -96,7 +96,8 @@ free machine takes its highest item.
       the RX 7900 XTX and RX 9060 XT
       ([`vulkan-float-prefill-gaps`](vulkan-float-prefill-gaps.md));
    3. codebook prefill on the Xe1, MX550 and Raphael
-      ([`vulkan-codebook-prefill-tiles`](vulkan-codebook-prefill-tiles.md));
+      ([vulkan-format-and-nextgen-kernels](../plan/vulkan-format-and-nextgen-kernels.md)
+      Slice 3);
    4. register spills on Xe1
       ([`xe-anv-register-spills`](xe-anv-register-spills.md));
    5. a wide `lm_head` at 2 to 4 rows (`vulkan-float-prefill-gaps`).

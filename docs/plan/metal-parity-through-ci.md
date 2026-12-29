@@ -1,7 +1,8 @@
 # Metal and macOS: parity, op fusions, and kernel speed
 
 **Status:** unified Mac/Metal plan (2026-12-26; folds in Metal kernel speed, KV
-parity, segmented benchmarks, and Metal op-fusion parity). Part 1 (CI parity):
+parity, segmented benchmarks, and Metal op-fusion parity; extended 2026-12-30
+with full MoE device-path coverage in S14 and S19–S21). Part 1 (CI parity):
 approved 2026-12-13; S0, S1, S4 (code), S10 (`MAX_HD = 512`), S11 (MoE gating
 code), S12 (`Op::MoeSharedExpertAdd`), S14 (`router_ne != ne`), S16
 (`RmsNormAdd` in tape), and S18 (`GatherI32` + compressed `Attention` code)
@@ -324,14 +325,28 @@ makes a command buffer fail.
   CI; the whole-model case (Qwen3-0.6B EXL3) rides S2.
 - **S14 — MoE expert coverage (`router_ne != ne` implemented; remaining
   exclusions & CI open).** `moe_ffn_on_device` now supports separate router
-  widths (`router_ne != ne`, LatentMoE), while still limiting the device path to
+  widths (`router_ne != ne`, LatentMoE), while `moe_expert_kerns` /
+  `moe_ffn_on_device` still silently fall back to the host CPU path outside
   `Q4_K`/`Q6_K`, separate gate/up (`!fused_gate_up`), `!ungated`,
   `!weight_before`, `down_scale.is_none()`, `n_used <= 16`, `n_expert <= 1024`,
-  `n_expert_groups <= 64`, and `ne % 256 == 0` / `n_ff_exp % 256 == 0`. Lift
-  remaining limits needed on device (including DiffusionGemma's fused
-  `gate_up_exps` + `down_scale`,
-  [`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md))
-  and verify on macOS CI.
+  `n_expert_groups <= 64`, and `ne % 256 == 0` / `n_ff_exp % 256 == 0`, and
+  `policy::check_supported_graph` still refuses `Op::MoeFfn` expert/router
+  biases at compile time. Close every remaining gap on device:
+  - Expand `moe_expert_kerns` and `shaders/moe.metal` beyond `Q4K`/`Q6K` to
+    cover `Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q2K`, `Q3K`, `Q5K`, `MXFP4`,
+    `NVFP4`, `IQ4_NL`, `IQ4_XS`, `IQ2_S`, `IQ3_S`, Bonsai formats (`Q2_0`,
+    `PQ2_0`, `TQ2_0`, `TQ1_0`, `PTQ1_0`, `Q1_0`, `PQ1_0`), `F16`, and `BF16`.
+  - Lift `moe_ffn_on_device` limits for `fused_gate_up` (Gemma 4 MoE,
+    DiffusionGemma, `gpt-oss` — see
+    [`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md)),
+    `ungated` (`nemotron_h_moe`), `weight_before` (`llama4`), `down_scale`,
+    non-256-multiple `ne` / `n_ff_exp`, and `n_used > 16`.
+  - Lift the compile-time refusal of `Op::MoeFfn` expert/router biases
+    (`router_b`, `gate_exps_b`, `up_exps_b`, `down_exps_b`) in
+    `crates/infr-metal/src/policy.rs` and `exec/moe.rs` so `gpt-oss` runs on
+    Metal.
+  - Verify each lifted format, layout, and bias path on macOS CI with route
+    assertions confirming no host fallback ran.
 - **S15 — the SWA ring KV.** `kv_swa_ring: false` in the Metal capabilities.
   Per-op parity first, then Gemma 3 1B as the whole-model case. Replaces nothing
   on the GPU, so it is on when it passes.
@@ -353,6 +368,31 @@ makes a command buffer fail.
   replay for `comp` / `sinks` remain refused, and macOS CI parity remains open
   (`attention_canvas32_*` kernels are SHORT on the runner, needing 1024 vs cap
   704).
+- **S19 — Large-activation overflow protection (`half`-cast prefill GEMMs).**
+  Metal's decode/GEMV and row-tiled paths read `f32` activations and
+  `CMM_F16_KERNEL`/`CMM_BF16_KERNEL`/`CMM_F32_KERNEL` stage `float`, leaving
+  overflow past 65504 in the four `half`-cast prefill GEMMs (`MOE_CMM_KERNEL`,
+  `CMM_KERNEL`, `CMMKS_KERNEL`, `HGEMM_KERNEL`). Add row-scaled or overflow-safe
+  handling across all four paths plus Metal twins of the large-activation parity
+  tests, cross-linking
+  [`gpu-large-activation-overflow`](../backlog/gpu-large-activation-overflow.md).
+- **S20 — Multi-row GEMV (`_mrv`, `m = 2..=8`) and `embed_gather` IQ parity.**
+  Expand Metal's token-parallel multi-row GEMV (`_mrv`, `m = 2..=8`) beyond
+  `Q4K`/`Q6K` (`linear_q4k_mrv`, `linear_q6k_mrv`) across the remaining
+  quantized and float formats, and add `embed_gather` kernels
+  (`shaders/embed_gather.metal`, `exec/embed_kernels.rs`) for the 7 grid-table
+  IQ formats (`Iq1S`, `Iq1M`, `Iq2Xxs`, `Iq2Xs`, `Iq2S`, `Iq3Xxs`, `Iq3S`),
+  verified with route assertions and CPU parity on macOS CI.
+- **S21 — Metal `_dyn` decode-replay coverage.** Close the remaining `_dyn`
+  decode-replay exclusions in `crates/infr-metal/src/exec/replay.rs` and
+  `policy.rs`: `Q4_1`/`Q5_0`/`Q5_1`/`Bf16`/`F32` KV writes, `Penalties`,
+  `AttnTemp`, `Ssmax`, `Mla`, `TopkMask`, `LightningIndexer*`
+  (`LightningIndexer`, `LightningIndexerCand`), `Msa*` (`MsaIndexer`,
+  `MsaAttention`), `IndexPool*` (`IndexPool`, `IndexPoolSelect`), strided
+  `QkNorm`/`Rope`/`WriteKv`/`DeltaNet`, and `Softmax { scale_buf }`. Ops not yet
+  ported to static Metal execution first land in
+  [metal-new-models](metal-new-models.md); S21 admits them to `replay_shape` and
+  `_dyn` replay with record-once parity tests.
 
 ## Blocked on a Mac
 
@@ -524,6 +564,6 @@ paravirtual Metal.
 ## When it ships
 
 Each slice deletes its backlog entries as it lands. Leftovers go to
-`docs/backlog/`; this file is deleted when S18, F1–F2, K0–K5, and the open
+`docs/backlog/`; this file is deleted when S21, F1–F2, K0–K5, and the open
 questions are done, and what it established moves to `docs/backends/metal.md`
 and `docs/testing/gpu-tolerance.md`.

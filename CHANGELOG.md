@@ -79,6 +79,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan, Metal, and CPU kernel build and lint parity** — added `spirv-val`
+  validation over every compiled Vulkan `.spv` module, static Metal MSL lints
+  (`msl_shader_lint`: no `fast::` intrinsics, no unclamped `tanh`, no
+  `#pragma clang fp`) plus explicit `compile_options()` fast-math opt-out in
+  `infr-metal`, and thread-safe `SimdTierGuard` (`STATE: AtomicU8`) in
+  `infr-core` eliminating parallel test races in `infr-cpu` and
+  `cpu_emulation`.
 - **Metal Gemma 3n, independent/gated Hyper-Connections, and `PleGate`** —
   implemented `gaussian_topk_f32`, `match_magnitude_f32`, `altup_predict_f32`,
   `hyper_mix_indep_f32`, `hyper_post_indep_f32`, `hyper_pre_gated_f32`,

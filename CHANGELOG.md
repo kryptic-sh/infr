@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::Op::PleGate` gains `copysign: bool`** (and
+  `Op::LightningIndexerCand` is added) for `deepseek41` Engram PLE gating and
+  two-stage candidate-block indexer selection; Vulkan and Metal refuse both
+  until GPU support lands.
 - **`infr_core::Op::Mla` gains `sinks: Option<TensorId>`** for learned per-head
   softmax denominator sinks (used by `hy_v4`); Vulkan and Metal refuse
   `sinks.is_some()` until GPU support lands.
@@ -37,6 +41,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **DeepSeek-V4.1 (`deepseek41`, V4.1 / V4.1-Flash) CPU & synthetic support** —
+  registered `deepseek41` in `infr-llama` with single-pass mHC (omitting
+  `output_hc_*`), shared KV/indexer source layers (`compress_ratios` 0/1/2),
+  two-stage candidate-block indexer selection (`Op::LightningIndexerCand`), and
+  Engram PLE n-gram hash modules (`Op::PleGate { copysign: true }`). Synthetic
+  CPU logits match `llama.cpp` within `6.32e-6` at 1, 4, and 15 tokens; non-CPU
+  backends refuse `deepseek41` at load until GPU kernels are wired.
 - **Tencent Hy4 (`hy_v4`) CPU & synthetic support** — registered `hy_v4` in
   `infr-llama` with comb-free iHC ops (`Op::HyperConnectMixIndep`,
   `Op::HyperConnectPostIndep`), absorbed NORM-RoPE MLA with `attn_sinks`

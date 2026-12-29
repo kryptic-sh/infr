@@ -79,6 +79,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan GPU support for `qwen3tts` and `hunyuan_vl` decoders** — lifted
+  Vulkan load refusals (keeping Metal and expert-parallel refused) and added
+  live Vulkan-vs-CPU prefill and multi-step decode parity tests (including
+  `qwen3tts` smaller codec-head leading `-inf` padding and `hunyuan_vl`
+  post-RoPE QK-norm + `rope.scaling.alpha` + fused QKV).
 - **Speech decoder (`zonos3`) on CPU** — added `MoeGating::SoftmaxWeight`,
   SuperBPE `zonos3` pre-tokenizer regex, hybrid gated-DeltaNet + NORM-RoPE GQA
   attention (`attn_q_norm`, per-head sigmoid `attn_gate`), full cross-layer

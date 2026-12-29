@@ -187,7 +187,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Multi-GPU wrappers and shader bodies, 2026-11-12: fixed, refused and left](multi-gpu-wrappers-left.md)
 - [gpt-oss-20b `MXFP4` MoE prefill and decode trail llama.cpp on Vulkan](mxfp4-moe-vulkan-speed.md)
 - [Audit existing capability usage and add next-gen NVIDIA/AMD probes & opt-in kernels](nextgen-vulkan-capabilities.md)
-- [NVFP4 still decodes per element](nvfp4-run-decode.md)
 - [The shader-core count exists on every vendor; of the occupancy constants, only the prefill GEMM split-K uses it](occupancy-constants-core-count.md)
 - [The GPU idles between chains of decode steps](overlap-decode-chains.md)
 - [Values can now be tuned per architecture; a per-kernel subgroup width only for converted kernels](per-architecture-tuning-left.md)

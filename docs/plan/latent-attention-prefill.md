@@ -1,7 +1,7 @@
 # Latent attention's prefill, tiled over rows and keys
 
-**Status:** accepted 2026-12-27. S0 is done: the tile fits, and the matrices go
-first. The first work on the RX 9060 XT after v0.11.0.
+**Status:** in progress (2026-12-30). S0 and S1 (`5838b6266`) are done; S2 is in
+progress. The first work on the RX 9060 XT after v0.11.0.
 
 Latent attention (`Op::Mla`: `deepseek2`, `deepseek32`, `mistral4`, and
 GLM-4.7-Flash, which is a `deepseek2` file) is the largest gap to llama.cpp on
@@ -172,29 +172,28 @@ Each lands behind `mla.route` (a new tuning parameter), off until its accuracy
 case and its timing are in; `mla.comp` stays as the reference and the fallback.
 Every slice reports `pp512` at depth 0, 16,384 and 32,768.
 
-- **S1. Three steps in place of one.** Lower `Op::Mla` as absorb (with the
-  query's rope), core and project. Absorb and project become matrix multiplies
-  of all rows a head; the core is `mla.comp` built to start from an absorbed
-  query. No change of `Op`, so CPU and Metal are untouched. The multiplies read
-  the file's `Q8_0`, so that part of S3 moves here and no f32 path is built only
-  to be deleted. The kernel is a build of `native_gemm_warp` that takes the
-  heads as a third dimension of the grid, two dispatches a layer. Declined: one
-  dispatch a head and matrix on today's build, 40 a layer, each with an offset
-  into the input and the output that the kernel does not have. Matrices of
-  another type stay on `mla.comp`: DeepSeek-V2-Lite `Q4_K_M` has `Q5_0` and
-  `Q4_K`, a slice of its own. _Accuracy:_ a case each for absorb and project
-  against the emulated reference, with a planted transposed matrix, the classic
-  porting fault here.
-- **S2. The flash core (C).** The 576/512 build of `attn_flash_own`, split over
-  the keys as today, with `attn_flash_combine`. Causal, no key bias, no wrapped
-  ring; everything else stays on S1's core. _Accuracy:_ a new case in the
-  `attn_flash` family with unequal widths and 20 heads over one, shallow and
-  deep, plus a planted fault that reads the values at stride 512. It adds two
-  roundings that `mla.comp` does not have, the query to f16 and the weights P to
-  f16; the emulation models both. _Timed before its default flips:_ the RX 9060
-  XT and the RX 7900 XTX under RADV, and the RX 9060 XT under AMD's Windows
-  driver. The padding that limits the waves is a tuning parameter with a row per
-  card.
+- **S1. Three steps in place of one (done: `5838b6266`).** Lower `Op::Mla` as
+  absorb (with the query's rope), core and project behind `mla.route` (`single`
+  | `three_step`, default `single`). Absorb and project are batched multi-head
+  `Q8_0` matrix multiplies (`native_gemm_warp -DBATCHED_HEADS`) plus
+  `mla_q_rope`; the core is `mla.comp -DABSORBED`, with arena scratch booked
+  only when active. No change of `Op`, so CPU and Metal are untouched. Verified
+  on live Vulkan GPU across `BM=16/32/64`, `freq_factors`, `key_bias`, `sinks`,
+  `theta=0`, `SlidingWindow`, `Canvas`, `F32` fallback, and planted
+  transposed-weight checks. Declined: one dispatch a head and matrix on today's
+  build, 40 a layer, each with an offset into the input and the output that the
+  kernel does not have. Matrices of another type stay on `mla.comp`:
+  DeepSeek-V2-Lite `Q4_K_M` has `Q5_0` and `Q4_K`, a slice of its own.
+- **S2. The flash core (C) (in progress).** The 576/512 build of
+  `attn_flash_own`, split over the keys as today, with `attn_flash_combine`.
+  Causal, no key bias, no wrapped ring; everything else stays on S1's core.
+  _Accuracy:_ a new case in the `attn_flash` family with unequal widths and 20
+  heads over one, shallow and deep, plus a planted fault that reads the values
+  at stride 512. It adds two roundings that `mla.comp` does not have, the query
+  to f16 and the weights P to f16; the emulation models both. _Timed before its
+  default flips:_ the RX 9060 XT and the RX 7900 XTX under RADV, and the RX 9060
+  XT under AMD's Windows driver. The padding that limits the waves is a tuning
+  parameter with a row per card.
 - **S3. What stays widened.** S1's multiplies read `Q8_0`, but `mla.comp` still
   needs the f32 matrices wherever it runs: load the widened copy only for a
   model or card that takes that route, and price it in `tensor_resident_bytes`.

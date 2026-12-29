@@ -1,6 +1,10 @@
 # CPU kernel speed and format coverage (Bonsai, AVX-512/VNNI, aarch64 NEON)
 
-**Status:** in progress (2026-12-25) — x86_64 S1–S5 done; aarch64 S6–S8 remain
+**Status:** in progress (2026-12-30) — x86_64 S1–S5 done; aarch64 S6 (`Q4_K`
+multi-row NEON tiles, `a424f38bd`) and S7's NEON format coverage wave
+(`3cb209d67`, all 49 quantized families + `f32`/`f16`/`bf16` dots, verified
+bit-identical under `qemu-aarch64-static -cpu max`) implemented; quiet-Mac host
+measurements and toolchain-blocked S8 (`i8mm`) remain
 
 ## Goal
 
@@ -17,16 +21,16 @@ or precision changes float rounding, and records before/after benchmarks in
 
 ## Gap matrix and dependencies
 
-| Area                       | Open gap                                                                             | Ordering / gate                                           | Slice |
-| -------------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------- | ----- |
-| Bonsai `Q2_0` unpack       | `q2_0_expand_codes` allocates 2 `Vec`s per weight row per call (0.36× decode)        | Done (`1705b41a9`); bit-identical                         | S1    |
-| `avxvnni` + Bonsai formats | No 256-bit `avxvnni` tier; `TQ2_0`/`TQ1_0`/`PTQ1_0`/`Q1_0`/`PQ1_0` have no SIMD tier | Done (`7092ebc89`); bit-identical                         | S2    |
-| `IQ4_XS` AVX-512 VNNI      | `kernels/iq4xs.rs` stops at AVX-512BW                                                | Done (`133fdf18f`); bit-identical                         | S3    |
-| AVX-512-FP16 & BF16 dots   | `f16`/`bf16` weights widen to `f32` today                                            | Done (`34f67f38a`); tolerance-gated, `vdpbf16ps` removed  | S4    |
-| Wider CPU op fusion        | Only `GatedActFused` and `RmsNormAdd` fused; norm-into-linear / residual chains open | Done (`38ad3d184`); bit-identical; benched at `34f67f38a` | S5    |
-| aarch64 prefill + `Q4_K`   | Prefill gain only 1.9× vs 8.5× decode; `Q4_K` 2-/8-row tiles run row-by-row          | Profile aarch64 prefill first                             | S6    |
-| aarch64 NEON format wave   | Only `Q4_K`, `Q6_K`, `Q8_0` have `dotprod` kernels; quiet-Mac checks owed            | Follows S6; quiet Mac needed for host checks              | S7    |
-| aarch64 `i8mm` tier        | `vmmlaq_s32` still unstable in Rust `stdarch`                                        | Blocked on Rust toolchain stabilization                   | S8    |
+| Area                       | Open gap                                                                                                          | Ordering / gate                                                                                                 | Slice |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ----- |
+| Bonsai `Q2_0` unpack       | `q2_0_expand_codes` allocates 2 `Vec`s per weight row per call (0.36× decode)                                     | Done (`1705b41a9`); bit-identical                                                                               | S1    |
+| `avxvnni` + Bonsai formats | No 256-bit `avxvnni` tier; `TQ2_0`/`TQ1_0`/`PTQ1_0`/`Q1_0`/`PQ1_0` have no SIMD tier                              | Done (`7092ebc89`); bit-identical                                                                               | S2    |
+| `IQ4_XS` AVX-512 VNNI      | `kernels/iq4xs.rs` stops at AVX-512BW                                                                             | Done (`133fdf18f`); bit-identical                                                                               | S3    |
+| AVX-512-FP16 & BF16 dots   | `f16`/`bf16` weights widen to `f32` today                                                                         | Done (`34f67f38a`); tolerance-gated, `vdpbf16ps` removed                                                        | S4    |
+| Wider CPU op fusion        | Only `GatedActFused` and `RmsNormAdd` fused; norm-into-linear / residual chains open                              | Done (`38ad3d184`); bit-identical; benched at `34f67f38a`                                                       | S5    |
+| aarch64 prefill + `Q4_K`   | `Q4_K` 2-/8-row NEON `dotprod` tiles implemented (`a424f38bd`); host prefill profile and A/B open                 | Implemented (`a424f38bd`); bit-identical under `qemu-aarch64-static -cpu max`                                   | S6    |
+| aarch64 NEON format wave   | All 49 quantized families + `f32`/`f16`/`bf16` dots implemented (`a424f38bd`, `3cb209d67`); quiet-Mac checks owed | Implemented (`3cb209d67`); bit-identical under `qemu-aarch64-static -cpu max`; quiet Mac needed for host checks | S7    |
+| aarch64 `i8mm` tier        | `vmmlaq_s32` still unstable in Rust `stdarch`                                                                     | Blocked on Rust toolchain stabilization                                                                         | S8    |
 
 ## Ordered slices
 
@@ -115,47 +119,48 @@ through DRAM.
     (`ERNIE-4.5-21B-A3B-PT Q4_K_M` pp512 537.8 → 576.1 t/s, +7.1%) recorded in
     `docs/perf/cpu.md` at `34f67f38a`.
 
-### S6 — aarch64 packed/tiled prefill GEMM & `Q4_K` multi-row tiles
+### S6 — aarch64 packed/tiled prefill GEMM & `Q4_K` multi-row tiles (implemented: `a424f38bd`; host profile/A/B open)
 
 Close the aarch64 prefill gap (currently 1.9× over scalar vs 8.5× in decode) and
 replace the row-by-row `Q4_K` 2-row and 8-row tile fallbacks with real multi-row
 NEON tiles.
 
-- **Targets:**
-  - `crates/infr-cpu/src/kernels/neon.rs`, `crates/infr-cpu/src/kernels/q4k.rs`,
-    and `crates/infr-cpu/src/kernels/rows.rs`
-- **Verification:**
-  - Profile aarch64 prefill first to confirm time is spent in GEMM before
-    committing to a packing layout.
-  - Bit-identical (or tolerance-gated where summation order changes) parity on
-    aarch64 CI and Apple Silicon.
-  - Prefill and decode A/B recorded in `docs/perf/cpu.md`.
+- **Implemented (`a424f38bd`):** `crates/infr-cpu/src/kernels/neon.rs` and
+  `crates/infr-cpu/src/kernels/q4k.rs` replace the row-by-row `Q4_K` 2-row and
+  8-row fallbacks on aarch64 with real multi-row NEON `dotprod` tiles sharing
+  weight and activation loads without register spills, verified bit-identical
+  across all 18 `Dotprod` families under `qemu-aarch64-static -cpu max`.
+- **Remaining:**
+  - Profile aarch64 prefill on host hardware (quiet Mac / Apple Silicon) to
+    verify whether a packed GEMM layout is still needed, and record prefill and
+    decode A/B figures in `docs/perf/cpu.md`.
 - **Tracks:** [`aarch64-cpu-kernels`](../backlog/aarch64-cpu-kernels.md).
 
-### S7 — aarch64 NEON format coverage wave & quiet-Mac checks
+### S7 — aarch64 NEON format coverage wave & quiet-Mac checks (NEON wave implemented: `a424f38bd`, `3cb209d67`; quiet-Mac checks remain)
 
 Expand aarch64 NEON coverage beyond `Q4_K`, `Q6_K`, and `Q8_0` in priority
 order, and settle the two pending quiet-Mac CPU measurements.
 
-- **Targets (in implementation order):**
-  1. `Q5_K` (`crates/infr-cpu/src/kernels/q5k.rs`)
-  2. `block32` batch family: `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, narrow `Q8_0`,
-     `IQ4_NL`, `MXFP4`, `NVFP4` (`crates/infr-cpu/src/kernels/block32.rs`,
-     `crates/infr-cpu/src/kernels/block32/`,
-     `crates/infr-cpu/src/kernels/fp4.rs`)
-  3. `Q3_K`, `Q2_K`, `IQ4_XS` (`q3k.rs`, `q2k.rs`, `iq4xs.rs`)
-  4. Grid (`iquant.rs`) and ternary / Bonsai formats (`ternary.rs`, including
-     `Q2_0` NEON arm and optional repacked layout if decode is not
-     memory-bandwidth bound)
-  5. `f32`, `f16`, and `bf16` dots (`dots.rs`)
-- **Quiet-Mac checks:**
+- **Implemented (`a424f38bd`, `3cb209d67`):**
+  1. `Q5_K` (`crates/infr-cpu/src/kernels/q5k.rs`) and `block32` batch family:
+     `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, narrow `Q8_0`, `IQ4_NL` (`a424f38bd`) plus
+     `MXFP4`, `NVFP4` (`3cb209d67`)
+  2. `Q3_K`, `Q2_K`, `IQ4_XS` (`crates/infr-cpu/src/kernels/neon/kquants.rs`,
+     `q3k.rs`, `q2k.rs`, `iq4xs.rs`)
+  3. All seven `IQ1`/`IQ2`/`IQ3` grid formats
+     (`crates/infr-cpu/src/kernels/neon/iquant.rs`, `iquant.rs`) and ternary /
+     Bonsai formats (`TQ2_0`, `TQ1_0`, `PTQ1_0`, `Q1_0`, `PQ1_0`, `Q2_0`,
+     `PQ2_0` in `crates/infr-cpu/src/kernels/neon/ternary.rs`, `ternary.rs`)
+  4. ARMv8.0-A NEON 8-lane `f32`, `f16`, and `bf16` dots
+     (`crates/infr-cpu/src/kernels/neon/dots.rs`, `dots.rs`)
+  5. Verified bit-identical across all 49 quantized families and float dots
+     under `qemu-aarch64-static -cpu max`.
+- **Quiet-Mac checks (remaining):**
   - Measure `b0dbceea`'s scale hoist before and after in a single process to
     resolve the `Q8_0` batch ratio shift (1.68 → 1.27 across noisy CI runs).
   - Run `measure_math_against_std` (`crates/infr-core/tests/math_bench.rs`) on
     macOS against Apple's `libm`.
-- **Verification:**
-  - Tier parity tests pass for every added NEON kernel; aarch64 before/after
-    numbers recorded in `docs/perf/cpu.md`.
+  - Record host aarch64 before/after numbers in `docs/perf/cpu.md`.
 - **Tracks:** [`aarch64-cpu-kernels`](../backlog/aarch64-cpu-kernels.md),
   [`bonsai-cpu-speed`](../backlog/bonsai-cpu-speed.md).
 

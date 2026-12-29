@@ -8,16 +8,17 @@
 (`111d976c`), S6 (`91d6edcf` `rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`;
 `store_f16.comp` intentionally stays on `float16_t`), S7 Part A (`Q4_K`/`Q5_K`
 packed metadata), S7 Part B `q2_0` / `q6_k` MMQ wide loads (`43f925ee`), S7 Part
-C `q4_0` / `q4_1` / `q5_1` / `q5_k` MMQ wide loads, S8 `mmq_wide`, `i8cm_kq` and
-`kq_fma` for `Q5_0`/`Q5_1` (`kq_fma`: `60b4e837a`), S9 (F16 `MR=16` band,
+C `q4_0` / `q4_1` / `q5_1` / `q5_k` MMQ wide loads, S7 `NVFP4` `dqblk`
+run-decode (`5e13ba640`), S8 `mmq_wide`, `i8cm_kq` and `kq_fma` for
+`Q5_0`/`Q5_1` (`kq_fma`: `60b4e837a`), S9 (F16 `MR=16` band,
 `Q1_0`/`PQ1_0`/`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp decode/verify, and
 wide `F16`/`BF16`/`F32` FMA prefill tile), S10 `mla.comp` `kread2` (`38291e127`,
 PR #158; hardware A/B perf owed), `deltanet_decode` (0-LDS single-warp decode),
 and `hadamard.comp` LDS reduction (`d85631f65`), S11a EXL3 `saddr` BDA /
 `wave64.glsl` / `USE_RES` (`51f3aadfc`) and S11b EXL3 `MROW` (`m = 2..=8`), and
 S12 Vulkan work (`5779afacb`, PR #156; `exact_div.glsl` on `layernorm`/`softcap`
-dropped per `docs/internals/math.md`) done; next: S7 remaining (`NVFP4` `dqblk`)
-and S11c (EXL3 prefill trellis GEMM).
+dropped per `docs/internals/math.md`) done; next: S11c (EXL3 prefill trellis
+GEMM).
 
 ## Goal
 
@@ -39,9 +40,9 @@ existing tolerance rows on every model it touches) and records shallow plus
 | Format family                  | Open guideline gaps                                                                                                                                         | Slice             |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
 | `Q4_K`, `Q5_K`                 | Packed metadata (`wb_k4`) on `Q5_K` and all `Q4_K` `mmv_mrow` builds (Part A done)                                                                          | S7 (done)         |
-| `Q6_K`, `Q3_K`, `Q8_0`, `Q4_0` | Odd-stride funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*` (Parts B & C)                                                                | S7                |
+| `Q6_K`, `Q3_K`, `Q8_0`, `Q4_0` | Odd-stride funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*` (Parts B & C done)                                                           | S7 (done)         |
 | `Q5_0`, `Q5_1`                 | `mmq_wide`, `i8cm_kq` and the `kq_fma` prefill tile done (`kq_fma` off by default, `gemm.kq_fma`)                                                           | S8 (done)         |
-| `NVFP4`                        | Per-element `dq()` loop; `dqblk` run-decode still open                                                                                                      | S7                |
+| `NVFP4`                        | 32-element `dqblk` run-decode sharing `kv_mxfp4.glsl` (`5e13ba640`)                                                                                         | S7 (done)         |
 | `F16`                          | Narrow `float16_t[]` reads done (`rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`; `store_f16` stays on `float16_t`); `MR=16` and wide FMA prefill tile done | S6, S9 (done)     |
 | `PTQ1_0`, `Q1_0`, `TQ1_0`      | `Q1_0`/`PQ1_0`/`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp done                                                                                          | S9 (done)         |
 | `EXL3`                         | `saddr` BDA, `wave64.glsl`, `USE_RES` (S11a `51f3aadfc`), and `MROW` (`m = 2..=8`, S11b) done; fused prefill trellis GEMM open                              | S11 (partly done) |
@@ -148,22 +149,23 @@ and `native_gemv_f16_anyk*.comp`.
   `OpFConvert`.
 - **Advances:** [`f16-gemv-structure`](../backlog/f16-gemv-structure.md).
 
-### S7 — Packed metadata, `rw4`/SWAR loads, and `NVFP4` run-decode (Parts A, B & C done)
+### S7 — Packed metadata, `rw4`/SWAR loads, and `NVFP4` run-decode (done: `43f925ee`, `5e13ba640`)
 
 Add `wb_k4` packed metadata headers to `Q5_K` and the remaining `Q4_K` builds,
 adopt funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*`, and
 resolve `NVFP4` `dqblk` run-decode.
 
-- **Parts A, B & C done (`43f925ee`, Part C, Part A):** packed 16-byte metadata
+- **Done (`43f925ee`, Part C, Part A, `5e13ba640`):** packed 16-byte metadata
   twins across all `Q4_K` and `Q5_K` `native_mmv_mrow` builds (`_o2`, `_o4`,
   `_m4`, `_res`, `_m16`, `FUSE_QUANT`), `q2_0` / `q6_k` (plus `q4_k`
-  dead-include cleanup), and `q4_0` / `q4_1` / `q5_1` / `q5_k` MMQ wide loads
-  landed; `NVFP4` `dqblk` remains.
+  dead-include cleanup), `q4_0` / `q4_1` / `q5_1` / `q5_k` MMQ wide loads, and
+  `NVFP4` 32-element `dqblk` run-decode sharing `kv_mxfp4.glsl` (`NW4` quad +
+  single block scale word read, verified bit-identical to host decode on live
+  Vulkan GPU in `5e13ba640`, closing `nvfp4-run-decode`).
 - **Advances:**
   [`q4k-packed-metadata-left`](../backlog/q4k-packed-metadata-left.md) (only
   unmeasured non-RDNA2 AMD iGPU arch note left),
-  [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md),
-  [`nvfp4-run-decode`](../backlog/nvfp4-run-decode.md).
+  [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md).
 
 ### S8 — Complete `mmq_wide`, `i8cm_kq` (`Q5_0`/`Q5_1`), and `kq_fma` coverage (done)
 

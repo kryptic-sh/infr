@@ -222,14 +222,14 @@ words, where they re-read the scale and a byte for every weight. The decoded
 values are the same by construction. A kernel's sum over them is not `precise`,
 and a driver may now factor the shared `d` out of it (an `NVFP4` run decode
 moved the Raphael iGPU's output, likely for that reason, which is why that
-format has none), so the kernels' outputs are a measurement. A hash of each
-output of the dense, expert and paged GEMVs, the coopmat GEMM and the embedding
-gather (`crates/infr-vulkan/tests/decode_output_dump.rs`), over synthetic banks
-of the six formats and of `NVFP4`, was the same before and after for 66 of 66
-cases on the RX 9060 XT and 66 of 66 on the Raphael iGPU (`27f4b123` against
-that tree plus the decode), under AMD Windows 26.11.2. On the iGPU the GEMM
-cases were forced on: they run the cooperative matrix kernels although infr
-refuses that driver's f16 cooperative matrix there
+format had none until `5e13ba640`), so the kernels' outputs are a measurement. A
+hash of each output of the dense, expert and paged GEMVs, the coopmat GEMM and
+the embedding gather (`crates/infr-vulkan/tests/decode_output_dump.rs`), over
+synthetic banks of the six formats and of `NVFP4`, was the same before and after
+for 66 of 66 cases on the RX 9060 XT and 66 of 66 on the Raphael iGPU
+(`27f4b123` against that tree plus the decode), under AMD Windows 26.11.2. On
+the iGPU the GEMM cases were forced on: they run the cooperative matrix kernels
+although infr refuses that driver's f16 cooperative matrix there
 ([`../backends/igpu.md`](../backends/igpu.md)). The residual (`_res`) builds of
 the dense GEMV were not compared.
 

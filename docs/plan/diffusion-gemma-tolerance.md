@@ -1,5 +1,9 @@
 # DiffusionGemma in the tolerance gate
 
+**Status:** in progress (2026-12-30) — Slices 1–3 built (`69728a5ae`, synthetic
+RX 7900 XTX pass); only the real 26B GGUF run on the RX 7900 XTX and cost note
+in `docs/testing/gpu-tolerance.md` remain.
+
 2026-12-27. Asked for by the owner. Closes
 [`diffusion-tolerance-case`](../backlog/diffusion-tolerance-case.md), which says
 what stands in the way.
@@ -27,21 +31,25 @@ tests compare the two, by cosine and top-5.
 
 ## Slices
 
-1. **The runner:** `Phase::Denoise` for `denoise_forward`, and forced expert
-   choices there (`RouteTap` with a `DenoiseReq`).
-2. **The emulated CPU reference of a canvas step** (written). The emulated run
+1. **The runner (built: `69728a5ae`):** `Phase::Denoise` for `denoise_forward`,
+   forced expert choices there (`RouteTap` with a `DenoiseReq`), and
+   `ScLogits::Supplied` upload into Vulkan's `sc_ping` buffer (verified
+   bit-for-bit against kept logits on the RX 7900 XTX).
+2. **The emulated CPU reference of a canvas step (built):** the emulated run
    builds the graph that the GPU ran (`GraphShape::canvas_in_graph`); the CPU
    runs every op of it. A card test holds what each of the card's kernels wrote;
    the values inside a fused kernel are not compared, and its model runs no
    F16-operand or float-order kernel in a canvas step.
-3. **The case:** one without a table row, denoise steps in `forced_run` and in
-   the reference cache's `Query`, and a planted fault that shifts
-   `AttnMask::Canvas`, which only the canvas path uses. After the split of the
-   gate into prepare, run and score, which changes the same files. The scoring
-   side is part of it: `OffsetPhase`, `ShadowClass`, `shadow.rs` and
-   `without_int8_kernels` know only the prefill and the decode, so a canvas
-   phase that mixes data types would pass the shadow gate unjudged, and
-   `scripts/score-gate-log.py` refuses its `denoise:` line.
+3. **The case (built: `69728a5ae`; synthetic RX 7900 XTX pass):**
+   computed-bounds-only (`GateMode::Emulated`) cases without table rows,
+   `DenoiseStep` wired through `forced_run`, `Query`, and `RefCache`
+   (`ENTRY_MAGIC` `INFRTRE5`), `OffsetPhase::Denoise`, `ShadowClass`,
+   `without_int8_kernels`, and `scripts/score-gate-log.py` extended for
+   `denoise:` lines, the DiffusionGemma cases, and `Planted::CanvasMaskShifted`
+   shifting `AttnMask::Canvas` (which fails only the denoise bound while leaving
+   prefill and frontier decode untouched). Passes on the synthetic model on the
+   RX 7900 XTX; remaining is running the real 26B `Q4_K_M` GGUF on the RX 7900
+   XTX and recording its cost in `docs/testing/gpu-tolerance.md`.
 
    **Both sides read the same logits.** Every step of every side conditions on
    the f32 reference's own logits, as the gate forces its tokens. With each on

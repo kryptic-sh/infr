@@ -163,14 +163,18 @@ pub(super) fn emit_mla(
     let mla_k16 = mla_k16.expect("deepseek2 model without mla_k16 scratch");
     let kv_cmpr = mla_kv_cmpr.expect("deepseek2 model without mla_kv_cmpr scratch");
     let kv_rope = mla_rope;
-    let key_len = (c.kv_lora_rank + c.qk_rope_dim) as u32;
+    let key_len = (c.layer_kv_lora_rank(cx.l) + c.qk_rope_dim) as u32;
     let use_rope = !c.is_nope_layer(cx.l);
-    let qk_nope = if use_rope { c.head_k_mla } else { c.key_length } as u32;
+    let qk_nope = if use_rope {
+        c.layer_head_k_mla(cx.l)
+    } else {
+        c.key_length
+    } as u32;
     let qk_rope = c.qk_rope_dim as u32;
     let q_head_dim = qk_nope + qk_rope;
     let qrow = (c.layer_n_head(cx.l) as u32) * q_head_dim;
-    let kv_lora = c.kv_lora_rank as u32;
-    let v_hd = c.v_head_dim as u32;
+    let kv_lora = c.layer_kv_lora_rank(cx.l) as u32;
+    let v_hd = c.layer_v_head_dim(cx.l) as u32;
     let dims = MlaDims {
         key_len,
         qk_nope,
@@ -491,7 +495,7 @@ fn emit_indexer(
             // `glm-dsa` and `mistral-large4` allow `indexer_head_size == qk_rope_dim`.
             if c.kimi_k31 {
                 // K3.1 indexer queries and keys are unroped.
-            } else if c.glm_dsa || c.mistral_large4 {
+            } else if c.glm_dsa || c.mistral_large4 || c.dots3note {
                 assert!(
                     c.indexer_head_size >= c.qk_rope_dim,
                     "indexer head_size {} must be at least the rope width {}",
@@ -847,7 +851,7 @@ fn emit_kv_row(
         n: kv_lora,
     });
     if !c.kimi_linear && !c.kimi_k3 && qk_rope > 0 {
-        // Extract k_pe (last qk_rope columns), rope it.
+        // Extract k_pe (last qk_rope columns), optional k_norm (`dots3note`), rope it.
         g.push(Op::CopyStrided {
             src: mla_k16,
             src_off: kv_lora,
@@ -858,6 +862,16 @@ fn emit_kv_row(
             rows: batch as u32,
             n: qk_rope,
         });
+        if let Some(k_norm) = mw.k_norm {
+            g.push(Op::RmsNorm {
+                x: kv_rope,
+                weight: k_norm,
+                dst: kv_rope,
+                rows: batch as u32,
+                dim: qk_rope,
+                eps,
+            });
+        }
         g.push(Op::Rope {
             x: kv_rope,
             positions,
@@ -911,7 +925,7 @@ fn mla_score_scale(c: &Config, dims: &MlaDims) -> f32 {
     let MlaDims {
         qk_nope, qk_rope, ..
     } = *dims;
-    if c.kimi_linear || c.kimi_k3 || c.glm5_next || c.bailingmoe3 {
+    if c.kimi_linear || c.kimi_k3 || c.glm5_next || c.bailingmoe3 || c.dots3note {
         return 1.0 / ((qk_nope + qk_rope) as f32).sqrt();
     }
     // YaRN mscale² adjustment, applied as a CONSTANT — not gated on context length: the

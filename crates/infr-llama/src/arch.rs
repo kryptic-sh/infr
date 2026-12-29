@@ -386,6 +386,19 @@ pub const BAILINGMOE3: &str = "bailingmoe3";
 /// summed with an ungated shared SwiGLU expert (`expert_shared_count * expert_feed_forward_length`),
 /// and required `output.weight`. Runs on CPU only. `llama.cpp: src/models/dots1.cpp`.
 pub const DOTS1: &str = "dots1";
+/// RedNote dots3note (`dots3note`): absorbed MLA with per-layer SWA MLA geometry
+/// (`attention.kv_lora_rank_swa`, `attention.key_length_mla_swa`,
+/// `attention.value_length_mla_swa`, `attention.sliding_window`, `attention.sliding_window_pattern`,
+/// `rope.freq_base_swa`) and DSA lightning indexer on full-attention layers
+/// (`attention.indexer.*`, `attention.indexer.types`, NEOX RoPE, `f_norm_eps = 1e-6`), RMSNorm
+/// `attn_k_norm` on the shared `k_pe` before NORM RoPE, `1 / sqrt(key_length_mla)` score scale,
+/// head-wise sigmoid `attn_gate` `[n_embd, n_head]` (`Op::HeadGate`), required
+/// `leading_dense_block_count` + routed MoE (`expert_gating_func`, `exp_probs_b.bias`, optional
+/// `expert_weights_norm` / `expert_weights_scale`) + ungated shared SwiGLU expert
+/// (`expert_shared_count * expert_feed_forward_length`), optional `output.weight` tied to
+/// `token_embd.weight`, and skipped trailing NextN/MTP blocks (`nextn_predict_layers`). Runs on
+/// CPU only. `llama.cpp: src/models/dots3note.cpp`.
+pub const DOTS3NOTE: &str = "dots3note";
 /// OpenBMB MiniCPM5 MoE (`minicpm5_moe`): GQA attention with NEOX RoPE (`Config::permute_qk_neox`,
 /// no QK-norm) and an elementwise sigmoid gate (`attn_gate.weight` `[n_embd, n_head * head_dim]`)
 /// applied to the attention output before `attn_output.weight`, required `leading_dense_block_count`
@@ -429,8 +442,8 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM2 | LFM2MOE | LFM3 | MISTRAL3 | MINIMAX_M2
         | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
         | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
-        | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | MINICPM5_MOE
-        | AFMOE | MELLUM => Activation::Silu,
+        | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | DOTS3NOTE
+        | MINICPM5_MOE | AFMOE | MELLUM => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
@@ -491,6 +504,7 @@ pub const TRANSFORMER: &[&str] = &[
     BAILINGMOE2,
     BAILINGMOE3,
     DOTS1,
+    DOTS3NOTE,
     MINICPM5_MOE,
     AFMOE,
     MELLUM,
@@ -633,6 +647,7 @@ pub const ALL: &[&str] = &[
     BAILINGMOE2,
     BAILINGMOE3,
     DOTS1,
+    DOTS3NOTE,
     MINICPM5_MOE,
     AFMOE,
     MELLUM,

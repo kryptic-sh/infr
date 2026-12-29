@@ -7,6 +7,7 @@ mod cohere2;
 mod deepseek;
 mod deepseek41;
 mod dimensions;
+mod dots3note;
 mod ernie;
 mod falcon_h1;
 mod gemma;
@@ -386,6 +387,13 @@ pub struct Config {
     /// QK-norm, full-head NEOX RoPE, leading dense + routed MoE with optional `exp_probs_b.bias`,
     /// and ungated shared expert. `false` for every other arch.
     pub dots1: bool,
+    /// RedNote dots3note (`arch::DOTS3NOTE`): absorbed MLA with per-layer SWA MLA geometry
+    /// (`kv_lora_rank_swa`, `key_length_mla_swa`, `value_length_mla_swa`) and DSA lightning
+    /// indexer on full-attention layers (`f_norm_eps = 1e-6`), RMSNorm `attn_k_norm` on shared
+    /// `k_pe` before NORM RoPE, head-wise sigmoid `attn_gate` (`Op::HeadGate`), required dense
+    /// lead + routed MoE (`exp_probs_b.bias`) + ungated shared expert, optional tied
+    /// `output.weight`, and skipped trailing NextN blocks. `false` for every other arch.
+    pub dots3note: bool,
     /// OpenBMB MiniCPM5 MoE (`arch::MINICPM5_MOE`): GQA with NEOX RoPE (`permute_qk_neox`),
     /// elementwise sigmoid `attn_gate` before `attn_output`, required `leading_dense_block_count`
     /// and routed MoE (`exp_probs_b.bias`, `expert_weights_norm`/`scale`) + ungated shared expert.
@@ -691,6 +699,8 @@ pub struct Config {
     pub q_lora_rank: usize,
     /// DeepSeek V2+ MLA: KV LoRA rank (wkv_a_mqa latent dim, attn_kv_a_norm dim, wk_b/wv_b dim-0).
     pub kv_lora_rank: usize,
+    /// `dots3note` SWA MLA: `attention.kv_lora_rank_swa` (`0` when uniform across layers).
+    pub kv_lora_rank_swa: usize,
     /// DeepSeek V2+ MLA: RoPE dimension on Q and K (q_pe/k_pe width = rope.dimension_count).
     pub qk_rope_dim: usize,
     /// DeepSeek V2+ MLA: the `attention.key_length_mla` GGUF key verbatim — llama.cpp's
@@ -712,6 +722,12 @@ pub struct Config {
     /// `n_embd_head_v_mla`, which is the `attention.value_length_mla` GGUF key used as-is
     /// (`llama_hparams::n_embd_head_v_mla`). `0` for non-DeepSeek2 models.
     pub v_head_dim: usize,
+    /// `dots3note` SWA MLA: per-head NOPE width (`attention.key_length_mla_swa -
+    /// rope.dimension_count`), `0` when uniform across layers.
+    pub head_k_mla_swa: usize,
+    /// `dots3note` SWA MLA: per-head V output width (`attention.value_length_mla_swa`), `0` when
+    /// uniform across layers.
+    pub v_head_dim_swa: usize,
     /// DeepSeek V2+ MoE: gating function enum (1=softmax, 2=sigmoid, 3=softmax-on-weights,
     /// 4=sqrt-softplus). Parsed from `expert_gating_func`, mapped to `MoeConfig::gating` — 3 has
     /// no `MoeGating` and is REFUSED at load rather than approximated by 1.
@@ -906,6 +922,44 @@ impl Config {
         self.n_head.max(self.n_head_swa)
     }
 
+    /// MLA KV LoRA rank for layer `il` (`kv_lora_rank_swa` on SWA layers when non-zero).
+    pub fn layer_kv_lora_rank(&self, il: usize) -> usize {
+        if self.is_swa_layer(il) && self.kv_lora_rank_swa > 0 {
+            self.kv_lora_rank_swa
+        } else {
+            self.kv_lora_rank
+        }
+    }
+
+    /// MLA per-head NOPE width for layer `il` (`head_k_mla_swa` on SWA layers when non-zero).
+    pub fn layer_head_k_mla(&self, il: usize) -> usize {
+        if self.is_swa_layer(il) && self.head_k_mla_swa > 0 {
+            self.head_k_mla_swa
+        } else {
+            self.head_k_mla
+        }
+    }
+
+    /// MLA per-head V output width for layer `il` (`v_head_dim_swa` on SWA layers when non-zero).
+    pub fn layer_v_head_dim(&self, il: usize) -> usize {
+        if self.is_swa_layer(il) && self.v_head_dim_swa > 0 {
+            self.v_head_dim_swa
+        } else {
+            self.v_head_dim
+        }
+    }
+
+    /// Largest MLA `kv_lora_rank` / `head_k_mla` / `v_head_dim` across SWA and full layers.
+    pub fn max_kv_lora_rank(&self) -> usize {
+        self.kv_lora_rank.max(self.kv_lora_rank_swa)
+    }
+    pub fn max_head_k_mla(&self) -> usize {
+        self.head_k_mla.max(self.head_k_mla_swa)
+    }
+    pub fn max_v_head_dim(&self) -> usize {
+        self.v_head_dim.max(self.v_head_dim_swa)
+    }
+
     /// Token embedding multiplier (`√n_embd` on Gemma, `embedding_scale` on Granite when non-zero,
     /// else `1.0`).
     pub fn embed_scale(&self) -> f32 {
@@ -986,6 +1040,7 @@ impl Config {
             || self.kimi_k3
             || self.glm5_next
             || self.bailingmoe3
+            || self.dots3note
     }
 
     /// Whether trunk layer `il` is an absorbed MLA layer (as opposed to a recurrent layer on
@@ -1044,6 +1099,7 @@ impl Config {
             || self.glm_dsa
             || self.mistral_large4
             || self.glm5_next
+            || self.dots3note
             || (self.hy_v4 && self.indexer_top_k > 0)
             || (self.hy_v4_flash && self.indexer_top_k > 0)
             || (self.kimi_k31 && self.indexer_top_k > 0)
@@ -1073,6 +1129,9 @@ impl Config {
             return self.indexer_top_k > 0
                 && !self.is_kda_layer(il)
                 && self.indexer_types.get(il).copied().unwrap_or(true);
+        }
+        if self.dots3note {
+            return !self.is_swa_layer(il) && self.indexer_types.get(il).copied().unwrap_or(false);
         }
         false
     }

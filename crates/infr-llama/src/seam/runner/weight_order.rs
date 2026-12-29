@@ -940,8 +940,8 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
             up.layer_has_epb[l] = true;
         }
     }
-    // MiniMax M2 & M3 / GLM5-Next / LFM2-MoE / MiniCPM5-MoE / AFMoE / BailingMoe3: `exp_probs_b.bias`
-    // is created unconditionally per MoE layer.
+    // MiniMax M2 & M3 / GLM5-Next / LFM2-MoE / MiniCPM5-MoE / AFMoE / BailingMoe3 / Dots3Note:
+    // `exp_probs_b.bias` is created unconditionally per MoE layer.
     if c.minimax_m2
         || c.minimax_m3
         || c.glm5_next
@@ -949,6 +949,7 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         || c.minicpm5_moe
         || c.afmoe
         || c.bailingmoe3
+        || c.dots3note
     {
         up.wload_layer(l, "exp_probs_b.bias")?;
         up.layer_has_epb[l] = true;

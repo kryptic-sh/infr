@@ -23,6 +23,9 @@ mod cohere2;
 #[path = "config_tests/deepseek.rs"]
 mod deepseek;
 
+#[path = "config_tests/dots3note.rs"]
+mod dots3note;
+
 #[path = "config_tests/ernie.rs"]
 mod ernie;
 

@@ -40,8 +40,8 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `minimax-m3`,
 /// `glm5-next`, and `nemotron_h` / `nemotron_h_moe` run on CPU and Vulkan and are refused on
 /// Metal and EP; `lfm2` / `lfm2moe`, `falcon-h1`, `granitehybrid`, `plamo2`, `cohere2` /
-/// `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`, `minicpm5_moe`, `afmoe`, and `mellum`
-/// run on CPU only and are refused on Vulkan, Metal, and EP).
+/// `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`, `dots3note`, `minicpm5_moe`, `afmoe`, and
+/// `mellum` run on CPU only and are refused on Vulkan, Metal, and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.lfm2 && be_name != "cpu" {
         let arch = if c.moe.is_some() {
@@ -97,6 +97,12 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
         return Err(anyhow!(
             "arch={} on the {be_name} backend is not yet implemented (CPU only)",
             crate::arch::DOTS1
+        ));
+    }
+    if c.dots3note && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            crate::arch::DOTS3NOTE
         ));
     }
     if c.minicpm5_moe && be_name != "cpu" {
@@ -737,6 +743,24 @@ mod tests {
             assert!(
                 err.contains("bailingmoe3") && err.contains("CPU only"),
                 "bailingmoe3 on {be}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn dots3note_allows_cpu_and_refuses_vulkan_metal_and_ep() {
+        let cfg = Config {
+            dots3note: true,
+            ..Config::default()
+        };
+        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
+        for be in ["vulkan", "metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("non-CPU backend must refuse dots3note")
+                .to_string();
+            assert!(
+                err.contains("dots3note") && err.contains("CPU only"),
+                "dots3note on {be}: {err}"
             );
         }
     }

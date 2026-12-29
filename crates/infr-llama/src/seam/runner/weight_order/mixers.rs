@@ -185,10 +185,13 @@ pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         up.wload_layer(l, "attn_kv_a_mqa.weight")?;
         up.wload_layer(l, "attn_kv_a_norm.weight")?;
     }
+    if c.dots3note {
+        up.wload_layer(l, "attn_k_norm.weight")?;
+    }
     up.wload_layer(l, "attn_k_b.weight")?;
     up.wload_layer(l, "attn_v_b.weight")?;
     up.wload_layer(l, "attn_output.weight")?;
-    if c.is_hy_v4_core() || (c.kimi_k3 && up.cx.has_attn_gate[l]) || c.bailingmoe3 {
+    if c.is_hy_v4_core() || (c.kimi_k3 && up.cx.has_attn_gate[l]) || c.bailingmoe3 || c.dots3note {
         up.wload_layer(l, "attn_gate.weight")?;
     }
     if c.mistral_large4 {
@@ -249,11 +252,12 @@ pub(super) fn declare_mla(d: &mut Declarer<'_>, l: usize) -> MlaW {
     } else {
         (None, None)
     };
+    let k_norm = c.dots3note.then(|| d.wpush());
     let wk_b = d.wpush();
     let wv_b = d.wpush();
     let wo = d.wpush();
     let wqkv_gate = (c.is_hy_v4_core() || (c.kimi_k3 && d.cx.has_attn_gate[l])).then(|| d.wpush());
-    let head_gate = c.bailingmoe3.then(|| d.wpush());
+    let head_gate = (c.bailingmoe3 || c.dots3note).then(|| d.wpush());
     let (attn_ssmax_s, attn_ssmax_b) = if c.mistral_large4 {
         (Some(d.wpush()), Some(d.wpush()))
     } else {
@@ -329,6 +333,7 @@ pub(super) fn declare_mla(d: &mut Declarer<'_>, l: usize) -> MlaW {
         wq_b,
         wkv_a_mqa,
         kv_a_norm,
+        k_norm,
         wk_b,
         wv_b,
         wo,

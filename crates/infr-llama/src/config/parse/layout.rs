@@ -37,6 +37,7 @@ impl ArchCtx<'_> {
             nemotron_h,
             bailingmoe2,
             bailingmoe3,
+            dots3note,
             mellum,
             ..
         } = *self;
@@ -81,10 +82,11 @@ impl ArchCtx<'_> {
             && arch != crate::arch::COHERE2MOE
             && !bailingmoe2
             && !bailingmoe3
+            && !dots3note
             && !mellum
         {
             bail!(
-                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
+                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
                  (MTP/NextN); got nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
                 crate::arch::QWEN35,
                 crate::arch::QWEN35_MOE,
@@ -102,13 +104,14 @@ impl ArchCtx<'_> {
                 crate::arch::COHERE2MOE,
                 crate::arch::BAILINGMOE2,
                 crate::arch::BAILINGMOE3,
+                crate::arch::DOTS3NOTE,
                 crate::arch::MELLUM,
             );
         }
         // The reference caps qwen35, qwen4exp, and glm-dsa MTP graphs at a single MTP block, while
         // infr skips trailing NextN blocks cleanly across deepseek32, glm-dsa, glm5-next, hy_v3,
-        // hy_v4_flash, mimo2, step35, nemotron_h*, cohere2moe, bailingmoe2, bailingmoe3, mellum,
-        // and qwen3next.
+        // hy_v4_flash, mimo2, step35, nemotron_h*, cohere2moe, bailingmoe2, bailingmoe3,
+        // dots3note, mellum, and qwen3next.
         if n_layer_nextn > 1
             && !deepseek32
             && !glm_dsa
@@ -118,6 +121,7 @@ impl ArchCtx<'_> {
             && !nemotron_h
             && !bailingmoe2
             && !bailingmoe3
+            && !dots3note
             && !mellum
             && arch != crate::arch::MIMO2
             && arch != crate::arch::STEP35
@@ -219,6 +223,7 @@ impl ArchCtx<'_> {
                 || self.bailingmoe2
                 || self.bailingmoe3
                 || self.dots1
+                || self.dots3note
                 || self.minicpm5_moe
                 || self.afmoe
                 || self.mellum
@@ -275,6 +280,7 @@ impl ArchCtx<'_> {
             kimi_k3,
             glm5_next,
             bailingmoe3,
+            dots3note,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -286,6 +292,7 @@ impl ArchCtx<'_> {
                 || kimi_k3
                 || glm5_next
                 || bailingmoe3
+                || dots3note
             {
                 key_length_mla
             } else {
@@ -336,6 +343,7 @@ impl ArchCtx<'_> {
             cohere2_moe,
             bailingmoe2,
             dots1,
+            dots3note,
             minicpm5_moe,
             afmoe,
             mellum,
@@ -396,6 +404,7 @@ impl ArchCtx<'_> {
             || plamo2
             || bailingmoe2
             || dots1
+            || dots3note
             || minicpm5_moe
             || afmoe
             || mellum)
@@ -425,28 +434,36 @@ impl ArchCtx<'_> {
             gpt_oss,
             step35,
             hy_v4_flash,
+            dots3note,
             afmoe,
             mellum,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         // deepseek4 keeps `attention.sliding_window` required; LFM3, `openai-moe.cpp`, `mimo2.cpp`,
-        // `step35.cpp`, `hy-v4-flash.cpp`, `cohere2.cpp`, and `cohere2moe.cpp` read it too. `lfm2`,
-        // `afmoe`, and `mellum` read it optionally (like `gemma`), while `lfm2moe` does not enable
-        // SWA.
-        let swa_window =
-            if deepseek4 || lfm3 || gpt_oss || mimo2 || step35 || hy_v4_flash || cohere2 {
-                self.req_dim("attention.sliding_window")?
-            } else if gemma || (lfm2 && !lfm2_moe) || afmoe || mellum {
-                self.opt_number("attention.sliding_window")?
-            } else {
-                0
-            };
+        // `step35.cpp`, `hy-v4-flash.cpp`, `dots3note.cpp`, `cohere2.cpp`, and `cohere2moe.cpp`
+        // read it too. `lfm2`, `afmoe`, and `mellum` read it optionally (like `gemma`), while
+        // `lfm2moe` does not enable SWA.
+        let swa_window = if deepseek4
+            || lfm3
+            || gpt_oss
+            || mimo2
+            || step35
+            || hy_v4_flash
+            || dots3note
+            || cohere2
+        {
+            self.req_dim("attention.sliding_window")?
+        } else if gemma || (lfm2 && !lfm2_moe) || afmoe || mellum {
+            self.opt_number("attention.sliding_window")?
+        } else {
+            0
+        };
         let swa_pattern = self.swa_pattern(swa_window, n_layer)?;
         // gemma3's SWA layers rope at a SMALLER base than its full layers, which is what this
         // field is for. deepseek4's sliding-window layers do not, and `lfm2.cpp::get_rope_params` /
         // `cohere2*.cpp::get_rope_params` keep the global `rope_theta` on SWA layers too.
-        let swa_rope_theta = if lfm3 || hy_v4_flash {
+        let swa_rope_theta = if lfm3 || hy_v4_flash || dots3note {
             // Required, as `lfm3.cpp` reads it with a plain `get_key`.
             meta_f64(g, &mk("rope.freq_base_swa"))?
                 .with_context(|| format!("{} missing", mk("rope.freq_base_swa")))?
@@ -482,6 +499,7 @@ impl ArchCtx<'_> {
             kimi_k3,
             glm5_next,
             bailingmoe3,
+            dots3note,
             lfm2,
             lfm3,
             granite_hybrid,
@@ -504,8 +522,9 @@ impl ArchCtx<'_> {
                 || kimi_k3
                 || glm5_next
                 || bailingmoe3
+                || dots3note
             {
-                if hy_v4_flash {
+                if hy_v4_flash || dots3note {
                     check_hy_v4_flash_kv_heads(g, self.arch, blocks.total, blocks.trunk)?;
                 }
                 // MLA: one key head shared by all query heads.
@@ -584,6 +603,7 @@ impl ArchCtx<'_> {
             kimi_k3,
             glm5_next,
             bailingmoe3,
+            dots3note,
             nemotron_h,
             ..
         } = *self;
@@ -596,6 +616,7 @@ impl ArchCtx<'_> {
                 || kimi_k3
                 || glm5_next
                 || bailingmoe3
+                || dots3note
             {
                 qk_rope_dim
             } else if nemotron_h {
@@ -654,6 +675,7 @@ impl ArchCtx<'_> {
             || self.kimi_k3
             || self.glm5_next
             || self.bailingmoe3
+            || self.dots3note
         {
             "attention.key_length_mla"
         } else {
@@ -805,7 +827,7 @@ impl ArchCtx<'_> {
                         n_ff_exp as u64 * n_shared.max(1) as u64,
                     )?
                 }
-            } else if self.dots1 || self.minicpm5_moe || self.afmoe {
+            } else if self.dots1 || self.dots3note || self.minicpm5_moe || self.afmoe {
                 let count_key = self.mk("expert_shared_count");
                 let n_shared = model_number(
                     &count_key,

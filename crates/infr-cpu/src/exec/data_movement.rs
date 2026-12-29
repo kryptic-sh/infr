@@ -246,7 +246,7 @@ impl CpuBackend {
     }
 
     pub(super) fn op_copy_strided(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
-        let ExecCtx { vals, .. } = cx;
+        let ExecCtx { g, vals, .. } = cx;
         let Op::CopyStrided {
             src,
             src_off,
@@ -260,25 +260,35 @@ impl CpuBackend {
         else {
             unreachable!("`exec_op` sends only `Op::CopyStrided` here")
         };
-        let (so, ss, dof, ds, n) = (
+        let (so, ss, dof, ds, rows, n) = (
             src_off as usize,
             src_stride as usize,
             dst_off as usize,
             dst_stride as usize,
+            rows as usize,
             n as usize,
         );
+        if rows == 0 || n == 0 {
+            return Ok(());
+        }
+        // Prior layers may shrink a shared scratch buffer via `rc.set` (e.g. `Op::RmsNorm` on a
+        // smaller per-layer MLA rank); grow it back up to its declared capacity before writing.
+        let dst_need = dof + (rows - 1) * ds + n;
+        if vals[dst.0 as usize].len() < dst_need && dst_need <= g.desc(dst).numel() {
+            vals[dst.0 as usize].resize(dst_need, 0.0);
+        }
         if src.0 == dst.0 {
             // Aliasing strided copy: can't hold &s and &mut d on one Vec, so clone the
             // whole tensor and read the rows from the clone. Rare — kept correct rather
             // than fast.
             let s = vals[src.0 as usize].clone();
             let d = &mut vals[dst.0 as usize];
-            for r in 0..rows as usize {
+            for r in 0..rows {
                 d[dof + r * ds..dof + r * ds + n].copy_from_slice(&s[so + r * ss..so + r * ss + n]);
             }
         } else {
             let (s, d) = borrow_two_mut(vals, src.0 as usize, dst.0 as usize);
-            for r in 0..rows as usize {
+            for r in 0..rows {
                 d[dof + r * ds..dof + r * ds + n].copy_from_slice(&s[so + r * ss..so + r * ss + n]);
             }
         }

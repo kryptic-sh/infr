@@ -308,6 +308,26 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&FFN_SCALES);
             add(&SHEXP_SCALES);
         }
+        // `llama_model_dots3note::graph`: MLA (`attn_q_a`, `attn_q_b`, `attn_kv_a_mqa`,
+        // `attn_k_b`, `attn_gate`, `attn_output`), DSA indexer (`indexer.attn_q_b`,
+        // `indexer.attn_k`, `indexer.proj`), dense `build_ffn`, shared-expert `build_ffn`, and
+        // `output`.
+        arch::DOTS3NOTE => {
+            add(&[
+                "attn_q_a",
+                "attn_q_b",
+                "attn_kv_a_mqa",
+                "attn_k_b",
+                "attn_gate",
+                "attn_output",
+                "indexer.attn_q_b",
+                "indexer.attn_k",
+                "indexer.proj",
+                "output",
+            ]);
+            add(&FFN_SCALES);
+            add(&SHEXP_SCALES);
+        }
         // `llama_model_glm5_next::graph`: mHC mixers, KDA projections, nope MLA projections,
         // kpool indexer, dense `build_ffn`, shared-expert `build_ffn`, and `output`.
         arch::GLM5_NEXT => {
@@ -750,6 +770,7 @@ pub(super) fn refuse_unapplied_rope(
             | crate::arch::STEP35
             | crate::arch::AFMOE
             | crate::arch::MELLUM
+            | crate::arch::DOTS3NOTE
     );
     let base_key = mk("rope.freq_base_swa");
     if let Some(v) = meta_f64(g, &base_key)?

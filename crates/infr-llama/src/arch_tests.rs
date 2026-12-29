@@ -120,6 +120,7 @@ fn every_architecture_states_its_ffn_activation() {
         (BAILINGMOE2, Silu),
         (BAILINGMOE3, Silu),
         (DOTS1, Silu),
+        (DOTS3NOTE, Silu),
         (MINICPM5_MOE, Silu),
         (AFMOE, Silu),
         (MELLUM, Silu),

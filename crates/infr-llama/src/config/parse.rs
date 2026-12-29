@@ -73,6 +73,7 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::COHERE2
         | crate::arch::COHERE2MOE
         | crate::arch::BAILINGMOE3
+        | crate::arch::DOTS3NOTE
         | crate::arch::MINICPM5_MOE => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
@@ -174,6 +175,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) bailingmoe2: bool,
     pub(super) bailingmoe3: bool,
     pub(super) dots1: bool,
+    pub(super) dots3note: bool,
     pub(super) minicpm5_moe: bool,
     pub(super) afmoe: bool,
     pub(super) mellum: bool,
@@ -291,6 +293,7 @@ impl<'a> ArchCtx<'a> {
         let bailingmoe2 = arch == crate::arch::BAILINGMOE2;
         let bailingmoe3 = arch == crate::arch::BAILINGMOE3;
         let dots1 = arch == crate::arch::DOTS1;
+        let dots3note = arch == crate::arch::DOTS3NOTE;
         let minicpm5_moe = arch == crate::arch::MINICPM5_MOE;
         let afmoe = arch == crate::arch::AFMOE;
         let mellum = arch == crate::arch::MELLUM;
@@ -342,6 +345,7 @@ impl<'a> ArchCtx<'a> {
             bailingmoe2,
             bailingmoe3,
             dots1,
+            dots3note,
             minicpm5_moe,
             afmoe,
             mellum,

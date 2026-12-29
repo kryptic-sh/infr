@@ -256,6 +256,9 @@ pub(super) struct MlaW {
     /// RMSNorm on the KV latent (`kv_lora_rank`-wide) AFTER the split from k_pe (`None` when
     /// `wkv_a_mqa` is absent).
     pub(super) kv_a_norm: Option<TensorId>,
+    /// `dots3note` `attn_k_norm.weight` `[qk_rope_dim]`: RMSNorm applied on the shared rope key
+    /// `k_pe` BEFORE RoPE (`None` on every other MLA arch).
+    pub(super) k_norm: Option<TensorId>,
     /// Absorption weight, per-head `[qk_nope_dim, kv_lora_rank]` as stored in the GGUF (attn_k_b) — wk_b[h]ᵀ maps q_nope to latent.
     pub(super) wk_b: TensorId,
     /// Output weight, per-head `[kv_lora_rank, v_head_dim]` as stored in the GGUF (attn_v_b) — applied AFTER the KQV product.

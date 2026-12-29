@@ -66,7 +66,7 @@ pub fn kv_row_elems(cfg: &Config, l: usize) -> (usize, usize) {
     }
     if cfg.has_mla() {
         let k_row = if cfg.has_own_kv(l) {
-            cfg.kv_lora_rank + cfg.qk_rope_dim
+            cfg.layer_kv_lora_rank(l) + cfg.qk_rope_dim
         } else {
             0
         };

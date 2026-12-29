@@ -9,6 +9,9 @@ use super::super::dimensions::{
     check_size_products, held_count, largest_tensor_dimension, model_number,
     positive_model_dimension,
 };
+use super::super::dots3note::{
+    dots3note_checks, dots3note_indexer_types, dots3note_mla_swa_keys, dots3note_swa_pattern,
+};
 use super::super::ernie::ernie4_5_moe_tensors;
 use super::super::falcon_h1::falcon_h1_checks;
 use super::super::gemma::gemma3_linear_factor;
@@ -157,6 +160,7 @@ impl Config {
             bailingmoe2,
             bailingmoe3,
             dots1,
+            dots3note,
             minicpm5_moe,
             afmoe,
             mellum,
@@ -196,6 +200,11 @@ impl Config {
         )?;
         let (head_k_mla, v_head_dim) =
             cx.mla_head_dims(key_length_mla, value_length_mla, qk_rope_dim)?;
+        let (kv_lora_rank_swa, head_k_mla_swa, v_head_dim_swa) = if dots3note {
+            dots3note_mla_swa_keys(g, &arch, qk_rope_dim)?
+        } else {
+            (0, 0, 0)
+        };
         let (n_expert_groups, n_expert_groups_used) = cx.expert_groups()?;
         let (
             indexer_n_head,
@@ -213,7 +222,7 @@ impl Config {
         // `f_norm_eps = 1e-6`, `deepseek41` reads optional `attention.layer_norm_epsilon`,
         // `mistral-large4.cpp` requires `attention.layer_norm_epsilon`, `glm-dsa.cpp` leaves
         // `f_norm_eps = 0.0`, and `hy-v4.cpp` updates it below to `f_norm_rms_eps` (`rms_eps`).
-        let norm_eps = if deepseek32 {
+        let norm_eps = if deepseek32 || dots3note {
             1e-6
         } else if mistral_large4 {
             cx.req_f32("attention.layer_norm_epsilon")?
@@ -249,7 +258,7 @@ impl Config {
             || afmoe
         {
             meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize
-        } else if cohere2_moe || minicpm5_moe || bailingmoe3 {
+        } else if cohere2_moe || minicpm5_moe || bailingmoe3 || dots3note {
             model_number(
                 &mk("leading_dense_block_count"),
                 cx.req_u64("leading_dense_block_count")?,
@@ -417,6 +426,13 @@ impl Config {
                 bail!("{arch}: no sliding-window layer, expected a hybrid stack");
             }
             swa
+        } else if dots3note {
+            dots3note_swa_pattern(
+                g,
+                &mk("attention.sliding_window_pattern"),
+                n_layer_all,
+                n_layer,
+            )?
         } else {
             Vec::new()
         };
@@ -429,6 +445,17 @@ impl Config {
             indexer_types,
         ) = if hy_v4_flash {
             hy_v4_flash_indexer_keys(g, &arch, n_layer, &step35_swa_layers, qk_rope_dim)?
+        } else if dots3note {
+            let ix_types =
+                dots3note_indexer_types(g, &arch, n_layer_all, n_layer, &step35_swa_layers)?;
+            (
+                indexer_n_head,
+                indexer_head_size,
+                indexer_top_k,
+                indexer_kpool,
+                indexer_kpool_select_tail,
+                ix_types,
+            )
         } else {
             (
                 indexer_n_head,
@@ -451,7 +478,7 @@ impl Config {
         } else {
             (Vec::new(), None, None)
         };
-        let (n_head, n_head_swa, head_count_0) = if step35 || hy_v4_flash {
+        let (n_head, n_head_swa, head_count_0) = if step35 || hy_v4_flash || dots3note {
             step35_head_counts(
                 g,
                 &mk("attention.head_count"),
@@ -592,6 +619,7 @@ impl Config {
                 linear: rope_linear_factor != 1.0,
                 head_dim,
                 swa_base: lfm3
+                    || dots3note
                     || ((afmoe || mellum) && swa_window > 0)
                     || (swa_window > 0 && !deepseek4 && !lfm2 && !cohere2),
             },
@@ -669,7 +697,7 @@ impl Config {
         )?;
         let (swa_layers, shortconv_l_cache) = if mimo2 {
             (mimo2_swa, 0)
-        } else if step35 || hy_v4_flash {
+        } else if step35 || hy_v4_flash || dots3note {
             (step35_swa_layers, 0)
         } else if cohere2 {
             (cohere2_swa_layers, 0)
@@ -892,6 +920,7 @@ impl Config {
             bailingmoe2,
             bailingmoe3,
             dots1,
+            dots3note,
             minicpm5_moe,
             afmoe,
             mellum,
@@ -985,10 +1014,13 @@ impl Config {
             norm_eps,
             q_lora_rank,
             kv_lora_rank,
+            kv_lora_rank_swa,
             qk_rope_dim,
             key_length: key_length_mla,
             head_k_mla,
             v_head_dim,
+            head_k_mla_swa,
+            v_head_dim_swa,
             expert_gating_func,
             n_expert_groups: n_expert_groups as usize,
             n_expert_groups_used: n_expert_groups_used as usize,
@@ -1088,6 +1120,9 @@ impl Config {
         }
         if bailingmoe3 {
             bailingmoe3_checks(g, &cfg)?;
+        }
+        if dots3note {
+            dots3note_checks(g, &cfg)?;
         }
         if minicpm5_moe || afmoe {
             minicpm5_afmoe_checks(g, &cfg, afmoe)?;

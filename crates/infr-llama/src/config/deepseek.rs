@@ -133,11 +133,12 @@ impl ArchCtx<'_> {
             kimi_k3,
             kimi_k31,
             bailingmoe3,
+            dots3note,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         // MLA metadata: shared across deepseek2/32/mistral4/glm-dsa, hy_v4/hy_v4_flash,
-        // kimi-linear, kimi-k3/kimi-k31, glm5-next, and bailingmoe3.
+        // kimi-linear, kimi-k3/kimi-k31, glm5-next, bailingmoe3, and dots3note.
         let (q_lora_rank, kv_lora_rank, key_length_mla, value_length_mla, qk_rope_dim) =
             if deepseek2
                 || hy_v4
@@ -146,6 +147,7 @@ impl ArchCtx<'_> {
                 || kimi_k3
                 || glm5_next
                 || bailingmoe3
+                || dots3note
             {
                 let require_mla = deepseek32
                     || glm_dsa
@@ -155,8 +157,10 @@ impl ArchCtx<'_> {
                     || kimi_linear
                     || kimi_k3
                     || glm5_next
-                    || bailingmoe3;
-                let require_q_lora = deepseek32 || glm_dsa || hy_v4 || hy_v4_flash || glm5_next;
+                    || bailingmoe3
+                    || dots3note;
+                let require_q_lora =
+                    deepseek32 || glm_dsa || hy_v4 || hy_v4_flash || glm5_next || dots3note;
                 if require_mla {
                     // `deepseek32.cpp`, `glm-dsa.cpp`, `mistral-large4.cpp`, `hy-v4.cpp`, and
                     // `kimi-linear.cpp` all require MLA
@@ -250,6 +254,7 @@ impl ArchCtx<'_> {
             kimi_linear,
             kimi_k3,
             bailingmoe3,
+            dots3note,
             lfm2_moe,
             ..
         } = *self;
@@ -262,20 +267,22 @@ impl ArchCtx<'_> {
             || kimi_k3
             || glm5_next
             || bailingmoe3
+            || dots3note
             || lfm2_moe
         {
             // deepseek2 tolerates the key's absence (0), which the MoE mapping below fills in by
             // `deepseek2.cpp`'s rule for files written before the key existed; `glm-dsa.cpp`
             // defaults absent/0 to SIGMOID; `hy-v4.cpp` aborts on `NONE = 0` when MoE layers
             // are present. `deepseek32.cpp`, `mistral-large4.cpp`, `deepseek4.cpp`,
-            // `kimi-linear.cpp`, `kimi-k3.cpp`, `bailingmoe3.cpp`, and `lfm2moe.cpp` require the
-            // key.
+            // `kimi-linear.cpp`, `kimi-k3.cpp`, `bailingmoe3.cpp`, `dots3note.cpp`, and
+            // `lfm2moe.cpp` require the key.
             let gf = if deepseek32
                 || deepseek4
                 || mistral_large4
                 || kimi_linear
                 || kimi_k3
                 || bailingmoe3
+                || dots3note
                 || lfm2_moe
             {
                 let key = mk("expert_gating_func");
@@ -289,6 +296,7 @@ impl ArchCtx<'_> {
                     || kimi_linear
                     || kimi_k3
                     || bailingmoe3
+                    || dots3note
                     || lfm2_moe)
                     && gf == 0
                 {
@@ -400,7 +408,8 @@ impl ArchCtx<'_> {
             || self.kimi_linear
             || self.kimi_k3
             || self.glm5_next
-            || self.bailingmoe3;
+            || self.bailingmoe3
+            || self.dots3note;
         // MLA per-head dims, derived exactly as the reference does (`src/models/deepseek2.cpp`
         // and `llama_hparams::n_embd_head_v_mla`): the NOPE width is the full per-head key width
         // minus the rotary part, and the V width is the GGUF key verbatim.
@@ -465,13 +474,14 @@ impl ArchCtx<'_> {
             hy_v4,
             mistral_large4,
             kimi_k31,
+            dots3note,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // Lightning indexer (V3.2, V4, GLM-DSA, GLM5-Next, and Mistral Large 4 require all three
-        // keys; Kimi-K3.1 requires them when `top_k > 0`; `hy_v4` enables optionally).
+        // Lightning indexer (V3.2, V4, GLM-DSA, GLM5-Next, Mistral Large 4, and Dots3Note require
+        // all three keys; Kimi-K3.1 requires them when `top_k > 0`; `hy_v4` enables optionally).
         let (indexer_n_head, indexer_head_size, indexer_top_k) =
-            if deepseek32 || deepseek4 || glm_dsa || glm5_next || mistral_large4 {
+            if deepseek32 || deepseek4 || glm_dsa || glm5_next || mistral_large4 || dots3note {
                 let ix = |k: &str| -> Result<usize> {
                     let key = mk(k);
                     let v = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))?;
@@ -534,9 +544,10 @@ impl ArchCtx<'_> {
             deepseek41,
             glm_dsa,
             mistral_large4,
+            dots3note,
             ..
         } = *self;
-        if !deepseek32 && !deepseek4 && !glm_dsa && !mistral_large4 {
+        if !deepseek32 && !deepseek4 && !glm_dsa && !mistral_large4 && !dots3note {
             return Ok(());
         }
         let key = self.mk("attention.indexer.key_length");
@@ -552,7 +563,7 @@ impl ArchCtx<'_> {
         } else {
             compress_ratios.contains(&4)
         };
-        if ((deepseek4 && has_indexed_tier) || glm_dsa || mistral_large4)
+        if ((deepseek4 && has_indexed_tier) || glm_dsa || mistral_large4 || dots3note)
             && indexer_head_size < rope_dim
         {
             bail!("{key} = {indexer_head_size} is narrower than {rope_key} = {rope_dim}");

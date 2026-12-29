@@ -34,7 +34,7 @@ pub(super) fn model_dims(c: &Config) -> ModelDims {
     // DeepSeek2 / Hy4 MLA: `hy_v4_flash` widens SWA head count (`n_head_swa`) over the same MLA
     // geometry, so size query scratch for `max_n_head()`.
     let mla_key_len = if c.has_mla() {
-        c.kv_lora_rank + c.qk_rope_dim
+        c.max_kv_lora_rank() + c.qk_rope_dim
     } else {
         0
     };
@@ -43,7 +43,7 @@ pub(super) fn model_dims(c: &Config) -> ModelDims {
         if has_nope {
             c.key_length + c.qk_rope_dim
         } else {
-            c.head_k_mla + c.qk_rope_dim
+            c.max_head_k_mla() + c.qk_rope_dim
         }
     } else {
         0

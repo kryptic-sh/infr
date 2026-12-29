@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic dots3note (alt SWA + tied output + softmax + uniform heads) of synthetic_dots3note.rs at the
+# last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_dots3note -- --ignored \
+#   synthetic_dots3note_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 1.1920929e-6
+# tokens: 3 11 5 40 27 8 61
+3.5280466e-2
+-1.9052684e0
+1.3057524e0
+9.217721e-1
+5.4456353e-1
+1.1430142e0
+-3.0558987e0
+-5.6086767e-1
+7.1489656e-1
+2.258484e0
+-7.1624756e-2
+-1.3233887e0
+-1.2835896e-1
+1.2110406e0
+7.679413e-1
+-1.7165564e0
+2.017221e0
+1.2719022e-1
+2.785954e0
+-3.887406e-1
+1.1804268e0
+7.9761523e-1
+-2.8547645e-2
+6.2043345e-1
+2.1512344e-1
+5.337101e-1
+-8.4568805e-1
+-1.3995713e0
+-6.108385e-1
+-9.00854e-1
+8.749696e-1
+-7.7492785e-1
+-1.1786861e0
+1.6589099e0
+-2.2004843e-1
+-1.3750434e-2
+1.5689192e0
+-6.018164e-1
+-7.658259e-1
+-1.4845023e0
+1.7155478e0
+-1.9765177e0
+-8.355576e-1
+1.4499867e0
+4.7434777e-1
+2.959475e-1
+-1.7957118e0
+-1.9622934e-1
+7.447766e-1
+1.398566e0
+2.92228e0
+1.0378177e0
+1.1419058e-1
+-2.2672367e-1
+1.1030543e-1
+3.0559462e-1
+-6.218976e-1
+-4.571631e-1
+3.1165342e0
+-3.9362524e0
+-6.5180635e-1
+3.560456e0
+-5.5823505e-2
+-1.2936113e0

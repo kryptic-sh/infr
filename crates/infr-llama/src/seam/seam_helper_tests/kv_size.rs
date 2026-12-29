@@ -1568,6 +1568,35 @@ fn bailingmoe3_kv_row_elems_and_recurrent_state_split_kda_from_mla() {
 }
 
 #[test]
+fn dots3note_kv_row_elems_and_rows_at_split_swa_and_dsa() {
+    let cfg = Config {
+        dots3note: true,
+        n_layer: 4,
+        n_head: 2,
+        n_head_swa: 4,
+        kv_lora_rank: 32,
+        kv_lora_rank_swa: 24,
+        qk_rope_dim: 16,
+        swa_window: 128,
+        swa_layers: vec![true, false, true, false],
+        indexer_head_size: 64,
+        indexer_top_k: 8,
+        indexer_types: vec![false, true, false, true],
+        ..Default::default()
+    };
+    assert_eq!(super::kv_row_elems(&cfg, 0), (40, 0));
+    assert_eq!(super::kv_row_elems(&cfg, 1), (48, 64));
+    assert_eq!(
+        super::kv_rows_at(&cfg, 0, 1024, true, 64, KvRowAlign::NONE),
+        192
+    );
+    assert_eq!(
+        super::kv_rows_at(&cfg, 1, 1024, true, 64, KvRowAlign::NONE),
+        1024
+    );
+}
+
+#[test]
 fn glm5_next_kv_row_elems_and_kpool_comp_bufs_split_kda_full_and_shared_mla() {
     let cfg = Config {
         glm5_next: true,

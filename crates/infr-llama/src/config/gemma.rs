@@ -251,6 +251,7 @@ impl ArchCtx<'_> {
             hy_v4_flash,
             cohere2,
             afmoe,
+            dots3note,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -271,6 +272,7 @@ impl ArchCtx<'_> {
             || hy_v4_flash
             || cohere2
             || afmoe
+            || dots3note
         {
             0
         } else if let Some(arr) = g

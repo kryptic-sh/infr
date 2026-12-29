@@ -182,7 +182,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_gate.weight" if c.is_hy_v4_core() || (mla && c.kimi_k3) => {
             vec![ne, nh * c.v_head_dim]
         }
-        "attn_gate.weight" if mla && c.bailingmoe3 => vec![ne, nh],
+        "attn_gate.weight" if mla && (c.bailingmoe3 || c.dots3note) => vec![ne, nh],
         "hc_attn_fn.weight" | "hc_ffn_fn.weight" if c.is_hy_v4_core() => {
             vec![c.hc_mult * ne, 2 * c.hc_mult]
         }
@@ -381,23 +381,24 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         // tensors.
         "attn_q_a.weight" if mla => vec![ne, c.q_lora_rank],
         "attn_q_a_norm.weight" if mla => vec![c.q_lora_rank],
-        "attn_q_b.weight" if mla => vec![c.q_lora_rank, nh * mla_q_head_dim(c)],
-        "attn_q.weight" if mla => vec![ne, nh * mla_q_head_dim(c)],
+        "attn_q_b.weight" if mla => vec![c.q_lora_rank, nh * mla_q_head_dim(c, l)],
+        "attn_q.weight" if mla => vec![ne, nh * mla_q_head_dim(c, l)],
         "attn_kv_a_mqa.weight" if mla => {
             let rope = if c.is_nope_layer(l) { 0 } else { c.qk_rope_dim };
-            vec![ne, c.kv_lora_rank + rope]
+            vec![ne, c.layer_kv_lora_rank(l) + rope]
         }
-        "attn_kv_a_norm.weight" if mla => vec![c.kv_lora_rank],
+        "attn_kv_a_norm.weight" if mla => vec![c.layer_kv_lora_rank(l)],
+        "attn_k_norm.weight" if mla && c.dots3note => vec![c.qk_rope_dim],
         "attn_k_b.weight" if mla => {
             let nope = if c.is_nope_layer(l) {
                 c.key_length
             } else {
-                c.head_k_mla
+                c.layer_head_k_mla(l)
             };
-            vec![nope, c.kv_lora_rank, nh]
+            vec![nope, c.layer_kv_lora_rank(l), nh]
         }
-        "attn_v_b.weight" if mla => vec![c.kv_lora_rank, c.v_head_dim, nh],
-        "attn_output.weight" if mla => vec![nh * c.v_head_dim, ne],
+        "attn_v_b.weight" if mla => vec![c.layer_kv_lora_rank(l), c.layer_v_head_dim(l), nh],
+        "attn_output.weight" if mla => vec![nh * c.layer_v_head_dim(l), ne],
         "attn_ssmax.weight" | "attn_ssmax.bias" if mla && c.mistral_large4 => vec![nh],
         "indexer.q_norm.weight" | "indexer.q_norm.bias"
             if mla && c.mistral_large4 && c.has_full_indexer(l) =>
@@ -593,8 +594,8 @@ fn dsv4_weight_shape(c: &Config, l: usize, role: &str) -> Option<Vec<usize>> {
 }
 
 /// One MLA query head: the no-RoPE part plus the RoPE part.
-fn mla_q_head_dim(c: &Config) -> usize {
-    c.head_k_mla + c.qk_rope_dim
+fn mla_q_head_dim(c: &Config, l: usize) -> usize {
+    c.layer_head_k_mla(l) + c.qk_rope_dim
 }
 
 /// Refuse `name` when its GGUF `shape` differs from [`expected_weight_shape`]. Trailing unit dims

@@ -201,3 +201,66 @@ pub(in crate::adapter) fn relu_squared(cx: LowerCtx<'_, '_>, op: &Op) -> Result<
     rec.relu_squared(r(*x)?, r(*dst)?, *n);
     Ok(())
 }
+
+/// Elementwise xIELU activation (`apertus`, `Op::Xielu`, in-place safe). Fuses Q8 activation
+/// quantization (`xielu_q8`) when the immediately following `Op::Linear` consumes a Q8 memo over
+/// `dst`.
+pub(in crate::adapter) fn xielu(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx {
+        be_,
+        graph,
+        bindings,
+        op_idx,
+        rec,
+        fused_add,
+        pool,
+        mmv_memo,
+        ..
+    } = cx;
+    let Op::Xielu {
+        x,
+        dst,
+        n,
+        alpha_n,
+        alpha_p,
+        beta,
+        eps,
+    } = op
+    else {
+        unreachable!("`lower_op` sends only `Op::Xielu` here");
+    };
+    let (x_buf, dst_buf) = (r(*x)?, r(*dst)?);
+    if let Some(Op::Linear { x: lx, m, in_f, .. }) = graph.ops.get(op_idx + 1) {
+        let (rows_n, dim_n) = (*m as usize, *in_f as usize);
+        if *lx == *dst
+            && rows_n > 0
+            && dim_n > 0
+            && dim_n.is_multiple_of(32)
+            && rows_n.checked_mul(dim_n) == Some(*n as usize)
+            && graph.desc(*x).dtype == infr_core::DType::F32
+            && graph.desc(*dst).dtype == infr_core::DType::F32
+            && let Some(consumer) = next_linear_q8_consumer(
+                be_, bindings, graph, fused_add, op_idx, *dst, rows_n, dim_n,
+            )
+        {
+            let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, dim_n, consumer.tags)?;
+            rec.xielu_q8(
+                x_buf,
+                dst_buf,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                *n,
+                *alpha_n,
+                *alpha_p,
+                *beta,
+                *eps,
+            );
+            *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, dim_n, consumer.memo_tag, &q8));
+            return Ok(());
+        }
+    }
+    rec.xielu(x_buf, dst_buf, *n, *alpha_n, *alpha_p, *beta, *eps);
+    Ok(())
+}

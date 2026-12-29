@@ -175,6 +175,11 @@ fn cases() -> Vec<Case> {
         case("head_gate_q8", 6, &[2], &[3, 4, 5], |r, b| {
             r.head_gate_q8(b[0], b[1], b[2], b[3], b[4], b[5], N, DIM)
         }),
+        case("xielu_q8", 5, &[1], &[2, 3, 4], |r, b| {
+            r.xielu_q8(
+                b[0], b[1], b[2], b[3], b[4], N as u32, 0.3, -0.1, 0.5, -1e-6,
+            )
+        }),
         case("hadamard_q8", 6, &[2], &[3, 4, 5], |r, b| {
             r.hadamard_q8(
                 b[0],

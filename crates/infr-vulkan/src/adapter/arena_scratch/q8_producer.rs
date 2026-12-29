@@ -544,6 +544,31 @@ pub(super) fn collect_q8_producer(
                 b.use_q8_consumer_memo(op_idx, *dst, rows_n, dim, consumer);
             }
         }
+        Op::Xielu { x, dst, n, .. } => {
+            if let Some(Op::Linear { x: lx, m, in_f, .. }) = graph.ops.get(op_idx + 1) {
+                let (rows_n, dim_n) = (*m as usize, *in_f as usize);
+                if *lx == *dst
+                    && rows_n > 0
+                    && dim_n > 0
+                    && dim_n.is_multiple_of(32)
+                    && rows_n.checked_mul(dim_n) == Some(*n as usize)
+                    && graph.desc(*x).dtype == infr_core::DType::F32
+                    && graph.desc(*dst).dtype == infr_core::DType::F32
+                    && let Some(consumer) = next_linear_q8_consumer(
+                        env,
+                        graph,
+                        fused_add,
+                        op_idx,
+                        *dst,
+                        rows_n,
+                        dim_n,
+                        is_streamed_linear,
+                    )
+                {
+                    b.use_q8_consumer_memo(op_idx, *dst, rows_n, dim_n, consumer);
+                }
+            }
+        }
         _ => {}
     }
 }

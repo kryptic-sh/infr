@@ -233,7 +233,8 @@ pub(super) fn collect_extra_scratch_with(
             | Op::Hadamard { .. }
             | Op::HadamardPerm { .. }
             | Op::HeadGate { .. }
-            | Op::ShortConv { .. } => {
+            | Op::ShortConv { .. }
+            | Op::Xielu { .. } => {
                 collect_q8_producer(
                     &mut b,
                     env,

@@ -82,6 +82,95 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Elementwise xIELU activation (`xielu.comp`, `Op::Xielu`, `apertus`). In-place safe — bind
+    /// `x == dst`. Precomputes `alpha_n_eff = beta + softplus(alpha_n)` and
+    /// `alpha_p_eff = softplus(alpha_p)` once on the host.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "bindings and the four xIELU layer parameters"
+    )]
+    pub fn xielu(
+        &self,
+        x: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: u32,
+        alpha_n: f32,
+        alpha_p: f32,
+        beta: f32,
+        eps: f32,
+    ) {
+        if n == 0 {
+            return;
+        }
+        let alpha_n_eff = beta + infr_core::math::softplus(alpha_n);
+        let alpha_p_eff = infr_core::math::softplus(alpha_p);
+        let k = self.be.kernel("xielu", crate::kernels::xielu_spv(), 2, 20);
+        let mut push = [0u8; 20];
+        push[0..4].copy_from_slice(&n.to_ne_bytes());
+        push[4..8].copy_from_slice(&alpha_n_eff.to_ne_bytes());
+        push[8..12].copy_from_slice(&alpha_p_eff.to_ne_bytes());
+        push[12..16].copy_from_slice(&beta.to_ne_bytes());
+        push[16..20].copy_from_slice(&eps.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(x), Self::vkb(dst)],
+            1,
+            &push,
+            n.div_ceil(256),
+        );
+    }
+
+    /// Fused xIELU + Q8 activation quantizer (`xielu.comp -DQ8`): writes both `dst` (`f32`) and
+    /// `(qa, dact, sact)` in one dispatch. Caller guarantees `n % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "five bindings, element count, and four xIELU layer parameters"
+    )]
+    pub fn xielu_q8(
+        &self,
+        x: &dyn Buffer,
+        dst: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        n: u32,
+        alpha_n: f32,
+        alpha_p: f32,
+        beta: f32,
+        eps: f32,
+    ) {
+        debug_assert!(n.is_multiple_of(32), "xielu_q8 requires n % 32 == 0");
+        if n == 0 {
+            return;
+        }
+        let alpha_n_eff = beta + infr_core::math::softplus(alpha_n);
+        let alpha_p_eff = infr_core::math::softplus(alpha_p);
+        let k = self
+            .be
+            .kernel_sg("xielu_q8", crate::kernels::xielu_q8_spv(), 5, 20, 32);
+        let mut push = [0u8; 20];
+        push[0..4].copy_from_slice(&n.to_ne_bytes());
+        push[4..8].copy_from_slice(&alpha_n_eff.to_ne_bytes());
+        push[8..12].copy_from_slice(&alpha_p_eff.to_ne_bytes());
+        push[12..16].copy_from_slice(&beta.to_ne_bytes());
+        push[16..20].copy_from_slice(&eps.to_ne_bytes());
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(x),
+                Self::vkb(dst),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+            ],
+            4,
+            &push,
+            n.div_ceil(64),
+        );
+    }
+
     /// Per-layer n-gram hash embedding gate (`ple_gate.comp`, `Op::PleGate`): single-pass
     /// coalesced `vec4` + subgroup-reduction kernel, one workgroup per `(row, hc)`.
     #[expect(

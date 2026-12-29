@@ -2,8 +2,8 @@
 //! per-head pre-RoPE Q/K RMSNorm + full-head NEOX RoPE (`Op::QkNormRope`, optional
 //! `rope_freqs.weight` divisors), fused or split QKV with optional Q/K/V and `attn_output` biases,
 //! ungated FFN (`ffn_up` -> `Op::Xielu` with per-layer `alpha_n`/`alpha_p`/`beta`/`eps` ->
-//! `ffn_down`), required `output.weight`, chunked prefill bit-identity, and explicit refusals on
-//! non-CPU backends.
+//! `ffn_down`), required `output.weight`, chunked prefill bit-identity, Vulkan GPU parity, and
+//! explicit refusals on unsupported backends (`metal`, `expert_parallel`).
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_apertus --locked
@@ -298,29 +298,12 @@ fn with_constant(model: &SyntheticModel, name: &str, v: f32) -> SyntheticModel {
 }
 
 #[test]
-fn synthetic_apertus_parses_and_refuses_non_cpu_backends() {
-    let tmp = TempGguf::write("apertus-refuse", &apertus_model(ApertusOpts::default()));
+fn synthetic_apertus_parses_config() {
+    let tmp = TempGguf::write("apertus-parse", &apertus_model(ApertusOpts::default()));
     let loaded = load_with_kv(&tmp, ORACLE_KV).expect("apertus loads");
     let c = loaded.config();
     assert!(c.apertus && c.qk_norm && !c.permute_qk_neox && c.rope_freq_factors);
     assert_eq!((c.n_layer, c.n_head, c.n_kv, c.head_dim), (3, 4, 2, 16));
-
-    let vk_err = loaded
-        .prefill_logits_vulkan(SHORT_PROMPT)
-        .expect_err("vulkan must refuse apertus");
-    assert!(
-        format!("{vk_err:#}").contains("arch=apertus on the vulkan backend is not yet implemented"),
-        "unexpected vulkan refusal: {vk_err:#}"
-    );
-    let vk_sess_err = loaded
-        .vulkan_session_default()
-        .err()
-        .expect("vulkan session must refuse apertus");
-    assert!(
-        format!("{vk_sess_err:#}")
-            .contains("arch=apertus on the vulkan backend is not yet implemented"),
-        "unexpected vulkan session refusal: {vk_sess_err:#}"
-    );
 }
 
 #[test]
@@ -494,6 +477,158 @@ fn synthetic_apertus_cpu_rows_give_the_same_bits_in_any_chunks() {
             4,
             &[64, 5, 3, 1],
         );
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn synthetic_apertus_vulkan_matches_cpu() {
+    let Some(_vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops = infr_testkit::env_config().prof.ops;
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [14, 29, 7, 52];
+
+    for (tag, opts, bound, is_quant) in [
+        (
+            "apertus-split-f32",
+            ApertusOpts::default(),
+            1.5e-2f32,
+            false,
+        ),
+        (
+            "apertus-fused-bias-f32",
+            apertus_fused_bias_opts(),
+            1.5e-2f32,
+            false,
+        ),
+        (
+            "apertus-split-q8",
+            ApertusOpts {
+                ne: 256,
+                hd: 64,
+                quant: true,
+                ..Default::default()
+            },
+            3.0e-2f32,
+            true,
+        ),
+        (
+            "apertus-fused-bias-q8",
+            ApertusOpts {
+                ne: 256,
+                hd: 64,
+                quant: true,
+                ..apertus_fused_bias_opts()
+            },
+            3.0e-2f32,
+            true,
+        ),
+    ] {
+        let model = apertus_model(opts);
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load_with_kv(&tmp, "f16").expect("apertus model loads");
+
+        if !is_quant {
+            for prompt in PROMPTS {
+                let cpu_p = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let vk_p = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&cpu_p, &vk_p);
+                println!(
+                    "{tag} prefill ({} tok): max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "{tag} prefill ({} tok) diverges on Vulkan: {err:e} (bound {bound:e})",
+                    prompt.len()
+                );
+            }
+        }
+
+        let cpu_f = loaded
+            .forced_logits(
+                if is_quant {
+                    infr_llama::seam::ForcedOn::CpuReference
+                } else {
+                    infr_llama::seam::ForcedOn::Cpu
+                },
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
+            // Default Vulkan Q8_0 path exercises fused `xielu_q8` + int8-activation matmuls
+            // (`native_mmv_mrow_q8_0_m16`), which carries int8 activation quantization noise vs
+            // `CpuReference` (~3% across 3 quadratic xIELU layers).
+            assert!(
+                rel < 5.0e-2,
+                "{tag} Q8_0 default (xielu_q8) prefill+decode diverges on Vulkan: rel {rel:e} (abs {err:e})"
+            );
+            // Also pin the f32-activation Q8_0 path tightly against `CpuReference`.
+            let vk_f32act = loaded
+                .forced_logits(
+                    infr_llama::seam::ForcedOn::Vulkan,
+                    |c| {
+                        c.kernels.vulkan.tune.pin("mmv_mrow.enabled", "false");
+                        c.kernels.vulkan.tune.pin("gemm.mmq", "false");
+                    },
+                    LONG_PROMPT,
+                    decode_tokens.len(),
+                    infr_llama::seam::PrefillHead::All,
+                    cpu_f.routing.as_ref(),
+                    |step, _| decode_tokens[step],
+                )
+                .expect("vulkan f32-act forced_logits");
+            let err_f32 = max_abs_diff(&cpu_f.logits, &vk_f32act.logits);
+            let rel_f32 = err_f32 / mag;
+            println!(
+                "{tag} (f32-act) prefill+{}-decode: max |logit diff| {err_f32:e} (rel {rel_f32:e})",
+                decode_tokens.len()
+            );
+            assert!(
+                rel_f32 < bound,
+                "{tag} Q8_0 f32-act prefill+decode diverges on Vulkan: rel {rel_f32:e} (abs {err_f32:e}, bound {bound:e})"
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} F32 prefill+decode diverges on Vulkan: abs {err:e} (bound {bound:e})"
+            );
+        }
     }
 }
 

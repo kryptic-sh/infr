@@ -1102,6 +1102,312 @@ fn xielu_cpu_parity() {
     }
 }
 
+/// Vulkan-vs-CPU parity for `Op::Xielu` (`apertus`): exercises positive/negative/zero/near-zero
+/// inputs across the Taylor/exp boundary, scalar and per-layer `(alpha_n, alpha_p, beta, eps)`,
+/// aligned and unaligned widths, in-place execution (`dst == x`), fused `xielu_q8` before a Q8_0
+/// `Op::Linear`, and record-once decode-replay bit-identity.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn xielu_vulkan_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+
+    // 1. Standalone `Op::Xielu`: aligned + unaligned widths, multiple parameter sets, in-place.
+    let params = [
+        (0.35f32, -0.2f32, 0.5f32, -1e-6f32),
+        (-1.4, 25.0, 0.125, -0.05),
+        (0.0, 0.0, 0.75, -0.25),
+    ];
+    for &(alpha_n, alpha_p, beta, eps) in &params {
+        for n in [1usize, 3, 4, 7, 32, 64, 255, 256, 259, 1024] {
+            let mut xi = synth(n, 211 + n);
+            let special = [
+                -8.0f32, -0.26, -0.25, -0.24, -1e-4, -1e-7, 0.0, 1e-4, 0.3, 1.5, 5.0, 12.0,
+            ];
+            for (dst_v, &src_v) in xi.iter_mut().zip(special.iter()) {
+                *dst_v = src_v;
+            }
+            let mut g = Graph::new();
+            let x = g.input(f32d(n));
+            let dst = g.output(f32d(n));
+            g.push(Op::Xielu {
+                x,
+                dst,
+                n: n as u32,
+                alpha_n,
+                alpha_p,
+                beta,
+                eps,
+            });
+            let c = run(&cpu, &g, &[(x, &xi)], &[], dst, n);
+            let v = run(&vk, &g, &[(x, &xi)], &[], dst, n);
+            let err = maxerr(&c, &v);
+            let mag = c.iter().fold(0.0f32, |m, &val| m.max(val.abs())).max(1.0);
+            let rel = err / mag;
+            assert!(
+                rel < 1e-5,
+                "Op::Xielu n={n} ({alpha_n},{alpha_p},{beta},{eps}) diverges: abs={err:e} rel={rel:e}"
+            );
+
+            // In-place safety (dst == x on an internal buffer).
+            let mut gi = Graph::new();
+            let ix = gi.input(f32d(n));
+            let mid = gi.internal(f32d(n));
+            let idst = gi.output(f32d(n));
+            gi.push(Op::Copy {
+                src: ix,
+                src_off: 0,
+                dst: mid,
+                dst_off: 0,
+                n: n as u32,
+            });
+            gi.push(Op::Xielu {
+                x: mid,
+                dst: mid,
+                n: n as u32,
+                alpha_n,
+                alpha_p,
+                beta,
+                eps,
+            });
+            gi.push(Op::Copy {
+                src: mid,
+                src_off: 0,
+                dst: idst,
+                dst_off: 0,
+                n: n as u32,
+            });
+            let vi = run(&vk, &gi, &[(ix, &xi)], &[], idst, n);
+            assert_eq!(vi, v, "Op::Xielu n={n} in-place differs from out-of-place");
+        }
+    }
+
+    // 2. Fused `xielu_q8` producer before a Q8_0 `Op::Linear` (m=1 decode and m=4 prefill).
+    let encode_q8_0 = |src: &[f32]| -> Vec<u8> {
+        let mut out = Vec::with_capacity((src.len() / 32) * 34);
+        for blk in src.as_chunks::<32>().0 {
+            let amax = blk.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+            let d = amax / 127.0;
+            let inv = if d > 0.0 { 1.0 / d } else { 0.0 };
+            out.extend_from_slice(&half::f16::from_f32(d).to_le_bytes());
+            for &v in blk {
+                out.push((v * inv).round().clamp(-127.0, 127.0) as i8 as u8);
+            }
+        }
+        out
+    };
+    for (m, in_f, out_f) in [(1usize, 64usize, 32usize), (4, 128, 32)] {
+        let mut g = Graph::new();
+        let x = g.input(f32d(m * in_f));
+        let act = g.internal(f32d(m * in_f));
+        let w = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q8_0));
+        let dst = g.output(f32d(m * out_f));
+        g.push(Op::Xielu {
+            x,
+            dst: act,
+            n: (m * in_f) as u32,
+            alpha_n: 0.35,
+            alpha_p: -0.2,
+            beta: 0.5,
+            eps: -1e-4,
+        });
+        g.push(Op::Linear {
+            x: act,
+            weight: w,
+            dst,
+            m: m as u32,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        let xi = synth(m * in_f, 307 + m + in_f);
+        let wf = synth(out_f * in_f, 409 + m + in_f);
+        let wq = encode_q8_0(&wf);
+        let run_q = |be: &dyn Backend| {
+            let plan = be.compile(&g).expect("compile xielu+linear");
+            let xb = be.alloc(xi.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(xb.as_ref(), bytemuck::cast_slice(&xi)).unwrap();
+            let wb = be.alloc(wq.len(), BufferUsage::Weights).unwrap();
+            be.upload(wb.as_ref(), &wq).unwrap();
+            let ob = be.alloc(m * out_f * 4, BufferUsage::Readback).unwrap();
+            let mut b = Bindings::new();
+            b.bind(x, xb.as_ref())
+                .bind(w, wb.as_ref())
+                .bind(dst, ob.as_ref());
+            be.execute(plan.as_ref(), &b).expect("execute xielu+linear");
+            let mut out = vec![0f32; m * out_f];
+            be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut out))
+                .unwrap();
+            out
+        };
+        let c = run_q(&cpu);
+        let v = run_q(&vk);
+        let err = maxerr(&c, &v);
+        let mag = c.iter().fold(0.0f32, |mx, &val| mx.max(val.abs())).max(1.0);
+        println!(
+            "Op::Xielu+Linear(Q8_0) m={m} in_f={in_f}: max_err={err:e} (rel={:e})",
+            err / mag
+        );
+        assert!(
+            err / mag < 2e-2,
+            "Op::Xielu+Linear(Q8_0) m={m} in_f={in_f} diverges: abs={err:e} rel={:e}",
+            err / mag
+        );
+    }
+
+    // 3. Record-once decode-replay eligibility and bit-identity across advancing decode steps.
+    let (hd, cap, nff) = (64usize, 8usize, 64usize);
+    let wf = synth(hd * nff, 503);
+    let wq = encode_q8_0(&wf);
+    let wup_f = synth(nff * hd, 509);
+    let wup_q = encode_q8_0(&wup_f);
+    let qw_f = synth(hd, 521);
+    let kv_f16: Vec<u8> = synth(cap * hd, 541)
+        .iter()
+        .flat_map(|&v| half::f16::from_f32(v).to_le_bytes())
+        .collect();
+    let build_decode = |pos_val: u32, kv_len: u32| {
+        let mut g = Graph::new();
+        let x_in = g.input(TensorDesc::new(vec![1, hd], DType::F32));
+        let qw = g.weight(TensorDesc::new(vec![hd], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let kc = g.input(TensorDesc::new(vec![1, cap, hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![1, cap, hd], DType::F16));
+        let wup = g.weight(TensorDesc::new(vec![nff, hd], DType::Q8_0));
+        let wdown = g.weight(TensorDesc::new(vec![hd, nff], DType::Q8_0));
+        let qr = g.internal(TensorDesc::new(vec![1, hd], DType::F32));
+        let attn_out = g.internal(TensorDesc::new(vec![1, hd], DType::F32));
+        let up_out = g.internal(TensorDesc::new(vec![1, nff], DType::F32));
+        let act_out = g.internal(TensorDesc::new(vec![1, nff], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![1, hd], DType::F32));
+        g.push(Op::QkNormRope {
+            x: x_in,
+            weight: qw,
+            positions: pos,
+            dst: qr,
+            rows: 1,
+            n_head: 1,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 10000.0,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::Attention {
+            q: qr,
+            k_cache: kc,
+            v_cache: vc,
+            dst: attn_out,
+            rows: 1,
+            kv_len,
+            n_head: 1,
+            n_kv: 1,
+            head_dim: hd as u32,
+            scale: (hd as f32).recip().sqrt(),
+            mask: AttnMask::Causal,
+            pos: pos_val,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        g.push(Op::Linear {
+            x: attn_out,
+            weight: wup,
+            dst: up_out,
+            m: 1,
+            in_f: hd as u32,
+            out_f: nff as u32,
+            w_off: 0,
+        });
+        g.push(Op::Xielu {
+            x: up_out,
+            dst: act_out,
+            n: nff as u32,
+            alpha_n: 0.35,
+            alpha_p: -0.2,
+            beta: 0.5,
+            eps: -1e-4,
+        });
+        g.push(Op::Linear {
+            x: act_out,
+            weight: wdown,
+            dst,
+            m: 1,
+            in_f: nff as u32,
+            out_f: hd as u32,
+            w_off: 0,
+        });
+        (g, x_in, qw, pos, kc, vc, wup, wdown, dst)
+    };
+    let run_seq = |replay: bool| {
+        let be = infr_vulkan::VulkanBackend::new().expect("vulkan");
+        let (g0, x_in, qw, pos, kc, vc, wup, wdown, dst) = build_decode(0, 1);
+        let x_b = be.alloc(hd * 4, BufferUsage::Activations).unwrap();
+        let qw_b = be.alloc(hd * 4, BufferUsage::Weights).unwrap();
+        be.upload(qw_b.as_ref(), bytemuck::cast_slice(&qw_f))
+            .unwrap();
+        let pos_b = be.alloc(4, BufferUsage::Staging).unwrap();
+        let kc_b = be.alloc(kv_f16.len(), BufferUsage::KvCache).unwrap();
+        be.upload(kc_b.as_ref(), &kv_f16).unwrap();
+        let vc_b = be.alloc(kv_f16.len(), BufferUsage::KvCache).unwrap();
+        be.upload(vc_b.as_ref(), &kv_f16).unwrap();
+        let wup_b = be.alloc(wup_q.len(), BufferUsage::Weights).unwrap();
+        be.upload(wup_b.as_ref(), &wup_q).unwrap();
+        let wdown_b = be.alloc(wq.len(), BufferUsage::Weights).unwrap();
+        be.upload(wdown_b.as_ref(), &wq).unwrap();
+        let dst_b = be.alloc(hd * 4, BufferUsage::Readback).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(x_in, x_b.as_ref())
+            .bind(qw, qw_b.as_ref())
+            .bind(pos, pos_b.as_ref())
+            .bind(kc, kc_b.as_ref())
+            .bind(vc, vc_b.as_ref())
+            .bind(wup, wup_b.as_ref())
+            .bind(wdown, wdown_b.as_ref())
+            .bind(dst, dst_b.as_ref());
+        let replay_plan = replay.then(|| be.compile(&g0).unwrap());
+        let mut outs = Vec::new();
+        for step in 0..4u32 {
+            let xv = synth(hd, 600 + step as usize);
+            be.upload(x_b.as_ref(), bytemuck::cast_slice(&xv)).unwrap();
+            be.upload(pos_b.as_ref(), &(step as i32).to_le_bytes())
+                .unwrap();
+            if let Some(p) = replay_plan.as_ref() {
+                be.execute(p.as_ref(), &bind).unwrap();
+            } else {
+                let (gs, ..) = build_decode(step, step + 1);
+                let p = be.compile(&gs).unwrap();
+                be.execute(p.as_ref(), &bind).unwrap();
+            }
+            let mut got = vec![0u8; hd * 4];
+            be.download(dst_b.as_ref(), &mut got).unwrap();
+            outs.push(got);
+        }
+        if replay {
+            assert_eq!(
+                be.decode_recordings(),
+                1,
+                "Op::Xielu decode graph must replay one recording across steps 0..4"
+            );
+        }
+        outs
+    };
+    let static_outs = run_seq(false);
+    let replay_outs = run_seq(true);
+    assert_ne!(static_outs[0], static_outs[1], "step 0 vs 1 must differ");
+    for step in 0..4 {
+        assert_eq!(
+            replay_outs[step], static_outs[step],
+            "Op::Xielu decode replay diverged from static at step {step}"
+        );
+    }
+}
+
 /// CPU reference checks for `Op::GaussianTopk`, `Op::MatchMagnitude`, and `Op::AltupPredict`
 /// (`gemma3n`) against independent `f64` calculations.
 #[test]

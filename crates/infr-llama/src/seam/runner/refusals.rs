@@ -39,10 +39,9 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// Vulkan, and EP and is refused on Metal; `deepseek41`, `qwen4exp`, `qwen3next`,
 /// `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `minimax-m3`,
 /// `glm5-next`, `nemotron_h` / `nemotron_h_moe`, `lfm2` / `lfm2moe`, `falcon-h1`,
-/// `granitehybrid`, and `plamo2` run on CPU and Vulkan and are refused on Metal and EP;
+/// `granitehybrid`, `plamo2`, and `apertus` run on CPU and Vulkan and are refused on Metal and EP;
 /// `cohere2` / `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`, `dots3note`, `minicpm5_moe`,
-/// `afmoe`, `mellum`, `apertus`, and `gemma3n` run on CPU only and are refused on Vulkan, Metal,
-/// and EP).
+/// `afmoe`, `mellum`, and `gemma3n` run on CPU only and are refused on Vulkan, Metal, and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.gemma3n && be_name != "cpu" {
         return Err(anyhow!(
@@ -130,9 +129,9 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             crate::arch::MELLUM
         ));
     }
-    if c.apertus && be_name != "cpu" {
+    if c.apertus && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            "arch={} on the {be_name} backend is not yet implemented (CPU and Vulkan only)",
             crate::arch::APERTUS
         ));
     }
@@ -799,6 +798,25 @@ mod tests {
             assert!(
                 err.contains("gemma3n") && err.contains("CPU only"),
                 "gemma3n on {be}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn apertus_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+        let cfg = Config {
+            apertus: true,
+            ..Config::default()
+        };
+        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
+        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
+        for be in ["metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("metal/EP backend must refuse apertus")
+                .to_string();
+            assert!(
+                err.contains("apertus") && err.contains("CPU and Vulkan only"),
+                "apertus on {be}: {err}"
             );
         }
     }

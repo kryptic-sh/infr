@@ -483,6 +483,10 @@ const ACCESSORS: &[Accessor] = &[
     profiled("relu_squared"),
     // SPIR-V for fused squared ReLU + Q8 activation quantizer (`relu_squared.comp -DQ8`).
     profiled("relu_squared_q8"),
+    // SPIR-V for elementwise xIELU activation (`xielu.comp`, `Op::Xielu`, `apertus`).
+    profiled("xielu"),
+    // SPIR-V for fused xIELU + Q8 activation quantizer (`xielu.comp -DQ8`).
+    profiled("xielu_q8"),
     // SPIR-V for per-layer n-gram hash embedding gate (`ple_gate.comp`, `Op::PleGate`).
     profiled("ple_gate"),
     // SPIR-V for cross-layer residual attention (`attn_res.comp`, `Op::AttnRes`).

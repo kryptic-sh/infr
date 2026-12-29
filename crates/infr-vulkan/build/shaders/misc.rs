@@ -282,6 +282,8 @@ pub(super) const MISC: &[Entry] = &[
     ("silu", "silu", &[]),
     ("relu_squared", "relu_squared", &[]),
     ("relu_squared", "relu_squared_q8", &["-DQ8"]),
+    ("xielu", "xielu", &[]),
+    ("xielu", "xielu_q8", &["-DQ8"]),
     ("ple_gate", "ple_gate", &[]),
     ("attn_res", "attn_res", &[]),
     ("silu_mul", "silu_mul", &[]),

@@ -1,0 +1,115 @@
+#version 460
+// Elementwise xIELU activation (`Op::Xielu`, Swiss AI `apertus`):
+//   alpha_n_eff = beta + softplus(alpha_n)   (precomputed on host, passed as `pc.alpha_n`)
+//   alpha_p_eff = softplus(alpha_p)          (precomputed on host, passed as `pc.alpha_p`)
+//   y = alpha_p_eff * x * x + beta * x                       if x > 0
+//     = (expm1(min(x, eps)) - x) * alpha_n_eff + beta * x    if x <= 0
+//
+// Default build (`xielu`): in-place safe (bind x == y), 4 elements per thread (256 elements per
+// workgroup) with coalesced vec4 fast path + scalar tail.
+// -DQ8 build (`xielu_q8`): fuses `quant_q8` into the output write so `apertus` FFN writes `y` AND
+// `(qa, dact, sact)` in one dispatch before `ffn_down`. Host guarantees `n % 32 == 0` (so the
+// early return is uniform per 32-lane virtual subgroup). Requires requiredSubgroupSize=32
+// (local_size_x=64 = 2 wave32s = 1 wave64, compatible with `wave64.glsl`'s `VW_HALVES`).
+#ifdef Q8
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_8bit_storage : require
+#include "wave64.glsl"
+#include "exact_div.glsl"
+#endif
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint n;
+    float alpha_n;
+    float alpha_p;
+    float beta;
+    float eps;
+} pc;
+
+layout(binding = 0) readonly buffer XB { float x[]; };
+layout(binding = 1) buffer YB { float y[]; };
+#ifdef Q8
+layout(binding = 2) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 3) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 4) writeonly buffer SBuf { int16_t sact[]; };
+#endif
+
+// Accurate `expm1(z)` avoiding catastrophic cancellation near zero: degree-6 Horner Taylor
+// polynomial for |z| <= 0.25 (< 5e-8 relative error) and `exp(z) - 1.0` outside.
+float xielu_expm1(float z) {
+    if (abs(z) <= 0.25) {
+        return z * (1.0 + z * (0.5 + z * (0.16666667 + z * (0.041666668
+            + z * (0.008333334 + z * 0.0013888889)))));
+    }
+    return exp(z) - 1.0;
+}
+
+float xielu_eval(float xv) {
+    if (xv > 0.0) {
+        precise float sq = xv * xv;
+        precise float t1 = pc.alpha_p * sq;
+        precise float t2 = pc.beta * xv;
+        precise float res = t1 + t2;
+        return res;
+    } else {
+        float clamped = min(xv, pc.eps);
+        precise float e = xielu_expm1(clamped) - xv;
+        precise float t1 = e * pc.alpha_n;
+        precise float t2 = pc.beta * xv;
+        precise float res = t1 + t2;
+        return res;
+    }
+}
+
+void main() {
+    // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
+    // `maxComputeWorkGroupCount[0]`; equal to `gl_GlobalInvocationID.x` when unsplit.
+    uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
+        + gl_LocalInvocationID.x;
+#ifdef Q8
+    if (idx >= pc.n) {
+        return;
+    }
+    float v = xielu_eval(x[idx]);
+    y[idx] = v;
+    float amax = subgroupMax(abs(v));
+    float d = exact_div(amax, 127.0);
+    float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
+    int q = clamp(int(roundEven(v * inv)), -127, 127);
+    qa[idx] = int8_t(q);
+    int s = subgroupAdd(q);
+    if (gl_SubgroupInvocationID == 0u) {
+        uint flat_blk = idx >> 5u;
+        dact[flat_blk] = float16_t(d);
+        sact[flat_blk] = int16_t(s);
+    }
+#else
+    uint base = idx * 4u;
+    if (base >= pc.n) {
+        return;
+    }
+    if (base + 3u < pc.n) {
+        vec4 vx = vec4(x[base], x[base + 1u], x[base + 2u], x[base + 3u]);
+        vec4 vy = vec4(
+            xielu_eval(vx.x),
+            xielu_eval(vx.y),
+            xielu_eval(vx.z),
+            xielu_eval(vx.w)
+        );
+        y[base]      = vy.x;
+        y[base + 1u] = vy.y;
+        y[base + 2u] = vy.z;
+        y[base + 3u] = vy.w;
+    } else {
+        for (uint k = 0u; k < 4u && base + k < pc.n; ++k) {
+            uint i = base + k;
+            y[i] = xielu_eval(x[i]);
+        }
+    }
+#endif
+}

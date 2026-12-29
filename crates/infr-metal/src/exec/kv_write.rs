@@ -2,34 +2,25 @@
 
 use super::*;
 
-/// Refuse an `Op::WriteKv` that would write past the end of its cache (`cache_elems` declared
-/// elements, rows `rs` wide). Metal's writers index rows directly by position, with no ring wrap.
-/// A replay tape (`dynamic_pos`) reads the position from the positions buffer on the GPU, so only
-/// the rows-fit-at-all bound is checkable here: the baked `pos` is not the replayed one, which the
-/// replay driver checks before each submit (`policy::check_decode_position`).
+/// Refuse an `Op::WriteKv` whose row count exceeds its KV cache capacity (`cache_elems` declared
+/// elements, rows `rs` wide) or whose element/row index would overflow the writers' 32-bit counters.
+/// Metal's KV writers treat every cache as a ring (`pos % cap_rows`), so a write at `pos >= cap_rows`
+/// or crossing the wrap boundary is valid as long as `rows <= cap_rows`.
 pub(super) fn check_kv_write(
     cache_elems: usize,
     rows: usize,
     rs: usize,
-    pos: usize,
-    dynamic_pos: bool,
+    _pos: usize,
+    _dynamic_pos: bool,
 ) -> std::result::Result<(), String> {
     let cap_rows = cache_elems / rs.max(1);
-    let first = if dynamic_pos { 0 } else { pos };
-    match first.checked_add(rows) {
-        // A replayed position may reach any row of the cache (`policy::check_decode_position`).
-        Some(end) if end <= cap_rows => {
-            policy::check_kv_index(rows, if dynamic_pos { cap_rows } else { end }, rs)
-        }
-        _ if dynamic_pos => Err(format!(
+    if (rows > 0 && cap_rows == 0) || rows > cap_rows {
+        return Err(format!(
             "metal Op::WriteKv: {rows} rows exceed the KV cache's {cap_rows} rows \
              (row width {rs})"
-        )),
-        _ => Err(format!(
-            "metal Op::WriteKv: {rows} rows at position {pos} overrun the KV cache's \
-             {cap_rows} rows (row width {rs})"
-        )),
+        ));
     }
+    policy::check_kv_index(rows, cap_rows, rs)
 }
 
 impl MetalBackend {
@@ -95,17 +86,15 @@ impl MetalBackend {
                 .get(cache)
                 .expect("metal backend: unbound KV cache"),
         );
-        // Metal has no ring wrap (`kv_swa_ring: false`) and no general check upstream
-        // bounds a write by the cache (only the MTP head asserts its own
-        // `start_pos + rows <= max_ctx`), so refuse one that would land past the end.
+        let cap_rows = g.desc(cache).numel() / rs.max(1);
         check_kv_write(g.desc(cache).numel(), rows, rs, pos, r.posbuf.is_some())
             .map_err(Error::Unsupported)?;
-        let base = pos * rs;
         let n = rows * rs;
         let dt = g.desc(cache).dtype;
         if let Some(posbuf) = r.posbuf.clone() {
-            // Recording a replay tape: the row offset must come from the positions buffer
-            // (the baked `pos` is this token's only) — block quants run one thread per block.
+            // Recording a replay tape: the row offset comes from the positions buffer wrapped
+            // modulo `cap_rows` (the baked `pos` is this token's only) — block quants run one
+            // thread per block.
             let kern = match dt {
                 DType::Q8_0 => "writekv_dyn_q8",
                 DType::Q4_0 => "writekv_dyn_q4_0",
@@ -118,8 +107,15 @@ impl MetalBackend {
                 _ => "writekv_dyn_f16",
             };
             let pso = self.pipelines.get(kern)?;
-            let mut p = Vec::with_capacity(20);
-            for w in [n as u32, rs as u32, src_off, src_stride, has_bias] {
+            let mut p = Vec::with_capacity(24);
+            for w in [
+                n as u32,
+                rs as u32,
+                src_off,
+                src_stride,
+                has_bias,
+                cap_rows as u32,
+            ] {
                 p.extend_from_slice(&w.to_ne_bytes());
             }
             let threads = if matches!(
@@ -140,8 +136,8 @@ impl MetalBackend {
             );
         } else {
             // Static per-token write: one thread per block (32-elem blocks, 128 for turbo)
-            // or per element (dense). `base` is in elements; each quantize kernel converts
-            // to its block byte offset internally.
+            // or per element (dense). Each row wraps modulo `cap_rows` internally so SWA ring
+            // writes across the wrap boundary land in a single dispatch.
             let kern = match dt {
                 DType::Q8_0 => "writekv_q8",
                 DType::F16 => "writekv_f16",
@@ -157,14 +153,15 @@ impl MetalBackend {
                 _ => "writekv_f32",
             };
             let pso = self.pipelines.get(kern)?;
-            let mut p = Vec::with_capacity(24);
+            let mut p = Vec::with_capacity(28);
             for w in [
                 n as u32,
-                base as u32,
+                (pos % cap_rows.max(1)) as u32,
                 rs as u32,
                 src_off,
                 src_stride,
                 has_bias,
+                cap_rows as u32,
             ] {
                 p.extend_from_slice(&w.to_ne_bytes());
             }

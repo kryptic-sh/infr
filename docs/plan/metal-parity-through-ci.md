@@ -6,15 +6,16 @@ with full MoE device-path coverage in S14 and S19–S21). Part 1 (CI parity):
 approved 2026-12-13; S0, S1, S4 (code), S9 (`Op::MoeRoute` + MoE error hygiene
 code), S10 (`MAX_HD = 512`), S11 (MoE gating code), S12
 (`Op::MoeSharedExpertAdd`), S14 (full MoE device-path expansion + `gpt-oss`
-biases code), S16 (`RmsNormAdd` in tape), S17 (multi-row `Argmax` + `ArgmaxProb`
-code), S18 (`GatherI32` + compressed `Attention` code), S19 (`half`-cast prefill
-GEMM row-scale overflow protection code), S20 (`embed_gather` 7 grid-table IQ +
-expanded `_mrv` multi-row GEMV code), and S21 (`_dyn` decode-replay coverage +
-strided inputs + `Softmax { scale_buf }` + `Penalties` code) landed in
-`crates/infr-metal` (awaiting real Apple Silicon / macOS CI verification). Parts
-2 (op fusions) and 3 (Apple Silicon kernel speed & segmented benchmarks): not
-started (Part 3 bench-runner prep is CI-verifiable; kernel speed slices wait on
-real Apple Silicon hardware).
+biases code), S15 (SWA ring KV `kv_swa_ring: true` code), S16 (`RmsNormAdd` +
+plain `Op::Rope` `rope_f32_dyn` in decode replay tape code), S17 (multi-row
+`Argmax` + `ArgmaxProb` code), S18 (`GatherI32` + compressed `Attention` code),
+S19 (`half`-cast prefill GEMM row-scale overflow protection code), S20
+(`embed_gather` 7 grid-table IQ + expanded `_mrv` multi-row GEMV code), and S21
+(`_dyn` decode-replay coverage + strided inputs + `Softmax { scale_buf }` +
+`Penalties` code) landed in `crates/infr-metal` (awaiting real Apple Silicon /
+macOS CI verification). Parts 2 (op fusions) and 3 (Apple Silicon kernel speed &
+segmented benchmarks): not started (Part 3 bench-runner prep is CI-verifiable;
+kernel speed slices wait on real Apple Silicon hardware).
 
 Source: a read-only survey of the Metal backend against Vulkan, read from the
 code at 23a7096c, plus CI run 49049926541 (job `test-macos`). Every code claim
@@ -346,16 +347,29 @@ makes a command buffer fail.
   `add_bias_f32`) and host fallback paths. Remaining: verify each lifted format,
   layout, and bias path on macOS CI with the route-asserted parity tests in
   `crates/infr-metal/tests/parity/moe.rs`.
-- **S15 — the SWA ring KV.** `kv_swa_ring: false` in the Metal capabilities.
-  Per-op parity first, then Gemma 3 1B as the whole-model case. Replaces nothing
-  on the GPU, so it is on when it passes.
-- **S16 — plain `Op::Rope` in the tape (`Op::RmsNormAdd` done).**
-  `Op::RmsNormAdd` runs on GPU and is admitted by `replay_shape`
-  (`exec/replay.rs`, `exec_tests.rs`). Plain `Op::Rope` remains excluded from
-  replay until an i32-positions `rope_f32` variant exists (off by default behind
-  a switch, unlocking replay for the llama family). The taped `attnvec_dyn_*`
-  kernels at head widths 64 and 128 are SHORT on the runner (need 1024), so a
-  tape test at those widths waits on a Mac.
+- **S15 — the SWA ring KV (code done; macOS CI verification open).** Enabled
+  `Capabilities::kv_swa_ring = true` in `crates/infr-metal/src/lib.rs` with
+  modulo-`cap_rows` ring addressing across `WriteKv` (all static and `_dyn`
+  formats in `shaders/kv_cache.metal` and `exec/kv_write.rs`), fused
+  `Rope`/`QkNormRope` → `WriteKv` (`shaders/rope_ffn.metal`,
+  `exec/norm_rope.rs`), and `Attention` (plain, split, vector flash, `_dyn`
+  replay, sinks/bias, compressed, Q8, and decoupled-quant prepass in
+  `shaders/attention.metal`, `shaders/kv_cache.metal`, and `exec/attention.rs`),
+  plus ring-aware `policy::check_decode_position` and CPU parity tests in
+  `crates/infr-metal/tests/parity/swa_ring.rs` covering prefill wrap-around,
+  multi-step decode wrap, fused rope writes, and `_dyn` decode replay.
+  Remaining: macOS CI verification and Gemma 3 1B whole-model check.
+- **S16 — plain `Op::Rope` in the tape (`Op::RmsNormAdd` + `rope_f32_dyn` code
+  done; macOS CI verification open).** `Op::RmsNormAdd` and single-row plain
+  `Op::Rope` (`rope_f32_dyn` in `shaders/rope_ffn.metal`, `exec/norm_rope.rs`,
+  and `exec/replay.rs`) are admitted by `replay_shape` and
+  `execute_graph_chain`, with unit tests in `crates/infr-metal/tests/policy.rs`
+  and `exec/exec_tests.rs` and bit-identical `_dyn` vs static parity tests in
+  `crates/infr-metal/tests/parity/decode_tape_dyn.rs` (NORM/NEOX, partial
+  `rope_dim`, `freq_factors`, `backward`). The taped `attnvec_dyn_*` kernels at
+  head widths 64 and 128 remain SHORT on the CI runner (need 1024), while
+  `hd = 256` (512 threads) and MLA/MSA anchors run on CI. Remaining: macOS CI
+  verification.
 - **S17 — multi-row argmax and `ArgmaxProb` (code done; macOS CI open).**
   Implemented multi-row `Op::Argmax` (`rows >= 1`, single-stage `argmax_f32` and
   two-stage `argmax_f32_stage1`/`2`) and fused `Op::ArgmaxProb`

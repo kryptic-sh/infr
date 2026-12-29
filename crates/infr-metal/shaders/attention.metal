@@ -5,7 +5,10 @@
 // where decode (1 query) ran each head's whole O(kv_len·head_dim) pass on a single thread.
 constant constexpr uint MAX_HD = 512;
 constant constexpr uint MAX_DPL = MAX_HD / 32u;   // head_dim slots per lane (head_dim ≤ MAX_HD)
-struct AttnParams { uint rows; uint kv_len; uint n_head; uint n_kv; uint head_dim; float scale; uint window; uint pos; };
+struct AttnParams { uint rows; uint kv_len; uint n_head; uint n_kv; uint head_dim; float scale; uint window; uint pos; uint cap_rows; };
+inline uint attn_kv_row(uint j, uint cap_rows) {
+    return (cap_rows > 0u) ? (j % cap_rows) : j;
+}
 kernel void attention_f32(device const float* q   [[buffer(0)]],
                           device const float* k   [[buffer(1)]],
                           device const float* v   [[buffer(2)]],
@@ -27,7 +30,8 @@ kernel void attention_f32(device const float* q   [[buffer(0)]],
     for (uint t = 0; t < MAX_DPL; t++) acc[t] = 0.0f;
     float m = -INFINITY, l = 0.0f;
     for (uint j = lo; j <= abs; j++) {
-        uint kb = (j * p.n_kv + kvh) * p.head_dim;
+        uint jr = attn_kv_row(j, p.cap_rows);
+        ulong kb = ((ulong)jr * p.n_kv + kvh) * p.head_dim;
         float part = 0.0f;
         for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * k[kb + d];
         float sc = simd_sum(part) * p.scale;
@@ -35,9 +39,8 @@ kernel void attention_f32(device const float* q   [[buffer(0)]],
         float corr = exp(m - mnew);
         float pw = exp(sc - mnew);
         l = l * corr + pw;
-        uint vb = (j * p.n_kv + kvh) * p.head_dim;
         uint t = 0;
-        for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * v[vb + d]; t++; }
+        for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * v[kb + d]; t++; }
         m = mnew;
     }
     uint t = 0;
@@ -67,7 +70,8 @@ kernel void attention_f16kv(device const float* q   [[buffer(0)]],
     for (uint t = 0; t < MAX_DPL; t++) acc[t] = 0.0f;
     float m = -INFINITY, l = 0.0f;
     for (uint j = lo; j <= abs; j++) {
-        uint kb = (j * p.n_kv + kvh) * p.head_dim;
+        uint jr = attn_kv_row(j, p.cap_rows);
+        ulong kb = ((ulong)jr * p.n_kv + kvh) * p.head_dim;
         float part = 0.0f;
         for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];
         float sc = simd_sum(part) * p.scale;
@@ -75,9 +79,8 @@ kernel void attention_f16kv(device const float* q   [[buffer(0)]],
         float corr = exp(m - mnew);
         float pw = exp(sc - mnew);
         l = l * corr + pw;
-        uint vb = (j * p.n_kv + kvh) * p.head_dim;
         uint t = 0;
-        for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * (float)v[vb + d]; t++; }
+        for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * (float)v[kb + d]; t++; }
         m = mnew;
     }
     uint t = 0;
@@ -115,7 +118,8 @@ kernel void NAME(device const float* q     [[buffer(0)]],                       
     for (uint t = 0; t < MAX_DPL; t++) acc[t] = 0.0f;                                              \
     float m = -INFINITY, l = 0.0f;                                                                 \
     for (uint j = lo; j <= abs; j++) {                                                             \
-        uint kb = (j * p.n_kv + kvh) * p.head_dim;                                                 \
+        uint jr = attn_kv_row(j, p.cap_rows);                                                      \
+        ulong kb = ((ulong)jr * p.n_kv + kvh) * p.head_dim;                                        \
         float part = 0.0f;                                                                         \
         for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];        \
         float sc = simd_sum(part) * p.scale;                                                       \
@@ -123,9 +127,8 @@ kernel void NAME(device const float* q     [[buffer(0)]],                       
         float corr = exp(m - mnew);                                                                \
         float pw = exp(sc - mnew);                                                                 \
         l = l * corr + pw;                                                                         \
-        uint vb = (j * p.n_kv + kvh) * p.head_dim;                                                 \
         uint t = 0;                                                                                \
-        for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * (float)v[vb + d]; t++; } \
+        for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * (float)v[kb + d]; t++; } \
         m = mnew;                                                                                  \
     }                                                                                              \
     float sk = sinks[h];                                                                           \
@@ -168,7 +171,8 @@ kernel void NAME(device const float* q    [[buffer(0)]],                        
     for (uint t = 0; t < MAX_DPL; t++) acc[t] = 0.0f;                                              \
     float m = -INFINITY, l = 0.0f;                                                                 \
     for (uint j = lo; j <= abs; j++) {                                                             \
-        uint kb = (j * p.n_kv + kvh) * p.head_dim;                                                 \
+        uint jr = attn_kv_row(j, p.cap_rows);                                                      \
+        ulong kb = ((ulong)jr * p.n_kv + kvh) * p.head_dim;                                        \
         float part = 0.0f;                                                                         \
         for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];        \
         float sc = simd_sum(part) * p.scale + bias[ti * p.kv_len + j];                             \
@@ -182,9 +186,8 @@ kernel void NAME(device const float* q    [[buffer(0)]],                        
         float corr = none_yet ? 1.0f : exp(m - mnew);                                              \
         float pw = none_yet ? 0.0f : exp(sc - mnew);                                               \
         l = l * corr + pw;                                                                         \
-        uint vb = (j * p.n_kv + kvh) * p.head_dim;                                                 \
         uint t = 0;                                                                                \
-        for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * (float)v[vb + d]; t++; } \
+        for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * (float)v[kb + d]; t++; } \
         m = mnew;                                                                                  \
     }                                                                                               \
     uint t = 0;                                                                                    \
@@ -220,7 +223,8 @@ kernel void NAME(device const float* q     [[buffer(0)]],                       
     for (uint t = 0; t < MAX_DPL; t++) acc[t] = 0.0f;                                              \
     float m = -INFINITY, l = 0.0f;                                                                 \
     for (uint j = lo; j <= abs; j++) {                                                             \
-        uint kb = (j * p.n_kv + kvh) * p.head_dim;                                                 \
+        uint jr = attn_kv_row(j, p.cap_rows);                                                      \
+        ulong kb = ((ulong)jr * p.n_kv + kvh) * p.head_dim;                                        \
         float part = 0.0f;                                                                         \
         for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];        \
         float sc = simd_sum(part) * p.scale + bias[ti * p.kv_len + j];                             \
@@ -234,9 +238,8 @@ kernel void NAME(device const float* q     [[buffer(0)]],                       
         float corr = none_yet ? 1.0f : exp(m - mnew);                                              \
         float pw = none_yet ? 0.0f : exp(sc - mnew);                                               \
         l = l * corr + pw;                                                                         \
-        uint vb = (j * p.n_kv + kvh) * p.head_dim;                                                 \
         uint t = 0;                                                                                \
-        for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * (float)v[vb + d]; t++; } \
+        for (uint d = lane; d < p.head_dim; d += 32u) { acc[t] = acc[t] * corr + pw * (float)v[kb + d]; t++; } \
         m = mnew;                                                                                  \
     }                                                                                               \
     float sk = sinks[h];                                                                           \
@@ -269,6 +272,7 @@ struct AttnCompParams {
     uint comp_ratio;
     uint has_sinks;
     uint has_comp_bias;
+    uint cap_rows;
 };
 
 #define ATTN_COMP_KERNEL(NAME, KVT)                                                                \
@@ -295,7 +299,8 @@ kernel void NAME(device const float*   q         [[buffer(0)]],                 
     for (uint t = 0; t < MAX_DPL; t++) acc[t] = 0.0f;                                              \
     float m = -INFINITY, l = 0.0f;                                                                 \
     for (uint j = lo; j <= abs; j++) {                                                             \
-        ulong kb = ((ulong)j * p.n_kv + kvh) * p.head_dim;                                         \
+        uint jr = attn_kv_row(j, p.cap_rows);                                                      \
+        ulong kb = ((ulong)jr * p.n_kv + kvh) * p.head_dim;                                        \
         float part = 0.0f;                                                                         \
         for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];        \
         float sc = simd_sum(part) * p.scale;                                                       \
@@ -379,7 +384,8 @@ kernel void NAME(device const float* q   [[buffer(0)]],                         
     for (uint t = 0; t < MAXHD / 32u; t++) acc[t] = 0.0f;                                         \
     float m = -INFINITY, l = 0.0f;                                                                \
     for (uint j = lo + sgid; j <= abs; j += NSG) {                                                \
-        uint kb = (j * p.n_kv + kvh) * p.head_dim;                                                \
+        uint jr = attn_kv_row(j, p.cap_rows);                                                     \
+        ulong kb = ((ulong)jr * p.n_kv + kvh) * p.head_dim;                                       \
         float part = 0.0f;                                                                        \
         for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];       \
         float sc = simd_sum(part) * p.scale;                                                      \
@@ -1029,7 +1035,8 @@ inline void attnvec_body(device const float* q,
             for (uint cc = 0; cc < C / NE; cc++) {
                 // clamp tail rows into the cache; their scores are masked below
                 uint rc = min(ic + NE * cc + ty, kvl - 1u);
-                device const half4* pk = k4 + ((ulong)rc * p.n_kv + kvh) * hd4;
+                uint rr = attn_kv_row(rc, p.cap_rows);
+                device const half4* pk = k4 + ((ulong)rr * p.n_kv + kvh) * hd4;
                 float acc = 0.0f;
                 for (uint ii = 0; ii < NI; ii++)
                     acc += dot(float4(pk[ii * NL + tx]), sq4[ii * NL + tx]);
@@ -1066,7 +1073,8 @@ inline void attnvec_body(device const float* q,
             for (uint ii = 0; ii < NI; ii++) lov[ii] = float4(0.0f);
             for (uint cc = 0; cc < C / NE; cc++) {
                 uint rc = min(ic + NE * cc + ty, kvl - 1u);
-                device const half4* pv = v4 + ((ulong)rc * p.n_kv + kvh) * hd4;
+                uint rr = attn_kv_row(rc, p.cap_rows);
+                device const half4* pv = v4 + ((ulong)rr * p.n_kv + kvh) * hd4;
                 float pw = ss[NE * cc + ty];
                 for (uint ii = 0; ii < NI; ii++)
                     lov[ii] += float4(pv[ii * NL + tx]) * pw;

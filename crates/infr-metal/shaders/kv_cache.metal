@@ -3,11 +3,12 @@
 // cast is IEEE round-to-nearest-even — byte-identical to the host `f16::from_f32` reference.
 struct WriteKvParams {
     uint n;
-    uint base;
+    uint pos;
     uint row_stride;
     uint src_off;
     uint src_stride;
     uint has_bias;
+    uint cap_rows;
 };
 struct WriteKvDynParams {
     uint n;
@@ -15,7 +16,12 @@ struct WriteKvDynParams {
     uint src_off;
     uint src_stride;
     uint has_bias;
+    uint cap_rows;
 };
+
+inline uint kv_ring_row(uint pos_row, uint cap_rows) {
+    return (cap_rows > 0u) ? (pos_row % cap_rows) : pos_row;
+}
 
 inline float kv_src_at(device const float* src,
                        device const float* bias,
@@ -73,28 +79,38 @@ inline void writekv_f16_body(device const float* src,
                              device half* cache,
                              device const float* bias,
                              uint n,
-                             ulong base,
+                             uint pos_row,
+                             uint cap_rows,
                              uint row_stride,
                              uint src_off,
                              uint src_stride,
                              uint has_bias,
                              uint gid) {
     if (gid >= n) return;
-    cache[base + gid] = (half)kv_src_at(src, bias, row_stride, src_off, src_stride, has_bias, gid);
+    uint r = gid / row_stride;
+    uint c = gid - r * row_stride;
+    uint dst_row = kv_ring_row(pos_row + r, cap_rows);
+    ulong dst_idx = (ulong)dst_row * row_stride + c;
+    cache[dst_idx] = (half)kv_src_at(src, bias, row_stride, src_off, src_stride, has_bias, gid);
 }
 
 inline void writekv_f32_body(device const float* src,
                              device float* cache,
                              device const float* bias,
                              uint n,
-                             ulong base,
+                             uint pos_row,
+                             uint cap_rows,
                              uint row_stride,
                              uint src_off,
                              uint src_stride,
                              uint has_bias,
                              uint gid) {
     if (gid >= n) return;
-    cache[base + gid] = kv_src_at(src, bias, row_stride, src_off, src_stride, has_bias, gid);
+    uint r = gid / row_stride;
+    uint c = gid - r * row_stride;
+    uint dst_row = kv_ring_row(pos_row + r, cap_rows);
+    ulong dst_idx = (ulong)dst_row * row_stride + c;
+    cache[dst_idx] = kv_src_at(src, bias, row_stride, src_off, src_stride, has_bias, gid);
 }
 
 kernel void writekv_f16(device const float* src   [[buffer(0)]],
@@ -103,7 +119,7 @@ kernel void writekv_f16(device const float* src   [[buffer(0)]],
                         constant WriteKvParams& p [[buffer(3)]],
                         uint gid [[thread_position_in_grid]]) {
     writekv_f16_body(
-        src, cache, bias, p.n, (ulong)p.base, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, p.pos, p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void writekv_f32(device const float* src   [[buffer(0)]],
@@ -112,20 +128,19 @@ kernel void writekv_f32(device const float* src   [[buffer(0)]],
                         constant WriteKvParams& p [[buffer(3)]],
                         uint gid [[thread_position_in_grid]]) {
     writekv_f32_body(
-        src, cache, bias, p.n, (ulong)p.base, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, p.pos, p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
-// Dynamic-pos WriteKv for decode replay: the row offset is pos*row_stride with pos read from the
-// bound positions buffer per token (`base` in a recorded params blob would be stale).
+// Dynamic-pos WriteKv for decode replay: the row offset is (pos % cap_rows)*row_stride with pos
+// read from the bound positions buffer per token.
 kernel void writekv_dyn_f16(device const float* src   [[buffer(0)]],
                             device half*        cache [[buffer(1)]],
                             device const int*   posb  [[buffer(2)]],
                             device const float* bias  [[buffer(3)]],
                             constant WriteKvDynParams& p [[buffer(4)]],
                             uint gid [[thread_position_in_grid]]) {
-    ulong base = (ulong)(uint)posb[0] * p.row_stride;
     writekv_f16_body(
-        src, cache, bias, p.n, base, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, (uint)posb[0], p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void writekv_dyn_f32(device const float* src   [[buffer(0)]],
@@ -134,9 +149,8 @@ kernel void writekv_dyn_f32(device const float* src   [[buffer(0)]],
                             device const float* bias  [[buffer(3)]],
                             constant WriteKvDynParams& p [[buffer(4)]],
                             uint gid [[thread_position_in_grid]]) {
-    ulong base = (ulong)(uint)posb[0] * p.row_stride;
     writekv_f32_body(
-        src, cache, bias, p.n, base, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, (uint)posb[0], p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 
@@ -163,7 +177,8 @@ inline void writekv_q8_body(device const float* src,
                             device uchar* cache,
                             device const float* bias,
                             uint n,
-                            ulong base_blk,
+                            uint pos_row,
+                            uint cap_rows,
                             uint row_stride,
                             uint src_off,
                             uint src_stride,
@@ -176,7 +191,11 @@ inline void writekv_q8_body(device const float* src,
     for (uint i = 0; i < 32u; i++) amax = max(amax, fabs(s[i]));
     float d = amax / 127.0f;
     float id = d != 0.0f ? 1.0f / d : 0.0f;
-    device uchar* blk = cache + (base_blk + gid) * 34ul;
+    uint bpr = row_stride >> 5;
+    uint r = gid / bpr;
+    uint bi = gid - r * bpr;
+    uint dst_row = kv_ring_row(pos_row + r, cap_rows);
+    device uchar* blk = cache + ((ulong)dst_row * bpr + bi) * 34ul;
     *(device half*)blk = (half)d;
     for (uint i = 0; i < 32u; i++) blk[2u + i] = (uchar)(char)(int)rint(s[i] * id);
 }
@@ -186,7 +205,7 @@ kernel void writekv_q8(device const float* src   [[buffer(0)]],
                        constant WriteKvParams& p [[buffer(3)]],
                        uint gid [[thread_position_in_grid]]) {
     writekv_q8_body(
-        src, cache, bias, p.n, (ulong)(p.base >> 5), p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, p.pos, p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void writekv_dyn_q8(device const float* src   [[buffer(0)]],
@@ -195,9 +214,8 @@ kernel void writekv_dyn_q8(device const float* src   [[buffer(0)]],
                            device const float* bias  [[buffer(3)]],
                            constant WriteKvDynParams& p [[buffer(4)]],
                            uint gid [[thread_position_in_grid]]) {
-    ulong base_blk = (ulong)(uint)posb[0] * (p.row_stride >> 5);
     writekv_q8_body(
-        src, cache, bias, p.n, base_blk, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, (uint)posb[0], p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 
@@ -224,7 +242,8 @@ kernel void attention_q8kv(device const float* q   [[buffer(0)]],
     for (uint t = 0; t < MAX_DPL; t++) acc[t] = 0.0f;
     float m = -INFINITY, l = 0.0f;
     for (uint j = lo; j <= abs; j++) {
-        ulong kb = ((ulong)j * p.n_kv + kvh) * p.head_dim;
+        uint jr = attn_kv_row(j, p.cap_rows);
+        ulong kb = ((ulong)jr * p.n_kv + kvh) * p.head_dim;
         float part = 0.0f;
         for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * q8_at(k, kb + d);
         float sc = simd_sum(part) * p.scale;
@@ -326,7 +345,8 @@ inline void attnvec_q_body(device const float* q,
             float mqk[C / NE];
             for (uint cc = 0; cc < C / NE; cc++) {
                 uint rc = min(ic + NE * cc + ty, kvl - 1u);
-                ulong eb = ((ulong)rc * p.n_kv + kvh) * hd;
+                uint rr = attn_kv_row(rc, p.cap_rows);
+                ulong eb = ((ulong)rr * p.n_kv + kvh) * hd;
                 float acc = 0.0f;
                 for (uint ii = 0; ii < NI; ii++)
                     acc += dot(KV::at4(k, eb + (ii * NL + tx) * 4u), sq4[ii * NL + tx]);
@@ -358,7 +378,8 @@ inline void attnvec_q_body(device const float* q,
             for (uint ii = 0; ii < NI; ii++) lov[ii] = float4(0.0f);
             for (uint cc = 0; cc < C / NE; cc++) {
                 uint rc = min(ic + NE * cc + ty, kvl - 1u);
-                ulong eb = ((ulong)rc * p.n_kv + kvh) * hd;
+                uint rr = attn_kv_row(rc, p.cap_rows);
+                ulong eb = ((ulong)rr * p.n_kv + kvh) * hd;
                 float pw = ss[NE * cc + ty];
                 for (uint ii = 0; ii < NI; ii++)
                     lov[ii] += KV::at4(v, eb + (ii * NL + tx) * 4u) * pw;
@@ -491,7 +512,8 @@ kernel void attnflash2_q8kv_t(device const half*  q   [[buffer(0)]],
             uint rr = b / NBR;
             uint dsub = (b % NBR) * 32u;
             uint rc = min(ic + rr, p.kv_len - 1u);
-            ulong eb = ((ulong)rc * p.n_kv + kvh) * hd + dsub;
+            uint rrow = attn_kv_row(rc, p.cap_rows);
+            ulong eb = ((ulong)rrow * p.n_kv + kvh) * hd + dsub;
             device const uchar* blk = k + (eb >> 5) * 34ul;
             float d = (float)*(device const half*)blk;
             for (uint i = 0; i < 32u; i++)
@@ -547,7 +569,8 @@ kernel void attnflash2_q8kv_t(device const half*  q   [[buffer(0)]],
             uint rr = b / NBR;
             uint dsub = (b % NBR) * 32u;
             uint rc = min(ic + rr, p.kv_len - 1u);
-            ulong eb = ((ulong)rc * p.n_kv + kvh) * hd + dsub;
+            uint rrow = attn_kv_row(rc, p.cap_rows);
+            ulong eb = ((ulong)rrow * p.n_kv + kvh) * hd + dsub;
             device const uchar* blk = v + (eb >> 5) * 34ul;
             float d = (float)*(device const half*)blk;
             // A key no query row of this tile can read (past its newest key, or below its window
@@ -650,7 +673,8 @@ inline void writekv_q4_0_body(device const float* src,
                               device uchar* cache,
                               device const float* bias,
                               uint n,
-                              ulong base_blk,
+                              uint pos_row,
+                              uint cap_rows,
                               uint row_stride,
                               uint src_off,
                               uint src_stride,
@@ -663,7 +687,11 @@ inline void writekv_q4_0_body(device const float* src,
     for (uint j = 0; j < 32u; j++) { float a = fabs(s[j]); if (a > amax) { amax = a; mx = s[j]; } }
     float d = mx / -8.0f;
     float id = d != 0.0f ? 1.0f / d : 0.0f;
-    ulong bo = (base_blk + gid) * 18ul;
+    uint bpr = row_stride >> 5;
+    uint r = gid / bpr;
+    uint bi = gid - r * bpr;
+    uint dst_row = kv_ring_row(pos_row + r, cap_rows);
+    ulong bo = ((ulong)dst_row * bpr + bi) * 18ul;
     kv_wf16(cache, bo, d);
     for (uint j = 0; j < 16u; j++) {
         int xi0 = clamp(int(s[j] * id + 8.5f), 0, 15);
@@ -677,7 +705,7 @@ kernel void writekv_q4_0(device const float* src [[buffer(0)]],
                          constant WriteKvParams& p [[buffer(3)]],
                          uint gid [[thread_position_in_grid]]) {
     writekv_q4_0_body(
-        src, cache, bias, p.n, (ulong)(p.base >> 5), p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, p.pos, p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void writekv_dyn_q4_0(device const float* src   [[buffer(0)]],
@@ -686,9 +714,8 @@ kernel void writekv_dyn_q4_0(device const float* src   [[buffer(0)]],
                              device const float* bias  [[buffer(3)]],
                              constant WriteKvDynParams& p [[buffer(4)]],
                              uint gid [[thread_position_in_grid]]) {
-    ulong base_blk = (ulong)(uint)posb[0] * (p.row_stride >> 5);
     writekv_q4_0_body(
-        src, cache, bias, p.n, base_blk, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, (uint)posb[0], p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void dequant_q4_0_f16(device const uchar* cache [[buffer(0)]],
@@ -707,7 +734,8 @@ inline void writekv_q4_1_body(device const float* src,
                               device uchar* cache,
                               device const float* bias,
                               uint n,
-                              ulong base_blk,
+                              uint pos_row,
+                              uint cap_rows,
                               uint row_stride,
                               uint src_off,
                               uint src_stride,
@@ -720,7 +748,11 @@ inline void writekv_q4_1_body(device const float* src,
     for (uint j = 0; j < 32u; j++) { vmin = min(vmin, s[j]); vmax = max(vmax, s[j]); }
     float d = (vmax - vmin) / 15.0f;
     float id = d != 0.0f ? 1.0f / d : 0.0f;
-    ulong bo = (base_blk + gid) * 20ul;
+    uint bpr = row_stride >> 5;
+    uint r = gid / bpr;
+    uint bi = gid - r * bpr;
+    uint dst_row = kv_ring_row(pos_row + r, cap_rows);
+    ulong bo = ((ulong)dst_row * bpr + bi) * 20ul;
     kv_wf16(cache, bo, d);
     kv_wf16(cache, bo + 2ul, vmin);
     for (uint j = 0; j < 16u; j++) {
@@ -735,7 +767,7 @@ kernel void writekv_q4_1(device const float* src [[buffer(0)]],
                          constant WriteKvParams& p [[buffer(3)]],
                          uint gid [[thread_position_in_grid]]) {
     writekv_q4_1_body(
-        src, cache, bias, p.n, (ulong)(p.base >> 5), p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, p.pos, p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void writekv_dyn_q4_1(device const float* src   [[buffer(0)]],
@@ -744,9 +776,8 @@ kernel void writekv_dyn_q4_1(device const float* src   [[buffer(0)]],
                              device const float* bias  [[buffer(3)]],
                              constant WriteKvDynParams& p [[buffer(4)]],
                              uint gid [[thread_position_in_grid]]) {
-    ulong base_blk = (ulong)(uint)posb[0] * (p.row_stride >> 5);
     writekv_q4_1_body(
-        src, cache, bias, p.n, base_blk, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, (uint)posb[0], p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void dequant_q4_1_f16(device const uchar* cache [[buffer(0)]],
@@ -765,7 +796,8 @@ inline void writekv_q5_0_body(device const float* src,
                               device uchar* cache,
                               device const float* bias,
                               uint n,
-                              ulong base_blk,
+                              uint pos_row,
+                              uint cap_rows,
                               uint row_stride,
                               uint src_off,
                               uint src_stride,
@@ -778,7 +810,11 @@ inline void writekv_q5_0_body(device const float* src,
     for (uint j = 0; j < 32u; j++) { float a = fabs(s[j]); if (a > amax) { amax = a; mx = s[j]; } }
     float d = mx / -16.0f;
     float id = d != 0.0f ? 1.0f / d : 0.0f;
-    ulong bo = (base_blk + gid) * 22ul;
+    uint bpr = row_stride >> 5;
+    uint r = gid / bpr;
+    uint bi = gid - r * bpr;
+    uint dst_row = kv_ring_row(pos_row + r, cap_rows);
+    ulong bo = ((ulong)dst_row * bpr + bi) * 22ul;
     kv_wf16(cache, bo, d);
     uint qh = 0u;
     for (uint j = 0; j < 16u; j++) {
@@ -799,7 +835,7 @@ kernel void writekv_q5_0(device const float* src [[buffer(0)]],
                          constant WriteKvParams& p [[buffer(3)]],
                          uint gid [[thread_position_in_grid]]) {
     writekv_q5_0_body(
-        src, cache, bias, p.n, (ulong)(p.base >> 5), p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, p.pos, p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void writekv_dyn_q5_0(device const float* src   [[buffer(0)]],
@@ -808,9 +844,8 @@ kernel void writekv_dyn_q5_0(device const float* src   [[buffer(0)]],
                              device const float* bias  [[buffer(3)]],
                              constant WriteKvDynParams& p [[buffer(4)]],
                              uint gid [[thread_position_in_grid]]) {
-    ulong base_blk = (ulong)(uint)posb[0] * (p.row_stride >> 5);
     writekv_q5_0_body(
-        src, cache, bias, p.n, base_blk, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, (uint)posb[0], p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void dequant_q5_0_f16(device const uchar* cache [[buffer(0)]],
@@ -832,7 +867,8 @@ inline void writekv_q5_1_body(device const float* src,
                               device uchar* cache,
                               device const float* bias,
                               uint n,
-                              ulong base_blk,
+                              uint pos_row,
+                              uint cap_rows,
                               uint row_stride,
                               uint src_off,
                               uint src_stride,
@@ -845,7 +881,11 @@ inline void writekv_q5_1_body(device const float* src,
     for (uint j = 0; j < 32u; j++) { vmin = min(vmin, s[j]); vmax = max(vmax, s[j]); }
     float d = (vmax - vmin) / 31.0f;
     float id = d != 0.0f ? 1.0f / d : 0.0f;
-    ulong bo = (base_blk + gid) * 24ul;
+    uint bpr = row_stride >> 5;
+    uint r = gid / bpr;
+    uint bi = gid - r * bpr;
+    uint dst_row = kv_ring_row(pos_row + r, cap_rows);
+    ulong bo = ((ulong)dst_row * bpr + bi) * 24ul;
     kv_wf16(cache, bo, d);
     kv_wf16(cache, bo + 2ul, vmin);
     uint qh = 0u;
@@ -867,7 +907,7 @@ kernel void writekv_q5_1(device const float* src [[buffer(0)]],
                          constant WriteKvParams& p [[buffer(3)]],
                          uint gid [[thread_position_in_grid]]) {
     writekv_q5_1_body(
-        src, cache, bias, p.n, (ulong)(p.base >> 5), p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, p.pos, p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void writekv_dyn_q5_1(device const float* src   [[buffer(0)]],
@@ -876,9 +916,8 @@ kernel void writekv_dyn_q5_1(device const float* src   [[buffer(0)]],
                              device const float* bias  [[buffer(3)]],
                              constant WriteKvDynParams& p [[buffer(4)]],
                              uint gid [[thread_position_in_grid]]) {
-    ulong base_blk = (ulong)(uint)posb[0] * (p.row_stride >> 5);
     writekv_q5_1_body(
-        src, cache, bias, p.n, base_blk, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, (uint)posb[0], p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void dequant_q5_1_f16(device const uchar* cache [[buffer(0)]],
@@ -912,7 +951,8 @@ inline void writekv_iq4_nl_body(device const float* src,
                                 device uchar* cache,
                                 device const float* bias,
                                 uint n,
-                                ulong base_blk,
+                                uint pos_row,
+                                uint cap_rows,
                                 uint row_stride,
                                 uint src_off,
                                 uint src_stride,
@@ -941,7 +981,11 @@ inline void writekv_iq4_nl_body(device const float* src,
     } else {
         for (uint j = 0; j < 32u; j++) L[j] = 0;
     }
-    ulong bo = (base_blk + gid) * 18ul;
+    uint bpr = row_stride >> 5;
+    uint r = gid / bpr;
+    uint bi = gid - r * bpr;
+    uint dst_row = kv_ring_row(pos_row + r, cap_rows);
+    ulong bo = ((ulong)dst_row * bpr + bi) * 18ul;
     kv_wf16(cache, bo, d);
     for (uint j = 0; j < 16u; j++) cache[bo + 2ul + j] = (uchar)(L[j] | (L[j + 16u] << 4));
 }
@@ -951,7 +995,7 @@ kernel void writekv_iq4_nl(device const float* src [[buffer(0)]],
                            constant WriteKvParams& p [[buffer(3)]],
                            uint gid [[thread_position_in_grid]]) {
     writekv_iq4_nl_body(
-        src, cache, bias, p.n, (ulong)(p.base >> 5), p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, p.pos, p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void writekv_dyn_iq4_nl(device const float* src   [[buffer(0)]],
@@ -960,9 +1004,8 @@ kernel void writekv_dyn_iq4_nl(device const float* src   [[buffer(0)]],
                                device const float* bias  [[buffer(3)]],
                                constant WriteKvDynParams& p [[buffer(4)]],
                                uint gid [[thread_position_in_grid]]) {
-    ulong base_blk = (ulong)(uint)posb[0] * (p.row_stride >> 5);
     writekv_iq4_nl_body(
-        src, cache, bias, p.n, base_blk, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, (uint)posb[0], p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void dequant_iq4_nl_f16(device const uchar* cache [[buffer(0)]],
@@ -981,7 +1024,8 @@ inline void writekv_bf16_body(device const float* src,
                               device uchar* cache,
                               device const float* bias,
                               uint n,
-                              ulong base,
+                              uint pos_row,
+                              uint cap_rows,
                               uint row_stride,
                               uint src_off,
                               uint src_stride,
@@ -990,7 +1034,10 @@ inline void writekv_bf16_body(device const float* src,
     if (gid >= n) return;
     uint b = as_type<uint>(kv_src_at(src, bias, row_stride, src_off, src_stride, has_bias, gid));
     ushort bf = (ushort)((b + 0x7FFFu + ((b >> 16) & 1u)) >> 16);
-    ulong bo = (base + gid) * 2ul;
+    uint r = gid / row_stride;
+    uint c = gid - r * row_stride;
+    uint dst_row = kv_ring_row(pos_row + r, cap_rows);
+    ulong bo = ((ulong)dst_row * row_stride + c) * 2ul;
     cache[bo] = (uchar)(bf & 0xFFu);
     cache[bo + 1ul] = (uchar)(bf >> 8);
 }
@@ -1000,7 +1047,7 @@ kernel void writekv_bf16(device const float* src [[buffer(0)]],
                          constant WriteKvParams& p [[buffer(3)]],
                          uint gid [[thread_position_in_grid]]) {
     writekv_bf16_body(
-        src, cache, bias, p.n, (ulong)p.base, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, p.pos, p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void writekv_dyn_bf16(device const float* src   [[buffer(0)]],
@@ -1009,9 +1056,8 @@ kernel void writekv_dyn_bf16(device const float* src   [[buffer(0)]],
                              device const float* bias  [[buffer(3)]],
                              constant WriteKvDynParams& p [[buffer(4)]],
                              uint gid [[thread_position_in_grid]]) {
-    ulong base = (ulong)(uint)posb[0] * p.row_stride;
     writekv_bf16_body(
-        src, cache, bias, p.n, base, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
+        src, cache, bias, p.n, (uint)posb[0], p.cap_rows, p.row_stride, p.src_off, p.src_stride, p.has_bias, gid
     );
 }
 kernel void dequant_bf16_f16(device const uchar* cache [[buffer(0)]],
@@ -1075,7 +1121,11 @@ kernel void writekv_turbo2(device const float* src [[buffer(0)]],
     float gn = sqrt(nsq); float inv = gn > 1e-10f ? 1.0f / gn : 0.0f;
     for (uint j = 0; j < 128u; j++) x[j] *= inv;
     kv_fwht(x);
-    ulong bo = ((ulong)(p.base / 128u) + gid) * 34ul;
+    uint bpr = p.row_stride >> 7;
+    uint r = gid / bpr;
+    uint bi = gid - r * bpr;
+    uint dst_row = kv_ring_row(p.pos + r, p.cap_rows);
+    ulong bo = ((ulong)dst_row * bpr + bi) * 34ul;
     for (uint b = 2u; b < 34u; b++) cache[bo + b] = 0;
     float rsq = 0.0f;
     for (uint j = 0; j < 128u; j++) {
@@ -1114,7 +1164,11 @@ kernel void writekv_turbo3(device const float* src [[buffer(0)]],
     float gn = sqrt(nsq); float inv = gn > 1e-10f ? 1.0f / gn : 0.0f;
     for (uint j = 0; j < 128u; j++) x[j] *= inv;
     kv_fwht(x);
-    ulong bo = ((ulong)(p.base / 128u) + gid) * 50ul;
+    uint bpr = p.row_stride >> 7;
+    uint r = gid / bpr;
+    uint bi = gid - r * bpr;
+    uint dst_row = kv_ring_row(p.pos + r, p.cap_rows);
+    ulong bo = ((ulong)dst_row * bpr + bi) * 50ul;
     for (uint b = 2u; b < 50u; b++) cache[bo + b] = 0;
     float rsq = 0.0f;
     for (uint j = 0; j < 128u; j++) {
@@ -1156,7 +1210,11 @@ kernel void writekv_turbo4(device const float* src [[buffer(0)]],
     float gn = sqrt(nsq); float inv = gn > 1e-10f ? 1.0f / gn : 0.0f;
     for (uint j = 0; j < 128u; j++) x[j] *= inv;
     kv_fwht(x);
-    ulong bo = ((ulong)(p.base / 128u) + gid) * 66ul;
+    uint bpr = p.row_stride >> 7;
+    uint r = gid / bpr;
+    uint bi = gid - r * bpr;
+    uint dst_row = kv_ring_row(p.pos + r, p.cap_rows);
+    ulong bo = ((ulong)dst_row * bpr + bi) * 66ul;
     for (uint b = 2u; b < 66u; b++) cache[bo + b] = 0;
     float rsq = 0.0f;
     for (uint j = 0; j < 128u; j++) {

@@ -53,6 +53,7 @@ struct AttnCall<'a> {
     scale: f32,
     window: u32,
     pos: u32,
+    cap_rows: u32,
     /// `(mask_type, mask_param)` for bidirectional masks routed to `ATTNSPLIT_CANVAS_KERNEL`;
     /// `None` for causal / causal sliding-window masks.
     bidir_mask: Option<(u32, u32)>,
@@ -63,6 +64,28 @@ struct AttnCall<'a> {
     vbuf: &'a crate::MetalBuffer,
     bq: Arc<MtlBuffer>,
     bd: Arc<MtlBuffer>,
+}
+
+impl AttnCall<'_> {
+    /// 1:1 layout with `struct AttnParams` in `shaders/attention.metal`.
+    fn params_bytes(&self) -> [u8; 36] {
+        let mut out = [0u8; 36];
+        let words = [
+            self.rows as u32,
+            self.kv_len as u32,
+            self.nh as u32,
+            self.nkv as u32,
+            self.hd as u32,
+            self.scale.to_bits(),
+            self.window,
+            self.pos,
+            self.cap_rows,
+        ];
+        for (i, w) in words.into_iter().enumerate() {
+            out[i * 4..(i + 1) * 4].copy_from_slice(&w.to_ne_bytes());
+        }
+        out
+    }
 }
 
 impl MetalBackend {
@@ -213,6 +236,9 @@ impl MetalBackend {
                 "metal attention: key_bias under {mask:?} has no kernel"
             )));
         }
+        let row_elems = (nkv * hd).max(1);
+        let cap_rows =
+            (g.desc(k_cache).numel() / row_elems).min(g.desc(v_cache).numel() / row_elems) as u32;
         let a = AttnCall {
             rows,
             kv_len,
@@ -222,6 +248,7 @@ impl MetalBackend {
             scale,
             window,
             pos,
+            cap_rows,
             bidir_mask,
             k_cache,
             v_cache,
@@ -363,7 +390,7 @@ impl MetalBackend {
                     "metal attention: comp grid overflow ({rows} x {nh} x 32)"
                 ))
             })?;
-        let mut p = Vec::with_capacity(48);
+        let mut p = Vec::with_capacity(52);
         for w in [
             rows as u32,
             kv_len as u32,
@@ -377,6 +404,7 @@ impl MetalBackend {
             comp.ratio,
             u32::from(bsk.is_some()),
             u32::from(bcb.is_some()),
+            a.cap_rows,
         ] {
             p.extend_from_slice(&w.to_ne_bytes());
         }
@@ -419,13 +447,7 @@ impl MetalBackend {
     ) -> Result<()> {
         let &AttnCall {
             rows,
-            kv_len,
             nh,
-            nkv,
-            hd,
-            scale,
-            window,
-            pos,
             bidir_mask,
             k_cache,
             v_cache,
@@ -434,6 +456,7 @@ impl MetalBackend {
             vbuf,
             ref bq,
             ref bd,
+            ..
         } = a;
         let (kdt, vdt) = (g.desc(k_cache).dtype, g.desc(v_cache).dtype);
         if bidir_mask.is_some() || r.posbuf.is_some() {
@@ -451,14 +474,7 @@ impl MetalBackend {
             )));
         }
         let f16kv = kdt == DType::F16;
-        let mut p = (rows as u32).to_ne_bytes().to_vec();
-        p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
-        p.extend_from_slice(&(nh as u32).to_ne_bytes());
-        p.extend_from_slice(&(nkv as u32).to_ne_bytes());
-        p.extend_from_slice(&(hd as u32).to_ne_bytes());
-        p.extend_from_slice(&scale.to_ne_bytes());
-        p.extend_from_slice(&window.to_ne_bytes());
-        p.extend_from_slice(&pos.to_ne_bytes());
+        let p = a.params_bytes();
         // One simdgroup per (query, head), like the sink/bias-free `attention_*` pair.
         match (sinks, key_bias) {
             (Some(sk), Some(kb)) => {
@@ -539,13 +555,8 @@ impl MetalBackend {
     ) -> Result<()> {
         let &AttnCall {
             rows,
-            kv_len,
             nh,
-            nkv,
             hd,
-            scale,
-            window,
-            pos,
             k_cache,
             dst,
             kbuf,
@@ -563,14 +574,7 @@ impl MetalBackend {
         let kern = dyn_attnvec_kern(g.desc(k_cache).dtype, hd);
         let nsg = attnvec_nsg(hd);
         let pso = self.pipelines.get(kern)?;
-        let mut p = (rows as u32).to_ne_bytes().to_vec();
-        p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
-        p.extend_from_slice(&(nh as u32).to_ne_bytes());
-        p.extend_from_slice(&(nkv as u32).to_ne_bytes());
-        p.extend_from_slice(&(hd as u32).to_ne_bytes());
-        p.extend_from_slice(&scale.to_ne_bytes());
-        p.extend_from_slice(&window.to_ne_bytes());
-        p.extend_from_slice(&pos.to_ne_bytes());
+        let p = a.params_bytes();
         self.encode_tg_w(
             r,
             &pso,
@@ -594,13 +598,8 @@ impl MetalBackend {
     ) -> Result<bool> {
         let &AttnCall {
             rows,
-            kv_len,
             nh,
-            nkv,
             hd,
-            scale,
-            window,
-            pos,
             bidir_mask,
             k_cache,
             v_cache,
@@ -609,6 +608,7 @@ impl MetalBackend {
             vbuf,
             ref bq,
             ref bd,
+            ..
         } = a;
         let kdt = g.desc(k_cache).dtype;
         let vdt = g.desc(v_cache).dtype;
@@ -647,14 +647,7 @@ impl MetalBackend {
                 .is_ok_and(|pl| pl.max_total_threads_per_threadgroup() >= nsg as u64 * 32);
             if cap_ok {
                 let pso = self.pipelines.get(kern)?;
-                let mut p = (rows as u32).to_ne_bytes().to_vec();
-                p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
-                p.extend_from_slice(&(nh as u32).to_ne_bytes());
-                p.extend_from_slice(&(nkv as u32).to_ne_bytes());
-                p.extend_from_slice(&(hd as u32).to_ne_bytes());
-                p.extend_from_slice(&scale.to_ne_bytes());
-                p.extend_from_slice(&window.to_ne_bytes());
-                p.extend_from_slice(&pos.to_ne_bytes());
+                let p = a.params_bytes();
                 self.encode_tg(
                     r,
                     &pso,
@@ -714,17 +707,28 @@ impl MetalBackend {
         };
         let kdt = g.desc(k_cache).dtype;
         let vdt = g.desc(v_cache).dtype;
-        let ne = kv_len * nkv * hd;
+        let cap_rows = a.cap_rows as usize;
+        let active_rows = if cap_rows > 0 {
+            kv_len.min(cap_rows)
+        } else {
+            kv_len
+        };
+        let ne = active_rows * nkv * hd;
         // f16 dequant scratch, pooled per tag rather than freshly allocated per layer per
         // token (one buffer serves every layer and, grown as `kv_len` does, every depth;
         // the dequant overwrites `ne` elements). Distinct K/V tags so both sides stay live
         // simultaneously. This static-decode path never tapes, and the serial walk's
         // automatic hazard tracking serializes reuse. Padded like the cache itself
-        // (`policy::KV_ROW_ALIGN`), so a prefill over the scratch keeps the flash path;
-        // the tail rows are zero or an earlier dequant, so finite.
-        let scratch_rows = kv_len
-            .max(pos as usize + rows)
-            .next_multiple_of(policy::KV_ROW_ALIGN);
+        // (`policy::KV_ROW_ALIGN`) when unwrapped, so a prefill over the scratch keeps the
+        // flash path; on a wrapped ring cache (`cap_rows < kv_len`), the scratch holds the
+        // full `cap_rows` ring and attention reads modulo `cap_rows`.
+        let scratch_rows = if cap_rows > 0 && cap_rows < kv_len {
+            cap_rows
+        } else {
+            kv_len
+                .max(pos as usize + rows)
+                .next_multiple_of(policy::KV_ROW_ALIGN)
+        };
         let scratch_n = (scratch_rows * nkv * hd * 2).max(4).div_ceil(4);
         let ks: Option<Arc<MtlBuffer>> = if prep(kdt) {
             let s = self.scratch_buf(scratch_n, 18)?;
@@ -749,11 +753,7 @@ impl MetalBackend {
             rows,
             kv_len,
             nh,
-            nkv,
             hd,
-            scale,
-            window,
-            pos,
             dst,
             kbuf,
             vbuf,
@@ -780,14 +780,7 @@ impl MetalBackend {
                 "attnflash2_q8kv_hd128"
             };
             let pso = self.pipelines.get(kern)?;
-            let mut p = (rows as u32).to_ne_bytes().to_vec();
-            p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
-            p.extend_from_slice(&(nh as u32).to_ne_bytes());
-            p.extend_from_slice(&(nkv as u32).to_ne_bytes());
-            p.extend_from_slice(&(hd as u32).to_ne_bytes());
-            p.extend_from_slice(&scale.to_ne_bytes());
-            p.extend_from_slice(&window.to_ne_bytes());
-            p.extend_from_slice(&pos.to_ne_bytes());
+            let p = a.params_bytes();
             let n = rows * nh * hd;
             // Pooled q-cast scratch (cast overwrites all `n`); tag 20 for the q8 path.
             let qh = self.scratch_buf((n * 2).max(4).div_ceil(4), 20)?;
@@ -831,14 +824,7 @@ impl MetalBackend {
             "attention_q8kv"
         };
         let pso = self.pipelines.get(kern)?;
-        let mut p = (rows as u32).to_ne_bytes().to_vec();
-        p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
-        p.extend_from_slice(&(nh as u32).to_ne_bytes());
-        p.extend_from_slice(&(nkv as u32).to_ne_bytes());
-        p.extend_from_slice(&(hd as u32).to_ne_bytes());
-        p.extend_from_slice(&scale.to_ne_bytes());
-        p.extend_from_slice(&window.to_ne_bytes());
-        p.extend_from_slice(&pos.to_ne_bytes());
+        let p = a.params_bytes();
         let nsg = if vq8 { vnsg } else { 1 };
         self.encode_tg(
             r,
@@ -968,8 +954,6 @@ impl MetalBackend {
             nh,
             nkv,
             hd,
-            scale,
-            window,
             pos,
             dst,
             ref bq,
@@ -1021,7 +1005,16 @@ impl MetalBackend {
         };
         // The flash kernels load whole KV blocks, reading past the newest key to the next
         // block boundary, so the rows the bound buffers (the cache, or the dequant scratch
-        // above) hold decide whether they may run; see `policy::select_attention`.
+        // above) hold decide whether they may run; see `policy::select_attention`. On a
+        // wrapped ring cache (`cap_rows < kv_len.max(pos + rows)`), report `cap_rows` so
+        // `flash_kv_reads_fit` declines flash and routes to the ring-aware split/vec/plain
+        // kernels.
+        let cap_rows = a.cap_rows as usize;
+        let kv_cap_rows = if cap_rows > 0 && cap_rows < kv_len.max(pos as usize + rows) {
+            cap_rows
+        } else {
+            (k_raw.length().min(v_raw.length()) / (nkv * hd * 2) as u64) as usize
+        };
         let shape = policy::AttnShape {
             f16,
             rows,
@@ -1029,7 +1022,7 @@ impl MetalBackend {
             kv_len,
             head_dim: hd,
             pos: pos as usize,
-            kv_cap_rows: (k_raw.length().min(v_raw.length()) / (nkv * hd * 2) as u64) as usize,
+            kv_cap_rows,
         };
         let choice = policy::select_attention(&shape, |pipe| -> Result<bool> {
             use policy::AttnPipe as P;
@@ -1077,14 +1070,7 @@ impl MetalBackend {
             (K::Plain, false) => "attention_f32",
         };
         let pso = self.pipelines.get(kern)?;
-        let mut p = (rows as u32).to_ne_bytes().to_vec();
-        p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
-        p.extend_from_slice(&(nh as u32).to_ne_bytes());
-        p.extend_from_slice(&(nkv as u32).to_ne_bytes());
-        p.extend_from_slice(&(hd as u32).to_ne_bytes());
-        p.extend_from_slice(&scale.to_ne_bytes());
-        p.extend_from_slice(&window.to_ne_bytes());
-        p.extend_from_slice(&pos.to_ne_bytes());
+        let p = a.params_bytes();
         if flash {
             // Cast q to a transient f16 buffer (one pass), then one flash dispatch:
             // one simdgroup per (8-query tile, head).

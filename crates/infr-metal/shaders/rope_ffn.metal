@@ -22,6 +22,7 @@ struct RopeParams {
     uint x_stride;
     uint x_off;
     uint has_bias;
+    uint cap_rows;
 };
 // One thread per (row, head, rotation pair) — the previous one-thread-per-head form rotated
 // rope_dim/2 pairs SERIALLY (trig included) and copied the whole head, which left a decode row
@@ -29,16 +30,17 @@ struct RopeParams {
 // past the pairs copy the pass-through dims. Per-element float expressions are unchanged.
 // Reads the bound i32 `pos` buffer directly (exact widening to float) so decode-replay tapes
 // observe live position updates without host round-trips.
-// `write_cache` = 1 writes the f16 KV cache row `pos[r]` at `row_stride` instead of `dst`
+// `write_cache` = 1 writes the f16 KV cache row `(pos % cap_rows)` at `row_stride` instead of `dst`
 // (`plan_kv_write`'s fusion; `cache` stays bound for the unfused path).
-kernel void rope_f32(device const float* x     [[buffer(0)]],
-                     device const int*   pos   [[buffer(1)]],
-                     device const float* ff    [[buffer(2)]],
-                     device float*       dst   [[buffer(3)]],
-                     device half*        cache [[buffer(4)]],
-                     device const float* bias  [[buffer(5)]],
-                     constant RopeParams& p    [[buffer(6)]],
-                     uint gid [[thread_position_in_grid]]) {
+static inline void rope_f32_body(device const float* x,
+                                 device const int*   pos,
+                                 device const float* ff,
+                                 device float*       dst,
+                                 device half*        cache,
+                                 device const float* bias,
+                                 constant RopeParams& p,
+                                 bool is_dyn,
+                                 uint gid) {
     uint hf = p.rope_dim / 2;
     uint per = hf + (p.head_dim - p.rope_dim);
     uint rh = gid / per;
@@ -50,8 +52,9 @@ kernel void rope_f32(device const float* x     [[buffer(0)]],
     ulong xbase = (ulong)r * src_stride + p.x_off + (ulong)h * p.head_dim;
     uint bbase = h * p.head_dim;
     uint dbase = rh * p.head_dim;
-    float p0 = (float)pos[r];
-    uint wr = p.dynamic_pos != 0u ? (uint)pos[0] + r : p.write_pos + r;
+    float p0 = is_dyn ? (float)pos[0] : (float)pos[r];
+    uint wr = (is_dyn || p.dynamic_pos != 0u) ? ((uint)pos[0] + r) : (p.write_pos + r);
+    if (p.cap_rows > 0u) wr %= p.cap_rows;
     ulong out_base = p.write_cache != 0u
         ? (ulong)wr * p.row_stride + (ulong)h * p.head_dim
         : (ulong)dbase;
@@ -80,6 +83,30 @@ kernel void rope_f32(device const float* x     [[buffer(0)]],
     }
 }
 
+kernel void rope_f32(device const float* x     [[buffer(0)]],
+                     device const int*   pos   [[buffer(1)]],
+                     device const float* ff    [[buffer(2)]],
+                     device float*       dst   [[buffer(3)]],
+                     device half*        cache [[buffer(4)]],
+                     device const float* bias  [[buffer(5)]],
+                     constant RopeParams& p    [[buffer(6)]],
+                     uint gid [[thread_position_in_grid]]) {
+    rope_f32_body(x, pos, ff, dst, cache, bias, p, false, gid);
+}
+
+// Single-row decode-replay variant of `rope_f32`: reads live `pos[0]` from the bound i32
+// positions buffer and wraps fused KV cache writes modulo `p.cap_rows`.
+kernel void rope_f32_dyn(device const float* x     [[buffer(0)]],
+                         device const int*   pos   [[buffer(1)]],
+                         device const float* ff    [[buffer(2)]],
+                         device float*       dst   [[buffer(3)]],
+                         device half*        cache [[buffer(4)]],
+                         device const float* bias  [[buffer(5)]],
+                         constant RopeParams& p    [[buffer(6)]],
+                         uint gid [[thread_position_in_grid]]) {
+    rope_f32_body(x, pos, ff, dst, cache, bias, p, true, gid);
+}
+
 // ---- Fused per-head RMSNorm + RoPE (QkNormRope): rmsnorm (× weight) then rotate the normed head.
 // One SIMD group per (row, head): `simd_sum` for the norm, then lanes split the rotation pairs. Each
 // lane forms its normed values straight from `x` (× s × w), so no cross-lane read of `dst` — no
@@ -103,6 +130,7 @@ struct QkRopeParams {
     uint dynamic_pos;
     uint x_off;
     uint x_head_stride;
+    uint cap_rows;
 };
 kernel void qknormrope_f32(device const float* x   [[buffer(0)]],
                            device const float* w   [[buffer(1)]],
@@ -124,6 +152,7 @@ kernel void qknormrope_f32(device const float* x   [[buffer(0)]],
         : ((p.x_stride > 0u) ? (p.x_stride / p.n_head) : p.head_dim);
     ulong xbase = (ulong)r * src_stride + p.x_off + (ulong)h * head_stride;
     uint wr = p.dynamic_pos != 0u ? (uint)pos[0] + r : p.write_pos + r;
+    if (p.cap_rows > 0u) wr %= p.cap_rows;
     ulong out_base = p.write_cache != 0u
         ? (ulong)wr * p.row_stride + (ulong)h * p.head_dim
         : (ulong)dbase;
@@ -183,6 +212,7 @@ kernel void qknormrope_wide_f32(device const float* x   [[buffer(0)]],
         : ((p.x_stride > 0u) ? (p.x_stride / p.n_head) : p.head_dim);
     ulong xbase = (ulong)r * src_stride + p.x_off + (ulong)h * head_stride;
     uint wr = p.dynamic_pos != 0u ? (uint)pos[0] + r : p.write_pos + r;
+    if (p.cap_rows > 0u) wr %= p.cap_rows;
     ulong out_base = p.write_cache != 0u
         ? (ulong)wr * p.row_stride + (ulong)h * p.head_dim
         : (ulong)dbase;

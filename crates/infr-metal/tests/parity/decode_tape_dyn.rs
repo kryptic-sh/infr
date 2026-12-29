@@ -995,3 +995,140 @@ fn strided_ops_and_softmax_scale_buf_match_cpu() {
         assert_close(&exp, &got, 1e-5, "strided QkNorm");
     }
 }
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn plain_rope_dyn_replay_is_bit_identical_to_static() {
+    let be = MetalBackend::new().expect("metal backend");
+    let cpu = CpuBackend::new();
+    let cache_rows = 32usize;
+    let nh = 4usize;
+    let hd = 32usize;
+
+    for (case_idx, (neox, backward, rope_dim, with_ff)) in [
+        (false, false, 32u32, false),
+        (true, false, 32u32, false),
+        (false, false, 16u32, true),
+        (true, true, 16u32, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let build = |pos: u32, for_static: bool| {
+            let mut g = Graph::new();
+            let a = push_mla_anchor(&mut g, cache_rows, pos);
+            let rx = g.input(TensorDesc::new(vec![1, nh, hd], DType::F32));
+            let ff = with_ff
+                .then(|| g.input(TensorDesc::new(vec![(rope_dim / 2) as usize], DType::F32)));
+            let rdst = g.output(TensorDesc::new(vec![1, nh, hd], DType::F32));
+            g.push(Op::Rope {
+                x: rx,
+                positions: a.positions,
+                dst: rdst,
+                rows: 1,
+                n_head: nh as u32,
+                head_dim: hd as u32,
+                rope_dim,
+                theta: 1e4,
+                freq_factors: ff,
+                x_stride: 0,
+                x_off: 0,
+                bias: None,
+                neox,
+                backward,
+            });
+            if for_static {
+                g.no_decode_replay = true;
+            }
+            (g, a, rx, ff, rdst)
+        };
+
+        let rx_vals = rand_f32(nh * hd, 8100 + case_idx as u64 * 11);
+        let ff_vals: Vec<f32> = (0..(rope_dim / 2) as usize)
+            .map(|k| 1.0 + 0.15 * k as f32)
+            .collect();
+
+        let (g_dyn, a_dyn, rx_id, ff_id, rdst_id) = build(3, false);
+        let mut bound = anchor_inputs(&a_dyn, cache_rows, 3, 8200 + case_idx as u64 * 7);
+        bound.push((rx_id, f32_bytes(&rx_vals)));
+        if let Some(fid) = ff_id {
+            bound.push((fid, f32_bytes(&ff_vals)));
+        }
+
+        let mut bufs: Vec<(TensorId, Box<dyn Buffer>)> = Vec::new();
+        for (id, bytes) in &bound {
+            let b = be
+                .alloc(bytes.len().max(4), BufferUsage::Activations)
+                .unwrap();
+            be.upload(b.as_ref(), bytes).unwrap();
+            bufs.push((*id, b));
+        }
+        bufs.push((
+            a_dyn.dst,
+            be.alloc(2 * 16 * 4, BufferUsage::Activations).unwrap(),
+        ));
+        bufs.push((
+            rdst_id,
+            be.alloc(nh * hd * 4, BufferUsage::Activations).unwrap(),
+        ));
+        let mut binds = Bindings::new();
+        for (id, b) in &bufs {
+            binds.bind(*id, b.as_ref());
+        }
+        let plan = be.compile(&g_dyn).unwrap();
+
+        // Step 0: record at pos=3.
+        be.observe_dispatches(true);
+        be.execute(plan.as_ref(), &binds).unwrap();
+        be.sync().unwrap();
+        be.assert_kernel_dispatched("rope_f32_dyn");
+
+        // Step 1 & 2: replay at live positions 11 and 29.
+        let pos_buf = &bufs
+            .iter()
+            .find(|(id, _)| *id == a_dyn.positions)
+            .unwrap()
+            .1;
+        let out_buf = &bufs.iter().find(|(id, _)| *id == rdst_id).unwrap().1;
+        for live_pos in [11i32, 29i32] {
+            be.upload(pos_buf.as_ref(), &i32_bytes(&[live_pos]))
+                .unwrap();
+            be.execute(plan.as_ref(), &binds).unwrap();
+            be.sync().unwrap();
+            be.assert_kernel_replayed("rope_f32_dyn");
+
+            let mut got_bytes = vec![0u8; nh * hd * 4];
+            be.download(out_buf.as_ref(), &mut got_bytes).unwrap();
+            let got = bytemuck::cast_slice::<u8, f32>(&got_bytes).to_vec();
+
+            // Static Metal execution at the same live position: must be bit-identical.
+            let (g_st, a_st, rx_st, ff_st, rdst_st) = build(live_pos as u32, true);
+            let mut sbound = anchor_inputs(&a_st, cache_rows, live_pos, 8200 + case_idx as u64 * 7);
+            sbound.push((rx_st, f32_bytes(&rx_vals)));
+            if let Some(fid) = ff_st {
+                sbound.push((fid, f32_bytes(&ff_vals)));
+            }
+            let got_static = run(&be, &g_st, &sbound, rdst_st, nh * hd);
+            let got_bits: Vec<u32> = got.iter().map(|v| v.to_bits()).collect();
+            let static_bits: Vec<u32> = got_static.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(
+                got_bits, static_bits,
+                "plain Op::Rope _dyn replay diverged from static rope_f32 \
+                 (neox={neox} backward={backward} rope_dim={rope_dim} ff={with_ff} pos={live_pos})"
+            );
+
+            // Also cross-check against CPU reference.
+            let cpu_ref = run(&cpu, &g_st, &sbound, rdst_st, nh * hd);
+            assert_close(
+                &cpu_ref,
+                &got,
+                1e-4,
+                &format!(
+                    "plain Op::Rope _dyn vs CPU (neox={neox} backward={backward} \
+                     rope_dim={rope_dim} ff={with_ff} pos={live_pos})"
+                ),
+            );
+        }
+        be.observe_dispatches(false);
+    }
+}

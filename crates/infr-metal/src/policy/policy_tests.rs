@@ -487,7 +487,7 @@ mod static_walk {
         });
         check_decode_position(&g, 14, 1).expect("two rows up to the end");
         check_decode_position(&g, 15, 1).expect_err("the second row is past the end");
-        // A window bounds nothing without a ring.
+        // An SWA ring cache whose capacity covers its window wraps modulo `cap_rows`.
         let g = llama_decode(|g, _| {
             for op in &mut g.ops {
                 if let Op::Attention { mask, .. } = op {
@@ -495,7 +495,18 @@ mod static_walk {
                 }
             }
         });
-        check_decode_position(&g, 16, 1).expect_err("no ring wrap");
+        check_decode_position(&g, 16, 1).expect("SWA ring wraps past cap_rows");
+        check_decode_position(&g, 1000, 64).expect("SWA ring wraps arbitrarily");
+        // An SWA cache shallower than its window cannot wrap without clobbering live keys.
+        let g = llama_decode(|g, _| {
+            for op in &mut g.ops {
+                if let Op::Attention { mask, .. } = op {
+                    *mask = AttnMask::SlidingWindow(32);
+                }
+            }
+        });
+        check_decode_position(&g, 15, 1).expect("unwrapped position still fits");
+        check_decode_position(&g, 16, 1).expect_err("cap_rows < window cannot wrap");
     }
 
     #[test]

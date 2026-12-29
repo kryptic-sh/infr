@@ -31,6 +31,7 @@ mod quant_synth;
 mod recurrent;
 mod resident_decode;
 mod split_k;
+mod swa_ring;
 
 // ---- deterministic test data (`rngr::Lcg64`) ----
 fn rand_f32(n: usize, seed: u64) -> Vec<f32> {

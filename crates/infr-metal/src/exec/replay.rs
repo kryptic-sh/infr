@@ -107,7 +107,12 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             | Op::Add { .. }
             // Qwen2 q/k/v bias: pos-independent elementwise over a bound weight — replay-safe.
             | Op::AddBias { .. } => {}
-            Op::QkNormRope { .. } | Op::Rope { .. } => has_rope = true,
+            Op::QkNormRope { rows, .. } | Op::Rope { rows, .. } => {
+                if *rows != 1 {
+                    return false;
+                }
+                has_rope = true;
+            }
             // qwen35 (Qwen3-Next) decode ops: all pos-independent, on-device, recurrent state
             // updated in the BOUND buffer — tape-safe when the arm's device gate holds (the
             // host fallbacks can't tape, so the gates mirror the arms').

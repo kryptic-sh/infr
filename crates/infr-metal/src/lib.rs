@@ -466,9 +466,9 @@ impl Backend for MetalBackend {
             argmax_prob: true,
             // One 32-lane per-head reduction with the SiLU gate folded into its store pass.
             gated_rmsnorm: true,
-            // Metal's KV kernels index rows directly by position — no ring mapping; the runner
-            // keeps full-context KV allocations for SWA layers here.
-            kv_swa_ring: false,
+            // Metal's KV writers, fused RoPE writers, and attention kernels all wrap row indices
+            // modulo `cap_rows` (`pos % cap_rows`), enabling ring-sized KV caches on SWA layers.
+            kv_swa_ring: true,
             // Same write-back set as the CPU reference (`infr_core::exec::writes_back`): a mutated
             // f32 `Input` is copied back into its bound buffer at the end of the call.
             graph_input_inplace: true,

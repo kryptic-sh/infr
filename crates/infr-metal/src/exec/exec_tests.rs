@@ -113,21 +113,23 @@ fn the_f32_cache_refusal_names_the_true_cause_per_case() {
 }
 
 #[test]
-fn a_kv_write_past_the_cache_end_is_refused() {
-    // 4 rows of width 8.
+fn a_kv_write_exceeding_ring_capacity_or_32bit_index_is_refused() {
+    // 4 rows of width 8: writes wrap modulo cap_rows, so positions past cap_rows and multi-row
+    // writes crossing the wrap boundary are accepted as long as rows <= cap_rows.
     assert!(check_kv_write(32, 1, 8, 3, false).is_ok());
     assert!(check_kv_write(32, 4, 8, 0, false).is_ok());
-    assert!(check_kv_write(32, 1, 8, 4, false).is_err());
-    assert!(check_kv_write(32, 2, 8, 3, false).is_err());
-    assert!(check_kv_write(32, 1, 8, usize::MAX, false).is_err());
+    assert!(check_kv_write(32, 1, 8, 4, false).is_ok());
+    assert!(check_kv_write(32, 2, 8, 3, false).is_ok());
+    assert!(check_kv_write(32, 5, 8, 0, false).is_err());
+    assert!(check_kv_write(0, 1, 8, 0, false).is_err());
     // A replay tape's position is dynamic: only the row count is checkable.
     assert!(check_kv_write(32, 1, 8, 99, true).is_ok());
     assert!(check_kv_write(32, 5, 8, 0, true).is_err());
-    // The writers' element index is 32 bits wide: rows of 2^16 elements run out at row 2^16.
+    // The writers' element index is 32 bits wide: a cache with 2^16 rows of 2^16 elements fits,
+    // while 2^17 rows of 2^16 elements exceeds u32::MAX.
     let (rs, huge) = (1 << 16, 1 << 33);
-    assert!(check_kv_write(huge, 1, rs, rs - 1, false).is_ok());
-    assert!(check_kv_write(huge, 1, rs, rs, false).is_err());
-    // A replayed position may reach any row, so the whole cache has to be indexable.
+    assert!(check_kv_write(huge / 2, 1, rs, 0, false).is_ok());
+    assert!(check_kv_write(huge, 1, rs, 0, false).is_err());
     assert!(check_kv_write(huge / 2, 1, rs, 0, true).is_ok());
     assert!(check_kv_write(huge, 1, rs, 0, true).is_err());
 }
@@ -727,7 +729,67 @@ fn scratch_pool_keeps_one_buffer_per_tag() {
     );
 }
 
-/// A decode-shaped graph the tape refuses (a plain `Rope`), ending in the gather and sample a
+#[test]
+fn replay_admits_single_row_plain_rope_and_refuses_multi_row() {
+    let m = &infr_core::config::Config::default().kernels.metal;
+    let b = Bindings::new();
+    for (neox, backward, with_ff, rows, want) in [
+        (false, false, false, 1u32, true),
+        (true, false, false, 1, true),
+        (false, true, true, 1, true),
+        (true, true, true, 1, true),
+        (false, false, false, 2, false),
+    ] {
+        let mut g = Graph::new();
+        let x = g.internal(TensorDesc::new(vec![rows as usize, 1, 64], DType::F32));
+        let pos = g.internal(TensorDesc::new(vec![rows as usize], DType::I32));
+        let ff = with_ff.then(|| g.internal(TensorDesc::new(vec![32], DType::F32)));
+        let q = g.internal(TensorDesc::new(vec![rows as usize, 1, 64], DType::F32));
+        g.push(Op::Rope {
+            x,
+            positions: pos,
+            dst: q,
+            rows,
+            n_head: 1,
+            head_dim: 64,
+            rope_dim: 64,
+            theta: 1e4,
+            freq_factors: ff,
+            x_stride: 0,
+            x_off: 0,
+            bias: None,
+            neox,
+            backward,
+        });
+        let kc = g.internal(TensorDesc::new(vec![16, 1, 64], DType::F16));
+        let vc = g.internal(TensorDesc::new(vec![16, 1, 64], DType::F16));
+        let dst = g.internal(TensorDesc::new(vec![1, 1, 64], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: 1,
+            kv_len: 1,
+            n_head: 1,
+            n_kv: 1,
+            head_dim: 64,
+            scale: 0.125,
+            mask: AttnMask::Causal,
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        assert_eq!(
+            replay_shape(&g, &b, m),
+            want,
+            "neox={neox} backward={backward} ff={with_ff} rows={rows}"
+        );
+    }
+}
+
+/// A graph the tape refuses (no attention op), ending in the gather and sample a
 /// chain would run. Returns it with its bound tensors: the rope's input and positions, the
 /// gather's ids, table and output, and the sample's logits, uniform and output.
 fn unreplayable_decode_graph() -> (Graph, [TensorId; 8]) {

@@ -759,6 +759,12 @@ fn every_dyn_replay_kernel_exists_in_the_msl_library() {
         );
     }
 
+    let rope = include_str!("../shaders/rope_ffn.metal");
+    assert!(
+        rope.contains("kernel void rope_f32_dyn("),
+        "rope_f32_dyn is missing from rope_ffn.metal"
+    );
+
     let moe = include_str!("../shaders/moe.metal");
     assert!(
         moe.contains("kernel void moe_route("),
@@ -794,4 +800,134 @@ fn every_dyn_replay_kernel_exists_in_the_msl_library() {
             "{macro_call} is missing from attention.metal"
         );
     }
+}
+
+#[test]
+fn swa_ring_kv_decode_position_and_plain_rope_static_walk_rules() {
+    use infr_core::graph::{AttnMask, Graph, Op};
+    use infr_core::tensor::TensorDesc;
+
+    let hd = 64usize;
+    let build_swa = |cap_rows: usize, window: usize, extra_causal_cap: Option<usize>| {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![1, 1, hd], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let q = g.internal(TensorDesc::new(vec![1, 1, hd], DType::F32));
+        let k = g.internal(TensorDesc::new(vec![1, 1, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![cap_rows, 1, hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![cap_rows, 1, hd], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![1, 1, hd], DType::F32));
+        g.push(Op::Rope {
+            x,
+            positions: pos,
+            dst: q,
+            rows: 1,
+            n_head: 1,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e4,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            bias: None,
+            neox: false,
+            backward: false,
+        });
+        g.push(Op::Rope {
+            x,
+            positions: pos,
+            dst: k,
+            rows: 1,
+            n_head: 1,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e4,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            bias: None,
+            neox: true,
+            backward: false,
+        });
+        g.push(Op::WriteKv {
+            src: k,
+            cache: kc,
+            rows: 1,
+            row_stride: hd as u32,
+            pos: 0,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: 1,
+            kv_len: 1,
+            n_head: 1,
+            n_kv: 1,
+            head_dim: hd as u32,
+            scale: 0.125,
+            mask: AttnMask::SlidingWindow(window),
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        if let Some(ccap) = extra_causal_cap {
+            let ckc = g.input(TensorDesc::new(vec![ccap, 1, hd], DType::F16));
+            let cvc = g.input(TensorDesc::new(vec![ccap, 1, hd], DType::F16));
+            let cdst = g.output(TensorDesc::new(vec![1, 1, hd], DType::F32));
+            g.push(Op::WriteKv {
+                src: k,
+                cache: ckc,
+                rows: 1,
+                row_stride: hd as u32,
+                pos: 0,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
+            });
+            g.push(Op::Attention {
+                q,
+                k_cache: ckc,
+                v_cache: cvc,
+                dst: cdst,
+                rows: 1,
+                kv_len: 1,
+                n_head: 1,
+                n_kv: 1,
+                head_dim: hd as u32,
+                scale: 0.125,
+                mask: AttnMask::Causal,
+                pos: 0,
+                sinks: None,
+                key_bias: None,
+                comp: None,
+            });
+        }
+        (g, pos)
+    };
+
+    // Pure SWA ring (cap_rows=16 >= window=8): plain Rope static walk + wrap past cap_rows.
+    let (g_ring, pos_id) = build_swa(16, 8, None);
+    assert_eq!(policy::static_walk_live_positions(&g_ring), Ok(pos_id));
+    assert!(policy::one_positions_tensor(&g_ring));
+    assert!(policy::check_decode_position(&g_ring, 0, 1).is_ok());
+    assert!(policy::check_decode_position(&g_ring, 16, 1).is_ok());
+    assert!(policy::check_decode_position(&g_ring, 512, 32).is_ok());
+    assert!(policy::check_decode_position(&g_ring, -1, 1).is_err());
+
+    // Undersized SWA cache (cap_rows=8 < window=16): cannot wrap past cap_rows.
+    let (g_short, _) = build_swa(8, 16, None);
+    assert!(policy::check_decode_position(&g_short, 7, 1).is_ok());
+    assert!(policy::check_decode_position(&g_short, 8, 1).is_err());
+
+    // Hybrid SWA ring (cap=16, window=8) + causal layer (cap=32): wraps SWA, bounded by causal.
+    let (g_hybrid, _) = build_swa(16, 8, Some(32));
+    assert!(policy::check_decode_position(&g_hybrid, 20, 1).is_ok());
+    assert!(policy::check_decode_position(&g_hybrid, 31, 1).is_ok());
+    assert!(policy::check_decode_position(&g_hybrid, 32, 1).is_err());
 }

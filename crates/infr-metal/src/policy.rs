@@ -379,21 +379,29 @@ pub fn static_walk_live_positions(
 
 /// Can a single-row decode of `g` take `pos`, the position its bound positions buffer names, and
 /// the `steps - 1` positions after it? `Err` for a negative one, which the kernels read as a
-/// `u32`, and for rows that would end past the shallowest KV cache `g` reads or writes. Metal has
-/// no ring wrap, so an attention window bounds nothing. A single-row attention's `key_bias` is
-/// read up to the live length, so it must hold that many keys.
+/// `u32`, and for rows that would end past the shallowest non-ring KV cache `g` reads or writes.
+/// Sliding-window caches (`AttnMask::SlidingWindow(w)` with `w > 0`) whose row capacity `cap_rows`
+/// is at least `w` wrap modulo `cap_rows` and accept arbitrary non-negative positions (within
+/// `u32`); a sliding-window cache shallower than `w` cannot wrap without clobbering live window
+/// entries and still bounds the position. A single-row attention's `key_bias` is read up to the
+/// live length, so it must hold that many keys.
 pub fn check_decode_position(
     g: &infr_core::graph::Graph,
     pos: i32,
     steps: usize,
 ) -> Result<(), String> {
-    use infr_core::graph::Op;
+    use infr_core::graph::{AttnMask, Op};
+    use infr_core::tensor::TensorId;
     let first = usize::try_from(pos)
         .map_err(|_| format!("metal backend: decode position {pos} is negative"))?;
     let mut depth = usize::MAX;
     let mut write_rows = 1;
     let mut bias_keys = usize::MAX;
-    let mut bound = |cache, row: usize| depth = depth.min(g.desc(cache).numel() / row.max(1));
+    let mut swa_ring_caches: Vec<TensorId> = Vec::new();
+    let mut non_ring_caches: Vec<TensorId> = Vec::new();
+
+    // First pass: classify KV caches read by attention/indexer ops into ring-capable SWA caches
+    // (window > 0 and cap_rows >= window) vs caches that must not wrap.
     for op in &g.ops {
         match *op {
             Op::Attention {
@@ -402,40 +410,54 @@ pub fn check_decode_position(
                 v_cache,
                 n_kv,
                 head_dim,
+                mask,
                 key_bias,
                 ..
             } => {
-                // More than one row keeps its baked length, which `check_attention` holds the
-                // bias to.
                 if let (1, Some(bias)) = (rows, key_bias) {
                     bias_keys = bias_keys.min(g.desc(bias).numel());
                 }
-                let row = (n_kv as usize).saturating_mul(head_dim as usize);
-                bound(k_cache, row);
-                bound(v_cache, row);
-            }
-            Op::WriteKv {
-                cache,
-                rows,
-                row_stride,
-                ..
-            } => {
-                bound(cache, row_stride as usize);
-                write_rows = write_rows.max(rows as usize);
+                let row = (n_kv as usize).saturating_mul(head_dim as usize).max(1);
+                let cap_k = g.desc(k_cache).numel() / row;
+                let cap_v = g.desc(v_cache).numel() / row;
+                let cap = cap_k.min(cap_v);
+                if let AttnMask::SlidingWindow(w) = mask
+                    && w > 0
+                    && cap >= w
+                {
+                    swa_ring_caches.push(k_cache);
+                    swa_ring_caches.push(v_cache);
+                } else {
+                    non_ring_caches.push(k_cache);
+                    non_ring_caches.push(v_cache);
+                    depth = depth.min(cap);
+                }
             }
             Op::Mla {
                 rows,
                 k_cache,
                 kv_lora_rank,
                 qk_rope_dim,
+                mask,
                 key_bias,
                 ..
             } => {
                 if let (1, Some(bias)) = (rows, key_bias) {
                     bias_keys = bias_keys.min(g.desc(bias).numel());
                 }
-                let row = (kv_lora_rank as usize).saturating_add(qk_rope_dim as usize);
-                bound(k_cache, row);
+                let row = (kv_lora_rank as usize)
+                    .saturating_add(qk_rope_dim as usize)
+                    .max(1);
+                let cap = g.desc(k_cache).numel() / row;
+                if let AttnMask::SlidingWindow(w) = mask
+                    && w > 0
+                    && cap >= w
+                {
+                    swa_ring_caches.push(k_cache);
+                } else {
+                    non_ring_caches.push(k_cache);
+                    depth = depth.min(cap);
+                }
             }
             Op::MsaAttention {
                 k_cache,
@@ -444,9 +466,11 @@ pub fn check_decode_position(
                 head_dim,
                 ..
             } => {
-                let row = (n_kv as usize).saturating_mul(head_dim as usize);
-                bound(k_cache, row);
-                bound(v_cache, row);
+                let row = (n_kv as usize).saturating_mul(head_dim as usize).max(1);
+                non_ring_caches.push(k_cache);
+                non_ring_caches.push(v_cache);
+                depth = depth.min(g.desc(k_cache).numel() / row);
+                depth = depth.min(g.desc(v_cache).numel() / row);
             }
             Op::MsaIndexer {
                 k_cache, head_dim, ..
@@ -457,7 +481,9 @@ pub fn check_decode_position(
             | Op::LightningIndexerCand {
                 k_cache, head_dim, ..
             } => {
-                bound(k_cache, head_dim as usize);
+                let row = (head_dim as usize).max(1);
+                non_ring_caches.push(k_cache);
+                depth = depth.min(g.desc(k_cache).numel() / row);
             }
             Op::TopkMask { rows: 1, dst, .. } | Op::IndexPoolSelect { rows: 1, dst, .. } => {
                 bias_keys = bias_keys.min(g.desc(dst).numel());
@@ -495,12 +521,46 @@ pub fn check_decode_position(
             _ => {}
         }
     }
+
+    // Second pass: check WriteKv ops. A write targeting a ring-capable SWA cache (and not also
+    // read as a non-ring cache) wraps modulo `cap_rows`, so it only requires `rows <= cap_rows`.
+    for op in &g.ops {
+        if let Op::WriteKv {
+            cache,
+            rows,
+            row_stride,
+            ..
+        } = *op
+        {
+            let cap = g.desc(cache).numel() / (row_stride as usize).max(1);
+            if cap == 0 || (rows as usize) > cap {
+                return Err(format!(
+                    "metal backend: Op::WriteKv of {rows} row(s) exceeds the {cap}-row KV cache"
+                ));
+            }
+            let is_ring = swa_ring_caches.contains(&cache) && !non_ring_caches.contains(&cache);
+            if !is_ring {
+                depth = depth.min(cap);
+                write_rows = write_rows.max(rows as usize);
+            }
+        }
+    }
+
     let last = first.checked_add(steps.saturating_sub(1));
     if bias_keys != usize::MAX && last.is_none_or(|last| last >= bias_keys) {
         return Err(format!(
             "metal backend: a decode of {steps} step(s) from position {pos} runs past the \
              {bias_keys}-key score bias"
         ));
+    }
+    if depth == usize::MAX {
+        return match last {
+            Some(l) if l < u32::MAX as usize => Ok(()),
+            _ => Err(format!(
+                "metal backend: a decode of {steps} step(s) from position {pos} overflows \
+                 the 32-bit position counter"
+            )),
+        };
     }
     let end = last.and_then(|last| last.checked_add(write_rows));
     match end {

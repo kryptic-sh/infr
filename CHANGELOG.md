@@ -83,6 +83,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal SWA ring KV (`Capabilities::kv_swa_ring`) and plain `Op::Rope`
+  decode replay** — added modulo-`cap_rows` ring wrapping across all static and
+  `_dyn` KV writers, fused RoPE writers, and attention kernels in `infr-metal`,
+  and added `rope_f32_dyn` so single-row plain `Op::Rope` replays on the decode
+  tape (awaiting Apple Silicon CI).
 - **Per-model `/metrics` and `/status` counters under `infr multi`** — tracked
   per-model `ServeStats` alongside server-wide aggregates and exposed
   `infr_model_*` Prometheus families and `/status` `models[].stats` when serving

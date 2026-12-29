@@ -26,15 +26,13 @@ pub(super) fn prefer_rmsnorm_vec4(rows: usize, dim: usize) -> bool {
 }
 
 /// The bound f16 KV cache a fused rope kernel writes directly instead of its scratch `dst`,
-/// with the row destination the absorbed `WriteKv` uses. `fused` is `plan_kv_write`'s
-/// `(cache, row)` for this op: that pass wraps a ring cache's row by `cap_rows`, while Metal
-/// indexes rows directly (`kv_swa_ring: false`) and standalone `WriteKv` checks its unwrapped
-/// `pos`, so both the bounds check and the write position come from the absorbed op.
+/// with the ring row destination the absorbed `WriteKv` uses.
 struct FusedKvWrite {
     cache: Arc<MtlBuffer>,
     row_stride: u32,
     write_pos: u32,
     dynamic_pos: bool,
+    cap_rows: u32,
 }
 
 fn fused_kv_cache(
@@ -65,6 +63,7 @@ fn fused_kv_cache(
     if let (Some(dp), 1) = (r.dynpos, rows) {
         pos = dp as usize;
     }
+    let cap_rows = desc.numel() / row_stride.max(1);
     let dynamic_pos = r.posbuf.is_some();
     super::kv_write::check_kv_write(desc.numel(), rows, row_stride, pos, dynamic_pos)
         .map_err(Error::Unsupported)?;
@@ -74,8 +73,9 @@ fn fused_kv_cache(
     Ok(Some(FusedKvWrite {
         cache: Arc::new(metal_buf(buf).raw.clone()),
         row_stride: row_stride as u32,
-        write_pos: pos as u32,
+        write_pos: (pos % cap_rows.max(1)) as u32,
         dynamic_pos,
+        cap_rows: cap_rows as u32,
     }))
 }
 
@@ -520,11 +520,22 @@ impl MetalBackend {
                 (bd.clone(), bd, 0u32, 1 << 3)
             }
         };
-        let (row_stride, write_pos, dynamic_pos) =
-            cache.as_ref().map_or(((nh * hd) as u32, 0u32, 0u32), |kv| {
-                (kv.row_stride, kv.write_pos, u32::from(kv.dynamic_pos))
-            });
-        let pso = self.pipelines.get("rope_f32")?;
+        let (row_stride, write_pos, dynamic_pos, cap_rows) =
+            cache
+                .as_ref()
+                .map_or(((nh * hd) as u32, 0u32, 0u32, 0u32), |kv| {
+                    (
+                        kv.row_stride,
+                        kv.write_pos,
+                        u32::from(kv.dynamic_pos),
+                        kv.cap_rows,
+                    )
+                });
+        let pso = if r.posbuf.is_some() && rows == 1 {
+            self.pipelines.get("rope_f32_dyn")?
+        } else {
+            self.pipelines.get("rope_f32")?
+        };
         let mut p = (rows as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(nh as u32).to_ne_bytes());
         p.extend_from_slice(&(hd as u32).to_ne_bytes());
@@ -540,6 +551,7 @@ impl MetalBackend {
         p.extend_from_slice(&x_stride.to_ne_bytes());
         p.extend_from_slice(&x_off.to_ne_bytes());
         p.extend_from_slice(&u32::from(bias.is_some()).to_ne_bytes());
+        p.extend_from_slice(&cap_rows.to_ne_bytes());
         // One thread per (row, head, pair) + pass-through dims — see `rope_f32`.
         let per = (rope_dim as usize / 2) + (hd - rope_dim as usize);
         self.encode_w(
@@ -631,10 +643,17 @@ impl MetalBackend {
             Some(pl) => pl,
             None => self.pipelines.get("qknormrope_f32")?,
         };
-        let (row_stride, write_pos, dynamic_pos) =
-            cache.as_ref().map_or(((nh * hd) as u32, 0u32, 0u32), |kv| {
-                (kv.row_stride, kv.write_pos, u32::from(kv.dynamic_pos))
-            });
+        let (row_stride, write_pos, dynamic_pos, cap_rows) =
+            cache
+                .as_ref()
+                .map_or(((nh * hd) as u32, 0u32, 0u32, 0u32), |kv| {
+                    (
+                        kv.row_stride,
+                        kv.write_pos,
+                        u32::from(kv.dynamic_pos),
+                        kv.cap_rows,
+                    )
+                });
         let mut p = (rows as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(nh as u32).to_ne_bytes());
         p.extend_from_slice(&(hd as u32).to_ne_bytes());
@@ -649,6 +668,7 @@ impl MetalBackend {
         p.extend_from_slice(&dynamic_pos.to_ne_bytes());
         p.extend_from_slice(&x_off.to_ne_bytes());
         p.extend_from_slice(&x_head_stride.to_ne_bytes());
+        p.extend_from_slice(&cap_rows.to_ne_bytes());
         // One simdgroup per (row, head) — 8 on the wide decode form.
         let tgw = if wide { 256 } else { 32 };
         self.encode_tg_w(

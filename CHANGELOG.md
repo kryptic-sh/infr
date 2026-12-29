@@ -76,6 +76,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **VLM text decoders (`qwen3vl`, `qwen3vlmoe`) on CPU** — added IMRoPE
+  `rope.dimension_sections` and `n_deepstack_layers` parsing, tied-embedding
+  and per-layer `expert_feed_forward_length` array support, and CLI sampling
+  defaults, verified against `llama-debug` on CPU; non-CPU backends are
+  explicitly refused pending GPU support.
 - **VLM / OCR text decoders (`qwen2vl`, `paddleocr`, `deepseek2-ocr`) on CPU**
   — added M-RoPE `rope.dimension_sections` parsing and unrotated-pair checks,
   `paddleocr` optional `attn_output.bias`, and `deepseek2-ocr` non-MLA MoE with

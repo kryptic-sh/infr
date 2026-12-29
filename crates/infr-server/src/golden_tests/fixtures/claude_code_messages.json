@@ -1,0 +1,126 @@
+{
+  "model": "claude-sonnet-4-5",
+  "max_tokens": 4096,
+  "stream": true,
+  "system": [
+    {
+      "type": "text",
+      "text": "You are Claude Code, Anthropic's official CLI for Claude."
+    },
+    {
+      "type": "text",
+      "text": "Inspect files before editing and keep changes minimal.",
+      "cache_control": {
+        "type": "ephemeral"
+      }
+    }
+  ],
+  "thinking": {
+    "type": "enabled",
+    "budget_tokens": 1024
+  },
+  "metadata": {
+    "user_id": "user_sanitized_account_session_01"
+  },
+  "tools": [
+    {
+      "name": "Read",
+      "description": "Read a file from the local workspace.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file_path": {
+            "type": "string",
+            "description": "Absolute path to the file to read."
+          }
+        },
+        "required": ["file_path"]
+      }
+    },
+    {
+      "name": "Edit",
+      "description": "Perform an exact string replacement in a file.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file_path": {
+            "type": "string"
+          },
+          "old_string": {
+            "type": "string"
+          },
+          "new_string": {
+            "type": "string"
+          }
+        },
+        "required": ["file_path", "old_string", "new_string"]
+      }
+    },
+    {
+      "name": "Bash",
+      "description": "Execute a shell command in the workspace.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          }
+        },
+        "required": ["command"]
+      },
+      "cache_control": {
+        "type": "ephemeral"
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Read src/main.rs and change the default port from 3000 to 8080.",
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "Let me read src/main.rs first to see how the port is set.",
+          "signature": "sig_sanitized_turn_1"
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_01ReadMainRs",
+          "name": "Read",
+          "input": {
+            "file_path": "/workspace/src/main.rs"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "toolu_01ReadMainRs",
+          "content": [
+            {
+              "type": "text",
+              "text": "fn main() {\n    let port = 3000;\n}\n"
+            }
+          ],
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        }
+      ]
+    }
+  ]
+}

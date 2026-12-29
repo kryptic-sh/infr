@@ -28,7 +28,7 @@ fn server(script: Script, settings: impl FnOnce(&mut Config)) -> AppState {
 }
 
 /// The events of a stream's text, each with its data. Every one is named as its data's `type`.
-fn events(text: &str) -> Vec<(String, Value)> {
+pub(super) fn events(text: &str) -> Vec<(String, Value)> {
     text.split_terminator("\n\n")
         .map(|frame| {
             let (name, data) = frame.split_once('\n').expect("two lines");
@@ -54,7 +54,7 @@ async fn streamed(router: Router, extra: &str) -> Vec<(String, Value)> {
 
 /// The message a client holds after `events`, which have to be a whole reply: each block opened,
 /// filled and closed before the next, at its place in the content, and `message_stop` last.
-fn joined(events: &[(String, Value)]) -> Value {
+pub(super) fn joined(events: &[(String, Value)]) -> Value {
     let mut events = events.iter().filter(|(name, _)| name != "ping");
     let (name, start) = events.next().expect("an event");
     assert_eq!(name, "message_start");
@@ -120,7 +120,7 @@ fn joined(events: &[(String, Value)]) -> Value {
 }
 
 /// `message` with the ids of this run named: the reply's own, and its calls' which come from it.
-fn without_ids(mut message: Value) -> Value {
+pub(super) fn without_ids(mut message: Value) -> Value {
     let id = message["id"].as_str().unwrap().to_owned();
     assert!(id.starts_with("msg_"), "{id}");
     message["id"] = json!("ID");

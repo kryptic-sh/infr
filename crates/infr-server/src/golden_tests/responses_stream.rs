@@ -25,7 +25,7 @@ fn server(script: Script, settings: impl FnOnce(&mut Config)) -> AppState {
 }
 
 /// Parse SSE frames, asserting `data.type == event` and strictly monotonic `sequence_number`.
-fn events(text: &str) -> Vec<(String, Value)> {
+pub(super) fn events(text: &str) -> Vec<(String, Value)> {
     let out: Vec<(String, Value)> = text
         .split_terminator("\n\n")
         .map(|frame| {
@@ -58,7 +58,7 @@ async fn streamed(router: Router, extra: &str) -> Vec<(String, Value)> {
 }
 
 /// Reconstruct the final `Response` from streamed events, validating item/part/delta lifecycle.
-fn joined(events: &[(String, Value)]) -> Value {
+pub(super) fn joined(events: &[(String, Value)]) -> Value {
     let mut iter = events.iter();
     let (name, created) = iter.next().expect("response.created");
     assert_eq!(name, "response.created");
@@ -179,7 +179,7 @@ fn joined(events: &[(String, Value)]) -> Value {
     terminal.expect("missing response.completed or response.incomplete")
 }
 
-fn without_ids(mut resp: Value) -> Value {
+pub(super) fn without_ids(mut resp: Value) -> Value {
     let id = resp["id"].as_str().unwrap().to_owned();
     assert!(id.starts_with("resp_"), "{id}");
     let tail = id.strip_prefix("resp_").unwrap();

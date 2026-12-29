@@ -1,0 +1,35 @@
+{
+  "model": "claude-sonnet-4-5",
+  "max_tokens": 1024,
+  "stream": false,
+  "system": "You are a helpful weather assistant.",
+  "tools": [
+    {
+      "name": "get_weather",
+      "description": "Get the current weather in a given location.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string",
+            "description": "The city name."
+          },
+          "unit": {
+            "type": "string",
+            "enum": ["celsius", "fahrenheit"]
+          }
+        },
+        "required": ["city"]
+      }
+    }
+  ],
+  "tool_choice": {
+    "type": "auto"
+  },
+  "messages": [
+    {
+      "role": "user",
+      "content": "What is the weather in Zagreb?"
+    }
+  ]
+}

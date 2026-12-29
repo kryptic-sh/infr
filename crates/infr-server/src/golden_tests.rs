@@ -7,6 +7,7 @@
 
 mod accounting;
 mod chat;
+mod client_fixtures;
 mod completions;
 mod embeddings;
 mod errors;

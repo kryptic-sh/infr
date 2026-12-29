@@ -10,8 +10,11 @@ model fallback is tracked in [`unknown-model-name`](unknown-model-name.md) and
 
 Still open:
 
-- **Recorded client fixtures:** capture sanitized requests from Claude Code,
-  Codex, and the official Anthropic and OpenAI SDKs as regression test fixtures.
+- **Live client recordings:** sanitized in-tree regression fixtures for Claude
+  Code, Codex, and the official Anthropic and OpenAI SDKs have landed in
+  `crates/infr-server/src/golden_tests/client_fixtures.rs`; live captures from
+  real client sessions can replace or extend them once recorded against a
+  running server.
 - **Multi-turn real-model prompt-cache verification:** run Claude Code and Codex
   reading, editing, and testing a small project over many turns against a real
   model, confirming `usage` shows prompt-cache reuse from turn to turn.

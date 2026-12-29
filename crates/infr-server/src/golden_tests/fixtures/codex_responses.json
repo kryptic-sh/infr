@@ -1,0 +1,80 @@
+{
+  "model": "gpt-5.2-codex",
+  "instructions": "You are Codex, a coding agent running in a terminal.",
+  "stream": true,
+  "store": false,
+  "previous_response_id": null,
+  "prompt_cache_key": "codex-session-sanitized-01",
+  "reasoning": {
+    "effort": "medium",
+    "summary": "auto"
+  },
+  "parallel_tool_calls": true,
+  "tools": [
+    {
+      "type": "web_search"
+    },
+    {
+      "type": "function",
+      "name": "shell",
+      "description": "Runs a shell command in the workspace and returns output.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["command"],
+        "additionalProperties": false
+      },
+      "strict": true
+    }
+  ],
+  "input": [
+    {
+      "type": "message",
+      "role": "developer",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "Stay inside /workspace."
+        }
+      ]
+    },
+    {
+      "type": "message",
+      "role": "user",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "List the crates in this workspace."
+        }
+      ]
+    },
+    {
+      "type": "message",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "Checking crates/."
+        }
+      ]
+    },
+    {
+      "type": "function_call",
+      "call_id": "call_codex_ls_1",
+      "name": "shell",
+      "arguments": "{\"command\":[\"ls\",\"crates\"]}"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "call_codex_ls_1",
+      "output": "infr-core\ninfr-server\n"
+    }
+  ]
+}

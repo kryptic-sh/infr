@@ -42,7 +42,7 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// `glm5-next`, `nemotron_h` / `nemotron_h_moe`, `lfm2` / `lfm2moe`, `falcon-h1`,
 /// `granitehybrid`, `plamo2`, `cohere2` / `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`,
 /// `dots3note`, `minicpm5_moe`, `afmoe`, `mellum`, `apertus`, `gemma3n`, `dream`, `llada`,
-/// `llada-moe`, `moshi`, `pockettts`, the 3 speculative drafters (`eagle3`, `dflash`,
+/// `llada-moe`, `moshi`, `pockettts`, `zonos3`, the 3 speculative drafters (`eagle3`, `dflash`,
 /// `gemma4-assistant`), and the 8 embedding-only encoder architectures (`nomic-bert`,
 /// `nomic-bert-moe`, `modern-bert`, `jina-bert-v2`, `jina-bert-v3`, `gemma-embedding`,
 /// `gemma-embedding2`, `llama-embed`) run on CPU and Vulkan and are refused on Metal and EP).
@@ -75,9 +75,9 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch={arch} on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
-    if c.zonos3 && be_name != "cpu" {
+    if c.zonos3 && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            "arch={} on the {be_name} backend is not yet implemented (CPU and Vulkan only)",
             crate::arch::ZONOS3
         ));
     }
@@ -1283,18 +1283,19 @@ mod tests {
     }
 
     #[test]
-    fn zonos3_allows_cpu_and_refuses_non_cpu() {
+    fn zonos3_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
         let cfg = Config {
             zonos3: true,
             ..Config::default()
         };
         assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        for be in ["vulkan", "metal", "expert_parallel"] {
+        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
+        for be in ["metal", "expert_parallel"] {
             let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("non-CPU backend must refuse zonos3")
+                .expect_err("metal/EP backend must refuse zonos3")
                 .to_string();
             assert!(
-                err.contains("zonos3") && err.contains("CPU only") && err.contains(be),
+                err.contains("zonos3") && err.contains("CPU and Vulkan only") && err.contains(be),
                 "zonos3 on {be}: {err}"
             );
         }

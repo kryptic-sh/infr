@@ -267,14 +267,17 @@ fn moe_softmax_groups_parity() {
     moe_routing_parity("softmax+groups", MoeGating::Softmax, &lead, None, (2, 1), 2);
 }
 
-/// `MoeGating::SoftmaxWeight` (zonos3): top-k selection ranks raw unbiased logits + `exp_probs_b`,
-/// then weights are softmax over ONLY the `n_used` selected unbiased logits (with `norm_w = false`).
-/// Bias +2.0 on experts 2 and 3 makes selection pick {2, 3} (while unbiased logits pick {0, 1}),
-/// and weights come from `softmax([0.8, 0.6])`, not `softmax([2.8, 2.6, ...])` or all 4 logits.
-#[test]
-fn moe_softmax_weight_bias_parity() {
+/// Shared helper for `MoeGating::SoftmaxWeight` parity (CPU vs host reference, and optional
+/// Vulkan vs CPU), with or without `exp_probs_b` and with configurable `scale`.
+fn run_moe_softmax_weight_case(
+    name: &str,
+    lead: &[f32],
+    bias: Option<&[f32]>,
+    scale: f32,
+    vk: Option<&infr_vulkan::VulkanBackend>,
+) {
     let cpu = infr_cpu::CpuBackend::new();
-    let (ne, n_expert, n_used, n_ff_exp) = (32usize, 4usize, 2usize, 32usize);
+    let (ne, n_expert, n_used, n_ff_exp) = (32usize, lead.len(), 2usize, 32usize);
     let mut g = Graph::new();
     let x = g.input(f32d(ne));
     let router_x = g.input(f32d(ne));
@@ -282,7 +285,7 @@ fn moe_softmax_weight_bias_parity() {
     let gate_exps = g.weight(f32d(n_expert * n_ff_exp * ne));
     let up_exps = g.weight(f32d(n_expert * n_ff_exp * ne));
     let down_exps = g.weight(f32d(n_expert * ne * n_ff_exp));
-    let exp_probs_b = g.weight(f32d(n_expert));
+    let exp_probs_b = bias.map(|_| g.weight(f32d(n_expert)));
     let dst = g.output(f32d(ne));
     g.push(Op::MoeFfn {
         x,
@@ -300,13 +303,13 @@ fn moe_softmax_weight_bias_parity() {
         n_expert: n_expert as u32,
         n_used: n_used as u32,
         n_ff_exp: n_ff_exp as u32,
-        scale: 1.0,
+        scale,
         act: Activation::Silu,
         gating: MoeGating::SoftmaxWeight,
         norm_w: false,
         weight_before: false,
         ep_band: None,
-        exp_probs_b: Some(exp_probs_b),
+        exp_probs_b,
         router_b: None,
         gate_exps_b: None,
         up_exps_b: None,
@@ -316,11 +319,6 @@ fn moe_softmax_weight_bias_parity() {
         swiglu_clamp: None,
         expert_ids: None,
     });
-    let lead = [1.8f32, 1.4, 0.8, 0.6];
-    let bias = [0.0f32, 0.0, 2.0, 2.0];
-    let biased: Vec<f32> = lead.iter().zip(&bias).map(|(a, b)| a + b).collect();
-    assert_eq!(select_experts(biased, 0, 0, 2), [2, 3]);
-    assert_eq!(select_experts(lead.to_vec(), 0, 0, 2), [0, 1]);
 
     let xi = [1.0f32; 32];
     let ri: Vec<f32> = (0..n_expert * ne)
@@ -330,13 +328,15 @@ fn moe_softmax_weight_bias_parity() {
     let ui = synth(n_expert * n_ff_exp * ne, 32);
     let di = synth(n_expert * ne * n_ff_exp, 33);
     let ins = [(x, &xi[..]), (router_x, &xi[..])];
-    let ws = [
+    let mut ws = vec![
         (router, &ri[..]),
         (gate_exps, &gi[..]),
         (up_exps, &ui[..]),
         (down_exps, &di[..]),
-        (exp_probs_b, &bias[..]),
     ];
+    if let (Some(id), Some(b)) = (exp_probs_b, bias) {
+        ws.push((id, b));
+    }
     let c = run(&cpu, &g, &ins, &ws, dst, ne);
     let reference = moe_ref(
         &xi,
@@ -348,47 +348,93 @@ fn moe_softmax_weight_bias_parity() {
         n_expert,
         n_used,
         n_ff_exp,
-        1.0,
+        scale,
         MoeGating::SoftmaxWeight,
-        Some(&bias),
+        bias,
         0,
         0,
     );
     let e = maxerr(&c, &reference);
-    println!("MoeFfn(softmax-weight+bias) cpu-vs-ref max_err={e:e}");
+    println!("MoeFfn({name}) cpu-vs-ref max_err={e:e}");
     assert!(
         e < 1e-4,
-        "MoeFfn softmax-weight diverges from reference: max_err={e:e}"
+        "MoeFfn {name} diverges from reference: max_err={e:e}"
     );
-    if let Some(vk) = gpu() {
-        let plan = vk.compile(&g).expect("compile");
-        let mut keep = Vec::new();
-        for (id, d) in ins {
-            let buf = vk
-                .alloc(d.len() * 4, BufferUsage::Activations)
-                .expect("alloc in");
-            vk.upload(buf.as_ref(), bytemuck::cast_slice(d)).unwrap();
-            keep.push((id, buf));
-        }
-        for (id, d) in ws {
-            let buf = vk
-                .alloc(d.len() * 4, BufferUsage::Weights)
-                .expect("alloc w");
-            vk.upload(buf.as_ref(), bytemuck::cast_slice(d)).unwrap();
-            keep.push((id, buf));
-        }
-        let obuf = vk.alloc(ne * 4, BufferUsage::Readback).expect("alloc out");
-        let mut b = Bindings::new();
-        for (id, buf) in &keep {
-            b.bind(*id, buf.as_ref());
-        }
-        b.bind(dst, obuf.as_ref());
-        let err = vk
-            .execute(plan.as_ref(), &b)
-            .expect_err("Vulkan must refuse MoeGating::SoftmaxWeight")
-            .to_string();
-        assert!(err.contains("SoftmaxWeight"), "{err}");
+    if let Some(vk) = vk {
+        let v = run(vk, &g, &ins, &ws, dst, ne);
+        let e = maxerr(&c, &v);
+        println!("MoeFfn({name}) cpu-vs-vulkan max_err={e:e}");
+        assert!(e < 1e-3, "MoeFfn {name} diverges on Vulkan: max_err={e:e}");
     }
+}
+
+/// `MoeGating::SoftmaxWeight` (zonos3): top-k selection ranks raw unbiased logits + `exp_probs_b`,
+/// then weights are softmax over ONLY the `n_used` selected unbiased logits (with `norm_w = false`).
+/// Bias +2.0 on experts 2 and 3 makes selection pick {2, 3} (while unbiased logits pick {0, 1}),
+/// and weights come from `softmax([0.8, 0.6])`, not `softmax([2.8, 2.6, ...])` or all 4 logits.
+#[test]
+fn moe_softmax_weight_bias_parity() {
+    let lead = [1.8f32, 1.4, 0.8, 0.6];
+    let bias = [0.0f32, 0.0, 2.0, 2.0];
+    let biased: Vec<f32> = lead.iter().zip(&bias).map(|(a, b)| a + b).collect();
+    assert_eq!(select_experts(biased, 0, 0, 2), [2, 3]);
+    assert_eq!(select_experts(lead.to_vec(), 0, 0, 2), [0, 1]);
+    let vk = gpu();
+    run_moe_softmax_weight_case("softmax-weight+bias", &lead, Some(&bias), 1.0, vk.as_ref());
+    run_moe_softmax_weight_case("softmax-weight-unbiased", &lead, None, 1.5, vk.as_ref());
+}
+
+/// Vulkan GPU parity for `MoeGating::SoftmaxWeight` (`Op::MoeFfn` with and without `exp_probs_b`,
+/// plus `Op::MoeRoute`), verifying exact expert selection and top-k-only softmax weights on GPU.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn moe_softmax_weight_vulkan_parity() {
+    let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let lead = [1.8f32, 1.4, 0.8, 0.6];
+    let bias = [0.0f32, 0.0, 2.0, 2.0];
+    run_moe_softmax_weight_case("softmax-weight+bias", &lead, Some(&bias), 1.0, Some(&vk));
+    run_moe_softmax_weight_case("softmax-weight-unbiased", &lead, None, 1.5, Some(&vk));
+
+    // Also verify `Op::MoeRoute` with `MoeGating::SoftmaxWeight` selects the exact same expert ids.
+    let cpu = infr_cpu::CpuBackend::new();
+    let (ne, n_expert, n_used) = (32usize, lead.len(), 2usize);
+    let mut g = Graph::new();
+    let rx = g.input(f32d(ne));
+    let router = g.weight(f32d(n_expert * ne));
+    let exp_probs_b = g.weight(f32d(n_expert));
+    let dst_ids = g.output(TensorDesc::new(vec![1, n_used], DType::I32));
+    g.push(Op::MoeRoute {
+        router_x: rx,
+        router,
+        exp_probs_b: Some(exp_probs_b),
+        router_b: None,
+        dst_ids,
+        dst_scores: None,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        gating: MoeGating::SoftmaxWeight,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+    });
+    let xi = [1.0f32; 32];
+    let ri: Vec<f32> = (0..n_expert * ne)
+        .map(|i| if i % ne == 0 { lead[i / ne] } else { 0.0 })
+        .collect();
+    let ins = [(rx, &xi[..])];
+    let ws = [(router, &ri[..]), (exp_probs_b, &bias[..])];
+    let c_ids: Vec<u32> = run(&cpu, &g, &ins, &ws, dst_ids, n_used)
+        .into_iter()
+        .map(f32::to_bits)
+        .collect();
+    let v_ids: Vec<u32> = run(&vk, &g, &ins, &ws, dst_ids, n_used)
+        .into_iter()
+        .map(f32::to_bits)
+        .collect();
+    assert_eq!(c_ids, vec![2, 3], "CPU MoeRoute(SoftmaxWeight) ids");
+    assert_eq!(v_ids, c_ids, "Vulkan MoeRoute(SoftmaxWeight) ids");
 }
 
 /// `Op::MoeFfn` with DeepSeek V4 gating — `MoeGating::SqrtSoftplus` (`sqrt(softplus(logit))`,

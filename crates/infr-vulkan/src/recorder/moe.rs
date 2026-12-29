@@ -12,9 +12,10 @@ impl<'a> Recorder<'a> {
 
     /// GPU MoE router top-k for `n_tokens` tokens (one workgroup per token): top-`n_used` over each
     /// token's `logits[n_expert]` → selected expert `ids` + `wts` (per token, `n_used` each), all in
-    /// VRAM (no host round-trip). `scale` = routing scale. `gating` (0 = softmax, 1 = sigmoid) and
-    /// `norm_w` (renormalize the selected weights to sum to 1) select the weighting formula —
-    /// qwen3moe/qwen35moe/diffusion-gemma pass (softmax, true); llama4 passes (sigmoid, false).
+    /// VRAM (no host round-trip). `scale` = routing scale. `gating` (0 = softmax, 1 = sigmoid,
+    /// 2 = sqrt(softplus), 3 = softmax_weight) and `norm_w` (renormalize the selected weights to
+    /// sum to 1) select the weighting formula — qwen3moe/qwen35moe/diffusion-gemma pass
+    /// (softmax, true); llama4 passes (sigmoid, false); zonos3 passes (softmax_weight, false).
     /// Bound-buffer order matters: `dispatch` treats the last `n_out` buffers as writes, so the two
     /// WRITTEN buffers (`ids`, `wts`) must occupy the trailing slots for the hazard tracker to see
     /// the `ids` write; `bias` is read-only.

@@ -596,7 +596,7 @@ pub const POCKETTTS: &str = "pockettts";
 /// `output_res_score`), leading dense SiLU blocks (`leading_dense_block_count`) + LatentMoE
 /// (`ffn_latent_down`, `ffn_latent_up`, `exp_probs_b.bias`, weightless RMSNorm router input,
 /// `SoftmaxWeight` top-k-then-softmax gating), and `output` tied to `token_embd.weight`. Runs on
-/// CPU only. `llama.cpp: src/models/zonos3.cpp`.
+/// CPU and Vulkan (Metal and EP refused). `llama.cpp: src/models/zonos3.cpp`.
 pub const ZONOS3: &str = "zonos3";
 /// Kokoro (`kokoro`): PL-BERT / ALBERT phoneme encoder backbone for Kokoro TTS with bottleneck
 /// token/position embeddings (`position_embd.weight` width `n_embd_tok <= n_embd`,

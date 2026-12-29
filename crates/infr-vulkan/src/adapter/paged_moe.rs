@@ -138,11 +138,7 @@ pub(super) fn execute_paged_moe<'a>(
         infr_core::graph::MoeGating::Softmax => 0u32,
         infr_core::graph::MoeGating::Sigmoid => 1u32,
         infr_core::graph::MoeGating::SqrtSoftplus => 2u32,
-        infr_core::graph::MoeGating::SoftmaxWeight => {
-            return Err(be(
-                "vulkan adapter: paged MoeFfn MoeGating::SoftmaxWeight is not yet implemented",
-            ));
-        }
+        infr_core::graph::MoeGating::SoftmaxWeight => 3u32,
     };
     let (ne, n_expert, n_used, nff) = (
         *ne as usize,

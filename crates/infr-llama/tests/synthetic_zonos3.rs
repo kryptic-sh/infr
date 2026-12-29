@@ -1,7 +1,7 @@
-//! Synthetic-GGUF CPU parity, tensor-shape validation, and non-CPU refusal tests for `zonos3`:
-//! hybrid gated-DeltaNet + NORM-RoPE GQA attention (`attn_q_norm`, `attn_gate`), cross-layer
-//! residual attention (`attn_res_*`), leading dense SiLU blocks + LatentMoE with `SoftmaxWeight`
-//! gating, and weight-tied `token_embd.weight` output head.
+//! Synthetic-GGUF CPU/Vulkan parity, tensor-shape validation, and Metal/EP refusal tests for
+//! `zonos3`: hybrid gated-DeltaNet + NORM-RoPE GQA attention (`attn_q_norm`, `attn_gate`),
+//! cross-layer residual attention (`attn_res_*`), leading dense SiLU blocks + LatentMoE with
+//! `SoftmaxWeight` gating, and weight-tied `token_embd.weight` output head.
 
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
@@ -287,17 +287,25 @@ fn zonos3_model(
     SyntheticModel { meta, tensors }
 }
 
-fn kv_config() -> infr_llama::EngineConfig {
+fn kv_config_with(dt: DType) -> infr_llama::EngineConfig {
     let mut cfg = infr_testkit::env_device_config();
-    cfg.kv.type_k = Some(DType::F32);
+    cfg.kv.type_k = Some(dt);
     cfg.kv.type_k_specified = true;
-    cfg.kv.type_v = Some(DType::F32);
+    cfg.kv.type_v = Some(dt);
     cfg.kv.type_v_specified = true;
     cfg
 }
 
+fn kv_config() -> infr_llama::EngineConfig {
+    kv_config_with(DType::F32)
+}
+
+fn load_with_kv(tmp: &TempGguf, dt: DType) -> anyhow::Result<infr_llama::SeamModel> {
+    infr_llama::SeamModel::load_with(tmp.path(), None, Arc::new(kv_config_with(dt)))
+}
+
 fn load_cpu(tmp: &TempGguf) -> anyhow::Result<infr_llama::SeamModel> {
-    infr_llama::SeamModel::load_with(tmp.path(), None, Arc::new(kv_config()))
+    load_with_kv(tmp, DType::F32)
 }
 
 fn cpu_logits(tag: &str, model: &SyntheticModel, prompt: &[u32]) -> Vec<f32> {
@@ -486,7 +494,7 @@ fn synthetic_zonos3_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_zonos3_bad_tensor_shapes_and_non_cpu_backends_are_refused() {
+fn synthetic_zonos3_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
     let mut bad = zonos3_model(&[true, false, true, false], false, false, DType::F32);
     let target = "blk.1.attn_q_norm.weight";
     let t = bad
@@ -507,10 +515,160 @@ fn synthetic_zonos3_bad_tensor_shapes_and_non_cpu_backends_are_refused() {
     let g = infr_gguf::Gguf::open(tmp_good.path()).expect("open gguf");
     let cfg = infr_llama::Config::from_gguf(&g).expect("parse config");
     assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-    for be in ["vulkan", "metal", "expert_parallel"] {
+    assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
+    for be in ["metal", "expert_parallel"] {
         let err = refuse_unimplemented_arch_on(&cfg, be)
-            .expect_err("non-CPU backend must refuse")
+            .expect_err("Metal/EP backend must refuse")
             .to_string();
         assert!(err.contains("zonos3") && err.contains(be), "{be}: {err}");
+    }
+
+    let seam = load_cpu(&tmp_good).expect("load zonos3");
+    let metal_err = seam
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Metal,
+            |_| {},
+            SHORT_PROMPT,
+            0,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, _| 0,
+        )
+        .expect_err("Metal must refuse zonos3")
+        .to_string();
+    assert!(
+        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
+        "zonos3 metal: {metal_err}"
+    );
+    let ep_err = seam
+        .generate_ep_ids(&[0, 1], SHORT_PROMPT, 1, |_| {})
+        .expect_err("expert_parallel must refuse zonos3")
+        .to_string();
+    assert!(
+        ep_err.contains("zonos3") && ep_err.contains("not yet implemented"),
+        "zonos3 ep: {ep_err}"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn synthetic_zonos3_vulkan_matches_cpu() {
+    let Some(_vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops = infr_testkit::env_config().prof.ops;
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [14, 29, 7, 52];
+
+    for (tag, is_recr, explicit_recr, fused_qkv, expert_dtype, bound, is_quant) in [
+        (
+            "zonos3-interval-f32",
+            [true, false, true, false],
+            false,
+            false,
+            DType::F32,
+            1.5e-2f32,
+            false,
+        ),
+        (
+            "zonos3-explicit-fused-f32",
+            [false, true, true, false],
+            true,
+            true,
+            DType::F32,
+            1.5e-2f32,
+            false,
+        ),
+        (
+            "zonos3-interval-q8",
+            [true, false, true, false],
+            false,
+            false,
+            DType::Q8_0,
+            3.0e-2f32,
+            true,
+        ),
+    ] {
+        let model = zonos3_model(&is_recr, explicit_recr, fused_qkv, expert_dtype);
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load_with_kv(&tmp, DType::F16).expect("zonos3 model loads");
+        if !is_quant {
+            for prompt in [SHORT_PROMPT, LONG_PROMPT] {
+                let cpu_p = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let vk_p = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&cpu_p, &vk_p);
+                println!(
+                    "{tag} prefill ({} tok): max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "{tag} prefill ({} tok) diverges on Vulkan: {err:e} (bound {bound:e})",
+                    prompt.len()
+                );
+            }
+        }
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                    if is_quant {
+                        c.kernels.vulkan.tune.pin("mmv_mrow.enabled", "false");
+                        c.kernels.vulkan.tune.pin("gemm.mmq", "false");
+                        c.kernels.vulkan.tune.pin("moe.int8_experts", "false");
+                    }
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
+            assert!(
+                rel < bound,
+                "{tag} prefill+{}-decode rel diff on Vulkan: {rel:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
     }
 }

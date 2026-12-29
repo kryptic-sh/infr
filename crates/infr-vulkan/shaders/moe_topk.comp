@@ -4,8 +4,11 @@
 // logit, weight by gating function, optional renorm over the selected set, × routing scale) so an
 // on-GPU router can drive the expert matmuls with no host round-trip.
 //
-// `gating` (0 = softmax, 1 = sigmoid, 2 = sqrt(softplus)) and `norm_w` (renormalize the selected
-// weights to sum to 1) are independent push-constant flags.
+// `gating` (0 = softmax, 1 = sigmoid, 2 = sqrt(softplus), 3 = softmax_weight) and `norm_w`
+// (renormalize the selected weights to sum to 1) are independent push-constant flags.
+// `gating == 3` (`MoeGating::SoftmaxWeight`, zonos3): top-k selection ranks raw unbiased logits
+// (+ `exp_probs_b` when `has_bias != 0`), then weights are softmax over ONLY the `n_used`
+// selected unbiased logits, multiplied by `scale` (regardless of `norm_w`).
 //
 // DeepSeek V2+ extensions:
 //   * `has_bias` — router bias (exp_probs_b) is added to the GATED selection probs (`probs +
@@ -39,7 +42,7 @@ layout(push_constant) uniform PC {
     uint n_expert;
     uint n_used;
     float scale;
-    uint gating;          // 0 = softmax, 1 = sigmoid, 2 = sqrt(softplus)
+    uint gating;          // 0 = softmax, 1 = sigmoid, 2 = sqrt(softplus), 3 = softmax_weight
     uint norm_w;          // 1 = renormalize the selected weights to sum to 1 before scaling
     uint has_bias;        // 1 when exp_probs_b buffer is bound (DeepSeek V3+)
     uint n_expert_groups; // > 1 for group-limited routing (DeepSeek V3+)
@@ -107,7 +110,7 @@ shared float ssm_sum;
 // tests) covers this function's shift; the un-renormalized branch's own shift is untested for the
 // reason stated there.
 float score_of(float logit, float mx) {
-    if (pc.gating == 0u) {
+    if (pc.gating == 0u || pc.gating == 3u) {
         return exp(logit - mx);
     } else if (pc.gating == 1u) {
         return 1.0 / (1.0 + exp(-logit));
@@ -143,9 +146,12 @@ float sel_score(float logit) {
         return sel_by_prob() ? exp(logit - ssm_max) / ssm_sum : logit;
     } else if (pc.gating == 1u) {
         return 1.0 / (1.0 + exp(-logit));
-    } else {
+    } else if (pc.gating == 2u) {
         float xx = (logit > 20.0) ? logit : log(1.0 + exp(logit));
         return sqrt(max(xx, 0.0));
+    } else {
+        // gating == 3: SoftmaxWeight — rank raw unbiased logits (+ exp_probs_b).
+        return logit;
     }
 }
 
@@ -334,7 +340,7 @@ void weights_of(uint t, uint lbase, uint obase) {
             float vl = slog[ssel[k]];
             if (vl > mx) { mx = vl; }
         }
-        if (pc.norm_w != 0u) {
+        if (pc.norm_w != 0u || pc.gating == 3u) {
             float wsum_sel = 0.0;
             for (uint k = 0u; k < pc.n_used; k++) {
                 wsum_sel += score_of(slog[ssel[k]], mx);

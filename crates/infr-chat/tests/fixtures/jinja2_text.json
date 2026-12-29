@@ -3318,6 +3318,122 @@
    "python": "in=2 out=1"
   },
   {
+   "template": "A\n  {%- generation -%}\n B \n{%- endgeneration -%}\nC",
+   "python": "ABC"
+  },
+  {
+   "template": "A\n  {% generation %}\nB\n  {% endgeneration %}\nC",
+   "python": "A\nB\nC"
+  },
+  {
+   "template": "A\n  {%+ generation +%}\nB\n  {%+ endgeneration +%}\nC",
+   "python": "A\n  \nB\n  \nC"
+  },
+  {
+   "template": "A\n  {%+ generation %}\nB{% endgeneration -%}\n  C",
+   "python": "A\n  BC"
+  },
+  {
+   "template": "{%\n  generation\n%}x{%-\nendgeneration\n-%}\ny",
+   "python": "xy"
+  },
+  {
+   "template": "{% generation %}a{% generation %}b{% endgeneration %}c{% endgeneration %}",
+   "python": "abc"
+  },
+  {
+   "template": "{% generation %}{% with %}{% set x = 1 %}{% endwith %}{{ x }}{% endgeneration %}",
+   "python": ""
+  },
+  {
+   "template": "{% raw %}{% generation %}{%- endgeneration -%}{% endraw %}",
+   "python": "{% generation %}{%- endgeneration -%}"
+  },
+  {
+   "template": "{%- raw -%} {% generation %} {%- endraw %}|{% generation %}x{% endgeneration %}",
+   "python": "{% generation %}|x"
+  },
+  {
+   "template": "{# {% generation %} #}x",
+   "python": "x"
+  },
+  {
+   "template": "{#- {% endgeneration %} -#}y",
+   "python": "y"
+  },
+  {
+   "template": "{{ '{% generation %}' }}",
+   "python": "{% generation %}"
+  },
+  {
+   "template": "{{ \"}}{% generation %}\" }}",
+   "python": "}}{% generation %}"
+  },
+  {
+   "template": "{% set s = \"%}{% endgeneration %}\" %}{{ s }}",
+   "python": "%}{% endgeneration %}"
+  },
+  {
+   "template": "{{ \"{% endgeneration %}\" }}|{{ \"%}{% endgeneration %}\" }}",
+   "python": "{% endgeneration %}|%}{% endgeneration %}"
+  },
+  {
+   "template": "{% set s = 'it\\'s {% generation %}' %}{{ s }}",
+   "python": "it's {% generation %}"
+  },
+  {
+   "template": "{% set d = {'k': '%}'} %}{% generation %}{{ d.k }}{% endgeneration %}",
+   "python": "%}"
+  },
+  {
+   "template": "{{ {'a': {'b': 1}}['a']['b'] ~ '{% generation %}' }}",
+   "python": "1{% generation %}"
+  },
+  {
+   "template": "{% set generation = 1 %}{% if generation %}{{ generation }}{% endif %}",
+   "python": "1"
+  },
+  {
+   "template": "{% for generation in [1, 2] %}{{ generation }}{% endfor %}",
+   "python": "12"
+  },
+  {
+   "template": "{% generation %}x",
+   "python_error": "TemplateSyntaxError: Unexpected end of template. Jinja was looking for the following tags: 'endgeneration'. The innermost block that needs to be closed is 'generation'."
+  },
+  {
+   "template": "{% generation %}a\n\n{% generation %}b",
+   "python_error": "TemplateSyntaxError: Unexpected end of template. Jinja was looking for the following tags: 'endgeneration'. The innermost block that needs to be closed is 'generation'."
+  },
+  {
+   "template": "x{% endgeneration %}",
+   "python_error": "TemplateSyntaxError: Encountered unknown tag 'endgeneration'."
+  },
+  {
+   "template": "{% with %}x{% endgeneration %}",
+   "python_error": "TemplateSyntaxError: Encountered unknown tag 'endgeneration'. Jinja was looking for the following tags: 'endwith'. The innermost block that needs to be closed is 'with'."
+  },
+  {
+   "template": "{% generation %}x{% endwith %}",
+   "python_error": "TemplateSyntaxError: Encountered unknown tag 'endwith'. Jinja was looking for the following tags: 'endgeneration'. The innermost block that needs to be closed is 'generation'."
+  },
+  {
+   "template": "{% generation x %}y{% endgeneration %}",
+   "python_error": "TemplateSyntaxError: expected token 'end of statement block', got 'x'"
+  },
+  {
+   "template": "{% generation x = 1 %}y{% endgeneration %}",
+   "python_error": "TemplateSyntaxError: expected token 'end of statement block', got 'x'"
+  },
+  {
+   "template": "{% generation %}y{% endgeneration x %}",
+   "python_error": "TemplateSyntaxError: expected token 'end of statement block', got 'x'"
+  },
+  {
+   "template": "{% generation %}{% if true %}y{% endgeneration %}{% endif %}",
+   "python_error": "TemplateSyntaxError: Encountered unknown tag 'endgeneration'. You probably made a nesting mistake. Jinja is expecting this tag, but currently looking for 'elif' or 'else' or 'endif'. The innermost block that needs to be closed is 'if'."
+  },
+  {
    "template": "{% set ns = namespace(x=[]) %}{% for i in range(200) %}{% set ns.x = [ns.x] %}{% endfor %}{{ ns.x | string | length }}",
    "python": "402"
   },

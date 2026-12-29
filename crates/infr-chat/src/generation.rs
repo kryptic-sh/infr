@@ -247,101 +247,11 @@ mod tests {
         })
     }
 
-    /// Each template beside what Python Jinja2 3.1.6 printed for it in transformers' environment
-    /// (the oracle `tests/fixtures/jinja2_text.py` builds), with no variables.
-    #[test]
-    fn generation_renders_as_python_renders_it() {
-        let cases = [
-            // The body's `set` stays inside it, as in a `with` block.
-            (
-                "{% set x = 1 %}{% generation %}{% set x = 2 %}in={{ x }}{% endgeneration %} out={{ x }}",
-                "in=2 out=1",
-            ),
-            // Whitespace control on either tag, and trim_blocks / lstrip_blocks around them.
-            (
-                "A\n  {%- generation -%}\n B \n{%- endgeneration -%}\nC",
-                "ABC",
-            ),
-            (
-                "A\n  {% generation %}\nB\n  {% endgeneration %}\nC",
-                "A\nB\nC",
-            ),
-            (
-                "A\n  {%+ generation +%}\nB\n  {%+ endgeneration +%}\nC",
-                "A\n  \nB\n  \nC",
-            ),
-            (
-                "A\n  {%+ generation %}\nB{% endgeneration -%}\n  C",
-                "A\n  BC",
-            ),
-            // A tag split across lines.
-            ("{%\n  generation\n%}x{%-\nendgeneration\n-%}\ny", "xy"),
-            // Nested.
-            (
-                "{% generation %}a{% generation %}b{% endgeneration %}c{% endgeneration %}",
-                "abc",
-            ),
-            (
-                "{% generation %}{% with %}{% set x = 1 %}{% endwith %}{{ x }}{% endgeneration %}",
-                "",
-            ),
-            // Text that only looks like the tag: raw blocks, comments, string literals.
-            (
-                "{% raw %}{% generation %}{%- endgeneration -%}{% endraw %}",
-                "{% generation %}{%- endgeneration -%}",
-            ),
-            (
-                "{%- raw -%} {% generation %} {%- endraw %}|{% generation %}x{% endgeneration %}",
-                "{% generation %}|x",
-            ),
-            ("{# {% generation %} #}x", "x"),
-            ("{#- {% endgeneration %} -#}y", "y"),
-            ("{{ '{% generation %}' }}", "{% generation %}"),
-            (r#"{{ "}}{% generation %}" }}"#, "}}{% generation %}"),
-            (
-                r#"{% set s = "%}{% endgeneration %}" %}{{ s }}"#,
-                "%}{% endgeneration %}",
-            ),
-            (
-                r#"{{ "{% endgeneration %}" }}|{{ "%}{% endgeneration %}" }}"#,
-                "{% endgeneration %}|%}{% endgeneration %}",
-            ),
-            (
-                r"{% set s = 'it\'s {% generation %}' %}{{ s }}",
-                "it's {% generation %}",
-            ),
-            (
-                "{% set d = {'k': '%}'} %}{% generation %}{{ d.k }}{% endgeneration %}",
-                "%}",
-            ),
-            // A `}}` inside a dict literal does not end the expression.
-            (
-                "{{ {'a': {'b': 1}}['a']['b'] ~ '{% generation %}' }}",
-                "1{% generation %}",
-            ),
-            // `generation` as an ordinary name.
-            (
-                "{% set generation = 1 %}{% if generation %}{{ generation }}{% endif %}",
-                "1",
-            ),
-            (
-                "{% for generation in [1, 2] %}{{ generation }}{% endfor %}",
-                "12",
-            ),
-        ];
-        let wrong: Vec<String> = cases
-            .iter()
-            .filter_map(|&(src, want)| {
-                let got = render(src);
-                (got.as_deref().ok() != Some(want))
-                    .then(|| format!("{src:?}: got {got:?}, want {want:?}"))
-            })
-            .collect();
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    }
-
     /// Every template Python refuses for a misused tag is refused here too: unclosed, closing
-    /// nothing, crossed with a `with` or an `if`, or given arguments.
+    /// nothing, crossed with a `with` or an `if`, or given arguments. (Valid `{% generation %}`
+    /// renders and these refusal cases are also checked against the Jinja2 oracle in
+    /// `tests/fixtures/jinja2_text.json` via `tests/jinja2_text.rs`; this test additionally checks
+    /// that infr returns `SyntaxError`.)
     #[test]
     fn misused_generation_is_refused_as_python_refuses_it() {
         for src in [

@@ -15,6 +15,3 @@ The known limits are in `docs/server.md`, "Chat templates"; each is pinned in
   another prompt. Read in the code, not rendered.
 - A tool call's `arguments` string that is not JSON stays a string in infr;
   llama.cpp refuses it for templates that take an object.
-- The expected strings in `generation.rs`'s tests were checked once against
-  Jinja2 by hand. Moving them into the `jinja2_text.json` fixture would keep
-  them checked.

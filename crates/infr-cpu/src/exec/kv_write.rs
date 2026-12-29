@@ -140,8 +140,14 @@ impl CpuBackend {
             let n = nr * rs;
             match g.desc(cache).dtype {
                 DType::F16 => {
-                    let df: &mut [u16] = bytemuck::cast_slice_mut(&mut d);
-                    dots.f16_from_f32(&mut df[base..base + n], &s[..n]);
+                    let dst = &mut d[base * 2..(base + n) * 2];
+                    if let Ok(df) = bytemuck::try_cast_slice_mut::<u8, u16>(dst) {
+                        dots.f16_from_f32(df, &s[..n]);
+                    } else {
+                        let mut tmp = vec![0u16; n];
+                        dots.f16_from_f32(&mut tmp, &s[..n]);
+                        dst.copy_from_slice(bytemuck::cast_slice(&tmp));
+                    }
                 }
                 DType::Q8_0 => {
                     // `base`/`n` are element counts and rows are 32-aligned (the runner
@@ -154,9 +160,15 @@ impl CpuBackend {
                     );
                 }
                 DType::Bf16 => {
-                    let df: &mut [u16] = bytemuck::cast_slice_mut(&mut d);
-                    for i in 0..n {
-                        df[base + i] = half::bf16::from_f32(s[i]).to_bits();
+                    let dst = &mut d[base * 2..(base + n) * 2];
+                    if let Ok(df) = bytemuck::try_cast_slice_mut::<u8, u16>(dst) {
+                        for (o, &v) in df.iter_mut().zip(&s[..n]) {
+                            *o = half::bf16::from_f32(v).to_bits();
+                        }
+                    } else {
+                        for (o, &v) in dst.as_chunks_mut::<2>().0.iter_mut().zip(&s[..n]) {
+                            *o = half::bf16::from_f32(v).to_le_bytes();
+                        }
                     }
                 }
                 dt @ (DType::Turbo2 | DType::Turbo3 | DType::Turbo4) => {
@@ -187,8 +199,12 @@ impl CpuBackend {
                     crate::kvquant::quantize_row(dt, &s[..n], &mut d[off..off + n / qk * bb]);
                 }
                 _ => {
-                    let df: &mut [f32] = bytemuck::cast_slice_mut(&mut d);
-                    df[base..base + n].copy_from_slice(&s[..n]);
+                    let dst = &mut d[base * 4..(base + n) * 4];
+                    if let Ok(df) = bytemuck::try_cast_slice_mut::<u8, f32>(dst) {
+                        df.copy_from_slice(&s[..n]);
+                    } else {
+                        dst.copy_from_slice(bytemuck::cast_slice(&s[..n]));
+                    }
                 }
             }
         }

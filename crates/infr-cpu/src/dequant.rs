@@ -65,10 +65,18 @@ pub fn f32_row(row: &[u8]) -> std::borrow::Cow<'_, [f32]> {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_cache_prefix(b: &[u8], dtype: DType, need: usize) -> Vec<f32> {
     match dtype {
-        DType::F16 => bytemuck::cast_slice::<u8, u16>(b)[..need]
-            .iter()
-            .map(|&x| half::f16::from_bits(x).to_f32())
-            .collect(),
+        DType::F16 => match bytemuck::try_cast_slice::<u8, u16>(&b[..need * 2]) {
+            Ok(xs) => xs
+                .iter()
+                .map(|&x| half::f16::from_bits(x).to_f32())
+                .collect(),
+            Err(_) => b[..need * 2]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&c| half::f16::from_le_bytes(c).to_f32())
+                .collect(),
+        },
         DType::Q8_0 => crate::dequant_prefix_q8_0(b, need),
         dt @ (DType::Turbo2 | DType::Turbo3 | DType::Turbo4) => {
             crate::turbo::dequant_prefix_orig(dt, b, need)
@@ -77,7 +85,7 @@ pub fn dequant_cache_prefix(b: &[u8], dtype: DType, need: usize) -> Vec<f32> {
             let pb = infr_gguf::nbytes(dtype, need);
             infr_gguf::dequant::dequant_block(dtype, &b[..pb]).expect("cpu backend: KV dequant")
         }
-        _ => bytemuck::cast_slice::<u8, f32>(b)[..need].to_vec(),
+        _ => f32_row(&b[..need * 4]).into_owned(),
     }
 }
 

@@ -30,8 +30,8 @@ struct Attend<'a> {
     dots: Dots,
     /// `[rows, n_head, head_dim]`.
     qs: &'a [f32],
-    ks: attn_kv::KvRows<'a>,
-    vs: attn_kv::KvRows<'a>,
+    ks: &'a attn_kv::KvRows<'a>,
+    vs: &'a attn_kv::KvRows<'a>,
     rows: usize,
     kv_len: usize,
     nh: usize,
@@ -742,11 +742,12 @@ impl CpuBackend {
         let kguard = k_in_place.then(|| cpu_buf(kbuf).read());
         let ks_own =
             (!k_in_place).then(|| self.widen_kv(rc, kbuf, g.desc(k_cache).dtype, need, attn.k));
-        let ks = match (&kguard, &ks_own) {
+        let ks_rows = match (&kguard, &ks_own) {
             (Some(g_), _) => attn_kv::KvRows::in_place(g_, g.desc(k_cache).dtype, need),
-            (None, Some(v)) => attn_kv::KvRows::F32(v),
+            (None, Some(v)) => attn_kv::KvRows::F32(std::borrow::Cow::Borrowed(v)),
             (None, None) => unreachable!("K is read in place or materialized"),
         };
+        let ks = &ks_rows;
         let vguard = (v_in_place && v_cache != k_cache).then(|| cpu_buf(vbuf).read());
         let vs_own = (!v_in_place && v_cache != k_cache)
             .then(|| self.widen_kv(rc, vbuf, g.desc(v_cache).dtype, need, attn.v));
@@ -756,12 +757,13 @@ impl CpuBackend {
                      which the table rounds differently"
             )));
         }
-        let vs = match (&vguard, &vs_own) {
-            (Some(g_), _) => attn_kv::KvRows::in_place(g_, g.desc(v_cache).dtype, need),
-            (None, Some(v)) => attn_kv::KvRows::F32(v),
+        let vs_rows = match (&vguard, &vs_own) {
+            (Some(g_), _) => Some(attn_kv::KvRows::in_place(g_, g.desc(v_cache).dtype, need)),
+            (None, Some(v)) => Some(attn_kv::KvRows::F32(std::borrow::Cow::Borrowed(v))),
             // One cache serves as both sides, read as K is.
-            (None, None) => ks,
+            (None, None) => None,
         };
+        let vs = vs_rows.as_ref().unwrap_or(ks);
         // DeepSeek V4's compressed segment (`None` everywhere else): its first `len`
         // rows, which serve as both its keys and its values, and its optional
         // `[rows, len]` score bias. See `Op::Attention::comp`.
@@ -1106,19 +1108,21 @@ impl CpuBackend {
         let kguard = k_in_place.then(|| cpu_buf(kbuf).read());
         let ks_own =
             (!k_in_place).then(|| self.widen_kv(rc, kbuf, g.desc(k_cache).dtype, need, attn.k));
-        let ks = match (&kguard, &ks_own) {
+        let ks_rows = match (&kguard, &ks_own) {
             (Some(g_), _) => attn_kv::KvRows::in_place(g_, g.desc(k_cache).dtype, need),
-            (None, Some(v)) => attn_kv::KvRows::F32(v),
+            (None, Some(v)) => attn_kv::KvRows::F32(std::borrow::Cow::Borrowed(v)),
             (None, None) => unreachable!("K is read in place or materialized"),
         };
+        let ks = &ks_rows;
         let vguard = (v_in_place && v_cache != k_cache).then(|| cpu_buf(vbuf).read());
         let vs_own = (!v_in_place && v_cache != k_cache)
             .then(|| self.widen_kv(rc, vbuf, g.desc(v_cache).dtype, need, attn.v));
-        let vs = match (&vguard, &vs_own) {
-            (Some(g_), _) => attn_kv::KvRows::in_place(g_, g.desc(v_cache).dtype, need),
-            (None, Some(v)) => attn_kv::KvRows::F32(v),
-            (None, None) => ks,
+        let vs_rows = match (&vguard, &vs_own) {
+            (Some(g_), _) => Some(attn_kv::KvRows::in_place(g_, g.desc(v_cache).dtype, need)),
+            (None, Some(v)) => Some(attn_kv::KvRows::F32(std::borrow::Cow::Borrowed(v))),
+            (None, None) => None,
         };
+        let vs = vs_rows.as_ref().unwrap_or(ks);
         let group = nh / nkv;
         let mut out = rc.for_overwrite(rows * nh * hd);
         out.fill(0.0);

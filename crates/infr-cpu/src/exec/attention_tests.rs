@@ -742,7 +742,10 @@ fn grouped_attention_matches_single_head_attend_bitwise() {
         let (ks, vs) = if use_f16 {
             (attn_kv::KvRows::F16(&k_f16), attn_kv::KvRows::F16(&v_f16))
         } else {
-            (attn_kv::KvRows::F32(&k_f32), attn_kv::KvRows::F32(&v_f32))
+            (
+                attn_kv::KvRows::F32(std::borrow::Cow::Borrowed(&k_f32)),
+                attn_kv::KvRows::F32(std::borrow::Cow::Borrowed(&v_f32)),
+            )
         };
         let sinks: Vec<f32> = (0..nh).map(|h| (h as f32 - 3.0) * 0.15).collect();
         let kbias: Vec<f32> = (0..rows * kv_len)
@@ -779,8 +782,8 @@ fn grouped_attention_matches_single_head_attend_bitwise() {
         let attend = Attend {
             dots,
             qs: &qs,
-            ks,
-            vs,
+            ks: &ks,
+            vs: &vs,
             rows,
             kv_len,
             nh,
@@ -912,4 +915,92 @@ fn attention_workers_write_disjoint_single_head_and_grouped_slices() {
             );
         }
     }
+}
+
+#[test]
+fn attention_reads_misaligned_f32_kv_cache_in_place() {
+    let be = CpuBackend::new();
+    let (rows, kv_len, nh, nkv, hd, pos) = (2usize, 4usize, 4usize, 2usize, 8usize, 2usize);
+    let q: Vec<f32> = (0..rows * nh * hd)
+        .map(|i| ((i * 17 + 3) % 41) as f32 * 0.05 - 0.9)
+        .collect();
+    let k: Vec<f32> = (0..kv_len * nkv * hd)
+        .map(|i| ((i * 23 + 5) % 47) as f32 * 0.05 - 1.0)
+        .collect();
+    let v: Vec<f32> = (0..kv_len * nkv * hd)
+        .map(|i| ((i * 29 + 11) % 53) as f32 * 0.04 - 0.8)
+        .collect();
+
+    let mut g = Graph::new();
+    let qi = g.input(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+    let ki = g.input(TensorDesc::new(vec![kv_len, nkv * hd], DType::F32));
+    let vi = g.input(TensorDesc::new(vec![kv_len, nkv * hd], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+    g.push(Op::Attention {
+        q: qi,
+        k_cache: ki,
+        v_cache: vi,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: AttnMask::Causal,
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let plan = be.compile(&g).expect("compile");
+
+    let qb = be.alloc(q.len() * 4, BufferUsage::Activations).unwrap();
+    be.upload(qb.as_ref(), bytemuck::cast_slice(&q)).unwrap();
+    let kb_aligned = be.alloc(k.len() * 4, BufferUsage::Activations).unwrap();
+    be.upload(kb_aligned.as_ref(), bytemuck::cast_slice(&k))
+        .unwrap();
+    let vb_aligned = be.alloc(v.len() * 4, BufferUsage::Activations).unwrap();
+    be.upload(vb_aligned.as_ref(), bytemuck::cast_slice(&v))
+        .unwrap();
+    let ob = be.alloc(rows * nh * hd * 4, BufferUsage::Readback).unwrap();
+
+    let mut b_aligned = Bindings::new();
+    b_aligned
+        .bind(qi, qb.as_ref())
+        .bind(ki, kb_aligned.as_ref())
+        .bind(vi, vb_aligned.as_ref())
+        .bind(dst, ob.as_ref());
+    be.execute(plan.as_ref(), &b_aligned).expect("aligned");
+    let mut want = vec![0f32; rows * nh * hd];
+    be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut want))
+        .unwrap();
+
+    let kb_misaligned = CpuBuffer::unaligned_buf(bytemuck::cast_slice(&k));
+    let vb_misaligned = CpuBuffer::unaligned_buf(bytemuck::cast_slice(&v));
+    assert!(!(kb_misaligned.read().as_ptr() as usize).is_multiple_of(4));
+    assert!(!(vb_misaligned.read().as_ptr() as usize).is_multiple_of(4));
+
+    be.kv_sides_in_place
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    let mut b_misaligned = Bindings::new();
+    b_misaligned
+        .bind(qi, qb.as_ref())
+        .bind(ki, &kb_misaligned)
+        .bind(vi, &vb_misaligned)
+        .bind(dst, ob.as_ref());
+    be.execute(plan.as_ref(), &b_misaligned)
+        .expect("misaligned");
+    assert_eq!(
+        be.kv_sides_in_place
+            .load(std::sync::atomic::Ordering::Relaxed),
+        2
+    );
+    let mut got = vec![0f32; rows * nh * hd];
+    be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    assert_eq!(
+        got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        want.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
 }

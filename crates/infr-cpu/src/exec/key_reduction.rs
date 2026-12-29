@@ -90,11 +90,11 @@ impl CpuBackend {
         let n_read = max_hi * hd;
         let kdt = g.desc(k_cache).dtype;
         let wide_keys;
-        let keys = if kdt == DType::F16 {
+        let keys = if kdt == DType::F16
+            && let Ok(u16s) = bytemuck::try_cast_slice::<u8, u16>(&kguard[..n_read * 2])
+        {
             use half::slice::HalfBitsSliceExt;
-            indexer::Keys::F16(
-                bytemuck::cast_slice::<u8, u16>(&kguard)[..n_read].reinterpret_cast(),
-            )
+            indexer::Keys::F16(u16s.reinterpret_cast())
         } else {
             wide_keys = dequant_cache_prefix(&kguard, kdt, n_read);
             indexer::Keys::F32(&wide_keys)
@@ -1364,9 +1364,10 @@ mod tests {
                     .bind(wt, wb.as_ref())
                     .bind(dst, ob.as_ref());
                 be.execute(plan.as_ref(), &bind).unwrap();
-                let mut raw = vec![0u8; rows * top_k * 4];
-                be.download(ob.as_ref(), &mut raw).unwrap();
-                bytemuck::cast_slice::<u8, u32>(&raw).to_vec()
+                let mut out = vec![0u32; rows * top_k];
+                be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut out))
+                    .unwrap();
+                out
             };
 
             let unchunked = run_plain(usize::MAX);
@@ -1452,9 +1453,10 @@ mod tests {
                 .bind(dst2, o2.as_ref());
             be.execute(plan.as_ref(), &bind).unwrap();
             let dl = |buf: &dyn Buffer, n: usize| {
-                let mut raw = vec![0u8; n * 4];
-                be.download(buf, &mut raw).unwrap();
-                bytemuck::cast_slice::<u8, u32>(&raw).to_vec()
+                let mut out = vec![0u32; n];
+                be.download(buf, bytemuck::cast_slice_mut(&mut out))
+                    .unwrap();
+                out
             };
             (
                 dl(o1.as_ref(), rows * top_k),

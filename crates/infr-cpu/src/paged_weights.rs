@@ -100,6 +100,8 @@ impl CpuBackend {
                     )));
                 }
                 CpuStore::Owned(_) | CpuStore::Mapped(_) => {}
+                #[cfg(test)]
+                CpuStore::Unaligned { .. } => {}
             }
         }
         if let Some(store) = waited_on {
@@ -228,6 +230,8 @@ pub fn demote_paged_reads(g: &Graph, bindings: &Bindings, keep: &HashMap<u64, Ve
                     store.demote_experts(*bank, keep.get(&cb.uid).map_or(&[][..], |k| &k[..]))
                 }
                 CpuStore::Owned(_) | CpuStore::Mapped(_) => {}
+                #[cfg(test)]
+                CpuStore::Unaligned { .. } => {}
             }
         }
     }

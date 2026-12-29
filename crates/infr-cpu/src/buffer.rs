@@ -43,6 +43,13 @@ pub enum CpuStore {
         bank: paged::PagedExperts,
         nbytes: usize,
     },
+    /// Test-only read buffer starting at an intentionally unaligned byte offset.
+    #[cfg(test)]
+    Unaligned {
+        bytes: Vec<u8>,
+        start: usize,
+        len: usize,
+    },
 }
 
 /// A uniform read view over any storage (a `MutexGuard` for owned, the slice for mapped, a pin for
@@ -52,6 +59,8 @@ pub enum CpuRead<'a> {
     Mapped(&'a TensorBytes),
     /// Holds the block resident for as long as the view lives.
     Pinned(infr_core::hostpager::Pin<'a>),
+    #[cfg(test)]
+    Unaligned(&'a [u8]),
 }
 
 /// One expert bank as `Op::MoeFfn` reads it: expert `e`'s bytes through [`Bank::expert`].
@@ -82,6 +91,8 @@ impl std::ops::Deref for CpuRead<'_> {
             CpuRead::Owned(g) => g,
             CpuRead::Mapped(t) => t,
             CpuRead::Pinned(p) => p,
+            #[cfg(test)]
+            CpuRead::Unaligned(s) => s,
         }
     }
 }
@@ -119,6 +130,24 @@ impl CpuBuffer {
             store: CpuStore::Mapped(bytes),
         }
     }
+    /// A read-only buffer whose slice starts at an odd byte address (neither 2- nor 4-aligned),
+    /// so tests can exercise unaligned buffer reads deterministically.
+    #[cfg(test)]
+    pub(crate) fn unaligned_buf(src: &[u8]) -> Self {
+        let mut bytes = vec![0u8; src.len() + 4];
+        let start = (1..=2)
+            .find(|&o| !(bytes.as_ptr() as usize + o).is_multiple_of(2))
+            .expect("one of 1..=2 is odd");
+        bytes[start..start + src.len()].copy_from_slice(src);
+        Self {
+            uid: next_buffer_uid(),
+            store: CpuStore::Unaligned {
+                bytes,
+                start,
+                len: src.len(),
+            },
+        }
+    }
     /// Read view of the bytes (zero-copy for mapped weights; mutex guard for owned buffers; a pin
     /// for paged ones).
     ///
@@ -139,6 +168,10 @@ impl CpuBuffer {
                 "cpu backend: an expert bank paged per expert was read whole — only \
                  Op::MoeFfn reads one, through its routed experts' pins"
             ),
+            #[cfg(test)]
+            CpuStore::Unaligned { bytes, start, len } => {
+                CpuRead::Unaligned(&bytes[*start..*start + *len])
+            }
         }
     }
     /// [`Self::read`], or `None` for paged bytes that are not held whole.
@@ -147,6 +180,8 @@ impl CpuBuffer {
             CpuStore::Paged { store, id, .. } => store.try_pin(*id).map(CpuRead::Pinned),
             CpuStore::PagedExperts { .. } => None,
             CpuStore::Owned(_) | CpuStore::Mapped(_) => Some(self.read()),
+            #[cfg(test)]
+            CpuStore::Unaligned { .. } => Some(self.read()),
         }
     }
     /// Whether [`Self::owned`] has storage to hand out.
@@ -160,6 +195,8 @@ impl CpuBuffer {
             CpuStore::Mapped(_) | CpuStore::Paged { .. } | CpuStore::PagedExperts { .. } => {
                 panic!("cpu backend: write to a read-only weight buffer")
             }
+            #[cfg(test)]
+            CpuStore::Unaligned { .. } => panic!("cpu backend: write to a read-only test buffer"),
         }
     }
 }
@@ -171,6 +208,8 @@ impl Buffer for CpuBuffer {
             CpuStore::Owned(m) => lock_bytes(m).len(),
             CpuStore::Mapped(t) => t.len(),
             CpuStore::Paged { nbytes, .. } | CpuStore::PagedExperts { nbytes, .. } => *nbytes,
+            #[cfg(test)]
+            CpuStore::Unaligned { len, .. } => *len,
         }
     }
     fn as_any(&self) -> &dyn Any {

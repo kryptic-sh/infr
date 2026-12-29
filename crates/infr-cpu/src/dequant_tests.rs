@@ -16,10 +16,29 @@ fn misaligned_tensor_bytes_decode() {
     }
     assert_eq!(bytes_to_f32(&buf[start..end], DType::F32), want);
     assert_eq!(&*f32_row(&buf[start..end]), &want[..]);
+    assert_eq!(dequant_cache_prefix(&buf[start..end], DType::F32, 3), want);
     for (i, v) in [7i32, -1, 3].iter().enumerate() {
         buf[start + 4 * i..start + 4 * (i + 1)].copy_from_slice(&v.to_le_bytes());
     }
     assert_eq!(bytes_to_f32(&buf[start..end], DType::I32), [7.0, -1.0, 3.0]);
+
+    let f16_vals: Vec<half::f16> = want.iter().map(|&v| half::f16::from_f32(v)).collect();
+    let mut f16_buf = vec![0u8; f16_vals.len() * 2 + 4];
+    let f16_start = (1..=2)
+        .find(|&o| !(f16_buf.as_ptr() as usize + o).is_multiple_of(2))
+        .unwrap();
+    for (i, v) in f16_vals.iter().enumerate() {
+        f16_buf[f16_start + 2 * i..f16_start + 2 * (i + 1)].copy_from_slice(&v.to_le_bytes());
+    }
+    let f16_want: Vec<f32> = f16_vals.iter().map(|v| v.to_f32()).collect();
+    assert_eq!(
+        dequant_cache_prefix(
+            &f16_buf[f16_start..f16_start + f16_vals.len() * 2],
+            DType::F16,
+            f16_vals.len()
+        ),
+        f16_want
+    );
 }
 
 /// Run `g` with every one of `bound` bound to the backend's smallest buffer, what an empty

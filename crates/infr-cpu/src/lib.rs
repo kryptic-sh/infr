@@ -759,6 +759,8 @@ impl Backend for CpuBackend {
                     return store.streams();
                 }
                 CpuStore::Owned(_) | CpuStore::Mapped(_) => {}
+                #[cfg(test)]
+                CpuStore::Unaligned { .. } => {}
             }
         }
         false

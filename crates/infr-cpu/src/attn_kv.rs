@@ -27,13 +27,25 @@ pub fn kv_prefix_f32(
         // than serially per element on this thread. Widening is exact, so the values are the
         // same either way.
         DType::F16 => {
-            use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
-            let src: &[half::f16] = bytemuck::cast_slice::<u8, u16>(b)[..need].reinterpret_cast();
+            let bytes = &b[..need * 2];
             let mut dst = rc.for_overwrite(need);
-            pool.for_chunks_mut(&mut dst, KV_WIDEN_CHUNK, 1, &|c, piece| {
-                let s0 = c * KV_WIDEN_CHUNK;
-                src[s0..s0 + piece.len()].convert_to_f32_slice(piece);
-            });
+            if let Ok(u16s) = bytemuck::try_cast_slice::<u8, u16>(bytes) {
+                use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
+                let src: &[half::f16] = u16s.reinterpret_cast();
+                pool.for_chunks_mut(&mut dst, KV_WIDEN_CHUNK, 1, &|c, piece| {
+                    let s0 = c * KV_WIDEN_CHUNK;
+                    src[s0..s0 + piece.len()].convert_to_f32_slice(piece);
+                });
+            } else {
+                let pairs = bytes.as_chunks::<2>().0;
+                pool.for_chunks_mut(&mut dst, KV_WIDEN_CHUNK, 1, &|c, piece| {
+                    let s0 = c * KV_WIDEN_CHUNK;
+                    let len = piece.len();
+                    for (o, &pair) in piece.iter_mut().zip(&pairs[s0..s0 + len]) {
+                        *o = half::f16::from_le_bytes(pair).to_f32();
+                    }
+                });
+            }
             dst
         }
         DType::Q8_0 => crate::dequant_prefix_q8_0(b, need),
@@ -48,15 +60,16 @@ pub fn kv_prefix_f32(
             let pb = infr_gguf::nbytes(dt, need);
             infr_gguf::dequant::dequant_block(dt, &b[..pb]).expect("cpu backend: KV dequant")
         }
-        _ => bytemuck::cast_slice::<u8, f32>(b)[..need].to_vec(),
+        _ => crate::dequant::f32_row(&b[..need * 4]).into_owned(),
     }
 }
 
 /// One side (K or V) of an attention's raw KV rows, read by the element offset of a row.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum KvRows<'a> {
-    /// f32 rows: the materialized prefix, or an f32 cache borrowed as it is.
-    F32(&'a [f32]),
+    /// f32 rows: the materialized prefix, or an f32 cache borrowed when 4-aligned (copied when
+    /// the underlying byte buffer is not 4-aligned).
+    F32(std::borrow::Cow<'a, [f32]>),
     /// An f16 cache's little-endian bytes, widened inside the dot and the axpy so the prefix is
     /// never copied out to f32. Widening is exact, so the arithmetic is the f32 rows' bit for bit.
     F16(&'a [u8]),
@@ -68,18 +81,19 @@ impl<'a> KvRows<'a> {
         matches!(dt, DType::F16 | DType::F32)
     }
 
-    /// The first `need` elements of the cache bytes `b`, read in place. `dt` must satisfy
+    /// The first `need` elements of the cache bytes `b`, read in place (with a copy fallback when
+    /// an `F32` cache's byte buffer is not 4-aligned). `dt` must satisfy
     /// [`KvRows::readable_in_place`].
     pub(crate) fn in_place(b: &'a [u8], dt: DType, need: usize) -> Self {
         match dt {
             DType::F16 => Self::F16(&b[..need * 2]),
-            DType::F32 => Self::F32(&bytemuck::cast_slice::<u8, f32>(b)[..need]),
+            DType::F32 => Self::F32(crate::dequant::f32_row(&b[..need * 4])),
             _ => unreachable!("KvRows::in_place: {dt:?} is not read in place"),
         }
     }
 
     /// The f32 rows, for the emulation path, which only ever runs on materialized rows.
-    pub(crate) fn f32(self) -> &'a [f32] {
+    pub(crate) fn f32(&self) -> &[f32] {
         match self {
             Self::F32(v) => v,
             Self::F16(_) => unreachable!("KvRows::f32: the emulation path materializes its rows"),
@@ -89,7 +103,7 @@ impl<'a> KvRows<'a> {
     /// `q` against the `hd`-wide rows starting at each element offset of `at`.
     #[inline(always)]
     pub(crate) fn dot_n<const N: usize>(
-        self,
+        &self,
         dots: Dots,
         q: &[f32],
         at: [usize; N],
@@ -105,7 +119,7 @@ impl<'a> KvRows<'a> {
     /// load (and f16 widening) across all `M` query heads.
     #[inline(always)]
     pub(crate) fn dot_mn<const M: usize, const N: usize>(
-        self,
+        &self,
         dots: Dots,
         qs: [&[f32]; M],
         at: [usize; N],
@@ -119,7 +133,7 @@ impl<'a> KvRows<'a> {
 
     /// `q` against the `hd`-wide row at element offset `at`.
     #[inline(always)]
-    pub(crate) fn dot(self, dots: Dots, q: &[f32], at: usize, hd: usize) -> f32 {
+    pub(crate) fn dot(&self, dots: Dots, q: &[f32], at: usize, hd: usize) -> f32 {
         match self {
             Self::F32(v) => dots.dot(q, &v[at..at + hd]),
             Self::F16(b) => dots.dot_f16_exact(&b[2 * at..2 * (at + hd)], q),
@@ -128,7 +142,7 @@ impl<'a> KvRows<'a> {
 
     /// `o += p * row`, the `hd`-wide row at element offset `at`.
     #[inline(always)]
-    pub(crate) fn axpy(self, dots: Dots, o: &mut [f32], at: usize, hd: usize, p: f32) {
+    pub(crate) fn axpy(&self, dots: Dots, o: &mut [f32], at: usize, hd: usize, p: f32) {
         match self {
             Self::F32(v) => dots.axpy(o, &v[at..at + hd], p),
             Self::F16(b) => dots.axpy_f16(o, &b[2 * at..2 * (at + hd)], p),
@@ -139,7 +153,7 @@ impl<'a> KvRows<'a> {
     /// row at element offset `at` across all `M` accumulators.
     #[inline(always)]
     pub(crate) fn axpy_m<const M: usize>(
-        self,
+        &self,
         dots: Dots,
         os: [&mut [f32]; M],
         at: usize,
@@ -244,20 +258,46 @@ pub fn comp_rows(
     };
     let (slot, rows) = match dt {
         DType::F16 => {
-            use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
-            let src: &[half::f16] =
-                bytemuck::cast_slice::<u8, u16>(b)[..n_rows * row_w].reinterpret_cast();
-            gather(
-                &|j, dst| src[j * row_w..(j + 1) * row_w].convert_to_f32_slice(dst),
-                rc,
-            )
+            let bytes = &b[..n_rows * row_w * 2];
+            if let Ok(u16s) = bytemuck::try_cast_slice::<u8, u16>(bytes) {
+                use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
+                let src: &[half::f16] = u16s.reinterpret_cast();
+                gather(
+                    &|j, dst| src[j * row_w..(j + 1) * row_w].convert_to_f32_slice(dst),
+                    rc,
+                )
+            } else {
+                let row_bytes = row_w * 2;
+                gather(
+                    &|j, dst| {
+                        let src = bytes[j * row_bytes..(j + 1) * row_bytes].as_chunks::<2>().0;
+                        for (o, &c) in dst.iter_mut().zip(src) {
+                            *o = half::f16::from_le_bytes(c).to_f32();
+                        }
+                    },
+                    rc,
+                )
+            }
         }
         DType::F32 => {
-            let src = &bytemuck::cast_slice::<u8, f32>(b)[..n_rows * row_w];
-            gather(
-                &|j, dst| dst.copy_from_slice(&src[j * row_w..(j + 1) * row_w]),
-                rc,
-            )
+            let bytes = &b[..n_rows * row_w * 4];
+            if let Ok(src) = bytemuck::try_cast_slice::<u8, f32>(bytes) {
+                gather(
+                    &|j, dst| dst.copy_from_slice(&src[j * row_w..(j + 1) * row_w]),
+                    rc,
+                )
+            } else {
+                let row_bytes = row_w * 4;
+                gather(
+                    &|j, dst| {
+                        let src = bytes[j * row_bytes..(j + 1) * row_bytes].as_chunks::<4>().0;
+                        for (o, &c) in dst.iter_mut().zip(src) {
+                            *o = f32::from_le_bytes(c);
+                        }
+                    },
+                    rc,
+                )
+            }
         }
         DType::Bf16 => {
             let row_bytes = row_w * 2;
@@ -481,5 +521,53 @@ mod tests {
                 "{dt:?}: empty kept set must have 0 slots"
             );
         }
+    }
+
+    #[test]
+    fn kv_rows_in_place_reads_misaligned_f32_and_f16_bytes() {
+        let pool = SpinPool::new(&CpuCfg::default());
+        let src = [1.5f32, -2.25, 0.75, 4.125, -0.5, 3.0];
+        let mut raw_f32 = vec![0u8; std::mem::size_of_val(&src) + 4];
+        let off4 = (1..=3)
+            .find(|&o| !(raw_f32.as_ptr() as usize + o).is_multiple_of(4))
+            .unwrap();
+        let bytes_f32 = &mut raw_f32[off4..off4 + std::mem::size_of_val(&src)];
+        for (dst, &v) in bytes_f32.as_chunks_mut::<4>().0.iter_mut().zip(&src) {
+            *dst = v.to_le_bytes();
+        }
+        let rows = KvRows::in_place(bytes_f32, DType::F32, src.len());
+        assert_eq!(rows.f32(), &src);
+
+        let mut rc = Recycler::default();
+        assert_eq!(
+            kv_prefix_f32(&pool, &mut rc, bytes_f32, DType::F32, src.len()),
+            src
+        );
+
+        let f16_src: Vec<half::f16> = src.iter().map(|&v| half::f16::from_f32(v)).collect();
+        let mut raw_f16 = vec![0u8; f16_src.len() * 2 + 4];
+        let off2 = (1..=2)
+            .find(|&o| !(raw_f16.as_ptr() as usize + o).is_multiple_of(2))
+            .unwrap();
+        let bytes_f16 = &mut raw_f16[off2..off2 + f16_src.len() * 2];
+        for (dst, &v) in bytes_f16.as_chunks_mut::<2>().0.iter_mut().zip(&f16_src) {
+            *dst = v.to_le_bytes();
+        }
+        let want_f16: Vec<f32> = f16_src.iter().map(|v| v.to_f32()).collect();
+        assert_eq!(
+            kv_prefix_f32(&pool, &mut rc, bytes_f16, DType::F16, f16_src.len()),
+            want_f16
+        );
+
+        let seg = CompSegment {
+            cache: TensorId(0),
+            len: 3,
+            ratio: 1,
+            bias: None,
+        };
+        let comp_f32 = comp_rows(&pool, &mut rc, bytes_f32, DType::F32, 2, None, 1, 2, seg);
+        assert_eq!(comp_f32.rows, src);
+        let comp_f16 = comp_rows(&pool, &mut rc, bytes_f16, DType::F16, 2, None, 1, 2, seg);
+        assert_eq!(comp_f16.rows, want_f16);
     }
 }

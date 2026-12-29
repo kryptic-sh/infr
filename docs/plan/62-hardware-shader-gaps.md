@@ -1,0 +1,177 @@
+# 62 — Hardware-aware GPU shader & dispatch gap closure
+
+**Status:** not started (planned 2026-12-29). Executes **alongside or after**
+[Plan 61](61-gpu-shaders-for-new-models.md) during the GPU wave. While Plan 61
+delivers missing Vulkan shaders for newly landed model architectures, Plan 62
+closes the hardware-tier performance, residency, and dispatch gaps revealed by
+our cross-hardware audit under coding-agent contexts (`16k–64k+`).
+
+## 1. Hardware × Model Residency & Coding-KV (`16k–64k+`) Matrix
+
+| Hardware tier                                              | Resident & streamed/paged envelope                                | Coding-KV (`16k–64k+`) & shape lags (`infr/llama`)                                                                                                                                                                      | Primary root causes                                                                                                                                                         |
+| ---------------------------------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **24 GiB Discrete RDNA3** (`RX 7900 XTX`, RADV & AMDWin)   | Resident 7B–32B dense + resident 20B–35B MoE + paged 48B–120B MoE | `Qwen3.6-35B-A3B` (`hd=256`): `pp512@d32k` `0.321×`, `pp32k@d0` `0.414×`, `tg256@d32k` `0.464×`; `Qwen3-30B-A3B` `tg256@d32k` `0.649×`; `ERNIE F16` `pp512@d0` `0.682×`; Bonsai `Q1_0`/`Q2_0` `pp512@d0` `0.457–0.502×` | `hd == 128` gates in attention routing; resident MoE `small_m_int8_dtype_ok` / `EXPERT_GRID` `live` masks; F16 >16-row fallback; Bonsai `Q1_0`/`Q2_0` prefill tiles         |
+| **16 GiB Discrete RDNA4** (`RX 9060 XT`, RADV & AMDWin)    | Resident 7B–14B dense + streamed 27B dense + paged 20B–48B MoE    | Short turns at depth (`pp4@d32k` `0.294–0.341×`, `pp2@d32k` `0.490–0.530×`); `ERNIE F16` `pp512@d0` `0.350×`                                                                                                            | Unlanded RDNA4 `attn_flash.gqa_fold` / `attn_flash.min_rows` / `attn_mrows.gqa_heads` tuning rows; F16 >16-row fallback; paged MoE `SwigluOai` & `moe.paged_decode_handoff` |
+| **8–16 GiB Discrete Intel Xe1** (`Arc A750` / `A770`, ANV) | Resident 0.6B–14B dense + paged MoE                               | `Q4_K_M`/`Q4_0` `pp512@d0` `0.673–0.718×` (`mmq_lo` + ANV register spills); `pp512@d32k` `0.756–0.779×`                                                                                                                 | `native_gemm_mmq_wide` missing `Q4_0` & other formats; ANV register spills; non-coopmat `deltanet_prep`; inline 4-bit / `Q8_0` KV dequant                                   |
+| **2 GiB Discrete Turing** (`MX550`, NVIDIA)                | Resident 0.6B–2B + heavily streamed/paged >2B                     | `ERNIE F16` `pp16@d4k` `0.503×`, `pp16@d0` `0.554×`; Bonsai `pp16@d4k` `0.689–0.741×`                                                                                                                                   | Float prefill gaps (`FmaWide` threshold, `F16` >16-row band); missing `mmq_wide` & Bonsai prefill tiles; non-coopmat `deltanet_prep`                                        |
+| **UMA iGPUs** (`Raphael` RDNA2, `Xe-LP`, `780M`/`Renoir`)  | Shared-RAM KV cache, low memory bandwidth                         | `Raphael`: `pp16@d4k` `0.476×` (`Qwen3-0.6B`), `0.334×` (`ERNIE F16`); `Xe-LP`: `pp2/4@8k` `0.593–0.667×`                                                                                                               | Per-token full-cache F16 KV dequant prepass & scratch bloat at depth; non-coopmat `deltanet_prep` (`ChunkedSplit`) + `-DQ8` DeltaNet fusion; float prefill crossovers       |
+
+## 2. Ordered Optimization Slices (S1–S8)
+
+Slices are ordered from highest to lowest ROI across coding-agent workloads and
+device tiers. Each slice respects
+[`docs/internals/shader-guidelines.md`](../internals/shader-guidelines.md) and
+records measurements before flipping any default tuning row.
+
+### S1 — `hd == 256` Attention (`attn_flash_sg`, `flash_fold`, `attn_partial_mrows`, in-flash KV dequant)
+
+- **Scope:** lift the `hd == 128` gates in
+  `crates/infr-vulkan/src/adapter/lower/attention/route.rs` for `attn_flash_sg`,
+  `flash_fold`, `attn_partial_mrows`, and in-flash KV dequantization so
+  `hd == 256` models (`Qwen3.6-35B-A3B`, `Qwen3.8-27B`, `Qwen3.5-*`,
+  `Gemma 3/4`) take the fast subgroup/folded/mrows attention routes instead of
+  falling back.
+- **Backlog:** diagnoses and addresses
+  [`qwen36-deep-prefill-xtx`](../backlog/qwen36-deep-prefill-xtx.md) (profile
+  `pp512@d32k` and `pp32k@d0` with `INFR_PROF_OPS=1` / `INFR_PROF_VRAM=1`
+  first).
+- **Verification:** `seam_op_parity` for `hd == 256` across flash, folded,
+  partial-mrows, and quantized-KV paths; `gpu_tolerance`; `INFR_PROF_OPS=1`
+  dispatch check; `infr compare` ABBA under `gatr perf`.
+
+### S2 — Fast `Op::Attention` `sinks` + `_dyn` Replay + Quantized KV
+
+- **Scope:** add `-DSINKS` to `attn_partial` + `attn_combine` (covering decode
+  split-K and `_dyn` decode replay) as well as `attn_flash_sg` / `attn_nc_fa` so
+  `gpt-oss` and `mimo2` leave the scalar `attn_kv.comp` fallback while
+  preserving quantized KV support.
+- **Coordination:** complements [Plan 58](58-frontier-and-emerging-models.md)
+  S2f and [Plan 61](61-gpu-shaders-for-new-models.md) S4.
+- **Verification:** `seam_op_parity` across decode, split-K partial/combine,
+  flash, and quantized KV with non-trivial sinks; decode-replay bit-identity;
+  `INFR_PROF_OPS=1` confirming zero `attn_kv` scalar fallback.
+
+### S3 — Coalesced Inline 4-Bit KV Decode + `_dyn` Replay (`Q4_0`/`IQ4_NL`) & `Q8_0` In-Flash Prefill Dequant
+
+- **Scope:** replace per-token full-cache F16 dequant prepasses and their
+  scratch-buffer bloat at `16k–64k` coding contexts with coalesced inline 4-bit
+  KV decode (`Q4_0`, `IQ4_NL`, including `_dyn` replay) and `Q8_0` in-flash
+  prefill dequantization across all hardware tiers.
+- **Backlog:** advances
+  [`long-context-priority`](../backlog/long-context-priority.md) and
+  [`long-context-prefill-audit`](../backlog/long-context-prefill-audit.md) (and
+  coordinates with [`kv-hadamard-rotation`](../backlog/kv-hadamard-rotation.md)
+  where quantized KV accuracy bounds apply).
+- **Verification:** `seam_op_parity` for `Q4_0`, `IQ4_NL`, and `Q8_0` KV across
+  decode replay and flash prefill; `gpu_tolerance`; `INFR_PROF_OPS=1` confirming
+  zero full-cache F16 prepass dispatches; `infr compare` ABBA at `16k–32k`.
+
+### S4 — Paged MoE Parity (`paged_moe.rs` & `paged_handoff.rs`)
+
+- **Scope:**
+  - Wire `Activation::SwigluOai` and router/expert biases into
+    `crates/infr-vulkan/src/adapter/paged_moe.rs` (unblocking paged
+    `gpt-oss-20b` / `gpt-oss-120b` on 16 GiB cards such as `RX 9060 XT` and
+    `A770`).
+  - Add `Q8_0` KV row-range snapshot support to
+    `crates/infr-vulkan/src/adapter/paged_handoff.rs::state_plan()`, then tune
+    and enable `moe.paged_decode_handoff`.
+  - Add `native_mmv_id_multi_paged` and `fuses_act_q8` support for `rows > 1` on
+    paged MoE layers.
+- **Backlog:** [`gpt-oss-refused-paths`](../backlog/gpt-oss-refused-paths.md),
+  [`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md),
+  [`paged-moe-decode-without-drains`](../backlog/paged-moe-decode-without-drains.md),
+  [`paged-early-submit-left`](../backlog/paged-early-submit-left.md).
+- **Verification:** `seam_op_parity` for paged `SwigluOai` + biases and
+  multi-row `fuses_act_q8`; `gpu_tolerance` on paged `gpt-oss-20b`;
+  `INFR_PROF_OPS=1` + `paged_handoff_counts` check; `infr compare` ABBA.
+
+### S5 — RDNA4 Short-Turn-at-Depth Tuning & Float Prefill (`F32` `FmaWide`, `F16` >16 rows)
+
+- **Scope:**
+  - Land the RDNA4 tuning rows (`attn_flash.gqa_fold`, `attn_flash.min_rows`,
+    `attn_mrows.gqa_heads`) after closing their accuracy checks.
+  - Route `F32` weights to `NcGemm::Fma` / `NcGemm::FmaWide` on coopmat GPUs
+    where `gemm.float_coopmat` is disabled (fixing `float_linear` row-tiled GEMV
+    fallback).
+  - Widen the `FmaWide` threshold below `m = 64` and close the `F16` `m > 16`
+    band crossover across `RDNA3`, `RDNA4`, `MX550`, and `Raphael`.
+- **Backlog:** [`short-turns-at-depth`](../backlog/short-turns-at-depth.md),
+  [`gqa-fold-rdna4`](../backlog/gqa-fold-rdna4.md),
+  [`rdna4-flash-few-rows-row`](../backlog/rdna4-flash-few-rows-row.md),
+  [`rdna4-mrows-min-rows-row`](../backlog/rdna4-mrows-min-rows-row.md),
+  [`vulkan-float-prefill-gaps`](../backlog/vulkan-float-prefill-gaps.md),
+  [`f16-gemv-structure`](../backlog/f16-gemv-structure.md).
+- **Verification:** `seam_op_parity` on `F32` `Fma`/`FmaWide` and `F16`
+  multi-row/FMA crossover; `gpu_tolerance` on RDNA4 short-turn rows and
+  `ERNIE F16`; `infr compare` ABBA under `gatr perf`.
+
+### S6 — Resident MoE `small_m_int8_dtype_ok` Beyond `Q4_K` & Remaining 11 `EXPERT_GRID` `live` Masks
+
+- **Scope:**
+  - Extend `small_m_int8_dtype_ok` beyond `Q4_K` to `MXFP4`, `Q6_K`, `Q8_0`,
+    `Q4_0`, and `IQ4_NL` so resident MoE decode/small-M routes stay on the fast
+    int8 id-GEMV path.
+  - Add `live` row masking to the remaining 11 `EXPERT_GRID` `mmq` shaders so
+    partial expert tiles do not compute dead rows.
+- **Backlog:** [`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md),
+  [`vulkan-moe-dead-rows`](../backlog/vulkan-moe-dead-rows.md).
+- **Verification:** `seam_op_parity` across all newly enabled
+  `small_m_int8_dtype_ok` formats and all 11 `EXPERT_GRID` `mmq` shaders with
+  partial `live` masks; `INFR_PROF_OPS=1` dispatch check; `infr compare` ABBA.
+
+### S7 — Non-Coopmat `deltanet_prep` (`ChunkedSplit`) + `-DQ8` DeltaNet Fusion & `mmq_wide` Format Coverage
+
+- **Scope:**
+  - Add a non-coopmat FMA `deltanet_prep` path for `DeltaNetRoute::ChunkedSplit`
+    and fused `-DQ8` support for `DeltaNet` (targeting `Xe1`, `MX550`,
+    `Raphael`, and `Xe-LP`).
+  - Extend `native_gemm_mmq_wide` to `Q4_0`, `IQ4_XS`, `IQ4_NL`, and `MXFP4`,
+    and add Bonsai `Q1_0` / `Q2_0` prefill tiles (including verifying
+    `Ternary-Bonsai-2.5-27B-GGUF`).
+- **Backlog:** [`xe1-mx550-beat-llama`](../backlog/xe1-mx550-beat-llama.md),
+  [`xe-anv-register-spills`](../backlog/xe-anv-register-spills.md),
+  [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md),
+  [`q2-warp-prefill-gemm`](../backlog/q2-warp-prefill-gemm.md),
+  [`kernel-shapes-needing-builds`](../backlog/kernel-shapes-needing-builds.md).
+- **Verification:** `seam_op_parity` for non-coopmat `deltanet_prep`, `-DQ8`
+  DeltaNet, `mmq_wide` new formats, and Bonsai prefill tiles; `gpu_tolerance`
+  including `Ternary-Bonsai-2.5-27B-GGUF`; `infr compare` ABBA on `Xe1`,
+  `MX550`, `Raphael`, and `XTX`.
+
+### S8 — Decode Replay for Emerging Ops (`AttnTemp`, `PleGate`, `StandaloneF16WriteKv` on NoPE) & Wide `rmsnorm.fuse_q8_max_dim`
+
+- **Scope:**
+  - Lift `eligibility.rs` decode-replay blockers for `Op::AttnTemp`,
+    `Op::PleGate`, and `DecodeRefusal::StandaloneF16WriteKv` on NoPE / L2-normed
+    K layers (`Mistral 3`, `Llama 4`, `SmolLM3`, `Gemma 4 E2B/E4B`).
+  - Raise `rmsnorm.fuse_q8_max_dim` to `>= 8192` so wide-hidden models keep
+    fused Q8 activation quantization without an extra dispatch.
+- **Backlog:**
+  [`smollm3-record-once-replay`](../backlog/smollm3-record-once-replay.md),
+  [`attention-temperature-mla-left`](../backlog/attention-temperature-mla-left.md),
+  [`llama4-chunked-attention`](../backlog/llama4-chunked-attention.md),
+  [`fuse-q8-wide-rows-other-cards`](../backlog/fuse-q8-wide-rows-other-cards.md),
+  [`int8-quantize-fusion`](../backlog/int8-quantize-fusion.md).
+- **Verification:** decode-replay bit-identity vs. re-recorded decode on
+  `Mistral 3`, `Llama 4`, `SmolLM3`, and `Gemma 4 E2B/E4B`; `seam_op_parity` for
+  wide `rmsnorm` Q8 fusion; `gpu_tolerance`; `infr compare` ABBA.
+
+## 3. Verification Gates (Required Before Flipping Any Default)
+
+Every slice in this plan must pass all five gates on the target hardware tiers
+before any tuning row or default route is flipped:
+
+1. **`op_hashes`:** CPU op-hash suite (`crates/infr-cpu/tests/op_hashes.rs`)
+   unchanged / green where reference paths are touched.
+2. **`seam_op_parity`:** Vulkan-vs-CPU parity across every modified op, format,
+   and route variant.
+3. **`gpu_tolerance`:** `measure_gpu_tolerance` green across all applicable
+   hardware tiers (`RX 7900 XTX`, `RX 9060 XT`, `Arc A750`/`A770` Xe1, `MX550`,
+   `Raphael` iGPU).
+4. **`INFR_PROF_OPS=1` dispatch check:** confirm the intended fast kernel runs
+   and no unintended scalar, uncoalesced, or prepass fallback remains on the hot
+   path.
+5. **`infr compare` ABBA under `gatr perf`:** paired ABBA comparison showing
+   statistically clean gains (and no regressions) before flipping any default
+   tuning row.

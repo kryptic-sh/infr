@@ -36,12 +36,12 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&eps.to_ne_bytes());
         match ff {
             Some(ff) => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "mla_kv_norm_rope_write_ff",
                     crate::kernels::mla_kv_norm_rope_write_ff_spv(),
                     5,
                     28,
-                    32,
+                    self.wg256_params(),
                 );
                 self.rounds(om::kv_store(false, infr_core::DType::F16));
                 self.dispatch_wide(
@@ -59,12 +59,12 @@ impl<'a> Recorder<'a> {
                 );
             }
             None => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "mla_kv_norm_rope_write",
                     crate::kernels::mla_kv_norm_rope_write_spv(),
                     4,
                     28,
-                    32,
+                    self.wg256_params(),
                 );
                 self.rounds(om::kv_store(false, infr_core::DType::F16));
                 self.dispatch_wide(
@@ -113,12 +113,12 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&eps.to_ne_bytes());
         match ff {
             Some(ff) => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "indexer_kv_write_ff",
                     crate::kernels::indexer_kv_write_ff_spv(),
                     6,
                     24,
-                    32,
+                    self.wg256_params(),
                 );
                 self.rounds(om::kv_store(false, infr_core::DType::F16));
                 self.dispatch_wide(
@@ -137,12 +137,12 @@ impl<'a> Recorder<'a> {
                 );
             }
             None => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "indexer_kv_write",
                     crate::kernels::indexer_kv_write_spv(),
                     5,
                     24,
-                    32,
+                    self.wg256_params(),
                 );
                 self.rounds(om::kv_store(false, infr_core::DType::F16));
                 self.dispatch_wide(

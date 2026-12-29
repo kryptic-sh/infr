@@ -342,10 +342,19 @@ reports no decode speed (`decode_tps=0.0`).
 `infr_prefill_seconds_total`, `infr_decode_seconds_total`,
 `infr_time_to_first_token_seconds`, `infr_request_duration_seconds`,
 `infr_requests_running`, `infr_slots_busy`,
-`infr_device_memory_available_bytes`, …). `GET /status` returns the same picture
-as JSON — each model's backend, device, context per slot, slots and device
-memory (`total_bytes` and `available_bytes` for the budget in force, plus
-`device_total_bytes` and `limit_bytes` for `INFR_MAX_VRAM`, `null` when unset).
+`infr_device_memory_available_bytes`, …). Under `infr multi`, `/metrics` also
+exposes per-model counters, histograms and gauges labelled by `model`
+(`infr_model_requests_total`, `infr_model_prompt_tokens_total`,
+`infr_model_prompt_tokens_cached_total`, `infr_model_generation_tokens_total`,
+`infr_model_prefill_seconds_total`, `infr_model_decode_seconds_total`,
+`infr_model_time_to_first_token_seconds`, `infr_model_request_duration_seconds`,
+`infr_model_requests_running`, `infr_model_requests_waiting`); a request whose
+body fails to parse before a model is routed counts only in the server-wide
+totals. `GET /status` returns the same picture as JSON — each model's backend,
+device, context per slot, slots and device memory (`total_bytes` and
+`available_bytes` for the budget in force, plus `device_total_bytes` and
+`limit_bytes` for `INFR_MAX_VRAM`, `null` when unset), plus per-model `stats`
+(`requests`, `tokens`, `prefill_seconds`, `decode_seconds`) under `infr multi`.
 Both sit behind the API key when one is set.
 
 Neither waits for a generation, and a value the server does not know is `null`

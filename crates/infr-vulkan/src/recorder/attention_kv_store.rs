@@ -22,12 +22,12 @@ impl<'a> Recorder<'a> {
         m: usize,
         k: usize,
     ) {
-        let kern = self.be.kernel_sg(
+        let kern = self.be.kernel_params(
             "store_f16_row",
             crate::kernels::store_f16_row_spv(),
             3,
             8,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
@@ -54,12 +54,12 @@ impl<'a> Recorder<'a> {
     /// `e = floor(log2(amax)) - 14`, without writing an f16 activation buffer — for the staged
     /// cooperative-matrix GEMMs that scale activations in their own staging loop.
     pub fn row_scale_f16(&self, src: &dyn Buffer, srow: &dyn Buffer, m: usize, k: usize) {
-        let kern = self.be.kernel_sg(
+        let kern = self.be.kernel_params(
             "row_scale_f16",
             crate::kernels::row_scale_f16_spv(),
             2,
             8,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());

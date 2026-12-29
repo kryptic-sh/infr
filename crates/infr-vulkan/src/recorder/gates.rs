@@ -98,12 +98,12 @@ impl<'a> Recorder<'a> {
         if n == 0 {
             return;
         }
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "relu_squared_q8",
             crate::kernels::relu_squared_q8_spv(),
             5,
             4,
-            32,
+            self.wg64_q8_params(),
         );
         let push = (n as u32).to_ne_bytes();
         self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
@@ -154,9 +154,13 @@ impl<'a> Recorder<'a> {
         if n == 0 {
             return;
         }
-        let k = self
-            .be
-            .kernel_sg("gelu_q8", crate::kernels::gelu_q8_spv(), 5, 4, 32);
+        let k = self.be.kernel_params(
+            "gelu_q8",
+            crate::kernels::gelu_q8_spv(),
+            5,
+            4,
+            self.wg64_q8_params(),
+        );
         let push = (n as u32).to_ne_bytes();
         self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(
@@ -209,9 +213,13 @@ impl<'a> Recorder<'a> {
         if n == 0 {
             return;
         }
-        let k = self
-            .be
-            .kernel_sg("gelu_erf_q8", crate::kernels::gelu_erf_q8_spv(), 5, 4, 32);
+        let k = self.be.kernel_params(
+            "gelu_erf_q8",
+            crate::kernels::gelu_erf_q8_spv(),
+            5,
+            4,
+            self.wg64_q8_params(),
+        );
         let push = (n as u32).to_ne_bytes();
         self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(
@@ -293,9 +301,13 @@ impl<'a> Recorder<'a> {
         }
         let alpha_n_eff = beta + infr_core::math::softplus(alpha_n);
         let alpha_p_eff = infr_core::math::softplus(alpha_p);
-        let k = self
-            .be
-            .kernel_sg("xielu_q8", crate::kernels::xielu_q8_spv(), 5, 20, 32);
+        let k = self.be.kernel_params(
+            "xielu_q8",
+            crate::kernels::xielu_q8_spv(),
+            5,
+            20,
+            self.wg64_q8_params(),
+        );
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&n.to_ne_bytes());
         push[4..8].copy_from_slice(&alpha_n_eff.to_ne_bytes());
@@ -354,9 +366,13 @@ impl<'a> Recorder<'a> {
             | (u32::from(hc_scale.is_some()) << 1)
             | (u32::from(valid.is_some()) << 2);
         let inv_sqrt = 1.0f32 / (n_embd as f32).sqrt();
-        let k = self
-            .be
-            .kernel_sg("ple_gate", crate::kernels::ple_gate_spv(), 6, 20, 32);
+        let k = self.be.kernel_params(
+            "ple_gate",
+            crate::kernels::ple_gate_spv(),
+            6,
+            20,
+            self.wg256_params(),
+        );
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
         push[4..8].copy_from_slice(&hc.to_ne_bytes());
@@ -488,9 +504,13 @@ impl<'a> Recorder<'a> {
         if n == 0 {
             return;
         }
-        let k = self
-            .be
-            .kernel_sg("situ_mul_q8", crate::kernels::situ_mul_q8_spv(), 6, 36, 32);
+        let k = self.be.kernel_params(
+            "situ_mul_q8",
+            crate::kernels::situ_mul_q8_spv(),
+            6,
+            36,
+            self.wg64_q8_params(),
+        );
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(row_width as u32).to_ne_bytes());
@@ -578,12 +598,12 @@ impl<'a> Recorder<'a> {
         if total == 0 {
             return;
         }
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "situ_mul_fused_q8",
             crate::kernels::situ_mul_fused_q8_spv(),
             5,
             16,
-            32,
+            self.wg64_q8_params(),
         );
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());

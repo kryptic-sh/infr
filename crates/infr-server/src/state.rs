@@ -39,6 +39,8 @@ pub struct ModelEntry {
     /// competing with generation. The model can generate no more than `capacity` requests at
     /// once, so preparing more than that at once only prepares work that must wait anyway.
     pub(crate) prepares: Arc<Semaphore>,
+    /// Per-model request and throughput counters.
+    pub(crate) stats: Arc<ServeStats>,
     /// The request fields this model has been said to ignore.
     ignored_fields: Arc<Mutex<HashSet<&'static str>>>,
 }
@@ -52,6 +54,7 @@ impl ModelEntry {
             slots: Arc::new(Semaphore::new(capacity)),
             capacity,
             prepares: Arc::new(Semaphore::new(capacity)),
+            stats: Arc::default(),
             ignored_fields: Arc::default(),
         }
     }

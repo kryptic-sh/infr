@@ -1,5 +1,4 @@
 #version 460
-#include "wave64.glsl"
 // MLA rotary query tail: rotates `q_pe` from `q[rows, n_head, q_head_dim]` (starting at
 // `qk_nope_dim`) and writes it into the rotary tail of `q_abs[rows, n_head, kv_lora_rank +
 // qk_rope_dim]` (starting at `kv_lora_rank`). Matches `mla.comp`'s internal `q_pe` RoPE

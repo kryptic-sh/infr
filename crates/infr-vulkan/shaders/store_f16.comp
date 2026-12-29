@@ -28,7 +28,9 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "wave64.glsl"
 
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
 
 layout(push_constant) uniform PC { uint m; uint k; } pc;
 layout(binding = 0) readonly buffer SB { float src[]; };
@@ -39,7 +41,7 @@ layout(binding = 1) writeonly buffer DB { float16_t dst[]; };
 layout(binding = 2) writeonly buffer SROW { float srow[]; };
 #endif
 
-shared float red[32]; // one subgroupMax partial per subgroup (covers wave8..wave64 for 256 threads)
+shared float red[P_WARPS]; // one subgroupMax partial per subgroup
 #ifndef MAX_ONLY
 shared float rowMaxSh;
 #endif
@@ -51,7 +53,7 @@ void main() {
     uint base = row * pc.k;
 
     float lmax = 0.0;
-    for (uint i = t; i < pc.k; i += 256u) {
+    for (uint i = t; i < pc.k; i += P_WG_X) {
         uint bits = floatBitsToUint(src[base + i]);
         // Non-finite (NaN or +-inf) has exponent 0xFF: fold to +inf so subgroupMax never sees NaN
         // and reliably flags the row as non-finite.
@@ -67,7 +69,7 @@ void main() {
     barrier();
     if (t == 0u) {
         float rmax = red[0];
-        for (uint s = 1u; s < gl_NumSubgroups; s++) {
+        for (uint s = 1u; s < P_WARPS; s++) {
             rmax = max(rmax, red[s]);
         }
 #ifdef MAX_ONLY
@@ -91,7 +93,7 @@ void main() {
     float amax = rowMaxSh;
     uint abits = floatBitsToUint(amax);
     if (amax <= 65504.0 || (abits & 0x7F800000u) == 0x7F800000u) {
-        for (uint i = t; i < pc.k; i += 256u) {
+        for (uint i = t; i < pc.k; i += P_WG_X) {
             dst[base + i] = float16_t(src[base + i]);
         }
         if (t == 0u) {
@@ -105,7 +107,7 @@ void main() {
         uint exp_biased = (abits >> 23u) & 0xFFu;
         float inv_scale = uintBitsToFloat((268u - exp_biased) << 23u);
         float scale = uintBitsToFloat((exp_biased - 14u) << 23u);
-        for (uint i = t; i < pc.k; i += 256u) {
+        for (uint i = t; i < pc.k; i += P_WG_X) {
             dst[base + i] = float16_t(src[base + i] * inv_scale);
         }
         if (t == 0u) {

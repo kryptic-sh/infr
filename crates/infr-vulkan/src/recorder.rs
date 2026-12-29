@@ -506,6 +506,21 @@ impl<'a> Recorder<'a> {
         crate::spec::KernelParams::multi(sg, self.capped_warps(sg, 64))
     }
 
+    /// Parameters of a 64-invocation multi-subgroup Q8-block `params.glsl` kernel (32-element Q8
+    /// blocks): 32 lanes (2 warps) on wave32 devices, 64 lanes (1 warp, native `W64 = false`) on
+    /// wave64 devices.
+    fn wg64_q8_params(&self) -> crate::spec::KernelParams {
+        let sg = self.native_sg().max(32);
+        crate::spec::KernelParams::multi(sg, (64 / sg).max(1))
+    }
+
+    /// Parameters of a 256-invocation multi-subgroup Q8-block `params.glsl` kernel (32-element Q8
+    /// blocks): targets 256 invocations at `self.native_sg().max(32)`, capped to device limits.
+    fn wg256_q8_params(&self) -> crate::spec::KernelParams {
+        let sg = self.native_sg().max(32);
+        crate::spec::KernelParams::multi(sg, self.capped_warps(sg, 256))
+    }
+
     /// Parameters of a 1024-invocation `-DWIDE` multi-subgroup `params.glsl` kernel at
     /// `self.native_sg()`. Callers gate on `self.be.admits(...)` and fall back to
     /// [`Self::wg256_params`] when the device's limits cannot hold 1024 invocations.

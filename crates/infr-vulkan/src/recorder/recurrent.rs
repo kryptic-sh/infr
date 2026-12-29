@@ -1831,12 +1831,13 @@ impl<'a> Recorder<'a> {
         let arena_addr = w
             .device_addr()
             .expect("resident-BDA weight: shortconv_q8 requires a u64 BDA device address");
-        let kern = self.be.kernel_sg(
+        let params = self.wg256_q8_params();
+        let kern = self.be.kernel_params(
             "shortconv_q8",
             crate::kernels::shortconv_q8_spv(),
             7,
             20,
-            32,
+            params,
         );
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -1864,7 +1865,7 @@ impl<'a> Recorder<'a> {
             ],
             5, // state (in/out), out, qa, dact, sact
             &push,
-            (cc as u32).div_ceil(256),
+            (cc as u32).div_ceil(params.sg * params.warps),
         );
     }
 
@@ -1920,12 +1921,13 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(kconv as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
-        let k1 = self.be.kernel_sg(
+        let params = self.wg256_q8_params();
+        let k1 = self.be.kernel_params(
             "shortconv_par_q8",
             crate::kernels::shortconv_par_q8_spv(),
             7,
             20,
-            32,
+            params,
         );
         self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(
@@ -1941,7 +1943,7 @@ impl<'a> Recorder<'a> {
             ],
             4, // out, qa, dact, sact
             &push,
-            ((rows * cc) as u32).div_ceil(256),
+            ((rows * cc) as u32).div_ceil(params.sg * params.warps),
         );
     }
 

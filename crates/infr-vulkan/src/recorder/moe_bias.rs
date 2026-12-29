@@ -111,7 +111,9 @@ impl<'a> Recorder<'a> {
                 } else {
                     ("swiglu_oai_mul_q8", crate::kernels::swiglu_oai_mul_q8_spv())
                 };
-                let k = self.be.kernel_sg(name, spv, binds.len(), 24, 32);
+                let k = self
+                    .be
+                    .kernel_params(name, spv, binds.len(), 24, self.wg64_q8_params());
                 self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
                 self.dispatch_wide(k, &binds, 4, &push, groups);
             }

@@ -16,10 +16,9 @@ pub mod tests {
 
     const WIDTHS: [u32; 5] = [4, 8, 16, 32, 64];
 
-    /// The shader sources that include `params.glsl` (for `native_gemv_rm_v2.comp`, only the
-    /// subgroup variants `VARIANT_SG` / `VARIANT_REG`; for `attn_combine.comp`, only `-DQ8`; for
-    /// `hadamard.comp`, only `-DQ8` / `-DHAD_SHUFFLE`).
-    const PARAMS_SOURCES: [&str; 36] = [
+    /// The shader sources that include `params.glsl` unconditionally (conditional `params.glsl`
+    /// builds are listed in `every_params_module_declares_the_constants_the_host_supplies`).
+    const PARAMS_SOURCES: [&str; 39] = [
         "act_quant.comp",
         "add_rmsnorm.comp",
         "attn_decode.comp",
@@ -33,12 +32,14 @@ pub mod tests {
         "dg_eb_sample.comp",
         "gaussian_topk.comp",
         "index_pool_select.comp",
+        "indexer_kv_write.comp",
         "kda_decode.comp",
         "kda_seq.comp",
         "layernorm.comp",
         "lightning_indexer.comp",
         "mamba2.comp",
         "match_magnitude.comp",
+        "mla_kv_norm_rope_write.comp",
         "msa_attention.comp",
         "msa_indexer.comp",
         "native_gemv_id.comp",
@@ -49,6 +50,7 @@ pub mod tests {
         "native_gemv_sg.comp",
         "native_mmv_mrow.comp",
         "native_mmv_mw.comp",
+        "ple_gate.comp",
         "quant_f8_row.comp",
         "quant_q8.comp",
         "quant_q8_row.comp",
@@ -103,10 +105,28 @@ pub mod tests {
             let is_expected = if src == "native_gemv_rm_v2.comp" {
                 args.iter()
                     .any(|&a| a == "-DVARIANT_SG" || a == "-DVARIANT_REG")
-            } else if src == "attn_combine.comp" {
+            } else if matches!(
+                src,
+                "attn_combine.comp"
+                    | "conv1d_silu.comp"
+                    | "conv1d_silu_par.comp"
+                    | "gelu.comp"
+                    | "head_gate.comp"
+                    | "mul_sigmoid.comp"
+                    | "relu_squared.comp"
+                    | "silu_mul.comp"
+                    | "silu_mul_fused.comp"
+                    | "xielu.comp"
+            ) {
                 args.contains(&"-DQ8")
             } else if src == "hadamard.comp" {
                 args.contains(&"-DQ8") || args.contains(&"-DHAD_SHUFFLE")
+            } else if src == "qk_norm_rope.comp" {
+                args.contains(&"-DQ8_CACHE")
+            } else if src == "rope.comp" {
+                args.contains(&"-DPOST_L2NORM") || args.contains(&"-DQ8_CACHE")
+            } else if src == "store_f16.comp" {
+                args.contains(&"-DROW_SCALE") || args.contains(&"-DMAX_ONLY")
             } else {
                 PARAMS_SOURCES.contains(&src)
             };

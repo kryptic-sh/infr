@@ -715,9 +715,13 @@ impl<'a> Recorder<'a> {
         nff: usize,
         clamp: Option<f32>,
     ) {
-        let k = self
-            .be
-            .kernel_sg(name, spv, 5 + usize::from(weights.is_some()), 16, 32);
+        let k = self.be.kernel_params(
+            name,
+            spv,
+            5 + usize::from(weights.is_some()),
+            16,
+            self.wg64_q8_params(),
+        );
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nff as u32).to_ne_bytes());
@@ -1168,9 +1172,13 @@ impl<'a> Recorder<'a> {
         gate_block_width: usize,
         clamp: Option<f32>,
     ) {
-        let k = self
-            .be
-            .kernel_sg(name, spv, 6 + usize::from(weights.is_some()), 36, 32);
+        let k = self.be.kernel_params(
+            name,
+            spv,
+            6 + usize::from(weights.is_some()),
+            36,
+            self.wg64_q8_params(),
+        );
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(up_off as u32).to_ne_bytes());
@@ -1294,12 +1302,12 @@ impl<'a> Recorder<'a> {
         gate_row_width: usize,
         gate_block_width: usize,
     ) {
-        let kern = self.be.kernel_sg(
+        let kern = self.be.kernel_params(
             "mul_sigmoid_q8",
             crate::kernels::mul_sigmoid_q8_spv(),
             6,
             16,
-            32,
+            self.wg64_q8_params(),
         );
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -1368,9 +1376,14 @@ impl<'a> Recorder<'a> {
         n: usize,
         head_dim: usize,
     ) {
-        let kern = self
-            .be
-            .kernel_sg("head_gate_q8", crate::kernels::head_gate_q8_spv(), 6, 8, 32);
+        let params = self.wg256_q8_params();
+        let kern = self.be.kernel_params(
+            "head_gate_q8",
+            crate::kernels::head_gate_q8_spv(),
+            6,
+            8,
+            params,
+        );
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(head_dim as u32).to_ne_bytes());
@@ -1387,7 +1400,7 @@ impl<'a> Recorder<'a> {
             ],
             4,
             &push,
-            (n as u32).div_ceil(256),
+            (n as u32).div_ceil(params.sg * params.warps),
         );
     }
 

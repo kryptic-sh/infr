@@ -14,12 +14,13 @@ use crate::{
 /// Refuse the request on `route` with `failure`, a fault of one of its fields. `model` is the
 /// request's `model`.
 pub fn refuse(state: &AppState, route: &str, model: &str, failure: Failure) -> Failure {
+    let entry = state.route(model);
     state.stats.fold_failure();
-    let model = state.route(model).id;
+    entry.stats.fold_failure();
     tracing::warn!(
         req = next_req_id(),
         route,
-        model = &*model,
+        model = &*entry.id,
         param = failure.param.as_deref(),
         "request refused before generation"
     );

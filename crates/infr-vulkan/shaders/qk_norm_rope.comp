@@ -5,14 +5,18 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #ifdef Q8_CACHE
-// The Q8 path quantizes each 32-element head block with `subgroupMax` over a 32-lane subgroup;
-// the pipeline pins requiredSubgroupSize=32 (wave64 virtual halves via wave64.glsl).
+// The Q8 path quantizes each 32-element head block with `subgroupMax` (or `subgroupClusteredMax`
+// at `P_SG > 32`) via `params.glsl`.
 #include "wave64.glsl"
 #if !defined(KV_BDA)
 #error "Q8_CACHE requires KV_BDA (the planar Q8 cache is written by device address)"
 #endif
-#endif
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
+#else
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#endif
 
 layout(push_constant) uniform PC {
     // `theta` is unused here: the frequencies come from the bound `rf` table.
@@ -168,9 +172,9 @@ void main() {
     uint sg = t >> 5u;
     uint lane = t & 31u;
     uint nblk = pc.hd >> 5u;
-    for (uint b = sg; b < nblk; b += 2u) {
+    for (uint b = sg; b < nblk; b += (P_WG_X >> 5u)) {
         float v = float(uint16BitsToFloat16(ys[b * 32u + lane]));
-        float amax = subgroupMax(abs(v));
+        float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(v), 32u) : subgroupMax(abs(v));
         kv_q8_store_block(k_addr, out_base_idx + b * 32u + lane, v, amax, cap);
     }
 #else

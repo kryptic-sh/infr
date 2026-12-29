@@ -83,6 +83,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Per-model `/metrics` and `/status` counters under `infr multi`** — tracked
+  per-model `ServeStats` alongside server-wide aggregates and exposed
+  `infr_model_*` Prometheus families and `/status` `models[].stats` when serving
+  multiple models (single-model `/metrics` and `/status` output unchanged).
 - **Metal `Op::MoeRoute` (`dst_scores`), MoE error hygiene, and multi-row
   `Argmax` / `ArgmaxProb`** — implemented `Op::MoeRoute` (GPU + host fallback
   with `dst_scores` and `router_b` across all 4 `MoeGating` modes), replaced

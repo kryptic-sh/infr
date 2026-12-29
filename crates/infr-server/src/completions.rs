@@ -343,7 +343,7 @@ async fn non_streaming(
     params: GenParams,
     ctx: ReqCtx,
 ) -> Response {
-    let stats_blk = ctx.count.stats.clone();
+    let count_blk = ctx.count.clone();
     let want_logprobs = params.logprobs;
     let ran = run_unary(&entry, &ctx, INPUT, move |engine, cancel| {
         let mut text = if echo { prompt.clone() } else { String::new() };
@@ -356,7 +356,7 @@ async fn non_streaming(
             &params,
             cancel,
             &mut |piece| {
-                tally.on_text_delta(&stats_blk);
+                tally.on_text_delta_for(&count_blk);
                 text.push_str(piece);
             },
             &mut |lp| logprobs.push(lp),
@@ -434,7 +434,7 @@ async fn streaming(
             &params,
             &job.cancel,
             &mut |piece| {
-                tally.on_text_delta(&count.stats);
+                tally.on_text_delta_for(count);
                 let mut pending = pending_logprobs.borrow_mut();
                 let logprobs = if pending.is_empty() {
                     None

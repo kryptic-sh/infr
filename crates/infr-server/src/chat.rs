@@ -314,14 +314,14 @@ pub async fn streaming(
                         return;
                     }
                     Delta::Reasoning(t) => {
-                        tally.on_text_delta(&count.stats);
+                        tally.on_text_delta_for(count);
                         DeltaPayload {
                             reasoning_content: Some(t),
                             ..Default::default()
                         }
                     }
                     Delta::Content(t) => {
-                        tally.on_text_delta(&count.stats);
+                        tally.on_text_delta_for(count);
                         DeltaPayload {
                             content: Some(t),
                             ..Default::default()

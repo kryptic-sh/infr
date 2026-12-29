@@ -14,7 +14,7 @@ pub async fn prepare_bounded<T: Send + 'static>(
     // A client that hangs up while waiting here drops this future, and its place in the queue
     // with it; the permit is held for exactly the preparation. The guard is the wait's part of
     // the `queued` gauge and drops with it.
-    let queued = QueuedGuard::new(ctx.count.stats.clone());
+    let queued = QueuedGuard::for_count(&ctx.count);
     let acquired = match ctx.deadline {
         None => entry.prepares.clone().acquire_owned().await,
         Some(dl) => {
@@ -76,8 +76,7 @@ fn queue_closed(ctx: &ReqCtx) -> Failure {
 /// as one of that model's generations finishes. A different model's slots are independent. The
 /// guard is this wait's part of the `queued` gauge; it drops however the wait ends.
 pub(super) async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slot, Failure> {
-    let stats = &ctx.count.stats;
-    let queued = QueuedGuard::new(stats.clone());
+    let queued = QueuedGuard::for_count(&ctx.count);
     let acquired = match ctx.deadline {
         None => entry.slots.clone().acquire_owned().await,
         Some(dl) => {
@@ -96,6 +95,6 @@ pub(super) async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slo
     drop(queued);
     Ok(Slot {
         _permit: permit,
-        _active: ActiveGuard::new(stats.clone()),
+        _active: ActiveGuard::for_count(&ctx.count),
     })
 }

@@ -10,7 +10,9 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "wave64.glsl"
 #include "rope_angle.glsl"
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
 
 layout(push_constant) uniform PC {
     uint rows;
@@ -32,9 +34,7 @@ layout(binding = 4) buffer CB { float16_t c[]; };
 layout(binding = 3) buffer CB { float16_t c[]; };
 #endif
 
-#define NTHREAD 256u
-#define NSGMAX 8
-shared float part[NSGMAX];
+shared float part[P_WARPS];
 
 void main() {
     uint r = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -43,7 +43,7 @@ void main() {
     uint base = r * pc.key_len;
 
     float ss = 0.0;
-    for (uint i = t; i < pc.kv_lora; i += NTHREAD) {
+    for (uint i = t; i < pc.kv_lora; i += P_WG_X) {
         float v = x[base + i];
         ss += v * v;
     }
@@ -51,19 +51,18 @@ void main() {
     if (subgroupElect()) { part[gl_SubgroupID] = ss; }
     barrier();
     float tot = 0.0;
-    uint nsg = gl_NumSubgroups;
-    for (uint s = 0u; s < nsg; s++) { tot += part[s]; }
+    for (uint s = 0u; s < P_WARPS; s++) { tot += part[s]; }
     // A `precise` mean, as in `rmsnorm.comp`: builds that compute it must agree.
     precise float ms = tot / float(pc.kv_lora) + pc.eps;
     float scale = inversesqrt(ms);
 
     uint out_row = (pc.cache_pos + r) * pc.key_len;
-    for (uint i = t; i < pc.kv_lora; i += NTHREAD) {
+    for (uint i = t; i < pc.kv_lora; i += P_WG_X) {
         float v = x[base + i] * scale * w[i];
         c[out_row + i] = float16_t(v);
     }
     uint hf = pc.qk_rope / 2u;
-    for (uint i = t; i < hf; i += NTHREAD) {
+    for (uint i = t; i < hf; i += P_WG_X) {
         precise float ang = float(pc.rope_pos + r) * rf[i];
 #ifdef FREQ_FACTORS
         ang = exact_div(ang, ff[i]);

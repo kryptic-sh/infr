@@ -287,7 +287,7 @@ fn run(
         &mut |delta| {
             tally.mark_first_delta();
             if matches!(delta, Delta::Reasoning(_) | Delta::Content(_)) {
-                tally.on_text_delta(&ctx.count.stats);
+                tally.on_text_delta_for(&ctx.count);
             }
             items.push(delta, &mut |kind, fields| {
                 seq.emit(kind, fields, Some(&job.cancel));

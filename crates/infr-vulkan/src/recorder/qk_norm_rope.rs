@@ -330,12 +330,12 @@ impl<'a> Recorder<'a> {
         push[56..60].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "qk_norm_rope_q8_ff_bda",
                     crate::kernels::qk_norm_rope_q8_ff_bda_spv(),
                     5,
                     60,
-                    32,
+                    self.wg64_q8_params(),
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
                 self.dispatch_wide(
@@ -353,12 +353,12 @@ impl<'a> Recorder<'a> {
                 );
             }
             None => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "qk_norm_rope_q8_bda",
                     crate::kernels::qk_norm_rope_q8_bda_spv(),
                     4,
                     60,
-                    32,
+                    self.wg64_q8_params(),
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
                 self.dispatch_wide(
@@ -401,19 +401,19 @@ impl<'a> Recorder<'a> {
     ) {
         assert_shared_limit("qk_norm_rope_q8_dyn_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
         let k = match ff {
-            Some(_) => self.be.kernel_sg(
+            Some(_) => self.be.kernel_params(
                 "qk_norm_rope_q8_dyn_ff_bda",
                 crate::kernels::qk_norm_rope_q8_dyn_ff_bda_spv(),
                 6,
                 60,
-                32,
+                self.wg64_q8_params(),
             ),
-            None => self.be.kernel_sg(
+            None => self.be.kernel_params(
                 "qk_norm_rope_q8_dyn_bda",
                 crate::kernels::qk_norm_rope_q8_dyn_bda_spv(),
                 5,
                 60,
-                32,
+                self.wg64_q8_params(),
             ),
         };
         let mut push = [0u8; 60];

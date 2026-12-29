@@ -23,7 +23,13 @@
 #endif
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#ifdef Q8
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
+#else
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+#endif
 
 // Resident-BDA (STREAMED is the only weight build): the conv weight is read through a 64-bit
 // buffer_reference into the resident arena (base = arena_lo/arena_hi) instead of a bound SSBO —
@@ -100,13 +106,13 @@ void main() {
 #ifdef Q8
     float v = CONV_OUT(t, ch, acc);
     outp[idx] = v;
-    float amax = subgroupMax(abs(v));
+    float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(v), 32u) : subgroupMax(abs(v));
     float d = exact_div(amax, 127.0);
     float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
     int q = clamp(int(roundEven(v * inv)), -127, 127);
     qa[idx] = int8_t(q);
-    int s = subgroupAdd(q);
-    if (gl_SubgroupInvocationID == 0u) {
+    int s = (P_SG > 32u) ? subgroupClusteredAdd(q, 32u) : subgroupAdd(q);
+    if ((gl_LocalInvocationID.x & 31u) == 0u) {
         uint flat_blk = idx >> 5u;
         dact[flat_blk] = float16_t(d);
         sact[flat_blk] = int16_t(s);

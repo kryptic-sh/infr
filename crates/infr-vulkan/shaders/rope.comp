@@ -28,12 +28,18 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
 #include "wave64.glsl"
 #endif
-#ifndef POST_L2NORM
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#ifdef POST_L2NORM
+// Post-RoPE L2-norm + write runs the same 256-thread reduction as `rmsnorm_f16` (bit-identical
+// reduction order at P_SG=32), one workgroup per (token, head).
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
+#elif defined(Q8_CACHE)
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
 #else
-// Post-RoPE L2-norm + write runs the same 256-thread, pinned-wave32 reduction as `rmsnorm_f16`
-// (bit-identical reduction order), one workgroup per (token, head).
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #endif
 
 layout(push_constant) uniform PC {
@@ -167,9 +173,10 @@ layout(binding = 3) readonly buffer FB { float ff[]; };
 shared uint16_t ys[QK_NORM_ROPE_MAX_HD];
 #endif
 #ifdef POST_L2NORM
-#define NTHREAD 256u
-// 256 threads / 32-lane subgroups, matching `rmsnorm.comp`'s NSGMAX for its 256-thread build.
-shared float part[8];
+#define NTHREAD P_WG_X
+shared float part[P_WARPS];
+#elif defined(Q8_CACHE)
+#define NTHREAD P_WG_X
 #else
 #define NTHREAD 64u
 #endif
@@ -260,8 +267,7 @@ void main() {
     if (subgroupElect()) { part[gl_SubgroupID] = ss; }
     barrier();
     float tot = 0.0;
-    uint nsg = gl_NumSubgroups;
-    for (uint s = 0u; s < nsg; s++) { tot += part[s]; }
+    for (uint s = 0u; s < P_WARPS; s++) { tot += part[s]; }
     // A `precise` mean, as in `rmsnorm.comp`: builds that compute it must agree.
     precise float ms = tot / float(pc.hd) + pc.eps;
     float scale = inversesqrt(ms);
@@ -277,7 +283,7 @@ void main() {
     barrier();
     for (uint i = t; i < pc.hd; i += NTHREAD) {
         float hv = float(uint16BitsToFloat16(ys[i]));
-        float amax = subgroupMax(abs(hv));
+        float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(hv), 32u) : subgroupMax(abs(hv));
         kv_q8_store_block(k_addr, obase + i, hv, amax, cap);
     }
 #else
@@ -310,9 +316,9 @@ void main() {
     uint sg = t >> 5u;
     uint lane = t & 31u;
     uint nblk = pc.hd >> 5u;
-    for (uint b = sg; b < nblk; b += 2u) {
+    for (uint b = sg; b < nblk; b += (P_WG_X >> 5u)) {
         float v = float(uint16BitsToFloat16(ys[b * 32u + lane]));
-        float amax = subgroupMax(abs(v));
+        float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(v), 32u) : subgroupMax(abs(v));
         kv_q8_store_block(k_addr, obase + b * 32u + lane, v, amax, cap);
     }
 #else

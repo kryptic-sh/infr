@@ -593,3 +593,642 @@ fn frontier_and_quantizer_kernels_match_between_wave32_and_native_wave64() {
         );
     }
 }
+
+fn alloc_kv_zero(be: &VulkanBackend, bytes: usize) -> Box<dyn Buffer> {
+    let zeros = vec![0u8; bytes.max(4)];
+    let buf = be.alloc(zeros.len(), BufferUsage::KvCache).unwrap();
+    be.upload(buf.as_ref(), &zeros).unwrap();
+    buf
+}
+
+fn alloc_out_zero(be: &VulkanBackend, bytes: usize) -> Box<dyn Buffer> {
+    let zeros = vec![0u8; bytes.max(4)];
+    let buf = be.alloc(zeros.len(), BufferUsage::Readback).unwrap();
+    be.upload(buf.as_ref(), &zeros).unwrap();
+    buf
+}
+
+fn upload_kv<T: bytemuck::Pod>(be: &VulkanBackend, data: &[T]) -> Box<dyn Buffer> {
+    let bytes = bytemuck::cast_slice(data);
+    let buf = be.alloc(bytes.len().max(4), BufferUsage::KvCache).unwrap();
+    be.upload(buf.as_ref(), bytes).unwrap();
+    buf
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU supporting both 32-lane and 64-lane subgroups"]
+fn elementwise_rope_and_kv_write_kernels_match_between_wave32_and_native_wave64() {
+    let Some((be32, be64)) = open_pair() else {
+        return;
+    };
+
+    // 1. conv1d_silu (shortconv_q8) and conv1d_silu_par (shortconv_batch_q8) with odd block count
+    for (rows, cc, kconv) in [(2usize, 96usize, 4usize), (5, 288, 4)] {
+        let bcx = seeded_f32(1101 + rows as u64, rows * 3 * cc, 1.5);
+        let w = seeded_f32(1102 + rows as u64, cc * kconv, 0.5);
+        let init_state = seeded_f32(1103 + rows as u64, (kconv - 1) * cc, 0.75);
+        let n = rows * cc;
+        let nblk = n / 32;
+        let run = |be: &VulkanBackend| {
+            let b_bcx = upload(be, &bcx);
+            let b_w = upload_kv(be, &w);
+            let b_st_seq = alloc_out(be, init_state.len() * 4);
+            be.upload(b_st_seq.as_ref(), bytemuck::cast_slice(&init_state))
+                .unwrap();
+            let b_st_par = alloc_out(be, init_state.len() * 4);
+            be.upload(b_st_par.as_ref(), bytemuck::cast_slice(&init_state))
+                .unwrap();
+            let b_out_seq = alloc_out(be, n * 4);
+            let b_qa_seq = alloc_out(be, n);
+            let b_d_seq = alloc_out(be, nblk * 2);
+            let b_s_seq = alloc_out(be, nblk * 2);
+            let b_out_par = alloc_out(be, n * 4);
+            let b_qa_par = alloc_out(be, n);
+            let b_d_par = alloc_out(be, nblk * 2);
+            let b_s_par = alloc_out(be, nblk * 2);
+            let rec = be.recorder().unwrap();
+            rec.shortconv_q8(
+                b_bcx.as_ref(),
+                b_w.as_ref(),
+                b_st_seq.as_ref(),
+                b_out_seq.as_ref(),
+                b_qa_seq.as_ref(),
+                b_d_seq.as_ref(),
+                b_s_seq.as_ref(),
+                rows,
+                cc,
+                kconv,
+            );
+            if rows >= kconv - 1 {
+                rec.shortconv_batch_q8(
+                    b_bcx.as_ref(),
+                    b_w.as_ref(),
+                    b_st_par.as_ref(),
+                    b_out_par.as_ref(),
+                    b_qa_par.as_ref(),
+                    b_d_par.as_ref(),
+                    b_s_par.as_ref(),
+                    rows,
+                    cc,
+                    kconv,
+                );
+            }
+            rec.finish().unwrap();
+            (
+                download::<f32>(be, b_out_seq.as_ref(), n),
+                download::<i8>(be, b_qa_seq.as_ref(), n),
+                download::<u16>(be, b_d_seq.as_ref(), nblk),
+                download::<i16>(be, b_s_seq.as_ref(), nblk),
+                download::<f32>(be, b_st_seq.as_ref(), init_state.len()),
+                if rows >= kconv - 1 {
+                    (
+                        download::<f32>(be, b_out_par.as_ref(), n),
+                        download::<i8>(be, b_qa_par.as_ref(), n),
+                        download::<u16>(be, b_d_par.as_ref(), nblk),
+                        download::<i16>(be, b_s_par.as_ref(), nblk),
+                    )
+                } else {
+                    (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+                },
+            )
+        };
+        assert_eq!(
+            run(&be32),
+            run(&be64),
+            "shortconv_q8 / shortconv_batch_q8 rows={rows} cc={cc}"
+        );
+    }
+
+    // 2. Unary Q8 activations: gelu_q8, gelu_erf_q8, relu_squared_q8, xielu_q8 (odd block count 96)
+    {
+        let n = 96usize;
+        let nblk = n / 32;
+        let x = seeded_f32(1201, n, 2.5);
+        let run = |be: &VulkanBackend| {
+            let bx = upload(be, &x);
+            let mut out = Vec::new();
+            for kind in 0..4u32 {
+                let by = alloc_out(be, n * 4);
+                let bqa = alloc_out(be, n);
+                let bd = alloc_out(be, nblk * 2);
+                let bs = alloc_out(be, nblk * 2);
+                let rec = be.recorder().unwrap();
+                match kind {
+                    0 => rec.gelu_q8(
+                        bx.as_ref(),
+                        by.as_ref(),
+                        bqa.as_ref(),
+                        bd.as_ref(),
+                        bs.as_ref(),
+                        n,
+                    ),
+                    1 => rec.gelu_erf_q8(
+                        bx.as_ref(),
+                        by.as_ref(),
+                        bqa.as_ref(),
+                        bd.as_ref(),
+                        bs.as_ref(),
+                        n,
+                    ),
+                    2 => rec.relu_squared_q8(
+                        bx.as_ref(),
+                        by.as_ref(),
+                        bqa.as_ref(),
+                        bd.as_ref(),
+                        bs.as_ref(),
+                        n,
+                    ),
+                    _ => rec.xielu_q8(
+                        bx.as_ref(),
+                        by.as_ref(),
+                        bqa.as_ref(),
+                        bd.as_ref(),
+                        bs.as_ref(),
+                        n as u32,
+                        0.8,
+                        0.5,
+                        0.5,
+                        -1e-4,
+                    ),
+                }
+                rec.finish().unwrap();
+                out.push((
+                    download::<f32>(be, by.as_ref(), n),
+                    download::<i8>(be, bqa.as_ref(), n),
+                    download::<u16>(be, bd.as_ref(), nblk),
+                    download::<i16>(be, bs.as_ref(), nblk),
+                ));
+            }
+            out
+        };
+        assert_eq!(
+            run(&be32),
+            run(&be64),
+            "gelu_q8 / gelu_erf_q8 / relu_squared_q8 / xielu_q8"
+        );
+    }
+
+    // 3. head_gate_q8 and mul_sigmoid_q8 (odd block count 96 and 288)
+    {
+        let (rows, heads, hd) = (3usize, 3usize, 32usize);
+        let n = rows * heads * hd;
+        let nblk = n / 32;
+        let x = seeded_f32(1301, n, 2.0);
+        let g_head = seeded_f32(1302, rows * heads, 1.5);
+        let g_elem = seeded_f32(1303, n, 1.5);
+        let run = |be: &VulkanBackend| {
+            let bx = upload(be, &x);
+            let bgh = upload(be, &g_head);
+            let bge = upload(be, &g_elem);
+            let by1 = alloc_out(be, n * 4);
+            let bqa1 = alloc_out(be, n);
+            let bd1 = alloc_out(be, nblk * 2);
+            let bs1 = alloc_out(be, nblk * 2);
+            let by2 = alloc_out(be, n * 4);
+            let bqa2 = alloc_out(be, n);
+            let bd2 = alloc_out(be, nblk * 2);
+            let bs2 = alloc_out(be, nblk * 2);
+            let rec = be.recorder().unwrap();
+            rec.head_gate_q8(
+                bx.as_ref(),
+                bgh.as_ref(),
+                by1.as_ref(),
+                bqa1.as_ref(),
+                bd1.as_ref(),
+                bs1.as_ref(),
+                n,
+                hd,
+            );
+            rec.mul_sigmoid_q8(
+                bx.as_ref(),
+                bge.as_ref(),
+                by2.as_ref(),
+                bqa2.as_ref(),
+                bd2.as_ref(),
+                bs2.as_ref(),
+                n,
+                0,
+                0,
+                0,
+            );
+            rec.finish().unwrap();
+            (
+                download::<f32>(be, by1.as_ref(), n),
+                download::<i8>(be, bqa1.as_ref(), n),
+                download::<u16>(be, bd1.as_ref(), nblk),
+                download::<i16>(be, bs1.as_ref(), nblk),
+                download::<f32>(be, by2.as_ref(), n),
+                download::<i8>(be, bqa2.as_ref(), n),
+                download::<u16>(be, bd2.as_ref(), nblk),
+                download::<i16>(be, bs2.as_ref(), nblk),
+            )
+        };
+        assert_eq!(run(&be32), run(&be64), "head_gate_q8 / mul_sigmoid_q8");
+    }
+
+    // 4. silu_mul_q8, gelu_mul_q8, situ_mul_q8 and fused counterparts (odd nff = 96)
+    {
+        let (rows, nff) = (2usize, 96usize);
+        let n = rows * nff;
+        let nblk = n / 32;
+        let gate = seeded_f32(1401, n, 2.0);
+        let up = seeded_f32(1402, n, 2.0);
+        let mut gu = Vec::with_capacity(2 * n);
+        for r in 0..rows {
+            gu.extend_from_slice(&gate[r * nff..(r + 1) * nff]);
+            gu.extend_from_slice(&up[r * nff..(r + 1) * nff]);
+        }
+        let run = |be: &VulkanBackend| {
+            let bg = upload(be, &gate);
+            let bu = upload(be, &up);
+            let bgu = upload(be, &gu);
+            let mut out = Vec::new();
+            for kind in 0..6u32 {
+                let by = alloc_out(be, n * 4);
+                let bqa = alloc_out(be, n);
+                let bd = alloc_out(be, nblk * 2);
+                let bs = alloc_out(be, nblk * 2);
+                let rec = be.recorder().unwrap();
+                match kind {
+                    0 => rec.silu_mul_q8(
+                        bg.as_ref(),
+                        bu.as_ref(),
+                        by.as_ref(),
+                        bqa.as_ref(),
+                        bd.as_ref(),
+                        bs.as_ref(),
+                        n,
+                        None,
+                    ),
+                    1 => rec.gelu_mul_q8(
+                        bg.as_ref(),
+                        bu.as_ref(),
+                        0,
+                        0,
+                        nff,
+                        0,
+                        0,
+                        0,
+                        by.as_ref(),
+                        bqa.as_ref(),
+                        bd.as_ref(),
+                        bs.as_ref(),
+                        n,
+                    ),
+                    2 => rec.situ_mul_q8(
+                        bg.as_ref(),
+                        bu.as_ref(),
+                        by.as_ref(),
+                        bqa.as_ref(),
+                        bd.as_ref(),
+                        bs.as_ref(),
+                        n,
+                        1.5,
+                        2.0,
+                    ),
+                    3 => rec.silu_mul_fused_q8(
+                        bgu.as_ref(),
+                        by.as_ref(),
+                        bqa.as_ref(),
+                        bd.as_ref(),
+                        bs.as_ref(),
+                        rows,
+                        nff,
+                        None,
+                    ),
+                    4 => rec.gelu_mul_fused_q8(
+                        bgu.as_ref(),
+                        by.as_ref(),
+                        bqa.as_ref(),
+                        bd.as_ref(),
+                        bs.as_ref(),
+                        rows,
+                        nff,
+                        None,
+                    ),
+                    _ => rec.situ_mul_fused_q8(
+                        bgu.as_ref(),
+                        by.as_ref(),
+                        bqa.as_ref(),
+                        bd.as_ref(),
+                        bs.as_ref(),
+                        rows,
+                        nff,
+                        1.5,
+                        2.0,
+                    ),
+                }
+                rec.finish().unwrap();
+                out.push((
+                    download::<f32>(be, by.as_ref(), n),
+                    download::<i8>(be, bqa.as_ref(), n),
+                    download::<u16>(be, bd.as_ref(), nblk),
+                    download::<i16>(be, bs.as_ref(), nblk),
+                ));
+            }
+            out
+        };
+        assert_eq!(run(&be32), run(&be64), "silu_mul*_q8 / silu_mul_fused*_q8");
+    }
+
+    // 5. ple_gate (with and without hc_scale + valid)
+    for with_opt in [false, true] {
+        let (rows, hc, n_embd) = (2u32, 4u32, 387u32);
+        let key = seeded_f32(1501, (rows * hc * n_embd) as usize, 1.5);
+        let query = seeded_f32(1502, (rows * hc * n_embd) as usize, 1.5);
+        let value = seeded_f32(1503, (rows * n_embd) as usize, 1.5);
+        let hc_scale = seeded_f32(1504, (hc * n_embd) as usize, 0.5);
+        let valid = vec![1.0f32, 0.0f32];
+        let run = |be: &VulkanBackend| {
+            let bk = upload(be, &key);
+            let bq = upload(be, &query);
+            let bv = upload(be, &value);
+            let bhs = upload(be, &hc_scale);
+            let bvl = upload(be, &valid);
+            let bdst = alloc_out(be, key.len() * 4);
+            let rec = be.recorder().unwrap();
+            rec.ple_gate(
+                bk.as_ref(),
+                bq.as_ref(),
+                bv.as_ref(),
+                with_opt.then_some(bhs.as_ref()),
+                with_opt.then_some(bvl.as_ref()),
+                bdst.as_ref(),
+                rows,
+                hc,
+                n_embd,
+                with_opt,
+            )
+            .unwrap();
+            rec.finish().unwrap();
+            download::<f32>(be, bdst.as_ref(), key.len())
+        };
+        assert_close(
+            &format!("ple_gate with_opt={with_opt}"),
+            &run(&be32),
+            &run(&be64),
+            1e-5,
+        );
+    }
+
+    // 6. store_f16_row and row_scale_f16 (both normal <= 65504 and loud > 65504 rows)
+    {
+        let (m, k) = (3usize, 387usize);
+        let mut src = seeded_f32(1601, m * k, 10.0);
+        // Row 1 exceeds f16 max (65504.0) to exercise the power-of-two scaling path.
+        src[k + 17] = 150_000.0;
+        src[k + 211] = -90_000.0;
+        let run = |be: &VulkanBackend| {
+            let bs = upload(be, &src);
+            let bd = alloc_out(be, m * k * 2);
+            let bsr1 = alloc_out(be, m * 4);
+            let bsr2 = alloc_out(be, m * 4);
+            let rec = be.recorder().unwrap();
+            rec.store_f16_row(bs.as_ref(), bd.as_ref(), bsr1.as_ref(), m, k);
+            rec.row_scale_f16(bs.as_ref(), bsr2.as_ref(), m, k);
+            rec.finish().unwrap();
+            (
+                download::<u16>(be, bd.as_ref(), m * k),
+                download::<f32>(be, bsr1.as_ref(), m),
+                download::<f32>(be, bsr2.as_ref(), m),
+            )
+        };
+        assert_eq!(run(&be32), run(&be64), "store_f16_row / row_scale_f16");
+    }
+
+    // 7. indexer_kv_write and mla_kv_norm_rope_write (plain + freq_factors)
+    for with_ff in [false, true] {
+        let (rows, hd, rd, kv_lora, qk_rope, cap_rows) =
+            (3usize, 128usize, 64usize, 512usize, 64usize, 8usize);
+        let key_len = kv_lora + qk_rope;
+        let x_idx = seeded_f32(1701, rows * hd, 1.5);
+        let w_idx = seeded_f32(1702, hd, 0.75);
+        let b_idx = seeded_f32(1703, hd, 0.25);
+        let x_mla = seeded_f32(1704, rows * key_len, 1.5);
+        let w_mla = seeded_f32(1705, kv_lora, 0.75);
+        let ff: Vec<f32> = (0..rd / 2).map(|i| 1.0 + 0.05 * i as f32).collect();
+
+        let run = |be: &VulkanBackend| {
+            let rf_idx = be.rope_freq_table(10_000.0, rd).unwrap();
+            let rf_mla = be.rope_freq_table(10_000.0, qk_rope).unwrap();
+            let bff = upload(be, &ff);
+            let bxi = upload(be, &x_idx);
+            let bwi = upload(be, &w_idx);
+            let bbi = upload(be, &b_idx);
+            let bci = alloc_out_zero(be, cap_rows * hd * 2);
+            let bxm = upload(be, &x_mla);
+            let bwm = upload(be, &w_mla);
+            let bcm = alloc_out_zero(be, cap_rows * key_len * 2);
+            let rec = be.recorder().unwrap();
+            rec.indexer_kv_write(
+                bxi.as_ref(),
+                bwi.as_ref(),
+                bbi.as_ref(),
+                rf_idx.as_ref(),
+                with_ff.then_some(bff.as_ref()),
+                bci.as_ref(),
+                rows,
+                hd,
+                rd,
+                2,
+                5,
+                1e-5,
+            );
+            rec.mla_kv_norm_rope_write(
+                bxm.as_ref(),
+                bwm.as_ref(),
+                rf_mla.as_ref(),
+                with_ff.then_some(bff.as_ref()),
+                bcm.as_ref(),
+                rows,
+                key_len,
+                kv_lora,
+                qk_rope,
+                2,
+                5,
+                1e-5,
+            );
+            rec.finish().unwrap();
+            let ci: Vec<f32> = download::<u16>(be, bci.as_ref(), cap_rows * hd)
+                .into_iter()
+                .map(|b| f16::from_bits(b).to_f32())
+                .collect();
+            let cm: Vec<f32> = download::<u16>(be, bcm.as_ref(), cap_rows * key_len)
+                .into_iter()
+                .map(|b| f16::from_bits(b).to_f32())
+                .collect();
+            (ci, cm)
+        };
+        let (ci32, cm32) = run(&be32);
+        let (ci64, cm64) = run(&be64);
+        assert_close(
+            &format!("indexer_kv_write ff={with_ff}"),
+            &ci32,
+            &ci64,
+            1e-3,
+        );
+        assert_close(
+            &format!("mla_kv_norm_rope_write ff={with_ff}"),
+            &cm32,
+            &cm64,
+            1e-3,
+        );
+    }
+
+    // 8. qk_norm_rope_q8_at / dyn_at and rope_f16_q8_at / rope_f16_l2norm_at / rope_f16_l2norm_q8_at
+    // Test both hd = 96 (odd block count 3) and hd = 128 (even block count 4).
+    for hd in [96usize, 128usize] {
+        let (rows, nheads, rope_dim, cap_rows) = (2usize, 3usize, 64usize, 6usize);
+        let x = seeded_f32(1801 + hd as u64, rows * nheads * hd, 1.5);
+        let nw = seeded_f32(1802 + hd as u64, hd, 0.75);
+        let ff: Vec<f32> = (0..rope_dim / 2).map(|i| 1.0 + 0.05 * i as f32).collect();
+        let params_data = [3u32, 4u32]; // p_pos = 3, p_kvlen = 4
+        let cap_elems = cap_rows * nheads * hd;
+        let q8_bytes = cap_elems + (cap_elems / 32) * 2;
+        let f16_bytes = cap_elems * 2;
+
+        let run = |be: &VulkanBackend| {
+            let rf = be.rope_freq_table(10_000.0, rope_dim).unwrap();
+            let bx = upload(be, &x);
+            let bnw = upload(be, &nw);
+            let bff = upload(be, &ff);
+            let bp = upload(be, &params_data);
+
+            let c_qkn_s = alloc_kv_zero(be, q8_bytes);
+            let c_qkn_d = alloc_kv_zero(be, q8_bytes);
+            let c_rq8 = alloc_kv_zero(be, q8_bytes);
+            let c_rl2 = alloc_kv_zero(be, f16_bytes);
+            let c_rl2_q8 = alloc_kv_zero(be, q8_bytes);
+            let rec = be.recorder().unwrap();
+            rec.qk_norm_rope_q8_at(
+                bx.as_ref(),
+                bnw.as_ref(),
+                c_qkn_s.as_ref(),
+                c_qkn_s.device_addr().unwrap(),
+                rows,
+                nheads,
+                hd,
+                rope_dim,
+                10_000.0,
+                rf.as_ref(),
+                3,
+                1,
+                1e-5,
+                cap_rows,
+                Some(bff.as_ref()),
+                0,
+                0,
+                0,
+            );
+            rec.qk_norm_rope_q8_dyn_at(
+                bx.as_ref(),
+                bnw.as_ref(),
+                bp.as_ref(),
+                Some(bff.as_ref()),
+                c_qkn_d.as_ref(),
+                c_qkn_d.device_addr().unwrap(),
+                1,
+                nheads,
+                hd,
+                rope_dim,
+                10_000.0,
+                rf.as_ref(),
+                1,
+                1e-5,
+                cap_rows,
+                0,
+                0,
+                0,
+            );
+            rec.rope_f16_q8_at(
+                bx.as_ref(),
+                c_rq8.as_ref(),
+                c_rq8.device_addr().unwrap(),
+                rows,
+                nheads,
+                hd,
+                rope_dim,
+                10_000.0,
+                rf.as_ref(),
+                3,
+                1,
+                cap_rows,
+                Some(bff.as_ref()),
+            );
+            rec.rope_f16_l2norm_at(
+                bx.as_ref(),
+                bnw.as_ref(),
+                c_rl2.as_ref(),
+                c_rl2.device_addr().unwrap(),
+                rows,
+                nheads,
+                hd,
+                rope_dim,
+                10_000.0,
+                rf.as_ref(),
+                3,
+                1,
+                1e-5,
+                cap_rows,
+                Some(bff.as_ref()),
+            );
+            rec.rope_f16_l2norm_q8_at(
+                bx.as_ref(),
+                bnw.as_ref(),
+                c_rl2_q8.as_ref(),
+                c_rl2_q8.device_addr().unwrap(),
+                rows,
+                nheads,
+                hd,
+                rope_dim,
+                10_000.0,
+                rf.as_ref(),
+                3,
+                1,
+                1e-5,
+                cap_rows,
+                Some(bff.as_ref()),
+            );
+            rec.finish().unwrap();
+            (
+                download::<u8>(be, c_qkn_s.as_ref(), q8_bytes),
+                download::<u8>(be, c_qkn_d.as_ref(), q8_bytes),
+                download::<u8>(be, c_rq8.as_ref(), q8_bytes),
+                download::<u16>(be, c_rl2.as_ref(), cap_elems)
+                    .into_iter()
+                    .map(|b| f16::from_bits(b).to_f32())
+                    .collect::<Vec<f32>>(),
+                download::<u8>(be, c_rl2_q8.as_ref(), q8_bytes),
+            )
+        };
+        let (qkn_s32, qkn_d32, rq8_32, rl2_32, rl2q_32) = run(&be32);
+        let (qkn_s64, qkn_d64, rq8_64, rl2_64, rl2q_64) = run(&be64);
+        assert_eq!(qkn_s32, qkn_s64, "qk_norm_rope_q8_at hd={hd}");
+        assert_eq!(qkn_d32, qkn_d64, "qk_norm_rope_q8_dyn_at hd={hd}");
+        assert_eq!(rq8_32, rq8_64, "rope_f16_q8_at hd={hd}");
+        assert_close(
+            &format!("rope_f16_l2norm_at hd={hd}"),
+            &rl2_32,
+            &rl2_64,
+            1e-3,
+        );
+        // Post-L2Norm reduction order differs slightly between 8x32 and 4x64; decode Q8 and compare.
+        let deq_q8 = |raw: &[u8]| -> Vec<f32> {
+            let mut out = vec![0.0f32; cap_elems];
+            for blk in 0..cap_elems / 32 {
+                let sb = cap_elems + blk * 2;
+                let d = f16::from_bits(u16::from_le_bytes([raw[sb], raw[sb + 1]])).to_f32();
+                for lane in 0..32 {
+                    out[blk * 32 + lane] = (raw[blk * 32 + lane] as i8) as f32 * d;
+                }
+            }
+            out
+        };
+        assert_close(
+            &format!("rope_f16_l2norm_q8_at hd={hd}"),
+            &deq_q8(&rl2q_32),
+            &deq_q8(&rl2q_64),
+            2e-2,
+        );
+    }
+}

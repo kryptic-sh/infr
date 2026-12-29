@@ -163,7 +163,13 @@ pub async fn admit<P: Prompt>(
         keep_alive: sse_keep_alive(&state.cfg),
         stream: asked.stream,
         include_usage: asked.stream_options.is_some_and(|o| o.include_usage),
-        count: RequestCount::new(id, endpoint.route, entry.id.clone(), state.stats.clone()),
+        count: RequestCount::with_model(
+            id,
+            endpoint.route,
+            entry.id.clone(),
+            state.stats.clone(),
+            entry.stats.clone(),
+        ),
     };
 
     // Prepare the request before queueing for a slot and before a stream's `200`: the arrival

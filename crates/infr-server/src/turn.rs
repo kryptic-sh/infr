@@ -34,7 +34,7 @@ pub async fn run_turn(
     ctx: &ReqCtx,
     input: &'static str,
 ) -> Result<Turn, Failure> {
-    let stats_blk = ctx.count.stats.clone();
+    let count_blk = ctx.count.clone();
     let ran = run_unary(entry, ctx, input, move |engine, cancel| {
         let mut parts: Vec<Part> = Vec::new();
         let mut logprobs: Vec<TokenLogprob> = Vec::new();
@@ -53,14 +53,14 @@ pub async fn run_turn(
                 tally.mark_first_delta();
                 match delta {
                     Delta::Reasoning(t) => {
-                        tally.on_text_delta(&stats_blk);
+                        tally.on_text_delta_for(&count_blk);
                         match parts.last_mut() {
                             Some(Part::Reasoning(open)) => open.push_str(&t),
                             _ => parts.push(Part::Reasoning(t)),
                         }
                     }
                     Delta::Content(t) => {
-                        tally.on_text_delta(&stats_blk);
+                        tally.on_text_delta_for(&count_blk);
                         match parts.last_mut() {
                             Some(Part::Text(open)) => open.push_str(&t),
                             _ => parts.push(Part::Text(t)),

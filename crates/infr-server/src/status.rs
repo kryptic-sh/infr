@@ -15,7 +15,7 @@ use axum::{
 use serde::Serialize;
 use std::sync::atomic::Ordering;
 
-use crate::{AppState, auth_gate, openai_response};
+use crate::{AppState, ServeStats, auth_gate, openai_response};
 
 /// Where a generator runs and how much room it has there, as [`crate::ChatGenerator::status`]
 /// reports it.
@@ -75,9 +75,59 @@ struct Requests {
 struct ModelStatus {
     id: String,
     slots: Slots,
+    /// Per-model request and token counters; omitted for a single-model server where the
+    /// top-level figures already cover that model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stats: Option<ModelStats>,
     /// Absent only for a state built without a generator (tests).
     #[serde(flatten)]
     generator: Option<GeneratorStatus>,
+}
+
+#[derive(Serialize)]
+struct ModelStats {
+    requests: ModelRequests,
+    tokens: ModelTokens,
+    prefill_seconds: f64,
+    decode_seconds: f64,
+}
+
+#[derive(Serialize)]
+struct ModelRequests {
+    running: u64,
+    waiting: u64,
+    ok: u64,
+    error: u64,
+    cancelled: u64,
+}
+
+#[derive(Serialize)]
+struct ModelTokens {
+    prompt: u64,
+    cached_prompt: u64,
+    generation: u64,
+}
+
+impl ModelStats {
+    fn from_serve_stats(stats: &ServeStats) -> Self {
+        let snap = stats.lifetime.snapshot();
+        Self {
+            requests: ModelRequests {
+                running: stats.active.load(Ordering::Relaxed),
+                waiting: stats.queued.load(Ordering::Relaxed),
+                ok: snap.ok,
+                error: snap.failed,
+                cancelled: snap.cancelled,
+            },
+            tokens: ModelTokens {
+                prompt: snap.prompt_tokens,
+                cached_prompt: snap.cached_prompt_tokens,
+                generation: snap.gen_tokens,
+            },
+            prefill_seconds: snap.prefill_nanos as f64 / 1e9,
+            decode_seconds: snap.decode_nanos as f64 / 1e9,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -91,6 +141,7 @@ pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -
     if let Some(denied) = auth_gate(&state.cfg, &headers) {
         return openai_response(&denied);
     }
+    let multi = state.models.len() > 1;
     Json(StatusResponse {
         version: env!("CARGO_PKG_VERSION"),
         uptime_seconds: state.started.elapsed().as_secs_f64(),
@@ -107,6 +158,7 @@ pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -
                     total: m.capacity,
                     busy: m.busy(),
                 },
+                stats: multi.then(|| ModelStats::from_serve_stats(&m.stats)),
                 generator: m.engine.as_ref().map(|e| e.status()),
             })
             .collect(),
@@ -294,5 +346,96 @@ mod tests {
         let (code, v) = get_status(state, Some("Bearer s3cret")).await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(v["models"][0]["id"], "hidden-model");
+    }
+
+    #[tokio::test]
+    async fn single_model_status_omits_per_model_stats() {
+        let a: Arc<dyn ChatGenerator> = Arc::new(crate::tests::EchoGen("alpha"));
+        let state = AppState::new(a, "alpha", 2, Arc::new(Config::default()));
+        let (code, v) = get_status(state, None).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(v["requests"]["running"], 0);
+        assert_eq!(v["requests"]["waiting"], 0);
+        assert!(v["models"][0].get("stats").is_none(), "{v}");
+    }
+
+    #[tokio::test]
+    async fn multi_model_status_reports_per_model_stats_matching_counters() {
+        let a: Arc<dyn ChatGenerator> = Arc::new(crate::tests::EchoGen("alpha"));
+        let b: Arc<dyn ChatGenerator> = Arc::new(crate::tests::EchoGen("beta"));
+        let state = AppState::multi(
+            vec![("alpha".into(), a, 2), ("beta".into(), b, 1)],
+            Arc::new(Config::default()),
+        );
+
+        let count_a = crate::RequestCount::with_model(
+            1,
+            "/v1/chat/completions",
+            "alpha".into(),
+            state.stats.clone(),
+            state.models[0].stats.clone(),
+        );
+        let count_b = crate::RequestCount::with_model(
+            2,
+            "/v1/completions",
+            "beta".into(),
+            state.stats.clone(),
+            state.models[1].stats.clone(),
+        );
+        let mut rec_a = crate::ReqTally::new().finish(
+            crate::ChatOutcome {
+                finish: crate::Finish::Stop,
+                prompt_tokens: 30,
+                cached_tokens: 10,
+                completion_tokens: 7,
+                ..Default::default()
+            },
+            crate::Finish::Stop,
+        );
+        rec_a.prefill = std::time::Duration::from_millis(120);
+        rec_a.decode = std::time::Duration::from_millis(380);
+        rec_a.total = std::time::Duration::from_millis(500);
+        assert!(count_a.completed(&rec_a));
+
+        let count_a_fail = crate::RequestCount::with_model(
+            3,
+            "/v1/chat/completions",
+            "alpha".into(),
+            state.stats.clone(),
+            state.models[0].stats.clone(),
+        );
+        assert!(count_a_fail.failed());
+
+        count_b.cancelled();
+
+        let _active_a = crate::ActiveGuard::for_count(&count_a);
+        let _queued_b = crate::QueuedGuard::for_count(&count_b);
+
+        let (code, v) = get_status(state, None).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(v["requests"]["running"], 1);
+        assert_eq!(v["requests"]["waiting"], 1);
+
+        let sa = &v["models"][0]["stats"];
+        assert_eq!(sa["requests"]["running"], 1);
+        assert_eq!(sa["requests"]["waiting"], 0);
+        assert_eq!(sa["requests"]["ok"], 1);
+        assert_eq!(sa["requests"]["error"], 1);
+        assert_eq!(sa["requests"]["cancelled"], 0);
+        assert_eq!(sa["tokens"]["prompt"], 20);
+        assert_eq!(sa["tokens"]["cached_prompt"], 10);
+        assert_eq!(sa["tokens"]["generation"], 7);
+        assert!((sa["prefill_seconds"].as_f64().unwrap() - 0.12).abs() < 1e-9);
+        assert!((sa["decode_seconds"].as_f64().unwrap() - 0.38).abs() < 1e-9);
+
+        let sb = &v["models"][1]["stats"];
+        assert_eq!(sb["requests"]["running"], 0);
+        assert_eq!(sb["requests"]["waiting"], 1);
+        assert_eq!(sb["requests"]["ok"], 0);
+        assert_eq!(sb["requests"]["error"], 0);
+        assert_eq!(sb["requests"]["cancelled"], 1);
+        assert_eq!(sb["tokens"]["prompt"], 0);
+        assert_eq!(sb["tokens"]["cached_prompt"], 0);
+        assert_eq!(sb["tokens"]["generation"], 0);
     }
 }

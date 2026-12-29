@@ -673,12 +673,12 @@ impl<'a> Recorder<'a> {
         push[40..44].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "rope_f16_q8_ff_bda",
                     crate::kernels::rope_f16_q8_ff_bda_spv(),
                     4,
                     44,
-                    32,
+                    self.wg64_q8_params(),
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
                 self.dispatch_wide(
@@ -690,12 +690,12 @@ impl<'a> Recorder<'a> {
                 );
             }
             None => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "rope_f16_q8_bda",
                     crate::kernels::rope_f16_q8_bda_spv(),
                     3,
                     44,
-                    32,
+                    self.wg64_q8_params(),
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
                 self.dispatch_wide(
@@ -748,12 +748,12 @@ impl<'a> Recorder<'a> {
         push[40..44].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "rope_f16_q8_dyn_ff_bda",
                     crate::kernels::rope_f16_q8_dyn_ff_bda_spv(),
                     5,
                     44,
-                    32,
+                    self.wg64_q8_params(),
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
                 self.dispatch_wide(
@@ -771,12 +771,12 @@ impl<'a> Recorder<'a> {
                 );
             }
             None => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "rope_f16_q8_dyn_bda",
                     crate::kernels::rope_f16_q8_dyn_bda_spv(),
                     4,
                     44,
-                    32,
+                    self.wg64_q8_params(),
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
                 self.dispatch_wide(
@@ -874,12 +874,12 @@ impl<'a> Recorder<'a> {
         push[44..48].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "rope_f16_l2norm_ff_bda",
                     crate::kernels::rope_f16_l2norm_ff_bda_spv(),
                     5,
                     48,
-                    32,
+                    self.wg256_params(),
                 );
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
@@ -897,12 +897,12 @@ impl<'a> Recorder<'a> {
                 );
             }
             None => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "rope_f16_l2norm_bda",
                     crate::kernels::rope_f16_l2norm_bda_spv(),
                     4,
                     48,
-                    32,
+                    self.wg256_params(),
                 );
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
@@ -958,12 +958,12 @@ impl<'a> Recorder<'a> {
         push[44..48].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "rope_f16_l2norm_dyn_ff_bda",
                     crate::kernels::rope_f16_l2norm_dyn_ff_bda_spv(),
                     6,
                     48,
-                    32,
+                    self.wg256_params(),
                 );
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
@@ -982,12 +982,12 @@ impl<'a> Recorder<'a> {
                 );
             }
             None => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "rope_f16_l2norm_dyn_bda",
                     crate::kernels::rope_f16_l2norm_dyn_bda_spv(),
                     5,
                     48,
-                    32,
+                    self.wg256_params(),
                 );
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
@@ -1086,12 +1086,12 @@ impl<'a> Recorder<'a> {
         push[44..48].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "rope_f16_l2norm_q8_ff_bda",
                     crate::kernels::rope_f16_l2norm_q8_ff_bda_spv(),
                     5,
                     48,
-                    32,
+                    self.wg256_q8_params(),
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
                 self.dispatch_wide(
@@ -1109,12 +1109,12 @@ impl<'a> Recorder<'a> {
                 );
             }
             None => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "rope_f16_l2norm_q8_bda",
                     crate::kernels::rope_f16_l2norm_q8_bda_spv(),
                     4,
                     48,
-                    32,
+                    self.wg256_q8_params(),
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
                 self.dispatch_wide(
@@ -1170,12 +1170,12 @@ impl<'a> Recorder<'a> {
         push[44..48].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "rope_f16_l2norm_q8_dyn_ff_bda",
                     crate::kernels::rope_f16_l2norm_q8_dyn_ff_bda_spv(),
                     6,
                     48,
-                    32,
+                    self.wg256_q8_params(),
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
                 self.dispatch_wide(
@@ -1194,12 +1194,12 @@ impl<'a> Recorder<'a> {
                 );
             }
             None => {
-                let k = self.be.kernel_sg(
+                let k = self.be.kernel_params(
                     "rope_f16_l2norm_q8_dyn_bda",
                     crate::kernels::rope_f16_l2norm_q8_dyn_bda_spv(),
                     5,
                     48,
-                    32,
+                    self.wg256_q8_params(),
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
                 self.dispatch_wide(
@@ -1365,7 +1365,8 @@ impl<'a> Recorder<'a> {
         let size: usize = if q8 { 52 } else { 48 };
         let n_buf = 3 + usize::from(bias.is_some());
         let k = if q8 {
-            self.be.kernel_sg(kernel, spv(), n_buf, size as u32, 32)
+            self.be
+                .kernel_params(kernel, spv(), n_buf, size as u32, self.wg64_q8_params())
         } else {
             self.be.kernel(kernel, spv(), n_buf, size as u32)
         };
@@ -1492,7 +1493,8 @@ impl<'a> Recorder<'a> {
         };
         let n_buf = 4 + usize::from(bias.is_some());
         let k = if q8 {
-            self.be.kernel_sg(kernel, spv(), n_buf, size as u32, 32)
+            self.be
+                .kernel_params(kernel, spv(), n_buf, size as u32, self.wg64_q8_params())
         } else {
             self.be.kernel(kernel, spv(), n_buf, size as u32)
         };

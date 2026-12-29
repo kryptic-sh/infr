@@ -92,19 +92,27 @@ impl ServeStats {
     /// than to bill the difference to somebody else. A POSITIVE correction is always applied — it
     /// is new information about tokens nobody has counted yet, the same shape as `prompt_tokens`
     /// arriving at completion.
-    pub(super) fn fold_completion(&self, rec: &ReqRecord) {
+    fn fold_completion_in_window(&self, rec: &ReqRecord, window: u64, deltas_in_window: u64) {
         self.interval_prompt_tokens
             .fetch_add(u64::from(rec.prompt_tokens), Ordering::Relaxed);
         let correction = i64::from(rec.gen_tokens) - rec.deltas as i64;
         if correction > 0 {
             self.bump_gen(correction);
-        } else if correction < 0 && rec.window == self.window() {
+        } else if correction < 0 && window == self.window() {
             // Retract at most what this request itself put into the window that is still open.
-            let retractable = rec.deltas_in_window.min(i64::MAX as u64) as i64;
+            let retractable = deltas_in_window.min(i64::MAX as u64) as i64;
             self.bump_gen(-correction.abs().min(retractable));
         }
         self.interval_completed.fetch_add(1, Ordering::Relaxed);
         self.lifetime.fold_completion(rec);
+    }
+
+    pub(super) fn fold_completion(&self, rec: &ReqRecord) {
+        self.fold_completion_in_window(rec, rec.window, rec.deltas_in_window);
+    }
+
+    pub(super) fn fold_model_completion(&self, rec: &ReqRecord) {
+        self.fold_completion_in_window(rec, rec.model_window, rec.model_deltas_in_window);
     }
 
     /// Fold one request that was answered without generating.
@@ -214,36 +222,78 @@ fn per_second(n: u64, d: Duration) -> f64 {
 /// A guard rather than a matching `fetch_sub` because there are several ways out of the wait — got
 /// the permit, the semaphore closed, the request deadline expired, or the task was dropped — and a
 /// gauge that leaks on any of them reads as a permanently-queued request forever after.
-pub struct QueuedGuard(Arc<ServeStats>);
+pub struct QueuedGuard {
+    stats: Arc<ServeStats>,
+    model_stats: Option<Arc<ServeStats>>,
+}
 
 impl QueuedGuard {
+    #[cfg(test)]
     pub(super) fn new(stats: Arc<ServeStats>) -> Self {
         stats.queued.fetch_add(1, Ordering::Relaxed);
-        Self(stats)
+        Self {
+            stats,
+            model_stats: None,
+        }
+    }
+
+    pub(super) fn for_count(count: &RequestCount) -> Self {
+        count.stats.queued.fetch_add(1, Ordering::Relaxed);
+        if let Some(m) = &count.model_stats {
+            m.queued.fetch_add(1, Ordering::Relaxed);
+        }
+        Self {
+            stats: count.stats.clone(),
+            model_stats: count.model_stats.clone(),
+        }
     }
 }
 
 impl Drop for QueuedGuard {
     fn drop(&mut self) {
-        self.0.queued.fetch_sub(1, Ordering::Relaxed);
+        self.stats.queued.fetch_sub(1, Ordering::Relaxed);
+        if let Some(m) = &self.model_stats {
+            m.queued.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
 /// RAII gauge for [`ServeStats::active`]: a request holding a slot permit and generating. Moved
 /// INTO the blocking task alongside the permit, so it is released on exactly the same events the
 /// permit is — including an unwinding panic inside the decode closure.
-pub struct ActiveGuard(Arc<ServeStats>);
+pub struct ActiveGuard {
+    stats: Arc<ServeStats>,
+    model_stats: Option<Arc<ServeStats>>,
+}
 
 impl ActiveGuard {
+    #[cfg(test)]
     pub(super) fn new(stats: Arc<ServeStats>) -> Self {
         stats.active.fetch_add(1, Ordering::Relaxed);
-        Self(stats)
+        Self {
+            stats,
+            model_stats: None,
+        }
+    }
+
+    pub(super) fn for_count(count: &RequestCount) -> Self {
+        count.stats.active.fetch_add(1, Ordering::Relaxed);
+        if let Some(m) = &count.model_stats {
+            m.active.fetch_add(1, Ordering::Relaxed);
+        }
+        Self {
+            stats: count.stats.clone(),
+            model_stats: count.model_stats.clone(),
+        }
     }
 }
 
 impl Drop for ActiveGuard {
     fn drop(&mut self) {
-        self.0.active.fetch_sub(1, Ordering::Relaxed);
+        self.stats.active.fetch_sub(1, Ordering::Relaxed);
+        if let Some(m) = &self.model_stats {
+            m.active.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -263,6 +313,9 @@ pub struct ReqTally {
     /// Deltas this request has contributed to `window` — i.e. how much of the still-open interval
     /// is this request's, and therefore the most a completion correction may retract from it.
     deltas_in_window: u64,
+    /// Same window tracking against the routed model's [`ServeStats`].
+    model_window: u64,
+    model_deltas_in_window: u64,
 }
 
 impl ReqTally {
@@ -273,6 +326,8 @@ impl ReqTally {
             deltas: 0,
             window: 0,
             deltas_in_window: 0,
+            model_window: 0,
+            model_deltas_in_window: 0,
         }
     }
 
@@ -281,6 +336,16 @@ impl ReqTally {
         if self.first_delta.is_none() {
             self.first_delta = Some(Instant::now());
         }
+    }
+
+    fn bump_window(stats: &ServeStats, window: &mut u64, deltas_in_window: &mut u64) {
+        let w = stats.window();
+        if w != *window {
+            *window = w;
+            *deltas_in_window = 0;
+        }
+        *deltas_in_window += 1;
+        stats.bump_gen(1);
     }
 
     /// Called from the generator's `on_delta` callback for a TEXT delta. A few increments, one
@@ -294,14 +359,20 @@ impl ReqTally {
     /// decode path, which is the one thing this whole structure exists to avoid.
     pub(super) fn on_text_delta(&mut self, stats: &ServeStats) {
         self.mark_first_delta();
-        let w = stats.window();
-        if w != self.window {
-            self.window = w;
-            self.deltas_in_window = 0;
-        }
+        Self::bump_window(stats, &mut self.window, &mut self.deltas_in_window);
         self.deltas += 1;
-        self.deltas_in_window += 1;
-        stats.bump_gen(1);
+    }
+
+    /// Like [`Self::on_text_delta`], updating both the server-wide and per-model counters.
+    pub(super) fn on_text_delta_for(&mut self, count: &RequestCount) {
+        self.on_text_delta(&count.stats);
+        if let Some(model_stats) = &count.model_stats {
+            Self::bump_window(
+                model_stats,
+                &mut self.model_window,
+                &mut self.model_deltas_in_window,
+            );
+        }
     }
 
     /// Close the tally out against the generator's authoritative counts.
@@ -321,6 +392,8 @@ impl ReqTally {
             deltas: self.deltas,
             window: self.window,
             deltas_in_window: self.deltas_in_window,
+            model_window: self.model_window,
+            model_deltas_in_window: self.model_deltas_in_window,
             prefill,
             decode: total.saturating_sub(prefill),
             total,
@@ -345,6 +418,8 @@ pub struct ReqRecord {
     window: u64,
     /// How many of `deltas` were counted into `window`.
     deltas_in_window: u64,
+    model_window: u64,
+    model_deltas_in_window: u64,
     /// Time to the first token, or, where the generator does not say when that was, the first
     /// delta: the prefill.
     pub(super) prefill: Duration,

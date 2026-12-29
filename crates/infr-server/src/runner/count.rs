@@ -10,6 +10,8 @@ use super::*;
 pub struct RequestCount {
     /// The server's counters, which a generation also adds its live tokens to.
     pub(crate) stats: Arc<ServeStats>,
+    /// The routed model's counters, when attached for per-model tracking.
+    pub(crate) model_stats: Option<Arc<ServeStats>>,
     /// The request's log id.
     pub(super) req: u64,
     /// For the cancellation line, which can be the only one the request leaves.
@@ -19,14 +21,36 @@ pub struct RequestCount {
 }
 
 impl RequestCount {
+    #[cfg(test)]
     pub fn new(
         req: u64,
         route: &'static str,
         model: Arc<str>,
         stats: Arc<ServeStats>,
     ) -> Arc<Self> {
+        Self::new_inner(req, route, model, stats, None)
+    }
+
+    pub fn with_model(
+        req: u64,
+        route: &'static str,
+        model: Arc<str>,
+        stats: Arc<ServeStats>,
+        model_stats: Arc<ServeStats>,
+    ) -> Arc<Self> {
+        Self::new_inner(req, route, model, stats, Some(model_stats))
+    }
+
+    fn new_inner(
+        req: u64,
+        route: &'static str,
+        model: Arc<str>,
+        stats: Arc<ServeStats>,
+        model_stats: Option<Arc<ServeStats>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             stats,
+            model_stats,
             req,
             route,
             model,
@@ -44,6 +68,9 @@ impl RequestCount {
         let open = self.claim();
         if open {
             self.stats.fold_completion(rec);
+            if let Some(m) = &self.model_stats {
+                m.fold_model_completion(rec);
+            }
         }
         open
     }
@@ -53,6 +80,9 @@ impl RequestCount {
     pub fn answered(&self) {
         if self.claim() {
             self.stats.fold_answered();
+            if let Some(m) = &self.model_stats {
+                m.fold_answered();
+            }
         }
     }
 
@@ -61,6 +91,9 @@ impl RequestCount {
         let open = self.claim();
         if open {
             self.stats.fold_failure();
+            if let Some(m) = &self.model_stats {
+                m.fold_failure();
+            }
         }
         open
     }
@@ -79,6 +112,9 @@ impl RequestCount {
                 .filter(|e| !e.is::<RequestCancelled>())
                 .map_or_else(Logged::default, Logged::of);
             self.stats.fold_cancelled();
+            if let Some(m) = &self.model_stats {
+                m.fold_cancelled();
+            }
             tracing::info!(
                 req = self.req,
                 route = self.route,

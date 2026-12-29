@@ -14,11 +14,9 @@
 #extension GL_KHR_memory_scope_semantics : require
 #include "wave64.glsl"
 
-#define NTHREAD 256u
-// Covers subgroup widths 8, 16, 32 and virtual wave32 on wave64 without overflow.
-#define NSGMAX 32
-
-layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
 
 layout(push_constant) uniform PC {
     uint  rows;
@@ -35,7 +33,7 @@ layout(binding = 3) readonly buffer HSB { float hc_scale[]; };
 layout(binding = 4) readonly buffer VLB { float valid[]; };
 layout(binding = 5) buffer DB { float dst[]; };
 
-shared float part[NSGMAX];
+shared float part[P_WARPS];
 
 void main() {
     uint total_rh = pc.rows * pc.hc;
@@ -54,7 +52,7 @@ void main() {
     uint tail_base = n4 << 2u;
 
     float acc = 0.0;
-    for (uint i = tid; i < n4; i += NTHREAD) {
+    for (uint i = tid; i < n4; i += P_WG_X) {
         uint o = kq_base + (i << 2u);
         vec4 k4 = vec4(key[o], key[o + 1u], key[o + 2u], key[o + 3u]);
         vec4 q4 = vec4(query[o], query[o + 1u], query[o + 2u], query[o + 3u]);
@@ -79,8 +77,7 @@ void main() {
     );
 
     float tot = 0.0;
-    uint nsg = gl_NumSubgroups;
-    for (uint s = 0u; s < nsg; ++s) {
+    for (uint s = 0u; s < P_WARPS; ++s) {
         tot += part[s];
     }
 
@@ -95,7 +92,7 @@ void main() {
     uint v_base = t * pc.n_embd;
     uint hs_base = h * pc.n_embd;
 
-    for (uint i = tid; i < n4; i += NTHREAD) {
+    for (uint i = tid; i < n4; i += P_WG_X) {
         uint vo = v_base + (i << 2u);
         vec4 v4 = vec4(value[vo], value[vo + 1u], value[vo + 2u], value[vo + 3u]);
         vec4 out4;

@@ -27,6 +27,8 @@ fn rec_in_window(
         deltas,
         window,
         deltas_in_window,
+        model_window: 0,
+        model_deltas_in_window: 0,
         prefill: Duration::from_millis(100),
         decode: Duration::from_millis(400),
         total: Duration::from_millis(500),
@@ -416,4 +418,64 @@ fn a_block_of_tokens_reports_no_decode_speed() {
         rec.prefill
     );
     assert_eq!(rec.decode_tps(), 0.0);
+}
+
+/// Per-model `ServeStats` attached via `RequestCount::with_model` track completions, failures,
+/// cancellations, live deltas and gauges independently even when the server-wide window drains
+/// at a different cadence.
+#[test]
+fn model_stats_track_live_deltas_and_gauges_across_independent_drains() {
+    let global = Arc::new(ServeStats::default());
+    let model = Arc::new(ServeStats::default());
+    let count = RequestCount::with_model(
+        1,
+        "/v1/chat/completions",
+        "alpha".into(),
+        global.clone(),
+        model.clone(),
+    );
+
+    let mut tally = ReqTally::new();
+    tally.on_text_delta_for(&count);
+    tally.on_text_delta_for(&count);
+    // Drain only the global stats so global's window advances while model's stays at 0.
+    let w_global_mid = global.drain(Duration::from_secs(1));
+    assert_eq!(w_global_mid.gen_tokens, 2);
+
+    tally.on_text_delta_for(&count);
+    let rec = tally.finish(
+        ChatOutcome {
+            finish: Finish::Stop,
+            prompt_tokens: 15,
+            cached_tokens: 5,
+            completion_tokens: 2,
+            ..Default::default()
+        },
+        Finish::Stop,
+    );
+    assert!(count.completed(&rec));
+
+    // Global saw 1 delta in the new window (window 1), so −1 retraction applies there;
+    // model saw all 3 deltas in window 0, so −1 retraction reconciles model's window to 2.
+    let w_global_end = global.drain(Duration::from_secs(1));
+    assert_eq!(
+        (w_global_end.prompt_tokens, w_global_end.gen_tokens),
+        (10, 0)
+    );
+    let w_model = model.drain(Duration::from_secs(1));
+    assert_eq!(
+        (w_model.prompt_tokens, w_model.gen_tokens, w_model.completed),
+        (10, 2, 1)
+    );
+
+    let q = QueuedGuard::for_count(&count);
+    assert_eq!(global.queued.load(Ordering::Relaxed), 1);
+    assert_eq!(model.queued.load(Ordering::Relaxed), 1);
+    drop(q);
+    let a = ActiveGuard::for_count(&count);
+    assert_eq!(global.active.load(Ordering::Relaxed), 1);
+    assert_eq!(model.active.load(Ordering::Relaxed), 1);
+    drop(a);
+    assert_eq!(global.active.load(Ordering::Relaxed), 0);
+    assert_eq!(model.active.load(Ordering::Relaxed), 0);
 }

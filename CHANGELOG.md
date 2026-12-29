@@ -72,6 +72,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan GPU support for `dream`, `llada`, and `llada-moe` text diffusion** —
+  wired on-device `Op::EmbedGather`, persistent `DenseVulkanSession` / `SeamKv`,
+  `VulkanMaskedDiffusionSession`, and `TextDiffusionChat::new_vulkan` (used by
+  `infr run` and `infr serve`), lifted Vulkan load refusals (keeping Metal and
+  expert-parallel refused), and verified synthetic Vulkan-vs-CPU bidirectional
+  logits and token-identical `masked_diffusion_generate` parity; all 71
+  registered architectures now run on CPU and Vulkan.
 - **Vulkan bidirectional/GELU shaders and GPU support for all 8 embedding
   encoders** — added single-body `gelu.comp` (`Op::Gelu` and `-DERF`
   `Op::GeluErf` with `-DQ8` fusion and binary32 Chebyshev `erf.glsl`),

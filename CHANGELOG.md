@@ -379,6 +379,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   JSON responses and SSE streams (`response.custom_tool_call_input.delta` and
   `response.custom_tool_call_input.done`).
 
+### Changed
+
+- **Vulkan small-M int8 MoE formats and `EXPERT_GRID` live row masks** —
+  extended `small_m_int8_dtype_ok` and `native_mmv_id_multi.comp` beyond
+  `Q4_K` to `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`, and `IQ4_NL` (+49.4% on
+  `gpt-oss-20b` `pp4` on RX 7900 XTX), and added `EXPERT_GRID` `live` row
+  masking to the remaining 11 `native_gemm_mmq_*.comp` shaders so partial
+  expert tiles skip dead-row math.
+
 ### Fixed
 
 - **Multi-turn tool-call KV prefix reuse** — `ChatStream` holds pure leading

@@ -55,6 +55,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `SwigluClamp::PostAct` shaders and `step35` GPU support** — added
+  `-DPOST_ACT_CLAMP` variants to `silu_mul` and `silu_mul_fused` (preserving
+  in-register `-DQ8` activation quantization fusion and decode-replay
+  eligibility) across dense, small-M, batched, paged, and multi-device MoE
+  paths, lifting the `step35` Vulkan load refusal with synthetic Vulkan-vs-CPU
+  parity and bit-identical decode replay; Metal remains refused until Metal
+  supports `PostAct`.
 - **Moonshot Kimi-K3 and Kimi-K3.1 (`kimi-k3`, `kimi-k31`) CPU & synthetic
   support** — registered `kimi-k3` and `kimi-k31` in `infr-llama` with
   `Activation::Situ`, `Op::AttnRes` cross-layer residual attention, single-gate

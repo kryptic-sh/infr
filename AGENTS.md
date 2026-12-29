@@ -443,6 +443,14 @@ and, where it says otherwise, it wins here.
 - [`docs/known-issues.md`](docs/known-issues.md): read it when a build, a link,
   a driver or CI fails in a way our code does not explain.
 
+## Hardware features
+
+- [`docs/hardware-features.md`](docs/hardware-features.md): read it before
+  working on new shaders or hardware features so you know what is built, what is
+  opt-in or blocked, what is not built, and what should be used for each
+  hardware target; update it whenever adding or changing hardware-feature
+  support or testing status.
+
 ## Shell and local tests
 
 - Use Git Bash on Windows when available. Do not use PowerShell.
@@ -651,12 +659,12 @@ on every command. Run GPU commands one at a time.
     and must be unchanged.
 - Keep the docs up to date: on `main` directly or through a pull request, check
   `README.md`, `docs/config.md`, `infr.example.toml`, `docs/kernel-tuning.md`,
-  `docs/server.md`, `docs/perf/`, `docs/testing/gpu-tolerance.md` (and
-  `docs/testing/gpu-tolerance/`), the plans under `docs/plan/`, and code doc
-  comments. A doc that no longer matches the code is a defect, the same as a
-  failing test; grep the docs for the names a change touches before committing.
-  The list in "Changelog text and docs, in the same pull request" below applies
-  to direct commits too.
+  `docs/hardware-features.md`, `docs/server.md`, `docs/perf/`,
+  `docs/testing/gpu-tolerance.md` (and `docs/testing/gpu-tolerance/`), the plans
+  under `docs/plan/`, and code doc comments. A doc that no longer matches the
+  code is a defect, the same as a failing test; grep the docs for the names a
+  change touches before committing. The list in "Changelog text and docs, in the
+  same pull request" below applies to direct commits too.
 - The CPU part of the full gate ("How work is run" below says when it is due) is
   what CI's `linux` job runs: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets --locked -- -D warnings` (plus the

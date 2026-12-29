@@ -92,6 +92,9 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
   `perf/vulkan-*.md` docs, indexed in [perf/README.md](perf/README.md).
 - Metal is selected on macOS with `--dev metal`, `INFR_DEV=metal` or
   `[device] dev = "metal"`; see below.
+- [hardware-features.md](hardware-features.md): hardware features, extensions,
+  and ISA tiers across Vulkan, Metal, and CPU — support status, target hardware,
+  tuning flags, and testing status.
 - [backends/metal.md](backends/metal.md): the Apple GPU backend (`infr-metal`)
   architecture and its decode-parity campaign.
 - [backends/igpu.md](backends/igpu.md): the integrated-GPU correctness campaign,

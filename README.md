@@ -45,7 +45,8 @@ periods. Each such change is listed under `Breaking` in `CHANGELOG.md`.
 - **Backends:** Vulkan-first (AMD, NVIDIA, Intel), native Metal, and a CPU
   reference that is also the correctness oracle — one `Backend` seam
   ([`docs/architecture.md`](docs/architecture.md),
-  [`docs/backends/`](docs/backends/)).
+  [`docs/backends/`](docs/backends/),
+  [`docs/hardware-features.md`](docs/hardware-features.md)).
 - **Formats:** GGUF; Hugging Face safetensors directories (F32/F16/BF16;
   `qwen2`, `qwen3`, `lfm3`); EXL3 (`qwen3`, CPU/single Vulkan); Prism Bonsai
   `Q1_0`/`Q2_0`/`PQ2_0`/`PTQ1_0`
@@ -173,8 +174,9 @@ known-good shaderc versions and Windows setup: [`docs/setup.md`](docs/setup.md).
 
 Full index: [`docs/README.md`](docs/README.md). Guides: [setup](docs/setup.md),
 [config](docs/config.md), [kernel tuning](docs/kernel-tuning.md),
-[server](docs/server.md) and [architecture](docs/architecture.md); model
-families and [adding one](docs/models/adding-an-architecture.md) in
+[hardware features](docs/hardware-features.md), [server](docs/server.md) and
+[architecture](docs/architecture.md); model families and
+[adding one](docs/models/adding-an-architecture.md) in
 [`docs/models/`](docs/models/); backends in [`docs/backends/`](docs/backends/);
 results and benchmarking in [`docs/perf/`](docs/perf/README.md); tests in
 [`docs/testing/`](docs/testing/); internals in

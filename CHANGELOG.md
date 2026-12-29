@@ -403,6 +403,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan non-coopmat `deltanet_prep_nc` and fused `-DQ8` `Op::DeltaNet`** —
+  added a sub-32 KB (25,920 B LDS) non-coopmat FMA `deltanet_prep_nc` path for
+  `DeltaNetRoute::ChunkedSplit` (lifting `f16_coopmat` and `head_k % 16 == 0`
+  gates) and 20 fused `-DQ8` DeltaNet kernel builds across all routes to
+  eliminate standalone `quant_q8` dispatches (verified bit-for-bit on RX 7900
+  XTX and Raphael iGPU).
 - **Vulkan `head_dim == 256` GQA-folded FlashAttention, in-flash KV dequant,
   and forced `attn_partial_mrows`** — added `attn_flash_own_fold{,_bm32,_bm16}_hd256`
   (plus `_fa` twins), opt-in `-DSTAGE -DDEQUANT` builds (12,480 B LDS), and

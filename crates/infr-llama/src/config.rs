@@ -51,6 +51,7 @@ mod refusals;
 mod rope;
 mod seed_oss;
 mod step35;
+mod vlm_ocr;
 
 pub use deepseek::mla_score_mscale;
 #[cfg(test)]
@@ -288,13 +289,12 @@ pub struct Config {
     /// Prism ML's `prism.hadamard` folded-weight contract (Bonsai 2), when the file carries one:
     /// which weights read a transformed input, and the transform. See `crate::hadamard`.
     pub(crate) hadamard: Option<crate::hadamard::PrismHadamard>,
-    /// qwen35 sectioned RoPE (`rope.dimension_sections`, e.g. `[11,11,10,0]`). Parsed (by
-    /// `qwen35_rope_sections`, its one reader), but NOT applied differently from plain NEOX
-    /// rope: text feeds the first three interleaved M-RoPE streams the same position, so a
-    /// rotation over `rope_dim` whose pairs all land in those three collapses to the standard
-    /// `QkNormRope`, and `layer_rope_dim`/`layer_rope_theta` alone drive qwen35's rope emission.
-    /// Sections that leave a pair to the fourth stream (never rotated for text) are refused at
-    /// load (`imrope_unrotated_pair`). `[0;4]` for non-qwen35 models.
+    /// Sectioned RoPE (`rope.dimension_sections`, e.g. `[11,11,10,0]` or `[16,24,24,0]`). Parsed
+    /// for `qwen35`/`qwen35moe`/`qwen4exp`/`hy_v4_flash`/`bailingmoe3`/`dflash`/`qwen2vl`/
+    /// `paddleocr`. On text-only prompts, the first three M-RoPE / IMROPE streams take the same
+    /// 1-D position, so a rotation whose rotary pairs all land in those three collapses to
+    /// standard NEOX RoPE; sections leaving a pair to the fourth stream (never rotated for text)
+    /// are refused at load. `[0;4]` for models without sectioned RoPE.
     pub rope_sections: [u32; 4],
     /// qwen35 attention layers pack `q` and an output SIGMOID gate INTERLEAVED per head in
     /// `attn_q` (`[h0 q(hd) | h0 gate(hd) | h1 q | h1 gate | …]`, NOT two contiguous blocks) —
@@ -518,6 +518,17 @@ pub struct Config {
     /// JinaBERT v3 (`arch::JINA_BERT_V3`): non-causal bidirectional NEOX RoPE post-norm
     /// LayerNorm encoder with ungated GELU FFN. `false` for every other arch.
     pub jina_bert_v3: bool,
+    /// Qwen2-VL / Qwen2.5-VL (`arch::QWEN2VL`): Qwen2 text decoder with 3D M-RoPE sections.
+    /// `false` for every other arch.
+    pub qwen2vl: bool,
+    /// PaddleOCR-VL (`arch::PADDLEOCR`): ERNIE-4.5-shaped text decoder with optional
+    /// `attn_output.bias` and 3D M-RoPE sections (`permute_qk_neox = true`). `false` for every
+    /// other arch.
+    pub paddleocr: bool,
+    /// DeepSeek-OCR / DeepSeek-OCR-2 (`arch::DEEPSEEK2_OCR`): DeepSeek2 dense-lead + MoE +
+    /// ungated shared-expert decoder without MLA (`n_head_kv == n_head`, NEOX RoPE). `false` for
+    /// every other arch.
+    pub deepseek2_ocr: bool,
     /// Maximum ALiBi head slope bias (`8.0` for `jina-bert-v2`, `0.0` elsewhere).
     pub max_alibi_bias: f32,
     /// Non-causal bidirectional attention (`!attention.causal`): full sequence runs in one pass

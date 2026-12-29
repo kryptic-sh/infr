@@ -1,6 +1,7 @@
 //! What a file may carry that llama.cpp applies and infr does not, refused by name.
 
 use super::qwen35::{imrope_unrotated_pair, qwen35_rope_sections};
+use super::vlm_ocr::{mrope_unrotated_pair, parse_mrope_sections};
 use crate::{meta_f64, meta_u64, meta_value_kind};
 use anyhow::{Result, bail};
 use infr_core::WeightSource;
@@ -48,10 +49,13 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
         // `*_exps_s`).
         arch::LLAMA4
         | arch::QWEN2
+        | arch::QWEN2VL
         | arch::GEMMA3
         | arch::DEEPSEEK
+        | arch::DEEPSEEK2_OCR
         | arch::SMOLLM3
         | arch::ERNIE4_5
+        | arch::PADDLEOCR
         | arch::ERNIE4_5_MOE
         | arch::MINIMAX_M2
         | arch::MELLUM
@@ -555,17 +559,20 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 42] = [
+const QKV_BIAS_ARCHS: [&str; 45] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
     crate::arch::QWEN2,
+    crate::arch::QWEN2VL,
     crate::arch::QWEN3,
     crate::arch::QWEN3_MOE,
     crate::arch::GEMMA3,
     crate::arch::DEEPSEEK,
+    crate::arch::DEEPSEEK2_OCR,
     crate::arch::SMOLLM3,
     crate::arch::ERNIE4_5,
+    crate::arch::PADDLEOCR,
     crate::arch::ERNIE4_5_MOE,
     crate::arch::LFM2,
     crate::arch::LFM2MOE,
@@ -952,6 +959,18 @@ pub(super) fn refuse_unapplied_rope(
             bail!(
                 "{} = {sections:?} leaves rotary pair {pair} of {} to the fourth M-RoPE stream, \
                  which llama.cpp never rotates for text and infr does (docs/config.md)",
+                mk("rope.dimension_sections"),
+                rope_dim / 2
+            );
+        }
+    }
+    if arch == crate::arch::QWEN2VL || arch == crate::arch::PADDLEOCR {
+        let sections = parse_mrope_sections(g, arch, arch == crate::arch::QWEN2VL)?;
+        if let Some(pair) = mrope_unrotated_pair(sections, rope_dim / 2) {
+            bail!(
+                "{} = {sections:?} leaves rotary pair {pair} of {} to the fourth M-RoPE stream \
+                 (or all zero active sections), which llama.cpp never rotates for text and infr \
+                 does (docs/config.md)",
                 mk("rope.dimension_sections"),
                 rope_dim / 2
             );

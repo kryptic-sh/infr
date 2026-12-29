@@ -257,7 +257,8 @@ impl ArchCtx<'_> {
                 || mistral_large4
                 || kimi_linear
                 || kimi_k3
-                || minimax_m3 =>
+                || minimax_m3
+                || self.deepseek2_ocr =>
             {
                 // `glm-dsa.cpp`, `glm5-next.cpp`, `mistral-large4.cpp`, `kimi-linear.cpp`,
                 // `kimi-k3.cpp`, and `minimax-m3.cpp` read
@@ -434,7 +435,9 @@ impl ArchCtx<'_> {
             || self.llada_moe
             || self.eagle3
             || self.dflash
-            || self.gemma4_assistant)
+            || self.gemma4_assistant
+            || self.paddleocr
+            || self.deepseek2_ocr)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -878,6 +881,7 @@ impl ArchCtx<'_> {
                 moe.map_or(0, |m| m.n_ff_exp)
             } else if deepseek
                 || deepseek2
+                || self.deepseek2_ocr
                 || deepseek4
                 || hy_v4
                 || hy_v4_flash

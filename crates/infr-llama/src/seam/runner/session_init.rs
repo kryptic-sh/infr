@@ -817,7 +817,8 @@ pub(super) fn session_stable(
     let has_attn_out_bias: Vec<bool> = (0..c.n_layer)
         .map(|l| {
             c.attn_output_bias
-                || ((c.is_nemotron_attn_layer(l)
+                || ((c.paddleocr
+                    || c.is_nemotron_attn_layer(l)
                     || (c.granite_hybrid && !c.is_mamba2_layer(l))
                     || c.apertus
                     || c.is_bert_encoder()

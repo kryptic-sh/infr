@@ -46,6 +46,18 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// `jina-bert-v2`, `jina-bert-v3`, `gemma-embedding`, `gemma-embedding2`, `llama-embed`) run on
 /// CPU and Vulkan and are refused on Metal and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
+    if (c.qwen2vl || c.paddleocr || c.deepseek2_ocr) && be_name != "cpu" {
+        let arch = if c.qwen2vl {
+            crate::arch::QWEN2VL
+        } else if c.paddleocr {
+            crate::arch::PADDLEOCR
+        } else {
+            crate::arch::DEEPSEEK2_OCR
+        };
+        return Err(anyhow!(
+            "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
+        ));
+    }
     if c.is_speculative_drafter() && !matches!(be_name, "cpu" | "vulkan") {
         let arch = if c.eagle3 {
             crate::arch::EAGLE3
@@ -1064,6 +1076,44 @@ mod tests {
                     .to_string();
                 assert!(
                     err.contains(name) && err.contains("CPU and Vulkan only"),
+                    "{name} on {be}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn qwen2vl_paddleocr_and_deepseek2_ocr_allow_cpu_and_refuse_non_cpu() {
+        for (cfg, name) in [
+            (
+                Config {
+                    qwen2vl: true,
+                    ..Config::default()
+                },
+                "qwen2vl",
+            ),
+            (
+                Config {
+                    paddleocr: true,
+                    ..Config::default()
+                },
+                "paddleocr",
+            ),
+            (
+                Config {
+                    deepseek2_ocr: true,
+                    ..Config::default()
+                },
+                "deepseek2-ocr",
+            ),
+        ] {
+            assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
+            for be in ["vulkan", "metal", "expert_parallel"] {
+                let err = refuse_unimplemented_arch_on(&cfg, be)
+                    .expect_err("non-CPU backend must refuse VLM/OCR arch")
+                    .to_string();
+                assert!(
+                    err.contains(name) && err.contains("CPU only") && err.contains(be),
                     "{name} on {be}: {err}"
                 );
             }

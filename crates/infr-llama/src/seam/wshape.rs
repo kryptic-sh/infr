@@ -245,6 +245,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_output.bias"
             if attn
                 && (c.attn_output_bias
+                    || c.paddleocr
                     || c.nemotron_h
                     || c.granite_hybrid
                     || c.apertus

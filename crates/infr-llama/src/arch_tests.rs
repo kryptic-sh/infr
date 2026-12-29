@@ -155,6 +155,9 @@ fn every_architecture_states_its_ffn_activation() {
         (EAGLE3, Silu),
         (DFLASH, Silu),
         (GEMMA4_ASSISTANT, Gelu),
+        (QWEN2VL, Silu),
+        (PADDLEOCR, Silu),
+        (DEEPSEEK2_OCR, Silu),
     ];
     assert_eq!(stated.map(|(arch, _)| arch).as_slice(), ALL);
     for (arch, act) in stated {

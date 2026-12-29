@@ -62,6 +62,20 @@ pub const ERNIE4_5_MOE: &str = "ernie4_5-moe";
 /// Qwen2/2.5 (incl. Qwen2.5-Coder, R1-Distill-Qwen). Llama path + q/k/v projection biases; ships
 /// HF rotate-half q/k order, so the loader permutes rows (`Config::permute_qk_neox`).
 pub const QWEN2: &str = "qwen2";
+/// Qwen2-VL / Qwen2.5-VL (`qwen2vl`): [`QWEN2`] text decoder with 3D M-RoPE
+/// (`rope.dimension_sections`); on text-only prompts, uniform 1-D positions collapse M-RoPE to
+/// NEOX RoPE via `Config::permute_qk_neox`. `llama.cpp: src/models/qwen2vl.cpp`.
+pub const QWEN2VL: &str = "qwen2vl";
+/// PaddleOCR-VL (`paddleocr`): ERNIE-4.5-shaped text decoder with optional `attn_output.bias`
+/// applied when present and M-RoPE (`rope.dimension_sections`); keeps HF rotate-half q/k order
+/// (`Config::permute_qk_neox`), unlike [`ERNIE4_5`]'s NORM RoPE.
+/// `llama.cpp: src/models/paddleocr.cpp` + `src/models/ernie4-5.cpp`.
+pub const PADDLEOCR: &str = "paddleocr";
+/// DeepSeek-OCR / DeepSeek-OCR-2 / Unlimited-OCR (`deepseek2-ocr`): DeepSeek2 dense-lead +
+/// MoE + ungated shared-expert decoder WITHOUT MLA (`create_tensor_qkv` full MHA with
+/// `n_head_kv == n_head`, `head_dim = n_embd / n_head`, plain NEOX RoPE at `freq_base = 10000`,
+/// default-softmax MoE gating). `llama.cpp: src/models/deepseek2ocr.cpp` + `deepseek2.cpp`.
+pub const DEEPSEEK2_OCR: &str = "deepseek2-ocr";
 /// Qwen3 dense. QK-norm, NEOX rope (fused `QkNormRope`), no biases.
 pub const QWEN3: &str = "qwen3";
 /// Qwen3 MoE (30B-A3B etc.): qwen3 + router/expert FFN banks.
@@ -553,7 +567,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
         | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | DOTS3NOTE
         | MINICPM5_MOE | AFMOE | MELLUM | APERTUS | NOMIC_BERT | LLAMA_EMBED | DREAM | LLADA
-        | LLADA_MOE | EAGLE3 | DFLASH => Activation::Silu,
+        | LLADA_MOE | EAGLE3 | DFLASH | QWEN2VL | PADDLEOCR | DEEPSEEK2_OCR => Activation::Silu,
         GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA | NOMIC_BERT_MOE | GEMMA_EMBEDDING
         | GEMMA_EMBEDDING2 | JINA_BERT_V2 | JINA_BERT_V3 | GEMMA4_ASSISTANT => Activation::Gelu,
         MODERN_BERT => Activation::GeluErf,
@@ -639,6 +653,9 @@ pub const TRANSFORMER: &[&str] = &[
     EAGLE3,
     DFLASH,
     GEMMA4_ASSISTANT,
+    QWEN2VL,
+    PADDLEOCR,
+    DEEPSEEK2_OCR,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -798,6 +815,9 @@ pub const ALL: &[&str] = &[
     EAGLE3,
     DFLASH,
     GEMMA4_ASSISTANT,
+    QWEN2VL,
+    PADDLEOCR,
+    DEEPSEEK2_OCR,
 ];
 
 #[cfg(test)]

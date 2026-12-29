@@ -82,7 +82,10 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::JINA_BERT_V3
         | crate::arch::DREAM
         | crate::arch::LLADA
-        | crate::arch::EAGLE3 => false,
+        | crate::arch::EAGLE3
+        | crate::arch::QWEN2VL
+        | crate::arch::PADDLEOCR
+        | crate::arch::DEEPSEEK2_OCR => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
@@ -212,6 +215,9 @@ pub(super) struct ArchCtx<'a> {
     pub(super) dflash: bool,
     pub(super) gemma4_assistant: bool,
     pub(super) mistral3: bool,
+    pub(super) qwen2vl: bool,
+    pub(super) paddleocr: bool,
+    pub(super) deepseek2_ocr: bool,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -343,6 +349,9 @@ impl<'a> ArchCtx<'a> {
         let eagle3 = arch == crate::arch::EAGLE3;
         let dflash = arch == crate::arch::DFLASH;
         let gemma4_assistant = arch == crate::arch::GEMMA4_ASSISTANT;
+        let qwen2vl = arch == crate::arch::QWEN2VL;
+        let paddleocr = arch == crate::arch::PADDLEOCR;
+        let deepseek2_ocr = arch == crate::arch::DEEPSEEK2_OCR;
         Ok(Self {
             g,
             arch,
@@ -412,6 +421,9 @@ impl<'a> ArchCtx<'a> {
             dflash,
             gemma4_assistant,
             mistral3,
+            qwen2vl,
+            paddleocr,
+            deepseek2_ocr,
         })
     }
 

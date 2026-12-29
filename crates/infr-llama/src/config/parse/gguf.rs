@@ -81,6 +81,7 @@ use super::super::seed_oss::seed_oss_checks;
 use super::super::step35::{
     step35_checks, step35_head_counts, step35_kv_heads, step35_moe_layers, step35_swa_pattern,
 };
+use super::super::vlm_ocr::{parse_mrope_sections, vlm_ocr_checks};
 use super::super::{Config, LLAMA4_ATTN_CHUNK, NemotronLayerRole, PoolingType};
 use super::{
     ArchCtx, BlockCounts, arch_qk_norm, declared_context_length, fused_exps_layers,
@@ -120,6 +121,9 @@ impl Config {
         // gpt-oss, minimax-m2, seed_oss, hunyuan-dense, and hunyuan-moe are NEOX too
         // (`llama-model.cpp` maps all of them to LLAMA_ROPE_TYPE_NEOX).
         let permute_qk_neox = arch == crate::arch::QWEN2
+            || arch == crate::arch::QWEN2VL
+            || arch == crate::arch::PADDLEOCR
+            || arch == crate::arch::DEEPSEEK2_OCR
             || arch == crate::arch::GPT_OSS
             || arch == crate::arch::MINIMAX_M2
             || arch == crate::arch::SEED_OSS
@@ -201,6 +205,9 @@ impl Config {
             eagle3,
             dflash,
             gemma4_assistant,
+            qwen2vl,
+            paddleocr,
+            deepseek2_ocr,
             ..
         } = cx;
         if dflash {
@@ -326,6 +333,7 @@ impl Config {
         };
         let n_layer_dense_lead = if deepseek
             || deepseek2
+            || deepseek2_ocr
             || ernie4_5_moe
             || hy_v4
             || hy_v4_flash
@@ -793,6 +801,8 @@ impl Config {
         };
         let rope_sections: [u32; 4] = if qwen35 || qwen4exp {
             qwen35_rope_sections(g, &arch)?
+        } else if qwen2vl || paddleocr {
+            parse_mrope_sections(g, &arch, qwen2vl)?
         } else if hy_v4_flash || bailingmoe3 {
             hy_v4_flash_rope_sections(g, &arch, qk_rope_dim)?
         } else if dflash {
@@ -1227,6 +1237,9 @@ impl Config {
             modern_bert,
             jina_bert_v2,
             jina_bert_v3,
+            qwen2vl,
+            paddleocr,
+            deepseek2_ocr,
             max_alibi_bias,
             non_causal,
             n_token_types,
@@ -1261,6 +1274,7 @@ impl Config {
             deepseek,
             n_layer_dense_lead,
             optional_router_bias: (deepseek2 && !mistral_large4)
+                || deepseek2_ocr
                 || ernie4_5_moe
                 || hy_v3
                 || hy_v4
@@ -1274,6 +1288,7 @@ impl Config {
             deepseek2,
             deepseek2_arch: arch == crate::arch::DEEPSEEK2,
             fused_exps_layers: if (deepseek2 && !deepseek32 && !glm_dsa && !mistral_large4)
+                || deepseek2_ocr
                 || qwen4exp
                 || qwen3next
                 || hy_v3
@@ -1470,6 +1485,9 @@ impl Config {
         }
         if gemma4_assistant {
             gemma4_assistant_checks(g, &cfg)?;
+        }
+        if qwen2vl || paddleocr || deepseek2_ocr {
+            vlm_ocr_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

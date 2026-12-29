@@ -126,6 +126,9 @@ impl ArchCtx<'_> {
             nemotron_h && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
         let granite_hybrid_has_moe =
             granite_hybrid && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
+        let deepseek2_ocr_has_moe = self.deepseek2_ocr
+            && (meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) < n_layer as u64
+                || meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0));
         // diffusion-gemma's MoE shape (128 experts / 8 used, softmax gating, no extra routed-weight
         // scale) is parsed identically to qwen3moe's — only the FFN it feeds differs (dual FFN:
         // dense ∥ MoE, summed, vs qwen3moe's MoE-only), which is a `seam` graph-build detail.
@@ -168,6 +171,7 @@ impl ArchCtx<'_> {
             || mellum
             || nomic_bert_moe
             || llada_moe
+            || deepseek2_ocr_has_moe
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -230,6 +234,7 @@ impl ArchCtx<'_> {
                 )?
             } else if hy_v4
                 || hy_v4_flash
+                || self.deepseek2_ocr
                 || lfm2_moe
                 || bailingmoe2
                 || bailingmoe3
@@ -529,6 +534,20 @@ impl ArchCtx<'_> {
                 (gating, norm, false, 1.0)
             } else if nomic_bert_moe {
                 (infr_core::graph::MoeGating::Softmax, false, false, 1.0)
+            } else if self.deepseek2_ocr {
+                // `deepseek2ocr.cpp`: optional `expert_gating_func` (`NONE`/absent -> Softmax),
+                // optional `expert_weights_norm` (default false), optional `expert_weights_scale`
+                // (0 = unscaled = 1.0).
+                let key = mk("expert_gating_func");
+                let gf = meta_u8(g, &key)?.unwrap_or(0);
+                let gating = match gf {
+                    0 | 1 => infr_core::graph::MoeGating::Softmax,
+                    2 => infr_core::graph::MoeGating::Sigmoid,
+                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
+                    other => bail!("{key} = {other} is not supported"),
+                };
+                let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
+                (gating, norm, false, routed_weights_scale()?)
             } else if llada_moe {
                 // `llada-moe.cpp` passes `hparams.expert_weights_scale` to `build_moe_ffn` with
                 // `norm_w = false`, but `load_arch_hparams` never reads `expert_weights_scale`, so

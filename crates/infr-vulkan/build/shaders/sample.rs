@@ -11,6 +11,16 @@ pub(super) const SAMPLE: &[Entry] = &[
         "lightning_indexer_mask",
         &["-DTOPK_MASK"],
     ),
+    (
+        "lightning_indexer",
+        "lightning_indexer_cand_src",
+        &["-DCAND_SRC"],
+    ),
+    (
+        "lightning_indexer",
+        "lightning_indexer_cand_dst",
+        &["-DCAND_DST"],
+    ),
     ("topk_mask", "topk_mask", &[]),
     // DeepSeek V4 Sinkhorn hyper-connections (Op::HyperConnectMix / Pre / Post). `-DGATES`
     // adds the `post` + `comb` outputs; without it the mix kernel is `build_hc_head`'s

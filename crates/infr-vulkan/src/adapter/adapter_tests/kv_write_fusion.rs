@@ -1560,6 +1560,9 @@ fn fused_lightning_indexer_mask_matches_indexer_plus_mask() {
             rows as u32,
             kv_len as u32,
             top_k as u32,
+            1,
+            4,
+            false,
         );
     });
     let scores_f = be
@@ -1587,6 +1590,10 @@ fn fused_lightning_indexer_mask_matches_indexer_plus_mask() {
             scale,
             4,
             1,
+            kv_len as u32,
+            1,
+            4,
+            false,
         );
     });
     assert_eq!(

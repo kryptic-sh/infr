@@ -1417,19 +1417,28 @@ fn plan_indexer_mask(graph: &Graph, plan: &mut FusionPlan) {
         };
         if idx != idx_dst
             || mrows != rows
-            || mkv != kv_len
             || mtop != top_k
-            || *mratio != 1
-            || *mselect_tail
             || mask_dst == idx_dst
             || mask_dst == q
             || mask_dst == k_cache
             || mask_dst == weights
             || *kv_len == 0
+            || *mkv == 0
             || *top_k == 0
             || *top_k > *kv_len
+            || *mratio == 0
         {
             continue;
+        }
+        if *mratio == 1 {
+            if *mselect_tail || mkv != kv_len {
+                continue;
+            }
+        } else {
+            let n_blocks = *mkv / *mratio;
+            if n_blocks == 0 || *top_k > n_blocks || *kv_len > n_blocks {
+                continue;
+            }
         }
         if graph.desc(*idx_dst).dtype != DType::I32 || graph.desc(*mask_dst).dtype != DType::F32 {
             continue;
@@ -4074,6 +4083,26 @@ mod tests {
         let mut dt = g.clone();
         dt.tensors[3].desc.dtype = DType::F32;
         assert!(plan_mla_indexer(&dt, all).indexer_mask.is_empty());
+
+        // Block-sparse TopkMask (`block_ratio > 1`) with matching block count fuses for both
+        // `select_tail = false` and `select_tail = true`.
+        for select_tail in [false, true] {
+            let mut bs = g.clone();
+            if let Op::TopkMask {
+                kv_len,
+                block_ratio,
+                select_tail: st,
+                ..
+            } = &mut bs.ops[1]
+            {
+                *block_ratio = 4;
+                *kv_len = 8 * 4 + 3;
+                *st = select_tail;
+            }
+            let p = plan_mla_indexer(&bs, all);
+            assert_eq!(p.indexer_mask.get(&0), Some(&1));
+            assert!(p.skip.contains(&1));
+        }
     }
     #[test]
     fn rope_gain_rejects_gain_vec_aliasing_its_destination() {

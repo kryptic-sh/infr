@@ -637,3 +637,288 @@ fn lightning_indexer_block_ratio_parity() {
         "only {ratio_matters} cases select differently with the ratio ignored"
     );
 }
+
+/// Block-sparse `Op::TopkMask` (`block_ratio > 1`, both `select_tail = false` and `true`) on CPU
+/// and Vulkan — standalone (unfused) and fused into `LightningIndexer → TopkMask`
+/// (`lightning_indexer_mask`), checking exact bit equality across block boundaries and partial
+/// tails and verifying the fused hot path pays zero extra `topk_mask` dispatch.
+#[test]
+fn topk_mask_block_sparse_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+
+    // 1. Standalone (unfused) block-sparse TopkMask across partial tails, exact boundaries, and
+    //    `n_vis == 0` rows.
+    let cases = [
+        // (name, rows, kv_len, top_k, block_ratio, pos)
+        ("partial_tail_ratio4", 6, 19, 2, 4, 2),
+        ("exact_boundary_ratio4", 4, 16, 2, 4, 12),
+        ("wide_ratio8_past_kv", 5, 27, 2, 8, 24),
+        ("zero_complete_blocks_first_row", 5, 11, 1, 4, 0),
+    ];
+    for (name, rows, kv_len, top_k, block_ratio, pos) in cases {
+        let n_blocks = kv_len / block_ratio;
+        let ids: Vec<u32> = (0..rows)
+            .flat_map(|r| (0..top_k).map(move |s| ((r * 3 + s * 2 + 1) % n_blocks) as u32))
+            .collect();
+        let id_bytes: Vec<u8> = bytemuck::cast_slice(&ids).to_vec();
+
+        for select_tail in [false, true] {
+            let mut g = Graph::new();
+            // `Op::TopkMask` reads raw u32 bit patterns from its index carrier (the `Op::Argmax`
+            // / `Op::LightningIndexer` convention), so a host-uploaded input uses `DType::F32`.
+            let idx = g.input(TensorDesc::new(vec![rows * top_k], DType::F32));
+            let dst = g.output(f32d(rows * kv_len));
+            g.push(Op::TopkMask {
+                idx,
+                dst,
+                rows: rows as u32,
+                kv_len: kv_len as u32,
+                top_k: top_k as u32,
+                block_ratio: block_ratio as u32,
+                pos: pos as u32,
+                select_tail,
+            });
+            let binds = [(idx, id_bytes.clone(), BufferUsage::Activations)];
+            let c = exec_bytes(&cpu, &g, &binds, dst, rows * kv_len);
+            if let Some(vk) = gpu() {
+                let v = exec_bytes(&vk, &g, &binds, dst, rows * kv_len);
+                assert_eq!(
+                    v, c,
+                    "TopkMask standalone {name} (select_tail={select_tail}): Vulkan vs CPU"
+                );
+            }
+        }
+    }
+
+    // 2. Fused `LightningIndexer → TopkMask` with `block_ratio > 1` (both `select_tail = false`
+    //    and `true`): verify exact parity AND that `lightning_indexer_mask` runs without a
+    //    separate `topk_mask` dispatch.
+    for select_tail in [false, true] {
+        let (rows, block_ratio, n_blocks, tail, top_k, pos) =
+            (5usize, 4usize, 6usize, 3usize, 2usize, 18usize);
+        let mask_kv_len = n_blocks * block_ratio + tail;
+        let (n_head, head_dim) = (3usize, 8usize);
+        let scale = 1.0 / ((head_dim * n_head) as f32).sqrt();
+        let keys: Vec<Vec<f32>> = (0..n_blocks).map(|j| lidx_key_at(j, head_dim)).collect();
+        let cache: Vec<f32> = keys.concat();
+        let qi: Vec<f32> = (0..rows * n_head * head_dim)
+            .map(|i| (((i * 7 + 5) % 13) as f32 - 6.0) / 8.0)
+            .collect();
+        let wi: Vec<f32> = (0..rows * n_head)
+            .map(|i| (((i * 5 + 3) % 9) as f32 - 4.0) / 4.0)
+            .collect();
+
+        let mut g = Graph::new();
+        let q = g.input(f32d(rows * n_head * head_dim));
+        let k_cache = g.input(TensorDesc::new(vec![n_blocks * head_dim], DType::F16));
+        let w = g.input(f32d(rows * n_head));
+        let ix = g.internal(TensorDesc::new(vec![rows * top_k], DType::I32));
+        let mask = g.output(f32d(rows * mask_kv_len));
+        g.push(Op::LightningIndexer {
+            q,
+            k_cache,
+            weights: w,
+            dst: ix,
+            rows: rows as u32,
+            kv_len: n_blocks as u32,
+            n_head: n_head as u32,
+            head_dim: head_dim as u32,
+            top_k: top_k as u32,
+            scale,
+            pos: pos as u32,
+            block_ratio: block_ratio as u32,
+        });
+        g.push(Op::TopkMask {
+            idx: ix,
+            dst: mask,
+            rows: rows as u32,
+            kv_len: mask_kv_len as u32,
+            top_k: top_k as u32,
+            block_ratio: block_ratio as u32,
+            pos: pos as u32,
+            select_tail,
+        });
+        let binds = [
+            (
+                q,
+                bytemuck::cast_slice(&qi).to_vec(),
+                BufferUsage::Activations,
+            ),
+            (
+                w,
+                bytemuck::cast_slice(&wi).to_vec(),
+                BufferUsage::Activations,
+            ),
+            (k_cache, f16_bytes(&cache), BufferUsage::Activations),
+        ];
+        let c = exec_bytes(&cpu, &g, &binds, mask, rows * mask_kv_len);
+        if let Some(vk) = gpu() {
+            let v = exec_bytes(&vk, &g, &binds, mask, rows * mask_kv_len);
+            assert_eq!(
+                v, c,
+                "fused LightningIndexer+TopkMask (block_ratio={block_ratio}, select_tail={select_tail}): Vulkan vs CPU"
+            );
+            let built = vk.built_kernel_names();
+            assert!(
+                built.contains(&"lightning_indexer_mask"),
+                "expected fused lightning_indexer_mask to build: {built:?}"
+            );
+            assert!(
+                !built.contains(&"topk_mask"),
+                "fused block-sparse TopkMask must not dispatch standalone topk_mask: {built:?}"
+            );
+        }
+    }
+}
+
+/// Two-stage `Op::LightningIndexerCand` (source block-max pool with `+1e30` newest-block pin +
+/// block-restricted consumer scoring) on CPU and Vulkan across `block_ratio = 1` and `> 1`,
+/// partial last blocks, decode and multi-row prefill, `top_k` past allowed keys, and `hi == 0`.
+#[test]
+fn lightning_indexer_cand_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+
+    // (name, rows, pos, kv_len, n_head, head_dim, top_k, cand_bs, cand_top_k, ratio)
+    let cases = [
+        ("prefill_ratio1_partial_blk", 5, 11, 18, 3, 8, 5, 4, 2, 1),
+        ("decode_ratio1_newest_pin", 1, 17, 18, 4, 8, 4, 4, 2, 1),
+        ("prefill_ratio4_partial_blk", 6, 37, 11, 3, 8, 4, 3, 2, 4),
+        ("consumer_topk_past_allowed", 3, 14, 15, 2, 8, 9, 4, 1, 1),
+        ("hi_zero_row", 3, 0, 5, 2, 8, 2, 2, 2, 4),
+    ];
+
+    for (name, rows, pos, kv_len, n_head, head_dim, top_k, cand_bs, cand_top_k, ratio) in cases {
+        let scale = 1.0 / ((head_dim * n_head) as f32).sqrt();
+        // Make earlier keys slightly stronger than later keys so the newest-block `+1e30` pin
+        // genuinely overrides raw block maxes on `decode_ratio1_newest_pin`.
+        let keys: Vec<Vec<f32>> = (0..kv_len)
+            .map(|j| {
+                let decay = 1.0 - 0.03 * (j as f32);
+                lidx_key_at(j, head_dim)
+                    .into_iter()
+                    .map(|x| x * decay)
+                    .collect()
+            })
+            .collect();
+        let cache: Vec<f32> = keys.concat();
+        let qi: Vec<f32> = (0..rows * n_head * head_dim)
+            .map(|i| (((i * 11 + 3) % 15) as f32 - 7.0) / 8.0)
+            .collect();
+        let wi: Vec<f32> = (0..rows * n_head)
+            .map(|i| (((i * 7 + 2) % 9) as f32 + 1.0) / 8.0)
+            .collect();
+        let q2i: Vec<f32> = (0..rows * n_head * head_dim)
+            .map(|i| (((i * 13 + 5) % 17) as f32 - 8.0) / 8.0)
+            .collect();
+
+        // Chained graph: source op writes `src_dst` and `cand_buf`, consumer op reads `cand_buf`
+        // and writes `con_dst`. Check all three outputs (`src_dst`, `cand_buf`, `con_dst`).
+        let mut g = Graph::new();
+        let q = g.input(f32d(rows * n_head * head_dim));
+        let q2 = g.input(f32d(rows * n_head * head_dim));
+        let k_cache = g.input(TensorDesc::new(vec![kv_len * head_dim], DType::F16));
+        let w = g.input(f32d(rows * n_head));
+        let src_dst = g.output(TensorDesc::new(vec![rows * top_k], DType::I32));
+        let cand_buf = g.output(TensorDesc::new(vec![rows * cand_top_k], DType::I32));
+        let con_dst = g.output(TensorDesc::new(vec![rows * top_k], DType::I32));
+        g.push(Op::LightningIndexerCand {
+            q,
+            k_cache,
+            weights: w,
+            dst: src_dst,
+            cand_src: None,
+            cand_dst: Some(cand_buf),
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: n_head as u32,
+            head_dim: head_dim as u32,
+            top_k: top_k as u32,
+            cand_block_size: cand_bs as u32,
+            cand_top_k: cand_top_k as u32,
+            scale,
+            pos: pos as u32,
+            block_ratio: ratio as u32,
+        });
+        g.push(Op::LightningIndexerCand {
+            q: q2,
+            k_cache,
+            weights: w,
+            dst: con_dst,
+            cand_src: Some(cand_buf),
+            cand_dst: None,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: n_head as u32,
+            head_dim: head_dim as u32,
+            top_k: top_k as u32,
+            cand_block_size: cand_bs as u32,
+            cand_top_k: cand_top_k as u32,
+            scale,
+            pos: pos as u32,
+            block_ratio: ratio as u32,
+        });
+
+        let run = |be: &dyn Backend| -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+            let plan = be.compile(&g).unwrap();
+            let bq = be.alloc(qi.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(bq.as_ref(), bytemuck::cast_slice(&qi)).unwrap();
+            let bq2 = be.alloc(q2i.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(bq2.as_ref(), bytemuck::cast_slice(&q2i)).unwrap();
+            let bk = be.alloc(cache.len() * 2, BufferUsage::Activations).unwrap();
+            be.upload(bk.as_ref(), &f16_bytes(&cache)).unwrap();
+            let bw = be.alloc(wi.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(bw.as_ref(), bytemuck::cast_slice(&wi)).unwrap();
+            let bs = be.alloc(rows * top_k * 4, BufferUsage::Readback).unwrap();
+            let bc = be
+                .alloc(rows * cand_top_k * 4, BufferUsage::Readback)
+                .unwrap();
+            let bd = be.alloc(rows * top_k * 4, BufferUsage::Readback).unwrap();
+            let mut b = Bindings::new();
+            b.bind(q, bq.as_ref());
+            b.bind(q2, bq2.as_ref());
+            b.bind(k_cache, bk.as_ref());
+            b.bind(w, bw.as_ref());
+            b.bind(src_dst, bs.as_ref());
+            b.bind(cand_buf, bc.as_ref());
+            b.bind(con_dst, bd.as_ref());
+            be.execute(plan.as_ref(), &b).unwrap();
+            let mut o_src = vec![0u32; rows * top_k];
+            let mut o_cand = vec![0u32; rows * cand_top_k];
+            let mut o_con = vec![0u32; rows * top_k];
+            be.download(bs.as_ref(), bytemuck::cast_slice_mut(&mut o_src))
+                .unwrap();
+            be.download(bc.as_ref(), bytemuck::cast_slice_mut(&mut o_cand))
+                .unwrap();
+            be.download(bd.as_ref(), bytemuck::cast_slice_mut(&mut o_con))
+                .unwrap();
+            (o_src, o_cand, o_con)
+        };
+
+        let (cs, cc, cd) = run(&cpu);
+        if name == "decode_ratio1_newest_pin" {
+            let newest_blk = ((pos + 1) / ratio - 1) / cand_bs;
+            assert_eq!(
+                cc[0] as usize, newest_blk,
+                "newest visible block {newest_blk} must be pinned first in cand_dst: {cc:?}"
+            );
+        }
+        if let Some(vk) = gpu() {
+            let (vs, vc, vd) = run(&vk);
+            assert_eq!(vs, cs, "LightningIndexerCand {name} src dst: Vulkan vs CPU");
+            assert_eq!(
+                vc, cc,
+                "LightningIndexerCand {name} cand_dst: Vulkan vs CPU"
+            );
+            assert_eq!(vd, cd, "LightningIndexerCand {name} con dst: Vulkan vs CPU");
+            let built = vk.built_kernel_names();
+            assert!(
+                built.contains(&"lightning_indexer_cand_dst"),
+                "expected lightning_indexer_cand_dst to build: {built:?}"
+            );
+            assert!(
+                built.contains(&"lightning_indexer_cand_src"),
+                "expected lightning_indexer_cand_src to build: {built:?}"
+            );
+        }
+    }
+}

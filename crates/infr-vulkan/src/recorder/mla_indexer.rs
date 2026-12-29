@@ -229,8 +229,10 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// Fused `LightningIndexer → TopkMask` (`lightning_indexer_mask.comp`, `-DTOPK_MASK`): writes
-    /// the top-k indices AND their additive `-inf`/`0` score mask in one dispatch.
+    /// Fused `LightningIndexer → TopkMask` (`lightning_indexer.comp`, `-DTOPK_MASK`): writes
+    /// the top-k indices AND their additive `-inf`/`0` score mask (supporting both
+    /// `mask_block_ratio == 1` and block-sparse `mask_block_ratio > 1` with optional
+    /// `mask_select_tail`) in one dispatch.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"
@@ -251,14 +253,19 @@ impl<'a> Recorder<'a> {
         scale: f32,
         pos: u32,
         block_ratio: u32,
+        mask_kv_len: u32,
+        mask_block_ratio: u32,
+        mask_pos: u32,
+        mask_select_tail: bool,
     ) {
-        let k = self.be.kernel(
+        let k = self.be.kernel_sg(
             "lightning_indexer_mask",
             crate::kernels::lightning_indexer_mask_spv(),
             6,
+            48,
             32,
         );
-        let mut push = [0u8; 32];
+        let mut push = [0u8; 48];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
         push[4..8].copy_from_slice(&kv_len.to_ne_bytes());
         push[8..12].copy_from_slice(&n_head.to_ne_bytes());
@@ -267,6 +274,10 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&scale.to_ne_bytes());
         push[24..28].copy_from_slice(&pos.to_ne_bytes());
         push[28..32].copy_from_slice(&block_ratio.to_ne_bytes());
+        push[32..36].copy_from_slice(&mask_kv_len.to_ne_bytes());
+        push[36..40].copy_from_slice(&mask_block_ratio.to_ne_bytes());
+        push[40..44].copy_from_slice(&mask_pos.to_ne_bytes());
+        push[44..48].copy_from_slice(&u32::from(mask_select_tail).to_ne_bytes());
         self.neutral();
         self.dispatch_wide(
             k,
@@ -279,6 +290,133 @@ impl<'a> Recorder<'a> {
                 Self::vkb(mask),
             ],
             3,
+            &push,
+            rows,
+        );
+    }
+
+    /// Two-stage candidate lightning indexer — consumer mode (`lightning_indexer.comp`,
+    /// `-DCAND_SRC`, `Op::LightningIndexerCand` with `cand_src: Some`): scores only keys whose
+    /// block is listed in `cand_src` (leaving disallowed eligible keys at `-inf`) and selects
+    /// the top-`top_k` keys into `dst`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn lightning_indexer_cand_src(
+        &self,
+        q: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        w: &dyn Buffer,
+        cand_src: &dyn Buffer,
+        scores: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        kv_len: u32,
+        n_head: u32,
+        head_dim: u32,
+        top_k: u32,
+        scale: f32,
+        pos: u32,
+        block_ratio: u32,
+        cand_block_size: u32,
+        cand_top_k: u32,
+    ) {
+        let k = self.be.kernel_sg(
+            "lightning_indexer_cand_src",
+            crate::kernels::lightning_indexer_cand_src_spv(),
+            6,
+            40,
+            32,
+        );
+        let mut push = [0u8; 40];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&kv_len.to_ne_bytes());
+        push[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        push[12..16].copy_from_slice(&head_dim.to_ne_bytes());
+        push[16..20].copy_from_slice(&top_k.to_ne_bytes());
+        push[20..24].copy_from_slice(&scale.to_ne_bytes());
+        push[24..28].copy_from_slice(&pos.to_ne_bytes());
+        push[28..32].copy_from_slice(&block_ratio.to_ne_bytes());
+        push[32..36].copy_from_slice(&cand_block_size.to_ne_bytes());
+        push[36..40].copy_from_slice(&cand_top_k.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(q),
+                Self::vkb(k_cache),
+                Self::vkb(w),
+                Self::vkb(cand_src),
+                Self::vkb(scores),
+                Self::vkb(dst),
+            ],
+            2, // scores + dst are written
+            &push,
+            rows,
+        );
+    }
+
+    /// Two-stage candidate lightning indexer — source mode (`lightning_indexer.comp`,
+    /// `-DCAND_DST`, `Op::LightningIndexerCand` with `cand_dst: Some`): scores all eligible keys,
+    /// selects top-`top_k` keys into `dst`, subgroup-pools per-block maxes into `bmax` (pinning
+    /// the newest visible block with `+1e30`), and selects top-`cand_top_k` blocks into
+    /// `cand_dst`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn lightning_indexer_cand_dst(
+        &self,
+        q: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        w: &dyn Buffer,
+        scores: &dyn Buffer,
+        bmax: &dyn Buffer,
+        dst: &dyn Buffer,
+        cand_dst: &dyn Buffer,
+        rows: u32,
+        kv_len: u32,
+        n_head: u32,
+        head_dim: u32,
+        top_k: u32,
+        scale: f32,
+        pos: u32,
+        block_ratio: u32,
+        cand_block_size: u32,
+        cand_top_k: u32,
+    ) {
+        let k = self.be.kernel_sg(
+            "lightning_indexer_cand_dst",
+            crate::kernels::lightning_indexer_cand_dst_spv(),
+            7,
+            40,
+            32,
+        );
+        let mut push = [0u8; 40];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&kv_len.to_ne_bytes());
+        push[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        push[12..16].copy_from_slice(&head_dim.to_ne_bytes());
+        push[16..20].copy_from_slice(&top_k.to_ne_bytes());
+        push[20..24].copy_from_slice(&scale.to_ne_bytes());
+        push[24..28].copy_from_slice(&pos.to_ne_bytes());
+        push[28..32].copy_from_slice(&block_ratio.to_ne_bytes());
+        push[32..36].copy_from_slice(&cand_block_size.to_ne_bytes());
+        push[36..40].copy_from_slice(&cand_top_k.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(q),
+                Self::vkb(k_cache),
+                Self::vkb(w),
+                Self::vkb(scores),
+                Self::vkb(bmax),
+                Self::vkb(dst),
+                Self::vkb(cand_dst),
+            ],
+            4, // scores + bmax + dst + cand_dst are written
             &push,
             rows,
         );

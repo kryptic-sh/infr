@@ -281,6 +281,34 @@ pub(super) fn collect_extra_scratch_with(
                     );
                 }
             }
+            Op::LightningIndexerCand {
+                rows,
+                kv_len,
+                head_dim,
+                top_k,
+                cand_block_size,
+                cand_top_k,
+                cand_dst,
+                ..
+            } => {
+                if *kv_len > 0
+                    && *top_k > 0
+                    && top_k <= kv_len
+                    && head_dim.is_multiple_of(2)
+                    && *cand_block_size > 0
+                    && *cand_top_k > 0
+                {
+                    b.add_op_local(
+                        op_idx,
+                        "lidx_scores",
+                        (*rows as usize) * (*kv_len as usize) * 4,
+                    );
+                    if cand_dst.is_some() {
+                        let n_blk = kv_len.div_ceil(*cand_block_size) as usize;
+                        b.add_op_local(op_idx, "lidx_cand_bmax", (*rows as usize) * n_blk * 4);
+                    }
+                }
+            }
             Op::Sample { top_k, .. } => {
                 let k = *top_k as usize;
                 if k == 0 {

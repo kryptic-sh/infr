@@ -1,26 +1,34 @@
 #version 460
-// DeepSeek V3.2 lightning indexer (`Op::LightningIndexer`) — the top-k KEY SELECTOR that decides
-// which keys that layer's MLA attention may see. One workgroup per query row; the 256 lanes split
-// the KEY axis (not the head axis: a key's score needs every head summed, so heads stay serial
-// inside a lane, which is also what keeps the sum in `ggml_sum_rows`' ascending-h order).
+// DeepSeek V3.2 / V4 / V4.1 lightning indexer (`Op::LightningIndexer` and
+// `Op::LightningIndexerCand`) — the top-k KEY SELECTOR that decides which keys that layer's
+// attention may see. One workgroup per query row; the 256 lanes split the KEY axis (not the head
+// axis: a key's score needs every head summed, so heads stay serial inside a lane, which is also
+// what keeps the sum in `ggml_sum_rows`' ascending-h order).
 //
 //   score[t, j] = Sum_h (w[t, h] * scale) * relu( q[t, h] . k[j] )     for j < (pos + t + 1) / block_ratio
 //   dst[t, :]   = the top_k key positions by (score DESC, index ASC)
 //
-// The ReLU is INSIDE the head-weighted sum and `scale` multiplies the WEIGHT, never the score —
-// llama.cpp `deepseek32.cpp`'s non-fused branch (ggml_relu -> ggml_mul -> ggml_sum_rows, with a
-// ggml_scale on indexer_weights). See `Op::LightningIndexer`'s doc for the rest of the contract:
-// ONE key head shared by every query head (MQA), q arrives already assembled and roped, and the
-// Hadamard rotation is deliberately not ported.
-//
-// Two phases, one dispatch:
-//   1. every lane scores its strided slice of the keys into the `sc` SCRATCH buffer (one f32 per
-//      (row, key) — the same `[n_kv, n_tokens]` score tensor llama.cpp materializes);
-//   2. `top_k` selection rounds, each a workgroup argmax over that row's scores.
-//
-// Selection never mutates the scratch, so phase 2 needs no buffer-visibility barrier of its own:
-// the order below is TOTAL (the index breaks every tie), so "already picked" is exactly "ranks at
-// or above the previous winner", and each round takes the maximum strictly below it.
+// Single-body `#ifdef` variants:
+//   - plain (`lightning_indexer`): score all eligible keys, select top_k into `dst`.
+//   - `-DTOPK_MASK` (`lightning_indexer_mask`): fused `LightningIndexer → TopkMask`, expanding
+//     `dst` (both `mask_block_ratio == 1` and block-sparse `mask_block_ratio > 1` with optional
+//     `mask_select_tail`) into `mask` in the same dispatch.
+//   - `-DCAND_SRC` (`lightning_indexer_cand_src`): consumer mode of `Op::LightningIndexerCand` —
+//     scores ONLY keys inside the `cand_top_k` candidate blocks from `cand_src` (disallowed
+//     eligible keys stay `-inf`), then selects top_k into `dst`.
+//   - `-DCAND_DST` (`lightning_indexer_cand_dst`): source mode of `Op::LightningIndexerCand` —
+//     scores all eligible keys, selects top_k into `dst`, then subgroup-pools per-block maxes
+//     (pinning the newest visible block with `+1e30`) and selects top `cand_top_k` blocks into
+//     `cand_dst`.
+#if defined(CAND_SRC) && defined(CAND_DST)
+#error "lightning_indexer.comp: CAND_SRC and CAND_DST are mutually exclusive"
+#endif
+#if defined(TOPK_MASK) && (defined(CAND_SRC) || defined(CAND_DST))
+#error "lightning_indexer.comp: TOPK_MASK cannot be combined with CAND_SRC or CAND_DST"
+#endif
+
+#include "wave64.glsl"
+
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC {
@@ -32,8 +40,19 @@ layout(push_constant) uniform PC {
     float scale;           // 1/sqrt(head_dim * n_head) — applied to the WEIGHT
     uint pos;              // absolute position of the first query row
     uint block_ratio;      // positions per key: 1 for V3.2's per-token keys, V4's LID block size
+#ifdef TOPK_MASK
+    uint mask_kv_len;
+    uint mask_block_ratio;
+    uint mask_pos;
+    uint mask_select_tail;
+#endif
+#if defined(CAND_SRC) || defined(CAND_DST)
+    uint cand_block_size;
+    uint cand_top_k;
+#endif
 } pc;
 
+// Read-only inputs first, outputs last.
 // q: [rows, n_head, head_dim] — f32, already roped
 layout(binding = 0) readonly buffer QB { float q[]; };
 // K cache: [cap_rows, head_dim] — f16, ONE row per token (MQA). Key j is row j: causal masking
@@ -42,34 +61,51 @@ layout(binding = 0) readonly buffer QB { float q[]; };
 layout(binding = 1) readonly buffer KB { uint ku[]; };
 // w: [rows, n_head] — f32, UNSCALED (this kernel applies pc.scale)
 layout(binding = 2) readonly buffer WB { float w[]; };
-// scores scratch: [rows, kv_len] — f32, written in phase 1 and read in phase 2
-layout(binding = 3) buffer SB { float sc[]; };
-// dst: [rows, top_k] — i32 key indices
+
 #ifdef TOPK_MASK
-// -DTOPK_MASK (`lightning_indexer_mask`, the fused `LightningIndexer → TopkMask`): dst becomes
-// readable and a second output carries the additive score mask `topk_mask.comp` would expand.
+layout(binding = 3) buffer SB { float sc[]; };
 layout(binding = 4) buffer DB { uint dst[]; };
 layout(binding = 5) writeonly buffer MB { float mask[]; };
+#elif defined(CAND_SRC)
+layout(binding = 3) readonly buffer CSB { uint cand_src[]; };
+layout(binding = 4) buffer SB { float sc[]; };
+layout(binding = 5) writeonly buffer DB { uint dst[]; };
+#elif defined(CAND_DST)
+layout(binding = 3) buffer SB { float sc[]; };
+layout(binding = 4) buffer BMB { float bmax[]; };
+layout(binding = 5) writeonly buffer DB { uint dst[]; };
+layout(binding = 6) writeonly buffer CDB { uint cand_dst[]; };
 #else
+layout(binding = 3) buffer SB { float sc[]; };
 layout(binding = 4) writeonly buffer DB { uint dst[]; };
 #endif
 
 #define NTHREAD 256u
+#define NSGMAX 32u
 #define INVALID 0xFFFFFFFFu
 
-shared float sval[NTHREAD];
-shared uint sidx[NTHREAD];
-// The previous round's winner, republished by lane 0 each round (see `main`).
+shared float sval[NSGMAX];
+shared uint sidx[NSGMAX];
+// The previous round's winner, republished by lane 0 each round.
 shared uint prev_idx;
 shared float prev_val;
 
-float kread(uint j, uint d) {
-    // The f16 cache packs two halves per u32. `unpackHalf2x16(h).x` CONVERTS the low 16 bits from
-    // f16 (uintBitsToFloat would reinterpret the pattern as f32) — same read as `mla.comp`.
-    uint idx = j * pc.head_dim + d;
-    uint word = ku[idx >> 1u];
-    uint h = (idx & 1u) == 0u ? (word & 0xFFFFu) : (word >> 16u);
-    return unpackHalf2x16(h).x;
+// Score one key `j` for query `row` in ascending head and element order, reading the packed f16
+// cache as 32-bit pairs (`head_dim` is guaranteed even by the host).
+float score_key(uint row, uint j) {
+    float acc = 0.0;
+    uint kbase = (j * pc.head_dim) >> 1u;
+    for (uint h = 0u; h < pc.n_head; h++) {
+        uint qo = (row * pc.n_head + h) * pc.head_dim;
+        float d = 0.0;
+        for (uint i = 0u; i < pc.head_dim; i += 2u) {
+            vec2 kv = unpackHalf2x16(ku[kbase + (i >> 1u)]);
+            d += q[qo + i] * kv.x;
+            d += q[qo + i + 1u] * kv.y;
+        }
+        acc += (w[row * pc.n_head + h] * pc.scale) * max(d, 0.0);
+    }
+    return acc;
 }
 
 // Does candidate `a` rank ABOVE candidate `b`? The op's total order: an eligible key (index below
@@ -99,7 +135,30 @@ void main() {
     uint hi = min((pc.pos + row + 1u) / pc.block_ratio, pc.kv_len);
     uint sbase = row * pc.kv_len;
 
-    // ── Phase 1: score every key ──
+    // ── Phase 1: score eligible keys ──
+#ifdef CAND_SRC
+    // Consumer mode: disallowed eligible keys take -inf; ineligible keys take 0.0 so scratch is
+    // fully initialized. Only keys in the `cand_top_k` allowed blocks run the dot product.
+    for (uint j = t; j < pc.kv_len; j += NTHREAD) {
+        sc[sbase + j] = (j < hi) ? uintBitsToFloat(0xFF800000u) : 0.0;
+    }
+    memoryBarrierBuffer();
+    barrier();
+
+    uint n_blk = (pc.kv_len + pc.cand_block_size - 1u) / pc.cand_block_size;
+    uint total_cand = pc.cand_top_k * pc.cand_block_size;
+    for (uint p = t; p < total_cand; p += NTHREAD) {
+        uint ci = p / pc.cand_block_size;
+        uint off = p - ci * pc.cand_block_size;
+        uint b = cand_src[row * pc.cand_top_k + ci];
+        if (b < n_blk) {
+            uint j = b * pc.cand_block_size + off;
+            if (j < hi) {
+                sc[sbase + j] = score_key(row, j);
+            }
+        }
+    }
+#else
     for (uint j = t; j < pc.kv_len; j += NTHREAD) {
         if (j >= hi) {
             // Ineligible: `ranks_above` never reads this slot, but it is still initialized —
@@ -108,23 +167,15 @@ void main() {
             sc[sbase + j] = 0.0;
             continue;
         }
-        float acc = 0.0;
-        for (uint h = 0u; h < pc.n_head; h++) {
-            uint qo = (row * pc.n_head + h) * pc.head_dim;
-            float d = 0.0;
-            for (uint i = 0u; i < pc.head_dim; i++) {
-                d += q[qo + i] * kread(j, i);
-            }
-            acc += (w[row * pc.n_head + h] * pc.scale) * max(d, 0.0);
-        }
-        sc[sbase + j] = acc;
+        sc[sbase + j] = score_key(row, j);
     }
+#endif
     // Phase 2 reads slots other lanes wrote, so the SSBO stores must be VISIBLE, not merely
     // retired: `barrier()` alone orders execution and shared memory, not buffer memory.
     memoryBarrierBuffer();
     barrier();
 
-    // ── Phase 2: `top_k` selection rounds ──
+    // ── Phase 2: `top_k` selection rounds (subgroup-first reduction) ──
     for (uint k = 0u; k < pc.top_k; k++) {
         uint bi = INVALID;
         float bv = 0.0;
@@ -135,36 +186,137 @@ void main() {
             if (k > 0u && !ranks_above(prev_idx, prev_val, j, s, hi)) { continue; }
             if (bi == INVALID || ranks_above(j, s, bi, bv, hi)) { bi = j; bv = s; }
         }
-        sval[t] = bv;
-        sidx[t] = bi;
-        barrier();
-        // Tree reduce to lane 0. Inlined rather than factored into a helper: a `barrier()` inside a
-        // function called from a loop deadlocked on RDNA3 (RADV/ACO) — see `mla.comp`'s note.
-        for (uint stride = NTHREAD / 2u; stride > 0u; stride >>= 1u) {
-            if (t < stride && ranks_above(sidx[t + stride], sval[t + stride], sidx[t], sval[t], hi)) {
-                sval[t] = sval[t + stride];
-                sidx[t] = sidx[t + stride];
-            }
-            barrier();
+        uint any_e = subgroupOr(bi < hi ? 1u : 0u);
+        uint sg_i;
+        float sg_v;
+        if (any_e != 0u) {
+            float emax = subgroupMax(bi < hi ? bv : uintBitsToFloat(0xFF800000u));
+            sg_i = subgroupMin((bi < hi && bv == emax) ? bi : INVALID);
+            sg_v = emax;
+        } else {
+            sg_i = subgroupMin(bi);
+            sg_v = 0.0;
         }
+        if (gl_SubgroupInvocationID == 0u) {
+            sidx[gl_SubgroupID] = sg_i;
+            sval[gl_SubgroupID] = sg_v;
+        }
+        barrier();
         if (t == 0u) {
-            dst[row * pc.top_k + k] = sidx[0];
-            prev_idx = sidx[0];
-            prev_val = sval[0];
+            uint wi = INVALID;
+            float wv = 0.0;
+            for (uint s = 0u; s < gl_NumSubgroups; s++) {
+                if (wi == INVALID || ranks_above(sidx[s], sval[s], wi, wv, hi)) {
+                    wi = sidx[s];
+                    wv = sval[s];
+                }
+            }
+            dst[row * pc.top_k + k] = wi;
+            prev_idx = wi;
+            prev_val = wv;
         }
         barrier(); // publish this round's winner before the next round's filter reads it
     }
+
 #ifdef TOPK_MASK
     // Expand this row's selected indices into the additive score mask (`topk_mask.comp`): fill
-    // -inf, make the stores visible, then scatter 0.0 at the kept keys.
-    uint mbase = row * pc.kv_len;
-    for (uint j = t; j < pc.kv_len; j += NTHREAD) {
+    // -inf, make the stores visible, then scatter 0.0 at the kept keys (or blocks + optional tail).
+    uint mbase = row * pc.mask_kv_len;
+    for (uint j = t; j < pc.mask_kv_len; j += NTHREAD) {
         mask[mbase + j] = uintBitsToFloat(0xFF800000u);
     }
     memoryBarrierBuffer();
     barrier();
-    for (uint k = t; k < pc.top_k; k += NTHREAD) {
-        mask[mbase + dst[row * pc.top_k + k]] = 0.0;
+    if (pc.mask_block_ratio == 1u) {
+        for (uint k = t; k < pc.top_k; k += NTHREAD) {
+            uint j = dst[row * pc.top_k + k];
+            if (j < pc.mask_kv_len) {
+                mask[mbase + j] = 0.0;
+            }
+        }
+    } else {
+        uint n_blocks = pc.mask_kv_len / pc.mask_block_ratio;
+        uint end = min(pc.mask_pos + row + 1u, pc.mask_kv_len);
+        uint n_vis = min((pc.mask_pos + row + 1u) / pc.mask_block_ratio, n_blocks);
+        uint total = pc.top_k * pc.mask_block_ratio;
+        for (uint p = t; p < total; p += NTHREAD) {
+            uint k = p / pc.mask_block_ratio;
+            uint off = p - k * pc.mask_block_ratio;
+            uint b = dst[row * pc.top_k + k];
+            if (b < n_vis) {
+                mask[mbase + b * pc.mask_block_ratio + off] = 0.0;
+            }
+        }
+        if (pc.mask_select_tail != 0u) {
+            uint tail_start = n_vis * pc.mask_block_ratio;
+            for (uint j = tail_start + t; j < end; j += NTHREAD) {
+                mask[mbase + j] = 0.0;
+            }
+        }
+    }
+#endif
+
+#ifdef CAND_DST
+    // ── Phase 3 (source mode): subgroup block-max pool + newest-block pin + top cand_top_k ──
+    uint n_blk = (pc.kv_len + pc.cand_block_size - 1u) / pc.cand_block_size;
+    uint newest_blk = hi > 0u ? (hi - 1u) / pc.cand_block_size : INVALID;
+    uint bbase = row * n_blk;
+    for (uint b = gl_SubgroupID; b < n_blk; b += gl_NumSubgroups) {
+        uint j0 = b * pc.cand_block_size;
+        uint j1 = min(j0 + pc.cand_block_size, hi);
+        float m = uintBitsToFloat(0xFF800000u);
+        for (uint j = j0 + gl_SubgroupInvocationID; j < j1; j += gl_SubgroupSize) {
+            m = max(m, sc[sbase + j]);
+        }
+        m = subgroupMax(m);
+        if (gl_SubgroupInvocationID == 0u) {
+            if (b == newest_blk) {
+                m += 1e30;
+            }
+            bmax[bbase + b] = m;
+        }
+    }
+    memoryBarrierBuffer();
+    barrier();
+
+    for (uint k = 0u; k < pc.cand_top_k; k++) {
+        uint bi = INVALID;
+        float bv = 0.0;
+        for (uint b = t; b < n_blk; b += NTHREAD) {
+            float s = bmax[bbase + b];
+            if (k > 0u && !ranks_above(prev_idx, prev_val, b, s, n_blk)) { continue; }
+            if (bi == INVALID || ranks_above(b, s, bi, bv, n_blk)) { bi = b; bv = s; }
+        }
+        uint any_e = subgroupOr(bi < n_blk ? 1u : 0u);
+        uint sg_i;
+        float sg_v;
+        if (any_e != 0u) {
+            float emax = subgroupMax(bi < n_blk ? bv : uintBitsToFloat(0xFF800000u));
+            sg_i = subgroupMin((bi < n_blk && bv == emax) ? bi : INVALID);
+            sg_v = emax;
+        } else {
+            sg_i = subgroupMin(bi);
+            sg_v = 0.0;
+        }
+        if (gl_SubgroupInvocationID == 0u) {
+            sidx[gl_SubgroupID] = sg_i;
+            sval[gl_SubgroupID] = sg_v;
+        }
+        barrier();
+        if (t == 0u) {
+            uint wi = INVALID;
+            float wv = 0.0;
+            for (uint s = 0u; s < gl_NumSubgroups; s++) {
+                if (wi == INVALID || ranks_above(sidx[s], sval[s], wi, wv, n_blk)) {
+                    wi = sidx[s];
+                    wv = sval[s];
+                }
+            }
+            cand_dst[row * pc.cand_top_k + k] = wi;
+            prev_idx = wi;
+            prev_val = wv;
+        }
+        barrier();
     }
 #endif
 }

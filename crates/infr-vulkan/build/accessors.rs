@@ -420,6 +420,8 @@ const ACCESSORS: &[Accessor] = &[
     profiled("rope_gain"),
     profiled("rope_gain_ff"),
     profiled("lightning_indexer_mask"),
+    profiled("lightning_indexer_cand_src"),
+    profiled("lightning_indexer_cand_dst"),
     // SPIR-V for the 256-thread subgroup row-softmax (`y=softmax(x*scale)`). Used by the recorder's
     // `softmax` (diffusion-gemma's in-graph self-conditioning).
     profiled("softmax"),

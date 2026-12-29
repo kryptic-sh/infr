@@ -1267,3 +1267,204 @@ fn moe_post_act_clamp_parity() {
         }
     }
 }
+
+/// Paged `Op::MoeFfn` with hash routing (`expert_ids`) and `SwigluClamp::PreAct` on both small-M
+/// (`rows = 1`) and batched (`rows = 16`, `-DQ8`) routes against CPU.
+#[test]
+fn paged_moe_hash_routing_and_preact_clamp_parity() {
+    use infr_core::graph::{Activation, MoeGating, SwigluClamp};
+    use infr_vulkan::pager::{
+        ExpertBytes, ExpertSource, MoePagerLayout, MoePoolSpec, Role, buffer_identity,
+    };
+    use std::sync::Arc;
+
+    let cpu = infr_cpu::CpuBackend::new();
+    let (ne, n_expert, n_used, nff) = (64usize, 6usize, 2usize, 64usize);
+    let clamp = Some(SwigluClamp::PreAct(0.5));
+
+    let q8_bank = |n_rows: usize, seed: usize| -> Vec<u8> {
+        let mut out = Vec::with_capacity(n_rows * (ne / 32) * 34);
+        for r in 0..n_rows {
+            let d = half::f16::from_f32(0.015 + 0.002 * ((r + seed) % 7) as f32);
+            for k in 0..ne {
+                if k % 32 == 0 {
+                    out.extend_from_slice(&d.to_le_bytes());
+                }
+                let q = (((r * 5 + k * 7 + seed * 3) % 29) as i8) - 14;
+                out.push(q as u8);
+            }
+        }
+        out
+    };
+    let rq = q8_bank(n_expert, 1);
+    let gq = q8_bank(n_expert * nff, 2);
+    let uq = q8_bank(n_expert * nff, 3);
+    let dq = q8_bank(n_expert * ne, 4);
+
+    for rows in [1usize, 16usize] {
+        let xi: Vec<f32> = (0..rows * ne)
+            .map(|i| (((i * 5 + 1) % 11) as f32 - 5.0) / 2.0)
+            .collect();
+        // Deterministic hash-routed expert ids (distinct per row, different from router argmax).
+        let eids: Vec<i32> = (0..rows)
+            .flat_map(|r| {
+                let a = ((r * 2 + 1) % n_expert) as i32;
+                let b = ((r * 2 + 4) % n_expert) as i32;
+                [a, b]
+            })
+            .collect();
+
+        let mk_graph = |swiglu_clamp: Option<SwigluClamp>| {
+            let mut g = Graph::new();
+            let x = g.input(f32d(rows * ne));
+            let r = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+            let ge = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+            let ue = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+            let de = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+            let eid = g.input(TensorDesc::new(vec![rows, n_used], DType::I32));
+            let dst = g.output(f32d(rows * ne));
+            g.push(Op::MoeFfn {
+                x,
+                router_x: x,
+                router: r,
+                gate_exps: ge,
+                up_exps: ue,
+                down_exps: de,
+                dst,
+                ne: ne as u32,
+                router_ne: 0,
+                n_expert: n_expert as u32,
+                n_used: n_used as u32,
+                n_ff_exp: nff as u32,
+                scale: 1.0,
+                act: Activation::Silu,
+                gating: MoeGating::SqrtSoftplus,
+                norm_w: true,
+                weight_before: false,
+                ep_band: None,
+                exp_probs_b: None,
+                n_expert_groups: 0,
+                n_expert_groups_used: 0,
+                fused_gate_up: false,
+                down_scale: None,
+                swiglu_clamp,
+                expert_ids: Some(eid),
+                router_b: None,
+                gate_exps_b: None,
+                up_exps_b: None,
+                down_exps_b: None,
+                ungated: false,
+            });
+            (g, x, r, ge, ue, de, eid, dst)
+        };
+
+        let run_cpu = |swiglu_clamp: Option<SwigluClamp>| {
+            let (g, x, r, ge, ue, de, eid, dst) = mk_graph(swiglu_clamp);
+            let binds = [
+                (
+                    x,
+                    bytemuck::cast_slice(&xi).to_vec(),
+                    BufferUsage::Activations,
+                ),
+                (r, rq.clone(), BufferUsage::Weights),
+                (ge, gq.clone(), BufferUsage::Weights),
+                (ue, uq.clone(), BufferUsage::Weights),
+                (de, dq.clone(), BufferUsage::Weights),
+                (
+                    eid,
+                    bytemuck::cast_slice(&eids).to_vec(),
+                    BufferUsage::Activations,
+                ),
+            ];
+            exec_bytes(&cpu, &g, &binds, dst, rows * ne)
+        };
+
+        let c_clamped = run_cpu(clamp);
+        let c_unclamped = run_cpu(None);
+        assert!(
+            maxerr(&c_clamped, &c_unclamped) > 1e-2,
+            "PreAct clamp did not bite at rows={rows} — fixture needs larger activations"
+        );
+
+        if let Some(vk_paged) = gpu() {
+            let (g, x, r, ge, ue, de, eid, dst) = mk_graph(clamp);
+            let plan = vk_paged.compile(&g).expect("compile paged hash MoeFfn");
+            let spec = |role: Role, bytes: usize| MoePoolSpec {
+                role,
+                slot_bytes: bytes / n_expert,
+                n_slots: n_expert,
+                host: None,
+            };
+            vk_paged
+                .init_moe_pager(MoePagerLayout {
+                    n_blocks: n_expert,
+                    pools: vec![
+                        spec(Role::Gate, gq.len()),
+                        spec(Role::Up, uq.len()),
+                        spec(Role::Down, dq.len()),
+                    ],
+                    ring_bytes: 0,
+                })
+                .expect("init moe pager");
+            let mut phs = Vec::new();
+            for (role, tid, bank) in [
+                (Role::Gate, ge, &gq),
+                (Role::Up, ue, &uq),
+                (Role::Down, de, &dq),
+            ] {
+                let ph = vk_paged.alloc(4, BufferUsage::Weights).unwrap();
+                vk_paged
+                    .register_paged_expert(
+                        role,
+                        buffer_identity(ph.as_ref()),
+                        ExpertSource {
+                            bytes: ExpertBytes::Mmap(Arc::new(bank.clone())),
+                            stride_bytes: bank.len() / n_expert,
+                            layer_base: 0,
+                        },
+                        n_expert,
+                    )
+                    .expect("register paged expert");
+                phs.push((tid, ph));
+            }
+            let xb = vk_paged
+                .alloc(xi.len() * 4, BufferUsage::Activations)
+                .unwrap();
+            vk_paged
+                .upload(xb.as_ref(), bytemuck::cast_slice(&xi))
+                .unwrap();
+            let rb = vk_paged.alloc(rq.len(), BufferUsage::Weights).unwrap();
+            vk_paged.upload(rb.as_ref(), &rq).unwrap();
+            let eb = vk_paged
+                .alloc(eids.len() * 4, BufferUsage::Activations)
+                .unwrap();
+            vk_paged
+                .upload(eb.as_ref(), bytemuck::cast_slice(&eids))
+                .unwrap();
+            let yb = vk_paged
+                .alloc(rows * ne * 4, BufferUsage::Readback)
+                .unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(x, xb.as_ref());
+            bind.bind(r, rb.as_ref());
+            for (tid, ph) in &phs {
+                bind.bind(*tid, ph.as_ref());
+            }
+            bind.bind(eid, eb.as_ref());
+            bind.bind(dst, yb.as_ref());
+            vk_paged
+                .execute(plan.as_ref(), &bind)
+                .expect("execute paged hash MoeFfn");
+            let mut v_paged = vec![0f32; rows * ne];
+            vk_paged
+                .download(yb.as_ref(), bytemuck::cast_slice_mut(&mut v_paged))
+                .unwrap();
+            let e = maxerr(&c_clamped, &v_paged);
+            println!("MoeFfn(paged, rows={rows}, Q8_0, hash+PreAct) cpu-vs-vulkan max_err={e:e}");
+            assert!(
+                e < 2e-2,
+                "MoeFfn(paged, rows={rows}, hash+PreAct) diverges on Vulkan: {e:e}"
+            );
+        }
+    }
+}

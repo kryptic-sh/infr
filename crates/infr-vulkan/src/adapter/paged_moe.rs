@@ -183,14 +183,18 @@ pub(super) fn execute_paged_moe<'a>(
         be_.unused_binding()?
     };
     let has_bias = exp_probs_b.is_some();
-    // Hash routing through the PAGER is unreached: the pager serves an expert bank too big for
-    // VRAM (Llama-4-Scout), and DeepSeek V4's hash layers are not that model. Rather than carry a
-    // second untested hash path here, bind the dummy and refuse — the resident arms (`lower::moe`)
-    // are where hash routing is implemented and tested.
-    let hash_buf: &dyn Buffer = be_.unused_binding()?;
-    if expert_ids.is_some() {
+    // Hash routing (`expert_ids`): the selection arrives pre-gathered, so `moe_topk` copies it in
+    // and skips its selection phase (`moe_topk.comp`), matching `lower::moe`.
+    let hash_buf: &dyn Buffer = if let Some(hid) = expert_ids {
+        r(*hid)?
+    } else {
+        be_.unused_binding()?
+    };
+    let hash = expert_ids.is_some();
+    if hash && (has_bias || *n_expert_groups > 1) {
         return Err(be(
-            "vulkan adapter: paged MoeFfn does not implement hash routing (expert_ids)",
+            "vulkan adapter: paged MoeFfn expert_ids (hash routing) supplies the selection — \
+             exp_probs_b and group routing have nothing to select",
         ));
     }
     let swiglu_clamp = moe_fields::check_swiglu_clamp(*swiglu_clamp, *act, "paged MoeFfn")?;
@@ -244,7 +248,7 @@ pub(super) fn execute_paged_moe<'a>(
             *n_expert_groups,
             *n_expert_groups_used,
             hash_buf,
-            false,
+            hash,
         )?;
     }
 

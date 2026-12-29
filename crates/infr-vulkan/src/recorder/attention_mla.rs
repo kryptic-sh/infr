@@ -137,9 +137,14 @@ impl<'a> Recorder<'a> {
         self.dispatch3(k, &bufs, 1, &push, x, y, 1);
     }
 
-    /// Expand `Op::LightningIndexer`'s `[rows, top_k]` key indices into the additive `[rows,
-    /// kv_len]` f32 score mask `Recorder::mla`'s `key_bias` adds (`topk_mask.comp`,
-    /// `Op::TopkMask`): one workgroup per query row, `-inf` fill then a scatter of `0.0`.
+    /// Expand `Op::LightningIndexer`'s `[rows, top_k]` key (or block) indices into the additive
+    /// `[rows, kv_len]` f32 score mask `Op::Mla` / `Op::Attention` adds (`topk_mask.comp`,
+    /// `Op::TopkMask`): one workgroup per query row, `-inf` fill then a coalesced scatter of `0.0`
+    /// (with block-to-token expansion and optional incomplete-tail unmasking when `block_ratio > 1`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
     pub fn topk_mask(
         &self,
         idx: &dyn Buffer,
@@ -147,14 +152,20 @@ impl<'a> Recorder<'a> {
         rows: u32,
         kv_len: u32,
         top_k: u32,
+        block_ratio: u32,
+        pos: u32,
+        select_tail: bool,
     ) {
         let k = self
             .be
-            .kernel("topk_mask", crate::kernels::topk_mask_spv(), 2, 12);
-        let mut push = [0u8; 12];
+            .kernel("topk_mask", crate::kernels::topk_mask_spv(), 2, 24);
+        let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
         push[4..8].copy_from_slice(&kv_len.to_ne_bytes());
         push[8..12].copy_from_slice(&top_k.to_ne_bytes());
+        push[12..16].copy_from_slice(&block_ratio.to_ne_bytes());
+        push[16..20].copy_from_slice(&pos.to_ne_bytes());
+        push[20..24].copy_from_slice(&u32::from(select_tail).to_ne_bytes());
         self.neutral();
         self.dispatch_wide(k, &[Self::vkb(idx), Self::vkb(dst)], 1, &push, rows);
     }
@@ -187,10 +198,11 @@ impl<'a> Recorder<'a> {
         pos: u32,
         block_ratio: u32,
     ) {
-        let k = self.be.kernel(
+        let k = self.be.kernel_sg(
             "lightning_indexer",
             crate::kernels::lightning_indexer_spv(),
             5,
+            32,
             32,
         );
         let mut push = [0u8; 32];

@@ -17,9 +17,13 @@ layout(push_constant) uniform PC {
     uint rows;
     uint kv_len;
     uint top_k;
+    uint block_ratio;
+    uint pos;
+    uint select_tail;
 } pc;
 
-// idx: [rows, top_k] — i32 key indices, read as raw words (the `Op::Argmax` carrier convention).
+// idx: [rows, top_k] — i32 key (or block) indices, read as raw words (the `Op::Argmax` carrier
+// convention).
 layout(binding = 0) readonly buffer IB { uint idx[]; };
 // dst: [rows, kv_len] — f32 additive mask
 layout(binding = 1) writeonly buffer DB { float dst[]; };
@@ -44,7 +48,32 @@ void main() {
     memoryBarrierBuffer();
     barrier();
 
-    for (uint k = t; k < pc.top_k; k += NTHREAD) {
-        dst[dbase + idx[row * pc.top_k + k]] = 0.0;
+    if (pc.block_ratio == 1u) {
+        for (uint k = t; k < pc.top_k; k += NTHREAD) {
+            uint j = idx[row * pc.top_k + k];
+            if (j < pc.kv_len) {
+                dst[dbase + j] = 0.0;
+            }
+        }
+    } else {
+        uint n_blocks = pc.kv_len / pc.block_ratio;
+        uint end = min(pc.pos + row + 1u, pc.kv_len);
+        uint n_vis = min((pc.pos + row + 1u) / pc.block_ratio, n_blocks);
+        // Coalesced scatter across the expanded block positions (`top_k * block_ratio <= kv_len`).
+        uint total = pc.top_k * pc.block_ratio;
+        for (uint p = t; p < total; p += NTHREAD) {
+            uint k = p / pc.block_ratio;
+            uint off = p - k * pc.block_ratio;
+            uint b = idx[row * pc.top_k + k];
+            if (b < n_vis) {
+                dst[dbase + b * pc.block_ratio + off] = 0.0;
+            }
+        }
+        if (pc.select_tail != 0u) {
+            uint tail_start = n_vis * pc.block_ratio;
+            for (uint j = tail_start + t; j < end; j += NTHREAD) {
+                dst[dbase + j] = 0.0;
+            }
+        }
     }
 }

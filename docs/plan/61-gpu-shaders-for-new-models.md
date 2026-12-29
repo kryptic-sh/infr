@@ -177,24 +177,36 @@ Covers `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`/`kimi-k31`, `glm5-next`,
   `INFR_PROF_OPS=1` dispatch verification (`silu`, `ple_gate`,
   `hyper_pre_gated`, `hyper_post_gated`, `hyper_mix_indep`, `hyper_post_indep`).
 
-### S6 — Block-Sparse `Op::TopkMask { block_ratio > 1, pos }` & `Op::LightningIndexerCand`
+### S6 — Block-Sparse `Op::TopkMask { block_ratio > 1, pos }` & `Op::LightningIndexerCand` — shaders & paged MoE done 2026-12-29 (arch refusal lifts wait on S5 join)
 
 Covers `qwen4exp` QSA, `deepseek41`, `hy_v4_flash`, and `glm5-next`:
 
-- **Fused block-sparse mask:** fuse `block_ratio > 1` expansion (including
-  incomplete tail unmasking) into `lightning_indexer.comp -DMASK` and
-  `topk_mask.comp` so the hot path pays zero extra dispatch.
-- **Candidate block selection:** implement two-stage `Op::LightningIndexerCand`
-  (subgroup block-max pool with `+1e30` newest-block pin + block-restricted
-  consumer scoring).
-- **Paged MoE:** wire paged MoE `expert_ids` + `SwigluClamp::PreAct`
+- **Fused block-sparse mask:** extended `topk_mask.comp` and fused
+  `block_ratio > 1` expansion (with coalesced scatter and `select_tail`
+  handling) into `lightning_indexer.comp -DTOPK_MASK` (`lightning_indexer_mask`)
+  plus `infr_core::fusion::plan_indexer_mask` so the hot path pays zero extra
+  dispatch; lifted the `block_ratio != 1 || select_tail` refusal in
+  `crates/infr-vulkan/src/adapter/lower/attention_mla.rs`.
+- **Candidate block selection:** implemented single-body `-DCAND_DST` /
+  `-DCAND_SRC` builds in `lightning_indexer.comp` (`wave64.glsl` subgroup-first
+  reductions, paired `unpackHalf2x16` key reads, subgroup block-max pool with
+  `+1e30` newest-block pin, and block-restricted consumer scoring), wired into
+  `recorder/mla_indexer.rs`, `adapter/lower/attention_mla.rs`,
+  `adapter/arena_scratch.rs`, `precision_tokens/sample.snap`, and
+  `adapter/eligibility.rs`.
+- **Paged MoE:** wired paged MoE `expert_ids` (hash routing) alongside
+  `SwigluClamp::PreAct` in `crates/infr-vulkan/src/adapter/paged_moe.rs`
   ([Plan 09](09-deepseek-v4-compressed.md) S9).
-- **Refusal lift:** lift `qwen4exp` QSA ([Plan 33](33-qwen38-support.md) Q8) and
-  `deepseek41` ([Plan 58](58-frontier-and-emerging-models.md) S10) Vulkan
-  refusals.
-- **Verification:** `seam_op_parity` for block-sparse `TopkMask`,
-  `LightningIndexerCand`, and paged clamped MoE; synthetic Vulkan-vs-CPU parity
-  past block boundaries for `qwen4exp` and `deepseek41`.
+- **Refusal lift:** `qwen4exp` and `deepseek41` still emit `Op::PleGate` /
+  `Op::HyperConnect*Gated` / `Op::Silu` from S5; their architecture refusal
+  lifts in `crates/infr-llama/src/seam/runner/refusals.rs` and whole-model
+  synthetic GPU parity wait for the S5+S6 join.
+- **Verification:** `seam_op_parity` (`topk_mask_block_sparse_parity`,
+  `lightning_indexer_cand_parity`,
+  `paged_moe_hash_routing_and_preact_clamp_parity` across small-M and batched
+  `-DQ8` routes) + `INFR_PROF_OPS=1` dispatch verification confirming
+  `lightning_indexer_mask`, `lightning_indexer_cand_dst`,
+  `lightning_indexer_cand_src`, `topk_mask`, `silu_mul`, and `silu_mul_q8`.
 
 ### S7 — `Op::Conv1dSilu { bias }`, `Op::ReluSquared`, Latent/Ungated ReLU² MoE, & `Op::Mamba2`
 

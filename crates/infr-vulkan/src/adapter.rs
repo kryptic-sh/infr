@@ -969,7 +969,6 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         | Op::Mamba2 { .. }
         | Op::IndexPool { .. }
         | Op::IndexPoolSelect { .. }
-        | Op::LightningIndexerCand { .. }
         | Op::Kda { .. }
         | Op::MsaIndexer { .. }
         | Op::MsaAttention { .. }
@@ -996,6 +995,7 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::HeadGate { .. } => lower::attention::head_gate(cx, op),
         Op::Mla { .. } => lower::attention_mla::mla(cx, op),
         Op::LightningIndexer { .. } => lower::attention_mla::lightning_indexer(cx, op),
+        Op::LightningIndexerCand { .. } => lower::attention_mla::lightning_indexer_cand(cx, op),
         Op::TopkMask { .. } => lower::attention_mla::topk_mask(cx, op),
         Op::CompressPool { .. } => lower::attention_mla::compress_pool(cx, op),
         Op::GatherRows { .. } => lower::attention_mla::gather_rows(cx, op),

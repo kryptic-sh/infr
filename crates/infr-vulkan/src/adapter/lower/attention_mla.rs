@@ -205,23 +205,33 @@ pub(in crate::adapter) fn lightning_indexer(cx: LowerCtx<'_, '_>, op: &Op) -> Re
         (*rows as usize) * (*kv_len as usize) * 4,
     )?;
     if let Some(&mask_idx) = fused_indexer_mask.get(&op_idx) {
-        let mask_dst = match graph.ops.get(mask_idx) {
-            Some(Op::TopkMask {
-                idx,
-                dst: mask_dst,
-                rows: mr,
-                kv_len: mk,
-                top_k: mt,
-                block_ratio: 1,
-                pos: _,
-                select_tail: false,
-            }) if idx == dst && mr == rows && mk == kv_len && mt == top_k => *mask_dst,
-            _ => {
-                return Err(be(
-                    "vulkan adapter: fused lightning_indexer_mask lacks a matching TopkMask",
-                ));
-            }
-        };
+        let (mask_dst, mask_kv_len, mask_block_ratio, mask_pos, mask_select_tail) =
+            match graph.ops.get(mask_idx) {
+                Some(Op::TopkMask {
+                    idx,
+                    dst: mask_dst,
+                    rows: mr,
+                    kv_len: mk,
+                    top_k: mt,
+                    block_ratio: mb,
+                    pos: mpos,
+                    select_tail: mst,
+                }) if idx == dst
+                    && mr == rows
+                    && mt == top_k
+                    && *mk > 0
+                    && *mb >= 1
+                    && ((*mb == 1 && !*mst && mk == kv_len)
+                        || (*mb > 1 && *mk / *mb >= *kv_len && *mt <= *mk / *mb)) =>
+                {
+                    (*mask_dst, *mk, *mb, *mpos, *mst)
+                }
+                _ => {
+                    return Err(be(
+                        "vulkan adapter: fused lightning_indexer_mask lacks a matching TopkMask",
+                    ));
+                }
+            };
         rec.lightning_indexer_mask(
             r(*q)?,
             r(*k_cache)?,
@@ -237,6 +247,10 @@ pub(in crate::adapter) fn lightning_indexer(cx: LowerCtx<'_, '_>, op: &Op) -> Re
             *scale,
             *pos,
             *block_ratio,
+            mask_kv_len,
+            mask_block_ratio,
+            mask_pos,
+            mask_select_tail,
         );
     } else {
         rec.lightning_indexer(
@@ -258,6 +272,159 @@ pub(in crate::adapter) fn lightning_indexer(cx: LowerCtx<'_, '_>, op: &Op) -> Re
     Ok(())
 }
 
+pub(in crate::adapter) fn lightning_indexer_cand(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx {
+        be_,
+        graph,
+        rec,
+        pool,
+        ..
+    } = cx;
+    let Op::LightningIndexerCand {
+        q,
+        k_cache,
+        weights,
+        dst,
+        cand_src,
+        cand_dst,
+        rows,
+        kv_len,
+        n_head,
+        head_dim,
+        top_k,
+        cand_block_size,
+        cand_top_k,
+        scale,
+        pos,
+        block_ratio,
+    } = op
+    else {
+        unreachable!("`lower_op` sends only `Op::LightningIndexerCand` here");
+    };
+    if *block_ratio == 0 {
+        return Err(be(
+            "vulkan Op::LightningIndexerCand: block_ratio 0 — a key covers at least one position",
+        ));
+    }
+    if *kv_len == 0 || *top_k == 0 {
+        return Err(be(format!(
+            "vulkan Op::LightningIndexerCand: kv_len {kv_len} / top_k {top_k} — an indexer \
+             over no keys selects nothing"
+        )));
+    }
+    if top_k > kv_len {
+        return Err(be(format!(
+            "vulkan Op::LightningIndexerCand: top_k {top_k} exceeds kv_len {kv_len} — there \
+             are not that many keys to name"
+        )));
+    }
+    if !head_dim.is_multiple_of(2) {
+        return Err(be(format!(
+            "vulkan Op::LightningIndexerCand: head_dim {head_dim} is odd — the f16 cache is \
+             read as u32-packed pairs, which needs an even row width"
+        )));
+    }
+    if *cand_block_size == 0 || *cand_top_k == 0 {
+        return Err(be(format!(
+            "vulkan Op::LightningIndexerCand: cand_block_size ({cand_block_size}) and \
+             cand_top_k ({cand_top_k}) must be >= 1"
+        )));
+    }
+    if cand_src.is_some() == cand_dst.is_some() {
+        return Err(be(
+            "vulkan Op::LightningIndexerCand: exactly one of cand_src or cand_dst must be Some",
+        ));
+    }
+    let n_blk = kv_len.div_ceil(*cand_block_size);
+    if *cand_top_k > n_blk {
+        return Err(be(format!(
+            "vulkan Op::LightningIndexerCand: cand_top_k ({cand_top_k}) exceeds block count {n_blk}"
+        )));
+    }
+    if cand_top_k.checked_mul(*cand_block_size).is_none() {
+        return Err(be(format!(
+            "vulkan Op::LightningIndexerCand: cand_top_k ({cand_top_k}) * cand_block_size \
+             ({cand_block_size}) overflows u32"
+        )));
+    }
+    let cap_rows = (graph.desc(*k_cache).numel() / (*head_dim as usize).max(1)) as u32;
+    if cap_rows < *kv_len {
+        return Err(be(format!(
+            "vulkan Op::LightningIndexerCand: indexer cache holds {cap_rows} rows but kv_len \
+             is {kv_len} — a wrapped indexer cache has already lost keys this op must score"
+        )));
+    }
+    let sk = pooled(
+        pool,
+        be_,
+        "lidx_scores",
+        (*rows as usize) * (*kv_len as usize) * 4,
+    )?;
+    if let Some(cdst) = cand_dst {
+        let need = (*rows as usize) * (*cand_top_k as usize);
+        if graph.desc(*cdst).numel() < need {
+            return Err(be(format!(
+                "vulkan Op::LightningIndexerCand: cand_dst holds {} entries, need {need}",
+                graph.desc(*cdst).numel()
+            )));
+        }
+        let bm = pooled(
+            pool,
+            be_,
+            "lidx_cand_bmax",
+            (*rows as usize) * (n_blk as usize) * 4,
+        )?;
+        rec.lightning_indexer_cand_dst(
+            r(*q)?,
+            r(*k_cache)?,
+            r(*weights)?,
+            pool[&sk].as_ref(),
+            pool[&bm].as_ref(),
+            r(*dst)?,
+            r(*cdst)?,
+            *rows,
+            *kv_len,
+            *n_head,
+            *head_dim,
+            *top_k,
+            *scale,
+            *pos,
+            *block_ratio,
+            *cand_block_size,
+            *cand_top_k,
+        );
+    } else {
+        let csrc = cand_src.expect("checked above");
+        let need = (*rows as usize) * (*cand_top_k as usize);
+        if graph.desc(csrc).numel() < need {
+            return Err(be(format!(
+                "vulkan Op::LightningIndexerCand: cand_src holds {} entries, need {need}",
+                graph.desc(csrc).numel()
+            )));
+        }
+        rec.lightning_indexer_cand_src(
+            r(*q)?,
+            r(*k_cache)?,
+            r(*weights)?,
+            r(csrc)?,
+            pool[&sk].as_ref(),
+            r(*dst)?,
+            *rows,
+            *kv_len,
+            *n_head,
+            *head_dim,
+            *top_k,
+            *scale,
+            *pos,
+            *block_ratio,
+            *cand_block_size,
+            *cand_top_k,
+        );
+    }
+    Ok(())
+}
+
 pub(in crate::adapter) fn topk_mask(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
     let LowerCtx { rec, .. } = cx;
@@ -268,17 +435,21 @@ pub(in crate::adapter) fn topk_mask(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
         kv_len,
         top_k,
         block_ratio,
-        pos: _,
+        pos,
         select_tail,
     } = op
     else {
         unreachable!("`lower_op` sends only `Op::TopkMask` here");
     };
-    if *block_ratio != 1 || *select_tail {
-        return Err(be(format!(
-            "vulkan Op::TopkMask: block_ratio {block_ratio} / select_tail {select_tail} is not \
-             yet implemented"
-        )));
+    if *block_ratio == 0 {
+        return Err(be(
+            "vulkan Op::TopkMask: block_ratio 0 — a key covers at least one position",
+        ));
+    }
+    if *block_ratio == 1 && *select_tail {
+        return Err(be(
+            "vulkan Op::TopkMask: select_tail is only valid when block_ratio > 1",
+        ));
     }
     // Every index the scatter writes must land inside the row. The kernel cannot refuse
     // the dispatch and an out-of-range write into an SSBO is undefined, so refuse here —
@@ -289,13 +460,32 @@ pub(in crate::adapter) fn topk_mask(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
              selects nothing; the caller skips it"
         )));
     }
-    if top_k > kv_len {
-        return Err(be(format!(
-            "vulkan Op::TopkMask: top_k {top_k} exceeds kv_len {kv_len} — the indices \
-             cannot all name keys inside the mask row"
-        )));
+    if *block_ratio == 1 {
+        if top_k > kv_len {
+            return Err(be(format!(
+                "vulkan Op::TopkMask: top_k {top_k} exceeds kv_len {kv_len} — the indices \
+                 cannot all name keys inside the mask row"
+            )));
+        }
+    } else {
+        let n_blocks = *kv_len / *block_ratio;
+        if n_blocks == 0 || *top_k > n_blocks {
+            return Err(be(format!(
+                "vulkan Op::TopkMask: kv_len {kv_len} with block_ratio {block_ratio} has \
+                 {n_blocks} complete blocks, incompatible with top_k {top_k}"
+            )));
+        }
     }
-    rec.topk_mask(r(*idx)?, r(*dst)?, *rows, *kv_len, *top_k);
+    rec.topk_mask(
+        r(*idx)?,
+        r(*dst)?,
+        *rows,
+        *kv_len,
+        *top_k,
+        *block_ratio,
+        *pos,
+        *select_tail,
+    );
     Ok(())
 }
 

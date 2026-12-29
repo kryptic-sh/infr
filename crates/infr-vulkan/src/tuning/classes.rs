@@ -98,7 +98,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("id_log", C5a),
     ("indexer_kv_write", C2),
     ("layernorm", C2),
-    ("lightning_indexer", C5b),
+    ("lightning_indexer", C2),
     ("mla", C3),
     ("mla_kv_norm_rope_write", C2),
     ("moe_accumulate", C5a),

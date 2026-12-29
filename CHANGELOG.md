@@ -76,6 +76,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Speech & VLM decoders (`qwen3tts`, `hunyuan_vl`) on CPU** — added
+  `qwen3tts` (`qwen3vl` lineage with smaller `output.weight` leading `-inf`
+  padding and CLI sampling defaults) and `hunyuan_vl` (post-RoPE QK-norm,
+  `rope.scaling.alpha`, optional M-RoPE `dimension_sections`, fused/split QKV,
+  and tied embeddings), verified against `llama-debug` on CPU; non-CPU backends
+  are explicitly refused pending GPU support.
 - **Vulkan GPU support for `moshi` and `pockettts` speech decoders** — lifted
   Vulkan load refusals (keeping Metal and expert-parallel refused), sized
   `Op::Penalties` state buffers to `effective_output_vocab()` for truncated

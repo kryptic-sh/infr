@@ -1,0 +1,69 @@
+#version 460
+// Per-head position-dependent query scale (Op::Ssmax, mistral-large4):
+//   y[r, h, d] = x[r, h, d] * (s[h] * ln(pos + r + 1) + b[h])
+// over `total = rows * n_head * head_dim` elements, 4 elements per thread (256 per workgroup).
+// In-place safe (bind x == y): each thread loads its elements before storing y.
+// -DUSE_PARAMS (`ssmax_dyn`): reads `pos` from the record-once decode `params` SSBO (`p_pos`)
+// instead of `pc.pos`, keeping the push-constant layout identical across both builds.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint n_head;
+    uint head_dim;
+    uint total;
+    uint pos;
+} pc;
+
+layout(binding = 0) readonly buffer XB { float x[]; };
+layout(binding = 1) readonly buffer SB { float s[]; };
+layout(binding = 2) readonly buffer BB { float b[]; };
+#ifdef USE_PARAMS
+layout(binding = 3) readonly buffer PB { uint p_pos; uint p_kvlen; };
+layout(binding = 4) buffer YB { float y[]; };
+#else
+layout(binding = 3) buffer YB { float y[]; };
+#endif
+
+float ssmax_factor(uint pos, uint r, uint h) {
+    uint p = pos + r;
+    float log_p1 = (p == 0u) ? 0.0 : log(float(p + 1u));
+    return s[h] * log_p1 + b[h];
+}
+
+void main() {
+    // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
+    // `maxComputeWorkGroupCount[0]`; equal to `gl_GlobalInvocationID.x` when unsplit.
+    uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
+        + gl_LocalInvocationID.x;
+    uint base = idx * 4u;
+    if (base >= pc.total) {
+        return;
+    }
+#ifdef USE_PARAMS
+    uint pos = p_pos;
+#else
+    uint pos = pc.pos;
+#endif
+    // When `head_dim` is a multiple of 4, every 4-aligned slice lies inside one (row, head), so
+    // the factor is shared across a coalesced 128-bit load and store.
+    if ((pc.head_dim & 3u) == 0u && base + 3u < pc.total) {
+        uint rh = base / pc.head_dim;
+        uint r = rh / pc.n_head;
+        uint h = rh - r * pc.n_head;
+        float factor = ssmax_factor(pos, r, h);
+        vec4 vx = vec4(x[base], x[base + 1u], x[base + 2u], x[base + 3u]);
+        vec4 vy = vx * factor;
+        y[base]      = vy.x;
+        y[base + 1u] = vy.y;
+        y[base + 2u] = vy.z;
+        y[base + 3u] = vy.w;
+    } else {
+        for (uint k = 0u; k < 4u && base + k < pc.total; k++) {
+            uint i = base + k;
+            uint rh = i / pc.head_dim;
+            uint r = rh / pc.n_head;
+            uint h = rh - r * pc.n_head;
+            y[i] = x[i] * ssmax_factor(pos, r, h);
+        }
+    }
+}

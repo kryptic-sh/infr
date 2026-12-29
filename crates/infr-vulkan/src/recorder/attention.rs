@@ -577,4 +577,70 @@ impl<'a> Recorder<'a> {
         self.dispatch_wide(k, &[Self::vkb(x), Self::vkb(y)], 1, &pc, total.div_ceil(64));
         Ok(())
     }
+
+    /// Per-head position-dependent query scale (`Op::Ssmax`):
+    /// `y[r, h, d] = x[r, h, d] * (s[h] * ln(pos + r + 1) + b[h])`. In-place allowed (`x == y`).
+    /// When `params` is `Some`, uses `ssmax_dyn` (reading `pos` from `params` for record-once
+    /// decode replay). Refuses an element count past the shader's `uint` index rather than
+    /// truncating it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and shape/position parameter"
+    )]
+    pub fn ssmax(
+        &self,
+        x: &dyn Buffer,
+        s: &dyn Buffer,
+        b: &dyn Buffer,
+        y: &dyn Buffer,
+        params: Option<&dyn Buffer>,
+        rows: usize,
+        n_head: usize,
+        head_dim: usize,
+        pos: u32,
+    ) -> Result<()> {
+        let Some(total) = rows
+            .checked_mul(n_head)
+            .and_then(|rh| rh.checked_mul(head_dim))
+            .and_then(|t| u32::try_from(t).ok())
+        else {
+            return Err(be(format!(
+                "ssmax: {rows} x {n_head} x {head_dim} elements exceed ssmax.comp's u32 element index"
+            )));
+        };
+        if total == 0 {
+            return Ok(());
+        }
+        let mut pc = Vec::with_capacity(16);
+        for w in [n_head as u32, head_dim as u32, total, pos] {
+            pc.extend_from_slice(&w.to_ne_bytes());
+        }
+        let (k, binds_storage);
+        let binds: &[ash::vk::DescriptorBufferInfo] = if let Some(params) = params {
+            k = self
+                .be
+                .kernel("ssmax_dyn", crate::kernels::ssmax_dyn_spv(), 5, 16);
+            binds_storage = [
+                Self::vkb(x),
+                Self::vkb(s),
+                Self::vkb(b),
+                Self::vkb(params),
+                Self::vkb(y),
+            ];
+            &binds_storage
+        } else {
+            k = self.be.kernel("ssmax", crate::kernels::ssmax_spv(), 4, 16);
+            binds_storage = [
+                Self::vkb(x),
+                Self::vkb(s),
+                Self::vkb(b),
+                Self::vkb(y),
+                ash::vk::DescriptorBufferInfo::default(),
+            ];
+            &binds_storage[..4]
+        };
+        self.neutral();
+        self.dispatch_wide(k, binds, 1, &pc, total.div_ceil(256));
+        Ok(())
+    }
 }

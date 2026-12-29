@@ -139,3 +139,33 @@ fn attn_temp_refuses_an_element_count_past_u32() {
     );
     rec.finish().unwrap();
 }
+
+/// `ssmax` refuses an element count past its shader's `uint` index by name, before it records
+/// anything, rather than truncating the count.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn ssmax_refuses_an_element_count_past_u32() {
+    let be = be_with(|_| {});
+    let dummy = be.alloc(4, BufferUsage::Activations).unwrap();
+    let rec = be.recorder().unwrap();
+    let rows = (u32::MAX as usize).div_ceil(64) + 1;
+    let err = rec
+        .ssmax(
+            dummy.as_ref(),
+            dummy.as_ref(),
+            dummy.as_ref(),
+            dummy.as_ref(),
+            None,
+            rows,
+            1,
+            64,
+            0,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("exceed ssmax.comp's u32 element index"),
+        "expected the element-count refusal, got {err}"
+    );
+    rec.finish().unwrap();
+}

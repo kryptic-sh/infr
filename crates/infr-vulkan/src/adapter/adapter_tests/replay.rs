@@ -1074,3 +1074,158 @@ fn the_backend_keeps_why_it_refused_the_last_graph() {
     be_.compile(&mla_graph()).expect("compile");
     assert_eq!(be_.decode_refusal(), Some("Mla"));
 }
+
+/// A decode graph holding `Op::Ssmax` is decode-replay eligible (`ssmax_dyn`) and produces the
+/// exact same bits across multiple advancing positions as freshly compiled static executes.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn ssmax_replays_bit_identically_to_static() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    const ROWS: usize = 4;
+    let (nh, nkv, hd) = (4usize, 1usize, 64usize);
+    let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
+    let build = |pos_val: u32, kv_len: u32| {
+        let mut g = Graph::new();
+        let x = g.input(f32d(nh * hd));
+        let qw = g.weight(f32d(hd));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let kc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+        let s = g.weight(f32d(nh));
+        let b = g.weight(f32d(nh));
+        let qa = g.internal(f32d(nh * hd));
+        let dst = g.output(f32d(nh * hd));
+        g.push(Op::QkNormRope {
+            x,
+            weight: qw,
+            positions: pos,
+            dst: qa,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e6,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::Ssmax {
+            x: qa,
+            s,
+            b,
+            dst: qa,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            pos: pos_val,
+        });
+        g.push(Op::Attention {
+            q: qa,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: 1,
+            kv_len,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: pos_val,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        (g, x, qw, pos, kc, vc, s, b, dst)
+    };
+    let (g0, x, qw, pos, kc, vc, s, b, dst) = build(0, 1);
+    assert!(
+        decode_refusal(&be_, &g0).is_none(),
+        "Op::Ssmax decode graph must be replay eligible"
+    );
+
+    let f32s = |n: usize, scale: f32, off: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 7 + off) % 13) as f32 - 6.0) * scale)
+            .collect()
+    };
+    let floats = |v: &[f32]| bytemuck::cast_slice::<f32, u8>(v).to_vec();
+    let f16s: Vec<u8> = (0..ROWS * nkv * hd)
+        .flat_map(|i| half::f16::from_f32((i % 7) as f32 * 0.1).to_le_bytes())
+        .collect();
+    let ss = [-0.45f32, 0.35, -0.25, 0.65];
+    let sb = [0.85f32, 1.15, 0.55, 0.95];
+
+    let run_seq = |replay: bool| -> Vec<Vec<u8>> {
+        let mut cfg = be_.cfg().clone();
+        cfg.kernels.vulkan.replay = replay;
+        let be_seq = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+        let alloc_upload = |usage: BufferUsage, bytes: &[u8]| {
+            let buf = be_seq.alloc(bytes.len(), usage).unwrap();
+            be_seq.upload(buf.as_ref(), bytes).unwrap();
+            buf
+        };
+        let xbuf = alloc_upload(BufferUsage::Activations, &floats(&f32s(nh * hd, 0.05, 4)));
+        let qwbuf = alloc_upload(BufferUsage::Weights, &floats(&f32s(hd, 0.05, 5)));
+        let posbuf = alloc_upload(BufferUsage::Staging, &0i32.to_le_bytes());
+        let kcbuf = alloc_upload(BufferUsage::KvCache, &f16s);
+        let vcbuf = alloc_upload(BufferUsage::KvCache, &f16s);
+        let sbuf = alloc_upload(BufferUsage::Weights, &floats(&ss));
+        let bbuf = alloc_upload(BufferUsage::Weights, &floats(&sb));
+        let dstbuf = be_seq.alloc(nh * hd * 4, BufferUsage::Readback).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(x, xbuf.as_ref())
+            .bind(qw, qwbuf.as_ref())
+            .bind(pos, posbuf.as_ref())
+            .bind(kc, kcbuf.as_ref())
+            .bind(vc, vcbuf.as_ref())
+            .bind(s, sbuf.as_ref())
+            .bind(b, bbuf.as_ref())
+            .bind(dst, dstbuf.as_ref());
+
+        let mut outs = Vec::new();
+        let replay_plan = replay.then(|| be_seq.compile(&g0).unwrap());
+        if let Some(p) = replay_plan.as_ref() {
+            let vk_plan = p.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+            assert!(vk_plan.eligible, "ssmax decode plan must be eligible");
+        }
+        for step in 0..3u32 {
+            be_seq
+                .upload(posbuf.as_ref(), &(step as i32).to_le_bytes())
+                .unwrap();
+            if let Some(p) = replay_plan.as_ref() {
+                be_seq.execute(p.as_ref(), &bind).unwrap();
+            } else {
+                let (gs, ..) = build(step, step + 1);
+                let p = be_seq.compile(&gs).unwrap();
+                be_seq.execute(p.as_ref(), &bind).unwrap();
+            }
+            let mut got = vec![0u8; nh * hd * 4];
+            be_seq.download(dstbuf.as_ref(), &mut got).unwrap();
+            outs.push(got);
+        }
+        if replay {
+            assert_eq!(
+                be_seq.decode_recordings(),
+                1,
+                "steps 0..3 must replay one recording"
+            );
+        }
+        outs
+    };
+
+    let static_outs = run_seq(false);
+    let replay_outs = run_seq(true);
+    assert_ne!(static_outs[0], static_outs[1], "pos=0 vs pos=1 must differ");
+    assert_ne!(static_outs[1], static_outs[2], "pos=1 vs pos=2 must differ");
+    for step in 0..3 {
+        assert_eq!(
+            replay_outs[step], static_outs[step],
+            "ssmax decode replay diverged from static at step {step}"
+        );
+    }
+}

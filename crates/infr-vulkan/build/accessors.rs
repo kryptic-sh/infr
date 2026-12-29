@@ -438,6 +438,10 @@ const ACCESSORS: &[Accessor] = &[
     profiled("hadamard_s1024_q8"),
     // SPIR-V for the position-dependent attention temperature (`Op::AttnTemp`).
     profiled("attn_temp"),
+    // SPIR-V for per-head position-dependent SSMax (`Op::Ssmax`), static and `-DUSE_PARAMS`
+    // record-once decode replay twin.
+    profiled("ssmax"),
+    profiled("ssmax_dyn"),
     // SPIR-V for the qwen35moe shared-expert combine (`dst[r,c] = moe[r,c] + sigmoid(gate[r]) *
     // shexp[r,c]`; row-broadcast gate — the shared-expert twin of `mul_vec`'s column broadcast).
     profiled("moe_shared_expert_add"),

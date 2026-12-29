@@ -48,6 +48,8 @@ silu_mul_post_clamp
 silu_mul_weight_before
 softcap
 splitk_reduce
+ssmax
+ssmax_dyn
 swiglu_oai_mul
 swiglu_oai_mul_fused
 wave64_probe

@@ -1,13 +1,14 @@
 # Phase 07 — Mistral Large 4 (`mistral-large4`)
 
-**Status (2026-12-29):** Stages 1–6 CPU reference (`Op::Ssmax` in `infr-core` /
-`infr-cpu`, `mistral-large4` config parsing and validation, runner
-MLA/NoPE/`kv_source_map`/shared-indexer/`rope_freqs`/YaRN/softcap support, unit
-tests, and synthetic `llama.cpp` CPU parity fixtures) are implemented and
-passing; `infr-vulkan` and `infr-metal` explicitly refuse `Op::Ssmax` and
-non-CPU `mistral-large4` loads until GPU kernels are added. Stage 7 (real GGUF
-file, Tekken tokenizer verification, placement/streaming, GPU `Op::Ssmax`
-kernels and Vulkan/Metal parity) remains open.
+**Status (2026-12-29):** Stages 1–6 CPU reference and Vulkan support
+(`Op::Ssmax` in `infr-core` / `infr-cpu` / `infr-vulkan`, `ssmax.comp` with
+`-DUSE_PARAMS` decode replay, `mistral-large4` config parsing and validation,
+runner MLA/NoPE/`kv_source_map`/shared-indexer/`rope_freqs`/YaRN/softcap
+support, unit tests, and synthetic `llama.cpp` CPU + Vulkan parity fixtures) are
+implemented and passing; `infr-metal` explicitly refuses `Op::Ssmax` and Metal
+`mistral-large4` loads until Metal kernels are added. Stage 7 (real GGUF file,
+Tekken tokenizer verification, placement/streaming, Metal `Op::Ssmax` kernel and
+Metal parity) remains open.
 
 **What it is:** DeepSeek V3.2's design — multi-head latent attention (MLA), the
 lightning indexer, MoE with shared experts — with five additions and three
@@ -88,27 +89,30 @@ elsewhere, as it did for DeepSeek.
    `rope.scaling.yarn_log_multiplier`, lite `attn_q`), tensor validation
    (`rope_freqs.weight`, `output.weight`, `attn_ssmax.*`, `indexer.q_norm.*`,
    `indexer.ssmax.*`, no `exp_probs_b.bias`), and non-CPU load refusal.
-2. **The SSMax op:** **CPU done; Vulkan and Metal open.** `Op::Ssmax` in
-   `infr-core` and `infr-cpu` (with identity and sign-flip unit tests); Vulkan
-   and Metal explicitly refuse `Op::Ssmax`.
-3. **The uniform graph:** **CPU done; Vulkan and Metal open.** Direct `attn_q`,
+2. **The SSMax op:** **CPU and Vulkan done; Metal open.** `Op::Ssmax` in
+   `infr-core`, `infr-cpu`, and `infr-vulkan` (`ssmax.comp` vectorized `vec4`
+   kernel + `-DUSE_PARAMS` `ssmax_dyn` decode-replay twin, with identity,
+   sign-flip, replay bit-identity, and `seam_op_parity` tests); Metal explicitly
+   refuses `Op::Ssmax`.
+3. **The uniform graph:** **CPU and Vulkan done; Metal open.** Direct `attn_q`,
    `LayerNorm` indexer query + SSMax + NORM RoPE, attention SSMax before
    `Op::Mla`, combined `rope_freqs.weight` + YaRN frequency divisors, plain
    `1/sqrt(key_length_mla)` score scale, sigmoid MoE + ungated shared expert,
    and `final_logit_softcapping` (`Op::Softcap`).
-4. **NoPE layers:** **CPU done.** Zero-padded tails on `mla_q` and cached K row
-   preserving uniform cache geometry, skipping RoPE and YaRN query gain on NoPE
-   layers; verified invariant to `rope.freq_base`.
-5. **Shared indexer layers:** **CPU done.** Mask reuse across `shared` layers
-   diverging from all-full when `top_k < kv_len` and matching when
-   `top_k >= kv_len`.
-6. **The KV source map:** **CPU done; GPU row arithmetic open.** Zero-width K
-   cache rows (`kv_row_elems`), skipped `emit_kv_row` and KV weight loading on
-   sharing layers, `Op::Mla` reading `k_cache[kv_src_layer]`, `seed_from` and
+4. **NoPE layers:** **CPU and Vulkan done.** Zero-padded tails on `mla_q` and
+   cached K row preserving uniform cache geometry, skipping RoPE and YaRN query
+   gain on NoPE layers; verified invariant to `rope.freq_base`.
+5. **Shared indexer layers:** **CPU and Vulkan done.** Mask reuse across
+   `shared` layers diverging from all-full when `top_k < kv_len` and matching
+   when `top_k >= kv_len`.
+6. **The KV source map:** **CPU and Vulkan done.** Zero-width K cache rows
+   (`kv_row_elems`), skipped `emit_kv_row` and KV weight loading on sharing
+   layers, `Op::Mla` reading `k_cache[kv_src_layer]`, `seed_from` and
    `layer_stack_spannable` guards; verified by zeroing source output projection
-   and perturbing source KV weights.
+   and perturbing source KV weights, and by synthetic mixed Vulkan-vs-CPU
+   parity.
 7. **A real file:** **open.** Tekken pre-tokenizer, GPU placement and streaming,
-   real-file `llama.cpp` logit comparison.
+   real-file `llama.cpp` logit comparison, and Metal `Op::Ssmax` parity.
 
 ## Risks
 

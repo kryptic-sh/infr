@@ -973,11 +973,11 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         | Op::Kda { .. }
         | Op::MsaIndexer { .. }
         | Op::MsaAttention { .. }
-        | Op::Ssmax { .. }
         | Op::AttnRes { .. } => Err(Error::Unsupported(format!(
             "vulkan backend: Op::{} is not yet implemented",
             op.kind()
         ))),
+        Op::Ssmax { .. } => lower::attention::ssmax(cx, op),
         Op::Conv1dSilu { .. } => lower::recurrent::conv1d_silu(cx, op),
         Op::ShortConv { .. } => lower::recurrent::short_conv(cx, op),
         Op::DeltaNet { .. } => lower::recurrent::deltanet(cx, op),

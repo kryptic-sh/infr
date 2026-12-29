@@ -1,9 +1,9 @@
 # 61 — Performant Vulkan GPU shaders for new models
 
 **Status:** in progress (2026-12-29): S1 (`SwigluClamp::PostAct`, `step35`
-Vulkan refusal lifted) done; S2–S10 open. Executes **after** all CPU reference
-and CPU production implementations in [Plan 07](07-mistral-large4.md),
-[Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
+Vulkan refusal lifted) and S3 (`Op::Ssmax`, `mistral-large4` Vulkan refusal
+lifted) done; S2 and S4–S10 open. Executes **after** all CPU reference and CPU
+production implementations in [Plan 07](07-mistral-large4.md),
 [Plan 52](52-hot-model-families.md),
 [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
 [Plan 58](58-frontier-and-emerging-models.md) are complete.
@@ -106,17 +106,21 @@ S10, with fast-kernel sinks in S4 lifting `mimo2`'s scalar fallback):
   seq, strided), decode-replay bit-identity, and synthetic `qwen3next`
   Vulkan-vs-CPU parity.
 
-### S3 — `Op::Ssmax` (`mistral-large4`)
+### S3 — `Op::Ssmax` (`mistral-large4`) — done (Vulkan)
 
-- **Scope:** implement a vectorized `vec4` per-head
-  `s[h] * ln(pos + r + 1) + b[h]` shader (`ssmax.comp`) with `-DUSE_PARAMS`
-  dynamic position support for decode replay (`params.glsl`), covering both
-  attention queries and indexer queries before ReLU.
-- **Refusal lift:** lift the `mistral-large4` Vulkan refusal
-  ([Plan 07](07-mistral-large4.md) Stage 2–3).
-- **Verification:** `seam_op_parity` (including negative scale/bias sign flips
-  and dynamic replay positions), `INFR_PROF_OPS=1` check, and synthetic
-  `mistral-large4` Vulkan-vs-CPU parity (including NoPE and shared KV layers).
+- **Scope:** vectorized `vec4` per-head `s[h] * ln(pos + r + 1) + b[h]` shader
+  (`ssmax.comp`) with `-DUSE_PARAMS` dynamic position support (`ssmax_dyn`) for
+  decode replay, covering both attention queries and indexer queries before
+  ReLU.
+- **Refusal lift:** lifted the `mistral-large4` Vulkan refusal in
+  `crates/infr-llama/src/seam/runner/refusals.rs` (Metal remains refused until
+  Metal supports `Op::Ssmax`).
+- **Verification:** `seam_op_parity` (`elementwise::ssmax_parity`),
+  `ssmax_replays_bit_identically_to_static` (decode replay bit-identity),
+  `INFR_PROF_OPS=1` dispatch check (`ssmax` + `mla_sg_ff_bias` +
+  `lightning_indexer`), and `synthetic_mistral_large4` Vulkan-vs-CPU parity
+  (uniform and mixed NoPE / `kv_source_map` / shared-indexer layers, prefill and
+  decode).
 
 ### S4 — Fast `Op::Mla` (`-DSINKS`, `-DNO_ROPE`) & Fast-Kernel `attn_sinks`
 

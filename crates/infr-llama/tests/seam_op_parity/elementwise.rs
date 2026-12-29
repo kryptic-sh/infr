@@ -572,3 +572,105 @@ fn swiglu_post_clamp_gated_act_parity() {
         }
     }
 }
+
+/// `Op::Ssmax` (`s[h] * ln(pos + r + 1) + b[h]`) on Vulkan against CPU:
+/// - `vec4` aligned `head_dim` (64, matching indexer Q) and smaller `head_dim` (24, matching MLA Q)
+///   and non-multiple-of-4 tail `head_dim` (7);
+/// - multi-row (`pos = 0` and `pos = 5`) with negative/positive scale & bias sign flips;
+/// - in-place (`dst == x`) as the runner emits for both attention and indexer queries.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn ssmax_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    for (rows, nh, hd, pos) in [
+        (4usize, 4usize, 64usize, 0u32),
+        (3, 4, 24, 5),
+        (2, 3, 7, 11),
+    ] {
+        let n = rows * nh * hd;
+        let xi = synth(n, 41 + hd);
+        let si: Vec<f32> = (0..nh)
+            .map(|h| if h % 2 == 0 { -0.65 } else { 0.45 } + 0.1 * h as f32)
+            .collect();
+        let bi: Vec<f32> = (0..nh)
+            .map(|h| if h % 3 == 0 { -0.35 } else { 0.85 } - 0.15 * h as f32)
+            .collect();
+
+        // Out-of-place.
+        let mut g = Graph::new();
+        let x = g.input(f32d(n));
+        let s = g.weight(f32d(nh));
+        let b = g.weight(f32d(nh));
+        let dst = g.output(f32d(n));
+        g.push(Op::Ssmax {
+            x,
+            s,
+            b,
+            dst,
+            rows: rows as u32,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            pos,
+        });
+        let c = run(&cpu, &g, &[(x, &xi)], &[(s, &si), (b, &bi)], dst, n);
+        let v = run(&vk, &g, &[(x, &xi)], &[(s, &si), (b, &bi)], dst, n);
+        let err = maxerr(&c, &v);
+        println!("Ssmax ({rows}x{nh}x{hd} pos={pos}) out-of-place max_err={err:e}");
+        assert!(err < 1e-5, "Ssmax out-of-place diverges: {err}");
+
+        // In-place on an internal buffer (`dst == x`), as emitted by `mla.rs`.
+        let mut gi = Graph::new();
+        let xi_t = gi.input(f32d(n));
+        let si_t = gi.weight(f32d(nh));
+        let bi_t = gi.weight(f32d(nh));
+        let act = gi.internal(f32d(n));
+        let dsti = gi.output(f32d(n));
+        gi.push(Op::Copy {
+            src: xi_t,
+            src_off: 0,
+            dst: act,
+            dst_off: 0,
+            n: n as u32,
+        });
+        gi.push(Op::Ssmax {
+            x: act,
+            s: si_t,
+            b: bi_t,
+            dst: act,
+            rows: rows as u32,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            pos,
+        });
+        gi.push(Op::Copy {
+            src: act,
+            src_off: 0,
+            dst: dsti,
+            dst_off: 0,
+            n: n as u32,
+        });
+        let ci = run(
+            &cpu,
+            &gi,
+            &[(xi_t, &xi)],
+            &[(si_t, &si), (bi_t, &bi)],
+            dsti,
+            n,
+        );
+        let vi = run(
+            &vk,
+            &gi,
+            &[(xi_t, &xi)],
+            &[(si_t, &si), (bi_t, &bi)],
+            dsti,
+            n,
+        );
+        assert!(maxerr(&c, &ci) < 1e-6, "Ssmax in-place moves CPU");
+        let err_ip = maxerr(&c, &vi);
+        println!("Ssmax ({rows}x{nh}x{hd} pos={pos}) in-place max_err={err_ip:e}");
+        assert!(err_ip < 1e-5, "Ssmax in-place diverges on Vulkan: {err_ip}");
+    }
+}

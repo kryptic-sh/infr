@@ -128,6 +128,18 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
+        stems: &[Stem::Exact("ssmax"), Stem::Exact("ssmax_dyn")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: per-head position-dependent query scale (docs/backlog/per-kernel-elementwise-cases.md)",
+        ),
+    },
+    Row {
         stems: &[
             Stem::Exact("attn_combine_live_q8"),
             Stem::Exact("attn_combine_q8"),

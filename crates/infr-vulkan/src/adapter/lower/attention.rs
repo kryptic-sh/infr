@@ -59,6 +59,42 @@ pub(in crate::adapter) fn attn_temp(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     Ok(())
 }
 
+/// Per-head position-dependent query scale (`Op::Ssmax`): static `ssmax` in Static mode, and
+/// `ssmax_dyn` (reading `pos` from `params`) in Dynamic record-once replay mode.
+pub(in crate::adapter) fn ssmax(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx { rec, mode, .. } = cx;
+    let Op::Ssmax {
+        x,
+        s,
+        b,
+        dst,
+        rows,
+        n_head,
+        head_dim,
+        pos,
+    } = op
+    else {
+        unreachable!("`lower_op` sends only `Op::Ssmax` here");
+    };
+    let params = match mode {
+        RopeMode::Static(_) => None,
+        RopeMode::Dynamic(params) => Some(*params),
+    };
+    rec.ssmax(
+        r(*x)?,
+        r(*s)?,
+        r(*b)?,
+        r(*dst)?,
+        params,
+        *rows as usize,
+        *n_head as usize,
+        *head_dim as usize,
+        *pos,
+    )?;
+    Ok(())
+}
+
 /// Append a row into the persistent KV cache at row `pos`. store_f16 casts f32→f16 (the
 /// common case: V / f32 K); an already-f16 source is a straight copy. In Dynamic mode the
 /// write offset (pos*n) comes from `params` instead of the baked `pos`.

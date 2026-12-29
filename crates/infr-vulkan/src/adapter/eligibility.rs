@@ -72,6 +72,11 @@ pub(super) enum DecodeRefusal {
         kv_len: u32,
         prev: u32,
     },
+    MixedSsmaxPos {
+        op: usize,
+        pos: u32,
+        prev: u32,
+    },
     KvDtype {
         op: usize,
         k: infr_core::DType,
@@ -95,6 +100,7 @@ impl DecodeRefusal {
             Self::AttentionShape { .. } => "AttentionShape",
             Self::AttentionSinksOrBias { .. } => "AttentionSinksOrBias",
             Self::MixedKvLen { .. } => "MixedKvLen",
+            Self::MixedSsmaxPos { .. } => "MixedSsmaxPos",
             Self::KvDtype { .. } => "KvDtype",
             Self::F32Rope { .. } => "F32Rope",
             Self::NotADecode => "NotADecode",
@@ -128,6 +134,11 @@ impl std::fmt::Display for DecodeRefusal {
             Self::MixedKvLen { op, kv_len, prev } => write!(
                 f,
                 "op {op} (Attention): kv_len {kv_len} differs from an earlier attention's {prev}, \
+                 so this is not a single-token decode"
+            ),
+            Self::MixedSsmaxPos { op, pos, prev } => write!(
+                f,
+                "op {op} (Ssmax): pos {pos} differs from an earlier ssmax's {prev}, \
                  so this is not a single-token decode"
             ),
             Self::KvDtype { op, k, v } => {
@@ -211,6 +222,7 @@ pub(super) fn graph_decode_refusal_with_kv(
     // NOT a single-token decode — replaying it would collapse every step onto the same KV row + RoPE
     // angle + kv_len. Force those onto the static per-op-position path.
     let mut attn_kv_len: Option<u32> = None;
+    let mut ssmax_pos: Option<u32> = None;
     for (i, op) in graph.ops.iter().enumerate() {
         match op {
             // An f16 K row reaches an f16 cache under replay only through a fused write (the
@@ -312,6 +324,16 @@ pub(super) fn graph_decode_refusal_with_kv(
             // same replay-safety argument. ShortConv (LFM) is Conv1dSilu's argument again, and
             // HeadGate (LFM3) is pos-independent elementwise. Penalties replays via `penalties_dyn`
             // (reading `params[0]`) paired with `hist_log` at the end of the tape.
+            Op::Ssmax { pos, .. } => match ssmax_pos {
+                Some(prev) if prev != *pos => {
+                    return Some(DecodeRefusal::MixedSsmaxPos {
+                        op: i,
+                        pos: *pos,
+                        prev,
+                    });
+                }
+                _ => ssmax_pos = Some(*pos),
+            },
             Op::MoeFfn { .. }
             | Op::ActQuant { .. }
             | Op::QkNorm { .. }
@@ -359,7 +381,6 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             // The attention temperature's factor depends on the position baked into the op at
             // record time; a replayed tape would scale every later token by the recorded one.
             Op::AttnTemp { .. } => "AttnTemp",
-            Op::Ssmax { .. } => "Ssmax",
             Op::HyperConnectPreGated { .. } => "HyperConnectPreGated",
             Op::HyperConnectPostGated { .. } => "HyperConnectPostGated",
             Op::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",

@@ -69,6 +69,7 @@ const MIXED_FIXTURES: [&str; 2] = [
 
 const ORACLE_MAX_ABS: f32 = 1e-4;
 const ORACLE_KV: &str = "f32";
+const VULKAN_MAX_ABS: f32 = 2e-4;
 
 #[derive(Clone)]
 struct ModelSpec {
@@ -746,7 +747,7 @@ fn analytical_mistral_large4_forward(tmp: &TempGguf, prompt: &[u32], spec: &Mode
 }
 
 #[test]
-fn mistral_large4_parses_configs_and_refuses_non_cpu_backends() {
+fn mistral_large4_parses_configs() {
     let tmp = TempGguf::write("ml4-parse-mixed", &mistral_large4_model(&mixed_spec()));
     let model = load(&tmp, ORACLE_KV).expect("mixed mistral-large4 load");
     let cfg = model.config();
@@ -757,20 +758,6 @@ fn mistral_large4_parses_configs_and_refuses_non_cpu_backends() {
     assert_eq!(cfg.final_softcap, FINAL_SOFTCAP);
     assert_eq!(cfg.norm_eps, NORM_EPS);
     assert_eq!(cfg.rope_yarn_log_mul, YARN_LOG_MUL);
-
-    let vk_session_err = match model.vulkan_session(32) {
-        Ok(_) => panic!("vulkan_session must refuse mistral-large4"),
-        Err(err) => err.to_string(),
-    };
-    assert!(
-        vk_session_err.contains("mistral-large4") && vk_session_err.contains("CPU only"),
-        "{vk_session_err}"
-    );
-    let vk_err = model
-        .prefill_logits_vulkan(SHORT_PROMPT)
-        .expect_err("vulkan prefill must refuse mistral-large4")
-        .to_string();
-    assert!(vk_err.contains("CPU only"), "{vk_err}");
 }
 
 #[test]
@@ -1074,6 +1061,56 @@ fn mistral_large4_cpu_rows_give_the_same_bits_in_any_chunks() {
             &prompt,
             4,
             &[5, 3, 2, 1],
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn mistral_large4_vulkan_matches_cpu() {
+    let Some(_vk) = infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    for (label, spec) in [("uniform", uniform_spec()), ("mixed", mixed_spec())] {
+        let model = mistral_large4_model(&spec);
+        let tmp = TempGguf::write(&format!("ml4-vk-{label}"), &model);
+        let mut cfg = kv_config("f16");
+        cfg.kernels.cpu.reference = true;
+        cfg.prof.ops =
+            infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+        let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
+            .expect("synthetic mistral-large4 load");
+        for prompt in PROMPTS {
+            let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+            let got = loaded
+                .prefill_logits_vulkan(prompt)
+                .expect("vulkan prefill");
+            let err = max_abs_diff(&want, &got);
+            println!(
+                "synthetic mistral-large4 {label} at {} tokens, vulkan-vs-cpu max |logit diff| \
+                 {err:e}",
+                prompt.len()
+            );
+            assert!(
+                err < VULKAN_MAX_ABS,
+                "Vulkan misses the CPU by {err} on {label} ({} tokens)",
+                prompt.len()
+            );
+        }
+
+        // Multi-step decode via persistent Vulkan session against CPU greedy decode.
+        let mut cpu_ids = Vec::new();
+        loaded
+            .generate_cpu_ids(LONG_PROMPT, 4, |id| cpu_ids.push(id))
+            .expect("cpu generate");
+        let mut session = loaded.vulkan_session(64).expect("vulkan session");
+        let mut vk_ids = Vec::new();
+        loaded
+            .generate_vulkan_session_ids(&mut session, LONG_PROMPT, 4, |id| vk_ids.push(id))
+            .expect("vulkan session generate");
+        assert_eq!(
+            vk_ids, cpu_ids,
+            "mistral-large4 {label} Vulkan decode ids differ from CPU"
         );
     }
 }

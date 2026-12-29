@@ -131,6 +131,8 @@ pub(super) const MISC: &[Entry] = &[
     ("exl3_reduce_had", "exl3_reduce_had", &[]),
     ("exl3_reduce_had", "exl3_reduce_had_res", &["-DUSE_RES"]),
     ("attn_temp", "attn_temp", &[]),
+    ("ssmax", "ssmax", &[]),
+    ("ssmax", "ssmax_dyn", &["-DUSE_PARAMS"]),
     ("moe_shared_expert_add", "moe_shared_expert_add", &[]),
     ("add_scaled", "add_scaled", &[]),
     ("scale", "scale", &[]),

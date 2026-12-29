@@ -323,6 +323,22 @@ fn elementwise_ops_split_wide_grids() {
             Box::new(|r, b| r.attn_temp(b[0], b[1], ROWS, W, 5, 2, 0.1, 1).unwrap()),
         ),
         (
+            "ssmax",
+            vec![f(N256), f(4), f(4), f(N256)],
+            Box::new(|r, b| {
+                r.ssmax(b[0], b[1], b[2], b[3], None, 1, 4, N256 / 4, 5)
+                    .unwrap()
+            }),
+        ),
+        (
+            "ssmax_dyn",
+            vec![f(N256), f(4), f(4), f(2), f(N256)],
+            Box::new(|r, b| {
+                r.ssmax(b[0], b[1], b[2], b[4], Some(b[3]), 1, 4, N256 / 4, 0)
+                    .unwrap()
+            }),
+        ),
+        (
             "moe_shared_expert_add",
             vec![f(N), f(N), f(ROWS), f(N), f(N)],
             Box::new(|r, b| {

@@ -1121,6 +1121,9 @@ fn weight_layout(spec: &ModelSpec, gpu_embed: bool) -> (usize, crate::seam::weig
             exl3_weights: Vec::new(),
             dense_2: None,
             dense_3: None,
+            weight_scales: std::collections::HashMap::new(),
+            layer_has_in_scale: vec![false; c.n_layer],
+            layer_has_down_scale: vec![false; c.n_layer],
         },
     )
 }

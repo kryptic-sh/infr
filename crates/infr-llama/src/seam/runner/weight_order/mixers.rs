@@ -675,8 +675,8 @@ fn upload_qwen3next_ssm_in(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     qkv_bytes.extend_from_slice(&q_rows);
     qkv_bytes.extend_from_slice(&k_rows);
     qkv_bytes.extend_from_slice(&v_rows);
-    up.upload_owned(&name, dt, qkv_bytes, c.q35_conv_channels() * c.n_embd)?;
-    up.upload_owned(&name, dt, z_rows, c.ssm_d_inner * c.n_embd)
+    up.upload_owned_scaled(&name, dt, qkv_bytes, c.q35_conv_channels() * c.n_embd)?;
+    up.upload_owned_scaled(&name, dt, z_rows, c.ssm_d_inner * c.n_embd)
 }
 
 fn upload_qwen3next_ssm_ba(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
@@ -696,8 +696,8 @@ fn upload_qwen3next_ssm_ba(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         off += grp;
     }
     // `declare_delta_net` pushes `alpha` before `beta`.
-    up.upload_owned(&name, dt, alpha_bytes, nv * c.n_embd)?;
-    up.upload_owned(&name, dt, beta_bytes, nv * c.n_embd)
+    up.upload_owned_scaled(&name, dt, alpha_bytes, nv * c.n_embd)?;
+    up.upload_owned_scaled(&name, dt, beta_bytes, nv * c.n_embd)
 }
 
 pub(super) fn declare_delta_net(d: &mut Declarer<'_>) -> DeltaW {

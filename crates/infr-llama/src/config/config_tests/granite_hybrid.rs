@@ -244,6 +244,5 @@ fn granite_hybrid_refuses_bad_hparams_and_unexpected_or_missing_tensors() {
         vec![1],
         Fill::Exact(vec![0.5]),
     ));
-    let err = refusal(config_from_fixture("gh-ssm-scale", &extra_scale));
-    assert!(err.contains("blk.0.ssm_in.scale"), "{err}");
+    config_from_fixture("gh-ssm-scale", &extra_scale).expect("ssm_in.scale parses");
 }

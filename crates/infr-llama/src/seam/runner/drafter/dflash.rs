@@ -132,7 +132,7 @@ impl DflashSession {
         });
         let mut encoded = vec![0.0f32; batch * self.core.ne];
         self.core.run(
-            &g,
+            &mut g,
             &dec,
             None,
             None,
@@ -277,7 +277,7 @@ impl DflashSession {
         let positions: Vec<i32> = (start_pos as i32..(start_pos + batch) as i32).collect();
         let mut inp_g = vec![0.0f32; batch * self.core.ne];
         self.core.run(
-            &g,
+            &mut g,
             &dec,
             Some((&ks, &vs)),
             rf_id,
@@ -619,7 +619,7 @@ impl DflashSession {
             outputs.push((lid, bytemuck::cast_slice_mut(&mut raw_logits)));
         }
         self.core.run(
-            &g,
+            &mut g,
             &dec,
             Some((&ks, &vs)),
             rf_id,

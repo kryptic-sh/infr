@@ -109,12 +109,13 @@ pub(super) fn batched_ffn(
     let bucket_rows = pooled(pool, be_, "moe_bucket_rows", n_pairs * 4)?;
     let bucket_wts = pooled(pool, be_, "moe_bucket_wts", n_pairs * 4)?;
     let inv_pos = pooled(pool, be_, "moe_inv_pos", n_pairs * 4)?;
-    // Each packed row's expert, for the gate/up biases of the activation over the packed rows.
-    let bucket_ids = if ffn.gate_exps_b.is_some() || ffn.up_exps_b.is_some() {
-        Some(pooled(pool, be_, "moe_bucket_ids", n_pairs * 4)?)
-    } else {
-        None
-    };
+    // Each packed row's expert, for gate/up biases or `in_scale` over the packed rows.
+    let bucket_ids =
+        if ffn.in_scale.is_some() || ffn.gate_exps_b.is_some() || ffn.up_exps_b.is_some() {
+            Some(pooled(pool, be_, "moe_bucket_ids", n_pairs * 4)?)
+        } else {
+            None
+        };
 
     // Packed scratch, POOLED — one set serves every MoE layer in the graph. `gu_width`
     // is the fused gate|up GEMM's output width (2*nff) vs split's (nff); `ue` (the
@@ -227,6 +228,7 @@ fn route_into_buckets(
         bindings,
         aliases,
         router,
+        in_scale: _,
         down_scale,
         scale,
         norm_w,
@@ -312,7 +314,6 @@ fn route_into_buckets(
         None => None,
     };
     match bucket_ids {
-        // `compile` refuses a down scale beside the expert biases, so there is none here.
         Some(bucket_ids) => rec.moe_bucket_scatter_ids(
             ids,
             wts,
@@ -322,6 +323,7 @@ fn route_into_buckets(
             bucket_wts,
             inv_pos,
             bucket_ids,
+            dsb,
             n_pairs,
             n_used,
         ),
@@ -377,6 +379,7 @@ fn run_bucketed_experts(
         gate_exps,
         up_exps,
         down_exps,
+        in_scale,
         ungated,
         weight_before,
         act,
@@ -563,6 +566,12 @@ fn run_bucketed_experts(
             );
         }
         rec.suppress_sync(false);
+        if let Some(ins) = in_scale {
+            let insb = r(ins)?;
+            let bids = bucket_ids.expect("batched: bucket_ids allocated when in_scale is Some");
+            rec.moe_id_scale(pool[&ge].as_ref(), insb, bids, n_pairs, nff);
+            rec.moe_id_scale(pool[&ue].as_ref(), insb, bids, n_pairs, nff);
+        }
         // llama4 weight-before-FFN: fold the gate/up GEMM outputs' packed per-pair routing weight
         // (`bucket_wts`, indexed the same way `ge`/`ue` are packed) into the SiLU activation
         // dispatch itself; a non-Silu weight_before keeps the standalone `moe_weight_scale`
@@ -664,6 +673,10 @@ fn run_bucketed_experts(
         }
     } else if ungated {
         // Ungated: `ge` holds [n_pairs, nff] from the single `up_exps` GEMM above.
+        if let Some(ins) = in_scale {
+            let bids = bucket_ids.expect("batched: bucket_ids allocated when in_scale is Some");
+            rec.moe_id_scale(pool[&ge].as_ref(), r(ins)?, bids, n_pairs, nff);
+        }
         if weight_before {
             rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, nff);
         }
@@ -723,6 +736,10 @@ fn run_bucketed_experts(
         // per row) from the single wide GEMM above. The SiLU weight_before path folds the
         // per-row routing weight into the activation dispatch; a non-Silu weight_before keeps
         // the standalone `moe_weight_scale` pre-pass.
+        if let Some(ins) = in_scale {
+            let bids = bucket_ids.expect("batched: bucket_ids allocated when in_scale is Some");
+            rec.moe_id_scale(pool[&ge].as_ref(), r(ins)?, bids, n_pairs, gu_width);
+        }
         if weight_before && act != Activation::Silu {
             rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, gu_width);
         }

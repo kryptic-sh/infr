@@ -273,6 +273,7 @@ fn a_bf16_moe_keeps_f32_activations() {
             gate_exps: gate_w,
             up_exps: up_w,
             down_exps: down_w,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: false,
             ungated: false,

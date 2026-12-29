@@ -70,14 +70,15 @@ pub fn moe_expert_kerns(dt: DType) -> Option<MoeExpertKern> {
 /// admitted for replay. Supports all native quantized/F16/BF16 expert dtypes in
 /// [`moe_expert_kerns`], separate or fused gate/up banks, ungated experts, `weight_before`,
 /// `down_scale`, router/expert biases, `router_ne != ne`, arbitrary `n_used <= n_expert`, and
-/// non-256-multiple widths that satisfy each bank's block alignment. Only `n_expert > 1024`,
-/// `n_expert_groups > 64`, `m.moe == false`, or dtypes without a device expert kernel (such as
-/// `F32`) fall back to the host path.
+/// non-256-multiple widths that satisfy each bank's block alignment. Only `in_scale.is_some()`,
+/// `n_expert > 1024`, `n_expert_groups > 64`, `m.moe == false`, or dtypes without a device expert
+/// kernel (such as `F32`) fall back to the host path.
 pub fn moe_ffn_on_device(op: &Op, g: &Graph, m: &MetalCfg) -> bool {
     let Op::MoeFfn {
         gate_exps,
         up_exps,
         down_exps,
+        in_scale,
         fused_gate_up,
         ungated,
         ne,
@@ -90,7 +91,13 @@ pub fn moe_ffn_on_device(op: &Op, g: &Graph, m: &MetalCfg) -> bool {
     else {
         return false;
     };
-    if !m.moe || n_expert == 0 || n_expert > 1024 || n_used == 0 || n_expert_groups > 64 {
+    if !m.moe
+        || in_scale.is_some()
+        || n_expert == 0
+        || n_expert > 1024
+        || n_used == 0
+        || n_expert_groups > 64
+    {
         return false;
     }
     let (ne, nffx) = (ne as usize, n_ff_exp as usize);

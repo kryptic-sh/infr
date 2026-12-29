@@ -293,17 +293,12 @@ fn mellum_refuses_missing_or_invalid_metadata_and_tensors() {
             .contains("exp_probs_b")
     );
 
-    // Applied weight scale (.scale) must fail.
+    // Weight scale (.scale) parses cleanly.
     let mut scaled = mellum_fixture(MellumSpec::default());
     scaled.tensors.push(TensorSpec::new(
         "blk.0.attn_output.scale",
         vec![1],
         Fill::Exact(vec![1.0]),
     ));
-    assert!(
-        config_from_fixture("mellum-scaled", &scaled)
-            .expect_err("unapplied weight scale must fail")
-            .to_string()
-            .contains("attn_output.scale")
-    );
+    config_from_fixture("mellum-scaled", &scaled).expect("attn_output.scale parses");
 }

@@ -204,24 +204,46 @@ fn a_merged_qwen35_file_is_priced_as_the_split_one_is() {
     }
 }
 
-/// llama.cpp applies a `.scale` beside a merged weight as it does beside the parts.
+/// A `.scale` beside a merged weight applies to both split parts just like equal `.scale` tensors
+/// beside the separate split weights.
 #[test]
-fn a_scale_on_a_merged_weight_is_refused_by_name() {
+fn a_scale_on_a_merged_weight_applies_like_split_parts() {
     for arch in ARCHS {
-        for name in ["blk.0.attn_qkv_gate.scale", "blk.0.ssm_beta_alpha.scale"] {
-            let mut model = merged_model(arch, DType::F32);
-            model
-                .tensors
-                .push(TensorSpec::new(name, vec![1], Fill::Rand(1.0)));
-            let file = infr_testkit::gguf::TempGguf::write("q35-scale", &model);
-            let g = Gguf::open(file.path()).expect("the loader takes a scale");
-            let got = match Config::from_gguf(&g) {
-                Ok(_) => panic!("{arch}: {name} was ignored"),
-                Err(e) => e.to_string(),
-            };
-            assert!(
-                got.contains(name) && got.contains("per-tensor weight scales"),
-                "{arch}: {got}"
+        for (merged_scale, split_scales, s) in [
+            (
+                "blk.0.attn_qkv_gate.scale",
+                ["blk.0.attn_qkv.scale", "blk.0.attn_gate.scale"],
+                1.35f32,
+            ),
+            (
+                "blk.0.ssm_beta_alpha.scale",
+                ["blk.0.ssm_beta.scale", "blk.0.ssm_alpha.scale"],
+                0.75f32,
+            ),
+        ] {
+            let mut m = merged_model(arch, DType::F32);
+            m.tensors
+                .push(TensorSpec::new(merged_scale, vec![1], Fill::Exact(vec![s])));
+            let (mg, mcfg) = open_synthetic("q35-m-scale", &m);
+
+            let mut sp = split_model(arch, DType::F32);
+            for sn in split_scales {
+                sp.tensors
+                    .push(TensorSpec::new(sn, vec![1], Fill::Exact(vec![s])));
+            }
+            let (sg, scfg) = open_synthetic("q35-s-scale", &sp);
+
+            let unscaled_model = split_model(arch, DType::F32);
+            let (ug, ucfg) = open_synthetic("q35-u-scale", &unscaled_model);
+
+            let got = cpu_logits(&mg, &mcfg);
+            let want = cpu_logits(&sg, &scfg);
+            let unscaled = cpu_logits(&ug, &ucfg);
+            assert_eq!(bits(&got), bits(&want), "{arch} {merged_scale}");
+            assert_ne!(
+                bits(&got),
+                bits(&unscaled),
+                "{arch} {merged_scale}: scale had no effect"
             );
         }
     }

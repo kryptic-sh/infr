@@ -64,6 +64,7 @@ struct MoeArgs {
     gate_exps: TensorId,
     up_exps: TensorId,
     down_exps: TensorId,
+    in_scale: Option<TensorId>,
     down_scale: Option<TensorId>,
     fused_gate_up: bool,
     ungated: bool,
@@ -132,6 +133,7 @@ impl MetalBackend {
             gate_exps,
             up_exps,
             down_exps,
+            in_scale,
             down_scale,
             fused_gate_up,
             ungated,
@@ -204,6 +206,7 @@ impl MetalBackend {
             gate_exps,
             up_exps,
             down_exps,
+            in_scale,
             down_scale,
             fused_gate_up,
             ungated,
@@ -893,6 +896,7 @@ impl MetalBackend {
             gate_exps,
             up_exps,
             down_exps,
+            in_scale,
             down_scale,
             fused_gate_up,
             ungated,
@@ -945,9 +949,28 @@ impl MetalBackend {
             let s = Self::tensor_len(b, g.desc(up_exps)) / n_expert;
             (Some(b), dt, s)
         };
+        let iscale = in_scale
+            .map(|id| self.weight_host(id, g, bindings))
+            .transpose()?;
+        if let Some(ref s) = iscale
+            && s.len() != n_expert
+        {
+            return Err(Error::Backend(format!(
+                "metal Op::MoeFfn: in_scale holds {} elements, expected {n_expert}",
+                s.len()
+            )));
+        }
         let dscale = down_scale
             .map(|id| self.weight_host(id, g, bindings))
             .transpose()?;
+        if let Some(ref s) = dscale
+            && s.len() != n_expert
+        {
+            return Err(Error::Backend(format!(
+                "metal Op::MoeFfn: down_scale holds {} elements, expected {n_expert}",
+                s.len()
+            )));
+        }
         let router_bias = router_b
             .map(|id| self.weight_host(id, g, bindings))
             .transpose()?;
@@ -1135,7 +1158,8 @@ impl MetalBackend {
                 idx.iter().map(|&e| probs[e] * scale).collect()
             };
             for (&e, &w_e) in idx.iter().zip(&weights) {
-                let wp = if weight_before { w_e } else { 1.0 };
+                let in_s = iscale.as_ref().map_or(1.0, |s| s[e]);
+                let wp = in_s * if weight_before { w_e } else { 1.0 };
                 let actv: Vec<f32> = if ungated {
                     let ubuf = ubuf.as_ref().expect("ungated MoeFfn: up_exps missing");
                     let uw = bytes_to_f32(&Self::read_bytes_range(ubuf, e * ust, ust), udt)

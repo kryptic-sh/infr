@@ -146,6 +146,7 @@ struct MoeFfnCx<'a, 'c> {
     /// Absorbed residual `Add` operand and operand order, when the shared fusion plan folded the
     /// following `Op::Add` into this FFN's epilogue (`dst` above is then the final `Add` dst).
     residual: Option<(TensorId, bool)>,
+    in_scale: Option<TensorId>,
     down_scale: Option<TensorId>,
     fused_gate_up: bool,
     ungated: bool,
@@ -256,6 +257,7 @@ pub(in crate::adapter) fn moe_ffn(
         gate_exps,
         up_exps,
         down_exps,
+        in_scale,
         down_scale,
         fused_gate_up,
         ungated,
@@ -459,6 +461,7 @@ pub(in crate::adapter) fn moe_ffn(
         down_exps: *down_exps,
         dst: out_dst,
         residual: fused.map(|f| (f.residual, f.dst_is_a)),
+        in_scale: *in_scale,
         down_scale: *down_scale,
         fused_gate_up: *fused_gate_up,
         ungated: *ungated,

@@ -101,6 +101,7 @@ pub(super) fn execute_paged_moe<'a>(
         gate_exps,
         up_exps,
         down_exps,
+        in_scale,
         down_scale,
         fused_gate_up,
         ungated,
@@ -310,6 +311,7 @@ pub(super) fn execute_paged_moe<'a>(
         down_exps: *down_exps,
         dst: moe_add.map_or(*dst, |f| f.dst),
         residual: moe_add.map(|f| (f.residual, f.dst_is_a)),
+        in_scale: *in_scale,
         down_scale: *down_scale,
         gate_exps_b,
         up_exps_b,
@@ -472,6 +474,7 @@ struct PagedFfn<'a, 'c> {
     down_exps: TensorId,
     dst: TensorId,
     residual: Option<(TensorId, bool)>,
+    in_scale: Option<TensorId>,
     down_scale: Option<TensorId>,
     gate_exps_b: Option<&'c dyn Buffer>,
     up_exps_b: Option<&'c dyn Buffer>,
@@ -712,6 +715,7 @@ fn paged_batched_ffn(
         bindings,
         x,
         dst,
+        in_scale,
         down_scale,
         gate_exps_b,
         up_exps_b,
@@ -747,7 +751,7 @@ fn paged_batched_ffn(
     let bucket_rows = pooled(pool, be_, "moe_pgb_brows", n_pairs * 4)?;
     let bucket_wts = pooled(pool, be_, "moe_pgb_bwts", n_pairs * 4)?;
     let inv_pos = pooled(pool, be_, "moe_pgb_ipos", n_pairs * 4)?;
-    let bucket_ids = if gate_exps_b.is_some() || up_exps_b.is_some() {
+    let bucket_ids = if in_scale.is_some() || gate_exps_b.is_some() || up_exps_b.is_some() {
         Some(pooled(pool, be_, "moe_pgb_bids", n_pairs * 4)?)
     } else {
         None
@@ -792,6 +796,7 @@ fn paged_batched_ffn(
             pool[&bucket_wts].as_ref(),
             pool[&inv_pos].as_ref(),
             pool[bids].as_ref(),
+            dsb,
             n_pairs,
             n_used,
         ),
@@ -917,6 +922,17 @@ fn paged_batched_ffn(
                 );
                 rec.suppress_sync(false);
             }
+        }
+    }
+    if let Some(ins) = in_scale {
+        let insb = r(ins)?;
+        let bids = pool[bucket_ids
+            .as_ref()
+            .expect("paged batched: bucket_ids allocated when in_scale is Some")]
+        .as_ref();
+        rec.moe_id_scale(pool[&ge].as_ref(), insb, bids, n_pairs, gu_width);
+        if let Some(ue) = &ue {
+            rec.moe_id_scale(pool[ue].as_ref(), insb, bids, n_pairs, nff);
         }
     }
     if weight_before && act != Activation::Silu {
@@ -1310,6 +1326,7 @@ fn paged_small_m_ffn(
         bindings,
         x,
         dst,
+        in_scale,
         down_scale,
         gate_exps_b,
         up_exps_b,
@@ -1545,6 +1562,25 @@ fn paged_small_m_ffn(
                     );
                 }
             }
+        }
+    }
+    if let Some(ins) = in_scale {
+        let insb = r(ins)?;
+        rec.moe_id_scale(
+            pool[&gbuf].as_ref(),
+            insb,
+            pool[&ids_key].as_ref(),
+            n_slots,
+            gu_width,
+        );
+        if let Some(ubuf) = &ubuf {
+            rec.moe_id_scale(
+                pool[ubuf].as_ref(),
+                insb,
+                pool[&ids_key].as_ref(),
+                n_slots,
+                nff,
+            );
         }
     }
     if weight_before && act != Activation::Silu {

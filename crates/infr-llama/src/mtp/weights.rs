@@ -136,9 +136,8 @@ pub(super) type BindWeightFn<'a> =
     dyn Fn(&str, crate::seam::WBytes, DType, usize) -> Result<(Box<dyn Buffer>, DType)> + 'a;
 
 /// [`upload_mtp_head_bufs`]'s return shape: the uploaded weight buffers, index-parallel with
-/// their (effective dtype, element count) — the pair `build_mtp_graph` needs to declare each
-/// handle. Named purely to keep clippy's `type_complexity` lint quiet.
-type WBufs = (Vec<Box<dyn Buffer>>, Vec<(DType, usize)>);
+/// their (effective dtype, element count) and any non-1.0 scalar `.scale`.
+type WBufs = (Vec<Box<dyn Buffer>>, Vec<(DType, usize)>, Vec<Option<f32>>);
 
 /// Resolve a fallback tensor from the MAIN model (the reference's `layer.nextn.X ? layer.nextn.X :
 /// model.Y` — `qwen35.cpp`'s `graph_mtp`) when the head's own `nextn.*` tensor is absent.
@@ -198,6 +197,7 @@ pub(super) fn upload_mtp_head_bufs(
     let _ = be; // kept for symmetry with the seam's `LoadCtx`; binder itself owns `be`
     let mut bufs = Vec::with_capacity(16);
     let mut specs = Vec::with_capacity(16);
+    let mut scales = Vec::with_capacity(16);
     let mut push = |t: &MtpTensor| -> Result<()> {
         let tb = g.tensor_bytes_arc(&t.name).map_err(|e| anyhow!("{e}"))?;
         let numel: usize = t.shape.iter().product();
@@ -209,9 +209,11 @@ pub(super) fn upload_mtp_head_bufs(
         } else {
             (crate::seam::WBytes::Mmap(tb), t.dtype)
         };
+        let scale = crate::seam::read_scalar_weight_scale(g, cfg, &t.name)?;
         let (buf, dt) = bind_weight(&t.name, bytes, dtype, numel)?;
         bufs.push(buf);
         specs.push((dt, numel));
+        scales.push(scale);
         Ok(())
     };
     push(&head.attn_norm)?;
@@ -236,7 +238,7 @@ pub(super) fn upload_mtp_head_bufs(
         Some(t) => push(t)?,
         None => push(&main_lm_head(g, cfg)?)?,
     }
-    Ok((bufs, specs))
+    Ok((bufs, specs, scales))
 }
 
 /// Resolve + conditionally upload the head's embedding table as a device Weight buffer for

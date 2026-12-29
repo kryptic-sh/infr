@@ -446,11 +446,11 @@ fn qwen3next_skips_nextn_blocks_and_refuses_bad_hparams_or_tensors() {
     let mixed_in_m = qwen3next_fixture(&qwen3next_base_keys(), Some(1e-6), &mixed_in);
     assert!(refusal(config_from_fixture("q3n-mixed-in", &mixed_in_m)).contains("cannot appear"));
 
-    // `.scale` weight scale and QKV biases are refused.
+    // `.scale` weight scale parses; QKV biases are refused.
     let mut scaled_names = qwen3next_tensor_names(4, 4, false, false, true);
     scaled_names.push("blk.0.ssm_ba.scale".into());
     let scaled_m = qwen3next_fixture(&qwen3next_base_keys(), Some(1e-6), &scaled_names);
-    assert!(refusal(config_from_fixture("q3n-scale", &scaled_m)).contains(".scale"));
+    config_from_fixture("q3n-scale", &scaled_m).expect("ssm_ba.scale parses");
 
     let mut bias_names = qwen3next_tensor_names(4, 4, false, false, true);
     bias_names.push("blk.3.attn_q.bias".into());

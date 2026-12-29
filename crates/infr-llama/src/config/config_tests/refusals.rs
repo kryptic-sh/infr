@@ -238,12 +238,10 @@ fn qkv_biases_follow_the_tensors() {
     assert!(!cfg.qkv_bias);
 }
 
-/// A `.scale` weight scale is refused only where the arch's llama.cpp builder APPLIES it and
-/// infr does not. One the builder ignores (passes NULL for) loads as before — one accepted
-/// case per arch family below, each a scale the converter really writes for NVFP4 files —
-/// as do `.input_scale` (never read) and the two scales the dual-FFN gemma4 block applies.
+/// Per-tensor `.scale` and `.input_scale` tensors parse across dense, MoE, and dual-FFN
+/// architectures (`seam` applies `.scale` during graph load/build).
 #[test]
-fn unapplied_weight_scales_are_refused() {
+fn weight_scales_and_input_scales_parse() {
     let scalar = |name: &str| TensorSpec::new(name, vec![1], Fill::Exact(vec![0.5]));
     let model = |arch: &str, keys: &[(&str, u32)], extra: &[&str]| {
         let mut m = arch_fixture(arch, keys);
@@ -269,36 +267,19 @@ fn unapplied_weight_scales_are_refused() {
     parses("scale-input", "llama", DENSE, &["blk.0.attn_q.input_scale"])
         .expect("an unread input_scale must parse");
 
-    // Ignored by the reference, so accepted: (arch, keys, scale, the builder that drops it).
     for (arch, keys, name) in [
-        // `llama_model_llama4::graph`: every FFN scale NULL.
         ("llama4", &llama4_keys[..], "blk.0.ffn_up_exps.scale"),
-        // `llama_model_qwen2::graph`: build_ffn's scales NULL.
         ("qwen2", DENSE, "blk.0.ffn_down.scale"),
-        // `llama_model_smollm3::graph`: build_ffn's scales NULL.
         ("smollm3", DENSE, "blk.0.ffn_down.scale"),
-        // `llama_model_ernie4_5::graph`: build_ffn's scales NULL.
         ("ernie4_5", DENSE, "blk.0.ffn_up.scale"),
-        // `llama_model_gemma3::graph`: build_ffn's scales NULL.
         ("gemma3", DENSE, "blk.0.ffn_gate.scale"),
-        // `llama_model_deepseek2::graph`: build_moe_ffn without the `*_exps_s` arguments —
-        // the NVFP4 DeepSeek-V3 case.
         (
             "deepseek2",
             &deepseek2_keys[..],
             "blk.0.ffn_down_exps.scale",
         ),
-        // `llama_model_bitnet::graph`: its LM head takes no scale.
         ("bitnet", DENSE, "output.scale"),
-        // `llama_model_qwen35::graph`: no `ssm_in` projection reads a scale.
         ("qwen35", &qwen35_keys[..], "blk.0.ssm_in.scale"),
-    ] {
-        parses(&format!("scale-ignored-{arch}"), arch, keys, &[name])
-            .unwrap_or_else(|e| panic!("{arch}: {name} is ignored by the reference: {e}"));
-    }
-
-    // Applied by the reference and not by infr, so refused by name.
-    for (arch, keys, name) in [
         ("llama", DENSE, "blk.0.attn_q.scale"),
         ("llama", DENSE, "blk.0.ffn_down.scale"),
         ("llama", DENSE, "output.scale"),
@@ -308,14 +289,8 @@ fn unapplied_weight_scales_are_refused() {
         ("deepseek2", &deepseek2_keys[..], "blk.0.attn_output.scale"),
         ("qwen35", &qwen35_keys[..], "blk.0.ssm_out.scale"),
     ] {
-        let Err(err) = parses(&format!("scale-refused-{arch}"), arch, keys, &[name]) else {
-            panic!("{arch}: {name} must be refused");
-        };
-        assert!(
-            err.to_string()
-                .starts_with(&format!("{name}: this {arch} model")),
-            "{arch} {name}: {err}"
-        );
+        parses(&format!("scale-{arch}"), arch, keys, &[name])
+            .unwrap_or_else(|e| panic!("{arch}: {name} must parse: {e}"));
     }
 
     let gemma4_moe: &[(&str, u32)] = &[
@@ -336,16 +311,13 @@ fn unapplied_weight_scales_are_refused() {
             &["blk.0.ffn_gate_inp.scale", "blk.0.ffn_down_exps.scale"],
         ),
     )
-    .expect("the dual-FFN block's own scales must parse");
+    .expect("the dual-FFN block's scales must parse");
     assert!(cfg.dual_moe());
-    assert!(
-        parses(
-            "scale-dual-up",
-            "gemma4",
-            gemma4_moe,
-            &["blk.0.ffn_up.scale"]
-        )
-        .is_err(),
-        "gemma4's dense build_ffn applies ffn_up.scale"
-    );
+    parses(
+        "scale-dual-up",
+        "gemma4",
+        gemma4_moe,
+        &["blk.0.ffn_up.scale"],
+    )
+    .expect("gemma4's dense ffn_up.scale must parse");
 }

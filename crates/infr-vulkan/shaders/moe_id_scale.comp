@@ -1,0 +1,20 @@
+#version 460
+// In-place per-row scale indexed by an expert-id array: y[row*width + i] *= scale[ids[row]].
+// Applies `Op::MoeFfn::in_scale` to the gate/up GEMM/GEMV outputs before activation/clamping.
+// `ids` is the slot's expert id (`ids` in the small-m path, `bucket_ids` in the batched path).
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+// Binding order follows the recorder's inputs-first/outputs-LAST dispatch convention (dispatch3
+// hazard-tracks the last n_out buffers as writes): scale and ids (readonly) come first, y
+// (read-modify-write) is last.
+layout(push_constant) uniform PC { uint n_rows; uint width; } pc;
+layout(binding = 0) readonly buffer SB { float scale[]; };
+layout(binding = 1) readonly buffer IB { uint ids[]; };
+layout(binding = 2) buffer YB { float y[]; };
+void main() {
+    uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
+        + gl_LocalInvocationID.x;
+    uint total = pc.n_rows * pc.width;
+    if (i >= total) return;
+    uint row = i / pc.width;
+    y[i] *= scale[ids[row]];
+}

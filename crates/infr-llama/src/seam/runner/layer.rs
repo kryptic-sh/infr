@@ -73,6 +73,7 @@ pub(super) struct LayerCtx<'a> {
     pub(super) ix_q_gain: Option<TensorId>,
     pub(super) hadamard: &'a Option<HadamardOps>,
     pub(super) shared_kv_tap: &'a [usize],
+    pub(super) weight_scales: &'a std::collections::HashMap<TensorId, f32>,
 }
 
 // DeepSeek V4 hyper-connection WRAP-PRE: everything between the widened residual `res` and
@@ -657,6 +658,7 @@ pub(super) fn emit_layer(
             ln_zero: lc.ln_zero,
             attn_strided_ok: lc.attn_strided_ok,
             attn_bias_ok: lc.attn_bias_ok,
+            weight_scales: lc.weight_scales,
         };
         let ffn = FfnCtx {
             lw,
@@ -915,6 +917,7 @@ pub(super) fn emit_layer(
         ln_zero: lc.ln_zero,
         attn_strided_ok: lc.attn_strided_ok,
         attn_bias_ok: lc.attn_bias_ok,
+        weight_scales: lc.weight_scales,
     };
     let ffn = FfnCtx {
         lw,

@@ -862,7 +862,7 @@ fn elementwise_ops_split_wide_grids() {
                 f(N),
             ],
             Box::new(|r, b| {
-                r.moe_bucket_scatter_ids(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], N, 1)
+                r.moe_bucket_scatter_ids(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], None, N, 1)
             }),
         ),
         (

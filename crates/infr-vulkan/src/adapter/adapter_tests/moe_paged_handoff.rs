@@ -173,6 +173,7 @@ fn build_graph(kv_dtype: DType) -> (Graph, Ids) {
         gate_exps,
         up_exps,
         down_exps,
+        in_scale: None,
         down_scale: None,
         fused_gate_up: false,
         dst: y,

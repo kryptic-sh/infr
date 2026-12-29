@@ -433,6 +433,7 @@ fn dsv4_cpu_moe_prefill_bench() {
             gate_exps: wg,
             up_exps: wu,
             down_exps: wdn,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: false,
             ungated: false,

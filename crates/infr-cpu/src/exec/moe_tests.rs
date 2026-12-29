@@ -39,6 +39,7 @@ fn moe_group_routing_survives_a_nan_router_score() {
             gate_exps: gui,
             up_exps: gui,
             down_exps: di,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: true,
             ungated: false,
@@ -144,6 +145,7 @@ fn moe_prefill_is_bit_identical_under_every_blocking() {
             gate_exps: gi,
             up_exps: if fused { gi } else { ui },
             down_exps: di,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: fused,
             ungated: false,
@@ -487,6 +489,7 @@ fn gather_and_hash_routed_moe_reject_negative_nan_and_out_of_range_indices() {
             gate_exps,
             up_exps,
             down_exps,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: false,
             ungated: false,
@@ -569,4 +572,128 @@ fn gather_and_hash_routed_moe_reject_negative_nan_and_out_of_range_indices() {
     assert!(checked_row_index(1.5, 4, "test").is_err());
     assert!(checked_row_index(4.0, 4, "test").is_err());
     assert_eq!(checked_row_index(3.0, 4, "test").unwrap(), 3);
+}
+
+#[test]
+fn moe_ffn_applies_in_scale_and_down_scale() {
+    let be = CpuBackend::new();
+    let (ne, n_expert, n_used, nff, rows) = (4usize, 3usize, 2usize, 4usize, 2usize);
+    let f = |i: usize, s: f32| (i as f32 * s).sin() * 0.5;
+    let x: Vec<f32> = (0..rows * ne).map(|i| f(i, 0.23) + 0.1).collect();
+    let router: Vec<f32> = (0..n_expert * ne)
+        .map(|i| f(i, 0.31) + (i / ne) as f32 * 0.2)
+        .collect();
+    let gate: Vec<f32> = (0..n_expert * nff * ne).map(|i| f(i, 0.17)).collect();
+    let up: Vec<f32> = (0..n_expert * nff * ne).map(|i| f(i, 0.19)).collect();
+    let down: Vec<f32> = (0..n_expert * ne * nff).map(|i| f(i, 0.29)).collect();
+    let in_scale = [1.5f32, 0.5, 2.25];
+    let down_scale = [0.75f32, 1.25, 0.4];
+
+    let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+    let silu = |z: f32| z / (1.0 + (-z).exp());
+    let mut want = vec![0.0f32; rows * ne];
+    for r in 0..rows {
+        let xr = &x[r * ne..(r + 1) * ne];
+        let logits: Vec<f32> = (0..n_expert)
+            .map(|e| dot(&router[e * ne..(e + 1) * ne], xr))
+            .collect();
+        let maxl = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let mut probs: Vec<f32> = logits.iter().map(|&v| (v - maxl).exp()).collect();
+        let psum: f32 = probs.iter().sum();
+        for p in &mut probs {
+            *p /= psum;
+        }
+        let mut idx: Vec<usize> = (0..n_expert).collect();
+        idx.sort_by(|&a, &b| probs[b].total_cmp(&probs[a]));
+        idx.truncate(n_used);
+        let wsum: f32 = idx.iter().map(|&e| probs[e]).sum();
+        for &e in &idx {
+            let gs = e * nff * ne;
+            let ds = e * ne * nff;
+            let actv: Vec<f32> = (0..nff)
+                .map(|j| {
+                    let g = in_scale[e] * dot(&gate[gs + j * ne..gs + (j + 1) * ne], xr);
+                    let u = in_scale[e] * dot(&up[gs + j * ne..gs + (j + 1) * ne], xr);
+                    silu(g) * u
+                })
+                .collect();
+            let w_e = probs[e] / wsum * down_scale[e];
+            for i in 0..ne {
+                want[r * ne + i] += w_e * dot(&down[ds + i * nff..ds + (i + 1) * nff], &actv);
+            }
+        }
+    }
+
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+    let ri = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+    let gi = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::F32));
+    let ui = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::F32));
+    let di = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::F32));
+    let isi = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+    let dsi = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+    let yi = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x: xi,
+        router_x: xi,
+        router: ri,
+        gate_exps: gi,
+        up_exps: ui,
+        down_exps: di,
+        in_scale: Some(isi),
+        down_scale: Some(dsi),
+        fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
+        dst: yi,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: Activation::Silu,
+        gating: MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    let mk = |vals: &[f32], usage| {
+        let b = be.alloc(vals.len() * 4, usage).unwrap();
+        be.upload(b.as_ref(), bytemuck::cast_slice(vals)).unwrap();
+        b
+    };
+    let xb = mk(&x, BufferUsage::Activations);
+    let rb = mk(&router, BufferUsage::Weights);
+    let gb = mk(&gate, BufferUsage::Weights);
+    let ub = mk(&up, BufferUsage::Weights);
+    let db = mk(&down, BufferUsage::Weights);
+    let isb = mk(&in_scale, BufferUsage::Weights);
+    let dsb = mk(&down_scale, BufferUsage::Weights);
+    let yb = be.alloc(rows * ne * 4, BufferUsage::Activations).unwrap();
+    let plan = be.compile(&g).unwrap();
+    let mut bind = Bindings::new();
+    bind.bind(xi, xb.as_ref());
+    bind.bind(ri, rb.as_ref());
+    bind.bind(gi, gb.as_ref());
+    bind.bind(ui, ub.as_ref());
+    bind.bind(di, db.as_ref());
+    bind.bind(isi, isb.as_ref());
+    bind.bind(dsi, dsb.as_ref());
+    bind.bind(yi, yb.as_ref());
+    be.execute(plan.as_ref(), &bind).unwrap();
+    let mut got = vec![0.0f32; rows * ne];
+    be.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
+        assert!((g - w).abs() < 1e-5, "idx {i}: got {g} want {w}");
+    }
 }

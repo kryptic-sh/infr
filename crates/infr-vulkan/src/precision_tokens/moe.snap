@@ -10,7 +10,9 @@ moe_bucket_scan
 moe_bucket_scatter
 moe_bucket_scatter_ids
 moe_bucket_scatter_scaled
+moe_bucket_scatter_scaled_ids
 moe_ep_band_remap
+moe_id_scale
 moe_scatter_reduce
 moe_scatter_reduce_bias
 moe_scatter_reduce_bias_res

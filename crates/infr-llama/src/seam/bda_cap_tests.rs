@@ -271,11 +271,10 @@ fn multi_gpu_refuses_gpt_oss_by_name() {
     }
 }
 
-/// gemma4 MoE's dense branch is computed before the MoE op and summed after it, across the cut
-/// expert parallelism makes there, and its per-expert down scale is indexed by the band-local
-/// expert id: both wrong under EP, so it is refused by name before any device is opened.
+/// gemma4 MoE is accepted by expert parallelism (dual FFN carries its dense branch across the MoE
+/// cut and shards its per-expert scales); diffusion-gemma remains refused.
 #[test]
-fn expert_parallel_refuses_the_dual_moe_ffn() {
+fn expert_parallel_accepts_gemma4_moe_and_refuses_diffusion_gemma() {
     let moe = crate::MoeConfig {
         n_expert: 4,
         n_used: 1,
@@ -295,12 +294,17 @@ fn expert_parallel_refuses_the_dual_moe_ffn() {
     expert_parallel_guard(&qwen3moe).expect("routed-only MoE is EP's own case");
     let gemma4_moe = Config {
         gemma4_moe: true,
+        ..qwen3moe.clone()
+    };
+    expert_parallel_guard(&gemma4_moe).expect("gemma4 MoE is accepted by EP");
+    let diffusion_gemma = Config {
+        diffusion_gemma: true,
         ..qwen3moe
     };
-    let err = expert_parallel_guard(&gemma4_moe).expect_err("gemma4 MoE must be refused");
+    let err = expert_parallel_guard(&diffusion_gemma).expect_err("diffusion-gemma must be refused");
     assert!(
         err.to_string()
-            .starts_with("INFR_EXPERT_PARALLEL does not support gemma4 MoE"),
+            .starts_with("INFR_EXPERT_PARALLEL does not support diffusion-gemma"),
         "{err}"
     );
 }

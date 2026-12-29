@@ -71,7 +71,7 @@ fn seed_oss_parses_required_keys_neox_permute_and_optional_qkv_biases() {
 }
 
 #[test]
-fn seed_oss_refuses_invalid_hparams_and_unapplied_weight_scales() {
+fn seed_oss_refuses_invalid_hparams_and_accepts_weight_scales() {
     let missing_eps = refusal(config_from_fixture(
         "seed-oss-no-eps",
         &seed_oss_fixture(SEED_OSS_KEYS, None, &[]),
@@ -127,11 +127,11 @@ fn seed_oss_refuses_invalid_hparams_and_unapplied_weight_scales() {
         "blk.0.ffn_up.scale",
         "output.scale",
     ] {
-        let err = refusal(config_from_fixture(
+        config_from_fixture(
             "seed-oss-scale",
             &seed_oss_fixture(SEED_OSS_KEYS, Some(1e-6), &[scale]),
-        ));
-        assert!(err.starts_with(scale), "{scale}: {err}");
+        )
+        .unwrap_or_else(|e| panic!("{scale} should be accepted: {e}"));
     }
     config_from_fixture(
         "seed-oss-input-scale",

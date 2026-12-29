@@ -320,6 +320,33 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Per-expert input-side weight scale (`Op::MoeFfn::in_scale`): in-place per-row scale
+    /// `y[row*width+i] *= scale[ids[row]]`, applied to gate/up GEMM/GEMV outputs before
+    /// activation/clamping.
+    pub fn moe_id_scale(
+        &self,
+        y: &dyn Buffer,
+        scale: &dyn Buffer,
+        ids: &dyn Buffer,
+        n_rows: usize,
+        width: usize,
+    ) {
+        let k = self
+            .be
+            .kernel("moe_id_scale", crate::kernels::moe_id_scale_spv(), 3, 8);
+        let mut push = [0u8; 8];
+        push[0..4].copy_from_slice(&(n_rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(width as u32).to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(scale), Self::vkb(ids), Self::vkb(y)],
+            1,
+            &push,
+            ((n_rows * width) as u32).div_ceil(64),
+        );
+    }
+
     /// MoE bucketing pass 1 (count): tally assignments per expert into `counts` (pre-zeroed).
     pub fn moe_bucket_count(&self, tok_ids: &dyn Buffer, counts: &dyn Buffer, n_pairs: usize) {
         let k = self.be.kernel(

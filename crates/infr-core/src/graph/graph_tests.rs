@@ -670,6 +670,7 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             gate_exps,
             up_exps,
             down_exps,
+            in_scale,
             down_scale,
             fused_gate_up: _,
             ungated: _,
@@ -701,6 +702,7 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
                     .into_iter()
                     .flatten(),
             );
+            v.extend(in_scale);
             v.extend(down_scale);
             v.extend(exp_probs_b);
             v.extend(expert_ids);
@@ -1429,6 +1431,7 @@ fn every_op() -> Vec<Op> {
             gate_exps: t(),
             up_exps: t(),
             down_exps: t(),
+            in_scale: Some(t()),
             down_scale: Some(t()),
             fused_gate_up: false,
             ungated: false,
@@ -1753,13 +1756,14 @@ fn op_io_reads_and_writes() {
 #[test]
 fn op_io_moe_ffn_optional_reads() {
     let t = |n: u32| TensorId(n);
-    let moe = |down_scale, exp_probs_b, expert_ids| Op::MoeFfn {
+    let moe = |in_scale, down_scale, exp_probs_b, expert_ids| Op::MoeFfn {
         x: t(0),
         router_x: t(1),
         router: t(2),
         gate_exps: t(3),
         up_exps: t(4),
         down_exps: t(5),
+        in_scale,
         down_scale,
         fused_gate_up: false,
         ungated: false,
@@ -1786,11 +1790,12 @@ fn op_io_moe_ffn_optional_reads() {
         expert_ids,
     };
     let base = vec![t(0), t(1), t(2), t(3), t(4), t(5)];
-    assert_eq!(moe(None, None, None).io(), (base.clone(), vec![t(6)]));
+    assert_eq!(moe(None, None, None, None).io(), (base.clone(), vec![t(6)]));
     for (op, extra) in [
-        (moe(Some(t(7)), None, None), t(7)),
-        (moe(None, Some(t(8)), None), t(8)),
-        (moe(None, None, Some(t(9))), t(9)),
+        (moe(Some(t(10)), None, None, None), t(10)),
+        (moe(None, Some(t(7)), None, None), t(7)),
+        (moe(None, None, Some(t(8)), None), t(8)),
+        (moe(None, None, None, Some(t(9))), t(9)),
     ] {
         let (reads, writes) = op.io();
         assert_eq!(writes, vec![t(6)]);
@@ -2232,6 +2237,7 @@ fn gated_fields_are_refused_by_name() {
             gate_exps: x,
             up_exps: x,
             down_exps: x,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: false,
             ungated: false,

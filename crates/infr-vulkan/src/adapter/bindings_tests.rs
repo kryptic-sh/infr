@@ -234,6 +234,7 @@ fn moe(fused: bool) -> (Graph, [TensorId; 3]) {
         gate_exps,
         up_exps,
         down_exps,
+        in_scale: None,
         down_scale: None,
         fused_gate_up: fused,
         dst,

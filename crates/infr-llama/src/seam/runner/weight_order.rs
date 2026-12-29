@@ -22,6 +22,7 @@ mod bytes;
 mod mixers;
 mod model_wide;
 pub(super) use bytes::permute_neox_rows;
+pub use bytes::read_scalar_weight_scale;
 pub use bytes::{is_norm_weight, widen_to_f32_bytes};
 use mixers::{
     declare_attn, declare_delta_net, declare_dsv4, declare_dsv41, declare_hc_triple, declare_kda,
@@ -161,6 +162,7 @@ pub(super) struct Declared {
     pub(super) ix_q_gain: Option<TensorId>,
     pub(super) hadamard: Option<crate::hadamard::HadamardOps>,
     pub(super) exl3_signs: HashMap<TensorId, (TensorId, TensorId)>,
+    pub(super) weight_scales: HashMap<TensorId, f32>,
 }
 
 /// The handles of diffusion-gemma's self-conditioning MLP, and the soft-embedding weight its
@@ -235,6 +237,9 @@ struct Uploader<'a> {
     /// `gemma-embedding`: optional `dense_2.weight` / `dense_3.weight` slots.
     dense_2: Option<usize>,
     dense_3: Option<usize>,
+    weight_scales: HashMap<usize, f32>,
+    layer_has_in_scale: Vec<bool>,
+    layer_has_down_scale: Vec<bool>,
 }
 
 impl<'a> Uploader<'a> {
@@ -251,6 +256,9 @@ impl<'a> Uploader<'a> {
             exl3_weights: Vec::new(),
             dense_2: None,
             dense_3: None,
+            weight_scales: HashMap::new(),
+            layer_has_in_scale: vec![false; cx.c.n_layer],
+            layer_has_down_scale: vec![false; cx.c.n_layer],
         })
     }
 
@@ -260,6 +268,15 @@ impl<'a> Uploader<'a> {
     /// one the load has to rewrite is one owned buffer. Records the native dtype + element count
     /// so `declare_weights` declares the handle to match.
     fn wload(&mut self, names: &[&str]) -> AResult<()> {
+        if names.len() > 1 {
+            for name in names {
+                if bytes::read_scalar_weight_scale(self.cx.g, self.cx.c, name)?.is_some() {
+                    return Err(anyhow!(
+                        "{name}: fused projection cannot carry per-tensor `.scale` weights"
+                    ));
+                }
+            }
+        }
         let (bytes, dt, numel) = self.read(names)?;
         // bind_weight returns the EFFECTIVE dtype the buffer holds (the GPU binder may convert
         // float weights to f16), so the graph declares the handle to match what the backend will
@@ -271,12 +288,37 @@ impl<'a> Uploader<'a> {
         if eff_dt == DType::Exl3 {
             self.exl3_weights.push(slot);
         }
+        if let [name] = names {
+            self.record_weight_scale(name, slot)?;
+        }
         Ok(())
     }
 
     /// [`Self::wload`] for the one tensor `blk.{l}.{name}`.
     fn wload_layer(&mut self, l: usize, name: &str) -> AResult<()> {
         self.wload(&[&blk(l, name)])
+    }
+
+    /// Record any non-1.0 scalar `.scale` for `name` at upload slot `slot`.
+    pub(super) fn record_weight_scale(&mut self, name: &str, slot: usize) -> AResult<()> {
+        if let Some(s) = bytes::read_scalar_weight_scale(self.cx.g, self.cx.c, name)? {
+            self.weight_scales.insert(slot, s);
+        }
+        Ok(())
+    }
+
+    /// Upload owned bytes (already transformed/split at load) under `name` with native dtype `dt`,
+    /// recording any non-1.0 scalar `.scale` for `name` on that slot.
+    fn upload_owned_scaled(
+        &mut self,
+        name: &str,
+        dt: DType,
+        bytes: Vec<u8>,
+        numel: usize,
+    ) -> AResult<()> {
+        let slot = self.wspecs.len();
+        self.upload_owned(name, dt, bytes, numel)?;
+        self.record_weight_scale(name, slot)
     }
 
     /// Upload owned bytes (already transformed/split at load) under `name` with native dtype `dt`.
@@ -317,6 +359,8 @@ struct Declarer<'a> {
     weights: Vec<TensorId>,
     /// The `wspecs`/`wbufs` slot of each handle in `weights`.
     weight_bufs: Vec<usize>,
+    /// Scalar `.scale` values keyed by declared `TensorId`.
+    weight_scales: HashMap<TensorId, f32>,
     /// The entry of `wspecs` the next sequential handle takes.
     next: usize,
 }
@@ -333,6 +377,9 @@ impl Declarer<'_> {
         let id = self.g.weight(TensorDesc::new(vec![n], dt));
         self.weights.push(id);
         self.weight_bufs.push(slot);
+        if let Some(&s) = self.cx.layout.weight_scales.get(&slot) {
+            self.weight_scales.insert(id, s);
+        }
         id
     }
 
@@ -383,6 +430,9 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
             exl3_weights: up.exl3_weights,
             dense_2: up.dense_2,
             dense_3: up.dense_3,
+            weight_scales: up.weight_scales,
+            layer_has_in_scale: up.layer_has_in_scale,
+            layer_has_down_scale: up.layer_has_down_scale,
         },
         layer_has_epb: up.layer_has_epb,
     })
@@ -408,6 +458,7 @@ pub(super) fn declare_weights(
         cx,
         weights: Vec::new(),
         weight_bufs: Vec::new(),
+        weight_scales: HashMap::new(),
         next: 0,
     };
     let mut lw = Vec::with_capacity(layers.len());
@@ -511,6 +562,7 @@ pub(super) fn declare_weights(
         ix_q_gain,
         hadamard,
         exl3_signs,
+        weight_scales: d.weight_scales,
     }
 }
 
@@ -1105,30 +1157,177 @@ fn upload_dual_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     ] {
         up.wload_layer(l, name)?;
     }
+    let n_expert = c.moe.as_ref().expect("dual_moe without MoeConfig").n_expert;
+    if let Some(in_s) = read_expert_scale(up, l, "ffn_gate_up_exps.scale", n_expert)?
+        && in_s.iter().any(|&v| v != 1.0)
+    {
+        up.upload_owned(
+            &blk(l, "ffn_gate_up_exps.scale"),
+            DType::F32,
+            bytemuck::cast_slice(&in_s).to_vec(),
+            n_expert,
+        )?;
+        up.layer_has_in_scale[l] = true;
+    }
     Ok(())
 }
 
-fn declare_dual_moe(d: &mut Declarer<'_>) -> FfnW {
+fn declare_dual_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
     let fuse_gu = d.cx.fuse_gu;
     let d_gate = d.wpush();
     // fused: `d_up` is the SAME handle as `d_gate` (one concatenated upload, see
     // `upload_dense_ffn`) — never separately read; mirrors `FfnW::Moe`'s
     // `up_exps: gate_up_exps` pattern for the same reason.
     let d_up = if fuse_gu { d_gate } else { d.wpush() };
+    let d_down = d.wpush();
+    let d_post_norm = d.wpush();
+    let m_pre_norm = d.wpush();
+    let router = d.wpush();
+    let router_scale = d.wpush();
+    let gate_up_exps = d.wpush();
+    let down_exps = d.wpush();
+    let down_scale = d.wpush();
+    let m_post_norm = d.wpush();
+    let in_scale = d.cx.layout.layer_has_in_scale[l].then(|| d.wpush());
     FfnW::DiffusionMoe {
         d_gate,
         d_up,
         fused_gu: fuse_gu,
-        d_down: d.wpush(),
-        d_post_norm: d.wpush(),
-        m_pre_norm: d.wpush(),
-        router: d.wpush(),
-        router_scale: d.wpush(),
-        gate_up_exps: d.wpush(),
-        down_exps: d.wpush(),
-        down_scale: d.wpush(),
-        m_post_norm: d.wpush(),
+        d_down,
+        d_post_norm,
+        m_pre_norm,
+        router,
+        router_scale,
+        gate_up_exps,
+        down_exps,
+        down_scale,
+        in_scale,
+        m_post_norm,
     }
+}
+
+/// Read an optional per-expert `F32` `.scale` tensor (`[1]` broadcast or `[n_expert]`).
+fn read_expert_scale(
+    up: &Uploader<'_>,
+    l: usize,
+    role: &str,
+    n_expert: usize,
+) -> AResult<Option<Vec<f32>>> {
+    let name = blk(l, role);
+    let Some(t) = up.cx.g.tensors().iter().find(|t| t.name == name) else {
+        return Ok(None);
+    };
+    if t.dtype != DType::F32 {
+        return Err(anyhow!(
+            "{name}: expert scale tensor must be F32, got {:?}",
+            t.dtype
+        ));
+    }
+    let tb = up
+        .cx
+        .g
+        .tensor_bytes_arc(&name)
+        .map_err(|e| anyhow!("{e}"))?;
+    let vals = crate::dequant_block(DType::F32, &tb).map_err(|e| anyhow!("{e}"))?;
+    if vals.iter().any(|v| !v.is_finite()) {
+        return Err(anyhow!("{name}: expert scale values must be finite"));
+    }
+    if vals.len() == 1 {
+        Ok(Some(vec![vals[0]; n_expert]))
+    } else if vals.len() == n_expert {
+        Ok(Some(vals))
+    } else {
+        Err(anyhow!(
+            "{name}: expected 1 or {n_expert} elements, got shape {:?}",
+            t.shape
+        ))
+    }
+}
+
+/// Combine optional `ffn_{gate,up,gate_up,down}_exps.scale` tensors into `in_scale` and
+/// `down_scale` tables uploaded for `Op::MoeFfn`.
+fn upload_moe_scales(
+    up: &mut Uploader<'_>,
+    l: usize,
+    ungated: bool,
+    fused_gate_up: bool,
+) -> AResult<()> {
+    let c = up.cx.c;
+    let n_expert = c
+        .moe
+        .as_ref()
+        .expect("moe layer without MoeConfig")
+        .n_expert;
+    let down_s = read_expert_scale(up, l, "ffn_down_exps.scale", n_expert)?;
+    let (in_role, in_s, out_s) = if fused_gate_up {
+        (
+            "ffn_gate_up_exps.scale",
+            read_expert_scale(up, l, "ffn_gate_up_exps.scale", n_expert)?,
+            down_s,
+        )
+    } else if ungated {
+        (
+            "ffn_up_exps.scale",
+            read_expert_scale(up, l, "ffn_up_exps.scale", n_expert)?,
+            down_s,
+        )
+    } else {
+        let gate_s = read_expert_scale(up, l, "ffn_gate_exps.scale", n_expert)?;
+        let up_s = read_expert_scale(up, l, "ffn_up_exps.scale", n_expert)?;
+        if gate_s == up_s {
+            ("ffn_gate_exps.scale", gate_s, down_s)
+        } else {
+            let clamped = c.swiglu_clamp_exp.get(l).copied().unwrap_or(0.0) != 0.0;
+            if c.gpt_oss || clamped {
+                return Err(anyhow!(
+                    "blk.{l}: distinct ffn_gate_exps.scale and ffn_up_exps.scale cannot fold \
+                     through clamped or gpt-oss SwiGLU"
+                ));
+            }
+            let mut in_vec = Vec::with_capacity(n_expert);
+            let mut out_vec = Vec::with_capacity(n_expert);
+            for e in 0..n_expert {
+                let g = gate_s.as_ref().map_or(1.0, |v| v[e]);
+                let u = up_s.as_ref().map_or(1.0, |v| v[e]);
+                let d = down_s.as_ref().map_or(1.0, |v| v[e]);
+                let folded = if g == 0.0 { d } else { d * (u / g) };
+                if !folded.is_finite() {
+                    return Err(anyhow!(
+                        "blk.{l}: folded MoE scale d * (u / g) overflows f32 for expert {e} \
+                         (g={g}, u={u}, d={d})"
+                    ));
+                }
+                in_vec.push(g);
+                out_vec.push(folded);
+            }
+            ("ffn_gate_exps.scale", Some(in_vec), Some(out_vec))
+        }
+    };
+    let non_unit = |v: Vec<f32>| v.iter().any(|&x| x != 1.0).then_some(v);
+    if let Some(in_v) = in_s.and_then(non_unit) {
+        up.upload_owned(
+            &blk(l, in_role),
+            DType::F32,
+            bytemuck::cast_slice(&in_v).to_vec(),
+            n_expert,
+        )?;
+        up.layer_has_in_scale[l] = true;
+    }
+    if let Some(out_v) = out_s.and_then(non_unit) {
+        if c.gpt_oss {
+            return Err(anyhow!(
+                "blk.{l}: non-unit ffn_down_exps.scale is not supported alongside gpt-oss expert biases"
+            ));
+        }
+        up.upload_owned(
+            &blk(l, "ffn_down_exps.scale"),
+            DType::F32,
+            bytemuck::cast_slice(&out_v).to_vec(),
+            n_expert,
+        )?;
+        up.layer_has_down_scale[l] = true;
+    }
+    Ok(())
 }
 
 /// qwen3moe / qwen35moe / llama4 / deepseek / ernie4_5-moe (MoE layer): router + stacked
@@ -1139,6 +1338,7 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     if c.nemotron_h {
         up.wload_layer(l, "ffn_up_exps.weight")?;
         up.wload_layer(l, "ffn_down_exps.weight")?;
+        upload_moe_scales(up, l, true, false)?;
         up.wload_layer(l, "exp_probs_b.bias")?;
         up.layer_has_epb[l] = true;
         if up.cx.has_latent_moe[l] {
@@ -1155,15 +1355,18 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         up.wload_layer(l, "ffn_routed_down.weight")?;
         up.wload_layer(l, "ffn_routed_up.weight")?;
     }
-    if c.is_fused_exps_layer(l) {
+    let fused_gate_up = c.is_fused_exps_layer(l);
+    let ungated = up.cx.has_ungated_exps[l];
+    if fused_gate_up {
         up.wload_layer(l, "ffn_gate_up_exps.weight")?;
     } else {
-        if !up.cx.has_ungated_exps[l] {
+        if !ungated {
             up.wload_layer(l, "ffn_gate_exps.weight")?;
         }
         up.wload_layer(l, "ffn_up_exps.weight")?;
     }
     up.wload_layer(l, "ffn_down_exps.weight")?;
+    upload_moe_scales(up, l, ungated, fused_gate_up)?;
     if c.gpt_oss {
         for name in [
             "ffn_gate_inp.bias",
@@ -1254,6 +1457,8 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
     if c.nemotron_h {
         let up_exps = d.wpush();
         let down_exps = d.wpush();
+        let in_scale = cx.layout.layer_has_in_scale[l].then(|| d.wpush());
+        let down_scale = cx.layout.layer_has_down_scale[l].then(|| d.wpush());
         let exp_probs_b = cx.layer_has_epb[l].then(|| d.wpush());
         let (latent_down, latent_up) = if cx.has_latent_moe[l] {
             (Some(d.wpush()), Some(d.wpush()))
@@ -1271,6 +1476,8 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
             fused_gate_up: false,
             ungated: true,
             down_exps,
+            in_scale,
+            down_scale,
             latent_down,
             latent_norm: None,
             latent_up,
@@ -1297,7 +1504,9 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
         (d.wpush(), d.wpush())
     };
     let down_exps = d.wpush();
-    // The order `upload_moe` uploads them in: router, gate, up, down.
+    let in_scale = cx.layout.layer_has_in_scale[l].then(|| d.wpush());
+    let down_scale = cx.layout.layer_has_down_scale[l].then(|| d.wpush());
+    // The order `upload_moe` uploads them in: router, gate, up, down, scales.
     let bias = c.gpt_oss.then(|| MoeBiasW {
         router: d.wpush(),
         gate: d.wpush(),
@@ -1324,6 +1533,8 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
         fused_gate_up,
         ungated,
         down_exps,
+        in_scale,
+        down_scale,
         latent_down,
         latent_norm,
         latent_up,
@@ -1389,7 +1600,7 @@ fn declare_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
             declare_nemotron_dense_ffn(d, l)
         }
     } else if c.dual_moe() {
-        declare_dual_moe(d)
+        declare_dual_moe(d, l)
     } else if c.moe.is_some() && c.is_moe_layer(l) {
         declare_moe(d, l)
     } else if c.nomic_bert_moe || c.jina_bert_v3 || c.pockettts || c.kokoro {

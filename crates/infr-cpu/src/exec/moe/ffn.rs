@@ -115,6 +115,7 @@ struct StageInputs<'a> {
     act: Activation,
     swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
     weight_before: bool,
+    in_scale: &'a Option<std::sync::Arc<Vec<f32>>>,
     down_scale: &'a Option<std::sync::Arc<Vec<f32>>>,
     biases: &'a ExpertBiases,
 }
@@ -126,6 +127,7 @@ fn bind_ffn<'a>(g: &Graph, bindings: &'a Bindings<'a>, op: &Op) -> Result<FfnBuf
         gate_exps,
         up_exps,
         down_exps,
+        in_scale,
         down_scale,
         fused_gate_up,
         ungated,
@@ -158,6 +160,7 @@ fn bind_ffn<'a>(g: &Graph, bindings: &'a Bindings<'a>, op: &Op) -> Result<FfnBuf
             (g_name, Some(gbuf)),
             ("up_exps", ubuf_any),
             ("down_exps", Some(dbuf)),
+            ("in_scale", opt(in_scale)),
             ("down_scale", opt(down_scale)),
             ("exp_probs_b", opt(exp_probs_b)),
             ("router_b", opt(router_b)),
@@ -394,6 +397,7 @@ impl CpuBackend {
             act,
             swiglu_clamp,
             weight_before,
+            in_scale,
             down_scale,
             biases,
         } = inputs;
@@ -425,8 +429,16 @@ impl CpuBackend {
         // into the representation the DOWN bank's dtype wants.
         let t_c = std::time::Instant::now();
         let gu = (&gu_all[..], &up_all[..]);
-        let (d_kind, dacts) =
-            self.down_inputs(st, gu, gu_off, act, swiglu_clamp, weight_before, biases)?;
+        let (d_kind, dacts) = self.down_inputs(
+            st,
+            gu,
+            gu_off,
+            act,
+            swiglu_clamp,
+            weight_before,
+            in_scale,
+            biases,
+        )?;
         let t_act = t_c.elapsed();
 
         // ── Stage D: down GEMMs, each task's o-major block un-transposed straight
@@ -475,6 +487,7 @@ impl CpuBackend {
             gate_exps,
             up_exps,
             down_exps,
+            in_scale,
             down_scale,
             fused_gate_up,
             ungated: _,
@@ -527,7 +540,22 @@ impl CpuBackend {
         // One expert's byte band in the gate bank: the repack cache's key.
         #[cfg(target_arch = "x86_64")]
         let gst = cpu_buf(bufs.gate).len_bytes() / n_expert;
+        let iscale = in_scale.map(weight).transpose()?; // per-expert input scale [n_expert], if any
+        if let Some(ref s) = iscale {
+            ensure!(
+                s.len() == n_expert,
+                "cpu Op::MoeFfn: in_scale holds {} elements, expected {n_expert}",
+                s.len()
+            );
+        }
         let dscale = down_scale.map(weight).transpose()?; // per-expert scale [n_expert], if any
+        if let Some(ref s) = dscale {
+            ensure!(
+                s.len() == n_expert,
+                "cpu Op::MoeFfn: down_scale holds {} elements, expected {n_expert}",
+                s.len()
+            );
+        }
         let router_bias = self.read_bias(weight, router_b, "router_b", n_expert)?;
         let per_expert = |len: usize| n_expert.saturating_mul(len);
         let biases = ExpertBiases {
@@ -798,6 +826,7 @@ impl CpuBackend {
             act,
             swiglu_clamp,
             weight_before,
+            in_scale: &iscale,
             down_scale: &dscale,
             biases: &biases,
         };

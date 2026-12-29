@@ -267,13 +267,12 @@ fn hy_v4_refuses_invalid_metadata_and_unexpected_tensors() {
     let err = refusal(config_from_fixture("hyv4-narrow-ix", &narrow_ix));
     assert!(err.contains("bad indexer head count / key length"), "{err}");
 
-    // Applied `.scale` tensor is refused.
+    // `.scale` tensor parses cleanly.
     let mut scaled = hy_v4_fixture(HY_V4_KEYS, Some(1e-6), Some((0.1, 2.0)), &names);
     scaled.tensors.push(TensorSpec::new(
         "blk.0.attn_gate.scale",
         vec![1],
         Fill::Exact(vec![1.0]),
     ));
-    let err = refusal(config_from_fixture("hyv4-scale", &scaled));
-    assert!(err.contains("blk.0.attn_gate.scale"), "{err}");
+    config_from_fixture("hyv4-scale", &scaled).expect("attn_gate.scale parses");
 }

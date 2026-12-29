@@ -140,7 +140,7 @@ impl Eagle3Session {
         });
         let mut encoded = vec![0.0f32; batch * self.core.ne];
         self.core.run(
-            &g,
+            &mut g,
             &dec,
             None,
             None,
@@ -429,7 +429,7 @@ impl Eagle3Session {
             outputs.push((lid, bytemuck::cast_slice_mut(&mut raw_logits)));
         }
         self.core.run(
-            &g,
+            &mut g,
             &dec,
             Some((&ks, &vs)),
             rf_id,

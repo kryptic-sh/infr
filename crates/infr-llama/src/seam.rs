@@ -179,6 +179,7 @@ pub(crate) use placement::{dense_stream_fit_pinned, pin_dense_stream_fit, pin_ho
 #[cfg(target_os = "macos")]
 #[cfg(test)]
 use placement::{pin_ubatch, repin_ubatch_lower};
+pub(crate) use runner::{apply_weight_scales, read_scalar_weight_scale};
 #[cfg(not(target_os = "macos"))]
 use stream_fit::dense_stream_resident_held;
 #[cfg(not(target_os = "macos"))]

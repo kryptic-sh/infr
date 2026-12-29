@@ -196,30 +196,22 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
     let n_ops = full.ops.len();
     let mut lowered = full.clone();
 
-    // ── shrink the expert-bank tensor decls to the per-rank band ──────────────────────────────
+    // ── shrink the expert-bank and per-expert scale tensor decls to the per-rank band ─────────
     let mut bank_tids: HashSet<TensorId> = HashSet::new();
+    let mut scale_tids: HashSet<TensorId> = HashSet::new();
     let mut n_moe = 0usize;
     for op in &full.ops {
         if let Op::MoeFfn {
             gate_exps,
             up_exps,
             down_exps,
+            in_scale,
             down_scale,
             n_expert,
             ..
         } = op
         {
             n_moe += 1;
-            // The per-expert down scale is indexed by the expert id AFTER the band remap has
-            // made it rank-local, while its table is replicated whole: every rank but rank 0
-            // would scale by another expert's entry.
-            if down_scale.is_some() {
-                return Err(be(
-                    "INFR_EXPERT_PARALLEL does not support an Op::MoeFfn with a per-expert \
-                     down scale (gemma4 MoE / diffusion-gemma `ffn_down_exps.scale`): the \
-                     scale table is not split by expert band",
-                ));
-            }
             if (*n_expert as usize) != expected_n_expert {
                 return Err(be(format!(
                     "ep: Op::MoeFfn n_expert={n_expert} disagrees with the backend's \
@@ -234,6 +226,12 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
             bank_tids.insert(*gate_exps);
             bank_tids.insert(*up_exps);
             bank_tids.insert(*down_exps);
+            if let Some(tid) = in_scale {
+                scale_tids.insert(*tid);
+            }
+            if let Some(tid) = down_scale {
+                scale_tids.insert(*tid);
+            }
         }
     }
     if n_moe == 0 {
@@ -248,6 +246,18 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
         if !n.is_multiple_of(w) {
             return Err(be(format!(
                 "ep: expert bank {} numel={n} not divisible by world {w}",
+                tid.0
+            )));
+        }
+        decl.desc = TensorDesc::new(vec![n / w], decl.desc.dtype);
+    }
+    for &tid in &scale_tids {
+        let decl = &mut lowered.tensors[tid.0 as usize];
+        let n = decl.desc.numel();
+        if n != expected_n_expert || !n.is_multiple_of(w) {
+            return Err(be(format!(
+                "ep: expert scale {} numel={n} must equal n_expert={expected_n_expert} and be \
+                 divisible by world {w}",
                 tid.0
             )));
         }
@@ -286,7 +296,31 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
     }
     segments.push((n_ops, None));
 
-    // ── promote the MoE `dst` boundaries (Internal → Input) so they persist across the cut ─────
+    // ── promote the MoE `dst` boundaries and any replicated scratch crossing a cut ─────────────
+    // Dual-FFN MoE (gemma4moe) writes its dense branch before `Op::MoeFfn` and sums it with the
+    // MoE output after it; promote those cross-cut `Internal` tensors to persistent per-rank
+    // buffers (`TensorKind::Input`) alongside the MoE `dst` boundaries so nothing crosses a cut
+    // as zero-filled scratch (identical on every rank, so they need no all-reduce).
+    let mut earlier: HashSet<TensorId> = HashSet::new();
+    let mut lo = 0usize;
+    for &(hi, _) in &segments {
+        let mut here: HashSet<TensorId> = HashSet::new();
+        for op in &lowered.ops[lo..hi] {
+            let (reads, writes) = op.io();
+            for t in reads {
+                if lowered.tensors[t.0 as usize].kind == TensorKind::Internal
+                    && !here.contains(&t)
+                    && earlier.contains(&t)
+                    && boundary_set.insert(t)
+                {
+                    boundary.push(t);
+                }
+            }
+            here.extend(writes);
+        }
+        earlier.extend(here);
+        lo = hi;
+    }
     for &tid in &boundary {
         lowered.tensors[tid.0 as usize].kind = TensorKind::Input;
     }
@@ -629,14 +663,15 @@ mod tests {
 
     /// `x → MoeFfn → y`, with or without a per-expert down scale, optionally followed by a copy so
     /// the MoE output is consumed by a later op.
-    fn moe_graph(down_scale: bool, consumed: bool) -> Graph {
+    fn moe_graph(in_scale: bool, down_scale: bool, consumed: bool) -> Graph {
         let (ne, n_expert, nff, rows) = (32usize, 4usize, 32usize, 1usize);
         let mut g = Graph::new();
         let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
         let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
         let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
         let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
-        let scale = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+        let iscale = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+        let dscale = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
         let moe = g.internal(TensorDesc::new(vec![rows, ne], DType::F32));
         let y = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
         g.push(Op::MoeFfn {
@@ -646,7 +681,8 @@ mod tests {
             gate_exps: gate,
             up_exps: gate,
             down_exps: down,
-            down_scale: down_scale.then_some(scale),
+            in_scale: in_scale.then_some(iscale),
+            down_scale: down_scale.then_some(dscale),
             fused_gate_up: false,
             dst: if consumed { moe } else { y },
             ne: ne as u32,
@@ -694,16 +730,21 @@ mod tests {
             .to_string()
     }
 
-    /// The per-expert down scale is read with the band-local expert id while its table stays
-    /// whole on every rank, so every rank but rank 0 would scale by another expert's entry.
+    /// Both `in_scale` and `down_scale` tables split cleanly by expert band across `w` ranks.
     #[test]
-    #[ignore = "requires a Vulkan GPU"]
-    fn ep_refuses_an_unsharded_down_scale() {
-        let msg = lowering_error(&moe_graph(true, true));
-        assert!(
-            msg.contains("INFR_EXPERT_PARALLEL does not support an Op::MoeFfn with a per-expert"),
-            "{msg}"
-        );
+    fn ep_splits_in_scale_and_down_scale_by_band() {
+        let g = moe_graph(true, true, true);
+        let ep = lower_ep_graph(&g, 2, 4).expect("scale tables split across 2 ranks");
+        let Op::MoeFfn {
+            in_scale,
+            down_scale,
+            ..
+        } = ep.lowered.ops[0]
+        else {
+            unreachable!();
+        };
+        assert_eq!(ep.lowered.desc(in_scale.unwrap()).numel(), 2);
+        assert_eq!(ep.lowered.desc(down_scale.unwrap()).numel(), 2);
     }
 
     /// A MoeFfn that ends the graph has no later segment to hand its all-reduced output to; it is
@@ -711,7 +752,7 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn ep_refuses_a_trailing_moe() {
-        let msg = lowering_error(&moe_graph(false, false));
+        let msg = lowering_error(&moe_graph(false, false, false));
         assert!(
             msg.contains("INFR_EXPERT_PARALLEL needs every Op::MoeFfn output consumed"),
             "{msg}"
@@ -738,6 +779,7 @@ mod tests {
                 gate_exps: gate,
                 up_exps: gate,
                 down_exps: down,
+                in_scale: None,
                 down_scale: None,
                 fused_gate_up: false,
                 dst,

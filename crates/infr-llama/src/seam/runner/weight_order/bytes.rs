@@ -394,6 +394,78 @@ impl Uploader<'_> {
     }
 }
 
+/// Merged-tensor fallback name (`blk.{l}.attn_qkv_gate.scale`, etc.) for a split weight stem.
+fn merged_scale_name(c: &crate::Config, stem: &str) -> Option<String> {
+    let (layer, role) = stem.strip_prefix("blk.")?.split_once('.')?;
+    let merged = match role {
+        "attn_qkv" | "attn_gate" => "attn_qkv_gate",
+        "ssm_beta" | "ssm_alpha" => "ssm_beta_alpha",
+        "hc_attn_down" | "hc_attn_inject" if c.qwen4exp => "hc_attn_down_inject",
+        "hc_ffn_down" | "hc_ffn_inject" if c.qwen4exp => "hc_ffn_down_inject",
+        _ => return None,
+    };
+    Some(format!("blk.{layer}.{merged}.scale"))
+}
+
+/// Read the optional F32 `[1]` `.scale` tensor beside `weight_name` (`None` when absent, `1.0`,
+/// or a non-matmul/per-expert weight handled separately).
+pub fn read_scalar_weight_scale(
+    g: &infr_gguf::Gguf,
+    c: &crate::Config,
+    weight_name: &str,
+) -> AResult<Option<f32>> {
+    let Some(stem) = weight_name.strip_suffix(".weight") else {
+        return Ok(None);
+    };
+    if matches!(
+        stem,
+        "token_embd" | "per_layer_token_embd" | "position_embd"
+    ) || is_norm_weight(weight_name)
+        || stem.ends_with("_exps")
+    {
+        return Ok(None);
+    }
+    if c.dual_moe() && stem.ends_with(".ffn_gate_inp") {
+        return Ok(None);
+    }
+    let exact = format!("{stem}.scale");
+    let scale_name = if g.tensors().iter().any(|t| t.name == exact) {
+        Some(exact)
+    } else {
+        merged_scale_name(c, stem).filter(|cand| g.tensors().iter().any(|t| t.name == *cand))
+    };
+    let Some(scale_name) = scale_name else {
+        return Ok(None);
+    };
+    let t = g
+        .tensors()
+        .iter()
+        .find(|t| t.name == scale_name)
+        .expect("scale tensor matched");
+    if t.dtype != DType::F32 {
+        return Err(anyhow!(
+            "{scale_name}: weight scale must be F32, got {:?}",
+            t.dtype
+        ));
+    }
+    let numel: usize = t.shape.iter().product();
+    if numel != 1 {
+        return Err(anyhow!(
+            "{scale_name}: dense weight scale must hold 1 element, got shape {:?}",
+            t.shape
+        ));
+    }
+    let tb = g
+        .tensor_bytes_arc(&scale_name)
+        .map_err(|e| anyhow!("{e}"))?;
+    let vals = crate::dequant_block(DType::F32, &tb).map_err(|e| anyhow!("{e}"))?;
+    let s = vals[0];
+    if !s.is_finite() {
+        return Err(anyhow!("{scale_name}: weight scale {s} must be finite"));
+    }
+    Ok((s != 1.0).then_some(s))
+}
+
 /// Extract the block index from `blk.{l}.<rest>`.
 fn layer_index(name: &str) -> Option<usize> {
     name.strip_prefix("blk.")?.split_once('.')?.0.parse().ok()

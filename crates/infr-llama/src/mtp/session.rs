@@ -2,6 +2,20 @@
 
 use super::*;
 
+fn apply_mtp_weight_scales(
+    g: &mut infr_core::graph::Graph,
+    handles: &[TensorId],
+    scales: &[Option<f32>],
+) {
+    let map: std::collections::HashMap<TensorId, f32> = handles
+        .iter()
+        .copied()
+        .zip(scales.iter().copied())
+        .filter_map(|(id, s)| s.map(|v| (id, v)))
+        .collect();
+    crate::seam::apply_weight_scales(g, &map);
+}
+
 /// Cached device-side MTP head weights and KV buffers reusable across turns on the same backend.
 ///
 /// Owns only `'static` device buffers (no borrow of the backend), so a persistent caller such as
@@ -11,6 +25,7 @@ pub struct MtpHeadCache {
     own_embed: Option<Vec<f32>>,
     wbufs: Vec<Box<dyn Buffer>>,
     wspecs: Vec<(DType, usize)>,
+    wscales: Vec<Option<f32>>,
     k_cache: Box<dyn Buffer>,
     v_cache: Box<dyn Buffer>,
     max_ctx: usize,
@@ -29,7 +44,7 @@ impl MtpHeadCache {
         max_ctx: usize,
     ) -> Result<Self> {
         let own_embed = resolve_own_embed_table(g, head)?;
-        let (wbufs, wspecs) = upload_mtp_head_bufs(be, bind_weight, g, cfg, head)?;
+        let (wbufs, wspecs, wscales) = upload_mtp_head_bufs(be, bind_weight, g, cfg, head)?;
         let kvrow = cfg.n_kv * cfg.head_dim;
         let k_cache = be
             .alloc(max_ctx * kvrow * 2, BufferUsage::KvCache) // f16 KV — 2 bytes/elem
@@ -42,6 +57,7 @@ impl MtpHeadCache {
             own_embed,
             wbufs,
             wspecs,
+            wscales,
             k_cache,
             v_cache,
             max_ctx,
@@ -318,7 +334,7 @@ impl<'a> MtpHeadSession<'a> {
         let positions: Vec<i32> = (start_pos as i32..(start_pos + rows) as i32).collect();
 
         let t_build = std::time::Instant::now();
-        let (graph, h) = build_mtp_graph(
+        let (mut graph, h) = build_mtp_graph(
             &self.cfg,
             &store.wspecs,
             store.max_ctx,
@@ -327,6 +343,7 @@ impl<'a> MtpHeadSession<'a> {
             false,
             want_logits,
         );
+        apply_mtp_weight_scales(&mut graph, &h.weights, &store.wscales);
         let plan = self.be.compile(&graph).map_err(|e| anyhow!("{e}"))?;
         self.build_secs += t_build.elapsed().as_secs_f64();
 
@@ -441,8 +458,9 @@ impl<'a> MtpHeadSession<'a> {
         let positions = [pos as i32];
 
         let t_build = std::time::Instant::now();
-        let (graph, h) =
+        let (mut graph, h) =
             build_mtp_graph(&self.cfg, &store.wspecs, store.max_ctx, 1, pos, true, true);
+        apply_mtp_weight_scales(&mut graph, &h.weights, &store.wscales);
         let plan = self.be.compile(&graph).map_err(|e| anyhow!("{e}"))?;
         self.build_secs += t_build.elapsed().as_secs_f64();
 
@@ -591,7 +609,7 @@ impl<'a> MtpHeadSession<'a> {
         anyhow::ensure!(n_steps > 0, "MTP head draft_chain: n_steps must be > 0");
 
         let t_build = std::time::Instant::now();
-        let (graph, h) = build_mtp_draft_chain_graph(
+        let (mut graph, h) = build_mtp_draft_chain_graph(
             &self.cfg,
             &store.wspecs,
             store.embed_dtype,
@@ -599,6 +617,7 @@ impl<'a> MtpHeadSession<'a> {
             n_steps,
             n_past,
         );
+        apply_mtp_weight_scales(&mut graph, &h.weights, &store.wscales);
         let plan = self.be.compile(&graph).map_err(|e| anyhow!("{e}"))?;
         self.build_secs += t_build.elapsed().as_secs_f64();
 

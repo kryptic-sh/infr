@@ -715,6 +715,7 @@ fn router_ops() -> RouterOps {
         gate_exps: w_q4k,
         up_exps: w_q4k,
         down_exps: w_q4k,
+        in_scale: None,
         down_scale: None,
         fused_gate_up: false,
         dst: y,

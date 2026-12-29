@@ -72,6 +72,7 @@ fn moe_experts_with_empty_quantized_banks_add_nothing() {
         gate_exps: gate,
         up_exps: up,
         down_exps: down,
+        in_scale: None,
         down_scale: None,
         fused_gate_up: false,
         ungated: false,

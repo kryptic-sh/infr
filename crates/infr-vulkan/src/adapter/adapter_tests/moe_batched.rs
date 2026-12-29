@@ -88,6 +88,7 @@ fn moe_ffn_llama4_batched_matches_host() {
             gate_exps: gi,
             up_exps: ui,
             down_exps: di,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: false,
             dst: yi,
@@ -266,6 +267,7 @@ fn moe_ffn_batched_fused_scaled_matches_host() {
             gate_exps: gui,
             up_exps: gui, // fused: same handle, never read
             down_exps: di,
+            in_scale: None,
             down_scale: Some(dsi),
             fused_gate_up: true,
             dst: yi,
@@ -333,6 +335,140 @@ fn moe_ffn_batched_fused_scaled_matches_host() {
                 want[i]
             );
         }
+    }
+}
+
+/// Batched `MoeFfn` with BOTH per-expert `in_scale` and `down_scale` (exercises
+/// `moe_bucket_scatter_scaled_ids` + `moe_id_scale` on packed rows) matches host reference.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn moe_ffn_batched_in_scale_and_down_scale_matches_host() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let (ne, n_expert, n_used, nff, rows) = (256usize, 4usize, 2usize, 256usize, 16usize);
+    let f = |i: usize, s: f32| (i as f32 * s).sin() * 0.5;
+    let x: Vec<f32> = (0..rows * ne).map(|i| f(i, 0.11) + 0.05).collect();
+    let router: Vec<f32> = (0..n_expert * ne)
+        .map(|i| f(i, 0.037) + (i / ne) as f32 * 0.15)
+        .collect();
+    let gate: Vec<f32> = (0..n_expert * nff * ne).map(|i| f(i, 0.017)).collect();
+    let up: Vec<f32> = (0..n_expert * nff * ne).map(|i| f(i, 0.023)).collect();
+    let down: Vec<f32> = (0..n_expert * ne * nff).map(|i| f(i, 0.029)).collect();
+    let in_scale: Vec<f32> = (0..n_expert).map(|e| 1.4 - 0.2 * e as f32).collect();
+    let down_scale: Vec<f32> = (0..n_expert).map(|e| 0.7 + 0.15 * e as f32).collect();
+    let (rq, gq, uq, dq) = (q8_0(&router), q4k(&gate), q4k(&up), q8_0(&down));
+    let (rd, gd, ud, dd) = (deq_q8(&rq), deq_q4k(&gq), deq_q4k(&uq), deq_q8(&dq));
+    let dot = |w: &[f32], v: &[f32]| w.iter().zip(v).map(|(a, b)| a * b).sum::<f32>();
+    let silu = |z: f32| z / (1.0 + (-z).exp());
+    let mut want = vec![0f32; rows * ne];
+    for t in 0..rows {
+        let xt = deq_q8(&q8_0(&x[t * ne..(t + 1) * ne]));
+        let logits: Vec<f32> = (0..n_expert)
+            .map(|e| dot(&rd[e * ne..(e + 1) * ne], &x[t * ne..(t + 1) * ne]))
+            .collect();
+        let maxl = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        let mut probs: Vec<f32> = logits.iter().map(|&v| (v - maxl).exp()).collect();
+        let psum: f32 = probs.iter().sum();
+        probs.iter_mut().for_each(|p| *p /= psum);
+        let mut idx: Vec<usize> = (0..n_expert).collect();
+        idx.sort_by(|&a, &b| probs[b].partial_cmp(&probs[a]).unwrap());
+        idx.truncate(n_used);
+        let wsum: f32 = idx.iter().map(|&e| probs[e]).sum::<f32>().max(1e-20);
+        for &e in &idx {
+            let gs = e * nff * ne;
+            let ds = e * ne * nff;
+            let actv: Vec<f32> = (0..nff)
+                .map(|j| {
+                    let g = in_scale[e] * dot(&gd[gs + j * ne..gs + (j + 1) * ne], &xt);
+                    let u = in_scale[e] * dot(&ud[gs + j * ne..gs + (j + 1) * ne], &xt);
+                    silu(g) * u
+                })
+                .collect();
+            let actvq = deq_q8(&q8_0(&actv));
+            let w_e = probs[e] / wsum * down_scale[e];
+            for i in 0..ne {
+                want[t * ne + i] += w_e * dot(&dd[ds + i * nff..ds + (i + 1) * nff], &actvq);
+            }
+        }
+    }
+
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+    let ri = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+    let gi = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q4K));
+    let ui = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q4K));
+    let di = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+    let isi = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+    let dsi = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+    let yi = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x: xi,
+        router_x: xi,
+        router: ri,
+        gate_exps: gi,
+        up_exps: ui,
+        down_exps: di,
+        in_scale: Some(isi),
+        down_scale: Some(dsi),
+        fused_gate_up: false,
+        dst: yi,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: Activation::Silu,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+        ungated: false,
+        router_ne: 0,
+    });
+    let mk = |bytes: &[u8], usage| {
+        let b = be_.alloc(bytes.len(), usage).unwrap();
+        be_.upload(b.as_ref(), bytes).unwrap();
+        b
+    };
+    let xb = mk(bytemuck::cast_slice(&x), BufferUsage::Activations);
+    let rb = mk(&rq, BufferUsage::Weights);
+    let gb = mk(&gq, BufferUsage::Weights);
+    let ub = mk(&uq, BufferUsage::Weights);
+    let db = mk(&dq, BufferUsage::Weights);
+    let isb = mk(bytemuck::cast_slice(&in_scale), BufferUsage::Weights);
+    let dsb = mk(bytemuck::cast_slice(&down_scale), BufferUsage::Weights);
+    let yb = be_.alloc(rows * ne * 4, BufferUsage::Activations).unwrap();
+    let plan = be_.compile(&g).unwrap();
+    let mut bind = Bindings::new();
+    bind.bind(xi, xb.as_ref());
+    bind.bind(ri, rb.as_ref());
+    bind.bind(gi, gb.as_ref());
+    bind.bind(ui, ub.as_ref());
+    bind.bind(di, db.as_ref());
+    bind.bind(isi, isb.as_ref());
+    bind.bind(dsi, dsb.as_ref());
+    bind.bind(yi, yb.as_ref());
+    be_.execute(plan.as_ref(), &bind).unwrap();
+    let mut got = vec![0f32; rows * ne];
+    be_.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    for i in 0..rows * ne {
+        assert!(
+            (got[i] - want[i]).abs() < 2e-2,
+            "batched in_scale+down_scale mismatch at {i}: got {} want {}",
+            got[i],
+            want[i]
+        );
     }
 }
 
@@ -425,6 +561,7 @@ fn moe_ffn_batched_split_q5k_down_matches_host() {
             gate_exps: gi,
             up_exps: ui,
             down_exps: di,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: false,
             dst: yi,
@@ -571,6 +708,7 @@ fn moe_ffn_batched_split_q5k_gate_up_matches_host() {
             gate_exps: gi,
             up_exps: ui,
             down_exps: di,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: false,
             dst: yi,
@@ -711,6 +849,7 @@ fn moe_ffn_batched_fused_q5_1_down_matches_host() {
             gate_exps: gui,
             up_exps: gui, // fused: same handle, never read
             down_exps: di,
+            in_scale: None,
             down_scale: Some(dsi),
             fused_gate_up: true,
             dst: yi,
@@ -855,6 +994,7 @@ fn fused_down_parity_check(
             gate_exps: gui,
             up_exps: gui, // fused: same handle, never read
             down_exps: di,
+            in_scale: None,
             down_scale: Some(dsi),
             fused_gate_up: true,
             dst: yi,
@@ -1038,6 +1178,7 @@ fn moe_ffn_batched_split_q2_k_q3_k_scout_shape_matches_host() {
             gate_exps: gi,
             up_exps: ui,
             down_exps: di,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: false,
             dst: yi,

@@ -312,8 +312,7 @@ fn hunyuan_refuses_invalid_keys_variants_and_tensors() {
         "{err}"
     );
 
-    // Unapplied `.scale` on `ffn_down_exps` is ignored on `hunyuan-moe`, while `.scale` on
-    // `ffn_gate_shexp` is refused.
+    // `.scale` tensors on `ffn_down_exps` and `ffn_gate_shexp` parse cleanly.
     let mut with_exps_scale =
         hunyuan_fixture("hunyuan-moe", HUNYUAN_MOE_KEYS, Some(1e-5), &moe_names);
     with_exps_scale.tensors.push(TensorSpec::new(
@@ -321,8 +320,7 @@ fn hunyuan_refuses_invalid_keys_variants_and_tensors() {
         vec![1],
         Fill::Exact(vec![0.5]),
     ));
-    config_from_fixture("hy-moe-exps-scale", &with_exps_scale)
-        .expect("ffn_down_exps.scale is ignored by hunyuan-moe.cpp");
+    config_from_fixture("hy-moe-exps-scale", &with_exps_scale).expect("ffn_down_exps.scale parses");
 
     let mut with_sh_scale =
         hunyuan_fixture("hunyuan-moe", HUNYUAN_MOE_KEYS, Some(1e-5), &moe_names);
@@ -331,8 +329,7 @@ fn hunyuan_refuses_invalid_keys_variants_and_tensors() {
         vec![1],
         Fill::Exact(vec![0.5]),
     ));
-    let err = refusal(config_from_fixture("hy-moe-sh-scale", &with_sh_scale));
-    assert!(err.contains("blk.0.ffn_gate_shexp.scale"), "{err}");
+    config_from_fixture("hy-moe-sh-scale", &with_sh_scale).expect("ffn_gate_shexp.scale parses");
 }
 
 #[test]

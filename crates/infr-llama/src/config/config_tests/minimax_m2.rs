@@ -224,15 +224,14 @@ fn minimax_m2_refuses_missing_or_invalid_keys_and_tensors() {
         "{err}"
     );
 
-    // `.scale` on attn_q/attn_output/output is refused, while `.scale` on ffn_down_exps is ignored.
+    // `.scale` on ffn_down_exps and attn_q both parse cleanly.
     let mut with_exps_scale = minimax_m2_fixture(MINIMAX_M2_KEYS, Some(1e-6), &names);
     with_exps_scale.tensors.push(TensorSpec::new(
         "blk.0.ffn_down_exps.scale",
         vec![1],
         Fill::Exact(vec![0.5]),
     ));
-    config_from_fixture("mm2-exps-scale", &with_exps_scale)
-        .expect("ffn_down_exps.scale is ignored by minimax-m2.cpp");
+    config_from_fixture("mm2-exps-scale", &with_exps_scale).expect("ffn_down_exps.scale parses");
 
     let mut with_q_scale = minimax_m2_fixture(MINIMAX_M2_KEYS, Some(1e-6), &names);
     with_q_scale.tensors.push(TensorSpec::new(
@@ -240,6 +239,5 @@ fn minimax_m2_refuses_missing_or_invalid_keys_and_tensors() {
         vec![1],
         Fill::Exact(vec![0.5]),
     ));
-    let err = refusal(config_from_fixture("mm2-q-scale", &with_q_scale));
-    assert!(err.contains("blk.0.attn_q.scale"), "{err}");
+    config_from_fixture("mm2-q-scale", &with_q_scale).expect("attn_q.scale parses");
 }

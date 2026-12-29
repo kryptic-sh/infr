@@ -1025,6 +1025,46 @@ fn emit_mla_attention(
             pos: start_pos as u32,
         });
     }
+    // Scale `q_nope` before `Op::Mla` when `attn_k_b.scale` is non-1.0.
+    if let Some(&s) = cx.weight_scales.get(&mw.wk_b) {
+        let total_heads = (batch * nh) as u32;
+        if qk_rope == 0 {
+            g.push(Op::Scale {
+                x: mla_q,
+                dst: mla_q,
+                s,
+                n: total_heads * qk_nope,
+            });
+        } else {
+            let tmp = g.internal(super::f32_2d(batch * nh, qk_nope as usize));
+            g.push(Op::CopyStrided {
+                src: mla_q,
+                src_off: 0,
+                src_stride: q_head_dim,
+                dst: tmp,
+                dst_off: 0,
+                dst_stride: qk_nope,
+                rows: total_heads,
+                n: qk_nope,
+            });
+            g.push(Op::Scale {
+                x: tmp,
+                dst: tmp,
+                s,
+                n: total_heads * qk_nope,
+            });
+            g.push(Op::CopyStrided {
+                src: tmp,
+                src_off: 0,
+                src_stride: qk_nope,
+                dst: mla_q,
+                dst_off: 0,
+                dst_stride: q_head_dim,
+                rows: total_heads,
+                n: qk_nope,
+            });
+        }
+    }
     g.push(Op::Mla {
         q: mla_q,
         k_cache: k_cache[kv_src],
@@ -1051,6 +1091,14 @@ fn emit_mla_attention(
         key_bias: key_mask,
         sinks: mw.sinks,
     });
+    if let Some(&s) = cx.weight_scales.get(&mw.wv_b) {
+        g.push(Op::Scale {
+            x: attn,
+            dst: attn,
+            s,
+            n: (batch * nh) as u32 * v_hd,
+        });
+    }
     if let Some(wgate) = mw.wqkv_gate {
         let gate_dim = (nh as u32) * v_hd;
         let gate_buf = g.internal(super::f32_2d(batch, gate_dim as usize));

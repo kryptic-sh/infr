@@ -135,35 +135,38 @@ impl<'a> Recorder<'a> {
         bucket_wts: &dyn Buffer,
         inv_pos: &dyn Buffer,
         bucket_ids: &dyn Buffer,
+        dscale: Option<&dyn Buffer>,
         n_pairs: usize,
         n_used: usize,
     ) {
-        let k = self.be.kernel(
-            "moe_bucket_scatter_ids",
-            crate::kernels::moe_bucket_scatter_ids_spv(),
-            8,
-            8,
-        );
+        let (name, spv): (_, _) = match dscale {
+            Some(_) => (
+                "moe_bucket_scatter_scaled_ids",
+                crate::kernels::moe_bucket_scatter_scaled_ids_spv(),
+            ),
+            None => (
+                "moe_bucket_scatter_ids",
+                crate::kernels::moe_bucket_scatter_ids_spv(),
+            ),
+        };
+        let nb = if dscale.is_some() { 9 } else { 8 };
+        let k = self.be.kernel(name, spv, nb, 8);
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n_pairs as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n_used as u32).to_ne_bytes());
+        let mut bufs = vec![Self::vkb(tok_ids), Self::vkb(tok_wts), Self::vkb(offsets)];
+        if let Some(ds) = dscale {
+            bufs.push(Self::vkb(ds));
+        }
+        bufs.extend_from_slice(&[
+            Self::vkb(fill),
+            Self::vkb(bucket_rows),
+            Self::vkb(bucket_wts),
+            Self::vkb(inv_pos),
+            Self::vkb(bucket_ids),
+        ]);
         self.neutral();
-        self.dispatch_wide(
-            k,
-            &[
-                Self::vkb(tok_ids),
-                Self::vkb(tok_wts),
-                Self::vkb(offsets),
-                Self::vkb(fill),
-                Self::vkb(bucket_rows),
-                Self::vkb(bucket_wts),
-                Self::vkb(inv_pos),
-                Self::vkb(bucket_ids),
-            ],
-            5,
-            &push,
-            (n_pairs as u32).div_ceil(64),
-        );
+        self.dispatch_wide(k, &bufs, 5, &push, (n_pairs as u32).div_ceil(64));
     }
 
     /// [`Self::moe_scatter_reduce`] (or, with `residual` and its `dst_is_a`,

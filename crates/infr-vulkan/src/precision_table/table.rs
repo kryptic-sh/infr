@@ -2324,6 +2324,7 @@ pub static TABLE: &[Row] = &[
         stems: &[
             Stem::Prefix("moe_bucket_"),
             Stem::Exact("moe_ep_band_remap"),
+            Stem::Exact("moe_id_scale"),
             Stem::Exact("moe_shared_expert_add"),
         ],
         unit: Some(ComputeUnit::Scalar),

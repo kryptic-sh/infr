@@ -31,6 +31,7 @@ pub(super) fn collect_moe_ffn(
         n_ff_exp,
         act,
         ep_band,
+        in_scale,
         gate_exps_b,
         up_exps_b,
         ..
@@ -98,7 +99,7 @@ pub(super) fn collect_moe_ffn(
             b.add_op_local(op_idx, "moe_pgb_brows", n_pairs * 4);
             b.add_op_local(op_idx, "moe_pgb_bwts", n_pairs * 4);
             b.add_op_local(op_idx, "moe_pgb_ipos", n_pairs * 4);
-            if gate_exps_b.is_some() || up_exps_b.is_some() {
+            if in_scale.is_some() || gate_exps_b.is_some() || up_exps_b.is_some() {
                 b.add_op_local(op_idx, "moe_pgb_bids", n_pairs * 4);
             }
             b.add_op_local(op_idx, "moe_pgb_qa", npad * ne);
@@ -160,7 +161,7 @@ pub(super) fn collect_moe_ffn(
         b.add_op_local(op_idx, "moe_bucket_rows", n_pairs * 4);
         b.add_op_local(op_idx, "moe_bucket_wts", n_pairs * 4);
         b.add_op_local(op_idx, "moe_inv_pos", n_pairs * 4);
-        if gate_exps_b.is_some() || up_exps_b.is_some() {
+        if in_scale.is_some() || gate_exps_b.is_some() || up_exps_b.is_some() {
             b.add_op_local(op_idx, "moe_bucket_ids", n_pairs * 4);
         }
         b.add_op_local(op_idx, "moe_qa", npad * ne);

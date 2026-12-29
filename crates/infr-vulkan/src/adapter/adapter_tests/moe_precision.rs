@@ -104,6 +104,7 @@ fn router_exemption_in_int8_moe_phase() {
             gate_exps: gi,
             up_exps: ui,
             down_exps: di,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: false,
             dst: yi,

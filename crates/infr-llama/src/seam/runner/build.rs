@@ -11,6 +11,7 @@ use crate::seam::routing::{RouteAsk, RouteHandles};
 use infr_core::backend::{Backend, Buffer};
 use infr_core::graph::{Activation, Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
+use std::collections::HashMap;
 
 /// What one graph is built for.
 pub(super) struct BuildArgs {
@@ -389,6 +390,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         ix_q_gain,
         hadamard,
         exl3_signs,
+        weight_scales,
     } = declare_weights(&mut g, &cx, l_first..l_end);
     // `logits_rows == 0`: a HEADLESS graph — the chunked batched-prefill path,
     // whose per-chunk logits nothing ever consumes (the sampler reads the decode loop's own
@@ -510,6 +512,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         ix_q_gain,
         hadamard: &hadamard,
         shared_kv_tap,
+        weight_scales: &weight_scales,
     };
     let layer_taps_out =
         (!layer_taps.is_empty()).then(|| g.output(f32d(batch * layer_taps.len() * ne)));
@@ -581,6 +584,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         emit_lm_head(&mut g, &tail, &mut step_f32);
     #[cfg(feature = "mutations")]
     crate::mutation::drop_last_mla_key(c, &mut g, start_pos, &mut step_i32);
+    apply_weight_scales(&mut g, &weight_scales);
     (
         g,
         DecodeHandles {
@@ -618,6 +622,35 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             weight_bufs,
         },
     )
+}
+
+/// Insert an in-place `Op::Scale` immediately after every `Op::Linear` whose weight carries a
+/// non-1.0 `.scale` tensor. Applied as a post-pass so every dense projection shares one rule.
+pub fn apply_weight_scales(g: &mut Graph, weight_scales: &HashMap<TensorId, f32>) {
+    if weight_scales.is_empty() {
+        return;
+    }
+    let mut out = Vec::with_capacity(g.ops.len());
+    for op in std::mem::take(&mut g.ops) {
+        let scale_after = match op {
+            Op::Linear {
+                weight,
+                dst,
+                m,
+                out_f,
+                ..
+            } => weight_scales
+                .get(&weight)
+                .copied()
+                .map(|s| (dst, s, m * out_f)),
+            _ => None,
+        };
+        out.push(op);
+        if let Some((dst, s, n)) = scale_after {
+            out.push(Op::Scale { x: dst, dst, s, n });
+        }
+    }
+    g.ops = out;
 }
 
 /// The layers one graph holds, `l_first..l_end`, and whether it carries DeepSeek V4's widened

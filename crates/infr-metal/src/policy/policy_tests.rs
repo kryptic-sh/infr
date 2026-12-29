@@ -676,6 +676,7 @@ mod moe_routing {
             gate_exps: t,
             up_exps: t,
             down_exps: t,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: false,
             ungated: false,

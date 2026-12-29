@@ -49,8 +49,7 @@ pub(super) fn ernie4_5_moe_expert_ff(g: &Gguf, key: &str, n_layer: usize) -> Res
 /// expert's three when `cfg.shexp_ff > 0`, and an optional `exp_probs_b.bias`. The optional
 /// tensors are `output.weight` (else tied to the embedding), `attn_output.bias` (loaded and never
 /// applied by the reference, nor by infr) and `attn_q/k/v.bias` (all or none, which
-/// `qkv_projection_biases` has already enforced). `.scale` / `.input_scale` siblings are left to
-/// `refuse_unapplied_weight_scales`. The reference treats `ffn_gate_exps` as optional (an
+/// `qkv_projection_biases` has already enforced). The reference treats `ffn_gate_exps` as optional (an
 /// ungated expert FFN); infr has no ungated expert path, so it is required here. The missing
 /// tensor, or the unexpected one, is named in the error.
 pub(super) fn ernie4_5_moe_tensors(g: &Gguf, cfg: &Config) -> Result<()> {

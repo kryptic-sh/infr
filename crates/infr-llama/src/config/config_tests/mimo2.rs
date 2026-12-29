@@ -250,9 +250,9 @@ fn mimo2_refuses_missing_keys_heterogeneous_dims_and_bad_tensors() {
     ] {
         let mut m = base();
         m.tensors
-            .push(TensorSpec::new(scale, vec![8], Fill::Exact(vec![0.0; 8])));
-        let err = refusal(config_from_fixture("mimo2-scale", &m));
-        assert!(err.starts_with(scale), "{scale}: {err}");
+            .push(TensorSpec::new(scale, vec![1], Fill::Exact(vec![0.5])));
+        config_from_fixture("mimo2-scale", &m)
+            .unwrap_or_else(|e| panic!("{scale} should be accepted: {e}"));
     }
 
     let mut input_scale = base();

@@ -77,7 +77,6 @@ use super::super::qwen4exp::qwen4exp_checks;
 use super::super::qwen35::{check_recurrent_layers, qwen35_rope_sections};
 use super::super::refusals::{
     RopeReads, attn_output_biases, qkv_projection_biases, refuse_unapplied_rope,
-    refuse_unapplied_weight_scales,
 };
 use super::super::rope::RopeScaling;
 use super::super::seed_oss::seed_oss_checks;
@@ -987,7 +986,6 @@ impl Config {
         } else {
             ffn_act
         };
-        refuse_unapplied_weight_scales(g, &arch, gemma4_moe || diffusion_gemma)?;
         let attn_mask: Option<Vec<bool>> = if nemotron_h {
             Some(
                 nemotron_layers

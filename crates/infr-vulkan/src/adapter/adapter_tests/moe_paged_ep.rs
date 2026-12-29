@@ -117,6 +117,7 @@ fn promoting_every_paged_layer_drops_the_pager_and_restores_decode_replay() {
             gate_exps,
             up_exps,
             down_exps,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: false,
             dst,
@@ -568,6 +569,7 @@ fn ep_matches_single_device_synthetic() {
             gate_exps: gi,
             up_exps: ui,
             down_exps: di,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: false,
             dst: sub,
@@ -705,13 +707,11 @@ fn ep_matches_single_device_synthetic() {
 
 /// The dual dense ∥ MoE FFN's shape (gemma4 MoE): a dense branch written BEFORE the MoeFfn and
 /// summed with its output AFTER it. Expert parallelism cuts the graph right after each MoeFfn
-/// and runs each side as its own plan, so the dense branch would read back as zero scratch on
-/// the far side — a wrong sum with no error. A 1-device world reproduces the cut; the lowering
-/// must refuse the graph by name rather than run it. A graph whose MoE output alone crosses the
-/// cut still runs, and matches the plain single-device result.
+/// and carries cross-cut `Internal` tensors as persistent replicated per-rank buffers, so both
+/// `dense = true` and `dense = false` match the plain single-device result.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
-fn ep_refuses_scratch_live_across_the_moe_cut() {
+fn ep_carries_scratch_live_across_the_moe_cut() {
     let (ne, n_expert, n_used, nff, rows) = (32usize, 4usize, 2usize, 32usize, 2usize);
     let f = |i: usize, s: f32| (i as f32 * s).sin() * 0.5;
     let router: Vec<f32> = (0..n_expert * ne)
@@ -750,6 +750,7 @@ fn ep_refuses_scratch_live_across_the_moe_cut() {
             gate_exps: gi,
             up_exps: ui,
             down_exps: di,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: false,
             dst: moe_out,
@@ -846,26 +847,13 @@ fn ep_refuses_scratch_live_across_the_moe_cut() {
     .expect("1-device EP world");
 
     let (g, ids) = graph(true);
-    match run(&ep, Some(&ep), &g, ids) {
-        Err(e) => {
-            let msg = e.to_string();
-            assert!(
-                msg.contains("INFR_EXPERT_PARALLEL: op 2 (Add) reads scratch tensor"),
-                "{msg}"
-            );
-        }
-        Ok(got) => {
-            let want = run(&single, None, &g, ids).expect("single-device run");
-            let drift = got
-                .iter()
-                .zip(&want)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0f32, f32::max);
-            panic!(
-                "EP ran a graph whose dense branch crosses its MoE cut as scratch; max |EP - \
-                 single-device| = {drift}"
-            );
-        }
+    let got = run(&ep, Some(&ep), &g, ids).expect("EP carries cross-cut dense branch");
+    let want = run(&single, None, &g, ids).expect("single-device run");
+    for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+        assert!(
+            (a - b).abs() < 1e-5,
+            "EP dual cross-cut vs single at {i}: {a} vs {b}"
+        );
     }
 
     let (g, ids) = graph(false);
@@ -876,5 +864,149 @@ fn ep_refuses_scratch_live_across_the_moe_cut() {
             (a - b).abs() < 1e-5,
             "EP world=1 vs single at {i}: {a} vs {b}"
         );
+    }
+}
+
+/// Dual-FFN MoE (gemma4 MoE shape: dense branch across the MoE cut, fused `gate_up_exps`,
+/// per-expert `in_scale` + `down_scale`) with 2 EP ranks on one device against 1 rank, across
+/// both small-m (`rows = 2`) and batched (`rows = 16`).
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn ep_dual_ffn_with_scale_tables_2_ranks_on_one_device_matches_1_rank() {
+    let Some(devs) = crate::test_gpus() else {
+        return; // no Vulkan GPU — self-skip
+    };
+    let d0 = devs[0].index;
+    let (ne, n_expert, n_used, nff) = (32usize, 4usize, 2usize, 32usize);
+    let f = |i: usize, s: f32| (i as f32 * s).sin() * 0.5;
+    let router: Vec<f32> = (0..n_expert * ne)
+        .map(|i| f(i, 0.037) + (i / ne) as f32 * 0.15)
+        .collect();
+    let gate_up: Vec<f32> = (0..n_expert * 2 * nff * ne).map(|i| f(i, 0.017)).collect();
+    let down: Vec<f32> = (0..n_expert * ne * nff).map(|i| f(i, 0.029)).collect();
+    let in_scale: Vec<f32> = (0..n_expert).map(|e| 0.6 + 0.25 * e as f32).collect();
+    let down_scale: Vec<f32> = (0..n_expert).map(|e| 1.3 - 0.15 * e as f32).collect();
+    let (rq, guq, dq) = (q8_0(&router), q8_0(&gate_up), q8_0(&down));
+
+    let run_ep = |world_devs: &[usize], x: &[f32], rows: usize| -> Vec<f32> {
+        let ranks: Vec<VulkanBackend> = world_devs
+            .iter()
+            .map(|&idx| VulkanBackend::new_on(idx).expect("open Vulkan device"))
+            .collect();
+        let w = ranks.len();
+        let nl = n_expert / w;
+        let ep = crate::ep::ExpertParallelBackend::new(ranks, n_expert, false).expect("ep");
+        let mut g = Graph::new();
+        let xi = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let ri = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+        let gui = g.weight(TensorDesc::new(vec![n_expert, 2 * nff, ne], DType::Q8_0));
+        let di = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+        let isi = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+        let dsi = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+        let d_out = g.internal(TensorDesc::new(vec![rows, ne], DType::F32));
+        let moe_out = g.internal(TensorDesc::new(vec![rows, ne], DType::F32));
+        let yi = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+        g.push(Op::Scale {
+            x: xi,
+            dst: d_out,
+            s: 1.75,
+            n: (rows * ne) as u32,
+        });
+        g.push(Op::MoeFfn {
+            x: xi,
+            router_x: xi,
+            router: ri,
+            gate_exps: gui,
+            up_exps: gui,
+            down_exps: di,
+            in_scale: Some(isi),
+            down_scale: Some(dsi),
+            fused_gate_up: true,
+            dst: moe_out,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: n_used as u32,
+            n_ff_exp: nff as u32,
+            scale: 1.0,
+            act: Activation::Gelu,
+            gating: infr_core::graph::MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            router_b: None,
+            gate_exps_b: None,
+            up_exps_b: None,
+            down_exps_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+            ungated: false,
+            router_ne: 0,
+        });
+        g.push(Op::Add {
+            a: d_out,
+            b: moe_out,
+            dst: yi,
+            n: (rows * ne) as u32,
+        });
+
+        let upload_rep = |bytes: &[u8], usage| {
+            let b = ep.alloc(bytes.len(), usage).unwrap();
+            ep.upload(b.as_ref(), bytes).unwrap();
+            b
+        };
+        let upload_shard = |bytes: &[u8]| {
+            let stride = bytes.len() / n_expert;
+            let bufs: Vec<Box<dyn Buffer>> = (0..w)
+                .map(|r| {
+                    let s = &bytes[r * nl * stride..(r + 1) * nl * stride];
+                    let b = ep
+                        .rank(r)
+                        .alloc_uninit(s.len(), BufferUsage::Weights)
+                        .unwrap();
+                    ep.rank(r).upload(b.as_ref(), s).unwrap();
+                    b
+                })
+                .collect();
+            crate::ep::EpBuffer::shard(bufs)
+        };
+        let xb = upload_rep(bytemuck::cast_slice(x), BufferUsage::Activations);
+        let rb = upload_rep(&rq, BufferUsage::Weights);
+        let gub = upload_shard(&guq);
+        let db = upload_shard(&dq);
+        let isb = upload_shard(bytemuck::cast_slice(&in_scale));
+        let dsb = upload_shard(bytemuck::cast_slice(&down_scale));
+        let yb = ep.alloc(rows * ne * 4, BufferUsage::Activations).unwrap();
+
+        let plan = ep.compile(&g).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(xi, xb.as_ref());
+        bind.bind(ri, rb.as_ref());
+        bind.bind(gui, gub.as_ref());
+        bind.bind(di, db.as_ref());
+        bind.bind(isi, isb.as_ref());
+        bind.bind(dsi, dsb.as_ref());
+        bind.bind(yi, yb.as_ref());
+        ep.execute(plan.as_ref(), &bind).unwrap();
+        let mut y = vec![0f32; rows * ne];
+        ep.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut y))
+            .unwrap();
+        y
+    };
+
+    for rows in [2usize, 16] {
+        let x: Vec<f32> = (0..rows * ne).map(|i| f(i, 0.11) + 0.05).collect();
+        let got1 = run_ep(&[d0], &x, rows);
+        let got2 = run_ep(&[d0, d0], &x, rows);
+        for i in 0..rows * ne {
+            assert!(
+                (got2[i] - got1[i]).abs() < 3e-3,
+                "ep dual-FFN+scales rows={rows} idx {i}: 2-rank {} vs 1-rank {}",
+                got2[i],
+                got1[i]
+            );
+        }
     }
 }

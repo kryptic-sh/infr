@@ -44,6 +44,7 @@ pub(super) fn pad_neg_inf_logits(
         row[out_vocab..].fill(f32::NEG_INFINITY);
     }
 }
+pub use build::apply_weight_scales;
 pub use drafter::{
     DflashCpuSession, DflashDraftOutput, DflashSession, Eagle3CpuSession, Eagle3Session,
     Eagle3StepOutput, Gemma4AssistantCpuSession, Gemma4AssistantSession, Gemma4AssistantStepOutput,
@@ -69,6 +70,7 @@ use text_diffusion::{TextDiffusionCtx, text_diffusion_forward};
 use verify::{VerifyCtx, verify_forward};
 #[cfg(test)]
 use weight_order::permute_neox_rows;
+pub use weight_order::read_scalar_weight_scale;
 pub use weight_order::{is_norm_weight, widen_to_f32_bytes};
 
 mod attention;
@@ -147,9 +149,12 @@ pub(super) fn fuse_gu_decision_of(
 ) -> bool {
     combined_gu
         && !c.gemma3n
-        && !tensors
-            .iter()
-            .any(|t| t.name.ends_with(".ffn_gate.bias") || t.name.ends_with(".ffn_up.bias"))
+        && !tensors.iter().any(|t| {
+            t.name.ends_with(".ffn_gate.bias")
+                || t.name.ends_with(".ffn_up.bias")
+                || t.name.ends_with(".ffn_gate.scale")
+                || t.name.ends_with(".ffn_up.scale")
+        })
         && (0..c.n_layer).all(|l| {
             let probe = if c.kokoro { 0 } else { l };
             let dt = |s: &str| {
@@ -179,6 +184,9 @@ pub(super) fn shexp_wgu_decision_of(
     let moe_layers = || (0..c.n_layer).filter(|&l| c.is_moe_layer(l));
     combined_gu
         && c.shexp_ff > 0
+        && !tensors.iter().any(|t| {
+            t.name.ends_with(".ffn_gate_shexp.scale") || t.name.ends_with(".ffn_up_shexp.scale")
+        })
         && moe_layers().next().is_some()
         && moe_layers().all(|l| {
             let dt = |s: &str| {
@@ -211,6 +219,11 @@ pub(super) fn fuse_qkv_decision_of(
         && !c.eagle3
         && !c.gemma4_assistant
         && ec.kernels.qkv_fuse
+        && !tensors.iter().any(|t| {
+            t.name.ends_with(".attn_q.scale")
+                || t.name.ends_with(".attn_k.scale")
+                || t.name.ends_with(".attn_v.scale")
+        })
         && (0..c.n_layer).all(|l| {
             let probe = if c.kokoro { 0 } else { l };
             let dt = |s: &str| {
@@ -1133,6 +1146,7 @@ struct MixerCtx<'a> {
     ln_zero: Option<TensorId>,
     pub(super) attn_strided_ok: bool,
     pub(super) attn_bias_ok: bool,
+    pub(super) weight_scales: &'a std::collections::HashMap<TensorId, f32>,
 }
 
 /// How a generation that ended on an EMPTY constrained step ended, as `(natural_stop,

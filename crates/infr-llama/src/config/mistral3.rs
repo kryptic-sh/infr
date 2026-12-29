@@ -35,8 +35,7 @@ impl ArchCtx<'_> {
 }
 
 /// The per-layer weights infr loads for a `mistral3` layer. The q/k/v and attention-output biases
-/// are held to all or none by `qkv_projection_biases` and `attn_output_biases`, and the `.scale`
-/// weights by `refuse_unapplied_weight_scales`.
+/// are held to all or none by `qkv_projection_biases` and `attn_output_biases`.
 const LAYER_TENSORS: [&str; 13] = [
     "attn_norm.weight",
     "attn_q.weight",

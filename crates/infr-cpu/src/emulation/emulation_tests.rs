@@ -385,6 +385,7 @@ fn run_moe(
         gate_exps: gui,
         up_exps: if split { ui } else { gui },
         down_exps: di,
+        in_scale: None,
         down_scale: None,
         fused_gate_up: !split,
         ungated: false,

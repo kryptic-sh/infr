@@ -305,7 +305,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Models and formats
 
-- [Apply per-tensor `.scale` weights instead of refusing the file](apply-weight-scale-tensors.md)
 - [What `Op::AttnTemp` and the MLA magnitude left](attention-temperature-mla-left.md)
 - [BitNet's `TL2` shares type id 42 with `Q2_0`](bitnet-tl2-type-id.md)
 - [BitNet paths no real model has run](bitnet-untested-paths.md)

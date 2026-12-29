@@ -581,6 +581,7 @@ fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: 
         gate_exps: exps,
         up_exps: exps,
         down_exps: exps,
+        in_scale: None,
         down_scale: down_scale.then_some(scale),
         dst,
         ne: 256,

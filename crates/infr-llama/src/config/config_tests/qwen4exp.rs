@@ -990,7 +990,7 @@ fn qwen4exp_allows_omitted_ple_and_refuses_unknown_layouts_and_tensors() {
         refusal(config_from_fixture("q4-mixed-exps", &bad)).contains("cannot appear beside split")
     );
 
-    // Unapplied projection bias & unapplied `.scale`.
+    // Unapplied projection bias is refused; `.scale` parses.
     let mut bad = qwen4exp_full_shape_split(DType::F32);
     bad.tensors.push(TensorSpec::new(
         "blk.3.attn_q.bias",
@@ -999,13 +999,13 @@ fn qwen4exp_allows_omitted_ple_and_refuses_unknown_layouts_and_tensors() {
     ));
     assert!(refusal(config_from_fixture("q4-qbias", &bad)).contains("attn_q.bias"));
 
-    let mut bad = qwen4exp_full_shape_split(DType::F32);
-    bad.tensors.push(TensorSpec::new(
+    let mut scaled = qwen4exp_full_shape_split(DType::F32);
+    scaled.tensors.push(TensorSpec::new(
         "blk.0.hc_attn_down.scale",
         vec![1],
         Fill::Exact(vec![1.0]),
     ));
-    assert!(refusal(config_from_fixture("q4-scale", &bad)).contains(".scale"));
+    config_from_fixture("q4-scale", &scaled).expect("hc_attn_down.scale parses");
 }
 
 #[test]

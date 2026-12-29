@@ -169,6 +169,7 @@ fn apply_dense_out(
     let mut cur = x_in;
     let mut cur_dim = pooled.len();
     let mut weight_binds = Vec::new();
+    let mut weight_scales = std::collections::HashMap::new();
 
     let stages = [
         (build.layout.dense_2, c.dense_2_feat_out),
@@ -181,6 +182,9 @@ fn apply_dense_out(
         };
         let (dt, numel) = build.wspecs[slot];
         let w = g.weight(TensorDesc::new(vec![numel], dt));
+        if let Some(&s) = build.layout.weight_scales.get(&slot) {
+            weight_scales.insert(w, s);
+        }
         let dst = if idx == last_stage {
             g.output(f32d(out_dim))
         } else {
@@ -199,6 +203,7 @@ fn apply_dense_out(
         cur = dst;
         cur_dim = out_dim;
     }
+    super::build::apply_weight_scales(&mut g, &weight_scales);
 
     let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;
     let in_buf = be

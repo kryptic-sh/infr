@@ -433,6 +433,7 @@ fn moe_ffn_add_case(m: usize, router_dt: DType, dst_is_a: bool, in_place: bool) 
         gate_exps,
         up_exps: gate_exps,
         down_exps,
+        in_scale: None,
         down_scale: None,
         fused_gate_up: true,
         ungated: false,

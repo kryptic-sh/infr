@@ -143,6 +143,7 @@ pub(super) fn small_m_ffn(
         down_exps,
         dst,
         residual,
+        in_scale: _,
         down_scale,
         fused_gate_up,
         ungated,
@@ -516,6 +517,7 @@ fn small_m_gate_up(
         aliases,
         gate_exps,
         up_exps,
+        in_scale,
         ungated,
         weight_before,
         act,
@@ -605,6 +607,9 @@ fn small_m_gate_up(
                 rows,
             );
         }
+        if let Some(ins) = in_scale {
+            rec.moe_id_scale(ubuf.get(pool), r(ins)?, ids.get(pool), n_slots, nff);
+        }
         if weight_before {
             rec.moe_weight_scale(ubuf.get(pool), wts.get(pool), n_slots, nff);
         }
@@ -666,6 +671,9 @@ fn small_m_gate_up(
                 2 * nff,
                 rows,
             );
+        }
+        if let Some(ins) = in_scale {
+            rec.moe_id_scale(gubuf.get(pool), r(ins)?, ids.get(pool), n_slots, 2 * nff);
         }
         // llama4 weight-before-FFN: fold the fused gate|up GEMV output's per-slot routing
         // weight (`wts`, one weight per (token,slot) = one row of `gubuf`) into the SiLU
@@ -851,6 +859,11 @@ fn small_m_gate_up(
                 nff,
                 rows,
             );
+        }
+        if let Some(ins) = in_scale {
+            let insb = r(ins)?;
+            rec.moe_id_scale(gbuf.get(pool), insb, ids.get(pool), n_slots, nff);
+            rec.moe_id_scale(ubuf.get(pool), insb, ids.get(pool), n_slots, nff);
         }
         // The SiLU weight_before path folds the per-slot routing weight into the activation
         // dispatch; a non-Silu weight_before keeps the standalone pre-pass.

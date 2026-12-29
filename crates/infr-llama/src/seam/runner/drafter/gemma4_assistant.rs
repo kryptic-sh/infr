@@ -129,7 +129,7 @@ impl Gemma4AssistantSession {
             bias: None,
         });
         self.core.run(
-            &g,
+            &mut g,
             &dec,
             Some((&ks, &vs)),
             None,
@@ -399,7 +399,7 @@ impl Gemma4AssistantSession {
         let mut logits = vec![0.0f32; batch * self.core.c.vocab];
         let mut h_next = vec![0.0f32; batch * backbone];
         self.core.run(
-            &g,
+            &mut g,
             &dec,
             Some((&ks, &vs)),
             rf_id,

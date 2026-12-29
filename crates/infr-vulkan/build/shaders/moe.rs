@@ -1384,10 +1384,17 @@ pub(super) const BUCKET: &[Entry] = &[
         "moe_bucket_scatter_ids",
         &["-DBUCKET_IDS"],
     ),
+    (
+        "moe_bucket_scatter",
+        "moe_bucket_scatter_scaled_ids",
+        &["-DDSCALE", "-DBUCKET_IDS"],
+    ),
     ("add_scaled_id", "add_scaled_id", &[]),
     // llama4 weight-before-FFN: in-place per-row scale of gate/up outputs by the routing
     // weight (see Op::MoeFfn's `weight_before`).
     ("moe_weight_scale", "moe_weight_scale", &[]),
+    // Per-expert input-side weight scale (`Op::MoeFfn::in_scale`): `y[row, i] *= scale[ids[row]]`.
+    ("moe_id_scale", "moe_id_scale", &[]),
     // Expert-parallel (multi-GPU EP) band remap: rewrite router-selected GLOBAL expert ids into
     // this rank's LOCAL expert-shard indices (out-of-band → id 0, weight 0). See Op::MoeFfn's
     // `ep_band`.

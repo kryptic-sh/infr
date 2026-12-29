@@ -154,6 +154,7 @@ fn run_moe_graph(
         gate_exps: gi,
         up_exps: ui,
         down_exps: di,
+        in_scale: None,
         down_scale: None,
         fused_gate_up: false,
         dst: yi,

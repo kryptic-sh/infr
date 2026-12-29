@@ -419,6 +419,7 @@ impl Fixture {
             gate_exps: gate,
             up_exps: up,
             down_exps: down,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: f.fused,
             ungated: false,

@@ -372,6 +372,8 @@ fn emit_moe(
         fused_gate_up,
         ungated,
         down_exps,
+        in_scale,
+        down_scale,
         latent_down,
         latent_norm,
         latent_up,
@@ -428,6 +430,17 @@ fn emit_moe(
     } else {
         hn
     };
+    let router_x = if let Some(&s) = cx.weight_scales.get(&router) {
+        g.push(Op::Scale {
+            x: router_x,
+            dst: f.router_tmp,
+            s,
+            n: (batch * ne) as u32,
+        });
+        f.router_tmp
+    } else {
+        router_x
+    };
     // The teacher-forced harness (`RouteTap`): read the router's own selection
     // back and, on a forced run, take the reference's in its place. A selection
     // that is supplied leaves the bias and the groups nothing to rank, which is
@@ -470,7 +483,8 @@ fn emit_moe(
         gate_exps,
         up_exps,
         down_exps,
-        down_scale: None,
+        in_scale,
+        down_scale,
         fused_gate_up,
         ungated,
         router_ne: if latent_down.is_some() { ne as u32 } else { 0 },
@@ -695,6 +709,7 @@ fn emit_diffusion_moe(
         gate_up_exps,
         down_exps,
         down_scale,
+        in_scale,
         m_post_norm,
     } = lw.ffn
     else {
@@ -811,6 +826,7 @@ fn emit_diffusion_moe(
         gate_exps: gate_up_exps,
         up_exps: gate_up_exps, // fused: same handle as gate_exps, never read
         down_exps,
+        in_scale,
         down_scale: Some(down_scale),
         fused_gate_up: true,
         ungated: false,

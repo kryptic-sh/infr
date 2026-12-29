@@ -19,6 +19,7 @@ impl CpuBackend {
         act: Activation,
         swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
         weight_before: bool,
+        in_scale: &Option<std::sync::Arc<Vec<f32>>>,
         biases: &ExpertBiases,
     ) -> Result<(ActsKind, PairActs)> {
         let &FfnStage {
@@ -53,7 +54,10 @@ impl CpuBackend {
             // llama4 weight-before-FFN: scale gate & up by the pair's routing weight
             // BEFORE the activation. Exact (`gate`/`up` are linear, so `gate(w·x) =
             // w·gate(x)`): `silu(w·gate)·(w·up)` == applying `w` to the FFN input.
-            let wp = if weight_before { pair_w[p] } else { 1.0 };
+            // `in_scale` is the per-expert input-side weight scale (`[n_expert]`), applied
+            // before activation, clamp, and biases.
+            let in_s = in_scale.as_deref().map_or(1.0, |s| s[buckets[b].0]);
+            let wp = in_s * if weight_before { pair_w[p] } else { 1.0 };
             let mut row = vec![0f32; nffx];
             if ungated {
                 let ut = &gu_all[gu_off[b]..gu_off[b] + nffx * count];

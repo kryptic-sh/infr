@@ -1678,6 +1678,10 @@ pub enum Op {
         /// before the routing weight. `None` = no bias. Not combined with `down_scale`, whose
         /// order against it nothing defines.
         down_exps_b: Option<TensorId>,
+        /// Per-expert scale on the selected expert's gate/up inputs (applied to the gate and up
+        /// projection outputs before activation/clamping; `[n_expert]`, one f32 per expert).
+        /// `None` = no input-side scale.
+        in_scale: Option<TensorId>,
         /// Per-expert scale on the selected expert's DOWN-projection output BEFORE the weighted
         /// sum (diffusion-gemma `ffn_down_exps.scale[n_expert]`, one f32 per expert). `None` = no
         /// scale (qwen3moe).
@@ -2566,6 +2570,7 @@ impl Op {
                 gate_exps,
                 up_exps,
                 down_exps,
+                in_scale,
                 down_scale,
                 ungated,
                 exp_probs_b,
@@ -2585,6 +2590,9 @@ impl Op {
                 }
                 on_read(up_exps);
                 on_read(down_exps);
+                if let Some(t) = in_scale {
+                    on_read(t);
+                }
                 if let Some(t) = down_scale {
                     on_read(t);
                 }
@@ -3258,6 +3266,7 @@ impl Op {
                 gate_exps,
                 up_exps,
                 down_exps,
+                in_scale,
                 down_scale,
                 exp_probs_b,
                 expert_ids,
@@ -3274,6 +3283,7 @@ impl Op {
                 r(gate_exps);
                 r(up_exps);
                 r(down_exps);
+                r_opt(in_scale);
                 r_opt(down_scale);
                 r_opt(exp_probs_b);
                 r_opt(expert_ids);

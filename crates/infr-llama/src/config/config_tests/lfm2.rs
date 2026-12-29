@@ -405,12 +405,7 @@ fn lfm2_refuses_invalid_hparams_and_tensors() {
             Fill::Exact(vec![1.0]),
         )],
     );
-    assert!(
-        config_from_fixture("lfm2-scale", &with_scale)
-            .expect_err("unapplied scale must fail")
-            .to_string()
-            .contains(".scale")
-    );
+    config_from_fixture("lfm2-scale", &with_scale).expect("attn_q.scale parses");
 
     let with_input_scale = lfm2_fixture(
         Meta::U32Arr(vec![0, 2, 0, 2]),

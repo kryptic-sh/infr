@@ -1,6 +1,7 @@
 //! Per-layer weight handles, and the uploaded weights they index ([`SeamWeights`]).
 use infr_core::backend::Buffer;
 use infr_core::tensor::{DType, TensorId};
+use std::collections::HashMap;
 
 pub(super) use super::recurrent_ckpt::{
     MtpDeltaCkpt, delta_snapshot_len, invalidate_delta, restore_delta, snapshot_delta,
@@ -59,6 +60,10 @@ pub(super) enum FfnW {
         /// `up_exps` and `Op::MoeFfn::ungated` is true (`nemotron_h_moe`).
         ungated: bool,
         down_exps: TensorId,
+        /// Per-expert input-side `.scale` `[n_expert]` (`Op::MoeFfn::in_scale`), when non-1.0.
+        in_scale: Option<TensorId>,
+        /// Per-expert output-side `.scale` `[n_expert]` (`Op::MoeFfn::down_scale`), when non-1.0.
+        down_scale: Option<TensorId>,
         /// Optional latent MoE projections (`nemotron_h_moe`, `kimi-k3`):
         /// `ffn_latent_down` / `ffn_routed_down` `[ne, moe_ne]`, optional `ffn_routed_norm`
         /// `[moe_ne]`, and `ffn_latent_up` / `ffn_routed_up` `[moe_ne, ne]`.
@@ -116,6 +121,8 @@ pub(super) enum FfnW {
         down_exps: TensorId,
         /// `ffn_down_exps.scale` `[n_expert]`: per-expert scale on the down-projection output.
         down_scale: TensorId,
+        /// Optional `ffn_gate_up_exps.scale` `[n_expert]` when non-1.0.
+        in_scale: Option<TensorId>,
         /// `post_ffw_norm_2`: MoE branch output norm (before summing with the dense branch).
         m_post_norm: TensorId,
     },
@@ -583,6 +590,12 @@ pub struct WeightLayout {
     pub(super) dense_2: Option<usize>,
     /// `gemma-embedding`: weight-list slot of optional `dense_3.weight`.
     pub(super) dense_3: Option<usize>,
+    /// Scalar `.scale` tensors (`weight_slot -> s` for `s != 1.0`).
+    pub(super) weight_scales: HashMap<usize, f32>,
+    /// Per-layer: whether `Op::MoeFfn::in_scale` was uploaded.
+    pub(super) layer_has_in_scale: Vec<bool>,
+    /// Per-layer: whether `Op::MoeFfn::down_scale` was uploaded (non-dual-MoE `ffn_down_exps.scale`).
+    pub(super) layer_has_down_scale: Vec<bool>,
 }
 
 /// The upload-once half of a [`SeamKv`]: weight buffers + their declared (dtype, numel) specs and

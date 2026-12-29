@@ -198,6 +198,7 @@ fn run(ne: usize, nff: usize, fused: bool) {
             gate_exps: gi,
             up_exps: ui,
             down_exps: di,
+            in_scale: None,
             down_scale: None,
             fused_gate_up: fused,
             dst: yi,

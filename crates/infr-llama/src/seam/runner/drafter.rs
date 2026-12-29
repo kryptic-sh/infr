@@ -329,13 +329,14 @@ impl DrafterCore {
 
     pub(super) fn run(
         &self,
-        g: &Graph,
+        g: &mut Graph,
         dec: &Declared,
         kv_io: Option<(&[TensorId], &[TensorId])>,
         rf: Option<TensorId>,
         inputs: &[(TensorId, &[u8])],
         outputs: &mut [(TensorId, &mut [u8])],
     ) -> AResult<()> {
+        super::build::apply_weight_scales(g, &dec.weight_scales);
         let mut in_bufs = Vec::with_capacity(inputs.len());
         for &(id, bytes) in inputs {
             let buf = self.be.alloc(bytes.len().max(1), BufferUsage::Staging)?;

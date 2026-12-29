@@ -1051,6 +1051,7 @@ fn squared_relu_moe_graph() -> (Graph, TensorId) {
         gate_exps,
         up_exps,
         down_exps,
+        in_scale: None,
         down_scale: None,
         fused_gate_up: false,
         dst,

@@ -14,13 +14,20 @@ pub fn expert_parallel_devices(ec: &EngineConfig) -> Option<&[usize]> {
     ec.multi.expert_parallel.as_deref()
 }
 
+fn is_expert_scale_bank(name: &str) -> bool {
+    name.ends_with("ffn_gate_exps.scale")
+        || name.ends_with("ffn_up_exps.scale")
+        || name.ends_with("ffn_down_exps.scale")
+        || name.ends_with("ffn_gate_up_exps.scale")
+}
+
 /// A device-aware [`BindWeight`] for Expert Parallelism: the stacked expert banks
-/// (`ffn_{gate,up,down}_exps`) are split by EXPERT — rank `r` of `world` gets the contiguous band
-/// `[r·E/W, (r+1)·E/W)` (each per-expert slice is `nbytes/n_expert`, block-aligned, so a whole-band
-/// cut never splits a quant block) and uploads ONLY that band; every other weight (router,
-/// attention, norms, embeddings, the LM head) is REPLICATED to every rank. Each slice/replica is
-/// padded to u32 alignment and uploaded to its rank's device, returned as an
-/// `infr_vulkan::EpBuffer`.
+/// (`ffn_{gate,up,down}_exps`) and their per-expert `.scale` tables are split by EXPERT — rank
+/// `r` of `world` gets the contiguous band `[r·E/W, (r+1)·E/W)` (each per-expert slice is
+/// `nbytes/n_expert`, block-aligned, so a whole-band cut never splits a quant block) and uploads
+/// ONLY that band; every other weight (router, attention, norms, embeddings, the LM head) is
+/// REPLICATED to every rank. Each slice/replica is padded to u32 alignment and uploaded to its
+/// rank's device, returned as an `infr_vulkan::EpBuffer`.
 fn expert_parallel_binder<'a>(
     ep: &'a infr_vulkan::ExpertParallelBackend,
     g: &'a Gguf,
@@ -29,7 +36,7 @@ fn expert_parallel_binder<'a>(
     let world = ep.world();
     let n_expert = cfg.moe.as_ref().map_or(0, |m| m.n_expert).max(1);
     Box::new(move |name: &str, tb: WBytes, dt: DType, numel: usize| {
-        if is_expert_bank(name) {
+        if is_expert_bank(name) || is_expert_scale_bank(name) {
             // Split the bank by expert. The stacked bank is `n_expert` contiguous per-expert slices
             // (the arena kernels index `arena + expert·stride`), so band `[r·nl, (r+1)·nl)` is a
             // contiguous byte range and its per-expert element cap is `numel/n_expert`.
@@ -132,15 +139,6 @@ pub fn expert_parallel_guard(cfg: &Config) -> AResult<&crate::MoeConfig> {
     if cfg.diffusion_gemma {
         return Err(anyhow!(
             "INFR_EXPERT_PARALLEL does not support diffusion-gemma"
-        ));
-    }
-    // The dual dense ∥ MoE FFN (gemma4 26B-A4B): its dense branch is computed before the MoE op
-    // and summed after it, across the cut EP makes there, and its per-expert down scale is
-    // indexed by the band-local expert id. Neither is carried by the EP lowering.
-    if cfg.dual_moe() {
-        return Err(anyhow!(
-            "INFR_EXPERT_PARALLEL does not support gemma4 MoE (the dual dense + MoE FFN with a \
-             per-expert down scale) — run it on one device"
         ));
     }
     Ok(moe)

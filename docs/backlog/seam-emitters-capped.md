@@ -12,11 +12,6 @@ implemented:
   (`LLAMA_SWA_TYPE_CHUNKED`) and a position-dependent temperature on the NoPE
   layers; the mask needs a new attention-mask kind in the CPU, Vulkan and Metal
   kernels. Implementing both lifts the cap (the closed caps/refusals plan, S6).
-- **A `.scale` tensor the reference applies and infr does not is refused at
-  load** (`applied_weight_scales`, one row per llama.cpp builder; scales the
-  builder ignores load as before). This is the NVFP4 / ModelOpt case. Applying
-  the scales would lift the refusal. The diffusion-gemma row copies gemma4's:
-  the checkout has no builder for it.
 - A qwen35 file whose `attention.recurrent_layers` is not the periodic layout is
   refused; no converter writes one.
 

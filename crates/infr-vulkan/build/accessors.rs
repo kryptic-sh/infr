@@ -246,10 +246,14 @@ const ACCESSORS: &[Accessor] = &[
     profiled("moe_bucket_scatter_scaled"),
     // `moe_bucket_scatter` also writing each packed row's expert (`-DBUCKET_IDS`).
     profiled("moe_bucket_scatter_ids"),
+    // `moe_bucket_scatter` with both `-DDSCALE` and `-DBUCKET_IDS`.
+    profiled("moe_bucket_scatter_scaled_ids"),
     // SPIR-V for the indexed axpy (`acc += wts[slot]*x`).
     profiled("add_scaled_id"),
     // SPIR-V for llama4's weight-before-FFN in-place per-row scale (`Op::MoeFfn`'s `weight_before`).
     profiled("moe_weight_scale"),
+    // SPIR-V for per-expert input-side scale (`Op::MoeFfn::in_scale`).
+    profiled("moe_id_scale"),
     // SPIR-V for the split-K reduce (sum the partials planes).
     profiled("splitk_reduce"),
     profiled("splitk_reduce_srow"),

@@ -130,6 +130,7 @@ pub(super) fn check_moe_fields(_be_: &VulkanBackend, graph: &Graph) -> Result<()
                 gate_exps_b,
                 up_exps_b,
                 down_exps_b,
+                in_scale,
                 down_scale,
                 weight_before,
                 swiglu_clamp,
@@ -155,6 +156,9 @@ pub(super) fn check_moe_fields(_be_: &VulkanBackend, graph: &Graph) -> Result<()
                     return Err(at("swiglu_clamp applies to gated activations only".into()));
                 }
                 check_swiglu_clamp(swiglu_clamp, act, &format!("op {i} ({})", op.kind()))?;
+                let scale_len = ep_band.map_or(n_expert as usize, |(_, nl)| nl as usize);
+                check_bias(graph, in_scale, "in_scale", scale_len)?;
+                check_bias(graph, down_scale, "down_scale", scale_len)?;
                 let Some(fields) = GatedFields::of(op) else {
                     continue;
                 };

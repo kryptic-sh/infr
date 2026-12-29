@@ -146,6 +146,5 @@ fn plamo2_refuses_bad_hparams_and_unexpected_or_missing_tensors() {
         vec![1],
         Fill::Exact(vec![0.5]),
     ));
-    let err = refusal(config_from_fixture("plamo2-ssm-x-scale", &extra_scale));
-    assert!(err.contains("blk.0.ssm_x.scale"), "{err}");
+    config_from_fixture("plamo2-ssm-x-scale", &extra_scale).expect("ssm_x.scale parses");
 }

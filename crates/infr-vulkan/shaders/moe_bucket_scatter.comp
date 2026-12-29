@@ -6,10 +6,8 @@
 // DSCALE (diffusion-gemma's per-expert `ffn_down_exps.scale`): bakes dscale[e] into bucket_wts
 // here, where `e` is already in hand — moe_scatter_reduce then needs no changes at all.
 // BUCKET_IDS: also writes each packed row's expert into `bucket_ids`, for the activation that
-// adds per-expert biases to the packed rows. Not combined with DSCALE.
-#if defined(BUCKET_IDS) && defined(DSCALE)
-#error "BUCKET_IDS and DSCALE are not combined"
-#endif
+// adds per-expert biases or applies `in_scale` to the packed rows. Combined with DSCALE when both
+// `in_scale` and `down_scale` are present.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC { uint n_pairs; uint n_used; } pc;
 layout(binding = 0) readonly buffer TB { uint tok_ids[]; };
@@ -23,6 +21,9 @@ layout(binding = 6) writeonly buffer WB { float bucket_wts[]; };
 // Inverse map for the batched pipeline's gather-free reduce: assignment p → its bucket slot, so
 // a per-token pass can read its n_used expert outputs back in FIXED slot order (deterministic sum).
 layout(binding = 7) writeonly buffer IB { uint inv_pos[]; };
+#ifdef BUCKET_IDS
+layout(binding = 8) writeonly buffer EB { uint bucket_ids[]; };
+#endif
 #else
 layout(binding = 3) buffer FB { uint fill[]; };
 layout(binding = 4) writeonly buffer RB { uint bucket_rows[]; };

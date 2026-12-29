@@ -79,6 +79,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal `MsaIndexer`, `MsaAttention`, `LightningIndexerCand`, `GatherI32`,
+  and compressed `Attention` (`85/85` architectures on Metal)** — implemented
+  all five remaining ops plus `MAX_HD = 512` single-simdgroup attention and raw
+  `i32` device buffer helpers (`ensure_device_i32` / `read_i32`) in
+  `infr-metal`, lifting the last Metal load refusals (`minimax-m3`,
+  `deepseek41`, and `deepseek4` compressed layers) so all 85 registered
+  architectures run on CPU, Vulkan, and Metal.
 - **Metal MLA sinks/NoPE, index pooling, block-sparse `TopkMask`, `Ssmax`,
   `Kda`, and `AttnRes`** — implemented `sinks` and `theta == 0.0` (NoPE) on
   `Op::Mla`, `Op::IndexPool`, `Op::IndexPoolSelect`, `block_ratio` and

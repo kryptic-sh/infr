@@ -35,9 +35,9 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
     Ok(())
 }
 
-/// Refuse an architecture on backends where it is not yet implemented (`qwen3vl` /
-/// `qwen3vlmoe` and drafters run on CPU only; `step35` runs on CPU, Vulkan, and EP and is refused
-/// on Metal; `deepseek41`, `qwen4exp`, `qwen3next`,
+/// Refuse an architecture on backends where it is not yet implemented (`step35` runs on CPU,
+/// Vulkan, and EP and is refused on Metal; `qwen2vl`, `qwen3vl` / `qwen3vlmoe`, `paddleocr`,
+/// `deepseek2-ocr`, `deepseek41`, `qwen4exp`, `qwen3next`,
 /// `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `minimax-m3`,
 /// `glm5-next`, `nemotron_h` / `nemotron_h_moe`, `lfm2` / `lfm2moe`, `falcon-h1`,
 /// `granitehybrid`, `plamo2`, `cohere2` / `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`,
@@ -57,7 +57,7 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
         ));
     }
-    if (c.qwen2vl || c.paddleocr || c.deepseek2_ocr) && be_name != "cpu" {
+    if (c.qwen2vl || c.paddleocr || c.deepseek2_ocr) && !matches!(be_name, "cpu" | "vulkan") {
         let arch = if c.qwen2vl {
             crate::arch::QWEN2VL
         } else if c.paddleocr {
@@ -66,17 +66,17 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             crate::arch::DEEPSEEK2_OCR
         };
         return Err(anyhow!(
-            "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
+            "arch={arch} on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
-    if c.qwen3vl && be_name != "cpu" {
+    if c.qwen3vl && !matches!(be_name, "cpu" | "vulkan") {
         let arch = if c.moe.is_some() {
             crate::arch::QWEN3VLMOE
         } else {
             crate::arch::QWEN3VL
         };
         return Err(anyhow!(
-            "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
+            "arch={arch} on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
     if c.is_speculative_drafter() && !matches!(be_name, "cpu" | "vulkan") {
@@ -1104,7 +1104,7 @@ mod tests {
     }
 
     #[test]
-    fn qwen2vl_paddleocr_and_deepseek2_ocr_allow_cpu_and_refuse_non_cpu() {
+    fn qwen2vl_paddleocr_and_deepseek2_ocr_allow_cpu_and_vulkan_and_refuse_metal_and_ep() {
         for (cfg, name) in [
             (
                 Config {
@@ -1129,12 +1129,16 @@ mod tests {
             ),
         ] {
             assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
-            for be in ["vulkan", "metal", "expert_parallel"] {
+            assert!(
+                refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok(),
+                "{name}"
+            );
+            for be in ["metal", "expert_parallel"] {
                 let err = refuse_unimplemented_arch_on(&cfg, be)
-                    .expect_err("non-CPU backend must refuse VLM/OCR arch")
+                    .expect_err("metal/EP backend must refuse VLM/OCR arch")
                     .to_string();
                 assert!(
-                    err.contains(name) && err.contains("CPU only") && err.contains(be),
+                    err.contains(name) && err.contains("CPU and Vulkan only") && err.contains(be),
                     "{name} on {be}: {err}"
                 );
             }
@@ -1142,7 +1146,7 @@ mod tests {
     }
 
     #[test]
-    fn qwen3vl_and_qwen3vlmoe_allow_cpu_and_refuse_non_cpu() {
+    fn qwen3vl_and_qwen3vlmoe_allow_cpu_and_vulkan_and_refuse_metal_and_ep() {
         for (name, moe) in [
             ("qwen3vl", None),
             (
@@ -1166,12 +1170,16 @@ mod tests {
                 ..Config::default()
             };
             assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
-            for be in ["vulkan", "metal", "expert_parallel"] {
+            assert!(
+                refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok(),
+                "{name}"
+            );
+            for be in ["metal", "expert_parallel"] {
                 let err = refuse_unimplemented_arch_on(&cfg, be)
-                    .expect_err("non-CPU backend must refuse qwen3vl/qwen3vlmoe")
+                    .expect_err("metal/EP backend must refuse qwen3vl/qwen3vlmoe")
                     .to_string();
                 assert!(
-                    err.contains(name) && err.contains("CPU only"),
+                    err.contains(name) && err.contains("CPU and Vulkan only") && err.contains(be),
                     "{name} on {be}: {err}"
                 );
             }

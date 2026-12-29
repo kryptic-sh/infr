@@ -84,14 +84,14 @@ pub const QWEN3_MOE: &str = "qwen3moe";
 /// RoPE, SwiGLU FFN, optional `output.weight` tied to `token_embd.weight` when absent) plus
 /// required IMROPE `rope.dimension_sections` (collapses to plain NEOX RoPE on text-only prompts
 /// when every rotary pair lands in the first three streams) and optional `n_deepstack_layers`
-/// (no-op on text-only prompts until vision splicing lands). Runs on CPU only.
+/// (no-op on text-only prompts until vision splicing lands). Runs on CPU and Vulkan.
 /// `llama.cpp: src/models/qwen3vl.cpp`.
 pub const QWEN3VL: &str = "qwen3vl";
 /// Qwen3-VL MoE (`qwen3vlmoe`, e.g. 30B-A3B / 235B-A22B): Qwen3-MoE text decoder (per-head
 /// pre-RoPE QK-norm, full-head NEOX RoPE, softmax-gated top-k renormalized routed MoE, optional
 /// `output.weight` tied to `token_embd.weight` when absent) plus required IMROPE
 /// `rope.dimension_sections` and optional `n_deepstack_layers` (no-op on text-only prompts).
-/// Runs on CPU only. `llama.cpp: src/models/qwen3vlmoe.cpp`.
+/// Runs on CPU and Vulkan. `llama.cpp: src/models/qwen3vlmoe.cpp`.
 pub const QWEN3VLMOE: &str = "qwen3vlmoe";
 /// Gemma 3: SWA + dual-rope, hd=256, GeGLU, sandwich norms, SPM tokenizer.
 pub const GEMMA3: &str = "gemma3";

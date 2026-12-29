@@ -4,8 +4,9 @@
 //!   text-only prompts (IMROPE with uniform 1-D positions collapses to NEOX RoPE, and
 //!   `n_deepstack_layers` is a no-op without vision features);
 //! - verifies optional `output.weight` fallback (tied `token_embd.weight`);
-//! - verifies tensor shape mismatch and non-CPU backend refusals (`vulkan`, `metal`,
+//! - verifies tensor shape mismatch and Metal / EP backend refusals (`metal`,
 //!   `expert_parallel`);
+//! - verifies Vulkan-vs-CPU prefill and multi-step decode logit parity on GPU;
 //! - verifies live `llama-debug` CPU logit parity when `llama-debug` is present on `PATH`,
 //!   `/usr/bin`, or `/usr/sbin` (skipping cleanly via `infr_testkit::note_skip` when absent).
 
@@ -151,18 +152,22 @@ fn build_model(arch: &str, with_output: bool, deepstack_layers: Option<u32>) -> 
     SyntheticModel { meta, tensors }
 }
 
-fn cpu_kv_config() -> infr_llama::EngineConfig {
+fn kv_config(kv: &str) -> infr_llama::EngineConfig {
     let mut cfg = infr_testkit::env_device_config();
-    let f32_dt = infr_core::budget::parse_kv_dtype("f32").expect("f32 kv dtype");
-    cfg.kv.type_k = Some(f32_dt);
+    let dt = infr_core::budget::parse_kv_dtype(kv).expect("kv dtype");
+    cfg.kv.type_k = Some(dt);
     cfg.kv.type_k_specified = true;
-    cfg.kv.type_v = Some(f32_dt);
+    cfg.kv.type_v = Some(dt);
     cfg.kv.type_v_specified = true;
     cfg
 }
 
+fn load_with_kv(tmp: &TempGguf, kv: &str) -> anyhow::Result<SeamModel> {
+    SeamModel::load_with(tmp.path(), None, Arc::new(kv_config(kv)))
+}
+
 fn load_cpu(tmp: &TempGguf) -> anyhow::Result<SeamModel> {
-    SeamModel::load_with(tmp.path(), None, Arc::new(cpu_kv_config()))
+    load_with_kv(tmp, "f32")
 }
 
 fn cpu_logits(tag: &str, model: &SyntheticModel, prompt: &[u32]) -> Vec<f32> {
@@ -219,7 +224,7 @@ fn qwen3vl_text_logits_match_qwen3_and_tied_embeddings_work() {
 }
 
 #[test]
-fn qwen3vl_and_qwen3vlmoe_refuse_non_cpu_backends_and_bad_tensor_shapes() {
+fn qwen3vl_and_qwen3vlmoe_refuse_metal_ep_and_bad_tensor_shapes() {
     for (arch, tensor_to_break) in [
         ("qwen3vl", "blk.0.ffn_gate.weight"),
         ("qwen3vlmoe", "blk.0.ffn_gate_exps.weight"),
@@ -227,12 +232,41 @@ fn qwen3vl_and_qwen3vlmoe_refuse_non_cpu_backends_and_bad_tensor_shapes() {
         let model = build_model(arch, true, Some(2));
         let tmp = TempGguf::write(&format!("{arch}-refuse"), &model);
         let seam = load_cpu(&tmp).expect("cpu load");
-        for be in ["vulkan", "metal", "expert_parallel"] {
+        assert!(infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), "cpu").is_ok());
+        assert!(infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), "vulkan").is_ok());
+        for be in ["metal", "expert_parallel"] {
             let err = infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), be)
-                .expect_err("non-CPU backend must refuse")
+                .expect_err("metal/EP backend must refuse")
                 .to_string();
-            assert!(err.contains(arch) && err.contains("CPU only"), "{err}");
+            assert!(
+                err.contains(arch) && err.contains("CPU and Vulkan only") && err.contains(be),
+                "{arch} on {be}: {err}"
+            );
         }
+        let metal_err = seam
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Metal,
+                |_| {},
+                SHORT_PROMPT,
+                0,
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |_, _| 0,
+            )
+            .expect_err("metal must refuse")
+            .to_string();
+        assert!(
+            metal_err.contains(arch) || metal_err.contains("macOS only"),
+            "{arch} metal refusal: {metal_err}"
+        );
+        let ep_err = seam
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse")
+            .to_string();
+        assert!(
+            ep_err.contains(arch) && ep_err.contains("not yet implemented"),
+            "{arch} EP refusal: {ep_err}"
+        );
 
         // Break a weight tensor shape and verify load refuses it.
         let mut bad = build_model(arch, true, Some(2));
@@ -248,6 +282,74 @@ fn qwen3vl_and_qwen3vlmoe_refuse_non_cpu_backends_and_bad_tensor_shapes() {
             .expect_err("bad tensor shape must fail")
             .to_string();
         assert!(err.contains(tensor_to_break), "{err}");
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn qwen3vl_and_qwen3vlmoe_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    let bound = 2.0e-3f32;
+    for (arch, with_output) in [
+        ("qwen3vl", true),
+        ("qwen3vl", false),
+        ("qwen3vlmoe", true),
+        ("qwen3vlmoe", false),
+    ] {
+        let tag = format!("{arch}-out{with_output}-vk");
+        let model = build_model(arch, with_output, Some(2));
+        let tmp = TempGguf::write(&tag, &model);
+        let loaded = load_with_kv(&tmp, "f16").expect("synthetic Vulkan load");
+
+        let want_pf = loaded.prefill_logits_cpu(LONG_PROMPT).expect("cpu prefill");
+        let got_pf = loaded
+            .prefill_logits_vulkan(LONG_PROMPT)
+            .expect("vulkan prefill");
+        let pf_err = max_abs_diff(&want_pf, &got_pf);
+        println!(
+            "{tag} prefill ({} tok): max |logit diff| = {pf_err:e}",
+            LONG_PROMPT.len()
+        );
+        assert!(
+            pf_err < bound,
+            "{tag} prefill diverges on Vulkan: {pf_err:e} (bound {bound:e})"
+        );
+
+        let cpu_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Cpu,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| = {err:e}",
+            decode_tokens.len()
+        );
+        assert!(
+            err < bound,
+            "{tag} prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+            decode_tokens.len()
+        );
     }
 }
 

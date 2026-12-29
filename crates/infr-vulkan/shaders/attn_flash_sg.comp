@@ -1,8 +1,9 @@
 #version 460
-// Flash-attention prefill partial (hd=128) in which each subgroup owns 16 query rows outright:
-// their S and P, their whole 16x128 O (in coopmat accumulators across the key loop) and their
-// softmax state (in registers). Subgroups share nothing, so the key loop has no workgroup
-// barrier, and the shared memory is one 4 KB slab per subgroup.
+// Flash-attention prefill partial (hd=HD_TILE, default 128; -DHD_TILE=64u for 64) in which each
+// subgroup owns 16 query rows outright: their S and P, their whole 16xHD O (in coopmat
+// accumulators across the key loop) and their softmax state (in registers). Subgroups share
+// nothing, so the key loop has no workgroup barrier, and the shared memory is one 4 KB slab per
+// subgroup.
 //
 // Same sums as attn_flash_warp, in the same order, so the output is bit-identical to it on the
 // same device: 64-key blocks over the same split-K ranges; S = Q.K^T accumulated over the head
@@ -26,6 +27,9 @@
 #ifndef SG_COUNT
 #define SG_COUNT 4
 #endif
+#ifndef HD_TILE
+#define HD_TILE 128u
+#endif
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -42,7 +46,7 @@ layout(local_size_x = (SG_COUNT * 32), local_size_y = 1, local_size_z = 1) in;
 
 const uint BM = SG_COUNT * 16u;
 const uint BN = 64u;
-const uint HD = 128u;
+const uint HD = HD_TILE;
 const uint SLAB = 1024u; // floats per subgroup
 const uint P_STRIDE = BN / 2u; // packed f16 pairs per P row
 const uint VT_OFF = 512u;
@@ -52,7 +56,7 @@ layout(push_constant) uniform PC {
     uint kv_len;
     uint nh;
     uint nkv;
-    uint hd;        // == 128
+    uint hd;        // == HD_TILE
     uint pos_offset;
     uint n_splits;
     uint ksplit;

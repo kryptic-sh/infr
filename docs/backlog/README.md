@@ -161,7 +161,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The float prefill tile's five new formats: one gate miss and the order A/B](float-prefill-tile-formats.md)
 - [Measure `rmsnorm.fuse_q8_wide_min_rows` on the other cards](fuse-q8-wide-rows-other-cards.md)
 - [gemma-3-1b `pp4@d16384` is 15% behind v0.10.0 on the RX 7900 XTX](gemma3-deep-short-prefill-v010-gap.md)
-- [gpt-oss-20b deep prefill hits an `attn_partial_mrows` cliff at d16k](gpt-oss-deep-prefill-mrows-cliff.md)
 - [The integer block sum on the XTX: decode cost and a shadow line](int8-code-sum-xtx.md)
 - [Would a keep-warm after a reply save the next turn's slow start?](keep-warm-after-reply.md)
 - [Shapes that need a new kernel build before they can be tuned](kernel-shapes-needing-builds.md)

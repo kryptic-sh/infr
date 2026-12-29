@@ -1663,3 +1663,80 @@ fn cap_short_shallow_swa_prefill_takes_split_k_not_scalar() {
         _ => panic!("cap_short SWA prefill at 71 tokens must take Tier::SplitK, not Scalar"),
     }
 }
+
+/// Deep causal prefill at `hd = 64` with per-head sinks (e.g. `gpt-oss-20b` `pp4096@d16384`,
+/// `rows = 1024, kv_len = 20480, nh = 64, nkv = 8, hd = 64, sinks = Some(_)`) must take
+/// `Tier::Flash` on the bound `Off` path rather than falling through `Nonfa` (whose score tile
+/// exceeds 4 GiB) into `Tier::SplitK` / `attn_partial_mrows`.
+#[test]
+fn hd64_deep_causal_prefill_with_sinks_takes_flash_not_split_k() {
+    use infr_core::AttnMask;
+    use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
+    use infr_core::config::VulkanCfg;
+    use lower::attention::AttnCall;
+    use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
+
+    let (rows, kv_len, nh, nkv, hd, cap) = (
+        1024usize,
+        20_480usize,
+        64usize,
+        8usize,
+        64usize,
+        24_576usize,
+    );
+    let caps = Capabilities {
+        coopmat_f16: Some(COOPMAT_TILE_16),
+        compute_units: 96,
+        max_shared_memory_bytes: 64 * 1024,
+        ..Default::default()
+    };
+    let vk = VulkanCfg::default();
+    let tuning = crate::tuning::tests::fixture_tuning("unknown");
+    let env = AttnRouteEnv {
+        caps: &caps,
+        vk: &vk,
+        kv_inline_decode: false,
+        tuning: &tuning,
+        max_shared: 64 * 1024,
+    };
+    let mut g = Graph::new();
+    let q = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F16));
+    let kc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
+    let sinks = g.input(TensorDesc::new(vec![nh], DType::F32));
+    let dst = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+    let scale = 1.0 / (hd as f32).sqrt();
+    let mask = AttnMask::Causal;
+    let call = AttnCall {
+        q: &q,
+        k_cache: &kc,
+        v_cache: &vc,
+        dst: &dst,
+        rows,
+        kv_len,
+        nh,
+        nkv,
+        hd,
+        pos: kv_len - rows,
+        scale: &scale,
+        mask: &mask,
+        k_q8: false,
+        v_q8: false,
+        cap: cap * nkv * hd,
+        att_cap_rows: cap,
+        fuse_q8: false,
+        sinks: Some(sinks),
+    };
+    let route = static_route_with(env, &g, &call);
+    match route.tier {
+        Tier::Flash(flash) => {
+            assert!(flash.flash_fold.is_none());
+            assert!(matches!(
+                flash.flash_stage,
+                crate::recorder::FlashStage::Off
+            ));
+            assert!(!flash.kv_coopmat_bda);
+        }
+        _ => panic!("hd=64 deep causal prefill with sinks must take Tier::Flash, not Nonfa/SplitK"),
+    }
+}

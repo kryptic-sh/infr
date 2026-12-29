@@ -571,11 +571,17 @@ pub(super) const ATTN: &[Entry] = &[
     ),
     // Each subgroup owns 16 rows outright (attn_flash.sg_rows): bit-identical to the above.
     ("attn_flash_sg", "attn_flash_sg", &[]),
-    // Fresh-accumulator twins (`-DFRESH_ACC`, `attn_flash.fresh_acc`) of the hd=128 builds the
-    // coopmat flash prefill takes over a bound or BDA f16 cache: each KV block's P.V sums in a
-    // zeroed tile added into the running O in f32. The plain builds stay byte-identical. The
-    // staged and dequant-in-flash builds get none.
+    ("attn_flash_sg", "attn_flash_sg_hd64", &["-DHD_TILE=64u"]),
+    // Fresh-accumulator twins (`-DFRESH_ACC`, `attn_flash.fresh_acc`) of the hd=128 (and hd=64 sg)
+    // builds the coopmat flash prefill takes over a bound or BDA f16 cache: each KV block's P.V
+    // sums in a zeroed tile added into the running O in f32. The plain builds stay byte-identical.
+    // The staged and dequant-in-flash builds get none.
     ("attn_flash_sg", "attn_flash_sg_fa", &["-DFRESH_ACC"]),
+    (
+        "attn_flash_sg",
+        "attn_flash_sg_hd64_fa",
+        &["-DHD_TILE=64u", "-DFRESH_ACC"],
+    ),
     ("attn_flash_own", "attn_flash_own_fa", &["-DFRESH_ACC"]),
     (
         "attn_flash_own",

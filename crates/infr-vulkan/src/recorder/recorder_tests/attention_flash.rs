@@ -221,6 +221,227 @@ fn run_attn_prefill_flash_hd256(
     );
 }
 
+/// `attn_flash_sg_hd64` and `attn_flash_sg_hd64_fa`: the hd=64 subgroup-row flash prefill against
+/// the CPU reference at `n_splits == 1` and split-K (`n_splits == 4`), with and without per-head
+/// sinks, and with `attn_flash.fresh_acc` off and on. Each case asserts the dispatched partial and
+/// combine kernels and checks max absolute error against the f64 CPU reference.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn attention_prefill_flash_sg_hd64_matches_cpu() {
+    const NAME: &str = "attention_prefill_flash_sg_hd64_matches_cpu";
+    let probe = be_with(|v| v.tune.pin("attn_flash.sg_rows", "true"));
+    if !crate::test_has_f16_coopmat(&probe, NAME) {
+        return;
+    }
+    if probe.max_shared_memory_bytes() < crate::recorder::FLASH_SG_SHARED_BYTES {
+        infr_testkit::note_skip(&format_args!(
+            "{NAME} needs {} B of shared memory, the device has {}",
+            crate::recorder::FLASH_SG_SHARED_BYTES,
+            probe.max_shared_memory_bytes()
+        ));
+        return;
+    }
+    let hd = 64usize;
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
+            .collect()
+    };
+    let cpu_ref = |q: &[f32],
+                   k: &[f32],
+                   v: &[f32],
+                   sinks: Option<&[f32]>,
+                   q_len: usize,
+                   kv_len: usize,
+                   nh: usize,
+                   nkv: usize,
+                   pos_offset: usize|
+     -> Vec<f32> {
+        let scale = 1.0f64 / (hd as f64).sqrt();
+        let g = nh / nkv;
+        let mut out = vec![0.0f32; q_len * nh * hd];
+        for r in 0..q_len {
+            let qpos = pos_offset + r;
+            let k_end = kv_len.min(qpos + 1);
+            for h in 0..nh {
+                let kvh = h / g;
+                let mut scores = Vec::with_capacity(k_end);
+                let mut m = f64::NEG_INFINITY;
+                for j in 0..k_end {
+                    let mut dot = 0.0f64;
+                    for d in 0..hd {
+                        dot += f64::from(q[(r * nh + h) * hd + d])
+                            * f64::from(k[(j * nkv + kvh) * hd + d]);
+                    }
+                    let s = dot * scale;
+                    if s > m {
+                        m = s;
+                    }
+                    scores.push(s);
+                }
+                if let Some(sk) = sinks {
+                    m = m.max(f64::from(sk[h]));
+                }
+                let mut sum = 0.0f64;
+                let mut acc = vec![0.0f64; hd];
+                for (j, &s) in scores.iter().enumerate() {
+                    let p = (s - m).exp();
+                    sum += p;
+                    for d in 0..hd {
+                        acc[d] += p * f64::from(v[(j * nkv + kvh) * hd + d]);
+                    }
+                }
+                if let Some(sk) = sinks {
+                    sum += (f64::from(sk[h]) - m).exp();
+                }
+                for d in 0..hd {
+                    out[(r * nh + h) * hd + d] = if sum > 0.0 {
+                        (acc[d] / sum) as f32
+                    } else {
+                        0.0
+                    };
+                }
+            }
+        }
+        out
+    };
+
+    for fresh_acc in [false, true] {
+        let want_kernel = if fresh_acc {
+            "attn_flash_sg_hd64_fa"
+        } else {
+            "attn_flash_sg_hd64"
+        };
+        for splits in [1u32, 4u32] {
+            let be = be_with(|v| {
+                v.tune.pin("attn_flash.sg_rows", "true");
+                v.tune.pin("attn_flash.splits", &splits.to_string());
+                v.tune.pin(
+                    "attn_flash.fresh_acc",
+                    if fresh_acc { "true" } else { "false" },
+                );
+            });
+            for &(q_len, kv_len, nh, nkv) in
+                &[(70usize, 300usize, 8usize, 2usize), (128, 500, 16, 4)]
+            {
+                let pos_offset = kv_len - q_len;
+                let mpad = q_len.div_ceil(64) * 64;
+                let q = r16(&synth(q_len * nh * hd, 11));
+                let k = r16(&synth(kv_len * nkv * hd, 17));
+                let v = r16(&synth(kv_len * nkv * hd, 23));
+                let mut qp = q.clone();
+                qp.resize(mpad * nh * hd, 0.0);
+                let mut kp = k.clone();
+                kp.resize((kv_len + 64) * nkv * hd, 0.0);
+                let mut vp = v.clone();
+                vp.resize((kv_len + 64) * nkv * hd, 0.0);
+                let bq = upf16(&be, &qp);
+                let bk = upf16(&be, &kp);
+                let bv = upf16(&be, &vp);
+                let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
+                let po = be
+                    .alloc(8 * mpad * nh * hd * 4, BufferUsage::Activations)
+                    .unwrap();
+                let pmb = be
+                    .alloc(8 * mpad * nh * 4, BufferUsage::Activations)
+                    .unwrap();
+                let plb = be
+                    .alloc(8 * mpad * nh * 4, BufferUsage::Activations)
+                    .unwrap();
+                let sinks_vals: Vec<f32> = (0..nh)
+                    .map(|h| ((h % 5) as f32 - 2.0) * 1.5 + 0.25)
+                    .collect();
+                let bsk = be.alloc(nh * 4, BufferUsage::Weights).unwrap();
+                be.upload(bsk.as_ref(), bytemuck::cast_slice(&sinks_vals))
+                    .unwrap();
+
+                for with_sinks in [false, true] {
+                    let sk_opt = with_sinks.then_some(bsk.as_ref());
+                    let ((), grids) = crate::recorder::capture_test_grids(|| {
+                        let rec = be.recorder().unwrap();
+                        rec.attention_prefill_flash_impl(
+                            bq.as_ref(),
+                            bk.as_ref(),
+                            bv.as_ref(),
+                            bo.as_ref(),
+                            po.as_ref(),
+                            pmb.as_ref(),
+                            plb.as_ref(),
+                            q_len,
+                            kv_len,
+                            nh,
+                            nkv,
+                            hd,
+                            pos_offset,
+                            FlashStage::Off,
+                            None,
+                            0.0,
+                            sk_opt,
+                        );
+                        rec.finish().unwrap();
+                    });
+                    let tile_wg = ((mpad / 64) * nh) as u32;
+                    let partials: Vec<_> = grids
+                        .iter()
+                        .filter(|(name, _)| !name.starts_with("attn_flash_combine"))
+                        .collect();
+                    let [&(got_kernel, grid)] = partials[..] else {
+                        panic!("hd64 sg flash expected one partial dispatch, got {grids:?}");
+                    };
+                    assert_eq!(
+                        got_kernel, want_kernel,
+                        "hd64 sg flash dispatched {got_kernel}, expected {want_kernel}"
+                    );
+                    assert_eq!(
+                        grid,
+                        [tile_wg, splits, 1],
+                        "hd64 sg flash grid q={q_len} kv={kv_len} nh={nh} nkv={nkv} splits={splits}"
+                    );
+                    let want_combine = if with_sinks {
+                        Some("attn_flash_combine_sinks")
+                    } else if splits > 1 {
+                        Some("attn_flash_combine")
+                    } else {
+                        None
+                    };
+                    let got_combine = grids
+                        .iter()
+                        .find(|(name, _)| name.starts_with("attn_flash_combine"))
+                        .map(|(name, _)| *name);
+                    assert_eq!(
+                        got_combine, want_combine,
+                        "hd64 sg flash combine mismatch (splits={splits}, sinks={with_sinks}): {grids:?}"
+                    );
+
+                    let mut bytes = vec![0u8; mpad * nh * hd * 4];
+                    be.download(bo.as_ref(), &mut bytes).unwrap();
+                    let got: &[f32] = bytemuck::cast_slice(&bytes);
+                    let want = cpu_ref(
+                        &q,
+                        &k,
+                        &v,
+                        with_sinks.then_some(sinks_vals.as_slice()),
+                        q_len,
+                        kv_len,
+                        nh,
+                        nkv,
+                        pos_offset,
+                    );
+                    let err = got[..q_len * nh * hd]
+                        .iter()
+                        .zip(&want)
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0f32, infr_testkit::nan_max);
+                    assert!(
+                        err < 5e-3,
+                        "{want_kernel} mismatch at q={q_len} kv={kv_len} splits={splits} sinks={with_sinks}: {err}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// `attn_flash.coopmat2`: the `VK_NV_cooperative_matrix2` flash partial against the CPU
 /// reference (`run_attn_prefill_flash`'s bound, max abs error < 5e-3 on f16 Q/K/V), at one split
 /// and at several, over GQA, a partial query tile, multi-block kv and kv past the last full

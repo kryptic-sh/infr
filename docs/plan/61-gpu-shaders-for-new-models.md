@@ -21,9 +21,10 @@ and S9 (`S9a` `Op::MsaIndexer`/`Op::MsaAttention`/dense `SwigluOai` with
 sweep recorded for `Ministral-3-3B-Instruct-2512` `Q4_K_M` and `gpt-oss-20b`
 `MXFP4` on
 [`docs/perf/devices/rx7900xtx-radv.md`](../perf/devices/rx7900xtx-radv.md) as
-Run 19, and `gpt-oss-20b` bottleneck items opened in
-[`gpt-oss-deep-prefill-mrows-cliff`](../backlog/gpt-oss-deep-prefill-mrows-cliff.md)
-and [`mxfp4-moe-vulkan-speed`](../backlog/mxfp4-moe-vulkan-speed.md); remaining
+Run 19; `gpt-oss-20b` deep-prefill `hd=64` FlashAttention cliff resolved with
+`attn_flash_sg_hd64` (`449 -> 2,295 t/s`, 5.1×), and batched/decode `MXFP4` MoE
+speed remains tracked in
+[`mxfp4-moe-vulkan-speed`](../backlog/mxfp4-moe-vulkan-speed.md); remaining
 real-file sweeps stay open). Executes **after** all CPU reference and CPU
 production implementations in [Plan 07](07-mistral-large4.md),
 [Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
@@ -413,11 +414,11 @@ Executed as each architecture's CPU slice finishes:
 3. **Post-perf gap-closing optimization plans:** audit every lagging model and
    shape (`infr/llama < 1.0`), profile bottlenecks with `INFR_PROF_OPS=1`, and
    create targeted follow-up optimization plans for the slow kernels/ops.
-   - Opened backlog items from `gpt-oss-20b` `INFR_PROF_OPS=1` profiles:
-     [`gpt-oss-deep-prefill-mrows-cliff`](../backlog/gpt-oss-deep-prefill-mrows-cliff.md)
-     (`pp4k@d16k`: `attn_partial_mrows_c256_g4_bda` 83.86% of GPU time,
-     7.62s/9.09s, 158.8ms/ea × 48 dispatches instead of FlashAttention on
-     `head_dim = 64` + `sinks` + `ubatch = 1024`) and
+   - `gpt-oss-20b` `INFR_PROF_OPS=1` follow-ups: the `pp4k@d16k`
+     `attn_partial_mrows` cliff on `head_dim = 64` + `sinks` is resolved by
+     admitting `hd <= 128` (multiple of 16) to FlashAttention + adding
+     `attn_flash_sg_hd64` (`449 -> 2,295 t/s`, 5.1×); batched/decode `MXFP4` MoE
+     speed remains open in
      [`mxfp4-moe-vulkan-speed`](../backlog/mxfp4-moe-vulkan-speed.md)
      (`pp512@d0`: `expert_gateup` 52.7% + `expert_down` 27.3% = 80.0%, 2.2ms/ea;
      `tg128@d0`: `native_idm_mxfp4` 50.4%, 37.9us/ea, no multi-SG `MXFP4`

@@ -379,6 +379,7 @@ pub fn attn_flash_fresh_acc_spv(plain: &str) -> Option<(&'static str, &'static [
     }
     Some(match plain {
         "attn_flash_sg" => twin!("attn_flash_sg_fa"),
+        "attn_flash_sg_hd64" => twin!("attn_flash_sg_hd64_fa"),
         "attn_flash_own" => twin!("attn_flash_own_fa"),
         "attn_flash_own_bm32" => twin!("attn_flash_own_bm32_fa"),
         "attn_flash_own_bm16" => twin!("attn_flash_own_bm16_fa"),

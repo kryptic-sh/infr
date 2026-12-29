@@ -219,10 +219,10 @@ pub(in crate::adapter) fn static_route_with(
         k_q8_eff,
         v_q8_eff,
     } = sides;
-    // Prefill, causal, hd==128 or hd==256 (see `flash_gate`): FlashAttention-2 (split-K
-    // online softmax, no materialized [m,kv] scores), at any score scale (a push
-    // constant). The flash kernel reads/writes ceil(rows/64)*64 q/dst rows, so require
-    // 64-row-padded buffers (Internal). Flash IS the K-tile shape — K/V
+    // Prefill, causal, hd <= 128 (multiple of 16) or hd == 256 (see `flash_gate`):
+    // FlashAttention-2 (split-K online softmax, no materialized [m,kv] scores), at any
+    // score scale (a push constant). The flash kernel reads/writes ceil(rows/64)*64
+    // q/dst rows, so require 64-row-padded buffers (Internal). Flash IS the K-tile shape — K/V
     // streamed once per row-tile, padded rows only waste ALU — so at depth it beats
     // the per-row split kernel well below a full 64-row tile. Measured crossover
     // (0.6B, 7900 XTX): flash wins from rows>=24 at kv>=8192 (pp24@8k +13%,
@@ -493,7 +493,7 @@ fn flash_gate(
     let mpad = rows.div_ceil(64) * 64;
     let flash_row_gate = flash_prefill_admits(rows, nkv, kv_len, graph.mtp_verify, env.tuning);
     let flash_geom = flash_row_gate
-            && (hd == crate::recorder::ATTN_FLASH_MAX_HD
+            && ((hd > 0 && hd <= crate::recorder::ATTN_FLASH_MAX_HD && hd.is_multiple_of(16))
                 || (hd == crate::recorder::ATTN_FLASH_HD256_MAX_HD && env.tuning.flash_hd256))
             // The flash kernels read K in BN=64 column tiles, so the last tile over-reads up
             // to kv_len.div_ceil(64)*64 rows (masked in softmax, but a real global read the
@@ -519,8 +519,8 @@ fn flash_gate(
     } else {
         *scale
     };
-    // The hd=256 build exists only on the bound direct-read (`Off`) path: keep the
-    // staged/dequant-in-flash/BDA experiments to hd=128, where their builds live.
+    // Only hd=128 has the staged/dequant-in-flash/BDA builds; other head dims
+    // (hd < 128, hd = 256) take the bound direct-read (`Off`) path.
     let hd128 = hd == crate::recorder::ATTN_FLASH_MAX_HD;
     let flash_deq_fmt = if hd128 {
         flash_dequant_fmt(env.tuning, flash_geom, max_shared, kdt, vdt)

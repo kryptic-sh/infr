@@ -318,6 +318,32 @@ attn_flash_sg_fa
   1 qual precise
   4 type float16_t
 
+attn_flash_sg_hd64
+  1 const BM=4
+  1 const BN=64u
+  1 const HD=64u
+  1 const SLAB=1024u
+  1 const VT_OFF=512u
+  5 coopmat float
+  6 coopmat float16_t
+  2 ctor f16vec2
+  1 ctor float16_t
+  1 qual precise
+  4 type float16_t
+
+attn_flash_sg_hd64_fa
+  1 const BM=4
+  1 const BN=64u
+  1 const HD=64u
+  1 const SLAB=1024u
+  1 const VT_OFF=512u
+  9 coopmat float
+  6 coopmat float16_t
+  2 ctor f16vec2
+  1 ctor float16_t
+  1 qual precise
+  4 type float16_t
+
 attn_flash_warp
   1 const BM=64
   1 const BN=64u

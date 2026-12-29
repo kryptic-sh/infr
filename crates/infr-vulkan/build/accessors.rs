@@ -299,9 +299,10 @@ const ACCESSORS: &[Accessor] = &[
     // BM=32 build of the flash partial (31104 B shared vs 62208 B): for devices whose
     // maxComputeSharedMemorySize is under the 64 KB the default BM=64 tile needs (NVIDIA, MoltenVK).
     profiled("attn_flash_warp_bm32"),
-    // The flash partial in which each subgroup owns 16 query rows (hd=128, `attn_flash.sg_rows`):
+    // The flash partial in which each subgroup owns 16 query rows (hd=128 / hd=64, `attn_flash.sg_rows`):
     // bit-identical to [`attn_flash_warp_spv`], with O in registers and no workgroup barrier.
     profiled("attn_flash_sg"),
+    profiled("attn_flash_sg_hd64"),
     // The `VK_NV_cooperative_matrix2` flash partial (hd=128, `attn_flash.coopmat2`): workgroup-scope
     // S/P/O with the online softmax done in-fragment (see `attn_flash_cm2.comp`).
     profiled("attn_flash_cm2"),

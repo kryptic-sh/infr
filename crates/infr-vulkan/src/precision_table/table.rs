@@ -246,6 +246,8 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("attn_flash_partial_bda"),
             Stem::Exact("attn_flash_sg"),
             Stem::Exact("attn_flash_sg_fa"),
+            Stem::Exact("attn_flash_sg_hd64"),
+            Stem::Exact("attn_flash_sg_hd64_fa"),
             Stem::Exact("attn_flash_warp_bda"),
             Stem::Exact("attn_flash_warp_bda_fa"),
             Stem::Exact("attn_flash_warp_fa"),

@@ -461,6 +461,7 @@ impl<'a> Recorder<'a> {
         });
         if n_splits == 1
             && !warp
+            && !sg_rows
             && matches!(stage, FlashStage::Off)
             && hd != ATTN_FLASH_HD256_MAX_HD
             && sinks.is_none()
@@ -529,7 +530,16 @@ impl<'a> Recorder<'a> {
                 crate::kernels::attn_flash_own_fold_spv(fold.expect("checked").0)
             }
             FlashStage::Off if cm2 => ("attn_flash_cm2", crate::kernels::attn_flash_cm2_spv()),
-            FlashStage::Off if sg_rows => ("attn_flash_sg", crate::kernels::attn_flash_sg_spv()),
+            FlashStage::Off if sg_rows => {
+                if hd == 64 {
+                    (
+                        "attn_flash_sg_hd64",
+                        crate::kernels::attn_flash_sg_hd64_spv(),
+                    )
+                } else {
+                    ("attn_flash_sg", crate::kernels::attn_flash_sg_spv())
+                }
+            }
             FlashStage::Stage => crate::kernels::attn_flash_partial_stage_spv(bm == 32),
             // Dequant on the warp-eligible geometry keeps the register-tiled warp path; otherwise
             // (hd!=128 impossible here, or `attn_flash.warp = false`) falls to the split-K partial
@@ -753,7 +763,14 @@ impl<'a> Recorder<'a> {
         // 16 rows, 64 rows a workgroup (16,384 B shared, bit-identical to either tile), taking
         // precedence over `attn_flash.row_own` and `attn_flash_warp` — except when
         // `attn_flash.gqa_fold` activates for a small-m GQA call, which takes the folded build.
-        let sg_rows = bound_off_warp && !cm2 && fold.is_none() && self.be.tuning().flash_sg_rows;
+        let bound_off_sg = (bound_off_warp
+            || (hd == 64
+                && matches!(stage, FlashStage::Off)
+                && kv_addr.is_none()
+                && flash_warp_on(self.be.tuning())))
+            && !cm2
+            && fold.is_none();
+        let sg_rows = bound_off_sg && self.be.tuning().flash_sg_rows;
         let n_splits = fold.map_or(unfolded_splits, |(_, splits)| splits);
         // Partial tiles (rows < 64, the small-m deep-kv tier) take BM=32 (or BM=16 for row_own at
         // n <= 16): less padded-row waste and less shared scratch. Full tiles (rows >= 64) keep

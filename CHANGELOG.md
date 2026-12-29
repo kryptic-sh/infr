@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::Op::Gelu` added** (`ggml_gelu` tanh approximation) for
+  `nomic-bert-moe`; Vulkan and Metal explicitly refuse `Op::Gelu` until Stage 2
+  GPU shaders land.
 - **`infr_core::Op::GaussianTopk`, `Op::MatchMagnitude`, and `Op::AltupPredict`
   added** for Google `gemma3n`; Vulkan and Metal explicitly refuse all three
   until Stage 2 GPU shaders land.
@@ -61,6 +64,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Nomic Embed (`nomic-bert`, `nomic-bert-moe`) on CPU** — added `Op::Gelu`,
+  single-pass bidirectional embedding evaluation (`Mean`/`Cls`/`Last` pooling
+  and L2 normalization, no KV prefix reuse, text generation refused), and CPU
+  reference support for `nomic-bert` and `nomic-bert-moe` (optional
+  `token_types.weight`, `token_embd_norm`, bidirectional `AttnMask::Canvas` +
+  NEOX RoPE, post-attention/post-FFN `LayerNorm`, dense SwiGLU or GELU/ungated
+  softmax MoE), verified against `llama-embedding` (`<= 6.34e-5`, cosine
+  `>= 0.999999958`); non-CPU backends are explicitly refused pending Stage 2
+  GPU shaders.
 - **Vulkan `gemma3n` shaders and Google Gemma 3n GPU support** — added
   coalesced `vec4` Vulkan shaders for `Op::GaussianTopk`, `Op::MatchMagnitude`,
   and `Op::AltupPredict` (with `wave64` subgroup reductions, in-place

@@ -1187,6 +1187,7 @@ fn the_host_shapes_pass_the_bound() {
             &[
                 CoopmatUnit::Rdna3,
                 CoopmatUnit::Rdna4,
+                CoopmatUnit::Xe1,
                 CoopmatUnit::Unmodelled,
             ]
         } else {

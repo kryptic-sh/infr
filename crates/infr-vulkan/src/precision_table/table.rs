@@ -679,6 +679,32 @@ pub static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
+            Stem::Exact("native_gemm_warp_f16_cm8_sg8"),
+            Stem::Exact("native_gemm_warp_f16_cm8_sg8_wr"),
+        ],
+        unit: Some(ComputeUnit::Coopmat),
+        allowed: F16_EXACT,
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: Some("float_gemm_cm8"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Exact("native_gemm_warp_bf16_cm8_sg8"),
+            Stem::Exact("native_gemm_warp_bf16_cm8_sg8_wr"),
+        ],
+        unit: Some(ComputeUnit::Coopmat),
+        allowed: BF16_OPERAND,
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: Some("float_gemm_cm8"),
+        reason: None,
+    },
+    Row {
+        stems: &[
             Stem::Exact("native_gemm_ab_f16"),
             Stem::Exact("native_gemm_warp_ab_f16"),
         ],

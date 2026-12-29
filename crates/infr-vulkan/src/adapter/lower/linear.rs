@@ -585,6 +585,18 @@ fn fused_prefill_gemm(
             true,
         );
         let gemm_ok = !f32_small_mrow && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
+        // The `_cm8_sg8` tile has no residual build: the pair stays unfused.
+        if float_cm8_ok(
+            be_.caps(),
+            &be_.cfg().kernels.vulkan,
+            be_.tuning(),
+            graph,
+            route_caps.as_ref(),
+            dt,
+            (m, in_f, out_f),
+        ) {
+            return Ok(false);
+        }
         let cm8_ok = is_f16
             && cm8_gemm_ok(
                 be_.caps(),
@@ -669,6 +681,18 @@ fn fused_prefill_gemm(
         in_f,
         out_f,
     );
+    // The 8x8x16 bf16 tile has no residual build: the pair stays unfused.
+    if float_cm8_ok(
+        be_.caps(),
+        &be_.cfg().kernels.vulkan,
+        be_.tuning(),
+        graph,
+        route_caps.as_ref(),
+        dt,
+        (m, in_f, out_f),
+    ) {
+        return Ok(false);
+    }
     if coopmat_gemm || cm8_ok {
         let call = LinearCall {
             be_,

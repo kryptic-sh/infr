@@ -2,6 +2,7 @@
 
 use super::coopmat_gemm::{cm8_gemm_ok, coopmat_gemm};
 use super::f32_prefill::mrow_tier_of;
+use super::float_cm8::float_cm8_ok;
 use super::mrow::{MrowArm, moe_verify_keep_float, mrow_arm, untiled_int8_chunk};
 use super::nc_gemm::{dp4a_kq_ok, nc_prefill_gemm};
 use super::nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};
@@ -50,7 +51,8 @@ pub(super) type QuantCall<'a, 'r> = LinearCall<'a, 'r, QuantWeight<'a>>;
 ///  • the tiers whose kernel binds the weight buffer — every one of them opt-in: the `_cm8`
 ///    warptile, the fp8, bf16 and int8 Q8_0 coopmat GEMMs (the last has an arena-addressed build,
 ///    compiled for its parity test only) — are skipped, and the Linear takes the next tier down
-///    (the non-coopmat tier where `_cm8` would run);
+///    (the non-coopmat tier where `_cm8` would run). The bf16 `_cm8` GEMM of `gemm.float_cm8`
+///    reads by address and is not one of them;
 ///  • the narrow Q4_K dp4a GEMM reads the slot through the arena-addressed build of the same
 ///    shader (`matmul_mmq_at`);
 ///  • a tiled GEMM it cannot take (a weight past the u32 addressing cap) keeps the per-row GEMV,
@@ -165,7 +167,19 @@ pub(in crate::adapter) fn quant_linear(
         in_f,
         out_f,
     );
+    // The BF16 half of `gemm.float_cm8`: any shape `mrow_route` left, resident or streamed (it
+    // reads by address).
+    let bf16_cm8_ok = float_cm8_ok(
+        be_.caps(),
+        &be_.cfg().kernels.vulkan,
+        be_.tuning(),
+        graph,
+        route_caps.as_ref(),
+        dt,
+        (m, in_f, out_f),
+    );
     let is_gemm = cm8_ok
+        || bf16_cm8_ok
         || (gemm_ok
             && route_caps.is_none()
             && be_.caps().f16_coopmat()
@@ -177,8 +191,8 @@ pub(in crate::adapter) fn quant_linear(
     // init/capabilities.rs) — but HAS packed int8 dot, and prefill GEMMs previously fell all the
     // way to the per-row scalar GEMVs (the field-measured 10-30x prefill gap; decode was already
     // at parity).
-    // This tier remains the Arc DEFAULT; the opt-in `cm8_ok` XMX tier above takes only
-    // the Linears it covers, and only under `gemm.cm8`.
+    // This tier remains the Arc DEFAULT; the opt-in `cm8_ok` and `bf16_cm8_ok` XMX tiers above
+    // take only the Linears they cover, and only under `gemm.cm8` and `gemm.float_cm8`.
     // Three arms (`nc_gemm_choice`), same padded-dst convention as `is_gemm`:
     //  • `NcGemm::KqFma`: the tuning parameter `gemm.kq_fma` (off unless set; see its rule)
     //    and a weight it covers (`kq_fma_covers`, `native_gemm_kq_fma_block`'s formats) → the fp32
@@ -226,7 +240,7 @@ pub(in crate::adapter) fn quant_linear(
         )));
     }
     if is_gemm {
-        return coopmat_gemm(call, cm8_ok, pool, mmv_memo);
+        return coopmat_gemm(call, cm8_ok, bf16_cm8_ok, pool, mmv_memo);
     } else if let Some(kind) = nc {
         // Non-coopmat prefill GEMM tier (see the NON-COOPMAT doc above), reading the weight by
         // address.
@@ -819,7 +833,17 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
         in_f,
         out_f,
     );
+    let bf16_cm8_ok = float_cm8_ok(
+        caps,
+        vk,
+        tuning,
+        graph,
+        route_caps.as_ref(),
+        dt,
+        (m, in_f, out_f),
+    );
     let is_gemm = cm8_ok
+        || bf16_cm8_ok
         || (gemm_ok && route_caps.is_none() && caps.f16_coopmat() && native_dense_supported(dt));
     let nc = nc_gemm_choice(nc_tier, graph, dt, gemm_ok, m, in_f, out_f, w_off);
     if (is_gemm || nc.is_some()) && breaches {
@@ -828,7 +852,7 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
 
     // 5. Coopmat tiled GEMM (`coopmat_gemm`).
     if is_gemm {
-        if resident_buf && cm8_ok {
+        if bf16_cm8_ok || (resident_buf && cm8_ok) {
             return None;
         }
         let f8_wide = out_f.is_multiple_of(256) && in_f.is_multiple_of(32);

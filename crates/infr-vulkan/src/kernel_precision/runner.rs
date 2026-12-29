@@ -60,6 +60,10 @@ pub(super) struct Run {
     /// Whether the `gemm.cm8` GEMM can run: the parameter is on and the device was given the 8x8x16
     /// f16 tile, which `coopmat` leaves out.
     pub(super) f16_cm8: bool,
+    /// [`Run::f16_cm8`], for `gemm.float_cm8`.
+    pub(super) float_cm8: bool,
+    /// Whether the device was given the 8x8x16 bf16 tile, which only `gemm.float_cm8` asks for.
+    pub(super) bf16_cm8: bool,
     /// Whether the device has an accelerated packed int8 dot.
     pub(super) i8_dot: bool,
     /// Whether the run could dispatch the int8 cooperative-matrix K-quant GEMM: its tuning
@@ -236,6 +240,8 @@ fn run_linear_on(
         grids,
         coopmat: be.caps().f16_coopmat(),
         f16_cm8: be.caps().f16_coopmat_8x8() && be.tuning().gemm_cm8,
+        float_cm8: be.caps().f16_coopmat_8x8() && be.tuning().gemm_float_cm8,
+        bf16_cm8: be.caps().bf16_coopmat_8x8(),
         i8_dot: be.caps().i8_dot,
         i8cm_kq: be.i8cm_kq_ready(),
         arch: facts.arch,

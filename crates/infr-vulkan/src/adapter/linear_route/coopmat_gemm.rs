@@ -119,10 +119,11 @@ fn gemm_eligibility(c: &QuantCall<'_, '_>) -> GemmEligibility {
 pub(super) fn coopmat_gemm(
     c: QuantCall<'_, '_>,
     cm8_ok: bool,
+    bf16_cm8_ok: bool,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<bool> {
-    coopmat_gemm_inner(c, cm8_ok, None, pool, mmv_memo)
+    coopmat_gemm_inner(c, cm8_ok, bf16_cm8_ok, None, pool, mmv_memo)
 }
 
 /// Fused `Linear+Add` coopmat prefill GEMM: the selected coopmat route with its `-DUSE_RES`
@@ -159,7 +160,8 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
             if out_overlaps(residual) || out_overlaps(xb) {
                 return Ok(false);
             }
-            return coopmat_gemm_inner(c, cm8_ok, Some(residual), pool, mmv_memo).map(|_| true);
+            return coopmat_gemm_inner(c, cm8_ok, false, Some(residual), pool, mmv_memo)
+                .map(|_| true);
         }
         if el.f8cm_ok || el.i8cm_ok || el.bf16cm_ok {
             return Ok(false);
@@ -201,12 +203,13 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
             return Ok(false);
         }
     }
-    coopmat_gemm_inner(c, cm8_ok, Some(residual), pool, mmv_memo).map(|_| true)
+    coopmat_gemm_inner(c, cm8_ok, false, Some(residual), pool, mmv_memo).map(|_| true)
 }
 
 fn coopmat_gemm_inner(
     c: QuantCall<'_, '_>,
     cm8_ok: bool,
+    bf16_cm8_ok: bool,
     residual: Option<&dyn Buffer>,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<MmvMemo>,
@@ -233,11 +236,16 @@ fn coopmat_gemm_inner(
         let el = gemm_eligibility(&c);
         // The tiers below that bind the weight buffer run only on a resident weight.
         let bound = |ok: bool| w.buffer.filter(|_| ok);
-        if let Some(wb) = bound(cm8_ok) {
+        if bf16_cm8_ok {
+            // The 8x8x16 bf16 tile (`gemm.float_cm8`), which reads the weight by address, so a
+            // streamed one takes it too. Like the arm below it excludes every 16x16x16 branch.
+            rec.matmul_float_cm8_at(dt, xb, w.addr, w_off, out, m, in_f, out_f);
+            Ok(false)
+        } else if let Some(wb) = bound(cm8_ok) {
             // 8x8x16 `_cm8` warptile (see the doc above `let cm8_ok` in quantized.rs).
-            // First in the chain: when it's true, `caps.f16_coopmat()` is false (the shapes are
-            // mutually exclusive), so every 16x16x16 branch below would mis-dispatch — none of
-            // their SPIR-V exists at the device's fragment shape.
+            // Ahead of the rest of the chain: when it's true, `caps.f16_coopmat()` is false (the
+            // shapes are mutually exclusive), so every 16x16x16 branch below would mis-dispatch —
+            // none of their SPIR-V exists at the device's fragment shape.
             match residual {
                 Some(r) => rec.matmul_native_cm8_res(dt, xb, wb, w_off, out, r, m, in_f, out_f),
                 None => rec.matmul_native_cm8(dt, xb, wb, w_off, out, m, in_f, out_f),

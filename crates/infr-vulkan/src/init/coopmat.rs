@@ -135,13 +135,15 @@ pub(super) struct CoopmatSubTiers {
     pub(super) coopmat_i8: Option<(u32, u32, u32)>,
 }
 
-/// Pick the f8, f4, bf16 and i8 tiles, and drop them all without the f16 tile.
+/// Pick the f8, f4, bf16 and i8 tiles, and drop them all without the f16 tile. `allow_bf16_8x8`
+/// ([`crate::caps::bf16_coopmat_8x8_allowed`]) admits the 8x8x16 bf16 tile beside the 16x16x16 one.
 pub(super) fn select_coopmat_sub_tiers(
     coopmat_configs: &[CoopmatConfig],
     trusted: impl Fn(&&CoopmatConfig) -> bool + Copy,
     present: &ExtPresence,
     post_ash: &crate::vkext::PostAshFeatures,
     coopmat_f16: Option<(u32, u32, u32)>,
+    allow_bf16_8x8: bool,
 ) -> CoopmatSubTiers {
     let ExtPresence {
         has_f8_ext,
@@ -172,7 +174,8 @@ pub(super) fn select_coopmat_sub_tiers(
             .map(|&(m, n, k, a, b, c, r, scope)| (m, n, k, a.as_raw(), b.as_raw(), c, r, scope)),
     )
     .filter(|_| has_ocp_ext && post_ash.f4);
-    // bf16 coopmat: BFLOAT16 A AND B operands, 16x16x16 only. Confirmed on RDNA4/Navi44
+    // bf16 coopmat: BFLOAT16 A AND B operands, 16x16x16, or 8x8x16 where `gemm.float_cm8` engaged
+    // (its bf16 GEMM is the only kernel at that shape). 16x16x16 confirmed on RDNA4/Navi44
     // (bf16×bf16→bf16 and →f32); RDNA3 enumerates none. Same discipline as f8 above and f16.
     let coopmat_bf16 = crate::caps::select_coopmat_shape(
         coopmat_configs
@@ -182,11 +185,12 @@ pub(super) fn select_coopmat_sub_tiers(
                 a.as_raw() == crate::caps::CT_BF16 && b.as_raw() == crate::caps::CT_BF16
             })
             .map(|&(m, n, k, ..)| (m, n, k)),
-        false,
+        allow_bf16_8x8,
     )
-    // `native_gemm_warp.comp`'s -DBF16CM build declares `bfloat16_t` coopmat operands
-    // (GL_EXT_bfloat16), so the tier needs the extension AND `shaderBFloat16CooperativeMatrix`
-    // enabled on the device, not just a bf16 config in the enumeration.
+    // `native_gemm_warp.comp`'s -DBF16CM build and `native_gemm_warp_f16.comp`'s -DFMT_BF16 one
+    // declare `bfloat16_t` coopmat operands (GL_EXT_bfloat16), so the tier needs the extension AND
+    // `shaderBFloat16CooperativeMatrix` enabled on the device, not just a bf16 config in the
+    // enumeration.
     .filter(|_| has_bf16_ext && post_ash.bf16_coopmat);
     // i8 coopmat: configs with SINT8 A AND B operands and a SINT32 result, 16x16x16 only (the shape
     // every int8 coopmat shader here uses) — same discipline as `coopmat_f16`'s shape selection in

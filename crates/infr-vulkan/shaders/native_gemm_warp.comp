@@ -46,8 +46,9 @@
 // frag-granular LDS offsets/loop strides use CM_M/CM_N/CM_K, and the warptile constants
 // (BM/BN/BK/WM/WN) are untouched — so the default build's preprocessed source is byte-identical
 // to the pre-parameterization kernel. -DWG_THREADS=128 accompanies the _cm8 builds: they pin
-// subgroup size 16 (XMX/DPAS is SIMD16-native; the default builds pin 32), and the warp index
-// math requires exactly WARPS_M*WARPS_N == 8 subgroups, so threads = 8*16 = 128.
+// subgroup size 16 (the default builds pin 32) for the warp index math, which requires exactly
+// WARPS_M*WARPS_N == 8 subgroups, so threads = 8*16 = 128. DG2's 8x8x16 `dpas` is SIMD8-native:
+// the float builds of that shape (native_gemm_warp_f16.comp's -DCM8) pin 8.
 #ifndef CM_M
 #define CM_M 16
 #endif

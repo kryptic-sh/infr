@@ -212,13 +212,15 @@ tokens: `5.20e-7`/`1.57e-6` vs `3.43e-6`/`1.98e-6`; per-kernel RMS error
 
 Selects the 8x8x16 f16 cooperative-matrix tile and the `native_gemm_warp` `_cm8`
 prefill GEMM on a device whose only trusted f16 tile it is and that can pin a
-subgroup of 16 (Intel Arc / ANV XMX); no effect where 16x16x16 is available or
-no usable 8x8x16 tile exists (`infr tune show` and the startup log say why).
-Every other coopmat kernel but `attn_flash_cm8` (`attn_flash.cm8`) stays on its
-non-coopmat fallback on an 8x8x16 device. Cooperative matrix on Intel pre-Xe2 is
-a documented regression in llama.cpp, so `gemm.cm8` stays off everywhere;
-`attn_flash.cm8`, measured faster there, is on for discrete Intel Xe1 under Mesa
-ANV (`intel-xe1-discrete-attn-flash-cm8`,
+subgroup of 16 (Intel Arc / ANV XMX; the 16 is what those builds' 8-warp index
+math needs, the matrix unit itself is SIMD8-native); no effect where 16x16x16 is
+available or no usable 8x8x16 tile exists (`infr tune show` and the startup log
+say why). Every other coopmat kernel but the `gemm.float_cm8` GEMMs and
+`attn_flash_cm8` (`attn_flash.cm8`) stays on its non-coopmat fallback on an
+8x8x16 device. Cooperative matrix on Intel pre-Xe2 is a documented regression in
+llama.cpp, so `gemm.cm8` stays off everywhere; `attn_flash.cm8`, measured faster
+there, is on for discrete Intel Xe1 under Mesa ANV
+(`intel-xe1-discrete-attn-flash-cm8`,
 [`kernel-tuning/attention.md`](attention.md)).
 
 **Capability trust rules (`caps::coopmat_trust`):**
@@ -226,10 +228,97 @@ ANV (`intel-xe1-discrete-attn-flash-cm8`,
 list (`init/capabilities.rs`, `init/coopmat.rs`) matching llama.cpp's
 `ggml_vk_khr_cooperative_matrix_support`: AMD proprietary + AMDVLK are trusted
 only on RDNA3+, and Intel pre-Xe2 drops 16x16x16 while keeping 8x8x16 behind
-`gemm.cm8=true` or `attn_flash.cm8=true`. Generalizing known-answer validation
-to f16/bf16/f8 coopmat tiers was considered and declined: unlike int8 (which
-reads accumulator elements directly), those tiers only move data via
-`coopMatLoad`/ `coopMatStore` with an explicit layout enum.
+`gemm.cm8=true`, `gemm.float_cm8=true` or `attn_flash.cm8=true`. Generalizing
+known-answer validation to f16/bf16/f8 coopmat tiers was considered and
+declined: unlike int8 (which reads accumulator elements directly), those tiers
+only move data via `coopMatLoad`/ `coopMatStore` with an explicit layout enum.
+
+### `gemm.float_cm8`
+
+- **Type / default:** `bool`, default `false` everywhere.
+
+Selects the same 8x8x16 tile for F16 and BF16 weights alone:
+`native_gemm_warp_f16_cm8_sg8` and `native_gemm_warp_bf16_cm8_sg8`, the `-DCM8`
+builds of `native_gemm_warp_f16.comp`, on a device whose only trusted f16 tile
+it is and that can pin a subgroup of 8, the width DG2's XMX runs at. The BF16
+one also needs an 8x8x16 bf16 tile and `VK_KHR_shader_bfloat16`; without them a
+BF16 weight stays on the fma GEMM. One fixed 64x64 tile (16 subgroups, each
+owning a 16x16 output) takes any shape the multi-row GEMV band (up to 16 rows)
+does not take, reads the weight by address, so a streamed weight takes it too,
+and writes nothing outside the output. An EXL3 prefill Linear dequantized to F16
+takes it too where `exl3.prefill_coopmat` is on. `gemm.float_coopmat` off sends
+the Linears back to the fma GEMM. A weight past the u32 addressing cap
+(`kernels.vulkan.bda_chunk_elems` and `bda_chunk_bytes`) keeps the route it has
+with the parameter off, and so does an MTP verify batch of up to 16 rows on a
+mixture-of-experts model while `mmv_mw.moe_float` is on, since one-row decode
+keeps its activations in f32. It is independent of `gemm.cm8`, whose builds need
+a subgroup of 16 and take quantized weights too; with both on, this one takes
+the F16 and BF16 Linears it covers. Each is turned off, with the reason in
+`infr tune show` and the startup log, where the device has the 16x16x16 tile, no
+usable 8x8x16 one, or cannot pin that parameter's subgroup. No table row sets
+it.
+
+The kernel's staging reads decide its speed. Where `k` is a multiple of 8 and
+the weight offset even, the `_wr` builds (`-DWIDE_READS`) read four activations
+and eight weights at a time; the other shapes keep the build that reads one
+element a lane and waits for it, 24 times for every 32 of `k`.
+
+Measured on an Arc A750 (Mesa ANV 26.3.3) on 2026-12-31 with ERNIE-4.5-0.3B F16:
+`main` at `d413e9e4f` at its defaults, where `attn_flash.cm8` is on ("off"),
+`168025441` (`measured/float-cm8-8` in `digitaloten/infr`) with the parameter
+on, and llama.cpp `5090ef2`, run in turn. It is 1.43 to 1.56 times as fast on a
+new prompt and 4 to 8% faster at depth:
+
+| Shape          | off t/s | on t/s | llama.cpp t/s | on/off | on/llama.cpp |
+| -------------- | ------- | ------ | ------------- | ------ | ------------ |
+| `pp512`        | 7,590   | 11,851 | 12,401        | 1.56   | 0.96         |
+| `pp2048`       | 7,375   | 10,513 | 9,681         | 1.43   | 1.09         |
+| `pp512@d16384` | 1,564   | 1,684  | 1,562         | 1.08   | 1.08         |
+| `pp512@d32768` | 871     | 907    | 830           | 1.04   | 1.09         |
+
+Each figure is the mean of two runs. Without depth the order was off, on,
+llama.cpp, llama.cpp, on, off after one discarded run of each, with six
+repetitions a run. At depth it was llama.cpp, off, on, on, off, llama.cpp, with
+four, and infr paused before each as long as llama.cpp took to restore its cache
+([depth cells](../perf/benchmarking.md#depth-cells-start-from-an-idle-card)).
+The first repetition of a run is dropped for both tools. llama.cpp's two `pp512`
+runs are 10% apart (11,812 and 12,991); against the faster one the ratio is
+0.91. The 1-minute load was 0.99 to 1.16 without depth, and fell from 4.7 to 1.4
+over the runs at depth, after other work had ended. The commands, with 6 or 4
+for `<reps>`, and `--rep-pause-ms` 23.6 and 49.4 for infr at the two depths:
+
+```
+INFR_DEV=Vulkan0 INFR_TUNE=gemm.float_cm8=<false|true> infr bench ERNIE-4.5-0.3B-PT-F16.gguf -p <P> -n 0 -d <depth> -r <reps> --json
+llama-bench -m ERNIE-4.5-0.3B-PT-F16.gguf -ngl 999 -dev Vulkan0 -fa auto -p <P> -n 0 -d <depth> -r <reps> -o json
+```
+
+At depth attention takes most of the time, which this kernel does not touch: in
+profiles of the timed prompt (`INFR_PROF_OPS=1`, two runs an arm) it is 81% of
+the device time at 16,384 with the parameter off and 87% with it on, and 90% and
+93% at 32,768.
+
+`gemm.cm8` has builds for F16 and BF16 as well, at a subgroup of 16. On the same
+card and model at `ac4acce21` they lose to the default kernels. Two runs an arm
+in mirrored order, the first repetition dropped, 1-minute load 0.76 to 2.23:
+
+| Shape          | default t/s | `gemm.cm8` t/s |
+| -------------- | ----------- | -------------- |
+| `pp512`        | 7,322       | 3,424          |
+| `pp2048`       | 6,688       | 3,148          |
+| `pp512@d16384` | 1,281       | 1,032          |
+
+### `gemm.float_cm8_min_grid`
+
+- **Type / default:** `0..=65536`, default `64`.
+
+The fewest 64x64 tiles for which a Linear takes the kernel. In profiles of
+`pp512`, `pp1024` and `pp2048` with the floor at 0 (two runs an arm; the off
+arm's time includes its `splitk_reduce` pass), a grid of 32 tiles lost (`m` 512,
+1024x256: 108 against 75 us a Linear), one of 64 tied (`m` 1024, the same
+weight: 120 against 123), and the grids measured from 128 to 1,536 tiles won, by
+1.41 to 2.06 times. Not measured: other models, other cards, and the speed on a
+BF16 weight. The accuracy is in
+[`gpu-tolerance/findings.md`](../testing/gpu-tolerance/findings.md#f16-prefill-on-the-8x8x16-tile-gemmfloat_cm8).
 
 ### `gemm.act_scale`
 

@@ -33,6 +33,8 @@
 //!
 //!  • `streamed_prefill_takes_the_non_coopmat_gemm`: a device WITHOUT f16 coopmat (an iGPU, Arc).
 //!    The bf16 fma case runs on any such device; the Q8_0 and Q4_K mmq cases need int8 dot too.
+//!  • `streamed_bf16_takes_the_float_cm8_gemm`: a device whose bf16 coopmat tile is 8x8x16 (Intel
+//!    Arc Alchemist); it turns `gemm.float_cm8` on itself.
 //!  • `streamed_narrow_q4k_takes_the_resident_gemm_on_coopmat`: a device WITH f16 coopmat AND
 //!    int8 dot.
 //!  • `streamed_breaching_weight_keeps_the_gemv`: any device except one with f16 coopmat and no
@@ -189,14 +191,22 @@ fn label(c: &Case) -> String {
 }
 
 fn check(c: &Case) {
-    let be = VulkanBackend::new().expect("Vulkan device");
+    // mmq quantizes the activations to int8: ~1e-2 of the RMS (`mmq_scratch_rows.rs`). The fma
+    // GEMM is f32 throughout, so only accumulation order separates it from the GEMV. A wrong row,
+    // block or slice offset is order 1 either way.
+    let tol = if c.dt == DType::Bf16 { 1e-3 } else { 5e-2 };
+    check_on(&VulkanBackend::new().expect("Vulkan device"), c, tol);
+}
+
+/// [`check`] on `be`, with the output held to `tol` of the RMS against the GEMV and the oracle.
+fn check_on(be: &VulkanBackend, c: &Case, tol: f64) {
     let rows = c.skip_rows + c.out_f;
     let wb = weight_bytes(c.dt, rows);
     let x = infr_testkit::gen_f32(M * IN_F, 11);
     let label = label(c);
-    let placeholder = stream_weight(&be, c.dt, &wb);
+    let placeholder = stream_weight(be, c.dt, &wb);
 
-    let streamed = run(&be, c, placeholder.as_ref(), &x);
+    let streamed = run(be, c, placeholder.as_ref(), &x);
     let built = be.built_kernel_names();
     println!("{label}: streamed run built {built:?}");
     assert!(
@@ -212,7 +222,7 @@ fn check(c: &Case) {
 
     let resident_w = be.alloc(wb.len(), BufferUsage::Weights).unwrap();
     be.upload(resident_w.as_ref(), &wb).unwrap();
-    let resident = run(&be, c, resident_w.as_ref(), &x);
+    let resident = run(be, c, resident_w.as_ref(), &x);
     assert!(
         streamed.iter().all(|v| v.is_finite()),
         "{label}: non-finite"
@@ -226,16 +236,12 @@ fn check(c: &Case) {
         "{label}: streamed differs from resident at element {mismatch:?}"
     );
 
-    let gemv = gemv_at(&be, c, &wb, &x);
+    let gemv = gemv_at(be, c, &wb, &x);
 
     let w_all = infr_testkit::dequant_oracle(c.dt, &wb);
     let oracle = infr_testkit::ref_linear(&x, &w_all[c.skip_rows * IN_F..], M, IN_F, c.out_f);
     let (vs_gemv, vs_oracle) = (rel_err(&streamed, &gemv), rel_err(&streamed, &oracle));
     println!("{label}: {vs_gemv:.2e} of the RMS from the GEMV, {vs_oracle:.2e} from the oracle");
-    // mmq quantizes the activations to int8: ~1e-2 of the RMS (`mmq_scratch_rows.rs`). The fma
-    // GEMM is f32 throughout, so only accumulation order separates it from the GEMV. A wrong row,
-    // block or slice offset is order 1 either way.
-    let tol = if c.dt == DType::Bf16 { 1e-3 } else { 5e-2 };
     assert!(
         vs_gemv < tol,
         "{label}: streamed GEMM diverges from the GEMV"
@@ -296,6 +302,38 @@ fn streamed_prefill_takes_the_non_coopmat_gemm() {
     for c in &cases {
         check(c);
     }
+}
+
+/// With `gemm.float_cm8` on, a streamed BF16 weight takes the 8x8x16 coopmat GEMM its resident twin
+/// takes: that kernel reads the weight by address, where the other opt-in coopmat tiers bind it.
+#[test]
+#[ignore = "requires a Vulkan GPU whose bf16 cooperative matrix is 8x8x16"]
+fn streamed_bf16_takes_the_float_cm8_gemm() {
+    let mut cfg = infr_testkit::env_device_config();
+    cfg.kernels.vulkan.tune.pin("gemm.float_cm8", "true");
+    cfg.kernels.vulkan.tune.pin("gemm.float_cm8_min_grid", "0");
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg))) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    if !be.capabilities().bf16_coopmat_8x8() {
+        infr_testkit::not_exercised(
+            "streamed_bf16_takes_the_float_cm8_gemm",
+            "no 8x8x16 bf16 cooperative matrix",
+        );
+        return;
+    }
+    let case = Case {
+        dt: DType::Bf16,
+        out_f: 128,
+        skip_rows: 64,
+        tiled: "native_gemm_warp_bf16_cm8_sg8_wr",
+        gemv: "native_bf16",
+    };
+    // The `_wr` build rounds the activations to bf16 to nearest, which moves an element by up to
+    // half a bf16 ULP (2^-7) of the RMS: that build's element bound in
+    // `float_cm8_matches_host_reference_across_dividing_and_tail_shapes`. Truncation exceeds it.
+    check_on(&be, &case, 4e-3);
 }
 
 /// Whether this backend's non-coopmat tier runs two activation codes (`gemm.mmq_lo@<format>`).

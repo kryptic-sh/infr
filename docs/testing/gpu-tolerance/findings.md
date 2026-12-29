@@ -656,12 +656,13 @@ The floor makes the error one-signed, so it grows with K faster than a
 sequential sum's: on f16 operands over four decades the RMS error of 8,192
 outputs is 1.03 times that of a sequential sum at K 512 and 2.58 times at 4,096.
 A case with a long sum would therefore fail `RMS_MULTIPLE` against a sequential
-floor though the unit is as it should be. No case in the tree runs an 8x8x16
-tile yet, so no floor uses this order: only the test named at the end does. The
-16x16x16 tiles were not measured and stay unmodelled on `IntelXe1`.
+floor though the unit is as it should be. The floor of the float 8x8x16 GEMMs
+(`gemm.float_cm8`, the case family `float_gemm_cm8`) is this order on an Xe1
+(`CoopmatUnit::Xe1`). No other floor uses it: the 16x16x16 tiles and the
+attention tiles were not measured and stay unmodelled on `IntelXe1`.
 
-The f16 and bf16 GEMMs named below are 8x8x16 builds of `native_gemm_warp_f16`
-that are not in the tree yet; the test at the end needs only what is.
+The f16 and bf16 GEMMs named below are the 8x8x16 builds of
+`native_gemm_warp_f16`.
 
 **What it was fitted on**: two probes with one term of 2^24 and small ones
 beside it, and 4,096 outputs of an f16 and a bf16 GEMM on seeded operands over
@@ -674,7 +675,8 @@ same two GEMMs, K 500 to 4,096, on another seed, over half a decade and seven,
 on sums that cancel, on sums that start large or small, with zeros of either
 sign and with f16 subnormals; all 22,528 are equal bit for bit. A sequential f32
 sum equals between 2 and 530 of 1,024 in 21 of the sets; the last one, bf16 over
-half a decade, does not tell the two apart. In the tree,
+half a decade, does not tell the two apart.
+`the_float_8x8x16_gemm_adds_in_the_xe1_order` runs these sets.
 `the_xe1_matrix_unit_adds_in_the_modelled_order` holds the rule to the card
 through a kernel it was not fitted on, the Q8_0 8x8x16 GEMM (`gemm.cm8`): twelve
 sets, 12,288 outputs, all equal, where a sequential f32 sum equals 3,885: 813 of
@@ -682,8 +684,8 @@ the first nine sets', and every one of the last three's, whose sums are exact.
 
 **How a subnormal and a zero count toward `E`** shows only where no other term
 sets it, which none of the 22 sets was built for. The last three sets of the
-test in the tree are: beside a small running sum they put a subnormal or a zero
-whose partner is large. The card follows the rule there too. With the subnormal
+Q8_0 test are: beside a small running sum they put a subnormal or a zero whose
+partner is large. The card follows the rule there too. With the subnormal
 counted at f16's least normal exponent, as the RDNA3 and RDNA4 models count it,
 472 of the 1,024 outputs of the first of them differ; with zeros counted, read
 at an exponent of -15, 232, 264 and 992 of the three sets' outputs do. The other
@@ -695,6 +697,55 @@ model panics on such an operand (only bf16 has nonzero ones so small),
 accumulator, result, or sum of the two a step ends with; it does not check the
 sums between two pairs. Attention tiles are unmodelled on this unit
 ([backlog](../../backlog/xe1-coopmat-accumulate.md)).
+
+## F16 prefill on the 8x8x16 tile (`gemm.float_cm8`)
+
+`gpu_seam_tolerance_ernie_f16` on an Arc A750 (Mesa ANV 26.3.3) on 2026-12-26 at
+`cc5d5c24`, `INFR_TOL_REFCACHE=on`, with the parameter off, on with its default
+floor of 64 tiles (`gemm.float_cm8_min_grid`), and on with the floor at 0. All
+three pass the ERNIE-4.5-0.3B F16 `Float` rows. The worst value over the three
+configurations and three prompts:
+
+| Metric                     | off     | on, floor 64 | on, floor 0 | bound  |
+| -------------------------- | ------- | ------------ | ----------- | ------ |
+| steady `kl_max`            | 2.36e-5 | 3.36e-5      | 3.15e-5     | 1.2e-4 |
+| steady `kl_mean`           | 2.29e-6 | 2.69e-6      | 3.50e-6     | 7.5e-6 |
+| steady logit deviation     | 7.46e-4 | 1.10e-3      | 9.47e-4     | 1.4e-3 |
+| first rows `kl_max`        | 1.20e-6 | 2.31e-6      | 9.21e-5     | 1.9e-4 |
+| first rows `kl_mean`       | 6.02e-7 | 1.65e-6      | 4.77e-5     | 9.5e-5 |
+| first rows logit deviation | 3.92e-4 | 5.73e-4      | 2.46e-3     | 3.7e-3 |
+
+The top-k cosine is at least 0.99997 (bound 0.9999), the reference's top-1 keeps
+rank 0, and 91 of 91 greedy tokens agree, in every arm. So the kernel moves away
+from the reference in each of the table's metrics, within the bounds. With the
+default floor the closest figure is the steady logit deviation, 1.10e-3 of
+1.4e-3 (`gpu-float-static`, 12-token prompt, decode).
+
+Those runs had `attn_flash.cm8` off. With it on, its default on this card since,
+the test passes as well at `168025441` with this parameter off and on; the worst
+steady logit deviation is 8.39e-4 and 1.17e-3, the worst steady `kl_max` 2.20e-5
+and 3.30e-5.
+
+**What each arm covers.** The prompts have 12, 36 and 185 tokens.
+
+- On 185 tokens the default floor sends the 1024x6144 and 1024x2048 Linears to
+  the kernel, and a floor of 0 sends every Linear, 2048x1024 and 3072x1024
+  included. On 36 tokens, and in `gpu-ub32`'s 32-row chunks, the default floor
+  leaves it the 1024x6144 one.
+- On 12 tokens `gpu` and `gpu-ub32` take the multi-row GEMVs in every arm and
+  say nothing about the kernel; `gpu-float-static` runs it in both.
+- Above 185 rows the evidence is a kernel test,
+  `float_cm8_matches_host_reference_across_dividing_and_tail_shapes`: against a
+  host reference, up to 512 rows, but at 512 with one weight shape only (1024
+  in, 3072 out). `float_cm8_split_grid_matches_unsplit` shows equal bits from a
+  split and a flat grid, on 133 and 197 rows.
+
+**The emulated check reports the prefill as mixed.** With the default floor
+large Linears run with f16 operands and small ones with f32 operands, which is a
+failure of its own there ("Mixed Linear data types"), in seven of the nine runs;
+with the floor at 0 in one. No emulated bound was exceeded. On this card the
+check is only logged, and the parameter is off everywhere:
+[`float-cm8-mixed-prefill`](../../backlog/float-cm8-mixed-prefill.md).
 
 ## The int8 minimum term's form on each driver
 

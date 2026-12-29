@@ -138,11 +138,12 @@ pub(super) fn attn_order_of(stem: &str, case: &AttnCase, chunk: Option<usize>) -
 
 /// The f32 Q·K of `stem`'s shape, before the scale.
 pub(super) fn qk_f32(order: QkOrder, unit: CoopmatUnit, q: &[f32], k: &[f32]) -> f32 {
-    // RDNA4's accumulate is fitted on the GEMM tiles only (`coopmat_rdna4_dot`): an attention tile
-    // on it is floored as sequential, like an unmodelled unit.
+    // RDNA4's and Xe1's accumulates are fitted on GEMM tiles only (`coopmat_rdna4_dot`,
+    // `coopmat_xe1_dot`): an attention tile on them is floored as sequential, like an unmodelled
+    // unit.
     match (order, unit) {
         (QkOrder::Sequential, _)
-        | (QkOrder::Coopmat, CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4) => {
+        | (QkOrder::Coopmat, CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4 | CoopmatUnit::Xe1) => {
             q.iter().zip(k).fold(0.0f32, |acc, (a, b)| acc + a * b)
         }
         (QkOrder::Coopmat, CoopmatUnit::Rdna3) => coopmat_rdna3_dot(q, k, 1),
@@ -223,7 +224,7 @@ fn floor_row(
                                         coopmat_rdna3_step(a, [at(0), at(1)])
                                     })
                                 }
-                                CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4 => {
+                                CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4 | CoopmatUnit::Xe1 => {
                                     (0..pr.len()).fold(start, |a, i| a + term(i))
                                 }
                             }

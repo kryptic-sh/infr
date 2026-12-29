@@ -927,3 +927,30 @@ fn gemm_warp_enabled_and_mmq_fallback_default_on_and_take_overrides() {
     assert!(r.tuning.gemm_warp_enabled);
     assert!(r.tuning.gemm_mmq_fallback);
 }
+
+/// `gemm.float_cm8` is off on every fixture, `INFR_TUNE` sets it either way without moving
+/// `gemm.cm8`, and `Capabilities` keeps the 8x8x16 bf16 tile it selects apart from the 16x16x16
+/// tier `gemm_bf16cm.enabled` reads.
+#[test]
+fn gemm_float_cm8_defaults_off_takes_overrides_and_its_bf16_tile_is_a_tier_of_its_own() {
+    use infr_core::{COOPMAT_TILE_8, COOPMAT_TILE_16, Capabilities};
+    for (id, _) in fixtures() {
+        assert!(!fixture_tuning(&id).gemm_float_cm8, "{id}");
+    }
+    let arc = "intel-arc-a770-anv";
+    let on = fixture_tuning_env(arc, &[("INFR_TUNE", "gemm.float_cm8=true")]);
+    assert!(on.gemm_float_cm8 && !on.gemm_cm8);
+    assert_eq!(on.gemm_float_cm8_min_grid, 64);
+    let low = fixture_tuning_env(arc, &[("INFR_TUNE", "gemm.float_cm8_min_grid=8")]);
+    assert_eq!(low.gemm_float_cm8_min_grid, 8);
+    assert!(!fixture_tuning_env(arc, &[("INFR_TUNE", "gemm.float_cm8=false")]).gemm_float_cm8);
+    assert!(!fixture_tuning_env(arc, &[("INFR_TUNE", "gemm.cm8=true")]).gemm_float_cm8);
+    let with_tile = |tile| Capabilities {
+        coopmat_bf16: Some(tile),
+        ..Capabilities::default()
+    };
+    let cm8 = with_tile(COOPMAT_TILE_8);
+    assert!(cm8.bf16_coopmat_8x8() && !cm8.bf16_coopmat());
+    let full = with_tile(COOPMAT_TILE_16);
+    assert!(full.bf16_coopmat() && !full.bf16_coopmat_8x8());
+}

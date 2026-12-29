@@ -1097,9 +1097,17 @@ pub(crate) struct Tuning {
     pub gemm_q2_warp: [bool; Q2_DTYPES.len()],
     /// `gemm.cm8`: the 8x8x16 f16 cooperative-matrix tile, and with it the `native_gemm_warp`
     /// `_cm8` prefill GEMM, on a device whose only usable f16 tile it is (Intel Arc / ANV XMX).
-    /// The device probe reads it to pick the f16 tile, so the adapter sees it as
-    /// `caps.f16_coopmat_8x8()`; the probe turns it off where it cannot engage.
+    /// The device probe reads it to pick the f16 tile and turns it off where it cannot engage;
+    /// the adapter reads it beside `caps.f16_coopmat_8x8()`, a tile `gemm.float_cm8` selects too.
     pub gemm_cm8: bool,
+    /// `gemm.float_cm8`: the same 8x8x16 tile for F16 and BF16 weights alone, through the SIMD8
+    /// `native_gemm_warp_f16_cm8_sg8` and `native_gemm_warp_bf16_cm8_sg8` prefill GEMMs. Independent of
+    /// `gemm.cm8`, whose float builds run at a subgroup of 16: with both on, these come first for
+    /// the float Linears they cover. The probe turns it off where the device lacks the tile or
+    /// cannot pin a subgroup of 8.
+    pub gemm_float_cm8: bool,
+    /// `gemm.float_cm8_min_grid`: fewest 64x64 tiles for which a Linear takes those GEMMs.
+    pub gemm_float_cm8_min_grid: usize,
     /// `gemm.mmq`: the non-coopmat tier's dense dp4a tile (`NcGemm::Mmq`) and the coopmat tier's
     /// Q4_K `matmul_mmq_q4k` arm; off falls to `gemm.kq_fma`, the fma warptile or the scalar GEMV.
     pub gemm_mmq: bool,

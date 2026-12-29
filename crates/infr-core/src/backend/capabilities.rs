@@ -7,10 +7,11 @@ use super::Backend;
 /// except the `_cm8` builds ([`COOPMAT_TILE_8`]) and `attn_flash_cm2`, which takes the flexible
 /// `VK_NV_cooperative_matrix2` shapes.
 pub const COOPMAT_TILE_16: (u32, u32, u32) = (16, 16, 16);
-/// The 8x8x16 (M,N,K) tile Intel Arc (Mesa ANV, XMX) enumerates for f16, built for by
-/// `native_gemm_warp`'s `_cm8` variants and `attn_flash_cm8` only (behind the Vulkan tuning
-/// parameters `gemm.cm8` and `attn_flash.cm8`, the latter on by default on discrete Intel Xe1;
-/// see the Vulkan backend's shape selection).
+/// The 8x8x16 (M,N,K) tile Intel Arc (Mesa ANV, XMX) enumerates for f16 and bf16, built for by the
+/// `_cm8` variants of `native_gemm_warp`, the `_cm8_sg8` ones of `native_gemm_warp_f16` and
+/// `attn_flash_cm8` only (behind the Vulkan tuning parameters `gemm.cm8`, `gemm.float_cm8` and
+/// `attn_flash.cm8`, only the last on by default, on discrete Intel Xe1; see the Vulkan backend's
+/// shape selection).
 pub const COOPMAT_TILE_8: (u32, u32, u32) = (8, 8, 16);
 
 /// How a backend takes an EXL3 weight: the dense weight the runner dequantizes it to at load, the
@@ -75,11 +76,11 @@ pub struct Capabilities {
     /// The (M,N,K) tile the cooperative-matrix unit accepts for f16 components (f16×f16→f16/f32),
     /// picked from the device's enumerated config list by preference order: [`COOPMAT_TILE_16`]
     /// first (the shape the coopmat shaders are built for), then [`COOPMAT_TILE_8`] (Intel Arc XMX
-    /// — only honored when the Vulkan tuning parameter `gemm.cm8` or `attn_flash.cm8` is on, since
-    /// only their `_cm8` builds exist at that shape). `None` = no usable f16 coopmat (route
-    /// to the non-coopmat tiers), and then every other `coopmat_*` tile is `None` too: the device
-    /// feature is enabled only with a usable f16 tile. Call sites that need the 16x16x16 tile use
-    /// the [`f16_coopmat`](Self::f16_coopmat) accessor.
+    /// — only honored when the Vulkan tuning parameter `gemm.cm8`, `gemm.float_cm8` or
+    /// `attn_flash.cm8` is on, since only their `_cm8` builds exist at that shape). `None` = no
+    /// usable f16 coopmat (route to the non-coopmat tiers), and then every other `coopmat_*` tile
+    /// is `None` too: the device feature is enabled only with a usable f16 tile. Call sites that
+    /// need the 16x16x16 tile use the [`f16_coopmat`](Self::f16_coopmat) accessor.
     pub coopmat_f16: Option<(u32, u32, u32)>,
     /// f8 (== fp8, E4M3/E5M2) storage/convert support (`VK_EXT_shader_float8`-class). infr has no
     /// scalar f8 math path today; this exists for symmetry / future use. False on RDNA3.
@@ -126,7 +127,8 @@ pub struct Capabilities {
     /// The (M,N,K) tile the cooperative-matrix unit accepts for bf16 components
     /// (bf16×bf16→bf16/f32). Enumerated from the device's coopmat config list (raw
     /// `VK_COMPONENT_TYPE_BFLOAT16_KHR`, confirmed on RDNA4/Navi44). Not implied by `coopmat_f16`.
-    /// Only [`COOPMAT_TILE_16`] is ever selected. `None` on all pre-RDNA4 HW.
+    /// [`COOPMAT_TILE_16`], or [`COOPMAT_TILE_8`] on an Intel Arc whose bf16 tile it is, under the
+    /// Vulkan tuning parameter `gemm.float_cm8` only. `None` on all pre-RDNA4 AMD HW.
     pub coopmat_bf16: Option<(u32, u32, u32)>,
     /// `VK_NV_cooperative_matrix2` passed the full feature + flexible-dimensions gate (all seven
     /// coopmat2 feature bits, `bufferDeviceAddress`, workgroup-scope fp16×fp16→fp16/fp32 flexible
@@ -276,9 +278,9 @@ impl Capabilities {
     pub fn f16_coopmat(&self) -> bool {
         self.coopmat_f16 == Some(COOPMAT_TILE_16)
     }
-    /// The 8x8x16 f16 tile was selected (Intel Arc XMX, under a tuning parameter such as
-    /// `gemm.cm8`) — gates ONLY the `_cm8` builds, and not which of them: a caller reads its own
-    /// parameter too. Every other coopmat family has no kernel at this shape.
+    /// The 8x8x16 f16 tile was selected (Intel Arc XMX, under `gemm.cm8`, `gemm.float_cm8` or
+    /// `attn_flash.cm8`) — gates ONLY the `_cm8` builds, and not which of them: a caller reads its
+    /// own parameter too. Every other coopmat family has no kernel at this shape.
     pub fn f16_coopmat_8x8(&self) -> bool {
         self.coopmat_f16 == Some(COOPMAT_TILE_8)
     }
@@ -298,5 +300,10 @@ impl Capabilities {
     /// 16x16x16 bf16 coopmat GEMM tier available (see `coopmat_bf16`).
     pub fn bf16_coopmat(&self) -> bool {
         self.coopmat_bf16 == Some(COOPMAT_TILE_16)
+    }
+    /// 8x8x16 bf16 coopmat GEMM tier available (DG2/Alchemist XMX under `gemm.float_cm8`): gates
+    /// `native_gemm_warp_bf16_cm8_sg8` and its `_wr` build only.
+    pub fn bf16_coopmat_8x8(&self) -> bool {
+        self.coopmat_bf16 == Some(COOPMAT_TILE_8)
     }
 }

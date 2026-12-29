@@ -1231,6 +1231,38 @@ pub fn native_gemm_warp_cm8_res_build_spv(
     })
 }
 
+/// The 8x8x16 float prefill GEMMs (Intel DG2/Alchemist XMX): the `-DCM8` builds of
+/// `native_gemm_warp_f16.comp`, one fixed 64x64 tile at a pinned subgroup of 8 that takes any `m`,
+/// `n` and `k` and reads the weight by address. Dispatched under the `gemm.float_cm8` tuning
+/// parameter only, on a device whose f16 (`caps.f16_coopmat_8x8()`) or bf16
+/// (`caps.bf16_coopmat_8x8()`) tile is 8x8x16. `None` for every other weight format. `wide_reads`
+/// takes the `-DWIDE_READS` build, which needs `k % 8 == 0` and an even weight offset.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_gemm_float_cm8_spv(
+    dtype: infr_core::DType,
+    wide_reads: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            (
+                $name,
+                S.get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice(),
+            )
+        }};
+    }
+    match (dtype, wide_reads) {
+        (infr_core::DType::F16, false) => Some(v!("native_gemm_warp_f16_cm8_sg8")),
+        (infr_core::DType::F16, true) => Some(v!("native_gemm_warp_f16_cm8_sg8_wr")),
+        (infr_core::DType::Bf16, false) => Some(v!("native_gemm_warp_bf16_cm8_sg8")),
+        (infr_core::DType::Bf16, true) => Some(v!("native_gemm_warp_bf16_cm8_sg8_wr")),
+        _ => None,
+    }
+}
+
 /// A_GLOBAL warptile variants: A pre-converted to f16 by the caller and coopMatLoad'd straight
 /// from global memory — no As staging, no As LDS. Shrinking LDS to Bs-only lifts occupancy from
 /// 2 to 3 workgroups/WGP, which is worth ~1.5x on the 8B prefill shapes (29→44 TF on the o

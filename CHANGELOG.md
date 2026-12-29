@@ -55,6 +55,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **BailingMoE2 & Dots1 (CPU)** — added CPU reference support for Ant Group
+  `bailingmoe2` and RedNote `dots1` MoE decoders (per-head pre-RoPE QK RMSNorm
+  + NEOX RoPE, fused/split QKV, routed MoE with optional `exp_probs_b.bias` and
+  ungated shared expert, skipped NextN blocks on `bailingmoe2`, and
+  `bailingmoe`/`bailingmoe2`/`llada-moe` tokenizer pre-types), verified against
+  `llama.cpp` (`<= 1.07e-6`); non-CPU backends are explicitly refused pending
+  GPU verification.
 - **Cohere2 & Cohere2-MoE (CPU)** — added CPU reference support for `cohere2`
   and `cohere2moe` (parallel attention + SwiGLU FFN sharing `attn_norm`,
   LayerNorm/RMSNorm modes, per-layer SWA + NoPE patterns, multiplied

@@ -91,6 +91,7 @@ impl ArchCtx<'_> {
             mimo2,
             step35,
             nemotron_h,
+            lfm2_moe,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -129,6 +130,7 @@ impl ArchCtx<'_> {
             || mimo2_has_moe
             || step35
             || nemotron_h_has_moe
+            || lfm2_moe
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -189,7 +191,7 @@ impl ArchCtx<'_> {
                     n_ff,
                     n_used,
                 )?
-            } else if hy_v4 || hy_v4_flash {
+            } else if hy_v4 || hy_v4_flash || lfm2_moe {
                 hy_v4_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if mimo2 {
                 mimo2_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
@@ -374,6 +376,16 @@ impl ArchCtx<'_> {
                     false,
                     routed_weights_scale()?,
                 )
+            } else if lfm2_moe {
+                let key = mk("expert_gating_func");
+                let gating = match expert_gating_func {
+                    1 => infr_core::graph::MoeGating::Softmax,
+                    2 => infr_core::graph::MoeGating::Sigmoid,
+                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
+                    0 => bail!("{key} = 0 (missing or NONE): llama.cpp aborts on MoE layers"),
+                    other => bail!("{key} = {other} is not supported"),
+                };
+                (gating, true, false, 1.0)
             } else {
                 // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma, gpt-oss (whose builder asks
                 // for a softmax over the selected biased logits, the same weights as a full-row

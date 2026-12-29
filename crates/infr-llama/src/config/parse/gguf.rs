@@ -24,6 +24,7 @@ use super::super::hy_v4_flash::{
 };
 use super::super::kimi_k3::kimi_k3_checks;
 use super::super::kimi_linear::{kimi_linear_checks, kimi_linear_kda_layers};
+use super::super::lfm2::lfm2_checks;
 use super::super::lfm3::lfm3_sandwich_norm;
 use super::super::mimo2::{
     check_mimo2_moe_keys, mimo2_checks, mimo2_dense_layers, mimo2_swa_pattern,
@@ -118,6 +119,8 @@ impl Config {
             qwen35,
             qwen3next,
             qwen4exp,
+            lfm2,
+            lfm2_moe,
             lfm3,
             gpt_oss,
             minimax_m2,
@@ -213,6 +216,7 @@ impl Config {
             || kimi_k3
             || minimax_m3
             || glm5_next
+            || lfm2_moe
         {
             meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize
         } else if hy_v3 {
@@ -516,7 +520,7 @@ impl Config {
                 yarn: yarn_file.is_some(),
                 linear: rope_linear_factor != 1.0,
                 head_dim,
-                swa_base: lfm3 || (swa_window > 0 && !deepseek4),
+                swa_base: lfm3 || (swa_window > 0 && !deepseek4 && !lfm2),
             },
             rope_dim,
             rope_theta,
@@ -582,6 +586,8 @@ impl Config {
             (mimo2_swa, 0)
         } else if step35 || hy_v4_flash {
             (step35_swa_layers, 0)
+        } else if lfm2 {
+            cx.lfm2_extras(swa_window, &shortconv_layers)?
         } else {
             cx.lfm3_extras(n_layer, &shortconv_layers)?
         };
@@ -655,13 +661,19 @@ impl Config {
             ffn_act
         };
         refuse_unapplied_weight_scales(g, &arch, gemma4_moe || diffusion_gemma)?;
-        let nemotron_attn_mask: Option<Vec<bool>> = nemotron_h.then(|| {
-            nemotron_layers
-                .iter()
-                .map(|r| *r == NemotronLayerRole::Attention)
-                .collect()
-        });
-        let qkv_bias = qkv_projection_biases(g, &arch, n_layer, nemotron_attn_mask.as_deref())?;
+        let attn_mask: Option<Vec<bool>> = if nemotron_h {
+            Some(
+                nemotron_layers
+                    .iter()
+                    .map(|r| *r == NemotronLayerRole::Attention)
+                    .collect(),
+            )
+        } else if lfm2 || lfm3 {
+            Some(shortconv_layers.iter().map(|&sc| !sc).collect())
+        } else {
+            None
+        };
+        let qkv_bias = qkv_projection_biases(g, &arch, n_layer, attn_mask.as_deref())?;
         let attn_output_bias = attn_output_biases(g, &arch, n_layer)?;
         let pooling_type = match meta_u64(g, &mk("pooling_type"))? {
             None => None,
@@ -752,6 +764,7 @@ impl Config {
             ssm_dt_rank,
             rope_sections,
             attn_out_gate,
+            lfm2,
             lfm3,
             gpt_oss,
             minimax_m2,
@@ -934,6 +947,9 @@ impl Config {
         }
         if kimi_k3 {
             kimi_k3_checks(g, &cfg)?;
+        }
+        if lfm2 {
+            lfm2_checks(g, &cfg, lfm2_moe)?;
         }
         Ok(cfg)
     }

@@ -21,7 +21,8 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     let ne = c.n_embd;
     match name {
         "token_embd.weight" | "output.weight" => return Some(vec![ne, c.vocab]),
-        "output_norm.weight" => return Some(vec![ne]),
+        "output_norm.weight" if !c.lfm2 => return Some(vec![ne]),
+        "token_embd_norm.weight" if c.lfm2 => return Some(vec![ne]),
         "output_res_score.weight" if c.attn_res_block_size > 0 => return Some(vec![ne]),
         "rope_freqs.weight" if c.mistral_large4 => return Some(vec![c.qk_rope_dim / 2]),
         // V4 / Hy4 hyper-connection head, collapsing the `hc_mult` residual streams before
@@ -1369,5 +1370,50 @@ mod tests {
             expected_weight_shape(&moe_cfg, "blk.2.ffn_gate_exps.weight"),
             None
         );
+    }
+
+    #[test]
+    fn lfm2_and_lfm2moe_shapes_are_checked() {
+        let lfm2_cfg = Config {
+            lfm2: true,
+            n_layer: 2,
+            n_embd: 32,
+            n_ff: 48,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            qk_norm: true,
+            shortconv_layers: vec![true, false],
+            shortconv_l_cache: 4,
+            vocab: 40,
+            ..Config::default()
+        };
+        assert_checked(&lfm2_cfg, "token_embd_norm.weight", &[32]);
+        assert_eq!(expected_weight_shape(&lfm2_cfg, "output_norm.weight"), None);
+        assert_checked(&lfm2_cfg, "blk.0.shortconv.conv.weight", &[4, 32]);
+        assert_checked(&lfm2_cfg, "blk.0.shortconv.in_proj.weight", &[32, 96]);
+        assert_checked(&lfm2_cfg, "blk.0.shortconv.out_proj.weight", &[32, 32]);
+        assert_checked(&lfm2_cfg, "blk.1.attn_q.weight", &[32, 32]);
+        assert_checked(&lfm2_cfg, "blk.1.attn_q_norm.weight", &[8]);
+        assert_checked(&lfm2_cfg, "blk.1.attn_k_norm.weight", &[8]);
+        assert_eq!(
+            expected_weight_shape(&lfm2_cfg, "blk.1.attn_gate.weight"),
+            None
+        );
+
+        let lfm2moe_cfg = Config {
+            moe: Some(MoeConfig {
+                gating: MoeGating::Softmax,
+                ..moe(6, 2, 24)
+            }),
+            n_layer_dense_lead: 1,
+            ..lfm2_cfg
+        };
+        assert_checked(&lfm2moe_cfg, "blk.0.ffn_gate.weight", &[32, 48]);
+        assert_checked(&lfm2moe_cfg, "blk.1.ffn_gate_inp.weight", &[32, 6]);
+        assert_checked(&lfm2moe_cfg, "blk.1.ffn_gate_exps.weight", &[32, 24, 6]);
+        assert_checked(&lfm2moe_cfg, "blk.1.ffn_up_exps.weight", &[32, 24, 6]);
+        assert_checked(&lfm2moe_cfg, "blk.1.ffn_down_exps.weight", &[24, 32, 6]);
+        assert_checked(&lfm2moe_cfg, "blk.1.exp_probs_b.bias", &[6]);
     }
 }

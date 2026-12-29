@@ -15,6 +15,7 @@ mod hy_v4;
 mod hy_v4_flash;
 mod kimi_k3;
 mod kimi_linear;
+mod lfm2;
 mod lfm3;
 mod mimo2;
 mod minimax_m2;
@@ -268,6 +269,12 @@ pub struct Config {
     /// `attn_q` (`[h0 q(hd) | h0 gate(hd) | h1 q | h1 gate | …]`, NOT two contiguous blocks) —
     /// the one real trap in `docs/models/qwen35.md`. `true` only for qwen35.
     pub attn_out_gate: bool,
+    /// LFM2 / LFM2-MoE (`arch == "lfm2"` or `"lfm2moe"`): gated short-convolution layers
+    /// ([`Config::is_shortconv_layer`]) interleaved with QK-normed NEOX-RoPE attention layers
+    /// (optional uniform SWA on `lfm2` at global `rope_theta`, no `attn_gate`, no sandwich norms,
+    /// final norm `token_embd_norm.weight`, plus `leading_dense_block_count` + routed MoE on
+    /// `lfm2moe`). `false` for every other arch.
+    pub lfm2: bool,
     /// LFM3 (`arch == "lfm3"`): gated short-convolution layers ([`Config::is_shortconv_layer`])
     /// interleaved with attention layers that carry QK-norm and a per-head sigmoid output gate
     /// (`attn_gate`), sandwich norms, and a per-layer sliding-window pattern

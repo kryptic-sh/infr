@@ -171,6 +171,22 @@ pub const DEEPSEEK41: &str = "deepseek41";
 /// FFN where that one has SiLU (`ffn_activation`). `Config::from_gguf` keeps `arch` verbatim for
 /// key lookups. These files ship i2_s ternary weights (host-dequant → f16 at load).
 pub const BITNET_B158: &str = "bitnet-b1.58";
+/// LFM2 (Liquid AI): gated short-convolution layers (`in_proj` -> `B ⊙ X` -> a causal depthwise
+/// conv with no activation -> `C ⊙` -> `out_proj`, `Op::ShortConv`) interleaved with GQA
+/// attention layers that carry pre-RoPE QK-norm (`attn_q_norm`, `attn_k_norm`) and NEOX RoPE,
+/// without [`LFM3`]'s `attn_gate`, sandwich norms, or `rope_freqs`. Optional
+/// `attention.sliding_window` marks every attention layer sliding-window while keeping the global
+/// `rope.freq_base` (`lfm2.cpp::get_rope_params`). Final RMSNorm is `token_embd_norm.weight`
+/// (`LLM_TENSOR_OUTPUT_NORM_LFM2`), and `output.weight` falls back to `token_embd.weight`.
+/// `llama.cpp: src/models/lfm2.cpp` and `lfm-base.cpp`; non-causal and decision-head variants are
+/// refused.
+pub const LFM2: &str = "lfm2";
+/// LFM2 MoE (Liquid AI, e.g. LFM2-8B-A1B / LFM2-24B-A2B): the [`LFM2`] short-convolution and
+/// full-attention trunk with optional leading dense SiLU blocks (`leading_dense_block_count`),
+/// routed-expert MoE FFNs (`ffn_gate_inp`, `ffn_{gate,up,down}_exps`, required `exp_probs_b.bias`,
+/// required `expert_gating_func`, normalized top-k weights, no shared expert), and
+/// `token_embd_norm.weight`. `llama.cpp: src/models/lfm2moe.cpp` and `lfm-base.cpp`.
+pub const LFM2MOE: &str = "lfm2moe";
 /// LFM3 (Liquid AI): gated short-convolution layers (`in_proj` → `B ⊙ X` → a causal depthwise
 /// conv with no activation → `C ⊙` → `out_proj`, `Op::ShortConv`) between attention layers that
 /// carry QK-norm, NEOX rope and a per-head SIGMOID output gate (`attn_gate`, `Op::HeadGate`).
@@ -310,9 +326,9 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
     Some(match arch {
         LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
         | DEEPSEEK32 | DEEPSEEK4 | DEEPSEEK41 | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP
-        | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS
-        | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35 | GLM_DSA
-        | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR => Activation::Silu,
+        | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM2 | LFM2MOE | LFM3 | MISTRAL3 | MINIMAX_M2
+        | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
+        | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
@@ -346,6 +362,8 @@ pub const TRANSFORMER: &[&str] = &[
     SMOLLM3,
     ERNIE4_5,
     ERNIE4_5_MOE,
+    LFM2,
+    LFM2MOE,
     LFM3,
     GPT_OSS,
     MINIMAX_M2,
@@ -475,6 +493,8 @@ pub const ALL: &[&str] = &[
     SMOLLM3,
     ERNIE4_5,
     ERNIE4_5_MOE,
+    LFM2,
+    LFM2MOE,
     LFM3,
     GPT_OSS,
     MINIMAX_M2,

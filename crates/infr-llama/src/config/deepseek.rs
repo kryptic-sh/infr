@@ -240,6 +240,7 @@ impl ArchCtx<'_> {
             mistral_large4,
             kimi_linear,
             kimi_k3,
+            lfm2_moe,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -250,27 +251,34 @@ impl ArchCtx<'_> {
             || kimi_linear
             || kimi_k3
             || glm5_next
+            || lfm2_moe
         {
             // deepseek2 tolerates the key's absence (0), which the MoE mapping below fills in by
             // `deepseek2.cpp`'s rule for files written before the key existed; `glm-dsa.cpp`
             // defaults absent/0 to SIGMOID; `hy-v4.cpp` aborts on `NONE = 0` when MoE layers
             // are present. `deepseek32.cpp`, `mistral-large4.cpp`, `deepseek4.cpp`,
-            // `kimi-linear.cpp`, and `kimi-k3.cpp` require the key.
-            let gf = if deepseek32 || deepseek4 || mistral_large4 || kimi_linear || kimi_k3 {
+            // `kimi-linear.cpp`, `kimi-k3.cpp`, and `lfm2moe.cpp` require the key.
+            let gf = if deepseek32
+                || deepseek4
+                || mistral_large4
+                || kimi_linear
+                || kimi_k3
+                || lfm2_moe
+            {
                 let key = mk("expert_gating_func");
                 let gf = meta_u8(g, &key)?.with_context(|| format!("{key} missing"))?;
                 // An explicit 0 is "no gating function": the reference keeps it, and
                 // `build_moe_ffn` (`llama-graph.cpp`) aborts on it at the first MoE layer, so
                 // llama.cpp cannot run the file. (deepseek4 refuses every value but
                 // sqrt-softplus further down.)
-                if (deepseek32 || mistral_large4 || kimi_linear || kimi_k3) && gf == 0 {
+                if (deepseek32 || mistral_large4 || kimi_linear || kimi_k3 || lfm2_moe) && gf == 0 {
                     bail!("{key} = 0 names no gating function (llama.cpp aborts on it)");
                 }
                 gf
             } else {
                 meta_u8(g, &mk("expert_gating_func"))?.unwrap_or(0)
             };
-            let norm = if kimi_linear {
+            let norm = if kimi_linear || lfm2_moe {
                 true
             } else {
                 meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false)

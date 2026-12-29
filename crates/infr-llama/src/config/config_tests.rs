@@ -44,6 +44,9 @@ mod kimi_k3;
 #[path = "config_tests/kimi_linear.rs"]
 mod kimi_linear;
 
+#[path = "config_tests/lfm2.rs"]
+mod lfm2;
+
 #[path = "config_tests/lfm3.rs"]
 mod lfm3;
 

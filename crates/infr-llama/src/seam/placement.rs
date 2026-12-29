@@ -174,9 +174,9 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
         0
     };
     // LFM's scratch (the runner's `lfm_scratch`): the B | C | X
-    // in-projection (three n_embd), the conv output (n_embd) and the per-head gate logits.
-    let shortconv = if cfg.lfm3 {
-        4 * (4 * cfg.n_embd + cfg.n_head)
+    // in-projection (three n_embd), the conv output (n_embd) and the per-head gate logits (LFM3).
+    let shortconv = if cfg.lfm2 || cfg.lfm3 {
+        4 * (4 * cfg.n_embd + if cfg.lfm3 { cfg.n_head } else { 0 })
     } else {
         0
     };

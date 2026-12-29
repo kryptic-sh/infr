@@ -394,6 +394,7 @@ const NORM_WEIGHT_STEMS: &[&str] = &[
     "pre_ffw_norm_2",
     "post_norm",
     "output_norm",
+    "token_embd_norm",
     "output_res_score",
     "self_cond_pre_norm",
     "per_layer_proj_norm",

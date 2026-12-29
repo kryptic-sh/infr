@@ -8,22 +8,16 @@ use infr_core::WeightSource;
 use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 
-/// LFM3's per-layer `attention.head_count_kv` (`key`): `0` marks a short-convolution layer, and
-/// every attention layer must carry the same count, one that divides the query head count
-/// `head_key` names ([`kv_heads_count`]), which is returned as the model's `n_kv` beside the
-/// per-layer short-convolution flags.
-pub(super) fn lfm3_layer_kinds(
-    g: &Gguf,
+/// Validate a per-layer `attention.head_count_kv` array where `0` marks a short-convolution
+/// layer and every non-zero entry must share one `n_kv` dividing `n_head` ([`kv_heads_count`]).
+pub(super) fn lfm_kv_array_kinds(
+    arr: &[MetaValue],
     key: &str,
     n_layer: usize,
     head_key: &str,
     n_head: usize,
 ) -> Result<(usize, Vec<bool>)> {
-    let counts: Vec<u64> = g
-        .metadata()
-        .get(key)
-        .and_then(MetaValue::as_arr)
-        .with_context(|| format!("{key} missing or not a per-layer array"))?
+    let counts: Vec<u64> = arr
         .iter()
         .map(|v| v.as_u64().with_context(|| format!("{key} holds {v:?}")))
         .collect::<Result<_>>()?;
@@ -41,6 +35,25 @@ pub(super) fn lfm3_layer_kinds(
         bail!("{key}: attention layers with {n_kv} and {other} KV heads are not supported");
     }
     Ok((n_kv as usize, counts.iter().map(|&c| c == 0).collect()))
+}
+
+/// LFM3's per-layer `attention.head_count_kv` (`key`): `0` marks a short-convolution layer, and
+/// every attention layer must carry the same count, one that divides the query head count
+/// `head_key` names ([`kv_heads_count`]), which is returned as the model's `n_kv` beside the
+/// per-layer short-convolution flags.
+pub(super) fn lfm3_layer_kinds(
+    g: &Gguf,
+    key: &str,
+    n_layer: usize,
+    head_key: &str,
+    n_head: usize,
+) -> Result<(usize, Vec<bool>)> {
+    let arr = g
+        .metadata()
+        .get(key)
+        .and_then(MetaValue::as_arr)
+        .with_context(|| format!("{key} missing or not a per-layer array"))?;
+    lfm_kv_array_kinds(arr, key, n_layer, head_key, n_head)
 }
 
 /// Whether an LFM3 file carries sandwich norms. `lfm3.cpp` loads `attn_post_norm` and

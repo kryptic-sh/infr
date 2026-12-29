@@ -93,6 +93,8 @@ fn every_architecture_states_its_ffn_activation() {
         (SMOLLM3, Silu),
         (ERNIE4_5, Silu),
         (ERNIE4_5_MOE, Silu),
+        (LFM2, Silu),
+        (LFM2MOE, Silu),
         (LFM3, Silu),
         (GPT_OSS, SwigluOai),
         (MINIMAX_M2, Silu),

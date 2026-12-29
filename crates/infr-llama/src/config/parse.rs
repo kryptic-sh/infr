@@ -73,6 +73,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::GEMMA3
         | crate::arch::GEMMA4
         | crate::arch::DIFFUSION_GEMMA
+        | crate::arch::LFM2
+        | crate::arch::LFM2MOE
         | crate::arch::LFM3
         | crate::arch::MINIMAX_M2
         | crate::arch::MINIMAX_M3
@@ -135,6 +137,8 @@ pub(super) struct ArchCtx<'a> {
     pub(super) qwen35: bool,
     pub(super) qwen3next: bool,
     pub(super) qwen4exp: bool,
+    pub(super) lfm2: bool,
+    pub(super) lfm2_moe: bool,
     pub(super) lfm3: bool,
     pub(super) gpt_oss: bool,
     pub(super) minimax_m2: bool,
@@ -221,6 +225,10 @@ impl<'a> ArchCtx<'a> {
         let qwen35 = arch == crate::arch::QWEN35 || qwen35_moe;
         let qwen3next = arch == crate::arch::QWEN3NEXT;
         let qwen4exp = arch == crate::arch::QWEN4EXP;
+        // LFM2 / LFM2-MoE: gated short-convolution layers interleaved with QK-normed NEOX-RoPE
+        // attention layers (no `attn_gate`, no sandwich norms, final norm `token_embd_norm.weight`).
+        let lfm2_moe = arch == crate::arch::LFM2MOE;
+        let lfm2 = arch == crate::arch::LFM2 || lfm2_moe;
         // LFM3 is its own skeleton (short-convolution layers between QK-normed, head-gated
         // attention layers); it gates only its own parses below and shares no other arch's flag.
         let lfm3 = arch == crate::arch::LFM3;
@@ -275,6 +283,8 @@ impl<'a> ArchCtx<'a> {
             qwen35,
             qwen3next,
             qwen4exp,
+            lfm2,
+            lfm2_moe,
             lfm3,
             gpt_oss,
             minimax_m2,

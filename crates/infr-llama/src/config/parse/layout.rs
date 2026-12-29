@@ -9,6 +9,7 @@ use super::super::hy_v3::hy_v3_shared_expert_ff;
 use super::super::hy_v4_flash::check_hy_v4_flash_kv_heads;
 use super::super::kimi_k3::kimi_k3_shared_expert_ff;
 use super::super::kimi_linear::kimi_linear_shared_expert_ff;
+use super::super::lfm2::lfm2_layer_kinds;
 use super::super::lfm3::lfm3_layer_kinds;
 use super::super::mimo2::mimo2_kv_heads;
 use super::super::qwen35::qwen35_recurrent_block;
@@ -140,6 +141,7 @@ impl ArchCtx<'_> {
             kimi_k3,
             minimax_m2,
             minimax_m3,
+            lfm2_moe,
             hy_v3,
             hy_v4,
             hy_v4_flash,
@@ -193,10 +195,10 @@ impl ArchCtx<'_> {
                 let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
                 vec![self.shared_experts_width(n_ff_exp)?; blocks.trunk]
             }
-            None if minimax_m2 || self.mimo2 || self.nemotron_h => {
-                // `minimax-m2.cpp` never reads `feed_forward_length`, and an all-MoE `mimo2` or
-                // FFN-less `nemotron_h` file needs no dense FFN scratch (`mimo2_checks` /
-                // `nemotron_h_layout` inspect layer roles).
+            None if minimax_m2 || lfm2_moe || self.mimo2 || self.nemotron_h => {
+                // `minimax-m2.cpp` never reads `feed_forward_length`, and an all-MoE `lfm2moe` /
+                // `mimo2` or FFN-less `nemotron_h` file needs no dense FFN scratch (`lfm2_checks` /
+                // `mimo2_checks` / `nemotron_h_layout` inspect layer roles).
                 vec![0; blocks.trunk]
             }
             None if glm_dsa
@@ -269,6 +271,7 @@ impl ArchCtx<'_> {
     pub(super) fn rms_eps(&self) -> Result<f32> {
         let Self {
             g,
+            lfm2,
             lfm3,
             gpt_oss,
             minimax_m2,
@@ -305,7 +308,8 @@ impl ArchCtx<'_> {
         // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `qwen3next.cpp`, `seed-oss.cpp`, `hy-v3.cpp`,
         // `hy-v4.cpp`, `mimo2.cpp`, `step35.cpp`, `glm-dsa.cpp`, `mistral-large4.cpp`, and
         // `kimi-linear.cpp` read the epsilon with a plain `get_key`: required there.
-        if (lfm3
+        if (lfm2
+            || lfm3
             || gpt_oss
             || mistral3
             || minimax_m2
@@ -342,6 +346,8 @@ impl ArchCtx<'_> {
         let Self {
             g,
             deepseek4,
+            lfm2,
+            lfm2_moe,
             lfm3,
             mimo2,
             gemma,
@@ -351,27 +357,26 @@ impl ArchCtx<'_> {
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // deepseek4 reads `attention.sliding_window` with a plain `get_key` — its raw attention is
-        // sliding-window on EVERY layer, so the window is not optional decoration there.
-        // LFM3, `openai-moe.cpp`, `mimo2.cpp`, `step35.cpp`, and `hy-v4-flash.cpp` read it too.
+        // deepseek4 keeps `attention.sliding_window` required; LFM3, `openai-moe.cpp`, `mimo2.cpp`,
+        // `step35.cpp`, and `hy-v4-flash.cpp` read it too. `lfm2` reads it optionally (like
+        // `gemma`), while `lfm2moe` does not enable SWA.
         let swa_window = if deepseek4 || lfm3 || gpt_oss || mimo2 || step35 || hy_v4_flash {
             self.req_dim("attention.sliding_window")?
-        } else if gemma {
+        } else if gemma || (lfm2 && !lfm2_moe) {
             self.opt_number("attention.sliding_window")?
         } else {
             0
         };
         let swa_pattern = self.swa_pattern(swa_window, n_layer)?;
         // gemma3's SWA layers rope at a SMALLER base than its full layers, which is what this
-        // field is for. deepseek4's sliding-window layers do not: a ratio-0 layer ropes at the
-        // plain `rope_theta`, and the compressed tiers use `compress_rope_theta` (a separate field)
-        // — so V4 keeps them equal rather than picking up gemma's 10000 fallback.
+        // field is for. deepseek4's sliding-window layers do not, and `lfm2.cpp::get_rope_params`
+        // keeps the global `rope_theta` on SWA layers too.
         let swa_rope_theta = if lfm3 || hy_v4_flash {
             // Required, as `lfm3.cpp` reads it with a plain `get_key`.
             meta_f64(g, &mk("rope.freq_base_swa"))?
                 .with_context(|| format!("{} missing", mk("rope.freq_base_swa")))?
                 as f32
-        } else if swa_window > 0 && !deepseek4 && !gpt_oss {
+        } else if swa_window > 0 && !deepseek4 && !gpt_oss && !lfm2 {
             meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(10000.0, |f| f as f32)
         } else if gpt_oss {
             // `openai-moe.cpp` starts the window layers' base at the model's own, which the
@@ -401,6 +406,7 @@ impl ArchCtx<'_> {
             kimi_linear,
             kimi_k3,
             glm5_next,
+            lfm2,
             lfm3,
             mimo2,
             gemma4,
@@ -419,6 +425,10 @@ impl ArchCtx<'_> {
                 }
                 // MLA: one key head shared by all query heads.
                 (1, 1, Vec::new())
+            } else if lfm2 {
+                let (n_kv, shortconv) =
+                    lfm2_layer_kinds(g, &kv_key, blocks.trunk, &head_key, n_head)?;
+                (n_kv, n_kv, shortconv)
             } else if lfm3 {
                 // LFM3's `attention.head_count_kv` is a per-layer array whose zeros are the
                 // short-convolution layers (`lfm3.cpp`: `is_recr = n_head_kv(il) == 0`); the

@@ -18,6 +18,8 @@ pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
         up.wload(&["output_hc_norm.weight"])?;
         up.wload(&["output_hc_down.weight"])?;
         up.wload(&["output_hc_up.weight"])?;
+    } else if up.cx.c.lfm2 {
+        up.wload(&["token_embd_norm.weight"])?;
     } else {
         up.wload(&["output_norm.weight"])?;
     }

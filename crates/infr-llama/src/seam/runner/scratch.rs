@@ -214,16 +214,17 @@ pub(super) fn declare_scratch(
 
     let dn = declare_delta(g, c, batch);
     let m2 = c.nemotron_h.then(|| declare_mamba2_scratch(g, c, batch));
-    // LFM3 scratch, declared only for LFM3: the short convolution's B | C | X in-projection and
-    // its output, and the attention layers' per-head gate logits.
-    let lfm_scratch = c.lfm3.then(|| {
+    // LFM scratch: the short convolution's B | C | X in-projection and its output (`lfm2`,
+    // `lfm2moe`, `lfm3`), plus the attention layers' per-head gate logits (`lfm3` only).
+    let lfm_scratch = (c.lfm2 || c.lfm3).then(|| {
         (
             g.internal(f32_2d(batch, 3 * ne)),
             g.internal(f32_2d(batch, ne)),
-            g.internal(f32_2d(batch, nh)),
+            g.internal(f32_2d(batch, if c.lfm3 { nh } else { 1 })),
         )
     });
     let head_gate = lfm_scratch
+        .filter(|_| c.lfm3)
         .map(|(_, _, gate)| gate)
         .or_else(|| c.step35.then(|| g.internal(f32_2d(batch, c.max_n_head()))));
 

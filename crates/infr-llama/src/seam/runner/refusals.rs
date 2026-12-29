@@ -39,8 +39,18 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// Vulkan, and EP and is refused on Metal; `deepseek41`, `qwen4exp`, `qwen3next`,
 /// `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `minimax-m3`,
 /// `glm5-next`, and `nemotron_h` / `nemotron_h_moe` run on CPU and Vulkan and are refused on
-/// Metal and EP).
+/// Metal and EP; `lfm2` / `lfm2moe` run on CPU only and are refused on Vulkan, Metal, and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
+    if c.lfm2 && be_name != "cpu" {
+        let arch = if c.moe.is_some() {
+            crate::arch::LFM2MOE
+        } else {
+            crate::arch::LFM2
+        };
+        return Err(anyhow!(
+            "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
+        ));
+    }
     if c.deepseek41 && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
             "arch=deepseek41 on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
@@ -413,6 +423,43 @@ mod tests {
                 assert!(
                     err.contains(name) && err.contains("CPU and Vulkan only"),
                     "{be}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lfm2_and_lfm2moe_allow_cpu_and_refuse_vulkan_metal_and_ep() {
+        for (name, moe) in [
+            ("lfm2", None),
+            (
+                "lfm2moe",
+                Some(crate::MoeConfig {
+                    n_expert: 4,
+                    n_used: 2,
+                    n_ff_exp: 16,
+                    scale: 1.0,
+                    gating: infr_core::graph::MoeGating::Softmax,
+                    norm_w: true,
+                    weight_before: false,
+                    n_expert_groups: 0,
+                    n_expert_groups_used: 0,
+                }),
+            ),
+        ] {
+            let cfg = Config {
+                lfm2: true,
+                moe,
+                ..Config::default()
+            };
+            assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
+            for be in ["vulkan", "metal", "expert_parallel"] {
+                let err = refuse_unimplemented_arch_on(&cfg, be)
+                    .expect_err("non-CPU backend must refuse lfm2/lfm2moe")
+                    .to_string();
+                assert!(
+                    err.contains(name) && err.contains("CPU only"),
+                    "{name} on {be}: {err}"
                 );
             }
         }

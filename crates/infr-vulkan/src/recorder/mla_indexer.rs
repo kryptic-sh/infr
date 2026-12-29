@@ -421,4 +421,188 @@ impl<'a> Recorder<'a> {
             rows,
         );
     }
+
+    /// Record-once decode-replay twin of [`Self::lightning_indexer_mask`]
+    /// (`lightning_indexer_mask_dyn`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn lightning_indexer_mask_dyn(
+        &self,
+        q: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        w: &dyn Buffer,
+        params: &dyn Buffer,
+        scores: &dyn Buffer,
+        dst: &dyn Buffer,
+        mask: &dyn Buffer,
+        rows: u32,
+        cap_rows: u32,
+        n_head: u32,
+        head_dim: u32,
+        top_k: u32,
+        scale: f32,
+        block_ratio: u32,
+        mask_kv_len: u32,
+        mask_block_ratio: u32,
+        mask_select_tail: bool,
+    ) {
+        let k = self.be.kernel_sg(
+            "lightning_indexer_mask_dyn",
+            crate::kernels::lightning_indexer_mask_dyn_spv(),
+            7,
+            48,
+            32,
+        );
+        let mut push = [0u8; 48];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&cap_rows.to_ne_bytes());
+        push[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        push[12..16].copy_from_slice(&head_dim.to_ne_bytes());
+        push[16..20].copy_from_slice(&top_k.to_ne_bytes());
+        push[20..24].copy_from_slice(&scale.to_ne_bytes());
+        push[28..32].copy_from_slice(&block_ratio.to_ne_bytes());
+        push[32..36].copy_from_slice(&mask_kv_len.to_ne_bytes());
+        push[36..40].copy_from_slice(&mask_block_ratio.to_ne_bytes());
+        push[44..48].copy_from_slice(&u32::from(mask_select_tail).to_ne_bytes());
+        self.math(om::ATTN_F32_Q);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(q),
+                Self::vkb(k_cache),
+                Self::vkb(w),
+                Self::vkb(params),
+                Self::vkb(scores),
+                Self::vkb(dst),
+                Self::vkb(mask),
+            ],
+            3,
+            &push,
+            rows,
+        );
+    }
+
+    /// Record-once decode-replay twin of [`Self::lightning_indexer_cand_src`]
+    /// (`lightning_indexer_cand_src_dyn`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn lightning_indexer_cand_src_dyn(
+        &self,
+        q: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        w: &dyn Buffer,
+        cand_src: &dyn Buffer,
+        params: &dyn Buffer,
+        scores: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        cap_rows: u32,
+        n_head: u32,
+        head_dim: u32,
+        top_k: u32,
+        scale: f32,
+        block_ratio: u32,
+        cand_block_size: u32,
+        cand_top_k: u32,
+    ) {
+        let k = self.be.kernel_sg(
+            "lightning_indexer_cand_src_dyn",
+            crate::kernels::lightning_indexer_cand_src_dyn_spv(),
+            7,
+            40,
+            32,
+        );
+        let mut push = [0u8; 40];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&cap_rows.to_ne_bytes());
+        push[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        push[12..16].copy_from_slice(&head_dim.to_ne_bytes());
+        push[16..20].copy_from_slice(&top_k.to_ne_bytes());
+        push[20..24].copy_from_slice(&scale.to_ne_bytes());
+        push[28..32].copy_from_slice(&block_ratio.to_ne_bytes());
+        push[32..36].copy_from_slice(&cand_block_size.to_ne_bytes());
+        push[36..40].copy_from_slice(&cand_top_k.to_ne_bytes());
+        self.math(om::ATTN_F32_Q);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(q),
+                Self::vkb(k_cache),
+                Self::vkb(w),
+                Self::vkb(cand_src),
+                Self::vkb(params),
+                Self::vkb(scores),
+                Self::vkb(dst),
+            ],
+            2,
+            &push,
+            rows,
+        );
+    }
+
+    /// Record-once decode-replay twin of [`Self::lightning_indexer_cand_dst`]
+    /// (`lightning_indexer_cand_dst_dyn`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn lightning_indexer_cand_dst_dyn(
+        &self,
+        q: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        w: &dyn Buffer,
+        params: &dyn Buffer,
+        scores: &dyn Buffer,
+        bmax: &dyn Buffer,
+        dst: &dyn Buffer,
+        cand_dst: &dyn Buffer,
+        rows: u32,
+        cap_rows: u32,
+        n_head: u32,
+        head_dim: u32,
+        top_k: u32,
+        scale: f32,
+        block_ratio: u32,
+        cand_block_size: u32,
+        cand_top_k: u32,
+    ) {
+        let k = self.be.kernel_sg(
+            "lightning_indexer_cand_dst_dyn",
+            crate::kernels::lightning_indexer_cand_dst_dyn_spv(),
+            8,
+            40,
+            32,
+        );
+        let mut push = [0u8; 40];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&cap_rows.to_ne_bytes());
+        push[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        push[12..16].copy_from_slice(&head_dim.to_ne_bytes());
+        push[16..20].copy_from_slice(&top_k.to_ne_bytes());
+        push[20..24].copy_from_slice(&scale.to_ne_bytes());
+        push[28..32].copy_from_slice(&block_ratio.to_ne_bytes());
+        push[32..36].copy_from_slice(&cand_block_size.to_ne_bytes());
+        push[36..40].copy_from_slice(&cand_top_k.to_ne_bytes());
+        self.math(om::ATTN_F32_Q);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(q),
+                Self::vkb(k_cache),
+                Self::vkb(w),
+                Self::vkb(params),
+                Self::vkb(scores),
+                Self::vkb(bmax),
+                Self::vkb(dst),
+                Self::vkb(cand_dst),
+            ],
+            4,
+            &push,
+            rows,
+        );
+    }
 }

@@ -64,7 +64,13 @@ pub(in crate::adapter) fn index_pool(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()
 
 pub(in crate::adapter) fn index_pool_select(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
-    let LowerCtx { be_, rec, pool, .. } = cx;
+    let LowerCtx {
+        be_,
+        rec,
+        pool,
+        mode,
+        ..
+    } = cx;
     let Op::IndexPoolSelect {
         q,
         k_pooled,
@@ -115,24 +121,45 @@ pub(in crate::adapter) fn index_pool_select(cx: LowerCtx<'_, '_>, op: &Op) -> Re
         })?;
     let sk = pooled(pool, be_, "index_pool_scores", score_bytes)?;
     let tail_buf = tail_idxs.map(r).transpose()?;
-    rec.index_pool_select(
-        r(*q)?,
-        r(*k_pooled)?,
-        r(*weights)?,
-        r(*pool_mask)?,
-        r(*pool_idxs)?,
-        tail_buf,
-        pool[&sk].as_ref(),
-        r(*dst)?,
-        *rows,
-        *kv_len,
-        *n_pool,
-        *kpool,
-        *n_head,
-        *head_dim,
-        *n_top_pool,
-        *scale,
-        *pos,
-    );
+    match mode {
+        RopeMode::Dynamic(params) => rec.index_pool_select_dyn(
+            r(*q)?,
+            r(*k_pooled)?,
+            r(*weights)?,
+            r(*pool_mask)?,
+            r(*pool_idxs)?,
+            tail_buf,
+            *params,
+            pool[&sk].as_ref(),
+            r(*dst)?,
+            *rows,
+            *kv_len,
+            *n_pool,
+            *kpool,
+            *n_head,
+            *head_dim,
+            *n_top_pool,
+            *scale,
+        ),
+        RopeMode::Static(_) => rec.index_pool_select(
+            r(*q)?,
+            r(*k_pooled)?,
+            r(*weights)?,
+            r(*pool_mask)?,
+            r(*pool_idxs)?,
+            tail_buf,
+            pool[&sk].as_ref(),
+            r(*dst)?,
+            *rows,
+            *kv_len,
+            *n_pool,
+            *kpool,
+            *n_head,
+            *head_dim,
+            *n_top_pool,
+            *scale,
+            *pos,
+        ),
+    }
     Ok(())
 }

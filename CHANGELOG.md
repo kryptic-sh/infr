@@ -83,6 +83,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan frontier `_dyn` decode replay, `F32`/`BF16` KV replay, and
+  `Op::MoeRoute` score emission** — added `-DUSE_PARAMS` decode-replay builds
+  and eligibility for `LightningIndexer*`, `MsaIndexer`, `MsaAttention`, and
+  `IndexPoolSelect`, wired `F32`/`BF16` KV replay readers into `attn_kv` and
+  `attn_partial` while keeping fast `Q8_0` GQA replay active, and added
+  `-DWRITE_SCORES` score output to `moe_topk.comp`, verified live on Vulkan GPU.
 - **Metal large-activation overflow protection, IQ `embed_gather`, and
   expanded `_mrv` multi-row GEMVs** — added exact power-of-two per-row scaling
   (`row_scale_f16`, `cast_f32_f16_srow`) across `HGEMM`, `CMM`, `CMMKS`, and

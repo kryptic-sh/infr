@@ -39,6 +39,23 @@ layout(binding = 3) readonly buffer PMB { float pool_mask[]; };
 // pool_idxs: [n_pool, kpool] i32 cell indices read as u32
 layout(binding = 4) readonly buffer PIB { uint pool_idxs[]; };
 
+#ifdef USE_PARAMS
+#ifdef TAIL_IDXS
+// tail_idxs: [rows, kpool] i32 cell indices read as u32
+layout(binding = 5) readonly buffer TIB { uint tail_idxs[]; };
+layout(binding = 6) readonly buffer PB { uint p_pos; uint p_kvlen; };
+// sc: [rows, n_pool] f32 op-local scratch
+layout(binding = 7) buffer SB { float sc[]; };
+// dst: [rows, kv_len] f32 additive attention mask
+layout(binding = 8) writeonly buffer DB { float dst[]; };
+#else
+layout(binding = 5) readonly buffer PB { uint p_pos; uint p_kvlen; };
+// sc: [rows, n_pool] f32 op-local scratch
+layout(binding = 6) buffer SB { float sc[]; };
+// dst: [rows, kv_len] f32 additive attention mask
+layout(binding = 7) writeonly buffer DB { float dst[]; };
+#endif
+#else
 #ifdef TAIL_IDXS
 // tail_idxs: [rows, kpool] i32 cell indices read as u32
 layout(binding = 5) readonly buffer TIB { uint tail_idxs[]; };
@@ -51,6 +68,7 @@ layout(binding = 7) writeonly buffer DB { float dst[]; };
 layout(binding = 5) buffer SB { float sc[]; };
 // dst: [rows, kv_len] f32 additive attention mask
 layout(binding = 6) writeonly buffer DB { float dst[]; };
+#endif
 #endif
 
 #define NTHREAD 256u
@@ -101,7 +119,12 @@ void main() {
     float neg_inf = uintBitsToFloat(0xFF800000u);
     uint sbase = row * pc.n_pool;
     uint dbase = row * pc.kv_len;
-    uint causal_end = min(pc.pos + row + 1u, pc.kv_len);
+#ifdef USE_PARAMS
+    uint pos = p_pos;
+#else
+    uint pos = pc.pos;
+#endif
+    uint causal_end = min(pos + row + 1u, pc.kv_len);
 
     // ── Phase 1: score unmasked pools and pre-fill dst row with -inf ──
     for (uint p = t; p < pc.n_pool; p += NTHREAD) {

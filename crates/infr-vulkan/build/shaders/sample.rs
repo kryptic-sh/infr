@@ -8,8 +8,18 @@ pub(super) const SAMPLE: &[Entry] = &[
     ("lightning_indexer", "lightning_indexer", &[]),
     (
         "lightning_indexer",
+        "lightning_indexer_dyn",
+        &["-DUSE_PARAMS"],
+    ),
+    (
+        "lightning_indexer",
         "lightning_indexer_mask",
         &["-DTOPK_MASK"],
+    ),
+    (
+        "lightning_indexer",
+        "lightning_indexer_mask_dyn",
+        &["-DTOPK_MASK", "-DUSE_PARAMS"],
     ),
     (
         "lightning_indexer",
@@ -18,12 +28,28 @@ pub(super) const SAMPLE: &[Entry] = &[
     ),
     (
         "lightning_indexer",
+        "lightning_indexer_cand_src_dyn",
+        &["-DCAND_SRC", "-DUSE_PARAMS"],
+    ),
+    (
+        "lightning_indexer",
         "lightning_indexer_cand_dst",
         &["-DCAND_DST"],
     ),
+    (
+        "lightning_indexer",
+        "lightning_indexer_cand_dst_dyn",
+        &["-DCAND_DST", "-DUSE_PARAMS"],
+    ),
     // MiniMax M3 sparse attention indexer (Op::MsaIndexer).
     ("msa_indexer", "msa_indexer", &[]),
+    ("msa_indexer", "msa_indexer_dyn", &["-DUSE_PARAMS"]),
     ("msa_indexer", "msa_indexer_q16", &["-DQ_F16"]),
+    (
+        "msa_indexer",
+        "msa_indexer_q16_dyn",
+        &["-DQ_F16", "-DUSE_PARAMS"],
+    ),
     ("topk_mask", "topk_mask", &[]),
     // DeepSeek V4 Sinkhorn hyper-connections (Op::HyperConnectMix / Pre / Post). `-DGATES`
     // adds the `post` + `comb` outputs; without it the mix kernel is `build_hc_head`'s
@@ -45,8 +71,18 @@ pub(super) const SAMPLE: &[Entry] = &[
     ("index_pool_select", "index_pool_select", &[]),
     (
         "index_pool_select",
+        "index_pool_select_dyn",
+        &["-DUSE_PARAMS"],
+    ),
+    (
+        "index_pool_select",
         "index_pool_select_tail",
         &["-DTAIL_IDXS"],
+    ),
+    (
+        "index_pool_select",
+        "index_pool_select_tail_dyn",
+        &["-DTAIL_IDXS", "-DUSE_PARAMS"],
     ),
     // DeepSeek V4 compressor source gather (Op::GatherRows) — f32 rows by i32 index, a column
     // window of each, into the grouped `[blocks, window, n]` layout compress_pool reads.

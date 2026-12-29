@@ -35,8 +35,14 @@ layout(binding = 1) readonly buffer KB { uint ku[]; };
 layout(binding = 2) readonly buffer VB { uint vu[]; };
 // block_idx: [rows, n_kv, top_k], i32 stored as u32.
 layout(binding = 3) readonly buffer BIB { uint block_idx[]; };
+#ifdef USE_PARAMS
+layout(binding = 4) readonly buffer PB { uint p_pos; uint p_kvlen; };
+// o: [rows, n_head, head_dim], f32.
+layout(binding = 5) writeonly buffer OB { float o[]; };
+#else
 // o: [rows, n_head, head_dim], f32.
 layout(binding = 4) writeonly buffer OB { float o[]; };
+#endif
 
 #define NTHREAD 64u
 #define NSGMAX 8u
@@ -57,7 +63,16 @@ void main() {
     uint group = pc.n_head / pc.n_kv;
     uint kvh = h / group;
     uint t = gl_LocalInvocationID.x;
-    uint hi = min(pc.pos + ti + 1u, pc.kv_len);
+#ifdef USE_PARAMS
+    uint pos = p_pos;
+    uint eff_kv_len = min(p_kvlen, pc.kv_len);
+    uint eff_n_blk = (eff_kv_len + pc.block_size - 1u) / pc.block_size;
+#else
+    uint pos = pc.pos;
+    uint eff_kv_len = pc.kv_len;
+    uint eff_n_blk = pc.n_blk;
+#endif
+    uint hi = min(pos + ti + 1u, eff_kv_len);
     uint hd_pairs = pc.head_dim >> 1u;
 
     uint qword = (pair * pc.head_dim) >> 1u;
@@ -78,7 +93,7 @@ void main() {
 
     for (uint s = 0u; s < pc.top_k; s++) {
         uint b = block_idx[slot_base + s];
-        if (b >= pc.n_blk) { continue; }
+        if (b >= eff_n_blk) { continue; }
         bool dup = false;
         for (uint p = 0u; p < s; p++) {
             if (block_idx[slot_base + p] == b) {

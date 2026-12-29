@@ -227,8 +227,6 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             nh,
             nkv,
             hd,
-            k_q8,
-            v_q8,
             cap,
             fuse_q8,
             sinks,
@@ -240,15 +238,13 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             pscale,
             chunk,
             n_chunks,
-            kv_ml,
+            kv_dt,
             ..
         } = *route;
-        // Coupled: the Dynamic route's kernels' q8 variant.
-        let kv_q8 = k_q8 && v_q8;
         let kb = r(*k_cache)?;
         let vb = r(*v_cache)?;
         let kv_addrs = kb.device_addr().zip(vb.device_addr());
-        let gqa = if kv_ml.is_some() {
+        let gqa = if !matches!(kv_dt, infr_core::DType::F16 | infr_core::DType::Q8_0) {
             1
         } else {
             rec.attn_split_replay_gqa_heads(
@@ -258,7 +254,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
                 hd,
                 chunk,
                 window,
-                kv_q8,
+                kv_dt == infr_core::DType::Q8_0,
                 kv_addrs.is_some(),
             )
         };
@@ -334,8 +330,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
                     n_chunks,
                     pscale,
                     window,
-                    kv_q8,
-                    kv_ml,
+                    kv_dt,
                     cap,
                     kv_addrs,
                     Some([qa_b, dact_b, sact_b]),
@@ -364,8 +359,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
                     n_chunks,
                     pscale,
                     window,
-                    kv_q8,
-                    kv_ml,
+                    kv_dt,
                     cap,
                     kv_addrs,
                     None,
@@ -378,9 +372,10 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
 
     /// The record-once decode's scalar read.
     fn replay_scalar(&self, route: &ReplayRoute, params: &dyn Buffer) -> Result<()> {
-        if let Some(dt) = route.kv_ml {
+        if is_kv_inline_replay(route.kv_dt) {
             return Err(be(format!(
-                "vulkan adapter: scalar attn_kv_dyn has no inline {dt:?} KV decoder"
+                "vulkan adapter: scalar attn_kv_dyn has no inline {:?} KV decoder",
+                route.kv_dt
             )));
         }
         let Recording { rec, r, .. } = *self;
@@ -392,16 +387,17 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             nh,
             nkv,
             hd,
-            k_q8,
-            v_q8,
             cap,
             sinks,
             ..
         } = self.a;
         let sk = sinks.map(r).transpose()?;
-        let ReplayRoute { window, pscale, .. } = *route;
-        // Coupled: the Dynamic route's kernels' q8 variant.
-        let kv_q8 = k_q8 && v_q8;
+        let ReplayRoute {
+            window,
+            pscale,
+            kv_dt,
+            ..
+        } = *route;
         // KV u64/BDA (#74): fork the record-once decode read to the pointer twin when both
         // KV buffers expose a device address (they always do on decode). The caches persist
         // across the replay, so their addresses are stable in the push. Kept dual-arm.
@@ -419,7 +415,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             hd,
             pscale,
             window,
-            kv_q8,
+            kv_dt,
             cap,
             kb.device_addr().zip(vb.device_addr()),
             sk,

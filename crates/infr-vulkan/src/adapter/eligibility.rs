@@ -40,11 +40,15 @@ pub(super) fn compile_refusal(graph: &Graph) -> Option<DecodeRefusal> {
 /// `quant_kv_*_dyn` and `attn_partial_dynac_ml_*_bda`.
 pub(super) fn compile_refusal_with(graph: &Graph, kv_inline_decode: bool) -> Option<DecodeRefusal> {
     let batched = graph.ops.iter().enumerate().find_map(|(op, o)| match o {
-        Op::Attention { rows, head_dim, .. } if *rows != 1 => Some(DecodeRefusal::AttentionShape {
-            op,
-            rows: *rows,
-            head_dim: *head_dim,
-        }),
+        Op::Attention { rows, head_dim, .. } | Op::MsaAttention { rows, head_dim, .. }
+            if *rows != 1 =>
+        {
+            Some(DecodeRefusal::AttentionShape {
+                op,
+                rows: *rows,
+                head_dim: *head_dim,
+            })
+        }
         _ => None,
     });
     match batched {
@@ -266,7 +270,8 @@ pub(super) fn graph_decode_refusal_with_kv(
                 src_stride,
                 bias,
                 ..
-            } if lower::attention::is_kv_inline_replay(graph.desc(*cache).dtype)
+            } if (lower::attention::is_kv_inline_replay(graph.desc(*cache).dtype)
+                || is_kv_dense_alt(graph.desc(*cache).dtype))
                 && (*src_off != 0 || *src_stride != 0 || bias.is_some()) =>
             {
                 return Some(DecodeRefusal::NoDynKernel {
@@ -347,11 +352,180 @@ pub(super) fn graph_decode_refusal_with_kv(
                         .is_some_and(|cap_rows| {
                             cap_rows <= ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS
                         });
-                if !inline_replay && (k_q8 != v_q8 || is_kv_prepass(kdt) || is_kv_prepass(vdt)) {
+                let dense_alt_replay = kdt == vdt && is_kv_dense_alt(kdt);
+                if !inline_replay
+                    && !dense_alt_replay
+                    && (k_q8 != v_q8 || is_kv_prepass(kdt) || is_kv_prepass(vdt))
+                {
                     return Some(DecodeRefusal::KvDtype {
                         op: i,
                         k: kdt,
                         v: vdt,
+                    });
+                }
+            }
+            Op::LightningIndexer {
+                k_cache,
+                rows,
+                kv_len,
+                head_dim,
+                top_k,
+                block_ratio,
+                ..
+            } => {
+                let cap_rows = (graph.desc(*k_cache).numel() / (*head_dim as usize).max(1)) as u32;
+                if *rows != 1
+                    || *block_ratio == 0
+                    || *kv_len == 0
+                    || *top_k == 0
+                    || !head_dim.is_multiple_of(2)
+                    || graph.desc(*k_cache).dtype != infr_core::DType::F16
+                    || cap_rows < *top_k
+                {
+                    return Some(DecodeRefusal::NoDynKernel {
+                        op: i,
+                        kind: "LightningIndexer",
+                    });
+                }
+            }
+            Op::LightningIndexerCand {
+                k_cache,
+                rows,
+                kv_len,
+                head_dim,
+                top_k,
+                cand_block_size,
+                cand_top_k,
+                block_ratio,
+                ..
+            } => {
+                let cap_rows = (graph.desc(*k_cache).numel() / (*head_dim as usize).max(1)) as u32;
+                if *rows != 1
+                    || *block_ratio == 0
+                    || *kv_len == 0
+                    || *top_k == 0
+                    || *cand_block_size == 0
+                    || *cand_top_k == 0
+                    || !head_dim.is_multiple_of(2)
+                    || graph.desc(*k_cache).dtype != infr_core::DType::F16
+                    || cap_rows < *top_k
+                    || cap_rows.div_ceil(*cand_block_size) < *cand_top_k
+                {
+                    return Some(DecodeRefusal::NoDynKernel {
+                        op: i,
+                        kind: "LightningIndexerCand",
+                    });
+                }
+            }
+            Op::MsaIndexer {
+                k_cache,
+                rows,
+                kv_len,
+                head_dim,
+                block_size,
+                top_k,
+                ..
+            } => {
+                let cap_rows = (graph.desc(*k_cache).numel() / (*head_dim as usize).max(1)) as u32;
+                if *rows != 1
+                    || *kv_len == 0
+                    || *block_size == 0
+                    || *top_k == 0
+                    || !head_dim.is_multiple_of(2)
+                    || (*head_dim as usize) > lower::attention::ATTN_KV_MAX_HD
+                    || graph.desc(*k_cache).dtype != infr_core::DType::F16
+                    || cap_rows.div_ceil(*block_size) < *top_k
+                {
+                    return Some(DecodeRefusal::NoDynKernel {
+                        op: i,
+                        kind: "MsaIndexer",
+                    });
+                }
+            }
+            Op::MsaAttention {
+                k_cache,
+                v_cache,
+                rows,
+                kv_len,
+                head_dim,
+                block_size,
+                top_k,
+                ..
+            } => {
+                has_attn = true;
+                if *rows != 1
+                    || *kv_len == 0
+                    || *block_size == 0
+                    || *top_k == 0
+                    || !head_dim.is_multiple_of(2)
+                    || (*head_dim as usize) > lower::attention::ATTN_KV_MAX_HD
+                {
+                    return Some(DecodeRefusal::AttentionShape {
+                        op: i,
+                        rows: *rows,
+                        head_dim: *head_dim,
+                    });
+                }
+                let (kdt, vdt) = (graph.desc(*k_cache).dtype, graph.desc(*v_cache).dtype);
+                if kdt != infr_core::DType::F16 || vdt != infr_core::DType::F16 {
+                    return Some(DecodeRefusal::KvDtype {
+                        op: i,
+                        k: kdt,
+                        v: vdt,
+                    });
+                }
+                match attn_kv_len {
+                    Some(prev) if prev != *kv_len => {
+                        return Some(DecodeRefusal::MixedKvLen {
+                            op: i,
+                            kv_len: *kv_len,
+                            prev,
+                        });
+                    }
+                    _ => attn_kv_len = Some(*kv_len),
+                }
+            }
+            Op::IndexPool {
+                k_cache,
+                ape,
+                kpool,
+                n_embd,
+                ..
+            } => {
+                if *kpool == 0
+                    || *n_embd == 0
+                    || !n_embd.is_multiple_of(2)
+                    || graph.desc(*k_cache).dtype != infr_core::DType::F16
+                    || graph.desc(*ape).dtype != infr_core::DType::F32
+                {
+                    return Some(DecodeRefusal::NoDynKernel {
+                        op: i,
+                        kind: "IndexPool",
+                    });
+                }
+            }
+            Op::IndexPoolSelect {
+                rows,
+                kv_len,
+                n_pool,
+                kpool,
+                n_head,
+                head_dim,
+                n_top_pool,
+                ..
+            } => {
+                if *rows != 1
+                    || *kv_len == 0
+                    || *n_pool == 0
+                    || *kpool == 0
+                    || *n_head == 0
+                    || *head_dim == 0
+                    || *n_top_pool == 0
+                    || *n_top_pool > *n_pool
+                {
+                    return Some(DecodeRefusal::NoDynKernel {
+                        op: i,
+                        kind: "IndexPoolSelect",
                     });
                 }
             }
@@ -462,15 +636,6 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             // MLA attention (DeepSeek V2/V3) uses its own non-standard kernel, not the split-K
             // record-once replay pipeline.
             Op::Mla { .. } => "Mla",
-            // The V3.2 lightning indexer bakes its causal bound from the `pos` push constant at
-            // record time, so a replayed tape would select keys for the position it was recorded
-            // at.
-            Op::LightningIndexer { .. } => "LightningIndexer",
-            Op::LightningIndexerCand { .. } => "LightningIndexerCand",
-            Op::MsaIndexer { .. } => "MsaIndexer",
-            Op::MsaAttention { .. } => "MsaAttention",
-            Op::IndexPool { .. } => "IndexPool",
-            Op::IndexPoolSelect { .. } => "IndexPoolSelect",
             _ => return None,
         };
         Some(DecodeRefusal::NoDynKernel { op, kind })

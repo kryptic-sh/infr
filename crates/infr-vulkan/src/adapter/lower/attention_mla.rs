@@ -697,6 +697,7 @@ pub(in crate::adapter) fn lightning_indexer(cx: LowerCtx<'_, '_>, op: &Op) -> Re
         pool,
         op_idx,
         fused_indexer_mask,
+        mode,
         ..
     } = cx;
     let Op::LightningIndexer {
@@ -758,12 +759,11 @@ pub(in crate::adapter) fn lightning_indexer(cx: LowerCtx<'_, '_>, op: &Op) -> Re
     // Score scratch, the `[n_kv, n_tokens]` tensor llama.cpp materializes too. Pooled: one
     // buffer per (rows, kv_len) shape shared by every indexer layer in the graph, since the
     // layers are serialized by dataflow. Fully written by phase 1 before phase 2 reads it.
-    let sk = pooled(
-        pool,
-        be_,
-        "lidx_scores",
-        (*rows as usize) * (*kv_len as usize) * 4,
-    )?;
+    let score_cols = match mode {
+        RopeMode::Dynamic(_) => cap_rows as usize,
+        RopeMode::Static(_) => *kv_len as usize,
+    };
+    let sk = pooled(pool, be_, "lidx_scores", (*rows as usize) * score_cols * 4)?;
     if let Some(&mask_idx) = fused_indexer_mask.get(&op_idx) {
         let (mask_dst, mask_kv_len, mask_block_ratio, mask_pos, mask_select_tail) =
             match graph.ops.get(mask_idx) {
@@ -792,42 +792,80 @@ pub(in crate::adapter) fn lightning_indexer(cx: LowerCtx<'_, '_>, op: &Op) -> Re
                     ));
                 }
             };
-        rec.lightning_indexer_mask(
-            r(*q)?,
-            r(*k_cache)?,
-            r(*weights)?,
-            pool[&sk].as_ref(),
-            r(*dst)?,
-            r(mask_dst)?,
-            *rows,
-            *kv_len,
-            *n_head,
-            *head_dim,
-            *top_k,
-            *scale,
-            *pos,
-            *block_ratio,
-            mask_kv_len,
-            mask_block_ratio,
-            mask_pos,
-            mask_select_tail,
-        );
+        match mode {
+            RopeMode::Dynamic(params) => rec.lightning_indexer_mask_dyn(
+                r(*q)?,
+                r(*k_cache)?,
+                r(*weights)?,
+                *params,
+                pool[&sk].as_ref(),
+                r(*dst)?,
+                r(mask_dst)?,
+                *rows,
+                cap_rows,
+                *n_head,
+                *head_dim,
+                *top_k,
+                *scale,
+                *block_ratio,
+                mask_kv_len,
+                mask_block_ratio,
+                mask_select_tail,
+            ),
+            RopeMode::Static(_) => rec.lightning_indexer_mask(
+                r(*q)?,
+                r(*k_cache)?,
+                r(*weights)?,
+                pool[&sk].as_ref(),
+                r(*dst)?,
+                r(mask_dst)?,
+                *rows,
+                *kv_len,
+                *n_head,
+                *head_dim,
+                *top_k,
+                *scale,
+                *pos,
+                *block_ratio,
+                mask_kv_len,
+                mask_block_ratio,
+                mask_pos,
+                mask_select_tail,
+            ),
+        }
     } else {
-        rec.lightning_indexer(
-            r(*q)?,
-            r(*k_cache)?,
-            r(*weights)?,
-            pool[&sk].as_ref(),
-            r(*dst)?,
-            *rows,
-            *kv_len,
-            *n_head,
-            *head_dim,
-            *top_k,
-            *scale,
-            *pos,
-            *block_ratio,
-        );
+        match mode {
+            RopeMode::Dynamic(params) => rec.lightning_indexer_dyn(
+                r(*q)?,
+                r(*k_cache)?,
+                r(*weights)?,
+                *params,
+                pool[&sk].as_ref(),
+                r(*dst)?,
+                *rows,
+                cap_rows,
+                *n_head,
+                *head_dim,
+                *top_k,
+                *scale,
+                *block_ratio,
+            ),
+            RopeMode::Static(_) => rec.lightning_indexer(
+                r(*q)?,
+                r(*k_cache)?,
+                r(*weights)?,
+                pool[&sk].as_ref(),
+                r(*dst)?,
+                *rows,
+                *kv_len,
+                *n_head,
+                *head_dim,
+                *top_k,
+                *scale,
+                *pos,
+                *block_ratio,
+            ),
+        }
     }
     Ok(())
 }
@@ -839,6 +877,7 @@ pub(in crate::adapter) fn lightning_indexer_cand(cx: LowerCtx<'_, '_>, op: &Op) 
         graph,
         rec,
         pool,
+        mode,
         ..
     } = cx;
     let Op::LightningIndexerCand {
@@ -915,12 +954,11 @@ pub(in crate::adapter) fn lightning_indexer_cand(cx: LowerCtx<'_, '_>, op: &Op) 
              is {kv_len} — a wrapped indexer cache has already lost keys this op must score"
         )));
     }
-    let sk = pooled(
-        pool,
-        be_,
-        "lidx_scores",
-        (*rows as usize) * (*kv_len as usize) * 4,
-    )?;
+    let score_cols = match mode {
+        RopeMode::Dynamic(_) => cap_rows as usize,
+        RopeMode::Static(_) => *kv_len as usize,
+    };
+    let sk = pooled(pool, be_, "lidx_scores", (*rows as usize) * score_cols * 4)?;
     if let Some(cdst) = cand_dst {
         let need = (*rows as usize) * (*cand_top_k as usize);
         if graph.desc(*cdst).numel() < need {
@@ -929,31 +967,56 @@ pub(in crate::adapter) fn lightning_indexer_cand(cx: LowerCtx<'_, '_>, op: &Op) 
                 graph.desc(*cdst).numel()
             )));
         }
+        let bmax_cols = match mode {
+            RopeMode::Dynamic(_) => cap_rows.div_ceil(*cand_block_size) as usize,
+            RopeMode::Static(_) => n_blk as usize,
+        };
         let bm = pooled(
             pool,
             be_,
             "lidx_cand_bmax",
-            (*rows as usize) * (n_blk as usize) * 4,
+            (*rows as usize) * bmax_cols * 4,
         )?;
-        rec.lightning_indexer_cand_dst(
-            r(*q)?,
-            r(*k_cache)?,
-            r(*weights)?,
-            pool[&sk].as_ref(),
-            pool[&bm].as_ref(),
-            r(*dst)?,
-            r(*cdst)?,
-            *rows,
-            *kv_len,
-            *n_head,
-            *head_dim,
-            *top_k,
-            *scale,
-            *pos,
-            *block_ratio,
-            *cand_block_size,
-            *cand_top_k,
-        );
+        match mode {
+            RopeMode::Dynamic(params) => rec.lightning_indexer_cand_dst_dyn(
+                r(*q)?,
+                r(*k_cache)?,
+                r(*weights)?,
+                *params,
+                pool[&sk].as_ref(),
+                pool[&bm].as_ref(),
+                r(*dst)?,
+                r(*cdst)?,
+                *rows,
+                cap_rows,
+                *n_head,
+                *head_dim,
+                *top_k,
+                *scale,
+                *block_ratio,
+                *cand_block_size,
+                *cand_top_k,
+            ),
+            RopeMode::Static(_) => rec.lightning_indexer_cand_dst(
+                r(*q)?,
+                r(*k_cache)?,
+                r(*weights)?,
+                pool[&sk].as_ref(),
+                pool[&bm].as_ref(),
+                r(*dst)?,
+                r(*cdst)?,
+                *rows,
+                *kv_len,
+                *n_head,
+                *head_dim,
+                *top_k,
+                *scale,
+                *pos,
+                *block_ratio,
+                *cand_block_size,
+                *cand_top_k,
+            ),
+        }
     } else {
         let csrc = cand_src.expect("checked above");
         let need = (*rows as usize) * (*cand_top_k as usize);
@@ -963,24 +1026,44 @@ pub(in crate::adapter) fn lightning_indexer_cand(cx: LowerCtx<'_, '_>, op: &Op) 
                 graph.desc(csrc).numel()
             )));
         }
-        rec.lightning_indexer_cand_src(
-            r(*q)?,
-            r(*k_cache)?,
-            r(*weights)?,
-            r(csrc)?,
-            pool[&sk].as_ref(),
-            r(*dst)?,
-            *rows,
-            *kv_len,
-            *n_head,
-            *head_dim,
-            *top_k,
-            *scale,
-            *pos,
-            *block_ratio,
-            *cand_block_size,
-            *cand_top_k,
-        );
+        match mode {
+            RopeMode::Dynamic(params) => rec.lightning_indexer_cand_src_dyn(
+                r(*q)?,
+                r(*k_cache)?,
+                r(*weights)?,
+                r(csrc)?,
+                *params,
+                pool[&sk].as_ref(),
+                r(*dst)?,
+                *rows,
+                cap_rows,
+                *n_head,
+                *head_dim,
+                *top_k,
+                *scale,
+                *block_ratio,
+                *cand_block_size,
+                *cand_top_k,
+            ),
+            RopeMode::Static(_) => rec.lightning_indexer_cand_src(
+                r(*q)?,
+                r(*k_cache)?,
+                r(*weights)?,
+                r(csrc)?,
+                pool[&sk].as_ref(),
+                r(*dst)?,
+                *rows,
+                *kv_len,
+                *n_head,
+                *head_dim,
+                *top_k,
+                *scale,
+                *pos,
+                *block_ratio,
+                *cand_block_size,
+                *cand_top_k,
+            ),
+        }
     }
     Ok(())
 }

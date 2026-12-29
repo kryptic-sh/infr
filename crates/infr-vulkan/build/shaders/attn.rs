@@ -52,6 +52,16 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_partial_dynac_q8",
         &["-DKQ8", "-DVQ8", "-DUSE_PARAMS", "-DSELF_CHUNK"],
     ),
+    (
+        "attn_partial",
+        "attn_partial_dynac_f32",
+        &["-DKV_F32", "-DUSE_PARAMS", "-DSELF_CHUNK"],
+    ),
+    (
+        "attn_partial",
+        "attn_partial_dynac_bf16",
+        &["-DKV_BF16", "-DUSE_PARAMS", "-DSELF_CHUNK"],
+    ),
     // KV-cache u64/BDA twins: `-DKV_BDA` reads the K/V cache by 64-bit device
     // address (kv_addr.glsl, wide KV2 b64 for the f16 vec4 loads / scalar kv_word for Q8) instead
     // of bound SSBOs at bindings 1/2 — the flash-decoding mirror of the scalar attn_kv's.
@@ -115,6 +125,16 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_partial",
         "attn_partial_dynac_q8_bda",
         &["-DKQ8", "-DVQ8", "-DUSE_PARAMS", "-DSELF_CHUNK", "-DKV_BDA"],
+    ),
+    (
+        "attn_partial",
+        "attn_partial_dynac_f32_bda",
+        &["-DKV_F32", "-DUSE_PARAMS", "-DSELF_CHUNK", "-DKV_BDA"],
+    ),
+    (
+        "attn_partial",
+        "attn_partial_dynac_bf16_bda",
+        &["-DKV_BF16", "-DUSE_PARAMS", "-DSELF_CHUNK", "-DKV_BDA"],
     ),
     (
         "attn_partial_mrows",
@@ -1403,6 +1423,42 @@ pub(super) const ATTN_KV: &[Entry] = &[
         "attn_kv_dyn_q8_sinks_bda",
         &["-DKQ8", "-DVQ8", "-DUSE_PARAMS", "-DSINKS", "-DKV_BDA"],
     ),
+    ("attn_kv", "attn_kv_dyn_f32", &["-DKV_F32", "-DUSE_PARAMS"]),
+    (
+        "attn_kv",
+        "attn_kv_dyn_f32_bda",
+        &["-DKV_F32", "-DUSE_PARAMS", "-DKV_BDA"],
+    ),
+    (
+        "attn_kv",
+        "attn_kv_dyn_f32_sinks",
+        &["-DKV_F32", "-DUSE_PARAMS", "-DSINKS"],
+    ),
+    (
+        "attn_kv",
+        "attn_kv_dyn_f32_sinks_bda",
+        &["-DKV_F32", "-DUSE_PARAMS", "-DSINKS", "-DKV_BDA"],
+    ),
+    (
+        "attn_kv",
+        "attn_kv_dyn_bf16",
+        &["-DKV_BF16", "-DUSE_PARAMS"],
+    ),
+    (
+        "attn_kv",
+        "attn_kv_dyn_bf16_bda",
+        &["-DKV_BF16", "-DUSE_PARAMS", "-DKV_BDA"],
+    ),
+    (
+        "attn_kv",
+        "attn_kv_dyn_bf16_sinks",
+        &["-DKV_BF16", "-DUSE_PARAMS", "-DSINKS"],
+    ),
+    (
+        "attn_kv",
+        "attn_kv_dyn_bf16_sinks_bda",
+        &["-DKV_BF16", "-DUSE_PARAMS", "-DSINKS", "-DKV_BDA"],
+    ),
     // `Op::Attention::key_bias` (deepseek4 CSA's top-k mask, `Op::TopkMask`'s output): the same
     // ONE-build rule as SINKS above, and the two combine independently (`-DBIAS`, and
     // `-DSINKS -DBIAS` for CSA layers which carry both) — the mirror of `mla`'s
@@ -1653,4 +1709,5 @@ pub(super) const NC_FA: &[Entry] = &[
     ),
     // MiniMax M3 sparse grouped-query attention (Op::MsaAttention).
     ("msa_attention", "msa_attention", &[]),
+    ("msa_attention", "msa_attention_dyn", &["-DUSE_PARAMS"]),
 ];

@@ -33,8 +33,8 @@ pub(in crate::adapter) struct ReplayRoute {
     pub(super) pscale: f32,
     pub(super) chunk: usize,
     pub(super) n_chunks: usize,
-    /// Inline 4-bit KV format (`Q4_0` / `IQ4_NL`) for record-once replay, or `None` for f16/Q8.
-    pub(super) kv_ml: Option<infr_core::DType>,
+    /// Coupled KV cache dtype (`F16`, `Q8_0`, `F32`, `Bf16`, or inline low-bit `Q4_0`..`Iq4Nl`).
+    pub(super) kv_dt: infr_core::DType,
     /// Split-K, else the scalar decode.
     pub(in crate::adapter) split: bool,
 }
@@ -147,6 +147,11 @@ pub(in crate::adapter) fn replay_with(
     let kdt = graph.desc(*k_cache).dtype;
     let vdt = graph.desc(*v_cache).dtype;
     let kv_ml = (kdt == vdt && is_kv_inline_replay(kdt)).then_some(kdt);
+    let kv_dt = if kdt == vdt {
+        kdt
+    } else {
+        infr_core::DType::F16
+    };
     // Eligibility guarantees rows==1. Scale rides a push constant (gemma4 uses 1.0;
     // 0.0 → kernel default 1/√hd) and SWA windows ride the window-aware prologue +
     // partial kernel, so gemma-family decode replays too.
@@ -191,7 +196,7 @@ pub(in crate::adapter) fn replay_with(
         pscale,
         chunk,
         n_chunks,
-        kv_ml,
+        kv_dt,
         split,
     }
 }

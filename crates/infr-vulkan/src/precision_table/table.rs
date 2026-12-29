@@ -382,6 +382,10 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("attn_partial_dynac_nohd_bda"),
             Stem::Exact("attn_partial_dynac_q8"),
             Stem::Exact("attn_partial_dynac_q8_bda"),
+            Stem::Exact("attn_partial_dynac_f32"),
+            Stem::Exact("attn_partial_dynac_f32_bda"),
+            Stem::Exact("attn_partial_dynac_bf16"),
+            Stem::Exact("attn_partial_dynac_bf16_bda"),
             Stem::Prefix("attn_partial_kq8"),
             Stem::Prefix("attn_partial_mrows_c256_bda"),
             Stem::Prefix("attn_partial_mrows_c256_g2"),
@@ -485,7 +489,7 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
-        stems: &[Stem::Exact("msa_attention")],
+        stems: &[Stem::Prefix("msa_attention")],
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32_Q],
         narrow: &[],
@@ -2294,7 +2298,12 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
-        stems: &[Stem::Exact("moe_topk"), Stem::Exact("moe_topk_router_bias")],
+        stems: &[
+            Stem::Exact("moe_topk"),
+            Stem::Exact("moe_topk_router_bias"),
+            Stem::Exact("moe_topk_scores"),
+            Stem::Exact("moe_topk_router_bias_scores"),
+        ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],

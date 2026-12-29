@@ -124,4 +124,130 @@ impl<'a> Recorder<'a> {
             rows * n_head,
         );
     }
+
+    /// Record-once decode-replay twin of [`Self::msa_indexer`] (`msa_indexer_dyn` /
+    /// `msa_indexer_q16_dyn`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn msa_indexer_dyn(
+        &self,
+        q: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        params: &dyn Buffer,
+        bmax: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        cap_rows: u32,
+        n_head: u32,
+        head_dim: u32,
+        block_size: u32,
+        top_k: u32,
+        local_blocks: u32,
+        cap_n_blk: u32,
+        q_f16: bool,
+    ) {
+        assert_shared_limit(
+            "msa_indexer_dyn",
+            "head_dim",
+            head_dim as usize,
+            ATTN_KV_MAX_HD,
+        );
+        let (name, spv) = if q_f16 {
+            (
+                "msa_indexer_q16_dyn",
+                crate::kernels::msa_indexer_q16_dyn_spv(),
+            )
+        } else {
+            ("msa_indexer_dyn", crate::kernels::msa_indexer_dyn_spv())
+        };
+        let k = self.be.kernel_sg(name, spv, 5, 36, 32);
+        let mut push = [0u8; 36];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&cap_rows.to_ne_bytes());
+        push[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        push[12..16].copy_from_slice(&head_dim.to_ne_bytes());
+        push[16..20].copy_from_slice(&block_size.to_ne_bytes());
+        push[20..24].copy_from_slice(&top_k.to_ne_bytes());
+        push[24..28].copy_from_slice(&local_blocks.to_ne_bytes());
+        push[32..36].copy_from_slice(&cap_n_blk.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(q),
+                Self::vkb(k_cache),
+                Self::vkb(params),
+                Self::vkb(bmax),
+                Self::vkb(dst),
+            ],
+            2,
+            &push,
+            rows * n_head,
+        );
+    }
+
+    /// Record-once decode-replay twin of [`Self::msa_attention`] (`msa_attention_dyn`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn msa_attention_dyn(
+        &self,
+        q: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        v_cache: &dyn Buffer,
+        block_idx: &dyn Buffer,
+        params: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        cap_rows: u32,
+        n_head: u32,
+        n_kv: u32,
+        head_dim: u32,
+        scale: f32,
+        block_size: u32,
+        top_k: u32,
+        cap_n_blk: u32,
+    ) {
+        assert_shared_limit(
+            "msa_attention_dyn",
+            "head_dim",
+            head_dim as usize,
+            ATTN_KV_MAX_HD,
+        );
+        let k = self.be.kernel_sg(
+            "msa_attention_dyn",
+            crate::kernels::msa_attention_dyn_spv(),
+            6,
+            40,
+            32,
+        );
+        let mut push = [0u8; 40];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&cap_rows.to_ne_bytes());
+        push[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        push[12..16].copy_from_slice(&n_kv.to_ne_bytes());
+        push[16..20].copy_from_slice(&head_dim.to_ne_bytes());
+        push[20..24].copy_from_slice(&scale.to_ne_bytes());
+        push[24..28].copy_from_slice(&block_size.to_ne_bytes());
+        push[28..32].copy_from_slice(&top_k.to_ne_bytes());
+        push[36..40].copy_from_slice(&cap_n_blk.to_ne_bytes());
+        self.math(om::ATTN_F32_Q);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(q),
+                Self::vkb(k_cache),
+                Self::vkb(v_cache),
+                Self::vkb(block_idx),
+                Self::vkb(params),
+                Self::vkb(dst),
+            ],
+            1,
+            &push,
+            rows * n_head,
+        );
+    }
 }

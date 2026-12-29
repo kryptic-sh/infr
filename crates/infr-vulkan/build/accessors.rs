@@ -200,6 +200,9 @@ const ACCESSORS: &[Accessor] = &[
     profiled("moe_topk"),
     // `moe_topk` with `Op::MoeFfn`'s router bias added to the logits (`-DROUTER_BIAS`).
     profiled("moe_topk_router_bias"),
+    // `moe_topk` emitting per-expert selection scores (`Op::MoeRoute::dst_scores`, `-DWRITE_SCORES`).
+    profiled("moe_topk_scores"),
+    profiled("moe_topk_router_bias_scores"),
     // SPIR-V for the paged-MoE decode hit-check (routed-id LUT residency check + indirect GEMV
     // dispatch args + per-layer miss flag).
     profiled("moe_paged_hit"),
@@ -392,6 +395,7 @@ const ACCESSORS: &[Accessor] = &[
     // `Op::LightningIndexer`) — one workgroup per query row, scores then top-k. Used by the recorder's
     // `lightning_indexer`.
     profiled("lightning_indexer"),
+    profiled("lightning_indexer_dyn"),
     // SPIR-V for the top-k index → additive score mask expansion (`topk_mask.comp`, `Op::TopkMask`)
     // — one workgroup per query row, fill then scatter. Used by the recorder's `topk_mask`.
     profiled("topk_mask"),
@@ -429,7 +433,9 @@ const ACCESSORS: &[Accessor] = &[
     // `Op::IndexPoolSelect`).
     profiled("index_pool"),
     profiled("index_pool_select"),
+    profiled("index_pool_select_dyn"),
     profiled("index_pool_select_tail"),
+    profiled("index_pool_select_tail_dyn"),
     // Fused DeepSeek chain kernels with their `-DFREQ_FACTORS` twins and the fused
     // lightning-indexer + top-k mask build.
     profiled("mla_kv_norm_rope_write"),
@@ -439,12 +445,18 @@ const ACCESSORS: &[Accessor] = &[
     profiled("rope_gain"),
     profiled("rope_gain_ff"),
     profiled("lightning_indexer_mask"),
+    profiled("lightning_indexer_mask_dyn"),
     profiled("lightning_indexer_cand_src"),
+    profiled("lightning_indexer_cand_src_dyn"),
     profiled("lightning_indexer_cand_dst"),
+    profiled("lightning_indexer_cand_dst_dyn"),
     // MiniMax M3 sparse attention indexer and sparse GQA (`msa_indexer.comp`, `msa_attention.comp`).
     profiled("msa_indexer"),
+    profiled("msa_indexer_dyn"),
     profiled("msa_indexer_q16"),
+    profiled("msa_indexer_q16_dyn"),
     profiled("msa_attention"),
+    profiled("msa_attention_dyn"),
     // SPIR-V for the 256-thread subgroup row-softmax (`y=softmax(x*scale)`). Used by the recorder's
     // `softmax` (diffusion-gemma's in-graph self-conditioning).
     profiled("softmax"),
@@ -935,6 +947,14 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_kv_dyn_sinks_bda"),
     unprofiled("attn_kv_dyn_q8_sinks"),
     unprofiled("attn_kv_dyn_q8_sinks_bda"),
+    unprofiled("attn_kv_dyn_f32"),
+    unprofiled("attn_kv_dyn_f32_bda"),
+    unprofiled("attn_kv_dyn_f32_sinks"),
+    unprofiled("attn_kv_dyn_f32_sinks_bda"),
+    unprofiled("attn_kv_dyn_bf16"),
+    unprofiled("attn_kv_dyn_bf16_bda"),
+    unprofiled("attn_kv_dyn_bf16_sinks"),
+    unprofiled("attn_kv_dyn_bf16_sinks_bda"),
     // `Op::Attention::key_bias` (deepseek4 CSA's top-k mask) — `-DBIAS`, and `-DSINKS -DBIAS` for CSA
     // layers which carry both at once; the adapter routes a key_bias op onto this scalar f16 path the
     // same way it does for sinks.
@@ -1044,6 +1064,8 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_partial_kq8"),
     unprofiled("attn_partial_vq8"),
     unprofiled("attn_partial_dynac_q8"),
+    unprofiled("attn_partial_dynac_f32"),
+    unprofiled("attn_partial_dynac_bf16"),
     // KV-cache u64/BDA twins (#74): the `-DKV_BDA` builds of the flash-decoding split-K partial
     // family — K/V read by 64-bit device address (kv_addr.glsl; wide KV2 b64 for the f16 vec4
     // loads, scalar kv_word for Q8) instead of bound SSBOs. Bound twins above stay for
@@ -1064,6 +1086,8 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_partial_dynac_bda"),
     unprofiled("attn_partial_dynac_nohd_bda"),
     unprofiled("attn_partial_dynac_q8_bda"),
+    unprofiled("attn_partial_dynac_f32_bda"),
+    unprofiled("attn_partial_dynac_bf16_bda"),
     unprofiled("attn_partial_mrows_c256_bda"),
     // The `-DGQA_G` rows-batched builds (`attn_mrows.gqa_heads`): one workgroup takes 2 or 4 query heads
     // of one kv head. Chosen by `attn_mrows_kernel`.

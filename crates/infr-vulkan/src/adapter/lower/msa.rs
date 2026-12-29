@@ -46,6 +46,7 @@ pub(in crate::adapter) fn msa_indexer(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
         graph,
         rec,
         pool,
+        mode,
         ..
     } = cx;
     let Op::MsaIndexer {
@@ -86,6 +87,38 @@ pub(in crate::adapter) fn msa_indexer(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
         }
     };
     let k_buf = r(*k_cache)?;
+    if let RopeMode::Dynamic(params) = mode {
+        if graph.desc(*k_cache).dtype != infr_core::DType::F16 {
+            return Err(be(
+                "vulkan Op::MsaIndexer: decode replay requires an F16 k_cache",
+            ));
+        }
+        let cap_rows = (graph.desc(*k_cache).numel() / (*head_dim as usize).max(1)) as u32;
+        let cap_n_blk = cap_rows.div_ceil(*block_size);
+        let bmax_key = pooled(
+            pool,
+            be_,
+            "msa_idx_bmax",
+            (*rows as usize) * (*n_head as usize) * (cap_n_blk as usize) * 4,
+        )?;
+        rec.msa_indexer_dyn(
+            r(*q)?,
+            k_buf,
+            *params,
+            pool[&bmax_key].as_ref(),
+            r(*dst)?,
+            *rows,
+            cap_rows,
+            *n_head,
+            *head_dim,
+            *block_size,
+            *top_k,
+            *local_blocks,
+            cap_n_blk,
+            q_f16,
+        );
+        return Ok(());
+    }
     let ne = (*kv_len as usize) * (*head_dim as usize);
     let kdeq = prepass_kv_f16(be_, graph, rec, pool, *k_cache, k_buf, ne, "msa_idx_kdeq")?;
     let bmax_key = pooled(
@@ -121,6 +154,7 @@ pub(in crate::adapter) fn msa_attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result
         graph,
         rec,
         pool,
+        mode,
         ..
     } = cx;
     let Op::MsaAttention {
@@ -171,6 +205,39 @@ pub(in crate::adapter) fn msa_attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result
     };
     let k_buf = r(*k_cache)?;
     let v_buf = r(*v_cache)?;
+    if let RopeMode::Dynamic(params) = mode {
+        if graph.desc(*k_cache).dtype != infr_core::DType::F16
+            || graph.desc(*v_cache).dtype != infr_core::DType::F16
+        {
+            return Err(be(
+                "vulkan Op::MsaAttention: decode replay requires F16 k_cache and v_cache",
+            ));
+        }
+        let q_src = q16_key.map_or(q_buf, |k| pool[&k].as_ref());
+        let row_elems = ((*n_kv as usize) * (*head_dim as usize)).max(1);
+        let k_cap = graph.desc(*k_cache).numel() / row_elems;
+        let v_cap = graph.desc(*v_cache).numel() / row_elems;
+        let cap_rows = k_cap.min(v_cap) as u32;
+        let cap_n_blk = cap_rows.div_ceil(*block_size);
+        rec.msa_attention_dyn(
+            q_src,
+            k_buf,
+            v_buf,
+            r(*block_idx)?,
+            *params,
+            r(*dst)?,
+            *rows,
+            cap_rows,
+            *n_head,
+            *n_kv,
+            *head_dim,
+            *scale,
+            *block_size,
+            *top_k,
+            cap_n_blk,
+        );
+        return Ok(());
+    }
     let kv_ne = (*kv_len as usize) * (*n_kv as usize) * (*head_dim as usize);
     let kdeq = prepass_kv_f16(
         be_,

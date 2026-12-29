@@ -34,10 +34,18 @@ layout(binding = 0) readonly buffer QB { float q[]; };
 #endif
 // K cache: [cap_rows, head_dim], f16 packed as u32 pairs (non-ring; host guarantees cap_rows >= kv_len).
 layout(binding = 1) readonly buffer KB { uint ku[]; };
+#ifdef USE_PARAMS
+layout(binding = 2) readonly buffer PB { uint p_pos; uint p_kvlen; };
+// Scratch block maxes: [rows, n_head, n_blk], f32.
+layout(binding = 3) buffer BMB { float bmax[]; };
+// Selected block indices: [rows, n_head, top_k], i32 stored as u32.
+layout(binding = 4) writeonly buffer DB { uint dst[]; };
+#else
 // Scratch block maxes: [rows, n_head, n_blk], f32.
 layout(binding = 2) buffer BMB { float bmax[]; };
 // Selected block indices: [rows, n_head, top_k], i32 stored as u32.
 layout(binding = 3) writeonly buffer DB { uint dst[]; };
+#endif
 
 #define NTHREAD 256u
 #define NSGMAX 32u
@@ -81,8 +89,17 @@ void main() {
 #endif
     barrier();
 
-    uint abs_pos = pc.pos + row;
-    uint hi = min(abs_pos + 1u, pc.kv_len);
+#ifdef USE_PARAMS
+    uint pos = p_pos;
+    uint eff_kv_len = min(max(p_kvlen, pc.top_k * pc.block_size), pc.kv_len);
+    uint eff_n_blk = (eff_kv_len + pc.block_size - 1u) / pc.block_size;
+#else
+    uint pos = pc.pos;
+    uint eff_kv_len = pc.kv_len;
+    uint eff_n_blk = pc.n_blk;
+#endif
+    uint abs_pos = pos + row;
+    uint hi = min(abs_pos + 1u, eff_kv_len);
     uint cur_blk = abs_pos / pc.block_size;
     uint bbase = pair * pc.n_blk;
 
@@ -92,7 +109,7 @@ void main() {
     uint n_sg = gl_NumSubgroups;
     uint sg_sz = gl_SubgroupSize;
 
-    for (uint b = sg_id; b < pc.n_blk; b += n_sg) {
+    for (uint b = sg_id; b < eff_n_blk; b += n_sg) {
         uint j0 = b * pc.block_size;
         uint j1 = (j0 < hi) ? min(j0 + pc.block_size, hi) : j0;
         float mx = uintBitsToFloat(0xFF800000u);
@@ -138,17 +155,17 @@ void main() {
     for (uint k = 0u; k < pc.top_k; k++) {
         uint bi = INVALID;
         float bv = 0.0;
-        for (uint b = t; b < pc.n_blk; b += NTHREAD) {
+        for (uint b = t; b < eff_n_blk; b += NTHREAD) {
             float s = bmax[bbase + b];
-            if (k > 0u && !ranks_above(prev_idx, prev_val, b, s, pc.n_blk)) { continue; }
-            if (bi == INVALID || ranks_above(b, s, bi, bv, pc.n_blk)) { bi = b; bv = s; }
+            if (k > 0u && !ranks_above(prev_idx, prev_val, b, s, eff_n_blk)) { continue; }
+            if (bi == INVALID || ranks_above(b, s, bi, bv, eff_n_blk)) { bi = b; bv = s; }
         }
-        uint any_e = subgroupOr(bi < pc.n_blk ? 1u : 0u);
+        uint any_e = subgroupOr(bi < eff_n_blk ? 1u : 0u);
         uint sg_i;
         float sg_v;
         if (any_e != 0u) {
-            float emax = subgroupMax(bi < pc.n_blk ? bv : uintBitsToFloat(0xFF800000u));
-            sg_i = subgroupMin((bi < pc.n_blk && bv == emax) ? bi : INVALID);
+            float emax = subgroupMax(bi < eff_n_blk ? bv : uintBitsToFloat(0xFF800000u));
+            sg_i = subgroupMin((bi < eff_n_blk && bv == emax) ? bi : INVALID);
             sg_v = emax;
         } else {
             sg_i = subgroupMin(bi);
@@ -163,7 +180,7 @@ void main() {
             uint wi = INVALID;
             float wv = 0.0;
             for (uint s = 0u; s < n_sg; s++) {
-                if (wi == INVALID || ranks_above(sidx[s], sval[s], wi, wv, pc.n_blk)) {
+                if (wi == INVALID || ranks_above(sidx[s], sval[s], wi, wv, eff_n_blk)) {
                     wi = sidx[s];
                     wv = sval[s];
                 }

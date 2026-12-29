@@ -797,6 +797,60 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Record-once decode-replay twin of [`Self::lightning_indexer`] (`lightning_indexer_dyn`):
+    /// reads `pos` and `kv_len` from `params`, with `cap_rows` in the `kv_len` push slot.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn lightning_indexer_dyn(
+        &self,
+        q: &dyn Buffer,
+        k_cache: &dyn Buffer,
+        w: &dyn Buffer,
+        params: &dyn Buffer,
+        scores: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        cap_rows: u32,
+        n_head: u32,
+        head_dim: u32,
+        top_k: u32,
+        scale: f32,
+        block_ratio: u32,
+    ) {
+        let k = self.be.kernel_sg(
+            "lightning_indexer_dyn",
+            crate::kernels::lightning_indexer_dyn_spv(),
+            6,
+            32,
+            32,
+        );
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&cap_rows.to_ne_bytes());
+        push[8..12].copy_from_slice(&n_head.to_ne_bytes());
+        push[12..16].copy_from_slice(&head_dim.to_ne_bytes());
+        push[16..20].copy_from_slice(&top_k.to_ne_bytes());
+        push[20..24].copy_from_slice(&scale.to_ne_bytes());
+        push[28..32].copy_from_slice(&block_ratio.to_ne_bytes());
+        self.math(om::ATTN_F32_Q);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(q),
+                Self::vkb(k_cache),
+                Self::vkb(w),
+                Self::vkb(params),
+                Self::vkb(scores),
+                Self::vkb(dst),
+            ],
+            2,
+            &push,
+            rows,
+        );
+    }
+
     /// DeepSeek V4 compressor source gather (`gather_rows.comp`, `Op::GatherRows`): f32 rows by
     /// i32 index, `n` columns from `src_col`, into the grouped destination rows the op's doc
     /// defines. One thread per output element. `n_src` is the source's logical row count; an index

@@ -553,8 +553,13 @@ impl<'a> Recorder<'a> {
         // Planar Q8 scales region base = total cache elements (`cap`). Unused when `q8` is false.
         cap: usize,
     ) {
+        let kv_dt = if q8 {
+            infr_core::DType::Q8_0
+        } else {
+            infr_core::DType::F16
+        };
         self.attn_kv_dyn_impl(
-            q, kc, vc, params, o, q_len, nh, nkv, hd, scale, window, q8, cap, None, None,
+            q, kc, vc, params, o, q_len, nh, nkv, hd, scale, window, kv_dt, cap, None, None,
         );
     }
 
@@ -575,34 +580,73 @@ impl<'a> Recorder<'a> {
         hd: usize,
         scale: f32,
         window: usize,
-        q8: bool,
+        kv_dt: infr_core::DType,
         cap: usize,
         kv_addr: Option<(u64, u64)>,
         sinks: Option<&dyn Buffer>,
     ) {
         assert_shared_limit("attn_kv_dyn", "hd", hd, ATTN_KV_MAX_HD);
         let bda = kv_addr.is_some();
-        let (name, spv) = match (q8, bda, sinks.is_some()) {
-            (false, false, false) => ("attn_kv_dyn", crate::kernels::attn_kv_dyn_spv()),
-            (true, false, false) => ("attn_kv_dyn_q8", crate::kernels::attn_kv_dyn_q8_spv()),
-            (false, true, false) => ("attn_kv_dyn_bda", crate::kernels::attn_kv_dyn_bda_spv()),
-            (true, true, false) => (
+        let (name, spv) = match (kv_dt, bda, sinks.is_some()) {
+            (infr_core::DType::F16, false, false) => {
+                ("attn_kv_dyn", crate::kernels::attn_kv_dyn_spv())
+            }
+            (infr_core::DType::Q8_0, false, false) => {
+                ("attn_kv_dyn_q8", crate::kernels::attn_kv_dyn_q8_spv())
+            }
+            (infr_core::DType::F32, false, false) => {
+                ("attn_kv_dyn_f32", crate::kernels::attn_kv_dyn_f32_spv())
+            }
+            (infr_core::DType::Bf16, false, false) => {
+                ("attn_kv_dyn_bf16", crate::kernels::attn_kv_dyn_bf16_spv())
+            }
+            (infr_core::DType::F16, true, false) => {
+                ("attn_kv_dyn_bda", crate::kernels::attn_kv_dyn_bda_spv())
+            }
+            (infr_core::DType::Q8_0, true, false) => (
                 "attn_kv_dyn_q8_bda",
                 crate::kernels::attn_kv_dyn_q8_bda_spv(),
             ),
-            (false, false, true) => ("attn_kv_dyn_sinks", crate::kernels::attn_kv_dyn_sinks_spv()),
-            (true, false, true) => (
+            (infr_core::DType::F32, true, false) => (
+                "attn_kv_dyn_f32_bda",
+                crate::kernels::attn_kv_dyn_f32_bda_spv(),
+            ),
+            (infr_core::DType::Bf16, true, false) => (
+                "attn_kv_dyn_bf16_bda",
+                crate::kernels::attn_kv_dyn_bf16_bda_spv(),
+            ),
+            (infr_core::DType::F16, false, true) => {
+                ("attn_kv_dyn_sinks", crate::kernels::attn_kv_dyn_sinks_spv())
+            }
+            (infr_core::DType::Q8_0, false, true) => (
                 "attn_kv_dyn_q8_sinks",
                 crate::kernels::attn_kv_dyn_q8_sinks_spv(),
             ),
-            (false, true, true) => (
+            (infr_core::DType::F32, false, true) => (
+                "attn_kv_dyn_f32_sinks",
+                crate::kernels::attn_kv_dyn_f32_sinks_spv(),
+            ),
+            (infr_core::DType::Bf16, false, true) => (
+                "attn_kv_dyn_bf16_sinks",
+                crate::kernels::attn_kv_dyn_bf16_sinks_spv(),
+            ),
+            (infr_core::DType::F16, true, true) => (
                 "attn_kv_dyn_sinks_bda",
                 crate::kernels::attn_kv_dyn_sinks_bda_spv(),
             ),
-            (true, true, true) => (
+            (infr_core::DType::Q8_0, true, true) => (
                 "attn_kv_dyn_q8_sinks_bda",
                 crate::kernels::attn_kv_dyn_q8_sinks_bda_spv(),
             ),
+            (infr_core::DType::F32, true, true) => (
+                "attn_kv_dyn_f32_sinks_bda",
+                crate::kernels::attn_kv_dyn_f32_sinks_bda_spv(),
+            ),
+            (infr_core::DType::Bf16, true, true) => (
+                "attn_kv_dyn_bf16_sinks_bda",
+                crate::kernels::attn_kv_dyn_bf16_sinks_bda_spv(),
+            ),
+            (other, _, _) => unreachable!("attn_kv_dyn_impl for unsupported KV dtype {other:?}"),
         };
         let n_bufs = if sinks.is_some() { 6 } else { 5 };
         let plen: usize = if bda { 52 } else { 36 };

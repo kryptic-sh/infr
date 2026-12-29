@@ -18,7 +18,9 @@ hyper_pre
 hyper_pre_gated
 id_log
 index_pool_select
+index_pool_select_dyn
 index_pool_select_tail
+index_pool_select_tail_dyn
 params_advance
 penalties
 penalties_dyn
@@ -59,17 +61,23 @@ embed_gather_tq1_0
 embed_gather_tq2_0
 lightning_indexer
 lightning_indexer_cand_dst
+lightning_indexer_cand_dst_dyn
 lightning_indexer_cand_src
+lightning_indexer_cand_src_dyn
+lightning_indexer_dyn
 lightning_indexer_mask
+lightning_indexer_mask_dyn
   1 call unpackHalf2x16
 
 index_pool
   3 call unpackHalf2x16
 
 msa_indexer
+msa_indexer_dyn
   5 call unpackHalf2x16
 
 msa_indexer_q16
+msa_indexer_q16_dyn
   6 call unpackHalf2x16
 
 softmax

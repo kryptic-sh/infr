@@ -147,12 +147,40 @@ layout(binding = 0) readonly buffer QB { f16vec4 q4[]; };    // [rows, nh, hd] a
 // combinations are separate pipeline variants. Q8 moves half the KV bytes at decode depth.
 // A planar-Q8 vec4 at vec4-index i4 (elements 4*i4..+3): word i4 = 4 packed int8 codes; the block's
 // f16 scale is at scale-word cap/4 + block/2 (block = 4*i4/32 = i4/8), lane picked by block&1.
+#ifdef KV_BF16
+vec2 attn_bf16_2(uint w) {
+    return vec2(uintBitsToFloat((w & 0xFFFFu) << 16u), uintBitsToFloat(w & 0xFFFF0000u));
+}
+#endif
 #ifdef KMAINLINE
 // Mainline low-bit K: decode a vec4 (elements 4*i4..+3) inline. `dq_addr` is set to k_addr ONCE in
 // main (a single wave-uniform program point, like k_addr itself) before any K read, so native_decode's
 // kv_word reads keep a saddr scalar base. `dqh` rounds each element to f16 to match the prepass.
 vec4 kvec4_ml(uint i4) { return dqv4(i4 << 2u); }
 #define KVEC4(i) kvec4_ml(i)
+#elif defined(KV_F32)
+#ifdef KV_BDA
+vec4 attn_kvec4_f32(uint i4) { return uintBitsToFloat(KV4(k_addr, i4 << 2u)); }
+#define KVEC4(i) attn_kvec4_f32(i)
+#else
+layout(binding = 1) readonly buffer KB { vec4 k4[]; };
+#define KVEC4(i) k4[i]
+#endif
+#elif defined(KV_BF16)
+#ifdef KV_BDA
+vec4 attn_kvec4_bf16(uint i4) {
+    uvec2 w = KV2(k_addr, i4 << 1u);
+    return vec4(attn_bf16_2(w.x), attn_bf16_2(w.y));
+}
+#define KVEC4(i) attn_kvec4_bf16(i)
+#else
+layout(binding = 1) readonly buffer KB { uvec2 ku2[]; };
+vec4 attn_kvec4_bf16(uint i4) {
+    uvec2 w = ku2[i4];
+    return vec4(attn_bf16_2(w.x), attn_bf16_2(w.y));
+}
+#define KVEC4(i) attn_kvec4_bf16(i)
+#endif
 #elif defined(KQ8)
 #ifdef KV_BDA
 // Planar-Q8 K by device address: the code word (`ku[i4]`) and the block scale are single u32 words,
@@ -185,6 +213,29 @@ layout(binding = 1) readonly buffer KB { f16vec4 k4[]; };    // cache [kv_len, n
 // pass has fully finished by then, so switching the shared base is safe and stays wave-uniform).
 vec4 vvec4_ml(uint i4) { return dqv4(i4 << 2u); }
 #define VVEC4(i) vvec4_ml(i)
+#elif defined(KV_F32)
+#ifdef KV_BDA
+vec4 attn_vvec4_f32(uint i4) { return uintBitsToFloat(KV4(v_addr, i4 << 2u)); }
+#define VVEC4(i) attn_vvec4_f32(i)
+#else
+layout(binding = 2) readonly buffer VB { vec4 v4[]; };
+#define VVEC4(i) v4[i]
+#endif
+#elif defined(KV_BF16)
+#ifdef KV_BDA
+vec4 attn_vvec4_bf16(uint i4) {
+    uvec2 w = KV2(v_addr, i4 << 1u);
+    return vec4(attn_bf16_2(w.x), attn_bf16_2(w.y));
+}
+#define VVEC4(i) attn_vvec4_bf16(i)
+#else
+layout(binding = 2) readonly buffer VB { uvec2 vu2[]; };
+vec4 attn_vvec4_bf16(uint i4) {
+    uvec2 w = vu2[i4];
+    return vec4(attn_bf16_2(w.x), attn_bf16_2(w.y));
+}
+#define VVEC4(i) attn_vvec4_bf16(i)
+#endif
 #elif defined(VQ8)
 #ifdef KV_BDA
 #define ATTN_VQ8_WORD(w) kv_word(v_addr, (w))
@@ -221,7 +272,7 @@ layout(binding = 5) buffer PACC { float pacc[]; };           // [nh, n_chunks, h
 
 // Half-width (vec2) K/V readers for native 64-lane waves at hd <= 128, where all 64 lanes spread
 // one key's head dimension across the full wave.
-#if !defined(KQ8) && !defined(KMAINLINE) && defined(KV_BDA)
+#if !defined(KQ8) && !defined(KMAINLINE) && !defined(KV_F32) && !defined(KV_BF16) && defined(KV_BDA)
 vec2 attn_kvec2(uint i2) { return unpackHalf2x16(kv_word(k_addr, i2)); }
 #else
 vec2 attn_kvec2(uint i2) {
@@ -229,7 +280,7 @@ vec2 attn_kvec2(uint i2) {
     return ((i2 & 1u) == 0u) ? v.xy : v.zw;
 }
 #endif
-#if !defined(VQ8) && !defined(VMAINLINE) && defined(KV_BDA)
+#if !defined(VQ8) && !defined(VMAINLINE) && !defined(KV_F32) && !defined(KV_BF16) && defined(KV_BDA)
 vec2 attn_vvec2(uint i2) { return unpackHalf2x16(kv_word(v_addr, i2)); }
 #else
 vec2 attn_vvec2(uint i2) {

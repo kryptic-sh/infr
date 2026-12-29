@@ -1,7 +1,7 @@
 # Vulkan format completeness and next-generation kernels
 
-**Status:** in progress (2026-12-30; Slices 1–3 done, Slices 4–5 not started).
-Follows
+**Status:** in progress (2026-12-30; Slices 1–3 and 5 done, Slice 4 not
+started). Follows
 [`docs/internals/shader-guidelines.md`](../internals/shader-guidelines.md):
 single-body `#ifdef` variants, `spirv-val` (`shader_builtin_lint`), CPU/oracle
 parity (`seam_op_parity`), `precision_table.rs` / `precision_tokens/*.snap`
@@ -96,7 +96,7 @@ in [`nextgen-vulkan-capabilities`](../backlog/nextgen-vulkan-capabilities.md)
   Vulkan attention readers; do not implement until the owner approves
   [`rdna4-matrix-units`](../backlog/rdna4-matrix-units.md) items 3–4.
 
-## Slice 5 — Frontier decode-replay (`_dyn`) and op parity
+## Slice 5 — Frontier decode-replay (`_dyn`) and op parity (done)
 
 - **`_dyn` replay kernels for frontier indexing and attention ops:** add `_dyn`
   replay builds and recorder eligibility for `Op::LightningIndexer`,
@@ -108,3 +108,7 @@ in [`nextgen-vulkan-capabilities`](../backlog/nextgen-vulkan-capabilities.md)
   code.
 - **`Op::MoeRoute { dst_scores: Some(_) }`:** support score-buffer emission in
   `Op::MoeRoute`.
+- **Verified by:** `every_compiled_spv_passes_spirv_val`,
+  `frontier_replay_parity` live RX 7900 XTX GPU parity tests,
+  `precision_table.rs`, `precision_tokens/*.snap`, `spec_tests`, and
+  `subgroup::tests`.

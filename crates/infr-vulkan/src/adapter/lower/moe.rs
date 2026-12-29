@@ -146,12 +146,7 @@ pub(in crate::adapter) fn moe_route(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     else {
         unreachable!("`lower_op` sends only `Op::MoeRoute` here");
     };
-    if dst_scores.is_some() {
-        return Err(be(
-            "vulkan adapter: Op::MoeRoute dst_scores is not implemented (moe_topk writes \
-             the selection, not the scores it ranked by)",
-        ));
-    }
+    let dst_scores = dst_scores.map(r).transpose()?;
     let (ne, n_expert, n_used) = (*ne as usize, *n_expert as usize, *n_used as usize);
     let rows = graph.desc(*router_x).numel() / ne;
     let gating_u32 = match gating {
@@ -177,11 +172,12 @@ pub(in crate::adapter) fn moe_route(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     } else {
         rec.linear(rw, rxb, pool[&logits].as_ref(), rows, ne, n_expert);
     }
-    rec.moe_topk_biased(
+    rec.moe_topk_biased_scores(
         router_b,
         pool[&logits].as_ref(),
         r(*dst_ids)?,
         pool[&wts].as_ref(),
+        dst_scores,
         bias_buf,
         rows,
         n_expert,

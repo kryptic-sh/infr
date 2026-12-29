@@ -1774,6 +1774,12 @@ pub(super) const ROUTER: &[Entry] = &[
     ),
     ("moe_topk", "moe_topk", &[]),
     ("moe_topk", "moe_topk_router_bias", &["-DROUTER_BIAS"]),
+    ("moe_topk", "moe_topk_scores", &["-DWRITE_SCORES"]),
+    (
+        "moe_topk",
+        "moe_topk_router_bias_scores",
+        &["-DROUTER_BIAS", "-DWRITE_SCORES"],
+    ),
     // GPU-side residency hit-check for the opt-in paged-MoE decode handoff: reads the router's
     // routed ids and the layer's frozen LUT tape windows, writes the role GEMVs' indirect
     // dispatch args and the layer's miss flag.

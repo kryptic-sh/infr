@@ -61,9 +61,15 @@ layout(binding = 2) readonly buffer HB { uint hash_ids[]; }; // tid2eid gather, 
 layout(binding = 3) readonly buffer RBB { float router_b[]; };
 layout(binding = 4) buffer IB { uint ids[]; };
 layout(binding = 5) writeonly buffer WB { float wts[]; };
+#ifdef WRITE_SCORES
+layout(binding = 6) writeonly buffer SCB { float scores[]; };
+#endif
 #else
 layout(binding = 3) buffer IB { uint ids[]; };
 layout(binding = 4) writeonly buffer WB { float wts[]; };
+#ifdef WRITE_SCORES
+layout(binding = 5) writeonly buffer SCB { float scores[]; };
+#endif
 #endif
 
 // Per-SUBGROUP candidates of one selection round (indexed by gl_SubgroupID; sized for the
@@ -97,6 +103,9 @@ shared uint ssel[gl_WorkGroupSize.x * MAX_CHUNKS];
 // the barrier every other reader waits on; nothing reads them otherwise.
 shared float ssm_max;
 shared float ssm_sum;
+#ifdef WRITE_SCORES
+shared bool sgroup_chosen[MOE_TOPK_MAX_GROUPS];
+#endif
 
 // WEIGHT score for one expert's (unbiased) logit. `mx` is the softmax shift and is used by the
 // softmax branch only: it must be >= every logit this is called with, or `exp` overflows. It is a
@@ -213,7 +222,21 @@ void select_topk(uint t, uint lbase, uint obase) {
     // ── Thread 0: full-row softmax stats + group mask on top of the staged bias ──
     if (t == 0u) {
         bool do_adj = (pc.has_bias != 0u) || (pc.n_expert_groups > 1u && pc.n_expert_groups_used > 0u);
+#ifdef WRITE_SCORES
+        if (pc.gating == 0u) {
+            // Full-row softmax over the UNBIASED logits, as the CPU computes `probs`: the
+            // max, then the ascending sum of shifted exps. Needed for `scores[]` even when
+            // `sel_by_prob()` is false.
+            float mx = -1e30;
+            for (uint e = 0u; e < pc.n_expert; e++) { mx = max(mx, slog[e]); }
+            float sm = 0.0;
+            for (uint e = 0u; e < pc.n_expert; e++) { sm += exp(slog[e] - mx); }
+            ssm_max = mx;
+            ssm_sum = sm;
+        }
+#endif
         if (do_adj) {
+#ifndef WRITE_SCORES
             if (sel_by_prob()) {
                 // Full-row softmax over the UNBIASED logits, as the CPU computes `probs`: the
                 // max, then the ascending sum of shifted exps.
@@ -224,6 +247,7 @@ void select_topk(uint t, uint lbase, uint obase) {
                 ssm_max = mx;
                 ssm_sum = sm;
             }
+#endif
             // Group-limited routing.
             uint ng = pc.n_expert_groups;
             uint ng_used = pc.n_expert_groups_used;
@@ -252,6 +276,9 @@ void select_topk(uint t, uint lbase, uint obase) {
                     }
                     chosen[bi] = true;
                 }
+#ifdef WRITE_SCORES
+                for (uint g = 0u; g < ng; g++) { sgroup_chosen[g] = chosen[g]; }
+#endif
                 // Mask non-chosen groups: add -1e30 to their ssel_adj.
                 for (uint g = 0u; g < ng; g++) {
                     if (!chosen[g]) {
@@ -266,6 +293,38 @@ void select_topk(uint t, uint lbase, uint obase) {
         // No extensions: the lanes staged zeros — the lane-level arithmetic below is unchanged.
     }
     barrier(); // ssel_adj published
+
+#ifdef WRITE_SCORES
+    // Emit per-expert selection scores (`Op::MoeRoute::dst_scores`): gated probability plus
+    // optional `exp_probs_b`, with non-chosen expert groups set to -inf (matching CPU
+    // `selection_scores`). Selection ranking below keeps the exact `moe_topk` arithmetic.
+    {
+        bool grouped = pc.n_expert_groups > 1u && pc.n_expert_groups_used > 0u;
+        uint n_per = grouped ? (pc.n_expert / pc.n_expert_groups) : 1u;
+        for (uint c = 0u; c < MAX_CHUNKS; c++) {
+            uint e = t + c * 128u;
+            if (e < pc.n_expert) {
+                bool dropped = grouped && !sgroup_chosen[e / n_per];
+                if (dropped) {
+                    scores[lbase + e] = uintBitsToFloat(0xFF800000u);
+                } else {
+                    float prob;
+                    if (pc.gating == 0u) {
+                        prob = exp(llog[c] - ssm_max) / ssm_sum;
+                    } else if (pc.gating == 1u) {
+                        prob = 1.0 / (1.0 + exp(-llog[c]));
+                    } else if (pc.gating == 2u) {
+                        float xx = (llog[c] > 20.0) ? llog[c] : log(1.0 + exp(llog[c]));
+                        prob = sqrt(max(xx, 0.0));
+                    } else {
+                        prob = llog[c];
+                    }
+                    scores[lbase + e] = prob + ((pc.has_bias != 0u) ? bias[e] : 0.0);
+                }
+            }
+        }
+    }
+#endif
 
     // ── Top-k selection (uses llog + ssel_adj) ──
     // Each lane's selection scores are fixed across rounds; score them once.

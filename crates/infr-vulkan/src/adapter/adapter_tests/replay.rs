@@ -2970,12 +2970,23 @@ fn quant_4bit_kv_replay_eligibility_follows_inline_decode_flag() {
             "{dt:?} addressed WriteKv must be refused"
         );
     }
+    for dt in [DType::F32, DType::Bf16] {
+        let g = build(dt, dt, false, 64);
+        assert!(
+            compile_refusal_with(&g, false).is_none(),
+            "{dt:?} must be replay-eligible even when kv.inline_decode is false"
+        );
+        assert!(
+            compile_refusal_with(&g, true).is_none(),
+            "{dt:?} must be replay-eligible when kv.inline_decode is true"
+        );
+    }
     for (kdt, vdt) in [
         (DType::Q4_0, DType::F16),
         (DType::Q4_0, DType::Iq4Nl),
         (DType::Q4_1, DType::Q5_0),
-        (DType::F32, DType::F32),
-        (DType::Bf16, DType::Bf16),
+        (DType::F32, DType::Bf16),
+        (DType::F32, DType::F16),
     ] {
         let g = build(kdt, vdt, false, 64);
         assert!(

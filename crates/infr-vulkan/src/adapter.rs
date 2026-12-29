@@ -353,6 +353,41 @@ fn replay_depth(graph: &Graph) -> usize {
                     k == v && matches!(mask, AttnMask::SlidingWindow(w) if (1..rows).contains(w));
                 (!windowed).then_some(rows)
             }
+            Op::MsaAttention {
+                k_cache,
+                v_cache,
+                n_kv,
+                head_dim,
+                ..
+            } => {
+                let row = (*n_kv as usize * *head_dim as usize).max(1);
+                let k = graph.desc(*k_cache).numel() / row;
+                let v = graph.desc(*v_cache).numel() / row;
+                Some(k.min(v))
+            }
+            Op::MsaIndexer {
+                k_cache, head_dim, ..
+            } => {
+                let row = (*head_dim as usize).max(1);
+                Some(graph.desc(*k_cache).numel() / row)
+            }
+            Op::LightningIndexer {
+                k_cache,
+                head_dim,
+                block_ratio,
+                ..
+            }
+            | Op::LightningIndexerCand {
+                k_cache,
+                head_dim,
+                block_ratio,
+                ..
+            } => {
+                let row = (*head_dim as usize).max(1);
+                let cap_rows = graph.desc(*k_cache).numel() / row;
+                Some(cap_rows.saturating_mul((*block_ratio as usize).max(1)))
+            }
+            Op::IndexPoolSelect { kv_len, .. } => Some(*kv_len as usize),
             _ => None,
         })
         .min()

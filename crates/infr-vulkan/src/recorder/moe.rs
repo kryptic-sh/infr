@@ -90,6 +90,98 @@ impl<'a> Recorder<'a> {
         hash_ids: &dyn Buffer,
         hash: bool,
     ) -> Result<()> {
+        self.moe_topk_impl(
+            router_b,
+            logits,
+            ids,
+            wts,
+            None,
+            bias,
+            n_tokens,
+            n_expert,
+            n_used,
+            scale,
+            gating,
+            norm_w,
+            has_bias,
+            n_expert_groups,
+            n_expert_groups_used,
+            hash_ids,
+            hash,
+        )
+    }
+
+    /// [`Self::moe_topk_biased`] with optional per-expert selection-score output
+    /// (`Op::MoeRoute::dst_scores`, `moe_topk.comp`'s `-DWRITE_SCORES`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what sizes the grid"
+    )]
+    pub fn moe_topk_biased_scores(
+        &self,
+        router_b: Option<&dyn Buffer>,
+        logits: &dyn Buffer,
+        ids: &dyn Buffer,
+        wts: &dyn Buffer,
+        scores: Option<&dyn Buffer>,
+        bias: &dyn Buffer,
+        n_tokens: usize,
+        n_expert: usize,
+        n_used: usize,
+        scale: f32,
+        gating: u32,
+        norm_w: bool,
+        has_bias: bool,
+        n_expert_groups: u32,
+        n_expert_groups_used: u32,
+        hash_ids: &dyn Buffer,
+        hash: bool,
+    ) -> Result<()> {
+        self.moe_topk_impl(
+            router_b,
+            logits,
+            ids,
+            wts,
+            scores,
+            bias,
+            n_tokens,
+            n_expert,
+            n_used,
+            scale,
+            gating,
+            norm_w,
+            has_bias,
+            n_expert_groups,
+            n_expert_groups_used,
+            hash_ids,
+            hash,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what sizes the grid"
+    )]
+    fn moe_topk_impl(
+        &self,
+        router_b: Option<&dyn Buffer>,
+        logits: &dyn Buffer,
+        ids: &dyn Buffer,
+        wts: &dyn Buffer,
+        scores: Option<&dyn Buffer>,
+        bias: &dyn Buffer,
+        n_tokens: usize,
+        n_expert: usize,
+        n_used: usize,
+        scale: f32,
+        gating: u32,
+        norm_w: bool,
+        has_bias: bool,
+        n_expert_groups: u32,
+        n_expert_groups_used: u32,
+        hash_ids: &dyn Buffer,
+        hash: bool,
+    ) -> Result<()> {
         if n_expert > MOE_TOPK_MAX_EXPERTS {
             return Err(be(format!(
                 "moe_topk: n_expert ({n_expert}) exceeds the GPU router's ceiling of \
@@ -120,16 +212,23 @@ impl<'a> Recorder<'a> {
                 )));
             }
         }
-        let (name, spv) = match router_b {
-            None => ("moe_topk", crate::kernels::moe_topk_spv()),
-            Some(_) => (
+        let (name, spv) = match (router_b.is_some(), scores.is_some()) {
+            (false, false) => ("moe_topk", crate::kernels::moe_topk_spv()),
+            (true, false) => (
                 "moe_topk_router_bias",
                 crate::kernels::moe_topk_router_bias_spv(),
+            ),
+            (false, true) => ("moe_topk_scores", crate::kernels::moe_topk_scores_spv()),
+            (true, true) => (
+                "moe_topk_router_bias_scores",
+                crate::kernels::moe_topk_router_bias_scores_spv(),
             ),
         };
         let mut bufs = vec![Self::vkb(logits), Self::vkb(bias), Self::vkb(hash_ids)];
         bufs.extend(router_b.map(Self::vkb));
         bufs.extend([Self::vkb(ids), Self::vkb(wts)]);
+        bufs.extend(scores.map(Self::vkb));
+        let n_out = if scores.is_some() { 3 } else { 2 };
         let k = self.be.kernel(name, spv, bufs.len(), 36);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(n_expert as u32).to_ne_bytes());
@@ -142,7 +241,7 @@ impl<'a> Recorder<'a> {
         push[28..32].copy_from_slice(&n_expert_groups_used.to_ne_bytes());
         push[32..36].copy_from_slice(&(hash as u32).to_ne_bytes());
         self.neutral();
-        self.dispatch(k, &bufs, 2, &push, n_tokens as u32);
+        self.dispatch(k, &bufs, n_out, &push, n_tokens as u32);
         Ok(())
     }
 

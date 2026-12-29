@@ -5,7 +5,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #include "wave64.glsl"
 #ifdef BIDIR
-#if defined(USE_PARAMS) || defined(COMP) || defined(SINKS) || defined(BIAS) || defined(KV_BDA) || defined(KQ8) || defined(VQ8)
+#if defined(USE_PARAMS) || defined(COMP) || defined(SINKS) || defined(BIAS) || defined(KV_BDA) || defined(KQ8) || defined(VQ8) || defined(KV_F32) || defined(KV_BF16)
 #error "BIDIR is built for static f16 plain attn_kv only"
 #endif
 #include "alibi.glsl"
@@ -39,7 +39,26 @@ layout(binding = 0) readonly buffer QB { float16_t q[]; };
 // scale-word cap/4 + block/2, half block&1.
 // -DKV_BDA overlays each read onto a 64-bit device-address load (kv_word/kv_half) with NO bound SSBO.
 #include "attn_kv_q8_elem.glsl"
-#ifdef KQ8
+#ifdef KV_BF16
+float attn_bf16_elem(uint w, uint idx) {
+    return uintBitsToFloat(((w >> ((idx & 1u) << 4u)) & 0xFFFFu) << 16u);
+}
+#endif
+#if defined(KV_F32)
+#ifdef KV_BDA
+#define KREAD(i) uintBitsToFloat(kv_word(k_addr, (i)))
+#else
+layout(binding = 1) readonly buffer KB { float kf[]; };
+#define KREAD(i) kf[(i)]
+#endif
+#elif defined(KV_BF16)
+#ifdef KV_BDA
+#define KREAD(i) attn_bf16_elem(kv_word(k_addr, (i) >> 1u), (i))
+#else
+layout(binding = 1) readonly buffer KB { uint ku[]; };
+#define KREAD(i) attn_bf16_elem(ku[(i) >> 1u], (i))
+#endif
+#elif defined(KQ8)
 #ifdef KV_BDA
 #define ATTN_KQ8_WORD(w) kv_word(k_addr, (w))
 ATTN_KV_Q8_ELEM(attn_dq8k, ATTN_KQ8_WORD)
@@ -61,7 +80,21 @@ layout(binding = 1) readonly buffer KB { uint ku[]; };
 #define KREAD(i) (unpackHalf2x16(ku[(i) >> 1u])[(i) & 1u])
 #endif
 #endif
-#ifdef VQ8
+#if defined(KV_F32)
+#ifdef KV_BDA
+#define VREAD(i) uintBitsToFloat(kv_word(v_addr, (i)))
+#else
+layout(binding = 2) readonly buffer VB { float vf[]; };
+#define VREAD(i) vf[(i)]
+#endif
+#elif defined(KV_BF16)
+#ifdef KV_BDA
+#define VREAD(i) attn_bf16_elem(kv_word(v_addr, (i) >> 1u), (i))
+#else
+layout(binding = 2) readonly buffer VB { uint vu[]; };
+#define VREAD(i) attn_bf16_elem(vu[(i) >> 1u], (i))
+#endif
+#elif defined(VQ8)
 #ifdef KV_BDA
 #define ATTN_VQ8_WORD(w) kv_word(v_addr, (w))
 ATTN_KV_Q8_ELEM(attn_dq8v, ATTN_VQ8_WORD)
@@ -243,7 +276,7 @@ void main() {
                 uint jr = RROW(j);
                 uint kbase = (jr * pc.nkv + kvh) * hd;
                 float dotv = 0.0;
-#ifdef KQ8
+#if defined(KQ8) || defined(KV_F32) || defined(KV_BF16)
                 for (uint d = 0u; d < hd; d++) { dotv += q_sh[d] * KREAD(kbase + d); }
 #else
                 if ((kbase & 7u) == 0u && (hd & 7u) == 0u) {

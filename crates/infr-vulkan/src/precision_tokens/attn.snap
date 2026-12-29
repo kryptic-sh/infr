@@ -745,6 +745,21 @@ attn_kv_comp_sinks_bias
   1 const TILE=1024u
   3 type float16_t
 
+attn_kv_dyn_bf16
+attn_kv_dyn_bf16_sinks
+attn_kv_dyn_f32
+attn_kv_dyn_f32_sinks
+  1 const TILE=1024u
+  1 type float16_t
+
+attn_kv_dyn_bf16_bda
+attn_kv_dyn_bf16_sinks_bda
+attn_kv_dyn_f32_bda
+attn_kv_dyn_f32_sinks_bda
+  1 const TILE=1024u
+  1 ctor float16_t
+  3 type float16_t
+
 attn_kv_dyn_q8
 attn_kv_dyn_q8_sinks
 attn_kv_q8
@@ -875,6 +890,20 @@ attn_partial_dynac_nohd_bda
 attn_partial_nohd_bda
 attn_partial_nohd_bda_rx
   6 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
+  1 ctor float16_t
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_dynac_bf16
+attn_partial_dynac_f32
+  1 const P_SG=32
+  1 const P_WARPS=2
+  1 type f16vec4
+
+attn_partial_dynac_bf16_bda
+attn_partial_dynac_f32_bda
   1 const P_SG=32
   1 const P_WARPS=2
   1 ctor float16_t
@@ -1233,5 +1262,6 @@ mla_sg_ff_sinks
   21 qual precise
 
 msa_attention
+msa_attention_dyn
   7 call unpackHalf2x16
 

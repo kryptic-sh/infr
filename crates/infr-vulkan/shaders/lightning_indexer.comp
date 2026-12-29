@@ -62,6 +62,29 @@ layout(binding = 1) readonly buffer KB { uint ku[]; };
 // w: [rows, n_head] — f32, UNSCALED (this kernel applies pc.scale)
 layout(binding = 2) readonly buffer WB { float w[]; };
 
+#ifdef USE_PARAMS
+#ifdef TOPK_MASK
+layout(binding = 3) readonly buffer PB { uint p_pos; uint p_kvlen; };
+layout(binding = 4) buffer SB { float sc[]; };
+layout(binding = 5) buffer DB { uint dst[]; };
+layout(binding = 6) writeonly buffer MB { float mask[]; };
+#elif defined(CAND_SRC)
+layout(binding = 3) readonly buffer CSB { uint cand_src[]; };
+layout(binding = 4) readonly buffer PB { uint p_pos; uint p_kvlen; };
+layout(binding = 5) buffer SB { float sc[]; };
+layout(binding = 6) writeonly buffer DB { uint dst[]; };
+#elif defined(CAND_DST)
+layout(binding = 3) readonly buffer PB { uint p_pos; uint p_kvlen; };
+layout(binding = 4) buffer SB { float sc[]; };
+layout(binding = 5) buffer BMB { float bmax[]; };
+layout(binding = 6) writeonly buffer DB { uint dst[]; };
+layout(binding = 7) writeonly buffer CDB { uint cand_dst[]; };
+#else
+layout(binding = 3) readonly buffer PB { uint p_pos; uint p_kvlen; };
+layout(binding = 4) buffer SB { float sc[]; };
+layout(binding = 5) writeonly buffer DB { uint dst[]; };
+#endif
+#else
 #ifdef TOPK_MASK
 layout(binding = 3) buffer SB { float sc[]; };
 layout(binding = 4) buffer DB { uint dst[]; };
@@ -78,6 +101,7 @@ layout(binding = 6) writeonly buffer CDB { uint cand_dst[]; };
 #else
 layout(binding = 3) buffer SB { float sc[]; };
 layout(binding = 4) writeonly buffer DB { uint dst[]; };
+#endif
 #endif
 
 #define NTHREAD 256u
@@ -131,21 +155,34 @@ void main() {
     uint t = gl_LocalInvocationID.x;
 
     // Causal bound: a key whose block the query has not completed is not eligible (with one
-    // position per key, any key past the query's own position), and only `kv_len` keys are cached.
-    uint hi = min((pc.pos + row + 1u) / pc.block_ratio, pc.kv_len);
+    // position per key, any key past the query's own position), and only `eff_kv_len` keys are
+    // scanned. Under `-DUSE_PARAMS` (record-once decode replay), `pc.kv_len` carries the cache's
+    // row capacity (`cap_rows`), while the live position and key count come from `params`.
+#ifdef USE_PARAMS
+    uint pos = p_pos;
+    uint eff_kv_len = max(p_kvlen / pc.block_ratio, pc.top_k);
+#if defined(CAND_SRC) || defined(CAND_DST)
+    eff_kv_len = max(eff_kv_len, pc.cand_top_k * pc.cand_block_size);
+#endif
+    eff_kv_len = min(eff_kv_len, pc.kv_len);
+#else
+    uint pos = pc.pos;
+    uint eff_kv_len = pc.kv_len;
+#endif
+    uint hi = min((pos + row + 1u) / pc.block_ratio, eff_kv_len);
     uint sbase = row * pc.kv_len;
 
     // ── Phase 1: score eligible keys ──
 #ifdef CAND_SRC
     // Consumer mode: disallowed eligible keys take -inf; ineligible keys take 0.0 so scratch is
     // fully initialized. Only keys in the `cand_top_k` allowed blocks run the dot product.
-    for (uint j = t; j < pc.kv_len; j += NTHREAD) {
+    for (uint j = t; j < eff_kv_len; j += NTHREAD) {
         sc[sbase + j] = (j < hi) ? uintBitsToFloat(0xFF800000u) : 0.0;
     }
     memoryBarrierBuffer();
     barrier();
 
-    uint n_blk = (pc.kv_len + pc.cand_block_size - 1u) / pc.cand_block_size;
+    uint n_blk = (eff_kv_len + pc.cand_block_size - 1u) / pc.cand_block_size;
     uint total_cand = pc.cand_top_k * pc.cand_block_size;
     for (uint p = t; p < total_cand; p += NTHREAD) {
         uint ci = p / pc.cand_block_size;
@@ -159,7 +196,7 @@ void main() {
         }
     }
 #else
-    for (uint j = t; j < pc.kv_len; j += NTHREAD) {
+    for (uint j = t; j < eff_kv_len; j += NTHREAD) {
         if (j >= hi) {
             // Ineligible: `ranks_above` never reads this slot, but it is still initialized —
             // the scratch is allocated uninitialized and a NaN here would be read back by the
@@ -179,7 +216,7 @@ void main() {
     for (uint k = 0u; k < pc.top_k; k++) {
         uint bi = INVALID;
         float bv = 0.0;
-        for (uint j = t; j < pc.kv_len; j += NTHREAD) {
+        for (uint j = t; j < eff_kv_len; j += NTHREAD) {
             float s = sc[sbase + j];
             // Already picked: rounds go in descending rank, so anything at or above the previous
             // winner is spent.
@@ -235,9 +272,14 @@ void main() {
             }
         }
     } else {
+#ifdef USE_PARAMS
+        uint mask_pos = p_pos;
+#else
+        uint mask_pos = pc.mask_pos;
+#endif
         uint n_blocks = pc.mask_kv_len / pc.mask_block_ratio;
-        uint end = min(pc.mask_pos + row + 1u, pc.mask_kv_len);
-        uint n_vis = min((pc.mask_pos + row + 1u) / pc.mask_block_ratio, n_blocks);
+        uint end = min(mask_pos + row + 1u, pc.mask_kv_len);
+        uint n_vis = min((mask_pos + row + 1u) / pc.mask_block_ratio, n_blocks);
         uint total = pc.top_k * pc.mask_block_ratio;
         for (uint p = t; p < total; p += NTHREAD) {
             uint k = p / pc.mask_block_ratio;
@@ -258,9 +300,9 @@ void main() {
 
 #ifdef CAND_DST
     // ── Phase 3 (source mode): subgroup block-max pool + newest-block pin + top cand_top_k ──
-    uint n_blk = (pc.kv_len + pc.cand_block_size - 1u) / pc.cand_block_size;
+    uint n_blk = (eff_kv_len + pc.cand_block_size - 1u) / pc.cand_block_size;
     uint newest_blk = hi > 0u ? (hi - 1u) / pc.cand_block_size : INVALID;
-    uint bbase = row * n_blk;
+    uint bbase = row * ((pc.kv_len + pc.cand_block_size - 1u) / pc.cand_block_size);
     for (uint b = gl_SubgroupID; b < n_blk; b += gl_NumSubgroups) {
         uint j0 = b * pc.cand_block_size;
         uint j1 = min(j0 + pc.cand_block_size, hi);

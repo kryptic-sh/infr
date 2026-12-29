@@ -555,16 +555,12 @@ pub(super) fn collect_extra_scratch_with(
                 ne,
                 n_expert,
                 n_used,
-                dst_scores,
                 ..
             } => {
-                if dst_scores.is_none() {
-                    let (ne, n_expert, n_used) =
-                        (*ne as usize, *n_expert as usize, *n_used as usize);
-                    let rows = graph.desc(*router_x).numel() / ne.max(1);
-                    b.add_op_local(op_idx, "moe_route_logits", rows * n_expert * 4);
-                    b.add_op_local(op_idx, "moe_route_wts", rows * n_used * 4);
-                }
+                let (ne, n_expert, n_used) = (*ne as usize, *n_expert as usize, *n_used as usize);
+                let rows = graph.desc(*router_x).numel() / ne.max(1);
+                b.add_op_local(op_idx, "moe_route_logits", rows * n_expert * 4);
+                b.add_op_local(op_idx, "moe_route_wts", rows * n_used * 4);
             }
             Op::MoeFfn { .. } => {
                 collect_moe_ffn(

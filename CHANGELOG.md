@@ -83,6 +83,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan Intel Arc/Xe2 XMX (`_cm8`) format parity** — extended the opt-in
+  `8×8×16` cooperative-matrix prefill GEMM (`gemm.cm8`, default off) and its
+  fused `Linear+Add` (`_res`) twins from `Q4_K`/`Q6_K`/`Q8_0` to `F16`, `BF16`,
+  `Q4_0`, `Q5_0`, `Q5_1`, `Q2_K`, `Q3_K`, `Q5_K`, `IQ4_NL`, `IQ4_XS`, `MXFP4`,
+  `NVFP4`, and Bonsai (`Q2_0`, `PQ2_0`, `Q1_0`, `PQ1_0`, `TQ1_0`, `PTQ1_0`)
+  weights, including `F16` routing through `float_linear` and fused prefill
+  residual lowering.
 - **Engine-wide `[sampling]` penalty/min-p defaults & GGUF
   `general.sampling.*` / `{arch}.embedding_length_out` support** — added
   `sampling.{min_p,repeat_penalty,repeat_last_n,frequency_penalty,presence_penalty}`

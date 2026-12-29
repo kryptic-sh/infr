@@ -204,17 +204,60 @@ kernel void moe_reduce(device const float* y   [[buffer(0)]],
     dst[(p.row0 + row) * p.ne + i] = s;
 }
 
+// Shared-expert combine: dst[r, c] = moe[r, c] + (has_gate ? sigmoid(gate[r]) : 1) * shexp[r, c].
+struct MoeSharedExpertAddParams { uint n; uint total; uint has_gate; };
+kernel void moe_shared_expert_add_f32(device const float* moe   [[buffer(0)]],
+                                      device const float* shexp [[buffer(1)]],
+                                      device const float* gate  [[buffer(2)]],
+                                      device float*       dst   [[buffer(3)]],
+                                      constant MoeSharedExpertAddParams& p [[buffer(4)]],
+                                      uint gid [[thread_position_in_grid]]) {
+    if (gid >= p.total) return;
+    float s = shexp[gid];
+    if (p.has_gate != 0u) {
+        uint r = gid / p.n;
+        float g = 1.0f / (1.0f + exp(-gate[r]));
+        s *= g;
+    }
+    dst[gid] = moe[gid] + s;
+}
+
+// Router probability for one expert's unbiased logit:
+//   0 = Softmax:       exp(logit - maxl) / psum
+//   1 = Sigmoid:       1 / (1 + exp(-logit))
+//   2 = SqrtSoftplus:  sqrt(max(logit > 20 ? logit : log(1 + exp(logit)), 0))
+//   3 = SoftmaxWeight: raw logit (weights apply softmax over ONLY the k selected unbiased logits)
+inline float moe_prob(uint gating, float logit, float maxl, float psum) {
+    if (gating == 0u) return exp(logit - maxl) / psum;
+    if (gating == 1u) return 1.0f / (1.0f + exp(-logit));
+    if (gating == 2u) {
+        float sp = (logit > 20.0f) ? logit : log(1.0f + exp(logit));
+        return sqrt(max(sp, 0.0f));
+    }
+    return logit;
+}
+
 // `hash != 0` = DeepSeek V4 hash-routed layer: the selection arrives pre-gathered in `hash_ids`
 // (`ffn_gate_tid2eid` indexed by token id, llama.cpp's `selected_experts_in`), so the whole top-k
-// reduction is SKIPPED rather than run and overwritten — it exists only to rank experts. The
-// softmax shift/denominator and the weight formula are unchanged: `build_moe_ffn` reads the
-// weights out of `ggml_get_rows(probs, selected_experts)` on both routing paths.
+// reduction is SKIPPED rather than run and overwritten — it exists only to rank experts.
 //
-// `has_bias != 0` = the router's `exp_probs_b` (ERNIE 4.5 MoE): selection ranks the softmax
-// PROBABILITY plus the bias (llama.cpp `selection_probs = ggml_add(probs, exp_probs_b)`, the CPU
-// reference's `sel_probs`), while the weights below still come from the unbiased probabilities.
-// Without a bias the ranking stays on the raw logit, the same order as the probability.
-struct MoeTopkParams { uint n_expert; uint n_used; float scale; uint hash; uint has_bias; };
+// `has_bias != 0` = the router's `exp_probs_b`: selection ranks `moe_prob(...) + bias[e]` while
+// the weights below still come from the unbiased probabilities/logits.
+//
+// `n_expert_groups > 1 && n_expert_groups_used > 0` = group-limited routing (up to 64 groups):
+// each group's score is the sum of its top-2 selection scores; only the top `n_expert_groups_used`
+// groups participate in the final top-k selection.
+struct MoeTopkParams {
+    uint n_expert;
+    uint n_used;
+    float scale;
+    uint gating;
+    uint norm_w;
+    uint hash;
+    uint has_bias;
+    uint n_expert_groups;
+    uint n_expert_groups_used;
+};
 kernel void moe_topk(device const float* logits_all [[buffer(0)]],
                      device const uint*  hash_ids   [[buffer(1)]],
                      device const float* bias       [[buffer(2)]],
@@ -226,34 +269,88 @@ kernel void moe_topk(device const float* logits_all [[buffer(0)]],
     uint lane = gid % 32u;
     device const float* logits = logits_all + (ulong)row * p.n_expert;
     device uint* tbl = tbl_all + row * 32u;
-    float lmax = -MAXFLOAT;
-    for (uint e = lane; e < p.n_expert; e += 32u) lmax = max(lmax, logits[e]);
-    float maxl = simd_max(lmax);
-    // psum in the reference's ascending order (exact bit-match), broadcast from lane 0
-    float psum = 0.0f;
-    if (lane == 0u) {
-        for (uint e = 0; e < p.n_expert; e++) psum += exp(logits[e] - maxl);
+    float maxl = 0.0f;
+    float psum = 1.0f;
+    if (p.gating == 0u) {
+        float lmax = -INFINITY;
+        for (uint e = lane; e < p.n_expert; e += 32u) lmax = max(lmax, logits[e]);
+        maxl = simd_max(lmax);
+        // psum in the reference's ascending order (exact bit-match), broadcast from lane 0
+        float sum0 = 0.0f;
+        if (lane == 0u) {
+            for (uint e = 0u; e < p.n_expert; e++) sum0 += exp(logits[e] - maxl);
+        }
+        psum = simd_broadcast_first(sum0);
     }
-    psum = simd_broadcast_first(psum);
+    bool has_groups = (p.hash == 0u) && (p.n_expert_groups > 1u)
+        && (p.n_expert_groups_used > 0u) && (p.n_expert % p.n_expert_groups == 0u);
+    uint n_per = has_groups ? (p.n_expert / p.n_expert_groups) : p.n_expert;
+    uint gm_lo = 0xFFFFFFFFu;
+    uint gm_hi = 0xFFFFFFFFu;
+    if (has_groups) {
+        if (lane == 0u) {
+            uint ng = p.n_expert_groups;
+            uint ng_used = min(p.n_expert_groups_used, ng);
+            float gscore[64];
+            for (uint g = 0u; g < ng; g++) {
+                float b0 = -INFINITY;
+                float b1 = -INFINITY;
+                uint base = g * n_per;
+                for (uint e = base; e < base + n_per; e++) {
+                    float s = moe_prob(p.gating, logits[e], maxl, psum);
+                    if (p.has_bias != 0u) s += bias[e];
+                    if (s > b0) { b1 = b0; b0 = s; }
+                    else if (s > b1) { b1 = s; }
+                }
+                gscore[g] = b0 + b1;
+            }
+            ulong chosen = 0ul;
+            for (uint k = 0u; k < ng_used; k++) {
+                float best = -INFINITY;
+                uint bi = ng;
+                for (uint g = 0u; g < ng; g++) {
+                    if (((chosen >> g) & 1ul) == 0ul && (bi == ng || gscore[g] > best)) {
+                        best = gscore[g];
+                        bi = g;
+                    }
+                }
+                if (bi < ng) chosen |= (1ul << bi);
+            }
+            gm_lo = (uint)(chosen & 0xFFFFFFFFul);
+            gm_hi = (uint)(chosen >> 32u);
+        }
+        gm_lo = simd_broadcast_first(gm_lo);
+        gm_hi = simd_broadcast_first(gm_hi);
+    }
     // top-k selection, lane-parallel: each round every lane offers its best untaken expert
-    // (ascending scan + strict > == lowest index per lane), simd_max picks the winning logit
+    // (ascending scan + strict > == lowest index per lane), simd_max picks the winning score
     // and simd_min the lowest tied index — exactly the reference's stable-sort order
     uint taken = 0u;   // bitmask over this lane's stride slots j
     uint sel[16];
     if (p.hash != 0u) {
         // Hash-routed: the table row IS the selection. Clamped for the same reason the top-k
         // winner is — an out-of-range id would send the expert GEMV past its weight bank.
-        for (uint u = 0; u < p.n_used; u++) {
+        for (uint u = 0u; u < p.n_used; u++) {
             sel[u] = min(hash_ids[row * p.n_used + u], p.n_expert - 1u);
         }
     } else {
-        for (uint u = 0; u < p.n_used; u++) {
-            float bv = -MAXFLOAT;
+        bool raw_logit_rank = (p.gating == 0u) && (p.has_bias == 0u) && !has_groups;
+        for (uint u = 0u; u < p.n_used; u++) {
+            float bv = -INFINITY;
             uint be = 0xFFFFFFFFu;
             uint j = 0u;
             for (uint e = lane; e < p.n_expert; e += 32u, j++) {
-                float s = (p.has_bias != 0u) ? exp(logits[e] - maxl) / psum + bias[e] : logits[e];
-                if ((taken & (1u << j)) == 0u && s > bv) { bv = s; be = e; }
+                if ((taken & (1u << j)) != 0u) continue;
+                if (has_groups) {
+                    uint grp = e / n_per;
+                    uint bit = (grp < 32u) ? ((gm_lo >> grp) & 1u) : ((gm_hi >> (grp - 32u)) & 1u);
+                    if (bit == 0u) continue;
+                }
+                float s = raw_logit_rank
+                    ? logits[e]
+                    : (moe_prob(p.gating, logits[e], maxl, psum)
+                        + ((p.has_bias != 0u) ? bias[e] : 0.0f));
+                if (s > bv) { bv = s; be = e; }
             }
             float m = simd_max(bv);
             // No lane offers an expert when every untaken logit is NaN or -inf: clamp the
@@ -264,16 +361,40 @@ kernel void moe_topk(device const float* logits_all [[buffer(0)]],
         }
     }
     if (lane == 0u) {
-        float wsum = 0.0f;
         float ws[16];
-        for (uint u = 0; u < p.n_used; u++) {
-            ws[u] = exp(logits[sel[u]] - maxl) / psum;
-            wsum += ws[u];
-        }
-        wsum = max(wsum, 1e-20f);
-        for (uint u = 0; u < p.n_used; u++) {
-            tbl[u] = sel[u];
-            tbl[16u + u] = as_type<uint>(ws[u] / wsum * p.scale);
+        if (p.gating == 3u) {
+            float max_sel = -INFINITY;
+            for (uint u = 0u; u < p.n_used; u++) {
+                max_sel = max(max_sel, logits[sel[u]]);
+            }
+            float wsum = 0.0f;
+            for (uint u = 0u; u < p.n_used; u++) {
+                ws[u] = exp(logits[sel[u]] - max_sel);
+                wsum += ws[u];
+            }
+            wsum = max(wsum, 1e-20f);
+            for (uint u = 0u; u < p.n_used; u++) {
+                tbl[u] = sel[u];
+                tbl[16u + u] = as_type<uint>(ws[u] / wsum * p.scale);
+            }
+        } else {
+            float wsum = 0.0f;
+            for (uint u = 0u; u < p.n_used; u++) {
+                ws[u] = moe_prob(p.gating, logits[sel[u]], maxl, psum);
+                wsum += ws[u];
+            }
+            if (p.norm_w != 0u) {
+                wsum = max(wsum, 1e-20f);
+                for (uint u = 0u; u < p.n_used; u++) {
+                    tbl[u] = sel[u];
+                    tbl[16u + u] = as_type<uint>(ws[u] / wsum * p.scale);
+                }
+            } else {
+                for (uint u = 0u; u < p.n_used; u++) {
+                    tbl[u] = sel[u];
+                    tbl[16u + u] = as_type<uint>(ws[u] * p.scale);
+                }
+            }
         }
     }
 }

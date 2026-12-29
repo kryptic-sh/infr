@@ -266,15 +266,31 @@ fn a_clamp_is_refused_on_a_sigmoid_or_squared_relu_gate_only() {
     for act in [Activation::Silu, Activation::Gelu] {
         assert_eq!(
             policy::check_gated_clamp("GatedAct", act, Some(SwigluClamp::PreAct(1.0))),
-            Ok(Some(1.0))
+            Ok(Some(SwigluClamp::PreAct(1.0)))
         );
-        let why = policy::check_gated_clamp("GatedAct", act, Some(SwigluClamp::PostAct(1.0)))
-            .unwrap_err();
-        assert!(
-            why.contains("metal Op::GatedAct: post-activation swiglu_clamp"),
-            "{why}"
+        assert_eq!(
+            policy::check_gated_clamp("GatedAct", act, Some(SwigluClamp::PostAct(1.0))),
+            Ok(Some(SwigluClamp::PostAct(1.0)))
         );
     }
+    assert_eq!(policy::gated_clamp_params(None), (0, 0.0));
+    assert_eq!(
+        policy::gated_clamp_params(Some(SwigluClamp::PreAct(7.0))),
+        (1, 7.0)
+    );
+    assert_eq!(
+        policy::gated_clamp_params(Some(SwigluClamp::PostAct(5.0))),
+        (2, 5.0)
+    );
+}
+
+#[test]
+fn every_moe_gating_mode_has_its_own_code() {
+    use infr_core::graph::MoeGating;
+    assert_eq!(policy::moe_gating_code(MoeGating::Softmax), 0);
+    assert_eq!(policy::moe_gating_code(MoeGating::Sigmoid), 1);
+    assert_eq!(policy::moe_gating_code(MoeGating::SqrtSoftplus), 2);
+    assert_eq!(policy::moe_gating_code(MoeGating::SoftmaxWeight), 3);
 }
 
 #[test]

@@ -343,23 +343,12 @@ fn synthetic_mellum_parses_and_refuses_metal_and_ep() {
     assert_eq!(mc.gating, infr_core::graph::MoeGating::Softmax);
     assert!(mc.norm_w);
 
-    let metal_err = loaded
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("metal must refuse mellum")
-        .to_string();
-    assert!(
-        metal_err.contains("arch=mellum on the metal backend is not yet implemented")
-            || metal_err.contains("macOS only"),
-        "unexpected metal refusal: {metal_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(c, be).is_ok(),
+            "mellum should allow {be}"
+        );
+    }
     let ep_err = loaded
         .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
         .expect_err("EP must refuse mellum")

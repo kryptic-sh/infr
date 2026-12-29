@@ -695,23 +695,12 @@ fn synthetic_dots3note_refuses_metal_and_ep() {
     let tmp = TempGguf::write("dots3-refusals", &model);
 
     let seam = load(&tmp, ORACLE_KV).expect("CPU load");
-    let metal_err = seam
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("Metal must refuse dots3note")
-        .to_string();
-    assert!(
-        metal_err.contains("arch=dots3note on the metal backend is not yet implemented")
-            || metal_err.contains("macOS only"),
-        "{metal_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), be).is_ok(),
+            "dots3note should allow {be}"
+        );
+    }
 
     let ep_err = seam
         .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})

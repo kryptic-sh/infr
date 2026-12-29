@@ -548,24 +548,22 @@ fn synthetic_qwen3next_skips_inline_mtp_ties_output_and_refuses_metal_and_ep() {
         "omitted output.weight did not match token_embd.weight"
     );
 
-    // Metal still refuses qwen3next (Vulkan is tested in the GPU suite below).
+    // Metal now allows qwen3next; EP still refuses it.
     let tmp = TempGguf::write("q3n-refusals", &base_model);
     let seam = load(&tmp, ORACLE_KV).expect("load");
-    let metal_err = seam
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("Metal must refuse qwen3next")
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), be).is_ok(),
+            "qwen3next should allow {be}"
+        );
+    }
+    let ep_err = seam
+        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+        .expect_err("EP must refuse qwen3next")
         .to_string();
     assert!(
-        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
-        "{metal_err}"
+        ep_err.contains("qwen3next") && ep_err.contains("not yet implemented"),
+        "{ep_err}"
     );
 }
 

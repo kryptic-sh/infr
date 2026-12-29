@@ -453,18 +453,12 @@ pub fn topk_mask_slots(rows: u32, kv_len: u32) -> Result<usize, String> {
 }
 
 /// Is `op`'s routing one the MoE kernels and the host path implement? `Err` says what is missing.
-///
-/// Both paths select by softmax, renormalize the top-k and weight the expert outputs. A graph
-/// routed any other way would get the wrong experts or weights, so it is refused.
 pub fn check_moe_routing(op: &infr_core::graph::Op) -> Result<(), String> {
-    use infr_core::graph::{MoeGating, Op};
+    use infr_core::graph::Op;
     let Op::MoeFfn {
-        gating,
-        norm_w,
-        weight_before,
+        fused_gate_up,
         ungated,
-        router_ne,
-        ne,
+        n_expert,
         exp_probs_b,
         n_expert_groups,
         n_expert_groups_used,
@@ -474,26 +468,16 @@ pub fn check_moe_routing(op: &infr_core::graph::Op) -> Result<(), String> {
     else {
         return Ok(());
     };
-    if ungated {
-        return Err("Metal MoeFfn: ungated MoeFfn is not supported".into());
+    if ungated && fused_gate_up {
+        return Err("Metal MoeFfn: ungated is incompatible with fused_gate_up".into());
     }
-    if router_ne != 0 && router_ne != ne {
-        return Err("Metal MoeFfn: router_ne != ne is not supported".into());
-    }
-    if !matches!(gating, MoeGating::Softmax) || !norm_w || weight_before {
-        return Err(
-            "Metal MoeFfn: only softmax + renorm + output-weighting supported (this model's MoE \
-             routing runs on the Vulkan or CPU backend)"
-                .into(),
-        );
-    }
-    // Sigmoid-gated DeepSeek V3 fails the gating check, but softmax with expert groups is a
-    // legal deepseek2 config that would otherwise route without the group mask.
-    if n_expert_groups > 1 {
+    if n_expert_groups > 1
+        && n_expert_groups_used > 0
+        && (n_expert == 0 || !n_expert.is_multiple_of(n_expert_groups))
+    {
         return Err(format!(
-            "Metal MoeFfn: group-limited routing is unimplemented here (expert groups: \
-             {n_expert_groups}, used: {n_expert_groups_used}) — run this model on the CPU or \
-             Vulkan backend"
+            "Metal MoeFfn: n_expert ({n_expert}) is not divisible by \
+             n_expert_groups ({n_expert_groups})"
         ));
     }
     // Hash routing supplies the selection outright, so the selection-only bias has nothing to
@@ -506,6 +490,17 @@ pub fn check_moe_routing(op: &infr_core::graph::Op) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// The code `moe_topk` in `shaders/moe.metal` switches on to pick `gating`'s arm.
+pub fn moe_gating_code(gating: infr_core::graph::MoeGating) -> u32 {
+    use infr_core::graph::MoeGating;
+    match gating {
+        MoeGating::Softmax => 0,
+        MoeGating::Sigmoid => 1,
+        MoeGating::SqrtSoftplus => 2,
+        MoeGating::SoftmaxWeight => 3,
+    }
 }
 
 /// The op fields the Vulkan or CPU backend reads and no Metal kernel does: strided inputs and
@@ -543,15 +538,7 @@ pub fn check_implemented_fields(op: &infr_core::graph::Op) -> Result<(), String>
         Op::DeltaNet { src_stride, .. } if src_stride != 0 => {
             "Metal DeltaNet: src_stride is not supported (the runner emits packed q/k/v buffers)"
         }
-        Op::DeltaNet {
-            grouped_heads: true,
-            ..
-        } => "Metal DeltaNet: grouped_heads is not supported",
         Op::Conv1dSilu { bias: Some(_), .. } => "Metal Conv1dSilu: bias is not supported",
-        Op::MoeFfn { ungated: true, .. } => "Metal MoeFfn: ungated MoeFfn is not supported",
-        Op::MoeFfn { router_ne, ne, .. } if router_ne != 0 && router_ne != ne => {
-            "Metal MoeFfn: router_ne != ne is not supported"
-        }
         Op::Softmax {
             scale_buf: Some(_), ..
         } => "Metal Softmax: scale_buf is Vulkan-only, unimplemented here",
@@ -606,27 +593,31 @@ pub fn gated_act_code(act: infr_core::graph::Activation) -> u32 {
     }
 }
 
-/// Refuses a SwiGLU clamp on an activation that defines none, as the CPU backend does, and
-/// refuses post-activation clamps that Metal kernels do not yet compute. `op` names the op in the
-/// message.
+/// Refuses a SwiGLU clamp on an activation that defines none, as the CPU backend does. `op` names
+/// the op in the message.
 pub fn check_gated_clamp(
     op: &str,
     act: infr_core::graph::Activation,
     swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
-) -> Result<Option<f32>, String> {
-    use infr_core::graph::{Activation, SwigluClamp};
+) -> Result<Option<infr_core::graph::SwigluClamp>, String> {
+    use infr_core::graph::Activation;
     if swiglu_clamp.is_some() && matches!(act, Activation::Sigmoid | Activation::ReluSquared) {
         return Err(format!(
             "metal Op::{op}: swiglu_clamp is defined for the gated SiLU/GELU forms only \
              (llama.cpp clamps in its LLM_FFN_SILU arm); got {act:?}"
         ));
     }
+    Ok(swiglu_clamp)
+}
+
+/// Encodes `swiglu_clamp` as `(clamp_mode, limit)` for `gated_act_clamped` in
+/// `shaders/rope_ffn.metal`: `0` = none, `1` = `PreAct`, `2` = `PostAct`.
+pub fn gated_clamp_params(swiglu_clamp: Option<infr_core::graph::SwigluClamp>) -> (u32, f32) {
+    use infr_core::graph::SwigluClamp;
     match swiglu_clamp {
-        None => Ok(None),
-        Some(SwigluClamp::PreAct(l)) => Ok(Some(l)),
-        Some(SwigluClamp::PostAct(_)) => Err(format!(
-            "metal Op::{op}: post-activation swiglu_clamp is not yet implemented"
-        )),
+        None => (0, 0.0),
+        Some(SwigluClamp::PreAct(l)) => (1, l),
+        Some(SwigluClamp::PostAct(l)) => (2, l),
     }
 }
 

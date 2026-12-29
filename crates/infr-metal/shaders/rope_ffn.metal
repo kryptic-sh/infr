@@ -193,14 +193,20 @@ inline float gated_act(uint act, float g) {
     // any activation's value would pass for an answer.
     return NAN;
 }
-// DeepSeek V4's per-layer SwiGLU clamp: y = act(min(g, limit)) * clamp(u, -limit, limit). The gate
-// bound is ONE-SIDED and applied BEFORE the activation (V4 clamps pre-SiLU where every other arch
-// clamps post-SiLU); `up` is clamped symmetrically. `do_clamp == 0` (every model but V4) is the
-// identical expression these kernels computed before the field existed.
-inline float gated_act_clamped(uint act, uint do_clamp, float limit, float g, float u) {
-    if (do_clamp != 0u) {
+// Per-layer SwiGLU clamp:
+//   clamp_mode == 1 (PreAct, DeepSeek V4): y = act(min(g, limit)) * clamp(u, -limit, limit)
+//   clamp_mode == 2 (PostAct, Step3.5):    y = min(act(g), limit) * clamp(u, -limit, limit)
+//   clamp_mode == 0:                       y = act(g) * u (unclamped)
+inline float gated_act_clamped(uint act, uint clamp_mode, float limit, float g, float u) {
+    if (clamp_mode == 1u) {
         g = min(g, limit);
         u = clamp(u, -limit, limit);
+        return gated_act(act, g) * u;
+    }
+    if (clamp_mode == 2u) {
+        float a = min(gated_act(act, g), limit);
+        u = clamp(u, -limit, limit);
+        return a * u;
     }
     return gated_act(act, g) * u;
 }

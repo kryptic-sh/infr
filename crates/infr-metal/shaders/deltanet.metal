@@ -149,7 +149,7 @@ kernel void shortconv_shift_f32(device const float* bcx [[buffer(0)]],
 // nv * vd/DN_VPT threadgroups of DN_VPT*32 threads — vd/DN_VPT times the old
 // one-threadgroup-per-head grid, which left the GPU idle at qwen35's 32 heads). State
 // reads/writes touch device memory once per chunk instead of 2*rows times.
-struct DeltaNetParams { uint rows; uint nv; uint nk; uint kd; uint vd; float eps; };
+struct DeltaNetParams { uint rows; uint nv; uint nk; uint kd; uint vd; float eps; uint grouped_heads; };
 struct DeltaNetGateParams { uint rows; uint nv; };
 
 // Multi-row gate prep: compute the token/head scalars once instead of repeating four
@@ -235,7 +235,7 @@ kernel void deltanet_f32_t(device const float* q       [[buffer(0)]],
     uint dpg = p.vd / DN_VPT;                 // d-groups per head
     uint h = tgpig / dpg;
     uint d = (tgpig % dpg) * DN_VPT + sgid;   // this simdgroup's value dim
-    uint kh_idx = h % p.nk;
+    uint kh_idx = (p.grouped_heads != 0u) ? (h / (p.nv / p.nk)) : (h % p.nk);
     float qscale = rsqrt((float)p.kd);
 
     // Lane `lane` owns k indices lane*kpl .. lane*kpl+kpl-1 of state column S[:, d],

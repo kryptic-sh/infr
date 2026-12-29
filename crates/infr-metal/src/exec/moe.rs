@@ -35,6 +35,8 @@ struct MoeArgs {
     down_exps: TensorId,
     down_scale: Option<TensorId>,
     fused_gate_up: bool,
+    ungated: bool,
+    router_ne: usize,
     dst: TensorId,
     ne: usize,
     n_expert: usize,
@@ -42,9 +44,14 @@ struct MoeArgs {
     nffx: usize,
     scale: f32,
     act: infr_core::graph::Activation,
+    gating: infr_core::graph::MoeGating,
+    norm_w: bool,
+    weight_before: bool,
+    n_expert_groups: usize,
+    n_expert_groups_used: usize,
     expert_ids: Option<TensorId>,
     exp_probs_b: Option<TensorId>,
-    swiglu_clamp: Option<f32>,
+    swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
 }
 
 /// What every chunk of the device path shares.
@@ -87,8 +94,8 @@ impl MetalBackend {
             down_exps,
             down_scale,
             fused_gate_up,
-            ungated: _,
-            router_ne: _,
+            ungated,
+            router_ne,
             dst,
             ne,
             n_expert,
@@ -96,14 +103,13 @@ impl MetalBackend {
             n_ff_exp,
             scale,
             act,
-            // Checked by `check_moe_routing` below.
-            gating: _,
-            norm_w: _,
-            weight_before: _,
+            gating,
+            norm_w,
+            weight_before,
             ep_band: _, // EP is a Vulkan-only path; Metal always runs full-expert
             exp_probs_b,
-            n_expert_groups: _,
-            n_expert_groups_used: _,
+            n_expert_groups,
+            n_expert_groups_used,
             expert_ids,
             swiglu_clamp,
             router_b: _,
@@ -115,10 +121,6 @@ impl MetalBackend {
             unreachable!("`run_op` sends only `Op::MoeFfn` here");
         };
         // The biases are `None` here: `compile` refuses a graph that sets one.
-        // Before anything is encoded: a routing neither path below implements is refused, never
-        // routed wrongly. Sigmoid-gated models (llama4, a DeepSeek V3) and group-limited ones
-        // run on the Vulkan or CPU backend. The `exp_probs_b` selection bias is added to the
-        // softmax probabilities on both paths (ERNIE 4.5 MoE's router).
         policy::check_moe_routing(op).map_err(Error::Unsupported)?;
         // Both paths compute every activation, but clamp only the forms that define a clamp.
         let swiglu_clamp =
@@ -129,10 +131,14 @@ impl MetalBackend {
             n_used as usize,
             n_ff_exp as usize,
         );
-        if g.desc(router).numel() != ne * n_expert {
+        let r_ne = if router_ne == 0 {
+            ne
+        } else {
+            router_ne as usize
+        };
+        if g.desc(router).numel() != r_ne * n_expert {
             return Err(Error::Unsupported(format!(
-                "Metal LatentMoE Op::MoeFfn (router numel {} != ne {ne} * n_expert {n_expert}) \
-                 is not yet implemented",
+                "Metal Op::MoeFfn: router numel {} != router_ne {r_ne} * n_expert {n_expert}",
                 g.desc(router).numel()
             )));
         }
@@ -145,6 +151,8 @@ impl MetalBackend {
             down_exps,
             down_scale,
             fused_gate_up,
+            ungated,
+            router_ne: r_ne,
             dst,
             ne,
             n_expert,
@@ -152,6 +160,11 @@ impl MetalBackend {
             nffx,
             scale,
             act,
+            gating,
+            norm_w,
+            weight_before,
+            n_expert_groups: n_expert_groups as usize,
+            n_expert_groups_used: n_expert_groups_used as usize,
             expert_ids,
             exp_probs_b,
             swiglu_clamp,
@@ -199,7 +212,7 @@ impl MetalBackend {
         );
         let bx = self.ensure_device(r, x)?;
         let bd = self.dev_dst(r, dst, rows * ne)?;
-        let tbl = self.moe_top_k(g, bindings, r, args, &bx, rows)?;
+        let tbl = self.moe_top_k(g, bindings, r, args, rows)?;
         // Expert FFN, batched over (chunk rows x selected experts) — one dispatch per
         // stage per chunk; chunking bounds the expert scratch (a full 8k-row prefill
         // would need ~0.5 GB of it).
@@ -270,15 +283,19 @@ impl MetalBackend {
         bindings: &Bindings,
         r: &mut Resident,
         args: &MoeArgs,
-        bx: &Arc<MtlBuffer>,
         rows: usize,
     ) -> Result<Arc<MtlBuffer>> {
         let MoeArgs {
+            router_x,
             router,
-            ne,
+            router_ne,
             n_expert,
             n_used,
             scale,
+            gating,
+            norm_w,
+            n_expert_groups,
+            n_expert_groups_used,
             expert_ids,
             exp_probs_b,
             ..
@@ -286,16 +303,17 @@ impl MetalBackend {
         // Router logits for ALL rows (one GEMV-per-(row, expert) dispatch over the
         // dequant-cached router weight), then per-row top-k into the [rows, 32]
         // expert table (idx in slots 0..16, f32 weights in 16..32).
+        let brx = self.ensure_device(r, router_x)?;
         let rw = self.weight_buf(router, CacheUse::NonLinear, g, bindings)?;
         let logits = self.scratch_buf(rows * n_expert, 0)?;
         let pso = self.pipelines.get("linear_f32")?;
         let mut p = (rows as u32).to_ne_bytes().to_vec();
-        p.extend_from_slice(&(ne as u32).to_ne_bytes());
+        p.extend_from_slice(&(router_ne as u32).to_ne_bytes());
         p.extend_from_slice(&(n_expert as u32).to_ne_bytes());
         self.encode_tg_w(
             r,
             &pso,
-            &[bx.as_ref(), rw.as_ref(), logits.as_ref()],
+            &[brx.as_ref(), rw.as_ref(), logits.as_ref()],
             1 << 2,
             &p,
             rows * n_expert * 32,
@@ -318,8 +336,12 @@ impl MetalBackend {
         let mut p = (n_expert as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(n_used as u32).to_ne_bytes());
         p.extend_from_slice(&scale.to_ne_bytes());
+        p.extend_from_slice(&policy::moe_gating_code(gating).to_ne_bytes());
+        p.extend_from_slice(&u32::from(norm_w).to_ne_bytes());
         p.extend_from_slice(&u32::from(expert_ids.is_some()).to_ne_bytes());
         p.extend_from_slice(&u32::from(exp_probs_b.is_some()).to_ne_bytes());
+        p.extend_from_slice(&(n_expert_groups as u32).to_ne_bytes());
+        p.extend_from_slice(&(n_expert_groups_used as u32).to_ne_bytes());
         self.encode_tg_w(
             r,
             &pso,
@@ -433,8 +455,9 @@ impl MetalBackend {
         // the shader reads the full GatedActParams, so every dispatch site
         // must push all of it or the tail fields read garbage.
         p.extend_from_slice(&[0u8; 16]);
-        p.extend_from_slice(&u32::from(swiglu_clamp.is_some()).to_ne_bytes());
-        p.extend_from_slice(&swiglu_clamp.unwrap_or(0.0).to_ne_bytes());
+        let (clamp_mode, clamp_limit) = policy::gated_clamp_params(swiglu_clamp);
+        p.extend_from_slice(&clamp_mode.to_ne_bytes());
+        p.extend_from_slice(&clamp_limit.to_ne_bytes());
         self.encode(
             r,
             &pso,
@@ -553,8 +576,9 @@ impl MetalBackend {
         // shader reads the full GatedActParams, so every dispatch site must push
         // all of it or the tail fields read garbage.
         p.extend_from_slice(&[0u8; 16]);
-        p.extend_from_slice(&u32::from(swiglu_clamp.is_some()).to_ne_bytes());
-        p.extend_from_slice(&swiglu_clamp.unwrap_or(0.0).to_ne_bytes());
+        let (clamp_mode, clamp_limit) = policy::gated_clamp_params(swiglu_clamp);
+        p.extend_from_slice(&clamp_mode.to_ne_bytes());
+        p.extend_from_slice(&clamp_limit.to_ne_bytes());
         self.encode_w(
             r,
             &pso,
@@ -601,6 +625,7 @@ impl MetalBackend {
         r: &mut Resident,
         args: &MoeArgs,
     ) -> Result<()> {
+        use infr_core::graph::{MoeGating, SwigluClamp};
         let MoeArgs {
             x,
             router_x,
@@ -610,6 +635,8 @@ impl MetalBackend {
             down_exps,
             down_scale,
             fused_gate_up,
+            ungated,
+            router_ne,
             dst,
             ne,
             n_expert,
@@ -617,6 +644,11 @@ impl MetalBackend {
             nffx,
             scale,
             act,
+            gating,
+            norm_w,
+            weight_before,
+            n_expert_groups,
+            n_expert_groups_used,
             expert_ids,
             exp_probs_b,
             swiglu_clamp,
@@ -624,25 +656,23 @@ impl MetalBackend {
         self.ensure_host(r, g, x)?;
         self.ensure_host(r, g, router_x)?;
         let xs = r.vals[x.0 as usize].clone();
-        // diffusion-gemma's router reads a DIFFERENTLY normalized/scaled row than the
-        // experts (see the `Op::MoeFfn` doc); qwen3moe binds the same handle as `x`.
+        // Router may read a differently normalized/scaled row or a wider LatentMoE row than `x`.
         let rxs = r.vals[router_x.0 as usize].clone();
         // `x` may hold several rows (the seam's batched prefill) — route + run per row,
         // mirroring the CPU reference's row loop.
         let rows = xs.len() / ne;
-        // Router (host, mirroring the CPU reference). Structurally the same top-k selection,
-        // but the logits use a naive f32 sum here vs the CPU's 8-accumulator dot, so the
-        // summation order differs — top-k can pick differently on a near-tie logit.
         let rw = self.weight_host(router, g, bindings)?;
-        // Per-expert stacked-weight byte-slice sizes (each expert = an equal slice). Fused:
-        // `gate_exps` holds BOTH roles ([ne, 2*nffx, n_expert]); `up_exps` is the SAME
-        // handle (unused below).
-        let gbuf = metal_buf(bindings.get(gate_exps).expect("metal: unbound gate_exps"));
         let dbuf = metal_buf(bindings.get(down_exps).expect("metal: unbound down_exps"));
-        let gdt = g.desc(gate_exps).dtype;
         let ddt = g.desc(down_exps).dtype;
-        let gst = Self::tensor_len(gbuf, g.desc(gate_exps)) / n_expert;
         let dsz = Self::tensor_len(dbuf, g.desc(down_exps)) / n_expert;
+        let (gbuf, gdt, gst) = if ungated {
+            (None, ddt, 0)
+        } else {
+            let b = metal_buf(bindings.get(gate_exps).expect("metal: unbound gate_exps"));
+            let dt = g.desc(gate_exps).dtype;
+            let s = Self::tensor_len(b, g.desc(gate_exps)) / n_expert;
+            (Some(b), dt, s)
+        };
         let (ubuf, udt, ust) = if fused_gate_up {
             (None, gdt, 0)
         } else {
@@ -666,20 +696,45 @@ impl MetalBackend {
         let mut out = vec![0f32; rows * ne];
         for (row, orow) in out.chunks_mut(ne).enumerate() {
             let xr = &xs[row * ne..row * ne + ne];
-            let xrr = &rxs[row * ne..row * ne + ne];
+            let xrr = &rxs[row * router_ne..row * router_ne + router_ne];
             let logits: Vec<f32> = (0..n_expert)
-                .map(|e| (0..ne).map(|i| rw[e * ne + i] * xrr[i]).sum::<f32>())
+                .map(|e| {
+                    (0..router_ne)
+                        .map(|i| rw[e * router_ne + i] * xrr[i])
+                        .sum::<f32>()
+                })
                 .collect();
-            let maxl = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-            let mut probs = logits.clone();
-            math::exp_sub_slice(&mut probs, maxl);
-            let psum: f32 = probs.iter().sum();
-            for p in probs.iter_mut() {
-                *p /= psum;
-            }
+            let probs: Vec<f32> = match gating {
+                MoeGating::Softmax => {
+                    let maxl = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                    let mut p = logits.clone();
+                    math::exp_sub_slice(&mut p, maxl);
+                    let psum: f32 = p.iter().sum();
+                    for v in p.iter_mut() {
+                        *v /= psum;
+                    }
+                    p
+                }
+                MoeGating::Sigmoid => {
+                    let mut p = logits.clone();
+                    math::sigmoid_slice(&mut p);
+                    p
+                }
+                MoeGating::SqrtSoftplus => logits
+                    .iter()
+                    .map(|&v| {
+                        let sp = if v > 20.0 {
+                            v
+                        } else {
+                            math::ln(1.0_f32 + math::exp(v))
+                        };
+                        sp.max(0.0).sqrt()
+                    })
+                    .collect(),
+                MoeGating::SoftmaxWeight => logits.clone(),
+            };
             // Hash routing (V4): the pre-gathered ids ARE the selection, so the sort
-            // below never runs — it exists only to RANK experts. The I32 handle's values
-            // are plain integers widened to f32 by the host read.
+            // below never runs — it exists only to RANK experts.
             let idx: Vec<usize> = match &hash_ids {
                 Some(h) => (0..n_used)
                     .map(|k| {
@@ -694,47 +749,108 @@ impl MetalBackend {
                     })
                     .collect::<Result<_>>()?,
                 None => {
-                    // The router bias shifts the SELECTION only (the CPU reference's
-                    // `sel_probs`); the weights below use the unbiased `probs`.
-                    let sel: Vec<f32> = match &bias {
+                    let mut sel: Vec<f32> = match &bias {
                         Some(b) => probs.iter().zip(b).map(|(p, b)| p + b).collect(),
                         None => probs.clone(),
                     };
+                    if n_expert_groups > 1
+                        && n_expert_groups_used > 0
+                        && n_expert > 0
+                        && n_expert.is_multiple_of(n_expert_groups)
+                    {
+                        let n_per = n_expert / n_expert_groups;
+                        let mut gscores = vec![f32::NEG_INFINITY; n_expert_groups];
+                        for (g_idx, gscore) in gscores.iter_mut().enumerate() {
+                            let base = g_idx * n_per;
+                            let mut best = [f32::NEG_INFINITY; 2];
+                            for &s in &sel[base..base + n_per] {
+                                if s > best[0] {
+                                    best[1] = best[0];
+                                    best[0] = s;
+                                } else if s > best[1] {
+                                    best[1] = s;
+                                }
+                            }
+                            *gscore = best[0] + best[1];
+                        }
+                        let mut gidx: Vec<usize> = (0..n_expert_groups).collect();
+                        gidx.sort_by(|&a, &b| gscores[b].total_cmp(&gscores[a]));
+                        gidx.truncate(n_expert_groups_used);
+                        let mut chosen = vec![false; n_expert_groups];
+                        for &g_idx in &gidx {
+                            chosen[g_idx] = true;
+                        }
+                        for (g_idx, &keep) in chosen.iter().enumerate() {
+                            if !keep {
+                                for s in sel[g_idx * n_per..(g_idx + 1) * n_per].iter_mut() {
+                                    *s = f32::NEG_INFINITY;
+                                }
+                            }
+                        }
+                    }
                     let mut idx: Vec<usize> = (0..n_expert).collect();
-                    idx.sort_by(|&a, &b| {
-                        sel[b]
-                            .partial_cmp(&sel[a])
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    });
+                    idx.sort_by(|&a, &b| sel[b].total_cmp(&sel[a]));
                     idx.truncate(n_used);
                     idx
                 }
             };
-            let wsum: f32 = idx.iter().map(|&e| probs[e]).sum::<f32>().max(1e-20);
-            for &e in &idx {
-                // Dequant only this expert's slices, then matvec on the GPU.
-                let (gate, up) = if fused_gate_up {
-                    let full = bytes_to_f32(&Self::read_bytes_range(gbuf, e * gst, gst), gdt)
-                        .map_err(|why| undecodable(gate_exps, gdt, why))?;
-                    let full = self.gpu_matvec(xr, &full, ne, 2 * nffx)?;
-                    (full[..nffx].to_vec(), full[nffx..].to_vec())
-                } else {
-                    let ubuf = ubuf.as_ref().expect("split gate/up: up_exps missing");
-                    let gw = bytes_to_f32(&Self::read_bytes_range(gbuf, e * gst, gst), gdt)
-                        .map_err(|why| undecodable(gate_exps, gdt, why))?;
+            let weights: Vec<f32> = if gating == MoeGating::SoftmaxWeight {
+                let mut sel_logits: Vec<f32> = idx.iter().map(|&e| probs[e]).collect();
+                let maxl = sel_logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                math::exp_sub_slice(&mut sel_logits, maxl);
+                let wsum: f32 = sel_logits.iter().sum::<f32>().max(1e-20);
+                for v in &mut sel_logits {
+                    *v = *v / wsum * scale;
+                }
+                sel_logits
+            } else if norm_w {
+                let wsum: f32 = idx.iter().map(|&e| probs[e]).sum::<f32>().max(1e-20);
+                idx.iter().map(|&e| probs[e] / wsum * scale).collect()
+            } else {
+                idx.iter().map(|&e| probs[e] * scale).collect()
+            };
+            for (&e, &w_e) in idx.iter().zip(&weights) {
+                let wp = if weight_before { w_e } else { 1.0 };
+                let actv: Vec<f32> = if ungated {
+                    let ubuf = ubuf.as_ref().expect("ungated MoeFfn: up_exps missing");
                     let uw = bytes_to_f32(&Self::read_bytes_range(ubuf, e * ust, ust), udt)
                         .map_err(|why| undecodable(up_exps, udt, why))?;
-                    (
-                        self.gpu_matvec(xr, &gw, ne, nffx)?,
-                        self.gpu_matvec(xr, &uw, ne, nffx)?,
-                    )
+                    let up = self.gpu_matvec(xr, &uw, ne, nffx)?;
+                    up.into_iter().map(|u| act_fn(act, wp * u)).collect()
+                } else {
+                    let gbuf = gbuf.as_ref().expect("gated MoeFfn: gate_exps missing");
+                    let (gate, up) = if fused_gate_up {
+                        let full = bytes_to_f32(&Self::read_bytes_range(gbuf, e * gst, gst), gdt)
+                            .map_err(|why| undecodable(gate_exps, gdt, why))?;
+                        let full = self.gpu_matvec(xr, &full, ne, 2 * nffx)?;
+                        (full[..nffx].to_vec(), full[nffx..].to_vec())
+                    } else {
+                        let ubuf = ubuf.as_ref().expect("split gate/up: up_exps missing");
+                        let gw = bytes_to_f32(&Self::read_bytes_range(gbuf, e * gst, gst), gdt)
+                            .map_err(|why| undecodable(gate_exps, gdt, why))?;
+                        let uw = bytes_to_f32(&Self::read_bytes_range(ubuf, e * ust, ust), udt)
+                            .map_err(|why| undecodable(up_exps, udt, why))?;
+                        (
+                            self.gpu_matvec(xr, &gw, ne, nffx)?,
+                            self.gpu_matvec(xr, &uw, ne, nffx)?,
+                        )
+                    };
+                    (0..nffx)
+                        .map(|i| {
+                            let gv = wp * gate[i];
+                            let uv = wp * up[i];
+                            match swiglu_clamp {
+                                None => act_fn(act, gv) * uv,
+                                Some(SwigluClamp::PreAct(l)) => {
+                                    act_fn(act, gv.min(l)) * uv.clamp(-l, l)
+                                }
+                                Some(SwigluClamp::PostAct(l)) => {
+                                    act_fn(act, gv).min(l) * uv.clamp(-l, l)
+                                }
+                            }
+                        })
+                        .collect()
                 };
-                let actv: Vec<f32> = (0..nffx)
-                    .map(|i| match swiglu_clamp {
-                        None => act_fn(act, gate[i]) * up[i],
-                        Some(l) => act_fn(act, gate[i].min(l)) * up[i].clamp(-l, l),
-                    })
-                    .collect();
                 let dw = bytes_to_f32(&Self::read_bytes_range(dbuf, e * dsz, dsz), ddt)
                     .map_err(|why| undecodable(down_exps, ddt, why))?;
                 let mut y = self.gpu_matvec(&actv, &dw, nffx, ne)?;
@@ -744,9 +860,9 @@ impl MetalBackend {
                         *v *= s;
                     }
                 }
-                let w_e = probs[e] / wsum * scale;
+                let out_w = if weight_before { 1.0 } else { w_e };
                 for i in 0..ne {
-                    orow[i] += w_e * y[i];
+                    orow[i] += out_w * y[i];
                 }
             }
         }
@@ -755,13 +871,42 @@ impl MetalBackend {
         Ok(())
     }
 
-    pub(super) fn moe_shared_expert_add(&self) -> Result<()> {
-        // qwen35moe (Qwen3.6 MoE) shared expert — landed on CPU + Vulkan only so far (see
-        // `Op::MoeSharedExpertAdd`'s doc); no Metal kernel yet. Fails loudly instead of a
-        // silent wrong-output run rather than pretending to support it blind.
-        Err(Error::Unsupported(
-            "Metal Op::MoeSharedExpertAdd (qwen35moe shared expert) not yet implemented".into(),
-        ))
+    pub(super) fn moe_shared_expert_add(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { r, .. } = cx;
+        let Op::MoeSharedExpertAdd {
+            moe,
+            shexp,
+            gate,
+            dst,
+            rows,
+            n,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::MoeSharedExpertAdd` here");
+        };
+        let (rows, n) = (rows as usize, n as usize);
+        let total = rows * n;
+        let bm = self.ensure_device(r, moe)?;
+        let bs = self.ensure_device(r, shexp)?;
+        let bg = match gate {
+            Some(gid) => self.ensure_device(r, gid)?,
+            None => bm.clone(),
+        };
+        let bd = self.dev_dst(r, dst, total)?;
+        let pso = self.pipelines.get("moe_shared_expert_add_f32")?;
+        let mut p = (n as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(total as u32).to_ne_bytes());
+        p.extend_from_slice(&u32::from(gate.is_some()).to_ne_bytes());
+        self.encode_w(
+            r,
+            &pso,
+            &[bm.as_ref(), bs.as_ref(), bg.as_ref(), bd.as_ref()],
+            1 << 3,
+            &p,
+            total,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
     }
 
     pub(super) fn moe_route(&self) -> Result<()> {

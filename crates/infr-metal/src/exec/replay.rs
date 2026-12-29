@@ -125,7 +125,8 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             | Op::Scale { .. }
             | Op::Copy { .. }
             | Op::CopyStrided { .. }
-            | Op::HeadGate { .. } => {}
+            | Op::HeadGate { .. }
+            | Op::MoeSharedExpertAdd { .. } => {}
             // LFM's ShortConv takes the same device gate as Conv1dSilu.
             Op::Conv1dSilu {
                 bias,

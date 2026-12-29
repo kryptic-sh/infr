@@ -181,30 +181,36 @@ fn moe_expert_kerns(dt: DType) -> Option<(&'static str, &'static str)> {
 /// admitted for replay. The device path assumes SEPARATE full-width gate/up expert banks and no
 /// per-expert down scale (qwen3moe's shape); diffusion-gemma's fused `gate_up_exps` +
 /// `ffn_down_exps.scale` always falls to the host path instead of teaching the device kernels a
-/// layout they don't expect. The device router GEMV reads `x`, so a router fed from a different
-/// activation (`router_x != x`) takes the host path too.
+/// layout they don't expect. The device router GEMV reads `router_x` with width `router_ne`, so
+/// separate router activations and LatentMoE run on device, while `ungated`, `weight_before`,
+/// `n_expert > 1024`, and `n_expert_groups > 64` fall back to the host path.
 fn moe_ffn_on_device(op: &Op, g: &infr_core::graph::Graph, m: &MetalCfg) -> bool {
     let Op::MoeFfn {
-        x,
-        router_x,
         gate_exps,
         up_exps,
         down_exps,
         down_scale,
         fused_gate_up,
+        ungated,
         ne,
+        n_expert,
         n_used,
         n_ff_exp,
+        weight_before,
+        n_expert_groups,
         ..
     } = *op
     else {
         return false;
     };
     n_used <= 16
-        && router_x == x
+        && n_expert <= 1024
+        && n_expert_groups <= 64
         && ne % 256 == 0
         && n_ff_exp % 256 == 0
         && !fused_gate_up
+        && !ungated
+        && !weight_before
         && down_scale.is_none()
         && m.moe
         && [gate_exps, up_exps, down_exps]
@@ -645,7 +651,7 @@ impl MetalBackend {
             ))),
             Op::CompressPool { .. } => self.compress_pool(cx, op),
             Op::GatherRows { .. } => self.gather_rows(cx, op),
-            Op::MoeSharedExpertAdd { .. } => self.moe_shared_expert_add(),
+            Op::MoeSharedExpertAdd { .. } => self.moe_shared_expert_add(cx, op),
             Op::GatherI32 { .. } => self.gather_i32(),
             Op::MoeRoute { .. } => self.moe_route(),
         }

@@ -235,8 +235,9 @@ impl MetalBackend {
         p.extend_from_slice(&up_stride.to_ne_bytes());
         p.extend_from_slice(&gate_stride.to_ne_bytes());
         p.extend_from_slice(&gate_block_width.to_ne_bytes());
-        p.extend_from_slice(&u32::from(swiglu_clamp.is_some()).to_ne_bytes());
-        p.extend_from_slice(&swiglu_clamp.unwrap_or(0.0).to_ne_bytes());
+        let (clamp_mode, clamp_limit) = policy::gated_clamp_params(swiglu_clamp);
+        p.extend_from_slice(&clamp_mode.to_ne_bytes());
+        p.extend_from_slice(&clamp_limit.to_ne_bytes());
         self.encode_w(
             r,
             &pso,
@@ -275,8 +276,9 @@ impl MetalBackend {
         p.extend_from_slice(&(nff as u32).to_ne_bytes());
         p.extend_from_slice(&act_code.to_ne_bytes());
         p.extend_from_slice(&0u32.to_ne_bytes()); // up_off: unused by the fused form
-        p.extend_from_slice(&u32::from(swiglu_clamp.is_some()).to_ne_bytes());
-        p.extend_from_slice(&swiglu_clamp.unwrap_or(0.0).to_ne_bytes());
+        let (clamp_mode, clamp_limit) = policy::gated_clamp_params(swiglu_clamp);
+        p.extend_from_slice(&clamp_mode.to_ne_bytes());
+        p.extend_from_slice(&clamp_limit.to_ne_bytes());
         self.encode_w(r, &pso, &[bg.as_ref(), bd.as_ref()], 1 << 1, &p, rows * nff);
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())

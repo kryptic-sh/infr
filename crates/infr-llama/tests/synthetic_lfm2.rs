@@ -460,22 +460,12 @@ fn synthetic_lfm2_and_lfm2moe_parse_and_refuse_metal_and_ep_backends() {
     assert!(cm.lfm2 && cm.moe.is_some() && cm.swa_window == 0);
     assert_eq!(cm.n_layer_dense_lead, DENSE_LEAD);
     assert!(!cm.is_moe_layer(0) && cm.is_moe_layer(1));
-    let metal_moe_err = lfm2moe
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("metal must refuse lfm2moe")
-        .to_string();
-    assert!(
-        metal_moe_err.contains("not yet implemented") || metal_moe_err.contains("macOS only"),
-        "unexpected metal refusal: {metal_moe_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(cm, be).is_ok(),
+            "lfm2moe should allow {be}"
+        );
+    }
     let ep_moe_err = lfm2moe
         .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
         .expect_err("EP must refuse lfm2moe")

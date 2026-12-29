@@ -241,7 +241,7 @@ impl MetalBackend {
             head_k,
             head_v,
             eps,
-            grouped_heads: _,
+            grouped_heads,
             src_stride: _,
         } = *op
         else {
@@ -340,6 +340,7 @@ impl MetalBackend {
                 p.extend_from_slice(&(kd as u32).to_ne_bytes());
                 p.extend_from_slice(&(vd as u32).to_ne_bytes());
                 p.extend_from_slice(&eps.to_ne_bytes());
+                p.extend_from_slice(&u32::from(grouped_heads).to_ne_bytes());
                 if gate_prep {
                     let gpso = self.pipelines.get("deltanet_gates_f32")?;
                     let mut gp = (rr as u32).to_ne_bytes().to_vec();
@@ -417,7 +418,7 @@ impl MetalBackend {
         for t in 0..rr {
             let (qb, vb, bb) = (t * nk * kd, t * nv * vd, t * nv);
             for h in 0..nv {
-                let kh_idx = h % nk; // GQA: q/k heads tiled to nv value heads
+                let kh_idx = if grouped_heads { h / (nv / nk) } else { h % nk }; // GQA: grouped (qwen3next) or tiled (qwen35) q/k heads to nv value heads
                 let mut qh = qf[qb + kh_idx * kd..qb + kh_idx * kd + kd].to_vec();
                 let mut kh = kf[qb + kh_idx * kd..qb + kh_idx * kd + kd].to_vec();
                 let vh = &vf[vb + h * vd..vb + h * vd + vd];

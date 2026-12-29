@@ -630,23 +630,12 @@ fn synthetic_bailingmoe2_and_dots1_parse_and_refuse_metal_and_ep() {
     );
     assert_eq!(cb.shexp_ff, 48);
 
-    let metal_err = bm
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("metal must refuse bailingmoe2")
-        .to_string();
-    assert!(
-        metal_err.contains("arch=bailingmoe2 on the metal backend is not yet implemented")
-            || metal_err.contains("macOS only"),
-        "unexpected metal refusal: {metal_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(cb, be).is_ok(),
+            "bailingmoe2 should allow {be}"
+        );
+    }
     let ep_err = bm
         .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
         .expect_err("EP must refuse bailingmoe2")
@@ -663,23 +652,12 @@ fn synthetic_bailingmoe2_and_dots1_parse_and_refuse_metal_and_ep() {
     assert_eq!((cd.n_embd, cd.n_head, cd.n_kv, cd.head_dim), (80, 4, 4, 16));
     assert_eq!(cd.shexp_ff, N_FF_EXP * 2);
 
-    let metal_d1_err = d1
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("metal must refuse dots1")
-        .to_string();
-    assert!(
-        metal_d1_err.contains("arch=dots1 on the metal backend is not yet implemented")
-            || metal_d1_err.contains("macOS only"),
-        "unexpected metal refusal: {metal_d1_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(cd, be).is_ok(),
+            "dots1 should allow {be}"
+        );
+    }
     let ep_d1_err = d1
         .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
         .expect_err("EP must refuse dots1")

@@ -702,40 +702,56 @@ mod moe_routing {
     }
 
     #[test]
-    fn softmax_top_k_routing_is_accepted() {
-        assert_eq!(check_moe_routing(&moe(|_| {})), Ok(()));
+    fn supported_moe_routing_variants_are_accepted() {
+        for gating in [
+            MoeGating::Softmax,
+            MoeGating::Sigmoid,
+            MoeGating::SqrtSoftplus,
+            MoeGating::SoftmaxWeight,
+        ] {
+            assert_eq!(
+                check_moe_routing(&moe(|op| {
+                    if let Op::MoeFfn {
+                        gating: g,
+                        norm_w,
+                        weight_before,
+                        n_expert_groups,
+                        n_expert_groups_used,
+                        ungated,
+                        router_ne,
+                        ..
+                    } = op
+                    {
+                        *g = gating;
+                        *norm_w = false;
+                        *weight_before = true;
+                        *n_expert_groups = 2;
+                        *n_expert_groups_used = 1;
+                        *ungated = true;
+                        *router_ne = 16;
+                    }
+                })),
+                Ok(()),
+                "{gating:?}"
+            );
+        }
     }
 
     #[test]
-    fn a_routing_the_kernels_lack_is_refused_by_name() {
+    fn invalid_moe_routing_combinations_are_refused_by_name() {
         let refused = |edit: fn(&mut Op)| check_moe_routing(&moe(edit)).unwrap_err();
-        let gating = refused(|op| {
-            if let Op::MoeFfn { gating, .. } = op {
-                *gating = MoeGating::Sigmoid;
-            }
-        });
-        assert!(gating.contains("only softmax"), "{gating}");
-        let norm = refused(|op| {
-            if let Op::MoeFfn { norm_w, .. } = op {
-                *norm_w = false;
-            }
-        });
-        assert!(norm.contains("only softmax"), "{norm}");
-        let before = refused(|op| {
-            if let Op::MoeFfn { weight_before, .. } = op {
-                *weight_before = true;
-            }
-        });
-        assert!(before.contains("only softmax"), "{before}");
         let groups = refused(|op| {
             if let Op::MoeFfn {
-                n_expert_groups, ..
+                n_expert_groups,
+                n_expert_groups_used,
+                ..
             } = op
             {
-                *n_expert_groups = 8;
+                *n_expert_groups = 3;
+                *n_expert_groups_used = 1;
             }
         });
-        assert!(groups.contains("group-limited"), "{groups}");
+        assert!(groups.contains("not divisible"), "{groups}");
         let hash = refused(|op| {
             if let Op::MoeFfn {
                 expert_ids,
@@ -748,18 +764,18 @@ mod moe_routing {
             }
         });
         assert!(hash.contains("exp_probs_b"), "{hash}");
-        let ungated = refused(|op| {
-            if let Op::MoeFfn { ungated, .. } = op {
+        let ungated_fused = refused(|op| {
+            if let Op::MoeFfn {
+                ungated,
+                fused_gate_up,
+                ..
+            } = op
+            {
                 *ungated = true;
+                *fused_gate_up = true;
             }
         });
-        assert!(ungated.contains("ungated"), "{ungated}");
-        let rne = refused(|op| {
-            if let Op::MoeFfn { router_ne, .. } = op {
-                *router_ne = 16;
-            }
-        });
-        assert!(rne.contains("router_ne"), "{rne}");
+        assert!(ungated_fused.contains("fused_gate_up"), "{ungated_fused}");
     }
 }
 
@@ -837,7 +853,13 @@ mod implemented_fields {
 
     #[test]
     fn packed_rows_and_a_constant_scale_are_accepted() {
-        for op in [qk_norm(0), rope(0), delta_net(0, false), softmax(None)] {
+        for op in [
+            qk_norm(0),
+            rope(0),
+            delta_net(0, false),
+            delta_net(0, true),
+            softmax(None),
+        ] {
             assert_eq!(check_implemented_fields(&op), Ok(()));
         }
     }
@@ -848,7 +870,6 @@ mod implemented_fields {
             (qk_norm(64), "x_stride"),
             (rope(64), "x_stride"),
             (delta_net(64, false), "src_stride"),
-            (delta_net(0, true), "grouped_heads"),
             (softmax(Some(T)), "scale_buf"),
         ] {
             let why = check_implemented_fields(&op).unwrap_err();

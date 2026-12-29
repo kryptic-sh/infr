@@ -606,23 +606,12 @@ fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_metal_and_ep() {
     assert_eq!((cm.n_embd, cm.n_head, cm.n_kv, cm.head_dim), (80, 4, 2, 16));
     assert_eq!(cm.shexp_ff, N_FF_EXP * 2);
 
-    let metal_mc_err = mc
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("metal must refuse minicpm5_moe")
-        .to_string();
-    assert!(
-        metal_mc_err.contains("arch=minicpm5_moe on the metal backend is not yet implemented")
-            || metal_mc_err.contains("macOS only"),
-        "unexpected metal refusal: {metal_mc_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(cm, be).is_ok(),
+            "minicpm5_moe should allow {be}"
+        );
+    }
     let ep_mc_err = mc
         .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
         .expect_err("EP must refuse minicpm5_moe")
@@ -644,23 +633,12 @@ fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_metal_and_ep() {
     assert!(!ca.is_nope_layer(2) && ca.is_nope_layer(3));
     assert!((ca.embed_scale() - (NE_AFMOE as f32).sqrt()).abs() < 1e-6);
 
-    let metal_af_err = af
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("metal must refuse afmoe")
-        .to_string();
-    assert!(
-        metal_af_err.contains("arch=afmoe on the metal backend is not yet implemented")
-            || metal_af_err.contains("macOS only"),
-        "unexpected metal refusal: {metal_af_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(ca, be).is_ok(),
+            "afmoe should allow {be}"
+        );
+    }
     let ep_af_err = af
         .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
         .expect_err("EP must refuse afmoe")

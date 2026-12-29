@@ -75,7 +75,8 @@ pub const PADDLEOCR: &str = "paddleocr";
 /// DeepSeek-OCR / DeepSeek-OCR-2 / Unlimited-OCR (`deepseek2-ocr`): DeepSeek2 dense-lead +
 /// MoE + ungated shared-expert decoder WITHOUT MLA (`create_tensor_qkv` full MHA with
 /// `n_head_kv == n_head`, `head_dim = n_embd / n_head`, plain NEOX RoPE at `freq_base = 10000`,
-/// default-softmax MoE gating). `llama.cpp: src/models/deepseek2ocr.cpp` + `deepseek2.cpp`.
+/// default-softmax MoE gating). Runs on CPU, Vulkan, and Metal.
+/// `llama.cpp: src/models/deepseek2ocr.cpp` + `deepseek2.cpp`.
 pub const DEEPSEEK2_OCR: &str = "deepseek2-ocr";
 /// Qwen3 dense. QK-norm, NEOX rope (fused `QkNormRope`), no biases.
 pub const QWEN3: &str = "qwen3";
@@ -131,7 +132,8 @@ pub const QWEN35_MOE: &str = "qwen35moe";
 /// trunk layer, optional `output.weight` fallback, and optional inline NextN/MTP blocks skipped
 /// in the trunk pass. Differs from [`QWEN35_MOE`] in its grouped DeltaNet key-head broadcast
 /// (`h / (n_vhead / n_khead)`), merged `ssm_ba` (and optional legacy `ssm_in`) projections, and
-/// partial NEOX RoPE without `rope.dimension_sections`. `llama.cpp: src/models/qwen3next.cpp`.
+/// partial NEOX RoPE without `rope.dimension_sections`. Runs on CPU, Vulkan, and Metal.
+/// `llama.cpp: src/models/qwen3next.cpp`.
 pub const QWEN3NEXT: &str = "qwen3next";
 /// Qwen4 / Qwen3.8-Flash-Next (`qwen4exp`): hybrid 3:1 gated-DeltaNet linear attention (with
 /// sigmoid output gate) and QSA block-sparse full attention (lightning indexer over mean-pooled
@@ -227,7 +229,8 @@ pub const LFM2: &str = "lfm2";
 /// full-attention trunk with optional leading dense SiLU blocks (`leading_dense_block_count`),
 /// routed-expert MoE FFNs (`ffn_gate_inp`, `ffn_{gate,up,down}_exps`, required `exp_probs_b.bias`,
 /// required `expert_gating_func`, normalized top-k weights, no shared expert), and
-/// `token_embd_norm.weight`. `llama.cpp: src/models/lfm2moe.cpp` and `lfm-base.cpp`.
+/// `token_embd_norm.weight`. Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/lfm2moe.cpp`
+/// and `lfm-base.cpp`.
 pub const LFM2MOE: &str = "lfm2moe";
 /// LFM3 (Liquid AI): gated short-convolution layers (`in_proj` → `B ⊙ X` → a causal depthwise
 /// conv with no activation → `C ⊙` → `out_proj`, `Op::ShortConv`) between attention layers that
@@ -403,8 +406,8 @@ pub const COHERE2: &str = "cohere2";
 /// -> mean-centered LayerNorm), leading dense SiLU blocks + routed MoE (`expert_gating_func`
 /// defaulting to sigmoid, optional `expert_weights_norm` / `expert_weights_scale`, split or fused
 /// `ffn_gate_up_exps`, optional ungated shared expert averaged as `0.5 * (moe + shexp)`),
-/// optional `output.weight` fallback, and skipped trailing NextN/MTP blocks. Runs on CPU only.
-/// `llama.cpp: src/models/cohere2moe.cpp`.
+/// optional `output.weight` fallback, and skipped trailing NextN/MTP blocks. Runs on CPU, Vulkan,
+/// and Metal. `llama.cpp: src/models/cohere2moe.cpp`.
 pub const COHERE2MOE: &str = "cohere2moe";
 /// Ant Group / InclusionAI Ling 2.0 & Ring 2.0 (`bailingmoe2`): GQA attention with fused
 /// on-disk `attn_qkv.weight` (`{n_embd, n_embd + 2 * n_embd_gqa}`), per-head pre-RoPE Q/K
@@ -413,7 +416,7 @@ pub const COHERE2MOE: &str = "cohere2moe";
 /// `exp_probs_b.bias`, `expert_weights_norm`, `expert_weights_scale`) summed with an ungated
 /// shared SwiGLU expert (`expert_shared_count`, optional `expert_shared_feed_forward_length`),
 /// required `output.weight`, and skipped trailing NextN/MTP blocks (`nextn_predict_layers`).
-/// Runs on CPU only. `llama.cpp: src/models/bailingmoe2.cpp`.
+/// Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/bailingmoe2.cpp`.
 pub const BAILINGMOE2: &str = "bailingmoe2";
 /// Ant Group / InclusionAI Ling 3.0 (`bailingmoe3`): hybrid KDA recurrent layers
 /// (`attention.head_count_kv[il] == 0`, full-rank `ssm_f_a` and `ssm_g_a` without `ssm_f_b`/
@@ -433,7 +436,7 @@ pub const BAILINGMOE3: &str = "bailingmoe3";
 /// leading dense SiLU blocks (`leading_dense_block_count`), routed MoE (optional
 /// `exp_probs_b.bias`, `expert_gating_func`, `expert_weights_norm`, `expert_weights_scale`)
 /// summed with an ungated shared SwiGLU expert (`expert_shared_count * expert_feed_forward_length`),
-/// and required `output.weight`. Runs on CPU only. `llama.cpp: src/models/dots1.cpp`.
+/// and required `output.weight`. Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/dots1.cpp`.
 pub const DOTS1: &str = "dots1";
 /// RedNote dots3note (`dots3note`): absorbed MLA with per-layer SWA MLA geometry
 /// (`attention.kv_lora_rank_swa`, `attention.key_length_mla_swa`,
@@ -446,7 +449,7 @@ pub const DOTS1: &str = "dots1";
 /// `expert_weights_norm` / `expert_weights_scale`) + ungated shared SwiGLU expert
 /// (`expert_shared_count * expert_feed_forward_length`), optional `output.weight` tied to
 /// `token_embd.weight`, and skipped trailing NextN/MTP blocks (`nextn_predict_layers`). Runs on
-/// CPU only. `llama.cpp: src/models/dots3note.cpp`.
+/// CPU, Vulkan, and Metal. `llama.cpp: src/models/dots3note.cpp`.
 pub const DOTS3NOTE: &str = "dots3note";
 /// OpenBMB MiniCPM5 MoE (`minicpm5_moe`): GQA attention with NEOX RoPE (`Config::permute_qk_neox`,
 /// no QK-norm) and an elementwise sigmoid gate (`attn_gate.weight` `[n_embd, n_head * head_dim]`)
@@ -454,7 +457,8 @@ pub const DOTS3NOTE: &str = "dots3note";
 /// and routed MoE (`exp_probs_b.bias`, default-sigmoid `expert_gating_func`, required
 /// `expert_weights_norm` and `expert_weights_scale`) summed with an ungated shared SwiGLU expert
 /// (`expert_shared_count * expert_feed_forward_length`), and optional `output.weight` tied to
-/// `token_embd.weight` when absent. Runs on CPU only. `llama.cpp: src/models/minicpm5-moe.cpp`.
+/// `token_embd.weight` when absent. Runs on CPU, Vulkan, and Metal.
+/// `llama.cpp: src/models/minicpm5-moe.cpp`.
 pub const MINICPM5_MOE: &str = "minicpm5_moe";
 /// Arcee AFMoE (`afmoe`): `sqrt(n_embd)` embedding scaling, per-head pre-RoPE QK RMSNorm, SWA
 /// pattern (`dense_first = false`, default period 4, optional `attention.sliding_window` and
@@ -463,8 +467,8 @@ pub const MINICPM5_MOE: &str = "minicpm5_moe";
 /// sandwich norms (`post_attention_norm`, `post_ffw_norm`), optional `leading_dense_block_count`
 /// and routed MoE (`exp_probs_b.bias`, default-sigmoid `expert_gating_func`, optional
 /// `expert_weights_norm`/`expert_weights_scale`) summed with an ungated shared SwiGLU expert
-/// (`expert_shared_count * expert_feed_forward_length`), and optional `output.weight`. Runs on CPU
-/// only. `llama.cpp: src/models/afmoe.cpp`.
+/// (`expert_shared_count * expert_feed_forward_length`), and optional `output.weight`. Runs on
+/// CPU, Vulkan, and Metal. `llama.cpp: src/models/afmoe.cpp`.
 pub const AFMOE: &str = "afmoe";
 /// JetBrains Mellum (`mellum`): GQA with per-head pre-RoPE QK RMSNorm (`attn_q_norm` /
 /// `attn_k_norm`), full-head NEOX RoPE (`head_dim == rope_dim`, optional `attention.sliding_window`
@@ -473,7 +477,7 @@ pub const AFMOE: &str = "afmoe";
 /// `expert_used_count`, `expert_feed_forward_length`, optional `expert_weights_norm` defaulting to
 /// `true`, optional `expert_gating_func` defaulting to softmax, no `exp_probs_b.bias`, no shared
 /// expert), required `output.weight`, and skipped trailing NextN blocks (`nextn_predict_layers`).
-/// Runs on CPU only. `llama.cpp: src/models/mellum.cpp`.
+/// Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/mellum.cpp`.
 pub const MELLUM: &str = "mellum";
 /// Swiss AI Apertus (`apertus`): GQA with per-head pre-RoPE Q/K RMSNorm (`attn_q_norm` /
 /// `attn_k_norm`), full-head NEOX RoPE (`head_dim == rope_dim`, optional `rope_freqs.weight`
@@ -528,7 +532,7 @@ pub const LLADA: &str = "llada";
 /// LLaDA-MoE (`llada-moe`, e.g. LLaDA-MoE-7B-A1B): bidirectional non-causal MoE text diffusion
 /// (`causal_attn = false`, pre-RoPE per-head QK RMSNorm + NEOX RoPE via `Op::QkNormRope`,
 /// optional QKV biases, required `output.weight`, and softmax-gated routed-only MoE with
-/// `norm_w = false` and optional `expert_weights_scale`). Runs on CPU only.
+/// `norm_w = false` and optional `expert_weights_scale`). Runs on CPU, Vulkan, and Metal.
 /// `llama.cpp: src/models/llada-moe.cpp`.
 pub const LLADA_MOE: &str = "llada-moe";
 /// ModernBERT (`modern-bert`): bidirectional pre-norm LayerNorm encoder (without bias,

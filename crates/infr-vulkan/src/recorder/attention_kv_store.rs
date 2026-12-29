@@ -48,6 +48,26 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Maximum-only per-row f16 activation scale (`store_f16.comp` `-DMAX_ONLY`, stem
+    /// `row_scale_f16`, `gemm.act_scale = row`): one workgroup per row (`m` rows of width `k`).
+    /// Writes `srow[row] = 1.0` when `amax <= 65504.0` or non-finite, else `2^e` with
+    /// `e = floor(log2(amax)) - 14`, without writing an f16 activation buffer — for the staged
+    /// cooperative-matrix GEMMs that scale activations in their own staging loop.
+    pub fn row_scale_f16(&self, src: &dyn Buffer, srow: &dyn Buffer, m: usize, k: usize) {
+        let kern = self.be.kernel_sg(
+            "row_scale_f16",
+            crate::kernels::row_scale_f16_spv(),
+            2,
+            8,
+            32,
+        );
+        let mut push = [0u8; 8];
+        push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
+        self.rounds(Rounds::ActF16RowScaled);
+        self.dispatch_wide(kern, &[Self::vkb(src), Self::vkb(srow)], 1, &push, m as u32);
+    }
+
     /// [`Self::store_f16`] into the f16 KV cache, with a SOURCE element offset — the second half
     /// of a KV write that crosses an SWA ring cache's wrap boundary reads the source's tail
     /// (`src[src_off..]`).

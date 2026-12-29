@@ -1336,3 +1336,103 @@ fn f16_memo_scratch_key_mismatch_forces_recast() {
     assert!(!MmvMemo::can_reuse(Some(arena0), diff_tid));
     assert!(!MmvMemo::can_reuse(Some(q8_same_slot), arena0));
 }
+
+/// `MmvMemo::srow` reuses only on matching `(tid, m, in_f, ScratchKey)` and refuses Arena/Pool,
+/// distinct-slot, shape, and F16-vs-Srow mismatches; arena scratch planning shares one `lin_srow`
+/// slot across consecutive staged coopmat Linears (`Q5_0` and `F16`) reading the same input.
+#[test]
+fn srow_memo_shares_one_arena_slot_and_refuses_mismatches() {
+    let tid = TensorId(5);
+    let arena0 = MmvMemo::srow(tid, 64, 256, ScratchKey::Arena(0));
+    let arena1 = MmvMemo::srow(tid, 64, 256, ScratchKey::Arena(1));
+    let pool0 = MmvMemo::srow(tid, 64, 256, ScratchKey::Pool(("lin_srow", 64 * 4)));
+    let f16_same_slot = MmvMemo::f16(
+        tid,
+        64,
+        256,
+        ScratchKey::Arena(0),
+        Some(ScratchKey::Arena(0)),
+    );
+    let diff_m = MmvMemo::srow(tid, 32, 256, ScratchKey::Arena(0));
+    let diff_k = MmvMemo::srow(tid, 64, 512, ScratchKey::Arena(0));
+    let diff_tid = MmvMemo::srow(TensorId(6), 64, 256, ScratchKey::Arena(0));
+
+    assert!(MmvMemo::can_reuse(Some(arena0), arena0));
+    assert!(MmvMemo::can_reuse(Some(pool0), pool0));
+    assert!(!MmvMemo::can_reuse(None, arena0));
+    assert!(!MmvMemo::can_reuse(Some(arena0), arena1));
+    assert!(!MmvMemo::can_reuse(Some(arena0), pool0));
+    assert!(!MmvMemo::can_reuse(Some(arena0), f16_same_slot));
+    assert!(!MmvMemo::can_reuse(Some(arena0), diff_m));
+    assert!(!MmvMemo::can_reuse(Some(arena0), diff_k));
+    assert!(!MmvMemo::can_reuse(Some(arena0), diff_tid));
+
+    // Arena planning: consecutive Q5_0 (staged warp) and F16 (float coopmat) Linears sharing `x`
+    // under `gemm.act_scale = row` must share one `lin_srow` slot spanning both ops.
+    for dt in [DType::Q5_0, DType::F16] {
+        const M: usize = 64;
+        const DIM: usize = 256;
+        const OUT_F: usize = 128;
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![M, DIM], DType::F32));
+        let w1 = g.weight(TensorDesc::new(vec![OUT_F, DIM], dt));
+        let w2 = g.weight(TensorDesc::new(vec![OUT_F, DIM], dt));
+        let y1 = g.internal(TensorDesc::new(vec![M, OUT_F], DType::F32));
+        let y2 = g.output(TensorDesc::new(vec![M, OUT_F], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w1,
+            dst: y1,
+            m: M as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+        g.push(Op::Linear {
+            x,
+            weight: w2,
+            dst: y2,
+            m: M as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+
+        let mut caps = nc_caps(true);
+        caps.coopmat_f16 = Some((16, 16, 16));
+        let cfg = crate::test_config();
+        let tuning = crate::tuning::Tuning {
+            gemm_quant_coopmat: true,
+            gemm_float_coopmat: true,
+            gemm_act_scale: crate::kernels::ActScale::Row,
+            ..Default::default()
+        };
+        let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+        let extra_plan = arena_scratch::collect_extra_scratch_with(
+            env,
+            &g,
+            &exl3_linear::Exl3Folds::plan(
+                &g,
+                env.tuning.exl3_mmv_fuse_had,
+                env.vk.fuse_add,
+                &HashMap::new(),
+            ),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &std::collections::HashSet::new(),
+            false,
+            |_| false,
+            |_| false,
+        );
+        let srow_bytes = (M * 4).next_multiple_of(4);
+        let s0 = extra_plan.planned[&(0, "lin_srow", srow_bytes)];
+        let s1 = extra_plan.planned[&(1, "lin_srow", srow_bytes)];
+        assert_eq!(s0, s1, "{dt:?}: both Linears must share one lin_srow slot");
+        assert_eq!(
+            (extra_plan.extra[s0].first_op, extra_plan.extra[s0].last_op),
+            (0, 1),
+            "{dt:?}: lin_srow slot must span ops 0..=1"
+        );
+    }
+}

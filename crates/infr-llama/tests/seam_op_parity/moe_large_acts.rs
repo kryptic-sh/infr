@@ -461,6 +461,29 @@ fn gpu_pinned(pins: &[(&str, &str)]) -> Option<infr_vulkan::VulkanBackend> {
     )))
 }
 
+/// Finite weight bytes for `dtype`: `synth_weight` for quantized formats, and bounded `[-0.5, 0.5]`
+/// values for `F16` / `Bf16` (whose raw random bytes from `synth_weight` would contain NaN/Inf).
+fn weight_bytes(dtype: DType, n: usize, seed: u32) -> Vec<u8> {
+    let vals = || {
+        (0..n).map(|i| {
+            let h = ((i as u32)
+                .wrapping_mul(2654435761)
+                .wrapping_add(seed.wrapping_mul(1013904223)))
+                >> 16;
+            ((h % 200) as f32 - 100.0) * 0.005
+        })
+    };
+    match dtype {
+        DType::F16 => vals()
+            .flat_map(|v| half::f16::from_f32(v).to_le_bytes())
+            .collect(),
+        DType::Bf16 => vals()
+            .flat_map(|v| half::bf16::from_f32(v).to_le_bytes())
+            .collect(),
+        _ => infr_testkit::synth_weight(dtype, n, seed),
+    }
+}
+
 /// A `rows`-row `Op::Linear` (and optional trailing `Op::Add` residual) with explicit activations
 /// and shape `(rows, in_f, out_f)`.
 fn linear_shape_case(
@@ -496,7 +519,7 @@ fn linear_shape_case(
         ),
         (
             w,
-            infr_testkit::synth_weight(dtype, out_f * in_f, 7),
+            weight_bytes(dtype, out_f * in_f, 7),
             BufferUsage::Weights,
         ),
     ];
@@ -879,6 +902,462 @@ fn linear_large_activations_act_scale_row_on_vulkan() {
         if diffs > 0 {
             misses.push(format!(
                 "{label}: {diffs} elements differed between act_scale=row and act_scale=off"
+            ));
+        }
+    }
+
+    assert!(misses.is_empty(), "{misses:#?}");
+}
+
+/// Whether the recorded `Linear` reported `Act::F16RowScaled` on any `native_gemm` kernel.
+fn ran_f16_row_scaled_gemm(report: &PrecisionReport) -> bool {
+    report
+        .prefill
+        .ops
+        .values()
+        .flat_map(|e| &e.math)
+        .any(|&(_, precision, kernel)| {
+            kernel.starts_with("native_gemm")
+                && matches!(
+                    precision,
+                    Precision::Linear {
+                        act: Act::F16RowScaled,
+                        ..
+                    }
+                )
+        })
+}
+
+/// Staged cooperative-matrix GEMM paths (`Q4_1`, `Q5_0`, `Q5_1`, `BF16`, `F16`, 64×64
+/// `native_gemm_*`, staged `native_gemm_warp_*`, and staged F16 split-K) under
+/// `gemm.act_scale = row`:
+///
+/// - Loud `1e5` rows produce finite outputs matching the CPU reference within bounds and report
+///   `Act::F16RowScaled`.
+/// - A single loud row mixed among quiet rows produces a finite, in-bounds loud row while every
+///   quiet row stays bit-identical to `gemm.act_scale = off`.
+/// - Normal quiet inputs (`amax <= 65504.0`) produce bit-identical outputs with
+///   `gemm.act_scale = row` vs `gemm.act_scale = off`.
+/// - Consecutive staged Linears sharing an input dispatch `row_scale_f16` once (memoized).
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn linear_large_activations_act_scale_row_staged_on_vulkan() {
+    let base_pins: &[(&str, &str)] = &[
+        ("gemm_i8cm_kq.enabled", "false"),
+        ("gemm.quant_coopmat", "true"),
+        ("gemm.float_coopmat", "true"),
+        ("gemm_bf16cm.enabled", "false"),
+        ("gemm_warp.direct_a", "false"),
+    ];
+    let Some(probe) = gpu_pinned(base_pins) else {
+        return;
+    };
+    if !probe.capabilities().f16_coopmat() {
+        println!("skip: device has no 16x16x16 f16 cooperative matrix");
+        return;
+    }
+    drop(probe);
+
+    let cpu = infr_cpu::CpuBackend::reference();
+    let row_pins = |extra: &[(&'static str, &'static str)]| -> Vec<(&'static str, &'static str)> {
+        let mut p = base_pins.to_vec();
+        p.push(("gemm.act_scale", "row"));
+        p.extend_from_slice(extra);
+        p
+    };
+    let off_pins = |extra: &[(&'static str, &'static str)]| -> Vec<(&'static str, &'static str)> {
+        let mut p = base_pins.to_vec();
+        p.push(("gemm.act_scale", "off"));
+        p.extend_from_slice(extra);
+        p
+    };
+
+    let loud_acts = |rows: usize, in_f: usize| -> Vec<f32> {
+        (0..rows * in_f)
+            .map(|i| if i.is_multiple_of(32) { LARGE } else { 1.0 })
+            .collect()
+    };
+    let quiet_acts = |rows: usize, in_f: usize| -> Vec<f32> {
+        (0..rows * in_f)
+            .map(|i| (((i * 37 + 11) % 200) as f32 - 100.0) * 0.1)
+            .collect()
+    };
+    let res_vals = |rows: usize, out_f: usize| -> Vec<f32> {
+        (0..rows * out_f)
+            .map(|i| (((i * 19 + 5) % 100) as f32 - 50.0) * 0.25)
+            .collect()
+    };
+
+    struct StagedCase {
+        label: &'static str,
+        dtype: DType,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+        with_res: bool,
+        want_kernel_substr: &'static str,
+        extra: &'static [(&'static str, &'static str)],
+    }
+
+    const SPLITK_PINS: &[(&str, &str)] = &[
+        ("split_k.min_k", "1024"),
+        ("split_k.max_splits", "8"),
+        ("split_k.fixed_grid", "128"),
+    ];
+    const PROJ_WARP_PINS: &[(&str, &str)] = &[("gemm_proj.warp_min_m", "16")];
+
+    // 1. Loud 1e5 rows across every staged cooperative-matrix GEMM path.
+    let loud_cases: &[StagedCase] = &[
+        StagedCase {
+            label: "q4_1_64x64_n128",
+            dtype: DType::Q4_1,
+            rows: 64,
+            in_f: 256,
+            out_f: 128,
+            with_res: false,
+            want_kernel_substr: "native_gemm_q4_1_srow",
+            extra: &[],
+        },
+        StagedCase {
+            label: "q4_1_64x64_n64",
+            dtype: DType::Q4_1,
+            rows: 64,
+            in_f: 256,
+            out_f: 64,
+            with_res: false,
+            want_kernel_substr: "native_gemm_q4_1_srow",
+            extra: &[],
+        },
+        StagedCase {
+            label: "q5_0_warp_n128",
+            dtype: DType::Q5_0,
+            rows: 64,
+            in_f: 256,
+            out_f: 128,
+            with_res: false,
+            want_kernel_substr: "native_gemm_warp_q5_0_n128_srow",
+            extra: &[],
+        },
+        StagedCase {
+            label: "q5_0_warp_res",
+            dtype: DType::Q5_0,
+            rows: 64,
+            in_f: 256,
+            out_f: 128,
+            with_res: true,
+            want_kernel_substr: "native_gemm_warp_q5_0_n128_res_srow",
+            extra: &[],
+        },
+        StagedCase {
+            label: "q5_0_64x64_n64",
+            dtype: DType::Q5_0,
+            rows: 64,
+            in_f: 256,
+            out_f: 64,
+            with_res: false,
+            want_kernel_substr: "native_gemm_q5_0_srow",
+            extra: &[],
+        },
+        StagedCase {
+            label: "q5_1_warp_n128",
+            dtype: DType::Q5_1,
+            rows: 64,
+            in_f: 256,
+            out_f: 128,
+            with_res: false,
+            want_kernel_substr: "native_gemm_warp_q5_1_n128_srow",
+            extra: &[],
+        },
+        StagedCase {
+            label: "q5_1_64x64_n64",
+            dtype: DType::Q5_1,
+            rows: 64,
+            in_f: 256,
+            out_f: 64,
+            with_res: false,
+            want_kernel_substr: "native_gemm_q5_1_srow",
+            extra: &[],
+        },
+        StagedCase {
+            label: "bf16_warp_n128",
+            dtype: DType::Bf16,
+            rows: 64,
+            in_f: 256,
+            out_f: 128,
+            with_res: false,
+            want_kernel_substr: "native_gemm_warp_bf16_n128",
+            extra: &[],
+        },
+        StagedCase {
+            label: "bf16_warp_res",
+            dtype: DType::Bf16,
+            rows: 64,
+            in_f: 256,
+            out_f: 128,
+            with_res: true,
+            want_kernel_substr: "_res_srow",
+            extra: &[],
+        },
+        StagedCase {
+            label: "bf16_64x64_n64",
+            dtype: DType::Bf16,
+            rows: 64,
+            in_f: 256,
+            out_f: 64,
+            with_res: false,
+            want_kernel_substr: "native_gemm_bf16_srow",
+            extra: &[],
+        },
+        StagedCase {
+            label: "f16_proj_64x64_n128",
+            dtype: DType::F16,
+            rows: 64,
+            in_f: 256,
+            out_f: 128,
+            with_res: false,
+            want_kernel_substr: "native_gemm_f16",
+            extra: &[],
+        },
+        StagedCase {
+            label: "f16_proj_warp_n256",
+            dtype: DType::F16,
+            rows: 64,
+            in_f: 256,
+            out_f: 256,
+            with_res: false,
+            want_kernel_substr: "native_gemm_warp_f16",
+            extra: PROJ_WARP_PINS,
+        },
+        StagedCase {
+            label: "f16_splitk_n128",
+            dtype: DType::F16,
+            rows: 64,
+            in_f: 1024,
+            out_f: 128,
+            with_res: false,
+            want_kernel_substr: "native_gemm_warp_f16_sk",
+            extra: SPLITK_PINS,
+        },
+        StagedCase {
+            label: "q4k_64x64_n64",
+            dtype: DType::Q4K,
+            rows: 64,
+            in_f: 256,
+            out_f: 64,
+            with_res: false,
+            want_kernel_substr: "native_gemm_q4k_srow",
+            extra: &[("gemm.mmq", "false")],
+        },
+        StagedCase {
+            label: "q8_0_k32_only",
+            dtype: DType::Q8_0,
+            rows: 64,
+            in_f: 288,
+            out_f: 128,
+            with_res: false,
+            want_kernel_substr: "native_gemm_q8_0_srow",
+            extra: &[],
+        },
+    ];
+
+    let mut misses = Vec::new();
+    for c in loud_cases {
+        let &StagedCase {
+            label,
+            dtype,
+            rows,
+            in_f,
+            out_f,
+            with_res,
+            want_kernel_substr,
+            extra,
+        } = c;
+        let acts = loud_acts(rows, in_f);
+        let res = with_res.then(|| res_vals(rows, out_f));
+        let (g, binds, dst) = linear_shape_case(rows, in_f, out_f, dtype, acts.clone(), res);
+        let want = exec_bytes(&cpu, &g, &binds, dst, rows * out_f);
+        let vk = gpu_pinned(&row_pins(extra)).expect("device opened above");
+        vk.record_precision();
+        vk.op_phase(Phase::Prefill);
+        let got = exec_bytes(&vk, &g, &binds, dst, rows * out_f);
+        let report = vk.precision();
+        let kernels = prefill_kernels(&report);
+        if !ran_f16_row_scaled_gemm(&report) {
+            misses.push(format!(
+                "{label}: did not report Act::F16RowScaled on native_gemm (kernels: {kernels:?})"
+            ));
+        }
+        if !kernels.iter().any(|k| k.contains(want_kernel_substr)) {
+            misses.push(format!(
+                "{label}: expected kernel containing `{want_kernel_substr}` (got {kernels:?})"
+            ));
+        }
+        if !kernels.iter().any(|k| k.ends_with("_srow")) {
+            misses.push(format!(
+                "{label}: expected `_srow` kernel (got {kernels:?})"
+            ));
+        }
+        let w = dequant_block(dtype, &binds[1].1).expect("dequant");
+        let bounds: Vec<f64> = acts
+            .chunks(in_f)
+            .flat_map(|a| w.chunks(in_f).map(|w| dot_bound(a, w, F16_CASTS)))
+            .collect();
+        let errors = against_bounds(&got, &want, &bounds);
+        let non_finite = got.iter().filter(|v| !v.is_finite()).count();
+        println!(
+            "act_scale=row staged {label}: error {:e} of bound, {:e} of top, {non_finite} non-finite, kernels={kernels:?}",
+            errors.of_bound, errors.of_top
+        );
+        if non_finite > 0 {
+            misses.push(format!("{label}: {non_finite} non-finite outputs"));
+        } else if let Some(broken) = errors.broken() {
+            misses.push(format!("{label}: {broken}"));
+        }
+    }
+
+    // 2. Mixed loud + quiet rows on staged 64x64 (Q4_1), staged warp (Q5_0), and float coopmat
+    //    (F16): loud row finite & in bounds, every quiet row bit-identical to act_scale=off.
+    for &(label, dtype, out_f) in &[
+        ("mixed_q4_1_64x64", DType::Q4_1, 64usize),
+        ("mixed_q5_0_warp", DType::Q5_0, 128usize),
+        ("mixed_f16_proj", DType::F16, 128usize),
+    ] {
+        let (rows, in_f, loud_row) = (64, 256, 17);
+        let mut acts = quiet_acts(rows, in_f);
+        for c in (0..in_f).step_by(32) {
+            acts[loud_row * in_f + c] = LARGE;
+        }
+        let (g, binds, dst) = linear_shape_case(rows, in_f, out_f, dtype, acts.clone(), None);
+        let want = exec_bytes(&cpu, &g, &binds, dst, rows * out_f);
+        let vk_row = gpu_pinned(&row_pins(&[])).expect("device opened above");
+        let got_row = exec_bytes(&vk_row, &g, &binds, dst, rows * out_f);
+        let vk_off = gpu_pinned(&off_pins(&[])).expect("device opened above");
+        let got_off = exec_bytes(&vk_off, &g, &binds, dst, rows * out_f);
+
+        let w = dequant_block(dtype, &binds[1].1).expect("dequant");
+        let loud_bounds: Vec<f64> = w
+            .chunks(in_f)
+            .map(|w| dot_bound(&acts[loud_row * in_f..(loud_row + 1) * in_f], w, F16_CASTS))
+            .collect();
+        let loud_got = &got_row[loud_row * out_f..(loud_row + 1) * out_f];
+        let loud_want = &want[loud_row * out_f..(loud_row + 1) * out_f];
+        let loud_errors = against_bounds(loud_got, loud_want, &loud_bounds);
+        if loud_got.iter().any(|v| !v.is_finite()) {
+            misses.push(format!("{label}: loud row had non-finite outputs"));
+        } else if let Some(broken) = loud_errors.broken() {
+            misses.push(format!("{label} loud row: {broken}"));
+        }
+        let quiet_diffs: usize = (0..rows)
+            .filter(|&r| r != loud_row)
+            .flat_map(|r| {
+                let s = r * out_f;
+                got_row[s..s + out_f]
+                    .iter()
+                    .zip(&got_off[s..s + out_f])
+                    .filter(|(a, b)| a.to_bits() != b.to_bits())
+            })
+            .count();
+        if quiet_diffs > 0 {
+            misses.push(format!(
+                "{label}: {quiet_diffs} quiet elements differed from act_scale=off"
+            ));
+        }
+    }
+
+    // 3. Normal quiet inputs (amax <= 65504.0): bit-identical between act_scale=row and off.
+    for c in loud_cases {
+        let &StagedCase {
+            label,
+            dtype,
+            rows,
+            in_f,
+            out_f,
+            with_res,
+            extra,
+            ..
+        } = c;
+        let acts = quiet_acts(rows, in_f);
+        let res = with_res.then(|| res_vals(rows, out_f));
+        let (g, binds, dst) = linear_shape_case(rows, in_f, out_f, dtype, acts, res);
+        let vk_row = gpu_pinned(&row_pins(extra)).expect("device opened above");
+        let got_row = exec_bytes(&vk_row, &g, &binds, dst, rows * out_f);
+        let vk_off = gpu_pinned(&off_pins(extra)).expect("device opened above");
+        let got_off = exec_bytes(&vk_off, &g, &binds, dst, rows * out_f);
+        let diffs = got_row
+            .iter()
+            .zip(&got_off)
+            .filter(|(a, b)| a.to_bits() != b.to_bits())
+            .count();
+        if diffs > 0 {
+            misses.push(format!(
+                "quiet_{label}: {diffs} elements differed between act_scale=row and act_scale=off"
+            ));
+        }
+    }
+
+    // 4. Memoization: two consecutive staged Linears sharing the same input dispatch
+    //    `row_scale_f16` once (not twice).
+    for dt in [DType::Q5_0, DType::F16] {
+        let (rows, in_f, out_f) = (64, 256, 128);
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![rows, in_f], DType::F32));
+        let w1 = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+        let w2 = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+        let y1 = g.internal(TensorDesc::new(vec![rows, out_f], DType::F32));
+        let y2 = g.internal(TensorDesc::new(vec![rows, out_f], DType::F32));
+        let out = g.output(TensorDesc::new(vec![rows, out_f], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w1,
+            dst: y1,
+            m: rows as u32,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        g.push(Op::Linear {
+            x,
+            weight: w2,
+            dst: y2,
+            m: rows as u32,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        g.push(Op::Add {
+            a: y1,
+            b: y2,
+            dst: out,
+            n: (rows * out_f) as u32,
+        });
+        let acts = loud_acts(rows, in_f);
+        let binds = vec![
+            (
+                x,
+                bytemuck::cast_slice(&acts).to_vec(),
+                BufferUsage::Activations,
+            ),
+            (w1, weight_bytes(dt, out_f * in_f, 7), BufferUsage::Weights),
+            (w2, weight_bytes(dt, out_f * in_f, 11), BufferUsage::Weights),
+        ];
+        let vk = gpu_pinned(&row_pins(&[])).expect("device opened above");
+        vk.record_precision();
+        vk.op_phase(Phase::Prefill);
+        let got = exec_bytes(&vk, &g, &binds, out, rows * out_f);
+        if got.iter().any(|v| !v.is_finite()) {
+            misses.push(format!("memo_{dt:?}: non-finite output"));
+        }
+        let report = vk.precision();
+        let row_scale_dispatches: u64 = report
+            .prefill
+            .dispatched
+            .iter()
+            .filter(|(site, _)| site.kernel == "row_scale_f16")
+            .map(|(_, &n)| n)
+            .sum();
+        if row_scale_dispatches != 1 {
+            misses.push(format!(
+                "memo_{dt:?}: expected 1 row_scale_f16 dispatch across two sibling Linears, got {row_scale_dispatches}"
             ));
         }
     }

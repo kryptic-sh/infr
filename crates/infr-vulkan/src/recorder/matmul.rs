@@ -46,16 +46,90 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        let name = gemm_proj_kernel(self.tuning(), m, n);
-        let (spv, tiles_n) = match name {
-            "native_gemm_warp_f16" => (crate::kernels::native_gemm_warp_f16_spv(), n / 256),
-            "native_gemm_warp_f16_fa" => (crate::kernels::native_gemm_warp_f16_fa_spv(), n / 256),
-            "native_gemm_f16" => (crate::kernels::native_gemm_f16_spv(), n / 64),
-            "native_gemm_f16_fa" => (crate::kernels::native_gemm_f16_fa_spv(), n / 64),
-            other => unreachable!("gemm_proj_kernel named `{other}`"),
+        self.matmul_proj_at_impl(a, None, arena_addr, c, m, k, n);
+    }
+
+    /// [`Self::matmul_proj_at`] with per-row power-of-two activation scaling (`-DACT_SCALE`,
+    /// `gemm.act_scale = row`): reads `srow[0..m]` written by [`Self::row_scale_f16`], scales
+    /// activations by `2^-e` in the staging loop, and multiplies scaled output rows by `srow[row]`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn matmul_proj_at_scaled(
+        &self,
+        a: &dyn Buffer,
+        srow: &dyn Buffer,
+        arena_addr: u64,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_proj_at_impl(a, Some(srow), arena_addr, c, m, k, n);
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    fn matmul_proj_at_impl(
+        &self,
+        a: &dyn Buffer,
+        srow: Option<&dyn Buffer>,
+        arena_addr: u64,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        let base = gemm_proj_kernel(self.tuning(), m, n);
+        let (name, spv, tiles_n) = match (base, srow.is_some()) {
+            ("native_gemm_warp_f16", false) => (
+                "native_gemm_warp_f16",
+                crate::kernels::native_gemm_warp_f16_spv(),
+                n / 256,
+            ),
+            ("native_gemm_warp_f16", true) => (
+                "native_gemm_warp_f16_srow",
+                crate::kernels::native_gemm_warp_f16_srow_spv(),
+                n / 256,
+            ),
+            ("native_gemm_warp_f16_fa", false) => (
+                "native_gemm_warp_f16_fa",
+                crate::kernels::native_gemm_warp_f16_fa_spv(),
+                n / 256,
+            ),
+            ("native_gemm_warp_f16_fa", true) => (
+                "native_gemm_warp_f16_fa_srow",
+                crate::kernels::native_gemm_warp_f16_fa_srow_spv(),
+                n / 256,
+            ),
+            ("native_gemm_f16", false) => (
+                "native_gemm_f16",
+                crate::kernels::native_gemm_f16_spv(),
+                n / 64,
+            ),
+            ("native_gemm_f16", true) => (
+                "native_gemm_f16_srow",
+                crate::kernels::native_gemm_f16_srow_spv(),
+                n / 64,
+            ),
+            ("native_gemm_f16_fa", false) => (
+                "native_gemm_f16_fa",
+                crate::kernels::native_gemm_f16_fa_spv(),
+                n / 64,
+            ),
+            ("native_gemm_f16_fa", true) => (
+                "native_gemm_f16_fa_srow",
+                crate::kernels::native_gemm_f16_fa_srow_spv(),
+                n / 64,
+            ),
+            (other, _) => unreachable!("gemm_proj_kernel named `{other}`"),
         };
         self.label_gemm(name, m, k, n);
-        let kern = self.be.kernel_sg(name, spv, 3, 20, 32);
+        let nbufs = if srow.is_some() { 4 } else { 3 };
+        let kern = self.be.kernel_sg(name, spv, nbufs, 20, 32);
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -63,14 +137,17 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let groups = (m.div_ceil(64) * tiles_n) as u32; // both kernels use BM=64
-        self.math(om::f16_operand(infr_core::DType::F16));
-        self.dispatch(
-            kern,
-            &[Self::vkb(a), Self::vkb(a), Self::vkb(c)],
-            1,
-            &push,
-            groups,
-        );
+        self.math(if srow.is_some() {
+            om::f16_row_scaled_operand(infr_core::DType::F16)
+        } else {
+            om::f16_operand(infr_core::DType::F16)
+        });
+        let mut bufs = vec![Self::vkb(a), Self::vkb(a)];
+        if let Some(s) = srow {
+            bufs.push(Self::vkb(s));
+        }
+        bufs.push(Self::vkb(c));
+        self.dispatch(kern, &bufs, 1, &push, groups);
     }
 
     /// Native-block projection GEMM `c = a · Wᵀ` for prefill: raw GGUF blocks dequantized in-shader
@@ -118,7 +195,29 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        self.matmul_native_off_impl(dtype, a, w_addr, w_base, c, None, m, k, n);
+        self.matmul_native_off_impl(dtype, a, None, w_addr, w_base, c, None, m, k, n);
+    }
+
+    /// [`Self::matmul_native_off`] with per-row power-of-two activation scaling (`-DACT_SCALE`,
+    /// `gemm.act_scale = row`): reads `srow[0..m]` written by [`Self::row_scale_f16`], scales
+    /// activations by `2^-e` in the staging loop, and multiplies scaled output rows by `srow[row]`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_native_off_scaled(
+        &self,
+        dtype: infr_core::DType,
+        a: &dyn Buffer,
+        srow: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_native_off_impl(dtype, a, Some(srow), w_addr, w_base, c, None, m, k, n);
     }
 
     /// [`Self::matmul_native_off`] with the fused `Linear+Add` residual epilogue (`-DUSE_RES`).
@@ -138,7 +237,40 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        self.matmul_native_off_impl(dtype, a, w_addr, w_base, c, Some(residual), m, k, n);
+        self.matmul_native_off_impl(dtype, a, None, w_addr, w_base, c, Some(residual), m, k, n);
+    }
+
+    /// [`Self::matmul_native_off_res`] with per-row power-of-two activation scaling
+    /// (`-DUSE_RES -DACT_SCALE`, `gemm.act_scale = row`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_native_off_res_scaled(
+        &self,
+        dtype: infr_core::DType,
+        a: &dyn Buffer,
+        srow: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        residual: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_native_off_impl(
+            dtype,
+            a,
+            Some(srow),
+            w_addr,
+            w_base,
+            c,
+            Some(residual),
+            m,
+            k,
+            n,
+        );
     }
 
     #[expect(
@@ -149,6 +281,7 @@ impl<'a> Recorder<'a> {
         &self,
         dtype: infr_core::DType,
         a: &dyn Buffer,
+        srow: Option<&dyn Buffer>,
         w_addr: u64,
         w_base: usize,
         c: &dyn Buffer,
@@ -212,13 +345,17 @@ impl<'a> Recorder<'a> {
         let base_name =
             crate::kernels::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
         let name = gemm_res_name(base_name, residual);
+        let name = match srow {
+            Some(_) => std::borrow::Cow::Owned(format!("{name}_srow")),
+            None => name,
+        };
         self.label_gemm(&name, m, k, n);
         // The weight is read by its 64-bit address (`w_addr`): the SAME tile the name pick chose,
         // arena base appended to the push, `a` bound as the binding-1 filler (the kernel reads the
         // weight by address, never an SSBO — the arena is NEVER bound as a descriptor).
         let (kname, kspv) = crate::kernels::native_gemm_spv(&name);
         let push_size: u32 = 24;
-        let nbufs = if residual.is_some() { 4 } else { 3 };
+        let nbufs = 3 + usize::from(residual.is_some()) + usize::from(srow.is_some());
         let kern = self.be.kernel_sg(kname, kspv, nbufs, push_size, 32);
         let groups_n = match warp {
             Some(bn) => n / bn,
@@ -233,10 +370,17 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&((w_addr >> 32) as u32).to_ne_bytes());
         let groups = (m.div_ceil(64) * groups_n) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
-        self.math(om::f16_operand(dtype));
+        self.math(if srow.is_some() {
+            om::f16_row_scaled_operand(dtype)
+        } else {
+            om::f16_operand(dtype)
+        });
         let mut bufs = vec![Self::vkb(a), Self::vkb(a)];
         if let Some(r) = residual {
             bufs.push(Self::vkb(r));
+        }
+        if let Some(s) = srow {
+            bufs.push(Self::vkb(s));
         }
         bufs.push(Self::vkb(c));
         self.dispatch(kern, &bufs, 1, &push[..push_size as usize], groups);
@@ -751,15 +895,25 @@ impl<'a> Recorder<'a> {
         } else {
             crate::kernels::native_gemm_warp_sk_kernel_name(dtype).expect("split-k name")
         };
-        let name =
+        let base_name =
             crate::kernels::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
-        self.label_gemm(name, m, k, n);
+        // Staged split-K (`!a_is_f16`) with `srow` scales A in its staging loop (`_srow` twin),
+        // then `splitk_reduce_srow` multiplies the reduced output by `srow[row]`. Pre-cast
+        // `a_is_f16` already scaled `a` in `store_f16_row` so the partial GEMM is unchanged.
+        let staged_scaled = !a_is_f16 && srow.is_some();
+        let name = if staged_scaled {
+            std::borrow::Cow::Owned(format!("{base_name}_srow"))
+        } else {
+            std::borrow::Cow::Borrowed(base_name)
+        };
+        self.label_gemm(&name, m, k, n);
         // Weight read by its 64-bit address (`w_addr`): the picked split-K tile, arena base
         // appended AFTER the splits/mpad fields, `a` doubles as the binding-1 filler.
-        let (kname, kspv) = crate::kernels::native_gemm_spv(name);
+        let (kname, kspv) = crate::kernels::native_gemm_spv(&name);
         let push_size: u32 = 32;
         let mpad = m.div_ceil(64) * 64;
-        let kern = self.be.kernel_sg(kname, kspv, 3, push_size, 32);
+        let nbufs = if staged_scaled { 4 } else { 3 };
+        let kern = self.be.kernel_sg(kname, kspv, nbufs, push_size, 32);
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -776,13 +930,12 @@ impl<'a> Recorder<'a> {
         } else {
             om::f16_operand(dtype)
         });
-        self.dispatch(
-            kern,
-            &[Self::vkb(a), Self::vkb(a), Self::vkb(partials)],
-            1,
-            &push[..push_size as usize],
-            groups,
-        );
+        let mut bufs = vec![Self::vkb(a), Self::vkb(a)];
+        if staged_scaled && let Some(s) = srow {
+            bufs.push(Self::vkb(s));
+        }
+        bufs.push(Self::vkb(partials));
+        self.dispatch(kern, &bufs, 1, &push[..push_size as usize], groups);
         // reduce: out[i] = Σ_s partials[s·plane + i] (multiplied by srow[row] when scaled)
         let n_elems = mpad * n;
         if let Some(srow) = srow {

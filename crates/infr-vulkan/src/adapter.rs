@@ -777,6 +777,7 @@ pub(in crate::adapter) enum MemoScratch {
         a16: ScratchKey,
         srow: Option<ScratchKey>,
     },
+    Srow(ScratchKey),
 }
 
 /// Pre-converted activation memo: records which activation tensor and shape `(tid, m, in_f, tag)`
@@ -863,6 +864,18 @@ impl MmvMemo {
                 "lin_a16"
             },
             scratch: MemoScratch::F16 { a16, srow },
+        }
+    }
+
+    /// Construct a memo for `row_scale_f16`'s per-row power-of-two scale buffer (`lin_srow`),
+    /// shared across consecutive staged cooperative-matrix Linears reading the same activation.
+    pub(in crate::adapter) fn srow(tid: TensorId, m: usize, in_f: usize, srow: ScratchKey) -> Self {
+        Self {
+            tid,
+            m,
+            in_f,
+            tag: "lin_srow",
+            scratch: MemoScratch::Srow(srow),
         }
     }
 

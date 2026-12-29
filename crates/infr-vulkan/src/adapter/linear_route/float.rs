@@ -1,5 +1,6 @@
 //! `Op::Linear` on an F16 or F32 weight.
 
+use super::coopmat_gemm::row_scale_f16_memo;
 use super::nc_gemm::nc_prefill_gemm;
 use super::nc_tier::{NcTier, gemm_route_caps, nc_gemm_choice};
 use super::tiled::with_padded_dst;
@@ -53,6 +54,7 @@ pub(in crate::adapter) fn float_linear(
         dt,
         w: w_addr,
         w_off,
+        x,
         xb,
         y,
         dst,
@@ -60,6 +62,7 @@ pub(in crate::adapter) fn float_linear(
         in_f,
         out_f,
         rec,
+        memo_prev,
         ..
     } = call;
     let is_f16 = match dt {
@@ -140,6 +143,13 @@ pub(in crate::adapter) fn float_linear(
     if is_gemm {
         // Same padded-dst dance as every other tiled GEMM (`with_padded_dst`).
         with_padded_dst(be_, graph, rec, dst, y, m, out_f, pool, |pool, out| {
+            let srow = if be_.tuning().gemm_act_scale.is_row() {
+                Some(row_scale_f16_memo(
+                    be_, rec, *x, xb, *dst, y, m, in_f, pool, memo_prev, mmv_memo,
+                )?)
+            } else {
+                None
+            };
             let splits = be_.split_k_splits(m, in_f, out_f);
             if splits > 1
                 && in_f.is_multiple_of(64)
@@ -148,19 +158,38 @@ pub(in crate::adapter) fn float_linear(
             {
                 let mpad = m.div_ceil(64) * 64;
                 let pk = pooled(pool, be_, "splitk_part", splits * mpad * out_f * 4)?;
-                rec.matmul_native_splitk(
-                    dt,
-                    xb,
-                    w_addr,
-                    w_off,
-                    pool[&pk].as_ref(),
-                    out,
-                    m,
-                    in_f,
-                    out_f,
-                    splits,
-                    false,
-                );
+                if let Some(sk) = srow {
+                    rec.matmul_native_splitk_scaled(
+                        dt,
+                        xb,
+                        pool[&sk].as_ref(),
+                        w_addr,
+                        w_off,
+                        pool[&pk].as_ref(),
+                        out,
+                        m,
+                        in_f,
+                        out_f,
+                        splits,
+                        false,
+                    );
+                } else {
+                    rec.matmul_native_splitk(
+                        dt,
+                        xb,
+                        w_addr,
+                        w_off,
+                        pool[&pk].as_ref(),
+                        out,
+                        m,
+                        in_f,
+                        out_f,
+                        splits,
+                        false,
+                    );
+                }
+            } else if let Some(sk) = srow {
+                rec.matmul_proj_at_scaled(xb, pool[&sk].as_ref(), w_addr, out, m, in_f, out_f);
             } else {
                 rec.matmul_proj_at(xb, w_addr, out, m, in_f, out_f);
             }

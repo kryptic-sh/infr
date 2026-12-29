@@ -362,6 +362,7 @@ pub(super) const MISC: &[Entry] = &[
     ("silu_mul_fused", "relu2_mul_fused", &["-DRELU2"]),
     ("store_f16", "store_f16", &[]),
     ("store_f16", "store_f16_row", &["-DROW_SCALE"]),
+    ("store_f16", "row_scale_f16", &["-DMAX_ONLY"]),
     ("store_f16", "store_f16_dyn", &["-DUSE_PARAMS"]),
     (
         "store_f16",

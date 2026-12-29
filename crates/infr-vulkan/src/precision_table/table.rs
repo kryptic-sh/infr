@@ -12,13 +12,6 @@ pub(super) const fn int8_lanes(lanes: usize, term: Term) -> Int8Order {
     }
 }
 
-/// An f16-operand kernel over a weight of another format, decoded and staged to f16.
-const F16_STAGED: &[Precision] = &[Precision::Linear {
-    act: Act::F16,
-    weight: Weight::F16 { exact: false },
-    acc: Acc::F32,
-}];
-
 /// An f16-operand kernel over a weight of another format, decoded and staged to f16, reading
 /// either plain f16 or per-row power-of-two scaled f16 activations (`gemm.act_scale = row`).
 const F16_STAGED_SCALED: &[Precision] = &[
@@ -40,6 +33,21 @@ const F16_EXACT: &[Precision] = &[Precision::Linear {
     weight: Weight::F16 { exact: true },
     acc: Acc::F32,
 }];
+
+/// An f16-operand kernel over an f16 weight, reading either plain f16 or per-row power-of-two
+/// scaled f16 activations (`gemm.act_scale = row`).
+const F16_EXACT_SCALED: &[Precision] = &[
+    Precision::Linear {
+        act: Act::F16,
+        weight: Weight::F16 { exact: true },
+        acc: Acc::F32,
+    },
+    Precision::Linear {
+        act: Act::F16RowScaled,
+        weight: Weight::F16 { exact: true },
+        acc: Acc::F32,
+    },
+];
 
 /// A bf16 kernel over a bf16 weight.
 pub(super) const BF16_OPERAND: &[Precision] = &[Precision::Linear {
@@ -542,6 +550,18 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
+        stems: &[Stem::Exact("row_scale_f16")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: the maximum-only per-row f16 activation scale pass (docs/backlog/per-kernel-gemv-gemm-cases.md)",
+        ),
+    },
+    Row {
         stems: &[Stem::Prefix("store_kv_bf16")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
@@ -569,9 +589,11 @@ pub static TABLE: &[Row] = &[
         stems: &[
             Stem::Exact("native_gemm_f16"),
             Stem::Exact("native_gemm_f16_fa"),
+            Stem::Exact("native_gemm_f16_srow"),
+            Stem::Exact("native_gemm_f16_fa_srow"),
         ],
         unit: Some(ComputeUnit::Coopmat),
-        allowed: F16_EXACT,
+        allowed: F16_EXACT_SCALED,
         narrow: &[],
         router: false,
         orders: &[],
@@ -582,9 +604,11 @@ pub static TABLE: &[Row] = &[
         stems: &[
             Stem::Exact("native_gemm_warp_f16"),
             Stem::Exact("native_gemm_warp_f16_fa"),
+            Stem::Exact("native_gemm_warp_f16_srow"),
+            Stem::Exact("native_gemm_warp_f16_fa_srow"),
         ],
         unit: Some(ComputeUnit::Coopmat),
-        allowed: F16_EXACT,
+        allowed: F16_EXACT_SCALED,
         narrow: &[],
         router: false,
         orders: &[],
@@ -622,23 +646,23 @@ pub static TABLE: &[Row] = &[
             Stem::Prefix("native_gemm_warp_pq1_0_"),
             Stem::Prefix("native_gemm_warp_tq1_0_"),
             Stem::Prefix("native_gemm_warp_ptq1_0_"),
-            Stem::Exact("native_gemm_bf16"),
-            Stem::Exact("native_gemm_iq1m"),
-            Stem::Exact("native_gemm_iq1s"),
-            Stem::Exact("native_gemm_iq2s"),
-            Stem::Exact("native_gemm_iq2xs"),
-            Stem::Exact("native_gemm_iq2xxs"),
-            Stem::Exact("native_gemm_iq3s"),
-            Stem::Exact("native_gemm_iq3xxs"),
-            Stem::Exact("native_gemm_iq4nl"),
-            Stem::Exact("native_gemm_iq4xs"),
-            Stem::Exact("native_gemm_mxfp4"),
-            Stem::Exact("native_gemm_nvfp4"),
-            Stem::Exact("native_gemm_q2k"),
-            Stem::Exact("native_gemm_q3k"),
-            Stem::Exact("native_gemm_q4k"),
-            Stem::Exact("native_gemm_q5k"),
-            Stem::Exact("native_gemm_q6k"),
+            Stem::Prefix("native_gemm_bf16"),
+            Stem::Prefix("native_gemm_iq1m"),
+            Stem::Prefix("native_gemm_iq1s"),
+            Stem::Prefix("native_gemm_iq2s"),
+            Stem::Prefix("native_gemm_iq2xs"),
+            Stem::Prefix("native_gemm_iq2xxs"),
+            Stem::Prefix("native_gemm_iq3s"),
+            Stem::Prefix("native_gemm_iq3xxs"),
+            Stem::Prefix("native_gemm_iq4nl"),
+            Stem::Prefix("native_gemm_iq4xs"),
+            Stem::Prefix("native_gemm_mxfp4"),
+            Stem::Prefix("native_gemm_nvfp4"),
+            Stem::Prefix("native_gemm_q2k"),
+            Stem::Prefix("native_gemm_q3k"),
+            Stem::Prefix("native_gemm_q4k"),
+            Stem::Prefix("native_gemm_q5k"),
+            Stem::Prefix("native_gemm_q6k"),
         ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_STAGED_SCALED,
@@ -675,6 +699,8 @@ pub static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
+            Stem::Exact("native_gemm_q2_0_srow"),
+            Stem::Exact("native_gemm_pq2_0_srow"),
             Stem::Exact("native_gemm_warp_q2_0_ag_res"),
             Stem::Exact("native_gemm_warp_q2_0_ag_fa_res"),
             Stem::Exact("native_gemm_warp_q2_0_ag_srow"),
@@ -721,7 +747,7 @@ pub static TABLE: &[Row] = &[
     Row {
         stems: &[Stem::Prefix("native_gemm_warp_f16_sk")],
         unit: Some(ComputeUnit::Coopmat),
-        allowed: F16_EXACT,
+        allowed: F16_EXACT_SCALED,
         narrow: &[],
         router: false,
         orders: &[],
@@ -734,9 +760,13 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("native_gemm_warp_bf16_n128_fa"),
             Stem::Exact("native_gemm_warp_bf16_n128_fa_res"),
             Stem::Exact("native_gemm_warp_bf16_n128_res"),
+            Stem::Exact("native_gemm_warp_bf16_n128_srow"),
+            Stem::Exact("native_gemm_warp_bf16_n128_fa_srow"),
+            Stem::Exact("native_gemm_warp_bf16_n128_fa_res_srow"),
+            Stem::Exact("native_gemm_warp_bf16_n128_res_srow"),
         ],
         unit: Some(ComputeUnit::Coopmat),
-        allowed: F16_STAGED,
+        allowed: F16_STAGED_SCALED,
         narrow: &[],
         router: false,
         orders: &[],
@@ -759,6 +789,10 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("native_gemm_warp_bf16_fa"),
             Stem::Exact("native_gemm_warp_bf16_fa_res"),
             Stem::Exact("native_gemm_warp_bf16_res"),
+            Stem::Exact("native_gemm_warp_bf16_srow"),
+            Stem::Exact("native_gemm_warp_bf16_fa_srow"),
+            Stem::Exact("native_gemm_warp_bf16_fa_res_srow"),
+            Stem::Exact("native_gemm_warp_bf16_res_srow"),
         ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_STAGED_SCALED,

@@ -3,17 +3,26 @@
 // cache). `src_off` lets a ring-boundary-crossing KV write split into two dispatches whose second
 // half reads the source's tail (0 for every other caller).
 //
-// -DROW_SCALE (gemm.act_scale = row): one workgroup per row (256 threads = 8 wave32 subgroups,
-// matching quant_f8_row.comp). Finds the row's max magnitude; if amax <= 65504.0 or any element is
-// non-finite, writes srow[row] = 1.0 and casts float16_t(x) unchanged (bit-identical to plain
-// store_f16). Otherwise sets e = floor(log2(amax)) - 14 from the f32 exponent bits, writes
+// -DROW_SCALE (gemm.act_scale = row, pre-cast path): one workgroup per row (256 threads = 8 wave32
+// subgroups, matching quant_f8_row.comp). Finds the row's max magnitude; if amax <= 65504.0 or any
+// element is non-finite, writes srow[row] = 1.0 and casts float16_t(x) unchanged (bit-identical to
+// plain store_f16). Otherwise sets e = floor(log2(amax)) - 14 from the f32 exponent bits, writes
 // float16_t(x * 2^-e) and stores srow[row] = 2^e so the GEMM (or splitk_reduce) restores the
 // output row by multiplying by srow[row].
+//
+// -DMAX_ONLY (gemm.act_scale = row, staged path; stem `row_scale_f16`): runs only the row-max
+// reduction and writes srow[row] without writing an f16 activation buffer, for the cooperative-
+// matrix GEMMs that stage activations from f32 themselves.
+#if defined(ROW_SCALE) || defined(MAX_ONLY)
+#if defined(ROW_SCALE) && defined(MAX_ONLY)
+#error "ROW_SCALE and MAX_ONLY are mutually exclusive"
+#endif
+#if defined(SRC_F16) || defined(STRIDED) || defined(BIAS) || defined(USE_PARAMS) || defined(KV_BDA)
+#error "ROW_SCALE and MAX_ONLY are mutually exclusive with SRC_F16, STRIDED, BIAS, USE_PARAMS, and KV_BDA"
+#endif
+#ifdef ROW_SCALE
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
-#ifdef ROW_SCALE
-#if defined(SRC_F16) || defined(STRIDED) || defined(BIAS) || defined(USE_PARAMS) || defined(KV_BDA)
-#error "ROW_SCALE is mutually exclusive with SRC_F16, STRIDED, BIAS, USE_PARAMS, and KV_BDA"
 #endif
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
@@ -23,11 +32,17 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC { uint m; uint k; } pc;
 layout(binding = 0) readonly buffer SB { float src[]; };
+#ifdef MAX_ONLY
+layout(binding = 1) writeonly buffer SROW { float srow[]; };
+#else
 layout(binding = 1) writeonly buffer DB { float16_t dst[]; };
 layout(binding = 2) writeonly buffer SROW { float srow[]; };
+#endif
 
 shared float red[32]; // one subgroupMax partial per subgroup (covers wave8..wave64 for 256 threads)
+#ifndef MAX_ONLY
 shared float rowMaxSh;
+#endif
 
 void main() {
     uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -55,8 +70,22 @@ void main() {
         for (uint s = 1u; s < gl_NumSubgroups; s++) {
             rmax = max(rmax, red[s]);
         }
+#ifdef MAX_ONLY
+        uint abits = floatBitsToUint(rmax);
+        if (rmax <= 65504.0 || (abits & 0x7F800000u) == 0x7F800000u) {
+            srow[row] = 1.0;
+        } else {
+            // rmax > 65504.0 and finite: biased exponent is in [142, 254], so
+            // e = (exp_biased - 127) - 14 = exp_biased - 141 in [1, 113];
+            // 2^e has biased exponent 127 + e = exp_biased - 14 in [128, 240].
+            uint exp_biased = (abits >> 23u) & 0xFFu;
+            srow[row] = uintBitsToFloat((exp_biased - 14u) << 23u);
+        }
+#else
         rowMaxSh = rmax;
+#endif
     }
+#ifndef MAX_ONLY
     barrier();
 
     float amax = rowMaxSh;
@@ -83,8 +112,11 @@ void main() {
             srow[row] = scale;
         }
     }
+#endif
 }
 #else
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #if defined(SRC_F16) && (defined(STRIDED) || defined(BIAS))
 #error "SRC_F16 is mutually exclusive with STRIDED and BIAS"
 #endif

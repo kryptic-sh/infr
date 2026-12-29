@@ -392,9 +392,9 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Choice(crate::kernels::ActScale::NAMES),
         axis: Axis::None,
         doc: "per-row power-of-two activation scaling before f16 casts in the cooperative-matrix \
-              prefill GEMMs (pre-cast native_gemm_warp_*_ag path: store_f16_row + srow epilogue / \
-              splitk_reduce_srow); prevents overflow on activations past 65504 while leaving quiet \
-              rows (amax <= 65504) bit-identical",
+              prefill GEMMs (pre-cast store_f16_row and staged row_scale_f16 paths: srow epilogue \
+              / splitk_reduce_srow); prevents overflow on activations past 65504 while leaving \
+              quiet rows (amax <= 65504) bit-identical",
         rule: "off",
         default: |_, _| Value::Text(crate::kernels::ActScale::Off.name().to_string()),
         get: |t, _| Value::Text(t.gemm_act_scale.name().to_string()),

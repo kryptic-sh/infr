@@ -158,8 +158,8 @@ layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; } pc;
 #if defined(USE_RES) && defined(SPLIT_K)
 #error "USE_RES is built for the non-split-K coopmat GEMM only"
 #endif
-#if defined(ACT_SCALE) && defined(SPLIT_K)
-#error "ACT_SCALE is undone in splitk_reduce for SPLIT_K builds"
+#if defined(ACT_SCALE) && defined(SPLIT_K) && defined(A_GLOBAL) && !defined(A_DIRECT)
+#error "ACT_SCALE is undone in splitk_reduce for A_GLOBAL SPLIT_K builds"
 #endif
 #ifdef A_DIRECT
 // A read directly as f32 from the caller's activation buffer (no separate store_f16 pass):
@@ -187,16 +187,26 @@ layout(binding = 3) buffer CBuf { float c[]; };            // [Mpad, n], read ba
 #endif
 #elif defined(ACT_SCALE)
 layout(binding = 2) readonly buffer SROW { float srow[]; }; // [m] per-row activation scale
+#ifdef SPLIT_K
+layout(binding = 3) writeonly buffer CBuf { float c[]; };   // [splits, Mpad, n] partials
+#else
 layout(binding = 3) buffer CBuf { float c[]; };            // [Mpad, n], read back for the epilogue
+#endif
 #else
 layout(binding = 2) writeonly buffer CBuf { float c[]; };
 #endif
 
 #if !defined(A_GLOBAL) || defined(A_DIRECT)
 shared CMTYPE As[BM * SAK];
+#ifdef ACT_SCALE
+shared float inv_srow_sh[BM];
+#ifndef SPLIT_K
+shared float srow_sh[BM];
+#endif
+#endif
 #endif
 shared CMTYPE Bs[BN * SBK];
-#if defined(ACT_SCALE) && !defined(USE_RES)
+#if defined(ACT_SCALE) && !defined(USE_RES) && !defined(SPLIT_K)
 shared uint tile_any_scaled;
 #endif
 
@@ -230,6 +240,30 @@ void main() {
     uint warp_r = warp % WARPS_M;
     uint warp_c = warp / WARPS_M;
     uint li = gl_LocalInvocationIndex;
+#if (!defined(A_GLOBAL) || defined(A_DIRECT)) && defined(ACT_SCALE)
+#if !defined(USE_RES) && !defined(SPLIT_K)
+    if (li == 0u) {
+        tile_any_scaled = 0u;
+    }
+    barrier();
+#endif
+    if (li < BM) {
+        uint gr = wgRow + li;
+        float s = (gr < pc.m) ? srow[gr] : 1.0;
+#ifndef SPLIT_K
+        srow_sh[li] = s;
+#endif
+        // s is an exact power of two 2^e (biased exponent 127 + e in [127, 240]);
+        // 0x7F000000 - bits(s) gives exact 2^-e with no division or reciprocal rounding.
+        inv_srow_sh[li] = uintBitsToFloat(0x7F000000u - floatBitsToUint(s));
+#if !defined(USE_RES) && !defined(SPLIT_K)
+        if (s != 1.0) {
+            atomicOr(tile_any_scaled, 1u);
+        }
+#endif
+    }
+    barrier();
+#endif
 
     coopmat<float, gl_ScopeSubgroup, CM_M, CM_N, gl_MatrixUseAccumulator> acc[CMS_M][CMS_N];
     [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
@@ -248,7 +282,17 @@ void main() {
             uint r = idx / BK;
             uint cc = idx % BK;
             uint gr = wgRow + r;
+#ifdef ACT_SCALE
+            if (gr < pc.m) {
+                float v = a[gr * pc.k + k0 + cc];
+                float inv_s = inv_srow_sh[r];
+                As[r * SAK + cc] = CMTYPE((inv_s != 1.0) ? (v * inv_s) : v);
+            } else {
+                As[r * SAK + cc] = CMTYPE(0.0);
+            }
+#else
             As[r * SAK + cc] = (gr < pc.m) ? CMTYPE(a[gr * pc.k + k0 + cc]) : CMTYPE(0.0);
+#endif
         }
 #endif
         // one thread per (column, 32-elem k-block) per iteration — BN·(BK/32) decode slots per
@@ -335,16 +379,36 @@ void main() {
         uint gr = wgRow + r;
         uint off = gr * pc.n + (wgCol + col);
 #ifdef ACT_SCALE
+#if !defined(A_GLOBAL) || defined(A_DIRECT)
+        float s = srow_sh[r];
+#else
         float s = srow[gr];
+#endif
         c[off] = res[off] + ((s != 1.0) ? (c[off] * s) : c[off]);
 #else
         c[off] = res[off] + c[off];
 #endif
     }
-#elif defined(ACT_SCALE)
+#elif defined(ACT_SCALE) && !defined(SPLIT_K)
     // Undo per-row power-of-two activation scale only on rows that were actually scaled
     // (srow[gr] != 1.0). When every row in the tile is quiet (scale 1.0), skip the buffer
     // read-back entirely so outputs stay bit-identical to the unscaled build.
+#if !defined(A_GLOBAL) || defined(A_DIRECT)
+    if (tile_any_scaled != 0u) {
+        memoryBarrierBuffer();
+        barrier();
+        uint rows_left = pc.m > wgRow ? min(BM, pc.m - wgRow) : 0u;
+        for (uint idx = li; idx < rows_left * BN; idx += THREADS) {
+            uint r = idx / BN;
+            float s = srow_sh[r];
+            if (s != 1.0) {
+                uint col = idx % BN;
+                uint off = (wgRow + r) * pc.n + (wgCol + col);
+                c[off] = c[off] * s;
+            }
+        }
+    }
+#else
     memoryBarrierBuffer();
     if (li == 0u) {
         tile_any_scaled = 0u;
@@ -367,5 +431,6 @@ void main() {
             }
         }
     }
+#endif
 #endif
 }

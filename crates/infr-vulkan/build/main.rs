@@ -131,6 +131,25 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                 fa.push("-DFRESH_ACC".to_string());
                 out.push((family, (base.0.clone(), format!("{}_fa", base.1), fa)));
             }
+            // Row-scaled activation twin (`-DACT_SCALE`, suffix `_srow`) for the staged 64x64
+            // `native_gemm` and float-weight `native_gemm_f16` / `native_gemm_warp_f16` builds
+            // (including `_fa` twins): scales activations by `2^-e` in the staging loop and
+            // multiplies scaled output rows by `srow[row]` in the epilogue.
+            if matches!(
+                src_stem,
+                "native_gemm" | "native_gemm_f16" | "native_gemm_warp_f16"
+            ) {
+                let srow_twins: Vec<_> = out
+                    .iter()
+                    .filter(|(_, (_, _, defines))| !defines.iter().any(|d| d == "-DACT_SCALE"))
+                    .map(|(family, (src, dst, defines))| {
+                        let mut as_defines = defines.clone();
+                        as_defines.push("-DACT_SCALE".to_string());
+                        (*family, (src.clone(), format!("{dst}_srow"), as_defines))
+                    })
+                    .collect();
+                out.extend(srow_twins);
+            }
             // Residual-epilogue twin (`-DUSE_RES`) of every non-split-K `native_gemm_warp` build
             // that has none yet: both the base tile and its `_fa` twin (when present) get a `_res`
             // sibling, and `_cm8`/`_bf16cm` builds keep their resident-only handling. The fused
@@ -151,18 +170,20 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                     })
                     .collect();
                 out.extend(twins);
-                // Row-scaled activation epilogue twin (`-DACT_SCALE`, suffix `_srow`) of every
-                // non-split-K `A_GLOBAL` `native_gemm_warp` build (including `_fa` and `_res`
-                // twins): multiplies scaled output rows by `srow[row]` after `coopMatStore` (and
-                // before adding the residual in `_res`). Split-K undoes the scale in
-                // `splitk_reduce_srow` instead.
+                // Row-scaled activation twin (`-DACT_SCALE`, suffix `_srow`) of every
+                // `native_gemm_warp` build except opt-in `_direct`/`_cm8`/`_bf16cm` and pre-cast
+                // `A_GLOBAL` split-K (`*_sk_ag`, whose `store_f16_row` already scales A and whose
+                // `splitk_reduce_srow` undoes the scale). Covers both pre-cast `A_GLOBAL` epilogue
+                // scaling and staged A-scaling + epilogue (or staged `SPLIT_K` A-scaling).
                 let srow_twins: Vec<_> = out
                     .iter()
                     .filter_map(|(family, (src, dst, defines))| {
-                        if !defines.iter().any(|d| d == "-DA_GLOBAL")
-                            || defines
-                                .iter()
-                                .any(|d| d == "-DSPLIT_K" || d == "-DACT_SCALE")
+                        let has = |flag: &str| defines.iter().any(|d| d == flag);
+                        if has("-DACT_SCALE")
+                            || has("-DA_DIRECT")
+                            || has("-DCM_M=8")
+                            || has("-DBF16CM")
+                            || (has("-DA_GLOBAL") && has("-DSPLIT_K"))
                         {
                             return None;
                         }

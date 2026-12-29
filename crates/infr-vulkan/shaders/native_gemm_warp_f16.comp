@@ -37,13 +37,23 @@ const uint SBK = BK + 8u;     // Bs is [BN][BK]
 // scalar-base global_load) rather than a divergent-index 64-bit deref — see that file's header.
 layout(push_constant) uniform PC { uint m; uint n; uint k; uint arena_lo; uint arena_hi; } pc;
 layout(binding = 0) readonly buffer ABuf { float a[]; };       // [M, K] f32 activations
+#ifdef ACT_SCALE
+layout(binding = 2) readonly buffer SROW { float srow[]; };    // [M] per-row activation scale
+layout(binding = 3) buffer CBuf { float c[]; };                // [Mpad, N], read back for epilogue
+#else
 layout(binding = 2) writeonly buffer CBuf { float c[]; };
+#endif
 
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
 
 shared float16_t As[BM * SAK];
 shared float16_t Bs[BN * SBK];
+#ifdef ACT_SCALE
+shared float srow_sh[BM];
+shared float inv_srow_sh[BM];
+shared uint tile_any_scaled;
+#endif
 
 // f16 weight element g (global index into [N,K] = out*K + in)
 float wf(uint g) { return unpackHalf2x16(NW(g >> 1u))[g & 1u]; }
@@ -57,6 +67,22 @@ void main() {
     uint warp_r = warp % WARPS_M;
     uint warp_c = warp / WARPS_M;
     uint li = gl_LocalInvocationIndex;
+#ifdef ACT_SCALE
+    if (li == 0u) {
+        tile_any_scaled = 0u;
+    }
+    barrier();
+    if (li < BM) {
+        uint gr = wgRow + li;
+        float s = (gr < pc.m) ? srow[gr] : 1.0;
+        srow_sh[li] = s;
+        inv_srow_sh[li] = uintBitsToFloat(0x7F000000u - floatBitsToUint(s));
+        if (s != 1.0) {
+            atomicOr(tile_any_scaled, 1u);
+        }
+    }
+    barrier();
+#endif
 
     coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc[CMS_M][CMS_N];
     [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
@@ -70,7 +96,17 @@ void main() {
             uint r = idx / BK;
             uint cc = idx % BK;
             uint gr = wgRow + r;
+#ifdef ACT_SCALE
+            if (gr < pc.m) {
+                float v = a[gr * pc.k + k0 + cc];
+                float inv_s = inv_srow_sh[r];
+                As[r * SAK + cc] = float16_t((inv_s != 1.0) ? (v * inv_s) : v);
+            } else {
+                As[r * SAK + cc] = float16_t(0.0);
+            }
+#else
             As[r * SAK + cc] = (gr < pc.m) ? float16_t(a[gr * pc.k + k0 + cc]) : float16_t(0.0);
+#endif
         }
         for (uint idx = li; idx < BN * BK; idx += THREADS) {
             uint cc = idx / BK; // n
@@ -122,4 +158,20 @@ void main() {
             coopMatStore(acc[i][j], c, cr * pc.n + cc, pc.n, gl_CooperativeMatrixLayoutRowMajor);
         }
     }
+#ifdef ACT_SCALE
+    if (tile_any_scaled != 0u) {
+        memoryBarrierBuffer();
+        barrier();
+        uint rows_left = pc.m > wgRow ? min(BM, pc.m - wgRow) : 0u;
+        for (uint idx = li; idx < rows_left * BN; idx += THREADS) {
+            uint r = idx / BN;
+            float s = srow_sh[r];
+            if (s != 1.0) {
+                uint col = idx % BN;
+                uint off = (wgRow + r) * pc.n + (wgCol + col);
+                c[off] = c[off] * s;
+            }
+        }
+    }
+#endif
 }

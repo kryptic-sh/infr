@@ -69,10 +69,13 @@ pub(super) fn collect_linear(
                 op_idx,
                 infr_core::DType::F16,
                 0,
+                *x,
+                written_dst,
                 m,
                 in_f,
                 out_f,
                 env.tuning.exl3_prefill_coopmat,
+                memo_prev,
             );
         }
         return;
@@ -90,7 +93,21 @@ pub(super) fn collect_linear(
     }
 
     if matches!(dt, infr_core::DType::F16 | infr_core::DType::F32) {
-        collect_float_linear(b, env, graph, op_idx, dt, w_off, m, in_f, out_f, true);
+        collect_float_linear(
+            b,
+            env,
+            graph,
+            op_idx,
+            dt,
+            w_off,
+            *x,
+            written_dst,
+            m,
+            in_f,
+            out_f,
+            true,
+            memo_prev,
+        );
         return;
     }
 
@@ -122,10 +139,13 @@ fn collect_float_linear(
     op_idx: usize,
     dt: infr_core::DType,
     w_off: usize,
+    x: TensorId,
+    written_dst: TensorId,
     m: usize,
     in_f: usize,
     out_f: usize,
     coopmat: bool,
+    memo_prev: Option<ActiveMemo>,
 ) {
     let is_f16 = dt == infr_core::DType::F16;
     if is_f16 && w_off != 0 {
@@ -145,6 +165,17 @@ fn collect_float_linear(
     );
     let is_gemm = is_f16 && gemm_ok && route_caps.is_none() && env.caps.f16_coopmat();
     if is_gemm && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, env.vk) {
+        if env.tuning.gemm_act_scale.is_row() {
+            b.use_memo(
+                op_idx,
+                memo_prev,
+                (x, m, in_f, "lin_srow"),
+                &[("lin_srow", m * 4)],
+            );
+            if written_dst == x {
+                b.active_memo = None;
+            }
+        }
         let splits = split_k_plan_for(env.tuning, env.caps.compute_units, m, in_f, out_f);
         if splits > 1
             && in_f.is_multiple_of(64)
@@ -474,6 +505,16 @@ fn collect_coopmat_gemm(
                 &[("lin_a16", mpad * in_f * 2)],
             );
         }
+        if written_dst == x {
+            b.active_memo = None;
+        }
+    } else if !use_direct && env.tuning.gemm_act_scale.is_row() {
+        b.use_memo(
+            op_idx,
+            memo_prev,
+            (x, m, in_f, "lin_srow"),
+            &[("lin_srow", m * 4)],
+        );
         if written_dst == x {
             b.active_memo = None;
         }

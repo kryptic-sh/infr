@@ -260,15 +260,19 @@ const ACCESSORS: &[Accessor] = &[
     // `-DSTREAMED` twin SPIR-V of `native_gemm_f16` (the coopmat f16 projection GEMM, weight read
     // through a typed 64-bit buffer_reference — see the shader's STREAMED doc). Parity-test entry.
     profiled("native_gemm_f16"),
+    profiled("native_gemm_f16_srow"),
     // `-DSTREAMED` twin SPIR-V of `native_gemm_warp_f16` (same STREAMED convention as
     // `native_gemm_f16`). Parity-test entry.
     profiled("native_gemm_warp_f16"),
+    profiled("native_gemm_warp_f16_srow"),
     // The `gemm.coopmat_fresh_acc` twin of `native_gemm_f16` (`-DFRESH_ACC`: each k-tile
     // accumulates from zero and is added into the running accumulators in f32).
     profiled("native_gemm_f16_fa"),
+    profiled("native_gemm_f16_fa_srow"),
     // The `gemm.coopmat_fresh_acc` twin of `native_gemm_warp_f16`, as [`native_gemm_f16_fa_spv`] is
     // of `native_gemm_f16`.
     profiled("native_gemm_warp_f16_fa"),
+    profiled("native_gemm_warp_f16_fa_srow"),
     // SPIR-V for the subgroup-reduction flash-decoding pass-1 (split-K) kernel. Used by the recorder.
     profiled("attn_partial"),
     // Rows-batched split pass 1 (K/V streamed once per 4-row group; chunk <= 256).
@@ -780,6 +784,7 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the f32→f16 cast-store into an f16 cache.
     profiled("store_f16"),
     profiled("store_f16_row"),
+    profiled("row_scale_f16"),
     // SPIR-V for RoPE (ggml NORM, interleaved pairs).
     profiled("rope"),
     // SPIR-V for RoPE with YaRN freq_factors (`rope.comp`'s -DFREQ_FACTORS build): the rotation

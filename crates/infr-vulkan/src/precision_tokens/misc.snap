@@ -63,6 +63,7 @@ ple_gate
 relu2_mul
 relu2_mul_fused
 relu_squared
+row_scale_f16
 scale
 shortconv
 shortconv_par

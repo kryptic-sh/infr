@@ -492,6 +492,37 @@ fn mmq_q4k_gemm(
     Ok(())
 }
 
+/// Compute or reuse the per-row power-of-two f16 activation scale buffer (`lin_srow`) for
+/// `x` (`xb`) via `row_scale_f16` (`store_f16.comp -DMAX_ONLY`), memoized in `mmv_memo` so
+/// consecutive staged cooperative-matrix Linears sharing `x` dispatch the reduction once.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "backend, recorder, activation identity/buffers, destination, pool, and memo"
+)]
+pub(super) fn row_scale_f16_memo(
+    be_: &VulkanBackend,
+    rec: &Recorder<'_>,
+    x: TensorId,
+    xb: &dyn Buffer,
+    dst: TensorId,
+    y: &dyn Buffer,
+    m: usize,
+    in_f: usize,
+    pool: &mut ScratchPool,
+    memo_prev: Option<MmvMemo>,
+    mmv_memo: &mut Option<MmvMemo>,
+) -> Result<ScratchKey> {
+    let sk = pooled(pool, be_, "lin_srow", m * 4)?;
+    let memo_cur = MmvMemo::srow(x, m, in_f, sk);
+    if !MmvMemo::can_reuse(memo_prev, memo_cur) {
+        rec.row_scale_f16(xb, pool[&sk].as_ref(), m, in_f);
+    }
+    if dst != x && !buffers_overlap(xb, y) {
+        *mmv_memo = Some(memo_cur);
+    }
+    Ok(sk)
+}
+
 /// The coopmat-warp prefill GEMM tile selection of `quant_linear`'s coopmat tier: the A_GLOBAL
 /// f16-A cast, the narrow-n split-K (`split_k_plan`), or the direct tile — reading the weight by
 /// address (the resident weight's BDA, or the streamed pool-arena base). Callers pass the padded
@@ -567,6 +598,13 @@ fn native_warp_gemm(
     } else {
         None
     };
+    let staged_srow = if !use_ag && !use_direct && act_scale_row {
+        Some(row_scale_f16_memo(
+            be_, rec, *x, xb, *dst, y, m, in_f, pool, memo_prev, mmv_memo,
+        )?)
+    } else {
+        None
+    };
     let splits = be_.split_k_splits(m, in_f, out_f);
     // The split-K tile the recorder takes for this A: the f16 one, else the f32 one.
     let split_tile = match a16 {
@@ -580,7 +618,7 @@ fn native_warp_gemm(
             Some((k16, _)) => pool[k16].as_ref(),
             None => xb,
         };
-        let srow = a16.and_then(|(_, sk)| sk);
+        let srow = a16.and_then(|(_, sk)| sk).or(staged_srow);
         if let Some(sk) = srow {
             rec.matmul_native_splitk_scaled(
                 dt,
@@ -665,11 +703,38 @@ fn native_warp_gemm(
             }
         }
     } else {
-        match residual {
-            Some(r) => {
+        match (residual, staged_srow) {
+            (Some(r), Some(sk)) => {
+                rec.matmul_native_off_res_scaled(
+                    dt,
+                    xb,
+                    pool[&sk].as_ref(),
+                    w_addr,
+                    w_off,
+                    out,
+                    r,
+                    m,
+                    in_f,
+                    out_f,
+                );
+            }
+            (Some(r), None) => {
                 rec.matmul_native_off_res(dt, xb, w_addr, w_off, out, r, m, in_f, out_f);
             }
-            None => rec.matmul_native_off(dt, xb, w_addr, w_off, out, m, in_f, out_f),
+            (None, Some(sk)) => {
+                rec.matmul_native_off_scaled(
+                    dt,
+                    xb,
+                    pool[&sk].as_ref(),
+                    w_addr,
+                    w_off,
+                    out,
+                    m,
+                    in_f,
+                    out_f,
+                );
+            }
+            (None, None) => rec.matmul_native_off(dt, xb, w_addr, w_off, out, m, in_f, out_f),
         }
     }
     Ok(())

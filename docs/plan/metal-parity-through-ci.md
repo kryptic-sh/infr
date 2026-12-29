@@ -5,11 +5,13 @@ parity, segmented benchmarks, and Metal op-fusion parity; extended 2026-12-30
 with full MoE device-path coverage in S14 and S19–S21). Part 1 (CI parity):
 approved 2026-12-13; S0, S1, S4 (code), S10 (`MAX_HD = 512`), S11 (MoE gating
 code), S12 (`Op::MoeSharedExpertAdd`), S14 (full MoE device-path expansion +
-`gpt-oss` biases code), S16 (`RmsNormAdd` in tape), and S18 (`GatherI32` +
-compressed `Attention` code) landed in `crates/infr-metal` (awaiting real Apple
-Silicon / macOS CI verification). Parts 2 (op fusions) and 3 (Apple Silicon
-kernel speed & segmented benchmarks): not started (Part 3 bench-runner prep is
-CI-verifiable; kernel speed slices wait on real Apple Silicon hardware).
+`gpt-oss` biases code), S16 (`RmsNormAdd` in tape), S18 (`GatherI32` +
+compressed `Attention` code), S19 (`half`-cast prefill GEMM row-scale overflow
+protection code), and S20 (`embed_gather` 7 grid-table IQ + expanded `_mrv`
+multi-row GEMV code) landed in `crates/infr-metal` (awaiting real Apple Silicon
+/ macOS CI verification). Parts 2 (op fusions) and 3 (Apple Silicon kernel speed
+& segmented benchmarks): not started (Part 3 bench-runner prep is CI-verifiable;
+kernel speed slices wait on real Apple Silicon hardware).
 
 Source: a read-only survey of the Metal backend against Vulkan, read from the
 code at 23a7096c, plus CI run 49049926541 (job `test-macos`). Every code claim
@@ -362,21 +364,27 @@ makes a command buffer fail.
   replay for `comp` / `sinks` remain refused, and macOS CI parity remains open
   (`attention_canvas32_*` kernels are SHORT on the runner, needing 1024 vs cap
   704).
-- **S19 — Large-activation overflow protection (`half`-cast prefill GEMMs).**
-  Metal's decode/GEMV and row-tiled paths read `f32` activations and
-  `CMM_F16_KERNEL`/`CMM_BF16_KERNEL`/`CMM_F32_KERNEL` stage `float`, leaving
-  overflow past 65504 in the four `half`-cast prefill GEMMs (`MOE_CMM_KERNEL`,
-  `CMM_KERNEL`, `CMMKS_KERNEL`, `HGEMM_KERNEL`). Add row-scaled or overflow-safe
-  handling across all four paths plus Metal twins of the large-activation parity
-  tests, cross-linking
+- **S19 — Large-activation overflow protection (`half`-cast prefill GEMMs; code
+  done, awaiting Apple Silicon CI).** Added power-of-two per-row activation
+  scaling (`row_scale_f16` and `cast_f32_f16_srow` in `shaders/linear.metal`)
+  across all four `half`-cast prefill GEMM paths (`MOE_CMM_KERNEL`,
+  `CMM_KERNEL`, `CMMKS_KERNEL` + `cmm_ks_reduce`, and `HGEMM_KERNEL`), keeping
+  normal-range rows (`<= 65504.0`) bit-identical and avoiding `half` overflow
+  past `65504.0`, plus Metal parity tests in
+  `crates/infr-metal/tests/parity/{linear,moe}.rs`, cross-linking
   [`gpu-large-activation-overflow`](../backlog/gpu-large-activation-overflow.md).
-- **S20 — Multi-row GEMV (`_mrv`, `m = 2..=8`) and `embed_gather` IQ parity.**
-  Expand Metal's token-parallel multi-row GEMV (`_mrv`, `m = 2..=8`) beyond
-  `Q4K`/`Q6K` (`linear_q4k_mrv`, `linear_q6k_mrv`) across the remaining
-  quantized and float formats, and add `embed_gather` kernels
-  (`shaders/embed_gather.metal`, `exec/embed_kernels.rs`) for the 7 grid-table
-  IQ formats (`Iq1S`, `Iq1M`, `Iq2Xxs`, `Iq2Xs`, `Iq2S`, `Iq3Xxs`, `Iq3S`),
-  verified with route assertions and CPU parity on macOS CI.
+  Remaining: Apple Silicon CI verification.
+- **S20 — Multi-row GEMV (`_mrv`, `m = 2..=8`) and `embed_gather` IQ parity
+  (code done, awaiting Apple Silicon CI).** Expanded Metal's token-parallel
+  multi-row GEMV (`_mrv`, `m = 2..=8`) via single-body MSL macros
+  (`MRV_BODY_KERNEL`, `MRV_DEC16_KERNEL`, `MRV_FLOAT_KERNEL` in
+  `shaders/linear.metal`) and wired them in `exec/linear.rs` across `Q4_0`,
+  `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q5_K`, `Q3_K`, `Q2_K`, `IQ4_NL`, `IQ4_XS`,
+  `MXFP4`, `NVFP4`, `F16`, `BF16`, and `F32` (alongside `Q4K`/`Q6K`), and added
+  route-asserted CPU parity tests for both the expanded `_mrv` suite and all 7
+  grid-table IQ `embed_gather` kernels (`Iq1S`, `Iq1M`, `Iq2Xxs`, `Iq2Xs`,
+  `Iq2S`, `Iq3Xxs`, `Iq3S` in `shaders/embed_gather.metal` and
+  `exec/embed_kernels.rs`). Remaining: Apple Silicon CI verification.
 - **S21 — Metal `_dyn` decode-replay coverage.** Close the remaining `_dyn`
   decode-replay exclusions in `crates/infr-metal/src/exec/replay.rs` and
   `policy.rs`: `Q4_1`/`Q5_0`/`Q5_1`/`Bf16`/`F32` KV writes, `Penalties`,

@@ -1,7 +1,8 @@
 use super::attention_mla::{MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK};
 use super::kv_write::check_kv_write;
 use super::linear::{
-    MRV_BAND, counter_linear_label, prefer_iq4nl_rt, prefer_q5k_rt, qui_linear_kerns,
+    MRV_BAND, counter_linear_label, float_mrv_kern, prefer_iq4nl_rt, prefer_q5k_rt, quant_mrv_kern,
+    qui_linear_kerns,
 };
 use super::norm_rope::{SoftmaxTier, prefer_rmsnorm_vec4, softmax_tier};
 use super::recurrent::{
@@ -1293,4 +1294,55 @@ fn a_gated_field_metal_lacks_is_refused_at_compile() {
         panic!("Metal compiled router_b");
     };
     assert!(e.to_string().contains("router_b"), "{e}");
+}
+
+#[test]
+fn mrv_registry_covers_quant_and_float_formats() {
+    for (base, expect_kern, expect_rpg) in [
+        ("linear_q4k", "linear_q4k_mrv", 2usize),
+        ("linear_q6k", "linear_q6k_mrv", 2),
+        ("linear_q8_0", "linear_q8_0_mrv", 4),
+        ("linear_q4_0", "linear_q4_0_mrv", 4),
+        ("linear_q4_1", "linear_q4_1_mrv", 4),
+        ("linear_q5_0", "linear_q5_0_mrv", 4),
+        ("linear_q5_1", "linear_q5_1_mrv", 4),
+        ("linear_iq4nl", "linear_iq4nl_mrv", 4),
+        ("linear_q5k", "linear_q5k_mrv", 1),
+        ("linear_q3k", "linear_q3k_mrv", 1),
+        ("linear_q2k", "linear_q2k_mrv", 1),
+        ("linear_iq4xs", "linear_iq4xs_mrv", 1),
+        ("linear_mxfp4", "linear_mxfp4_mrv", 1),
+        ("linear_nvfp4", "linear_nvfp4_mrv", 1),
+    ] {
+        assert_eq!(
+            quant_mrv_kern(base),
+            Some((expect_kern, expect_rpg)),
+            "quant_mrv_kern({base})"
+        );
+    }
+    assert_eq!(float_mrv_kern(DType::F16), Some("linear_f16_mrv"));
+    assert_eq!(float_mrv_kern(DType::Bf16), Some("linear_bf16_mrv"));
+    assert_eq!(float_mrv_kern(DType::F32), Some("linear_f32_mrv"));
+    assert_eq!(float_mrv_kern(DType::Q4K), None);
+}
+
+#[test]
+fn half_cast_gemms_bind_row_scale_in_msl() {
+    let linear = include_str!("../../shaders/linear.metal");
+    let moe = include_str!("../../shaders/moe.metal");
+    assert!(contains_tokens(linear, "kernel void row_scale_f16"));
+    assert!(contains_tokens(linear, "kernel void cast_f32_f16_srow"));
+    assert!(contains_tokens(
+        linear,
+        "device const float* srow [[buffer(5)]]"
+    ));
+    assert!(contains_tokens(
+        moe,
+        "device const float* srow [[buffer(8)]]"
+    ));
+    assert!(contains_tokens(
+        moe,
+        "device const float* srow [[buffer(5)]]"
+    ));
+    assert!(contains_tokens(moe, "dst[gid] = s * srow[gid / p.out_f];"));
 }

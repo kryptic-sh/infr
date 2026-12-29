@@ -18,13 +18,14 @@ use super::*;
 // Tolerance 2.5e-3 (not the shallow tests' 1e-3): the reference mirrors the f16 OPERAND
 // rounding but computes f32 products, while the MMA rounds per-product at ~2^-11 relative —
 // accumulated over k=2048..4096 dots that's ~1.5e-3 worst case (observed 1.4e-3 on Q6K),
-// deep-k accumulation, not a kernel defect. The shallow k=256 GEMM tests keep 1e-3.
+// deep-k accumulation, not a kernel defect. The shallow k=256 GEMM tests keep 1e-3. Formats with
+// an `_mrv` multi-row GEMV (`m in 2..=8`) use `m in 9..=15` here so they still exercise `cmm_ks`.
 
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_q8_0_splitk_verify_shape_matches_dequant_reference() {
-    // m=3: a k=2 verify round's [t_next, cand..] rows. nto=4, ntm=1 → ks_split = 8.
-    let (m, in_f, out_f) = (3usize, 2048usize, 256usize);
+    // m=9 skips the 2..=8 multi-row GEMV route and lands on cmm_ks (m < 16, deep k).
+    let (m, in_f, out_f) = (9usize, 2048usize, 256usize);
     let wf = rand_f32(out_f * in_f, 41);
     check_quant_linear_parity_impl(
         DType::Q8_0,
@@ -40,8 +41,8 @@ fn linear_q8_0_splitk_verify_shape_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_q5_0_splitk_verify_shape_matches_dequant_reference() {
-    // m=5: a k=4 verify round. Deep-k Q5_0 (gemma's gate/up class) through cmm_ks.
-    let (m, in_f, out_f) = (5usize, 2048usize, 256usize);
+    // m=10 skips the 2..=8 multi-row GEMV route and lands on cmm_ks (m < 16, deep k).
+    let (m, in_f, out_f) = (10usize, 2048usize, 256usize);
     check_quant_linear_parity_impl(
         DType::Q5_0,
         synth_q5_0(out_f * in_f, 42),

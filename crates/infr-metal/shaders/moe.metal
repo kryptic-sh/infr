@@ -200,7 +200,8 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
                  device const uint*   ids   [[buffer(5)]],                                       \
                  device const uint*   tpe   [[buffer(6)]],                                       \
                  device const uint*   tbl   [[buffer(7)]],                                       \
-                 constant MoeCmmParams& p   [[buffer(8)]],                                       \
+                 device const float*  srow  [[buffer(8)]],                                       \
+                 constant MoeCmmParams& p   [[buffer(9)]],                                       \
                  uint gid  [[thread_position_in_grid]],                                          \
                  uint lane [[thread_index_in_simdgroup]],                                        \
                  uint sgid [[simdgroup_index_in_threadgroup]]) {                                 \
@@ -226,6 +227,7 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
     uint lr1c = min(lr1, nr1 - 1u);                                                               \
     uint tident = ids[e * p.cap + tt0 + lr1c];                                                    \
     uint xrow = DIVROW ? (p.row0 + tident / p.n_used) : tident;                                   \
+    float my_inv_s = f16_inv_scale_from_scale(srow[xrow]);                                        \
     /* Preserve the full-band sequence; partial final tiles skip dead 8-row matrix fragments. */ \
     uint row_base = 16u * (sgid >> 1);                                                            \
                                                                                                   \
@@ -257,8 +259,8 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
             uint ib = 4u * (tid & 3u) + (lr1 >> 3);                                               \
             uint ly = lr1 & 7u;                                                                   \
             threadgroup half4* sb4 = (threadgroup half4*)(sb + 64u * ib + 8u * ly);               \
-            sb4[0] = half4(yv0);                                                                  \
-            sb4[1] = half4(yv1);                                                                  \
+            sb4[0] = half4(yv0 * my_inv_s);                                                       \
+            sb4[1] = half4(yv1 * my_inv_s);                                                       \
         }                                                                                         \
         threadgroup_barrier(mem_flags::mem_threadgroup);                                          \
         threadgroup const half* lsma = sa + 4u * 64u * (sgid & 1u);                               \
@@ -294,13 +296,15 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
     if (sgid == 0u) {                                                                             \
         for (uint j = lane; j < nr1; j += 32u) {                                                  \
             uint t = ids[e * p.cap + tt0 + j];                                                    \
+            uint xrow_j = DIVROW ? (p.row0 + t / p.n_used) : t;                                   \
             float w = WSCALE                                                                      \
                 ? as_type<float>(tbl[(ulong)(p.row0 + t / p.n_used) * (2u * p.n_used)             \
                                      + p.n_used + t % p.n_used])                                  \
                 : 1.0f;                                                                           \
+            float sc = w * srow[xrow_j];                                                          \
             device float* d2 = dst + (ulong)t * p.out_f + ro;                                     \
             threadgroup const float* c2 = shraw + j * 64u;                                        \
-            for (uint i = 0; i < 64u; i++) d2[i] = c2[i] * w;                                     \
+            for (uint i = 0; i < 64u; i++) d2[i] = c2[i] * sc;                                    \
         }                                                                                         \
     }                                                                                             \
 }
@@ -614,7 +618,8 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
                  device const uchar*  scm   [[buffer(2)]],                                       \
                  device const uchar*  dd    [[buffer(3)]],                                       \
                  device float*        dst   [[buffer(4)]],                                       \
-                 constant QLinParams& p     [[buffer(5)]],                                       \
+                 device const float*  srow  [[buffer(5)]],                                       \
+                 constant QLinParams& p     [[buffer(6)]],                                       \
                  uint gid  [[thread_position_in_grid]],                                          \
                  uint lane [[thread_index_in_simdgroup]],                                        \
                  uint sgid [[simdgroup_index_in_threadgroup]]) {                                 \
@@ -638,6 +643,7 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
     uint lr1 = tid >> 2;                 /* token row 0..31 */                                    \
     uint iyk = (tid & 3u) * 8u;          /* k offset within the 32-K step */                      \
     uint lr1c = min(lr1, nr1 - 1u);      /* clamp token loads to the matrix edge */               \
+    float my_inv_s = (sizeof(XTYPE) == 2u) ? f16_inv_scale_from_scale(srow[rt + lr1c]) : 1.0f;    \
                                                                                                   \
     WMAT ma[4];                                                                                   \
     XMAT mb[2];                                                                                   \
@@ -669,8 +675,8 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
             uint ib = 4u * (tid & 3u) + (lr1 >> 3);                                               \
             uint ly = lr1 & 7u;                                                                   \
             threadgroup XVEC* sb4 = (threadgroup XVEC*)(sb + 64u * ib + 8u * ly);                 \
-            sb4[0] = XVEC(yv0);                                                                   \
-            sb4[1] = XVEC(yv1);                                                                   \
+            sb4[0] = XVEC(yv0 * my_inv_s);                                                        \
+            sb4[1] = XVEC(yv1 * my_inv_s);                                                        \
         }                                                                                         \
         threadgroup_barrier(mem_flags::mem_threadgroup);                                          \
         threadgroup const WTYPE* lsma = sa + 4u * 64u * (sgid & 1u);                              \
@@ -689,22 +695,29 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
     }                                                                                             \
     threadgroup_barrier(mem_flags::mem_threadgroup);                                              \
                                                                                                   \
-    if (rt + 32u <= p.m) {                                                                        \
+    bool any_scaled = false;                                                                      \
+    if (sizeof(XTYPE) == 2u) {                                                                    \
+        for (uint j = 0; j < nr1; j++) {                                                          \
+            if (srow[rt + j] != 1.0f) { any_scaled = true; break; }                               \
+        }                                                                                         \
+    }                                                                                             \
+    if (rt + 32u <= p.m && !any_scaled) {                                                         \
         device float* C = dst + (ro + 32u * (sgid & 1u)) +                                        \
                           (ulong)(rt + 16u * (sgid >> 1)) * p.out_f;                              \
         CMM_UNROLL(uint i = 0; i < 8u; i++)                                                       \
             simdgroup_store(mc[i], C + 8u * (i & 3u) + 8u * p.out_f * (i >> 2), p.out_f);         \
     } else {                                                                                      \
-        /* partial token tile: stage through threadgroup memory, row-guard the copy-out */        \
+        /* partial or row-scaled token tile: stage through threadgroup memory, row-guard copy */  \
         threadgroup float* tc = shraw + 32u * (sgid & 1u) + (16u * (sgid >> 1)) * 64u;            \
         CMM_UNROLL(uint i = 0; i < 8u; i++)                                                       \
             simdgroup_store(mc[i], tc + 8u * (i & 3u) + 8u * 64u * (i >> 2), 64u);                \
         threadgroup_barrier(mem_flags::mem_threadgroup);                                          \
         if (sgid == 0u) {                                                                         \
             for (uint j = lane; j < nr1; j += 32u) {                                              \
+                float rs = (sizeof(XTYPE) == 2u) ? srow[rt + j] : 1.0f;                           \
                 device float* d2 = dst + ro + (ulong)(rt + j) * p.out_f;                          \
                 threadgroup const float* c2 = shraw + j * 64u;                                    \
-                for (uint i = 0; i < 64u; i++) d2[i] = c2[i];                                     \
+                for (uint i = 0; i < 64u; i++) d2[i] = c2[i] * rs;                                \
             }                                                                                     \
         }                                                                                         \
     }                                                                                             \
@@ -732,7 +745,8 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
                  device const uchar*  scm   [[buffer(2)]],                                       \
                  device const uchar*  dd    [[buffer(3)]],                                       \
                  device float*        dst   [[buffer(4)]],                                       \
-                 constant QLinKsParams& p   [[buffer(5)]],                                       \
+                 device const float*  srow  [[buffer(5)]],                                       \
+                 constant QLinKsParams& p   [[buffer(6)]],                                       \
                  uint gid  [[thread_position_in_grid]],                                          \
                  uint lane [[thread_index_in_simdgroup]],                                        \
                  uint sgid [[simdgroup_index_in_threadgroup]]) {                                 \
@@ -759,6 +773,7 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
     uint lr1 = tid >> 2;                 /* token row 0..31 */                                    \
     uint iyk = (tid & 3u) * 8u;          /* k offset within the 32-K step */                      \
     uint lr1c = min(lr1, nr1 - 1u);      /* clamp token loads to the matrix edge */               \
+    float my_inv_s = f16_inv_scale_from_scale(srow[rt + lr1c]);                                   \
                                                                                                   \
     simdgroup_half8x8 ma[4];                                                                      \
     simdgroup_half8x8 mb[2];                                                                      \
@@ -792,8 +807,8 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
             uint ib = 4u * (tid & 3u) + (lr1 >> 3);                                               \
             uint ly = lr1 & 7u;                                                                   \
             threadgroup half4* sb4 = (threadgroup half4*)(sb + 64u * ib + 8u * ly);               \
-            sb4[0] = half4(yv0);                                                                  \
-            sb4[1] = half4(yv1);                                                                  \
+            sb4[0] = half4(yv0 * my_inv_s);                                                       \
+            sb4[1] = half4(yv1 * my_inv_s);                                                       \
         }                                                                                         \
         threadgroup_barrier(mem_flags::mem_threadgroup);                                          \
         threadgroup const half* lsma = sa + 4u * 64u * (sgid & 1u);                               \
@@ -834,15 +849,16 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
 }
 
 
-struct KsReduceParams { uint n; uint ksplit; };
+struct KsReduceParams { uint n; uint ksplit; uint out_f; };
 kernel void cmm_ks_reduce(device const float* parts [[buffer(0)]],
                           device float*       dst   [[buffer(1)]],
-                          constant KsReduceParams& p [[buffer(2)]],
+                          device const float* srow  [[buffer(2)]],
+                          constant KsReduceParams& p [[buffer(3)]],
                           uint gid [[thread_position_in_grid]]) {
     if (gid >= p.n) return;
     float s = 0.0f;
     for (uint i = 0; i < p.ksplit; i++) s += parts[(ulong)i * p.n + gid];
-    dst[gid] = s;
+    dst[gid] = s * srow[gid / p.out_f];
 }
 
 CMMKS_KERNEL(linear_quik4_cmm_ks, DEC16_K4)

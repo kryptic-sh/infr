@@ -110,6 +110,7 @@ struct MoeStages {
     ydown: Arc<MtlBuffer>,
     ids: Arc<MtlBuffer>,
     tpe: Arc<MtlBuffer>,
+    srow_x: Option<Arc<MtlBuffer>>,
     act_code: u32,
     gdt: DType,
     udt: DType,
@@ -360,6 +361,11 @@ impl MetalBackend {
             );
         let ids = self.scratch_buf(n_expert * cap, 6)?;
         let tpe = self.scratch_buf(n_expert, 7)?;
+        let srow_x = if grouped {
+            Some(self.row_scale_f16(r, bx.as_ref(), rows, ne, 27)?)
+        } else {
+            None
+        };
         let stages = MoeStages {
             cap,
             bx,
@@ -379,6 +385,7 @@ impl MetalBackend {
             ydown,
             ids,
             tpe,
+            srow_x,
             act_code,
             gdt,
             udt,
@@ -522,6 +529,7 @@ impl MetalBackend {
             ref ydown,
             ref ids,
             ref tpe,
+            ref srow_x,
             cap,
             act_code,
             gdt,
@@ -562,6 +570,7 @@ impl MetalBackend {
                     xb: &MtlBuffer,
                     codes: &MtlBuffer,
                     db: &MtlBuffer,
+                    srow: &MtlBuffer,
                     in_f: usize,
                     out_f: usize|
          -> Result<()> {
@@ -578,6 +587,7 @@ impl MetalBackend {
                     ids.as_ref(),
                     tpe.as_ref(),
                     tbl.as_ref(),
+                    srow,
                 ],
                 &idpack(in_f, out_f),
                 n_expert * ntt * (out_f / 64) * CMM_ID_THREADS,
@@ -585,6 +595,9 @@ impl MetalBackend {
             );
             Ok(())
         };
+        let srow_x = srow_x
+            .as_ref()
+            .expect("grouped MoE computes srow_x before chunk loop");
         gemm(
             self,
             r,
@@ -592,6 +605,7 @@ impl MetalBackend {
             bx.as_ref(),
             gbuf.as_ref().expect("grouped MoE requires gate_exps"),
             gate_t.as_ref(),
+            srow_x.as_ref(),
             ne,
             nffx,
         )?;
@@ -602,6 +616,7 @@ impl MetalBackend {
             bx.as_ref(),
             ubuf.as_ref().expect("grouped MoE requires up_exps"),
             up_t.as_ref(),
+            srow_x.as_ref(),
             ne,
             nffx,
         )?;
@@ -626,6 +641,7 @@ impl MetalBackend {
             &p,
             cr * n_used * nffx,
         );
+        let srow_act = self.row_scale_f16(r, act_t.as_ref(), cr * n_used, nffx, 28)?;
         gemm(
             self,
             r,
@@ -633,6 +649,7 @@ impl MetalBackend {
             act_t.as_ref(),
             dbuf,
             ydown.as_ref(),
+            srow_act.as_ref(),
             nffx,
             ne,
         )?;

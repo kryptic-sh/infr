@@ -1493,3 +1493,255 @@ fn linear_q6k_gemm_matches_dequant_reference() {
         true,
     );
 }
+
+/// Helper for large-activation (`> 65504.0`) half-cast prefill GEMM parity tests.
+/// Mixes normal-range rows with loud rows (`~1e5`, past f16 max `65504.0`) so both scaled and
+/// unscaled rows are exercised in the same dispatch, and verifies every output is finite and
+/// matches the f32 reference within `tol` relative error.
+fn check_large_activation_gemm_parity(
+    dtype: DType,
+    wbytes: Vec<u8>,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    tol: f32,
+    expect_kerns: &[&str],
+) {
+    use infr_gguf::dequant::dequant_block;
+    let mut xs = rand_f32(m * in_f, 240);
+    // Scale odd rows (and row 0) past half::f16::MAX (65504.0) while leaving other rows normal.
+    for r in 0..m {
+        if r == 0 || r % 2 == 1 {
+            for c in 0..in_f {
+                xs[r * in_f + c] *= 1.0e5;
+            }
+        }
+    }
+    let wref = dequant_block(dtype, &wbytes).unwrap();
+    let reference = ref_linear(&xs, &wref, m, in_f, out_f);
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![out_f, in_f], dtype));
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let bound = vec![(x, f32_bytes(&xs)), (w, wbytes)];
+    let be = MetalBackend::new().expect("metal backend");
+    let mtl = run(&be, &g, &bound, dst, m * out_f);
+    let names = be.dispatched_kernel_names();
+    for &k in expect_kerns {
+        assert!(
+            names.contains(&k),
+            "expected Metal kernel `{k}` to dispatch; saw {names:?}"
+        );
+    }
+    for (i, (&r, &mm)) in reference.iter().zip(mtl.iter()).enumerate() {
+        assert!(
+            mm.is_finite(),
+            "{dtype:?} elem {i}: non-finite metal={mm} (ref={r})"
+        );
+        let err = (r - mm).abs() / r.abs().max(1.0);
+        assert!(
+            err <= tol,
+            "{dtype:?} elem {i}: ref={r} metal={mm} err={err} > {tol}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_large_activations_cmm_parity() {
+    // m=40 covers one full 32-row tile plus an 8-row partial tile on `linear_q4k_cmm`.
+    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+    check_large_activation_gemm_parity(
+        DType::Q4K,
+        synth_q4k(out_f * in_f, 241),
+        m,
+        in_f,
+        out_f,
+        2.5e-3,
+        &["row_scale_f16", "linear_q4k_cmm"],
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_large_activations_cmm_ks_parity() {
+    // m=12 with deep k=2048 and out_f=256 engages split-K `linear_q4k_cmm_ks` + `cmm_ks_reduce`.
+    let (m, in_f, out_f) = (12usize, 2048usize, 256usize);
+    check_large_activation_gemm_parity(
+        DType::Q4K,
+        synth_q4k(out_f * in_f, 242),
+        m,
+        in_f,
+        out_f,
+        5e-3,
+        &["row_scale_f16", "linear_q4k_cmm_ks", "cmm_ks_reduce"],
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_large_activations_hmm_parity() {
+    // out_f=96 (not a multiple of 64, multiple of 16) with m=36 hits `linear_q4k_hmm` on both
+    // the full 32-row MMA tile and the 4-row partial scalar tail.
+    let (m, in_f, out_f) = (36usize, 256usize, 96usize);
+    check_large_activation_gemm_parity(
+        DType::Q4K,
+        synth_q4k(out_f * in_f, 243),
+        m,
+        in_f,
+        out_f,
+        2.5e-3,
+        &["cast_f32_f16_srow", "linear_q4k_hmm"],
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_expanded_quant_mrv_matches_dequant_reference() {
+    use infr_gguf::dequant::dequant_block;
+    use infr_testkit::synth_weight;
+    // m=5 is inside the 2..=8 `_mrv` band and above both measured RT exceptions (IQ4_NL m=2..=4,
+    // Q5_K m=4). out_f=95 (odd, non-multiple of 4) exercises tail-row clamping across rpg=1/2/4.
+    let (m, in_f, out_f) = (5usize, 256usize, 95usize);
+    let xs = rand_f32(m * in_f, 250);
+    let cases: &[(DType, &str, Vec<u8>)] = &[
+        (
+            DType::Q4_0,
+            "linear_q4_0_mrv",
+            quantize_q4_0(&rand_f32(out_f * in_f, 251)),
+        ),
+        (
+            DType::Q4_1,
+            "linear_q4_1_mrv",
+            synth_q4_1(out_f * in_f, 252),
+        ),
+        (
+            DType::Q5_0,
+            "linear_q5_0_mrv",
+            synth_q5_0(out_f * in_f, 253),
+        ),
+        (
+            DType::Q5_1,
+            "linear_q5_1_mrv",
+            synth_q5_1(out_f * in_f, 254),
+        ),
+        (
+            DType::Q8_0,
+            "linear_q8_0_mrv",
+            quantize_q8_0(&rand_f32(out_f * in_f, 255)),
+        ),
+        (DType::Q5K, "linear_q5k_mrv", synth_q5k(out_f * in_f, 256)),
+        (
+            DType::Q3K,
+            "linear_q3k_mrv",
+            synth_weight(DType::Q3K, out_f * in_f, 257),
+        ),
+        (
+            DType::Q2K,
+            "linear_q2k_mrv",
+            synth_weight(DType::Q2K, out_f * in_f, 258),
+        ),
+        (
+            DType::Iq4Nl,
+            "linear_iq4nl_mrv",
+            synth_weight(DType::Iq4Nl, out_f * in_f, 259),
+        ),
+        (
+            DType::Iq4Xs,
+            "linear_iq4xs_mrv",
+            synth_weight(DType::Iq4Xs, out_f * in_f, 260),
+        ),
+        (
+            DType::Mxfp4,
+            "linear_mxfp4_mrv",
+            synth_mxfp4(out_f * in_f, 261),
+        ),
+        (
+            DType::Nvfp4,
+            "linear_nvfp4_mrv",
+            synth_nvfp4(out_f * in_f, 262),
+        ),
+    ];
+    for (dtype, expect_kern, wbytes) in cases {
+        let wref = dequant_block(*dtype, wbytes).unwrap();
+        let reference = ref_linear(&xs, &wref, m, in_f, out_f);
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![out_f, in_f], *dtype));
+        let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w,
+            dst,
+            m: m as u32,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        let bound = vec![(x, f32_bytes(&xs)), (w, wbytes.clone())];
+        let be = MetalBackend::new().expect("metal backend");
+        let mtl = run(&be, &g, &bound, dst, m * out_f);
+        let names = be.dispatched_kernel_names();
+        assert!(
+            names.contains(expect_kern),
+            "{dtype:?}: expected `{expect_kern}` to dispatch; saw {names:?}"
+        );
+        assert_close(&reference, &mtl, 1e-3, &format!("mrv {dtype:?}"));
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_float_mrv_matches_reference() {
+    let (m, in_f, out_f) = (4usize, 256usize, 95usize);
+    let xs = rand_f32(m * in_f, 270);
+    let wf = rand_f32(out_f * in_f, 271);
+    let f16_ref: Vec<f32> = wf
+        .iter()
+        .map(|&v| half::f16::from_f32(v).to_f32())
+        .collect();
+    let bf16_ref: Vec<f32> = wf
+        .iter()
+        .map(|&v| half::bf16::from_f32(v).to_f32())
+        .collect();
+    let cases: &[(DType, &str, Vec<u8>, &[f32])] = &[
+        (DType::F16, "linear_f16_mrv", f16_bytes(&wf), &f16_ref),
+        (DType::Bf16, "linear_bf16_mrv", bf16_bytes(&wf), &bf16_ref),
+        (DType::F32, "linear_f32_mrv", f32_bytes(&wf), &wf),
+    ];
+    for &(dtype, expect_kern, ref wbytes, wref) in cases {
+        let reference = ref_linear(&xs, wref, m, in_f, out_f);
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![out_f, in_f], dtype));
+        let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w,
+            dst,
+            m: m as u32,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        let bound = vec![(x, f32_bytes(&xs)), (w, wbytes.clone())];
+        let be = MetalBackend::new().expect("metal backend");
+        let mtl = run(&be, &g, &bound, dst, m * out_f);
+        let names = be.dispatched_kernel_names();
+        assert!(
+            names.contains(&expect_kern),
+            "{dtype:?}: expected `{expect_kern}` to dispatch; saw {names:?}"
+        );
+        assert_close(&reference, &mtl, 1e-3, &format!("float mrv {dtype:?}"));
+    }
+}

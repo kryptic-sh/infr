@@ -83,6 +83,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal large-activation overflow protection, IQ `embed_gather`, and
+  expanded `_mrv` multi-row GEMVs** — added exact power-of-two per-row scaling
+  (`row_scale_f16`, `cast_f32_f16_srow`) across `HGEMM`, `CMM`, `CMMKS`, and
+  `MOE_CMM` prefill GEMMs in `infr-metal` (bit-identical for `amax <= 65504`),
+  verified all 7 grid-table IQ `embed_gather` kernels with parity tests, and
+  expanded `_mrv` (`m = 2..=8`) multi-row GEMVs to 14 quantized formats plus
+  `F16`/`BF16`/`F32`.
 - **Vulkan codebook (`IQ1`/`IQ2`/`IQ3`) and `TQ2_0` prefill & int8 multi-row
   parity** — added `IQ2_S`/`IQ3_S` `native_gemm_warp` and `native_gemm_mmq_wide`
   prefill tiles, `IQ1_S`/`IQ1_M`/`IQ2_XXS`/`IQ2_XS`/`IQ3_XXS` dense `mmq`

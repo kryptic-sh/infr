@@ -369,6 +369,51 @@ fn embed_gather_matches_cpu() {
     );
 }
 
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn embed_gather_grid_iquant_matches_cpu() {
+    let (vocab, ne) = (8usize, 512usize);
+    // Out-of-order ids plus an out-of-range id (8 >= vocab) to exercise the zero-fill branch.
+    let ids: Vec<i32> = vec![6, 1, 8, 3];
+    let rows = ids.len();
+    let cases = [
+        (DType::Iq1S, "embed_gather_iq1s", 41u32),
+        (DType::Iq1M, "embed_gather_iq1m", 42),
+        (DType::Iq2Xxs, "embed_gather_iq2xxs", 43),
+        (DType::Iq2Xs, "embed_gather_iq2xs", 44),
+        (DType::Iq2S, "embed_gather_iq2s", 45),
+        (DType::Iq3Xxs, "embed_gather_iq3xxs", 46),
+        (DType::Iq3S, "embed_gather_iq3s", 47),
+    ];
+    for (dt, expect_kern, seed) in cases {
+        let mut g = Graph::new();
+        let id = g.input(TensorDesc::new(vec![rows], DType::I32));
+        let table = g.weight(TensorDesc::new(vec![vocab, ne], dt));
+        let dst = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+        g.push(Op::EmbedGather {
+            ids: id,
+            table,
+            dst,
+            rows: rows as u32,
+            ne: ne as u32,
+            scale: 1.25,
+        });
+        let bound = vec![
+            (id, i32_bytes(&ids)),
+            (table, synth_weight(dt, vocab * ne, seed)),
+        ];
+        let cpu = run(&CpuBackend::new(), &g, &bound, dst, rows * ne);
+        let be = MetalBackend::new().expect("metal backend");
+        let mtl = run(&be, &g, &bound, dst, rows * ne);
+        let names = be.dispatched_kernel_names();
+        assert!(
+            names.contains(&expect_kern),
+            "{dt:?}: expected `{expect_kern}` to dispatch; saw {names:?}"
+        );
+        assert_close(&cpu, &mtl, 1e-4, &format!("embed_gather {dt:?}"));
+    }
+}
+
 // `Op::EbSample` on Metal is the reference's row function run on the host over unified memory, so
 // its three results carry the CPU's bits.
 #[test]

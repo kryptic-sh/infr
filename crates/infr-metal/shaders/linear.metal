@@ -65,6 +65,37 @@ kernel void linear_bf16(device const float*  x   [[buffer(0)]],
     if (lane == 0u) dst[sg] = acc;
 }
 
+// Token-parallel multi-row float GEMVs (m = 2..=8): one simdgroup per (output row, token) with
+// token as the fastest-varying index so the m simdgroups sharing a weight row coalesce in cache.
+#define FLOAT_LOAD_F32(v)  (v)
+#define FLOAT_LOAD_F16(v)  ((float)(v))
+#define FLOAT_LOAD_BF16(v) as_type<float>((uint)(v) << 16u)
+#define MRV_FLOAT_KERNEL(NAME, WTYPE, LOAD)                                                       \
+kernel void NAME(device const float*  x   [[buffer(0)]],                                         \
+                 device const WTYPE*  w   [[buffer(1)]],                                         \
+                 device float*        dst [[buffer(2)]],                                         \
+                 constant LinearParams& p [[buffer(3)]],                                         \
+                 uint gid  [[thread_position_in_grid]],                                          \
+                 uint lane [[thread_index_in_simdgroup]]) {                                      \
+    uint sg = gid / 32u;                                                                          \
+    if (sg >= p.m * p.out_f) return;                                                              \
+    uint t = sg % p.m;                                                                            \
+    uint o = sg / p.m;                                                                            \
+    device const float* xr = x + (ulong)t * p.in_f;                                               \
+    device const WTYPE* wo = w + (ulong)o * p.in_f;                                               \
+    float acc = 0.0f;                                                                             \
+    for (uint i = lane; i < p.in_f; i += 32u) acc += xr[i] * LOAD(wo[i]);                         \
+    acc = simd_sum(acc);                                                                          \
+    if (lane == 0u) dst[(ulong)t * p.out_f + o] = acc;                                            \
+}
+MRV_FLOAT_KERNEL(linear_f32_mrv, float, FLOAT_LOAD_F32)
+MRV_FLOAT_KERNEL(linear_f16_mrv, half, FLOAT_LOAD_F16)
+MRV_FLOAT_KERNEL(linear_bf16_mrv, ushort, FLOAT_LOAD_BF16)
+#undef MRV_FLOAT_KERNEL
+#undef FLOAT_LOAD_F32
+#undef FLOAT_LOAD_F16
+#undef FLOAT_LOAD_BF16
+
 // GEMV: one simdgroup (32 lanes) per output element; each lane decodes one 16-element block per
 // step, coalesced across lanes, `simd_sum` reduction. m=1 decode is bound on the weight stream.
 #define GEMV_KERNEL(NAME, DEC)                                                                    \
@@ -161,18 +192,89 @@ kernel void cast_f32_f16(device const float* src [[buffer(0)]],
     if (gid < n) dst[gid] = (half)src[gid];
 }
 
+// Per-row power-of-two scaling for half-cast prefill GEMMs: when a row's max magnitude exceeds
+// 65504.0 (and is finite), scale the row by 2^-e before casting f32 -> half so the cast cannot
+// overflow to +-inf (producing NaN on 0 * inf), then rescale the f32 output row by 2^e. Rows
+// with amax <= 65504.0 (or non-finite elements) keep scale = 1.0f, remaining bit-identical to
+// unscaled casts.
+struct RowScaleParams { uint m; uint k; };
+
+inline float f16_row_scale_from_max(float rmax) {
+    uint abits = as_type<uint>(rmax);
+    if (rmax <= 65504.0f || (abits & 0x7F800000u) == 0x7F800000u) {
+        return 1.0f;
+    }
+    uint exp_biased = (abits >> 23u) & 0xFFu;
+    return as_type<float>((exp_biased - 14u) << 23u);
+}
+
+inline float f16_inv_scale_from_scale(float scale) {
+    uint sbits = as_type<uint>(scale);
+    return as_type<float>((254u << 23u) - sbits);
+}
+
+// One simdgroup (32 lanes) per row: computes `srow[row]` without writing an f16 copy (for CMM,
+// CMMKS, and MOE_CMM which stage f32 -> half inline).
+kernel void row_scale_f16(device const float*     src  [[buffer(0)]],
+                          device float*           srow [[buffer(1)]],
+                          constant RowScaleParams& p   [[buffer(2)]],
+                          uint gid  [[thread_position_in_grid]],
+                          uint lane [[thread_index_in_simdgroup]]) {
+    uint row = gid / 32u;
+    if (row >= p.m) return;
+    ulong base = (ulong)row * p.k;
+    float lmax = 0.0f;
+    for (uint i = lane; i < p.k; i += 32u) {
+        uint bits = as_type<uint>(src[base + i]);
+        float av = ((bits & 0x7F800000u) == 0x7F800000u)
+            ? as_type<float>(0x7F800000u)
+            : as_type<float>(bits & 0x7FFFFFFFu);
+        lmax = max(lmax, av);
+    }
+    float rmax = simd_max(lmax);
+    if (lane == 0u) srow[row] = f16_row_scale_from_max(rmax);
+}
+
+// One simdgroup (32 lanes) per row: computes `srow[row]` and writes `dst[row, i] = (half)(src * inv_s)`
+// for HGEMM_KERNEL's pre-cast half activation buffer.
+kernel void cast_f32_f16_srow(device const float*     src  [[buffer(0)]],
+                              device half*            dst  [[buffer(1)]],
+                              device float*           srow [[buffer(2)]],
+                              constant RowScaleParams& p   [[buffer(3)]],
+                              uint gid  [[thread_position_in_grid]],
+                              uint lane [[thread_index_in_simdgroup]]) {
+    uint row = gid / 32u;
+    if (row >= p.m) return;
+    ulong base = (ulong)row * p.k;
+    float lmax = 0.0f;
+    for (uint i = lane; i < p.k; i += 32u) {
+        uint bits = as_type<uint>(src[base + i]);
+        float av = ((bits & 0x7F800000u) == 0x7F800000u)
+            ? as_type<float>(0x7F800000u)
+            : as_type<float>(bits & 0x7FFFFFFFu);
+        lmax = max(lmax, av);
+    }
+    float rmax = simd_max(lmax);
+    float scale = f16_row_scale_from_max(rmax);
+    float inv_s = f16_inv_scale_from_scale(scale);
+    if (lane == 0u) srow[row] = scale;
+    for (uint i = lane; i < p.k; i += 32u) {
+        dst[base + i] = (half)(src[base + i] * inv_s);
+    }
+}
+
 // Half-fragment GEMM: same 8x16-tile shape as GEMM_KERNEL, but x and the staged weight tile are
 // f16 and the MMAs run half x half -> float (Apple's mixed-precision simdgroup_multiply_accumulate,
-// double the f32 matrix rate and half the staging bytes). Accumulation stays f32. This is the one
-// path that is NOT bit-exact against the dequant reference: weights and activations round to f16
-// (~5e-4 relative) — the llama.cpp trade, well under quantization error. Decode (GEMV) stays f32.
+// double the f32 matrix rate and half the staging bytes). Accumulation stays f32. `x` is
+// pre-scaled per row by `cast_f32_f16_row_scale`; `srow` restores each output row on store.
 #define HGEMM_KERNEL(NAME, DEC)                                                                   \
 kernel void NAME(device const half*   x     [[buffer(0)]],                                       \
                  device const uchar*  codes [[buffer(1)]],                                       \
                  device const uchar*  scm   [[buffer(2)]],                                       \
                  device const uchar*  dd    [[buffer(3)]],                                       \
                  device float*        dst   [[buffer(4)]],                                       \
-                 constant QLinParams& p     [[buffer(5)]],                                       \
+                 device const float*  srow  [[buffer(5)]],                                       \
+                 constant QLinParams& p     [[buffer(6)]],                                       \
                  uint gid  [[thread_position_in_grid]],                                          \
                  uint lane [[thread_index_in_simdgroup]],                                        \
                  uint sgid [[simdgroup_index_in_threadgroup]]) {                                 \
@@ -185,7 +287,8 @@ kernel void NAME(device const half*   x     [[buffer(0)]],                      
     uint r0 = tm * 32u;                                                                           \
     uint o0 = to * 16u;                                                                           \
     uint nb = p.in_f >> 4;                                                                        \
-    threadgroup half wt[4][16 * 16];                                                              \
+    threadgroup float wt_raw[4][128];                                                             \
+    threadgroup half* wt_sg = (threadgroup half*)wt_raw[sgid];                                    \
     if (r0 + 32u <= p.m) {                                                                        \
         simdgroup_float8x8 acc[4][2];                                                             \
         for (uint i = 0; i < 4u; i++)                                                             \
@@ -195,13 +298,13 @@ kernel void NAME(device const half*   x     [[buffer(0)]],                      
                 ulong bi = (ulong)(o0 + lane) * nb + kb;                                          \
                 float wk[16];                                                                     \
                 DEC(wk)                                                                           \
-                for (uint k2 = 0; k2 < 16u; k2++) wt[sgid][lane * 16u + k2] = (half)wk[k2];       \
+                for (uint k2 = 0; k2 < 16u; k2++) wt_sg[lane * 16u + k2] = (half)wk[k2];          \
             }                                                                                     \
             simdgroup_barrier(mem_flags::mem_threadgroup);                                        \
             for (uint kh = 0; kh < 2u; kh++) {                                                    \
                 simdgroup_half8x8 wb0, wb1;                                                       \
-                simdgroup_load(wb0, &wt[sgid][kh * 8u], 16, ulong2(0, 0), true);                  \
-                simdgroup_load(wb1, &wt[sgid][128u + kh * 8u], 16, ulong2(0, 0), true);           \
+                simdgroup_load(wb0, &wt_sg[kh * 8u], 16, ulong2(0, 0), true);                     \
+                simdgroup_load(wb1, &wt_sg[128u + kh * 8u], 16, ulong2(0, 0), true);              \
                 for (uint rh = 0; rh < 4u; rh++) {                                                \
                     simdgroup_half8x8 xa;                                                         \
                     device const half* xp =                                                       \
@@ -213,10 +316,31 @@ kernel void NAME(device const half*   x     [[buffer(0)]],                      
             }                                                                                     \
             simdgroup_barrier(mem_flags::mem_threadgroup);                                        \
         }                                                                                         \
-        for (uint rh = 0; rh < 4u; rh++)                                                          \
-            for (uint oh = 0; oh < 2u; oh++)                                                      \
-                simdgroup_store(acc[rh][oh],                                                      \
-                                dst + (ulong)(r0 + rh * 8u) * p.out_f + o0 + oh * 8u, p.out_f);   \
+        bool any_scaled = false;                                                                  \
+        for (uint r = 0; r < 32u; r++) {                                                          \
+            if (srow[r0 + r] != 1.0f) { any_scaled = true; break; }                               \
+        }                                                                                         \
+        if (!any_scaled) {                                                                        \
+            for (uint rh = 0; rh < 4u; rh++)                                                      \
+                for (uint oh = 0; oh < 2u; oh++)                                                  \
+                    simdgroup_store(acc[rh][oh],                                                  \
+                                    dst + (ulong)(r0 + rh * 8u) * p.out_f + o0 + oh * 8u,         \
+                                    p.out_f);                                                     \
+        } else {                                                                                  \
+            threadgroup float* st = wt_raw[sgid];                                                 \
+            for (uint rh = 0; rh < 4u; rh++) {                                                    \
+                for (uint oh = 0; oh < 2u; oh++) {                                                \
+                    simdgroup_barrier(mem_flags::mem_threadgroup);                                \
+                    simdgroup_store(acc[rh][oh], st, 8u);                                         \
+                    simdgroup_barrier(mem_flags::mem_threadgroup);                                \
+                    for (uint idx = lane; idx < 64u; idx += 32u) {                                \
+                        uint rr = r0 + rh * 8u + (idx >> 3);                                      \
+                        uint oo = o0 + oh * 8u + (idx & 7u);                                      \
+                        dst[(ulong)rr * p.out_f + oo] = st[idx] * srow[rr];                       \
+                    }                                                                             \
+                }                                                                                 \
+            }                                                                                     \
+        }                                                                                         \
     } else {                                                                                      \
         /* partial row tile: scalar dot per (row, output) element */                              \
         for (uint e = lane; e < 512u; e += 32u) {                                                 \
@@ -231,7 +355,7 @@ kernel void NAME(device const half*   x     [[buffer(0)]],                      
                 device const half* xb = x + (ulong)rr * p.in_f + ((ulong)kb << 4);                \
                 for (uint k2 = 0; k2 < 16u; k2++) a2 += (float)xb[k2] * (float)((half)wk[k2]);    \
             }                                                                                     \
-            dst[(ulong)rr * p.out_f + o] = a2;                                                    \
+            dst[(ulong)rr * p.out_f + o] = a2 * srow[rr];                                         \
         }                                                                                         \
     }                                                                                             \
 }
@@ -531,43 +655,56 @@ kernel void linear_q6k_ks_add(device const float*  x     [[buffer(0)]],
     linear_q6k_body<1, 4>(x, codes, dst, res, p, 0.0f, false, gid, lane, sgitg, red);
 }
 
-// Multi-row mul_mv GEMV (m = 2..8: speculative verify's candidate rows, short suffix prefills),
-// token-parallel: one simdgroup per (row pair, token) running the SINGLE-row mul_mv body — token
-// is the FASTEST-varying grid index, so the m simdgroups sharing a row pair are scheduled
-// near-simultaneously and their weight-block reads coalesce in the cache hierarchy instead of
-// multiplying DRAM traffic. (A register-reuse form, with the token loop inside each simdgroup, was
-// ALU-bound, ~24 ms per extra row on an 8B verify.)
-kernel void linear_q4k_mrv(device const float*  x     [[buffer(0)]],
-                           device const uchar*  codes [[buffer(1)]],
-                           device const uchar*  scm   [[buffer(2)]],
-                           device const uchar*  dd    [[buffer(3)]],
-                           device float*        dst   [[buffer(4)]],
-                           constant QLinParams& p     [[buffer(5)]],
-                           uint gid  [[thread_position_in_grid]],
-                           uint lane [[thread_index_in_simdgroup]]) {
-    uint sg = gid / 32u;
-    uint t = sg % p.m;
-    uint rp = sg / p.m;
-    threadgroup float red[2];
-    linear_q4k_body<0, 1>(
-        x + (ulong)t * p.in_f, codes, dst + (ulong)t * p.out_f, dst, p, 0.0f, false,
-        rp * 32u + lane, lane, 0, red);
+// Multi-row mul_mv GEMV (m = 2..=8: speculative verify's candidate rows, short suffix prefills),
+// token-parallel: one simdgroup per (row group, token) running the single-row mul_mv body with
+// token as the fastest-varying grid index so the m simdgroups sharing a row group coalesce in
+// cache. Instantiated at the end of this file once all mul_mv bodies are defined.
+#define MRV_BODY_KERNEL(NAME, BODY, RPG)                                                          \
+kernel void NAME(device const float*  x     [[buffer(0)]],                                       \
+                 device const uchar*  codes [[buffer(1)]],                                       \
+                 device const uchar*  scm   [[buffer(2)]],                                       \
+                 device const uchar*  dd    [[buffer(3)]],                                       \
+                 device float*        dst   [[buffer(4)]],                                       \
+                 constant QLinParams& p     [[buffer(5)]],                                       \
+                 uint gid  [[thread_position_in_grid]],                                          \
+                 uint lane [[thread_index_in_simdgroup]]) {                                      \
+    uint sg = gid / 32u;                                                                          \
+    uint t = sg % p.m;                                                                            \
+    uint rp = sg / p.m;                                                                           \
+    threadgroup float red[RPG];                                                                   \
+    BODY<0, 1>(                                                                                   \
+        x + (ulong)t * p.in_f, codes, dst + (ulong)t * p.out_f, dst, p, 0.0f, false,              \
+        rp * 32u + lane, lane, 0, red);                                                           \
 }
-kernel void linear_q6k_mrv(device const float*  x     [[buffer(0)]],
-                           device const uchar*  codes [[buffer(1)]],
-                           device const uchar*  scm   [[buffer(2)]],
-                           device const uchar*  dd    [[buffer(3)]],
-                           device float*        dst   [[buffer(4)]],
-                           constant QLinParams& p     [[buffer(5)]],
-                           uint gid  [[thread_position_in_grid]],
-                           uint lane [[thread_index_in_simdgroup]]) {
-    uint sg = gid / 32u;
-    uint t = sg % p.m;
-    uint rp = sg / p.m;
-    threadgroup float red[2];
-    linear_q6k_body<0, 1>(
-        x + (ulong)t * p.in_f, codes, dst + (ulong)t * p.out_f, dst, p, 0.0f, false,
-        rp * 32u + lane, lane, 0, red);
+
+// Token-parallel multi-row GEMV over any native DEC16_* format (one simdgroup per (output row,
+// token), token fastest-varying).
+#define MRV_DEC16_KERNEL(NAME, DEC)                                                               \
+kernel void NAME(device const float*  x     [[buffer(0)]],                                       \
+                 device const uchar*  codes [[buffer(1)]],                                       \
+                 device const uchar*  scm   [[buffer(2)]],                                       \
+                 device const uchar*  dd    [[buffer(3)]],                                       \
+                 device float*        dst   [[buffer(4)]],                                       \
+                 constant QLinParams& p     [[buffer(5)]],                                       \
+                 uint gid  [[thread_position_in_grid]],                                          \
+                 uint lane [[thread_index_in_simdgroup]]) {                                      \
+    uint sg = gid / 32u;                                                                          \
+    if (sg >= p.m * p.out_f) return;                                                              \
+    uint t = sg % p.m;                                                                            \
+    uint o = sg / p.m;                                                                            \
+    uint nb = p.in_f >> 4;                                                                        \
+    ulong row16 = (ulong)o * nb;                                                                  \
+    device const float* xr = x + (ulong)t * p.in_f;                                               \
+    float acc = 0.0f;                                                                             \
+    for (uint b = lane; b < nb; b += 32u) {                                                       \
+        ulong bi = row16 + b;                                                                     \
+        float wk[16];                                                                             \
+        DEC(wk)                                                                                   \
+        device const float* xb = xr + (b << 4);                                                   \
+        for (uint k = 0; k < 16u; k++) acc += xb[k] * wk[k];                                      \
+    }                                                                                             \
+    acc = simd_sum(acc);                                                                          \
+    if (lane == 0u) dst[(ulong)t * p.out_f + o] = acc;                                            \
 }
 
 // Decode GEMV for NATIVE IQ4_NL (18 B / 32-element blocks). Each simdgroup computes four
@@ -1202,3 +1339,21 @@ kernel void linear_q5_1_ks_add(device const float*  x     [[buffer(0)]],
     threadgroup float red[4 * 4];
     linear_q5_1_body<1, 4>(x, codes, dst, res, p, 0.0f, false, gid, lane, sgitg, red);
 }
+
+MRV_BODY_KERNEL(linear_q4k_mrv,   linear_q4k_body,   2)
+MRV_BODY_KERNEL(linear_q6k_mrv,   linear_q6k_body,   2)
+MRV_BODY_KERNEL(linear_q8_0_mrv,  linear_q8_0_body,  4)
+MRV_BODY_KERNEL(linear_q4_0_mrv,  linear_q4_0_body,  4)
+MRV_BODY_KERNEL(linear_q4_1_mrv,  linear_q4_1_body,  4)
+MRV_BODY_KERNEL(linear_q5_0_mrv,  linear_q5_0_body,  4)
+MRV_BODY_KERNEL(linear_q5_1_mrv,  linear_q5_1_body,  4)
+MRV_BODY_KERNEL(linear_iq4nl_mrv, linear_iq4nl_body, 4)
+#undef MRV_BODY_KERNEL
+
+MRV_DEC16_KERNEL(linear_q5k_mrv,   DEC16_Q5K)
+MRV_DEC16_KERNEL(linear_q3k_mrv,   DEC16_Q3K)
+MRV_DEC16_KERNEL(linear_q2k_mrv,   DEC16_Q2K)
+MRV_DEC16_KERNEL(linear_iq4xs_mrv, DEC16_IQ4XS)
+MRV_DEC16_KERNEL(linear_mxfp4_mrv, DEC16_MXFP4)
+MRV_DEC16_KERNEL(linear_nvfp4_mrv, DEC16_NVFP4)
+#undef MRV_DEC16_KERNEL

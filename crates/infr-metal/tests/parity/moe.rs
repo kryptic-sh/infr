@@ -1023,3 +1023,91 @@ fn moe_ffn_f32_biases_host_parity() {
     ];
     assert_parity(&g, &bound, dst, ne, 1e-3);
 }
+
+/// Grouped MoE prefill (`linear_q4k_cmm_id` + `linear_q4k_cmm_id_w`) with loud activation rows
+/// (`> 65504.0`): `row_scale_f16` prevents `half` staging overflow on both gate/up and down
+/// projections so every output stays finite and matches the CPU reference.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_large_activations_grouped_cmm_parity() {
+    use super::quant_synth::synth_q4k;
+    let (rows, ne, n_expert, n_used, nff) = (16usize, 256usize, 4usize, 2usize, 256usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+    let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q4K));
+    let up = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q4K));
+    let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q4K));
+    let dst = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate,
+        up_exps: up,
+        down_exps: down,
+        in_scale: None,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: infr_core::graph::Activation::Silu,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    let mut xs = rand_f32(rows * ne, 1090);
+    for r in 0..rows {
+        if r % 2 == 0 {
+            for c in 0..ne {
+                xs[r * ne + c] *= 1.0e5;
+            }
+        }
+    }
+    // Keep router weights small so softmax(router * x) stays well-conditioned even on 1e5 rows.
+    let mut rwf = rand_f32(n_expert * ne, 1091);
+    for v in &mut rwf {
+        *v *= 1.0e-5;
+    }
+    let bound = vec![
+        (x, f32_bytes(&xs)),
+        (router, f32_bytes(&rwf)),
+        (gate, synth_q4k(n_expert * nff * ne, 1092)),
+        (up, synth_q4k(n_expert * nff * ne, 1093)),
+        (down, synth_q4k(n_expert * ne * nff, 1094)),
+    ];
+    let cpu = run(&CpuBackend::reference(), &g, &bound, dst, rows * ne);
+    let be = MetalBackend::new().expect("metal backend");
+    let mtl = run(&be, &g, &bound, dst, rows * ne);
+    let names = be.dispatched_kernel_names();
+    for &k in &["row_scale_f16", "linear_q4k_cmm_id", "linear_q4k_cmm_id_w"] {
+        assert!(
+            names.contains(&k),
+            "expected Metal kernel `{k}` to dispatch; saw {names:?}"
+        );
+    }
+    for (i, (&r, &mm)) in cpu.iter().zip(mtl.iter()).enumerate() {
+        assert!(
+            mm.is_finite(),
+            "moe elem {i}: non-finite metal={mm} ref={r}"
+        );
+        let err = (r - mm).abs() / r.abs().max(1.0);
+        assert!(err <= 5e-3, "moe elem {i}: ref={r} metal={mm} err={err}");
+    }
+}

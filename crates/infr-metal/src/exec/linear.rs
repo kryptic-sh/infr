@@ -11,6 +11,37 @@ pub(super) fn prefer_q5k_rt(kern: &str, m: usize, enabled: bool) -> bool {
     enabled && kern == "linear_q5k" && m == 4
 }
 
+/// Token-parallel multi-row GEMV (`*_mrv`) kernel and rows-per-simdgroup for a quantized base.
+pub(super) fn quant_mrv_kern(base: &str) -> Option<(&'static str, usize)> {
+    Some(match base {
+        "linear_q4k" => ("linear_q4k_mrv", 2),
+        "linear_q6k" => ("linear_q6k_mrv", 2),
+        "linear_q8_0" => ("linear_q8_0_mrv", 4),
+        "linear_q4_0" => ("linear_q4_0_mrv", 4),
+        "linear_q4_1" => ("linear_q4_1_mrv", 4),
+        "linear_q5_0" => ("linear_q5_0_mrv", 4),
+        "linear_q5_1" => ("linear_q5_1_mrv", 4),
+        "linear_iq4nl" => ("linear_iq4nl_mrv", 4),
+        "linear_q5k" => ("linear_q5k_mrv", 1),
+        "linear_q3k" => ("linear_q3k_mrv", 1),
+        "linear_q2k" => ("linear_q2k_mrv", 1),
+        "linear_iq4xs" => ("linear_iq4xs_mrv", 1),
+        "linear_mxfp4" => ("linear_mxfp4_mrv", 1),
+        "linear_nvfp4" => ("linear_nvfp4_mrv", 1),
+        _ => return None,
+    })
+}
+
+/// Token-parallel multi-row GEMV (`*_mrv`) kernel for a native float weight dtype.
+pub(super) fn float_mrv_kern(wdt: DType) -> Option<&'static str> {
+    Some(match wdt {
+        DType::F16 => "linear_f16_mrv",
+        DType::Bf16 => "linear_bf16_mrv",
+        DType::F32 => "linear_f32_mrv",
+        _ => return None,
+    })
+}
+
 /// The cooperative / row-tiled kernel variants a factored-or-native quant `Linear` can dispatch,
 /// all derived from ONE canonical base per `QuiWeight::kern`. Every base has a real `_hmm`/`_cmm`/
 /// `_rt` shader kernel, so those derive as `base + suffix`; a base absent from this registry is a
@@ -348,15 +379,13 @@ impl MetalBackend {
             qw,
             off,
         };
-        // Multi-row mul_mv GEMV for m = 2..8 K-quant shapes (speculative verify,
-        // short suffix prefills): one simdgroup per row pair and token, scheduled so
-        // that the tokens' weight reads coalesce in the caches, where the cooperative
-        // tile is latency-bound on its serial k-loop at these sizes.
-        let mr_kern = match q.qw.kern {
-            "linear_q4k" => Some("linear_q4k_mrv"),
-            "linear_q6k" => Some("linear_q6k_mrv"),
-            _ => None,
-        };
+        // Multi-row GEMV for m = 2..=8 shapes (speculative verify, short suffix prefills): one
+        // simdgroup per (row group, token), scheduled so that the tokens' weight reads coalesce in
+        // the caches, where the cooperative tile is latency-bound on its serial k-loop at these
+        // sizes. Respect the measured RT exceptions (IQ4_NL at m=2..=4, Q5_K at m=4 when enabled).
+        let mr_kern = (!prefer_iq4nl_rt(q.qw.kern, m) && !prefer_q5k_rt(q.qw.kern, m, q5k_rt))
+            .then(|| quant_mrv_kern(q.qw.kern))
+            .flatten();
         // mrv's edge was measured on the per-layer projections (out_f <= 9216). The tied
         // lm_head is out_f = 248320 — 27x wider — where mrv spawns out_f/2 * m (~870k) simdgroups
         // and loses to the cmm GEMM tile, which streams the weight once at GEMM rate.
@@ -376,10 +405,10 @@ impl MetalBackend {
             ..MRV_BAND
         };
         let mrv_tier = infr_core::tier::linear_tier(m, out_f, &[band]);
-        if let (infr_core::tier::LinearTier::MultiRow { .. }, Some(kn), 0) =
+        if let (infr_core::tier::LinearTier::MultiRow { .. }, Some((kn, rpg)), 0) =
             (mrv_tier, mr_kern, w_off)
         {
-            return self.linear_mrv(r, &q, kn);
+            return self.linear_mrv(r, &q, kn, rpg);
         }
         if cmm_ok {
             // `cmm_ok` implies `cmm_pso` is `Some` (both come from the same fetch).
@@ -394,8 +423,34 @@ impl MetalBackend {
         self.linear_gemv(r, &q, idx, &kerns)
     }
 
-    /// The multi-row GEMV `kn`: one simdgroup per row pair and token.
-    fn linear_mrv(&self, r: &mut Resident, q: &QuantLinear<'_>, kn: &'static str) -> Result<()> {
+    /// Per-row power-of-two scale buffer for half-cast prefill GEMMs (`row_scale_f16`).
+    pub(super) fn row_scale_f16(
+        &self,
+        r: &mut Resident,
+        src: &MtlBuffer,
+        m: usize,
+        k: usize,
+        tag: u8,
+    ) -> Result<Arc<MtlBuffer>> {
+        let srow = self.scratch_buf(m.max(1), tag)?;
+        let pso = self.pipelines.get("row_scale_f16")?;
+        let mut p = (m as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(k as u32).to_ne_bytes());
+        if let Some(label) = counter_linear_label(self.counter_set.is_some(), "row_scale_f16") {
+            r.cur_op = label;
+        }
+        self.encode_tg_w(r, &pso, &[src, srow.as_ref()], 1 << 1, &p, m * 32, 32);
+        Ok(srow)
+    }
+
+    /// The multi-row GEMV `kn`: one simdgroup per (row group of `rpg` rows, token).
+    fn linear_mrv(
+        &self,
+        r: &mut Resident,
+        q: &QuantLinear<'_>,
+        kn: &'static str,
+        rpg: usize,
+    ) -> Result<()> {
         let QuantLinear {
             args,
             ref qw,
@@ -416,7 +471,7 @@ impl MetalBackend {
         } = *args;
         let pso = self.pipelines.get(kn)?;
         let bd = self.dev_dst(r, dst, m * out_f)?;
-        let sgs = out_f.div_ceil(2) * m;
+        let sgs = out_f.div_ceil(rpg) * m;
         if let Some(label) = counter_linear_label(self.counter_set.is_some(), kn) {
             r.cur_op = label;
         }
@@ -467,6 +522,7 @@ impl MetalBackend {
             ..
         } = *args;
         let cmm_kern = kerns.cmm;
+        let srow = self.row_scale_f16(r, bx.as_ref(), m, in_f, 27)?;
         // Split-K for small-m deep-k (verify rows, short suffix prefills): the
         // plain tile's out_f/64 threadgroups underfill the GPU and serialize
         // the whole k loop. ksplit tiles share the k-dim into an f32 partial
@@ -505,6 +561,7 @@ impl MetalBackend {
                     (&qw.scm, scm_off),
                     (&qw.dd, dd_off),
                     (parts.as_ref(), 0),
+                    (srow.as_ref(), 0),
                 ],
                 1 << 4,
                 &kp,
@@ -515,13 +572,14 @@ impl MetalBackend {
             let bd = self.dev_dst(r, dst, m * out_f)?;
             let mut rp = ((m * out_f) as u32).to_ne_bytes().to_vec();
             rp.extend_from_slice(&(ks_split as u32).to_ne_bytes());
+            rp.extend_from_slice(&(out_f as u32).to_ne_bytes());
             if let Some(label) = counter_linear_label(self.counter_set.is_some(), "cmm_ks_reduce") {
                 r.cur_op = label;
             }
             self.encode_w(
                 r,
                 &rp_pso,
-                &[parts.as_ref(), bd.as_ref()],
+                &[parts.as_ref(), bd.as_ref(), srow.as_ref()],
                 1 << 1,
                 &rp,
                 m * out_f,
@@ -529,7 +587,7 @@ impl MetalBackend {
             r.loc[dst.0 as usize] = Loc::Device;
             return Ok(());
         }
-        // Reads f32 x directly (casts to f16 while staging) — no cast pass.
+        // Reads f32 x directly (scales and casts to f16 while staging).
         let bd = self.dev_dst(r, dst, m * out_f)?;
         if let Some(label) = counter_linear_label(self.counter_set.is_some(), cmm_kern) {
             r.cur_op = label;
@@ -543,6 +601,7 @@ impl MetalBackend {
                 (&qw.scm, scm_off),
                 (&qw.dd, dd_off),
                 (bd.as_ref(), 0),
+                (srow.as_ref(), 0),
             ],
             1 << 4,
             p,
@@ -553,7 +612,7 @@ impl MetalBackend {
         Ok(())
     }
 
-    /// Cast `x` to f16, then the per-simdgroup half-fragment GEMM.
+    /// Row-scale and cast `x` to f16, then run the per-simdgroup half-fragment GEMM.
     fn linear_hmm(
         &self,
         r: &mut Resident,
@@ -580,23 +639,25 @@ impl MetalBackend {
             dst,
             ..
         } = *args;
-        // Prefill GEMM runs on half fragments (see `HGEMM_KERNEL`): cast x to an
-        // f16 scratch first, then one GEMM dispatch reads it. Pooled per tag —
-        // the cast fully overwrites it, so zero-init is irrelevant.
+        // Prefill GEMM runs on half fragments (see `HGEMM_KERNEL`): row-scale + cast x to an
+        // f16 scratch first, then one GEMM dispatch reads it and rescales each output row by srow.
         let xh = self.scratch_buf((m * in_f * 2).max(4).div_ceil(4), 21)?;
+        let srow = self.scratch_buf(m.max(1), 27)?;
         let bd = self.dev_dst(r, dst, m * out_f)?;
-        let cast = self.pipelines.get("cast_f32_f16")?;
-        let n = (m * in_f) as u32;
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), "cast_f32_f16") {
+        let cast = self.pipelines.get("cast_f32_f16_srow")?;
+        let mut cp = (m as u32).to_ne_bytes().to_vec();
+        cp.extend_from_slice(&(in_f as u32).to_ne_bytes());
+        if let Some(label) = counter_linear_label(self.counter_set.is_some(), "cast_f32_f16_srow") {
             r.cur_op = label;
         }
-        self.encode_w(
+        self.encode_tg_w(
             r,
             &cast,
-            &[bx.as_ref(), xh.as_ref()],
-            1 << 1,
-            &n.to_ne_bytes(),
-            m * in_f,
+            &[bx.as_ref(), xh.as_ref(), srow.as_ref()],
+            (1 << 1) | (1 << 2),
+            &cp,
+            m * 32,
+            32,
         );
         if let Some(label) = counter_linear_label(self.counter_set.is_some(), hmm_kern) {
             r.cur_op = label;
@@ -610,6 +671,7 @@ impl MetalBackend {
                 (&qw.scm, scm_off),
                 (&qw.dd, dd_off),
                 (bd.as_ref(), 0),
+                (srow.as_ref(), 0),
             ],
             1 << 4,
             p,
@@ -867,6 +929,22 @@ impl MetalBackend {
             DType::Bf16 if bf16_native => ("linear_bf16", 2u64),
             _ => ("linear_f32", 4u64),
         };
+        let band = infr_core::tier::MultiRowBand {
+            out_f_max: if mcfg.lmhead_mrv {
+                usize::MAX
+            } else {
+                MRV_BAND.out_f_max
+            },
+            ..MRV_BAND
+        };
+        let float_mrv = (w_off == 0
+            && (f16_native || f32_native || bf16_native)
+            && matches!(
+                infr_core::tier::linear_tier(m, out_f, &[band]),
+                infr_core::tier::LinearTier::MultiRow { .. }
+            ))
+        .then(|| float_mrv_kern(wdt))
+        .flatten();
         if let Some((cmm_kern, cmm)) = native_cmm {
             if let Some(label) = counter_linear_label(self.counter_set.is_some(), cmm_kern) {
                 r.cur_op = label;
@@ -884,11 +962,27 @@ impl MetalBackend {
                     (dummy.as_ref(), 0),
                     (dummy.as_ref(), 0),
                     (bd.as_ref(), 0),
+                    (dummy.as_ref(), 0),
                 ],
                 1 << 4,
                 &cp,
                 m.div_ceil(32) * (out_f / 64) * 128,
                 128,
+            );
+        } else if let Some(mrv_kern) = float_mrv {
+            let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
+            let pso = self.pipelines.get(mrv_kern)?;
+            if let Some(label) = counter_linear_label(self.counter_set.is_some(), mrv_kern) {
+                r.cur_op = label;
+            }
+            self.encode_tg_off(
+                r,
+                &pso,
+                &[(bx.as_ref(), 0), (&bw.raw, 0), (bd.as_ref(), 0)],
+                1 << 2,
+                p,
+                m * out_f * 32,
+                32,
             );
         } else if let Some(rt_kern) = native_rt {
             let rt = self.pipelines.get(rt_kern)?;

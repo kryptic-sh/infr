@@ -3,7 +3,9 @@
 **Status:** in progress (2026-12-29): S2 (fast `Op::Attention` `sinks` + `_dyn`
 replay + quantized KV) done via [Plan 61](61-gpu-shaders-for-new-models.md) S4;
 S6 (resident MoE `small_m_int8_dtype_ok` + remaining 11 `EXPERT_GRID` `live`
-masks) done; S1, S3–S5, S7–S8 open. Executes **alongside or after**
+masks) done; S8 (decode replay for `Op::AttnTemp`, `Op::PleGate`, standalone f16
+`WriteKv` on NoPE layers, and `rmsnorm.fuse_q8_max_dim = 8192`) done; S1, S3–S5,
+S7 open. Executes **alongside or after**
 [Plan 61](61-gpu-shaders-for-new-models.md) during the GPU wave. While Plan 61
 delivers missing Vulkan shaders for newly landed model architectures, Plan 62
 closes the hardware-tier performance, residency, and dispatch gaps revealed by
@@ -159,23 +161,37 @@ records measurements before flipping any default tuning row.
   including `Ternary-Bonsai-2.5-27B-GGUF`; `infr compare` ABBA on `Xe1`,
   `MX550`, `Raphael`, and `XTX`.
 
-### S8 — Decode Replay for Emerging Ops (`AttnTemp`, `PleGate`, `StandaloneF16WriteKv` on NoPE) & Wide `rmsnorm.fuse_q8_max_dim`
+### S8 — Decode Replay for Emerging Ops (`AttnTemp`, `PleGate`, `StandaloneF16WriteKv` on NoPE) & Wide `rmsnorm.fuse_q8_max_dim` — done 2026-12-29
 
 - **Scope:**
-  - Lift `eligibility.rs` decode-replay blockers for `Op::AttnTemp`,
-    `Op::PleGate`, and `DecodeRefusal::StandaloneF16WriteKv` on NoPE / L2-normed
-    K layers (`Mistral 3`, `Llama 4`, `SmolLM3`, `Gemma 4 E2B/E4B`).
-  - Raise `rmsnorm.fuse_q8_max_dim` to `>= 8192` so wide-hidden models keep
-    fused Q8 activation quantization without an extra dispatch.
-- **Backlog:**
-  [`smollm3-record-once-replay`](../backlog/smollm3-record-once-replay.md),
+  - Added `-DUSE_PARAMS` (`attn_temp_dyn`) to `attn_temp.comp`, emitted
+    `Op::AttnTemp` in position-0 record-once replay plans
+    (`BuildArgs::replay_only`), and lifted `Op::AttnTemp` decode-replay refusal
+    in `eligibility.rs` (unblocking record-once decode replay for `Mistral 3`;
+    `Op::PleGate` was already made decode-replay eligible in
+    [Plan 61](61-gpu-shaders-for-new-models.md) S5).
+  - Added `-DSRC_F16 -DUSE_PARAMS` (`store_f16_f16_dyn` and
+    `store_f16_f16_dyn_bda`) to `store_f16.comp` and lifted
+    `DecodeRefusal::StandaloneF16WriteKv` in `eligibility.rs`, unblocking
+    record-once decode replay on NoPE / L2-normed K layers (`SmolLM3`,
+    `Llama 4`, etc.).
+  - Raised `rmsnorm.fuse_q8_max_dim` default from `1024` to `8192` (wide Q8
+    shards pass 2 across 1024-element workgroups with fixed 128 B LDS `part[32]`
+    and aliasing guards past `dim = 1024`).
+- **Backlog:** trimmed
+  [`smollm3-record-once-replay`](../backlog/smollm3-record-once-replay.md)
+  (Vulkan done; Metal untested item left);
   [`attention-temperature-mla-left`](../backlog/attention-temperature-mla-left.md),
   [`llama4-chunked-attention`](../backlog/llama4-chunked-attention.md),
   [`fuse-q8-wide-rows-other-cards`](../backlog/fuse-q8-wide-rows-other-cards.md),
-  [`int8-quantize-fusion`](../backlog/int8-quantize-fusion.md).
-- **Verification:** decode-replay bit-identity vs. re-recorded decode on
-  `Mistral 3`, `Llama 4`, `SmolLM3`, and `Gemma 4 E2B/E4B`; `seam_op_parity` for
-  wide `rmsnorm` Q8 fusion; `gpu_tolerance`; `infr compare` ABBA.
+  [`int8-quantize-fusion`](../backlog/int8-quantize-fusion.md) still track
+  remaining items.
+- **Verification:** decode-replay bit-identity tests
+  `attn_temp_replay_bit_identically_to_static` and
+  `standalone_f16_write_kv_replay_bit_identically_to_static` (causal + SWA ring)
+  passed with `decode_recordings() == 1`;
+  `gpu_synthetic_mistral3_decode_replays_with_temperature` and
+  `gpu_seam_smollm3_decode_replays` passed with `recordings == 1`.
 
 ## 3. Verification Gates (Required Before Flipping Any Default)
 

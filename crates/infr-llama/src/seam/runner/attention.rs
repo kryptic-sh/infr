@@ -41,19 +41,26 @@ pub(super) type Lin<'a> =
 
 /// Whether the Q projection bias folds into the fused Rope prologue instead of a standalone
 /// `AddBias`.
-fn q_bias_folded(cx: &MixerCtx<'_>, layer: &AttnLayer, aw: &AttnW) -> bool {
+fn q_bias_folded(cx: &MixerCtx<'_>, layer: &AttnLayer, aw: &AttnW, replay_only: bool) -> bool {
     cx.attn_bias_ok
         && aw.q_norm.is_none()
         && !layer.nope
         && layer.layer_ff.is_none()
-        && query_temperature(cx, layer).is_none()
+        && query_temperature(cx, layer, replay_only).is_none()
 }
 
 /// The attention temperature of this batch's query rows, `mistral3`'s. It scales the projected
 /// query before the rope, which the rope, being linear, carries through; the reference scales
 /// the roped query. A batch that has one reads Q on its own, after its bias.
-fn query_temperature(cx: &MixerCtx<'_>, layer: &AttnLayer) -> Option<Op> {
-    super::attn_temp_op(cx.c, cx.q, layer.qrow as u32, cx.start_pos, cx.batch)
+fn query_temperature(cx: &MixerCtx<'_>, layer: &AttnLayer, replay_only: bool) -> Option<Op> {
+    super::attn_temp_op(
+        cx.c,
+        cx.q,
+        layer.qrow as u32,
+        cx.start_pos,
+        cx.batch,
+        replay_only,
+    )
 }
 
 /// Whether the K projection bias folds into the fused Rope/WriteKv prologue.
@@ -93,7 +100,7 @@ pub(super) fn emit_attention(
         _ => None,
     };
     emit_projections(g, cx, scratch, layer, aw, lin);
-    if let Some(op) = query_temperature(cx, layer) {
+    if let Some(op) = query_temperature(cx, layer, g.replay_only) {
         g.push(op);
     }
     if layer.own_kv {
@@ -141,8 +148,14 @@ fn kv_direct(cx: &MixerCtx<'_>, scratch: &AttnScratch, layer: &AttnLayer, aw: &A
 
 /// Whether the query can be read strided from the fused-QKV buffer: [`kv_direct`], and no
 /// attention temperature in this batch (which needs the query dense).
-fn q_direct(cx: &MixerCtx<'_>, scratch: &AttnScratch, layer: &AttnLayer, aw: &AttnW) -> bool {
-    kv_direct(cx, scratch, layer, aw) && query_temperature(cx, layer).is_none()
+fn q_direct(
+    cx: &MixerCtx<'_>,
+    scratch: &AttnScratch,
+    layer: &AttnLayer,
+    aw: &AttnW,
+    replay_only: bool,
+) -> bool {
+    kv_direct(cx, scratch, layer, aw) && query_temperature(cx, layer, replay_only).is_none()
 }
 
 /// The query projection, and with fused QKV the K and V projections too (into scratch), plus
@@ -201,7 +214,7 @@ fn emit_projections(
                     n,
                 });
             }
-        } else if query_temperature(cx, layer).is_some() {
+        } else if query_temperature(cx, layer, g.replay_only).is_some() {
             g.push(Op::CopyStrided {
                 src: qkv,
                 src_off: 0,
@@ -243,7 +256,7 @@ fn emit_projections(
         lin(g, mix_x, aw.wq, q, batch, ne, qrow);
     }
     if let Some(qb) = aw.qb
-        && !q_bias_folded(cx, layer, aw)
+        && !q_bias_folded(cx, layer, aw, g.replay_only)
     {
         g.push(Op::AddBias {
             x: q,
@@ -539,7 +552,7 @@ fn emit_query_rope(
         l2norm,
         ..
     } = *layer;
-    let direct = q_direct(cx, scratch, layer, aw);
+    let direct = q_direct(cx, scratch, layer, aw, g.replay_only);
     let stride = (qrow + 2 * kvrow) as u32;
     let (q_src, q_off, q_stride, q_head) = if direct {
         (
@@ -602,7 +615,7 @@ fn emit_query_rope(
                 freq_factors: layer_ff,
                 x_stride: q_stride,
                 x_off: q_off,
-                bias: if q_bias_folded(cx, layer, aw) {
+                bias: if q_bias_folded(cx, layer, aw, g.replay_only) {
                     aw.qb
                 } else {
                     None

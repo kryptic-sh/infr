@@ -704,8 +704,9 @@ impl<'a> Recorder<'a> {
     }
 
     /// Position-dependent attention temperature over `rows` rows of `n` (`Op::AttnTemp`); in
-    /// place allowed (`x` may equal `y`). Refuses an element count past the shader's `uint`
-    /// index rather than truncating it.
+    /// place allowed (`x` may equal `y`). When `params` is `Some`, uses `attn_temp_dyn` (reading
+    /// `pos` from `params` for record-once decode replay). Refuses an element count past the
+    /// shader's `uint` index rather than truncating it.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"
@@ -714,6 +715,7 @@ impl<'a> Recorder<'a> {
         &self,
         x: &dyn Buffer,
         y: &dyn Buffer,
+        params: Option<&dyn Buffer>,
         rows: usize,
         n: usize,
         pos: u32,
@@ -726,15 +728,30 @@ impl<'a> Recorder<'a> {
                 "attn_temp: {rows} rows of {n} elements exceed attn_temp.comp's u32 element index"
             )));
         };
-        let k = self
-            .be
-            .kernel("attn_temp", crate::kernels::attn_temp_spv(), 2, 24);
         let mut pc = Vec::with_capacity(24);
         for w in [n as u32, total, pos, floor_scale, scale.to_bits(), offset] {
             pc.extend_from_slice(&w.to_ne_bytes());
         }
+        let (k, binds_storage);
+        let binds: &[ash::vk::DescriptorBufferInfo] = if let Some(params) = params {
+            k = self
+                .be
+                .kernel("attn_temp_dyn", crate::kernels::attn_temp_dyn_spv(), 3, 24);
+            binds_storage = [Self::vkb(x), Self::vkb(params), Self::vkb(y)];
+            &binds_storage
+        } else {
+            k = self
+                .be
+                .kernel("attn_temp", crate::kernels::attn_temp_spv(), 2, 24);
+            binds_storage = [
+                Self::vkb(x),
+                Self::vkb(y),
+                ash::vk::DescriptorBufferInfo::default(),
+            ];
+            &binds_storage[..2]
+        };
         self.neutral();
-        self.dispatch_wide(k, &[Self::vkb(x), Self::vkb(y)], 1, &pc, total.div_ceil(64));
+        self.dispatch_wide(k, binds, 1, &pc, total.div_ceil(64));
         Ok(())
     }
 

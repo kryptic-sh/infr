@@ -758,10 +758,9 @@ ignored GPU tests `an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks` and
 
 - **`rmsnorm.fuse_q8`:** `bool`, default `true`. Quantizes an RMSNorm's output
   in the norm's own dispatch when the next `Linear` takes int8 activations.
-- **`rmsnorm.fuse_q8_max_dim`:** `0..=usize::MAX`, default `1024`. Widest row
+- **`rmsnorm.fuse_q8_max_dim`:** `0..=usize::MAX`, default `8192`. Widest row
   that fuses `quant_q8` into RMSNorm below `rmsnorm.fuse_q8_wide_min_rows` rows;
-  past 1024 a single workgroup loops `exact_div` serially and loses to parallel
-  `quant_q8`.
+  wide Q8 shards pass 2 across 1024-element workgroups.
 - **`rmsnorm.fuse_q8_wide_min_rows`:** `2..=usize::MAX`, default `32`. Fewest
   rows at which a row wider than `rmsnorm.fuse_q8_max_dim` still fuses
   `quant_q8`.

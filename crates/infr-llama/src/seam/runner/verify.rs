@@ -114,6 +114,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
             gpu_penalties: false,
             copy_logits_to_host: false, // verify uses HostLogits::direct
             use_ids: false,
+            replay_only: false,
             mtp_verify: true, // this IS the speculative-VERIFY batched forward
             span: None,       // the whole model in one graph
         },

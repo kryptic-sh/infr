@@ -364,31 +364,42 @@ fn a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_ban
     );
 }
 
-/// A graph holding an `Op::AttnTemp` never replays: the op's factor is computed from the
-/// position baked into it at record time.
+/// A graph holding an `Op::AttnTemp` replays via `attn_temp_dyn` when its shape is a single-token
+/// decode, and is refused with `MixedAttnTempPos` when two `AttnTemp` ops carry different
+/// positions.
 #[test]
-#[ignore = "requires a Vulkan-capable GPU"]
-fn attn_temp_refuses_decode_replay() {
-    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
-        return; // no GPU — self-skip
-    };
-    let mut g = Graph::new();
-    let x = g.input(TensorDesc::new(vec![4], DType::F32));
-    g.push(Op::AttnTemp {
-        x,
-        dst: x,
+fn attn_temp_eligibility_accepts_single_pos_and_refuses_mixed_pos() {
+    let mut r = rope_attention(2, 1, 8, 4);
+    r.g.push(Op::AttnTemp {
+        x: r.dst,
+        dst: r.dst,
         rows: 1,
-        n: 4,
-        pos: 9,
+        n: 16,
+        pos: 0,
+        floor_scale: 8,
+        scale: 0.1,
+        offset: 0,
+    });
+    assert!(
+        graph_decode_eligible(&r.g),
+        "single-pos AttnTemp decode graph must be eligible"
+    );
+    r.g.push(Op::AttnTemp {
+        x: r.dst,
+        dst: r.dst,
+        rows: 1,
+        n: 16,
+        pos: 1,
         floor_scale: 8,
         scale: 0.1,
         offset: 0,
     });
     assert!(matches!(
-        decode_refusal(&be_, &g),
-        Some(DecodeRefusal::NoDynKernel {
-            op: 0,
-            kind: "AttnTemp"
+        compile_refusal(&r.g),
+        Some(DecodeRefusal::MixedAttnTempPos {
+            pos: 1,
+            prev: 0,
+            ..
         })
     ));
 }
@@ -760,17 +771,35 @@ fn the_early_refusal_answers_as_the_full_one() {
             },
             |why| matches!(why, Some(DecodeRefusal::AttentionShape { head_dim: 6, .. })),
         ),
-        ("a lone f16 KV write", lone_f16_kv_write, |why| {
-            matches!(why, Some(DecodeRefusal::StandaloneF16WriteKv { .. }))
-        }),
         (
-            "a lone f16 KV write before several rows",
+            "a lone f16 KV write (plain)",
             |r| {
-                lone_f16_kv_write(r);
-                batched(r);
+                let src = r.g.internal(TensorDesc::new(vec![8], DType::F16));
+                r.g.ops.insert(
+                    0,
+                    Op::WriteKv {
+                        src,
+                        cache: r.kc,
+                        rows: 1,
+                        row_stride: 8,
+                        src_off: 0,
+                        src_stride: 0,
+                        bias: None,
+                        pos: 0,
+                    },
+                );
             },
-            |why| matches!(why, Some(DecodeRefusal::StandaloneF16WriteKv { .. })),
+            |why| why.is_none(),
         ),
+        ("an addressed f16 KV write", lone_f16_kv_write, |why| {
+            matches!(
+                why,
+                Some(DecodeRefusal::NoDynKernel {
+                    kind: "AddressedF16WriteKv",
+                    ..
+                })
+            )
+        }),
         (
             "a temperature",
             |r| {
@@ -785,7 +814,7 @@ fn the_early_refusal_answers_as_the_full_one() {
                     offset: 0,
                 });
             },
-            |why| matches!(why, Some(DecodeRefusal::NoDynKernel { .. })),
+            |why| why.is_none(),
         ),
         (
             "two KV lengths",
@@ -2251,5 +2280,363 @@ fn attn_res_and_situ_replay_bit_identically_to_static() {
             replay_outs[step], static_outs[step],
             "AttnRes + Situ replay diverged at step {step}"
         );
+    }
+}
+
+/// `Op::AttnTemp` replays via `attn_temp_dyn` (reading `p_pos` from `params`) and produces exact
+/// bit-identical outputs across steps below and past `floor_scale` compared to freshly compiled
+/// static executes.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn attn_temp_replay_bit_identically_to_static() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    const ROWS: usize = 6;
+    const FLOOR_SCALE: u32 = 2;
+    const TEMP_SCALE: f32 = 0.25;
+    let (nh, nkv, hd) = (4usize, 1usize, 64usize);
+    let ne = nh * hd;
+    let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
+    let build = |pos_val: u32, kv_len: u32| {
+        let mut g = Graph::new();
+        let x = g.input(f32d(ne));
+        let qw = g.weight(f32d(hd));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let kc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+        let qt = g.internal(f32d(ne));
+        let qa = g.internal(f32d(ne));
+        let dst = g.output(f32d(ne));
+        g.push(Op::AttnTemp {
+            x,
+            dst: qt,
+            rows: 1,
+            n: ne as u32,
+            pos: pos_val,
+            floor_scale: FLOOR_SCALE,
+            scale: TEMP_SCALE,
+            offset: 0,
+        });
+        g.push(Op::QkNormRope {
+            x: qt,
+            weight: qw,
+            positions: pos,
+            dst: qa,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e6,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::Attention {
+            q: qa,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: 1,
+            kv_len,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: pos_val,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        (g, x, qw, pos, kc, vc, dst)
+    };
+    let (g0, x, qw, pos, kc, vc, dst) = build(0, 1);
+    assert!(
+        decode_refusal(&be_, &g0).is_none(),
+        "AttnTemp decode graph must be replay eligible"
+    );
+
+    let f32s = |n: usize, scale: f32, off: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 13 + off) % 19) as f32 - 9.0) * scale)
+            .collect()
+    };
+    let floats = |v: &[f32]| bytemuck::cast_slice::<f32, u8>(v).to_vec();
+    let f16s: Vec<u8> = (0..ROWS * nkv * hd)
+        .flat_map(|i| half::f16::from_f32(((i % 11) as f32 - 5.0) * 0.1).to_le_bytes())
+        .collect();
+
+    let run_seq = |replay: bool| -> Vec<Vec<u8>> {
+        let mut cfg = be_.cfg().clone();
+        cfg.kernels.vulkan.replay = replay;
+        let be_seq = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+        let alloc_upload = |usage: BufferUsage, bytes: &[u8]| {
+            let buf = be_seq.alloc(bytes.len(), usage).unwrap();
+            be_seq.upload(buf.as_ref(), bytes).unwrap();
+            buf
+        };
+        let x_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(ne, 0.15, 1)));
+        let qw_b = alloc_upload(BufferUsage::Weights, &floats(&f32s(hd, 0.08, 3)));
+        let pos_b = alloc_upload(BufferUsage::Staging, &0i32.to_le_bytes());
+        let kc_b = alloc_upload(BufferUsage::KvCache, &f16s);
+        let vc_b = alloc_upload(BufferUsage::KvCache, &f16s);
+        let dst_b = be_seq.alloc(ne * 4, BufferUsage::Readback).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(x, x_b.as_ref())
+            .bind(qw, qw_b.as_ref())
+            .bind(pos, pos_b.as_ref())
+            .bind(kc, kc_b.as_ref())
+            .bind(vc, vc_b.as_ref())
+            .bind(dst, dst_b.as_ref());
+
+        let mut outs = Vec::new();
+        let replay_plan = replay.then(|| be_seq.compile(&g0).unwrap());
+        if let Some(p) = replay_plan.as_ref() {
+            let vk_plan = p.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+            assert!(vk_plan.eligible, "AttnTemp decode plan must be eligible");
+        }
+        // Steps 0..5 cross FLOOR_SCALE=2 twice (k = 0, 0, 1, 1, 2).
+        for step in 0..5u32 {
+            be_seq
+                .upload(pos_b.as_ref(), &(step as i32).to_le_bytes())
+                .unwrap();
+            if let Some(p) = replay_plan.as_ref() {
+                be_seq.execute(p.as_ref(), &bind).unwrap();
+            } else {
+                let (gs, ..) = build(step, step + 1);
+                let p = be_seq.compile(&gs).unwrap();
+                be_seq.execute(p.as_ref(), &bind).unwrap();
+            }
+            let mut got = vec![0u8; ne * 4];
+            be_seq.download(dst_b.as_ref(), &mut got).unwrap();
+            outs.push(got);
+        }
+        if replay {
+            assert_eq!(
+                be_seq.decode_recordings(),
+                1,
+                "AttnTemp steps 0..5 must replay one recording"
+            );
+        }
+        outs
+    };
+
+    let static_outs = run_seq(false);
+    let replay_outs = run_seq(true);
+    assert_ne!(
+        static_outs[1], static_outs[2],
+        "crossing floor_scale must change the output"
+    );
+    assert_ne!(
+        static_outs[3], static_outs[4],
+        "crossing 2*floor_scale must change the output"
+    );
+    for step in 0..5 {
+        assert_eq!(
+            replay_outs[step], static_outs[step],
+            "AttnTemp replay diverged at step {step}"
+        );
+    }
+}
+
+/// Standalone f16→f16 `Op::WriteKv` (as emitted by NoPE layers in SmolLM3 / Llama 4) replays via
+/// `store_f16_f16_dyn_bda` and produces exact bit-identical outputs across advancing decode steps
+/// (including ring-wrapped SWA caches) compared to freshly compiled static executes.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn standalone_f16_write_kv_replay_bit_identically_to_static() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    const KV_ROWS: usize = 5;
+    let (nh, nkv, hd) = (4usize, 1usize, 64usize);
+    let qrow = nh * hd;
+    let kvrow = nkv * hd;
+    let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
+    let f16d = |n: usize| TensorDesc::new(vec![n], DType::F16);
+
+    let build = |pos_val: u32, kv_len: u32, mask: AttnMask, cap_rows: usize| {
+        let mut g = Graph::new();
+        let q_in = g.input(f32d(qrow));
+        let k_in = g.input(f32d(kvrow));
+        let v_in = g.input(f32d(kvrow));
+        let qw = g.weight(f32d(hd));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let kc = g.input(f16d(cap_rows * kvrow));
+        let vc = g.input(f16d(cap_rows * kvrow));
+        let qa = g.internal(f32d(qrow));
+        let k16 = g.internal(f16d(kvrow));
+        let dst = g.output(f32d(qrow));
+
+        // RoPE on Q satisfies single-token decode while K takes the NoPE f32→f16 Copy + standalone
+        // f16→f16 WriteKv path.
+        g.push(Op::QkNormRope {
+            x: q_in,
+            weight: qw,
+            positions: pos,
+            dst: qa,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e6,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::Copy {
+            src: k_in,
+            src_off: 0,
+            dst: k16,
+            dst_off: 0,
+            n: kvrow as u32,
+        });
+        g.push(Op::WriteKv {
+            src: k16,
+            cache: kc,
+            rows: 1,
+            row_stride: kvrow as u32,
+            pos: pos_val,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        g.push(Op::WriteKv {
+            src: v_in,
+            cache: vc,
+            rows: 1,
+            row_stride: kvrow as u32,
+            pos: pos_val,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        g.push(Op::Attention {
+            q: qa,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: 1,
+            kv_len,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask,
+            pos: pos_val,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        (g, q_in, k_in, v_in, qw, pos, kc, vc, dst)
+    };
+
+    let f32s = |n: usize, scale: f32, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 7 + salt * 13) % 23) as f32 - 11.0) * scale)
+            .collect()
+    };
+    let floats = |v: &[f32]| bytemuck::cast_slice::<f32, u8>(v).to_vec();
+
+    for (label, mask, cap_rows) in [
+        ("causal", AttnMask::Causal, KV_ROWS),
+        ("swa_ring", AttnMask::SlidingWindow(2), 3),
+    ] {
+        let (g0, q_in, k_in, v_in, qw, pos, kc, vc, dst) = build(0, 1, mask, cap_rows);
+        assert!(
+            decode_refusal(&be_, &g0).is_none(),
+            "standalone f16 WriteKv ({label}) must be replay eligible"
+        );
+        let run_seq = |replay: bool| -> Vec<Vec<u8>> {
+            let mut cfg = be_.cfg().clone();
+            cfg.kernels.vulkan.replay = replay;
+            let be_seq = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+            let q_b = be_seq.alloc(qrow * 4, BufferUsage::Activations).unwrap();
+            let k_b = be_seq.alloc(kvrow * 4, BufferUsage::Activations).unwrap();
+            let v_b = be_seq.alloc(kvrow * 4, BufferUsage::Activations).unwrap();
+            let qw_b = be_seq.alloc(hd * 4, BufferUsage::Weights).unwrap();
+            be_seq
+                .upload(qw_b.as_ref(), &floats(&f32s(hd, 0.1, 1)))
+                .unwrap();
+            let pos_b = be_seq.alloc(4, BufferUsage::Staging).unwrap();
+            let kc_b = be_seq
+                .alloc(cap_rows * kvrow * 2, BufferUsage::KvCache)
+                .unwrap();
+            let vc_b = be_seq
+                .alloc(cap_rows * kvrow * 2, BufferUsage::KvCache)
+                .unwrap();
+            be_seq
+                .upload(kc_b.as_ref(), &vec![0u8; cap_rows * kvrow * 2])
+                .unwrap();
+            be_seq
+                .upload(vc_b.as_ref(), &vec![0u8; cap_rows * kvrow * 2])
+                .unwrap();
+            let dst_b = be_seq.alloc(qrow * 4, BufferUsage::Readback).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(q_in, q_b.as_ref())
+                .bind(k_in, k_b.as_ref())
+                .bind(v_in, v_b.as_ref())
+                .bind(qw, qw_b.as_ref())
+                .bind(pos, pos_b.as_ref())
+                .bind(kc, kc_b.as_ref())
+                .bind(vc, vc_b.as_ref())
+                .bind(dst, dst_b.as_ref());
+
+            let mut outs = Vec::new();
+            let replay_plan = replay.then(|| be_seq.compile(&g0).unwrap());
+            if let Some(p) = replay_plan.as_ref() {
+                let vk_plan = p.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+                assert!(
+                    vk_plan.eligible,
+                    "standalone f16 WriteKv ({label}) plan must be eligible"
+                );
+            }
+            for step in 0..5u32 {
+                be_seq
+                    .upload(q_b.as_ref(), &floats(&f32s(qrow, 0.12, step as usize + 2)))
+                    .unwrap();
+                be_seq
+                    .upload(k_b.as_ref(), &floats(&f32s(kvrow, 0.15, step as usize + 5)))
+                    .unwrap();
+                be_seq
+                    .upload(v_b.as_ref(), &floats(&f32s(kvrow, 0.18, step as usize + 9)))
+                    .unwrap();
+                be_seq
+                    .upload(pos_b.as_ref(), &(step as i32).to_le_bytes())
+                    .unwrap();
+                if let Some(p) = replay_plan.as_ref() {
+                    be_seq.execute(p.as_ref(), &bind).unwrap();
+                } else {
+                    let (gs, ..) = build(step, step + 1, mask, cap_rows);
+                    let p = be_seq.compile(&gs).unwrap();
+                    be_seq.execute(p.as_ref(), &bind).unwrap();
+                }
+                let mut got = vec![0u8; qrow * 4];
+                be_seq.download(dst_b.as_ref(), &mut got).unwrap();
+                outs.push(got);
+            }
+            if replay {
+                assert_eq!(
+                    be_seq.decode_recordings(),
+                    1,
+                    "standalone f16 WriteKv ({label}) steps 0..4 must replay one recording"
+                );
+            }
+            outs
+        };
+
+        let static_outs = run_seq(false);
+        let replay_outs = run_seq(true);
+        for step in 0..5 {
+            assert_eq!(
+                replay_outs[step], static_outs[step],
+                "standalone f16 WriteKv ({label}) replay diverged at step {step}"
+            );
+        }
     }
 }

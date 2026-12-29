@@ -462,8 +462,10 @@ const ACCESSORS: &[Accessor] = &[
     profiled("hadamard_s512_q8"),
     profiled("hadamard_s1024"),
     profiled("hadamard_s1024_q8"),
-    // SPIR-V for the position-dependent attention temperature (`Op::AttnTemp`).
+    // SPIR-V for the position-dependent attention temperature (`Op::AttnTemp`), static and
+    // `-DUSE_PARAMS` record-once decode replay twin.
     profiled("attn_temp"),
+    profiled("attn_temp_dyn"),
     // SPIR-V for per-head position-dependent SSMax (`Op::Ssmax`), static and `-DUSE_PARAMS`
     // record-once decode replay twin.
     profiled("ssmax"),
@@ -825,6 +827,7 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("rope_f16_ff"),
     unprofiled("rope_f16_dyn_ff"),
     unprofiled("store_f16_dyn"),
+    unprofiled("store_f16_f16_dyn"),
     unprofiled("attn_kv_dyn"),
     unprofiled("attn_partial_dyn"),
     // A/B escape for the hd=256/512 attn_partial fast paths (INFR_ATTN_HD_SPEC=0): the same three
@@ -914,6 +917,7 @@ const ACCESSORS: &[Accessor] = &[
     // getters were deleted.
     unprofiled("store_f16_bda"),
     unprofiled("store_f16_dyn_bda"),
+    unprofiled("store_f16_f16_dyn_bda"),
     unprofiled("store_f16_strided"),
     unprofiled("store_f16_strided_bda"),
     unprofiled("store_f16_dyn_strided"),

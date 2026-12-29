@@ -82,17 +82,16 @@ fn gpu_seam_matches_cpu_smollm3() {
     seam_vulkan_matches_cpu(&path, "Write a short paragraph about the ocean.", 32);
 }
 
-/// SmolLM3's NoPE layers write their K through a cast the Vulkan replay has no kernel for, so its
-/// decode records nothing (see docs/backlog/smollm3-record-once-replay.md for what replaying it
-/// would take).
+/// SmolLM3's NoPE layers write their f16 K through `store_f16_f16_dyn`, so its decode records
+/// once and replays across steps.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
-fn gpu_seam_smollm3_decode_records_no_replay() {
+fn gpu_seam_smollm3_decode_replays() {
     let path = need_model!(smollm3_3b(), "SmolLM3-3B");
     let mut _tlk = test_serial_lock();
-    let (recordings, _) = vulkan_decode_recordings(&path);
+    let (recordings, refusal) = vulkan_decode_recordings(&path);
     assert_eq!(
-        recordings, 0,
-        "SmolLM3-3B recorded a replay its NoPE layers cannot be decoded by"
+        recordings, 1,
+        "SmolLM3-3B must record-once replay its NoPE layers (refusal: {refusal:?})"
     );
 }

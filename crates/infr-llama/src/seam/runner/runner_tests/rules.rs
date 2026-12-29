@@ -13,18 +13,24 @@ fn an_empty_constrained_step_reports_its_own_outcome() {
     assert_eq!(super::empty_step_outcome(StepEnd::NoBudget), (false, false));
 }
 
-/// A model with an attention temperature never takes the record-once decode: its position-0
-/// plan holds no `Op::AttnTemp` for the backends' replay refusals to see.
+/// A model with an attention temperature emits `Op::AttnTemp` in its position-0 record-once
+/// replay plan (`replay_only == true`), so dynamic-position backends replay it across the floor
+/// and backends without a dynamic kernel refuse it at compile time; static batches wholly below
+/// the floor still omit the op.
 #[test]
-fn a_temperature_keeps_decode_off_the_replay_plan() {
+fn a_temperature_emits_in_the_replay_plan_from_position_zero() {
+    let q = infr_core::tensor::TensorId(0);
     let plain = Config::default();
-    assert!(super::replay_plan_covers_every_step(&plain));
+    assert!(super::attn_temp_op(&plain, q, 64, 0, 1, false).is_none());
+    assert!(super::attn_temp_op(&plain, q, 64, 0, 1, true).is_none());
     let temp = Config {
         attn_temp_scale: 0.1,
         attn_temp_floor_scale: 8192,
         ..Config::default()
     };
-    assert!(!super::replay_plan_covers_every_step(&temp));
+    assert!(super::attn_temp_op(&temp, q, 64, 0, 1, false).is_none());
+    assert!(super::attn_temp_op(&temp, q, 64, 0, 1, true).is_some());
+    assert!(super::attn_temp_op(&temp, q, 64, 8192, 1, false).is_some());
 }
 
 /// The runner cannot tell whether the backend replays its plan (sampler reads slot `pos & 63`) or

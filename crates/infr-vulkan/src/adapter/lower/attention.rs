@@ -29,7 +29,7 @@ pub(in crate::adapter) const ATTN_KV_MAX_HD: usize = crate::recorder::ATTN_KV_MA
 
 pub(in crate::adapter) fn attn_temp(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
-    let LowerCtx { rec, .. } = cx;
+    let LowerCtx { rec, mode, .. } = cx;
     let Op::AttnTemp {
         x,
         dst,
@@ -46,9 +46,14 @@ pub(in crate::adapter) fn attn_temp(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     if *floor_scale == 0 {
         return Err(be("vulkan Op::AttnTemp: floor_scale 0".to_string()));
     }
+    let params = match mode {
+        RopeMode::Static(_) => None,
+        RopeMode::Dynamic(params) => Some(*params),
+    };
     rec.attn_temp(
         r(*x)?,
         r(*dst)?,
+        params,
         *rows as usize,
         *n as usize,
         *pos,
@@ -276,11 +281,10 @@ pub(in crate::adapter) fn write_kv(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             }
         }
         RopeMode::Dynamic(params) => match graph.desc(*src).dtype {
-            // The only f16→f16 WriteKv (K) is fused into its rope/norm producer and skipped, so a
-            // standalone f16 WriteKv into an f16 cache shouldn't reach the record-once path.
-            infr_core::DType::F16 => {
-                return Err(be("vulkan adapter: dynamic decode f16 WriteKv unexpected"));
-            }
+            infr_core::DType::F16 => match c_addr {
+                Some(a) => rec.store_f16_f16_dyn_at(s, *params, c, a, n, cap_rows),
+                None => rec.store_f16_f16_dyn(s, *params, c, n, cap_rows),
+            },
             _ => match c_addr {
                 Some(a) => rec.store_f16_dyn_at(s, *params, c, a, n, cap_rows),
                 None => rec.store_f16_dyn(s, *params, c, n, cap_rows),

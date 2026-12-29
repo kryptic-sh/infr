@@ -130,7 +130,7 @@ fn attn_temp_refuses_an_element_count_past_u32() {
     let rec = be.recorder().unwrap();
     let rows = (u32::MAX as usize).div_ceil(64) + 1;
     let err = rec
-        .attn_temp(dummy.as_ref(), dummy.as_ref(), rows, 64, 0, 8, 0.1, 0)
+        .attn_temp(dummy.as_ref(), dummy.as_ref(), None, rows, 64, 0, 8, 0.1, 0)
         .unwrap_err()
         .to_string();
     assert!(

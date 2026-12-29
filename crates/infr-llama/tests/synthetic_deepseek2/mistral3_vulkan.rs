@@ -549,11 +549,11 @@ fn gpu_synthetic_mistral3_rewound_session_crosses_the_floor() {
     );
 }
 
-/// A temperature keeps decode off the record-once replay even while every position is below the
-/// floor. The same file with the temperature off replays, so the difference is the temperature.
+/// A model with an attention temperature replays a single recording across its decode steps via
+/// `attn_temp_dyn`, both below and across the floor scale.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
-fn gpu_synthetic_mistral3_decode_below_the_floor_does_not_replay() {
+fn gpu_synthetic_mistral3_decode_replays_with_temperature() {
     let _lk = gpu_serial_lock();
     let prompt = oracle_prompt(8);
     let tail = |tag: &str, m: &SyntheticModel| {
@@ -575,15 +575,9 @@ fn gpu_synthetic_mistral3_decode_below_the_floor_does_not_replay() {
         control.decode_refusal
     );
     let got = tail("m3-replay-on", &quantized_model());
-    // Below the floor no step carries `Op::AttnTemp`, so a per-token plan is decoded-eligible and
-    // the backend may record each token's own plan once. What must not happen is one record-once
-    // plan replayed across the decode (one recording), or a chain.
     assert_eq!(
-        got.chained, 0,
-        "a model with a temperature chained its decode"
-    );
-    assert_ne!(
         got.recordings, 1,
-        "a model with a temperature replayed one recording across its decode"
+        "a model with a temperature must record-once replay across its decode ({:?})",
+        got.decode_refusal
     );
 }

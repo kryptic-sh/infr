@@ -202,6 +202,7 @@ pub(super) fn run_step(
                 gpu_penalties: !is_embed && gpu_penalties,
                 copy_logits_to_host,
                 use_ids: gpu_embed,
+                replay_only: false,
                 mtp_verify: false, // ordinary per-token decode, not MTP verify
                 span: None,        // the whole model in one graph
             },

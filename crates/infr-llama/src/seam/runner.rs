@@ -940,17 +940,22 @@ fn empty_step_outcome(end: crate::grammar::StepEnd) -> (bool, bool) {
 }
 
 /// The attention temperature (`Config::attn_temp_scale`) of a batch of `batch` rows from position
-/// `start_pos`, applied in place to the `n`-wide rows of `q`; `None` for a model without one and
-/// for a batch wholly before the floor scale, whose factors are all exactly 1.
+/// `start_pos`, applied in place to the `n`-wide rows of `q`; `None` for a model without one and,
+/// outside a record-once replay plan, for a batch wholly before the floor scale, whose factors are
+/// all exactly 1. A record-once replay plan (`replay_only == true`) always includes the op from
+/// position 0 so dynamic-position backends (`attn_temp_dyn`) scale later steps past the floor and
+/// backends without a dynamic kernel refuse the plan at compile time.
 fn attn_temp_op(
     c: &Config,
     q: TensorId,
     n: u32,
     start_pos: usize,
     batch: usize,
+    replay_only: bool,
 ) -> Option<infr_core::graph::Op> {
-    (c.attn_temp_scale != 0.0 && start_pos + batch > c.attn_temp_floor_scale as usize).then_some(
-        infr_core::graph::Op::AttnTemp {
+    (c.attn_temp_scale != 0.0
+        && (replay_only || start_pos + batch > c.attn_temp_floor_scale as usize))
+        .then_some(infr_core::graph::Op::AttnTemp {
             x: q,
             dst: q,
             rows: batch as u32,
@@ -960,18 +965,7 @@ fn attn_temp_op(
             scale: c.attn_temp_scale,
             // `deepseek2.cpp`'s and `mistral3.cpp`'s `f_attn_temp_offset`.
             offset: 0,
-        },
-    )
-}
-
-/// Whether `c`'s record-once decode plan, built at position 0 with one row, holds every op its
-/// later steps run, so that a backend asked to replay it can judge them all. A model with an
-/// attention temperature (`Config::attn_temp_scale`) fails this: the runner emits `Op::AttnTemp`
-/// only once a position reaches `Config::attn_temp_floor_scale`, so the position-0 plan never holds
-/// it, and the replay refusals Vulkan and Metal have for that op (its position is baked in) would
-/// never see it. Such a model decodes on the per-token rebuild, which bakes each step's position.
-fn replay_plan_covers_every_step(c: &Config) -> bool {
-    c.attn_temp_scale == 0.0
+        })
 }
 
 /// Test hook: lets `generate_dense_backend` build a replay plan its mirror gate would skip

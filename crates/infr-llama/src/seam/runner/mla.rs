@@ -995,7 +995,7 @@ fn emit_mla_attention(
     // reference multiplies each row of the absorbed query `[q_nope·wk_b | rope(q_pe)]`
     // by its position's factor; absorption and rope are linear in the query, so
     // scaling the query before the kernel does both gives the same scores.
-    if let Some(op) = super::attn_temp_op(c, mla_q, qrow, start_pos, batch) {
+    if let Some(op) = super::attn_temp_op(c, mla_q, qrow, start_pos, batch, g.replay_only) {
         g.push(op);
     }
     // Mistral-Large-4's per-head SSMax scale on the query before attention.

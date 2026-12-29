@@ -320,7 +320,18 @@ fn elementwise_ops_split_wide_grids() {
         (
             "attn_temp",
             vec![f(N), f(N)],
-            Box::new(|r, b| r.attn_temp(b[0], b[1], ROWS, W, 5, 2, 0.1, 1).unwrap()),
+            Box::new(|r, b| {
+                r.attn_temp(b[0], b[1], None, ROWS, W, 5, 2, 0.1, 1)
+                    .unwrap()
+            }),
+        ),
+        (
+            "attn_temp_dyn",
+            vec![f(N), f(2), f(N)],
+            Box::new(|r, b| {
+                r.attn_temp(b[0], b[2], Some(b[1]), ROWS, W, 0, 2, 0.1, 1)
+                    .unwrap()
+            }),
         ),
         (
             "ssmax",
@@ -703,9 +714,30 @@ fn elementwise_ops_split_wide_grids() {
             }),
         ),
         (
+            "store_f16_f16_dyn_at",
+            vec![
+                (N * 2, Fill::Data, Act),
+                (8, Fill::Zero, Act),
+                (N * 2, Fill::Data, Kv),
+            ],
+            Box::new(|r, b| {
+                let a = b[2].device_addr().unwrap();
+                r.store_f16_f16_dyn_at(b[0], b[1], b[2], a, N, 1)
+            }),
+        ),
+        (
             "store_f16_dyn",
             vec![f(N), (8, Fill::Zero, Act), (N * 2, Fill::Data, Act)],
             Box::new(|r, b| r.store_f16_dyn(b[0], b[1], b[2], N, 1)),
+        ),
+        (
+            "store_f16_f16_dyn",
+            vec![
+                (N * 2, Fill::Data, Act),
+                (8, Fill::Zero, Act),
+                (N * 2, Fill::Data, Act),
+            ],
+            Box::new(|r, b| r.store_f16_f16_dyn(b[0], b[1], b[2], N, 1)),
         ),
         (
             "conv1d_silu_par+conv1d_shift",

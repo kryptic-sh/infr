@@ -31,6 +31,10 @@ pub(super) struct BuildArgs {
     // build the graph input as TOKEN IDS + an in-graph EmbedGather (gpu_embed
     // callers) instead of the host-embedded f32 `hidden` rows.
     pub(super) use_ids: bool,
+    // Sets `Graph::replay_only` — `true` only for the position-0 record-once decode plan built by
+    // `decode::replay::record_plan`, so position-gated ops like `Op::AttnTemp` are emitted from
+    // position 0 for dynamic replay (and for backends without a dynamic kernel to refuse).
+    pub(super) replay_only: bool,
     // Sets `Graph::mtp_verify` — see that field's doc. `true` from ONLY the
     // speculative-VERIFY call site in `verify` (`ForwardJob::verify` is `Some`);
     // `false` from every other caller (decode loop, batched prefill, DG denoise).
@@ -573,6 +577,7 @@ fn layer_span(bx: &BuildCx<'_>, args: &BuildArgs) -> LayerSpan {
 /// An empty graph with the flags the backends read off it.
 fn new_graph(c: &Config, args: &BuildArgs) -> Graph {
     let mut g = Graph::new();
+    g.replay_only = args.replay_only;
     g.mtp_verify = args.mtp_verify;
     // A layer span is a part of the model's forward: it answers `has_routed_experts` for the
     // model, so a span without an expert layer lowers its Linears as the others do.

@@ -96,18 +96,52 @@ impl<'a> Recorder<'a> {
         n: usize,
         cap_rows: usize,
     ) {
-        let k = self.be.kernel(
-            "store_f16_dyn_bda",
-            crate::kernels::store_f16_dyn_bda_spv(),
-            3,
-            24,
-        );
+        self.store_f16_dyn_at_impl(src, params, dst, dst_addr, n, cap_rows, false);
+    }
+
+    /// `-DSRC_F16 -DKV_BDA` twin of [`Self::store_f16_dyn_at`]: copies an already-f16 source row
+    /// into the f16 KV cache at `dst_addr` (row from `params`).
+    pub fn store_f16_f16_dyn_at(
+        &self,
+        src: &dyn Buffer,
+        params: &dyn Buffer,
+        dst: &dyn Buffer,
+        dst_addr: u64,
+        n: usize,
+        cap_rows: usize,
+    ) {
+        self.store_f16_dyn_at_impl(src, params, dst, dst_addr, n, cap_rows, true);
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    fn store_f16_dyn_at_impl(
+        &self,
+        src: &dyn Buffer,
+        params: &dyn Buffer,
+        dst: &dyn Buffer,
+        dst_addr: u64,
+        n: usize,
+        cap_rows: usize,
+        src_f16: bool,
+    ) {
+        let (name, spv) = if src_f16 {
+            (
+                "store_f16_f16_dyn_bda",
+                crate::kernels::store_f16_f16_dyn_bda_spv(),
+            )
+        } else {
+            ("store_f16_dyn_bda", crate::kernels::store_f16_dyn_bda_spv())
+        };
+        let k = self.be.kernel(name, spv, 3, 24);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
-        self.rounds(om::kv_store(false, infr_core::DType::F16));
+        self.rounds(om::kv_store(src_f16, infr_core::DType::F16));
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(params), Self::vkb(dst)],
@@ -391,14 +425,42 @@ impl<'a> Recorder<'a> {
         n: usize,
         cap_rows: usize,
     ) {
-        let k = self
-            .be
-            .kernel("store_f16_dyn", crate::kernels::store_f16_dyn_spv(), 3, 16);
+        self.store_f16_dyn_impl(src, params, dst, n, cap_rows, false);
+    }
+
+    /// `-DSRC_F16` twin of [`Self::store_f16_dyn`]: copies an already-f16 source row into the f16
+    /// KV cache at row `pos % cap_rows` from `params`.
+    pub fn store_f16_f16_dyn(
+        &self,
+        src: &dyn Buffer,
+        params: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+        cap_rows: usize,
+    ) {
+        self.store_f16_dyn_impl(src, params, dst, n, cap_rows, true);
+    }
+
+    fn store_f16_dyn_impl(
+        &self,
+        src: &dyn Buffer,
+        params: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+        cap_rows: usize,
+        src_f16: bool,
+    ) {
+        let (name, spv) = if src_f16 {
+            ("store_f16_f16_dyn", crate::kernels::store_f16_f16_dyn_spv())
+        } else {
+            ("store_f16_dyn", crate::kernels::store_f16_dyn_spv())
+        };
+        let k = self.be.kernel(name, spv, 3, 16);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         // [4..8] off: unused (computed as (pos % cap)*n from params). [8..12] src_off: 0.
         push[12..16].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
-        self.rounds(om::kv_store(false, infr_core::DType::F16));
+        self.rounds(om::kv_store(src_f16, infr_core::DType::F16));
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(params), Self::vkb(dst)],

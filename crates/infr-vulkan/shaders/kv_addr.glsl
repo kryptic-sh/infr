@@ -104,6 +104,11 @@ layout(buffer_reference, std430, buffer_reference_align = 2) writeonly buffer Kv
 void kv_store_half(uint64_t base, uint i, float val) {
     KvHalfW(base + uint64_t(i << 1u)).v[0] = float16_t(val);
 }
+#ifdef SRC_F16
+void kv_store_f16(uint64_t base, uint i, float16_t val) {
+    KvHalfW(base + uint64_t(i << 1u)).v[0] = val;
+}
+#endif
 
 // One f32 element `i` (byte offset `i<<2`): store_kv_dense -DDST_F32. Core `float` type, unconditional.
 layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer KvF32W { float v[]; };

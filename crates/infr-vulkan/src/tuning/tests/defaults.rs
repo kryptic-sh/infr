@@ -176,7 +176,7 @@ fn defaults_are_the_pre_table_rules() {
             t.rmsnorm_wide
                 && t.rmsnorm_wide_min_dim == 2048
                 && t.rmsnorm_fuse_q8
-                && t.rmsnorm_fuse_q8_max_dim == 1024
+                && t.rmsnorm_fuse_q8_max_dim == 8192
                 && t.rmsnorm_fuse_q8_wide_min_rows == 32
         );
     }

@@ -3,6 +3,7 @@ add_bias
 add_scaled
 attn_res
 attn_temp
+attn_temp_dyn
 bw_check
 bw_scan
 bw_sweep
@@ -222,7 +223,7 @@ quant_kv_iq4_nl_f16
   1 ctor uint16_t
   1 ctor uint8_t
   7 qual precise
-  3 type float16_t
+  4 type float16_t
   1 type uint16_t
   1 type uint8_t
 
@@ -256,7 +257,7 @@ quant_kv_q5_1_f16
   1 ctor uint16_t
   1 ctor uint8_t
   7 qual precise
-  3 type float16_t
+  4 type float16_t
   1 type uint16_t
   1 type uint8_t
 
@@ -361,6 +362,9 @@ store_f16_dyn
   1 ctor float16_t
   1 type float16_t
 
+store_f16_f16_dyn
+  3 type float16_t
+
 store_kv_bf16
   1 ctor float16_t
   1 ctor uint16_t
@@ -370,7 +374,7 @@ store_kv_bf16
 store_kv_bf16_from_f16
   1 ctor float16_t
   1 ctor uint16_t
-  3 type float16_t
+  4 type float16_t
   1 type uint16_t
 
 store_kv_f32
@@ -379,7 +383,7 @@ store_kv_f32
 
 store_kv_f32_from_f16
   1 ctor float16_t
-  3 type float16_t
+  4 type float16_t
 
 store_q8
 store_q8_dyn
@@ -407,7 +411,7 @@ store_q8_f16_dyn
   1 ctor uint16_t
   1 ctor uint8_t
   5 qual precise
-  3 type float16_t
+  4 type float16_t
   1 type uint16_t
   1 type uint8_t
 

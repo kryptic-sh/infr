@@ -47,10 +47,10 @@ pub(super) const PARAMS: &[Param] = &[
         ty: uint(0, USIZE),
         axis: Axis::None,
         doc: "largest row width that fuses quant_q8 into RMSNorm, below \
-              rmsnorm.fuse_q8_wide_min_rows rows; past 1024 a single workgroup loops exact_div \
-              serially and loses to parallel quant_q8",
-        rule: "1024",
-        default: |_, _| Value::Uint(1024),
+              rmsnorm.fuse_q8_wide_min_rows rows; wide Q8 shards pass 2 across 1024-element \
+              workgroups",
+        rule: "8192",
+        default: |_, _| Value::Uint(8192),
         get: |t, _| Value::Uint(t.rmsnorm_fuse_q8_max_dim as u64),
         set: |t, _, v| t.rmsnorm_fuse_q8_max_dim = v.usize(),
     },

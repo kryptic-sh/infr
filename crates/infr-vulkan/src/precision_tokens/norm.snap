@@ -366,6 +366,10 @@ store_f16_strided
   1 ctor float16_t
   1 type float16_t
 
+store_f16_f16_dyn_bda
+  1 ctor float16_t
+  5 type float16_t
+
 store_q8_bias
 store_q8_dyn_bias
 store_q8_dyn_strided

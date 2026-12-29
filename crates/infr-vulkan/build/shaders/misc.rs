@@ -190,6 +190,7 @@ pub(super) const MISC: &[Entry] = &[
     ("exl3_reduce_had", "exl3_reduce_had", &[]),
     ("exl3_reduce_had", "exl3_reduce_had_res", &["-DUSE_RES"]),
     ("attn_temp", "attn_temp", &[]),
+    ("attn_temp", "attn_temp_dyn", &["-DUSE_PARAMS"]),
     ("ssmax", "ssmax", &[]),
     ("ssmax", "ssmax_dyn", &["-DUSE_PARAMS"]),
     ("moe_shared_expert_add", "moe_shared_expert_add", &[]),
@@ -262,6 +263,11 @@ pub(super) const MISC: &[Entry] = &[
     ("silu_mul_fused", "relu2_mul_fused", &["-DRELU2"]),
     ("store_f16", "store_f16", &[]),
     ("store_f16", "store_f16_dyn", &["-DUSE_PARAMS"]),
+    (
+        "store_f16",
+        "store_f16_f16_dyn",
+        &["-DSRC_F16", "-DUSE_PARAMS"],
+    ),
     // Quantize a KV row into the Q8_0 cache. f32 source (V) + f16 source (un-fused roped K),
     // each with a record-once (pos from params) variant.
     ("store_q8", "store_q8", &[]),

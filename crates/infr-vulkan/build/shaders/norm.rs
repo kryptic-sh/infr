@@ -303,6 +303,11 @@ pub(super) const QK_NORM: &[Entry] = &[
         "store_f16_dyn_bda",
         &["-DUSE_PARAMS", "-DKV_BDA"],
     ),
+    (
+        "store_f16",
+        "store_f16_f16_dyn_bda",
+        &["-DSRC_F16", "-DUSE_PARAMS", "-DKV_BDA"],
+    ),
     ("store_f16", "store_f16_strided", &["-DSTRIDED"]),
     (
         "store_f16",

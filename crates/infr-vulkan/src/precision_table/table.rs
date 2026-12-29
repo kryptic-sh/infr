@@ -124,6 +124,7 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("attn_flash_combine_sinks"),
             Stem::Exact("attn_pv_reduce"),
             Stem::Exact("attn_temp"),
+            Stem::Exact("attn_temp_dyn"),
         ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],

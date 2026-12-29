@@ -587,8 +587,9 @@ fn build_denoise_plan(
             gpu_penalties: false,       // same
             copy_logits_to_host: false, // denoise binds sc_ping or direct Readback directly
             use_ids: false,             // the canvas rows are soft-embeds, not token ids
-            mtp_verify: false,          // DG denoise is never an MTP-verify batch
-            span: None,                 // the whole model in one graph
+            replay_only: false,
+            mtp_verify: false, // DG denoise is never an MTP-verify batch
+            span: None,        // the whole model in one graph
         },
     );
     let plan = be.compile(&dg).map_err(|e| anyhow!("{e}"))?;

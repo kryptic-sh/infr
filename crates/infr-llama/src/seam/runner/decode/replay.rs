@@ -1,7 +1,7 @@
 //! The record-once decode plan: whether this call replays one, and its build.
 use super::super::build::{BuildArgs, build_graph};
 use super::super::{DecodeHandles, SessionBufs};
-use super::super::{bind_layer_io, replay_mirror_bypassed, replay_plan_covers_every_step};
+use super::super::{bind_layer_io, replay_mirror_bypassed};
 use super::DecodeCx;
 use crate::seam::kv_forces_static;
 use crate::{Config, EngineConfig};
@@ -62,11 +62,6 @@ pub(super) fn replays(
         && !c.deepseek4
         && !c.qwen4exp
         && !c.minimax_m3
-        // A standalone f16 `WriteKv` has no dyn kernel: Vulkan replays an f16 K write only as
-        // a fused rope/norm → WriteKv pair (`plan_kv_write`), including llama4's post-RoPE L2
-        // norm chain. A NoPE layer (llama4's or smollm3's, `Config::is_nope_layer`) writes the
-        // raw K through an `Op::Copy` cast with no rope at all, so the backend still refuses
-        // that graph (`StandaloneF16WriteKv`) — the backend's answer decides it per graph.
         // Quantized/dense-alt KV caches ride a dequant→f16 prepass with a standalone WriteKv that
         // has no dyn kernel — EXCEPT coupled Q8_0 (K==V==Q8), which replays natively
         // (store_q8_dyn write + the planar-Q8 dyn attention read). A DECOUPLED Q8 side does not
@@ -78,8 +73,6 @@ pub(super) fn replays(
             .all(|l| c.layer_head_dim(l).is_multiple_of(4) && c.layer_head_dim(l) <= 512);
     caps.decode_replay
         && (mirror_admits || replay_mirror_bypassed())
-        // Not a mirror of a backend refusal, so the test bypass above does not lift it.
-        && replay_plan_covers_every_step(c)
         // MTP h-tap (issue #33): the replay tape binds a FIXED set of tensors once: an
         // h-tap request changes the graph shape (an extra Output + Copy) per-call based on
         // whether THIS position is the one being sampled, which the static replay tape can't
@@ -121,7 +114,7 @@ pub(super) fn record_plan<'a>(cx: &DecodeCx<'a, '_>) -> AResult<Option<Replay<'a
     // Vulkan records on the plan's first execute, and Metal's `compile` drops any tape it
     // holds and records on execute too.
     let _gp = req.and_then(|r| r.gate_pass());
-    let (mut g, h) = build_graph(
+    let (g, h) = build_graph(
         build,
         BuildArgs {
             batch: 1,
@@ -136,13 +129,13 @@ pub(super) fn record_plan<'a>(cx: &DecodeCx<'a, '_>) -> AResult<Option<Replay<'a
             gpu_penalties,
             copy_logits_to_host: ro_copy_logits_to_host,
             use_ids: gpu_embed,
+            // Baked at position 0 and valid for no other unless replayed: the backend refuses to
+            // run it any other way (see `Graph::replay_only`).
+            replay_only: true,
             mtp_verify: false, // ordinary per-token decode, not MTP verify
             span: None,        // the whole model in one graph
         },
     );
-    // Baked at position 0 and valid for no other unless replayed: the backend refuses to run
-    // it any other way (see `Graph::replay_only`).
-    g.replay_only = true;
     let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;
     let mut b = Bindings::new();
     bind_step_input(&mut b, &h, gpu_embed, dec_ids_buf, hidden_buf);

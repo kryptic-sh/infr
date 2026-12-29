@@ -1280,6 +1280,7 @@ fn build_model_graph_for_span(
         gpu_penalties: false,
         copy_logits_to_host: false,
         use_ids: gpu_embed && !denoise,
+        replay_only: false,
         mtp_verify: false,
         span,
     };

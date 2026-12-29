@@ -52,9 +52,6 @@ pub(super) fn compile_refusal(graph: &Graph) -> Option<DecodeRefusal> {
 pub(super) enum DecodeRefusal {
     NoReplayKnob,
     GraphOptOut,
-    StandaloneF16WriteKv {
-        op: usize,
-    },
     NoDynKernel {
         op: usize,
         kind: &'static str,
@@ -77,6 +74,11 @@ pub(super) enum DecodeRefusal {
         pos: u32,
         prev: u32,
     },
+    MixedAttnTempPos {
+        op: usize,
+        pos: u32,
+        prev: u32,
+    },
     KvDtype {
         op: usize,
         k: infr_core::DType,
@@ -95,12 +97,12 @@ impl DecodeRefusal {
         match self {
             Self::NoReplayKnob => "NoReplayKnob",
             Self::GraphOptOut => "GraphOptOut",
-            Self::StandaloneF16WriteKv { .. } => "StandaloneF16WriteKv",
             Self::NoDynKernel { kind, .. } => kind,
             Self::AttentionShape { .. } => "AttentionShape",
             Self::AttentionSinksOrBias { .. } => "AttentionSinksOrBias",
             Self::MixedKvLen { .. } => "MixedKvLen",
             Self::MixedSsmaxPos { .. } => "MixedSsmaxPos",
+            Self::MixedAttnTempPos { .. } => "MixedAttnTempPos",
             Self::KvDtype { .. } => "KvDtype",
             Self::F32Rope { .. } => "F32Rope",
             Self::NotADecode => "NotADecode",
@@ -113,12 +115,6 @@ impl std::fmt::Display for DecodeRefusal {
         match *self {
             Self::NoReplayKnob => f.write_str("kernels.vulkan.replay is off (INFR_SEAM_REPLAY=0)"),
             Self::GraphOptOut => f.write_str("the graph opted out (Graph::no_decode_replay)"),
-            Self::StandaloneF16WriteKv { op } => {
-                write!(
-                    f,
-                    "op {op} (WriteKv): a standalone f16 K write has no dyn kernel"
-                )
-            }
             Self::NoDynKernel { op, kind } => write!(f, "op {op} ({kind}): no dyn kernel"),
             Self::AttentionShape { op, rows, head_dim } => write!(
                 f,
@@ -136,6 +132,11 @@ impl std::fmt::Display for DecodeRefusal {
             Self::MixedSsmaxPos { op, pos, prev } => write!(
                 f,
                 "op {op} (Ssmax): pos {pos} differs from an earlier ssmax's {prev}, \
+                 so this is not a single-token decode"
+            ),
+            Self::MixedAttnTempPos { op, pos, prev } => write!(
+                f,
+                "op {op} (AttnTemp): pos {pos} differs from an earlier attn_temp's {prev}, \
                  so this is not a single-token decode"
             ),
             Self::KvDtype { op, k, v } => {
@@ -219,21 +220,29 @@ pub(super) fn graph_decode_refusal_with_kv(
     // angle + kv_len. Force those onto the static per-op-position path.
     let mut attn_kv_len: Option<u32> = None;
     let mut ssmax_pos: Option<u32> = None;
+    let mut attn_temp_pos: Option<u32> = None;
+    let _ = kv_skip;
     for (i, op) in graph.ops.iter().enumerate() {
         match op {
-            // An f16 K row reaches an f16 cache under replay only through a fused write (the
-            // kv_write pass — Rope/QkNormRope, the Llama4 Rope → QkNorm chain — or the MLA /
-            // indexer key folds); a standalone f16→f16 WriteKv has no dyn kernel. A NoPE layer
-            // (llama4's or smollm3's, `Config::is_nope_layer`) writes its raw K through an
-            // `Op::Copy` cast with no rope at all, so its WriteKv is not absorbed and such a
-            // graph stays static.
-            Op::WriteKv { src, cache, .. }
-                if matches!(graph.desc(*src).dtype, infr_core::DType::F16)
-                    && matches!(graph.desc(*cache).dtype, infr_core::DType::F16) =>
+            // Standalone f16→f16 `WriteKv` (e.g. NoPE layers in SmolLM3 / Llama 4, or post-RoPE
+            // L2-normed K) replays via `store_f16_f16_dyn` / `store_f16_f16_dyn_bda` (reading
+            // `p_pos` and wrapping by `cap_rows`). Addressed/bias f16-source writes are refused
+            // by lowering anyway.
+            Op::WriteKv {
+                src,
+                cache,
+                src_off,
+                src_stride,
+                bias,
+                ..
+            } if matches!(graph.desc(*src).dtype, infr_core::DType::F16)
+                && matches!(graph.desc(*cache).dtype, infr_core::DType::F16)
+                && (*src_off != 0 || *src_stride != 0 || bias.is_some()) =>
             {
-                if !kv_skip.contains(&i) {
-                    return Some(DecodeRefusal::StandaloneF16WriteKv { op: i });
-                }
+                return Some(DecodeRefusal::NoDynKernel {
+                    op: i,
+                    kind: "AddressedF16WriteKv",
+                });
             }
             // Any mask (SWA windows ride push constants + the window-aware prologue) and any
             // scale (gemma4 uses 1.0) — both are baked per-layer into the recorded dispatch.
@@ -363,6 +372,16 @@ pub(super) fn graph_decode_refusal_with_kv(
                 }
                 _ => ssmax_pos = Some(*pos),
             },
+            Op::AttnTemp { pos, .. } => match attn_temp_pos {
+                Some(prev) if prev != *pos => {
+                    return Some(DecodeRefusal::MixedAttnTempPos {
+                        op: i,
+                        pos: *pos,
+                        prev,
+                    });
+                }
+                _ => attn_temp_pos = Some(*pos),
+            },
             Op::MoeFfn { .. }
             | Op::ActQuant { .. }
             | Op::QkNorm { .. }
@@ -417,9 +436,6 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             Op::LightningIndexerCand { .. } => "LightningIndexerCand",
             Op::MsaIndexer { .. } => "MsaIndexer",
             Op::MsaAttention { .. } => "MsaAttention",
-            // The attention temperature's factor depends on the position baked into the op at
-            // record time; a replayed tape would scale every later token by the recorded one.
-            Op::AttnTemp { .. } => "AttnTemp",
             Op::IndexPool { .. } => "IndexPool",
             Op::IndexPoolSelect { .. } => "IndexPoolSelect",
             _ => return None,

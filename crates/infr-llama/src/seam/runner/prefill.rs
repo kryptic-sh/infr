@@ -624,6 +624,7 @@ fn dispatch(
             // The token-id input + in-graph gather belong to the span that STARTS the
             // stack; a later span reads the residual stream that one left behind.
             use_ids: gpu_embed && span.start == 0,
+            replay_only: false,
             mtp_verify: false, // ordinary chunked prefill, not MTP verify
             span: Some(span.clone()),
         },

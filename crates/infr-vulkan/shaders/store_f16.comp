@@ -4,6 +4,9 @@
 // half reads the source's tail (0 for every other caller).
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#if defined(SRC_F16) && (defined(STRIDED) || defined(BIAS))
+#error "SRC_F16 is mutually exclusive with STRIDED and BIAS"
+#endif
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 // -DKV_BDA (#74 slice 3): write the f16 cache by 64-bit device address (kv_addr.glsl `k_addr`, from
@@ -18,7 +21,11 @@ layout(push_constant) uniform PC { uint n; uint off; uint src_off; uint cap;
     uint d_lo; uint d_hi; // K/V cache dst base device address (uvec2-split)
 #endif
 } pc;
+#ifdef SRC_F16
+layout(binding = 0) readonly buffer SB { float16_t src[]; };
+#else
 layout(binding = 0) readonly buffer SB { float src[]; };
+#endif
 #ifdef USE_PARAMS
 layout(binding = 1) readonly buffer PB { uint p_pos; uint p_kvlen; };
 #ifdef BIAS
@@ -60,6 +67,14 @@ void main() {
 #else
     uint off = pc.off;
 #endif
+#ifdef SRC_F16
+    float16_t v = src[pc.src_off + i];
+#ifdef KV_BDA
+    kv_store_f16(k_addr, off + i, v);
+#else
+    dst[off + i] = v;
+#endif
+#else
 #if defined(STRIDED) || defined(BIAS)
     uint stride = (pc.src_stride > 0u) ? pc.src_stride : pc.row_width;
     uint col = i % pc.row_width;
@@ -76,5 +91,6 @@ void main() {
     kv_store_half(k_addr, off + i, v);
 #else
     dst[off + i] = float16_t(v);
+#endif
 #endif
 }

@@ -1509,3 +1509,102 @@ fn kda_with_invalid_head_counts_or_short_decay_is_refused() {
     });
     says(&refusal(&g), "dt_bias too small");
 }
+
+#[test]
+fn xielu_matches_ggml_formula_and_refuses_short_input() {
+    let cpu = CpuBackend::new();
+    let xs = vec![-2.5f32, -0.5, -1e-7, 0.0, 0.25, 1.5, 4.0, -1e-3];
+    let (alpha_n, alpha_p, beta, eps) = (0.4f32, -0.3f32, 0.5f32, -1e-5f32);
+    let mut g = Graph::new();
+    let x = g.input(f32s(&[xs.len()]));
+    let dst = g.output(f32s(&[xs.len()]));
+    g.push(Op::Xielu {
+        x,
+        dst,
+        n: xs.len() as u32,
+        alpha_n,
+        alpha_p,
+        beta,
+        eps,
+    });
+    let mut got = vec![0.0f32; xs.len()];
+    let x_buf = cpu
+        .alloc(xs.len() * 4, BufferUsage::Staging)
+        .expect("alloc x");
+    cpu.upload(x_buf.as_ref(), bytemuck::cast_slice(&xs))
+        .expect("upload x");
+    let dst_buf = cpu
+        .alloc(xs.len() * 4, BufferUsage::Staging)
+        .expect("alloc dst");
+    let plan = cpu.compile(&g).expect("compile Op::Xielu");
+    let mut b = Bindings::new();
+    b.bind(x, x_buf.as_ref());
+    b.bind(dst, dst_buf.as_ref());
+    cpu.execute(plan.as_ref(), &b).expect("execute Op::Xielu");
+    cpu.download(dst_buf.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .expect("download dst");
+
+    let softplus = |v: f64| if v > 20.0 { v } else { v.exp().ln_1p() };
+    let alpha_n_eff = beta as f64 + softplus(alpha_n as f64);
+    let alpha_p_eff = softplus(alpha_p as f64);
+    for (i, &xv) in xs.iter().enumerate() {
+        let xf = xv as f64;
+        let want = if xf > 0.0 {
+            alpha_p_eff * xf * xf + beta as f64 * xf
+        } else {
+            let clamped = xf.min(eps as f64);
+            (clamped.exp_m1() - xf) * alpha_n_eff + beta as f64 * xf
+        };
+        let err = (got[i] as f64 - want).abs();
+        assert!(
+            err < 1e-6,
+            "xielu[{i}] (x={xv}): got {}, want {want} (err={err})",
+            got[i]
+        );
+    }
+
+    // In-place (`dst == x`) must match out-of-place bit-for-bit.
+    let mut g_in = Graph::new();
+    let x_in = g_in.input(f32s(&[xs.len()]));
+    g_in.push(Op::Xielu {
+        x: x_in,
+        dst: x_in,
+        n: xs.len() as u32,
+        alpha_n,
+        alpha_p,
+        beta,
+        eps,
+    });
+    let x_in_buf = cpu
+        .alloc(xs.len() * 4, BufferUsage::Staging)
+        .expect("alloc x_in");
+    cpu.upload(x_in_buf.as_ref(), bytemuck::cast_slice(&xs))
+        .expect("upload x_in");
+    let plan_in = cpu.compile(&g_in).expect("compile in-place Op::Xielu");
+    let mut b_in = Bindings::new();
+    b_in.bind(x_in, x_in_buf.as_ref());
+    cpu.execute(plan_in.as_ref(), &b_in)
+        .expect("execute in-place Op::Xielu");
+    let mut got_in = vec![0.0f32; xs.len()];
+    cpu.download(x_in_buf.as_ref(), bytemuck::cast_slice_mut(&mut got_in))
+        .expect("download x_in");
+    assert_eq!(
+        got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        got_in.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
+
+    // Short input buffer is refused cleanly.
+    let mut g_short = Graph::new();
+    let xs_short = g_short.input(f32s(&[2]));
+    let dst_short = g_short.output(f32s(&[4]));
+    g_short.push(Op::Xielu {
+        x: xs_short,
+        dst: dst_short,
+        n: 4,
+        alpha_n,
+        alpha_p,
+        beta,
+        eps,
+    });
+    says(&refusal(&g_short), "short of 4");
+}

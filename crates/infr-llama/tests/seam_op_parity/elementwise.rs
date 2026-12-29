@@ -1052,3 +1052,52 @@ fn situ_gated_act_parity() {
         }
     }
 }
+
+/// CPU reference check for `Op::Xielu` (`apertus`): verifies the `beta + softplus(alpha_n)` and
+/// `softplus(alpha_p)` parameter transform, positive quadratic branch, negative `expm1(min(x,
+/// eps))` branch, and in-place execution against an `f64` oracle.
+#[test]
+fn xielu_cpu_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let xs = vec![
+        -8.0f32, -2.5, -1.0, -0.25, -1e-4, -1e-7, 0.0, 1e-4, 0.3, 1.5, 5.0, 12.0,
+    ];
+    let softplus = |v: f64| if v > 20.0 { v } else { v.exp().ln_1p() };
+    for (alpha_n, alpha_p, beta, eps) in [
+        (0.35f32, -0.2f32, 0.5f32, -1e-6f32),
+        (-1.4, 25.0, 0.125, -0.05),
+    ] {
+        let mut g = Graph::new();
+        let x = g.input(f32d(xs.len()));
+        let dst = g.output(f32d(xs.len()));
+        g.push(Op::Xielu {
+            x,
+            dst,
+            n: xs.len() as u32,
+            alpha_n,
+            alpha_p,
+            beta,
+            eps,
+        });
+        let got = run(&cpu, &g, &[(x, &xs)], &[], dst, xs.len());
+        let alpha_n_eff = beta as f64 + softplus(alpha_n as f64);
+        let alpha_p_eff = softplus(alpha_p as f64);
+        for (i, &xv) in xs.iter().enumerate() {
+            let xf = xv as f64;
+            let want = if xf > 0.0 {
+                alpha_p_eff * xf * xf + beta as f64 * xf
+            } else {
+                let clamped = xf.min(eps as f64);
+                (clamped.exp_m1() - xf) * alpha_n_eff + beta as f64 * xf
+            };
+            let err = (got[i] as f64 - want).abs();
+            let tol = 1e-5 * want.abs().max(1.0);
+            assert!(
+                err < tol,
+                "Op::Xielu(alpha_n={alpha_n}, alpha_p={alpha_p}, beta={beta}, eps={eps})[{i}] \
+                 x={xv}: got {}, want {want} (err={err})",
+                got[i]
+            );
+        }
+    }
+}

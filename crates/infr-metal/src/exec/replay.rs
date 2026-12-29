@@ -181,6 +181,7 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             | Op::AttnTemp { .. }
             | Op::Ssmax { .. }
             | Op::ReluSquared { .. }
+            | Op::Xielu { .. }
             | Op::Mamba2 { .. } => return false,
             Op::Attention {
                 rows,

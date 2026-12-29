@@ -1,5 +1,6 @@
 //! [`Config::from_gguf_file`]: parsing a [`Config`] from GGUF metadata and tensor headers.
 
+use super::super::apertus::{XieluParams, apertus_checks, parse_xielu_params};
 use super::super::bailingmoe2::bailingmoe2_dots1_checks;
 use super::super::bailingmoe3::bailingmoe3_checks;
 use super::super::cohere2::{
@@ -164,6 +165,7 @@ impl Config {
             minicpm5_moe,
             afmoe,
             mellum,
+            apertus,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -243,6 +245,21 @@ impl Config {
             trunk: n_layer,
             nextn: n_layer_nextn,
         } = blocks;
+        let XieluParams {
+            alpha_n: xielu_alpha_n,
+            alpha_p: xielu_alpha_p,
+            beta: xielu_beta,
+            eps: xielu_eps,
+        } = if apertus {
+            parse_xielu_params(g, n_layer_all, n_layer)?
+        } else {
+            XieluParams {
+                alpha_n: Vec::new(),
+                alpha_p: Vec::new(),
+                beta: Vec::new(),
+                eps: Vec::new(),
+            }
+        };
         let n_layer_dense_lead = if deepseek
             || deepseek2
             || ernie4_5_moe
@@ -854,7 +871,8 @@ impl Config {
                 || lfm3
                 || step35
                 || mistral_large4
-                || granite_hybrid,
+                || granite_hybrid
+                || apertus,
             gemma,
             gemma4,
             diffusion_gemma,
@@ -924,6 +942,11 @@ impl Config {
             minicpm5_moe,
             afmoe,
             mellum,
+            apertus,
+            xielu_alpha_n,
+            xielu_alpha_p,
+            xielu_beta,
+            xielu_eps,
             layer_norm,
             mamba2_layers,
             granite_nope,
@@ -1129,6 +1152,9 @@ impl Config {
         }
         if mellum {
             mellum_checks(g, &cfg)?;
+        }
+        if apertus {
+            apertus_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

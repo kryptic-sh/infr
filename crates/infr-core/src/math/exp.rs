@@ -97,6 +97,25 @@ pub fn exp(x: f32) -> f32 {
     exp_lane(x)
 }
 
+/// `e^x - 1` for binary32 `x` without cancellation near zero; `-1.0` at or below `-104.0`,
+/// `+inf` at or above `89.0`, `x` at `±0.0`, and [`NAN`] for any NaN.
+#[inline]
+pub fn expm1(x: f32) -> f32 {
+    if x.is_nan() {
+        return NAN;
+    }
+    if x == 0.0 {
+        return x;
+    }
+    if x <= EXP_UNDERFLOW {
+        return -1.0;
+    }
+    if x >= EXP_OVERFLOW {
+        return f32::INFINITY;
+    }
+    expm1_fast(x as f64) as f32
+}
+
 /// [`exp`], branch-free (see the module doc).
 #[inline(always)]
 pub(super) fn exp_lane(x: f32) -> f32 {

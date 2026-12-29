@@ -426,6 +426,13 @@ pub const AFMOE: &str = "afmoe";
 /// expert), required `output.weight`, and skipped trailing NextN blocks (`nextn_predict_layers`).
 /// Runs on CPU only. `llama.cpp: src/models/mellum.cpp`.
 pub const MELLUM: &str = "mellum";
+/// Swiss AI Apertus (`apertus`): GQA with per-head pre-RoPE Q/K RMSNorm (`attn_q_norm` /
+/// `attn_k_norm`), full-head NEOX RoPE (`head_dim == rope_dim`, optional `rope_freqs.weight`
+/// divisors), fused or split QKV with optional Q/K/V biases and optional `attn_output.bias`,
+/// ungated FFN (`ffn_up` -> `Op::Xielu` with per-layer `xielu.alpha_n`/`alpha_p`/`beta`/`eps`
+/// -> `ffn_down`), and required `output.weight`. Runs on CPU only.
+/// `llama.cpp: src/models/apertus.cpp`.
+pub const APERTUS: &str = "apertus";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -443,7 +450,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
         | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
         | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | DOTS3NOTE
-        | MINICPM5_MOE | AFMOE | MELLUM => Activation::Silu,
+        | MINICPM5_MOE | AFMOE | MELLUM | APERTUS => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
@@ -508,6 +515,7 @@ pub const TRANSFORMER: &[&str] = &[
     MINICPM5_MOE,
     AFMOE,
     MELLUM,
+    APERTUS,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,
@@ -651,6 +659,7 @@ pub const ALL: &[&str] = &[
     MINICPM5_MOE,
     AFMOE,
     MELLUM,
+    APERTUS,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,

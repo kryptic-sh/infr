@@ -175,7 +175,9 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             }
         }
         "attn_output.weight" if attn => vec![qrow, ne],
-        "attn_output.bias" if attn && (c.attn_output_bias || c.nemotron_h || c.granite_hybrid) => {
+        "attn_output.bias"
+            if attn && (c.attn_output_bias || c.nemotron_h || c.granite_hybrid || c.apertus) =>
+        {
             vec![ne]
         }
         "attn_sinks.weight" if (attn && (c.gpt_oss || c.mimo2)) || c.is_hy_v4_core() => vec![nh],
@@ -278,7 +280,9 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             vec![c.ssm_d_inner / c.ssm_n_group, c.ssm_n_group]
         }
         "ssm_out.weight" if mamba2 => vec![c.ssm_d_inner, ne],
-        "ffn_gate.weight" if dense_ffn && !c.nemotron_h && !c.plamo2 => vec![ne, nff],
+        "ffn_gate.weight" if dense_ffn && !c.nemotron_h && !c.plamo2 && !c.apertus => {
+            vec![ne, nff]
+        }
         "ffn_up.weight" if dense_ffn => vec![ne, if c.plamo2 { 2 * nff } else { nff }],
         "ffn_down.weight" if dense_ffn => vec![nff, ne],
         "ffn_gate.bias" if dense_ffn && (c.falcon_h1 || c.granite_hybrid) => vec![nff],

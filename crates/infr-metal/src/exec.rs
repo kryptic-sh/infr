@@ -254,6 +254,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
         Op::Silu { .. } => "Silu",
         Op::ReluSquared { .. } => "ReluSquared",
+        Op::Xielu { .. } => "Xielu",
         Op::PleGate { .. } => "PleGate",
         Op::IndexPool { .. } => "IndexPool",
         Op::IndexPoolSelect { .. } => "IndexPoolSelect",
@@ -618,6 +619,7 @@ impl MetalBackend {
             | Op::HyperConnectPostIndep { .. }
             | Op::Silu { .. }
             | Op::ReluSquared { .. }
+            | Op::Xielu { .. }
             | Op::Mamba2 { .. }
             | Op::PleGate { .. }
             | Op::IndexPool { .. }

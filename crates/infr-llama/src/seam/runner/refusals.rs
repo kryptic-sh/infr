@@ -40,8 +40,8 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `minimax-m3`,
 /// `glm5-next`, and `nemotron_h` / `nemotron_h_moe` run on CPU and Vulkan and are refused on
 /// Metal and EP; `lfm2` / `lfm2moe`, `falcon-h1`, `granitehybrid`, `plamo2`, `cohere2` /
-/// `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`, `dots3note`, `minicpm5_moe`, `afmoe`, and
-/// `mellum` run on CPU only and are refused on Vulkan, Metal, and EP).
+/// `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`, `dots3note`, `minicpm5_moe`, `afmoe`,
+/// `mellum`, and `apertus` run on CPU only and are refused on Vulkan, Metal, and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.lfm2 && be_name != "cpu" {
         let arch = if c.moe.is_some() {
@@ -121,6 +121,12 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
         return Err(anyhow!(
             "arch={} on the {be_name} backend is not yet implemented (CPU only)",
             crate::arch::MELLUM
+        ));
+    }
+    if c.apertus && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            crate::arch::APERTUS
         ));
     }
     if c.deepseek41 && !matches!(be_name, "cpu" | "vulkan") {

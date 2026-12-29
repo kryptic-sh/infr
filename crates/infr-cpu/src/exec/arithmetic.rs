@@ -308,6 +308,46 @@ impl CpuBackend {
         Ok(())
     }
 
+    pub(super) fn op_xielu(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx { vals, rc, .. } = cx;
+        let Op::Xielu {
+            x,
+            dst,
+            n,
+            alpha_n,
+            alpha_p,
+            beta,
+            eps,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::Xielu` here")
+        };
+        let n = n as usize;
+        let xs = &vals[x.0 as usize];
+        ensure!(
+            xs.len() >= n,
+            "cpu Op::Xielu: x holds {} elements, short of {n}",
+            xs.len()
+        );
+        let alpha_n_eff = beta + math::softplus(alpha_n);
+        let alpha_p_eff = math::softplus(alpha_p);
+        let mut out = rc.for_overwrite(n);
+        self.pool().for_chunks_mut(&mut out, 4096, 4, &|c, oc| {
+            let base = c * 4096;
+            let len = oc.len();
+            for (d, &xv) in oc.iter_mut().zip(&xs[base..base + len]) {
+                *d = if xv > 0.0 {
+                    alpha_p_eff * xv * xv + beta * xv
+                } else {
+                    let min_x_eps = xv.min(eps);
+                    (math::expm1(min_x_eps) - xv) * alpha_n_eff + beta * xv
+                };
+            }
+        });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
     // Broadcast multiply: the length-`n` `vec` scales every one of `rows` rows
     // (diffusion-gemma's router input scale — the multiplicative twin of `AddBias`).
     pub(super) fn op_mul_vec(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {

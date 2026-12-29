@@ -34,6 +34,11 @@ pub(super) enum FfnW {
         up_b: Option<TensorId>,
         down_b: Option<TensorId>,
     },
+    /// Ungated xIELU FFN (`apertus`): `ffn_up` -> `Op::Xielu` -> `ffn_down`.
+    DenseXielu {
+        wup: TensorId,
+        wdown: TensorId,
+    },
     Moe {
         router: TensorId,
         gate_exps: TensorId,

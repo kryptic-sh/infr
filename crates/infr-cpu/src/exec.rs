@@ -576,6 +576,7 @@ impl CpuBackend {
             Op::HyperConnectPostIndep { .. } => self.op_hyper_connect_post_indep(cx, op)?,
             Op::Silu { .. } => self.op_silu(cx, op)?,
             Op::ReluSquared { .. } => self.op_relu_squared(cx, op)?,
+            Op::Xielu { .. } => self.op_xielu(cx, op)?,
             Op::PleGate { .. } => self.op_ple_gate(cx, op)?,
             Op::IndexPool { .. } => self.op_index_pool(cx, op)?,
             Op::IndexPoolSelect { .. } => self.op_index_pool_select::<CAPPED>(cx, op)?,

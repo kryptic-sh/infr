@@ -1,6 +1,7 @@
 //! Model hyper-parameters: [`Config`], what a GGUF's metadata says about a model, and the
 //! getters derived from it. `config/parse.rs` reads it from the file.
 
+mod apertus;
 mod bailingmoe2;
 mod bailingmoe3;
 mod cohere2;
@@ -408,6 +409,17 @@ pub struct Config {
     /// `exp_probs_b.bias` or shared expert, required `output.weight`, and skipped trailing NextN
     /// blocks. `false` for every other arch.
     pub mellum: bool,
+    /// Swiss AI Apertus (`arch::APERTUS`): GQA with per-head pre-RoPE QK-norm, full-head NEOX
+    /// RoPE, optional `rope_freqs.weight`, fused or split QKV with optional Q/K/V and
+    /// `attn_output` biases, ungated `Op::Xielu` FFN, and required `output.weight`. `false` for
+    /// every other arch.
+    pub apertus: bool,
+    /// Per-layer `xielu.alpha_n`, `xielu.alpha_p`, `xielu.beta`, `xielu.eps` parameters for
+    /// `arch::APERTUS` (`n_layer` entries each when `apertus` is true, empty otherwise).
+    pub xielu_alpha_n: Vec<f32>,
+    pub xielu_alpha_p: Vec<f32>,
+    pub xielu_beta: Vec<f32>,
+    pub xielu_eps: Vec<f32>,
     /// Whether `attn_norm` and `output_norm` run mean-centered `Op::LayerNorm` with zero bias
     /// (`eps = norm_eps`) instead of `Op::RmsNorm` (`eps = rms_eps`). Set for `cohere2` and for
     /// `cohere2moe` when `attention.layer_norm_rms_epsilon` is absent or `0.0`.
@@ -1204,6 +1216,16 @@ impl Config {
         } else {
             None
         }
+    }
+
+    /// Per-layer `(alpha_n, alpha_p, beta, eps)` for `arch::APERTUS`'s `Op::Xielu`.
+    pub fn xielu_params(&self, layer: usize) -> (f32, f32, f32, f32) {
+        (
+            self.xielu_alpha_n[layer],
+            self.xielu_alpha_p[layer],
+            self.xielu_beta[layer],
+            self.xielu_eps[layer],
+        )
     }
 }
 

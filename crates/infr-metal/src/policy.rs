@@ -297,6 +297,7 @@ pub fn static_walk_live_positions(
             | Op::HyperConnectPostIndep { .. }
             | Op::Silu { .. }
             | Op::ReluSquared { .. }
+            | Op::Xielu { .. }
             | Op::Mamba2 { .. }
             | Op::PleGate { .. }
             | Op::GatedAct { .. }

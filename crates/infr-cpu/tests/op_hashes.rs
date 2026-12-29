@@ -1237,6 +1237,19 @@ fn hyper_cases() -> Vec<Case> {
         n: (rows * ne) as u32,
     }));
 
+    let mut c = Case::new("Xielu");
+    let x = c.input_f32(vec![rows, ne], 160);
+    let dst = c.output(vec![rows, ne], DType::F32);
+    v.push(c.push(Op::Xielu {
+        x,
+        dst,
+        n: (rows * ne) as u32,
+        alpha_n: 0.35,
+        alpha_p: -0.2,
+        beta: 0.5,
+        eps: -1e-6,
+    }));
+
     let mut c = Case::new("AttnRes");
     let n_ckpt = 2usize;
     let bank = c.input_f32(vec![n_ckpt, rows, ne], 166);
@@ -2206,6 +2219,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::Silu { .. } => "Silu",
         Op::AttnRes { .. } => "AttnRes",
         Op::ReluSquared { .. } => "ReluSquared",
+        Op::Xielu { .. } => "Xielu",
         Op::PleGate { .. } => "PleGate",
         Op::IndexPool { .. } => "IndexPool",
         Op::IndexPoolSelect { .. } => "IndexPoolSelect",
@@ -2247,7 +2261,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 62;
+const OP_VARIANTS: usize = 63;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -2417,6 +2431,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("HyperConnectPostIndep", 0xd0b34d3e4532343f),
     ("Silu", 0x0316bcb0a8d52f1a),
     ("ReluSquared", 0x388bf93c00686d5b),
+    ("Xielu", 0x020ba56f5da5201b),
     ("AttnRes", 0x3320f28892fdece1),
     ("PleGate", 0xf9db39d1015d06fa),
     ("PleGate copysign", 0xc0851e69141aa383),

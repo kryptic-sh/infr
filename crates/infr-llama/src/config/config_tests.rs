@@ -8,6 +8,9 @@ use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 
+#[path = "config_tests/apertus.rs"]
+mod apertus;
+
 #[path = "config_tests/bailingmoe2.rs"]
 mod bailingmoe2;
 

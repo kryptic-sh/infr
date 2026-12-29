@@ -55,9 +55,10 @@ pub(super) fn emit_ffn(
     };
     match f.lw.ffn {
         FfnW::None => {}
-        FfnW::DenseFused { .. } | FfnW::Dense { .. } | FfnW::DenseReluSquared { .. } => {
-            emit_dense(g, cx, f, ffn_x, lin)
-        }
+        FfnW::DenseFused { .. }
+        | FfnW::Dense { .. }
+        | FfnW::DenseReluSquared { .. }
+        | FfnW::DenseXielu { .. } => emit_dense(g, cx, f, ffn_x, lin),
         FfnW::Moe { .. } => emit_moe(g, cx, f, lin, route_h),
         FfnW::DiffusionMoe { .. } => emit_diffusion_moe(g, cx, f, route_h),
     }
@@ -253,6 +254,20 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
                     n: ne as u32,
                 });
             }
+        }
+        FfnW::DenseXielu { wup, wdown } => {
+            let (alpha_n, alpha_p, beta, xielu_eps) = cx.c.xielu_params(cx.l);
+            lin(g, ffn_x, wup, ubuf, batch, ne, nff_l);
+            g.push(Op::Xielu {
+                x: ubuf,
+                dst: actbuf,
+                n: (batch * nff_l) as u32,
+                alpha_n,
+                alpha_p,
+                beta,
+                eps: xielu_eps,
+            });
+            lin(g, actbuf, wdown, sub, batch, nff_l, ne);
         }
         _ => unreachable!("the other FFNs have their own emit"),
     }

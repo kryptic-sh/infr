@@ -78,7 +78,7 @@ mod trig;
 #[cfg(test)]
 mod fast_path_tests;
 
-pub use exp::{exp, tanh};
+pub use exp::{exp, expm1, tanh};
 pub use log::{ln, ln_1p};
 pub use pow::powf;
 pub use rope::{ROPE_ANGLE_MAX, rope_freqs, rope_sin_cos};

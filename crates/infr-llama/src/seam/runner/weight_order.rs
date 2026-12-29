@@ -784,7 +784,7 @@ fn declare_nemotron_dense_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
 /// The dense gate/up (one concatenated `[2*nff, ne]` tensor under `fuse_gu`, see the comment at
 /// its definition) and down weights, plus optional `ffn_{gate,up,down}.bias` vectors.
 fn upload_dense_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
-    if up.cx.c.plamo2 {
+    if up.cx.c.plamo2 || up.cx.c.apertus {
         up.wload_layer(l, "ffn_up.weight")?;
         up.wload_layer(l, "ffn_down.weight")?;
         return Ok(());
@@ -809,7 +809,11 @@ fn upload_dense_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 }
 
 fn declare_dense_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
-    if d.cx.fuse_gu || d.cx.c.plamo2 {
+    if d.cx.c.apertus {
+        let wup = d.wpush();
+        let wdown = d.wpush();
+        FfnW::DenseXielu { wup, wdown }
+    } else if d.cx.fuse_gu || d.cx.c.plamo2 {
         debug_assert!(!d.cx.has_ffn_gate_bias[l] && !d.cx.has_ffn_up_bias[l]);
         let wgu = d.wpush();
         let wdown = d.wpush();

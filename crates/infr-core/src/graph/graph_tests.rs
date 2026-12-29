@@ -359,7 +359,17 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             hc: _,
             n_embd: _,
         } => vec![x, residual, post, dst],
-        Op::Silu { x, dst, n: _ } | Op::ReluSquared { x, dst, n: _ } => vec![x, dst],
+        Op::Silu { x, dst, n: _ }
+        | Op::ReluSquared { x, dst, n: _ }
+        | Op::Xielu {
+            x,
+            dst,
+            n: _,
+            alpha_n: _,
+            alpha_p: _,
+            beta: _,
+            eps: _,
+        } => vec![x, dst],
         Op::PleGate {
             key,
             query,
@@ -1095,6 +1105,15 @@ fn every_op() -> Vec<Op> {
             x: t(),
             dst: t(),
             n: 0,
+        },
+        Op::Xielu {
+            x: t(),
+            dst: t(),
+            n: 0,
+            alpha_n: 0.0,
+            alpha_p: 0.0,
+            beta: 0.0,
+            eps: 0.0,
         },
         Op::PleGate {
             key: t(),

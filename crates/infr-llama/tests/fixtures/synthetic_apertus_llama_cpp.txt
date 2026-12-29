@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic apertus (split QKV + QK-norm + per-layer xIELU) of synthetic_apertus.rs at
+# the last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_apertus -- --ignored \
+#   synthetic_apertus_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 5.9604645e-7
+# tokens: 3 11 5 40 27 8 61 14 33 20 47 9
+3.4116268e-1
+2.3344722e-1
+-7.5724924e-1
+1.3876848e-2
+9.948322e-1
+6.915455e-1
+-7.5040144e-1
+-6.102715e-1
+-5.793358e-1
+-1.0936494e0
+1.3339562e0
+-4.594779e-1
+-5.8145475e-1
+-1.1291564e0
+1.0443335e0
+-1.0014846e0
+1.1813962e0
+-5.519941e-1
+-9.146571e-2
+8.0834106e-2
+3.486255e-1
+4.450406e-1
+1.0100763e0
+4.34219e-1
+-4.40825e-1
+2.0311281e-1
+3.7909248e-1
+9.619972e-2
+-2.1620876e-1
+-1.9926289e-1
+-7.128466e-1
+-4.556282e-1
+-9.10745e-2
+-6.552302e-1
+9.9169916e-1
+1.1231503e0
+3.6738148e-1
+-4.430397e-1
+-2.962016e-1
+-4.5127332e-2
+6.473108e-1
+-1.104141e0
+4.1957164e-1
+-2.1057427e-2
+-4.282719e-2
+-9.330503e-1
+6.632493e-1
+-2.0917657e-1
+6.6144645e-2
+-1.2412742e0
+-8.855251e-1
+7.21539e-1
+-8.507545e-1
+-3.859579e-1
+-5.373833e-1
+-1.48757e0
+-8.2589424e-1
+-3.5768718e-1
+3.248068e-1
+-4.689333e-2
+2.661317e-1
+4.4808584e-1
+-5.1719624e-1
+7.6608366e-1

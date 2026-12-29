@@ -483,7 +483,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 32] = [
+const QKV_BIAS_ARCHS: [&str; 33] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -516,6 +516,7 @@ const QKV_BIAS_ARCHS: [&str; 32] = [
     crate::arch::MINICPM5_MOE,
     crate::arch::AFMOE,
     crate::arch::MELLUM,
+    crate::arch::APERTUS,
 ];
 
 pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {

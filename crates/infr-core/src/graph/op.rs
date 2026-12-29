@@ -881,6 +881,26 @@ pub enum Op {
     /// Elementwise squared ReLU: `dst[i] = max(x[i], 0)²`, length `n` (Nemotron-H dense FFN and
     /// ungated shared expert).
     ReluSquared { x: TensorId, dst: TensorId, n: u32 },
+    /// Elementwise xIELU (`apertus`, matching `ggml_xielu`):
+    ///
+    /// ```text
+    /// alpha_n_eff = beta + softplus(alpha_n)
+    /// alpha_p_eff = softplus(alpha_p)
+    /// y = alpha_p_eff * x * x + beta * x                       if x > 0
+    ///   = (expm1(min(x, eps)) - x) * alpha_n_eff + beta * x    if x <= 0
+    /// ```
+    ///
+    /// Takes raw per-layer `(alpha_n, alpha_p, beta, eps)` over `n` f32 elements. In place when
+    /// `dst == x`.
+    Xielu {
+        x: TensorId,
+        dst: TensorId,
+        n: u32,
+        alpha_n: f32,
+        alpha_p: f32,
+        beta: f32,
+        eps: f32,
+    },
     /// Per-layer n-gram hash embedding gate (`qwen4exp` PLE and `deepseek41` Engram):
     ///
     /// ```text
@@ -1938,6 +1958,7 @@ impl Op {
             Self::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
             Self::Silu { .. } => "Silu",
             Self::ReluSquared { .. } => "ReluSquared",
+            Self::Xielu { .. } => "Xielu",
             Self::PleGate { .. } => "PleGate",
             Self::IndexPool { .. } => "IndexPool",
             Self::IndexPoolSelect { .. } => "IndexPoolSelect",
@@ -2276,7 +2297,9 @@ impl Op {
                 on_read(post);
                 on_write(dst);
             }
-            Self::Silu { x, dst, .. } | Self::ReluSquared { x, dst, .. } => {
+            Self::Silu { x, dst, .. }
+            | Self::ReluSquared { x, dst, .. }
+            | Self::Xielu { x, dst, .. } => {
                 on_read(x);
                 on_write(dst);
             }
@@ -2963,7 +2986,9 @@ impl Op {
                 r(post);
                 w(dst);
             }
-            Self::Silu { x, dst, .. } | Self::ReluSquared { x, dst, .. } => {
+            Self::Silu { x, dst, .. }
+            | Self::ReluSquared { x, dst, .. }
+            | Self::Xielu { x, dst, .. } => {
                 r(x);
                 w(dst);
             }

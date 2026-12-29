@@ -124,6 +124,7 @@ fn every_architecture_states_its_ffn_activation() {
         (MINICPM5_MOE, Silu),
         (AFMOE, Silu),
         (MELLUM, Silu),
+        (APERTUS, Silu),
         (KIMI_LINEAR, Silu),
         (
             KIMI_K3,

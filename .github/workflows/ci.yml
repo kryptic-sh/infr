@@ -358,11 +358,10 @@ jobs:
   # under a minute, before the `macos` job spends its minutes.
   #
   # The crate list is the eight pure-Rust crates built for macOS
-  # (`infr-vulkan` is compiled out on macOS and requires no `glslc`). The rest
-  # cannot cross-build from Linux: `ring` (via rustls → reqwest → infr-hub) and
-  # `onig_sys` (via tokenizers → infr-chat/infr-llama) are C/C++ and need an
-  # Apple toolchain, which takes infr-hub, infr-chat, infr-llama, infr-server
-  # and infr-cli with them. Those are covered natively by the `macos` job.
+  # (`infr-vulkan` is compiled out on macOS and requires no `glslc`). `ring`
+  # (via rustls → reqwest → infr-hub) is C/assembly and needs an Apple
+  # toolchain, which rules out `infr-llama` (dev-deps) and `infr-cli`. Those
+  # are covered natively by the `macos` job.
   metal-check:
     name: cargo clippy (Apple target)
     if: github.event.action != 'closed'
@@ -393,8 +392,8 @@ jobs:
   # tags skip it, and it is deliberately not in the release `needs`.
   #
   # Same toolchain as `dist`, zig as the C/C++ cross compiler against glibc
-  # 2.28, because the build scripts of `ring` and `onig_sys` compile
-  # C/C++ for the TARGET even under `check`. `-D warnings` is set explicitly
+  # 2.28, because the build script of `ring` compiles C/assembly for the
+  # TARGET even under `check`. `-D warnings` is set explicitly
   # through the action's `rustflags` input, as in the other jobs: the
   # `RUSTFLAGS` it exports replaces `.cargo/config.toml`'s `target-cpu=native`,
   # which keeps CI on the baseline CPU (docs/testing/ci-matrix.md).
@@ -738,8 +737,8 @@ jobs:
   # GitHub Release is the separate, tag-gated job below.
   #
   # Linux goes through `cargo zigbuild` against glibc 2.28 so the binary runs on
-  # distros older than the runner; zig also compiles the C/C++ that `tokenizers`
-  # (onig_sys) and `ring` pull in. No musl targets: ash loads
+  # distros older than the runner; zig also compiles the C/assembly that `ring`
+  # pulls in. No musl targets: ash loads
   # libvulkan with dlopen, which a static musl binary cannot do. `glslc` runs on
   # the HOST inside `infr-vulkan/build/glslc.rs`, so the x86_64 one serves the
   # aarch64 cross build too.

@@ -806,6 +806,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Dropped C `onig` / `onig_sys` dependency from `tokenizers`** — switched
+  `tokenizers` to pure-Rust `fancy-regex` (`unstable_wasm` feature, zero
+  `wasm-bindgen`/`js-sys` on native targets), removing `onig`, `onig_sys`, and
+  `pkg-config` from `Cargo.lock` while keeping every vocabulary fixture passing.
 - **CPU 32-element activation outlier split (`Q8x32`)** — split spiky 32-element
   activation blocks in `infr-cpu`'s `quantize_q8_32` across all 13 `blk32`
   formats (`Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `IQ4_NL`, `MXFP4`, `NVFP4`,

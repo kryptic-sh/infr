@@ -111,11 +111,13 @@ build jobs skips a release.
   Metal test loads.
 - **`metal-check`** cross-lints for `aarch64-apple-darwin` from the Linux
   runner. It covers the eight pure-Rust crates built for macOS (`infr-vulkan` is
-  compiled out on macOS); `ring` (via rustls → reqwest → infr-hub) and
-  `onig_sys` (via tokenizers → infr-chat/infr-llama) are C/C++ and need an Apple
-  toolchain, which rules out the remaining workspace crates. Those are covered
-  by the native jobs. Keeping this job is about latency, not coverage: an
-  arch-conditional problem fails here in about a minute instead of three.
+  compiled out on macOS); `ring` (via rustls → reqwest → infr-hub, used by
+  `infr-cli` and `infr-llama`'s dev-dependencies) is C/assembly and needs an
+  Apple toolchain, which rules out those crates (`infr-chat` and `infr-server`
+  are pure Rust now that `tokenizers` uses `fancy-regex`, though `metal-check`
+  still lists the original eight crates). Those are covered by the native jobs.
+  Keeping this job is about latency, not coverage: an arch-conditional problem
+  fails here in about a minute instead of three.
 - **`linux-arm-check`** runs `cargo-zigbuild check` over the whole workspace,
   all targets, for `aarch64-unknown-linux-gnu`, on pull requests and pushes to
   `main` (not tags). `dist` is the only other job that compiles that target, and
@@ -127,15 +129,14 @@ build jobs skips a release.
   benches and examples, `debug_assertions` code, and `infr-testkit`, the one
   workspace crate outside `infr-cli`'s dependency graph. Running on `main` also
   gives pull requests a cache to start from. It uses `dist`'s toolchain, zig
-  against glibc 2.28, because the build scripts of `ring` and `onig_sys` compile
-  C/C++ for the target even under `check`. It is not in the release `needs`,
-  since it is skipped on tags. Only `main` saves its Rust cache (`save-if`), and
-  its Zig cache is off: `check` links nothing, and setup-zig saves a new entry
-  per run. It runs `check`, not `clippy`. Nothing is lost while no `cfg` in
-  `crates/` combines aarch64 with Linux or with not-macOS: the same code is
-  linted on x86_64 Linux and aarch64 macOS. A change that adds such a `cfg`
-  switches this job to `cargo-zigbuild clippy`, or the new arm is linted
-  nowhere.
+  against glibc 2.28, because the build script of `ring` compiles C/assembly for
+  the target even under `check`. It is not in the release `needs`, since it is
+  skipped on tags. Only `main` saves its Rust cache (`save-if`), and its Zig
+  cache is off: `check` links nothing, and setup-zig saves a new entry per run.
+  It runs `check`, not `clippy`. Nothing is lost while no `cfg` in `crates/`
+  combines aarch64 with Linux or with not-macOS: the same code is linted on
+  x86_64 Linux and aarch64 macOS. A change that adds such a `cfg` switches this
+  job to `cargo-zigbuild clippy`, or the new arm is linted nowhere.
 
 ## Release targets on pull requests
 
@@ -193,10 +194,12 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
 - **The `windows` job builds `x86_64-pc-windows-msvc`.** The nine pure-Rust
   crates (`infr-plat`, `infr-prof`, `infr-prof-rt`, `infr-core`, `infr-gguf`,
   `infr-cpu`, `infr-vulkan`, `infr-metal`, `infr-testkit`) cross-lint directly
-  on `x86_64-pc-windows-msvc` from Linux (`AGENTS.md`), while the remaining
-  workspace crates pull C/C++ dependencies (`ring`, `onig_sys`) that need
-  `lib.exe` on `msvc` and stay covered by the native `windows` job. A local
-  cross-lint is therefore a fast pre-check and not a substitute for the runner.
+  on `x86_64-pc-windows-msvc` from Linux (`AGENTS.md`), while the `infr-hub`
+  dependents (`infr-llama` dev-dependencies, `infr-cli`) pull `ring`
+  (C/assembly), which needs `lib.exe` on `msvc` and stays covered by the native
+  `windows` job (`infr-chat` and `infr-server` are pure Rust now that
+  `tokenizers` uses `fancy-regex`). A local cross-lint is therefore a fast
+  pre-check and not a substitute for the runner.
 - **`dist`'s only matrix value is `target`, and its name is the static
   `Package, dry run on main and release on tags`.** GitHub names each leg
   `Package, dry run on main and release on tags (<target>)` from that. A name

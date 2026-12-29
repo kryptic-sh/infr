@@ -123,8 +123,11 @@ dirs = "5"
 # `esaxx_fast` (trainer-only suffix arrays in C++) and `progressbar` (trainer
 # progress) are off: infr never trains, and the C++ build links the static CRT on
 # MSVC, which clashes with the dynamic one (LNK4098).
+# `unstable_wasm` selects the pure-Rust `fancy-regex` engine instead of C `onig`
+# (`fancy-regex` alone leaves `onig` active in `tokenizers` 0.20, and `getrandom/js`
+# only pulls JS crates on wasm targets).
 # Known issue: docs/known-issues.md, "`tokenizers`' trainer code breaks the MSVC link".
-tokenizers = { version = "0.20", default-features = false, features = ["onig"] }
+tokenizers = { version = "0.20", default-features = false, features = ["unstable_wasm"] }
 llguidance = "1"
 toktrie_hf_tokenizers = "1"
 

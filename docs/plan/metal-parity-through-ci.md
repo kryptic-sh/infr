@@ -143,8 +143,8 @@ and it is built.
 - **Light gate, locally.**
   `cargo clippy -p infr-metal [-p infr-core -p infr-testkit] --all-targets --locked --target aarch64-apple-darwin -- -D warnings`
   plus `rustfmt` on touched files. `infr-llama` and `infr-cli` cannot be linted
-  for Apple from Linux (`ring`, `onig_sys`; `docs/testing/ci-matrix.md`); the
-  dispatch workflow's `clippy` input covers them.
+  for Apple from Linux (`ring`; `docs/testing/ci-matrix.md`); the dispatch
+  workflow's `clippy` input covers them.
 - **Docs in the same commit:** `docs/backends/metal.md`, the owning backlog
   entry (deleted when the slice ships), and `CHANGELOG.md` where a user sees the
   change.

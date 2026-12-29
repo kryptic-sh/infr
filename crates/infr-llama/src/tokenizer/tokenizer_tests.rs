@@ -1030,10 +1030,10 @@ fn tekken_num3_splits_a_long_digit_run_in_linear_time() {
     assert!(took.as_secs() < 60, "{DIGITS} digits took {took:?}");
 }
 
-/// The grammar engine reloads the tokenizer through `toktrie_hf_tokenizers`, which compiles the
-/// pre-split patterns with `fancy-regex` in place of Oniguruma. Both have to split the same, which
-/// the merges here turn into ids: over digit groups, and across a case boundary that splits (ASCII
-/// `oW`) and one that does not (the last byte of `é` with `A`).
+/// The grammar engine reloads the tokenizer through `toktrie_hf_tokenizers` (`tokenizers` 0.23 /
+/// `fancy-regex` 0.17, whereas infr uses `tokenizers` 0.20 / `fancy-regex` 0.13). Both have to
+/// split the same, which the merges here turn into ids: over digit groups, and across a case
+/// boundary that splits (ASCII `oW`) and one that does not (the last byte of `é` with `A`).
 #[test]
 fn tekken_patterns_split_the_same_for_the_grammar_engine() {
     let mut tokens: Vec<String> = tokenizers::pre_tokenizers::byte_level::ByteLevel::alphabet()
@@ -1231,9 +1231,9 @@ fn kimi_k2_splits_as_llama_cpp_without_fallback_warning() {
     }
 }
 
-/// The grammar engine reloads `kimi-k2` through `toktrie_hf_tokenizers` (`fancy-regex` instead of
-/// Oniguruma); both regex engines must compile `KIMI_K2_PRE_RE` and split identically across Han
-/// boundaries, contractions, 3-digit runs, and CamelCase words.
+/// The grammar engine reloads `kimi-k2` through `toktrie_hf_tokenizers` (`fancy-regex` 0.17 vs
+/// infr's `0.13`); both must compile `KIMI_K2_PRE_RE` and split identically across Han boundaries,
+/// contractions, 3-digit runs, and CamelCase words.
 #[test]
 fn kimi_k2_patterns_split_the_same_for_the_grammar_engine() {
     let mut tokens: Vec<String> = tokenizers::pre_tokenizers::byte_level::ByteLevel::alphabet()

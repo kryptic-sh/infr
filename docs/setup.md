@@ -110,9 +110,9 @@ returns a reply. `devices` on its own confirms enumeration, not inference. See
 - **Metal needs no shader compiler at build time:** `infr-metal` embeds its MSL
   sources with `include_str!` and compiles them at runtime through
   `newLibraryWithSource:` (`crates/infr-metal/src/shaders.rs`).
-- **An Apple toolchain** is needed for the C/C++ dependencies (`ring`,
-  `onig_sys`; [testing/ci-matrix.md](testing/ci-matrix.md)). That Xcode command
-  line tools are the way to get it is not stated in the tree and is unverified.
+- **An Apple toolchain** is needed for the C/assembly dependency (`ring`;
+  [testing/ci-matrix.md](testing/ci-matrix.md)). That Xcode command line tools
+  are the way to get it is not stated in the tree and is unverified.
 - **Apple Silicon:** CI covers `aarch64-apple-darwin` only, and it is the one
   macOS release target; `x86_64-apple-darwin` is not built, tested or published
   (`docs/testing/ci-matrix.md`), so an Intel Mac builds from source. The Metal

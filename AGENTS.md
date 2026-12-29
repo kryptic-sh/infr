@@ -703,8 +703,8 @@ on every command. Run GPU commands one at a time.
   crates) `cfg` arms can be clippy-checked from Linux via
   `cargo clippy -p infr-plat -p infr-prof -p infr-prof-rt -p infr-core -p infr-gguf -p infr-cpu -p infr-metal -p infr-testkit --all-targets --locked --target aarch64-apple-darwin -- -D warnings`
   (adding `-p infr-vulkan` on `x86_64-pc-windows-msvc`). This catches
-  `cfg`-gated drift before pushing; crates pulling C/C++ dependencies (`ring`,
-  `onig_sys`) stay covered by the native CI jobs.
+  `cfg`-gated drift before pushing; crates pulling C/assembly dependencies
+  (`ring`) stay covered by the native CI jobs.
 - Watch CI for the pushed commit, inspect its jobs, and resolve failures before
   another slice lands. Poll CI with `gh run view`, not `gh run watch` (which
   blocks and burns API quota on repeated polling). A successful push alone is

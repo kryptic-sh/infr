@@ -19,7 +19,9 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "wave64.glsl"
 
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
 
 // Same push layout as native_gemv (w_base = element offset for fused-QKV slices / MoE experts).
 // Streamed (see native_gemv.comp's header for the full rationale): the weight is read from the
@@ -41,8 +43,7 @@ layout(binding = 2) buffer YB { float y_buf[]; };
 
 #include "shared_limits.glsl"
 const uint MR = GEMV_MROW_ROWS;
-const uint MAX_SG = 8u;             // 64 threads / min 8-wide subgroup
-shared float part[MR * MAX_SG];     // one partial per (row, subgroup)
+shared float part[MR * P_WARPS];    // one partial per (row, subgroup)
 
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
@@ -62,7 +63,7 @@ void main() {
     uint in_f4 = pc.in_f >> 2u;
     float acc[MR];
     for (uint r = 0u; r < MR; r++) { acc[r] = 0.0; }
-    for (uint s = t; s < nsub; s += 64u) {
+    for (uint s = t; s < nsub; s += P_WG_X) {
         float v[32];
         dqblk(wbase + s * 32u, v);
         // Repack the decoded sub-block into vec4s once; each row then runs 8 vec4 dots.
@@ -85,13 +86,13 @@ void main() {
     for (uint r = 0u; r < MR; r++) {
         if (r < pc.rows) {
             float sg = subgroupAdd(acc[r]);
-            if (subgroupElect()) { part[r * MAX_SG + gl_SubgroupID] = sg; }
+            if (subgroupElect()) { part[r * P_WARPS + gl_SubgroupID] = sg; }
         }
     }
     barrier();
     if (t < pc.rows) {
         float tot = 0.0;
-        for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[t * MAX_SG + s]; }
+        for (uint s = 0u; s < P_WARPS; s++) { tot += part[t * P_WARPS + s]; }
 #ifdef USE_RES
         y_buf[t * pc.out_f + o] = r_buf[t * pc.out_f + o] + tot;
 #else

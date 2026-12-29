@@ -18,18 +18,6 @@ moe_scatter_reduce_res
 moe_topk
 moe_topk_router_bias
 moe_weight_scale
-native_idm_mxfp4_sg2
-native_idm_mxfp4_sg2_sg16
-native_idm_mxfp4_sg4
-native_idm_mxfp4_sg4_sg16
-native_idm_mxfp4_sg8
-native_idm_mxfp4_sg8_sg16
-native_idm_nvfp4_sg2
-native_idm_nvfp4_sg2_sg16
-native_idm_nvfp4_sg4
-native_idm_nvfp4_sg4_sg16
-native_idm_nvfp4_sg8
-native_idm_nvfp4_sg8_sg16
 
 moe_paged_hit
   1 const NOT_RESIDENT=0xFFFFFFFFu
@@ -424,12 +412,6 @@ native_idm_iq2xxs
 native_idm_iq2xxs_paged
 native_idm_iq3s
 native_idm_iq3s_paged
-native_idm_iq3s_sg2
-native_idm_iq3s_sg2_sg16
-native_idm_iq3s_sg4
-native_idm_iq3s_sg4_sg16
-native_idm_iq3s_sg8
-native_idm_iq3s_sg8_sg16
 native_idm_iq3xxs
 native_idm_iq3xxs_paged
 native_idm_iq4nl
@@ -466,20 +448,8 @@ native_idm_q5_1
 native_idm_q5_1_paged
 native_idm_q5k
 native_idm_q5k_paged
-native_idm_q5k_sg2
-native_idm_q5k_sg2_sg16
-native_idm_q5k_sg4
-native_idm_q5k_sg4_sg16
-native_idm_q5k_sg8
-native_idm_q5k_sg8_sg16
 native_idm_q6k
 native_idm_q6k_paged
-native_idm_q6k_sg2
-native_idm_q6k_sg2_sg16
-native_idm_q6k_sg4
-native_idm_q6k_sg4_sg16
-native_idm_q6k_sg8
-native_idm_q6k_sg8_sg16
 native_idm_q8_0
 native_idm_q8_0_paged
 native_idm_tq1_0
@@ -487,6 +457,53 @@ native_idm_tq1_0_paged
 native_idm_tq2_0
 native_idm_tq2_0_paged
   1 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
+
+native_idm_iq3s_sg2
+native_idm_iq3s_sg2_sg16
+native_idm_q5k_sg2
+native_idm_q5k_sg2_sg16
+native_idm_q6k_sg2
+native_idm_q6k_sg2_sg16
+  1 call unpackHalf2x16
+  1 const P_ROWS=2
+
+native_idm_iq3s_sg4
+native_idm_iq3s_sg4_sg16
+native_idm_q5k_sg4
+native_idm_q5k_sg4_sg16
+native_idm_q6k_sg4
+native_idm_q6k_sg4_sg16
+  1 call unpackHalf2x16
+  1 const P_ROWS=4
+
+native_idm_iq3s_sg8
+native_idm_iq3s_sg8_sg16
+native_idm_q5k_sg8
+native_idm_q5k_sg8_sg16
+native_idm_q6k_sg8
+native_idm_q6k_sg8_sg16
+  1 call unpackHalf2x16
+  1 const P_ROWS=8
+
+native_idm_mxfp4_sg2
+native_idm_mxfp4_sg2_sg16
+native_idm_nvfp4_sg2
+native_idm_nvfp4_sg2_sg16
+  1 const P_ROWS=2
+
+native_idm_mxfp4_sg4
+native_idm_mxfp4_sg4_sg16
+native_idm_nvfp4_sg4
+native_idm_nvfp4_sg4_sg16
+  1 const P_ROWS=4
+
+native_idm_mxfp4_sg8
+native_idm_mxfp4_sg8_sg16
+native_idm_nvfp4_sg8
+native_idm_nvfp4_sg8_sg16
+  1 const P_ROWS=8
 
 native_mmv_id_q4k
 native_mmv_idm_iq4nl

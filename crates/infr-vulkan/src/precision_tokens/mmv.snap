@@ -117,11 +117,7 @@ native_q4k_res
 native_q4k_rm2
 native_q4k_rm2_dbuf
 native_q4k_rm2_dbuf_res
-native_q4k_rm2_reg
-native_q4k_rm2_reg_res
 native_q4k_rm2_res
-native_q4k_rm2_sg
-native_q4k_rm2_sg_res
 native_q4k_rm2_wg128
 native_q4k_rm2_wg128_res
 native_q4k_rm4
@@ -136,8 +132,6 @@ native_q6k
 native_q6k_res
 native_q6k_rm2
 native_q6k_rm2_res
-native_q6k_rm2_sg
-native_q6k_rm2_sg_res
 native_q6k_rm4
 native_q6k_rm4_res
 native_q8_0
@@ -204,58 +198,6 @@ native_gemv_kq_warp_q6k_res_nr4
 
 native_mmv_iq4xs
 native_mmv_iq4xs_res
-native_mmv_mw_q2k_w4
-native_mmv_mw_q2k_w4_res
-native_mmv_mw_q2k_w4_res_sg16
-native_mmv_mw_q2k_w4_sg16
-native_mmv_mw_q2k_w8
-native_mmv_mw_q2k_w8_res
-native_mmv_mw_q2k_w8_res_sg16
-native_mmv_mw_q2k_w8_sg16
-native_mmv_mw_q3k_w4
-native_mmv_mw_q3k_w4_res
-native_mmv_mw_q3k_w4_res_sg16
-native_mmv_mw_q3k_w4_sg16
-native_mmv_mw_q3k_w8
-native_mmv_mw_q3k_w8_res
-native_mmv_mw_q3k_w8_res_sg16
-native_mmv_mw_q3k_w8_sg16
-native_mmv_mw_q4k_w1
-native_mmv_mw_q4k_w16
-native_mmv_mw_q4k_w16_res
-native_mmv_mw_q4k_w16_res_sg16
-native_mmv_mw_q4k_w16_sg16
-native_mmv_mw_q4k_w1_res
-native_mmv_mw_q4k_w1_res_sg16
-native_mmv_mw_q4k_w1_sg16
-native_mmv_mw_q4k_w2
-native_mmv_mw_q4k_w2_res
-native_mmv_mw_q4k_w2_res_sg16
-native_mmv_mw_q4k_w2_sg16
-native_mmv_mw_q4k_w4
-native_mmv_mw_q4k_w4_res
-native_mmv_mw_q4k_w4_res_sg16
-native_mmv_mw_q4k_w4_sg16
-native_mmv_mw_q4k_w8
-native_mmv_mw_q4k_w8_res
-native_mmv_mw_q4k_w8_res_sg16
-native_mmv_mw_q4k_w8_sg16
-native_mmv_mw_q5k_w4
-native_mmv_mw_q5k_w4_res
-native_mmv_mw_q5k_w4_res_sg16
-native_mmv_mw_q5k_w4_sg16
-native_mmv_mw_q5k_w8
-native_mmv_mw_q5k_w8_res
-native_mmv_mw_q5k_w8_res_sg16
-native_mmv_mw_q5k_w8_sg16
-native_mmv_mw_q6k_w4
-native_mmv_mw_q6k_w4_res
-native_mmv_mw_q6k_w4_res_sg16
-native_mmv_mw_q6k_w4_sg16
-native_mmv_mw_q6k_w8
-native_mmv_mw_q6k_w8_res
-native_mmv_mw_q6k_w8_res_sg16
-native_mmv_mw_q6k_w8_sg16
 native_mmv_q4k
 native_mmv_q4k_res
 native_mmv_q6k
@@ -478,7 +420,8 @@ native_mmv_mrow_tq1_0_res
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
-  1 const MAX_SG=8u
+  1 const P_SG=32
+  1 const P_WARPS=2
   5 qual precise
   1 type float16_t
   1 type int16_t
@@ -513,7 +456,8 @@ native_mmv_mrow_q5k_res_packed_meta
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
-  1 const MAX_SG=8u
+  1 const P_SG=32
+  1 const P_WARPS=2
   5 qual precise
   1 type float16_t
   1 type int16_t
@@ -532,7 +476,8 @@ native_mmv_mrow_q6k_o4_m4_res_fuseq
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
-  1 const MAX_SG=8u
+  1 const P_SG=32
+  1 const P_WARPS=2
   6 qual precise
 
 native_mmv_mrow_q4k_m4_fuseq_packed_meta
@@ -545,8 +490,121 @@ native_mmv_mrow_q4k_o4_m4_res_fuseq_packed_meta
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
-  1 const MAX_SG=8u
+  1 const P_SG=32
+  1 const P_WARPS=2
   6 qual precise
+
+native_mmv_mw_q2k_w4
+native_mmv_mw_q2k_w4_res
+native_mmv_mw_q3k_w4
+native_mmv_mw_q3k_w4_res
+native_mmv_mw_q4k_w4
+native_mmv_mw_q4k_w4_res
+native_mmv_mw_q5k_w4
+native_mmv_mw_q5k_w4_res
+native_mmv_mw_q6k_w4
+native_mmv_mw_q6k_w4_res
+  1 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=4
+  1 type float16_t
+  1 type int16_t
+
+native_mmv_mw_q2k_w4_res_sg16
+native_mmv_mw_q2k_w4_sg16
+native_mmv_mw_q3k_w4_res_sg16
+native_mmv_mw_q3k_w4_sg16
+native_mmv_mw_q4k_w4_res_sg16
+native_mmv_mw_q4k_w4_sg16
+native_mmv_mw_q5k_w4_res_sg16
+native_mmv_mw_q5k_w4_sg16
+native_mmv_mw_q6k_w4_res_sg16
+native_mmv_mw_q6k_w4_sg16
+  1 call unpackHalf2x16
+  1 const P_SG=16
+  1 const P_WARPS=4
+  1 type float16_t
+  1 type int16_t
+
+native_mmv_mw_q2k_w8
+native_mmv_mw_q2k_w8_res
+native_mmv_mw_q3k_w8
+native_mmv_mw_q3k_w8_res
+native_mmv_mw_q4k_w8
+native_mmv_mw_q4k_w8_res
+native_mmv_mw_q5k_w8
+native_mmv_mw_q5k_w8_res
+native_mmv_mw_q6k_w8
+native_mmv_mw_q6k_w8_res
+  1 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=8
+  1 type float16_t
+  1 type int16_t
+
+native_mmv_mw_q2k_w8_res_sg16
+native_mmv_mw_q2k_w8_sg16
+native_mmv_mw_q3k_w8_res_sg16
+native_mmv_mw_q3k_w8_sg16
+native_mmv_mw_q4k_w8_res_sg16
+native_mmv_mw_q4k_w8_sg16
+native_mmv_mw_q5k_w8_res_sg16
+native_mmv_mw_q5k_w8_sg16
+native_mmv_mw_q6k_w8_res_sg16
+native_mmv_mw_q6k_w8_sg16
+  1 call unpackHalf2x16
+  1 const P_SG=16
+  1 const P_WARPS=8
+  1 type float16_t
+  1 type int16_t
+
+native_mmv_mw_q4k_w1
+native_mmv_mw_q4k_w1_res
+  1 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=1
+  1 type float16_t
+  1 type int16_t
+
+native_mmv_mw_q4k_w16
+native_mmv_mw_q4k_w16_res
+  1 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=16
+  1 type float16_t
+  1 type int16_t
+
+native_mmv_mw_q4k_w16_res_sg16
+native_mmv_mw_q4k_w16_sg16
+  1 call unpackHalf2x16
+  1 const P_SG=16
+  1 const P_WARPS=16
+  1 type float16_t
+  1 type int16_t
+
+native_mmv_mw_q4k_w1_res_sg16
+native_mmv_mw_q4k_w1_sg16
+  1 call unpackHalf2x16
+  1 const P_SG=16
+  1 const P_WARPS=1
+  1 type float16_t
+  1 type int16_t
+
+native_mmv_mw_q4k_w2
+native_mmv_mw_q4k_w2_res
+  1 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
+  1 type float16_t
+  1 type int16_t
+
+native_mmv_mw_q4k_w2_res_sg16
+native_mmv_mw_q4k_w2_sg16
+  1 call unpackHalf2x16
+  1 const P_SG=16
+  1 const P_WARPS=2
+  1 type float16_t
+  1 type int16_t
 
 native_mmv_pq1_warp_k16_nr1
 native_mmv_pq1_warp_k16_nr1_res
@@ -675,8 +733,19 @@ native_mrow_q8_0_res
 native_mrow_tq1_0
 native_mrow_tq1_0_res
   1 call unpackHalf2x16
-  1 const MAX_SG=8u
   1 const MR=8u
+  1 const P_SG=32
+  1 const P_WARPS=2
+
+native_q4k_rm2_reg
+native_q4k_rm2_reg_res
+native_q4k_rm2_sg
+native_q4k_rm2_sg_res
+native_q6k_rm2_sg
+native_q6k_rm2_sg_res
+  1 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
 
 native_q6k_sg
 native_q6k_sg_res

@@ -25,7 +25,14 @@
 #ifndef SG
 #define SG 32
 #endif
-layout(local_size_x = SG, local_size_y = 1, local_size_z = 1) in;
+#ifndef NR
+#define NR 2
+#endif
+#define P_SG_DEFAULT SG
+#define P_ROWS_DEFAULT NR
+#include "params.glsl"
+#undef NR
+#define NR P_ROWS
 
 // `rows`: total dispatched-should-be workgroup count is rows*n_used*ceil(out_f/NR) — needed ONLY
 // to bound-check the flat index against a padding workgroup from a possibly-2-D dispatch grid.
@@ -44,10 +51,6 @@ layout(binding = 1) readonly buffer XB { float x_buf[]; };
 #endif
 layout(binding = 2) readonly buffer IDB { uint ids[]; };
 layout(binding = 3) buffer YB { float y_buf[]; };
-
-#ifndef NR
-#define NR 2
-#endif
 
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
@@ -71,7 +74,7 @@ float ue4m3(uint x) {
 }
 #endif
 #define GRID_INIT \
-    if (gl_SubgroupInvocationID < 16u) { mxfp4_f[gl_SubgroupInvocationID] = float(kv_mxfp4(gl_SubgroupInvocationID)); } \
+    for (uint i = gl_SubgroupInvocationID; i < 16u; i += P_SG) { mxfp4_f[i] = float(kv_mxfp4(i)); } \
     barrier();
 #else
 #include "native_decode.glsl"
@@ -118,7 +121,7 @@ void main() {
     uint nsub = pc.in_f / 32u;
     float acc[NR];
     [[unroll]] for (uint rr = 0u; rr < uint(NR); rr++) { acc[rr] = 0.0; }
-    for (uint s = lane; s < nsub; s += uint(SG)) {
+    for (uint s = lane; s < nsub; s += P_SG) {
 #ifdef FMT_MXFP4
         // Load the 32 activation floats once as 8 vec4s and reuse across all NR output rows.
         uint xb4 = (xbase >> 2u) + s * 8u;

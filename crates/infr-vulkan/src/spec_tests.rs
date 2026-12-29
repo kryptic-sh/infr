@@ -8,15 +8,27 @@ pub mod tests {
     use crate::VulkanBackend;
     use crate::ops::{SubgroupPin, WAVE64_SPEC_ID};
     use crate::spec::{
-        EMULATED_WIDTH, KernelParams, ROWS_SPEC_ID, SG_SPEC_ID, Shape, check_constants_supplied,
+        EMULATED_WIDTH, KernelParams, ROWS_SPEC_ID, SG_SPEC_ID, Shape, WARPS_SPEC_ID, WG_X_SPEC_ID,
+        check_constants_supplied,
     };
     use infr_core::backend::{Backend, BufferUsage};
     use std::collections::BTreeSet;
 
     const WIDTHS: [u32; 4] = [8, 16, 32, 64];
 
-    /// The kernels built from a source that takes `params.glsl`.
-    const PARAMS_STEMS: [&str; 3] = ["native_q6k_sg", "native_q6k_sg_res", "spec_probe"];
+    /// The shader sources that include `params.glsl` (and for `native_gemv_rm_v2.comp`, only the
+    /// subgroup variants `VARIANT_SG` / `VARIANT_REG`).
+    const PARAMS_SOURCES: [&str; 9] = [
+        "native_gemv_id.comp",
+        "native_gemv_id_multi.comp",
+        "native_gemv_id_multi_sg.comp",
+        "native_gemv_mrow.comp",
+        "native_gemv_rm_v2.comp",
+        "native_gemv_sg.comp",
+        "native_mmv_mrow.comp",
+        "native_mmv_mw.comp",
+        "spec_probe.comp",
+    ];
 
     fn built(stem: &str) -> Vec<u32> {
         let path = format!("{}/{stem}.spv", env!("OUT_DIR"));
@@ -24,12 +36,17 @@ pub mod tests {
     }
 
     fn params(sg: u32, rows: u32) -> Shape {
-        Shape::Params(KernelParams { sg, rows })
+        Shape::Params(KernelParams::single(sg, rows))
     }
 
-    /// Every built module that declares a shape constant declares exactly the host's set
-    /// (beside `W64`), and no other module declares one. A module of the set runs the workgroup
-    /// each specialization names.
+    fn multi_params(sg: u32, warps: u32) -> Shape {
+        Shape::Params(KernelParams::multi(sg, warps))
+    }
+
+    /// Every built module that declares a shape constant declares a subset of the host's set
+    /// (beside `W64`), and exactly the `params.glsl` builds declare one. A module of the set runs
+    /// the workgroup each specialization names (single-subgroup `P_SG` or multi-subgroup
+    /// `P_WG_X = P_SG * P_WARPS`).
     #[test]
     fn every_params_module_declares_the_constants_the_host_supplies() {
         let host: BTreeSet<u32> = params(32, 2)
@@ -37,35 +54,113 @@ pub mod tests {
             .into_iter()
             .map(|(id, _)| id)
             .collect();
-        assert_eq!(host, [WAVE64_SPEC_ID, SG_SPEC_ID, ROWS_SPEC_ID].into());
+        assert_eq!(
+            host,
+            [
+                WAVE64_SPEC_ID,
+                SG_SPEC_ID,
+                WG_X_SPEC_ID,
+                ROWS_SPEC_ID,
+                WARPS_SPEC_ID,
+            ]
+            .into()
+        );
         let mut with_params = Vec::new();
-        for stem in crate::precision_table::BUILT_STEMS {
+        let mut expected_params = Vec::new();
+        for &(stem, args) in crate::precision_table::BUILT_ARGS {
+            let src = args
+                .last()
+                .and_then(|s| s.rsplit(['/', '\\']).next())
+                .expect("glslc source arg");
+            let is_expected = if src == "native_gemv_rm_v2.comp" {
+                args.iter()
+                    .any(|&a| a == "-DVARIANT_SG" || a == "-DVARIANT_REG")
+            } else {
+                PARAMS_SOURCES.contains(&src)
+            };
+            if is_expected {
+                expected_params.push(stem);
+            }
             let spv = built(stem);
             let ids = crate::spirv::spec_ids(&spv);
             if !ids.iter().any(|&id| id != WAVE64_SPEC_ID) {
                 continue;
             }
-            with_params.push(*stem);
+            with_params.push(stem);
             assert!(
                 ids.is_subset(&host),
                 "{stem} declares {ids:?}, but the host supplies {host:?}"
             );
+            let multi = ids.contains(&WG_X_SPEC_ID);
             assert!(
-                ids.contains(&SG_SPEC_ID),
-                "{stem} declares {ids:?}, without the width every params.glsl kernel takes"
+                ids.contains(&SG_SPEC_ID) || multi,
+                "{stem} declares {ids:?}, without P_SG or P_WG_X"
             );
             for w in WIDTHS {
-                let constants = params(w, 4).known_constants(false);
-                check_constants_supplied(&spv, &constants).unwrap();
-                assert_eq!(
-                    crate::spirv::local_size_with(&spv, &constants),
-                    Some([w, 1, 1]),
-                    "{stem} at width {w}"
-                );
+                if multi {
+                    let warps = 64 / w;
+                    let constants = multi_params(w, warps).known_constants(false);
+                    check_constants_supplied(&spv, &constants).unwrap();
+                    assert_eq!(
+                        crate::spirv::local_size_with(&spv, &constants),
+                        Some([w * warps, 1, 1]),
+                        "{stem} at width {w} warps {warps}"
+                    );
+                } else {
+                    let constants = params(w, 4).known_constants(false);
+                    check_constants_supplied(&spv, &constants).unwrap();
+                    assert_eq!(
+                        crate::spirv::local_size_with(&spv, &constants),
+                        Some([w, 1, 1]),
+                        "{stem} at width {w}"
+                    );
+                }
             }
         }
         with_params.sort_unstable();
-        assert_eq!(with_params, PARAMS_STEMS);
+        expected_params.sort_unstable();
+        assert_eq!(with_params, expected_params);
+    }
+
+    #[test]
+    fn a_multi_subgroup_params_kernel_pins_and_computes_full_subgroups() {
+        let spv = built("native_mmv_mrow_q4k");
+        let ids = crate::spirv::spec_ids(&spv);
+        assert!(ids.contains(&WG_X_SPEC_ID), "ids={ids:?}");
+        assert!(ids.contains(&WARPS_SPEC_ID), "ids={ids:?}");
+        for w in WIDTHS {
+            let warps = 64 / w;
+            let shape = multi_params(w, warps);
+            assert_eq!(
+                shape.pin(false, &spv),
+                Some(SubgroupPin {
+                    size: w,
+                    full: true
+                }),
+                "native width {w} warps {warps}"
+            );
+            assert_eq!(shape.known_constants(false)[0], (WAVE64_SPEC_ID, 0));
+        }
+        // Wave64 path: native 64 runs with W64=0, full=true; emulated 32 runs 64 threads with
+        // W64=1, full=true (64 % 64 == 0).
+        let native64 = multi_params(64, 1);
+        assert_eq!(
+            native64.pin(true, &spv),
+            Some(SubgroupPin {
+                size: 64,
+                full: true
+            })
+        );
+        assert_eq!(native64.known_constants(true)[0], (WAVE64_SPEC_ID, 0));
+        let emu32 = multi_params(EMULATED_WIDTH, 2);
+        assert_eq!(
+            emu32.pin(true, &spv),
+            Some(SubgroupPin {
+                size: 64,
+                full: true
+            })
+        );
+        assert_eq!(emu32.known_constants(true)[0], (WAVE64_SPEC_ID, 1));
     }
 
     #[test]

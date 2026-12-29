@@ -32,7 +32,9 @@
 #ifndef SG
 #define SG 32
 #endif
-layout(local_size_x = WARPS * SG, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT SG
+#define P_WARPS_DEFAULT WARPS
+#include "params.glsl"
 
 // Streamed (see native_gemv.comp's header for the full rationale): the weight is read from the
 // arena pool by 64-bit device address instead of a bound SSBO — arena_lo/arena_hi appended LAST,
@@ -224,13 +226,13 @@ void main() {
     uint lane = gl_SubgroupInvocationID;  // 0..SG-1
     // Flat index recovery for the 2-D grid split (dispatch_wide). o is subgroup-uniform, so the
     // early return below is safe before subgroupAdd (all SG lanes of a subgroup share it).
-    uint o = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * uint(WARPS) + sg;
+    uint o = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * P_WARPS + sg;
     if (o >= pc.out_f) { return; }
     w_addr = arena_base(pc.arena_lo, pc.arena_hi); // resident slot base byte address; NO slot multiply
     uint nsub = pc.in_f / 32u;
     uint wb = pc.w_base + o * pc.in_f;
     float acc = 0.0;
-    for (uint s = lane; s < nsub; s += uint(SG)) {
+    for (uint s = lane; s < nsub; s += P_SG) {
         uint qaw[8];
         [[unroll]] for (uint j = 0u; j < 8u; j++) { qaw[j] = qa[s * 8u + j]; }
         float da = float(dact[s]);

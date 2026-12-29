@@ -13,7 +13,12 @@
 //   VARIANT_REG   — register-only reduce via subgroup ops (no shared memory at all)
 // Base behavior (no variant) = identical to native_gemv_rm (shared-mem tree-reduce, 64 threads).
 
-#ifdef VARIANT_WG128
+#if defined(VARIANT_SG) || defined(VARIANT_REG)
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
+#define THREADS P_WG_X
+#elif defined(VARIANT_WG128)
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 #define THREADS 128u
 #else
@@ -68,11 +73,9 @@ float dqsub_dbuf(uint gstart, uint xoff, inout float next_v[32], inout uint next
 #endif
 
 #ifdef VARIANT_REG
-// One slot per subgroup. The pipeline pins no subgroup size, so the driver may pick one as narrow as
-// 8 lanes (Intel): THREADS/8 bounds gl_NumSubgroups (WG128 → 16, WG64 → 8).
-shared float reg_part[THREADS / 8u];
+shared float reg_part[P_WARPS];
 #elif defined(VARIANT_SG)
-shared float red[8]; // 64 threads / 8 lanes
+shared float red[P_WARPS];
 #elif !defined(VARIANT_SG) && !defined(VARIANT_REG)
 shared float red[THREADS];
 #endif
@@ -132,7 +135,7 @@ void main() {
         uint o = o0 + rr;
         if (t == 0u && o < pc.out_f) {
             float final_sum = 0.0;
-            for (uint s = 0u; s < gl_NumSubgroups; s++) { final_sum += reg_part[s]; }
+            for (uint s = 0u; s < P_WARPS; s++) { final_sum += reg_part[s]; }
 #ifdef USE_RES
             y_buf[o] = r_buf[o] + final_sum;
 #else
@@ -152,7 +155,7 @@ void main() {
         uint o = o0 + rr;
         if (t == 0u && o < pc.out_f) {
             float tot = 0.0;
-            for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += red[s]; }
+            for (uint s = 0u; s < P_WARPS; s++) { tot += red[s]; }
 #ifdef USE_RES
             y_buf[o] = r_buf[o] + tot;
 #else

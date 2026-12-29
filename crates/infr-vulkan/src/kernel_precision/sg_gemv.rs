@@ -190,10 +190,7 @@ fn case(build: Build, res: bool, shape: (usize, usize)) -> DirectCase {
         tune: build.tune,
         prec: Some(F32_LINEAR),
         run: Box::new(move |be| {
-            let params = KernelParams {
-                sg: build.width,
-                rows: build.rows,
-            };
+            let params = KernelParams::single(build.width, build.rows);
             let got = run(be, res, shape, stem, params)?;
             let (x, w_bytes, residual) = inputs(in_f, out_f);
             let w = q6k_values(&w_bytes);
@@ -305,10 +302,7 @@ fn rows_and_the_emulation_leave_the_output_bits_alone() {
                 }
                 let be = VulkanBackend::new_with(std::sync::Arc::new(cfg))
                     .unwrap_or_else(|e| panic!("width {}: {e}", build.width));
-                let want = KernelParams {
-                    sg: build.width,
-                    rows: build.rows,
-                };
+                let want = KernelParams::single(build.width, build.rows);
                 bits(
                     run(&be, res, shape, stem_of(res), want)
                         .unwrap_or_else(|e| panic!("width {}: {e}", build.width)),
@@ -382,10 +376,7 @@ fn a_cut_dispatch_runs_the_specialization_it_was_cut_from() {
             continue;
         }
         let (in_f, out_f) = SHAPES[0];
-        let want = KernelParams {
-            sg: build.width,
-            rows: build.rows,
-        };
+        let want = KernelParams::single(build.width, build.rows);
         let run_under = |budget: &str| {
             let mut cfg = infr_testkit::env_config();
             cfg.kernels.vulkan.force_wave64 = false;

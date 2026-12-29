@@ -17,7 +17,9 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "wave64.glsl"
 
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
 // -DPAGED extends the push constant with the arena's 64-bit base address (split lo/hi to dodge the
 // 8-byte alignment a uint64_t member would force) + the per-slot byte stride — see
 // native_weight_addr.glsl. `slot` still selects the id; `stride` is repurposed as the LUT window base.
@@ -60,7 +62,7 @@ layout(binding = 4) buffer YB { float y_buf[]; };
 layout(binding = 3) buffer YB { float y_buf[]; };
 #endif
 
-shared float part[8];   // one partial per subgroup (64 threads / min 8-wide subgroup = 8 max)
+shared float part[P_WARPS]; // one partial per subgroup
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` is set once in main
@@ -111,7 +113,7 @@ void main() {
     uint xbase = r * pc.in_f;
     uint nsub = pc.in_f / 32u;
     float acc = 0.0;
-    for (uint s = t; s < nsub; s += 64u) {
+    for (uint s = t; s < nsub; s += P_WG_X) {
         acc += dqsub(wbase + s * 32u, xbase + s * 32u);
     }
     float sg = subgroupAdd(acc);
@@ -119,7 +121,7 @@ void main() {
     barrier();
     if (t == 0u) {
         float tot = 0.0;
-        for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[s]; }
+        for (uint s = 0u; s < P_WARPS; s++) { tot += part[s]; }
         y_buf[unit] = tot;
     }
 }

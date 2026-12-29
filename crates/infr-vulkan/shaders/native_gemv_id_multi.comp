@@ -21,7 +21,9 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "wave64.glsl"
 
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
 // `rows`: total dispatched-should-be workgroup count is rows*n_used*out_f — needed ONLY to bound-
 // check the flat index against a padding workgroup from a possibly-2-D dispatch grid (see main()).
 // -DPAGED extends the push constant with the arena's 64-bit base address (lo/hi) + per-slot byte
@@ -65,7 +67,7 @@ layout(binding = 4) buffer YB { float y_buf[]; };
 layout(binding = 3) buffer YB { float y_buf[]; };
 #endif
 
-shared float part[8];   // one partial per subgroup (64 threads / min 8-wide subgroup = 8 max)
+shared float part[P_WARPS]; // one partial per subgroup
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): the LUT (PAGED) or `ids`
@@ -121,7 +123,7 @@ void main() {
     uint xbase = (pc.x_per_slot != 0u ? slot_global * pc.in_f : row * pc.in_f);
     uint nsub = pc.in_f / 32u;
     float acc = 0.0;
-    for (uint s = t; s < nsub; s += 64u) {
+    for (uint s = t; s < nsub; s += P_WG_X) {
         acc += dqsub(wbase + s * 32u, xbase + s * 32u);
     }
     float sg = subgroupAdd(acc);
@@ -129,7 +131,7 @@ void main() {
     barrier();
     if (t == 0u) {
         float tot = 0.0;
-        for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[s]; }
+        for (uint s = 0u; s < P_WARPS; s++) { tot += part[s]; }
         y_buf[unit] = tot;
     }
 }

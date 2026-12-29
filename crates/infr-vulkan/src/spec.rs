@@ -7,10 +7,16 @@
 
 use crate::ops::{SubgroupPin, WAVE64_SPEC_ID, WAVE64_WIDTH, subgroup_pin};
 
-/// `constant_id` of `params.glsl`'s `P_SG`: the subgroup width, which is the workgroup's x size.
+/// `constant_id` of `params.glsl`'s `P_SG`: the subgroup width (and `gl_WorkGroupSize.x` for
+/// single-subgroup workgroups).
 pub const SG_SPEC_ID: u32 = 1010;
+/// `constant_id` of `params.glsl`'s `P_WG_X`: `gl_WorkGroupSize.x` (`P_SG * P_WARPS`) for
+/// multi-subgroup workgroups.
+pub const WG_X_SPEC_ID: u32 = 1011;
 /// `constant_id` of `params.glsl`'s `P_ROWS`: output rows per workgroup.
 pub const ROWS_SPEC_ID: u32 = 1014;
+/// `constant_id` of `params.glsl`'s `P_WARPS`: subgroups per workgroup.
+pub const WARPS_SPEC_ID: u32 = 1015;
 
 /// The lanes of the virtual subgroup `wave64.glsl` gives a kernel on the wave64 path: a kernel
 /// specialized to this width there runs that emulation, and any other width runs natively.
@@ -23,10 +29,24 @@ pub struct KernelParams {
     /// The subgroup width, natively (32 on the wave64 path is its emulation).
     pub sg: u32,
     pub rows: u32,
+    /// Subgroups per workgroup (`1` for single-subgroup workgroups).
+    pub warps: u32,
+}
+
+impl KernelParams {
+    /// A single-subgroup workgroup (`P_SG = sg`, `P_ROWS = rows`, `P_WARPS = 1`).
+    pub const fn single(sg: u32, rows: u32) -> Self {
+        Self { sg, rows, warps: 1 }
+    }
+
+    /// A multi-subgroup workgroup (`P_SG = sg`, `P_WARPS = warps`, `P_WG_X = sg * warps`).
+    pub const fn multi(sg: u32, warps: u32) -> Self {
+        Self { sg, rows: 1, warps }
+    }
 }
 
 /// The most constants one pipeline takes: `W64` and `params.glsl`'s.
-const MAX_CONSTANTS: usize = 3;
+const MAX_CONSTANTS: usize = 5;
 
 /// A pipeline's specialization, `(constant_id, value)` pairs, kept with the kernel so its
 /// `DISPATCH_BASE` twin is specialized the same way.
@@ -84,7 +104,9 @@ impl Shape {
             Some(p) => vec![
                 (WAVE64_SPEC_ID, w64),
                 (SG_SPEC_ID, p.sg),
+                (WG_X_SPEC_ID, p.sg * p.warps),
                 (ROWS_SPEC_ID, p.rows),
+                (WARPS_SPEC_ID, p.warps),
             ],
             None if wave64 => vec![(WAVE64_SPEC_ID, w64)],
             None => Vec::new(),

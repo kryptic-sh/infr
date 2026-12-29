@@ -376,9 +376,13 @@ impl<'a> Recorder<'a> {
         }
         let (name, spv) = crate::kernels::native_mrow_spv(dtype, residual.is_some())
             .unwrap_or_else(|| panic!("native_mrow_spv: no mrow build for {dtype:?}"));
-        let k = self
-            .be
-            .kernel_sg(name, spv, if residual.is_some() { 4 } else { 3 }, 24, 0);
+        let k = self.be.kernel_params(
+            name,
+            spv,
+            if residual.is_some() { 4 } else { 3 },
+            24,
+            self.wg64_params(),
+        );
         let mut bufs = vec![Self::vkb(x), Self::vkb(x)];
         if let Some(r) = residual {
             bufs.push(Self::vkb(r));
@@ -537,7 +541,11 @@ impl<'a> Recorder<'a> {
         self.label_gemv("gemv_rm_v2_streamed", 1, in_f, out_f);
         let (name, spv) = crate::kernels::native_rm_v2_streamed_build_spv(variant, dtype, false)
             .expect("native rm_v2 streamed spv");
-        let k = self.be.kernel(name, spv, 3, 24);
+        let k = if matches!(variant, "reg" | "sg") {
+            self.be.kernel_params(name, spv, 3, 24, self.wg64_params())
+        } else {
+            self.be.kernel(name, spv, 3, 24)
+        };
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&1u32.to_ne_bytes()); // rows: rm_v2 serves m=1 decode only
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -655,7 +663,11 @@ impl<'a> Recorder<'a> {
                     crate::kernels::native_rm_v2_streamed_build_spv(v, dtype, true)
             {
                 let rm: u32 = 2;
-                let k = self.be.kernel(name, spv, 4, 24);
+                let k = if matches!(v.as_str(), "reg" | "sg") {
+                    self.be.kernel_params(name, spv, 4, 24, self.wg64_params())
+                } else {
+                    self.be.kernel(name, spv, 4, 24)
+                };
                 self.math(om::F32_LINEAR);
                 self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(rm));
                 return;
@@ -803,7 +815,7 @@ impl<'a> Recorder<'a> {
         self.label_gemv("gemv_id_streamed", rows, in_f, out_f);
         let (name, spv) =
             crate::kernels::native_id_build_spv(dtype).expect("native id streamed spv");
-        let k = self.be.kernel(name, spv, 4, 28);
+        let k = self.be.kernel_params(name, spv, 4, 28, self.wg64_params());
         let mut push = [0u8; 28];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -896,7 +908,13 @@ impl<'a> Recorder<'a> {
             && let Some((name, spv)) =
                 crate::kernels::native_idm_sg_build_spv(dtype, nr, self.sg16())
         {
-            let k = self.be.kernel_sg(name, spv, 4, 32, self.sgp());
+            let k = self.be.kernel_params(
+                name,
+                spv,
+                4,
+                32,
+                crate::spec::KernelParams::single(self.sgp(), nr),
+            );
             let groups = (rows * n_used * out_f.div_ceil(nr as usize)) as u32;
             if rows > 1 {
                 self.work_next(
@@ -911,7 +929,7 @@ impl<'a> Recorder<'a> {
         }
         let (name, spv) =
             crate::kernels::native_idm_build_spv(dtype).expect("native idm streamed spv");
-        let k = self.be.kernel(name, spv, 4, 32);
+        let k = self.be.kernel_params(name, spv, 4, 32, self.wg64_params());
         if rows > 1 {
             self.work_next(
                 crate::work::Family::Gemv,
@@ -968,7 +986,7 @@ impl<'a> Recorder<'a> {
         let name =
             crate::linear::native_id_paged_kernel_name(dtype).expect("native id paged kernel");
         let spv = crate::kernels::native_id_paged_build_spv(dtype).expect("native id paged spv");
-        let k = self.be.kernel(name, spv, 5, 32);
+        let k = self.be.kernel_params(name, spv, 5, 32, self.wg64_params());
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -1062,7 +1080,7 @@ impl<'a> Recorder<'a> {
         let name =
             crate::linear::native_idm_paged_kernel_name(dtype).expect("native idm paged kernel");
         let spv = crate::kernels::native_idm_paged_build_spv(dtype).expect("native idm paged spv");
-        let k = self.be.kernel(name, spv, 5, 36);
+        let k = self.be.kernel_params(name, spv, 5, 36, self.wg64_params());
         if rows > 1 {
             self.work_next(
                 crate::work::Family::Gemv,
@@ -1159,7 +1177,7 @@ impl<'a> Recorder<'a> {
         let name =
             crate::linear::native_idm_paged_kernel_name(dtype).expect("native idm paged kernel");
         let spv = crate::kernels::native_idm_paged_build_spv(dtype).expect("native idm paged spv");
-        let k = self.be.kernel(name, spv, 5, 36);
+        let k = self.be.kernel_params(name, spv, 5, 36, self.wg64_params());
         self.math(om::F32_LINEAR);
         self.be
             .note_paged_handoff(crate::telemetry::PagedHandoffEvent::IdmIndirect);

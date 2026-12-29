@@ -440,10 +440,14 @@ impl<'a> Recorder<'a> {
     /// The parameters of the subgroup decode GEMV (`native_gemv_sg.comp`) at `rows` output rows a
     /// workgroup: the width `gemv_sg.width` resolved to.
     fn gemv_sg_params(&self, rows: u32) -> crate::spec::KernelParams {
-        crate::spec::KernelParams {
-            sg: self.tuning().gemv_sg_width,
-            rows,
-        }
+        crate::spec::KernelParams::single(self.tuning().gemv_sg_width, rows)
+    }
+
+    /// The parameters of a 64-invocation multi-subgroup `params.glsl` kernel at `self.sgp()`
+    /// lanes per subgroup (`P_WARPS = 64 / P_SG`).
+    fn wg64_params(&self) -> crate::spec::KernelParams {
+        let sg = self.sgp();
+        crate::spec::KernelParams::multi(sg, 64 / sg)
     }
 
     /// Largest `top_k` the GPU stochastic sampler handles; above this the caller samples on the host.

@@ -303,7 +303,9 @@ mod tests {
                 continue;
             }
             // A `params.glsl` module runs `W64` only at the emulated width: a wider one is native
-            // there, with `W64` off (`crate::spec::Shape::constants`).
+            // there, with `W64` off (`crate::spec::Shape::constants`). For multi-subgroup modules
+            // (`WG_X_SPEC_ID`), also check the specialized size at `EMULATED_WIDTH` when its
+            // default `P_SG` is narrower (e.g. `_sg16` twins).
             let emulated = [(crate::spec::SG_SPEC_ID, crate::spec::EMULATED_WIDTH)];
             let local = crate::spirv::local_size_with(&spv, &emulated)
                 .unwrap_or_else(|| panic!("{name}: no readable LocalSize"));
@@ -313,6 +315,26 @@ mod tests {
                 "{name}: workgroup {local:?} is neither at most {WHOLE_MAX} invocations nor 64-aligned \
                  in x, so wave64.glsl can neither run it as one subgroup nor ask for full ones"
             );
+            if crate::spirv::spec_ids(&spv).contains(&crate::spec::WG_X_SPEC_ID) {
+                for warps in [1u32, 2, 4, 8] {
+                    let wg_x = crate::spec::EMULATED_WIDTH * warps;
+                    let spec_local = crate::spirv::local_size_with(
+                        &spv,
+                        &[
+                            (crate::spec::SG_SPEC_ID, crate::spec::EMULATED_WIDTH),
+                            (crate::spec::WG_X_SPEC_ID, wg_x),
+                            (crate::spec::WARPS_SPEC_ID, warps),
+                        ],
+                    )
+                    .unwrap_or_else(|| panic!("{name}: no readable specialized LocalSize"));
+                    let spec_inv: u32 = spec_local.iter().product();
+                    assert!(
+                        spec_inv <= WHOLE_MAX || spec_local[0].is_multiple_of(64),
+                        "{name}: specialized workgroup {spec_local:?} (warps={warps}) is neither \
+                         at most {WHOLE_MAX} invocations nor 64-aligned in x"
+                    );
+                }
+            }
             let mut twins: HashMap<u32, usize> = HashMap::new();
             for (op, id) in clustered {
                 match consts.get(&id) {
@@ -569,26 +591,14 @@ mod tests {
                  bf16 weights; no cross-build bit-identity promise",
             ),
             (
-                "native_gemv_id.comp",
-                "linear_native.rs::linear_native_id_at / linear_native_id_paged: MoE expert \
-                 single-slot GEMVs; no cross-build bit-identity promise",
-            ),
-            (
-                "native_gemv_id_multi.comp",
-                "linear_native.rs::linear_native_id_multi_at / linear_native_id_multi_paged: MoE \
-                 expert multi-slot GEMVs; no cross-build bit-identity promise",
-            ),
-            (
                 "native_gemv_mrow.comp",
-                "linear_native.rs::native_gemv_build (sg: 0): one build per format for m=2..=8 \
-                 dequantized multi-row GEMV, decode uses another kernel; no cross-build \
-                 bit-identity promise",
+                "linear_native.rs::native_gemv_build (sg: 0): static scan sees native_mrow_spv in \
+                 the dead quantized mrow arm; linear_native_mrow_at pins via kernel_params",
             ),
             (
                 "native_gemv_rm_v2.comp",
-                "linear_native.rs::linear_native_rm_v2_at / linear_add_native_at: the \
-                 `gemv.variant` RM GEMV builds, `reg` by default; no cross-build bit-identity \
-                 promise",
+                "linear_native.rs::linear_native_rm_v2_at / linear_add_native_at: reg/sg variants \
+                 pin via kernel_params; dbuf/wg128 have no subgroup ops and use kernel()",
             ),
         ];
 

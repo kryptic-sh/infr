@@ -47,7 +47,9 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_clustered : require
 #include "wave64.glsl"
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
 
 // Same push layout as native_gemv/native_mmv (w_base = element offset for fused-QKV slices).
 // Streamed (see native_gemv.comp's header for the full rationale): the weight is read from the
@@ -93,11 +95,10 @@ layout(binding = 4) buffer YB { float y_buf[]; };
 #define MRV MMV_MROW_ROWS
 #endif
 const uint MR = uint(MRV);
-const uint MAX_SG = 8u;                  // 64 threads / min 8-wide subgroup
 #ifndef OUTS4
 // Only the 2-output (non-OUTS4) reduction uses this tree; the OUTS4 build reduces via part4, so
 // declaring `part` there just burned 512 B of LDS and cut occupancy on the small-in_f shape.
-shared float part[2u * MR * MAX_SG];     // one partial per (output, row, subgroup)
+shared float part[2u * MR * P_WARPS];    // one partial per (output, row, subgroup)
 #endif
 #if defined(FMT_IQ4XS) || defined(FMT_IQ4NL)
 // IQ4_NL/IQ4_XS 16-entry signed codebook (ggml `kvalues_iq4nl`) staged once per workgroup into
@@ -988,7 +989,7 @@ void main() {
             }
         }
     }
-    if (gl_SubgroupSize >= 16u) {
+    if (P_SG >= 16u) {
         for (uint r = 0u; r < MR; r++) {
             if (r < pc.rows) {
                 float sum = subgroupClusteredAdd(acc[r], 16u);
@@ -1048,7 +1049,7 @@ void main() {
     float acc0[MR];
     float acc1[MR];
     for (uint r = 0u; r < MR; r++) { acc0[r] = 0.0; acc1[r] = 0.0; }
-    for (uint s = t; s < nsub; s += 64u) {
+    for (uint s = t; s < nsub; s += P_WG_X) {
 #ifdef FMT_Q2K
         uint qp0[8]; float dl00; float ml00; float dl10; float ml10;
         wdec2k(wb0 + s * 32u, qp0, dl00, ml00, dl10, ml10);
@@ -1130,8 +1131,8 @@ void main() {
             float s0 = subgroupAdd(acc0[r]);
             float s1 = subgroupAdd(acc1[r]);
             if (subgroupElect()) {
-                part[r * MAX_SG + gl_SubgroupID] = s0;
-                part[(MR + r) * MAX_SG + gl_SubgroupID] = s1;
+                part[r * P_WARPS + gl_SubgroupID] = s0;
+                part[(MR + r) * P_WARPS + gl_SubgroupID] = s1;
             }
         }
     }
@@ -1139,9 +1140,9 @@ void main() {
     if (t < pc.rows) {
         float t0 = 0.0;
         float t1 = 0.0;
-        for (uint s = 0u; s < gl_NumSubgroups; s++) {
-            t0 += part[t * MAX_SG + s];
-            t1 += part[(MR + t) * MAX_SG + s];
+        for (uint s = 0u; s < P_WARPS; s++) {
+            t0 += part[t * P_WARPS + s];
+            t1 += part[(MR + t) * P_WARPS + s];
         }
 #ifdef USE_RES
         y_buf[t * pc.out_f + o0] = r_buf[t * pc.out_f + o0] + t0;

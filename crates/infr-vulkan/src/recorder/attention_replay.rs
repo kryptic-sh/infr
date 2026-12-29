@@ -474,12 +474,15 @@ impl<'a> Recorder<'a> {
         // range must cover the full declared block; the trailing 8 bytes stay zero and unread.
         // BDA push grows to 60 (k_lo/k_hi/v_lo/v_hi at 44..60); bound stays 44. n_buf stays 7.
         let plen: usize = if bda { 60 } else { 44 };
-        let k1 = self.be.kernel_sg(
+        let k1 = self.be.kernel_params(
             p1name,
             p1spv,
             7,
             plen as u32,
-            crate::kernels::ATTN_DECODE_DSW,
+            crate::spec::KernelParams::multi(
+                crate::kernels::ATTN_DECODE_DSW,
+                crate::kernels::ATTN_DECODE_WG / crate::kernels::ATTN_DECODE_DSW,
+            ),
         );
         let mut p1 = [0u8; 60];
         p1[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
@@ -618,12 +621,12 @@ impl<'a> Recorder<'a> {
             "attn_combine_live_q8: tile width hd/ntile ({hd}/{ntile}) must be a positive multiple of 32"
         );
         if let Some(sk) = sinks {
-            let k2 = self.be.kernel_sg(
+            let k2 = self.be.kernel_params(
                 "attn_combine_live_q8_sinks",
                 crate::kernels::attn_combine_live_q8_sinks_spv(),
                 9,
                 20,
-                32,
+                crate::spec::KernelParams::single(32, 1),
             );
             self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
             self.dispatch(
@@ -644,12 +647,12 @@ impl<'a> Recorder<'a> {
                 nh as u32 * ntile,
             );
         } else {
-            let k2 = self.be.kernel_sg(
+            let k2 = self.be.kernel_params(
                 "attn_combine_live_q8",
                 crate::kernels::attn_combine_live_q8_spv(),
                 8,
                 16,
-                32,
+                crate::spec::KernelParams::single(32, 1),
             );
             self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
             self.dispatch(
@@ -824,7 +827,13 @@ impl<'a> Recorder<'a> {
         // VUID-VkComputePipelineCreateInfo-layout-10069 even though `cap`/`pos`/`rows` are dead
         // code in this (`-DUSE_PARAMS`, no `-DSELF_CHUNK`) variant.
         let plen: usize = if bda { 60 } else { 44 };
-        let k1 = self.be.kernel_sg(p1name, p1spv, 7, plen as u32, 32);
+        let k1 = self.be.kernel_params(
+            p1name,
+            p1spv,
+            7,
+            plen as u32,
+            crate::spec::KernelParams::multi(32, 2),
+        );
         let mut p1 = [0u8; 60];
         // [0..4] kv_len: unused (from params)
         p1[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());

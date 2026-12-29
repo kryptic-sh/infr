@@ -16,11 +16,14 @@ pub mod tests {
 
     const WIDTHS: [u32; 4] = [8, 16, 32, 64];
 
-    /// The shader sources that include `params.glsl` (and for `native_gemv_rm_v2.comp`, only the
-    /// subgroup variants `VARIANT_SG` / `VARIANT_REG`).
-    const PARAMS_SOURCES: [&str; 23] = [
+    /// The shader sources that include `params.glsl` (for `native_gemv_rm_v2.comp`, only the
+    /// subgroup variants `VARIANT_SG` / `VARIANT_REG`; for `attn_combine.comp`, only `-DQ8`).
+    const PARAMS_SOURCES: [&str; 26] = [
         "act_quant.comp",
         "add_rmsnorm.comp",
+        "attn_decode.comp",
+        "attn_partial.comp",
+        "attn_partial_mrows.comp",
         "deltanet_decode.comp",
         "deltanet_gates.comp",
         "deltanet_norm.comp",
@@ -89,6 +92,8 @@ pub mod tests {
             let is_expected = if src == "native_gemv_rm_v2.comp" {
                 args.iter()
                     .any(|&a| a == "-DVARIANT_SG" || a == "-DVARIANT_REG")
+            } else if src == "attn_combine.comp" {
+                args.contains(&"-DQ8")
             } else {
                 PARAMS_SOURCES.contains(&src)
             };

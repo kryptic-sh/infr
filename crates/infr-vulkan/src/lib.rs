@@ -16,6 +16,8 @@ mod attn_flash_few_rows_tests;
 mod attn_mrows_gqa_tests;
 #[cfg(test)]
 mod attn_mrows_tests;
+#[cfg(test)]
+mod attn_split_sg_tests;
 pub mod bench;
 mod buffer;
 #[cfg(test)]

@@ -11,9 +11,14 @@
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "wave64.glsl"
+#define P_SG_DEFAULT 32
+#include "params.glsl"
 #include "exact_div.glsl"
-#endif
+#define AC_WG P_SG
+#else
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#define AC_WG 32u
+#endif
 
 layout(push_constant) uniform PC {
     uint nh;
@@ -74,7 +79,7 @@ void main() {
 #else
     uint nch = pc.n_chunks;
 #endif
-    for (uint c = t; c < nch; c += 32u) {
+    for (uint c = t; c < nch; c += AC_WG) {
         spm[c] = pm[base + c];
         spl[c] = pl[base + c];
     }
@@ -85,7 +90,7 @@ void main() {
     float sk_h = sinks[h % pc.n_head];
     mm = max(mm, sk_h);
 #endif
-    for (uint c = t; c < nch; c += 32u) { wexp[c] = exp(spm[c] - mm); }
+    for (uint c = t; c < nch; c += AC_WG) { wexp[c] = exp(spm[c] - mm); }
     barrier();
     float l = 0.0;
     for (uint c = 0u; c < nch; c++) { l += spl[c] * wexp[c]; }
@@ -93,6 +98,102 @@ void main() {
     l += exp(sk_h - mm);
 #endif
     float inv = 1.0 / l;
+#ifdef Q8
+    if (P_SG == 32u) {
+        for (uint d = d0 + t; d < d0 + hdt; d += 32u) {
+            float acc = 0.0;
+            uint c = 0u;
+            for (; c + 8u <= nch; c += 8u) {
+                float v[8];
+                [[unroll]] for (uint k = 0u; k < 8u; k++) v[k] = pacc[(base + c + k) * hd + d];
+                [[unroll]] for (uint k = 0u; k < 8u; k++) {
+                    float w = wexp[c + k];
+                    if (w != 0.0) { acc += v[k] * w; }
+                }
+            }
+            for (; c < nch; c++) {
+                if (wexp[c] != 0.0) { acc += pacc[(base + c) * hd + d] * wexp[c]; }
+            }
+            uint idx = h * hd + d;
+            float v = acc * inv;
+            o[idx] = v;
+            float amax = subgroupMax(abs(v));
+            float qd = exact_div(amax, 127.0);
+            float qinv = (amax > 0.0) ? exact_div(1.0, qd) : 0.0;
+            int q = clamp(int(roundEven(v * qinv)), -127, 127);
+            qa[idx] = int8_t(q);
+            int s = subgroupAdd(q);
+            if (gl_SubgroupInvocationID == 0u) {
+                uint flat_blk = idx >> 5u;
+                dact[flat_blk] = float16_t(qd);
+                sact[flat_blk] = int16_t(s);
+            }
+        }
+    } else if (P_SG == 64u) {
+        // Native 64-lane Q8 combine: two 32-element Q8_0 blocks per 64-lane wave, each 32-lane
+        // half quantized independently via cluster-32 subgroup reductions.
+        for (uint d = d0 + t; d < d0 + hdt; d += 64u) {
+            float acc = 0.0;
+            uint c = 0u;
+            for (; c + 8u <= nch; c += 8u) {
+                float v[8];
+                [[unroll]] for (uint k = 0u; k < 8u; k++) v[k] = pacc[(base + c + k) * hd + d];
+                [[unroll]] for (uint k = 0u; k < 8u; k++) {
+                    float w = wexp[c + k];
+                    if (w != 0.0) { acc += v[k] * w; }
+                }
+            }
+            for (; c < nch; c++) {
+                if (wexp[c] != 0.0) { acc += pacc[(base + c) * hd + d] * wexp[c]; }
+            }
+            uint idx = h * hd + d;
+            float v = acc * inv;
+            o[idx] = v;
+            float amax = subgroupClusteredMax(abs(v), 32u);
+            float qd = exact_div(amax, 127.0);
+            float qinv = (amax > 0.0) ? exact_div(1.0, qd) : 0.0;
+            int q = clamp(int(roundEven(v * qinv)), -127, 127);
+            qa[idx] = int8_t(q);
+            int s = subgroupClusteredAdd(q, 32u);
+            if ((gl_SubgroupInvocationID & 31u) == 0u) {
+                uint flat_blk = idx >> 5u;
+                dact[flat_blk] = float16_t(qd);
+                sact[flat_blk] = int16_t(s);
+            }
+        }
+    } else {
+        // Narrower widths (P_SG < 32, e.g. 8 or 16): one 32-element Q8_0 block per outer step.
+        for (uint blk_d = d0; blk_d < d0 + hdt; blk_d += 32u) {
+            float lamax = 0.0;
+            for (uint off = t; off < 32u; off += P_SG) {
+                uint d = blk_d + off;
+                float acc = 0.0;
+                for (uint c = 0u; c < nch; c++) {
+                    if (wexp[c] != 0.0) { acc += pacc[(base + c) * hd + d] * wexp[c]; }
+                }
+                float v = acc * inv;
+                o[h * hd + d] = v;
+                lamax = max(lamax, abs(v));
+            }
+            float amax = subgroupMax(lamax);
+            float qd = exact_div(amax, 127.0);
+            float qinv = (amax > 0.0) ? exact_div(1.0, qd) : 0.0;
+            int lsum = 0;
+            for (uint off = t; off < 32u; off += P_SG) {
+                uint idx = h * hd + blk_d + off;
+                int q = clamp(int(roundEven(o[idx] * qinv)), -127, 127);
+                qa[idx] = int8_t(q);
+                lsum += q;
+            }
+            int s = subgroupAdd(lsum);
+            if (gl_SubgroupInvocationID == 0u) {
+                uint flat_blk = (h * hd + blk_d) >> 5u;
+                dact[flat_blk] = float16_t(qd);
+                sact[flat_blk] = int16_t(s);
+            }
+        }
+    }
+#else
     for (uint d = d0 + t; d < d0 + hdt; d += 32u) {
         float acc = 0.0;
         // Skip zero-weight chunks: the self-chunking partial leaves pacc UNINITIALIZED for
@@ -110,23 +211,7 @@ void main() {
         for (; c < nch; c++) {
             if (wexp[c] != 0.0) { acc += pacc[(base + c) * hd + d] * wexp[c]; }
         }
-#ifdef Q8
-        uint idx = h * hd + d;
-        float v = acc * inv;
-        o[idx] = v;
-        float amax = subgroupMax(abs(v));
-        float qd = exact_div(amax, 127.0);
-        float qinv = (amax > 0.0) ? exact_div(1.0, qd) : 0.0;
-        int q = clamp(int(roundEven(v * qinv)), -127, 127);
-        qa[idx] = int8_t(q);
-        int s = subgroupAdd(q);
-        if (gl_SubgroupInvocationID == 0u) {
-            uint flat_blk = idx >> 5u;
-            dact[flat_blk] = float16_t(qd);
-            sact[flat_blk] = int16_t(s);
-        }
-#else
         o[h * hd + d] = acc * inv;
-#endif
     }
+#endif
 }

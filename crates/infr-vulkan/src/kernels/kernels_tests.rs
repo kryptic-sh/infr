@@ -325,10 +325,12 @@ fn attn_mrows_shared_matches_shader() {
         "const uint SC = SC_MAX;",
         "const uint HD4_MAX = uint(HD_MAX) / 4u;",
         "const uint NSG = 64u / uint(SG);",
+        "const uint WG_X = P_SG * P_WARPS;",
+        "const uint VSH_WARPS = (P_WARPS > 1u) ? (P_WARPS - 1u) : 1u;",
         "shared float sc[NS * SC];",
-        "shared float red[NS * 64u];",
-        "shared vec4 vsh[NS * 32u];",
-        "shared vec4 vsh[(NSG - 1u) * NS * HD4_MAX];",
+        "shared float red[NS * WG_X];",
+        "shared vec4 vsh[VSH_WARPS * NS * 32u];",
+        "shared vec4 vsh[VSH_WARPS * NS * HD4_MAX];",
     ] {
         assert!(src.contains(want), "attn_partial_mrows.comp lacks `{want}`");
     }

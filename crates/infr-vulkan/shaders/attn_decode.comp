@@ -75,7 +75,9 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
 #include "wave64.glsl"
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
 
 #ifndef DHD4
 #define DHD4 32
@@ -137,14 +139,17 @@ layout(binding = 5) buffer PACC { float pacc[]; };           // [nh, n_chunks, h
 // Head i of the workgroup's GQA_G keeps its scores at sc[i*SC_MAX + (j-j0)] and its reduction
 // lanes at red[i*64 + t], so a -DGQA_G build holds GQA_G times this LDS.
 #define SC_MAX 512u
+const uint WG_X = P_SG * P_WARPS;
 shared float sc[GQA_G * SC_MAX];
-shared float red[GQA_G * 64];
+shared float red[GQA_G * WG_X];
 #if DHD4 == 16
-// One subgroup's V partial per head (16 vec4s = hd 64), summed into the other.
-shared vec4 vsh[GQA_G * 16];
+const uint VSH_WARPS = (P_WARPS > 1u) ? (P_WARPS - 1u) : 1u;
+// Subgroups 1..P_WARPS-1 V partials per head (16 vec4s = hd 64), summed into subgroup 0.
+shared vec4 vsh[VSH_WARPS * GQA_G * 16u];
 #elif DHD4 == 32
-// One subgroup's V partial per head, summed into the other (full-occupancy V pass).
-shared vec4 vsh[GQA_G * 32];
+const uint VSH_WARPS = (P_WARPS > 1u) ? (P_WARPS - 1u) : 1u;
+// Subgroups 1..P_WARPS-1 V partials per head, summed into subgroup 0 (full-occupancy V pass).
+shared vec4 vsh[VSH_WARPS * GQA_G * 32u];
 #endif
 
 // f16 K/V vec4 by device address: one f16vec4 (8 B) = two adjacent u32 words = ONE KV2 b64 read with
@@ -152,6 +157,18 @@ shared vec4 vsh[GQA_G * 32];
 #include "attn_kv_vec4.glsl"
 ATTN_KV_F16_VEC4(attn_kread4, k_addr)
 ATTN_KV_F16_VEC4(attn_vread4, v_addr)
+// Half-width (vec2 = one u32 word) and scalar f16 readers for native 64-lane waves on hd=128/64,
+// where all 64 lanes spread one key's head dimension across the full wave.
+vec2 attn_kread2(uint i2) { return unpackHalf2x16(kv_word(k_addr, i2)); }
+vec2 attn_vread2(uint i2) { return unpackHalf2x16(kv_word(v_addr, i2)); }
+float attn_kread1(uint row_u32, uint lane) {
+    vec2 k2 = unpackHalf2x16(kv_word(k_addr, row_u32 + (lane >> 1u)));
+    return ((lane & 1u) == 0u) ? k2.x : k2.y;
+}
+float attn_vread1(uint row_u32, uint lane) {
+    vec2 v2 = unpackHalf2x16(kv_word(v_addr, row_u32 + (lane >> 1u)));
+    return ((lane & 1u) == 0u) ? v2.x : v2.y;
+}
 
 void main() {
     uint t = gl_LocalInvocationIndex;
@@ -226,12 +243,17 @@ void main() {
 #endif
 
     // ── QK via subgroup reduction ────────────────────────────────────────────────────────────────
-    // The 32 lanes of a wave cooperate on ONE key's dot: lane owns head-dim vec4 `lane` (+32 per
-    // extra quarter at hd > 128; contiguous → coalesced segments), partial-dots, plain `subgroupAdd`.
-    // Keys are software-pipelined so the independent loads all issue before the dependent reductions.
-    uint sg = gl_SubgroupID;             // 0..1
-    uint lane = gl_SubgroupInvocationID;  // 0..31
-    uint nsg = gl_NumSubgroups;           // 2 (local_size 64, requiredSubgroupSize 32)
+    // The P_SG lanes of a wave cooperate on ONE key's dot and reduce with a plain `subgroupAdd`.
+    // At P_SG == 32 (default), 32 lanes own vec4 chunks (2 subgroups of 32). At native P_SG == 64,
+    // all 64 lanes spread the head dimension across the full wave (1 scalar/lane at hd=64, 1 vec2
+    // at hd=128, 1 vec4 at hd=256, 2 vec4s at hd=512).
+    uint sg = gl_SubgroupID;              // 0..P_WARPS-1
+    uint lane = gl_SubgroupInvocationID;  // 0..P_SG-1
+    uint nsg = gl_NumSubgroups;           // P_WARPS
+    float lmax[GQA_G];
+    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { lmax[i] = -3.0e38; }
+    uint j = j0 + sg;
+    if (P_SG == 32u) {
 #if DHD4 == 16
     // hd4 == 16 (hd=64): lanes 0..15 hold one loop-invariant q vec4 per head; lanes 16..31 hold
     // 0 so plain `subgroupAdd` sums the exact 16-vec4 dot product without clustered ops.
@@ -255,9 +277,6 @@ void main() {
         qreg[i] = vec4(q4[qbase + lane + 32u * i]);
     }
 #endif
-    float lmax[GQA_G];
-    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { lmax[i] = -3.0e38; }
-    uint j = j0 + sg;
 #if DHD4 == 16
     // hd=64 fast path: lanes 0..15 load 16 f16vec4 (128 B = one cacheline per key); software-
     // pipeline 4 keys per iteration so 4 loads are in flight per wave.
@@ -430,54 +449,328 @@ void main() {
         lmax[0] = max(lmax[0], d);
 #endif
     }
+    } else if (P_SG == 64u) {
+#if DHD4 == 16
+        // Native 64-lane hd=64: all 64 lanes own 1 element each.
+        float qreg1[GQA_G];
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+            vec4 qv = vec4(q4[(h + i) * 16u + (lane >> 2u)]);
+            qreg1[i] = qv[lane & 3u];
+        }
+        uint kb2 = pc.nkv * 32u;
+        for (; j + 3u * nsg < j1; j += 4u * nsg) {
+            float a0 = attn_kread1(RROW(j) * kb2 + kvh * 32u, lane);
+            float a1 = attn_kread1(RROW(j + nsg) * kb2 + kvh * 32u, lane);
+            float a2 = attn_kread1(RROW(j + 2u * nsg) * kb2 + kvh * 32u, lane);
+            float a3 = attn_kread1(RROW(j + 3u * nsg) * kb2 + kvh * 32u, lane);
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                float d0 = subgroupAdd(qreg1[i] * a0) * scale;
+                float d1 = subgroupAdd(qreg1[i] * a1) * scale;
+                float d2 = subgroupAdd(qreg1[i] * a2) * scale;
+                float d3 = subgroupAdd(qreg1[i] * a3) * scale;
+                uint si = i * SC_MAX;
+                if (lane == 0u) {
+                    sc[si + j - j0] = d0;
+                    sc[si + j + nsg - j0] = d1;
+                    sc[si + j + 2u * nsg - j0] = d2;
+                    sc[si + j + 3u * nsg - j0] = d3;
+                }
+                lmax[i] = max(max(max(max(lmax[i], d0), d1), d2), d3);
+            }
+        }
+        for (; j < j1; j += nsg) {
+            float a = attn_kread1(RROW(j) * kb2 + kvh * 32u, lane);
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                float d = subgroupAdd(qreg1[i] * a) * scale;
+                if (lane == 0u) { sc[i * SC_MAX + j - j0] = d; }
+                lmax[i] = max(lmax[i], d);
+            }
+        }
+#elif DHD4 == 32
+        // Native 64-lane hd=128: all 64 lanes own 1 vec2 each (one u32 load per lane).
+        vec2 qreg2[GQA_G];
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+            vec4 qv = vec4(q4[(h + i) * 32u + (lane >> 1u)]);
+            qreg2[i] = ((lane & 1u) == 0u) ? qv.xy : qv.zw;
+        }
+        uint kb2 = pc.nkv * 64u;
+#ifdef QK_SHORT
+        for (; j + nsg < j1; j += 2u * nsg) {
+            vec2 a0 = attn_kread2(RROW(j) * kb2 + kvh * 64u + lane);
+            vec2 a1 = attn_kread2(RROW(j + nsg) * kb2 + kvh * 64u + lane);
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                float d0 = subgroupAdd(dot(qreg2[i], a0)) * scale;
+                float d1 = subgroupAdd(dot(qreg2[i], a1)) * scale;
+                uint si = i * SC_MAX;
+                if (lane == 0u) {
+                    sc[si + j - j0] = d0;
+                    sc[si + j + nsg - j0] = d1;
+                }
+                lmax[i] = max(max(lmax[i], d0), d1);
+            }
+        }
+#else
+        for (; j + 3u * nsg < j1; j += 4u * nsg) {
+            vec2 a0 = attn_kread2(RROW(j) * kb2 + kvh * 64u + lane);
+            vec2 a1 = attn_kread2(RROW(j + nsg) * kb2 + kvh * 64u + lane);
+            vec2 a2 = attn_kread2(RROW(j + 2u * nsg) * kb2 + kvh * 64u + lane);
+            vec2 a3 = attn_kread2(RROW(j + 3u * nsg) * kb2 + kvh * 64u + lane);
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                float d0 = subgroupAdd(dot(qreg2[i], a0)) * scale;
+                float d1 = subgroupAdd(dot(qreg2[i], a1)) * scale;
+                float d2 = subgroupAdd(dot(qreg2[i], a2)) * scale;
+                float d3 = subgroupAdd(dot(qreg2[i], a3)) * scale;
+                uint si = i * SC_MAX;
+                if (lane == 0u) {
+                    sc[si + j - j0] = d0;
+                    sc[si + j + nsg - j0] = d1;
+                    sc[si + j + 2u * nsg - j0] = d2;
+                    sc[si + j + 3u * nsg - j0] = d3;
+                }
+                lmax[i] = max(max(max(max(lmax[i], d0), d1), d2), d3);
+            }
+        }
+#endif
+        for (; j < j1; j += nsg) {
+            vec2 a = attn_kread2(RROW(j) * kb2 + kvh * 64u + lane);
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                float d = subgroupAdd(dot(qreg2[i], a)) * scale;
+                if (lane == 0u) { sc[i * SC_MAX + j - j0] = d; }
+                lmax[i] = max(lmax[i], d);
+            }
+        }
+#elif DHD4 == 64
+        // Native 64-lane hd=256: all 64 lanes own 1 vec4 each.
+        vec4 qreg = vec4(q4[h * 64u + lane]);
+        uint kb = pc.nkv * 64u;
+        uint kh = kvh * 64u + lane;
+#ifdef QK_SHORT
+        for (; j + nsg < j1; j += 2u * nsg) {
+            vec4 a0 = attn_kread4(RROW(j) * kb + kh);
+            vec4 a1 = attn_kread4(RROW(j + nsg) * kb + kh);
+            float d0 = subgroupAdd(dot(qreg, a0)) * scale;
+            float d1 = subgroupAdd(dot(qreg, a1)) * scale;
+            if (lane == 0u) {
+                sc[j - j0] = d0;
+                sc[j + nsg - j0] = d1;
+            }
+            lmax[0] = max(lmax[0], max(d0, d1));
+        }
+#else
+        for (; j + 3u * nsg < j1; j += 4u * nsg) {
+            vec4 a0 = attn_kread4(RROW(j) * kb + kh);
+            vec4 a1 = attn_kread4(RROW(j + nsg) * kb + kh);
+            vec4 a2 = attn_kread4(RROW(j + 2u * nsg) * kb + kh);
+            vec4 a3 = attn_kread4(RROW(j + 3u * nsg) * kb + kh);
+            float d0 = subgroupAdd(dot(qreg, a0)) * scale;
+            float d1 = subgroupAdd(dot(qreg, a1)) * scale;
+            float d2 = subgroupAdd(dot(qreg, a2)) * scale;
+            float d3 = subgroupAdd(dot(qreg, a3)) * scale;
+            if (lane == 0u) {
+                sc[j - j0] = d0;
+                sc[j + nsg - j0] = d1;
+                sc[j + 2u * nsg - j0] = d2;
+                sc[j + 3u * nsg - j0] = d3;
+            }
+            lmax[0] = max(max(max(max(lmax[0], d0), d1), d2), d3);
+        }
+#endif
+        for (; j < j1; j += nsg) {
+            float d = subgroupAdd(dot(qreg, attn_kread4(RROW(j) * kb + kh))) * scale;
+            if (lane == 0u) { sc[j - j0] = d; }
+            lmax[0] = max(lmax[0], d);
+        }
+#else
+        // Native 64-lane hd=512: all 64 lanes own 2 vec4s each (lane and lane+64).
+        vec4 qreg[2];
+        uint qbase = h * 128u;
+        qreg[0] = vec4(q4[qbase + lane]);
+        qreg[1] = vec4(q4[qbase + lane + 64u]);
+        uint kb = pc.nkv * 128u;
+        uint kh = kvh * 128u + lane;
+        for (; j + nsg < j1; j += 2u * nsg) {
+            uint jr0 = RROW(j) * kb;
+            uint jr1 = RROW(j + nsg) * kb;
+            vec4 a0 = attn_kread4(jr0 + kh);
+            vec4 a1 = attn_kread4(jr0 + kh + 64u);
+            vec4 b0 = attn_kread4(jr1 + kh);
+            vec4 b1 = attn_kread4(jr1 + kh + 64u);
+            float d0 = subgroupAdd(dot(qreg[0], a0) + dot(qreg[1], a1)) * scale;
+            float d1 = subgroupAdd(dot(qreg[0], b0) + dot(qreg[1], b1)) * scale;
+            if (lane == 0u) {
+                sc[j - j0] = d0;
+                sc[j + nsg - j0] = d1;
+            }
+            lmax[0] = max(lmax[0], max(d0, d1));
+        }
+        for (; j < j1; j += nsg) {
+            uint jr = RROW(j) * kb;
+            float d = subgroupAdd(dot(qreg[0], attn_kread4(jr + kh))
+                                  + dot(qreg[1], attn_kread4(jr + kh + 64u))) * scale;
+            if (lane == 0u) { sc[j - j0] = d; }
+            lmax[0] = max(lmax[0], d);
+        }
+#endif
+    } else {
+        // Narrower widths (P_SG < 32, e.g. 8 or 16): lanes stride DHD4 by P_SG.
+        for (; j < j1; j += nsg) {
+            uint kbase4 = (RROW(j) * pc.nkv + kvh) * uint(DHD4);
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                uint qbase = (h + i) * uint(DHD4);
+                float part = 0.0;
+                for (uint r = lane; r < uint(DHD4); r += P_SG) {
+                    part += dot(vec4(q4[qbase + r]), attn_kread4(kbase4 + r));
+                }
+                float d = subgroupAdd(part) * scale;
+                if (lane == 0u) { sc[i * SC_MAX + j - j0] = d; }
+                lmax[i] = max(lmax[i], d);
+            }
+        }
+    }
     // The reductions below run once per head over that head's slice of `sc`/`red`, each with the
     // one-head build's tree; the GQA_G heads only share the barriers.
-    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { red[i * 64u + t] = lmax[i]; }
+    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { red[i * WG_X + t] = lmax[i]; }
     barrier();
-    for (uint s = 32u; s > 0u; s >>= 1u) {
+    for (uint s = WG_X >> 1u; s > 0u; s >>= 1u) {
         if (t < s) {
             [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
-                red[i * 64u + t] = max(red[i * 64u + t], red[i * 64u + t + s]);
+                red[i * WG_X + t] = max(red[i * WG_X + t], red[i * WG_X + t + s]);
             }
         }
         barrier();
     }
     float m[GQA_G];
-    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { m[i] = red[i * 64u]; }
+    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { m[i] = red[i * WG_X]; }
     barrier();
 
     // exp(s - m) → sc, sum l
     float lsum[GQA_G];
     [[unroll]] for (uint i = 0u; i < GQA_G; i++) { lsum[i] = 0.0; }
-    for (uint jj = j0 + t; jj < j1; jj += 64u) {
+    for (uint jj = j0 + t; jj < j1; jj += WG_X) {
         [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
             float p = exp(sc[i * SC_MAX + jj - j0] - m[i]);
             sc[i * SC_MAX + jj - j0] = p;
             lsum[i] += p;
         }
     }
-    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { red[i * 64u + t] = lsum[i]; }
+    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { red[i * WG_X + t] = lsum[i]; }
     barrier();
-    for (uint s = 32u; s > 0u; s >>= 1u) {
+    for (uint s = WG_X >> 1u; s > 0u; s >>= 1u) {
         if (t < s) {
             [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
-                red[i * 64u + t] += red[i * 64u + t + s];
+                red[i * WG_X + t] += red[i * WG_X + t + s];
             }
         }
         barrier();
     }
     float l[GQA_G];
-    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { l[i] = red[i * 64u]; }
+    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { l[i] = red[i * WG_X]; }
 
     // ── P·V ──────────────────────────────────────────────────────────────────────────────────────
     uint pbase = (h * pc.n_chunks + c) * uint(DHD4 * 4);
 #if DHD4 == 16
-    // Lanes 0..15 own dim-vec4 `lane` (16 vec4s = hd 64), and the two subgroups split the key
-    // range (2-key software pipeline); partials meet through `vsh`.
-    vec4 acc[GQA_G];
-    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] = vec4(0.0); }
-    if (lane < 16u) {
-        uint vbase = kvh * 16u + lane;
+    if (P_SG == 32u && P_WARPS == 2u) {
+        // Lanes 0..15 own dim-vec4 `lane` (16 vec4s = hd 64), and the two subgroups split the key
+        // range (2-key software pipeline); partials meet through `vsh`.
+        uint kb = pc.nkv * 16u;
+        vec4 acc[GQA_G];
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] = vec4(0.0); }
+        if (lane < 16u) {
+            uint vbase = kvh * 16u + lane;
+            uint jv = j0 + sg;
+            for (; jv + nsg < j1; jv += 2u * nsg) {
+                vec4 b0 = attn_vread4(RROW(jv) * kb + vbase);
+                vec4 b1 = attn_vread4(RROW(jv + nsg) * kb + vbase);
+                [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                    acc[i] += sc[i * SC_MAX + jv - j0] * b0;
+                    acc[i] += sc[i * SC_MAX + jv + nsg - j0] * b1;
+                }
+            }
+            for (; jv < j1; jv += nsg) {
+                vec4 b = attn_vread4(RROW(jv) * kb + vbase);
+                [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] += sc[i * SC_MAX + jv - j0] * b; }
+            }
+            if (sg == 1u) {
+                [[unroll]] for (uint i = 0u; i < GQA_G; i++) { vsh[i * 16u + lane] = acc[i]; }
+            }
+        }
+        barrier();
+        if (sg == 0u && lane < 16u) {
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                uint pb = pbase + i * pc.n_chunks * 64u;
+                vec4 o = acc[i] + vsh[i * 16u + lane];
+                pacc[pb + 4u * lane] = o.x;
+                pacc[pb + 4u * lane + 1u] = o.y;
+                pacc[pb + 4u * lane + 2u] = o.z;
+                pacc[pb + 4u * lane + 3u] = o.w;
+            }
+        }
+    } else if (P_SG == 64u && P_WARPS == 1u) {
+        // Native 64-lane hd=64: every lane owns one output dim `t` and walks all keys (no `vsh`).
+        uint kb2 = pc.nkv * 32u;
+        float acc[GQA_G];
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] = 0.0; }
+        uint jv = j0;
+        for (; jv + 1u < j1; jv += 2u) {
+            float b0 = attn_vread1(RROW(jv) * kb2 + kvh * 32u, t);
+            float b1 = attn_vread1(RROW(jv + 1u) * kb2 + kvh * 32u, t);
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                acc[i] += sc[i * SC_MAX + jv - j0] * b0;
+                acc[i] += sc[i * SC_MAX + jv + 1u - j0] * b1;
+            }
+        }
+        if (jv < j1) {
+            float b = attn_vread1(RROW(jv) * kb2 + kvh * 32u, t);
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] += sc[i * SC_MAX + jv - j0] * b; }
+        }
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+            pacc[pbase + i * pc.n_chunks * 64u + t] = acc[i];
+        }
+    } else {
+        uint kb = pc.nkv * 16u;
+        for (uint d0_sg = 0u; d0_sg < 16u; d0_sg += P_SG) {
+            uint d4 = d0_sg + lane;
+            vec4 acc[GQA_G];
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] = vec4(0.0); }
+            if (d4 < 16u) {
+                for (uint jv = j0 + sg; jv < j1; jv += nsg) {
+                    vec4 b = attn_vread4(RROW(jv) * kb + kvh * 16u + d4);
+                    [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                        acc[i] += sc[i * SC_MAX + jv - j0] * b;
+                    }
+                }
+                if (sg > 0u) {
+                    [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                        vsh[((sg - 1u) * GQA_G + i) * 16u + d4] = acc[i];
+                    }
+                }
+            }
+            barrier();
+            if (sg == 0u && d4 < 16u) {
+                [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                    vec4 o = acc[i];
+                    for (uint s = 1u; s < nsg; s++) {
+                        o += vsh[((s - 1u) * GQA_G + i) * 16u + d4];
+                    }
+                    uint pb = pbase + i * pc.n_chunks * 64u;
+                    pacc[pb + 4u * d4] = o.x;
+                    pacc[pb + 4u * d4 + 1u] = o.y;
+                    pacc[pb + 4u * d4 + 2u] = o.z;
+                    pacc[pb + 4u * d4 + 3u] = o.w;
+                }
+            }
+            barrier();
+        }
+    }
+#elif DHD4 == 32
+    if (P_SG == 32u && P_WARPS == 2u) {
+        // Each lane owns dim-vec4 `lane` and the TWO subgroups split the key range (one wide
+        // coalesced load per key, 2-key software pipeline); the partials meet through `vsh`. Each
+        // loaded V row feeds every one of the workgroup's heads.
+        uint kb = pc.nkv * 32u;
+        vec4 acc[GQA_G];
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] = vec4(0.0); }
+        uint vbase = kvh * 32u + lane;
         uint jv = j0 + sg;
         for (; jv + nsg < j1; jv += 2u * nsg) {
             vec4 b0 = attn_vread4(RROW(jv) * kb + vbase);
@@ -492,97 +785,148 @@ void main() {
             [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] += sc[i * SC_MAX + jv - j0] * b; }
         }
         if (sg == 1u) {
-            [[unroll]] for (uint i = 0u; i < GQA_G; i++) { vsh[i * 16u + lane] = acc[i]; }
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) { vsh[i * 32u + lane] = acc[i]; }
         }
-    }
-    barrier();
-    if (sg == 0u && lane < 16u) {
-        [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
-            uint pb = pbase + i * pc.n_chunks * 64u;
-            vec4 o = acc[i] + vsh[i * 16u + lane];
-            pacc[pb + 4u * lane] = o.x;
-            pacc[pb + 4u * lane + 1u] = o.y;
-            pacc[pb + 4u * lane + 2u] = o.z;
-            pacc[pb + 4u * lane + 3u] = o.w;
+        barrier();
+        if (sg == 0u) {
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                // Head h+i's slice: the heads are consecutive, so it starts one head's
+                // n_chunks*hd further on.
+                uint pb = pbase + i * pc.n_chunks * 128u;
+                vec4 o = acc[i] + vsh[i * 32u + lane];
+                pacc[pb + 4u * lane] = o.x;
+                pacc[pb + 4u * lane + 1u] = o.y;
+                pacc[pb + 4u * lane + 2u] = o.z;
+                pacc[pb + 4u * lane + 3u] = o.w;
+            }
         }
-    }
-#elif DHD4 == 32
-    // Each lane owns dim-vec4 `lane` and the TWO subgroups split the key range (one wide coalesced
-    // load per key, 2-key software pipeline); the partials meet through `vsh`. Each loaded V row
-    // feeds every one of the workgroup's heads.
-    vec4 acc[GQA_G];
-    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] = vec4(0.0); }
-    uint vbase = kvh * 32u + lane;
-    uint jv = j0 + sg;
-    for (; jv + nsg < j1; jv += 2u * nsg) {
-        vec4 b0 = attn_vread4(RROW(jv) * kb + vbase);
-        vec4 b1 = attn_vread4(RROW(jv + nsg) * kb + vbase);
-        [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
-            acc[i] += sc[i * SC_MAX + jv - j0] * b0;
-            acc[i] += sc[i * SC_MAX + jv + nsg - j0] * b1;
+    } else if (P_SG == 64u && P_WARPS == 1u) {
+        // Native 64-lane hd=128: every lane owns one dim-vec2 `t` and walks all keys (no `vsh`).
+        uint kb2 = pc.nkv * 64u;
+        uint vb2 = kvh * 64u + t;
+        vec2 acc[GQA_G];
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] = vec2(0.0); }
+        uint jv = j0;
+        for (; jv + 1u < j1; jv += 2u) {
+            vec2 b0 = attn_vread2(RROW(jv) * kb2 + vb2);
+            vec2 b1 = attn_vread2(RROW(jv + 1u) * kb2 + vb2);
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                acc[i] += sc[i * SC_MAX + jv - j0] * b0;
+                acc[i] += sc[i * SC_MAX + jv + 1u - j0] * b1;
+            }
         }
-    }
-    for (; jv < j1; jv += nsg) {
-        vec4 b = attn_vread4(RROW(jv) * kb + vbase);
-        [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] += sc[i * SC_MAX + jv - j0] * b; }
-    }
-    if (sg == 1u) {
-        [[unroll]] for (uint i = 0u; i < GQA_G; i++) { vsh[i * 32u + lane] = acc[i]; }
-    }
-    barrier();
-    if (sg == 0u) {
+        if (jv < j1) {
+            vec2 b = attn_vread2(RROW(jv) * kb2 + vb2);
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] += sc[i * SC_MAX + jv - j0] * b; }
+        }
         [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
-            // Head h+i's slice: the heads are consecutive, so it starts one head's
-            // n_chunks*hd further on.
             uint pb = pbase + i * pc.n_chunks * 128u;
-            vec4 o = acc[i] + vsh[i * 32u + lane];
-            pacc[pb + 4u * lane] = o.x;
-            pacc[pb + 4u * lane + 1u] = o.y;
-            pacc[pb + 4u * lane + 2u] = o.z;
-            pacc[pb + 4u * lane + 3u] = o.w;
+            pacc[pb + 2u * t] = acc[i].x;
+            pacc[pb + 2u * t + 1u] = acc[i].y;
+        }
+    } else {
+        uint kb = pc.nkv * 32u;
+        for (uint d0_sg = 0u; d0_sg < 32u; d0_sg += P_SG) {
+            uint d4 = d0_sg + lane;
+            vec4 acc[GQA_G];
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] = vec4(0.0); }
+            if (d4 < 32u) {
+                for (uint jv = j0 + sg; jv < j1; jv += nsg) {
+                    vec4 b = attn_vread4(RROW(jv) * kb + kvh * 32u + d4);
+                    [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                        acc[i] += sc[i * SC_MAX + jv - j0] * b;
+                    }
+                }
+                if (sg > 0u) {
+                    [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                        vsh[((sg - 1u) * GQA_G + i) * 32u + d4] = acc[i];
+                    }
+                }
+            }
+            barrier();
+            if (sg == 0u && d4 < 32u) {
+                [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                    vec4 o = acc[i];
+                    for (uint s = 1u; s < nsg; s++) {
+                        o += vsh[((s - 1u) * GQA_G + i) * 32u + d4];
+                    }
+                    uint pb = pbase + i * pc.n_chunks * 128u;
+                    pacc[pb + 4u * d4] = o.x;
+                    pacc[pb + 4u * d4 + 1u] = o.y;
+                    pacc[pb + 4u * d4 + 2u] = o.z;
+                    pacc[pb + 4u * d4 + 3u] = o.w;
+                }
+            }
+            barrier();
         }
     }
 #elif DHD4 == 64
     // hd=256: every one of the 64 threads owns exactly one dim-vec4 and walks the whole key range
     // (no `vsh` hand-off needed, so that 512 B of LDS disappears); 2-key software pipeline.
-    uint vb = kvh * 64u + t;
     uint stride = pc.nkv * 64u;
-    vec4 acc = vec4(0.0);
-    uint jv = j0;
-    for (; jv + 1u < j1; jv += 2u) {
-        vec4 b0 = attn_vread4(RROW(jv) * stride + vb);
-        vec4 b1 = attn_vread4(RROW(jv + 1u) * stride + vb);
-        acc += sc[jv - j0] * b0;
-        acc += sc[jv + 1u - j0] * b1;
+    if (WG_X == 64u) {
+        uint vb = kvh * 64u + t;
+        vec4 acc = vec4(0.0);
+        uint jv = j0;
+        for (; jv + 1u < j1; jv += 2u) {
+            vec4 b0 = attn_vread4(RROW(jv) * stride + vb);
+            vec4 b1 = attn_vread4(RROW(jv + 1u) * stride + vb);
+            acc += sc[jv - j0] * b0;
+            acc += sc[jv + 1u - j0] * b1;
+        }
+        if (jv < j1) { acc += sc[jv - j0] * attn_vread4(RROW(jv) * stride + vb); }
+        pacc[pbase + 4u * t] = acc.x;
+        pacc[pbase + 4u * t + 1u] = acc.y;
+        pacc[pbase + 4u * t + 2u] = acc.z;
+        pacc[pbase + 4u * t + 3u] = acc.w;
+    } else {
+        for (uint g4 = t; g4 < 64u; g4 += WG_X) {
+            vec4 acc = vec4(0.0);
+            for (uint jv = j0; jv < j1; jv++) {
+                acc += sc[jv - j0] * attn_vread4(RROW(jv) * stride + kvh * 64u + g4);
+            }
+            pacc[pbase + 4u * g4] = acc.x;
+            pacc[pbase + 4u * g4 + 1u] = acc.y;
+            pacc[pbase + 4u * g4 + 2u] = acc.z;
+            pacc[pbase + 4u * g4 + 3u] = acc.w;
+        }
     }
-    if (jv < j1) { acc += sc[jv - j0] * attn_vread4(RROW(jv) * stride + vb); }
-    pacc[pbase + 4u * t] = acc.x;
-    pacc[pbase + 4u * t + 1u] = acc.y;
-    pacc[pbase + 4u * t + 2u] = acc.z;
-    pacc[pbase + 4u * t + 3u] = acc.w;
 #else
     // hd=512: thread owns dims t and t+64 in ONE pass over keys — 2 independent loads per key, `sc`
     // read once.
-    uint vb = kvh * 128u + t;
     uint stride = pc.nkv * 128u;
-    vec4 acc0 = vec4(0.0);
-    vec4 acc1 = vec4(0.0);
-    for (uint jv = j0; jv < j1; jv++) {
-        uint jvr = RROW(jv) * stride;
-        vec4 b0 = attn_vread4(jvr + vb);
-        vec4 b1 = attn_vread4(jvr + vb + 64u);
-        float s = sc[jv - j0];
-        acc0 += s * b0;
-        acc1 += s * b1;
+    if (WG_X == 64u) {
+        uint vb = kvh * 128u + t;
+        vec4 acc0 = vec4(0.0);
+        vec4 acc1 = vec4(0.0);
+        for (uint jv = j0; jv < j1; jv++) {
+            uint jvr = RROW(jv) * stride;
+            vec4 b0 = attn_vread4(jvr + vb);
+            vec4 b1 = attn_vread4(jvr + vb + 64u);
+            float s = sc[jv - j0];
+            acc0 += s * b0;
+            acc1 += s * b1;
+        }
+        pacc[pbase + 4u * t] = acc0.x;
+        pacc[pbase + 4u * t + 1u] = acc0.y;
+        pacc[pbase + 4u * t + 2u] = acc0.z;
+        pacc[pbase + 4u * t + 3u] = acc0.w;
+        pacc[pbase + 4u * (t + 64u)] = acc1.x;
+        pacc[pbase + 4u * (t + 64u) + 1u] = acc1.y;
+        pacc[pbase + 4u * (t + 64u) + 2u] = acc1.z;
+        pacc[pbase + 4u * (t + 64u) + 3u] = acc1.w;
+    } else {
+        for (uint g4 = t; g4 < 128u; g4 += WG_X) {
+            vec4 acc = vec4(0.0);
+            for (uint jv = j0; jv < j1; jv++) {
+                acc += sc[jv - j0] * attn_vread4(RROW(jv) * stride + kvh * 128u + g4);
+            }
+            pacc[pbase + 4u * g4] = acc.x;
+            pacc[pbase + 4u * g4 + 1u] = acc.y;
+            pacc[pbase + 4u * g4 + 2u] = acc.z;
+            pacc[pbase + 4u * g4 + 3u] = acc.w;
+        }
     }
-    pacc[pbase + 4u * t] = acc0.x;
-    pacc[pbase + 4u * t + 1u] = acc0.y;
-    pacc[pbase + 4u * t + 2u] = acc0.z;
-    pacc[pbase + 4u * t + 3u] = acc0.w;
-    pacc[pbase + 4u * (t + 64u)] = acc1.x;
-    pacc[pbase + 4u * (t + 64u) + 1u] = acc1.y;
-    pacc[pbase + 4u * (t + 64u) + 2u] = acc1.z;
-    pacc[pbase + 4u * (t + 64u) + 3u] = acc1.w;
 #endif
     if (t == 0u) {
         [[unroll]] for (uint i = 0u; i < GQA_G; i++) {

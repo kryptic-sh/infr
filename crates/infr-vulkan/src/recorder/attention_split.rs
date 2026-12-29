@@ -445,7 +445,13 @@ impl<'a> Recorder<'a> {
         } else {
             crate::kernels::ATTN_DECODE_DSW
         };
-        let k1 = self.be.kernel_sg(p1name, p1spv, 6, plen as u32, p1_sg);
+        let k1 = self.be.kernel_params(
+            p1name,
+            p1spv,
+            6,
+            plen as u32,
+            crate::spec::KernelParams::multi(p1_sg, crate::kernels::ATTN_DECODE_WG / p1_sg),
+        );
         let mut p1 = [0u8; 60];
         p1[0..4].copy_from_slice(&(kv_len as u32).to_ne_bytes());
         p1[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
@@ -740,12 +746,12 @@ impl<'a> Recorder<'a> {
             "attn_combine_q8: tile width hd/ntile ({hd}/{ntile}) must be a positive multiple of 32"
         );
         if let Some(sk) = sinks {
-            let k2 = self.be.kernel_sg(
+            let k2 = self.be.kernel_params(
                 "attn_combine_q8_sinks",
                 crate::kernels::attn_combine_q8_sinks_spv(),
                 8,
                 20,
-                32,
+                crate::spec::KernelParams::single(32, 1),
             );
             self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
             self.dispatch_wide(
@@ -765,12 +771,12 @@ impl<'a> Recorder<'a> {
                 rows_nh as u32 * ntile,
             );
         } else {
-            let k2 = self.be.kernel_sg(
+            let k2 = self.be.kernel_params(
                 "attn_combine_q8",
                 crate::kernels::attn_combine_q8_spv(),
                 7,
                 16,
-                32,
+                crate::spec::KernelParams::single(32, 1),
             );
             self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
             self.dispatch_wide(

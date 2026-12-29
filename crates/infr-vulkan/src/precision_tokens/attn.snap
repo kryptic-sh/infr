@@ -13,14 +13,14 @@ attn_combine_live_q8
 attn_combine_live_q8_sinks
 attn_combine_q8
 attn_combine_q8_sinks
-  3 call exact_div
+  7 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
-  1 ctor float16_t
-  1 ctor int16_t
-  1 ctor int8_t
+  3 ctor float16_t
+  3 ctor int16_t
+  3 ctor int8_t
   5 qual precise
   1 type float16_t
   1 type int16_t
@@ -58,6 +58,13 @@ attn_decode_hd64_swa
 attn_decode_hd64_swa_dynac
 attn_decode_swa
 attn_decode_swa_dynac
+  8 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
+  1 ctor float16_t
+  1 type f16vec4
+  2 type float16_t
+
 attn_dsplit_w1
 attn_dsplit_w16
 attn_dsplit_w16_wg128
@@ -70,14 +77,6 @@ attn_dsplit_w4
 attn_dsplit_w4_wg128
 attn_dsplit_w8
 attn_dsplit_w8_wg128
-attn_partial_bda
-attn_partial_bda_rx
-attn_partial_dyn_bda
-attn_partial_dyn_nohd_bda
-attn_partial_dynac_bda
-attn_partial_dynac_nohd_bda
-attn_partial_nohd_bda
-attn_partial_nohd_bda_rx
   4 call unpackHalf2x16
   1 ctor float16_t
   1 type f16vec4
@@ -863,7 +862,24 @@ attn_partial_dynac_nohd
 attn_partial_nohd
 attn_partial_nohd_rx
 attn_partial_rx
+  1 const P_SG=32
+  1 const P_WARPS=2
   3 type f16vec4
+
+attn_partial_bda
+attn_partial_bda_rx
+attn_partial_dyn_bda
+attn_partial_dyn_nohd_bda
+attn_partial_dynac_bda
+attn_partial_dynac_nohd_bda
+attn_partial_nohd_bda
+attn_partial_nohd_bda_rx
+  6 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
+  1 ctor float16_t
+  1 type f16vec4
+  2 type float16_t
 
 attn_partial_dynac_ml_iq4_nl_bda
 attn_partial_dynac_ml_iq4_nl_nohd_bda
@@ -886,6 +902,8 @@ attn_partial_ml_q5_0_nohd_bda
 attn_partial_ml_q5_1_bda
 attn_partial_ml_q5_1_nohd_bda
   1 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 ctor f16vec4
   5 ctor float16_t
   1 type f16vec4
@@ -894,11 +912,15 @@ attn_partial_ml_q5_1_nohd_bda
 attn_partial_dynac_q8
 attn_partial_q8
   2 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 type f16vec4
 
 attn_partial_dynac_q8_bda
 attn_partial_q8_bda
   2 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 ctor float16_t
   1 type f16vec4
   2 type float16_t
@@ -906,11 +928,15 @@ attn_partial_q8_bda
 attn_partial_kq8
 attn_partial_vq8
   1 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   2 type f16vec4
 
 attn_partial_kq8_bda
 attn_partial_vq8_bda
-  3 call unpackHalf2x16
+  4 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 ctor float16_t
   1 type f16vec4
   2 type float16_t
@@ -918,85 +944,149 @@ attn_partial_vq8_bda
 attn_partial_mrows
   1 const NS=1
   1 const NSG=64u
+  1 const P_SG=32
   1 const RB=4u
   1 const SC=512u
-  1 qual precise
+  2 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256
 attn_partial_mrows_c256_hd256
-attn_partial_mrows_c256_hd256_sg16
-attn_partial_mrows_c256_sg16
   1 const NS=1
   1 const NSG=64u
+  1 const P_SG=32
   1 const RB=4u
   1 const SC=256u
-  1 qual precise
+  2 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256_bda
-attn_partial_mrows_c256_bda_sg16
 attn_partial_mrows_c256_hd256_bda
-attn_partial_mrows_c256_hd256_bda_sg16
-  4 call unpackHalf2x16
+  6 call unpackHalf2x16
   1 const NS=1
   1 const NSG=64u
+  1 const P_SG=32
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
-  1 qual precise
+  2 qual precise
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_mrows_c256_bda_sg16
+attn_partial_mrows_c256_hd256_bda_sg16
+  6 call unpackHalf2x16
+  1 const NS=1
+  1 const NSG=64u
+  1 const P_SG=16
+  1 const RB=4u
+  1 const SC=256u
+  1 ctor float16_t
+  2 qual precise
   1 type f16vec4
   2 type float16_t
 
 attn_partial_mrows_c256_g2
-attn_partial_mrows_c256_g2_sg16
 attn_partial_mrows_c256_hd256_g2
-attn_partial_mrows_c256_hd256_g2_sg16
   1 const NS=2
   1 const NSG=64u
+  1 const P_SG=32
   1 const RB=4u
   1 const SC=256u
-  1 qual precise
+  2 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256_g2_bda
-attn_partial_mrows_c256_g2_bda_sg16
 attn_partial_mrows_c256_hd256_g2_bda
-attn_partial_mrows_c256_hd256_g2_bda_sg16
-  4 call unpackHalf2x16
+  6 call unpackHalf2x16
   1 const NS=2
   1 const NSG=64u
+  1 const P_SG=32
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
-  1 qual precise
+  2 qual precise
   1 type f16vec4
   2 type float16_t
 
-attn_partial_mrows_c256_g4
-attn_partial_mrows_c256_g4_sg16
-attn_partial_mrows_c256_hd256_g4
-attn_partial_mrows_c256_hd256_g4_sg16
-  1 const NS=4
+attn_partial_mrows_c256_g2_bda_sg16
+attn_partial_mrows_c256_hd256_g2_bda_sg16
+  6 call unpackHalf2x16
+  1 const NS=2
   1 const NSG=64u
+  1 const P_SG=16
   1 const RB=4u
   1 const SC=256u
-  1 qual precise
+  1 ctor float16_t
+  2 qual precise
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_mrows_c256_g2_sg16
+attn_partial_mrows_c256_hd256_g2_sg16
+  1 const NS=2
+  1 const NSG=64u
+  1 const P_SG=16
+  1 const RB=4u
+  1 const SC=256u
+  2 qual precise
+  3 type f16vec4
+
+attn_partial_mrows_c256_g4
+attn_partial_mrows_c256_hd256_g4
+  1 const NS=4
+  1 const NSG=64u
+  1 const P_SG=32
+  1 const RB=4u
+  1 const SC=256u
+  2 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256_g4_bda
-attn_partial_mrows_c256_g4_bda_sg16
 attn_partial_mrows_c256_hd256_g4_bda
-attn_partial_mrows_c256_hd256_g4_bda_sg16
-  4 call unpackHalf2x16
+  6 call unpackHalf2x16
   1 const NS=4
   1 const NSG=64u
+  1 const P_SG=32
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
-  1 qual precise
+  2 qual precise
   1 type f16vec4
   2 type float16_t
+
+attn_partial_mrows_c256_g4_bda_sg16
+attn_partial_mrows_c256_hd256_g4_bda_sg16
+  6 call unpackHalf2x16
+  1 const NS=4
+  1 const NSG=64u
+  1 const P_SG=16
+  1 const RB=4u
+  1 const SC=256u
+  1 ctor float16_t
+  2 qual precise
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_mrows_c256_g4_sg16
+attn_partial_mrows_c256_hd256_g4_sg16
+  1 const NS=4
+  1 const NSG=64u
+  1 const P_SG=16
+  1 const RB=4u
+  1 const SC=256u
+  2 qual precise
+  3 type f16vec4
+
+attn_partial_mrows_c256_hd256_sg16
+attn_partial_mrows_c256_sg16
+  1 const NS=1
+  1 const NSG=64u
+  1 const P_SG=16
+  1 const RB=4u
+  1 const SC=256u
+  2 qual precise
+  3 type f16vec4
 
 attn_pv
 attn_qk

@@ -9,13 +9,14 @@ across decode/partial/flash/nonfa/`nc_fa` + `_dyn` replay), S5
 `LightningIndexerCand`, paged MoE `expert_ids` + `SwigluClamp::PreAct`), S7
 (`Op::Conv1dSilu { bias }`, `Op::ReluSquared`, ungated/LatentMoE ReLU²
 `Op::MoeFfn`, `Op::Mamba2`, `nemotron_h` / `nemotron_h_moe` Vulkan refusal
-lifted), S8 (`Op::Kda` Vulkan shaders & replay; `kimi-linear` refusal lift
-follows in the S4+S8 join), S9a (`Op::MsaIndexer`, `Op::MsaAttention`, dense
-`SwigluOai`, `minimax-m3` Vulkan refusal lifted), and S9b (`Op::IndexPool` and
-`Op::IndexPoolSelect` Vulkan shaders) done; S9c–d and S10 open. Executes
-**after** all CPU reference and CPU production implementations in
-[Plan 07](07-mistral-large4.md), [Plan 09](09-deepseek-v4-compressed.md),
-[Plan 33](33-qwen38-support.md), [Plan 52](52-hot-model-families.md),
+lifted), S8 (`Op::Kda` Vulkan shaders & replay; `kimi-linear`, `hy_v4`, and
+`glm5-next` Vulkan refusals lifted and synthetic Vulkan-vs-CPU parity verified),
+S9a (`Op::MsaIndexer`, `Op::MsaAttention`, dense `SwigluOai`, `minimax-m3`
+Vulkan refusal lifted), and S9b (`Op::IndexPool` and `Op::IndexPoolSelect`
+Vulkan shaders) done; S9c and S10 open. Executes **after** all CPU reference and
+CPU production implementations in [Plan 07](07-mistral-large4.md),
+[Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
+[Plan 52](52-hot-model-families.md),
 [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
 [Plan 58](58-frontier-and-emerging-models.md) are complete.
 
@@ -191,15 +192,19 @@ Covers `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`/`kimi-k31`, `glm5-next`,
   (`eligibility.rs`, static arena offsets, zero host readbacks) and 2-D
   `dispatch_wide` grids, with `precision_table/table.rs` and
   `precision_tokens/*.snap` in sync.
-- **Refusal lift:** `hy_v4` also requires S4's `Op::Mla { sinks: Some(_) }`, so
-  the `hy_v4` Vulkan refusal lifts once S4 and S5 are both on `main`; `qwen4exp`
-  remains gated until S6 lands QSA.
+- **Refusal lift:** lifted the `hy_v4` Vulkan refusal in
+  `crates/infr-llama/src/seam/runner/refusals.rs` alongside S4's `Op::Mla`
+  `-DSINKS` support (Metal and EP remain refused; `qwen4exp` remains gated until
+  the S5+S6 join).
 - **Verification:** `seam_op_parity` (`silu_parity`, `ple_gate_parity`,
   `hyper_connect_pre_gated_parity`, `hyper_connect_post_gated_parity`,
   `hyper_connect_indep_parity`), `elementwise_ops_split_wide_grids`,
-  `hyper_connect_and_gates_replay_bit_identically_to_static`, and
-  `INFR_PROF_OPS=1` dispatch verification (`silu`, `ple_gate`,
-  `hyper_pre_gated`, `hyper_post_gated`, `hyper_mix_indep`, `hyper_post_indep`).
+  `hyper_connect_and_gates_replay_bit_identically_to_static`,
+  `synthetic_hy_v4_vulkan_matches_cpu` (DSA `f32`/`Q8_0` and no-DSA `f32`
+  prefill + decode), and `INFR_PROF_OPS=1` dispatch verification (`silu`,
+  `ple_gate`, `hyper_pre_gated`, `hyper_post_gated`, `hyper_mix_indep`,
+  `hyper_post_indep`, `mla_sg_bias_sinks`, `mla_sg_sinks`,
+  `lightning_indexer_mask`).
 
 ### S6 — Block-Sparse `Op::TopkMask { block_ratio > 1, pos }` & `Op::LightningIndexerCand` — shaders & paged MoE done 2026-12-29 (arch refusal lifts wait on S5 join)
 
@@ -221,16 +226,21 @@ Covers `qwen4exp` QSA, `deepseek41`, `hy_v4_flash`, and `glm5-next`:
 - **Paged MoE:** wired paged MoE `expert_ids` (hash routing) alongside
   `SwigluClamp::PreAct` in `crates/infr-vulkan/src/adapter/paged_moe.rs`
   ([Plan 09](09-deepseek-v4-compressed.md) S9).
-- **Refusal lift:** `qwen4exp` and `deepseek41` still emit `Op::PleGate` /
+- **Refusal lift:** lifted the `glm5-next` Vulkan refusal (which uses S4's
+  unroped `Op::Mla`, S6's `Op::TopkMask { select_tail }`, and S8's `Op::Kda`) in
+  `crates/infr-llama/src/seam/runner/refusals.rs` (Metal and EP remain refused).
+  `qwen4exp` and `deepseek41` still emit `Op::PleGate` /
   `Op::HyperConnect*Gated` / `Op::Silu` from S5; their architecture refusal
   lifts in `crates/infr-llama/src/seam/runner/refusals.rs` and whole-model
   synthetic GPU parity wait for the S5+S6 join.
 - **Verification:** `seam_op_parity` (`topk_mask_block_sparse_parity`,
   `lightning_indexer_cand_parity`,
   `paged_moe_hash_routing_and_preact_clamp_parity` across small-M and batched
-  `-DQ8` routes) + `INFR_PROF_OPS=1` dispatch verification confirming
-  `lightning_indexer_mask`, `lightning_indexer_cand_dst`,
-  `lightning_indexer_cand_src`, `topk_mask`, `silu_mul`, and `silu_mul_q8`.
+  `-DQ8` routes), `synthetic_glm5_next_vulkan_matches_cpu` (`select_tail=true`
+  at `kd=128` `f32`/`Q8_0` and `select_tail=false` at `kd=16` `f32`), and
+  `INFR_PROF_OPS=1` dispatch verification confirming `lightning_indexer_mask`,
+  `lightning_indexer_cand_dst`, `lightning_indexer_cand_src`, `topk_mask`,
+  `compress_pool`, `silu_mul`, and `silu_mul_q8`.
 
 ### S7 — `Op::Conv1dSilu { bias }`, `Op::ReluSquared`, Latent/Ungated ReLU² MoE, & `Op::Mamba2` — done 2026-12-29
 
@@ -263,7 +273,7 @@ Covers `nemotron_h`, `nemotron_h_moe`, and LatentMoE for `hy_v4_flash` /
   parity (dense F32/Q8_0, latent MoE F32/Q8_0, unlatent MoE Q8_0, prefill +
   decode). Real-file checks remain under S10.
 
-### S8 — Performant `Op::Kda` (`kimi-linear`, `kimi-k3` / `kimi-k31`, `glm5-next`) — done (Vulkan kernels & replay)
+### S8 — Performant `Op::Kda` (`kimi-linear`, `kimi-k3` / `kimi-k31`, `glm5-next`) — done (Vulkan kernels, replay & refusal lifts)
 
 - **Scope:** implemented fast Vulkan KDA tiers mirroring DeltaNet:
   - `kda_decode.comp` (`kda_decode`, `kda_decode_strided`): 0-LDS, 0-barrier
@@ -281,34 +291,34 @@ Covers `nemotron_h`, `nemotron_h_moe`, and LatentMoE for `hy_v4_flash` /
   - decode-replay eligibility (`eligibility.rs`), `arena_scratch.rs` op-local
     booking for `KdaRoute::Seq`, `precision_table/table.rs`, and
     `precision_tokens/*.snap` kept in sync.
-- **Refusal lift:** `kimi-linear` also requires S4's unroped
-  `Op::Mla { theta == 0.0 }`, so the `kimi-linear` Vulkan refusal in
-  `crates/infr-llama/src/seam/runner/refusals.rs` lifts in the S4+S8 join once
-  both are on `main`.
+- **Refusal lift:** lifted the `kimi-linear` Vulkan refusal in
+  `crates/infr-llama/src/seam/runner/refusals.rs` alongside S4's unroped
+  `Op::Mla { theta == 0.0 }` support (Metal and EP remain refused).
 - **Verification:** `seam_op_parity` (`recurrent::kda_parity` across decode,
   serial, seq, and chunked tiers, contiguous and strided, with and without
   `gate_lower_bound`, plus multi-step prefill-to-decode state continuity),
   `kda_replays_bit_identically_to_static` (decode-replay bit-identity),
-  `kda_route_follows_prefill_mode`, and `INFR_PROF_OPS=1` dispatch check
-  confirming `kda_decode*`, `deltanet_norm*` + `kda_gates_seq` + `kda_seq*`,
-  `kda_chunked*`, and `kda*`.
+  `kda_route_follows_prefill_mode`, `synthetic_kimi_linear_vulkan_matches_cpu`
+  (`kd=128` `f32` and fused-QKV `Q8_0` plus `kd=16` `f32` prefill and decode),
+  and `INFR_PROF_OPS=1` dispatch check confirming `kda_decode*`,
+  `deltanet_norm*` + `kda_gates_seq` + `kda_seq*`, `kda_chunked*`, `kda*`, and
+  `mla_sg_norope`.
 
-### S9 — Emerging Architecture Primitives (`hy_v4_flash`, `glm5-next`, `minimax-m3`, `kimi-k3` / `kimi-k31`)
+### S9 — Emerging Architecture Primitives (`hy_v4_flash`, `minimax-m3`, `kimi-k3` / `kimi-k31`)
 
 Executed as each architecture's CPU slice finishes:
 
-- **S9b — `IndexPool` & `IndexPoolSelect` (`hy_v4_flash`, `glm5-next`) — done
-  2026-12-29:** implemented `index_pool.comp` (coalesced `vec2` /
-  `unpackHalf2x16` packed `[value | gate]` f16 gather + APE + per-channel
-  softmax, 0 LDS, `dispatch_wide`) and `index_pool_select.comp` (plain +
-  `-DTAIL_IDXS`, subgroup-first top-`n_top_pool` pool selection via
-  `wave64.glsl`, early exit on `-inf` pools, parallel pool-to-cell and optional
-  tail-cell causal mask expansion, op-local `index_pool_scores` arena scratch),
-  wired `recorder/index_pool.rs`, `adapter/lower/index_pool.rs`,
-  `tuning/classes.rs`, `precision_table/table.rs`, and
-  `precision_tokens/sample.snap`, and verified with `seam_op_parity`
-  (`index_pool::*`) + `INFR_PROF_OPS=1`. Arch refusal lifts for `hy_v4_flash`
-  (also needs LatentMoE from S7) and `glm5-next` follow in the S7+S9b join.
+- **S9b — `IndexPool` & `IndexPoolSelect` (`hy_v4_flash`) — done 2026-12-29:**
+  implemented `index_pool.comp` (coalesced `vec2` / `unpackHalf2x16` packed
+  `[value | gate]` f16 gather + APE + per-channel softmax, 0 LDS,
+  `dispatch_wide`) and `index_pool_select.comp` (plain + `-DTAIL_IDXS`,
+  subgroup-first top-`n_top_pool` pool selection via `wave64.glsl`, early exit
+  on `-inf` pools, parallel pool-to-cell and optional tail-cell causal mask
+  expansion, op-local `index_pool_scores` arena scratch), wired
+  `recorder/index_pool.rs`, `adapter/lower/index_pool.rs`, `tuning/classes.rs`,
+  `precision_table/table.rs`, and `precision_tokens/sample.snap`, and verified
+  with `seam_op_parity` (`index_pool::*`) + `INFR_PROF_OPS=1`. The `hy_v4_flash`
+  Vulkan refusal lift follows next.
 - **S9a — MiniMax Sparse Attention (`MSA`, `minimax-m3`) — done 2026-12-29:**
   implemented `msa_indexer.comp` (`msa_indexer` / `msa_indexer_q16`, subgroup
   block max-pool + local-block forcing + top-k block selection via
@@ -330,8 +340,9 @@ Executed as each architecture's CPU slice finishes:
   and MoE activation/epilogue paths.
 - **Cross-layer `attn_res` (`kimi-k3` / `kimi-k31`):** checkpoint RMS-norm
   scoring, softmax, and weighted residual mix.
-- **Refusal lift:** lift remaining Vulkan refusals for `hy_v4_flash`,
-  `glm5-next`, `minimax-m3`, and `kimi-k3` / `kimi-k31`.
+- **Refusal lift:** lift remaining Vulkan refusals for `hy_v4_flash` and
+  `kimi-k3` / `kimi-k31` (`minimax-m3` lifted in S9a; `glm5-next` lifted in
+  S4+S6+S8).
 - **Verification:** `seam_op_parity` per primitive, decode-replay checks, and
   synthetic Vulkan-vs-CPU parity.
 

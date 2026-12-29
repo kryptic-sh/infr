@@ -36,8 +36,10 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 }
 
 /// Refuse an architecture on backends where it is not yet implemented (`deepseek41`, `qwen4exp`,
-/// and `hy_v4` run on CPU only so far; `step35`, `qwen3next`, `mistral-large4`, and `nemotron_h` /
-/// `nemotron_h_moe` run on CPU and Vulkan, and are refused on Metal).
+/// `hy_v4_flash`, `kimi-k3`, and `kimi-k31` run on CPU only so far; `step35` runs on CPU, Vulkan,
+/// and EP and is refused on Metal; `qwen3next`, `mistral-large4`, `hy_v4`, `kimi-linear`,
+/// `minimax-m3`, `glm5-next`, and `nemotron_h` / `nemotron_h_moe` run on CPU and Vulkan and are
+/// refused on Metal and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.deepseek41 && be_name != "cpu" {
         return Err(anyhow!(
@@ -59,9 +61,9 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch=step35 on the {be_name} backend is not yet implemented (Metal lacks PostAct clamp)"
         ));
     }
-    if c.hy_v4 && be_name != "cpu" {
+    if c.hy_v4 && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch=hy_v4 on the {be_name} backend is not yet implemented (CPU only)"
+            "arch=hy_v4 on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
     if c.hy_v4_flash && be_name != "cpu" {
@@ -79,9 +81,9 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch=nemotron_h on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
-    if c.kimi_linear && be_name != "cpu" {
+    if c.kimi_linear && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch=kimi-linear on the {be_name} backend is not yet implemented (CPU only)"
+            "arch=kimi-linear on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
     if c.minimax_m3 && !matches!(be_name, "cpu" | "vulkan") {
@@ -89,9 +91,9 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch=minimax-m3 on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
-    if c.glm5_next && be_name != "cpu" {
+    if c.glm5_next && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch=glm5-next on the {be_name} backend is not yet implemented (CPU only)"
+            "arch=glm5-next on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
     if c.kimi_k3 && be_name != "cpu" {
@@ -316,7 +318,45 @@ mod tests {
     }
 
     #[test]
-    fn glm5_next_refuses_every_non_cpu_backend() {
+    fn hy_v4_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+        let cfg = Config {
+            hy_v4: true,
+            ..Config::default()
+        };
+        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
+        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
+        for be in ["metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("metal/EP backend must refuse hy_v4")
+                .to_string();
+            assert!(
+                err.contains("hy_v4") && err.contains("CPU and Vulkan only"),
+                "{be}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn kimi_linear_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+        let cfg = Config {
+            kimi_linear: true,
+            ..Config::default()
+        };
+        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
+        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
+        for be in ["metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("metal/EP backend must refuse kimi-linear")
+                .to_string();
+            assert!(
+                err.contains("kimi-linear") && err.contains("CPU and Vulkan only"),
+                "{be}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn glm5_next_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
         let cfg = Config {
             glm5_next: true,
             hc_mult: 4,
@@ -324,12 +364,13 @@ mod tests {
             ..Config::default()
         };
         assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        for be in ["vulkan", "metal", "expert_parallel"] {
+        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
+        for be in ["metal", "expert_parallel"] {
             let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("non-CPU backend must refuse glm5-next")
+                .expect_err("metal/EP backend must refuse glm5-next")
                 .to_string();
             assert!(
-                err.contains("glm5-next") && err.contains("CPU only"),
+                err.contains("glm5-next") && err.contains("CPU and Vulkan only"),
                 "{be}: {err}"
             );
         }

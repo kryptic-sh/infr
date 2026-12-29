@@ -71,6 +71,15 @@ fn varied_gain(n: usize, phase: usize) -> Vec<f32> {
 }
 
 fn kimi_linear_model(fused_qkv: bool, expert_dtype: DType) -> SyntheticModel {
+    kimi_linear_model_with_kda(KDA_HEAD_DIM, fused_qkv, expert_dtype)
+}
+
+fn kimi_linear_model_with_kda(
+    kda_head_dim: usize,
+    fused_qkv: bool,
+    expert_dtype: DType,
+) -> SyntheticModel {
+    let d_inner = N_HEAD * kda_head_dim;
     let fill_exps = || {
         if expert_dtype == DType::F32 {
             Fill::Rand(0.25)
@@ -111,7 +120,7 @@ fn kimi_linear_model(fused_qkv: bool, expert_dtype: DType) -> SyntheticModel {
         (mk("attention.layer_norm_rms_epsilon"), Meta::F32(RMS_EPS)),
         (mk("rope.dimension_count"), Meta::U32(QK_ROPE_DIM as u32)),
         (mk("ssm.conv_kernel"), Meta::U32(D_CONV as u32)),
-        (mk("kda.head_dim"), Meta::U32(KDA_HEAD_DIM as u32)),
+        (mk("kda.head_dim"), Meta::U32(kda_head_dim as u32)),
         (mk("expert_count"), Meta::U32(N_EXPERT as u32)),
         (mk("expert_used_count"), Meta::U32(N_USED as u32)),
         (
@@ -160,14 +169,14 @@ fn kimi_linear_model(fused_qkv: bool, expert_dtype: DType) -> SyntheticModel {
             if fused_qkv {
                 tensors.push(TensorSpec::new(
                     p("attn_qkv.weight"),
-                    vec![NE, 3 * D_INNER],
+                    vec![NE, 3 * d_inner],
                     Fill::Rand(0.25),
                 ));
             } else {
                 for name in ["attn_q.weight", "attn_k.weight", "attn_v.weight"] {
                     tensors.push(TensorSpec::new(
                         p(name),
-                        vec![NE, D_INNER],
+                        vec![NE, d_inner],
                         Fill::Rand(0.25),
                     ));
                 }
@@ -176,40 +185,40 @@ fn kimi_linear_model(fused_qkv: bool, expert_dtype: DType) -> SyntheticModel {
             for (name, shape, fill) in [
                 (
                     "ssm_conv1d_q.weight",
-                    vec![D_CONV, 1, D_INNER, 1],
+                    vec![D_CONV, 1, d_inner, 1],
                     Fill::Rand(0.2),
                 ),
                 (
                     "ssm_conv1d_k.weight",
-                    vec![D_CONV, 1, D_INNER, 1],
+                    vec![D_CONV, 1, d_inner, 1],
                     Fill::Rand(0.2),
                 ),
                 (
                     "ssm_conv1d_v.weight",
-                    vec![D_CONV, 1, D_INNER, 1],
+                    vec![D_CONV, 1, d_inner, 1],
                     Fill::Rand(0.2),
                 ),
-                ("ssm_f_a.weight", vec![NE, KDA_HEAD_DIM], Fill::Rand(0.25)),
+                ("ssm_f_a.weight", vec![NE, kda_head_dim], Fill::Rand(0.25)),
                 (
                     "ssm_f_b.weight",
-                    vec![KDA_HEAD_DIM, D_INNER],
+                    vec![kda_head_dim, d_inner],
                     Fill::Rand(0.25),
                 ),
                 ("ssm_beta.weight", vec![NE, N_HEAD], Fill::Rand(0.25)),
                 ("ssm_a", vec![1, N_HEAD, 1, 1], Fill::Exact(decays)),
-                ("ssm_dt.bias", vec![D_INNER], Fill::Rand(0.2)),
-                ("ssm_g_a.weight", vec![NE, KDA_HEAD_DIM], Fill::Rand(0.3)),
+                ("ssm_dt.bias", vec![d_inner], Fill::Rand(0.2)),
+                ("ssm_g_a.weight", vec![NE, kda_head_dim], Fill::Rand(0.3)),
                 (
                     "ssm_g_b.weight",
-                    vec![KDA_HEAD_DIM, D_INNER],
+                    vec![kda_head_dim, d_inner],
                     Fill::Rand(0.3),
                 ),
                 (
                     "ssm_norm.weight",
-                    vec![KDA_HEAD_DIM],
-                    Fill::Exact(varied_gain(KDA_HEAD_DIM, l * 3 + 2)),
+                    vec![kda_head_dim],
+                    Fill::Exact(varied_gain(kda_head_dim, l * 3 + 2)),
                 ),
-                ("attn_output.weight", vec![D_INNER, NE], Fill::Rand(0.25)),
+                ("attn_output.weight", vec![d_inner, NE], Fill::Rand(0.25)),
             ] {
                 tensors.push(TensorSpec::new(p(name), shape, fill));
             }
@@ -470,16 +479,143 @@ fn synthetic_kimi_linear_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_kimi_linear_refuses_non_cpu_backends() {
+fn synthetic_kimi_linear_refuses_metal_and_ep_backends() {
     let model = kimi_linear_model(false, DType::F32);
     let tmp = TempGguf::write("kimi-refusals", &model);
     let seam = load(&tmp, ORACLE_KV).expect("load");
-    let vk_err = seam
-        .vulkan_session(32)
-        .err()
-        .expect("vulkan_session refuses kimi-linear")
+    let metal_err = seam
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Metal,
+            |_| {},
+            SHORT_PROMPT,
+            0,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, _| 0,
+        )
+        .expect_err("Metal must refuse kimi-linear")
         .to_string();
-    assert!(vk_err.contains("not yet implemented"), "{vk_err}");
+    assert!(
+        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
+        "{metal_err}"
+    );
+    let ep_err = seam
+        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+        .expect_err("EP must refuse kimi-linear")
+        .to_string();
+    assert!(
+        ep_err.contains("kimi-linear") && ep_err.contains("not yet implemented"),
+        "{ep_err}"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn synthetic_kimi_linear_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops =
+        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    // Exercise both kd=128 (kda_seq + kda_decode fast tiers) and oracle kd=16 (kda_chunked + kda).
+    for (tag, model, bound, is_quant) in [
+        (
+            "kimi-kd128-f32-vk",
+            kimi_linear_model_with_kda(128, false, DType::F32),
+            2.0e-3f32,
+            false,
+        ),
+        (
+            "kimi-kd128-fused-q8-vk",
+            kimi_linear_model_with_kda(128, true, DType::Q8_0),
+            5.0e-3f32,
+            true,
+        ),
+        (
+            "kimi-kd16-f32-vk",
+            kimi_linear_model(false, DType::F32),
+            2.0e-3f32,
+            false,
+        ),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load(&tmp, "f16").expect("kimi-linear Vulkan load");
+        if !is_quant {
+            for prompt in PROMPTS {
+                let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let got = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&want, &got);
+                println!(
+                    "{tag} prefill ({} tok): max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "{tag} prefill ({} tok) diverges on Vulkan: {err:e} (bound {bound:e})",
+                    prompt.len()
+                );
+            }
+        }
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
+            assert!(
+                rel < bound,
+                "{tag} prefill+{}-decode rel diff on Vulkan: {rel:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
+    }
 }
 
 #[test]

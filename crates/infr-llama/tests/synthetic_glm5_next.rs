@@ -98,6 +98,25 @@ fn glm5_next_model(
     kda_lower_bound: Option<f32>,
     with_nextn: bool,
 ) -> SyntheticModel {
+    glm5_next_model_with_kda(
+        KDA_HEAD_DIM,
+        fused_qkv,
+        expert_dtype,
+        select_tail,
+        kda_lower_bound,
+        with_nextn,
+    )
+}
+
+fn glm5_next_model_with_kda(
+    kda_head_dim: usize,
+    fused_qkv: bool,
+    expert_dtype: DType,
+    select_tail: bool,
+    kda_lower_bound: Option<f32>,
+    with_nextn: bool,
+) -> SyntheticModel {
+    let d_inner = N_HEAD * kda_head_dim;
     let fill_exps = || {
         if expert_dtype == DType::F32 {
             Fill::Rand(0.35)
@@ -142,7 +161,7 @@ fn glm5_next_model(
         (mk("attention.layer_norm_epsilon"), Meta::F32(NORM_EPS)),
         (mk("rope.dimension_count"), Meta::U32(0)),
         (mk("ssm.conv_kernel"), Meta::U32(D_CONV as u32)),
-        (mk("kda.head_dim"), Meta::U32(KDA_HEAD_DIM as u32)),
+        (mk("kda.head_dim"), Meta::U32(kda_head_dim as u32)),
         (
             mk("attention.indexer.head_count"),
             Meta::U32(INDEXER_N_HEAD as u32),
@@ -258,14 +277,14 @@ fn glm5_next_model(
             if fused_qkv {
                 tensors.push(TensorSpec::new(
                     p("attn_qkv.weight"),
-                    vec![NE, 3 * D_INNER],
+                    vec![NE, 3 * d_inner],
                     Fill::Rand(0.25),
                 ));
             } else {
                 for name in ["attn_q.weight", "attn_k.weight", "attn_v.weight"] {
                     tensors.push(TensorSpec::new(
                         p(name),
-                        vec![NE, D_INNER],
+                        vec![NE, d_inner],
                         Fill::Rand(0.25),
                     ));
                 }
@@ -274,40 +293,40 @@ fn glm5_next_model(
             for (name, shape, fill) in [
                 (
                     "ssm_conv1d_q.weight",
-                    vec![D_CONV, 1, D_INNER, 1],
+                    vec![D_CONV, 1, d_inner, 1],
                     Fill::Rand(0.2),
                 ),
                 (
                     "ssm_conv1d_k.weight",
-                    vec![D_CONV, 1, D_INNER, 1],
+                    vec![D_CONV, 1, d_inner, 1],
                     Fill::Rand(0.2),
                 ),
                 (
                     "ssm_conv1d_v.weight",
-                    vec![D_CONV, 1, D_INNER, 1],
+                    vec![D_CONV, 1, d_inner, 1],
                     Fill::Rand(0.2),
                 ),
-                ("ssm_f_a.weight", vec![NE, KDA_HEAD_DIM], Fill::Rand(0.25)),
+                ("ssm_f_a.weight", vec![NE, kda_head_dim], Fill::Rand(0.25)),
                 (
                     "ssm_f_b.weight",
-                    vec![KDA_HEAD_DIM, D_INNER],
+                    vec![kda_head_dim, d_inner],
                     Fill::Rand(0.25),
                 ),
                 ("ssm_beta.weight", vec![NE, N_HEAD], Fill::Rand(0.25)),
                 ("ssm_a", vec![N_HEAD], Fill::Exact(decays)),
-                ("ssm_dt.bias", vec![D_INNER], Fill::Rand(0.2)),
-                ("ssm_g_a.weight", vec![NE, KDA_HEAD_DIM], Fill::Rand(0.3)),
+                ("ssm_dt.bias", vec![d_inner], Fill::Rand(0.2)),
+                ("ssm_g_a.weight", vec![NE, kda_head_dim], Fill::Rand(0.3)),
                 (
                     "ssm_g_b.weight",
-                    vec![KDA_HEAD_DIM, D_INNER],
+                    vec![kda_head_dim, d_inner],
                     Fill::Rand(0.3),
                 ),
                 (
                     "ssm_norm.weight",
-                    vec![KDA_HEAD_DIM],
-                    Fill::Exact(varied_gain(KDA_HEAD_DIM, l * 3 + 2)),
+                    vec![kda_head_dim],
+                    Fill::Exact(varied_gain(kda_head_dim, l * 3 + 2)),
                 ),
-                ("attn_output.weight", vec![D_INNER, NE], Fill::Rand(0.25)),
+                ("attn_output.weight", vec![d_inner, NE], Fill::Rand(0.25)),
             ] {
                 tensors.push(TensorSpec::new(p(name), shape, fill));
             }
@@ -723,16 +742,156 @@ fn synthetic_glm5_next_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_glm5_next_refuses_non_cpu_backends() {
+fn synthetic_glm5_next_refuses_metal_and_ep_backends() {
     let model = glm5_next_model(false, DType::F32, true, Some(KDA_GATE_LOWER_BOUND), false);
     let tmp = TempGguf::write("glm5-next-refusals", &model);
     let seam = load(&tmp, ORACLE_KV).expect("load");
-    let vk_err = seam
-        .vulkan_session(32)
-        .err()
-        .expect("vulkan_session refuses glm5-next")
+    let metal_err = seam
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Metal,
+            |_| {},
+            SHORT_PROMPT,
+            0,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, _| 0,
+        )
+        .expect_err("Metal must refuse glm5-next")
         .to_string();
-    assert!(vk_err.contains("not yet implemented"), "{vk_err}");
+    assert!(
+        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
+        "{metal_err}"
+    );
+    let ep_err = seam
+        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+        .expect_err("EP must refuse glm5-next")
+        .to_string();
+    assert!(
+        ep_err.contains("glm5-next") && ep_err.contains("not yet implemented"),
+        "{ep_err}"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn synthetic_glm5_next_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops =
+        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    for (tag, model, bound, is_quant) in [
+        (
+            "glm5-next-kd128-tail-f32-vk",
+            glm5_next_model_with_kda(
+                128,
+                false,
+                DType::F32,
+                true,
+                Some(KDA_GATE_LOWER_BOUND),
+                false,
+            ),
+            3.0e-3f32,
+            false,
+        ),
+        (
+            "glm5-next-kd16-notail-f32-vk",
+            glm5_next_model(false, DType::F32, false, Some(KDA_GATE_LOWER_BOUND), false),
+            3.0e-3f32,
+            false,
+        ),
+        (
+            "glm5-next-kd128-tail-q8-vk",
+            glm5_next_model_with_kda(
+                128,
+                true,
+                DType::Q8_0,
+                true,
+                Some(KDA_GATE_LOWER_BOUND),
+                false,
+            ),
+            5.0e-3f32,
+            true,
+        ),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load(&tmp, "f16").expect("glm5-next Vulkan load");
+        if !is_quant {
+            for prompt in [SHORT_PROMPT, LONG_PROMPT] {
+                let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let got = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&want, &got);
+                println!(
+                    "{tag} prefill ({} tok): max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "{tag} prefill ({} tok) diverges on Vulkan: {err:e} (bound {bound:e})",
+                    prompt.len()
+                );
+            }
+        }
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
+            assert!(
+                rel < bound,
+                "{tag} prefill+{}-decode rel diff on Vulkan: {rel:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
+    }
 }
 
 #[test]

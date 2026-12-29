@@ -3,8 +3,9 @@
 **Status:** in progress (2026-12-29): S1 (`mistral4`) code written, checked on
 synthetic files only; S2 (`mistral3`) checked on the CPU, its GPU checks open;
 S3 (`kimi-k2`) tokenizer and EOG done (synthetic + `llama.cpp` probe; real GGUF
-unchecked); S4 (`minimax-m2`), S5 (`glm-dsa`), S6a (`minimax-m3`), and S6b
-(`kimi-linear`) CPU + synthetic parity done (real GGUFs and GPU checks open).
+unchecked); S4 (`minimax-m2`) and S5 (`glm-dsa`) CPU + synthetic parity done
+(real GGUFs and GPU checks open); S6a (`minimax-m3`) and S6b (`kimi-linear`)
+CPU + Vulkan synthetic parity done (real GGUFs and Metal checks open).
 
 ## Goal
 
@@ -302,13 +303,13 @@ primitive:
   - **Still open:** real MiniMax M3 GGUF metadata/logits verification (none in
     local cache), CPU golden, Metal `Op::MsaIndexer` / `Op::MsaAttention`
     implementations, and `infr compare` spot-check.
-- **S6b — `kimi-linear` (Kimi-Linear-48B-A3B):** CPU and synthetic parity done
-  2026-12-29 (`ref/llama.cpp/src/models/kimi-linear.cpp`, 558 lines). Hybrid
-  Kimi Delta Attention (KDA) recurrent layers interleaved with unroped absorbed
-  MLA attention layers, leading dense SiLU blocks, and sigmoid-routed MoE +
-  ungated shared-expert FFN (`ffn_*_shexp`). Designed around a reusable
-  `Op::Kda` scan for `kimi-k3`, `kimi-k31`, and `glm5-next`.
-  - **Landed (CPU + synthetic parity):**
+- **S6b — `kimi-linear` (Kimi-Linear-48B-A3B):** CPU, Vulkan, and synthetic
+  parity done 2026-12-29 (`ref/llama.cpp/src/models/kimi-linear.cpp`, 558
+  lines). Hybrid Kimi Delta Attention (KDA) recurrent layers interleaved with
+  unroped absorbed MLA attention layers, leading dense SiLU blocks, and
+  sigmoid-routed MoE + ungated shared-expert FFN (`ffn_*_shexp`). Designed
+  around a reusable `Op::Kda` scan for `kimi-k3`, `kimi-k31`, and `glm5-next`.
+  - **Landed (CPU + Vulkan synthetic parity):**
     - `KIMI_LINEAR` registered in `crates/infr-llama/src/arch.rs`
       (`TRANSFORMER`, `ALL`, `ffn_activation` -> `Silu`) and wired through
       `config/parse.rs`, `config/deepseek.rs`, `config/moe.rs`,
@@ -319,13 +320,14 @@ primitive:
       `infr-core` and unified `delta_rule_scan` in
       `crates/infr-cpu/src/exec/recurrent.rs` (alongside unroped `Op::Mla` when
       `theta == 0.0` in `crates/infr-cpu/src/exec/mla.rs`), with explicit
-      unsupported refusals in `infr-vulkan` and `infr-metal`.
+      unsupported refusals in `infr-metal` (Vulkan `Op::Kda` shaders and unroped
+      `Op::Mla` landed in [Plan 61](61-gpu-shaders-for-new-models.md) S4/S8).
     - Wired `seam/kv_size.rs` (fixed recurrent K/V state on KDA layers vs
       compressed MLA row on attention layers), `seam/wshape.rs`,
       `seam/runner/{setup,scratch,deltanet,mla,layer}.rs`,
       `seam/runner/weight_order/{mod,mixers,bytes}.rs`,
-      `seam/runner/refusals.rs` (CPU-only load enforcement), and
-      `seam/runner/decode/replay.rs`.
+      `seam/runner/refusals.rs` (allows CPU and Vulkan; refuses Metal and EP),
+      and `seam/runner/decode/replay.rs`.
     - Added CPU unit tests in `crates/infr-cpu/src/exec/recurrent_tests.rs` and
       `bindings_tests.rs`, `config_tests/kimi_linear.rs`, `kv_size.rs`, and
       `crates/infr-llama/tests/synthetic_kimi_linear.rs`: CPU logits match
@@ -333,19 +335,17 @@ primitive:
       (`tests/fixtures/synthetic_kimi_linear{,_short}_llama_cpp.txt`, max |diff|
       `1.67e-6` and `4.05e-6`), fused `attn_qkv` matches split `attn_q`/`k`/`v`
       (`max |diff| 0.0`), chunked prefill `[7, 3, 2, 1]` vs token-by-token
-      decode is bit-identical across 448 tensors, and planted KDA/MLA/MoE
-      ablations move logits (`>= 1.01`).
+      decode is bit-identical across 448 tensors, planted KDA/MLA/MoE ablations
+      move logits (`>= 1.01`), and Vulkan-vs-CPU parity passes across `kd=128`
+      (`f32` and fused-QKV `Q8_0`, exercising `kda_seq`, `kda_decode`, and
+      `mla_sg_norope`) and `kd=16` (`f32`) prefill and decode.
   - **Still open:** real Kimi-Linear GGUF metadata/tokenizer/logits verification
-    (none in local cache), CPU golden, Vulkan/Metal KDA & unroped MLA kernels
-    and seam parity, `INFR_PROF_OPS=1` dispatch check, and `infr compare`
-    spot-check.
+    (none in local cache), CPU golden, Metal KDA & unroped MLA kernels and seam
+    parity, and `infr compare` spot-check.
 
 - **Remaining GPU/backend parity:**
-  - Implement `Op::MsaIndexer`, `Op::MsaAttention`, and `Op::Kda` across Vulkan
-    and Metal (`Op::io()` completeness and `seam_op_parity` cases for each).
-    needed across CPU, Vulkan, and Metal (`Op::io()` completeness and
-    `seam_op_parity` cases for each), and land `kimi-linear`'s KDA ops so
-    `kimi-k3` / `kimi-k31` can reuse them directly when promoted from candidate
-    status.
+  - Implement `Op::MsaIndexer`, `Op::MsaAttention`, and `Op::Kda` on Metal
+    (`Op::io()` completeness and `seam_op_parity` cases for each), so `kimi-k3`
+    / `kimi-k31` can reuse them directly when promoted from candidate status.
   - **Verification:** Per-op CPU/Vulkan/Metal parity tests, synthetic and
     real-model CPU logit parity vs `llama.cpp`, CPU golden, and GPU seam tests.

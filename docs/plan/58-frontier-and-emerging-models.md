@@ -1,10 +1,11 @@
 # 58 — Frontier and emerging model families
 
-**Status:** in progress (2026-12-29): S1 (`seed_oss`), S4 (`mimo2`), S5
-(`step35`), S6 (`qwen3next`), S7 (`nemotron_h`, `nemotron_h_moe`), S8
-(`kimi-k3`, `kimi-k31`), S9 (`glm5-next`), and S10 (`deepseek41`) CPU +
-synthetic `llama.cpp` parity done (GPU/real-file open); S2 (`gpt-oss`) runs with
-resident experts on one device (S2a, S2d, S2b in part).
+**Status:** in progress (2026-12-29): S1 (`seed_oss`), S4 (`mimo2`), S8
+(`kimi-k3`, `kimi-k31`), and S10 (`deepseek41`) CPU + synthetic `llama.cpp`
+parity done (GPU/real-file open); S5 (`step35`), S6 (`qwen3next`), S7
+(`nemotron_h`, `nemotron_h_moe`), and S9 (`glm5-next`) CPU + Vulkan synthetic
+parity done (Metal/real-file open); S2 (`gpt-oss`) runs with resident experts on
+one device (S2a, S2d, S2b in part).
 
 ## Goal
 
@@ -482,7 +483,7 @@ layers.
   / `infr-metal`) `Activation::Situ`, `Op::AttnRes`, `kda.gate_lower_bound` /
   single `ssm_g`, LatentMoE, and K3.1 unroped indexer seam parity.
 
-### S9 — `glm5-next` (Z.ai GLM-5.3-Flash / GLM-5.4) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
+### S9 — `glm5-next` (Z.ai GLM-5.3-Flash / GLM-5.4) — CPU, Vulkan, and synthetic parity done 2026-12-29, Metal/real-file open
 
 Upstream llama.cpp's `glm5-next.cpp` (1075 lines): 45-layer hybrid of KDA
 recurrent layers and MLA full-attention layers, hyper-connections, a pooled-key
@@ -535,10 +536,14 @@ DSA indexer (`kpool`), clamped SwiGLU and shared-expert MoE.
     `hc_attn_fn`, `hc_ffn_scale`, `kpool_gate`, `kpool_ape`, `ffn_down_shexp`,
     `exp_probs_b.bias`, `kda.gate_lower_bound`, `kpool_select_tail`,
     `swiglu_clamp_exp`, `swiglu_clamp_shexp`) move logits, chunked `Q8_0`
-    prefill `[7, 3, 2, 1]` matches token-by-token bit-for-bit, and non-CPU loads
-    refuse cleanly.
+    prefill `[7, 3, 2, 1]` matches token-by-token bit-for-bit, Metal and EP
+    loads refuse cleanly, and Vulkan-vs-CPU parity passes across `kd=128`
+    (`select_tail=true`, `f32` and fused-QKV `Q8_0`) and `kd=16`
+    (`select_tail=false`, `f32`) prefill and decode (with `INFR_PROF_OPS=1`
+    confirming `kda_seq`, `kda_decode`, `mla_sg_norope`, `mla_sg_norope_bias`,
+    `compress_pool`, `lightning_indexer_mask`, and `hyper_*`).
 - **Open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre` = `"glm5"`
-  already in `BPE_PRE_TYPES`, verify EOG), CPU golden, GPU seam parity
+  already in `BPE_PRE_TYPES`, verify EOG), CPU golden, Metal seam parity
   (`Op::Kda`, `Op::TopkMask { select_tail }`, `HyperConnect*`), and real-file
   verification.
 

@@ -1229,3 +1229,269 @@ fn ssmax_replays_bit_identically_to_static() {
         );
     }
 }
+
+/// A decode graph holding `Op::Silu`, `Op::PleGate`, `Op::HyperConnectPreGated`,
+/// `Op::HyperConnectPostGated`, `Op::HyperConnectMixIndep`, and `Op::HyperConnectPostIndep` is
+/// decode-replay eligible and produces the exact same bits across advancing decode steps as
+/// freshly compiled static executes.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn hyper_connect_and_gates_replay_bit_identically_to_static() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    const ROWS: usize = 4;
+    let (nh, nkv, hd, hc) = (4usize, 1usize, 64usize, 2usize);
+    let ne = nh * hd;
+    let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
+    let build = |pos_val: u32, kv_len: u32| {
+        let mut g = Graph::new();
+        let x_hc = g.input(f32d(hc * ne));
+        let gate_hc = g.input(f32d(hc * ne));
+        let inj = g.input(f32d(hc));
+        let mixes = g.input(f32d(2 * hc));
+        let hc_scale_w = g.weight(f32d(2));
+        let hc_base_w = g.weight(f32d(2 * hc));
+        let ple_k = g.input(f32d(hc * ne));
+        let ple_v = g.input(f32d(ne));
+        let ple_hs = g.weight(f32d(hc * ne));
+        let ple_valid = g.input(f32d(1));
+        let qw = g.weight(f32d(hd));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let kc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+
+        let pre_gated = g.internal(f32d(ne));
+        let silu_out = g.internal(f32d(ne));
+        let qa = g.internal(f32d(ne));
+        let attn_out = g.internal(f32d(ne));
+        let post_gated = g.internal(f32d(hc * ne));
+        let pre_indep = g.internal(f32d(hc));
+        let post_indep = g.internal(f32d(hc));
+        let post_indep_out = g.internal(f32d(hc * ne));
+        let dst = g.output(f32d(hc * ne));
+
+        g.push(Op::HyperConnectPreGated {
+            x: x_hc,
+            gate: gate_hc,
+            dst: pre_gated,
+            rows: 1,
+            hc: hc as u32,
+            n_embd: ne as u32,
+        });
+        g.push(Op::Silu {
+            x: pre_gated,
+            dst: silu_out,
+            n: ne as u32,
+        });
+        g.push(Op::QkNormRope {
+            x: silu_out,
+            weight: qw,
+            positions: pos,
+            dst: qa,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e6,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::Attention {
+            q: qa,
+            k_cache: kc,
+            v_cache: vc,
+            dst: attn_out,
+            rows: 1,
+            kv_len,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: pos_val,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        g.push(Op::HyperConnectPostGated {
+            x: attn_out,
+            residual: x_hc,
+            inject: inj,
+            dst: post_gated,
+            rows: 1,
+            hc: hc as u32,
+            n_embd: ne as u32,
+        });
+        g.push(Op::HyperConnectMixIndep {
+            mixes,
+            scale: hc_scale_w,
+            base: hc_base_w,
+            pre: pre_indep,
+            post: post_indep,
+            rows: 1,
+            hc: hc as u32,
+            eps: 1e-6,
+            magnitude: 2.0,
+        });
+        g.push(Op::HyperConnectPostIndep {
+            x: attn_out,
+            residual: post_gated,
+            post: post_indep,
+            dst: post_indep_out,
+            rows: 1,
+            hc: hc as u32,
+            n_embd: ne as u32,
+        });
+        g.push(Op::PleGate {
+            key: ple_k,
+            query: post_indep_out,
+            value: ple_v,
+            hc_scale: Some(ple_hs),
+            valid: Some(ple_valid),
+            dst,
+            rows: 1,
+            hc: hc as u32,
+            n_embd: ne as u32,
+            copysign: true,
+        });
+        (
+            g, x_hc, gate_hc, inj, mixes, hc_scale_w, hc_base_w, ple_k, ple_v, ple_hs, ple_valid,
+            qw, pos, kc, vc, dst,
+        )
+    };
+    let (
+        g0,
+        x_hc,
+        gate_hc,
+        inj,
+        mixes,
+        hc_scale_w,
+        hc_base_w,
+        ple_k,
+        ple_v,
+        ple_hs,
+        ple_valid,
+        qw,
+        pos,
+        kc,
+        vc,
+        dst,
+    ) = build(0, 1);
+    assert!(
+        decode_refusal(&be_, &g0).is_none(),
+        "hyper-connect + silu + ple_gate decode graph must be replay eligible"
+    );
+
+    let f32s = |n: usize, scale: f32, off: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 7 + off) % 13) as f32 - 6.0) * scale)
+            .collect()
+    };
+    let floats = |v: &[f32]| bytemuck::cast_slice::<f32, u8>(v).to_vec();
+    let f16s: Vec<u8> = (0..ROWS * nkv * hd)
+        .flat_map(|i| half::f16::from_f32((i % 7) as f32 * 0.1).to_le_bytes())
+        .collect();
+
+    let run_seq = |replay: bool| -> Vec<Vec<u8>> {
+        let mut cfg = be_.cfg().clone();
+        cfg.kernels.vulkan.replay = replay;
+        let be_seq = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+        let alloc_upload = |usage: BufferUsage, bytes: &[u8]| {
+            let buf = be_seq.alloc(bytes.len(), usage).unwrap();
+            be_seq.upload(buf.as_ref(), bytes).unwrap();
+            buf
+        };
+        let x_hc_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(hc * ne, 0.05, 1)));
+        let gate_hc_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(hc * ne, 0.1, 2)));
+        let inj_b = alloc_upload(BufferUsage::Activations, &floats(&[0.3f32, -0.4]));
+        let mixes_b = alloc_upload(
+            BufferUsage::Activations,
+            &floats(&[0.2f32, -0.1, 0.5, -0.3]),
+        );
+        let hc_scale_b = alloc_upload(BufferUsage::Weights, &floats(&[0.8f32, 1.2]));
+        let hc_base_b = alloc_upload(BufferUsage::Weights, &floats(&[0.1f32, -0.2, 0.3, -0.1]));
+        let ple_k_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(hc * ne, 0.07, 3)));
+        let ple_v_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(ne, 0.09, 4)));
+        let ple_hs_b = alloc_upload(BufferUsage::Weights, &floats(&f32s(hc * ne, 0.03, 5)));
+        let ple_valid_b = alloc_upload(BufferUsage::Activations, &floats(&[1.0f32]));
+        let qw_b = alloc_upload(BufferUsage::Weights, &floats(&f32s(hd, 0.05, 6)));
+        let pos_b = alloc_upload(BufferUsage::Staging, &0i32.to_le_bytes());
+        let kc_b = alloc_upload(BufferUsage::KvCache, &f16s);
+        let vc_b = alloc_upload(BufferUsage::KvCache, &f16s);
+        let dst_b = be_seq.alloc(hc * ne * 4, BufferUsage::Readback).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(x_hc, x_hc_b.as_ref())
+            .bind(gate_hc, gate_hc_b.as_ref())
+            .bind(inj, inj_b.as_ref())
+            .bind(mixes, mixes_b.as_ref())
+            .bind(hc_scale_w, hc_scale_b.as_ref())
+            .bind(hc_base_w, hc_base_b.as_ref())
+            .bind(ple_k, ple_k_b.as_ref())
+            .bind(ple_v, ple_v_b.as_ref())
+            .bind(ple_hs, ple_hs_b.as_ref())
+            .bind(ple_valid, ple_valid_b.as_ref())
+            .bind(qw, qw_b.as_ref())
+            .bind(pos, pos_b.as_ref())
+            .bind(kc, kc_b.as_ref())
+            .bind(vc, vc_b.as_ref())
+            .bind(dst, dst_b.as_ref());
+
+        let mut outs = Vec::new();
+        let replay_plan = replay.then(|| be_seq.compile(&g0).unwrap());
+        if let Some(p) = replay_plan.as_ref() {
+            let vk_plan = p.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+            assert!(
+                vk_plan.eligible,
+                "hyper-connect + gates decode plan must be eligible"
+            );
+        }
+        for step in 0..3u32 {
+            be_seq
+                .upload(pos_b.as_ref(), &(step as i32).to_le_bytes())
+                .unwrap();
+            let valid_v = if step == 1 { 0.0f32 } else { 1.0f32 };
+            be_seq
+                .upload(ple_valid_b.as_ref(), &valid_v.to_le_bytes())
+                .unwrap();
+            if let Some(p) = replay_plan.as_ref() {
+                be_seq.execute(p.as_ref(), &bind).unwrap();
+            } else {
+                let (gs, ..) = build(step, step + 1);
+                let p = be_seq.compile(&gs).unwrap();
+                be_seq.execute(p.as_ref(), &bind).unwrap();
+            }
+            let mut got = vec![0u8; hc * ne * 4];
+            be_seq.download(dst_b.as_ref(), &mut got).unwrap();
+            outs.push(got);
+        }
+        if replay {
+            assert_eq!(
+                be_seq.decode_recordings(),
+                1,
+                "steps 0..3 must replay one recording"
+            );
+        }
+        outs
+    };
+
+    let static_outs = run_seq(false);
+    let replay_outs = run_seq(true);
+    assert_ne!(
+        static_outs[0], static_outs[1],
+        "step 0 vs step 1 must differ"
+    );
+    assert_ne!(
+        static_outs[1], static_outs[2],
+        "step 1 vs step 2 must differ"
+    );
+    for step in 0..3 {
+        assert_eq!(
+            replay_outs[step], static_outs[step],
+            "hyper-connect + gates decode replay diverged from static at step {step}"
+        );
+    }
+}

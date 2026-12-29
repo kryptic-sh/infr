@@ -179,6 +179,8 @@ pub(super) const MISC: &[Entry] = &[
     ("add_scaled", "add_scaled", &[]),
     ("scale", "scale", &[]),
     ("softcap", "softcap", &[]),
+    ("silu", "silu", &[]),
+    ("ple_gate", "ple_gate", &[]),
     ("silu_mul", "silu_mul", &[]),
     ("silu_mul", "silu_mul_q8", &["-DQ8"]),
     ("silu_mul", "silu_mul_post_clamp", &["-DPOST_ACT_CLAMP"]),

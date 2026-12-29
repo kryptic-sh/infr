@@ -959,14 +959,14 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::HyperConnectMix { .. } => lower::norm_rope::hyper_connect_mix(cx, op),
         Op::HyperConnectPre { .. } => lower::norm_rope::hyper_connect_pre(cx, op),
         Op::HyperConnectPost { .. } => lower::norm_rope::hyper_connect_post(cx, op),
-        Op::HyperConnectPreGated { .. }
-        | Op::HyperConnectPostGated { .. }
-        | Op::HyperConnectMixIndep { .. }
-        | Op::HyperConnectPostIndep { .. }
-        | Op::Silu { .. }
-        | Op::ReluSquared { .. }
+        Op::HyperConnectPreGated { .. } => lower::hyper::hyper_connect_pre_gated(cx, op),
+        Op::HyperConnectPostGated { .. } => lower::hyper::hyper_connect_post_gated(cx, op),
+        Op::HyperConnectMixIndep { .. } => lower::hyper::hyper_connect_mix_indep(cx, op),
+        Op::HyperConnectPostIndep { .. } => lower::hyper::hyper_connect_post_indep(cx, op),
+        Op::Silu { .. } => lower::arithmetic::silu(cx, op),
+        Op::PleGate { .. } => lower::hyper::ple_gate(cx, op),
+        Op::ReluSquared { .. }
         | Op::Mamba2 { .. }
-        | Op::PleGate { .. }
         | Op::IndexPool { .. }
         | Op::IndexPoolSelect { .. }
         | Op::LightningIndexerCand { .. }

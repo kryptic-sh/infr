@@ -456,6 +456,62 @@ fn elementwise_ops_split_wide_grids() {
             Box::new(|r, b| r.hyper_post(b[0], b[1], b[2], b[3], b[4], ROWS as u32, 2, W as u32)),
         ),
         (
+            "hyper_mix_indep",
+            vec![f(N * 2), f(2), f(4), f(N), f(N)],
+            Box::new(|r, b| {
+                r.hyper_mix_indep(b[0], b[1], b[2], b[3], b[4], (N / 2) as u32, 2, 1e-6, 2.0)
+                    .unwrap()
+            }),
+        ),
+        (
+            "hyper_pre_gated",
+            vec![f(N256 * 2), f(N256 * 2), f(N256)],
+            Box::new(|r, b| {
+                r.hyper_pre_gated(b[0], b[1], b[2], 1, 2, N256 as u32)
+                    .unwrap()
+            }),
+        ),
+        (
+            "hyper_post_indep",
+            vec![f(N256), f(N256 * 2), f(2), f(N256 * 2)],
+            Box::new(|r, b| {
+                r.hyper_post_indep(b[0], b[1], b[2], b[3], 1, 2, N256 as u32, false)
+                    .unwrap()
+            }),
+        ),
+        (
+            "hyper_post_gated",
+            vec![f(N256), f(N256 * 2), f(2), f(N256 * 2)],
+            Box::new(|r, b| {
+                r.hyper_post_indep(b[0], b[1], b[2], b[3], 1, 2, N256 as u32, true)
+                    .unwrap()
+            }),
+        ),
+        (
+            "silu",
+            vec![f(N256), f(N256)],
+            Box::new(|r, b| r.silu(b[0], b[1], N256 as u32)),
+        ),
+        (
+            "ple_gate",
+            vec![f(16 * W), f(16 * W), f(8 * W), f(2 * W), f(8), f(16 * W)],
+            Box::new(|r, b| {
+                r.ple_gate(
+                    b[0],
+                    b[1],
+                    b[2],
+                    Some(b[3]),
+                    Some(b[4]),
+                    b[5],
+                    8,
+                    2,
+                    W as u32,
+                    true,
+                )
+                .unwrap()
+            }),
+        ),
+        (
             "moe_weight_scale",
             vec![f(N), f(ROWS)],
             Box::new(|r, b| r.moe_weight_scale(b[0], b[1], ROWS, W)),

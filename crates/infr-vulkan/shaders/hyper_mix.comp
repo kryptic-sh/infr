@@ -15,14 +15,24 @@
 //
 // `-DGATES` adds the `post` + `comb` outputs (bindings 4/5). Without it this is `build_hc_head`'s
 // form: `mixes` is the `pre` chunk alone, read at the SAME indices (`scale[0]`, `base[0..hc]`).
+// `-DINDEP` (`hyper_mix_indep`, `Op::HyperConnectMixIndep`, hy_v4 / hy_v4_flash): comb-free
+// independent hyper-connections — `mixes` is `[rows, 2*hc]`, `pre` and `post` are `[rows, hc]`,
+// one thread per `(t, h)` pair, with `post[t, h] = sigmoid(z) * magnitude + eps`.
+#if defined(GATES) && defined(INDEP)
+#error "GATES and INDEP are mutually exclusive"
+#endif
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC {
     uint  rows;
     uint  hc;
-    uint  mix_dim;   // (2 + hc)*hc with GATES, hc without
+    uint  mix_dim;   // (2 + hc)*hc with GATES, hc without, rows*hc (`total`) with INDEP
     float eps;
+#ifdef INDEP
+    float magnitude;
+#else
     uint  n_iter;
+#endif
 } pc;
 
 layout(binding = 0) readonly buffer MB { float mixes[]; };
@@ -32,6 +42,8 @@ layout(binding = 3) writeonly buffer PB { float pre[]; };
 #ifdef GATES
 layout(binding = 4) writeonly buffer OB { float post[]; };
 layout(binding = 5) writeonly buffer CB { float comb[]; };
+#elif defined(INDEP)
+layout(binding = 4) writeonly buffer OB { float post[]; };
 #endif
 
 // Must equal `infr_core::graph::HYPER_CONNECT_MAX_MULT`; the adapter refuses a wider `hc` before
@@ -39,6 +51,21 @@ layout(binding = 5) writeonly buffer CB { float comb[]; };
 #define HC_MAX 8u
 
 void main() {
+#ifdef INDEP
+    // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
+    // `maxComputeWorkGroupCount[0]`; equal to `gl_GlobalInvocationID.x` when unsplit.
+    uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
+        + gl_LocalInvocationID.x;
+    if (i >= pc.mix_dim) { return; }
+    uint hc = pc.hc;
+    uint t = i / hc;
+    uint h = i - t * hc;
+    uint mb = t * (2u * hc);
+    float z_pre = mixes[mb + h] * scl[0] + bse[h];
+    pre[i] = 1.0 / (1.0 + exp(-z_pre)) + pc.eps;
+    float z_post = mixes[mb + hc + h] * scl[1] + bse[hc + h];
+    post[i] = (1.0 / (1.0 + exp(-z_post))) * pc.magnitude + pc.eps;
+#else
     uint t = gl_GlobalInvocationID.x;
     if (t >= pc.rows) { return; }
     uint hc = pc.hc;
@@ -98,5 +125,6 @@ void main() {
     }
 
     for (uint i = 0u; i < n; ++i) { comb[t*n + i] = m[i]; }
+#endif
 #endif
 }

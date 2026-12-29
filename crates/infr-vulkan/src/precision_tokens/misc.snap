@@ -44,12 +44,14 @@ head_gate
 moe_shared_expert_add
 mul_sigmoid
 mul_vec
+ple_gate
 relu2_mul
 relu2_mul_fused
 scale
 shortconv
 shortconv_par
 shortconv_shift
+silu
 silu_mul
 silu_mul_fused
 silu_mul_fused_post_clamp

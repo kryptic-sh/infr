@@ -17,8 +17,12 @@ pub(super) const SAMPLE: &[Entry] = &[
     // pre-only form, whose `mixes` is the pre chunk alone.
     ("hyper_mix", "hyper_mix", &[]),
     ("hyper_mix", "hyper_mix_gates", &["-DGATES"]),
+    ("hyper_mix", "hyper_mix_indep", &["-DINDEP"]),
     ("hyper_pre", "hyper_pre", &[]),
+    ("hyper_pre_gated", "hyper_pre_gated", &[]),
     ("hyper_post", "hyper_post", &[]),
+    ("hyper_post_indep", "hyper_post_indep", &[]),
+    ("hyper_post_indep", "hyper_post_gated", &["-DGATED"]),
     // DeepSeek V4 compressor pooling (Op::CompressPool) — per-channel softmax over the window
     // axis, then the weighted average.
     ("compress_pool", "compress_pool", &[]),

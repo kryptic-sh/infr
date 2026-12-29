@@ -9,8 +9,12 @@ gather_rows
 hist_log
 hyper_mix
 hyper_mix_gates
+hyper_mix_indep
 hyper_post
+hyper_post_gated
+hyper_post_indep
 hyper_pre
+hyper_pre_gated
 id_log
 params_advance
 penalties

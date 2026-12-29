@@ -1,0 +1,37 @@
+#version 460
+// Elementwise SiLU activation (`Op::Silu`): dst[i] = x[i] / (1 + exp(-x[i])).
+// In-place safe (bind x == y): each thread loads its four elements of x before writing y.
+// Four elements per thread (256 elements per workgroup), coalesced vec4 fast path + scalar tail.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint n;
+} pc;
+
+layout(binding = 0) readonly buffer XB { float x[]; };
+layout(binding = 1) buffer YB { float y[]; };
+
+void main() {
+    // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
+    // `maxComputeWorkGroupCount[0]`; equal to `gl_GlobalInvocationID.x` when unsplit.
+    uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
+        + gl_LocalInvocationID.x;
+    uint base = idx * 4u;
+    if (base >= pc.n) {
+        return;
+    }
+    if (base + 3u < pc.n) {
+        vec4 vx = vec4(x[base], x[base + 1u], x[base + 2u], x[base + 3u]);
+        vec4 vy = vx / (vec4(1.0) + exp(-vx));
+        y[base]      = vy.x;
+        y[base + 1u] = vy.y;
+        y[base + 2u] = vy.z;
+        y[base + 3u] = vy.w;
+    } else {
+        for (uint k = 0u; k < 4u && base + k < pc.n; ++k) {
+            uint i = base + k;
+            float v = x[i];
+            y[i] = v / (1.0 + exp(-v));
+        }
+    }
+}

@@ -339,6 +339,12 @@ pub(super) fn graph_decode_refusal_with_kv(
             | Op::QkNorm { .. }
             | Op::GatedRmsNorm { .. }
             | Op::Softcap { .. }
+            | Op::Silu { .. }
+            | Op::PleGate { .. }
+            | Op::HyperConnectPreGated { .. }
+            | Op::HyperConnectPostGated { .. }
+            | Op::HyperConnectMixIndep { .. }
+            | Op::HyperConnectPostIndep { .. }
             | Op::Penalties { .. }
             | Op::Conv1dSilu { .. }
             | Op::ShortConv { .. }
@@ -381,15 +387,9 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             // The attention temperature's factor depends on the position baked into the op at
             // record time; a replayed tape would scale every later token by the recorded one.
             Op::AttnTemp { .. } => "AttnTemp",
-            Op::HyperConnectPreGated { .. } => "HyperConnectPreGated",
-            Op::HyperConnectPostGated { .. } => "HyperConnectPostGated",
-            Op::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",
-            Op::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
-            Op::Silu { .. } => "Silu",
             Op::ReluSquared { .. } => "ReluSquared",
             Op::Mamba2 { .. } => "Mamba2",
             Op::Conv1dSilu { bias: Some(_), .. } => "Conv1dSilu",
-            Op::PleGate { .. } => "PleGate",
             Op::Kda { .. } => "Kda",
             Op::IndexPool { .. } => "IndexPool",
             Op::IndexPoolSelect { .. } => "IndexPoolSelect",

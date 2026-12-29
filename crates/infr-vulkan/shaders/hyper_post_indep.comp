@@ -1,0 +1,63 @@
+#version 460
+// Comb-free hyper-connection stream re-expansion:
+// - Default (`hyper_post_indep`, `Op::HyperConnectPostIndep`, hy_v4 / hy_v4_flash):
+//     dst[t, d, i] = residual[t, d, i] + x[t, i] * post[t, d]
+// - `-DGATED` (`hyper_post_gated`, `Op::HyperConnectPostGated`, qwen4exp):
+//     dst[t, d, i] = residual[t, d, i] + x[t, i] * (2 * sigmoid(post[t, d]))
+//
+// Four elements per thread (256 elements per workgroup), coalesced vec4 fast path when
+// `n_embd % 4 == 0` with a scalar tail fallback for arbitrary `n_embd`. In-place safe if
+// `dst == res`.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint hc;
+    uint n_embd;
+    uint total; // rows * hc * n_embd
+} pc;
+
+layout(binding = 0) readonly buffer XB { float x[]; };
+layout(binding = 1) readonly buffer RB { float res[]; };
+layout(binding = 2) readonly buffer PB { float post[]; };
+layout(binding = 3) buffer DB { float dst[]; };
+
+void main() {
+    // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
+    // `maxComputeWorkGroupCount[0]`; equal to `gl_GlobalInvocationID.x` when unsplit.
+    uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
+        + gl_LocalInvocationID.x;
+    uint base = idx * 4u;
+    if (base >= pc.total) {
+        return;
+    }
+
+    if ((pc.n_embd & 3u) == 0u && base + 3u < pc.total) {
+        uint r = base / pc.n_embd; // t * hc + d
+        uint e = base - r * pc.n_embd;
+        uint t = r / pc.hc;
+        float w = post[r];
+#ifdef GATED
+        w = 2.0 / (1.0 + exp(-w));
+#endif
+        uint xoff = t * pc.n_embd + e;
+        vec4 vx = vec4(x[xoff], x[xoff + 1u], x[xoff + 2u], x[xoff + 3u]);
+        vec4 vr = vec4(res[base], res[base + 1u], res[base + 2u], res[base + 3u]);
+        vec4 vy = vr + vx * w;
+        dst[base]      = vy.x;
+        dst[base + 1u] = vy.y;
+        dst[base + 2u] = vy.z;
+        dst[base + 3u] = vy.w;
+    } else {
+        for (uint k = 0u; k < 4u && base + k < pc.total; ++k) {
+            uint i = base + k;
+            uint r = i / pc.n_embd;
+            uint e = i - r * pc.n_embd;
+            uint t = r / pc.hc;
+            float w = post[r];
+#ifdef GATED
+            w = 2.0 / (1.0 + exp(-w));
+#endif
+            dst[i] = res[i] + x[t * pc.n_embd + e] * w;
+        }
+    }
+}

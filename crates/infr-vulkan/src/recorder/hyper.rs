@@ -125,4 +125,168 @@ impl<'a> Recorder<'a> {
             total.div_ceil(64),
         );
     }
+
+    /// Comb-free independent hyper-connection mixing coefficients (`hyper_mix.comp -DINDEP`,
+    /// `Op::HyperConnectMixIndep`): one thread per `(t, h)` pair computes `pre` and `post`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn hyper_mix_indep(
+        &self,
+        mixes: &dyn Buffer,
+        scale: &dyn Buffer,
+        base: &dyn Buffer,
+        pre: &dyn Buffer,
+        post: &dyn Buffer,
+        rows: u32,
+        hc: u32,
+        eps: f32,
+        magnitude: f32,
+    ) -> Result<()> {
+        let total = rows.checked_mul(hc).ok_or_else(|| {
+            be(format!(
+                "hyper_mix_indep: {rows} x {hc} exceeds hyper_mix.comp's u32 index"
+            ))
+        })?;
+        total.checked_mul(2).ok_or_else(|| {
+            be(format!(
+                "hyper_mix_indep: {rows} x 2 x {hc} exceeds hyper_mix.comp's u32 mix index"
+            ))
+        })?;
+        if total == 0 {
+            return Ok(());
+        }
+        let k = self.be.kernel(
+            "hyper_mix_indep",
+            crate::kernels::hyper_mix_indep_spv(),
+            5,
+            20,
+        );
+        let mut push = [0u8; 20];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&hc.to_ne_bytes());
+        push[8..12].copy_from_slice(&total.to_ne_bytes());
+        push[12..16].copy_from_slice(&eps.to_ne_bytes());
+        push[16..20].copy_from_slice(&magnitude.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(mixes),
+                Self::vkb(scale),
+                Self::vkb(base),
+                Self::vkb(pre),
+                Self::vkb(post),
+            ],
+            2,
+            &push,
+            total.div_ceil(64),
+        );
+        Ok(())
+    }
+
+    /// Elementwise gated hyper-connection stream collapse (`hyper_pre_gated.comp`,
+    /// `Op::HyperConnectPreGated`): `dst[t, i] = (1/hc) * Σ_h x[t, h, i] * sigmoid(gate[t, h, i])`.
+    pub fn hyper_pre_gated(
+        &self,
+        x: &dyn Buffer,
+        gate: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        hc: u32,
+        n_embd: u32,
+    ) -> Result<()> {
+        let total = rows.checked_mul(n_embd).ok_or_else(|| {
+            be(format!(
+                "hyper_pre_gated: {rows} x {n_embd} exceeds hyper_pre_gated.comp's u32 index"
+            ))
+        })?;
+        total.checked_mul(hc).ok_or_else(|| {
+            be(format!(
+                "hyper_pre_gated: {rows} x {hc} x {n_embd} exceeds hyper_pre_gated.comp's u32 index"
+            ))
+        })?;
+        if total == 0 {
+            return Ok(());
+        }
+        let inv_hc = 1.0f32 / hc as f32;
+        let k = self.be.kernel(
+            "hyper_pre_gated",
+            crate::kernels::hyper_pre_gated_spv(),
+            3,
+            16,
+        );
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&hc.to_ne_bytes());
+        push[4..8].copy_from_slice(&n_embd.to_ne_bytes());
+        push[8..12].copy_from_slice(&total.to_ne_bytes());
+        push[12..16].copy_from_slice(&inv_hc.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(x), Self::vkb(gate), Self::vkb(dst)],
+            1,
+            &push,
+            total.div_ceil(256),
+        );
+        Ok(())
+    }
+
+    /// Comb-free hyper-connection stream re-expansion (`hyper_post_indep.comp` / `-DGATED`):
+    /// `dst[t, d, i] = residual[t, d, i] + x[t, i] * w[t, d]`, where `w` is `post[t, d]`
+    /// (`gated = false`, `Op::HyperConnectPostIndep`) or `2 * sigmoid(post[t, d])`
+    /// (`gated = true`, `Op::HyperConnectPostGated`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn hyper_post_indep(
+        &self,
+        x: &dyn Buffer,
+        residual: &dyn Buffer,
+        post: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        hc: u32,
+        n_embd: u32,
+        gated: bool,
+    ) -> Result<()> {
+        let total = rows
+            .checked_mul(hc)
+            .and_then(|rh| rh.checked_mul(n_embd))
+            .ok_or_else(|| {
+                be(format!(
+                    "hyper_post_indep: {rows} x {hc} x {n_embd} exceeds hyper_post_indep.comp's \
+                     u32 element index"
+                ))
+            })?;
+        if total == 0 {
+            return Ok(());
+        }
+        let (name, spv) = if gated {
+            ("hyper_post_gated", crate::kernels::hyper_post_gated_spv())
+        } else {
+            ("hyper_post_indep", crate::kernels::hyper_post_indep_spv())
+        };
+        let k = self.be.kernel(name, spv, 4, 12);
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&hc.to_ne_bytes());
+        push[4..8].copy_from_slice(&n_embd.to_ne_bytes());
+        push[8..12].copy_from_slice(&total.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(x),
+                Self::vkb(residual),
+                Self::vkb(post),
+                Self::vkb(dst),
+            ],
+            1,
+            &push,
+            total.div_ceil(256),
+        );
+        Ok(())
+    }
 }

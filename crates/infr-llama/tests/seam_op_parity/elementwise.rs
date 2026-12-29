@@ -674,3 +674,133 @@ fn ssmax_parity() {
         assert!(err_ip < 1e-5, "Ssmax in-place diverges on Vulkan: {err_ip}");
     }
 }
+
+/// `Op::Silu`: CPU vs Vulkan across aligned (`n % 4 == 0`) and scalar-tail (`n % 4 != 0`) sizes,
+/// both out-of-place and in-place (`dst == x`).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn silu_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    for n in [1usize, 3, 4, 7, 255, 256, 515, 4096] {
+        let xi: Vec<f32> = synth(n, 71 + n).into_iter().map(|v| v * 4.0).collect();
+
+        // Out-of-place.
+        let mut g = Graph::new();
+        let x = g.input(f32d(n));
+        let dst = g.output(f32d(n));
+        g.push(Op::Silu {
+            x,
+            dst,
+            n: n as u32,
+        });
+        let c = run(&cpu, &g, &[(x, &xi)], &[], dst, n);
+        let v = run(&vk, &g, &[(x, &xi)], &[], dst, n);
+        let err = maxerr(&c, &v);
+        println!("Silu (n={n}) out-of-place max_err={err:e}");
+        assert!(err < 1e-5, "Silu(n={n}) out-of-place diverges: {err}");
+
+        // In-place (`dst == x`).
+        let mut gi = Graph::new();
+        let xi_t = gi.input(f32d(n));
+        let act = gi.internal(f32d(n));
+        let dsti = gi.output(f32d(n));
+        gi.push(Op::Copy {
+            src: xi_t,
+            src_off: 0,
+            dst: act,
+            dst_off: 0,
+            n: n as u32,
+        });
+        gi.push(Op::Silu {
+            x: act,
+            dst: act,
+            n: n as u32,
+        });
+        gi.push(Op::Copy {
+            src: act,
+            src_off: 0,
+            dst: dsti,
+            dst_off: 0,
+            n: n as u32,
+        });
+        let ci = run(&cpu, &gi, &[(xi_t, &xi)], &[], dsti, n);
+        let vi = run(&vk, &gi, &[(xi_t, &xi)], &[], dsti, n);
+        let erri = maxerr(&ci, &vi);
+        println!("Silu (n={n}) in-place max_err={erri:e}");
+        assert!(erri < 1e-5, "Silu(n={n}) in-place diverges: {erri}");
+    }
+}
+
+/// `Op::PleGate`: CPU vs Vulkan across all 8 combinations of `(copysign, hc_scale, valid)`, both
+/// `vec4`-aligned and unaligned `n_embd`, plus a zero-dot row that exercises the `copysign` vs
+/// `sgn(0) == 0` distinction.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn ple_gate_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    for (rows, hc, ne) in [(3usize, 4usize, 128usize), (2, 3, 259), (4, 1, 1024)] {
+        let mut ki = synth(rows * hc * ne, 83 + ne);
+        let qi = synth(rows * hc * ne, 97 + ne);
+        let vi = synth(rows * ne, 109 + ne);
+        // Zero out (row=0, hc=0) key so dot == 0.0 and `copysign` vs `sgn` is directly exercised.
+        ki[..ne].fill(0.0);
+        let hsi: Vec<f32> = synth(hc * ne, 127 + ne)
+            .into_iter()
+            .map(|v| v * 0.25)
+            .collect();
+        let vali: Vec<f32> = (0..rows)
+            .map(|r| if r % 2 == 0 { 1.0 } else { 0.0 })
+            .collect();
+
+        for copysign in [false, true] {
+            for use_hs in [false, true] {
+                for use_valid in [false, true] {
+                    let mut g = Graph::new();
+                    let key = g.input(f32d(rows * hc * ne));
+                    let query = g.input(f32d(rows * hc * ne));
+                    let value = g.input(f32d(rows * ne));
+                    let hc_scale = use_hs.then(|| g.weight(f32d(hc * ne)));
+                    let valid = use_valid.then(|| g.input(f32d(rows)));
+                    let dst = g.output(f32d(rows * hc * ne));
+                    g.push(Op::PleGate {
+                        key,
+                        query,
+                        value,
+                        hc_scale,
+                        valid,
+                        dst,
+                        rows: rows as u32,
+                        hc: hc as u32,
+                        n_embd: ne as u32,
+                        copysign,
+                    });
+                    let mut ins: Vec<(TensorId, &[f32])> =
+                        vec![(key, &ki), (query, &qi), (value, &vi)];
+                    if let Some(vt) = valid {
+                        ins.push((vt, &vali));
+                    }
+                    let mut ws: Vec<(TensorId, &[f32])> = Vec::new();
+                    if let Some(ht) = hc_scale {
+                        ws.push((ht, &hsi));
+                    }
+                    let c = run(&cpu, &g, &ins, &ws, dst, rows * hc * ne);
+                    let v = run(&vk, &g, &ins, &ws, dst, rows * hc * ne);
+                    let err = maxerr(&c, &v);
+                    println!(
+                        "PleGate ({rows}x{hc}x{ne} copysign={copysign} hs={use_hs} valid={use_valid}) max_err={err:e}"
+                    );
+                    assert!(
+                        err < 1e-5,
+                        "PleGate ({rows}x{hc}x{ne} copysign={copysign} hs={use_hs} valid={use_valid}) diverges: {err}"
+                    );
+                }
+            }
+        }
+    }
+}

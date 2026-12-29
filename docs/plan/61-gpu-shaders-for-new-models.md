@@ -2,11 +2,12 @@
 
 **Status:** in progress (2026-12-29): S1 (`SwigluClamp::PostAct`, `step35`
 Vulkan refusal lifted), S2 (`Op::DeltaNet { grouped_heads: true }`, `qwen3next`
-Vulkan refusal lifted), and S3 (`Op::Ssmax`, `mistral-large4` Vulkan refusal
-lifted) done; S4–S10 open. Executes **after** all CPU reference and CPU
-production implementations in [Plan 07](07-mistral-large4.md),
-[Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
-[Plan 52](52-hot-model-families.md),
+Vulkan refusal lifted), S3 (`Op::Ssmax`, `mistral-large4` Vulkan refusal
+lifted), and S5 (hyper-connections & elementwise gates; `hy_v4` refusal lift
+combines with S4's `Op::Mla { sinks }`) done; S4 and S6–S10 open. Executes
+**after** all CPU reference and CPU production implementations in
+[Plan 07](07-mistral-large4.md), [Plan 09](09-deepseek-v4-compressed.md),
+[Plan 33](33-qwen38-support.md), [Plan 52](52-hot-model-families.md),
 [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
 [Plan 58](58-frontier-and-emerging-models.md) are complete.
 
@@ -149,23 +150,32 @@ Covers `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`/`kimi-k31`, `glm5-next`,
   with multiple KV heads, sliding/full mixes, and non-trivial sinks; assert the
   fast kernel ran (`INFR_PROF_OPS=1`); decode-replay bit-identity.
 
-### S5 — Performant Hyper-Connections & Elementwise Gates (`qwen4exp`, `hy_v4`, `hy_v4_flash`, `deepseek41`)
+### S5 — Performant Hyper-Connections & Elementwise Gates (`qwen4exp`, `hy_v4`, `hy_v4_flash`, `deepseek41`) — done (Vulkan kernels & replay)
 
 - **Scope:** coalesced `vec4` + subgroup-reduction (`wave64.glsl`) kernels for:
-  - `Op::Silu`;
-  - `Op::PleGate { copysign }` — single-pass per-`(row, hc)` dot +
-    `sigmoid(copysign(sqrt(max(|dot|, 1e-6)), dot)) * value`;
-  - `Op::HyperConnectPreGated` and `Op::HyperConnectPostGated` (`qwen4exp`);
-  - `Op::HyperConnectMixIndep` and `Op::HyperConnectPostIndep` (`hy_v4` /
+  - `Op::Silu` (`silu.comp`);
+  - `Op::PleGate { copysign, hc_scale, valid }` (`ple_gate.comp`) — single-pass
+    per-`(row, hc)` dot +
+    `sigmoid(copysign(sqrt(max(|dot|, 1e-6)), dot)) * value` with optional
+    `hc_scale` and `valid` mask;
+  - `Op::HyperConnectPreGated` (`hyper_pre_gated.comp`) and
+    `Op::HyperConnectPostGated` (`hyper_post_indep.comp -DGATED`) (`qwen4exp`);
+  - `Op::HyperConnectMixIndep` (`hyper_mix.comp -DINDEP`) and
+    `Op::HyperConnectPostIndep` (`hyper_post_indep.comp`) (`hy_v4` /
     `hy_v4_flash`).
-- **Performance & invariants:** all kernels wired for decode replay
-  (`-DUSE_PARAMS` / static arena offsets, zero host readbacks).
-- **Refusal lift:** lift the `hy_v4` Vulkan refusal
-  ([Plan 57](57-tencent-hunyuan-and-hy4-flash.md) S3) and unblock
-  [Plan 33](33-qwen38-support.md) Q5/Q6.
-- **Verification:** `seam_op_parity` on all new ops, decode-replay bit-identity,
-  and synthetic Vulkan-vs-CPU parity for `hy_v4` and `qwen4exp` (up to the QSA
-  boundary).
+- **Performance & invariants:** all 6 ops wired for decode replay
+  (`eligibility.rs`, static arena offsets, zero host readbacks) and 2-D
+  `dispatch_wide` grids, with `precision_table/table.rs` and
+  `precision_tokens/*.snap` in sync.
+- **Refusal lift:** `hy_v4` also requires S4's `Op::Mla { sinks: Some(_) }`, so
+  the `hy_v4` Vulkan refusal lifts once S4 and S5 are both on `main`; `qwen4exp`
+  remains gated until S6 lands QSA.
+- **Verification:** `seam_op_parity` (`silu_parity`, `ple_gate_parity`,
+  `hyper_connect_pre_gated_parity`, `hyper_connect_post_gated_parity`,
+  `hyper_connect_indep_parity`), `elementwise_ops_split_wide_grids`,
+  `hyper_connect_and_gates_replay_bit_identically_to_static`, and
+  `INFR_PROF_OPS=1` dispatch verification (`silu`, `ple_gate`,
+  `hyper_pre_gated`, `hyper_post_gated`, `hyper_mix_indep`, `hyper_post_indep`).
 
 ### S6 — Block-Sparse `Op::TopkMask { block_ratio > 1, pos }` & `Op::LightningIndexerCand`
 

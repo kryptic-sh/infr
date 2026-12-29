@@ -389,12 +389,22 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the sublayer-wrapping `hyper_mix.comp` build (`-DGATES`) — `pre`, `post` and the
     // Sinkhorn-normalised `comb`. Used by the recorder's `hyper_mix`.
     profiled("hyper_mix_gates"),
+    // SPIR-V for comb-free independent hyper-connection coefficients (`hyper_mix.comp -DINDEP`,
+    // `Op::HyperConnectMixIndep`). Used by the recorder's `hyper_mix_indep`.
+    profiled("hyper_mix_indep"),
     // SPIR-V for the hyper-connection stream collapse (`hyper_pre.comp`, `Op::HyperConnectPre`).
     // Used by the recorder's `hyper_pre`.
     profiled("hyper_pre"),
+    // SPIR-V for elementwise gated hyper-connection stream collapse (`hyper_pre_gated.comp`,
+    // `Op::HyperConnectPreGated`). Used by the recorder's `hyper_pre_gated`.
+    profiled("hyper_pre_gated"),
     // SPIR-V for the hyper-connection stream re-expansion (`hyper_post.comp`,
     // `Op::HyperConnectPost`). Used by the recorder's `hyper_post`.
     profiled("hyper_post"),
+    // SPIR-V for comb-free hyper-connection stream re-expansion (`hyper_post_indep.comp`,
+    // `Op::HyperConnectPostIndep`, and `-DGATED` for `Op::HyperConnectPostGated`).
+    profiled("hyper_post_indep"),
+    profiled("hyper_post_gated"),
     // SPIR-V for the DeepSeek V4 compressor source gather (`gather_rows.comp`, `Op::GatherRows`).
     // Used by the recorder's `gather_rows`.
     profiled("gather_rows"),
@@ -449,6 +459,10 @@ const ACCESSORS: &[Accessor] = &[
     profiled("scale"),
     // SPIR-V for elementwise softcap `y = cap·tanh(x/cap)` (gemma logit softcap).
     profiled("softcap"),
+    // SPIR-V for elementwise SiLU `y = x / (1 + exp(-x))` (`silu.comp`, `Op::Silu`).
+    profiled("silu"),
+    // SPIR-V for per-layer n-gram hash embedding gate (`ple_gate.comp`, `Op::PleGate`).
+    profiled("ple_gate"),
     // PAGED expert-grid variants — the batched-MoE mmq GEMM reading a GpuPager
     // arena through the word-base LUT (Scout's batched paged prefill; see the shaders' PAGED doc).
     profiled("native_gemm_mmq_q2_k_xpg"),

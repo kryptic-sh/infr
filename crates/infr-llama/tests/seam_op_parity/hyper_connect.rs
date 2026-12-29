@@ -1077,3 +1077,270 @@ fn hyper_connect_refuses_hc_above_the_bound() {
         );
     }
 }
+
+/// `Op::HyperConnectPreGated`: CPU vs f64 reference and Vulkan vs CPU across aligned (`ne % 4 == 0`)
+/// and scalar-tail (`ne % 4 != 0`) embedding widths and multiple `hc` counts.
+#[test]
+fn hyper_connect_pre_gated_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let vk = gpu();
+    for (rows, hc, ne) in [
+        (1usize, 4usize, 128usize),
+        (3, 4, 259),
+        (4, 1, 64),
+        (2, 3, 19),
+    ] {
+        let xi = synth(rows * hc * ne, 211 + ne);
+        let gi: Vec<f32> = synth(rows * hc * ne, 223 + ne)
+            .into_iter()
+            .map(|v| v * 3.0)
+            .collect();
+        let mut g = Graph::new();
+        let x = g.input(f32d(rows * hc * ne));
+        let gate = g.input(f32d(rows * hc * ne));
+        let dst = g.output(f32d(rows * ne));
+        g.push(Op::HyperConnectPreGated {
+            x,
+            gate,
+            dst,
+            rows: rows as u32,
+            hc: hc as u32,
+            n_embd: ne as u32,
+        });
+        let mut ref_out = vec![0.0f32; rows * ne];
+        for t in 0..rows {
+            for i in 0..ne {
+                let mut acc = 0.0f64;
+                for h in 0..hc {
+                    let off = (t * hc + h) * ne + i;
+                    let sig = 1.0f64 / (1.0 + (-(gi[off] as f64)).exp());
+                    acc += xi[off] as f64 * sig;
+                }
+                ref_out[t * ne + i] = (acc / hc as f64) as f32;
+            }
+        }
+        let c = run(&cpu, &g, &[(x, &xi), (gate, &gi)], &[], dst, rows * ne);
+        let ec = maxerr(&c, &ref_out);
+        println!("HyperConnectPreGated ({rows}x{hc}x{ne}): cpu vs ref max_err={ec:e}");
+        assert!(ec < 1e-5, "CPU HyperConnectPreGated diverges: {ec:e}");
+        if let Some(ref vk) = vk {
+            let v = run(vk, &g, &[(x, &xi), (gate, &gi)], &[], dst, rows * ne);
+            let ev = maxerr(&v, &c);
+            println!("HyperConnectPreGated ({rows}x{hc}x{ne}): vulkan vs cpu max_err={ev:e}");
+            assert!(ev < 1e-5, "Vulkan HyperConnectPreGated diverges: {ev:e}");
+        }
+    }
+}
+
+/// `Op::HyperConnectPostGated`: CPU vs f64 reference and Vulkan vs CPU across aligned and
+/// scalar-tail embedding widths, including in-place `dst == residual`.
+#[test]
+fn hyper_connect_post_gated_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let vk = gpu();
+    for (rows, hc, ne) in [
+        (1usize, 4usize, 128usize),
+        (3, 4, 259),
+        (4, 1, 64),
+        (2, 3, 19),
+    ] {
+        let xi = synth(rows * ne, 227 + ne);
+        let ri = synth(rows * hc * ne, 229 + ne);
+        let ii: Vec<f32> = synth(rows * hc, 233 + ne)
+            .into_iter()
+            .map(|v| v * 3.0)
+            .collect();
+        let mut g = Graph::new();
+        let x = g.input(f32d(rows * ne));
+        let res = g.input(f32d(rows * hc * ne));
+        let inj = g.input(f32d(rows * hc));
+        let dst = g.output(f32d(rows * hc * ne));
+        g.push(Op::HyperConnectPostGated {
+            x,
+            residual: res,
+            inject: inj,
+            dst,
+            rows: rows as u32,
+            hc: hc as u32,
+            n_embd: ne as u32,
+        });
+        let mut ref_out = vec![0.0f32; rows * hc * ne];
+        for t in 0..rows {
+            for d in 0..hc {
+                let w = 2.0f64 / (1.0 + (-(ii[t * hc + d] as f64)).exp());
+                for i in 0..ne {
+                    let off = (t * hc + d) * ne + i;
+                    ref_out[off] = (ri[off] as f64 + xi[t * ne + i] as f64 * w) as f32;
+                }
+            }
+        }
+        let c = run(
+            &cpu,
+            &g,
+            &[(x, &xi), (res, &ri), (inj, &ii)],
+            &[],
+            dst,
+            rows * hc * ne,
+        );
+        let ec = maxerr(&c, &ref_out);
+        println!("HyperConnectPostGated ({rows}x{hc}x{ne}): cpu vs ref max_err={ec:e}");
+        assert!(ec < 1e-5, "CPU HyperConnectPostGated diverges: {ec:e}");
+        if let Some(ref vk) = vk {
+            let v = run(
+                vk,
+                &g,
+                &[(x, &xi), (res, &ri), (inj, &ii)],
+                &[],
+                dst,
+                rows * hc * ne,
+            );
+            let ev = maxerr(&v, &c);
+            println!("HyperConnectPostGated ({rows}x{hc}x{ne}): vulkan vs cpu max_err={ev:e}");
+            assert!(ev < 1e-5, "Vulkan HyperConnectPostGated diverges: {ev:e}");
+        }
+    }
+}
+
+/// `Op::HyperConnectMixIndep` and `Op::HyperConnectPostIndep`: CPU vs f64 reference and Vulkan vs
+/// CPU across `hc = 1, 2, 4` and aligned/unaligned `n_embd`.
+#[test]
+fn hyper_connect_indep_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let vk = gpu();
+    for (rows, hc, ne, eps, magnitude) in [
+        (1usize, 4usize, 128usize, 1e-6f32, 2.0f32),
+        (5, 4, 259, 1e-5, 1.5),
+        (3, 1, 64, 0.0, 2.0),
+        (4, 2, 19, 1e-6, 4.0),
+    ] {
+        let mxi = synth(rows * 2 * hc, 239 + ne);
+        let sci = [0.75f32, -1.25];
+        let bsi = synth(2 * hc, 241 + hc);
+        let xi = synth(rows * ne, 251 + ne);
+        let ri = synth(rows * hc * ne, 257 + ne);
+
+        // MixIndep
+        let mut gm = Graph::new();
+        let mixes = gm.input(f32d(rows * 2 * hc));
+        let scale = gm.weight(f32d(2));
+        let base = gm.weight(f32d(2 * hc));
+        let pre = gm.output(f32d(rows * hc));
+        let post = gm.output(f32d(rows * hc));
+        gm.push(Op::HyperConnectMixIndep {
+            mixes,
+            scale,
+            base,
+            pre,
+            post,
+            rows: rows as u32,
+            hc: hc as u32,
+            eps,
+            magnitude,
+        });
+
+        let run_mix = |be: &dyn Backend| -> (Vec<f32>, Vec<f32>) {
+            let plan = be.compile(&gm).expect("compile HyperConnectMixIndep");
+            let up = |v: &[f32], u: BufferUsage| {
+                let b = be.alloc(v.len() * 4, u).unwrap();
+                be.upload(b.as_ref(), bytemuck::cast_slice(v)).unwrap();
+                b
+            };
+            let mb = up(&mxi, BufferUsage::Activations);
+            let sb = up(&sci, BufferUsage::Weights);
+            let bb = up(&bsi, BufferUsage::Weights);
+            let pb = be.alloc(rows * hc * 4, BufferUsage::Readback).unwrap();
+            let ob = be.alloc(rows * hc * 4, BufferUsage::Readback).unwrap();
+            let mut bd = Bindings::new();
+            bd.bind(mixes, mb.as_ref())
+                .bind(scale, sb.as_ref())
+                .bind(base, bb.as_ref())
+                .bind(pre, pb.as_ref())
+                .bind(post, ob.as_ref());
+            be.execute(plan.as_ref(), &bd)
+                .expect("execute HyperConnectMixIndep");
+            let dl = |buf: &dyn infr_core::backend::Buffer, n: usize| {
+                let mut raw = vec![0u8; n * 4];
+                be.download(buf, &mut raw).unwrap();
+                bytemuck::cast_slice::<u8, f32>(&raw).to_vec()
+            };
+            (dl(pb.as_ref(), rows * hc), dl(ob.as_ref(), rows * hc))
+        };
+
+        let mut ref_pre = vec![0.0f32; rows * hc];
+        let mut ref_post = vec![0.0f32; rows * hc];
+        for t in 0..rows {
+            for h in 0..hc {
+                let zp = mxi[t * 2 * hc + h] as f64 * sci[0] as f64 + bsi[h] as f64;
+                ref_pre[t * hc + h] = (1.0 / (1.0 + (-zp).exp()) + eps as f64) as f32;
+                let zo = mxi[t * 2 * hc + hc + h] as f64 * sci[1] as f64 + bsi[hc + h] as f64;
+                ref_post[t * hc + h] =
+                    (1.0 / (1.0 + (-zo).exp()) * magnitude as f64 + eps as f64) as f32;
+            }
+        }
+        let (c_pre, c_post) = run_mix(&cpu);
+        assert!(maxerr(&c_pre, &ref_pre) < 1e-5);
+        assert!(maxerr(&c_post, &ref_post) < 1e-5);
+        if let Some(ref vk) = vk {
+            let (v_pre, v_post) = run_mix(vk);
+            let ep = maxerr(&v_pre, &c_pre);
+            let eo = maxerr(&v_post, &c_post);
+            println!("HyperConnectMixIndep ({rows}x{hc}): vulkan vs cpu pre={ep:e} post={eo:e}");
+            assert!(
+                ep < 1e-5,
+                "Vulkan HyperConnectMixIndep pre diverges: {ep:e}"
+            );
+            assert!(
+                eo < 1e-5,
+                "Vulkan HyperConnectMixIndep post diverges: {eo:e}"
+            );
+        }
+
+        // PostIndep (chained with `c_post` from MixIndep).
+        let mut gp = Graph::new();
+        let x = gp.input(f32d(rows * ne));
+        let res = gp.input(f32d(rows * hc * ne));
+        let post_in = gp.input(f32d(rows * hc));
+        let dst = gp.output(f32d(rows * hc * ne));
+        gp.push(Op::HyperConnectPostIndep {
+            x,
+            residual: res,
+            post: post_in,
+            dst,
+            rows: rows as u32,
+            hc: hc as u32,
+            n_embd: ne as u32,
+        });
+        let mut ref_out = vec![0.0f32; rows * hc * ne];
+        for t in 0..rows {
+            for d in 0..hc {
+                let g = c_post[t * hc + d] as f64;
+                for i in 0..ne {
+                    let off = (t * hc + d) * ne + i;
+                    ref_out[off] = (ri[off] as f64 + xi[t * ne + i] as f64 * g) as f32;
+                }
+            }
+        }
+        let c = run(
+            &cpu,
+            &gp,
+            &[(x, &xi), (res, &ri), (post_in, &c_post)],
+            &[],
+            dst,
+            rows * hc * ne,
+        );
+        assert!(maxerr(&c, &ref_out) < 1e-5);
+        if let Some(ref vk) = vk {
+            let v = run(
+                vk,
+                &gp,
+                &[(x, &xi), (res, &ri), (post_in, &c_post)],
+                &[],
+                dst,
+                rows * hc * ne,
+            );
+            let ev = maxerr(&v, &c);
+            println!("HyperConnectPostIndep ({rows}x{hc}x{ne}): vulkan vs cpu max_err={ev:e}");
+            assert!(ev < 1e-5, "Vulkan HyperConnectPostIndep diverges: {ev:e}");
+        }
+    }
+}

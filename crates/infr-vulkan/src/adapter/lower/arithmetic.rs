@@ -179,3 +179,14 @@ pub(in crate::adapter) fn softcap(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     rec.softcap(r(*x)?, r(*dst)?, *cap, *n as usize);
     Ok(())
 }
+
+/// Elementwise SiLU activation `y = x / (1 + exp(-x))` (in-place safe).
+pub(in crate::adapter) fn silu(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx { rec, .. } = cx;
+    let Op::Silu { x, dst, n } = op else {
+        unreachable!("`lower_op` sends only `Op::Silu` here");
+    };
+    rec.silu(r(*x)?, r(*dst)?, *n);
+    Ok(())
+}

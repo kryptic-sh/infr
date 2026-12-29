@@ -92,7 +92,9 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("hist_log", C5a),
     ("hyper_mix", C5a),
     ("hyper_post", C5a),
+    ("hyper_post_indep", C5a),
     ("hyper_pre", C5a),
+    ("hyper_pre_gated", C5a),
     ("id_log", C5a),
     ("indexer_kv_write", C2),
     ("layernorm", C2),
@@ -173,6 +175,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("native_mmv_q2_warp_mrow", C2),
     ("params_advance", C5a),
     ("penalties", C5a),
+    ("ple_gate", C2),
     // C2: `subgroupMax` under `-DQ8_CACHE`; `SHADER_CLASSES` keys on the `.comp` file, so the
     // class covers every build variant.
     ("qk_norm_rope", C2),
@@ -191,6 +194,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("rope_gain", C5a),
     ("sample_topk", C5b),
     ("scale", C5a),
+    ("silu", C5a),
     ("silu_mul", C3),
     ("silu_mul_fused", C3),
     ("softcap", C5a),

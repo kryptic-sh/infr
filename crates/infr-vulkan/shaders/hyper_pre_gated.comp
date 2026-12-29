@@ -1,0 +1,61 @@
+#version 460
+// Elementwise gated hyper-connection stream collapse (`Op::HyperConnectPreGated`, qwen4exp):
+//
+//   dst[t, i] = (1 / hc) * sum_{h=0..hc-1} x[t, h, i] * sigmoid(gate[t, h, i])
+//
+// Four elements per thread (256 elements per workgroup), coalesced vec4 fast path when
+// `n_embd % 4 == 0` with a scalar tail fallback for arbitrary `n_embd`.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint  hc;
+    uint  n_embd;
+    uint  total;  // rows * n_embd
+    float inv_hc; // 1.0 / float(hc)
+} pc;
+
+layout(binding = 0) readonly buffer XB { float x[]; };
+layout(binding = 1) readonly buffer GB { float gate[]; };
+layout(binding = 2) writeonly buffer DB { float dst[]; };
+
+void main() {
+    // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
+    // `maxComputeWorkGroupCount[0]`; equal to `gl_GlobalInvocationID.x` when unsplit.
+    uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
+        + gl_LocalInvocationID.x;
+    uint base = idx * 4u;
+    if (base >= pc.total) {
+        return;
+    }
+
+    if ((pc.n_embd & 3u) == 0u && base + 3u < pc.total) {
+        uint t = base / pc.n_embd;
+        uint e = base - t * pc.n_embd;
+        vec4 acc = vec4(0.0);
+        for (uint h = 0u; h < pc.hc; ++h) {
+            uint off = (t * pc.hc + h) * pc.n_embd + e;
+            vec4 vx = vec4(x[off], x[off + 1u], x[off + 2u], x[off + 3u]);
+            vec4 vg = vec4(gate[off], gate[off + 1u], gate[off + 2u], gate[off + 3u]);
+            vec4 sig = vec4(1.0) / (vec4(1.0) + exp(-vg));
+            acc += vx * sig;
+        }
+        acc *= pc.inv_hc;
+        dst[base]      = acc.x;
+        dst[base + 1u] = acc.y;
+        dst[base + 2u] = acc.z;
+        dst[base + 3u] = acc.w;
+    } else {
+        for (uint k = 0u; k < 4u && base + k < pc.total; ++k) {
+            uint i = base + k;
+            uint t = i / pc.n_embd;
+            uint e = i - t * pc.n_embd;
+            float acc = 0.0;
+            for (uint h = 0u; h < pc.hc; ++h) {
+                uint off = (t * pc.hc + h) * pc.n_embd + e;
+                float sig = 1.0 / (1.0 + exp(-gate[off]));
+                acc += x[off] * sig;
+            }
+            dst[i] = acc * pc.inv_hc;
+        }
+    }
+}

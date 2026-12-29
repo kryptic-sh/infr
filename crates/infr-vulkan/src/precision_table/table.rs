@@ -140,6 +140,18 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
+        stems: &[Stem::Exact("silu"), Stem::Exact("ple_gate")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: elementwise SiLU and per-layer n-gram hash embedding gate (docs/backlog/per-kernel-elementwise-cases.md)",
+        ),
+    },
+    Row {
         stems: &[
             Stem::Exact("attn_combine_live_q8"),
             Stem::Exact("attn_combine_q8"),

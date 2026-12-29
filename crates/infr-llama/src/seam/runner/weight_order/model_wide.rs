@@ -26,7 +26,7 @@ pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
     } else {
         up.wload(&["token_embd.weight"])?;
     }
-    if up.cx.c.deepseek4 || up.cx.c.hy_v4 {
+    if (up.cx.c.deepseek4 && !up.cx.c.deepseek41) || up.cx.c.hy_v4 {
         up.wload(&["output_hc_fn.weight"])?;
         up.wload(&["output_hc_base.weight"])?;
         up.wload(&["output_hc_scale.weight"])?;
@@ -53,7 +53,8 @@ pub(super) fn declare_head(
     // sublayer to wrap, so its `mixes` IS the `pre` chunk and
     // `Op::HyperConnectMix { gates: None }` reads it at the same `scale[0]`/`base[0..hc]`
     // indices.
-    let hc_head = (d.cx.c.deepseek4 || d.cx.c.hy_v4).then(|| declare_hc_triple(d));
+    let hc_head =
+        ((d.cx.c.deepseek4 && !d.cx.c.deepseek41) || d.cx.c.hy_v4).then(|| declare_hc_triple(d));
     (w_out_norm, w_lm, hc_head, q4_hc_head)
 }
 

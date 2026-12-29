@@ -338,6 +338,7 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             rows: _,
             hc: _,
             n_embd: _,
+            copysign: _,
         } => vec![key, query, value, dst],
         Op::CompressPool {
             values,
@@ -361,6 +362,34 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             pos: _,
             block_ratio: _,
         } => vec![q, k_cache, weights, dst],
+        Op::LightningIndexerCand {
+            q,
+            k_cache,
+            weights,
+            dst,
+            cand_src,
+            cand_dst,
+            rows: _,
+            kv_len: _,
+            n_head: _,
+            head_dim: _,
+            top_k: _,
+            cand_block_size: _,
+            cand_top_k: _,
+            scale: _,
+            pos: _,
+            block_ratio: _,
+        } => {
+            let mut ids = vec![q, k_cache, weights];
+            if let Some(src) = cand_src {
+                ids.push(src);
+            }
+            ids.push(dst);
+            if let Some(cdst) = cand_dst {
+                ids.push(cdst);
+            }
+            ids
+        }
         Op::GatedAct {
             gate,
             up,
@@ -891,6 +920,7 @@ fn every_op() -> Vec<Op> {
             rows: 0,
             hc: 0,
             n_embd: 0,
+            copysign: false,
         },
         Op::CompressPool {
             values: t(),
@@ -910,6 +940,24 @@ fn every_op() -> Vec<Op> {
             n_head: 0,
             head_dim: 0,
             top_k: 0,
+            scale: 0.0,
+            pos: 0,
+            block_ratio: 0,
+        },
+        Op::LightningIndexerCand {
+            q: t(),
+            k_cache: t(),
+            weights: t(),
+            dst: t(),
+            cand_src: Some(t()),
+            cand_dst: Some(t()),
+            rows: 0,
+            kv_len: 0,
+            n_head: 0,
+            head_dim: 0,
+            top_k: 0,
+            cand_block_size: 0,
+            cand_top_k: 0,
             scale: 0.0,
             pos: 0,
             block_ratio: 0,

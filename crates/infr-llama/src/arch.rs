@@ -159,6 +159,12 @@ pub const DEEPSEEK32: &str = "deepseek32";
 /// sliding-window one on CPU and Vulkan, the compressed ones (ratio 4, CSA with the lightning
 /// indexer; ratio 128, HCA) on the CPU backend only. See docs/models/deepseek-v4.md § "Status".
 pub const DEEPSEEK4: &str = "deepseek4";
+/// DeepSeek V4.1 / V4.1-Flash (`deepseek41`): single-pass mHC (collapsing the final widened
+/// residual with the last FFN pre-mix, no `output_hc_*` head), shared KV and lightning-indexer
+/// source layers across compressed tiers (`compress_ratios` in `{0, 1, 2}`), optional
+/// two-stage candidate-block indexer selection, and optional Engram PLE n-gram hash modules.
+/// Runs on the CPU backend only (`llama.cpp/src/models/deepseek41.cpp`).
+pub const DEEPSEEK41: &str = "deepseek41";
 /// Microsoft's official BitNet-b1.58 GGUFs (`microsoft/bitnet-b1.58-2B-4T-gguf`) declare
 /// `general.architecture = "bitnet-b1.58"` and prefix EVERY metadata key with it
 /// (`bitnet-b1.58.block_count`, …). [`BITNET`]'s llama+SubLN skeleton with a gated squared ReLU
@@ -250,9 +256,11 @@ pub fn is_bitnet(arch: &str) -> bool {
 pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
     Some(match arch {
         LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
-        | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP | SMOLLM3
-        | ERNIE4_5 | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS | HUNYUAN_DENSE
-        | HUNYUAN_MOE | HY_V3 | HY_V4 | MIMO2 | STEP35 | GLM_DSA => Activation::Silu,
+        | DEEPSEEK32 | DEEPSEEK4 | DEEPSEEK41 | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP
+        | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS
+        | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | MIMO2 | STEP35 | GLM_DSA => {
+            Activation::Silu
+        }
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS => Activation::SwigluOai,
         BITNET_B158 => Activation::ReluSquared,
@@ -393,6 +401,7 @@ pub const ALL: &[&str] = &[
     MISTRAL4,
     DEEPSEEK32,
     DEEPSEEK4,
+    DEEPSEEK41,
     QWEN35,
     QWEN35_MOE,
     QWEN3NEXT,

@@ -7,7 +7,7 @@ use super::super::{
 use super::replay::{Replay, bind_step_input};
 use super::{DecodeCx, DecodeState};
 use crate::seam::routing::RouteTap;
-use crate::seam::{e2b_ipl_rows, qwen4_ple_rows};
+use crate::seam::{dsv41_engram_rows, e2b_ipl_rows, qwen4_ple_rows};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Bindings, Buffer, BufferUsage};
 
@@ -64,6 +64,7 @@ pub(super) fn run_step(
         pos_buf,
         ipl_buf,
         q4_ple_buf,
+        dsv41_engram_buf,
         host_logits,
         ..
     } = bufs;
@@ -109,6 +110,13 @@ pub(super) fn run_step(
     if let (Some(ple), Some(meta), Some(ple_buf)) = (&c.qwen4_ple, build.q4_ple, q4_ple_buf) {
         let row = qwen4_ple_rows(g, ple, meta, &st.cur, pos..pos + 1)?;
         be.upload(ple_buf.as_ref(), bytemuck::cast_slice(&row))
+            .map_err(|e| anyhow!("{e}"))?;
+    }
+    if let (Some(engram), Some(meta), Some(eng_buf)) =
+        (&c.dsv41_engram, build.dsv41_engram, dsv41_engram_buf)
+    {
+        let row = dsv41_engram_rows(g, engram, meta, &st.cur, pos..pos + 1)?;
+        be.upload(eng_buf.as_ref(), bytemuck::cast_slice(&row))
             .map_err(|e| anyhow!("{e}"))?;
     }
 
@@ -197,6 +205,9 @@ pub(super) fn run_step(
         }
         if let (Some(pid), Some(pb)) = (h.q4_ple_in, q4_ple_buf) {
             b.bind(pid, pb.as_ref());
+        }
+        if let (Some(eid), Some(eb)) = (h.dsv41_engram_in, dsv41_engram_buf) {
+            b.bind(eid, eb.as_ref());
         }
         if let Some(bufs) = &dec_route {
             bufs.bind(&mut b, &h.route);

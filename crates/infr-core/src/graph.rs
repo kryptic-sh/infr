@@ -223,7 +223,9 @@ impl Graph {
                     // of its BOUND buffer at the op's own dtype, never through the interpreter's
                     // f32 working store. `Skip` is what keeps the store from mirroring (and, for
                     // an f32-declared cache, writing back) a buffer no op here ever wrote.
-                    Op::Mla { k_cache, .. } | Op::LightningIndexer { k_cache, .. } => {
+                    Op::Mla { k_cache, .. }
+                    | Op::LightningIndexer { k_cache, .. }
+                    | Op::LightningIndexerCand { k_cache, .. } => {
                         set.insert(*k_cache);
                     }
                     _ => {}

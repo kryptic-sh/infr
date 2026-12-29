@@ -24,11 +24,16 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "output_norm.weight" => return Some(vec![ne]),
         // V4 / Hy4 hyper-connection head, collapsing the `hc_mult` residual streams before
         // `output_norm`.
-        "output_hc_fn.weight" if c.deepseek4 || c.hy_v4 => {
-            return Some(vec![c.hc_mult * ne, c.hc_mult]);
+        "output_hc_fn.weight" | "output_hc_base.weight" | "output_hc_scale.weight"
+            if (c.deepseek4 && !c.deepseek41) || c.hy_v4 =>
+        {
+            let elems = match name {
+                "output_hc_fn.weight" => vec![c.hc_mult * ne, c.hc_mult],
+                "output_hc_base.weight" => vec![c.hc_mult],
+                _ => vec![1],
+            };
+            return Some(elems);
         }
-        "output_hc_base.weight" if c.deepseek4 || c.hy_v4 => return Some(vec![c.hc_mult]),
-        "output_hc_scale.weight" if c.deepseek4 || c.hy_v4 => return Some(vec![1]),
         // qwen4exp hyper-connection output head (no `output_norm.weight`).
         "output_hc_norm.weight" if c.qwen4exp => return Some(vec![ne, c.hc_mult]),
         "output_hc_down.weight" if c.qwen4exp => return Some(vec![c.hc_mult * ne, c.hc_low_rank]),
@@ -37,6 +42,10 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "per_layer_token_embd.weight" if c.qwen4_ple.is_some() => {
             let ple = c.qwen4_ple.as_ref()?;
             return Some(vec![ple.head_dim, ple.min_rows()]);
+        }
+        "per_layer_token_embd.weight" if c.dsv41_engram.is_some() => {
+            let engram = c.dsv41_engram.as_ref()?;
+            return Some(vec![engram.head_dim, engram.min_rows()]);
         }
         "per_layer_token_embd.scale" if c.qwen4_ple.is_some() => return Some(vec![1]),
         // gemma4 E2B / E4B top-level per-layer embedding tensors.
@@ -247,6 +256,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "indexer.attn_q_b.weight" if mla && c.has_full_indexer(l) => {
             vec![c.q_lora_rank, c.indexer_n_head * c.indexer_head_size]
         }
+        _ if c.deepseek41 => return dsv41_weight_shape(c, l, role),
         _ if c.deepseek4 => return dsv4_weight_shape(c, l, role),
         _ => return None,
     };
@@ -288,6 +298,53 @@ fn qwen35_mtp_weight_shape(c: &Config, role: &str) -> Option<Vec<usize>> {
         "ffn_gate_inp_shexp.weight" if c.moe.is_some() => vec![ne],
         "ffn_gate_shexp.weight" | "ffn_up_shexp.weight" if c.moe.is_some() => vec![ne, c.shexp_ff],
         "ffn_down_shexp.weight" if c.moe.is_some() => vec![c.shexp_ff, ne],
+        _ => return None,
+    };
+    Some(shape)
+}
+
+/// The DeepSeek V4.1 mixer, shared compressor/indexer, Engram PLE, and hyper-connection
+/// tensors of layer `l`.
+fn dsv41_weight_shape(c: &Config, l: usize, role: &str) -> Option<Vec<usize>> {
+    let (ne, hd, nh) = (c.n_embd, c.head_dim, c.n_head);
+    let hc_mix = (2 + c.hc_mult) * c.hc_mult;
+    let ratio = c.layer_compress_ratio(l);
+    let (ixh, ixd) = (c.indexer_n_head, c.indexer_head_size);
+    let is_kv_src = c.dsv41_kv_src.get(l).copied().flatten() == Some(l);
+    let is_topk_src = c.dsv41_topk_src.get(l).copied().flatten() == Some(l);
+    let has_engram = c
+        .dsv41_engram
+        .as_ref()
+        .and_then(|e| e.engram_index(l))
+        .is_some();
+    let shape = match role {
+        "attn_sinks.weight" => vec![nh],
+        "attn_q_a.weight" => vec![ne, c.q_lora_rank],
+        "attn_q_a_norm.weight" => vec![c.q_lora_rank],
+        "attn_q_b.weight" => vec![c.q_lora_rank, nh * hd],
+        "attn_kv.weight" => vec![ne, hd],
+        "attn_kv_a_norm.weight" => vec![hd],
+        "attn_output_a.weight" => {
+            let rows = (nh * hd).checked_div(c.o_group_count)?;
+            vec![rows, c.o_lora_rank * c.o_group_count]
+        }
+        "attn_output_b.weight" => vec![c.o_group_count * c.o_lora_rank, ne],
+        "hc_attn_fn.weight" | "hc_ffn_fn.weight" => vec![c.hc_mult * ne, hc_mix],
+        "hc_attn_base.weight" | "hc_ffn_base.weight" => vec![hc_mix],
+        "hc_attn_scale.weight" | "hc_ffn_scale.weight" => vec![3],
+        "attn_compressor_kv.weight" if is_kv_src => vec![ne, hd],
+        "attn_compressor_norm.weight" if is_kv_src => vec![hd],
+        "attn_compressor_gate.weight" if is_kv_src && ratio > 1 => vec![ne, hd],
+        "indexer.attn_k.weight" if is_kv_src => vec![hd, ixd],
+        "indexer.k_norm.weight" if is_kv_src => vec![ixd],
+        "indexer.attn_q_b.weight" if is_topk_src => vec![c.q_lora_rank, ixh * ixd],
+        "indexer.proj.weight" if is_topk_src => vec![ne, ixh],
+        "engram_kv.weight" if has_engram => {
+            let engram = c.dsv41_engram.as_ref()?;
+            vec![engram.row_width(), ne * (c.hc_mult + 1)]
+        }
+        "engram_gate.weight" if has_engram => vec![ne, c.hc_mult],
+        "exp_probs_b_vl.bias" if c.is_moe_layer(l) => vec![c.moe?.n_expert],
         _ => return None,
     };
     Some(shape)
@@ -362,7 +419,11 @@ pub fn check_weight_shape(c: &Config, name: &str, shape: &[usize]) -> AResult<()
         let keep = s.iter().rposition(|&d| d != 1).map_or(0, |i| i + 1);
         s[..keep].to_vec()
     };
-    if let Some(ple) = c.qwen4_ple.as_ref()
+    if let Some((ple_hd, ple_min_rows)) = c
+        .qwen4_ple
+        .as_ref()
+        .map(|p| (p.head_dim, p.min_rows()))
+        .or_else(|| c.dsv41_engram.as_ref().map(|e| (e.head_dim, e.min_rows())))
         && name == "per_layer_token_embd.weight"
     {
         let trimmed = trim(shape);
@@ -371,12 +432,10 @@ pub fn check_weight_shape(c: &Config, name: &str, shape: &[usize]) -> AResult<()
                 "weight {name} has shape {shape:?}, but this model's metadata implies {want:?}"
             ));
         };
-        if width != ple.head_dim || rows < ple.min_rows() {
+        if width != ple_hd || rows < ple_min_rows {
             return Err(anyhow!(
                 "weight {name} has shape {shape:?}, but this model's metadata implies \
-                 [{}, >={}]",
-                ple.head_dim,
-                ple.min_rows()
+                 [{ple_hd}, >={ple_min_rows}]"
             ));
         }
         return Ok(());
@@ -925,5 +984,106 @@ mod tests {
         );
         assert_checked(&cfg, "blk.1.ffn_gate_exps.weight", &[32, 20, 4]);
         assert_checked(&cfg, "blk.1.ffn_gate_shexp.weight", &[32, 40]);
+    }
+
+    #[test]
+    fn deepseek41_weight_shapes_match_source_and_engram_roles() {
+        let engram = crate::config::Dsv41EngramConfig {
+            layers: vec![0, 3],
+            ngram_size: 3,
+            heads_per_ngram: 2,
+            head_count: 4,
+            head_dim: 16,
+            pad_token_id: 0,
+            token_map: vec![0, 1, -1, 2],
+            layer_multipliers: vec![1, 3, 5, 7, 11, 13],
+            head_offsets: vec![0, 5, 10, 15, 20, 25, 30, 35],
+            head_vocab_sizes: vec![5; 8],
+        };
+        let min_rows = engram.min_rows();
+        let cfg = Config {
+            deepseek4: true,
+            deepseek41: true,
+            n_layer: 5,
+            n_embd: 32,
+            n_head: 4,
+            head_dim: 16,
+            q_lora_rank: 16,
+            o_group_count: 2,
+            o_lora_rank: 8,
+            hc_mult: 4,
+            indexer_n_head: 4,
+            indexer_head_size: 16,
+            indexer_top_k: 4,
+            compress_ratios: vec![1, 0, 2, 2, 2],
+            dsv41_kv_src: vec![Some(0), None, Some(2), Some(2), Some(2)],
+            dsv41_topk_src: vec![Some(0), None, Some(2), Some(2), Some(4)],
+            dsv41_cand_src: Some(2),
+            dsv41_cand_topk_blocks: 2,
+            dsv41_cand_block_size: 2,
+            dsv41_engram: Some(engram),
+            moe: Some(moe(4, 2, 24)),
+            shexp_ff: 24,
+            vocab: 64,
+            ..Config::default()
+        };
+
+        // No hc_head tensors in deepseek41.
+        assert_eq!(expected_weight_shape(&cfg, "output_hc_fn.weight"), None);
+        assert_eq!(expected_weight_shape(&cfg, "output_hc_base.weight"), None);
+        assert_eq!(expected_weight_shape(&cfg, "output_hc_scale.weight"), None);
+
+        check_weight_shape(&cfg, "per_layer_token_embd.weight", &[16, min_rows])
+            .expect("exact min_rows Engram table");
+        check_weight_shape(&cfg, "per_layer_token_embd.weight", &[16, min_rows + 4])
+            .expect("oversized Engram table accepted");
+        assert!(
+            check_weight_shape(&cfg, "per_layer_token_embd.weight", &[16, min_rows - 1]).is_err()
+        );
+
+        // Layer 0: ratio-1 KV & indexer source + Engram module 0 (no compressor_gate).
+        assert_checked(&cfg, "blk.0.attn_compressor_kv.weight", &[32, 16]);
+        assert_checked(&cfg, "blk.0.attn_compressor_norm.weight", &[16]);
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.0.attn_compressor_gate.weight"),
+            None
+        );
+        assert_checked(&cfg, "blk.0.indexer.attn_k.weight", &[16, 16]);
+        assert_checked(&cfg, "blk.0.indexer.k_norm.weight", &[16]);
+        assert_checked(&cfg, "blk.0.indexer.attn_q_b.weight", &[16, 64]);
+        assert_checked(&cfg, "blk.0.indexer.proj.weight", &[32, 4]);
+        assert_checked(&cfg, "blk.0.engram_kv.weight", &[64, 32 * 5]);
+        assert_checked(&cfg, "blk.0.engram_gate.weight", &[32, 4]);
+
+        // Layer 1: ratio-0, no compressor/indexer/engram.
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.1.attn_compressor_kv.weight"),
+            None
+        );
+        assert_eq!(expected_weight_shape(&cfg, "blk.1.engram_kv.weight"), None);
+
+        // Layer 2: ratio-2 KV & indexer source.
+        assert_checked(&cfg, "blk.2.attn_compressor_kv.weight", &[32, 16]);
+        assert_checked(&cfg, "blk.2.attn_compressor_gate.weight", &[32, 16]);
+        assert_checked(&cfg, "blk.2.indexer.attn_q_b.weight", &[16, 64]);
+
+        // Layer 3: shared KV & indexer consumer + Engram module 1.
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.3.attn_compressor_kv.weight"),
+            None
+        );
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.3.indexer.attn_q_b.weight"),
+            None
+        );
+        assert_checked(&cfg, "blk.3.engram_kv.weight", &[64, 32 * 5]);
+
+        // Layer 4: shared KV consumer, own indexer source.
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.4.attn_compressor_kv.weight"),
+            None
+        );
+        assert_checked(&cfg, "blk.4.indexer.attn_q_b.weight", &[16, 64]);
+        assert_checked(&cfg, "blk.4.indexer.proj.weight", &[32, 4]);
     }
 }

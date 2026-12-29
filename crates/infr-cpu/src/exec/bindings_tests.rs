@@ -283,6 +283,71 @@ fn an_indexer_over_impossible_sizes_is_refused() {
 }
 
 #[test]
+fn a_candidate_indexer_with_invalid_geometry_or_block_id_is_refused() {
+    let build = |cand_block_size: u32, cand_top_k: u32, with_src: bool, with_dst: bool| {
+        let mut g = Graph::new();
+        let q = g.input(f32s(&[4]));
+        let k_cache = g.input(f32s(&[4, 4]));
+        let weights = g.weight(f32s(&[1]));
+        let csrc = with_src.then(|| g.input(i32s(&[1])));
+        let dst = g.output(i32s(&[2]));
+        let cdst = with_dst.then(|| g.output(i32s(&[1])));
+        g.push(Op::LightningIndexerCand {
+            q,
+            k_cache,
+            weights,
+            dst,
+            cand_src: csrc,
+            cand_dst: cdst,
+            rows: 1,
+            kv_len: 4,
+            n_head: 1,
+            head_dim: 4,
+            top_k: 2,
+            cand_block_size,
+            cand_top_k,
+            scale: 1.0,
+            pos: 3,
+            block_ratio: 1,
+        });
+        (g, csrc)
+    };
+    says(&refusal(&build(0, 1, false, true).0), "cand_block_size (0)");
+    says(&refusal(&build(2, 0, false, true).0), "cand_top_k (0)");
+    says(
+        &refusal(&build(2, 1, false, false).0),
+        "exactly one of cand_src or cand_dst",
+    );
+    says(
+        &refusal(&build(2, 1, true, true).0),
+        "exactly one of cand_src or cand_dst",
+    );
+    says(
+        &refusal(&build(2, 3, false, true).0),
+        "exceeds block count 2",
+    );
+
+    let (g, csrc) = build(2, 1, true, false);
+    let csrc = csrc.unwrap();
+    let be = CpuBackend::new();
+    let plan = be.compile(&g).unwrap();
+    let alloc = |n| be.alloc(n, BufferUsage::Activations).unwrap();
+    let (qb, kb, wb, cb, ob) = (alloc(16), alloc(64), alloc(4), alloc(4), alloc(8));
+    be.upload(cb.as_ref(), &2u32.to_le_bytes()).unwrap();
+    let mut b = Bindings::new();
+    b.bind(TensorId(0), qb.as_ref())
+        .bind(TensorId(1), kb.as_ref())
+        .bind(TensorId(2), wb.as_ref())
+        .bind(csrc, cb.as_ref())
+        .bind(TensorId(4), ob.as_ref());
+    let err = be
+        .execute(plan.as_ref(), &b)
+        .expect_err("oob block id")
+        .to_string();
+    says(&err, "past block count 2");
+}
+
+#[test]
 fn a_top_k_mask_over_nothing_or_past_its_keys_is_refused() {
     let with = |kv_len: u32, index: u32| {
         let mut g = Graph::new();

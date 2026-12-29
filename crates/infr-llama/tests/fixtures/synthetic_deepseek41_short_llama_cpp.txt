@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic deepseek41 of synthetic_deepseek41.rs at the last
+# position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_deepseek41 -- --ignored \
+#   synthetic_deepseek41_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 3.4570694e-6
+# tokens: 3
+-2.7072902e0
+-4.664734e-1
+9.442611e-1
+-6.746706e-1
+-4.0388405e-2
+-4.7771435e0
+-2.5778959e0
+-1.8168199e-1
+2.4819148e-1
+1.4014289e0
+-3.4722023e0
+3.820168e0
+-3.8258371e0
+1.4704084e0
+-8.925535e-1
+1.8554863e0
+-1.5013183e0
+2.9994311e0
+2.6728032e0
+-2.6034963e-1
+-4.059314e0
+4.0527505e-1
+2.0663912e0
+-5.236488e-1
+2.808624e0
+-2.844019e0
+-2.6814063e0
+-3.9223633e0
+-1.182605e0
+1.7599483e0
+6.7672944e-1
+-9.4580054e-2
+-9.940945e-1
+-2.917265e0
+-1.5680151e0
+-1.03448e0
+2.968816e0
+3.1207466e0
+-1.8718507e0
+-3.9978337e-1
+-6.288729e0
+-6.284922e-1
+-3.531699e0
+-2.1971276e0
+-4.477556e0
+-3.8253665e0
+-3.1551442e0
+3.221297e0
+-1.3425426e0
+5.2393103e0
+-4.1591334e0
+-2.346727e0
+1.6590011e-1
+1.0008938e0
+-4.0323353e-1
+-1.4090875e0
+-1.7093033e0
+-2.897932e-1
+-1.05997e0
+-1.2772207e0
+-5.5855155e-2
+-2.0245504e-1
+2.4609566e-3
+1.0897415e0

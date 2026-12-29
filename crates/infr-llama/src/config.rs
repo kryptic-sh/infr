@@ -2,6 +2,7 @@
 //! getters derived from it. `config/parse.rs` reads it from the file.
 
 mod deepseek;
+mod deepseek41;
 mod dimensions;
 mod ernie;
 mod gemma;
@@ -27,6 +28,7 @@ mod step35;
 pub use deepseek::mla_score_mscale;
 #[cfg(test)]
 use deepseek::yarn_mscale_ratio;
+pub use deepseek41::Dsv41EngramConfig;
 use gemma::periodic_swa_layer;
 use infr_core::graph::Activation;
 pub use moe::MoeConfig;
@@ -432,6 +434,24 @@ pub struct Config {
     /// `seam::runner::generate_dense_backend` emits every tier; the compressed ones (ratio 4 and
     /// 128) on the CPU backend only.
     pub deepseek4: bool,
+    /// DeepSeek V4.1 (`arch == "deepseek41"`): single-pass mHC without `output_hc_*`, shared
+    /// KV/indexer source layers, optional two-stage candidate-block selection, and optional
+    /// Engram PLE n-gram hash modules (`llama.cpp/src/models/deepseek41.cpp`).
+    pub deepseek41: bool,
+    /// DeepSeek V4.1: for each compressed layer `il`, which layer computes and stores its KV
+    /// compressed cache (`None` when `compress_ratio == 0`). Empty for other arches.
+    pub dsv41_kv_src: Vec<Option<usize>>,
+    /// DeepSeek V4.1: for each compressed layer `il`, which layer computes its lightning-indexer
+    /// top-k selection (`None` when `compress_ratio == 0`). Empty for other arches.
+    pub dsv41_topk_src: Vec<Option<usize>>,
+    /// DeepSeek V4.1: optional candidate-block selection source layer (`candidate_source_layer >= 0`).
+    pub dsv41_cand_src: Option<usize>,
+    /// DeepSeek V4.1: number of top candidate blocks kept (`candidate_top_k_blocks`).
+    pub dsv41_cand_topk_blocks: usize,
+    /// DeepSeek V4.1: block size for candidate pooling (`candidate_block_size`).
+    pub dsv41_cand_block_size: usize,
+    /// DeepSeek V4.1 Engram PLE n-gram hash embedding config (`None` when `ple.layers` absent/empty).
+    pub dsv41_engram: Option<Dsv41EngramConfig>,
     /// DeepSeek V4 (`{arch}.attention.compress_ratios`): the per-layer compression ratio, and the
     /// MASTER per-layer switch — which caches a layer keeps and which tensors it carries both hang
     /// off it. Only `{0, 4, 128}` are accepted (`deepseek4.cpp::load_arch_tensors` throws on

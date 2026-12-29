@@ -28,13 +28,15 @@ pub struct Qwen4PleMeta {
     pub(crate) scale: Option<f32>,
 }
 
-/// Validate `qwen4exp`'s `per_layer_token_embd.weight` and optional `.scale` and return their
-/// host-gather metadata (`None` when `cfg.qwen4_ple` is `None`).
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn build_qwen4_ple_meta(g: &Gguf, cfg: &Config) -> Result<Option<Qwen4PleMeta>> {
-    let Some(ple) = cfg.qwen4_ple.as_ref() else {
-        return Ok(None);
-    };
+/// Host-gather metadata for `deepseek41`'s lazy Engram n-gram hash table
+/// (`per_layer_token_embd.weight`).
+#[derive(Clone, Copy, Debug)]
+pub struct Dsv41EngramMeta {
+    pub(crate) dtype: infr_core::DType,
+    pub(crate) row_bytes: usize,
+}
+
+fn validate_ple_table(g: &Gguf, cfg: &Config) -> Result<(infr_core::DType, usize)> {
     let te = g
         .tensors()
         .iter()
@@ -65,6 +67,17 @@ pub fn build_qwen4_ple_meta(g: &Gguf, cfg: &Config) -> Result<Option<Qwen4PleMet
             te.nbytes
         );
     }
+    Ok((te.dtype, row_bytes))
+}
+
+/// Validate `qwen4exp`'s `per_layer_token_embd.weight` and optional `.scale` and return their
+/// host-gather metadata (`None` when `cfg.qwen4_ple` is `None`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn build_qwen4_ple_meta(g: &Gguf, cfg: &Config) -> Result<Option<Qwen4PleMeta>> {
+    let Some(_ple) = cfg.qwen4_ple.as_ref() else {
+        return Ok(None);
+    };
+    let (dtype, row_bytes) = validate_ple_table(g, cfg)?;
     let scale = if let Some(scale_t) = g
         .tensors()
         .iter()
@@ -80,18 +93,32 @@ pub fn build_qwen4_ple_meta(g: &Gguf, cfg: &Config) -> Result<Option<Qwen4PleMet
     } else {
         None
     };
-    let _ = ple;
     Ok(Some(Qwen4PleMeta {
-        dtype: te.dtype,
+        dtype,
         row_bytes,
         scale,
     }))
+}
+
+/// Validate `deepseek41`'s `per_layer_token_embd.weight` and return its host-gather metadata
+/// (`None` when `cfg.dsv41_engram` is `None`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn build_dsv41_engram_meta(g: &Gguf, cfg: &Config) -> Result<Option<Dsv41EngramMeta>> {
+    if cfg.dsv41_engram.is_none() {
+        return Ok(None);
+    }
+    let (dtype, row_bytes) = validate_ple_table(g, cfg)?;
+    Ok(Some(Dsv41EngramMeta { dtype, row_bytes }))
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn build_per_layer_embd(g: &Gguf, cfg: &Config) -> Result<Option<PerLayerEmbd>> {
     if cfg.qwen4_ple.is_some() {
         let _ = build_qwen4_ple_meta(g, cfg)?;
+        return Ok(None);
+    }
+    if cfg.dsv41_engram.is_some() {
+        let _ = build_dsv41_engram_meta(g, cfg)?;
         return Ok(None);
     }
     if cfg.n_embd_per_layer == 0 {

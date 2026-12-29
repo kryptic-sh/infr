@@ -1444,3 +1444,34 @@ fn hy_v4_kv_row_elems_sizes_mla_plus_full_only_indexer_cache() {
     cfg.indexer_top_k = 0;
     assert_eq!(super::kv_row_elems(&cfg, 0), (18, 0));
 }
+
+#[test]
+fn deepseek41_comp_bufs_allocate_only_on_kv_source_layers() {
+    let cfg = Config {
+        deepseek4: true,
+        deepseek41: true,
+        n_layer: 5,
+        head_dim: 64,
+        indexer_head_size: 32,
+        compress_ratios: vec![1, 0, 2, 2, 2],
+        dsv41_kv_src: vec![Some(0), None, Some(2), Some(2), Some(2)],
+        dsv41_topk_src: vec![Some(0), None, Some(2), Some(2), Some(4)],
+        ..Default::default()
+    };
+    let r1: Vec<(usize, bool)> = super::dsv4_comp_bufs(&cfg, 0, 64, DType::F16)
+        .iter()
+        .map(|b| (b.bytes(), b.ring))
+        .collect();
+    // Ratio-1 source: comp_cache (64x64x2) + ik_cache (64x32x2), no ring.
+    assert_eq!(r1, [(8192, false), (4096, false)]);
+    assert!(super::dsv4_comp_bufs(&cfg, 1, 64, DType::F16).is_empty());
+    let r2: Vec<(usize, bool)> = super::dsv4_comp_bufs(&cfg, 2, 64, DType::F16)
+        .iter()
+        .map(|b| (b.bytes(), b.ring))
+        .collect();
+    // Ratio-2 source: comp_cache (32x64x2) + ik_cache (32x32x2) + two f32 rings (2x64x4).
+    assert_eq!(r2, [(4096, false), (2048, false), (512, true), (512, true)]);
+    // Shared KV consumers allocate nothing.
+    assert!(super::dsv4_comp_bufs(&cfg, 3, 64, DType::F16).is_empty());
+    assert!(super::dsv4_comp_bufs(&cfg, 4, 64, DType::F16).is_empty());
+}

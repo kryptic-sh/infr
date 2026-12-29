@@ -964,7 +964,8 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         | Op::HyperConnectMixIndep { .. }
         | Op::HyperConnectPostIndep { .. }
         | Op::Silu { .. }
-        | Op::PleGate { .. } => Err(Error::Unsupported(format!(
+        | Op::PleGate { .. }
+        | Op::LightningIndexerCand { .. } => Err(Error::Unsupported(format!(
             "vulkan backend: Op::{} is not yet implemented",
             op.kind()
         ))),

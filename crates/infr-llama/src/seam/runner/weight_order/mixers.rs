@@ -1,8 +1,8 @@
 //! The mixers' weights: what each kind of layer mixer uploads and declares.
 use super::{Declarer, Uploader, blk};
 use crate::seam::weights::{
-    AttnW, DeltaW, Dsv4CompW, Dsv4CompressorW, Dsv4IndexerW, Dsv4W, HcTriple, IndexerW, LayerHcW,
-    MlaW, QsaIndexerW, ShortConvW,
+    AttnW, DeltaW, Dsv4CompW, Dsv4CompressorW, Dsv4IndexerW, Dsv4W, Dsv41IxSrcW, Dsv41KvCompW,
+    Dsv41W, HcTriple, IndexerW, LayerHcW, MlaW, QsaIndexerW, ShortConvW,
 };
 use anyhow::Result as AResult;
 use infr_core::WeightSource;
@@ -340,6 +340,86 @@ fn declare_compressor(d: &mut Declarer<'_>) -> Dsv4CompressorW {
         ape: d.wpush(),
         norm: d.wpush(),
     }
+}
+
+/// DeepSeek V4.1: single-head MQA KV, grouped low-rank output projection, hyper-connections,
+/// shared KV compressor (`dsv41_kv_src[l] == Some(l)`), and shared indexer source
+/// (`dsv41_topk_src[l] == Some(l)`).
+pub(super) fn upload_dsv41(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    let c = up.cx.c;
+    up.wload_layer(l, "attn_sinks.weight")?;
+    up.wload_layer(l, "attn_q_a.weight")?;
+    up.wload_layer(l, "attn_q_a_norm.weight")?;
+    up.wload_layer(l, "attn_q_b.weight")?;
+    up.wload_layer(l, "attn_kv.weight")?;
+    up.wload_layer(l, "attn_kv_a_norm.weight")?;
+    up.wload_layer(l, "attn_output_a.weight")?;
+    up.wload_layer(l, "attn_output_b.weight")?;
+    for name in [
+        "hc_attn_fn.weight",
+        "hc_attn_base.weight",
+        "hc_attn_scale.weight",
+        "hc_ffn_fn.weight",
+        "hc_ffn_base.weight",
+        "hc_ffn_scale.weight",
+    ] {
+        up.wload_layer(l, name)?;
+    }
+    if c.dsv41_kv_src.get(l).copied().flatten() == Some(l) {
+        up.wload_layer(l, "attn_compressor_kv.weight")?;
+        up.wload_layer(l, "attn_compressor_norm.weight")?;
+        if c.layer_compress_ratio(l) > 1 {
+            up.wload_layer(l, "attn_compressor_gate.weight")?;
+        }
+        up.wload_layer(l, "indexer.attn_k.weight")?;
+        up.wload_layer(l, "indexer.k_norm.weight")?;
+    }
+    if c.dsv41_topk_src.get(l).copied().flatten() == Some(l) {
+        up.wload_layer(l, "indexer.attn_q_b.weight")?;
+        up.wload_layer(l, "indexer.proj.weight")?;
+    }
+    Ok(())
+}
+
+pub(super) fn declare_dsv41(d: &mut Declarer<'_>, l: usize) -> (Dsv41W, LayerHcW) {
+    let c = d.cx.c;
+    let mut mixer = Dsv41W {
+        sinks: d.wpush(),
+        wq_a: d.wpush(),
+        q_a_norm: d.wpush(),
+        wq_b: d.wpush(),
+        wkv: d.wpush(),
+        wkv_norm: d.wpush(),
+        wo_a: d.wpush(),
+        wo_b: d.wpush(),
+        kv_comp: None,
+        ix_src: None,
+    };
+    let hc = LayerHcW {
+        attn: declare_hc_triple(d),
+        ffn: declare_hc_triple(d),
+    };
+    if c.dsv41_kv_src.get(l).copied().flatten() == Some(l) {
+        let kv = d.wpush();
+        let norm = d.wpush();
+        let gate = (c.layer_compress_ratio(l) > 1).then(|| d.wpush());
+        let ix_k = d.wpush();
+        let ix_k_norm = d.wpush();
+        mixer.kv_comp = Some(Dsv41KvCompW {
+            kv,
+            norm,
+            gate,
+            ix_k,
+            ix_k_norm,
+        });
+    }
+    if c.dsv41_topk_src.get(l).copied().flatten() == Some(l) {
+        mixer.ix_src = Some(Dsv41IxSrcW {
+            attn_q_b: d.wpush(),
+            proj: d.wpush(),
+        });
+    }
+    (mixer, hc)
 }
 
 /// qwen35 / qwen4exp / qwen3next gated-DeltaNet mixer.

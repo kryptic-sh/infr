@@ -1,9 +1,9 @@
 # 58 — Frontier and emerging model families
 
 **Status:** in progress (2026-12-29): S1 (`seed_oss`), S4 (`mimo2`), S5
-(`step35`), and S6 (`qwen3next`) CPU + synthetic `llama.cpp` parity done
-(GPU/real-file open); S2 (`gpt-oss`) runs with resident experts on one device
-(S2a, S2d, S2b in part); S7–S10 wait on the Plan 52 primitives whose
+(`step35`), S6 (`qwen3next`), and S10 (`deepseek41`) CPU + synthetic `llama.cpp`
+parity done (GPU/real-file open); S2 (`gpt-oss`) runs with resident experts on
+one device (S2a, S2d, S2b in part); S7–S9 wait on the Plan 52 primitives whose
 architecture lands first ([Plan 52](52-hot-model-families.md): `glm-dsa`,
 `kimi-linear`, `kimi-k2` pre-tokenizer, `minimax-m3`) and on
 [Plan 09](09-deepseek-v4-compressed.md) for the DeepSeek V4 base.
@@ -511,7 +511,7 @@ DSA indexer (`kpool`), clamped SwiGLU and shared-expert MoE.
   320B-A18B model is not locally runnable in full), CPU golden, GPU seam parity
   per new op (KDA, kpool selection, hyper-connection stack), tokenizer parity.
 
-### S10 — `deepseek41` (DeepSeek-V4.1 / V4.1-Flash)
+### S10 — `deepseek41` (DeepSeek-V4.1 / V4.1-Flash) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
 
 Upstream llama.cpp's `deepseek41.cpp` (932 lines): a delta over `deepseek4`
 (Plan 09) rather than a new skeleton.
@@ -524,42 +524,39 @@ Upstream llama.cpp's `deepseek41.cpp` (932 lines): a delta over `deepseek4`
   `{arch}.ple.heads_per_ngram`, `{arch}.ple.layers`,
   `{arch}.ple.layer_multipliers`, `{arch}.ple.head_offsets`,
   `{arch}.ple.head_vocab_sizes`, `{arch}.engram.pad_token_id`,
-  `{arch}.engram.token_map`, plus `{arch}.embedding_length_per_layer_input` for
-  the Engram table width, and `{arch}.attention.layer_norm_epsilon` (indexer key
-  norm).
-- **Delta over infr today:**
-  - No `hc_head`: the final residual is collapsed with the last FFN pre-mix
-    (single-pass mHC, `build_hc_head` omitted). Uses the existing
-    `HyperConnect*` ops.
-  - Shared KV/indexer source layers: compressed layers read KV and top-k from
-    the latest source layer at or before them (`kv_source_layers`,
-    `indexer.source_layers`) with matching compress ratios; this generalises the
-    per-layer compressors infr's `deepseek4` already runs and needs a
-    source-layer map in config and cache planning.
-  - Optional candidate-block selection from an earlier indexer source layer
-    (`candidate_source_layer`, `candidate_top_k_blocks`,
-    `candidate_block_size`): pool scores into blocks, keep the top blocks, then
-    score inside them. Composes from existing top-k/pool ops in the reference;
-    may need a small mask op if host planning cannot express it.
-  - **Engram PLE n-gram heads**: hash the previous `ngram_size - 1` tokens with
-    per-layer multipliers into `ple.n_heads` buckets, gather rows from a lazily
-    read `per_layer_token_embd` table, project through `engram_kv`, gate each
-    residual stream by a `sigmoid(copysign(sqrt(max(|dot|,1e-6)), dot))` score
-    with `engram_gate`, and add the gated values. Needs a new n-gram hash/gather
-    op (or host-side id computation + existing `EmbedGather`/`GatherRows` plus a
-    gate op) and a table loader; verify the hash `rolling ^= tok[o]*mult[o]` and
-    `% prime + offset` semantics exactly against upstream.
-  - Compressor `attn_comp_wkv`/`attn_comp_wgate`/`indexer_attn_k`/indexer key
-    norm per layer, and the sparse vs dense attention path
-    (`LLAMA_DSV41_SPARSE`); follow the `deepseek4` design for these.
-- **Tokenizer:** DeepSeek-V4.1 uses the `joyai-llm` / `deepseek-v3` splits
-  already in `BPE_PRE_TYPES` (same as V4); verify `tokenizer.ggml.pre` and EOG
-  on the real header.
-- **Work:** read `deepseek41.cpp` in full against `deepseek4.cpp` (and Plan 09's
-  status) before writing code; classify the new ops (Engram hash/gate,
-  candidate-block selection) across CPU/Vulkan/Metal with `Op::io()`
-  completeness; register `deepseek41` and its config/loader/cache plan.
-- **Verification:** synthetic CPU logit parity vs upstream llama.cpp, CPU
-  golden, GPU seam parity per new op (Engram gather/gate, candidate block
-  selection), tokenizer parity; a full real-file run only where a suitable small
-  quant or disk-streamed path exists.
+  `{arch}.engram.token_map`, `{arch}.embedding_length_per_layer_input`, and
+  `{arch}.attention.layer_norm_epsilon`.
+- **Landed (2026-12-29):**
+  - `DEEPSEEK41` registered in `crates/infr-llama/src/arch.rs` (`TRANSFORMER`,
+    `ALL`, `ffn_activation` → `Activation::Silu`) and parsed in
+    `crates/infr-llama/src/config/{deepseek41,deepseek,moe,parse,dimensions}.rs`
+    plus `crates/infr-llama/src/per_layer_embd.rs` (source-layer maps,
+    `compress_ratios` in `{0, 1, 2}`, candidate-block selection, Engram PLE
+    metadata, optional `attention.layer_norm_epsilon`, and uniform-or-scalar
+    `expert_feed_forward_length`). Non-CPU backends refuse `deepseek41` at model
+    load (`refuse_unimplemented_arch_on`).
+  - Core/CPU ops in `crates/infr-core/src/graph/op.rs` and
+    `crates/infr-cpu/src/exec/{norm_rope,key_reduction}.rs`: `copysign` mode on
+    `Op::PleGate` (`sigmoid(copysign(sqrt(max(|dot|, 1e-6)), dot))`) and
+    `Op::LightningIndexerCand` (two-stage block-max candidate selection +
+    consumer top-k mask); both explicitly refused on Vulkan and Metal.
+  - Wired into `crates/infr-llama/src/seam/` (`dsv41_emit.rs`, `dsv4.rs`,
+    `kv_size.rs`, `wshape.rs`, `weights.rs`, `seam.rs`, and `runner/`):
+    single-pass mHC collapsing with the final FFN pre-mix (`output_hc_*`
+    omitted), shared compressed KV/indexer caches (`ratio == 1` direct commit
+    and `ratio == 2` compressed pool/ring), two-stage candidate-block indexer
+    selection, and host-side Engram n-gram rolling hashing + lazy
+    `per_layer_token_embd` gather + `engram_kv` / `engram_gate` residual
+    injection.
+  - Unit tests in `crates/infr-llama/src/config/deepseek41.rs`,
+    `seam/wshape.rs`, `seam/e2b_ipl_rows_tests.rs`, `crates/infr-cpu`, and
+    `crates/infr-core`; synthetic harness in
+    `crates/infr-llama/tests/synthetic_deepseek41.rs`: CPU logits match
+    llama.cpp (`max |logit diff|` `3.4570694e-6` at 1 token, `5.364418e-6` at 4
+    tokens, `6.3180923e-6` at 15 tokens), ablations (Engram, shared indexer,
+    single-pass mHC, candidate-block selection) move logits (`> 1e-1`), Q8_0
+    chunked prefill `[5, 3, 2, 1]` matches token-by-token bit-for-bit, and
+    non-CPU loads refuse cleanly.
+- **Open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre`, EOG), CPU
+  golden, GPU seam parity (`Op::PleGate { copysign: true }` and
+  `Op::LightningIndexerCand` on Vulkan and Metal), and real-file verification.

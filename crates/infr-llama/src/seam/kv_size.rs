@@ -141,6 +141,35 @@ pub fn dsv4_comp_bufs(cfg: &Config, l: usize, want_ctx: usize, k_fmt: DType) -> 
         }
         return Vec::new();
     }
+    if cfg.deepseek41 {
+        if cfg.dsv41_kv_src.get(l).copied().flatten() != Some(l) {
+            return Vec::new();
+        }
+        let ratio = cfg.layer_compress_ratio(l);
+        let rows = want_ctx.div_ceil(ratio).max(1);
+        let mut bufs = vec![
+            Dsv4CompBuf {
+                dtype: k_fmt,
+                elems: rows * cfg.head_dim,
+                ring: false,
+            },
+            Dsv4CompBuf {
+                dtype: k_fmt,
+                elems: rows * cfg.indexer_head_size,
+                ring: false,
+            },
+        ];
+        if ratio > 1 {
+            let ring = Dsv4CompBuf {
+                dtype: DType::F32,
+                elems: ratio * cfg.head_dim,
+                ring: true,
+            };
+            bufs.push(ring);
+            bufs.push(ring);
+        }
+        return bufs;
+    }
     if !cfg.deepseek4 {
         return Vec::new();
     }

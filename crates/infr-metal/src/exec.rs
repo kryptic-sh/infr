@@ -241,6 +241,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::Attention { .. } => "Attention",
         Op::Mla { .. } => "Mla",
         Op::LightningIndexer { .. } => "LightningIndexer",
+        Op::LightningIndexerCand { .. } => "LightningIndexerCand",
         Op::TopkMask { .. } => "TopkMask",
         Op::HyperConnectMix { .. } => "HyperConnectMix",
         Op::HyperConnectPre { .. } => "HyperConnectPre",
@@ -607,7 +608,8 @@ impl MetalBackend {
             | Op::HyperConnectMixIndep { .. }
             | Op::HyperConnectPostIndep { .. }
             | Op::Silu { .. }
-            | Op::PleGate { .. } => Err(Error::Unsupported(format!(
+            | Op::PleGate { .. }
+            | Op::LightningIndexerCand { .. } => Err(Error::Unsupported(format!(
                 "Metal Op::{} is not yet implemented",
                 op.kind()
             ))),

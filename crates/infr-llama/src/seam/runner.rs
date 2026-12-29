@@ -25,7 +25,8 @@ use decode::{Drive, drive};
 pub(super) use denoise::canvas_in_graph;
 use denoise::{DenoiseCtx, denoise_forward};
 pub(super) use handles::DecodeHandles;
-use handles::{LayerSlice, SessionBufs, bind_layer_io, upload_step_inputs};
+pub(in crate::seam) use handles::LayerSlice;
+use handles::{SessionBufs, bind_layer_io, upload_step_inputs};
 use infr_core::WeightSource;
 use infr_core::backend::Backend;
 use infr_core::graph::AttnMask;
@@ -591,6 +592,7 @@ pub fn generate_dense_backend_bound(
         ipl_buf,
         q4_ple_buf,
         q4_ple_state,
+        dsv41_engram_buf,
         logits: host_logits,
         max_ctx,
         #[cfg(test)]
@@ -654,6 +656,7 @@ pub fn generate_dense_backend_bound(
         ipl_buf,
         q4_ple_buf,
         q4_ple_state,
+        dsv41_engram_buf,
         host_logits,
     };
     let max_new = reply_room(
@@ -758,6 +761,7 @@ pub fn generate_dense_backend_bound(
         sampler,
         gpu_penalties,
         q4_ple: stable.q4_ple,
+        dsv41_engram: stable.dsv41_engram,
     };
 
     // ── DiffusionGemma canvas denoise (see `DenoiseReq`'s doc) ───────────────────────────────

@@ -109,3 +109,49 @@ fn qwen4_ple_hash_resets_across_eos_predecessors_and_applies_scale_and_quant() {
     assert_eq!(iq_out.len(), 5 * ple.head_count * ple.head_dim);
     assert!(iq_out.iter().all(|v| v.is_finite()));
 }
+
+#[test]
+fn deepseek41_engram_hash_blocks_dead_tokens_and_handles_multiple_modules() {
+    use super::dsv41_engram_rows;
+    use infr_core::DType;
+
+    let hd = 8usize;
+    let engram = crate::config::Dsv41EngramConfig {
+        layers: vec![0, 2],
+        ngram_size: 3,
+        heads_per_ngram: 1,
+        head_count: 2,
+        head_dim: hd,
+        pad_token_id: 0,
+        // token 0 = pad (canonical 100), token 2 = -1 (DEAD), token 1 = 11, token 3 = 13, token 4 = 17.
+        token_map: vec![100, 11, -1, 13, 17],
+        layer_multipliers: vec![
+            3, 5, 7, // module 0
+            11, 13, 17, // module 1
+        ],
+        head_offsets: vec![0, 10, 20, 30],
+        head_vocab_sizes: vec![7, 7, 7, 7],
+    };
+    let tbl_tmp = crate::per_layer_table_gguf(hd, 40);
+    let g = Gguf::open(tbl_tmp.path()).expect("open table");
+    let meta = crate::Dsv41EngramMeta {
+        dtype: DType::F32,
+        row_bytes: hd * 4,
+    };
+
+    // Sequence where token 2 (DEAD) clears shifts at and past it; a sequence replacing token 1
+    // before DEAD must hash identically at position 2 (DEAD itself) and position 3 (predecessor DEAD).
+    let seq_a = [1u32, 3, 2, 4];
+    let seq_b = [4u32, 4, 2, 4];
+    let out_a = dsv41_engram_rows(&g, &engram, meta, &seq_a, 2..4).expect("engram a");
+    let out_b = dsv41_engram_rows(&g, &engram, meta, &seq_b, 2..4).expect("engram b");
+    assert_eq!(out_a.len(), 2 * 2 * engram.row_width());
+    assert_eq!(
+        out_a, out_b,
+        "dead token (-1) must block shift 0 and all prior shifts across every module"
+    );
+
+    // Module 0 and module 1 write distinct offsets (`0..17` vs `20..37`), so their rows differ.
+    let mod_elems = 2 * engram.row_width();
+    assert_ne!(&out_a[..mod_elems], &out_a[mod_elems..]);
+}

@@ -1043,6 +1043,57 @@ fn attention_cases() -> Vec<Case> {
         block_ratio: 1,
         pos: pos as u32,
     }));
+
+    // Candidate-block source and consumer indexer stages (ratio 2, block_size 3).
+    let (rows, kv_len, nh, hd, top_k, bs, cand_k, pos) = (
+        3usize, 14usize, 3usize, 8usize, 4usize, 3usize, 2usize, 26usize,
+    );
+    let mut c = Case::new("LightningIndexerCand source consumer");
+    let q_src = c.input_f32(vec![rows, nh * hd], 244);
+    let k_src = c.input_f32(vec![kv_len, hd], 245);
+    let w_src = c.input_f32(vec![rows, nh], 246);
+    let idx_src = c.output(vec![rows, top_k], DType::I32);
+    let cand = c.output(vec![rows, cand_k], DType::I32);
+    let q_dst = c.input_f32(vec![rows, nh * hd], 247);
+    let k_dst = c.input_f32(vec![kv_len, hd], 248);
+    let w_dst = c.input_f32(vec![rows, nh], 249);
+    let idx_dst = c.output(vec![rows, top_k], DType::I32);
+    let c = c.push(Op::LightningIndexerCand {
+        q: q_src,
+        k_cache: k_src,
+        weights: w_src,
+        dst: idx_src,
+        cand_src: None,
+        cand_dst: Some(cand),
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        head_dim: hd as u32,
+        top_k: top_k as u32,
+        cand_block_size: bs as u32,
+        cand_top_k: cand_k as u32,
+        scale: 1.0 / ((hd * nh) as f32).sqrt(),
+        pos: pos as u32,
+        block_ratio: 2,
+    });
+    v.push(c.push(Op::LightningIndexerCand {
+        q: q_dst,
+        k_cache: k_dst,
+        weights: w_dst,
+        dst: idx_dst,
+        cand_src: Some(cand),
+        cand_dst: None,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        head_dim: hd as u32,
+        top_k: top_k as u32,
+        cand_block_size: bs as u32,
+        cand_top_k: cand_k as u32,
+        scale: 1.0 / ((hd * nh) as f32).sqrt(),
+        pos: pos as u32,
+        block_ratio: 2,
+    }));
     v
 }
 
@@ -1176,23 +1227,26 @@ fn hyper_cases() -> Vec<Case> {
         n: (rows * ne) as u32,
     }));
 
-    let mut c = Case::new("PleGate");
-    let mut k_vals = vals(156, rows * hc * ne);
-    // Zero one stream so s == 0 is exercised alongside positive and negative dot products.
-    k_vals[ne..2 * ne].fill(0.0);
-    let key = c.input(vec![rows, hc, ne], DType::F32, f32_bytes(&k_vals));
-    let query = c.input_f32(vec![rows, hc, ne], 157);
-    let value = c.input_f32(vec![rows, ne], 158);
-    let dst = c.output(vec![rows, hc, ne], DType::F32);
-    v.push(c.push(Op::PleGate {
-        key,
-        query,
-        value,
-        dst,
-        rows: rows as u32,
-        hc: hc as u32,
-        n_embd: ne as u32,
-    }));
+    for (name, copysign) in [("PleGate", false), ("PleGate copysign", true)] {
+        let mut c = Case::new(name);
+        let mut k_vals = vals(156, rows * hc * ne);
+        // Zero one stream so s == 0 is exercised alongside positive and negative dot products.
+        k_vals[ne..2 * ne].fill(0.0);
+        let key = c.input(vec![rows, hc, ne], DType::F32, f32_bytes(&k_vals));
+        let query = c.input_f32(vec![rows, hc, ne], 157);
+        let value = c.input_f32(vec![rows, ne], 158);
+        let dst = c.output(vec![rows, hc, ne], DType::F32);
+        v.push(c.push(Op::PleGate {
+            key,
+            query,
+            value,
+            dst,
+            rows: rows as u32,
+            hc: hc as u32,
+            n_embd: ne as u32,
+            copysign,
+        }));
+    }
 
     let (blocks, window, ne) = (3usize, 4usize, 8usize);
     let mut c = Case::new("CompressPool");
@@ -1796,6 +1850,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::PleGate { .. } => "PleGate",
         Op::CompressPool { .. } => "CompressPool",
         Op::LightningIndexer { .. } => "LightningIndexer",
+        Op::LightningIndexerCand { .. } => "LightningIndexerCand",
         Op::GatedAct { .. } => "GatedAct",
         Op::GatedActFused { .. } => "GatedActFused",
         Op::Add { .. } => "Add",
@@ -1828,7 +1883,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 52;
+const OP_VARIANTS: usize = 53;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -1968,6 +2023,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("Mla", 0x555b78feb583f984),
     ("Mla with sinks", 0x8a649d531d4d1565),
     ("LightningIndexer TopkMask", 0x0ec80ae09928fb74),
+    ("LightningIndexerCand source consumer", 0x077b466a44ed1132),
     ("KV F32 write and attend", 0x094d8912d2db3f8d),
     ("KV F16 write and attend", 0xea88366b6189a0a9),
     ("KV Bf16 write and attend", 0x880d37e4101d5a1b),
@@ -1997,6 +2053,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("HyperConnectPostIndep", 0xd0b34d3e4532343f),
     ("Silu", 0x0316bcb0a8d52f1a),
     ("PleGate", 0xf9db39d1015d06fa),
+    ("PleGate copysign", 0xc0851e69141aa383),
     ("CompressPool", 0x02de0a1248a5cb3b),
     ("GatherRows", 0xd292f25f2bdda8ee),
     ("GatedAct Silu clamp None", 0x67bb2a472166fa61),

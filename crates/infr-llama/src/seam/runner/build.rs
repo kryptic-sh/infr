@@ -94,6 +94,7 @@ pub(super) struct BuildCx<'a> {
     pub(super) sampler: crate::sampling::Sampler,
     pub(super) gpu_penalties: Option<DevicePenalties>,
     pub(super) q4_ple: Option<crate::Qwen4PleMeta>,
+    pub(super) dsv41_engram: Option<crate::Dsv41EngramMeta>,
 }
 
 /// Build a forward graph for `batch` tokens starting at absolute position `start_pos`.
@@ -195,6 +196,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         pl_tok_in,
         q4_ple_in,
         q4_ple_state,
+        dsv41_engram_in,
         sc_logits_in,
         temp_inv_id,
     } = declare_inputs(&mut g, bx, &args, l_first..l_end);
@@ -210,8 +212,20 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         crate::mutation::query_positions(c, &mut g, positions, start_pos, batch, &mut step_i32);
     #[cfg(not(feature = "mutations"))]
     let q_positions = positions;
-    let dsv4_tiers = c.deepseek4.then(|| {
+    let dsv4_tiers = (c.deepseek4 && !c.deepseek41).then(|| {
         crate::seam::dsv4_emit::Dsv4Tiers::new(
+            &mut g,
+            c,
+            l_first..l_end,
+            start_pos,
+            batch,
+            max_ctx,
+            k_fmt,
+            &mut step_i32,
+        )
+    });
+    let dsv41_tiers = c.deepseek41.then(|| {
+        crate::seam::dsv41_emit::Dsv41Tiers::new(
             &mut g,
             c,
             l_first..l_end,
@@ -360,11 +374,13 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         v_cache: &v_cache,
         comp: &comp,
         dsv4_tiers: &dsv4_tiers,
+        dsv41_tiers: &dsv41_tiers,
         qsa_tier: qsa_tier.as_ref(),
         q_positions,
         per_layer_inp,
         q4_ple_in,
         q4_ple_state,
+        dsv41_engram_in,
         v_ones,
         qk_ones,
         hc_ones,
@@ -423,6 +439,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             pl_tok_in: if pl_gathered { None } else { pl_tok_in },
             q4_ple_in,
             q4_ple_state,
+            dsv41_engram_in,
             sc_logits: sc_logits_in,
             sc_embt: self_cond.embt,
             temp_inv: temp_inv_id,
@@ -545,6 +562,7 @@ struct GraphInputs {
     pl_tok_in: Option<TensorId>,
     q4_ple_in: Option<TensorId>,
     q4_ple_state: Option<TensorId>,
+    dsv41_engram_in: Option<TensorId>,
     sc_logits_in: Option<TensorId>,
     temp_inv_id: Option<TensorId>,
 }
@@ -623,6 +641,13 @@ fn declare_inputs(
         .then(|| crate::seam::q4_ple_state_elems(c))
         .flatten()
         .map(|elems| g.input(f32d(elems)));
+    let dsv41_engram_in = c.dsv41_engram.as_ref().and_then(|engram| {
+        engram
+            .layers
+            .iter()
+            .any(|l| (layers.start..layers.end).contains(l))
+            .then(|| g.input(f32d(engram.layers.len() * batch * engram.row_width())))
+    });
     // The previous step's canvas logits `[batch, vocab]`. Without `dyn_sc_scale` the HOST
     // premultiplies them by temp_inv before upload (keeps `Op::Softmax`'s `scale` a constant 1.0
     // across steps whose temp_inv legitimately changes, so this same plan replays — see the
@@ -651,6 +676,7 @@ fn declare_inputs(
         pl_tok_in,
         q4_ple_in,
         q4_ple_state,
+        dsv41_engram_in,
         sc_logits_in,
         temp_inv_id,
     }

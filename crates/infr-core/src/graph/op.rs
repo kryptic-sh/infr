@@ -824,16 +824,18 @@ pub enum Op {
     /// Elementwise SiLU activation: `dst[i] = x[i] / (1 + exp(-x[i]))` over `n` f32 elements.
     /// In place when `dst == x`.
     Silu { x: TensorId, dst: TensorId, n: u32 },
-    /// `qwen4exp` per-layer n-gram hash embedding gate (`qwen4exp.cpp`'s `build_ple`):
+    /// Per-layer n-gram hash embedding gate (`qwen4exp` PLE and `deepseek41` Engram):
     ///
     /// ```text
     /// s            = (1 / sqrt(n_embd)) * Σ_{i=0..n_embd-1} key[t, h, i] * query[t, h, i]
-    /// gate         = sigmoid(sgn(s) * sqrt(max(|s|, 1e-6)))
+    /// sign         = copysign(+1, s) if copysign else sgn(s)
+    /// gate         = sigmoid(sign * sqrt(max(|s|, 1e-6)))
     /// dst[t, h, i] = value[t, i] * gate
     /// ```
     ///
-    /// where `sgn(0) = 0`, `sgn(x > 0) = 1`, `sgn(x < 0) = -1` (matching `ggml_sgn`). `key` and
-    /// `query` are `[rows, hc, n_embd]` f32, `value` is `[rows, n_embd]` f32, and `dst` is
+    /// where `sgn(0) = 0`, `sgn(x > 0) = 1`, `sgn(x < 0) = -1` (matching `ggml_sgn`), while
+    /// `copysign` maps `s >= 0` to `+1` (`deepseek41.cpp`'s `build_engram`). `key` and `query` are
+    /// `[rows, hc, n_embd]` f32, `value` is `[rows, n_embd]` f32, and `dst` is
     /// `[rows, hc, n_embd]` f32.
     PleGate {
         key: TensorId,
@@ -843,6 +845,7 @@ pub enum Op {
         rows: u32,
         hc: u32,
         n_embd: u32,
+        copysign: bool,
     },
     /// DeepSeek V4 compressor **pooling** — the shared core of both compressor variants
     /// (`deepseek4.cpp`'s `build_hca_compressed_kv_from_state` and
@@ -999,6 +1002,36 @@ pub enum Op {
         /// Positions per key, at least 1: key `j` is eligible for the row at `abs` iff
         /// `j < (abs + 1) / block_ratio`. 1 is V3.2's per-token cache; V4's LID cache uses
         /// `DSV4_CSA_RATIO`.
+        block_ratio: u32,
+    },
+    /// Two-level candidate-block lightning indexer (`deepseek41.cpp`'s `build_attention41`):
+    /// identical to [`Op::LightningIndexer`]'s scoring and top-`top_k` selection, paired with one
+    /// of two candidate-block roles:
+    ///
+    /// - **Source (`cand_dst: Some(dst_blocks)`, `cand_src: None`)**: pools `score[t, j]` by max
+    ///   over `cand_block_size`-key blocks (`-inf` for blocks with no eligible keys), adds `+1e30`
+    ///   to the block containing each row's newest eligible key `(n_vis - 1) / cand_block_size`
+    ///   when `n_vis > 0`, and writes the top `cand_top_k` block indices into `dst_blocks`
+    ///   (`[rows, cand_top_k]`, i32).
+    /// - **Consumer (`cand_src: Some(src_blocks)`, `cand_dst: None`)**: masks `score[t, j]` to
+    ///   `-inf` for every key whose block `j / cand_block_size` is not in `src_blocks[t, :]`
+    ///   before selecting the top `top_k` keys into `dst`.
+    LightningIndexerCand {
+        q: TensorId,
+        k_cache: TensorId,
+        weights: TensorId,
+        dst: TensorId,
+        cand_src: Option<TensorId>,
+        cand_dst: Option<TensorId>,
+        rows: u32,
+        kv_len: u32,
+        n_head: u32,
+        head_dim: u32,
+        top_k: u32,
+        cand_block_size: u32,
+        cand_top_k: u32,
+        scale: f32,
+        pos: u32,
         block_ratio: u32,
     },
     /// Gated FFN activation: `dst[r,i] = act(gate[r,i]) * up[r, i + up_off]` (`rows × nff`). `gate`
@@ -1677,6 +1710,7 @@ impl Op {
             Self::Attention { .. } => "Attention",
             Self::Mla { .. } => "Mla",
             Self::LightningIndexer { .. } => "LightningIndexer",
+            Self::LightningIndexerCand { .. } => "LightningIndexerCand",
             Self::TopkMask { .. } => "TopkMask",
             Self::HyperConnectMix { .. } => "HyperConnectMix",
             Self::HyperConnectPre { .. } => "HyperConnectPre",
@@ -1891,6 +1925,26 @@ impl Op {
                 on_read(k_cache);
                 on_read(weights);
                 on_write(dst);
+            }
+            Self::LightningIndexerCand {
+                q,
+                k_cache,
+                weights,
+                dst,
+                cand_src,
+                cand_dst,
+                ..
+            } => {
+                on_read(q);
+                on_read(k_cache);
+                on_read(weights);
+                if let Some(src) = cand_src {
+                    on_read(src);
+                }
+                on_write(dst);
+                if let Some(cdst) = cand_dst {
+                    on_write(cdst);
+                }
             }
             Self::TopkMask { idx, dst, .. } => {
                 on_read(idx);
@@ -2426,6 +2480,26 @@ impl Op {
                 r(k_cache);
                 r(weights);
                 w(dst);
+            }
+            Self::LightningIndexerCand {
+                q,
+                k_cache,
+                weights,
+                dst,
+                cand_src,
+                cand_dst,
+                ..
+            } => {
+                r(q);
+                r(k_cache);
+                r(weights);
+                if let Some(src) = cand_src {
+                    r(src);
+                }
+                w(dst);
+                if let Some(cdst) = cand_dst {
+                    w(cdst);
+                }
             }
             Self::TopkMask { idx, dst, .. } => {
                 r(idx);

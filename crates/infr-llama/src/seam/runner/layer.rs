@@ -2,7 +2,7 @@
 //! gemma4-E2B's per-layer input.
 use super::attention::{AttnLayer, AttnScratch, Lin, emit_attention};
 use super::deltanet::emit_deltanet;
-use super::dsv4::emit_dsv4;
+use super::dsv4::{emit_dsv4, emit_dsv41};
 use super::ffn::{FfnCtx, emit_ffn};
 use super::mla::{MlaScratch, emit_mla};
 use super::scratch::{HcScratch, Scratch};
@@ -11,8 +11,9 @@ use super::{LayerSlice, MixerCtx};
 use crate::Config;
 use crate::hadamard::{HadamardOps, Site};
 use crate::seam::dsv4_emit::Dsv4Tiers;
+use crate::seam::dsv41_emit::Dsv41Tiers;
 use crate::seam::routing::{RouteAsk, RouteHandles};
-use crate::seam::weights::{HcTriple, LayerW, MixerW, Qwen4HcMixW, Qwen4PleW};
+use crate::seam::weights::{Dsv41EngramW, HcTriple, LayerW, MixerW, Qwen4HcMixW, Qwen4PleW};
 use infr_core::graph::{Activation, AttnMask, Graph, HyperGates, Op};
 use infr_core::tensor::TensorId;
 
@@ -48,11 +49,13 @@ pub(super) struct LayerCtx<'a> {
     pub(super) v_cache: &'a LayerSlice<TensorId>,
     pub(super) comp: &'a LayerSlice<Vec<TensorId>>,
     pub(super) dsv4_tiers: &'a Option<Dsv4Tiers>,
+    pub(super) dsv41_tiers: &'a Option<Dsv41Tiers>,
     pub(super) qsa_tier: Option<&'a super::qsa::QsaTier>,
     pub(super) q_positions: TensorId,
     pub(super) per_layer_inp: Option<TensorId>,
     pub(super) q4_ple_in: Option<TensorId>,
     pub(super) q4_ple_state: Option<TensorId>,
+    pub(super) dsv41_engram_in: Option<TensorId>,
     pub(super) v_ones: Option<TensorId>,
     pub(super) qk_ones: Option<TensorId>,
     pub(super) hc_ones: Option<TensorId>,
@@ -72,10 +75,15 @@ pub(super) struct LayerCtx<'a> {
 // `post`/`comb` stay in `hc_post`/`hc_comb` for the matching `Op::HyperConnectPost` that
 // closes this wrap. The two wraps of a layer are strictly sequential (attention's Post runs
 // before the FFN's Mix overwrites them), which is what lets one pair of buffers serve both.
-fn hc_wrap_pre(g: &mut Graph, lc: &LayerCtx<'_>, t: &HcTriple, res: TensorId, dst: TensorId) {
+fn hc_compute_mix(
+    g: &mut Graph,
+    lc: &LayerCtx<'_>,
+    t: &HcTriple,
+    res: TensorId,
+    pre_dst: TensorId,
+) {
     let LayerCtx {
         c,
-        ne,
         batch,
         eps,
         hc_ones,
@@ -85,7 +93,6 @@ fn hc_wrap_pre(g: &mut Graph, lc: &LayerCtx<'_>, t: &HcTriple, res: TensorId, ds
         hcw,
         hc_normed,
         hc_mixes,
-        hc_pre,
         hc_post,
         hc_comb,
         ..
@@ -113,7 +120,7 @@ fn hc_wrap_pre(g: &mut Graph, lc: &LayerCtx<'_>, t: &HcTriple, res: TensorId, ds
             mixes: hc_mixes,
             scale: t.scale,
             base: t.base,
-            pre: hc_pre,
+            pre: pre_dst,
             post: hc_post,
             rows: batch as u32,
             hc: c.hc_mult as u32,
@@ -134,7 +141,7 @@ fn hc_wrap_pre(g: &mut Graph, lc: &LayerCtx<'_>, t: &HcTriple, res: TensorId, ds
             mixes: hc_mixes,
             scale: t.scale,
             base: t.base,
-            pre: hc_pre,
+            pre: pre_dst,
             gates: Some(HyperGates {
                 post: hc_post,
                 comb: hc_comb,
@@ -145,6 +152,12 @@ fn hc_wrap_pre(g: &mut Graph, lc: &LayerCtx<'_>, t: &HcTriple, res: TensorId, ds
             n_iter: c.hc_sinkhorn_iters as u32,
         });
     }
+}
+
+fn hc_wrap_pre(g: &mut Graph, lc: &LayerCtx<'_>, t: &HcTriple, res: TensorId, dst: TensorId) {
+    let LayerCtx { c, ne, batch, .. } = *lc;
+    let hc_pre = lc.s.hc.hc_pre;
+    hc_compute_mix(g, lc, t, res, hc_pre);
     g.push(Op::HyperConnectPre {
         x: res,
         weights: hc_pre,
@@ -323,6 +336,7 @@ fn emit_q4_ple(g: &mut Graph, lc: &LayerCtx<'_>, pw: Qwen4PleW, lin: &Lin<'_>) {
         rows: batch as u32,
         hc: hc as u32,
         n_embd: ne as u32,
+        copysign: false,
     });
 
     let ple_normed = g.internal(super::f32_2d(batch, hcw));
@@ -362,6 +376,111 @@ fn emit_q4_ple(g: &mut Graph, lc: &LayerCtx<'_>, pw: Qwen4PleW, lin: &Lin<'_>) {
     g.push(Op::Add {
         a: hcr0,
         b: ple_gated,
+        dst: hcr0,
+        n: (batch * hcw) as u32,
+    });
+}
+
+/// `deepseek41` Engram n-gram hash embedding module: project host-gathered hash buckets into
+/// `[key, value]`, weightless per-stream RMSNorm on `hcr[0]` and `key`, multiply normalized
+/// residual streams by `engram_gate`, `Op::PleGate { copysign: true }`, and residual add into
+/// `hcr[0]`.
+fn emit_dsv41_engram(g: &mut Graph, lc: &LayerCtx<'_>, e: usize, ew: Dsv41EngramW, lin: &Lin<'_>) {
+    let LayerCtx {
+        c,
+        batch,
+        ne,
+        eps,
+        hc_ones,
+        dsv41_engram_in,
+        ..
+    } = *lc;
+    let engram = c
+        .dsv41_engram
+        .as_ref()
+        .expect("emit_dsv41_engram requires Config::dsv41_engram");
+    let engram_in = dsv41_engram_in.expect("deepseek41 Engram layer declares dsv41_engram_in");
+    let ones = hc_ones.expect("deepseek41 build declares hc_ones");
+    let hc = c.hc_mult;
+    let hcw = hc * ne;
+    let hcr0 = lc.s.hc.hcr[0];
+    let row_w = engram.row_width();
+    let rows = if engram.layers.len() == 1 {
+        engram_in
+    } else {
+        let r = g.internal(super::f32_2d(batch, row_w));
+        g.push(Op::Copy {
+            src: engram_in,
+            src_off: (e * batch * row_w) as u32,
+            dst: r,
+            dst_off: 0,
+            n: (batch * row_w) as u32,
+        });
+        r
+    };
+    let kv = g.internal(super::f32_2d(batch, (hc + 1) * ne));
+    lin(g, rows, ew.kv, kv, batch, row_w, (hc + 1) * ne);
+    let key = g.internal(super::f32_2d(batch, hcw));
+    let val = g.internal(super::f32_2d(batch, ne));
+    g.push(Op::CopyStrided {
+        src: kv,
+        src_off: 0,
+        src_stride: ((hc + 1) * ne) as u32,
+        dst: key,
+        dst_off: 0,
+        dst_stride: hcw as u32,
+        rows: batch as u32,
+        n: hcw as u32,
+    });
+    g.push(Op::CopyStrided {
+        src: kv,
+        src_off: hcw as u32,
+        src_stride: ((hc + 1) * ne) as u32,
+        dst: val,
+        dst_off: 0,
+        dst_stride: ne as u32,
+        rows: batch as u32,
+        n: ne as u32,
+    });
+    let kn = g.internal(super::f32_2d(batch, hcw));
+    g.push(Op::RmsNorm {
+        x: key,
+        weight: ones,
+        dst: kn,
+        rows: (batch * hc) as u32,
+        dim: ne as u32,
+        eps,
+    });
+    let xn = g.internal(super::f32_2d(batch, hcw));
+    g.push(Op::RmsNorm {
+        x: hcr0,
+        weight: ones,
+        dst: xn,
+        rows: (batch * hc) as u32,
+        dim: ne as u32,
+        eps,
+    });
+    g.push(Op::MulVec {
+        x: xn,
+        vec: ew.gate,
+        dst: xn,
+        rows: batch as u32,
+        n: hcw as u32,
+    });
+    let gated = g.internal(super::f32_2d(batch, hcw));
+    g.push(Op::PleGate {
+        key: kn,
+        query: xn,
+        value: val,
+        dst: gated,
+        rows: batch as u32,
+        hc: hc as u32,
+        n_embd: ne as u32,
+        copysign: true,
+    });
+    g.push(Op::Add {
+        a: hcr0,
+        b: gated,
         dst: hcr0,
         n: (batch * hcw) as u32,
     });
@@ -423,6 +542,12 @@ pub(super) fn emit_layer(
     if let Some(pw) = lw.q4_ple {
         emit_q4_ple(g, lc, pw, lin);
     }
+    if let (Some(engram), Some(ew)) = (c.dsv41_engram.as_ref(), lw.dsv41_engram) {
+        let e = engram
+            .engram_index(l)
+            .expect("dsv41_engram layer index must match config");
+        emit_dsv41_engram(g, lc, e, ew, lin);
+    }
     let theta = c.layer_rope_theta(l); // gemma dual-rope (SWA 1e4 / full 1e6); uniform else
     let (layer, mask) = layer_attention(lc, l);
     // DeepSeek V4's and step35's per-layer SwiGLU clamps: `swiglu_clamp_exp[il]` on the ROUTED
@@ -453,7 +578,35 @@ pub(super) fn emit_layer(
     // hyper-connection wrap instead of reading `hidden` directly: the wrap collapses the
     // `hc_mult` streams into `hn`, and `attn_norm` then normalises that.
     let attn_in = if let Some(hcl) = &lw.hc {
-        hc_wrap_pre(g, lc, &hcl.attn, hcr[0], hn);
+        if c.deepseek41 {
+            // Single-pass mHC: layer 0 collapses stream 0 directly; later layers collapse with
+            // `hc_pre_prev` produced by the previous layer's FFN. `attn_mix` computes into
+            // `(hc_pre, hc_post, hc_comb)` for this attention's post and the FFN's pre.
+            if l == 0 {
+                g.push(Op::CopyStrided {
+                    src: hcr[0],
+                    src_off: 0,
+                    src_stride: lc.s.hc.hcw as u32,
+                    dst: hn,
+                    dst_off: 0,
+                    dst_stride: ne as u32,
+                    rows: batch as u32,
+                    n: ne as u32,
+                });
+            } else {
+                g.push(Op::HyperConnectPre {
+                    x: hcr[0],
+                    weights: lc.s.hc.hc_pre_prev,
+                    dst: hn,
+                    rows: batch as u32,
+                    hc: c.hc_mult as u32,
+                    n_embd: ne as u32,
+                });
+            }
+            hc_compute_mix(g, lc, &hcl.attn, hcr[0], lc.s.hc.hc_pre);
+        } else {
+            hc_wrap_pre(g, lc, &hcl.attn, hcr[0], hn);
+        }
         hn
     } else if let Some((attn_hc, _)) = lw.q4_hc {
         let ones = lc.hc_ones.expect("qwen4exp build always declares hc_ones");
@@ -735,7 +888,21 @@ fn emit_ffn_input(
                 n_embd: ne as u32,
             });
         }
-        hc_wrap_pre(g, lc, &hcl.ffn, hcr[1], hn);
+        if c.deepseek41 {
+            // Single-pass mHC: collapse FFN input using attention's `hc_pre`, then compute FFN's
+            // own mix into `hc_pre_prev` for the next layer (or head).
+            g.push(Op::HyperConnectPre {
+                x: hcr[1],
+                weights: lc.s.hc.hc_pre,
+                dst: hn,
+                rows: batch as u32,
+                hc: c.hc_mult as u32,
+                n_embd: ne as u32,
+            });
+            hc_compute_mix(g, lc, &hcl.ffn, hcr[1], lc.s.hc.hc_pre_prev);
+        } else {
+            hc_wrap_pre(g, lc, &hcl.ffn, hcr[1], hn);
+        }
         let fn_w = lw.ffn_norm.expect("HC layer always has ffn_norm");
         g.push(Op::RmsNorm {
             x: hn,
@@ -966,6 +1133,7 @@ fn emit_mixer(
         eps,
         comp,
         dsv4_tiers,
+        dsv41_tiers,
         q_positions,
         v_ones,
         mla_q_gain,
@@ -994,6 +1162,8 @@ fn emit_mixer(
         emit_shortconv(g, cx, sw);
     } else if let MixerW::Dsv4(mw) = &lw.mixer {
         emit_dsv4(g, cx, &d4, mw, dsv4_tiers, comp);
+    } else if let MixerW::Dsv41(mw) = &lw.mixer {
+        emit_dsv41(g, cx, &d4, mw, dsv41_tiers, comp);
     } else if let MixerW::Mla(mw) = &lw.mixer {
         let scratch = MlaScratch {
             mla_q,

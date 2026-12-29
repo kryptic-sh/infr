@@ -421,6 +421,7 @@ impl ArchCtx<'_> {
         let Self {
             deepseek32,
             deepseek4,
+            deepseek41,
             glm_dsa,
             ..
         } = *self;
@@ -435,8 +436,12 @@ impl ArchCtx<'_> {
         if deepseek32 && indexer_head_size <= rope_dim {
             bail!("{key} = {indexer_head_size} must exceed {rope_key} = {rope_dim}");
         }
-        if ((deepseek4 && compress_ratios.contains(&4)) || glm_dsa) && indexer_head_size < rope_dim
-        {
+        let has_indexed_tier = if deepseek41 {
+            compress_ratios.iter().any(|&r| r != 0)
+        } else {
+            compress_ratios.contains(&4)
+        };
+        if ((deepseek4 && has_indexed_tier) || glm_dsa) && indexer_head_size < rope_dim {
             bail!("{key} = {indexer_head_size} is narrower than {rope_key} = {rope_dim}");
         }
         Ok(())
@@ -509,7 +514,12 @@ impl ArchCtx<'_> {
     /// deepseek4's per-layer compression ratios (`Config::compress_ratios`); empty on every
     /// other arch.
     pub(super) fn compress_ratios(&self, n_layer: usize) -> Result<Vec<usize>> {
-        let Self { g, deepseek4, .. } = *self;
+        let Self {
+            g,
+            deepseek4,
+            deepseek41,
+            ..
+        } = *self;
         let mk = |k: &str| self.mk(k);
         // `compress_ratios` is the master per-layer switch (see `Config::compress_ratios`). The
         // reference reads the array length FIRST and throws when it is shorter than `block_count`,
@@ -534,11 +544,13 @@ impl ArchCtx<'_> {
                 .enumerate()
                 .map(|(il, v)| {
                     let r = v.as_u64().unwrap_or(u64::MAX) as usize;
-                    // `deepseek4.cpp::load_arch_tensors`: "DeepSeek-V4 loader only supports
-                    // compression ratios 0, 4, and 128". An unknown ratio is not a wider variant of
-                    // a known one — it decides which tensors the layer HAS — so refuse rather than
-                    // round it to the nearest tier.
-                    if !matches!(r, 0 | 4 | 128) {
+                    if deepseek41 {
+                        if !matches!(r, 0..=2) {
+                            bail!("{key}[{il}] = {v:?} is not one of 0, 1, 2");
+                        }
+                    } else if !matches!(r, 0 | 4 | 128) {
+                        // `deepseek4.cpp::load_arch_tensors`: "DeepSeek-V4 loader only supports
+                        // compression ratios 0, 4, and 128".
                         bail!("{key}[{il}] = {v:?} is not one of 0, 4, 128");
                     }
                     Ok(r)
@@ -702,7 +714,7 @@ impl Config {
     /// expert-id table and NO `exp_probs_b` router bias. `false` for every layer of every other
     /// arch (`hash_layer_count == 0`).
     pub fn is_hash_moe_layer(&self, il: usize) -> bool {
-        il < self.hash_layer_count
+        !self.deepseek41 && il < self.hash_layer_count
     }
 
     /// deepseek4: the per-pair rope frequency divisors (`rope_dim / 2` floats) of every rope on a

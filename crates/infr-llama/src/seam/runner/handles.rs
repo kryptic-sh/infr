@@ -8,7 +8,7 @@ use infr_core::tensor::TensorId;
 /// whole-model graph holds every layer; a layer-span graph holds only its own, so declaration and
 /// binding scale with the span rather than the model depth.
 #[derive(Clone, Debug)]
-pub(super) struct LayerSlice<T> {
+pub(in crate::seam) struct LayerSlice<T> {
     first: usize,
     items: Vec<T>,
 }
@@ -53,6 +53,7 @@ pub(super) struct SessionBufs<'a> {
     pub(super) ipl_buf: &'a Option<Box<dyn Buffer>>,
     pub(super) q4_ple_buf: &'a Option<Box<dyn Buffer>>,
     pub(super) q4_ple_state: &'a Option<Box<dyn Buffer>>,
+    pub(super) dsv41_engram_buf: &'a Option<Box<dyn Buffer>>,
     pub(super) host_logits: &'a crate::seam::logits::HostLogits,
 }
 
@@ -133,6 +134,7 @@ pub struct DecodeHandles {
     pub(super) pl_tok_in: Option<TensorId>,
     pub(super) q4_ple_in: Option<TensorId>,
     pub(super) q4_ple_state: Option<TensorId>,
+    pub(super) dsv41_engram_in: Option<TensorId>,
     // Perf: DiffusionGemma in-graph self-conditioning inputs/weight — `Some` only when
     // `build_graph` was called with `gpu_sc: Some(true)` (see `build_graph`'s doc). `sc_logits` is
     // the per-step Input (host-premultiplied previous canvas logits); `sc_embt` is the one-time

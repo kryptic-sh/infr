@@ -189,6 +189,16 @@ pub(super) fn init_session(
     } else {
         None
     };
+    let dsv41_engram_buf = match c.dsv41_engram.as_ref() {
+        Some(engram) => Some(
+            be.alloc(
+                engram.layers.len() * engram.row_width() * 4,
+                BufferUsage::Staging,
+            )
+            .map_err(|e| anyhow!("{e}"))?,
+        ),
+        None => None,
+    };
     // Its device buffer, where it has one, is priced in the activation reserve
     // (`dense_act_reserve_at`'s `logits_row_bytes` term).
     let logits = crate::seam::logits::HostLogits::session_row(be, c.vocab * 4)?;
@@ -213,6 +223,7 @@ pub(super) fn init_session(
         ipl_buf,
         q4_ple_buf,
         q4_ple_state,
+        dsv41_engram_buf,
         logits,
         max_ctx: want_ctx,
         #[cfg(test)]
@@ -855,6 +866,7 @@ pub(super) fn session_stable(
             }
     };
     let q4_ple = crate::build_qwen4_ple_meta(g, c)?;
+    let dsv41_engram = crate::build_dsv41_engram_meta(g, c)?;
     Ok(SessionStable {
         has_wv,
         has_wk,
@@ -872,5 +884,6 @@ pub(super) fn session_stable(
         fuse_qkv,
         moe_batched_ok,
         q4_ple,
+        dsv41_engram,
     })
 }

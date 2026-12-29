@@ -1197,6 +1197,7 @@ impl CpuBackend {
             rows,
             hc,
             n_embd,
+            copysign,
         } = *op
         else {
             unreachable!("`exec_op` sends only `Op::PleGate` here")
@@ -1232,6 +1233,8 @@ impl CpuBackend {
                     1.0f32
                 } else if s < 0.0 {
                     -1.0f32
+                } else if copysign {
+                    1.0f32
                 } else {
                     0.0f32
                 };

@@ -135,6 +135,20 @@ pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
             ple_hist.and_then(|h| h.checked_mul(hc_dim?)),
         )?;
     }
+    if let Some(engram) = &c.dsv41_engram {
+        let row_w = engram.head_count.checked_mul(engram.head_dim);
+        pair(
+            ("ple.head_count", engram.head_count),
+            ("embedding_length_per_layer_input", engram.head_dim),
+            row_w,
+        )?;
+        pair(
+            ("ple.layers.len", engram.layers.len()),
+            ("engram_row_width", row_w.unwrap_or(usize::MAX)),
+            row_w.and_then(|w| engram.layers.len().checked_mul(w)),
+        )?;
+        product(("engram_hc_inputs", c.hc_mult.saturating_add(1)), embd)?;
+    }
     // The history holds one token less than the cache length.
     pair(
         ("shortconv.l_cache", c.shortconv_l_cache),

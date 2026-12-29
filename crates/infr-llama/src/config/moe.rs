@@ -67,6 +67,7 @@ impl ArchCtx<'_> {
             deepseek2,
             deepseek32,
             deepseek4,
+            deepseek41,
             glm_dsa,
             llama4,
             ernie4_5_moe,
@@ -182,7 +183,7 @@ impl ArchCtx<'_> {
                 )?
             } else if glm_dsa {
                 glm_dsa_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
-            } else if qwen4exp {
+            } else if qwen4exp || deepseek4 {
                 qwen4exp_expert_ff(
                     g,
                     &mk("expert_feed_forward_length"),
@@ -256,8 +257,12 @@ impl ArchCtx<'_> {
                 };
                 (
                     gating,
-                    expert_weights_norm,
-                    false, // weight-before-FFN: always false for deepseek2
+                    if deepseek41 {
+                        expert_weights_norm && n_used > 1
+                    } else {
+                        expert_weights_norm
+                    },
+                    false, // weight-before-FFN: always false for deepseek2/4/41
                     routed_weights_scale()?,
                 )
             } else if deepseek {

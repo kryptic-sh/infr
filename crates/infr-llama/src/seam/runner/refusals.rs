@@ -21,9 +21,14 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
     Ok(())
 }
 
-/// Refuse an architecture on backends where it is not yet implemented (`qwen4exp`, `qwen3next`,
-/// `step35`, and `hy_v4` run on CPU only so far).
+/// Refuse an architecture on backends where it is not yet implemented (`deepseek41`, `qwen4exp`,
+/// `qwen3next`, `step35`, and `hy_v4` run on CPU only so far).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
+    if c.deepseek41 && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch=deepseek41 on the {be_name} backend is not yet implemented (CPU only)"
+        ));
+    }
     if c.qwen4exp && be_name != "cpu" {
         return Err(anyhow!(
             "arch=qwen4exp on the {be_name} backend is not yet implemented (CPU only)"
@@ -88,13 +93,24 @@ pub(super) fn refuse_dsv4_shapes(c: &Config, nh: usize) -> AResult<()> {
         // every other head of the layer (`build_lid_top_k`'s `n_rot()`), so its key must be at
         // least that wide. `Config::from_gguf` refuses a narrower one, so this only guards a
         // `Config` built in code.
-        if let Some(l) = (0..c.n_layer).find(|&l| c.layer_compress_ratio(l) == 4)
+        let compressed_indexer_layer = if c.deepseek41 {
+            (0..c.n_layer).find(|&l| c.layer_compress_ratio(l) != 0)
+        } else {
+            (0..c.n_layer).find(|&l| c.layer_compress_ratio(l) == 4)
+        };
+        if let Some(l) = compressed_indexer_layer
             && c.indexer_head_size < c.rope_dim
         {
             return Err(anyhow!(
-                "arch=deepseek4 (DeepSeek V4) layer {l} has compress_ratio 4, but the \
-                     lightning indexer's attention.indexer.key_length {} is narrower than \
-                     rope.dimension_count {}, the tail every head of a compressed layer ropes.",
+                "arch={} layer {l} has compress_ratio {}, but the lightning indexer's \
+                 attention.indexer.key_length {} is narrower than rope.dimension_count {}, \
+                 the tail every head of a compressed layer ropes.",
+                if c.deepseek41 {
+                    "deepseek41"
+                } else {
+                    "deepseek4"
+                },
+                c.layer_compress_ratio(l),
                 c.indexer_head_size,
                 c.rope_dim,
             ));

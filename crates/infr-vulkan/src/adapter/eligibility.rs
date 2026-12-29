@@ -353,6 +353,7 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             // record time, so a replayed tape would select keys for the position it was recorded
             // at.
             Op::LightningIndexer { .. } => "LightningIndexer",
+            Op::LightningIndexerCand { .. } => "LightningIndexerCand",
             // The attention temperature's factor depends on the position baked into the op at
             // record time; a replayed tape would scale every later token by the recorded one.
             Op::AttnTemp { .. } => "AttnTemp",

@@ -57,15 +57,19 @@ pub(super) fn emit_hc_head(g: &mut Graph, cx: &TailCtx<'_>) {
         hc_normed,
         hc_hmixes,
         hc_pre,
+        hc_pre_prev,
         ..
     } = hc;
-    // DeepSeek V4's hyper-connection HEAD: collapse the `hc_mult` streams back into `hidden`,
-    // which the LM-head tail below then reads exactly as every other arch does. `build_hc_head`
-    // is `Op::HyperConnectMix { gates: None }` + `Op::HyperConnectPre` — its `output_hc_fn` is
-    // `{hc_dim, hc}`, so its `mixes` IS the `pre` chunk, read at the same `scale[0]` /
-    // `base[0..hc]` indices the wrapping form uses. A partial span stops at a layer boundary
-    // with the stream left in `hcr[0]` for the next.
-    if let (Some(t), false) = (hc_head, hc_carry) {
+    if c.deepseek41 && !hc_carry {
+        g.push(Op::HyperConnectPre {
+            x: hcr[0],
+            weights: hc_pre_prev,
+            dst: hidden,
+            rows: batch as u32,
+            hc: c.hc_mult as u32,
+            n_embd: ne as u32,
+        });
+    } else if let (Some(t), false) = (hc_head, hc_carry) {
         let ones = hc_ones.expect("deepseek4 build always declares hc_ones");
         g.push(Op::RmsNorm {
             x: hcr[0],

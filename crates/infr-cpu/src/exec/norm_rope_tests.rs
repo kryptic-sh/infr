@@ -622,3 +622,48 @@ fn fused_rmsnorm_act_quant_matches_unfused_bit_for_bit() {
         }
     }
 }
+
+#[test]
+fn ple_gate_copysign_and_sgn_differ_only_at_zero_dot_product() {
+    let run = |copysign: bool| -> Vec<f32> {
+        let (rows, hc, ne) = (1usize, 3usize, 2usize);
+        let mut g = Graph::new();
+        let key = g.input(TensorDesc::new(vec![rows, hc, ne], DType::F32));
+        let query = g.input(TensorDesc::new(vec![rows, hc, ne], DType::F32));
+        let value = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![rows, hc, ne], DType::F32));
+        g.push(Op::PleGate {
+            key,
+            query,
+            value,
+            dst,
+            rows: rows as u32,
+            hc: hc as u32,
+            n_embd: ne as u32,
+            copysign,
+        });
+        let k = [2.0f32, 0.0, 0.0, 0.0, -2.0, 0.0];
+        let q = [1.0f32, 0.0, 1.0, 0.0, 1.0, 0.0];
+        let v = [1.0f32, 2.0];
+        let raw = run_cpu_graph(
+            &g,
+            &[
+                (key, f32_bytes(&k)),
+                (query, f32_bytes(&q)),
+                (value, f32_bytes(&v)),
+            ],
+            &[(dst, rows * hc * ne * 4)],
+        );
+        bytemuck::cast_slice::<u8, f32>(&raw[0]).to_vec()
+    };
+    let sgn_out = run(false);
+    let copy_out = run(true);
+    // Stream 0 (+dot) and stream 2 (-dot) agree bit-for-bit.
+    assert_eq!(sgn_out[0..2], copy_out[0..2]);
+    assert_eq!(sgn_out[4..6], copy_out[4..6]);
+    // Stream 1 (zero dot): sgn(0) = 0 -> sigmoid(0) = 0.5, copysign(+1, 0) -> sigmoid(1e-3).
+    assert!((sgn_out[2] - 0.5).abs() < 1e-7);
+    let want_zero_copy = 1.0 / (1.0 + (-1.0e-3f32).exp());
+    assert!((copy_out[2] - want_zero_copy).abs() < 1e-7);
+    assert!((copy_out[3] - 2.0 * want_zero_copy).abs() < 1e-7);
+}

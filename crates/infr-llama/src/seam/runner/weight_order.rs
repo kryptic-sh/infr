@@ -6,7 +6,8 @@
 //! binds weights to the wrong handles, silently.
 use crate::Config;
 use crate::seam::weights::{
-    FfnW, HcTriple, LayerHcW, LayerW, MixerW, MoeBiasW, MoeSharedW, Qwen4HcMixW, Qwen4PleW,
+    Dsv41EngramW, FfnW, HcTriple, LayerHcW, LayerW, MixerW, MoeBiasW, MoeSharedW, Qwen4HcMixW,
+    Qwen4PleW,
 };
 use crate::seam::{BindWeight, WBytes};
 use anyhow::{Result as AResult, anyhow};
@@ -24,9 +25,9 @@ mod model_wide;
 pub(super) use bytes::permute_neox_rows;
 pub use bytes::{is_norm_weight, widen_to_f32_bytes};
 use mixers::{
-    declare_attn, declare_delta_net, declare_dsv4, declare_hc_triple, declare_mla,
+    declare_attn, declare_delta_net, declare_dsv4, declare_dsv41, declare_hc_triple, declare_mla,
     declare_short_conv, upload_attn_norms_and_output, upload_attn_projections, upload_delta_net,
-    upload_dsv4, upload_mla, upload_short_conv,
+    upload_dsv4, upload_dsv41, upload_mla, upload_short_conv,
 };
 use model_wide::{
     declare_exl3_signs, declare_gather_tables, declare_hadamard, declare_head, declare_ones,
@@ -467,9 +468,36 @@ fn declare_q4_ple(d: &mut Declarer<'_>, l: usize) -> Option<Qwen4PleW> {
     })
 }
 
+fn upload_dsv41_engram(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    if up
+        .cx
+        .c
+        .dsv41_engram
+        .as_ref()
+        .and_then(|e| e.engram_index(l))
+        .is_some()
+    {
+        up.wload_layer(l, "engram_kv.weight")?;
+        up.wload_layer(l, "engram_gate.weight")?;
+    }
+    Ok(())
+}
+
+fn declare_dsv41_engram(d: &mut Declarer<'_>, l: usize) -> Option<Dsv41EngramW> {
+    d.cx.c
+        .dsv41_engram
+        .as_ref()
+        .and_then(|e| e.engram_index(l))
+        .map(|_| Dsv41EngramW {
+            kv: d.wpush(),
+            gate: d.wpush(),
+        })
+}
+
 fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
     upload_q4_ple(up, l)?;
+    upload_dsv41_engram(up, l)?;
     if c.qwen4exp {
         upload_q4_hc(up, l, "hc_attn")?;
     } else {
@@ -489,6 +517,8 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
                 up.wload_layer(l, name)?;
             }
         }
+    } else if c.deepseek41 {
+        upload_dsv41(up, l)?;
     } else if c.deepseek4 {
         upload_dsv4(up, l)?;
     } else if c.is_delta_layer(l) {
@@ -508,12 +538,16 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     let c = d.cx.c;
     let q4_ple = declare_q4_ple(d, l);
+    let dsv41_engram = declare_dsv41_engram(d, l);
     let (attn_norm, q4_attn_hc) = if c.qwen4exp {
         (None, Some(declare_q4_hc(d, true)))
     } else {
         (Some(d.wpush()), None)
     };
-    let (mixer, hc) = if c.deepseek4 {
+    let (mixer, hc) = if c.deepseek41 {
+        let (mixer, hc) = declare_dsv41(d, l);
+        (MixerW::Dsv41(mixer), Some(hc))
+    } else if c.deepseek4 {
         let (mixer, hc) = declare_dsv4(d, l);
         (MixerW::Dsv4(mixer), Some(hc))
     } else if c.deepseek2 || c.hy_v4 {
@@ -546,6 +580,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         hc,
         q4_hc,
         q4_ple,
+        dsv41_engram,
         attn_sub_norm,
         post_attn,
         ffn_norm,

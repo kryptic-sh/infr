@@ -61,10 +61,22 @@ pub(super) const DSV4_PREFILL_SCORE_BYTES: usize = 64 << 20;
 /// neither buffer and keeps `max_rows`. The chunk height changes no number: the batched prefill
 /// equals one position per graph at any height.
 pub(super) fn prefill_chunk_rows(c: &Config, start: usize, max_rows: usize) -> usize {
-    let ratio = DSV4_CSA_RATIO as usize;
-    if !(0..c.n_layer).any(|l| c.layer_compress_ratio(l) == ratio) {
+    let min_ratio = if c.deepseek41 {
+        (0..c.n_layer)
+            .filter_map(|l| match c.layer_compress_ratio(l) {
+                0 => None,
+                r => Some(r),
+            })
+            .min()
+    } else {
+        let ratio = DSV4_CSA_RATIO as usize;
+        (0..c.n_layer)
+            .any(|l| c.layer_compress_ratio(l) == ratio)
+            .then_some(ratio)
+    };
+    let Some(ratio) = min_ratio else {
         return max_rows;
-    }
+    };
     let bytes = |rows: usize| rows * ((start + rows) / ratio) * std::mem::size_of::<f32>();
     // `bytes` grows with `rows`, so the tallest chunk that fits is a binary search away.
     let (mut lo, mut hi) = (1, max_rows.max(1));
@@ -87,7 +99,7 @@ pub(super) fn prefill_chunk_rows(c: &Config, start: usize, max_rows: usize) -> u
 /// indexer query — runs at `compress_rope_theta` with the file's YaRN scaling, which `Op::Rope`
 /// takes as per-pair divisors (`Config::dsv4_compressed_rope_divisors` maps one onto the other).
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Dsv4Rope {
+pub struct Dsv4Rope {
     pub(super) head_dim: u32,
     pub(super) rope_dim: u32,
     pub(super) theta: f32,

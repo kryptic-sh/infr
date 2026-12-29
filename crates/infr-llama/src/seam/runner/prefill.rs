@@ -4,7 +4,7 @@ use super::build::{BuildArgs, BuildCx, build_graph};
 use super::embed::EmbedAccum;
 use super::{DecodeHandles, PrefillTap, SessionBufs, bind_layer_io, upload_step_inputs};
 use crate::seam::routing::RouteBufs;
-use crate::seam::{TokenEmbd, e2b_ipl_rows, qwen4_ple_rows};
+use crate::seam::{TokenEmbd, dsv41_engram_rows, e2b_ipl_rows, qwen4_ple_rows};
 use crate::{Config, EngineConfig, PerLayerEmbd};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities};
@@ -48,7 +48,7 @@ pub(super) struct PrefillCtx<'a, 'r> {
 /// shared-KV layer past `n_layer_kv_from_start` reads an earlier layer's cache, which a span
 /// that starts past layer 0 does not declare or bind).
 pub(super) fn layer_stack_spannable(c: &Config, e2b: bool) -> bool {
-    !e2b && c.n_layer_kv_from_start == c.n_layer && !c.has_shared_indexer()
+    !e2b && c.n_layer_kv_from_start == c.n_layer && !c.has_shared_indexer() && !c.deepseek41
 }
 
 /// Prefill the un-cached suffix, all but its last token, in chunks, and return the position the
@@ -328,6 +328,8 @@ struct PfChunk {
     ipl: Option<Box<dyn Buffer>>,
     /// `qwen4exp` host-gathered PLE embedding rows.
     q4_ple: Option<Box<dyn Buffer>>,
+    /// `deepseek41` host-gathered Engram PLE embedding rows.
+    dsv41_engram: Option<Box<dyn Buffer>>,
     /// DeepSeek V4 split into layer spans: the `[m, hc_mult * n_embd]` widened residual
     /// stream the spans hand each other (`DecodeHandles::hc_resid`).
     wide: Option<Box<dyn Buffer>>,
@@ -440,6 +442,17 @@ fn upload_chunk(
     } else {
         None
     };
+    let dsv41_engram = if let (Some(engram), Some(meta)) = (&c.dsv41_engram, build.dsv41_engram) {
+        let rows = dsv41_engram_rows(g, engram, meta, prompt, cstart..cend)?;
+        let b = be
+            .alloc(rows.len() * 4, BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        be.upload(b.as_ref(), bytemuck::cast_slice(&rows))
+            .map_err(|e| anyhow!("{e}"))?;
+        Some(b)
+    } else {
+        None
+    };
     // Every span of a split V4 stack reads and advances it; the first fills it.
     let wide = if (c.deepseek4 || c.qwen4exp || c.hy_v4) && layer_major {
         Some(
@@ -457,6 +470,7 @@ fn upload_chunk(
         pos,
         ipl,
         q4_ple,
+        dsv41_engram,
         wide,
     })
 }
@@ -480,6 +494,9 @@ impl PfChunk {
         }
         if let (Some(pid), Some(pb)) = (pf_h.q4_ple_in, &self.q4_ple) {
             pf_b.bind(pid, pb.as_ref());
+        }
+        if let (Some(eid), Some(eb)) = (pf_h.dsv41_engram_in, &self.dsv41_engram) {
+            pf_b.bind(eid, eb.as_ref());
         }
         if let Some(hr) = pf_h.hc_resid {
             let wide = self

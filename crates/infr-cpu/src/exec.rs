@@ -611,6 +611,7 @@ impl CpuBackend {
                     self.op_lightning_indexer::<CAPPED>(cx, op)?;
                 }
             }
+            Op::LightningIndexerCand { .. } => self.op_lightning_indexer_cand::<CAPPED>(cx, op)?,
             Op::TopkMask { .. } => self.op_topk_mask(cx, op)?,
             Op::CompressPool { .. } => self.op_compress_pool(cx, op)?,
         }

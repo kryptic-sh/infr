@@ -21,6 +21,7 @@ pub(super) struct HcScratch {
     pub(super) hc_mixes: TensorId,
     pub(super) hc_hmixes: TensorId,
     pub(super) hc_pre: TensorId,
+    pub(super) hc_pre_prev: TensorId,
     pub(super) hc_post: TensorId,
     pub(super) hc_comb: TensorId,
     pub(super) hc_lo: TensorId,
@@ -270,6 +271,7 @@ fn declare_hc(g: &mut Graph, c: &Config, batch: usize, ne: usize, hc_carry: bool
     let hc_mixes = g.internal(f32_2d(batch, ((2 + c.hc_mult) * c.hc_mult).max(1)));
     let hc_hmixes = g.internal(f32_2d(batch, c.hc_mult.max(1)));
     let hc_pre = g.internal(f32_2d(batch, c.hc_mult.max(1)));
+    let hc_pre_prev = g.internal(f32_2d(batch, c.hc_mult.max(1)));
     let hc_post = g.internal(f32_2d(batch, c.hc_mult.max(1)));
     let hc_comb = g.internal(f32_2d(batch, (c.hc_mult * c.hc_mult).max(1)));
     let hc_lo = g.internal(f32_2d(batch, c.hc_low_rank.max(1)));
@@ -282,6 +284,7 @@ fn declare_hc(g: &mut Graph, c: &Config, batch: usize, ne: usize, hc_carry: bool
         hc_mixes,
         hc_hmixes,
         hc_pre,
+        hc_pre_prev,
         hc_post,
         hc_comb,
         hc_lo,

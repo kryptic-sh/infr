@@ -76,6 +76,7 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::MISTRAL4
         | crate::arch::DEEPSEEK32
         | crate::arch::DEEPSEEK4
+        | crate::arch::DEEPSEEK41
         | crate::arch::BITNET
         | crate::arch::BITNET_B158
         | crate::arch::SMOLLM3
@@ -137,6 +138,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) deepseek32: bool,
     pub(super) deepseek2: bool,
     pub(super) deepseek4: bool,
+    pub(super) deepseek41: bool,
     pub(super) glm_dsa: bool,
     pub(super) llama4: bool,
     pub(super) smollm3: bool,
@@ -190,7 +192,8 @@ impl<'a> ArchCtx<'a> {
         // gate — the MLA mixer, `kv_row_elems`' 576-wide row, the f16-only cache, the group-limited
         // router — is wrong for it. Sharing is limited to the MoE block, the shared expert, the
         // Q-LoRA projection and generic plumbing, each of which is picked up by name below.
-        let deepseek4 = arch == crate::arch::DEEPSEEK4;
+        let deepseek41 = arch == crate::arch::DEEPSEEK41;
+        let deepseek4 = arch == crate::arch::DEEPSEEK4 || deepseek41;
         // llama4 (Scout etc.): shares the llama attention skeleton (NORM/interleaved rope, no bias,
         // converter-permuted q/k) but adds a 16-expert sigmoid top-1 MoE + iRoPE (per-layer NoPE) +
         // a weightless post-rope Q/K L2-norm. All the divergent semantics are HARDCODED for `llama4`
@@ -256,6 +259,7 @@ impl<'a> ArchCtx<'a> {
             deepseek32,
             deepseek2,
             deepseek4,
+            deepseek41,
             glm_dsa,
             llama4,
             smollm3,
@@ -930,6 +934,7 @@ impl Config {
             deepseek32,
             deepseek2,
             deepseek4,
+            deepseek41,
             glm_dsa,
             llama4,
             ernie4_5_moe,
@@ -987,9 +992,16 @@ impl Config {
         let (n_expert_groups, n_expert_groups_used) = cx.expert_groups()?;
         let (indexer_n_head, indexer_head_size, indexer_top_k) = cx.indexer_keys()?;
         // The indexer's `k_norm` is a real (mean-centred) LayerNorm: `deepseek32.cpp` hardcodes
-        // `f_norm_eps = 1e-6`, `glm-dsa.cpp` leaves `f_norm_eps = 0.0`, and `hy-v4.cpp` updates it
-        // below to `f_norm_rms_eps` (`rms_eps`).
-        let norm_eps = if deepseek32 { 1e-6 } else { 0.0 };
+        // `f_norm_eps = 1e-6`, `deepseek41` reads optional `attention.layer_norm_epsilon`,
+        // `glm-dsa.cpp` leaves `f_norm_eps = 0.0`, and `hy-v4.cpp` updates it below to
+        // `f_norm_rms_eps` (`rms_eps`).
+        let norm_eps = if deepseek32 {
+            1e-6
+        } else if deepseek41 {
+            meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(0.0, |v| v as f32)
+        } else {
+            0.0
+        };
         let blocks = cx.block_counts()?;
         let BlockCounts {
             total: n_layer_all,
@@ -1024,6 +1036,10 @@ impl Config {
             cx.v4_counts()?;
         let (compress_rope_theta, hc_eps) = cx.v4_floats()?;
         let compress_ratios = cx.compress_ratios(n_layer)?;
+        let (dsv41_kv_src, dsv41_topk_src) = cx.dsv41_source_layers(n_layer, &compress_ratios)?;
+        let (dsv41_cand_src, dsv41_cand_topk_blocks, dsv41_cand_block_size) =
+            cx.dsv41_candidate_selection(n_layer, &dsv41_topk_src, &compress_ratios)?;
+        let dsv41_engram = cx.dsv41_engram(n_layer)?;
         let (swiglu_clamp_exp, swiglu_clamp_shexp) = if hy_v4 {
             let exp = cx
                 .clamp_arr("swiglu_clamp_exp", n_layer_all, n_layer)?
@@ -1401,6 +1417,13 @@ impl Config {
             glm_dsa,
             indexer_types,
             deepseek4,
+            deepseek41,
+            dsv41_kv_src,
+            dsv41_topk_src,
+            dsv41_cand_src,
+            dsv41_cand_topk_blocks,
+            dsv41_cand_block_size,
+            dsv41_engram,
             compress_ratios,
             swiglu_clamp_exp,
             swiglu_clamp_shexp,

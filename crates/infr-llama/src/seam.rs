@@ -24,6 +24,7 @@ use infr_gguf::{Gguf, TensorBytes};
 
 mod bench_depth;
 mod binders;
+mod dsv41_emit;
 mod dsv4_emit;
 mod dsv4_plan;
 mod exl3;
@@ -970,6 +971,38 @@ fn e2b_ipl_rows(g: &Gguf, ple: &PerLayerEmbd, tokens: &[u32]) -> AResult<Vec<f32
     Ok(out)
 }
 
+struct PleTable<'a> {
+    bytes: &'a [u8],
+    dtype: DType,
+    row_bytes: usize,
+    hd: usize,
+    scale: Option<f32>,
+}
+
+/// Dequantize one row from `per_layer_token_embd.weight` and copy into `dst_h`, optionally
+/// scaling by `table.scale`.
+fn gather_ple_bucket_row(
+    table: &PleTable<'_>,
+    row_idx: usize,
+    h_i: usize,
+    dst_h: &mut [f32],
+) -> AResult<()> {
+    let r0 = row_idx * table.row_bytes;
+    let raw = table.bytes.get(r0..r0 + table.row_bytes).ok_or_else(|| {
+        anyhow!("PLE row {row_idx} (head {h_i}) is past per_layer_token_embd.weight's rows")
+    })?;
+    let vals = dequant_block(table.dtype, raw).map_err(|e| anyhow!("{e}"))?;
+    match table.scale {
+        Some(s) => {
+            for (d, &v) in dst_h.iter_mut().zip(&vals[..table.hd]) {
+                *d = v * s;
+            }
+        }
+        None => dst_h.copy_from_slice(&vals[..table.hd]),
+    }
+    Ok(())
+}
+
 /// `qwen4exp`: hash the n-gram token windows for `tokens[range]` on the host and lazily gather +
 /// dequantize the selected rows from the mmap'd `per_layer_token_embd.weight` (applying optional
 /// `per_layer_token_embd.scale`). `tokens` must cover `0..range.end` so each position sees up to
@@ -1002,6 +1035,13 @@ pub(crate) fn qwen4_ple_rows(
     let te_bytes = g
         .tensor_bytes("per_layer_token_embd.weight")
         .map_err(|e| anyhow!("{e}"))?;
+    let table = PleTable {
+        bytes: te_bytes,
+        dtype: meta.dtype,
+        row_bytes: meta.row_bytes,
+        hd,
+        scale: meta.scale,
+    };
     let mut out = vec![0f32; n_tokens * row_elems];
     let gather_one = |pos: usize, dst: &mut [f32]| -> AResult<()> {
         let mut ctx = [0u64; crate::config::MAX_PLE_NGRAM];
@@ -1029,22 +1069,7 @@ pub(crate) fn qwen4_ple_rows(
                 let h_i = base + g_i;
                 let row_idx = (mixed % ple.head_vocab_sizes[h_i] as u64
                     + ple.head_offsets[h_i] as u64) as usize;
-                let r0 = row_idx * meta.row_bytes;
-                let raw = te_bytes.get(r0..r0 + meta.row_bytes).ok_or_else(|| {
-                    anyhow!(
-                        "PLE row {row_idx} (head {h_i}) is past per_layer_token_embd.weight's rows"
-                    )
-                })?;
-                let vals = dequant_block(meta.dtype, raw).map_err(|e| anyhow!("{e}"))?;
-                let dst_h = &mut dst[h_i * hd..(h_i + 1) * hd];
-                match meta.scale {
-                    Some(s) => {
-                        for (d, &v) in dst_h.iter_mut().zip(&vals[..hd]) {
-                            *d = v * s;
-                        }
-                    }
-                    None => dst_h.copy_from_slice(&vals[..hd]),
-                }
+                gather_ple_bucket_row(&table, row_idx, h_i, &mut dst[h_i * hd..(h_i + 1) * hd])?;
             }
         }
         Ok(())
@@ -1057,6 +1082,103 @@ pub(crate) fn qwen4_ple_rows(
         out.par_chunks_mut(row_elems)
             .zip((range.start..range.end).into_par_iter())
             .try_for_each(|(dst, pos)| gather_one(pos, dst))?;
+    }
+    Ok(out)
+}
+
+/// `deepseek41`: hash the n-gram token windows for `tokens[range]` across every Engram module in
+/// `engram.layers` and lazily gather + dequantize the selected rows from the mmap'd
+/// `per_layer_token_embd.weight`.
+///
+/// Any dead token (`engram.token_map[tok] == -1`, or out-of-range token id) or sequence-start
+/// predecessor blocks its shift and all longer shifts (`blocked`), filling them with the mapped
+/// `pad_token_id` entry (`engram_token_map[pad_token_id]`).
+/// Returns `[engram.layers.len(), range.len(), engram.head_count * engram.head_dim]` f32
+/// module-major so each Engram module reads one contiguous `[range.len(), row_width]` slice.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn dsv41_engram_rows(
+    g: &Gguf,
+    engram: &crate::config::Dsv41EngramConfig,
+    meta: crate::Dsv41EngramMeta,
+    tokens: &[u32],
+    range: std::ops::Range<usize>,
+) -> AResult<Vec<f32>> {
+    use rayon::prelude::*;
+    if range.end > tokens.len() {
+        return Err(anyhow!(
+            "dsv41_engram_rows: range {:?} exceeds token buffer length {}",
+            range,
+            tokens.len()
+        ));
+    }
+    let n_e = engram.layers.len();
+    let n_tokens = range.len();
+    let n_gram = engram.ngram_size;
+    let n_head = engram.heads_per_ngram;
+    let n_cols = engram.head_count;
+    let hd = engram.head_dim;
+    let row_elems = n_cols * hd;
+    let mod_elems = n_tokens * row_elems;
+    let te_bytes = g
+        .tensor_bytes("per_layer_token_embd.weight")
+        .map_err(|e| anyhow!("{e}"))?;
+    let table = PleTable {
+        bytes: te_bytes,
+        dtype: meta.dtype,
+        row_bytes: meta.row_bytes,
+        hd,
+        scale: None,
+    };
+    let pad = engram.token_map[engram.pad_token_id as usize] as i64 as u64;
+    let cid = |t: u32| -> i64 {
+        engram
+            .token_map
+            .get(t as usize)
+            .copied()
+            .map_or(-1, i64::from)
+    };
+    let mut out = vec![0f32; n_e * mod_elems];
+    for e in 0..n_e {
+        let mult = &engram.layer_multipliers[e * n_gram..(e + 1) * n_gram];
+        let offs = &engram.head_offsets[e * n_cols..(e + 1) * n_cols];
+        let primes = &engram.head_vocab_sizes[e * n_cols..(e + 1) * n_cols];
+        let mod_out = &mut out[e * mod_elems..(e + 1) * mod_elems];
+        let gather_one = |pos: usize, dst: &mut [f32]| -> AResult<()> {
+            let mut toks = [0u64; crate::config::MAX_PLE_NGRAM];
+            let c0 = cid(tokens[pos]);
+            let mut blocked = c0 == -1;
+            toks[0] = if blocked { pad } else { c0 as u64 };
+            for (s, slot) in toks.iter_mut().enumerate().take(n_gram).skip(1) {
+                let cs = if pos < s { -1 } else { cid(tokens[pos - s]) };
+                blocked = blocked || cs == -1;
+                *slot = if blocked { pad } else { cs as u64 };
+            }
+            let mut rolling = toks[0].wrapping_mul(mult[0]);
+            for o in 1..n_gram {
+                rolling ^= toks[o].wrapping_mul(mult[o]);
+                for h in 0..n_head {
+                    let col = (o - 1) * n_head + h;
+                    let row_idx = (rolling % primes[col] as u64 + offs[col] as u64) as usize;
+                    gather_ple_bucket_row(
+                        &table,
+                        row_idx,
+                        col,
+                        &mut dst[col * hd..(col + 1) * hd],
+                    )?;
+                }
+            }
+            Ok(())
+        };
+        if n_tokens <= 1 {
+            if let Some(pos) = range.clone().next() {
+                gather_one(pos, mod_out)?;
+            }
+        } else {
+            mod_out
+                .par_chunks_mut(row_elems)
+                .zip((range.start..range.end).into_par_iter())
+                .try_for_each(|(dst, pos)| gather_one(pos, dst))?;
+        }
     }
     Ok(out)
 }

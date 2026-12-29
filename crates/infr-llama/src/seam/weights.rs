@@ -350,14 +350,52 @@ pub(super) struct Qwen4PleW {
     pub(super) conv1d: TensorId,
 }
 
+/// DeepSeek V4.1 attention-mixer weights, plus optional KV-compression and indexer-source
+/// tensors owned by this layer.
+pub(super) struct Dsv41W {
+    pub(super) sinks: TensorId,
+    pub(super) wq_a: TensorId,
+    pub(super) q_a_norm: TensorId,
+    pub(super) wq_b: TensorId,
+    pub(super) wkv: TensorId,
+    pub(super) wkv_norm: TensorId,
+    pub(super) wo_a: TensorId,
+    pub(super) wo_b: TensorId,
+    pub(super) kv_comp: Option<Dsv41KvCompW>,
+    pub(super) ix_src: Option<Dsv41IxSrcW>,
+}
+
+/// DeepSeek V4.1 KV-source compressor and indexer key weights (`dsv41_kv_src[l] == Some(l)`).
+pub(super) struct Dsv41KvCompW {
+    pub(super) kv: TensorId,
+    pub(super) norm: TensorId,
+    pub(super) gate: Option<TensorId>,
+    pub(super) ix_k: TensorId,
+    pub(super) ix_k_norm: TensorId,
+}
+
+/// DeepSeek V4.1 indexer-source query/weight projections (`dsv41_topk_src[l] == Some(l)`).
+pub(super) struct Dsv41IxSrcW {
+    pub(super) attn_q_b: TensorId,
+    pub(super) proj: TensorId,
+}
+
+/// DeepSeek V4.1 Engram PLE module weights on an Engram layer.
+#[derive(Clone, Copy)]
+pub(super) struct Dsv41EngramW {
+    pub(super) kv: TensorId,
+    pub(super) gate: TensorId,
+}
+
 /// The layer's token mixer: classic attention, qwen35 gated-DeltaNet, LFM short convolution,
-/// DeepSeek MLA, or DeepSeek V4.
+/// DeepSeek MLA, DeepSeek V4, or DeepSeek V4.1.
 pub(super) enum MixerW {
     Attn(AttnW),
     DeltaNet(DeltaW),
     ShortConv(ShortConvW),
     Mla(MlaW),
     Dsv4(Dsv4W),
+    Dsv41(Dsv41W),
 }
 
 /// Per-layer weight handles captured while building one decode graph (sandwich norms optional).
@@ -374,6 +412,8 @@ pub(super) struct LayerW {
     pub(super) q4_hc: Option<(Qwen4HcMixW, Qwen4HcMixW)>,
     /// `qwen4exp` per-layer n-gram hash embedding module weights (on the configured PLE layer).
     pub(super) q4_ple: Option<Qwen4PleW>,
+    /// `deepseek41` Engram PLE module weights (on layers listed in `ple.layers`).
+    pub(super) dsv41_engram: Option<Dsv41EngramW>,
     /// bitnet (BitNet b1.58) SubLN: RMSNorm on the concatenated-heads attention output BEFORE the
     /// o-projection (`AttnW::wo`). `Some` only when `Config::sub_norm` (bitnet); `None` elsewhere.
     pub(super) attn_sub_norm: Option<TensorId>,

@@ -32,9 +32,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Option<f32>` clamp fields with `Option<SwigluClamp>`** (`PreAct` vs
   `PostAct`), so post-SiLU clamps (`step35`) are distinct from pre-SiLU clamps
   (`deepseek4`); Vulkan and Metal refuse `PostAct` until GPU support lands.
-- **`infr_core::Op::TopkMask` gains `block_ratio: u32` and `pos: u32`** for
-  block-sparse mask expansion; Vulkan and Metal refuse `block_ratio != 1` until
-  GPU QSA support lands.
+- **`infr_core::Op::TopkMask` gains `block_ratio: u32`, `pos: u32`, and
+  `select_tail: bool`** for block-sparse mask expansion (`qwen4exp` QSA and
+  `glm5-next` `kpool`); Vulkan and Metal refuse `block_ratio != 1 ||
+  select_tail` until GPU support lands.
 - **`infr_chat::fold_system_messages` takes a third argument**,
   `renders_tool_result`: whether the template renders a `tool` result message,
   so a folded system message is kept out of a result the template drops.
@@ -50,6 +51,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Z.ai GLM-5.3-Flash / GLM-5.4 (`glm5-next`) CPU & synthetic support** —
+  registered `glm5-next` in `infr-llama` with KDA (`kda.gate_lower_bound`, 1-D
+  `ssm_a`), nope-only absorbed MLA, Sinkhorn hyper-connections with mean head
+  collapse, `kpool` pooled-key DSA indexers (`full`/`shared` mask reuse, raw
+  key/gate tail rings, APE + `Op::CompressPool`,
+  `Op::TopkMask { select_tail }`), leading dense FFN, pre-SiLU clamped sigmoid
+  MoE (`swiglu_clamp_exp` / `swiglu_clamp_shexp`) + ungated shared expert, and
+  skipped NextN blocks. Synthetic CPU logits match `llama.cpp` within `2.32e-6`
+  (`select_tail=true`) and `6.81e-4` (`select_tail=false`), with `Q8_0` chunked
+  bit-identity and 12 planted ablations; non-CPU backends refuse `glm5-next`
+  until GPU kernels land.
 - **Tencent Hy4-Flash (`hy_v4_flash`, Hy4-Flash / Hy4.1-Flash) CPU & synthetic
   support** — registered `hy_v4_flash` in `infr-llama` with hybrid SWA + pooled
   sparse MLA (`Op::IndexPool` / `Op::IndexPoolSelect` packed `[value | gate]`

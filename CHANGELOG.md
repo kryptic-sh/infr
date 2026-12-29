@@ -79,6 +79,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **aarch64 NEON `dotprod` multi-row `Q4_K` tiles, `Q5_K`, and `block32`
+  kernels** — replaced the row-by-row `Q4_K` 2-row and 8-row tile fallbacks on
+  aarch64 with register-resident multi-row NEON tiles (`vec_dot_q4k_batch2`,
+  `vec_dot_q4k_batch8`) and added bit-identical NEON `dotprod` kernels for
+  `Q5_K`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, narrow `Q8_0`, and `IQ4_NL` in
+  `infr-cpu`.
 - **Re-enabled self-speculative MTP (`mtp_enabled() == true`) with greedy
   identity, `RequestCtx` parity, and shared Vulkan session** — fixed greedy
   verify identity (`prime` frontier split, `MTP_REPRIME_MAX_M = 8`, tight-margin

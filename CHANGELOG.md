@@ -955,6 +955,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Linear-time speculative `residual_dist`, `--min-p` CLI flag, and named
+  `top_k` 400 errors** — indexed `residual_dist` by token ID in `infr-llama` so
+  two full-vocabulary supports run in O(V) instead of O(V²) with identical order
+  and tie-break behavior, added `--min-p` to `infr run` / `infr serve` /
+  `infr launch` (`SamplingOpts`), and switched `top_k` request parsing in
+  `infr-server` to `whole_number` so non-integer or string values return a 400
+  naming `top_k`.
 - **DeepSeek / GLM-DSA YaRN scaling metadata keys** — `Config::from_gguf` now
   reads `rope.scaling.yarn_beta_fast`, `yarn_beta_slow`, `yarn_ext_factor`, and
   `yarn_attn_factor` for `deepseek2`, `deepseek32`, and `glm-dsa` (matching

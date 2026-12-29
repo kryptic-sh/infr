@@ -79,6 +79,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal load support for 15 newly added architectures** — lifted Metal load
+  refusals for `qwen2vl`, `paddleocr`, `qwen3vl`, `qwen3vlmoe`, `qwen3tts`,
+  `hunyuan_vl`, `moshi`, `cohere2`, `lfm2`, `nomic-bert`, `llama-embed`,
+  `dream`, `llada`, `eagle3`, and `gemma4-assistant` (whose emitted ops are
+  already implemented in `infr-metal`), keeping expert-parallel and non-M0
+  variants refused.
 - **Vulkan `store_f16` deduplication memo** — extended `MmvMemo` with
   `MemoScratch::F16` and arena slot sharing so cooperative-matrix warp GEMMs
   reading the same activation tensor (such as Q/K/V and gate/up projections)

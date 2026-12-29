@@ -36,6 +36,7 @@ pub fn builds() -> Vec<(&'static str, Entry)> {
         ("attn", attn::NC_FA),
         ("gemm", gemm::INT8),
         ("moe", moe::EXPERT_MMQ),
+        ("moe", moe::EXPERT_KQ_FMA),
         ("gemm", gemm::MMQ_CODES),
         ("moe", moe::ROUTER),
         ("sample", sample::GATHER),

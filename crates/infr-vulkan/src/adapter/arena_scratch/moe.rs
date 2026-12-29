@@ -62,35 +62,31 @@ pub(super) fn collect_moe_ffn(
         // stays in `ScratchPool::fallback` (never placed in the device-local arena).
         b.add_op_local(op_idx, "moe_paged_logits", rows * n_expert * 4);
         b.add_op_local(op_idx, "moe_paged_wts", n_slots * 4);
-        let act_ok = if *ungated {
-            matches!(act, Activation::ReluSquared | Activation::Silu)
-        } else if *fused_gate_up {
-            matches!(
-                act,
-                Activation::Silu
-                    | Activation::Gelu
-                    | Activation::SwigluOai
-                    | Activation::ReluSquared
-                    | Activation::Situ { .. }
-            )
-        } else {
-            matches!(
-                act,
-                Activation::Silu
-                    | Activation::SwigluOai
-                    | Activation::ReluSquared
-                    | Activation::Situ { .. }
-            )
-        };
-        if rows > env.tuning.moe_small_m
+        let float_batched = super::lower::moe::batched_kq_fma_ok(
+            env.tuning,
+            env.max_shared,
+            gdt,
+            udt,
+            ddt,
+            *act,
+            *fused_gate_up,
+            *ungated,
+            ne,
+            nff,
+            gu_width,
+            rows,
+        );
+        let act_ok = super::lower::moe::batched_act_ok(*act, *fused_gate_up, *ungated);
+        let int8_batched = !float_batched
+            && rows > env.tuning.moe_small_m
             && env.caps.i8_dot
             && env.tuning.moe_int8_experts
             && act_ok
             && infr_core::tensor::moe_paged_mmq_ok(gdt)
             && infr_core::tensor::moe_paged_mmq_ok(udt)
             && infr_core::tensor::moe_paged_mmq_ok(ddt)
-            && infr_core::tensor::moe_expert_gemm_widths_ok(gu_width, ne)
-        {
+            && infr_core::tensor::moe_expert_gemm_widths_ok(gu_width, ne);
+        if float_batched || int8_batched {
             let n_pairs = n_slots;
             let npad = n_pairs.div_ceil(64) * 64 + 64;
             b.add_op_local(op_idx, "moe_pgb_counts", n_expert * 4);
@@ -102,17 +98,23 @@ pub(super) fn collect_moe_ffn(
             if in_scale.is_some() || gate_exps_b.is_some() || up_exps_b.is_some() {
                 b.add_op_local(op_idx, "moe_pgb_bids", n_pairs * 4);
             }
-            b.add_op_local(op_idx, "moe_pgb_qa", npad * ne);
-            b.add_op_local(op_idx, "moe_pgb_qda", npad * (ne / 32) * 2);
-            b.add_op_local(op_idx, "moe_pgb_qsa", npad * (ne / 32) * 2);
+            if float_batched {
+                b.add_op_local(op_idx, "moe_pgb_xa", n_pairs * ne * 4);
+            } else {
+                b.add_op_local(op_idx, "moe_pgb_qa", npad * ne);
+                b.add_op_local(op_idx, "moe_pgb_qda", npad * (ne / 32) * 2);
+                b.add_op_local(op_idx, "moe_pgb_qsa", npad * (ne / 32) * 2);
+            }
             b.add_op_local(op_idx, "moe_pgb_ge", npad * gu_width * 4);
             if !single_gu {
                 b.add_op_local(op_idx, "moe_pgb_ue", npad * nff * 4);
             }
             b.add_op_local(op_idx, "moe_pgb_ae", npad * nff * 4);
-            b.add_op_local(op_idx, "moe_pgb_dqa", npad * nff);
-            b.add_op_local(op_idx, "moe_pgb_dda", npad * (nff / 32) * 2);
-            b.add_op_local(op_idx, "moe_pgb_dsa", npad * (nff / 32) * 2);
+            if !float_batched {
+                b.add_op_local(op_idx, "moe_pgb_dqa", npad * nff);
+                b.add_op_local(op_idx, "moe_pgb_dda", npad * (nff / 32) * 2);
+                b.add_op_local(op_idx, "moe_pgb_dsa", npad * (nff / 32) * 2);
+            }
             b.add_op_local(op_idx, "moe_pgb_ye", npad * ne * 4);
         } else {
             b.add_op_local(op_idx, "moe_paged_g", n_slots * gu_width * 4);
@@ -144,12 +146,27 @@ pub(super) fn collect_moe_ffn(
         return;
     }
 
-    // Resident `Op::MoeFfn`: batched vs small_m.
-    if rows > env.tuning.moe_small_m
+    // Resident `Op::MoeFfn`: batched (fp32 or int8) vs small_m.
+    let float_batched = super::lower::moe::batched_kq_fma_ok(
+        env.tuning,
+        env.max_shared,
+        gdt,
+        udt,
+        ddt,
+        *act,
+        *fused_gate_up,
+        *ungated,
+        ne,
+        nff,
+        gu_width,
+        rows,
+    );
+    let int8_batched = !float_batched
+        && rows > env.tuning.moe_small_m
         && env.caps.i8_dot
         && env.tuning.moe_int8_experts
-        && infr_core::tensor::moe_expert_gemm_widths_ok(gu_width, ne)
-    {
+        && infr_core::tensor::moe_expert_gemm_widths_ok(gu_width, ne);
+    if float_batched || int8_batched {
         let n_pairs = n_slots;
         let npad = n_pairs.div_ceil(64) * 64 + 64;
         b.add_op_local(op_idx, "moe_logits", rows * n_expert * 4);
@@ -164,27 +181,35 @@ pub(super) fn collect_moe_ffn(
         if in_scale.is_some() || gate_exps_b.is_some() || up_exps_b.is_some() {
             b.add_op_local(op_idx, "moe_bucket_ids", n_pairs * 4);
         }
-        b.add_op_local(op_idx, "moe_qa", npad * ne);
-        b.add_op_local(op_idx, "moe_qda", npad * (ne / 32) * 2);
-        b.add_op_local(op_idx, "moe_qsa", npad * (ne / 32) * 2);
+        if float_batched {
+            b.add_op_local(op_idx, "moe_xa", n_pairs * ne * 4);
+        } else {
+            b.add_op_local(op_idx, "moe_qa", npad * ne);
+            b.add_op_local(op_idx, "moe_qda", npad * (ne / 32) * 2);
+            b.add_op_local(op_idx, "moe_qsa", npad * (ne / 32) * 2);
+        }
         b.add_op_local(op_idx, "moe_ge", npad * gu_width * 4);
         if !single_gu {
             b.add_op_local(op_idx, "moe_ue", npad * nff * 4);
         }
         b.add_op_local(op_idx, "moe_ae", npad * nff * 4);
-        b.add_op_local(op_idx, "moe_dqa", npad * nff);
-        b.add_op_local(op_idx, "moe_dda", npad * (nff / 32) * 2);
-        b.add_op_local(op_idx, "moe_dsa", npad * (nff / 32) * 2);
-        b.add_op_local(op_idx, "moe_ye", npad * ne * 4);
-        let hi = env.tuning.quant_q8_experts_hi;
-        if hi
-            && crate::recorder::moe_mmq_hi_ok(gdt)
-            && (single_gu || crate::recorder::moe_mmq_hi_ok(udt))
-        {
-            b.add_op_local(op_idx, "moe_qha", npad * (ne / 32) * 8);
+        if !float_batched {
+            b.add_op_local(op_idx, "moe_dqa", npad * nff);
+            b.add_op_local(op_idx, "moe_dda", npad * (nff / 32) * 2);
+            b.add_op_local(op_idx, "moe_dsa", npad * (nff / 32) * 2);
         }
-        if hi && crate::recorder::moe_mmq_hi_ok(ddt) {
-            b.add_op_local(op_idx, "moe_dha", npad * (nff / 32) * 8);
+        b.add_op_local(op_idx, "moe_ye", npad * ne * 4);
+        if !float_batched {
+            let hi = env.tuning.quant_q8_experts_hi;
+            if hi
+                && crate::recorder::moe_mmq_hi_ok(gdt)
+                && (single_gu || crate::recorder::moe_mmq_hi_ok(udt))
+            {
+                b.add_op_local(op_idx, "moe_qha", npad * (ne / 32) * 8);
+            }
+            if hi && crate::recorder::moe_mmq_hi_ok(ddt) {
+                b.add_op_local(op_idx, "moe_dha", npad * (nff / 32) * 8);
+            }
         }
     } else if env.vk.moe_sm_pool {
         b.add_op_local(op_idx, "moe_sm_logits", rows * n_expert * 4);

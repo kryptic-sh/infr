@@ -11,6 +11,26 @@ pub(super) fn batched_ffn(
     rec: &Recorder<'_>,
     pool: &mut ScratchPool,
 ) -> Result<()> {
+    batched_ffn_with_mode(ffn, rec, pool, false)
+}
+
+/// The fp32 batched arm of [`moe_ffn`]: same GPU bucket routing and activation/reduce epilogue as
+/// [`batched_ffn`], reading gathered f32 activations directly through `matmul_kq_fma_experts`
+/// with no int8 quantization.
+pub(super) fn batched_ffn_kq_fma(
+    ffn: &MoeFfnCx<'_, '_>,
+    rec: &Recorder<'_>,
+    pool: &mut ScratchPool,
+) -> Result<()> {
+    batched_ffn_with_mode(ffn, rec, pool, true)
+}
+
+fn batched_ffn_with_mode(
+    ffn: &MoeFfnCx<'_, '_>,
+    rec: &Recorder<'_>,
+    pool: &mut ScratchPool,
+    float_tiles: bool,
+) -> Result<()> {
     let &MoeFfnCx {
         be_,
         scratch,
@@ -35,40 +55,19 @@ pub(super) fn batched_ffn(
         ..
     } = ffn;
     let r = |id: TensorId| resolve(scratch, bindings, aliases, id);
-    let mmq_ok = infr_core::tensor::moe_mmq_ok;
-    let down_ok = mmq_ok(ddt);
-    let act_ok = if ungated {
-        matches!(
-            act,
-            Activation::ReluSquared | Activation::Silu | Activation::Gelu | Activation::GeluErf
-        )
-    } else if fused_gate_up {
-        matches!(
-            act,
-            Activation::Silu
-                | Activation::Gelu
-                | Activation::GeluErf
-                | Activation::SwigluOai
-                | Activation::ReluSquared
-                | Activation::Situ { .. }
-        )
-    } else {
-        matches!(
-            act,
-            Activation::Silu
-                | Activation::SwigluOai
-                | Activation::ReluSquared
-                | Activation::Situ { .. }
-        )
-    };
-    if !(mmq_ok(gdt) && mmq_ok(udt) && down_ok && act_ok) {
-        return Err(be(format!(
-            "vulkan adapter: batched MoeFfn needs a dtype in \
+    let act_ok = super::batched_act_ok(act, fused_gate_up, ungated);
+    if !float_tiles {
+        let mmq_ok = infr_core::tensor::moe_mmq_ok;
+        let down_ok = mmq_ok(ddt);
+        if !(mmq_ok(gdt) && mmq_ok(udt) && down_ok && act_ok) {
+            return Err(be(format!(
+                "vulkan adapter: batched MoeFfn needs a dtype in \
                  infr_core::tensor::MOE_MMQ_DTYPES for gate/up/down \
                  (+ SiLU, SwigluOai, ReluSquared, or Situ, or GELU when fused_gate_up) \
                  (got gate={gdt:?} up={udt:?} \
                  down={ddt:?} act={act:?} fused={fused_gate_up} ungated={ungated})"
-        )));
+            )));
+        }
     }
     let n_pairs = rows * n_used;
     let xb = r(x)?;
@@ -120,9 +119,6 @@ pub(super) fn batched_ffn(
     // Packed scratch, POOLED — one set serves every MoE layer in the graph. `gu_width`
     // is the fused gate|up GEMM's output width (2*nff) vs split's (nff); `ue` (the
     // split path's separate up-projection buffer) is unused/unallocated when fused.
-    let qa = pooled(pool, be_, "moe_qa", npad * ne)?;
-    let qda = pooled(pool, be_, "moe_qda", npad * (ne / 32) * 2)?;
-    let qsa = pooled(pool, be_, "moe_qsa", npad * (ne / 32) * 2)?;
     let ge = pooled(pool, be_, "moe_ge", npad * gu_width * 4)?;
     let ue = if fused_gate_up || ungated {
         None
@@ -130,37 +126,57 @@ pub(super) fn batched_ffn(
         Some(pooled(pool, be_, "moe_ue", npad * nff * 4)?)
     };
     let ae = pooled(pool, be_, "moe_ae", npad * nff * 4)?;
-    let dqa = pooled(pool, be_, "moe_dqa", npad * nff)?;
-    let dda = pooled(pool, be_, "moe_dda", npad * (nff / 32) * 2)?;
-    let dsa = pooled(pool, be_, "moe_dsa", npad * (nff / 32) * 2)?;
     let ye = pooled(pool, be_, "moe_ye", npad * ne * 4)?;
-    // `quant_q8.experts_hi`: each stage whose GEMMs all have an outlier build quantizes
-    // on it and carries each block's outlier remainder (`vec2`, 8 bytes a block), unless the
-    // opt-in int8 cooperative-matrix `EXPERT_GRID` tier (`moe.coopmat_experts`) takes that stage.
-    let i8cm_stage_ok = |dt: infr_core::DType, k: usize, n: usize| {
-        be_.moe_i8cm_ready()
-            && crate::kernels::native_gemm_i8cm_kq_xp_block_align(dt).is_some_and(|align| {
-                k.is_multiple_of(align) && k.is_multiple_of(64) && n.is_multiple_of(64)
-            })
-    };
-    let gu_i8cm = i8cm_stage_ok(gdt, ne, gu_width)
-        && (fused_gate_up || ungated || i8cm_stage_ok(udt, ne, nff));
-    let down_i8cm = i8cm_stage_ok(ddt, nff, ne);
-    let hi = be_.tuning().quant_q8_experts_hi;
-    let gu_hi = hi
-        && !gu_i8cm
-        && crate::recorder::moe_mmq_hi_ok(gdt)
-        && (fused_gate_up || ungated || crate::recorder::moe_mmq_hi_ok(udt));
-    let down_hi = hi && !down_i8cm && crate::recorder::moe_mmq_hi_ok(ddt);
-    let qha = if gu_hi {
-        Some(pooled(pool, be_, "moe_qha", npad * (ne / 32) * 8)?)
+    let act_scratch = if float_tiles {
+        ExpertActScratch::Float {
+            xa: pooled(pool, be_, "moe_xa", n_pairs * ne * 4)?,
+        }
     } else {
-        None
-    };
-    let dha = if down_hi {
-        Some(pooled(pool, be_, "moe_dha", npad * (nff / 32) * 8)?)
-    } else {
-        None
+        let qa = pooled(pool, be_, "moe_qa", npad * ne)?;
+        let qda = pooled(pool, be_, "moe_qda", npad * (ne / 32) * 2)?;
+        let qsa = pooled(pool, be_, "moe_qsa", npad * (ne / 32) * 2)?;
+        let dqa = pooled(pool, be_, "moe_dqa", npad * nff)?;
+        let dda = pooled(pool, be_, "moe_dda", npad * (nff / 32) * 2)?;
+        let dsa = pooled(pool, be_, "moe_dsa", npad * (nff / 32) * 2)?;
+        // `quant_q8.experts_hi`: each stage whose GEMMs all have an outlier build quantizes
+        // on it and carries each block's outlier remainder (`vec2`, 8 bytes a block), unless the
+        // opt-in int8 cooperative-matrix `EXPERT_GRID` tier (`moe.coopmat_experts`) takes that
+        // stage.
+        let i8cm_stage_ok = |dt: infr_core::DType, k: usize, n: usize| {
+            be_.moe_i8cm_ready()
+                && crate::kernels::native_gemm_i8cm_kq_xp_block_align(dt).is_some_and(|align| {
+                    k.is_multiple_of(align) && k.is_multiple_of(64) && n.is_multiple_of(64)
+                })
+        };
+        let gu_i8cm = i8cm_stage_ok(gdt, ne, gu_width)
+            && (fused_gate_up || ungated || i8cm_stage_ok(udt, ne, nff));
+        let down_i8cm = i8cm_stage_ok(ddt, nff, ne);
+        let hi = be_.tuning().quant_q8_experts_hi;
+        let gu_hi = hi
+            && !gu_i8cm
+            && crate::recorder::moe_mmq_hi_ok(gdt)
+            && (fused_gate_up || ungated || crate::recorder::moe_mmq_hi_ok(udt));
+        let down_hi = hi && !down_i8cm && crate::recorder::moe_mmq_hi_ok(ddt);
+        let qha = if gu_hi {
+            Some(pooled(pool, be_, "moe_qha", npad * (ne / 32) * 8)?)
+        } else {
+            None
+        };
+        let dha = if down_hi {
+            Some(pooled(pool, be_, "moe_dha", npad * (nff / 32) * 8)?)
+        } else {
+            None
+        };
+        ExpertActScratch::Int8 {
+            qa,
+            qda,
+            qsa,
+            dqa,
+            dda,
+            dsa,
+            qha,
+            dha,
+        }
     };
 
     let buckets = Buckets {
@@ -181,18 +197,11 @@ pub(super) fn batched_ffn(
         xb,
         yb,
         n_pairs,
-        qa,
-        qda,
-        qsa,
         ge,
         ue,
         ae,
-        dqa,
-        dda,
-        dsa,
         ye,
-        qha,
-        dha,
+        act_scratch,
     };
     run_bucketed_experts(ffn, &buckets, &pass, rec, pool)?;
     Ok(())
@@ -343,24 +352,35 @@ fn route_into_buckets(
     Ok(())
 }
 
+/// Activation scratch for the bucketed expert GEMMs: gathered f32 rows for the float tile arm,
+/// or quantized int8 rows + scales (+ optional outlier remainders) for the int8 arm.
+enum ExpertActScratch {
+    Float {
+        xa: ScratchKey,
+    },
+    Int8 {
+        qa: ScratchKey,
+        qda: ScratchKey,
+        qsa: ScratchKey,
+        dqa: ScratchKey,
+        dda: ScratchKey,
+        dsa: ScratchKey,
+        qha: Option<ScratchKey>,
+        dha: Option<ScratchKey>,
+    },
+}
+
 /// What the bucketed expert dispatches read and write besides the buckets: the operands, the
 /// packed row count and the pooled scratch.
 struct ExpertPass<'s> {
     xb: &'s dyn Buffer,
     yb: &'s dyn Buffer,
     n_pairs: usize,
-    qa: ScratchKey,
-    qda: ScratchKey,
-    qsa: ScratchKey,
     ge: ScratchKey,
     ue: Option<ScratchKey>,
     ae: ScratchKey,
-    dqa: ScratchKey,
-    dda: ScratchKey,
-    dsa: ScratchKey,
     ye: ScratchKey,
-    qha: Option<ScratchKey>,
-    dha: Option<ScratchKey>,
+    act_scratch: ExpertActScratch,
 }
 
 /// Quantize the gathered rows, run the expert gate/up GEMMs, the activation and the down GEMM over
@@ -416,22 +436,23 @@ fn run_bucketed_experts(
         xb,
         yb,
         n_pairs,
-        qa,
-        qda,
-        qsa,
         ge,
         ue,
         ae,
-        dqa,
-        dda,
-        dsa,
         ye,
-        qha,
-        dha,
+        ref act_scratch,
     } = pass;
     let (gw, dw) = (r(if ungated { up_exps } else { gate_exps })?, r(down_exps)?);
+    let q8_down = match *act_scratch {
+        ExpertActScratch::Float { .. } => None,
+        ExpertActScratch::Int8 {
+            dqa, dda, dsa, dha, ..
+        } => Some((dqa, dda, dsa, dha)),
+    };
     // `ae` stays allocated as an unread sink: the `-DQ8` shaders unconditionally write `y[i] = v`.
-    let fuse_act_q8 = super::fuses_act_q8(act, ungated, dha.is_some(), n_pairs, nff);
+    let fuse_act_q8 = q8_down.is_some_and(|(_, _, _, dha)| {
+        super::fuses_act_q8(act, ungated, dha.is_some(), n_pairs, nff)
+    });
     // `Activation::SwigluOai`, over either gate/up layout, adding the expert biases by each packed
     // row's expert.
     let swiglu_oai = |gate_up: GateUp<'_>| {
@@ -443,35 +464,19 @@ fn run_bucketed_experts(
                 row_expert: bucket_ids,
             },
             pool[&ae].as_ref(),
-            fuse_act_q8.then(|| Q8Out {
-                qa: pool[&dqa].as_ref(),
-                dact: pool[&dda].as_ref(),
-                sact: pool[&dsa].as_ref(),
-            }),
+            if fuse_act_q8 {
+                q8_down.map(|(dqa, dda, dsa, _)| Q8Out {
+                    qa: pool[&dqa].as_ref(),
+                    dact: pool[&dda].as_ref(),
+                    sact: pool[&dsa].as_ref(),
+                })
+            } else {
+                None
+            },
             n_pairs,
             nff,
         )
     };
-    // Gather+quant all assignments into the packed layout in one pass.
-    let qh = qha.map(|k| pool[&k].as_ref());
-    rec.quant_q8_gather_with(
-        xb,
-        bucket_rows,
-        pool[&qa].as_ref(),
-        pool[&qda].as_ref(),
-        pool[&qsa].as_ref(),
-        qh,
-        n_pairs,
-        ne,
-    );
-    // `sact` (the activation's per-block min-correction sums) is only READ by the
-    // dtypes in `infr_core::tensor::MOE_MMQ_SACT_DTYPES` (Q4_K/Q5_K/Q5_1/Q4_1) — the
-    // rest of `MOE_MMQ_DTYPES` are symmetric (no min term), and Q2_K (also
-    // min-carrying) self-computes its own narrower Σx in-shader instead (its 16-elem
-    // sub-block is half `sact`'s 32-elem granularity — see
-    // `native_gemm_mmq_q2_k.comp`'s doc). Same split `down_needs_sact` already uses
-    // below. Mirrored per-role here since gate/up can each independently be any
-    // `MOE_MMQ_DTYPES` member.
     let i8cm_xp_ok = |dt: infr_core::DType, k: usize, n: usize, has_hi: bool| {
         ffn.be_.moe_i8cm_ready()
             && !has_hi
@@ -479,93 +484,166 @@ fn run_bucketed_experts(
                 k.is_multiple_of(align) && k.is_multiple_of(64) && n.is_multiple_of(64)
             })
     };
-    let gate_needs_sact = infr_core::tensor::moe_mmq_needs_sact(gdt);
-    if i8cm_xp_ok(gdt, ne, gu_width, qh.is_some()) {
-        rec.matmul_i8cm_kq_experts(
-            gdt,
-            "expert_gateup",
-            pool[&qa].as_ref(),
-            pool[&qda].as_ref(),
-            pool[&qsa].as_ref(),
-            gw,
-            0,
-            stride,
-            counts,
-            offsets,
-            pool[&ge].as_ref(),
-            rows,
-            ne,
-            gu_width,
-            n_expert_local,
-            n_used,
-        );
-    } else {
-        rec.matmul_mmq_experts_with(
-            gdt,
-            "expert_gateup",
-            pool[&qa].as_ref(),
-            pool[&qda].as_ref(),
-            gate_needs_sact.then(|| pool[&qsa].as_ref()),
-            qh,
-            gw,
-            0,
-            stride,
-            counts,
-            offsets,
-            pool[&ge].as_ref(),
-            rows,
-            ne,
-            gu_width,
-            n_expert_local,
-            n_used,
-        );
-    }
-    if let Some(ue) = ue {
-        // Split (qwen3moe, llama4): the up GEMM reads the same quantized activations
-        // and writes its own buffer — disjoint from the gate GEMM, no barrier needed.
-        let up_needs_sact = infr_core::tensor::moe_mmq_needs_sact(udt);
-        rec.suppress_sync(true);
-        if i8cm_xp_ok(udt, ne, nff, qh.is_some()) {
-            rec.matmul_i8cm_kq_experts(
-                udt,
+    match *act_scratch {
+        ExpertActScratch::Float { xa } => {
+            rec.gather_rows(
+                xb,
+                bucket_rows,
+                pool[&xa].as_ref(),
+                n_pairs as u32,
+                0,
+                ne as u32,
+                0,
+                ne as u32,
+                1,
+                1,
+                0,
+                rows as u32,
+                0.0,
+            );
+            rec.matmul_kq_fma_experts(
+                gdt,
                 "expert_gateup",
+                pool[&xa].as_ref(),
+                gw,
+                0,
+                stride,
+                counts,
+                offsets,
+                pool[&ge].as_ref(),
+                rows,
+                ne,
+                gu_width,
+                n_expert_local,
+                n_used,
+            );
+            if let Some(ue) = ue {
+                rec.suppress_sync(true);
+                rec.matmul_kq_fma_experts(
+                    udt,
+                    "expert_gateup",
+                    pool[&xa].as_ref(),
+                    r(up_exps)?,
+                    0,
+                    stride,
+                    counts,
+                    offsets,
+                    pool[&ue].as_ref(),
+                    rows,
+                    ne,
+                    nff,
+                    n_expert_local,
+                    n_used,
+                );
+                rec.suppress_sync(false);
+            }
+        }
+        ExpertActScratch::Int8 {
+            qa, qda, qsa, qha, ..
+        } => {
+            // Gather+quant all assignments into the packed layout in one pass.
+            let qh = qha.map(|k| pool[&k].as_ref());
+            rec.quant_q8_gather_with(
+                xb,
+                bucket_rows,
                 pool[&qa].as_ref(),
                 pool[&qda].as_ref(),
                 pool[&qsa].as_ref(),
-                r(up_exps)?,
-                0,
-                stride,
-                counts,
-                offsets,
-                pool[&ue].as_ref(),
-                rows,
-                ne,
-                nff,
-                n_expert_local,
-                n_used,
-            );
-        } else {
-            rec.matmul_mmq_experts_with(
-                udt,
-                "expert_gateup",
-                pool[&qa].as_ref(),
-                pool[&qda].as_ref(),
-                up_needs_sact.then(|| pool[&qsa].as_ref()),
                 qh,
-                r(up_exps)?,
-                0,
-                stride,
-                counts,
-                offsets,
-                pool[&ue].as_ref(),
-                rows,
+                n_pairs,
                 ne,
-                nff,
-                n_expert_local,
-                n_used,
             );
+            let gate_needs_sact = infr_core::tensor::moe_mmq_needs_sact(gdt);
+            if i8cm_xp_ok(gdt, ne, gu_width, qh.is_some()) {
+                rec.matmul_i8cm_kq_experts(
+                    gdt,
+                    "expert_gateup",
+                    pool[&qa].as_ref(),
+                    pool[&qda].as_ref(),
+                    pool[&qsa].as_ref(),
+                    gw,
+                    0,
+                    stride,
+                    counts,
+                    offsets,
+                    pool[&ge].as_ref(),
+                    rows,
+                    ne,
+                    gu_width,
+                    n_expert_local,
+                    n_used,
+                );
+            } else {
+                rec.matmul_mmq_experts_with(
+                    gdt,
+                    "expert_gateup",
+                    pool[&qa].as_ref(),
+                    pool[&qda].as_ref(),
+                    gate_needs_sact.then(|| pool[&qsa].as_ref()),
+                    qh,
+                    gw,
+                    0,
+                    stride,
+                    counts,
+                    offsets,
+                    pool[&ge].as_ref(),
+                    rows,
+                    ne,
+                    gu_width,
+                    n_expert_local,
+                    n_used,
+                );
+            }
+            if let Some(ue) = ue {
+                // Split (qwen3moe, llama4): the up GEMM reads the same quantized activations
+                // and writes its own buffer — disjoint from the gate GEMM, no barrier needed.
+                let up_needs_sact = infr_core::tensor::moe_mmq_needs_sact(udt);
+                rec.suppress_sync(true);
+                if i8cm_xp_ok(udt, ne, nff, qh.is_some()) {
+                    rec.matmul_i8cm_kq_experts(
+                        udt,
+                        "expert_gateup",
+                        pool[&qa].as_ref(),
+                        pool[&qda].as_ref(),
+                        pool[&qsa].as_ref(),
+                        r(up_exps)?,
+                        0,
+                        stride,
+                        counts,
+                        offsets,
+                        pool[&ue].as_ref(),
+                        rows,
+                        ne,
+                        nff,
+                        n_expert_local,
+                        n_used,
+                    );
+                } else {
+                    rec.matmul_mmq_experts_with(
+                        udt,
+                        "expert_gateup",
+                        pool[&qa].as_ref(),
+                        pool[&qda].as_ref(),
+                        up_needs_sact.then(|| pool[&qsa].as_ref()),
+                        qh,
+                        r(up_exps)?,
+                        0,
+                        stride,
+                        counts,
+                        offsets,
+                        pool[&ue].as_ref(),
+                        rows,
+                        ne,
+                        nff,
+                        n_expert_local,
+                        n_used,
+                    );
+                }
+                rec.suppress_sync(false);
+            }
         }
-        rec.suppress_sync(false);
+    }
+    if let Some(ue) = ue {
         if let Some(ins) = in_scale {
             let insb = r(ins)?;
             let bids = bucket_ids.expect("batched: bucket_ids allocated when in_scale is Some");
@@ -584,7 +662,7 @@ fn run_bucketed_experts(
         }
         if act == Activation::SwigluOai {
             swiglu_oai(GateUp::Split(pool[&ge].as_ref(), pool[&ue].as_ref()))?;
-        } else if fuse_act_q8 {
+        } else if let Some((dqa, dda, dsa, _)) = q8_down.filter(|_| fuse_act_q8) {
             match act {
                 Activation::Silu if weight_before => rec.silu_mul_q8_weight_before(
                     pool[&ge].as_ref(),
@@ -681,14 +759,17 @@ fn run_bucketed_experts(
             rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, nff);
         }
         match act {
-            Activation::ReluSquared if fuse_act_q8 => rec.relu_squared_q8(
-                pool[&ge].as_ref(),
-                pool[&ae].as_ref(),
-                pool[&dqa].as_ref(),
-                pool[&dda].as_ref(),
-                pool[&dsa].as_ref(),
-                n_pairs * nff,
-            ),
+            Activation::ReluSquared if fuse_act_q8 => {
+                let (dqa, dda, dsa, _) = q8_down.expect("fuse_act_q8 requires int8 down scratch");
+                rec.relu_squared_q8(
+                    pool[&ge].as_ref(),
+                    pool[&ae].as_ref(),
+                    pool[&dqa].as_ref(),
+                    pool[&dda].as_ref(),
+                    pool[&dsa].as_ref(),
+                    n_pairs * nff,
+                );
+            }
             Activation::ReluSquared => rec.relu_squared(
                 pool[&ge].as_ref(),
                 pool[&ae].as_ref(),
@@ -699,27 +780,33 @@ fn run_bucketed_experts(
                 pool[&ae].as_ref(),
                 (n_pairs * nff) as u32,
             ),
-            Activation::Gelu if fuse_act_q8 => rec.gelu_q8(
-                pool[&ge].as_ref(),
-                pool[&ae].as_ref(),
-                pool[&dqa].as_ref(),
-                pool[&dda].as_ref(),
-                pool[&dsa].as_ref(),
-                n_pairs * nff,
-            ),
+            Activation::Gelu if fuse_act_q8 => {
+                let (dqa, dda, dsa, _) = q8_down.expect("fuse_act_q8 requires int8 down scratch");
+                rec.gelu_q8(
+                    pool[&ge].as_ref(),
+                    pool[&ae].as_ref(),
+                    pool[&dqa].as_ref(),
+                    pool[&dda].as_ref(),
+                    pool[&dsa].as_ref(),
+                    n_pairs * nff,
+                );
+            }
             Activation::Gelu => rec.gelu(
                 pool[&ge].as_ref(),
                 pool[&ae].as_ref(),
                 (n_pairs * nff) as u32,
             ),
-            Activation::GeluErf if fuse_act_q8 => rec.gelu_erf_q8(
-                pool[&ge].as_ref(),
-                pool[&ae].as_ref(),
-                pool[&dqa].as_ref(),
-                pool[&dda].as_ref(),
-                pool[&dsa].as_ref(),
-                n_pairs * nff,
-            ),
+            Activation::GeluErf if fuse_act_q8 => {
+                let (dqa, dda, dsa, _) = q8_down.expect("fuse_act_q8 requires int8 down scratch");
+                rec.gelu_erf_q8(
+                    pool[&ge].as_ref(),
+                    pool[&ae].as_ref(),
+                    pool[&dqa].as_ref(),
+                    pool[&dda].as_ref(),
+                    pool[&dsa].as_ref(),
+                    n_pairs * nff,
+                );
+            }
             Activation::GeluErf => rec.gelu_erf(
                 pool[&ge].as_ref(),
                 pool[&ae].as_ref(),
@@ -744,8 +831,9 @@ fn run_bucketed_experts(
             rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, gu_width);
         }
         match act {
-            Activation::Silu if weight_before && fuse_act_q8 => rec
-                .silu_mul_fused_q8_weight_before(
+            Activation::Silu if weight_before && fuse_act_q8 => {
+                let (dqa, dda, dsa, _) = q8_down.expect("fuse_act_q8 requires int8 down scratch");
+                rec.silu_mul_fused_q8_weight_before(
                     pool[&ge].as_ref(),
                     bucket_wts,
                     pool[&ae].as_ref(),
@@ -755,27 +843,34 @@ fn run_bucketed_experts(
                     n_pairs,
                     nff,
                     swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
-                ),
-            Activation::Silu if fuse_act_q8 => rec.silu_mul_fused_q8(
-                pool[&ge].as_ref(),
-                pool[&ae].as_ref(),
-                pool[&dqa].as_ref(),
-                pool[&dda].as_ref(),
-                pool[&dsa].as_ref(),
-                n_pairs,
-                nff,
-                swiglu_clamp,
-            ),
-            Activation::Gelu if fuse_act_q8 => rec.gelu_mul_fused_q8(
-                pool[&ge].as_ref(),
-                pool[&ae].as_ref(),
-                pool[&dqa].as_ref(),
-                pool[&dda].as_ref(),
-                pool[&dsa].as_ref(),
-                n_pairs,
-                nff,
-                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
-            ),
+                );
+            }
+            Activation::Silu if fuse_act_q8 => {
+                let (dqa, dda, dsa, _) = q8_down.expect("fuse_act_q8 requires int8 down scratch");
+                rec.silu_mul_fused_q8(
+                    pool[&ge].as_ref(),
+                    pool[&ae].as_ref(),
+                    pool[&dqa].as_ref(),
+                    pool[&dda].as_ref(),
+                    pool[&dsa].as_ref(),
+                    n_pairs,
+                    nff,
+                    swiglu_clamp,
+                );
+            }
+            Activation::Gelu if fuse_act_q8 => {
+                let (dqa, dda, dsa, _) = q8_down.expect("fuse_act_q8 requires int8 down scratch");
+                rec.gelu_mul_fused_q8(
+                    pool[&ge].as_ref(),
+                    pool[&ae].as_ref(),
+                    pool[&dqa].as_ref(),
+                    pool[&dda].as_ref(),
+                    pool[&dsa].as_ref(),
+                    n_pairs,
+                    nff,
+                    swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+                );
+            }
             Activation::Silu if weight_before => rec.silu_mul_fused_weight_before(
                 pool[&ge].as_ref(),
                 bucket_wts,
@@ -807,17 +902,20 @@ fn run_bucketed_experts(
                 rec.relu2_mul_fused(pool[&ge].as_ref(), pool[&ae].as_ref(), n_pairs, nff)
             }
             Activation::SwigluOai => swiglu_oai(GateUp::Fused(pool[&ge].as_ref()))?,
-            Activation::Situ { beta, linear_beta } if fuse_act_q8 => rec.situ_mul_fused_q8(
-                pool[&ge].as_ref(),
-                pool[&ae].as_ref(),
-                pool[&dqa].as_ref(),
-                pool[&dda].as_ref(),
-                pool[&dsa].as_ref(),
-                n_pairs,
-                nff,
-                beta,
-                linear_beta,
-            ),
+            Activation::Situ { beta, linear_beta } if fuse_act_q8 => {
+                let (dqa, dda, dsa, _) = q8_down.expect("fuse_act_q8 requires int8 down scratch");
+                rec.situ_mul_fused_q8(
+                    pool[&ge].as_ref(),
+                    pool[&ae].as_ref(),
+                    pool[&dqa].as_ref(),
+                    pool[&dda].as_ref(),
+                    pool[&dsa].as_ref(),
+                    n_pairs,
+                    nff,
+                    beta,
+                    linear_beta,
+                );
+            }
             Activation::Situ { beta, linear_beta } => rec.situ_mul_fused(
                 pool[&ge].as_ref(),
                 pool[&ae].as_ref(),
@@ -826,16 +924,19 @@ fn run_bucketed_experts(
                 beta,
                 linear_beta,
             ),
-            Activation::GeluErf if fuse_act_q8 => rec.gelu_erf_mul_fused_q8(
-                pool[&ge].as_ref(),
-                pool[&ae].as_ref(),
-                pool[&dqa].as_ref(),
-                pool[&dda].as_ref(),
-                pool[&dsa].as_ref(),
-                n_pairs,
-                nff,
-                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
-            ),
+            Activation::GeluErf if fuse_act_q8 => {
+                let (dqa, dda, dsa, _) = q8_down.expect("fuse_act_q8 requires int8 down scratch");
+                rec.gelu_erf_mul_fused_q8(
+                    pool[&ge].as_ref(),
+                    pool[&ae].as_ref(),
+                    pool[&dqa].as_ref(),
+                    pool[&dda].as_ref(),
+                    pool[&dsa].as_ref(),
+                    n_pairs,
+                    nff,
+                    swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+                );
+            }
             Activation::GeluErf => rec.gelu_erf_mul_fused(
                 pool[&ge].as_ref(),
                 pool[&ae].as_ref(),
@@ -845,51 +946,70 @@ fn run_bucketed_experts(
             ),
         }
     }
-    let dh = dha.map(|k| pool[&k].as_ref());
     rec.op_part(Part::ExpertsDown);
-    if !fuse_act_q8 {
-        rec.quant_q8_with(
-            pool[&ae].as_ref(),
-            pool[&dqa].as_ref(),
-            pool[&dda].as_ref(),
-            pool[&dsa].as_ref(),
-            dh,
-            n_pairs,
-            nff,
-        );
-    }
-    // The min-carrying down formats (Q4_K/Q5_K's K-quant min, Q5_1/Q4_1's legacy min)
-    // bind `sact` — the rest of `MOE_MMQ_DTYPES` are symmetric (no min), and Q2_K
-    // self-computes its own min term in-shader (see the gate/up `_needs_sact` comment
-    // above), same as the per-token path's dtype-gated `sact` use.
-    let down_needs_sact = infr_core::tensor::moe_mmq_needs_sact(ddt);
-    if i8cm_xp_ok(ddt, nff, ne, dh.is_some()) {
-        rec.matmul_i8cm_kq_experts(
-            ddt,
-            "expert_down",
-            pool[&dqa].as_ref(),
-            pool[&dda].as_ref(),
-            pool[&dsa].as_ref(),
-            dw,
-            0,
-            down_stride,
-            counts,
-            offsets,
-            pool[&ye].as_ref(),
-            rows,
-            nff,
-            ne,
-            n_expert_local,
-            n_used,
-        );
+    if let Some((dqa, dda, dsa, dha)) = q8_down {
+        let dh = dha.map(|k| pool[&k].as_ref());
+        if !fuse_act_q8 {
+            rec.quant_q8_with(
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                dh,
+                n_pairs,
+                nff,
+            );
+        }
+        // The min-carrying down formats (Q4_K/Q5_K's K-quant min, Q5_1/Q4_1's legacy min)
+        // bind `sact` — the rest of `MOE_MMQ_DTYPES` are symmetric (no min), and Q2_K
+        // self-computes its own min term in-shader (see the gate/up `_needs_sact` comment
+        // above), same as the per-token path's dtype-gated `sact` use.
+        let down_needs_sact = infr_core::tensor::moe_mmq_needs_sact(ddt);
+        if i8cm_xp_ok(ddt, nff, ne, dh.is_some()) {
+            rec.matmul_i8cm_kq_experts(
+                ddt,
+                "expert_down",
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                dw,
+                0,
+                down_stride,
+                counts,
+                offsets,
+                pool[&ye].as_ref(),
+                rows,
+                nff,
+                ne,
+                n_expert_local,
+                n_used,
+            );
+        } else {
+            rec.matmul_mmq_experts_with(
+                ddt,
+                "expert_down",
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                down_needs_sact.then(|| pool[&dsa].as_ref()),
+                dh,
+                dw,
+                0,
+                down_stride,
+                counts,
+                offsets,
+                pool[&ye].as_ref(),
+                rows,
+                nff,
+                ne,
+                n_expert_local,
+                n_used,
+            );
+        }
     } else {
-        rec.matmul_mmq_experts_with(
+        rec.matmul_kq_fma_experts(
             ddt,
             "expert_down",
-            pool[&dqa].as_ref(),
-            pool[&dda].as_ref(),
-            down_needs_sact.then(|| pool[&dsa].as_ref()),
-            dh,
+            pool[&ae].as_ref(),
             dw,
             0,
             down_stride,

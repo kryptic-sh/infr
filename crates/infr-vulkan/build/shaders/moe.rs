@@ -1345,6 +1345,416 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
     ),
 ];
 
+/// Batched-MoE fp32 expert-grid builds of `native_gemm_kq_fma.comp`: resident (`_xp` / `_xp32`
+/// plus `_xp128` / `_xp32w` for Q4_K and Q6_K) and paged (`_xpg` / `_xpg32`), covering every
+/// format `native_gemm_kq_fma` supports.
+pub(super) const EXPERT_KQ_FMA: &[Entry] = &[
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4k_xp",
+        &["-DFMT_Q4K", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4k_xp32",
+        &["-DFMT_Q4K", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4k_xp128",
+        &["-DFMT_Q4K", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4k_xp32w",
+        &["-DFMT_Q4K", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4k_xpg",
+        &[
+            "-DFMT_Q4K",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4k_xpg32",
+        &[
+            "-DFMT_Q4K",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q6k_xp",
+        &["-DFMT_Q6K", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q6k_xp32",
+        &["-DFMT_Q6K", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q6k_xp128",
+        &["-DFMT_Q6K", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q6k_xp32w",
+        &["-DFMT_Q6K", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q6k_xpg",
+        &[
+            "-DFMT_Q6K",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q6k_xpg32",
+        &[
+            "-DFMT_Q6K",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4_0_xp",
+        &["-DFMT_Q4_0", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4_0_xp32",
+        &["-DFMT_Q4_0", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4_0_xpg",
+        &[
+            "-DFMT_Q4_0",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4_0_xpg32",
+        &[
+            "-DFMT_Q4_0",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5_0_xp",
+        &["-DFMT_Q5_0", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5_0_xp32",
+        &["-DFMT_Q5_0", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5_0_xpg",
+        &[
+            "-DFMT_Q5_0",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5_0_xpg32",
+        &[
+            "-DFMT_Q5_0",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q8_0_xp",
+        &["-DFMT_Q8_0", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q8_0_xp32",
+        &["-DFMT_Q8_0", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q8_0_xpg",
+        &[
+            "-DFMT_Q8_0",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q8_0_xpg32",
+        &[
+            "-DFMT_Q8_0",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4_1_xp",
+        &["-DFMT_Q4_1", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4_1_xp32",
+        &["-DFMT_Q4_1", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4_1_xpg",
+        &[
+            "-DFMT_Q4_1",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q4_1_xpg32",
+        &[
+            "-DFMT_Q4_1",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5_1_xp",
+        &["-DFMT_Q5_1", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5_1_xp32",
+        &["-DFMT_Q5_1", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5_1_xpg",
+        &[
+            "-DFMT_Q5_1",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5_1_xpg32",
+        &[
+            "-DFMT_Q5_1",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_iq4_nl_xp",
+        &["-DFMT_IQ4NL", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_iq4_nl_xp32",
+        &["-DFMT_IQ4NL", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_iq4_nl_xpg",
+        &[
+            "-DFMT_IQ4NL",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_iq4_nl_xpg32",
+        &[
+            "-DFMT_IQ4NL",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5k_xp",
+        &["-DFMT_Q5K", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5k_xp32",
+        &["-DFMT_Q5K", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5k_xpg",
+        &[
+            "-DFMT_Q5K",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q5k_xpg32",
+        &[
+            "-DFMT_Q5K",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q3k_xp",
+        &["-DFMT_Q3K", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q3k_xp32",
+        &["-DFMT_Q3K", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q3k_xpg",
+        &[
+            "-DFMT_Q3K",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q3k_xpg32",
+        &[
+            "-DFMT_Q3K",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q2k_xp",
+        &["-DFMT_Q2K", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q2k_xp32",
+        &["-DFMT_Q2K", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q2k_xpg",
+        &[
+            "-DFMT_Q2K",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q2k_xpg32",
+        &[
+            "-DFMT_Q2K",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_iq4_xs_xp",
+        &["-DFMT_IQ4XS", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_iq4_xs_xp32",
+        &["-DFMT_IQ4XS", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_iq4_xs_xpg",
+        &[
+            "-DFMT_IQ4XS",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_iq4_xs_xpg32",
+        &[
+            "-DFMT_IQ4XS",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+];
+
 pub(super) const ROUTER: &[Entry] = &[
     ("moe_scatter_reduce", "moe_scatter_reduce", &[]),
     (

@@ -983,6 +983,7 @@ fn kq_fma_shared_matches_shader() {
     // The order model sums the kernel's K tiles in runs of this many elements.
     assert_eq!(KQ_FMA_BK, infr_core::emulate::BLOCK);
     let build = include_str!("../../build/shaders/gemm.rs");
+    let moe_build = include_str!("../../build/shaders/moe.rs");
     use infr_core::DType::*;
     for (dtype, fmt) in [
         (Q4_0, "Q4_0"),
@@ -1013,6 +1014,46 @@ fn kq_fma_shared_matches_shader() {
             let entry = &build[at..at + build[at..].find(')').expect("entry end")];
             for want in [format!("\"-DFMT_{fmt}\""), format!("\"-DBN={bn}\"")] {
                 assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
+            }
+        }
+        for (bm, bn, paged) in [
+            (KQ_FMA_EXPERT_BM, 64, false),
+            (KQ_FMA_EXPERT_BM_SMALL, 64, false),
+            (KQ_FMA_EXPERT_BM, 64, true),
+            (KQ_FMA_EXPERT_BM_SMALL, 64, true),
+        ] {
+            let (name, _) =
+                native_gemm_kq_fma_expert_spv(dtype, bm, bn, paged).expect("kq_fma expert build");
+            let at = moe_build
+                .find(&format!("\"{name}\""))
+                .unwrap_or_else(|| panic!("{name} not in build/shaders/moe.rs"));
+            let entry = &moe_build[at..at + moe_build[at..].find(')').expect("entry end")];
+            for want in [
+                format!("\"-DFMT_{fmt}\""),
+                "\"-DEXPERT_GRID\"".to_string(),
+                format!("\"-DBM_TILE={bm}\""),
+                format!("\"-DBN={bn}\""),
+            ] {
+                assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
+            }
+            assert_eq!(entry.contains("\"-DPAGED\""), paged, "{name}: {entry}");
+        }
+        if matches!(dtype, Q4K | Q6K) {
+            for bm in [KQ_FMA_EXPERT_BM, KQ_FMA_EXPERT_BM_SMALL] {
+                let (name, _) = native_gemm_kq_fma_expert_spv(dtype, bm, 128, false)
+                    .expect("kq_fma wide expert build");
+                let at = moe_build
+                    .find(&format!("\"{name}\""))
+                    .unwrap_or_else(|| panic!("{name} not in build/shaders/moe.rs"));
+                let entry = &moe_build[at..at + moe_build[at..].find(')').expect("entry end")];
+                for want in [
+                    format!("\"-DFMT_{fmt}\""),
+                    "\"-DEXPERT_GRID\"".to_string(),
+                    format!("\"-DBM_TILE={bm}\""),
+                    "\"-DBN=128\"".to_string(),
+                ] {
+                    assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
+                }
             }
         }
     }

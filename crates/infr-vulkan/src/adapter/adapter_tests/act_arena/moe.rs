@@ -405,3 +405,124 @@ fn small_m_q4k_moe_reuses_a_preceding_linears_xb_q8_memo() {
         assert_eq!(e.last_op, 2, "{tag} must span op 0 through op 2");
     }
 }
+
+/// With `gemm.kq_fma = true`, both resident and paged batched `Op::MoeFfn` book the fp32 gather
+/// scratch (`moe_xa` / `moe_pgb_xa`) and omit the int8 activation buffers (`moe_qa`/`moe_dqa` /
+/// `moe_pgb_qa`/`moe_pgb_dqa`), regardless of whether `caps.i8_dot` is present.
+#[test]
+fn kq_fma_batched_moe_books_float_scratch_with_and_without_i8_dot() {
+    const ROWS: usize = 16;
+    const NE: usize = 256;
+    const NFF: usize = 256;
+    const N_EXPERT: usize = 4;
+    const N_USED: usize = 2;
+    const N_PAIRS: usize = ROWS * N_USED;
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![ROWS, NE], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![N_EXPERT, NE], DType::Q8_0));
+    let gate = g.weight(TensorDesc::new(vec![N_EXPERT, NFF, NE], DType::Q4K));
+    let up = g.weight(TensorDesc::new(vec![N_EXPERT, NFF, NE], DType::Q4K));
+    let down = g.weight(TensorDesc::new(vec![N_EXPERT, NE, NFF], DType::Q6K));
+    let dst = g.output(TensorDesc::new(vec![ROWS, NE], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate,
+        up_exps: up,
+        down_exps: down,
+        in_scale: None,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: NE as u32,
+        n_expert: N_EXPERT as u32,
+        n_used: N_USED as u32,
+        n_ff_exp: NFF as u32,
+        scale: 1.0,
+        act: Activation::Silu,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+
+    let vk = infr_core::config::VulkanCfg::default();
+    let tuning = crate::tuning::Tuning {
+        gemm_kq_fma: true,
+        ..Default::default()
+    };
+    let empty_folds = exl3_linear::Exl3Folds::plan(&g, false, false, &HashMap::new());
+    let empty_add = HashMap::new();
+    let empty_idx = HashMap::new();
+    let empty_s = std::collections::HashSet::new();
+
+    for i8_dot in [false, true] {
+        let caps = infr_core::backend::Capabilities {
+            i8_dot,
+            ..Default::default()
+        };
+        let env = cpu_q8_env(&caps, &vk, &tuning);
+
+        for paged in [false, true] {
+            let plan = arena_scratch::collect_extra_scratch_with(
+                env,
+                &g,
+                &empty_folds,
+                &empty_add,
+                &empty_idx,
+                &empty_idx,
+                &empty_s,
+                false,
+                |_| false,
+                |id| paged && id == gate,
+            );
+            let tags: Vec<&str> = plan.planned.keys().map(|&(_, t, _)| t).collect();
+            let xa_tag = if paged { "moe_pgb_xa" } else { "moe_xa" };
+            let ge_tag = if paged { "moe_pgb_ge" } else { "moe_ge" };
+            let ye_tag = if paged { "moe_pgb_ye" } else { "moe_ye" };
+            let xa_size = (N_PAIRS * NE * 4).max(4).next_multiple_of(4);
+            assert!(
+                plan.planned.contains_key(&(0, xa_tag, xa_size)),
+                "i8_dot={i8_dot} paged={paged}: missing {xa_tag} ({xa_size}B) in {tags:?}"
+            );
+            assert!(
+                tags.contains(&ge_tag) && tags.contains(&ye_tag),
+                "i8_dot={i8_dot} paged={paged}: missing batched ge/ye in {tags:?}"
+            );
+            for forbidden in [
+                "moe_qa",
+                "moe_qda",
+                "moe_qsa",
+                "moe_dqa",
+                "moe_dda",
+                "moe_dsa",
+                "moe_pgb_qa",
+                "moe_pgb_qda",
+                "moe_pgb_qsa",
+                "moe_pgb_dqa",
+                "moe_pgb_dda",
+                "moe_pgb_dsa",
+                "moe_sm_g",
+                "moe_paged_g",
+            ] {
+                assert!(
+                    !tags.contains(&forbidden),
+                    "i8_dot={i8_dot} paged={paged}: unexpected tag {forbidden} in {tags:?}"
+                );
+            }
+        }
+    }
+}

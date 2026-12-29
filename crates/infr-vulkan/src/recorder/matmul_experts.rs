@@ -482,4 +482,285 @@ impl<'a> Recorder<'a> {
         self.math(om::int8(Q8_PLAIN));
         self.dispatch3(kern, &bufs, 1, &push, gx, n_expert as u32, 1);
     }
+
+    /// Resident batched-MoE fp32 expert GEMM (`native_gemm_kq_fma.comp` `-DEXPERT_GRID`):
+    /// reads packed f32 activations `a` (`[n_pairs, k]`) directly with no int8 quantization,
+    /// dequantizes each expert's weights in-shader from `w`'s 64-bit BDA address, and clips loads
+    /// and stores to each expert's packed segment `[offsets[e], offsets[e] + counts[e])`.
+    /// Requires `dtype` in `native_gemm_kq_fma_block`, `k` and `w_base` multiples of that block,
+    /// and `n` a multiple of the tile width (64, or 128 for wide Q4_K/Q6_K).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"
+    )]
+    pub fn matmul_kq_fma_experts(
+        &self,
+        dtype: infr_core::DType,
+        stage: &'static str,
+        a: &dyn Buffer,
+        w: &dyn Buffer,
+        w_base: usize,
+        stride: usize,
+        counts: &dyn Buffer,
+        offsets: &dyn Buffer,
+        c: &dyn Buffer,
+        rows: usize,
+        k: usize,
+        n: usize,
+        n_expert: usize,
+        n_used: usize,
+    ) {
+        let arena_addr = w
+            .device_addr()
+            .expect("resident-BDA weight: matmul_kq_fma_experts requires a u64 BDA device address");
+        self.matmul_kq_fma_experts_core(
+            dtype,
+            stage,
+            a,
+            arena_addr,
+            w_base,
+            ExpertStride::Elements(stride),
+            counts,
+            offsets,
+            c,
+            rows,
+            k,
+            n,
+            n_expert,
+            n_used,
+        );
+    }
+
+    /// Contiguous-BDA whole-layer twin of [`Self::matmul_kq_fma_experts`]: `arena_addr` is the
+    /// 64-bit base address of a contiguous expert bank and `stride_bytes` its per-expert byte
+    /// stride. Used by the paged MoE whole-layer A/B prefill path under float expert tiles.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"
+    )]
+    pub fn matmul_kq_fma_experts_at(
+        &self,
+        dtype: infr_core::DType,
+        stage: &'static str,
+        a: &dyn Buffer,
+        arena_addr: u64,
+        w_base: usize,
+        stride_bytes: u32,
+        counts: &dyn Buffer,
+        offsets: &dyn Buffer,
+        c: &dyn Buffer,
+        rows: usize,
+        k: usize,
+        n: usize,
+        n_expert: usize,
+        n_used: usize,
+    ) {
+        self.matmul_kq_fma_experts_core(
+            dtype,
+            stage,
+            a,
+            arena_addr,
+            w_base,
+            ExpertStride::Bytes(stride_bytes),
+            counts,
+            offsets,
+            c,
+            rows,
+            k,
+            n,
+            n_expert,
+            n_used,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"
+    )]
+    fn matmul_kq_fma_experts_core(
+        &self,
+        dtype: infr_core::DType,
+        stage: &'static str,
+        a: &dyn Buffer,
+        arena_addr: u64,
+        w_base: usize,
+        stride: ExpertStride,
+        counts: &dyn Buffer,
+        offsets: &dyn Buffer,
+        c: &dyn Buffer,
+        rows: usize,
+        k: usize,
+        n: usize,
+        n_expert: usize,
+        n_used: usize,
+    ) {
+        if !self.native_k_fits("matmul_kq_fma_experts", k) {
+            return;
+        }
+        let Some(block) = crate::kernels::native_gemm_kq_fma_block(dtype) else {
+            self.fail(be(format!(
+                "matmul_kq_fma_experts: {dtype:?} has no native_gemm_kq_fma expert build"
+            )));
+            return;
+        };
+        if !k.is_multiple_of(block) || !w_base.is_multiple_of(block) {
+            self.fail(be(format!(
+                "matmul_kq_fma_experts: {dtype:?} requires k ({k}) and w_base ({w_base}) to be \
+                 multiples of {block}"
+            )));
+            return;
+        }
+        let (small_tile, mut wide_bn) =
+            moe_mmq_tile_choice(self.tuning(), dtype, rows, k, n, n_expert, n_used);
+        let bm = if small_tile {
+            crate::kernels::KQ_FMA_EXPERT_BM_SMALL
+        } else {
+            crate::kernels::KQ_FMA_EXPERT_BM
+        };
+        let shared_limit = self.be.caps().max_shared_memory_bytes;
+        if wide_bn && crate::kernels::native_gemm_kq_fma_expert_shared_bytes(bm, 128) > shared_limit
+        {
+            wide_bn = false;
+        }
+        let bn = if wide_bn { 128 } else { 64 };
+        if crate::kernels::native_gemm_kq_fma_expert_shared_bytes(bm, bn) > shared_limit {
+            self.fail(be(format!(
+                "matmul_kq_fma_experts: tile {bm}x{bn} exceeds device shared memory limit \
+                 {shared_limit}"
+            )));
+            return;
+        }
+        let (name, spv) = crate::kernels::native_gemm_kq_fma_expert_spv(dtype, bm, bn, false)
+            .expect("matmul_kq_fma_experts: dtype/tile gated by native_gemm_kq_fma_block");
+        let Some(gx) = self.expert_grid_x_or_refuse(name, dtype, rows, bm, n, bn) else {
+            return;
+        };
+        let stride_bytes = match stride {
+            ExpertStride::Elements(elements) => {
+                let Some(bytes) = self.expert_stride(dtype, elements) else {
+                    return;
+                };
+                bytes
+            }
+            ExpertStride::Bytes(bytes) => {
+                if !bytes.is_multiple_of(4) {
+                    self.fail(be(format!(
+                        "matmul_kq_fma_experts_at: per-expert byte stride {bytes} is not a \
+                         multiple of 4"
+                    )));
+                    return;
+                }
+                bytes
+            }
+        };
+        self.label_next(stage);
+        if self.op_shapes {
+            self.next_label
+                .set(Some(intern_label(format!("{stage}:{name}:{k}x{n}"))));
+        }
+        let kern = self.be.kernel(name, spv, 4, 24);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&stride_bytes.to_ne_bytes());
+        push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let bufs = [
+            Self::vkb(a),
+            Self::vkb(counts),
+            Self::vkb(offsets),
+            Self::vkb(c),
+        ];
+        self.math(om::F32_LINEAR);
+        self.dispatch3(kern, &bufs, 1, &push, gx, n_expert as u32, 1);
+    }
+
+    /// Paged twin of [`Self::matmul_kq_fma_experts`] (`-DEXPERT_GRID -DPAGED`): resolves each
+    /// routed expert's arena slot through `lut[lut_base + expert] * slot_bytes` after the empty
+    /// bucket early-exit, reading packed f32 activations `a` directly with no int8 quantization.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"
+    )]
+    pub fn matmul_kq_fma_experts_paged(
+        &self,
+        dtype: infr_core::DType,
+        stage: &'static str,
+        a: &dyn Buffer,
+        arena_addr: u64,
+        slot_bytes: u32,
+        lut: &dyn Buffer,
+        lut_base: usize,
+        counts: &dyn Buffer,
+        offsets: &dyn Buffer,
+        c: &dyn Buffer,
+        rows: usize,
+        k: usize,
+        n: usize,
+        n_expert: usize,
+        n_used: usize,
+    ) {
+        if !self.native_k_fits("matmul_kq_fma_experts_paged", k) {
+            return;
+        }
+        let Some(block) = crate::kernels::native_gemm_kq_fma_block(dtype) else {
+            self.fail(be(format!(
+                "matmul_kq_fma_experts_paged: {dtype:?} has no native_gemm_kq_fma expert build"
+            )));
+            return;
+        };
+        if !k.is_multiple_of(block) {
+            self.fail(be(format!(
+                "matmul_kq_fma_experts_paged: {dtype:?} requires k ({k}) to be a multiple of \
+                 {block}"
+            )));
+            return;
+        }
+        let (small_tile, _) =
+            moe_mmq_tile_choice(self.tuning(), dtype, rows, k, n, n_expert, n_used);
+        let bm = if small_tile {
+            crate::kernels::KQ_FMA_EXPERT_BM_SMALL
+        } else {
+            crate::kernels::KQ_FMA_EXPERT_BM
+        };
+        let shared_limit = self.be.caps().max_shared_memory_bytes;
+        if crate::kernels::native_gemm_kq_fma_expert_shared_bytes(bm, MOE_EXPERT_BN) > shared_limit
+        {
+            self.fail(be(format!(
+                "matmul_kq_fma_experts_paged: tile {bm}x{MOE_EXPERT_BN} exceeds device shared \
+                 memory limit {shared_limit}"
+            )));
+            return;
+        }
+        let (name, spv) =
+            crate::kernels::native_gemm_kq_fma_expert_spv(dtype, bm, MOE_EXPERT_BN, true).expect(
+                "matmul_kq_fma_experts_paged: dtype/tile gated by native_gemm_kq_fma_block",
+            );
+        let Some(gx) = self.expert_grid_x_or_refuse(name, dtype, rows, bm, n, MOE_EXPERT_BN) else {
+            return;
+        };
+        self.label_next(stage);
+        if self.op_shapes {
+            self.next_label
+                .set(Some(intern_label(format!("{stage}:{name}:{k}x{n}"))));
+        }
+        let kern = self.be.kernel(name, spv, 5, 28);
+        let mut push = [0u8; 28];
+        push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(lut_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&slot_bytes.to_ne_bytes());
+        let bufs = [
+            Self::vkb(a),
+            Self::vkb(lut),
+            Self::vkb(counts),
+            Self::vkb(offsets),
+            Self::vkb(c),
+        ];
+        self.math(om::F32_LINEAR);
+        self.dispatch3(kern, &bufs, 1, &push, gx, n_expert as u32, 1);
+    }
 }

@@ -170,6 +170,10 @@ pub fn native_gemm_fma_wide_spv(
 /// Output rows per workgroup of the fp32 K-quant prefill GEMM (`native_gemm_kq_fma.comp`'s `BM`):
 /// the grid's row tiles are counted in it.
 pub const KQ_FMA_BM: usize = 128;
+/// Output rows per workgroup of the batched-MoE expert builds of `native_gemm_kq_fma.comp`:
+/// standard (`_xp`/`_xpg`, `BM_TILE=64`) and short (`_xp32`/`_xpg32`, `BM_TILE=32`).
+pub const KQ_FMA_EXPERT_BM: usize = 64;
+pub const KQ_FMA_EXPERT_BM_SMALL: usize = 32;
 /// k elements that GEMM stages per pass (its `BK`).
 pub const KQ_FMA_BK: usize = 32;
 /// That GEMM's tile widths (its `-DBN` builds), narrowest first.
@@ -180,7 +184,88 @@ pub const KQ_FMA_BN: [usize; 2] = [64, 128];
 /// `maxComputeSharedMemorySize` is below it cannot build that pipeline.
 /// `kq_fma_shared_matches_shader` reads the declarations back out of the shader.
 pub const fn native_gemm_kq_fma_shared_bytes(bn: usize) -> u32 {
-    (KQ_FMA_BK * (KQ_FMA_BM + bn) * std::mem::size_of::<f32>()) as u32
+    native_gemm_kq_fma_expert_shared_bytes(KQ_FMA_BM, bn)
+}
+
+/// Shared memory, in bytes, a `native_gemm_kq_fma` build of row tile `bm` and column tile `bn`
+/// declares (`As[BK][bm/4]` + `Ws[BK][bn/4]` of `vec4`).
+pub const fn native_gemm_kq_fma_expert_shared_bytes(bm: usize, bn: usize) -> u32 {
+    (KQ_FMA_BK * (bm + bn) * std::mem::size_of::<f32>()) as u32
+}
+
+/// SPIR-V (kernel-cache name + words) for the batched-MoE expert-grid builds of
+/// `native_gemm_kq_fma.comp` (`-DEXPERT_GRID`, resident and `-DPAGED`): `bm` in `{64, 32}`, `bn`
+/// in `{64, 128}` (`bn = 128` is resident Q4_K / Q6_K only); `None` for any other combination.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_gemm_kq_fma_expert_spv(
+    dtype: infr_core::DType,
+    bm: usize,
+    bn: usize,
+    paged: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! spv {
+        ($name:literal) => {{
+            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
+        }};
+    }
+    use infr_core::DType::*;
+    Some(match (dtype, bm, bn, paged) {
+        (Q4K, 64, 64, false) => spv!("native_gemm_kq_fma_q4k_xp"),
+        (Q4K, 32, 64, false) => spv!("native_gemm_kq_fma_q4k_xp32"),
+        (Q4K, 64, 128, false) => spv!("native_gemm_kq_fma_q4k_xp128"),
+        (Q4K, 32, 128, false) => spv!("native_gemm_kq_fma_q4k_xp32w"),
+        (Q4K, 64, 64, true) => spv!("native_gemm_kq_fma_q4k_xpg"),
+        (Q4K, 32, 64, true) => spv!("native_gemm_kq_fma_q4k_xpg32"),
+        (Q6K, 64, 64, false) => spv!("native_gemm_kq_fma_q6k_xp"),
+        (Q6K, 32, 64, false) => spv!("native_gemm_kq_fma_q6k_xp32"),
+        (Q6K, 64, 128, false) => spv!("native_gemm_kq_fma_q6k_xp128"),
+        (Q6K, 32, 128, false) => spv!("native_gemm_kq_fma_q6k_xp32w"),
+        (Q6K, 64, 64, true) => spv!("native_gemm_kq_fma_q6k_xpg"),
+        (Q6K, 32, 64, true) => spv!("native_gemm_kq_fma_q6k_xpg32"),
+        (Q4_0, 64, 64, false) => spv!("native_gemm_kq_fma_q4_0_xp"),
+        (Q4_0, 32, 64, false) => spv!("native_gemm_kq_fma_q4_0_xp32"),
+        (Q4_0, 64, 64, true) => spv!("native_gemm_kq_fma_q4_0_xpg"),
+        (Q4_0, 32, 64, true) => spv!("native_gemm_kq_fma_q4_0_xpg32"),
+        (Q5_0, 64, 64, false) => spv!("native_gemm_kq_fma_q5_0_xp"),
+        (Q5_0, 32, 64, false) => spv!("native_gemm_kq_fma_q5_0_xp32"),
+        (Q5_0, 64, 64, true) => spv!("native_gemm_kq_fma_q5_0_xpg"),
+        (Q5_0, 32, 64, true) => spv!("native_gemm_kq_fma_q5_0_xpg32"),
+        (Q8_0, 64, 64, false) => spv!("native_gemm_kq_fma_q8_0_xp"),
+        (Q8_0, 32, 64, false) => spv!("native_gemm_kq_fma_q8_0_xp32"),
+        (Q8_0, 64, 64, true) => spv!("native_gemm_kq_fma_q8_0_xpg"),
+        (Q8_0, 32, 64, true) => spv!("native_gemm_kq_fma_q8_0_xpg32"),
+        (Q4_1, 64, 64, false) => spv!("native_gemm_kq_fma_q4_1_xp"),
+        (Q4_1, 32, 64, false) => spv!("native_gemm_kq_fma_q4_1_xp32"),
+        (Q4_1, 64, 64, true) => spv!("native_gemm_kq_fma_q4_1_xpg"),
+        (Q4_1, 32, 64, true) => spv!("native_gemm_kq_fma_q4_1_xpg32"),
+        (Q5_1, 64, 64, false) => spv!("native_gemm_kq_fma_q5_1_xp"),
+        (Q5_1, 32, 64, false) => spv!("native_gemm_kq_fma_q5_1_xp32"),
+        (Q5_1, 64, 64, true) => spv!("native_gemm_kq_fma_q5_1_xpg"),
+        (Q5_1, 32, 64, true) => spv!("native_gemm_kq_fma_q5_1_xpg32"),
+        (Iq4Nl, 64, 64, false) => spv!("native_gemm_kq_fma_iq4_nl_xp"),
+        (Iq4Nl, 32, 64, false) => spv!("native_gemm_kq_fma_iq4_nl_xp32"),
+        (Iq4Nl, 64, 64, true) => spv!("native_gemm_kq_fma_iq4_nl_xpg"),
+        (Iq4Nl, 32, 64, true) => spv!("native_gemm_kq_fma_iq4_nl_xpg32"),
+        (Q5K, 64, 64, false) => spv!("native_gemm_kq_fma_q5k_xp"),
+        (Q5K, 32, 64, false) => spv!("native_gemm_kq_fma_q5k_xp32"),
+        (Q5K, 64, 64, true) => spv!("native_gemm_kq_fma_q5k_xpg"),
+        (Q5K, 32, 64, true) => spv!("native_gemm_kq_fma_q5k_xpg32"),
+        (Q3K, 64, 64, false) => spv!("native_gemm_kq_fma_q3k_xp"),
+        (Q3K, 32, 64, false) => spv!("native_gemm_kq_fma_q3k_xp32"),
+        (Q3K, 64, 64, true) => spv!("native_gemm_kq_fma_q3k_xpg"),
+        (Q3K, 32, 64, true) => spv!("native_gemm_kq_fma_q3k_xpg32"),
+        (Q2K, 64, 64, false) => spv!("native_gemm_kq_fma_q2k_xp"),
+        (Q2K, 32, 64, false) => spv!("native_gemm_kq_fma_q2k_xp32"),
+        (Q2K, 64, 64, true) => spv!("native_gemm_kq_fma_q2k_xpg"),
+        (Q2K, 32, 64, true) => spv!("native_gemm_kq_fma_q2k_xpg32"),
+        (Iq4Xs, 64, 64, false) => spv!("native_gemm_kq_fma_iq4_xs_xp"),
+        (Iq4Xs, 32, 64, false) => spv!("native_gemm_kq_fma_iq4_xs_xp32"),
+        (Iq4Xs, 64, 64, true) => spv!("native_gemm_kq_fma_iq4_xs_xpg"),
+        (Iq4Xs, 32, 64, true) => spv!("native_gemm_kq_fma_iq4_xs_xpg32"),
+        _ => return None,
+    })
 }
 
 /// SPIR-V (kernel-cache name + words) for the fp32 K-quant prefill GEMM

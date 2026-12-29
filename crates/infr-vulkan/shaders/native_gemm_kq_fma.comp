@@ -6,29 +6,67 @@
 // Q4_K/Q5_K/Q6_K/Q3_K/Q2_K/IQ4_XS, 32 for the rest (kernels/gemm.rs native_gemm_kq_fma_block). No subgroup ops, so the
 // workgroup does not depend on the subgroup width. The shared arrays below are
 // what the host's shared-memory gate counts (kernels/gemm.rs
-// native_gemm_kq_fma_shared_bytes).
-// The same build serves the direct tile and split-K: the k range is cut into pc.splits slices, and
-// `splits = 1` is the plain tile writing c4 at offset 0. For splits > 1 every workgroup carries its
-// slice in the top of gl_WorkGroupID.x, so one dispatch keeps the whole grid resident: groups are
-// (row tiles x column tiles x splits). Slices write their own plane of a `splits x mpad x n`
-// partial buffer and splitk_reduce (splitk_reduce.comp) sums the planes.
+// native_gemm_kq_fma_shared_bytes / native_gemm_kq_fma_expert_shared_bytes).
+// Dense builds serve both the direct tile and split-K: the k range is cut into pc.splits slices,
+// and `splits = 1` is the plain tile writing c4 at offset 0. For splits > 1 every workgroup
+// carries its slice in the top of gl_WorkGroupID.x, so one dispatch keeps the whole grid resident:
+// groups are (row tiles x column tiles x splits). Slices write their own plane of a `splits x
+// mpad x n` partial buffer and splitk_reduce (splitk_reduce.comp) sums the planes.
+// -DEXPERT_GRID builds the batched-MoE all-experts-in-one-dispatch tile (gl_WorkGroupID.y = expert
+// id; packed activation rows at [offsets[e], offsets[e]+counts[e]); BM_TILE in {64, 32}): resident
+// applies per-expert byte stride `pc.stride_bytes` onto the 64-bit BDA pointer, and -DPAGED
+// resolves each routed expert's arena slot through `lut[pc.w_base + ex] * pc.slot_bytes` after the
+// empty-tile early exit. Row loads and stores are clipped to `rowEnd`, and dead row stripes skip
+// the FMA loop while keeping staging and barriers uniform.
 #extension GL_EXT_control_flow_attributes : require
 
+#if defined(PAGED) && !defined(EXPERT_GRID)
+#error "PAGED requires EXPERT_GRID"
+#endif
+
+#ifndef BM_TILE
 const uint BM = 128u;
+#else
+#if BM_TILE != 32 && BM_TILE != 64
+#error "BM_TILE must be 32 or 64"
+#endif
+const uint BM = uint(BM_TILE);
+#endif
 #ifndef BN
 #define BN 64
 #endif
 const uint BK = 32u;
 const uint THREADS = 256u;
-const uint TNV = uint(BN) / 64u;               // vec4 column groups per thread
-const uint EPT = uint(BN) * BK / THREADS;      // weight elements staged per thread
+const uint TM = BM / 16u;                        // output rows per thread (8, 4, or 2)
+const uint TNV = uint(BN) / 64u;                 // vec4 column groups per thread
+const uint EPT = uint(BN) * BK / THREADS;        // weight elements staged per thread
+const uint AR_N = (BM * BK) / (THREADS * 4u);    // vec4 activation loads per thread (4, 2, or 1)
 
 layout(local_size_x = THREADS, local_size_y = 1, local_size_z = 1) in;
+#if defined(EXPERT_GRID) && defined(PAGED)
+layout(push_constant) uniform PC {
+    uint stride_bytes; uint n; uint k; uint w_base; uint arena_lo; uint arena_hi; uint slot_bytes;
+} pc;
+layout(binding = 0) readonly buffer AB { vec4 a4[]; };
+layout(binding = 1) readonly buffer LUT { uint lut[]; };
+layout(binding = 2) readonly buffer CNT { uint counts[]; };
+layout(binding = 3) readonly buffer OFF { uint offsets[]; };
+layout(binding = 4) writeonly buffer CB { vec4 c4[]; };
+#elif defined(EXPERT_GRID)
+layout(push_constant) uniform PC {
+    uint stride_bytes; uint n; uint k; uint w_base; uint arena_lo; uint arena_hi;
+} pc;
+layout(binding = 0) readonly buffer AB { vec4 a4[]; };
+layout(binding = 1) readonly buffer CNT { uint counts[]; };
+layout(binding = 2) readonly buffer OFF { uint offsets[]; };
+layout(binding = 3) writeonly buffer CB { vec4 c4[]; };
+#else
 layout(push_constant) uniform PC {
     uint m; uint n; uint k; uint w_base; uint arena_lo; uint arena_hi; uint pad; uint splits;
 } pc;
 layout(binding = 0) readonly buffer AB { vec4 a4[]; };
 layout(binding = 2) writeonly buffer CB { vec4 c4[]; };
+#endif
 
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
@@ -77,9 +115,11 @@ shared vec4 Ws[BK][uint(BN) / 4u];
 uint li;
 uint wgRow;
 uint wgCol;
+uint rowEnd;
+uint wbase;
 
 // Prefetch registers: raw activation and weight words for the next K tile.
-vec4 ar[4];
+vec4 ar[AR_N];
 #if defined(FMT_Q4K)
 uvec4 wh;
 #if BN == 128
@@ -136,16 +176,16 @@ void loadRaw(uint k0) {
     uint row = li & (BM - 1u);
     uint kh = li / BM;
     uint gr = wgRow + row;
-    if (gr < pc.m) {
-        uint base = (gr * pc.k + k0 + kh * 16u) >> 2u;
-        [[unroll]] for (uint j = 0u; j < 4u; j++) ar[j] = a4[base + j];
+    if (gr < rowEnd) {
+        uint base = (gr * pc.k + k0 + kh * (AR_N * 4u)) >> 2u;
+        [[unroll]] for (uint j = 0u; j < AR_N; j++) ar[j] = a4[base + j];
     } else {
-        [[unroll]] for (uint j = 0u; j < 4u; j++) ar[j] = vec4(0.0);
+        [[unroll]] for (uint j = 0u; j < AR_N; j++) ar[j] = vec4(0.0);
     }
 
     uint col = li % uint(BN);
     uint part = li / uint(BN);
-    uint elem = pc.w_base + (wgCol + col) * pc.k + k0;
+    uint elem = wbase + (wgCol + col) * pc.k + k0;
 #if defined(FMT_Q4K)
     uint bd = (elem >> 8u) * 144u;
     uint sub = (elem >> 5u) & 7u;
@@ -266,15 +306,15 @@ void loadRaw(uint k0) {
 void storeTile(uint k0) {
     uint row = li & (BM - 1u);
     uint kh = li / BM;
-    [[unroll]] for (uint j = 0u; j < 4u; j++) {
+    [[unroll]] for (uint j = 0u; j < AR_N; j++) {
         [[unroll]] for (uint c = 0u; c < 4u; c++) {
-            As[kh * 16u + j * 4u + c][row >> 2u][row & 3u] = ar[j][c];
+            As[kh * (AR_N * 4u) + j * 4u + c][row >> 2u][row & 3u] = ar[j][c];
         }
     }
 
     uint col = li % uint(BN);
     uint part = li / uint(BN);
-    uint elem = pc.w_base + (wgCol + col) * pc.k + k0;
+    uint elem = wbase + (wgCol + col) * pc.k + k0;
 #if defined(FMT_Q4K)
     uint sub = (elem >> 5u) & 7u;
     vec2 dm = unpackHalf2x16(wh.x);
@@ -462,9 +502,39 @@ void storeTile(uint k0) {
 }
 
 void main() {
-    w_addr = arena_base(pc.arena_lo, pc.arena_hi);
     li = gl_LocalInvocationIndex;
     uint tilesN = pc.n / uint(BN);
+#ifdef EXPERT_GRID
+    uint ex = gl_WorkGroupID.y;
+    uint cnt = counts[ex];
+    uint rowTile = gl_WorkGroupID.x / tilesN;
+    if (rowTile * BM >= cnt) { return; }
+    uint rowBase = offsets[ex];
+    wgRow = rowBase + rowTile * BM;
+    rowEnd = rowBase + cnt;
+    wgCol = (gl_WorkGroupID.x % tilesN) * uint(BN);
+#ifdef PAGED
+    // Resolved AFTER the count early-exit: a bucket with count 0 was never routed, so its LUT
+    // entry may be stale/absent — no workgroup that would read it gets here.
+    w_addr = arena_base(pc.arena_lo, pc.arena_hi)
+             + uint64_t(lut[pc.w_base + ex]) * uint64_t(pc.slot_bytes);
+    wbase = 0u;
+#else
+    w_addr = arena_base(pc.arena_lo, pc.arena_hi)
+             + uint64_t(ex) * uint64_t(pc.stride_bytes);
+    wbase = pc.w_base;
+#endif
+    // Thread→row is `tr = li >> 4u`, so `live` is uniform across each wave's row stripe and
+    // epilogue stores coalesce across `tc = li & 15u`. Staging and barriers stay unconditional.
+    uint tr = li >> 4u;
+    uint tc = li & 15u;
+    uint k0b = 0u;
+    uint k0e = pc.k;
+    bool live = (wgRow + tr * TM) < rowEnd;
+#else
+    w_addr = arena_base(pc.arena_lo, pc.arena_hi);
+    wbase = pc.w_base;
+    rowEnd = pc.m;
     uint rows = (pc.m + uint(BM) - 1u) / uint(BM);
     uint tiles = rows * tilesN;
     uint wg = gl_WorkGroupID.x % tiles;
@@ -475,9 +545,11 @@ void main() {
     uint tc = li >> 4u;
     uint k0b = slice * (pc.k / pc.splits);
     uint k0e = k0b + pc.k / pc.splits;
+    const bool live = true;
+#endif
 
-    vec4 acc[8][TNV];
-    [[unroll]] for (uint i = 0u; i < 8u; i++)
+    vec4 acc[TM][TNV];
+    [[unroll]] for (uint i = 0u; i < TM; i++)
         [[unroll]] for (uint j = 0u; j < TNV; j++) acc[i][j] = vec4(0.0);
 
     loadRaw(k0b);
@@ -488,27 +560,46 @@ void main() {
         if (more) loadRaw(k0 + BK);
         // This K tile's products, summed from zero and only then added to the running sum: one
         // running sum over the whole K range sits further from the exact dot on long K.
-        vec4 part[8][TNV];
-        [[unroll]] for (uint i = 0u; i < 8u; i++)
-            [[unroll]] for (uint j = 0u; j < TNV; j++) part[i][j] = vec4(0.0);
-        [[unroll]] for (uint kk = 0u; kk < BK; kk++) {
-            vec4 a0 = As[kk][tr];
-            vec4 a1 = As[kk][16u + tr];
-            vec4 b[TNV];
-            [[unroll]] for (uint j = 0u; j < TNV; j++) b[j] = Ws[kk][j * 16u + tc];
-            [[unroll]] for (uint j = 0u; j < TNV; j++) {
-                part[0][j] = fma(vec4(a0.x), b[j], part[0][j]);
-                part[1][j] = fma(vec4(a0.y), b[j], part[1][j]);
-                part[2][j] = fma(vec4(a0.z), b[j], part[2][j]);
-                part[3][j] = fma(vec4(a0.w), b[j], part[3][j]);
-                part[4][j] = fma(vec4(a1.x), b[j], part[4][j]);
-                part[5][j] = fma(vec4(a1.y), b[j], part[5][j]);
-                part[6][j] = fma(vec4(a1.z), b[j], part[6][j]);
-                part[7][j] = fma(vec4(a1.w), b[j], part[7][j]);
+        if (live) {
+            vec4 part[TM][TNV];
+            [[unroll]] for (uint i = 0u; i < TM; i++)
+                [[unroll]] for (uint j = 0u; j < TNV; j++) part[i][j] = vec4(0.0);
+            [[unroll]] for (uint kk = 0u; kk < BK; kk++) {
+                vec4 b[TNV];
+                [[unroll]] for (uint j = 0u; j < TNV; j++) b[j] = Ws[kk][j * 16u + tc];
+#if !defined(BM_TILE)
+                vec4 a0 = As[kk][tr];
+                vec4 a1 = As[kk][16u + tr];
+                [[unroll]] for (uint j = 0u; j < TNV; j++) {
+                    part[0][j] = fma(vec4(a0.x), b[j], part[0][j]);
+                    part[1][j] = fma(vec4(a0.y), b[j], part[1][j]);
+                    part[2][j] = fma(vec4(a0.z), b[j], part[2][j]);
+                    part[3][j] = fma(vec4(a0.w), b[j], part[3][j]);
+                    part[4][j] = fma(vec4(a1.x), b[j], part[4][j]);
+                    part[5][j] = fma(vec4(a1.y), b[j], part[5][j]);
+                    part[6][j] = fma(vec4(a1.z), b[j], part[6][j]);
+                    part[7][j] = fma(vec4(a1.w), b[j], part[7][j]);
+                }
+#elif BM_TILE == 64
+                vec4 a0 = As[kk][tr];
+                [[unroll]] for (uint j = 0u; j < TNV; j++) {
+                    part[0][j] = fma(vec4(a0.x), b[j], part[0][j]);
+                    part[1][j] = fma(vec4(a0.y), b[j], part[1][j]);
+                    part[2][j] = fma(vec4(a0.z), b[j], part[2][j]);
+                    part[3][j] = fma(vec4(a0.w), b[j], part[3][j]);
+                }
+#else
+                vec4 a4v = As[kk][tr >> 1u];
+                vec2 a2 = ((tr & 1u) == 0u) ? a4v.xy : a4v.zw;
+                [[unroll]] for (uint j = 0u; j < TNV; j++) {
+                    part[0][j] = fma(vec4(a2.x), b[j], part[0][j]);
+                    part[1][j] = fma(vec4(a2.y), b[j], part[1][j]);
+                }
+#endif
             }
+            [[unroll]] for (uint i = 0u; i < TM; i++)
+                [[unroll]] for (uint j = 0u; j < TNV; j++) acc[i][j] += part[i][j];
         }
-        [[unroll]] for (uint i = 0u; i < 8u; i++)
-            [[unroll]] for (uint j = 0u; j < TNV; j++) acc[i][j] += part[i][j];
         barrier();
         if (more) {
             storeTile(k0 + BK);
@@ -516,6 +607,16 @@ void main() {
         }
     }
 
+#ifdef EXPERT_GRID
+    [[unroll]] for (uint i = 0u; i < TM; i++) {
+        uint r = wgRow + tr * TM + i;
+        if (r < rowEnd) {
+            [[unroll]] for (uint j = 0u; j < TNV; j++) {
+                c4[(r * pc.n + wgCol + j * 64u + tc * 4u) >> 2u] = acc[i][j];
+            }
+        }
+    }
+#else
     uint mpad = (pc.m + 63u) & ~63u;
     uint pbase = slice * (mpad * pc.n / 4u);
     [[unroll]] for (uint i = 0u; i < 8u; i++) {
@@ -526,4 +627,5 @@ void main() {
             }
         }
     }
+#endif
 }

@@ -106,6 +106,92 @@ native_gemm_i8cm_q6k_xp32_gfx12
   1 type float16_t
   1 type int16_t
 
+native_gemm_kq_fma_iq4_nl_xp
+native_gemm_kq_fma_iq4_nl_xp32
+native_gemm_kq_fma_iq4_nl_xpg
+native_gemm_kq_fma_iq4_nl_xpg32
+  2 call unpackHalf2x16
+  1 const BK=32u
+  1 const BPB=18u
+  1 const QS=2u
+  1 const THREADS=256u
+
+native_gemm_kq_fma_iq4_xs_xp
+native_gemm_kq_fma_iq4_xs_xp32
+native_gemm_kq_fma_iq4_xs_xpg
+native_gemm_kq_fma_iq4_xs_xpg32
+native_gemm_kq_fma_q2k_xp
+native_gemm_kq_fma_q2k_xp32
+native_gemm_kq_fma_q2k_xpg
+native_gemm_kq_fma_q2k_xpg32
+native_gemm_kq_fma_q3k_xp
+native_gemm_kq_fma_q3k_xp32
+native_gemm_kq_fma_q3k_xpg
+native_gemm_kq_fma_q3k_xpg32
+native_gemm_kq_fma_q4_0_xp
+native_gemm_kq_fma_q4_0_xp32
+native_gemm_kq_fma_q4_0_xpg
+native_gemm_kq_fma_q4_0_xpg32
+native_gemm_kq_fma_q4k_xp
+native_gemm_kq_fma_q4k_xp128
+native_gemm_kq_fma_q4k_xp32
+native_gemm_kq_fma_q4k_xp32w
+native_gemm_kq_fma_q4k_xpg
+native_gemm_kq_fma_q4k_xpg32
+native_gemm_kq_fma_q5k_xp
+native_gemm_kq_fma_q5k_xp32
+native_gemm_kq_fma_q5k_xpg
+native_gemm_kq_fma_q5k_xpg32
+native_gemm_kq_fma_q6k_xp
+native_gemm_kq_fma_q6k_xp128
+native_gemm_kq_fma_q6k_xp32
+native_gemm_kq_fma_q6k_xp32w
+native_gemm_kq_fma_q6k_xpg
+native_gemm_kq_fma_q6k_xpg32
+  2 call unpackHalf2x16
+  1 const BK=32u
+  1 const THREADS=256u
+
+native_gemm_kq_fma_q4_1_xp
+native_gemm_kq_fma_q4_1_xp32
+native_gemm_kq_fma_q4_1_xpg
+native_gemm_kq_fma_q4_1_xpg32
+  2 call unpackHalf2x16
+  1 const BK=32u
+  1 const BPB=20u
+  1 const QS=4u
+  1 const THREADS=256u
+
+native_gemm_kq_fma_q5_0_xp
+native_gemm_kq_fma_q5_0_xp32
+native_gemm_kq_fma_q5_0_xpg
+native_gemm_kq_fma_q5_0_xpg32
+  2 call unpackHalf2x16
+  1 const BK=32u
+  1 const BPB=22u
+  1 const QS=6u
+  1 const THREADS=256u
+
+native_gemm_kq_fma_q5_1_xp
+native_gemm_kq_fma_q5_1_xp32
+native_gemm_kq_fma_q5_1_xpg
+native_gemm_kq_fma_q5_1_xpg32
+  2 call unpackHalf2x16
+  1 const BK=32u
+  1 const BPB=24u
+  1 const QS=8u
+  1 const THREADS=256u
+
+native_gemm_kq_fma_q8_0_xp
+native_gemm_kq_fma_q8_0_xp32
+native_gemm_kq_fma_q8_0_xpg
+native_gemm_kq_fma_q8_0_xpg32
+  2 call unpackHalf2x16
+  1 const BK=32u
+  1 const BPB=34u
+  1 const QS=2u
+  1 const THREADS=256u
+
 native_gemm_mmq_iq2_s_xp
 native_gemm_mmq_iq2_s_xpg
 native_gemm_mmq_iq3_s_xp

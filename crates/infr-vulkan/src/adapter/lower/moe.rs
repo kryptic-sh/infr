@@ -4,9 +4,79 @@ use super::*;
 
 mod batched;
 mod small_m;
-use batched::batched_ffn;
+use batched::{batched_ffn, batched_ffn_kq_fma};
 use small_m::small_m_ffn;
 pub(in crate::adapter) use small_m::{small_m_int8_dtype_ok, small_m_int8_roles};
+
+/// Whether the batched MoE activation stage implements `act` under `fused_gate_up` / `ungated`.
+pub(in crate::adapter) fn batched_act_ok(
+    act: Activation,
+    fused_gate_up: bool,
+    ungated: bool,
+) -> bool {
+    if ungated {
+        matches!(
+            act,
+            Activation::ReluSquared | Activation::Silu | Activation::Gelu | Activation::GeluErf
+        )
+    } else if fused_gate_up {
+        matches!(
+            act,
+            Activation::Silu
+                | Activation::Gelu
+                | Activation::GeluErf
+                | Activation::SwigluOai
+                | Activation::ReluSquared
+                | Activation::Situ { .. }
+        )
+    } else {
+        matches!(
+            act,
+            Activation::Silu
+                | Activation::SwigluOai
+                | Activation::ReluSquared
+                | Activation::Situ { .. }
+        )
+    }
+}
+
+/// Whether the batched fp32 expert tile (`native_gemm_kq_fma.comp` `-DEXPERT_GRID`) serves this
+/// `Op::MoeFfn`: opt-in behind `gemm.kq_fma` (off by default), requires no `i8_dot`, and checks
+/// the format's block alignment, column-tile divisibility, activation support, and shared memory.
+/// Shared by `lower::moe`, `paged_moe`, and `arena_scratch` so scratch collection and dispatch
+/// never disagree.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the tuning, device caps, and layer dtype/activation/shape facts the arm gate reads"
+)]
+pub(in crate::adapter) fn batched_kq_fma_ok(
+    tuning: &crate::tuning::Tuning,
+    max_shared: u32,
+    gdt: infr_core::DType,
+    udt: infr_core::DType,
+    ddt: infr_core::DType,
+    act: Activation,
+    fused_gate_up: bool,
+    ungated: bool,
+    ne: usize,
+    nff: usize,
+    gu_width: usize,
+    rows: usize,
+) -> bool {
+    tuning.gemm_kq_fma
+        && rows > tuning.moe_small_m
+        && batched_act_ok(act, fused_gate_up, ungated)
+        && infr_core::tensor::moe_expert_gemm_widths_ok(gu_width, ne)
+        && crate::kernels::native_gemm_kq_fma_block(gdt).is_some_and(|b| ne.is_multiple_of(b))
+        && (fused_gate_up
+            || ungated
+            || crate::kernels::native_gemm_kq_fma_block(udt).is_some_and(|b| ne.is_multiple_of(b)))
+        && crate::kernels::native_gemm_kq_fma_block(ddt).is_some_and(|b| nff.is_multiple_of(b))
+        && crate::kernels::native_gemm_kq_fma_expert_shared_bytes(
+            crate::kernels::KQ_FMA_EXPERT_BM,
+            64,
+        ) <= max_shared
+}
 
 pub(in crate::adapter) fn moe_shared_expert_add(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
@@ -500,6 +570,22 @@ pub(in crate::adapter) fn moe_ffn(
         fused_add,
         memo_prev,
     };
+    if batched_kq_fma_ok(
+        be_.tuning(),
+        be_.caps().max_shared_memory_bytes,
+        gdt,
+        udt,
+        ddt,
+        *act,
+        *fused_gate_up,
+        *ungated,
+        ne,
+        nff,
+        gu_width,
+        rows,
+    ) {
+        return batched_ffn_kq_fma(&ffn, rec, pool);
+    }
     if rows > moe_small_m_threshold(be_)
         && be_.caps().i8_dot
         && be_.tuning().moe_int8_experts

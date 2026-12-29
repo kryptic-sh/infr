@@ -14,13 +14,12 @@
 #extension GL_KHR_memory_scope_semantics : require
 #include "wave64.glsl"
 
-#define NTHREAD 256u
-// Covers subgroup widths 8, 16, 32 and virtual wave32 on wave64 without overflow.
-#define NSGMAX 32
-// Maximum number of sources (`n_ckpt + 1`); keeps total LDS at 4,352 B.
-#define MAX_SOURCES 1024u
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
 
-layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
+// Maximum number of sources (`n_ckpt + 1`); keeps total LDS under 4.5 KiB.
+#define MAX_SOURCES 1024u
 
 layout(push_constant) uniform PC {
     uint rows;
@@ -34,8 +33,8 @@ layout(binding = 1) readonly buffer CB { float cur[]; };
 layout(binding = 2) readonly buffer WB { float score_w[]; };
 layout(binding = 3) buffer DB { float dst[]; };
 
-shared float part_ss[NSGMAX];
-shared float part_dw[NSGMAX];
+shared float part_ss[P_WARPS];
+shared float part_dw[P_WARPS];
 shared float scores[MAX_SOURCES];
 
 void main() {
@@ -50,7 +49,6 @@ void main() {
     uint n4 = pc.n_embd >> 2u;
     uint tail_base = n4 << 2u;
     uint n_src = pc.n_ckpt + 1u;
-    uint nsg = gl_NumSubgroups;
     uint cur_base = t * pc.n_embd;
 
     // Pass 1: single-pass RMS sum-of-squares and score_w dot product per source.
@@ -59,7 +57,7 @@ void main() {
         uint v_base = is_bank ? ((s * pc.rows + t) * pc.n_embd) : cur_base;
         float ss = 0.0;
         float dw = 0.0;
-        for (uint i = tid; i < n4; i += NTHREAD) {
+        for (uint i = tid; i < n4; i += P_WG_X) {
             uint o = i << 2u;
             vec4 v4 = is_bank
                 ? vec4(
@@ -94,7 +92,7 @@ void main() {
         if (tid == 0u) {
             float tot_ss = 0.0;
             float tot_dw = 0.0;
-            for (uint g = 0u; g < nsg; ++g) {
+            for (uint g = 0u; g < P_WARPS; ++g) {
                 tot_ss += part_ss[g];
                 tot_dw += part_dw[g];
             }
@@ -106,7 +104,7 @@ void main() {
 
     // Pass 2: softmax over `scores[0..n_src]`.
     float local_mx = scores[0];
-    for (uint s = tid; s < n_src; s += NTHREAD) {
+    for (uint s = tid; s < n_src; s += P_WG_X) {
         local_mx = max(local_mx, scores[s]);
     }
     local_mx = subgroupMax(local_mx);
@@ -115,12 +113,12 @@ void main() {
     }
     barrier();
     float mx = part_ss[0];
-    for (uint g = 1u; g < nsg; ++g) {
+    for (uint g = 1u; g < P_WARPS; ++g) {
         mx = max(mx, part_ss[g]);
     }
 
     float local_sum = 0.0;
-    for (uint s = tid; s < n_src; s += NTHREAD) {
+    for (uint s = tid; s < n_src; s += P_WG_X) {
         float e = exp(scores[s] - mx);
         scores[s] = e;
         local_sum += e;
@@ -131,11 +129,11 @@ void main() {
     }
     barrier();
     float tot_sum = 0.0;
-    for (uint g = 0u; g < nsg; ++g) {
+    for (uint g = 0u; g < P_WARPS; ++g) {
         tot_sum += part_dw[g];
     }
     float inv_sum = 1.0 / tot_sum;
-    for (uint s = tid; s < n_src; s += NTHREAD) {
+    for (uint s = tid; s < n_src; s += P_WG_X) {
         scores[s] *= inv_sum;
     }
     // Order both shared-memory `scores` writes and pass-1 buffer reads ahead of pass-3 stores
@@ -149,7 +147,7 @@ void main() {
 
     // Pass 3: weighted residual mix into `dst[t, :]`.
     float p_cur = scores[pc.n_ckpt];
-    for (uint i = tid; i < n4; i += NTHREAD) {
+    for (uint i = tid; i < n4; i += P_WG_X) {
         uint o = i << 2u;
         vec4 acc = vec4(0.0);
         for (uint s = 0u; s < pc.n_ckpt; ++s) {

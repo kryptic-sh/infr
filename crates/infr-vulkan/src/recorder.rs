@@ -441,16 +441,20 @@ impl<'a> Recorder<'a> {
     /// `64` on the wave64 path (native 64, `W64 = false`), `subgroup_max` on narrow-only or
     /// forced-narrow devices (`subgroup_max < 32`), and `32` elsewhere (RDNA, NVIDIA, Intel
     /// `[8, 32]`).
-    fn native_sg(&self) -> u32 {
-        if self.be.shared.wave64 {
+    pub(crate) fn native_sg_of(be: &VulkanBackend) -> u32 {
+        if be.shared.wave64 {
             return crate::ops::WAVE64_WIDTH;
         }
-        let max_sg = self.be.caps().subgroup_max;
+        let max_sg = be.caps().subgroup_max;
         if max_sg > 0 && max_sg < 32 {
             max_sg
         } else {
             32
         }
+    }
+
+    fn native_sg(&self) -> u32 {
+        Self::native_sg_of(self.be)
     }
 
     /// Subgroups per workgroup for a `params.glsl` kernel aiming at `target_wg` invocations at
@@ -484,6 +488,22 @@ impl<'a> Recorder<'a> {
     fn wg256_params(&self) -> crate::spec::KernelParams {
         let sg = self.native_sg();
         crate::spec::KernelParams::multi(sg, self.capped_warps(sg, 256))
+    }
+
+    /// Parameters of a 256-invocation multi-subgroup `params.glsl` kernel whose shared-memory tree
+    /// reduction requires `P_WG_X` to be a power of two (e.g. `dg_eb_sample.comp`).
+    fn wg256_pow2_params(&self) -> crate::spec::KernelParams {
+        let sg = self.native_sg();
+        let warps = self.capped_warps(sg, 256);
+        let pow2_warps = 1u32 << warps.ilog2();
+        crate::spec::KernelParams::multi(sg, pow2_warps)
+    }
+
+    /// Parameters of a 64-invocation multi-subgroup `params.glsl` kernel at `self.native_sg()`
+    /// (`mamba2.comp`, `msa_attention.comp`).
+    fn wg64_native_params(&self) -> crate::spec::KernelParams {
+        let sg = self.native_sg();
+        crate::spec::KernelParams::multi(sg, self.capped_warps(sg, 64))
     }
 
     /// Parameters of a 1024-invocation `-DWIDE` multi-subgroup `params.glsl` kernel at

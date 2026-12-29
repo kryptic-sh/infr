@@ -11,11 +11,9 @@
 #extension GL_KHR_memory_scope_semantics : require
 #include "wave64.glsl"
 
-#define NTHREAD 256u
-// Covers subgroup widths 8, 16, 32 and virtual wave32 on wave64 without overflow.
-#define NSGMAX 32
-
-layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
 
 layout(push_constant) uniform PC {
     uint rows;
@@ -26,8 +24,8 @@ layout(binding = 0) readonly buffer XB { float x[]; };
 layout(binding = 1) readonly buffer TB { float target[]; };
 layout(binding = 2) buffer DB { float dst[]; };
 
-shared float part_x[NSGMAX];
-shared float part_t[NSGMAX];
+shared float part_x[P_WARPS];
+shared float part_t[P_WARPS];
 
 void main() {
     // Flat workgroup index across `Recorder::dispatch_wide`'s 2-D split; early return is uniform
@@ -44,7 +42,7 @@ void main() {
 
     precise float x_sum = 0.0;
     precise float t_sum = 0.0;
-    for (uint i = tid; i < n4; i += NTHREAD) {
+    for (uint i = tid; i < n4; i += P_WG_X) {
         uint o = row_base + (i << 2u);
         vec4 x4 = vec4(x[o], x[o + 1u], x[o + 2u], x[o + 3u]);
         vec4 t4 = vec4(target[o], target[o + 1u], target[o + 2u], target[o + 3u]);
@@ -76,8 +74,7 @@ void main() {
 
     precise float x_tot = 0.0;
     precise float t_tot = 0.0;
-    uint nsg = gl_NumSubgroups;
-    for (uint s = 0u; s < nsg; ++s) {
+    for (uint s = 0u; s < P_WARPS; ++s) {
         x_tot = x_tot + part_x[s];
         t_tot = t_tot + part_t[s];
     }
@@ -85,7 +82,7 @@ void main() {
     float x_mag = sqrt(x_tot);
     float t_mag = sqrt(t_tot);
 
-    for (uint i = tid; i < n4; i += NTHREAD) {
+    for (uint i = tid; i < n4; i += P_WG_X) {
         uint o = row_base + (i << 2u);
         vec4 x4 = vec4(x[o], x[o + 1u], x[o + 2u], x[o + 3u]);
         vec4 out4 = (x4 * t_mag) / x_mag;

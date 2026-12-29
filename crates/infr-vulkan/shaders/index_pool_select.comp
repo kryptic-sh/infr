@@ -13,7 +13,9 @@
 // shared memory (264 bytes). Push-constant layout is identical across plain and `-DTAIL_IDXS`.
 #include "wave64.glsl"
 
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
 
 layout(push_constant) uniform PC {
     uint rows;
@@ -71,12 +73,10 @@ layout(binding = 6) writeonly buffer DB { float dst[]; };
 #endif
 #endif
 
-#define NTHREAD 256u
-#define NSGMAX 32u
 #define INVALID 0xFFFFFFFFu
 
-shared float sval[NSGMAX];
-shared uint sidx[NSGMAX];
+shared float sval[P_WARPS];
+shared uint sidx[P_WARPS];
 shared uint prev_idx;
 shared float prev_val;
 
@@ -127,7 +127,7 @@ void main() {
     uint causal_end = min(pos + row + 1u, pc.kv_len);
 
     // ── Phase 1: score unmasked pools and pre-fill dst row with -inf ──
-    for (uint p = t; p < pc.n_pool; p += NTHREAD) {
+    for (uint p = t; p < pc.n_pool; p += P_WG_X) {
         float pm = pool_mask[sbase + p];
         if (isinf(pm) && pm < 0.0) {
             sc[sbase + p] = neg_inf;
@@ -135,7 +135,7 @@ void main() {
             sc[sbase + p] = score_pool(row, p) + pm;
         }
     }
-    for (uint j = t; j < pc.kv_len; j += NTHREAD) {
+    for (uint j = t; j < pc.kv_len; j += P_WG_X) {
         dst[dbase + j] = neg_inf;
     }
     // Phase 2 reads `sc` slots written by other lanes and scatters `0.0` into `dst` slots filled
@@ -147,7 +147,7 @@ void main() {
     for (uint k = 0u; k < pc.n_top_pool; ++k) {
         uint bi = INVALID;
         float bv = neg_inf;
-        for (uint p = t; p < pc.n_pool; p += NTHREAD) {
+        for (uint p = t; p < pc.n_pool; p += P_WG_X) {
             float s = sc[sbase + p];
             if (!(s > neg_inf)) { continue; }
             if (k > 0u && !ranks_above(prev_idx, prev_val, p, s)) { continue; }
@@ -172,7 +172,7 @@ void main() {
         if (t == 0u) {
             uint wi = INVALID;
             float wv = neg_inf;
-            for (uint s = 0u; s < gl_NumSubgroups; ++s) {
+            for (uint s = 0u; s < P_WARPS; ++s) {
                 if (ranks_above(sidx[s], sval[s], wi, wv)) {
                     wi = sidx[s];
                     wv = sval[s];
@@ -186,7 +186,7 @@ void main() {
         if (prev_idx == INVALID) { break; }
         uint wi = prev_idx;
         uint pbase = wi * pc.kpool;
-        for (uint m = t; m < pc.kpool; m += NTHREAD) {
+        for (uint m = t; m < pc.kpool; m += P_WG_X) {
             uint c = pool_idxs[pbase + m];
             if (c < causal_end) {
                 dst[dbase + c] = 0.0;
@@ -197,7 +197,7 @@ void main() {
 #ifdef TAIL_IDXS
     // ── Phase 3: expand per-row own-pool tail cells under the causal bound ──
     uint tbase = row * pc.kpool;
-    for (uint m = t; m < pc.kpool; m += NTHREAD) {
+    for (uint m = t; m < pc.kpool; m += P_WG_X) {
         uint c = tail_idxs[tbase + m];
         if (c < causal_end) {
             dst[dbase + c] = 0.0;

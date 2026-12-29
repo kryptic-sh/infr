@@ -413,20 +413,13 @@ pub fn native_gemm_i8cm_q8_0_streamed_spv(layout: I8cmLayout) -> (&'static str, 
         }
     }
 }
-/// SPIR-V + cache name for the row-wise (whole-K) activation quant pass — int8-coopmat GEMM
+/// SPIR-V for the row-wise (whole-K) activation quant pass — int8-coopmat GEMM
 /// "Idea 2" measurement variant (see `quant_q8_row.comp`), gated behind `INFR_I8_ROW_SCALE=1`.
-/// `sg16` selects the `-DSG=16` twin (`caps.sg_pref == 16`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn quant_q8_row_build_spv(sg16: bool) -> (&'static str, &'static [u32]) {
-    if sg16 {
-        const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quant_q8_row_sg16.spv"));
-        static S: OnceLock<Vec<u32>> = OnceLock::new();
-        ("quant_q8_row_sg16", S.get_or_init(|| spv_words(BYTES)))
-    } else {
-        const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quant_q8_row.spv"));
-        static S: OnceLock<Vec<u32>> = OnceLock::new();
-        ("quant_q8_row", S.get_or_init(|| spv_words(BYTES)))
-    }
+pub fn quant_q8_row_spv() -> &'static [u32] {
+    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quant_q8_row.spv"));
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(BYTES))
 }
 /// Workgroup tile of the int8 cooperative-matrix K-quant prefill GEMM
 /// (`native_gemm_i8cm_kq.comp`). The extents MIRROR the `-DTILE_*` defines of the matching

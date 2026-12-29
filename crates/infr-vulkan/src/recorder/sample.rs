@@ -370,9 +370,13 @@ impl<'a> Recorder<'a> {
         dim: usize,
         temp_inv: f32,
     ) {
-        let k = self
-            .be
-            .kernel_sg("dg_eb_sample", crate::kernels::dg_eb_sample_spv(), 5, 8, 32);
+        let k = self.be.kernel_params(
+            "dg_eb_sample",
+            crate::kernels::dg_eb_sample_spv(),
+            5,
+            8,
+            self.wg256_pow2_params(),
+        );
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&temp_inv.to_ne_bytes());

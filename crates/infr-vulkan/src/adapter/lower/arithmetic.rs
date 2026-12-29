@@ -109,7 +109,7 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
     }
     infr_core::graph::check_hadamard(graph, op).map_err(|e| be(format!("vulkan {e}")))?;
     let (rows_n, n_n, block_n) = (rows as usize, n as usize, block as usize);
-    let (_, q8_spv, _, _) = Recorder::hadamard_build(be_, block_n, true);
+    let (_, q8_spv, _, q8_params) = Recorder::hadamard_build(be_, block_n, true);
     if rows_n > 0
         && block_n >= 32
         && n_n > 0
@@ -117,7 +117,7 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         && rows_n
             .checked_mul(n_n)
             .is_some_and(|t| u32::try_from(t).is_ok())
-        && be_.admits(q8_spv, crate::spec::Shape::Pinned(32))
+        && q8_params.is_some_and(|p| be_.admits(q8_spv, crate::spec::Shape::Params(p)))
         && graph.desc(x).dtype == infr_core::DType::F32
         && graph.desc(dst).dtype == infr_core::DType::F32
         && let Some(consumer) =

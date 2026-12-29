@@ -3,7 +3,6 @@ argmax_part
 argmax_prob
 argmax_prob_part
 compress_pool
-dg_eb_sample
 embed_gather_f32
 gather_i32
 gather_rows
@@ -17,10 +16,6 @@ hyper_post_indep
 hyper_pre
 hyper_pre_gated
 id_log
-index_pool_select
-index_pool_select_dyn
-index_pool_select_tail
-index_pool_select_tail_dyn
 params_advance
 penalties
 penalties_dyn
@@ -28,6 +23,16 @@ sample_topk
 sample_topk_chain
 sample_topk_part
 topk_mask
+
+dg_eb_sample
+index_pool_select
+index_pool_select_dyn
+index_pool_select_tail
+index_pool_select_tail_dyn
+softmax
+softmax_dyn
+  1 const P_SG=32
+  1 const P_WARPS=8
 
 embed_gather_bf16
 embed_gather_f16
@@ -59,6 +64,11 @@ embed_gather_q6k
 embed_gather_q8_0
 embed_gather_tq1_0
 embed_gather_tq2_0
+  1 call unpackHalf2x16
+
+index_pool
+  3 call unpackHalf2x16
+
 lightning_indexer
 lightning_indexer_cand_dst
 lightning_indexer_cand_dst_dyn
@@ -68,20 +78,18 @@ lightning_indexer_dyn
 lightning_indexer_mask
 lightning_indexer_mask_dyn
   1 call unpackHalf2x16
-
-index_pool
-  3 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=8
 
 msa_indexer
 msa_indexer_dyn
   5 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=8
 
 msa_indexer_q16
 msa_indexer_q16_dyn
   6 call unpackHalf2x16
-
-softmax
-softmax_dyn
   1 const P_SG=32
   1 const P_WARPS=8
 

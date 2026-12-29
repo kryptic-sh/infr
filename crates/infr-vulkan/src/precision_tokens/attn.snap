@@ -1264,4 +1264,6 @@ mla_sg_ff_sinks
 msa_attention
 msa_attention_dyn
   7 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
 

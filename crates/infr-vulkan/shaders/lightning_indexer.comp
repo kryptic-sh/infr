@@ -29,7 +29,9 @@
 
 #include "wave64.glsl"
 
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
 
 layout(push_constant) uniform PC {
     uint rows;
@@ -104,12 +106,10 @@ layout(binding = 4) writeonly buffer DB { uint dst[]; };
 #endif
 #endif
 
-#define NTHREAD 256u
-#define NSGMAX 32u
 #define INVALID 0xFFFFFFFFu
 
-shared float sval[NSGMAX];
-shared uint sidx[NSGMAX];
+shared float sval[P_WARPS];
+shared uint sidx[P_WARPS];
 // The previous round's winner, republished by lane 0 each round.
 shared uint prev_idx;
 shared float prev_val;
@@ -176,7 +176,7 @@ void main() {
 #ifdef CAND_SRC
     // Consumer mode: disallowed eligible keys take -inf; ineligible keys take 0.0 so scratch is
     // fully initialized. Only keys in the `cand_top_k` allowed blocks run the dot product.
-    for (uint j = t; j < eff_kv_len; j += NTHREAD) {
+    for (uint j = t; j < eff_kv_len; j += P_WG_X) {
         sc[sbase + j] = (j < hi) ? uintBitsToFloat(0xFF800000u) : 0.0;
     }
     memoryBarrierBuffer();
@@ -184,7 +184,7 @@ void main() {
 
     uint n_blk = (eff_kv_len + pc.cand_block_size - 1u) / pc.cand_block_size;
     uint total_cand = pc.cand_top_k * pc.cand_block_size;
-    for (uint p = t; p < total_cand; p += NTHREAD) {
+    for (uint p = t; p < total_cand; p += P_WG_X) {
         uint ci = p / pc.cand_block_size;
         uint off = p - ci * pc.cand_block_size;
         uint b = cand_src[row * pc.cand_top_k + ci];
@@ -196,7 +196,7 @@ void main() {
         }
     }
 #else
-    for (uint j = t; j < eff_kv_len; j += NTHREAD) {
+    for (uint j = t; j < eff_kv_len; j += P_WG_X) {
         if (j >= hi) {
             // Ineligible: `ranks_above` never reads this slot, but it is still initialized —
             // the scratch is allocated uninitialized and a NaN here would be read back by the
@@ -216,7 +216,7 @@ void main() {
     for (uint k = 0u; k < pc.top_k; k++) {
         uint bi = INVALID;
         float bv = 0.0;
-        for (uint j = t; j < eff_kv_len; j += NTHREAD) {
+        for (uint j = t; j < eff_kv_len; j += P_WG_X) {
             float s = sc[sbase + j];
             // Already picked: rounds go in descending rank, so anything at or above the previous
             // winner is spent.
@@ -242,7 +242,7 @@ void main() {
         if (t == 0u) {
             uint wi = INVALID;
             float wv = 0.0;
-            for (uint s = 0u; s < gl_NumSubgroups; s++) {
+            for (uint s = 0u; s < P_WARPS; s++) {
                 if (wi == INVALID || ranks_above(sidx[s], sval[s], wi, wv, hi)) {
                     wi = sidx[s];
                     wv = sval[s];
@@ -259,13 +259,13 @@ void main() {
     // Expand this row's selected indices into the additive score mask (`topk_mask.comp`): fill
     // -inf, make the stores visible, then scatter 0.0 at the kept keys (or blocks + optional tail).
     uint mbase = row * pc.mask_kv_len;
-    for (uint j = t; j < pc.mask_kv_len; j += NTHREAD) {
+    for (uint j = t; j < pc.mask_kv_len; j += P_WG_X) {
         mask[mbase + j] = uintBitsToFloat(0xFF800000u);
     }
     memoryBarrierBuffer();
     barrier();
     if (pc.mask_block_ratio == 1u) {
-        for (uint k = t; k < pc.top_k; k += NTHREAD) {
+        for (uint k = t; k < pc.top_k; k += P_WG_X) {
             uint j = dst[row * pc.top_k + k];
             if (j < pc.mask_kv_len) {
                 mask[mbase + j] = 0.0;
@@ -281,7 +281,7 @@ void main() {
         uint end = min(mask_pos + row + 1u, pc.mask_kv_len);
         uint n_vis = min((mask_pos + row + 1u) / pc.mask_block_ratio, n_blocks);
         uint total = pc.top_k * pc.mask_block_ratio;
-        for (uint p = t; p < total; p += NTHREAD) {
+        for (uint p = t; p < total; p += P_WG_X) {
             uint k = p / pc.mask_block_ratio;
             uint off = p - k * pc.mask_block_ratio;
             uint b = dst[row * pc.top_k + k];
@@ -291,7 +291,7 @@ void main() {
         }
         if (pc.mask_select_tail != 0u) {
             uint tail_start = n_vis * pc.mask_block_ratio;
-            for (uint j = tail_start + t; j < end; j += NTHREAD) {
+            for (uint j = tail_start + t; j < end; j += P_WG_X) {
                 mask[mbase + j] = 0.0;
             }
         }
@@ -303,11 +303,11 @@ void main() {
     uint n_blk = (eff_kv_len + pc.cand_block_size - 1u) / pc.cand_block_size;
     uint newest_blk = hi > 0u ? (hi - 1u) / pc.cand_block_size : INVALID;
     uint bbase = row * ((pc.kv_len + pc.cand_block_size - 1u) / pc.cand_block_size);
-    for (uint b = gl_SubgroupID; b < n_blk; b += gl_NumSubgroups) {
+    for (uint b = gl_SubgroupID; b < n_blk; b += P_WARPS) {
         uint j0 = b * pc.cand_block_size;
         uint j1 = min(j0 + pc.cand_block_size, hi);
         float m = uintBitsToFloat(0xFF800000u);
-        for (uint j = j0 + gl_SubgroupInvocationID; j < j1; j += gl_SubgroupSize) {
+        for (uint j = j0 + gl_SubgroupInvocationID; j < j1; j += P_SG) {
             m = max(m, sc[sbase + j]);
         }
         m = subgroupMax(m);
@@ -324,7 +324,7 @@ void main() {
     for (uint k = 0u; k < pc.cand_top_k; k++) {
         uint bi = INVALID;
         float bv = 0.0;
-        for (uint b = t; b < n_blk; b += NTHREAD) {
+        for (uint b = t; b < n_blk; b += P_WG_X) {
             float s = bmax[bbase + b];
             if (k > 0u && !ranks_above(prev_idx, prev_val, b, s, n_blk)) { continue; }
             if (bi == INVALID || ranks_above(b, s, bi, bv, n_blk)) { bi = b; bv = s; }
@@ -348,7 +348,7 @@ void main() {
         if (t == 0u) {
             uint wi = INVALID;
             float wv = 0.0;
-            for (uint s = 0u; s < gl_NumSubgroups; s++) {
+            for (uint s = 0u; s < P_WARPS; s++) {
                 if (wi == INVALID || ranks_above(sidx[s], sval[s], wi, wv, n_blk)) {
                     wi = sidx[s];
                     wv = sval[s];

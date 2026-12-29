@@ -33,16 +33,18 @@
 #include "wave64.glsl"
 
 #ifdef FAST128
-layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#include "params.glsl"
 #define DS_FIXED 128u
-#define RPL 4u
+#define RPL (DS_FIXED / P_SG)
 #ifndef NCOL
 #define NCOL 2u
 #endif
 #else
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-// 64 invocations / min subgroup width 8 = at most 8 subgroups per workgroup.
-shared float part[8];
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
+shared float part[P_WARPS];
 #endif
 
 layout(push_constant) uniform PC {
@@ -85,8 +87,8 @@ void main() {
     float s[NCOL][RPL];
     [[unroll]] for (uint ch = 0u; ch < NCOL; ch++) {
         uint row_s = sbase + ch * DS_FIXED;
-        [[unroll]] for (uint r = 0u; r < RPL; r++) {
-            s[ch][r] = state[row_s + r * 32u + lane];
+        for (uint r = 0u; r < RPL; r++) {
+            s[ch][r] = state[row_s + r * P_SG + lane];
         }
     }
 
@@ -97,8 +99,8 @@ void main() {
 
         uint bc_base = (tk * pc.ng + g) * DS_FIXED;
         float br[RPL], cr[RPL];
-        [[unroll]] for (uint r = 0u; r < RPL; r++) {
-            uint i0 = r * 32u + lane;
+        for (uint r = 0u; r < RPL; r++) {
+            uint i0 = r * P_SG + lane;
             br[r] = b[bc_base + i0];
             cr[r] = c[bc_base + i0];
         }
@@ -108,7 +110,7 @@ void main() {
             float x_val = x[x_base + ch];
             float x_dt = x_val * dt_sp;
             float acc = 0.0;
-            [[unroll]] for (uint r = 0u; r < RPL; r++) {
+            for (uint r = 0u; r < RPL; r++) {
                 float sv = s[ch][r] * da + br[r] * x_dt;
                 s[ch][r] = sv;
                 acc += sv * cr[r];
@@ -123,8 +125,8 @@ void main() {
     // Store updated state rows back once after the token scan.
     [[unroll]] for (uint ch = 0u; ch < NCOL; ch++) {
         uint row_s = sbase + ch * DS_FIXED;
-        [[unroll]] for (uint r = 0u; r < RPL; r++) {
-            state[row_s + r * 32u + lane] = s[ch][r];
+        for (uint r = 0u; r < RPL; r++) {
+            state[row_s + r * P_SG + lane] = s[ch][r];
         }
     }
 #else
@@ -139,12 +141,12 @@ void main() {
     float dtb_h = dt_bias[h];
     uint sbase = (h * pc.hd + i1) * pc.ds;
 
-    if (pc.ds <= 256u) {
+    if (pc.ds <= 4u * P_WG_X) {
         // Register-resident state row across all `rows` tokens (up to 4 elements per lane).
         float s0 = (lane < pc.ds) ? state[sbase + lane] : 0.0;
-        float s1 = (lane + 64u < pc.ds) ? state[sbase + lane + 64u] : 0.0;
-        float s2 = (lane + 128u < pc.ds) ? state[sbase + lane + 128u] : 0.0;
-        float s3 = (lane + 192u < pc.ds) ? state[sbase + lane + 192u] : 0.0;
+        float s1 = (lane + P_WG_X < pc.ds) ? state[sbase + lane + P_WG_X] : 0.0;
+        float s2 = (lane + 2u * P_WG_X < pc.ds) ? state[sbase + lane + 2u * P_WG_X] : 0.0;
+        float s3 = (lane + 3u * P_WG_X < pc.ds) ? state[sbase + lane + 3u * P_WG_X] : 0.0;
 
         for (uint tk = 0u; tk < pc.rows; tk++) {
             float z = dt[tk * pc.nh + h] + dtb_h;
@@ -160,25 +162,24 @@ void main() {
                 s0 = s0 * da + b[bc_base + lane] * x_dt;
                 acc += s0 * c[bc_base + lane];
             }
-            if (lane + 64u < pc.ds) {
-                uint i0 = lane + 64u;
+            if (lane + P_WG_X < pc.ds) {
+                uint i0 = lane + P_WG_X;
                 s1 = s1 * da + b[bc_base + i0] * x_dt;
                 acc += s1 * c[bc_base + i0];
             }
-            if (lane + 128u < pc.ds) {
-                uint i0 = lane + 128u;
+            if (lane + 2u * P_WG_X < pc.ds) {
+                uint i0 = lane + 2u * P_WG_X;
                 s2 = s2 * da + b[bc_base + i0] * x_dt;
                 acc += s2 * c[bc_base + i0];
             }
-            if (lane + 192u < pc.ds) {
-                uint i0 = lane + 192u;
+            if (lane + 3u * P_WG_X < pc.ds) {
+                uint i0 = lane + 3u * P_WG_X;
                 s3 = s3 * da + b[bc_base + i0] * x_dt;
                 acc += s3 * c[bc_base + i0];
             }
 
             float sg = subgroupAdd(acc);
-            uint nsg = gl_NumSubgroups;
-            if (nsg == 1u) {
+            if (P_WARPS == 1u) {
                 if (lane == 0u) {
                     dst[x_idx] = sg + x_val * d_h;
                 }
@@ -189,7 +190,7 @@ void main() {
                 barrier();
                 if (lane == 0u) {
                     float total = 0.0;
-                    for (uint s = 0u; s < nsg; s++) {
+                    for (uint s = 0u; s < P_WARPS; s++) {
                         total += part[s];
                     }
                     dst[x_idx] = total + x_val * d_h;
@@ -201,17 +202,17 @@ void main() {
         if (lane < pc.ds) {
             state[sbase + lane] = s0;
         }
-        if (lane + 64u < pc.ds) {
-            state[sbase + lane + 64u] = s1;
+        if (lane + P_WG_X < pc.ds) {
+            state[sbase + lane + P_WG_X] = s1;
         }
-        if (lane + 128u < pc.ds) {
-            state[sbase + lane + 128u] = s2;
+        if (lane + 2u * P_WG_X < pc.ds) {
+            state[sbase + lane + 2u * P_WG_X] = s2;
         }
-        if (lane + 192u < pc.ds) {
-            state[sbase + lane + 192u] = s3;
+        if (lane + 3u * P_WG_X < pc.ds) {
+            state[sbase + lane + 3u * P_WG_X] = s3;
         }
     } else {
-        // General streaming path for ds > 256.
+        // General streaming path for ds > 4 * P_WG_X.
         for (uint tk = 0u; tk < pc.rows; tk++) {
             float z = dt[tk * pc.nh + h] + dtb_h;
             float dt_sp = max(z, 0.0) + log(1.0 + exp(-abs(z)));
@@ -222,15 +223,14 @@ void main() {
             uint bc_base = (tk * pc.ng + g) * pc.ds;
 
             float acc = 0.0;
-            for (uint i0 = lane; i0 < pc.ds; i0 += 64u) {
+            for (uint i0 = lane; i0 < pc.ds; i0 += P_WG_X) {
                 float sv = state[sbase + i0] * da + b[bc_base + i0] * x_dt;
                 state[sbase + i0] = sv;
                 acc += sv * c[bc_base + i0];
             }
 
             float sg = subgroupAdd(acc);
-            uint nsg = gl_NumSubgroups;
-            if (nsg == 1u) {
+            if (P_WARPS == 1u) {
                 if (lane == 0u) {
                     dst[x_idx] = sg + x_val * d_h;
                 }
@@ -241,7 +241,7 @@ void main() {
                 barrier();
                 if (lane == 0u) {
                     float total = 0.0;
-                    for (uint s = 0u; s < nsg; s++) {
+                    for (uint s = 0u; s < P_WARPS; s++) {
                         total += part[s];
                     }
                     dst[x_idx] = total + x_val * d_h;

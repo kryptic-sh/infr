@@ -65,7 +65,13 @@
 #define HAD_MAX_TILES (HAD_S / HAD_TILE)
 #define HAD_EPT (HAD_TILE / HAD_THREADS)
 #endif
+#if defined(Q8) || defined(HAD_SHUFFLE)
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT (HAD_THREADS / 32)
+#include "params.glsl"
+#else
 layout(local_size_x = HAD_THREADS, local_size_y = 1, local_size_z = 1) in;
+#endif
 
 layout(push_constant) uniform PC {
     uint n;
@@ -85,13 +91,13 @@ layout(binding = 4) writeonly buffer DBuf { float16_t dact[]; };
 layout(binding = 5) writeonly buffer SBuf { int16_t sact[]; };
 
 void store_q8(uint idx, float v) {
-    float amax = subgroupMax(abs(v));
+    float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(v), 32u) : subgroupMax(abs(v));
     float d = exact_div(amax, 127.0);
     float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
     int q = clamp(int(roundEven(v * inv)), -127, 127);
     qa[idx] = int8_t(q);
-    int s = subgroupAdd(q);
-    if (gl_SubgroupInvocationID == 0u) {
+    int s = (P_SG > 32u) ? subgroupClusteredAdd(q, 32u) : subgroupAdd(q);
+    if ((gl_LocalInvocationID.x & 31u) == 0u) {
         uint flat_blk = idx >> 5u;
         dact[flat_blk] = float16_t(d);
         sact[flat_blk] = int16_t(s);

@@ -331,9 +331,13 @@ impl<'a> Recorder<'a> {
         if rows == 0 {
             return Ok(());
         }
-        let k = self
-            .be
-            .kernel_sg("attn_res", crate::kernels::attn_res_spv(), 4, 16, 32);
+        let k = self.be.kernel_params(
+            "attn_res",
+            crate::kernels::attn_res_spv(),
+            4,
+            16,
+            self.wg256_params(),
+        );
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
         push[4..8].copy_from_slice(&n_ckpt.to_ne_bytes());
@@ -377,12 +381,12 @@ impl<'a> Recorder<'a> {
         if rows == 0 {
             return Ok(());
         }
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "match_magnitude",
             crate::kernels::match_magnitude_spv(),
             3,
             8,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());

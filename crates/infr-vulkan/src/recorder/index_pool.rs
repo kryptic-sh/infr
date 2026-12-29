@@ -90,12 +90,12 @@ impl Recorder<'_> {
         push[28..32].copy_from_slice(&scale.to_ne_bytes());
         push[32..36].copy_from_slice(&pos.to_ne_bytes());
         if let Some(tail) = tail_idxs {
-            let k = self.be.kernel_sg(
+            let k = self.be.kernel_params(
                 "index_pool_select_tail",
                 crate::kernels::index_pool_select_tail_spv(),
                 8,
                 36,
-                32,
+                self.wg256_params(),
             );
             self.neutral();
             self.dispatch_wide(
@@ -115,12 +115,12 @@ impl Recorder<'_> {
                 rows,
             );
         } else {
-            let k = self.be.kernel_sg(
+            let k = self.be.kernel_params(
                 "index_pool_select",
                 crate::kernels::index_pool_select_spv(),
                 7,
                 36,
-                32,
+                self.wg256_params(),
             );
             self.neutral();
             self.dispatch_wide(
@@ -180,12 +180,12 @@ impl Recorder<'_> {
         push[24..28].copy_from_slice(&n_top_pool.to_ne_bytes());
         push[28..32].copy_from_slice(&scale.to_ne_bytes());
         if let Some(tail) = tail_idxs {
-            let k = self.be.kernel_sg(
+            let k = self.be.kernel_params(
                 "index_pool_select_tail_dyn",
                 crate::kernels::index_pool_select_tail_dyn_spv(),
                 9,
                 36,
-                32,
+                self.wg256_params(),
             );
             self.neutral();
             self.dispatch_wide(
@@ -206,12 +206,12 @@ impl Recorder<'_> {
                 rows,
             );
         } else {
-            let k = self.be.kernel_sg(
+            let k = self.be.kernel_params(
                 "index_pool_select_dyn",
                 crate::kernels::index_pool_select_dyn_spv(),
                 8,
                 36,
-                32,
+                self.wg256_params(),
             );
             self.neutral();
             self.dispatch_wide(

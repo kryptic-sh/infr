@@ -13,11 +13,9 @@
 #extension GL_KHR_memory_scope_semantics : require
 #include "wave64.glsl"
 
-#define NTHREAD 256u
-// Covers subgroup widths 8, 16, 32 and virtual wave32 on wave64 without overflow.
-#define NSGMAX 32
-
-layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
 
 layout(push_constant) uniform PC {
     uint  rows;
@@ -28,7 +26,7 @@ layout(push_constant) uniform PC {
 layout(binding = 0) readonly buffer XB { float x[]; };
 layout(binding = 1) buffer DB { float dst[]; };
 
-shared float part[NSGMAX];
+shared float part[P_WARPS];
 
 void main() {
     // Flat workgroup index across `Recorder::dispatch_wide`'s 2-D split; early return is uniform
@@ -42,11 +40,10 @@ void main() {
     uint row_base = r * pc.dim;
     uint n4 = pc.dim >> 2u;
     uint tail_base = n4 << 2u;
-    uint nsg = gl_NumSubgroups;
 
     // Pass 1: row mean.
     precise float sum = 0.0;
-    for (uint i = tid; i < n4; i += NTHREAD) {
+    for (uint i = tid; i < n4; i += P_WG_X) {
         uint o = row_base + (i << 2u);
         vec4 x4 = vec4(x[o], x[o + 1u], x[o + 2u], x[o + 3u]);
         sum = sum + ((x4.x + x4.y) + (x4.z + x4.w));
@@ -62,7 +59,7 @@ void main() {
     barrier();
 
     precise float tot = 0.0;
-    for (uint s = 0u; s < nsg; ++s) {
+    for (uint s = 0u; s < P_WARPS; ++s) {
         tot = tot + part[s];
     }
     float mean = tot / float(pc.dim);
@@ -72,7 +69,7 @@ void main() {
 
     // Pass 2: sample variance sum((x - mean)^2).
     precise float vsum = 0.0;
-    for (uint i = tid; i < n4; i += NTHREAD) {
+    for (uint i = tid; i < n4; i += P_WG_X) {
         uint o = row_base + (i << 2u);
         vec4 x4 = vec4(x[o], x[o + 1u], x[o + 2u], x[o + 3u]);
         vec4 d4 = x4 - vec4(mean);
@@ -97,14 +94,14 @@ void main() {
     );
 
     precise float vtot = 0.0;
-    for (uint s = 0u; s < nsg; ++s) {
+    for (uint s = 0u; s < P_WARPS; ++s) {
         vtot = vtot + part[s];
     }
     float std_dev = sqrt(vtot / float(pc.dim - 1u));
     float cutoff = mean + std_dev * pc.std_mul;
 
     // Pass 3: threshold and write.
-    for (uint i = tid; i < n4; i += NTHREAD) {
+    for (uint i = tid; i < n4; i += P_WG_X) {
         uint o = row_base + (i << 2u);
         vec4 x4 = vec4(x[o], x[o + 1u], x[o + 2u], x[o + 3u]);
         vec4 out4 = max(x4 - vec4(cutoff), vec4(0.0));

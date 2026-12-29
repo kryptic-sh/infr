@@ -11,7 +11,9 @@
 #include "wave64.glsl"
 #include "shared_limits.glsl"
 
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
 
 layout(push_constant) uniform PC {
     uint rows;
@@ -47,13 +49,11 @@ layout(binding = 2) buffer BMB { float bmax[]; };
 layout(binding = 3) writeonly buffer DB { uint dst[]; };
 #endif
 
-#define NTHREAD 256u
-#define NSGMAX 32u
 #define INVALID 0xFFFFFFFFu
 
 shared float q_sh[ATTN_KV_MAX_HD];
-shared float sval[NSGMAX];
-shared uint sidx[NSGMAX];
+shared float sval[P_WARPS];
+shared uint sidx[P_WARPS];
 shared uint prev_idx;
 shared float prev_val;
 
@@ -76,14 +76,14 @@ void main() {
 #ifdef Q_F16
     uint qword = (pair * pc.head_dim) >> 1u;
     uint hd_pairs = pc.head_dim >> 1u;
-    for (uint p = t; p < hd_pairs; p += NTHREAD) {
+    for (uint p = t; p < hd_pairs; p += P_WG_X) {
         vec2 qv = unpackHalf2x16(qu[qword + p]);
         q_sh[p * 2u] = qv.x;
         q_sh[p * 2u + 1u] = qv.y;
     }
 #else
     uint qbase = pair * pc.head_dim;
-    for (uint i = t; i < pc.head_dim; i += NTHREAD) {
+    for (uint i = t; i < pc.head_dim; i += P_WG_X) {
         q_sh[i] = q[qbase + i];
     }
 #endif
@@ -106,14 +106,12 @@ void main() {
     // Phase 1: subgroup-parallel block max-pool with coalesced f16 key loads + local-block forcing.
     uint lane = gl_SubgroupInvocationID;
     uint sg_id = gl_SubgroupID;
-    uint n_sg = gl_NumSubgroups;
-    uint sg_sz = gl_SubgroupSize;
 
-    for (uint b = sg_id; b < eff_n_blk; b += n_sg) {
+    for (uint b = sg_id; b < eff_n_blk; b += P_WARPS) {
         uint j0 = b * pc.block_size;
         uint j1 = (j0 < hi) ? min(j0 + pc.block_size, hi) : j0;
         float mx = uintBitsToFloat(0xFF800000u);
-        for (uint j = j0 + lane; j < j1; j += sg_sz) {
+        for (uint j = j0 + lane; j < j1; j += P_SG) {
             uint kbase = (j * pc.head_dim) >> 1u;
             float d = 0.0;
             uint i = 0u;
@@ -155,7 +153,7 @@ void main() {
     for (uint k = 0u; k < pc.top_k; k++) {
         uint bi = INVALID;
         float bv = 0.0;
-        for (uint b = t; b < eff_n_blk; b += NTHREAD) {
+        for (uint b = t; b < eff_n_blk; b += P_WG_X) {
             float s = bmax[bbase + b];
             if (k > 0u && !ranks_above(prev_idx, prev_val, b, s, eff_n_blk)) { continue; }
             if (bi == INVALID || ranks_above(b, s, bi, bv, eff_n_blk)) { bi = b; bv = s; }
@@ -179,7 +177,7 @@ void main() {
         if (t == 0u) {
             uint wi = INVALID;
             float wv = 0.0;
-            for (uint s = 0u; s < n_sg; s++) {
+            for (uint s = 0u; s < P_WARPS; s++) {
                 if (wi == INVALID || ranks_above(sidx[s], sval[s], wi, wv, eff_n_blk)) {
                     wi = sidx[s];
                     wv = sval[s];

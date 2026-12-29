@@ -765,12 +765,12 @@ impl<'a> Recorder<'a> {
         pos: u32,
         block_ratio: u32,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "lightning_indexer",
             crate::kernels::lightning_indexer_spv(),
             5,
             32,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
@@ -819,12 +819,12 @@ impl<'a> Recorder<'a> {
         scale: f32,
         block_ratio: u32,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "lightning_indexer_dyn",
             crate::kernels::lightning_indexer_dyn_spv(),
             6,
             32,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());

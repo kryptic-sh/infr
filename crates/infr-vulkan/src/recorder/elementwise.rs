@@ -1755,28 +1755,42 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// The `hadamard.comp` build serving `block` and `q8`: its stem, SPIR-V, chunk, and whether
-    /// it must be pinned to a 32-lane subgroup. Blocks 512/1024 take their shuffle builds when the
-    /// device admits the pin; otherwise they fall back to the wide shared-memory build.
+    /// Specialization parameters for a `hadamard.comp` `-DQ8` or `-DHAD_SHUFFLE` build with
+    /// `threads` workgroup invocations (`64` for `s128_q8`, `256` for the rest). Uses native 64
+    /// on wave64 devices and 32 elsewhere.
+    pub(crate) fn hadamard_params(be: &VulkanBackend, threads: u32) -> crate::spec::KernelParams {
+        let sg = Self::native_sg_of(be).max(32);
+        crate::spec::KernelParams::multi(sg, (threads / sg).max(1))
+    }
+
+    /// The `hadamard.comp` build serving `block` and `q8`: its stem, SPIR-V, chunk, and its
+    /// `params.glsl` specialization (`None` for the non-subgroup builds). Blocks 512/1024 take
+    /// their shuffle builds when the device admits them; otherwise they fall back to the wide
+    /// shared-memory build.
     pub(crate) fn hadamard_build(
         be: &VulkanBackend,
         block: usize,
         q8: bool,
-    ) -> (&'static str, &'static [u32], usize, bool) {
+    ) -> (
+        &'static str,
+        &'static [u32],
+        usize,
+        Option<crate::spec::KernelParams>,
+    ) {
         if block <= HADAMARD_NARROW_BLOCK {
             return if q8 {
                 (
                     "hadamard_s128_q8",
                     crate::kernels::hadamard_narrow_q8_spv(),
                     HADAMARD_NARROW_BLOCK,
-                    true,
+                    Some(Self::hadamard_params(be, 64)),
                 )
             } else {
                 (
                     "hadamard_s128",
                     crate::kernels::hadamard_narrow_spv(),
                     HADAMARD_NARROW_BLOCK,
-                    false,
+                    None,
                 )
             };
         }
@@ -1784,6 +1798,7 @@ impl<'a> Recorder<'a> {
         // device's compute-stage subgroup shuffle operation. Short-circuit on the block first, and
         // admit only the build that can actually serve it.
         let shuffle = be.shared.subgroup_shuffle;
+        let params256 = Self::hadamard_params(be, 256);
         if shuffle && block == HADAMARD_S512_BLOCK {
             let pinned = be.admits(
                 if q8 {
@@ -1791,7 +1806,7 @@ impl<'a> Recorder<'a> {
                 } else {
                     crate::kernels::hadamard_s512_spv()
                 },
-                crate::spec::Shape::Pinned(32),
+                crate::spec::Shape::Params(params256),
             );
             if pinned {
                 return if q8 {
@@ -1799,14 +1814,14 @@ impl<'a> Recorder<'a> {
                         "hadamard_s512_q8",
                         crate::kernels::hadamard_s512_q8_spv(),
                         HADAMARD_S512_BLOCK,
-                        true,
+                        Some(params256),
                     )
                 } else {
                     (
                         "hadamard_s512",
                         crate::kernels::hadamard_s512_spv(),
                         HADAMARD_S512_BLOCK,
-                        true,
+                        Some(params256),
                     )
                 };
             }
@@ -1818,7 +1833,7 @@ impl<'a> Recorder<'a> {
                 } else {
                     crate::kernels::hadamard_s1024_spv()
                 },
-                crate::spec::Shape::Pinned(32),
+                crate::spec::Shape::Params(params256),
             );
             if pinned {
                 return if q8 {
@@ -1826,14 +1841,14 @@ impl<'a> Recorder<'a> {
                         "hadamard_s1024_q8",
                         crate::kernels::hadamard_s1024_q8_spv(),
                         HADAMARD_S1024_BLOCK,
-                        true,
+                        Some(params256),
                     )
                 } else {
                     (
                         "hadamard_s1024",
                         crate::kernels::hadamard_s1024_spv(),
                         HADAMARD_S1024_BLOCK,
-                        true,
+                        Some(params256),
                     )
                 };
             }
@@ -1843,10 +1858,10 @@ impl<'a> Recorder<'a> {
                 "hadamard_q8",
                 crate::kernels::hadamard_q8_spv(),
                 block,
-                true,
+                Some(params256),
             )
         } else {
-            ("hadamard", crate::kernels::hadamard_spv(), block, false)
+            ("hadamard", crate::kernels::hadamard_spv(), block, None)
         }
     }
 
@@ -1882,11 +1897,10 @@ impl<'a> Recorder<'a> {
             )));
         };
         let blocks = total / block as u32;
-        let (name, spv, chunk, pinned) = Self::hadamard_build(self.be, block, false);
-        let k = if pinned {
-            self.be.kernel_sg(name, spv, 3, 28, 32)
-        } else {
-            self.be.kernel(name, spv, 3, 28)
+        let (name, spv, chunk, params) = Self::hadamard_build(self.be, block, false);
+        let k = match params {
+            Some(p) => self.be.kernel_params(name, spv, 3, 28, p),
+            None => self.be.kernel(name, spv, 3, 28),
         };
         let (perm_hd, perm_nk, perm_rep) = perm.map_or((0u32, 0u32, 0u32), |p| (p.hd, p.nk, p.rep));
         let mut pc = Vec::with_capacity(28);
@@ -1947,8 +1961,14 @@ impl<'a> Recorder<'a> {
             )));
         };
         let blocks = total / block as u32;
-        let (name, spv, chunk, _) = Self::hadamard_build(self.be, block, true);
-        let k = self.be.kernel_sg(name, spv, 6, 28, 32);
+        let (name, spv, chunk, params) = Self::hadamard_build(self.be, block, true);
+        let k = self.be.kernel_params(
+            name,
+            spv,
+            6,
+            28,
+            params.expect("hadamard_q8 build always uses params.glsl"),
+        );
         let (perm_hd, perm_nk, perm_rep) = perm.map_or((0u32, 0u32, 0u32), |p| (p.hd, p.nk, p.rep));
         let mut pc = Vec::with_capacity(28);
         for w in [

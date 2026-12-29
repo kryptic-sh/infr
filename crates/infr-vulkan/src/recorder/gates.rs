@@ -67,12 +67,12 @@ impl<'a> Recorder<'a> {
         if rows == 0 {
             return Ok(());
         }
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "gaussian_topk",
             crate::kernels::gaussian_topk_spv(),
             2,
             12,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());

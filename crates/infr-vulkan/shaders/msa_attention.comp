@@ -11,7 +11,11 @@
 #include "wave64.glsl"
 #include "shared_limits.glsl"
 
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
+
+const uint WG_X = P_SG * P_WARPS;
 
 layout(push_constant) uniform PC {
     uint rows;
@@ -44,14 +48,12 @@ layout(binding = 5) writeonly buffer OB { float o[]; };
 layout(binding = 4) writeonly buffer OB { float o[]; };
 #endif
 
-#define NTHREAD 64u
-#define NSGMAX 8u
 #define MSA_PAIR_ACC (ATTN_KV_MAX_HD / 128)
 
 shared float q_sh[ATTN_KV_MAX_HD];
-shared float tile_sc[NTHREAD];
-shared float red_max[NSGMAX];
-shared float red_sum[NSGMAX];
+shared float tile_sc[WG_X];
+shared float red_max[P_WARPS];
+shared float red_sum[P_WARPS];
 
 void main() {
     uint pair = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -76,7 +78,7 @@ void main() {
     uint hd_pairs = pc.head_dim >> 1u;
 
     uint qword = (pair * pc.head_dim) >> 1u;
-    for (uint p = t; p < hd_pairs; p += NTHREAD) {
+    for (uint p = t; p < hd_pairs; p += P_WG_X) {
         vec2 qv = unpackHalf2x16(qu[qword + p]);
         q_sh[p * 2u] = qv.x;
         q_sh[p * 2u + 1u] = qv.y;
@@ -106,8 +108,8 @@ void main() {
         if (j0 >= hi) { continue; }
         uint j1 = min(j0 + pc.block_size, hi);
 
-        for (uint tile_start = j0; tile_start < j1; tile_start += NTHREAD) {
-            uint tile_len = min(NTHREAD, j1 - tile_start);
+        for (uint tile_start = j0; tile_start < j1; tile_start += P_WG_X) {
+            uint tile_len = min(P_WG_X, j1 - tile_start);
             float sc_val = uintBitsToFloat(0xFF800000u);
             if (t < tile_len) {
                 uint j = tile_start + t;
@@ -138,27 +140,33 @@ void main() {
                 sc_val = d * pc.scale;
             }
 
-            float sg_max = subgroupMax(sc_val);
-            if (gl_SubgroupInvocationID == 0u) {
-                red_max[gl_SubgroupID] = sg_max;
-            }
-            barrier();
-            float tile_max = red_max[0];
-            for (uint sg = 1u; sg < gl_NumSubgroups; sg++) {
-                tile_max = max(tile_max, red_max[sg]);
+            float tile_max = subgroupMax(sc_val);
+            if (P_WARPS > 1u) {
+                if (gl_SubgroupInvocationID == 0u) {
+                    red_max[gl_SubgroupID] = tile_max;
+                }
+                barrier();
+                tile_max = red_max[0];
+                for (uint sg = 1u; sg < P_WARPS; sg++) {
+                    tile_max = max(tile_max, red_max[sg]);
+                }
             }
 
             float new_max = max(running_max, tile_max);
             float e_val = (t < tile_len) ? exp(sc_val - new_max) : 0.0;
             tile_sc[t] = e_val;
-            float sg_sum = subgroupAdd(e_val);
-            if (gl_SubgroupInvocationID == 0u) {
-                red_sum[gl_SubgroupID] = sg_sum;
-            }
-            barrier();
-            float tile_sum = 0.0;
-            for (uint sg = 0u; sg < gl_NumSubgroups; sg++) {
-                tile_sum += red_sum[sg];
+            float tile_sum = subgroupAdd(e_val);
+            if (P_WARPS > 1u) {
+                if (gl_SubgroupInvocationID == 0u) {
+                    red_sum[gl_SubgroupID] = tile_sum;
+                }
+                barrier();
+                tile_sum = 0.0;
+                for (uint sg = 0u; sg < P_WARPS; sg++) {
+                    tile_sum += red_sum[sg];
+                }
+            } else {
+                barrier();
             }
 
             float alpha = (running_sum > 0.0) ? exp(running_max - new_max) : 0.0;
@@ -166,7 +174,7 @@ void main() {
             running_max = new_max;
 
             for (uint c = 0u; c < MSA_PAIR_ACC; c++) {
-                uint p = t + c * NTHREAD;
+                uint p = t + c * P_WG_X;
                 if (p < hd_pairs) {
                     acc[c] *= alpha;
                 }
@@ -176,7 +184,7 @@ void main() {
                 uint j = tile_start + k;
                 uint vword = ((j * pc.n_kv + kvh) * pc.head_dim) >> 1u;
                 for (uint c = 0u; c < MSA_PAIR_ACC; c++) {
-                    uint p = t + c * NTHREAD;
+                    uint p = t + c * P_WG_X;
                     if (p < hd_pairs) {
                         vec2 vv = unpackHalf2x16(vu[vword + p]);
                         acc[c] += w * vv;
@@ -190,7 +198,7 @@ void main() {
     float inv_l = (running_sum > 0.0) ? (1.0 / running_sum) : 0.0;
     uint obase = pair * pc.head_dim;
     for (uint c = 0u; c < MSA_PAIR_ACC; c++) {
-        uint p = t + c * NTHREAD;
+        uint p = t + c * P_WG_X;
         if (p < hd_pairs) {
             vec2 out_v = acc[c] * inv_l;
             o[obase + p * 2u] = out_v.x;

@@ -1,7 +1,6 @@
 add
 add_bias
 add_scaled
-attn_res
 attn_temp
 attn_temp_dyn
 bw_check
@@ -33,16 +32,13 @@ exl3_reduce_had
 gelu_mul
 gelu_mul_fused
 hadamard
-hadamard_s1024
 hadamard_s128
-hadamard_s512
 head_gate
 kda
 kda_chunked
 kda_chunked_strided
 kda_gates_seq
 kda_strided
-mamba2
 mamba2_d128
 moe_shared_expert_add
 mul_sigmoid
@@ -77,6 +73,10 @@ wave64_probe
 altup_predict
   9 qual precise
 
+attn_res
+  1 const P_SG=32
+  1 const P_WARPS=8
+
 coopmat_i8_layout
   2 coopmat int
   2 coopmat int8_t
@@ -96,10 +96,6 @@ deltanet_scan_strided_q8
 deltanet_strided_q8
 gelu_mul_fused_q8
 gelu_mul_q8
-hadamard_q8
-hadamard_s1024_q8
-hadamard_s128_q8
-hadamard_s512_q8
 head_gate_q8
 mul_sigmoid_q8
 relu_squared_q8
@@ -249,6 +245,8 @@ exl3_reduce_had_res
 
 gaussian_topk
 match_magnitude
+  1 const P_SG=32
+  1 const P_WARPS=8
   4 qual precise
 
 gelu_erf
@@ -285,6 +283,32 @@ gelu_q8
   1 type float16_t
   1 type int16_t
   1 type int8_t
+
+hadamard_q8
+hadamard_s1024_q8
+hadamard_s128_q8
+hadamard_s512_q8
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 ctor float16_t
+  1 ctor int16_t
+  1 ctor int8_t
+  5 qual precise
+  1 type float16_t
+  1 type int16_t
+  1 type int8_t
+
+hadamard_s1024
+hadamard_s512
+  1 const P_SG=32
+
+mamba2
+  1 const P_SG=32
+  1 const P_WARPS=2
 
 quant_kv_iq4_nl
 quant_kv_iq4_nl_dyn

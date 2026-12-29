@@ -53,7 +53,6 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
         "native_gemv_id_multi_sg",
         "native_mmv_id_multi",
         "native_mmv_mw",
-        "quant_q8_row",
     ];
     builds
         .iter()

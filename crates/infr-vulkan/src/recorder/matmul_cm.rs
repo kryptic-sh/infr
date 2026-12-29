@@ -696,8 +696,15 @@ impl<'a> Recorder<'a> {
         m: usize,
         k: usize,
     ) {
-        let (name, spv) = crate::kernels::quant_q8_row_build_spv(self.sg16());
-        let kq = self.be.kernel_sg(name, spv, 3, 8, self.sgp());
+        let sg = self.sgp();
+        let params = crate::spec::KernelParams::multi(sg, self.capped_warps(sg, 256));
+        let kq = self.be.kernel_params(
+            "quant_q8_row",
+            crate::kernels::quant_q8_row_spv(),
+            3,
+            8,
+            params,
+        );
         let mut p = [0u8; 8];
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k as u32).to_ne_bytes());

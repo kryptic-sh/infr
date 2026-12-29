@@ -258,12 +258,12 @@ impl<'a> Recorder<'a> {
         mask_pos: u32,
         mask_select_tail: bool,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "lightning_indexer_mask",
             crate::kernels::lightning_indexer_mask_spv(),
             6,
             48,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 48];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
@@ -322,12 +322,12 @@ impl<'a> Recorder<'a> {
         cand_block_size: u32,
         cand_top_k: u32,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "lightning_indexer_cand_src",
             crate::kernels::lightning_indexer_cand_src_spv(),
             6,
             40,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 40];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
@@ -386,12 +386,12 @@ impl<'a> Recorder<'a> {
         cand_block_size: u32,
         cand_top_k: u32,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "lightning_indexer_cand_dst",
             crate::kernels::lightning_indexer_cand_dst_spv(),
             7,
             40,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 40];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
@@ -448,12 +448,12 @@ impl<'a> Recorder<'a> {
         mask_block_ratio: u32,
         mask_select_tail: bool,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "lightning_indexer_mask_dyn",
             crate::kernels::lightning_indexer_mask_dyn_spv(),
             7,
             48,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 48];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
@@ -509,12 +509,12 @@ impl<'a> Recorder<'a> {
         cand_block_size: u32,
         cand_top_k: u32,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "lightning_indexer_cand_src_dyn",
             crate::kernels::lightning_indexer_cand_src_dyn_spv(),
             7,
             40,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 40];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
@@ -570,12 +570,12 @@ impl<'a> Recorder<'a> {
         cand_block_size: u32,
         cand_top_k: u32,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "lightning_indexer_cand_dst_dyn",
             crate::kernels::lightning_indexer_cand_dst_dyn_spv(),
             8,
             40,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 40];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());

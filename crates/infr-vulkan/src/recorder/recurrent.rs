@@ -2186,22 +2186,31 @@ impl<'a> Recorder<'a> {
             Self::vkb(state),
             Self::vkb(dst),
         ];
+        let d128_params = crate::spec::KernelParams::single(self.native_sg(), 1);
         let fast_d128 = ds == 128
             && hd.is_multiple_of(2)
             && self.be.admits(
                 crate::kernels::mamba2_d128_spv(),
-                crate::spec::Shape::Pinned(32),
+                crate::spec::Shape::Params(d128_params),
             );
         if fast_d128 {
-            let k = self
-                .be
-                .kernel_sg("mamba2_d128", crate::kernels::mamba2_d128_spv(), 9, 20, 32);
+            let k = self.be.kernel_params(
+                "mamba2_d128",
+                crate::kernels::mamba2_d128_spv(),
+                9,
+                20,
+                d128_params,
+            );
             self.neutral();
             self.dispatch_wide(k, &bufs, 2, &push, total_ch / 2);
         } else {
-            let k = self
-                .be
-                .kernel_sg("mamba2", crate::kernels::mamba2_spv(), 9, 20, 32);
+            let k = self.be.kernel_params(
+                "mamba2",
+                crate::kernels::mamba2_spv(),
+                9,
+                20,
+                self.wg64_native_params(),
+            );
             self.neutral();
             self.dispatch_wide(k, &bufs, 2, &push, total_ch);
         }

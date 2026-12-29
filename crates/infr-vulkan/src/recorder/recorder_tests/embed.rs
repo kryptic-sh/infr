@@ -221,9 +221,11 @@ fn takes_shuffle_build(be: &VulkanBackend, block: usize, q8: bool) -> bool {
         _ => return false,
     };
     be.shared.subgroup_shuffle
-        && be
-            .kernel_limits()
-            .admits(spv, crate::spec::Shape::Pinned(32), be.shared.wave64)
+        && be.kernel_limits().admits(
+            spv,
+            crate::spec::Shape::Params(Recorder::hadamard_params(be, 256)),
+            be.shared.wave64,
+        )
 }
 
 /// One transform of [`HADAMARD_TEST_ROWS`] one-block rows with `dispatch_wide`'s split point at

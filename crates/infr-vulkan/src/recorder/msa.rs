@@ -35,7 +35,7 @@ impl<'a> Recorder<'a> {
         } else {
             ("msa_indexer", crate::kernels::msa_indexer_spv())
         };
-        let k = self.be.kernel_sg(name, spv, 4, 36, 32);
+        let k = self.be.kernel_params(name, spv, 4, 36, self.wg256_params());
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
         push[4..8].copy_from_slice(&kv_len.to_ne_bytes());
@@ -91,12 +91,12 @@ impl<'a> Recorder<'a> {
             head_dim as usize,
             ATTN_KV_MAX_HD,
         );
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "msa_attention",
             crate::kernels::msa_attention_spv(),
             5,
             40,
-            32,
+            self.wg64_native_params(),
         );
         let mut push = [0u8; 40];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
@@ -162,7 +162,7 @@ impl<'a> Recorder<'a> {
         } else {
             ("msa_indexer_dyn", crate::kernels::msa_indexer_dyn_spv())
         };
-        let k = self.be.kernel_sg(name, spv, 5, 36, 32);
+        let k = self.be.kernel_params(name, spv, 5, 36, self.wg256_params());
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
         push[4..8].copy_from_slice(&cap_rows.to_ne_bytes());
@@ -217,12 +217,12 @@ impl<'a> Recorder<'a> {
             head_dim as usize,
             ATTN_KV_MAX_HD,
         );
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "msa_attention_dyn",
             crate::kernels::msa_attention_dyn_spv(),
             6,
             40,
-            32,
+            self.wg64_native_params(),
         );
         let mut push = [0u8; 40];
         push[0..4].copy_from_slice(&rows.to_ne_bytes());

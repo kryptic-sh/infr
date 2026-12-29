@@ -25,19 +25,16 @@
 #include "wave64.glsl"
 #include "exact_div.glsl"
 
-#ifndef SG
-#define SG 32
-#endif
-#define NSG (256 / SG)
-
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
 
 layout(push_constant) uniform PC { uint m; uint k; } pc;
 layout(binding = 0) readonly buffer ABuf { float a[]; };            // [m, k]
 layout(binding = 1) writeonly buffer QBuf { int8_t qa[]; };         // [m, k]
 layout(binding = 2) writeonly buffer DBuf { float16_t dactRow[]; }; // [m] — ONE scale per row
 
-shared float red[NSG]; // one subgroupMax partial per subgroup (256/SG subgroups)
+shared float red[P_WARPS]; // one subgroupMax partial per subgroup
 shared float rowMaxSh;
 
 void main() {
@@ -46,7 +43,7 @@ void main() {
     uint base = row * pc.k;
 
     float lmax = 0.0;
-    for (uint i = t; i < pc.k; i += 256u) {
+    for (uint i = t; i < pc.k; i += P_WG_X) {
         lmax = max(lmax, abs(a[base + i]));
     }
     float sgmax = subgroupMax(lmax);
@@ -56,7 +53,7 @@ void main() {
     barrier();
     if (t == 0u) {
         float rmax = red[0];
-        [[unroll]] for (uint s = 1u; s < uint(NSG); s++) {
+        for (uint s = 1u; s < P_WARPS; s++) {
             rmax = max(rmax, red[s]);
         }
         rowMaxSh = rmax;
@@ -66,7 +63,7 @@ void main() {
     float amax = rowMaxSh;
     float d = exact_div(amax, 127.0);
     float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
-    for (uint i = t; i < pc.k; i += 256u) {
+    for (uint i = t; i < pc.k; i += P_WG_X) {
         int q = clamp(int(roundEven(a[base + i] * inv)), -127, 127);
         qa[base + i] = int8_t(q);
     }

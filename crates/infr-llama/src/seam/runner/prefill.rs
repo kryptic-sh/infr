@@ -106,9 +106,11 @@ pub(super) fn batched_prefill(mut cx: PrefillCtx<'_, '_>) -> AResult<usize> {
     // multi-row GEMV loses more to cache-hostile weight re-reads than it saves in readbacks.)
     // `moe_batched_ok` (this `MOE_MMQ_DTYPES` eligibility scan) is a session-stable derivation —
     // computed once in `session_stable` and passed in through `PrefillCtx`.
-    // DeepSeek V4 takes its own gate (`dsv4_emit::batched_prefill_ok`).
+    // DeepSeek V4 takes its own gate (`dsv4_emit::batched_prefill_ok`), while V4.1 also batches
+    // on GPU backends when every MoE layer uses `MOE_MMQ_DTYPES` banks.
     let batched_prefill_ok = if c.deepseek4 {
         crate::seam::dsv4_emit::batched_prefill_ok(be.name())
+            || (c.deepseek41 && (c.moe.is_none() || moe_batched_ok))
     } else {
         c.moe.is_none() || moe_batched_ok
     };

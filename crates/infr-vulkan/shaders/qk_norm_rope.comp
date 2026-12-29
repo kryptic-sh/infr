@@ -26,6 +26,7 @@ layout(push_constant) uniform PC {
     // General per-row / per-head source addressing (fused-QKV prefill and qwen35 q+g).
     // x_head_stride 0 = legacy: x_stride/nheads when x_stride > 0 else hd.
     uint x_off; uint x_stride; uint x_head_stride;
+    uint pos_stride;
 #ifdef KV_BDA
     // -DKV_BDA (#74 slice 3): the fused-K cache write `y` goes to a 64-bit device address (kv_addr.glsl
     // `k_addr`, from d_lo/d_hi) instead of the bound `y` SSBO — the `y` binding disappears, and the
@@ -133,7 +134,7 @@ void main() {
     uint rope_pos = pc.rope_pos;
     uint out_base = pc.out_base;
 #endif
-    uint absp = rope_pos + r;
+    uint absp = rope_pos + r * pc.pos_stride;
     uint out_base_idx = ((out_base + r) * pc.nheads + h) * pc.hd;
     uint hf = pc.rope_dim / 2u;
 #ifdef Q8_CACHE

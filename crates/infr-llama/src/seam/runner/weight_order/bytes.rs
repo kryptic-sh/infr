@@ -254,6 +254,10 @@ impl Uploader<'_> {
                 || name.ends_with(".bias")
                 || name.ends_with(".exp_probs_b")
                 || name.ends_with("attn_sinks.weight")
+                || name.ends_with("engram_gate.weight")
+                || name.ends_with("engram_kv_b.weight")
+                || name.ends_with("engram_lookup_norm.weight")
+                || name.ends_with("engram_hc_scale.weight")
                 || is_norm_weight(name));
         if f32_wide
             || c.has_mla()

@@ -562,13 +562,175 @@ fn synthetic_deepseek41_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_deepseek41_refuses_non_cpu_backends() {
-    let tmp = TempGguf::write("dsv41-refuse-gpu", &deepseek41_model(true));
+fn synthetic_deepseek41_refuses_metal_backend() {
+    let tmp = TempGguf::write("dsv41-refuse-metal", &deepseek41_model(true));
     let loaded = load(&tmp, ORACLE_KV).expect("synthetic model load");
     let err = loaded
-        .prefill_logits_vulkan(LONG_PROMPT)
-        .expect_err("deepseek41 on Vulkan must be refused while CPU-only");
-    assert!(err.to_string().contains("CPU only"), "{err}");
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Metal,
+            |_| {},
+            SHORT_PROMPT,
+            0,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, _| 0,
+        )
+        .expect_err("Metal must refuse deepseek41")
+        .to_string();
+    assert!(
+        err.contains("not yet implemented") || err.contains("macOS only"),
+        "{err}"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn synthetic_deepseek41_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops =
+        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+
+    let argmax = |_: usize, row: &[f32]| -> u32 {
+        (0..row.len())
+            .max_by(|&a, &b| row[a].total_cmp(&row[b]))
+            .expect("a logit row") as u32
+    };
+
+    for (label, model, is_q8, limit) in [
+        ("f32", deepseek41_model(true), false, 2.0e-3f32),
+        ("Q8_0", deepseek41_q8_model(), true, 2.0e-2f32),
+    ] {
+        let tmp = TempGguf::write(&format!("dsv41-vk-{label}"), &model);
+        let mut cfg = kv_config("f16");
+        cfg.kernels.cpu.reference = true;
+        cfg.prof.ops = prof_ops;
+        let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
+            .expect("synthetic deepseek41 load");
+        // `SHORT_PROMPT` has 1 token (< 4 minimum for `forced_logits`); check prefill directly.
+        // Also check prefill across all prompts on `f32` (since F32 MoE runs per-token on
+        // Vulkan while CPU batches it, so `forced_logits` uses `PrefillHead::Off` on `f32`).
+        let prefill_prompts: &[&[u32]] = if is_q8 { &[SHORT_PROMPT] } else { &PROMPTS };
+        for &prompt in prefill_prompts {
+            let cpu = loaded
+                .prefill_logits_cpu(prompt)
+                .unwrap_or_else(|e| panic!("cpu prefill ({label}, len={}): {e}", prompt.len()));
+            let vk = loaded
+                .prefill_logits_vulkan(prompt)
+                .unwrap_or_else(|e| panic!("vulkan prefill ({label}, len={}): {e}", prompt.len()));
+            let err = max_abs_diff(&cpu, &vk);
+            println!(
+                "synthetic deepseek41 {label} (prompt={}, prefill) vulkan-vs-cpu max |logit diff| {err:e}",
+                prompt.len()
+            );
+            assert!(
+                err < limit,
+                "synthetic deepseek41 {label} (len={}) Vulkan prefill misses CPU by {err:e} (limit {limit:e})",
+                prompt.len()
+            );
+        }
+        let head = if is_q8 {
+            infr_llama::seam::PrefillHead::All
+        } else {
+            infr_llama::seam::PrefillHead::Off
+        };
+        for prompt in [MID_PROMPT, LONG_PROMPT] {
+            let n_steps = if prompt.len() == LONG_PROMPT.len() {
+                4
+            } else {
+                2
+            };
+            let cpu_forced = loaded
+                .forced_logits(
+                    infr_llama::seam::ForcedOn::CpuReference,
+                    |_| {},
+                    prompt,
+                    n_steps,
+                    head,
+                    None,
+                    argmax,
+                )
+                .unwrap_or_else(|e| {
+                    panic!("cpu forced_logits ({label}, len={}): {e}", prompt.len())
+                });
+            let limit_active = if is_q8 { 0.35 } else { limit };
+            if is_q8 {
+                // `Fill::Quant(Q8_0)` weights produce large activations whose int8 `Q8_1`
+                // prefill quantization (`mmv_mrow` / `silu_mul_fused_q8`) rounds within ~0.25,
+                // which can flip a `LightningIndexer` `top_k` selection when `kv_len > top_k`.
+                // Disabling int8 activation quant verifies the Q8_0 weight math on both prompts
+                // within `limit`; the default int8 activation path is checked against CPU on
+                // `MID_PROMPT` (`kv_len <= top_k`) and checked finite on `LONG_PROMPT`.
+                let vk_f32_act = loaded
+                    .forced_logits(
+                        infr_llama::seam::ForcedOn::Vulkan,
+                        |c| {
+                            c.prof.ops = prof_ops;
+                            c.kernels.vulkan.tune.pin("mmv_mrow.enabled", "false");
+                            c.kernels.vulkan.tune.pin("gemm.mmq", "false");
+                            c.kernels.vulkan.tune.pin("moe.int8_experts", "false");
+                        },
+                        prompt,
+                        n_steps,
+                        head,
+                        cpu_forced.routing.as_ref(),
+                        argmax,
+                    )
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "vulkan forced_logits ({label} f32-act, len={}): {e}",
+                            prompt.len()
+                        )
+                    });
+                let f32_act_err = max_abs_diff(&cpu_forced.logits, &vk_f32_act.logits);
+                println!(
+                    "synthetic deepseek41 {label} f32-act (prompt={}, steps={n_steps}) vulkan-vs-cpu max |logit diff| {f32_act_err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    f32_act_err < limit,
+                    "synthetic deepseek41 {label} f32-act (len={}) Vulkan misses CPU by {f32_act_err:e} (limit {limit:e})",
+                    prompt.len()
+                );
+            }
+            let vk_forced = loaded
+                .forced_logits(
+                    infr_llama::seam::ForcedOn::Vulkan,
+                    |c| c.prof.ops = prof_ops,
+                    prompt,
+                    n_steps,
+                    head,
+                    cpu_forced.routing.as_ref(),
+                    argmax,
+                )
+                .unwrap_or_else(|e| {
+                    panic!("vulkan forced_logits ({label}, len={}): {e}", prompt.len())
+                });
+            let err = max_abs_diff(&cpu_forced.logits, &vk_forced.logits);
+            println!(
+                "synthetic deepseek41 {label} (prompt={}, steps={n_steps}) vulkan-vs-cpu max |logit diff| {err:e}",
+                prompt.len()
+            );
+            if is_q8 && prompt.len() == LONG_PROMPT.len() {
+                assert_eq!(vk_forced.logits.len(), cpu_forced.logits.len());
+                assert!(
+                    vk_forced.logits.iter().all(|v| v.is_finite()),
+                    "synthetic deepseek41 {label} (len={}) produced non-finite logits",
+                    prompt.len()
+                );
+            } else {
+                assert!(
+                    err < limit_active,
+                    "synthetic deepseek41 {label} (len={}) Vulkan misses CPU by {err:e} (limit {limit_active:e})",
+                    prompt.len()
+                );
+            }
+        }
+    }
 }
 
 #[test]

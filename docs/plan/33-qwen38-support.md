@@ -349,7 +349,7 @@ nor its GPU slice.
 | PLE conv (kernel 4, dilation 3)                         | `Conv1dSilu`, kernel 10 with zeroed taps                                     | CPU, Vulkan; equivalence inferred                                  |
 | QSA block pooling                                       | `CompressPool` with zero scores, `GatherRows`                                | CPU, Vulkan                                                        |
 | QSA scores                                              | `LightningIndexer`, `block_ratio` 4, weights of one                          | CPU, Vulkan, Metal                                                 |
-| Chosen blocks to a token mask, with the unfinished tail | `TopkMask` (`block_ratio > 1`, `pos`) on CPU; Vulkan/Metal refuse until Q8   | CPU done (Q7); Vulkan/Metal + fused indexer-and-mask follow in Q8  |
+| Chosen blocks to a token mask, with the unfinished tail | `TopkMask` (`block_ratio > 1`, `pos`) on CPU and Vulkan; Metal refuses       | CPU (Q7) and Vulkan (Q8 synthetic parity) done; Metal open         |
 | Attention under that mask                               | `Op::Attention::key_bias`                                                    | CPU, Vulkan, Metal; on Vulkan an f16 KV and the scalar kernel only |
 | Routed MoE, shared expert                               | `MoeFfn`, `MoeSharedExpertAdd`                                               | CPU, Vulkan; Metal refuses the shared expert                       |
 | Tokenizer pre-type `qwen4`                              | `BPE_PRE_TYPES`                                                              | exists                                                             |
@@ -418,7 +418,7 @@ before QSA.
 
 Q1 and Q2 can run side by side, and so can Q7 beside Q4 to Q6.
 
-**Stage C progress (Q0–Q4, Q7):**
+**Stage C progress (Q0–Q5, Q7–Q8):**
 
 - **Q0:** Reference logits generated against `llama-debug`
   `1.2.0-dev (build 13368, commit 7b923e60af)`, past `74e7f4465`.
@@ -446,17 +446,28 @@ Q1 and Q2 can run side by side, and so can Q7 beside Q4 to Q6.
   chunked prefill matches token-by-token decode bit-for-bit, session
   continuation/reset/`grow()` hold, and planted changes on the PLE table,
   `.scale`, projections, norms, conv, and `ple_eos_token_id` move logits. Real
-  `UD-IQ1_S` verification, Q5 (Vulkan), Q8 (Vulkan QSA), and later slices remain
-  open.
+  `UD-IQ1_S` verification remains open.
+- **Q5 & Q8 (Vulkan main layers, PLE, and QSA):** Vulkan refusal for `qwen4exp`
+  lifted in `crates/infr-llama/src/seam/runner/refusals.rs` (Metal and
+  `expert_parallel` remain refused). Fixed `qsa.rs` `QkNormRope` / `Rope` dtype
+  alignment (`F16` `pooled_normed`, `F32` `sel.q`) and non-unit `pos_stride`
+  handling in `qk_norm_rope.comp` / `rope.comp` for strided block positions.
+  `synthetic_qwen4exp_vulkan_matches_cpu` verifies Vulkan-vs-CPU parity across
+  `main-f32`, `main-q8-merged`, `ple-f32`, `ple-q8-iq4nl`, `qsa-f32-len44`,
+  `qsa-q8-len47`, and prefill across
+  `QSA_PROMPT_LENS = [3, 4, 19, 20, 27, 44, 47]`, with `INFR_PROF_OPS=1`
+  confirming `silu`, `ple_gate`, `hyper_pre_gated`, `hyper_post_gated`,
+  `lightning_indexer_mask`, and `silu_mul_fused_q8`. Real-file verification
+  (`Q6`, `Q9`, `Q10`) remains open.
 - **Q7:** CPU QSA (`qwen4exp` sparse lightning indexer + pool-to-token mask
-  expansion) landed and lifted the 2051-token CPU cap (non-CPU backends remain
-  refused until Q5/Q8). Full-attention layers keep a per-layer pooled indexer
-  cache plus a `kpool`-row F32 raw-key tail ring, mean-pool completed blocks of
-  `compress_ratio` raw keys, apply `indexer.k_norm` + RoPE at each block's first
-  member position, score via `Op::LightningIndexer`, and expand top-`k` blocks
-  plus the incomplete tail into `Op::Attention::key_bias` via extended
-  `Op::TopkMask { block_ratio, pos }` (Vulkan and Metal refuse
-  `block_ratio != 1` until Q8). Synthetic QSA logits
+  expansion) landed and lifted the 2051-token CPU cap (Metal remains refused).
+  Full-attention layers keep a per-layer pooled indexer cache plus a `kpool`-row
+  F32 raw-key tail ring, mean-pool completed blocks of `compress_ratio` raw
+  keys, apply `indexer.k_norm` + RoPE at each block's first member position,
+  score via `Op::LightningIndexer`, and expand top-`k` blocks plus the
+  incomplete tail into `Op::Attention::key_bias` via extended
+  `Op::TopkMask { block_ratio, pos }` (Vulkan lifted in Q8; Metal still refuses
+  `block_ratio != 1`). Synthetic QSA logits
   (`crates/infr-llama/tests/fixtures/synthetic_qwen4exp_qsa_llama_cpp.txt`,
   `top_k = 16`, `kpool = 4`) match `llama.cpp` within `8.8e-6` across
   `[3, 4, 19, 20, 27, 44, 47]` (including dropped blocks and incomplete tails),

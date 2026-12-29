@@ -2,6 +2,42 @@
 
 use super::*;
 
+/// Fill the 52-byte common push-constant header of `qk_norm_rope.comp`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches the common header of PC in shaders/qk_norm_rope.comp"
+)]
+fn qk_norm_rope_pc_base(
+    push: &mut [u8],
+    rows: usize,
+    nheads: usize,
+    hd: usize,
+    rope_dim: usize,
+    theta: f32,
+    rope_pos: usize,
+    out_base: usize,
+    eps: f32,
+    kcap: usize,
+    x_off: usize,
+    x_stride: usize,
+    x_head_stride: usize,
+    pos_stride: usize,
+) {
+    push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+    push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
+    push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
+    push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
+    push[16..20].copy_from_slice(&theta.to_ne_bytes());
+    push[20..24].copy_from_slice(&(rope_pos as u32).to_ne_bytes());
+    push[24..28].copy_from_slice(&(out_base as u32).to_ne_bytes());
+    push[28..32].copy_from_slice(&eps.to_ne_bytes());
+    push[32..36].copy_from_slice(&(kcap as u32).to_ne_bytes());
+    push[36..40].copy_from_slice(&(x_off as u32).to_ne_bytes());
+    push[40..44].copy_from_slice(&(x_stride as u32).to_ne_bytes());
+    push[44..48].copy_from_slice(&(x_head_stride as u32).to_ne_bytes());
+    push[48..52].copy_from_slice(&(pos_stride as u32).to_ne_bytes());
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     /// `-DKV_BDA` twin of [`Self::qk_norm_rope`]: writes the fused K cache at `y_addr`. `y` stays
@@ -30,29 +66,81 @@ impl<'a> Recorder<'a> {
         x_stride: usize,
         x_head_stride: usize,
     ) {
+        self.qk_norm_rope_at_step(
+            x,
+            nw,
+            y,
+            y_addr,
+            rows,
+            nheads,
+            hd,
+            rope_dim,
+            theta,
+            freqs,
+            rope_pos,
+            1,
+            out_base,
+            eps,
+            freq_factors,
+            x_off,
+            x_stride,
+            x_head_stride,
+        );
+    }
+
+    /// Twin of [`Self::qk_norm_rope_at`] with an explicit per-row position increment `pos_stride`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub(crate) fn qk_norm_rope_at_step(
+        &self,
+        x: &dyn Buffer,
+        nw: &dyn Buffer,
+        y: &dyn Buffer,
+        y_addr: u64,
+        rows: usize,
+        nheads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        freqs: &dyn Buffer,
+        rope_pos: usize,
+        pos_stride: usize,
+        out_base: usize,
+        eps: f32,
+        freq_factors: Option<&dyn Buffer>,
+        x_off: usize,
+        x_stride: usize,
+        x_head_stride: usize,
+    ) {
         assert_shared_limit("qk_norm_rope_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
-        let mut push = [0u8; 56];
-        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
-        push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
-        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
-        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
-        push[16..20].copy_from_slice(&theta.to_ne_bytes());
-        push[20..24].copy_from_slice(&(rope_pos as u32).to_ne_bytes());
-        push[24..28].copy_from_slice(&(out_base as u32).to_ne_bytes());
-        push[28..32].copy_from_slice(&eps.to_ne_bytes());
-        // [32..36] kcap: dyn-only, zero here.
-        push[36..40].copy_from_slice(&(x_off as u32).to_ne_bytes());
-        push[40..44].copy_from_slice(&(x_stride as u32).to_ne_bytes());
-        push[44..48].copy_from_slice(&(x_head_stride as u32).to_ne_bytes());
-        push[48..52].copy_from_slice(&(y_addr as u32).to_ne_bytes());
-        push[52..56].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        let mut push = [0u8; 60];
+        qk_norm_rope_pc_base(
+            &mut push,
+            rows,
+            nheads,
+            hd,
+            rope_dim,
+            theta,
+            rope_pos,
+            out_base,
+            eps,
+            0,
+            x_off,
+            x_stride,
+            x_head_stride,
+            pos_stride,
+        );
+        push[52..56].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[56..60].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
                 let k = self.be.kernel(
                     "qk_norm_rope_ff_bda",
                     crate::kernels::qk_norm_rope_ff_bda_spv(),
                     5,
-                    56,
+                    60,
                 );
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
@@ -74,7 +162,7 @@ impl<'a> Recorder<'a> {
                     "qk_norm_rope_bda",
                     crate::kernels::qk_norm_rope_bda_spv(),
                     4,
-                    56,
+                    60,
                 );
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
@@ -169,29 +257,84 @@ impl<'a> Recorder<'a> {
         x_stride: usize,
         x_head_stride: usize,
     ) {
+        self.qk_norm_rope_q8_at_step(
+            x,
+            nw,
+            y,
+            y_addr,
+            rows,
+            nheads,
+            hd,
+            rope_dim,
+            theta,
+            freqs,
+            rope_pos,
+            1,
+            out_base,
+            eps,
+            cap_rows,
+            freq_factors,
+            x_off,
+            x_stride,
+            x_head_stride,
+        );
+    }
+
+    /// Twin of [`Self::qk_norm_rope_q8_at`] with an explicit per-row position increment
+    /// `pos_stride`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub(crate) fn qk_norm_rope_q8_at_step(
+        &self,
+        x: &dyn Buffer,
+        nw: &dyn Buffer,
+        y: &dyn Buffer,
+        y_addr: u64,
+        rows: usize,
+        nheads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        freqs: &dyn Buffer,
+        rope_pos: usize,
+        pos_stride: usize,
+        out_base: usize,
+        eps: f32,
+        cap_rows: usize,
+        freq_factors: Option<&dyn Buffer>,
+        x_off: usize,
+        x_stride: usize,
+        x_head_stride: usize,
+    ) {
         assert_shared_limit("qk_norm_rope_q8_at", "hd", hd, QK_NORM_ROPE_MAX_HD);
-        let mut push = [0u8; 56];
-        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
-        push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
-        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
-        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
-        push[16..20].copy_from_slice(&theta.to_ne_bytes());
-        push[20..24].copy_from_slice(&(rope_pos as u32).to_ne_bytes());
-        push[24..28].copy_from_slice(&(out_base as u32).to_ne_bytes());
-        push[28..32].copy_from_slice(&eps.to_ne_bytes());
-        push[32..36].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
-        push[36..40].copy_from_slice(&(x_off as u32).to_ne_bytes());
-        push[40..44].copy_from_slice(&(x_stride as u32).to_ne_bytes());
-        push[44..48].copy_from_slice(&(x_head_stride as u32).to_ne_bytes());
-        push[48..52].copy_from_slice(&(y_addr as u32).to_ne_bytes());
-        push[52..56].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        let mut push = [0u8; 60];
+        qk_norm_rope_pc_base(
+            &mut push,
+            rows,
+            nheads,
+            hd,
+            rope_dim,
+            theta,
+            rope_pos,
+            out_base,
+            eps,
+            cap_rows,
+            x_off,
+            x_stride,
+            x_head_stride,
+            pos_stride,
+        );
+        push[52..56].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[56..60].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         match freq_factors {
             Some(ff) => {
                 let k = self.be.kernel_sg(
                     "qk_norm_rope_q8_ff_bda",
                     crate::kernels::qk_norm_rope_q8_ff_bda_spv(),
                     5,
-                    56,
+                    60,
                     32,
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
@@ -214,7 +357,7 @@ impl<'a> Recorder<'a> {
                     "qk_norm_rope_q8_bda",
                     crate::kernels::qk_norm_rope_q8_bda_spv(),
                     4,
-                    56,
+                    60,
                     32,
                 );
                 self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
@@ -262,31 +405,36 @@ impl<'a> Recorder<'a> {
                 "qk_norm_rope_q8_dyn_ff_bda",
                 crate::kernels::qk_norm_rope_q8_dyn_ff_bda_spv(),
                 6,
-                56,
+                60,
                 32,
             ),
             None => self.be.kernel_sg(
                 "qk_norm_rope_q8_dyn_bda",
                 crate::kernels::qk_norm_rope_q8_dyn_bda_spv(),
                 5,
-                56,
+                60,
                 32,
             ),
         };
-        let mut push = [0u8; 56];
-        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
-        push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
-        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
-        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
-        push[16..20].copy_from_slice(&theta.to_ne_bytes());
-        push[24..28].copy_from_slice(&(out_base_mul as u32).to_ne_bytes());
-        push[28..32].copy_from_slice(&eps.to_ne_bytes());
-        push[32..36].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
-        push[36..40].copy_from_slice(&(x_off as u32).to_ne_bytes());
-        push[40..44].copy_from_slice(&(x_stride as u32).to_ne_bytes());
-        push[44..48].copy_from_slice(&(x_head_stride as u32).to_ne_bytes());
-        push[48..52].copy_from_slice(&(y_addr as u32).to_ne_bytes());
-        push[52..56].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        let mut push = [0u8; 60];
+        qk_norm_rope_pc_base(
+            &mut push,
+            rows,
+            nheads,
+            hd,
+            rope_dim,
+            theta,
+            0,
+            out_base_mul,
+            eps,
+            cap_rows,
+            x_off,
+            x_stride,
+            x_head_stride,
+            1,
+        );
+        push[52..56].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[56..60].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         self.rounds(om::kv_store(true, infr_core::DType::Q8_0));
         match ff {
             Some(f) => self.dispatch_wide(
@@ -352,30 +500,34 @@ impl<'a> Recorder<'a> {
                 "qk_norm_rope_dyn_ff_bda",
                 crate::kernels::qk_norm_rope_dyn_ff_bda_spv(),
                 6,
-                56,
+                60,
             ),
             None => self.be.kernel(
                 "qk_norm_rope_dyn_bda",
                 crate::kernels::qk_norm_rope_dyn_bda_spv(),
                 5,
-                56,
+                60,
             ),
         };
-        let mut push = [0u8; 56];
-        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
-        push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
-        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
-        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
-        push[16..20].copy_from_slice(&theta.to_ne_bytes());
-        // [20..24] rope_pos: unused (from params)
-        push[24..28].copy_from_slice(&(out_base_mul as u32).to_ne_bytes());
-        push[28..32].copy_from_slice(&eps.to_ne_bytes());
-        push[32..36].copy_from_slice(&(kcap as u32).to_ne_bytes());
-        push[36..40].copy_from_slice(&(x_off as u32).to_ne_bytes());
-        push[40..44].copy_from_slice(&(x_stride as u32).to_ne_bytes());
-        push[44..48].copy_from_slice(&(x_head_stride as u32).to_ne_bytes());
-        push[48..52].copy_from_slice(&(y_addr as u32).to_ne_bytes());
-        push[52..56].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        let mut push = [0u8; 60];
+        qk_norm_rope_pc_base(
+            &mut push,
+            rows,
+            nheads,
+            hd,
+            rope_dim,
+            theta,
+            0,
+            out_base_mul,
+            eps,
+            kcap,
+            x_off,
+            x_stride,
+            x_head_stride,
+            1,
+        );
+        push[52..56].copy_from_slice(&(y_addr as u32).to_ne_bytes());
+        push[56..60].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
         self.rounds(Rounds::F16);
         match ff {
             Some(f) => self.dispatch_wide(
@@ -500,29 +652,79 @@ impl<'a> Recorder<'a> {
         x_stride: usize,
         x_head_stride: usize,
     ) {
+        self.qk_norm_rope_step(
+            x,
+            nw,
+            y,
+            rows,
+            nheads,
+            hd,
+            rope_dim,
+            theta,
+            freqs,
+            rope_pos,
+            1,
+            out_base,
+            eps,
+            freq_factors,
+            x_off,
+            x_stride,
+            x_head_stride,
+        );
+    }
+
+    /// Twin of [`Self::qk_norm_rope`] with an explicit per-row position increment `pos_stride`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub(crate) fn qk_norm_rope_step(
+        &self,
+        x: &dyn Buffer,
+        nw: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        nheads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        freqs: &dyn Buffer,
+        rope_pos: usize,
+        pos_stride: usize,
+        out_base: usize,
+        eps: f32,
+        freq_factors: Option<&dyn Buffer>,
+        x_off: usize,
+        x_stride: usize,
+        x_head_stride: usize,
+    ) {
         assert_shared_limit("qk_norm_rope", "hd", hd, QK_NORM_ROPE_MAX_HD);
-        // 48 bytes: `kcap` (ring row capacity) is dyn-only and stays 0 here — the STATIC fused-K
+        // 52 bytes: `kcap` (ring row capacity) is dyn-only and stays 0 here — the STATIC fused-K
         // cache write pre-mods its baked `out_base` row in the adapter instead.
-        let mut push = [0u8; 48];
-        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
-        push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
-        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
-        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
-        push[16..20].copy_from_slice(&theta.to_ne_bytes());
-        push[20..24].copy_from_slice(&(rope_pos as u32).to_ne_bytes());
-        push[24..28].copy_from_slice(&(out_base as u32).to_ne_bytes());
-        push[28..32].copy_from_slice(&eps.to_ne_bytes());
-        // [32..36] kcap: dyn-only, zero here.
-        push[36..40].copy_from_slice(&(x_off as u32).to_ne_bytes());
-        push[40..44].copy_from_slice(&(x_stride as u32).to_ne_bytes());
-        push[44..48].copy_from_slice(&(x_head_stride as u32).to_ne_bytes());
+        let mut push = [0u8; 52];
+        qk_norm_rope_pc_base(
+            &mut push,
+            rows,
+            nheads,
+            hd,
+            rope_dim,
+            theta,
+            rope_pos,
+            out_base,
+            eps,
+            0,
+            x_off,
+            x_stride,
+            x_head_stride,
+            pos_stride,
+        );
         match freq_factors {
             Some(ff) => {
                 let k = self.be.kernel(
                     "qk_norm_rope_ff",
                     crate::kernels::qk_norm_rope_ff_spv(),
                     5,
-                    48,
+                    52,
                 );
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
@@ -542,7 +744,7 @@ impl<'a> Recorder<'a> {
             None => {
                 let k = self
                     .be
-                    .kernel("qk_norm_rope", crate::kernels::qk_norm_rope_spv(), 4, 48);
+                    .kernel("qk_norm_rope", crate::kernels::qk_norm_rope_spv(), 4, 52);
                 self.rounds(Rounds::F16);
                 self.dispatch_wide(
                     k,
@@ -705,28 +907,32 @@ impl<'a> Recorder<'a> {
                 "qk_norm_rope_dyn_ff",
                 crate::kernels::qk_norm_rope_dyn_ff_spv(),
                 6,
-                48,
+                52,
             ),
             None => self.be.kernel(
                 "qk_norm_rope_dyn",
                 crate::kernels::qk_norm_rope_dyn_spv(),
                 5,
-                48,
+                52,
             ),
         };
-        let mut push = [0u8; 48];
-        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
-        push[4..8].copy_from_slice(&(nheads as u32).to_ne_bytes());
-        push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
-        push[12..16].copy_from_slice(&(rope_dim as u32).to_ne_bytes());
-        push[16..20].copy_from_slice(&theta.to_ne_bytes());
-        // [20..24] rope_pos: unused (from params)
-        push[24..28].copy_from_slice(&(out_base_mul as u32).to_ne_bytes());
-        push[28..32].copy_from_slice(&eps.to_ne_bytes());
-        push[32..36].copy_from_slice(&(kcap as u32).to_ne_bytes());
-        push[36..40].copy_from_slice(&(x_off as u32).to_ne_bytes());
-        push[40..44].copy_from_slice(&(x_stride as u32).to_ne_bytes());
-        push[44..48].copy_from_slice(&(x_head_stride as u32).to_ne_bytes());
+        let mut push = [0u8; 52];
+        qk_norm_rope_pc_base(
+            &mut push,
+            rows,
+            nheads,
+            hd,
+            rope_dim,
+            theta,
+            0,
+            out_base_mul,
+            eps,
+            kcap,
+            x_off,
+            x_stride,
+            x_head_stride,
+            1,
+        );
         self.rounds(Rounds::F16);
         match ff {
             Some(f) => self.dispatch_wide(

@@ -1149,17 +1149,26 @@ fn rope_positions(
     graph: &Graph,
     scratch: &[Option<Box<dyn Buffer>>],
     bindings: &Bindings,
-) -> Result<HashMap<u32, usize>> {
-    let mut rope_pos: HashMap<u32, usize> = HashMap::new();
+) -> Result<HashMap<(u32, u32), StaticRopePos>> {
+    let mut rope_pos: HashMap<(u32, u32), StaticRopePos> = HashMap::new();
     for op in &graph.ops {
-        let pid = match op {
-            Op::Rope { positions, .. } | Op::QkNormRope { positions, .. } => Some(*positions),
+        let key = match op {
+            Op::Rope {
+                positions, rows, ..
+            }
+            | Op::QkNormRope {
+                positions, rows, ..
+            } => Some((*positions, *rows)),
             _ => None,
         };
-        if let Some(pid) = pid
-            && let std::collections::hash_map::Entry::Vacant(e) = rope_pos.entry(pid.0)
+        if let Some((pid, rows)) = key
+            && let std::collections::hash_map::Entry::Vacant(e) = rope_pos.entry((pid.0, rows))
         {
-            e.insert(read_pos0(be_, resolve(scratch, bindings, None, pid)?)? as usize);
+            e.insert(read_rope_pos(
+                be_,
+                resolve(scratch, bindings, None, pid)?,
+                rows as usize,
+            )?);
         }
     }
     Ok(rope_pos)
@@ -1184,7 +1193,7 @@ thread_local! {
 fn live_decode_params(
     be_: &VulkanBackend,
     graph: &Graph,
-    rope_pos: &HashMap<u32, usize>,
+    rope_pos: &HashMap<(u32, u32), StaticRopePos>,
     is_dynamic: bool,
 ) -> Result<Option<(u32, Box<dyn Buffer>)>> {
     if !is_dynamic {
@@ -1195,9 +1204,12 @@ fn live_decode_params(
         .ops
         .iter()
         .find_map(|op| match op {
-            Op::QkNormRope { positions, .. } | Op::Rope { positions, .. } => {
-                rope_pos.get(&positions.0).copied()
+            Op::QkNormRope {
+                positions, rows, ..
             }
+            | Op::Rope {
+                positions, rows, ..
+            } => rope_pos.get(&(positions.0, *rows)).map(|p| p.base),
             _ => None,
         })
         .ok_or_else(|| be("vulkan adapter: a replayable decode has no positions tensor"))?

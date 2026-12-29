@@ -38,7 +38,7 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC {
     // `theta` is unused here: the frequencies come from the bound `rf` table.
-    uint t; uint nheads; uint hd; uint rope_dim; float theta; uint pos_offset; uint out_base;
+    uint t; uint nheads; uint hd; uint rope_dim; float theta; uint pos_offset; uint out_base; uint pos_stride;
 #if defined(STRIDED) || defined(BIAS)
     uint x_off; uint x_stride;
 #endif
@@ -201,7 +201,7 @@ void main() {
     uint idx = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (idx >= pc.t * pc.nheads) { return; }
 #ifdef USE_PARAMS
-    uint pos = p_pos + idx / pc.nheads;
+    uint pos = p_pos + (idx / pc.nheads) * pc.pos_stride;
 #if defined(POST_L2NORM) || defined(Q8_CACHE)
     // Cache write row: pos % kcap (ring) when out_base is 1; RoPE keeps the absolute position.
     uint out_base = (pc.out_base != 0u)
@@ -211,7 +211,7 @@ void main() {
     uint out_base = pc.out_base * p_pos; // pc.out_base is the 0/1 multiplier in dyn mode
 #endif
 #else
-    uint pos = pc.pos_offset + idx / pc.nheads;
+    uint pos = pc.pos_offset + (idx / pc.nheads) * pc.pos_stride;
     uint out_base = pc.out_base;
 #endif
     uint base = idx * pc.hd;

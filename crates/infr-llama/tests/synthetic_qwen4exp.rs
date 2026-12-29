@@ -788,7 +788,7 @@ fn synthetic_qwen4exp_skips_inline_mtp_and_lifts_cpu_context_cap() {
         "inline MTP block changed main-layer logits"
     );
 
-    // Non-CPU backends refuse qwen4exp cleanly, while CPU has no 2051-token cap.
+    // Metal still refuses qwen4exp cleanly, while CPU has no 2051-token cap.
     let mut long_model = qwen4exp_model(DT_RANK_3X, DType::F32, false);
     for (k, v) in &mut long_model.meta {
         if k == &mk("context_length") {
@@ -798,12 +798,22 @@ fn synthetic_qwen4exp_skips_inline_mtp_and_lifts_cpu_context_cap() {
     let tmp = TempGguf::write("q4e-refusals", &long_model);
     let seam = load(&tmp, "f32").expect("load");
     assert_eq!(seam.config().faithful_ctx_limit(), None);
-    let vk_err = seam
-        .vulkan_session(32)
-        .err()
-        .expect("vulkan_session refuses qwen4exp")
+    let metal_err = seam
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Metal,
+            |_| {},
+            PROMPT,
+            0,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, _| 0,
+        )
+        .expect_err("Metal must refuse qwen4exp")
         .to_string();
-    assert!(vk_err.contains("not yet implemented"), "{vk_err}");
+    assert!(
+        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
+        "{metal_err}"
+    );
 
     // CPU accepts and executes contexts above 2051 tokens cleanly.
     let mut long_prompt = Vec::with_capacity(2056);
@@ -1234,4 +1244,173 @@ fn synthetic_qwen4exp_ple_regenerate_llama_cpp_fixture() {
         println!("wrote {}", written.display());
     }
     println!("{version}");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn synthetic_qwen4exp_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops =
+        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+
+    let argmax = |_: usize, row: &[f32]| -> u32 {
+        (0..row.len())
+            .max_by(|&a, &b| row[a].total_cmp(&row[b]))
+            .expect("a logit row") as u32
+    };
+
+    // Exercise QSA prefill across block drops and incomplete tails without forced routing.
+    let qsa_tmp = TempGguf::write(
+        "q4e-vk-qsa-lens",
+        &qwen4exp_qsa_model(DT_RANK_3X, DType::F32, false),
+    );
+    let mut qsa_cfg = kv_config("f16");
+    qsa_cfg.kernels.cpu.reference = true;
+    qsa_cfg.prof.ops = prof_ops;
+    let qsa_loaded =
+        infr_llama::SeamModel::load_with(qsa_tmp.path(), None, std::sync::Arc::new(qsa_cfg))
+            .expect("synthetic qwen4exp QSA load");
+    for &len in QSA_PROMPT_LENS {
+        let slice = &QSA_PROMPT[..len];
+        let want = qsa_loaded.prefill_logits_cpu(slice).expect("cpu prefill");
+        let got = qsa_loaded
+            .prefill_logits_vulkan(slice)
+            .expect("vulkan prefill");
+        let err = max_abs_diff(&want, &got);
+        println!("synthetic qwen4exp QSA len={len} vulkan-vs-cpu max |logit diff| {err:e}");
+        assert!(
+            err < 2.0e-3,
+            "synthetic qwen4exp QSA len={len} Vulkan misses CPU by {err:e}"
+        );
+    }
+
+    for (label, model, prompt, n_steps, limit, q8_act_limit) in [
+        (
+            "main-f32",
+            qwen4exp_model(DT_RANK_3X, DType::F32, false),
+            PROMPT,
+            4usize,
+            2.0e-3f32,
+            None,
+        ),
+        (
+            "main-q8-merged",
+            qwen4exp_model(DT_RANK_2X, DType::Q8_0, true),
+            PROMPT,
+            4,
+            2.0e-2,
+            Some(0.25f32),
+        ),
+        (
+            "qsa-f32-len44",
+            qwen4exp_qsa_model(DT_RANK_3X, DType::F32, false),
+            &QSA_PROMPT[..44],
+            6,
+            2.0e-3,
+            None,
+        ),
+        (
+            "qsa-q8-len47",
+            qwen4exp_qsa_model(DT_RANK_2X, DType::Q8_0, true),
+            &QSA_PROMPT[..47],
+            6,
+            2.0e-2,
+            Some(0.25),
+        ),
+        (
+            "ple-f32",
+            qwen4exp_ple_model(DT_RANK_3X, DType::F32, DType::F32, Some(PLE_SCALE), false),
+            PLE_PROMPT,
+            4,
+            2.0e-3,
+            None,
+        ),
+        (
+            "ple-q8-iq4nl",
+            qwen4exp_ple_model(DT_RANK_2X, DType::Q8_0, DType::Iq4Nl, Some(PLE_SCALE), true),
+            PLE_PROMPT,
+            4,
+            2.0e-2,
+            Some(0.25),
+        ),
+    ] {
+        let tmp = TempGguf::write(&format!("q4e-vk-{label}"), &model);
+        let loaded = load(&tmp, "f16").expect("synthetic qwen4exp load");
+        let cpu_forced = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::CpuReference,
+                |_| {},
+                prompt,
+                n_steps,
+                infr_llama::seam::PrefillHead::All,
+                None,
+                argmax,
+            )
+            .unwrap_or_else(|e| panic!("cpu forced_logits ({label}): {e}"));
+        let vk_forced = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                    // `D_STATE = 8` is narrower than `chunked_split`'s 16-wide coopmat step, so
+                    // batched Q8 prefill routes through monolithic `deltanet_chunked`.
+                    c.kernels
+                        .vulkan
+                        .tune
+                        .pin("deltanet.prefill_mode", "chunked");
+                },
+                prompt,
+                n_steps,
+                infr_llama::seam::PrefillHead::All,
+                cpu_forced.routing.as_ref(),
+                argmax,
+            )
+            .unwrap_or_else(|e| panic!("vulkan forced_logits ({label}): {e}"));
+        let err = max_abs_diff(&cpu_forced.logits, &vk_forced.logits);
+        let active_limit = q8_act_limit.unwrap_or(limit);
+        println!(
+            "synthetic qwen4exp {label} (prompt={}, steps={n_steps}) vulkan-vs-cpu max |logit diff| {err:e}",
+            prompt.len()
+        );
+        assert!(
+            err < active_limit,
+            "synthetic qwen4exp {label} Vulkan misses CPU by {err:e} (limit {active_limit:e})"
+        );
+        if q8_act_limit.is_some() {
+            // `Fill::Quant(Q8_0)` expert weights drive int8 `Q8_1` activation quantization in
+            // `batched_ffn`; disabling `moe.int8_experts` verifies the Q8_0 weights against CPU
+            // f32 activations within `limit`.
+            let vk_f32_act = loaded
+                .forced_logits(
+                    infr_llama::seam::ForcedOn::Vulkan,
+                    |c| {
+                        c.prof.ops = prof_ops;
+                        c.kernels
+                            .vulkan
+                            .tune
+                            .pin("deltanet.prefill_mode", "chunked");
+                        c.kernels.vulkan.tune.pin("moe.int8_experts", "false");
+                    },
+                    prompt,
+                    n_steps,
+                    infr_llama::seam::PrefillHead::All,
+                    cpu_forced.routing.as_ref(),
+                    argmax,
+                )
+                .unwrap_or_else(|e| panic!("vulkan forced_logits ({label} f32-act): {e}"));
+            let f32_act_err = max_abs_diff(&cpu_forced.logits, &vk_f32_act.logits);
+            println!(
+                "synthetic qwen4exp {label} (f32-act) vulkan-vs-cpu max |logit diff| {f32_act_err:e}"
+            );
+            assert!(
+                f32_act_err < limit,
+                "synthetic qwen4exp {label} f32-act Vulkan misses CPU by {f32_act_err:e} (limit {limit:e})"
+            );
+        }
+    }
 }

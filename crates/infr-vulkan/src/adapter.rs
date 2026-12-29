@@ -235,6 +235,45 @@ fn moe_small_m_threshold(be_: &VulkanBackend) -> usize {
     be_.tuning().moe_small_m
 }
 
+/// Read the first `count` `i32` elements from a `positions` buffer. Uses the mapped pointer
+/// directly for host-visible `Staging` buffers (zero submit/sync); falls back to `download`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn read_i32_prefix(be_: &VulkanBackend, buf: &dyn Buffer, count: usize) -> Result<Vec<i32>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let bytes = count
+        .checked_mul(4)
+        .ok_or_else(|| be("vulkan adapter: position count overflows byte length"))?;
+    if buf.len_bytes() < bytes {
+        return Err(be(format!(
+            "vulkan adapter: the positions buffer holds {} bytes, fewer than the {bytes} of \
+             {count} positions",
+            buf.len_bytes()
+        )));
+    }
+    let mut raw = vec![0u8; bytes];
+    if let Some(vb) = buf.as_any().downcast_ref::<crate::VkBuffer>()
+        && let Some(ptr) = vb.mapped_ptr()
+    {
+        // A wait that failed may have left its submission running (see `gpu_wait`).
+        be_.shared.live()?;
+        // SAFETY: `ptr` is the persistent mapping of `vb`, borrowed here, and the check above
+        // holds it to `bytes` bytes. No submission still running writes them: every forward,
+        // replay and chain waits for its own before it returns, and `live` above refuses
+        // once a wait has failed.
+        unsafe { std::ptr::copy_nonoverlapping(ptr as *const u8, raw.as_mut_ptr(), bytes) };
+    } else {
+        be_.download(buf, &mut raw)?;
+    }
+    Ok(raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| i32::from_le_bytes(*c))
+        .collect())
+}
+
 /// Read `positions[0]` for the record-once decode. The runner writes the position into a host-visible
 /// (CpuToGpu) `Staging` buffer via a mapped memcpy each token and no GPU op writes it, so read it
 /// straight from the mapping — zero submit/sync. (The generic `download` on a CpuToGpu buffer would
@@ -242,29 +281,40 @@ fn moe_small_m_threshold(be_: &VulkanBackend) -> usize {
 /// that per-token full sync is the dominant residual cost.) Falls back to `download` if unmapped.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn read_pos0(be_: &VulkanBackend, buf: &dyn Buffer) -> Result<u32> {
-    if let Some(vb) = buf.as_any().downcast_ref::<crate::VkBuffer>()
-        && let Some(ptr) = vb.mapped_ptr()
-    {
-        // A wait that failed may have left its submission running (see `gpu_wait`).
-        be_.shared.live()?;
-        if vb.len_bytes() < 4 {
+    let vals = read_i32_prefix(be_, buf, 1)?;
+    Ok(vals[0] as u32)
+}
+
+/// Read `[0..rows]` from a `positions` buffer and extract its constant non-negative row stride.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn read_rope_pos(be_: &VulkanBackend, buf: &dyn Buffer, rows: usize) -> Result<StaticRopePos> {
+    if rows <= 1 {
+        return Ok(StaticRopePos {
+            base: read_pos0(be_, buf)? as usize,
+            step: 1,
+        });
+    }
+    let vals = read_i32_prefix(be_, buf, rows)?;
+    let step_i64 = i64::from(vals[1]) - i64::from(vals[0]);
+    let Ok(step_u32) = u32::try_from(step_i64) else {
+        return Err(be(format!(
+            "vulkan adapter: negative or oversized Op::Rope position step {step_i64}"
+        )));
+    };
+    for (r, w) in vals.windows(2).enumerate().skip(1) {
+        let diff = i64::from(w[1]) - i64::from(w[0]);
+        if diff != step_i64 {
             return Err(be(format!(
-                "vulkan adapter: the positions buffer holds {} bytes, fewer than the 4 of one \
-                     position",
-                vb.len_bytes()
+                "vulkan adapter: non-uniform Op::Rope positions at row {} (step {diff} != \
+                 {step_i64})",
+                r + 1
             )));
         }
-        let mut b = [0u8; 4];
-        // SAFETY: `ptr` is the persistent mapping of `vb`, borrowed here, and the check above
-        // holds it to four bytes. No submission still running writes them: every forward,
-        // replay and chain waits for its own before it returns, and `live` above refuses
-        // once a wait has failed.
-        unsafe { std::ptr::copy_nonoverlapping(ptr as *const u8, b.as_mut_ptr(), 4) };
-        return Ok(i32::from_le_bytes(b) as u32);
     }
-    let mut b = [0u8; 4];
-    be_.download(buf, &mut b)?;
-    Ok(i32::from_le_bytes(b) as u32)
+    Ok(StaticRopePos {
+        base: vals[0] as u32 as usize,
+        step: step_u32 as usize,
+    })
 }
 
 /// The depth a decode at `positions[0] = pos` attends over: `pos + 1`, and 0 for the `-1`
@@ -694,6 +744,13 @@ fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
     }
 }
 
+/// Static per-row RoPE positions `(base, step)` read from a `(positions, rows)` slice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StaticRopePos {
+    base: usize,
+    step: usize,
+}
+
 /// How pos-dependent ops (`QkNormRope`, `WriteKv`, `Attention`) are lowered:
 /// - `Static`: the classic per-execute recording — the pos is a push constant (read from the
 ///   `positions` tensor up front into `rope_pos`), the graph's baked `pos`/`kv_len` drive the rest.
@@ -702,7 +759,7 @@ fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
 ///   `execute_static` for a graph only the configuration keeps off the replay
 ///   ([`graph_decode_refusal`] is `None`), so its decode has the replay's bits.
 enum RopeMode<'a> {
-    Static(&'a HashMap<u32, usize>),
+    Static(&'a HashMap<(u32, u32), StaticRopePos>),
     Dynamic(&'a dyn Buffer),
 }
 

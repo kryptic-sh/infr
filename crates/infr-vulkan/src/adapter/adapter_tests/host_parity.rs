@@ -1769,3 +1769,153 @@ fn fused_linear_add_matches_unfused_over_a_streamed_weight() {
         );
     }
 }
+
+/// Static multi-row `Op::Rope` and `Op::QkNormRope` honour non-unit position strides (such as
+/// compressed-KV / QSA `block_pos = [p0, p0 + kpool, ...]`) and match `ops::tests::host_rope` per row.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn strided_rope_and_qk_norm_rope_positions_match_cpu() {
+    let Some(vk) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let (rows, n_head, hd, rd, theta, eps) = (4usize, 2usize, 8usize, 8usize, 20_000.0f32, 1e-5);
+    let row_elems = n_head * hd;
+    let x_vals: Vec<f32> = (0..rows * row_elems)
+        .map(|i| ((i * 19 % 31) as f32 - 15.0) * 0.1)
+        .collect();
+    let nw_vals: Vec<f32> = (0..hd).map(|i| 0.8 + i as f32 * 0.05).collect();
+    let pos_vals = [2i32, 6, 10, 14];
+    let pos_bytes: Vec<u8> = pos_vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+
+    let mut g_rope = Graph::new();
+    let rx = g_rope.input(TensorDesc::new(vec![rows, row_elems], DType::F32));
+    let rpos = g_rope.input(TensorDesc::new(vec![rows], DType::I32));
+    let rdst = g_rope.output(TensorDesc::new(vec![rows, row_elems], DType::F32));
+    g_rope.push(Op::Rope {
+        x: rx,
+        positions: rpos,
+        dst: rdst,
+        rows: rows as u32,
+        n_head: n_head as u32,
+        head_dim: hd as u32,
+        rope_dim: rd as u32,
+        theta,
+        freq_factors: None,
+        neox: false,
+        backward: false,
+        x_stride: 0,
+        x_off: 0,
+        bias: None,
+    });
+    let r_bind = [
+        (rx, infr_testkit::f32_bytes(&x_vals)),
+        (rpos, pos_bytes.clone()),
+    ];
+    let vk_rope = infr_testkit::run_graph(&vk, &g_rope, &r_bind, rdst, rows * row_elems);
+    let host_rope_out: Vec<f32> = (0..rows)
+        .flat_map(|r| {
+            crate::ops::tests::host_rope(
+                &x_vals[r * row_elems..(r + 1) * row_elems],
+                1,
+                n_head,
+                hd,
+                rd,
+                theta,
+                pos_vals[r] as usize,
+                None,
+                false,
+                false,
+            )
+        })
+        .collect();
+    let rope_err = vk_rope
+        .iter()
+        .zip(&host_rope_out)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(rope_err < 1e-4, "strided Op::Rope max |diff| {rope_err:e}");
+
+    let mut g_qk = Graph::new();
+    let qx = g_qk.input(TensorDesc::new(vec![rows, row_elems], DType::F32));
+    let qnw = g_qk.weight(TensorDesc::new(vec![hd], DType::F32));
+    let qpos = g_qk.input(TensorDesc::new(vec![rows], DType::I32));
+    let qdst = g_qk.output(TensorDesc::new(vec![rows, row_elems], DType::F16));
+    g_qk.push(Op::QkNormRope {
+        x: qx,
+        weight: qnw,
+        positions: qpos,
+        dst: qdst,
+        rows: rows as u32,
+        n_head: n_head as u32,
+        head_dim: hd as u32,
+        rope_dim: rd as u32,
+        theta,
+        eps,
+        freq_factors: None,
+        x_stride: 0,
+        x_off: 0,
+        x_head_stride: 0,
+    });
+    let host_qk: Vec<f32> = (0..rows)
+        .flat_map(|r| {
+            let mut normed = vec![0.0f32; row_elems];
+            for h in 0..n_head {
+                let s = &x_vals[r * row_elems + h * hd..r * row_elems + (h + 1) * hd];
+                let ms = s.iter().map(|v| v * v).sum::<f32>() / hd as f32;
+                let inv = 1.0 / (ms + eps).sqrt();
+                for i in 0..hd {
+                    normed[h * hd + i] = s[i] * inv * nw_vals[i];
+                }
+            }
+            crate::ops::tests::host_rope(
+                &normed,
+                1,
+                n_head,
+                hd,
+                rd,
+                theta,
+                pos_vals[r] as usize,
+                None,
+                true,
+                false,
+            )
+        })
+        .collect();
+    let qxb = vk
+        .alloc(rows * row_elems * 4, BufferUsage::Activations)
+        .unwrap();
+    vk.upload(qxb.as_ref(), &infr_testkit::f32_bytes(&x_vals))
+        .unwrap();
+    let qnwb = vk.alloc(hd * 4, BufferUsage::Weights).unwrap();
+    vk.upload(qnwb.as_ref(), &infr_testkit::f32_bytes(&nw_vals))
+        .unwrap();
+    let qposb = vk.alloc(rows * 4, BufferUsage::Staging).unwrap();
+    vk.upload(qposb.as_ref(), &pos_bytes).unwrap();
+    let qdstb = vk
+        .alloc(rows * row_elems * 2, BufferUsage::Readback)
+        .unwrap();
+    let mut bind = Bindings::new();
+    bind.bind(qx, qxb.as_ref());
+    bind.bind(qnw, qnwb.as_ref());
+    bind.bind(qpos, qposb.as_ref());
+    bind.bind(qdst, qdstb.as_ref());
+    let plan = vk.compile(&g_qk).unwrap();
+    vk.execute(plan.as_ref(), &bind).unwrap();
+    let mut q_raw = vec![0u8; rows * row_elems * 2];
+    vk.download(qdstb.as_ref(), &mut q_raw).unwrap();
+    let vk_qk: Vec<f32> = q_raw
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| half::f16::from_le_bytes(*c).to_f32())
+        .collect();
+    let qk_err = vk_qk
+        .iter()
+        .zip(&host_qk)
+        .map(|(a, b)| (a - half::f16::from_f32(*b).to_f32()).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        qk_err < 2e-3,
+        "strided Op::QkNormRope max |diff| {qk_err:e}"
+    );
+}

@@ -1084,6 +1084,38 @@ fn a_position_read_refuses_a_short_buffer_and_a_poisoned_backend() {
     assert_eq!(err.to_string(), lost.to_string());
 }
 
+/// [`read_rope_pos`] extracts uniform non-negative strides (`[2, 6, 10, 14]`) and refuses
+/// negative or non-uniform row steps.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_rope_read_refuses_non_uniform_and_negative_step_positions() {
+    let be = VulkanBackend::new().unwrap();
+    let up = |vals: &[i32]| {
+        let buf = be.alloc(vals.len() * 4, BufferUsage::Staging).unwrap();
+        let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+        be.upload(buf.as_ref(), &bytes).unwrap();
+        buf
+    };
+    let strided = up(&[2, 6, 10, 14]);
+    assert_eq!(
+        read_rope_pos(&be, strided.as_ref(), 4).unwrap(),
+        StaticRopePos { base: 2, step: 4 }
+    );
+    let non_uniform = up(&[0, 4, 5, 8]);
+    let err = read_rope_pos(&be, non_uniform.as_ref(), 4)
+        .expect_err("non-uniform step must refuse")
+        .to_string();
+    assert!(err.contains("non-uniform Op::Rope positions"), "{err}");
+    let negative = up(&[4, 2]);
+    let err = read_rope_pos(&be, negative.as_ref(), 2)
+        .expect_err("negative step must refuse")
+        .to_string();
+    assert!(
+        err.contains("negative or oversized Op::Rope position step"),
+        "{err}"
+    );
+}
+
 /// A small routed-expert graph asking for squared ReLU, and its `gate_exps` tensor.
 fn squared_relu_moe_graph() -> (Graph, TensorId) {
     let (ne, n_expert, nff) = (32usize, 4usize, 32usize);

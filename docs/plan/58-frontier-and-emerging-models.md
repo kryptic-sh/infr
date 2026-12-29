@@ -1,11 +1,11 @@
 # 58 — Frontier and emerging model families
 
-**Status:** in progress (2026-12-29): S1 (`seed_oss`), S4 (`mimo2`), S8
-(`kimi-k3`, `kimi-k31`), and S10 (`deepseek41`) CPU + synthetic `llama.cpp`
-parity done (GPU/real-file open); S5 (`step35`), S6 (`qwen3next`), S7
-(`nemotron_h`, `nemotron_h_moe`), and S9 (`glm5-next`) CPU + Vulkan synthetic
-parity done (Metal/real-file open); S2 (`gpt-oss`) runs with resident experts on
-one device (S2a, S2d, S2b in part).
+**Status:** in progress (2026-12-29): S1 (`seed_oss`), S4 (`mimo2`), and S8
+(`kimi-k3`, `kimi-k31`) CPU + synthetic `llama.cpp` parity done (GPU/real-file
+open); S5 (`step35`), S6 (`qwen3next`), S7 (`nemotron_h`, `nemotron_h_moe`), S9
+(`glm5-next`), and S10 (`deepseek41`) CPU, Vulkan, and synthetic parity done
+(Metal/real-file open); S2 (`gpt-oss`) runs with resident experts on one device
+(S2a, S2d, S2b in part).
 
 ## Goal
 
@@ -558,7 +558,7 @@ DSA indexer (`kpool`), clamped SwiGLU and shared-expert MoE.
   (`Op::Kda`, `Op::TopkMask { select_tail }`, `HyperConnect*`), and real-file
   verification.
 
-### S10 — `deepseek41` (DeepSeek-V4.1 / V4.1-Flash) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
+### S10 — `deepseek41` (DeepSeek-V4.1 / V4.1-Flash) — CPU, Vulkan, and synthetic parity done 2026-12-29, Metal/real-file open
 
 Upstream llama.cpp's `deepseek41.cpp` (932 lines): a delta over `deepseek4`
 (Plan 09) rather than a new skeleton.
@@ -580,13 +580,18 @@ Upstream llama.cpp's `deepseek41.cpp` (932 lines): a delta over `deepseek4`
     plus `crates/infr-llama/src/per_layer_embd.rs` (source-layer maps,
     `compress_ratios` in `{0, 1, 2}`, candidate-block selection, Engram PLE
     metadata, optional `attention.layer_norm_epsilon`, and uniform-or-scalar
-    `expert_feed_forward_length`). Non-CPU backends refuse `deepseek41` at model
-    load (`refuse_unimplemented_arch_on`).
+    `expert_feed_forward_length`). Metal and `expert_parallel` refuse
+    `deepseek41` at model load while Vulkan runs (`refusals.rs`,
+    `refuse_dsv4_compressed_on_gpu` scoped to `deepseek4 && !deepseek41`), with
+    `engram_{gate,kv_b,lookup_norm,hc_scale}.weight` widened to `F32` on load,
+    batched prefill enabled on Vulkan for `Q8_0` MoE banks, and strided
+    `block_pos` supported in `rope.comp` / `qk_norm_rope.comp`.
   - Core/CPU ops in `crates/infr-core/src/graph/op.rs` and
     `crates/infr-cpu/src/exec/{norm_rope,key_reduction}.rs`: `copysign` mode on
     `Op::PleGate` (`sigmoid(copysign(sqrt(max(|dot|, 1e-6)), dot))`) and
     `Op::LightningIndexerCand` (two-stage block-max candidate selection +
-    consumer top-k mask); both explicitly refused on Vulkan and Metal.
+    consumer top-k mask); both run on Vulkan (`ple_gate.comp`,
+    `lightning_indexer.comp -DCAND_DST/-DCAND_SRC`) and remain refused on Metal.
   - Wired into `crates/infr-llama/src/seam/` (`dsv41_emit.rs`, `dsv4.rs`,
     `kv_size.rs`, `wshape.rs`, `weights.rs`, `seam.rs`, and `runner/`):
     single-pass mHC collapsing with the final FFN pre-mix (`output_hc_*`
@@ -596,14 +601,18 @@ Upstream llama.cpp's `deepseek41.cpp` (932 lines): a delta over `deepseek4`
     `per_layer_token_embd` gather + `engram_kv` / `engram_gate` residual
     injection.
   - Unit tests in `crates/infr-llama/src/config/deepseek41.rs`,
-    `seam/wshape.rs`, `seam/e2b_ipl_rows_tests.rs`, `crates/infr-cpu`, and
-    `crates/infr-core`; synthetic harness in
-    `crates/infr-llama/tests/synthetic_deepseek41.rs`: CPU logits match
-    llama.cpp (`max |logit diff|` `3.4570694e-6` at 1 token, `5.364418e-6` at 4
-    tokens, `6.3180923e-6` at 15 tokens), ablations (Engram, shared indexer,
-    single-pass mHC, candidate-block selection) move logits (`> 1e-1`), Q8_0
-    chunked prefill `[5, 3, 2, 1]` matches token-by-token bit-for-bit, and
-    non-CPU loads refuse cleanly.
+    `seam/wshape.rs`, `seam/e2b_ipl_rows_tests.rs`, `seam/runner/refusals.rs`,
+    `crates/infr-cpu`, `crates/infr-core`, and `crates/infr-vulkan`; synthetic
+    harness in `crates/infr-llama/tests/synthetic_deepseek41.rs`: CPU logits
+    match llama.cpp (`max |logit diff|` `3.4570694e-6` at 1 token, `5.364418e-6`
+    at 4 tokens, `6.3180923e-6` at 15 tokens), Vulkan matches CPU across F32 and
+    Q8_0 prefill/forced decode (`synthetic_deepseek41_vulkan_matches_cpu` with
+    `INFR_PROF_OPS=1` confirming `ple_gate`, `hyper_pre`, `hyper_post`,
+    `hyper_mix_gates`, `lightning_indexer_cand_dst`/`src`, and
+    `attn_kv_comp_sinks_bias`), ablations (Engram, shared indexer, single-pass
+    mHC, candidate-block selection) move logits (`> 1e-1`), Q8_0 chunked prefill
+    `[5, 3, 2, 1]` matches token-by-token bit-for-bit, and Metal refuses
+    cleanly.
 - **Open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre`, EOG), CPU
-  golden, GPU seam parity (`Op::PleGate { copysign: true }` and
-  `Op::LightningIndexerCand` on Vulkan and Metal), and real-file verification.
+  golden, Metal support for `Op::PleGate { copysign: true }` and
+  `Op::LightningIndexerCand`, `expert_parallel`, and real-file verification.

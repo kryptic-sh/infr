@@ -35,20 +35,20 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
     Ok(())
 }
 
-/// Refuse an architecture on backends where it is not yet implemented (`deepseek41`, `qwen4exp`,
-/// `hy_v4_flash`, `kimi-k3`, and `kimi-k31` run on CPU only so far; `step35` runs on CPU, Vulkan,
-/// and EP and is refused on Metal; `qwen3next`, `mistral-large4`, `hy_v4`, `kimi-linear`,
+/// Refuse an architecture on backends where it is not yet implemented (`hy_v4_flash`, `kimi-k3`,
+/// and `kimi-k31` run on CPU only so far; `step35` runs on CPU, Vulkan, and EP and is refused on
+/// Metal; `deepseek41`, `qwen4exp`, `qwen3next`, `mistral-large4`, `hy_v4`, `kimi-linear`,
 /// `minimax-m3`, `glm5-next`, and `nemotron_h` / `nemotron_h_moe` run on CPU and Vulkan and are
 /// refused on Metal and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
-    if c.deepseek41 && be_name != "cpu" {
+    if c.deepseek41 && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch=deepseek41 on the {be_name} backend is not yet implemented (CPU only)"
+            "arch=deepseek41 on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
-    if c.qwen4exp && be_name != "cpu" {
+    if c.qwen4exp && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch=qwen4exp on the {be_name} backend is not yet implemented (CPU only)"
+            "arch=qwen4exp on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
     if c.qwen3next && !matches!(be_name, "cpu" | "vulkan") {
@@ -115,6 +115,7 @@ pub(super) fn refuse_dsv4_compressed_on_gpu(be: &dyn Backend, c: &Config) -> ARe
     // on purpose so that every tensor of a V4 file is validated first; this one does not depend on
     // the tensors.
     if c.deepseek4
+        && !c.deepseek41
         && be.name() != "cpu"
         && let Some(l) = (0..c.n_layer).find(|&l| c.layer_compress_ratio(l) != 0)
     {
@@ -395,6 +396,47 @@ mod tests {
                     "{be}: {err}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn qwen4exp_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+        let cfg = Config {
+            qwen4exp: true,
+            ..Config::default()
+        };
+        for be in ["cpu", "vulkan"] {
+            assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
+        }
+        for be in ["metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("metal and ep must refuse qwen4exp")
+                .to_string();
+            assert!(
+                err.contains("qwen4exp") && err.contains("CPU and Vulkan only"),
+                "{be}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn deepseek41_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+        let cfg = Config {
+            deepseek4: true,
+            deepseek41: true,
+            ..Config::default()
+        };
+        for be in ["cpu", "vulkan"] {
+            assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
+        }
+        for be in ["metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("metal and ep must refuse deepseek41")
+                .to_string();
+            assert!(
+                err.contains("deepseek41") && err.contains("CPU and Vulkan only"),
+                "{be}: {err}"
+            );
         }
     }
 }

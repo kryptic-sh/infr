@@ -117,7 +117,7 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             ));
         }
         let rope_pos = match mode {
-            RopeMode::Static(map) => *map.get(&plan.positions.0).ok_or_else(|| {
+            RopeMode::Static(map) => *map.get(&(plan.positions.0, plan.rows)).ok_or_else(|| {
                 be("vulkan adapter: mla_kv_norm_rope_write has no positions entry")
             })?,
             // Static-only: eligibility refuses every such graph replay (`Op::Mla` / `Op::LightningIndexer` / f32 `Rope`).
@@ -127,6 +127,12 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                 ));
             }
         };
+        if plan.rows > 1 && rope_pos.step != 1 {
+            return Err(be(format!(
+                "vulkan adapter: fused mla_kv_norm_rope_write requires unit position stride, got {}",
+                rope_pos.step
+            )));
+        }
         let ff = match plan.freq_factors {
             Some(f) => Some(r(f)?),
             None => None,
@@ -143,7 +149,7 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             kv_lora as usize,
             qk_rope as usize,
             plan.pos as usize,
-            rope_pos,
+            rope_pos.base,
             plan.eps,
         );
         return Ok(());
@@ -391,13 +397,19 @@ pub(in crate::adapter) fn layernorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
         }
         let rope_pos = match mode {
             RopeMode::Static(map) => *map
-                .get(&plan.positions.0)
+                .get(&(plan.positions.0, plan.rows))
                 .ok_or_else(|| be("vulkan adapter: indexer_kv_write has no positions entry"))?,
             // Static-only: eligibility refuses every such graph replay (`Op::Mla` / `Op::LightningIndexer` / f32 `Rope`).
             RopeMode::Dynamic(_) => {
                 return Err(be("vulkan adapter: fused indexer_kv_write is static-only"));
             }
         };
+        if plan.rows > 1 && rope_pos.step != 1 {
+            return Err(be(format!(
+                "vulkan adapter: fused indexer_kv_write requires unit position stride, got {}",
+                rope_pos.step
+            )));
+        }
         let ff = match plan.freq_factors {
             Some(f) => Some(r(f)?),
             None => None,
@@ -414,7 +426,7 @@ pub(in crate::adapter) fn layernorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
             hd,
             rd,
             plan.pos as usize,
-            rope_pos,
+            rope_pos.base,
             plan.eps,
         );
         return Ok(());
@@ -532,6 +544,7 @@ pub(in crate::adapter) fn qk_norm_rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<
     let rf = be_.rope_freq_table(*theta, *rope_dim as usize)?;
     match mode {
         RopeMode::Static(rope_pos) => {
+            let pos = rope_pos[&(positions.0, *rows)];
             let ff = match freq_factors {
                 Some(f) => Some(r(*f)?),
                 None => None,
@@ -540,7 +553,7 @@ pub(in crate::adapter) fn qk_norm_rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<
                 let a = y_addr.ok_or_else(|| {
                     be("vulkan adapter: fused Q8 QkNormRope cache has no device address")
                 })?;
-                rec.qk_norm_rope_q8_at(
+                rec.qk_norm_rope_q8_at_step(
                     r(*x)?,
                     r(*weight)?,
                     out_buf,
@@ -551,7 +564,8 @@ pub(in crate::adapter) fn qk_norm_rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<
                     *rope_dim as usize,
                     *theta,
                     &*rf,
-                    rope_pos[&positions.0],
+                    pos.base,
+                    pos.step,
                     fused.unwrap_or(0),
                     *eps,
                     kcap,
@@ -562,7 +576,7 @@ pub(in crate::adapter) fn qk_norm_rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<
                 );
             } else {
                 match y_addr {
-                    Some(a) => rec.qk_norm_rope_at(
+                    Some(a) => rec.qk_norm_rope_at_step(
                         r(*x)?,
                         r(*weight)?,
                         out_buf,
@@ -573,7 +587,8 @@ pub(in crate::adapter) fn qk_norm_rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<
                         *rope_dim as usize,
                         *theta,
                         &*rf,
-                        rope_pos[&positions.0],
+                        pos.base,
+                        pos.step,
                         fused.unwrap_or(0),
                         *eps,
                         ff,
@@ -581,7 +596,7 @@ pub(in crate::adapter) fn qk_norm_rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<
                         *x_stride as usize,
                         *x_head_stride as usize,
                     ),
-                    None => rec.qk_norm_rope(
+                    None => rec.qk_norm_rope_step(
                         r(*x)?,
                         r(*weight)?,
                         out_buf,
@@ -591,7 +606,8 @@ pub(in crate::adapter) fn qk_norm_rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<
                         *rope_dim as usize,
                         *theta,
                         &*rf,
-                        rope_pos[&positions.0],
+                        pos.base,
+                        pos.step,
                         fused.unwrap_or(0),
                         *eps,
                         ff,
@@ -737,13 +753,19 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         }
         let rope_pos = match mode {
             RopeMode::Static(map) => *map
-                .get(&positions.0)
+                .get(&(positions.0, *rows))
                 .ok_or_else(|| be("vulkan adapter: fused rope_gain has no positions entry"))?,
             // Static-only: eligibility refuses every such graph replay (`Op::Mla` / `Op::LightningIndexer` / f32 `Rope`).
             RopeMode::Dynamic(_) => {
                 return Err(be("vulkan adapter: fused rope_gain is static-only"));
             }
         };
+        if *rows > 1 && rope_pos.step != 1 {
+            return Err(be(format!(
+                "vulkan adapter: fused rope_gain requires unit position stride, got {}",
+                rope_pos.step
+            )));
+        }
         let ff = match freq_factors {
             Some(f) => Some(r(*f)?),
             None => None,
@@ -760,7 +782,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             *head_dim as usize,
             *rope_dim as usize,
             *theta,
-            rope_pos,
+            rope_pos.base,
         );
         return Ok(());
     }
@@ -846,7 +868,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         let (xoff, xstride) = (*x_off as usize, *x_stride as usize);
         match mode {
             RopeMode::Static(rope_pos) => {
-                let pos0 = rope_pos[&positions.0];
+                let pos = rope_pos[&(positions.0, *rows)];
                 let row0 = fused.unwrap_or(0);
                 if cache_q8 {
                     let a = y_addr.ok_or_else(|| {
@@ -863,7 +885,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                             crate::kernels::rope_f16_q8_strided_bda_spv as fn() -> &'static [u32],
                         )
                     };
-                    rec.rope_f16_addressed_at(
+                    rec.rope_f16_addressed_at_step(
                         name,
                         spv,
                         r(*x)?,
@@ -876,7 +898,8 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                         rd,
                         *theta,
                         &*rf,
-                        pos0,
+                        pos.base,
+                        pos.step,
                         row0,
                         xoff,
                         xstride,
@@ -894,7 +917,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                             crate::kernels::rope_f16_strided_bda_spv as fn() -> &'static [u32],
                         )
                     };
-                    rec.rope_f16_addressed_at(
+                    rec.rope_f16_addressed_at_step(
                         name,
                         spv,
                         r(*x)?,
@@ -907,7 +930,8 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                         rd,
                         *theta,
                         &*rf,
-                        pos0,
+                        pos.base,
+                        pos.step,
                         row0,
                         xoff,
                         xstride,
@@ -925,7 +949,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                             crate::kernels::rope_f16_strided_spv as fn() -> &'static [u32],
                         )
                     };
-                    rec.rope_f16_addressed(
+                    rec.rope_f16_addressed_step(
                         name,
                         spv,
                         r(*x)?,
@@ -937,7 +961,8 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                         rd,
                         *theta,
                         &*rf,
-                        pos0,
+                        pos.base,
+                        pos.step,
                         row0,
                         xoff,
                         xstride,
@@ -1063,8 +1088,8 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     }
     match mode {
         RopeMode::Static(rope_pos) => {
+            let pos = rope_pos[&(positions.0, *rows)];
             if fused.is_some() {
-                let pos0 = rope_pos[&positions.0];
                 let row0 = fused.unwrap_or(0);
                 if l2norm {
                     let a = y_addr.ok_or_else(|| {
@@ -1072,7 +1097,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                     })?;
                     let w = r(l2_w.expect("planner always supplies a chain weight"))?;
                     if cache_q8 {
-                        rec.rope_f16_l2norm_q8_at(
+                        rec.rope_f16_l2norm_q8_at_step(
                             r(*x)?,
                             w,
                             out_buf,
@@ -1083,14 +1108,15 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                             rd,
                             *theta,
                             &*rf,
-                            pos0,
+                            pos.base,
+                            pos.step,
                             row0,
                             l2_eps,
                             cap_rows,
                             ff,
                         );
                     } else {
-                        rec.rope_f16_l2norm_at(
+                        rec.rope_f16_l2norm_at_step(
                             r(*x)?,
                             w,
                             out_buf,
@@ -1101,7 +1127,8 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                             rd,
                             *theta,
                             &*rf,
-                            pos0,
+                            pos.base,
+                            pos.step,
                             row0,
                             l2_eps,
                             cap_rows,
@@ -1112,7 +1139,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                     let a = y_addr.ok_or_else(|| {
                         be("vulkan adapter: fused Q8 KV write cache has no device address")
                     })?;
-                    rec.rope_f16_q8_at(
+                    rec.rope_f16_q8_at_step(
                         r(*x)?,
                         out_buf,
                         a,
@@ -1122,14 +1149,15 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                         rd,
                         *theta,
                         &*rf,
-                        pos0,
+                        pos.base,
+                        pos.step,
                         row0,
                         cap_rows,
                         ff,
                     );
                 } else {
                     match y_addr {
-                        Some(a) => rec.rope_f16_at(
+                        Some(a) => rec.rope_f16_at_step(
                             r(*x)?,
                             out_buf,
                             a,
@@ -1139,11 +1167,12 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                             rd,
                             *theta,
                             &*rf,
-                            pos0,
+                            pos.base,
+                            pos.step,
                             row0,
                             ff,
                         ),
-                        None => rec.rope_f16(
+                        None => rec.rope_f16_step(
                             r(*x)?,
                             out_buf,
                             rows_n,
@@ -1152,7 +1181,8 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                             rd,
                             *theta,
                             &*rf,
-                            pos0,
+                            pos.base,
+                            pos.step,
                             row0,
                             ff,
                         ),
@@ -1160,7 +1190,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                 }
             } else if f16_out {
                 match y_addr {
-                    Some(a) => rec.rope_f16_at(
+                    Some(a) => rec.rope_f16_at_step(
                         r(*x)?,
                         out_buf,
                         a,
@@ -1170,11 +1200,12 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                         rd,
                         *theta,
                         &*rf,
-                        rope_pos[&positions.0],
+                        pos.base,
+                        pos.step,
                         0,
                         ff,
                     ),
-                    None => rec.rope_f16(
+                    None => rec.rope_f16_step(
                         r(*x)?,
                         out_buf,
                         rows_n,
@@ -1183,13 +1214,14 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                         rd,
                         *theta,
                         &*rf,
-                        rope_pos[&positions.0],
+                        pos.base,
+                        pos.step,
                         0,
                         ff,
                     ),
                 }
             } else {
-                rec.rope(
+                rec.rope_step(
                     r(*x)?,
                     r(*dst)?,
                     rows_n,
@@ -1198,7 +1230,8 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                     rd,
                     *theta,
                     &*rf,
-                    rope_pos[&positions.0],
+                    pos.base,
+                    pos.step,
                     ff,
                     *neox,
                     *backward,

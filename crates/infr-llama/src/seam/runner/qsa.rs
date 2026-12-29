@@ -119,7 +119,14 @@ impl QsaTier {
                 win_raw: g.internal(f32d(n_commit * kpool * idx_dim)),
                 pooled_new: g.internal(f32_2d(n_commit, idx_dim)),
                 member_tmp: g.internal(f32_2d(n_commit, idx_dim)),
-                pooled_normed: g.internal(f32_2d(n_commit, idx_dim)),
+                pooled_normed: g.internal(TensorDesc::new(
+                    if n_commit > 1 {
+                        vec![n_commit, idx_dim]
+                    } else {
+                        vec![idx_dim]
+                    },
+                    DType::F16,
+                )),
             }
         });
 
@@ -289,9 +296,16 @@ impl QsaTier {
             cx.ne,
             self.idx_nh * self.idx_dim,
         );
-        g.push(Op::QkNormRope {
+        g.push(Op::RmsNorm {
             x: sel.q_raw,
             weight: qsa.q_norm,
+            dst: sel.q,
+            rows: batch * idx_nh,
+            dim: idx_dim,
+            eps: cx.eps,
+        });
+        g.push(Op::Rope {
+            x: sel.q,
             positions: cx.positions,
             dst: sel.q,
             rows: batch,
@@ -299,11 +313,12 @@ impl QsaTier {
             head_dim: idx_dim,
             rope_dim: cx.c.rope_dim as u32,
             theta: cx.theta,
-            eps: cx.eps,
             freq_factors: None,
             x_stride: 0,
             x_off: 0,
-            x_head_stride: 0,
+            bias: None,
+            neox: true,
+            backward: false,
         });
         g.push(Op::LightningIndexer {
             q: sel.q,

@@ -1032,8 +1032,8 @@ fn qwen4exp_seam_model_checks_ple_shape_and_runner_refuses_execution() {
         "unexpected error: {err}"
     );
 
-    // Mismatched PLE width (4 * 16 = 64 != NE = 32) is refused cleanly before execution, while
-    // Vulkan and EP still refuse with "not yet implemented".
+    // Mismatched PLE width (4 * 16 = 64 != NE = 32) is refused cleanly before execution on both
+    // CPU and Vulkan, while EP still refuses with "not yet implemented".
     let mut ok_model = qwen4exp_full_shape_merged(DType::Q8_0);
     with_qwen4_tokenizer(&mut ok_model, 48);
     let ok_tmp = TempGguf::write("q4-seam-ok", &ok_model);
@@ -1053,9 +1053,12 @@ fn qwen4exp_seam_model_checks_ple_shape_and_runner_refuses_execution() {
     let vk_err = seam
         .vulkan_session(32)
         .err()
-        .expect("vulkan_session refuses qwen4exp")
+        .expect("vulkan_session refuses mismatched PLE width")
         .to_string();
-    assert!(vk_err.contains("not yet implemented"), "{vk_err}");
+    assert!(
+        vk_err.contains("does not match embedding_length"),
+        "{vk_err}"
+    );
 
     let ep_err = crate::seam::expert_parallel_guard(seam.config())
         .unwrap_err()

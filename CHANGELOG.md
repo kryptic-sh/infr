@@ -41,6 +41,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Mistral Large 4 (`mistral-large4`) CPU & synthetic support** — registered
+  `mistral-large4` in `infr-llama` with `Op::Ssmax` (`s * ln(pos + 1) + b` on
+  attention and indexer queries before ReLU), `LayerNorm` indexer queries with
+  NORM RoPE, mixed RoPE/NoPE layers (`attention.rope_pattern` with zero-padded
+  NoPE tails), cross-layer MLA KV sharing (`attention.kv_source_map`), shared
+  indexer layers (`attention.indexer.types`), learned `rope_freqs.weight`
+  combined with YaRN and raw `yarn_log_multiplier`, plain
+  `1/sqrt(key_length_mla)` score scale, and `final_logit_softcapping`.
+  Synthetic CPU logits match `llama.cpp` within `1.21e-6` across uniform and
+  mixed configs; non-CPU backends refuse `mistral-large4` and `Op::Ssmax` until
+  GPU kernels land.
 - **DeepSeek-V4.1 (`deepseek41`, V4.1 / V4.1-Flash) CPU & synthetic support** —
   registered `deepseek41` in `infr-llama` with single-pass mHC (omitting
   `output_hc_*`), shared KV/indexer source layers (`compress_ratios` 0/1/2),

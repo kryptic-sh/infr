@@ -55,6 +55,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **PLaMo-2 (CPU)** — added CPU reference support for Preferred Networks
+  `plamo2` interleaved Mamba-2 + NEOX-RoPE GQA models (per-head interleaved
+  `(z, x)` `ssm_in`, RMS-normed `B`/`C`/`dt`, per-head QK RMSNorm, bare
+  sandwich norms, disk-fused `ffn_up.weight` SwiGLU FFN, optional tied
+  `output.weight`), verified against `llama.cpp` (`<= 1.01e-5`); non-CPU
+  backends are explicitly refused pending GPU verification.
 - **Granite Hybrid (CPU)** — added CPU reference support for IBM
   `granitehybrid` interleaved Mamba-2 + NORM-RoPE GQA models (RoPE/NoPE
   toggle, optional Granite embedding/residual/attention/logit scales, optional

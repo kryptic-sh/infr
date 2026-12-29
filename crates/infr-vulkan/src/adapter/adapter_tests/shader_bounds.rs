@@ -75,23 +75,17 @@ fn hyper_mix_bound_matches_host() {
     );
 }
 
-/// Same drift guard, one axis over: the `-DMLA_SG` builds size their cross-subgroup scratch as
-/// `128 / MLA_SG_WIDTH` and sum exactly that many slots, while the HOST is what actually pins
-/// the pipeline's `requiredSubgroupSize` (`kernels::MLA_SG_WIDTH`, passed to `kernel_sg` by
-/// `Recorder::mla`). Let the two drift apart and every score comes out summed over the wrong
-/// number of subgroups — a wrong number, not a crash, and every shape check still passes.
+/// Same drift guard, one axis over: the `-DMLA_SG` builds specialize `P_SG` / `P_WARPS` via
+/// `params.glsl` (`P_WG_X = 128`) and size their cross-subgroup scratch as `2 * MLA_SG_KB * P_WARPS`.
 #[test]
 fn mla_sg_width_matches_host() {
     let src = include_str!("../../../shaders/mla.comp");
-    assert_eq!(
-        glsl_define_u32(src, "MLA_SG_WIDTH"),
-        crate::kernels::MLA_SG_WIDTH,
-        "mla.comp's MLA_SG_WIDTH drifted from the width Recorder::mla pins"
-    );
     assert!(
-        src.contains("shared float sgred[2 * MLA_SG_KB * MLA_NSG];")
-            && src.contains("#define MLA_NSG (128 / MLA_SG_WIDTH)"),
-        "mla.comp's sgred[] is no longer sized through MLA_SG_WIDTH"
+        src.contains("#define P_SG_DEFAULT 32")
+            && src.contains("#define P_WARPS_DEFAULT 4")
+            && src.contains("#include \"params.glsl\"")
+            && src.contains("shared float sgred[2 * MLA_SG_KB * P_WARPS];"),
+        "mla.comp's sgred[] is no longer parameterized through params.glsl's P_WARPS"
     );
 }
 
@@ -264,7 +258,9 @@ fn attn_kv_bound_matches_host() {
             "shared float q_sh[ATTN_KV_MAX_HD];",
             "#define ATTN_KV_ACC (ATTN_KV_MAX_HD / 64)",
             "float acc[ATTN_KV_ACC];",
-            "layout(local_size_x = 64,",
+            "#define P_SG_DEFAULT 32",
+            "#define P_WARPS_DEFAULT 2",
+            "#include \"params.glsl\"",
         ],
     );
 }

@@ -1900,3 +1900,568 @@ fn gemv_and_exl3_kernels_match_between_wave32_and_native_wave64() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a Vulkan GPU supporting both 32-lane and 64-lane subgroups"]
+fn attn_deltanet_and_mla_kernels_match_between_wave32_and_native_wave64() {
+    let Some((be32, be64)) = open_pair() else {
+        return;
+    };
+
+    // 1. attn_kv (plain f16, sinks, bias, sinks+bias, comp, dyn, and BDA)
+    {
+        let (q_len, kv_len, nh, nkv, hd, pos_offset) =
+            (3usize, 140usize, 4usize, 2usize, 128usize, 137usize);
+        let q = seeded_f16_u32(3101, q_len * nh * hd, 0.5);
+        let k = seeded_f16_u32(3102, kv_len * nkv * hd, 0.5);
+        let v = seeded_f16_u32(3103, kv_len * nkv * hd, 0.5);
+        let sinks = seeded_f32(3104, nh, 1.0);
+        let bias = seeded_f32(3105, q_len * kv_len, 0.5);
+        let comp_len = 8usize;
+        let comp_ratio = 16u32;
+        let comp = seeded_f16_u32(3106, comp_len * nkv * hd, 0.5);
+        let comp_bias = seeded_f32(3107, q_len * comp_len, 0.5);
+        let params_u32 = [pos_offset as u32, kv_len as u32];
+        let run = |be: &VulkanBackend| {
+            let bq = upload(be, &q);
+            let bk = upload(be, &k);
+            let bv = upload(be, &v);
+            let bsk = upload(be, &sinks);
+            let bbi = upload(be, &bias);
+            let bcp = upload(be, &comp);
+            let bcb = upload(be, &comp_bias);
+            let bp = upload(be, &params_u32);
+            let n_out = q_len * nh * hd;
+            let o_plain = alloc_out(be, n_out * 4);
+            let o_sinks = alloc_out(be, n_out * 4);
+            let o_bias = alloc_out(be, n_out * 4);
+            let o_sb = alloc_out(be, n_out * 4);
+            let o_comp = alloc_out(be, n_out * 4);
+            let o_dyn = alloc_out(be, nh * hd * 4);
+            let rec = be.recorder().unwrap();
+            rec.attn_kv(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                o_plain.as_ref(),
+                q_len,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                pos_offset,
+                0,
+                0.0,
+                false,
+                false,
+                0,
+            );
+            rec.attn_kv_sinks(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                bsk.as_ref(),
+                o_sinks.as_ref(),
+                q_len,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                pos_offset,
+                0,
+                0.0,
+                0,
+            );
+            rec.attn_kv_bias(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                bbi.as_ref(),
+                o_bias.as_ref(),
+                q_len,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                pos_offset,
+                0,
+                0.0,
+                0,
+            );
+            rec.attn_kv_sinks_bias(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                bsk.as_ref(),
+                bbi.as_ref(),
+                o_sb.as_ref(),
+                q_len,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                pos_offset,
+                0,
+                0.0,
+                0,
+            );
+            rec.attn_kv_comp(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                Some(bsk.as_ref()),
+                bcp.as_ref(),
+                Some(bcb.as_ref()),
+                o_comp.as_ref(),
+                q_len,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                pos_offset,
+                0,
+                0.0,
+                0,
+                comp_len as u32,
+                comp_ratio,
+            );
+            rec.attn_kv_dyn(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                bp.as_ref(),
+                o_dyn.as_ref(),
+                1,
+                nh,
+                nkv,
+                hd,
+                0.0,
+                0,
+                false,
+                0,
+            );
+            rec.finish().unwrap();
+            (
+                download::<f32>(be, o_plain.as_ref(), n_out),
+                download::<f32>(be, o_sinks.as_ref(), n_out),
+                download::<f32>(be, o_bias.as_ref(), n_out),
+                download::<f32>(be, o_sb.as_ref(), n_out),
+                download::<f32>(be, o_comp.as_ref(), n_out),
+                download::<f32>(be, o_dyn.as_ref(), nh * hd),
+            )
+        };
+        let (p32, s32, b32, sb32, c32, d32) = run(&be32);
+        let (p64, s64, b64, sb64, c64, d64) = run(&be64);
+        assert_close("attn_kv plain", &p32, &p64, 1e-5);
+        assert_close("attn_kv sinks", &s32, &s64, 1e-5);
+        assert_close("attn_kv bias", &b32, &b64, 1e-5);
+        assert_close("attn_kv sinks_bias", &sb32, &sb64, 1e-5);
+        assert_close("attn_kv comp", &c32, &c64, 1e-5);
+        assert_close("attn_kv dyn", &d32, &d64, 1e-5);
+    }
+
+    // 2. attn_partial_dsplit (width ∈ {1, 8, 32} × wg ∈ {64, 128})
+    {
+        let (kv_len, nh, nkv, hd, chunk) = (195usize, 4usize, 2usize, 128usize, 64usize);
+        let n_chunks = kv_len.div_ceil(chunk);
+        let pos = kv_len - 1;
+        let q = seeded_f16_u32(3201, nh * hd, 0.5);
+        let k = seeded_f16_u32(3202, kv_len * nkv * hd, 0.5);
+        let v = seeded_f16_u32(3203, kv_len * nkv * hd, 0.5);
+        for wg in [64u32, 128] {
+            for width in [1u32, 8, 32] {
+                let run = |be: &VulkanBackend| {
+                    let bq = upload(be, &q);
+                    let bk = be
+                        .alloc(k.len() * 4, BufferUsage::KvCache)
+                        .expect("alloc kc");
+                    be.upload(bk.as_ref(), bytemuck::cast_slice(&k)).unwrap();
+                    let bv = be
+                        .alloc(v.len() * 4, BufferUsage::KvCache)
+                        .expect("alloc vc");
+                    be.upload(bv.as_ref(), bytemuck::cast_slice(&v)).unwrap();
+                    let ka = bk.device_addr().expect("kc device addr");
+                    let va = bv.device_addr().expect("vc device addr");
+                    let bo = alloc_out(be, nh * hd * 4);
+                    let bpm = alloc_out(be, nh * n_chunks * 4);
+                    let bpl = alloc_out(be, nh * n_chunks * 4);
+                    let bpacc = alloc_out(be, nh * n_chunks * hd * 4);
+                    let rec = be.recorder().unwrap();
+                    rec.attn_kv_split_dsplit_at(
+                        bq.as_ref(),
+                        bk.as_ref(),
+                        bv.as_ref(),
+                        ka,
+                        va,
+                        bo.as_ref(),
+                        bpm.as_ref(),
+                        bpl.as_ref(),
+                        bpacc.as_ref(),
+                        pos,
+                        kv_len,
+                        nh,
+                        nkv,
+                        hd,
+                        chunk,
+                        n_chunks,
+                        0.0,
+                        width,
+                        wg,
+                    );
+                    rec.finish().unwrap();
+                    download::<u32>(be, bo.as_ref(), nh * hd)
+                };
+                let o32 = run(&be32);
+                let o64 = run(&be64);
+                assert_eq!(
+                    o32, o64,
+                    "attn_partial_dsplit w={width} wg={wg} bit-identical"
+                );
+            }
+        }
+    }
+
+    // 3. deltanet_q8 and deltanet_strided_q8 (vd=32 partial wave64 and vd=64 full wave64)
+    for vd in [32usize, 64] {
+        let (rows, nv, nk, kd, eps) = (3usize, 4usize, 2usize, 64usize, 1e-5f32);
+        let q = seeded_f32(3301 + vd as u64, rows * nk * kd, 0.5);
+        let k = seeded_f32(3302 + vd as u64, rows * nk * kd, 0.5);
+        let v = seeded_f32(3303 + vd as u64, rows * nv * vd, 0.5);
+        let src_stride = 2 * nk * kd + nv * vd;
+        let mut packed = vec![0.0f32; rows * src_stride];
+        for r in 0..rows {
+            let base = r * src_stride;
+            packed[base..base + nk * kd].copy_from_slice(&q[r * nk * kd..(r + 1) * nk * kd]);
+            packed[base + nk * kd..base + 2 * nk * kd]
+                .copy_from_slice(&k[r * nk * kd..(r + 1) * nk * kd]);
+            packed[base + 2 * nk * kd..base + src_stride]
+                .copy_from_slice(&v[r * nv * vd..(r + 1) * nv * vd]);
+        }
+        let blog = seeded_f32(3304, rows * nv, 0.5);
+        let alpha = seeded_f32(3305, rows * nv, 0.5);
+        let acoef: Vec<f32> = seeded_f32(3306, nv, 0.5)
+            .into_iter()
+            .map(|x| -x.abs() - 0.1)
+            .collect();
+        let dtbias = seeded_f32(3307, nv, 0.25);
+        let state0 = seeded_f32(3308, nv * kd * vd, 0.25);
+        let n_out = rows * nv * vd;
+        let n_blk = n_out / 32;
+        let run = |be: &VulkanBackend| {
+            let bq = upload(be, &q);
+            let bk = upload(be, &k);
+            let bv = upload(be, &v);
+            let bpk = upload(be, &packed);
+            let bbl = upload(be, &blog);
+            let bal = upload(be, &alpha);
+            let bac = upload(be, &acoef);
+            let bdt = upload(be, &dtbias);
+            let bs1 = upload(be, &state0);
+            let bs2 = upload(be, &state0);
+            let bo1 = alloc_out(be, n_out * 4);
+            let bqa1 = alloc_out(be, n_out);
+            let bda1 = alloc_out(be, n_blk * 2);
+            let bsa1 = alloc_out(be, n_blk * 2);
+            let bo2 = alloc_out(be, n_out * 4);
+            let bqa2 = alloc_out(be, n_out);
+            let bda2 = alloc_out(be, n_blk * 2);
+            let bsa2 = alloc_out(be, n_blk * 2);
+            let rec = be.recorder().unwrap();
+            rec.deltanet_q8(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                bbl.as_ref(),
+                bal.as_ref(),
+                bac.as_ref(),
+                bdt.as_ref(),
+                bs1.as_ref(),
+                bo1.as_ref(),
+                bqa1.as_ref(),
+                bda1.as_ref(),
+                bsa1.as_ref(),
+                rows,
+                nv,
+                nk,
+                kd,
+                vd,
+                eps,
+                false,
+            );
+            rec.deltanet_strided_q8(
+                bpk.as_ref(),
+                bpk.as_ref(),
+                bpk.as_ref(),
+                bbl.as_ref(),
+                bal.as_ref(),
+                bac.as_ref(),
+                bdt.as_ref(),
+                bs2.as_ref(),
+                bo2.as_ref(),
+                bqa2.as_ref(),
+                bda2.as_ref(),
+                bsa2.as_ref(),
+                rows,
+                nv,
+                nk,
+                kd,
+                vd,
+                eps,
+                src_stride,
+                true,
+            );
+            rec.finish().unwrap();
+            (
+                download::<f32>(be, bo1.as_ref(), n_out),
+                download::<i8>(be, bqa1.as_ref(), n_out),
+                download::<u16>(be, bda1.as_ref(), n_blk),
+                download::<i16>(be, bsa1.as_ref(), n_blk),
+                download::<f32>(be, bo2.as_ref(), n_out),
+                download::<i8>(be, bqa2.as_ref(), n_out),
+                download::<u16>(be, bda2.as_ref(), n_blk),
+                download::<i16>(be, bsa2.as_ref(), n_blk),
+            )
+        };
+        let (o1_32, q1_32, d1_32, s1_32, o2_32, q2_32, d2_32, s2_32) = run(&be32);
+        let (o1_64, q1_64, d1_64, s1_64, o2_64, q2_64, d2_64, s2_64) = run(&be64);
+        assert_close(&format!("deltanet_q8 vd={vd} out"), &o1_32, &o1_64, 1e-5);
+        assert_eq!(q1_32, q1_64, "deltanet_q8 vd={vd} qa");
+        assert_eq!(d1_32, d1_64, "deltanet_q8 vd={vd} dact");
+        assert_eq!(s1_32, s1_64, "deltanet_q8 vd={vd} sact");
+        assert_close(
+            &format!("deltanet_strided_q8 vd={vd} out"),
+            &o2_32,
+            &o2_64,
+            1e-5,
+        );
+        assert_eq!(q2_32, q2_64, "deltanet_strided_q8 vd={vd} qa");
+        assert_eq!(d2_32, d2_64, "deltanet_strided_q8 vd={vd} dact");
+        assert_eq!(s2_32, s2_64, "deltanet_strided_q8 vd={vd} sact");
+    }
+
+    // 4. deltanet_chunked_q8 and deltanet_chunked_split (deltanet_scan + deltanet_scan_q8)
+    //    with rows=37 (one full 32-row chunk + one odd 5-row partial chunk).
+    {
+        let (rows, nv, nk, kd, vd, eps) = (37usize, 4usize, 2usize, 64usize, 64usize, 1e-5f32);
+        let nchunk = rows.div_ceil(32);
+        let q = seeded_f32(3401, rows * nk * kd, 0.4);
+        let k = seeded_f32(3402, rows * nk * kd, 0.4);
+        let v = seeded_f32(3403, rows * nv * vd, 0.4);
+        let blog = seeded_f32(3404, rows * nv, 0.4);
+        let alpha = seeded_f32(3405, rows * nv, 0.4);
+        let acoef: Vec<f32> = seeded_f32(3406, nv, 0.4)
+            .into_iter()
+            .map(|x| -x.abs() - 0.1)
+            .collect();
+        let dtbias = seeded_f32(3407, nv, 0.2);
+        let state0 = seeded_f32(3408, nv * kd * vd, 0.2);
+        let n_out = rows * nv * vd;
+        let n_blk = n_out / 32;
+        let run = |be: &VulkanBackend| {
+            let bq = upload(be, &q);
+            let bk = upload(be, &k);
+            let bv = upload(be, &v);
+            let bbl = upload(be, &blog);
+            let bal = upload(be, &alpha);
+            let bac = upload(be, &acoef);
+            let bdt = upload(be, &dtbias);
+            let bs_ch = upload(be, &state0);
+            let bs_sp = upload(be, &state0);
+            let bs_sq = upload(be, &state0);
+            let bo_ch = alloc_out(be, n_out * 4);
+            let bqa_ch = alloc_out(be, n_out);
+            let bda_ch = alloc_out(be, n_blk * 2);
+            let bsa_ch = alloc_out(be, n_blk * 2);
+            let bo_sp = alloc_out(be, n_out * 4);
+            let bo_sq = alloc_out(be, n_out * 4);
+            let bqa_sq = alloc_out(be, n_out);
+            let bda_sq = alloc_out(be, n_blk * 2);
+            let bsa_sq = alloc_out(be, n_blk * 2);
+            let bkn = alloc_out(be, rows * nk * kd * 4);
+            let bqn = alloc_out(be, rows * nk * kd * 4);
+            let bdk = alloc_out(be, nchunk * nk * 32 * 32 * 4);
+            let bdq = alloc_out(be, nchunk * nk * 32 * 32 * 4);
+            let bbg = alloc_out(be, nchunk * nv * 32 * 4);
+            let bgg = alloc_out(be, nchunk * nv * 32 * 4);
+            let rec = be.recorder().unwrap();
+            rec.deltanet_chunked_q8(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                bbl.as_ref(),
+                bal.as_ref(),
+                bac.as_ref(),
+                bdt.as_ref(),
+                bs_ch.as_ref(),
+                bo_ch.as_ref(),
+                bqa_ch.as_ref(),
+                bda_ch.as_ref(),
+                bsa_ch.as_ref(),
+                rows,
+                nv,
+                nk,
+                kd,
+                vd,
+                eps,
+                0,
+                false,
+            );
+            rec.deltanet_chunked_split(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                bbl.as_ref(),
+                bal.as_ref(),
+                bac.as_ref(),
+                bdt.as_ref(),
+                bs_sp.as_ref(),
+                bo_sp.as_ref(),
+                bkn.as_ref(),
+                bqn.as_ref(),
+                bdk.as_ref(),
+                bdq.as_ref(),
+                bbg.as_ref(),
+                bgg.as_ref(),
+                rows,
+                nv,
+                nk,
+                kd,
+                vd,
+                eps,
+                0,
+                false,
+            );
+            rec.deltanet_chunked_split_q8(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                bbl.as_ref(),
+                bal.as_ref(),
+                bac.as_ref(),
+                bdt.as_ref(),
+                bs_sq.as_ref(),
+                bo_sq.as_ref(),
+                bqa_sq.as_ref(),
+                bda_sq.as_ref(),
+                bsa_sq.as_ref(),
+                bkn.as_ref(),
+                bqn.as_ref(),
+                bdk.as_ref(),
+                bdq.as_ref(),
+                bbg.as_ref(),
+                bgg.as_ref(),
+                rows,
+                nv,
+                nk,
+                kd,
+                vd,
+                eps,
+                0,
+                false,
+            );
+            rec.finish().unwrap();
+            (
+                download::<f32>(be, bo_ch.as_ref(), n_out),
+                download::<i8>(be, bqa_ch.as_ref(), n_out),
+                download::<u16>(be, bda_ch.as_ref(), n_blk),
+                download::<i16>(be, bsa_ch.as_ref(), n_blk),
+                download::<f32>(be, bo_sp.as_ref(), n_out),
+                download::<f32>(be, bo_sq.as_ref(), n_out),
+                download::<i8>(be, bqa_sq.as_ref(), n_out),
+                download::<u16>(be, bda_sq.as_ref(), n_blk),
+                download::<i16>(be, bsa_sq.as_ref(), n_blk),
+            )
+        };
+        let (oc32, qc32, dc32, sc32, os32, oq32, qq32, dq32, sq32) = run(&be32);
+        let (oc64, qc64, dc64, sc64, os64, oq64, qq64, dq64, sq64) = run(&be64);
+        assert_close("deltanet_chunked_q8 out", &oc32, &oc64, 1e-5);
+        assert_eq!(qc32, qc64, "deltanet_chunked_q8 qa");
+        assert_eq!(dc32, dc64, "deltanet_chunked_q8 dact");
+        assert_eq!(sc32, sc64, "deltanet_chunked_q8 sact");
+        // deltanet_prep uses coopmat on wave32 vs FMA on wave64, so allow f16-operand tolerance.
+        assert_close("deltanet_scan out", &os32, &os64, 2e-3);
+        assert_close("deltanet_scan_q8 out", &oq32, &oq64, 2e-3);
+        let _ = (qq32, qq64, dq32, dq64, sq32, sq64);
+    }
+
+    // 5. mla (-DMLA_SG and -DMLA_SG -DABSORBED)
+    {
+        let (rows, kv_len, n_head, kv_lora_rank, qk_nope_dim, qk_rope_dim, v_head_dim) =
+            (2u32, 35u32, 4u32, 128u32, 32u32, 32u32, 32u32);
+        let q_head_dim = qk_nope_dim + qk_rope_dim;
+        let key_len = kv_lora_rank + qk_rope_dim;
+        let q = seeded_f32(3501, (rows * n_head * q_head_dim) as usize, 0.5);
+        let q_abs = seeded_f32(3502, (rows * n_head * key_len) as usize, 0.5);
+        let k_cache = seeded_f16_u32(3503, (kv_len * key_len) as usize, 0.5);
+        let wk_b = seeded_f32(3504, (n_head * kv_lora_rank * qk_nope_dim) as usize, 0.25);
+        let wv_b = seeded_f32(3505, (n_head * kv_lora_rank * v_head_dim) as usize, 0.25);
+        let sinks = seeded_f32(3506, n_head as usize, 0.5);
+        let scale = 1.0f32 / (q_head_dim as f32).sqrt();
+        let run = |be: &VulkanBackend| {
+            let bq = upload(be, &q);
+            let bqa = upload(be, &q_abs);
+            let bk = upload(be, &k_cache);
+            let bwk = upload(be, &wk_b);
+            let bwv = upload(be, &wv_b);
+            let bsk = upload(be, &sinks);
+            let n_out = (rows * n_head * v_head_dim) as usize;
+            let n_abs = (rows * n_head * kv_lora_rank) as usize;
+            let bo = alloc_out(be, n_out * 4);
+            let boa = alloc_out(be, n_abs * 4);
+            let rec = be.recorder().unwrap();
+            rec.mla(
+                bq.as_ref(),
+                bk.as_ref(),
+                bwk.as_ref(),
+                bwv.as_ref(),
+                bo.as_ref(),
+                rows,
+                kv_len,
+                n_head,
+                q_head_dim,
+                kv_lora_rank,
+                qk_nope_dim,
+                qk_rope_dim,
+                v_head_dim,
+                scale,
+                kv_len - rows,
+                0,
+                0,
+                0.0,
+                None,
+                kv_len,
+                0,
+                None,
+                None,
+                Some(bsk.as_ref()),
+            );
+            rec.mla_absorbed(
+                bqa.as_ref(),
+                bk.as_ref(),
+                boa.as_ref(),
+                rows,
+                kv_len,
+                n_head,
+                kv_lora_rank,
+                qk_rope_dim,
+                scale,
+                kv_len - rows,
+                0,
+                0,
+                kv_len,
+                0,
+                None,
+                Some(bsk.as_ref()),
+            );
+            rec.finish().unwrap();
+            (
+                download::<f32>(be, bo.as_ref(), n_out),
+                download::<f32>(be, boa.as_ref(), n_abs),
+            )
+        };
+        let (o32, a32) = run(&be32);
+        let (o64, a64) = run(&be64);
+        assert_close("mla_sg", &o32, &o64, 1e-5);
+        assert_close("mla_sg_abs", &a32, &a64, 1e-5);
+    }
+}

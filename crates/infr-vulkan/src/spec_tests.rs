@@ -18,16 +18,19 @@ pub mod tests {
 
     /// The shader sources that include `params.glsl` unconditionally (conditional `params.glsl`
     /// builds are listed in `every_params_module_declares_the_constants_the_host_supplies`).
-    const PARAMS_SOURCES: [&str; 49] = [
+    const PARAMS_SOURCES: [&str; 52] = [
         "act_quant.comp",
         "add_rmsnorm.comp",
         "attn_decode.comp",
+        "attn_kv.comp",
         "attn_partial.comp",
+        "attn_partial_dsplit.comp",
         "attn_partial_mrows.comp",
         "attn_res.comp",
         "deltanet_decode.comp",
         "deltanet_gates.comp",
         "deltanet_norm.comp",
+        "deltanet_scan.comp",
         "deltanet_seq.comp",
         "dg_eb_sample.comp",
         "exl3_mmv.comp",
@@ -120,6 +123,9 @@ pub mod tests {
                 "attn_combine.comp"
                     | "conv1d_silu.comp"
                     | "conv1d_silu_par.comp"
+                    | "deltanet.comp"
+                    | "deltanet_chunked.comp"
+                    | "deltanet_strided.comp"
                     | "gelu.comp"
                     | "head_gate.comp"
                     | "mul_sigmoid.comp"
@@ -131,6 +137,8 @@ pub mod tests {
                 args.contains(&"-DQ8")
             } else if src == "hadamard.comp" {
                 args.contains(&"-DQ8") || args.contains(&"-DHAD_SHUFFLE")
+            } else if src == "mla.comp" {
+                args.contains(&"-DMLA_SG")
             } else if src == "qk_norm_rope.comp" {
                 args.contains(&"-DQ8_CACHE")
             } else if src == "rope.comp" {

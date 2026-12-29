@@ -78,6 +78,7 @@ attn_dsplit_w4_wg128
 attn_dsplit_w8
 attn_dsplit_w8_wg128
   4 call unpackHalf2x16
+  1 const P_SG=32
   1 ctor float16_t
   1 type f16vec4
   2 type float16_t
@@ -725,6 +726,8 @@ attn_kv_dyn_sinks
 attn_kv_sinks
 attn_kv_sinks_bias
   6 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 const TILE=1024u
   2 type float16_t
 
@@ -733,6 +736,8 @@ attn_kv_dyn_bda
 attn_kv_dyn_sinks_bda
 attn_kv_sinks_bda
   5 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 const TILE=1024u
   1 ctor float16_t
   3 type float16_t
@@ -742,6 +747,8 @@ attn_kv_comp_bias
 attn_kv_comp_sinks
 attn_kv_comp_sinks_bias
   6 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 const TILE=1024u
   3 type float16_t
 
@@ -749,6 +756,8 @@ attn_kv_dyn_bf16
 attn_kv_dyn_bf16_sinks
 attn_kv_dyn_f32
 attn_kv_dyn_f32_sinks
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 const TILE=1024u
   1 type float16_t
 
@@ -756,6 +765,8 @@ attn_kv_dyn_bf16_bda
 attn_kv_dyn_bf16_sinks_bda
 attn_kv_dyn_f32_bda
 attn_kv_dyn_f32_sinks_bda
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 const TILE=1024u
   1 ctor float16_t
   3 type float16_t
@@ -765,6 +776,8 @@ attn_kv_dyn_q8_sinks
 attn_kv_q8
 attn_kv_q8_sinks
   2 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 const TILE=1024u
   1 type float16_t
 
@@ -773,6 +786,8 @@ attn_kv_dyn_q8_sinks_bda
 attn_kv_q8_bda
 attn_kv_q8_sinks_bda
   2 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 const TILE=1024u
   1 ctor float16_t
   3 type float16_t
@@ -780,12 +795,16 @@ attn_kv_q8_sinks_bda
 attn_kv_kq8
 attn_kv_kq8_sinks
   1 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 const TILE=1024u
   2 type float16_t
 
 attn_kv_kq8_bda
 attn_kv_kq8_sinks_bda
   1 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 const TILE=1024u
   1 ctor float16_t
   3 type float16_t
@@ -793,12 +812,16 @@ attn_kv_kq8_sinks_bda
 attn_kv_vq8
 attn_kv_vq8_sinks
   7 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 const TILE=1024u
   1 type float16_t
 
 attn_kv_vq8_bda
 attn_kv_vq8_sinks_bda
   6 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=2
   1 const TILE=1024u
   1 ctor float16_t
   3 type float16_t
@@ -1236,6 +1259,8 @@ mla_sg_sinks
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=4
   21 qual precise
 
 mla_sg_abs
@@ -1247,6 +1272,8 @@ mla_sg_norope_bias
 mla_sg_norope_bias_sinks
 mla_sg_norope_sinks
   1 call unpackHalf2x16
+  1 const P_SG=32
+  1 const P_WARPS=4
   2 qual precise
 
 mla_sg_ff
@@ -1259,6 +1286,8 @@ mla_sg_ff_sinks
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=4
   21 qual precise
 
 msa_attention

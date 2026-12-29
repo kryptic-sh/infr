@@ -2,8 +2,13 @@
 #ifdef MLA_SG
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
-#endif
 #include "wave64.glsl"
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 4
+#include "params.glsl"
+#else
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+#endif
 // MLA attention (DeepSeek V2/V3 absorbed form). One workgroup per (token, head); 128 lanes
 // cooperate on that head's math. The KV cache holds ONE row per token (key_length =
 // kv_lora_rank + qk_rope_dim wide); V is the first kv_lora_rank columns — aliased from K,
@@ -26,8 +31,7 @@
 //             max / running sum) softmax instead of two full passes, and a `subgroupAdd` per key
 //             plus one cross-subgroup fixup per BATCH of keys, instead of a 128-lane
 //             shared-memory tree per key per pass. The scalar build below is untouched and stays
-// the fallback (`mla.sg_enabled = false`, and any device whose range lacks `MLA_SG_WIDTH`).
-layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+// the fallback (`mla.sg_enabled = false`, and any device without subgroup size control).
 
 layout(push_constant) uniform PC {
     uint rows;
@@ -127,15 +131,9 @@ layout(binding = MLA_B_DST) writeonly buffer DB { float dst[]; };
 shared float sq[MLA_MAX_KEY_LEN];
 shared float sv[MLA_MAX_KV_LORA_RANK];
 #ifdef MLA_SG
-// The pipeline runs at `MLA_SG_WIDTH` with REQUIRE_FULL_SUBGROUPS (`Recorder::mla`'s
-// `kernel_sg(.., MLA_SG_WIDTH)`: the required size, or the device's only width), so a 128-lane
-// workgroup is exactly `MLA_NSG` FULL subgroups — not a hope, a pipeline-creation guarantee. A
-// device whose range lacks the width takes the scalar build (`mla_sg_tier`).
-// The `mla_sg_width_matches_host` test reads this define back out of this file and compares it to
-// the width the host pins, the same way `mla_shader_bounds_match_host` does for the two
-// capacities above.
-#define MLA_SG_WIDTH 32
-#define MLA_NSG (128 / MLA_SG_WIDTH)
+// The pipeline specializes `P_SG` and `P_WARPS` via `params.glsl` (`P_WG_X = P_SG * P_WARPS =
+// 128`, with REQUIRE_FULL_SUBGROUPS), so a 128-lane workgroup is exactly `P_WARPS` FULL subgroups.
+// The `mla_sg_width_matches_host` test verifies that `sgred[]` is sized through `P_WARPS`.
 // How many stride-128 pairs (256 columns) of one key row a single lane can own — the score
 // loop's unroll width. A HARD bound, not a tuning number: the same bound `MLA_MAX_KEY_LEN`
 // already states, divided by the workgroup's 256-column stride. glslc fails the build rather
@@ -159,7 +157,7 @@ shared float sv[MLA_MAX_KV_LORA_RANK];
 // Cross-subgroup scratch: one slot per (batch key, subgroup), PING-PONGED on the batch parity.
 // Batch `i` writes half `i & 1`, so the single barrier inside batch `i+1` is what orders batch
 // `i`'s read against batch `i+2`'s write to that same half. One barrier per batch, not two.
-shared float sgred[2 * MLA_SG_KB * MLA_NSG];
+shared float sgred[2 * MLA_SG_KB * P_WARPS];
 // `l` and `sv` are running sums over every key: the running sum rescaled, plus a batch summed on
 // its own first. That keeps the rounding error of a long sum small only if the driver adds in that
 // order, and AMD's Windows driver 26.12.1 on an RX 9060 XT added a batch into `l` key by key.
@@ -324,7 +322,7 @@ void main() {
         // the sum. Both loop bounds are compile-time constants, so this unrolls and the whole
         // batch's fetches are independent — `MLA_SG_KB` key rows in flight against memory latency
         // instead of one.
-        uint half_ = (batch & 1u) * (MLA_SG_KB * MLA_NSG);
+        uint half_ = (batch & 1u) * (MLA_SG_KB * P_WARPS);
         for (uint b = 0u; b < MLA_SG_KB; b++) {
             float part = 0.0;
             uint jr = (lo + min(jj + b, n_keys - 1u)) % cap;
@@ -344,7 +342,7 @@ void main() {
             // `subgroupAdd` carries.
             float ssum = subgroupAdd(part);
             if (subgroupElect()) {
-                sgred[half_ + b * MLA_NSG + gl_SubgroupID] = ssum;
+                sgred[half_ + b * P_WARPS + gl_SubgroupID] = ssum;
             }
         }
         barrier();
@@ -357,7 +355,7 @@ void main() {
         float m_new = m;
         for (uint b = 0u; b < MLA_SG_KB; b++) {
             float dot = 0.0;
-            for (uint s = 0u; s < MLA_NSG; s++) { dot += sgred[half_ + b * MLA_NSG + s]; }
+            for (uint s = 0u; s < P_WARPS; s++) { dot += sgred[half_ + b * P_WARPS + s]; }
             sc[b] = ADD_KEY_BIAS(dot * pc.scale, tok, lo + min(jj + b, n_keys - 1u));
             if (jj + b < n_keys) {
                 m_new = max(m_new, sc[b]);

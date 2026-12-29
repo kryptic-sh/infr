@@ -120,13 +120,12 @@ impl<'a> Recorder<'a> {
         bufs.push(Self::vkb(dst));
         let sg = crate::kernels::mla_sg_tier(self.be.tuning(), self.be.caps());
         let (name, spv) = crate::kernels::mla_kernel(sg, rope, key_bias.is_some(), sinks.is_some());
-        // The `-DMLA_SG` builds read `gl_SubgroupID` and index a `MLA_NSG`-wide shared array, both
-        // sized from the pinned width — so they go through `kernel_sg`, which pins
-        // the width AND sets `REQUIRE_FULL_SUBGROUPS`. The scalar builds need neither and
-        // keep the unpinned pipeline they have always had.
+        // The `-DMLA_SG` builds specialize `P_SG` / `P_WARPS` via `params.glsl` (`P_WG_X = 128`
+        // with `REQUIRE_FULL_SUBGROUPS`). The scalar builds need neither and keep the unpinned
+        // pipeline they have always had.
         let k = if sg {
             self.be
-                .kernel_sg(name, spv, bufs.len(), 60, crate::kernels::MLA_SG_WIDTH)
+                .kernel_params(name, spv, bufs.len(), 60, self.wg128_native_params())
         } else {
             self.be.kernel(name, spv, bufs.len(), 60)
         };
@@ -391,7 +390,7 @@ impl<'a> Recorder<'a> {
             crate::kernels::mla_absorbed_kernel(sg, key_bias.is_some(), sinks.is_some());
         let k = if sg {
             self.be
-                .kernel_sg(name, spv, bufs.len(), 60, crate::kernels::MLA_SG_WIDTH)
+                .kernel_params(name, spv, bufs.len(), 60, self.wg128_native_params())
         } else {
             self.be.kernel(name, spv, bufs.len(), 60)
         };

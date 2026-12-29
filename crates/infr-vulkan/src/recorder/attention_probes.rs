@@ -210,7 +210,9 @@ impl<'a> Recorder<'a> {
         };
         // Same 60-byte `-DKV_BDA` push block attn_partial uses, packed identically (the shader
         // reuses that layout verbatim); `window`/`cap`/`rows` stay 0 — the probe's specialization.
-        let k1 = self.be.kernel_sg(p1name, p1spv, 6, 60, 32);
+        let sg = self.native_sg().max(width);
+        let params = crate::spec::KernelParams::multi(sg, (wg / sg).max(1));
+        let k1 = self.be.kernel_params(p1name, p1spv, 6, 60, params);
         let mut p1 = [0u8; 60];
         p1[0..4].copy_from_slice(&(kv_len as u32).to_ne_bytes());
         p1[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());

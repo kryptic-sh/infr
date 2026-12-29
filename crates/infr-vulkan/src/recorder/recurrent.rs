@@ -300,14 +300,16 @@ impl<'a> Recorder<'a> {
         if strided {
             push[28..32].copy_from_slice(&(src_stride as u32).to_ne_bytes());
         }
-        // One workgroup per (value head, block of 32 state columns); local_size_x=32.
-        let n_blk = vd.div_ceil(32);
         if let Some((qa, dact, sact)) = q8 {
             debug_assert!(
                 vd.is_multiple_of(32),
                 "{name}: fused Q8 requires vd % 32 == 0, got vd={vd}"
             );
-            let kern = self.be.kernel_sg(name, spv, 12, push_len as u32, 32);
+            let params = self.sg32_params();
+            let n_blk = vd.div_ceil(params.sg as usize);
+            let kern = self
+                .be
+                .kernel_params(name, spv, 12, push_len as u32, params);
             self.neutral();
             self.dispatch(
                 kern,
@@ -330,6 +332,8 @@ impl<'a> Recorder<'a> {
                 (nv * n_blk) as u32,
             );
         } else {
+            // One workgroup per (value head, block of 32 state columns); local_size_x=32.
+            let n_blk = vd.div_ceil(32);
             let kern = self.be.kernel(name, spv, 9, push_len as u32);
             self.neutral();
             self.dispatch(
@@ -858,7 +862,9 @@ impl<'a> Recorder<'a> {
                 vd.is_multiple_of(32),
                 "{name}: fused Q8 requires vd % 32 == 0, got vd={vd}"
             );
-            let kern = self.be.kernel_sg(name, spv, 12, push_len as u32, 32);
+            let kern =
+                self.be
+                    .kernel_params(name, spv, 12, push_len as u32, self.wg256_q8_params());
             self.neutral();
             self.dispatch(
                 kern,
@@ -1213,9 +1219,13 @@ impl<'a> Recorder<'a> {
                 vd.is_multiple_of(32),
                 "{scan_name}: fused Q8 requires vd % 32 == 0, got vd={vd}"
             );
-            let ks = self
-                .be
-                .kernel_sg(scan_name, scan_spv, 12, scan_push as u32, 32);
+            let ks = self.be.kernel_params(
+                scan_name,
+                scan_spv,
+                12,
+                scan_push as u32,
+                self.wg256_q8_params(),
+            );
             let n_blk = vd / 32; // COLS=32 when Q8
             self.neutral();
             self.dispatch(
@@ -1239,9 +1249,13 @@ impl<'a> Recorder<'a> {
                 (nv * n_blk) as u32,
             );
         } else {
-            let ks = self
-                .be
-                .kernel_sg(scan_name, scan_spv, 9, scan_push as u32, 32);
+            let ks = self.be.kernel_params(
+                scan_name,
+                scan_spv,
+                9,
+                scan_push as u32,
+                self.wg256_params(),
+            );
             let n_blk = vd.div_ceil(8); // COLS=8, keep in sync with deltanet_scan.comp
             self.neutral();
             self.dispatch(

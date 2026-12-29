@@ -520,10 +520,17 @@ impl<'a> Recorder<'a> {
     }
 
     /// Parameters of a 64-invocation multi-subgroup `params.glsl` kernel at `self.native_sg()`
-    /// (`mamba2.comp`, `msa_attention.comp`).
+    /// (`attn_kv.comp`, `mamba2.comp`, `msa_attention.comp`).
     fn wg64_native_params(&self) -> crate::spec::KernelParams {
         let sg = self.native_sg();
         crate::spec::KernelParams::multi(sg, self.capped_warps(sg, 64))
+    }
+
+    /// Parameters of a 128-invocation multi-subgroup `params.glsl` kernel at `self.native_sg()`
+    /// (`mla.comp -DMLA_SG`).
+    fn wg128_native_params(&self) -> crate::spec::KernelParams {
+        let sg = self.native_sg();
+        crate::spec::KernelParams::multi(sg, self.capped_warps(sg, 128))
     }
 
     /// Parameters of a 64-invocation multi-subgroup Q8-block `params.glsl` kernel (32-element Q8

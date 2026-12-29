@@ -772,17 +772,15 @@ pub const MLA_SG_WIDTH: u32 = 32;
 
 /// Whether `Recorder::mla` takes the subgroup single-pass tier. Two conditions, both explicit:
 ///
-/// * `caps`' subgroup range must hold `MLA_SG_WIDTH` — the tier's cross-subgroup fixup sums
-///   exactly `128 / MLA_SG_WIDTH` slots, so a workgroup split into any other number of subgroups
-///   would read uninitialized shared memory. A wave64 device, whose range is `[64, 64]`, takes
-///   the scalar builds.
+/// * `caps` reports subgroup size control (`subgroup_min > 0 && subgroup_max >= 4`) — the tier
+///   specializes `P_SG` / `P_WARPS` via `params.glsl` over a 128-lane workgroup (`P_WG_X = 128`).
 /// * The tuning parameter `mla.sg_enabled` = false forces the scalar two-pass builds.
 ///
 /// False on any count degrades to the plain `mla*` builds, which need no subgroup capability
 /// at all. NOT a bit-identical A/B: the tier's online softmax sums the same terms in a different
 /// order.
 pub fn mla_sg_tier(t: &crate::tuning::Tuning, caps: &infr_core::backend::Capabilities) -> bool {
-    t.mla_sg_enabled && caps.subgroup_min <= MLA_SG_WIDTH && MLA_SG_WIDTH <= caps.subgroup_max
+    t.mla_sg_enabled && caps.subgroup_min > 0 && caps.subgroup_max >= 4
 }
 
 /// RoPE mode for [`mla_kernel`]: plain RoPE, YaRN frequency divisors (`-DFREQ_FACTORS`), or

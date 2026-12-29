@@ -334,23 +334,22 @@ fn mla_sg_tier_degrades_without_the_pinnable_width() {
     let t = crate::tuning::tests::fixture_tuning("unknown");
     assert!(t.mla_sg_enabled, "mla.sg_enabled defaults on");
 
-    caps.subgroup_min = 32;
-    caps.subgroup_max = 64;
-    assert!(
-        crate::kernels::mla_sg_tier(&t, &caps),
-        "a device that can pin 32 must take the subgroup tier"
-    );
-
-    // Subgroup-size control absent (`(0, 0)`), and a range that simply excludes the width.
-    for (lo, hi) in [(0, 0), (64, 64), (8, 16)] {
+    for (lo, hi) in [(32, 64), (64, 64), (8, 16)] {
         caps.subgroup_min = lo;
         caps.subgroup_max = hi;
         assert!(
-            !crate::kernels::mla_sg_tier(&t, &caps),
-            "subgroup range [{lo}, {hi}] excludes {} — must degrade to the scalar builds",
-            crate::kernels::MLA_SG_WIDTH
+            crate::kernels::mla_sg_tier(&t, &caps),
+            "subgroup range [{lo}, {hi}] must take the parameterized subgroup tier"
         );
     }
+
+    // Subgroup-size control absent (`(0, 0)`) degrades to the scalar builds.
+    caps.subgroup_min = 0;
+    caps.subgroup_max = 0;
+    assert!(
+        !crate::kernels::mla_sg_tier(&t, &caps),
+        "subgroup range [0, 0] must degrade to the scalar builds"
+    );
 
     // And the tuning parameter overrides a capable device.
     caps.subgroup_min = 32;

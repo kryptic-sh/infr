@@ -202,7 +202,9 @@ mod tests {
         // (verified below), which stays inside each 32-lane half on both wave32 and wave64;
         // `exl3_mmv*` derives strip/lane from `gl_LocalInvocationID.x` and only calls
         // `subgroupClusteredAdd(..., 4u)`, which stays inside 4-lane clusters for any subgroup
-        // width >= 4.
+        // width >= 4; `attn_dsplit_*` derives virtual 32-lane group/lane from
+        // `gl_LocalInvocationIndex` and only calls `subgroupClusteredAdd(..., DSW)` with
+        // `DSW <= 32`, which stays inside `DSW`-lane clusters for any subgroup width >= `DSW`.
         const WIDTH_AGNOSTIC: &[&str] = &[
             "moe_topk",
             "spec_probe",
@@ -212,6 +214,7 @@ mod tests {
             "hadamard_s512",
             "hadamard_s1024",
             "exl3_mmv",
+            "attn_dsplit_",
         ];
 
         let (mut covered, mut agnostic, mut coopmat) = (0, 0, 0);
@@ -580,8 +583,8 @@ mod tests {
             (
                 "mla.comp",
                 "attention_mla.rs::mla routes only the scalar builds (sg == false, no \
-                 OpGroupNonUniformFAdd) to be.kernel; all sg == true builds pin MLA_SG_WIDTH via \
-                 be.kernel_sg",
+                 OpGroupNonUniformFAdd) to be.kernel; all sg == true builds pin via \
+                 be.kernel_params",
             ),
             (
                 "native_gemv_rm_v2.comp",

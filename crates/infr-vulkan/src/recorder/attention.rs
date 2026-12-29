@@ -66,12 +66,12 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         assert_shared_limit("attn_kv_bidir", "hd", hd, ATTN_KV_MAX_HD);
-        let kern = self.be.kernel_sg(
+        let kern = self.be.kernel_params(
             "attn_kv_bidir",
             crate::kernels::attn_kv_bidir_spv(),
             4,
             40,
-            32,
+            self.wg64_native_params(),
         );
         let mut push = [0u8; 40];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
@@ -161,7 +161,9 @@ impl<'a> Recorder<'a> {
         };
         let n_bufs = if sinks.is_some() { 5 } else { 4 };
         let plen: usize = if bda { 52 } else { 36 };
-        let kern = self.be.kernel_sg(name, spv, n_bufs, plen as u32, 32);
+        let kern = self
+            .be
+            .kernel_params(name, spv, n_bufs, plen as u32, self.wg64_native_params());
         let mut push = [0u8; 52];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
@@ -234,12 +236,12 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         assert_shared_limit("attn_kv_sinks", "hd", hd, ATTN_KV_MAX_HD);
-        let kern = self.be.kernel_sg(
+        let kern = self.be.kernel_params(
             "attn_kv_sinks",
             crate::kernels::attn_kv_sinks_spv(),
             5,
             36,
-            32,
+            self.wg64_native_params(),
         );
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
@@ -295,12 +297,12 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         assert_shared_limit("attn_kv_bias", "hd", hd, ATTN_KV_MAX_HD);
-        let kern = self.be.kernel_sg(
+        let kern = self.be.kernel_params(
             "attn_kv_bias",
             crate::kernels::attn_kv_bias_spv(),
             5,
             36,
-            32,
+            self.wg64_native_params(),
         );
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
@@ -355,12 +357,12 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         assert_shared_limit("attn_kv_sinks_bias", "hd", hd, ATTN_KV_MAX_HD);
-        let kern = self.be.kernel_sg(
+        let kern = self.be.kernel_params(
             "attn_kv_sinks_bias",
             crate::kernels::attn_kv_sinks_bias_spv(),
             6,
             36,
-            32,
+            self.wg64_native_params(),
         );
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
@@ -441,7 +443,9 @@ impl<'a> Recorder<'a> {
         bufs.extend(comp_bias.map(Self::vkb));
         // `o` LAST: the trailing binding is the hazard-tracked write.
         bufs.push(Self::vkb(o));
-        let kern = self.be.kernel_sg(name, spv, bufs.len(), 44, 32);
+        let kern = self
+            .be
+            .kernel_params(name, spv, bufs.len(), 44, self.wg64_native_params());
         let mut push = [0u8; 44];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
@@ -505,7 +509,9 @@ impl<'a> Recorder<'a> {
         // n_buf stays 4 (q, K, V, o): slots 1/2 keep the KV binds the -DKV_BDA shader ignores — see
         // the doc above (hazard-tracking only), mirroring the weight side's native_gemv_f16_anyk
         // filler bind.
-        let kern = self.be.kernel_sg(name, spv, 4, 52, 32);
+        let kern = self
+            .be
+            .kernel_params(name, spv, 4, 52, self.wg64_native_params());
         let mut push = [0u8; 52];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
@@ -650,7 +656,9 @@ impl<'a> Recorder<'a> {
         };
         let n_bufs = if sinks.is_some() { 6 } else { 5 };
         let plen: usize = if bda { 52 } else { 36 };
-        let kern = self.be.kernel_sg(name, spv, n_bufs, plen as u32, 32);
+        let kern = self
+            .be
+            .kernel_params(name, spv, n_bufs, plen as u32, self.wg64_native_params());
         let mut push = [0u8; 52];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
         // [4..8] kv_len: unused (from params)
@@ -737,7 +745,9 @@ impl<'a> Recorder<'a> {
         } else {
             ("attn_kv_dyn_bda", crate::kernels::attn_kv_dyn_bda_spv())
         };
-        let kern = self.be.kernel_sg(name, spv, 5, 52, 32);
+        let kern = self
+            .be
+            .kernel_params(name, spv, 5, 52, self.wg64_native_params());
         let mut push = [0u8; 52];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
         // [4..8] kv_len: unused (from params)

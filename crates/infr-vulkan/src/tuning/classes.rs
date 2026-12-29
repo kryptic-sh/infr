@@ -9,6 +9,10 @@ pub enum ShaderClass {
     /// Already parameterized by a define or a specialization constant, or width-agnostic.
     C1,
     /// Subgroup width only in local size, strides or per-subgroup arrays.
+    #[expect(
+        dead_code,
+        reason = "all C2 shaders have been promoted to C1; retained for inventory match"
+    )]
     C2,
     /// Shape baked into a layout shared with the host or with other kernels.
     C3,
@@ -20,7 +24,7 @@ pub enum ShaderClass {
     C5b,
 }
 
-use ShaderClass::{C1, C2, C3, C4, C5a, C5b};
+use ShaderClass::{C1, C3, C4, C5a, C5b};
 
 /// `(source file stem, class)`, sorted by name.
 pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
@@ -45,7 +49,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("attn_flash_sg", C4),
     ("attn_flash_warp", C4),
     ("attn_ktile", C1),
-    ("attn_kv", C2),
+    ("attn_kv", C1),
     ("attn_live", C3),
     ("attn_nc_fa", C5b),
     ("attn_partial", C1),
@@ -67,16 +71,16 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("conv1d_silu_par", C1),
     ("coopmat_i8_layout", C4),
     ("copy_strided", C5a),
-    ("deltanet", C3),
-    ("deltanet_chunked", C3),
+    ("deltanet", C1),
+    ("deltanet_chunked", C1),
     ("deltanet_decode", C1),
     ("deltanet_gates", C1),
     ("deltanet_gates_seq", C5a),
     ("deltanet_norm", C1),
     ("deltanet_prep", C4),
-    ("deltanet_scan", C3),
+    ("deltanet_scan", C1),
     ("deltanet_seq", C1),
-    ("deltanet_strided", C3),
+    ("deltanet_strided", C1),
     ("dequant_kv_f16", C5a),
     ("dequant_q8_f16", C5a),
     ("dequant_turbo_f16", C5a),
@@ -112,7 +116,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("lightning_indexer", C1),
     ("mamba2", C1),
     ("match_magnitude", C1),
-    ("mla", C3),
+    ("mla", C1),
     ("mla_kv_norm_rope_write", C1),
     ("mla_q_rope", C1),
     ("moe_accumulate", C5a),

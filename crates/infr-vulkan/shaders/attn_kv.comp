@@ -10,7 +10,9 @@
 #endif
 #include "alibi.glsl"
 #endif
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 2
+#include "params.glsl"
 
 layout(push_constant) uniform PC {
     uint q_len; uint kv_len; uint nh; uint nkv; uint hd; uint pos_offset; uint window; float scale; uint cap;
@@ -194,8 +196,8 @@ const uint TILE = 1024u;
 #define ATTN_KV_ACC (ATTN_KV_MAX_HD / 64)
 shared float q_sh[ATTN_KV_MAX_HD];
 shared float sc[1024];
-shared float red_max[2];
-shared float red_sum[2];
+shared float red_max[P_WARPS];
+shared float red_sum[P_WARPS];
 
 void main() {
     uint t = gl_LocalInvocationID.x;
@@ -253,7 +255,7 @@ void main() {
     float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(hd));
 
     uint qbase = (ti * pc.nh + h) * hd;
-    for (uint d = t; d < hd; d += 64u) { q_sh[d] = float(q[qbase + d]); }
+    for (uint d = t; d < hd; d += P_WG_X) { q_sh[d] = float(q[qbase + d]); }
     barrier();
 
     float m = -3.0e38;
@@ -268,7 +270,7 @@ void main() {
     for (uint ts = (lo / TILE) * TILE; ts < kvlen; ts += TILE) {
         uint te = min(ts + TILE, kvlen);
         float lmax = -3.0e38;
-        for (uint j = ts + t; j < te; j += 64u) {
+        for (uint j = ts + t; j < te; j += P_WG_X) {
             float s;
             if (j < lo) {
                 s = -3.0e38; // outside the sliding window → masked (exp → 0)
@@ -319,26 +321,37 @@ void main() {
             lmax = max(lmax, s);
         }
         float sg_max = subgroupMax(lmax);
-        if (gl_SubgroupInvocationID == 0u) { red_max[gl_SubgroupID] = sg_max; }
-        barrier();
-        float mnew = max(m, max(red_max[0], red_max[1]));
+        float mnew;
+        if (P_WARPS == 1u) {
+            mnew = max(m, sg_max);
+        } else {
+            if (gl_SubgroupInvocationID == 0u) { red_max[gl_SubgroupID] = sg_max; }
+            barrier();
+            float rmax = red_max[0];
+            for (uint w = 1u; w < P_WARPS; w++) { rmax = max(rmax, red_max[w]); }
+            mnew = max(m, rmax);
+        }
 
         float lsum = 0.0;
-        for (uint j = ts + t; j < te; j += 64u) {
+        for (uint j = ts + t; j < te; j += P_WG_X) {
             float p = exp(sc[j - ts] - mnew);
             sc[j - ts] = p;
             lsum += p;
         }
         float sg_sum = subgroupAdd(lsum);
-        if (gl_SubgroupInvocationID == 0u) { red_sum[gl_SubgroupID] = sg_sum; }
-        barrier();
-        float tsum = red_sum[0] + red_sum[1];
+        if (P_WARPS > 1u && gl_SubgroupInvocationID == 0u) { red_sum[gl_SubgroupID] = sg_sum; }
+        barrier(); // publish red_sum (when P_WARPS > 1) and sc[j - ts] = p for V accumulation
+        float tsum = sg_sum;
+        if (P_WARPS > 1u) {
+            tsum = red_sum[0];
+            for (uint w = 1u; w < P_WARPS; w++) { tsum += red_sum[w]; }
+        }
 
         float corr = exp(m - mnew);
         l = l * corr + tsum;
         m = mnew;
         for (uint c = 0u; c < uint(ATTN_KV_ACC); c++) {
-            uint d = t + c * 64u;
+            uint d = t + c * P_WG_X;
             if (d < hd) {
                 float a = 0.0;
                 for (uint j = ts; j < te; j++) {
@@ -366,7 +379,7 @@ void main() {
     for (uint ts = 0u; ts < nvis; ts += TILE) {
         uint te = min(ts + TILE, nvis);
         float lmax = -3.0e38;
-        for (uint j = ts + t; j < te; j += 64u) {
+        for (uint j = ts + t; j < te; j += P_WG_X) {
             uint kbase = (j * pc.nkv + kvh) * hd;
             float dotv = 0.0;
             for (uint d = 0u; d < hd; d++) { dotv += q_sh[d] * float(ck[kbase + d]); }
@@ -375,26 +388,37 @@ void main() {
             lmax = max(lmax, s);
         }
         float sg_max = subgroupMax(lmax);
-        if (gl_SubgroupInvocationID == 0u) { red_max[gl_SubgroupID] = sg_max; }
-        barrier();
-        float mnew = max(m, max(red_max[0], red_max[1]));
+        float mnew;
+        if (P_WARPS == 1u) {
+            mnew = max(m, sg_max);
+        } else {
+            if (gl_SubgroupInvocationID == 0u) { red_max[gl_SubgroupID] = sg_max; }
+            barrier();
+            float rmax = red_max[0];
+            for (uint w = 1u; w < P_WARPS; w++) { rmax = max(rmax, red_max[w]); }
+            mnew = max(m, rmax);
+        }
 
         float lsum = 0.0;
-        for (uint j = ts + t; j < te; j += 64u) {
+        for (uint j = ts + t; j < te; j += P_WG_X) {
             float p = exp(sc[j - ts] - mnew);
             sc[j - ts] = p;
             lsum += p;
         }
         float sg_sum = subgroupAdd(lsum);
-        if (gl_SubgroupInvocationID == 0u) { red_sum[gl_SubgroupID] = sg_sum; }
-        barrier();
-        float tsum = red_sum[0] + red_sum[1];
+        if (P_WARPS > 1u && gl_SubgroupInvocationID == 0u) { red_sum[gl_SubgroupID] = sg_sum; }
+        barrier(); // publish red_sum (when P_WARPS > 1) and sc[j - ts] = p for V accumulation
+        float tsum = sg_sum;
+        if (P_WARPS > 1u) {
+            tsum = red_sum[0];
+            for (uint w = 1u; w < P_WARPS; w++) { tsum += red_sum[w]; }
+        }
 
         float corr = exp(m - mnew);
         l = l * corr + tsum;
         m = mnew;
         for (uint c = 0u; c < uint(ATTN_KV_ACC); c++) {
-            uint d = t + c * 64u;
+            uint d = t + c * P_WG_X;
             if (d < hd) {
                 float a = 0.0;
                 for (uint j = ts; j < te; j++) {
@@ -426,7 +450,7 @@ void main() {
     float inv = 1.0 / l;
 #endif
     for (uint c = 0u; c < uint(ATTN_KV_ACC); c++) {
-        uint d = t + c * 64u;
+        uint d = t + c * P_WG_X;
         if (d < hd) { o[obase + d] = acc[c] * inv; }
     }
 }

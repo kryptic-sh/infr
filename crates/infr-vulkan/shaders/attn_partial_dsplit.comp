@@ -51,7 +51,6 @@
 #extension GL_KHR_shader_subgroup_clustered : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
-#include "wave64.glsl"
 
 #ifndef DSW
 #define DSW 32 // reduction width: lanes cooperating on ONE key's 128-dim dot (1,2,4,8,16,32)
@@ -70,7 +69,9 @@
 #define NSG (DWG / 32)    // waves per workgroup (requiredSubgroupSize is 32 — asserted host-side)
 #define SC_MAX 512        // max supported `chunk` (the shipped ATTN_SPLIT.max_chunk)
 
-layout(local_size_x = DWG, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT (DWG / 32)
+#include "params.glsl"
 
 // Push layout is EXACTLY attn_partial.comp's -DKV_BDA block (60 B) so the recorder's existing
 // packing is reused verbatim. window/rows/cap are the specialization's zeros (asserted host-side).
@@ -117,8 +118,8 @@ void main() {
     uint j0 = c * pc.chunk;     // window == 0, no canvas → the chunk grid base is 0
     uint j1 = min(j0 + pc.chunk, qpos1);
 
-    uint sg = gl_SubgroupID;             // 0..NSG-1
-    uint lane = gl_SubgroupInvocationID;  // 0..31
+    uint sg = t >> 5u;                    // 0..NSG-1 (32-lane virtual group)
+    uint lane = t & 31u;                  // 0..31 within the 32-lane group
     uint dl = lane % uint(DSW);           // dim-lane within this key's group
     uint kl = lane / uint(DSW);           // which of the NQ concurrent keys this lane serves
     uint kb = pc.nkv * 32u;               // K/V row stride in vec4 (one key, all kv heads)

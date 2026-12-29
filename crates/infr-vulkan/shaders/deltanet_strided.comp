@@ -20,10 +20,13 @@
 #extension GL_EXT_shader_8bit_storage : require
 #include "wave64.glsl"
 #include "exact_div.glsl"
-#endif
+#define P_SG_DEFAULT 32
+#include "params.glsl"
+#define COL_BLOCK P_SG
+#else
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
-
 #define COL_BLOCK 32u
+#endif
 // Widest head_k_dim the shared-memory state/row buffers hold; the host refuses wider heads
 // (`DN_MAX_KD`, which this file and the host are both built with).
 #extension GL_GOOGLE_include_directive : require
@@ -59,7 +62,7 @@ layout(binding = 11) writeonly buffer SBuf { int16_t sact[]; };
 shared float ss[DN_MAX_KD * COL_BLOCK]; // state block [kd, COL_BLOCK] cached in LDS
 shared float qn[DN_MAX_KD];            // normalized q for the current token
 shared float kn[DN_MAX_KD];            // normalized k
-shared float red[32];
+shared float red[COL_BLOCK];
 
 void main() {
     uint t = gl_LocalInvocationID.x;             // column within the block, and reduction lane
@@ -93,9 +96,9 @@ void main() {
         uint obase = tk * pc.nv * pc.vd + hvbase;
         uint ga = tk * pc.nv + h;
 
-        // ── L2-normalize q,k over kd into shared (all threads cooperate; 32 lanes) ──
+        // ── L2-normalize q,k over kd into shared (all threads cooperate; COL_BLOCK lanes) ──
         float qs = 0.0, ks = 0.0;
-        for (uint i = t; i < pc.kd; i += 32u) {
+        for (uint i = t; i < pc.kd; i += COL_BLOCK) {
             float qv = q[qbase + i];
             float kv = q[kbase + i]; // k reads from q buffer when strided
             qn[i] = qv;
@@ -105,7 +108,7 @@ void main() {
         }
         red[t] = qs;
         barrier();
-        for (uint s = 16u; s > 0u; s >>= 1) {
+        for (uint s = COL_BLOCK >> 1u; s > 0u; s >>= 1) {
             if (t < s) { red[t] += red[t + s]; }
             barrier();
         }
@@ -113,13 +116,13 @@ void main() {
         barrier();
         red[t] = ks;
         barrier();
-        for (uint s = 16u; s > 0u; s >>= 1) {
+        for (uint s = COL_BLOCK >> 1u; s > 0u; s >>= 1) {
             if (t < s) { red[t] += red[t + s]; }
             barrier();
         }
         float knorm = sqrt(red[0] + pc.eps);
         barrier();
-        for (uint i = t; i < pc.kd; i += 32u) {
+        for (uint i = t; i < pc.kd; i += COL_BLOCK) {
             qn[i] = qn[i] / qnorm * pc.qscale;
             kn[i] = kn[i] / knorm;
         }
@@ -149,19 +152,22 @@ void main() {
             outp[obase + d] = o;
         }
 #ifdef Q8
-        // Host guarantees vd % 32 == 0 and Pinned(32), so all 32 lanes are live and form one block.
+        // Host guarantees vd % 32 == 0 and P_SG >= 32, so each 32-lane cluster is either all-live
+        // or all-dead and forms one complete Q8 block.
         {
-            float amax = subgroupMax(abs(o));
+            float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(o), 32u) : subgroupMax(abs(o));
             float sc = exact_div(amax, 127.0);
             float inv = (amax > 0.0) ? exact_div(1.0, sc) : 0.0;
-            int q = clamp(int(roundEven(o * inv)), -127, 127);
-            uint out_idx = obase + d;
-            qa[out_idx] = int8_t(q);
-            int s = subgroupAdd(q);
-            if (gl_SubgroupInvocationID == 0u) {
-                uint flat_blk = out_idx >> 5u;
-                dact[flat_blk] = float16_t(sc);
-                sact[flat_blk] = int16_t(s);
+            int qv = clamp(int(roundEven(o * inv)), -127, 127);
+            int s = (P_SG > 32u) ? subgroupClusteredAdd(qv, 32u) : subgroupAdd(qv);
+            if (live) {
+                uint out_idx = obase + d;
+                qa[out_idx] = int8_t(qv);
+                if ((t & 31u) == 0u) {
+                    uint flat_blk = out_idx >> 5u;
+                    dact[flat_blk] = float16_t(sc);
+                    sact[flat_blk] = int16_t(s);
+                }
             }
         }
 #endif

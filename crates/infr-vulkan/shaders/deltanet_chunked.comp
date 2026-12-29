@@ -22,8 +22,12 @@
 #extension GL_EXT_shader_8bit_storage : require
 #include "wave64.glsl"
 #include "exact_div.glsl"
-#endif
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
+#else
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+#endif
 
 #define C 32u
 // Widest head_k_dim the shared-memory state/row buffers hold; the host refuses wider heads
@@ -217,36 +221,53 @@ void main() {
         barrier();
 
         // ── O += Wq·Δ ──
-        for (uint p = t; p < c * COLS; p += 256u) {
+#ifdef Q8
+        uint p_end = ((c * COLS + P_WG_X - 1u) / P_WG_X) * P_WG_X;
+        for (uint p = t; p < p_end; p += P_WG_X) {
+            bool in_chunk = p < c * COLS;
             uint i = p / COLS;
             uint d2 = p % COLS;
             uint d = d0 + d2;
             float v_out = 0.0;
             uint out_idx = (base + i) * pc.nv * pc.vd + h * pc.vd + d;
-            if (d < pc.vd) {
+            if (in_chunk && d < pc.vd) {
                 float acc = 0.0;
                 for (uint j = 0u; j <= i; j++) { acc += aa[i * C + j] * dl[j * COLS + d2]; }
                 v_out = outp[out_idx] + acc;
                 outp[out_idx] = v_out;
             }
-#ifdef Q8
-            // COLS == 32 and host guarantees vd % 32 == 0, so each 32-lane subgroup owns one
+            // COLS == 32 and host guarantees vd % 32 == 0, so each 32-lane cluster owns one
             // complete row's Q8 block uniformly.
             {
-                float amax = subgroupMax(abs(v_out));
+                float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(v_out), 32u)
+                                          : subgroupMax(abs(v_out));
                 float sc = exact_div(amax, 127.0);
                 float inv = (amax > 0.0) ? exact_div(1.0, sc) : 0.0;
                 int qv = clamp(int(roundEven(v_out * inv)), -127, 127);
-                qa[out_idx] = int8_t(qv);
-                int ssum = subgroupAdd(qv);
-                if (gl_SubgroupInvocationID == 0u) {
-                    uint flat_blk = out_idx >> 5u;
-                    dact[flat_blk] = float16_t(sc);
-                    sact[flat_blk] = int16_t(ssum);
+                int ssum = (P_SG > 32u) ? subgroupClusteredAdd(qv, 32u) : subgroupAdd(qv);
+                if (in_chunk) {
+                    qa[out_idx] = int8_t(qv);
+                    if ((t & 31u) == 0u) {
+                        uint flat_blk = out_idx >> 5u;
+                        dact[flat_blk] = float16_t(sc);
+                        sact[flat_blk] = int16_t(ssum);
+                    }
                 }
             }
-#endif
         }
+#else
+        for (uint p = t; p < c * COLS; p += 256u) {
+            uint i = p / COLS;
+            uint d2 = p % COLS;
+            uint d = d0 + d2;
+            uint out_idx = (base + i) * pc.nv * pc.vd + h * pc.vd + d;
+            if (d < pc.vd) {
+                float acc = 0.0;
+                for (uint j = 0u; j <= i; j++) { acc += aa[i * C + j] * dl[j * COLS + d2]; }
+                outp[out_idx] += acc;
+            }
+        }
+#endif
         // ── S ← e^{G_{c−1}} S₀ + Σ_j e^{G_{c−1}−G_j} k̂_j ⊗ Δ_j (this block's columns) ──
         float egl = exp(gg[c - 1u]);
         for (uint p = t; p < kd * COLS; p += 256u) {

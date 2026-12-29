@@ -79,6 +79,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Draft-free prompt-lookup / n-gram speculative decoding (`--spec-ngram`)** —
+  added `PromptLookupDrafter` (zero-VRAM rolling suffix index, longest-match
+  with most-recent tie-break, supporting both greedy and unbiased stochastic
+  rejection sampling) wired into `SpecChat` across CPU, Vulkan, and Metal via
+  `spec.ngram`, `spec.ngram_min`, `spec.ngram_max`, `INFR_SPEC_NGRAM*`, and
+  `--spec-ngram`.
 - **Metal unary activations, `GeluErf`/`SwigluOai`/`Situ`, and F32
   `embed_gather`** — implemented `Op::{Silu, Gelu, GeluErf, ReluSquared,
   Xielu}`, `safe_tanh`, polynomial `infr_erf`, gated/MoE `GeluErf`/`SwigluOai`/

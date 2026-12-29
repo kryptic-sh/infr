@@ -11,6 +11,13 @@
 //! output (a 128-expert top-8 MoE model's CPU/Vulkan routing already diverges legitimately), only
 //! the SAME schedule/acceptance/stop semantics under a fixed seed.
 
+pub mod masked;
+
+pub use masked::{
+    CpuMaskedDiffusionSession, DiffusionAlgorithm, DiffusionSchedule, MaskedDiffusionParams,
+    MaskedDiffusionSession, masked_diffusion_generate,
+};
+
 use crate::seam::DenoiseOutcome;
 use crate::seam::model::{DiffusionGemmaSession, SeamModel};
 use crate::{Config, GenStats};
@@ -145,11 +152,11 @@ impl Rng {
         // above it, so `--seed 2` and `--seed 3` produced the same output.
         Self(rngr::XorShift64::new(seed))
     }
-    fn next_u64(&mut self) -> u64 {
+    pub(crate) fn next_u64(&mut self) -> u64 {
         self.0.next_u64()
     }
     /// Uniform draw in `[0, 1)` (`diffusion.cpp:468`'s `uni01`).
-    fn next_f32_01(&mut self) -> f32 {
+    pub(crate) fn next_f32_01(&mut self) -> f32 {
         self.0.next_f32()
     }
     /// Uniform token id in `[0, vocab)` (`diffusion.cpp:469`'s `vocab_dist`).
@@ -400,7 +407,7 @@ fn check_step_len(what: &str, got: usize, want: usize) -> Result<()> {
 /// Block diffusion denoises a whole canvas and cannot produce a partial one, so `n_predict` can
 /// only ever be honoured on the way out. Sizing the block count by it is not enough: a turn asking
 /// for one token would return (and bill) a whole `canvas_length` block.
-fn budget_take(cut: usize, so_far: usize, n_predict: usize) -> usize {
+pub(crate) fn budget_take(cut: usize, so_far: usize, n_predict: usize) -> usize {
     cut.min(n_predict.saturating_sub(so_far))
 }
 
@@ -412,7 +419,7 @@ fn budget_take(cut: usize, so_far: usize, n_predict: usize) -> usize {
 /// checkpoint that emits no stop token, the onset of the repetition is the ordinary end of its
 /// answer, and the rest of the canvas fills up with it.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn trim_canvas(canvas: &[u32], is_eog: impl Fn(u32) -> bool) -> usize {
+pub(crate) fn trim_canvas(canvas: &[u32], is_eog: impl Fn(u32) -> bool) -> usize {
     let n = canvas.len();
     let mut cut = n;
     for (i, &tok) in canvas.iter().enumerate() {
@@ -618,6 +625,22 @@ pub fn is_diffusion_gemma(path: &std::path::Path) -> infr_gguf::Result<bool> {
     use infr_core::WeightSource;
     Ok(crate::arch::peek_header(path)?.is_some_and(|g| {
         g.metadata().str("general.architecture") == Some(crate::arch::DIFFUSION_GEMMA)
+    }))
+}
+
+/// Cheap architecture peek: `true` when `general.architecture` is a masked text-diffusion model
+/// (`dream`, `llada`, or `llada-moe`).
+///
+/// # Errors
+/// When the file cannot be read or is damaged.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn is_text_diffusion(path: &std::path::Path) -> infr_gguf::Result<bool> {
+    use infr_core::WeightSource;
+    Ok(crate::arch::peek_header(path)?.is_some_and(|g| {
+        matches!(
+            g.metadata().str("general.architecture"),
+            Some(crate::arch::DREAM | crate::arch::LLADA | crate::arch::LLADA_MOE)
+        )
     }))
 }
 

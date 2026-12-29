@@ -416,4 +416,41 @@ impl SeamModel {
         })?;
         Ok(vec_out)
     }
+
+    /// Run one non-causal text diffusion forward over `tokens` on the CPU backend using a
+    /// caller-held [`crate::seam::SeamKv`] so weights and buffers stay warm across diffusion steps.
+    pub(crate) fn text_diffusion_step_logits_cpu(
+        &self,
+        state: &mut Option<crate::seam::SeamKv>,
+        tokens: &[u32],
+        req: Option<&crate::sampling::RequestCtx>,
+    ) -> Result<Vec<f32>> {
+        let want_ctx = tokens.len() + 2;
+        let ctx = crate::seam::one_shot_ctx(&self.cfg, &self.ecfg);
+        if tokens.len() > ctx {
+            return Err(crate::ContextOverflow {
+                prompt: tokens.len(),
+                r#gen: 0,
+                max_ctx: ctx,
+            }
+            .into());
+        }
+        if state.as_ref().is_some_and(|kv| kv.max_ctx() < want_ctx) {
+            *state = None;
+        }
+        self.with_cpu(|res| {
+            crate::seam::text_diffusion_logits_cpu_session(
+                res,
+                &self.gguf,
+                &self.cfg,
+                &self.ecfg,
+                self.embd(),
+                self.per_layer_embd.as_ref(),
+                tokens,
+                req,
+                state,
+                want_ctx,
+            )
+        })
+    }
 }

@@ -126,7 +126,8 @@ pub(super) fn prepare_server(
     // fit divided among the slots. One grammar, one meaning
     // (`infr_core::parse_size`, which is also what the `INFR_CTX` env layer parses).
     let is_dg = infr_llama::diffusion::is_diffusion_gemma(&gguf)?;
-    let is_vulkan = !is_dg && matches!(selected_backend(cfg)?, Backend::Vulkan(_));
+    let is_text_diff = infr_llama::diffusion::is_text_diffusion(&gguf)?;
+    let is_vulkan = !is_dg && !is_text_diff && matches!(selected_backend(cfg)?, Backend::Vulkan(_));
 
     let cfg = &apply_model_sampling_defaults(cfg, specified, &gguf);
 
@@ -345,9 +346,11 @@ pub fn cmd_multi(
         };
         let dev = device.index;
         let (gguf, tok) = resolve(model_ref, cfg)?;
-        if infr_llama::diffusion::is_diffusion_gemma(&gguf)? {
+        if infr_llama::diffusion::is_diffusion_gemma(&gguf)?
+            || infr_llama::diffusion::is_text_diffusion(&gguf)?
+        {
             anyhow::bail!(
-                "`{model_ref}` is a diffusion-gemma model, which `infr multi` does not host \
+                "`{model_ref}` is a diffusion model, which `infr multi` does not host \
                  (no multi-slot engine); serve it on its own with `infr serve`"
             );
         }

@@ -472,6 +472,22 @@ pub const GEMMA_EMBEDDING2: &str = "gemma-embedding2";
 /// with optional biases, optional `attn_output.bias` / `ffn_*.bias` / `rope_freqs.weight`, and
 /// unused optional `output.weight`. Runs on CPU only. `llama.cpp: src/models/llama-embed.cpp`.
 pub const LLAMA_EMBED: &str = "llama-embed";
+/// Dream (`dream`, e.g. Dream-7B): bidirectional non-causal Qwen2-backbone text diffusion
+/// (`causal_attn = false`, NEOX RoPE, no QK-norm, optional QKV biases, SwiGLU dense FFN,
+/// optional `output.weight` falling back to `token_embd.weight`, shifted logits predicting token
+/// `i` from position `i - 1`). Runs on CPU only. `llama.cpp: src/models/dream.cpp`.
+pub const DREAM: &str = "dream";
+/// LLaDA (`llada`, e.g. LLaDA-8B): bidirectional non-causal Llama-backbone text diffusion
+/// (`causal_attn = false`, NORM/interleaved RoPE, no QK-norm, optional QKV biases, SwiGLU dense
+/// FFN, optional `output.weight` falling back to `token_embd.weight`, unshifted logits). Runs on
+/// CPU only. `llama.cpp: src/models/llada.cpp`.
+pub const LLADA: &str = "llada";
+/// LLaDA-MoE (`llada-moe`, e.g. LLaDA-MoE-7B-A1B): bidirectional non-causal MoE text diffusion
+/// (`causal_attn = false`, pre-RoPE per-head QK RMSNorm + NEOX RoPE via `Op::QkNormRope`,
+/// optional QKV biases, required `output.weight`, and softmax-gated routed-only MoE with
+/// `norm_w = false` and optional `expert_weights_scale`). Runs on CPU only.
+/// `llama.cpp: src/models/llada-moe.cpp`.
+pub const LLADA_MOE: &str = "llada-moe";
 /// ModernBERT (`modern-bert`): bidirectional pre-norm LayerNorm encoder (without bias,
 /// `token_embd_norm.weight`, optional layer-0 `attn_norm.weight`, `output_norm.weight`), fused
 /// `attn_qkv.weight`, alternating global / symmetric-SWA NEOX RoPE attention (`pattern = 3,
@@ -510,7 +526,8 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
         | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
         | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | DOTS3NOTE
-        | MINICPM5_MOE | AFMOE | MELLUM | APERTUS | NOMIC_BERT | LLAMA_EMBED => Activation::Silu,
+        | MINICPM5_MOE | AFMOE | MELLUM | APERTUS | NOMIC_BERT | LLAMA_EMBED | DREAM | LLADA
+        | LLADA_MOE => Activation::Silu,
         GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA | NOMIC_BERT_MOE | GEMMA_EMBEDDING
         | GEMMA_EMBEDDING2 | JINA_BERT_V2 | JINA_BERT_V3 => Activation::Gelu,
         MODERN_BERT => Activation::GeluErf,
@@ -587,6 +604,9 @@ pub const TRANSFORMER: &[&str] = &[
     MODERN_BERT,
     JINA_BERT_V2,
     JINA_BERT_V3,
+    DREAM,
+    LLADA,
+    LLADA_MOE,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,
@@ -740,6 +760,9 @@ pub const ALL: &[&str] = &[
     MODERN_BERT,
     JINA_BERT_V2,
     JINA_BERT_V3,
+    DREAM,
+    LLADA,
+    LLADA_MOE,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,

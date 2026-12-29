@@ -134,6 +134,9 @@ fn every_architecture_states_its_ffn_activation() {
         (MODERN_BERT, GeluErf),
         (JINA_BERT_V2, Gelu),
         (JINA_BERT_V3, Gelu),
+        (DREAM, Silu),
+        (LLADA, Silu),
+        (LLADA_MOE, Silu),
         (KIMI_LINEAR, Silu),
         (
             KIMI_K3,

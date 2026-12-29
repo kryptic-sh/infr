@@ -9,6 +9,7 @@ mod deepseek;
 mod deepseek41;
 mod dimensions;
 mod dots3note;
+mod dream_llada;
 mod ernie;
 mod falcon_h1;
 mod gemma;
@@ -450,6 +451,23 @@ pub struct Config {
     /// or non-causal bidirectional when `{arch}.attention.causal = false`). `false` for every
     /// other arch.
     pub llama_embed: bool,
+    /// Dream (`arch::DREAM`): bidirectional non-causal Qwen2-backbone text diffusion with shifted
+    /// logits (`shift_logits = true`). `false` for every other arch.
+    pub dream: bool,
+    /// LLaDA (`arch::LLADA`): bidirectional non-causal Llama-backbone text diffusion with
+    /// unshifted logits (`shift_logits = false`). `false` for every other arch.
+    pub llada: bool,
+    /// LLaDA-MoE (`arch::LLADA_MOE`): bidirectional non-causal MoE text diffusion with pre-RoPE
+    /// QK-norm, NEOX RoPE, and softmax-gated routed experts (`norm_w = false`). `false` for every
+    /// other arch.
+    pub llada_moe: bool,
+    /// Text diffusion shifted-logit prediction (`diffusion.shift_logits`): `true` when position
+    /// `i - 1`'s logits predict token `i` (`dream`), `false` when position `i` predicts token `i`
+    /// (`llada`, `llada-moe`).
+    pub shift_logits: bool,
+    /// Declared or tokenizer-resolved mask token ID (`tokenizer.ggml.mask_token_id` or special
+    /// mask token); `None` when undeclared on non-diffusion or unannotated synthetic models.
+    pub mask_token: Option<u32>,
     /// `gemma-embedding2`: `{arch}.embedding_length_out` (`0` = default `n_embd`).
     pub n_embd_out: usize,
     /// `gemma-embedding`: `{arch}.dense_2_feat_out` (`0` = no `dense_2.weight`).
@@ -926,6 +944,25 @@ impl Config {
             || self.gemma_embedding
             || self.gemma_embedding2
             || self.llama_embed
+    }
+
+    /// Whether this architecture is a non-causal masked text diffusion model (`dream`, `llada`,
+    /// `llada-moe`).
+    pub fn is_text_diffusion(&self) -> bool {
+        self.dream || self.llada || self.llada_moe
+    }
+
+    /// GGUF architecture name for masked text-diffusion models, if active.
+    pub fn text_diffusion_arch(&self) -> Option<&'static str> {
+        if self.dream {
+            Some(crate::arch::DREAM)
+        } else if self.llada {
+            Some(crate::arch::LLADA)
+        } else if self.llada_moe {
+            Some(crate::arch::LLADA_MOE)
+        } else {
+            None
+        }
     }
 
     /// Whether this model carries a host/device-gathered `per_layer_token_embd.weight` table.

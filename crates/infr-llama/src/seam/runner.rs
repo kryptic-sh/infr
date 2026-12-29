@@ -38,6 +38,7 @@ pub use refusals::{refuse_unimplemented_arch, refuse_unimplemented_arch_on};
 use session_init::{InitCtx, init_session, session_stable};
 use setup::{HostFeed, ModelDims, Sampling, host_feed, model_dims, reply_room, settle_sampling};
 use slot_start::{SlotStartCtx, settle_start};
+use text_diffusion::{TextDiffusionCtx, text_diffusion_forward};
 use verify::{VerifyCtx, verify_forward};
 #[cfg(test)]
 use weight_order::permute_neox_rows;
@@ -70,6 +71,7 @@ mod setup;
 mod shortconv;
 mod slot_start;
 mod tail;
+mod text_diffusion;
 mod verify;
 mod weight_order;
 
@@ -453,9 +455,9 @@ pub fn generate_dense_backend_bound(
         ));
     }
     if let Some(tap) = embed.as_ref() {
-        if c.diffusion_gemma {
+        if c.diffusion_gemma || c.is_text_diffusion() {
             return Err(crate::EmbeddingsUnsupported(
-                "embeddings are not supported on diffusion-gemma models".into(),
+                "embeddings are not supported on diffusion models".into(),
             )
             .into());
         }
@@ -728,6 +730,7 @@ pub fn generate_dense_backend_bound(
     if embed
         .as_ref()
         .is_some_and(|e| e.pooling != crate::PoolingType::Last || c.non_causal)
+        || c.is_text_diffusion()
     {
         cached.clear();
         *written_end = 0;
@@ -855,6 +858,30 @@ pub fn generate_dense_backend_bound(
             sc_ping_write,
             sc_temp_inv_buf,
             eb_plan,
+            build: &build,
+        });
+    }
+
+    // ── non-causal text diffusion (`dream`, `llada`, `llada-moe`) ────────────────────────────
+    if c.is_text_diffusion() {
+        let all_rows = verify.is_some();
+        let out_logits = verify.or(logits_out).ok_or_else(|| {
+            anyhow!(
+                "text diffusion models do not use autoregressive decode; run diffusion generation"
+            )
+        })?;
+        return text_diffusion_forward(TextDiffusionCtx {
+            be,
+            c,
+            token_embd,
+            prompt,
+            ne,
+            out_logits,
+            all_rows,
+            h_out,
+            bufs,
+            cached,
+            written_end,
             build: &build,
         });
     }

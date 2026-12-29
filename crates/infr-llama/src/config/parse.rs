@@ -79,7 +79,9 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::NOMIC_BERT_MOE
         | crate::arch::LLAMA_EMBED
         | crate::arch::MODERN_BERT
-        | crate::arch::JINA_BERT_V3 => false,
+        | crate::arch::JINA_BERT_V3
+        | crate::arch::DREAM
+        | crate::arch::LLADA => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
@@ -88,6 +90,7 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::DIFFUSION_GEMMA
         | crate::arch::GEMMA_EMBEDDING
         | crate::arch::GEMMA_EMBEDDING2
+        | crate::arch::LLADA_MOE
         | crate::arch::LFM2
         | crate::arch::LFM2MOE
         | crate::arch::LFM3
@@ -199,6 +202,9 @@ pub(super) struct ArchCtx<'a> {
     pub(super) modern_bert: bool,
     pub(super) jina_bert_v2: bool,
     pub(super) jina_bert_v3: bool,
+    pub(super) dream: bool,
+    pub(super) llada: bool,
+    pub(super) llada_moe: bool,
     pub(super) mistral3: bool,
 }
 
@@ -325,6 +331,9 @@ impl<'a> ArchCtx<'a> {
         let modern_bert = arch == crate::arch::MODERN_BERT;
         let jina_bert_v2 = arch == crate::arch::JINA_BERT_V2;
         let jina_bert_v3 = arch == crate::arch::JINA_BERT_V3;
+        let dream = arch == crate::arch::DREAM;
+        let llada = arch == crate::arch::LLADA;
+        let llada_moe = arch == crate::arch::LLADA_MOE;
         Ok(Self {
             g,
             arch,
@@ -387,6 +396,9 @@ impl<'a> ArchCtx<'a> {
             modern_bert,
             jina_bert_v2,
             jina_bert_v3,
+            dream,
+            llada,
+            llada_moe,
             mistral3,
         })
     }

@@ -51,6 +51,7 @@ pub(crate) mod wshape;
 pub(crate) use job::{EmbedTap, ForwardJob};
 pub use routing::Routing;
 pub(crate) use runner::generate_dense_backend;
+pub use runner::refuse_unimplemented_arch_on;
 pub(crate) use runner::{is_norm_weight, widen_to_f32_bytes};
 pub(crate) use sc::DenoiseReq;
 pub use sc::{DenoiseOutcome, EbReduced};
@@ -549,6 +550,75 @@ pub(crate) fn embed_dense_cpu_session(
     }
     let (_, stats) = out?;
     Ok((vec_out, stats.n_cached))
+}
+
+/// All-positions raw logits on the CPU backend through a caller-held [`SeamKv`] for non-causal
+/// text diffusion (`dream`, `llada`, `llada-moe`): keeps the resident's bound weights and session
+/// buffers warm across diffusion steps. Returns `[tokens.len() * vocab]` floats.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn text_diffusion_logits_cpu_session(
+    res: &mut CpuResident,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    tokens: &[u32],
+    req: Option<&crate::sampling::RequestCtx>,
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+) -> AResult<Vec<f32>> {
+    let mut logits = Vec::new();
+    let out = {
+        let bind = cpu_bind_with(
+            &res.be,
+            res.store.clone(),
+            cfg.moe.as_ref().map(|m| m.n_expert),
+        );
+        runner::generate_dense_backend_bound(
+            &res.be,
+            &bind,
+            g,
+            cfg,
+            ec,
+            token_embd,
+            ple,
+            tokens,
+            0,
+            |_| {},
+            state,
+            want_ctx,
+            ForwardJob {
+                prebound: res.bound.as_ref(),
+                req,
+                verify: Some(&mut logits),
+                ..Default::default()
+            },
+        )
+    };
+    match (&res.bound, &*state) {
+        (None, _) => res.bound = state.as_ref().map(SeamKv::bound),
+        (Some(b), Some(kv)) => debug_assert!(
+            kv.shares(b),
+            "text diffusion bound its own weights beside the resident's"
+        ),
+        (Some(_), None) => {}
+    }
+    res.be.release_pool();
+    if let Some(store) = &res.store {
+        if let Err(e) = store.flush_trace() {
+            tracing::warn!("[host pager] {e}");
+        }
+        if ec.paging.stats {
+            report_host_paging(store);
+        }
+    }
+    out?;
+    Ok(logits)
 }
 
 /// GPU seam runner: the SAME dense forward as [`generate_dense_cpu`], but on the Vulkan backend

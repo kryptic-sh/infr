@@ -63,17 +63,24 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             let vals = crate::dequant_block(info.dtype, &tb).map_err(|e| anyhow::anyhow!("{e}"))?;
             let hd = c.layer_head_dim(l);
+            let rd = c.layer_rope_dim(l);
+            let nkv = c.layer_n_kv(l);
             let qrow = c.layer_n_head(l) * hd;
-            let kvrow = c.layer_n_kv(l) * hd;
-            for (suffix, start, len) in [
-                ("attn_q.bias", 0usize, qrow),
-                ("attn_k.bias", qrow, kvrow),
-                ("attn_v.bias", qrow + kvrow, kvrow),
+            let kvrow = nkv * hd;
+            for (suffix, start, len, heads) in [
+                ("attn_q.bias", 0usize, qrow, Some(c.layer_n_head(l))),
+                ("attn_k.bias", qrow, kvrow, Some(nkv)),
+                ("attn_v.bias", qrow + kvrow, kvrow, None),
             ] {
-                let bytes: Vec<u8> = vals[start..start + len]
+                let mut bytes: Vec<u8> = vals[start..start + len]
                     .iter()
                     .flat_map(|&x| x.to_le_bytes())
                     .collect();
+                if c.permute_qk_neox
+                    && let Some(h) = heads
+                {
+                    bytes = super::permute_neox_rows(&bytes, h, hd, rd, 4)?;
+                }
                 up.upload_owned(&blk(l, suffix), infr_core::tensor::DType::F32, bytes, len)?;
             }
         } else {

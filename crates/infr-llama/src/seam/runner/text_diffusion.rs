@@ -1,0 +1,153 @@
+//! Full-sequence single-pass bidirectional forward for text diffusion models (`dream`, `llada`,
+//! `llada-moe`): embeds all `prompt.len()` tokens together under `AttnMask::Canvas { lo: 0 }`,
+//! runs the layer stack and LM head over all `m` rows (or extracts the last row when called
+//! through `logits_out`), and leaves no cached KV prefix between steps.
+
+use super::build::{BuildArgs, BuildCx, build_graph};
+use super::{SessionBufs, bind_layer_io, upload_step_inputs};
+use crate::seam::TokenEmbd;
+use crate::{Config, GenStats};
+use anyhow::{Result as AResult, anyhow};
+use infr_core::backend::{Backend, Bindings, BufferUsage};
+
+pub(super) struct TextDiffusionCtx<'a> {
+    pub(super) be: &'a dyn Backend,
+    pub(super) c: &'a Config,
+    pub(super) token_embd: TokenEmbd<'a>,
+    pub(super) prompt: &'a [u32],
+    pub(super) ne: usize,
+    pub(super) out_logits: &'a mut Vec<f32>,
+    pub(super) all_rows: bool,
+    pub(super) h_out: Option<&'a mut Vec<f32>>,
+    pub(super) bufs: SessionBufs<'a>,
+    pub(super) cached: &'a mut Vec<u32>,
+    pub(super) written_end: &'a mut usize,
+    pub(super) build: &'a BuildCx<'a>,
+}
+
+/// Run the full sequence in one bidirectional graph pass with the LM head over all `m` rows.
+pub(super) fn text_diffusion_forward(cx: TextDiffusionCtx<'_>) -> AResult<(Vec<u32>, GenStats)> {
+    let TextDiffusionCtx {
+        be,
+        c,
+        token_embd,
+        prompt,
+        ne,
+        out_logits,
+        all_rows,
+        mut h_out,
+        bufs,
+        cached,
+        written_end,
+        build,
+    } = cx;
+    let m = prompt.len();
+    let scale = c.embed_scale();
+    let mut hidden_vals = Vec::with_capacity(m * ne);
+    let token_embd = token_embd.get()?;
+    for &tok in prompt {
+        let base = tok as usize * ne;
+        hidden_vals.extend(token_embd[base..base + ne].iter().map(|&x| x * scale));
+    }
+    let positions: Vec<i32> = (0..m as i32).collect();
+    let hidden_buf = be
+        .alloc(m * ne * 4, BufferUsage::Staging)
+        .map_err(|e| anyhow!("{e}"))?;
+    let pos_buf = be
+        .alloc(m * 4, BufferUsage::Staging)
+        .map_err(|e| anyhow!("{e}"))?;
+    let logits_buf = be
+        .alloc(m * c.vocab * 4, BufferUsage::Readback)
+        .map_err(|e| anyhow!("{e}"))?;
+    let h_rows = if h_out.is_some() {
+        if all_rows { m } else { 1 }
+    } else {
+        0
+    };
+    let h_buf = (h_rows > 0)
+        .then(|| be.alloc(h_rows * ne * 4, BufferUsage::Readback))
+        .transpose()
+        .map_err(|e| anyhow!("{e}"))?;
+
+    be.upload(hidden_buf.as_ref(), bytemuck::cast_slice(&hidden_vals))
+        .map_err(|e| anyhow!("{e}"))?;
+    be.upload(pos_buf.as_ref(), bytemuck::cast_slice(&positions))
+        .map_err(|e| anyhow!("{e}"))?;
+
+    let (tg, th) = build_graph(
+        build,
+        BuildArgs {
+            batch: m,
+            start_pos: 0,
+            logits_rows: m,
+            denoise: false,
+            gpu_sc: None,
+            dyn_sc_scale: false,
+            h_rows,
+            gpu_argmax: false,
+            gpu_sample: false,
+            gpu_penalties: false,
+            copy_logits_to_host: false,
+            use_ids: false,
+            replay_only: false,
+            mtp_verify: false,
+            span: None,
+        },
+    );
+    let plan = be.compile(&tg).map_err(|e| anyhow!("{e}"))?;
+    let step_bufs = upload_step_inputs(be, &th)?;
+    let mut tb = Bindings::new();
+    tb.bind(th.hidden, hidden_buf.as_ref());
+    tb.bind(th.positions, pos_buf.as_ref());
+    bind_layer_io(&mut tb, &th, 0..c.n_layer, &bufs, &step_bufs[..]);
+    tb.bind(
+        th.logits.expect("text diffusion build has logits"),
+        logits_buf.as_ref(),
+    );
+    if let (Some(ho), Some(hb)) = (th.h_out, &h_buf) {
+        tb.bind(ho, hb.as_ref());
+    }
+
+    let t0 = std::time::Instant::now();
+    be.execute(plan.as_ref(), &tb)?;
+    if all_rows {
+        out_logits.resize(m * c.vocab, 0.0);
+        be.download(logits_buf.as_ref(), bytemuck::cast_slice_mut(out_logits))
+            .map_err(|e| anyhow!("{e}"))?;
+    } else {
+        let mut all_logits = vec![0.0f32; m * c.vocab];
+        be.download(
+            logits_buf.as_ref(),
+            bytemuck::cast_slice_mut(&mut all_logits),
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+        let last_off = (m - 1) * c.vocab;
+        out_logits.clear();
+        out_logits.extend_from_slice(&all_logits[last_off..]);
+    }
+    if let (Some(out_h), Some(hb)) = (h_out.take(), &h_buf) {
+        out_h.resize(h_rows * ne, 0.0);
+        be.download(hb.as_ref(), bytemuck::cast_slice_mut(out_h))
+            .map_err(|e| anyhow!("{e}"))?;
+    }
+    let prompt_secs = t0.elapsed().as_secs_f64();
+
+    cached.clear();
+    *written_end = 0;
+
+    Ok((
+        Vec::new(),
+        GenStats {
+            n_prompt: m,
+            prompt_secs,
+            n_gen: 0,
+            decode_secs: 0.0,
+            n_cached: 0,
+            ctx_full: false,
+            natural_stop: false,
+            grammar_stuck: false,
+            n_chained: 0,
+            decode_chain_allowed: None,
+        },
+    ))
+}

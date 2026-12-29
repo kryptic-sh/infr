@@ -14,6 +14,7 @@ use super::super::dimensions::{
 use super::super::dots3note::{
     dots3note_checks, dots3note_indexer_types, dots3note_mla_swa_keys, dots3note_swa_pattern,
 };
+use super::super::dream_llada::dream_llada_checks;
 use super::super::ernie::ernie4_5_moe_tensors;
 use super::super::falcon_h1::falcon_h1_checks;
 use super::super::gemma::gemma3_linear_factor;
@@ -80,9 +81,10 @@ use super::{
     token_embd_vocab,
 };
 use crate::yarn::Yarn;
-use crate::{meta_bool, meta_f64, meta_u64};
+use crate::{md_arr, meta_bool, meta_f64, meta_u32, meta_u64, meta_value_kind};
 use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
+use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -121,6 +123,7 @@ impl Config {
             || arch == crate::arch::FALCON_H1
             || arch == crate::arch::PLAMO2
             || arch == crate::arch::MINICPM5_MOE
+            || arch == crate::arch::DREAM
             || crate::arch::is_bitnet(&arch);
         // bitnet (BitNet b1.58) SubLN: two extra RMSNorms per layer — `attn_sub_norm` on the
         // concatenated-heads attention output BEFORE the o-projection, and `ffn_sub_norm` on the
@@ -186,6 +189,9 @@ impl Config {
             modern_bert,
             jina_bert_v2,
             jina_bert_v3,
+            dream,
+            llada,
+            llada_moe,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -898,7 +904,58 @@ impl Config {
             || jina_bert_v3
             || gemma_embedding
             || gemma_embedding2
-            || (llama_embed && !meta_bool(g, &mk("attention.causal"))?.unwrap_or(true));
+            || (llama_embed && !meta_bool(g, &mk("attention.causal"))?.unwrap_or(true))
+            || dream
+            || llada
+            || llada_moe;
+        let shift_logits = if dream || llada || llada_moe {
+            match g.metadata().get("diffusion.shift_logits") {
+                Some(MetaValue::Bool(b)) => *b,
+                Some(MetaValue::Str(s)) => match s.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    other => bail!(
+                        "diffusion.shift_logits = {other:?} is invalid (expected \"true\" or \"false\")"
+                    ),
+                },
+                Some(other) => bail!(
+                    "diffusion.shift_logits is {}, expected bool or string",
+                    meta_value_kind(other)
+                ),
+                None => dream,
+            }
+        } else {
+            false
+        };
+        let (mask_token_id, mask_token) = if diffusion_gemma {
+            (mask_token_id, Some(mask_token_id))
+        } else if dream || llada || llada_moe {
+            let explicit = meta_u32(g, "tokenizer.ggml.mask_token_id")?;
+            let resolved = match explicit {
+                Some(id) => {
+                    if (id as usize) >= vocab {
+                        bail!(
+                            "tokenizer.ggml.mask_token_id = {id} is out of range for vocab size {vocab}"
+                        );
+                    }
+                    Some(id)
+                }
+                None => md_arr(g.metadata(), "tokenizer.ggml.tokens")?.and_then(|tokens| {
+                    tokens
+                        .iter()
+                        .position(|v| {
+                            matches!(
+                                v.as_str(),
+                                Some("<|mask|>" | "<|mdm_mask|>" | "<mask>" | "[MASK]")
+                            )
+                        })
+                        .and_then(|idx| u32::try_from(idx).ok())
+                }),
+            };
+            (resolved.unwrap_or(0), resolved)
+        } else {
+            (mask_token_id, None)
+        };
         let max_alibi_bias = if jina_bert_v2 { 8.0 } else { 0.0 };
         let n_embd_out = if gemma_embedding2 {
             cx.opt_number("embedding_length_out")?
@@ -1060,6 +1117,11 @@ impl Config {
             gemma_embedding,
             gemma_embedding2,
             llama_embed,
+            dream,
+            llada,
+            llada_moe,
+            shift_logits,
+            mask_token,
             n_embd_out,
             dense_2_feat_out,
             dense_3_feat_in,
@@ -1297,6 +1359,9 @@ impl Config {
         }
         if gemma3n {
             gemma3n_checks(g, &cfg)?;
+        }
+        if dream || llada || llada_moe {
+            dream_llada_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

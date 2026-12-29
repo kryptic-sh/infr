@@ -20,6 +20,7 @@ mod cpu;
 mod diffusion;
 mod metal;
 mod renderer;
+mod text_diffusion;
 mod vulkan;
 
 pub use cpu::CpuDenseChat;
@@ -27,6 +28,7 @@ pub use diffusion::DiffusionGemmaChat;
 #[cfg(target_os = "macos")]
 pub use metal::{MetalSeamChat, SpecMetalChat};
 pub use renderer::{OaiRenderer, output_format_of};
+pub use text_diffusion::TextDiffusionChat;
 pub use vulkan::DenseSeamChat;
 
 /// Reads a Vulkan device's memory without borrowing the model that runs on it.

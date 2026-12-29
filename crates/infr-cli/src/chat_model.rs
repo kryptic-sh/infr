@@ -60,30 +60,41 @@ pub fn build_chat_model(
     match backend {
         #[cfg(target_os = "macos")]
         ChatBackend::Metal => {
+            let loaded = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
+            if loaded.config().is_text_diffusion() {
+                infr_llama::seam::refuse_unimplemented_arch_on(loaded.config(), "metal")?;
+            }
             tracing::info!(
                 "[metal backend — dense/MoE forward on Apple GPU via the agnostic compute graph, persistent KV session]"
             );
             metal_chat_model(gguf, tok, cfg)
         }
         ChatBackend::Cpu => {
+            let loaded = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
+            if loaded.config().is_text_diffusion() {
+                tracing::info!(
+                    "[cpu backend — masked text-diffusion forward on CPU via the agnostic compute graph]"
+                );
+                return Ok(Box::new(infr_llama::chat::TextDiffusionChat::new(loaded)));
+            }
             tracing::info!(
                 "[cpu backend — dense/MoE forward on CPU via the agnostic compute graph, no GPU]"
             );
-            Ok(Box::new(infr_llama::chat::CpuDenseChat::new(
-                infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?,
-            )))
+            Ok(Box::new(infr_llama::chat::CpuDenseChat::new(loaded)))
         }
         // The default: dense/MoE on the VULKAN agnostic seam — persistent multi-slot KV sessions
         // (per-turn suffix-only prefill), record-once decode replay, MoE expert auto-fit. qwen35
         // (Qwen3.5) lands here too (same seam, `Config::from_gguf` + `MixerW::DeltaNet`), as does
         // llama4 Scout (its Q2_K bank runs on the paged expert cache).
         ChatBackend::Vulkan => {
+            let loaded = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
+            if loaded.config().is_text_diffusion() {
+                infr_llama::seam::refuse_unimplemented_arch_on(loaded.config(), "vulkan")?;
+            }
             tracing::info!(
                 "[vulkan seam — dense/MoE on the agnostic compute graph, persistent KV session]"
             );
-            Ok(Box::new(infr_llama::chat::DenseSeamChat::new(
-                infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?,
-            )))
+            Ok(Box::new(infr_llama::chat::DenseSeamChat::new(loaded)))
         }
     }
 }

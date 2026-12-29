@@ -66,6 +66,18 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
         ));
     }
+    if c.is_text_diffusion() && be_name != "cpu" {
+        let arch = if c.llada_moe {
+            crate::arch::LLADA_MOE
+        } else if c.llada {
+            crate::arch::LLADA
+        } else {
+            crate::arch::DREAM
+        };
+        return Err(anyhow!(
+            "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
+        ));
+    }
     if c.gemma3n && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
             "arch={} on the {be_name} backend is not yet implemented (CPU and Vulkan only)",
@@ -943,6 +955,44 @@ mod tests {
             for be in ["vulkan", "metal", "expert_parallel"] {
                 let err = refuse_unimplemented_arch_on(&cfg, be)
                     .expect_err("non-CPU backend must refuse encoder")
+                    .to_string();
+                assert!(
+                    err.contains(name) && err.contains("CPU only"),
+                    "{name} on {be}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dream_llada_and_llada_moe_allow_cpu_and_refuse_vulkan_metal_and_ep() {
+        for (cfg, name) in [
+            (
+                Config {
+                    dream: true,
+                    ..Config::default()
+                },
+                "dream",
+            ),
+            (
+                Config {
+                    llada: true,
+                    ..Config::default()
+                },
+                "llada",
+            ),
+            (
+                Config {
+                    llada_moe: true,
+                    ..Config::default()
+                },
+                "llada-moe",
+            ),
+        ] {
+            assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
+            for be in ["vulkan", "metal", "expert_parallel"] {
+                let err = refuse_unimplemented_arch_on(&cfg, be)
+                    .expect_err("non-CPU backend must refuse text diffusion")
                     .to_string();
                 assert!(
                     err.contains(name) && err.contains("CPU only"),

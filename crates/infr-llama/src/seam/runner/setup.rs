@@ -147,8 +147,14 @@ pub(super) fn reply_room(
     } else {
         max_new
     };
-    // Compared with the room left, so that no `max_new` overflows a sum.
-    if max_new >= max_ctx.saturating_sub(prompt.len()) {
+    // Compared with the room left, so that no `max_new` overflows a sum. Non-causal single-pass
+    // forwards (`max_new == 0`) need only `prompt.len() <= max_ctx`.
+    let overflow = if c.non_causal && max_new == 0 {
+        prompt.len() > max_ctx
+    } else {
+        max_new >= max_ctx.saturating_sub(prompt.len())
+    };
+    if overflow {
         return Err(crate::ContextOverflow {
             prompt: prompt.len(),
             r#gen: max_new,

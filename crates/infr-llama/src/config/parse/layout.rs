@@ -218,6 +218,7 @@ impl ArchCtx<'_> {
                 vec![self.shared_experts_width(n_ff_exp)?; blocks.trunk]
             }
             None if minimax_m2
+                || self.llada_moe
                 || lfm2_moe
                 || cohere2_moe
                 || self.bailingmoe2
@@ -413,7 +414,10 @@ impl ArchCtx<'_> {
             || mellum
             || gemma3n
             || gemma_embedding
-            || gemma_embedding2)
+            || gemma_embedding2
+            || self.dream
+            || self.llada
+            || self.llada_moe)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));

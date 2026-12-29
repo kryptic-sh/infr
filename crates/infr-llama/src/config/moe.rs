@@ -115,6 +115,7 @@ impl ArchCtx<'_> {
             afmoe,
             mellum,
             nomic_bert_moe,
+            llada_moe,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -166,6 +167,7 @@ impl ArchCtx<'_> {
             || afmoe
             || mellum
             || nomic_bert_moe
+            || llada_moe
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -276,10 +278,40 @@ impl ArchCtx<'_> {
                 )?
             } else {
                 let key = mk("expert_feed_forward_length");
-                match meta_u64(g, &key)? {
-                    Some(v) => model_number(&key, v)?,
-                    None if nomic_bert_moe => n_ff,
-                    None => n_ff / n_used,
+                match g.metadata().get(&key) {
+                    Some(infr_core::loader::MetaValue::Arr(arr)) if llada_moe => {
+                        crate::check_per_layer_len(&key, arr.len(), n_layer_all)?;
+                        let mut first = None;
+                        for (i, v) in arr.iter().enumerate() {
+                            let w = match v {
+                                infr_core::loader::MetaValue::U64(n) => *n,
+                                infr_core::loader::MetaValue::I64(n) if *n >= 0 => *n as u64,
+                                infr_core::loader::MetaValue::I64(n) => bail!(
+                                    "{key}[{i}] is negative ({n}), expected a non-negative integer"
+                                ),
+                                other => bail!(
+                                    "{key}[{i}] is {}, not a non-negative integer",
+                                    crate::meta_value_kind(other)
+                                ),
+                            };
+                            let w = model_number(&format!("{key}[{i}]"), w)?;
+                            if let Some(prev) = first
+                                && w != prev
+                            {
+                                bail!("{key}: infr runs one expert width across all layers");
+                            }
+                            first = Some(w);
+                        }
+                        let w = first.unwrap_or(0);
+                        if w > 0 { w } else { n_ff / n_used }
+                    }
+                    _ => match meta_u64(g, &key)? {
+                        Some(v) if v > 0 => model_number(&key, v)?,
+                        Some(_) if llada_moe => n_ff / n_used,
+                        Some(v) => model_number(&key, v)?,
+                        None if nomic_bert_moe => n_ff,
+                        None => n_ff / n_used,
+                    },
                 }
             };
             // llama4 hardcodes SIGMOID gating, NO top-k renormalization, and weight-before-FFN
@@ -496,6 +528,11 @@ impl ArchCtx<'_> {
                 let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(true);
                 (gating, norm, false, 1.0)
             } else if nomic_bert_moe {
+                (infr_core::graph::MoeGating::Softmax, false, false, 1.0)
+            } else if llada_moe {
+                // `llada-moe.cpp` passes `hparams.expert_weights_scale` to `build_moe_ffn` with
+                // `norm_w = false`, but `load_arch_hparams` never reads `expert_weights_scale`, so
+                // it stays at `0.0` (unscaled = `1.0`).
                 (infr_core::graph::MoeGating::Softmax, false, false, 1.0)
             } else {
                 // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma, gpt-oss (whose builder asks

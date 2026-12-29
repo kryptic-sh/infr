@@ -41,8 +41,9 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "token_embd_norm.weight" if c.lfm2 || c.is_non_causal_encoder() => return Some(vec![ne]),
         "token_embd_norm.bias" if c.is_bert_encoder() => return Some(vec![ne]),
         "token_types.weight" if c.is_bert_encoder() => return Some(vec![ne, c.n_token_types]),
+        "output.bias" if c.dream => return Some(vec![c.vocab]),
         "output_res_score.weight" if c.attn_res_block_size > 0 => return Some(vec![ne]),
-        "rope_freqs.weight" if c.mistral_large4 => return Some(vec![c.qk_rope_dim / 2]),
+        "rope_freqs.weight" if c.mistral_large4 || c.llada => return Some(vec![c.qk_rope_dim / 2]),
         // V4 / Hy4 hyper-connection head, collapsing the `hc_mult` residual streams before
         // `output_norm`.
         "output_hc_fn.weight" | "output_hc_base.weight" | "output_hc_scale.weight"
@@ -222,7 +223,8 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                     || c.granite_hybrid
                     || c.apertus
                     || c.is_bert_encoder()
-                    || c.llama_embed) =>
+                    || c.llama_embed
+                    || c.llada) =>
         {
             vec![ne]
         }
@@ -346,7 +348,9 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             },
         ],
         "ffn_down.weight" if dense_ffn => vec![nff, ne],
-        "ffn_gate.bias" if dense_ffn && (c.falcon_h1 || c.granite_hybrid || c.llama_embed) => {
+        "ffn_gate.bias"
+            if dense_ffn && (c.falcon_h1 || c.granite_hybrid || c.llama_embed || c.llada) =>
+        {
             vec![nff]
         }
         "ffn_up.bias"
@@ -355,7 +359,8 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                     || c.falcon_h1
                     || c.granite_hybrid
                     || c.is_bert_encoder()
-                    || c.llama_embed) =>
+                    || c.llama_embed
+                    || c.llada) =>
         {
             vec![nff]
         }
@@ -365,7 +370,8 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                     || c.falcon_h1
                     || c.granite_hybrid
                     || c.is_bert_encoder()
-                    || c.llama_embed) =>
+                    || c.llama_embed
+                    || c.llada) =>
         {
             vec![ne]
         }
@@ -2044,5 +2050,61 @@ mod tests {
         assert_checked(&le, "blk.0.ffn_gate.bias", &[64]);
         assert_checked(&le, "blk.0.ffn_up.bias", &[64]);
         assert_checked(&le, "blk.0.ffn_down.bias", &[32]);
+    }
+
+    #[test]
+    fn dream_llada_and_llada_moe_shapes_are_checked() {
+        let dream = Config {
+            dream: true,
+            non_causal: true,
+            n_layer: 1,
+            n_embd: 32,
+            n_ff: 48,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            vocab: 24,
+            ..Config::default()
+        };
+        assert_checked(&dream, "output.bias", &[24]);
+        assert_checked(&dream, "blk.0.attn_qkv.weight", &[32, 64]);
+        assert_checked(&dream, "blk.0.attn_qkv.bias", &[64]);
+
+        let llada = Config {
+            llada: true,
+            non_causal: true,
+            n_layer: 1,
+            n_embd: 32,
+            n_ff: 48,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            qk_rope_dim: 8,
+            vocab: 24,
+            ..Config::default()
+        };
+        assert_checked(&llada, "rope_freqs.weight", &[4]);
+        assert_checked(&llada, "blk.0.attn_output.bias", &[32]);
+        assert_checked(&llada, "blk.0.ffn_gate.bias", &[48]);
+        assert_checked(&llada, "blk.0.ffn_up.bias", &[48]);
+        assert_checked(&llada, "blk.0.ffn_down.bias", &[32]);
+
+        let lm = Config {
+            llada_moe: true,
+            non_causal: true,
+            qk_norm: true,
+            n_layer: 1,
+            n_embd: 32,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            vocab: 24,
+            moe: Some(moe(4, 2, 16)),
+            ..Config::default()
+        };
+        assert_checked(&lm, "output.weight", &[32, 24]);
+        assert_checked(&lm, "blk.0.attn_q_norm.weight", &[8]);
+        assert_checked(&lm, "blk.0.attn_k_norm.weight", &[8]);
+        assert_checked(&lm, "blk.0.ffn_gate_exps.weight", &[32, 16, 4]);
     }
 }

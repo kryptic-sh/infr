@@ -167,6 +167,7 @@ pub fn cmd_run(
     // whole blocks for a "Hi" reply; 1024 (4 blocks) is the same order of magnitude as a normal
     // chat reply and still overridable via INFR_MAX_NEW.
     let is_dg = infr_llama::diffusion::is_diffusion_gemma(&gguf)?;
+    let is_text_diff = infr_llama::diffusion::is_text_diffusion(&gguf)?;
     // Generation ceiling per reply (a turn also caps to remaining context). High enough for long
     // answers (lists/stories); override with `--max-new` / `sampling.max_new` / INFR_MAX_NEW.
     //
@@ -178,6 +179,8 @@ pub fn cmd_run(
         cfg.sampling.max_new
     } else if is_dg {
         1024
+    } else if is_text_diff {
+        256
     } else {
         2048
     };
@@ -233,9 +236,9 @@ pub fn cmd_run(
                  {var}=Vulkan0,Vulkan1 infr run {model} \"your prompt\""
             );
         };
-        if is_dg || !matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
+        if is_dg || is_text_diff || !matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
             anyhow::bail!(
-                "{var} is a Vulkan {kind} path — not compatible with INFR_DEV=cpu / INFR_DEV=metal / diffusion-gemma"
+                "{var} is a Vulkan {kind} path — not compatible with INFR_DEV=cpu / INFR_DEV=metal / diffusion"
             );
         }
         let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);

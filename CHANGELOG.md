@@ -46,6 +46,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **MiniMax M3 (`minimax-m3`) CPU & synthetic support** — registered
+  `minimax-m3` in `infr-llama` with `Op::MsaIndexer` and `Op::MsaAttention`
+  (MiniMax Sparse Attention: dedicated non-ring indexer K cache, block
+  max-pooling with local-block forcing, and per-KV-head sparse GQA), per-head
+  pre-RoPE QK-norm, partial NEOX RoPE, and `swigluoai` leading-dense plus
+  routed/shared-expert MoE; synthetic CPU logits match `llama.cpp` within
+  `3.81e-6`, while non-CPU backends explicitly refuse `minimax-m3` and the MSA
+  ops until GPU kernels land.
 - **Moonshot Kimi-Linear (`kimi-linear`, Kimi-Linear-48B-A3B) CPU & synthetic
   support** — registered `kimi-linear` in `infr-llama` with `Op::Kda`
   (per-key-dimension decay and optional `gate_lower_bound`), unroped `Op::Mla`

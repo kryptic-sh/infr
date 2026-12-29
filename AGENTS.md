@@ -488,9 +488,12 @@ are organized" section states the rules; read it before moving or adding a doc.
   not in the backlog or a plan.
 - **Keep `README.md` and docs up to date in the same change:** whenever a change
   alters user-visible capabilities, behavior, commands, supported models or
-  formats, or architecture support, update `README.md` and every other relevant
-  doc in that same commit — never defer `README.md` or doc updates to a later
-  pass.
+  formats, architecture support, or removes an old path/workaround, update
+  `README.md`, `docs/plan/README.md`, the owning plan/topic doc (e.g.
+  `docs/hardware-features.md`, `docs/kernel-tuning/`, `docs/config.md`), and any
+  `docs/backlog/` item whose premise changed in that same commit — never defer
+  doc sync to a later pass. Reviewers treat stale plan rows, backlog premises,
+  or topic docs left behind by a change as a nit.
 - **Project webpage (`kryptic.sh/projects/infr`):** lives in
   `https://github.com/kryptic-sh/kryptic-sh.github.io` at `content/infr.html`.
   Update it after major feature/model additions or end-of-wave benchmark

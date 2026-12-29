@@ -17,13 +17,12 @@ parameter; `infr tune show` prints which value a device runs with and why. What
 a bucket was meant to buy is therefore representable for those values. Still
 absent:
 
-- **A per-kernel subgroup width.** Only the dense subgroup GEMV has a width of
-  its own (`gemv_sg.width`, on the spec-constant mechanism); the curated decode
-  family shares `device.sg_pref`, and every other subgroup kernel pins 32,
-  `MLA_SG_WIDTH` (reported as `mla.sg_width`, fixed) or the driver's choice.
-  Each conversion adds its width, which is the per-architecture table upstream
-  has (`gpu_pipeline_configs`). Queued:
-  [tunable-kernels](../plan/tunable-kernels.md), "Every subgroup width".
+- **A per-kernel subgroup width for remaining unconverted/fixed kernels.**
+  `gemv_sg.width`, `attn_mrows.subgroup`, and the `params.glsl` converted
+  families now specialize over native subgroup width (`026213273` removed
+  `wave64.glsl` emulation completely, so wave64-only AMD GCN cards run natively
+  at `P_SG = 64`); `attn_split.*`, `mla.sg_width`, and `quant_q8.blocks_per_wg`
+  are still reported as `fixed` rather than per-family tunable parameters.
 - **One threshold not yet migrated:** `MMV_MIN_ELEMS` in `adapter/choose.rs` (48
   Mi weight elements, the size gate of the m>=3 small-m prefill mrow path, below
   which the int8 GEMV's extra `quant_q8` dispatch costs more than the kernel
@@ -32,8 +31,3 @@ absent:
   entry listed are parameters now (`7e755dd1`): `mmv_mw.min_elems`,
   `gemm_warp.wide_min_grid`, `gemm_warp.bm32_max_m` / `bm16_max_m` (the dense
   small-tile bands), `gemm.dp4a_kq_min_rows` and `split_k.max_splits`.
-- **Wave64-only hardware runs through an emulation, not a per-op table**: a
-  device that cannot run its pipelines at 32 but can at 64 (AMD GCN) takes the
-  wave64 path, which is decided from the subgroup range (`caps::subgroup_mode`),
-  not from the bucket. See [`wave64-gcn-unverified`](wave64-gcn-unverified.md)
-  for what is and is not verified.

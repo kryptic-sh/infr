@@ -55,6 +55,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Op::Kda` shaders with decode replay** — added 0-LDS
+  register-resident `kda_decode` / `kda_seq`, sub-32 KB LDS `kda_chunked`,
+  `kda_gates_seq`, and general `kda` shaders (contiguous and strided, unbounded
+  and `gate_lower_bound`, `1/sqrt(kd)` post-scale) verified within `1.19e-7` vs
+  CPU with bit-identical record-once decode replay.
 - **Vulkan `Op::Mla` sinks/NoPE and fast-kernel `Op::Attention` sinks with
   decode replay** — extended `mla.comp` (`mla_sg*` and scalar `mla*`) with
   `-DSINKS` and `-DNO_ROPE` (`<= 1.49e-7` vs CPU), and folded `Op::Attention`

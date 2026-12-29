@@ -303,7 +303,9 @@ fn fused_add_gemv(
                     return Ok(true);
                 }
                 _ => {
-                    if untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f).is_some() {
+                    if untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f).is_some()
+                        || moe_verify_keep_float(be_.tuning(), graph, m)
+                    {
                         return Ok(false);
                     }
                 }

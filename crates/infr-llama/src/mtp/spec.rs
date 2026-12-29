@@ -4,7 +4,35 @@ use super::*;
 use std::ops::ControlFlow;
 
 pub(super) mod trunk;
-use trunk::{run_prime_last, run_verify, run_verify_full};
+use trunk::{run_m1_reverify, run_prime_last, run_verify, run_verify_full};
+
+/// Top-2 logit margin below which a GPU greedy verify row is re-verified at `m = 1` on the
+/// ordinary decode path so int8-activation / multi-row rounding noise cannot flip a close-margin
+/// argmax relative to non-speculative greedy decode.
+const TIGHT_MARGIN_THRESHOLD: f32 = 0.5;
+
+/// Returns `(argmax_id, top1 - top2)` for a logits row (strict-`>` lowest-index tie-break,
+/// matching `sampling::argmax` and GPU `Op::Argmax`).
+fn top2_margin(row: &[f32]) -> (u32, f32) {
+    let mut best_i = 0usize;
+    let mut best_v = f32::NEG_INFINITY;
+    let mut second_v = f32::NEG_INFINITY;
+    for (i, &v) in row.iter().enumerate() {
+        if v > best_v {
+            second_v = best_v;
+            best_v = v;
+            best_i = i;
+        } else if v > second_v {
+            second_v = v;
+        }
+    }
+    let margin = if best_v.is_finite() && second_v.is_finite() {
+        best_v - second_v
+    } else {
+        f32::INFINITY
+    };
+    (best_i as u32, margin)
+}
 
 // ─── The MTP self-speculative generation loop + run/serve wiring (issue #33) ───────────────────
 
@@ -93,6 +121,8 @@ struct Leading {
     pub(super) h: Vec<f32>,
     /// The leading row's prediction, in the flavor the accept rule for this run consumes.
     pred: LeadingPred,
+    /// Penalized target logits row when `logprobs` is requested or tight-margin check applies.
+    logits: Option<Vec<f32>>,
 }
 
 /// The leading row's prediction — greedy hands back just the argmax id (GPU-resident verify, issue
@@ -114,8 +144,17 @@ struct SpecCx<'a> {
     max_ctx: usize,
     max_new: usize,
     sampler: crate::sampling::Sampler,
-    /// `temp > 0`: the accept rule reads distributions, not argmax ids.
+    /// `temp > 0 && top_k != 1`: the accept rule reads distributions, not argmax ids.
     stochastic: bool,
+    /// Download full `[m, vocab]` logits from `run_verify_full` instead of GPU argmax ids
+    /// (needed for stochastic accept, host penalties/logit_bias, logprobs, or GPU tight-margin
+    /// re-verification).
+    need_host_logits: bool,
+    /// Re-verify greedy rows with `top1 - top2 < TIGHT_MARGIN_THRESHOLD` at `m = 1` on GPU
+    /// backends so close-margin argmax never diverges from non-speculative greedy decode.
+    check_tight_margin: bool,
+    /// Per-token top-N logprobs requested by `req` (`None` = disabled).
+    logprobs_top_n: Option<usize>,
     ne: usize,
     ignore_eos: bool,
     /// Whether the trunk's recurrent state is snapshotted and rolled back (`spec.mtp_ckpt`).
@@ -126,9 +165,10 @@ struct SpecCx<'a> {
     time_mtp: bool,
 }
 
-/// The most rows the next verify may run (window plus drafts); see `mtp_reprime`'s doc in
-/// [`generate_mtp_spec_core`].
-const MTP_REPRIME_MAX_M: usize = 16;
+/// The most rows the next verify may run (window plus drafts); capped at 8 so every verify batch
+/// stays within the `MMV_MROW_ROWS` (<= 8) band whose reduction layout is bit-identical to `m = 1`
+/// decode (`mmv_row1_bit_identical`).
+const MTP_REPRIME_MAX_M: usize = 8;
 
 /// Ids, logits and hidden rows of one verify; the flavor leaves ids or logits empty.
 type Verified = (Vec<u32>, Vec<f32>, Vec<f32>);
@@ -145,11 +185,12 @@ fn verify_feed(
         model,
         cfg,
         ec,
+        req,
         max_ctx,
-        stochastic,
+        need_host_logits,
         ..
     } = *cx;
-    if stochastic {
+    if need_host_logits {
         let (vlogits, h_rows) = run_verify_full(
             be,
             bind,
@@ -160,6 +201,7 @@ fn verify_feed(
             tokens,
             trunk_state,
             max_ctx,
+            req,
         )?;
         Ok((Vec::new(), vlogits, h_rows))
     } else {
@@ -173,6 +215,7 @@ fn verify_feed(
             tokens,
             trunk_state,
             max_ctx,
+            req,
         )?;
         Ok((vids, Vec::new(), h_rows))
     }
@@ -193,32 +236,71 @@ fn prime(
     cx: &SpecCx<'_>,
     head_sess: &mut MtpHeadSession,
     prompt_tokens: &[u32],
+    penalties: Option<&crate::sampling::Penalties>,
     trunk_state: &mut Option<crate::seam::SeamKv>,
 ) -> Result<(f64, Option<Primed>)> {
     let SpecCx {
         be,
+        bind,
+        model,
         cfg,
+        ec,
+        req,
+        max_ctx,
         sampler,
         stochastic,
+        need_host_logits,
+        logprobs_top_n,
         ne,
         mtp_ckpt,
         ..
     } = *cx;
+    // When reusing a persistent trunk session across turns, drop any stale cached tokens so
+    // `prime` always runs from position 0 and returns `h` for every prompt row.
+    if let Some(st) = trunk_state.as_mut() {
+        st.reset();
+    }
     let p = prompt_tokens.len();
     let t_prime = std::time::Instant::now();
-    // Greedy needs only the prime verify's per-row argmax ids (GPU-resident, `run_verify`); the
-    // stochastic path needs the FULL logits (to build cycle 1's leading truncated distribution
-    // below) — `run_verify_full`'s doc.
-    let (ids0, logits0, h_rows0) = verify_feed(cx, prompt_tokens, trunk_state)?;
+    // Match the ordinary decode path's prompt split when `p > 1`: prefill `prompt_tokens[..p - 1]`
+    // in one verify batch (capturing `h` for `catch_up`), then evaluate the frontier token
+    // `prompt_tokens[p - 1]` at `m = 1` via `run_prime_last`. Plain `generate_vulkan_session`
+    // prefills `p - 1` rows and decodes the frontier at `m = 1`; splitting here keeps the trunk's
+    // KV and DeltaNet state bit-identical to plain decode at position `p`.
+    let (h_prefix, rid, mut last_logits, leading_h) = if p > 1 {
+        let (_, _, h_pre) = verify_feed(cx, &prompt_tokens[..p - 1], trunk_state)?;
+        if crate::sampling::abort_requested(req) {
+            return Ok((t_prime.elapsed().as_secs_f64(), None));
+        }
+        anyhow::ensure!(
+            h_pre.len() == (p - 1) * ne,
+            "prime verify: h_pre length {} != {}*{ne}",
+            h_pre.len(),
+            p - 1
+        );
+        let (id, logits, h_last) = run_prime_last(
+            be,
+            bind,
+            model.gguf(),
+            cfg,
+            ec,
+            model.embd(),
+            prompt_tokens,
+            trunk_state,
+            max_ctx,
+            need_host_logits,
+            req,
+        )?;
+        (h_pre, id, logits, h_last)
+    } else {
+        let (ids, logits, h_last) = verify_feed(cx, prompt_tokens, trunk_state)?;
+        let id = ids.first().copied().unwrap_or(0);
+        (Vec::new(), id, logits, h_last)
+    };
     let prime_verify_secs = t_prime.elapsed().as_secs_f64();
-    if crate::sampling::abort_requested(cx.req) {
+    if crate::sampling::abort_requested(req) {
         return Ok((prime_verify_secs, None));
     }
-    anyhow::ensure!(
-        h_rows0.len() == p * ne,
-        "prime verify: h_rows0 length {} != {p}*{ne}",
-        h_rows0.len()
-    );
 
     // Catch the head up over `prompt_tokens[..p - 1]` (positions `0..p - 1`), leaving the last
     // prompt token `prompt_tokens[p - 1]` for cycle 1's draft step 0 at `pos = p - 1` with
@@ -226,42 +308,46 @@ fn prime(
     if p > 1 {
         let mut shifted_h = vec![0f32; (p - 1) * ne];
         if p > 2 {
-            shifted_h[ne..].copy_from_slice(&h_rows0[..(p - 2) * ne]);
+            shifted_h[ne..].copy_from_slice(&h_prefix[..(p - 2) * ne]);
         }
         catch_up(head_sess, &prompt_tokens[..p - 1], &shifted_h, 0)?;
-        if crate::sampling::abort_requested(cx.req) {
+        if crate::sampling::abort_requested(req) {
             return Ok((prime_verify_secs, None));
         }
     }
 
     // First clean committed boundary: the trunk's DeltaNet state now covers the whole prompt (the
-    // prime verify left `cached == prompt_tokens`). Snapshot it so cycle 1's partial-accept case
-    // (if any) can roll back here instead of re-prefilling from zero.
+    // prime left `cached == prompt_tokens`). Snapshot it so cycle 1's partial-accept case (if
+    // any) can roll back here instead of re-prefilling from zero.
     if mtp_ckpt && let Some(st) = trunk_state.as_mut() {
         st.mtp_snapshot_delta(be, cfg)?;
     }
 
     let pending_h = if p > 1 {
-        h_rows0[(p - 2) * ne..(p - 1) * ne].to_vec()
+        h_prefix[(p - 2) * ne..(p - 1) * ne].to_vec()
     } else {
         vec![0f32; ne]
     };
-    let leading_h = h_rows0[(p - 1) * ne..].to_vec();
-    // Cycle 1's virtual leading row (see `generate_mtp_spec_core`'s doc + `Leading`'s doc) —
-    // `None` from cycle 2 on, once consumed. Greedy carries the row's ARGMAX ID (the GPU-resident
-    // verify accept, issue #31, hands back just the ids); the stochastic path carries the row's
-    // full truncated distribution instead, built from the prime verify's full logits row.
-    // One `Option<Leading>` keeps `h` and the prediction present-or-absent in lock-step.
+    let (pred, leading_logits) = if need_host_logits {
+        if let Some(pen) = penalties {
+            pen.apply(&mut last_logits);
+        }
+        if stochastic {
+            let dist = crate::sampling::truncated_dist(&last_logits, sampler);
+            let keep = logprobs_top_n.is_some().then_some(last_logits);
+            (LeadingPred::Dist(dist), keep)
+        } else {
+            let id = crate::sampling::argmax(&last_logits) as u32;
+            let keep = logprobs_top_n.is_some().then_some(last_logits);
+            (LeadingPred::Id(id), keep)
+        }
+    } else {
+        (LeadingPred::Id(rid), None)
+    };
     let leading = Leading {
         h: leading_h,
-        pred: if stochastic {
-            LeadingPred::Dist(crate::sampling::truncated_dist(
-                &logits0[(p - 1) * cfg.vocab..p * cfg.vocab],
-                sampler,
-            ))
-        } else {
-            LeadingPred::Id(ids0[p - 1])
-        },
+        pred,
+        logits: leading_logits,
     };
     Ok((prime_verify_secs, Some(Primed { pending_h, leading })))
 }
@@ -270,6 +356,10 @@ fn prime(
 type Drafted = (Vec<u32>, Vec<Vec<(u32, f32)>>);
 
 /// Draft up to `n_max_round` candidates past `id_last`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "spec context, head session, draft state, penalties, and RNG"
+)]
 fn draft_cycle(
     cx: &SpecCx<'_>,
     head_sess: &mut MtpHeadSession,
@@ -277,7 +367,8 @@ fn draft_cycle(
     pending_h: &[f32],
     n_past: usize,
     n_max_round: usize,
-    rng: &mut u64,
+    penalties: Option<&crate::sampling::Penalties>,
+    draft_rng: &mut u64,
 ) -> Result<Drafted> {
     let SpecCx {
         ec,
@@ -295,7 +386,8 @@ fn draft_cycle(
             n_past,
             n_max_round,
             sampler,
-            rng,
+            penalties,
+            draft_rng,
         )?;
         let cand = drafted.iter().map(|(id, _)| *id).collect();
         let q_dists = drafted.into_iter().map(|(_, q)| q).collect();
@@ -320,51 +412,243 @@ fn draft_cycle(
     }
 }
 
+/// Output of one cycle's acceptance decision.
+struct AcceptedCycle {
+    accepted: usize,
+    next_tok: u32,
+    /// Penalized logits rows for `0..=accepted` (populated only when `logprobs` is requested).
+    commit_logits: Vec<Vec<f32>>,
+    /// Whether `trunk_state` was already rolled back and updated to a clean snapshot by an `m = 1`
+    /// tight-margin re-verification during this cycle.
+    reverified_trunk: bool,
+}
+
 /// How many of `cand` the target accepts, and the token it adds after them.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "context, drafted candidates, verify outputs, and mutable run state for m=1 re-verify"
+)]
 fn accept_cycle(
     cx: &SpecCx<'_>,
+    run: &mut SpecRun<'_>,
     drafted: &Drafted,
-    leading_pred: Option<LeadingPred>,
+    leading: Option<Leading>,
     vids: &[u32],
     vlogits: &[f32],
     m: usize,
-    rng: &mut u64,
-) -> Result<(usize, u32)> {
+    catchup_h_all: &mut [f32],
+) -> Result<AcceptedCycle> {
     let SpecCx {
+        be,
+        bind,
+        model,
         cfg,
+        ec,
+        req,
+        max_ctx,
         sampler,
         stochastic,
+        need_host_logits,
+        check_tight_margin,
+        logprobs_top_n,
+        ne,
+        mtp_ckpt,
         ..
     } = *cx;
     let (cand, q_dists) = drafted;
-    Ok(if stochastic {
-        let vocab = cfg.vocab;
-        let p_rows: Vec<Vec<(u32, f32)>> = if let Some(LeadingPred::Dist(ld)) = leading_pred {
+    let vocab = cfg.vocab;
+    let want_lp = logprobs_top_n.is_some();
+
+    if stochastic {
+        let mut step_pen = run.penalties.clone();
+        let mut p_rows: Vec<Vec<(u32, f32)>> = Vec::with_capacity(cand.len() + 1);
+        let mut lp_rows: Vec<Vec<f32>> = if want_lp {
+            Vec::with_capacity(cand.len() + 1)
+        } else {
+            Vec::new()
+        };
+        if let Some(Leading {
+            pred: LeadingPred::Dist(ld),
+            logits: llogits,
+            ..
+        }) = leading
+        {
             debug_assert_eq!(m, cand.len(), "cycle 1 verify carries no leading row");
-            let mut v = Vec::with_capacity(m + 1);
-            v.push(ld);
-            v.extend((0..m).map(|j| {
-                crate::sampling::truncated_dist(&vlogits[j * vocab..(j + 1) * vocab], sampler)
-            }));
-            v
+            p_rows.push(ld);
+            if want_lp && let Some(row) = llogits {
+                lp_rows.push(row);
+            }
+            if let Some(p) = step_pen.as_mut()
+                && !cand.is_empty()
+            {
+                p.observe(cand[0]);
+            }
+            for j in 0..m {
+                let mut row = vlogits[j * vocab..(j + 1) * vocab].to_vec();
+                if let Some(p) = step_pen.as_ref() {
+                    p.apply(&mut row);
+                }
+                p_rows.push(crate::sampling::truncated_dist(&row, sampler));
+                if want_lp {
+                    lp_rows.push(row);
+                }
+                if let Some(p) = step_pen.as_mut()
+                    && j + 1 < cand.len()
+                {
+                    p.observe(cand[j + 1]);
+                }
+            }
         } else {
             let base = nonleading_base(m, cand.len())?;
-            (base..m)
-                .map(|j| {
-                    crate::sampling::truncated_dist(&vlogits[j * vocab..(j + 1) * vocab], sampler)
-                })
-                .collect()
-        };
-        crate::seam::model::spec_accept_stochastic(cand, q_dists, &p_rows, rng)
-    } else {
-        let varg: Vec<u32> = if let Some(LeadingPred::Id(lid)) = leading_pred {
+            for (idx, j) in (base..m).enumerate() {
+                let mut row = vlogits[j * vocab..(j + 1) * vocab].to_vec();
+                if let Some(p) = step_pen.as_ref() {
+                    p.apply(&mut row);
+                }
+                p_rows.push(crate::sampling::truncated_dist(&row, sampler));
+                if want_lp {
+                    lp_rows.push(row);
+                }
+                if let Some(p) = step_pen.as_mut()
+                    && idx < cand.len()
+                {
+                    p.observe(cand[idx]);
+                }
+            }
+        }
+        let (accepted, next_tok) =
+            crate::seam::model::spec_accept_stochastic(cand, q_dists, &p_rows, &mut run.rng);
+        if want_lp {
+            lp_rows.truncate(accepted + 1);
+        }
+        return Ok(AcceptedCycle {
+            accepted,
+            next_tok,
+            commit_logits: lp_rows,
+            reverified_trunk: false,
+        });
+    }
+
+    if !need_host_logits {
+        let varg: Vec<u32> = if let Some(Leading {
+            pred: LeadingPred::Id(lid),
+            ..
+        }) = leading
+        {
             debug_assert_eq!(m, cand.len(), "cycle 1 verify carries no leading row");
             std::iter::once(lid).chain(vids.iter().copied()).collect()
         } else {
             let base = nonleading_base(m, cand.len())?;
             vids[base..].to_vec()
         };
-        crate::seam::model::spec_accept(cand, &varg)
+        let (accepted, next_tok) = crate::seam::model::spec_accept(cand, &varg);
+        return Ok(AcceptedCycle {
+            accepted,
+            next_tok,
+            commit_logits: Vec::new(),
+            reverified_trunk: false,
+        });
+    }
+
+    // Greedy with host logits (tight-margin m=1 re-verification, penalties/logit_bias, and/or
+    // logprobs). Walk rows sequentially up to the first mismatch so penalties observe the exact
+    // accepted prefix and tight-margin re-verification runs only on rows actually reached.
+    let has_leading = leading.is_some();
+    let base = if has_leading {
+        debug_assert_eq!(m, cand.len(), "cycle 1 verify carries no leading row");
+        0
+    } else {
+        nonleading_base(m, cand.len())?
+    };
+    let (leading_id, leading_logits) = match leading {
+        Some(Leading {
+            pred: LeadingPred::Id(lid),
+            logits,
+            ..
+        }) => (Some(lid), logits),
+        _ => (None, None),
+    };
+
+    let mut step_pen = run.penalties.clone();
+    let mut commit_logits = Vec::new();
+    let mut reverified_trunk = false;
+    let mut accepted = cand.len();
+    let mut next_tok = 0u32;
+
+    for j in 0..=cand.len() {
+        let (row_id, row_logits) = if j == 0
+            && let Some(lid) = leading_id
+        {
+            // Leading row was already penalized and (if needed) re-verified during prime/reprime.
+            (lid, leading_logits.clone())
+        } else {
+            let vrow_idx = if has_leading { j - 1 } else { base + j };
+            let mut row = vlogits[vrow_idx * vocab..(vrow_idx + 1) * vocab].to_vec();
+            if let Some(p) = step_pen.as_ref() {
+                p.apply(&mut row);
+            }
+            let (mut id, margin) = top2_margin(&row);
+            if check_tight_margin && m > 1 && margin < TIGHT_MARGIN_THRESHOLD {
+                // Restore the trunk to the last clean snapshot before stepping at m = 1, once.
+                if !reverified_trunk && mtp_ckpt {
+                    if let Some(st) = run.trunk_state.as_mut() {
+                        st.mtp_restore_delta(be)?;
+                    }
+                    reverified_trunk = true;
+                } else if !reverified_trunk {
+                    reverified_trunk = true;
+                }
+                let mut prefix = Vec::with_capacity(run.committed.len() + j);
+                prefix.extend_from_slice(&run.committed);
+                prefix.extend_from_slice(&cand[..j]);
+                let (mut m1_logits, m1_h) = run_m1_reverify(
+                    be,
+                    bind,
+                    model.gguf(),
+                    cfg,
+                    ec,
+                    model.embd(),
+                    &prefix,
+                    run.boundary,
+                    run.trunk_state,
+                    max_ctx,
+                    req,
+                )?;
+                if mtp_ckpt && let Some(st) = run.trunk_state.as_mut() {
+                    st.mtp_snapshot_delta(be, cfg)?;
+                }
+                run.boundary = prefix.len();
+                if let Some(p) = step_pen.as_ref() {
+                    p.apply(&mut m1_logits);
+                }
+                id = crate::sampling::argmax(&m1_logits) as u32;
+                row = m1_logits;
+                // Keep the head's catch-up hidden state aligned with the re-verified row.
+                catchup_h_all[j * ne..(j + 1) * ne].copy_from_slice(&m1_h);
+            }
+            (id, want_lp.then_some(row))
+        };
+
+        if want_lp && let Some(r) = row_logits {
+            commit_logits.push(r);
+        }
+
+        if j < cand.len() && row_id == cand[j] {
+            if let Some(p) = step_pen.as_mut() {
+                p.observe(cand[j]);
+            }
+            continue;
+        }
+        accepted = j;
+        next_tok = row_id;
+        break;
+    }
+
+    Ok(AcceptedCycle {
+        accepted,
+        next_tok,
+        commit_logits,
+        reverified_trunk,
     })
 }
 
@@ -407,9 +691,10 @@ fn settle_trunk(
 /// generation is over.
 fn commit_cycle(
     cx: &SpecCx<'_>,
-    run: &mut SpecRun,
+    run: &mut SpecRun<'_>,
     accepted: &[u32],
     next_tok: u32,
+    commit_logits: &[Vec<f32>],
     on_piece: &mut impl FnMut(&str),
 ) -> bool {
     let SpecCx {
@@ -417,20 +702,26 @@ fn commit_cycle(
         cfg,
         req,
         max_new,
+        logprobs_top_n,
         ignore_eos,
         ..
     } = *cx;
-    let printed = &mut run.printed;
     let hit_eos = |t: u32| !ignore_eos && cfg.is_eos(t);
     let mut stop = false;
-    for &c in accepted {
+    for (idx, &c) in accepted.iter().enumerate() {
         let eos_hit = hit_eos(c);
+        if let Some(p) = run.penalties.as_mut() {
+            p.observe(c);
+        }
+        if let (Some(r), Some(top_n), Some(row)) = (req, logprobs_top_n, commit_logits.get(idx)) {
+            r.push_logprob(crate::sampling::token_logprob(row, c, top_n));
+        }
         run.out.push(c);
         run.committed.push(c);
         if eos_hit {
             run.natural_stop = true;
         } else {
-            crate::stream_reply(model.tokenizer(), printed, &[c], req, on_piece);
+            crate::stream_reply(model.tokenizer(), &mut run.printed, &[c], req, on_piece);
         }
         if eos_hit || run.out.len() >= max_new || crate::sampling::abort_requested(req) {
             stop = true;
@@ -439,12 +730,26 @@ fn commit_cycle(
     }
     if !stop {
         let eos_hit = hit_eos(next_tok);
+        if let Some(p) = run.penalties.as_mut() {
+            p.observe(next_tok);
+        }
+        if let (Some(r), Some(top_n), Some(row)) =
+            (req, logprobs_top_n, commit_logits.get(accepted.len()))
+        {
+            r.push_logprob(crate::sampling::token_logprob(row, next_tok, top_n));
+        }
         run.out.push(next_tok);
         run.committed.push(next_tok);
         if eos_hit {
             run.natural_stop = true;
         } else {
-            crate::stream_reply(model.tokenizer(), printed, &[next_tok], req, on_piece);
+            crate::stream_reply(
+                model.tokenizer(),
+                &mut run.printed,
+                &[next_tok],
+                req,
+                on_piece,
+            );
         }
         if eos_hit || run.out.len() >= max_new || crate::sampling::abort_requested(req) {
             stop = true;
@@ -454,8 +759,8 @@ fn commit_cycle(
 }
 
 /// What one speculative run carries from a cycle to the next.
-struct SpecRun {
-    trunk_state: Option<crate::seam::SeamKv>,
+struct SpecRun<'t> {
+    trunk_state: &'t mut Option<crate::seam::SeamKv>,
     /// Committed-token length of the last snapshot — the rollback window `committed.len() -
     /// boundary` is what the next verify re-prefills after a partial accept (`mtp_reprime`'s doc
     /// in [`generate_mtp_spec_core`]).
@@ -466,7 +771,13 @@ struct SpecRun {
     id_last: u32,
     pending_h: Vec<f32>,
     n_past: usize,
+    /// Target accept/resample RNG stream (never consumed by draft steps).
     rng: u64,
+    /// Deterministic draft-only RNG stream derived from `rng` so draft draws never perturb
+    /// target accept/resample draws.
+    draft_rng: u64,
+    /// Active repetition penalties / `logit_bias` from `RequestCtx` (`None` when neutral).
+    penalties: Option<crate::sampling::Penalties>,
     printed: crate::StreamOffsets,
     out: Vec<u32>,
     natural_stop: bool,
@@ -478,20 +789,26 @@ struct SpecRun {
 
 /// Prefill the committed suffix on its own, snapshot the clean state and keep the last row as the
 /// next cycle's leading row, as the prompt prime does for cycle 1.
-fn reprime(cx: &SpecCx<'_>, run: &mut SpecRun) -> Result<()> {
+fn reprime(cx: &SpecCx<'_>, run: &mut SpecRun<'_>) -> Result<()> {
     let SpecCx {
         be,
         bind,
         model,
         cfg,
         ec,
+        req,
         max_ctx,
         sampler,
         stochastic,
+        need_host_logits,
+        check_tight_margin,
+        logprobs_top_n,
+        mtp_ckpt,
         ..
     } = *cx;
     let t_reprime = std::time::Instant::now();
-    let (rid, rlogits, rh) = run_prime_last(
+    let prev_boundary = run.boundary;
+    let (rid, mut rlogits, mut rh) = run_prime_last(
         be,
         bind,
         model.gguf(),
@@ -499,26 +816,69 @@ fn reprime(cx: &SpecCx<'_>, run: &mut SpecRun) -> Result<()> {
         ec,
         model.embd(),
         &run.committed,
-        &mut run.trunk_state,
+        run.trunk_state,
         max_ctx,
-        stochastic,
+        need_host_logits,
+        req,
     )?;
-    let pred = if stochastic {
+    let (pred, leading_logits) = if need_host_logits {
         anyhow::ensure!(
             rlogits.len() == cfg.vocab,
             "mtp reprime: expected {} logits, got {}",
             cfg.vocab,
             rlogits.len()
         );
-        LeadingPred::Dist(crate::sampling::truncated_dist(&rlogits, sampler))
+        if let Some(p) = run.penalties.as_ref() {
+            p.apply(&mut rlogits);
+        }
+        if stochastic {
+            let dist = crate::sampling::truncated_dist(&rlogits, sampler);
+            let keep = logprobs_top_n.is_some().then_some(rlogits);
+            (LeadingPred::Dist(dist), keep)
+        } else {
+            let (mut id, margin) = top2_margin(&rlogits);
+            if check_tight_margin
+                && run.committed.len() > prev_boundary + 1
+                && margin < TIGHT_MARGIN_THRESHOLD
+            {
+                if mtp_ckpt && let Some(st) = run.trunk_state.as_mut() {
+                    st.mtp_restore_delta(be)?;
+                }
+                let (mut m1_logits, m1_h) = run_m1_reverify(
+                    be,
+                    bind,
+                    model.gguf(),
+                    cfg,
+                    ec,
+                    model.embd(),
+                    &run.committed,
+                    prev_boundary,
+                    run.trunk_state,
+                    max_ctx,
+                    req,
+                )?;
+                if let Some(p) = run.penalties.as_ref() {
+                    p.apply(&mut m1_logits);
+                }
+                id = crate::sampling::argmax(&m1_logits) as u32;
+                rlogits = m1_logits;
+                rh = m1_h;
+            }
+            let keep = logprobs_top_n.is_some().then_some(rlogits);
+            (LeadingPred::Id(id), keep)
+        }
     } else {
-        LeadingPred::Id(rid)
+        (LeadingPred::Id(rid), None)
     };
     // `rh` is `next_tok`'s own hidden `h_{n_past}` (position `committed.len() - 1`), which
     // becomes the next cycle's virtual leading row (`catchup_h_all[0]`). Leave `run.pending_h`
     // untouched: it already holds `h_{n_past - 1}`, which pairs with `id_last = next_tok` at
     // `pos = n_past` in the next cycle's `draft_cycle` step 0.
-    run.leading = Some(Leading { h: rh, pred });
+    run.leading = Some(Leading {
+        h: rh,
+        pred,
+        logits: leading_logits,
+    });
     if let Some(st) = run.trunk_state.as_mut() {
         st.mtp_snapshot_delta(be, cfg)?;
     }
@@ -550,7 +910,7 @@ fn catchup_rows(
 fn run_cycle(
     cx: &SpecCx<'_>,
     head_sess: &mut MtpHeadSession,
-    run: &mut SpecRun,
+    run: &mut SpecRun<'_>,
     n_max_round: usize,
     on_piece: &mut impl FnMut(&str),
 ) -> Result<ControlFlow<()>> {
@@ -572,7 +932,8 @@ fn run_cycle(
         &run.pending_h,
         run.n_past,
         n_max_round,
-        &mut run.rng,
+        run.penalties.as_ref(),
+        &mut run.draft_rng,
     )?;
     let (cand, _) = &drafted;
     let draft_secs = t_draft.elapsed().as_secs_f64();
@@ -584,9 +945,9 @@ fn run_cycle(
     let mut feed = run.committed.clone();
     feed.extend_from_slice(cand);
     let t_verify = std::time::Instant::now();
-    // vids: greedy flavor's per-row argmax ids. vlogits: stochastic flavor's full [m*vocab]
-    // logits (`accept_cycle` builds each row's truncated target distribution from them).
-    let (vids, vlogits, h_rows) = verify_feed(cx, &feed, &mut run.trunk_state)?;
+    // vids: greedy flavor's per-row argmax ids. vlogits: full [m*vocab] logits when host
+    // sampling, penalties, logprobs, or tight-margin re-verification is active.
+    let (vids, vlogits, h_rows) = verify_feed(cx, &feed, run.trunk_state)?;
     let verify_secs = t_verify.elapsed().as_secs_f64();
     run.timing.verify_secs += verify_secs;
     if crate::sampling::abort_requested(req) {
@@ -594,28 +955,42 @@ fn run_cycle(
     }
     let m = h_rows.len() / ne;
 
-    // Consume the leading row ONCE (`Leading` bundles `h` + prediction in lock-step).
-    // The accept rule below reads the prediction; the catch-up reads `h` — split the taken
-    // value so each gets its half and the state auto-clears for cycle 2+ (`None` until reprime).
-    let (leading_h, leading_pred) = match run.leading.take() {
-        Some(Leading { h, pred }) => (Some(h), Some(pred)),
-        None => (None, None),
-    };
-    let (accepted, next_tok) =
-        accept_cycle(cx, &drafted, leading_pred, &vids, &vlogits, m, &mut run.rng)?;
+    let leading = run.leading.take();
+    let leading_h = leading.as_ref().map(|l| l.h.clone());
+    let mut catchup_h_all = catchup_rows(leading_h, &h_rows, cand.len(), ne)?;
+
+    let AcceptedCycle {
+        accepted,
+        next_tok,
+        commit_logits,
+        reverified_trunk,
+    } = accept_cycle(
+        cx,
+        run,
+        &drafted,
+        leading,
+        &vids,
+        &vlogits,
+        m,
+        &mut catchup_h_all,
+    )?;
     run.timing.total_drafted += cand.len();
     run.timing.total_accepted += accepted;
 
-    let restored = mtp_ckpt
-        && settle_trunk(
-            cx,
-            &mut run.trunk_state,
-            accepted == cand.len(),
-            feed.len(),
-            &mut run.boundary,
-        )?;
-
-    let catchup_h_all = catchup_rows(leading_h, &h_rows, cand.len(), ne)?;
+    let restored = if reverified_trunk {
+        // Tight-margin m=1 re-verification already rolled back and snapshotted `run.trunk_state`
+        // at a clean committed boundary (`run.boundary`).
+        true
+    } else {
+        mtp_ckpt
+            && settle_trunk(
+                cx,
+                run.trunk_state,
+                accepted == cand.len(),
+                feed.len(),
+                &mut run.boundary,
+            )?
+    };
 
     let t_catchup = std::time::Instant::now();
     // `draft_cycle` step 0 already wrote `(id_last, pending_h)` = `(t_{n_past}, h_{n_past-1})`
@@ -655,7 +1030,14 @@ fn run_cycle(
         );
     }
 
-    let stop = commit_cycle(cx, run, &cand[..accepted], next_tok, on_piece);
+    let stop = commit_cycle(
+        cx,
+        run,
+        &cand[..accepted],
+        next_tok,
+        &commit_logits,
+        on_piece,
+    );
     if stop {
         return Ok(ControlFlow::Break(()));
     }
@@ -712,6 +1094,14 @@ impl MtpBudget {
             max_ctx,
         }
     }
+
+    pub(super) fn with_ctx(asked: usize, max_new: usize, max_ctx: usize) -> Self {
+        Self {
+            asked,
+            max_new,
+            max_ctx,
+        }
+    }
 }
 
 /// The backend-generic MTP draft-verify-catchup loop — the shared body of the `_vulkan`/`_metal`
@@ -742,6 +1132,7 @@ pub(super) fn generate_mtp_spec_core(
     bind: &BindWeightFn,
     model: &crate::SeamModel,
     head_sess: &mut MtpHeadSession,
+    trunk_state: &mut Option<crate::seam::SeamKv>,
     budget: MtpBudget,
     prompt_tokens: &[u32],
     req: Option<&crate::sampling::RequestCtx>,
@@ -784,14 +1175,23 @@ pub(super) fn generate_mtp_spec_core(
     // verify at the BM16 tile's m<=16 gate (`DENSE_SMALL_TILE_MAX_M16`).
     let mtp_reprime = mtp_ckpt && ec.spec.mtp_reprime;
     let ignore_eos = ec.sampling.ignore_eos;
-    // Sampling config (see this fn's doc): temp<=0 keeps the original bit-identical greedy path;
-    // temp>0 (the CLI's chat default, INFR_TEMP=0.6) takes the stochastic accept rule.
-    let sampler = crate::sampling::Sampler::from_cfg(&ec.sampling);
-    let rng = crate::sampling::seed_rng(&ec.sampling);
-    let stochastic = sampler.temp > 0.0;
+    // Per-request overrides layer over `ec.sampling` (RequestCtx > Config).
+    let sampler = crate::sampling::Sampler::resolve(req, &ec.sampling);
+    let rng = crate::sampling::resolve_seed(req, &ec.sampling);
+    let draft_rng = rngr::XorShift64::from_mixed(rng ^ 0x9E37_79B9_7F4A_7C15).state();
+    let stochastic = sampler.temp > 0.0 && sampler.top_k != 1;
+    let mut penalties = crate::sampling::Penalties::resolve(req);
+    let logprobs_top_n = req.and_then(|r| r.sampling().logprobs);
+    let check_tight_margin = !stochastic && be.capabilities().name != "cpu-reference";
+    let need_host_logits =
+        stochastic || penalties.is_some() || logprobs_top_n.is_some() || check_tight_margin;
 
     anyhow::ensure!(!prompt_tokens.is_empty(), "generate_mtp_spec: empty prompt");
     let p = prompt_tokens.len();
+
+    if let Some(pen) = penalties.as_mut() {
+        pen.seed_prompt(prompt_tokens);
+    }
 
     if crate::sampling::abort_requested(req) {
         return Ok((crate::GenStats::default(), MtpTiming::default()));
@@ -808,16 +1208,24 @@ pub(super) fn generate_mtp_spec_core(
         max_new,
         sampler,
         stochastic,
+        need_host_logits,
+        check_tight_margin,
+        logprobs_top_n,
         ne,
         ignore_eos,
         mtp_ckpt,
         mtp_reprime,
         time_mtp,
     };
-    let mut trunk_state: Option<crate::seam::SeamKv> = None;
 
     // ── prime: one VERIFY over the whole prompt, then catch the head up over it ──────────────
-    let (prime_verify_secs, primed) = prime(&cx, head_sess, prompt_tokens, &mut trunk_state)?;
+    let (prime_verify_secs, primed) = prime(
+        &cx,
+        head_sess,
+        prompt_tokens,
+        penalties.as_ref(),
+        trunk_state,
+    )?;
     let Some(Primed { pending_h, leading }) = primed else {
         return Ok((
             crate::GenStats {
@@ -837,6 +1245,8 @@ pub(super) fn generate_mtp_spec_core(
         pending_h,
         n_past: p - 1,
         rng,
+        draft_rng,
+        penalties,
         printed: crate::StreamOffsets::default(),
         out: Vec::new(),
         natural_stop: false,

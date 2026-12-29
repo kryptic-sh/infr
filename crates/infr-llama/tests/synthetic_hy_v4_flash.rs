@@ -859,3 +859,79 @@ fn synthetic_hy_v4_flash_regenerate_llama_cpp_fixtures() {
         }
     }
 }
+
+/// Adding a trailing `hy_v4_flash` NextN block (`nextn_predict_layers = 1`, `block_count = N + 1`,
+/// plus `blk.{N}.nextn.*` and sparse-layer tensors) leaves the trunk logits bit-for-bit identical
+/// to the header-only export, and requesting MTP draft execution refuses `hy_v4_flash` by name.
+#[test]
+fn hy_v4_flash_nextn_tensors_are_skipped_by_trunk_and_draft_is_refused_by_name() {
+    let base_model = hy_v4_flash_model(true, false, true);
+    let base_logits = cpu_logits("hyv4flash-nextn-base", &base_model, LONG_PROMPT);
+
+    let mut with_nextn = hy_v4_flash_model(true, false, true);
+    for (k, v) in &mut with_nextn.meta {
+        match k.as_str() {
+            "hy_v4_flash.block_count" => *v = Meta::U32((N_LAYER + 1) as u32),
+            "hy_v4_flash.attention.sliding_window_pattern" => match v {
+                Meta::U32Arr(arr) => arr.push(0),
+                Meta::BoolArr(arr) => arr.push(false),
+                _ => {}
+            },
+            "hy_v4_flash.attention.head_count" => {
+                if let Meta::U32Arr(arr) = v {
+                    arr.push(N_HEAD_FULL as u32);
+                }
+            }
+            "hy_v4_flash.attention.indexer.types" => {
+                if let Meta::U32Arr(arr) = v {
+                    arr.push(1);
+                }
+            }
+            _ => {}
+        }
+    }
+    with_nextn
+        .meta
+        .push(("hy_v4_flash.nextn_predict_layers".into(), Meta::U32(1)));
+
+    let nextn_il = N_LAYER;
+    let p = |n: &str| format!("blk.{nextn_il}.{n}");
+    for (name, shape) in [
+        (p("nextn.enorm.weight"), vec![NE]),
+        (p("nextn.hnorm.weight"), vec![NE]),
+        (p("nextn.eh_proj.weight"), vec![2 * NE, NE]),
+        (p("nextn.shared_head_norm.weight"), vec![NE]),
+        (p("attn_norm.weight"), vec![NE]),
+        (p("attn_q_a.weight"), vec![NE, Q_LORA_RANK]),
+        (
+            p("attn_kv_a_mqa.weight"),
+            vec![NE, KV_LORA_RANK + QK_ROPE_DIM],
+        ),
+        (p("ffn_norm.weight"), vec![NE]),
+    ] {
+        let len: usize = shape.iter().product();
+        with_nextn
+            .tensors
+            .push(TensorSpec::new(name, shape, Fill::Exact(vec![0.125; len])));
+    }
+
+    let nextn_logits = cpu_logits("hyv4flash-nextn-with", &with_nextn, LONG_PROMPT);
+    assert_eq!(
+        base_logits, nextn_logits,
+        "hy_v4_flash trunk logits must be bit-for-bit identical with and without NextN tensors"
+    );
+
+    let tmp = TempGguf::write("hyv4flash-nextn-refuse", &with_nextn);
+    let g = infr_gguf::Gguf::open(tmp.path()).expect("open gguf");
+    let cfg = infr_llama::Config::from_gguf(&g).expect("parse hy_v4_flash with NextN");
+    assert_eq!(cfg.n_layer, N_LAYER);
+    assert_eq!(cfg.n_layer_nextn, 1);
+    let err = infr_llama::mtp::load_mtp_head(&g, &cfg)
+        .map(drop)
+        .expect_err("hy_v4_flash MTP draft must be refused by name")
+        .to_string();
+    assert!(
+        err.contains("hy_v4_flash"),
+        "expected hy_v4_flash refusal by name, got: {err}"
+    );
+}

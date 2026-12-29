@@ -131,9 +131,13 @@ pub(super) fn check_hy_v4_flash_kv_heads(
 }
 
 /// Parse and validate `{arch}.attention.indexer.*` for `hy_v4_flash`.
+///
+/// Accepts `attention.indexer.types` with either `n_layer` (trunk-only) or `n_layer_all`
+/// (trunk + trailing NextN layers) entries, truncating to the `n_layer` trunk entries.
 pub(super) fn hy_v4_flash_indexer_keys(
     g: &Gguf,
     arch: &str,
+    n_layer_all: usize,
     n_layer: usize,
     swa_layers: &[bool],
     rope_dim: usize,
@@ -150,8 +154,13 @@ pub(super) fn hy_v4_flash_indexer_keys(
     let kpool = req("attention.indexer.kpool")?;
     let kpool_select_tail =
         meta_bool(g, &mk("attention.indexer.kpool_select_tail"))?.unwrap_or(true);
-    let indexer_types =
-        parse_per_layer_bools(g, &mk("attention.indexer.types"), n_layer, |_| false)?;
+    let types_key = mk("attention.indexer.types");
+    let expected_len = match g.metadata().get(&types_key) {
+        Some(MetaValue::Arr(arr)) if arr.len() == n_layer_all => n_layer_all,
+        _ => n_layer,
+    };
+    let mut indexer_types = parse_per_layer_bools(g, &types_key, expected_len, |_| false)?;
+    indexer_types.truncate(n_layer);
 
     if !indexer_types.iter().any(|&b| b) {
         bail!("{arch}: no layer owns an indexer");

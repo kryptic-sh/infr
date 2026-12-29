@@ -157,7 +157,7 @@ struct CpuSlot {
 /// `&dyn Backend` (`copy_buffer` is the seeding primitive), so the Vulkan and Metal sessions
 /// share this policy verbatim.
 pub(crate) struct SlotPool {
-    slots: Vec<Option<crate::seam::SeamKv>>,
+    pub(crate) slots: Vec<Option<crate::seam::SeamKv>>,
     last_used: Vec<u64>,
     /// Per slot, the tenant whose request last wrote its cached tokens
     /// ([`crate::parallel::visible_score`]); `None` is the shared, untenanted cache.
@@ -329,7 +329,7 @@ impl SlotPool {
     /// extension (`prompt` extends `cached` verbatim) before reusing the slot's state, and
     /// zero-resets it otherwise. A suboptimal pick for qwen35 just costs an extra full
     /// re-prefill; it can never reuse a wrong recurrent state.
-    fn pick(
+    pub(crate) fn pick(
         &mut self,
         be: &dyn infr_core::backend::Backend,
         cfg: &crate::Config,

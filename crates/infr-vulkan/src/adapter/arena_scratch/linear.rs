@@ -280,7 +280,10 @@ fn collect_quant_linear(
         return;
     }
 
-    let gemm_ok = m > 1 && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
+    let gemm_ok = m > 1
+        && !moe_verify_keep_float(env.tuning, graph, m)
+        && out_f.is_multiple_of(64)
+        && in_f.is_multiple_of(32);
     let cm8_ok = gemm_ok
         && resident_buf
         && env.caps.f16_coopmat_8x8()

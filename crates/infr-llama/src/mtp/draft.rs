@@ -90,6 +90,10 @@ type TruncDist = Vec<(u32, f32)>;
 /// `rng` stream. Returns `(id, q_i)` pairs — the drafted id AND its full truncated proposal
 /// distribution `q_i`, since the caller's accept rule needs `q_i(x)` for arbitrary `x` (the
 /// residual-resample case), not just the drafted token's own probability.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "head session, draft start state, sampler, penalties, and RNG stream"
+)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn draft_stochastic(
     sess: &mut MtpHeadSession,
@@ -98,15 +102,23 @@ pub(super) fn draft_stochastic(
     n_past: usize,
     n_max: usize,
     sampler: crate::sampling::Sampler,
+    penalties: Option<&crate::sampling::Penalties>,
     rng: &mut u64,
 ) -> Result<Vec<(u32, TruncDist)>> {
     let mut result = Vec::with_capacity(n_max);
     let mut tok = id_last;
     let mut h = pending_h.to_vec();
+    let mut draft_pen = penalties.cloned();
     for pos in n_past..n_past + n_max {
-        let (logits, h_mtp) = sess.forward(&[tok], &h, pos, true)?;
+        let (mut logits, h_mtp) = sess.forward(&[tok], &h, pos, true)?;
+        if let Some(p) = draft_pen.as_ref() {
+            p.apply(&mut logits);
+        }
         let dist = crate::sampling::truncated_dist(&logits, sampler);
         let id = crate::sampling::sample_from_dist(&dist, rng);
+        if let Some(p) = draft_pen.as_mut() {
+            p.observe(id);
+        }
         result.push((id, dist));
         tok = id;
         h = h_mtp; // self-chain: the head's OWN h_mtp feeds the next draft step

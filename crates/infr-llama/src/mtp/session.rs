@@ -1,23 +1,112 @@
 //! [`MtpHeadSession`]: a session over the head's own 1-layer KV.
 
 use super::*;
-use std::borrow::Cow;
+
+/// Cached device-side MTP head weights and KV buffers reusable across turns on the same backend.
+///
+/// Owns only `'static` device buffers (no borrow of the backend), so a persistent caller such as
+/// [`crate::chat::DenseSeamChat`] can keep it beside its `VulkanBackend` and avoid re-uploading
+/// head weights into `BdaWeightArena` on every turn.
+pub struct MtpHeadCache {
+    own_embed: Option<Vec<f32>>,
+    wbufs: Vec<Box<dyn Buffer>>,
+    wspecs: Vec<(DType, usize)>,
+    k_cache: Box<dyn Buffer>,
+    v_cache: Box<dyn Buffer>,
+    max_ctx: usize,
+    embed_buf: Option<Box<dyn Buffer>>,
+    embed_dtype: DType,
+}
+
+impl MtpHeadCache {
+    /// Upload the head weights and allocate a 1-layer f16 KV cache on `be`.
+    pub(super) fn build(
+        be: &dyn Backend,
+        bind_weight: &BindWeightFn,
+        g: &Gguf,
+        cfg: &crate::Config,
+        head: &MtpHeadWeights,
+        max_ctx: usize,
+    ) -> Result<Self> {
+        let own_embed = resolve_own_embed_table(g, head)?;
+        let (wbufs, wspecs) = upload_mtp_head_bufs(be, bind_weight, g, cfg, head)?;
+        let kvrow = cfg.n_kv * cfg.head_dim;
+        let k_cache = be
+            .alloc(max_ctx * kvrow * 2, BufferUsage::KvCache) // f16 KV — 2 bytes/elem
+            .map_err(|e| anyhow!("{e}"))?;
+        let v_cache = be
+            .alloc(max_ctx * kvrow * 2, BufferUsage::KvCache)
+            .map_err(|e| anyhow!("{e}"))?;
+        let (embed_buf, embed_dtype) = build_embed_chain_buf(be, bind_weight, g, cfg, head)?;
+        Ok(Self {
+            own_embed,
+            wbufs,
+            wspecs,
+            k_cache,
+            v_cache,
+            max_ctx,
+            embed_buf,
+            embed_dtype,
+        })
+    }
+
+    /// Construct on a Vulkan backend using its standard weight binder.
+    pub(crate) fn new_vulkan(
+        vk: &infr_vulkan::VulkanBackend,
+        g: &Gguf,
+        cfg: &crate::Config,
+        head: &MtpHeadWeights,
+        max_ctx: usize,
+    ) -> Result<Self> {
+        let bind = crate::seam::vulkan_upload_bind(vk, g, cfg);
+        Self::build(vk, &*bind, g, cfg, head, max_ctx)
+    }
+
+    /// Grow the head's 1-layer KV cache if `need_ctx > self.max_ctx` without re-uploading any
+    /// weight buffers.
+    pub(crate) fn ensure_ctx(
+        &mut self,
+        be: &dyn Backend,
+        cfg: &crate::Config,
+        need_ctx: usize,
+    ) -> Result<()> {
+        if need_ctx <= self.max_ctx {
+            return Ok(());
+        }
+        let kvrow = cfg.n_kv * cfg.head_dim;
+        let k_cache = be
+            .alloc(need_ctx * kvrow * 2, BufferUsage::KvCache)
+            .map_err(|e| anyhow!("{e}"))?;
+        let v_cache = be
+            .alloc(need_ctx * kvrow * 2, BufferUsage::KvCache)
+            .map_err(|e| anyhow!("{e}"))?;
+        self.k_cache = k_cache;
+        self.v_cache = v_cache;
+        self.max_ctx = need_ctx;
+        Ok(())
+    }
+}
+
+enum MtpHeadStore<'a> {
+    Owned(MtpHeadCache),
+    Borrowed(&'a mut MtpHeadCache),
+}
+
+impl MtpHeadStore<'_> {
+    fn get(&self) -> &MtpHeadCache {
+        match self {
+            Self::Owned(c) => c,
+            Self::Borrowed(c) => c,
+        }
+    }
+}
 
 /// A live MTP head: the head's OWN uploaded weights + its OWN 1-layer KV (independent of the
 /// trunk's — `docs/models/mtp.md`'s "The driver" section), driven by
 /// `forward`/`catch_up`/`draft`. Borrows the
 /// backend and the host embedding table for its lifetime (mirrors `seam`'s session
-/// structs) — construct via [`new_cpu`](Self::new_cpu) / [`new_vulkan`](Self::new_vulkan).
-///
-/// Not cached like `DenoiseCache` (`seam/sc.rs`): `Op::Attention::kv_len` and `Op::WriteKv::pos`
-/// are BAKED into the graph at build time (there's no dynamic-`kv_len` binding in this IR — see
-/// `docs/models/mtp.md`'s "How infr runs it"), and both change on essentially every
-/// `catch_up`/`draft` call (`draft`
-/// advances `kv_len` by one every step). A shape-keyed cache would almost always miss, so
-/// `forward` rebuilds + recompiles a fresh graph every call instead — exactly the trunk's default
-/// per-token rebuild path for callers that don't opt into `decode_replay`. A bound-input design can revisit if
-/// head-forward dispatch overhead matters on the hot serving path (e.g. a `kv_len`/`pos` INPUT
-/// binding instead of an inline constant, mirroring `Capabilities::decode_replay`).
+/// structs) — construct via [`new_cpu`](Self::new_cpu) / [`new_vulkan`](Self::new_vulkan) or
+/// [`from_cache`](Self::from_cache).
 pub struct MtpHeadSession<'a> {
     pub(super) be: &'a dyn Backend,
     pub(super) cfg: crate::Config,
@@ -25,23 +114,9 @@ pub struct MtpHeadSession<'a> {
     /// `spec.gpu_draft_prob` ([`gpu_draft_prob_enabled`](Self::gpu_draft_prob_enabled)). Borrowed
     /// from the driver, which borrows it from the `SeamModel` (R4/R6).
     pub(super) ec: &'a crate::EngineConfig,
-    /// The table `forward` gathers embedding rows from (host-side, like every other embed-gather
-    /// call site on this seam) — [`resolve_own_embed_table`]'s dequantized `nextn.embed_tokens`
-    /// when the GGUF ships one, falling back to the caller-supplied main model `token_embd`.
-    embed_table: Cow<'a, [f32]>,
-    wbufs: Vec<Box<dyn Buffer>>,
-    pub(super) wspecs: Vec<(DType, usize)>,
-    pub(super) k_cache: Box<dyn Buffer>,
-    pub(super) v_cache: Box<dyn Buffer>,
-    pub(super) max_ctx: usize,
-    /// The head's own/main-model embedding table, uploaded as a device Weight — `Some` only when
-    /// the backend + table dtype support on-device `Op::EmbedGather` (see
-    /// [`build_embed_chain_buf`]/[`can_draft_chain`](Self::can_draft_chain)). `None` means
-    /// [`draft_chain`](Self::draft_chain) is unavailable and callers must fall back to [`draft()`].
-    embed_buf: Option<Box<dyn Buffer>>,
-    /// The embedding table's effective dtype as uploaded (mirrors `wspecs`'s per-weight dtype) —
-    /// meaningless when `embed_buf` is `None`.
-    pub(super) embed_dtype: DType,
+    /// Main model `token_embd` fallback when `store.own_embed` is `None`.
+    fallback_embed: &'a [f32],
+    store: MtpHeadStore<'a>,
     /// Perf instrumentation (issue #33, `INFR_PROF_STAGES=1` — see
     /// `generate_mtp_spec_vulkan`'s doc on the per-call rebuild cost this is meant to quantify):
     /// cumulative seconds spent building+compiling a fresh [`Graph`] per [`forward`](Self::forward)
@@ -133,6 +208,25 @@ impl<'a> MtpHeadSession<'a> {
         )
     }
 
+    /// Borrow an existing [`MtpHeadCache`] on `be` without re-uploading any weights.
+    pub(super) fn from_cache(
+        be: &'a dyn Backend,
+        cfg: &crate::Config,
+        ec: &'a crate::EngineConfig,
+        cache: &'a mut MtpHeadCache,
+        embed_table: &'a [f32],
+    ) -> Self {
+        Self {
+            be,
+            cfg: cfg.clone(),
+            ec,
+            fallback_embed: embed_table,
+            store: MtpHeadStore::Borrowed(cache),
+            build_secs: 0.0,
+            exec_secs: 0.0,
+        }
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "each is a separate input of a session, from a different owner"
@@ -147,31 +241,13 @@ impl<'a> MtpHeadSession<'a> {
         embed_table: &'a [f32],
         max_ctx: usize,
     ) -> Result<Self> {
-        let embed_table = match resolve_own_embed_table(g, head)? {
-            Some(own) => Cow::Owned(own),
-            None => Cow::Borrowed(embed_table),
-        };
-        let (wbufs, wspecs) = upload_mtp_head_bufs(be, bind_weight, g, cfg, head)?;
-        let kvrow = cfg.n_kv * cfg.head_dim;
-        let k_cache = be
-            .alloc(max_ctx * kvrow * 2, BufferUsage::KvCache) // f16 KV — 2 bytes/elem
-            .map_err(|e| anyhow!("{e}"))?;
-        let v_cache = be
-            .alloc(max_ctx * kvrow * 2, BufferUsage::KvCache)
-            .map_err(|e| anyhow!("{e}"))?;
-        let (embed_buf, embed_dtype) = build_embed_chain_buf(be, bind_weight, g, cfg, head)?;
+        let cache = MtpHeadCache::build(be, bind_weight, g, cfg, head, max_ctx)?;
         Ok(Self {
             be,
             cfg: cfg.clone(),
             ec,
-            embed_table,
-            wbufs,
-            wspecs,
-            k_cache,
-            v_cache,
-            max_ctx,
-            embed_buf,
-            embed_dtype,
+            fallback_embed: embed_table,
+            store: MtpHeadStore::Owned(cache),
             build_secs: 0.0,
             exec_secs: 0.0,
         })
@@ -181,7 +257,12 @@ impl<'a> MtpHeadSession<'a> {
     /// table has rows.
     fn embed_row(&self, token: u32) -> Result<&[f32]> {
         let ne = self.cfg.n_embd;
-        let table: &[f32] = self.embed_table.as_ref();
+        let table: &[f32] = self
+            .store
+            .get()
+            .own_embed
+            .as_deref()
+            .unwrap_or(self.fallback_embed);
         table.chunks_exact(ne).nth(token as usize).ok_or_else(|| {
             anyhow!(
                 "MTP head: token {token} has no embedding row (the table has {})",
@@ -221,10 +302,11 @@ impl<'a> MtpHeadSession<'a> {
             h_rows.len(),
             rows * ne
         );
+        let store = self.store.get();
         anyhow::ensure!(
-            start_pos + rows <= self.max_ctx,
+            start_pos + rows <= store.max_ctx,
             "MTP head forward: KV overflow ({start_pos}+{rows} > max_ctx {})",
-            self.max_ctx
+            store.max_ctx
         );
 
         let mut e_raw = Vec::with_capacity(rows * ne);
@@ -236,8 +318,8 @@ impl<'a> MtpHeadSession<'a> {
         let t_build = std::time::Instant::now();
         let (graph, h) = build_mtp_graph(
             &self.cfg,
-            &self.wspecs,
-            self.max_ctx,
+            &store.wspecs,
+            store.max_ctx,
             rows,
             start_pos,
             false,
@@ -288,10 +370,10 @@ impl<'a> MtpHeadSession<'a> {
         b.bind(h.e_raw, e_buf.as_ref());
         b.bind(h.h_in, h_buf.as_ref());
         b.bind(h.positions, pos_buf.as_ref());
-        b.bind(h.k_cache, self.k_cache.as_ref());
-        b.bind(h.v_cache, self.v_cache.as_ref());
+        b.bind(h.k_cache, store.k_cache.as_ref());
+        b.bind(h.v_cache, store.v_cache.as_ref());
         for (i, wid) in h.weights.iter().enumerate() {
-            b.bind(*wid, self.wbufs[i].as_ref());
+            b.bind(*wid, store.wbufs[i].as_ref());
         }
         if let (Some(lid), Some(out)) = (h.logits, logits_out.as_ref()) {
             b.bind(lid, out.target());
@@ -345,10 +427,11 @@ impl<'a> MtpHeadSession<'a> {
             "MTP head forward_draft: h_row length {} != ne {ne}",
             h_row.len()
         );
+        let store = self.store.get();
         anyhow::ensure!(
-            pos < self.max_ctx,
+            pos < store.max_ctx,
             "MTP head forward_draft: KV overflow ({pos}+1 > max_ctx {})",
-            self.max_ctx
+            store.max_ctx
         );
 
         // Validate `tok` before building/compiling the graph so an out-of-range id fails fast.
@@ -356,7 +439,8 @@ impl<'a> MtpHeadSession<'a> {
         let positions = [pos as i32];
 
         let t_build = std::time::Instant::now();
-        let (graph, h) = build_mtp_graph(&self.cfg, &self.wspecs, self.max_ctx, 1, pos, true, true);
+        let (graph, h) =
+            build_mtp_graph(&self.cfg, &store.wspecs, store.max_ctx, 1, pos, true, true);
         let plan = self.be.compile(&graph).map_err(|e| anyhow!("{e}"))?;
         self.build_secs += t_build.elapsed().as_secs_f64();
 
@@ -405,10 +489,10 @@ impl<'a> MtpHeadSession<'a> {
         b.bind(h.e_raw, e_buf.as_ref());
         b.bind(h.h_in, h_buf.as_ref());
         b.bind(h.positions, pos_buf.as_ref());
-        b.bind(h.k_cache, self.k_cache.as_ref());
-        b.bind(h.v_cache, self.v_cache.as_ref());
+        b.bind(h.k_cache, store.k_cache.as_ref());
+        b.bind(h.v_cache, store.v_cache.as_ref());
         for (i, wid) in h.weights.iter().enumerate() {
-            b.bind(*wid, self.wbufs[i].as_ref());
+            b.bind(*wid, store.wbufs[i].as_ref());
         }
         // NOTE: `h.logits` is Internal in the fused graph (never bound — see build_mtp_graph's
         // doc); only h_mtp + the two 8-byte accept outputs cross the bus.
@@ -452,7 +536,7 @@ impl<'a> MtpHeadSession<'a> {
     /// support on-device `Op::EmbedGather` for this table (Metal today, or an unsupported quant
     /// format). Callers gate the fused-chain fast path on this and fall back to [`draft()`].
     pub fn can_draft_chain(&self) -> bool {
-        self.embed_buf.is_some()
+        self.store.get().embed_buf.is_some()
     }
 
     /// The self-chained greedy draft loop (issue #33 follow-up to `forward_draft`'s per-step
@@ -496,19 +580,20 @@ impl<'a> MtpHeadSession<'a> {
             "MTP head draft_chain: pending_h length {} != ne {ne}",
             pending_h.len()
         );
+        let store = self.store.get();
         anyhow::ensure!(
-            n_past + n_steps <= self.max_ctx,
+            n_past + n_steps <= store.max_ctx,
             "MTP head draft_chain: KV overflow ({n_past}+{n_steps} > max_ctx {})",
-            self.max_ctx
+            store.max_ctx
         );
         anyhow::ensure!(n_steps > 0, "MTP head draft_chain: n_steps must be > 0");
 
         let t_build = std::time::Instant::now();
         let (graph, h) = build_mtp_draft_chain_graph(
             &self.cfg,
-            &self.wspecs,
-            self.embed_dtype,
-            self.max_ctx,
+            &store.wspecs,
+            store.embed_dtype,
+            store.max_ctx,
             n_steps,
             n_past,
         );
@@ -554,7 +639,7 @@ impl<'a> MtpHeadSession<'a> {
                 .map_err(|e| anyhow!("{e}"))?;
         }
 
-        let embed_buf = self
+        let embed_buf = store
             .embed_buf
             .as_ref()
             .expect("draft_chain requires can_draft_chain() to be checked by the caller")
@@ -563,10 +648,10 @@ impl<'a> MtpHeadSession<'a> {
         let mut b = Bindings::new();
         b.bind(h.id0, id0_buf.as_ref());
         b.bind(h.h0, h0_buf.as_ref());
-        b.bind(h.k_cache, self.k_cache.as_ref());
-        b.bind(h.v_cache, self.v_cache.as_ref());
+        b.bind(h.k_cache, store.k_cache.as_ref());
+        b.bind(h.v_cache, store.v_cache.as_ref());
         for (i, wid) in h.weights.iter().enumerate() {
-            b.bind(*wid, self.wbufs[i].as_ref());
+            b.bind(*wid, store.wbufs[i].as_ref());
         }
         b.bind(h.w_embd, embed_buf);
         for (pos_id, pos_buf) in h.pos_s.iter().zip(pos_bufs.iter()) {

@@ -29,6 +29,7 @@ pub(in crate::mtp) fn run_verify(
     tokens: &[u32],
     state: &mut Option<crate::seam::SeamKv>,
     max_ctx: usize,
+    _req: Option<&crate::sampling::RequestCtx>,
 ) -> Result<(Vec<u32>, Vec<f32>)> {
     let mut logits = Vec::new();
     let mut ids = Vec::new();
@@ -94,6 +95,7 @@ pub(super) fn run_verify_full(
     tokens: &[u32],
     state: &mut Option<crate::seam::SeamKv>,
     max_ctx: usize,
+    _req: Option<&crate::sampling::RequestCtx>,
 ) -> Result<(Vec<f32>, Vec<f32>)> {
     let mut logits = Vec::new();
     let mut h = Vec::new();
@@ -156,7 +158,9 @@ pub(in crate::mtp) fn run_prime_last(
     state: &mut Option<crate::seam::SeamKv>,
     max_ctx: usize,
     want_logits: bool,
+    req: Option<&crate::sampling::RequestCtx>,
 ) -> Result<(u32, Vec<f32>, Vec<f32>)> {
+    let cancel = req.map(crate::sampling::RequestCtx::cancel_greedy);
     let mut logits = Vec::new();
     let mut h = Vec::new();
     let (ids, _) = crate::seam::generate_dense_backend(
@@ -175,6 +179,7 @@ pub(in crate::mtp) fn run_prime_last(
         crate::seam::ForwardJob {
             logits_out: want_logits.then_some(&mut logits),
             h_out: Some(&mut h),
+            req: cancel.as_ref(),
             ..Default::default()
         },
     )?;
@@ -190,6 +195,81 @@ pub(in crate::mtp) fn run_prime_last(
         h.len()
     );
     Ok((ids[0], logits, h))
+}
+
+/// Re-verify a single tight-margin greedy position at `m = 1` on the ordinary decode path so its
+/// argmax matches non-speculative target-only greedy decode.
+///
+/// Advances `state` from `boundary` (for unrewindable DeltaNet models, stepping one token at a
+/// time so the recurrent state matches plain `m = 1` decode) up to `prefix[..prefix.len() - 1]`,
+/// then runs `prefix[prefix.len() - 1]` as an `m = 1` forward (`run_prime_last` with
+/// `want_logits = true`). Returns `(logits [vocab], h [n_embd])` for the final token of `prefix`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the backend, its binder and the trunk forward's own inputs"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) fn run_m1_reverify(
+    be: &dyn Backend,
+    bind: &BindWeightFn,
+    g: &Gguf,
+    cfg: &crate::Config,
+    ec: &crate::EngineConfig,
+    token_embd: crate::seam::TokenEmbd<'_>,
+    prefix: &[u32],
+    boundary: usize,
+    state: &mut Option<crate::seam::SeamKv>,
+    max_ctx: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+) -> Result<(Vec<f32>, Vec<f32>)> {
+    let target_len = prefix.len();
+    if cfg.has_unrewindable_state() && boundary < target_len {
+        // Step one token at a time from `boundary` through `target_len - 1` so unrewindable
+        // recurrent state (DeltaNet) matches plain `m = 1` decode bit-for-bit. `run_prime_last`
+        // with `max_new = 1` feeds the single un-cached frontier token at `m = 1`.
+        for end in (boundary + 1)..target_len {
+            let _ = run_prime_last(
+                be,
+                bind,
+                g,
+                cfg,
+                ec,
+                token_embd,
+                &prefix[..end],
+                state,
+                max_ctx,
+                false,
+                req,
+            )?;
+        }
+    } else if target_len > 1 {
+        // `max_new = 0` feeds `tokens[..tokens.len() - 1]` and leaves the frontier un-fed, so
+        // passing `prefix` materializes `prefix[..target_len - 1]` and the `run_prime_last` call
+        // below runs `prefix[target_len - 1]` at `m = 1`.
+        let cancel = req.map(crate::sampling::RequestCtx::cancel_greedy);
+        crate::seam::generate_dense_backend(
+            be,
+            bind,
+            g,
+            cfg,
+            ec,
+            token_embd,
+            None,
+            prefix,
+            0,
+            |_| {},
+            state,
+            max_ctx,
+            crate::seam::ForwardJob {
+                req: cancel.as_ref(),
+                ..Default::default()
+            },
+        )?;
+    }
+    let (_id, logits, h) = run_prime_last(
+        be, bind, g, cfg, ec, token_embd, prefix, state, max_ctx, true, req,
+    )?;
+    Ok((logits, h))
 }
 
 /// Greedy argmax over one `[vocab]` logits row (unlike [`top1_softmax`], no probability needed —

@@ -636,6 +636,12 @@ pub struct Config {
     /// (which is every arch except qwen35 today). The MTP head layer itself sits at GGUF index
     /// `blk.{n_layer}`; the head weights load separately (see `crate::mtp`).
     pub n_layer_nextn: usize,
+    /// Raw tensor byte size of the MTP head's device-side embedding table (`build_embed_chain_buf`,
+    /// preferring `blk.{n_layer}.nextn.embed_tokens.weight` and falling back to `token_embd.weight`)
+    /// when this is a dense qwen35 MTP model whose embedding table qualifies for on-device
+    /// `Op::EmbedGather`. `0` otherwise. Counted in `kv_bytes_estimate_fmt` so VRAM-fit budgets
+    /// include the head's device embedding copy.
+    pub mtp_embed_chain_bytes: usize,
     /// qwen35moe (Qwen3.6 MoE) shared-expert FFN inner width (`expert_shared_feed_forward_length`)
     /// — a Qwen2-MoE-style DENSE SwiGLU branch run on the same per-layer input as the routed MoE
     /// bank, gated by a per-token sigmoid (`ffn_gate_inp_shexp`) and summed with the routed

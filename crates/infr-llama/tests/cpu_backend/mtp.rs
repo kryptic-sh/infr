@@ -199,19 +199,26 @@ fn prime_head<'a>(
     )
     .expect("MtpHeadSession::new_cpu");
 
-    // docs/models/mtp.md's process(): the head decodes the SAME tokens with `h` shifted right by one
-    // (`embd[i] = h_tgt[i-1]`); row 0 has no predecessor in a fresh session, so it's paired with a
-    // zero `pending_h` (`speculative.cpp`'s `pending_h` starts zero-initialized — see
-    // `common_speculative_impl_draft_mtp`'s ctor, `pending_h.assign(n_seq, vector<float>(n_embd,
-    // 0.0f))` — there IS no earlier target row to have produced a real one).
-    let mut shifted_h = vec![0f32; prompt_tokens.len() * ne];
-    if prompt_tokens.len() > 1 {
-        shifted_h[ne..].copy_from_slice(&h_rows[..(prompt_tokens.len() - 1) * ne]);
+    // docs/models/mtp.md's process() / speculative-simple.cpp: catch the head up over
+    // `prompt_tokens[..p - 1]` (positions `0..p - 1`) with `h` shifted right by one, leaving
+    // `prompt_tokens[p - 1]` for draft step 0 at `pos = p - 1` paired with `pending_h = h_{p - 2}`
+    // (or zeros when `p == 1`).
+    let p = prompt_tokens.len();
+    if p > 1 {
+        let mut shifted_h = vec![0f32; (p - 1) * ne];
+        if p > 2 {
+            shifted_h[ne..].copy_from_slice(&h_rows[..(p - 2) * ne]);
+        }
+        infr_llama::mtp::catch_up(&mut sess, &prompt_tokens[..p - 1], &shifted_h, 0)
+            .expect("catch_up");
     }
-    infr_llama::mtp::catch_up(&mut sess, prompt_tokens, &shifted_h, 0).expect("catch_up");
 
-    let id_last = *prompt_tokens.last().expect("nonempty prompt");
-    let pending_h = h_rows[(prompt_tokens.len() - 1) * ne..].to_vec();
+    let id_last = prompt_tokens[p - 1];
+    let pending_h = if p > 1 {
+        h_rows[(p - 2) * ne..(p - 1) * ne].to_vec()
+    } else {
+        vec![0f32; ne]
+    };
     (sess, id_last, pending_h)
 }
 
@@ -240,7 +247,7 @@ fn mtp_head_forward_finite() {
         &mut sess,
         id_last,
         &pending_h,
-        prompt_tokens.len(),
+        prompt_tokens.len() - 1,
         infr_llama::mtp::DEFAULT_P_MIN,
         n_max,
     )
@@ -292,7 +299,7 @@ fn mtp_head_cpu_vulkan_parity() {
         &mut cpu_sess,
         id_last,
         &pending_h,
-        prompt_tokens.len(),
+        prompt_tokens.len() - 1,
         infr_llama::mtp::DEFAULT_P_MIN,
         n_max,
     )
@@ -310,19 +317,23 @@ fn mtp_head_cpu_vulkan_parity() {
     )
     .expect("MtpHeadSession::new_vulkan");
     let ne = model.config().n_embd;
-    let mut shifted_h = vec![0f32; prompt_tokens.len() * ne];
-    if prompt_tokens.len() > 1 {
-        let (_logits, h_rows) = model
-            .verify_logits_and_h_cpu(&prompt_tokens)
-            .expect("verify_logits_and_h_cpu");
-        shifted_h[ne..].copy_from_slice(&h_rows[..(prompt_tokens.len() - 1) * ne]);
+    let p = prompt_tokens.len();
+    if p > 1 {
+        let mut shifted_h = vec![0f32; (p - 1) * ne];
+        if p > 2 {
+            let (_logits, h_rows) = model
+                .verify_logits_and_h_cpu(&prompt_tokens)
+                .expect("verify_logits_and_h_cpu");
+            shifted_h[ne..].copy_from_slice(&h_rows[..(p - 2) * ne]);
+        }
+        infr_llama::mtp::catch_up(&mut vk_sess, &prompt_tokens[..p - 1], &shifted_h, 0)
+            .expect("vk catch_up");
     }
-    infr_llama::mtp::catch_up(&mut vk_sess, &prompt_tokens, &shifted_h, 0).expect("vk catch_up");
     let vk_drafted = infr_llama::mtp::draft(
         &mut vk_sess,
         id_last,
         &pending_h,
-        prompt_tokens.len(),
+        p - 1,
         infr_llama::mtp::DEFAULT_P_MIN,
         n_max,
     )
@@ -332,6 +343,12 @@ fn mtp_head_cpu_vulkan_parity() {
     let vk_ids: Vec<u32> = vk_drafted.iter().map(|&(id, _)| id).collect();
     println!("mtp_head_cpu_vulkan_parity: cpu={cpu_ids:?} vulkan={vk_ids:?}");
     assert_eq!(cpu_ids, vk_ids, "CPU/Vulkan MTP head drafts diverged");
+    for (i, (&(_, cp), &(_, vp))) in cpu_drafted.iter().zip(&vk_drafted).enumerate() {
+        assert!(
+            (cp - vp).abs() < 5e-2,
+            "CPU/Vulkan MTP head draft prob[{i}] diverged: cpu={cp} vk={vp}"
+        );
+    }
 }
 
 /// Regression: the fused on-device `draft_chain` (one submit for all `n_max` steps) MUST draft the
@@ -509,20 +526,9 @@ fn mtp_head_trunk_acceptance_rate() {
 /// target-only greedy decoding on the SAME (real, production) Vulkan seam — the spec ≡
 /// target-greedy invariant `docs/models/mtp.md`'s own oracle run holds ("byte-identical output"). No
 /// tolerance, no golden hash — a real string equality on a real generation. If this fails, the
-/// accept/commit/KV logic is wrong (see `crate::mtp::generate_mtp_spec_vulkan`'s doc on the
-/// KV-overwrite/no-rewind semantics it relies on) — debug that, don't relax this assertion.
-///
-/// **IGNORED while MTP is PARKED** (`infr_llama::mtp::mtp_enabled` — the master kill-switch, and
-/// the full rationale). Short version: the int8-activation decode kernels every fast dtype now uses
-/// carry per-token rounding noise, and MTP's verify batch vs the plain-decode chain it must match
-/// are computed at different sequence positions with different KV state — enough to flip a
-/// close-margin greedy argmax, so this assertion fails. NOT a bit-identity bug
-/// (`mmv_row1_bit_identical` passes) and NOT an accuracy cliff (all 13 `gpu_seam_matches_cpu_*`
-/// pass). The assertion itself is CORRECT and is deliberately left intact, not relaxed: re-enabling
-/// MTP means making this pass again (accuracy mitigation — e.g. re-verify in f32 when the top-2
-/// logit margin is tight), not weakening it. Run with `--ignored` to see the current failure.
+/// accept/commit/KV logic is wrong — debug that, don't relax this assertion.
 #[test]
-#[ignore = "MTP parked: int8 decode noise flips a close-margin greedy token (see mtp::mtp_enabled)"]
+#[ignore = "needs Qwen3.5-4B-MTP in the HF cache and a Vulkan GPU"]
 fn mtp_spec_matches_target_only_greedy() {
     let path = need_model!(qwen35_4b_mtp(), "Qwen3.5-4B-MTP");
     let mut _tlk = test_serial_lock();

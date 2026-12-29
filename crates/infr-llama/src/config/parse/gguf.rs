@@ -547,7 +547,14 @@ impl Config {
             indexer_kpool_select_tail,
             indexer_types,
         ) = if hy_v4_flash {
-            hy_v4_flash_indexer_keys(g, &arch, n_layer, &step35_swa_layers, qk_rope_dim)?
+            hy_v4_flash_indexer_keys(
+                g,
+                &arch,
+                n_layer_all,
+                n_layer,
+                &step35_swa_layers,
+                qk_rope_dim,
+            )?
         } else if dots3note {
             let ix_types =
                 dots3note_indexer_types(g, &arch, n_layer_all, n_layer, &step35_swa_layers)?;
@@ -1176,6 +1183,25 @@ impl Config {
             None
         };
         let (attn_temp_scale, attn_temp_floor_scale) = cx.attn_temperature(n_ctx_train)?;
+        let mtp_embed_chain_bytes = if qwen35
+            && n_layer_nextn == 1
+            && moe.is_none()
+            && hadamard.is_none()
+            && n_embd.is_multiple_of(32)
+        {
+            let own_name = format!("blk.{n_layer}.nextn.embed_tokens.weight");
+            let emb_tensor = g
+                .tensors()
+                .iter()
+                .find(|t| t.name == own_name)
+                .or_else(|| g.tensors().iter().find(|t| t.name == "token_embd.weight"));
+            emb_tensor
+                .filter(|t| infr_core::tensor::embed_gather_supported(t.dtype))
+                .and_then(|t| g.tensor_bytes(&t.name).ok().map(<[u8]>::len))
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let cfg = Self {
             n_layer,
             n_head,
@@ -1348,6 +1374,7 @@ impl Config {
             swa_layers,
             sandwich_norm,
             n_layer_nextn,
+            mtp_embed_chain_bytes,
             shexp_ff,
             llama4,
             moe_interleave_step,

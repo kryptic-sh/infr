@@ -4,7 +4,6 @@
 use super::ChatModel;
 use crate::{GenStats, SeamModel};
 use anyhow::Result;
-use infr_core::backend::Backend;
 
 /// Dense/MoE on the VULKAN agnostic seam with a persistent KV session: weights upload once, and
 /// every turn prefills only the token suffix that differs from the previous turn — the session
@@ -20,20 +19,19 @@ use infr_core::backend::Backend;
 /// CPU and Metal sessions ask their own gates, see `docs/models/mtp.md`.
 pub struct DenseSeamChat {
     model: SeamModel,
-    session: Option<crate::seam::model::DenseVulkanSession>,
     mtp: crate::mtp::MtpGate,
-    /// The ONE Vulkan backend MTP mode's trunk+head share across every `generate()` call
-    /// (`ensure_mtp_backend`). MTP's driver rebuilds a fresh trunk+head SESSION every call by
-    /// design (`crate::mtp`'s "no cross-turn KV reuse" doc) — but that's an ordinary allocation,
-    /// not a device re-init, so this field is what keeps `warmup()`'s call and every real chat
-    /// turn on the SAME VkDevice/allocator/pipeline-cache instead of constructing a new one each
-    /// time.
-    mtp_vk: Option<infr_vulkan::VulkanBackend>,
+    /// Cached MTP head weights and 1-layer KV buffers bound on `session.be`. Declared BEFORE
+    /// `session` so Rust always drops these Vulkan buffers before `session.be`'s `VkDevice` is
+    /// destroyed. Reused across turns so `BdaWeightArena` stays flat.
+    mtp_head: Option<crate::mtp::MtpHeadCache>,
+    /// Set once when MTP head allocation is refused (e.g. VRAM guard / OOM) so subsequent turns
+    /// stay on plain decode without retrying the failed allocation.
+    mtp_degraded: bool,
+    session: Option<crate::seam::model::DenseVulkanSession>,
     /// Physical device this chat's session pins: `Some(idx)` = `VulkanN` (the multi-device path,
     /// `new_on`), `None` = the default device (`new`). Threaded into
-    /// [`ensure_session`](Self::ensure_session) and
-    /// [`ensure_mtp_backend`](Self::ensure_mtp_backend) so the whole model — weights, KV, MTP
-    /// trunk/head — lands on the one chosen GPU.
+    /// [`ensure_session`](Self::ensure_session) so the whole model — weights, KV, and MTP head —
+    /// lands on the one chosen GPU.
     dev: Option<usize>,
 }
 
@@ -42,9 +40,10 @@ impl DenseSeamChat {
     pub fn new(model: SeamModel) -> Self {
         Self {
             model,
-            session: None,
             mtp: Default::default(),
-            mtp_vk: None,
+            mtp_head: None,
+            mtp_degraded: false,
+            session: None,
             dev: None,
         }
     }
@@ -55,9 +54,10 @@ impl DenseSeamChat {
     pub fn new_on(model: SeamModel, idx: usize) -> Self {
         Self {
             model,
-            session: None,
             mtp: Default::default(),
-            mtp_vk: None,
+            mtp_head: None,
+            mtp_degraded: false,
+            session: None,
             dev: Some(idx),
         }
     }
@@ -84,22 +84,6 @@ impl DenseSeamChat {
         Ok(())
     }
 
-    /// Lazily construct the shared MTP Vulkan backend (see [`mtp_vk`](Self::mtp_vk)'s doc) —
-    /// `generate`'s MTP branch calls this instead of letting `crate::mtp::generate_mtp_spec_vulkan`
-    /// construct its own per-call backend.
-    fn ensure_mtp_backend(&mut self) -> Result<()> {
-        if self.mtp_vk.is_none() {
-            let cfg = self.model.cfg().clone();
-            self.mtp_vk = Some(match self.dev {
-                Some(idx) => infr_vulkan::VulkanBackend::new_on_with(idx, cfg)
-                    .map_err(|e| anyhow::anyhow!("vulkan init (Vulkan{idx}): {e}"))?,
-                None => infr_vulkan::VulkanBackend::new_with(cfg)
-                    .map_err(|e| anyhow::anyhow!("vulkan init: {e}"))?,
-            });
-        }
-        Ok(())
-    }
-
     fn generate_tokens(
         &mut self,
         prompt_tokens: &[u32],
@@ -107,23 +91,40 @@ impl DenseSeamChat {
         req: Option<&crate::sampling::RequestCtx>,
         on_piece: &mut dyn FnMut(&str),
     ) -> Result<GenStats> {
-        let mtp_ok = !crate::sampling::adjusts_logits(req);
-        if mtp_ok && self.mtp.wants(&self.model)? {
-            self.ensure_mtp_backend()?;
+        self.ensure_session()?;
+        if !self.mtp_degraded && self.mtp.wants(&self.model)? {
             let head = self.mtp.head().expect("the gate loaded it");
-            let vk = self.mtp_vk.as_ref().expect("ensure_mtp_backend set it");
-            return crate::mtp::generate_mtp_spec_vulkan_timed_on_tokens(
-                vk,
+            let session = self.session.as_mut().expect("ensure_session opened it");
+            match crate::mtp::ensure_mtp_head_cache(
+                &session.be,
+                &mut self.mtp_head,
                 &self.model,
                 head,
-                prompt_tokens,
-                max_new,
-                req,
-                |p| on_piece(p),
-            )
-            .map(|(stats, _)| stats);
+                session.max_ctx,
+            ) {
+                Ok(()) => {
+                    return crate::mtp::generate_mtp_spec_vulkan_session_tokens(
+                        session,
+                        self.mtp_head
+                            .as_mut()
+                            .expect("ensure_mtp_head_cache populated it"),
+                        &self.model,
+                        prompt_tokens,
+                        max_new,
+                        req,
+                        |p| on_piece(p),
+                    )
+                    .map(|(stats, _)| stats);
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "[infr] MTP head allocation refused ({e}); falling back to plain decode \
+                         on the persistent session."
+                    );
+                    self.mtp_degraded = true;
+                }
+            }
         }
-        self.ensure_session()?;
         self.model.generate_vulkan_session_tokens(
             self.session.as_mut().expect("ensure_session opened it"),
             prompt_tokens,
@@ -185,7 +186,6 @@ impl ChatModel for DenseSeamChat {
         self.session
             .as_ref()
             .map(crate::seam::model::DenseVulkanSession::device_name)
-            .or_else(|| self.mtp_vk.as_ref().map(|vk| vk.capabilities().name))
     }
 
     fn ctx_len(&self) -> Option<usize> {

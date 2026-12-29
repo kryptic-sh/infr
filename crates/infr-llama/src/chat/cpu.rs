@@ -33,7 +33,7 @@ impl CpuDenseChat {
         // against (a backend whose head numerics drift from its trunk shows a lower alpha here).
         // A fresh gate per reply: this backend resolves and loads the head every turn.
         let mut mtp: crate::mtp::MtpGate = Default::default();
-        if !crate::sampling::adjusts_logits(req) && mtp.wants(&self.model)? {
+        if mtp.wants(&self.model)? {
             let head = mtp.head().expect("the gate loaded it");
             return crate::mtp::generate_mtp_spec_cpu_timed_tokens(
                 &self.model,

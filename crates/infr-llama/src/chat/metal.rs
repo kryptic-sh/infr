@@ -54,7 +54,7 @@ impl MetalSeamChat {
         // Metal trunk + head, instead of the plain session decode. The committed stream is the
         // target's greedy stream (the same invariant Vulkan MTP holds), so the two are
         // token-identical — pinned by the greedy-equivalence check in the CLI validation.
-        if !crate::sampling::adjusts_logits(req) && self.mtp.wants(&self.model)? {
+        if self.mtp.wants(&self.model)? {
             let head = self.mtp.head().expect("the gate loaded it");
             return crate::mtp::generate_mtp_spec_metal_tokens(
                 &self.model,

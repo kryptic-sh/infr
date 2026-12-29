@@ -36,7 +36,7 @@ pub use draft::{DEFAULT_P_MIN, catch_up, draft};
 use draft::{draft_stochastic, top1_softmax};
 pub(crate) use gate::MtpGate;
 use graph::{build_mtp_draft_chain_graph, build_mtp_graph};
-pub use session::MtpHeadSession;
+pub use session::{MtpHeadCache, MtpHeadSession};
 #[cfg(test)]
 use spec::nonleading_base;
 pub use spec::{DEFAULT_N_MAX, MtpTiming};
@@ -44,32 +44,16 @@ use spec::{MtpBudget, generate_mtp_spec_core};
 use weights::{BindWeightFn, build_embed_chain_buf, upload_mtp_head_bufs};
 pub use weights::{MtpHeadWeights, MtpTensor, load_mtp_head, resolve_own_embed_table};
 
-/// MASTER KILL-SWITCH for the whole MTP self-speculative decode path — currently **DISABLED**.
+/// Master switch for the MTP self-speculative decode path — **ENABLED**.
 ///
-/// Every MTP entry point (the `chat/{cpu,metal,vulkan}.rs` `INFR_MTP=1` gates, `infr bench`'s
-/// `mtp` arm, `infr compare`'s `mtp128` column) routes through this. While it returns `false`:
-/// `INFR_MTP=1` is IGNORED with a warning, and a head-bearing GGUF (Qwen3.5-*-MTP) simply runs the
-/// ORDINARY non-speculative decode path — the `nextn` head tensors are left unused, which is
-/// harmless (they are extra tensors, not a different trunk).
+/// Every MTP entry point (`chat/{cpu,metal,vulkan}.rs` `INFR_MTP=1` gates, `infr bench`'s `mtp`
+/// arm, `infr compare`'s `mtp128` column) routes through this.
 ///
-/// WHY (2026-07-13): MTP's contract is that its output is token-identical to non-speculative greedy
-/// ("pure speedup"). That no longer holds. int8-activation decode kernels — which every fast dtype
-/// now uses — carry small per-token rounding noise, and MTP's verify batch and the plain-decode
-/// chain it must match are computed at DIFFERENT sequence positions with different KV state. The
-/// same noise that plain decode absorbs harmlessly is enough to flip a close-margin greedy argmax
-/// across the two streams, so `mtp_spec_matches_target_only_greedy` fails. This is NOT a
-/// bit-identity bug (`mmv_row1_bit_identical` passes — decode and verify share one kernel, but for
-/// Q4_K and Q6_K under `mmv_mrow.m1_decode`, whose one-row build is another) and NOT an accuracy
-/// cliff (the `gpu_seam_matches_cpu_*` tests pass, output stays coherent). It is inherent
-/// quantization noise, and it was BLOCKING the int8 decode tier for Q6_K (+10% decode, +34%
-/// prefill) and others. Rather than hold every other dtype's win hostage to a speculative-decode
-/// path that was already our slowest row (0.59-0.78x vs llama.cpp), MTP is parked.
-///
-/// TO RE-ENABLE: return `true` here, then make `mtp_spec_matches_target_only_greedy` pass again.
-/// The real fix is an accuracy mitigation (e.g. re-verify in f32 when the top-2 logit margin is
-/// below a threshold), NOT faster kernels — see `infr_vulkan`'s `mmv_mw_choice` doc.
+/// Greedy identity against non-speculative target-only decode is preserved by matching the
+/// ordinary prompt-prefill + `m = 1` frontier split, keeping verify batches within the
+/// bit-identical `MMV_MROW_ROWS` band, and re-verifying tight-margin GPU rows at `m = 1`.
 pub fn mtp_enabled() -> bool {
-    false
+    true
 }
 
 /// The SINGLE MTP opt-in decision the chat backends share (`chat::vulkan`/`chat::metal`/`chat::cpu`

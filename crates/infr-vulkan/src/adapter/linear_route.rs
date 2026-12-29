@@ -80,7 +80,7 @@ pub(super) use float::{
     f16_fused_add_native_ok, f16_native_gemv_choice, f32_small_mrow_ok, float_linear,
 };
 pub(super) use kq_fma::{KqFmaFill, fma_wide_plan};
-pub(super) use mrow::{MrowArm, mrow_arm, untiled_int8_chunk};
+pub(super) use mrow::{MrowArm, moe_verify_keep_float, mrow_arm, untiled_int8_chunk};
 pub(super) use nc_gemm::{dp4a_kq_ok, mmq_wide_ok, nc_prefill_gemm};
 pub(super) use nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};
 pub(super) use q8::{

@@ -1406,6 +1406,28 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
         mrow_arm(t_open, &verify, DType::Q4K, 2, 1024, 1024),
         Some(MrowArm::F32)
     );
+    // At m = 9..=16 (past `linear_native_mrow_at`'s 8-row limit), `mrow_arm` returns `None`, and
+    // `moe_verify_keep_float` keeps the verify batch off the tiled int8 `mmq` tier so MoE verify
+    // matches one-row float decode.
+    assert_eq!(mrow_arm(t_open, &verify, DType::Q4K, 12, 1024, 1024), None);
+    assert!(
+        moe_verify_keep_float(&open, &verify, 12),
+        "routed MTP verify at m=12 with mmv_mw.moe_float must stay off tiled int8 GEMM"
+    );
+    let moe_float_off = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "mmv_mw.moe_float=false")],
+    );
+    assert!(
+        !moe_verify_keep_float(&moe_float_off, &verify, 12),
+        "mmv_mw.moe_float=false releases the float verify guard"
+    );
+    let mut non_verify = Graph::new();
+    non_verify.part_of_routed = true;
+    assert!(
+        !moe_verify_keep_float(&open, &non_verify, 12),
+        "ordinary prefill on a routed graph still uses tiled GEMM"
+    );
 }
 
 /// `deltanet.prefill_mode` picks the batched DeltaNet kernels, each mode falling down the list

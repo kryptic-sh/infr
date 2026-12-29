@@ -79,6 +79,21 @@ fn mrow_arm_from(
     }
 }
 
+/// Whether an MTP verify batch on a routed-expert graph with `mmv_mw.moe_float` on must stay off
+/// the tiled GEMM tier (whose non-coopmat arm routes `m = 9..=16` to the int8 `mmq` tile while
+/// one-row decode runs the float GEMVs). Keeping such batches on the per-row f32 dequant GEMV
+/// avoids the float-decode / int8-verify mismatch.
+pub(in crate::adapter) fn moe_verify_keep_float(
+    tuning: &crate::tuning::Tuning,
+    graph: &Graph,
+    m: usize,
+) -> bool {
+    graph.mtp_verify
+        && tuning.mmv_mw_moe_float
+        && graph.has_routed_experts()
+        && m <= MROW_BANDS[MROW16_BAND].max_m
+}
+
 /// The row count of each int8 multi-row GEMV dispatch that serves a `dt` `Linear` of `m` rows the
 /// tiled tier cannot take and the multi-row bands stop short of (`m` past the band maximum), or
 /// `None` to leave it on the per-row f32 dequant GEMV. Only `out_f % 64 != 0` can take it:

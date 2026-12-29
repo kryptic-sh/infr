@@ -6,8 +6,43 @@ use anyhow::{Result, anyhow};
 use infr_core::backend::{Backend, BufferUsage};
 
 use super::{
-    BindWeightFn, MtpBudget, MtpHeadSession, MtpHeadWeights, MtpTiming, generate_mtp_spec_core,
+    BindWeightFn, MtpBudget, MtpHeadCache, MtpHeadSession, MtpHeadWeights, MtpTiming,
+    generate_mtp_spec_core,
 };
+
+/// Persistent Vulkan MTP state: caches uploaded head weights/KV and trunk `SeamKv` across turns
+/// on the same [`infr_vulkan::VulkanBackend`] so `BdaWeightArena` memory stays flat instead of
+/// re-binding all weights on every call.
+#[derive(Default)]
+pub struct MtpVulkanCache {
+    head: Option<MtpHeadCache>,
+    trunk: Option<crate::seam::SeamKv>,
+}
+
+/// Ensure `head_cache` is populated on `vk` with at least `max_ctx` head KV slots, uploading
+/// head weights only on the first call.
+pub fn ensure_mtp_head_cache(
+    vk: &infr_vulkan::VulkanBackend,
+    head_cache: &mut Option<MtpHeadCache>,
+    model: &crate::SeamModel,
+    head: &MtpHeadWeights,
+    max_ctx: usize,
+) -> Result<()> {
+    let cfg = model.config();
+    match head_cache {
+        Some(cache) => cache.ensure_ctx(vk, cfg, max_ctx),
+        None => {
+            *head_cache = Some(MtpHeadCache::new_vulkan(
+                vk,
+                model.gguf(),
+                cfg,
+                head,
+                max_ctx,
+            )?);
+            Ok(())
+        }
+    }
+}
 
 /// The MTP self-speculative generation loop (issue #33 — see `docs/models/mtp.md`'s "The driver"
 /// section and `crate::seam::model::SeamModel::generate_metal_spec`, whose two-model draft/verify/
@@ -189,16 +224,120 @@ pub fn generate_mtp_spec_vulkan_timed_on_tokens(
         model.token_embd()?,
         budget.max_ctx,
     )?;
+    let mut trunk_state = None;
     generate_mtp_spec_core(
         vk,
         &*bind,
         model,
         &mut head_sess,
+        &mut trunk_state,
         budget,
         prompt_tokens,
         req,
         on_piece,
     )
+}
+
+/// Cached twin of [`generate_mtp_spec_vulkan_timed_on_tokens`]: reuses uploaded head and trunk
+/// weights in `cache` across repeated turns on `vk` so device memory stays flat.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "backend, cache, model, head, tokens, budget, request context, and callback"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn generate_mtp_spec_vulkan_timed_on_cached(
+    vk: &infr_vulkan::VulkanBackend,
+    cache: &mut MtpVulkanCache,
+    model: &crate::SeamModel,
+    head: &MtpHeadWeights,
+    prompt_tokens: &[u32],
+    max_new: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+    on_piece: impl FnMut(&str),
+) -> Result<(crate::GenStats, MtpTiming)> {
+    if crate::sampling::abort_requested(req) {
+        return Ok((crate::GenStats::default(), MtpTiming::default()));
+    }
+    let _scope = crate::seam::enter_backend_scope(vk);
+    let cfg = model.config();
+    let budget = MtpBudget::of(model, prompt_tokens.len(), max_new);
+    ensure_mtp_head_cache(vk, &mut cache.head, model, head, budget.max_ctx)?;
+    let bind = crate::seam::vulkan_upload_bind(vk, model.gguf(), cfg);
+    let mut head_sess = MtpHeadSession::from_cache(
+        vk,
+        cfg,
+        model.engine_cfg(),
+        cache
+            .head
+            .as_mut()
+            .expect("ensure_mtp_head_cache populated it"),
+        model.token_embd()?,
+    );
+    generate_mtp_spec_core(
+        vk,
+        &*bind,
+        model,
+        &mut head_sess,
+        &mut cache.trunk,
+        budget,
+        prompt_tokens,
+        req,
+        on_piece,
+    )
+}
+
+/// Run MTP self-speculative decode directly on a persistent [`crate::seam::model::DenseVulkanSession`]
+/// using a cached [`MtpHeadCache`] bound on the same `VulkanBackend`. Shares the session's
+/// uploaded trunk weights, KV cache, and placement pins — no second `VulkanBackend`, no
+/// cross-turn `BdaWeightArena` retention leak, and no conflict with `generate_constrained`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn generate_mtp_spec_vulkan_session_tokens(
+    session: &mut crate::seam::model::DenseVulkanSession,
+    head_cache: &mut MtpHeadCache,
+    model: &crate::SeamModel,
+    prompt_tokens: &[u32],
+    max_new: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+    on_piece: impl FnMut(&str),
+) -> Result<(crate::GenStats, MtpTiming)> {
+    if crate::sampling::abort_requested(req) {
+        return Ok((crate::GenStats::default(), MtpTiming::default()));
+    }
+    let slot = session.pool.pick(
+        &session.be,
+        model.config(),
+        &session.cfg,
+        prompt_tokens,
+        req.and_then(|r| r.tenant()),
+    )?;
+    let max_ctx = session.max_ctx;
+    let _scope = crate::seam::PlacementScope::enter(session.pins().clone());
+    let cfg = model.config();
+    let reply = crate::seam::model::reply_budget(max_new, max_ctx, prompt_tokens.len());
+    let budget = MtpBudget::with_ctx(max_new, reply, max_ctx);
+    let res = {
+        let bind = crate::seam::vulkan_upload_bind(&session.be, model.gguf(), cfg);
+        let mut head_sess = MtpHeadSession::from_cache(
+            &session.be,
+            cfg,
+            &session.cfg,
+            head_cache,
+            model.token_embd()?,
+        );
+        generate_mtp_spec_core(
+            &session.be,
+            &*bind,
+            model,
+            &mut head_sess,
+            &mut session.pool.slots[slot],
+            budget,
+            prompt_tokens,
+            req,
+            on_piece,
+        )
+    };
+    session.refresh_max_ctx(slot);
+    res
 }
 
 /// Metal twin of [`generate_mtp_spec_vulkan_timed`] — the SAME draft-verify-catchup driver over
@@ -252,11 +391,13 @@ pub fn generate_mtp_spec_metal_timed_tokens(
         model.token_embd()?,
         budget.max_ctx,
     )?;
+    let mut trunk_state = None;
     generate_mtp_spec_core(
         &mtl,
         bind,
         model,
         &mut head_sess,
+        &mut trunk_state,
         budget,
         prompt_tokens,
         req,
@@ -316,11 +457,13 @@ pub fn generate_mtp_spec_cpu_timed_tokens(
         model.token_embd()?,
         budget.max_ctx,
     )?;
+    let mut trunk_state = None;
     generate_mtp_spec_core(
         &cpu,
         bind,
         model,
         &mut head_sess,
+        &mut trunk_state,
         budget,
         prompt_tokens,
         req,

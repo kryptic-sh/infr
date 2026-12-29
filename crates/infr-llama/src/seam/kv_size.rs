@@ -513,9 +513,25 @@ pub fn kv_init_bytes(
         .sum()
 }
 
+/// Extra device allocations owned by the MTP head when a dense qwen35 model ships an MTP layer:
+/// its 1-layer f16 KV cache and (when on-device `Op::EmbedGather` is supported for its table) its
+/// device embedding buffer (`build_embed_chain_buf`).
+fn mtp_head_allocs(cfg: &Config, want_ctx: usize) -> impl Iterator<Item = (usize, usize)> {
+    let has_mtp =
+        cfg.qwen35 && cfg.n_layer_nextn > 0 && cfg.moe.is_none() && cfg.hadamard.is_none();
+    let kv = has_mtp.then(|| {
+        let bytes = want_ctx.saturating_mul(cfg.n_kv * cfg.head_dim * 2);
+        (bytes, bytes)
+    });
+    let embed =
+        (has_mtp && cfg.mtp_embed_chain_bytes > 0).then_some((cfg.mtp_embed_chain_bytes, 0));
+    kv.into_iter().chain(embed)
+}
+
 /// Every `BufferUsage::KvCache` allocation one session slot can make, in the form
 /// [`kv_init_allocs`] gives: those, then the snapshot of each recurrent layer's state
-/// ([`kv_recurrent_alloc_bytes`]), which `snapshot_delta` allocates on first use.
+/// ([`kv_recurrent_alloc_bytes`]), which `snapshot_delta` allocates on first use, plus any
+/// MTP head KV and device embedding buffer (`build_embed_chain_buf`).
 pub fn kv_slot_allocs(
     cfg: &Config,
     want_ctx: usize,
@@ -528,6 +544,7 @@ pub fn kv_slot_allocs(
     kv_init_allocs(cfg, want_ctx, ring, ubatch, row_align, k_fmt, v_fmt)
         .chain((0..cfg.n_layer).filter_map(|l| kv_recurrent_alloc_bytes(cfg, l)))
         .chain(q4_ple_state_bytes(cfg).map(|b| (b, 0)))
+        .chain(mtp_head_allocs(cfg, want_ctx))
 }
 
 /// Config/env-level gate for SWA ring KV sizing, shared by the runner's allocation and the

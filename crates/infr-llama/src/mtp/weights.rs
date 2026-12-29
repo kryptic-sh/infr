@@ -83,6 +83,9 @@ fn optional(g: &Gguf, cfg: &crate::Config, name: &str) -> Result<Option<MtpTenso
 /// anything else) and dense `cfg.qwen35`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
+    if cfg.hy_v4_flash {
+        bail!("hy_v4_flash: the MTP block is not supported yet");
+    }
     if !cfg.qwen35 || cfg.n_layer_nextn != 1 {
         bail!(
             "load_mtp_head: requires a qwen35 GGUF with nextn_predict_layers==1 (got qwen35={}, \

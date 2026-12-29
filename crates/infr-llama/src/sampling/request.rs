@@ -492,10 +492,3 @@ pub fn abort_requested(req: Option<&RequestCtx>) -> bool {
     }
     req.is_some_and(RequestCtx::aborted)
 }
-
-/// Does this request need the decode loop's ordinary per-token sampling path rather than the MTP
-/// draft-verify loop? A `logit_bias` or a penalty rewrites the row, and logprobs need the whole
-/// row on the host; MTP's draft head does neither.
-pub fn adjusts_logits(req: Option<&RequestCtx>) -> bool {
-    req.is_some_and(|r| r.sampling().patches_logits() || r.sampling().wants_logprobs())
-}

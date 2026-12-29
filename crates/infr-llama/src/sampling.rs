@@ -8,7 +8,6 @@ mod request;
 mod step_gate;
 
 pub(crate) use penalties::Penalties;
-pub(crate) use request::adjusts_logits;
 pub use request::{RequestCtx, RequestSampling, UnsupportedSampling, abort_requested};
 pub use step_gate::StepGate;
 

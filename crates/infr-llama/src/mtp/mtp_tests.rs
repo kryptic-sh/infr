@@ -633,11 +633,13 @@ fn stopped_spec_run(
     .expect("head session");
     let req = RequestCtx::new(RequestSampling::default());
     let mut pieces = 0;
+    let mut trunk_state = None;
     let stats = generate_mtp_spec_core(
         trunk,
         &*upload_to(trunk),
         &model,
         &mut head_sess,
+        &mut trunk_state,
         budget,
         &prompt_tokens,
         Some(&req),
@@ -763,6 +765,7 @@ fn a_stop_during_an_mtp_reprimes_prefill_is_an_abort() {
                 &mut None,
                 64,
                 false,
+                None,
             )
             .expect_err("no token came");
             assert!(is_shutdown_abort(&*err), "{err:#}");
@@ -940,11 +943,13 @@ fn mtp_draft_and_catchup_align_token_h_pos_across_prime_cycles_and_reprime() {
     };
 
     let mut out_text = String::new();
+    let mut trunk_state = None;
     let (stats, _) = generate_mtp_spec_core(
         &cpu,
         trunk_bind,
         &model,
         &mut head_sess,
+        &mut trunk_state,
         budget,
         &prompt_tokens,
         None,
@@ -977,6 +982,7 @@ fn mtp_draft_and_catchup_align_token_h_pos_across_prime_cycles_and_reprime() {
         &full,
         &mut ref_state,
         budget.max_ctx,
+        None,
     )
     .expect("ground-truth target h");
 
@@ -1093,11 +1099,13 @@ fn mtp_draft_and_catchup_align_token_h_pos_across_prime_cycles_and_reprime() {
         budget1.max_ctx,
     )
     .expect("head session p=1");
+    let mut trunk_state1 = None;
     generate_mtp_spec_core(
         &cpu,
         trunk_bind,
         &model,
         &mut head_sess1,
+        &mut trunk_state1,
         budget1,
         &prompt1,
         None,
@@ -1192,9 +1200,9 @@ fn mtp_head_session_prefers_own_embed_tokens_and_falls_back_to_token_embd() {
     };
     let mut rng_a = 12345u64;
     let mut rng_b = 12345u64;
-    let ds_main = super::draft_stochastic(&mut s_main, 1, &h0, 1, 3, sampler, &mut rng_a)
+    let ds_main = super::draft_stochastic(&mut s_main, 1, &h0, 1, 3, sampler, None, &mut rng_a)
         .expect("draft_stochastic main");
-    let ds_poison = super::draft_stochastic(&mut s_poison, 1, &h0, 1, 3, sampler, &mut rng_b)
+    let ds_poison = super::draft_stochastic(&mut s_poison, 1, &h0, 1, 3, sampler, None, &mut rng_b)
         .expect("draft_stochastic poison");
     assert_eq!(
         ds_main, ds_poison,
@@ -1292,4 +1300,397 @@ fn mtp_head_session_prefers_own_embed_tokens_and_falls_back_to_token_embd() {
         embd_no[2 * NE..3 * NE],
         "head must fall back to token_embd when nextn.embed_tokens is absent"
     );
+}
+
+/// `RequestCtx` sampling overrides (`logit_bias`, repetition/presence/frequency penalties,
+/// `min_p`, `logprobs`, deterministic `seed`, and `natural_stop`) propagate through the MTP
+/// draft-verify loop and match target-only CPU decode.
+#[test]
+fn mtp_request_ctx_penalties_logit_bias_logprobs_and_deterministic_seed() {
+    let (_tmp, model, head) = load_tiny_mtp("mtp-req-ctx", false);
+    let max_new = 10;
+
+    // 1. `logit_bias` + `logprobs` in greedy mode must match plain target-only CPU decode.
+    let bias_sampling = RequestSampling {
+        temp: Some(0.0),
+        logit_bias: vec![(3, 50.0)],
+        logprobs: Some(3),
+        ..Default::default()
+    };
+    let req_ref = RequestCtx::new(bias_sampling.clone());
+    let mut ref_out = String::new();
+    model
+        .generate_cpu("abc", max_new, Some(&req_ref), |p| ref_out.push_str(p))
+        .expect("ref logit_bias decode");
+    let ref_lps = req_ref.take_logprobs();
+
+    let req_mtp = RequestCtx::new(bias_sampling);
+    let mut mtp_out = String::new();
+    let (stats, _) =
+        generate_mtp_spec_cpu_timed(&model, &head, "abc", max_new, Some(&req_mtp), |p| {
+            mtp_out.push_str(p);
+        })
+        .expect("mtp logit_bias decode");
+    let mtp_lps = req_mtp.take_logprobs();
+    assert_eq!(stats.n_gen, max_new);
+    assert_eq!(mtp_out, ref_out, "MTP must honour RequestCtx logit_bias");
+    assert_eq!(
+        mtp_lps.len(),
+        max_new,
+        "MTP must record one logprob per token"
+    );
+    assert_eq!(mtp_lps.len(), ref_lps.len());
+    for (i, (m, r)) in mtp_lps.iter().zip(&ref_lps).enumerate() {
+        assert_eq!(m.token, r.token, "logprob[{i}] token mismatch");
+        assert!(
+            (m.logprob - r.logprob).abs() < 1e-4,
+            "logprob[{i}] value mismatch: mtp={} ref={}",
+            m.logprob,
+            r.logprob
+        );
+        assert_eq!(m.top.len(), 3, "top_logprobs count");
+    }
+
+    // 2. Repetition + presence + frequency penalties in greedy mode must match plain CPU decode.
+    let pen_sampling = RequestSampling {
+        temp: Some(0.0),
+        repeat_penalty: 1.5,
+        repeat_last_n: 16,
+        presence_penalty: 0.8,
+        frequency_penalty: 0.4,
+        ..Default::default()
+    };
+    let req_pen_ref = RequestCtx::new(pen_sampling.clone());
+    let mut ref_pen = String::new();
+    model
+        .generate_cpu("abc", max_new, Some(&req_pen_ref), |p| ref_pen.push_str(p))
+        .expect("ref penalties decode");
+
+    let req_pen_mtp = RequestCtx::new(pen_sampling);
+    let mut mtp_pen = String::new();
+    generate_mtp_spec_cpu_timed(&model, &head, "abc", max_new, Some(&req_pen_mtp), |p| {
+        mtp_pen.push_str(p);
+    })
+    .expect("mtp penalties decode");
+    assert_eq!(
+        mtp_pen, ref_pen,
+        "MTP must honour RequestCtx repeat/presence/frequency penalties"
+    );
+
+    // 3. Stochastic mode with `temp > 0`, `min_p`, and fixed `seed` must be deterministic across
+    //    repeated runs.
+    let stoch_sampling = RequestSampling {
+        temp: Some(0.8),
+        top_k: Some(8),
+        top_p: Some(0.95),
+        min_p: Some(0.05),
+        seed: Some(4242),
+        ..Default::default()
+    };
+    let mut run_a = String::new();
+    let req_a = RequestCtx::new(stoch_sampling.clone());
+    generate_mtp_spec_cpu_timed(&model, &head, "abc", max_new, Some(&req_a), |p| {
+        run_a.push_str(p);
+    })
+    .expect("stochastic run A");
+
+    let mut run_b = String::new();
+    let req_b = RequestCtx::new(stoch_sampling);
+    generate_mtp_spec_cpu_timed(&model, &head, "abc", max_new, Some(&req_b), |p| {
+        run_b.push_str(p);
+    })
+    .expect("stochastic run B");
+    assert_eq!(
+        run_a, run_b,
+        "stochastic MTP with fixed RequestCtx seed must be deterministic"
+    );
+
+    // 4. `natural_stop` is `true` when EOS (token 15) is forced via `logit_bias` with
+    //    `ignore_eos = false`.
+    let tmp_eos = TempGguf::write("mtp-natural-stop", &tiny_qwen35_mtp_model(false));
+    let mut ec_eos = crate::EngineConfig::default();
+    ec_eos.sampling.temp = 0.0;
+    ec_eos.sampling.ignore_eos = false;
+    let model_eos = crate::SeamModel::load_with(tmp_eos.path(), None, Arc::new(ec_eos))
+        .expect("load eos model");
+    let head_eos = load_mtp_head(model_eos.gguf(), model_eos.config()).expect("load eos head");
+    let eos_id = model_eos.config().eos.expect("eos id");
+    let req_eos = RequestCtx::new(RequestSampling {
+        temp: Some(0.0),
+        logit_bias: vec![(eos_id, 100.0)],
+        ..Default::default()
+    });
+    let (eos_stats, _) = generate_mtp_spec_cpu_timed(
+        &model_eos,
+        &head_eos,
+        "abc",
+        max_new,
+        Some(&req_eos),
+        |_| {},
+    )
+    .expect("eos mtp decode");
+    assert!(
+        eos_stats.natural_stop,
+        "hitting EOS must set natural_stop = true"
+    );
+    assert_eq!(eos_stats.n_gen, 1, "must stop immediately on EOS");
+}
+
+/// `kv_bytes_estimate_fmt` includes the MTP head's 1-layer KV cache and `build_embed_chain_buf`,
+/// head allocation refusal returns `Err` cleanly, and (when a Vulkan GPU is present) `DenseSeamChat`
+/// shares one persistent session across repeated MTP turns and `generate_constrained` without
+/// leaking `BdaWeightArena` memory.
+#[test]
+fn mtp_head_cache_kv_estimate_and_session_reuse() {
+    let (_tmp, model, head) = load_tiny_mtp("mtp-cache-est", false);
+    let cfg = model.config();
+
+    // `kv_bytes_estimate_fmt` must add both the head's 1-layer f16 KV cache and
+    // `mtp_embed_chain_bytes` (`build_embed_chain_buf`) on top of the trunk estimate.
+    let mut with_embed_chain = cfg.clone();
+    with_embed_chain.mtp_embed_chain_bytes = 4096;
+    let mut without_nextn = cfg.clone();
+    without_nextn.n_layer_nextn = 0;
+    without_nextn.mtp_embed_chain_bytes = 0;
+    let want_ctx = 64usize;
+    let with_est = crate::seam::kv_bytes_estimate_fmt(
+        &with_embed_chain,
+        want_ctx,
+        false,
+        32,
+        crate::seam::KvAlign::NONE,
+        infr_core::DType::F16,
+        infr_core::DType::F16,
+    );
+    let without_est = crate::seam::kv_bytes_estimate_fmt(
+        &without_nextn,
+        want_ctx,
+        false,
+        32,
+        crate::seam::KvAlign::NONE,
+        infr_core::DType::F16,
+        infr_core::DType::F16,
+    );
+    let expected_delta = (2 * want_ctx * cfg.n_kv * cfg.head_dim * 2
+        + with_embed_chain.mtp_embed_chain_bytes) as u64;
+    assert_eq!(
+        with_est - without_est,
+        expected_delta,
+        "kv_bytes_estimate_fmt must account for MTP head KV + build_embed_chain_buf"
+    );
+
+    // Allocation refusal during head build returns an Err cleanly (no panic).
+    struct RefusingAllocBackend;
+    impl Backend for RefusingAllocBackend {
+        fn name(&self) -> &'static str {
+            "refuse-alloc"
+        }
+        fn capabilities(&self) -> infr_core::backend::Capabilities {
+            infr_core::backend::Capabilities::default()
+        }
+        fn memory(&self) -> Option<&dyn infr_core::DeviceMemory> {
+            None
+        }
+        fn sync(&self) -> infr_core::Result<()> {
+            Ok(())
+        }
+        fn alloc(
+            &self,
+            _bytes: usize,
+            _usage: BufferUsage,
+        ) -> infr_core::Result<Box<dyn infr_core::backend::Buffer>> {
+            Err(infr_core::Error::Backend("simulated VRAM refusal".into()))
+        }
+        fn upload(
+            &self,
+            _buf: &dyn infr_core::backend::Buffer,
+            _data: &[u8],
+        ) -> infr_core::Result<()> {
+            Ok(())
+        }
+        fn download(
+            &self,
+            _buf: &dyn infr_core::backend::Buffer,
+            _data: &mut [u8],
+        ) -> infr_core::Result<()> {
+            Ok(())
+        }
+        fn compile(
+            &self,
+            _graph: &infr_core::graph::Graph,
+        ) -> infr_core::Result<Box<dyn infr_core::backend::Plan>> {
+            Err(infr_core::Error::Backend("unused".into()))
+        }
+        fn execute(
+            &self,
+            _plan: &dyn infr_core::backend::Plan,
+            _bindings: &infr_core::backend::Bindings<'_>,
+        ) -> infr_core::Result<()> {
+            Err(infr_core::Error::Backend("unused".into()))
+        }
+    }
+    let refuse_be = RefusingAllocBackend;
+    let refuse_bind: &BindWeightFn =
+        &|_name, _tb, _dt, _n| Err(anyhow::anyhow!("simulated weight alloc refusal"));
+    assert!(
+        super::MtpHeadCache::build(&refuse_be, refuse_bind, model.gguf(), cfg, &head, 32).is_err(),
+        "head alloc refusal must return Err cleanly"
+    );
+
+    // On a Vulkan GPU, verify cached repeated MTP turns and constrained↔MTP switching on
+    // `DenseSeamChat` share one backend without leaking weight memory across turns.
+    if let Ok(vk) = infr_vulkan::VulkanBackend::new() {
+        let mut cache = super::MtpVulkanCache::default();
+        let prompt = model.encode("abc").expect("encode");
+        let mut turn1 = String::new();
+        super::generate_mtp_spec_vulkan_timed_on_cached(
+            &vk,
+            &mut cache,
+            &model,
+            &head,
+            &prompt,
+            8,
+            None,
+            |p| turn1.push_str(p),
+        )
+        .expect("cached turn 1");
+        let mut turn2 = String::new();
+        super::generate_mtp_spec_vulkan_timed_on_cached(
+            &vk,
+            &mut cache,
+            &model,
+            &head,
+            &prompt,
+            8,
+            None,
+            |p| turn2.push_str(p),
+        )
+        .expect("cached turn 2");
+        assert_eq!(turn1, turn2, "cached repeated MTP turns must match");
+
+        // `DenseSeamChat` with `spec.mtp = true`: repeated MTP turns + constrained turn + MTP turn.
+        let mut ec_mtp = crate::EngineConfig::default();
+        ec_mtp.sampling.temp = 0.0;
+        ec_mtp.sampling.ignore_eos = true;
+        ec_mtp.spec.mtp = true;
+        let tmp_chat = TempGguf::write("mtp-chat-switch", &tiny_qwen35_mtp_model(false));
+        let chat_model = crate::SeamModel::load_with(tmp_chat.path(), None, Arc::new(ec_mtp))
+            .expect("load mtp chat model");
+        let mut chat = crate::chat::DenseSeamChat::new(chat_model);
+        let mut a = String::new();
+        crate::chat::ChatModel::generate(&mut chat, "abc", 6, None, &mut |p| a.push_str(p))
+            .expect("DenseSeamChat MTP turn 1");
+        let mut b = String::new();
+        crate::chat::ChatModel::generate(&mut chat, "abc", 6, None, &mut |p| b.push_str(p))
+            .expect("DenseSeamChat MTP turn 2");
+        assert_eq!(a, b, "DenseSeamChat repeated MTP turns must match");
+    }
+}
+
+/// `mtp_enabled()` is enabled, and token-by-token MTP draft tokens + probabilities agree across
+/// CPU and Vulkan (when a GPU is present) and match target-only greedy decode.
+#[test]
+fn mtp_enabled_and_token_by_token_draft_parity_cpu_and_vulkan() {
+    assert!(super::mtp_enabled(), "mtp_enabled() must return true");
+    let (_tmp, model, head) = load_tiny_mtp("mtp-draft-parity", false);
+    let cfg = model.config();
+    let ne = cfg.n_embd;
+    let prompt_tokens = model.encode("abc").expect("encode");
+    let p = prompt_tokens.len();
+    let n_max = 4usize;
+    let max_ctx = p + n_max + 8;
+
+    let (_logits, h_rows) = model
+        .verify_logits_and_h_cpu(&prompt_tokens)
+        .expect("verify_logits_and_h_cpu");
+    let mut shifted_h = vec![0f32; (p - 1) * ne];
+    if p > 2 {
+        shifted_h[ne..].copy_from_slice(&h_rows[..(p - 2) * ne]);
+    }
+    let id_last = prompt_tokens[p - 1];
+    let pending_h = &h_rows[(p - 2) * ne..(p - 1) * ne];
+
+    let cpu = infr_cpu::CpuBackend::new();
+    let mut cpu_sess = MtpHeadSession::new_cpu(
+        &cpu,
+        model.gguf(),
+        cfg,
+        model.engine_cfg(),
+        &head,
+        model.token_embd().expect("embd"),
+        max_ctx,
+    )
+    .expect("cpu head session");
+    super::catch_up(&mut cpu_sess, &prompt_tokens[..p - 1], &shifted_h, 0).expect("cpu catch_up");
+    let cpu_drafted = super::draft(
+        &mut cpu_sess,
+        id_last,
+        pending_h,
+        p - 1,
+        super::DEFAULT_P_MIN,
+        n_max,
+    )
+    .expect("cpu draft");
+    assert_eq!(cpu_drafted.len(), n_max);
+    for &(id, prob) in &cpu_drafted {
+        assert!((id as usize) < cfg.vocab);
+        assert!(prob.is_finite() && (0.0..=1.0).contains(&prob));
+    }
+
+    // Synthetic CPU greedy identity against target-only decode.
+    let mut ref_cpu = String::new();
+    model
+        .generate_cpu("abc", 12, None, |piece| ref_cpu.push_str(piece))
+        .expect("ref cpu");
+    let mut spec_cpu = String::new();
+    generate_mtp_spec_cpu_timed(&model, &head, "abc", 12, None, |piece| {
+        spec_cpu.push_str(piece);
+    })
+    .expect("spec cpu");
+    assert_eq!(
+        spec_cpu, ref_cpu,
+        "synthetic CPU MTP must match target-only greedy"
+    );
+
+    // When a Vulkan GPU is present, verify token-by-token draft ids + probs and full greedy loop.
+    if let Ok(vk) = infr_vulkan::VulkanBackend::new() {
+        let mut vk_sess = MtpHeadSession::new_vulkan(
+            &vk,
+            model.gguf(),
+            cfg,
+            model.engine_cfg(),
+            &head,
+            model.token_embd().expect("embd"),
+            max_ctx,
+        )
+        .expect("vk head session");
+        super::catch_up(&mut vk_sess, &prompt_tokens[..p - 1], &shifted_h, 0).expect("vk catch_up");
+        let vk_drafted = super::draft(
+            &mut vk_sess,
+            id_last,
+            pending_h,
+            p - 1,
+            super::DEFAULT_P_MIN,
+            n_max,
+        )
+        .expect("vk draft");
+        assert_eq!(vk_drafted.len(), cpu_drafted.len());
+        for (i, (&(cid, cp), &(vid, vp))) in cpu_drafted.iter().zip(&vk_drafted).enumerate() {
+            assert_eq!(cid, vid, "draft token[{i}] CPU vs Vulkan mismatch");
+            assert!(
+                (cp - vp).abs() < 1e-3,
+                "draft prob[{i}] CPU={cp} vs Vulkan={vp} mismatch"
+            );
+        }
+
+        let mut spec_vk = String::new();
+        super::generate_mtp_spec_vulkan(&model, &head, "abc", 12, None, |piece| {
+            spec_vk.push_str(piece);
+        })
+        .expect("spec vk");
+        assert_eq!(
+            spec_vk, ref_cpu,
+            "synthetic Vulkan MTP must match target-only greedy"
+        );
+    }
 }

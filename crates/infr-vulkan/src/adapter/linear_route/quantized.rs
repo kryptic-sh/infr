@@ -2,7 +2,7 @@
 
 use super::coopmat_gemm::coopmat_gemm;
 use super::f32_prefill::mrow_tier_of;
-use super::mrow::{MrowArm, mrow_arm, untiled_int8_chunk};
+use super::mrow::{MrowArm, moe_verify_keep_float, mrow_arm, untiled_int8_chunk};
 use super::nc_gemm::{dp4a_kq_ok, nc_prefill_gemm};
 use super::nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};
 use super::q8::{Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act, quant_q8_pooled};
@@ -127,7 +127,10 @@ pub(in crate::adapter) fn quant_linear(
     if mrow_route(call, mrow_tier, pool, mmv_memo)? {
         return Ok(());
     }
-    let gemm_ok = m > 1 && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
+    let gemm_ok = m > 1
+        && !moe_verify_keep_float(be_.tuning(), graph, m)
+        && out_f.is_multiple_of(64)
+        && in_f.is_multiple_of(32);
     // The whole GEMM tier below (matmul_native*/matmul_proj, the coopmat tiled prefill
     // GEMM) dispatches ONLY coopmat SPIR-V — RADV still executes it on hardware without
     // the feature (silent, no fault), so gating is required, not optional (issue: coopmat
@@ -793,7 +796,10 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
     }
 
     // 4. Tiled prefill GEMM eligibility.
-    let gemm_ok = m > 1 && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
+    let gemm_ok = m > 1
+        && !moe_verify_keep_float(tuning, graph, m)
+        && out_f.is_multiple_of(64)
+        && in_f.is_multiple_of(32);
     let cm8_ok = gemm_ok
         && resident_buf
         && caps.f16_coopmat_8x8()

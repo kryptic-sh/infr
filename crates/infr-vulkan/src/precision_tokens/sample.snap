@@ -51,3 +51,9 @@ lightning_indexer_cand_src
 lightning_indexer_mask
   1 call unpackHalf2x16
 
+msa_indexer
+  5 call unpackHalf2x16
+
+msa_indexer_q16
+  6 call unpackHalf2x16
+

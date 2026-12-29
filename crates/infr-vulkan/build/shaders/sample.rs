@@ -21,6 +21,9 @@ pub(super) const SAMPLE: &[Entry] = &[
         "lightning_indexer_cand_dst",
         &["-DCAND_DST"],
     ),
+    // MiniMax M3 sparse attention indexer (Op::MsaIndexer).
+    ("msa_indexer", "msa_indexer", &[]),
+    ("msa_indexer", "msa_indexer_q16", &["-DQ_F16"]),
     ("topk_mask", "topk_mask", &[]),
     // DeepSeek V4 Sinkhorn hyper-connections (Op::HyperConnectMix / Pre / Post). `-DGATES`
     // adds the `post` + `comb` outputs; without it the mix kernel is `build_hc_head`'s

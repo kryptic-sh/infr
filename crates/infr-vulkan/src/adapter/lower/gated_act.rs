@@ -1,7 +1,7 @@
 //! `lower_op`'s arms for the gated FFN activations.
 
-use super::moe::SWIGLU_OAI_REFUSAL;
 use super::*;
+use crate::recorder::{ActBias, GateUp, Q8Out};
 
 /// Gated FFN activation: `act(gate) * up[+up_off]`. up_off (E2B per-layer slice) only
 /// arises with Gelu (gemma); silu/sigmoid are always up_off==0. up_stride enables per-row
@@ -168,7 +168,55 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
             }
             rec.relu2_mul(g_, u_, y, n);
         }
-        Activation::SwigluOai => return Err(be(SWIGLU_OAI_REFUSAL)),
+        Activation::SwigluOai => {
+            if *up_off != 0 || *up_stride != 0 {
+                return Err(be(
+                    "vulkan adapter: GatedAct SwigluOai up_off/stride!=0 unsupported",
+                ));
+            }
+            if *gate_stride != 0 || *gate_block_width != 0 {
+                return Err(be(
+                    "vulkan adapter: GatedAct SwigluOai gate_stride/gate_block_width!=0 \
+                     unsupported",
+                ));
+            }
+            let (rows_n, nff_n) = (*rows as usize, *nff as usize);
+            let bias = ActBias {
+                gate: None,
+                up: None,
+                row_expert: None,
+            };
+            if rows_n > 0
+                && nff_n > 0
+                && nff_n.is_multiple_of(32)
+                && rows_n
+                    .checked_mul(nff_n)
+                    .is_some_and(|total| u32::try_from(total).is_ok())
+                && graph.desc(*gate).dtype == infr_core::DType::F32
+                && graph.desc(*up).dtype == infr_core::DType::F32
+                && graph.desc(*dst).dtype == infr_core::DType::F32
+                && let Some(consumer) = next_linear_q8_consumer(
+                    be_, bindings, graph, fused_add, op_idx, *dst, rows_n, nff_n,
+                )
+            {
+                let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff_n, consumer.tags)?;
+                rec.swiglu_oai_mul(
+                    GateUp::Split(g_, u_),
+                    bias,
+                    y,
+                    Some(Q8Out {
+                        qa: pool[&q8.qa].as_ref(),
+                        dact: pool[&q8.dact].as_ref(),
+                        sact: pool[&q8.sact].as_ref(),
+                    }),
+                    rows_n,
+                    nff_n,
+                )?;
+                *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
+            } else {
+                rec.swiglu_oai_mul(GateUp::Split(g_, u_), bias, y, None, rows_n, nff_n)?;
+            }
+        }
         Activation::Situ { .. } => {
             return Err(be("vulkan adapter: GatedAct Situ unsupported"));
         }
@@ -313,7 +361,38 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
         (Activation::Sigmoid, _) => {
             return Err(be("vulkan adapter: GatedActFused Sigmoid unsupported"));
         }
-        (Activation::SwigluOai, _) => return Err(be(SWIGLU_OAI_REFUSAL)),
+        (Activation::SwigluOai, Some(consumer)) => {
+            let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff, consumer.tags)?;
+            rec.swiglu_oai_mul(
+                GateUp::Fused(gu_),
+                ActBias {
+                    gate: None,
+                    up: None,
+                    row_expert: None,
+                },
+                y,
+                Some(Q8Out {
+                    qa: pool[&q8.qa].as_ref(),
+                    dact: pool[&q8.dact].as_ref(),
+                    sact: pool[&q8.sact].as_ref(),
+                }),
+                rows,
+                nff,
+            )?;
+            *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
+        }
+        (Activation::SwigluOai, None) => rec.swiglu_oai_mul(
+            GateUp::Fused(gu_),
+            ActBias {
+                gate: None,
+                up: None,
+                row_expert: None,
+            },
+            y,
+            None,
+            rows,
+            nff,
+        )?,
         (Activation::Situ { .. }, _) => {
             return Err(be("vulkan adapter: GatedActFused Situ unsupported"));
         }

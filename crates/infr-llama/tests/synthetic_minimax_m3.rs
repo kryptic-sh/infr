@@ -57,6 +57,7 @@ const FIXTURES: [&str; 2] = [
 ];
 
 const ORACLE_MAX_ABS: f32 = 1e-4;
+const VULKAN_MAX_ABS: f32 = 1e-3;
 // `llama.cpp`'s `minimax-m3.cpp` requires `--flash-attn on` to enable MSA, and `llama-graph.cpp`'s
 // `build_attn` (used for the non-MSA dense layers) casts `F32` K/V to `F16` under Flash Attention
 // even when `--cache-type-k f32` is passed. Using `f16` KV for the llama.cpp oracle puts both
@@ -612,7 +613,7 @@ fn analytical_minimax_m3_forward(tmp: &TempGguf, prompt: &[u32], spec: &ModelSpe
 }
 
 #[test]
-fn minimax_m3_parses_config_and_refuses_non_cpu_backends() {
+fn minimax_m3_parses_config() {
     let tmp = TempGguf::write("mm3-parse", &minimax_m3_model(&default_spec()));
     let model = load(&tmp, ORACLE_KV).expect("synthetic minimax-m3 load");
     let cfg = model.config();
@@ -623,15 +624,57 @@ fn minimax_m3_parses_config_and_refuses_non_cpu_backends() {
     );
     assert!(!cfg.is_moe_layer(0) && (1..N_LAYER).all(|l| cfg.is_moe_layer(l)));
     assert!(cfg.can_truncate_to_depth());
+}
 
-    let vk_err = match model.vulkan_session(32) {
-        Ok(_) => panic!("vulkan_session must refuse minimax-m3"),
-        Err(err) => err.to_string(),
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn minimax_m3_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
     };
-    assert!(
-        vk_err.contains("minimax-m3") && vk_err.contains("CPU only"),
-        "{vk_err}"
-    );
+    for (label, with_bias) in [("plain", false), ("qkv-bias", true)] {
+        let mut spec = default_spec();
+        spec.with_qkv_bias = with_bias;
+        let model = minimax_m3_model(&spec);
+        let tmp = TempGguf::write(&format!("mm3-vk-{label}"), &model);
+        let mut cfg = kv_config(ORACLE_KV);
+        cfg.prof.ops =
+            infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+        let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
+            .expect("synthetic minimax-m3 load");
+        for prompt in PROMPTS {
+            let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+            let got = loaded
+                .prefill_logits_vulkan(prompt)
+                .expect("vulkan prefill");
+            let err = max_abs_diff(&want, &got);
+            println!(
+                "synthetic minimax-m3 ({label}) at {} tokens vulkan-vs-cpu max |logit diff| \
+                 {err:e}",
+                prompt.len()
+            );
+            assert!(
+                err < VULKAN_MAX_ABS,
+                "Vulkan misses CPU by {err} on {label} ({} tokens)",
+                prompt.len()
+            );
+        }
+
+        // Multi-step decode via persistent Vulkan session against CPU greedy decode.
+        let mut cpu_ids = Vec::new();
+        loaded
+            .generate_cpu_ids(LONG_PROMPT, 4, |id| cpu_ids.push(id))
+            .expect("cpu generate");
+        let mut session = loaded.vulkan_session(64).expect("vulkan session");
+        let mut vk_ids = Vec::new();
+        loaded
+            .generate_vulkan_session_ids(&mut session, LONG_PROMPT, 4, |id| vk_ids.push(id))
+            .expect("vulkan session generate");
+        assert_eq!(
+            vk_ids, cpu_ids,
+            "minimax-m3 {label} Vulkan decode ids differ from CPU"
+        );
+    }
 }
 
 #[test]

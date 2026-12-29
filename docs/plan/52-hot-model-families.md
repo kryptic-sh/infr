@@ -252,14 +252,14 @@ optional MTP tensors (ignored while MTP is parked).
 Two larger architectures that each introduce a new attention/recurrent
 primitive:
 
-- **S6a — `minimax-m3` (MiniMax M3) — CPU and synthetic parity done 2026-12-29,
-  GPU/real-file open:** `ref/llama.cpp/src/models/minimax-m3.cpp` (617 lines).
-  GQA with per-head pre-RoPE QK-norm, partial NEOX RoPE, MiniMax Sparse
-  Attention (MSA: dedicated indexer K cache + block max-pool + local-force
-  bias + per-KV-head top-k block selection on `is_msa_layer(il)` layers vs dense
-  GQA otherwise), and `swigluoai` activation on leading dense + routed and
-  ungated shared-expert MoE (`exp_probs_b.bias`, `expert_gating_func`, optional
-  `expert_weights_norm`/`expert_weights_scale`).
+- **S6a — `minimax-m3` (MiniMax M3) — CPU, Vulkan, and synthetic parity done
+  2026-12-29, Metal/real-file open:** `ref/llama.cpp/src/models/minimax-m3.cpp`
+  (617 lines). GQA with per-head pre-RoPE QK-norm, partial NEOX RoPE, MiniMax
+  Sparse Attention (MSA: dedicated indexer K cache + block max-pool +
+  local-force bias + per-KV-head top-k block selection on `is_msa_layer(il)`
+  layers vs dense GQA otherwise), and `swigluoai` activation on leading dense +
+  routed and ungated shared-expert MoE (`exp_probs_b.bias`,
+  `expert_gating_func`, optional `expert_weights_norm`/`expert_weights_scale`).
   - **Landed (CPU + synthetic parity):**
     - `MINIMAX_M3` registered in `crates/infr-llama/src/arch.rs` (`TRANSFORMER`,
       `ALL`, `ffn_activation` -> `SwigluOai`) and wired through
@@ -288,10 +288,20 @@ primitive:
       (`<= 3.34e-6`, plain and QKV-bias), planted ablations (MSA, QK-norm,
       shared expert, routed MoE), chunked prefill row identity, and non-CPU
       backend refusal.
+  - **Landed (Vulkan):** `msa_indexer.comp` (`msa_indexer` / `msa_indexer_q16`)
+    and `msa_attention.comp` in `crates/infr-vulkan/shaders/`, wired through
+    `recorder/msa.rs`, `adapter/lower/msa.rs`, `adapter/lower/gated_act.rs`
+    (dense `SwigluOai`), `precision_table/table.rs`, and
+    `precision_tokens/{attn,sample}.snap`; lifted the `minimax-m3` Vulkan
+    refusal in `crates/infr-llama/src/seam/runner/refusals.rs`. Verified with
+    `seam_op_parity::indexer::msa_indexer_and_attention_parity`,
+    `synthetic_minimax_m3::minimax_m3_vulkan_matches_cpu` (prefill `<= 4.38e-4`
+    and 4-token session decode parity on plain and QKV-bias), and
+    `INFR_PROF_OPS=1` confirming `msa_indexer_q16`, `msa_attention`,
+    `qk_norm_rope_bda`, and `swiglu_oai_mul*`.
   - **Still open:** real MiniMax M3 GGUF metadata/logits verification (none in
-    local cache), CPU golden, Vulkan and Metal `Op::MsaIndexer` /
-    `Op::MsaAttention` implementations and `seam_op_parity` cases,
-    `INFR_PROF_OPS=1` dispatch check, and `infr compare` spot-check.
+    local cache), CPU golden, Metal `Op::MsaIndexer` / `Op::MsaAttention`
+    implementations, and `infr compare` spot-check.
 - **S6b — `kimi-linear` (Kimi-Linear-48B-A3B):** CPU and synthetic parity done
   2026-12-29 (`ref/llama.cpp/src/models/kimi-linear.cpp`, 558 lines). Hybrid
   Kimi Delta Attention (KDA) recurrent layers interleaved with unroped absorbed

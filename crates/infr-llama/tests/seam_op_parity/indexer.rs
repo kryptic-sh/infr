@@ -922,3 +922,246 @@ fn lightning_indexer_cand_parity() {
         }
     }
 }
+
+/// `Op::MsaIndexer` and `Op::MsaAttention`: MiniMax M3 block-sparse indexer (block max-pool,
+/// local-block forcing, tie-breaking toward lower block index) chained into sparse GQA attention
+/// over the selected blocks. Checks exact index equality and attention output parity between
+/// Vulkan and CPU across short prefill, local-forced decode, multi-tile blocks (`block_size > 64`),
+/// and non-8-multiple head widths.
+#[test]
+fn msa_indexer_and_attention_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    struct Case {
+        name: &'static str,
+        rows: usize,
+        pos: usize,
+        kv_len: usize,
+        cap: usize,
+        n_head: usize,
+        n_kv: usize,
+        head_dim: usize,
+        idx_dim: usize,
+        block_size: usize,
+        top_k: usize,
+        local_blocks: usize,
+        iq_f16: bool,
+    }
+    let cases = [
+        Case {
+            name: "prefill_pos0_short_gqa",
+            rows: 4,
+            pos: 0,
+            kv_len: 10,
+            cap: 16,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 16,
+            idx_dim: 16,
+            block_size: 3,
+            top_k: 2,
+            local_blocks: 1,
+            iq_f16: false,
+        },
+        Case {
+            name: "decode_local_force_and_ties_q16",
+            rows: 1,
+            pos: 19,
+            kv_len: 20,
+            cap: 24,
+            n_head: 6,
+            n_kv: 2,
+            head_dim: 16,
+            idx_dim: 16,
+            block_size: 4,
+            top_k: 3,
+            local_blocks: 2,
+            iq_f16: true,
+        },
+        Case {
+            name: "wide_block_size_gt_64_hd64",
+            rows: 2,
+            pos: 150,
+            kv_len: 152,
+            cap: 160,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 64,
+            idx_dim: 64,
+            block_size: 70,
+            top_k: 2,
+            local_blocks: 1,
+            iq_f16: true,
+        },
+        Case {
+            name: "tail_hd12_no_local_mqa",
+            rows: 2,
+            pos: 8,
+            kv_len: 10,
+            cap: 10,
+            n_head: 2,
+            n_kv: 1,
+            head_dim: 12,
+            idx_dim: 12,
+            block_size: 3,
+            top_k: 2,
+            local_blocks: 0,
+            iq_f16: false,
+        },
+    ];
+
+    for c in cases {
+        let iq_data: Vec<f32> = (0..c.rows * c.n_kv * c.idx_dim)
+            .map(|i| (((i * 11 + 3) % 17) as f32 - 8.0) / 8.0)
+            .collect();
+        let mut ik_data = vec![0f32; c.cap * c.idx_dim];
+        for j in 0..c.kv_len {
+            // Give blocks 0 and 1 identical keys in `decode_local_force_and_ties` so tie-breaking
+            // toward the lower block index is exercised directly.
+            let src_j = if c.name == "decode_local_force_and_ties_q16" && (4..8).contains(&j) {
+                j - 4
+            } else {
+                j
+            };
+            for d in 0..c.idx_dim {
+                ik_data[j * c.idx_dim + d] = ((((src_j * 7 + d * 5 + 1) % 19) as f32) - 9.0) / 8.0;
+            }
+        }
+        let q_data: Vec<f32> = (0..c.rows * c.n_head * c.head_dim)
+            .map(|i| (((i * 13 + 7) % 23) as f32 - 11.0) / 16.0)
+            .collect();
+        let mut k_data = vec![0f32; c.cap * c.n_kv * c.head_dim];
+        let mut v_data = vec![0f32; c.cap * c.n_kv * c.head_dim];
+        for i in 0..c.kv_len * c.n_kv * c.head_dim {
+            k_data[i] = (((i * 5 + 3) % 19) as f32 - 9.0) / 16.0;
+            v_data[i] = (((i * 9 + 1) % 17) as f32 - 8.0) / 8.0;
+        }
+        let scale = 1.0 / (c.head_dim as f32).sqrt();
+
+        let mut g = Graph::new();
+        let iq = g.input(TensorDesc::new(
+            vec![iq_data.len()],
+            if c.iq_f16 { DType::F16 } else { DType::F32 },
+        ));
+        let ik = g.input(TensorDesc::new(vec![ik_data.len()], DType::F16));
+        let q = g.input(TensorDesc::new(vec![q_data.len()], DType::F16));
+        let kc = g.input(TensorDesc::new(vec![k_data.len()], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![v_data.len()], DType::F16));
+        let block_idx = g.output(TensorDesc::new(vec![c.rows * c.n_kv * c.top_k], DType::I32));
+        let attn_out = g.output(f32d(c.rows * c.n_head * c.head_dim));
+        g.push(Op::MsaIndexer {
+            q: iq,
+            k_cache: ik,
+            dst: block_idx,
+            rows: c.rows as u32,
+            kv_len: c.kv_len as u32,
+            n_head: c.n_kv as u32,
+            head_dim: c.idx_dim as u32,
+            block_size: c.block_size as u32,
+            top_k: c.top_k as u32,
+            local_blocks: c.local_blocks as u32,
+            pos: c.pos as u32,
+        });
+        g.push(Op::MsaAttention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            block_idx,
+            dst: attn_out,
+            rows: c.rows as u32,
+            kv_len: c.kv_len as u32,
+            n_head: c.n_head as u32,
+            n_kv: c.n_kv as u32,
+            head_dim: c.head_dim as u32,
+            scale,
+            block_size: c.block_size as u32,
+            top_k: c.top_k as u32,
+            pos: c.pos as u32,
+        });
+
+        let run = |be: &dyn Backend| -> (Vec<u32>, Vec<f32>) {
+            let plan = be.compile(&g).unwrap();
+            let biq = if c.iq_f16 {
+                let buf = be
+                    .alloc(iq_data.len() * 2, BufferUsage::Activations)
+                    .unwrap();
+                be.upload(buf.as_ref(), &f16_bytes(&iq_data)).unwrap();
+                buf
+            } else {
+                let buf = be
+                    .alloc(iq_data.len() * 4, BufferUsage::Activations)
+                    .unwrap();
+                be.upload(buf.as_ref(), bytemuck::cast_slice(&iq_data))
+                    .unwrap();
+                buf
+            };
+            let bik = be
+                .alloc(ik_data.len() * 2, BufferUsage::Activations)
+                .unwrap();
+            be.upload(bik.as_ref(), &f16_bytes(&ik_data)).unwrap();
+            let bq = be
+                .alloc(q_data.len() * 2, BufferUsage::Activations)
+                .unwrap();
+            be.upload(bq.as_ref(), &f16_bytes(&q_data)).unwrap();
+            let bk = be
+                .alloc(k_data.len() * 2, BufferUsage::Activations)
+                .unwrap();
+            be.upload(bk.as_ref(), &f16_bytes(&k_data)).unwrap();
+            let bv = be
+                .alloc(v_data.len() * 2, BufferUsage::Activations)
+                .unwrap();
+            be.upload(bv.as_ref(), &f16_bytes(&v_data)).unwrap();
+            let bidx = be
+                .alloc(c.rows * c.n_kv * c.top_k * 4, BufferUsage::Readback)
+                .unwrap();
+            let bout = be
+                .alloc(c.rows * c.n_head * c.head_dim * 4, BufferUsage::Readback)
+                .unwrap();
+            let mut b = Bindings::new();
+            b.bind(iq, biq.as_ref());
+            b.bind(ik, bik.as_ref());
+            b.bind(q, bq.as_ref());
+            b.bind(kc, bk.as_ref());
+            b.bind(vc, bv.as_ref());
+            b.bind(block_idx, bidx.as_ref());
+            b.bind(attn_out, bout.as_ref());
+            be.execute(plan.as_ref(), &b).unwrap();
+            let mut idx_out = vec![0u32; c.rows * c.n_kv * c.top_k];
+            let mut out = vec![0f32; c.rows * c.n_head * c.head_dim];
+            be.download(bidx.as_ref(), bytemuck::cast_slice_mut(&mut idx_out))
+                .unwrap();
+            be.download(bout.as_ref(), bytemuck::cast_slice_mut(&mut out))
+                .unwrap();
+            (idx_out, out)
+        };
+
+        let (c_idx, c_out) = run(&cpu);
+        if let Some(vk) = gpu() {
+            let (v_idx, v_out) = run(&vk);
+            assert_eq!(v_idx, c_idx, "MsaIndexer {}: Vulkan vs CPU", c.name);
+            let max_diff = c_out
+                .iter()
+                .zip(&v_out)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0f32, f32::max);
+            assert!(
+                max_diff < 1e-3,
+                "MsaAttention {}: Vulkan vs CPU max |diff| {max_diff:e}",
+                c.name
+            );
+            let built = vk.built_kernel_names();
+            let expected_idx = if c.iq_f16 {
+                "msa_indexer_q16"
+            } else {
+                "msa_indexer"
+            };
+            assert!(
+                built.contains(&expected_idx),
+                "expected {expected_idx} to build: {built:?}"
+            );
+            assert!(
+                built.contains(&"msa_attention"),
+                "expected msa_attention to build: {built:?}"
+            );
+        }
+    }
+}

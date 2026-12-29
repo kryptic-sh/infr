@@ -118,6 +118,8 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("moe_shared_expert_add", C5a),
     ("moe_topk", C1),
     ("moe_weight_scale", C5a),
+    ("msa_attention", C2),
+    ("msa_indexer", C2),
     ("mul_sigmoid", C3),
     ("mul_vec", C5a),
     ("native_gemm", C4),

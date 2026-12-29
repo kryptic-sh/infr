@@ -11,6 +11,7 @@ pub(super) mod gather;
 pub(super) mod hyper;
 pub(super) mod linear;
 pub(super) mod moe;
+pub(super) mod msa;
 pub(super) mod norm_rope;
 pub(super) mod recurrent;
 pub(super) mod sample;

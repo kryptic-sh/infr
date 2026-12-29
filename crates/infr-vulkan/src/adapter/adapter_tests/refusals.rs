@@ -1401,7 +1401,14 @@ fn what_one_device_does_not_compute_is_refused_at_compile() {
         let gu = g.input(TensorDesc::new(vec![rows, 2 * nff], DType::F32));
         let up = g.input(TensorDesc::new(vec![rows, nff], DType::F32));
         let dst = g.output(TensorDesc::new(vec![rows, nff], DType::F32));
-        let (rows, nff, act) = (rows as u32, nff as u32, Activation::SwigluOai);
+        let (rows, nff, act) = (
+            rows as u32,
+            nff as u32,
+            Activation::Situ {
+                beta: 1.0,
+                linear_beta: 1.0,
+            },
+        );
         g.push(if fused {
             Op::GatedActFused {
                 gu,

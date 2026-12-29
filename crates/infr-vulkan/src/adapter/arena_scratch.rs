@@ -309,6 +309,77 @@ pub(super) fn collect_extra_scratch_with(
                     }
                 }
             }
+            Op::MsaIndexer {
+                k_cache,
+                rows,
+                kv_len,
+                n_head,
+                head_dim,
+                block_size,
+                top_k,
+                ..
+            } => {
+                if *rows > 0
+                    && *kv_len > 0
+                    && *n_head > 0
+                    && *head_dim > 0
+                    && head_dim.is_multiple_of(2)
+                    && *block_size > 0
+                    && *top_k > 0
+                {
+                    if graph.desc(*k_cache).dtype != infr_core::DType::F16 {
+                        b.add_op_local(
+                            op_idx,
+                            "msa_idx_kdeq",
+                            (*kv_len as usize) * (*head_dim as usize) * 2,
+                        );
+                    }
+                    let n_blk = kv_len.div_ceil(*block_size) as usize;
+                    b.add_op_local(
+                        op_idx,
+                        "msa_idx_bmax",
+                        (*rows as usize) * (*n_head as usize) * n_blk * 4,
+                    );
+                }
+            }
+            Op::MsaAttention {
+                q,
+                k_cache,
+                v_cache,
+                rows,
+                kv_len,
+                n_head,
+                n_kv,
+                head_dim,
+                block_size,
+                top_k,
+                ..
+            } => {
+                if *rows > 0
+                    && *kv_len > 0
+                    && *n_head > 0
+                    && *n_kv > 0
+                    && *head_dim > 0
+                    && head_dim.is_multiple_of(2)
+                    && *block_size > 0
+                    && *top_k > 0
+                {
+                    if graph.desc(*q).dtype == infr_core::DType::F32 {
+                        b.add_op_local(
+                            op_idx,
+                            "msa_attn_q16",
+                            (*rows as usize) * (*n_head as usize) * (*head_dim as usize) * 2,
+                        );
+                    }
+                    let kv_ne = (*kv_len as usize) * (*n_kv as usize) * (*head_dim as usize);
+                    if graph.desc(*k_cache).dtype != infr_core::DType::F16 {
+                        b.add_op_local(op_idx, "msa_attn_kdeq", kv_ne * 2);
+                    }
+                    if graph.desc(*v_cache).dtype != infr_core::DType::F16 && v_cache != k_cache {
+                        b.add_op_local(op_idx, "msa_attn_vdeq", kv_ne * 2);
+                    }
+                }
+            }
             Op::Sample { top_k, .. } => {
                 let k = *top_k as usize;
                 if k == 0 {

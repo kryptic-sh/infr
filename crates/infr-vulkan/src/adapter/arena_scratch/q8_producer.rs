@@ -284,12 +284,12 @@ pub(super) fn collect_q8_producer(
         } => {
             let (rows_n, nff_n) = (*rows as usize, *nff as usize);
             let act_ok = match act {
-                Activation::Silu => {
+                Activation::Silu | Activation::SwigluOai => {
                     *up_off == 0 && *up_stride == 0 && *gate_stride == 0 && *gate_block_width == 0
                 }
                 Activation::Sigmoid => swiglu_clamp.is_none() && *up_off == 0 && *up_stride == 0,
                 Activation::Gelu => swiglu_clamp.is_none(),
-                Activation::ReluSquared | Activation::SwigluOai | Activation::Situ { .. } => false,
+                Activation::ReluSquared | Activation::Situ { .. } => false,
             };
             if act_ok
                 && rows_n > 0
@@ -324,8 +324,10 @@ pub(super) fn collect_q8_producer(
             ..
         } => {
             let (rows_n, nff_n) = (*rows as usize, *nff as usize);
-            if matches!(act, Activation::Silu | Activation::Gelu)
-                && rows_n > 0
+            if matches!(
+                act,
+                Activation::Silu | Activation::Gelu | Activation::SwigluOai
+            ) && rows_n > 0
                 && nff_n > 0
                 && nff_n.is_multiple_of(32)
                 && rows_n

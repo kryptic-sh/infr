@@ -61,6 +61,7 @@ mod mla_indexer;
 mod moe;
 mod moe_bias;
 pub use moe_bias::{ActBias, DownBias, GateUp, Q8Out};
+mod msa;
 mod norm;
 mod op_tap;
 mod pending;

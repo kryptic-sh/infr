@@ -402,6 +402,30 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
+        stems: &[Stem::Prefix("msa_indexer")],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet (docs/backlog/per-kernel-attention-cases.md); msa_indexer is declared neutral at its dispatch although it computes dot-product scores; whether it carries a Precision is open",
+        ),
+    },
+    Row {
+        stems: &[Stem::Exact("msa_attention")],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[ATTN_F32_Q],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: sparse block-selected GQA attention (docs/backlog/per-kernel-attention-cases.md)",
+        ),
+    },
+    Row {
         stems: &[Stem::Prefix("compress_")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],

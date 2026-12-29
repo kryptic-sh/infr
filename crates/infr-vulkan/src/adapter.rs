@@ -967,14 +967,14 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::ReluSquared { .. } => lower::arithmetic::relu_squared(cx, op),
         Op::PleGate { .. } => lower::hyper::ple_gate(cx, op),
         Op::Mamba2 { .. } => lower::recurrent::mamba2(cx, op),
-        Op::IndexPool { .. }
-        | Op::IndexPoolSelect { .. }
-        | Op::MsaIndexer { .. }
-        | Op::MsaAttention { .. }
-        | Op::AttnRes { .. } => Err(Error::Unsupported(format!(
-            "vulkan backend: Op::{} is not yet implemented",
-            op.kind()
-        ))),
+        Op::IndexPool { .. } | Op::IndexPoolSelect { .. } | Op::AttnRes { .. } => {
+            Err(Error::Unsupported(format!(
+                "vulkan backend: Op::{} is not yet implemented",
+                op.kind()
+            )))
+        }
+        Op::MsaIndexer { .. } => lower::msa::msa_indexer(cx, op),
+        Op::MsaAttention { .. } => lower::msa::msa_attention(cx, op),
         Op::Ssmax { .. } => lower::attention::ssmax(cx, op),
         Op::Conv1dSilu { .. } => lower::recurrent::conv1d_silu(cx, op),
         Op::ShortConv { .. } => lower::recurrent::short_conv(cx, op),

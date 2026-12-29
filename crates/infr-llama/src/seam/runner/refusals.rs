@@ -84,9 +84,9 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch=kimi-linear on the {be_name} backend is not yet implemented (CPU only)"
         ));
     }
-    if c.minimax_m3 && be_name != "cpu" {
+    if c.minimax_m3 && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch=minimax-m3 on the {be_name} backend is not yet implemented (CPU only)"
+            "arch=minimax-m3 on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
     if c.glm5_next && be_name != "cpu" {
@@ -297,18 +297,19 @@ mod tests {
     }
 
     #[test]
-    fn minimax_m3_refuses_every_non_cpu_backend() {
+    fn minimax_m3_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
         let cfg = Config {
             minimax_m3: true,
             ..Config::default()
         };
         assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        for be in ["vulkan", "metal", "expert_parallel"] {
+        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
+        for be in ["metal", "expert_parallel"] {
             let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("non-CPU backend must refuse minimax-m3")
+                .expect_err("metal/EP backend must refuse minimax-m3")
                 .to_string();
             assert!(
-                err.contains("minimax-m3") && err.contains("CPU only"),
+                err.contains("minimax-m3") && err.contains("CPU and Vulkan only"),
                 "{be}: {err}"
             );
         }

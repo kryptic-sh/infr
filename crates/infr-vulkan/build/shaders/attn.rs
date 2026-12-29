@@ -1042,4 +1042,6 @@ pub(super) const NC_FA: &[Entry] = &[
         "attn_nc_fa_hd256_pvfull_g4_r64",
         &["-DHD_MAX=256", "-DPV_FULL_UNROLL", "-DGQA_G=4u", "-DROWS64"],
     ),
+    // MiniMax M3 sparse grouped-query attention (Op::MsaAttention).
+    ("msa_attention", "msa_attention", &[]),
 ];

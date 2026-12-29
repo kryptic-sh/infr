@@ -1,0 +1,177 @@
+#version 460
+// MiniMax M3 sparse attention indexer (`Op::MsaIndexer`):
+//   1. For each query (row, head) and each block b in 0..n_blk:
+//        bmax[b] = max_{j in [b*block_size, min((b+1)*block_size, hi))} dot(q[row, h], k_cache[j])
+//      with -inf for blocks with no causally visible keys (`j0 >= hi`).
+//   2. Local-block forcing: add +1e30 to the `local_blocks` blocks ending at `(pos + row) / block_size`.
+//   3. Select the top `top_k` block indices by (score DESC, block_idx ASC) into `dst`.
+//
+// One 256-thread workgroup per `(row, head)` pair (`dispatch_wide`), subgroup-first block max-pool
+// and top-k reductions via `wave64.glsl`, coalesced 128-bit/32-bit f16 key loads, and sub-32 KB LDS.
+#include "wave64.glsl"
+#include "shared_limits.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint rows;
+    uint kv_len;
+    uint n_head;
+    uint head_dim;
+    uint block_size;
+    uint top_k;
+    uint local_blocks;
+    uint pos;
+    uint n_blk;
+} pc;
+
+// Read-only inputs first, outputs last.
+// q: [rows, n_head, head_dim], f32 (default) or packed f16 pairs (-DQ_F16), RoPE already applied.
+#ifdef Q_F16
+layout(binding = 0) readonly buffer QB { uint qu[]; };
+#else
+layout(binding = 0) readonly buffer QB { float q[]; };
+#endif
+// K cache: [cap_rows, head_dim], f16 packed as u32 pairs (non-ring; host guarantees cap_rows >= kv_len).
+layout(binding = 1) readonly buffer KB { uint ku[]; };
+// Scratch block maxes: [rows, n_head, n_blk], f32.
+layout(binding = 2) buffer BMB { float bmax[]; };
+// Selected block indices: [rows, n_head, top_k], i32 stored as u32.
+layout(binding = 3) writeonly buffer DB { uint dst[]; };
+
+#define NTHREAD 256u
+#define NSGMAX 32u
+#define INVALID 0xFFFFFFFFu
+
+shared float q_sh[ATTN_KV_MAX_HD];
+shared float sval[NSGMAX];
+shared uint sidx[NSGMAX];
+shared uint prev_idx;
+shared float prev_val;
+
+bool ranks_above(uint ai, float av, uint bi, float bv, uint n_blk) {
+    bool ae = ai < n_blk;
+    bool be = bi < n_blk;
+    if (ae != be) { return ae; }
+    if (ae && av != bv) { return av > bv; }
+    return ai < bi;
+}
+
+void main() {
+    uint pair = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint total_pairs = pc.rows * pc.n_head;
+    if (pair >= total_pairs) { return; }
+
+    uint row = pair / pc.n_head;
+    uint t = gl_LocalInvocationID.x;
+
+#ifdef Q_F16
+    uint qword = (pair * pc.head_dim) >> 1u;
+    uint hd_pairs = pc.head_dim >> 1u;
+    for (uint p = t; p < hd_pairs; p += NTHREAD) {
+        vec2 qv = unpackHalf2x16(qu[qword + p]);
+        q_sh[p * 2u] = qv.x;
+        q_sh[p * 2u + 1u] = qv.y;
+    }
+#else
+    uint qbase = pair * pc.head_dim;
+    for (uint i = t; i < pc.head_dim; i += NTHREAD) {
+        q_sh[i] = q[qbase + i];
+    }
+#endif
+    barrier();
+
+    uint abs_pos = pc.pos + row;
+    uint hi = min(abs_pos + 1u, pc.kv_len);
+    uint cur_blk = abs_pos / pc.block_size;
+    uint bbase = pair * pc.n_blk;
+
+    // Phase 1: subgroup-parallel block max-pool with coalesced f16 key loads + local-block forcing.
+    uint lane = gl_SubgroupInvocationID;
+    uint sg_id = gl_SubgroupID;
+    uint n_sg = gl_NumSubgroups;
+    uint sg_sz = gl_SubgroupSize;
+
+    for (uint b = sg_id; b < pc.n_blk; b += n_sg) {
+        uint j0 = b * pc.block_size;
+        uint j1 = (j0 < hi) ? min(j0 + pc.block_size, hi) : j0;
+        float mx = uintBitsToFloat(0xFF800000u);
+        for (uint j = j0 + lane; j < j1; j += sg_sz) {
+            uint kbase = (j * pc.head_dim) >> 1u;
+            float d = 0.0;
+            uint i = 0u;
+            for (; i + 8u <= pc.head_dim; i += 8u) {
+                uint w = kbase + (i >> 1u);
+                uvec4 kv4 = uvec4(ku[w], ku[w + 1u], ku[w + 2u], ku[w + 3u]);
+                vec2 k0 = unpackHalf2x16(kv4.x);
+                vec2 k1 = unpackHalf2x16(kv4.y);
+                vec2 k2 = unpackHalf2x16(kv4.z);
+                vec2 k3 = unpackHalf2x16(kv4.w);
+                d += q_sh[i + 0u] * k0.x;
+                d += q_sh[i + 1u] * k0.y;
+                d += q_sh[i + 2u] * k1.x;
+                d += q_sh[i + 3u] * k1.y;
+                d += q_sh[i + 4u] * k2.x;
+                d += q_sh[i + 5u] * k2.y;
+                d += q_sh[i + 6u] * k3.x;
+                d += q_sh[i + 7u] * k3.y;
+            }
+            for (; i < pc.head_dim; i += 2u) {
+                vec2 kv = unpackHalf2x16(ku[kbase + (i >> 1u)]);
+                d += q_sh[i + 0u] * kv.x;
+                d += q_sh[i + 1u] * kv.y;
+            }
+            mx = max(mx, d);
+        }
+        mx = subgroupMax(mx);
+        if (lane == 0u) {
+            if (pc.local_blocks > 0u && hi > 0u && b <= cur_blk && (cur_blk - b) < pc.local_blocks) {
+                mx += 1e30;
+            }
+            bmax[bbase + b] = mx;
+        }
+    }
+    memoryBarrierBuffer();
+    barrier();
+
+    // Phase 2: top_k block selection by (score DESC, block_idx ASC) via subgroup reductions.
+    for (uint k = 0u; k < pc.top_k; k++) {
+        uint bi = INVALID;
+        float bv = 0.0;
+        for (uint b = t; b < pc.n_blk; b += NTHREAD) {
+            float s = bmax[bbase + b];
+            if (k > 0u && !ranks_above(prev_idx, prev_val, b, s, pc.n_blk)) { continue; }
+            if (bi == INVALID || ranks_above(b, s, bi, bv, pc.n_blk)) { bi = b; bv = s; }
+        }
+        uint any_e = subgroupOr(bi < pc.n_blk ? 1u : 0u);
+        uint sg_i;
+        float sg_v;
+        if (any_e != 0u) {
+            float emax = subgroupMax(bi < pc.n_blk ? bv : uintBitsToFloat(0xFF800000u));
+            sg_i = subgroupMin((bi < pc.n_blk && bv == emax) ? bi : INVALID);
+            sg_v = emax;
+        } else {
+            sg_i = subgroupMin(bi);
+            sg_v = 0.0;
+        }
+        if (lane == 0u) {
+            sidx[sg_id] = sg_i;
+            sval[sg_id] = sg_v;
+        }
+        barrier();
+        if (t == 0u) {
+            uint wi = INVALID;
+            float wv = 0.0;
+            for (uint s = 0u; s < n_sg; s++) {
+                if (wi == INVALID || ranks_above(sidx[s], sval[s], wi, wv, pc.n_blk)) {
+                    wi = sidx[s];
+                    wv = sval[s];
+                }
+            }
+            dst[pair * pc.top_k + k] = wi;
+            prev_idx = wi;
+            prev_val = wv;
+        }
+        barrier();
+    }
+}

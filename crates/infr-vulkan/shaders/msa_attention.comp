@@ -1,0 +1,185 @@
+#version 460
+// MiniMax M3 sparse grouped-query attention (`Op::MsaAttention`):
+// For each query (row, head) with GQA KV head `kvh = h / (n_head / n_kv)`, attends to every
+// causally visible key `j <= pos + row` whose block `j / block_size` appears in
+// `block_idx[row, kvh, 0..top_k]`.
+//
+// One 64-thread workgroup per `(row, head)` pair (`dispatch_wide`), tiled online softmax with
+// subgroup-first reductions (`wave64.glsl`), coalesced 128-bit/32-bit packed f16 loads (`qu`,
+// `ku`, `vu` — zero narrow `float16_t[]` SSBO loads), register-resident `vec2` output
+// accumulators, and sub-32 KB LDS.
+#include "wave64.glsl"
+#include "shared_limits.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint rows;
+    uint kv_len;
+    uint n_head;
+    uint n_kv;
+    uint head_dim;
+    float scale;
+    uint block_size;
+    uint top_k;
+    uint pos;
+    uint n_blk;
+} pc;
+
+// Read-only inputs first, output last.
+// q: [rows, n_head, head_dim], f16 packed as u32 pairs.
+layout(binding = 0) readonly buffer QB { uint qu[]; };
+// k_cache: [cap_rows, n_kv, head_dim], f16 packed as u32 pairs.
+layout(binding = 1) readonly buffer KB { uint ku[]; };
+// v_cache: [cap_rows, n_kv, head_dim], f16 packed as u32 pairs.
+layout(binding = 2) readonly buffer VB { uint vu[]; };
+// block_idx: [rows, n_kv, top_k], i32 stored as u32.
+layout(binding = 3) readonly buffer BIB { uint block_idx[]; };
+// o: [rows, n_head, head_dim], f32.
+layout(binding = 4) writeonly buffer OB { float o[]; };
+
+#define NTHREAD 64u
+#define NSGMAX 8u
+#define MSA_PAIR_ACC (ATTN_KV_MAX_HD / 128)
+
+shared float q_sh[ATTN_KV_MAX_HD];
+shared float tile_sc[NTHREAD];
+shared float red_max[NSGMAX];
+shared float red_sum[NSGMAX];
+
+void main() {
+    uint pair = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint total_pairs = pc.rows * pc.n_head;
+    if (pair >= total_pairs) { return; }
+
+    uint ti = pair / pc.n_head;
+    uint h = pair - ti * pc.n_head;
+    uint group = pc.n_head / pc.n_kv;
+    uint kvh = h / group;
+    uint t = gl_LocalInvocationID.x;
+    uint hi = min(pc.pos + ti + 1u, pc.kv_len);
+    uint hd_pairs = pc.head_dim >> 1u;
+
+    uint qword = (pair * pc.head_dim) >> 1u;
+    for (uint p = t; p < hd_pairs; p += NTHREAD) {
+        vec2 qv = unpackHalf2x16(qu[qword + p]);
+        q_sh[p * 2u] = qv.x;
+        q_sh[p * 2u + 1u] = qv.y;
+    }
+    barrier();
+
+    vec2 acc[MSA_PAIR_ACC];
+    for (uint c = 0u; c < MSA_PAIR_ACC; c++) {
+        acc[c] = vec2(0.0);
+    }
+    float running_max = uintBitsToFloat(0xFF800000u);
+    float running_sum = 0.0;
+    uint slot_base = (ti * pc.n_kv + kvh) * pc.top_k;
+
+    for (uint s = 0u; s < pc.top_k; s++) {
+        uint b = block_idx[slot_base + s];
+        if (b >= pc.n_blk) { continue; }
+        bool dup = false;
+        for (uint p = 0u; p < s; p++) {
+            if (block_idx[slot_base + p] == b) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) { continue; }
+        uint j0 = b * pc.block_size;
+        if (j0 >= hi) { continue; }
+        uint j1 = min(j0 + pc.block_size, hi);
+
+        for (uint tile_start = j0; tile_start < j1; tile_start += NTHREAD) {
+            uint tile_len = min(NTHREAD, j1 - tile_start);
+            float sc_val = uintBitsToFloat(0xFF800000u);
+            if (t < tile_len) {
+                uint j = tile_start + t;
+                uint kword = ((j * pc.n_kv + kvh) * pc.head_dim) >> 1u;
+                float d = 0.0;
+                uint i = 0u;
+                for (; i + 8u <= pc.head_dim; i += 8u) {
+                    uint w = kword + (i >> 1u);
+                    uvec4 kv4 = uvec4(ku[w], ku[w + 1u], ku[w + 2u], ku[w + 3u]);
+                    vec2 k0 = unpackHalf2x16(kv4.x);
+                    vec2 k1 = unpackHalf2x16(kv4.y);
+                    vec2 k2 = unpackHalf2x16(kv4.z);
+                    vec2 k3 = unpackHalf2x16(kv4.w);
+                    d += q_sh[i + 0u] * k0.x;
+                    d += q_sh[i + 1u] * k0.y;
+                    d += q_sh[i + 2u] * k1.x;
+                    d += q_sh[i + 3u] * k1.y;
+                    d += q_sh[i + 4u] * k2.x;
+                    d += q_sh[i + 5u] * k2.y;
+                    d += q_sh[i + 6u] * k3.x;
+                    d += q_sh[i + 7u] * k3.y;
+                }
+                for (; i < pc.head_dim; i += 2u) {
+                    vec2 kv = unpackHalf2x16(ku[kword + (i >> 1u)]);
+                    d += q_sh[i + 0u] * kv.x;
+                    d += q_sh[i + 1u] * kv.y;
+                }
+                sc_val = d * pc.scale;
+            }
+
+            float sg_max = subgroupMax(sc_val);
+            if (gl_SubgroupInvocationID == 0u) {
+                red_max[gl_SubgroupID] = sg_max;
+            }
+            barrier();
+            float tile_max = red_max[0];
+            for (uint sg = 1u; sg < gl_NumSubgroups; sg++) {
+                tile_max = max(tile_max, red_max[sg]);
+            }
+
+            float new_max = max(running_max, tile_max);
+            float e_val = (t < tile_len) ? exp(sc_val - new_max) : 0.0;
+            tile_sc[t] = e_val;
+            float sg_sum = subgroupAdd(e_val);
+            if (gl_SubgroupInvocationID == 0u) {
+                red_sum[gl_SubgroupID] = sg_sum;
+            }
+            barrier();
+            float tile_sum = 0.0;
+            for (uint sg = 0u; sg < gl_NumSubgroups; sg++) {
+                tile_sum += red_sum[sg];
+            }
+
+            float alpha = (running_sum > 0.0) ? exp(running_max - new_max) : 0.0;
+            running_sum = running_sum * alpha + tile_sum;
+            running_max = new_max;
+
+            for (uint c = 0u; c < MSA_PAIR_ACC; c++) {
+                uint p = t + c * NTHREAD;
+                if (p < hd_pairs) {
+                    acc[c] *= alpha;
+                }
+            }
+            for (uint k = 0u; k < tile_len; k++) {
+                float w = tile_sc[k];
+                uint j = tile_start + k;
+                uint vword = ((j * pc.n_kv + kvh) * pc.head_dim) >> 1u;
+                for (uint c = 0u; c < MSA_PAIR_ACC; c++) {
+                    uint p = t + c * NTHREAD;
+                    if (p < hd_pairs) {
+                        vec2 vv = unpackHalf2x16(vu[vword + p]);
+                        acc[c] += w * vv;
+                    }
+                }
+            }
+            barrier();
+        }
+    }
+
+    float inv_l = (running_sum > 0.0) ? (1.0 / running_sum) : 0.0;
+    uint obase = pair * pc.head_dim;
+    for (uint c = 0u; c < MSA_PAIR_ACC; c++) {
+        uint p = t + c * NTHREAD;
+        if (p < hd_pairs) {
+            vec2 out_v = acc[c] * inv_l;
+            o[obase + p * 2u] = out_v.x;
+            o[obase + p * 2u + 1u] = out_v.y;
+        }
+    }
+}

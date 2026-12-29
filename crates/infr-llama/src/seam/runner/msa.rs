@@ -2,7 +2,7 @@
 //! `Op::QkNormRope`, `Op::WriteKv` into the dedicated indexer key cache, and `Op::MsaIndexer`
 //! block selection.
 use super::attention::Lin;
-use super::{MixerCtx, f32_2d};
+use super::{MixerCtx, f16_2d, f32_2d};
 use crate::Config;
 use crate::seam::weights::QsaIndexerW;
 use infr_core::graph::{Graph, Op};
@@ -38,9 +38,9 @@ impl MsaTier {
             local_blocks: c.indexer_local_blocks,
             k_sel: k_sel as u32,
             ik_raw: g.internal(f32_2d(batch, idx_dim)),
-            ik: g.internal(f32_2d(batch, idx_dim)),
+            ik: g.internal(f16_2d(batch, idx_dim)),
             iq_raw: g.internal(f32_2d(batch, idx_nh * idx_dim)),
-            iq: g.internal(f32_2d(batch, idx_nh * idx_dim)),
+            iq: g.internal(f16_2d(batch, idx_nh * idx_dim)),
             block_idx: g.internal(TensorDesc::new(vec![batch * idx_nh * k_sel], DType::I32)),
         }
     }

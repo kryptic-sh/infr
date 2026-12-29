@@ -9,11 +9,12 @@ across decode/partial/flash/nonfa/`nc_fa` + `_dyn` replay), S5
 `LightningIndexerCand`, paged MoE `expert_ids` + `SwigluClamp::PreAct`), S7
 (`Op::Conv1dSilu { bias }`, `Op::ReluSquared`, ungated/LatentMoE ReLU²
 `Op::MoeFfn`, `Op::Mamba2`, `nemotron_h` / `nemotron_h_moe` Vulkan refusal
-lifted), and S8 (`Op::Kda` Vulkan shaders & replay; `kimi-linear` refusal lift
-follows in the S4+S8 join) done; S9 and S10 open. Executes **after** all CPU
-reference and CPU production implementations in [Plan 07](07-mistral-large4.md),
-[Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
-[Plan 52](52-hot-model-families.md),
+lifted), S8 (`Op::Kda` Vulkan shaders & replay; `kimi-linear` refusal lift
+follows in the S4+S8 join), and S9a (`Op::MsaIndexer`, `Op::MsaAttention`, dense
+`SwigluOai`, `minimax-m3` Vulkan refusal lifted) done; S9b–d and S10 open.
+Executes **after** all CPU reference and CPU production implementations in
+[Plan 07](07-mistral-large4.md), [Plan 09](09-deepseek-v4-compressed.md),
+[Plan 33](33-qwen38-support.md), [Plan 52](52-hot-model-families.md),
 [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
 [Plan 58](58-frontier-and-emerging-models.md) are complete.
 
@@ -298,8 +299,23 @@ Executed as each architecture's CPU slice finishes:
 - **`IndexPool` (`hy_v4_flash`, `glm5-next`):** performant fused shaders for
   `kpool` gather + per-channel masked softmax + APE + norm + pool-to-cell mask
   expansion.
-- **MiniMax Sparse Attention (`MSA`, `minimax-m3`):** fused sparse selection and
-  attention path.
+- **S9a — MiniMax Sparse Attention (`MSA`, `minimax-m3`) — done 2026-12-29:**
+  implemented `msa_indexer.comp` (`msa_indexer` / `msa_indexer_q16`, subgroup
+  block max-pool + local-block forcing + top-k block selection via
+  `wave64.glsl`, coalesced `uvec4`/`uint` f16 key reads, sub-32 KB LDS) and
+  `msa_attention.comp` (per-KV-head sparse GQA over selected blocks with tiled
+  online softmax, subgroup reductions, register-resident `vec2` accumulators,
+  and packed f16 loads), wired dense `Op::GatedAct`/`Op::GatedActFused`
+  `Activation::SwigluOai` onto `swiglu_oai_mul*` (with `-DQ8` fusion), switched
+  `MsaTier` `ik`/`iq` to `F16` so `QkNormRope -> WriteKv` fuses into
+  `qk_norm_rope_bda`, updated `precision_table/table.rs` and
+  `precision_tokens/{attn,sample}.snap`, and lifted the `minimax-m3` Vulkan
+  refusal in `crates/infr-llama/src/seam/runner/refusals.rs` (Metal and
+  `expert_parallel` remain refused). Verified with `seam_op_parity`
+  (`msa_indexer_and_attention_parity`), `synthetic_minimax_m3` Vulkan-vs-CPU
+  prefill (`<= 4.38e-4`) + 4-token session decode parity, and `INFR_PROF_OPS=1`
+  confirming `msa_indexer_q16`, `msa_attention`, `qk_norm_rope_bda`, and
+  `swiglu_oai_mul*`.
 - **`situ` activation (`kimi-k3` / `kimi-k31`):** fused variant in `silu_mul*`
   and MoE activation/epilogue paths.
 - **Cross-layer `attn_res` (`kimi-k3` / `kimi-k31`):** checkpoint RMS-norm

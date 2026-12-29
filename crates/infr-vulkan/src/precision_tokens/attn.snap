@@ -901,3 +901,6 @@ mla_sg_norope_sinks
   1 call unpackHalf2x16
   2 qual precise
 
+msa_attention
+  7 call unpackHalf2x16
+

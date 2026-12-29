@@ -425,6 +425,10 @@ const ACCESSORS: &[Accessor] = &[
     profiled("lightning_indexer_mask"),
     profiled("lightning_indexer_cand_src"),
     profiled("lightning_indexer_cand_dst"),
+    // MiniMax M3 sparse attention indexer and sparse GQA (`msa_indexer.comp`, `msa_attention.comp`).
+    profiled("msa_indexer"),
+    profiled("msa_indexer_q16"),
+    profiled("msa_attention"),
     // SPIR-V for the 256-thread subgroup row-softmax (`y=softmax(x*scale)`). Used by the recorder's
     // `softmax` (diffusion-gemma's in-graph self-conditioning).
     profiled("softmax"),

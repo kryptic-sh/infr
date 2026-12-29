@@ -118,7 +118,7 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
                 act, swiglu_clamp, ..
             } => {
                 check_swiglu_clamp(swiglu_clamp, act, &format!("op {i} ({})", op.kind()))?;
-                if matches!(act, Activation::SwigluOai | Activation::Situ { .. }) {
+                if matches!(act, Activation::Situ { .. }) {
                     return Err(at(format!(
                         "uses {act:?}, which no dense Vulkan kernel computes"
                     )));

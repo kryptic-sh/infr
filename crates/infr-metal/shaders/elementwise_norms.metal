@@ -1014,6 +1014,216 @@ kernel void hyper_post_f32(device const float* x    [[buffer(0)]],
     dst[i] = acc;
 }
 
+// Comb-free independent hyper-connection mixing coefficients (`Op::HyperConnectMixIndep`,
+// hy_v4 / hy_v4_flash): one thread per `(t, h)` pair.
+struct HyperMixIndepParams { uint hc; uint total; float eps; float magnitude; };
+kernel void hyper_mix_indep_f32(device const float* mixes [[buffer(0)]],
+                                device const float* scl   [[buffer(1)]],
+                                device const float* bse   [[buffer(2)]],
+                                device float*       pre   [[buffer(3)]],
+                                device float*       post  [[buffer(4)]],
+                                constant HyperMixIndepParams& p [[buffer(5)]],
+                                uint i [[thread_position_in_grid]]) {
+    if (i >= p.total) return;
+    uint t = i / p.hc;
+    uint h = i - t * p.hc;
+    uint mb = t * (2u * p.hc);
+    float z_pre = mixes[mb + h] * scl[0] + bse[h];
+    pre[i] = 1.0f / (1.0f + exp(-z_pre)) + p.eps;
+    float z_post = mixes[mb + p.hc + h] * scl[1] + bse[p.hc + h];
+    post[i] = (1.0f / (1.0f + exp(-z_post))) * p.magnitude + p.eps;
+}
+
+// Comb-free independent hyper-connection re-expansion (`Op::HyperConnectPostIndep`,
+// hy_v4 / hy_v4_flash): dst[t, d, i] = residual[t, d, i] + x[t, i] * post[t, d].
+// In-place safe when `dst == res`.
+kernel void hyper_post_indep_f32(device const float* x    [[buffer(0)]],
+                                 device const float* res  [[buffer(1)]],
+                                 device const float* post [[buffer(2)]],
+                                 device float*       dst  [[buffer(3)]],
+                                 constant HyperConnParams& p [[buffer(4)]],
+                                 uint i [[thread_position_in_grid]]) {
+    if (i >= p.total) return;
+    uint r = i / p.n_embd;
+    uint e = i - r * p.n_embd;
+    uint t = r / p.hc;
+    dst[i] = res[i] + x[t * p.n_embd + e] * post[r];
+}
+
+// Elementwise gated hyper-connection stream collapse (`Op::HyperConnectPreGated`, qwen4exp):
+// dst[t, i] = (1 / hc) * sum_{h=0..hc-1} x[t, h, i] * sigmoid(gate[t, h, i]).
+struct HyperPreGatedParams { uint hc; uint n_embd; uint total; float inv_hc; };
+kernel void hyper_pre_gated_f32(device const float* x    [[buffer(0)]],
+                                device const float* gate [[buffer(1)]],
+                                device float*       dst  [[buffer(2)]],
+                                constant HyperPreGatedParams& p [[buffer(3)]],
+                                uint i [[thread_position_in_grid]]) {
+    if (i >= p.total) return;
+    uint t = i / p.n_embd;
+    uint e = i - t * p.n_embd;
+    float acc = 0.0f;
+    for (uint h = 0u; h < p.hc; ++h) {
+        uint off = (t * p.hc + h) * p.n_embd + e;
+        float sig = 1.0f / (1.0f + exp(-gate[off]));
+        acc = fma(x[off], sig, acc);
+    }
+    dst[i] = acc * p.inv_hc;
+}
+
+// Elementwise gated hyper-connection stream re-expansion (`Op::HyperConnectPostGated`, qwen4exp):
+// dst[t, d, i] = residual[t, d, i] + x[t, i] * (2 * sigmoid(inject[t, d])).
+// In-place safe when `dst == res`.
+kernel void hyper_post_gated_f32(device const float* x      [[buffer(0)]],
+                                 device const float* res    [[buffer(1)]],
+                                 device const float* inject [[buffer(2)]],
+                                 device float*       dst    [[buffer(3)]],
+                                 constant HyperConnParams& p [[buffer(4)]],
+                                 uint i [[thread_position_in_grid]]) {
+    if (i >= p.total) return;
+    uint r = i / p.n_embd;
+    uint e = i - r * p.n_embd;
+    uint t = r / p.hc;
+    float w = 2.0f / (1.0f + exp(-inject[r]));
+    dst[i] = res[i] + x[t * p.n_embd + e] * w;
+}
+
+// Per-layer n-gram hash embedding gate (`Op::PleGate`, qwen4exp PLE / deepseek41 & hy_v4_flash
+// Engram): one 32-lane simdgroup per `(row, hc)` pair.
+//   s            = (1 / sqrt(n_embd)) * sum_i key[t, h, i] * query[t, h, i]
+//   sgn          = +1 if s > 0, -1 if s < 0, (+1 if copysign else 0) if s == 0
+//   gate         = sigmoid(sgn * sqrt(max(|s|, 1e-6)))
+//   dst[t, h, i] = (value[t, i] * (gate + hc_scale[h, i])) * valid[t]
+struct PleGateParams { uint rows; uint hc; uint n_embd; uint flags; float inv_sqrt; };
+kernel void ple_gate_f32(device const float* key      [[buffer(0)]],
+                         device const float* query    [[buffer(1)]],
+                         device const float* value    [[buffer(2)]],
+                         device const float* hc_scale [[buffer(3)]],
+                         device const float* valid    [[buffer(4)]],
+                         device float*       dst      [[buffer(5)]],
+                         constant PleGateParams& p    [[buffer(6)]],
+                         uint gid  [[thread_position_in_grid]],
+                         uint lane [[thread_index_in_simdgroup]]) {
+    uint grp = gid / 32u;
+    if (grp >= p.rows * p.hc || p.n_embd == 0u) return;
+    uint t = grp / p.hc;
+    uint h = grp - t * p.hc;
+    uint kq_base = grp * p.n_embd;
+    float acc = 0.0f;
+    for (uint i = lane; i < p.n_embd; i += 32u) {
+        acc = fma(key[kq_base + i], query[kq_base + i], acc);
+    }
+    float s = simd_sum(acc) * p.inv_sqrt;
+    float sgn = (s > 0.0f) ? 1.0f : ((s < 0.0f) ? -1.0f : (((p.flags & 1u) != 0u) ? 1.0f : 0.0f));
+    float gate = 1.0f / (1.0f + exp(-(sgn * sqrt(max(abs(s), 1.0e-6f)))));
+    bool has_hs = (p.flags & 2u) != 0u;
+    bool has_valid = (p.flags & 4u) != 0u;
+    float m = has_valid ? valid[t] : 1.0f;
+    uint v_base = t * p.n_embd;
+    uint hs_base = h * p.n_embd;
+    for (uint i = lane; i < p.n_embd; i += 32u) {
+        float g = has_hs ? (gate + hc_scale[hs_base + i]) : gate;
+        float outv = value[v_base + i] * g;
+        if (has_valid) outv *= m;
+        dst[kq_base + i] = outv;
+    }
+}
+
+// Activation sparsity (`Op::GaussianTopk`, gemma3n FFN gate on leading layers): one 32-lane
+// simdgroup per row, sample variance (divided by `dim - 1`). In-place safe when `dst == x`.
+struct GaussianTopkParams { uint rows; uint dim; float std_mul; };
+kernel void gaussian_topk_f32(device const float* x   [[buffer(0)]],
+                              device float*       dst [[buffer(1)]],
+                              constant GaussianTopkParams& p [[buffer(2)]],
+                              uint gid  [[thread_position_in_grid]],
+                              uint lane [[thread_index_in_simdgroup]]) {
+    uint row = gid / 32u;
+    if (row >= p.rows || p.dim < 2u) return;
+    uint base = row * p.dim;
+    float sum = 0.0f;
+    for (uint i = lane; i < p.dim; i += 32u) { sum += x[base + i]; }
+    float mean = simd_sum(sum) / (float)p.dim;
+    float vsum = 0.0f;
+    for (uint i = lane; i < p.dim; i += 32u) {
+        float d = x[base + i] - mean;
+        vsum += d * d;
+    }
+    float std_dev = sqrt(simd_sum(vsum) / (float)(p.dim - 1u));
+    float cutoff = mean + std_dev * p.std_mul;
+    for (uint i = lane; i < p.dim; i += 32u) {
+        dst[base + i] = max(x[base + i] - cutoff, 0.0f);
+    }
+}
+
+// Per-row L2 magnitude match (`Op::MatchMagnitude`, gemma3n AltUp widen and unembed):
+//   dst[r, i] = (x[r, i] * sqrt(sum_j target[r, j]^2)) / sqrt(sum_j x[r, j]^2)
+// One 32-lane simdgroup per row. In-place safe when `dst == x`.
+struct MatchMagnitudeParams { uint rows; uint dim; };
+kernel void match_magnitude_f32(device const float* x      [[buffer(0)]],
+                                device const float* target [[buffer(1)]],
+                                device float*       dst    [[buffer(2)]],
+                                constant MatchMagnitudeParams& p [[buffer(3)]],
+                                uint gid  [[thread_position_in_grid]],
+                                uint lane [[thread_index_in_simdgroup]]) {
+    uint row = gid / 32u;
+    if (row >= p.rows || p.dim == 0u) return;
+    uint base = row * p.dim;
+    float x_ss = 0.0f;
+    float t_ss = 0.0f;
+    for (uint i = lane; i < p.dim; i += 32u) {
+        float xv = x[base + i];
+        float tv = target[base + i];
+        x_ss += xv * xv;
+        t_ss += tv * tv;
+    }
+    float x_mag = sqrt(simd_sum(x_ss));
+    float t_mag = sqrt(simd_sum(t_ss));
+    for (uint i = lane; i < p.dim; i += 32u) {
+        dst[base + i] = (x[base + i] * t_mag) / x_mag;
+    }
+}
+
+// AltUp prediction step (`Op::AltupPredict`, gemma3n per-layer stream mix):
+//   dst[t, dst_s, d] = sum_{src_s=0..n_altup-1} x[t, src_s, d] * coefs[t, dst_s * n_altup + src_s]
+//                      + x[t, dst_s, d]
+// One thread per `(t, d)` across all streams; caches input streams in registers when
+// `n_altup <= HC_MAX` so `x` is read once and `dst == x` is in-place safe.
+struct AltupPredictParams { uint rows; uint n_altup; uint n_embd; };
+kernel void altup_predict_f32(device const float* x     [[buffer(0)]],
+                              device const float* coefs [[buffer(1)]],
+                              device float*       dst   [[buffer(2)]],
+                              constant AltupPredictParams& p [[buffer(3)]],
+                              uint gid [[thread_position_in_grid]]) {
+    if (gid >= p.rows * p.n_embd || p.n_altup == 0u || p.n_embd == 0u) return;
+    uint t = gid / p.n_embd;
+    uint d = gid - t * p.n_embd;
+    uint x_base = t * p.n_altup * p.n_embd + d;
+    uint c_base = t * p.n_altup * p.n_altup;
+    if (p.n_altup <= HC_MAX) {
+        float xv[HC_MAX];
+        for (uint s = 0u; s < p.n_altup; ++s) {
+            xv[s] = x[x_base + s * p.n_embd];
+        }
+        for (uint dst_s = 0u; dst_s < p.n_altup; ++dst_s) {
+            float sum = 0.0f;
+            uint coff = c_base + dst_s * p.n_altup;
+            for (uint src_s = 0u; src_s < p.n_altup; ++src_s) {
+                sum = fma(xv[src_s], coefs[coff + src_s], sum);
+            }
+            dst[x_base + dst_s * p.n_embd] = sum + xv[dst_s];
+        }
+    } else {
+        for (uint dst_s = 0u; dst_s < p.n_altup; ++dst_s) {
+            float sum = 0.0f;
+            uint coff = c_base + dst_s * p.n_altup;
+            for (uint src_s = 0u; src_s < p.n_altup; ++src_s) {
+                sum = fma(x[x_base + src_s * p.n_embd], coefs[coff + src_s], sum);
+            }
+            uint doff = x_base + dst_s * p.n_embd;
+            dst[doff] = sum + x[doff];
+        }
+    }
+}
+
 // `Op::GatherRows` (DeepSeek V4 compressor source assembly): f32 rows by i32 index, a column
 // window of each, into the grouped destination `compress_pool_f32` reads. For entry r:
 //

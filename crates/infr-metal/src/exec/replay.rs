@@ -128,6 +128,14 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             | Op::GeluErf { .. }
             | Op::ReluSquared { .. }
             | Op::Xielu { .. }
+            | Op::GaussianTopk { .. }
+            | Op::MatchMagnitude { .. }
+            | Op::AltupPredict { .. }
+            | Op::HyperConnectMixIndep { .. }
+            | Op::HyperConnectPostIndep { .. }
+            | Op::HyperConnectPreGated { .. }
+            | Op::HyperConnectPostGated { .. }
+            | Op::PleGate { .. }
             | Op::Copy { .. }
             | Op::CopyStrided { .. }
             | Op::HeadGate { .. }
@@ -199,10 +207,7 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             Op::Mla { .. }
             | Op::LightningIndexer { .. }
             | Op::AttnTemp { .. }
-            | Op::Ssmax { .. }
-            | Op::GaussianTopk { .. }
-            | Op::MatchMagnitude { .. }
-            | Op::AltupPredict { .. } => return false,
+            | Op::Ssmax { .. } => return false,
             Op::Attention {
                 rows,
                 head_dim,

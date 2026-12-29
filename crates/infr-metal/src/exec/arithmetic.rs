@@ -285,6 +285,151 @@ impl MetalBackend {
         Ok(())
     }
 
+    pub(super) fn gaussian_topk(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { r, .. } = cx;
+        let Op::GaussianTopk {
+            x,
+            dst,
+            rows,
+            dim,
+            std_mul,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::GaussianTopk` here");
+        };
+        if dim < 2 || !std_mul.is_finite() {
+            return Err(Error::Backend(format!(
+                "metal Op::GaussianTopk: dim ({dim}) must be >= 2 and std_mul ({std_mul}) must be finite"
+            )));
+        }
+        let total = u32::try_from(u64::from(rows) * u64::from(dim)).map_err(|_| {
+            Error::Backend(format!(
+                "metal Op::GaussianTopk: shape overflow ({rows} x {dim})"
+            ))
+        })? as usize;
+        let bx = self.ensure_device(r, x)?;
+        let bd = self.dev_dst(r, dst, total)?;
+        let pso = self.pipelines.get("gaussian_topk_f32")?;
+        let mut p = Vec::with_capacity(12);
+        p.extend_from_slice(&rows.to_ne_bytes());
+        p.extend_from_slice(&dim.to_ne_bytes());
+        p.extend_from_slice(&std_mul.to_ne_bytes());
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[bx.as_ref(), bd.as_ref()],
+            1 << 1,
+            &p,
+            (rows as usize) * 32,
+            32,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn match_magnitude(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { r, .. } = cx;
+        let Op::MatchMagnitude {
+            x,
+            target,
+            dst,
+            rows,
+            dim,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::MatchMagnitude` here");
+        };
+        if dim == 0 {
+            return Err(Error::Backend(
+                "metal Op::MatchMagnitude: dim must be >= 1".into(),
+            ));
+        }
+        let total = u32::try_from(u64::from(rows) * u64::from(dim)).map_err(|_| {
+            Error::Backend(format!(
+                "metal Op::MatchMagnitude: shape overflow ({rows} x {dim})"
+            ))
+        })? as usize;
+        let bx = self.ensure_device(r, x)?;
+        let bt = self.ensure_device(r, target)?;
+        let bd = self.dev_dst(r, dst, total)?;
+        let pso = self.pipelines.get("match_magnitude_f32")?;
+        let mut p = Vec::with_capacity(8);
+        p.extend_from_slice(&rows.to_ne_bytes());
+        p.extend_from_slice(&dim.to_ne_bytes());
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[bx.as_ref(), bt.as_ref(), bd.as_ref()],
+            1 << 2,
+            &p,
+            (rows as usize) * 32,
+            32,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn altup_predict(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { r, .. } = cx;
+        let Op::AltupPredict {
+            x,
+            coefs,
+            dst,
+            rows,
+            n_altup,
+            n_embd,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::AltupPredict` here");
+        };
+        if n_altup == 0 || n_embd == 0 {
+            return Err(Error::Backend(format!(
+                "metal Op::AltupPredict: n_altup ({n_altup}) and n_embd ({n_embd}) must be >= 1"
+            )));
+        }
+        let total = rows
+            .checked_mul(n_altup)
+            .and_then(|v| v.checked_mul(n_embd))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::AltupPredict: x size overflow ({rows} x {n_altup} x {n_embd})"
+                ))
+            })? as usize;
+        rows.checked_mul(n_altup)
+            .and_then(|v| v.checked_mul(n_altup))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::AltupPredict: coefs size overflow ({rows} x {n_altup} x {n_altup})"
+                ))
+            })?;
+        let bx = self.ensure_device(r, x)?;
+        let bc = self.ensure_device(r, coefs)?;
+        let bd = self.dev_dst(r, dst, total)?;
+        if n_altup > infr_core::graph::HYPER_CONNECT_MAX_MULT
+            && (dst == x || Arc::ptr_eq(&bx, &bd) || bx.as_ptr() == bd.as_ptr())
+        {
+            return Err(Error::Unsupported(format!(
+                "metal Op::AltupPredict: in-place dst == x requires n_altup ({n_altup}) <= {}",
+                infr_core::graph::HYPER_CONNECT_MAX_MULT
+            )));
+        }
+        let pso = self.pipelines.get("altup_predict_f32")?;
+        let mut p = Vec::with_capacity(12);
+        p.extend_from_slice(&rows.to_ne_bytes());
+        p.extend_from_slice(&n_altup.to_ne_bytes());
+        p.extend_from_slice(&n_embd.to_ne_bytes());
+        self.encode_w(
+            r,
+            &pso,
+            &[bx.as_ref(), bc.as_ref(), bd.as_ref()],
+            1 << 2,
+            &p,
+            (rows as usize) * (n_embd as usize),
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
     pub(super) fn gated_act(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx { r, .. } = cx;
         let Op::GatedAct {

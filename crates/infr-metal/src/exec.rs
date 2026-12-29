@@ -625,20 +625,20 @@ impl MetalBackend {
             Op::HyperConnectMix { .. } => self.hyper_connect_mix(cx, op),
             Op::HyperConnectPre { .. } => self.hyper_connect_pre(cx, op),
             Op::HyperConnectPost { .. } => self.hyper_connect_post(cx, op),
+            Op::HyperConnectMixIndep { .. } => self.hyper_connect_mix_indep(cx, op),
+            Op::HyperConnectPostIndep { .. } => self.hyper_connect_post_indep(cx, op),
+            Op::HyperConnectPreGated { .. } => self.hyper_connect_pre_gated(cx, op),
+            Op::HyperConnectPostGated { .. } => self.hyper_connect_post_gated(cx, op),
+            Op::PleGate { .. } => self.ple_gate(cx, op),
             Op::Silu { .. } => self.silu(cx, op),
             Op::Gelu { .. } => self.gelu(cx, op),
             Op::GeluErf { .. } => self.gelu_erf(cx, op),
             Op::ReluSquared { .. } => self.relu_squared(cx, op),
             Op::Xielu { .. } => self.xielu(cx, op),
-            Op::HyperConnectPreGated { .. }
-            | Op::HyperConnectPostGated { .. }
-            | Op::HyperConnectMixIndep { .. }
-            | Op::HyperConnectPostIndep { .. }
-            | Op::GaussianTopk { .. }
-            | Op::MatchMagnitude { .. }
-            | Op::AltupPredict { .. }
-            | Op::PleGate { .. }
-            | Op::IndexPool { .. }
+            Op::GaussianTopk { .. } => self.gaussian_topk(cx, op),
+            Op::MatchMagnitude { .. } => self.match_magnitude(cx, op),
+            Op::AltupPredict { .. } => self.altup_predict(cx, op),
+            Op::IndexPool { .. }
             | Op::IndexPoolSelect { .. }
             | Op::LightningIndexerCand { .. }
             | Op::Kda { .. }

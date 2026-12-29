@@ -791,4 +791,282 @@ impl MetalBackend {
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
     }
+
+    pub(super) fn hyper_connect_mix_indep(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::HyperConnectMixIndep {
+            mixes,
+            scale,
+            base,
+            pre,
+            post,
+            rows,
+            hc,
+            eps,
+            magnitude,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::HyperConnectMixIndep` here");
+        };
+        hyper_check_hc(hc, "metal Op::HyperConnectMixIndep")?;
+        let total = u32::try_from(u64::from(rows) * u64::from(hc)).map_err(|_| {
+            Error::Backend(format!(
+                "metal Op::HyperConnectMixIndep: shape overflow ({rows} x {hc})"
+            ))
+        })?;
+        u32::try_from(u64::from(total) * 2).map_err(|_| {
+            Error::Backend(format!(
+                "metal Op::HyperConnectMixIndep: mixes index overflow ({rows} x 2 x {hc})"
+            ))
+        })?;
+        let total_u = total as usize;
+        let bm = self.ensure_device(r, mixes)?;
+        let bs = self.weight_buf(scale, CacheUse::NonLinear, g, bindings)?;
+        let bb = self.weight_buf(base, CacheUse::NonLinear, g, bindings)?;
+        let bpre = self.dev_dst(r, pre, total_u)?;
+        let bpost = self.dev_dst(r, post, total_u)?;
+        let mut p = Vec::with_capacity(16);
+        p.extend_from_slice(&hc.to_ne_bytes());
+        p.extend_from_slice(&total.to_ne_bytes());
+        p.extend_from_slice(&eps.to_ne_bytes());
+        p.extend_from_slice(&magnitude.to_ne_bytes());
+        let pso = self.pipelines.get("hyper_mix_indep_f32")?;
+        self.encode_w(
+            r,
+            &pso,
+            &[
+                bm.as_ref(),
+                bs.as_ref(),
+                bb.as_ref(),
+                bpre.as_ref(),
+                bpost.as_ref(),
+            ],
+            (1 << 3) | (1 << 4),
+            &p,
+            total_u,
+        );
+        r.loc[pre.0 as usize] = Loc::Device;
+        r.loc[post.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn hyper_connect_post_indep(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { r, .. } = cx;
+        let Op::HyperConnectPostIndep {
+            x,
+            residual,
+            post,
+            dst,
+            rows,
+            hc,
+            n_embd,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::HyperConnectPostIndep` here");
+        };
+        hyper_check_hc(hc, "metal Op::HyperConnectPostIndep")?;
+        let total = rows
+            .checked_mul(hc)
+            .and_then(|v| v.checked_mul(n_embd))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::HyperConnectPostIndep: shape overflow ({rows} x {hc} x {n_embd})"
+                ))
+            })?;
+        let total_u = total as usize;
+        let bx = self.ensure_device(r, x)?;
+        let br = self.ensure_device(r, residual)?;
+        let bp = self.ensure_device(r, post)?;
+        let bd = self.dev_dst(r, dst, total_u)?;
+        let mut p = Vec::with_capacity(12);
+        p.extend_from_slice(&hc.to_ne_bytes());
+        p.extend_from_slice(&n_embd.to_ne_bytes());
+        p.extend_from_slice(&total.to_ne_bytes());
+        let pso = self.pipelines.get("hyper_post_indep_f32")?;
+        self.encode_w(
+            r,
+            &pso,
+            &[bx.as_ref(), br.as_ref(), bp.as_ref(), bd.as_ref()],
+            1 << 3,
+            &p,
+            total_u,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn hyper_connect_pre_gated(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { r, .. } = cx;
+        let Op::HyperConnectPreGated {
+            x,
+            gate,
+            dst,
+            rows,
+            hc,
+            n_embd,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::HyperConnectPreGated` here");
+        };
+        if hc == 0 {
+            return Err(Error::Backend(
+                "metal Op::HyperConnectPreGated: hc must be >= 1".into(),
+            ));
+        }
+        rows.checked_mul(hc)
+            .and_then(|v| v.checked_mul(n_embd))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::HyperConnectPreGated: shape overflow ({rows} x {hc} x {n_embd})"
+                ))
+            })?;
+        let total = rows.checked_mul(n_embd).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::HyperConnectPreGated: output overflow ({rows} x {n_embd})"
+            ))
+        })?;
+        let total_u = total as usize;
+        let bx = self.ensure_device(r, x)?;
+        let bg = self.ensure_device(r, gate)?;
+        let bd = self.dev_dst(r, dst, total_u)?;
+        let inv_hc = 1.0f32 / hc as f32;
+        let mut p = Vec::with_capacity(16);
+        p.extend_from_slice(&hc.to_ne_bytes());
+        p.extend_from_slice(&n_embd.to_ne_bytes());
+        p.extend_from_slice(&total.to_ne_bytes());
+        p.extend_from_slice(&inv_hc.to_ne_bytes());
+        let pso = self.pipelines.get("hyper_pre_gated_f32")?;
+        self.encode_w(
+            r,
+            &pso,
+            &[bx.as_ref(), bg.as_ref(), bd.as_ref()],
+            1 << 2,
+            &p,
+            total_u,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn hyper_connect_post_gated(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { r, .. } = cx;
+        let Op::HyperConnectPostGated {
+            x,
+            residual,
+            inject,
+            dst,
+            rows,
+            hc,
+            n_embd,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::HyperConnectPostGated` here");
+        };
+        if hc == 0 {
+            return Err(Error::Backend(
+                "metal Op::HyperConnectPostGated: hc must be >= 1".into(),
+            ));
+        }
+        let total = rows
+            .checked_mul(hc)
+            .and_then(|v| v.checked_mul(n_embd))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::HyperConnectPostGated: shape overflow ({rows} x {hc} x {n_embd})"
+                ))
+            })?;
+        let total_u = total as usize;
+        let bx = self.ensure_device(r, x)?;
+        let br = self.ensure_device(r, residual)?;
+        let bi = self.ensure_device(r, inject)?;
+        let bd = self.dev_dst(r, dst, total_u)?;
+        let mut p = Vec::with_capacity(12);
+        p.extend_from_slice(&hc.to_ne_bytes());
+        p.extend_from_slice(&n_embd.to_ne_bytes());
+        p.extend_from_slice(&total.to_ne_bytes());
+        let pso = self.pipelines.get("hyper_post_gated_f32")?;
+        self.encode_w(
+            r,
+            &pso,
+            &[bx.as_ref(), br.as_ref(), bi.as_ref(), bd.as_ref()],
+            1 << 3,
+            &p,
+            total_u,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn ple_gate(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::PleGate {
+            key,
+            query,
+            value,
+            hc_scale,
+            valid,
+            dst,
+            rows,
+            hc,
+            n_embd,
+            copysign,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::PleGate` here");
+        };
+        if hc == 0 || n_embd == 0 {
+            return Err(Error::Backend(format!(
+                "metal Op::PleGate: hc ({hc}) and n_embd ({n_embd}) must be >= 1"
+            )));
+        }
+        let total = rows
+            .checked_mul(hc)
+            .and_then(|v| v.checked_mul(n_embd))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::PleGate: shape overflow ({rows} x {hc} x {n_embd})"
+                ))
+            })? as usize;
+        let bk = self.ensure_device(r, key)?;
+        let bq = self.ensure_device(r, query)?;
+        let bv = self.ensure_device(r, value)?;
+        let bhs = match hc_scale {
+            Some(hs) => self.weight_buf(hs, CacheUse::NonLinear, g, bindings)?,
+            None => bk.clone(),
+        };
+        let bvl = match valid {
+            Some(v) => self.ensure_device(r, v)?,
+            None => bk.clone(),
+        };
+        let bd = self.dev_dst(r, dst, total)?;
+        let flags = u32::from(copysign)
+            | (u32::from(hc_scale.is_some()) << 1)
+            | (u32::from(valid.is_some()) << 2);
+        let inv_sqrt = 1.0f32 / (n_embd as f32).sqrt();
+        let mut p = Vec::with_capacity(20);
+        p.extend_from_slice(&rows.to_ne_bytes());
+        p.extend_from_slice(&hc.to_ne_bytes());
+        p.extend_from_slice(&n_embd.to_ne_bytes());
+        p.extend_from_slice(&flags.to_ne_bytes());
+        p.extend_from_slice(&inv_sqrt.to_ne_bytes());
+        let pso = self.pipelines.get("ple_gate_f32")?;
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[
+                bk.as_ref(),
+                bq.as_ref(),
+                bv.as_ref(),
+                bhs.as_ref(),
+                bvl.as_ref(),
+                bd.as_ref(),
+            ],
+            1 << 5,
+            &p,
+            (rows as usize) * (hc as usize) * 32,
+            32,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
 }

@@ -72,6 +72,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan bidirectional/GELU shaders and GPU support for all 8 embedding
+  encoders** — added single-body `gelu.comp` (`Op::Gelu` and `-DERF`
+  `Op::GeluErf` with `-DQ8` fusion and binary32 Chebyshev `erf.glsl`),
+  `-DGELU_ERF` in `silu_mul` / `silu_mul_fused`, `-DBIDIR` FlashAttention and
+  scalar attention (`attn_nc_fa` / `attn_kv` + `alibi.glsl` for `Canvas`,
+  `BidirectionalSwa`, and `BidirectionalAlibi`), static `OUT_F16` NEOX RoPE
+  builds, and ungated `Gelu`/`GeluErf` MoE, lifting Vulkan load refusals for
+  `nomic-bert`, `nomic-bert-moe`, `modern-bert`, `jina-bert-v2`, `jina-bert-v3`,
+  `gemma-embedding`, `gemma-embedding2`, and `llama-embed` (`cosine >=
+  0.999999804` vs CPU; Metal and expert-parallel remain refused).
 - **Text diffusion (`dream`, `llada`, `llada-moe`) on CPU** — added single-pass
   bidirectional `AttnMask::Canvas` forward, `CpuMaskedDiffusionSession`
   (timestep and block schedules, `Origin`/`Entropy`/`Margin`/`Random`/

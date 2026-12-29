@@ -5,7 +5,7 @@
 // scratch; the down variant (EPI 2) reads its slot's activation row and writes w[slot]*y to its
 // slot's output row — `moe_reduce` then folds the weighted expert sum (slot-ascending, the CPU
 // reference's accumulation order).
-struct MoeLinParams { uint m; uint in_f; uint out_f; uint dshift; uint n_used; uint row0; };
+struct MoeLinParams { uint m; uint in_f; uint out_f; uint dshift; uint n_used; uint row0; uint is_down; };
 #define MOE_WRAP(NAME, BODY, EPI, ROWB)                                                           \
 kernel void NAME(device const float*  x     [[buffer(0)]],                                       \
                  device const uchar*  codes [[buffer(1)]],                                       \
@@ -17,17 +17,20 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
                  uint gid  [[thread_position_in_grid]],                                          \
                  uint lane [[thread_index_in_simdgroup]]) {                                      \
     uint sg = gid / 32u;                                                                          \
-    uint per_out = p.out_f >> 1;         /* simdgroups per expert (2 weight rows each) */        \
+    uint per_out = (p.out_f + 1u) >> 1;  /* simdgroups per expert (2 weight rows each, ceil) */  \
+    if (sg >= p.m * p.n_used * per_out) return;                                                   \
     uint row = sg / (p.n_used * per_out);          /* token row within this chunk */             \
     uint rem = sg % (p.n_used * per_out);                                                         \
     uint slot = rem / per_out;                                                                    \
-    uint e = tbl[(p.row0 + row) * 32u + slot];                                                    \
-    float w = as_type<float>(tbl[(p.row0 + row) * 32u + 16u + slot]);                             \
+    uint tbase = (p.row0 + row) * (2u * p.n_used);                                                \
+    uint e = tbl[tbase + slot];                                                                   \
+    float w = as_type<float>(tbl[tbase + p.n_used + slot]);                                       \
     ulong row_b = (ulong)(p.in_f >> 8) * ROWB;                                                    \
     device const uchar* ec = codes + (ulong)e * p.out_f * row_b;                                  \
     /* gate/up read the token's row of x [rows, ne]; down reads its (row, slot) activation */     \
-    device const float* xs = (EPI == 2) ? x + (ulong)(row * p.n_used + slot) * p.in_f             \
-                                        : x + (ulong)(p.row0 + row) * p.in_f;                     \
+    device const float* xs = (EPI == 2 || p.is_down != 0u)                                        \
+        ? x + (ulong)(row * p.n_used + slot) * p.in_f                                             \
+        : x + (ulong)(p.row0 + row) * p.in_f;                                                     \
     device float* ds = dst + (ulong)(row * p.n_used + slot) * p.out_f;                            \
     uint g2 = (rem % per_out) * 32u + lane;  /* body sees a per-(row, expert) grid */             \
     threadgroup float red[2];                                                                     \
@@ -38,6 +41,123 @@ MOE_WRAP(linear_q4k_moe_acc, linear_q4k_body, 2, 144ul)
 MOE_WRAP(linear_q6k_moe,     linear_q6k_body, 0, 210ul)
 MOE_WRAP(linear_q6k_moe_acc, linear_q6k_body, 2, 210ul)
 #undef MOE_WRAP
+
+// Generic expert-batched GEMV over any native DEC16_* format: one simdgroup (32 lanes) per
+// (row, slot, output row). Each expert slice starts at `e * out_f * row_b` so `bi` stays local
+// to one expert. Routing weights, down biases, and down_scale fold in `moe_reduce`.
+#define MOE_DEC16_KERNEL(NAME, DEC, QK, BLKB)                                                     \
+kernel void NAME(device const float*  x         [[buffer(0)]],                                   \
+                 device const uchar*  codes_all [[buffer(1)]],                                   \
+                 device const uchar*  scm       [[buffer(2)]],                                   \
+                 device const uchar*  dd        [[buffer(3)]],                                   \
+                 device float*        dst       [[buffer(4)]],                                   \
+                 device const uint*   tbl       [[buffer(5)]],                                   \
+                 constant MoeLinParams& p       [[buffer(6)]],                                   \
+                 uint gid  [[thread_position_in_grid]],                                          \
+                 uint lane [[thread_index_in_simdgroup]]) {                                      \
+    uint sg = gid / 32u;                                                                          \
+    uint total_sg = p.m * p.n_used * p.out_f;                                                     \
+    if (sg >= total_sg) return;                                                                   \
+    uint pair = sg / p.out_f;                                                                     \
+    uint o = sg % p.out_f;                                                                        \
+    uint row = pair / p.n_used;                                                                   \
+    uint slot = pair % p.n_used;                                                                  \
+    uint e = tbl[(p.row0 + row) * (2u * p.n_used) + slot];                                        \
+    ulong row_b = (ulong)(p.in_f / (QK)) * (BLKB);                                                \
+    device const uchar* codes = codes_all + (ulong)e * p.out_f * row_b;                           \
+    device const float* xr = (p.is_down != 0u)                                                    \
+        ? x + (ulong)pair * p.in_f                                                                \
+        : x + (ulong)(p.row0 + row) * p.in_f;                                                     \
+    uint nb = p.in_f >> 4;                                                                        \
+    ulong row16 = (ulong)o * nb;                                                                  \
+    float acc = 0.0f;                                                                             \
+    for (uint b = lane; b < nb; b += 32u) {                                                       \
+        ulong bi = row16 + b;                                                                     \
+        float wk[16];                                                                             \
+        DEC(wk)                                                                                   \
+        device const float* xb = xr + (b << 4);                                                   \
+        for (uint k = 0; k < 16u; k++) acc += xb[k] * wk[k];                                      \
+    }                                                                                             \
+    acc = simd_sum(acc);                                                                          \
+    if (lane == 0u) dst[(ulong)pair * p.out_f + o] = acc;                                         \
+}
+MOE_DEC16_KERNEL(linear_q8_0_moe,   DEC16_Q8_0,   32u,  34ul)
+MOE_DEC16_KERNEL(linear_q4_0_moe,   DEC16_Q4_0,   32u,  18ul)
+MOE_DEC16_KERNEL(linear_q4_1_moe,   DEC16_Q4_1,   32u,  20ul)
+MOE_DEC16_KERNEL(linear_q5_0_moe,   DEC16_Q5_0,   32u,  22ul)
+MOE_DEC16_KERNEL(linear_q5_1_moe,   DEC16_Q5_1,   32u,  24ul)
+MOE_DEC16_KERNEL(linear_q2k_moe,    DEC16_Q2K,    256u, 84ul)
+MOE_DEC16_KERNEL(linear_q3k_moe,    DEC16_Q3K,    256u, 110ul)
+MOE_DEC16_KERNEL(linear_q5k_moe,    DEC16_Q5K,    256u, 176ul)
+MOE_DEC16_KERNEL(linear_mxfp4_moe,  DEC16_MXFP4,  32u,  17ul)
+MOE_DEC16_KERNEL(linear_nvfp4_moe,  DEC16_NVFP4,  64u,  36ul)
+MOE_DEC16_KERNEL(linear_iq4nl_moe,  DEC16_IQ4NL,  32u,  18ul)
+MOE_DEC16_KERNEL(linear_iq4xs_moe,  DEC16_IQ4XS,  256u, 136ul)
+MOE_DEC16_KERNEL(linear_iq2s_moe,   DEC16_IQ2S,   256u, 82ul)
+MOE_DEC16_KERNEL(linear_iq3s_moe,   DEC16_IQ3S,   256u, 110ul)
+MOE_DEC16_KERNEL(linear_q2_0_moe,   DEC16_Q2_0,   64u,  18ul)
+MOE_DEC16_KERNEL(linear_pq2_0_moe,  DEC16_PQ2_0,  128u, 34ul)
+MOE_DEC16_KERNEL(linear_tq2_0_moe,  DEC16_TQ2_0,  256u, 66ul)
+MOE_DEC16_KERNEL(linear_q1_0_moe,   DEC16_Q1_0,   128u, 18ul)
+MOE_DEC16_KERNEL(linear_pq1_0_moe,  DEC16_PQ1_0,  64u,  10ul)
+MOE_DEC16_KERNEL(linear_tq1_0_moe,  DEC16_TQ1_0,  256u, 54ul)
+MOE_DEC16_KERNEL(linear_ptq1_0_moe, DEC16_PTQ1_0, 128u, 28ul)
+#undef MOE_DEC16_KERNEL
+
+// Native F16/BF16 expert-batched GEMVs supporting arbitrary in_f and out_f.
+kernel void linear_f16_moe(device const float*  x         [[buffer(0)]],
+                           device const uchar*  codes_all [[buffer(1)]],
+                           device const uchar*  scm       [[buffer(2)]],
+                           device const uchar*  dd        [[buffer(3)]],
+                           device float*        dst       [[buffer(4)]],
+                           device const uint*   tbl       [[buffer(5)]],
+                           constant MoeLinParams& p       [[buffer(6)]],
+                           uint gid  [[thread_position_in_grid]],
+                           uint lane [[thread_index_in_simdgroup]]) {
+    uint sg = gid / 32u;
+    if (sg >= p.m * p.n_used * p.out_f) return;
+    uint pair = sg / p.out_f;
+    uint o = sg % p.out_f;
+    uint row = pair / p.n_used;
+    uint slot = pair % p.n_used;
+    uint e = tbl[(p.row0 + row) * (2u * p.n_used) + slot];
+    device const half* wo = (device const half*)codes_all + ((ulong)e * p.out_f + o) * p.in_f;
+    device const float* xr = (p.is_down != 0u)
+        ? x + (ulong)pair * p.in_f
+        : x + (ulong)(p.row0 + row) * p.in_f;
+    float acc = 0.0f;
+    for (uint i = lane; i < p.in_f; i += 32u) acc += xr[i] * (float)wo[i];
+    acc = simd_sum(acc);
+    if (lane == 0u) dst[(ulong)pair * p.out_f + o] = acc;
+}
+
+kernel void linear_bf16_moe(device const float*  x         [[buffer(0)]],
+                            device const uchar*  codes_all [[buffer(1)]],
+                            device const uchar*  scm       [[buffer(2)]],
+                            device const uchar*  dd        [[buffer(3)]],
+                            device float*        dst       [[buffer(4)]],
+                            device const uint*   tbl       [[buffer(5)]],
+                            constant MoeLinParams& p       [[buffer(6)]],
+                            uint gid  [[thread_position_in_grid]],
+                            uint lane [[thread_index_in_simdgroup]]) {
+    uint sg = gid / 32u;
+    if (sg >= p.m * p.n_used * p.out_f) return;
+    uint pair = sg / p.out_f;
+    uint o = sg % p.out_f;
+    uint row = pair / p.n_used;
+    uint slot = pair % p.n_used;
+    uint e = tbl[(p.row0 + row) * (2u * p.n_used) + slot];
+    device const ushort* wo = (device const ushort*)codes_all + ((ulong)e * p.out_f + o) * p.in_f;
+    device const float* xr = (p.is_down != 0u)
+        ? x + (ulong)pair * p.in_f
+        : x + (ulong)(p.row0 + row) * p.in_f;
+    float acc = 0.0f;
+    for (uint i = lane; i < p.in_f; i += 32u) {
+        acc += xr[i] * as_type<float>((uint)wo[i] << 16u);
+    }
+    acc = simd_sum(acc);
+    if (lane == 0u) dst[(ulong)pair * p.out_f + o] = acc;
+}
 
 // ---- Expert-grouped GEMM for batched MoE prefill (the llama.cpp mul_mm_id shape). Rather than
 // one GEMV per (token, slot) — no MMA, compute-bound at prefill widths — `moe_map` groups the
@@ -57,7 +177,7 @@ kernel void moe_map(device const uint* tbl [[buffer(0)]],
     if (tid >= p.n_expert) return;
     uint n = 0;
     for (uint r = 0; r < p.rows; r++) {
-        device const uint* rt = tbl + (ulong)(p.row0 + r) * 32u;
+        device const uint* rt = tbl + (ulong)(p.row0 + r) * (2u * p.n_used);
         for (uint u = 0; u < p.n_used; u++) {
             if (rt[u] == tid) {
                 ids[tid * p.cap + n] = r * p.n_used + u;
@@ -70,7 +190,7 @@ kernel void moe_map(device const uint* tbl [[buffer(0)]],
 
 struct MoeCmmParams { uint in_f; uint out_f; uint n_used; uint cap; uint row0; uint ntt; };
 // DIVROW: gate/up read x[row0 + t/n_used]; down (DIVROW=0) reads its (row, slot) activation row.
-// WSCALE: fold the routing weight tbl[(row0 + t/n_used)*32 + 16 + t%n_used] during the scatter.
+// WSCALE: fold the routing weight tbl[(row0 + t/n_used)*(2*n_used) + n_used + t%n_used] during the scatter.
 #define MOE_CMM_KERNEL(NAME, DEC, DIVROW, WSCALE)                                                 \
 kernel void NAME(device const float*  x     [[buffer(0)]],                                       \
                  device const uchar*  codes [[buffer(1)]],                                       \
@@ -175,7 +295,8 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
         for (uint j = lane; j < nr1; j += 32u) {                                                  \
             uint t = ids[e * p.cap + tt0 + j];                                                    \
             float w = WSCALE                                                                      \
-                ? as_type<float>(tbl[(ulong)(p.row0 + t / p.n_used) * 32u + 16u + t % p.n_used])  \
+                ? as_type<float>(tbl[(ulong)(p.row0 + t / p.n_used) * (2u * p.n_used)             \
+                                     + p.n_used + t % p.n_used])                                  \
                 : 1.0f;                                                                           \
             device float* d2 = dst + (ulong)t * p.out_f + ro;                                     \
             threadgroup const float* c2 = shraw + j * 64u;                                        \
@@ -189,19 +310,36 @@ MOE_CMM_KERNEL(linear_q6k_cmm_id,   DEC16_Q6K, 1, 0)
 MOE_CMM_KERNEL(linear_q6k_cmm_id_w, DEC16_Q6K, 0, 1)
 #undef MOE_CMM_KERNEL
 
-// Weighted expert sum: dst[i] = sum_u y[u*ne + i] (weights already folded into y by the down
-// GEMV's EPI-2 epilogue; slot-ascending order matches the CPU reference).
-struct MoeReduceParams { uint ne; uint n_used; uint rows; uint row0; };
-kernel void moe_reduce(device const float* y   [[buffer(0)]],
-                       device float*       dst [[buffer(1)]],
-                       constant MoeReduceParams& p [[buffer(2)]],
+// Weighted expert sum: slot-ascending order matches the CPU reference.
+// flags: bit 0 = weight_before, bit 1 = has_down_b, bit 2 = has_down_scale, bit 3 = pre_weighted.
+struct MoeReduceParams { uint ne; uint n_used; uint rows; uint row0; uint flags; };
+kernel void moe_reduce(device const float* y          [[buffer(0)]],
+                       device float*       dst        [[buffer(1)]],
+                       device const uint*  tbl        [[buffer(2)]],
+                       device const float* down_b     [[buffer(3)]],
+                       device const float* down_scale [[buffer(4)]],
+                       constant MoeReduceParams& p    [[buffer(5)]],
                        uint gid [[thread_position_in_grid]]) {
     if (gid >= p.rows * p.ne) return;
     uint row = gid / p.ne;
     uint i = gid % p.ne;
+    uint tbase = (p.row0 + row) * (2u * p.n_used);
+    bool weight_before = (p.flags & 1u) != 0u;
+    bool has_db = (p.flags & 2u) != 0u;
+    bool has_ds = (p.flags & 4u) != 0u;
+    bool pre_weighted = (p.flags & 8u) != 0u;
     float s = 0.0f;
-    for (uint u = 0; u < p.n_used; u++) s += y[(row * p.n_used + u) * p.ne + i];
-    dst[(p.row0 + row) * p.ne + i] = s;
+    for (uint u = 0; u < p.n_used; u++) {
+        float v = y[((ulong)row * p.n_used + u) * p.ne + i];
+        if (!pre_weighted) {
+            uint e = tbl[tbase + u];
+            if (has_db) v += down_b[(ulong)e * p.ne + i];
+            if (has_ds) v *= down_scale[e];
+            if (!weight_before) v *= as_type<float>(tbl[tbase + p.n_used + u]);
+        }
+        s += v;
+    }
+    dst[(ulong)(p.row0 + row) * p.ne + i] = s;
 }
 
 // Shared-expert combine: dst[r, c] = moe[r, c] + (has_gate ? sigmoid(gate[r]) : 1) * shexp[r, c].
@@ -268,7 +406,7 @@ kernel void moe_topk(device const float* logits_all [[buffer(0)]],
     uint row = gid / 32u;
     uint lane = gid % 32u;
     device const float* logits = logits_all + (ulong)row * p.n_expert;
-    device uint* tbl = tbl_all + row * 32u;
+    device uint* tbl = tbl_all + (ulong)row * (2u * p.n_used);
     float maxl = 0.0f;
     float psum = 1.0f;
     if (p.gating == 0u) {
@@ -324,14 +462,16 @@ kernel void moe_topk(device const float* logits_all [[buffer(0)]],
     }
     // top-k selection, lane-parallel: each round every lane offers its best untaken expert
     // (ascending scan + strict > == lowest index per lane), simd_max picks the winning score
-    // and simd_min the lowest tied index — exactly the reference's stable-sort order
+    // and simd_min the lowest tied index — exactly the reference's stable-sort order.
+    // Writing selected ids straight to tbl[0..n_used] removes any fixed n_used cap.
     uint taken = 0u;   // bitmask over this lane's stride slots j
-    uint sel[16];
     if (p.hash != 0u) {
         // Hash-routed: the table row IS the selection. Clamped for the same reason the top-k
         // winner is — an out-of-range id would send the expert GEMV past its weight bank.
-        for (uint u = 0u; u < p.n_used; u++) {
-            sel[u] = min(hash_ids[row * p.n_used + u], p.n_expert - 1u);
+        if (lane == 0u) {
+            for (uint u = 0u; u < p.n_used; u++) {
+                tbl[u] = min(hash_ids[(ulong)row * p.n_used + u], p.n_expert - 1u);
+            }
         }
     } else {
         bool raw_logit_rank = (p.gating == 0u) && (p.has_bias == 0u) && !has_groups;
@@ -356,43 +496,44 @@ kernel void moe_topk(device const float* logits_all [[buffer(0)]],
             // No lane offers an expert when every untaken logit is NaN or -inf: clamp the
             // sentinel so a broken router reads garbage in-bounds, not past the weight bank.
             uint pick = min(simd_min(bv == m ? be : 0xFFFFFFFFu), p.n_expert - 1u);
-            sel[u] = pick;
+            if (lane == 0u) tbl[u] = pick;
             if ((pick & 31u) == lane) taken |= 1u << (pick >> 5);
         }
     }
     if (lane == 0u) {
-        float ws[16];
         if (p.gating == 3u) {
             float max_sel = -INFINITY;
             for (uint u = 0u; u < p.n_used; u++) {
-                max_sel = max(max_sel, logits[sel[u]]);
+                max_sel = max(max_sel, logits[tbl[u]]);
             }
             float wsum = 0.0f;
             for (uint u = 0u; u < p.n_used; u++) {
-                ws[u] = exp(logits[sel[u]] - max_sel);
-                wsum += ws[u];
+                float w = exp(logits[tbl[u]] - max_sel);
+                tbl[p.n_used + u] = as_type<uint>(w);
+                wsum += w;
             }
             wsum = max(wsum, 1e-20f);
             for (uint u = 0u; u < p.n_used; u++) {
-                tbl[u] = sel[u];
-                tbl[16u + u] = as_type<uint>(ws[u] / wsum * p.scale);
+                float w = as_type<float>(tbl[p.n_used + u]);
+                tbl[p.n_used + u] = as_type<uint>(w / wsum * p.scale);
             }
         } else {
             float wsum = 0.0f;
             for (uint u = 0u; u < p.n_used; u++) {
-                ws[u] = moe_prob(p.gating, logits[sel[u]], maxl, psum);
-                wsum += ws[u];
+                float w = moe_prob(p.gating, logits[tbl[u]], maxl, psum);
+                tbl[p.n_used + u] = as_type<uint>(w);
+                wsum += w;
             }
             if (p.norm_w != 0u) {
                 wsum = max(wsum, 1e-20f);
                 for (uint u = 0u; u < p.n_used; u++) {
-                    tbl[u] = sel[u];
-                    tbl[16u + u] = as_type<uint>(ws[u] / wsum * p.scale);
+                    float w = as_type<float>(tbl[p.n_used + u]);
+                    tbl[p.n_used + u] = as_type<uint>(w / wsum * p.scale);
                 }
             } else {
                 for (uint u = 0u; u < p.n_used; u++) {
-                    tbl[u] = sel[u];
-                    tbl[16u + u] = as_type<uint>(ws[u] * p.scale);
+                    float w = as_type<float>(tbl[p.n_used + u]);
+                    tbl[p.n_used + u] = as_type<uint>(w * p.scale);
                 }
             }
         }

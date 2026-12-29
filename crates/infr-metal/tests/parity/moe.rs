@@ -532,3 +532,481 @@ fn moe_ffn_relu_squared_with_a_clamp_is_refused() {
         "metal Op::MoeFfn: swiglu_clamp is defined for",
     );
 }
+
+/// Helper: run `g` on both `CpuBackend::reference()` and `MetalBackend`, assert parity, and
+/// assert every kernel in `expect_kerns` was actually dispatched on the Metal GPU (no silent
+/// fallback to host).
+fn assert_moe_device_parity(
+    g: &Graph,
+    bound: &[(TensorId, Vec<u8>)],
+    dst: TensorId,
+    out_n: usize,
+    tol: f32,
+    expect_kerns: &[&str],
+) {
+    let cpu = run(&CpuBackend::reference(), g, bound, dst, out_n);
+    let be = MetalBackend::new().expect("metal backend");
+    let mtl = run(&be, g, bound, dst, out_n);
+    let names = be.dispatched_kernel_names();
+    for &k in expect_kerns {
+        assert!(
+            names.contains(&k),
+            "expected Metal kernel `{k}` to dispatch; saw {names:?}"
+        );
+    }
+    assert_close(&cpu, &mtl, tol, "moe device");
+}
+
+/// `gpt-oss` shape on the GPU device path: MXFP4 experts, `fused_gate_up`, `Activation::SwigluOai`,
+/// `MoeGating::SoftmaxWeight`, non-256-multiple dims (`ne = 96, nff = 96`), and all four biases
+/// (`router_b`, `gate_exps_b`, `up_exps_b`, `down_exps_b`).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_gpt_oss_mxfp4_biased_swiglu_oai_device_parity() {
+    use super::quant_synth::synth_mxfp4;
+    let (rows, ne, n_expert, n_used, nff) = (3usize, 96usize, 8usize, 4usize, 96usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+    let gate_up = g.weight(TensorDesc::new(vec![n_expert, 2 * nff, ne], DType::Mxfp4));
+    let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Mxfp4));
+    let router_b = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+    let gate_b = g.weight(TensorDesc::new(vec![n_expert, nff], DType::F32));
+    let up_b = g.weight(TensorDesc::new(vec![n_expert, nff], DType::F32));
+    let down_b = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate_up,
+        up_exps: gate_up,
+        down_exps: down,
+        down_scale: None,
+        fused_gate_up: true,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: infr_core::graph::Activation::SwigluOai,
+        gating: infr_core::graph::MoeGating::SoftmaxWeight,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: Some(router_b),
+        gate_exps_b: Some(gate_b),
+        up_exps_b: Some(up_b),
+        down_exps_b: Some(down_b),
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    let bound = vec![
+        (x, f32_bytes(&rand_f32(rows * ne, 1001))),
+        (router, f32_bytes(&rand_f32(n_expert * ne, 1002))),
+        (gate_up, synth_mxfp4(n_expert * 2 * nff * ne, 1003)),
+        (down, synth_mxfp4(n_expert * ne * nff, 1004)),
+        (router_b, f32_bytes(&rand_f32(n_expert, 1005))),
+        (gate_b, f32_bytes(&rand_f32(n_expert * nff, 1006))),
+        (up_b, f32_bytes(&rand_f32(n_expert * nff, 1007))),
+        (down_b, f32_bytes(&rand_f32(n_expert * ne, 1008))),
+    ];
+    assert_moe_device_parity(
+        &g,
+        &bound,
+        dst,
+        rows * ne,
+        1e-3,
+        &[
+            "add_bias_f32",
+            "moe_topk",
+            "linear_mxfp4_moe",
+            "moe_act_f32",
+            "moe_reduce",
+        ],
+    );
+}
+
+/// `Q8_0` experts on the GPU device path with non-256-multiple dims (`ne = 96, nff = 64`).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_q8_0_device_parity() {
+    use super::quant_synth::quantize_q8_0;
+    let (rows, ne, n_expert, n_used, nff) = (2usize, 96usize, 6usize, 2usize, 64usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+    let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+    let up = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+    let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+    let dst = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate,
+        up_exps: up,
+        down_exps: down,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: infr_core::graph::Activation::Silu,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    let bound = vec![
+        (x, f32_bytes(&rand_f32(rows * ne, 1020))),
+        (router, f32_bytes(&rand_f32(n_expert * ne, 1021))),
+        (gate, quantize_q8_0(&rand_f32(n_expert * nff * ne, 1022))),
+        (up, quantize_q8_0(&rand_f32(n_expert * nff * ne, 1023))),
+        (down, quantize_q8_0(&rand_f32(n_expert * ne * nff, 1024))),
+    ];
+    assert_moe_device_parity(
+        &g,
+        &bound,
+        dst,
+        rows * ne,
+        1e-3,
+        &["moe_topk", "linear_q8_0_moe", "moe_act_f32", "moe_reduce"],
+    );
+}
+
+/// Gemma 4 / DiffusionGemma MoE shape on the GPU device path: `fused_gate_up` + `down_scale`.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_fused_gate_up_down_scale_device_parity() {
+    use super::quant_synth::quantize_q8_0;
+    let (rows, ne, n_expert, n_used, nff) = (2usize, 64usize, 8usize, 3usize, 64usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+    let gate_up = g.weight(TensorDesc::new(vec![n_expert, 2 * nff, ne], DType::Q8_0));
+    let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+    let down_scale = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate_up,
+        up_exps: gate_up,
+        down_exps: down,
+        down_scale: Some(down_scale),
+        fused_gate_up: true,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: infr_core::graph::Activation::Gelu,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    let bound = vec![
+        (x, f32_bytes(&rand_f32(rows * ne, 1030))),
+        (router, f32_bytes(&rand_f32(n_expert * ne, 1031))),
+        (
+            gate_up,
+            quantize_q8_0(&rand_f32(n_expert * 2 * nff * ne, 1032)),
+        ),
+        (down, quantize_q8_0(&rand_f32(n_expert * ne * nff, 1033))),
+        (down_scale, f32_bytes(&rand_f32(n_expert, 1034))),
+    ];
+    assert_moe_device_parity(
+        &g,
+        &bound,
+        dst,
+        rows * ne,
+        1e-3,
+        &["moe_topk", "linear_q8_0_moe", "moe_act_f32", "moe_reduce"],
+    );
+}
+
+/// `nemotron_h_moe` shape on the GPU device path: `ungated` + `ReluSquared` + `Sigmoid` gating.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_ungated_device_parity() {
+    use super::quant_synth::quantize_q8_0;
+    let (rows, ne, n_expert, n_used, nff) = (2usize, 64usize, 8usize, 3usize, 96usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+    let up = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+    let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+    let dst = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: up,
+        up_exps: up,
+        down_exps: down,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: true,
+        router_ne: 0,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: infr_core::graph::Activation::ReluSquared,
+        gating: infr_core::graph::MoeGating::Sigmoid,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    let bound = vec![
+        (x, f32_bytes(&rand_f32(rows * ne, 1040))),
+        (router, f32_bytes(&rand_f32(n_expert * ne, 1041))),
+        (up, quantize_q8_0(&rand_f32(n_expert * nff * ne, 1042))),
+        (down, quantize_q8_0(&rand_f32(n_expert * ne * nff, 1043))),
+    ];
+    assert_moe_device_parity(
+        &g,
+        &bound,
+        dst,
+        rows * ne,
+        1e-3,
+        &["moe_topk", "linear_q8_0_moe", "moe_act_f32", "moe_reduce"],
+    );
+}
+
+/// `llama4` shape on the GPU device path: `weight_before = true` with `Sigmoid` gating.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_weight_before_device_parity() {
+    use super::quant_synth::quantize_q8_0;
+    let (rows, ne, n_expert, n_used, nff) = (2usize, 64usize, 8usize, 2usize, 64usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+    let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+    let up = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+    let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+    let dst = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate,
+        up_exps: up,
+        down_exps: down,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: infr_core::graph::Activation::Silu,
+        gating: infr_core::graph::MoeGating::Sigmoid,
+        norm_w: false,
+        weight_before: true,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    let bound = vec![
+        (x, f32_bytes(&rand_f32(rows * ne, 1050))),
+        (router, f32_bytes(&rand_f32(n_expert * ne, 1051))),
+        (gate, quantize_q8_0(&rand_f32(n_expert * nff * ne, 1052))),
+        (up, quantize_q8_0(&rand_f32(n_expert * nff * ne, 1053))),
+        (down, quantize_q8_0(&rand_f32(n_expert * ne * nff, 1054))),
+    ];
+    assert_moe_device_parity(
+        &g,
+        &bound,
+        dst,
+        rows * ne,
+        1e-3,
+        &["moe_topk", "linear_q8_0_moe", "moe_act_f32", "moe_reduce"],
+    );
+}
+
+/// `n_used > 16` with native `F16`/`BF16` expert banks and odd widths on the GPU device path.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_n_used_over_16_f16_bf16_device_parity() {
+    let (rows, ne, n_expert, n_used, nff) = (2usize, 35usize, 24usize, 18usize, 43usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+    let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::F16));
+    let up = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Bf16));
+    let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate,
+        up_exps: up,
+        down_exps: down,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: infr_core::graph::Activation::Silu,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    let bound = vec![
+        (x, f32_bytes(&rand_f32(rows * ne, 1060))),
+        (router, f32_bytes(&rand_f32(n_expert * ne, 1061))),
+        (gate, f16_bytes(&rand_f32(n_expert * nff * ne, 1062))),
+        (up, bf16_bytes(&rand_f32(n_expert * nff * ne, 1063))),
+        (down, f16_bytes(&rand_f32(n_expert * ne * nff, 1064))),
+    ];
+    assert_moe_device_parity(
+        &g,
+        &bound,
+        dst,
+        rows * ne,
+        1e-3,
+        &[
+            "moe_topk",
+            "linear_f16_moe",
+            "linear_bf16_moe",
+            "moe_act_f32",
+            "moe_reduce",
+        ],
+    );
+}
+
+/// Host fallback (`F32` experts) with all four biases and `SwigluOai`.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_f32_biases_host_parity() {
+    let (ne, n_expert, n_used, nff) = (64usize, 6usize, 2usize, 64usize);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![ne], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+    let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::F32));
+    let up = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::F32));
+    let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::F32));
+    let router_b = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+    let gate_b = g.weight(TensorDesc::new(vec![n_expert, nff], DType::F32));
+    let up_b = g.weight(TensorDesc::new(vec![n_expert, nff], DType::F32));
+    let down_b = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate,
+        up_exps: up,
+        down_exps: down,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: infr_core::graph::Activation::SwigluOai,
+        gating: infr_core::graph::MoeGating::SoftmaxWeight,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: Some(router_b),
+        gate_exps_b: Some(gate_b),
+        up_exps_b: Some(up_b),
+        down_exps_b: Some(down_b),
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    let bound = vec![
+        (x, f32_bytes(&rand_f32(ne, 1070))),
+        (router, f32_bytes(&rand_f32(n_expert * ne, 1071))),
+        (gate, f32_bytes(&rand_f32(n_expert * nff * ne, 1072))),
+        (up, f32_bytes(&rand_f32(n_expert * nff * ne, 1073))),
+        (down, f32_bytes(&rand_f32(n_expert * ne * nff, 1074))),
+        (router_b, f32_bytes(&rand_f32(n_expert, 1075))),
+        (gate_b, f32_bytes(&rand_f32(n_expert * nff, 1076))),
+        (up_b, f32_bytes(&rand_f32(n_expert * nff, 1077))),
+        (down_b, f32_bytes(&rand_f32(n_expert * ne, 1078))),
+    ];
+    assert_parity(&g, &bound, dst, ne, 1e-3);
+}

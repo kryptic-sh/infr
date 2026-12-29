@@ -267,3 +267,60 @@ kernel void gatedact_f32(device const float* gate [[buffer(0)]],
     uint ub = (p.up_stride == 0u ? r * p.nff : r * p.up_stride) + p.up_off + i;
     dst[gid] = gated_act_clamped(p.act, p.do_clamp, p.limit, p.p0, p.p1, gate[gi], up[ub]);
 }
+
+// MoE activation over [cr, n_used, nff] expert slots, handling fused_gate_up, ungated,
+// weight_before, and per-expert gate/up biases in one dispatch.
+// flags: bit 0 = fused_gate_up, bit 1 = ungated, bit 2 = weight_before,
+//        bit 3 = has_gate_b, bit 4 = has_up_b.
+struct MoeActParams {
+    uint cr;
+    uint n_used;
+    uint nff;
+    uint row0;
+    uint act;
+    uint do_clamp;
+    float limit;
+    float p0;
+    float p1;
+    uint flags;
+};
+kernel void moe_act_f32(device const float* gate   [[buffer(0)]],
+                        device const float* up     [[buffer(1)]],
+                        device const float* gate_b [[buffer(2)]],
+                        device const float* up_b   [[buffer(3)]],
+                        device const uint*  tbl    [[buffer(4)]],
+                        device float*       dst    [[buffer(5)]],
+                        constant MoeActParams& p   [[buffer(6)]],
+                        uint gid [[thread_position_in_grid]]) {
+    uint total = p.cr * p.n_used * p.nff;
+    if (gid >= total) return;
+    uint pair = gid / p.nff;
+    uint i = gid % p.nff;
+    uint r = pair / p.n_used;
+    uint slot = pair % p.n_used;
+    uint tbase = (p.row0 + r) * (2u * p.n_used);
+    uint e = tbl[tbase + slot];
+    bool fused = (p.flags & 1u) != 0u;
+    bool ungated = (p.flags & 2u) != 0u;
+    bool weight_before = (p.flags & 4u) != 0u;
+    bool has_gb = (p.flags & 8u) != 0u;
+    bool has_ub = (p.flags & 16u) != 0u;
+    float wp = weight_before ? as_type<float>(tbl[tbase + p.n_used + slot]) : 1.0f;
+    if (ungated) {
+        float u = up[gid];
+        if (has_ub) u += up_b[(ulong)e * p.nff + i];
+        u *= wp;
+        if (p.act == 5u) {
+            float gx = min(u, p.p1);
+            dst[gid] = gx / (1.0f + exp(-p.p0 * gx));
+        } else {
+            dst[gid] = gated_act(p.act, u);
+        }
+        return;
+    }
+    float g = fused ? gate[(ulong)pair * 2u * p.nff + i] : gate[gid];
+    float u = fused ? gate[(ulong)pair * 2u * p.nff + p.nff + i] : up[gid];
+    if (has_gb) g += gate_b[(ulong)e * p.nff + i];
+    if (has_ub) u += up_b[(ulong)e * p.nff + i];
+    dst[gid] = gated_act_clamped(p.act, p.do_clamp, p.limit, p.p0, p.p1, wp * g, wp * u);
+}

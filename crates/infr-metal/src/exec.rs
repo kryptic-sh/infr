@@ -40,6 +40,7 @@ mod sample;
 mod submit;
 
 use embed_kernels::metal_embed_gather_kern;
+use moe_grouped::{moe_expert_kerns, moe_ffn_on_device};
 pub use replay::{Tape, TapeEntry};
 use replay::{dyn_attnvec_kern, replay_fp};
 #[cfg(test)]
@@ -165,58 +166,6 @@ impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PRO
         }
         Ok(())
     }
-}
-
-/// Expert GEMV kernels `(write, accumulate)` for an expert bank's dtype; `None` sends the
-/// `Op::MoeFfn` arm to its host path.
-fn moe_expert_kerns(dt: DType) -> Option<(&'static str, &'static str)> {
-    match dt {
-        DType::Q4K => Some(("linear_q4k_moe", "linear_q4k_moe_acc")),
-        DType::Q6K => Some(("linear_q6k_moe", "linear_q6k_moe_acc")),
-        _ => None,
-    }
-}
-
-/// Does the `Op::MoeFfn` arm take its fully on-device path for `op`? The arm and `replay_shape`
-/// both ask, so a graph whose MoE falls back to the host, which a tape cannot record, is never
-/// admitted for replay. The device path assumes SEPARATE full-width gate/up expert banks and no
-/// per-expert down scale (qwen3moe's shape); diffusion-gemma's fused `gate_up_exps` +
-/// `ffn_down_exps.scale` always falls to the host path instead of teaching the device kernels a
-/// layout they don't expect. The device router GEMV reads `router_x` with width `router_ne`, so
-/// separate router activations and LatentMoE run on device, while `ungated`, `weight_before`,
-/// `n_expert > 1024`, and `n_expert_groups > 64` fall back to the host path.
-fn moe_ffn_on_device(op: &Op, g: &infr_core::graph::Graph, m: &MetalCfg) -> bool {
-    let Op::MoeFfn {
-        gate_exps,
-        up_exps,
-        down_exps,
-        down_scale,
-        fused_gate_up,
-        ungated,
-        ne,
-        n_expert,
-        n_used,
-        n_ff_exp,
-        weight_before,
-        n_expert_groups,
-        ..
-    } = *op
-    else {
-        return false;
-    };
-    n_used <= 16
-        && n_expert <= 1024
-        && n_expert_groups <= 64
-        && ne % 256 == 0
-        && n_ff_exp % 256 == 0
-        && !fused_gate_up
-        && !ungated
-        && !weight_before
-        && down_scale.is_none()
-        && m.moe
-        && [gate_exps, up_exps, down_exps]
-            .iter()
-            .all(|&t| moe_expert_kerns(g.desc(t).dtype).is_some())
 }
 
 /// Simdgroups per threadgroup of the vector attention kernels: head width 256 instantiates at

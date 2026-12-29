@@ -82,6 +82,10 @@ struct MoeArgs {
     n_expert_groups_used: usize,
     expert_ids: Option<TensorId>,
     exp_probs_b: Option<TensorId>,
+    router_b: Option<TensorId>,
+    gate_exps_b: Option<TensorId>,
+    up_exps_b: Option<TensorId>,
+    down_exps_b: Option<TensorId>,
     swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
 }
 
@@ -91,9 +95,14 @@ struct MoeStages {
     bx: Arc<MtlBuffer>,
     bd: Arc<MtlBuffer>,
     tbl: Arc<MtlBuffer>,
-    gq: Arc<QuiWeight>,
-    uq: Arc<QuiWeight>,
-    dq: Arc<QuiWeight>,
+    dummy: Arc<MtlBuffer>,
+    gbuf: Option<MtlBuffer>,
+    ubuf: Option<MtlBuffer>,
+    dbuf: MtlBuffer,
+    gate_b: Option<Arc<MtlBuffer>>,
+    up_b: Option<Arc<MtlBuffer>>,
+    down_b: Option<Arc<MtlBuffer>>,
+    down_scale_buf: Option<Arc<MtlBuffer>>,
     gate_t: Arc<MtlBuffer>,
     up_t: Arc<MtlBuffer>,
     act_t: Arc<MtlBuffer>,
@@ -143,15 +152,14 @@ impl MetalBackend {
             n_expert_groups_used,
             expert_ids,
             swiglu_clamp,
-            router_b: _,
-            gate_exps_b: _,
-            up_exps_b: _,
-            down_exps_b: _,
+            router_b,
+            gate_exps_b,
+            up_exps_b,
+            down_exps_b,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::MoeFfn` here");
         };
-        // The biases are `None` here: `compile` refuses a graph that sets one.
         policy::check_moe_routing(op).map_err(Error::Unsupported)?;
         // Both paths compute every activation, but clamp only the forms that define a clamp.
         let swiglu_clamp =
@@ -173,6 +181,22 @@ impl MetalBackend {
                 g.desc(router).numel()
             )));
         }
+        let check_len = |id: Option<TensorId>, name: &str, want: usize| -> Result<()> {
+            if let Some(id) = id {
+                let got = g.desc(id).numel();
+                if got != want {
+                    return Err(Error::Unsupported(format!(
+                        "Metal Op::MoeFfn: {name} holds {got} values, needs {want}"
+                    )));
+                }
+            }
+            Ok(())
+        };
+        check_len(router_b, "router_b", n_expert)?;
+        check_len(gate_exps_b, "gate_exps_b", n_expert.saturating_mul(nffx))?;
+        check_len(up_exps_b, "up_exps_b", n_expert.saturating_mul(nffx))?;
+        check_len(down_exps_b, "down_exps_b", n_expert.saturating_mul(ne))?;
+        check_len(down_scale, "down_scale", n_expert)?;
         let args = MoeArgs {
             x,
             router_x,
@@ -198,20 +222,24 @@ impl MetalBackend {
             n_expert_groups_used: n_expert_groups_used as usize,
             expert_ids,
             exp_probs_b,
+            router_b,
+            gate_exps_b,
+            up_exps_b,
+            down_exps_b,
             swiglu_clamp,
         };
-        // Device path for K-quant experts (the shapes real MoE checkpoints ship): router
-        // GEMV -> on-device top-k -> expert-BATCHED GEMV stages picking their weight
-        // slices from the device expert table, weighted sum via a final reduce. No
-        // expert bytes or activations on the host. Falls back to the host
-        // path below for other dtypes (INFR_METAL_MOE=0 forces it); see `moe_ffn_on_device`.
+        // Device path for supported quantized/F16/BF16 expert banks: router GEMV -> on-device
+        // top-k -> expert-batched GEMV stages picking their weight slices from the device expert
+        // table -> fused activation -> down projection + weighted reduce. No expert bytes or
+        // activations on the host. Falls back to the host path below for unsupported dtypes such
+        // as F32 (or when INFR_METAL_MOE=0); see `moe_ffn_on_device`.
         if moe_ffn_on_device(op, g, self.metal()) {
             return self.moe_ffn_device(g, bindings, r, &args);
         }
         self.moe_ffn_host(g, bindings, r, &args)
     }
 
-    /// The path for K-quant expert banks, which keeps expert bytes and activations off the host:
+    /// The on-device MoE path, keeping expert bytes and activations off the host:
     /// route on the device, then run the experts chunk by chunk.
     fn moe_ffn_device(
         &self,
@@ -225,53 +253,108 @@ impl MetalBackend {
             gate_exps,
             up_exps,
             down_exps,
+            down_scale,
+            fused_gate_up,
+            ungated,
             dst,
             ne,
             n_expert,
             n_used,
             nffx,
             act,
+            weight_before,
+            gate_exps_b,
+            up_exps_b,
+            down_exps_b,
             ..
         } = *args;
         // Rows inferred from the bound activation shape (the seam's batched prefill
         // passes [rows, ne]); each row routes independently.
         let rows = g.desc(x).numel() / ne;
-        let (gdt, udt, ddt) = (
-            g.desc(gate_exps).dtype,
-            g.desc(up_exps).dtype,
-            g.desc(down_exps).dtype,
-        );
+        let ddt = g.desc(down_exps).dtype;
+        let gdt = if ungated {
+            ddt
+        } else {
+            g.desc(gate_exps).dtype
+        };
+        let udt = if fused_gate_up {
+            gdt
+        } else {
+            g.desc(up_exps).dtype
+        };
         let bx = self.ensure_device(r, x)?;
         let bd = self.dev_dst(r, dst, rows * ne)?;
         let tbl = self.moe_top_k(g, bindings, r, args, rows)?;
-        // Expert FFN, batched over (chunk rows x selected experts) — one dispatch per
-        // stage per chunk; chunking bounds the expert scratch (a full 8k-row prefill
-        // would need ~0.5 GB of it).
-        let gq = self.weight_qui(gate_exps, g, bindings)?;
-        let uq = self.weight_qui(up_exps, g, bindings)?;
-        let dq = self.weight_qui(down_exps, g, bindings)?;
+        // Bind raw expert weight buffers directly (all device MoE kernels decode native GGUF
+        // blocks or F16/BF16 without host repack).
+        let dummy = Arc::new(self.zeros_buf(1)?);
+        let gbuf = (!ungated).then(|| {
+            metal_buf(bindings.get(gate_exps).expect("metal: unbound gate_exps"))
+                .raw
+                .clone()
+        });
+        let ubuf = (!fused_gate_up).then(|| {
+            metal_buf(bindings.get(up_exps).expect("metal: unbound up_exps"))
+                .raw
+                .clone()
+        });
+        let dbuf = metal_buf(bindings.get(down_exps).expect("metal: unbound down_exps"))
+            .raw
+            .clone();
+        let gate_b = gate_exps_b
+            .map(|id| self.weight_buf(id, CacheUse::NonLinear, g, bindings))
+            .transpose()?;
+        let up_b = up_exps_b
+            .map(|id| self.weight_buf(id, CacheUse::NonLinear, g, bindings))
+            .transpose()?;
+        let down_b = down_exps_b
+            .map(|id| self.weight_buf(id, CacheUse::NonLinear, g, bindings))
+            .transpose()?;
+        let down_scale_buf = down_scale
+            .map(|id| self.weight_buf(id, CacheUse::NonLinear, g, bindings))
+            .transpose()?;
         let cap = rows.min(CHUNK);
-        let gate_t = self.scratch_buf(cap * n_used * nffx, 2)?;
-        let up_t = self.scratch_buf(cap * n_used * nffx, 3)?;
+        let gate_elems = if ungated {
+            1
+        } else if fused_gate_up {
+            cap * n_used * (2 * nffx)
+        } else {
+            cap * n_used * nffx
+        };
+        let up_elems = if fused_gate_up {
+            1
+        } else {
+            cap * n_used * nffx
+        };
+        let gate_t = self.scratch_buf(gate_elems, 2)?;
+        let up_t = self.scratch_buf(up_elems, 3)?;
         let act_t = self.scratch_buf(cap * n_used * nffx, 4)?;
         let ydown = self.scratch_buf(cap * n_used * ne, 5)?;
         let act_code = policy::gated_act_code(act);
-        // Expert-grouped GEMM for prefill-width rows (the llama.cpp mul_mm_id
-        // shape): group the chunk's (token, slot) pairs by expert on-device, then
-        // run the cooperative-GEMM tile per expert over its token group — MMA
-        // compute instead of one GEMV per pair. Small row counts (decode) take
-        // `moe_chunk_gemv`'s GEMV stages.
-        let grouped = takes_grouped(
-            rows,
-            ne,
-            nffx,
-            n_expert,
-            cmm_id_kernels(gdt, udt, ddt),
-            |kn| {
-                let pl = self.pipelines.get(kn).ok()?;
-                Some(pl.max_total_threads_per_threadgroup() as usize)
-            },
-        );
+        // Expert-grouped cooperative GEMM for prefill-width Q4_K/Q6_K split-bank shapes
+        // without biases, down_scale, or weight_before. All other shapes run chunked GPU GEMVs.
+        let grouped_eligible = !fused_gate_up
+            && !ungated
+            && !weight_before
+            && down_scale.is_none()
+            && gate_exps_b.is_none()
+            && up_exps_b.is_none()
+            && down_exps_b.is_none()
+            && matches!(gdt, DType::Q4K | DType::Q6K)
+            && matches!(udt, DType::Q4K | DType::Q6K)
+            && matches!(ddt, DType::Q4K | DType::Q6K);
+        let grouped = grouped_eligible
+            && takes_grouped(
+                rows,
+                ne,
+                nffx,
+                n_expert,
+                cmm_id_kernels(gdt, udt, ddt),
+                |kn| {
+                    let pl = self.pipelines.get(kn).ok()?;
+                    Some(pl.max_total_threads_per_threadgroup() as usize)
+                },
+            );
         let ids = self.scratch_buf(n_expert * cap, 6)?;
         let tpe = self.scratch_buf(n_expert, 7)?;
         let stages = MoeStages {
@@ -279,9 +362,14 @@ impl MetalBackend {
             bx,
             bd,
             tbl,
-            gq,
-            uq,
-            dq,
+            dummy,
+            gbuf,
+            ubuf,
+            dbuf,
+            gate_b,
+            up_b,
+            down_b,
+            down_scale_buf,
             gate_t,
             up_t,
             act_t,
@@ -329,11 +417,12 @@ impl MetalBackend {
             n_expert_groups_used,
             expert_ids,
             exp_probs_b,
+            router_b,
             ..
         } = *args;
         // Router logits for ALL rows (one GEMV-per-(row, expert) dispatch over the
-        // dequant-cached router weight), then per-row top-k into the [rows, 32]
-        // expert table (idx in slots 0..16, f32 weights in 16..32).
+        // dequant-cached router weight), optional router_b add, then per-row top-k into the
+        // [rows, 2 * n_used] expert table (idx in slots 0..n_used, f32 weights in n_used..2*n_used).
         let brx = self.ensure_device(r, router_x)?;
         let rw = self.weight_buf(router, CacheUse::NonLinear, g, bindings)?;
         let logits = self.scratch_buf(rows * n_expert, 0)?;
@@ -350,7 +439,22 @@ impl MetalBackend {
             rows * n_expert * 32,
             32,
         );
-        let tbl = self.scratch_buf(rows * 32, 1)?;
+        if let Some(rb_id) = router_b {
+            let rb = self.weight_buf(rb_id, CacheUse::NonLinear, g, bindings)?;
+            let pso = self.pipelines.get("add_bias_f32")?;
+            let total = rows * n_expert;
+            let mut bp = (n_expert as u32).to_ne_bytes().to_vec();
+            bp.extend_from_slice(&(total as u32).to_ne_bytes());
+            self.encode_w(
+                r,
+                &pso,
+                &[logits.as_ref(), rb.as_ref(), logits.as_ref()],
+                1 << 2,
+                &bp,
+                total,
+            );
+        }
+        let tbl = self.scratch_buf(rows * 2 * n_used, 1)?;
         // Hash routing: the pre-gathered `[rows, n_used]` ids replace the kernel's
         // top-k. Absent, `logits` is rebound as a harmless placeholder the kernel
         // never reads (`hash == 0`) — Metal needs every declared buffer bound.
@@ -405,9 +509,10 @@ impl MetalBackend {
             ref bx,
             ref bd,
             ref tbl,
-            ref gq,
-            ref uq,
-            ref dq,
+            ref dummy,
+            ref gbuf,
+            ref ubuf,
+            ref dbuf,
             ref gate_t,
             ref up_t,
             ref act_t,
@@ -419,6 +524,7 @@ impl MetalBackend {
             gdt,
             udt,
             ddt,
+            ..
         } = *stages;
         let Chunk { row0, cr } = chunk;
         let [gate_kn, up_kn, down_kn] = cmm_id_kernels(gdt, udt, ddt);
@@ -451,7 +557,7 @@ impl MetalBackend {
                     r: &mut Resident,
                     kern: &'static str,
                     xb: &MtlBuffer,
-                    q: &QuiWeight,
+                    codes: &MtlBuffer,
                     db: &MtlBuffer,
                     in_f: usize,
                     out_f: usize|
@@ -462,9 +568,9 @@ impl MetalBackend {
                 &pso,
                 &[
                     xb,
-                    &q.codes,
-                    &q.scm,
-                    &q.dd,
+                    codes,
+                    dummy.as_ref(),
+                    dummy.as_ref(),
                     db,
                     ids.as_ref(),
                     tpe.as_ref(),
@@ -476,8 +582,26 @@ impl MetalBackend {
             );
             Ok(())
         };
-        gemm(self, r, gate_kn, bx.as_ref(), gq, gate_t.as_ref(), ne, nffx)?;
-        gemm(self, r, up_kn, bx.as_ref(), uq, up_t.as_ref(), ne, nffx)?;
+        gemm(
+            self,
+            r,
+            gate_kn,
+            bx.as_ref(),
+            gbuf.as_ref().expect("grouped MoE requires gate_exps"),
+            gate_t.as_ref(),
+            ne,
+            nffx,
+        )?;
+        gemm(
+            self,
+            r,
+            up_kn,
+            bx.as_ref(),
+            ubuf.as_ref().expect("grouped MoE requires up_exps"),
+            up_t.as_ref(),
+            ne,
+            nffx,
+        )?;
         let pso = self.pipelines.get("gatedact_f32")?;
         let mut p = ((cr * n_used) as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(nffx as u32).to_ne_bytes());
@@ -504,7 +628,7 @@ impl MetalBackend {
             r,
             down_kn,
             act_t.as_ref(),
-            dq,
+            dbuf,
             ydown.as_ref(),
             nffx,
             ne,
@@ -514,7 +638,20 @@ impl MetalBackend {
         p.extend_from_slice(&(n_used as u32).to_ne_bytes());
         p.extend_from_slice(&(cr as u32).to_ne_bytes());
         p.extend_from_slice(&(row0 as u32).to_ne_bytes());
-        self.encode(r, &pso, &[ydown.as_ref(), bd.as_ref()], &p, cr * ne);
+        p.extend_from_slice(&8u32.to_ne_bytes()); // pre_weighted = true
+        self.encode(
+            r,
+            &pso,
+            &[
+                ydown.as_ref(),
+                bd.as_ref(),
+                tbl.as_ref(),
+                dummy.as_ref(),
+                dummy.as_ref(),
+            ],
+            &p,
+            cr * ne,
+        );
         Ok(())
     }
 
@@ -530,6 +667,9 @@ impl MetalBackend {
             ne,
             n_used,
             nffx,
+            fused_gate_up,
+            ungated,
+            weight_before,
             swiglu_clamp,
             ..
         } = *args;
@@ -537,9 +677,14 @@ impl MetalBackend {
             ref bx,
             ref bd,
             ref tbl,
-            ref gq,
-            ref uq,
-            ref dq,
+            ref dummy,
+            ref gbuf,
+            ref ubuf,
+            ref dbuf,
+            ref gate_b,
+            ref up_b,
+            ref down_b,
+            ref down_scale_buf,
             ref gate_t,
             ref up_t,
             ref act_t,
@@ -551,106 +696,184 @@ impl MetalBackend {
             ..
         } = *stages;
         let Chunk { row0, cr } = chunk;
-        let pack = |in_f: usize, out_f: usize| -> Vec<u8> {
-            let mut p = 1u32.to_ne_bytes().to_vec();
+        let pack = |in_f: usize, out_f: usize, is_down: bool| -> Vec<u8> {
+            let mut p = (cr as u32).to_ne_bytes().to_vec();
             p.extend_from_slice(&(in_f as u32).to_ne_bytes());
             p.extend_from_slice(&(out_f as u32).to_ne_bytes());
             p.extend_from_slice(&0u32.to_ne_bytes()); // dshift (native kernels)
             p.extend_from_slice(&(n_used as u32).to_ne_bytes());
             p.extend_from_slice(&(row0 as u32).to_ne_bytes());
+            p.extend_from_slice(&u32::from(is_down).to_ne_bytes());
             p
         };
-        let pso = self.pipelines.get(
-            moe_expert_kerns(gdt)
-                .expect("the device path's gate checked")
-                .0,
-        )?;
-        self.encode_tg_w(
-            r,
-            &pso,
-            &[
+        let dispatch_gemv = |me: &Self,
+                             r: &mut Resident,
+                             kern: &'static str,
+                             rpg: usize,
+                             xb: &MtlBuffer,
+                             codes: &MtlBuffer,
+                             out_b: &MtlBuffer,
+                             in_f: usize,
+                             out_f: usize,
+                             is_down: bool|
+         -> Result<()> {
+            let pso = me.pipelines.get(kern)?;
+            let per_out = out_f.div_ceil(rpg);
+            me.encode_tg_w(
+                r,
+                &pso,
+                &[
+                    xb,
+                    codes,
+                    dummy.as_ref(),
+                    dummy.as_ref(),
+                    out_b,
+                    tbl.as_ref(),
+                ],
+                1 << 4,
+                &pack(in_f, out_f, is_down),
+                cr * n_used * per_out * 32,
+                32,
+            );
+            Ok(())
+        };
+
+        if ungated {
+            let uk = moe_expert_kerns(udt).expect("the device path's gate checked");
+            dispatch_gemv(
+                self,
+                r,
+                uk.plain,
+                uk.rows_per_sg,
                 bx.as_ref(),
-                &gq.codes,
-                &gq.scm,
-                &gq.dd,
-                gate_t.as_ref(),
-                tbl.as_ref(),
-            ],
-            1 << 4,
-            &pack(ne, nffx),
-            cr * n_used * (nffx / 2) * 32,
-            32,
-        );
-        let pso = self.pipelines.get(
-            moe_expert_kerns(udt)
-                .expect("the device path's gate checked")
-                .0,
-        )?;
-        self.encode_tg_w(
-            r,
-            &pso,
-            &[
-                bx.as_ref(),
-                &uq.codes,
-                &uq.scm,
-                &uq.dd,
+                ubuf.as_ref().expect("ungated MoE requires up_exps"),
                 up_t.as_ref(),
-                tbl.as_ref(),
-            ],
-            1 << 4,
-            &pack(ne, nffx),
-            cr * n_used * (nffx / 2) * 32,
-            32,
-        );
-        let pso = self.pipelines.get("gatedact_f32")?;
-        let mut p = ((cr * n_used) as u32).to_ne_bytes().to_vec();
-        p.extend_from_slice(&(nffx as u32).to_ne_bytes());
-        p.extend_from_slice(&act_code.to_ne_bytes());
-        // up_off + up_stride/gate_stride/gate_block_width — all 0 (packed): the
-        // shader reads the full GatedActParams, so every dispatch site must push
-        // all of it or the tail fields read garbage.
-        p.extend_from_slice(&[0u8; 16]);
+                ne,
+                nffx,
+                false,
+            )?;
+        } else if fused_gate_up {
+            let gk = moe_expert_kerns(gdt).expect("the device path's gate checked");
+            dispatch_gemv(
+                self,
+                r,
+                gk.plain,
+                gk.rows_per_sg,
+                bx.as_ref(),
+                gbuf.as_ref().expect("fused_gate_up MoE requires gate_exps"),
+                gate_t.as_ref(),
+                ne,
+                2 * nffx,
+                false,
+            )?;
+        } else {
+            let gk = moe_expert_kerns(gdt).expect("the device path's gate checked");
+            let uk = moe_expert_kerns(udt).expect("the device path's gate checked");
+            dispatch_gemv(
+                self,
+                r,
+                gk.plain,
+                gk.rows_per_sg,
+                bx.as_ref(),
+                gbuf.as_ref().expect("split MoE requires gate_exps"),
+                gate_t.as_ref(),
+                ne,
+                nffx,
+                false,
+            )?;
+            dispatch_gemv(
+                self,
+                r,
+                uk.plain,
+                uk.rows_per_sg,
+                bx.as_ref(),
+                ubuf.as_ref().expect("split MoE requires up_exps"),
+                up_t.as_ref(),
+                ne,
+                nffx,
+                false,
+            )?;
+        }
+
+        let pso = self.pipelines.get("moe_act_f32")?;
         let (clamp_mode, clamp_limit) = policy::gated_clamp_params(swiglu_clamp);
-        p.extend_from_slice(&clamp_mode.to_ne_bytes());
-        p.extend_from_slice(&clamp_limit.to_ne_bytes());
         let (p0, p1) = policy::gated_act_extra_params(args.act);
-        p.extend_from_slice(&p0.to_ne_bytes());
-        p.extend_from_slice(&p1.to_ne_bytes());
+        let act_flags = u32::from(fused_gate_up)
+            | (u32::from(ungated) << 1)
+            | (u32::from(weight_before) << 2)
+            | (u32::from(gate_b.is_some()) << 3)
+            | (u32::from(up_b.is_some()) << 4);
+        let mut ap = (cr as u32).to_ne_bytes().to_vec();
+        ap.extend_from_slice(&(n_used as u32).to_ne_bytes());
+        ap.extend_from_slice(&(nffx as u32).to_ne_bytes());
+        ap.extend_from_slice(&(row0 as u32).to_ne_bytes());
+        ap.extend_from_slice(&act_code.to_ne_bytes());
+        ap.extend_from_slice(&clamp_mode.to_ne_bytes());
+        ap.extend_from_slice(&clamp_limit.to_ne_bytes());
+        ap.extend_from_slice(&p0.to_ne_bytes());
+        ap.extend_from_slice(&p1.to_ne_bytes());
+        ap.extend_from_slice(&act_flags.to_ne_bytes());
         self.encode_w(
             r,
             &pso,
-            &[gate_t.as_ref(), up_t.as_ref(), act_t.as_ref()],
-            1 << 2,
-            &p,
+            &[
+                gate_t.as_ref(),
+                up_t.as_ref(),
+                gate_b.as_deref().unwrap_or_else(|| dummy.as_ref()),
+                up_b.as_deref().unwrap_or_else(|| dummy.as_ref()),
+                tbl.as_ref(),
+                act_t.as_ref(),
+            ],
+            1 << 5,
+            &ap,
             cr * n_used * nffx,
         );
-        let pso = self.pipelines.get(
-            moe_expert_kerns(ddt)
-                .expect("the device path's gate checked")
-                .1,
-        )?;
-        self.encode_tg_w(
+
+        let dk = moe_expert_kerns(ddt).expect("the device path's gate checked");
+        let use_pre_weighted =
+            dk.acc.is_some() && down_b.is_none() && down_scale_buf.is_none() && !weight_before;
+        let down_kern = if use_pre_weighted {
+            dk.acc.expect("checked is_some")
+        } else {
+            dk.plain
+        };
+        dispatch_gemv(
+            self,
             r,
-            &pso,
-            &[
-                act_t.as_ref(),
-                &dq.codes,
-                &dq.scm,
-                &dq.dd,
-                ydown.as_ref(),
-                tbl.as_ref(),
-            ],
-            1 << 4,
-            &pack(nffx, ne),
-            cr * n_used * (ne / 2) * 32,
-            32,
-        );
+            down_kern,
+            dk.rows_per_sg,
+            act_t.as_ref(),
+            dbuf,
+            ydown.as_ref(),
+            nffx,
+            ne,
+            true,
+        )?;
+
         let pso = self.pipelines.get("moe_reduce")?;
+        let reduce_flags = u32::from(weight_before)
+            | (u32::from(down_b.is_some()) << 1)
+            | (u32::from(down_scale_buf.is_some()) << 2)
+            | (u32::from(use_pre_weighted) << 3);
         let mut p = (ne as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(n_used as u32).to_ne_bytes());
         p.extend_from_slice(&(cr as u32).to_ne_bytes());
         p.extend_from_slice(&(row0 as u32).to_ne_bytes());
-        self.encode_w(r, &pso, &[ydown.as_ref(), bd.as_ref()], 1 << 1, &p, cr * ne);
+        p.extend_from_slice(&reduce_flags.to_ne_bytes());
+        self.encode_w(
+            r,
+            &pso,
+            &[
+                ydown.as_ref(),
+                bd.as_ref(),
+                tbl.as_ref(),
+                down_b.as_deref().unwrap_or_else(|| dummy.as_ref()),
+                down_scale_buf.as_deref().unwrap_or_else(|| dummy.as_ref()),
+            ],
+            1 << 1,
+            &p,
+            cr * ne,
+        );
         Ok(())
     }
 
@@ -688,6 +911,10 @@ impl MetalBackend {
             n_expert_groups_used,
             expert_ids,
             exp_probs_b,
+            router_b,
+            gate_exps_b,
+            up_exps_b,
+            down_exps_b,
             swiglu_clamp,
         } = *args;
         self.ensure_host(r, g, x)?;
@@ -719,6 +946,18 @@ impl MetalBackend {
             (Some(b), dt, s)
         };
         let dscale = down_scale
+            .map(|id| self.weight_host(id, g, bindings))
+            .transpose()?;
+        let router_bias = router_b
+            .map(|id| self.weight_host(id, g, bindings))
+            .transpose()?;
+        let gate_bias = gate_exps_b
+            .map(|id| self.weight_host(id, g, bindings))
+            .transpose()?;
+        let up_bias = up_exps_b
+            .map(|id| self.weight_host(id, g, bindings))
+            .transpose()?;
+        let down_bias = down_exps_b
             .map(|id| self.weight_host(id, g, bindings))
             .transpose()?;
         let hash_ids: Option<Vec<i32>> = expert_ids
@@ -772,13 +1011,18 @@ impl MetalBackend {
         for (row, orow) in out.chunks_mut(ne).enumerate() {
             let xr = &xs[row * ne..row * ne + ne];
             let xrr = &rxs[row * router_ne..row * router_ne + router_ne];
-            let logits: Vec<f32> = (0..n_expert)
+            let mut logits: Vec<f32> = (0..n_expert)
                 .map(|e| {
                     (0..router_ne)
                         .map(|i| rw[e * router_ne + i] * xrr[i])
                         .sum::<f32>()
                 })
                 .collect();
+            if let Some(rb) = &router_bias {
+                for (l, &b) in logits.iter_mut().zip(rb) {
+                    *l += b;
+                }
+            }
             let probs: Vec<f32> = match gating {
                 MoeGating::Softmax => {
                     let maxl = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
@@ -896,7 +1140,12 @@ impl MetalBackend {
                     let ubuf = ubuf.as_ref().expect("ungated MoeFfn: up_exps missing");
                     let uw = bytes_to_f32(&Self::read_bytes_range(ubuf, e * ust, ust), udt)
                         .map_err(|why| undecodable(up_exps, udt, why))?;
-                    let up = self.gpu_matvec(xr, &uw, ne, nffx)?;
+                    let mut up = self.gpu_matvec(xr, &uw, ne, nffx)?;
+                    if let Some(ub) = &up_bias {
+                        for (v, &b) in up.iter_mut().zip(&ub[e * nffx..(e + 1) * nffx]) {
+                            *v += b;
+                        }
+                    }
                     up.into_iter().map(|u| act_fn(act, wp * u)).collect()
                 } else {
                     let gbuf = gbuf.as_ref().expect("gated MoeFfn: gate_exps missing");
@@ -916,13 +1165,24 @@ impl MetalBackend {
                             self.gpu_matvec(xr, &uw, ne, nffx)?,
                         )
                     };
+                    let gb = gate_bias.as_ref().map(|b| &b[e * nffx..(e + 1) * nffx]);
+                    let ub = up_bias.as_ref().map(|b| &b[e * nffx..(e + 1) * nffx]);
                     (0..nffx)
-                        .map(|i| gated_act_eval(act, swiglu_clamp, wp * gate[i], wp * up[i]))
+                        .map(|i| {
+                            let g = gate[i] + gb.map_or(0.0, |b| b[i]);
+                            let u = up[i] + ub.map_or(0.0, |b| b[i]);
+                            gated_act_eval(act, swiglu_clamp, wp * g, wp * u)
+                        })
                         .collect()
                 };
                 let dw = bytes_to_f32(&Self::read_bytes_range(dbuf, e * dsz, dsz), ddt)
                     .map_err(|why| undecodable(down_exps, ddt, why))?;
                 let mut y = self.gpu_matvec(&actv, &dw, nffx, ne)?;
+                if let Some(db) = &down_bias {
+                    for (v, &b) in y.iter_mut().zip(&db[e * ne..(e + 1) * ne]) {
+                        *v += b;
+                    }
+                }
                 if let Some(ds) = &dscale {
                     let s = ds[e];
                     for v in y.iter_mut() {

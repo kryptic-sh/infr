@@ -454,15 +454,22 @@ pub fn topk_mask_slots(rows: u32, kv_len: u32) -> Result<usize, String> {
 
 /// Is `op`'s routing one the MoE kernels and the host path implement? `Err` says what is missing.
 pub fn check_moe_routing(op: &infr_core::graph::Op) -> Result<(), String> {
-    use infr_core::graph::Op;
+    use infr_core::graph::{Activation, Op};
     let Op::MoeFfn {
         fused_gate_up,
         ungated,
         n_expert,
+        act,
+        weight_before,
         exp_probs_b,
+        gate_exps_b,
+        up_exps_b,
+        down_exps_b,
+        down_scale,
         n_expert_groups,
         n_expert_groups_used,
         expert_ids,
+        swiglu_clamp,
         ..
     } = *op
     else {
@@ -470,6 +477,33 @@ pub fn check_moe_routing(op: &infr_core::graph::Op) -> Result<(), String> {
     };
     if ungated && fused_gate_up {
         return Err("Metal MoeFfn: ungated is incompatible with fused_gate_up".into());
+    }
+    if ungated && matches!(act, Activation::Situ { .. }) {
+        return Err("Metal MoeFfn: Activation::Situ requires gated up projections".into());
+    }
+    if ungated && gate_exps_b.is_some() {
+        return Err("Metal MoeFfn: ungated Op::MoeFfn takes no gate_exps_b".into());
+    }
+    if ungated && swiglu_clamp.is_some() {
+        return Err("Metal MoeFfn: swiglu_clamp applies to gated activations only".into());
+    }
+    if weight_before && swiglu_clamp.is_some() {
+        return Err("Metal MoeFfn: swiglu_clamp is defined for output-side weighting only".into());
+    }
+    if weight_before
+        && (matches!(act, Activation::SwigluOai | Activation::Situ { .. })
+            || gate_exps_b.is_some()
+            || up_exps_b.is_some()
+            || down_exps_b.is_some())
+    {
+        return Err(
+            "Metal MoeFfn: weight_before is not defined with Activation::SwigluOai, \
+             Activation::Situ, or expert biases"
+                .into(),
+        );
+    }
+    if down_scale.is_some() && down_exps_b.is_some() {
+        return Err("Metal MoeFfn: down_scale with down_exps_b has no defined order".into());
     }
     if n_expert_groups > 1
         && n_expert_groups_used > 0
@@ -551,7 +585,11 @@ pub fn check_implemented_fields(op: &infr_core::graph::Op) -> Result<(), String>
 pub fn check_supported_graph(g: &infr_core::graph::Graph) -> Result<(), String> {
     use infr_core::graph::{AttnMask, GatedFields, Op};
     for (i, op) in g.ops.iter().enumerate() {
-        if let Some(fields) = GatedFields::of(op) {
+        // `Op::MoeFfn` supports `router_b` and per-expert biases on both the device and host
+        // paths; `Op::MoeRoute` is not implemented yet.
+        if !matches!(op, Op::MoeFfn { .. })
+            && let Some(fields) = GatedFields::of(op)
+        {
             for (set, what) in [
                 (fields.router_b.is_some(), "router_b"),
                 (fields.gate_exps_b.is_some(), "gate_exps_b"),

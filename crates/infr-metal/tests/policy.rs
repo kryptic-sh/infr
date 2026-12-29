@@ -468,3 +468,252 @@ fn supported_activations_are_accepted_and_unimplemented_fields_and_masks_are_ref
         );
     }
 }
+
+#[test]
+fn every_moe_expert_format_has_its_kernels_in_moe_metal() {
+    let library = include_str!("../shaders/moe.metal");
+    let expected = [
+        DType::Q4K,
+        DType::Q6K,
+        DType::Q8_0,
+        DType::Q4_0,
+        DType::Q4_1,
+        DType::Q5_0,
+        DType::Q5_1,
+        DType::Q2K,
+        DType::Q3K,
+        DType::Q5K,
+        DType::Mxfp4,
+        DType::Nvfp4,
+        DType::Iq4Nl,
+        DType::Iq4Xs,
+        DType::Iq2S,
+        DType::Iq3S,
+        DType::Q2_0,
+        DType::Pq2_0,
+        DType::Tq2_0,
+        DType::Q1_0,
+        DType::Pq1_0,
+        DType::Tq1_0,
+        DType::Ptq1_0,
+        DType::F16,
+        DType::Bf16,
+    ];
+    for dt in expected {
+        let k = moe_grouped::moe_expert_kerns(dt)
+            .unwrap_or_else(|| panic!("no Metal MoE expert kernel for {dt:?}"));
+        let has_kern = |name: &str| {
+            library.contains(&format!("MOE_WRAP({name},"))
+                || library.contains(&format!("MOE_DEC16_KERNEL({name},"))
+                || library.contains(&format!("kernel void {name}("))
+        };
+        assert!(
+            has_kern(k.plain),
+            "{} for {dt:?} is missing from moe.metal",
+            k.plain
+        );
+        if let Some(acc) = k.acc {
+            assert!(has_kern(acc), "{acc} for {dt:?} is missing from moe.metal");
+        }
+    }
+    assert!(
+        moe_grouped::moe_expert_kerns(DType::F32).is_none(),
+        "F32 experts stay on the host fallback"
+    );
+}
+
+#[test]
+fn moe_ffn_biases_are_accepted_at_compile_and_invalid_combinations_are_refused() {
+    use infr_core::graph::{Activation, Graph, MoeGating, Op};
+    use infr_core::tensor::TensorDesc;
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![1, 96], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![8, 96], DType::F32));
+    let gate = g.weight(TensorDesc::new(vec![8, 192, 96], DType::Mxfp4));
+    let down = g.weight(TensorDesc::new(vec![8, 96, 96], DType::Mxfp4));
+    let router_b = g.weight(TensorDesc::new(vec![8], DType::F32));
+    let gate_b = g.weight(TensorDesc::new(vec![8, 96], DType::F32));
+    let up_b = g.weight(TensorDesc::new(vec![8, 96], DType::F32));
+    let down_b = g.weight(TensorDesc::new(vec![8, 96], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![1, 96], DType::F32));
+    let op = Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate,
+        up_exps: gate,
+        down_exps: down,
+        down_scale: None,
+        fused_gate_up: true,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: 96,
+        n_expert: 8,
+        n_used: 4,
+        n_ff_exp: 96,
+        scale: 1.0,
+        act: Activation::SwigluOai,
+        gating: MoeGating::SoftmaxWeight,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: Some(router_b),
+        gate_exps_b: Some(gate_b),
+        up_exps_b: Some(up_b),
+        down_exps_b: Some(down_b),
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    };
+    g.push(op.clone());
+    assert!(policy::check_supported_graph(&g).is_ok());
+    assert!(policy::check_moe_routing(&op).is_ok());
+    assert!(moe_grouped::moe_ffn_on_device(
+        &op,
+        &g,
+        &MetalCfg::default()
+    ));
+
+    // Non-256-multiple dims, n_used > 16, ungated, weight_before, down_scale all stay on device.
+    let mut g_shapes = Graph::new();
+    let xs = g_shapes.input(TensorDesc::new(vec![1, 96], DType::F32));
+    let rs = g_shapes.weight(TensorDesc::new(vec![24, 96], DType::F32));
+    let gu = g_shapes.weight(TensorDesc::new(vec![24, 96, 96], DType::Q8_0));
+    let ds = g_shapes.weight(TensorDesc::new(vec![24], DType::F32));
+    let f32_dummy = g_shapes.weight(TensorDesc::new(vec![1], DType::F32));
+    let dst_s = g_shapes.output(TensorDesc::new(vec![1, 96], DType::F32));
+    let base_op = Op::MoeFfn {
+        x: xs,
+        router_x: xs,
+        router: rs,
+        gate_exps: gu,
+        up_exps: gu,
+        down_exps: gu,
+        down_scale: Some(ds),
+        fused_gate_up: true,
+        ungated: false,
+        router_ne: 0,
+        dst: dst_s,
+        ne: 96,
+        n_expert: 24,
+        n_used: 18,
+        n_ff_exp: 96,
+        scale: 1.0,
+        act: Activation::Silu,
+        gating: MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    };
+    assert!(moe_grouped::moe_ffn_on_device(
+        &base_op,
+        &g_shapes,
+        &MetalCfg::default()
+    ));
+
+    let mut ungated_op = base_op.clone();
+    if let Op::MoeFfn {
+        gate_exps,
+        fused_gate_up,
+        ungated,
+        down_scale,
+        weight_before,
+        ..
+    } = &mut ungated_op
+    {
+        *gate_exps = f32_dummy;
+        *fused_gate_up = false;
+        *ungated = true;
+        *down_scale = None;
+        *weight_before = true;
+    }
+    assert!(moe_grouped::moe_ffn_on_device(
+        &ungated_op,
+        &g_shapes,
+        &MetalCfg::default()
+    ));
+
+    // Misaligned quantized inner dim falls back to host; F16/BF16 accept arbitrary dims.
+    let mut misaligned = base_op.clone();
+    if let Op::MoeFfn { ne, .. } = &mut misaligned {
+        *ne = 80;
+    }
+    assert!(!moe_grouped::moe_ffn_on_device(
+        &misaligned,
+        &g_shapes,
+        &MetalCfg::default()
+    ));
+    let f16_w = g_shapes.weight(TensorDesc::new(vec![24, 50, 35], DType::F16));
+    let bf16_w = g_shapes.weight(TensorDesc::new(vec![24, 35, 50], DType::Bf16));
+    let mut odd_float = base_op.clone();
+    if let Op::MoeFfn {
+        gate_exps,
+        up_exps,
+        down_exps,
+        fused_gate_up,
+        ne,
+        n_ff_exp,
+        ..
+    } = &mut odd_float
+    {
+        *gate_exps = f16_w;
+        *up_exps = f16_w;
+        *down_exps = bf16_w;
+        *fused_gate_up = false;
+        *ne = 35;
+        *n_ff_exp = 50;
+    }
+    assert!(moe_grouped::moe_ffn_on_device(
+        &odd_float,
+        &g_shapes,
+        &MetalCfg::default()
+    ));
+
+    // Invalid bias / scale / weight_before combinations are refused by check_moe_routing.
+    let mut bad_down = op.clone();
+    if let Op::MoeFfn { down_scale, .. } = &mut bad_down {
+        *down_scale = Some(router_b);
+    }
+    assert!(
+        policy::check_moe_routing(&bad_down)
+            .unwrap_err()
+            .contains("down_scale with down_exps_b")
+    );
+    let mut bad_wb = op.clone();
+    if let Op::MoeFfn { weight_before, .. } = &mut bad_wb {
+        *weight_before = true;
+    }
+    assert!(
+        policy::check_moe_routing(&bad_wb)
+            .unwrap_err()
+            .contains("weight_before")
+    );
+    let mut bad_ungated = op;
+    if let Op::MoeFfn {
+        fused_gate_up,
+        ungated,
+        ..
+    } = &mut bad_ungated
+    {
+        *fused_gate_up = false;
+        *ungated = true;
+    }
+    assert!(
+        policy::check_moe_routing(&bad_ungated)
+            .unwrap_err()
+            .contains("gate_exps_b")
+    );
+}

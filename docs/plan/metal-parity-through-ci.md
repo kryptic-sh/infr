@@ -4,12 +4,12 @@
 parity, segmented benchmarks, and Metal op-fusion parity; extended 2026-12-30
 with full MoE device-path coverage in S14 and S19–S21). Part 1 (CI parity):
 approved 2026-12-13; S0, S1, S4 (code), S10 (`MAX_HD = 512`), S11 (MoE gating
-code), S12 (`Op::MoeSharedExpertAdd`), S14 (`router_ne != ne`), S16
-(`RmsNormAdd` in tape), and S18 (`GatherI32` + compressed `Attention` code)
-landed in `crates/infr-metal` (awaiting real Apple Silicon / macOS CI
-verification). Parts 2 (op fusions) and 3 (Apple Silicon kernel speed &
-segmented benchmarks): not started (Part 3 bench-runner prep is CI-verifiable;
-kernel speed slices wait on real Apple Silicon hardware).
+code), S12 (`Op::MoeSharedExpertAdd`), S14 (full MoE device-path expansion +
+`gpt-oss` biases code), S16 (`RmsNormAdd` in tape), and S18 (`GatherI32` +
+compressed `Attention` code) landed in `crates/infr-metal` (awaiting real Apple
+Silicon / macOS CI verification). Parts 2 (op fusions) and 3 (Apple Silicon
+kernel speed & segmented benchmarks): not started (Part 3 bench-runner prep is
+CI-verifiable; kernel speed slices wait on real Apple Silicon hardware).
 
 Source: a read-only survey of the Metal backend against Vulkan, read from the
 code at 23a7096c, plus CI run 49049926541 (job `test-macos`). Every code claim
@@ -325,30 +325,22 @@ makes a command buffer fail.
   `refuse_unsupported`); the `DenseF16Unpadded` route is nearly free.
   [model-formats](model-formats.md) S7e. A synthetic EXL3 weight checks it on
   CI; the whole-model case (Qwen3-0.6B EXL3) rides S2.
-- **S14 — MoE expert coverage (`router_ne != ne` implemented; remaining
-  exclusions & CI open).** `moe_ffn_on_device` now supports separate router
-  widths (`router_ne != ne`, LatentMoE), while `moe_expert_kerns` /
-  `moe_ffn_on_device` still silently fall back to the host CPU path outside
-  `Q4_K`/`Q6_K`, separate gate/up (`!fused_gate_up`), `!ungated`,
-  `!weight_before`, `down_scale.is_none()`, `n_used <= 16`, `n_expert <= 1024`,
-  `n_expert_groups <= 64`, and `ne % 256 == 0` / `n_ff_exp % 256 == 0`, and
-  `policy::check_supported_graph` still refuses `Op::MoeFfn` expert/router
-  biases at compile time. Close every remaining gap on device:
-  - Expand `moe_expert_kerns` and `shaders/moe.metal` beyond `Q4K`/`Q6K` to
-    cover `Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q2K`, `Q3K`, `Q5K`, `MXFP4`,
-    `NVFP4`, `IQ4_NL`, `IQ4_XS`, `IQ2_S`, `IQ3_S`, Bonsai formats (`Q2_0`,
-    `PQ2_0`, `TQ2_0`, `TQ1_0`, `PTQ1_0`, `Q1_0`, `PQ1_0`), `F16`, and `BF16`.
-  - Lift `moe_ffn_on_device` limits for `fused_gate_up` (Gemma 4 MoE,
-    DiffusionGemma, `gpt-oss` — see
-    [`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md)),
-    `ungated` (`nemotron_h_moe`), `weight_before` (`llama4`), `down_scale`,
-    non-256-multiple `ne` / `n_ff_exp`, and `n_used > 16`.
-  - Lift the compile-time refusal of `Op::MoeFfn` expert/router biases
-    (`router_b`, `gate_exps_b`, `up_exps_b`, `down_exps_b`) in
-    `crates/infr-metal/src/policy.rs` and `exec/moe.rs` so `gpt-oss` runs on
-    Metal.
-  - Verify each lifted format, layout, and bias path on macOS CI with route
-    assertions confirming no host fallback ran.
+- **S14 — MoE expert coverage (code done; macOS CI verification open).**
+  `moe_expert_kerns` and `shaders/moe.metal` now cover 25 on-device formats
+  (`Q4K`, `Q6K`, `Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q2K`, `Q3K`, `Q5K`,
+  `MXFP4`, `NVFP4`, `IQ4_NL`, `IQ4_XS`, `IQ2_S`, `IQ3_S`, Bonsai `Q2_0`/`PQ2_0`/
+  `TQ2_0`/`Q1_0`/`PQ1_0`/`TQ1_0`/`PTQ1_0`, `F16`, and `BF16`);
+  `moe_ffn_on_device` lifts `fused_gate_up` (Gemma 4 MoE, DiffusionGemma,
+  `gpt-oss` — see
+  [`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md)),
+  `ungated` (`nemotron_h_moe`), `weight_before` (`llama4`), `down_scale`,
+  non-256-multiple `ne`/`n_ff_exp` (per-format block alignment with bounds
+  guards), `router_ne != ne`, and `n_used > 16`; and `policy.rs` + `exec/moe.rs`
+  lift the compile-time refusal of `Op::MoeFfn` `router_b`, `gate_exps_b`,
+  `up_exps_b`, and `down_exps_b` on both the GPU (`moe_act_f32` / `moe_reduce` /
+  `add_bias_f32`) and host fallback paths. Remaining: verify each lifted format,
+  layout, and bias path on macOS CI with the route-asserted parity tests in
+  `crates/infr-metal/tests/parity/moe.rs`.
 - **S15 — the SWA ring KV.** `kv_swa_ring: false` in the Metal capabilities.
   Per-op parity first, then Gemma 3 1B as the whole-model case. Replaces nothing
   on the GPU, so it is on when it passes.

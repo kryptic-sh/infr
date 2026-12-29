@@ -55,6 +55,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `hy_v4_flash` GPU support** — lifted the final Vulkan load refusal
+  and fixed `HyV4FlashKpool` `pool_pos` uniform RoPE stride, verifying
+  synthetic Vulkan-vs-CPU parity across tail, non-tail, IMROPE, and Q8_0
+  (`<= 2.55e-4` F32 / `7.02e-5` Q8_0); all 44 supported architectures now run
+  on Vulkan (Metal and expert-parallel remain refused for newly added models).
 - **Vulkan `qwen4exp` and `deepseek41` GPU support + strided RoPE** — lifted
   Vulkan load refusals and verified synthetic Vulkan-vs-CPU parity for
   `qwen4exp` (including QSA past block boundaries and PLE) and `deepseek41`

@@ -33,16 +33,16 @@ autoregressive families landed first and are now the primary path. The original
 milestone table is in `git log`:
 `git log -S'Historical: the original milestones' -- docs/plan.md`.
 
-| Dimension    | Original MVP                       | As built                                                                                                                                                    |
-| ------------ | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Format       | GGUF                               | GGUF, and a Hugging Face directory of unquantised safetensors for `qwen2`, `qwen3`, `lfm3`; EXL3 (`qwen3` so far; CPU, and single-device Vulkan, not Metal) |
-| Model source | HF + Ollama pull, or a local path  | **HF only** — `org/repo[:quant]`, or a local path. The Ollama registry client was dropped                                                                   |
-| Store        | infr's own OCI-style store         | the **shared HF Hub cache** (`$HF_HUB_CACHE` > `$HUGGINGFACE_HUB_CACHE` > `$HF_HOME/hub` > `~/.cache/huggingface/hub`) — see `infr-hub`                     |
-| Model        | DiffusionGemma                     | every arch string listed below, DiffusionGemma among them                                                                                                   |
-| GPU backend  | Vulkan on AMD (RADV)               | Vulkan (AMD/NVIDIA/Intel, incl. iGPU/UMA), native **Metal**, and a **CPU reference** — one `Backend` trait                                                  |
-| Decode       | diffusion (block denoise)          | autoregressive **and** block-diffusion; MTP speculative is built but **parked** ([`docs/models/mtp.md`](models/mtp.md))                                     |
-| API          | OpenAI-compatible HTTP (streaming) | same, plus Anthropic's Messages API (streamed too), a persistent KV prefix cache and multi-slot serve                                                       |
-| Perf         | "correct and usable"               | benchmarked against llama.cpp per model × quant — [`perf/results.md`](perf/results.md)                                                                      |
+| Dimension    | Original MVP                       | As built                                                                                                                                                                                                             |
+| ------------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Format       | GGUF                               | GGUF, and a Hugging Face directory of unquantised safetensors for `qwen2`, `qwen3`, `lfm3`; EXL3 (`qwen3` so far; CPU, and single-device Vulkan, not Metal)                                                          |
+| Model source | HF + Ollama pull, or a local path  | **HF only** — `org/repo[:quant]`, or a local path. The Ollama registry client was dropped                                                                                                                            |
+| Store        | infr's own OCI-style store         | the **shared HF Hub cache** (`$HF_HUB_CACHE` > `$HUGGINGFACE_HUB_CACHE` > `$HF_HOME/hub` > `~/.cache/huggingface/hub`) — see `infr-hub`                                                                              |
+| Model        | DiffusionGemma                     | every arch string listed below, DiffusionGemma among them                                                                                                                                                            |
+| GPU backend  | Vulkan on AMD (RADV)               | Vulkan (AMD/NVIDIA/Intel, incl. iGPU/UMA), native **Metal**, and a **CPU reference** — one `Backend` trait                                                                                                           |
+| Decode       | diffusion (block denoise)          | autoregressive, block-diffusion, **and** speculative (`SpecChat` for `--draft`, `eagle3`/`dflash`/`gemma4-assistant`, `--spec-ngram`; self-speculative MTP via `INFR_MTP=1` — [`docs/models/mtp.md`](models/mtp.md)) |
+| API          | OpenAI-compatible HTTP (streaming) | same, plus Anthropic's Messages API (streamed too), a persistent KV prefix cache and multi-slot serve                                                                                                                |
+| Perf         | "correct and usable"               | benchmarked against llama.cpp per model × quant — [`perf/results.md`](perf/results.md)                                                                                                                               |
 
 **Architectures accepted today** — what actually decides acceptance is the match
 in `Config::from_gguf`; `arch::ALL` in `crates/infr-llama/src/arch.rs` lists the

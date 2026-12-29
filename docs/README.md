@@ -76,8 +76,9 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
   text-diffusion on the unified seam.
 - [models/gpt-oss.md](models/gpt-oss.md): OpenAI gpt-oss-20b / 120b, what runs,
   how it was compared with llama.cpp and what refuses.
-- [models/mtp.md](models/mtp.md): multi-token prediction speculative decoding
-  for qwen35, built and then parked.
+- [models/mtp.md](models/mtp.md): multi-token prediction (`qwen35`) and unified
+  speculative decoding (`SpecChat` for draft models, `eagle3`/`dflash`/
+  `gemma4-assistant`, and `--spec-ngram`) across CPU, Vulkan, and Metal.
 - [models/bonsai.md](models/bonsai.md): Prism ML's Bonsai models, the fork's
   weight formats and the `prism.hadamard` contract, as built and checked.
 

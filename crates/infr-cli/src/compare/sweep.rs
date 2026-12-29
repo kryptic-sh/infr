@@ -104,9 +104,9 @@ fn sweep_models(
             break;
         }
         let metric_label = "mtp128".to_string();
-        // MTP is PARKED (`infr_llama::mtp::mtp_enabled`'s doc) — the column stays in the table
-        // shape (a blank row, same as any model without a head) so the sweep archive's columns keep
-        // lining up with older archives, but neither engine is measured.
+        // Gated on `should_compare_mtp` (`infr_llama::mtp::mtp_enabled() && has_head`); models
+        // without a head (or when `mtp_enabled()` is false) keep a blank row so the sweep
+        // archive's columns line up across archives.
         if should_compare_mtp(mb.has_mtp_head()) {
             let iv = mb.infr_mtp(&["-p", "0", "-n", "128"]);
             let lv = mb.llama_cli_mtp(128);

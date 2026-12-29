@@ -18,6 +18,7 @@ Still open where real GGUFs exist:
   computed-limit `gpu_tolerance` rows (including `dream` / `llada` / `llada-moe`
   diffusion tolerance cases).
 - Run `infr compare` / throughput checks against `llama.cpp` / `llama-embedding`
-  on real embedding, diffusion, and drafter GGUFs, and wire end-to-end
-  target-plus-drafter speculative decoding once MTP unparking is decided
-  ([`mtp-unpark`](mtp-unpark.md)).
+  on real embedding, diffusion, and drafter GGUFs (end-to-end
+  target-plus-drafter `SpecChat` wiring for `eagle3`, `dflash`, and
+  `gemma4-assistant` is landed in [`models/mtp.md`](../models/mtp.md); real-file
+  checks remain open).

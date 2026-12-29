@@ -185,6 +185,9 @@ also on `bench`); `infr <cmd> --help` is the authority.
 | `--max-new`              | `sampling.max_new`   | `INFR_MAX_NEW`            |
 | `--no-think` / `--think` | `sampling.think`     | `INFR_THINK`              |
 | `--chat-template-file`   | `chat.template_file` | `INFR_CHAT_TEMPLATE_FILE` |
+| `--draft`                | `spec.draft`         | `INFR_SPEC_DRAFT`         |
+| `--spec-k`               | `spec.k`             | `INFR_SPEC_K`             |
+| `--spec-ngram`           | `spec.ngram`         | `INFR_SPEC_NGRAM`         |
 
 `device.threads` has no `INFR_*` twin — `infr-cli` configures rayon's global
 thread pool directly (leaving an inherited `RAYON_NUM_THREADS` alone when
@@ -559,9 +562,13 @@ device. Three keys steer how the table resolves:
 | `kernels.vulkan.tuning.rows`    | `INFR_TUNE_ROWS`    | on      | the built-in table's device-class and device rows; `INFR_TUNE_ROWS=0` turns them off, so every parameter resolves from its generic default and your own settings alone |
 | `kernels.vulkan.tuning.disable` | `INFR_TUNE_DISABLE` | empty   | ids of table rows to ignore (built-in or tuning-file rows), so one suspect row can be switched off without losing the rest                                             |
 
-**`[spec]`** — MTP / speculative decode: `mtp`, `k`, `decode_chain`, `draft` (a
-draft-model path), the GPU-side sampling steps (`gpu_argmax`, `gpu_sample`,
-`gpu_embed`, …). MTP is currently parked; see the README.
+**`[spec]`** — speculative decoding and MTP across CPU, Vulkan, and Metal
+([`docs/models/mtp.md`](models/mtp.md)): `mtp` (`INFR_MTP`), `k` (`--spec-k`),
+`decode_chain`, `draft` (`--draft`, standard or
+`eagle3`/`dflash`/`gemma4-assistant` GGUF path), `ngram` (`--spec-ngram`,
+refused with `--draft`), `ngram_min` / `ngram_max` (`INFR_SPEC_NGRAM_MIN` /
+`INFR_SPEC_NGRAM_MAX`, defaults `2` / `4`), and the GPU-side sampling steps
+(`gpu_argmax`, `gpu_sample`, `gpu_embed`, …).
 
 | key               | env                    | default | what it does                                                                                                                                                                                                             |
 | ----------------- | ---------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -743,7 +750,8 @@ larger cache fits; where it never does, the slot is dropped too and allocated
 anew, and the whole prompt is read again. The first slot is always allocated, as
 a one-shot's cache would be. Where the platform cannot say how much memory is
 free, there is one slot, which grows to exactly what each request needs. CPU
-speculative decoding (MTP) keeps no KV cache between requests.
+self-speculative MTP keeps no KV cache between requests (unlike `SpecChat`,
+which holds persistent target/draft sessions).
 
 **The `Host` check is DNS-rebinding protection.** A web page whose hostname
 re-resolves to `127.0.0.1` is same-origin with a local server and could drive
@@ -767,11 +775,11 @@ server at startup. `/health` is never checked.
 **`response_format`** is enforced, not ignored: `json_object` constrains the
 reply to a JSON object and `json_schema` to the given schema, streamed or not,
 on every path that can force a tool call (Vulkan at any `--parallel`, CPU, a
-Metal session). A path that cannot constrain (DiffusionGemma, a Metal
-speculative draft) answers `400`, as does a schema the grammar engine rejects.
-Thinking is switched off for such a request. Numbers the schema leaves unbounded
-are limited in length so a reply cannot run digits to `max_tokens`, and exponent
-form is not produced; strings and nesting are not bounded.
+Metal session). A path that cannot constrain (DiffusionGemma, `SpecChat`
+speculative decoding) answers `400`, as does a schema the grammar engine
+rejects. Thinking is switched off for such a request. Numbers the schema leaves
+unbounded are limited in length so a reply cannot run digits to `max_tokens`,
+and exponent form is not produced; strings and nesting are not bounded.
 
 The throughput line is **activity-only**: an interval in which nothing happened
 emits nothing, so an idle server leaves a clean log and there is no heartbeat to

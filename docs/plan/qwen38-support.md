@@ -126,9 +126,9 @@ skips where it does not.
 safetensors route, [model-formats](model-formats.md)).
 `unsloth/Qwen3.8-Flash-Next-GGUF` UD-Q2_K_XL is 74.12 GiB and UD-Q4_K_XL 103.69
 GiB, so Flash-Next runs through the streaming tiers here. The 27B repo also
-ships `mtp-*`, `dflash-*` and `mmproj-*` files: those follow
-[`mtp-unpark`](../backlog/mtp-unpark.md), the DFlash entry and
-[image-input](image-input.md).
+ships `mtp-*`, `dflash-*` and `mmproj-*` files: MTP is enabled
+(`mtp_enabled() == true`, [`models/mtp.md`](../models/mtp.md)), DFlash runs via
+`SpecChat` (`--draft`), and vision follows [image-input](image-input.md).
 
 **Stage A's check:** done are the logits against llama.cpp on the CPU, and on
 Vulkan with a resident file, chat and a tool call
@@ -146,9 +146,8 @@ rows, and the speed against llama.cpp at the usual depths.
   the ones `mtp/weights.rs` already knows — but `load_mtp_head` takes a single
   `Gguf` handle, and nothing in `infr-hub`/`infr-cli` opens a second GGUF
   (`fetch_companions` is hardcoded to `generation_config.json`). So the head is
-  loadable in principle and unreachable in practice. This is also moot until MTP
-  is unparked — see [`models/mtp.md`](../models/mtp.md). Base text inference
-  does not need it.
+  loadable in principle and unreachable in practice (see
+  [`models/mtp.md`](../models/mtp.md)). Base text inference does not need it.
 - **Vision is ignored.** infr has no multimodal support at all, and the
   `mmproj-*.gguf` is a separate file infr never opens. The text GGUF still runs
   correctly text-only: nothing in the `qwen35` path reads or reserves image
@@ -322,8 +321,8 @@ so it belongs in a parity test, not a comment.
 
 **5. MTP.** `conversion/qwen4exp.py` now sets `supports_mtp_export = True` and
 `qwen4exp.cpp` implements `graph_mtp`, so the format supports an MTP head. Base
-text inference does not need it; infr's MTP support follows
-[`mtp-unpark`](../backlog/mtp-unpark.md).
+text inference does not need it; infr's MTP driver (`load_mtp_head`) currently
+supports `qwen35` only ([`models/mtp.md`](../models/mtp.md)).
 
 **6. Merged-weight GGUF tensor variants.** Some converted files merge tensors
 that others keep split. The loader splits `attn_qkv_gate` and `ssm_beta_alpha`

@@ -12,6 +12,6 @@ To do: run it on a machine with two GPUs, such as the RX 7900 XTX and the
 Raphael iGPU, and check in the output that it did not skip.
 
 It does not reach the KV checkpoints, where the one known bug was (allocated at
-`full/W²`, copied at `full/W`). Only MTP uses them, and it is parked
-(`mtp_enabled()`). Their byte counts have unit tests; the path itself has never
-run.
+`full/W²`, copied at `full/W`). MTP (`mtp_enabled() == true`) and `SpecChat`
+recurrent rollback use them. Their byte counts have unit tests; the multi-GPU
+path itself has never run.

@@ -240,7 +240,7 @@ pub(super) fn hy_v3_checks(g: &Gguf, cfg: &Config) -> Result<()> {
         .collect();
 
     // Inline NextN/MTP blocks (`blk.{l}.*` for `n_layer <= l < n_layer + n_layer_nextn` and
-    // top-level `nextn.*`) are skipped cleanly while MTP is parked.
+    // top-level `nextn.*`) are skipped cleanly (`load_mtp_head` drives `qwen35` only).
     let is_skipped_mtp = |name: &str| -> bool {
         if cfg.n_layer_nextn == 0 {
             return false;

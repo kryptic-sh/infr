@@ -89,8 +89,10 @@ backbones, and 5 speech/TTS backbones — run on CPU and Vulkan):
 Fine-tunes on these backbones run unchanged: **Ornith-1.0** on `qwen35` (9B) and
 `qwen35moe` (35B), Prism ML's **Ternary-Bonsai 2** (`qwen35`) and the
 1-bit/ternary Bonsai lines ([`docs/models/bonsai.md`](docs/models/bonsai.md)).
-MTP-head models run the ordinary decode path; MTP speculative decoding is parked
-([`docs/models/mtp.md`](docs/models/mtp.md)).
+Speculative decoding (`SpecChat`) supports standard draft models (`--draft`),
+specialized drafters (`eagle3`, `dflash`, `gemma4-assistant`), prompt-lookup
+n-gram (`--spec-ngram`), and self-speculative MTP (`INFR_MTP=1`) across CPU,
+Vulkan, and Metal ([`docs/models/mtp.md`](docs/models/mtp.md)).
 
 ## Serving & configuration
 

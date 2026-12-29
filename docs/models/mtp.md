@@ -8,16 +8,15 @@ the `nextn.*` head tensors are baked into the MAIN GGUF (no sibling file for
 qwen35; the `--mtp`/`mtp-*.gguf` sibling download flow is for other arch
 families). llama.cpp reports ~1.5-2× generation speedup.
 
-> **Status: PARKED — built, then disabled.** `mtp_enabled()` in
-> `crates/infr-llama/src/mtp.rs` returns `false`, so `INFR_MTP=1` is ignored
-> with a warning; why is in [MTP is parked](#mtp-is-parked-2026-07-31). The
-> single-head path is wired for CPU, Vulkan and Metal
-> (`crates/infr-llama/src/mtp/`, `chat/{cpu,metal,vulkan}.rs`), with temp-aware
-> stochastic spec-accept. On CPU and Vulkan it was token-identical to the
-> target-only greedy path before it was parked; Metal has the path, but its
-> identity was not recorded. Tests: `mtp_*` in
-> `crates/infr-llama/tests/cpu_backend/mtp.rs`. How the Metal path measured is
-> in
+> **Status: ENABLED.** `mtp_enabled()` in `crates/infr-llama/src/mtp.rs` returns
+> `true`, so `INFR_MTP=1` drives self-speculative MTP on `qwen35` head-bearing
+> GGUFs across CPU, Vulkan, and Metal. Greedy target-identity
+> (`mtp_spec_matches_target_only_greedy` on CPU and Vulkan), `RequestCtx`
+> sampling/penalties/`logprobs`/`natural_stop`, cached `MtpHeadCache` VRAM
+> reuse, and `hy_v4_flash` NextN skip are all landed. Unified speculative
+> decoding (`SpecChat`, `--draft` / `--spec-ngram`) is described in
+> [Unified speculative decoding (`SpecChat`)](#unified-speculative-decoding-specchat).
+> How the Metal path measured historically is in
 > [`backends/metal.md`](../backends/metal.md#mtp-multi-token-prediction-infr_mtp1).
 
 ## The head, exactly (qwen35: ONE MTP layer, `n_layer_nextn = 1`)
@@ -78,56 +77,70 @@ Parts, all under `crates/infr-llama/src/`:
 
 - **Config and weights.** `Config::from_gguf` splits the GGUF's `block_count`
   into the trunk (`n_layer = block_count − nextn_predict_layers`) and
-  `n_layer_nextn`. Only a single head is accepted (the reference caps qwen35 at
-  one); `deepseek32` also splits its NextN block but skips it.
-  `mtp::load_mtp_head` locates and shape-checks the head's tensors (qwen35 only;
-  a `prism.hadamard` model is refused) and falls back to the main
-  `token_embd`/`output`/`output_norm` for the three optional tensors.
+  `n_layer_nextn`. Only a single `qwen35` head is driven (`mtp::load_mtp_head`);
+  `deepseek32` and `hy_v4_flash` (plus other NextN-carrying families) load
+  trailing `nextn.*` tensors as skipped/optional so trunk logits match
+  header-only exports bit-for-bit, while `load_mtp_head` refuses `hy_v4_flash`
+  draft execution by name (`"hy_v4_flash: the MTP block is not supported yet"`).
+  `mtp::load_mtp_head` locates and shape-checks the head's tensors (a
+  `prism.hadamard` model is refused) and falls back to the main
+  `token_embd`/`output`/`output_norm` for the three optional tensors;
+  `resolve_own_embed_table` is wired on the host `draft`, `draft_stochastic`,
+  and `catch_up` paths as well as `draft_chain` when `nextn.embed_tokens` is
+  present.
 - **The `h` tap.** The unified runner can output the LM-head input rows (post-
   `output_norm`, one op earlier than `logits`): the sampled frontier row on
-  decode, and every row of a verify batch (`verify_dense_*_with_h`). The batched
-  chunked-prefill path does not tap `h` ([Not built](#not-built)).
+  decode, and every row of a verify batch (`verify_dense_*_with_h`).
 - **The head.** `build_mtp_graph` emits the forward above as a 1-layer graph
   reusing the qwen35 full-attention emission, over the head's own KV.
   `MtpHeadSession::{catch_up, draft}` are the driver's two hooks; `draft_chain`
   fuses the greedy draft loop into one graph submission (and the verify step
   alone decides which tokens commit, so the head's numerics only ever move the
-  acceptance rate); `draft_stochastic` serves temperature sampling.
-  `DEFAULT_N_MAX` is 6 and `DEFAULT_P_MIN` is 0.0 (the oracle run's values), so
-  `n_max` alone bounds a draft.
-- **The loop.** `generate_mtp_spec_core` is backend-generic, with
-  `generate_mtp_spec_{vulkan,metal,cpu}*` wrappers in `mtp/backends.rs`; the CPU
-  one is the exact f32 acceptance oracle. It primes with one batched verify over
-  the whole prompt (capturing `h` for every row), then each cycle drafts, runs
-  one batched verify over `committed ++ drafted`, and `spec_accept` takes the
-  longest accepted prefix plus the target's correction token. Rejected rows are
-  overwritten by the next cycle's suffix.
+  acceptance rate); `draft_stochastic` serves temperature sampling with an
+  independent deterministic `draft_rng`. `DEFAULT_N_MAX` is 6 and
+  `DEFAULT_P_MIN` is 0.0 (the oracle run's values), so `n_max` alone bounds a
+  draft.
+- **The loop and greedy identity.** `generate_mtp_spec_core` is backend-generic,
+  with `generate_mtp_spec_{vulkan,metal,cpu}*` wrappers in `mtp/backends.rs`;
+  the CPU one is the exact f32 acceptance oracle. It primes with the prompt
+  prefix plus an `m = 1` frontier step (matching plain decode's last-position
+  bits) and drafts at `pos0 = committed.len() - 1` (matching
+  `speculative-simple.cpp`; the reprime branch uses the same offset). On GPU
+  greedy verify batches, rows whose top-2 logit margin is below
+  `TIGHT_MARGIN_THRESHOLD` (`0.5`) are re-verified in f32 at `m = 1`
+  (`run_m1_reverify`) so int8-activation / multi-row rounding noise cannot flip
+  close-margin argmax tokens relative to non-speculative greedy decode, and
+  Vulkan MoE verify batches stay on the float/bit-identical tier. `RequestCtx`
+  sampling overrides (penalties, `logit_bias`, `min_p`, `logprobs`), stop
+  sequences, and `natural_stop` propagate through `generate_mtp_spec_core`.
+- **Session reuse and VRAM budget.** `DenseSeamChat` shares its persistent
+  `DenseVulkanSession` backend with a cached `MtpHeadCache`
+  (`ensure_mtp_head_cache` / `generate_mtp_spec_vulkan_session_tokens`), reusing
+  uploaded head weights and 1-layer KV buffers across turns so `BdaWeightArena`
+  memory stays flat. `kv_slot_allocs` (`crates/infr-llama/src/seam/kv_size.rs`)
+  accounts for the head KV cache and `build_embed_chain_buf`
+  (`mtp_embed_chain_bytes`), and `DenseSeamChat` degrades cleanly to plain
+  decode (`mtp_degraded`) if head allocation is refused.
 - **The gate.** `mtp::should_use_mtp` is the one opt-in decision the three chat
-  backends share: `INFR_MTP=1`, `mtp_enabled()`, and a GGUF whose
+  backends share: `INFR_MTP=1`, `mtp_enabled()` (`true`), and a GGUF whose
   `cfg.n_layer_nextn > 0`. Each asks it through `mtp::MtpGate`, which loads the
   head on a yes. `infr bench` has an `mtp` arm and `infr compare` an `mtp128`
-  column, both behind `mtp_enabled()`.
+  column, both gated on `mtp_enabled()`.
 
-Limits when it ran:
+Runtime notes:
 
-- **No cross-turn reuse.** Every call builds a fresh trunk and head session and
-  re-prefills the whole rendered prompt. MTP's win is decode throughput; a
-  persistent MTP session would need `MtpHeadSession` to stop borrowing the
-  backend and embedding table it is built from.
-- **qwen35 cannot rewind.** DeltaNet's recurrent state is append-only, so the
-  trunk's KV cannot be truncated after a rejected draft. By default the loop
+- **Rewind and checkpointing.** DeltaNet's recurrent state is append-only, so
+  the trunk's KV cannot be truncated after a rejected draft. By default the loop
   snapshots the DeltaNet state at each clean committed boundary
   (`mtp_snapshot_delta`) and restores it after a partial or zero-accept cycle
   (`mtp_restore_delta`), so the next verify re-prefills only the committed
   suffix since that boundary. The boundary advances only on a full accept; the
   re-prime pass (`spec.mtp_reprime`, off with `INFR_MTP_REPRIME=0`) bounds the
   window by re-prefilling the suffix on its own once the next verify would pass
-  `MTP_REPRIME_MAX_M` rows. Only with the checkpoint off (`INFR_MTP_CKPT=0`,
-  `spec.mtp_ckpt`) does a cycle whose committed stream does not exactly extend
-  the trunk's cached tokens re-prefill the whole conversation from position 0.
-  The restriction predates MTP and would bite any qwen35 speculative scheme; on
-  Metal it is what makes MTP net-negative, see
-  [`backends/metal.md`](../backends/metal.md#mtp-multi-token-prediction-infr_mtp1).
+  `MTP_REPRIME_MAX_M` (`8`) rows. Only with the checkpoint off
+  (`INFR_MTP_CKPT=0`, `spec.mtp_ckpt`) does a cycle whose committed stream does
+  not exactly extend the trunk's cached tokens re-prefill the whole conversation
+  from position 0.
 - **The head graph is rebuilt per `forward`**, because `Op::Attention::kv_len`
   and `Op::WriteKv::pos` are baked into the graph. `INFR_PROF_STAGES=1` prints
   the per-cycle `draft`/`verify`/`catchup` time and the build/exec split;
@@ -166,21 +179,54 @@ Verify batches and the attention tiers:
   qualified for flash (hd 128 only) or the rows-batched tier (hd up to 128), so
   for it only the nc_fa guard matters.
 
+## Unified speculative decoding (`SpecChat`)
+
+Alongside self-speculative MTP (`INFR_MTP=1`), `SpecChat`
+(`crates/infr-llama/src/chat/spec.rs`) and the `SpecTarget` / `SpecDrafter`
+driver (`crates/infr-llama/src/seam/model/spec.rs`, `generate_spec_core`) unify
+target-verify speculative decoding across CPU, Vulkan, and Metal for both greedy
+(`spec_accept`) and stochastic (`spec_accept_stochastic`) decoding, with
+`RequestCtx` cancellation, sampling overrides, adaptive `k` (`--spec-k` /
+`spec.k`, default 6), and DeltaNet/Mamba recurrent `snapshot_delta` /
+`restore_delta` rollback (`crates/infr-llama/src/seam/recurrent_ckpt.rs`):
+
+- **Standard draft models (`--draft <gguf>` / `spec.draft`):** any compatible
+  `SeamModel` + persistent session (`ModelDrafter`) across CPU, Vulkan, and
+  Metal.
+- **Specialized drafters (`eagle3`, `dflash`, `gemma4-assistant`):**
+  auto-dispatched by draft GGUF architecture (`Eagle3Drafter`, `DflashDrafter`,
+  `Gemma4AssistantDrafter` in
+  `crates/infr-llama/src/seam/model/spec/specialized.rs`) using zero-overhead
+  target `LayerTaps` and `SharedKvTap` extraction on `ForwardJob`
+  (`crates/infr-llama/src/seam/job.rs`), with `DrafterCore::open_metal` compiled
+  for macOS.
+- **Prompt-lookup n-gram (`--spec-ngram` / `spec.ngram`):** draft-free
+  speculation (`PromptLookupDrafter`, O(1)-amortized rolling suffix index over
+  prompt + committed tokens, configured by `spec.ngram_min` / `spec.ngram_max`,
+  refused in combination with `--draft`).
+
 ## Validation
 
-What was checked: `lm_head(h_row) == logits_row` for the `h` tap; drafted tokens
-and probabilities against the llama.cpp oracle on fixed prompts (greedy), with
-CPU == Vulkan; and acceptance rate and tok/s against non-speculative decode in
-`infr bench`.
+What was checked: `lm_head(h_row) == logits_row` for the `h` tap; token-by-token
+draft token and probability parity across CPU and Vulkan
+(`mtp_enabled_and_token_by_token_draft_parity_cpu_and_vulkan`); greedy
+target-identity (`mtp_spec_matches_target_only_greedy` on CPU and Vulkan);
+`RequestCtx` penalties/`logit_bias`/`logprobs`/seed parity; `hy_v4_flash` NextN
+trunk skip and named draft refusal
+(`hy_v4_flash_nextn_tensors_are_skipped_by_trunk_and_draft_is_refused_by_name`);
+and `SpecChat` greedy and stochastic parity for `--draft`, `eagle3`, `dflash`,
+`gemma4-assistant`, and `--spec-ngram` (`synthetic_spec_decode`,
+`synthetic_drafter_spec`).
 
 ## Not built
 
 - gemma4 mem-shared mode (no separate KV, one graph), a qwen35moe MTP head (the
-  arch has landed; its head has not) and chained-head models (step35).
+  arch has landed; its head has not), `hy_v4_flash` in-file NextN draft
+  execution (skipped by trunk, refused on draft), and chained-head models
+  (step35).
 - `h` for the batched chunked-prefill path. Priming a long prompt through it
   needs `logits_rows == pf_m` on demand; the alternative is lazy priming, since
   MTP attention over a partial-history KV degrades gracefully.
-- A persistent MTP session across turns (above).
 
 ## Oracle commands
 
@@ -221,31 +267,15 @@ reference, and it's the bar infr's implementation must meet.
 
 ---
 
-## MTP is parked (2026-07-31)
+## Historical: 2026-07-31 park and 2026-12-30 re-enable
 
-**MTP self-speculative decode is DISABLED** (`infr_llama::mtp::mtp_enabled` is
-the single kill-switch, and carries the full rationale). `INFR_MTP=1` is ignored
-with a warning, and the MTP-head GGUFs (Qwen3.5-\*-MTP) run the **ordinary**
-decode path — their `nextn` tensors are simply unused, which is harmless. Those
-models are otherwise fully supported; only the speculative path is off.
-
-Why: MTP's contract was that its output is **token-identical to non-speculative
-greedy** — a pure speedup, not a quality trade. That no longer holds. The
-int8-activation decode kernels every fast dtype now uses carry small per-token
-rounding noise, and MTP's verify batch and the plain-decode chain it must match
-are computed at **different sequence positions with different KV state**. The
-same noise plain decode absorbs harmlessly is enough to flip a close-margin
-greedy argmax between the two streams, so `mtp_spec_matches_target_only_greedy`
-fails. Notably this is **not** a bit-identity bug (`mmv_row1_bit_identical`
-passes — decode and verify share one kernel, except Q4_K and Q6_K where
-`mmv_mrow.m1_decode` is on: decode's one row then takes a build of its own) and
-**not** an accuracy cliff (all 13 `gpu_seam_matches_cpu_*` pass; output stays
-coherent).
-
-That guarantee was holding the rest of the engine hostage: it blocked Q6_K's
-int8 decode tier (+10% decode, +34% prefill) on a speculative path that was
-already our slowest row (0.59–0.78× vs llama.cpp). So MTP is parked and the
-kernel wins ship. The identity test is `#[ignore]`d, **not weakened** — the
-assertion is correct; re-enabling MTP means making it pass again, which needs an
-accuracy mitigation (e.g. re-verify in f32 when the top-2 logit margin is
-tight), not faster kernels.
+MTP self-speculative decode was temporarily disabled on 2026-07-31 because int8
+decode kernels introduced small per-token rounding noise between `m = 1` decode
+and multi-row verify batches, flipping close-margin greedy argmax tokens and
+failing `mtp_spec_matches_target_only_greedy`, while `DenseSeamChat` also held a
+separate `VulkanBackend` (`mtp_vk`). It was re-enabled (`mtp_enabled() == true`)
+on 2026-12-30 after fixing the 1-position draft offset, adding tight-margin
+`m = 1` re-verification (`TIGHT_MARGIN_THRESHOLD = 0.5`), holding Vulkan MoE
+verify batches to the float/bit-identical tier, propagating `RequestCtx`
+sampling/logprobs/stop state, and sharing `MtpHeadCache` on the persistent
+`DenseVulkanSession` backend.

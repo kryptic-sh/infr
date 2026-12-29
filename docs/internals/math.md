@@ -137,10 +137,15 @@ one every SIMD dispatch in the CPU backend asks too: the widest the CPU has,
 under the ceiling `kernels.cpu.max_tier` (`INFR_CPU_MAX_TIER`: `scalar`, `avx2`,
 `avx512`, `avx512vnni`, and on aarch64 `dotprod`). The slices have no VNNI form,
 so `avx512vnni` runs their AVX-512 loops, and `scalar` and `dotprod` their
-baseline ones. It is a process-wide debug switch: every CPU backend applies its
-value when it is built (`simd::set_max`; unset means no ceiling), so the backend
-built last decides for every backend in the process, and a backend built without
-the setting lifts an earlier one's ceiling rather than inheriting it. A ceiling
+baseline ones. `STATE` in `crates/infr-core/src/simd.rs` packs both the active
+tier and the `CAPPED_BIT` into one `AtomicU8` (`Release`/`Acquire`), so
+`active()`, `allows()`, and `capped()` never observe a torn pair across a
+concurrent `simd::set_max`. It is a process-wide debug switch: every CPU backend
+applies its value when it is built (`simd::set_max`; unset means no ceiling), so
+tests that mutate or assert on the ceiling hold
+`infr_core::simd::SimdTierGuard::new()`, a re-entrant RAII mutex/condvar guard
+that serializes concurrent ceiling tests across threads and restores `None` on
+drop so CPU test binaries run in parallel without `--test-threads=1`. A ceiling
 above what the CPU has runs the CPU's widest tier, and so does another
 architecture's tier: every name loads on every architecture, and a foreign tier
 ranks above all of this architecture's. A misspelt name is a configuration error

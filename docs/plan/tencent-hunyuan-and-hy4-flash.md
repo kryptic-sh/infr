@@ -35,8 +35,8 @@ Infr already runs the DeepSeek line that Hy4 extends:
 - tokenizer rows for `hunyuan-dense` and `hy_v4` on the DeepSeek V3 split list,
   and the old `hunyuan` row on the QWEN2 regex (no real Hunyuan file has been
   checked against either);
-- single-head MTP machinery for `qwen35`, currently parked
-  (`docs/models/mtp.md`, `mtp_enabled()` is false).
+- single-head MTP machinery for `qwen35` (`docs/models/mtp.md`, `mtp_enabled()`
+  is `true`; `load_mtp_head` drives `qwen35` only).
 
 What is genuinely new:
 
@@ -245,10 +245,9 @@ classifies it as `hy_v3` (`src/models/hy-v3.cpp`, 48-layer type switch), not
     `deepseek2`/`deepseek32` and add the fused gate/up expert loader
     (`Op::MoeFfn` already handles fused gate/up for `qwen3moe`/`deepseek2`
     shapes).
-  - Land trunk generation first. The NextN/MTP block is loaded but skipped
-    (upstream splits trunk and head; infr's MTP is parked) — refuse a
-    `n_layer_nextn > 0` run with `INFR_MTP=1` unless/until S7 unparkes the
-    driver; single-token logits must be identical to upstream's trunk.
+  - Land trunk generation first. The NextN/MTP block is loaded as skipped;
+    single-token logits must be identical to upstream's trunk. Refuse draft
+    execution by name unless/until S7 wires a `hy_v4` / `hy_v3` draft graph.
 - **Status (2026-12-29):** CPU trunk execution + Vulkan synthetic parity landed
   (`hy_v3.rs` config/tensor parser, `Op::QkNormRope`, leading dense blocks,
   sigmoid MoE + `exp_probs_b` bias, fused `ffn_gate_up_exps` and split expert
@@ -677,21 +676,21 @@ target's KV/sparse cells.
 
 **Work (scoped in this order):**
 
-- First, match upstream trunk parity: load the Hy4-Flash GGUF's extra sparse
-  block's tensors as skipped/optional so a file with `nextn_predict_layers > 0`
-  loads and its trunk logits are identical to a header-only export. Refuse draft
-  use by name rather than silently ignoring it.
-- Decide with the owner whether to implement a real draft path, and from which
-  oracle:
+- Trunk NextN skip landed (`hy_v4_flash` loads trailing `nextn.*` tensors as
+  skipped so trunk logits match header-only exports bit-for-bit, and
+  `load_mtp_head` refuses `hy_v4_flash` draft execution by name —
+  `hy_v4_flash_nextn_tensors_are_skipped_by_trunk_and_draft_is_refused_by_name`).
+  Decide with the owner whether to implement a real `hy_v4_flash` draft path,
+  and from which oracle:
   1. **Hy4-Flash in-file NextN block**: build a single-block draft layer (sparse
      MLA + pooled indexer, no iHC) conditioned on the target's
      post-`output_norm` `h_nextn` and the next-token embedding
      (`eh_proj`/`enorm`/`hnorm`, `shared_head_norm`), with its own DSA KV cache;
-     reuse infr's parked single-head MTP driver (`crates/infr-llama/src/mtp/`)
-     and its verify/ accept path once unparked. Upstream has no oracle for the
-     MTP graph, so parity must be against the reference/training implementation
-     (or a synthetic spec test with a second full layer); do not report parity
-     against upstream's throwing graph.
+     reuse infr's single-head MTP driver (`crates/infr-llama/src/mtp/`) and its
+     verify/accept path. Upstream has no oracle for the MTP graph, so parity
+     must be against the reference/training implementation (or a synthetic spec
+     test with a second full layer); do not report parity against upstream's
+     throwing graph.
   2. **DFly2/DFly2.1**: the checkpoint's `model.dfly_layers.` are not exported
      by upstream's converter. Supporting them requires extending the converter
      (outside this repo), defining the draft graph and selector semantic from
@@ -699,18 +698,15 @@ target's KV/sparse cells.
      checkpoint to test. Until those exist, record the gap in the backlog rather
      than guessing.
   3. **Upstream DFlash2 drafter**: a separate `dflash`-arch model, with conv +
-     selector tensors and `dflash.*` keys, targeting `h_nextn` features. This is
-     a self-contained arch, independent of the Hy4-Flash text graph, and can
-     land once a DFlash2 draft GGUF and its target model are available for
-     parity.
-- Reuse check: infr's MTP is currently disabled (`mtp_enabled()` false);
-  unparking it or building a drafter-only path is a prerequisite decision, not
-  part of trunk support.
-- **Verification:** trunk logits equal with and without the NextN block (a
-  test); a draft-forward CPU parity test against the reference implementation if
-  one is available, otherwise a synthetic draft/verify acceptance test that
-  asserts the committed tokens equal the target-only greedy output; GPU seam
-  parity for the draft layer only if the driver is enabled.
+     selector tensors and `dflash.*` keys, targeting `h_nextn` features. The
+     `dflash` drafter arch and `DflashDrafter` adapter in `SpecChat` are now
+     landed (`docs/models/mtp.md`); testing against a released `hy_v4_flash`
+     DFlash2 GGUF remains once one is available for parity.
+- **Verification:** trunk logits equal with and without the NextN block (done);
+  a draft-forward CPU parity test against the reference implementation if one is
+  available, otherwise a synthetic draft/verify acceptance test that asserts the
+  committed tokens equal the target-only greedy output; GPU seam parity for the
+  draft layer if a `hy_v4_flash` draft graph is added.
 
 ### S8 — `hy_v4_flash` vision projector (SigLIP-style ViT + `hy_v4_flash`)
 

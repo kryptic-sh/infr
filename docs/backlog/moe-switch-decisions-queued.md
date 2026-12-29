@@ -33,10 +33,10 @@ are built (both parameters on by default, `docs/internals/int8-activations.md`,
   (`!(graph.mtp_verify && moe_decode_float(..))`), and above 8 rows there is no
   dequantizing `mrow`, so a verify batch of 9 to 16 rows falls to the GEMM tier
   (the int8 `mmq` tile on a device without cooperative matrices) while one-row
-  decode runs the float GEMVs: the decode/verify mismatch `mrow_int8_dtype_ok`'s
-  doc warns flips greedy tokens. Dormant while MTP is parked; resolve before MTP
-  is un-parked for MoE models (a float GEMM or float multi-row tier for verify
-  on such graphs, or a cap on the verify height).
+  decode runs the float GEMVs (`mrow_int8_dtype_ok`'s doc). Vulkan MoE verify
+  now falls back to the float multi-row tier so greedy identity holds with MTP
+  enabled (`docs/models/mtp.md`); remaining 9–16 row MoE verify parity on
+  non-coopmat devices should still be tested on a real MoE MTP GGUF.
 - **No gated tolerance row exercises either default.** The real MoE models have
   no table row, and the synthetic MoE (`synthetic_moe`) has f32 experts and
   takes no batched prefill, so neither the outlier quantizer (Q4_K/Q6_K resident

@@ -116,8 +116,11 @@ The chat template is read from each GGUF's own `tokenizer.chat_template`.
 
 Fine-tunes on these backbones run unchanged: **Ornith-1.0** on `qwen35` (9B) and
 `qwen35moe` (35B), Prism ML's **Ternary-Bonsai 2** (`qwen35`) and the
-1-bit/ternary Bonsai lines ([`bonsai.md`](bonsai.md)). MTP-head models run the
-ordinary decode path; MTP speculative decoding is parked ([`mtp.md`](mtp.md)).
+1-bit/ternary Bonsai lines ([`bonsai.md`](bonsai.md)). Speculative decoding
+(`SpecChat`) supports standard draft models (`--draft`), specialized drafters
+(`eagle3`, `dflash`, `gemma4-assistant`), prompt-lookup n-gram (`--spec-ngram`),
+and self-speculative MTP (`INFR_MTP=1`) across CPU, Vulkan, and Metal
+([`mtp.md`](mtp.md)).
 
 ## Per-family documentation
 
@@ -139,7 +142,8 @@ ordinary decode path; MTP speculative decoding is parked ([`mtp.md`](mtp.md)).
   block text-diffusion MoE.
 - [gpt-oss.md](gpt-oss.md): OpenAI `gpt-oss` (20B / 120B), SWA with sinks, and
   harmony replies.
-- [mtp.md](mtp.md): multi-token prediction speculative decoding for `qwen35`
-  (parked).
+- [mtp.md](mtp.md): multi-token prediction (`qwen35`) and unified speculative
+  decoding (`SpecChat` for `--draft`, `eagle3`/`dflash`/`gemma4-assistant`, and
+  `--spec-ngram`).
 - [qwen35.md](qwen35.md): Qwen3.5 / Qwen3.6 / Qwen3.8-27B (`qwen35`,
   `qwen35moe`) gated-DeltaNet hybrid.

@@ -58,11 +58,11 @@ pub fn mtp_enabled() -> bool {
 
 /// The SINGLE MTP opt-in decision the chat backends share (`chat::vulkan`/`chat::metal`/`chat::cpu`
 /// `ChatModel`s, each through an `MtpGate`). Returns `true` only when the user asked
-/// (`INFR_MTP=1`), MTP is not parked ([`mtp_enabled`]), AND the GGUF actually ships an MTP head
-/// (`cfg.n_layer_nextn > 0`). When `INFR_MTP=1` but MTP is parked it warns once and returns `false`
-/// (the head-bearing GGUF still runs — its `nextn` tensors are simply unused). Extracted because
-/// the Vulkan and Metal gates had drifted: one warned on the parked path, the other silently
-/// ignored the env var.
+/// (`INFR_MTP=1`), [`mtp_enabled`] is `true`, AND the GGUF actually ships an MTP head
+/// (`cfg.n_layer_nextn > 0`). If [`mtp_enabled`] were `false` it would warn once and return
+/// `false` (the head-bearing GGUF still runs — its `nextn` tensors are simply unused). Extracted
+/// because the Vulkan and Metal gates had drifted: one warned on the disabled path, the other
+/// silently ignored the env var.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn should_use_mtp(cfg: &crate::Config, ec: &crate::EngineConfig) -> bool {
     if !ec.spec.mtp {
@@ -84,9 +84,9 @@ pub fn should_use_mtp(cfg: &crate::Config, ec: &crate::EngineConfig) -> bool {
 /// `infr compare`'s MTP DECODE section and the `--sweep` `mtp` column (issue #33 —
 /// perf-bottleneck visibility) use this to decide whether a model needs the extra measurement at
 /// all, cheaper than `Config::from_gguf` (which validates every other field too) for a check this
-/// narrow. Callers must ALSO check [`mtp_enabled`] — while MTP is parked this stays truthful about
-/// the FILE (the head really is there), it just must not be acted on. `false` for a file infr does
-/// not read.
+/// narrow. Callers must ALSO check [`mtp_enabled`] — this reports whether the FILE carries an
+/// MTP head (`nextn_predict_layers > 0`), leaving the enablement check to [`mtp_enabled`].
+/// `false` for a file infr does not read.
 ///
 /// # Errors
 /// When the file cannot be read or is damaged.

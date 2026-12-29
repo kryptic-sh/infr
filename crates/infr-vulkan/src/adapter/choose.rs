@@ -1008,9 +1008,8 @@ pub(super) fn moe_decode_float(be_: &VulkanBackend, graph: &Graph) -> bool {
 /// int8 and the other float is the bug class that broke Q5_K token identity. Ordinary prefill is
 /// not gated by it at all (it reads `mmv_mrow.prefill_int8`, whose default,
 /// [`mrow_int8_prefill_dtypes`], is a superset of this one's default: prefill has no bit-identity
-/// partner to protect). The MTP-verify half is dormant while the speculative path is parked
-/// (`infr_llama::mtp::mtp_enabled`); the invariant and its unit guard stay green so re-enabling MTP
-/// is a policy question.
+/// partner to protect). The MTP-verify half applies whenever MTP runs
+/// (`infr_llama::mtp::mtp_enabled`); the invariant and its unit guard hold across both.
 ///
 /// `INFR_TUNE=mmv_mw.decode_int8=true` puts every format with an int8 decode arm (all 13) on the
 /// tier on any device, for A/B measurement of the decode and MTP-verify tier only (ordinary prefill

@@ -10,12 +10,10 @@
   (`synthetic_session_prefix_cache_is_partitioned_by_tenant`); the macOS-only
   call site in `generate_metal_session_constrained` was edited but not compiled
   on this Linux machine. CI's macOS job is the first check.
-- **Diffusion-gemma and Metal speculative decoding keep one cache** for every
-  key and clear it when the key changes (`CacheOwner`), so keys that take turns
-  reuse nothing, their own earlier turns included. A cache per key would keep
-  each key's (for Metal speculative, by passing the tenant through
-  `SeamModel::generate_metal_spec` to its slot picks). The call in
-  `SpecMetalChat::generate` is macOS-only and is not run by a test.
+- **Diffusion-gemma keeps one cache** for every key and clears it when the key
+  changes (`CacheOwner`), so keys that take turns reuse nothing, their own
+  earlier turns included. (`SpecChat` now threads `RequestCtx::tenant()` to its
+  target and draft `SlotPool::pick` calls across CPU, Vulkan, and Metal.)
 - **Decision for the owner: a dedicated CLI flag?** The decision asked for one,
   but no `serve.*` knob has a flag (`api_key` had none, nor do `allowed_hosts`
   or `request_timeout_secs`), so adding one makes this setting the odd one out.

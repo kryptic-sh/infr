@@ -4,21 +4,20 @@
 
 **Tag:** vulkan · mtp · correctness
 
-MTP is parked (`infr_llama::mtp::mtp_enabled` returns false, as it did at
-v0.7.0), so no shipped CLI or server build reaches this. Related entries: plan
-39 S17 (MTP on Metal), and the bullet on MTP verify on a MoE model with
-`mmv_mw.moe_float` in
-[`moe-switch-decisions-queued`](moe-switch-decisions-queued.md), the same
-decode/verify bit-identity class on the Linear side. When MTP is revisited, a
-verify batch (`Graph::mtp_verify`) has to score its rows as the decode step
-does. Keeping a batch below `SPLIT_K_END_ROWS` rows off flash, nc_fa and the
-rows-batched tier (`flash_prefill_admits`, `nc_fa_admits`, `batched_attn_ok`) is
-done, see `docs/models/mtp.md`, "How infr runs it". What is left:
+MTP is now enabled (`infr_llama::mtp::mtp_enabled()` returns `true`), with
+greedy identity preserved by tight-margin `m = 1` re-verification
+(`run_m1_reverify`, `docs/models/mtp.md`). Related entries: plan 39 S17 (MTP on
+Metal), and the bullet on MTP verify on a MoE model with `mmv_mw.moe_float` in
+[`moe-switch-decisions-queued`](moe-switch-decisions-queued.md). Keeping a
+verify batch below `SPLIT_K_END_ROWS` rows off flash, nc_fa and the rows-batched
+tier (`flash_prefill_admits`, `nc_fa_admits`, `batched_attn_ok`) is done, see
+`docs/models/mtp.md`, "How infr runs it". What is left for strict bit-identity
+without `m = 1` re-verify:
 
-- **Gap, no end-to-end test:** `mtp_spec_matches_target_only_greedy`
+- **Gap, no deep end-to-end test:** `mtp_spec_matches_target_only_greedy`
   (`crates/infr-llama/tests/cpu_backend/mtp.rs`) never reaches 8192 keys, so it
-  exercises none of those guards, and it already fails at shallow depth on int8
-  decode noise (its own doc). Nothing runs MTP against plain greedy at depth.
+  exercises none of those guards. Nothing runs MTP against plain greedy at
+  depth.
 - **Not fixed, can still break bit-identity** (reviewer's findings, not
   confirmed on a device): with a Q8 KV cache, decode reads Q8 natively while a
   verify batch dequantizes it to f16 first; and the chunk shape differs, since

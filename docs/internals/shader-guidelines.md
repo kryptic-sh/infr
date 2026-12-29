@@ -147,6 +147,12 @@ Known issue:
 - Update `crates/infr-vulkan/src/precision_table.rs` and
   `crates/infr-vulkan/src/precision_tokens/*.snap` whenever adding or changing a
   kernel build so precision-tag verification stays in sync.
+- `crates/infr-vulkan/tests/shader_builtin_lint.rs` validates every compiled
+  `.spv` module in `BUILT_STEMS` (`every_compiled_spv_passes_spirv_val` via
+  `spirv-val --target-env vulkan1.3` when `spirv-val` is on `PATH` or under
+  `$VULKAN_SDK/{Bin,bin}`, skipping via `infr_testkit::note_skip` when absent),
+  paired with `spirv_val_rejects_malformed_spirv` as a self-test on an all-zero
+  module.
 
 ## 9. Gaps found on one backend, to look for on the others
 

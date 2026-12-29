@@ -349,7 +349,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Mistral Large 4: real-file metadata, tokenizer and oracle checks](mistral-large4-real-file-check.md)
 - [Mistral Small 4: real-file metadata, tokenizer and oracle checks](mistral4-real-file-check.md)
 - [Formats beyond GGUF: safetensors, FP8, MLX, EXL3 and more](model-formats-left.md)
-- [What it takes to turn MTP back on](mtp-unpark.md)
 - [Multimodal and audio backbones: real-file sweeps, vision splicing and vocoders](multimodal-audio-real-file-sweeps.md)
 - [Rope factors, rope bases and norm epsilons load unchecked](rope-factor-unchecked.md)
 - [What is left of applying every rope scaling our architectures' models declare](rope-scaling-left.md)

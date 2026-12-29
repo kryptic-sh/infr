@@ -334,15 +334,19 @@ predecessor; fixed-KPL unrolled is 1.6× faster (qwen35 prefill 0.73× → 0.80�
 the residual is the Linear band). State updates the bound buffer in place;
 `conv1d_silu_f32` runs one thread per channel with the ring state in registers.
 
-## Speculative decoding (`INFR_SPEC_DRAFT=<gguf>`)
+## Speculative decoding (`--draft` / `--spec-ngram`)
 
-Engine-level draft-verify on the seam, `run` and `serve` through one selection
-funnel (`metal_chat_model`): the draft session proposes up to `INFR_SPEC_K`
-(default 6, adapted per round by an acceptance EMA) greedy tokens; ONE batched
-target forward verifies all of them (`logits_rows` LM head over the candidate
+Engine-level draft-verify on the seam runs through the backend-generic
+`SpecChat` (`crates/infr-llama/src/chat/spec.rs`; `SpecMetalChat` is retained as
+a thin macOS compatibility wrapper over `SpecChat`): standard draft models
+(`--draft`, `--spec-k` default 6, adaptive EMA), specialized drafters (`eagle3`,
+`dflash`, `gemma4-assistant` via `DrafterCore::open_metal`), and draft-free
+prompt-lookup n-gram (`--spec-ngram`) all share one target-verify loop for both
+greedy (`temp == 0`) and stochastic (`temp > 0`) decoding. ONE batched target
+forward verifies all drafted tokens (`logits_rows` LM head over the candidate
 rows; the m=2..8 rows ride the multi-row GEMV); rollback is the session
-prefix-diff (free). Greedy-only — the committed stream is the target's greedy
-stream over the verify forward, pinned end-to-end by
+prefix-diff (plus recurrent `snapshot_delta` / `restore_delta` where needed).
+Greedy output is pinned end-to-end by
 `metal_spec_decode_matches_target_only_greedy`. Pays for ≥8B-class targets: 8B +
 0.6B draft = +12-16% on code-shaped output, prose break-even. The verify-cost
 residual (~5-7 ms/row) is NOT simdgroup drift — a lockstep variant
@@ -358,10 +362,10 @@ contexts).
 
 ## MTP (multi-token prediction, `INFR_MTP=1`)
 
-> **Parked.** MTP is disabled on every backend (`mtp_enabled()` returns `false`,
-> `INFR_MTP=1` is ignored); see
-> [`models/mtp.md`](../models/mtp.md#mtp-is-parked-2026-07-31). This section
-> records what the Metal path measured before that.
+MTP self-speculative decode is **enabled** (`mtp_enabled()` returns `true`; see
+[`models/mtp.md`](../models/mtp.md)). Note that the July 2026 Metal measurement
+below predates DeltaNet state checkpointing (`spec.mtp_ckpt`),
+`spec.mtp_reprime`, `RequestCtx` propagation, and `MtpHeadCache`.
 
 A qwen35 GGUF that ships a trained MTP head (`nextn.*` at `blk.{n_layer}`,
 `Config::n_layer_nextn`) can draft with the head instead of a separate draft
@@ -401,7 +405,9 @@ them is cacheable:
 
 - **front end**, MSL → AIR: `newLibraryWithSource:` over the ~340 KB
   `msl_source()` assembles (the `.metal` files plus the IQ2/IQ3 grids emitted
-  from `infr_core::iquant_grids`). Runs on **every launch** and there is no way
+  from `infr_core::iquant_grids`), compiled with `infr_metal::compile_options()`
+  (`set_fast_math_enabled(false)` for CPU numeric parity and explicit
+  `MTLLanguageVersion::V3_1`). Runs on **every launch** and there is no way
   around it at runtime — `MTLLibrary` cannot serialize the AIR back out, and the
   only supported way to persist a `.metallib` is `xcrun metal` ahead of time,
   which would make Xcode CLT a runtime dependency. If this turns out to dominate
@@ -482,16 +488,25 @@ unsplit/split8/split32/flash/flash2/vec, sliding windows at both tile and block
 granularity, partial query tiles, the retained hd=72/96 routes, and the hd=256
 rows==1 short-kv `attnsplit` + hd=256 partial-rope (`freq_base` 1e7) cases the
 MTP head decode exercises (which nothing taped ever reaches).
-`tests/kernel_names.rs` — the missing-kernel tripwire: every kernel name in the
-executor (`exec.rs` and `exec/`) must be a kernel of the MSL library, and every
-kernel of the library must be named by the executor (the cap-check fallback
-otherwise turns a vanished kernel into silent perf loss — it happened once, 3×
-decode loss with zero errors). It reads the sources as text, so it runs on every
-OS; on macOS it also compiles the library and checks that it holds the kernels
-read from the text. `tests/dispatch_overhead.rs`, `tests/gemv_bw.rs` (and
-`tests/deltanet_bw.rs`, `tests/moe_bw.rs`) — evidence probes (ignored), kept so
-the floors above stay reproducible; the default macOS CI job does not run them,
-and `.github/workflows/metal.yml`'s `probes` input does. `tests/device_facts.rs`
+`tests/kernel_names.rs` — the missing-kernel tripwire: every kernel name across
+every non-test source file under `src/` (`exec_source::all_src_files()` plus
+`src/exec/exec_tests.rs`) must be a kernel of the MSL library, and every kernel
+of the library must be named by the crate (the cap-check fallback otherwise
+turns a vanished kernel into silent perf loss — it happened once, 3× decode loss
+with zero errors). It reads the sources as text, so it runs on every OS; on
+macOS it also compiles the library with `infr_metal::compile_options()`
+(fast-math disabled, MSL 3.1) and checks that it holds the kernels read from the
+text. `tests/msl_shader_lint.rs` — static Metal Shading Language (MSL) source
+lints running on every OS (including Linux) over `shaders/*.metal`: bans
+`fast::` math intrinsics (`no_shader_uses_fast_math_intrinsics`), raw `tanh(`
+calls outside `safe_tanh` in `common.metal`
+(`no_shader_calls_tanh_outside_safe_tanh`), and `#pragma clang fp` /
+`_Pragma("clang fp ...")` fast-math overrides
+(`no_shader_uses_pragma_clang_fp`), with scanner self-tests.
+`tests/dispatch_overhead.rs`, `tests/gemv_bw.rs` (and `tests/deltanet_bw.rs`,
+`tests/moe_bw.rs`) — evidence probes (ignored), kept so the floors above stay
+reproducible; the default macOS CI job does not run them, and
+`.github/workflows/metal.yml`'s `probes` input does. `tests/device_facts.rs`
 prints the device's families, memory figures and every cap-checked pipeline's
 `maxTotalThreadsPerThreadgroup` against what the executor needs (`kernel_cap:`
 lines): the answer to which kernels the CI runner takes.

@@ -132,5 +132,7 @@ measured it. Left:
   expert budget was not run. gemma-4-31B's documented context
   ([`memory-fit-estimates-left`](memory-fit-estimates-left.md)) was measured
   with the 64 rows and not re-measured.
-- The MTP head's own K and V cache stays outside the fit
-  ([`mtp-unpark`](mtp-unpark.md)).
+- Dense `qwen35` MTP head KV and `build_embed_chain_buf` are now included in
+  `kv_slot_allocs` (`mtp_head_allocs` in
+  `crates/infr-llama/src/seam/kv_size.rs`), while the trunk snapshot copy
+  over-count noted in [`models/mtp.md`](../models/mtp.md) remains.

@@ -6,13 +6,14 @@
 `docs/models/bonsai.md`.
 
 1. **MTP draft head** (`nextn.draft_head`, and the `dspark` / `dflash`
-   drafters). infr refuses the MTP head of a folded model (`load_mtp_head`), and
-   its own MTP is parked (`docs/models/mtp.md`). Options: (a) decline until MTP
-   is unparked; (b) wire the folded head into the parked path, which nobody can
-   run meanwhile; (c) port the fork's drafters, size not scoped. Trade-off:
-   llama.cpp reports MTP at about 1.5 to 2 times generation speed, against work
-   on a parked feature while accuracy and performance come first. Recommendation
-   (not an answer): (a).
+   drafters). infr refuses the MTP head of a folded `prism.hadamard` model
+   (`load_mtp_head`); `dflash` is now wired in `SpecChat`
+   (`docs/models/mtp.md`), while `nextn.draft_head` / `dspark` remain unbuilt.
+   Options: (a) decline folded-head MTP; (b) wire the folded head into
+   `mtp::load_mtp_head`; (c) port the fork's `dspark` drafter, size not scoped.
+   Trade-off: llama.cpp reports MTP at about 1.5 to 2 times generation speed,
+   against work on a single model family while accuracy and performance come
+   first. Recommendation (not an answer): (a).
 2. **K-cache mean-centering** (`--kv-mean-center FNAME`, `q4_0` K only). It
    reads a per-model bias file from a separate calibration tool, and refuses a
    file whose recorded rotation (`kv_mean_center.k_rot`) differs from the run's.

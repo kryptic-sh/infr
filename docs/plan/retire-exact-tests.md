@@ -545,11 +545,12 @@ would break C, and no such failure is on record in the docs read.
 - **The same, through the graph** (1) `tests/seam_op_parity/eb_sample.rs`:
   `eb_sample_parity`: the same margin check.
 - **Speculative decode equals plain greedy** (1) `tests/cpu_backend/mtp.rs`:
-  `mtp_spec_matches_target_only_greedy`: whether equal bits between the verify
-  and the decode rows stay a promise. MTP is parked and the test already fails
-  at shallow depth on int8 noise (`docs/backlog/mtp-verify-bit-identity.md`).
-  The answer also governs the verify halves of B3 and
-  `mmv_row1_matches_mrow_row0_exact`.
+  `mtp_spec_matches_target_only_greedy`: MTP is re-enabled
+  (`mtp_enabled() == true`), and tight-margin `m = 1` re-verification
+  (`run_m1_reverify`) keeps the speculative stream token-identical to plain
+  greedy decode (`docs/models/mtp.md`). The verify halves of B3 and
+  `mmv_row1_matches_mrow_row0_exact` remain governed by the same decode/verify
+  parity decision.
 - **A benchmark that asserts variant bits** (1) `tests/decode_gemv_bw.rs`:
   `decode_gemv_bw`: move the variants to a case or drop the assertion; a
   benchmark is not a gate.

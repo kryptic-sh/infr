@@ -686,8 +686,7 @@ fn a_stop_starts_no_diffusion_run() {
     assert!(err.is::<Stopped>(), "{err:#}");
 }
 
-/// The MTP arm is parked (`mtp_enabled`), so no command reaches it: its guards are held here,
-/// on its functions. Unix only: the stubs are scripts.
+/// Verify `Stop` guards on the MTP runner functions directly. Unix only: the stubs are scripts.
 #[cfg(unix)]
 #[test]
 fn a_stop_starts_no_further_mtp_process_and_keeps_no_cut_one() {

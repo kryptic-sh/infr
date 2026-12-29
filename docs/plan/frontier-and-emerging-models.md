@@ -68,9 +68,9 @@ architectures:
   `Op::TopkMask`) from `deepseek32` / `glm-dsa`; S8b and S9 reuse them.
 - **KDA (Kimi Delta Attention)** comes from `kimi-linear` (`Op::Kda`); S8 and S9
   build on it rather than introducing a second linear-attention path.
-- **MTP/NextN tensors** appear in several builders (S4–S9). They load and are
-  ignored at inference while MTP is parked ([`mtp.md`](../models/mtp.md)); only
-  the standard trunk is verified.
+- **MTP/NextN tensors** appear in several builders (S4–S9). They load as skipped
+  at inference while self-speculative MTP drives `qwen35` only
+  ([`mtp.md`](../models/mtp.md)); only the standard trunk is verified.
 
 ## Ordered slices
 

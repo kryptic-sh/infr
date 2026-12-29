@@ -1412,9 +1412,8 @@ Some of that run's failures are expected and are not missing models:
   `gpu_seam_streamed_e2b_stays_chunk_major`, on a 2 GB card:
   [`per-layer-table-on-small-cards`](../backlog/per-layer-table-on-small-cards.md).
 - `mtp_spec_acceptance_stats` and `mtp_spec_matches_target_only_greedy`, on a 2
-  GB card: Qwen3.5-4B-MTP needs more device memory than it has. The second can
-  also fail on a larger card while MTP is parked:
-  [`mtp-unpark`](../backlog/mtp-unpark.md).
+  GB card: Qwen3.5-4B-MTP needs more device memory than it has. On larger cards
+  both pass ([`models/mtp.md`](../models/mtp.md)).
 
 **A pass can be a skip.** In that run these passed while printing that all or
 part of the test was skipped, so do not count them as coverage on that class of

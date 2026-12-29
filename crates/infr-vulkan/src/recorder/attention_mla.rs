@@ -672,8 +672,8 @@ impl<'a> Recorder<'a> {
                 crate::work::Split::Flat,
             );
         }
-        self.math(om::ATTN_F32);
         if let Some(sk) = sinks {
+            self.math(om::ATTN_F32);
             self.dispatch(
                 k,
                 &[
@@ -688,6 +688,7 @@ impl<'a> Recorder<'a> {
                 groups as u32,
             );
         } else {
+            self.math(om::ATTN_F32);
             self.dispatch(
                 k,
                 &[

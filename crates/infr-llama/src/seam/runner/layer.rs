@@ -1119,7 +1119,11 @@ pub(super) fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMa
         };
         AttnMask::Canvas { lo }
     } else if c.non_causal && swa {
-        AttnMask::BidirectionalSwa(c.swa_window)
+        if c.dflash {
+            AttnMask::BidirectionalLeftWindow(c.swa_window)
+        } else {
+            AttnMask::BidirectionalSwa(c.swa_window)
+        }
     } else if c.non_causal {
         if c.jina_bert_v2 {
             AttnMask::BidirectionalAlibi {
@@ -1152,7 +1156,7 @@ pub(super) fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMa
     // llama4's and mistral3's factors apply on every layer that ropes (a NoPE layer emits no rope
     // at all). `rope_freqs` is `None` for every other arch (see `session_stable`).
     // gemma3's `linear` divisor is the same kind of per-layer input: global layers only.
-    let layer_ff = if ((gemma4 || c.lfm3 || c.step35) && swa)
+    let layer_ff = if ((gemma4 || c.gemma4_assistant || c.lfm3 || c.step35) && swa)
         || (c.linear_rope_divisors().is_some() && !c.layer_linear_rope(l))
     {
         None
@@ -1576,13 +1580,18 @@ pub(super) fn emit_mixer(
         let scratch = m2.expect("Mamba2 layer declares Mamba2Scratch");
         emit_mamba2(g, cx, &scratch, mw, cx.k_cache[cx.l], cx.v_cache[cx.l], sub);
     } else if let MixerW::AttnMamba2(aw, mw) = &lw.mixer {
+        let layer_v_ones = if cx.c.dflash && aw.wv.is_some() {
+            None
+        } else {
+            v_ones
+        };
         let scratch = AttnScratch {
             qkvbuf,
             k,
             v,
             qg,
             k16,
-            v_ones,
+            v_ones: layer_v_ones,
             q_positions,
             fuse_qkv: fuse_qkv || has_disk_wqkv[cx.l],
         };
@@ -1620,13 +1629,18 @@ pub(super) fn emit_mixer(
         let MixerW::Attn(aw) = &lw.mixer else {
             unreachable!("every other mixer is handled above")
         };
+        let layer_v_ones = if cx.c.dflash && aw.wv.is_some() {
+            None
+        } else {
+            v_ones
+        };
         let scratch = AttnScratch {
             qkvbuf,
             k,
             v,
             qg,
             k16,
-            v_ones,
+            v_ones: layer_v_ones,
             q_positions,
             fuse_qkv: fuse_qkv || has_disk_wqkv[cx.l],
         };

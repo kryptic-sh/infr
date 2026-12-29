@@ -83,6 +83,11 @@ pub(super) struct BuildCx<'a> {
     pub(super) has_k_norm_b: &'a [bool],
     pub(super) has_layer0_attn_norm: bool,
     pub(super) has_attn_norm_2: &'a [bool],
+    pub(super) has_attn_post_norm: &'a [bool],
+    pub(super) has_ffn_post_norm: &'a [bool],
+    pub(super) has_tok_embd: bool,
+    pub(super) has_lm_head: bool,
+    pub(super) has_tok_norm: bool,
     pub(super) has_ffn_gate: &'a [bool],
     pub(super) has_fused_ffn_up: &'a [bool],
     pub(super) has_sinks: &'a [bool],
@@ -170,6 +175,11 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         has_k_norm_b,
         has_layer0_attn_norm,
         has_attn_norm_2,
+        has_attn_post_norm,
+        has_ffn_post_norm,
+        has_tok_embd,
+        has_lm_head,
+        has_tok_norm,
         has_ffn_gate,
         has_fused_ffn_up,
         has_sinks,
@@ -300,6 +310,11 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         has_k_norm_b,
         has_layer0_attn_norm,
         has_attn_norm_2,
+        has_attn_post_norm,
+        has_ffn_post_norm,
+        has_tok_embd,
+        has_lm_head,
+        has_tok_norm,
         has_ffn_gate,
         has_fused_ffn_up,
         has_sinks,
@@ -334,6 +349,10 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         tok_norm,
         tok_norm_b,
         tok_type_b,
+        fc: _,
+        enc_output_norm: _,
+        nextn_proj_pre: _,
+        nextn_proj_post: _,
         hc_head,
         q4_hc_head,
         w_embd,
@@ -364,7 +383,8 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
     // No logits Output is declared and the whole LM-head tail (output_norm RmsNorm over the
     // chunk, last-row Copy, vocab-wide Linear, Softcap, sampling ops) is skipped — the
     // graph's effect is purely its KV writes.
-    let logits = (logits_rows > 0).then(|| g.output(f32d(c.vocab * logits_rows)));
+    let out_vocab = c.effective_output_vocab();
+    let logits = (logits_rows > 0).then(|| g.output(f32d(out_vocab * logits_rows)));
 
     let s = declare_scratch(&mut g, bx, batch, start_pos, hc_carry, exl3_signs);
     let hn = s.hn;

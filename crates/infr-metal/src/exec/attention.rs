@@ -144,6 +144,7 @@ impl MetalBackend {
             infr_core::graph::AttnMask::SlidingWindow(w) => w as u32,
             infr_core::graph::AttnMask::Canvas { .. } => 0,
             infr_core::graph::AttnMask::BidirectionalSwa(_)
+            | infr_core::graph::AttnMask::BidirectionalLeftWindow(_)
             | infr_core::graph::AttnMask::BidirectionalAlibi { .. } => {
                 return Err(Error::Unsupported(format!(
                     "metal attention: mask {mask:?} is not yet implemented"

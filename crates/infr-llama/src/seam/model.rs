@@ -17,6 +17,7 @@ mod cpu;
 mod cpu_session;
 mod ctx_fit;
 mod diffusion_gemma;
+mod drafter;
 mod forced;
 #[cfg(target_os = "macos")]
 mod metal;
@@ -29,6 +30,10 @@ pub(crate) use cpu_session::CpuSession;
 #[cfg(test)]
 use ctx_fit::{PreloadHeld, PreloadRetake, explicit_ctx_rung};
 pub use diffusion_gemma::DiffusionGemmaSession;
+pub use drafter::{
+    DflashCpuSession, DflashDraftOutput, Eagle3CpuSession, Eagle3StepOutput,
+    Gemma4AssistantCpuSession, Gemma4AssistantStepOutput,
+};
 #[cfg(target_os = "macos")]
 pub use metal::DenseMetalSession;
 #[cfg(test)]

@@ -297,6 +297,24 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
         // `llama_model_deepseek2::graph`: build_attn(wo_s) and output_s only — the MLA projections
         // and both FFN shapes take no scale. `mistral4` reuses that graph unchanged.
         arch::DEEPSEEK2 | arch::MISTRAL4 => add(&["attn_output", "output"]),
+        arch::EAGLE3 => {
+            add(&["fc", "attn_q", "attn_k", "attn_v", "attn_output", "output"]);
+            add(&FFN_SCALES);
+        }
+        arch::DFLASH => {
+            add(&["fc", "attn_q", "attn_k", "attn_v", "attn_output", "output"]);
+            add(&FFN_SCALES);
+        }
+        arch::GEMMA4_ASSISTANT => {
+            add(&[
+                "nextn.pre_projection",
+                "nextn.post_projection",
+                "attn_q",
+                "attn_output",
+                "output",
+            ]);
+            add(&FFN_SCALES);
+        }
         // `llama_model_deepseek32::graph` / `llama_model_glm_dsa::graph`: build_attn(wo_s), the
         // dense build_ffn, build_moe_ffn(*_exps_s), the shared expert's build_ffn(*_shexp_s),
         // output_s.
@@ -891,8 +909,9 @@ pub(super) fn refuse_unapplied_rope(
         );
     }
     let swa_key = mk("rope.dimension_count_swa");
-    if let Some(v) = meta_u64(g, &swa_key)?.filter(|&v| !gemma4 && !step35 && v != rope_dim as u64)
-    {
+    if let Some(v) = meta_u64(g, &swa_key)?.filter(|&v| {
+        !gemma4 && arch != crate::arch::GEMMA4_ASSISTANT && !step35 && v != rope_dim as u64
+    }) {
         bail!(
             "{swa_key} = {v} differs from the rope dimension {rope_dim}: llama.cpp ropes the \
              sliding-window layers over it, and infr reads it only for gemma4 and step35 \
@@ -904,6 +923,7 @@ pub(super) fn refuse_unapplied_rope(
         crate::arch::GEMMA3
             | crate::arch::GEMMA3N
             | crate::arch::GEMMA4
+            | crate::arch::GEMMA4_ASSISTANT
             | crate::arch::GEMMA_EMBEDDING
             | crate::arch::GEMMA_EMBEDDING2
             | crate::arch::LFM3

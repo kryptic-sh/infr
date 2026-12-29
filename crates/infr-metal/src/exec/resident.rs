@@ -191,6 +191,12 @@ pub(super) fn bytes_to_f32(bytes: &[u8], dtype: DType) -> Result<Vec<f32>> {
             .iter()
             .map(|&c| u32::from_le_bytes(c) as f32)
             .collect(),
+        DType::I64 => bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|&c| i64::from_le_bytes(c) as f32)
+            .collect(),
         // F32 / F16 / Bf16 / quants: the shared host dequant.
         other => dequant_block(other, bytes)?,
     })

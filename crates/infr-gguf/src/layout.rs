@@ -32,18 +32,19 @@ pub const GGML_TYPES: &[(u32, DType)] = &[
     // lookup TABLES that a kernel indexes with — DeepSeek V4's `blk.N.ffn_gate_tid2eid.weight`
     // hash-routing table (token id → expert ids) is the first one infr meets.
     (26, DType::I32),
-    (29, DType::Iq1M),    // GGML_TYPE_IQ1_M: 256 elems, 56 bytes/block
-    (30, DType::Bf16),    // GGML_TYPE_BF16
-    (34, DType::Tq1_0),   // GGML_TYPE_TQ1_0: 256 elems, 54 bytes/block
-    (35, DType::Tq2_0),   // GGML_TYPE_TQ2_0: 256 elems, 66 bytes/block
-    (39, DType::Mxfp4),   // GGML_TYPE_MXFP4: 32 elems, 17 bytes/block
-    (40, DType::Nvfp4),   // GGML_TYPE_NVFP4: 64 elems, 36 bytes/block
-    (41, DType::Q1_0),    // GGML_TYPE_Q1_0: 128 elems, 18 bytes/block (1-bit signs)
-    (42, DType::Q2_0),    // GGML_TYPE_Q2_0: 64 elems, 18 bytes/block (Bonsai ternary)
-    (142, DType::Pq2_0),  // Prism ML GGML_TYPE_PQ2_0: 128 elems, 34 bytes/block
+    (27, DType::I64), // GGML_TYPE_I64 (e.g. eagle3 / dflash `d2t` draft-to-target vocab table)
+    (29, DType::Iq1M), // GGML_TYPE_IQ1_M: 256 elems, 56 bytes/block
+    (30, DType::Bf16), // GGML_TYPE_BF16
+    (34, DType::Tq1_0), // GGML_TYPE_TQ1_0: 256 elems, 54 bytes/block
+    (35, DType::Tq2_0), // GGML_TYPE_TQ2_0: 256 elems, 66 bytes/block
+    (39, DType::Mxfp4), // GGML_TYPE_MXFP4: 32 elems, 17 bytes/block
+    (40, DType::Nvfp4), // GGML_TYPE_NVFP4: 64 elems, 36 bytes/block
+    (41, DType::Q1_0), // GGML_TYPE_Q1_0: 128 elems, 18 bytes/block (1-bit signs)
+    (42, DType::Q2_0), // GGML_TYPE_Q2_0: 64 elems, 18 bytes/block (Bonsai ternary)
+    (142, DType::Pq2_0), // Prism ML GGML_TYPE_PQ2_0: 128 elems, 34 bytes/block
     (143, DType::Ptq1_0), // Prism ML GGML_TYPE_PTQ1_0: 128 elems, 28 bytes/block
-    (144, DType::Pq1_0),  // Prism ML GGML_TYPE_PQ1_0: 64 elems, 10 bytes/block
-    (36, DType::I2S),     // GGML_TYPE_I2_S (microsoft/BitNet): ternary 2bpw + per-tensor f32 scale
+    (144, DType::Pq1_0), // Prism ML GGML_TYPE_PQ1_0: 64 elems, 10 bytes/block
+    (36, DType::I2S), // GGML_TYPE_I2_S (microsoft/BitNet): ternary 2bpw + per-tensor f32 scale
 ];
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

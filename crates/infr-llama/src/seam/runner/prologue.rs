@@ -72,7 +72,11 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
             dst: hidden,
             rows: batch as u32,
             ne: ne as u32,
-            scale: c.embed_scale(),
+            scale: if c.dflash && cx.tok_norm.is_some() {
+                1.0
+            } else {
+                c.embed_scale()
+            },
         });
     }
     // gemma4-E2B: the per-layer token rows from the resident table — same gather, same ids,
@@ -122,6 +126,28 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
             dim: ne as u32,
             eps: c.norm_eps,
         });
+    }
+
+    if c.dflash
+        && prologue
+        && let Some(tn) = cx.tok_norm
+    {
+        g.push(Op::RmsNorm {
+            x: hidden,
+            weight: tn,
+            dst: hidden,
+            rows: batch as u32,
+            dim: ne as u32,
+            eps: cx.eps,
+        });
+        if c.embedding_scale != 0.0 {
+            g.push(Op::Scale {
+                x: hidden,
+                dst: hidden,
+                s: c.embedding_scale,
+                n: (batch * ne) as u32,
+            });
+        }
     }
 
     let per_layer_inp = emit_per_layer_input(g, cx);

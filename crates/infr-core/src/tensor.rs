@@ -10,6 +10,7 @@ pub enum DType {
     Bf16,
     I32,
     U32,
+    I64,
     // legacy round quants
     Q4_0,
     Q4_1,
@@ -199,6 +200,7 @@ impl DType {
     pub fn dense_bytes(self, n: usize) -> Option<usize> {
         let sz = match self {
             Self::F32 | Self::I32 | Self::U32 => 4,
+            Self::I64 => 8,
             Self::F16 | Self::Bf16 => 2,
             _ => return None,
         };

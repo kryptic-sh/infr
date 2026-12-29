@@ -27,9 +27,19 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                 if c.gemma_embedding2 {
                     c.embed_out_dim()
                 } else {
-                    c.vocab
+                    c.effective_output_vocab()
                 },
             ]);
+        }
+        "fc.weight" if c.eagle3 => return Some(vec![3 * c.target_hidden_size, ne]),
+        "fc.weight" if c.dflash => return Some(vec![c.target_layers.len() * ne, ne]),
+        "enc.output_norm.weight" if c.eagle3 && c.norm_before_fc => {
+            return Some(vec![3 * c.target_hidden_size]);
+        }
+        "enc.output_norm.weight" if c.dflash => return Some(vec![ne]),
+        "d2t" if (c.eagle3 || c.dflash) && c.draft_vocab > 0 => return Some(vec![c.draft_vocab]),
+        "nextn.post_projection.weight" if c.gemma4_assistant => {
+            return Some(vec![ne, c.n_embd_out]);
         }
         "dense_2.weight" if c.gemma_embedding && c.dense_2_feat_out > 0 => {
             return Some(vec![ne, c.dense_2_feat_out]);
@@ -38,7 +48,9 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             return Some(vec![c.dense_3_feat_in, ne]);
         }
         "output_norm.weight" if !c.lfm2 && !c.is_bert_encoder() => return Some(vec![ne]),
-        "token_embd_norm.weight" if c.lfm2 || c.is_non_causal_encoder() => return Some(vec![ne]),
+        "token_embd_norm.weight" if c.lfm2 || c.is_non_causal_encoder() || c.dflash => {
+            return Some(vec![ne]);
+        }
         "token_embd_norm.bias" if c.is_bert_encoder() => return Some(vec![ne]),
         "token_types.weight" if c.is_bert_encoder() => return Some(vec![ne, c.n_token_types]),
         "output.bias" if c.dream => return Some(vec![c.vocab]),
@@ -144,6 +156,15 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             vec![ne]
         }
         "attn_norm_2.weight" | "attn_norm_2.bias" if c.jina_bert_v2 => vec![ne],
+        "attn_norm_2.weight" if c.eagle3 => vec![ne],
+        "nextn.pre_projection.weight" if l == 0 && c.gemma4_assistant => {
+            vec![2 * c.n_embd_out, ne]
+        }
+        "rope_freqs.weight"
+            if c.eagle3 || c.dflash || (c.gemma4_assistant && !c.is_swa_layer(l)) =>
+        {
+            vec![if c.eagle3 { c.rope_dim / 2 } else { hd / 2 }]
+        }
         "ffn_norm.weight"
             if !c.qwen4exp
                 && !c.nemotron_h
@@ -191,11 +212,16 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             vec![ple.conv_kernel, c.hc_mult * ne]
         }
         // qwen35 packs a per-head sigmoid output gate beside each query head (`attn_out_gate`).
-        "attn_q.weight" if attn => vec![ne, qrow * if c.attn_out_gate { 2 } else { 1 }],
+        "attn_q.weight" if attn => vec![
+            if c.eagle3 { 2 * ne } else { ne },
+            qrow * if c.attn_out_gate { 2 } else { 1 },
+        ],
         "attn_qkv.weight" if attn => vec![ne, qrow + 2 * kvrow],
         // Covers a KV-sharing layer's `attn_k`/`attn_v` too when the file ships them
         // (`gemma4.cpp` checks present shared-layer tensors against the same dimensions).
-        "attn_k.weight" | "attn_v.weight" if attn => vec![ne, kvrow],
+        "attn_k.weight" | "attn_v.weight" if attn => {
+            vec![if c.eagle3 { 2 * ne } else { ne }, kvrow]
+        }
         "attn_qkv.bias" if attn => vec![qrow + 2 * kvrow],
         "attn_q.bias" if attn => vec![qrow],
         "attn_k.bias" | "attn_v.bias" if attn => vec![kvrow],
@@ -228,7 +254,11 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         {
             vec![ne]
         }
-        "attn_sinks.weight" if (attn && (c.gpt_oss || c.mimo2)) || c.is_hy_v4_core() => vec![nh],
+        "attn_sinks.weight"
+            if (attn && (c.gpt_oss || c.mimo2 || c.dflash)) || c.is_hy_v4_core() =>
+        {
+            vec![nh]
+        }
         "attn_gate.weight" if c.is_hy_v4_core() || (mla && c.kimi_k3) => {
             vec![ne, nh * c.v_head_dim]
         }
@@ -471,8 +501,12 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "altup_router.weight" if c.gemma3n => vec![ne, c.hc_mult],
         "laurel_l.weight" if c.gemma3n => vec![ne, c.laurel_rank],
         "laurel_r.weight" if c.gemma3n => vec![c.laurel_rank, ne],
-        // gemma4 / DiffusionGemma per-layer scalar output multiplier(s).
-        "layer_output_scale.weight" if c.gemma4 || c.diffusion_gemma => vec![1],
+        // gemma4 / DiffusionGemma / DFlash / Gemma 4 Assistant per-layer scalar output multiplier(s).
+        "layer_output_scale.weight"
+            if c.gemma4 || c.diffusion_gemma || c.dflash || c.gemma4_assistant =>
+        {
+            vec![1]
+        }
         "enc_layer_output_scale.weight" if c.diffusion_gemma => vec![1],
         // DeepSeek MLA's query LoRA, joint KV down-projection, head-major absorbed K/V banks,
         // output projection, and (on V3.2 / GLM-DSA / Mistral Large 4) the lightning-indexer

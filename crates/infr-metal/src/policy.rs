@@ -247,6 +247,7 @@ pub fn static_walk_live_positions(
                     mask,
                     AttnMask::Canvas { .. }
                         | AttnMask::BidirectionalSwa(_)
+                        | AttnMask::BidirectionalLeftWindow(_)
                         | AttnMask::BidirectionalAlibi { .. }
                 ) {
                     return Err("a non-causal Attention mask is incompatible with decode replay");
@@ -576,7 +577,9 @@ pub fn check_supported_graph(g: &infr_core::graph::Graph) -> Result<(), String> 
             Op::Attention { mask, .. }
                 if matches!(
                     mask,
-                    AttnMask::BidirectionalSwa(_) | AttnMask::BidirectionalAlibi { .. }
+                    AttnMask::BidirectionalSwa(_)
+                        | AttnMask::BidirectionalLeftWindow(_)
+                        | AttnMask::BidirectionalAlibi { .. }
                 ) =>
             {
                 return Err(format!(

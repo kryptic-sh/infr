@@ -94,7 +94,9 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         AttnMask::Causal => (0u32, 0u32, 0u32),
         AttnMask::SlidingWindow(w) => (1u32, *w as u32, 0u32),
         AttnMask::Canvas { lo } => (2u32, 0u32, *lo as u32),
-        AttnMask::BidirectionalSwa(_) | AttnMask::BidirectionalAlibi { .. } => {
+        AttnMask::BidirectionalSwa(_)
+        | AttnMask::BidirectionalLeftWindow(_)
+        | AttnMask::BidirectionalAlibi { .. } => {
             return Err(be(format!(
                 "vulkan adapter: Op::Mla does not support mask {mask:?}"
             )));

@@ -509,6 +509,32 @@ pub const JINA_BERT_V2: &str = "jina-bert-v2";
 /// (`ffn_up` + optional bias -> `Op::Gelu` -> `ffn_down` + optional bias), and no LM head. Runs
 /// on CPU only. `llama.cpp: src/models/jina-bert-v3.cpp` + `src/models/bert.cpp`.
 pub const JINA_BERT_V3: &str = "jina-bert-v3";
+/// EAGLE-3 (`eagle3`): single-layer speculative drafter fusing 3 target-model hidden-state taps
+/// (`fc.weight` + optional `enc.output_norm.weight` when `norm_before_fc`) and concatenating
+/// RMS-normed token embeddings (`attn_norm`) with RMS-normed fused/recurrent state (`attn_norm_2`)
+/// into `[batch, 2 * n_embd]` Q/K/V attention inputs, with NORM RoPE, causal KV cache, SwiGLU FFN,
+/// pre-`output_norm` recurrent state `h_next`, optional `output.weight` / `token_embd.weight`
+/// (inheriting from target otherwise), and optional `d2t` draft-to-target vocab scatter. Runs on
+/// CPU only. `llama.cpp: src/models/eagle3.cpp`.
+pub const EAGLE3: &str = "eagle3";
+/// DFlash (`dflash`): block-diffusion speculative drafter (`VARIANT_DFLASH` + `BACKBONE_BASE`)
+/// with target-layer feature fusion (`fc.weight` + `enc.output_norm.weight`) injected into KV
+/// caches, bidirectional non-causal (or optional `LLAMA_SWA_TYPE_STANDARD` sliding-window)
+/// noise-block attention with pre-RoPE QK-norm + NEOX RoPE (`Op::QkNormRope`, plus optional
+/// `attn_sinks`, `attn_post_norm`, `ffn_post_norm`, `layer_output_scale`, `rope_freqs`,
+/// `token_embd_norm`, `embedding_scale`, `attention.scale`, `attention.value_scale`,
+/// `hidden_act`, shared KV without `attn_v`), optional `token_embd`/`output` sharing, and optional
+/// `d2t` draft-to-target vocab scatter. Sub-variants (`dflash2`, `dspark`, `lilicorr`, `dsv4`,
+/// `ml4`, `ctx_mix`) are refused. Runs on CPU only. `llama.cpp: src/models/dflash.cpp`.
+pub const DFLASH: &str = "dflash";
+/// Gemma 4 Assistant (`gemma4-assistant`): multi-token speculative drafter sharing the target's
+/// KV cache (SWA + full caches, no own `attn_k`/`attn_v`/`attn_k_norm`), projecting
+/// `sqrt(n_embd_backbone) * target_embd || h_prev` via `blk.0.nextn.pre_projection.weight`,
+/// running heterogeneous SWA/full Q-only QK-norm + NEOX RoPE attention (with `rope_freqs` on full
+/// layers), sandwich norms, GeGLU FFN, `layer_output_scale`, `output_norm`, `token_embd`-tied
+/// logits, and `nextn.post_projection` recurrent `h_next`. Runs on CPU only.
+/// `llama.cpp: src/models/gemma4-assistant.cpp`.
+pub const GEMMA4_ASSISTANT: &str = "gemma4-assistant";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -527,9 +553,9 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
         | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | DOTS3NOTE
         | MINICPM5_MOE | AFMOE | MELLUM | APERTUS | NOMIC_BERT | LLAMA_EMBED | DREAM | LLADA
-        | LLADA_MOE => Activation::Silu,
+        | LLADA_MOE | EAGLE3 | DFLASH => Activation::Silu,
         GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA | NOMIC_BERT_MOE | GEMMA_EMBEDDING
-        | GEMMA_EMBEDDING2 | JINA_BERT_V2 | JINA_BERT_V3 => Activation::Gelu,
+        | GEMMA_EMBEDDING2 | JINA_BERT_V2 | JINA_BERT_V3 | GEMMA4_ASSISTANT => Activation::Gelu,
         MODERN_BERT => Activation::GeluErf,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
@@ -610,6 +636,9 @@ pub const TRANSFORMER: &[&str] = &[
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,
+    EAGLE3,
+    DFLASH,
+    GEMMA4_ASSISTANT,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -766,6 +795,9 @@ pub const ALL: &[&str] = &[
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,
+    EAGLE3,
+    DFLASH,
+    GEMMA4_ASSISTANT,
 ];
 
 #[cfg(test)]

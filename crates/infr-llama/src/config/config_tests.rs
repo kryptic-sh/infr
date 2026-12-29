@@ -29,6 +29,9 @@ mod deepseek;
 #[path = "config_tests/dots3note.rs"]
 mod dots3note;
 
+#[path = "config_tests/drafters.rs"]
+mod drafters;
+
 #[path = "config_tests/dream_llada.rs"]
 mod dream_llada;
 

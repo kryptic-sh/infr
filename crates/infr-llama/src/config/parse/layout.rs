@@ -84,6 +84,7 @@ impl ArchCtx<'_> {
             && !bailingmoe3
             && !dots3note
             && !mellum
+            && arch != crate::arch::GEMMA4_ASSISTANT
         {
             bail!(
                 "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
@@ -127,11 +128,24 @@ impl ArchCtx<'_> {
             && arch != crate::arch::STEP35
             && arch != crate::arch::QWEN3NEXT
             && arch != crate::arch::COHERE2MOE
+            && arch != crate::arch::GEMMA4_ASSISTANT
         {
             bail!(
                 "{arch} MTP: nextn_predict_layers={n_layer_nextn} > 1 not supported (the \
                  reference implementation caps at a single MTP block — see docs/models/mtp.md)",
             );
+        }
+        if arch == crate::arch::GEMMA4_ASSISTANT {
+            if n_layer_nextn != 0 && n_layer_nextn != n_layer_all {
+                bail!(
+                    "{arch} NextN: nextn_predict_layers={n_layer_nextn} must equal block_count={n_layer_all} (or 0)"
+                );
+            }
+            return Ok(BlockCounts {
+                total: n_layer_all,
+                trunk: n_layer_all,
+                nextn: 0,
+            });
         }
         if n_layer_nextn >= n_layer_all {
             bail!(
@@ -417,7 +431,10 @@ impl ArchCtx<'_> {
             || gemma_embedding2
             || self.dream
             || self.llada
-            || self.llada_moe)
+            || self.llada_moe
+            || self.eagle3
+            || self.dflash
+            || self.gemma4_assistant)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -469,9 +486,10 @@ impl ArchCtx<'_> {
             || gemma3n
             || gemma_embedding
             || gemma_embedding2
+            || self.gemma4_assistant
         {
             self.req_dim("attention.sliding_window")?
-        } else if gemma || (lfm2 && !lfm2_moe) || afmoe || mellum || modern_bert {
+        } else if gemma || (lfm2 && !lfm2_moe) || afmoe || mellum || modern_bert || self.dflash {
             self.opt_number("attention.sliding_window")?
         } else {
             0
@@ -489,7 +507,7 @@ impl ArchCtx<'_> {
             // `openai-moe.cpp`, `afmoe.cpp`, and `mellum.cpp` start the window layers' base at the
             // model's own, which the key overrides when present.
             meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(rope_theta, |f| f as f32)
-        } else if swa_window > 0 && !deepseek4 && !lfm2 && !cohere2 {
+        } else if swa_window > 0 && !deepseek4 && !lfm2 && !cohere2 && !self.dflash {
             meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(10000.0, |f| f as f32)
         } else {
             rope_theta

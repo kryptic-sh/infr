@@ -63,6 +63,16 @@ pub struct SessionStable {
     pub(super) has_ungated_exps: Vec<bool>,
     /// Whether the file carries `token_types.weight` (`nomic-bert` / `nomic-bert-moe`).
     pub(super) has_type_embd: bool,
+    /// Per-layer presence of optional `post_attention_norm.weight` / `post_ffw_norm.weight` (`dflash`).
+    pub(super) has_attn_post_norm: Vec<bool>,
+    pub(super) has_ffn_post_norm: Vec<bool>,
+    /// Whether the file carries `token_embd.weight` / `output.weight` / `token_embd_norm.weight`
+    /// (`eagle3` / `dflash` may inherit token_embd or output from the target model).
+    pub(super) has_tok_embd: bool,
+    pub(super) has_lm_head: bool,
+    pub(super) has_tok_norm: bool,
+    /// Optional `d2t` draft-to-target vocabulary offset table (`eagle3` / `dflash`).
+    pub(super) d2t: Option<Vec<i64>>,
     /// gemma4 per-layer output scalar (`layer_output_scale` / `enc_layer_output_scale`), dequanted.
     pub(super) out_scale: Vec<Option<f32>>,
     /// diffusion-gemma DECODER per-layer output scalar (`layer_output_scale`), dequanted.

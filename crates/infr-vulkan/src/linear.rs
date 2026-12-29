@@ -417,9 +417,9 @@ mod tests {
     const ALL_DTYPES: &[infr_core::DType] = {
         use infr_core::DType::*;
         &[
-            F32, F16, Bf16, I32, U32, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2K, Q3K, Q4K, Q5K, Q6K, Iq1S,
-            Iq1M, Iq2Xxs, Iq2Xs, Iq2S, Iq3Xxs, Iq3S, Iq4Nl, Iq4Xs, Tq1_0, Tq2_0, Ptq1_0, Q2_0,
-            Pq2_0, Q1_0, Pq1_0, Mxfp4, Nvfp4, I2S, Exl3, Turbo2, Turbo3, Turbo4,
+            F32, F16, Bf16, I32, U32, I64, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2K, Q3K, Q4K, Q5K, Q6K,
+            Iq1S, Iq1M, Iq2Xxs, Iq2Xs, Iq2S, Iq3Xxs, Iq3S, Iq4Nl, Iq4Xs, Tq1_0, Tq2_0, Ptq1_0,
+            Q2_0, Pq2_0, Q1_0, Pq1_0, Mxfp4, Nvfp4, I2S, Exl3, Turbo2, Turbo3, Turbo4,
         ]
     };
 
@@ -430,7 +430,7 @@ mod tests {
         // ALL_DTYPES are updated, keeping ALL_DTYPES a true canonical enumeration.
         fn _covered(d: infr_core::DType) {
             match d {
-                F32 | F16 | Bf16 | I32 | U32 | Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0 | Q2K | Q3K
+                F32 | F16 | Bf16 | I32 | U32 | I64 | Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0 | Q2K | Q3K
                 | Q4K | Q5K | Q6K | Iq1S | Iq1M | Iq2Xxs | Iq2Xs | Iq2S | Iq3Xxs | Iq3S | Iq4Nl
                 // I2S (BitNet i2_s): host-converted to f16 in the runner's wload, so it never
                 // reaches the Vulkan backend as I2S — no native kernel (all *_kernel_name/spv gates

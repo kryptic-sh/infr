@@ -24,6 +24,11 @@ use build::BuildCx;
 use decode::{Drive, drive};
 pub(super) use denoise::canvas_in_graph;
 use denoise::{DenoiseCtx, denoise_forward};
+pub(super) use drafter::scatter_d2t_logits;
+pub use drafter::{
+    DflashCpuSession, DflashDraftOutput, Eagle3CpuSession, Eagle3StepOutput,
+    Gemma4AssistantCpuSession, Gemma4AssistantStepOutput,
+};
 use embed_non_causal::{EmbedNonCausalCtx, embed_non_causal};
 pub(super) use handles::DecodeHandles;
 pub(in crate::seam) use handles::LayerSlice;
@@ -49,6 +54,7 @@ mod build;
 mod decode;
 mod deltanet;
 mod denoise;
+mod drafter;
 mod dsv4;
 mod embed;
 mod embed_non_causal;
@@ -159,6 +165,8 @@ pub fn shexp_wgu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
 pub fn fuse_qkv_decision(combined_gu: bool, g: &Gguf, c: &Config, ec: &EngineConfig) -> bool {
     combined_gu
         && !c.nemotron_h
+        && !c.eagle3
+        && !c.gemma4_assistant
         && ec.kernels.qkv_fuse
         && (0..c.n_layer).all(|l| {
             let dt = |s: &str| {
@@ -432,6 +440,16 @@ pub fn generate_dense_backend_bound(
 ) -> AResult<(Vec<u32>, GenStats)> {
     let c = cfg;
     refuse_unimplemented_arch_on(c, be.name())?;
+    if c.eagle3 {
+        return Err(anyhow!(
+            "arch=eagle3 requires target hidden states (`ctx_other`); use `SeamModel::eagle3_cpu_session`"
+        ));
+    }
+    if c.gemma4_assistant {
+        return Err(anyhow!(
+            "arch=gemma4-assistant requires target embeddings and shared target KV caches (`ctx_other`); use `SeamModel::gemma4_assistant_cpu_session`"
+        ));
+    }
     if c.is_embedding_only() && embed.is_none() {
         let arch = if c.modern_bert {
             crate::arch::MODERN_BERT
@@ -540,6 +558,12 @@ pub fn generate_dense_backend_bound(
     let has_k_norm_b = &stable.has_k_norm_b;
     let has_layer0_attn_norm = stable.has_layer0_attn_norm;
     let has_attn_norm_2 = &stable.has_attn_norm_2;
+    let has_attn_post_norm = &stable.has_attn_post_norm;
+    let has_ffn_post_norm = &stable.has_ffn_post_norm;
+    let has_tok_embd = stable.has_tok_embd;
+    let has_lm_head = stable.has_lm_head;
+    let has_tok_norm = stable.has_tok_norm;
+    let d2t = stable.d2t.as_deref();
     let has_ffn_gate = &stable.has_ffn_gate;
     let has_fused_ffn_up = &stable.has_fused_ffn_up;
     let has_sinks = &stable.has_sinks;
@@ -800,6 +824,11 @@ pub fn generate_dense_backend_bound(
         has_k_norm_b,
         has_layer0_attn_norm,
         has_attn_norm_2,
+        has_attn_post_norm,
+        has_ffn_post_norm,
+        has_tok_embd,
+        has_lm_head,
+        has_tok_norm,
         has_ffn_gate,
         has_fused_ffn_up,
         has_sinks,
@@ -863,17 +892,25 @@ pub fn generate_dense_backend_bound(
     }
 
     // ── non-causal text diffusion (`dream`, `llada`, `llada-moe`) ────────────────────────────
-    if c.is_text_diffusion() {
+    if c.is_text_diffusion() || (c.dflash && c.non_causal) {
+        if c.dflash && (!has_tok_embd || !has_lm_head) {
+            return Err(anyhow!(
+                "arch=dflash without token_embd.weight / output.weight requires target model inheritance (`ctx_other`); use `SeamModel::dflash_cpu_session`"
+            ));
+        }
         let all_rows = verify.is_some();
         let out_logits = verify.or(logits_out).ok_or_else(|| {
-            anyhow!(
+            anyhow!(if c.dflash {
+                "arch=dflash does not use autoregressive decode; use `SeamModel::dflash_cpu_session` or `SeamModel::text_diffusion_logits_cpu`"
+            } else {
                 "text diffusion models do not use autoregressive decode; run diffusion generation"
-            )
+            })
         })?;
         return text_diffusion_forward(TextDiffusionCtx {
             be,
             c,
             token_embd,
+            d2t,
             prompt,
             ne,
             out_logits,
@@ -884,6 +921,18 @@ pub fn generate_dense_backend_bound(
             written_end,
             build: &build,
         });
+    }
+    if c.dflash {
+        if !has_tok_embd || !has_lm_head {
+            return Err(anyhow!(
+                "arch=dflash without token_embd.weight / output.weight requires target model inheritance (`ctx_other`); use `SeamModel::dflash_cpu_session`"
+            ));
+        }
+        if verify.is_none() {
+            return Err(anyhow!(
+                "arch=dflash does not use autoregressive decode; use `SeamModel::dflash_cpu_session`"
+            ));
+        }
     }
 
     // ── speculative VERIFY ──────────────────────────────────────────────────────────
@@ -899,6 +948,7 @@ pub fn generate_dense_backend_bound(
             ec,
             caps: &caps,
             token_embd,
+            d2t,
             ple,
             prompt,
             start,

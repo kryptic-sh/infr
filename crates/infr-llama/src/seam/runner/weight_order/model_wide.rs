@@ -56,6 +56,36 @@ pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
         up.wload(&["output_norm.weight"])?;
         return Ok(());
     }
+    if up.cx.c.eagle3 {
+        up.wload(&["fc.weight"])?;
+        if up.cx.c.norm_before_fc {
+            up.wload(&["enc.output_norm.weight"])?;
+        }
+        up.wload(&["output_norm.weight"])?;
+        if up.cx.has_lm_head {
+            up.wload(&["output.weight"])?;
+        }
+        return Ok(());
+    }
+    if up.cx.c.dflash {
+        up.wload(&["fc.weight"])?;
+        up.wload(&["enc.output_norm.weight"])?;
+        if up.cx.has_tok_norm {
+            up.wload(&["token_embd_norm.weight"])?;
+        }
+        up.wload(&["output_norm.weight"])?;
+        if up.cx.has_lm_head {
+            up.wload(&["output.weight"])?;
+        }
+        return Ok(());
+    }
+    if up.cx.c.gemma4_assistant {
+        up.wload(&["output_norm.weight"])?;
+        up.wload(&["token_embd.weight"])?;
+        up.wload(&["blk.0.nextn.pre_projection.weight"])?;
+        up.wload(&["nextn.post_projection.weight"])?;
+        return Ok(());
+    }
     if up.cx.c.qwen4exp {
         up.wload(&["output_hc_norm.weight"])?;
         up.wload(&["output_hc_down.weight"])?;
@@ -87,6 +117,10 @@ pub(super) struct HeadDeclared {
     pub(super) tok_norm: Option<TensorId>,
     pub(super) tok_norm_b: Option<TensorId>,
     pub(super) tok_type_b: Option<TensorId>,
+    pub(super) fc: Option<TensorId>,
+    pub(super) enc_output_norm: Option<TensorId>,
+    pub(super) nextn_proj_pre: Option<TensorId>,
+    pub(super) nextn_proj_post: Option<TensorId>,
     pub(super) hc_head: Option<HcTriple>,
     pub(super) q4_hc_head: Option<Qwen4HcMixW>,
     pub(super) output_res_score: Option<TensorId>,
@@ -104,6 +138,10 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             tok_norm,
             tok_norm_b,
             tok_type_b,
+            fc: None,
+            enc_output_norm: None,
+            nextn_proj_pre: None,
+            nextn_proj_post: None,
             hc_head: None,
             q4_hc_head: None,
             output_res_score: None,
@@ -123,6 +161,10 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             tok_norm: None,
             tok_norm_b: None,
             tok_type_b: None,
+            fc: None,
+            enc_output_norm: None,
+            nextn_proj_pre: None,
+            nextn_proj_post: None,
             hc_head: None,
             q4_hc_head: None,
             output_res_score: None,
@@ -136,6 +178,10 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             tok_norm: None,
             tok_norm_b: None,
             tok_type_b: None,
+            fc: None,
+            enc_output_norm: None,
+            nextn_proj_pre: None,
+            nextn_proj_post: None,
             hc_head: None,
             q4_hc_head: None,
             output_res_score: None,
@@ -150,6 +196,10 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             tok_norm: None,
             tok_norm_b: None,
             tok_type_b: None,
+            fc: None,
+            enc_output_norm: None,
+            nextn_proj_pre: None,
+            nextn_proj_post: None,
             hc_head: None,
             q4_hc_head: None,
             output_res_score: None,
@@ -164,6 +214,71 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             tok_norm,
             tok_norm_b: None,
             tok_type_b: None,
+            fc: None,
+            enc_output_norm: None,
+            nextn_proj_pre: None,
+            nextn_proj_post: None,
+            hc_head: None,
+            q4_hc_head: None,
+            output_res_score: None,
+        };
+    }
+    if d.cx.c.eagle3 {
+        let fc = Some(d.wpush());
+        let enc_output_norm = d.cx.c.norm_before_fc.then(|| d.wpush());
+        let w_out_norm = Some(d.wpush());
+        let w_lm = d.cx.has_lm_head.then(|| d.wpush());
+        return HeadDeclared {
+            w_out_norm,
+            w_lm,
+            tok_norm: None,
+            tok_norm_b: None,
+            tok_type_b: None,
+            fc,
+            enc_output_norm,
+            nextn_proj_pre: None,
+            nextn_proj_post: None,
+            hc_head: None,
+            q4_hc_head: None,
+            output_res_score: None,
+        };
+    }
+    if d.cx.c.dflash {
+        let fc = Some(d.wpush());
+        let enc_output_norm = Some(d.wpush());
+        let tok_norm = d.cx.has_tok_norm.then(|| d.wpush());
+        let w_out_norm = Some(d.wpush());
+        let w_lm = d.cx.has_lm_head.then(|| d.wpush());
+        return HeadDeclared {
+            w_out_norm,
+            w_lm,
+            tok_norm,
+            tok_norm_b: None,
+            tok_type_b: None,
+            fc,
+            enc_output_norm,
+            nextn_proj_pre: None,
+            nextn_proj_post: None,
+            hc_head: None,
+            q4_hc_head: None,
+            output_res_score: None,
+        };
+    }
+    if d.cx.c.gemma4_assistant {
+        let w_out_norm = Some(d.wpush());
+        let w_lm = Some(d.wpush());
+        let nextn_proj_pre = Some(d.wpush());
+        let nextn_proj_post = Some(d.wpush());
+        return HeadDeclared {
+            w_out_norm,
+            w_lm,
+            tok_norm: None,
+            tok_norm_b: None,
+            tok_type_b: None,
+            fc: None,
+            enc_output_norm: None,
+            nextn_proj_pre,
+            nextn_proj_post,
             hc_head: None,
             q4_hc_head: None,
             output_res_score: None,
@@ -188,6 +303,10 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
         tok_norm: None,
         tok_norm_b: None,
         tok_type_b: None,
+        fc: None,
+        enc_output_norm: None,
+        nextn_proj_pre: None,
+        nextn_proj_post: None,
         hc_head,
         q4_hc_head,
         output_res_score,
@@ -197,6 +316,21 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
 /// The tables the on-device gathers read: the token embedding and gemma4 E2B's per-layer one.
 pub(super) fn upload_gather_tables(up: &mut Uploader<'_>) -> AResult<()> {
     let cx = up.cx;
+    if cx.c.eagle3 || cx.c.dflash {
+        if cx.has_tok_embd {
+            if cx.gpu_embed {
+                up.wload(&["token_embd.weight"])?;
+            } else {
+                let t =
+                    cx.g.tensors()
+                        .iter()
+                        .find(|t| t.name == "token_embd.weight")
+                        .ok_or_else(|| anyhow!("tensor not found: token_embd.weight"))?;
+                crate::seam::wshape::check_weight_shape(cx.c, "token_embd.weight", &t.shape)?;
+            }
+        }
+        return Ok(());
+    }
     // GPU embed gather: untied (or LM-headless encoder) models upload token_embd as one extra
     // weight slot (tied models reuse the lm_head slot — same tensor).
     if cx.gpu_embed && (cx.untied_lm || cx.c.is_embedding_only()) {
@@ -232,6 +366,14 @@ pub(super) fn declare_gather_tables(
     w_lm: Option<TensorId>,
 ) -> (Option<TensorId>, Option<TensorId>) {
     let cx = d.cx;
+    if cx.c.eagle3 || cx.c.dflash {
+        let w_embd = if cx.has_tok_embd && cx.gpu_embed {
+            Some(d.wpush())
+        } else {
+            None
+        };
+        return (w_embd, None);
+    }
     let w_embd = if cx.gpu_embed && (cx.untied_lm || cx.c.is_embedding_only()) {
         Some(d.wpush())
     } else if cx.gpu_embed {
@@ -335,10 +477,10 @@ pub(super) fn declare_altup_proj(d: &mut Declarer<'_>) -> (Option<TensorId>, Opt
 /// of 1.0 stands for none (`x * s * 1.0 == x * s` in IEEE).
 pub(super) fn upload_ones(up: &mut Uploader<'_>) -> AResult<()> {
     let c = up.cx.c;
-    // gemma4 weightless per-head V-norm = `QkNorm` with a unit weight (out = x/rms). One
+    // gemma4 / dflash shared-KV weightless per-head V-norm = `QkNorm` with a unit weight (out = x/rms). One
     // ones-vector of the max head dim serves every layer (a narrower layer reads its leading
     // prefix).
-    if c.gemma4 || c.gemma3n {
+    if c.gemma4 || c.gemma3n || (c.dflash && up.cx.has_wv.iter().any(|&w| !w)) {
         up.vector(&vec![1.0f32; c.max_head_dim()])?;
     }
     if c.gemma3n {
@@ -381,7 +523,8 @@ pub(super) fn upload_ones(up: &mut Uploader<'_>) -> AResult<()> {
 
 pub(super) fn declare_ones(d: &mut Declarer<'_>) -> Ones {
     let c = d.cx.c;
-    let v = (c.gemma4 || c.gemma3n).then(|| d.wpush());
+    let v =
+        (c.gemma4 || c.gemma3n || (c.dflash && d.cx.has_wv.iter().any(|&w| !w))).then(|| d.wpush());
     let altup = c.gemma3n.then(|| d.wpush());
     let router = c.dual_moe().then(|| d.wpush());
     let qk = c.kq_l2norm.then(|| d.wpush());

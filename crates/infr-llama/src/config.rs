@@ -7,13 +7,16 @@ mod bailingmoe3;
 mod cohere2;
 mod deepseek;
 mod deepseek41;
+mod dflash;
 mod dimensions;
 mod dots3note;
 mod dream_llada;
+mod eagle3;
 mod ernie;
 mod falcon_h1;
 mod gemma;
 mod gemma3n;
+mod gemma4_assistant;
 mod gemma_embed;
 mod glm5_next;
 mod glm_dsa;
@@ -461,6 +464,36 @@ pub struct Config {
     /// QK-norm, NEOX RoPE, and softmax-gated routed experts (`norm_w = false`). `false` for every
     /// other arch.
     pub llada_moe: bool,
+    /// EAGLE-3 (`arch::EAGLE3`): single-layer speculative drafter (`norm_before_residual`,
+    /// `norm_before_fc`, 3 target layer taps fused via `fc.weight`, 2x width concatenated input
+    /// projections, NORM RoPE, optional `d2t` draft vocab). `false` for every other arch.
+    pub eagle3: bool,
+    /// DFlash (`arch::DFLASH`): block-diffusion speculative drafter (`VARIANT_DFLASH` +
+    /// `BACKBONE_BASE`, target layer taps fused via `fc.weight` + `enc.output_norm.weight`,
+    /// bidirectional non-causal or SWA left-window noise-block attention, QK-norm + NEOX RoPE,
+    /// optional shared KV / sinks / `d2t`). `false` for every other arch.
+    pub dflash: bool,
+    /// Gemma 4 Assistant (`arch::GEMMA4_ASSISTANT`): multi-token speculative drafter sharing the
+    /// target KV cache (no own `attn_k`/`attn_v`/`attn_k_norm`), heterogeneous SWA/full Q-only
+    /// layers, `nextn.pre_projection` / `nextn.post_projection`, sandwich norms, and
+    /// `layer_output_scale`. `false` for every other arch.
+    pub gemma4_assistant: bool,
+    /// EAGLE-3 / DFlash target layer indices extracted from the target model (`{arch}.target_layers`).
+    /// Empty for non-drafter arches.
+    pub target_layers: Vec<u32>,
+    /// EAGLE-3 target model hidden size (`eagle3.target_hidden_size`). `0` for other arches.
+    pub target_hidden_size: usize,
+    /// EAGLE-3 (`eagle3.norm_before_residual`): pass normalized `inp_g` into the attention
+    /// residual instead of raw `inp_g`. `false` elsewhere.
+    pub norm_before_residual: bool,
+    /// EAGLE-3 (`eagle3.norm_before_fc`): apply `enc.output_norm.weight` before `fc.weight` in
+    /// the encoder. `false` elsewhere.
+    pub norm_before_fc: bool,
+    /// Draft vocabulary size when the model carries a `d2t` mapping (`d2t.ne[0]`); `0` when no
+    /// `d2t` remapping is used (output logits use `vocab` directly).
+    pub draft_vocab: usize,
+    /// DFlash noise block size (`dflash.block_size`), `0` when omitted or unused.
+    pub dflash_block_size: usize,
     /// Text diffusion shifted-logit prediction (`diffusion.shift_logits`): `true` when position
     /// `i - 1`'s logits predict token `i` (`dream`), `false` when position `i` predicts token `i`
     /// (`llada`, `llada-moe`).
@@ -965,6 +998,21 @@ impl Config {
         }
     }
 
+    /// Whether this architecture is a speculative drafter (`eagle3`, `dflash`, `gemma4-assistant`).
+    pub fn is_speculative_drafter(&self) -> bool {
+        self.eagle3 || self.dflash || self.gemma4_assistant
+    }
+
+    /// Output vocabulary size projected by `output.weight` (`draft_vocab` when a `d2t` mapping is
+    /// present on `eagle3`/`dflash`, otherwise `vocab` or `embed_out_dim`).
+    pub fn effective_output_vocab(&self) -> usize {
+        if self.draft_vocab > 0 {
+            self.draft_vocab
+        } else {
+            self.vocab
+        }
+    }
+
     /// Whether this model carries a host/device-gathered `per_layer_token_embd.weight` table.
     /// `gemma-embedding2` projects per-layer inputs from `per_layer_model_proj.weight` alone and
     /// has no token table.
@@ -1035,6 +1083,9 @@ impl Config {
     /// n_layer_kv_from_start`) and mistral-large4 layers with `kv_source_map[il] != il` reuse an
     /// earlier layer's cache instead. `true` for every layer of a non-sharing model.
     pub fn has_own_kv(&self, il: usize) -> bool {
+        if self.gemma4_assistant {
+            return false;
+        }
         if !self.kv_source_map.is_empty() {
             return self.kv_source_map.get(il).is_none_or(|&src| src == il);
         }
@@ -1047,8 +1098,18 @@ impl Config {
     /// The cache layer whose K/V layer `il` attends to. For an own-KV layer that's `il` itself; for
     /// `mistral-large4` it's `kv_source_map[il]`; for a gemma4 E2B shared layer it's
     /// `n_layer_kv_from_start - (2 if SWA else 1)` (matching llama.cpp's gemma3n/gemma4 reuse:
-    /// SWA shared layers reuse the last own SWA layer, full the last own full).
+    /// SWA shared layers reuse the last own SWA layer, full the last own full); for
+    /// `gemma4-assistant` it maps SWA layers to the shared SWA slot and full layers to the shared
+    /// full slot.
     pub fn kv_src_layer(&self, il: usize) -> usize {
+        if self.gemma4_assistant {
+            let is_swa = self.is_swa_layer(il);
+            return self
+                .swa_layers
+                .iter()
+                .position(|&b| b == is_swa)
+                .unwrap_or(il);
+        }
         if !self.kv_source_map.is_empty() {
             return self.kv_source_map.get(il).copied().unwrap_or(il);
         }

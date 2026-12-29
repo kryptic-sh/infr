@@ -157,6 +157,7 @@ pub(in crate::adapter) fn replay_with(
         // denoise and bidirectional masks never reach this path) — 0 is a placeholder.
         AttnMask::Canvas { .. }
         | AttnMask::BidirectionalSwa(_)
+        | AttnMask::BidirectionalLeftWindow(_)
         | AttnMask::BidirectionalAlibi { .. } => 0usize,
     };
     let def_scale = (*scale - 1.0 / (hd as f32).sqrt()).abs() < 1e-6;

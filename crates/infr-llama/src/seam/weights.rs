@@ -557,6 +557,8 @@ pub(super) struct LayerW {
     pub(super) ffn_sub_norm: Option<TensorId>,
     pub(super) post_ffw: Option<TensorId>,
     pub(super) post_ffw_b: Option<TensorId>,
+    /// EAGLE-3 per-layer `attn_norm_2.weight` (`[n_embd]`) normalized over `inp_g`.
+    pub(super) attn_norm_2: Option<TensorId>,
     // gemma4 E2B per-layer input embedding: inp_gate, proj, post_norm.
     pub(super) pl_inp_gate: Option<TensorId>,
     pub(super) pl_proj: Option<TensorId>,

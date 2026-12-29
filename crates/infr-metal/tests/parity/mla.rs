@@ -238,6 +238,10 @@ fn mla_mask_ring_parity() {
             let hi = (abs + half + 1).min(kv_len);
             lo.min(hi)..hi
         }
+        infr_core::graph::AttnMask::BidirectionalLeftWindow(w) => {
+            let lo = if w > 0 { abs.saturating_sub(w - 1) } else { 0 };
+            lo.min(kv_len)..kv_len
+        }
         infr_core::graph::AttnMask::BidirectionalAlibi { .. } => 0..kv_len,
     };
 

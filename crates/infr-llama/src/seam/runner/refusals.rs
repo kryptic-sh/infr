@@ -45,6 +45,18 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// `modern-bert`, `jina-bert-v2`, `jina-bert-v3`, `gemma-embedding`, `gemma-embedding2`,
 /// `llama-embed`) run on CPU and Vulkan and are refused on Metal and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
+    if c.is_speculative_drafter() && be_name != "cpu" {
+        let arch = if c.eagle3 {
+            crate::arch::EAGLE3
+        } else if c.dflash {
+            crate::arch::DFLASH
+        } else {
+            crate::arch::GEMMA4_ASSISTANT
+        };
+        return Err(anyhow!(
+            "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
+        ));
+    }
     if c.is_embedding_only() && !matches!(be_name, "cpu" | "vulkan") {
         let arch = if c.modern_bert {
             crate::arch::MODERN_BERT

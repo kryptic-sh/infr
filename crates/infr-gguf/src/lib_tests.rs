@@ -556,6 +556,7 @@ fn every_ggml_type_id_round_trips_in_both_directions() {
         (22, Iq2S),
         (23, Iq4Xs),
         (26, I32),
+        (27, I64),
         (29, Iq1M),
         (30, Bf16),
         (34, Tq1_0),

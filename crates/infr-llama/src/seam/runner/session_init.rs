@@ -308,6 +308,11 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     let has_k_norm_b = &stable.has_k_norm_b;
     let has_layer0_attn_norm = stable.has_layer0_attn_norm;
     let has_attn_norm_2 = &stable.has_attn_norm_2;
+    let has_attn_post_norm = &stable.has_attn_post_norm;
+    let has_ffn_post_norm = &stable.has_ffn_post_norm;
+    let has_tok_embd = stable.has_tok_embd;
+    let has_lm_head = stable.has_lm_head;
+    let has_tok_norm = stable.has_tok_norm;
     let has_ffn_gate = &stable.has_ffn_gate;
     let has_fused_ffn_up = &stable.has_fused_ffn_up;
     let has_sinks = &stable.has_sinks;
@@ -355,6 +360,11 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
             has_k_norm_b,
             has_layer0_attn_norm,
             has_attn_norm_2,
+            has_attn_post_norm,
+            has_ffn_post_norm,
+            has_tok_embd,
+            has_lm_head,
+            has_tok_norm,
             has_ffn_gate,
             has_fused_ffn_up,
             has_sinks,
@@ -687,6 +697,9 @@ pub(super) fn session_stable(
     // (`attn_v` is optional on every layer, covered by `has_wv`). A layer that owns its KV always
     // loads them, so a file missing one is still refused by name in `wload`.
     let loads_kv_tensor = |l: usize, role: &str| {
+        if c.gemma4_assistant {
+            return false;
+        }
         c.has_own_kv(l)
             || g.tensors()
                 .iter()
@@ -710,7 +723,9 @@ pub(super) fn session_stable(
         .collect();
     let has_k_norm: Vec<bool> = (0..c.n_layer)
         .map(|l| {
-            if c.step35 || c.jina_bert_v2 {
+            if c.gemma4_assistant {
+                false
+            } else if c.step35 || c.jina_bert_v2 {
                 tensor_present(l, "attn_k_norm.weight")
             } else {
                 loads_kv_tensor(l, "attn_k_norm.weight")
@@ -725,8 +740,20 @@ pub(super) fn session_stable(
         .collect();
     let has_layer0_attn_norm = !c.modern_bert || tensor_present(0, "attn_norm.weight");
     let has_attn_norm_2: Vec<bool> = (0..c.n_layer)
-        .map(|l| c.jina_bert_v2 && tensor_present(l, "attn_norm_2.weight"))
+        .map(|l| (c.jina_bert_v2 || c.eagle3) && tensor_present(l, "attn_norm_2.weight"))
         .collect();
+    let has_attn_post_norm: Vec<bool> = (0..c.n_layer)
+        .map(|l| c.sandwich_norm || (c.dflash && tensor_present(l, "post_attention_norm.weight")))
+        .collect();
+    let has_ffn_post_norm: Vec<bool> = (0..c.n_layer)
+        .map(|l| c.sandwich_norm || (c.dflash && tensor_present(l, "post_ffw_norm.weight")))
+        .collect();
+    let has_tok_embd = g.tensors().iter().any(|t| t.name == "token_embd.weight");
+    let has_lm_head = g.tensors().iter().any(|t| t.name == "output.weight");
+    let has_tok_norm = g
+        .tensors()
+        .iter()
+        .any(|t| t.name == "token_embd_norm.weight");
     let has_ffn_gate: Vec<bool> = (0..c.n_layer)
         .map(|l| !c.jina_bert_v2 || tensor_present(l, "ffn_gate.weight"))
         .collect();
@@ -760,7 +787,7 @@ pub(super) fn session_stable(
     let has_sinks: Vec<bool> = (0..c.n_layer)
         .map(|l| {
             c.gpt_oss
-                || (c.mimo2
+                || ((c.mimo2 || c.dflash)
                     && g.tensors()
                         .iter()
                         .any(|t| t.name == format!("blk.{l}.attn_sinks.weight")))
@@ -891,7 +918,36 @@ pub(super) fn session_stable(
     // (`Config::yarn_rope_divisors`), or gemma3's
     // `linear` factor (`Config::linear_rope_divisors`).
     // Bound as a per-step f32 Input.
-    let rope_freqs: Option<Vec<f32>> = if c.rope_freq_factors
+    let blk_rope_name: Option<String> = if c.eagle3 || c.dflash {
+        let candidate = "blk.0.rope_freqs.weight".to_string();
+        g.tensors()
+            .iter()
+            .any(|t| t.name == candidate)
+            .then_some(candidate)
+    } else if c.gemma4_assistant {
+        (0..c.n_layer)
+            .find(|&l| !c.is_swa_layer(l))
+            .map(|l| format!("blk.{l}.rope_freqs.weight"))
+            .filter(|name| g.tensors().iter().any(|t| t.name == *name))
+    } else {
+        None
+    };
+    let rope_freqs: Option<Vec<f32>> = if let Some(ref rf_name) = blk_rope_name {
+        let (v, _) = crate::load_tensor_dequant(g, rf_name)?;
+        let (sized_by, dim) = if c.dflash || c.gemma4_assistant {
+            ("attention head dimension", c.head_dim)
+        } else {
+            ("rope.dimension_count", c.rope_dim)
+        };
+        if v.len() != dim / 2 {
+            return Err(anyhow!(
+                "{rf_name} has {} elements; {sized_by} {dim} needs {}",
+                v.len(),
+                dim / 2
+            ));
+        }
+        Some(v)
+    } else if c.rope_freq_factors
         && !c.mistral_large4
         && g.tensors().iter().any(|t| t.name == "rope_freqs.weight")
     {
@@ -1045,6 +1101,37 @@ pub(super) fn session_stable(
                 })
             }
     };
+    let d2t: Option<Vec<i64>> = if (c.eagle3 || c.dflash) && c.draft_vocab > 0 {
+        let info = g
+            .tensors()
+            .iter()
+            .find(|t| t.name == "d2t")
+            .ok_or_else(|| anyhow!("tensor not found: d2t"))?;
+        crate::seam::wshape::check_weight_shape(c, "d2t", &info.shape)?;
+        let raw = g.tensor_bytes_arc("d2t").map_err(|e| anyhow!("{e}"))?;
+        if raw.len() != c.draft_vocab * 8 {
+            return Err(anyhow!(
+                "d2t: expected {} bytes ({} x i64), got {}",
+                c.draft_vocab * 8,
+                c.draft_vocab,
+                raw.len()
+            ));
+        }
+        let mut vals = Vec::with_capacity(c.draft_vocab);
+        for (i, chunk) in raw.as_chunks::<8>().0.iter().enumerate() {
+            let v = i64::from_le_bytes(*chunk);
+            if v < 0 || (v as usize) >= c.vocab {
+                return Err(anyhow!(
+                    "d2t[{i}] = {v} out of range for target vocab {}",
+                    c.vocab
+                ));
+            }
+            vals.push(v);
+        }
+        Some(vals)
+    } else {
+        None
+    };
     let q4_ple = crate::build_qwen4_ple_meta(g, c)?;
     let dsv41_engram = crate::build_dsv41_engram_meta(g, c)?;
     Ok(SessionStable {
@@ -1056,6 +1143,12 @@ pub(super) fn session_stable(
         has_k_norm_b,
         has_layer0_attn_norm,
         has_attn_norm_2,
+        has_attn_post_norm,
+        has_ffn_post_norm,
+        has_tok_embd,
+        has_lm_head,
+        has_tok_norm,
+        d2t,
         has_ffn_gate,
         has_fused_ffn_up,
         has_sinks,

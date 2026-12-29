@@ -108,6 +108,31 @@ pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
     // The stream-mixing matrices are `(count + 2) x count`.
     pair(hc, hc, c.hc_mult.saturating_add(2).checked_mul(c.hc_mult))?;
     product(vocab, embd)?;
+    if c.draft_vocab > 0 {
+        product(("d2t[0]", c.draft_vocab), embd)?;
+    }
+    if c.eagle3 && c.target_hidden_size > 0 {
+        let tgt3 = c.target_hidden_size.checked_mul(3);
+        pair(
+            (
+                "eagle3.target_hidden_size * 3",
+                c.target_hidden_size.saturating_mul(3),
+            ),
+            embd,
+            tgt3.and_then(|v| v.checked_mul(c.n_embd)),
+        )?;
+    }
+    if c.dflash && !c.target_layers.is_empty() {
+        let tgt_inp = c.target_layers.len().checked_mul(c.n_embd);
+        pair(
+            (
+                "dflash.target_layers * n_embd",
+                c.target_layers.len().saturating_mul(c.n_embd),
+            ),
+            embd,
+            tgt_inp.and_then(|v| v.checked_mul(c.n_embd)),
+        )?;
+    }
     product(vocab, ("diffusion.canvas_length", c.canvas_length))?;
     product(
         ("embedding_length_per_layer_input", c.n_embd_per_layer),

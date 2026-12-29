@@ -14,6 +14,7 @@ pub(super) struct TextDiffusionCtx<'a> {
     pub(super) be: &'a dyn Backend,
     pub(super) c: &'a Config,
     pub(super) token_embd: TokenEmbd<'a>,
+    pub(super) d2t: Option<&'a [i64]>,
     pub(super) prompt: &'a [u32],
     pub(super) ne: usize,
     pub(super) out_logits: &'a mut Vec<f32>,
@@ -31,6 +32,7 @@ pub(super) fn text_diffusion_forward(cx: TextDiffusionCtx<'_>) -> AResult<(Vec<u
         be,
         c,
         token_embd,
+        d2t,
         prompt,
         ne,
         out_logits,
@@ -55,7 +57,11 @@ pub(super) fn text_diffusion_forward(cx: TextDiffusionCtx<'_>) -> AResult<(Vec<u
         None
     };
     let hidden_buf = if !use_ids {
-        let scale = c.embed_scale();
+        let scale = if c.dflash && build.has_tok_norm {
+            1.0
+        } else {
+            c.embed_scale()
+        };
         let mut hidden_vals = Vec::with_capacity(m * ne);
         let token_embd = token_embd.get()?;
         for &tok in prompt {
@@ -71,12 +77,13 @@ pub(super) fn text_diffusion_forward(cx: TextDiffusionCtx<'_>) -> AResult<(Vec<u
     } else {
         None
     };
+    let out_vocab = c.effective_output_vocab();
     let positions: Vec<i32> = (0..m as i32).collect();
     let pos_buf = be
         .alloc(m * 4, BufferUsage::Staging)
         .map_err(|e| anyhow!("{e}"))?;
     let logits_buf = be
-        .alloc(m * c.vocab * 4, BufferUsage::Readback)
+        .alloc(m * out_vocab * 4, BufferUsage::Readback)
         .map_err(|e| anyhow!("{e}"))?;
     let h_rows = if h_out.is_some() {
         if all_rows { m } else { 1 }
@@ -131,20 +138,23 @@ pub(super) fn text_diffusion_forward(cx: TextDiffusionCtx<'_>) -> AResult<(Vec<u
 
     let t0 = std::time::Instant::now();
     be.execute(plan.as_ref(), &tb)?;
-    if all_rows {
-        out_logits.resize(m * c.vocab, 0.0);
-        be.download(logits_buf.as_ref(), bytemuck::cast_slice_mut(out_logits))
-            .map_err(|e| anyhow!("{e}"))?;
+    let mut raw_logits = vec![0.0f32; m * out_vocab];
+    be.download(
+        logits_buf.as_ref(),
+        bytemuck::cast_slice_mut(&mut raw_logits),
+    )
+    .map_err(|e| anyhow!("{e}"))?;
+    let full_logits = if let Some(d2t) = d2t {
+        super::scatter_d2t_logits(&raw_logits, d2t, c.vocab, m)
     } else {
-        let mut all_logits = vec![0.0f32; m * c.vocab];
-        be.download(
-            logits_buf.as_ref(),
-            bytemuck::cast_slice_mut(&mut all_logits),
-        )
-        .map_err(|e| anyhow!("{e}"))?;
+        raw_logits
+    };
+    if all_rows {
+        *out_logits = full_logits;
+    } else {
         let last_off = (m - 1) * c.vocab;
         out_logits.clear();
-        out_logits.extend_from_slice(&all_logits[last_off..]);
+        out_logits.extend_from_slice(&full_logits[last_off..]);
     }
     if let (Some(out_h), Some(hb)) = (h_out.take(), &h_buf) {
         out_h.resize(h_rows * ne, 0.0);

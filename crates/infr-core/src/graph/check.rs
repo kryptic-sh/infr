@@ -461,12 +461,12 @@ pub fn check_attention(g: &Graph, op: &Op) -> Result<(), String> {
         mask,
         AttnMask::Canvas { .. }
             | AttnMask::BidirectionalSwa(_)
+            | AttnMask::BidirectionalLeftWindow(_)
             | AttnMask::BidirectionalAlibi { .. }
     ) {
-        return Err(
-            "Op::Attention comp: non-causal mask — compressed visibility is causal by definition"
-                .into(),
-        );
+        return Err(format!(
+            "Op::Attention comp: AttnMask::{mask:?} — compressed visibility is causal by definition"
+        ));
     }
     let (cd, kd) = (g.desc(c.cache).dtype, g.desc(k_cache).dtype);
     if cd != kd {

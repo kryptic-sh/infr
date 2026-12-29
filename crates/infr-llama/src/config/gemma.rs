@@ -130,10 +130,14 @@ impl ArchCtx<'_> {
         rope_dim: usize,
     ) -> Result<(usize, usize, usize, usize)> {
         let Self {
-            g, gemma4, step35, ..
+            g,
+            gemma4,
+            gemma4_assistant,
+            step35,
+            ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) = if gemma4 {
+        let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) = if gemma4 || gemma4_assistant {
             let hd_full = head_dim;
             let swa_key = mk("attention.key_length_swa");
             let hd_swa = match meta_u64(g, &swa_key)? {
@@ -254,6 +258,8 @@ impl ArchCtx<'_> {
             dots3note,
             gemma3n,
             modern_bert,
+            dflash,
+            gemma4_assistant,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -282,6 +288,8 @@ impl ArchCtx<'_> {
             || afmoe
             || dots3note
             || modern_bert
+            || dflash
+            || gemma4_assistant
         {
             0
         } else if let Some(arr) = g

@@ -51,6 +51,11 @@ pub(super) struct LoadCtx<'a> {
     pub(super) has_k_norm_b: &'a [bool],
     pub(super) has_layer0_attn_norm: bool,
     pub(super) has_attn_norm_2: &'a [bool],
+    pub(super) has_attn_post_norm: &'a [bool],
+    pub(super) has_ffn_post_norm: &'a [bool],
+    pub(super) has_tok_embd: bool,
+    pub(super) has_lm_head: bool,
+    pub(super) has_tok_norm: bool,
     pub(super) has_ffn_gate: &'a [bool],
     pub(super) has_fused_ffn_up: &'a [bool],
     pub(super) has_sinks: &'a [bool],
@@ -90,6 +95,11 @@ pub(super) struct DeclareCtx<'a> {
     pub(super) has_k_norm_b: &'a [bool],
     pub(super) has_layer0_attn_norm: bool,
     pub(super) has_attn_norm_2: &'a [bool],
+    pub(super) has_attn_post_norm: &'a [bool],
+    pub(super) has_ffn_post_norm: &'a [bool],
+    pub(super) has_tok_embd: bool,
+    pub(super) has_lm_head: bool,
+    pub(super) has_tok_norm: bool,
     pub(super) has_ffn_gate: &'a [bool],
     pub(super) has_fused_ffn_up: &'a [bool],
     pub(super) has_sinks: &'a [bool],
@@ -128,6 +138,10 @@ pub(super) struct Declared {
     pub(super) tok_norm: Option<TensorId>,
     pub(super) tok_norm_b: Option<TensorId>,
     pub(super) tok_type_b: Option<TensorId>,
+    pub(super) fc: Option<TensorId>,
+    pub(super) enc_output_norm: Option<TensorId>,
+    pub(super) nextn_proj_pre: Option<TensorId>,
+    pub(super) nextn_proj_post: Option<TensorId>,
     pub(super) output_res_score: Option<TensorId>,
     pub(super) hc_head: Option<HcTriple>,
     pub(super) q4_hc_head: Option<Qwen4HcMixW>,
@@ -414,6 +428,10 @@ pub(super) fn declare_weights(
         tok_norm,
         tok_norm_b,
         tok_type_b,
+        fc,
+        enc_output_norm,
+        nextn_proj_pre,
+        nextn_proj_post,
         hc_head,
         q4_hc_head,
         output_res_score,
@@ -452,6 +470,10 @@ pub(super) fn declare_weights(
         tok_norm,
         tok_norm_b,
         tok_type_b,
+        fc,
+        enc_output_norm,
+        nextn_proj_pre,
+        nextn_proj_post,
         output_res_score,
         hc_head,
         q4_hc_head,
@@ -613,6 +635,9 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         upload_q4_hc(up, l, "hc_attn")?;
     } else if !c.is_bert_encoder() && (l > 0 || !c.modern_bert || up.cx.has_layer0_attn_norm) {
         up.wload_layer(l, "attn_norm.weight")?;
+        if c.eagle3 {
+            up.wload_layer(l, "attn_norm_2.weight")?;
+        }
     }
     if c.attn_res_block_size > 0 {
         up.wload_layer(l, "attn_res_score.weight")?;
@@ -659,12 +684,12 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     let c = d.cx.c;
     let q4_ple = declare_q4_ple(d, l);
     let dsv41_engram = declare_dsv41_engram(d, l);
-    let (attn_norm, q4_attn_hc) = if c.qwen4exp {
-        (None, Some(declare_q4_hc(d, true)))
+    let (attn_norm, attn_norm_2, q4_attn_hc) = if c.qwen4exp {
+        (None, None, Some(declare_q4_hc(d, true)))
     } else if c.is_bert_encoder() || (l == 0 && c.modern_bert && !d.cx.has_layer0_attn_norm) {
-        (None, None)
+        (None, None, None)
     } else {
-        (Some(d.wpush()), None)
+        (Some(d.wpush()), c.eagle3.then(|| d.wpush()), None)
     };
     let (attn_res_score, ffn_res_score) = if c.attn_res_block_size > 0 {
         (Some(d.wpush()), Some(d.wpush()))
@@ -718,7 +743,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     } = declare_pre_ffn_norms(d, l);
     let q4_hc = q4_attn_hc.zip(q4_ffn_hc);
     let ffn = declare_ffn(d, l);
-    let (ffn_sub_norm, post_ffw, post_ffw_b) = declare_post_ffn(d);
+    let (ffn_sub_norm, post_ffw, post_ffw_b) = declare_post_ffn(d, l);
     let [pl_inp_gate, pl_proj, pl_post_norm] = declare_per_layer_input(d);
     let gemma3n = declare_gemma3n_layer(d);
     LayerW {
@@ -740,6 +765,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         ffn_sub_norm,
         post_ffw,
         post_ffw_b,
+        attn_norm_2,
         pl_inp_gate,
         pl_proj,
         pl_post_norm,
@@ -771,7 +797,7 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     if c.sub_norm && !c.is_qwen35_delta_layer(l) {
         up.wload_layer(l, "attn_sub_norm.weight")?;
     }
-    if c.sandwich_norm {
+    if up.cx.has_attn_post_norm[l] {
         up.wload_layer(
             l,
             if c.plamo2 {
@@ -829,7 +855,7 @@ fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
         };
     }
     let attn_sub_norm = (c.sub_norm && !c.is_qwen35_delta_layer(l)).then(|| d.wpush());
-    let post_attn = c.sandwich_norm.then(|| d.wpush());
+    let post_attn = d.cx.has_attn_post_norm[l].then(|| d.wpush());
     let (ffn_norm, q4_ffn_hc) = if c.qwen4exp {
         (None, Some(declare_q4_hc(d, true)))
     } else {
@@ -1340,7 +1366,7 @@ fn upload_post_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     if c.sub_norm {
         up.wload_layer(l, "ffn_sub_norm.weight")?;
     }
-    if c.sandwich_norm {
+    if up.cx.has_ffn_post_norm[l] {
         up.wload_layer(
             l,
             if c.plamo2 {
@@ -1356,13 +1382,14 @@ fn upload_post_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 /// `(ffn_sub_norm, post_ffw, post_ffw_b)`.
 fn declare_post_ffn(
     d: &mut Declarer<'_>,
+    l: usize,
 ) -> (Option<TensorId>, Option<TensorId>, Option<TensorId>) {
     let c = d.cx.c;
     if c.is_bert_encoder() {
         return (None, Some(d.wpush()), Some(d.wpush()));
     }
     let ffn_sub_norm = c.sub_norm.then(|| d.wpush());
-    let post_ffw = c.sandwich_norm.then(|| d.wpush());
+    let post_ffw = d.cx.has_ffn_post_norm[l].then(|| d.wpush());
     (ffn_sub_norm, post_ffw, None)
 }
 

@@ -316,6 +316,7 @@ pub(super) fn emit_lm_head(
         None
     };
     if let Some(logits) = logits {
+        let out_vocab = c.effective_output_vocab();
         let w_lm = w_lm.expect("logits build requires w_lm");
         let head_x = match hadamard {
             Some(h) if h.head => h.forward(g, lm_in, logits_rows, ne),
@@ -327,7 +328,7 @@ pub(super) fn emit_lm_head(
             dst: logits,
             m: logits_rows as u32,
             in_f: ne as u32,
-            out_f: c.vocab as u32,
+            out_f: out_vocab as u32,
             w_off: 0,
         });
         if c.logit_scale != 0.0 {
@@ -339,7 +340,7 @@ pub(super) fn emit_lm_head(
                 } else {
                     1.0 / c.logit_scale
                 },
-                n: (c.vocab * logits_rows) as u32,
+                n: (out_vocab * logits_rows) as u32,
             });
         }
         if c.final_softcap > 0.0 {
@@ -347,7 +348,7 @@ pub(super) fn emit_lm_head(
                 x: logits,
                 dst: logits,
                 cap: c.final_softcap,
-                n: (c.vocab * logits_rows) as u32,
+                n: (out_vocab * logits_rows) as u32,
             });
         }
         // On-device repetition, presence, and frequency penalties (`Op::Penalties`): runs after
@@ -382,13 +383,13 @@ pub(super) fn emit_lm_head(
         // final, and before any `Argmax`/`Sample` so the single COMPUTE -> COMPUTE|TRANSFER
         // barrier covers both consumers.
         let logits_host = if copy_logits_to_host {
-            let lh = g.output(f32d(c.vocab * logits_rows));
+            let lh = g.output(f32d(out_vocab * logits_rows));
             g.push(Op::Copy {
                 src: logits,
                 src_off: 0,
                 dst: lh,
                 dst_off: 0,
-                n: (c.vocab * logits_rows) as u32,
+                n: (out_vocab * logits_rows) as u32,
             });
             Some(lh)
         } else {
@@ -405,7 +406,7 @@ pub(super) fn emit_lm_head(
             g.push(Op::Argmax {
                 x: logits,
                 dst: tid,
-                n: c.vocab as u32,
+                n: out_vocab as u32,
                 rows: logits_rows as u32,
             });
             (Some(tid), None)
@@ -416,7 +417,7 @@ pub(super) fn emit_lm_head(
                 x: logits,
                 u: uin,
                 dst: tid,
-                n: c.vocab as u32,
+                n: out_vocab as u32,
                 top_k: sampler.top_k as u32,
                 temp: sampler.temp,
                 top_p: sampler.top_p,

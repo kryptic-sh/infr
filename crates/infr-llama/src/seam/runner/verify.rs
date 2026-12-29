@@ -14,6 +14,7 @@ pub(super) struct VerifyCtx<'a> {
     pub(super) ec: &'a EngineConfig,
     pub(super) caps: &'a Capabilities,
     pub(super) token_embd: TokenEmbd<'a>,
+    pub(super) d2t: Option<&'a [i64]>,
     pub(super) ple: Option<&'a PerLayerEmbd>,
     pub(super) prompt: &'a [u32],
     pub(super) start: usize,
@@ -36,6 +37,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
         ec,
         caps,
         token_embd,
+        d2t,
         ple,
         prompt,
         start,
@@ -52,7 +54,12 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
     if c.moe.is_some() || ple.is_some() {
         return Err(anyhow!("speculative verify: dense non-E2B models only"));
     }
-    let vf_scale = c.embed_scale();
+    let vf_scale = if c.dflash && build.has_tok_norm {
+        1.0
+    } else {
+        c.embed_scale()
+    };
+    let out_vocab = c.effective_output_vocab();
     let m = prompt.len() - start;
     let mut vf_hidden: Vec<f32> = Vec::with_capacity(m * ne);
     let token_embd = token_embd.get()?; // host embed gather → materialize the table
@@ -69,7 +76,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
         .map_err(|e| anyhow!("{e}"))?;
     // Written directly: `m` is the whole history on a full reprefill, and no reserve prices a
     // device buffer that size. Bounded device-side staging is in the backlog.
-    let vf_logits = crate::seam::logits::HostLogits::direct(be, m * c.vocab * 4)?;
+    let vf_logits = crate::seam::logits::HostLogits::direct(be, m * out_vocab * 4)?;
     be.upload(vf_hidden_buf.as_ref(), bytemuck::cast_slice(&vf_hidden))
         .map_err(|e| anyhow!("{e}"))?;
     be.upload(vf_pos_buf.as_ref(), bytemuck::cast_slice(&vf_positions))
@@ -92,6 +99,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
     // multi-row kernel (Metal), and the A/B escapes (INFR_GPU_ARGMAX=0 covers all device
     // argmax; INFR_GPU_MTP_ACCEPT=0 narrows to just this path).
     let gpu_verify_ids = verify_ids.is_some()
+        && d2t.is_none()
         && constraint.is_none()
         && caps.argmax_rows
         && ec.spec.gpu_argmax
@@ -164,6 +172,10 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
         out_ids.resize(m, 0);
         be.download(ib.as_ref(), bytemuck::cast_slice_mut(out_ids))
             .map_err(|e| anyhow!("{e}"))?;
+    } else if let Some(d2t) = d2t {
+        let mut raw = vec![0.0f32; m * out_vocab];
+        vf_logits.read(be, &mut raw)?;
+        *out_logits = super::scatter_d2t_logits(&raw, d2t, c.vocab, m);
     } else {
         out_logits.resize(m * c.vocab, 0.0);
         vf_logits.read(be, out_logits)?;

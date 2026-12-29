@@ -88,6 +88,9 @@ pub fn kv_row_elems(cfg: &Config, l: usize) -> (usize, usize) {
         // every non-gemma4 model, which is an accident this arch should not depend on.
         return (cfg.head_dim, 0);
     }
+    if cfg.gemma4_assistant && l != cfg.kv_src_layer(l) {
+        return (0, 0);
+    }
     let row = cfg.layer_n_kv(l) * cfg.layer_head_dim(l);
     (row, row)
 }

@@ -441,6 +441,11 @@ pub(in crate::adapter) fn attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     // full-context cache kv_len <= att_cap_rows always, so none of these gates move.
     let att_cap_rows = cap / (nkv * hd).max(1);
     infr_core::graph::check_attention(graph, op).map_err(be)?;
+    if matches!(mask, AttnMask::BidirectionalLeftWindow(_)) {
+        return Err(Error::Unsupported(format!(
+            "vulkan backend: Op::Attention mask {mask:?} is not yet implemented"
+        )));
+    }
     let fuse_q8 = rows == 1
         && hd > 0
         && hd.is_multiple_of(32)

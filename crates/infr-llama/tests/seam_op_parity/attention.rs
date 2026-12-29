@@ -261,6 +261,38 @@ fn attention_symmetric_window_and_bidirectional_alibi_cpu_parity() {
         }
     }
     assert!(maxerr(&got_alibi, &want_alibi) < 1e-5);
+
+    // 3. BidirectionalLeftWindow(3): query at abs = pos + i attends j in [abs + 1 - 3, kv_len).
+    let got_left = run_mask(AttnMask::BidirectionalLeftWindow(3));
+    let mut want_left = vec![0.0f32; rows * nh * hd];
+    for i in 0..rows {
+        let lo = (i + 1).saturating_sub(3);
+        let hi = kv_len;
+        for h in 0..nh {
+            let kvh = h / group;
+            let qb = (i * nh + h) * hd;
+            let sc: Vec<f64> = (lo..hi)
+                .map(|j| {
+                    let kb = (j * nkv + kvh) * hd;
+                    (0..hd)
+                        .map(|d| q_data[qb + d] as f64 * k_data[kb + d] as f64)
+                        .sum::<f64>()
+                        * scale as f64
+                })
+                .collect();
+            let m = sc.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let l: f64 = sc.iter().map(|&s| (s - m).exp()).sum();
+            for (idx, &s) in sc.iter().enumerate() {
+                let j = lo + idx;
+                let p = (s - m).exp() / l;
+                let vb = (j * nkv + kvh) * hd;
+                for d in 0..hd {
+                    want_left[qb + d] += (p * v_data[vb + d] as f64) as f32;
+                }
+            }
+        }
+    }
+    assert!(maxerr(&got_left, &want_left) < 1e-5);
 }
 
 // ── Op::Attention sinks (deepseek4's attn_sinks) ─────────────────────────────────────────────

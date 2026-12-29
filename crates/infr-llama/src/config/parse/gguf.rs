@@ -7,6 +7,10 @@ use super::super::cohere2::{
     cohere2_checks, cohere2_logit_scale, cohere2_swa_and_rope, parse_swa_pattern,
     parse_swa_pattern_with_default,
 };
+use super::super::dflash::{
+    dflash_activation, dflash_checks, dflash_rope_sections, parse_dflash_target_layers,
+    refuse_unsupported_dflash_variants,
+};
 use super::super::dimensions::{
     check_size_products, held_count, largest_tensor_dimension, model_number,
     positive_model_dimension,
@@ -15,6 +19,7 @@ use super::super::dots3note::{
     dots3note_checks, dots3note_indexer_types, dots3note_mla_swa_keys, dots3note_swa_pattern,
 };
 use super::super::dream_llada::dream_llada_checks;
+use super::super::eagle3::{eagle3_checks, parse_eagle3_target_layers, read_d2t_vocab};
 use super::super::ernie::ernie4_5_moe_tensors;
 use super::super::falcon_h1::falcon_h1_checks;
 use super::super::gemma::gemma3_linear_factor;
@@ -24,6 +29,7 @@ use super::super::gemma3n::{
     GEMMA3N_N_LAYER_KV_FROM_START, GEMMA3N_N_LAYER_SPARSITY, GEMMA3N_SPARSITY_STD_MUL,
     gemma3n_checks,
 };
+use super::super::gemma4_assistant::gemma4_assistant_checks;
 use super::super::glm_dsa::{
     glm_dsa_checks, glm_dsa_indexer_types, parse_indexer_types, parse_per_layer_bools,
 };
@@ -192,8 +198,14 @@ impl Config {
             dream,
             llada,
             llada_moe,
+            eagle3,
+            dflash,
+            gemma4_assistant,
             ..
         } = cx;
+        if dflash {
+            refuse_unsupported_dflash_variants(g, &arch)?;
+        }
         let mk = |k: &str| format!("{arch}.{k}");
         let (q_lora_rank, kv_lora_rank, key_length_mla, value_length_mla, qk_rope_dim) =
             cx.mla_keys()?;
@@ -364,7 +376,7 @@ impl Config {
         } else {
             (Vec::new(), Vec::new())
         };
-        let rope_pattern = if mistral_large4 {
+        let rope_pattern = if mistral_large4 || dflash {
             mistral_large4_rope_pattern(g, &arch, n_layer)?
         } else if cohere2 {
             cohere2_rope_pattern
@@ -486,7 +498,7 @@ impl Config {
             &mk("embedding_length"),
             meta_u64(g, &mk("embedding_length"))?.context("embedding_length")?,
         )?;
-        let step35_swa_layers = if step35 || hy_v4_flash {
+        let step35_swa_layers = if step35 || hy_v4_flash || gemma4_assistant {
             let swa = step35_swa_pattern(
                 g,
                 &mk("attention.sliding_window_pattern"),
@@ -549,7 +561,11 @@ impl Config {
         } else {
             (Vec::new(), None, None)
         };
-        let (n_head, n_head_swa, head_count_0) = if step35 || hy_v4_flash || dots3note {
+        let (n_head, n_head_swa, head_count_0) = if step35
+            || hy_v4_flash
+            || dots3note
+            || gemma4_assistant
+        {
             step35_head_counts(
                 g,
                 &mk("attention.head_count"),
@@ -624,7 +640,7 @@ impl Config {
         } else {
             Vec::new()
         };
-        let (n_kv, n_kv_swa, mixer_layers) = if step35 {
+        let (n_kv, n_kv_swa, mixer_layers) = if step35 || gemma4_assistant {
             let (full, swa) = step35_kv_heads(
                 g,
                 &mk("attention.head_count_kv"),
@@ -684,7 +700,7 @@ impl Config {
             RopeReads {
                 deepseek2,
                 deepseek4,
-                gemma4,
+                gemma4: gemma4 || gemma4_assistant,
                 step35,
                 qwen35: qwen35 || qwen4exp,
                 yarn: yarn_file.is_some(),
@@ -692,8 +708,9 @@ impl Config {
                 head_dim,
                 swa_base: lfm3
                     || dots3note
+                    || gemma4_assistant
                     || ((afmoe || mellum) && swa_window > 0)
-                    || (swa_window > 0 && !deepseek4 && !lfm2 && !cohere2),
+                    || (swa_window > 0 && !deepseek4 && !lfm2 && !cohere2 && !dflash),
             },
             rope_dim,
             rope_theta,
@@ -724,7 +741,12 @@ impl Config {
             final_softcap
         };
         let eos = crate::eos_token_id(g.metadata())?;
-        let vocab = token_embd_vocab(g)?;
+        let draft_vocab = if eagle3 || dflash {
+            read_d2t_vocab(g)?
+        } else {
+            0
+        };
+        let vocab = token_embd_vocab(g, &arch, eagle3, dflash, draft_vocab)?;
         let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = cx.ssm_dims()?;
         let (ssm_d_conv, kda_head_dim, kda_gate_lower_bound) =
             if kimi_linear || glm5_next || kimi_k3 || bailingmoe3 {
@@ -773,6 +795,8 @@ impl Config {
             qwen35_rope_sections(g, &arch)?
         } else if hy_v4_flash || bailingmoe3 {
             hy_v4_flash_rope_sections(g, &arch, qk_rope_dim)?
+        } else if dflash {
+            dflash_rope_sections(g, &arch, rope_dim)?
         } else {
             [0u32; 4]
         };
@@ -786,8 +810,18 @@ impl Config {
         )?;
         let (swa_layers, shortconv_l_cache) = if mimo2 {
             (mimo2_swa, 0)
-        } else if step35 || hy_v4_flash || dots3note {
+        } else if step35 || hy_v4_flash || dots3note || gemma4_assistant {
             (step35_swa_layers, 0)
+        } else if dflash && swa_window > 0 {
+            (
+                step35_swa_pattern(
+                    g,
+                    &mk("attention.sliding_window_pattern"),
+                    n_layer_all,
+                    n_layer,
+                )?,
+                0,
+            )
         } else if cohere2 {
             (cohere2_swa_layers, 0)
         } else if (afmoe || mellum) && swa_window > 0 {
@@ -802,14 +836,31 @@ impl Config {
         } else {
             cx.lfm3_extras(n_layer, &shortconv_layers)?
         };
-        let attn_value_scale = cx.mimo2_value_scale()?;
+        let attn_value_scale = if dflash {
+            match meta_f64(g, &mk("attention.value_scale"))? {
+                Some(v) => {
+                    let v = v as f32;
+                    if !v.is_finite() {
+                        bail!("{} = {v} is not finite", mk("attention.value_scale"));
+                    }
+                    if v == 1.0 || v == 0.0 { 0.0 } else { v }
+                }
+                None => 0.0,
+            }
+        } else {
+            cx.mimo2_value_scale()?
+        };
         let mimo2_dense_layers = if mimo2 {
             mimo2_dense_layers(g, n_layer)
         } else {
             Vec::new()
         };
-        let sandwich_norm =
-            gemma || hy_v4_flash || plamo2 || afmoe || (lfm3 && lfm3_sandwich_norm(g, n_layer)?);
+        let sandwich_norm = gemma
+            || gemma4_assistant
+            || hy_v4_flash
+            || plamo2
+            || afmoe
+            || (lfm3 && lfm3_sandwich_norm(g, n_layer)?);
         // DeepSeek: first N layers are dense FFN, the rest are MoE.
         // ernie4_5-moe reads the same key, optional (`ernie4-5.cpp::load_arch_hparams`).
         // hy_v3 reads optional `leading_dense_block_count` or infers it from absent routers.
@@ -866,6 +917,8 @@ impl Config {
         };
         let ffn_act = if modern_bert {
             modern_bert_activation(g, &arch)?
+        } else if dflash {
+            dflash_activation(g, &arch)?
         } else if kimi_k3 {
             infr_core::graph::Activation::Situ {
                 beta: situ_beta,
@@ -891,8 +944,40 @@ impl Config {
         };
         let (embedding_scale, residual_scale, attention_scale, logit_scale) = if cohere2 {
             (0.0, 0.0, 0.0, cohere2_logit_scale(g, &arch)?)
+        } else if dflash {
+            let es = meta_f64(g, &mk("embedding_scale"))?.map_or(0.0, |v| v as f32);
+            let asc = meta_f64(g, &mk("attention.scale"))?.map_or(0.0, |v| v as f32);
+            if !es.is_finite() {
+                bail!("{} = {es} must be finite", mk("embedding_scale"));
+            }
+            if !asc.is_finite() {
+                bail!("{} = {asc} must be finite", mk("attention.scale"));
+            }
+            (es, 0.0, asc, 0.0)
+        } else if gemma4_assistant {
+            (0.0, 0.0, 1.0, 0.0)
         } else {
             cx.granite_hybrid_scales()?
+        };
+        let target_layers = if eagle3 {
+            parse_eagle3_target_layers(g, &mk("target_layers"))?
+        } else if dflash {
+            parse_dflash_target_layers(g, &mk("target_layers"))?
+        } else {
+            Vec::new()
+        };
+        let target_hidden_size = if eagle3 {
+            cx.req_dim("target_hidden_size")?
+        } else {
+            0
+        };
+        let norm_before_residual =
+            eagle3 && meta_bool(g, &mk("norm_before_residual"))?.unwrap_or(false);
+        let norm_before_fc = eagle3 && meta_bool(g, &mk("norm_before_fc"))?.unwrap_or(false);
+        let dflash_block_size = if dflash {
+            cx.opt_number("block_size")?
+        } else {
+            0
         };
         let granite_nope =
             granite_hybrid && !meta_bool(g, &mk("rope.scaling.finetuned"))?.unwrap_or(true);
@@ -904,7 +989,7 @@ impl Config {
             || jina_bert_v3
             || gemma_embedding
             || gemma_embedding2
-            || (llama_embed && !meta_bool(g, &mk("attention.causal"))?.unwrap_or(true))
+            || ((llama_embed || dflash) && !meta_bool(g, &mk("attention.causal"))?.unwrap_or(true))
             || dream
             || llada
             || llada_moe;
@@ -959,6 +1044,8 @@ impl Config {
         let max_alibi_bias = if jina_bert_v2 { 8.0 } else { 0.0 };
         let n_embd_out = if gemma_embedding2 {
             cx.opt_number("embedding_length_out")?
+        } else if gemma4_assistant {
+            cx.req_dim("embedding_length_out")?
         } else {
             0
         };
@@ -1037,7 +1124,10 @@ impl Config {
                 || step35
                 || mistral_large4
                 || granite_hybrid
-                || apertus,
+                || apertus
+                || eagle3
+                || dflash
+                || gemma4_assistant,
             gemma,
             gemma3n,
             laurel_rank,
@@ -1120,6 +1210,15 @@ impl Config {
             dream,
             llada,
             llada_moe,
+            eagle3,
+            dflash,
+            gemma4_assistant,
+            target_layers,
+            target_hidden_size,
+            norm_before_residual,
+            norm_before_fc,
+            draft_vocab,
+            dflash_block_size,
             shift_logits,
             mask_token,
             n_embd_out,
@@ -1362,6 +1461,15 @@ impl Config {
         }
         if dream || llada || llada_moe {
             dream_llada_checks(g, &cfg)?;
+        }
+        if eagle3 {
+            eagle3_checks(g, &cfg)?;
+        }
+        if dflash {
+            dflash_checks(g, &cfg)?;
+        }
+        if gemma4_assistant {
+            gemma4_assistant_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

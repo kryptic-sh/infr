@@ -61,6 +61,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             AttnMask::Causal
             | AttnMask::Canvas { .. }
             | AttnMask::BidirectionalSwa(_)
+            | AttnMask::BidirectionalLeftWindow(_)
             | AttnMask::BidirectionalAlibi { .. } => 0,
         };
         let sk = sinks.map(r).transpose()?;
@@ -128,6 +129,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             AttnMask::SlidingWindow(w) => *w,
             AttnMask::Canvas { .. }
             | AttnMask::BidirectionalSwa(_)
+            | AttnMask::BidirectionalLeftWindow(_)
             | AttnMask::BidirectionalAlibi { .. } => {
                 return Err(be(format!(
                     "vulkan adapter: Op::Attention with sinks/key_bias under {mask:?} has no kernel"
@@ -639,6 +641,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             AttnMask::SlidingWindow(w) => *w,
             AttnMask::Canvas { .. }
             | AttnMask::BidirectionalSwa(_)
+            | AttnMask::BidirectionalLeftWindow(_)
             | AttnMask::BidirectionalAlibi { .. } => {
                 unreachable!("nonfa_ok excludes bidirectional masks")
             }
@@ -714,7 +717,9 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             AttnMask::Canvas { lo } => Some((0u32, *lo as u32)),
             AttnMask::BidirectionalSwa(w) => Some((1u32, *w as u32)),
             AttnMask::BidirectionalAlibi { max_bias_bits } => Some((2u32, *max_bias_bits)),
-            AttnMask::Causal | AttnMask::SlidingWindow(_) => None,
+            AttnMask::Causal
+            | AttnMask::SlidingWindow(_)
+            | AttnMask::BidirectionalLeftWindow(_) => None,
         } {
             if self.a.sinks.is_some() || self.a.key_bias.is_some() {
                 return Err(be(format!(
@@ -744,7 +749,8 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             AttnMask::SlidingWindow(w) => *w,
             AttnMask::Canvas { .. }
             | AttnMask::BidirectionalSwa(_)
-            | AttnMask::BidirectionalAlibi { .. } => unreachable!("handled above"),
+            | AttnMask::BidirectionalLeftWindow(_)
+            | AttnMask::BidirectionalAlibi { .. } => unreachable!("handled or refused above"),
         };
         let sk = self.a.sinks.map(r).transpose()?;
         rec.attention_prefill_nc_fa_impl(
@@ -814,7 +820,9 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             AttnMask::Causal => 0,
             AttnMask::SlidingWindow(w) => *w,
             AttnMask::Canvas { .. } => 0,
-            AttnMask::BidirectionalSwa(_) | AttnMask::BidirectionalAlibi { .. } => {
+            AttnMask::BidirectionalSwa(_)
+            | AttnMask::BidirectionalLeftWindow(_)
+            | AttnMask::BidirectionalAlibi { .. } => {
                 unreachable!("`attention` refuses {mask:?} before split_k")
             }
         };
@@ -950,7 +958,9 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             AttnMask::Canvas { lo } => Some((0u32, *lo as u32)),
             AttnMask::BidirectionalSwa(w) => Some((1u32, *w as u32)),
             AttnMask::BidirectionalAlibi { max_bias_bits } => Some((2u32, *max_bias_bits)),
-            AttnMask::Causal | AttnMask::SlidingWindow(_) => None,
+            AttnMask::Causal
+            | AttnMask::SlidingWindow(_)
+            | AttnMask::BidirectionalLeftWindow(_) => None,
         } {
             if self.a.sinks.is_some() || self.a.key_bias.is_some() {
                 return Err(be(format!(
@@ -980,7 +990,8 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             AttnMask::SlidingWindow(w) => *w,
             AttnMask::Canvas { .. }
             | AttnMask::BidirectionalSwa(_)
-            | AttnMask::BidirectionalAlibi { .. } => unreachable!("handled above"),
+            | AttnMask::BidirectionalLeftWindow(_)
+            | AttnMask::BidirectionalAlibi { .. } => unreachable!("handled or refused above"),
         };
         let sk = self.a.sinks.map(r).transpose()?;
         // KV u64/BDA (#74): fork to the pointer-read twin when both KV buffers expose a

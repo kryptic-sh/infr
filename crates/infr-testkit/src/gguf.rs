@@ -268,10 +268,12 @@ impl TensorSpec {
                     "{}: {dt:?} is a KV-cache-only format with no GGUF GGML_TYPE tag",
                     self.name
                 ),
-                DType::F32 | DType::F16 | DType::Bf16 | DType::I32 | DType::U32 => panic!(
-                    "{}: {dt:?} is not a quantized weight format; use Fill::Rand/Exact/ExactF16/ExactBf16/ExactIds instead of Fill::Quant",
-                    self.name
-                ),
+                DType::F32 | DType::F16 | DType::Bf16 | DType::I32 | DType::U32 | DType::I64 => {
+                    panic!(
+                        "{}: {dt:?} is not a quantized weight format; use Fill::Rand/Exact/ExactF16/ExactBf16/ExactIds/Encoded instead of Fill::Quant",
+                        self.name
+                    )
+                }
                 _ => dt,
             },
             _ => DType::F32,

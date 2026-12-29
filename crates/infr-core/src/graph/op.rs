@@ -23,6 +23,10 @@ pub enum AttnMask {
     /// `LLAMA_SWA_TYPE_SYMMETRIC` with `causal_attn = false`): query row at absolute position
     /// `abs` attends keys in `[abs.saturating_sub(w / 2), (abs + w / 2 + 1).min(kv_len))`.
     BidirectionalSwa(usize),
+    /// Bidirectional left-bounded sliding-window attention (`dflash` SWA layers, matching
+    /// llama.cpp's `LLAMA_SWA_TYPE_STANDARD` with `causal_attn = false`): query row at absolute
+    /// position `abs` attends keys in `[abs.saturating_sub(w.saturating_sub(1)), kv_len)`.
+    BidirectionalLeftWindow(usize),
     /// Non-causal bidirectional attention with ALiBi head-slope bias (`jina-bert-v2`):
     /// query row at `p1 = pos + ti` attends to all keys `p0` in `[0, kv_len)` with additive
     /// score bias `-slope(h) * |p1 - p0|`, where `max_bias = f32::from_bits(max_bias_bits)`

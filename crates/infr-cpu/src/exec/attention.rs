@@ -251,6 +251,10 @@ pub(super) fn mask_bounds(mask: AttnMask, abs: usize, kv_len: usize) -> (usize, 
             let hi = (abs + half + 1).min(kv_len);
             (lo.min(hi), hi)
         }
+        AttnMask::BidirectionalLeftWindow(w) => {
+            let lo = if w > 0 { abs.saturating_sub(w - 1) } else { 0 };
+            (lo.min(kv_len), kv_len)
+        }
         AttnMask::BidirectionalAlibi { .. } => (0, kv_len),
     }
 }
@@ -564,7 +568,9 @@ impl CpuBackend {
                 AttnMask::Causal => (0usize, None),
                 AttnMask::SlidingWindow(w) => (w, None),
                 AttnMask::Canvas { lo } => (0usize, Some(lo)),
-                AttnMask::BidirectionalSwa(_) | AttnMask::BidirectionalAlibi { .. } => {
+                AttnMask::BidirectionalSwa(_)
+                | AttnMask::BidirectionalLeftWindow(_)
+                | AttnMask::BidirectionalAlibi { .. } => {
                     return Err(self.refuse(format!(
                         "cpu backend: emulation: op {op_idx}: {:?} \
                          has no GPU kernel to emulate",

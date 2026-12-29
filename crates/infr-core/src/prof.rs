@@ -246,6 +246,7 @@ pub fn op_label(op: &Op, g: &Graph) -> String {
                 AttnMask::SlidingWindow(_) => "swa",
                 AttnMask::Canvas { .. } => "canvas",
                 AttnMask::BidirectionalSwa(_) => "bidir_swa",
+                AttnMask::BidirectionalLeftWindow(_) => "bidir_left_win",
                 AttnMask::BidirectionalAlibi { .. } => "alibi",
             }
         ),

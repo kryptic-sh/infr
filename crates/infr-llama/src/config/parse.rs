@@ -81,7 +81,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::MODERN_BERT
         | crate::arch::JINA_BERT_V3
         | crate::arch::DREAM
-        | crate::arch::LLADA => false,
+        | crate::arch::LLADA
+        | crate::arch::EAGLE3 => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
@@ -91,6 +92,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::GEMMA_EMBEDDING
         | crate::arch::GEMMA_EMBEDDING2
         | crate::arch::LLADA_MOE
+        | crate::arch::DFLASH
+        | crate::arch::GEMMA4_ASSISTANT
         | crate::arch::LFM2
         | crate::arch::LFM2MOE
         | crate::arch::LFM3
@@ -205,6 +208,9 @@ pub(super) struct ArchCtx<'a> {
     pub(super) dream: bool,
     pub(super) llada: bool,
     pub(super) llada_moe: bool,
+    pub(super) eagle3: bool,
+    pub(super) dflash: bool,
+    pub(super) gemma4_assistant: bool,
     pub(super) mistral3: bool,
 }
 
@@ -334,6 +340,9 @@ impl<'a> ArchCtx<'a> {
         let dream = arch == crate::arch::DREAM;
         let llada = arch == crate::arch::LLADA;
         let llada_moe = arch == crate::arch::LLADA_MOE;
+        let eagle3 = arch == crate::arch::EAGLE3;
+        let dflash = arch == crate::arch::DFLASH;
+        let gemma4_assistant = arch == crate::arch::GEMMA4_ASSISTANT;
         Ok(Self {
             g,
             arch,
@@ -399,6 +408,9 @@ impl<'a> ArchCtx<'a> {
             dream,
             llada,
             llada_moe,
+            eagle3,
+            dflash,
+            gemma4_assistant,
             mistral3,
         })
     }
@@ -440,20 +452,49 @@ impl<'a> ArchCtx<'a> {
 }
 
 /// [`Config::vocab`]: the rows of `token_embd.weight` (GGUF shape `[n_embd, vocab]`), read from
-/// the tensor header, no load.
-fn token_embd_vocab(g: &Gguf) -> Result<usize> {
-    let shape = g
-        .tensors()
-        .iter()
-        .find(|t| t.name == "token_embd.weight")
-        .map(|t| t.shape.as_slice())
-        .context("token_embd.weight shape")?;
-    // A zero dimension makes the tensor empty, so the file's length would not bound the others.
-    if shape.contains(&0) {
-        bail!("token_embd.weight has shape {shape:?}: no dimension may be zero");
+/// the tensor header, no load. On `eagle3` / `dflash` checkpoints that inherit target embeddings
+/// without carrying `token_embd.weight`, falls back to `{arch}.vocab_size`,
+/// `tokenizer.ggml.tokens` length, or `output.weight` when no `d2t` remapping is active.
+fn token_embd_vocab(
+    g: &Gguf,
+    arch: &str,
+    eagle3: bool,
+    dflash: bool,
+    draft_vocab: usize,
+) -> Result<usize> {
+    if let Some(t) = g.tensors().iter().find(|t| t.name == "token_embd.weight") {
+        let shape = t.shape.as_slice();
+        // A zero dimension makes the tensor empty, so the file's length would not bound the others.
+        if shape.contains(&0) {
+            bail!("token_embd.weight has shape {shape:?}: no dimension may be zero");
+        }
+        let rows = *shape.last().context("token_embd.weight shape")?;
+        return token_rows(rows);
     }
-    let rows = *shape.last().context("token_embd.weight shape")?;
-    token_rows(rows)
+    if eagle3 || dflash {
+        if let Some(v) = meta_u64(g, &format!("{arch}.vocab_size"))? {
+            return positive_model_dimension(&format!("{arch}.vocab_size"), v);
+        }
+        if let Some(toks) = crate::md_arr(g.metadata(), "tokenizer.ggml.tokens")?
+            && !toks.is_empty()
+        {
+            return positive_model_dimension("tokenizer.ggml.tokens", toks.len() as u64);
+        }
+        if draft_vocab == 0
+            && let Some(t) = g.tensors().iter().find(|t| t.name == "output.weight")
+        {
+            let shape = t.shape.as_slice();
+            if shape.contains(&0) {
+                bail!("output.weight has shape {shape:?}: no dimension may be zero");
+            }
+            let rows = *shape.last().context("output.weight shape")?;
+            return token_rows(rows);
+        }
+        bail!(
+            "{arch}: token_embd.weight is missing and neither {arch}.vocab_size nor tokenizer.ggml.tokens gives vocab size"
+        );
+    }
+    bail!("token_embd.weight shape missing");
 }
 
 /// The layers whose file carries a fused `blk.{l}.ffn_gate_up_exps.weight` bank.

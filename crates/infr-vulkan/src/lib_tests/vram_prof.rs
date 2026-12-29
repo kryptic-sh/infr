@@ -27,35 +27,6 @@ fn vram_forward_line_gives_the_count_before_and_after_the_forward() {
     );
 }
 
-/// Collects the message of every `tracing` event, for the test below.
-struct EventLines(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for EventLines {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.is_event()
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Message(String);
-        impl tracing::field::Visit for Message {
-            fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
-                if f.name() == "message" {
-                    self.0 = format!("{v:?}");
-                }
-            }
-        }
-        let mut m = Message(String::new());
-        event.record(&mut m);
-        self.0.lock().unwrap().push(m.0);
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 /// With `prof.vram` on, every `Backend::execute` of a forward logs one `vram forward N` line,
 /// numbered from 1, whose counts equal the live object counts read just before and just after
 /// that execute; the sampler's one-op `Op::EbSample` graph is not a forward, and logs no line
@@ -133,9 +104,8 @@ fn vram_forward_lines_follow_each_execute() {
         {
             sample_binds.bind(id, buf.as_ref());
         }
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let mut read = Vec::new();
-        tracing::subscriber::with_default(EventLines(lines.clone()), || {
+        let (read, events) = infr_testkit::log_capture::capture(|| {
+            let mut read = Vec::new();
             for _ in 0..3 {
                 be.execute(sample_plan.as_ref(), &sample_binds)
                     .expect("execute the sampler");
@@ -143,10 +113,11 @@ fn vram_forward_lines_follow_each_execute() {
                 be.execute(plan.as_ref(), &binds).expect("execute");
                 read.push((before, be.shared.memory_counts()));
             }
+            read
         });
-        let lines = lines.lock().unwrap().clone();
-        let lines: Vec<String> = lines
+        let lines: Vec<String> = events
             .into_iter()
+            .map(|e| e.message)
             .filter(|l| l.starts_with("vram forward "))
             .collect();
         Some((lines, read))

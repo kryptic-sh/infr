@@ -28,3 +28,4 @@ infr-gguf.workspace = true
 half.workspace = true
 bytemuck.workspace = true
 rngr.workspace = true
+tracing.workspace = true

@@ -443,7 +443,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Catch out-of-bounds and freed-buffer bugs in the shaders](gpu-memory-safety-net.md)
 - [Int8 tests that expect an int8 decode kernel or a variable](int8-tests-other-cards.md)
 - [The llama.cpp logit check passes a wrong ERNIE graph](llama-debug-oracle-bounds.md)
-- [Tests that capture the log each do it their own way](log-capture-helpers.md)
 - [Model tests can still pass without their model](model-tests-pass-without-model.md)
 - [The recipe for a MoE port lacks the test that catches a wrong router](moe-port-token-test.md)
 - [`noisy_inputs` seeds every case from the seed alone, so the pairwise test's cases are correlated](mrows-test-seed-reuse.md)

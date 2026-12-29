@@ -1186,63 +1186,17 @@ async fn the_body_limit_is_configurable() {
 
 // --- the log ------------------------------------------------------------
 
-/// Every event's fields, as text. Global rather than per thread, since a streamed generation
-/// logs from a blocking thread; a test tells its own lines apart by what it put in them.
-static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// Lines holding one of these texts keep whoever logs them for that long.
-static STALLS: std::sync::Mutex<Vec<(&str, Duration)>> = std::sync::Mutex::new(Vec::new());
-
 /// From now on, keep the thread that logs a line holding `text` for `time`.
 pub fn stall_logging(text: &'static str, time: Duration) {
-    STALLS.lock().unwrap().push((text, time));
-}
-
-struct Capture;
-
-impl tracing::Subscriber for Capture {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Line(String);
-        impl tracing::field::Visit for Line {
-            fn record_debug(&mut self, field: &tracing::field::Field, v: &dyn std::fmt::Debug) {
-                use std::fmt::Write as _;
-                let _ = write!(self.0, "{}={v:?} ", field.name());
-            }
-        }
-        let mut line = Line(String::new());
-        event.record(&mut line);
-        // Last, after a space, so that a line's fields all read ` key=value `.
-        let level = event.metadata().level();
-        let _ = std::fmt::Write::write_fmt(&mut line.0, format_args!("level={level} "));
-        let stall = STALLS
-            .lock()
-            .unwrap()
-            .iter()
-            .find_map(|&(text, time)| line.0.contains(text).then_some(time));
-        LOGGED.lock().unwrap().push(line.0);
-        if let Some(time) = stall {
-            std::thread::sleep(time);
-        }
-    }
+    infr_testkit::log_capture::stall_on(text, time);
 }
 
 /// Start capturing the process's log, once however many tests ask.
 pub fn capture_log() {
-    static INSTALL: std::sync::Once = std::sync::Once::new();
-    INSTALL.call_once(|| tracing::subscriber::set_global_default(Capture).unwrap());
+    infr_testkit::log_capture::install();
 }
 
 /// The lines captured so far.
 pub fn logged() -> Vec<String> {
-    LOGGED.lock().unwrap().clone()
+    infr_testkit::log_capture::global_lines()
 }

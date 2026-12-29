@@ -1216,76 +1216,7 @@ fn post_load_room_for(
         + super::POST_KV_DEVICE_RESERVE
 }
 
-/// Minimal `tracing::Subscriber` that captures `WARN` messages emitted on the current thread so
-/// tests can verify both the exact warning wording and its absence.
-struct WarnCapture {
-    warns: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-}
-
-impl tracing::Subscriber for WarnCapture {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        *metadata.level() <= tracing::Level::WARN
-    }
-
-    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        if *event.metadata().level() != tracing::Level::WARN {
-            return;
-        }
-        struct MsgVisitor(String);
-        impl tracing::field::Visit for MsgVisitor {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
-                }
-            }
-            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                if field.name() == "message" {
-                    self.0 = value.to_owned();
-                }
-            }
-        }
-        let mut visitor = MsgVisitor(String::new());
-        event.record(&mut visitor);
-        self.warns
-            .lock()
-            .expect("warn capture lock")
-            .push(visitor.0);
-    }
-
-    fn enter(&self, _span: &tracing::span::Id) {}
-
-    fn exit(&self, _span: &tracing::span::Id) {}
-}
-
-fn capture_warns<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
-    // Keep a second live `Dispatch` registered so `tracing-core`'s callsite registry never falls
-    // back to `Rebuilder::JustOne`: when at most one dispatcher is live, another `cargo test`
-    // thread that first reaches a `tracing::warn!` callsite without a subscriber queries only its
-    // own no-op default and caches `Interest::never()`, causing `with_default` on this thread to
-    // miss the event.
-    static KEEP: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
-        tracing::Dispatch::new(WarnCapture {
-            warns: std::sync::Arc::default(),
-        })
-    });
-    std::sync::LazyLock::force(&KEEP);
-
-    let warns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sub = WarnCapture {
-        warns: std::sync::Arc::clone(&warns),
-    };
-    let out = tracing::subscriber::with_default(sub, f);
-    let captured = warns.lock().expect("warn capture lock").clone();
-    (out, captured)
-}
+use infr_testkit::log_capture::capture_warns;
 
 /// Reusable inputs for `decide_dense_residency` tests so each case states only what varies.
 struct ResidencyCase {

@@ -1072,57 +1072,7 @@ fn tekken_patterns_split_the_same_for_the_grammar_engine() {
     }
 }
 
-/// Captures `WARN` events on the current thread to assert that `kimi-k2` emits no fallback
-/// warning while an unmapped `tokenizer.ggml.pre` still does.
-fn capture_warns<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
-    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-    impl tracing::Subscriber for Capture {
-        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-            *metadata.level() <= tracing::Level::WARN
-        }
-        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            if *event.metadata().level() != tracing::Level::WARN {
-                return;
-            }
-            struct MsgVisitor(String);
-            impl tracing::field::Visit for MsgVisitor {
-                fn record_debug(
-                    &mut self,
-                    field: &tracing::field::Field,
-                    value: &dyn std::fmt::Debug,
-                ) {
-                    if field.name() == "message" {
-                        self.0 = format!("{value:?}");
-                    }
-                }
-                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                    if field.name() == "message" {
-                        self.0 = value.to_owned();
-                    }
-                }
-            }
-            let mut visitor = MsgVisitor(String::new());
-            event.record(&mut visitor);
-            self.0.lock().expect("warn capture lock").push(visitor.0);
-        }
-        fn enter(&self, _span: &tracing::span::Id) {}
-        fn exit(&self, _span: &tracing::span::Id) {}
-    }
-
-    static KEEP: std::sync::LazyLock<tracing::Dispatch> =
-        std::sync::LazyLock::new(|| tracing::Dispatch::new(Capture(std::sync::Arc::default())));
-    std::sync::LazyLock::force(&KEEP);
-
-    let warns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let out = tracing::subscriber::with_default(Capture(std::sync::Arc::clone(&warns)), f);
-    let captured = warns.lock().expect("warn capture lock").clone();
-    (out, captured)
-}
+use infr_testkit::log_capture::capture_warns;
 
 /// `kimi-k2` builds with zero fallback warning (both with explicit merges and when
 /// `tokenizer.ggml.merges` is omitted, matching `llama_vocab::impl::load`) and splits ASCII, CJK,

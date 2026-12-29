@@ -44,6 +44,7 @@ pub mod gguf;
 pub mod gpu_env;
 mod linear;
 pub mod llama_cpp;
+pub mod log_capture;
 mod measure;
 mod near_tie;
 mod oracle;

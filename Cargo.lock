@@ -1315,6 +1315,7 @@ dependencies = [
  "http-body-util",
  "infr-chat",
  "infr-core",
+ "infr-testkit",
  "serde",
  "serde_json",
  "subtle",
@@ -1332,6 +1333,7 @@ dependencies = [
  "infr-core",
  "infr-gguf",
  "rngr",
+ "tracing",
 ]
 
 [[package]]

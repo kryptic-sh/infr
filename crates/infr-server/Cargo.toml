@@ -25,6 +25,7 @@ subtle.workspace = true
 futures-util = "0.3"
 
 [dev-dependencies]
+infr-testkit.workspace = true
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tokio = { workspace = true, features = ["test-util"] }

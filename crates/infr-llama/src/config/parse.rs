@@ -86,7 +86,9 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::HUNYUAN_MOE
         | crate::arch::HY_V3
         | crate::arch::STEP35
-        | crate::arch::PLAMO2 => true,
+        | crate::arch::PLAMO2
+        | crate::arch::BAILINGMOE2
+        | crate::arch::DOTS1 => true,
         // qwen35's full-attention layers are qk-normed like qwen3/gemma (see `docs/models/qwen35.md`).
         // Kept as its own match arm (rather than folded into `arch::TRANSFORMER` above) because
         // `qwen35` gates a handful of qwen35-only fields; the error message renders both lists so
@@ -165,6 +167,8 @@ pub(super) struct ArchCtx<'a> {
     pub(super) plamo2: bool,
     pub(super) cohere2: bool,
     pub(super) cohere2_moe: bool,
+    pub(super) bailingmoe2: bool,
+    pub(super) dots1: bool,
     pub(super) mistral3: bool,
 }
 
@@ -276,6 +280,8 @@ impl<'a> ArchCtx<'a> {
         let plamo2 = arch == crate::arch::PLAMO2;
         let cohere2_moe = arch == crate::arch::COHERE2MOE;
         let cohere2 = arch == crate::arch::COHERE2 || cohere2_moe;
+        let bailingmoe2 = arch == crate::arch::BAILINGMOE2;
+        let dots1 = arch == crate::arch::DOTS1;
         Ok(Self {
             g,
             arch,
@@ -321,6 +327,8 @@ impl<'a> ArchCtx<'a> {
             plamo2,
             cohere2,
             cohere2_moe,
+            bailingmoe2,
+            dots1,
             mistral3,
         })
     }

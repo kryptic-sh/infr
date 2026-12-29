@@ -381,6 +381,9 @@ const BPE_PRE_TYPES: &[(&str, PreSplit, bool)] = &[
     ("command-r", PreSplit::Seq(&COMMAND_R_PRE_RES), false),
     ("tiny_aya", PreSplit::Seq(&TINY_AYA_PRE_RES), false),
     ("cohere2moe", PreSplit::Seq(&TINY_AYA_PRE_RES), false),
+    ("bailingmoe", PreSplit::One(BAILINGMOE_PRE_RE), false),
+    ("bailingmoe2", PreSplit::One(BAILINGMOE_PRE_RE), false),
+    ("llada-moe", PreSplit::One(BAILINGMOE_PRE_RE), false),
     // The pre-types llama.cpp splits with the GPT-2 regex itself (its `GPT2`, `MPT`, `OLMO`,
     // `JAIS`, `TRILLION` and `GRANITE_DOCLING` pre-types), which is what ByteLevel applies.
     ("gpt-2", PreSplit::Gpt2, false),

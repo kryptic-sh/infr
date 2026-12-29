@@ -1659,4 +1659,66 @@ mod tests {
         assert_checked(&moe_cfg, "blk.1.ffn_up_shexp.weight", &[32, 24]);
         assert_checked(&moe_cfg, "blk.1.ffn_down_shexp.weight", &[24, 32]);
     }
+
+    #[test]
+    fn bailingmoe2_and_dots1_shapes_are_checked() {
+        let bm_cfg = Config {
+            bailingmoe2: true,
+            qk_norm: true,
+            n_layer: 2,
+            n_layer_dense_lead: 1,
+            n_layer_nextn: 1,
+            n_embd: 32,
+            n_ff: 48,
+            shexp_ff: 40,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            vocab: 40,
+            moe: Some(moe(4, 2, 24)),
+            ..Config::default()
+        };
+        assert_checked(&bm_cfg, "output.weight", &[32, 40]);
+        assert_checked(&bm_cfg, "blk.0.attn_qkv.weight", &[32, 64]);
+        assert_checked(&bm_cfg, "blk.0.attn_q_norm.weight", &[8]);
+        assert_checked(&bm_cfg, "blk.0.attn_k_norm.weight", &[8]);
+        assert_checked(&bm_cfg, "blk.0.ffn_gate.weight", &[32, 48]);
+        assert_checked(&bm_cfg, "blk.1.ffn_gate_inp.weight", &[32, 4]);
+        assert_checked(&bm_cfg, "blk.1.exp_probs_b.bias", &[4]);
+        assert_checked(&bm_cfg, "blk.1.ffn_gate_exps.weight", &[32, 24, 4]);
+        assert_checked(&bm_cfg, "blk.1.ffn_up_exps.weight", &[32, 24, 4]);
+        assert_checked(&bm_cfg, "blk.1.ffn_down_exps.weight", &[24, 32, 4]);
+        assert_checked(&bm_cfg, "blk.1.ffn_gate_shexp.weight", &[32, 40]);
+        assert_checked(&bm_cfg, "blk.1.ffn_up_shexp.weight", &[32, 40]);
+        assert_checked(&bm_cfg, "blk.1.ffn_down_shexp.weight", &[40, 32]);
+        assert_eq!(
+            expected_weight_shape(&bm_cfg, "blk.2.attn_norm.weight"),
+            None
+        );
+
+        let d1_cfg = Config {
+            dots1: true,
+            qk_norm: true,
+            qkv_bias: true,
+            n_layer: 2,
+            n_layer_dense_lead: 1,
+            n_embd: 48,
+            n_ff: 48,
+            shexp_ff: 32,
+            n_head: 4,
+            n_kv: 4,
+            head_dim: 8,
+            vocab: 40,
+            moe: Some(moe(4, 2, 16)),
+            ..Config::default()
+        };
+        assert_checked(&d1_cfg, "blk.0.attn_q.weight", &[48, 32]);
+        assert_checked(&d1_cfg, "blk.0.attn_k.weight", &[48, 32]);
+        assert_checked(&d1_cfg, "blk.0.attn_v.weight", &[48, 32]);
+        assert_checked(&d1_cfg, "blk.0.attn_q.bias", &[32]);
+        assert_checked(&d1_cfg, "blk.0.attn_k.bias", &[32]);
+        assert_checked(&d1_cfg, "blk.0.attn_v.bias", &[32]);
+        assert_checked(&d1_cfg, "blk.0.attn_output.weight", &[32, 48]);
+        assert_checked(&d1_cfg, "blk.1.ffn_gate_shexp.weight", &[48, 32]);
+    }
 }

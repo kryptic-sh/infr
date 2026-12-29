@@ -95,6 +95,8 @@ impl ArchCtx<'_> {
             granite_hybrid,
             lfm2_moe,
             cohere2_moe,
+            bailingmoe2,
+            dots1,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -138,6 +140,8 @@ impl ArchCtx<'_> {
             || granite_hybrid_has_moe
             || lfm2_moe
             || cohere2_moe
+            || bailingmoe2
+            || dots1
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -198,7 +202,7 @@ impl ArchCtx<'_> {
                     n_ff,
                     n_used,
                 )?
-            } else if hy_v4 || hy_v4_flash || lfm2_moe {
+            } else if hy_v4 || hy_v4_flash || lfm2_moe || bailingmoe2 || dots1 {
                 hy_v4_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if mimo2 {
                 mimo2_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
@@ -407,6 +411,32 @@ impl ArchCtx<'_> {
                 let gating = match gf {
                     0 | 2 => infr_core::graph::MoeGating::Sigmoid,
                     1 => infr_core::graph::MoeGating::Softmax,
+                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
+                    other => bail!("{key} = {other} is not supported"),
+                };
+                let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
+                (gating, norm, false, routed_weights_scale()?)
+            } else if bailingmoe2 {
+                let key = mk("expert_gating_func");
+                let gf = meta_u8(g, &key)?.with_context(|| format!("{key} missing"))?;
+                let gating = match gf {
+                    1 => infr_core::graph::MoeGating::Softmax,
+                    2 => infr_core::graph::MoeGating::Sigmoid,
+                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
+                    other => bail!("{key} = {other} is not supported (llama.cpp aborts on it)"),
+                };
+                let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
+                (gating, norm, false, routed_weights_scale()?)
+            } else if dots1 {
+                let dense_lead =
+                    meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize;
+                let key = mk("expert_gating_func");
+                let gf = meta_u8(g, &key)?.unwrap_or(0);
+                let gating = match gf {
+                    0 if dense_lead >= n_layer => infr_core::graph::MoeGating::Softmax,
+                    0 => bail!("{key} = 0 (missing or NONE): llama.cpp aborts on MoE layers"),
+                    1 => infr_core::graph::MoeGating::Softmax,
+                    2 => infr_core::graph::MoeGating::Sigmoid,
                     4 => infr_core::graph::MoeGating::SqrtSoftplus,
                     other => bail!("{key} = {other} is not supported"),
                 };

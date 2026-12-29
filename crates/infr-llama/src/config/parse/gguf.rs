@@ -1,5 +1,6 @@
 //! [`Config::from_gguf_file`]: parsing a [`Config`] from GGUF metadata and tensor headers.
 
+use super::super::bailingmoe2::bailingmoe2_dots1_checks;
 use super::super::cohere2::{cohere2_checks, cohere2_logit_scale, cohere2_swa_and_rope};
 use super::super::dimensions::{
     check_size_products, held_count, largest_tensor_dimension, model_number,
@@ -147,6 +148,8 @@ impl Config {
             plamo2,
             cohere2,
             cohere2_moe,
+            bailingmoe2,
+            dots1,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -231,6 +234,8 @@ impl Config {
             || minimax_m3
             || glm5_next
             || lfm2_moe
+            || bailingmoe2
+            || dots1
         {
             meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize
         } else if cohere2_moe {
@@ -857,6 +862,8 @@ impl Config {
             granite_hybrid,
             plamo2,
             cohere2,
+            bailingmoe2,
+            dots1,
             layer_norm,
             mamba2_layers,
             granite_nope,
@@ -890,7 +897,9 @@ impl Config {
                 || kimi_linear
                 || kimi_k3
                 || mimo2
-                || step35,
+                || step35
+                || bailingmoe2
+                || dots1,
             deepseek2,
             deepseek2_arch: arch == crate::arch::DEEPSEEK2,
             fused_exps_layers: if (deepseek2 && !deepseek32 && !glm_dsa && !mistral_large4)
@@ -1042,6 +1051,9 @@ impl Config {
         }
         if cohere2 {
             cohere2_checks(g, &cfg, cohere2_moe)?;
+        }
+        if bailingmoe2 || dots1 {
+            bailingmoe2_dots1_checks(g, &cfg, dots1)?;
         }
         Ok(cfg)
     }

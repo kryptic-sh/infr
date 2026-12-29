@@ -810,6 +810,12 @@ fn pre_types_split_and_merge_like_the_reference() {
         (&["command-r"], COMMAND_R, &SINGLES, &MERGED),
         (&["tiny_aya", "cohere2moe"], TINY_AYA, &SINGLES, &MERGED),
         (
+            &["bailingmoe", "bailingmoe2", "llada-moe"],
+            QWEN2,
+            &SINGLES,
+            &MERGED,
+        ),
+        (
             &["llama4", "gpt-4o", "kanana2", "talkie", "minimax-m2"],
             GPT4O,
             &TRIPLES,

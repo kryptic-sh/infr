@@ -1,6 +1,7 @@
 //! Model hyper-parameters: [`Config`], what a GGUF's metadata says about a model, and the
 //! getters derived from it. `config/parse.rs` reads it from the file.
 
+mod bailingmoe2;
 mod cohere2;
 mod deepseek;
 mod deepseek41;
@@ -367,6 +368,15 @@ pub struct Config {
     /// `logit_scale` multiplier on output logits, and `0.5 * (moe + shexp)` averaging when
     /// `cohere2moe` carries a shared expert. `false` for every other arch.
     pub cohere2: bool,
+    /// Ant Group / InclusionAI Ling 2.0 & Ring 2.0 (`arch::BAILINGMOE2`): GQA with fused
+    /// `attn_qkv.weight`, per-head pre-RoPE QK-norm, NEOX RoPE, leading dense + routed MoE with
+    /// optional `exp_probs_b.bias`, ungated shared expert, and skipped trailing NextN blocks.
+    /// `false` for every other arch.
+    pub bailingmoe2: bool,
+    /// RedNote dots.llm1 (`arch::DOTS1`): MHA (`head_count_kv == head_count`), per-head pre-RoPE
+    /// QK-norm, full-head NEOX RoPE, leading dense + routed MoE with optional `exp_probs_b.bias`,
+    /// and ungated shared expert. `false` for every other arch.
+    pub dots1: bool,
     /// Whether `attn_norm` and `output_norm` run mean-centered `Op::LayerNorm` with zero bias
     /// (`eps = norm_eps`) instead of `Op::RmsNorm` (`eps = rms_eps`). Set for `cohere2` and for
     /// `cohere2moe` when `attention.layer_norm_rms_epsilon` is absent or `0.0`.

@@ -117,3 +117,7 @@ pub(super) const COMMAND_R_PRE_RES: [&str; 2] = [
 /// `"cohere2moe"` → llama.cpp's `LLAMA_VOCAB_PRE_TYPE_TINY_AYA`): split digit runs into groups
 /// of three from the right, then the GPT-4o / Llama-4 regex.
 pub(super) const TINY_AYA_PRE_RES: [&str; 2] = [r"\d{1,3}(?=(?:\d{3})*\b)", LLAMA4_PRE_RE];
+
+/// BailingMoe / BailingMoe2 / LLaDA-MoE pre-tokenizer regex (`tokenizer.ggml.pre` `"bailingmoe"`,
+/// `"bailingmoe2"`, and `"llada-moe"` → llama.cpp's `LLAMA_VOCAB_PRE_TYPE_BAILINGMOE`).
+pub(super) const BAILINGMOE_PRE_RE: &str = r"'(?:[sSdDmMtT]|[lL][lL]|[vV][eE]|[rR][eE])|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]|\s+(?!\S)|\s+";

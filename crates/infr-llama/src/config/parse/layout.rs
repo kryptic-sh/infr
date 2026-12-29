@@ -35,6 +35,7 @@ impl ArchCtx<'_> {
             hy_v3,
             hy_v4_flash,
             nemotron_h,
+            bailingmoe2,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -76,9 +77,10 @@ impl ArchCtx<'_> {
             && !hy_v4_flash
             && arch != crate::arch::MIMO2
             && arch != crate::arch::COHERE2MOE
+            && !bailingmoe2
         {
             bail!(
-                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
+                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
                  (MTP/NextN); got nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
                 crate::arch::QWEN35,
                 crate::arch::QWEN35_MOE,
@@ -94,11 +96,12 @@ impl ArchCtx<'_> {
                 crate::arch::HY_V4_FLASH,
                 crate::arch::MIMO2,
                 crate::arch::COHERE2MOE,
+                crate::arch::BAILINGMOE2,
             );
         }
         // The reference caps qwen35, qwen4exp, and glm-dsa MTP graphs at a single MTP block, while
         // infr skips trailing NextN blocks cleanly across deepseek32, glm-dsa, glm5-next, hy_v3,
-        // hy_v4_flash, mimo2, step35, nemotron_h*, cohere2moe, and qwen3next.
+        // hy_v4_flash, mimo2, step35, nemotron_h*, cohere2moe, bailingmoe2, and qwen3next.
         if n_layer_nextn > 1
             && !deepseek32
             && !glm_dsa
@@ -106,6 +109,7 @@ impl ArchCtx<'_> {
             && !hy_v3
             && !hy_v4_flash
             && !nemotron_h
+            && !bailingmoe2
             && arch != crate::arch::MIMO2
             && arch != crate::arch::STEP35
             && arch != crate::arch::QWEN3NEXT
@@ -200,11 +204,19 @@ impl ArchCtx<'_> {
                 let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
                 vec![self.shared_experts_width(n_ff_exp)?; blocks.trunk]
             }
-            None if minimax_m2 || lfm2_moe || cohere2_moe || self.mimo2 || self.nemotron_h => {
+            None if minimax_m2
+                || lfm2_moe
+                || cohere2_moe
+                || self.bailingmoe2
+                || self.dots1
+                || self.mimo2
+                || self.nemotron_h =>
+            {
                 // `minimax-m2.cpp` never reads `feed_forward_length`, and an all-MoE `lfm2moe` /
-                // `cohere2moe` / `mimo2` or FFN-less `nemotron_h` file needs no dense FFN scratch
-                // (`lfm2_checks` / `cohere2_checks` / `mimo2_checks` / `nemotron_h_layout` inspect
-                // layer roles).
+                // `cohere2moe` / `bailingmoe2` / `dots1` / `mimo2` or FFN-less `nemotron_h` file
+                // needs no dense FFN scratch (`lfm2_checks` / `cohere2_checks` /
+                // `bailingmoe2_dots1_checks` / `mimo2_checks` / `nemotron_h_layout` inspect layer
+                // roles).
                 vec![0; blocks.trunk]
             }
             None if glm_dsa
@@ -300,6 +312,8 @@ impl ArchCtx<'_> {
             granite_hybrid,
             plamo2,
             cohere2_moe,
+            bailingmoe2,
+            dots1,
             qwen35,
             qwen3next,
             qwen4exp,
@@ -353,7 +367,9 @@ impl ArchCtx<'_> {
             || kimi_k3
             || falcon_h1
             || granite_hybrid
-            || plamo2)
+            || plamo2
+            || bailingmoe2
+            || dots1)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -704,6 +720,37 @@ impl ArchCtx<'_> {
                 } else {
                     0
                 }
+            } else if self.bailingmoe2 {
+                let count_key = self.mk("expert_shared_count");
+                let n_shared = model_number(
+                    &count_key,
+                    meta_u64(g, &count_key)?.with_context(|| format!("{count_key} missing"))?,
+                )?;
+                if n_shared == 0 {
+                    0
+                } else {
+                    let shexp_len = self.opt_number("expert_shared_feed_forward_length")?;
+                    let base = if shexp_len > 0 {
+                        shexp_len
+                    } else {
+                        moe.map_or(0, |m| m.n_ff_exp)
+                    };
+                    model_number(
+                        &format!("{count_key} x expert_shared_feed_forward_length"),
+                        base as u64 * n_shared as u64,
+                    )?
+                }
+            } else if self.dots1 {
+                let count_key = self.mk("expert_shared_count");
+                let n_shared = model_number(
+                    &count_key,
+                    meta_u64(g, &count_key)?.with_context(|| format!("{count_key} missing"))?,
+                )?;
+                let n_ff_exp = moe.map_or(0, |m| m.n_ff_exp);
+                model_number(
+                    &format!("{count_key} x expert_feed_forward_length"),
+                    n_ff_exp as u64 * n_shared as u64,
+                )?
             } else if llama4 {
                 moe.map_or(0, |m| m.n_ff_exp)
             } else if deepseek

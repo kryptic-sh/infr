@@ -127,7 +127,10 @@ pub(super) fn prepare_server(
     // (`infr_core::parse_size`, which is also what the `INFR_CTX` env layer parses).
     let is_dg = infr_llama::diffusion::is_diffusion_gemma(&gguf)?;
     let is_text_diff = infr_llama::diffusion::is_text_diffusion(&gguf)?;
-    let is_vulkan = !is_dg && !is_text_diff && matches!(selected_backend(cfg)?, Backend::Vulkan(_));
+    let is_vulkan = !is_dg
+        && !is_text_diff
+        && cfg.spec.draft.is_none()
+        && matches!(selected_backend(cfg)?, Backend::Vulkan(_));
 
     let cfg = &apply_model_sampling_defaults(cfg, specified, &gguf);
 

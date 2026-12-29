@@ -15,7 +15,7 @@ use infr_core::backend::Backend;
 /// tokens that may never come: it holds what its conversation has needed, rounded up, and grows
 /// ([`SeamKv::grow`]).
 pub struct CpuSession {
-    pool: SlotPool,
+    pub(super) pool: SlotPool,
     /// The host memory that could be committed now, `None` where this platform cannot say
     /// ([`infr_core::hostmem::available_bytes`]). A test answers for it.
     available: fn() -> Option<u64>,
@@ -170,6 +170,43 @@ impl CpuSession {
     /// Forget every slot's tokens.
     pub(crate) fn reset_cache(&mut self) {
         self.pool.reset_cache();
+    }
+
+    /// Pick and size a conversation slot for a request needing `need` rows within `ctx`.
+    /// Returns `(slot_index, want_ctx)`.
+    pub(super) fn prepare_slot(
+        &mut self,
+        res: &crate::seam::CpuResident,
+        model: &SeamModel,
+        prompt: &[u32],
+        tenant: Option<u32>,
+        need: usize,
+        ctx: usize,
+    ) -> Result<(usize, usize)> {
+        let cfg = &model.cfg;
+        let ecfg = &model.ecfg;
+        self.pool.retain_on(res.bound.as_ref());
+        let (k_fmt, v_fmt) = crate::seam::kv_session_fmts(cfg, ecfg, "cpu")?;
+        let mut room = CpuRoom {
+            available: self.available,
+            arena: res.store.as_ref().map_or(0, |s| s.unwritten_bytes() as u64),
+            k_fmt,
+            v_fmt,
+            ring: crate::seam::kv_ring_for(cfg, ecfg, k_fmt, v_fmt),
+            ubatch: crate::seam::ubatch_rows(ecfg),
+            need,
+            ctx,
+        };
+        let i = self
+            .pool
+            .pick_with(&res.be, cfg, ecfg, prompt, tenant, &mut room)?;
+        let want_ctx = match self.pool.slots[i] {
+            Some(_) => need,
+            None => room
+                .make_room(&res.be, cfg, &mut self.pool.slots, &self.pool.last_used, i)
+                .unwrap_or(need),
+        };
+        Ok((i, want_ctx))
     }
 
     /// A session whose host memory `available` answers for.

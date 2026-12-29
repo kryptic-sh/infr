@@ -211,11 +211,13 @@ fn cli_flag_layer(cmd: &Cmd) -> anyhow::Result<PartialConfig> {
         Cmd::Run {
             device,
             sampling,
+            spec,
             chat_template_file,
             ..
         } => {
             device.overrides(&mut layer)?;
             sampling.overrides(&mut layer);
+            spec.overrides(&mut layer);
             if let Some(path) = chat_template_file {
                 layer.chat.template_file = Some(Some(path.clone()));
             }

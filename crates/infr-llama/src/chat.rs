@@ -20,6 +20,7 @@ mod cpu;
 mod diffusion;
 mod metal;
 mod renderer;
+mod spec;
 mod text_diffusion;
 mod vulkan;
 
@@ -28,6 +29,7 @@ pub use diffusion::DiffusionGemmaChat;
 #[cfg(target_os = "macos")]
 pub use metal::{MetalSeamChat, SpecMetalChat};
 pub use renderer::{OaiRenderer, output_format_of};
+pub use spec::SpecChat;
 pub use text_diffusion::TextDiffusionChat;
 pub use vulkan::DenseSeamChat;
 

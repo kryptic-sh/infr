@@ -428,19 +428,25 @@ impl RequestCtx {
     }
 
     /// A stripped clone carrying only this request's abort/cancel state (default sampling, no
-    /// penalties, logprobs, decode feed, tenant, GPU gate, or tail flush). Used where a greedy-only
+    /// penalties, logprobs, decode feed, tenant, GPU gate, or tail flush). Used where a
     /// speculative driver delegates prompt prefill or draft decode to the dense runner and must
     /// honour cancellation without leaking per-request sampling overrides into the sub-call.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "called only by the Metal speculative driver and unit tests"
-        )
-    )]
     pub(crate) fn cancel_only(&self) -> Self {
+        self.cancel_with_sampling(RequestSampling::default())
+    }
+
+    /// Like [`cancel_only`](Self::cancel_only), pinning greedy sampling (`temp = 0.0`) on the
+    /// sub-call regardless of the model's default `EngineConfig` temperature.
+    pub(crate) fn cancel_greedy(&self) -> Self {
+        self.cancel_with_sampling(RequestSampling {
+            temp: Some(0.0),
+            ..Default::default()
+        })
+    }
+
+    fn cancel_with_sampling(&self, sampling: RequestSampling) -> Self {
         Self {
-            sampling: RequestSampling::default(),
+            sampling,
             abort: std::sync::atomic::AtomicBool::new(self.aborted()),
             cancel: self.cancel.clone(),
             shutdown_cut: Default::default(),

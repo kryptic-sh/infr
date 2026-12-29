@@ -174,11 +174,15 @@ pub(crate) use stream_fit::{
 };
 #[cfg(test)]
 use stream_fit::{dense_stream_floor_slots, upload_units_of_tensors};
-#[cfg(target_os = "macos")]
-pub(crate) use verify::verify_dense_metal2;
+pub use verify::VerifyOutput;
 pub(crate) use verify::{
-    verify_dense_cpu, verify_dense_cpu_with_h, verify_dense_vulkan, verify_rows_cpu_with_h,
-    verify_rows_vulkan,
+    prefill_logits_cpu_session, prefill_logits_vulkan_session, verify_dense_cpu,
+    verify_dense_cpu_session, verify_dense_cpu_with_h, verify_dense_vulkan,
+    verify_dense_vulkan_session, verify_rows_cpu_with_h, verify_rows_vulkan,
+};
+#[cfg(target_os = "macos")]
+pub(crate) use verify::{
+    prefill_logits_metal_session, verify_dense_metal_session, verify_dense_metal2,
 };
 
 /// A LAZILY-dequantized host f32 token-embedding table, threaded through the seam runners in place

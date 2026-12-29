@@ -57,6 +57,9 @@ pub fn build_chat_model(
             ChatBackend::Vulkan => Box::new(infr_llama::chat::DiffusionGemmaChat::new(loaded)),
         });
     }
+    if let Some(draft_path) = cfg.spec.draft.as_deref() {
+        return spec_chat_model(backend, gguf, tok, draft_path, cfg);
+    }
     match backend {
         #[cfg(target_os = "macos")]
         ChatBackend::Metal => {
@@ -67,7 +70,7 @@ pub fn build_chat_model(
             tracing::info!(
                 "[metal backend — dense/MoE forward on Apple GPU via the agnostic compute graph, persistent KV session]"
             );
-            metal_chat_model(gguf, tok, cfg)
+            Ok(Box::new(infr_llama::chat::MetalSeamChat::new(loaded)))
         }
         ChatBackend::Cpu => {
             let loaded = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
@@ -104,53 +107,45 @@ pub fn build_chat_model(
     }
 }
 
-/// The Metal dense/MoE [`ChatModel`](infr_llama::chat::ChatModel) for run AND serve: the
-/// persistent-session seam chat, or — with `INFR_SPEC_DRAFT=<gguf>` — speculative decoding (a small
-/// same-tokenizer draft proposes up to `INFR_SPEC_K` tokens per round, default 6; one batched
-/// target forward verifies; greedy-only, pays off for ~8B-class targets — issue #16). One selection
-/// funnel so run and serve can never disagree on how the Metal model is built.
-#[cfg(target_os = "macos")]
-fn metal_chat_model(
+/// Build the backend-generic speculative [`ChatModel`](infr_llama::chat::ChatModel) for run AND
+/// serve when `spec.draft` (`--draft` / `INFR_SPEC_DRAFT`) is configured: supports CPU, Vulkan,
+/// and Metal for both greedy (`sampling.temp == 0`) and stochastic (`sampling.temp > 0`) decoding.
+fn spec_chat_model(
+    backend: ChatBackend,
     gguf: &Path,
     tok: Option<&Path>,
+    draft_path: &Path,
     cfg: &Arc<Config>,
 ) -> anyhow::Result<Box<dyn infr_llama::chat::ChatModel + Send>> {
-    if let Some(draft_path) = cfg.spec.draft.clone() {
-        // Spec decode is GREEDY-ONLY: the draft/verify equality check assumes argmax, so a
-        // non-zero temperature would reject every correctly-drafted token. This used to be forced
-        // by writing `INFR_TEMP=0` into the process (`publish_transitional_greedy`, since
-        // deleted); now it is pinned on the VALUE the two models are loaded with, which is where
-        // the sampler reads it — the env write had already stopped being observed by anything.
-        let cfg = &{
-            let mut greedy = (**cfg).clone();
-            greedy.sampling.temp = 0.0;
-            Arc::new(greedy)
-        };
-        // Target and draft get the SAME config — a process loading both hands them one value,
-        // which is exactly what the shared environment did.
-        let target = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
-        let draft = infr_llama::SeamModel::load_with(&draft_path, None, cfg.clone())?;
-        // Upper bound on the draft length; the driver adapts the actual k per round to recent
-        // acceptance (verify cost scales with rows on this hardware, so over-drafting
-        // low-acceptance text costs real time).
-        let k = cfg.spec.k;
-        let (tb, db) = (
-            std::fs::metadata(gguf).map_or(0, |m| m.len()),
-            std::fs::metadata(&draft_path).map_or(0, |m| m.len()),
+    let target = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
+    let draft = infr_llama::SeamModel::load_with(draft_path, None, cfg.clone())?;
+    let k = cfg.spec.k;
+    let (tb, db) = (
+        std::fs::metadata(gguf).map_or(0, |m| m.len()),
+        std::fs::metadata(draft_path).map_or(0, |m| m.len()),
+    );
+    if tb > 0 && db * 4 > tb {
+        tracing::warn!(
+            "[spec] warning: draft is more than 1/4 the target's size — \
+             speculation only pays when the target is much larger"
         );
-        if db * 4 > tb {
-            tracing::warn!(
-                "[spec] warning: draft is more than 1/4 the target's size — \
-                 speculation only pays when the target is much larger (see #16)"
-            );
-        }
-        tracing::info!("[metal spec — target + {k}-token draft verify, greedy (sampling.temp=0)]");
-        Ok(Box::new(infr_llama::chat::SpecMetalChat::new(
-            target, draft, k,
-        )))
-    } else {
-        Ok(Box::new(infr_llama::chat::MetalSeamChat::new(
-            infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?,
-        )))
     }
+    let backend_label = match backend {
+        ChatBackend::Cpu => "cpu",
+        ChatBackend::Vulkan => "vulkan",
+        #[cfg(target_os = "macos")]
+        ChatBackend::Metal => "metal",
+    };
+    let mode = if cfg.sampling.temp <= 0.0 || cfg.sampling.top_k == 1 {
+        "greedy".to_string()
+    } else {
+        format!("stochastic (temp={})", cfg.sampling.temp)
+    };
+    tracing::info!("[{backend_label} spec — target + {k}-token draft verify, {mode}]");
+    Ok(Box::new(match backend {
+        ChatBackend::Cpu => infr_llama::chat::SpecChat::new_cpu(target, draft, k),
+        ChatBackend::Vulkan => infr_llama::chat::SpecChat::new_vulkan(target, draft, k),
+        #[cfg(target_os = "macos")]
+        ChatBackend::Metal => infr_llama::chat::SpecChat::new_metal(target, draft, k),
+    }))
 }

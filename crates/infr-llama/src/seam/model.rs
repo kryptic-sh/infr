@@ -26,7 +26,7 @@ mod reply;
 mod spec;
 mod vulkan;
 pub use bench::{BENCH_TEXT_BUILTIN, BenchWorkload};
-pub(crate) use cpu_session::CpuSession;
+pub use cpu_session::CpuSession;
 #[cfg(test)]
 use ctx_fit::{PreloadHeld, PreloadRetake, explicit_ctx_rung};
 pub use diffusion_gemma::DiffusionGemmaSession;
@@ -36,9 +36,14 @@ pub use drafter::{
 };
 #[cfg(target_os = "macos")]
 pub use metal::DenseMetalSession;
+#[cfg(target_os = "macos")]
+pub use spec::MetalSpecTarget;
 #[cfg(test)]
 use spec::residual_dist;
-pub(crate) use spec::{spec_accept, spec_accept_stochastic};
+pub use spec::{
+    CpuSpecTarget, DraftProposal, ModelDrafter, SpecDrafter, SpecStats, SpecTarget,
+    VulkanSpecTarget, generate_spec_core, spec_accept, spec_accept_stochastic,
+};
 #[cfg(test)]
 use vulkan::open_backend;
 pub use vulkan::{DenseVulkanSession, VulkanSessionPins};

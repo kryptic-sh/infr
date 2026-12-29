@@ -137,6 +137,10 @@ fn bench_pins_ignore_eos_through_the_cli_layer() {
         chat_template_file: None,
         device: device_opts(None),
         sampling: no_sampling_opts(),
+        spec: SpecOpts {
+            draft: None,
+            spec_k: None,
+        },
     })
     .unwrap();
     assert!(!layer.is_path_set("sampling.ignore_eos"));
@@ -237,6 +241,45 @@ fn diffusion_visual_takes_one_or_force_and_refuses_another_word() {
     for value in ["0", "true", "yes", "Force"] {
         let err = parse(value).err().expect("refused").to_string();
         assert!(err.contains("expected `1` or `force`"), "{value:?}: {err}");
+    }
+}
+
+#[test]
+fn spec_flags_reach_config_on_run_and_serve_and_beat_env_and_set() {
+    for argv in [
+        vec!["infr", "run", "m", "--draft", "small.gguf", "--spec-k", "4"],
+        vec![
+            "infr",
+            "serve",
+            "m",
+            "--draft",
+            "small.gguf",
+            "--spec-k",
+            "4",
+        ],
+        vec![
+            "infr",
+            "launch",
+            "claude",
+            "m",
+            "--draft",
+            "small.gguf",
+            "--spec-k",
+            "4",
+        ],
+    ] {
+        let cli = Cli::try_parse_from(&argv).expect("spec flags parse");
+        let cmd = cli.cmd.expect("subcommand");
+        let flags = cli_flag_layer(&cmd).unwrap();
+        assert!(flags.is_path_set("spec.draft"));
+        assert!(flags.is_path_set("spec.k"));
+        let cfg = resolve_cfg(
+            &[("INFR_SPEC_DRAFT", "env.gguf"), ("INFR_SPEC_K", "9")],
+            flags,
+            &["spec.draft=set.gguf", "spec.k=12"],
+        );
+        assert_eq!(cfg.spec.draft.as_deref(), Some(Path::new("small.gguf")));
+        assert_eq!(cfg.spec.k, 4);
     }
 }
 

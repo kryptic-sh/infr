@@ -226,8 +226,32 @@ impl SamplingOpts {
     }
 }
 
-/// The flags `infr serve` and `infr launch` share: a chat-template override, plus the device and
-/// sampling flags every served model resolves from the config.
+/// The shared speculative-decoding flags for `run`/`serve` — the sibling of [`DeviceOpts`] and
+/// [`SamplingOpts`]. Folds into `spec.draft` / `spec.k` (`INFR_SPEC_DRAFT` / `INFR_SPEC_K`).
+#[derive(clap::Args)]
+pub struct SpecOpts {
+    /// Draft model GGUF path for speculative decoding. Config `spec.draft` / INFR_SPEC_DRAFT.
+    #[arg(long, value_name = "PATH")]
+    pub(super) draft: Option<PathBuf>,
+    /// Upper bound on draft tokens proposed per verify round. Config `spec.k` / INFR_SPEC_K.
+    #[arg(long = "spec-k", value_name = "N")]
+    pub(super) spec_k: Option<usize>,
+}
+
+impl SpecOpts {
+    /// Fold the passed speculative flags into the CLI config layer.
+    pub(super) fn overrides(&self, layer: &mut PartialConfig) {
+        if let Some(path) = &self.draft {
+            layer.spec.draft = Some(Some(path.clone()));
+        }
+        if let Some(k) = self.spec_k {
+            layer.spec.k = Some(k);
+        }
+    }
+}
+
+/// The flags `infr serve` and `infr launch` share: a chat-template override, plus the device,
+/// sampling, and speculative flags every served model resolves from the config.
 #[derive(clap::Args)]
 pub struct ServeOpts {
     /// Path to a Jinja2 chat-template file overriding the model's embedded
@@ -243,13 +267,18 @@ pub struct ServeOpts {
     /// Sampling flags are the SERVER DEFAULTS — a per-request field still overrides them.
     #[command(flatten)]
     pub(super) sampling: SamplingOpts,
+    /// Speculative decoding flags (`--draft`, `--spec-k`).
+    #[command(flatten)]
+    pub(super) spec: SpecOpts,
 }
 
 impl ServeOpts {
-    /// Fold the flags into the CLI config layer, as [`DeviceOpts`] and [`SamplingOpts`] do.
+    /// Fold the flags into the CLI config layer, as [`DeviceOpts`], [`SamplingOpts`], and
+    /// [`SpecOpts`] do.
     pub(super) fn overrides(&self, layer: &mut PartialConfig) -> anyhow::Result<()> {
         self.device.overrides(layer)?;
         self.sampling.overrides(layer);
+        self.spec.overrides(layer);
         if let Some(path) = &self.chat_template_file {
             layer.chat.template_file = Some(Some(path.clone()));
         }
@@ -433,6 +462,8 @@ pub enum Cmd {
         device: DeviceOpts,
         #[command(flatten)]
         sampling: SamplingOpts,
+        #[command(flatten)]
+        spec: SpecOpts,
     },
     /// Start the HTTP API, OpenAI's and Anthropic's Messages (auto-pulls if missing).
     Serve {

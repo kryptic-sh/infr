@@ -1,6 +1,367 @@
-//! The one-forward `verify_*` entries, per backend.
+//! The one-forward `verify_*` and persistent-session speculative verify/prefill entries, per
+//! backend.
 
 use super::*;
+
+/// Output of a persistent-session speculative VERIFY forward.
+///
+/// When `want_ids` was requested and the backend supports GPU-resident multi-row argmax
+/// (`Capabilities::argmax_rows`), `ids` holds the `m` greedy token ids and `logits` is left empty.
+/// Otherwise `logits` holds the `[m * vocab]` raw logits and `ids` is left empty.
+pub struct VerifyOutput {
+    pub logits: Vec<f32>,
+    pub ids: Vec<u32>,
+    pub exec_secs: f64,
+}
+
+/// Persistent-session speculative VERIFY on the CPU seam: one batched forward of `tokens`'
+/// un-cached suffix with the LM head on every suffix row. Leaves `state`'s KV + `cached` covering
+/// all of `tokens`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn verify_dense_cpu_session(
+    res: &mut CpuResident,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    tokens: &[u32],
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+    want_ids: bool,
+    req: Option<&crate::sampling::RequestCtx>,
+) -> AResult<VerifyOutput> {
+    let mut logits = Vec::new();
+    let mut ids = Vec::new();
+    let out = {
+        let bind = cpu_bind_with(
+            &res.be,
+            res.store.clone(),
+            cfg.moe.as_ref().map(|m| m.n_expert),
+        );
+        runner::generate_dense_backend_bound(
+            &res.be,
+            &bind,
+            g,
+            cfg,
+            ec,
+            token_embd,
+            ple,
+            tokens,
+            0,
+            |_| {},
+            state,
+            want_ctx,
+            ForwardJob {
+                prebound: res.bound.as_ref(),
+                verify: Some(&mut logits),
+                verify_ids: want_ids.then_some(&mut ids),
+                req,
+                ..Default::default()
+            },
+        )
+    };
+    match (&res.bound, &*state) {
+        (None, _) => res.bound = state.as_ref().map(SeamKv::bound),
+        (Some(b), Some(kv)) => debug_assert!(
+            kv.shares(b),
+            "verify bound its own weights beside the resident's"
+        ),
+        (Some(_), None) => {}
+    }
+    res.be.release_pool();
+    if let Some(store) = &res.store {
+        if let Err(e) = store.flush_trace() {
+            tracing::warn!("[host pager] {e}");
+        }
+        if ec.paging.stats {
+            report_host_paging(store);
+        }
+    }
+    let (_, stats) = out?;
+    Ok(VerifyOutput {
+        logits,
+        ids,
+        exec_secs: stats.prompt_secs,
+    })
+}
+
+/// Persistent-session single-step prefill on the CPU seam: prefills `tokens` and captures the
+/// frontier row's raw logits without feeding the sampled token back (`cached == tokens`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn prefill_logits_cpu_session(
+    res: &mut CpuResident,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    tokens: &[u32],
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+) -> AResult<(Vec<f32>, GenStats)> {
+    let mut logits = Vec::new();
+    let out = {
+        let bind = cpu_bind_with(
+            &res.be,
+            res.store.clone(),
+            cfg.moe.as_ref().map(|m| m.n_expert),
+        );
+        runner::generate_dense_backend_bound(
+            &res.be,
+            &bind,
+            g,
+            cfg,
+            ec,
+            token_embd,
+            ple,
+            tokens,
+            1,
+            |_| {},
+            state,
+            want_ctx,
+            ForwardJob {
+                prebound: res.bound.as_ref(),
+                logits_out: Some(&mut logits),
+                req,
+                ..Default::default()
+            },
+        )
+    };
+    match (&res.bound, &*state) {
+        (None, _) => res.bound = state.as_ref().map(SeamKv::bound),
+        (Some(b), Some(kv)) => debug_assert!(
+            kv.shares(b),
+            "prefill bound its own weights beside the resident's"
+        ),
+        (Some(_), None) => {}
+    }
+    res.be.release_pool();
+    if let Some(store) = &res.store {
+        if let Err(e) = store.flush_trace() {
+            tracing::warn!("[host pager] {e}");
+        }
+        if ec.paging.stats {
+            report_host_paging(store);
+        }
+    }
+    let (_, stats) = out?;
+    Ok((logits, stats))
+}
+
+/// Persistent-session speculative VERIFY on the Vulkan seam: one batched forward of `tokens`'
+/// un-cached suffix with the LM head on every suffix row. Leaves `state`'s KV + `cached` covering
+/// all of `tokens`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn verify_dense_vulkan_session(
+    vk: &infr_vulkan::VulkanBackend,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    tokens: &[u32],
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+    want_ids: bool,
+    req: Option<&crate::sampling::RequestCtx>,
+) -> AResult<VerifyOutput> {
+    debug_assert_scope_for(vk);
+    pin_model_chunk_cap(cfg, vk);
+    let bind = if state.is_some() {
+        warm_binder()
+    } else {
+        let _gp = req.and_then(|r| r.gate_pass());
+        vulkan_moe_binder(vk, g, cfg, ec, true, want_ctx)?
+    };
+    let mut logits = Vec::new();
+    let mut ids = Vec::new();
+    let (_, stats) = generate_dense_backend(
+        vk,
+        &*bind,
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        tokens,
+        0,
+        |_| {},
+        state,
+        want_ctx,
+        ForwardJob {
+            verify: Some(&mut logits),
+            verify_ids: want_ids.then_some(&mut ids),
+            req,
+            ..Default::default()
+        },
+    )?;
+    vk.print_moe_pager_stats();
+    vk.print_dense_pager_stats();
+    Ok(VerifyOutput {
+        logits,
+        ids,
+        exec_secs: stats.prompt_secs,
+    })
+}
+
+/// Persistent-session single-step prefill on the Vulkan seam: prefills `tokens` and captures the
+/// frontier row's raw logits without feeding the sampled token back (`cached == tokens`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn prefill_logits_vulkan_session(
+    vk: &infr_vulkan::VulkanBackend,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    tokens: &[u32],
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+) -> AResult<(Vec<f32>, GenStats)> {
+    debug_assert_scope_for(vk);
+    pin_model_chunk_cap(cfg, vk);
+    let bind = if state.is_some() {
+        warm_binder()
+    } else {
+        let _gp = req.and_then(|r| r.gate_pass());
+        vulkan_moe_binder(vk, g, cfg, ec, true, want_ctx)?
+    };
+    let mut logits = Vec::new();
+    let (_, stats) = generate_dense_backend(
+        vk,
+        &*bind,
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        tokens,
+        1,
+        |_| {},
+        state,
+        want_ctx,
+        ForwardJob {
+            logits_out: Some(&mut logits),
+            req,
+            ..Default::default()
+        },
+    )?;
+    vk.print_moe_pager_stats();
+    vk.print_dense_pager_stats();
+    Ok((logits, stats))
+}
+
+/// Persistent-session speculative VERIFY on the Metal seam: one batched forward of `tokens`'
+/// un-cached suffix with the LM head on every suffix row.
+#[cfg(target_os = "macos")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn verify_dense_metal_session(
+    mtl: &infr_metal::MetalBackend,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    tokens: &[u32],
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+    want_ids: bool,
+    req: Option<&crate::sampling::RequestCtx>,
+) -> AResult<VerifyOutput> {
+    let mut logits = Vec::new();
+    let mut ids = Vec::new();
+    let (_, stats) = generate_dense_backend(
+        mtl,
+        &metal_upload_bind(mtl),
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        tokens,
+        0,
+        |_| {},
+        state,
+        want_ctx,
+        ForwardJob {
+            verify: Some(&mut logits),
+            verify_ids: want_ids.then_some(&mut ids),
+            req,
+            ..Default::default()
+        },
+    )?;
+    Ok(VerifyOutput {
+        logits,
+        ids,
+        exec_secs: stats.prompt_secs,
+    })
+}
+
+/// Persistent-session single-step prefill on the Metal seam: prefills `tokens` and captures the
+/// frontier row's raw logits without feeding the sampled token back (`cached == tokens`).
+#[cfg(target_os = "macos")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn prefill_logits_metal_session(
+    mtl: &infr_metal::MetalBackend,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    tokens: &[u32],
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+) -> AResult<(Vec<f32>, GenStats)> {
+    let mut logits = Vec::new();
+    let (_, stats) = generate_dense_backend(
+        mtl,
+        &metal_upload_bind(mtl),
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        tokens,
+        1,
+        |_| {},
+        state,
+        want_ctx,
+        ForwardJob {
+            logits_out: Some(&mut logits),
+            req,
+            ..Default::default()
+        },
+    )?;
+    Ok((logits, stats))
+}
 
 /// Speculative VERIFY on the Metal seam: one batched forward of `tokens`' un-cached suffix with
 /// the LM head on every suffix row. Returns the [m, vocab] logits plus the graph-execute
@@ -24,26 +385,10 @@ pub fn verify_dense_metal2(
     state: &mut Option<SeamKv>,
     want_ctx: usize,
 ) -> AResult<(Vec<f32>, f64)> {
-    let mut logits = Vec::new();
-    let (_, stats) = generate_dense_backend(
-        mtl,
-        &metal_upload_bind(mtl),
-        g,
-        cfg,
-        ec,
-        token_embd,
-        ple,
-        tokens,
-        0,
-        |_| {},
-        state,
-        want_ctx,
-        ForwardJob {
-            verify: Some(&mut logits),
-            ..Default::default()
-        },
+    let out = verify_dense_metal_session(
+        mtl, g, cfg, ec, token_embd, ple, tokens, state, want_ctx, false, None,
     )?;
-    Ok((logits, stats.prompt_secs))
+    Ok((out.logits, out.exec_secs))
 }
 
 /// DiffusionGemma validation: a causal prefill of `tokens` (a fresh one-shot forward, no

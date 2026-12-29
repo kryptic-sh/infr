@@ -55,6 +55,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Cohere2 & Cohere2-MoE (CPU)** — added CPU reference support for `cohere2`
+  and `cohere2moe` (parallel attention + SwiGLU FFN sharing `attn_norm`,
+  LayerNorm/RMSNorm modes, per-layer SWA + NoPE patterns, multiplied
+  `logit_scale`, routed MoE with `0.5 * (moe + shared_expert)` averaging, and
+  `"command-r"` / `"tiny_aya"` / `"cohere2moe"` tokenizer pre-types), verified
+  against `llama.cpp` (`<= 2.38e-6`); non-CPU backends are explicitly refused
+  pending GPU verification.
 - **PLaMo-2 (CPU)** — added CPU reference support for Preferred Networks
   `plamo2` interleaved Mamba-2 + NEOX-RoPE GQA models (per-head interleaved
   `(z, x)` `ssm_in`, RMS-normed `B`/`C`/`dt`, per-head QK RMSNorm, bare

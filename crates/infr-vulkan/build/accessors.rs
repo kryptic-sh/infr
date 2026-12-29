@@ -414,6 +414,12 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the DeepSeek V4 compressor pooling (`compress_pool.comp`, `Op::CompressPool`). Used
     // by the recorder's `compress_pool`.
     profiled("compress_pool"),
+    // SPIR-V for the pooled sparse-indexer key builder (`index_pool.comp`, `Op::IndexPool`) and
+    // pool selector / mask expander (`index_pool_select.comp`, plain and `-DTAIL_IDXS`,
+    // `Op::IndexPoolSelect`).
+    profiled("index_pool"),
+    profiled("index_pool_select"),
+    profiled("index_pool_select_tail"),
     // Fused DeepSeek chain kernels with their `-DFREQ_FACTORS` twins and the fused
     // lightning-indexer + top-k mask build.
     profiled("mla_kv_norm_rope_write"),

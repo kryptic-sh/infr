@@ -96,6 +96,8 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("hyper_pre", C5a),
     ("hyper_pre_gated", C5a),
     ("id_log", C5a),
+    ("index_pool", C5a),
+    ("index_pool_select", C2),
     ("indexer_kv_write", C2),
     ("kda", C5b),
     ("kda_chunked", C5b),

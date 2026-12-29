@@ -380,6 +380,31 @@ pub(super) fn collect_extra_scratch_with(
                     }
                 }
             }
+            Op::IndexPoolSelect {
+                rows,
+                n_pool,
+                kpool,
+                n_head,
+                head_dim,
+                kv_len,
+                n_top_pool,
+                ..
+            } => {
+                if *rows > 0
+                    && *n_pool > 0
+                    && *kpool > 0
+                    && *n_head > 0
+                    && *head_dim > 0
+                    && *kv_len > 0
+                    && *n_top_pool > 0
+                    && n_top_pool <= n_pool
+                    && let Some(bytes) = (*rows as usize)
+                        .checked_mul(*n_pool as usize)
+                        .and_then(|n| n.checked_mul(4))
+                {
+                    b.add_op_local(op_idx, "index_pool_scores", bytes);
+                }
+            }
             Op::Sample { top_k, .. } => {
                 let k = *top_k as usize;
                 if k == 0 {

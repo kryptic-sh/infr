@@ -355,6 +355,7 @@ mod eb_sample;
 mod elementwise;
 mod hadamard;
 mod hyper_connect;
+mod index_pool;
 mod indexer;
 mod linear;
 mod mla;

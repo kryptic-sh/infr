@@ -1,0 +1,184 @@
+#version 460
+// Pooled sparse-indexer scoring, top-`n_top_pool` pool selection, and mask expansion
+// (`Op::IndexPoolSelect`):
+//
+//   score[t, p] = Sum_h (w[t, h] * scale) * max(q[t, h] . k_pooled[p], 0.0) + pool_mask[t, p]
+//
+// Picks the top `n_top_pool` pools with `score[t, p] > -inf` by `(score DESC, pool index ASC)`,
+// expands each selected pool's `kpool` cells from `pool_idxs` (`[n_pool, kpool]`) plus optional
+// per-row `tail_idxs` (`[rows, kpool]`, `-DTAIL_IDXS`), and writes `0.0` for kept cells `< min(pos
+// + t + 1, kv_len)` and `-inf` everywhere else into `dst` (`[rows, kv_len]`).
+//
+// One 256-thread workgroup per query row; subgroup-first reductions via `wave64.glsl` with tiny
+// shared memory (264 bytes). Push-constant layout is identical across plain and `-DTAIL_IDXS`.
+#include "wave64.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint rows;
+    uint kv_len;
+    uint n_pool;
+    uint kpool;
+    uint n_head;
+    uint head_dim;
+    uint n_top_pool;
+    float scale;
+    uint pos;
+} pc;
+
+// Read-only inputs first, outputs last.
+// q: [rows, n_head, head_dim] f32
+layout(binding = 0) readonly buffer QB { float q[]; };
+// k_pooled: [n_pool, head_dim] f32
+layout(binding = 1) readonly buffer KB { float k_pooled[]; };
+// w: [rows, n_head] f32 (unscaled; this kernel applies pc.scale)
+layout(binding = 2) readonly buffer WB { float w[]; };
+// pool_mask: [rows, n_pool] f32 additive mask (0.0 or -inf)
+layout(binding = 3) readonly buffer PMB { float pool_mask[]; };
+// pool_idxs: [n_pool, kpool] i32 cell indices read as u32
+layout(binding = 4) readonly buffer PIB { uint pool_idxs[]; };
+
+#ifdef TAIL_IDXS
+// tail_idxs: [rows, kpool] i32 cell indices read as u32
+layout(binding = 5) readonly buffer TIB { uint tail_idxs[]; };
+// sc: [rows, n_pool] f32 op-local scratch
+layout(binding = 6) buffer SB { float sc[]; };
+// dst: [rows, kv_len] f32 additive attention mask
+layout(binding = 7) writeonly buffer DB { float dst[]; };
+#else
+// sc: [rows, n_pool] f32 op-local scratch
+layout(binding = 5) buffer SB { float sc[]; };
+// dst: [rows, kv_len] f32 additive attention mask
+layout(binding = 6) writeonly buffer DB { float dst[]; };
+#endif
+
+#define NTHREAD 256u
+#define NSGMAX 32u
+#define INVALID 0xFFFFFFFFu
+
+shared float sval[NSGMAX];
+shared uint sidx[NSGMAX];
+shared uint prev_idx;
+shared float prev_val;
+
+// Strict total order over valid candidates (`ai != INVALID`): score descending, pool index
+// ascending. `INVALID` loses to every real candidate.
+bool ranks_above(uint ai, float av, uint bi, float bv) {
+    if (ai == INVALID) { return false; }
+    if (bi == INVALID) { return true; }
+    if (av != bv) { return av > bv; }
+    return ai < bi;
+}
+
+float score_pool(uint row, uint p) {
+    float acc = 0.0;
+    uint kbase = p * pc.head_dim;
+    for (uint h = 0u; h < pc.n_head; ++h) {
+        uint qo = (row * pc.n_head + h) * pc.head_dim;
+        float d = 0.0;
+        uint i = 0u;
+        for (; i + 3u < pc.head_dim; i += 4u) {
+            d += q[qo + i] * k_pooled[kbase + i];
+            d += q[qo + i + 1u] * k_pooled[kbase + i + 1u];
+            d += q[qo + i + 2u] * k_pooled[kbase + i + 2u];
+            d += q[qo + i + 3u] * k_pooled[kbase + i + 3u];
+        }
+        for (; i < pc.head_dim; ++i) {
+            d += q[qo + i] * k_pooled[kbase + i];
+        }
+        acc += (w[row * pc.n_head + h] * pc.scale) * max(d, 0.0);
+    }
+    return acc;
+}
+
+void main() {
+    // Flat workgroup index recovered across a 2-D `dispatch_wide` split.
+    uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= pc.rows) { return; }
+    uint t = gl_LocalInvocationID.x;
+
+    float neg_inf = uintBitsToFloat(0xFF800000u);
+    uint sbase = row * pc.n_pool;
+    uint dbase = row * pc.kv_len;
+    uint causal_end = min(pc.pos + row + 1u, pc.kv_len);
+
+    // ── Phase 1: score unmasked pools and pre-fill dst row with -inf ──
+    for (uint p = t; p < pc.n_pool; p += NTHREAD) {
+        float pm = pool_mask[sbase + p];
+        if (isinf(pm) && pm < 0.0) {
+            sc[sbase + p] = neg_inf;
+        } else {
+            sc[sbase + p] = score_pool(row, p) + pm;
+        }
+    }
+    for (uint j = t; j < pc.kv_len; j += NTHREAD) {
+        dst[dbase + j] = neg_inf;
+    }
+    // Phase 2 reads `sc` slots written by other lanes and scatters `0.0` into `dst` slots filled
+    // by other lanes, so both SSBO writes must be visible before continuing.
+    memoryBarrierBuffer();
+    barrier();
+
+    // ── Phase 2: select top `n_top_pool` pools with score > -inf and expand their cells ──
+    for (uint k = 0u; k < pc.n_top_pool; ++k) {
+        uint bi = INVALID;
+        float bv = neg_inf;
+        for (uint p = t; p < pc.n_pool; p += NTHREAD) {
+            float s = sc[sbase + p];
+            if (!(s > neg_inf)) { continue; }
+            if (k > 0u && !ranks_above(prev_idx, prev_val, p, s)) { continue; }
+            if (bi == INVALID || ranks_above(p, s, bi, bv)) {
+                bi = p;
+                bv = s;
+            }
+        }
+        uint any_v = subgroupOr(bi != INVALID ? 1u : 0u);
+        uint sg_i = INVALID;
+        float sg_v = neg_inf;
+        if (any_v != 0u) {
+            float emax = subgroupMax(bi != INVALID ? bv : neg_inf);
+            sg_i = subgroupMin((bi != INVALID && bv == emax) ? bi : INVALID);
+            sg_v = emax;
+        }
+        if (gl_SubgroupInvocationID == 0u) {
+            sidx[gl_SubgroupID] = sg_i;
+            sval[gl_SubgroupID] = sg_v;
+        }
+        barrier();
+        if (t == 0u) {
+            uint wi = INVALID;
+            float wv = neg_inf;
+            for (uint s = 0u; s < gl_NumSubgroups; ++s) {
+                if (ranks_above(sidx[s], sval[s], wi, wv)) {
+                    wi = sidx[s];
+                    wv = sval[s];
+                }
+            }
+            prev_idx = wi;
+            prev_val = wv;
+        }
+        barrier();
+        // Uniform early exit: no remaining pool has score > -inf.
+        if (prev_idx == INVALID) { break; }
+        uint wi = prev_idx;
+        uint pbase = wi * pc.kpool;
+        for (uint m = t; m < pc.kpool; m += NTHREAD) {
+            uint c = pool_idxs[pbase + m];
+            if (c < causal_end) {
+                dst[dbase + c] = 0.0;
+            }
+        }
+    }
+
+#ifdef TAIL_IDXS
+    // ── Phase 3: expand per-row own-pool tail cells under the causal bound ──
+    uint tbase = row * pc.kpool;
+    for (uint m = t; m < pc.kpool; m += NTHREAD) {
+        uint c = tail_idxs[tbase + m];
+        if (c < causal_end) {
+            dst[dbase + c] = 0.0;
+        }
+    }
+#endif
+}

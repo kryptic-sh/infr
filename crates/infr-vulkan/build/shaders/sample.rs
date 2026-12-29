@@ -39,6 +39,15 @@ pub(super) const SAMPLE: &[Entry] = &[
     // DeepSeek V4 compressor pooling (Op::CompressPool) — per-channel softmax over the window
     // axis, then the weighted average.
     ("compress_pool", "compress_pool", &[]),
+    // Pooled sparse-indexer key builder (Op::IndexPool) and pool scoring / top-k selection /
+    // causal mask expansion (Op::IndexPoolSelect, plain and `-DTAIL_IDXS`).
+    ("index_pool", "index_pool", &[]),
+    ("index_pool_select", "index_pool_select", &[]),
+    (
+        "index_pool_select",
+        "index_pool_select_tail",
+        &["-DTAIL_IDXS"],
+    ),
     // DeepSeek V4 compressor source gather (Op::GatherRows) — f32 rows by i32 index, a column
     // window of each, into the grouped `[blocks, window, n]` layout compress_pool reads.
     ("gather_rows", "gather_rows", &[]),

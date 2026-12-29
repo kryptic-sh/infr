@@ -16,6 +16,8 @@ hyper_post_indep
 hyper_pre
 hyper_pre_gated
 id_log
+index_pool_select
+index_pool_select_tail
 params_advance
 penalties
 penalties_dyn
@@ -50,6 +52,9 @@ lightning_indexer_cand_dst
 lightning_indexer_cand_src
 lightning_indexer_mask
   1 call unpackHalf2x16
+
+index_pool
+  3 call unpackHalf2x16
 
 msa_indexer
   5 call unpackHalf2x16

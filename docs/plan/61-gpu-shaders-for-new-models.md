@@ -10,9 +10,10 @@ across decode/partial/flash/nonfa/`nc_fa` + `_dyn` replay), S5
 (`Op::Conv1dSilu { bias }`, `Op::ReluSquared`, ungated/LatentMoE ReLU²
 `Op::MoeFfn`, `Op::Mamba2`, `nemotron_h` / `nemotron_h_moe` Vulkan refusal
 lifted), S8 (`Op::Kda` Vulkan shaders & replay; `kimi-linear` refusal lift
-follows in the S4+S8 join), and S9a (`Op::MsaIndexer`, `Op::MsaAttention`, dense
-`SwigluOai`, `minimax-m3` Vulkan refusal lifted) done; S9b–d and S10 open.
-Executes **after** all CPU reference and CPU production implementations in
+follows in the S4+S8 join), S9a (`Op::MsaIndexer`, `Op::MsaAttention`, dense
+`SwigluOai`, `minimax-m3` Vulkan refusal lifted), and S9b (`Op::IndexPool` and
+`Op::IndexPoolSelect` Vulkan shaders) done; S9c–d and S10 open. Executes
+**after** all CPU reference and CPU production implementations in
 [Plan 07](07-mistral-large4.md), [Plan 09](09-deepseek-v4-compressed.md),
 [Plan 33](33-qwen38-support.md), [Plan 52](52-hot-model-families.md),
 [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
@@ -296,9 +297,18 @@ Covers `nemotron_h`, `nemotron_h_moe`, and LatentMoE for `hy_v4_flash` /
 
 Executed as each architecture's CPU slice finishes:
 
-- **`IndexPool` (`hy_v4_flash`, `glm5-next`):** performant fused shaders for
-  `kpool` gather + per-channel masked softmax + APE + norm + pool-to-cell mask
-  expansion.
+- **S9b — `IndexPool` & `IndexPoolSelect` (`hy_v4_flash`, `glm5-next`) — done
+  2026-12-29:** implemented `index_pool.comp` (coalesced `vec2` /
+  `unpackHalf2x16` packed `[value | gate]` f16 gather + APE + per-channel
+  softmax, 0 LDS, `dispatch_wide`) and `index_pool_select.comp` (plain +
+  `-DTAIL_IDXS`, subgroup-first top-`n_top_pool` pool selection via
+  `wave64.glsl`, early exit on `-inf` pools, parallel pool-to-cell and optional
+  tail-cell causal mask expansion, op-local `index_pool_scores` arena scratch),
+  wired `recorder/index_pool.rs`, `adapter/lower/index_pool.rs`,
+  `tuning/classes.rs`, `precision_table/table.rs`, and
+  `precision_tokens/sample.snap`, and verified with `seam_op_parity`
+  (`index_pool::*`) + `INFR_PROF_OPS=1`. Arch refusal lifts for `hy_v4_flash`
+  (also needs LatentMoE from S7) and `glm5-next` follow in the S7+S9b join.
 - **S9a — MiniMax Sparse Attention (`MSA`, `minimax-m3`) — done 2026-12-29:**
   implemented `msa_indexer.comp` (`msa_indexer` / `msa_indexer_q16`, subgroup
   block max-pool + local-block forcing + top-k block selection via

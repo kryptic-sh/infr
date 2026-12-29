@@ -46,6 +46,7 @@ mod exl3_tests;
 mod gates;
 mod hazard;
 mod hyper;
+mod index_pool;
 mod kda;
 mod linear;
 mod linear_kq;

@@ -1,0 +1,80 @@
+#version 460
+// Pooled sparse-indexer key builder (`Op::IndexPool`): gathers packed `[value | gate]` f16 rows
+// `[cap_rows, 2 * n_embd]` from the indexer cache via `pool_idxs` (`[n_pool, kpool]` i32), adds
+// per-slot position bias `ape` (`[kpool, n_embd]` f32) to the gate half, takes a per-channel
+// softmax across `kpool`, and writes the weighted sum of the value half to `dst`
+// (`[n_pool, n_embd]` f32).
+//
+// Each thread processes one pair of adjacent channels (`vec2`) for one pool row so f16 cache reads
+// are coalesced 32-bit `unpackHalf2x16` loads and `ape` / `dst` accesses are coalesced 64-bit
+// `vec2` transactions. Zero shared memory and zero barriers.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint n_pool;
+    uint kpool;
+    uint n_embd;    // even; half_ne = n_embd >> 1
+    uint cap_rows;  // rows in k_cache
+} pc;
+
+// Read-only inputs first, outputs last.
+// k_cache: [cap_rows, 2 * n_embd] f16 packed as [cap_rows, n_embd] u32 pairs ([value | gate])
+layout(binding = 0) readonly buffer KCB { uint k_cache[]; };
+// pool_idxs: [n_pool, kpool] i32 row indices read as u32
+layout(binding = 1) readonly buffer PIB { uint pool_idxs[]; };
+// ape: [kpool, n_embd] f32 packed as [kpool, n_embd / 2] vec2
+layout(binding = 2) readonly buffer APB { vec2 ape[]; };
+// dst: [n_pool, n_embd] f32 packed as [n_pool, n_embd / 2] vec2
+layout(binding = 3) writeonly buffer DB { vec2 dst[]; };
+
+void main() {
+    uint half_ne = pc.n_embd >> 1u;
+    uint total_pairs = pc.n_pool * half_ne;
+    // Flat workgroup index recovered across a 2-D `dispatch_wide` split.
+    uint g = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint tid = g * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (tid >= total_pairs) { return; }
+
+    uint p = tid / half_ne;
+    uint pair = tid - p * half_ne;
+    uint pidx_base = p * pc.kpool;
+
+    // -inf as a bit pattern: glslc rejects constant-folded `-1.0/0.0`.
+    vec2 m_max = vec2(uintBitsToFloat(0xFF800000u));
+    for (uint m = 0u; m < pc.kpool; ++m) {
+        uint row = pool_idxs[pidx_base + m];
+        if (row >= pc.cap_rows) { continue; }
+        vec2 gate = unpackHalf2x16(k_cache[row * pc.n_embd + half_ne + pair]);
+        vec2 score = gate + ape[m * half_ne + pair];
+        m_max = max(m_max, score);
+    }
+
+    bool inf_x = isinf(m_max.x) && m_max.x < 0.0;
+    bool inf_y = isinf(m_max.y) && m_max.y < 0.0;
+    if (inf_x && inf_y) {
+        dst[tid] = vec2(0.0);
+        return;
+    }
+
+    vec2 den = vec2(0.0);
+    vec2 acc = vec2(0.0);
+    for (uint m = 0u; m < pc.kpool; ++m) {
+        uint row = pool_idxs[pidx_base + m];
+        if (row >= pc.cap_rows) { continue; }
+        uint row_base = row * pc.n_embd + pair;
+        vec2 val = unpackHalf2x16(k_cache[row_base]);
+        vec2 gate = unpackHalf2x16(k_cache[row_base + half_ne]);
+        vec2 score = gate + ape[m * half_ne + pair];
+        vec2 e = vec2(
+            inf_x ? 0.0 : exp(score.x - m_max.x),
+            inf_y ? 0.0 : exp(score.y - m_max.y)
+        );
+        den += e;
+        acc = val * e + acc;
+    }
+
+    dst[tid] = vec2(
+        den.x > 0.0 ? acc.x / den.x : 0.0,
+        den.y > 0.0 ? acc.y / den.y : 0.0
+    );
+}

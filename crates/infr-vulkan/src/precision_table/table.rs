@@ -438,6 +438,30 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
+        stems: &[Stem::Exact("index_pool")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: pooled sparse-indexer key builder (docs/backlog/per-kernel-attention-cases.md)",
+        ),
+    },
+    Row {
+        stems: &[Stem::Prefix("index_pool_select")],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: pooled sparse-indexer scoring and top-k mask expansion (docs/backlog/per-kernel-attention-cases.md)",
+        ),
+    },
+    Row {
         stems: &[Stem::Prefix("dequant_")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],

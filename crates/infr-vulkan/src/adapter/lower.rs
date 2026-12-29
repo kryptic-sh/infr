@@ -9,6 +9,7 @@ pub(super) mod copy;
 pub(super) mod gated_act;
 pub(super) mod gather;
 pub(super) mod hyper;
+pub(super) mod index_pool;
 pub(super) mod linear;
 pub(super) mod moe;
 pub(super) mod msa;

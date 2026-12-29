@@ -779,6 +779,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Multi-turn CPU MTP KV prefix reuse** — kept per-slot `MtpHeadCache` and
+  `MtpDraftState` beside `CpuSession`, carried `SeamKv::mtp_snapshot_delta`
+  across cache growth, and reused both trunk and MTP-head KV prefixes across
+  turns instead of reloading and prefilling from scratch.
 - **Grouped CPU GQA attention across shared KV heads (`1.17×–1.58×` faster)** —
   grouped query heads sharing a KV head in `infr-cpu`'s `Op::Attention`
   (`dot_mn_f16`, `axpy_m`, `axpy_m_f16`), amortizing each KV row load across

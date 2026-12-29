@@ -99,7 +99,7 @@ mod session_init;
 mod session_start;
 mod setup;
 mod shortconv;
-mod slot_start;
+pub(super) mod slot_start;
 mod tail;
 mod text_diffusion;
 mod verify;

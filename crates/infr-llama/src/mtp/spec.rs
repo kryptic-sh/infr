@@ -137,6 +137,7 @@ enum LeadingPred {
 struct SpecCx<'a> {
     be: &'a dyn Backend,
     bind: &'a BindWeightFn<'a>,
+    prebound: Option<&'a crate::seam::BoundWeights>,
     model: &'a crate::SeamModel,
     cfg: &'a crate::Config,
     ec: &'a crate::EngineConfig,
@@ -182,6 +183,7 @@ fn verify_feed(
     let SpecCx {
         be,
         bind,
+        prebound,
         model,
         cfg,
         ec,
@@ -194,6 +196,7 @@ fn verify_feed(
         let (vlogits, h_rows) = run_verify_full(
             be,
             bind,
+            prebound,
             model.gguf(),
             cfg,
             ec,
@@ -208,6 +211,7 @@ fn verify_feed(
         let (vids, h_rows) = run_verify(
             be,
             bind,
+            prebound,
             model.gguf(),
             cfg,
             ec,
@@ -230,18 +234,21 @@ struct Primed {
     leading: Leading,
 }
 
-/// Verify the whole prompt, catch the head up over it and snapshot the trunk. Returns the verify's
-/// seconds, and `None` for the rest where the request was aborted on the way.
+/// Verify the un-cached prompt suffix, catch the head up over any un-cached prefix rows and
+/// snapshot the trunk. Returns `(verify_secs, n_cached, primed)`, with `primed == None` if the
+/// request aborted on the way.
 fn prime(
     cx: &SpecCx<'_>,
     head_sess: &mut MtpHeadSession,
+    head_state: &mut MtpDraftState,
     prompt_tokens: &[u32],
     penalties: Option<&crate::sampling::Penalties>,
     trunk_state: &mut Option<crate::seam::SeamKv>,
-) -> Result<(f64, Option<Primed>)> {
+) -> Result<(f64, usize, Option<Primed>)> {
     let SpecCx {
         be,
         bind,
+        prebound,
         model,
         cfg,
         ec,
@@ -255,32 +262,99 @@ fn prime(
         mtp_ckpt,
         ..
     } = *cx;
-    // When reusing a persistent trunk session across turns, drop any stale cached tokens so
-    // `prime` always runs from position 0 and returns `h` for every prompt row.
-    if let Some(st) = trunk_state.as_mut() {
-        st.reset();
-    }
     let p = prompt_tokens.len();
+    if p == 1 {
+        if let Some(st) = trunk_state.as_mut() {
+            st.reset();
+        }
+        head_state.clear();
+        let t_prime = std::time::Instant::now();
+        let (ids, mut last_logits, leading_h) = verify_feed(cx, prompt_tokens, trunk_state)?;
+        let prime_verify_secs = t_prime.elapsed().as_secs_f64();
+        if crate::sampling::abort_requested(req) {
+            return Ok((prime_verify_secs, 0, None));
+        }
+        if mtp_ckpt && let Some(st) = trunk_state.as_mut() {
+            st.mtp_snapshot_delta(be, cfg)?;
+        }
+        let rid = ids.first().copied().unwrap_or(0);
+        let pending_h = vec![0f32; ne];
+        let (pred, leading_logits) = if need_host_logits {
+            if let Some(pen) = penalties {
+                pen.apply(&mut last_logits);
+            }
+            if stochastic {
+                let dist = crate::sampling::truncated_dist(&last_logits, sampler);
+                let keep = logprobs_top_n.is_some().then_some(last_logits);
+                (LeadingPred::Dist(dist), keep)
+            } else {
+                let id = crate::sampling::argmax(&last_logits) as u32;
+                let keep = logprobs_top_n.is_some().then_some(last_logits);
+                (LeadingPred::Id(id), keep)
+            }
+        } else {
+            (LeadingPred::Id(rid), None)
+        };
+        return Ok((
+            prime_verify_secs,
+            0,
+            Some(Primed {
+                pending_h,
+                leading: Leading {
+                    h: leading_h,
+                    pred,
+                    logits: leading_logits,
+                },
+            }),
+        ));
+    }
+
+    if !head_state.cached.is_empty() && head_state.pending_h.len() != ne {
+        head_state.clear();
+    }
+    let mut start_trunk = trunk_state
+        .as_ref()
+        .map_or(0, |st| st.preview_start(be, cfg, prompt_tokens));
+    let h_len = head_state.cached.len();
+    let common_head = crate::seam::common_prefix_len(&head_state.cached, &prompt_tokens[..p - 1]);
+    // Keep the trunk's cached prefix only when every un-cached head row `common_head..p - 1`
+    // can still receive its exact preceding target hidden state `h_{pos - 1}` (from `h_pre`,
+    // `head_state.pending_h` when `start_trunk == common_head == h_len`, or zeros at 0).
+    let reuse_trunk = start_trunk > 0
+        && ((start_trunk == p - 1 && common_head == p - 1 && h_len == p - 1)
+            || (start_trunk < p - 1
+                && common_head > 0
+                && (start_trunk < common_head
+                    || (start_trunk == common_head && common_head == h_len))));
+    if !reuse_trunk {
+        if let Some(st) = trunk_state.as_mut() {
+            st.reset();
+        }
+        start_trunk = 0;
+    }
+
     let t_prime = std::time::Instant::now();
     // Match the ordinary decode path's prompt split when `p > 1`: prefill `prompt_tokens[..p - 1]`
     // in one verify batch (capturing `h` for `catch_up`), then evaluate the frontier token
     // `prompt_tokens[p - 1]` at `m = 1` via `run_prime_last`. Plain `generate_vulkan_session`
     // prefills `p - 1` rows and decodes the frontier at `m = 1`; splitting here keeps the trunk's
     // KV and DeltaNet state bit-identical to plain decode at position `p`.
-    let (h_prefix, rid, mut last_logits, leading_h) = if p > 1 {
+    let (h_prefix, rid, mut last_logits, leading_h) = if start_trunk < p - 1 {
         let (_, _, h_pre) = verify_feed(cx, &prompt_tokens[..p - 1], trunk_state)?;
         if crate::sampling::abort_requested(req) {
-            return Ok((t_prime.elapsed().as_secs_f64(), None));
+            return Ok((t_prime.elapsed().as_secs_f64(), start_trunk, None));
         }
+        let expected_rows = p - 1 - start_trunk;
         anyhow::ensure!(
-            h_pre.len() == (p - 1) * ne,
+            h_pre.len() == expected_rows * ne,
             "prime verify: h_pre length {} != {}*{ne}",
             h_pre.len(),
-            p - 1
+            expected_rows
         );
         let (id, logits, h_last) = run_prime_last(
             be,
             bind,
+            prebound,
             model.gguf(),
             cfg,
             ec,
@@ -293,28 +367,73 @@ fn prime(
         )?;
         (h_pre, id, logits, h_last)
     } else {
-        let (ids, logits, h_last) = verify_feed(cx, prompt_tokens, trunk_state)?;
-        let id = ids.first().copied().unwrap_or(0);
+        let (id, logits, h_last) = run_prime_last(
+            be,
+            bind,
+            prebound,
+            model.gguf(),
+            cfg,
+            ec,
+            model.embd(),
+            prompt_tokens,
+            trunk_state,
+            max_ctx,
+            need_host_logits,
+            req,
+        )?;
         (Vec::new(), id, logits, h_last)
     };
     let prime_verify_secs = t_prime.elapsed().as_secs_f64();
     if crate::sampling::abort_requested(req) {
-        return Ok((prime_verify_secs, None));
+        return Ok((prime_verify_secs, start_trunk, None));
     }
 
-    // Catch the head up over `prompt_tokens[..p - 1]` (positions `0..p - 1`), leaving the last
-    // prompt token `prompt_tokens[p - 1]` for cycle 1's draft step 0 at `pos = p - 1` with
-    // `pending_h = h_{p - 2}` (or zeros when `p == 1`), matching `speculative-simple.cpp`.
-    if p > 1 {
-        let mut shifted_h = vec![0f32; (p - 1) * ne];
-        if p > 2 {
-            shifted_h[ne..].copy_from_slice(&h_prefix[..(p - 2) * ne]);
+    let pending_h = if start_trunk == p - 1 {
+        head_state.pending_h.clone()
+    } else {
+        let expected_rows = p - 1 - start_trunk;
+        let next_pending = h_prefix[(expected_rows - 1) * ne..expected_rows * ne].to_vec();
+        // Catch the head up over any un-cached prefix rows `common_head..p - 1`, leaving the last
+        // prompt token `prompt_tokens[p - 1]` for cycle 1's draft step 0 at `pos = p - 1` with
+        // `pending_h = h_{p - 2}` (or zeros when `p == 1`), matching `speculative-simple.cpp`.
+        if common_head < p - 1 {
+            let need_rows = p - 1 - common_head;
+            let mut shifted_h = Vec::with_capacity(need_rows * ne);
+            if common_head == 0 {
+                shifted_h.resize(ne, 0.0);
+            } else if start_trunk < common_head {
+                let idx = common_head - 1 - start_trunk;
+                shifted_h.extend_from_slice(&h_prefix[idx * ne..(idx + 1) * ne]);
+            } else {
+                shifted_h.extend_from_slice(&head_state.pending_h);
+            }
+            if need_rows > 1 {
+                let first_new = common_head - start_trunk;
+                let count_rest = need_rows - 1;
+                shifted_h
+                    .extend_from_slice(&h_prefix[first_new * ne..(first_new + count_rest) * ne]);
+            }
+            if common_head == 0 {
+                head_state.clear();
+            } else {
+                head_state.cached.truncate(common_head);
+                head_state.pending_h = shifted_h[..ne].to_vec();
+            }
+            catch_up(
+                head_sess,
+                &prompt_tokens[common_head..p - 1],
+                &shifted_h,
+                common_head,
+            )?;
+            if crate::sampling::abort_requested(req) {
+                return Ok((prime_verify_secs, start_trunk, None));
+            }
         }
-        catch_up(head_sess, &prompt_tokens[..p - 1], &shifted_h, 0)?;
-        if crate::sampling::abort_requested(req) {
-            return Ok((prime_verify_secs, None));
-        }
-    }
+        head_state.cached.clear();
+        head_state.cached.extend_from_slice(&prompt_tokens[..p - 1]);
+        head_state.pending_h.clone_from(&next_pending);
+        next_pending
+    };
 
     // First clean committed boundary: the trunk's DeltaNet state now covers the whole prompt (the
     // prime left `cached == prompt_tokens`). Snapshot it so cycle 1's partial-accept case (if
@@ -323,11 +442,6 @@ fn prime(
         st.mtp_snapshot_delta(be, cfg)?;
     }
 
-    let pending_h = if p > 1 {
-        h_prefix[(p - 2) * ne..(p - 1) * ne].to_vec()
-    } else {
-        vec![0f32; ne]
-    };
     let (pred, leading_logits) = if need_host_logits {
         if let Some(pen) = penalties {
             pen.apply(&mut last_logits);
@@ -349,7 +463,11 @@ fn prime(
         pred,
         logits: leading_logits,
     };
-    Ok((prime_verify_secs, Some(Primed { pending_h, leading })))
+    Ok((
+        prime_verify_secs,
+        start_trunk,
+        Some(Primed { pending_h, leading }),
+    ))
 }
 
 /// The drafted ids and, on the stochastic path, each step's proposal distribution.
@@ -441,6 +559,7 @@ fn accept_cycle(
     let SpecCx {
         be,
         bind,
+        prebound,
         model,
         cfg,
         ec,
@@ -604,6 +723,7 @@ fn accept_cycle(
                 let (mut m1_logits, m1_h) = run_m1_reverify(
                     be,
                     bind,
+                    prebound,
                     model.gguf(),
                     cfg,
                     ec,
@@ -793,6 +913,7 @@ fn reprime(cx: &SpecCx<'_>, run: &mut SpecRun<'_>) -> Result<()> {
     let SpecCx {
         be,
         bind,
+        prebound,
         model,
         cfg,
         ec,
@@ -811,6 +932,7 @@ fn reprime(cx: &SpecCx<'_>, run: &mut SpecRun<'_>) -> Result<()> {
     let (rid, mut rlogits, mut rh) = run_prime_last(
         be,
         bind,
+        prebound,
         model.gguf(),
         cfg,
         ec,
@@ -847,6 +969,7 @@ fn reprime(cx: &SpecCx<'_>, run: &mut SpecRun<'_>) -> Result<()> {
                 let (mut m1_logits, m1_h) = run_m1_reverify(
                     be,
                     bind,
+                    prebound,
                     model.gguf(),
                     cfg,
                     ec,
@@ -910,11 +1033,13 @@ fn catchup_rows(
 fn run_cycle(
     cx: &SpecCx<'_>,
     head_sess: &mut MtpHeadSession,
+    head_state: &mut MtpDraftState,
     run: &mut SpecRun<'_>,
     n_max_round: usize,
     on_piece: &mut impl FnMut(&str),
 ) -> Result<ControlFlow<()>> {
     let SpecCx {
+        be,
         req,
         ne,
         mtp_ckpt,
@@ -951,6 +1076,9 @@ fn run_cycle(
     let verify_secs = t_verify.elapsed().as_secs_f64();
     run.timing.verify_secs += verify_secs;
     if crate::sampling::abort_requested(req) {
+        if mtp_ckpt && let Some(st) = run.trunk_state.as_mut() {
+            st.mtp_restore_delta(be)?;
+        }
         return Ok(ControlFlow::Break(()));
     }
     let m = h_rows.len() / ne;
@@ -977,21 +1105,6 @@ fn run_cycle(
     run.timing.total_drafted += cand.len();
     run.timing.total_accepted += accepted;
 
-    let restored = if reverified_trunk {
-        // Tight-margin m=1 re-verification already rolled back and snapshotted `run.trunk_state`
-        // at a clean committed boundary (`run.boundary`).
-        true
-    } else {
-        mtp_ckpt
-            && settle_trunk(
-                cx,
-                run.trunk_state,
-                accepted == cand.len(),
-                feed.len(),
-                &mut run.boundary,
-            )?
-    };
-
     let t_catchup = std::time::Instant::now();
     // `draft_cycle` step 0 already wrote `(id_last, pending_h)` = `(t_{n_past}, h_{n_past-1})`
     // at `n_past`. Accepted drafts `cand[..accepted]` occupy `n_past + 1 ..= n_past + accepted`
@@ -1012,6 +1125,12 @@ fn run_cycle(
     run.pending_h = catchup_h_all[accepted * ne..(accepted + 1) * ne].to_vec();
     run.timing.catchup_secs += catchup_secs;
     if crate::sampling::abort_requested(req) {
+        if !reverified_trunk
+            && mtp_ckpt
+            && let Some(st) = run.trunk_state.as_mut()
+        {
+            st.mtp_restore_delta(be)?;
+        }
         return Ok(ControlFlow::Break(()));
     }
 
@@ -1030,6 +1149,7 @@ fn run_cycle(
         );
     }
 
+    let before_len = run.committed.len();
     let stop = commit_cycle(
         cx,
         run,
@@ -1038,6 +1158,33 @@ fn run_cycle(
         &commit_logits,
         on_piece,
     );
+    let added = run.committed.len() - before_len;
+    if added == accepted + 1 {
+        head_state.cached.clear();
+        head_state
+            .cached
+            .extend_from_slice(&run.committed[..run.committed.len() - 1]);
+        head_state.pending_h.clone_from(&run.pending_h);
+    } else if added > 0 {
+        head_state.cached.clear();
+        head_state.cached.extend_from_slice(&run.committed);
+        head_state.pending_h = catchup_h_all[added * ne..(added + 1) * ne].to_vec();
+    }
+
+    let restored = if reverified_trunk {
+        // Tight-margin m=1 re-verification already rolled back and snapshotted `run.trunk_state`
+        // at a clean committed boundary (`run.boundary`).
+        true
+    } else {
+        mtp_ckpt
+            && settle_trunk(
+                cx,
+                run.trunk_state,
+                accepted == cand.len() && run.committed.len() >= feed.len(),
+                feed.len(),
+                &mut run.boundary,
+            )?
+    };
     if stop {
         return Ok(ControlFlow::Break(()));
     }
@@ -1136,6 +1283,42 @@ pub(super) fn generate_mtp_spec_core(
     budget: MtpBudget,
     prompt_tokens: &[u32],
     req: Option<&crate::sampling::RequestCtx>,
+    on_piece: impl FnMut(&str),
+) -> Result<(crate::GenStats, MtpTiming)> {
+    let mut scratch_head = MtpDraftState::default();
+    generate_mtp_spec_core_with(
+        be,
+        bind,
+        None,
+        model,
+        head_sess,
+        &mut scratch_head,
+        trunk_state,
+        budget,
+        prompt_tokens,
+        req,
+        on_piece,
+    )
+}
+
+/// [`generate_mtp_spec_core`] with caller-held `head_state` and `prebound` trunk weights for
+/// cross-turn prefix reuse on persistent sessions.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the backend, its binder, prebound weights, head state and the request's own inputs"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(super) fn generate_mtp_spec_core_with(
+    be: &dyn Backend,
+    bind: &BindWeightFn,
+    prebound: Option<&crate::seam::BoundWeights>,
+    model: &crate::SeamModel,
+    head_sess: &mut MtpHeadSession,
+    head_state: &mut MtpDraftState,
+    trunk_state: &mut Option<crate::seam::SeamKv>,
+    budget: MtpBudget,
+    prompt_tokens: &[u32],
+    req: Option<&crate::sampling::RequestCtx>,
     mut on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
     let MtpBudget {
@@ -1200,6 +1383,7 @@ pub(super) fn generate_mtp_spec_core(
     let cx = SpecCx {
         be,
         bind,
+        prebound,
         model,
         cfg,
         ec,
@@ -1218,10 +1402,11 @@ pub(super) fn generate_mtp_spec_core(
         time_mtp,
     };
 
-    // ── prime: one VERIFY over the whole prompt, then catch the head up over it ──────────────
-    let (prime_verify_secs, primed) = prime(
+    // ── prime: VERIFY the un-cached prompt suffix, then catch the head up over it ─────────
+    let (prime_verify_secs, n_cached, primed) = prime(
         &cx,
         head_sess,
+        head_state,
         prompt_tokens,
         penalties.as_ref(),
         trunk_state,
@@ -1229,8 +1414,9 @@ pub(super) fn generate_mtp_spec_core(
     let Some(Primed { pending_h, leading }) = primed else {
         return Ok((
             crate::GenStats {
-                n_prompt: p,
+                n_prompt: p - n_cached,
                 prompt_secs: prime_verify_secs,
+                n_cached,
                 ..Default::default()
             },
             MtpTiming::default(),
@@ -1263,7 +1449,14 @@ pub(super) fn generate_mtp_spec_core(
         if n_max_round == 0 {
             break;
         }
-        match run_cycle(&cx, head_sess, &mut run, n_max_round, &mut on_piece) {
+        match run_cycle(
+            &cx,
+            head_sess,
+            head_state,
+            &mut run,
+            n_max_round,
+            &mut on_piece,
+        ) {
             Ok(flow) if flow.is_break() => break,
             Ok(_) => {}
             // The stop reached a forward rather than a poll: the reply ends with what it has.
@@ -1300,11 +1493,11 @@ pub(super) fn generate_mtp_spec_core(
     }
 
     let mut stats = crate::GenStats {
-        n_prompt: p,
+        n_prompt: p - n_cached,
         prompt_secs: prime_verify_secs,
         n_gen: out.len(),
         decode_secs: t_decode.elapsed().as_secs_f64(),
-        n_cached: 0,
+        n_cached,
         ctx_full: false,
         natural_stop,
         grammar_stuck: false,

@@ -66,6 +66,18 @@ impl MtpHeadCache {
         })
     }
 
+    /// Construct on the CPU reference backend (zero-copy mmap weight upload).
+    pub(crate) fn new_cpu(
+        cpu_be: &infr_cpu::CpuBackend,
+        g: &Gguf,
+        cfg: &crate::Config,
+        head: &MtpHeadWeights,
+        max_ctx: usize,
+    ) -> Result<Self> {
+        let bind = cpu_head_bind(cpu_be);
+        Self::build(cpu_be, &*bind, g, cfg, head, max_ctx)
+    }
+
     /// Construct on a Vulkan backend using its standard weight binder.
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn new_vulkan(
@@ -79,13 +91,20 @@ impl MtpHeadCache {
         Self::build(vk, &*bind, g, cfg, head, max_ctx)
     }
 
+    /// The KV capacity of this cached head.
+    #[cfg(test)]
+    pub(crate) fn max_ctx(&self) -> usize {
+        self.max_ctx
+    }
+
     /// Grow the head's 1-layer KV cache if `need_ctx > self.max_ctx` without re-uploading any
-    /// weight buffers.
+    /// weight buffers, preserving `keep_rows` materialized KV rows (`0..keep_rows`).
     pub(crate) fn ensure_ctx(
         &mut self,
         be: &dyn Backend,
         cfg: &crate::Config,
         need_ctx: usize,
+        keep_rows: usize,
     ) -> Result<()> {
         if need_ctx <= self.max_ctx {
             return Ok(());
@@ -97,11 +116,68 @@ impl MtpHeadCache {
         let v_cache = be
             .alloc(need_ctx * kvrow * 2, BufferUsage::KvCache)
             .map_err(|e| anyhow!("{e}"))?;
+        let copy_rows = keep_rows.min(self.max_ctx);
+        if copy_rows > 0 && kvrow > 0 {
+            let elems = copy_rows * kvrow;
+            let cap = need_ctx * kvrow;
+            be.copy_kv_prefix(
+                self.k_cache.as_ref(),
+                k_cache.as_ref(),
+                DType::F16,
+                elems,
+                cap,
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+            be.copy_kv_prefix(
+                self.v_cache.as_ref(),
+                v_cache.as_ref(),
+                DType::F16,
+                elems,
+                cap,
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+        }
         self.k_cache = k_cache;
         self.v_cache = v_cache;
         self.max_ctx = need_ctx;
         Ok(())
     }
+}
+
+/// Persistent per-slot draft state for cross-turn MTP KV reuse.
+///
+/// Invariant: `MtpHeadCache`'s 1-layer KV rows `0..cached.len()` hold the target
+/// `(token, shifted_h)` states for `cached`, and when `!cached.is_empty()`, `pending_h` holds
+/// the target post-`output_norm` hidden state at position `cached.len() - 1`.
+#[derive(Default, Clone)]
+pub struct MtpDraftState {
+    pub(crate) cached: Vec<u32>,
+    pub(crate) pending_h: Vec<f32>,
+}
+
+impl MtpDraftState {
+    /// Forget the head's materialized tokens and pending hidden row while keeping the cache
+    /// buffers and uploaded weights intact.
+    pub(crate) fn clear(&mut self) {
+        self.cached.clear();
+        self.pending_h.clear();
+    }
+}
+
+fn cpu_head_bind<'a>(cpu_be: &'a infr_cpu::CpuBackend) -> Box<BindWeightFn<'a>> {
+    Box::new(move |_name, tb, dt, _n| match tb {
+        crate::seam::WBytes::Mmap(tb) => Ok((cpu_be.map_weight(tb), dt)),
+        other => {
+            let v = other.materialize();
+            let buf = cpu_be
+                .alloc(v.len().max(1), BufferUsage::Weights)
+                .map_err(|e| anyhow!("{e}"))?;
+            cpu_be
+                .upload(buf.as_ref(), &v)
+                .map_err(|e| anyhow!("{e}"))?;
+            Ok((buf, dt))
+        }
+    })
 }
 
 enum MtpHeadStore<'a> {
@@ -155,28 +231,8 @@ impl<'a> MtpHeadSession<'a> {
         embed_table: &'a [f32],
         max_ctx: usize,
     ) -> Result<Self> {
-        Self::build(
-            cpu_be,
-            &|_name, tb, dt, _n| match tb {
-                crate::seam::WBytes::Mmap(tb) => Ok((cpu_be.map_weight(tb), dt)),
-                other => {
-                    let v = other.materialize();
-                    let buf = cpu_be
-                        .alloc(v.len().max(1), BufferUsage::Weights)
-                        .map_err(|e| anyhow!("{e}"))?;
-                    cpu_be
-                        .upload(buf.as_ref(), &v)
-                        .map_err(|e| anyhow!("{e}"))?;
-                    Ok((buf, dt))
-                }
-            },
-            g,
-            cfg,
-            ec,
-            head,
-            embed_table,
-            max_ctx,
-        )
+        let bind = cpu_head_bind(cpu_be);
+        Self::build(cpu_be, &*bind, g, cfg, ec, head, embed_table, max_ctx)
     }
 
     /// Construct over the Vulkan backend (padded upload — mirrors

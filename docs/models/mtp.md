@@ -117,10 +117,14 @@ Parts, all under `crates/infr-llama/src/`:
   `DenseVulkanSession` backend with a cached `MtpHeadCache`
   (`ensure_mtp_head_cache` / `generate_mtp_spec_vulkan_session_tokens`), reusing
   uploaded head weights and 1-layer KV buffers across turns so `BdaWeightArena`
-  memory stays flat. `kv_slot_allocs` (`crates/infr-llama/src/seam/kv_size.rs`)
-  accounts for the head KV cache and `build_embed_chain_buf`
-  (`mtp_embed_chain_bytes`), and `DenseSeamChat` degrades cleanly to plain
-  decode (`mtp_degraded`) if head allocation is refused.
+  memory stays flat. `CpuDenseChat` / `CpuSession` likewise keeps per-slot
+  `MtpHeadCache` and draft state beside each conversation slot (`CpuMtpSlot`),
+  reusing kept trunk and head KV prefixes across turns and carrying
+  `SeamKv::mtp_snapshot_delta` across `SeamKv::grow`. `kv_slot_allocs`
+  (`crates/infr-llama/src/seam/kv_size.rs`) accounts for the head KV cache and
+  `build_embed_chain_buf` (`mtp_embed_chain_bytes`), and `DenseSeamChat`
+  degrades cleanly to plain decode (`mtp_degraded`) if head allocation is
+  refused.
 - **The gate.** `mtp::should_use_mtp` is the one opt-in decision the three chat
   backends share: `INFR_MTP=1`, `mtp_enabled()` (`true`), and a GGUF whose
   `cfg.n_layer_nextn > 0`. Each asks it through `mtp::MtpGate`, which loads the

@@ -28,6 +28,52 @@ pub(super) struct SlotStartCtx<'a, 'r> {
     pub(super) mtp_delta_ckpt: &'a mut Option<MtpDeltaCkpt>,
 }
 
+fn swa_ring(
+    be: &dyn Backend,
+    c: &Config,
+    max_ctx: usize,
+    kv_ring: bool,
+    ring_ubatch: usize,
+) -> SwaRing {
+    SwaRing {
+        max_ctx,
+        window: c.swa_window,
+        rows: (0..c.n_layer)
+            .filter(|&l| kv_ring && c.is_swa_layer(l))
+            .map(|l| crate::seam::kv_rows_at(c, l, max_ctx, true, ring_ubatch, be.kv_row_align()))
+            .collect(),
+    }
+}
+
+/// The position `settle_start` would choose for a non-denoise turn over `prompt` on `kv`,
+/// without mutating `kv`.
+pub fn preview_slot_start(
+    be: &dyn Backend,
+    c: &Config,
+    kv: &crate::seam::SeamKv,
+    prompt: &[u32],
+) -> usize {
+    let ring = swa_ring(be, c, kv.max_ctx, kv.kv_ring, kv.ubatch);
+    let turn = Turn {
+        cached: &kv.cached,
+        prompt,
+        denoise: false,
+        unrewindable: c.has_unrewindable_state(),
+        written_end: kv.written_end,
+        snapshot: crate::seam::weights::delta_snapshot_len(&kv.mtp_delta_ckpt),
+        ring: &ring,
+    };
+    let start = match session_start(turn) {
+        Start::Reuse(s) | Start::Resume(s) => s,
+        Start::Reset => 0,
+    };
+    if ring.keeps(start, kv.written_end) {
+        start
+    } else {
+        0
+    }
+}
+
 /// The position this turn prefills from, with the slot brought to it.
 pub(super) fn settle_start(cx: SlotStartCtx<'_, '_>) -> AResult<usize> {
     let SlotStartCtx {
@@ -49,14 +95,7 @@ pub(super) fn settle_start(cx: SlotStartCtx<'_, '_>) -> AResult<usize> {
         mtp_delta_ckpt,
     } = cx;
     // The rings' geometry, for the rewind guard (`SwaRing::keeps`).
-    let ring = SwaRing {
-        max_ctx,
-        window: c.swa_window,
-        rows: (0..c.n_layer)
-            .filter(|&l| kv_ring && c.is_swa_layer(l))
-            .map(|l| crate::seam::kv_rows_at(c, l, max_ctx, true, ring_ubatch, be.kv_row_align()))
-            .collect(),
-    };
+    let ring = swa_ring(be, c, max_ctx, kv_ring, ring_ubatch);
     let turn = Turn {
         cached,
         prompt,

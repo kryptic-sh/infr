@@ -6,8 +6,8 @@ use anyhow::{Result, anyhow};
 use infr_core::backend::{Backend, BufferUsage};
 
 use super::{
-    BindWeightFn, MtpBudget, MtpHeadCache, MtpHeadSession, MtpHeadWeights, MtpTiming,
-    generate_mtp_spec_core,
+    BindWeightFn, MtpBudget, MtpDraftState, MtpHeadCache, MtpHeadSession, MtpHeadWeights,
+    MtpTiming, generate_mtp_spec_core, generate_mtp_spec_core_with,
 };
 
 /// Persistent Vulkan MTP state: caches uploaded head weights/KV and trunk `SeamKv` across turns
@@ -32,7 +32,7 @@ pub fn ensure_mtp_head_cache(
 ) -> Result<()> {
     let cfg = model.config();
     match head_cache {
-        Some(cache) => cache.ensure_ctx(vk, cfg, max_ctx),
+        Some(cache) => cache.ensure_ctx(vk, cfg, max_ctx, 0),
         None => {
             *head_cache = Some(MtpHeadCache::new_vulkan(
                 vk,
@@ -472,6 +472,58 @@ pub fn generate_mtp_spec_cpu_timed_tokens(
         model,
         &mut head_sess,
         &mut trunk_state,
+        budget,
+        prompt_tokens,
+        req,
+        on_piece,
+    )
+}
+
+/// CPU MTP driver on a persistent [`crate::seam::CpuResident`], reusing the slot's
+/// `trunk_state`, `head_cache`, and `head_draft` across turns.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "resident, model, trunk slot, cached head, draft state, budget, tokens, request, and callback"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn generate_mtp_spec_cpu_session_tokens(
+    res: &mut crate::seam::CpuResident,
+    model: &crate::SeamModel,
+    trunk_state: &mut Option<crate::seam::SeamKv>,
+    head_cache: &mut MtpHeadCache,
+    head_draft: &mut MtpDraftState,
+    prompt_tokens: &[u32],
+    max_new: usize,
+    budget_reply: usize,
+    max_ctx: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+    on_piece: impl FnMut(&str),
+) -> Result<(crate::GenStats, MtpTiming)> {
+    if crate::sampling::abort_requested(req) {
+        return Ok((crate::GenStats::default(), MtpTiming::default()));
+    }
+    let cfg = model.config();
+    let budget = MtpBudget::with_ctx(max_new, budget_reply, max_ctx);
+    let bind = crate::seam::cpu_bind_with(
+        &res.be,
+        res.store.clone(),
+        cfg.moe.as_ref().map(|m| m.n_expert),
+    );
+    let mut head_sess = MtpHeadSession::from_cache(
+        &res.be,
+        cfg,
+        model.engine_cfg(),
+        head_cache,
+        model.token_embd()?,
+    );
+    generate_mtp_spec_core_with(
+        &res.be,
+        &*bind,
+        res.bound.as_ref(),
+        model,
+        &mut head_sess,
+        head_draft,
+        trunk_state,
         budget,
         prompt_tokens,
         req,

@@ -540,3 +540,110 @@ fn seed_from_clears_dst_state_on_mid_layer_copy_error() {
         "dst.written_end must be 0 after mid-layer seed failure"
     );
 }
+
+#[test]
+fn grow_preserves_recurrent_mtp_snapshot_delta() {
+    let (_tmp, g, mut cfg) = two_layer_llama("grow-preserves-delta-ckpt");
+    let be = FailingKvCopyBackend::new(0);
+    let mut slot = populated_slot(&be, &g, &cfg);
+    let old_ctx = slot.max_ctx();
+
+    cfg.shortconv_layers = vec![true, true];
+    cfg.shortconv_l_cache = 2;
+    let (k_elems, v_elems) = cfg.recurrent_state_elems(0).expect("a recurrent layer");
+    let (k_bytes, v_bytes) = (k_elems * 4, v_elems * 4);
+    let alloc_state = |bytes: usize| be.alloc(bytes, BufferUsage::KvCache).expect("state buffer");
+    slot.kbufs = vec![alloc_state(k_bytes), alloc_state(k_bytes)];
+    slot.vbufs = vec![alloc_state(v_bytes), alloc_state(v_bytes)];
+
+    let fill = |slot: &crate::seam::SeamKv, byte: u8| {
+        for buf in slot.kbufs.iter().chain(&slot.vbufs) {
+            be.upload(buf.as_ref(), &vec![byte; buf.len_bytes()])
+                .expect("fill the state");
+        }
+    };
+    let first_byte = |buf: &dyn Buffer| {
+        let mut out = vec![0u8; buf.len_bytes()];
+        be.download(buf, &mut out).expect("read the state");
+        out[0]
+    };
+
+    fill(&slot, 1);
+    slot.cached = vec![1, 2, 3, 4];
+    slot.written_end = 4;
+    slot.mtp_snapshot_delta(&be, &cfg).expect("snapshot");
+
+    // Advance the live state past the snapshot, then grow the slot.
+    fill(&slot, 2);
+    slot.cached = vec![1, 2, 3, 4, 5, 6];
+    slot.written_end = 6;
+    slot.grow(&be, &cfg, old_ctx * 2).expect("grow slot");
+
+    assert_eq!(slot.max_ctx(), old_ctx * 2);
+    assert_eq!(slot.cached, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(slot.written_end, 6);
+    assert_eq!(first_byte(slot.kbufs[0].as_ref()), 2);
+
+    // Rolling back after growth must still restore the pre-growth snapshot.
+    slot.mtp_restore_delta(&be).expect("restore after grow");
+    assert_eq!(slot.cached, vec![1, 2, 3, 4]);
+    assert_eq!(slot.written_end, 4);
+    for buf in slot.kbufs.iter().chain(&slot.vbufs) {
+        assert_eq!(first_byte(buf.as_ref()), 1);
+    }
+
+    // Resetting invalidates the snapshot; growing an empty slot must not resurrect it.
+    slot.reset();
+    slot.grow(&be, &cfg, old_ctx * 4).expect("grow empty slot");
+    assert_eq!(slot.max_ctx(), old_ctx * 4);
+    slot.mtp_restore_delta(&be).expect("restore on empty slot");
+    assert!(slot.cached.is_empty());
+    assert_eq!(first_byte(slot.kbufs[0].as_ref()), 0);
+}
+
+#[test]
+fn grow_copy_error_leaves_recurrent_snapshot_intact() {
+    let (_tmp, g, mut cfg) = two_layer_llama("grow-err-keeps-delta-ckpt");
+    let mut be = FailingKvCopyBackend::new(0);
+    let mut slot = populated_slot(&be, &g, &cfg);
+    let old_ctx = slot.max_ctx();
+
+    cfg.shortconv_layers = vec![true, true];
+    cfg.shortconv_l_cache = 2;
+    let (k_elems, v_elems) = cfg.recurrent_state_elems(0).expect("a recurrent layer");
+    let (k_bytes, v_bytes) = (k_elems * 4, v_elems * 4);
+    let alloc_state = |be: &FailingKvCopyBackend, bytes: usize| {
+        be.alloc(bytes, BufferUsage::KvCache).expect("state buffer")
+    };
+    slot.kbufs = vec![alloc_state(&be, k_bytes), alloc_state(&be, k_bytes)];
+    slot.vbufs = vec![alloc_state(&be, v_bytes), alloc_state(&be, v_bytes)];
+    for buf in slot.kbufs.iter().chain(&slot.vbufs) {
+        be.upload(buf.as_ref(), &vec![7u8; buf.len_bytes()])
+            .expect("fill snapshot state");
+    }
+    slot.cached = vec![1, 2, 3, 4];
+    slot.written_end = 4;
+    slot.mtp_snapshot_delta(&be, &cfg).expect("snapshot");
+    for buf in slot.kbufs.iter().chain(&slot.vbufs) {
+        be.upload(buf.as_ref(), &vec![9u8; buf.len_bytes()])
+            .expect("advance live state");
+    }
+    slot.cached = vec![1, 2, 3, 4, 5, 6];
+    slot.written_end = 6;
+
+    // Fail on the 2nd buffer copy during `grow` (layer 0 K succeeds, layer 0 V fails).
+    let before = be.buffer_copies.load(std::sync::atomic::Ordering::SeqCst);
+    be.fail_on_buffer_copy = before + 2;
+    slot.grow(&be, &cfg, old_ctx * 2)
+        .expect_err("grow must fail on injected copy error");
+    be.fail_on_buffer_copy = usize::MAX;
+
+    assert_eq!(slot.max_ctx(), old_ctx);
+    assert_eq!(slot.cached, vec![1, 2, 3, 4, 5, 6]);
+    slot.mtp_restore_delta(&be).expect("snapshot still valid");
+    assert_eq!(slot.cached, vec![1, 2, 3, 4]);
+    let mut out = vec![0u8; k_bytes];
+    be.download(slot.kbufs[0].as_ref(), &mut out)
+        .expect("read restored state");
+    assert_eq!(out[0], 7);
+}

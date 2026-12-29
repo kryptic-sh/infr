@@ -46,7 +46,7 @@ pub(super) fn cpu_upload_bind(be: &CpuBackend) -> Box<BindWeight<'_>> {
 /// The CPU binder. With a `store`, a weight whose bytes come straight off disk (no load-time
 /// rewrite) and whose size class has a pool is registered and read on demand; everything else takes
 /// the same paths as before.
-pub(super) fn cpu_bind_with<'a>(
+pub fn cpu_bind_with<'a>(
     be: &'a CpuBackend,
     store: Option<std::sync::Arc<infr_cpu::paged::PagedWeights>>,
     n_expert: Option<usize>,

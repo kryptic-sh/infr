@@ -511,7 +511,7 @@ pub(super) fn price_host_tier(
 /// The hit rate alone cannot distinguish a tier that is working from one that was never asked, so
 /// the read count and the bytes moved are reported beside it: those are what a run's throughput is
 /// bounded by, and what the mmap baseline in `docs/perf/results.md` is compared against.
-pub(super) fn report_host_paging(store: &infr_cpu::paged::PagedWeights) {
+pub fn report_host_paging(store: &infr_cpu::paged::PagedWeights) {
     for p in store.pool_stats() {
         let s = p.stats;
         let what = if p.experts { "expert" } else { "whole" };

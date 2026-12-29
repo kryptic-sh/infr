@@ -757,6 +757,7 @@ fn a_stop_during_an_mtp_reprimes_prefill_is_an_abort() {
             let err = run_prime_last(
                 &be,
                 &*upload_to(&be),
+                None,
                 model.gguf(),
                 model.config(),
                 model.engine_cfg(),
@@ -975,6 +976,7 @@ fn mtp_draft_and_catchup_align_token_h_pos_across_prime_cycles_and_reprime() {
     let (_, h_tgt) = super::spec::trunk::run_verify(
         &cpu,
         trunk_bind,
+        None,
         model.gguf(),
         cfg,
         model.engine_cfg(),
@@ -1696,4 +1698,313 @@ fn mtp_enabled_and_token_by_token_draft_parity_cpu_and_vulkan() {
             "synthetic Vulkan MTP must match target-only greedy"
         );
     }
+}
+
+fn load_tiny_mtp_chat(tag: &str, slots: usize) -> (TempGguf, crate::chat::CpuDenseChat) {
+    let tmp = TempGguf::write(tag, &tiny_qwen35_mtp_model(false));
+    let mut ec = crate::EngineConfig::default();
+    ec.sampling.temp = 0.0;
+    ec.sampling.ignore_eos = true;
+    ec.spec.mtp = true;
+    ec.kv.slots = slots;
+    let model =
+        crate::SeamModel::load_with(tmp.path(), None, Arc::new(ec)).expect("load mtp chat model");
+    (tmp, crate::chat::CpuDenseChat::new(model))
+}
+
+fn greedy_cpu_baseline(model: &crate::SeamModel, prompt: &str, max_new: usize) -> String {
+    let mut out = String::new();
+    model
+        .generate_cpu(prompt, max_new, None, |p| out.push_str(p))
+        .expect("greedy cpu baseline");
+    out
+}
+
+#[test]
+fn cpu_mtp_multi_turn_reuses_prefix_grows_and_matches_baseline() {
+    use crate::chat::ChatModel;
+
+    let (_tmp, mut chat) = load_tiny_mtp_chat("cpu-mtp-reuse", 2);
+
+    // Turn 1: cold start prefills the full 3-token prompt and allocates slot 0 + MTP head.
+    let p1 = "abc";
+    let mut r1 = String::new();
+    let s1 = chat
+        .generate(p1, 4, None, &mut |p| r1.push_str(p))
+        .expect("turn 1");
+    assert_eq!(s1.n_cached, 0);
+    assert_eq!(s1.n_prompt, 3);
+    assert_eq!(s1.n_gen, 4);
+    assert_eq!(r1, greedy_cpu_baseline(chat.render_model(), p1, 4));
+    let (head_ctx1, head_cached1, head_ptr1) = chat.session().mtp_slots()[0].expect("slot 0 head");
+    assert!(head_cached1 > 0);
+
+    // Turn 2: continuing the conversation reuses the kept trunk + head prefix without reloading
+    // the head or re-opening the CPU resident.
+    let p2 = format!("{p1}{r1}de");
+    let p2_len = chat.render_model().encode(&p2).expect("encode p2").len();
+    let mut r2 = String::new();
+    let s2 = chat
+        .generate(&p2, 4, None, &mut |p| r2.push_str(p))
+        .expect("turn 2");
+    assert!(s2.n_cached > 0, "turn 2 must reuse cached prefix");
+    assert_eq!(s2.n_prompt + s2.n_cached, p2_len);
+    assert_eq!(s2.n_gen, 4);
+    assert_eq!(r2, greedy_cpu_baseline(chat.render_model(), &p2, 4));
+    let (head_ctx2, head_cached2, head_ptr2) = chat.session().mtp_slots()[0].expect("slot 0 head");
+    assert_eq!(head_ptr2, head_ptr1, "MTP head cache must not reload");
+    assert!(head_cached2 > head_cached1);
+    assert_eq!(head_ctx2, head_ctx1);
+
+    // Turn 3: ask for enough new tokens to force both `SeamKv::grow` and `MtpHeadCache::ensure_ctx`
+    // mid-conversation while still reusing the kept prefix and preserving rollback state.
+    let p3 = format!("{p2}{r2}fg");
+    let p3_len = chat.render_model().encode(&p3).expect("encode p3").len();
+    let mut r3 = String::new();
+    let s3 = chat
+        .generate(&p3, 24, None, &mut |p| r3.push_str(p))
+        .expect("turn 3");
+    assert!(s3.n_cached > 0, "turn 3 must reuse prefix across growth");
+    assert_eq!(s3.n_prompt + s3.n_cached, p3_len);
+    assert_eq!(s3.n_gen, 24);
+    assert_eq!(r3, greedy_cpu_baseline(chat.render_model(), &p3, 24));
+    let (head_ctx3, head_cached3, head_ptr3) = chat.session().mtp_slots()[0].expect("slot 0 head");
+    assert!(head_ctx3 > head_ctx1, "head KV must grow with slot");
+    assert_eq!(
+        head_ptr3, head_ptr1,
+        "MTP head cache must stay in place on growth"
+    );
+    assert!(head_cached3 > head_cached2);
+
+    // Turn 4: an unrelated prompt opens slot 1 without disturbing slot 0's kept prefix.
+    let other = "hijkl";
+    let mut r_other = String::new();
+    let s_other = chat
+        .generate(other, 4, None, &mut |p| r_other.push_str(p))
+        .expect("other conv");
+    assert_eq!(s_other.n_cached, 0);
+    assert_eq!(r_other, greedy_cpu_baseline(chat.render_model(), other, 4));
+    assert_eq!(chat.session().mtp_slots().len(), 2);
+
+    // Turn 5: continuing slot 0 with a 1-token extension still reuses slot 0's prefix.
+    let p4 = format!("{p3}{r3}h");
+    let p4_len = chat.render_model().encode(&p4).expect("encode p4").len();
+    let mut r4 = String::new();
+    let s4 = chat
+        .generate(&p4, 4, None, &mut |p| r4.push_str(p))
+        .expect("turn 5");
+    assert!(s4.n_cached > 0, "slot 0 must retain its prefix");
+    assert_eq!(s4.n_prompt + s4.n_cached, p4_len);
+    assert_eq!(r4, greedy_cpu_baseline(chat.render_model(), &p4, 4));
+
+    // Only one CPU resident was opened across the whole session.
+    chat.render_model()
+        .with_cpu_resident(|_, opened| assert_eq!(opened, 1));
+
+    // Resetting the KV cache clears cached tokens while keeping the head cache in place.
+    chat.reset_kv();
+    let mut r5 = String::new();
+    let s5 = chat
+        .generate(&p4, 4, None, &mut |p| r5.push_str(p))
+        .expect("turn after reset");
+    assert_eq!(s5.n_cached, 0);
+    assert_eq!(r5, r4);
+}
+
+#[test]
+fn cpu_mtp_constrained_turn_and_stochastic_reuse_match_baseline() {
+    use crate::chat::ChatModel;
+
+    let (_tmp, mut chat) = load_tiny_mtp_chat("cpu-mtp-constrained", 1);
+
+    // Turn 1: MTP turn.
+    let p1 = "abcd";
+    let mut r1 = String::new();
+    let s1 = chat
+        .generate(p1, 4, None, &mut |p| r1.push_str(p))
+        .expect("mtp turn 1");
+    assert_eq!(s1.n_cached, 0);
+    assert_eq!(r1, greedy_cpu_baseline(chat.render_model(), p1, 4));
+
+    // Turn 2: constrained turn advances trunk state without updating the MTP head.
+    let env =
+        crate::grammar::build_tok_env(chat.render_model().tokenizer(), 16, &[15]).expect("tok env");
+    let mut constraint = crate::grammar::Constraint::new(
+        env,
+        llguidance::api::TopLevelGrammar::from_lark("start: \"efgh\"".to_string()),
+    )
+    .expect("constraint");
+    let p2 = format!("{p1}{r1}a");
+    let mut r2 = String::new();
+    let s2 = chat
+        .generate_constrained(&p2, 4, &mut constraint, None, &mut |p| r2.push_str(p))
+        .expect("constrained turn");
+    assert_eq!(r2, "efgh");
+    assert!(s2.n_cached > 0, "constrained turn reuses MTP trunk prefix");
+
+    // Turn 3: returning to MTP after constrained decode handles trunk > head safely and still
+    // matches target-only greedy output.
+    let p3 = format!("{p2}{r2}b");
+    let mut r3 = String::new();
+    let s3 = chat
+        .generate(&p3, 4, None, &mut |p| r3.push_str(p))
+        .expect("mtp turn 3");
+    assert_eq!(s3.n_gen, 4);
+    assert_eq!(r3, greedy_cpu_baseline(chat.render_model(), &p3, 4));
+
+    // Turn 4: continuing from Turn 3 reuses the resynchronized trunk + head prefix again.
+    let p4 = format!("{p3}{r3}cd");
+    let mut r4 = String::new();
+    let s4 = chat
+        .generate(&p4, 4, None, &mut |p| r4.push_str(p))
+        .expect("mtp turn 4");
+    assert!(s4.n_cached > 0, "turn 4 reuses prefix after resync");
+    assert_eq!(r4, greedy_cpu_baseline(chat.render_model(), &p4, 4));
+
+    // Turn 5: stochastic MTP turn reusing the kept prefix matches a fresh single-turn
+    // stochastic MTP run with the same seed.
+    let p5 = format!("{p4}{r4}ef");
+    let stoch_req = || {
+        RequestCtx::new(RequestSampling {
+            temp: Some(0.7),
+            top_k: Some(8),
+            top_p: Some(0.9),
+            seed: Some(42),
+            ..Default::default()
+        })
+    };
+    let mut r5 = String::new();
+    let s5 = chat
+        .generate(&p5, 6, Some(&stoch_req()), &mut |p| r5.push_str(p))
+        .expect("stochastic mtp turn 5");
+    assert!(s5.n_cached > 0, "stochastic turn 5 reuses prefix");
+    let head =
+        load_mtp_head(chat.render_model().gguf(), chat.render_model().config()).expect("load head");
+    let mut fresh_r5 = String::new();
+    generate_mtp_spec_cpu_timed(
+        chat.render_model(),
+        &head,
+        &p5,
+        6,
+        Some(&stoch_req()),
+        |p| fresh_r5.push_str(p),
+    )
+    .expect("fresh stochastic baseline");
+    assert_eq!(r5, fresh_r5);
+}
+
+#[test]
+fn full_accept_cycle_snapshots_boundary_instead_of_rolling_back() {
+    use crate::chat::ChatModel;
+
+    // Construct a tiny qwen35 MTP model whose trunk and head always argmax token 0 ("a"):
+    // unit embeddings/norms + zero layer weights keep residual=[1..], and output.weight col 0=1
+    // gives token 0 on every step so cycle 1 achieves 6/6 full acceptance with a bonus token
+    // (`run.committed.len() == feed.len() + 1`).
+    let mut model_spec = tiny_qwen35_mtp_model(false);
+    const NE: usize = 32;
+    const VOCAB: usize = 16;
+    for t in &mut model_spec.tensors {
+        let numel: usize = t.shape.iter().product();
+        let vals = match t.name.as_str() {
+            "token_embd.weight"
+            | "output_norm.weight"
+            | "blk.0.attn_norm.weight"
+            | "blk.0.ssm_norm.weight"
+            | "blk.0.post_attention_norm.weight"
+            | "blk.1.attn_norm.weight"
+            | "blk.1.attn_q_norm.weight"
+            | "blk.1.attn_k_norm.weight"
+            | "blk.1.post_attention_norm.weight"
+            | "blk.1.nextn.eh_proj.weight"
+            | "blk.1.nextn.enorm.weight"
+            | "blk.1.nextn.hnorm.weight" => vec![1.0f32; numel],
+            "output.weight" => {
+                let mut w = vec![0.0f32; NE * VOCAB];
+                w[..NE].fill(1.0);
+                w
+            }
+            "blk.0.ssm_a" => vec![-1.0f32; numel],
+            _ => vec![0.0f32; numel],
+        };
+        *t = TensorSpec::new(t.name.clone(), t.shape.clone(), Fill::Exact(vals));
+    }
+
+    let tmp = TempGguf::write("cpu-mtp-full-accept-snapshot", &model_spec);
+    let mut ec = crate::EngineConfig::default();
+    ec.sampling.temp = 0.0;
+    ec.sampling.ignore_eos = true;
+    ec.spec.mtp = true;
+    let model =
+        crate::SeamModel::load_with(tmp.path(), None, Arc::new(ec)).expect("load full-accept");
+    let head = load_mtp_head(model.gguf(), model.config()).expect("load head");
+
+    // 1. Direct `generate_mtp_spec_core` check: p=3, max_new=7 -> 1 cycle (6 accepted + 1 bonus),
+    //    feed.len() = 9, committed.len() = 10. Full accept must snapshot boundary at 9.
+    let cpu = infr_cpu::CpuBackend::new();
+    let bind: &BindWeightFn = &|_name, tb, dt, _n| match tb {
+        crate::seam::WBytes::Mmap(tb) => Ok((cpu.map_weight(tb), dt)),
+        other => {
+            let v = other.materialize();
+            let buf = cpu
+                .alloc(v.len().max(1), BufferUsage::Weights)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            cpu.upload(buf.as_ref(), &v)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            Ok((buf, dt))
+        }
+    };
+    let prompt_tokens = model.encode("aaa").expect("encode");
+    let budget = MtpBudget::of(&model, prompt_tokens.len(), 7);
+    let mut head_sess = MtpHeadSession::new_cpu(
+        &cpu,
+        model.gguf(),
+        model.config(),
+        model.engine_cfg(),
+        &head,
+        model.token_embd().expect("embd"),
+        budget.max_ctx,
+    )
+    .expect("head sess");
+    let mut trunk_state = None;
+    let (stats, timing) = generate_mtp_spec_core(
+        &cpu,
+        bind,
+        &model,
+        &mut head_sess,
+        &mut trunk_state,
+        budget,
+        &prompt_tokens,
+        None,
+        |_| {},
+    )
+    .expect("run core");
+    assert_eq!(stats.n_gen, 7);
+    assert_eq!(timing.total_drafted, 6);
+    assert_eq!(timing.total_accepted, 6);
+    let kv = trunk_state.as_mut().expect("trunk state initialized");
+    assert_eq!(
+        kv.cached_len(),
+        9,
+        "full-accept cycle must snapshot at feed.len()=9 rather than rolling back to prime=3"
+    );
+    kv.mtp_restore_delta(&cpu).expect("restore delta");
+    assert_eq!(kv.cached_len(), 9, "snapshot itself must be at 9, not 3");
+
+    // 2. Multi-turn `CpuDenseChat` sees all 9 cached tokens on turn 2.
+    let mut chat = crate::chat::CpuDenseChat::new(model);
+    let mut r1 = String::new();
+    let s1 = chat
+        .generate("aaa", 7, None, &mut |p| r1.push_str(p))
+        .expect("turn 1");
+    assert_eq!(s1.n_gen, 7);
+    let p2 = format!("aaa{r1}a");
+    let mut r2 = String::new();
+    let s2 = chat
+        .generate(&p2, 2, None, &mut |p| r2.push_str(p))
+        .expect("turn 2");
+    assert_eq!(
+        s2.n_cached, 9,
+        "turn 2 must reuse all 9 snapshotted tokens from turn 1's full-accept cycle"
+    );
 }

@@ -22,6 +22,7 @@ use super::*;
 pub(in crate::mtp) fn run_verify(
     be: &dyn Backend,
     bind: &BindWeightFn,
+    prebound: Option<&crate::seam::BoundWeights>,
     g: &Gguf,
     cfg: &crate::Config,
     ec: &crate::EngineConfig,
@@ -48,6 +49,7 @@ pub(in crate::mtp) fn run_verify(
         state,
         max_ctx,
         crate::seam::ForwardJob {
+            prebound,
             verify: Some(&mut logits),
             verify_ids: Some(&mut ids),
             h_out: Some(&mut h),
@@ -88,6 +90,7 @@ pub(in crate::mtp) fn run_verify(
 pub(super) fn run_verify_full(
     be: &dyn Backend,
     bind: &BindWeightFn,
+    prebound: Option<&crate::seam::BoundWeights>,
     g: &Gguf,
     cfg: &crate::Config,
     ec: &crate::EngineConfig,
@@ -113,6 +116,7 @@ pub(super) fn run_verify_full(
         state,
         max_ctx,
         crate::seam::ForwardJob {
+            prebound,
             verify: Some(&mut logits),
             // `verify_ids: None` forces the full-logits download path (see this fn's doc)
             h_out: Some(&mut h),
@@ -150,6 +154,7 @@ pub(super) fn run_verify_full(
 pub(in crate::mtp) fn run_prime_last(
     be: &dyn Backend,
     bind: &BindWeightFn,
+    prebound: Option<&crate::seam::BoundWeights>,
     g: &Gguf,
     cfg: &crate::Config,
     ec: &crate::EngineConfig,
@@ -177,6 +182,7 @@ pub(in crate::mtp) fn run_prime_last(
         state,
         max_ctx,
         crate::seam::ForwardJob {
+            prebound,
             logits_out: want_logits.then_some(&mut logits),
             h_out: Some(&mut h),
             req: cancel.as_ref(),
@@ -212,6 +218,7 @@ pub(in crate::mtp) fn run_prime_last(
 pub(super) fn run_m1_reverify(
     be: &dyn Backend,
     bind: &BindWeightFn,
+    prebound: Option<&crate::seam::BoundWeights>,
     g: &Gguf,
     cfg: &crate::Config,
     ec: &crate::EngineConfig,
@@ -231,6 +238,7 @@ pub(super) fn run_m1_reverify(
             let _ = run_prime_last(
                 be,
                 bind,
+                prebound,
                 g,
                 cfg,
                 ec,
@@ -261,13 +269,14 @@ pub(super) fn run_m1_reverify(
             state,
             max_ctx,
             crate::seam::ForwardJob {
+                prebound,
                 req: cancel.as_ref(),
                 ..Default::default()
             },
         )?;
     }
     let (_id, logits, h) = run_prime_last(
-        be, bind, g, cfg, ec, token_embd, prefix, state, max_ctx, true, req,
+        be, bind, prebound, g, cfg, ec, token_embd, prefix, state, max_ctx, true, req,
     )?;
     Ok((logits, h))
 }

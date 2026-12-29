@@ -400,6 +400,11 @@ impl SeamKv {
         invalidate_delta(&mut self.mtp_delta_ckpt);
     }
 
+    /// The prefix position a turn over `prompt` would reuse on this slot, without mutating it.
+    pub(crate) fn preview_start(&self, be: &dyn Backend, cfg: &Config, prompt: &[u32]) -> usize {
+        super::runner::slot_start::preview_slot_start(be, cfg, self, prompt)
+    }
+
     /// Snapshot the recurrent state (both state buffers of every recurrent layer:
     /// `Config::is_recurrent_layer`) plus the current `cached` length into the device-resident
     /// [`MtpDeltaCkpt`] (allocated once on the first call). The MTP spec-decode loop calls this at
@@ -658,8 +663,9 @@ impl SeamKv {
     /// context and the ring's own length (`crate::seam::kv_rows_at`), so a ring that changes
     /// length is one the old context cut short, which never wrapped. A recurrent state and a
     /// DeepSeek V4 compressor ring are fixed-size, and a V4 compressed cache holds one row per
-    /// block from the start. The recurrent-state snapshot is not carried: only a chained decode
-    /// and MTP take one, and the CPU backend, which alone grows slots, does neither.
+    /// block from the start. Any recurrent-state rollback snapshot (`mtp_snapshot_delta`) is
+    /// carried along (its buffers are fixed-size and independent of `max_ctx`) when the slot holds
+    /// cached tokens, or kept invalidated when empty.
     ///
     /// # Errors
     ///
@@ -722,7 +728,11 @@ impl SeamKv {
             }
             grown.cached = std::mem::take(&mut self.cached);
             grown.written_end = self.written_end;
+        } else {
+            invalidate_delta(&mut self.mtp_delta_ckpt);
         }
+        grown.mtp_delta_ckpt = self.mtp_delta_ckpt.take();
+        grown.delta_snapshot_refused = self.delta_snapshot_refused;
         *self = grown;
         Ok(())
     }

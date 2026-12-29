@@ -6,6 +6,11 @@ use crate::seam::SeamKv;
 use infr_core::DType;
 use infr_core::backend::Backend;
 
+pub(super) struct CpuMtpSlot {
+    pub(super) head: crate::mtp::MtpHeadCache,
+    pub(super) draft: crate::mtp::MtpDraftState,
+}
+
 /// The conversations a CPU chat keeps: the `SlotPool` a GPU session has, without a backend of
 /// its own. The weights and the backend are the model's CPU resident's, lent to one generation
 /// at a time (`SeamModel::with_cpu`), and a slot is only ever run on the weights it was made
@@ -13,9 +18,11 @@ use infr_core::backend::Backend;
 ///
 /// A slot's KV cache is not the whole context, which on the CPU would be host memory held for
 /// tokens that may never come: it holds what its conversation has needed, rounded up, and grows
-/// (`SeamKv::grow`).
+/// (`SeamKv::grow`). Each slot may also keep its cached MTP head and draft state beside it.
 pub struct CpuSession {
     pub(super) pool: SlotPool,
+    /// Per-slot MTP head caches and draft state, index-aligned with `pool.slots`.
+    pub(super) mtp_slots: Vec<Option<CpuMtpSlot>>,
     /// The host memory that could be committed now, `None` where this platform cannot say
     /// ([`infr_core::hostmem::available_bytes`]). A test answers for it.
     available: fn() -> Option<u64>,
@@ -25,6 +32,7 @@ impl Default for CpuSession {
     fn default() -> Self {
         Self {
             pool: SlotPool::new(),
+            mtp_slots: Vec::new(),
             available: infr_core::hostmem::available_bytes,
         }
     }
@@ -170,6 +178,26 @@ impl CpuSession {
     /// Forget every slot's tokens.
     pub(crate) fn reset_cache(&mut self) {
         self.pool.reset_cache();
+        for slot in self.mtp_slots.iter_mut().flatten() {
+            slot.draft.clear();
+        }
+    }
+
+    /// Keep `mtp_slots` aligned with `pool.slots`: drop evicted/missing slots and clear draft
+    /// state on any slot whose trunk cache was reset.
+    pub(super) fn sync_mtp_slots(&mut self) {
+        self.mtp_slots.resize_with(self.pool.slots.len(), || None);
+        for (kv, mtp) in self.pool.slots.iter().zip(&mut self.mtp_slots) {
+            match kv {
+                None => *mtp = None,
+                Some(kv) if kv.cached_len() == 0 => {
+                    if let Some(m) = mtp.as_mut() {
+                        m.draft.clear();
+                    }
+                }
+                Some(_) => {}
+            }
+        }
     }
 
     /// Pick and size a conversation slot for a request needing `need` rows within `ctx`.
@@ -186,6 +214,7 @@ impl CpuSession {
         let cfg = &model.cfg;
         let ecfg = &model.ecfg;
         self.pool.retain_on(res.bound.as_ref());
+        self.sync_mtp_slots();
         let (k_fmt, v_fmt) = crate::seam::kv_session_fmts(cfg, ecfg, "cpu")?;
         let mut room = CpuRoom {
             available: self.available,
@@ -206,7 +235,26 @@ impl CpuSession {
                 .make_room(&res.be, cfg, &mut self.pool.slots, &self.pool.last_used, i)
                 .unwrap_or(need),
         };
+        self.sync_mtp_slots();
         Ok((i, want_ctx))
+    }
+
+    /// Each slot's MTP `(head_max_ctx, head_cached_len, head_cache_ptr)`, `None` where no MTP
+    /// head is held beside that slot.
+    #[cfg(test)]
+    pub(crate) fn mtp_slots(&self) -> Vec<Option<(usize, usize, usize)>> {
+        self.mtp_slots
+            .iter()
+            .map(|s| {
+                s.as_ref().map(|m| {
+                    (
+                        m.head.max_ctx(),
+                        m.draft.cached.len(),
+                        std::ptr::from_ref(&m.head) as usize,
+                    )
+                })
+            })
+            .collect()
     }
 
     /// A session whose host memory `available` answers for.
@@ -308,6 +356,7 @@ impl SeamModel {
             // A slot made for other weights (a resident dropped after a panic, or one opened
             // beside the model's own) is never run on these.
             session.pool.retain_on(res.bound.as_ref());
+            session.sync_mtp_slots();
             let ctx = crate::seam::one_shot_ctx(&self.cfg, &self.ecfg);
             // A prompt that fills the context is refused as a one-shot refuses it, and no slot
             // is touched.
@@ -355,6 +404,7 @@ impl SeamModel {
                     .make_room(&res.be, &self.cfg, &mut pool.slots, &pool.last_used, i)
                     .unwrap_or(need),
             };
+            session.sync_mtp_slots();
             let (generated, mut stats) = crate::seam::generate_dense_cpu_session(
                 res,
                 &self.gguf,
@@ -367,12 +417,111 @@ impl SeamModel {
                 constraint,
                 req,
                 on_token,
-                &mut pool.slots[i],
+                &mut session.pool.slots[i],
                 want_ctx,
             )?;
             // Judged by the context, never by what the slot happens to hold.
             stats.ctx_full = crate::ran_out_of_context(max_new, budget, &stats);
             Ok((generated, stats))
+        })
+    }
+
+    /// Run MTP self-speculative decode in one of `session`'s slots on the CPU backend, keeping the
+    /// slot's cached [`MtpHeadCache`](crate::mtp::MtpHeadCache) and draft state beside the trunk KV
+    /// cache across turns.
+    pub(crate) fn generate_cpu_mtp_session_tokens(
+        &self,
+        session: &mut CpuSession,
+        head: &crate::mtp::MtpHeadWeights,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: impl FnMut(&str),
+    ) -> Result<crate::GenStats> {
+        self.with_cpu(|res| {
+            if crate::sampling::abort_requested(req) {
+                return Ok(crate::GenStats::default());
+            }
+            session.pool.retain_on(res.bound.as_ref());
+            session.sync_mtp_slots();
+            let ctx = crate::seam::one_shot_ctx(&self.cfg, &self.ecfg);
+            if prompt_tokens.len() >= ctx {
+                return Err(crate::ContextOverflow {
+                    prompt: prompt_tokens.len(),
+                    r#gen: max_new,
+                    max_ctx: ctx,
+                }
+                .into());
+            }
+            let budget = reply_budget(max_new, ctx, prompt_tokens.len());
+            let need = prompt_tokens
+                .len()
+                .saturating_add(budget)
+                .saturating_add(crate::mtp::DEFAULT_N_MAX + 8)
+                .min(ctx);
+            let (slot, want_ctx) = session.prepare_slot(
+                res,
+                self,
+                prompt_tokens,
+                req.and_then(|r| r.tenant()),
+                need,
+                ctx,
+            )?;
+            let slot_ctx = session.pool.slots[slot]
+                .as_ref()
+                .map_or(want_ctx, SeamKv::max_ctx);
+            match session.mtp_slots[slot].as_mut() {
+                Some(m) => {
+                    m.head
+                        .ensure_ctx(&res.be, &self.cfg, slot_ctx, m.draft.cached.len())?;
+                }
+                None => {
+                    let cached_head = crate::mtp::MtpHeadCache::new_cpu(
+                        &res.be, &self.gguf, &self.cfg, head, slot_ctx,
+                    )?;
+                    session.mtp_slots[slot] = Some(CpuMtpSlot {
+                        head: cached_head,
+                        draft: crate::mtp::MtpDraftState::default(),
+                    });
+                }
+            }
+            let mtp_slot = session.mtp_slots[slot]
+                .as_mut()
+                .expect("mtp slot just initialized");
+            let out = crate::mtp::generate_mtp_spec_cpu_session_tokens(
+                res,
+                self,
+                &mut session.pool.slots[slot],
+                &mut mtp_slot.head,
+                &mut mtp_slot.draft,
+                prompt_tokens,
+                max_new,
+                budget,
+                slot_ctx,
+                req,
+                on_piece,
+            );
+            match (&res.bound, &session.pool.slots[slot]) {
+                (None, _) => {
+                    res.bound = session.pool.slots[slot].as_ref().map(SeamKv::bound);
+                }
+                (Some(b), Some(kv)) => debug_assert!(
+                    kv.shares(b),
+                    "the MTP generation bound its own weights beside the resident's"
+                ),
+                (Some(_), None) => {}
+            }
+            session.sync_mtp_slots();
+            res.be.release_pool();
+            if let Some(store) = &res.store {
+                if let Err(e) = store.flush_trace() {
+                    tracing::warn!("[host pager] {e}");
+                }
+                if self.ecfg.paging.stats {
+                    crate::seam::report_host_paging(store);
+                }
+            }
+            out.map(|(stats, _)| stats)
         })
     }
 
@@ -385,6 +534,7 @@ impl SeamModel {
     ) -> Result<(Vec<f32>, usize)> {
         self.with_cpu(|res| {
             session.pool.retain_on(res.bound.as_ref());
+            session.sync_mtp_slots();
             let ctx = crate::seam::one_shot_ctx(&self.cfg, &self.ecfg);
             if tokens.len() >= ctx {
                 return Err(crate::ContextOverflow {
@@ -421,6 +571,7 @@ impl SeamModel {
                     .make_room(&res.be, &self.cfg, &mut pool.slots, &pool.last_used, i)
                     .unwrap_or(need),
             };
+            session.sync_mtp_slots();
             crate::seam::embed_dense_cpu_session(
                 res,
                 &self.gguf,
@@ -430,7 +581,7 @@ impl SeamModel {
                 self.per_layer_embd.as_ref(),
                 tokens,
                 req,
-                &mut pool.slots[i],
+                &mut session.pool.slots[i],
                 want_ctx,
             )
         })

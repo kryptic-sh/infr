@@ -61,10 +61,11 @@ pub use runner::{
 pub(crate) use runner::{generate_dense_backend, is_norm_weight, widen_to_f32_bytes};
 pub use sc::{DenoiseOutcome, EbReduced};
 pub(crate) use sc::{DenoiseReq, ScLogits};
-pub(crate) use weights::SeamKv;
+pub(crate) use weights::{BoundWeights, SeamKv};
 
 #[cfg(all(test, not(target_os = "macos")))]
 use binders::DenseStreamParams;
+pub(crate) use binders::cpu_bind_with;
 #[cfg(all(test, not(target_os = "macos")))]
 use binders::decide_dense_residency;
 #[cfg(all(test, not(target_os = "macos")))]
@@ -76,7 +77,7 @@ use binders::{
     BDA_ELEMENT_UNIT_MAX, check_bda_dense_chunk_cap, check_bda_element_cap,
     chunk_covered_dense_tensor, dense_multi_gpu_guard, dense_shape_dims, run_dense_oneshot,
 };
-use binders::{cpu_bind_with, cpu_upload_bind, warm_binder};
+use binders::{cpu_upload_bind, warm_binder};
 #[cfg(not(target_os = "macos"))]
 pub use binders::{expert_parallel_devices, pipeline_devices, tensor_parallel_devices};
 #[cfg(all(test, not(target_os = "macos")))]
@@ -99,7 +100,8 @@ pub use forced::{
 };
 #[cfg(not(target_os = "macos"))]
 pub(crate) use forced::{forced_ctx_vulkan, forced_run_vulkan, greedy_tail_vulkan};
-use host_tier::{StreamedSpill, cpu_paged_store, price_host_tier, report_host_paging};
+pub(crate) use host_tier::report_host_paging;
+use host_tier::{StreamedSpill, cpu_paged_store, price_host_tier};
 #[cfg(test)]
 use host_tier::{cpu_kv_bytes, cpu_repack_reserve};
 #[cfg(not(target_os = "macos"))]
@@ -289,10 +291,10 @@ impl<'a> TokenEmbd<'a> {
 /// puts it back afterwards (`SeamModel::with_cpu`), so nothing in it is ever used by two
 /// generations at once. A generation that finds none there opens its own.
 pub(crate) struct CpuResident {
-    be: CpuBackend,
-    store: Option<std::sync::Arc<infr_cpu::paged::PagedWeights>>,
+    pub(crate) be: CpuBackend,
+    pub(crate) store: Option<std::sync::Arc<infr_cpu::paged::PagedWeights>>,
     /// Set by the first generation whose cold init got as far as binding every weight.
-    bound: Option<weights::BoundWeights>,
+    pub(crate) bound: Option<weights::BoundWeights>,
 }
 
 impl CpuResident {
@@ -1402,7 +1404,7 @@ mod e2b_ipl_rows_tests;
 
 /// Longest shared prefix of the cached tokens and the new prompt (the KV rows that stay valid).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn common_prefix_len(a: &[u32], b: &[u32]) -> usize {
+pub(crate) fn common_prefix_len(a: &[u32], b: &[u32]) -> usize {
     a.iter().zip(b).take_while(|(x, y)| x == y).count()
 }
 

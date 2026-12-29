@@ -31,16 +31,30 @@ mod graph;
 mod session;
 mod spec;
 mod weights;
-pub use backends::*;
+pub(crate) use backends::generate_mtp_spec_cpu_session_tokens;
+#[cfg(not(target_os = "macos"))]
+pub use backends::{
+    MtpVulkanCache, ensure_mtp_head_cache, generate_mtp_spec_vulkan,
+    generate_mtp_spec_vulkan_session_tokens, generate_mtp_spec_vulkan_timed,
+    generate_mtp_spec_vulkan_timed_on, generate_mtp_spec_vulkan_timed_on_cached,
+    generate_mtp_spec_vulkan_timed_on_tokens,
+};
+pub use backends::{generate_mtp_spec_cpu_timed, generate_mtp_spec_cpu_timed_tokens};
+#[cfg(target_os = "macos")]
+pub use backends::{
+    generate_mtp_spec_metal, generate_mtp_spec_metal_timed, generate_mtp_spec_metal_timed_tokens,
+    generate_mtp_spec_metal_tokens,
+};
 pub use draft::{DEFAULT_P_MIN, catch_up, draft};
 use draft::{draft_stochastic, top1_softmax};
 pub(crate) use gate::MtpGate;
 use graph::{build_mtp_draft_chain_graph, build_mtp_graph};
+pub(crate) use session::MtpDraftState;
 pub use session::{MtpHeadCache, MtpHeadSession};
 #[cfg(test)]
 use spec::nonleading_base;
 pub use spec::{DEFAULT_N_MAX, MtpTiming};
-use spec::{MtpBudget, generate_mtp_spec_core};
+use spec::{MtpBudget, generate_mtp_spec_core, generate_mtp_spec_core_with};
 use weights::{BindWeightFn, build_embed_chain_buf, upload_mtp_head_bufs};
 pub use weights::{MtpHeadWeights, MtpTensor, load_mtp_head, resolve_own_embed_table};
 

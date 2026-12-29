@@ -5,10 +5,11 @@ use crate::{GenStats, SeamModel};
 use anyhow::Result;
 
 /// CPU reference backend (`INFR_DEV=cpu`) for dense/MoE: the agnostic compute-graph forward, no
-/// GPU. It keeps its conversations' KV caches between turns, so each turn prefills only what
-/// follows the prefix a slot holds (CPU MTP prefills the whole prompt each turn).
+/// GPU. It keeps its conversations' KV caches (and per-slot MTP head cache + draft state when
+/// `INFR_MTP=1`) between turns, so each turn prefills only what follows the prefix a slot holds.
 pub struct CpuDenseChat {
     model: SeamModel,
+    mtp: crate::mtp::MtpGate,
     session: crate::seam::model::CpuSession,
 }
 
@@ -17,8 +18,14 @@ impl CpuDenseChat {
     pub fn new(model: SeamModel) -> Self {
         Self {
             model,
+            mtp: Default::default(),
             session: Default::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session(&self) -> &crate::seam::model::CpuSession {
+        &self.session
     }
 
     fn generate_tokens(
@@ -31,19 +38,16 @@ impl CpuDenseChat {
         // CPU MTP (INFR_MTP=1 on a head-bearing qwen35 GGUF): the exact-f32 reference for the
         // draft-verify loop — its acceptance rate is the oracle a GPU backend's alpha is judged
         // against (a backend whose head numerics drift from its trunk shows a lower alpha here).
-        // A fresh gate per reply: this backend resolves and loads the head every turn.
-        let mut mtp: crate::mtp::MtpGate = Default::default();
-        if mtp.wants(&self.model)? {
-            let head = mtp.head().expect("the gate loaded it");
-            return crate::mtp::generate_mtp_spec_cpu_timed_tokens(
-                &self.model,
+        if self.mtp.wants(&self.model)? {
+            let head = self.mtp.head().expect("the gate loaded it");
+            return self.model.generate_cpu_mtp_session_tokens(
+                &mut self.session,
                 head,
                 prompt_tokens,
                 max_new,
                 req,
                 |p| on_piece(p),
-            )
-            .map(|(stats, _)| stats);
+            );
         }
         self.model.generate_cpu_session_tokens(
             &mut self.session,

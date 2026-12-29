@@ -397,6 +397,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan float prefill (`F32` `FmaWide` & `gemm.fma_wide_min_m`)** — routed
+  `F32` weights to `NcGemm::Fma` / `NcGemm::FmaWide` (including fused
+  `Linear+Add`) when `gemm.float_coopmat` is disabled while keeping `m = 2..=8`
+  on row-tiled `native_gemv_f32_mrow{4,8}_v4`, exposed `gemm.fma_wide_min_m`
+  (default `65`), and added `radv-rdna3-fma-wide-min-m = 9` (`1.93×–2.17×` on
+  `ERNIE-4.5-0.3B-PT` F16 `pp17..pp64`, `+36.6%` to `+65.9%` on `LFM3-1.7B`
+  F16, and `2.0×–2.77×` faster `F32` projections on `gemma-4-E2B`).
 - **Vulkan `AttnTemp` & F16 `WriteKv` decode replay and wider `rmsnorm` Q8
   fusion** — added `-DUSE_PARAMS` decode replay for `Op::AttnTemp`
   (`attn_temp_dyn`) and standalone F16 `WriteKv` (`store_f16_f16_dyn` / `_bda`)

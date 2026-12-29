@@ -68,10 +68,10 @@ fn i8cm_kq_choice_picks_by_fill_and_shape() {
     assert_eq!(i8cm_kq_choice(Pq2_0, 128, 256, 64, 128, CU, l), Some(M));
     assert_eq!(i8cm_kq_choice(Pq2_0, 128, 192, 128, 0, CU, l), None);
     assert_eq!(i8cm_kq_choice(Pq2_0, 128, 256, 128, 64, CU, l), None);
-    // 32-element formats (Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL): 32-element block alignment
+    // 32-element formats (Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, MXFP4): 32-element block alignment
     // accepts odd 32-multiple w_off (32); odd 64-multiple k (192) falls back to L (BK_STEP=2);
     // odd 32-multiple k (96) is off both tiles and returns None.
-    for dt in [Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Iq4Nl] {
+    for dt in [Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Iq4Nl, Mxfp4] {
         assert_eq!(i8cm_kq_choice(dt, 512, 2048, 12288, 0, CU, l), Some(L));
         assert_eq!(i8cm_kq_choice(dt, 512, 2048, 2048, 0, CU, l), Some(M));
         assert_eq!(i8cm_kq_choice(dt, 128, 256, 64, 32, CU, l), Some(M));
@@ -79,11 +79,27 @@ fn i8cm_kq_choice_picks_by_fill_and_shape() {
         assert_eq!(i8cm_kq_choice(dt, 128, 192, 64, 0, CU, l), None);
         assert_eq!(i8cm_kq_choice(dt, 128, 96, 128, 0, CU, l), None);
     }
+    // NVFP4 (64-element block alignment): same tile rules as Q2_0.
+    assert_eq!(
+        i8cm_kq_choice(infr_core::DType::Nvfp4, 512, 2048, 12288, 0, CU, l),
+        Some(L)
+    );
+    assert_eq!(
+        i8cm_kq_choice(infr_core::DType::Nvfp4, 512, 2048, 2048, 0, CU, l),
+        Some(M)
+    );
+    assert_eq!(
+        i8cm_kq_choice(infr_core::DType::Nvfp4, 128, 256, 128, 32, CU, l),
+        None
+    );
     // The threshold scales with the device.
     assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2048, 0, 32, l), Some(L));
     // A width the large tile cannot cover takes the medium one even when it would fill.
     assert_eq!(i8cm_kq_choice(Q4K, 4096, 2048, 64 * 401, 0, CU, l), Some(M));
-    assert_eq!(i8cm_kq_choice(Mxfp4, 512, 2048, 2048, 0, CU, l), None);
+    assert_eq!(
+        i8cm_kq_choice(infr_core::DType::Tq2_0, 512, 2048, 2048, 0, CU, l),
+        None
+    );
     assert_eq!(i8cm_kq_choice(Q4K, 512, 2080, 2048, 0, CU, l), None);
     assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2048, 128, CU, l), None);
     assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2016, 0, CU, l), None);

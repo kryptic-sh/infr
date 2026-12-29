@@ -40,8 +40,8 @@
 #include "quant_lo.glsl"
 #endif
 
-#if !defined(FMT_Q4K) && !defined(FMT_Q6K) && !defined(FMT_Q5_0) && !defined(FMT_Q5_1) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS) && !defined(FMT_MXFP4) && !defined(FMT_Q2_0) && !defined(FMT_Q1_0) && !defined(FMT_TQ1_0)
-#error "native_gemm_mmq_wide: define one of FMT_Q4K, FMT_Q6K, FMT_Q5_0, FMT_Q5_1, FMT_Q8_0, FMT_Q4_0, FMT_IQ4_NL, FMT_IQ4_XS, FMT_MXFP4, FMT_Q2_0, FMT_Q1_0, FMT_TQ1_0"
+#if !defined(FMT_Q4K) && !defined(FMT_Q6K) && !defined(FMT_Q5_0) && !defined(FMT_Q5_1) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_Q4_1) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS) && !defined(FMT_MXFP4) && !defined(FMT_Q2_0) && !defined(FMT_Q1_0) && !defined(FMT_TQ1_0)
+#error "native_gemm_mmq_wide: define one of FMT_Q4K, FMT_Q6K, FMT_Q5_0, FMT_Q5_1, FMT_Q8_0, FMT_Q4_0, FMT_Q4_1, FMT_IQ4_NL, FMT_IQ4_XS, FMT_MXFP4, FMT_Q2_0, FMT_Q1_0, FMT_TQ1_0"
 #endif
 
 #ifndef BN_TILE
@@ -81,7 +81,7 @@ layout(push_constant) uniform PC {
 // Contiguous bindings 0..N-1 (no unused weight SSBO slot: weights are read via BDA).
 layout(binding = 0) readonly buffer QA4 { uvec4 qa4[]; };       // [m, k/16] packed int8 activations
 layout(binding = 1) readonly buffer DA { float16_t dact[]; };   // [m, k/32]
-#if defined(FMT_Q4K) || defined(FMT_Q5_1)
+#if defined(FMT_Q4K) || defined(FMT_Q5_1) || defined(FMT_Q4_1)
 layout(binding = 2) readonly buffer SA { int16_t sact[]; };   // [m, k/32]
 #ifdef ACT_LO
 layout(binding = 3) readonly buffer QL4 { uvec4 qlo4[]; };      // [m, k/16] second codes
@@ -105,7 +105,7 @@ shared uvec4 As2_4[BM * (BK_BLKS * 2u)];
 #endif
 shared uint Bs[16u * BN];
 shared float Ad[BK_BLKS * BM];
-#if defined(FMT_Q4K) || defined(FMT_Q5_1)
+#if defined(FMT_Q4K) || defined(FMT_Q5_1) || defined(FMT_Q4_1)
 shared float Asum[BK_BLKS * BM];
 #ifdef ACT_LO
 shared float Alo[BK_BLKS * BM];
@@ -242,7 +242,7 @@ void main() {
             uint si = rr * nblk + k0 + b;
             uint so = b * BM + r;
             Ad[so] = float(dact[si]);
-#if defined(FMT_Q4K) || defined(FMT_Q5_1)
+#if defined(FMT_Q4K) || defined(FMT_Q5_1) || defined(FMT_Q4_1)
             Asum[so] = float(dact[si]) * float(int(sact[si]));
 #ifdef ACT_LO
             Alo[so] = slo[si];
@@ -460,6 +460,27 @@ void main() {
             Bs[(w0 + 5u) * BN + cc] = ((qv.y >> 4u) & 0x0F0F0F0Fu) | q5_1_hi(qh >> 20u);
             Bs[(w0 + 6u) * BN + cc] = ((qv.z >> 4u) & 0x0F0F0F0Fu) | q5_1_hi(qh >> 24u);
             Bs[(w0 + 7u) * BN + cc] = ((qv.w >> 4u) & 0x0F0F0F0Fu) | q5_1_hi(qh >> 28u);
+        }
+#elif defined(FMT_Q4_1)
+        // Q4_1: 20 B per 32-elem block (4-byte aligned, 5 words): [f16 d | f16 m][u8 qs[16]].
+        if (li < BN * BK_BLKS) {
+            uint cc = li & (BN - 1u);
+            uint b = li / BN;
+            uint gelem = pc.w_base + (wgCol + cc) * pc.k + (k0 + b) * BLK;
+            uint wi = (gelem / 32u) * 5u;
+            uint dm = arena_word(wi);
+            uvec4 qv = arena_word4(wi + 1u);
+            Bdl[b * BN + cc] = wb_f16tof32(dm);
+            Bmm[b * BN + cc] = wb_f16tof32(dm >> 16u);
+            uint w0 = b * WPB;
+            Bs[(w0 + 0u) * BN + cc] = qv.x & 0x0F0F0F0Fu;
+            Bs[(w0 + 1u) * BN + cc] = qv.y & 0x0F0F0F0Fu;
+            Bs[(w0 + 2u) * BN + cc] = qv.z & 0x0F0F0F0Fu;
+            Bs[(w0 + 3u) * BN + cc] = qv.w & 0x0F0F0F0Fu;
+            Bs[(w0 + 4u) * BN + cc] = (qv.x >> 4u) & 0x0F0F0F0Fu;
+            Bs[(w0 + 5u) * BN + cc] = (qv.y >> 4u) & 0x0F0F0F0Fu;
+            Bs[(w0 + 6u) * BN + cc] = (qv.z >> 4u) & 0x0F0F0F0Fu;
+            Bs[(w0 + 7u) * BN + cc] = (qv.w >> 4u) & 0x0F0F0F0Fu;
         }
 #elif defined(FMT_Q8_0)
         // Q8_0: 34 B per 32-elem block (2-byte aligned); 9 words (b128 + b128 + b32) cover it.
@@ -786,7 +807,7 @@ void main() {
             [[unroll]] for (uint j0 = 0u; j0 < TN; j0 += TN_CHUNK) {
                 int bw[TN_CHUNK][8];
                 float bdl[TN_CHUNK];
-#if defined(FMT_Q4K) || defined(FMT_Q5_1)
+#if defined(FMT_Q4K) || defined(FMT_Q5_1) || defined(FMT_Q4_1)
                 float bmm[TN_CHUNK];
 #endif
                 [[unroll]] for (uint jj = 0u; jj < TN_CHUNK; jj++) {
@@ -795,7 +816,7 @@ void main() {
                         bw[jj][p] = int(Bs[(b * 8u + p) * BN + cc]);
                     }
                     bdl[jj] = Bdl[b * BN + cc];
-#if defined(FMT_Q4K) || defined(FMT_Q5_1)
+#if defined(FMT_Q4K) || defined(FMT_Q5_1) || defined(FMT_Q4_1)
                     bmm[jj] = Bmm[b * BN + cc];
 #endif
                 }
@@ -804,7 +825,7 @@ void main() {
                     uvec4 a0 = As4[r * 4u + b * 2u + 0u];
                     uvec4 a1 = As4[r * 4u + b * 2u + 1u];
                     float ad = Ad[b * BM + r];
-#if defined(FMT_Q4K) || defined(FMT_Q5_1)
+#if defined(FMT_Q4K) || defined(FMT_Q5_1) || defined(FMT_Q4_1)
                     float asum = Asum[b * BM + r];
 #endif
 #if defined(ACT_LO) && (defined(FMT_Q4_0) || defined(FMT_IQ4_XS))
@@ -845,7 +866,7 @@ void main() {
                         qs += dotPacked4x8EXT(int(a1.w), bw[jj][7]);
 #ifdef FMT_Q4K
                         acc[i][j0 + jj] += ad * bdl[jj] * float(qs) - bmm[jj] * asum;
-#elif defined(FMT_Q5_1)
+#elif defined(FMT_Q5_1) || defined(FMT_Q4_1)
                         acc[i][j0 + jj] += ad * bdl[jj] * float(qs) + bmm[jj] * asum;
 #else
                         acc[i][j0 + jj] += ad * bdl[jj] * float(qs);
@@ -854,7 +875,7 @@ void main() {
 #ifdef ACT_LO
                     uvec4 a0_2 = As2_4[r * 4u + b * 2u + 0u];
                     uvec4 a1_2 = As2_4[r * 4u + b * 2u + 1u];
-#if defined(FMT_Q4K) || defined(FMT_Q5_1)
+#if defined(FMT_Q4K) || defined(FMT_Q5_1) || defined(FMT_Q4_1)
                     float alo = Alo[b * BM + r];
 #endif
                     [[unroll]] for (uint jj = 0u; jj < TN_CHUNK; jj++) {
@@ -870,7 +891,7 @@ void main() {
 #ifdef FMT_Q4K
                         float t2 = bdl[jj] * float(qs2) - bmm[jj] * alo;
                         acc[i][j0 + jj] += ad * t2 * (1.0 / QUANT_Q8_LO_DIV);
-#elif defined(FMT_Q5_1)
+#elif defined(FMT_Q5_1) || defined(FMT_Q4_1)
                         float t2 = bdl[jj] * float(qs2) + bmm[jj] * alo;
                         acc[i][j0 + jj] += ad * t2 * (1.0 / QUANT_Q8_LO_DIV);
 #else

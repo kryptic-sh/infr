@@ -551,6 +551,21 @@ pub(super) const MOE: &[Entry] = &[
         "native_idm_mxfp4_sg8",
         &["-DFMT_MXFP4", "-DNR=8"],
     ),
+    (
+        "native_gemv_id_multi_sg",
+        "native_idm_nvfp4_sg2",
+        &["-DFMT_NVFP4", "-DNR=2"],
+    ),
+    (
+        "native_gemv_id_multi_sg",
+        "native_idm_nvfp4_sg4",
+        &["-DFMT_NVFP4", "-DNR=4"],
+    ),
+    (
+        "native_gemv_id_multi_sg",
+        "native_idm_nvfp4_sg8",
+        &["-DFMT_NVFP4", "-DNR=8"],
+    ),
     ("moe_accumulate", "moe_accumulate", &[]),
     ("moe_accumulate", "moe_accumulate_res", &["-DUSE_RES"]),
     ("moe_accumulate", "moe_accumulate_bias", &["-DDOWN_BIAS"]),
@@ -591,6 +606,11 @@ pub(super) const MOE: &[Entry] = &[
         "native_mmv_idm_mxfp4",
         &["-DFMT_MXFP4"],
     ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_nvfp4",
+        &["-DFMT_NVFP4"],
+    ),
     // Paged twins of the multi-row int8 dp4a id-indexed GEMV: LUT window hop over the pager arena
     // (`-DPAGED`), matching the resident format set above (plus automatic `_sg16` twins).
     (
@@ -627,6 +647,11 @@ pub(super) const MOE: &[Entry] = &[
         "native_mmv_id_multi",
         "native_mmv_idm_mxfp4_paged",
         &["-DFMT_MXFP4", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_nvfp4_paged",
+        &["-DFMT_NVFP4", "-DPAGED"],
     ),
 ];
 

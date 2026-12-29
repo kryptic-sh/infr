@@ -199,8 +199,9 @@ impl<'a> Recorder<'a> {
             | infr_core::DType::Q4_1
             | infr_core::DType::Q5_0
             | infr_core::DType::Q5_1
-            | infr_core::DType::Iq4Nl => 32,
-            infr_core::DType::Q2_0 | infr_core::DType::Pq1_0 => 64,
+            | infr_core::DType::Iq4Nl
+            | infr_core::DType::Mxfp4 => 32,
+            infr_core::DType::Q2_0 | infr_core::DType::Pq1_0 | infr_core::DType::Nvfp4 => 64,
             infr_core::DType::Pq2_0 | infr_core::DType::Q1_0 | infr_core::DType::Ptq1_0 => 128,
             _ => 256,
         };

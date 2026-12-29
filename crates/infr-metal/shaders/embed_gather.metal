@@ -69,6 +69,13 @@ EMBED_GATHER_KERNEL(embed_gather_q1_0, DEC16_Q1_0)
 EMBED_GATHER_KERNEL(embed_gather_pq1_0, DEC16_PQ1_0)
 EMBED_GATHER_KERNEL(embed_gather_iq4nl, DEC16_IQ4NL)
 EMBED_GATHER_KERNEL(embed_gather_iq4xs, DEC16_IQ4XS)
+EMBED_GATHER_KERNEL(embed_gather_iq1s, DEC16_IQ1S)
+EMBED_GATHER_KERNEL(embed_gather_iq1m, DEC16_IQ1M)
+EMBED_GATHER_KERNEL(embed_gather_iq2xxs, DEC16_IQ2XXS)
+EMBED_GATHER_KERNEL(embed_gather_iq2xs, DEC16_IQ2XS)
+EMBED_GATHER_KERNEL(embed_gather_iq2s, DEC16_IQ2S)
+EMBED_GATHER_KERNEL(embed_gather_iq3xxs, DEC16_IQ3XXS)
+EMBED_GATHER_KERNEL(embed_gather_iq3s, DEC16_IQ3S)
 
 // f16 table: contiguous half rows, dequant is a plain widen.
 kernel void embed_gather_f16(device const half*   table [[buffer(0)]],

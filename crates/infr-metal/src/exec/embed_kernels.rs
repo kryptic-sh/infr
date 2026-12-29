@@ -28,6 +28,13 @@ pub fn metal_embed_gather_kern(dt: DType) -> Option<&'static str> {
         DType::Q6K => Some("embed_gather_q6k"),
         DType::Iq4Nl => Some("embed_gather_iq4nl"),
         DType::Iq4Xs => Some("embed_gather_iq4xs"),
+        DType::Iq1S => Some("embed_gather_iq1s"),
+        DType::Iq1M => Some("embed_gather_iq1m"),
+        DType::Iq2Xxs => Some("embed_gather_iq2xxs"),
+        DType::Iq2Xs => Some("embed_gather_iq2xs"),
+        DType::Iq2S => Some("embed_gather_iq2s"),
+        DType::Iq3Xxs => Some("embed_gather_iq3xxs"),
+        DType::Iq3S => Some("embed_gather_iq3s"),
         _ => None,
     }
 }

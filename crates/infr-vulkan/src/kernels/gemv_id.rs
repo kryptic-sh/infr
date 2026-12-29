@@ -306,6 +306,12 @@ pub fn native_idm_sg_build_spv(
         (Mxfp4, 2, true) => v!("native_idm_mxfp4_sg2_sg16"),
         (Mxfp4, 4, true) => v!("native_idm_mxfp4_sg4_sg16"),
         (Mxfp4, 8, true) => v!("native_idm_mxfp4_sg8_sg16"),
+        (Nvfp4, 2, false) => v!("native_idm_nvfp4_sg2"),
+        (Nvfp4, 4, false) => v!("native_idm_nvfp4_sg4"),
+        (Nvfp4, 8, false) => v!("native_idm_nvfp4_sg8"),
+        (Nvfp4, 2, true) => v!("native_idm_nvfp4_sg2_sg16"),
+        (Nvfp4, 4, true) => v!("native_idm_nvfp4_sg4_sg16"),
+        (Nvfp4, 8, true) => v!("native_idm_nvfp4_sg8_sg16"),
         _ => None,
     }
 }
@@ -347,6 +353,8 @@ pub fn native_mmv_idm_build_spv(
         (Iq4Nl, true) => v!("native_mmv_idm_iq4nl_sg16"),
         (Mxfp4, false) => v!("native_mmv_idm_mxfp4"),
         (Mxfp4, true) => v!("native_mmv_idm_mxfp4_sg16"),
+        (Nvfp4, false) => v!("native_mmv_idm_nvfp4"),
+        (Nvfp4, true) => v!("native_mmv_idm_nvfp4_sg16"),
         _ => None,
     }
 }
@@ -385,6 +393,8 @@ pub fn native_mmv_idm_paged_build_spv(
         (Iq4Nl, true) => v!("native_mmv_idm_iq4nl_paged_sg16"),
         (Mxfp4, false) => v!("native_mmv_idm_mxfp4_paged"),
         (Mxfp4, true) => v!("native_mmv_idm_mxfp4_paged_sg16"),
+        (Nvfp4, false) => v!("native_mmv_idm_nvfp4_paged"),
+        (Nvfp4, true) => v!("native_mmv_idm_nvfp4_paged_sg16"),
         _ => None,
     }
 }

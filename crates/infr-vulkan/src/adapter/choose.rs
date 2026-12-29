@@ -488,14 +488,14 @@ pub(super) fn i8cm_kq_choice(
 ) -> Option<crate::kernels::I8cmTile> {
     use crate::kernels::I8cmTile;
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K,
-        Q6K, Q8_0, Tq1_0,
+        Iq4Nl, Iq4Xs, Mxfp4, Nvfp4, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K,
+        Q5_0, Q5_1, Q5K, Q6K, Q8_0, Tq1_0,
     };
     let align = match dt {
         Q4K | Q5K | Q6K | Q3K | Q2K | Iq4Xs | Tq1_0 => 256,
         Pq2_0 | Q1_0 | Ptq1_0 => 128,
-        Q2_0 | Pq1_0 => 64,
-        Q8_0 | Q4_0 | Q4_1 | Q5_0 | Q5_1 | Iq4Nl => 32,
+        Q2_0 | Pq1_0 | Nvfp4 => 64,
+        Q8_0 | Q4_0 | Q4_1 | Q5_0 | Q5_1 | Iq4Nl | Mxfp4 => 32,
         _ => return None,
     };
     if !in_f.is_multiple_of(align) || !w_off.is_multiple_of(align) {
@@ -636,8 +636,8 @@ pub(super) fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// `native_mmv_mrow` kernel.
 pub fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K,
-        Q6K, Q8_0, Tq1_0,
+        Iq4Nl, Iq4Xs, Mxfp4, Nvfp4, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K,
+        Q5_0, Q5_1, Q5K, Q6K, Q8_0, Tq1_0,
     };
     matches!(
         dt,
@@ -652,6 +652,8 @@ pub fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
             | Q4_1
             | Q5_1
             | Iq4Nl
+            | Mxfp4
+            | Nvfp4
             | Q2_0
             | Pq2_0
             | Q1_0

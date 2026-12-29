@@ -36,6 +36,9 @@ layout(binding = 2) writeonly buffer YB { float y_buf[]; };
 #endif
 
 void main() {
+#ifndef FMT_F32
+    GRID_INIT; // barrier inside — must precede the (workgroup-uniform) early return below
+#endif
     uint row = gl_WorkGroupID.x;
     if (row >= pc.rows) { return; }
     uint t = gl_LocalInvocationID.x;

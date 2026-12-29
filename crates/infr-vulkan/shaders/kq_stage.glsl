@@ -11,8 +11,8 @@
 // 34 B/blk) across four 32-blocks; Q4_1 and Q5_1 carry an additive `+m` in `Bmin`).
 //
 // The includer defines, before including: FMT_Q4K, FMT_Q5K, FMT_Q6K, FMT_Q3K, FMT_Q2K, FMT_Q1_0,
-// FMT_TQ1_0, FMT_Q2_0, FMT_Q8_0, FMT_Q4_0, FMT_Q4_1, FMT_Q5_0, FMT_Q5_1, FMT_IQ4_NL or
-// FMT_IQ4_XS; the constants BT, BW,
+// FMT_TQ1_0, FMT_Q2_0, FMT_Q8_0, FMT_Q4_0, FMT_Q4_1, FMT_Q5_0, FMT_Q5_1, FMT_IQ4_NL, FMT_IQ4_XS,
+// FMT_MXFP4 or FMT_NVFP4; the constants BT, BW,
 // BK_STEP and THREADS (with BT·BK_STEP·2 and BW·BK_STEP·4 multiples of THREADS); the push
 // constants `pc` (m, n, k, w_base); the bindings `qa4`, `dact`, `sact`; and includes
 // native_weight_addr.glsl with `w_addr` set before the first `prefetch`.
@@ -20,7 +20,7 @@
 // different banks.
 const uint QP = BK_STEP * 8u + 4u;
 
-#if defined(FMT_Q6K) || defined(FMT_Q3K) || defined(FMT_Q2K)
+#if defined(FMT_Q6K) || defined(FMT_Q3K) || defined(FMT_Q2K) || defined(FMT_NVFP4)
 const uint KSCALES = 2u; // one weight scale per 16-element half block
 #else
 const uint KSCALES = 1u;
@@ -118,6 +118,14 @@ uint pre_bs[BS_PER];
 const uint IQ4_XS_WORDS = 34u; // [f16 d][u16 scales_h][u8 scales_l[4]][u8 qs[128]], 136 B — word-aligned
 uvec2 pre_b[B_PER];
 uvec2 pre_bs[BS_PER];
+#elif defined(FMT_MXFP4)
+const uint MXFP4_BYTES = 17u; // [u8 e8m0][u8 qs[16]], 32 elements — 1-byte aligned
+uvec3 pre_b[B_PER];
+uint pre_bs[BS_PER];
+#elif defined(FMT_NVFP4)
+const uint NVFP4_WORDS = 9u; // [u8 scales[4]][u8 qs[32]], 36 bytes, 64 elements — word-aligned
+uvec2 pre_b[B_PER];
+uint pre_bs[BS_PER];
 #elif defined(FMT_Q3K)
 const uint Q3K_BYTES = 110u; // [u8 hmask[32]][u8 qs[64]][u8 scales[12]][f16 d] — 2-byte aligned
 uvec3 pre_bl[B_PER];
@@ -202,6 +210,52 @@ uint unpack_iq4nl_word(uint q) {
         | (kv_iq4nl_byte((q >> 8u) & 0xFu) << 8u)
         | (kv_iq4nl_byte((q >> 16u) & 0xFu) << 16u)
         | (kv_iq4nl_byte((q >> 24u) & 0xFu) << 24u);
+}
+#endif
+
+#if defined(FMT_MXFP4) || defined(FMT_NVFP4)
+#include "kv_mxfp4.glsl"
+uint kv_mxfp4_byte(uint idx) {
+    return (KV_MXFP4_W[idx >> 2u] >> ((idx & 3u) << 3u)) & 0xFFu;
+}
+uint unpack_mxfp4_word(uint q) {
+    return kv_mxfp4_byte(q & 0xFu)
+        | (kv_mxfp4_byte((q >> 8u) & 0xFu) << 8u)
+        | (kv_mxfp4_byte((q >> 16u) & 0xFu) << 16u)
+        | (kv_mxfp4_byte((q >> 24u) & 0xFu) << 24u);
+}
+#endif
+#ifdef FMT_MXFP4
+float e8m0_half(uint x) {
+    if (x < 2u) { return uintBitsToFloat(0x00200000u << x); }
+    return uintBitsToFloat((x - 1u) << 23u);
+}
+// Eight bytes at any 1-byte-aligned offset: up to three words read raw (skipping the third word
+// when already 4-byte-aligned so the last block never reads past the buffer end).
+uvec3 read8_u8(uint byte_off) {
+    uint wi = byte_off >> 2u;
+    uint w0 = arena_word(wi);
+    uint w1 = arena_word(wi + 1u);
+    uint w2 = (byte_off & 3u) == 0u ? 0u : arena_word(wi + 2u);
+    return uvec3(w0, w1, w2);
+}
+uvec2 join8_u8(uvec3 w, uint byte_off) {
+    uint sh = (byte_off & 3u) << 3u;
+    if (sh == 0u) {
+        return w.xy;
+    }
+    uint rsh = 32u - sh;
+    return uvec2((w.x >> sh) | (w.y << rsh), (w.y >> sh) | (w.z << rsh));
+}
+#endif
+#ifdef FMT_NVFP4
+float ue4m3(uint x) {
+    if (x == 0u || x == 0x7Fu) { return 0.0; }
+    uint e = (x >> 3u) & 0xFu;
+    float man = float(x & 7u);
+    float raw = (e == 0u) ? ldexp(man, -9)
+                          : ldexp(1.0 + man * 0.125, int(e) - 7);
+    return raw * 0.5;
 }
 #endif
 
@@ -297,6 +351,10 @@ void prefetch(uint t0, uint o0, uint kb, uint tid) {
         pre_b[i] = read8(gb * IQ4_NL_BYTES + 2u + (lr & 1u) * 8u);
 #elif defined(FMT_IQ4_XS)
         pre_b[i] = arena_word2(sb * IQ4_XS_WORDS + 2u + sub * 4u + (lr & 1u) * 2u);
+#elif defined(FMT_MXFP4)
+        pre_b[i] = read8_u8(gb * MXFP4_BYTES + 1u + (lr & 1u) * 8u);
+#elif defined(FMT_NVFP4)
+        pre_b[i] = arena_word2((gb >> 1u) * NVFP4_WORDS + 1u + (gb & 1u) * 4u + (lr >> 1u) * 2u);
 #elif defined(FMT_Q3K)
         uint base = sb * Q3K_BYTES;
         pre_bl[i] = read8(base + 32u + (sub >> 2u) * 32u + lr * 8u);
@@ -348,6 +406,10 @@ void prefetch(uint t0, uint o0, uint kb, uint tid) {
             pre_bs[i] = arena_word((gb * IQ4_NL_BYTES) >> 2u);
 #elif defined(FMT_IQ4_XS)
             pre_bs[i] = arena_word2(sb * IQ4_XS_WORDS);
+#elif defined(FMT_MXFP4)
+            pre_bs[i] = arena_word((gb * MXFP4_BYTES) >> 2u);
+#elif defined(FMT_NVFP4)
+            pre_bs[i] = arena_word((gb >> 1u) * NVFP4_WORDS);
 #elif defined(FMT_Q3K)
             uint base = sb * Q3K_BYTES;
             pre_bs[i] = arena_word4((base + 96u) >> 2u);
@@ -451,6 +513,16 @@ void store_to_shared(uint o0, uint kb, uint tid) {
         uint sh = (lr >> 1u) * 4u;
         uvec2 q = (pre_b[i] >> sh) & 0x0F0F0F0Fu;
         v = uvec2(unpack_iq4nl_word(q.x), unpack_iq4nl_word(q.y));
+#elif defined(FMT_MXFP4)
+        uint gb = wblock(o0, r, kb, ks);
+        uvec2 q = join8_u8(pre_b[i], gb * MXFP4_BYTES + 1u + (lr & 1u) * 8u);
+        uint sh = (lr >> 1u) * 4u;
+        q = (q >> sh) & 0x0F0F0F0Fu;
+        v = uvec2(unpack_mxfp4_word(q.x), unpack_mxfp4_word(q.y));
+#elif defined(FMT_NVFP4)
+        uint sh = (lr & 1u) * 4u;
+        uvec2 q = (pre_b[i] >> sh) & 0x0F0F0F0Fu;
+        v = uvec2(unpack_mxfp4_word(q.x), unpack_mxfp4_word(q.y));
 #elif defined(FMT_Q3K)
         uint gb = wblock(o0, r, kb, ks);
         uint base = (gb >> 3u) * Q3K_BYTES;
@@ -523,6 +595,14 @@ void store_to_shared(uint o0, uint kb, uint tid) {
             uint lo = (pre_bs[i].y >> (sub * 4u)) & 0xFu;
             uint hi = (scales_h >> (sub * 2u)) & 3u;
             Bd[ks * BW + r] = d * float(int(lo | (hi << 4u)) - 32);
+#elif defined(FMT_MXFP4)
+            uint base = gb * MXFP4_BYTES;
+            uint e8m0 = (pre_bs[i] >> ((base & 3u) * 8u)) & 0xFFu;
+            Bd[ks * BW + r] = e8m0_half(e8m0);
+#elif defined(FMT_NVFP4)
+            uint sh = (gb & 1u) << 4u;
+            Bd[(ks * KSCALES) * BW + r] = ue4m3((pre_bs[i] >> sh) & 0xFFu);
+            Bd[(ks * KSCALES + 1u) * BW + r] = ue4m3((pre_bs[i] >> (sh + 8u)) & 0xFFu);
 #elif defined(FMT_Q3K)
             uint base = (gb >> 3u) * Q3K_BYTES;
             uvec4 scw = pre_bs[i];

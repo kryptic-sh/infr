@@ -1,12 +1,13 @@
 # Vulkan format completeness and next-generation kernels
 
-**Status:** planned (2026-12-30). Follows
+**Status:** in progress (2026-12-30; Slice 1 done, Slices 2–5 not started).
+Follows
 [`docs/internals/shader-guidelines.md`](../internals/shader-guidelines.md):
 single-body `#ifdef` variants, `spirv-val` (`shader_builtin_lint`), CPU/oracle
 parity (`seam_op_parity`), `precision_table.rs` / `precision_tokens/*.snap`
 synchronization, and decode-replay eligibility.
 
-## Slice 1 — FP4, legacy, and `embed_gather` format parity
+## Slice 1 — FP4, legacy, and `embed_gather` format parity (done)
 
 - **`MXFP4` & `NVFP4` GEMM/GEMV parity:** add `native_gemm_warp`,
   `native_gemm_i8cm_kq`, `native_mrow` (f32 multi-row GEMV), and

@@ -369,9 +369,9 @@ pub(super) const PARAMS: &[Param] = &[
               quantized to int8) on a device with an int8 dot, and an MTP verify batch the int8 \
               multi-row GEMV, so the two streams match; false keeps both on the dequantizing \
               float GEMVs",
-        rule: "true for all 18 formats (q4_k, q6_k, q2_k, q3_k, q5_k, q8_0, q4_0, q5_0, q4_1, \
-               q5_1, iq4_nl, iq4_xs, q2_0, pq2_0, q1_0, pq1_0, tq1_0 and ptq1_0); a row turns \
-               q4_k off for AMD RDNA4 under RADV",
+        rule: "true for all 20 formats (q4_k, q6_k, q2_k, q3_k, q5_k, q8_0, q4_0, q5_0, q4_1, \
+               q5_1, iq4_nl, iq4_xs, q2_0, pq2_0, q1_0, pq1_0, tq1_0, ptq1_0, mxfp4 and nvfp4); \
+               a row turns q4_k off for AMD RDNA4 under RADV",
         default: |_, q| Value::Bool(decode_int8_default(dtype_of(q.expect("qualified")))),
         get: |t, q| Value::Bool(t.mmv_mw_decode_int8[q.expect("qualified")]),
         set: |t, q, v| t.mmv_mw_decode_int8[q.expect("qualified")] = v.flag(),
@@ -560,7 +560,7 @@ pub(super) const PARAMS: &[Param] = &[
         doc: "an ordinary (non-verify) batched forward of a Linear of this weight format may \
               take the int8 multi-row GEMV (its other gates still apply); false keeps it on the \
               dequantizing multi-row GEMV. MTP verify batches follow mmv_mw.decode_int8 instead",
-        rule: "true for all 18 formats (every measured win)",
+        rule: "true for all 20 formats (every measured win)",
         default: |_, q| {
             Value::Bool(crate::adapter::mrow_int8_prefill_dtypes(dtype_of(
                 q.expect("qualified"),
@@ -674,8 +674,8 @@ fn dtype_of(q: usize) -> infr_core::DType {
 /// `mmv_mw.decode_int8`'s generic default for `dt` (its rule says why each format is on or off).
 fn decode_int8_default(dt: infr_core::DType) -> bool {
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K,
-        Q6K, Q8_0, Tq1_0,
+        Iq4Nl, Iq4Xs, Mxfp4, Nvfp4, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K,
+        Q5_0, Q5_1, Q5K, Q6K, Q8_0, Tq1_0,
     };
     matches!(
         dt,
@@ -690,6 +690,8 @@ fn decode_int8_default(dt: infr_core::DType) -> bool {
             | Q5_1
             | Iq4Nl
             | Iq4Xs
+            | Mxfp4
+            | Nvfp4
             | Q2_0
             | Pq2_0
             | Q1_0

@@ -137,7 +137,7 @@ pub(super) fn native_id_sg_choice(
     // (codebook in an L2-resident BUFFER instead of per-workgroup LDS) is the real fix for the
     // gate/up shape and is NOT what this tier does; ablating grid_init() outright measured
     // native_idm_iq2s 49.8 → 23.3ms, i.e. ~50ms of a 505ms decode still on the table.
-    if !matches!(dtype, Q6K | Q5K | Iq3S | Mxfp4) {
+    if !matches!(dtype, Q6K | Q5K | Iq3S | Mxfp4 | Nvfp4) {
         return None;
     }
     // wave32 lanes stride 32-elem sub-blocks; in_f must be a multiple of 32 (all projections are).

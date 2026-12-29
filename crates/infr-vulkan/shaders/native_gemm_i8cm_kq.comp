@@ -55,8 +55,8 @@
 #define FRAG_ROW_AT(base, e, h) ((base) + 2u * (e) + (h))
 #endif
 
-#if !defined(FMT_Q4K) && !defined(FMT_Q5K) && !defined(FMT_Q6K) && !defined(FMT_Q3K) && !defined(FMT_Q2K) && !defined(FMT_Q2_0) && !defined(FMT_Q1_0) && !defined(FMT_TQ1_0) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_Q4_1) && !defined(FMT_Q5_0) && !defined(FMT_Q5_1) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS)
-#error "native_gemm_i8cm_kq: define FMT_Q4K, FMT_Q5K, FMT_Q6K, FMT_Q3K, FMT_Q2K, FMT_Q2_0, FMT_Q1_0, FMT_TQ1_0, FMT_Q8_0, FMT_Q4_0, FMT_Q4_1, FMT_Q5_0, FMT_Q5_1, FMT_IQ4_NL or FMT_IQ4_XS"
+#if !defined(FMT_Q4K) && !defined(FMT_Q5K) && !defined(FMT_Q6K) && !defined(FMT_Q3K) && !defined(FMT_Q2K) && !defined(FMT_Q2_0) && !defined(FMT_Q1_0) && !defined(FMT_TQ1_0) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_Q4_1) && !defined(FMT_Q5_0) && !defined(FMT_Q5_1) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS) && !defined(FMT_MXFP4) && !defined(FMT_NVFP4)
+#error "native_gemm_i8cm_kq: define FMT_Q4K, FMT_Q5K, FMT_Q6K, FMT_Q3K, FMT_Q2K, FMT_Q2_0, FMT_Q1_0, FMT_TQ1_0, FMT_Q8_0, FMT_Q4_0, FMT_Q4_1, FMT_Q5_0, FMT_Q5_1, FMT_IQ4_NL, FMT_IQ4_XS, FMT_MXFP4 or FMT_NVFP4"
 #endif
 #if !defined(TILE_BT) || !defined(TILE_BW) || !defined(TILE_BKS)
 #error "native_gemm_i8cm_kq: define TILE_BT, TILE_BW and TILE_BKS"
@@ -129,7 +129,7 @@ void main() {
                 }
             }
             float bd0[2];
-#if !defined(FMT_Q2_0) && !defined(FMT_Q1_0) && !defined(FMT_TQ1_0) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_Q5_0) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS)
+#if !defined(FMT_Q2_0) && !defined(FMT_Q1_0) && !defined(FMT_TQ1_0) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_Q5_0) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS) && !defined(FMT_MXFP4)
             float bd1[2];
 #endif
 #ifdef FMT_Q2K
@@ -138,14 +138,14 @@ void main() {
 #endif
             [[unroll]] for (uint cf = 0u; cf < 2u; cf++) {
                 uint wr = ww0 + cf * FRAG + col;
-#if defined(FMT_Q6K) || defined(FMT_Q3K) || defined(FMT_Q2K)
+#if defined(FMT_Q6K) || defined(FMT_Q3K) || defined(FMT_Q2K) || defined(FMT_NVFP4)
                 bd0[cf] = Bd[(ks * KSCALES) * BW + wr];
                 bd1[cf] = Bd[(ks * KSCALES + 1u) * BW + wr];
 #ifdef FMT_Q2K
                 bm0[cf] = Bmin[(ks * KSCALES) * BW + wr];
                 bm1[cf] = Bmin[(ks * KSCALES + 1u) * BW + wr];
 #endif
-#elif defined(FMT_Q2_0) || defined(FMT_Q1_0) || defined(FMT_TQ1_0) || defined(FMT_Q8_0) || defined(FMT_Q4_0) || defined(FMT_Q5_0) || defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS)
+#elif defined(FMT_Q2_0) || defined(FMT_Q1_0) || defined(FMT_TQ1_0) || defined(FMT_Q8_0) || defined(FMT_Q4_0) || defined(FMT_Q5_0) || defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS) || defined(FMT_MXFP4)
                 bd0[cf] = Bd[ks * BW + wr];
 #else
                 bd0[cf] = Bd[ks * BW + wr];
@@ -172,7 +172,7 @@ void main() {
                 }
                 [[unroll]] for (uint cf = 0u; cf < 2u; cf++) {
                     uint s = (r * 2u + cf) * 8u;
-#if defined(FMT_Q6K) || defined(FMT_Q3K) || defined(FMT_Q2K)
+#if defined(FMT_Q6K) || defined(FMT_Q3K) || defined(FMT_Q2K) || defined(FMT_NVFP4)
                     coopmat<int, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator> acc0 =
                         coopmat<int, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator>(0);
                     coopmat<int, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator> acc1 =
@@ -193,7 +193,7 @@ void main() {
                     acc = coopMatMulAdd(fa[r * 2u + 1u], fb[cf * 2u + 1u], acc);
                     [[unroll]] for (uint e = 0u; e < 8u; e++) {
                         float t = fma(float(acc[e]) * ad[e], bd0[cf], sums[s + e]);
-#if defined(FMT_Q2_0) || defined(FMT_Q1_0) || defined(FMT_TQ1_0) || defined(FMT_Q8_0) || defined(FMT_Q4_0) || defined(FMT_Q5_0) || defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS)
+#if defined(FMT_Q2_0) || defined(FMT_Q1_0) || defined(FMT_TQ1_0) || defined(FMT_Q8_0) || defined(FMT_Q4_0) || defined(FMT_Q5_0) || defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS) || defined(FMT_MXFP4)
                         sums[s + e] = t;
 #else
                         sums[s + e] = fma(as_[e], bd1[cf], t);

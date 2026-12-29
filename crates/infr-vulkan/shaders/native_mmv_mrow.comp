@@ -107,6 +107,26 @@ shared float part[2u * MR * MAX_SG];     // one partial per (output, row, subgro
 #include "kv_iq4nl.glsl"
 shared uint iq4_lut[16];
 #endif
+#if defined(FMT_MXFP4) || defined(FMT_NVFP4)
+#include "kv_mxfp4.glsl"
+shared uint mxfp4_lut[16];
+#endif
+#ifdef FMT_MXFP4
+float e8m0_half(uint x) {
+    if (x < 2u) { return uintBitsToFloat(0x00200000u << x); }
+    return uintBitsToFloat((x - 1u) << 23u);
+}
+#endif
+#ifdef FMT_NVFP4
+float ue4m3(uint x) {
+    if (x == 0u || x == 0x7Fu) { return 0.0; }
+    uint e = (x >> 3u) & 0xFu;
+    float man = float(x & 7u);
+    float raw = (e == 0u) ? ldexp(man, -9)
+                          : ldexp(1.0 + man * 0.125, int(e) - 7);
+    return raw * 0.5;
+}
+#endif
 
 // Weight-word read chokepoint — see native_mmv.comp for why this family declares its own `NW(i)`
 // instead of inheriting native_decode.glsl's.
@@ -573,6 +593,77 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 }
 #endif
 
+#ifdef FMT_MXFP4
+#define ARM_SINGLE_DP
+#define ARM_NO_MIN
+// MXFP4: [u8 e8m0][u8 qs[16]] = 17 bytes, 32 elements. Symmetric, one scale per 32-block;
+// nibble values come from the 16-entry signed `mxfp4_lut` staged in LDS.
+void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
+    uint bd = (gelem / 32u) * 17u;
+    uint wi = bd >> 2u;
+    uint rem = bd & 3u;
+    uvec4 wa = NW4(wi);
+    uint w4 = NW(wi + 4u);
+    f0 = e8m0_half((wa.x >> (rem * 8u)) & 0xFFu);
+    f1 = 0.0;
+    uvec4 qv;
+    if (rem == 3u) {
+        qv = uvec4(wa.y, wa.z, wa.w, w4);
+    } else {
+        uint qsh = (rem + 1u) * 8u;
+        uint rsh = 32u - qsh;
+        qv = uvec4((wa.x >> qsh) | (wa.y << rsh), (wa.y >> qsh) | (wa.z << rsh),
+                   (wa.z >> qsh) | (wa.w << rsh), (wa.w >> qsh) | (w4 << rsh));
+    }
+    for (uint j = 0u; j < 4u; j++) {
+        uint q = qv[j];
+        qp[j] = mxfp4_lut[q & 0xFu]
+              | (mxfp4_lut[(q >> 8u) & 0xFu] << 8u)
+              | (mxfp4_lut[(q >> 16u) & 0xFu] << 16u)
+              | (mxfp4_lut[(q >> 24u) & 0xFu] << 24u);
+        qp[j + 4u] = mxfp4_lut[(q >> 4u) & 0xFu]
+                   | (mxfp4_lut[(q >> 12u) & 0xFu] << 8u)
+                   | (mxfp4_lut[(q >> 20u) & 0xFu] << 16u)
+                   | (mxfp4_lut[q >> 28u] << 24u);
+    }
+}
+#endif
+
+#ifdef FMT_NVFP4
+#define ARM_NO_MIN
+// NVFP4: [u8 scales[4]][u8 qs[32]] = 36 bytes (9 words), 64 elements. Symmetric, two 16-element
+// UE4M3 scales per 32-element half-block -> uses the two-half dot arm (f0 for 0..15, f1 for 16..31).
+void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
+    uint wb = (gelem / 64u) * 9u;
+    uint half_idx = (gelem >> 5u) & 1u;
+    uint sc = NW(wb);
+    uint sh = half_idx << 4u;
+    f0 = ue4m3((sc >> sh) & 0xFFu);
+    f1 = ue4m3((sc >> (sh + 8u)) & 0xFFu);
+    uvec4 qv = NW4(wb + 1u + half_idx * 4u);
+    for (uint j = 0u; j < 2u; j++) {
+        uint q0 = qv[j];
+        qp[j] = mxfp4_lut[q0 & 0xFu]
+              | (mxfp4_lut[(q0 >> 8u) & 0xFu] << 8u)
+              | (mxfp4_lut[(q0 >> 16u) & 0xFu] << 16u)
+              | (mxfp4_lut[(q0 >> 24u) & 0xFu] << 24u);
+        qp[j + 2u] = mxfp4_lut[(q0 >> 4u) & 0xFu]
+                   | (mxfp4_lut[(q0 >> 12u) & 0xFu] << 8u)
+                   | (mxfp4_lut[(q0 >> 20u) & 0xFu] << 16u)
+                   | (mxfp4_lut[q0 >> 28u] << 24u);
+        uint q1 = qv[j + 2u];
+        qp[j + 4u] = mxfp4_lut[q1 & 0xFu]
+                   | (mxfp4_lut[(q1 >> 8u) & 0xFu] << 8u)
+                   | (mxfp4_lut[(q1 >> 16u) & 0xFu] << 16u)
+                   | (mxfp4_lut[(q1 >> 24u) & 0xFu] << 24u);
+        qp[j + 6u] = mxfp4_lut[(q1 >> 4u) & 0xFu]
+                   | (mxfp4_lut[(q1 >> 12u) & 0xFu] << 8u)
+                   | (mxfp4_lut[(q1 >> 20u) & 0xFu] << 16u)
+                   | (mxfp4_lut[q1 >> 28u] << 24u);
+    }
+}
+#endif
+
 #ifdef FMT_Q2_0
 #define ARM_SINGLE_DP
 #define ARM_NO_MIN
@@ -802,6 +893,11 @@ void main() {
         iq4_lut[t] = (KV_IQ4NL_W[t >> 2u] >> ((t & 3u) << 3u)) & 0xFFu;
     }
     barrier();
+#elif defined(FMT_MXFP4) || defined(FMT_NVFP4)
+    if (t < 16u) {
+        mxfp4_lut[t] = (KV_MXFP4_W[t >> 2u] >> ((t & 3u) << 3u)) & 0xFFu;
+    }
+    barrier();
 #endif
     // Flat-index recovery for a possibly-2-D dispatch grid. `live` below only gates the writes, and
     // the weight row is still decoded through the 64-bit pointer, so a padding workgroup must return
@@ -931,6 +1027,11 @@ void main() {
 #if defined(FMT_IQ4XS) || defined(FMT_IQ4NL)
     if (t < 16u) {
         iq4_lut[t] = (KV_IQ4NL_W[t >> 2u] >> ((t & 3u) << 3u)) & 0xFFu;
+    }
+    barrier();
+#elif defined(FMT_MXFP4) || defined(FMT_NVFP4)
+    if (t < 16u) {
+        mxfp4_lut[t] = (KV_MXFP4_W[t >> 2u] >> ((t & 3u) << 3u)) & 0xFFu;
     }
     barrier();
 #endif

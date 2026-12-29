@@ -52,6 +52,7 @@ pub(in crate::adapter) fn small_m_int8_dtype_ok(dt: infr_core::DType) -> bool {
         dt,
         infr_core::DType::Q4K
             | infr_core::DType::Mxfp4
+            | infr_core::DType::Nvfp4
             | infr_core::DType::Q6K
             | infr_core::DType::Q8_0
             | infr_core::DType::Q4_0

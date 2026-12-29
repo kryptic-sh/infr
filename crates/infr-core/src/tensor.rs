@@ -113,8 +113,9 @@ pub fn native_dense_supported(dtype: DType) -> bool {
 pub const EMBED_GATHER_DTYPES: &[DType] = {
     use DType::*;
     &[
-        Q8_0, Bf16, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q2K, Q3K, Q4K, Q5K, Q6K, Iq4Nl, Iq4Xs, Q2_0,
-        Pq2_0, Ptq1_0, Q1_0, Pq1_0,
+        Q8_0, Bf16, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q2K, Q3K, Q4K, Q5K, Q6K, Iq4Nl, Iq4Xs, Mxfp4,
+        Nvfp4, Tq1_0, Tq2_0, Iq1S, Iq1M, Iq2Xxs, Iq2Xs, Iq2S, Iq3Xxs, Iq3S, Q2_0, Pq2_0, Ptq1_0,
+        Q1_0, Pq1_0,
     ]
 };
 

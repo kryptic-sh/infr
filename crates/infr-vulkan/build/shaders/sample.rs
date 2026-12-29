@@ -74,6 +74,45 @@ pub(super) const GATHER: &[Entry] = &[
     ("embed_gather", "embed_gather_q6k", &["-DFMT_Q6K"]),
     ("embed_gather", "embed_gather_iq4nl", &["-DFMT_IQ4NL"]),
     ("embed_gather", "embed_gather_iq4xs", &["-DFMT_IQ4XS"]),
+    ("embed_gather", "embed_gather_mxfp4", &["-DFMT_MXFP4"]),
+    ("embed_gather", "embed_gather_nvfp4", &["-DFMT_NVFP4"]),
+    ("embed_gather", "embed_gather_tq1_0", &["-DFMT_TQ1_0"]),
+    ("embed_gather", "embed_gather_tq2_0", &["-DFMT_TQ2_0"]),
+    (
+        "embed_gather",
+        "embed_gather_iq1s",
+        &["-DFMT_IQ1S", "-DUSE_GRID"],
+    ),
+    (
+        "embed_gather",
+        "embed_gather_iq1m",
+        &["-DFMT_IQ1M", "-DUSE_GRID"],
+    ),
+    (
+        "embed_gather",
+        "embed_gather_iq2xxs",
+        &["-DFMT_IQ2XXS", "-DUSE_GRID"],
+    ),
+    (
+        "embed_gather",
+        "embed_gather_iq2xs",
+        &["-DFMT_IQ2XS", "-DUSE_GRID"],
+    ),
+    (
+        "embed_gather",
+        "embed_gather_iq2s",
+        &["-DFMT_IQ2S", "-DUSE_GRID"],
+    ),
+    (
+        "embed_gather",
+        "embed_gather_iq3xxs",
+        &["-DFMT_IQ3XXS", "-DUSE_GRID"],
+    ),
+    (
+        "embed_gather",
+        "embed_gather_iq3s",
+        &["-DFMT_IQ3S", "-DUSE_GRID"],
+    ),
     // Q2_0 (Bonsai ternary): the shipped Bonsai GGUFs quantize token_embd.weight itself as
     // Q2_0, so the gather kernel needs the format or prefill falls back to host embedding.
     ("embed_gather", "embed_gather_q2_0", &["-DFMT_Q2_0"]),

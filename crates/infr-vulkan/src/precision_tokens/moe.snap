@@ -24,6 +24,12 @@ native_idm_mxfp4_sg4
 native_idm_mxfp4_sg4_sg16
 native_idm_mxfp4_sg8
 native_idm_mxfp4_sg8_sg16
+native_idm_nvfp4_sg2
+native_idm_nvfp4_sg2_sg16
+native_idm_nvfp4_sg4
+native_idm_nvfp4_sg4_sg16
+native_idm_nvfp4_sg8
+native_idm_nvfp4_sg8_sg16
 
 moe_paged_hit
   1 const NOT_RESIDENT=0xFFFFFFFFu
@@ -389,6 +395,10 @@ native_mmv_idm_mxfp4
 native_mmv_idm_mxfp4_paged
 native_mmv_idm_mxfp4_paged_sg16
 native_mmv_idm_mxfp4_sg16
+native_mmv_idm_nvfp4
+native_mmv_idm_nvfp4_paged
+native_mmv_idm_nvfp4_paged_sg16
+native_mmv_idm_nvfp4_sg16
 native_mmv_idm_q4_0
 native_mmv_idm_q4_0_paged
 native_mmv_idm_q4_0_paged_sg16

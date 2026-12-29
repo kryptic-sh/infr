@@ -1,6 +1,6 @@
 # CPU SIMD completeness and next-generation ISA tiers
 
-**Status:** in progress (2026-12-30): Slices 1–2 done; Slices 3–4 not started.
+**Status:** in progress (2026-12-30): Slices 1–3 done; Slice 4 not started.
 Continues CPU kernel work after the closed CPU kernel speed and format coverage
 plan ([`docs/perf/cpu.md`](../perf/cpu.md)), preserving bit-identity across all
 `CAPPED` tiers and host `SimdTierGuard` tests.
@@ -27,18 +27,21 @@ plan ([`docs/perf/cpu.md`](../perf/cpu.md)), preserving bit-identity across all
   (`kernel_tests/avxvnni.rs`) against scalar across single-row, batched, and
   adversarial `i8::MIN`/`i8::MAX` inputs.
 
-## Slice 3 — Stack-buffered block decode for codebook, FP4, and `Q2_0` routed experts
+## Slice 3 — Stack-buffered block decode for codebook, FP4, and `Q2_0` routed experts — done
 
-- `dequant_dot_rows` (`crates/infr-cpu/src/dequant_row.rs`) currently provides a
-  block decode only for the affine formats; the IQ and TQ formats, `MXFP4`,
-  `NVFP4`, and `Q2_0` still fall back to `bytes_to_f32` for every row of every
-  routed expert on a one-token step (the path that made affine decode 3.4× to
-  3.5× slower before those formats left it,
-  [`docs/perf/cpu.md`](../perf/cpu.md)).
-- Implement block-at-a-time decode into a stack buffer inside `dequant_dot_rows`
-  across those formats, bit-for-bit identical to `bytes_to_f32`.
-- **Verified by:** `dequant_dot_rows` bit-identity tests against `bytes_to_f32`
-  plus routed-expert decode measurements recorded in `docs/perf/cpu.md`.
+- Replaced the full-row `bytes_to_f32` fallback in `dequant_dot_rows`
+  (`crates/infr-cpu/src/dequant_row.rs`) for all 18 per-block non-affine weight
+  formats — IQ (`IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`,
+  `IQ3_S`, `IQ4_NL`, `IQ4_XS`), TQ (`TQ1_0`, `TQ2_0`, `PTQ1_0`), `MXFP4`,
+  `NVFP4`, and Bonsai / 1-bit & 2-bit (`Q1_0`, `PQ1_0`, `Q2_0`, `PQ2_0`) — with
+  stack-buffered span/block decode via
+  `infr_gguf::dequant::dequant_codebook_into` feeding the 8-lane FMA
+  accumulators directly, bit-for-bit identical to `bytes_to_f32` + `dot_f32`.
+- **Verified by:** `dequant_dot_rows` bit-identity tests against
+  `bytes_to_f32` + `dot_scalar` / `Dots::dot` across all 28 `WEIGHT_QUANTS`
+  (single-row, multi-row, odd block counts, negative/mixed values, and special
+  scales) plus `tier_tests`; routed-expert decode benchmarks in
+  `docs/perf/cpu.md` remain to be recorded on a quiet machine.
 
 ## Slice 4 — Next-gen CPU ISA tiers (gated on toolchain / hardware)
 

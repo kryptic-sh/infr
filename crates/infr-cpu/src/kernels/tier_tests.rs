@@ -931,9 +931,8 @@ fn float_dots<const CAPPED: bool>(n: usize, seed: usize) -> Vec<f32> {
     out
 }
 
-/// Every weight row of a few formats through `dequant_dot_rows` (the f32-activation expert
-/// GEMM's arm): affine formats it decodes itself, and one (IQ4_NL) that takes the `bytes_to_f32`
-/// fallback.
+/// Every weight row of a representative set of affine and codebook/FP4/ternary formats through
+/// `dequant_dot_rows` (the f32-activation expert GEMM's arm).
 fn dequant_dots<const CAPPED: bool>(in_f: usize) -> Vec<f32> {
     let mut out = Vec::new();
     for dt in [
@@ -946,6 +945,10 @@ fn dequant_dots<const CAPPED: bool>(in_f: usize) -> Vec<f32> {
         DType::Q4_0,
         DType::Q5_1,
         DType::Iq4Nl,
+        DType::Mxfp4,
+        DType::Nvfp4,
+        DType::Q2_0,
+        DType::Tq2_0,
     ] {
         if !in_f.is_multiple_of(block_spec(dt).block_elems) {
             continue;

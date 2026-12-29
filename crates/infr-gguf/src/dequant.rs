@@ -196,31 +196,71 @@ pub fn is_codebook_quant(d: infr_core::DType) -> bool {
     )
 }
 
+/// True for per-block codebook/ternary/FP4 quants that [`dequant_codebook_into`] decodes
+/// directly into a caller-provided f32 buffer (every [`is_codebook_quant`] except `I2S`, whose
+/// trailing tensor-wide scale prevents block-by-block decoding).
+pub fn is_block_codebook_quant(d: infr_core::DType) -> bool {
+    is_codebook_quant(d) && d != infr_core::DType::I2S
+}
+
+/// Dequantize whole blocks of a per-block codebook quant (`is_block_codebook_quant(dtype)`)
+/// straight into `out`.
+///
+/// Both [`dequant_block`] (for full tensors) and `infr-cpu`'s stack-buffered `dequant_dot_rows`
+/// route here so they share one decoder and match bit for bit by construction.
+///
+/// # Panics
+/// Panics if `dtype` is not a per-block codebook quant, if `bytes` is not whole blocks of
+/// `dtype`, or if `out.len()` does not match the decoded element count.
+#[inline(always)]
+pub fn dequant_codebook_into(dtype: infr_core::DType, bytes: &[u8], out: &mut [f32]) {
+    use infr_core::DType::*;
+    let (qpb, bpb) = block_layout(dtype);
+    assert!(
+        is_block_codebook_quant(dtype),
+        "dequant_codebook_into: {dtype:?} is not a per-block codebook quant"
+    );
+    assert!(
+        bytes.len().is_multiple_of(bpb) && out.len() == bytes.len() / bpb * qpb,
+        "dequant_codebook_into: {} bytes of {dtype:?} vs {} output slots",
+        bytes.len(),
+        out.len()
+    );
+    match dtype {
+        Iq4Nl => iquant::dequant_iq4_nl_into(bytes, out),
+        Iq4Xs => iquant::dequant_iq4_xs_into(bytes, out),
+        Iq2Xxs => iquant::dequant_iq2_xxs_into(bytes, out),
+        Iq2Xs => iquant::dequant_iq2_xs_into(bytes, out),
+        Iq2S => iquant::dequant_iq2_s_into(bytes, out),
+        Iq3Xxs => iquant::dequant_iq3_xxs_into(bytes, out),
+        Iq3S => iquant::dequant_iq3_s_into(bytes, out),
+        Iq1S => iquant::dequant_iq1_s_into(bytes, out),
+        Iq1M => iquant::dequant_iq1_m_into(bytes, out),
+        Tq1_0 => ternary::dequant_tq1_0_codec_into::<256>(bytes, out),
+        Ptq1_0 => ternary::dequant_tq1_0_codec_into::<128>(bytes, out),
+        Tq2_0 => ternary::dequant_tq2_0_into(bytes, out),
+        Q2_0 => ternary::dequant_q2_0_codec_into::<64>(bytes, out),
+        Pq2_0 => ternary::dequant_q2_0_codec_into::<128>(bytes, out),
+        Q1_0 => ternary::dequant_q1_0_codec_into::<128>(bytes, out),
+        Pq1_0 => ternary::dequant_q1_0_codec_into::<64>(bytes, out),
+        Mxfp4 => fp4::dequant_mxfp4_into(bytes, out),
+        Nvfp4 => fp4::dequant_nvfp4_into(bytes, out),
+        other => unreachable!("`is_block_codebook_quant` excludes {other:?}"),
+    }
+}
+
 /// Dequantize a codebook (non-affine) quant to f32. Ported from llama.cpp `ggml-quants.c`.
 /// Returns a `Vec<f32>` of length `numel` in natural tensor order. `bytes` are whole blocks or
 /// groups: [`dequant_block`] checks it.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
-    use infr_core::DType::*;
-    match dtype {
-        Iq4Nl => iquant::dequant_iq4_nl(bytes),
-        Iq4Xs => iquant::dequant_iq4_xs(bytes),
-        Iq2Xxs => iquant::dequant_iq2_xxs(bytes),
-        Iq2Xs => iquant::dequant_iq2_xs(bytes),
-        Iq2S => iquant::dequant_iq2_s(bytes),
-        Iq3Xxs => iquant::dequant_iq3_xxs(bytes),
-        Iq3S => iquant::dequant_iq3_s(bytes),
-        Iq1S => iquant::dequant_iq1_s(bytes),
-        Iq1M => iquant::dequant_iq1_m(bytes),
-        Tq1_0 | Ptq1_0 => ternary::dequant_tq1_0_codec(bytes, block_layout(dtype).0),
-        Tq2_0 => ternary::dequant_tq2_0(bytes),
-        Q2_0 | Pq2_0 => ternary::dequant_q2_0_codec(bytes, block_layout(dtype).0),
-        Q1_0 | Pq1_0 => ternary::dequant_q1_0_codec(bytes, block_layout(dtype).0),
-        Mxfp4 => fp4::dequant_mxfp4(bytes),
-        Nvfp4 => fp4::dequant_nvfp4(bytes),
-        I2S => ternary::dequant_i2s(bytes),
-        other => unreachable!("`dequant_block` sends only codebook quants here, not {other:?}"),
+    if dtype == infr_core::DType::I2S {
+        return ternary::dequant_i2s(bytes);
     }
+    let (qpb, bpb) = block_layout(dtype);
+    let mut out = vec![0.0f32; bytes.len() / bpb * qpb];
+    dequant_codebook_into(dtype, bytes, &mut out);
+    out
 }
 
 /// True for types that go through the GPU in-kernel affine dequant path (`Wt::Q`).

@@ -62,21 +62,16 @@ fn apply_delta(out: &mut [f32], grid: u64, delta: f32, dl: f32) {
 /// y[j+16] = d * kv[qs[j] >>  4]  for j in 0..16 → elements 16..31
 /// ```
 /// Ref: llama.cpp dequantize_row_iq4_nl (ggml-quants.c)
-pub(super) fn dequant_iq4_nl(bytes: &[u8]) -> Vec<f32> {
+pub(super) fn dequant_iq4_nl_into(bytes: &[u8], out: &mut [f32]) {
     let (qpb, bpb) = const { block_layout(DType::Iq4Nl) };
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qpb];
-    for b in 0..nblk {
-        let blk = &bytes[b * bpb..(b + 1) * bpb];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
         let d = rdf16(blk);
         let qs = &blk[2..18];
-        let base = b * qpb;
         for j in 0..16 {
-            out[base + j] = d * KVALUES_IQ4NL[(qs[j] & 0xF) as usize] as f32;
-            out[base + j + 16] = d * KVALUES_IQ4NL[(qs[j] >> 4) as usize] as f32;
+            o[j] = d * KVALUES_IQ4NL[(qs[j] & 0xF) as usize] as f32;
+            o[j + 16] = d * KVALUES_IQ4NL[(qs[j] >> 4) as usize] as f32;
         }
     }
-    out
 }
 
 /// IQ4_XS: y = `d*(ls-32) * kvalues_iq4nl[q4]`, QK_K=256
@@ -88,17 +83,13 @@ pub(super) fn dequant_iq4_nl(bytes: &[u8]) -> Vec<f32> {
 /// y[j+16] = dl * kv[qs[j] >>  4] for j in 0..16 → elements 16..31 of sub-block
 /// ```
 /// Ref: llama.cpp dequantize_row_iq4_xs (ggml-quants.c)
-pub(super) fn dequant_iq4_xs(bytes: &[u8]) -> Vec<f32> {
+pub(super) fn dequant_iq4_xs_into(bytes: &[u8], out: &mut [f32]) {
     let (qpb, bpb) = const { block_layout(DType::Iq4Xs) };
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qpb];
-    for b in 0..nblk {
-        let blk = &bytes[b * bpb..(b + 1) * bpb];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
         let d = rdf16(blk);
         let scales_h = u16::from_le_bytes(super::field(&blk[2..4]));
         let scales_l = &blk[4..8];
         let qs = &blk[8..136];
-        let base = b * qpb;
         let mut qoff = 0usize;
         let mut outoff = 0usize;
         for ib in 0..8usize {
@@ -108,15 +99,13 @@ pub(super) fn dequant_iq4_xs(bytes: &[u8]) -> Vec<f32> {
             let ls = lo | (hi << 4);
             let dl = d * (ls as i32 - 32) as f32;
             for j in 0..16 {
-                out[base + outoff + j] = dl * KVALUES_IQ4NL[(qs[qoff + j] & 0xF) as usize] as f32;
-                out[base + outoff + j + 16] =
-                    dl * KVALUES_IQ4NL[(qs[qoff + j] >> 4) as usize] as f32;
+                o[outoff + j] = dl * KVALUES_IQ4NL[(qs[qoff + j] & 0xF) as usize] as f32;
+                o[outoff + j + 16] = dl * KVALUES_IQ4NL[(qs[qoff + j] >> 4) as usize] as f32;
             }
             qoff += 16;
             outoff += 32;
         }
     }
-    out
 }
 
 /// IQ2_XXS: block = `[half d][uint16 qs[32]]`, 66 bytes, QK_K=256
@@ -130,17 +119,13 @@ pub(super) fn dequant_iq4_xs(bytes: &[u8]) -> Vec<f32> {
 ///   y[j] = db * grid[j] * (if ksigns[sign_idx] & (1<<j) { -1 } else { 1 })
 /// ```
 /// Ref: llama.cpp dequantize_row_iq2_xxs (ggml-quants.c)
-pub(super) fn dequant_iq2_xxs(bytes: &[u8]) -> Vec<f32> {
+pub(super) fn dequant_iq2_xxs_into(bytes: &[u8], out: &mut [f32]) {
     use infr_core::iquant_grids::{IQ2XXS_GRID, KSIGNS_IQ2XS};
     let (qpb, bpb) = const { block_layout(DType::Iq2Xxs) };
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qpb];
-    for b in 0..nblk {
-        let blk = &bytes[b * bpb..(b + 1) * bpb];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
         let d = rdf16(blk);
         // qs as raw bytes (64 bytes = 32 uint16s)
         let qs = &blk[2..66];
-        let base = b * qpb;
         let mut outoff = 0usize;
         for ib32 in 0..8usize {
             // read 8 bytes at offset 8*ib32 within qs
@@ -159,12 +144,11 @@ pub(super) fn dequant_iq2_xxs(bytes: &[u8]) -> Vec<f32> {
                 let sign_idx = ((aux1 >> (7 * l)) & 127) as usize;
                 let grid_u64 = IQ2XXS_GRID[grid_idx];
                 let signs = KSIGNS_IQ2XS[sign_idx];
-                apply_signs(&mut out[base + outoff..], grid_u64, signs, 0, 8, db);
+                apply_signs(&mut o[outoff..], grid_u64, signs, 0, 8, db);
                 outoff += 8;
             }
         }
     }
-    out
 }
 
 /// IQ2_XS: block = `[half d][uint16 qs[32]][uint8 scales[8]]`, 74 bytes
@@ -178,18 +162,14 @@ pub(super) fn dequant_iq2_xxs(bytes: &[u8]) -> Vec<f32> {
 ///                  dl = db[l/2]
 /// ```
 /// Ref: llama.cpp dequantize_row_iq2_xs (ggml-quants.c)
-pub(super) fn dequant_iq2_xs(bytes: &[u8]) -> Vec<f32> {
+pub(super) fn dequant_iq2_xs_into(bytes: &[u8], out: &mut [f32]) {
     use infr_core::iquant_grids::{IQ2XS_GRID, KSIGNS_IQ2XS};
     let (qpb, bpb) = const { block_layout(DType::Iq2Xs) };
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qpb];
-    for b in 0..nblk {
-        let blk = &bytes[b * bpb..(b + 1) * bpb];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
         let d = rdf16(blk);
         // qs as uint16 array (64 bytes = 32 entries)
         let qs_raw = &blk[2..66];
         let scales = &blk[66..74];
-        let base = b * qpb;
         let mut outoff = 0usize;
         #[expect(
             clippy::needless_range_loop,
@@ -207,12 +187,11 @@ pub(super) fn dequant_iq2_xs(bytes: &[u8]) -> Vec<f32> {
                 let grid_u64 = IQ2XS_GRID[grid_idx];
                 let signs = KSIGNS_IQ2XS[sign_idx];
                 let dl = if l < 2 { db0 } else { db1 };
-                apply_signs(&mut out[base + outoff..], grid_u64, signs, 0, 8, dl);
+                apply_signs(&mut o[outoff..], grid_u64, signs, 0, 8, dl);
                 outoff += 8;
             }
         }
     }
-    out
 }
 
 /// IQ2_S: block = `[half d][u8 qs[64]][u8 qh[8]][u8 scales[8]]`, 82 bytes
@@ -223,18 +202,14 @@ pub(super) fn dequant_iq2_xs(bytes: &[u8]) -> Vec<f32> {
 ///   grid_idx = qs[l] | ((qh[ib32] << (8-2*l)) & 0x300)  (10-bit → iq2s_grid[1024])
 /// ```
 /// Ref: llama.cpp dequantize_row_iq2_s (ggml-quants.c)
-pub(super) fn dequant_iq2_s(bytes: &[u8]) -> Vec<f32> {
+pub(super) fn dequant_iq2_s_into(bytes: &[u8], out: &mut [f32]) {
     use infr_core::iquant_grids::IQ2S_GRID;
     let (qpb, bpb) = const { block_layout(DType::Iq2S) };
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qpb];
-    for b in 0..nblk {
-        let blk = &bytes[b * bpb..(b + 1) * bpb];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
         let d = rdf16(blk);
         let qs_all = &blk[2..66]; // 64 bytes
         let qh = &blk[66..74]; // 8 bytes
         let scales = &blk[74..82]; // 8 bytes
-        let base = b * qpb;
         let mut outoff = 0usize;
         for ib32 in 0..8usize {
             let sc = scales[ib32];
@@ -251,12 +226,11 @@ pub(super) fn dequant_iq2_s(bytes: &[u8]) -> Vec<f32> {
                 let grid_idx = (qs_byte as usize) | (hi as usize);
                 let grid_u64 = IQ2S_GRID[grid_idx];
                 let dl = if l < 2 { db0 } else { db1 };
-                apply_signs(&mut out[base + outoff..], grid_u64, sign_byte, 0, 8, dl);
+                apply_signs(&mut o[outoff..], grid_u64, sign_byte, 0, 8, dl);
                 outoff += 8;
             }
         }
     }
-    out
 }
 
 /// IQ3_XXS: block = `[half d][u8 qs[96]]`, 98 bytes, QK_K=256
@@ -270,17 +244,13 @@ pub(super) fn dequant_iq2_s(bytes: &[u8]) -> Vec<f32> {
 ///     y[j+0] = db * grid1[j] * sign;  y[j+4] = db * grid2[j] * sign
 /// ```
 /// Ref: llama.cpp dequantize_row_iq3_xxs (ggml-quants.c)
-pub(super) fn dequant_iq3_xxs(bytes: &[u8]) -> Vec<f32> {
+pub(super) fn dequant_iq3_xxs_into(bytes: &[u8], out: &mut [f32]) {
     use infr_core::iquant_grids::{IQ3XXS_GRID, KSIGNS_IQ2XS};
     let (qpb, bpb) = const { block_layout(DType::Iq3Xxs) };
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qpb];
-    for b in 0..nblk {
-        let blk = &bytes[b * bpb..(b + 1) * bpb];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
         let d = rdf16(blk);
         let qs = &blk[2..66]; // first 64 bytes = grid indices
         let sas = &blk[66..98]; // scales_and_signs (32 bytes = 8 × u32)
-        let base = b * qpb;
         let mut outoff = 0usize;
         let mut qs_off = 0usize;
         for ib32 in 0..8usize {
@@ -291,14 +261,13 @@ pub(super) fn dequant_iq3_xxs(bytes: &[u8]) -> Vec<f32> {
                 let signs = KSIGNS_IQ2XS[sign_idx];
                 let g1 = IQ3XXS_GRID[qs[qs_off + 2 * l] as usize];
                 let g2 = IQ3XXS_GRID[qs[qs_off + 2 * l + 1] as usize];
-                apply_signs(&mut out[base + outoff..], g1 as u64, signs, 0, 4, db);
-                apply_signs(&mut out[base + outoff + 4..], g2 as u64, signs, 4, 4, db);
+                apply_signs(&mut o[outoff..], g1 as u64, signs, 0, 4, db);
+                apply_signs(&mut o[outoff + 4..], g2 as u64, signs, 4, 4, db);
                 outoff += 8;
             }
             qs_off += 8;
         }
     }
-    out
 }
 
 /// IQ3_S: block = `[half d][u8 qs[64]][u8 qh[8]][u8 signs[32]][u8 scales[4]]`, 110 bytes
@@ -313,19 +282,15 @@ pub(super) fn dequant_iq3_xxs(bytes: &[u8]) -> Vec<f32> {
 ///   For second group (l in 0..4, using qh[1], db2): similarly
 /// ```
 /// Ref: llama.cpp dequantize_row_iq3_s (ggml-quants.c)
-pub(super) fn dequant_iq3_s(bytes: &[u8]) -> Vec<f32> {
+pub(super) fn dequant_iq3_s_into(bytes: &[u8], out: &mut [f32]) {
     use infr_core::iquant_grids::IQ3S_GRID;
     let (qpb, bpb) = const { block_layout(DType::Iq3S) };
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qpb];
-    for b in 0..nblk {
-        let blk = &bytes[b * bpb..(b + 1) * bpb];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
         let d = rdf16(blk);
         let qs_arr = &blk[2..66]; // 64 bytes
         let qh_arr = &blk[66..74]; // 8 bytes
         let signs_arr = &blk[74..106]; // 32 bytes
         let scales = &blk[106..110]; // 4 bytes
-        let base = b * qpb;
         let mut outoff = 0usize;
         let mut qs_off = 0usize;
         let mut signs_off = 0usize;
@@ -345,8 +310,8 @@ pub(super) fn dequant_iq3_s(bytes: &[u8]) -> Vec<f32> {
                     let g1 = IQ3S_GRID[g1_idx];
                     let g2 = IQ3S_GRID[g2_idx];
                     let sb = signs_arr[signs_off + l];
-                    apply_signs(&mut out[base + outoff..], g1 as u64, sb, 0, 4, db);
-                    apply_signs(&mut out[base + outoff + 4..], g2 as u64, sb, 4, 4, db);
+                    apply_signs(&mut o[outoff..], g1 as u64, sb, 0, 4, db);
+                    apply_signs(&mut o[outoff + 4..], g2 as u64, sb, 4, 4, db);
                     outoff += 8;
                 }
                 qs_off += 8;
@@ -355,7 +320,6 @@ pub(super) fn dequant_iq3_s(bytes: &[u8]) -> Vec<f32> {
             qh_off += 2;
         }
     }
-    out
 }
 
 /// IQ1_S: block = `[half d][u8 qs[32]][u16 qh[8]]`, 50 bytes, QK_K=256
@@ -368,17 +332,13 @@ pub(super) fn dequant_iq3_s(bytes: &[u8]) -> Vec<f32> {
 ///     y[j] = dl * (grid[j] as f32 + delta)
 /// ```
 /// Ref: llama.cpp dequantize_row_iq1_s (ggml-quants.c)
-pub(super) fn dequant_iq1_s(bytes: &[u8]) -> Vec<f32> {
+pub(super) fn dequant_iq1_s_into(bytes: &[u8], out: &mut [f32]) {
     use infr_core::iquant_grids::IQ1S_GRID;
     let (qpb, bpb) = const { block_layout(DType::Iq1S) };
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qpb];
-    for b in 0..nblk {
-        let blk = &bytes[b * bpb..(b + 1) * bpb];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
         let d = rdf16(blk);
         let qs = &blk[2..34]; // 32 bytes
         let qh_raw = &blk[34..50]; // 16 bytes = 8 × u16
-        let base = b * qpb;
         let mut outoff = 0usize;
         let mut qs_off = 0usize;
         for ib in 0..8usize {
@@ -388,13 +348,12 @@ pub(super) fn dequant_iq1_s(bytes: &[u8]) -> Vec<f32> {
             for l in 0..4usize {
                 let grid_idx = qs[qs_off + l] as usize | (((qh >> (3 * l)) & 7) as usize) << 8;
                 let grid_u64 = IQ1S_GRID[grid_idx];
-                apply_delta(&mut out[base + outoff..], grid_u64, delta, dl);
+                apply_delta(&mut o[outoff..], grid_u64, delta, dl);
                 outoff += 8;
             }
             qs_off += 4;
         }
     }
-    out
 }
 
 /// IQ1_M: block = `[u8 qs[32]][u8 qh[16]][u8 scales[8]]`, 56 bytes, QK_K=256
@@ -413,13 +372,10 @@ pub(super) fn dequant_iq1_s(bytes: &[u8]) -> Vec<f32> {
 ///   l=0,1: y[j] = dl1*(grid[j]+delta[l]); l=2,3: y[j] = dl2*(grid[j]+delta[l])
 /// ```
 /// Ref: llama.cpp dequantize_row_iq1_m (ggml-quants.c)
-pub(super) fn dequant_iq1_m(bytes: &[u8]) -> Vec<f32> {
+pub(super) fn dequant_iq1_m_into(bytes: &[u8], out: &mut [f32]) {
     use infr_core::iquant_grids::IQ1S_GRID;
     let (qpb, bpb) = const { block_layout(DType::Iq1M) };
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qpb];
-    for b in 0..nblk {
-        let blk = &bytes[b * bpb..(b + 1) * bpb];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
         let qs_arr = &blk[0..32]; // 32 bytes
         let qh_arr = &blk[32..48]; // 16 bytes
         let scales_raw = &blk[48..56]; // 8 bytes = 4 × u16
@@ -433,7 +389,6 @@ pub(super) fn dequant_iq1_m(bytes: &[u8]) -> Vec<f32> {
         let d_bits: u16 =
             (sc0 >> 12) | ((sc1 >> 8) & 0x00f0) | ((sc2 >> 4) & 0x0f00) | (sc3 & 0xf000);
         let d = half::f16::from_bits(d_bits).to_f32();
-        let base = b * qpb;
         let mut outoff = 0usize;
         let mut qs_off = 0usize;
         let mut qh_off = 0usize;
@@ -458,14 +413,13 @@ pub(super) fn dequant_iq1_m(bytes: &[u8]) -> Vec<f32> {
             for l in 0..4usize {
                 let grid_u64 = IQ1S_GRID[idx[l]];
                 let dl = if l < 2 { dl1 } else { dl2 };
-                apply_delta(&mut out[base + outoff..], grid_u64, delta[l], dl);
+                apply_delta(&mut o[outoff..], grid_u64, delta[l], dl);
                 outoff += 8;
             }
             qs_off += 4;
             qh_off += 2;
         }
     }
-    out
 }
 
 #[cfg(test)]

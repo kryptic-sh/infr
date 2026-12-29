@@ -46,23 +46,18 @@ pub fn ue4m3_to_fp32(x: u8) -> f32 {
 ///   y[j+0] = x0*d; y[j+16] = x1*d
 /// ```
 /// Ref: llama.cpp dequantize_row_mxfp4 (ggml-quants.c)
-pub(super) fn dequant_mxfp4(bytes: &[u8]) -> Vec<f32> {
+pub(super) fn dequant_mxfp4_into(bytes: &[u8], out: &mut [f32]) {
     let (qpb, bpb) = const { block_layout(DType::Mxfp4) };
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qpb];
-    for b in 0..nblk {
-        let blk = &bytes[b * bpb..(b + 1) * bpb];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
         let d = e8m0_to_fp32_half(blk[0]);
         let qs = &blk[1..17];
-        let base = b * qpb;
         for j in 0..16usize {
             let x0 = KVALUES_MXFP4[(qs[j] & 0xF) as usize] as f32;
             let x1 = KVALUES_MXFP4[(qs[j] >> 4) as usize] as f32;
-            out[base + j] = x0 * d;
-            out[base + j + 16] = x1 * d;
+            o[j] = x0 * d;
+            o[j + 16] = x1 * d;
         }
     }
-    out
 }
 
 /// NVFP4: block = `[u8 d[4]][u8 qs[32]]`, 36 bytes, QK_NVFP4=64
@@ -74,27 +69,22 @@ pub(super) fn dequant_mxfp4(bytes: &[u8]) -> Vec<f32> {
 ///     yb[j] = v0*d; yb[j+8] = v1*d
 /// ```
 /// Ref: llama.cpp dequantize_row_nvfp4 (ggml-quants.c)
-pub(super) fn dequant_nvfp4(bytes: &[u8]) -> Vec<f32> {
+pub(super) fn dequant_nvfp4_into(bytes: &[u8], out: &mut [f32]) {
     let (qpb, bpb) = const { block_layout(DType::Nvfp4) };
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qpb];
-    for b in 0..nblk {
-        let blk = &bytes[b * bpb..(b + 1) * bpb];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
         let scales = &blk[0..4];
         let qs = &blk[4..36];
-        let base = b * qpb;
         for s in 0..4usize {
             let d = ue4m3_to_fp32(scales[s]);
-            let ybase = base + s * 16;
+            let ybase = s * 16;
             for j in 0..8usize {
                 let v0 = KVALUES_MXFP4[(qs[s * 8 + j] & 0xF) as usize] as f32;
                 let v1 = KVALUES_MXFP4[(qs[s * 8 + j] >> 4) as usize] as f32;
-                out[ybase + j] = v0 * d;
-                out[ybase + j + 8] = v1 * d;
+                o[ybase + j] = v0 * d;
+                o[ybase + j + 8] = v1 * d;
             }
         }
     }
-    out
 }
 
 #[cfg(test)]

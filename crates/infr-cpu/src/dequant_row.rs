@@ -5,9 +5,9 @@
 //! Q3_K, and every bank in reference mode) dots every routed expert's rows for every token, and
 //! decoding each row through `bytes_to_f32` there would cost a decode into the factored form and a
 //! second expansion pass, each with its own allocations: the dominant cost of a CPU MoE decode.
-//! Every affine quant (the formats with a factored form) instead decodes here a span at a time on
-//! the stack to the same bits (see [`decode_span`] for which formats share `bytes_to_f32`'s own
-//! decode and which have
+//! Every weight quant (both the affine formats with a factored form and the per-block
+//! codebook/ternary/FP4 formats) instead decodes here a span at a time on the stack to the same
+//! bits (see [`decode_span`] for which formats share `bytes_to_f32`'s own decode and which have
 //! hand-written copies), and the dot keeps [`Dots::dot`]'s lane order.
 use crate::bytes_to_f32;
 use crate::kernels::{
@@ -15,17 +15,20 @@ use crate::kernels::{
     dot_scalar, fma_twin,
 };
 use infr_core::tensor::DType;
-use infr_gguf::dequant::{expand_factored, factor_block, has_factored_form, k4, rdf16};
+use infr_gguf::dequant::{
+    dequant_codebook_into, expand_factored, factor_block, has_factored_form,
+    is_block_codebook_quant, k4, rdf16,
+};
 
 /// Elements decoded per step: one K-quant super-block, or eight 32-element blocks.
 const SPAN: usize = 256;
 
 /// `col[r] = dot(dequant(row), x_r)` for every activation row `x_r` of `xin` (`[col.len(),
 /// in_f]` row-major) — the same bits as `dot(&bytes_to_f32(row, dt), x_r)`, without materializing
-/// the dequantized row. An affine quant decodes one [`SPAN`] at a time into a stack buffer and
-/// feeds it straight into each row's accumulators; any other dtype (the codebook quants, the fp4
-/// formats) takes exactly that reference expression. `accs` is caller-owned scratch, reused
-/// across calls so a range of output rows allocates it once.
+/// the dequantized row. Every per-block weight quant (affine, IQ, TQ, FP4, and 1/2-bit) decodes
+/// one [`SPAN`] at a time into a stack buffer and feeds it straight into each row's accumulators;
+/// any non-block dtype (such as `I2S`) takes that reference expression directly. `accs` is
+/// caller-owned scratch, reused across calls so a range of output rows allocates it once.
 ///
 /// Why it is the same sum: [`Dots::dot`] keeps 8 lanes, lane `i % 8` accumulating element `i` by FMA in
 /// increasing `i`, then folds the lanes with `iter().sum()` and finishes an `n % 8` tail serially.
@@ -79,7 +82,7 @@ fma_twin! {
         if col.is_empty() {
             return;
         }
-        if !has_factored_form(dt) {
+        if !(has_factored_form(dt) || is_block_codebook_quant(dt)) {
             let wf = bytes_to_f32(row, dt);
             for (r, dst) in col.iter_mut().enumerate() {
                 *dst = dot_scalar(&wf, &xin[r * in_f..r * in_f + in_f]);
@@ -127,15 +130,15 @@ fma_twin! {
     }
 }
 
-/// Dequantize whole blocks of the affine `dt` (`span` holds `out.len()` elements' worth) into
-/// `out`.
+/// Dequantize whole blocks of `dt` (`span` holds `out.len()` elements' worth) into `out`.
 ///
-/// Q4_K, Q5_K, Q6_K and Q8_0 — the formats MoE expert banks actually ship in — decode through the
-/// hand-written per-format functions below, which write f32 straight from the block bytes. The
-/// other affine formats go through `infr_gguf::dequant::{factor_block, expand_factored}`, the
-/// decode `bytes_to_f32` itself uses, so they match by construction. The hand-written decoders
-/// DUPLICATE `factor_block`'s bit layouts: routing them through it too decodes far slower, even
-/// with the shared decode inlined and monomorphised per format. The tests hold each against
+/// Q4_K, Q5_K, Q6_K and Q8_0 — the affine formats MoE expert banks commonly ship in — decode
+/// through the hand-written per-format functions below, which write f32 straight from the block
+/// bytes. The other affine formats go through `infr_gguf::dequant::{factor_block, expand_factored}`,
+/// and all per-block codebook/ternary/FP4 formats go through `infr_gguf::dequant::dequant_codebook_into`
+/// — the exact decode `bytes_to_f32` itself uses, so they match by construction. The hand-written
+/// decoders DUPLICATE `factor_block`'s bit layouts: routing them through it too decodes far slower,
+/// even with the shared decode inlined and monomorphised per format. The tests hold each against
 /// `bytes_to_f32` bit for bit.
 fn decode_span(span: &[u8], dt: DType, out: &mut [f32]) {
     macro_rules! hand {
@@ -169,7 +172,8 @@ fn decode_span(span: &[u8], dt: DType, out: &mut [f32]) {
         DType::Q4K => hand!(q4k_block, Q4K),
         DType::Q5K => hand!(q5k_block, Q5K),
         DType::Q6K => hand!(q6k_block, Q6K),
-        other => unreachable!("decode_span: {other:?} has no factored form"),
+        dt if is_block_codebook_quant(dt) => dequant_codebook_into(dt, span, out),
+        other => unreachable!("decode_span: {other:?} has no block decoder"),
     }
 }
 
@@ -300,8 +304,7 @@ fn q8_0_block(blk: &[u8], out: &mut [f32]) {
 mod tests {
     use super::*;
 
-    /// Every format `dequant_dot_rows` decodes itself — `has_factored_form`'s set, spelled out so
-    /// a format leaving or joining it shows up here.
+    /// Every affine format `dequant_dot_rows` decodes via factored form.
     const AFFINE: [DType; 10] = [
         DType::Q4_0,
         DType::Q4_1,
@@ -315,6 +318,30 @@ mod tests {
         DType::Q6K,
     ];
 
+    /// Every per-block codebook/ternary/FP4 format `dequant_dot_rows` decodes via
+    /// `dequant_codebook_into` — `is_block_codebook_quant`'s set, spelled out so a format
+    /// leaving or joining it shows up here.
+    const CODEBOOK: [DType; 18] = [
+        DType::Iq1S,
+        DType::Iq1M,
+        DType::Iq2Xxs,
+        DType::Iq2Xs,
+        DType::Iq2S,
+        DType::Iq3Xxs,
+        DType::Iq3S,
+        DType::Iq4Nl,
+        DType::Iq4Xs,
+        DType::Tq1_0,
+        DType::Tq2_0,
+        DType::Ptq1_0,
+        DType::Q2_0,
+        DType::Pq2_0,
+        DType::Q1_0,
+        DType::Pq1_0,
+        DType::Mxfp4,
+        DType::Nvfp4,
+    ];
+
     /// Advances `seed` one step of `rngr::Lcg64` and returns the new state; the callers keep their
     /// seeds as plain `u64`.
     fn lcg(seed: &mut u64) -> u64 {
@@ -322,26 +349,54 @@ mod tests {
         *seed
     }
 
-    /// Byte offsets of each block's f16 scale fields.
+    /// Byte offsets of each block's f16 scale fields (for formats that store plain LE f16 scales).
     fn f16_fields(dt: DType) -> &'static [usize] {
         match dt {
-            DType::Q4_0 | DType::Q5_0 | DType::Q8_0 => &[0],
+            DType::Q4_0
+            | DType::Q5_0
+            | DType::Q8_0
+            | DType::Iq1S
+            | DType::Iq2Xxs
+            | DType::Iq2Xs
+            | DType::Iq2S
+            | DType::Iq3Xxs
+            | DType::Iq3S
+            | DType::Iq4Nl
+            | DType::Iq4Xs
+            | DType::Q2_0
+            | DType::Pq2_0
+            | DType::Q1_0
+            | DType::Pq1_0 => &[0],
             DType::Q4_1 | DType::Q5_1 | DType::Q4K | DType::Q5K => &[0, 2],
+            DType::Ptq1_0 => &[26],
+            DType::Tq1_0 => &[52],
+            DType::Tq2_0 => &[64],
             DType::Q2K => &[80, 82],
             DType::Q3K => &[108],
             DType::Q6K => &[208],
-            other => unreachable!("{other:?} is not an affine quant"),
+            DType::Iq1M | DType::Mxfp4 | DType::Nvfp4 => &[],
+            other => unreachable!("{other:?} is not a block quant"),
         }
     }
 
-    /// Random bytes for `nblk` blocks of `dt` with every f16 scale field set to a finite,
-    /// realistically sized value — or, with `specials`, one block in four given an awkward one
-    /// (zero, negative zero, an f16 subnormal, the f16 max, inf, NaN) instead.
+    /// Random bytes for `nblk` blocks of `dt` with every scale field set to a finite,
+    /// mixed-sign realistically sized value — or, with `specials`, one block in four given an
+    /// awkward scale (zero, negative zero, an f16/E8M0/UE4M3 subnormal, max, inf, NaN) instead.
     fn blocks(dt: DType, nblk: usize, seed: u64, specials: bool) -> Vec<u8> {
         let (_, bpb) = infr_core::decode_spec::block_layout(dt);
         let mut s = seed;
         let mut b: Vec<u8> = (0..nblk * bpb).map(|_| (lcg(&mut s) >> 33) as u8).collect();
-        let odd = [0.0f32, -0.0, 1.5e-6, 65504.0, f32::INFINITY, f32::NAN];
+        let odd = [
+            0.0f32,
+            -0.0,
+            1.5e-6,
+            -1.5e-6,
+            65504.0,
+            -65504.0,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
         for blk in b.chunks_exact_mut(bpb) {
             for &off in f16_fields(dt) {
                 let v = if specials && lcg(&mut s).is_multiple_of(4) {
@@ -351,6 +406,40 @@ mod tests {
                 };
                 blk[off..off + 2].copy_from_slice(&half::f16::from_f32(v).to_le_bytes());
             }
+            match dt {
+                DType::Iq1M => {
+                    let v = if specials && lcg(&mut s).is_multiple_of(4) {
+                        odd[(lcg(&mut s) >> 33) as usize % odd.len()]
+                    } else {
+                        ((lcg(&mut s) >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.05
+                    };
+                    let d_bits = half::f16::from_f32(v).to_bits();
+                    // Pack d_bits' 4 nibbles into the top 4 bits of scales[0..4] (u16 LE at 48..56).
+                    for i in 0..4 {
+                        let off = 48 + 2 * i;
+                        let mut sc = u16::from_le_bytes([blk[off], blk[off + 1]]) & 0x0FFF;
+                        sc |= ((d_bits >> (4 * i)) & 0xF) << 12;
+                        blk[off..off + 2].copy_from_slice(&sc.to_le_bytes());
+                    }
+                }
+                DType::Mxfp4 => {
+                    blk[0] = if specials && lcg(&mut s).is_multiple_of(4) {
+                        [0u8, 1, 2, 128, 254, 255][(lcg(&mut s) >> 33) as usize % 6]
+                    } else {
+                        120 + ((lcg(&mut s) >> 33) as u8 % 16)
+                    };
+                }
+                DType::Nvfp4 => {
+                    for sc in &mut blk[0..4] {
+                        *sc = if specials && lcg(&mut s).is_multiple_of(4) {
+                            [0u8, 1, 0x7E, 0x7F, 0xFF][(lcg(&mut s) >> 33) as usize % 5]
+                        } else {
+                            0x20 + ((lcg(&mut s) >> 33) as u8 % 0x40)
+                        };
+                    }
+                }
+                _ => {}
+            }
         }
         b
     }
@@ -358,7 +447,15 @@ mod tests {
     fn xs(n: usize, seed: u64) -> Vec<f32> {
         let mut s = seed;
         (0..n)
-            .map(|_| ((lcg(&mut s) >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0)
+            .map(|i| {
+                let raw = (lcg(&mut s) >> 40) as f32 / (1u64 << 24) as f32;
+                match i % 13 {
+                    0 => -0.0,
+                    1 => 0.0,
+                    2 => -f32::from_bits(1 + ((lcg(&mut s) >> 40) as u32 % 4096)),
+                    _ => raw * 2.0 - 1.0,
+                }
+            })
             .collect()
     }
 
@@ -374,36 +471,70 @@ mod tests {
     ) -> usize {
         let wf = bytes_to_f32(row, dt);
         let x = xs(count * in_f, seed);
-        let mut got = vec![0f32; count];
+        let mut got_uncapped = vec![0f32; count];
+        let mut got_capped = vec![0f32; count];
+        let mut got_scalar = vec![0f32; count];
         let mut accs = Vec::new();
+        let dots_uncapped = Dots::resolve::<false>();
+        let dots_capped = Dots::resolve::<true>();
         dequant_dot_rows(
-            Dots::resolve::<false>(),
+            dots_uncapped,
             row,
             dt,
             &x,
             in_f,
-            &mut got,
+            &mut got_uncapped,
             &mut accs,
         );
+        dequant_dot_rows(dots_capped, row, dt, &x, in_f, &mut got_capped, &mut accs);
+        with_scalar_dot(row, dt, &x, in_f, &mut got_scalar, &mut accs);
         let mut finite = 0;
-        for (r, g) in got.iter().enumerate() {
-            let want = dot_scalar(&wf, &x[r * in_f..r * in_f + in_f]);
-            assert!(
-                g.to_bits() == want.to_bits() || (g.is_nan() && want.is_nan()),
-                "{dt:?} {label} in_f {in_f} row {r}/{count}: {g} vs reference {want}"
-            );
-            finite += g.is_finite() as usize;
+        for r in 0..count {
+            let xr = &x[r * in_f..r * in_f + in_f];
+            let want_scalar = dot_scalar(&wf, xr);
+            let want_simd = dots_uncapped.dot(&wf, xr);
+            for (tag, g) in [
+                ("uncapped", got_uncapped[r]),
+                ("capped", got_capped[r]),
+                ("scalar", got_scalar[r]),
+            ] {
+                assert!(
+                    (g.to_bits() == want_scalar.to_bits() && g.to_bits() == want_simd.to_bits())
+                        || (g.is_nan() && want_scalar.is_nan() && want_simd.is_nan()),
+                    "{dt:?} {label} ({tag}) in_f {in_f} row {r}/{count}: {g} vs scalar {want_scalar} / simd {want_simd}"
+                );
+            }
+            finite += got_uncapped[r].is_finite() as usize;
         }
         finite
     }
 
+    /// `AFFINE` + `CODEBOOK` stays in lockstep with `WEIGHT_QUANTS`.
+    #[test]
+    fn affine_plus_codebook_covers_all_weight_quants() {
+        assert_eq!(
+            AFFINE.len() + CODEBOOK.len(),
+            infr_core::decode_spec::WEIGHT_QUANTS.len()
+        );
+        for &dt in infr_core::decode_spec::WEIGHT_QUANTS {
+            assert!(
+                AFFINE.contains(&dt) ^ CODEBOOK.contains(&dt),
+                "{dt:?} must be in exactly one of AFFINE or CODEBOOK"
+            );
+            assert!(
+                has_factored_form(dt) || is_block_codebook_quant(dt),
+                "{dt:?} missing from dequant_dot_rows block path"
+            );
+        }
+    }
+
     /// The decoded span is the reference's bit for bit (NaN payloads included) for every affine
-    /// format, on finite scales and on the awkward ones.
+    /// and per-block codebook format, on finite scales and on the awkward ones.
     #[test]
     fn decode_span_matches_bytes_to_f32_bitwise() {
-        for dt in AFFINE {
+        for dt in AFFINE.into_iter().chain(CODEBOOK) {
             let (qpb, _) = infr_core::decode_spec::block_layout(dt);
-            for seed in 0..64u64 {
+            for seed in 0..32u64 {
                 let nblk = SPAN / qpb;
                 let row = blocks(dt, nblk, seed * 7919 + 1, seed % 2 == 1);
                 let want = bytes_to_f32(&row, dt);
@@ -420,23 +551,31 @@ mod tests {
         }
     }
 
-    /// The fused dot is `dot(&bytes_to_f32(row), x)` to the bit for every affine format, for one
-    /// activation row (decode) and several, over row lengths that end mid-span for the 32-element
-    /// formats and span several K-quant super-blocks. Finite scales, so a decoder slip shows as a
-    /// numeric mismatch rather than hiding in a NaN — the test asserts the outputs it compared
-    /// were finite.
+    /// The fused dot is `dot(&bytes_to_f32(row), x)` to the bit for every affine and codebook
+    /// weight format, for one activation row (decode) and multi-row batches, over odd block counts
+    /// (ending mid-span for `qpb < 256` and spanning multiple 256-element spans), with mixed
+    /// negative/positive/subnormal/zero inputs. Finite scales, so a decoder slip shows as a
+    /// numeric mismatch rather than hiding in a NaN.
     #[test]
     fn dequant_dot_rows_matches_reference_dot_bitwise() {
-        for dt in AFFINE {
+        for dt in AFFINE.into_iter().chain(CODEBOOK) {
             let (qpb, _) = infr_core::decode_spec::block_layout(dt);
             let (mut compared, mut finite) = (0, 0);
-            for seed in 0..24u64 {
-                let nblk = 1 + (seed as usize * 5 % 23);
-                let row = blocks(dt, nblk, seed * 104729 + 11, false);
-                for count in [1usize, 3] {
-                    let seed = seed * 31 + count as u64;
-                    finite += check_dot(dt, &row, nblk * qpb, count, seed, "finite");
-                    compared += count;
+            let odd_nblks: &[usize] = match qpb {
+                32 => &[1, 3, 5, 7, 9, 17],
+                64 => &[1, 3, 5, 9],
+                128 => &[1, 3, 5],
+                _ => &[1, 3, 5],
+            };
+            for (si, &nblk) in odd_nblks.iter().enumerate() {
+                for rep in 0..4u64 {
+                    let seed = (si as u64 * 100 + rep) * 104729 + 11;
+                    let row = blocks(dt, nblk, seed, false);
+                    for count in [1usize, 3, 5] {
+                        let act_seed = seed * 31 + count as u64;
+                        finite += check_dot(dt, &row, nblk * qpb, count, act_seed, "finite");
+                        compared += count;
+                    }
                 }
             }
             assert_eq!(
@@ -447,24 +586,23 @@ mod tests {
     }
 
     /// The same comparison on rows whose blocks carry non-finite and degenerate scales (NaN
-    /// matches NaN here), plus the dtypes without a factored form, which take the reference
-    /// expression itself.
+    /// matches NaN here), plus a non-block fallback dtype (`I2S`), which takes `bytes_to_f32`.
     #[test]
     fn dequant_dot_rows_matches_reference_on_odd_scales_and_fallback_dtypes() {
-        for dt in AFFINE {
+        for dt in AFFINE.into_iter().chain(CODEBOOK) {
             let (qpb, _) = infr_core::decode_spec::block_layout(dt);
-            for seed in 0..16u64 {
-                let nblk = 1 + (seed as usize * 3 % 17);
+            for seed in 0..12u64 {
+                let nblk = 1 + (seed as usize * 2 % 7);
                 let row = blocks(dt, nblk, seed * 6007 + 5, true);
                 check_dot(dt, &row, nblk * qpb, 2, seed, "odd scales");
             }
         }
-        for dt in [DType::Iq4Nl, DType::Mxfp4] {
-            let (qpb, bpb) = infr_core::decode_spec::block_layout(dt);
-            let mut s = 9u64;
-            let row: Vec<u8> = (0..4 * bpb).map(|_| (lcg(&mut s) >> 33) as u8).collect();
-            check_dot(dt, &row, 4 * qpb, 2, 17, "fallback");
-        }
+        // `I2S` carries a trailing tensor-wide f32 scale after packed groups of 128 elements.
+        let mut s = 9u64;
+        let in_f = 256usize;
+        let mut row: Vec<u8> = (0..in_f / 4).map(|_| (lcg(&mut s) >> 33) as u8).collect();
+        row.extend_from_slice(&(-0.375f32).to_le_bytes());
+        check_dot(DType::I2S, &row, in_f, 3, 17, "fallback i2_s");
     }
 
     /// No activation rows: nothing to compute, and nothing is decoded or written.

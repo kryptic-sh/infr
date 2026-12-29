@@ -10,11 +10,9 @@ use infr_core::decode_spec::block_layout;
 ///
 /// Ref: llama.cpp dequantize_row_q2_0 (ggml-quants.c) and the Prism fork's
 /// dequantize_row_pq2_0 (ggml-quants.c).
-pub(super) fn dequant_q2_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
-    let bpb = 2 + qk / 4;
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qk];
-    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qk)) {
+pub(super) fn dequant_q2_0_codec_into<const QK: usize>(bytes: &[u8], out: &mut [f32]) {
+    let bpb = 2 + QK / 4;
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.as_chunks_mut::<QK>().0) {
         let d = rdf16(blk);
         let qs = &blk[2..];
         for (j, y) in o.iter_mut().enumerate() {
@@ -22,7 +20,6 @@ pub(super) fn dequant_q2_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
             *y = (q - 1) as f32 * d;
         }
     }
-    out
 }
 
 /// The `Q1_0` codec on `qk`-element blocks (`[half d][u8 qs[qk / 8]]`): `Q1_0` is `qk = 128`
@@ -30,11 +27,9 @@ pub(super) fn dequant_q2_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
 /// LSB first: `y = d` when `(qs[j / 8] >> (j % 8)) & 1` is set, else `-d`.
 ///
 /// Ref: llama.cpp dequantize_row_q1_0, the Prism fork's dequantize_row_pq1_0.
-pub(super) fn dequant_q1_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
-    let bpb = 2 + qk / 8;
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qk];
-    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qk)) {
+pub(super) fn dequant_q1_0_codec_into<const QK: usize>(bytes: &[u8], out: &mut [f32]) {
+    let bpb = 2 + QK / 8;
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.as_chunks_mut::<QK>().0) {
         let d = rdf16(blk);
         let qs = &blk[2..];
         for (j, y) in o.iter_mut().enumerate() {
@@ -45,7 +40,6 @@ pub(super) fn dequant_q1_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
             };
         }
     }
-    out
 }
 
 /// The `TQ1_0` codec on `qk`-element blocks (`[u8 qs[(qk - qk/16) / 5]][u8 qh[qk / 64]][half d]`):
@@ -58,14 +52,12 @@ pub(super) fn dequant_q1_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
 ///
 /// Ref: llama.cpp dequantize_row_tq1_0, the Prism fork's dequantize_row_ptq1_0
 /// (ggml-quants.c).
-pub(super) fn dequant_tq1_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
+pub(super) fn dequant_tq1_0_codec_into<const QK: usize>(bytes: &[u8], out: &mut [f32]) {
     const POW3: [u8; 5] = [1, 3, 9, 27, 81];
     let digit = |b: u8, n: usize| (((b.wrapping_mul(POW3[n]) as u16) * 3) >> 8) as i16;
-    let (n_qs, n_qh) = ((qk - 4 * qk / 64) / 5, qk / 64);
+    let (n_qs, n_qh) = ((QK - 4 * QK / 64) / 5, QK / 64);
     let bpb = n_qs + n_qh + 2;
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qk];
-    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qk)) {
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.as_chunks_mut::<QK>().0) {
         let (qs, qh) = (&blk[..n_qs], &blk[n_qs..n_qs + n_qh]);
         let d = rdf16(&blk[n_qs + n_qh..]);
         let mut y = 0usize;
@@ -87,7 +79,6 @@ pub(super) fn dequant_tq1_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
             }
         }
     }
-    out
 }
 
 /// Elements per interleaved i2_s code group. [`dequant_block`](super::dequant_block)'s I2S
@@ -104,15 +95,11 @@ pub const I2S_GROUP_ELEMS: usize = 128;
 ///     y = (q - 1) * d
 /// ```
 /// Ref: llama.cpp dequantize_row_tq2_0 (ggml-quants.c)
-pub(super) fn dequant_tq2_0(bytes: &[u8]) -> Vec<f32> {
+pub(super) fn dequant_tq2_0_into(bytes: &[u8], out: &mut [f32]) {
     let (qpb, bpb) = const { block_layout(DType::Tq2_0) };
-    let nblk = bytes.len() / bpb;
-    let mut out = vec![0.0f32; nblk * qpb];
-    for b in 0..nblk {
-        let blk = &bytes[b * bpb..(b + 1) * bpb];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
         let qs = &blk[0..64];
         let d = rdf16(&blk[64..66]);
-        let base = b * qpb;
         let mut outoff = 0usize;
         // Two 32-byte chunks (j=0, j=32)
         for chunk in 0..2usize {
@@ -120,13 +107,12 @@ pub(super) fn dequant_tq2_0(bytes: &[u8]) -> Vec<f32> {
             for l in 0..4usize {
                 for m in 0..32usize {
                     let q = ((qs[j + m] >> (l * 2)) & 3) as i32;
-                    out[base + outoff] = (q - 1) as f32 * d;
+                    o[outoff] = (q - 1) as f32 * d;
                     outoff += 1;
                 }
             }
         }
     }
-    out
 }
 
 /// I2S (BitNet i2_s): ternary {-1,0,+1}, 2 bits/elem + ONE per-tensor f32 scale

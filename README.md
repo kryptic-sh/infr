@@ -10,6 +10,13 @@ underneath (a source build compiles some dependencies' C/C++ code).
 [Benchmarks](#performance) · [Serving](#serving--configuration) ·
 [Building](#building) · [Docs](#documentation)
 
+![hrdr running on a local model served by infr launch](docs/images/launch-hrdr.png)
+
+`infr launch hrdr unsloth/Qwen3.5-4B-MTP-GGUF:Q4_K_M --no-think` — embedded
+server on an ephemeral port with zero tracing noise. More screenshots
+(`infr pull`, `infr run`, `infr launch`):
+[`docs/screenshots.md`](docs/screenshots.md).
+
 ## Quickstart
 
 ```bash

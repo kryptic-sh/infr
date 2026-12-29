@@ -43,6 +43,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 
 - [setup.md](setup.md): build and run infr on Linux, macOS and Windows,
   including prerequisites, picking a GPU (an iGPU too) and running the tests.
+- [screenshots.md](screenshots.md): terminal screenshots of `infr launch`,
+  `infr pull`, and interactive `infr run` sessions.
 - [config.md](config.md): the configuration reference, covering the layers
   (defaults, config file, `INFR_*` env, CLI flags) and what each section tunes.
 - [kernel-tuning.md](kernel-tuning.md): the Vulkan kernel tuning parameters (hub

@@ -79,6 +79,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal `Op::Mamba2` and `Op::Conv1dSilu` bias support** — implemented
+  `mamba2_f32` (32-lane simdgroup kernel with `d_state <= 128` register fast
+  path + streaming/host fallbacks) and `Conv1dSilu` optional bias in
+  `infr-metal`, lifting Metal load refusals for 5 more architectures
+  (`falcon-h1`, `granitehybrid`, `plamo2`, `nemotron_h`, `nemotron_h_moe`).
 - **Metal bidirectional attention masks and sinks** — extended
   `attention_canvas*` in `infr-metal` with `AttnBidirParams` supporting
   `AttnMask::BidirectionalSwa`, `BidirectionalAlibi`, `BidirectionalLeftWindow`,

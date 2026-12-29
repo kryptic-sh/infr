@@ -1312,7 +1312,7 @@ fn kv_floor_is_the_cold_init_and_the_estimate_adds_the_snapshot() {
         let snapshot = snapshot_bytes(cfg);
         assert_eq!(
             snapshot > 0,
-            matches!(*name, "qwen35" | "lfm3"),
+            matches!(*name, "qwen35" | "qwen4exp qsa" | "lfm3"),
             "{name}: a snapshot"
         );
         let estimate = super::kv_bytes_estimate_fmt(

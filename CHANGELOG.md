@@ -79,6 +79,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal unary activations, `GeluErf`/`SwigluOai`/`Situ`, and F32
+  `embed_gather`** — implemented `Op::{Silu, Gelu, GeluErf, ReluSquared,
+  Xielu}`, `safe_tanh`, polynomial `infr_erf`, gated/MoE `GeluErf`/`SwigluOai`/
+  `Situ`, and `embed_gather_f32` in `infr-metal`, lifting Metal load refusals
+  for 5 more architectures (`apertus`, `pockettts`, `jina-bert-v3`, `kokoro`,
+  `nomic-bert-moe`).
 - **Unified CPU, Vulkan, and Metal draft-model speculative decoding** —
   generalized speculative decoding into `SpecChat` (`SpecTarget` +
   `SpecDrafter` + `ModelDrafter` with adaptive `k` EMA) supporting both greedy

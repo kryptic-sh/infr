@@ -33,6 +33,7 @@ const HELPERS: &[(&str, Unary)] = &[
     ("sigmoid", math::sigmoid),
     ("silu", math::silu),
     ("gelu_tanh", math::gelu_tanh),
+    ("gelu_erf", math::gelu_erf),
     ("softplus", math::softplus),
 ];
 
@@ -113,12 +114,12 @@ fn grid(name: &str) -> Vec<f32> {
         .map(|i| f32::from_bits(((i << 32) / GRID_SPREAD) as u32 ^ (i as u32 % 7919)))
         .collect();
     let (lo, hi): (f32, f32) = match name {
-        "exp" => (-30.0, 2.0),               // softmax: e^(s - max)
-        "ln" => (1e-6, 4.0),                 // sampling, YaRN
-        "ln_1p" => (-0.99, 4.0),             // softplus tails
-        "tanh" | "gelu_tanh" => (-6.0, 6.0), // GELU, softcap
-        "sin" | "cos" => (0.0, 131_072.0),   // RoPE angles
-        _ => (-8.0, 8.0),                    // activations
+        "exp" => (-30.0, 2.0),                            // softmax: e^(s - max)
+        "ln" => (1e-6, 4.0),                              // sampling, YaRN
+        "ln_1p" => (-0.99, 4.0),                          // softplus tails
+        "tanh" | "gelu_tanh" | "gelu_erf" => (-6.0, 6.0), // GELU, softcap
+        "sin" | "cos" => (0.0, 131_072.0),                // RoPE angles
+        _ => (-8.0, 8.0),                                 // activations
     };
     let step = (hi - lo) / GRID_DENSE as f32;
     v.extend((0..GRID_DENSE).map(|i| lo + step * i as f32));
@@ -206,6 +207,7 @@ fn grid_hash_values() -> Vec<(&'static str, u64)> {
             "sigmoid" => "sigmoid_slice",
             "silu" => "silu_slice",
             "gelu_tanh" => "gelu_tanh_slice",
+            "gelu_erf" => "gelu_erf_slice",
             "exp_sub" => "exp_sub_slice",
             "exp_to" => "exp_slice_to",
             other => panic!("no label for slice {other}"),
@@ -227,6 +229,7 @@ const GRID_HASHES: &[(&str, u64)] = &[
     ("sigmoid", 0x9b5cee3d99d3bbce),
     ("silu", 0x5bfa7f5a91133597),
     ("gelu_tanh", 0xf61a3c240b1e5252),
+    ("gelu_erf", 0x3c631889505b563e),
     ("softplus", 0x88f0dd9f14dbba0f),
     ("powf", 0xd0d63c90972412a0),
     ("exp_slice", 0x8fc37c799a944ea0),
@@ -234,6 +237,7 @@ const GRID_HASHES: &[(&str, u64)] = &[
     ("sigmoid_slice", 0x9b5cee3d99d3bbce),
     ("silu_slice", 0x5bfa7f5a91133597),
     ("gelu_tanh_slice", 0xf61a3c240b1e5252),
+    ("gelu_erf_slice", 0x3c631889505b563e),
     ("exp_sub_slice", 0x977733369fe5f6b7),
     ("exp_slice_to", 0x8fc37c799a944ea0),
 ];
@@ -701,6 +705,7 @@ fn every_nan_result_is_the_one_nan() {
         ("powf(-2, 0.5)", math::powf(-2.0, 0.5)),
         ("silu(-inf)", math::silu(-inf)),
         ("gelu_tanh(-inf)", math::gelu_tanh(-inf)),
+        ("gelu_erf(-inf)", math::gelu_erf(-inf)),
     ] {
         assert_eq!(v.to_bits(), want, "{what}");
     }
@@ -726,7 +731,7 @@ fn every_nan_result_is_the_one_nan() {
 #[test]
 fn helper_special_values() {
     let inf = f32::INFINITY;
-    let cases: [(&str, f32, f32); 12] = [
+    let cases: [(&str, f32, f32); 15] = [
         ("silu(+inf)", math::silu(inf), inf),
         ("silu(-0)", math::silu(-0.0), -0.0),
         ("sigmoid(+inf)", math::sigmoid(inf), 1.0),
@@ -734,6 +739,9 @@ fn helper_special_values() {
         ("gelu_tanh(+inf)", math::gelu_tanh(inf), inf),
         ("gelu_tanh(-0)", math::gelu_tanh(-0.0), -0.0),
         ("gelu_tanh(-1e20)", math::gelu_tanh(-1e20), -0.0),
+        ("gelu_erf(+inf)", math::gelu_erf(inf), inf),
+        ("gelu_erf(-0)", math::gelu_erf(-0.0), -0.0),
+        ("gelu_erf(-1e20)", math::gelu_erf(-1e20), -0.0),
         ("softplus(+inf)", math::softplus(inf), inf),
         ("softplus(-inf)", math::softplus(-inf), 0.0),
         ("tanh(-0)", math::tanh(-0.0), -0.0),
@@ -774,6 +782,7 @@ const SLICES: &[(&str, Slice)] = &[
     ("sigmoid", math::sigmoid_slice),
     ("silu", math::silu_slice),
     ("gelu_tanh", math::gelu_tanh_slice),
+    ("gelu_erf", math::gelu_erf_slice),
     ("exp_sub", exp_sub_3),
     ("exp_to", exp_to_copy),
 ];
@@ -800,6 +809,7 @@ fn tier_slices(f: &'static math::SliceFns) -> Vec<(&'static str, DynSlice)> {
         ("sigmoid", Box::new(f.sigmoid)),
         ("silu", Box::new(f.silu)),
         ("gelu_tanh", Box::new(f.gelu_tanh)),
+        ("gelu_erf", Box::new(f.gelu_erf)),
         ("exp_sub", Box::new(|xs: &mut [f32]| (f.exp_sub)(xs, 3.0))),
         (
             "exp_to",
@@ -862,6 +872,7 @@ const SLICE_SCALAR: &[(&str, Unary)] = &[
     ("sigmoid", math::sigmoid),
     ("silu", math::silu),
     ("gelu_tanh", math::gelu_tanh),
+    ("gelu_erf", math::gelu_erf),
     ("exp_sub", |x| math::exp(x - 3.0)),
     ("exp_to", math::exp),
 ];

@@ -77,7 +77,9 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::MINICPM5_MOE
         | crate::arch::NOMIC_BERT
         | crate::arch::NOMIC_BERT_MOE
-        | crate::arch::LLAMA_EMBED => false,
+        | crate::arch::LLAMA_EMBED
+        | crate::arch::MODERN_BERT
+        | crate::arch::JINA_BERT_V3 => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
@@ -100,7 +102,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::DOTS1
         | crate::arch::AFMOE
         | crate::arch::MELLUM
-        | crate::arch::APERTUS => true,
+        | crate::arch::APERTUS
+        | crate::arch::JINA_BERT_V2 => true,
         // qwen35's full-attention layers are qk-normed like qwen3/gemma (see `docs/models/qwen35.md`).
         // Kept as its own match arm (rather than folded into `arch::TRANSFORMER` above) because
         // `qwen35` gates a handful of qwen35-only fields; the error message renders both lists so
@@ -193,6 +196,9 @@ pub(super) struct ArchCtx<'a> {
     pub(super) gemma_embedding: bool,
     pub(super) gemma_embedding2: bool,
     pub(super) llama_embed: bool,
+    pub(super) modern_bert: bool,
+    pub(super) jina_bert_v2: bool,
+    pub(super) jina_bert_v3: bool,
     pub(super) mistral3: bool,
 }
 
@@ -316,6 +322,9 @@ impl<'a> ArchCtx<'a> {
         let apertus = arch == crate::arch::APERTUS;
         let nomic_bert_moe = arch == crate::arch::NOMIC_BERT_MOE;
         let nomic_bert = nomic_bert_moe || arch == crate::arch::NOMIC_BERT;
+        let modern_bert = arch == crate::arch::MODERN_BERT;
+        let jina_bert_v2 = arch == crate::arch::JINA_BERT_V2;
+        let jina_bert_v3 = arch == crate::arch::JINA_BERT_V3;
         Ok(Self {
             g,
             arch,
@@ -375,6 +384,9 @@ impl<'a> ArchCtx<'a> {
             gemma_embedding,
             gemma_embedding2,
             llama_embed,
+            modern_bert,
+            jina_bert_v2,
+            jina_bert_v3,
             mistral3,
         })
     }

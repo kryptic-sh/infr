@@ -292,7 +292,7 @@ pub(super) fn collect_q8_producer(
                 Activation::Situ { .. } => {
                     swiglu_clamp.is_none() && *up_off == 0 && *up_stride == 0
                 }
-                Activation::ReluSquared => false,
+                Activation::ReluSquared | Activation::GeluErf => false,
             };
             if act_ok
                 && rows_n > 0

@@ -37,10 +37,10 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "dense_3.weight" if c.gemma_embedding && c.dense_3_feat_in > 0 => {
             return Some(vec![c.dense_3_feat_in, ne]);
         }
-        "output_norm.weight" if !c.lfm2 && !c.nomic_bert => return Some(vec![ne]),
-        "token_embd_norm.weight" if c.lfm2 => return Some(vec![ne]),
-        "token_embd_norm.weight" | "token_embd_norm.bias" if c.nomic_bert => return Some(vec![ne]),
-        "token_types.weight" if c.nomic_bert => return Some(vec![ne, c.n_token_types]),
+        "output_norm.weight" if !c.lfm2 && !c.is_bert_encoder() => return Some(vec![ne]),
+        "token_embd_norm.weight" if c.lfm2 || c.is_non_causal_encoder() => return Some(vec![ne]),
+        "token_embd_norm.bias" if c.is_bert_encoder() => return Some(vec![ne]),
+        "token_types.weight" if c.is_bert_encoder() => return Some(vec![ne, c.n_token_types]),
         "output_res_score.weight" if c.attn_res_block_size > 0 => return Some(vec![ne]),
         "rope_freqs.weight" if c.mistral_large4 => return Some(vec![c.qk_rope_dim / 2]),
         // V4 / Hy4 hyper-connection head, collapsing the `hc_mult` residual streams before
@@ -127,7 +127,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     let moe_layer = !dual_moe && c.moe.is_some() && c.is_moe_layer(l);
     let dense_ffn = !moe_layer && (!c.nemotron_h || nemotron_ffn);
     let shape = match role {
-        "attn_norm.weight" if !c.qwen4exp && !c.nomic_bert => vec![ne],
+        "attn_norm.weight" if !c.qwen4exp && !c.is_bert_encoder() => vec![ne],
         "post_attention_norm.weight" | "post_ffw_norm.weight"
             if !c.qwen4exp && !c.nemotron_h && !c.plamo2 =>
         {
@@ -138,12 +138,17 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         | "attn_output_norm.bias"
         | "layer_output_norm.weight"
         | "layer_output_norm.bias"
-            if c.nomic_bert =>
+            if c.is_bert_encoder() =>
         {
             vec![ne]
         }
+        "attn_norm_2.weight" | "attn_norm_2.bias" if c.jina_bert_v2 => vec![ne],
         "ffn_norm.weight"
-            if !c.qwen4exp && !c.nemotron_h && !c.falcon_h1 && !c.cohere2 && !c.nomic_bert =>
+            if !c.qwen4exp
+                && !c.nemotron_h
+                && !c.falcon_h1
+                && !c.cohere2
+                && !c.is_bert_encoder() =>
         {
             vec![ne]
         }
@@ -207,6 +212,8 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                 vec![if c.full_proj_qk_norm { kvrow } else { hd }]
             }
         }
+        "attn_q_norm.bias" if attn && c.jina_bert_v2 => vec![qrow],
+        "attn_k_norm.bias" if attn && c.jina_bert_v2 => vec![kvrow],
         "attn_output.weight" if attn => vec![qrow, ne],
         "attn_output.bias"
             if attn
@@ -214,7 +221,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                     || c.nemotron_h
                     || c.granite_hybrid
                     || c.apertus
-                    || c.nomic_bert
+                    || c.is_bert_encoder()
                     || c.llama_embed) =>
         {
             vec![ne]
@@ -320,11 +327,24 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         }
         "ssm_out.weight" if mamba2 => vec![c.ssm_d_inner, ne],
         "ffn_gate.weight"
-            if dense_ffn && !c.nemotron_h && !c.plamo2 && !c.apertus && !c.nomic_bert_moe =>
+            if dense_ffn
+                && !c.nemotron_h
+                && !c.plamo2
+                && !c.apertus
+                && !c.nomic_bert_moe
+                && !c.modern_bert
+                && !c.jina_bert_v3 =>
         {
             vec![ne, nff]
         }
-        "ffn_up.weight" if dense_ffn => vec![ne, if c.plamo2 { 2 * nff } else { nff }],
+        "ffn_up.weight" if dense_ffn => vec![
+            ne,
+            if c.plamo2 || c.modern_bert {
+                2 * nff
+            } else {
+                nff
+            },
+        ],
         "ffn_down.weight" if dense_ffn => vec![nff, ne],
         "ffn_gate.bias" if dense_ffn && (c.falcon_h1 || c.granite_hybrid || c.llama_embed) => {
             vec![nff]
@@ -334,7 +354,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                 && (c.nemotron_h
                     || c.falcon_h1
                     || c.granite_hybrid
-                    || c.nomic_bert
+                    || c.is_bert_encoder()
                     || c.llama_embed) =>
         {
             vec![nff]
@@ -344,7 +364,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                 && (c.nemotron_h
                     || c.falcon_h1
                     || c.granite_hybrid
-                    || c.nomic_bert
+                    || c.is_bert_encoder()
                     || c.llama_embed) =>
         {
             vec![ne]
@@ -721,6 +741,20 @@ pub fn check_weight_shape(c: &Config, name: &str, shape: &[usize]) -> AResult<()
     {
         let t = trim(shape);
         if t == [c.ssm_dt_rank] || t == [1, c.ssm_dt_rank] {
+            return Ok(());
+        }
+    }
+    if c.jina_bert_v2
+        && let Some(l) = name
+            .strip_prefix("blk.")
+            .and_then(|r| r.split_once('.'))
+            .and_then(|(l, _)| l.parse::<usize>().ok())
+    {
+        let nff_l = c.layer_n_ff(l);
+        if name.ends_with(".ffn_up.weight") && trim(shape) == [c.n_embd, 2 * nff_l] {
+            return Ok(());
+        }
+        if name.ends_with(".ffn_up.bias") && trim(shape) == [2 * nff_l] {
             return Ok(());
         }
     }

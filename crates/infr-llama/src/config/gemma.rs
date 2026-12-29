@@ -253,6 +253,7 @@ impl ArchCtx<'_> {
             afmoe,
             dots3note,
             gemma3n,
+            modern_bert,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -280,6 +281,7 @@ impl ArchCtx<'_> {
             || cohere2
             || afmoe
             || dots3note
+            || modern_bert
         {
             0
         } else if let Some(arr) = g

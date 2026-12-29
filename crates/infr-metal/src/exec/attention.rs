@@ -142,8 +142,13 @@ impl MetalBackend {
         let window: u32 = match mask {
             infr_core::graph::AttnMask::Causal => 0,
             infr_core::graph::AttnMask::SlidingWindow(w) => w as u32,
-            infr_core::graph::AttnMask::Canvas { .. }
-            | infr_core::graph::AttnMask::BidirectionalSwa(_) => 0,
+            infr_core::graph::AttnMask::Canvas { .. } => 0,
+            infr_core::graph::AttnMask::BidirectionalSwa(_)
+            | infr_core::graph::AttnMask::BidirectionalAlibi { .. } => {
+                return Err(Error::Unsupported(format!(
+                    "metal attention: mask {mask:?} is not yet implemented"
+                )));
+            }
         };
         // Canvas is a denoise-prefill mask, never autoregressive decode, so it should
         // never reach the record-once replay tape (rows==1, dyn-pos) — no dyn-pos canvas

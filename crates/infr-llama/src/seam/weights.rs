@@ -24,6 +24,7 @@ pub(super) enum FfnW {
     DenseFused {
         wgu: TensorId,
         wdown: TensorId,
+        gu_b: Option<TensorId>,
         down_b: Option<TensorId>,
     },
     /// Ungated ReLU² FFN (`nemotron_h`): `ffn_up` (+ optional bias) -> `Op::ReluSquared` ->
@@ -174,7 +175,9 @@ pub(super) struct AttnW {
     pub(super) kb: Option<TensorId>,
     pub(super) vb: Option<TensorId>,
     pub(super) q_norm: Option<TensorId>,
+    pub(super) q_norm_b: Option<TensorId>,
     pub(super) k_norm: Option<TensorId>,
+    pub(super) k_norm_b: Option<TensorId>,
     pub(super) wo: TensorId,
     /// LFM3's / step35's `attn_gate.weight` `[n_embd, n_head]`: one sigmoid gate logit per head,
     /// projected from the attention input and applied to that head's output before `wo`
@@ -545,6 +548,8 @@ pub(super) struct LayerW {
     pub(super) attn_sub_norm: Option<TensorId>,
     pub(super) post_attn: Option<TensorId>,
     pub(super) post_attn_b: Option<TensorId>,
+    pub(super) post_attn_2: Option<TensorId>,
+    pub(super) post_attn_2_b: Option<TensorId>,
     pub(super) ffn_norm: Option<TensorId>,
     pub(super) ffn: FfnW,
     /// bitnet SubLN: RMSNorm on the FFN intermediate (`[n_ff]`) BEFORE `ffn_down`. `Some` only for

@@ -10,12 +10,13 @@ use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 
 /// Parse `{arch}.attention.sliding_window_pattern` (array of bool/int or scalar period
-/// defaulting to `4`) matching `llama_model_base::load_swa_pattern`.
-pub(super) fn parse_swa_pattern(
+/// defaulting to `default_pattern`) matching `llama_model_base::load_swa_pattern`.
+pub(super) fn parse_swa_pattern_with_default(
     g: &Gguf,
     arch: &str,
     n_layer_all: usize,
     n_layer: usize,
+    default_pattern: usize,
     dense_first: bool,
 ) -> Result<Vec<bool>> {
     let key = format!("{arch}.attention.sliding_window_pattern");
@@ -61,9 +62,21 @@ pub(super) fn parse_swa_pattern(
                 .collect())
         }
         None => Ok((0..n_layer)
-            .map(|il| swa_pattern_at(il, 4, dense_first))
+            .map(|il| swa_pattern_at(il, default_pattern, dense_first))
             .collect()),
     }
+}
+
+/// Parse `{arch}.attention.sliding_window_pattern` (array of bool/int or scalar period
+/// defaulting to `4`) matching `llama_model_base::load_swa_pattern`.
+pub(super) fn parse_swa_pattern(
+    g: &Gguf,
+    arch: &str,
+    n_layer_all: usize,
+    n_layer: usize,
+    dense_first: bool,
+) -> Result<Vec<bool>> {
+    parse_swa_pattern_with_default(g, arch, n_layer_all, n_layer, 4, dense_first)
 }
 
 /// Parse `{arch}.attention.sliding_window_pattern` (array of bool/int or scalar period defaulting

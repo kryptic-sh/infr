@@ -171,14 +171,14 @@ pub(super) fn declare_scratch(
     // allocated by the backend even if never read). The fused shared expert writes its
     // [batch, 2*shexp_ff] gate|up into `gbuf`, so `gbuf` must be at least that wide even when the
     // dense FFN is split (qwen35moe's `n_ff` equals `shexp_ff`).
-    let gu_w = if fuse_gu || c.plamo2 {
+    let gu_w = if fuse_gu || c.plamo2 || c.modern_bert || c.jina_bert_v2 {
         2 * ffn_w
     } else if shexp_wgu {
         ffn_w.max(2 * c.shexp_ff)
     } else {
         ffn_w
     };
-    let (gbuf, ubuf, gubuf) = if fuse_gu || c.plamo2 {
+    let (gbuf, ubuf, gubuf) = if fuse_gu || c.plamo2 || c.modern_bert {
         let gu = g.internal(f32_2d(batch, gu_w.max(1)));
         (gu, gu, gu)
     } else {

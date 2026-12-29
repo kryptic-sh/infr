@@ -379,6 +379,7 @@ pub fn act_slice(act: Activation, xs: &mut [f32]) {
     match act {
         Activation::Silu => math::silu_slice(xs),
         Activation::Gelu => math::gelu_tanh_slice(xs),
+        Activation::GeluErf => math::gelu_erf_slice(xs),
         Activation::Sigmoid => math::sigmoid_slice(xs),
         Activation::ReluSquared => {
             for x in xs {

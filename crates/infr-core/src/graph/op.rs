@@ -18,11 +18,16 @@ pub enum AttnMask {
     /// `lo` from the prompt length `P` and the layer's SWA window; this variant only carries the
     /// already-resolved value.
     Canvas { lo: usize },
-    /// Bidirectional symmetric sliding-window attention (e.g. `gemma-embedding` and
-    /// `gemma-embedding2` SWA layers, matching llama.cpp's `LLAMA_SWA_TYPE_SYMMETRIC` with
-    /// `causal_attn = false`): query row at absolute position `abs` attends keys in
-    /// `[abs.saturating_sub(w / 2), (abs + w / 2 + 1).min(kv_len))`.
+    /// Bidirectional symmetric sliding-window attention (e.g. `gemma-embedding`,
+    /// `gemma-embedding2`, and `modern-bert` SWA layers, matching llama.cpp's
+    /// `LLAMA_SWA_TYPE_SYMMETRIC` with `causal_attn = false`): query row at absolute position
+    /// `abs` attends keys in `[abs.saturating_sub(w / 2), (abs + w / 2 + 1).min(kv_len))`.
     BidirectionalSwa(usize),
+    /// Non-causal bidirectional attention with ALiBi head-slope bias (`jina-bert-v2`):
+    /// query row at `p1 = pos + ti` attends to all keys `p0` in `[0, kv_len)` with additive
+    /// score bias `-slope(h) * |p1 - p0|`, where `max_bias = f32::from_bits(max_bias_bits)`
+    /// (`u32` preserves `Eq` on `AttnMask`).
+    BidirectionalAlibi { max_bias_bits: u32 },
 }
 
 /// The slope of [`Activation::SwigluOai`]'s sigmoid.
@@ -37,6 +42,8 @@ pub enum Activation {
     Silu,
     /// GeGLU: `gelu_tanh(gate) * up` (Gemma).
     Gelu,
+    /// Exact-erf GeGLU (`modern-bert`): `gelu_erf(gate) * up`.
+    GeluErf,
     /// `sigmoid(gate) * up` (qwen35 output gate / silu-gated-RMSNorm uses Silu instead).
     Sigmoid,
     /// Gated squared ReLU: `max(gate, 0)² * up` (Microsoft's BitNet, `bitnet-b1.58`).
@@ -887,6 +894,10 @@ pub enum Op {
     /// [`crate::math::gelu_tanh_slice`]): `dst[i] = 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))`
     /// over `n` f32 elements. In place when `dst == x`.
     Gelu { x: TensorId, dst: TensorId, n: u32 },
+    /// Elementwise exact-erf GELU activation (`ggml_gelu_erf`, matching
+    /// [`crate::math::gelu_erf_slice`]): `dst[i] = 0.5 * x * (1 + erf(x / sqrt(2)))` over `n`
+    /// f32 elements. In place when `dst == x`.
+    GeluErf { x: TensorId, dst: TensorId, n: u32 },
     /// Elementwise squared ReLU: `dst[i] = max(x[i], 0)²`, length `n` (Nemotron-H dense FFN and
     /// ungated shared expert).
     ReluSquared { x: TensorId, dst: TensorId, n: u32 },
@@ -2000,6 +2011,7 @@ impl Op {
             Self::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
             Self::Silu { .. } => "Silu",
             Self::Gelu { .. } => "Gelu",
+            Self::GeluErf { .. } => "GeluErf",
             Self::ReluSquared { .. } => "ReluSquared",
             Self::Xielu { .. } => "Xielu",
             Self::GaussianTopk { .. } => "GaussianTopk",
@@ -2345,6 +2357,7 @@ impl Op {
             }
             Self::Silu { x, dst, .. }
             | Self::Gelu { x, dst, .. }
+            | Self::GeluErf { x, dst, .. }
             | Self::ReluSquared { x, dst, .. }
             | Self::Xielu { x, dst, .. }
             | Self::GaussianTopk { x, dst, .. } => {
@@ -3046,6 +3059,7 @@ impl Op {
             }
             Self::Silu { x, dst, .. }
             | Self::Gelu { x, dst, .. }
+            | Self::GeluErf { x, dst, .. }
             | Self::ReluSquared { x, dst, .. }
             | Self::Xielu { x, dst, .. }
             | Self::GaussianTopk { x, dst, .. } => {

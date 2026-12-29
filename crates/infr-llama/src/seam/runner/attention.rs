@@ -270,14 +270,30 @@ fn emit_projections(
     if c.full_proj_qk_norm
         && let Some(qn) = aw.q_norm
     {
-        g.push(Op::RmsNorm {
-            x: q,
-            weight: qn,
-            dst: q,
-            rows: batch as u32,
-            dim: qrow as u32,
-            eps: cx.eps,
-        });
+        if c.jina_bert_v2 {
+            let qnb = aw
+                .q_norm_b
+                .or(cx.ln_zero)
+                .expect("jina-bert-v2 declares q_norm bias or ln_zero");
+            g.push(Op::LayerNorm {
+                x: q,
+                weight: qn,
+                bias: qnb,
+                dst: q,
+                rows: batch as u32,
+                dim: qrow as u32,
+                eps: c.norm_eps,
+            });
+        } else {
+            g.push(Op::RmsNorm {
+                x: q,
+                weight: qn,
+                dst: q,
+                rows: batch as u32,
+                dim: qrow as u32,
+                eps: cx.eps,
+            });
+        }
     }
 }
 
@@ -361,14 +377,30 @@ fn emit_kv_write(
     if cx.c.full_proj_qk_norm
         && let Some(kn) = aw.k_norm
     {
-        g.push(Op::RmsNorm {
-            x: k,
-            weight: kn,
-            dst: k,
-            rows: batch as u32,
-            dim: kvrow as u32,
-            eps,
-        });
+        if cx.c.jina_bert_v2 {
+            let knb = aw
+                .k_norm_b
+                .or(cx.ln_zero)
+                .expect("jina-bert-v2 declares k_norm bias or ln_zero");
+            g.push(Op::LayerNorm {
+                x: k,
+                weight: kn,
+                bias: knb,
+                dst: k,
+                rows: batch as u32,
+                dim: kvrow as u32,
+                eps: cx.c.norm_eps,
+            });
+        } else {
+            g.push(Op::RmsNorm {
+                x: k,
+                weight: kn,
+                dst: k,
+                rows: batch as u32,
+                dim: kvrow as u32,
+                eps,
+            });
+        }
     }
     let v_bias_folded = cx.attn_bias_ok && v_ones.is_none();
     if let Some(vb) = aw.vb
@@ -457,7 +489,7 @@ fn emit_kv_write(
             });
             k16
         }
-        Some(kn) if nope => {
+        Some(kn) if nope && !cx.c.full_proj_qk_norm => {
             g.push(Op::QkNorm {
                 x: k,
                 weight: Some(kn),
@@ -517,7 +549,7 @@ fn emit_kv_write(
                 } else {
                     None
                 },
-                neox: cx.c.nomic_bert,
+                neox: cx.c.nomic_bert || cx.c.modern_bert || cx.c.jina_bert_v3,
                 backward: false,
             });
             if let Some(norm_w) = l2norm.or_else(|| aw.k_norm.filter(|_| cx.c.post_rope_qk_norm)) {
@@ -653,7 +685,7 @@ fn emit_query_rope(
             });
             q16
         }
-        Some(qn) if nope => {
+        Some(qn) if nope && !c.full_proj_qk_norm => {
             g.push(Op::QkNorm {
                 x: q,
                 weight: Some(qn),
@@ -726,7 +758,7 @@ fn emit_query_rope(
                 } else {
                     None
                 },
-                neox: cx.c.nomic_bert,
+                neox: cx.c.nomic_bert || cx.c.modern_bert || cx.c.jina_bert_v3,
                 backward: false,
             });
             if let Some(norm_w) = l2norm.or_else(|| aw.q_norm.filter(|_| c.post_rope_qk_norm)) {

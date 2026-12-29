@@ -431,7 +431,13 @@ pub fn generate_dense_backend_bound(
     let c = cfg;
     refuse_unimplemented_arch_on(c, be.name())?;
     if c.is_embedding_only() && embed.is_none() {
-        let arch = if c.nomic_bert_moe {
+        let arch = if c.modern_bert {
+            crate::arch::MODERN_BERT
+        } else if c.jina_bert_v2 {
+            crate::arch::JINA_BERT_V2
+        } else if c.jina_bert_v3 {
+            crate::arch::JINA_BERT_V3
+        } else if c.nomic_bert_moe {
             crate::arch::NOMIC_BERT_MOE
         } else if c.nomic_bert {
             crate::arch::NOMIC_BERT
@@ -528,6 +534,12 @@ pub fn generate_dense_backend_bound(
     let has_wk = &stable.has_wk;
     let has_q_norm = &stable.has_q_norm;
     let has_k_norm = &stable.has_k_norm;
+    let has_q_norm_b = &stable.has_q_norm_b;
+    let has_k_norm_b = &stable.has_k_norm_b;
+    let has_layer0_attn_norm = stable.has_layer0_attn_norm;
+    let has_attn_norm_2 = &stable.has_attn_norm_2;
+    let has_ffn_gate = &stable.has_ffn_gate;
+    let has_fused_ffn_up = &stable.has_fused_ffn_up;
     let has_sinks = &stable.has_sinks;
     let has_disk_wqkv = &stable.has_disk_wqkv;
     let has_attn_gate = &stable.has_attn_gate;
@@ -781,6 +793,12 @@ pub fn generate_dense_backend_bound(
         has_wk,
         has_q_norm,
         has_k_norm,
+        has_q_norm_b,
+        has_k_norm_b,
+        has_layer0_attn_norm,
+        has_attn_norm_2,
+        has_ffn_gate,
+        has_fused_ffn_up,
         has_sinks,
         has_disk_wqkv,
         has_attn_gate,
@@ -967,6 +985,7 @@ struct MixerCtx<'a> {
     hy_v4_flash_kpool: Option<mla::HyV4FlashKpool>,
     kpool_tier: Option<&'a kpool::KpoolTier>,
     head_gate: Option<TensorId>,
+    ln_zero: Option<TensorId>,
     pub(super) attn_strided_ok: bool,
     pub(super) attn_bias_ok: bool,
 }

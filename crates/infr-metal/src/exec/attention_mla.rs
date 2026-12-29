@@ -92,10 +92,11 @@ impl MetalBackend {
             infr_core::graph::AttnMask::Causal => (0u32, 0u32, 0u32),
             infr_core::graph::AttnMask::SlidingWindow(w) => (1u32, w as u32, 0u32),
             infr_core::graph::AttnMask::Canvas { lo } => (2u32, 0u32, lo as u32),
-            infr_core::graph::AttnMask::BidirectionalSwa(_) => {
-                return Err(Error::Unsupported(
-                    "metal Op::Mla: AttnMask::BidirectionalSwa is not supported on Metal".into(),
-                ));
+            infr_core::graph::AttnMask::BidirectionalSwa(_)
+            | infr_core::graph::AttnMask::BidirectionalAlibi { .. } => {
+                return Err(Error::Unsupported(format!(
+                    "metal Op::Mla: mask {mask:?} is not supported"
+                )));
             }
         };
         let bq = self.ensure_device(r, q)?;

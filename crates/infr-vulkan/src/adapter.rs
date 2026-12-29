@@ -1026,7 +1026,7 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::GaussianTopk { .. } => lower::arithmetic::gaussian_topk(cx, op),
         Op::MatchMagnitude { .. } => lower::hyper::match_magnitude(cx, op),
         Op::AltupPredict { .. } => lower::hyper::altup_predict(cx, op),
-        Op::Gelu { .. } => Err(Error::Unsupported(format!(
+        Op::Gelu { .. } | Op::GeluErf { .. } => Err(Error::Unsupported(format!(
             "vulkan backend: Op::{} is not yet implemented",
             op.kind()
         ))),

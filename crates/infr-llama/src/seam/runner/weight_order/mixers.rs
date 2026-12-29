@@ -85,9 +85,15 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
     if c.qk_norm && !is_delta && !is_kda && !is_sc && !is_mla && !is_mamba2 && !is_nemotron_ffn {
         if up.cx.has_q_norm[l] {
             up.wload_layer(l, "attn_q_norm.weight")?;
+            if up.cx.has_q_norm_b[l] {
+                up.wload_layer(l, "attn_q_norm.bias")?;
+            }
         }
         if up.cx.has_k_norm[l] {
             up.wload_layer(l, "attn_k_norm.weight")?;
+            if up.cx.has_k_norm_b[l] {
+                up.wload_layer(l, "attn_k_norm.bias")?;
+            }
         }
     }
     // V4's output projection is the low-rank `attn_output_a`/`_b` pair `upload_dsv4` loads; it has
@@ -144,12 +150,14 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
     } else {
         (None, None, None)
     };
-    let (q_norm, k_norm) = if c.qk_norm {
+    let (q_norm, q_norm_b, k_norm, k_norm_b) = if c.qk_norm {
         let q_norm = cx.has_q_norm[l].then(|| d.wpush());
+        let q_norm_b = cx.has_q_norm_b[l].then(|| d.wpush());
         let k_norm = cx.has_k_norm[l].then(|| d.wpush());
-        (q_norm, k_norm)
+        let k_norm_b = cx.has_k_norm_b[l].then(|| d.wpush());
+        (q_norm, q_norm_b, k_norm, k_norm_b)
     } else {
-        (None, None)
+        (None, None, None, None)
     };
     let wo = d.wpush();
     let qsa = (c.is_qwen4exp_attn_layer(l) || c.is_msa_layer(l)).then(|| QsaIndexerW {
@@ -177,7 +185,9 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
         kb,
         vb,
         q_norm,
+        q_norm_b,
         k_norm,
+        k_norm_b,
         wo,
         head_gate,
         wqkv_gate,

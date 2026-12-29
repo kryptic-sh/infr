@@ -15,6 +15,7 @@ fn act_fn(act: infr_core::graph::Activation, g: f32) -> f32 {
             let r = g.max(0.0);
             r * r
         }
+        Activation::GeluErf => unreachable!("`compile` refuses Activation::GeluErf"),
         Activation::SwigluOai => unreachable!("`compile` refuses Activation::SwigluOai"),
         Activation::Situ { .. } => unreachable!("`compile` refuses Activation::Situ"),
     }

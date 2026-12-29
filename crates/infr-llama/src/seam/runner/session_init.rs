@@ -304,6 +304,12 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     let has_wk = &stable.has_wk;
     let has_q_norm = &stable.has_q_norm;
     let has_k_norm = &stable.has_k_norm;
+    let has_q_norm_b = &stable.has_q_norm_b;
+    let has_k_norm_b = &stable.has_k_norm_b;
+    let has_layer0_attn_norm = stable.has_layer0_attn_norm;
+    let has_attn_norm_2 = &stable.has_attn_norm_2;
+    let has_ffn_gate = &stable.has_ffn_gate;
+    let has_fused_ffn_up = &stable.has_fused_ffn_up;
     let has_sinks = &stable.has_sinks;
     let has_disk_wqkv = &stable.has_disk_wqkv;
     let has_attn_gate = &stable.has_attn_gate;
@@ -345,6 +351,12 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
             has_wk,
             has_q_norm,
             has_k_norm,
+            has_q_norm_b,
+            has_k_norm_b,
+            has_layer0_attn_norm,
+            has_attn_norm_2,
+            has_ffn_gate,
+            has_fused_ffn_up,
             has_sinks,
             has_disk_wqkv,
             has_attn_gate,
@@ -683,12 +695,14 @@ pub(super) fn session_stable(
     let has_wk: Vec<bool> = (0..c.n_layer)
         .map(|l| loads_kv_tensor(l, "attn_k.weight"))
         .collect();
+    let tensor_present = |l: usize, role: &str| {
+        let name = format!("blk.{l}.{role}");
+        g.tensors().iter().any(|t| t.name == name)
+    };
     let has_q_norm: Vec<bool> = (0..c.n_layer)
         .map(|l| {
-            if c.step35 {
-                g.tensors()
-                    .iter()
-                    .any(|t| t.name == format!("blk.{l}.attn_q_norm.weight"))
+            if c.step35 || c.jina_bert_v2 {
+                tensor_present(l, "attn_q_norm.weight")
             } else {
                 c.qk_norm
             }
@@ -696,13 +710,34 @@ pub(super) fn session_stable(
         .collect();
     let has_k_norm: Vec<bool> = (0..c.n_layer)
         .map(|l| {
-            if c.step35 {
-                g.tensors()
-                    .iter()
-                    .any(|t| t.name == format!("blk.{l}.attn_k_norm.weight"))
+            if c.step35 || c.jina_bert_v2 {
+                tensor_present(l, "attn_k_norm.weight")
             } else {
                 loads_kv_tensor(l, "attn_k_norm.weight")
             }
+        })
+        .collect();
+    let has_q_norm_b: Vec<bool> = (0..c.n_layer)
+        .map(|l| c.jina_bert_v2 && has_q_norm[l] && tensor_present(l, "attn_q_norm.bias"))
+        .collect();
+    let has_k_norm_b: Vec<bool> = (0..c.n_layer)
+        .map(|l| c.jina_bert_v2 && has_k_norm[l] && tensor_present(l, "attn_k_norm.bias"))
+        .collect();
+    let has_layer0_attn_norm = !c.modern_bert || tensor_present(0, "attn_norm.weight");
+    let has_attn_norm_2: Vec<bool> = (0..c.n_layer)
+        .map(|l| c.jina_bert_v2 && tensor_present(l, "attn_norm_2.weight"))
+        .collect();
+    let has_ffn_gate: Vec<bool> = (0..c.n_layer)
+        .map(|l| !c.jina_bert_v2 || tensor_present(l, "ffn_gate.weight"))
+        .collect();
+    let has_fused_ffn_up: Vec<bool> = (0..c.n_layer)
+        .map(|l| {
+            c.jina_bert_v2
+                && !has_ffn_gate[l]
+                && g.tensors().iter().any(|t| {
+                    t.name == format!("blk.{l}.ffn_up.weight")
+                        && t.shape.get(1).copied() == Some(2 * c.layer_n_ff(l))
+                })
         })
         .collect();
     let has_attn_gate: Vec<bool> = (0..c.n_layer)
@@ -758,7 +793,7 @@ pub(super) fn session_stable(
                 || ((c.is_nemotron_attn_layer(l)
                     || (c.granite_hybrid && !c.is_mamba2_layer(l))
                     || c.apertus
-                    || c.nomic_bert
+                    || c.is_bert_encoder()
                     || c.llama_embed)
                     && tensor_present(l, "attn_output.bias"))
         })
@@ -775,7 +810,9 @@ pub(super) fn session_stable(
                 || c.falcon_h1
                 || (c.granite_hybrid && c.moe.is_none())
                 || (c.nomic_bert_moe && !c.is_moe_layer(l))
-                || c.llama_embed)
+                || c.llama_embed
+                || c.jina_bert_v2
+                || c.jina_bert_v3)
                 && tensor_present(l, "ffn_up.bias")
         })
         .collect();
@@ -785,7 +822,9 @@ pub(super) fn session_stable(
                 || c.falcon_h1
                 || (c.granite_hybrid && c.moe.is_none())
                 || (c.nomic_bert_moe && !c.is_moe_layer(l))
-                || c.llama_embed)
+                || c.llama_embed
+                || c.jina_bert_v2
+                || c.jina_bert_v3)
                 && tensor_present(l, "ffn_down.bias")
         })
         .collect();
@@ -812,7 +851,8 @@ pub(super) fn session_stable(
                     || (c.granite_hybrid && !tensor_present(l, "ffn_gate_exps.weight")))
         })
         .collect();
-    let has_type_embd = c.nomic_bert && g.tensors().iter().any(|t| t.name == "token_types.weight");
+    let has_type_embd =
+        c.is_bert_encoder() && g.tensors().iter().any(|t| t.name == "token_types.weight");
     // gemma4 per-layer output scale (`layer_output_scale.weight`, a single scalar multiplying the
     // layer output before the next layer). Read host-side; applied as an `Op::Scale`. diffusion-
     // gemma ships TWO per-layer scalars (encoder for the prompt, decoder for the canvas); the
@@ -1012,6 +1052,12 @@ pub(super) fn session_stable(
         has_wk,
         has_q_norm,
         has_k_norm,
+        has_q_norm_b,
+        has_k_norm_b,
+        has_layer0_attn_norm,
+        has_attn_norm_2,
+        has_ffn_gate,
+        has_fused_ffn_up,
         has_sinks,
         has_disk_wqkv,
         has_attn_gate,

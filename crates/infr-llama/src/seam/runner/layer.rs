@@ -646,6 +646,7 @@ pub(super) fn emit_layer(
             hy_v4_flash_kpool: lc.hy_v4_flash_kpool,
             kpool_tier: lc.kpool_tier,
             head_gate,
+            ln_zero: lc.ln_zero,
             attn_strided_ok: lc.attn_strided_ok,
             attn_bias_ok: lc.attn_bias_ok,
         };
@@ -873,6 +874,7 @@ pub(super) fn emit_layer(
         hy_v4_flash_kpool: lc.hy_v4_flash_kpool,
         kpool_tier: lc.kpool_tier,
         head_gate,
+        ln_zero: lc.ln_zero,
         attn_strided_ok: lc.attn_strided_ok,
         attn_bias_ok: lc.attn_bias_ok,
     };
@@ -938,29 +940,68 @@ pub(super) fn emit_layer(
         });
         return;
     }
-    if c.nomic_bert {
-        // Post-norm BERT encoder: attention residual -> LayerNorm(attn_output_norm) -> FFN ->
-        // FFN residual -> LayerNorm(layer_output_norm). `hn` holds `ffn_inp` untouched by `emit_ffn`.
+    if c.is_bert_encoder() {
+        // Post-norm BERT encoder (`nomic-bert*`, `jina-bert-v2`, `jina-bert-v3`):
+        // attention residual -> LayerNorm(attn_output_norm) [-> +inpL -> LayerNorm(attn_norm_2)]
+        // -> FFN -> FFN residual -> LayerNorm(layer_output_norm).
         emit_mixer(g, lc, &cx, &layer, lw, lin, last_mla_key_mask);
-        g.push(Op::Add {
-            a: hidden,
-            b: sub,
-            dst: hidden,
-            n: (batch * ne) as u32,
-        });
-        g.push(Op::LayerNorm {
-            x: hidden,
-            weight: lw
-                .post_attn
-                .expect("nomic-bert layer always declares attn_output_norm.weight"),
-            bias: lw
-                .post_attn_b
-                .expect("nomic-bert layer always declares attn_output_norm.bias"),
-            dst: hn,
-            rows: batch as u32,
-            dim: ne as u32,
-            eps: c.norm_eps,
-        });
+        if let (Some(n2), Some(n2b)) = (lw.post_attn_2, lw.post_attn_2_b) {
+            // Keep `hidden` (`inpL`) intact so `attn_norm_2` can re-add the original layer input.
+            g.push(Op::Add {
+                a: hidden,
+                b: sub,
+                dst: sub,
+                n: (batch * ne) as u32,
+            });
+            g.push(Op::LayerNorm {
+                x: sub,
+                weight: lw
+                    .post_attn
+                    .expect("encoder layer always declares attn_output_norm.weight"),
+                bias: lw
+                    .post_attn_b
+                    .expect("encoder layer always declares attn_output_norm.bias"),
+                dst: hn,
+                rows: batch as u32,
+                dim: ne as u32,
+                eps: c.norm_eps,
+            });
+            g.push(Op::Add {
+                a: hn,
+                b: hidden,
+                dst: hn,
+                n: (batch * ne) as u32,
+            });
+            g.push(Op::LayerNorm {
+                x: hn,
+                weight: n2,
+                bias: n2b,
+                dst: hn,
+                rows: batch as u32,
+                dim: ne as u32,
+                eps: c.norm_eps,
+            });
+        } else {
+            g.push(Op::Add {
+                a: hidden,
+                b: sub,
+                dst: hidden,
+                n: (batch * ne) as u32,
+            });
+            g.push(Op::LayerNorm {
+                x: hidden,
+                weight: lw
+                    .post_attn
+                    .expect("encoder layer always declares attn_output_norm.weight"),
+                bias: lw
+                    .post_attn_b
+                    .expect("encoder layer always declares attn_output_norm.bias"),
+                dst: hn,
+                rows: batch as u32,
+                dim: ne as u32,
+                eps: c.norm_eps,
+            });
+        }
         emit_ffn(g, &cx, &ffn, lin, route_h);
         g.push(Op::Add {
             a: hn,
@@ -972,10 +1013,10 @@ pub(super) fn emit_layer(
             x: hidden,
             weight: lw
                 .post_ffw
-                .expect("nomic-bert layer always declares layer_output_norm.weight"),
+                .expect("encoder layer always declares layer_output_norm.weight"),
             bias: lw
                 .post_ffw_b
-                .expect("nomic-bert layer always declares layer_output_norm.bias"),
+                .expect("encoder layer always declares layer_output_norm.bias"),
             dst: hidden,
             rows: batch as u32,
             dim: ne as u32,
@@ -1080,7 +1121,15 @@ pub(super) fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMa
     } else if c.non_causal && swa {
         AttnMask::BidirectionalSwa(c.swa_window)
     } else if c.non_causal {
-        AttnMask::Canvas { lo: 0 }
+        if c.jina_bert_v2 {
+            AttnMask::BidirectionalAlibi {
+                max_bias_bits: c.max_alibi_bias.to_bits(),
+            }
+        } else if c.modern_bert && swa {
+            AttnMask::BidirectionalSwa(c.swa_window)
+        } else {
+            AttnMask::Canvas { lo: 0 }
+        }
     } else if swa {
         AttnMask::SlidingWindow(c.swa_window)
     } else {
@@ -1279,14 +1328,29 @@ fn emit_ffn_input(g: &mut Graph, lc: &LayerCtx<'_>, l: usize, lw: &LayerW) {
         }
         // ffn
         let fn_w = lw.ffn_norm.expect("non-qwen4exp layer always has ffn_norm");
-        g.push(Op::RmsNorm {
-            x: hidden,
-            weight: fn_w,
-            dst: hn,
-            rows: batch as u32,
-            dim: ne as u32,
-            eps,
-        });
+        if c.layer_norm {
+            let ln_zero = lc
+                .ln_zero
+                .expect("layer_norm build always declares ln_zero");
+            g.push(Op::LayerNorm {
+                x: hidden,
+                weight: fn_w,
+                bias: ln_zero,
+                dst: hn,
+                rows: batch as u32,
+                dim: ne as u32,
+                eps: c.norm_eps,
+            });
+        } else {
+            g.push(Op::RmsNorm {
+                x: hidden,
+                weight: fn_w,
+                dst: hn,
+                rows: batch as u32,
+                dim: ne as u32,
+                eps,
+            });
+        }
     }
     if c.sub_norm {
         g.push(Op::ActQuant {
@@ -1572,7 +1636,7 @@ pub(super) fn emit_mixer(
     // Post-norm BERT encoders (`nomic-bert`) store `attn_output_norm.weight` in `lw.post_attn`
     // and apply `Op::LayerNorm` AFTER the residual add instead.
     if let Some(pa) = lw.post_attn
-        && !cx.c.nomic_bert
+        && !cx.c.is_bert_encoder()
     {
         g.push(Op::RmsNorm {
             x: sub,

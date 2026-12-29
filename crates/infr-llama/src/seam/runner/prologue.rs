@@ -24,6 +24,7 @@ pub(super) struct PrologueCtx<'a> {
     pub(super) tok_norm: Option<TensorId>,
     pub(super) tok_norm_b: Option<TensorId>,
     pub(super) tok_type_b: Option<TensorId>,
+    pub(super) ln_zero: Option<TensorId>,
     pub(super) pl_gathered: bool,
     pub(super) w_ple: Option<TensorId>,
     pub(super) pl_tok_in: Option<TensorId>,
@@ -95,7 +96,7 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
         h.inverse(g, hidden, hidden, batch, ne);
     }
 
-    if c.nomic_bert && prologue {
+    if c.is_non_causal_encoder() && prologue {
         if let Some(tb) = cx.tok_type_b {
             g.push(Op::AddBias {
                 x: hidden,
@@ -107,10 +108,11 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
         }
         let tn = cx
             .tok_norm
-            .expect("nomic-bert prologue always declares token_embd_norm.weight");
+            .expect("encoder prologue always declares token_embd_norm.weight");
         let tnb = cx
             .tok_norm_b
-            .expect("nomic-bert prologue always declares token_embd_norm.bias");
+            .or(cx.ln_zero)
+            .expect("encoder prologue always declares token_embd_norm bias or ln_zero");
         g.push(Op::LayerNorm {
             x: hidden,
             weight: tn,

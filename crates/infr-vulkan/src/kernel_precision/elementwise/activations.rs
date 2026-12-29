@@ -200,6 +200,7 @@ pub(super) fn act_reference(
                 // `mul_sigmoid.comp`: `a / (1 + exp(-g))`, `a` the up operand.
                 Activation::Sigmoid => return u.div(Bounded::exact(1.0).add(g.neg().exp())),
                 Activation::ReluSquared => return relu_squared_mul(g, u),
+                Activation::GeluErf => unreachable!("no Vulkan dense kernel computes GeluErf"),
                 Activation::SwigluOai => unreachable!("no Vulkan dense kernel computes SwigluOai"),
                 Activation::Situ { beta, linear_beta } => {
                     let b = Bounded::exact(beta);

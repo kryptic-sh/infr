@@ -744,6 +744,11 @@ fn small_m_gate_up(
                 beta,
                 linear_beta,
             ),
+            (Activation::GeluErf, _) => {
+                return Err(be(
+                    "vulkan adapter: fused_gate_up MoeFfn GeluErf unsupported",
+                ));
+            }
         }
     } else {
         // Split per-role expert GEMVs: gate/up read the shared row; down reads each slot's act.
@@ -936,6 +941,9 @@ fn small_m_gate_up(
                 beta,
                 linear_beta,
             ),
+            (Activation::GeluErf, _) => {
+                return Err(be("vulkan adapter: MoeFfn GeluErf unsupported"));
+            }
         }
     }
     Ok(())

@@ -446,6 +446,7 @@ impl ArchCtx<'_> {
             dots3note,
             afmoe,
             mellum,
+            modern_bert,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -466,7 +467,7 @@ impl ArchCtx<'_> {
             || gemma_embedding2
         {
             self.req_dim("attention.sliding_window")?
-        } else if gemma || (lfm2 && !lfm2_moe) || afmoe || mellum {
+        } else if gemma || (lfm2 && !lfm2_moe) || afmoe || mellum || modern_bert {
             self.opt_number("attention.sliding_window")?
         } else {
             0
@@ -617,6 +618,7 @@ impl ArchCtx<'_> {
             bailingmoe3,
             dots3note,
             nemotron_h,
+            jina_bert_v2,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -631,8 +633,8 @@ impl ArchCtx<'_> {
                 || dots3note
             {
                 qk_rope_dim
-            } else if nemotron_h {
-                // Nemotron-H is NoPE (`LLAMA_ROPE_TYPE_NONE`): RoPE is never applied.
+            } else if nemotron_h || jina_bert_v2 {
+                // Nemotron-H and JinaBERT v2 are NoPE (`LLAMA_ROPE_TYPE_NONE`): RoPE is never applied.
                 head_dim
             } else {
                 let key = mk("rope.dimension_count");

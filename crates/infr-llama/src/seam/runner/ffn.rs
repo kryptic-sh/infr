@@ -93,7 +93,12 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
         _ => actbuf,
     };
     match lw.ffn {
-        FfnW::DenseFused { wgu, wdown, down_b } => {
+        FfnW::DenseFused {
+            wgu,
+            wdown,
+            gu_b,
+            down_b,
+        } => {
             g.push(Op::Linear {
                 x: ffn_x,
                 weight: wgu,
@@ -103,6 +108,15 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
                 out_f: (2 * nff_l) as u32,
                 w_off: 0,
             });
+            if let Some(bias) = gu_b {
+                g.push(Op::AddBias {
+                    x: gubuf,
+                    bias,
+                    dst: gubuf,
+                    rows: batch as u32,
+                    n: (2 * nff_l) as u32,
+                });
+            }
             g.push(Op::GatedActFused {
                 gu: gubuf,
                 dst: actbuf,

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 /// model-level triple that collapses the `hc_mult` parallel residual streams back to one vector
 /// before `output_norm`. It is model-level, not per-layer (`output_hc_*`, no `blk.` prefix).
 pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
-    if up.cx.c.nomic_bert {
+    if up.cx.c.is_bert_encoder() {
         up.wload(&["token_embd_norm.weight"])?;
         up.wload(&["token_embd_norm.bias"])?;
         if up.cx.has_type_embd {
@@ -49,6 +49,11 @@ pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
     if up.cx.c.gemma_embedding2 {
         up.wload(&["output_norm.weight"])?;
         up.wload(&["output.weight"])?;
+        return Ok(());
+    }
+    if up.cx.c.modern_bert {
+        up.wload(&["token_embd_norm.weight"])?;
+        up.wload(&["output_norm.weight"])?;
         return Ok(());
     }
     if up.cx.c.qwen4exp {
@@ -89,7 +94,7 @@ pub(super) struct HeadDeclared {
 
 /// Declare model-wide head / prologue norm & type-embedding weights.
 pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
-    if d.cx.c.nomic_bert {
+    if d.cx.c.is_bert_encoder() {
         let tok_norm = Some(d.wpush());
         let tok_norm_b = Some(d.wpush());
         let tok_type_b = d.cx.has_type_embd.then(|| d.wpush());
@@ -143,6 +148,20 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
             w_out_norm,
             w_lm,
             tok_norm: None,
+            tok_norm_b: None,
+            tok_type_b: None,
+            hc_head: None,
+            q4_hc_head: None,
+            output_res_score: None,
+        };
+    }
+    if d.cx.c.modern_bert {
+        let tok_norm = Some(d.wpush());
+        let w_out_norm = Some(d.wpush());
+        return HeadDeclared {
+            w_out_norm,
+            w_lm: None,
+            tok_norm,
             tok_norm_b: None,
             tok_type_b: None,
             hc_head: None,
@@ -352,8 +371,9 @@ pub(super) fn upload_ones(up: &mut Uploader<'_>) -> AResult<()> {
     {
         up.vector(&vec![1.0f32; engram.head_dim])?;
     }
-    // `cohere2` / `cohere2moe` (`Config::layer_norm`): zero bias for mean-centered `Op::LayerNorm`.
-    if c.layer_norm {
+    // `cohere2` / `modern-bert` / `jina-bert-v2` (`Config::layer_norm` or biasless q/k LayerNorm):
+    // zero bias for mean-centered `Op::LayerNorm`.
+    if c.layer_norm || c.jina_bert_v2 {
         up.vector(&vec![0.0f32; c.n_embd])?;
     }
     Ok(())
@@ -367,7 +387,7 @@ pub(super) fn declare_ones(d: &mut Declarer<'_>) -> Ones {
     let qk = c.kq_l2norm.then(|| d.wpush());
     let hc = (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core() || c.glm5_next).then(|| d.wpush());
     let engram_lookup = (c.hy_v4_flash && c.dsv41_engram.is_some()).then(|| d.wpush());
-    let ln_zero = c.layer_norm.then(|| d.wpush());
+    let ln_zero = (c.layer_norm || c.jina_bert_v2).then(|| d.wpush());
     Ones {
         v,
         altup,

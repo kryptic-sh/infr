@@ -35,6 +35,8 @@ struct Attend<'a> {
     cap_rows: usize,
     /// Attention masking mode.
     mask: AttnMask,
+    /// Precomputed ALiBi slope per query head (`jina-bert-v2`), `None` when disabled.
+    alibi_slopes: Option<&'a [f32]>,
     cs: Option<&'a CompKeys<'a>>,
     /// One sink logit per head.
     sk: Option<&'a [f32]>,
@@ -75,7 +77,8 @@ impl Attend<'_> {
         let mut sc = vec![0f32; n_keys + n_comp];
         let (sc_raw, sc_comp) = sc.split_at_mut(n_keys);
         let qrow = &qs[qb..qb + hd];
-        let mx = self.raw_scores(ti, kvh, lo, qrow, sc_raw);
+        let alibi_slope = self.alibi_slopes.map_or(0.0, |slopes| slopes[h]);
+        let mx = self.raw_scores(ti, kvh, lo, abs, alibi_slope, qrow, sc_raw);
         let mut mx = self.comp_scores(ti, kvh, qrow, kept_j, sc_comp, mx);
         // The sink joins the max first (so a dominating sink can't overflow the
         // exps), then the denominator — `ggml_compute_forward_soft_max_f32`'s two
@@ -100,11 +103,17 @@ impl Attend<'_> {
 
     /// The scaled and biased scores of the raw keys from `lo` on into `sc_raw`, and their max.
     #[inline(always)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "attention score inputs for one head"
+    )]
     fn raw_scores(
         &self,
         ti: usize,
         kvh: usize,
         lo: usize,
+        abs: usize,
+        alibi_slope: f32,
         qrow: &[f32],
         sc_raw: &mut [f32],
     ) -> f32 {
@@ -133,6 +142,9 @@ impl Attend<'_> {
         for (jj, scj) in sc_raw.iter_mut().enumerate() {
             let j = lo + jj;
             *scj *= scale;
+            if alibi_slope != 0.0 {
+                *scj += alibi_slope * (-(j.abs_diff(abs) as f32));
+            }
             // The top-k mask joins the score BEFORE the max, at key POSITION `j`
             // (not the ring row) — same rule as `Op::Mla::key_bias`.
             if let Some(kbias) = kbias {
@@ -239,6 +251,7 @@ pub(super) fn mask_bounds(mask: AttnMask, abs: usize, kv_len: usize) -> (usize, 
             let hi = (abs + half + 1).min(kv_len);
             (lo.min(hi), hi)
         }
+        AttnMask::BidirectionalAlibi { .. } => (0, kv_len),
     }
 }
 
@@ -401,6 +414,38 @@ impl CpuBackend {
             )));
         }
         let group = nh / nkv;
+        let alibi_slopes = match mask {
+            AttnMask::BidirectionalAlibi { max_bias_bits } => {
+                let max_bias = f32::from_bits(max_bias_bits);
+                let slopes = if max_bias > 0.0 && nh > 0 {
+                    let n_head_log2 = 1usize << (usize::BITS - 1 - nh.leading_zeros());
+                    let m0 = math::powf(2.0, -max_bias / n_head_log2 as f32);
+                    let m1 = math::powf(2.0, -(max_bias * 0.5) / n_head_log2 as f32);
+                    (0..nh)
+                        .map(|h| {
+                            if h < n_head_log2 {
+                                math::powf(m0, (h + 1) as f32)
+                            } else {
+                                math::powf(m1, (2 * (h - n_head_log2) + 1) as f32)
+                            }
+                        })
+                        .collect()
+                } else {
+                    vec![0.0f32; nh]
+                };
+                Some(slopes)
+            }
+            _ => None,
+        };
+        if matches!(
+            mask,
+            AttnMask::BidirectionalSwa(_) | AttnMask::BidirectionalAlibi { .. }
+        ) && attn.needs_rows()
+        {
+            return Err(self.refuse(format!(
+                "cpu backend: emulation: op {op_idx}: {mask:?} does not support row emulation"
+            )));
+        }
         let mut out = rc.for_overwrite(rows * nh * hd);
         let attend = Attend {
             dots,
@@ -417,6 +462,7 @@ impl CpuBackend {
             pos: pos as usize,
             cap_rows,
             mask,
+            alibi_slopes: alibi_slopes.as_deref(),
             cs: cs.as_ref(),
             sk: sk.as_ref().map(|w| w.as_slice()),
             kbias: kbias.as_deref(),
@@ -518,10 +564,11 @@ impl CpuBackend {
                 AttnMask::Causal => (0usize, None),
                 AttnMask::SlidingWindow(w) => (w, None),
                 AttnMask::Canvas { lo } => (0usize, Some(lo)),
-                AttnMask::BidirectionalSwa(_) => {
+                AttnMask::BidirectionalSwa(_) | AttnMask::BidirectionalAlibi { .. } => {
                     return Err(self.refuse(format!(
-                        "cpu backend: emulation: op {op_idx}: AttnMask::BidirectionalSwa \
-                         has no GPU kernel to emulate"
+                        "cpu backend: emulation: op {op_idx}: {:?} \
+                         has no GPU kernel to emulate",
+                        a.mask
                     )));
                 }
             };

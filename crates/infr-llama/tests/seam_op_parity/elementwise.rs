@@ -1789,3 +1789,96 @@ fn gemma3n_ops_vulkan_parity() {
         );
     }
 }
+
+/// CPU reference parity for `Op::GeluErf`, `Op::GatedAct { act: Activation::GeluErf }`, and
+/// `Op::GatedActFused { act: Activation::GeluErf }`, plus explicit Vulkan refusal.
+#[test]
+fn gelu_erf_cpu_reference_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let rows = 3usize;
+    let nff = 17usize;
+    let gi: Vec<f32> = (0..rows * nff).map(|i| -4.0 + 0.16 * (i as f32)).collect();
+    let ui: Vec<f32> = synth(rows * nff, 77);
+    let gu: Vec<f32> = (0..rows)
+        .flat_map(|r| {
+            gi[r * nff..(r + 1) * nff]
+                .iter()
+                .chain(&ui[r * nff..(r + 1) * nff])
+                .copied()
+                .collect::<Vec<f32>>()
+        })
+        .collect();
+
+    let mut g = Graph::new();
+    let x = g.input(f32d(rows * nff));
+    let dst = g.output(f32d(rows * nff));
+    g.push(Op::GeluErf {
+        x,
+        dst,
+        n: (rows * nff) as u32,
+    });
+    let got = run(&cpu, &g, &[(x, &gi)], &[], dst, rows * nff);
+    let want: Vec<f32> = gi.iter().map(|&v| infr_core::math::gelu_erf(v)).collect();
+    assert!(maxerr(&got, &want) < 1e-6);
+    if let Some(vk) = gpu() {
+        assert!(
+            exec_zeroed(&vk, &g, dst).is_err(),
+            "vulkan must refuse Op::GeluErf"
+        );
+    }
+
+    let want_gated: Vec<f32> = want.iter().zip(&ui).map(|(&a, &u)| a * u).collect();
+
+    let mut g_split = Graph::new();
+    let gate = g_split.input(f32d(rows * nff));
+    let up = g_split.input(f32d(rows * nff));
+    let dst_split = g_split.output(f32d(rows * nff));
+    g_split.push(Op::GatedAct {
+        gate,
+        up,
+        dst: dst_split,
+        rows: rows as u32,
+        nff: nff as u32,
+        act: Activation::GeluErf,
+        up_off: 0,
+        up_stride: 0,
+        gate_stride: 0,
+        gate_block_width: 0,
+        swiglu_clamp: None,
+    });
+    let got_split = run(
+        &cpu,
+        &g_split,
+        &[(gate, &gi), (up, &ui)],
+        &[],
+        dst_split,
+        rows * nff,
+    );
+    assert!(maxerr(&got_split, &want_gated) < 1e-6);
+    if let Some(vk) = gpu() {
+        assert!(
+            exec_zeroed(&vk, &g_split, dst_split).is_err(),
+            "vulkan must refuse Activation::GeluErf"
+        );
+    }
+
+    let mut g_fused = Graph::new();
+    let gu_in = g_fused.input(f32d(rows * 2 * nff));
+    let dst_fused = g_fused.output(f32d(rows * nff));
+    g_fused.push(Op::GatedActFused {
+        gu: gu_in,
+        dst: dst_fused,
+        rows: rows as u32,
+        nff: nff as u32,
+        act: Activation::GeluErf,
+        swiglu_clamp: None,
+    });
+    let got_fused = run(&cpu, &g_fused, &[(gu_in, &gu)], &[], dst_fused, rows * nff);
+    assert!(maxerr(&got_fused, &want_gated) < 1e-6);
+    if let Some(vk) = gpu() {
+        assert!(
+            exec_zeroed(&vk, &g_fused, dst_fused).is_err(),
+            "vulkan must refuse fused Activation::GeluErf"
+        );
+    }
+}

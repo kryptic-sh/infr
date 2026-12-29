@@ -1,5 +1,5 @@
 use super::*;
-use Activation::{Gelu, ReluSquared, Silu, SwigluOai};
+use Activation::{Gelu, GeluErf, ReluSquared, Silu, SwigluOai};
 use std::path::PathBuf;
 
 /// A file in the temp directory holding `bytes`, removed on drop.
@@ -131,6 +131,9 @@ fn every_architecture_states_its_ffn_activation() {
         (GEMMA_EMBEDDING, Gelu),
         (GEMMA_EMBEDDING2, Gelu),
         (LLAMA_EMBED, Silu),
+        (MODERN_BERT, GeluErf),
+        (JINA_BERT_V2, Gelu),
+        (JINA_BERT_V3, Gelu),
         (KIMI_LINEAR, Silu),
         (
             KIMI_K3,

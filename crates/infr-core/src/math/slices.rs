@@ -21,6 +21,7 @@
 //! supports against the scalar functions on a dense grid in every test run, and on all `2^32`
 //! inputs in an ignored test; a contraction would make them fail.
 
+use super::erf::gelu_erf_lane;
 use super::exp::{exp_lane, tanh_lane};
 use super::{gelu_tanh_arg, gelu_tanh_finish, sigmoid_finish, silu_finish};
 
@@ -106,6 +107,8 @@ pub struct SliceFns {
     pub silu: fn(&mut [f32]),
     /// [`gelu_tanh_slice`].
     pub gelu_tanh: fn(&mut [f32]),
+    /// [`gelu_erf_slice`].
+    pub gelu_erf: fn(&mut [f32]),
 }
 
 // The loop bodies, inlined into each tier's functions so each is compiled with that tier's
@@ -227,6 +230,11 @@ fn gelu_tanh_body<const B: usize>(xs: &mut [f32]) {
     }
 }
 
+#[inline(always)]
+fn gelu_erf_body<const B: usize>(xs: &mut [f32]) {
+    map::<B>(xs, gelu_erf_lane)
+}
+
 /// The block of the baseline tier, the two-lane path (SSE2, NEON). Chosen by measurement on
 /// x86-64; see docs/internals/math.md.
 const NARROW: usize = 4;
@@ -240,6 +248,7 @@ static BASELINE: SliceFns = SliceFns {
     sigmoid: sigmoid_body::<NARROW>,
     silu: silu_body::<NARROW>,
     gelu_tanh: gelu_tanh_body::<NARROW>,
+    gelu_erf: gelu_erf_body::<NARROW>,
 };
 
 /// One x86-64 tier: the loop bodies compiled with `$features`, and their table. The table is
@@ -293,6 +302,12 @@ macro_rules! x86_tier {
             unsafe fn gelu_tanh(xs: &mut [f32]) {
                 gelu_tanh_body::<1>(xs)
             }
+            /// # Safety
+            /// The CPU has the features of this module's tier.
+            #[target_feature(enable = $features)]
+            unsafe fn gelu_erf(xs: &mut [f32]) {
+                gelu_erf_body::<1>(xs)
+            }
 
             // `FNS` is handed out only by `slice_fns`, after `Tier::supported` confirmed the CPU
             // has `$features`: that is what each SAFETY comment below means by "supported".
@@ -312,6 +327,8 @@ macro_rules! x86_tier {
                 silu: |xs| unsafe { silu(xs) },
                 // SAFETY: the tier is supported (above).
                 gelu_tanh: |xs| unsafe { gelu_tanh(xs) },
+                // SAFETY: the tier is supported (above).
+                gelu_erf: |xs| unsafe { gelu_erf(xs) },
             };
         }
     };
@@ -387,4 +404,9 @@ pub fn silu_slice(xs: &mut [f32]) {
 /// `xs[i] = gelu_tanh(xs[i])`.
 pub fn gelu_tanh_slice(xs: &mut [f32]) {
     (active().gelu_tanh)(xs)
+}
+
+/// `xs[i] = gelu_erf(xs[i])`.
+pub fn gelu_erf_slice(xs: &mut [f32]) {
+    (active().gelu_erf)(xs)
 }

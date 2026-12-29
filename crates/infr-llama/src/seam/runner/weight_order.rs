@@ -48,6 +48,12 @@ pub(super) struct LoadCtx<'a> {
     pub(super) has_wk: &'a [bool],
     pub(super) has_q_norm: &'a [bool],
     pub(super) has_k_norm: &'a [bool],
+    pub(super) has_q_norm_b: &'a [bool],
+    pub(super) has_k_norm_b: &'a [bool],
+    pub(super) has_layer0_attn_norm: bool,
+    pub(super) has_attn_norm_2: &'a [bool],
+    pub(super) has_ffn_gate: &'a [bool],
+    pub(super) has_fused_ffn_up: &'a [bool],
     pub(super) has_sinks: &'a [bool],
     pub(super) has_disk_wqkv: &'a [bool],
     pub(super) has_attn_gate: &'a [bool],
@@ -81,6 +87,12 @@ pub(super) struct DeclareCtx<'a> {
     pub(super) has_wk: &'a [bool],
     pub(super) has_q_norm: &'a [bool],
     pub(super) has_k_norm: &'a [bool],
+    pub(super) has_q_norm_b: &'a [bool],
+    pub(super) has_k_norm_b: &'a [bool],
+    pub(super) has_layer0_attn_norm: bool,
+    pub(super) has_attn_norm_2: &'a [bool],
+    pub(super) has_ffn_gate: &'a [bool],
+    pub(super) has_fused_ffn_up: &'a [bool],
     pub(super) has_sinks: &'a [bool],
     pub(super) has_disk_wqkv: &'a [bool],
     pub(super) has_attn_gate: &'a [bool],
@@ -168,6 +180,8 @@ struct PreFfnNorms {
     attn_sub_norm: Option<TensorId>,
     post_attn: Option<TensorId>,
     post_attn_b: Option<TensorId>,
+    post_attn_2: Option<TensorId>,
+    post_attn_2_b: Option<TensorId>,
     ffn_norm: Option<TensorId>,
     q4_ffn_hc: Option<Qwen4HcMixW>,
 }
@@ -598,7 +612,7 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     upload_dsv41_engram(up, l)?;
     if c.qwen4exp {
         upload_q4_hc(up, l, "hc_attn")?;
-    } else if !c.nomic_bert {
+    } else if !c.is_bert_encoder() && (l > 0 || !c.modern_bert || up.cx.has_layer0_attn_norm) {
         up.wload_layer(l, "attn_norm.weight")?;
     }
     if c.attn_res_block_size > 0 {
@@ -648,7 +662,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     let dsv41_engram = declare_dsv41_engram(d, l);
     let (attn_norm, q4_attn_hc) = if c.qwen4exp {
         (None, Some(declare_q4_hc(d, true)))
-    } else if c.nomic_bert {
+    } else if c.is_bert_encoder() || (l == 0 && c.modern_bert && !d.cx.has_layer0_attn_norm) {
         (None, None)
     } else {
         (Some(d.wpush()), None)
@@ -698,6 +712,8 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         attn_sub_norm,
         post_attn,
         post_attn_b,
+        post_attn_2,
+        post_attn_2_b,
         ffn_norm,
         q4_ffn_hc,
     } = declare_pre_ffn_norms(d, l);
@@ -718,6 +734,8 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         attn_sub_norm,
         post_attn,
         post_attn_b,
+        post_attn_2,
+        post_attn_2_b,
         ffn_norm,
         ffn,
         ffn_sub_norm,
@@ -735,9 +753,13 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
 /// The norms between the mixer and the FFN.
 fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
-    if c.nomic_bert {
+    if c.is_bert_encoder() {
         up.wload_layer(l, "attn_output_norm.weight")?;
         up.wload_layer(l, "attn_output_norm.bias")?;
+        if up.cx.has_attn_norm_2[l] {
+            up.wload_layer(l, "attn_norm_2.weight")?;
+            up.wload_layer(l, "attn_norm_2.bias")?;
+        }
         return Ok(());
     }
     if c.nemotron_h || c.cohere2 {
@@ -778,11 +800,20 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 
 fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
     let c = d.cx.c;
-    if c.nomic_bert {
+    if c.is_bert_encoder() {
+        let post_attn = Some(d.wpush());
+        let post_attn_b = Some(d.wpush());
+        let (post_attn_2, post_attn_2_b) = if d.cx.has_attn_norm_2[l] {
+            (Some(d.wpush()), Some(d.wpush()))
+        } else {
+            (None, None)
+        };
         return PreFfnNorms {
             attn_sub_norm: None,
-            post_attn: Some(d.wpush()),
-            post_attn_b: Some(d.wpush()),
+            post_attn,
+            post_attn_b,
+            post_attn_2,
+            post_attn_2_b,
             ffn_norm: None,
             q4_ffn_hc: None,
         };
@@ -792,6 +823,8 @@ fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
             attn_sub_norm: None,
             post_attn: None,
             post_attn_b: None,
+            post_attn_2: None,
+            post_attn_2_b: None,
             ffn_norm: None,
             q4_ffn_hc: None,
         };
@@ -807,6 +840,8 @@ fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
         attn_sub_norm,
         post_attn,
         post_attn_b: None,
+        post_attn_2: None,
+        post_attn_2_b: None,
         ffn_norm,
         q4_ffn_hc,
     }
@@ -868,9 +903,34 @@ fn declare_nemotron_dense_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
 /// The dense gate/up (one concatenated `[2*nff, ne]` tensor under `fuse_gu`, see the comment at
 /// its definition) and down weights, plus optional `ffn_{gate,up,down}.bias` vectors.
 fn upload_dense_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
-    if up.cx.c.plamo2 || up.cx.c.apertus {
+    if up.cx.c.plamo2 || up.cx.c.apertus || up.cx.c.modern_bert {
         up.wload_layer(l, "ffn_up.weight")?;
         up.wload_layer(l, "ffn_down.weight")?;
+        return Ok(());
+    }
+    if up.cx.c.jina_bert_v2 {
+        if up.cx.has_ffn_gate[l] {
+            up.wload_layer(l, "ffn_gate.weight")?;
+            up.wload_layer(l, "ffn_up.weight")?;
+            if up.cx.has_ffn_up_bias[l] {
+                up.wload_layer(l, "ffn_up.bias")?;
+            }
+            up.wload_layer(l, "ffn_down.weight")?;
+            if up.cx.has_ffn_down_bias[l] {
+                up.wload_layer(l, "ffn_down.bias")?;
+            }
+        } else if up.cx.has_fused_ffn_up[l] {
+            up.wload_layer(l, "ffn_up.weight")?;
+            if up.cx.has_ffn_up_bias[l] {
+                up.wload_layer(l, "ffn_up.bias")?;
+            }
+            up.wload_layer(l, "ffn_down.weight")?;
+            if up.cx.has_ffn_down_bias[l] {
+                up.wload_layer(l, "ffn_down.bias")?;
+            }
+        } else {
+            upload_nomic_dense_ffn(up, l)?;
+        }
         return Ok(());
     }
     if up.cx.fuse_gu {
@@ -897,12 +957,46 @@ fn declare_dense_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
         let wup = d.wpush();
         let wdown = d.wpush();
         FfnW::DenseXielu { wup, wdown }
-    } else if d.cx.fuse_gu || d.cx.c.plamo2 {
+    } else if d.cx.c.jina_bert_v2 {
+        if d.cx.has_ffn_gate[l] {
+            let wgate = d.wpush();
+            let wup = d.wpush();
+            let up_b = d.cx.has_ffn_up_bias[l].then(|| d.wpush());
+            let wdown = d.wpush();
+            let down_b = d.cx.has_ffn_down_bias[l].then(|| d.wpush());
+            FfnW::Dense {
+                wgate,
+                wup,
+                wdown,
+                gate_b: None,
+                up_b,
+                down_b,
+            }
+        } else if d.cx.has_fused_ffn_up[l] {
+            let wgu = d.wpush();
+            let gu_b = d.cx.has_ffn_up_bias[l].then(|| d.wpush());
+            let wdown = d.wpush();
+            let down_b = d.cx.has_ffn_down_bias[l].then(|| d.wpush());
+            FfnW::DenseFused {
+                wgu,
+                wdown,
+                gu_b,
+                down_b,
+            }
+        } else {
+            declare_nomic_dense_ffn(d, l)
+        }
+    } else if d.cx.fuse_gu || d.cx.c.plamo2 || d.cx.c.modern_bert {
         debug_assert!(!d.cx.has_ffn_gate_bias[l] && !d.cx.has_ffn_up_bias[l]);
         let wgu = d.wpush();
         let wdown = d.wpush();
         let down_b = d.cx.has_ffn_down_bias[l].then(|| d.wpush());
-        FfnW::DenseFused { wgu, wdown, down_b }
+        FfnW::DenseFused {
+            wgu,
+            wdown,
+            gu_b: None,
+            down_b,
+        }
     } else {
         let wgate = d.wpush();
         let wup = d.wpush();
@@ -1205,7 +1299,7 @@ fn upload_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         upload_dual_moe(up, l)
     } else if c.moe.is_some() && c.is_moe_layer(l) {
         upload_moe(up, l)
-    } else if c.nomic_bert_moe {
+    } else if c.nomic_bert_moe || c.jina_bert_v3 {
         upload_nomic_dense_ffn(up, l)
     } else {
         upload_dense_ffn(up, l)
@@ -1226,7 +1320,7 @@ fn declare_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
         declare_dual_moe(d)
     } else if c.moe.is_some() && c.is_moe_layer(l) {
         declare_moe(d, l)
-    } else if c.nomic_bert_moe {
+    } else if c.nomic_bert_moe || c.jina_bert_v3 {
         declare_nomic_dense_ffn(d, l)
     } else {
         declare_dense_ffn(d, l)
@@ -1236,7 +1330,7 @@ fn declare_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
 /// The norms after the FFN weights.
 fn upload_post_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
-    if c.nomic_bert {
+    if c.is_bert_encoder() {
         up.wload_layer(l, "layer_output_norm.weight")?;
         up.wload_layer(l, "layer_output_norm.bias")?;
         return Ok(());
@@ -1265,7 +1359,7 @@ fn declare_post_ffn(
     d: &mut Declarer<'_>,
 ) -> (Option<TensorId>, Option<TensorId>, Option<TensorId>) {
     let c = d.cx.c;
-    if c.nomic_bert {
+    if c.is_bert_encoder() {
         return (None, Some(d.wpush()), Some(d.wpush()));
     }
     let ffn_sub_norm = c.sub_norm.then(|| d.wpush());

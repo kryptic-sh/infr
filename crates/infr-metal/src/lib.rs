@@ -574,6 +574,7 @@ impl Backend for MetalBackend {
         infr_core::graph::check_unimplemented_gated_fields(graph)
             .and_then(|()| infr_core::graph::check_norm_weights_f32(graph))
             .and_then(|()| infr_core::graph::check_freq_factors(graph))
+            .and_then(|()| policy::check_supported_graph(graph))
             .map_err(|e| be(format!("metal backend: {e}")))?;
         // Invalidate any recorded decode-replay tape: it belongs to the PREVIOUSLY compiled
         // plan. Its fingerprint hashes allocation uids, so another graph's buffers cannot match it,

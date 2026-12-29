@@ -596,6 +596,12 @@ fn compiled_features() -> String {
 const NOT_TIMED: &[(&str, &str)] = &[
     ("slice_fns", "selects a tier's table; no arithmetic"),
     ("tier", "reports the active tier; no arithmetic"),
+    ("erf", "Rust std has no f32::erf platform baseline"),
+    ("gelu_erf", "Rust std has no f32::erf platform baseline"),
+    (
+        "gelu_erf_slice",
+        "Rust std has no f32::erf platform baseline",
+    ),
 ];
 
 /// The function a case times: the first word of its name.

@@ -1186,6 +1186,12 @@ fn build_model_graph_for_span(
     let has_wk = vec![true; n];
     let has_q_norm = vec![spec.cfg.qk_norm; n];
     let has_k_norm = vec![true; n];
+    let has_q_norm_b = vec![false; n];
+    let has_k_norm_b = vec![false; n];
+    let has_layer0_attn_norm = true;
+    let has_attn_norm_2 = vec![false; n];
+    let has_ffn_gate = vec![true; n];
+    let has_fused_ffn_up = vec![false; n];
     let has_sinks = vec![spec.cfg.gpt_oss; n];
     let has_disk_wqkv = vec![false; n];
     let has_attn_gate = vec![spec.cfg.lfm3; n];
@@ -1239,6 +1245,12 @@ fn build_model_graph_for_span(
         has_wk: &has_wk,
         has_q_norm: &has_q_norm,
         has_k_norm: &has_k_norm,
+        has_q_norm_b: &has_q_norm_b,
+        has_k_norm_b: &has_k_norm_b,
+        has_layer0_attn_norm,
+        has_attn_norm_2: &has_attn_norm_2,
+        has_ffn_gate: &has_ffn_gate,
+        has_fused_ffn_up: &has_fused_ffn_up,
         has_sinks: &has_sinks,
         has_disk_wqkv: &has_disk_wqkv,
         has_attn_gate: &has_attn_gate,

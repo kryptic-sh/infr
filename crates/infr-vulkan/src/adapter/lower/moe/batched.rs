@@ -719,6 +719,11 @@ fn run_bucketed_experts(
                 beta,
                 linear_beta,
             ),
+            Activation::GeluErf => {
+                return Err(be(
+                    "vulkan adapter: fused_gate_up batched MoeFfn GeluErf unsupported",
+                ));
+            }
         }
     }
     let dh = dha.map(|k| pool[&k].as_ref());

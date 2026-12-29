@@ -87,6 +87,9 @@ impl CpuBackend {
                 sk.len()
             );
         }
+        if matches!(mask, AttnMask::BidirectionalAlibi { .. }) {
+            return Err(self.refuse(format!("cpu Op::Mla: unsupported mask {mask:?}")));
+        }
         let hf = qkr / 2; // rope pair count
         let mla_freqs = (theta != 0.0).then(|| self.rope_freqs(theta, qkr));
         let ff = freq_factors.map(|f| vals[f.0 as usize].clone());

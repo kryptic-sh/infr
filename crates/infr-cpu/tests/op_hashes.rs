@@ -827,6 +827,24 @@ fn attention_cases() -> Vec<Case> {
             AttnMask::Causal,
             true,
         ),
+        (
+            "Attention symmetric window f16",
+            DType::F16,
+            10,
+            0,
+            AttnMask::BidirectionalSwa(4),
+            false,
+        ),
+        (
+            "Attention bidirectional alibi f16",
+            DType::F16,
+            10,
+            0,
+            AttnMask::BidirectionalAlibi {
+                max_bias_bits: 8.0f32.to_bits(),
+            },
+            false,
+        ),
     ] {
         let kv_len = pos + rows;
         let mut c = Case::new(name);
@@ -1237,6 +1255,15 @@ fn hyper_cases() -> Vec<Case> {
         n: (rows * ne) as u32,
     }));
 
+    let mut c = Case::new("GeluErf");
+    let x = c.input_f32(vec![rows, ne], 170);
+    let dst = c.output(vec![rows, ne], DType::F32);
+    v.push(c.push(Op::GeluErf {
+        x,
+        dst,
+        n: (rows * ne) as u32,
+    }));
+
     let mut c = Case::new("ReluSquared");
     let x = c.input_f32(vec![rows, ne], 159);
     let dst = c.output(vec![rows, ne], DType::F32);
@@ -1440,6 +1467,7 @@ fn elementwise_cases() -> Vec<Case> {
     for (act, clamp) in [
         (Activation::Silu, None),
         (Activation::Gelu, None),
+        (Activation::GeluErf, None),
         (Activation::Sigmoid, None),
         (Activation::ReluSquared, None),
         (
@@ -2268,6 +2296,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
         Op::Silu { .. } => "Silu",
         Op::Gelu { .. } => "Gelu",
+        Op::GeluErf { .. } => "GeluErf",
         Op::AttnRes { .. } => "AttnRes",
         Op::ReluSquared { .. } => "ReluSquared",
         Op::Xielu { .. } => "Xielu",
@@ -2315,7 +2344,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 67;
+const OP_VARIANTS: usize = 68;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -2448,6 +2477,8 @@ const EXPECTED: &[(&str, u64)] = &[
     ("Attention decode f32", 0xd8e66c5574bc0e1d),
     ("Attention window q4_0 kv", 0x573a8ad55fac6f70),
     ("Attention sinks key_bias", 0x99db266e7d4a5969),
+    ("Attention symmetric window f16", 0x2006df1a93d0e3f7),
+    ("Attention bidirectional alibi f16", 0x427adee105183070),
     ("Attention comp segment", 0xd06093c9b9126d06),
     ("WriteKv F16", 0x9251f37837f52d3f),
     ("WriteKv F16 width 61", 0xdc0f7d67cec92a2d),
@@ -2485,6 +2516,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("HyperConnectPostIndep", 0xd0b34d3e4532343f),
     ("Silu", 0x0316bcb0a8d52f1a),
     ("Gelu", 0xe43699e28aad7cea),
+    ("GeluErf", 0x11f2a822ee386075),
     ("ReluSquared", 0x388bf93c00686d5b),
     ("Xielu", 0x020ba56f5da5201b),
     ("AttnRes", 0x3320f28892fdece1),
@@ -2498,6 +2530,8 @@ const EXPECTED: &[(&str, u64)] = &[
     ("GatedActFused Silu clamp None", 0x8d679af4a925e4f1),
     ("GatedAct Gelu clamp None", 0xbd3f026033bd8826),
     ("GatedActFused Gelu clamp None", 0x537a5b2f6d653d31),
+    ("GatedAct GeluErf clamp None", 0x6fd53a3275f2d516),
+    ("GatedActFused GeluErf clamp None", 0x5602c9165e377ca8),
     ("GatedAct Sigmoid clamp None", 0xa752fbcd42b5ece6),
     ("GatedActFused Sigmoid clamp None", 0x69a6198ddd0fea5a),
     ("GatedAct ReluSquared clamp None", 0x2e7d5acb5eaa6c21),

@@ -238,6 +238,7 @@ fn mla_mask_ring_parity() {
             let hi = (abs + half + 1).min(kv_len);
             lo.min(hi)..hi
         }
+        infr_core::graph::AttnMask::BidirectionalAlibi { .. } => 0..kv_len,
     };
 
     let cases = [

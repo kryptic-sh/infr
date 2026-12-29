@@ -331,6 +331,9 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                 );
             }
         }
+        Activation::GeluErf => {
+            return Err(be("vulkan adapter: GatedAct GeluErf unsupported"));
+        }
     }
     Ok(())
 }
@@ -490,6 +493,9 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
                 ));
             }
             rec.relu2_mul_fused(gu_, y, rows, nff);
+        }
+        (Activation::GeluErf, _) => {
+            return Err(be("vulkan adapter: GatedActFused GeluErf unsupported"));
         }
     }
     Ok(())

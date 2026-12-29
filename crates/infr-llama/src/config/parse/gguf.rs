@@ -5,6 +5,7 @@ use super::super::bailingmoe2::bailingmoe2_dots1_checks;
 use super::super::bailingmoe3::bailingmoe3_checks;
 use super::super::cohere2::{
     cohere2_checks, cohere2_logit_scale, cohere2_swa_and_rope, parse_swa_pattern,
+    parse_swa_pattern_with_default,
 };
 use super::super::dimensions::{
     check_size_products, held_count, largest_tensor_dimension, model_number,
@@ -39,6 +40,7 @@ use super::super::hy_v4_flash::{
     check_hy_v4_flash_mla_swa, hy_v4_flash_checks, hy_v4_flash_engram, hy_v4_flash_indexer_keys,
     hy_v4_flash_rope_sections,
 };
+use super::super::jina_bert::jina_bert_checks;
 use super::super::kimi_k3::kimi_k3_checks;
 use super::super::kimi_linear::{kimi_linear_checks, kimi_linear_kda_layers};
 use super::super::lfm2::lfm2_checks;
@@ -56,6 +58,7 @@ use super::super::mistral_large4::{
     mistral_large4_checks, mistral_large4_kv_source_map, mistral_large4_rope_pattern,
 };
 use super::super::mistral3::check_mistral3;
+use super::super::modern_bert::{modern_bert_activation, modern_bert_checks};
 use super::super::nemotron_h::{nemotron_h_checks, nemotron_h_layout};
 use super::super::nomic_bert::nomic_bert_checks;
 use super::super::plamo2::plamo2_checks;
@@ -180,6 +183,9 @@ impl Config {
             gemma_embedding,
             gemma_embedding2,
             llama_embed,
+            modern_bert,
+            jina_bert_v2,
+            jina_bert_v3,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -250,18 +256,20 @@ impl Config {
             cx.req_f32("attention.layer_norm_epsilon")?
         } else if cohere2_moe {
             meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(0.0, |v| v as f32)
-        } else if nomic_bert {
+        } else if nomic_bert || modern_bert || jina_bert_v2 || jina_bert_v3 {
             cx.req_f32("attention.layer_norm_epsilon")?
         } else {
             0.0
         };
-        if nomic_bert && (!norm_eps.is_finite() || norm_eps < 0.0) {
+        if (nomic_bert || modern_bert || jina_bert_v2 || jina_bert_v3)
+            && (!norm_eps.is_finite() || norm_eps < 0.0)
+        {
             bail!(
                 "{} = {norm_eps} must be finite and non-negative",
                 mk("attention.layer_norm_epsilon")
             );
         }
-        let n_token_types = if nomic_bert {
+        let n_token_types = if nomic_bert || jina_bert_v2 || jina_bert_v3 {
             let count = meta_u64(g, "tokenizer.ggml.token_type_count")?.unwrap_or(0) as usize;
             if count == 0 {
                 bail!(
@@ -580,7 +588,8 @@ impl Config {
             rope_theta
         };
         let rms_eps = cx.rms_eps()?;
-        let layer_norm = (cohere2 && !cohere2_moe) || (cohere2_moe && rms_eps == 0.0);
+        let layer_norm =
+            (cohere2 && !cohere2_moe) || (cohere2_moe && rms_eps == 0.0) || modern_bert;
         if layer_norm && (!norm_eps.is_finite() || norm_eps < 0.0) {
             bail!(
                 "{} = {norm_eps} must be finite and non-negative",
@@ -777,6 +786,11 @@ impl Config {
             (cohere2_swa_layers, 0)
         } else if (afmoe || mellum) && swa_window > 0 {
             (parse_swa_pattern(g, &arch, n_layer_all, n_layer, false)?, 0)
+        } else if modern_bert && swa_window > 0 {
+            (
+                parse_swa_pattern_with_default(g, &arch, n_layer_all, n_layer, 3, true)?,
+                0,
+            )
         } else if lfm2 {
             cx.lfm2_extras(swa_window, &shortconv_layers)?
         } else {
@@ -844,7 +858,9 @@ impl Config {
         } else {
             (0, 0.0, 0.0)
         };
-        let ffn_act = if kimi_k3 {
+        let ffn_act = if modern_bert {
+            modern_bert_activation(g, &arch)?
+        } else if kimi_k3 {
             infr_core::graph::Activation::Situ {
                 beta: situ_beta,
                 linear_beta: situ_linear_beta,
@@ -877,9 +893,13 @@ impl Config {
         let qkv_bias = qkv_projection_biases(g, &arch, n_layer, attn_mask.as_deref())?;
         let attn_output_bias = attn_output_biases(g, &arch, n_layer)?;
         let non_causal = nomic_bert
+            || modern_bert
+            || jina_bert_v2
+            || jina_bert_v3
             || gemma_embedding
             || gemma_embedding2
             || (llama_embed && !meta_bool(g, &mk("attention.causal"))?.unwrap_or(true));
+        let max_alibi_bias = if jina_bert_v2 { 8.0 } else { 0.0 };
         let n_embd_out = if gemma_embedding2 {
             cx.opt_number("embedding_length_out")?
         } else {
@@ -946,7 +966,7 @@ impl Config {
                 .into_iter()
                 .collect(),
             qk_norm,
-            full_proj_qk_norm: minimax_m2,
+            full_proj_qk_norm: minimax_m2 || jina_bert_v2,
             post_rope_qk_norm: hunyuan_dense || hunyuan_moe,
             qkv_bias,
             attn_output_bias,
@@ -1043,6 +1063,10 @@ impl Config {
             n_embd_out,
             dense_2_feat_out,
             dense_3_feat_in,
+            modern_bert,
+            jina_bert_v2,
+            jina_bert_v3,
+            max_alibi_bias,
             non_causal,
             n_token_types,
             moe_every_n_layers,
@@ -1264,6 +1288,12 @@ impl Config {
         }
         if gemma_embedding || gemma_embedding2 || llama_embed {
             gemma_embed_checks(g, &cfg)?;
+        }
+        if modern_bert {
+            modern_bert_checks(g, &cfg)?;
+        }
+        if jina_bert_v2 || jina_bert_v3 {
+            jina_bert_checks(g, &cfg)?;
         }
         if gemma3n {
             gemma3n_checks(g, &cfg)?;

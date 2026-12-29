@@ -470,6 +470,7 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             Op::IndexPool { .. } => "IndexPool",
             Op::IndexPoolSelect { .. } => "IndexPoolSelect",
             Op::Gelu { .. } => "Gelu",
+            Op::GeluErf { .. } => "GeluErf",
             _ => return None,
         };
         Some(DecodeRefusal::NoDynKernel { op, kind })

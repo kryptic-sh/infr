@@ -1140,6 +1140,7 @@ fn paged_batched_ffn(
                 beta,
                 linear_beta,
             ),
+            Activation::GeluErf => unreachable!("`paged_batched_ok` excludes GeluErf"),
         },
     }
     rec.op_part(Part::ExpertsDown);
@@ -1631,6 +1632,9 @@ fn paged_small_m_ffn(
                 beta,
                 linear_beta,
             ),
+            (Activation::GeluErf, _) => {
+                return Err(be("vulkan adapter: paged MoeFfn GeluErf unsupported"));
+            }
         },
         None if ungated => match (act, down_q8_bufs) {
             (Activation::ReluSquared, Some((dqa, dda, dsa))) => rec.relu_squared_q8(
@@ -1740,6 +1744,11 @@ fn paged_small_m_ffn(
                 beta,
                 linear_beta,
             ),
+            (Activation::GeluErf, _) => {
+                return Err(be(
+                    "vulkan adapter: fused_gate_up paged MoeFfn GeluErf unsupported",
+                ));
+            }
         },
     }
     rec.op_part(Part::ExpertsDown);

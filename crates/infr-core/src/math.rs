@@ -67,6 +67,7 @@
 //! on the op's shape: [`rope_freqs`]).
 
 mod dd;
+mod erf;
 mod exp;
 mod log;
 mod pow;
@@ -78,13 +79,14 @@ mod trig;
 #[cfg(test)]
 mod fast_path_tests;
 
+pub use erf::{erf, gelu_erf};
 pub use exp::{exp, expm1, tanh};
 pub use log::{ln, ln_1p};
 pub use pow::powf;
 pub use rope::{ROPE_ANGLE_MAX, rope_freqs, rope_sin_cos};
 pub use slices::{
-    SliceFns, Tier, exp_slice, exp_slice_to, exp_sub_slice, gelu_tanh_slice, sigmoid_slice,
-    silu_slice, slice_fns, tanh_slice, tier,
+    SliceFns, Tier, exp_slice, exp_slice_to, exp_sub_slice, gelu_erf_slice, gelu_tanh_slice,
+    sigmoid_slice, silu_slice, slice_fns, tanh_slice, tier,
 };
 pub use trig::{cos, sin, sin_cos};
 

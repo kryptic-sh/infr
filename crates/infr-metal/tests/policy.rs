@@ -236,7 +236,7 @@ fn every_activation_has_its_own_arm_in_the_gated_shader() {
             Activation::Silu | Activation::Gelu | Activation::Sigmoid | Activation::ReluSquared => {
             }
             // No arm in the shader: `compile` refuses it.
-            Activation::SwigluOai | Activation::Situ { .. } => {}
+            Activation::GeluErf | Activation::SwigluOai | Activation::Situ { .. } => {}
         }
     }
     let mut codes = std::collections::BTreeSet::new();
@@ -274,5 +274,59 @@ fn a_clamp_is_refused_on_a_sigmoid_or_squared_relu_gate_only() {
             why.contains("metal Op::GatedAct: post-activation swiglu_clamp"),
             "{why}"
         );
+    }
+}
+
+#[test]
+fn encoder_only_ops_and_masks_are_refused() {
+    use infr_core::graph::{Activation, AttnMask, Graph, Op};
+    use infr_core::tensor::{DType, TensorDesc};
+
+    let mut g = Graph::new();
+    let gu = g.input(TensorDesc::new(vec![1, 8], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![1, 4], DType::F32));
+    g.push(Op::GatedActFused {
+        gu,
+        dst,
+        rows: 1,
+        nff: 4,
+        act: Activation::GeluErf,
+        swiglu_clamp: None,
+    });
+    assert!(
+        policy::check_supported_graph(&g)
+            .unwrap_err()
+            .contains("GeluErf")
+    );
+
+    for mask in [
+        AttnMask::BidirectionalSwa(4),
+        AttnMask::BidirectionalAlibi {
+            max_bias_bits: 8.0f32.to_bits(),
+        },
+    ] {
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![1, 4], DType::F32));
+        let k = g.input(TensorDesc::new(vec![4], DType::F16));
+        let v = g.input(TensorDesc::new(vec![4], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![1, 4], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: k,
+            v_cache: v,
+            dst,
+            rows: 1,
+            kv_len: 1,
+            n_head: 1,
+            n_kv: 1,
+            head_dim: 4,
+            scale: 0.5,
+            mask,
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        assert!(policy::check_supported_graph(&g).is_err());
     }
 }

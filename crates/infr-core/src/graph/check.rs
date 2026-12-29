@@ -436,6 +436,14 @@ pub fn check_attention(g: &Graph, op: &Op) -> Result<(), String> {
     if let Some(b) = key_bias {
         check_score_bias(g, b, rows, kv_len, "Op::Attention key_bias")?;
     }
+    if let AttnMask::BidirectionalAlibi { max_bias_bits } = mask {
+        let max_bias = f32::from_bits(max_bias_bits);
+        if !max_bias.is_finite() || max_bias < 0.0 {
+            return Err(format!(
+                "Op::Attention BidirectionalAlibi: max_bias ({max_bias}) must be finite and >= 0"
+            ));
+        }
+    }
     let Some(c) = comp else {
         return Ok(());
     };
@@ -451,11 +459,12 @@ pub fn check_attention(g: &Graph, op: &Op) -> Result<(), String> {
     }
     if matches!(
         mask,
-        AttnMask::Canvas { .. } | AttnMask::BidirectionalSwa(_)
+        AttnMask::Canvas { .. }
+            | AttnMask::BidirectionalSwa(_)
+            | AttnMask::BidirectionalAlibi { .. }
     ) {
         return Err(
-            "Op::Attention comp: AttnMask::Canvas / AttnMask::BidirectionalSwa — \
-             compressed visibility is causal by definition"
+            "Op::Attention comp: non-causal mask — compressed visibility is causal by definition"
                 .into(),
         );
     }

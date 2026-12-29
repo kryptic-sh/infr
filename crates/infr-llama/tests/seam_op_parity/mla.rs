@@ -174,6 +174,9 @@ fn mla_attends(mask: AttnMask, abs: usize, kv_len: usize) -> std::ops::Range<usi
             let hi = (abs + half + 1).min(kv_len);
             lo.min(hi)..hi
         }
+        AttnMask::BidirectionalAlibi { .. } => {
+            unreachable!("Op::Mla refuses BidirectionalAlibi")
+        }
     }
 }
 

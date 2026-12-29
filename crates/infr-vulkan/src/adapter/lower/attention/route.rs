@@ -154,8 +154,10 @@ pub(in crate::adapter) fn replay_with(
         AttnMask::Causal => 0usize,
         AttnMask::SlidingWindow(w) => *w,
         // Record-once decode replay is rows==1 causal-only (DiffusionGemma canvas
-        // denoise and bidirectional SWA never reach this path) — 0 is a placeholder.
-        AttnMask::Canvas { .. } | AttnMask::BidirectionalSwa(_) => 0usize,
+        // denoise and bidirectional masks never reach this path) — 0 is a placeholder.
+        AttnMask::Canvas { .. }
+        | AttnMask::BidirectionalSwa(_)
+        | AttnMask::BidirectionalAlibi { .. } => 0usize,
     };
     let def_scale = (*scale - 1.0 / (hd as f32).sqrt()).abs() < 1e-6;
     let pscale = if def_scale { 0.0 } else { *scale };

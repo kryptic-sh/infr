@@ -142,6 +142,134 @@ fn qwen35_attention_reads_the_kv_rows_its_own_graph_writes() {
     );
 }
 
+/// CPU reference parity for encoder attention masks: [`AttnMask::BidirectionalSwa`] (ModernBERT
+/// local SWA, `|j - i| <= w / 2`) and [`AttnMask::BidirectionalAlibi`] (JinaBERT v2 bidirectional
+/// ALiBi, non-power-of-two head count `nh = 6` exercising both `m0` and `m1` head slopes), plus
+/// explicit Vulkan refusal.
+#[test]
+fn attention_symmetric_window_and_bidirectional_alibi_cpu_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let (rows, nh, nkv, hd) = (6usize, 6usize, 2usize, 8usize);
+    let kv_len = rows;
+    let scale = 1.0 / (hd as f32).sqrt();
+    let q_data = synth(rows * nh * hd, 41);
+    let k_data = synth(kv_len * nkv * hd, 42);
+    let v_data = synth(kv_len * nkv * hd, 43);
+
+    let run_mask = |mask: AttnMask| -> Vec<f32> {
+        let mut g = Graph::new();
+        let q = g.input(f32d(rows * nh * hd));
+        let kc = g.input(f32d(kv_len * nkv * hd));
+        let vc = g.input(f32d(kv_len * nkv * hd));
+        let dst = g.output(f32d(rows * nh * hd));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale,
+            mask,
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        if let Some(vk) = gpu() {
+            assert!(
+                exec_zeroed(&vk, &g, dst).is_err(),
+                "vulkan must refuse {mask:?}"
+            );
+        }
+        run(
+            &cpu,
+            &g,
+            &[(q, &q_data), (kc, &k_data), (vc, &v_data)],
+            &[],
+            dst,
+            rows * nh * hd,
+        )
+    };
+
+    // 1. BidirectionalSwa(2): query i attends j iff |j - i| <= 1.
+    let got_swa = run_mask(AttnMask::BidirectionalSwa(2));
+    let group = nh / nkv;
+    let mut want_swa = vec![0.0f32; rows * nh * hd];
+    for i in 0..rows {
+        let lo = i.saturating_sub(1);
+        let hi = (i + 2).min(kv_len);
+        for h in 0..nh {
+            let kvh = h / group;
+            let qb = (i * nh + h) * hd;
+            let sc: Vec<f64> = (lo..hi)
+                .map(|j| {
+                    let kb = (j * nkv + kvh) * hd;
+                    (0..hd)
+                        .map(|d| q_data[qb + d] as f64 * k_data[kb + d] as f64)
+                        .sum::<f64>()
+                        * scale as f64
+                })
+                .collect();
+            let m = sc.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let l: f64 = sc.iter().map(|&s| (s - m).exp()).sum();
+            for (idx, &s) in sc.iter().enumerate() {
+                let j = lo + idx;
+                let p = (s - m).exp() / l;
+                let vb = (j * nkv + kvh) * hd;
+                for d in 0..hd {
+                    want_swa[qb + d] += (p * v_data[vb + d] as f64) as f32;
+                }
+            }
+        }
+    }
+    assert!(maxerr(&got_swa, &want_swa) < 1e-5);
+
+    // 2. BidirectionalAlibi(max_bias = 8.0) with nh = 6 (n_head_log2 = 4).
+    let max_bias = 8.0f32;
+    let got_alibi = run_mask(AttnMask::BidirectionalAlibi {
+        max_bias_bits: max_bias.to_bits(),
+    });
+    let n_head_log2 = 4.0f64;
+    let m0 = 2.0f64.powf(-max_bias as f64 / n_head_log2);
+    let m1 = 2.0f64.powf(-(max_bias as f64 * 0.5) / n_head_log2);
+    let mut want_alibi = vec![0.0f32; rows * nh * hd];
+    for i in 0..rows {
+        for h in 0..nh {
+            let kvh = h / group;
+            let slope = if h < 4 {
+                m0.powi((h + 1) as i32)
+            } else {
+                m1.powi((2 * (h - 4) + 1) as i32)
+            };
+            let qb = (i * nh + h) * hd;
+            let sc: Vec<f64> = (0..kv_len)
+                .map(|j| {
+                    let kb = (j * nkv + kvh) * hd;
+                    let dot = (0..hd)
+                        .map(|d| q_data[qb + d] as f64 * k_data[kb + d] as f64)
+                        .sum::<f64>()
+                        * scale as f64;
+                    dot - slope * (i.abs_diff(j) as f64)
+                })
+                .collect();
+            let m = sc.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let l: f64 = sc.iter().map(|&s| (s - m).exp()).sum();
+            for (j, &s) in sc.iter().enumerate() {
+                let p = (s - m).exp() / l;
+                let vb = (j * nkv + kvh) * hd;
+                for d in 0..hd {
+                    want_alibi[qb + d] += (p * v_data[vb + d] as f64) as f32;
+                }
+            }
+        }
+    }
+    assert!(maxerr(&got_alibi, &want_alibi) < 1e-5);
+}
+
 // ── Op::Attention sinks (deepseek4's attn_sinks) ─────────────────────────────────────────────
 
 /// Hand-written softmax attention with per-head SINKS, in f64, from

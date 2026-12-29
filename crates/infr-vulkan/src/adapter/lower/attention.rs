@@ -439,10 +439,13 @@ pub(in crate::adapter) fn attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     // full-context cache kv_len <= att_cap_rows always, so none of these gates move.
     let att_cap_rows = cap / (nkv * hd).max(1);
     infr_core::graph::check_attention(graph, op).map_err(be)?;
-    if matches!(mask, AttnMask::BidirectionalSwa(_)) {
-        return Err(be(
-            "vulkan adapter: Op::Attention with AttnMask::BidirectionalSwa is not supported on Vulkan",
-        ));
+    if matches!(
+        mask,
+        AttnMask::BidirectionalSwa(_) | AttnMask::BidirectionalAlibi { .. }
+    ) {
+        return Err(Error::Unsupported(format!(
+            "vulkan backend: Op::Attention mask {mask:?} is not yet implemented"
+        )));
     }
     let fuse_q8 = rows == 1
         && hd > 0

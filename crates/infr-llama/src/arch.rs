@@ -472,6 +472,27 @@ pub const GEMMA_EMBEDDING2: &str = "gemma-embedding2";
 /// with optional biases, optional `attn_output.bias` / `ffn_*.bias` / `rope_freqs.weight`, and
 /// unused optional `output.weight`. Runs on CPU only. `llama.cpp: src/models/llama-embed.cpp`.
 pub const LLAMA_EMBED: &str = "llama-embed";
+/// ModernBERT (`modern-bert`): bidirectional pre-norm LayerNorm encoder (without bias,
+/// `token_embd_norm.weight`, optional layer-0 `attn_norm.weight`, `output_norm.weight`), fused
+/// `attn_qkv.weight`, alternating global / symmetric-SWA NEOX RoPE attention (`pattern = 3,
+/// dense_first = true`, `rope.freq_base_swa`), fused `[ne, 2*n_ff]` `ffn_up.weight` with
+/// `hidden_activation` (default `Op::GeluErf`, or `Gelu` / `Silu`), and no LM head. Runs on CPU
+/// only. `llama.cpp: src/models/modern-bert.cpp`.
+pub const MODERN_BERT: &str = "modern-bert";
+/// JinaBERT v2 (`jina-bert-v2`): post-norm bidirectional ALiBi (`f_max_alibi_bias = 8.0`, NoPE)
+/// embedding encoder with `token_types.weight`, `token_embd_norm`, fused or split QKV with
+/// optional biases, optional full-projection `attn_q_norm` / `attn_k_norm`, required
+/// `attn_output.bias` and `ffn_down.bias`, optional second post-attention residual norm
+/// `attn_norm_2`, and three GELU/GeGLU FFN shapes (`ffn_gate` + `ffn_up`, fused `2*n_ff`
+/// `ffn_up`, or ungated `n_ff` `ffn_up`). Runs on CPU only.
+/// `llama.cpp: src/models/jina-bert-v2.cpp` + `src/models/bert.cpp`.
+pub const JINA_BERT_V2: &str = "jina-bert-v2";
+/// JinaBERT v3 (`jina-bert-v3`): post-norm bidirectional NEOX RoPE embedding encoder with
+/// optional row-0 `token_types.weight`, `token_embd_norm`, fused or split QKV with optional
+/// biases, optional `attn_output.bias`, post-attention and post-FFN LayerNorms, ungated GELU FFN
+/// (`ffn_up` + optional bias -> `Op::Gelu` -> `ffn_down` + optional bias), and no LM head. Runs
+/// on CPU only. `llama.cpp: src/models/jina-bert-v3.cpp` + `src/models/bert.cpp`.
+pub const JINA_BERT_V3: &str = "jina-bert-v3";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -491,7 +512,8 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | DOTS3NOTE
         | MINICPM5_MOE | AFMOE | MELLUM | APERTUS | NOMIC_BERT | LLAMA_EMBED => Activation::Silu,
         GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA | NOMIC_BERT_MOE | GEMMA_EMBEDDING
-        | GEMMA_EMBEDDING2 => Activation::Gelu,
+        | GEMMA_EMBEDDING2 | JINA_BERT_V2 | JINA_BERT_V3 => Activation::Gelu,
+        MODERN_BERT => Activation::GeluErf,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
         KIMI_K3 | KIMI_K31 => Activation::Situ {
@@ -562,6 +584,9 @@ pub const TRANSFORMER: &[&str] = &[
     GEMMA_EMBEDDING,
     GEMMA_EMBEDDING2,
     LLAMA_EMBED,
+    MODERN_BERT,
+    JINA_BERT_V2,
+    JINA_BERT_V3,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,
@@ -712,6 +737,9 @@ pub const ALL: &[&str] = &[
     GEMMA_EMBEDDING,
     GEMMA_EMBEDDING2,
     LLAMA_EMBED,
+    MODERN_BERT,
+    JINA_BERT_V2,
+    JINA_BERT_V3,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,

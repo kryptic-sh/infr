@@ -25,6 +25,16 @@ pub struct SessionStable {
     pub(super) has_wk: Vec<bool>,
     pub(super) has_q_norm: Vec<bool>,
     pub(super) has_k_norm: Vec<bool>,
+    /// Per-layer presence of `attn_q_norm.bias` / `attn_k_norm.bias` (`jina-bert-v2`).
+    pub(super) has_q_norm_b: Vec<bool>,
+    pub(super) has_k_norm_b: Vec<bool>,
+    /// Whether layer 0 carries optional `attn_norm.weight` (`modern-bert`).
+    pub(super) has_layer0_attn_norm: bool,
+    /// Per-layer presence of `attn_norm_2.{weight,bias}` (`jina-bert-v2`).
+    pub(super) has_attn_norm_2: Vec<bool>,
+    /// Per-layer presence of `ffn_gate.weight` and fused `[ne, 2*n_ff]` `ffn_up.weight` (`jina-bert-v2`).
+    pub(super) has_ffn_gate: Vec<bool>,
+    pub(super) has_fused_ffn_up: Vec<bool>,
     /// Per-layer presence of optional/required `attn_sinks.weight` (`gpt-oss`, `mimo2`).
     pub(super) has_sinks: Vec<bool>,
     /// Per-layer presence of an on-disk fused `attn_qkv.weight` projection (`mimo2`).

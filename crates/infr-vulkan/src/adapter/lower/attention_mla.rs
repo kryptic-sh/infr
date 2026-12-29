@@ -94,10 +94,10 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         AttnMask::Causal => (0u32, 0u32, 0u32),
         AttnMask::SlidingWindow(w) => (1u32, *w as u32, 0u32),
         AttnMask::Canvas { lo } => (2u32, 0u32, *lo as u32),
-        AttnMask::BidirectionalSwa(_) => {
-            return Err(be(
-                "vulkan Op::Mla: AttnMask::BidirectionalSwa is not supported on Vulkan",
-            ));
+        AttnMask::BidirectionalSwa(_) | AttnMask::BidirectionalAlibi { .. } => {
+            return Err(be(format!(
+                "vulkan adapter: Op::Mla does not support mask {mask:?}"
+            )));
         }
     };
     let kbias = key_bias.map(r).transpose()?;

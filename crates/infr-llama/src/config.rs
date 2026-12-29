@@ -22,6 +22,7 @@ mod hunyuan;
 mod hy_v3;
 mod hy_v4;
 mod hy_v4_flash;
+mod jina_bert;
 mod kimi_k3;
 mod kimi_linear;
 mod lfm2;
@@ -33,6 +34,7 @@ mod minimax_m2;
 mod minimax_m3;
 mod mistral3;
 mod mistral_large4;
+mod modern_bert;
 mod moe;
 mod nemotron_h;
 mod nomic_bert;
@@ -454,9 +456,22 @@ pub struct Config {
     pub dense_2_feat_out: usize,
     /// `gemma-embedding`: `{arch}.dense_3_feat_in` (`0` = no `dense_3.weight`).
     pub dense_3_feat_in: usize,
+    /// ModernBERT (`arch::MODERN_BERT`): non-causal bidirectional pre-norm LayerNorm encoder
+    /// without norm biases, alternating global / symmetric-SWA NEOX RoPE attention, and fused
+    /// gated FFN (`Op::GeluErf` by default). `false` for every other arch.
+    pub modern_bert: bool,
+    /// JinaBERT v2 (`arch::JINA_BERT_V2`): non-causal bidirectional ALiBi (NoPE) post-norm
+    /// LayerNorm encoder with optional full-projection QK LayerNorm, `attn_norm_2`, and three
+    /// GELU/GeGLU FFN shapes. `false` for every other arch.
+    pub jina_bert_v2: bool,
+    /// JinaBERT v3 (`arch::JINA_BERT_V3`): non-causal bidirectional NEOX RoPE post-norm
+    /// LayerNorm encoder with ungated GELU FFN. `false` for every other arch.
+    pub jina_bert_v3: bool,
+    /// Maximum ALiBi head slope bias (`8.0` for `jina-bert-v2`, `0.0` elsewhere).
+    pub max_alibi_bias: f32,
     /// Non-causal bidirectional attention (`!attention.causal`): full sequence runs in one pass
-    /// with `AttnMask::Canvas { lo: 0 }` (or `AttnMask::BidirectionalSwa` on SWA layers) and no
-    /// causal chunking / KV prefix reuse.
+    /// with `AttnMask::Canvas { lo: 0 }` (or `AttnMask::BidirectionalSwa` / `BidirectionalAlibi`)
+    /// and no causal chunking / KV prefix reuse.
     pub non_causal: bool,
     /// Vocabulary token-type count (`tokenizer.ggml.token_type_count`), required > 0 on
     /// `nomic-bert` / `nomic-bert-moe`.
@@ -880,6 +895,20 @@ pub struct Config {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Config {
+    /// Whether this model is a post-norm BERT-style encoder (`nomic-bert`, `nomic-bert-moe`,
+    /// `jina-bert-v2`, `jina-bert-v3`): `token_embd_norm` + optional row-0 `token_types.weight`,
+    /// post-attention and post-FFN LayerNorms (`attn_output_norm`, `layer_output_norm`), and no
+    /// `output_norm` / LM head.
+    pub fn is_bert_encoder(&self) -> bool {
+        self.nomic_bert || self.jina_bert_v2 || self.jina_bert_v3
+    }
+
+    /// Whether this model is an embedding-only non-causal encoder (`nomic-bert`, `nomic-bert-moe`,
+    /// `modern-bert`, `jina-bert-v2`, `jina-bert-v3`) without an LM head.
+    pub fn is_non_causal_encoder(&self) -> bool {
+        self.is_bert_encoder() || self.modern_bert
+    }
+
     /// The pooling strategy used when computing embeddings: the GGUF's `<arch>.pooling_type`
     /// when declared, defaulting to [`PoolingType::Mean`] for non-causal bidirectional encoders
     /// and [`PoolingType::Last`] for causal models that omit it.
@@ -893,7 +922,10 @@ impl Config {
 
     /// Whether this architecture is an embedding-only encoder without a generative LM head.
     pub fn is_embedding_only(&self) -> bool {
-        self.nomic_bert || self.gemma_embedding || self.gemma_embedding2 || self.llama_embed
+        self.is_non_causal_encoder()
+            || self.gemma_embedding
+            || self.gemma_embedding2
+            || self.llama_embed
     }
 
     /// Whether this model carries a host/device-gathered `per_layer_token_embd.weight` table.
@@ -1066,7 +1098,7 @@ impl Config {
     /// `mistral-large4`'s `rope_pattern[il] == false`, llama4 iRoPE's global-attention layers, or
     /// smollm3's). `false` for models without NoPE.
     pub fn is_nope_layer(&self, il: usize) -> bool {
-        if self.nemotron_h || self.glm5_next || self.granite_nope {
+        if self.nemotron_h || self.glm5_next || self.granite_nope || self.jina_bert_v2 {
             return true;
         }
         if !self.rope_pattern.is_empty() {

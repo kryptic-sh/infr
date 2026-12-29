@@ -45,7 +45,13 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// refused on Vulkan, Metal, and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.is_embedding_only() && be_name != "cpu" {
-        let arch = if c.nomic_bert_moe {
+        let arch = if c.modern_bert {
+            crate::arch::MODERN_BERT
+        } else if c.jina_bert_v2 {
+            crate::arch::JINA_BERT_V2
+        } else if c.jina_bert_v3 {
+            crate::arch::JINA_BERT_V3
+        } else if c.nomic_bert_moe {
             crate::arch::NOMIC_BERT_MOE
         } else if c.nomic_bert {
             crate::arch::NOMIC_BERT
@@ -856,16 +862,48 @@ mod tests {
 
     #[test]
     fn nomic_bert_allows_cpu_and_refuses_vulkan_metal_and_ep() {
-        for (moe, name) in [(false, "nomic-bert"), (true, "nomic-bert-moe")] {
-            let cfg = Config {
-                nomic_bert: true,
-                nomic_bert_moe: moe,
-                ..Config::default()
-            };
+        for (cfg, name) in [
+            (
+                Config {
+                    nomic_bert: true,
+                    ..Config::default()
+                },
+                "nomic-bert",
+            ),
+            (
+                Config {
+                    nomic_bert: true,
+                    nomic_bert_moe: true,
+                    ..Config::default()
+                },
+                "nomic-bert-moe",
+            ),
+            (
+                Config {
+                    modern_bert: true,
+                    ..Config::default()
+                },
+                "modern-bert",
+            ),
+            (
+                Config {
+                    jina_bert_v2: true,
+                    ..Config::default()
+                },
+                "jina-bert-v2",
+            ),
+            (
+                Config {
+                    jina_bert_v3: true,
+                    ..Config::default()
+                },
+                "jina-bert-v3",
+            ),
+        ] {
             assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
             for be in ["vulkan", "metal", "expert_parallel"] {
                 let err = refuse_unimplemented_arch_on(&cfg, be)
-                    .expect_err("non-CPU backend must refuse nomic-bert")
+                    .expect_err("non-CPU backend must refuse encoder")
                     .to_string();
                 assert!(
                     err.contains(name) && err.contains("CPU only"),

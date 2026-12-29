@@ -65,6 +65,9 @@ mod hy_v4;
 #[path = "config_tests/hy_v4_flash.rs"]
 mod hy_v4_flash;
 
+#[path = "config_tests/jina_bert.rs"]
+mod jina_bert;
+
 #[path = "config_tests/kimi_k3.rs"]
 mod kimi_k3;
 
@@ -97,6 +100,9 @@ mod mistral3;
 
 #[path = "config_tests/mistral_large4.rs"]
 mod mistral_large4;
+
+#[path = "config_tests/modern_bert.rs"]
+mod modern_bert;
 
 #[path = "config_tests/moe.rs"]
 mod moe;

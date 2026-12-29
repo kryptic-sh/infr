@@ -241,13 +241,15 @@ pub fn static_walk_live_positions(
                 if *rows != 1 {
                     return Err("a multi-row Attention keeps its baked position and length");
                 }
-                // A causal or sliding window is measured from the overridden `pos`; a canvas
-                // window's `lo` is a baked position.
+                // A causal or sliding window is measured from the overridden `pos`; canvas and
+                // encoder bidirectional windows keep baked positions.
                 if matches!(
                     mask,
-                    AttnMask::Canvas { .. } | AttnMask::BidirectionalSwa(_)
+                    AttnMask::Canvas { .. }
+                        | AttnMask::BidirectionalSwa(_)
+                        | AttnMask::BidirectionalAlibi { .. }
                 ) {
-                    return Err("a bidirectional Attention's window is incompatible with replay");
+                    return Err("a non-causal Attention mask is incompatible with decode replay");
                 }
                 // The score bias is `[rows, kv_len]` at the baked length (`TopkMask` makes it).
                 // Sinks are a per-head weight and read no position.
@@ -300,6 +302,7 @@ pub fn static_walk_live_positions(
             | Op::HyperConnectPostIndep { .. }
             | Op::Silu { .. }
             | Op::Gelu { .. }
+            | Op::GeluErf { .. }
             | Op::ReluSquared { .. }
             | Op::Xielu { .. }
             | Op::GaussianTopk { .. }
@@ -556,6 +559,36 @@ pub fn check_implemented_fields(op: &infr_core::graph::Op) -> Result<(), String>
     Err(why.into())
 }
 
+/// Refuses ops, activations, or masks that the Metal backend does not implement yet at compile
+/// time, before any command buffer runs.
+pub fn check_supported_graph(g: &infr_core::graph::Graph) -> Result<(), String> {
+    use infr_core::graph::{Activation, AttnMask, Op};
+    for (i, op) in g.ops.iter().enumerate() {
+        match *op {
+            Op::GatedAct { act, .. } | Op::GatedActFused { act, .. } | Op::MoeFfn { act, .. }
+                if act == Activation::GeluErf =>
+            {
+                return Err(format!(
+                    "op {i} ({}) uses Activation::GeluErf, which is not yet implemented on Metal",
+                    op.kind()
+                ));
+            }
+            Op::Attention { mask, .. }
+                if matches!(
+                    mask,
+                    AttnMask::BidirectionalSwa(_) | AttnMask::BidirectionalAlibi { .. }
+                ) =>
+            {
+                return Err(format!(
+                    "op {i} (Attention) uses {mask:?}, which is not yet implemented on Metal"
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// The code `gated_act` in `shaders/rope_ffn.metal` switches on to pick `act`'s arm.
 pub fn gated_act_code(act: infr_core::graph::Activation) -> u32 {
     use infr_core::graph::Activation;
@@ -564,6 +597,7 @@ pub fn gated_act_code(act: infr_core::graph::Activation) -> u32 {
         Activation::Gelu => 1,
         Activation::Sigmoid => 2,
         Activation::ReluSquared => 3,
+        Activation::GeluErf => unreachable!("`compile` refuses Activation::GeluErf"),
         Activation::SwigluOai => unreachable!("`compile` refuses Activation::SwigluOai"),
         Activation::Situ { .. } => unreachable!("`compile` refuses Activation::Situ"),
     }

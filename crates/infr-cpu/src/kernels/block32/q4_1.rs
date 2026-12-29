@@ -39,6 +39,11 @@ pub fn vec_dot_q4_1_32_batch<const CAPPED: bool>(
             return unsafe { vec_dot_q4_1_32_batch_avx2(row, q8s, in_f, out) };
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::vec_dot_q4_1_32_batch(row, q8s, in_f, out) };
+    }
     vec_dot_q4_1_32_batch_scalar(row, q8s, in_f, out);
 }
 

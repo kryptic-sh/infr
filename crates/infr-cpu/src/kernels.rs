@@ -7,9 +7,10 @@
 //!
 //! Every tier of a family computes the scalar kernel's value bit for bit (the rule is in
 //! `crate::simd`, and `kernels/tier_tests.rs` enforces it at every tier the host has); the one
-//! exception is `dots`' 16-wide AVX-512F f16/bf16 dots outside reference mode. On aarch64
-//! the `dotprod` tier's NEON kernels (`kernels/neon.rs`) cover Q4_K, Q6_K and Q8_0, one-row and
-//! batch; every other family runs its scalar kernel there.
+//! exception is `dots`' 16-wide AVX-512F f16/bf16 dots outside reference mode. On aarch64 the
+//! `dotprod` tier's NEON kernels (`kernels/neon.rs`) cover Q4_K (one-row, batch, and 2-/8-row
+//! tiles), Q5_K, Q6_K and Q8_0 (one-row and batch), and the native-32-block Q4_0, Q4_1, Q5_0,
+//! Q5_1, Q8_0 and IQ4_NL batch kernels; every other family runs its scalar kernel there.
 use crate::quant::{Q8, Q8x32};
 #[cfg(target_arch = "x86_64")]
 use crate::quant::{hadd_i32_xmm, hadd_i32_ymm};

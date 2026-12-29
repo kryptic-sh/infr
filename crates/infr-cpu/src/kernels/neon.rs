@@ -1,23 +1,27 @@
-//! The NEON kernels of the aarch64 `dotprod` tier ([`crate::simd::dotprod`]): Q4_K, Q6_K and
-//! Q8_0, one-row and batch.
+//! The NEON kernels of the aarch64 `dotprod` tier ([`crate::simd::dotprod`]): Q4_K (one-row,
+//! batch, and 2-/8-row multi-row tiles), Q5_K, Q6_K and Q8_0 (one-row and batch), and the
+//! native-32-block batch kernels of Q4_0, Q4_1, Q5_0, Q5_1, Q8_0 and IQ4_NL.
 //!
 //! Each computes its family's scalar kernel's value bit for bit, by one shape: the weight codes
-//! become signed bytes (Q4_K nibbles as `0..=15`, Q6_K codes as `q - 32`, Q8_0 bytes as they
-//! are), `sdot` (`vdotq_s32`: signed bytes, four products per i32 lane) gives each sub-block's
-//! integer dot, and the integer scale arithmetic and the float epilogue are the scalar kernel's
-//! own lines, run on those integers in the scalar kernel's order. Integer sums are exact in any
-//! order as long as nothing wraps; each helper states its bound. Q6_K dots `q - 32` instead of
-//! `q`, which gives `Σ q·x − 32·Σ x`, the integer its scalar kernel forms from two sums,
-//! directly.
+//! become signed bytes (Q4_K/Q4_0/Q4_1 nibbles as `0..=15`, Q5_K/Q5_0/Q5_1 codes as `0..=31`,
+//! Q6_K codes as `q - 32`, Q8_0 bytes and IQ4_NL codebook entries as they are), `sdot`
+//! (`vdotq_s32`: signed bytes, four products per i32 lane) gives each sub-block's integer dot,
+//! and the integer scale arithmetic and the float epilogue are the scalar kernel's own lines,
+//! run on those integers in the scalar kernel's order. Integer sums are exact in any order as
+//! long as nothing wraps; each helper states its bound. Q6_K dots `q - 32` instead of `q`, which
+//! gives `Σ q·x − 32·Σ x`, the integer its scalar kernel forms from two sums, directly.
 //!
-//! What is not vectorized: the per-block float epilogue (a handful of scalar operations per 256
-//! elements, the scalar kernel's own) and the 6-bit scale unpacking (`k4`). The sparse part of a
+//! What is not vectorized: the per-block float epilogue (a handful of scalar operations per
+//! block, the scalar kernel's own) and the 6-bit scale unpacking (`k4`). The sparse part of a
 //! split activation (`Q8::hi`) is not these kernels' business: `vec_dot_hi` adds it outside them
 //! at every tier.
 //!
-//! The batch kernels decode the weight row once and dot it against [`TILE`] activation rows at a
-//! time, so each weight load serves that many `sdot`s. The 2- and 8-row Q4_K tiles have no NEON
-//! form of their own: below their x86 tiers they run the batch kernel row by row.
+//! The single-row batch kernels decode the weight row once and dot it against [`TILE`]
+//! activation rows at a time, so each weight load serves that many `sdot`s. The Q4_K 2- and
+//! 8-row tiles decode their weight rows once and share each activation sub-block load across all
+//! weight rows in the tile while sharing each weight sub-block load across the activation tile,
+//! deferring the horizontal sum to once per `(weight row, activation row, super-block)` via
+//! `vmlaq_n_s32`.
 
 use super::*;
 use std::arch::aarch64::*;
@@ -239,15 +243,202 @@ fn q4k_tile<const N: usize>(ks: &[Q4kScales], w: &[i8], q: [&Q8; N]) -> [f32; N]
     sumf
 }
 
-/// `vec_dot_q4k_batch` at the `dotprod` tier.
-#[target_feature(enable = "neon,dotprod")]
-pub(super) fn vec_dot_q4k_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
-    let nb = in_f / Q4K_QK;
+/// Decode one Q4_K weight row's codes (`nb * 256` bytes, `0..=15`) and per-block scales.
+#[inline]
+#[target_feature(enable = "neon")]
+fn q4k_decode(row: &[u8], nb: usize) -> (Vec<i8>, Vec<Q4kScales>) {
     let mut w = vec![0i8; nb * Q4K_QK];
     let mut ks = Vec::with_capacity(nb);
     for b in 0..nb {
         let blk = &row[b * Q4K_BYTES..b * Q4K_BYTES + Q4K_BYTES];
         q4k_codes(&blk[16..Q4K_BYTES], &mut w[b * Q4K_QK..b * Q4K_QK + Q4K_QK]);
+        ks.push(Q4kScales::of(blk));
+    }
+    (w, ks)
+}
+
+/// `vec_dot_q4k_batch` at the `dotprod` tier.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) fn vec_dot_q4k_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+    let nb = in_f / Q4K_QK;
+    let (w, ks) = q4k_decode(row, nb);
+    tiled!(q8s, out, q4k_tile(&ks, &w));
+}
+
+/// `R` decoded Q4_K weight rows against `N` activation rows, sharing each activation sub-block
+/// load across all `R` weight rows and each weight sub-block load across all `N` activation rows.
+///
+/// The sub-block scale multiplication (`vmlaq_n_s32`) is folded into one `int32x4_t` accumulator
+/// per `(weight row, activation row)` across the 8 sub-blocks, deferring the horizontal sum to
+/// once per super-block. Each lane of `sub` is within ±8·15·128 = ±15,360, multiplied by
+/// `sc <= 63` gives ±967,680, and summed over 8 sub-blocks stays within ±7.8×10^6 (total sum
+/// across 4 lanes within ±3.1×10^7 << `i32::MAX`): integer arithmetic is exact and bit-identical
+/// to `q4k_block`.
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+fn q4k_multi_tile<const R: usize, const N: usize>(
+    ks: [&[Q4kScales]; R],
+    w: [&[i8]; R],
+    q: [&Q8; N],
+) -> [[f32; N]; R] {
+    let nb = ks[0].len();
+    let mut sumf = [[0f32; N]; R];
+    for b in 0..nb {
+        let a: [&[i8]; N] = q.map(|q| act(q, b));
+        let mut sd_v = [[vdupq_n_s32(0); N]; R];
+        let mut sm = [[0i32; N]; R];
+        for s in 0..8usize {
+            let off = s * 32;
+            let a_lo: [int8x16_t; N] = std::array::from_fn(|t| ld_s8(a[t], off));
+            let a_hi: [int8x16_t; N] = std::array::from_fn(|t| ld_s8(a[t], off + 16));
+            let bsum: [i32; N] = std::array::from_fn(|t| q[t].bsums[b * 8 + s]);
+            for i in 0..R {
+                let w_blk = &w[i][b * Q4K_QK..b * Q4K_QK + Q4K_QK];
+                let w0 = ld_s8(w_blk, off);
+                let w1 = ld_s8(w_blk, off + 16);
+                let sc = ks[i][b].sc[s];
+                let m = ks[i][b].m[s];
+                for t in 0..N {
+                    let lo = vdotq_s32(vdupq_n_s32(0), w0, a_lo[t]);
+                    let sub = vdotq_s32(lo, w1, a_hi[t]);
+                    sd_v[i][t] = vmlaq_n_s32(sd_v[i][t], sub, sc);
+                    sm[i][t] += m * bsum[t];
+                }
+            }
+        }
+        for i in 0..R {
+            let k = &ks[i][b];
+            for t in 0..N {
+                let sd = vaddvq_s32(sd_v[i][t]);
+                sumf[i][t] += q[t].d[b] * (k.d * sd as f32 - k.dmin * sm[i][t] as f32);
+            }
+        }
+    }
+    sumf
+}
+
+/// `vec_dot_q4k_batch2` at the `dotprod` tier: real 2-row tile (2 weight rows × 4 activation rows
+/// = 8 accumulators).
+#[target_feature(enable = "neon,dotprod")]
+pub(super) fn vec_dot_q4k_batch2(
+    row_a: &[u8],
+    row_b: &[u8],
+    q8s: &[Q8],
+    in_f: usize,
+    out_a: &mut [f32],
+    out_b: &mut [f32],
+) {
+    let nb = in_f / Q4K_QK;
+    let (wa, ksa) = q4k_decode(row_a, nb);
+    let (wb, ksb) = q4k_decode(row_b, nb);
+    let ks = [ksa.as_slice(), ksb.as_slice()];
+    let w = [wa.as_slice(), wb.as_slice()];
+    let mut r = 0;
+    while r + TILE <= q8s.len() {
+        let v = q4k_multi_tile::<2, TILE>(ks, w, std::array::from_fn(|t| &q8s[r + t]));
+        out_a[r..r + TILE].copy_from_slice(&v[0]);
+        out_b[r..r + TILE].copy_from_slice(&v[1]);
+        r += TILE;
+    }
+    while r < q8s.len() {
+        let v = q4k_multi_tile::<2, 1>(ks, w, [&q8s[r]]);
+        out_a[r] = v[0][0];
+        out_b[r] = v[1][0];
+        r += 1;
+    }
+}
+
+/// `vec_dot_q4k_batch8` at the `dotprod` tier: real 8-row tile (8 weight rows × 2 activation rows
+/// = 16 accumulators, fitting in 32 NEON registers without spills).
+#[target_feature(enable = "neon,dotprod")]
+pub(super) fn vec_dot_q4k_batch8(rows: [&[u8]; 8], q8s: &[Q8], in_f: usize, outs: [&mut [f32]; 8]) {
+    const ACT_TILE: usize = 2;
+    let nb = in_f / Q4K_QK;
+    let decoded: [(Vec<i8>, Vec<Q4kScales>); 8] = rows.map(|row| q4k_decode(row, nb));
+    let ks: [&[Q4kScales]; 8] = std::array::from_fn(|i| decoded[i].1.as_slice());
+    let w: [&[i8]; 8] = std::array::from_fn(|i| decoded[i].0.as_slice());
+    let mut r = 0;
+    while r + ACT_TILE <= q8s.len() {
+        let v = q4k_multi_tile::<8, ACT_TILE>(ks, w, std::array::from_fn(|t| &q8s[r + t]));
+        for i in 0..8 {
+            outs[i][r..r + ACT_TILE].copy_from_slice(&v[i]);
+        }
+        r += ACT_TILE;
+    }
+    while r < q8s.len() {
+        let v = q4k_multi_tile::<8, 1>(ks, w, [&q8s[r]]);
+        for i in 0..8 {
+            outs[i][r] = v[i][0];
+        }
+        r += 1;
+    }
+}
+
+// ─── Q5_K ──────────────────────────────────────────────────────────────────────────────────────
+
+const _: () = assert!(Q5K_QK == Q4K_QK && Q5K_D == Q4K_D && Q5K_MIN == Q4K_MIN);
+
+/// A Q5_K block's 256 codes in element order (`0..=31` each): sub-block `2k` takes the low
+/// nibbles of `ql[32k..32k+32]` plus bit `2k` of `qh`, sub-block `2k+1` takes the high nibbles
+/// plus bit `2k+1` of `qh`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn q5k_codes(blk: &[u8], out: &mut [i8]) {
+    let qh = &blk[16..48];
+    let ql = &blk[48..Q5K_BYTES];
+    let mask = vdupq_n_u8(0x0F);
+    let bit4 = vdupq_n_u8(0x10);
+    let qh0 = ld_u8(qh, 0);
+    let qh1 = ld_u8(qh, 16);
+    let mut u1 = 1u8;
+    let mut u2 = 2u8;
+    for k in 0..4 {
+        let u1v = vdupq_n_u8(u1);
+        let u2v = vdupq_n_u8(u2);
+        for (h, qhv) in [(0usize, qh0), (1, qh1)] {
+            let n = ld_u8(ql, 32 * k + 16 * h);
+            let hi_e = vandq_u8(vtstq_u8(qhv, u1v), bit4);
+            let hi_o = vandq_u8(vtstq_u8(qhv, u2v), bit4);
+            st_s8(
+                out,
+                64 * k + 16 * h,
+                vreinterpretq_s8_u8(vorrq_u8(vandq_u8(n, mask), hi_e)),
+            );
+            st_s8(
+                out,
+                64 * k + 32 + 16 * h,
+                vreinterpretq_s8_u8(vorrq_u8(vshrq_n_u8::<4>(n), hi_o)),
+            );
+        }
+        u1 <<= 2;
+        u2 <<= 2;
+    }
+}
+
+/// `vec_dot_q5k` at the `dotprod` tier. Each sub-block dot stays within ±32·31·128 < 2^17, so
+/// `sd` in [`q4k_block`] stays within ±8·63·2^17 < 2^26 (exact, no wrap).
+#[target_feature(enable = "neon,dotprod")]
+pub(super) fn vec_dot_q5k(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
+    let mut sumf = 0f32;
+    let mut w = [0i8; Q5K_QK];
+    for b in 0..in_f / Q5K_QK {
+        let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
+        q5k_codes(blk, &mut w);
+        let [iprod] = dots32::<1>(&w, [act(q8, b)]);
+        sumf += q4k_block(&Q4kScales::of(blk), q8, b, &iprod);
+    }
+    sumf
+}
+
+/// `vec_dot_q5k_batch` at the `dotprod` tier.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) fn vec_dot_q5k_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+    let nb = in_f / Q5K_QK;
+    let mut w = vec![0i8; nb * Q5K_QK];
+    let mut ks = Vec::with_capacity(nb);
+    for b in 0..nb {
+        let blk = &row[b * Q5K_BYTES..b * Q5K_BYTES + Q5K_BYTES];
+        q5k_codes(blk, &mut w[b * Q5K_QK..b * Q5K_QK + Q5K_QK]);
         ks.push(Q4kScales::of(blk));
     }
     tiled!(q8s, out, q4k_tile(&ks, &w));
@@ -425,4 +616,248 @@ pub(super) fn vec_dot_q8_0_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
     }
     let dw: Vec<[f32; 8]> = (0..nb).map(|b| q8_0_scales(q8_0_blocks(row, b))).collect();
     tiled!(q8s, out, q8_0_tile(&dw, &w));
+}
+
+// ─── Native 32-element blocks (Q4_0, Q4_1, Q5_0, Q5_1, narrow Q8_0, IQ4_NL) ────────────────────
+
+/// `N` `Q8x32` activation rows against `nb` decoded 32-element weight blocks in `w`, applying
+/// `epilogue(b, q[t], iprod, sumf[t])` strictly in block order `0..nb`. Each block's `iprod`
+/// stays within ±32·128·128 = ±2^19 (exact, no wrap).
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+fn blk32_tile<const N: usize>(
+    w: &[i8],
+    nb: usize,
+    q: [&Q8x32; N],
+    epilogue: impl Fn(usize, &Q8x32, i32, f32) -> f32,
+) -> [f32; N] {
+    let mut sumf = [0f32; N];
+    let quads = nb / 4;
+    for b4 in 0..quads {
+        let mut acc = [[vdupq_n_s32(0); 4]; N];
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "`j` is the block within the quad: it places the loads as well as the accumulators"
+        )]
+        for j in 0..4 {
+            let off = (4 * b4 + j) * 32;
+            let (w0, w1) = (ld_s8(w, off), ld_s8(w, off + 16));
+            for t in 0..N {
+                let lo = vdotq_s32(vdupq_n_s32(0), w0, ld_s8(&q[t].qs, off));
+                acc[t][j] = vdotq_s32(lo, w1, ld_s8(&q[t].qs, off + 16));
+            }
+        }
+        for t in 0..N {
+            let iprods = hsum4(acc[t]);
+            for (j, &iprod) in iprods.iter().enumerate() {
+                sumf[t] = epilogue(4 * b4 + j, q[t], iprod, sumf[t]);
+            }
+        }
+    }
+    for b in quads * 4..nb {
+        let off = b * 32;
+        let (w0, w1) = (ld_s8(w, off), ld_s8(w, off + 16));
+        for t in 0..N {
+            let lo = vdotq_s32(vdupq_n_s32(0), w0, ld_s8(&q[t].qs, off));
+            let acc = vdotq_s32(lo, w1, ld_s8(&q[t].qs, off + 16));
+            sumf[t] = epilogue(b, q[t], vaddvq_s32(acc), sumf[t]);
+        }
+    }
+    sumf
+}
+
+/// Run [`blk32_tile`] over `q8s`, [`TILE`] activation rows at a time and then 1 at a time.
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+fn blk32_dot_tiled(
+    w: &[i8],
+    nb: usize,
+    q8s: &[Q8x32],
+    out: &mut [f32],
+    epilogue: impl Fn(usize, &Q8x32, i32, f32) -> f32 + Copy,
+) {
+    let mut r = 0;
+    while r + TILE <= q8s.len() {
+        let v = blk32_tile::<TILE>(w, nb, std::array::from_fn(|t| &q8s[r + t]), epilogue);
+        out[r..r + TILE].copy_from_slice(&v);
+        r += TILE;
+    }
+    while r < q8s.len() {
+        out[r] = blk32_tile::<1>(w, nb, [&q8s[r]], epilogue)[0];
+        r += 1;
+    }
+}
+
+/// Unpack one 32-element Q5_0/Q5_1 block's 5-bit codes (`0..=31`) from its 32-bit `qh` mask and
+/// 16 packed-nibble `qs` bytes into `out[0..32]`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn q5_32_codes(qh: u32, qs: &[u8], out: &mut [i8]) {
+    const IDX_LO: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1];
+    const IDX_HI: [u8; 16] = [2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3];
+    const BIT_MASK: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+    let qh_bytes = vreinterpretq_u8_u32(vdupq_n_u32(qh));
+    let b01 = vqtbl1q_u8(qh_bytes, ld_u8(&IDX_LO, 0));
+    let b23 = vqtbl1q_u8(qh_bytes, ld_u8(&IDX_HI, 0));
+    let bits = ld_u8(&BIT_MASK, 0);
+    let bit4 = vdupq_n_u8(0x10);
+    let mask = vdupq_n_u8(0x0F);
+    let hi_lo = vandq_u8(vtstq_u8(b01, bits), bit4);
+    let hi_hi = vandq_u8(vtstq_u8(b23, bits), bit4);
+    let n = ld_u8(qs, 0);
+    st_s8(
+        out,
+        0,
+        vreinterpretq_s8_u8(vorrq_u8(vandq_u8(n, mask), hi_lo)),
+    );
+    st_s8(
+        out,
+        16,
+        vreinterpretq_s8_u8(vorrq_u8(vshrq_n_u8::<4>(n), hi_hi)),
+    );
+}
+
+/// `vec_dot_q4_0_32_batch` at the `dotprod` tier.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) fn vec_dot_q4_0_32_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+    let nb = in_f / Q4_0_QK;
+    let mut w = vec![0i8; nb * Q4_0_QK];
+    let mut d_arr = vec![0f32; nb];
+    let mask = vdupq_n_u8(0x0F);
+    for b in 0..nb {
+        let blk = &row[b * Q4_0_BYTES..b * Q4_0_BYTES + Q4_0_BYTES];
+        d_arr[b] = rdf16(&blk[Q4_0_D..Q4_0_D + 2]);
+        let n = ld_u8(&blk[2..Q4_0_BYTES], 0);
+        st_s8(&mut w, b * Q4_0_QK, vreinterpretq_s8_u8(vandq_u8(n, mask)));
+        st_s8(
+            &mut w,
+            b * Q4_0_QK + 16,
+            vreinterpretq_s8_u8(vshrq_n_u8::<4>(n)),
+        );
+    }
+    blk32_dot_tiled(&w, nb, q8s, out, |b, q, iprod, sumf| {
+        sumf + d_arr[b] * q.d[b] * (iprod as f32 - 8.0 * q.bsum[b] as f32)
+    });
+}
+
+/// `vec_dot_q4_1_32_batch` at the `dotprod` tier.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) fn vec_dot_q4_1_32_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+    let nb = in_f / Q4_1_QK;
+    let mut w = vec![0i8; nb * Q4_1_QK];
+    let mut d_arr = vec![0f32; nb];
+    let mut m_arr = vec![0f32; nb];
+    let mask = vdupq_n_u8(0x0F);
+    for b in 0..nb {
+        let blk = &row[b * Q4_1_BYTES..b * Q4_1_BYTES + Q4_1_BYTES];
+        d_arr[b] = rdf16(&blk[Q4_1_D..Q4_1_D + 2]);
+        m_arr[b] = rdf16(&blk[Q4_1_MIN..Q4_1_MIN + 2]);
+        let n = ld_u8(&blk[4..Q4_1_BYTES], 0);
+        st_s8(&mut w, b * Q4_1_QK, vreinterpretq_s8_u8(vandq_u8(n, mask)));
+        st_s8(
+            &mut w,
+            b * Q4_1_QK + 16,
+            vreinterpretq_s8_u8(vshrq_n_u8::<4>(n)),
+        );
+    }
+    blk32_dot_tiled(&w, nb, q8s, out, |b, q, iprod, sumf| {
+        sumf + q.d[b] * (d_arr[b] * iprod as f32 + m_arr[b] * q.bsum[b] as f32)
+    });
+}
+
+/// `vec_dot_q5_0_32_batch` at the `dotprod` tier.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) fn vec_dot_q5_0_32_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+    let nb = in_f / Q5_0_QK;
+    let mut w = vec![0i8; nb * Q5_0_QK];
+    let mut d_arr = vec![0f32; nb];
+    for b in 0..nb {
+        let blk = &row[b * Q5_0_BYTES..b * Q5_0_BYTES + Q5_0_BYTES];
+        d_arr[b] = rdf16(&blk[Q5_0_D..Q5_0_D + 2]);
+        let qh = u32::from_le_bytes(
+            blk[2..6]
+                .try_into()
+                .expect("the slice has the array's length"),
+        );
+        q5_32_codes(
+            qh,
+            &blk[6..Q5_0_BYTES],
+            &mut w[b * Q5_0_QK..b * Q5_0_QK + Q5_0_QK],
+        );
+    }
+    blk32_dot_tiled(&w, nb, q8s, out, |b, q, iprod, sumf| {
+        sumf + d_arr[b] * q.d[b] * (iprod as f32 - 16.0 * q.bsum[b] as f32)
+    });
+}
+
+/// `vec_dot_q5_1_32_batch` at the `dotprod` tier.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) fn vec_dot_q5_1_32_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+    let nb = in_f / Q5_1_QK;
+    let mut w = vec![0i8; nb * Q5_1_QK];
+    let mut d_arr = vec![0f32; nb];
+    let mut m_arr = vec![0f32; nb];
+    for b in 0..nb {
+        let blk = &row[b * Q5_1_BYTES..b * Q5_1_BYTES + Q5_1_BYTES];
+        d_arr[b] = rdf16(&blk[Q5_1_D..Q5_1_D + 2]);
+        m_arr[b] = rdf16(&blk[Q5_1_MIN..Q5_1_MIN + 2]);
+        let qh = u32::from_le_bytes(
+            blk[4..8]
+                .try_into()
+                .expect("the slice has the array's length"),
+        );
+        q5_32_codes(
+            qh,
+            &blk[8..Q5_1_BYTES],
+            &mut w[b * Q5_1_QK..b * Q5_1_QK + Q5_1_QK],
+        );
+    }
+    blk32_dot_tiled(&w, nb, q8s, out, |b, q, iprod, sumf| {
+        sumf + q.d[b] * (d_arr[b] * iprod as f32 + m_arr[b] * q.bsum[b] as f32)
+    });
+}
+
+/// `vec_dot_q8_0_32_batch` at the `dotprod` tier.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) fn vec_dot_q8_0_32_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+    let nb = in_f / Q8_0_QK;
+    let mut w = vec![0i8; nb * Q8_0_QK];
+    let mut d_arr = vec![0f32; nb];
+    for b in 0..nb {
+        let blk = &row[b * Q8_0_BYTES..b * Q8_0_BYTES + Q8_0_BYTES];
+        d_arr[b] = rdf16(&blk[Q8_0_D..Q8_0_D + 2]);
+        st_s8(&mut w, b * Q8_0_QK, vreinterpretq_s8_u8(ld_u8(blk, 2)));
+        st_s8(
+            &mut w,
+            b * Q8_0_QK + 16,
+            vreinterpretq_s8_u8(ld_u8(blk, 18)),
+        );
+    }
+    blk32_dot_tiled(&w, nb, q8s, out, |b, q, iprod, sumf| {
+        sumf + d_arr[b] * q.d[b] * iprod as f32
+    });
+}
+
+/// `vec_dot_iq4nl_32_batch` at the `dotprod` tier.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) fn vec_dot_iq4nl_32_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+    let nb = in_f / IQ4NL_QK;
+    let mut w = vec![0i8; nb * IQ4NL_QK];
+    let mut d_arr = vec![0f32; nb];
+    let table = ld_s8(&KVALUES_IQ4NL, 0);
+    let mask = vdupq_n_u8(0x0F);
+    for b in 0..nb {
+        let blk = &row[b * IQ4NL_BYTES..b * IQ4NL_BYTES + IQ4NL_BYTES];
+        d_arr[b] = rdf16(&blk[IQ4NL_D..IQ4NL_D + 2]);
+        let n = ld_u8(&blk[2..IQ4NL_BYTES], 0);
+        st_s8(&mut w, b * IQ4NL_QK, vqtbl1q_s8(table, vandq_u8(n, mask)));
+        st_s8(
+            &mut w,
+            b * IQ4NL_QK + 16,
+            vqtbl1q_s8(table, vshrq_n_u8::<4>(n)),
+        );
+    }
+    blk32_dot_tiled(&w, nb, q8s, out, |b, q, iprod, sumf| {
+        sumf + d_arr[b] * q.d[b] * iprod as f32
+    });
 }

@@ -25,6 +25,11 @@ pub fn vec_dot_q5_0_32_batch<const CAPPED: bool>(
     if let Some(k) = rows::Q5_0Rows::<CAPPED>::new(in_f) {
         return k.batch(row, q8s, out);
     }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::vec_dot_q5_0_32_batch(row, q8s, in_f, out) };
+    }
     vec_dot_q5_0_32_batch_scalar(row, q8s, in_f, out);
 }
 

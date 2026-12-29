@@ -820,6 +820,11 @@ pub fn vec_dot_q4k_batch2<const CAPPED: bool>(
             return unsafe { vec_dot_q4k_batch2_avx512bw(row_a, row_b, q8s, in_f, out_a, out_b) };
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::vec_dot_q4k_batch2(row_a, row_b, q8s, in_f, out_a, out_b) };
+    }
     // Scalar fallback: call single-row batch twice (still unpack once per row).
     vec_dot_q4k_batch::<CAPPED>(row_a, q8s, in_f, out_a);
     vec_dot_q4k_batch::<CAPPED>(row_b, q8s, in_f, out_b);
@@ -987,6 +992,11 @@ pub fn vec_dot_q4k_batch8<const CAPPED: bool>(
             // this file.
             return unsafe { vec_dot_q4k_batch8_avx512bw(rows, q8s, in_f, outs) };
         }
+    }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::dotprod::<CAPPED>() {
+        // SAFETY: the check licenses NEON and the dot-product extension on this CPU.
+        return unsafe { neon::vec_dot_q4k_batch8(rows, q8s, in_f, outs) };
     }
     // Fallback: call the per-row batch kernel (avx2/scalar dispatch) for each of the 8 rows.
     let [row0, row1, row2, row3, row4, row5, row6, row7] = rows;

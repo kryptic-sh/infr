@@ -74,17 +74,27 @@ enum Form {
 /// this architecture, and how to run it.
 type Family = (&'static str, DType, &'static [SimdTier], Form);
 
-/// The families with a NEON kernel at the aarch64 `dotprod` tier (`kernels/neon.rs`; the Q4_K
-/// 2- and 8-row tiles run its batch kernel row by row there).
-const NEON: [&str; 8] = [
+/// The families with a NEON kernel at the aarch64 `dotprod` tier (`kernels/neon.rs`; the
+/// native-32-block 8-row tiles run their per-row NEON batch kernels there).
+const NEON: [&str; 18] = [
     "q4k",
+    "q5k",
     "q6k",
     "q8_0",
     "q4k_batch",
     "q4k_batch2",
     "q4k_batch8",
+    "q5k_batch",
     "q6k_batch",
     "q8_0_batch",
+    "q4_0_32",
+    "q4_1_32",
+    "q5_0_32",
+    "q5_1_32",
+    "q8_0_32",
+    "iq4nl_32",
+    "q8_0_32_batch8",
+    "q5_0_32_batch8",
 ];
 
 /// A family's tiers besides scalar on this architecture: [`families`]' table lists the x86-64

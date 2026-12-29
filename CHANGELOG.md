@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::graph::MoeGating::SoftmaxWeight` added** (top-k on biased
+  logits, softmax over selected unbiased logits) for `zonos3`; Vulkan and Metal
+  explicitly refuse it until GPU support lands.
 - **`infr_core::DType::I64` and `AttnMask::BidirectionalLeftWindow(usize)`
   added** for `d2t` draft-to-target token maps and DFlash left-windowed
   bidirectional attention; Vulkan and Metal explicitly refuse
@@ -76,6 +79,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Speech decoder (`zonos3`) on CPU** — added `MoeGating::SoftmaxWeight`,
+  SuperBPE `zonos3` pre-tokenizer regex, hybrid gated-DeltaNet + NORM-RoPE GQA
+  attention (`attn_q_norm`, per-head sigmoid `attn_gate`), full cross-layer
+  `Op::AttnRes` bank, leading dense SiLU + LatentMoE, and tied embeddings,
+  verified against `llama-debug` on CPU; non-CPU backends are explicitly
+  refused pending GPU support.
 - **Speech & VLM decoders (`qwen3tts`, `hunyuan_vl`) on CPU** — added
   `qwen3tts` (`qwen3vl` lineage with smaller `output.weight` leading `-inf`
   padding and CLI sampling defaults) and `hunyuan_vl` (post-RoPE QK-norm,

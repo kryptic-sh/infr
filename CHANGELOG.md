@@ -55,6 +55,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **MiniCPM5 MoE & AFMoE (CPU)** — added CPU reference support for OpenBMB
+  `minicpm5_moe` and Arcee `afmoe` MoE decoders (elementwise sigmoid
+  `attn_gate`, NEOX RoPE, `sqrt(n_embd)` embedding scaling + SWA/NoPE +
+  pre-RoPE QK RMSNorm + sandwich norms on `afmoe`, dense lead + routed MoE with
+  `exp_probs_b.bias`, default-sigmoid gating, ungated shared SwiGLU expert,
+  optional tied `output.weight`, and `minicpm5`/`afmoe` tokenizer pre-types),
+  verified against `llama.cpp` (`<= 2.86e-6`); non-CPU backends are explicitly
+  refused pending GPU verification.
 - **BailingMoE2 & Dots1 (CPU)** — added CPU reference support for Ant Group
   `bailingmoe2` and RedNote `dots1` MoE decoders (per-head pre-RoPE QK RMSNorm
   + NEOX RoPE, fused/split QKV, routed MoE with optional `exp_probs_b.bias` and

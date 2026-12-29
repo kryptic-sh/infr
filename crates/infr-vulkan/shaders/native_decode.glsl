@@ -614,12 +614,9 @@ void dqblk(uint gstart, out float v[32]) {  // hf/og/d constant; hoist branch, o
 // gather ALU, not DRAM bandwidth.
 #include "kv_iq4nl.glsl"
 #endif
-#if defined(FMT_MXFP4)
-// The MXFP4 nibble values, byte-packed 4-per-u32 for the reason given at KV_IQ4NL_W above.
+#if defined(FMT_MXFP4) || defined(FMT_NVFP4)
+// The MXFP4/NVFP4 nibble values, byte-packed 4-per-u32 for the reason given at KV_IQ4NL_W above.
 #include "kv_mxfp4.glsl"
-#endif
-#if defined(FMT_NVFP4)
-const int KV_MXFP4[16] = int[](0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12);
 #endif
 #if defined(FMT_TQ1_0)
 const uint POW3[6] = uint[](1u, 3u, 9u, 27u, 81u, 243u);
@@ -748,7 +745,28 @@ float dq(uint g) {
     uint s = p / 16u; uint within = p % 16u;
     float d = ue4m3(rb(bd + s));
     uint idx = (within < 8u) ? (rb(bd + 4u + s * 8u + within) & 0xFu) : (rb(bd + 4u + s * 8u + within - 8u) >> 4u);
-    return float(KV_MXFP4[idx]) * d;
+    return float(kv_mxfp4(idx)) * d;
+}
+#define HAVE_DQBLK
+// A 32-aligned run is one half of a 64-element block (two 16-element sub-blocks): both scales come
+// from the block's aligned scale word, and all 16 qs bytes (36%4==0, +4, stride 16) load as one
+// aligned NW4 quad. Low nibbles -> [0..8) / [16..24), high nibbles -> [8..16) / [24..32).
+void dqblk(uint gstart, out float v[32]) {
+    uint wb = (gstart / 64u) * 9u;
+    uint half_idx = (gstart >> 5u) & 1u;
+    uint sc = NW(wb);
+    uint sh = half_idx << 4u;
+    float d0 = ue4m3((sc >> sh) & 0xFFu);
+    float d1 = ue4m3((sc >> (sh + 8u)) & 0xFFu);
+    uvec4 q = NW4(wb + 1u + half_idx * 4u);
+    for (uint w = 0u; w < 8u; w++) {
+        uint b0 = (q[w >> 2u] >> ((w & 3u) * 8u)) & 0xFFu;
+        v[w] = float(kv_mxfp4(b0 & 0xFu)) * d0;
+        v[w + 8u] = float(kv_mxfp4(b0 >> 4u)) * d0;
+        uint b1 = (q[2u + (w >> 2u)] >> ((w & 3u) * 8u)) & 0xFFu;
+        v[w + 16u] = float(kv_mxfp4(b1 & 0xFu)) * d1;
+        v[w + 24u] = float(kv_mxfp4(b1 >> 4u)) * d1;
+    }
 }
 #endif
 

@@ -1,7 +1,7 @@
 //! GPU↔host parity of the fp4, ternary and 1-bit weight decode `native_decode.glsl` does a
 //! 32-element run at a time (`dqblk`): every byte value at every byte position of a block that is
 //! not a scale, and every run of a block, decoded to the f32 `infr_gguf::dequant::dequant_block`
-//! gives. NVFP4 decodes through the per-element fallback and is held to the same bar.
+//! gives.
 //!
 //! The probe is the expert GEMV (`linear_native_id`) on an identity activation: `y[r][o]` is then
 //! element `r` of weight row `o`, a sum of one decoded value and zeros, so it is exact and needs no

@@ -698,26 +698,54 @@ pub(super) const ATTN: &[Entry] = &[
         &["-DKV_COOPMAT_BDA", "-DBR_TILE=64"],
     ),
     ("attn_flash_combine", "attn_flash_combine", &[]),
+    (
+        "attn_flash_combine",
+        "attn_flash_combine_sinks",
+        &["-DSINKS"],
+    ),
     ("attn_softmax", "attn_softmax", &[]),
     ("attn_softmax", "attn_softmax_s16", &["-DF16_SCORES"]),
+    ("attn_softmax", "attn_softmax_sinks", &["-DSINKS"]),
+    (
+        "attn_softmax",
+        "attn_softmax_s16_sinks",
+        &["-DF16_SCORES", "-DSINKS"],
+    ),
     ("attn_pv", "attn_pv", &[]),
     ("attn_pv_warp", "attn_pv_warp", &[]),
     ("attn_pv_reduce", "attn_pv_reduce", &[]),
-    // MLA attention (DeepSeek V2/V3): one workgroup per (token, head), 128 lanes on that
-    // head's math. Dispatched by `Recorder::mla`.
+    // MLA attention (DeepSeek V2/V3/V4, hy_v4, kimi, glm): one workgroup per (token, head), 128
+    // lanes on that head's math. Dispatched by `Recorder::mla`.
     ("mla", "mla", &[]),
     // YaRN freq_factors variant: the internal q_pe rope DIVIDES its angle by ff[pair]
-    // (`-DFREQ_FACTORS` adds the binding-5 ff buffer — see `Recorder::mla`).
+    // (`-DFREQ_FACTORS` adds the ff buffer — see `Recorder::mla`).
     ("mla", "mla_ff", &["-DFREQ_FACTORS"]),
     // deepseek32: `-DKEY_BIAS` adds the `[rows, kv_len]` additive score mask the lightning
-    // indexer's top-k expands into (`Op::Mla::key_bias`). Independent of FREQ_FACTORS, so all
-    // four combinations exist; the optional reads bind before `dst`, which stays last.
+    // indexer's top-k expands into (`Op::Mla::key_bias`).
     ("mla", "mla_bias", &["-DKEY_BIAS"]),
     ("mla", "mla_ff_bias", &["-DFREQ_FACTORS", "-DKEY_BIAS"]),
+    // Per-head attention sinks (`-DSINKS`, `Op::Mla::sinks`) and unroped MLA (`-DNO_ROPE`,
+    // `theta == 0.0`, mutually exclusive with `-DFREQ_FACTORS`).
+    ("mla", "mla_sinks", &["-DSINKS"]),
+    ("mla", "mla_ff_sinks", &["-DFREQ_FACTORS", "-DSINKS"]),
+    ("mla", "mla_bias_sinks", &["-DKEY_BIAS", "-DSINKS"]),
+    (
+        "mla",
+        "mla_ff_bias_sinks",
+        &["-DFREQ_FACTORS", "-DKEY_BIAS", "-DSINKS"],
+    ),
+    ("mla", "mla_norope", &["-DNO_ROPE"]),
+    ("mla", "mla_norope_bias", &["-DNO_ROPE", "-DKEY_BIAS"]),
+    ("mla", "mla_norope_sinks", &["-DNO_ROPE", "-DSINKS"]),
+    (
+        "mla",
+        "mla_norope_bias_sinks",
+        &["-DNO_ROPE", "-DKEY_BIAS", "-DSINKS"],
+    ),
     // `-DMLA_SG`: the subgroup single-pass tier — one pass over the keys with an online
     // softmax, and `subgroupAdd` in place of the 128-lane shared-memory tree. Needs the
     // pinned wave32 the plain builds do not (`kernel_sg`), so it is a separate SPIR-V rather
-    // than a runtime branch; `mla.sg_enabled = false` selects the four builds above instead.
+    // than a runtime branch; `mla.sg_enabled = false` selects the scalar builds above instead.
     ("mla", "mla_sg", &["-DMLA_SG"]),
     ("mla", "mla_sg_ff", &["-DMLA_SG", "-DFREQ_FACTORS"]),
     ("mla", "mla_sg_bias", &["-DMLA_SG", "-DKEY_BIAS"]),
@@ -726,26 +754,111 @@ pub(super) const ATTN: &[Entry] = &[
         "mla_sg_ff_bias",
         &["-DMLA_SG", "-DFREQ_FACTORS", "-DKEY_BIAS"],
     ),
+    ("mla", "mla_sg_sinks", &["-DMLA_SG", "-DSINKS"]),
+    (
+        "mla",
+        "mla_sg_ff_sinks",
+        &["-DMLA_SG", "-DFREQ_FACTORS", "-DSINKS"],
+    ),
+    (
+        "mla",
+        "mla_sg_bias_sinks",
+        &["-DMLA_SG", "-DKEY_BIAS", "-DSINKS"],
+    ),
+    (
+        "mla",
+        "mla_sg_ff_bias_sinks",
+        &["-DMLA_SG", "-DFREQ_FACTORS", "-DKEY_BIAS", "-DSINKS"],
+    ),
+    ("mla", "mla_sg_norope", &["-DMLA_SG", "-DNO_ROPE"]),
+    (
+        "mla",
+        "mla_sg_norope_bias",
+        &["-DMLA_SG", "-DNO_ROPE", "-DKEY_BIAS"],
+    ),
+    (
+        "mla",
+        "mla_sg_norope_sinks",
+        &["-DMLA_SG", "-DNO_ROPE", "-DSINKS"],
+    ),
+    (
+        "mla",
+        "mla_sg_norope_bias_sinks",
+        &["-DMLA_SG", "-DNO_ROPE", "-DKEY_BIAS", "-DSINKS"],
+    ),
 ];
 
 pub(super) const ATTN_KV: &[Entry] = &[
     ("attn", "attention", &[]),
     ("attn_combine", "attn_combine", &[]),
     ("attn_combine", "attn_combine_q8", &["-DQ8"]),
+    ("attn_combine", "attn_combine_sinks", &["-DSINKS"]),
+    (
+        "attn_combine",
+        "attn_combine_q8_sinks",
+        &["-DQ8", "-DSINKS"],
+    ),
     ("attn_combine", "attn_combine_live", &["-DUSE_LIVE"]),
     (
         "attn_combine",
         "attn_combine_live_q8",
         &["-DUSE_LIVE", "-DQ8"],
     ),
+    (
+        "attn_combine",
+        "attn_combine_live_sinks",
+        &["-DUSE_LIVE", "-DSINKS"],
+    ),
+    (
+        "attn_combine",
+        "attn_combine_live_q8_sinks",
+        &["-DUSE_LIVE", "-DQ8", "-DSINKS"],
+    ),
     ("attn_live", "attn_live", &[]),
     ("attn_kv", "attn_kv", &[]),
     ("attn_kv", "attn_kv_dyn", &["-DUSE_PARAMS"]),
-    // Per-head attention sinks (`Op::Attention::sinks`, deepseek4's `attn_sinks`): one extra
-    // logit per head in the softmax max + denominator, no value contribution. ONE build — plain
-    // f16 KV, static, bound (no Q8 / BDA / params twins): the adapter forces a sinks op onto
-    // this scalar path and errors on the shapes it can't serve.
+    // Per-head attention sinks (`Op::Attention::sinks`) on the scalar / replay-scalar fallback
+    // (when a shape falls below split-K's chunk floor or fails hd%4==0).
     ("attn_kv", "attn_kv_sinks", &["-DSINKS"]),
+    ("attn_kv", "attn_kv_sinks_bda", &["-DSINKS", "-DKV_BDA"]),
+    (
+        "attn_kv",
+        "attn_kv_q8_sinks",
+        &["-DKQ8", "-DVQ8", "-DSINKS"],
+    ),
+    ("attn_kv", "attn_kv_kq8_sinks", &["-DKQ8", "-DSINKS"]),
+    ("attn_kv", "attn_kv_vq8_sinks", &["-DVQ8", "-DSINKS"]),
+    (
+        "attn_kv",
+        "attn_kv_q8_sinks_bda",
+        &["-DKQ8", "-DVQ8", "-DSINKS", "-DKV_BDA"],
+    ),
+    (
+        "attn_kv",
+        "attn_kv_kq8_sinks_bda",
+        &["-DKQ8", "-DSINKS", "-DKV_BDA"],
+    ),
+    (
+        "attn_kv",
+        "attn_kv_vq8_sinks_bda",
+        &["-DVQ8", "-DSINKS", "-DKV_BDA"],
+    ),
+    ("attn_kv", "attn_kv_dyn_sinks", &["-DUSE_PARAMS", "-DSINKS"]),
+    (
+        "attn_kv",
+        "attn_kv_dyn_sinks_bda",
+        &["-DUSE_PARAMS", "-DSINKS", "-DKV_BDA"],
+    ),
+    (
+        "attn_kv",
+        "attn_kv_dyn_q8_sinks",
+        &["-DKQ8", "-DVQ8", "-DUSE_PARAMS", "-DSINKS"],
+    ),
+    (
+        "attn_kv",
+        "attn_kv_dyn_q8_sinks_bda",
+        &["-DKQ8", "-DVQ8", "-DUSE_PARAMS", "-DSINKS", "-DKV_BDA"],
+    ),
     // `Op::Attention::key_bias` (deepseek4 CSA's top-k mask, `Op::TopkMask`'s output): the same
     // ONE-build rule as SINKS above, and the two combine independently (`-DBIAS`, and
     // `-DSINKS -DBIAS` for CSA layers which carry both) — the mirror of `mla`'s
@@ -804,6 +917,17 @@ pub(super) const NC_FA: &[Entry] = &[
     ("attn_nc_fa", "attn_nc_fa_hd128", &[]),
     ("attn_nc_fa", "attn_nc_fa_hd256", &["-DHD_MAX=256"]),
     ("attn_nc_fa", "attn_nc_fa_hd512", &["-DHD_MAX=512"]),
+    ("attn_nc_fa", "attn_nc_fa_hd128_sinks", &["-DSINKS"]),
+    (
+        "attn_nc_fa",
+        "attn_nc_fa_hd256_sinks",
+        &["-DHD_MAX=256", "-DSINKS"],
+    ),
+    (
+        "attn_nc_fa",
+        "attn_nc_fa_hd512_sinks",
+        &["-DHD_MAX=512", "-DSINKS"],
+    ),
     // Each again with the P·V loop left whole for the driver to unroll (`-DPV_FULL_UNROLL`):
     // the builds `attn_nc_fa.pv_unroll8 = false` selects.
     (

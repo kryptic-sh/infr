@@ -126,10 +126,7 @@ impl std::fmt::Display for DecodeRefusal {
                  decode shape"
             ),
             Self::AttentionSinksOrBias { op } => {
-                write!(
-                    f,
-                    "op {op} (Attention): sinks / key_bias / comp have no dyn kernel"
-                )
+                write!(f, "op {op} (Attention): key_bias / comp have no dyn kernel")
             }
             Self::MixedKvLen { op, kv_len, prev } => write!(
                 f,
@@ -193,17 +190,16 @@ pub(super) fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             },
         },
     );
-    graph_decode_refusal_with_kv(graph, &kv_fused.skip)
+    graph_decode_refusal_with_kv(graph, &kv_fused.skip, &kv_fused.kv_write)
 }
 
-/// [`graph_decode_refusal`] with the fusion skips already planned (`plan.skip` from
-/// `plan_fusions` with the adapter's `FusionCfg`), so a caller that already planned the graph does
-/// not plan it again. Eligibility only asks whether a `WriteKv` is absorbed: `plan_kv_write` and
-/// the `mla_kv` / `indexer_kv` folds skip one (the other fusion passes skip none), so a full
-/// plan's `skip` gives the same answer.
+/// [`graph_decode_refusal`] with the fusion skips and KV-write fusions already planned
+/// (`plan.skip` / `plan.kv_write` from `plan_fusions` with the adapter's `FusionCfg`), so a
+/// caller that already planned the graph does not plan it again.
 pub(super) fn graph_decode_refusal_with_kv(
     graph: &Graph,
     kv_skip: &std::collections::HashSet<usize>,
+    kv_write: &std::collections::HashMap<usize, infr_core::fusion::KvWrite>,
 ) -> Option<DecodeRefusal> {
     if let Some(refusal) = unplanned_refusal(graph) {
         return Some(refusal);
@@ -262,11 +258,11 @@ pub(super) fn graph_decode_refusal_with_kv(
                         head_dim: *head_dim,
                     });
                 }
-                // Attention sinks, key_bias and the compressed segment have ONE kernel family
-                // (`attn_kv.comp`'s -DSINKS/-DBIAS/-DCOMP static builds) and no
-                // params-driven `_dyn` twin, so a replayed tape would run the split-K family that
-                // knows none of them. Force static.
-                if sinks.is_some() || key_bias.is_some() || comp.is_some() {
+                // Score bias (`key_bias`) and compressed key segments (`comp`) live on the
+                // static `attn_kv.comp` builds and have no params-driven `_dyn` twin. Plain
+                // per-head `sinks` replay via `attn_combine_live_sinks` / `attn_kv_dyn_sinks`.
+                let _ = sinks;
+                if key_bias.is_some() || comp.is_some() {
                     return Some(DecodeRefusal::AttentionSinksOrBias { op: i });
                 }
                 // Multi-position graph (see the comment above `attn_kv_len`): different kv_len across
@@ -305,10 +301,43 @@ pub(super) fn graph_decode_refusal_with_kv(
             // freq_factors (gemma4 proportional RoPE) binds via qk_norm_rope_dyn_ff.
             Op::QkNormRope { .. } => has_rope = true,
             // Standalone llama Rope replays via rope_f16_dyn (rope_f16_dyn_ff with freq_factors)
-            // — needs the f16-out builder shape (the f32 in-place form has no dyn kernel).
-            Op::Rope { dst, .. } => {
+            // — needs the f16-out forward non-NEOX builder shape, and cannot write a non-Q8
+            // sliding-window ring KV cache (`rope_f16_dyn` has no ring row mapping).
+            Op::Rope {
+                dst,
+                neox,
+                backward,
+                ..
+            } => {
                 if !matches!(graph.desc(*dst).dtype, infr_core::DType::F16) {
                     return Some(DecodeRefusal::F32Rope { op: i });
+                }
+                if *neox || *backward {
+                    return Some(DecodeRefusal::NoDynKernel {
+                        op: i,
+                        kind: "Rope",
+                    });
+                }
+                if let Some(kv) = kv_write.get(&i) {
+                    let cache = kv.cache();
+                    let cache_q8 = matches!(graph.desc(cache).dtype, infr_core::DType::Q8_0);
+                    let ring = graph.ops.iter().any(|op| {
+                        matches!(
+                            op,
+                            Op::Attention {
+                                k_cache,
+                                v_cache,
+                                mask: AttnMask::SlidingWindow(_),
+                                ..
+                            } if *k_cache == cache || *v_cache == cache
+                        )
+                    });
+                    if !cache_q8 && ring {
+                        return Some(DecodeRefusal::NoDynKernel {
+                            op: i,
+                            kind: "RopeRingKv",
+                        });
+                    }
                 }
                 has_rope = true;
             }

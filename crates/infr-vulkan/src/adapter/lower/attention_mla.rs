@@ -45,15 +45,13 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     else {
         unreachable!("`lower_op` sends only `Op::Mla` here");
     };
-    if sinks.is_some() {
-        return Err(be(
-            "vulkan Op::Mla: attention sinks are not yet implemented",
-        ));
-    }
-    if *theta == 0.0 {
-        return Err(be(
-            "vulkan Op::Mla: unroped MLA (theta == 0) is not yet implemented",
-        ));
+    if let Some(sk) = sinks {
+        let sk_len = graph.desc(*sk).numel();
+        if sk_len < *n_head as usize {
+            return Err(be(format!(
+                "vulkan Op::Mla: sinks length {sk_len} < n_head {n_head}"
+            )));
+        }
     }
     if let Some(b) = key_bias {
         infr_core::graph::check_score_bias(graph, *b, *rows, *kv_len, "Op::Mla key_bias")
@@ -97,9 +95,16 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         AttnMask::SlidingWindow(w) => (1u32, *w as u32, 0u32),
         AttnMask::Canvas { lo } => (2u32, 0u32, *lo as u32),
     };
-    let ff = freq_factors.map(r).transpose()?;
     let kbias = key_bias.map(r).transpose()?;
-    let rf = be_.rope_freq_table(*theta, *qk_rope_dim as usize)?;
+    let sk = sinks.map(r).transpose()?;
+    let (rf, ff) = if *theta == 0.0 {
+        (None, None)
+    } else {
+        (
+            Some(be_.rope_freq_table(*theta, *qk_rope_dim as usize)?),
+            freq_factors.map(r).transpose()?,
+        )
+    };
     rec.mla(
         r(*q)?,
         r(*k_cache)?,
@@ -119,11 +124,12 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         mask_type,
         window,
         *theta,
-        &*rf,
+        rf.as_deref(),
         cache_cap_rows,
         canvas_lo,
         ff,
         kbias,
+        sk,
     );
     Ok(())
 }

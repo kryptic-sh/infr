@@ -22,10 +22,20 @@ layout(push_constant) uniform PC {
     uint window;     // sliding-window span (0 = full causal); keys < qpos+1-window are masked
 } pc;
 #ifdef F16_SCORES
+#ifdef SINKS
+layout(binding = 0) readonly buffer SINKB { float sinks[]; }; // [nh]
+layout(binding = 1) buffer SB { float16_t s[]; };             // [nh, m, kv_pad] f16 scores, read + write
+#else
 layout(binding = 0) buffer SB { float16_t s[]; }; // [nh, m, kv_pad] f16 scores, read + write
+#endif
 #else
 layout(binding = 0) readonly buffer SB { float s[]; };      // [nh, m, kv_pad] f32 scores
+#ifdef SINKS
+layout(binding = 1) readonly buffer SINKB { float sinks[]; }; // [nh]
+layout(binding = 2) writeonly buffer PB { float16_t p[]; };   // same buffer: P rows, stride 2*kv_pad
+#else
 layout(binding = 1) writeonly buffer PB { float16_t p[]; }; // same buffer: P rows, stride 2*kv_pad
+#endif
 #endif
 
 shared float red[256];
@@ -55,6 +65,10 @@ void main() {
         barrier();
     }
     float m0 = red[0];
+#ifdef SINKS
+    float sk_h = sinks[h];
+    m0 = max(m0, sk_h);
+#endif
     barrier();
 
     // row sum of exp(s - max)
@@ -72,7 +86,11 @@ void main() {
         }
         barrier();
     }
-    float inv = 1.0 / red[0];
+    float denom = red[0];
+#ifdef SINKS
+    denom += exp(sk_h - m0);
+#endif
+    float inv = 1.0 / denom;
 
     // normalize (recompute exp; masked/padded/out-of-window keys → 0)
 #ifdef F16_SCORES

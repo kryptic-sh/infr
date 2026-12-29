@@ -229,7 +229,12 @@ layout(push_constant) uniform PC {
 layout(binding = 0) readonly buffer QB { uvec2 q4[]; }; // [q_len, nh, hd]
 layout(binding = 1) readonly buffer KB { uvec2 k4[]; }; // [rcap, nkv, hd] (ring rows)
 layout(binding = 2) readonly buffer VB { uvec2 v4[]; }; // [rcap, nkv, hd]
+#ifdef SINKS
+layout(binding = 3) readonly buffer SINKB { float sinks[]; }; // [nh]
+layout(binding = 4) writeonly buffer OB { float o[]; };       // [q_len, nh, hd]
+#else
 layout(binding = 3) writeonly buffer OB { float o[]; };   // [q_len, nh, hd]
+#endif
 
 shared uvec2 Qs[BM * QS_PITCH];   // the query tile (Q_ONCE), else a KC-dim chunk of it
 shared uvec2 KVs[BN * VP4];      // KC-dim chunk of the K block, then VC-dim chunks of V
@@ -505,11 +510,23 @@ void main() {
 #else
         uint gr = qr0 + r;
 #endif
+#ifdef SINKS
+        float sk_h = sinks[h];
+        float m_old = mrow[r];
+        float m_fin = max(m_old, sk_h);
+        float scorr = exp(m_old - m_fin);
+        float l = lrow[r] * scorr + exp(sk_h - m_fin);
+#else
         float l = lrow[r];
+#endif
         [[unroll]] for (uint c = 0u; c < NVC; c++) {
             uint d = c * VC + dq * 4u;
             if (gr < pc.q_len && d < hd) {
+#ifdef SINKS
+                vec4 v = (l > 0.0) ? (acc_o[i][c] * scorr) / l : vec4(0.0);
+#else
                 vec4 v = (l > 0.0) ? acc_o[i][c] / l : vec4(0.0);
+#endif
                 uint at = (gr * pc.nh + h) * hd + d;
                 o[at] = v.x;
                 o[at + 1u] = v.y;

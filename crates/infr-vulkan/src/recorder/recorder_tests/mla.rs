@@ -106,11 +106,12 @@ fn mla_matches_cpu_reference_at(sg: bool) {
         0, // mask_type: causal
         0, // window
         theta,
-        &*be.rope_freq_table(theta, qk_rope).unwrap(),
+        Some(&*be.rope_freq_table(theta, qk_rope).unwrap()),
         cap_rows as u32, // cache_cap_rows — ring capacity > kv_len
         0,               // canvas_lo — unused by the causal mask
         None,            // freq_factors — no YaRN divisors in the reference test
         None,            // key_bias — deepseek2 attends every causally-eligible key
+        None,            // sinks — no attention sinks in the reference test
     );
     rec.finish().unwrap();
     let mut bytes = vec![0u8; rows * nh * vhd * 4];
@@ -417,9 +418,10 @@ fn mla_ring_and_mask_matches_cpu_reference_at(sg: bool) {
             c.mask_type,
             c.window,
             theta,
-            &*be.rope_freq_table(theta, qk_rope).unwrap(),
+            Some(&*be.rope_freq_table(theta, qk_rope).unwrap()),
             c.cap as u32,
             c.canvas_lo,
+            None,
             None,
             None,
         );
@@ -529,9 +531,10 @@ fn mla_grid_is_heads_by_rows_until_a_side_passes_the_split_point() {
                 0,
                 0,
                 1e4,
-                &*rf,
+                Some(&*rf),
                 kv_len as u32,
                 0,
+                None,
                 None,
                 None,
             );

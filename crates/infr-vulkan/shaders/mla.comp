@@ -57,35 +57,57 @@ layout(binding = 1) readonly buffer KB { uint ku[]; };
 layout(binding = 2) readonly buffer WKB { float wk_b[]; };
 // wv_b: [n_head, kv_lora_rank, v_head_dim] — f32
 layout(binding = 3) readonly buffer WVB { float wv_b[]; };
-// rf: the internal q_pe rope's per-pair frequencies (`qk_rope_dim/2` floats), the CPU reference's
-// `rope_freqs` table for theta and qk_rope_dim, built on the host
-// (`VulkanBackend::rope_freq_table`), so the angle `pos * rf[p]` is the CPU's.
-layout(binding = 4) readonly buffer RFB { float rf[]; };
-// dst: [rows, n_head, v_head_dim] — f32 writeonly
+// The optional read bindings come BEFORE dst, in this order, because the hazard tracker treats
+// the TRAILING binding as the write: the recorder binds [q, k_cache, wk_b, wv_b, (rf), (ff),
+// (kbias), (sinks), dst], so `dst` must stay last or a read-only buffer would be marked written
+// and `dst` left untracked (no store→read barrier before the wo-projection reads it).
 //
-// The two optional read bindings come BEFORE dst, in this order, because the hazard tracker treats
-// the TRAILING binding as the write: the recorder binds [.., rf, ff, kbias, dst], so `dst` must stay
-// last or the read-only buffers would be marked written and `dst` left untracked (no store→read
-// barrier before the wo-projection reads it — nondeterminism).
-//
+//   -DNO_ROPE       Unroped MLA (theta == 0): omits the `rf` binding and copies `q_pe` into `sq`
+//                   without rotation. Mutually exclusive with `-DFREQ_FACTORS`.
 //   -DFREQ_FACTORS  YaRN per-pair frequency divisors (`qk_rope_dim/2` floats): the internal q_pe
 //                   rope's rotation angle is DIVIDED by ff[p].
 //   -DKEY_BIAS      Additive per-(row, key) score mask `[rows, kv_len]` (`Op::Mla::key_bias`) —
 //                   deepseek32's lightning-indexer top-k, 0 on the selected keys and -inf
 //                   elsewhere. Indexed by KEY POSITION, not by the ring row.
-#if defined(FREQ_FACTORS) && defined(KEY_BIAS)
-layout(binding = 5) readonly buffer FB { float ff[]; };
-layout(binding = 6) readonly buffer BB { float kbias[]; };
-layout(binding = 7) writeonly buffer DB { float dst[]; };
-#elif defined(FREQ_FACTORS)
-layout(binding = 5) readonly buffer FB { float ff[]; };
-layout(binding = 6) writeonly buffer DB { float dst[]; };
-#elif defined(KEY_BIAS)
-layout(binding = 5) readonly buffer BB { float kbias[]; };
-layout(binding = 6) writeonly buffer DB { float dst[]; };
-#else
-layout(binding = 5) writeonly buffer DB { float dst[]; };
+//   -DSINKS         Per-head attention-sink logits `[n_head]` (`Op::Mla::sinks`): one extra logit
+//                   per head joining the softmax max and denominator without contributing a value.
+#if defined(NO_ROPE) && defined(FREQ_FACTORS)
+#error "mla.comp: NO_ROPE and FREQ_FACTORS are mutually exclusive"
 #endif
+
+#ifdef NO_ROPE
+#define MLA_B_FF 4
+#else
+// rf: the internal q_pe rope's per-pair frequencies (`qk_rope_dim/2` floats), the CPU reference's
+// `rope_freqs` table for theta and qk_rope_dim, built on the host
+// (`VulkanBackend::rope_freq_table`), so the angle `pos * rf[p]` is the CPU's.
+layout(binding = 4) readonly buffer RFB { float rf[]; };
+#define MLA_B_FF 5
+#endif
+
+#ifdef FREQ_FACTORS
+layout(binding = MLA_B_FF) readonly buffer FB { float ff[]; };
+#define MLA_B_BIAS (MLA_B_FF + 1)
+#else
+#define MLA_B_BIAS MLA_B_FF
+#endif
+
+#ifdef KEY_BIAS
+layout(binding = MLA_B_BIAS) readonly buffer BB { float kbias[]; };
+#define MLA_B_SINKS (MLA_B_BIAS + 1)
+#else
+#define MLA_B_SINKS MLA_B_BIAS
+#endif
+
+#ifdef SINKS
+layout(binding = MLA_B_SINKS) readonly buffer SB { float sinks[]; };
+#define MLA_B_DST (MLA_B_SINKS + 1)
+#else
+#define MLA_B_DST MLA_B_SINKS
+#endif
+
+// dst: [rows, n_head, v_head_dim] — f32 writeonly
+layout(binding = MLA_B_DST) writeonly buffer DB { float dst[]; };
 
 // Add the score mask at key POSITION `j` (NOT the ring row) for this workgroup's query row. The
 // no-mask build adds NOTHING rather than adding a literal 0.0 — `x + 0.0` is not the identity on
@@ -97,7 +119,9 @@ layout(binding = 5) writeonly buffer DB { float dst[]; };
 #define ADD_KEY_BIAS(d, tok, j) (d)
 #endif
 
+#ifndef NO_ROPE
 #include "rope_angle.glsl"
+#endif
 
 // The absorbed+roped query (key_len wide) and the V accumulator (kv_lora_rank wide) — shared
 // across the workgroup's 128 lanes, each lane owning a strided slice.
@@ -207,6 +231,12 @@ void main() {
         }
         sq[j] = s;
     }
+#ifdef NO_ROPE
+    // Unroped MLA (theta == 0): copy q_pe directly into sq[kv_lora_rank ..].
+    for (uint d = tid; d < pc.qk_rope_dim; d += 128u) {
+        sq[pc.kv_lora_rank + d] = q[q_off + pc.qk_nope_dim + d];
+    }
+#else
     // Rope q_pe into sq[kv_lora_rank ..]: pair p owned by lane p, p+128, ... (qk_rope_dim ≤ 64,
     // so at most ceil(64/128) = 1 pair per lane); each lane computes sin/cos for its pair.
     uint hf = pc.qk_rope_dim >> 1u;
@@ -225,6 +255,7 @@ void main() {
         sq[pc.kv_lora_rank + i0] = a * c - b * s;
         sq[pc.kv_lora_rank + i1] = a * s + b * c;
     }
+#endif
     barrier();
 
     // ── Mask range ──
@@ -360,6 +391,24 @@ void main() {
         }
         batch++;
     }
+#ifdef SINKS
+    // Fold per-head attention sink into the finished (m, l, sv): joins the max and denominator
+    // without contributing a value row, matching CPU `Op::Mla`.
+    float sk_h = sinks[h];
+    float m_fin = max(m, sk_h);
+    float s_alpha = (m_fin > m) ? exp(m - m_fin) : 1.0;
+    l = running_sum(l, s_alpha, exp(sk_h - m_fin));
+    if (m_fin > m) {
+        for (uint s = 0u; s < MLA_SG_VSLOTS; s++) {
+            uint dp = tid + s * 128u;
+            if (dp < v_pairs) {
+                uint d = 2u * dp;
+                sv[d] *= s_alpha;
+                sv[d + 1u] *= s_alpha;
+            }
+        }
+    }
+#endif
     // `sv` is written and read by ONE lane each (strided ownership), so the only shared hazard in
     // the loop was `sgred` — already ordered by the ping-pong. This barrier is the one that
     // publishes `sv` to the wv_b projection below, whose lanes read slices they do not own.
@@ -404,6 +453,9 @@ void main() {
     // lmax is only valid in thread 0's register; broadcast it to every lane via shared memory
     // (threads 1..127 would otherwise compute `exp(x - (-3e38)) = +inf` in pass 2).
     if (tid == 0u) {
+#ifdef SINKS
+        lmax = max(lmax, sinks[h]);
+#endif
         red[0] = lmax;
     }
     barrier();
@@ -449,6 +501,9 @@ void main() {
     // sumw is accumulated in thread 0's register only; broadcast it via shared memory so every
     // lane uses the true denominator (threads 1..127 would otherwise divide by ~1e-20 → 1e20).
     if (tid == 0u) {
+#ifdef SINKS
+        sumw += exp(sinks[h] - lmax);
+#endif
         red[0] = sumw;
     }
     barrier();

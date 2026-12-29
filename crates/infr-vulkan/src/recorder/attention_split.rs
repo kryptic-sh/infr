@@ -60,7 +60,7 @@ impl<'a> Recorder<'a> {
     ) {
         self.attn_kv_split_impl(
             q, kc, vc, o, pm, pl, pacc, rows, pos, kv_len, nh, nkv, hd, chunk, n_chunks, scale,
-            window, canvas_lo, k_q8, v_q8, cap, batched, None, None, None,
+            window, canvas_lo, k_q8, v_q8, cap, batched, None, None, None, None,
         );
     }
 
@@ -124,6 +124,7 @@ impl<'a> Recorder<'a> {
             None,
             None,
             Some([qa, dact, sact]),
+            None,
         );
     }
 
@@ -194,6 +195,7 @@ impl<'a> Recorder<'a> {
             Some((k_addr, v_addr)),
             kv_ml,
             None,
+            None,
         );
     }
 
@@ -260,6 +262,7 @@ impl<'a> Recorder<'a> {
             Some((k_addr, v_addr)),
             kv_ml,
             Some([qa, dact, sact]),
+            None,
         );
     }
 
@@ -267,7 +270,7 @@ impl<'a> Recorder<'a> {
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
     )]
-    fn attn_kv_split_impl(
+    pub(crate) fn attn_kv_split_impl(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -317,6 +320,8 @@ impl<'a> Recorder<'a> {
         kv_ml: Option<infr_core::DType>,
         // Fused `-DQ8` pass-2 output `(qa, dact, sact)`; None keeps plain `attn_combine`.
         q8_out: Option<[&dyn Buffer; 3]>,
+        // Optional per-head attention sinks `[nh]` folded in pass 2 (`attn_combine -DSINKS`).
+        sinks: Option<&dyn Buffer>,
     ) {
         assert_split_limits("attn_kv_split", hd, chunk, n_chunks);
         let bda = kv_addr.is_some();
@@ -498,7 +503,7 @@ impl<'a> Recorder<'a> {
             gy,
             gz,
         );
-        self.attn_split_combine([pm, pl, pacc], o, rows, nh, hd, n_chunks, q8_out);
+        self.attn_split_combine([pm, pl, pacc], o, rows, nh, hd, n_chunks, q8_out, sinks);
     }
 
     /// The rows-batched side of [`Self::attn_kv_split_impl`]: the subgroup width its kernel is
@@ -646,6 +651,7 @@ impl<'a> Recorder<'a> {
         hd: usize,
         n_chunks: usize,
         q8_out: Option<[&dyn Buffer; 3]>,
+        sinks: Option<&dyn Buffer>,
     ) {
         // pass 2: combine — split each (row, head)'s hd outputs across `ntile` workgroups for
         // occupancy. The combine is row-agnostic: rows*nh independent [n_chunks] partial sets.
@@ -658,19 +664,43 @@ impl<'a> Recorder<'a> {
             hd.is_multiple_of(ntile as usize),
             "attn_combine: hd ({hd}) must be a multiple of ntile ({ntile}); hdt=hd/ntile would drop dims"
         );
-        let mut p2 = [0u8; 16];
+        let mut p2 = [0u8; 20];
         p2[0..4].copy_from_slice(&((rows * nh) as u32).to_ne_bytes());
         p2[4..8].copy_from_slice(&(hd as u32).to_ne_bytes());
         p2[8..12].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
         p2[12..16].copy_from_slice(&ntile.to_ne_bytes());
+        p2[16..20].copy_from_slice(&(nh as u32).to_ne_bytes());
+        let p2_len = if sinks.is_some() { 20 } else { 16 };
         if let Some([qa, dact, sact]) = q8_out {
             self.attn_combine_q8(
                 [pm, pl, pacc],
+                sinks,
                 [o, qa, dact, sact],
                 rows * nh,
                 hd,
                 ntile,
-                &p2,
+                &p2[..p2_len],
+            );
+        } else if let Some(sk) = sinks {
+            let k2 = self.be.kernel(
+                "attn_combine_sinks",
+                crate::kernels::attn_combine_sinks_spv(),
+                5,
+                20,
+            );
+            self.neutral();
+            self.dispatch_wide(
+                k2,
+                &[
+                    Self::vkb(pm),
+                    Self::vkb(pl),
+                    Self::vkb(pacc),
+                    Self::vkb(sk),
+                    Self::vkb(o),
+                ],
+                1,
+                &p2[..20],
+                (rows * nh) as u32 * ntile,
             );
         } else {
             let k2 = self
@@ -681,7 +711,7 @@ impl<'a> Recorder<'a> {
                 k2,
                 &[Self::vkb(pm), Self::vkb(pl), Self::vkb(pacc), Self::vkb(o)],
                 1,
-                &p2,
+                &p2[..16],
                 (rows * nh) as u32 * ntile,
             );
         }
@@ -689,41 +719,73 @@ impl<'a> Recorder<'a> {
 
     /// Fused `-DQ8` pass 2 of [`Self::attn_split_combine`]: merges partials into `o` and quantizes
     /// `o` into `(qa, dact, sact)` in one wave32 dispatch.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "partials, optional sinks, fused Q8 outputs, shape, and push bytes"
+    )]
     fn attn_combine_q8(
         &self,
         [pm, pl, pacc]: [&dyn Buffer; 3],
+        sinks: Option<&dyn Buffer>,
         [o, qa, dact, sact]: [&dyn Buffer; 4],
         rows_nh: usize,
         hd: usize,
         ntile: u32,
-        p2: &[u8; 16],
+        p2: &[u8],
     ) {
         assert!(
             hd > 0 && (hd / ntile as usize).is_multiple_of(32),
             "attn_combine_q8: tile width hd/ntile ({hd}/{ntile}) must be a positive multiple of 32"
         );
-        let k2 = self.be.kernel_sg(
-            "attn_combine_q8",
-            crate::kernels::attn_combine_q8_spv(),
-            7,
-            16,
-            32,
-        );
-        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
-        self.dispatch_wide(
-            k2,
-            &[
-                Self::vkb(pm),
-                Self::vkb(pl),
-                Self::vkb(pacc),
-                Self::vkb(o),
-                Self::vkb(qa),
-                Self::vkb(dact),
-                Self::vkb(sact),
-            ],
-            4,
-            p2,
-            rows_nh as u32 * ntile,
-        );
+        if let Some(sk) = sinks {
+            let k2 = self.be.kernel_sg(
+                "attn_combine_q8_sinks",
+                crate::kernels::attn_combine_q8_sinks_spv(),
+                8,
+                20,
+                32,
+            );
+            self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
+            self.dispatch_wide(
+                k2,
+                &[
+                    Self::vkb(pm),
+                    Self::vkb(pl),
+                    Self::vkb(pacc),
+                    Self::vkb(sk),
+                    Self::vkb(o),
+                    Self::vkb(qa),
+                    Self::vkb(dact),
+                    Self::vkb(sact),
+                ],
+                4,
+                p2,
+                rows_nh as u32 * ntile,
+            );
+        } else {
+            let k2 = self.be.kernel_sg(
+                "attn_combine_q8",
+                crate::kernels::attn_combine_q8_spv(),
+                7,
+                16,
+                32,
+            );
+            self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
+            self.dispatch_wide(
+                k2,
+                &[
+                    Self::vkb(pm),
+                    Self::vkb(pl),
+                    Self::vkb(pacc),
+                    Self::vkb(o),
+                    Self::vkb(qa),
+                    Self::vkb(dact),
+                    Self::vkb(sact),
+                ],
+                4,
+                p2,
+                rows_nh as u32 * ntile,
+            );
+        }
     }
 }

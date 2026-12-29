@@ -68,6 +68,35 @@ impl<'a> Recorder<'a> {
         scale: f32,
         f16_scores: bool,
     ) {
+        self.attention_prefill_nonfa_impl(
+            q, kc, vc, attn, s, pv_part, n, kv_len, nh, nkv, hd, pos_offset, window, scale,
+            f16_scores, None,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub(crate) fn attention_prefill_nonfa_impl(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        attn: &dyn Buffer,
+        s: &dyn Buffer,
+        pv_part: &dyn Buffer,
+        n: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        pos_offset: usize,
+        window: usize,
+        scale: f32,
+        f16_scores: bool,
+        sinks: Option<&dyn Buffer>,
+    ) {
         let mpad = (n.div_ceil(64) * 64) as u32;
         // kv padded to NONFA_KV_TILE; extra cols are masked in softmax (and their V is not read by
         // attn_pv). Still %64 so the 4-warp fallback + softmax + attn_pv are unaffected.
@@ -143,35 +172,76 @@ impl<'a> Recorder<'a> {
             nh as u32,
         );
 
-        // stage 2: row softmax (causal + optional sliding window), scores S → f16 P, in place
-        let ksm = if f16_scores {
-            self.be.kernel(
-                "attn_softmax_s16",
-                crate::kernels::attn_softmax_s16_spv(),
-                1,
-                20,
-            )
-        } else {
-            self.be
-                .kernel("attn_softmax", crate::kernels::attn_softmax_spv(), 2, 20)
-        };
-        let sm_buffers = [Self::vkb(s), Self::vkb(s)];
+        // stage 2: row softmax (causal + optional sliding window + optional sinks), scores S → f16 P, in place
         let mut ps = [0u8; 20];
         ps[0..4].copy_from_slice(&mpad.to_ne_bytes());
         ps[4..8].copy_from_slice(&kv_pad.to_ne_bytes());
         ps[8..12].copy_from_slice(&(kv_len as u32).to_ne_bytes());
         ps[12..16].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
         ps[16..20].copy_from_slice(&(window as u32).to_ne_bytes());
-        self.rounds(Rounds::ProbsF16);
-        self.dispatch3(
-            ksm,
-            &sm_buffers[..if f16_scores { 1 } else { 2 }],
-            1,
-            &ps,
-            mpad,
-            1,
-            nh as u32,
-        );
+        match (f16_scores, sinks) {
+            (true, Some(sk)) => {
+                let ksm = self.be.kernel(
+                    "attn_softmax_s16_sinks",
+                    crate::kernels::attn_softmax_s16_sinks_spv(),
+                    2,
+                    20,
+                );
+                self.rounds(Rounds::ProbsF16);
+                self.dispatch3(
+                    ksm,
+                    &[Self::vkb(sk), Self::vkb(s)],
+                    1,
+                    &ps,
+                    mpad,
+                    1,
+                    nh as u32,
+                );
+            }
+            (true, None) => {
+                let ksm = self.be.kernel(
+                    "attn_softmax_s16",
+                    crate::kernels::attn_softmax_s16_spv(),
+                    1,
+                    20,
+                );
+                self.rounds(Rounds::ProbsF16);
+                self.dispatch3(ksm, &[Self::vkb(s)], 1, &ps, mpad, 1, nh as u32);
+            }
+            (false, Some(sk)) => {
+                let ksm = self.be.kernel(
+                    "attn_softmax_sinks",
+                    crate::kernels::attn_softmax_sinks_spv(),
+                    3,
+                    20,
+                );
+                self.rounds(Rounds::ProbsF16);
+                self.dispatch3(
+                    ksm,
+                    &[Self::vkb(s), Self::vkb(sk), Self::vkb(s)],
+                    1,
+                    &ps,
+                    mpad,
+                    1,
+                    nh as u32,
+                );
+            }
+            (false, None) => {
+                let ksm = self
+                    .be
+                    .kernel("attn_softmax", crate::kernels::attn_softmax_spv(), 2, 20);
+                self.rounds(Rounds::ProbsF16);
+                self.dispatch3(
+                    ksm,
+                    &[Self::vkb(s), Self::vkb(s)],
+                    1,
+                    &ps,
+                    mpad,
+                    1,
+                    nh as u32,
+                );
+            }
+        }
 
         // stage 3: O = P·V  (one coopmat GEMM per head). Split-K when under-occupied: at high ctx
         // mpad is small so the base workgroup count ((mpad/64)*(hd/64)*nh) is far below the GPU's
@@ -306,14 +376,38 @@ impl<'a> Recorder<'a> {
         hd: usize,
         pos_offset: usize,
         stage: FlashStage,
-        // #74 slice 4 resurrection: Some((k_addr, v_addr)) → read the KV cache by 64-bit device address
-        // (kv_addr.glsl coopMatLoad base) via the `_bda` builds, opt-in (`attn_flash.kv_bda`) from
-        // the adapter. None → bound descriptors, EXACTLY as before. Only honored on the split-K Off
-        // path (partial/warp) — the fused single-kernel `attn_flash` and the Stage/Dequant
-        // experimental builds have no BDA arm, so they stay bound even when this is Some. kc/vc are
-        // ALWAYS bound (inert under BDA) so Recorder::sync keeps the KV store→read hazard edge.
         kv_addr: Option<(u64, u64)>,
         scale: f32,
+    ) {
+        self.attention_prefill_flash_impl(
+            q, kc, vc, attn, po, pm, pl, n, kv_len, nh, nkv, hd, pos_offset, stage, kv_addr, scale,
+            None,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub(crate) fn attention_prefill_flash_impl(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        attn: &dyn Buffer,
+        po: &dyn Buffer,
+        pm: &dyn Buffer,
+        pl: &dyn Buffer,
+        n: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        pos_offset: usize,
+        stage: FlashStage,
+        kv_addr: Option<(u64, u64)>,
+        scale: f32,
+        sinks: Option<&dyn Buffer>,
     ) {
         if hd == ATTN_FLASH_HD256_MAX_HD {
             // The hd=256 path is its own BM=16 accumulator-O build, not the shared-O hd<=128
@@ -369,6 +463,7 @@ impl<'a> Recorder<'a> {
             && !warp
             && matches!(stage, FlashStage::Off)
             && hd != ATTN_FLASH_HD256_MAX_HD
+            && sinks.is_none()
         {
             let (fname, fspv): (&'static str, &[u32]) = if bm == 32 {
                 ("attn_flash_bm32", crate::kernels::attn_flash_bm32_spv())
@@ -394,9 +489,10 @@ impl<'a> Recorder<'a> {
             );
             return;
         }
-        // split-K partials; when n_splits == 1 (except cm2), the partial normalizes directly into
-        // `attn` and skips `attn_flash_combine`.
-        let direct_out = n_splits == 1 && !cm2;
+        // split-K partials; when n_splits == 1 (except cm2 or sinks), the partial normalizes
+        // directly into `attn` and skips `attn_flash_combine`. With `sinks`, always emit
+        // unnormalized partials and let `attn_flash_combine_sinks` fold the per-head sink logit.
+        let direct_out = n_splits == 1 && !cm2 && sinks.is_none();
         if direct_out {
             debug_assert!(
                 attn.len_bytes() >= mpad as usize * nh * hd * 4,
@@ -496,7 +592,15 @@ impl<'a> Recorder<'a> {
         pp[12..16].copy_from_slice(&(nkv as u32).to_ne_bytes());
         pp[16..20].copy_from_slice(&(hd as u32).to_ne_bytes());
         pp[20..24].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
-        pp[24..28].copy_from_slice(&n_splits.to_ne_bytes());
+        // When `sinks` is present at `n_splits == 1`, pass 0 for `pc.n_splits` on non-cm2 partials
+        // so they skip their `pc.n_splits == 1u` direct-normalize shortcut and emit unnormalized
+        // `(po, pm, pl)` for `attn_flash_combine_sinks` (which still receives `n_splits == 1`).
+        let n_splits_pc = if !direct_out && !cm2 && n_splits == 1 {
+            0u32
+        } else {
+            n_splits
+        };
+        pp[24..28].copy_from_slice(&n_splits_pc.to_ne_bytes());
         pp[28..32].copy_from_slice(&ksplit.to_ne_bytes());
         pp[32..36].copy_from_slice(&scale.to_ne_bytes());
         if let Some((k_addr, v_addr)) = kv_addr.filter(|_| bda) {
@@ -525,7 +629,12 @@ impl<'a> Recorder<'a> {
         );
         if !direct_out {
             // combine → attn
-            self.attn_flash_combine([po, pm, pl], attn, [mpad, nh as u32, hd as u32, n_splits]);
+            self.attn_flash_combine(
+                [po, pm, pl],
+                sinks,
+                attn,
+                [mpad, nh as u32, hd as u32, n_splits],
+            );
         }
     }
 
@@ -742,17 +851,55 @@ impl<'a> Recorder<'a> {
         scale: f32,
         cap: usize,
     ) {
-        let gqa = crate::kernels::attn_gqa_heads(self.tuning().attn_nc_fa_gqa_heads, nh, nkv);
-        let rows64 = crate::kernels::attn_nc_fa_rows(
-            self.tuning().attn_nc_fa_rows,
-            gqa,
-            hd,
-            self.be.max_shared_memory_bytes(),
+        self.attention_prefill_nc_fa_impl(
+            q, kc, vc, attn, rows, kv_len, nh, nkv, hd, pos, window, scale, cap, None,
         );
-        let (name, spv, bm) =
-            crate::kernels::attn_nc_fa_spv(hd, self.tuning().attn_nc_fa_pv_unroll8, gqa, rows64)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub(crate) fn attention_prefill_nc_fa_impl(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        attn: &dyn Buffer,
+        rows: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        pos: usize,
+        window: usize,
+        scale: f32,
+        cap: usize,
+        sinks: Option<&dyn Buffer>,
+    ) {
+        let (gqa, name, spv, bm) = if sinks.is_some() {
+            let (name, spv, bm) = crate::kernels::attn_nc_fa_sinks_spv(hd)
                 .expect("attention_prefill_nc_fa: hd gated <= 512");
-        let k = self.be.kernel(name, spv, 4, 36);
+            (1usize, name, spv, bm)
+        } else {
+            let gqa = crate::kernels::attn_gqa_heads(self.tuning().attn_nc_fa_gqa_heads, nh, nkv);
+            let rows64 = crate::kernels::attn_nc_fa_rows(
+                self.tuning().attn_nc_fa_rows,
+                gqa,
+                hd,
+                self.be.max_shared_memory_bytes(),
+            );
+            let (name, spv, bm) = crate::kernels::attn_nc_fa_spv(
+                hd,
+                self.tuning().attn_nc_fa_pv_unroll8,
+                gqa,
+                rows64,
+            )
+            .expect("attention_prefill_nc_fa: hd gated <= 512");
+            (gqa, name, spv, bm)
+        };
+        let n_bufs = if sinks.is_some() { 5 } else { 4 };
+        let k = self.be.kernel(name, spv, n_bufs, 36);
         let mut p = [0u8; 36];
         p[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
@@ -774,14 +921,31 @@ impl<'a> Recorder<'a> {
                 crate::work::Split::Flat,
             );
         }
-        self.math(om::ATTN_F32);
-        self.dispatch(
-            k,
-            &[Self::vkb(q), Self::vkb(kc), Self::vkb(vc), Self::vkb(attn)],
-            1,
-            &p,
-            groups,
-        );
+        if let Some(sk) = sinks {
+            self.math(om::ATTN_F32);
+            self.dispatch(
+                k,
+                &[
+                    Self::vkb(q),
+                    Self::vkb(kc),
+                    Self::vkb(vc),
+                    Self::vkb(sk),
+                    Self::vkb(attn),
+                ],
+                1,
+                &p,
+                groups,
+            );
+        } else {
+            self.math(om::ATTN_F32);
+            self.dispatch(
+                k,
+                &[Self::vkb(q), Self::vkb(kc), Self::vkb(vc), Self::vkb(attn)],
+                1,
+                &p,
+                groups,
+            );
+        }
     }
 
     /// FlashAttention-2 register-O prefill (Br=128, per-thread register accumulator → no \[Br\]\[HD\]
@@ -824,29 +988,54 @@ impl<'a> Recorder<'a> {
     pub(super) fn attn_flash_combine(
         &self,
         [po, pm, pl]: [&dyn Buffer; 3],
+        sinks: Option<&dyn Buffer>,
         attn: &dyn Buffer,
         [mpad, nh, hd, n_splits]: [u32; 4],
     ) {
-        let kc2 = self.be.kernel_sg(
-            "attn_flash_combine",
-            crate::kernels::attn_flash_combine_spv(),
-            4,
-            16,
-            32,
-        );
         let mut pc2 = [0u8; 16];
         pc2[0..4].copy_from_slice(&mpad.to_ne_bytes());
         pc2[4..8].copy_from_slice(&nh.to_ne_bytes());
         pc2[8..12].copy_from_slice(&hd.to_ne_bytes());
         pc2[12..16].copy_from_slice(&n_splits.to_ne_bytes());
-        self.neutral();
-        self.dispatch_wide(
-            kc2,
-            &[Self::vkb(po), Self::vkb(pm), Self::vkb(pl), Self::vkb(attn)],
-            1,
-            &pc2,
-            mpad * nh,
-        );
+        if let Some(sk) = sinks {
+            let kc2 = self.be.kernel_sg(
+                "attn_flash_combine_sinks",
+                crate::kernels::attn_flash_combine_sinks_spv(),
+                5,
+                16,
+                32,
+            );
+            self.neutral();
+            self.dispatch_wide(
+                kc2,
+                &[
+                    Self::vkb(po),
+                    Self::vkb(pm),
+                    Self::vkb(pl),
+                    Self::vkb(sk),
+                    Self::vkb(attn),
+                ],
+                1,
+                &pc2,
+                mpad * nh,
+            );
+        } else {
+            let kc2 = self.be.kernel_sg(
+                "attn_flash_combine",
+                crate::kernels::attn_flash_combine_spv(),
+                4,
+                16,
+                32,
+            );
+            self.neutral();
+            self.dispatch_wide(
+                kc2,
+                &[Self::vkb(po), Self::vkb(pm), Self::vkb(pl), Self::vkb(attn)],
+                1,
+                &pc2,
+                mpad * nh,
+            );
+        }
     }
 
     /// [`Self::attention_prefill_flash_reg`] with the row tile `br` (128 or 64) given, so a test
@@ -937,7 +1126,12 @@ impl<'a> Recorder<'a> {
         );
         if !direct_out {
             // combine → attn
-            self.attn_flash_combine([po, pm, pl], attn, [mpad, nh as u32, hd as u32, n_splits]);
+            self.attn_flash_combine(
+                [po, pm, pl],
+                None,
+                attn,
+                [mpad, nh as u32, hd as u32, n_splits],
+            );
         }
     }
 }

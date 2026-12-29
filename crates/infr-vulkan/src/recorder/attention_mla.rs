@@ -37,20 +37,22 @@ impl<'a> Recorder<'a> {
         window: u32,
         theta: f32,
         // The internal q_pe rope's per-pair frequencies (`qk_rope_dim/2` floats):
-        // `VulkanBackend::rope_freq_table` for `theta` and `qk_rope_dim`.
-        freqs: &dyn Buffer,
+        // `VulkanBackend::rope_freq_table` for `theta` and `qk_rope_dim`. `None` selects the
+        // `-DNO_ROPE` build (`theta == 0.0`, skipping RoPE and copying `q_pe` directly).
+        freqs: Option<&dyn Buffer>,
         cache_cap_rows: u32,
         // `AttnMask::Canvas { lo }`'s lower bound. Read by the shader on `mask_type == 2` only;
         // pass 0 for the causal and sliding-window masks, which derive their own `lo`.
         canvas_lo: u32,
         // YaRN per-pair frequency divisors for the internal q_pe rope (`qk_rope_dim/2` floats) —
-        // selects the `-DFREQ_FACTORS` kernel build (a compile-time presence; the plain `mla`
-        // build has no ff binding).
+        // selects the `-DFREQ_FACTORS` kernel build (ignored when `freqs` is `None`).
         freq_factors: Option<&dyn Buffer>,
         // deepseek32's additive `[rows, kv_len]` top-k score mask — selects the `-DKEY_BIAS`
-        // build. Independent of `freq_factors`, hence the four kernels. Both optional reads bind
-        // BEFORE `dst`, which must stay the trailing (hazard-tracked write) binding.
+        // build. Independent of `freq_factors` and `sinks`.
         key_bias: Option<&dyn Buffer>,
+        // Per-head attention-sink logits `[n_head]` (`Op::Mla::sinks`) — selects the `-DSINKS`
+        // build. Binds before `dst`, which stays the trailing (hazard-tracked write) binding.
+        sinks: Option<&dyn Buffer>,
     ) {
         let key_len = (kv_lora_rank + qk_rope_dim) as usize;
         assert_shared_limit("mla", "key_len", key_len, MLA_MAX_KEY_LEN);
@@ -77,23 +79,32 @@ impl<'a> Recorder<'a> {
         push[48..52].copy_from_slice(&theta.to_ne_bytes());
         push[52..56].copy_from_slice(&cache_cap_rows.to_ne_bytes());
         push[56..60].copy_from_slice(&canvas_lo.to_ne_bytes());
-        // The optional reads bind BEFORE dst: the hazard tracker treats the trailing `n_out`
-        // bindings as writes, and `dst` must be the tracked one — binding ff/kbias last would mark
-        // read-only buffers as written and leave `dst` untracked (no barrier before the
-        // wo-projection read → nondeterminism).
+        // The optional reads bind BEFORE dst, in the exact order `mla.comp` declares them:
+        // [q, k_cache, wk_b, wv_b, (rf), (ff), (kbias), (sinks), dst]. The hazard tracker treats
+        // the trailing `n_out` bindings as writes, so `dst` must stay last.
         let mut bufs = vec![
             Self::vkb(q),
             Self::vkb(k_cache),
             Self::vkb(wk_b),
             Self::vkb(wv_b),
-            Self::vkb(freqs),
         ];
-        bufs.extend(freq_factors.map(Self::vkb));
+        let rope = match (freqs, freq_factors) {
+            (None, _) => crate::kernels::MlaRope::NoRope,
+            (Some(rf), Some(ff)) => {
+                bufs.push(Self::vkb(rf));
+                bufs.push(Self::vkb(ff));
+                crate::kernels::MlaRope::FreqFactors
+            }
+            (Some(rf), None) => {
+                bufs.push(Self::vkb(rf));
+                crate::kernels::MlaRope::Plain
+            }
+        };
         bufs.extend(key_bias.map(Self::vkb));
+        bufs.extend(sinks.map(Self::vkb));
         bufs.push(Self::vkb(dst));
         let sg = crate::kernels::mla_sg_tier(self.be.tuning(), self.be.caps());
-        let (name, spv) =
-            crate::kernels::mla_kernel(sg, freq_factors.is_some(), key_bias.is_some());
+        let (name, spv) = crate::kernels::mla_kernel(sg, rope, key_bias.is_some(), sinks.is_some());
         // The `-DMLA_SG` builds read `gl_SubgroupID` and index a `MLA_NSG`-wide shared array, both
         // sized from the pinned width — so they go through `kernel_sg`, which pins
         // the width AND sets `REQUIRE_FULL_SUBGROUPS`. The scalar builds need neither and

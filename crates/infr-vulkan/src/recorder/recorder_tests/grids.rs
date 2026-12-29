@@ -775,12 +775,16 @@ fn elementwise_ops_split_wide_grids() {
         (
             "attn_combine",
             vec![f(10 * 2), f(10 * 2), f(10 * 2 * HD), f(10 * HD)],
-            Box::new(|r, b| r.attn_split_combine([b[0], b[1], b[2]], b[3], 5, 2, HD, 2, None)),
+            Box::new(|r, b| {
+                r.attn_split_combine([b[0], b[1], b[2]], b[3], 5, 2, HD, 2, None, None)
+            }),
         ),
         (
             "attn_flash_combine",
             vec![f(2 * 10 * HD), f(2 * 10), f(2 * 10), f(10 * HD)],
-            Box::new(|r, b| r.attn_flash_combine([b[0], b[1], b[2]], b[3], [5, 2, HD as u32, 2])),
+            Box::new(|r, b| {
+                r.attn_flash_combine([b[0], b[1], b[2]], None, b[3], [5, 2, HD as u32, 2])
+            }),
         ),
         (
             "moe_bucket_scatter",

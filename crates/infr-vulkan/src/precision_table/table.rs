@@ -78,7 +78,12 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
-        stems: &[Stem::Exact("attn_softmax"), Stem::Exact("attn_softmax_s16")],
+        stems: &[
+            Stem::Exact("attn_softmax"),
+            Stem::Exact("attn_softmax_s16"),
+            Stem::Exact("attn_softmax_sinks"),
+            Stem::Exact("attn_softmax_s16_sinks"),
+        ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
@@ -114,6 +119,9 @@ pub static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Exact("attn_combine_live"),
+            Stem::Exact("attn_combine_live_sinks"),
+            Stem::Exact("attn_combine_sinks"),
+            Stem::Exact("attn_flash_combine_sinks"),
             Stem::Exact("attn_pv_reduce"),
             Stem::Exact("attn_temp"),
         ],
@@ -154,7 +162,9 @@ pub static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Exact("attn_combine_live_q8"),
+            Stem::Exact("attn_combine_live_q8_sinks"),
             Stem::Exact("attn_combine_q8"),
+            Stem::Exact("attn_combine_q8_sinks"),
         ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
@@ -319,7 +329,9 @@ pub static TABLE: &[Row] = &[
             Stem::Prefix("attn_partial_q8"),
             Stem::Prefix("attn_partial_vq8"),
             Stem::Exact("attn_nc_fa_hd128"),
+            Stem::Exact("attn_nc_fa_hd128_sinks"),
             Stem::Exact("attn_nc_fa_hd256"),
+            Stem::Exact("attn_nc_fa_hd256_sinks"),
             Stem::Exact("attn_partial_bda"),
             Stem::Exact("attn_partial_bda_rx"),
             Stem::Exact("attn_partial_mrows"),
@@ -359,7 +371,9 @@ pub static TABLE: &[Row] = &[
         stems: &[
             Stem::Prefix("mla_bias"),
             Stem::Prefix("mla_ff"),
+            Stem::Prefix("mla_norope"),
             Stem::Prefix("mla_sg_"),
+            Stem::Exact("mla_sinks"),
         ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32_Q],

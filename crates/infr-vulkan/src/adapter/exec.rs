@@ -858,7 +858,7 @@ fn execute_static_inner(
             .is_some();
         // Eligibility only asks whether a `WriteKv` is absorbed by the KV-write pass, which the
         // full plan answers, so reuse `plan.skip` instead of planning the graph again.
-        let is_dynamic = graph_decode_refusal_with_kv(g, &plan.skip).is_none();
+        let is_dynamic = graph_decode_refusal_with_kv(g, &plan.skip, &plan.kv_write).is_none();
         Ok((plan, dense_paged, is_dynamic))
     };
 

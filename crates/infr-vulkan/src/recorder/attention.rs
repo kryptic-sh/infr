@@ -34,15 +34,81 @@ impl<'a> Recorder<'a> {
         v_q8: bool,
         cap: usize,
     ) {
+        self.attn_kv_impl(
+            q, kc, vc, o, q_len, kv_len, nh, nkv, hd, pos_offset, window, scale, k_q8, v_q8, cap,
+            None, None,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub(crate) fn attn_kv_impl(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        o: &dyn Buffer,
+        q_len: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        pos_offset: usize,
+        window: usize,
+        scale: f32,
+        k_q8: bool,
+        v_q8: bool,
+        cap: usize,
+        kv_addr: Option<(u64, u64)>,
+        sinks: Option<&dyn Buffer>,
+    ) {
         assert_shared_limit("attn_kv", "hd", hd, ATTN_KV_MAX_HD);
-        let (name, spv) = match (k_q8, v_q8) {
-            (false, false) => ("attn_kv", crate::kernels::attn_kv_spv()),
-            (true, false) => ("attn_kv_kq8", crate::kernels::attn_kv_kq8_spv()),
-            (false, true) => ("attn_kv_vq8", crate::kernels::attn_kv_vq8_spv()),
-            (true, true) => ("attn_kv_q8", crate::kernels::attn_kv_q8_spv()),
+        let bda = kv_addr.is_some();
+        let (name, spv) = match (k_q8, v_q8, bda, sinks.is_some()) {
+            (false, false, false, false) => ("attn_kv", crate::kernels::attn_kv_spv()),
+            (true, false, false, false) => ("attn_kv_kq8", crate::kernels::attn_kv_kq8_spv()),
+            (false, true, false, false) => ("attn_kv_vq8", crate::kernels::attn_kv_vq8_spv()),
+            (true, true, false, false) => ("attn_kv_q8", crate::kernels::attn_kv_q8_spv()),
+            (false, false, true, false) => ("attn_kv_bda", crate::kernels::attn_kv_bda_spv()),
+            (true, false, true, false) => {
+                ("attn_kv_kq8_bda", crate::kernels::attn_kv_kq8_bda_spv())
+            }
+            (false, true, true, false) => {
+                ("attn_kv_vq8_bda", crate::kernels::attn_kv_vq8_bda_spv())
+            }
+            (true, true, true, false) => ("attn_kv_q8_bda", crate::kernels::attn_kv_q8_bda_spv()),
+            (false, false, false, true) => ("attn_kv_sinks", crate::kernels::attn_kv_sinks_spv()),
+            (true, false, false, true) => {
+                ("attn_kv_kq8_sinks", crate::kernels::attn_kv_kq8_sinks_spv())
+            }
+            (false, true, false, true) => {
+                ("attn_kv_vq8_sinks", crate::kernels::attn_kv_vq8_sinks_spv())
+            }
+            (true, true, false, true) => {
+                ("attn_kv_q8_sinks", crate::kernels::attn_kv_q8_sinks_spv())
+            }
+            (false, false, true, true) => {
+                ("attn_kv_sinks_bda", crate::kernels::attn_kv_sinks_bda_spv())
+            }
+            (true, false, true, true) => (
+                "attn_kv_kq8_sinks_bda",
+                crate::kernels::attn_kv_kq8_sinks_bda_spv(),
+            ),
+            (false, true, true, true) => (
+                "attn_kv_vq8_sinks_bda",
+                crate::kernels::attn_kv_vq8_sinks_bda_spv(),
+            ),
+            (true, true, true, true) => (
+                "attn_kv_q8_sinks_bda",
+                crate::kernels::attn_kv_q8_sinks_bda_spv(),
+            ),
         };
-        let kern = self.be.kernel_sg(name, spv, 4, 36, 32);
-        let mut push = [0u8; 36];
+        let n_bufs = if sinks.is_some() { 5 } else { 4 };
+        let plen: usize = if bda { 52 } else { 36 };
+        let kern = self.be.kernel_sg(name, spv, n_bufs, plen as u32, 32);
+        let mut push = [0u8; 52];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(nh as u32).to_ne_bytes());
@@ -52,14 +118,37 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(window as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&scale.to_ne_bytes());
         push[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
-        self.math(om::ATTN_F32);
-        self.dispatch_wide(
-            kern,
-            &[Self::vkb(q), Self::vkb(kc), Self::vkb(vc), Self::vkb(o)],
-            1,
-            &push,
-            (q_len * nh) as u32,
-        );
+        if let Some((k_addr, v_addr)) = kv_addr {
+            push[36..40].copy_from_slice(&(k_addr as u32).to_ne_bytes());
+            push[40..44].copy_from_slice(&((k_addr >> 32) as u32).to_ne_bytes());
+            push[44..48].copy_from_slice(&(v_addr as u32).to_ne_bytes());
+            push[48..52].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
+        }
+        if let Some(sk) = sinks {
+            self.math(om::ATTN_F32);
+            self.dispatch_wide(
+                kern,
+                &[
+                    Self::vkb(q),
+                    Self::vkb(kc),
+                    Self::vkb(vc),
+                    Self::vkb(sk),
+                    Self::vkb(o),
+                ],
+                1,
+                &push[..plen],
+                (q_len * nh) as u32,
+            );
+        } else {
+            self.math(om::ATTN_F32);
+            self.dispatch_wide(
+                kern,
+                &[Self::vkb(q), Self::vkb(kc), Self::vkb(vc), Self::vkb(o)],
+                1,
+                &push[..plen],
+                (q_len * nh) as u32,
+            );
+        }
     }
 
     /// [`Self::attn_kv`] plus per-head ATTENTION SINKS (`attn_kv.comp`'s -DSINKS build,
@@ -410,16 +499,63 @@ impl<'a> Recorder<'a> {
         // Planar Q8 scales region base = total cache elements (`cap`). Unused when `q8` is false.
         cap: usize,
     ) {
+        self.attn_kv_dyn_impl(
+            q, kc, vc, params, o, q_len, nh, nkv, hd, scale, window, q8, cap, None, None,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub(crate) fn attn_kv_dyn_impl(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        params: &dyn Buffer,
+        o: &dyn Buffer,
+        q_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        scale: f32,
+        window: usize,
+        q8: bool,
+        cap: usize,
+        kv_addr: Option<(u64, u64)>,
+        sinks: Option<&dyn Buffer>,
+    ) {
         assert_shared_limit("attn_kv_dyn", "hd", hd, ATTN_KV_MAX_HD);
-        let (name, spv) = if q8 {
-            ("attn_kv_dyn_q8", crate::kernels::attn_kv_dyn_q8_spv())
-        } else {
-            ("attn_kv_dyn", crate::kernels::attn_kv_dyn_spv())
+        let bda = kv_addr.is_some();
+        let (name, spv) = match (q8, bda, sinks.is_some()) {
+            (false, false, false) => ("attn_kv_dyn", crate::kernels::attn_kv_dyn_spv()),
+            (true, false, false) => ("attn_kv_dyn_q8", crate::kernels::attn_kv_dyn_q8_spv()),
+            (false, true, false) => ("attn_kv_dyn_bda", crate::kernels::attn_kv_dyn_bda_spv()),
+            (true, true, false) => (
+                "attn_kv_dyn_q8_bda",
+                crate::kernels::attn_kv_dyn_q8_bda_spv(),
+            ),
+            (false, false, true) => ("attn_kv_dyn_sinks", crate::kernels::attn_kv_dyn_sinks_spv()),
+            (true, false, true) => (
+                "attn_kv_dyn_q8_sinks",
+                crate::kernels::attn_kv_dyn_q8_sinks_spv(),
+            ),
+            (false, true, true) => (
+                "attn_kv_dyn_sinks_bda",
+                crate::kernels::attn_kv_dyn_sinks_bda_spv(),
+            ),
+            (true, true, true) => (
+                "attn_kv_dyn_q8_sinks_bda",
+                crate::kernels::attn_kv_dyn_q8_sinks_bda_spv(),
+            ),
         };
-        let kern = self.be.kernel_sg(name, spv, 5, 36, 32);
-        let mut push = [0u8; 36];
+        let n_bufs = if sinks.is_some() { 6 } else { 5 };
+        let plen: usize = if bda { 52 } else { 36 };
+        let kern = self.be.kernel_sg(name, spv, n_bufs, plen as u32, 32);
+        let mut push = [0u8; 52];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
-        // [4..8] kv_len: unused
+        // [4..8] kv_len: unused (from params)
         push[8..12].copy_from_slice(&(nh as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(nkv as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&(hd as u32).to_ne_bytes());
@@ -427,20 +563,44 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(window as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&scale.to_ne_bytes());
         push[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
-        self.math(om::ATTN_F32);
-        self.dispatch_wide(
-            kern,
-            &[
-                Self::vkb(q),
-                Self::vkb(kc),
-                Self::vkb(vc),
-                Self::vkb(params),
-                Self::vkb(o),
-            ],
-            1,
-            &push,
-            (q_len * nh) as u32,
-        );
+        if let Some((k_addr, v_addr)) = kv_addr {
+            push[36..40].copy_from_slice(&(k_addr as u32).to_ne_bytes());
+            push[40..44].copy_from_slice(&((k_addr >> 32) as u32).to_ne_bytes());
+            push[44..48].copy_from_slice(&(v_addr as u32).to_ne_bytes());
+            push[48..52].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
+        }
+        if let Some(sk) = sinks {
+            self.math(om::ATTN_F32);
+            self.dispatch_wide(
+                kern,
+                &[
+                    Self::vkb(q),
+                    Self::vkb(kc),
+                    Self::vkb(vc),
+                    Self::vkb(params),
+                    Self::vkb(sk),
+                    Self::vkb(o),
+                ],
+                1,
+                &push[..plen],
+                (q_len * nh) as u32,
+            );
+        } else {
+            self.math(om::ATTN_F32);
+            self.dispatch_wide(
+                kern,
+                &[
+                    Self::vkb(q),
+                    Self::vkb(kc),
+                    Self::vkb(vc),
+                    Self::vkb(params),
+                    Self::vkb(o),
+                ],
+                1,
+                &push[..plen],
+                (q_len * nh) as u32,
+            );
+        }
     }
 
     /// `-DKV_BDA` twin of [`Self::attn_kv_dyn`] (#74 slice 1): record-once decode attention that

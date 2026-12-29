@@ -2284,3 +2284,624 @@ fn the_indexer_selection_masks_two_segment_attention_as_defined() {
         assert!(e < COMP_VK_TOL, "chain: Vulkan vs definition {e:e}");
     }
 }
+
+/// Fast-kernel `Op::Attention` with `sinks: Some(_)` across decode split-K, small-M partial
+/// split-K, coopmat flash prefill (causal), non-FA prefill (SWA), and non-coopmat flash (`nc_fa`,
+/// causal & SWA), with multiple KV heads, sliding/full mixes, non-trivial per-head sinks, and
+/// both F16 and Q8_0 KV caches. Asserts parity against CPU AND that the fast kernels ran (never
+/// falling back to scalar `attn_kv_sinks`).
+#[test]
+fn attention_sinks_fast_tiers_match_cpu_and_avoid_scalar_fallback() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let mut cfg_nc = infr_core::config::Config::default();
+    cfg_nc.kernels.vulkan.coopmat = false;
+    let vk_nc = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(cfg_nc))
+        .expect("vulkan non-coopmat backend");
+    let cpu = infr_cpu::CpuBackend::new();
+
+    let (nh, nkv, hd) = (8usize, 2usize, 128usize);
+    let kv_len = 256usize;
+    let cap_rows = 320usize;
+    let scale = 1.0 / (hd as f32).sqrt();
+    // Distinct non-trivial per-head sinks: dominant positive, negative, and moderate.
+    let sinks_vals: Vec<f32> = vec![4.0, -2.5, 1.25, 0.0, 3.5, -1.0, 2.25, -4.0];
+
+    let k_raw = synth(kv_len * nkv * hd, 301);
+    let v_raw = synth(kv_len * nkv * hd, 302);
+    let mut k_pad = k_raw.clone();
+    k_pad.resize(cap_rows * nkv * hd, 0.0);
+    let mut v_pad = v_raw.clone();
+    v_pad.resize(cap_rows * nkv * hd, 0.0);
+
+    let run_attn = |be: &dyn Backend,
+                    rows: usize,
+                    pos: usize,
+                    mask: AttnMask,
+                    kv_dt: DType,
+                    with_sinks: bool|
+     -> Vec<f32> {
+        let q_raw = synth(rows * nh * hd, 400 + rows);
+        let q_f16 = f16_bytes(&q_raw);
+        let mut g = Graph::new();
+        // Use Internal padded tensors (populated via Copy from Input) so coopmat Flash and Nonfa
+        // prefill tiers admit rows >= 64 just like the real model graph.
+        let q_in = g.input(TensorDesc::new(vec![rows, nh * hd], DType::F16));
+        let q_int = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F16));
+        g.push(Op::Copy {
+            src: q_in,
+            dst: q_int,
+            src_off: 0,
+            dst_off: 0,
+            n: (rows * nh * hd) as u32,
+        });
+        let kc = g.input(TensorDesc::new(vec![cap_rows * nkv * hd], kv_dt));
+        let vc = g.input(TensorDesc::new(vec![cap_rows * nkv * hd], kv_dt));
+        let sk = with_sinks.then(|| g.weight(f32d(nh)));
+        let dst_int = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+        g.push(Op::Attention {
+            q: q_int,
+            k_cache: kc,
+            v_cache: vc,
+            dst: dst_int,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale,
+            mask,
+            pos: pos as u32,
+            sinks: sk,
+            key_bias: None,
+            comp: None,
+        });
+        g.push(Op::Copy {
+            src: dst_int,
+            dst,
+            src_off: 0,
+            dst_off: 0,
+            n: (rows * nh * hd) as u32,
+        });
+
+        // Fill KV cache via WriteKv so Q8_0 planar layout matches the backend's own format.
+        let mut wg = Graph::new();
+        let kw_src = wg.input(TensorDesc::new(vec![kv_len * nkv * hd], DType::F32));
+        let vw_src = wg.input(TensorDesc::new(vec![kv_len * nkv * hd], DType::F32));
+        let kw_dst = wg.input(TensorDesc::new(vec![cap_rows * nkv * hd], kv_dt));
+        let vw_dst = wg.input(TensorDesc::new(vec![cap_rows * nkv * hd], kv_dt));
+        wg.push(Op::WriteKv {
+            src: kw_src,
+            cache: kw_dst,
+            rows: kv_len as u32,
+            row_stride: (nkv * hd) as u32,
+            pos: 0,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        wg.push(Op::WriteKv {
+            src: vw_src,
+            cache: vw_dst,
+            rows: kv_len as u32,
+            row_stride: (nkv * hd) as u32,
+            pos: 0,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        let wplan = be.compile(&wg).expect("compile write_kv");
+        let ksb = be.alloc(k_raw.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(ksb.as_ref(), bytemuck::cast_slice(&k_raw))
+            .unwrap();
+        let vsb = be.alloc(v_raw.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(vsb.as_ref(), bytemuck::cast_slice(&v_raw))
+            .unwrap();
+        let kv_elems = cap_rows * nkv * hd;
+        let kv_bytes = match kv_dt {
+            DType::F16 => kv_elems * 2,
+            DType::Q8_0 => kv_elems + (kv_elems / 32) * 2,
+            _ => unreachable!(),
+        };
+        let kcb = be.alloc(kv_bytes, BufferUsage::KvCache).unwrap();
+        let vcb = be.alloc(kv_bytes, BufferUsage::KvCache).unwrap();
+        be.upload(kcb.as_ref(), &vec![0u8; kv_bytes]).unwrap();
+        be.upload(vcb.as_ref(), &vec![0u8; kv_bytes]).unwrap();
+        let mut wb = Bindings::new();
+        wb.bind(kw_src, ksb.as_ref());
+        wb.bind(vw_src, vsb.as_ref());
+        wb.bind(kw_dst, kcb.as_ref());
+        wb.bind(vw_dst, vcb.as_ref());
+        be.execute(wplan.as_ref(), &wb).expect("execute write_kv");
+
+        let plan = be.compile(&g).expect("compile attention");
+        let qb = be.alloc(q_f16.len(), BufferUsage::Activations).unwrap();
+        be.upload(qb.as_ref(), &q_f16).unwrap();
+        let skb = sk.map(|_| {
+            let b = be.alloc(nh * 4, BufferUsage::Weights).unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(&sinks_vals))
+                .unwrap();
+            b
+        });
+        let ob = be.alloc(rows * nh * hd * 4, BufferUsage::Readback).unwrap();
+        let mut binds = Bindings::new();
+        binds.bind(q_in, qb.as_ref());
+        binds.bind(kc, kcb.as_ref());
+        binds.bind(vc, vcb.as_ref());
+        if let (Some(id), Some(buf)) = (sk, skb.as_ref()) {
+            binds.bind(id, buf.as_ref());
+        }
+        binds.bind(dst, ob.as_ref());
+        be.execute(plan.as_ref(), &binds)
+            .expect("execute attention");
+        let mut out = vec![0f32; rows * nh * hd];
+        be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut out))
+            .unwrap();
+        out
+    };
+
+    let cases: &[(
+        &str,
+        &infr_vulkan::VulkanBackend,
+        usize,
+        usize,
+        AttnMask,
+        DType,
+    )] = &[
+        (
+            "decode_f16_causal",
+            &vk,
+            1,
+            kv_len - 1,
+            AttnMask::Causal,
+            DType::F16,
+        ),
+        (
+            "decode_f16_swa",
+            &vk,
+            1,
+            kv_len - 1,
+            AttnMask::SlidingWindow(96),
+            DType::F16,
+        ),
+        (
+            "decode_q8_causal",
+            &vk,
+            1,
+            kv_len - 1,
+            AttnMask::Causal,
+            DType::Q8_0,
+        ),
+        (
+            "partial_m4_f16_causal",
+            &vk,
+            4,
+            kv_len - 4,
+            AttnMask::Causal,
+            DType::F16,
+        ),
+        (
+            "partial_m4_f16_swa",
+            &vk,
+            4,
+            kv_len - 4,
+            AttnMask::SlidingWindow(96),
+            DType::F16,
+        ),
+        (
+            "flash_m64_f16_causal",
+            &vk,
+            64,
+            kv_len - 64,
+            AttnMask::Causal,
+            DType::F16,
+        ),
+        (
+            "flash_m64_q8_causal",
+            &vk,
+            64,
+            kv_len - 64,
+            AttnMask::Causal,
+            DType::Q8_0,
+        ),
+        (
+            "nonfa_m64_f16_swa",
+            &vk,
+            64,
+            kv_len - 64,
+            AttnMask::SlidingWindow(96),
+            DType::F16,
+        ),
+        (
+            "ncfa_m64_f16_causal",
+            &vk_nc,
+            64,
+            kv_len - 64,
+            AttnMask::Causal,
+            DType::F16,
+        ),
+        (
+            "ncfa_m64_f16_swa",
+            &vk_nc,
+            64,
+            kv_len - 64,
+            AttnMask::SlidingWindow(96),
+            DType::F16,
+        ),
+    ];
+
+    for &(label, be_vk, rows, pos, mask, kv_dt) in cases {
+        let want = run_attn(&cpu, rows, pos, mask, kv_dt, true);
+        let want_no_sinks = run_attn(&cpu, rows, pos, mask, kv_dt, false);
+        assert!(
+            maxerr(&want, &want_no_sinks) > 1e-2,
+            "{label}: sinks did not move CPU output"
+        );
+        let got = run_attn(be_vk, rows, pos, mask, kv_dt, true);
+        let e = maxerr(&got, &want);
+        println!("Attention fast sinks {label}: max_err={e:e}");
+        let tol = if kv_dt == DType::Q8_0 { 4e-3 } else { 2e-3 };
+        assert!(
+            e < tol,
+            "Attention fast sinks {label}: Vulkan vs CPU max_err={e:e} (tol {tol:e})"
+        );
+    }
+
+    let built = vk.built_kernel_names();
+    assert!(
+        built.contains(&"attn_combine_sinks"),
+        "expected fast split-K combine with sinks, got {built:?}"
+    );
+    assert!(
+        built.contains(&"attn_flash_combine_sinks"),
+        "expected fast flash combine with sinks, got {built:?}"
+    );
+    assert!(
+        built.contains(&"attn_softmax_sinks"),
+        "expected fast nonfa softmax with sinks, got {built:?}"
+    );
+    assert!(
+        !built.iter().any(|k| k.starts_with("attn_kv")),
+        "sinks fast tiers must not fall back to scalar attn_kv: {built:?}"
+    );
+
+    let built_nc = vk_nc.built_kernel_names();
+    assert!(
+        built_nc.contains(&"attn_nc_fa_hd128_sinks"),
+        "expected fast nc_fa sinks kernel, got {built_nc:?}"
+    );
+    assert!(
+        !built_nc.iter().any(|k| k.starts_with("attn_kv")),
+        "nc_fa sinks must not fall back to scalar attn_kv: {built_nc:?}"
+    );
+}
+
+/// Record-once decode replay for `Op::Attention { sinks: Some(_), .. }` (mixing a full causal
+/// layer and a sliding-window layer with multiple KV heads) must be accepted by `decode_eligible`,
+/// dispatch `attn_combine_live_sinks` (not scalar `attn_kv`), agree with CPU, and match
+/// re-recorded static decode bit-for-bit across consecutive decode steps.
+#[test]
+fn attention_sinks_decode_replay_is_bit_identical_to_static() {
+    let Some(vk_replay) = gpu() else {
+        return;
+    };
+    let mut cfg_static = infr_core::config::Config::default();
+    cfg_static.kernels.vulkan.replay = false;
+    let vk_static = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(cfg_static))
+        .expect("vulkan static backend");
+    let cpu = infr_cpu::CpuBackend::new();
+
+    let (nh, nkv, hd) = (8usize, 2usize, 128usize);
+    let cap_rows = 512usize;
+    let start_pos = 196usize;
+    let steps = 4usize;
+    let scale = 1.0 / (hd as f32).sqrt();
+    let sinks_full: Vec<f32> = vec![3.5, -2.0, 1.0, 0.5, 4.0, -1.5, 2.0, -3.0];
+    let sinks_swa: Vec<f32> = vec![-1.0, 2.5, 0.0, 3.0, -2.5, 1.5, 4.5, -0.5];
+
+    let k_init = synth(start_pos * nkv * hd, 501);
+    let v_init = synth(start_pos * nkv * hd, 502);
+    let mut k_pad = k_init.clone();
+    k_pad.resize(cap_rows * nkv * hd, 0.0);
+    let mut v_pad = v_init.clone();
+    v_pad.resize(cap_rows * nkv * hd, 0.0);
+    let k_init_f16 = f16_bytes(&k_pad);
+    let v_init_f16 = f16_bytes(&v_pad);
+
+    let build_step = |pos: usize| {
+        let mut g = Graph::new();
+        let q_in = g.input(f32d(nh * hd));
+        let k_in = g.input(f32d(nkv * hd));
+        let v_in = g.input(f32d(nkv * hd));
+        let norm_w = g.weight(f32d(hd));
+        let positions = g.input(TensorDesc::new(vec![1], DType::I32));
+        let q_roped = g.internal(TensorDesc::new(vec![nh * hd], DType::F16));
+        let k_roped_full = g.internal(TensorDesc::new(vec![nkv * hd], DType::F16));
+        let k_roped_swa = g.internal(TensorDesc::new(vec![nkv * hd], DType::F16));
+        let kc_full = g.input(TensorDesc::new(vec![cap_rows * nkv * hd], DType::F16));
+        let vc_full = g.input(TensorDesc::new(vec![cap_rows * nkv * hd], DType::F16));
+        let kc_swa = g.input(TensorDesc::new(vec![cap_rows * nkv * hd], DType::F16));
+        let vc_swa = g.input(TensorDesc::new(vec![cap_rows * nkv * hd], DType::F16));
+        let sk_full = g.weight(f32d(nh));
+        let sk_swa = g.weight(f32d(nh));
+        let out_full = g.internal(f32d(nh * hd));
+        let out_swa = g.internal(f32d(nh * hd));
+        let dst = g.output(f32d(nh * hd));
+        g.push(Op::QkNormRope {
+            x: q_in,
+            weight: norm_w,
+            positions,
+            dst: q_roped,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 10000.0,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::QkNormRope {
+            x: k_in,
+            weight: norm_w,
+            positions,
+            dst: k_roped_full,
+            rows: 1,
+            n_head: nkv as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 10000.0,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::WriteKv {
+            src: k_roped_full,
+            cache: kc_full,
+            rows: 1,
+            row_stride: (nkv * hd) as u32,
+            pos: pos as u32,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        g.push(Op::WriteKv {
+            src: v_in,
+            cache: vc_full,
+            rows: 1,
+            row_stride: (nkv * hd) as u32,
+            pos: pos as u32,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        g.push(Op::Attention {
+            q: q_roped,
+            k_cache: kc_full,
+            v_cache: vc_full,
+            dst: out_full,
+            rows: 1,
+            kv_len: (pos + 1) as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale,
+            mask: AttnMask::Causal,
+            pos: pos as u32,
+            sinks: Some(sk_full),
+            key_bias: None,
+            comp: None,
+        });
+        g.push(Op::QkNormRope {
+            x: k_in,
+            weight: norm_w,
+            positions,
+            dst: k_roped_swa,
+            rows: 1,
+            n_head: nkv as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 10000.0,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::WriteKv {
+            src: k_roped_swa,
+            cache: kc_swa,
+            rows: 1,
+            row_stride: (nkv * hd) as u32,
+            pos: pos as u32,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        g.push(Op::WriteKv {
+            src: v_in,
+            cache: vc_swa,
+            rows: 1,
+            row_stride: (nkv * hd) as u32,
+            pos: pos as u32,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        g.push(Op::Attention {
+            q: q_roped,
+            k_cache: kc_swa,
+            v_cache: vc_swa,
+            dst: out_swa,
+            rows: 1,
+            kv_len: (pos + 1) as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale,
+            mask: AttnMask::SlidingWindow(96),
+            pos: pos as u32,
+            sinks: Some(sk_swa),
+            key_bias: None,
+            comp: None,
+        });
+        g.push(Op::Add {
+            a: out_full,
+            b: out_swa,
+            dst,
+            n: (nh * hd) as u32,
+        });
+        (
+            g, q_in, k_in, v_in, norm_w, positions, kc_full, vc_full, kc_swa, vc_swa, sk_full,
+            sk_swa, dst,
+        )
+    };
+
+    let norm_w_vals = vec![1.0f32; hd];
+    let run_seq = |be: &dyn Backend, reuse_plan: bool| -> Vec<Vec<f32>> {
+        let kc_full_b = be.alloc(k_init_f16.len(), BufferUsage::KvCache).unwrap();
+        let vc_full_b = be.alloc(v_init_f16.len(), BufferUsage::KvCache).unwrap();
+        let kc_swa_b = be.alloc(k_init_f16.len(), BufferUsage::KvCache).unwrap();
+        let vc_swa_b = be.alloc(v_init_f16.len(), BufferUsage::KvCache).unwrap();
+        be.upload(kc_full_b.as_ref(), &k_init_f16).unwrap();
+        be.upload(vc_full_b.as_ref(), &v_init_f16).unwrap();
+        be.upload(kc_swa_b.as_ref(), &k_init_f16).unwrap();
+        be.upload(vc_swa_b.as_ref(), &v_init_f16).unwrap();
+        let norm_w_b = be.alloc(hd * 4, BufferUsage::Weights).unwrap();
+        be.upload(norm_w_b.as_ref(), bytemuck::cast_slice(&norm_w_vals))
+            .unwrap();
+        let sk_full_b = be.alloc(nh * 4, BufferUsage::Weights).unwrap();
+        let sk_swa_b = be.alloc(nh * 4, BufferUsage::Weights).unwrap();
+        be.upload(sk_full_b.as_ref(), bytemuck::cast_slice(&sinks_full))
+            .unwrap();
+        be.upload(sk_swa_b.as_ref(), bytemuck::cast_slice(&sinks_swa))
+            .unwrap();
+        let qb = be.alloc(nh * hd * 4, BufferUsage::Activations).unwrap();
+        let kb = be.alloc(nkv * hd * 4, BufferUsage::Activations).unwrap();
+        let vb = be.alloc(nkv * hd * 4, BufferUsage::Activations).unwrap();
+        let pos_b = be.alloc(4, BufferUsage::Activations).unwrap();
+        let ob = be.alloc(nh * hd * 4, BufferUsage::Readback).unwrap();
+
+        let (
+            g0,
+            q_in,
+            k_in,
+            v_in,
+            norm_w,
+            positions,
+            kc_full,
+            vc_full,
+            kc_swa,
+            vc_swa,
+            sk_full,
+            sk_swa,
+            dst,
+        ) = build_step(start_pos);
+        let plan0 = reuse_plan.then(|| be.compile(&g0).expect("compile replay plan"));
+
+        let mut outs = Vec::with_capacity(steps);
+        for s in 0..steps {
+            let pos = start_pos + s;
+            let qv = synth(nh * hd, 600 + s);
+            let kv = synth(nkv * hd, 700 + s);
+            let vv = synth(nkv * hd, 800 + s);
+            let pos_i32 = [pos as i32];
+            be.upload(qb.as_ref(), bytemuck::cast_slice(&qv)).unwrap();
+            be.upload(kb.as_ref(), bytemuck::cast_slice(&kv)).unwrap();
+            be.upload(vb.as_ref(), bytemuck::cast_slice(&vv)).unwrap();
+            be.upload(pos_b.as_ref(), bytemuck::cast_slice(&pos_i32))
+                .unwrap();
+            if let Some(plan) = plan0.as_ref() {
+                let mut binds = Bindings::new();
+                binds.bind(q_in, qb.as_ref());
+                binds.bind(k_in, kb.as_ref());
+                binds.bind(v_in, vb.as_ref());
+                binds.bind(norm_w, norm_w_b.as_ref());
+                binds.bind(positions, pos_b.as_ref());
+                binds.bind(kc_full, kc_full_b.as_ref());
+                binds.bind(vc_full, vc_full_b.as_ref());
+                binds.bind(kc_swa, kc_swa_b.as_ref());
+                binds.bind(vc_swa, vc_swa_b.as_ref());
+                binds.bind(sk_full, sk_full_b.as_ref());
+                binds.bind(sk_swa, sk_swa_b.as_ref());
+                binds.bind(dst, ob.as_ref());
+                be.execute(plan.as_ref(), &binds)
+                    .expect("execute replay step");
+            } else {
+                let (
+                    gs,
+                    q_in,
+                    k_in,
+                    v_in,
+                    norm_w,
+                    positions,
+                    kc_full,
+                    vc_full,
+                    kc_swa,
+                    vc_swa,
+                    sk_full,
+                    sk_swa,
+                    dst,
+                ) = build_step(pos);
+                let plan = be.compile(&gs).expect("compile static step");
+                let mut binds = Bindings::new();
+                binds.bind(q_in, qb.as_ref());
+                binds.bind(k_in, kb.as_ref());
+                binds.bind(v_in, vb.as_ref());
+                binds.bind(norm_w, norm_w_b.as_ref());
+                binds.bind(positions, pos_b.as_ref());
+                binds.bind(kc_full, kc_full_b.as_ref());
+                binds.bind(vc_full, vc_full_b.as_ref());
+                binds.bind(kc_swa, kc_swa_b.as_ref());
+                binds.bind(vc_swa, vc_swa_b.as_ref());
+                binds.bind(sk_full, sk_full_b.as_ref());
+                binds.bind(sk_swa, sk_swa_b.as_ref());
+                binds.bind(dst, ob.as_ref());
+                be.execute(plan.as_ref(), &binds)
+                    .expect("execute static step");
+            }
+            let mut out = vec![0f32; nh * hd];
+            be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut out))
+                .unwrap();
+            outs.push(out);
+        }
+        outs
+    };
+
+    let cpu_outs = run_seq(&cpu, false);
+    let replay_outs = run_seq(&vk_replay, true);
+    let static_outs = run_seq(&vk_static, false);
+
+    assert_eq!(
+        vk_replay.decode_refusal(),
+        None,
+        "sinks decode graph must be eligible for record-once replay"
+    );
+    let built = vk_replay.built_kernel_names();
+    assert!(
+        built.contains(&"attn_combine_live_sinks"),
+        "expected replay attn_combine_live_sinks, got {built:?}"
+    );
+    assert!(
+        !built.iter().any(|k| k.starts_with("attn_kv")),
+        "replay sinks must not fall back to scalar attn_kv: {built:?}"
+    );
+
+    for s in 0..steps {
+        let e = maxerr(&replay_outs[s], &cpu_outs[s]);
+        println!("Attention sinks replay step {s}: vs CPU max_err={e:e}");
+        assert!(e < 2e-3, "step {s}: replay vs CPU max_err={e:e}");
+        let replay_bits: Vec<u32> = replay_outs[s].iter().map(|v| v.to_bits()).collect();
+        let static_bits: Vec<u32> = static_outs[s].iter().map(|v| v.to_bits()).collect();
+        assert_eq!(
+            replay_bits, static_bits,
+            "step {s}: replay and static sinks decode must be bit-identical"
+        );
+    }
+}

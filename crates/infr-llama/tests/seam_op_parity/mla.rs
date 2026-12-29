@@ -589,3 +589,171 @@ fn mla_key_bias_removes_the_masked_keys() {
         );
     }
 }
+
+/// `Op::Mla` with `-DSINKS` (`sinks: Some(_)`) and `-DNO_ROPE` (`theta == 0.0`), both separately
+/// and together (plus with `key_bias`), across prefill (`rows = 4`) and decode (`rows = 1`), on
+/// both the subgroup single-pass tier (`mla_sg*`) and the scalar two-pass tier (`mla*`).
+#[test]
+fn mla_sinks_and_norope_match_cpu_across_prefill_and_decode() {
+    let Some(vk_sg) = gpu() else {
+        return;
+    };
+    let mut cfg_scalar = infr_core::config::Config::default();
+    cfg_scalar
+        .kernels
+        .vulkan
+        .tune
+        .pin("mla.sg_enabled", "false");
+    let vk_scalar = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(cfg_scalar))
+        .expect("vulkan scalar mla backend");
+    let cpu = infr_cpu::CpuBackend::new();
+
+    let (nh, kv_lora, qk_nope, qk_rope, vhd) = (4usize, 16usize, 8usize, 8usize, 8usize);
+    let key_len = kv_lora + qk_rope;
+    let q_head_dim = qk_nope + qk_rope;
+    let kv_len = 24usize;
+    let scale = 1.0 / (q_head_dim as f32).sqrt();
+
+    let wk = synth(nh * kv_lora * qk_nope, 101);
+    let wv = synth(nh * kv_lora * vhd, 102);
+    let k_flat = synth(kv_len * key_len, 103);
+    let kf: Vec<u8> = k_flat
+        .iter()
+        .flat_map(|&v| half::f16::from_f32(v).to_bits().to_le_bytes())
+        .collect();
+    // Non-trivial per-head sinks: dominant positive, moderate positive, negative, and near-zero.
+    let sinks_vals = vec![4.5f32, 0.75, -3.0, 2.0];
+
+    let run_case = |be: &dyn Backend,
+                    rows: usize,
+                    pos: usize,
+                    theta: f32,
+                    use_sinks: bool,
+                    use_bias: bool|
+     -> Vec<f32> {
+        let qi = synth(rows * nh * q_head_dim, 200 + rows);
+        let mut g = Graph::new();
+        let q = g.input(f32d(rows * nh * q_head_dim));
+        let k_cache = g.input(TensorDesc::new(vec![kv_len * key_len], DType::F16));
+        let wk_b = g.weight(f32d(nh * kv_lora * qk_nope));
+        let wv_b = g.weight(f32d(nh * kv_lora * vhd));
+        let sk = use_sinks.then(|| g.weight(f32d(nh)));
+        let kb = use_bias.then(|| g.input(f32d(rows * kv_len)));
+        let dst = g.output(f32d(rows * nh * vhd));
+        g.push(Op::Mla {
+            q,
+            k_cache,
+            wk_b,
+            wv_b,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            q_head_dim: q_head_dim as u32,
+            kv_lora_rank: kv_lora as u32,
+            qk_nope_dim: qk_nope as u32,
+            qk_rope_dim: qk_rope as u32,
+            v_head_dim: vhd as u32,
+            scale,
+            mask: AttnMask::Causal,
+            pos: pos as u32,
+            theta,
+            freq_factors: None,
+            key_bias: kb,
+            sinks: sk,
+        });
+        let plan = be.compile(&g).expect("compile mla");
+        let qb = be.alloc(qi.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(qb.as_ref(), bytemuck::cast_slice(&qi)).unwrap();
+        let kcb = be.alloc(kf.len(), BufferUsage::KvCache).unwrap();
+        be.upload(kcb.as_ref(), &kf).unwrap();
+        let wkb = be.alloc(wk.len() * 4, BufferUsage::Weights).unwrap();
+        be.upload(wkb.as_ref(), bytemuck::cast_slice(&wk)).unwrap();
+        let wvb = be.alloc(wv.len() * 4, BufferUsage::Weights).unwrap();
+        be.upload(wvb.as_ref(), bytemuck::cast_slice(&wv)).unwrap();
+        let skb = sk.map(|_| {
+            let b = be.alloc(nh * 4, BufferUsage::Weights).unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(&sinks_vals))
+                .unwrap();
+            b
+        });
+        let kbb = kb.map(|_| {
+            let bias: Vec<f32> = (0..rows * kv_len)
+                .map(|i| if i % 3 == 1 { f32::NEG_INFINITY } else { 0.0 })
+                .collect();
+            let b = be.alloc(bias.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(&bias)).unwrap();
+            b
+        });
+        let ob = be
+            .alloc(rows * nh * vhd * 4, BufferUsage::Readback)
+            .unwrap();
+        let mut binds = Bindings::new();
+        binds.bind(q, qb.as_ref());
+        binds.bind(k_cache, kcb.as_ref());
+        binds.bind(wk_b, wkb.as_ref());
+        binds.bind(wv_b, wvb.as_ref());
+        if let (Some(id), Some(buf)) = (sk, skb.as_ref()) {
+            binds.bind(id, buf.as_ref());
+        }
+        if let (Some(id), Some(buf)) = (kb, kbb.as_ref()) {
+            binds.bind(id, buf.as_ref());
+        }
+        binds.bind(dst, ob.as_ref());
+        be.execute(plan.as_ref(), &binds).expect("execute mla");
+        let mut out = vec![0f32; rows * nh * vhd];
+        be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut out))
+            .unwrap();
+        out
+    };
+
+    for (label, rows, pos) in [
+        ("decode", 1usize, kv_len - 1),
+        ("prefill", 4usize, kv_len - 4),
+    ] {
+        let cpu_plain = run_case(&cpu, rows, pos, 10000.0, false, false);
+        let cpu_sinks = run_case(&cpu, rows, pos, 10000.0, true, false);
+        let cpu_norope = run_case(&cpu, rows, pos, 0.0, false, false);
+        let cpu_both = run_case(&cpu, rows, pos, 0.0, true, false);
+        let cpu_both_bias = run_case(&cpu, rows, pos, 0.0, true, true);
+
+        // Well-posedness: sinks and no-rope each materially alter the output.
+        assert!(
+            maxerr(&cpu_plain, &cpu_sinks) > 1e-2,
+            "Mla {label}: sinks did not move CPU output"
+        );
+        assert!(
+            maxerr(&cpu_plain, &cpu_norope) > 1e-2,
+            "Mla {label}: theta==0.0 did not move CPU output"
+        );
+        assert!(
+            maxerr(&cpu_norope, &cpu_both) > 1e-2,
+            "Mla {label}: sinks on norope did not move CPU output"
+        );
+
+        for (tier, vk) in [("mla_sg", &vk_sg), ("mla_scalar", &vk_scalar)] {
+            for (name, theta, use_sinks, use_bias, want) in [
+                ("sinks", 10000.0, true, false, &cpu_sinks),
+                ("norope", 0.0, false, false, &cpu_norope),
+                ("norope+sinks", 0.0, true, false, &cpu_both),
+                ("norope+sinks+bias", 0.0, true, true, &cpu_both_bias),
+            ] {
+                let got = run_case(vk, rows, pos, theta, use_sinks, use_bias);
+                let e = maxerr(&got, want);
+                println!("Mla {label} {tier} {name}: max_err={e:e}");
+                assert!(
+                    e < 5e-4,
+                    "Mla {label} {tier} {name}: Vulkan vs CPU max_err={e:e}"
+                );
+            }
+        }
+    }
+    let built = vk_sg.built_kernel_names();
+    assert!(
+        built.contains(&"mla_sg_sinks")
+            && built.contains(&"mla_sg_norope")
+            && built.contains(&"mla_sg_norope_sinks")
+            && built.contains(&"mla_sg_norope_bias_sinks"),
+        "expected fast mla_sg sinks/norope kernels, got {built:?}"
+    );
+}

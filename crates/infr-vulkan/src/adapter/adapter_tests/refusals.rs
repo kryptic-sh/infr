@@ -632,10 +632,7 @@ fn op_limits_are_refused_by_name() {
     refused(mla(DType::F32, 8, 4, false), "latent cache must be F16");
     refused(mla(DType::F16, 7, 4, false), "must both be even");
     refused(mla(DType::F16, 8, 3, false), "must both be even");
-    refused(
-        mla(DType::F16, 8, 4, true),
-        "attention sinks are not yet implemented",
-    );
+    mla(DType::F16, 8, 4, true).expect("an f16 latent cache with sinks must run");
 
     // Attention: head width, on the plain static route and on the sinks route.
     let attention = |hd: usize, sinks: bool| {

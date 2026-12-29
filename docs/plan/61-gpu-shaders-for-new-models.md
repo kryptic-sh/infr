@@ -3,9 +3,10 @@
 **Status:** in progress (2026-12-29): S1 (`SwigluClamp::PostAct`, `step35`
 Vulkan refusal lifted), S2 (`Op::DeltaNet { grouped_heads: true }`, `qwen3next`
 Vulkan refusal lifted), S3 (`Op::Ssmax`, `mistral-large4` Vulkan refusal
-lifted), and S5 (hyper-connections & elementwise gates; `hy_v4` refusal lift
-combines with S4's `Op::Mla { sinks }`) done; S4 and S6–S10 open. Executes
-**after** all CPU reference and CPU production implementations in
+lifted), S4 (fast `Op::Mla` `-DSINKS`/`-DNO_ROPE` and fast-kernel `attn_sinks`
+across decode/partial/flash/nonfa/`nc_fa` + `_dyn` replay), and S5
+(hyper-connections & elementwise gates) done; S6–S10 open. Executes **after**
+all CPU reference and CPU production implementations in
 [Plan 07](07-mistral-large4.md), [Plan 09](09-deepseek-v4-compressed.md),
 [Plan 33](33-qwen38-support.md), [Plan 52](52-hot-model-families.md),
 [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
@@ -134,21 +135,37 @@ S10, with fast-kernel sinks in S4 lifting `mimo2`'s scalar fallback):
   (uniform and mixed NoPE / `kv_source_map` / shared-indexer layers, prefill and
   decode).
 
-### S4 — Fast `Op::Mla` (`-DSINKS`, `-DNO_ROPE`) & Fast-Kernel `attn_sinks`
+### S4 — Fast `Op::Mla` (`-DSINKS`, `-DNO_ROPE`) & Fast-Kernel `attn_sinks` — done 2026-12-29
 
 Covers `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`/`kimi-k31`, `glm5-next`,
 `mimo2`, `gpt-oss`, and `deepseek4`:
 
-- **MLA extensions:** extend `mla.comp` with `-DSINKS` (online softmax
-  denominator fold) and `-DNO_ROPE` (`theta == 0.0` skipping RoPE), plus
-  decode-replay prep where feasible.
-- **Fast-kernel `attn_sinks`:** add `-DSINKS` to fast GQA kernels
-  (`attn_flash*`, `attn_decode`, `attn_partial`) so `mimo2` and `gpt-oss` stop
-  falling back to scalar `attn_kv -DSINKS`
-  ([Plan 58](58-frontier-and-emerging-models.md) S2f).
-- **Verification:** `seam_op_parity` across decode, flash, and partial tiers
-  with multiple KV heads, sliding/full mixes, and non-trivial sinks; assert the
-  fast kernel ran (`INFR_PROF_OPS=1`); decode-replay bit-identity.
+- **MLA extensions:** extended `mla.comp` (both `mla_sg*` subgroup single-pass
+  and `mla*` scalar two-pass builds) with `-DSINKS` (online softmax denominator
+  fold via `running_sum` in `mla_sg` and pass-1/pass-2 fold in scalar) and
+  `-DNO_ROPE` (`theta == 0.0` omitting `rf` and copying `q_pe` unrotated),
+  lifted both `Op::Mla` Vulkan refusals in
+  `crates/infr-vulkan/src/adapter/lower/attention_mla.rs`, and updated
+  `precision_table/table.rs` + `precision_tokens/attn.snap`.
+- **Fast-kernel `attn_sinks`:** added `-DSINKS` to `attn_combine.comp` (covering
+  all static split-K and record-once `_dyn` decode replay builds including
+  `attn_decode`, `attn_partial*`, `attn_partial_mrows*`, quantized KV, and
+  `-DQ8` fused output quant), `attn_flash_combine.comp` (covering all coopmat
+  flash prefill builds at both `n_splits == 1` and `n_splits > 1`),
+  `attn_softmax.comp` (non-FA prefill), `attn_nc_fa.comp` (non-coopmat flash
+  prefill), and `attn_kv.comp` (`-DUSE_PARAMS`, `-DKV_BDA`, `-DKQ8`/`-DVQ8`
+  scalar fallbacks); lifted `sinks` off the scalar shortcut and decode-replay
+  refusal (while keeping `Op::Rope` non-Q8 sliding-window ring caches out of
+  replay in `eligibility.rs`). Also closes [Plan 62](62-hardware-shader-gaps.md)
+  S2.
+- **Verification:** `seam_op_parity` for `Op::Mla` (`-DSINKS`, `-DNO_ROPE`, and
+  both + `key_bias`, prefill & decode, `mla_sg` & scalar) and `Op::Attention`
+  with `sinks` across decode (`attn_decode`, `attn_decode_swa`,
+  `attn_partial_q8_bda`), small-M partial (`attn_partial_bda`), flash
+  (`attn_flash_sg` + `attn_flash_combine_sinks`), non-FA (`attn_softmax_sinks`),
+  and non-coopmat (`attn_nc_fa_hd128_sinks`) with `INFR_PROF_OPS=1` confirming
+  zero scalar `attn_kv` fallback; decode-replay bit-identity verified across
+  causal + SWA layers; `synthetic_gpt_oss_vulkan_matches_cpu` passed.
 
 ### S5 — Performant Hyper-Connections & Elementwise Gates (`qwen4exp`, `hy_v4`, `hy_v4_flash`, `deepseek41`) — done (Vulkan kernels & replay)
 

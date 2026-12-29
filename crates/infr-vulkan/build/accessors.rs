@@ -284,6 +284,8 @@ const ACCESSORS: &[Accessor] = &[
     profiled("attn_qk_warp_s16"),
     // `attn_softmax` over f16 scores (`-DF16_SCORES`), P in place over them.
     profiled("attn_softmax_s16"),
+    profiled("attn_softmax_sinks"),
+    profiled("attn_softmax_s16_sinks"),
     // Fused flash-attention prefill (QK→softmax→PV, no materialized S). Recorder `attention_prefill_flash`.
     profiled("attn_flash"),
     // BM=32 build of the fused flash prefill (30080 B shared) for sub-64 KB shared devices.
@@ -321,6 +323,7 @@ const ACCESSORS: &[Accessor] = &[
     profiled("attn_flash_reg_br64_bda"),
     // Flash-attention split-K combine (merge partials → final O). Recorder use.
     profiled("attn_flash_combine"),
+    profiled("attn_flash_combine_sinks"),
     profiled("attn_softmax"),
     profiled("attn_pv"),
     // 8-warp/256-thread PV GEMM (BN=128=hd, hd % 128). The recorder uses it over the 4-warp attn_pv
@@ -719,9 +722,11 @@ const ACCESSORS: &[Accessor] = &[
     profiled("attention"),
     // SPIR-V for flash-decode combine (merge split-K partials).
     profiled("attn_combine"),
+    profiled("attn_combine_sinks"),
     // SPIR-V for fused flash-decode combine + Q8 activation quantize (`attn_combine.comp`'s -DQ8
     // build).
     profiled("attn_combine_q8"),
+    profiled("attn_combine_q8_sinks"),
     // SPIR-V for tiled online-softmax attention over an f16 KV cache.
     profiled("attn_kv"),
     // SPIR-V for fused per-head QK-norm + NEOX RoPE (f16 out).
@@ -796,6 +801,17 @@ const ACCESSORS: &[Accessor] = &[
     // Per-head attention sinks (`attn_kv.comp`'s -DSINKS build, `Op::Attention::sinks`) — the one
     // build that carries them; the adapter routes a sinks op onto this scalar f16 path.
     unprofiled("attn_kv_sinks"),
+    unprofiled("attn_kv_sinks_bda"),
+    unprofiled("attn_kv_q8_sinks"),
+    unprofiled("attn_kv_kq8_sinks"),
+    unprofiled("attn_kv_vq8_sinks"),
+    unprofiled("attn_kv_q8_sinks_bda"),
+    unprofiled("attn_kv_kq8_sinks_bda"),
+    unprofiled("attn_kv_vq8_sinks_bda"),
+    unprofiled("attn_kv_dyn_sinks"),
+    unprofiled("attn_kv_dyn_sinks_bda"),
+    unprofiled("attn_kv_dyn_q8_sinks"),
+    unprofiled("attn_kv_dyn_q8_sinks_bda"),
     // `Op::Attention::key_bias` (deepseek4 CSA's top-k mask) — `-DBIAS`, and `-DSINKS -DBIAS` for CSA
     // layers which carry both at once; the adapter routes a key_bias op onto this scalar f16 path the
     // same way it does for sinks.
@@ -999,9 +1015,11 @@ const ACCESSORS: &[Accessor] = &[
     profiled("attn_partial_dynac"),
     // SPIR-V for the live-count combine (record-once replay; loops the prologue's live chunks).
     profiled("attn_combine_live"),
+    profiled("attn_combine_live_sinks"),
     // SPIR-V for fused live-count combine + Q8 activation quantize (`attn_combine.comp`'s
     // -DUSE_LIVE -DQ8 build).
     profiled("attn_combine_live_q8"),
+    profiled("attn_combine_live_q8_sinks"),
     // SPIR-V for the split-K replay prologue (indirect args + live count from kv_len).
     profiled("attn_live"),
 ];

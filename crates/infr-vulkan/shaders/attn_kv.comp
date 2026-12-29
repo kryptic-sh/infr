@@ -70,7 +70,13 @@ layout(binding = 2) readonly buffer VB { float16_t v[]; };
 #define VREAD(i) float(v[i])
 #endif
 #endif
-#ifdef USE_PARAMS
+#if defined(USE_PARAMS) && defined(SINKS)
+// Record-once decode with per-head attention sinks: params at binding 3, sinks at binding 4,
+// `o` last at binding 5 so the recorder's reads|writes split stays output-last.
+layout(binding = 3) readonly buffer PB { uint p_pos; uint p_kvlen; };
+layout(binding = 4) readonly buffer SB { float sink[]; };
+layout(binding = 5) buffer OB { float o[]; };
+#elif defined(USE_PARAMS)
 // Record-once decode: pos_offset comes from a host-updated params SSBO so the buffer can be replayed.
 // `o` moves to binding 4 (params takes binding 3) so the recorder's reads|writes split is output-last.
 layout(binding = 3) readonly buffer PB { uint p_pos; uint p_kvlen; };

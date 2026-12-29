@@ -40,11 +40,7 @@ pub(super) fn collect_attention(
         *head_dim as usize,
         *pos as usize,
     );
-    if hd > crate::recorder::ATTN_KV_MAX_HD
-        || comp.is_some()
-        || sinks.is_some()
-        || key_bias.is_some()
-    {
+    if hd > crate::recorder::ATTN_KV_MAX_HD || comp.is_some() || key_bias.is_some() {
         return;
     }
     let k_q8 = matches!(graph.desc(*k_cache).dtype, infr_core::DType::Q8_0);
@@ -74,6 +70,7 @@ pub(super) fn collect_attention(
         cap,
         att_cap_rows,
         fuse_q8,
+        sinks: *sinks,
     };
     let aenv = env.attn_env();
     if is_dynamic {

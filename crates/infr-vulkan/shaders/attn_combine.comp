@@ -15,7 +15,16 @@
 #endif
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
-layout(push_constant) uniform PC { uint nh; uint hd; uint n_chunks; uint ntile; } pc;
+layout(push_constant) uniform PC {
+    uint nh;
+    uint hd;
+    uint n_chunks;
+    uint ntile;
+#ifdef SINKS
+    // Number of query heads per row (`pc.nh` is `rows * n_head` on static multi-row calls).
+    uint n_head;
+#endif
+} pc;
 layout(binding = 0) readonly buffer PM { float pm[]; };     // [nh, n_chunks]
 layout(binding = 1) readonly buffer PL { float pl[]; };     // [nh, n_chunks]
 layout(binding = 2) readonly buffer PA { float pacc[]; };   // [nh, n_chunks, hd]
@@ -24,19 +33,21 @@ layout(binding = 2) readonly buffer PA { float pacc[]; };   // [nh, n_chunks, hd
 // pm/pl/pacc are stale/uninitialized — never read them). Inserted BEFORE the output so the
 // recorder's reads|writes split stays output-last (same convention as the `_dyn` params SSBO).
 layout(binding = 3) readonly buffer LB { uint l_gx; uint l_gy; uint l_gz; uint l_live; };
-layout(binding = 4) buffer OB { float o[]; };               // [nh, hd]
-#ifdef Q8
-layout(binding = 5) writeonly buffer QBuf { int8_t qa[]; };
-layout(binding = 6) writeonly buffer DBuf { float16_t dact[]; };
-layout(binding = 7) writeonly buffer SBuf { int16_t sact[]; };
-#endif
+#define AC_B_SINKS 4
 #else
-layout(binding = 3) buffer OB { float o[]; };               // [nh, hd]
-#ifdef Q8
-layout(binding = 4) writeonly buffer QBuf { int8_t qa[]; };
-layout(binding = 5) writeonly buffer DBuf { float16_t dact[]; };
-layout(binding = 6) writeonly buffer SBuf { int16_t sact[]; };
+#define AC_B_SINKS 3
 #endif
+#ifdef SINKS
+layout(binding = AC_B_SINKS) readonly buffer SINKB { float sinks[]; }; // [n_head]
+#define AC_B_OUT (AC_B_SINKS + 1)
+#else
+#define AC_B_OUT AC_B_SINKS
+#endif
+layout(binding = AC_B_OUT) buffer OB { float o[]; };               // [nh, hd]
+#ifdef Q8
+layout(binding = AC_B_OUT + 1) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = AC_B_OUT + 2) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = AC_B_OUT + 3) writeonly buffer SBuf { int16_t sact[]; };
 #endif
 
 #include "shared_limits.glsl"
@@ -70,10 +81,17 @@ void main() {
     barrier();
     float mm = -3.0e38;
     for (uint c = 0u; c < nch; c++) { mm = max(mm, spm[c]); }
+#ifdef SINKS
+    float sk_h = sinks[h % pc.n_head];
+    mm = max(mm, sk_h);
+#endif
     for (uint c = t; c < nch; c += 32u) { wexp[c] = exp(spm[c] - mm); }
     barrier();
     float l = 0.0;
     for (uint c = 0u; c < nch; c++) { l += spl[c] * wexp[c]; }
+#ifdef SINKS
+    l += exp(sk_h - mm);
+#endif
     float inv = 1.0 / l;
     for (uint d = d0 + t; d < d0 + hdt; d += 32u) {
         float acc = 0.0;

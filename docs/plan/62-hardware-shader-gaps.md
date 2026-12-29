@@ -1,6 +1,8 @@
 # 62 — Hardware-aware GPU shader & dispatch gap closure
 
-**Status:** not started (planned 2026-12-29). Executes **alongside or after**
+**Status:** in progress (2026-12-29): S2 (fast `Op::Attention` `sinks` + `_dyn`
+replay + quantized KV) done via [Plan 61](61-gpu-shaders-for-new-models.md) S4;
+S1, S3–S8 open. Executes **alongside or after**
 [Plan 61](61-gpu-shaders-for-new-models.md) during the GPU wave. While Plan 61
 delivers missing Vulkan shaders for newly landed model architectures, Plan 62
 closes the hardware-tier performance, residency, and dispatch gaps revealed by
@@ -39,17 +41,24 @@ records measurements before flipping any default tuning row.
   partial-mrows, and quantized-KV paths; `gpu_tolerance`; `INFR_PROF_OPS=1`
   dispatch check; `infr compare` ABBA under `gatr perf`.
 
-### S2 — Fast `Op::Attention` `sinks` + `_dyn` Replay + Quantized KV
+### S2 — Fast `Op::Attention` `sinks` + `_dyn` Replay + Quantized KV — done 2026-12-29
 
-- **Scope:** add `-DSINKS` to `attn_partial` + `attn_combine` (covering decode
-  split-K and `_dyn` decode replay) as well as `attn_flash_sg` / `attn_nc_fa` so
-  `gpt-oss` and `mimo2` leave the scalar `attn_kv.comp` fallback while
-  preserving quantized KV support.
-- **Coordination:** complements [Plan 58](58-frontier-and-emerging-models.md)
-  S2f and [Plan 61](61-gpu-shaders-for-new-models.md) S4.
-- **Verification:** `seam_op_parity` across decode, split-K partial/combine,
-  flash, and quantized KV with non-trivial sinks; decode-replay bit-identity;
-  `INFR_PROF_OPS=1` confirming zero `attn_kv` scalar fallback.
+- **Scope:** landed alongside [Plan 61](61-gpu-shaders-for-new-models.md) S4:
+  added `-DSINKS` to `attn_combine.comp` (all static split-K and `_dyn` decode
+  replay builds, including `attn_decode`, `attn_partial*`,
+  `attn_partial_mrows*`, quantized KV, and `-DQ8` fused output quant),
+  `attn_flash_combine.comp` (all coopmat flash prefill builds at `n_splits == 1`
+  and `n_splits > 1`), `attn_softmax.comp` (non-FA prefill), `attn_nc_fa.comp`
+  (non-coopmat flash prefill), and `attn_kv.comp` (`-DUSE_PARAMS` / `-DKV_BDA` /
+  `-DKQ8` / `-DVQ8` scalar fallbacks), lifting `sinks` off the scalar shortcut
+  and enabling record-once decode replay.
+- **Verification:** `seam_op_parity` across decode (`attn_decode`,
+  `attn_decode_swa`, `attn_partial_q8_bda`), small-M partial
+  (`attn_partial_bda`), flash (`attn_flash_sg` + `attn_flash_combine_sinks`),
+  non-FA (`attn_softmax_sinks`), and non-coopmat (`attn_nc_fa_hd128_sinks`) with
+  `INFR_PROF_OPS=1` confirming zero scalar `attn_kv` fallback; decode-replay
+  bit-identity verified across causal + SWA layers. Real-file `gpu_tolerance`
+  and `infr compare` ABBA follow in Plan 61 S10.
 
 ### S3 — Coalesced Inline 4-Bit KV Decode + `_dyn` Replay (`Q4_0`/`IQ4_NL`) & `Q8_0` In-Flash Prefill Dequant
 

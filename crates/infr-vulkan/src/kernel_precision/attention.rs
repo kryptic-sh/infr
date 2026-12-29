@@ -963,7 +963,7 @@ fn every_mla_sg_build_adds_into_its_running_sums_through_running_sum() {
         .copied()
         .filter(|s| s.starts_with("mla_sg"))
         .collect();
-    assert_eq!(stems.len(), 4, "{stems:?}");
+    assert_eq!(stems.len(), 12, "{stems:?}");
     for stem in stems {
         let code = built_code(stem);
         for call in [

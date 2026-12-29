@@ -14,7 +14,12 @@ layout(push_constant) uniform PC { uint mpad; uint nh; uint hd; uint n_splits; }
 layout(binding = 0) readonly buffer POB { float po[]; }; // [n_splits, mpad, nh, hd]
 layout(binding = 1) readonly buffer PMB { float pm[]; }; // [n_splits, mpad, nh]
 layout(binding = 2) readonly buffer PLB { float pl[]; }; // [n_splits, mpad, nh]
+#ifdef SINKS
+layout(binding = 3) readonly buffer SINKB { float sinks[]; }; // [nh]
+layout(binding = 4) writeonly buffer OB  { float o[]; }; // [mpad, nh*hd]
+#else
 layout(binding = 3) writeonly buffer OB  { float o[]; }; // [mpad, nh*hd]
+#endif
 
 void main() {
     // row*nh + head. The grid may be split in two dimensions (`Recorder::dispatch_wide`); its
@@ -32,11 +37,18 @@ void main() {
     for (uint s = 0u; s < pc.n_splits; s++) {
         m = max(m, pm[(s * pc.mpad + row) * pc.nh + h]);
     }
+#ifdef SINKS
+    float sk_h = sinks[h];
+    m = max(m, sk_h);
+#endif
     float l = 0.0;
     for (uint s = 0u; s < pc.n_splits; s++) {
         float ms = pm[(s * pc.mpad + row) * pc.nh + h];
         l += FLASH_CORR(ms, m) * pl[(s * pc.mpad + row) * pc.nh + h];
     }
+#ifdef SINKS
+    l += FLASH_CORR(sk_h, m);
+#endif
     for (uint d = gl_LocalInvocationID.x; d < pc.hd; d += gl_WorkGroupSize.x) {
         float acc = 0.0;
         for (uint s = 0u; s < pc.n_splits; s++) {

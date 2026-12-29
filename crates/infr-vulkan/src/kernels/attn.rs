@@ -61,6 +61,24 @@ pub fn attn_nc_fa_spv(
         _ => return None,
     })
 }
+/// SPIR-V for the `-DSINKS` build of `attn_nc_fa` (one-head tile, `pv_unroll8 = true`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn attn_nc_fa_sinks_spv(hd: usize) -> Option<(&'static str, &'static [u32], usize)> {
+    macro_rules! spv {
+        ($name:literal, $bm:literal) => {{
+            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            ($name, S.get_or_init(|| spv_words(BYTES)).as_slice(), $bm)
+        }};
+    }
+    Some(match hd {
+        ..=128 => spv!("attn_nc_fa_hd128_sinks", 32),
+        129..=256 => spv!("attn_nc_fa_hd256_sinks", 32),
+        257..=512 => spv!("attn_nc_fa_hd512_sinks", 16),
+        _ => return None,
+    })
+}
+
 /// Shared memory, in bytes, of the `attn_nc_fa` build with a `bm`-row tile and head-dim ceiling
 /// `hd_max`: the query tile (`Qs`: the whole tile where the shader defines `Q_ONCE`, else a chunk
 /// of it), the f16 K/V block (`KVs`), the score tile (`Ss`), the softmax partials (`redm`, `reds`)
@@ -460,40 +478,63 @@ pub fn mla_sg_tier(t: &crate::tuning::Tuning, caps: &infr_core::backend::Capabil
     t.mla_sg_enabled && caps.subgroup_min <= MLA_SG_WIDTH && MLA_SG_WIDTH <= caps.subgroup_max
 }
 
-/// Name + SPIR-V for MLA attention (`mla.comp`) — DeepSeek V2/V3 absorbed-form latent attention.
+/// RoPE mode for [`mla_kernel`]: plain RoPE, YaRN frequency divisors (`-DFREQ_FACTORS`), or
+/// unroped (`-DNO_ROPE`, `theta == 0.0`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MlaRope {
+    Plain,
+    FreqFactors,
+    NoRope,
+}
+
+/// Name + SPIR-V for MLA attention (`mla.comp`) — absorbed-form latent attention.
 ///
-/// Three independent axes, hence the eight builds. `ff` is YaRN's per-pair frequency divisor
-/// binding (`-DFREQ_FACTORS`: the internal q_pe rope DIVIDES its angle by `ff[p]`); `bias` is
-/// deepseek32's additive `[rows, kv_len]` top-k score mask (`-DKEY_BIAS`, `Op::Mla::key_bias`) —
-/// those two decide the BINDING layout. `sg` is the tier: `-DMLA_SG` is the subgroup single-pass
-/// build, which needs the pinned wave32 the scalar builds do not, so its name must differ (kernels
-/// are cached by name, and `kernel_sg` and `kernel` would otherwise collide on one entry).
-///
-/// Returned as a pair, not as eight getters, so a caller cannot pair a name with another build's
-/// SPIR-V.
+/// Four axes: `sg` (`-DMLA_SG` subgroup single-pass vs scalar two-pass), `rope` (`Plain`,
+/// `-DFREQ_FACTORS`, or `-DNO_ROPE`), `bias` (`-DKEY_BIAS`), and `sinks` (`-DSINKS`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn mla_kernel(sg: bool, ff: bool, bias: bool) -> (&'static str, &'static [u32]) {
+pub fn mla_kernel(
+    sg: bool,
+    rope: MlaRope,
+    bias: bool,
+    sinks: bool,
+) -> (&'static str, &'static [u32]) {
     macro_rules! mla_build {
-        ($name:literal, $spv:literal) => {{
+        ($name:literal) => {{
             static S: OnceLock<Vec<u32>> = OnceLock::new();
             (
                 $name,
                 S.get_or_init(|| {
-                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $spv, ".spv")))
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
                 })
                 .as_slice(),
             )
         }};
     }
-    match (sg, ff, bias) {
-        (false, false, false) => mla_build!("mla", "mla"),
-        (false, true, false) => mla_build!("mla_ff", "mla_ff"),
-        (false, false, true) => mla_build!("mla_bias", "mla_bias"),
-        (false, true, true) => mla_build!("mla_ff_bias", "mla_ff_bias"),
-        (true, false, false) => mla_build!("mla_sg", "mla_sg"),
-        (true, true, false) => mla_build!("mla_sg_ff", "mla_sg_ff"),
-        (true, false, true) => mla_build!("mla_sg_bias", "mla_sg_bias"),
-        (true, true, true) => mla_build!("mla_sg_ff_bias", "mla_sg_ff_bias"),
+    match (sg, rope, bias, sinks) {
+        (false, MlaRope::Plain, false, false) => mla_build!("mla"),
+        (false, MlaRope::FreqFactors, false, false) => mla_build!("mla_ff"),
+        (false, MlaRope::Plain, true, false) => mla_build!("mla_bias"),
+        (false, MlaRope::FreqFactors, true, false) => mla_build!("mla_ff_bias"),
+        (false, MlaRope::Plain, false, true) => mla_build!("mla_sinks"),
+        (false, MlaRope::FreqFactors, false, true) => mla_build!("mla_ff_sinks"),
+        (false, MlaRope::Plain, true, true) => mla_build!("mla_bias_sinks"),
+        (false, MlaRope::FreqFactors, true, true) => mla_build!("mla_ff_bias_sinks"),
+        (false, MlaRope::NoRope, false, false) => mla_build!("mla_norope"),
+        (false, MlaRope::NoRope, true, false) => mla_build!("mla_norope_bias"),
+        (false, MlaRope::NoRope, false, true) => mla_build!("mla_norope_sinks"),
+        (false, MlaRope::NoRope, true, true) => mla_build!("mla_norope_bias_sinks"),
+        (true, MlaRope::Plain, false, false) => mla_build!("mla_sg"),
+        (true, MlaRope::FreqFactors, false, false) => mla_build!("mla_sg_ff"),
+        (true, MlaRope::Plain, true, false) => mla_build!("mla_sg_bias"),
+        (true, MlaRope::FreqFactors, true, false) => mla_build!("mla_sg_ff_bias"),
+        (true, MlaRope::Plain, false, true) => mla_build!("mla_sg_sinks"),
+        (true, MlaRope::FreqFactors, false, true) => mla_build!("mla_sg_ff_sinks"),
+        (true, MlaRope::Plain, true, true) => mla_build!("mla_sg_bias_sinks"),
+        (true, MlaRope::FreqFactors, true, true) => mla_build!("mla_sg_ff_bias_sinks"),
+        (true, MlaRope::NoRope, false, false) => mla_build!("mla_sg_norope"),
+        (true, MlaRope::NoRope, true, false) => mla_build!("mla_sg_norope_bias"),
+        (true, MlaRope::NoRope, false, true) => mla_build!("mla_sg_norope_sinks"),
+        (true, MlaRope::NoRope, true, true) => mla_build!("mla_sg_norope_bias_sinks"),
     }
 }
 

@@ -364,25 +364,31 @@ fn mla_sg_tier_degrades_without_the_pinnable_width() {
         "mla.sg_enabled = false must force the scalar builds"
     );
 
-    // Every (tier, ff, bias) build is distinct, and the `sg` axis only ever moves the name
+    // Every (tier, rope, bias, sinks) build is distinct, and the `sg` axis only ever moves the name
     // onto an `mla_sg` one.
     let mut names = std::collections::HashSet::new();
     let mut modules = std::collections::HashSet::new();
     for sg in [false, true] {
-        for ff in [false, true] {
+        for rope in [
+            crate::kernels::MlaRope::Plain,
+            crate::kernels::MlaRope::FreqFactors,
+            crate::kernels::MlaRope::NoRope,
+        ] {
             for bias in [false, true] {
-                let (name, spv) = crate::kernels::mla_kernel(sg, ff, bias);
-                assert_eq!(
-                    name.starts_with("mla_sg"),
-                    sg,
-                    "{name} does not name the tier it was asked for"
-                );
-                assert!(!spv.is_empty(), "{name} has no SPIR-V");
-                assert!(names.insert(name), "duplicate MLA kernel name {name}");
-                assert!(
-                    modules.insert(spv),
-                    "{name} shares another build's SPIR-V — the -D variants collapsed"
-                );
+                for sinks in [false, true] {
+                    let (name, spv) = crate::kernels::mla_kernel(sg, rope, bias, sinks);
+                    assert_eq!(
+                        name.starts_with("mla_sg"),
+                        sg,
+                        "{name} does not name the tier it was asked for"
+                    );
+                    assert!(!spv.is_empty(), "{name} has no SPIR-V");
+                    assert!(names.insert(name), "duplicate MLA kernel name {name}");
+                    assert!(
+                        modules.insert(spv),
+                        "{name} shares another build's SPIR-V — the -D variants collapsed"
+                    );
+                }
             }
         }
     }
@@ -1196,6 +1202,7 @@ fn non_aligned_prefill_requires_padded_internal_scratch_for_flash_and_nonfa() {
             cap: cap * nkv * hd,
             att_cap_rows: cap,
             fuse_q8: false,
+            sinks: None,
         };
         let q_bytes = alloc_scratch_bytes(g.desc(q)).expect("q bytes");
         let dst_bytes = alloc_scratch_bytes(g.desc(dst)).expect("dst bytes");
@@ -1316,6 +1323,7 @@ fn hd256_flash_admits_bm16_and_falls_back_cleanly() {
             cap: cap * nkv * hd,
             att_cap_rows: cap,
             fuse_q8: false,
+            sinks: None,
         };
         static_route_with(env, &g, &call)
     };

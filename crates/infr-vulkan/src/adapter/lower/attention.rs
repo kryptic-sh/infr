@@ -316,6 +316,8 @@ pub(in crate::adapter) struct AttnCall<'o> {
     /// Whether the decode split-K combine should fuse `quant_q8` into the `Q8_TAGS_DECODE`
     /// (`"mmv"`) memo for the immediately following decode `Op::Linear`.
     pub(in crate::adapter) fuse_q8: bool,
+    /// Optional per-head attention sinks `[nh]` (`Op::Attention::sinks`).
+    pub(in crate::adapter) sinks: Option<TensorId>,
 }
 
 /// Whether the op immediately following an attention op at `op_idx` is a decode `Op::Linear`
@@ -447,6 +449,7 @@ pub(in crate::adapter) fn attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
         cap,
         att_cap_rows,
         fuse_q8,
+        sinks: *sinks,
     };
     let out = Recording {
         be_,
@@ -470,16 +473,10 @@ pub(in crate::adapter) fn attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     if let Some(c) = comp {
         return out.compressed(c, sinks);
     }
-    // Per-head attention sinks (deepseek4, `Op::Attention::sinks`) and the CSA top-k score
-    // bias (`Op::Attention::key_bias`) live in exactly ONE kernel family —
-    // `attn_kv.comp`'s -DSINKS/-DBIAS builds, combinable (deepseek4 CSA layers carry
-    // both). Nothing else in the static tier ladder (flash, non-FA coopmat, split-K, the
-    // Q8/BDA/params twins) knows about either, and a tier that quietly ignored one would
-    // produce a correct-looking softmax over the wrong denominator/scores. So either op
-    // takes the scalar path unconditionally, and the shapes that path cannot serve are
-    // refused here rather than silently mis-served. `decode_eligible` already forces
-    // sinks/key_bias graphs off the record-once replay tape.
-    if sinks.is_some() || key_bias.is_some() {
+    // CSA top-k score bias (`Op::Attention::key_bias`, optionally combined with `sinks`) lives on
+    // `attn_kv.comp`'s `-DBIAS` / `-DSINKS -DBIAS` static builds. Plain per-head `sinks` without
+    // `key_bias` or `comp` takes the full fast tier ladder and record-once decode replay below.
+    if key_bias.is_some() {
         return out.sinks_bias(sinks, key_bias);
     }
     if let RopeMode::Dynamic(params) = mode {

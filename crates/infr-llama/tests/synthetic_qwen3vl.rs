@@ -4,8 +4,8 @@
 //!   text-only prompts (IMROPE with uniform 1-D positions collapses to NEOX RoPE, and
 //!   `n_deepstack_layers` is a no-op without vision features);
 //! - verifies optional `output.weight` fallback (tied `token_embd.weight`);
-//! - verifies tensor shape mismatch and Metal / EP backend refusals (`metal`,
-//!   `expert_parallel`);
+//! - verifies tensor shape mismatch and EP backend refusals (`expert_parallel`), while CPU,
+//!   Vulkan, and Metal are allowed;
 //! - verifies Vulkan-vs-CPU prefill and multi-step decode logit parity on GPU;
 //! - verifies live `llama-debug` CPU logit parity when `llama-debug` is present on `PATH`,
 //!   `/usr/bin`, or `/usr/sbin` (skipping cleanly via `infr_testkit::note_skip` when absent).
@@ -224,7 +224,7 @@ fn qwen3vl_text_logits_match_qwen3_and_tied_embeddings_work() {
 }
 
 #[test]
-fn qwen3vl_and_qwen3vlmoe_refuse_metal_ep_and_bad_tensor_shapes() {
+fn qwen3vl_and_qwen3vlmoe_allow_cpu_vulkan_metal_and_refuse_ep_and_bad_tensor_shapes() {
     for (arch, tensor_to_break) in [
         ("qwen3vl", "blk.0.ffn_gate.weight"),
         ("qwen3vlmoe", "blk.0.ffn_gate_exps.weight"),
@@ -232,32 +232,20 @@ fn qwen3vl_and_qwen3vlmoe_refuse_metal_ep_and_bad_tensor_shapes() {
         let model = build_model(arch, true, Some(2));
         let tmp = TempGguf::write(&format!("{arch}-refuse"), &model);
         let seam = load_cpu(&tmp).expect("cpu load");
-        assert!(infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), "cpu").is_ok());
-        assert!(infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), "vulkan").is_ok());
-        for be in ["metal", "expert_parallel"] {
-            let err = infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), be)
-                .expect_err("metal/EP backend must refuse")
-                .to_string();
+        for be in ["cpu", "vulkan", "metal"] {
             assert!(
-                err.contains(arch) && err.contains("CPU and Vulkan only") && err.contains(be),
-                "{arch} on {be}: {err}"
+                infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), be).is_ok(),
+                "{arch} on {be}"
             );
         }
-        let metal_err = seam
-            .forced_logits(
-                infr_llama::seam::ForcedOn::Metal,
-                |_| {},
-                SHORT_PROMPT,
-                0,
-                infr_llama::seam::PrefillHead::All,
-                None,
-                |_, _| 0,
-            )
-            .expect_err("metal must refuse")
+        let err = infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), "expert_parallel")
+            .expect_err("EP backend must refuse")
             .to_string();
         assert!(
-            metal_err.contains(arch) || metal_err.contains("macOS only"),
-            "{arch} metal refusal: {metal_err}"
+            err.contains(arch)
+                && err.contains("CPU, Vulkan, and Metal only")
+                && err.contains("expert_parallel"),
+            "{arch} on expert_parallel: {err}"
         );
         let ep_err = seam
             .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})

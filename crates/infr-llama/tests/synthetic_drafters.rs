@@ -1144,16 +1144,18 @@ fn load_model_with_prof(
 
 #[test]
 fn metal_ep_and_autoregressive_decode_refuse_speculative_drafters() {
-    for (tag, model) in [
+    for (tag, model, allow_metal) in [
         (
             "refuse-eagle3",
             eagle3_model(true, true, None, false, false),
+            true,
         ),
         (
             "refuse-dflash",
             dflash_model(1, true, false, None, false, None),
+            false,
         ),
-        ("refuse-gemma4-assistant", gemma4_assistant_model()),
+        ("refuse-gemma4-assistant", gemma4_assistant_model(), true),
     ] {
         let (_tmp, loaded) = load_model(tag, &model);
         for be in ["cpu", "vulkan"] {
@@ -1162,15 +1164,27 @@ fn metal_ep_and_autoregressive_decode_refuse_speculative_drafters() {
                 "{tag} should allow {be}"
             );
         }
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(loaded.config(), be)
-                .expect_err("Metal/EP backend must refuse drafter")
+        if allow_metal {
+            assert!(
+                refuse_unimplemented_arch_on(loaded.config(), "metal").is_ok(),
+                "{tag} should allow metal"
+            );
+        } else {
+            let err = refuse_unimplemented_arch_on(loaded.config(), "metal")
+                .expect_err("Metal backend must refuse dflash")
                 .to_string();
             assert!(
-                err.contains("CPU and Vulkan only") && err.contains(be),
+                err.contains("CPU and Vulkan only") && err.contains("metal"),
                 "{tag}: {err}"
             );
         }
+        let err = refuse_unimplemented_arch_on(loaded.config(), "expert_parallel")
+            .expect_err("EP backend must refuse drafter")
+            .to_string();
+        assert!(
+            err.contains("not yet implemented") && err.contains("expert_parallel"),
+            "{tag}: {err}"
+        );
 
         let cpu_err = loaded
             .generate_cpu(" !", 2, None, |_| {})

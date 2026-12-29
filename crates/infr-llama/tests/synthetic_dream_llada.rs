@@ -564,12 +564,34 @@ fn shifted_logits_vs_unshifted_and_unmasking_schedules() {
 
 #[test]
 fn incompatible_modes_refuse_dream_llada_and_llada_moe() {
-    for (tag, model) in [
-        ("refuse-dream", dream_model(false, false, false)),
-        ("refuse-llada", llada_model(false)),
-        ("refuse-llada-moe", llada_moe_model(false, 1.0)),
+    for (tag, model, allow_metal) in [
+        ("refuse-dream", dream_model(false, false, false), true),
+        ("refuse-llada", llada_model(false), true),
+        ("refuse-llada-moe", llada_moe_model(false, 1.0), false),
     ] {
         let (_tmp, loaded) = load_model(tag, &model);
+        for be in ["cpu", "vulkan"] {
+            assert!(
+                infr_llama::seam::refuse_unimplemented_arch_on(loaded.config(), be).is_ok(),
+                "{tag} on {be}"
+            );
+        }
+        if allow_metal {
+            assert!(
+                infr_llama::seam::refuse_unimplemented_arch_on(loaded.config(), "metal").is_ok(),
+                "{tag} on metal"
+            );
+        } else {
+            assert!(
+                infr_llama::seam::refuse_unimplemented_arch_on(loaded.config(), "metal").is_err(),
+                "{tag} must refuse metal"
+            );
+        }
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(loaded.config(), "expert_parallel")
+                .is_err(),
+            "{tag} must refuse expert_parallel"
+        );
 
         // Embeddings unsupported.
         let err = loaded

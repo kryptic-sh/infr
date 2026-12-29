@@ -654,22 +654,51 @@ fn gemma_embed_and_llama_embed_refuse_non_cpu_and_text_generation() {
         (
             "ge-refuse",
             gemma_embedding_model(GemmaEmbedOpts::default()),
+            false,
         ),
         (
             "ge2-refuse",
             gemma_embedding2_model(GemmaEmbed2Opts::default()),
+            false,
         ),
-        ("le-refuse", llama_embed_model(LlamaEmbedOpts::default())),
+        (
+            "le-refuse",
+            llama_embed_model(LlamaEmbedOpts::default()),
+            true,
+        ),
         (
             "le-causal-refuse",
             llama_embed_model(LlamaEmbedOpts {
                 causal: Some(true),
                 ..Default::default()
             }),
+            true,
         ),
     ];
-    for (tag, spec) in models {
+    for (tag, spec, allow_metal) in models {
         let model = load_cpu(tag, &spec);
+        for be in ["cpu", "vulkan"] {
+            assert!(
+                infr_llama::seam::refuse_unimplemented_arch_on(model.config(), be).is_ok(),
+                "{tag} on {be}"
+            );
+        }
+        if allow_metal {
+            assert!(
+                infr_llama::seam::refuse_unimplemented_arch_on(model.config(), "metal").is_ok(),
+                "{tag} on metal"
+            );
+        } else {
+            assert!(
+                infr_llama::seam::refuse_unimplemented_arch_on(model.config(), "metal").is_err(),
+                "{tag} must refuse metal"
+            );
+        }
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(model.config(), "expert_parallel")
+                .is_err(),
+            "{tag} must refuse expert_parallel"
+        );
         let prompt = format!("{}{}", token_text(3), token_text(4));
         let gen_err = model
             .generate_cpu(&prompt, 1, None, |_| {})

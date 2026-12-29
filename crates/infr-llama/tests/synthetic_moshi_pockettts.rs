@@ -382,12 +382,13 @@ fn moshi_and_pockettts_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
         );
     }
 
-    for (tag, model, expected_arch) in [
-        ("moshi-refuse", moshi_model(48, false, false), "moshi"),
+    for (tag, model, expected_arch, allow_metal) in [
+        ("moshi-refuse", moshi_model(48, false, false), "moshi", true),
         (
             "pockettts-refuse",
             pockettts_model(false, false),
             "pockettts",
+            false,
         ),
     ] {
         let tmp = TempGguf::write(tag, &model);
@@ -399,34 +400,45 @@ fn moshi_and_pockettts_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
                 "{tag} on {be}"
             );
         }
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("metal/EP backend must refuse")
+        let loaded = load_cpu(&tmp).expect("load model for backend refusal");
+        if allow_metal {
+            assert!(
+                refuse_unimplemented_arch_on(&cfg, "metal").is_ok(),
+                "{tag} on metal"
+            );
+        } else {
+            let err = refuse_unimplemented_arch_on(&cfg, "metal")
+                .expect_err("metal backend must refuse pockettts")
                 .to_string();
             assert!(
-                err.contains(expected_arch) && err.contains(be),
-                "{tag} on {be}: {err}"
+                err.contains(expected_arch) && err.contains("metal"),
+                "{tag} on metal: {err}"
+            );
+            let metal_err = loaded
+                .forced_logits(
+                    infr_llama::seam::ForcedOn::Metal,
+                    |_| {},
+                    &PROMPT[..4],
+                    0,
+                    infr_llama::seam::PrefillHead::All,
+                    None,
+                    |_, _| 0,
+                )
+                .expect_err("live Metal must refuse")
+                .to_string();
+            assert!(
+                metal_err.contains(&format!(
+                    "arch={expected_arch} on the metal backend is not yet implemented"
+                )) || metal_err.contains("macOS only"),
+                "{tag}: unexpected metal refusal: {metal_err}"
             );
         }
-
-        let loaded = load_cpu(&tmp).expect("load model for metal/EP refusal");
-        let metal_err = loaded
-            .forced_logits(
-                infr_llama::seam::ForcedOn::Metal,
-                |_| {},
-                &PROMPT[..4],
-                0,
-                infr_llama::seam::PrefillHead::All,
-                None,
-                |_, _| 0,
-            )
-            .expect_err("live Metal must refuse")
+        let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+            .expect_err("EP backend must refuse")
             .to_string();
         assert!(
-            metal_err.contains(&format!(
-                "arch={expected_arch} on the metal backend is not yet implemented"
-            )) || metal_err.contains("macOS only"),
-            "{tag}: unexpected metal refusal: {metal_err}"
+            err.contains(expected_arch) && err.contains("expert_parallel"),
+            "{tag} on expert_parallel: {err}"
         );
         let ep_err = loaded
             .generate_ep_ids(&[0], &PROMPT[..4], 1, |_| {})

@@ -2,7 +2,7 @@
 //! (`Op::ShortConv`) interleaved with GQA attention layers carrying pre-RoPE QK-norm and NEOX
 //! RoPE, `token_embd_norm.weight` as the final RMSNorm, optional uniform SWA on `lfm2` at global
 //! `rope_theta`, dense leading layers + routed MoE (`exp_probs_b.bias`, `expert_gating_func`) on
-//! `lfm2moe`, Vulkan parity against the CPU, and explicit refusals on Metal and EP.
+//! `lfm2moe`, Vulkan parity against the CPU, and explicit refusals on Metal (`lfm2moe`) and EP.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_lfm2 --locked
@@ -439,22 +439,12 @@ fn synthetic_lfm2_and_lfm2moe_parse_and_refuse_metal_and_ep_backends() {
     assert!(c.is_shortconv_layer(2) && !c.is_swa_layer(2));
     assert!(!c.is_shortconv_layer(3) && c.is_swa_layer(3));
 
-    let metal_err = lfm2
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("metal must refuse lfm2")
-        .to_string();
-    assert!(
-        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
-        "unexpected metal refusal: {metal_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(c, be).is_ok(),
+            "lfm2 should allow {be}"
+        );
+    }
     let ep_err = lfm2
         .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
         .expect_err("EP must refuse lfm2")

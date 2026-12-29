@@ -623,23 +623,12 @@ fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_metal_and_ep() {
     assert!(c.is_swa_layer(0) && c.is_swa_layer(2) && !c.is_swa_layer(3));
     assert!(!c.is_nope_layer(0) && !c.is_nope_layer(2) && c.is_nope_layer(3));
 
-    let metal_err = c2
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("metal must refuse cohere2")
-        .to_string();
-    assert!(
-        metal_err.contains("arch=cohere2 on the metal backend is not yet implemented")
-            || metal_err.contains("macOS only"),
-        "unexpected metal refusal: {metal_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(c, be).is_ok(),
+            "cohere2 should allow {be}"
+        );
+    }
     let ep_err = c2
         .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
         .expect_err("EP must refuse cohere2")

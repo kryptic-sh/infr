@@ -64,11 +64,12 @@ pub const ERNIE4_5_MOE: &str = "ernie4_5-moe";
 pub const QWEN2: &str = "qwen2";
 /// Qwen2-VL / Qwen2.5-VL (`qwen2vl`): [`QWEN2`] text decoder with 3D M-RoPE
 /// (`rope.dimension_sections`); on text-only prompts, uniform 1-D positions collapse M-RoPE to
-/// NEOX RoPE via `Config::permute_qk_neox`. `llama.cpp: src/models/qwen2vl.cpp`.
+/// NEOX RoPE via `Config::permute_qk_neox`. Runs on CPU, Vulkan, and Metal.
+/// `llama.cpp: src/models/qwen2vl.cpp`.
 pub const QWEN2VL: &str = "qwen2vl";
 /// PaddleOCR-VL (`paddleocr`): ERNIE-4.5-shaped text decoder with optional `attn_output.bias`
 /// applied when present and M-RoPE (`rope.dimension_sections`); keeps HF rotate-half q/k order
-/// (`Config::permute_qk_neox`), unlike [`ERNIE4_5`]'s NORM RoPE.
+/// (`Config::permute_qk_neox`), unlike [`ERNIE4_5`]'s NORM RoPE. Runs on CPU, Vulkan, and Metal.
 /// `llama.cpp: src/models/paddleocr.cpp` + `src/models/ernie4-5.cpp`.
 pub const PADDLEOCR: &str = "paddleocr";
 /// DeepSeek-OCR / DeepSeek-OCR-2 / Unlimited-OCR (`deepseek2-ocr`): DeepSeek2 dense-lead +
@@ -84,21 +85,21 @@ pub const QWEN3_MOE: &str = "qwen3moe";
 /// RoPE, SwiGLU FFN, optional `output.weight` tied to `token_embd.weight` when absent) plus
 /// required IMROPE `rope.dimension_sections` (collapses to plain NEOX RoPE on text-only prompts
 /// when every rotary pair lands in the first three streams) and optional `n_deepstack_layers`
-/// (no-op on text-only prompts until vision splicing lands). Runs on CPU and Vulkan.
+/// (no-op on text-only prompts until vision splicing lands). Runs on CPU, Vulkan, and Metal.
 /// `llama.cpp: src/models/qwen3vl.cpp`.
 pub const QWEN3VL: &str = "qwen3vl";
 /// Qwen3-VL MoE (`qwen3vlmoe`, e.g. 30B-A3B / 235B-A22B): Qwen3-MoE text decoder (per-head
 /// pre-RoPE QK-norm, full-head NEOX RoPE, softmax-gated top-k renormalized routed MoE, optional
 /// `output.weight` tied to `token_embd.weight` when absent) plus required IMROPE
 /// `rope.dimension_sections` and optional `n_deepstack_layers` (no-op on text-only prompts).
-/// Runs on CPU and Vulkan. `llama.cpp: src/models/qwen3vlmoe.cpp`.
+/// Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/qwen3vlmoe.cpp`.
 pub const QWEN3VLMOE: &str = "qwen3vlmoe";
 /// Qwen3-TTS (`qwen3tts`): Qwen3-VL text decoder (per-head pre-RoPE QK-norm, full-head NEOX
 /// RoPE with required IMROPE `rope.dimension_sections`, SwiGLU FFN, optional `n_deepstack_layers`
 /// no-op on text-only prompts, optional `output.weight` tied to `token_embd.weight` when absent
 /// with vocab >= 3072, or smaller codec `output.weight` `[n_embd, n_vocab_out]` padded with
-/// leading `-inf` to `vocab`). Runs on CPU and Vulkan. `llama.cpp: src/models/qwen3tts.cpp` +
-/// `qwen3vl.cpp`.
+/// leading `-inf` to `vocab`). Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/qwen3tts.cpp`
+/// + `qwen3vl.cpp`.
 pub const QWEN3TTS: &str = "qwen3tts";
 /// Gemma 3: SWA + dual-rope, hd=256, GeGLU, sandwich norms, SPM tokenizer.
 pub const GEMMA3: &str = "gemma3";
@@ -219,8 +220,8 @@ pub const BITNET_B158: &str = "bitnet-b1.58";
 /// `attention.sliding_window` marks every attention layer sliding-window while keeping the global
 /// `rope.freq_base` (`lfm2.cpp::get_rope_params`). Final RMSNorm is `token_embd_norm.weight`
 /// (`LLM_TENSOR_OUTPUT_NORM_LFM2`), and `output.weight` falls back to `token_embd.weight`.
-/// `llama.cpp: src/models/lfm2.cpp` and `lfm-base.cpp`; non-causal and decision-head variants are
-/// refused.
+/// Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/lfm2.cpp` and `lfm-base.cpp`;
+/// non-causal and decision-head variants are refused.
 pub const LFM2: &str = "lfm2";
 /// LFM2 MoE (Liquid AI, e.g. LFM2-8B-A1B / LFM2-24B-A2B): the [`LFM2`] short-convolution and
 /// full-attention trunk with optional leading dense SiLU blocks (`leading_dense_block_count`),
@@ -285,7 +286,7 @@ pub const HUNYUAN_MOE: &str = "hunyuan-moe";
 /// **post-RoPE** per-head Q/K RMSNorm (`attn_q_norm` and `attn_k_norm`), SwiGLU dense FFN,
 /// optional `output.weight` tied to `token_embd.weight` when absent, and optional
 /// `rope.scaling.alpha` NTK-aware base scaling (`rope_theta * alpha^(dim / (dim - 2))`).
-/// Runs on CPU and Vulkan. `llama.cpp: src/models/hunyuan-vl.cpp`.
+/// Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/hunyuan-vl.cpp`.
 pub const HUNYUAN_VL: &str = "hunyuan_vl";
 /// Tencent Hy3 / Hy-MT3 (`hy_v3`, e.g. 30B-A3B): GQA with per-head pre-RoPE Q/K RMSNorm and NEOX
 /// RoPE (`Op::QkNormRope`), optional leading dense SiLU FFN blocks, routed MoE with default-sigmoid
@@ -392,8 +393,8 @@ pub const PLAMO2: &str = "plamo2";
 /// mean-centered LayerNorm (`Op::LayerNorm` with zero bias and `attention.layer_norm_epsilon`),
 /// sliding-window attention pattern (default period 4, `dense_first = false`: SWA layers use
 /// NORM RoPE at global `rope.freq_base`, full layers are NoPE), required `logit_scale`
-/// multiplier on output logits, and output tied to `token_embd.weight`. Runs on CPU only.
-/// `llama.cpp: src/models/cohere2.cpp`.
+/// multiplier on output logits, and output tied to `token_embd.weight`. Runs on CPU, Vulkan, and
+/// Metal. `llama.cpp: src/models/cohere2.cpp`.
 pub const COHERE2: &str = "cohere2";
 /// Cohere 2 MoE (`cohere2moe`, e.g. Tiny Aya / Command A Vision): the [`COHERE2`] parallel
 /// attention + FFN block with `dense_first = true` SWA pattern (default period 4; leading dense
@@ -485,8 +486,8 @@ pub const APERTUS: &str = "apertus";
 /// (and optional row-0 `token_types.weight`), full-head or partial NEOX RoPE, fused or split QKV
 /// with optional Q/K/V biases and optional `attn_output.bias`, post-attention and post-FFN
 /// LayerNorm (`attn_output_norm`, `layer_output_norm`), SwiGLU FFN (`ffn_gate`, `ffn_up`,
-/// `ffn_down`), and no LM head (`output.weight` / `output_norm.weight` absent). Runs on CPU only.
-/// `llama.cpp: src/models/nomic-bert.cpp`.
+/// `ffn_down`), and no LM head (`output.weight` / `output_norm.weight` absent). Runs on CPU,
+/// Vulkan, and Metal. `llama.cpp: src/models/nomic-bert.cpp`.
 pub const NOMIC_BERT: &str = "nomic-bert";
 /// Nomic BERT MoE (`nomic-bert-moe`): [`NOMIC_BERT`] with interleaved ungated GELU dense FFN
 /// (`ffn_up` + optional bias -> `Op::Gelu` -> `ffn_down` + optional bias) and ungated GELU
@@ -511,17 +512,18 @@ pub const GEMMA_EMBEDDING2: &str = "gemma-embedding2";
 /// without `t_logits`), supporting either causal (`attention.causal = true` / omitted) or
 /// bidirectional non-causal (`attention.causal = false`) attention, optional fused or split QKV
 /// with optional biases, optional `attn_output.bias` / `ffn_*.bias` / `rope_freqs.weight`, and
-/// unused optional `output.weight`. Runs on CPU only. `llama.cpp: src/models/llama-embed.cpp`.
+/// unused optional `output.weight`. Runs on CPU, Vulkan, and Metal.
+/// `llama.cpp: src/models/llama-embed.cpp`.
 pub const LLAMA_EMBED: &str = "llama-embed";
 /// Dream (`dream`, e.g. Dream-7B): bidirectional non-causal Qwen2-backbone text diffusion
 /// (`causal_attn = false`, NEOX RoPE, no QK-norm, optional QKV biases, SwiGLU dense FFN,
 /// optional `output.weight` falling back to `token_embd.weight`, shifted logits predicting token
-/// `i` from position `i - 1`). Runs on CPU only. `llama.cpp: src/models/dream.cpp`.
+/// `i` from position `i - 1`). Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/dream.cpp`.
 pub const DREAM: &str = "dream";
 /// LLaDA (`llada`, e.g. LLaDA-8B): bidirectional non-causal Llama-backbone text diffusion
 /// (`causal_attn = false`, NORM/interleaved RoPE, no QK-norm, optional QKV biases, SwiGLU dense
 /// FFN, optional `output.weight` falling back to `token_embd.weight`, unshifted logits). Runs on
-/// CPU only. `llama.cpp: src/models/llada.cpp`.
+/// CPU, Vulkan, and Metal. `llama.cpp: src/models/llada.cpp`.
 pub const LLADA: &str = "llada";
 /// LLaDA-MoE (`llada-moe`, e.g. LLaDA-MoE-7B-A1B): bidirectional non-causal MoE text diffusion
 /// (`causal_attn = false`, pre-RoPE per-head QK RMSNorm + NEOX RoPE via `Op::QkNormRope`,
@@ -556,7 +558,8 @@ pub const JINA_BERT_V3: &str = "jina-bert-v3";
 /// into `[batch, 2 * n_embd]` Q/K/V attention inputs, with NORM RoPE, causal KV cache, SwiGLU FFN,
 /// pre-`output_norm` recurrent state `h_next`, optional `output.weight` / `token_embd.weight`
 /// (inheriting from target otherwise), and optional `d2t` draft-to-target vocab scatter. Runs on
-/// CPU only. `llama.cpp: src/models/eagle3.cpp`.
+/// CPU, Vulkan, and Metal (`DrafterCore` sessions currently open on CPU and Vulkan).
+/// `llama.cpp: src/models/eagle3.cpp`.
 pub const EAGLE3: &str = "eagle3";
 /// DFlash (`dflash`): block-diffusion speculative drafter (`VARIANT_DFLASH` + `BACKBONE_BASE`)
 /// with target-layer feature fusion (`fc.weight` + `enc.output_norm.weight`) injected into KV
@@ -573,14 +576,15 @@ pub const DFLASH: &str = "dflash";
 /// `sqrt(n_embd_backbone) * target_embd || h_prev` via `blk.0.nextn.pre_projection.weight`,
 /// running heterogeneous SWA/full Q-only QK-norm + NEOX RoPE attention (with `rope_freqs` on full
 /// layers), sandwich norms, GeGLU FFN, `layer_output_scale`, `output_norm`, `token_embd`-tied
-/// logits, and `nextn.post_projection` recurrent `h_next`. Runs on CPU only.
+/// logits, and `nextn.post_projection` recurrent `h_next`. Runs on CPU, Vulkan, and Metal
+/// (`DrafterCore` sessions currently open on CPU and Vulkan).
 /// `llama.cpp: src/models/gemma4-assistant.cpp`.
 pub const GEMMA4_ASSISTANT: &str = "gemma4-assistant";
 /// Moshi (`moshi`, e.g. Hibiki): full-duplex speech backbone with RMSNorm, fused or split QKV
 /// with optional biases, NORM/interleaved RoPE, all-layer sliding-window attention
 /// (`attention.sliding_window`), SwiGLU FFN, and `output.weight` whose head width `n_vocab_out`
-/// (`1..=vocab`) pads trailing input-only vocab entries with `-inf`. Runs on CPU and Vulkan
-/// (Metal and EP refused). `llama.cpp: src/models/moshi.cpp`.
+/// (`1..=vocab`) pads trailing input-only vocab entries with `-inf`. Runs on CPU, Vulkan, and
+/// Metal (EP refused). `llama.cpp: src/models/moshi.cpp`.
 pub const MOSHI: &str = "moshi";
 /// PocketTTS (`pockettts`): streaming TTS transformer backbone with mean-centered LayerNorm and
 /// learned biases (`attn_norm.bias`, `ffn_norm.bias`, `output_norm.bias`,

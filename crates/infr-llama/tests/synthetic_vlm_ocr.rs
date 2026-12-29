@@ -1,4 +1,4 @@
-//! Synthetic-GGUF CPU & Vulkan parity, tensor-shape validation, and Metal/EP refusal tests for
+//! Synthetic-GGUF CPU & Vulkan parity, tensor-shape validation, and backend refusal tests for
 //! VLM / OCR text decoder backbones: `qwen2vl`, `paddleocr`, and `deepseek2-ocr`.
 
 #[path = "support/llama_fixture.rs"]
@@ -420,17 +420,24 @@ fn vlm_ocr_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
         assert!(msg.contains(bad_name), "{tag}: {msg}");
     }
 
-    for (tag, model, expected_arch) in [
-        ("qwen2vl-refuse", qwen2vl_model(true, false), "qwen2vl"),
+    for (tag, model, expected_arch, allow_metal) in [
+        (
+            "qwen2vl-refuse",
+            qwen2vl_model(true, false),
+            "qwen2vl",
+            true,
+        ),
         (
             "paddleocr-refuse",
             paddleocr_model(true, false),
             "paddleocr",
+            true,
         ),
         (
             "ds2ocr-refuse",
             deepseek2_ocr_model(false, true),
             "deepseek2-ocr",
+            false,
         ),
     ] {
         let tmp = TempGguf::write(tag, &model);
@@ -438,32 +445,43 @@ fn vlm_ocr_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
         let cfg = loaded.config();
         assert!(refuse_unimplemented_arch_on(cfg, "cpu").is_ok(), "{tag}");
         assert!(refuse_unimplemented_arch_on(cfg, "vulkan").is_ok(), "{tag}");
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(cfg, be)
-                .expect_err("metal/EP backend must refuse")
+        if allow_metal {
+            assert!(refuse_unimplemented_arch_on(cfg, "metal").is_ok(), "{tag}");
+        } else {
+            let err = refuse_unimplemented_arch_on(cfg, "metal")
+                .expect_err("metal backend must refuse deepseek2-ocr")
                 .to_string();
             assert!(
                 err.contains(expected_arch)
                     && err.contains("CPU and Vulkan only")
-                    && err.contains(be),
-                "{tag} on {be}: {err}"
+                    && err.contains("metal"),
+                "{tag} on metal: {err}"
+            );
+            let metal_err = loaded
+                .forced_logits(
+                    infr_llama::seam::ForcedOn::Metal,
+                    |_| {},
+                    PROMPT,
+                    0,
+                    infr_llama::seam::PrefillHead::All,
+                    None,
+                    |_, _| 0,
+                )
+                .expect_err("metal must refuse")
+                .to_string();
+            assert!(
+                metal_err.contains(expected_arch) || metal_err.contains("macOS only"),
+                "{tag} metal refusal: {metal_err}"
             );
         }
-        let metal_err = loaded
-            .forced_logits(
-                infr_llama::seam::ForcedOn::Metal,
-                |_| {},
-                PROMPT,
-                0,
-                infr_llama::seam::PrefillHead::All,
-                None,
-                |_, _| 0,
-            )
-            .expect_err("metal must refuse")
+        let err = refuse_unimplemented_arch_on(cfg, "expert_parallel")
+            .expect_err("EP backend must refuse")
             .to_string();
         assert!(
-            metal_err.contains(expected_arch) || metal_err.contains("macOS only"),
-            "{tag} metal refusal: {metal_err}"
+            err.contains(expected_arch)
+                && err.contains("not yet implemented")
+                && err.contains("expert_parallel"),
+            "{tag} on expert_parallel: {err}"
         );
         let ep_err = loaded
             .generate_ep_ids(&[0], PROMPT, 1, |_| {})

@@ -274,7 +274,7 @@ SWA/full attention, optional fused QKV, and an MTP head.
   (`synthetic_mimo2_vulkan_matches_cpu` and real-file seam), and `infr compare`
   on a local quant.
 
-### S5 — `step35` (StepFun Step-3.5-Flash) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
+### S5 — `step35` (StepFun Step-3.5-Flash) — CPU, Vulkan, and synthetic parity done 2026-12-29, Metal/real-file open
 
 Upstream llama.cpp's `step35.cpp` (532 lines): 45-layer MoE with SWA/full
 interleaving, per-layer partial RoPE, head-wise attention gates and SwiGLU
@@ -302,21 +302,24 @@ clamps.
     sigmoid-default MoE with optional `exp_probs_b.bias` and ungated shared
     expert, optional `swiglu_clamp_exp`/`swiglu_clamp_shexp`, and inline NextN
     blocks skipped at inference.
-  - Wired into `crates/infr-llama/src/seam/` on CPU: per-layer `n_head`,
-    per-layer NEOX-to-NORM Q/K row permutation only for layers lacking
+  - Wired into `crates/infr-llama/src/seam/` on CPU and Vulkan: per-layer
+    `n_head`, per-layer NEOX-to-NORM Q/K row permutation only for layers lacking
     `attn_q_norm` / `attn_k_norm`, head-wise sigmoid `attn_gate.weight`
-    (`Op::HeadGate`), `SwigluClamp::PostAct` in `infr-core`/`infr-cpu` (refused
-    cleanly on Vulkan and Metal for now), plain-summed shared expert, and CPU
-    prefill/decode parity. Non-CPU backends refuse `step35` at model load.
+    (`Op::HeadGate`), `SwigluClamp::PostAct` in `infr-core`/`infr-cpu` and
+    `infr-vulkan` (`-DPOST_ACT_CLAMP` in `silu_mul.comp` and
+    `silu_mul_fused.comp` with `-DQ8` fusion and decode replay preserved;
+    refused cleanly on Metal for now), plain-summed shared expert, and
+    CPU/Vulkan prefill/decode parity. Metal refuses `step35` at model load.
   - Unit tests in `crates/infr-llama/src/config/config_tests/step35.rs` and
     synthetic harness in `crates/infr-llama/tests/synthetic_step35.rs`: CPU
     logits match llama.cpp within `1.2e-5` (`< 1e-4`) at prompt lengths 1 and 7,
     ablations (`attn_gate`, SwiGLU clamps, shared expert, `exp_probs_b.bias`)
-    move logits, chunked Q8_0 prefill matches token-by-token bit-for-bit, and
-    no-QK-norm variants load on CPU while GPU loads are refused.
+    move logits, chunked Q8_0 prefill matches token-by-token bit-for-bit,
+    no-QK-norm variants load and match CPU on Vulkan, and synthetic Vulkan
+    prefill + record-once decode replay match CPU / static decode.
 - **Open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre` — add to
-  `BPE_PRE_TYPES` if upstream uses a custom one), CPU golden, GPU seam parity
-  (`SwigluClamp::PostAct` + partial RoPE + head gate on Vulkan and Metal), and
+  `BPE_PRE_TYPES` if upstream uses a custom one), CPU golden, Metal seam parity
+  (`SwigluClamp::PostAct` + partial RoPE + head gate on Metal), and
   `infr compare` on a local quant.
 
 ### S6 — `qwen3next` (Qwen3-Next-80B-A3B) — CPU and synthetic parity done 2026-12-29, GPU/real-file open

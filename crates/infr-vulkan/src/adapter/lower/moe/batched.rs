@@ -524,7 +524,7 @@ fn run_bucketed_experts(
                     pool[&dsa].as_ref(),
                     n_pairs * nff,
                     nff,
-                    swiglu_clamp,
+                    swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
                 ),
                 Activation::Silu => rec.silu_mul_q8(
                     pool[&ge].as_ref(),
@@ -561,7 +561,7 @@ fn run_bucketed_experts(
                 pool[&ae].as_ref(),
                 n_pairs * nff,
                 nff,
-                swiglu_clamp,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             );
         } else {
             rec.silu_mul(
@@ -591,7 +591,7 @@ fn run_bucketed_experts(
                     pool[&dsa].as_ref(),
                     n_pairs,
                     nff,
-                    swiglu_clamp,
+                    swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
                 ),
             Activation::Silu if fuse_act_q8 => rec.silu_mul_fused_q8(
                 pool[&ge].as_ref(),
@@ -611,7 +611,7 @@ fn run_bucketed_experts(
                 pool[&dsa].as_ref(),
                 n_pairs,
                 nff,
-                swiglu_clamp,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
             Activation::Silu if weight_before => rec.silu_mul_fused_weight_before(
                 pool[&ge].as_ref(),
@@ -619,7 +619,7 @@ fn run_bucketed_experts(
                 pool[&ae].as_ref(),
                 n_pairs,
                 nff,
-                swiglu_clamp,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
             Activation::Silu => rec.silu_mul_fused(
                 pool[&ge].as_ref(),
@@ -633,7 +633,7 @@ fn run_bucketed_experts(
                 pool[&ae].as_ref(),
                 n_pairs,
                 nff,
-                swiglu_clamp,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
             Activation::Sigmoid => {
                 return Err(be(

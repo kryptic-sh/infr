@@ -8,11 +8,12 @@
 //     Gate starts at offset gate_row_width within each block. gate_stride = per-row stride.
 //   gate_block_width == 0 && gate_stride > 0: simple per-row strided gate read.
 //   gate_block_width == 0 && gate_stride == 0: flat gate read.
-// do_clamp/limit: DeepSeek V4's per-layer SwiGLU clamp — y = act(min(g, limit)) * clamp(u, -limit,
-// limit). The gate bound is ONE-SIDED and applied BEFORE the activation (V4 clamps pre-SiLU where
-// every other arch clamps post-SiLU); `up` is clamped symmetrically. `do_clamp == 0` (every model
-// but V4) takes the identical instruction sequence this kernel had before the field existed — the
-// branch is uniform across the whole dispatch (a push constant).
+// do_clamp/limit: SwiGLU clamp — by default (pre-activation, DeepSeek V4's ggml_swiglu_clamp)
+// y = act(min(g, limit)) * clamp(u, -limit, limit). With -DPOST_ACT_CLAMP (step35's
+// LLM_FFN_SILU clamp), the upper bound is applied AFTER SiLU:
+// y = min(act(g), limit) * clamp(u, -limit, limit). In both builds `up` is clamped symmetrically,
+// and `do_clamp == 0` takes the identical instruction sequence this kernel had before the field
+// existed — the branch is uniform across the whole dispatch (a push constant).
 // -DQ8 build (`silu_mul_q8`): fuses `quant_q8` into the output write so decode writes `y` AND
 // `(qa, dact, sact)` in one dispatch. Host guarantees `n % 32 == 0` (so the early return is
 // uniform per 32-lane virtual subgroup). Requires requiredSubgroupSize=32 (local_size_x=64 =
@@ -26,8 +27,8 @@
 // added to gate and up before the activation when `has_gate_b` / `has_up_b` are set (a
 // placeholder is bound otherwise). Flat reads only: the strided fields of the plain build are
 // not there.
-#if defined(SWIGLU_OAI) && (defined(GELU) || defined(RELU2) || defined(WEIGHT_BEFORE))
-#error "SWIGLU_OAI is its own activation and has no WEIGHT_BEFORE form"
+#if defined(SWIGLU_OAI) && (defined(GELU) || defined(RELU2) || defined(WEIGHT_BEFORE) || defined(POST_ACT_CLAMP))
+#error "SWIGLU_OAI is its own activation and has no WEIGHT_BEFORE or POST_ACT_CLAMP form"
 #endif
 // -DWEIGHT_BEFORE build (`silu_mul_weight_before`, `silu_mul_q8_weight_before`): folds llama4's
 // per-row routing weight into the activation — `weights[i / pc.row_width]` multiplies gate and up
@@ -36,6 +37,9 @@
 // the outputs. SiLU only.
 #if defined(WEIGHT_BEFORE) && (defined(GELU) || defined(RELU2))
 #error "WEIGHT_BEFORE is SiLU-only"
+#endif
+#if defined(POST_ACT_CLAMP) && (defined(GELU) || defined(RELU2) || defined(WEIGHT_BEFORE))
+#error "POST_ACT_CLAMP is SiLU-only without WEIGHT_BEFORE"
 #endif
 #ifdef Q8
 #if defined(RELU2)
@@ -138,7 +142,9 @@ void main() {
     float w = weights[i / pc.row_width];
     g *= w;
 #endif
+#ifndef POST_ACT_CLAMP
     if (pc.do_clamp != 0u) { g = min(g, pc.limit); }
+#endif
 #ifdef GELU
     float a = 0.5 * g * (1.0 + safe_tanh(0.7978845608028654 * (g + 0.044715 * g * g * g)));
 #elif defined(RELU2)
@@ -146,6 +152,9 @@ void main() {
     float a = p * p;
 #else
     float a = g / (1.0 + exp(-g));
+#endif
+#ifdef POST_ACT_CLAMP
+    if (pc.do_clamp != 0u) { a = min(a, pc.limit); }
 #endif
     uint up_idx;
     if (pc.up_stride == 0u) {

@@ -137,6 +137,12 @@ pub(super) const MISC: &[Entry] = &[
     ("softcap", "softcap", &[]),
     ("silu_mul", "silu_mul", &[]),
     ("silu_mul", "silu_mul_q8", &["-DQ8"]),
+    ("silu_mul", "silu_mul_post_clamp", &["-DPOST_ACT_CLAMP"]),
+    (
+        "silu_mul",
+        "silu_mul_q8_post_clamp",
+        &["-DPOST_ACT_CLAMP", "-DQ8"],
+    ),
     // llama4's weight-before-FFN folded into the SiLU activation (`-DWEIGHT_BEFORE`): the
     // per-row routing weight multiplies gate and up before the activation, bit-identical to
     // `moe_weight_scale` + the plain build.
@@ -155,6 +161,16 @@ pub(super) const MISC: &[Entry] = &[
     ("silu_mul", "relu2_mul", &["-DRELU2"]),
     ("silu_mul_fused", "silu_mul_fused", &[]),
     ("silu_mul_fused", "silu_mul_fused_q8", &["-DQ8"]),
+    (
+        "silu_mul_fused",
+        "silu_mul_fused_post_clamp",
+        &["-DPOST_ACT_CLAMP"],
+    ),
+    (
+        "silu_mul_fused",
+        "silu_mul_fused_q8_post_clamp",
+        &["-DPOST_ACT_CLAMP", "-DQ8"],
+    ),
     (
         "silu_mul_fused",
         "silu_mul_fused_weight_before",

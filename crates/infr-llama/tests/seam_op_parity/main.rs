@@ -339,6 +339,16 @@ fn swiglu_clamp_ref(gate: f64, up: f64, limit: Option<f64>) -> f64 {
     }
 }
 
+/// Hand-written f64 reference for post-activation clamped SwiGLU (`step35`'s `LLM_FFN_SILU`
+/// clamp): `min(silu(gate), limit) * clamp(up, -limit, limit)`.
+fn swiglu_clamp_post_ref(gate: f64, up: f64, limit: Option<f64>) -> f64 {
+    let silu = |z: f64| z / (1.0 + (-z).exp());
+    match limit {
+        None => silu(gate) * up,
+        Some(l) => silu(gate).min(l) * up.clamp(-l, l),
+    }
+}
+
 mod attention;
 mod compress_pool;
 mod eb_sample;

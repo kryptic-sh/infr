@@ -932,3 +932,338 @@ fn gather_i32_hash_selection_parity() {
         );
     }
 }
+
+/// `Op::MoeFfn` with [`infr_core::graph::SwigluClamp::PostAct`] across all Vulkan MoE routes:
+/// small-M (split and fused), batched `-DQ8` (split and fused), and paged (batched + small-M).
+#[test]
+fn moe_post_act_clamp_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let clamp = infr_core::graph::swiglu_clamp_post(0.8);
+    let pre_clamp = infr_core::graph::swiglu_clamp(0.8);
+
+    // 1. Small-M (F32, rows = 2, split & fused gate/up, Sigmoid + exp_probs_b).
+    {
+        let (ne, n_expert, n_used, n_ff_exp, rows) = (32usize, 6usize, 2usize, 32usize, 2usize);
+        let mut xi = synth(rows * ne, 31);
+        for v in &mut xi {
+            *v *= 2.0;
+        }
+        let ri = synth(n_expert * ne, 32);
+        let bi = [0.1f32, -0.2, 0.3, -0.1, 0.25, -0.15];
+        let gi: Vec<f32> = synth(n_expert * n_ff_exp * ne, 33)
+            .into_iter()
+            .map(|v| v * 4.0)
+            .collect();
+        let ui: Vec<f32> = synth(n_expert * n_ff_exp * ne, 34)
+            .into_iter()
+            .map(|v| v * 4.0)
+            .collect();
+        let di = synth(n_expert * ne * n_ff_exp, 35);
+        let mut gu = Vec::with_capacity(n_expert * 2 * n_ff_exp * ne);
+        for e in 0..n_expert {
+            gu.extend_from_slice(&gi[e * n_ff_exp * ne..(e + 1) * n_ff_exp * ne]);
+            gu.extend_from_slice(&ui[e * n_ff_exp * ne..(e + 1) * n_ff_exp * ne]);
+        }
+
+        let run_small = |be: &dyn Backend,
+                         fused: bool,
+                         cl: Option<infr_core::graph::SwigluClamp>| {
+            let mut g = Graph::new();
+            let x = g.input(f32d(rows * ne));
+            let router = g.weight(f32d(n_expert * ne));
+            let gate_exps = g.weight(f32d(n_expert * (if fused { 2 } else { 1 }) * n_ff_exp * ne));
+            let up_exps = if fused {
+                gate_exps
+            } else {
+                g.weight(f32d(n_expert * n_ff_exp * ne))
+            };
+            let down_exps = g.weight(f32d(n_expert * ne * n_ff_exp));
+            let epb = g.weight(f32d(n_expert));
+            let dst = g.output(f32d(rows * ne));
+            g.push(Op::MoeFfn {
+                x,
+                router_x: x,
+                router,
+                gate_exps,
+                up_exps,
+                down_exps,
+                down_scale: None,
+                fused_gate_up: fused,
+                ungated: false,
+                router_ne: 0,
+                dst,
+                ne: ne as u32,
+                n_expert: n_expert as u32,
+                n_used: n_used as u32,
+                n_ff_exp: n_ff_exp as u32,
+                scale: 0.75,
+                act: Activation::Silu,
+                gating: MoeGating::Sigmoid,
+                norm_w: true,
+                weight_before: false,
+                ep_band: None,
+                exp_probs_b: Some(epb),
+                router_b: None,
+                gate_exps_b: None,
+                up_exps_b: None,
+                down_exps_b: None,
+                n_expert_groups: 0,
+                n_expert_groups_used: 0,
+                swiglu_clamp: cl,
+                expert_ids: None,
+            });
+            let mut ws = vec![
+                (router, &ri[..]),
+                (gate_exps, if fused { &gu[..] } else { &gi[..] }),
+                (down_exps, &di[..]),
+                (epb, &bi[..]),
+            ];
+            if !fused {
+                ws.push((up_exps, &ui[..]));
+            }
+            run(be, &g, &[(x, &xi[..])], &ws, dst, rows * ne)
+        };
+
+        let c_post = run_small(&cpu, false, clamp);
+        let c_pre = run_small(&cpu, false, pre_clamp);
+        assert!(
+            maxerr(&c_post, &c_pre) > 1e-2,
+            "PostAct vs PreAct separation too small in small-m MoE"
+        );
+        if let Some(vk) = gpu() {
+            for fused in [false, true] {
+                let v = run_small(&vk, fused, clamp);
+                let e = maxerr(&c_post, &v);
+                println!("MoeFfn(small_m, fused={fused}, PostAct) cpu-vs-vulkan max_err={e:e}");
+                assert!(
+                    e < 1e-3,
+                    "MoeFfn(small_m, fused={fused}, PostAct) diverges on Vulkan: {e:e}"
+                );
+            }
+        }
+    }
+
+    // 2. Batched + -DQ8 + Paged (Q8_0 weights, ne=64, nff=64, rows=16).
+    if let Some(vk) = gpu() {
+        let (ne, n_expert, n_used, nff, rows) = (64usize, 4usize, 2usize, 64usize, 16usize);
+        let q8_bank = |n_rows: usize, seed: usize| -> Vec<u8> {
+            let mut out = Vec::with_capacity(n_rows * (ne / 32) * 34);
+            for r in 0..n_rows {
+                let d = half::f16::from_f32(0.012 + 0.001 * ((r + seed) % 7) as f32);
+                for k in 0..ne {
+                    if k % 32 == 0 {
+                        out.extend_from_slice(&d.to_le_bytes());
+                    }
+                    let q = (((r * 5 + k * 7 + seed * 3) % 29) as i8) - 14;
+                    out.push(q as u8);
+                }
+            }
+            out
+        };
+        let rq = q8_bank(n_expert, 1);
+        let gq = q8_bank(n_expert * nff, 2);
+        let uq = q8_bank(n_expert * nff, 3);
+        let dq = q8_bank(n_expert * ne, 4);
+        let mut guq = Vec::with_capacity(gq.len() + uq.len());
+        let g_exp_bytes = nff * (ne / 32) * 34;
+        let u_exp_bytes = nff * (ne / 32) * 34;
+        for e in 0..n_expert {
+            guq.extend_from_slice(&gq[e * g_exp_bytes..(e + 1) * g_exp_bytes]);
+            guq.extend_from_slice(&uq[e * u_exp_bytes..(e + 1) * u_exp_bytes]);
+        }
+        let xi: Vec<f32> = (0..rows * ne)
+            .map(|i| (((i * 11 + 3) % 19) as f32 - 9.0) * 0.2)
+            .collect();
+        let q8_post = infr_core::graph::swiglu_clamp_post(0.35);
+        let q8_pre = infr_core::graph::swiglu_clamp(0.35);
+
+        let mk_graph = |fused: bool, cl: Option<infr_core::graph::SwigluClamp>| {
+            let mut g = Graph::new();
+            let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+            let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+            let gate_exps = g.weight(TensorDesc::new(
+                vec![n_expert, if fused { 2 * nff } else { nff }, ne],
+                DType::Q8_0,
+            ));
+            let up_exps = if fused {
+                gate_exps
+            } else {
+                g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0))
+            };
+            let down_exps = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+            let dst = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+            g.push(Op::MoeFfn {
+                x,
+                router_x: x,
+                router,
+                gate_exps,
+                up_exps,
+                down_exps,
+                down_scale: None,
+                fused_gate_up: fused,
+                ungated: false,
+                router_ne: 0,
+                dst,
+                ne: ne as u32,
+                n_expert: n_expert as u32,
+                n_used: n_used as u32,
+                n_ff_exp: nff as u32,
+                scale: 1.0,
+                act: Activation::Silu,
+                gating: MoeGating::Softmax,
+                norm_w: true,
+                weight_before: false,
+                ep_band: None,
+                exp_probs_b: None,
+                router_b: None,
+                gate_exps_b: None,
+                up_exps_b: None,
+                down_exps_b: None,
+                n_expert_groups: 0,
+                n_expert_groups_used: 0,
+                swiglu_clamp: cl,
+                expert_ids: None,
+            });
+            (g, x, router, gate_exps, up_exps, down_exps, dst)
+        };
+
+        let run_q8_res = |be: &dyn Backend,
+                          fused: bool,
+                          cl: Option<infr_core::graph::SwigluClamp>|
+         -> Vec<f32> {
+            let (g, x, r, ge, ue, de, dst) = mk_graph(fused, cl);
+            let plan = be.compile(&g).expect("compile");
+            let mk = |bytes: &[u8], usage| {
+                let b = be.alloc(bytes.len(), usage).unwrap();
+                be.upload(b.as_ref(), bytes).unwrap();
+                b
+            };
+            let xb = mk(bytemuck::cast_slice(&xi), BufferUsage::Activations);
+            let rb = mk(&rq, BufferUsage::Weights);
+            let gb = mk(if fused { &guq } else { &gq }, BufferUsage::Weights);
+            let ub = (!fused).then(|| mk(&uq, BufferUsage::Weights));
+            let db = mk(&dq, BufferUsage::Weights);
+            let yb = be.alloc(rows * ne * 4, BufferUsage::Readback).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(x, xb.as_ref());
+            bind.bind(r, rb.as_ref());
+            bind.bind(ge, gb.as_ref());
+            if let Some(ub) = &ub {
+                bind.bind(ue, ub.as_ref());
+            }
+            bind.bind(de, db.as_ref());
+            bind.bind(dst, yb.as_ref());
+            be.execute(plan.as_ref(), &bind).expect("execute");
+            let mut out = vec![0f32; rows * ne];
+            be.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut out))
+                .unwrap();
+            out
+        };
+
+        let c_pre = run_q8_res(&cpu, false, q8_pre);
+        for fused in [false, true] {
+            let c = run_q8_res(&cpu, fused, q8_post);
+            assert!(
+                maxerr(&c, &c_pre) > 1e-2,
+                "PostAct vs PreAct separation too small in batched Q8_0 MoE"
+            );
+            let v = run_q8_res(&vk, fused, q8_post);
+            let e = maxerr(&c, &v);
+            println!("MoeFfn(batched, fused={fused}, Q8_0, PostAct) cpu-vs-vulkan max_err={e:e}");
+            assert!(
+                e < 2e-2,
+                "MoeFfn(batched, fused={fused}, PostAct) diverges on Vulkan: {e:e}"
+            );
+            if vk.capabilities().i8_dot {
+                let built = vk.built_kernel_names();
+                let want = if fused {
+                    "silu_mul_fused_q8_post_clamp"
+                } else {
+                    "silu_mul_q8_post_clamp"
+                };
+                assert!(
+                    built.contains(&want),
+                    "expected batched PostAct to build {want}: {built:?}"
+                );
+            }
+        }
+
+        // Paged MoE with PostAct on a fresh VulkanBackend.
+        if let Some(vk_paged) = gpu() {
+            use infr_vulkan::pager::{
+                ExpertBytes, ExpertSource, MoePagerLayout, MoePoolSpec, Role, buffer_identity,
+            };
+            use std::sync::Arc;
+
+            let (g, x, r, ge, ue, de, dst) = mk_graph(false, q8_post);
+            let plan = vk_paged.compile(&g).expect("compile paged");
+            let spec = |role: Role, bytes: usize| MoePoolSpec {
+                role,
+                slot_bytes: bytes / n_expert,
+                n_slots: n_expert,
+                host: None,
+            };
+            vk_paged
+                .init_moe_pager(MoePagerLayout {
+                    n_blocks: n_expert,
+                    pools: vec![
+                        spec(Role::Gate, gq.len()),
+                        spec(Role::Up, uq.len()),
+                        spec(Role::Down, dq.len()),
+                    ],
+                    ring_bytes: 0,
+                })
+                .expect("init moe pager");
+            let mut phs = Vec::new();
+            for (role, tid, bank) in [
+                (Role::Gate, ge, &gq),
+                (Role::Up, ue, &uq),
+                (Role::Down, de, &dq),
+            ] {
+                let ph = vk_paged.alloc(4, BufferUsage::Weights).unwrap();
+                vk_paged
+                    .register_paged_expert(
+                        role,
+                        buffer_identity(ph.as_ref()),
+                        ExpertSource {
+                            bytes: ExpertBytes::Mmap(Arc::new(bank.clone())),
+                            stride_bytes: bank.len() / n_expert,
+                            layer_base: 0,
+                        },
+                        n_expert,
+                    )
+                    .expect("register paged expert");
+                phs.push((tid, ph));
+            }
+            let xb = vk_paged
+                .alloc(xi.len() * 4, BufferUsage::Activations)
+                .unwrap();
+            vk_paged
+                .upload(xb.as_ref(), bytemuck::cast_slice(&xi))
+                .unwrap();
+            let rb = vk_paged.alloc(rq.len(), BufferUsage::Weights).unwrap();
+            vk_paged.upload(rb.as_ref(), &rq).unwrap();
+            let yb = vk_paged
+                .alloc(rows * ne * 4, BufferUsage::Readback)
+                .unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(x, xb.as_ref());
+            bind.bind(r, rb.as_ref());
+            for (tid, ph) in &phs {
+                bind.bind(*tid, ph.as_ref());
+            }
+            bind.bind(dst, yb.as_ref());
+            vk_paged
+                .execute(plan.as_ref(), &bind)
+                .expect("execute paged");
+            let mut v_paged = vec![0f32; rows * ne];
+            vk_paged
+                .download(yb.as_ref(), bytemuck::cast_slice_mut(&mut v_paged))
+                .unwrap();
+            let c = run_q8_res(&cpu, false, q8_post);
+            let e = maxerr(&c, &v_paged);
+            println!("MoeFfn(paged, Q8_0, PostAct) cpu-vs-vulkan max_err={e:e}");
+            assert!(e < 2e-2, "MoeFfn(paged, PostAct) diverges on Vulkan: {e:e}");
+        }
+    }
+}

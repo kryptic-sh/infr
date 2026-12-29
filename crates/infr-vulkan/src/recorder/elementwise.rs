@@ -2,6 +2,7 @@
 //! gates, the Hadamard rotation, the activation quantizers, and the bandwidth probes.
 
 use super::*;
+use infr_core::graph::SwigluClamp;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
@@ -372,18 +373,36 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// Fused SwiGLU over a combined `gu` `[rows, 2*nff]` → `y` `[rows, nff]`. `clamp` is DeepSeek
-    /// V4's per-layer SwiGLU limit (`Op::GatedActFused::swiglu_clamp`); `None` for every other arch.
+    /// Fused SwiGLU over a combined `gu` `[rows, 2*nff]` → `y` `[rows, nff]`. `clamp` is the
+    /// per-layer SwiGLU limit (`Op::GatedActFused::swiglu_clamp`, pre- or post-SiLU); `None` for
+    /// every other arch.
     pub fn silu_mul_fused(
         &self,
         gu: &dyn Buffer,
         y: &dyn Buffer,
         rows: usize,
         nff: usize,
-        clamp: Option<f32>,
+        clamp: Option<SwigluClamp>,
     ) {
-        let spv = crate::kernels::silu_mul_fused_spv();
-        self.gated_mul_fused("silu_mul_fused", spv, gu, None, y, rows, nff, clamp);
+        let (name, spv) = match clamp {
+            Some(SwigluClamp::PostAct(_)) => (
+                "silu_mul_fused_post_clamp",
+                crate::kernels::silu_mul_fused_post_clamp_spv(),
+            ),
+            None | Some(SwigluClamp::PreAct(_)) => {
+                ("silu_mul_fused", crate::kernels::silu_mul_fused_spv())
+            }
+        };
+        self.gated_mul_fused(
+            name,
+            spv,
+            gu,
+            None,
+            y,
+            rows,
+            nff,
+            clamp.map(SwigluClamp::limit),
+        );
     }
 
     /// Fused SwiGLU with llama4's per-row routing weight folded into the activation
@@ -488,9 +507,9 @@ impl<'a> Recorder<'a> {
     }
 
     /// Fused SwiGLU + `quant_q8` over a combined `gu` `[rows, 2*nff]` → `y` `[rows, nff]` and
-    /// `(qa, dact, sact)` in one dispatch (`silu_mul_fused.comp`'s `-DQ8` build). Bit-identical
-    /// to [`Self::silu_mul_fused`] followed by [`Self::quant_q8`]. Caller guarantees
-    /// `nff > 0 && nff % 32 == 0`.
+    /// `(qa, dact, sact)` in one dispatch (`silu_mul_fused.comp`'s `-DQ8` build, plus
+    /// `-DPOST_ACT_CLAMP` for [`SwigluClamp::PostAct`]). Bit-identical to [`Self::silu_mul_fused`]
+    /// followed by [`Self::quant_q8`]. Caller guarantees `nff > 0 && nff % 32 == 0`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"
@@ -504,11 +523,19 @@ impl<'a> Recorder<'a> {
         sact: &dyn Buffer,
         rows: usize,
         nff: usize,
-        clamp: Option<f32>,
+        clamp: Option<SwigluClamp>,
     ) {
-        let spv = crate::kernels::silu_mul_fused_q8_spv();
+        let (name, spv) = match clamp {
+            Some(SwigluClamp::PostAct(_)) => (
+                "silu_mul_fused_q8_post_clamp",
+                crate::kernels::silu_mul_fused_q8_post_clamp_spv(),
+            ),
+            None | Some(SwigluClamp::PreAct(_)) => {
+                ("silu_mul_fused_q8", crate::kernels::silu_mul_fused_q8_spv())
+            }
+        };
         self.gated_mul_fused_q8(
-            "silu_mul_fused_q8",
+            name,
             spv,
             gu,
             None,
@@ -518,7 +545,7 @@ impl<'a> Recorder<'a> {
             sact,
             rows,
             nff,
-            clamp,
+            clamp.map(SwigluClamp::limit),
         );
     }
 
@@ -636,18 +663,34 @@ impl<'a> Recorder<'a> {
         self.dispatch_wide(k, &binds, 4, &push, groups);
     }
 
-    /// SwiGLU over separate contiguous `gate`/`up` buffers. `clamp` is DeepSeek V4's per-layer
-    /// SwiGLU limit (`Op::GatedAct::swiglu_clamp`); `None` for every other arch.
+    /// SwiGLU over separate contiguous `gate`/`up` buffers. `clamp` is the per-layer SwiGLU limit
+    /// (`Op::GatedAct::swiglu_clamp`, pre- or post-SiLU); `None` for every other arch.
     pub fn silu_mul(
         &self,
         gate: &dyn Buffer,
         up: &dyn Buffer,
         y: &dyn Buffer,
         n: usize,
-        clamp: Option<f32>,
+        clamp: Option<SwigluClamp>,
     ) {
-        let spv = crate::kernels::silu_mul_spv();
-        self.gated_mul("silu_mul", spv, gate, up, None, y, n, 0, clamp);
+        let (name, spv) = match clamp {
+            Some(SwigluClamp::PostAct(_)) => (
+                "silu_mul_post_clamp",
+                crate::kernels::silu_mul_post_clamp_spv(),
+            ),
+            None | Some(SwigluClamp::PreAct(_)) => ("silu_mul", crate::kernels::silu_mul_spv()),
+        };
+        self.gated_mul(
+            name,
+            spv,
+            gate,
+            up,
+            None,
+            y,
+            n,
+            0,
+            clamp.map(SwigluClamp::limit),
+        );
     }
 
     /// SwiGLU over separate contiguous `gate`/`up` buffers with llama4's per-row routing weight
@@ -728,9 +771,9 @@ impl<'a> Recorder<'a> {
     }
 
     /// SwiGLU + `quant_q8` over separate contiguous `gate`/`up` buffers → `y` and
-    /// `(qa, dact, sact)` in one dispatch (`silu_mul.comp`'s `-DQ8` build). Bit-identical to
-    /// [`Self::silu_mul`] followed by [`Self::quant_q8`]. Caller guarantees
-    /// `n > 0 && n % 32 == 0`.
+    /// `(qa, dact, sact)` in one dispatch (`silu_mul.comp`'s `-DQ8` build, plus `-DPOST_ACT_CLAMP`
+    /// for [`SwigluClamp::PostAct`]). Bit-identical to [`Self::silu_mul`] followed by
+    /// [`Self::quant_q8`]. Caller guarantees `n > 0 && n % 32 == 0`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"
@@ -744,11 +787,20 @@ impl<'a> Recorder<'a> {
         dact: &dyn Buffer,
         sact: &dyn Buffer,
         n: usize,
-        clamp: Option<f32>,
+        clamp: Option<SwigluClamp>,
     ) {
+        let (name, spv) = match clamp {
+            Some(SwigluClamp::PostAct(_)) => (
+                "silu_mul_q8_post_clamp",
+                crate::kernels::silu_mul_q8_post_clamp_spv(),
+            ),
+            None | Some(SwigluClamp::PreAct(_)) => {
+                ("silu_mul_q8", crate::kernels::silu_mul_q8_spv())
+            }
+        };
         self.gated_mul_q8(
-            "silu_mul_q8",
-            crate::kernels::silu_mul_q8_spv(),
+            name,
+            spv,
             gate,
             up,
             None,
@@ -763,7 +815,7 @@ impl<'a> Recorder<'a> {
             0,
             0,
             0,
-            clamp,
+            clamp.map(SwigluClamp::limit),
         );
     }
 

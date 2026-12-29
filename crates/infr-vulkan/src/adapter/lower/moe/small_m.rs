@@ -602,7 +602,7 @@ fn small_m_gate_up(
                         dsa,
                         n_slots,
                         nff,
-                        swiglu_clamp,
+                        swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
                     )
                 } else {
                     rec.silu_mul_fused_q8(
@@ -625,7 +625,7 @@ fn small_m_gate_up(
                 dsa,
                 n_slots,
                 nff,
-                swiglu_clamp,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
             (Activation::Silu, None) => {
                 if weight_before {
@@ -635,15 +635,19 @@ fn small_m_gate_up(
                         abuf.get(pool),
                         n_slots,
                         nff,
-                        swiglu_clamp,
+                        swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
                     )
                 } else {
                     rec.silu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, swiglu_clamp)
                 }
             }
-            (Activation::Gelu, None) => {
-                rec.gelu_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff, swiglu_clamp)
-            }
+            (Activation::Gelu, None) => rec.gelu_mul_fused(
+                gubuf.get(pool),
+                abuf.get(pool),
+                n_slots,
+                nff,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+            ),
             (Activation::Sigmoid, _) => {
                 return Err(be(
                     "vulkan adapter: fused_gate_up MoeFfn Sigmoid unsupported",
@@ -748,7 +752,7 @@ fn small_m_gate_up(
                         dsa,
                         n_act,
                         nff,
-                        swiglu_clamp,
+                        swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
                     )
                 } else {
                     rec.silu_mul_q8(
@@ -787,7 +791,7 @@ fn small_m_gate_up(
                         abuf.get(pool),
                         n_act,
                         nff,
-                        swiglu_clamp,
+                        swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
                     )
                 } else {
                     rec.silu_mul(

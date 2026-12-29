@@ -36,7 +36,8 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 }
 
 /// Refuse an architecture on backends where it is not yet implemented (`deepseek41`, `qwen4exp`,
-/// `qwen3next`, `step35`, and `hy_v4` run on CPU only so far).
+/// `qwen3next`, and `hy_v4` run on CPU only so far; `step35` runs on CPU and Vulkan, and is
+/// refused on Metal).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.deepseek41 && be_name != "cpu" {
         return Err(anyhow!(
@@ -53,9 +54,9 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch=qwen3next on the {be_name} backend is not yet implemented (CPU only)"
         ));
     }
-    if c.step35 && be_name != "cpu" {
+    if c.step35 && be_name == "metal" {
         return Err(anyhow!(
-            "arch=step35 on the {be_name} backend is not yet implemented (CPU only)"
+            "arch=step35 on the {be_name} backend is not yet implemented (Metal lacks PostAct clamp)"
         ));
     }
     if c.hy_v4 && be_name != "cpu" {
@@ -221,6 +222,21 @@ pub(super) fn refuse_dsv4_shapes(c: &Config, nh: usize) -> AResult<()> {
 mod tests {
     use super::refuse_unimplemented_arch_on;
     use crate::Config;
+
+    #[test]
+    fn step35_allows_cpu_and_vulkan_and_refuses_metal() {
+        let cfg = Config {
+            step35: true,
+            ..Config::default()
+        };
+        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
+        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
+        assert!(refuse_unimplemented_arch_on(&cfg, "expert_parallel").is_ok());
+        let err = refuse_unimplemented_arch_on(&cfg, "metal")
+            .expect_err("Metal must refuse step35")
+            .to_string();
+        assert!(err.contains("step35") && err.contains("metal"), "{err}");
+    }
 
     #[test]
     fn mistral_large4_refuses_every_non_cpu_backend() {

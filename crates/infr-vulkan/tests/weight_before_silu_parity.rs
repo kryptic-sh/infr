@@ -153,10 +153,16 @@ fn check_variant(
                 s_ref.as_ref(),
                 rows,
                 nff,
-                clamp,
+                clamp.map(infr_core::graph::SwigluClamp::PreAct),
             );
         } else {
-            rec.silu_mul_fused(gu_buf.as_ref(), y_ref.as_ref(), rows, nff, clamp);
+            rec.silu_mul_fused(
+                gu_buf.as_ref(),
+                y_ref.as_ref(),
+                rows,
+                nff,
+                clamp.map(infr_core::graph::SwigluClamp::PreAct),
+            );
         }
         rec.finish().unwrap();
         (y_ref, qa_ref, d_ref, s_ref)
@@ -181,10 +187,16 @@ fn check_variant(
                 d_ref.as_ref(),
                 s_ref.as_ref(),
                 total,
-                clamp,
+                clamp.map(infr_core::graph::SwigluClamp::PreAct),
             );
         } else {
-            rec.silu_mul(g_buf.as_ref(), u_buf.as_ref(), y_ref.as_ref(), total, clamp);
+            rec.silu_mul(
+                g_buf.as_ref(),
+                u_buf.as_ref(),
+                y_ref.as_ref(),
+                total,
+                clamp.map(infr_core::graph::SwigluClamp::PreAct),
+            );
         }
         rec.finish().unwrap();
         (y_ref, qa_ref, d_ref, s_ref)

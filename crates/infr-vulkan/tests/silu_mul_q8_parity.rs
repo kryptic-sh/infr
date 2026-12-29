@@ -4,6 +4,7 @@
 //! SwiGLU clamp off and on.
 
 use infr_core::backend::{Backend, BufferUsage};
+use infr_core::graph::SwigluClamp;
 use infr_vulkan::VulkanBackend;
 
 /// Deterministic `(gate, up)` pair covering zeros (including an all-zero 32-element block),
@@ -90,7 +91,7 @@ fn check_variant(
     variant: Variant,
     rows: usize,
     nff: usize,
-    clamp: Option<f32>,
+    clamp: Option<SwigluClamp>,
 ) {
     let total = rows * nff;
     let nblk = total / 32;
@@ -147,7 +148,13 @@ fn check_variant(
             );
         }
         Variant::GeluFused => {
-            rec.gelu_mul_fused(gubuf.as_ref(), y_ref.as_ref(), rows, nff, clamp);
+            rec.gelu_mul_fused(
+                gubuf.as_ref(),
+                y_ref.as_ref(),
+                rows,
+                nff,
+                clamp.map(SwigluClamp::limit),
+            );
             rec.quant_q8(
                 y_ref.as_ref(),
                 qa_ref.as_ref(),
@@ -164,7 +171,7 @@ fn check_variant(
                 s_got.as_ref(),
                 rows,
                 nff,
-                clamp,
+                clamp.map(SwigluClamp::limit),
             );
         }
         Variant::SiluSeparate => {
@@ -240,15 +247,24 @@ fn silu_mul_q8_matches_separate_activation_and_quant_q8_bit_for_bit() {
         Variant::GeluFused,
         Variant::SiluSeparate,
     ] {
+        let clamps: &[Option<SwigluClamp>] = if matches!(variant, Variant::GeluFused) {
+            &[None, Some(SwigluClamp::PreAct(7.0))]
+        } else {
+            &[
+                None,
+                Some(SwigluClamp::PreAct(7.0)),
+                Some(SwigluClamp::PostAct(7.0)),
+            ]
+        };
         for rows in [1usize, 2, 4, 8, 16, 64] {
             for nff in [256usize, 3072] {
-                for clamp in [None, Some(7.0f32)] {
+                for &clamp in clamps {
                     check_variant(&be, variant, rows, nff, clamp);
                 }
             }
         }
         for rows in [1usize, 4, 16] {
-            for clamp in [None, Some(7.0f32)] {
+            for &clamp in clamps {
                 check_variant(&be, variant, rows, 12288, clamp);
             }
         }

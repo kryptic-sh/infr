@@ -36,7 +36,8 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     else {
         unreachable!("`lower_op` sends only `Op::GatedAct` here");
     };
-    let swiglu_clamp = crate::adapter::moe_fields::pre_act_clamp(*swiglu_clamp, "GatedAct")?;
+    let swiglu_clamp =
+        crate::adapter::moe_fields::check_swiglu_clamp(*swiglu_clamp, *act, "GatedAct")?;
     let n = *rows as usize * *nff as usize;
     let (g_, u_, y) = (r(*gate)?, r(*up)?, r(*dst)?);
     let eb = graph.desc(*up).dtype.dense_bytes(1).unwrap_or(4);
@@ -243,7 +244,8 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
     else {
         unreachable!("`lower_op` sends only `Op::GatedActFused` here");
     };
-    let swiglu_clamp = crate::adapter::moe_fields::pre_act_clamp(*swiglu_clamp, "GatedActFused")?;
+    let swiglu_clamp =
+        crate::adapter::moe_fields::check_swiglu_clamp(*swiglu_clamp, *act, "GatedActFused")?;
     let (rows, nff) = (*rows as usize, *nff as usize);
     let (gu_, y) = (r(*gu)?, r(*dst)?);
     let q8_consumer = if matches!(act, Activation::Silu | Activation::Gelu)
@@ -285,12 +287,18 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
                 pool[&q8.sact].as_ref(),
                 rows,
                 nff,
-                swiglu_clamp,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             );
             *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
         }
         (Activation::Silu, None) => rec.silu_mul_fused(gu_, y, rows, nff, swiglu_clamp),
-        (Activation::Gelu, None) => rec.gelu_mul_fused(gu_, y, rows, nff, swiglu_clamp),
+        (Activation::Gelu, None) => rec.gelu_mul_fused(
+            gu_,
+            y,
+            rows,
+            nff,
+            swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+        ),
         (Activation::Sigmoid, _) => {
             return Err(be("vulkan adapter: GatedActFused Sigmoid unsupported"));
         }

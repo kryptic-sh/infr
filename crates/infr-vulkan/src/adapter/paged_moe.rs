@@ -193,7 +193,7 @@ pub(super) fn execute_paged_moe<'a>(
             "vulkan adapter: paged MoeFfn does not implement hash routing (expert_ids)",
         ));
     }
-    let swiglu_clamp = moe_fields::pre_act_clamp(*swiglu_clamp, "paged MoeFfn")?;
+    let swiglu_clamp = moe_fields::check_swiglu_clamp(*swiglu_clamp, *act, "paged MoeFfn")?;
     if swiglu_clamp.is_some() && (matches!(act, Activation::Sigmoid) || *weight_before) {
         return Err(be(
             "vulkan adapter: paged MoeFfn swiglu_clamp needs a gated SiLU/GELU with \
@@ -401,7 +401,7 @@ struct PagedFfn<'a, 'c> {
     fused_gate_up: bool,
     weight_before: bool,
     act: Activation,
-    swiglu_clamp: Option<f32>,
+    swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
     gdt: infr_core::DType,
     udt: infr_core::DType,
     ddt: infr_core::DType,
@@ -840,7 +840,7 @@ fn paged_batched_ffn(
                 pool[&dsa].as_ref(),
                 n_pairs * nff,
                 nff,
-                swiglu_clamp,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
             Activation::Silu => rec.silu_mul_q8(
                 pool[&ge].as_ref(),
@@ -876,7 +876,7 @@ fn paged_batched_ffn(
             pool[&ae].as_ref(),
             n_pairs * nff,
             nff,
-            swiglu_clamp,
+            swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
         ),
         Some(ue) => rec.silu_mul(
             pool[&ge].as_ref(),
@@ -898,7 +898,7 @@ fn paged_batched_ffn(
                     pool[&dsa].as_ref(),
                     n_pairs,
                     nff,
-                    swiglu_clamp,
+                    swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
                 ),
             Activation::Silu if fuse_act_q8 => rec.silu_mul_fused_q8(
                 pool[&ge].as_ref(),
@@ -918,7 +918,7 @@ fn paged_batched_ffn(
                 pool[&dsa].as_ref(),
                 n_pairs,
                 nff,
-                swiglu_clamp,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
             Activation::Silu if weight_before => rec.silu_mul_fused_weight_before(
                 pool[&ge].as_ref(),
@@ -926,7 +926,7 @@ fn paged_batched_ffn(
                 pool[&ae].as_ref(),
                 n_pairs,
                 nff,
-                swiglu_clamp,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
             Activation::Silu => rec.silu_mul_fused(
                 pool[&ge].as_ref(),
@@ -940,7 +940,7 @@ fn paged_batched_ffn(
                 pool[&ae].as_ref(),
                 n_pairs,
                 nff,
-                swiglu_clamp,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
             Activation::Sigmoid => unreachable!("`execute_paged_moe` sends no Sigmoid here"),
             Activation::ReluSquared => return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL)),
@@ -1170,7 +1170,7 @@ fn paged_small_m_ffn(
                 pool[&abuf].as_ref(),
                 n_act,
                 nff,
-                swiglu_clamp,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
             Activation::Silu => rec.silu_mul(
                 pool[&gbuf].as_ref(),
@@ -1216,7 +1216,7 @@ fn paged_small_m_ffn(
                 pool[&abuf].as_ref(),
                 n_slots,
                 nff,
-                swiglu_clamp,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
             Activation::Silu => rec.silu_mul_fused(
                 pool[&gbuf].as_ref(),
@@ -1230,7 +1230,7 @@ fn paged_small_m_ffn(
                 pool[&abuf].as_ref(),
                 n_slots,
                 nff,
-                swiglu_clamp,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
             Activation::Sigmoid => {
                 return Err(be(

@@ -9,14 +9,18 @@ use super::*;
 pub(super) enum ActKind {
     /// `Op::GatedAct` SiLU: `silu_mul`.
     Silu,
-    /// The same with DeepSeek V4's clamp: `silu_mul` with the clamp on.
+    /// The same with DeepSeek V4's pre-activation clamp: `silu_mul` with the clamp on.
     SiluClamped,
+    /// `Op::GatedAct` SiLU with post-activation clamp: `silu_mul_post_clamp`.
+    SiluPostClamped,
     /// `Op::GatedAct` GELU (tanh form): `gelu_mul`.
     Gelu,
     /// `Op::GatedAct` sigmoid: `mul_sigmoid`.
     Sigmoid,
     /// `Op::GatedActFused` SiLU: `silu_mul_fused`.
     SiluFused,
+    /// `Op::GatedActFused` SiLU with post-activation clamp: `silu_mul_fused_post_clamp`.
+    SiluFusedPostClamped,
     /// `Op::GatedActFused` GELU: `gelu_mul_fused`.
     GeluFused,
     /// `Op::GatedAct` squared ReLU: `relu2_mul`.
@@ -29,9 +33,11 @@ impl ActKind {
     pub(super) fn stems(self) -> &'static [&'static str] {
         match self {
             Self::Silu | Self::SiluClamped => &["silu_mul"],
+            Self::SiluPostClamped => &["silu_mul_post_clamp"],
             Self::Gelu => &["gelu_mul"],
             Self::Sigmoid => &["mul_sigmoid"],
             Self::SiluFused => &["silu_mul_fused"],
+            Self::SiluFusedPostClamped => &["silu_mul_fused_post_clamp"],
             Self::GeluFused => &["gelu_mul_fused"],
             Self::ReluSquared => &["relu2_mul"],
             Self::ReluSquaredFused => &["relu2_mul_fused"],
@@ -40,15 +46,25 @@ impl ActKind {
 
     pub(super) fn act(self) -> Activation {
         match self {
-            Self::Silu | Self::SiluClamped | Self::SiluFused => Activation::Silu,
+            Self::Silu
+            | Self::SiluClamped
+            | Self::SiluPostClamped
+            | Self::SiluFused
+            | Self::SiluFusedPostClamped => Activation::Silu,
             Self::Gelu | Self::GeluFused => Activation::Gelu,
             Self::Sigmoid => Activation::Sigmoid,
             Self::ReluSquared | Self::ReluSquaredFused => Activation::ReluSquared,
         }
     }
 
-    pub(super) fn clamp(self) -> Option<f32> {
-        (self == Self::SiluClamped).then_some(ACT_CLAMP)
+    pub(super) fn clamp(self) -> Option<SwigluClamp> {
+        match self {
+            Self::SiluClamped => Some(SwigluClamp::PreAct(ACT_CLAMP)),
+            Self::SiluPostClamped | Self::SiluFusedPostClamped => {
+                Some(SwigluClamp::PostAct(ACT_CLAMP))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -111,7 +127,10 @@ pub(super) fn run_act(be: &VulkanBackend, kind: ActKind, gate: &[f32], up: &[f32
     let mut g = Graph::new();
     let dst = f32_output(&mut g, n);
     match kind {
-        ActKind::SiluFused | ActKind::GeluFused | ActKind::ReluSquaredFused => {
+        ActKind::SiluFused
+        | ActKind::SiluFusedPostClamped
+        | ActKind::GeluFused
+        | ActKind::ReluSquaredFused => {
             let gu = f32_input(&mut g, 2 * n);
             g.push(Op::GatedActFused {
                 gu,
@@ -119,7 +138,7 @@ pub(super) fn run_act(be: &VulkanBackend, kind: ActKind, gate: &[f32], up: &[f32
                 rows: ACT_ROWS as u32,
                 nff: ACT_NFF as u32,
                 act: kind.act(),
-                swiglu_clamp: None,
+                swiglu_clamp: kind.clamp(),
             });
             let packed: Vec<f32> = gate
                 .chunks(ACT_NFF)
@@ -141,7 +160,7 @@ pub(super) fn run_act(be: &VulkanBackend, kind: ActKind, gate: &[f32], up: &[f32
                 up_stride: 0,
                 gate_stride: 0,
                 gate_block_width: 0,
-                swiglu_clamp: kind.clamp().map(SwigluClamp::PreAct),
+                swiglu_clamp: kind.clamp(),
             });
             run(be, &g, &[(gt, bytes(gate)), (ut, bytes(up))], dst, n)
         }
@@ -151,7 +170,7 @@ pub(super) fn run_act(be: &VulkanBackend, kind: ActKind, gate: &[f32], up: &[f32
 /// The reference of an activation of `act` (clamped at `clamp`) over the gates and ups.
 pub(super) fn act_reference(
     act: Activation,
-    clamp: Option<f32>,
+    clamp: Option<SwigluClamp>,
     gate: &[f32],
     up: &[f32],
 ) -> Vec<Bounded> {
@@ -159,18 +178,25 @@ pub(super) fn act_reference(
         .zip(up)
         .map(|(&g, &u)| {
             let (mut g, mut u) = (Bounded::exact(g), Bounded::exact(u));
-            if let Some(l) = clamp {
+            if let Some(SwigluClamp::PreAct(l)) = clamp {
                 (g, u) = (g.min(l), u.clamp(-l, l));
+            } else if let Some(SwigluClamp::PostAct(l)) = clamp {
+                u = u.clamp(-l, l);
             }
-            match act {
-                Activation::Silu => silu(g).mul(u),
-                Activation::Gelu => gelu(g).mul(u),
+            let a = match act {
+                Activation::Silu => silu(g),
+                Activation::Gelu => gelu(g),
                 // `mul_sigmoid.comp`: `a / (1 + exp(-g))`, `a` the up operand.
-                Activation::Sigmoid => u.div(Bounded::exact(1.0).add(g.neg().exp())),
-                Activation::ReluSquared => relu_squared_mul(g, u),
+                Activation::Sigmoid => return u.div(Bounded::exact(1.0).add(g.neg().exp())),
+                Activation::ReluSquared => return relu_squared_mul(g, u),
                 Activation::SwigluOai => unreachable!("no Vulkan dense kernel computes SwigluOai"),
                 Activation::Situ { .. } => unreachable!("no Vulkan dense kernel computes Situ"),
-            }
+            };
+            let a = match clamp {
+                Some(SwigluClamp::PostAct(l)) => a.min(l),
+                _ => a,
+            };
+            a.mul(u)
         })
         .collect()
 }
@@ -180,9 +206,11 @@ pub(super) fn activation_cases() -> Vec<Case> {
     [
         Silu,
         SiluClamped,
+        SiluPostClamped,
         Gelu,
         Sigmoid,
         SiluFused,
+        SiluFusedPostClamped,
         GeluFused,
         ReluSquared,
         ReluSquaredFused,

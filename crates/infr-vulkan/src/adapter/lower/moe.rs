@@ -149,7 +149,7 @@ struct MoeFfnCx<'a, 'c> {
     fused_gate_up: bool,
     weight_before: bool,
     act: Activation,
-    swiglu_clamp: Option<f32>,
+    swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
     scale: f32,
     norm_w: bool,
     n_expert_groups: u32,
@@ -339,7 +339,8 @@ pub(in crate::adapter) fn moe_ffn(
              exp_probs_b and group routing have nothing to select",
         ));
     }
-    let swiglu_clamp = crate::adapter::moe_fields::pre_act_clamp(*swiglu_clamp, "MoeFfn")?;
+    let swiglu_clamp =
+        crate::adapter::moe_fields::check_swiglu_clamp(*swiglu_clamp, *act, "MoeFfn")?;
     if swiglu_clamp.is_some() && (matches!(act, Activation::Sigmoid) || *weight_before) {
         return Err(be(
             "vulkan adapter: MoeFfn swiglu_clamp needs a gated SiLU/GELU with \

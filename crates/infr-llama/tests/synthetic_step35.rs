@@ -56,6 +56,11 @@ const ORACLE_FIXTURES: [&str; 2] = [
     "tests/fixtures/synthetic_step35_llama_cpp.txt",
 ];
 const ORACLE_MAX_ABS: f32 = 1e-4;
+const VULKAN_MAX_ABS: f32 = 2e-2;
+// `step35_model` sets `Fill::Rand(1.1)` FFN gains so the clamps bite hard; on `Q8_0` prefill that
+// makes int8 activation quantization (`mmv_mrow`) differ by ~7.6e-2 from f32 CPU reference
+// (while f32-activation Vulkan on the same `Q8_0` weights matches within `7.4e-4`).
+const VULKAN_Q8_PREFILL_MAX_ABS: f32 = 0.1;
 const MOVE_MIN_ABS: f32 = 5e-2;
 const ORACLE_KV: &str = "f32";
 
@@ -248,6 +253,7 @@ fn step35_q8_model() -> SyntheticModel {
 
 fn kv_config(kv: &str) -> infr_llama::EngineConfig {
     let mut cfg = infr_testkit::env_device_config();
+    cfg.prof.ops = infr_testkit::env_config().prof.ops;
     let dt = infr_core::budget::parse_kv_dtype(kv).expect("a KV format name");
     cfg.kv.type_k = Some(dt);
     cfg.kv.type_k_specified = true;
@@ -377,18 +383,129 @@ fn synthetic_step35_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_step35_without_qk_norm_loads_and_runs_cpu_and_refuses_gpu() {
+fn synthetic_step35_without_qk_norm_loads_and_runs_cpu() {
     let model = step35_model(false);
     let tmp = TempGguf::write("step35-no-qknorm", &model);
     let loaded = load(&tmp, ORACLE_KV).expect("step35 without Q/K norm loads");
     let logits = loaded.prefill_logits_cpu(LONG_PROMPT).expect("cpu prefill");
     assert_eq!(logits.len(), VOCAB);
     assert!(logits.iter().all(|v| v.is_finite()));
+}
 
-    let err = loaded
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn synthetic_step35_without_qk_norm_vulkan_matches_cpu() {
+    let model = step35_model(false);
+    let tmp = TempGguf::write("step35-no-qknorm-vk", &model);
+    let loaded = load(&tmp, ORACLE_KV).expect("step35 without Q/K norm loads");
+    let want = loaded.prefill_logits_cpu(LONG_PROMPT).expect("cpu prefill");
+    let got = loaded
         .prefill_logits_vulkan(LONG_PROMPT)
-        .expect_err("step35 on Vulkan must be refused while CPU-only");
-    assert!(err.to_string().contains("CPU only"), "{err}");
+        .expect("step35 without Q/K norm runs on Vulkan");
+    let err = max_abs_diff(&want, &got);
+    println!("synthetic step35 without Q/K norm vulkan-vs-cpu max |logit diff| {err:e}");
+    assert!(
+        err < VULKAN_MAX_ABS,
+        "Vulkan misses the CPU by {err} without Q/K norm"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn synthetic_step35_vulkan_matches_cpu() {
+    for (label, model) in [("f32", step35_model(true)), ("Q8_0", step35_q8_model())] {
+        let tmp = TempGguf::write(&format!("step35-vk-{label}"), &model);
+        let mut cfg = kv_config("f16");
+        cfg.kernels.cpu.reference = true;
+        let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
+            .expect("synthetic model load");
+        for prompt in PROMPTS {
+            let want = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+            let got = loaded
+                .prefill_logits_vulkan(prompt)
+                .expect("vulkan prefill");
+            let err = max_abs_diff(&want, &got);
+            let limit = if label == "Q8_0" && prompt.len() > 1 {
+                VULKAN_Q8_PREFILL_MAX_ABS
+            } else {
+                VULKAN_MAX_ABS
+            };
+            println!(
+                "synthetic step35, {label}, at {} tokens, vulkan-vs-cpu max |logit diff| {err:e}",
+                prompt.len()
+            );
+            assert!(
+                err < limit,
+                "Vulkan misses the CPU by {err} with {label} (limit {limit})"
+            );
+        }
+        if label == "Q8_0" {
+            let mut f32_act_cfg = kv_config("f16");
+            f32_act_cfg.kernels.cpu.reference = true;
+            f32_act_cfg
+                .kernels
+                .vulkan
+                .tune
+                .entries
+                .push(infr_core::config::TuneEntry {
+                    key: "mmv_mrow.enabled".into(),
+                    value: "false".into(),
+                    level: infr_core::config::TuneLevel::Cli,
+                });
+            let loaded_f32_act = infr_llama::SeamModel::load_with(
+                tmp.path(),
+                None,
+                std::sync::Arc::new(f32_act_cfg),
+            )
+            .expect("synthetic model load");
+            let want = loaded_f32_act
+                .prefill_logits_cpu(LONG_PROMPT)
+                .expect("cpu prefill");
+            let got = loaded_f32_act
+                .prefill_logits_vulkan(LONG_PROMPT)
+                .expect("vulkan prefill (f32 activations)");
+            let err = max_abs_diff(&want, &got);
+            println!(
+                "synthetic step35, Q8_0 (f32 act), at {} tokens, vulkan-vs-cpu max |logit diff| {err:e}",
+                LONG_PROMPT.len()
+            );
+            assert!(
+                err < VULKAN_MAX_ABS,
+                "Vulkan Q8_0 (f32 activations) misses CPU by {err}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn synthetic_step35_vulkan_decode_replays_bit_identical() {
+    let tmp = TempGguf::write("step35-vk-replay", &step35_q8_model());
+    let run_decode = |static_decode: bool| {
+        let mut cfg = kv_config("f16");
+        cfg.kernels.vulkan.replay = !static_decode;
+        let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
+            .expect("synthetic model load");
+        let mut sess = loaded.vulkan_session(64).expect("vulkan session");
+        let ids = loaded
+            .generate_vulkan_session_ids(&mut sess, LONG_PROMPT, 6, |_| {})
+            .expect("vulkan decode");
+        let rec = sess.decode_recordings();
+        let stat = sess.static_executes();
+        (ids, rec, stat)
+    };
+    let (replayed_ids, rec_replay, _) = run_decode(false);
+    let (static_ids, rec_static, stat_static) = run_decode(true);
+    assert_eq!(
+        rec_replay, 1,
+        "step35 decode must record once and replay (got {rec_replay} recordings)"
+    );
+    assert_eq!(rec_static, 0, "static_decode must not record replay");
+    assert!(stat_static >= 6, "static_decode must execute per token");
+    assert_eq!(
+        replayed_ids, static_ids,
+        "step35 decode replay diverged from static decode"
+    );
 }
 
 #[test]

@@ -84,6 +84,24 @@ fn cases() -> Vec<Case> {
             r.silu_mul_fused_q8(b[0], b[1], b[2], b[3], b[4], 2, DIM, None)
         }),
         case(
+            "silu_mul_fused_q8_post_clamp",
+            5,
+            &[1],
+            &[2, 3, 4],
+            |r, b| {
+                r.silu_mul_fused_q8(
+                    b[0],
+                    b[1],
+                    b[2],
+                    b[3],
+                    b[4],
+                    2,
+                    DIM,
+                    Some(infr_core::graph::SwigluClamp::PostAct(1.5)),
+                )
+            },
+        ),
+        case(
             "silu_mul_fused_q8_weight_before",
             6,
             &[2],
@@ -97,6 +115,18 @@ fn cases() -> Vec<Case> {
         }),
         case("silu_mul_q8", 6, &[2], &[3, 4, 5], |r, b| {
             r.silu_mul_q8(b[0], b[1], b[2], b[3], b[4], b[5], N, None)
+        }),
+        case("silu_mul_q8_post_clamp", 6, &[2], &[3, 4, 5], |r, b| {
+            r.silu_mul_q8(
+                b[0],
+                b[1],
+                b[2],
+                b[3],
+                b[4],
+                b[5],
+                N,
+                Some(infr_core::graph::SwigluClamp::PostAct(1.5)),
+            )
         }),
         case("silu_mul_q8_weight_before", 7, &[3], &[4, 5, 6], |r, b| {
             r.silu_mul_q8_weight_before(b[0], b[1], b[2], b[3], b[4], b[5], b[6], N, DIM, None)

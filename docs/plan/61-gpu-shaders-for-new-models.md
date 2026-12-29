@@ -1,7 +1,8 @@
 # 61 — Performant Vulkan GPU shaders for new models
 
-**Status:** not started (planned 2026-12-29). Executes **after** all CPU
-reference and CPU production implementations in [Plan 07](07-mistral-large4.md),
+**Status:** in progress (2026-12-29): S1 (`SwigluClamp::PostAct`, `step35`
+Vulkan refusal lifted) done; S2–S10 open. Executes **after** all CPU reference
+and CPU production implementations in [Plan 07](07-mistral-large4.md),
 [Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
 [Plan 52](52-hot-model-families.md),
 [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
@@ -69,18 +70,26 @@ S10, with fast-kernel sinks in S4 lifting `mimo2`'s scalar fallback):
 
 ## Deduplicated Performant Shader Slices (S1–S10)
 
-### S1 — `SwigluClamp::PostAct` in Fused Gated-Act & MoE Shaders (`step35`)
+### S1 — `SwigluClamp::PostAct` in Fused Gated-Act & MoE Shaders (`step35`) — done 2026-12-29
 
-- **Scope:** add `-DPOST_ACT_CLAMP` to `silu_mul.comp`, `silu_mul_fused.comp`,
-  and the MoE activation/epilogue paths (batched, small-M, paged, EP/TP/PP).
-- **Performance & invariants:** keep `-DQ8` activation-quantization fusion
+- **Scope:** added `-DPOST_ACT_CLAMP` to `silu_mul.comp` and
+  `silu_mul_fused.comp` (`silu_mul_post_clamp`, `silu_mul_q8_post_clamp`,
+  `silu_mul_fused_post_clamp`, `silu_mul_fused_q8_post_clamp`), wired
+  `SwigluClamp::PostAct` across `GatedAct`, `GatedActFused`, and all Vulkan
+  `MoeFfn` routes (small-M, batched, paged, EP/TP/PP), updated
+  `crates/infr-vulkan/src/precision_table.rs`, `precision_tokens/misc.snap`, and
+  `kernel_precision` activation cases.
+- **Performance & invariants:** `-DQ8` activation-quantization fusion stays
   intact so clamped activations quantize in-register without an extra dispatch
-  or global-memory round trip; preserve decode replay eligibility.
-- **Refusal lift:** lift the `step35` Vulkan refusal
-  ([Plan 58](58-frontier-and-emerging-models.md) S5).
-- **Verification:** `seam_op_parity` on all gated-act and MoE routes (including
-  `-DQ8` and paged), `INFR_PROF_OPS=1` dispatch check, and synthetic `step35`
-  Vulkan-vs-CPU parity.
+  or global-memory round trip; decode-replay eligibility preserved.
+- **Refusal lift:** lifted the `step35` Vulkan refusal in
+  `crates/infr-llama/src/seam/runner/refusals.rs` (Metal stays refused until it
+  supports `PostAct`).
+- **Verification:** `seam_op_parity` on gated-act (`-DQ8` included) and MoE
+  (small-M, batched `-DQ8`, paged) routes, `silu_mul_q8_parity`,
+  `precision_marks`, `kernel_precision` activation cases, `INFR_PROF_OPS=1`
+  dispatch check, and synthetic `step35` Vulkan-vs-CPU parity + decode-replay
+  bit-identity. Real-file `step35` checks remain under S10.
 
 ### S2 — `Op::DeltaNet { grouped_heads: true }` (`qwen3next`)
 

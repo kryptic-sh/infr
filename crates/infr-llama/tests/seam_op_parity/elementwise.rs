@@ -354,3 +354,221 @@ fn swiglu_clamp_disabled_is_bit_identical() {
         );
     }
 }
+
+/// `Op::GatedAct` and `Op::GatedActFused` with [`infr_core::graph::SwigluClamp::PostAct`] on
+/// CPU and Vulkan, including the `-DQ8` consumer fusion path (`GatedAct*` feeding a `Q8_0`
+/// `Op::Linear`), against `swiglu_clamp_post_ref`.
+#[test]
+fn swiglu_post_clamp_gated_act_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let rows = 4usize;
+    let nff = 32usize;
+    let gi: Vec<f32> = (0..rows * nff)
+        .map(|i| CLAMP_GATES[i % CLAMP_GATES.len()])
+        .collect();
+    let ui: Vec<f32> = (0..rows * nff)
+        .map(|i| CLAMP_UPS[(i + i / nff) % CLAMP_UPS.len()])
+        .collect();
+    let gu: Vec<f32> = (0..rows)
+        .flat_map(|r| {
+            gi[r * nff..(r + 1) * nff]
+                .iter()
+                .chain(&ui[r * nff..(r + 1) * nff])
+                .copied()
+                .collect::<Vec<f32>>()
+        })
+        .collect();
+
+    for limit in [0.5f32, 1.0, 3.0] {
+        let clamp = infr_core::graph::swiglu_clamp_post(limit);
+        assert_eq!(
+            clamp,
+            Some(infr_core::graph::SwigluClamp::PostAct(limit)),
+            "limit {limit} must post-clamp"
+        );
+        let want: Vec<f64> = (0..rows * nff)
+            .map(|i| swiglu_clamp_post_ref(gi[i] as f64, ui[i] as f64, Some(limit as f64)))
+            .collect();
+        let pre_ref: Vec<f64> = (0..rows * nff)
+            .map(|i| swiglu_clamp_ref(gi[i] as f64, ui[i] as f64, Some(limit as f64)))
+            .collect();
+        let sep = want
+            .iter()
+            .zip(&pre_ref)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f64, nan_max64);
+        assert!(
+            sep > 1e-2,
+            "PostAct vs PreAct separation too small at {limit}: {sep}"
+        );
+
+        let mut g = Graph::new();
+        let gate = g.input(f32d(rows * nff));
+        let up = g.input(f32d(rows * nff));
+        let dst = g.output(f32d(rows * nff));
+        g.push(Op::GatedAct {
+            gate,
+            up,
+            dst,
+            rows: rows as u32,
+            nff: nff as u32,
+            act: Activation::Silu,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: clamp,
+        });
+        let ins = [(gate, &gi[..]), (up, &ui[..])];
+        let c = run(&cpu, &g, &ins, &[], dst, rows * nff);
+        let e = maxerr64(&c, &want);
+        println!("GatedAct(PostAct={limit}) cpu-vs-ref max_err={e:e}");
+        assert!(
+            e < 1e-6,
+            "GatedAct PostAct={limit} diverges on CPU: max_err={e:e}"
+        );
+        if let Some(vk) = gpu() {
+            let v = run(&vk, &g, &ins, &[], dst, rows * nff);
+            let e = maxerr64(&v, &want);
+            println!("GatedAct(PostAct={limit}) vulkan-vs-ref max_err={e:e}");
+            assert!(
+                e < 1e-5,
+                "GatedAct PostAct={limit} diverges on Vulkan: {e:e}"
+            );
+        }
+
+        let mut g2 = Graph::new();
+        let gub = g2.input(f32d(rows * 2 * nff));
+        let dst2 = g2.output(f32d(rows * nff));
+        g2.push(Op::GatedActFused {
+            gu: gub,
+            dst: dst2,
+            rows: rows as u32,
+            nff: nff as u32,
+            act: Activation::Silu,
+            swiglu_clamp: clamp,
+        });
+        let ins2 = [(gub, &gu[..])];
+        let c2 = run(&cpu, &g2, &ins2, &[], dst2, rows * nff);
+        let e = maxerr64(&c2, &want);
+        println!("GatedActFused(PostAct={limit}) cpu-vs-ref max_err={e:e}");
+        assert!(
+            e < 1e-6,
+            "GatedActFused PostAct={limit} diverges on CPU: max_err={e:e}"
+        );
+        if let Some(vk) = gpu() {
+            let v = run(&vk, &g2, &ins2, &[], dst2, rows * nff);
+            let e = maxerr64(&v, &want);
+            println!("GatedActFused(PostAct={limit}) vulkan-vs-ref max_err={e:e}");
+            assert!(
+                e < 1e-5,
+                "GatedActFused PostAct={limit} diverges on Vulkan: {e:e}"
+            );
+        }
+    }
+
+    // Fused Q8 producer parity: GatedAct(PostAct) / GatedActFused(PostAct) -> Q8_0 Linear must
+    // select `silu_mul_q8_post_clamp` / `silu_mul_fused_q8_post_clamp` and match CPU.
+    if let Some(vk) = gpu() {
+        let out_f = 32usize;
+        let mut q8_w = Vec::with_capacity(out_f * (2 + nff));
+        for r in 0..out_f {
+            let d = half::f16::from_f32(0.02 + 0.003 * (r as f32));
+            q8_w.extend_from_slice(&d.to_le_bytes());
+            for j in 0..nff {
+                let q = (((r * 7 + j * 11) % 21) as i8) - 10;
+                q8_w.push(q as u8);
+            }
+        }
+        let clamp = infr_core::graph::swiglu_clamp_post(1.0);
+        for fused in [false, true] {
+            let mut g = Graph::new();
+            let act_out = g.internal(f32d(rows * nff));
+            let w = g.weight(TensorDesc::new(vec![out_f, nff], DType::Q8_0));
+            let dst = g.output(f32d(rows * out_f));
+            let (in_ids, in_data): (Vec<TensorId>, Vec<&[f32]>) = if fused {
+                let gu_t = g.input(f32d(rows * 2 * nff));
+                g.push(Op::GatedActFused {
+                    gu: gu_t,
+                    dst: act_out,
+                    rows: rows as u32,
+                    nff: nff as u32,
+                    act: Activation::Silu,
+                    swiglu_clamp: clamp,
+                });
+                (vec![gu_t], vec![&gu[..]])
+            } else {
+                let gt = g.input(f32d(rows * nff));
+                let ut = g.input(f32d(rows * nff));
+                g.push(Op::GatedAct {
+                    gate: gt,
+                    up: ut,
+                    dst: act_out,
+                    rows: rows as u32,
+                    nff: nff as u32,
+                    act: Activation::Silu,
+                    up_off: 0,
+                    up_stride: 0,
+                    gate_stride: 0,
+                    gate_block_width: 0,
+                    swiglu_clamp: clamp,
+                });
+                (vec![gt, ut], vec![&gi[..], &ui[..]])
+            };
+            g.push(Op::Linear {
+                x: act_out,
+                weight: w,
+                dst,
+                m: rows as u32,
+                in_f: nff as u32,
+                out_f: out_f as u32,
+                w_off: 0,
+            });
+            let exec = |be: &dyn Backend| {
+                let plan = be.compile(&g).expect("compile");
+                let mut keep = Vec::new();
+                let mut b = Bindings::new();
+                for (&id, &data) in in_ids.iter().zip(&in_data) {
+                    let buf = be
+                        .alloc(data.len() * 4, BufferUsage::Activations)
+                        .expect("alloc");
+                    be.upload(buf.as_ref(), bytemuck::cast_slice(data)).unwrap();
+                    keep.push((id, buf));
+                }
+                let wb = be.alloc(q8_w.len(), BufferUsage::Weights).expect("alloc w");
+                be.upload(wb.as_ref(), &q8_w).unwrap();
+                let ob = be
+                    .alloc(rows * out_f * 4, BufferUsage::Readback)
+                    .expect("alloc out");
+                for (id, buf) in &keep {
+                    b.bind(*id, buf.as_ref());
+                }
+                b.bind(w, wb.as_ref());
+                b.bind(dst, ob.as_ref());
+                be.execute(plan.as_ref(), &b).expect("execute");
+                let mut out = vec![0f32; rows * out_f];
+                be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut out))
+                    .unwrap();
+                out
+            };
+            let c_out = exec(&cpu);
+            let v_out = exec(&vk);
+            let built = vk.built_kernel_names();
+            let want_stem = if fused {
+                "silu_mul_fused_q8_post_clamp"
+            } else {
+                "silu_mul_q8_post_clamp"
+            };
+            assert!(
+                built.contains(&want_stem),
+                "expected fused Q8 post-clamp stem {want_stem}, built {built:?}"
+            );
+            let e = maxerr(&c_out, &v_out);
+            println!("GatedAct(fused={fused}, PostAct, -DQ8) cpu-vs-vulkan max_err={e:e}");
+            assert!(
+                e < 5e-2,
+                "GatedAct(fused={fused}, PostAct, -DQ8) diverges: {e:e}"
+            );
+        }
+    }
+}

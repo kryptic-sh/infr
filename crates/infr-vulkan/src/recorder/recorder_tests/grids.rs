@@ -341,6 +341,19 @@ fn elementwise_ops_split_wide_grids() {
             Box::new(|r, b| r.silu_mul(b[0], b[1], b[2], N, None)),
         ),
         (
+            "silu_mul_post_clamp",
+            vec![f(N), f(N), f(N)],
+            Box::new(|r, b| {
+                r.silu_mul(
+                    b[0],
+                    b[1],
+                    b[2],
+                    N,
+                    Some(infr_core::graph::SwigluClamp::PostAct(1.5)),
+                )
+            }),
+        ),
+        (
             "silu_mul_weight_before",
             vec![f(N), f(N), f(ROWS), f(N)],
             Box::new(|r, b| r.silu_mul_weight_before(b[0], b[1], b[2], b[3], N, W, None)),

@@ -42,7 +42,9 @@ shortconv_par
 shortconv_shift
 silu_mul
 silu_mul_fused
+silu_mul_fused_post_clamp
 silu_mul_fused_weight_before
+silu_mul_post_clamp
 silu_mul_weight_before
 softcap
 splitk_reduce
@@ -142,8 +144,10 @@ mul_sigmoid_q8
 shortconv_par_q8
 shortconv_q8
 silu_mul_fused_q8
+silu_mul_fused_q8_post_clamp
 silu_mul_fused_q8_weight_before
 silu_mul_q8
+silu_mul_q8_post_clamp
 silu_mul_q8_weight_before
 swiglu_oai_mul_fused_q8
 swiglu_oai_mul_q8

@@ -561,9 +561,11 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the row gather (`dst[j]=src[idx[j]]`).
     // SPIR-V for the weighted row scatter-add (`dst[idx[j]] += w[j]*y[j]`).
     // SPIR-V for the SwiGLU activation (`y=silu(gate)*up`) and its fused Q8 activation quantize
-    // twin (`silu_mul.comp`'s -DQ8 build).
+    // twin (`silu_mul.comp`'s -DQ8 build), plus their post-activation clamp twins (`-DPOST_ACT_CLAMP`).
     profiled("silu_mul"),
     profiled("silu_mul_q8"),
+    profiled("silu_mul_post_clamp"),
+    profiled("silu_mul_q8_post_clamp"),
     // gpt-oss's `Activation::SwigluOai` with per-expert gate/up biases (`silu_mul.comp` and
     // `silu_mul_fused.comp`'s -DSWIGLU_OAI builds).
     profiled("swiglu_oai_mul"),
@@ -637,10 +639,12 @@ const ACCESSORS: &[Accessor] = &[
     // per-layer-embd gate, and its fused Q8 twin (`silu_mul.comp`'s -DGELU -DQ8 build).
     profiled("gelu_mul"),
     profiled("gelu_mul_q8"),
-    // SPIR-V for the fused SwiGLU over a combined gate||up buffer, and its fused Q8 twin
-    // (`silu_mul_fused.comp`'s -DQ8 build).
+    // SPIR-V for the fused SwiGLU over a combined gate||up buffer, its fused Q8 twin
+    // (`silu_mul_fused.comp`'s -DQ8 build), and their post-activation clamp twins (`-DPOST_ACT_CLAMP`).
     profiled("silu_mul_fused"),
     profiled("silu_mul_fused_q8"),
+    profiled("silu_mul_fused_post_clamp"),
+    profiled("silu_mul_fused_q8_post_clamp"),
     // SPIR-V for the weight-before-FFN folded into the fused SwiGLU (`silu_mul_fused.comp`'s
     // -DWEIGHT_BEFORE builds).
     profiled("silu_mul_fused_weight_before"),

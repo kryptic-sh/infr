@@ -476,6 +476,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan `hd=64` GQA-grouped decode, folded flash prefill, and SWA ring
+  `Op::Rope` replay** — added `-DGQA_GROUP` `attn_decode_hd64*` builds (full
+  `_dyn`, `_sinks`, `_bda`, and `_dynac_ml` variants), GQA-folded `hd=64`
+  flash prefill (`attn_flash_own_fold{,_bm32,_bm16}_hd64` + `_fa`), and
+  record-once decode replay for SWA ring `Op::Rope`, lifting RX 7900 XTX
+  `gpt-oss-20b` (`MXFP4`) `tg64@d0` `220.65 -> 236.90 t/s` (`+7.4%`),
+  `tg64@d4096` `181.26 -> 218.45 t/s` (`+20.5%`), `tg64@d16384`
+  `126.31 -> 179.53 t/s` (`+42.1%`), and `pp2..pp8@d16384` by `+24.7%` to
+  `+48.8%`.
 - **Vulkan `MXFP4` MoE prefill and decode speedup** — rewrote
   `native_gemm_mmq_mxfp4.comp` with a 128-thread `BK_BLKS=2` register-blocked
   tile (~10 KB LDS), fused 5-word `MXFP4` block prefetching, `uvec4` staging,

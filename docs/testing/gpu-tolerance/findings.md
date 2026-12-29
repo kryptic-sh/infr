@@ -1698,8 +1698,18 @@ leaves.
   the row sum as `NoContraction`: a conforming driver can no longer fuse a
   square into `ss`, or start a `dot` chain from it. Those forms are still
   checked. Fusing inside `dot` and in an output's multiply-add stays open. The
-  Intel Xe1 now adds `rmsnorm_wide`'s `dot` in order, as the MX550 does; RADV is
-  not measured with the `precise` mean.
+  floor adds `rmsnorm_wide`'s `dot` in order: with the `precise` mean, RADV on
+  the RX 7900 XTX and the Raphael iGPU (Mesa 26.3.3), the Intel Xe1 (Mesa
+  26.3.1) and the NVIDIA MX550 (620.85.02) all do. The Xe1 and the MX550 ran
+  `54af6ceae`'s shader arithmetic (the MX550 a release build, 2026-12-27) and
+  both printed `order norm, wide` (`rmsnorm_wide_order`, dim=4096): 11 of 64 row
+  sums differ from the `reversed` floor of the time, matching in order, rounded
+  or fused, also as a chain from `ss`, with 64 of 64 sums rounding. Not measured
+  with the `precise` mean: the RX 9060 XT under RADV, and under AMD's Windows
+  driver the RX 9060 XT, the RX 7900 XTX and both machines' Raphael iGPUs. The
+  adopted form was `reversed` until 2026-12-27; on the 4096-wide case the
+  floor's RMS moved from 1.0060 to 1.0395 u, and its limit with it from 2.012 to
+  2.079 (owner, 2026-12-27).
 - The floors assume 32-lane subgroups, which every reducing kernel here pins
   (`kernel_sg(.., 32)`).
 

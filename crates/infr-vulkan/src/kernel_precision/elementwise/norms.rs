@@ -387,12 +387,12 @@ const fn dot_from_ss(order: DotOrder, fused: bool) -> NormForm {
 }
 
 /// `rmsnorm_wide`'s forms: every [`DotOrder`] of its `dot(v, v)`, each rounded or fused, and the
-/// in-order and reversed chains started from `ss`. The adopted one, `reversed`, is first: RADV
-/// matched it before the mean was `precise` and has not been measured since; the Intel Xe1 and
-/// the MX550 add in order (`measure_reduction_orders`).
+/// in-order and reversed chains started from `ss`. The adopted one, `in order`, is first: RADV
+/// (Navi 31 and Raphael), the Intel Xe1 and the MX550 all add it with the `precise` mean
+/// (`measure_reduction_orders`).
 const WIDE_NORM_FORMS: [(&str, NormForm); 12] = [
-    ("reversed", dot_form(DotOrder::Reversed, false)),
     ("in order", dot_form(DotOrder::InOrder, false)),
+    ("reversed", dot_form(DotOrder::Reversed, false)),
     ("pairwise", dot_form(DotOrder::Pairwise, false)),
     ("cross pairs", dot_form(DotOrder::CrossPairs, false)),
     ("reversed, fused", dot_form(DotOrder::Reversed, true)),

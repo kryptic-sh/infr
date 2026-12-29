@@ -47,8 +47,8 @@
 //! partials in order;
 //! `measure_elementwise_orders` measures that order on the device). That floor is one driver's
 //! arithmetic: a driver may contract an output's final multiply-add into an fma, and adds
-//! `rmsnorm_wide`'s `dot(v, v)` in an order GLSL leaves to it (the Intel Xe1 and the MX550 add it
-//! in order; RADV added it reversed when measured before the mean was `precise`).
+//! `rmsnorm_wide`'s `dot(v, v)` in an order GLSL leaves to it (the floor adds it in order, as
+//! every card measured with the `precise` mean does: `docs/testing/gpu-tolerance/findings.md`).
 //! A driver may no longer contract `ss + v·v`: each norm's mean is `precise`, which `glslc` carries
 //! back to the squares and the row sum. So each RMS-judged norm also checks that the other forms
 //! the harness enumerates ([`norm_forms`](norms::norm_forms): contractions and `dot` orders, the

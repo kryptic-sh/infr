@@ -49,11 +49,10 @@ cases have these gaps:
   exercised by the 4096-wide norm case, and a wider row would. The lane and
   subgroup order is not varied. The layernorm's two sums share `rmsnorm`'s shape
   and are not measured on their own.
-- Measure the wide norm's `dot` order on RADV with the `precise` mean. If it is
-  in order there too, "in order" should be the adopted form. Parked branch:
-  `origin/mxaddict-pc/wide-norm-order` (`5d8cd0fae`, needs rebase onto current
-  `main`, RDNA4 `measure_reduction_orders` confirmation if still owed, and
-  review).
+- Measure the wide norm's `dot` order with the `precise` mean on the RX 9060 XT
+  under RADV, and under AMD's Windows driver on the RX 9060 XT, the RX 7900 XTX
+  and both machines' Raphael iGPUs (`measure_reduction_orders`,
+  `rmsnorm_wide_order`). The floor adds in order (`WIDE_NORM_FORMS`).
 - Inputs keep every result normal: a device that flushes subnormals (Vulkan
   allows it) is not exercised, and no ulp allowance covers a flush.
 - `ops.rs`'s older host checks (`rmsnorm_matches_host`, `rope_matches_host`,

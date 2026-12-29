@@ -225,8 +225,15 @@ impl Graph {
                     // an f32-declared cache, writing back) a buffer no op here ever wrote.
                     Op::Mla { k_cache, .. }
                     | Op::LightningIndexer { k_cache, .. }
-                    | Op::LightningIndexerCand { k_cache, .. } => {
+                    | Op::LightningIndexerCand { k_cache, .. }
+                    | Op::MsaIndexer { k_cache, .. } => {
                         set.insert(*k_cache);
+                    }
+                    Op::MsaAttention {
+                        k_cache, v_cache, ..
+                    } => {
+                        set.insert(*k_cache);
+                        set.insert(*v_cache);
                     }
                     _ => {}
                 }

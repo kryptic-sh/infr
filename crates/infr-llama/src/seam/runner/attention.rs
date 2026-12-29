@@ -80,6 +80,18 @@ pub(super) fn emit_attention(
         (Some(tier), Some(qsa)) => tier.emit(g, cx, qsa, &cx.comp[cx.l], lin),
         _ => None,
     };
+    let msa_sel = match (cx.msa_tier, aw.qsa.as_ref()) {
+        (Some(tier), Some(msa)) => Some(tier.emit(
+            g,
+            cx,
+            msa,
+            &cx.comp[cx.l],
+            layer.layer_ff,
+            layer.rope_dim,
+            lin,
+        )),
+        _ => None,
+    };
     emit_projections(g, cx, scratch, layer, aw, lin);
     if let Some(op) = query_temperature(cx, layer) {
         g.push(op);
@@ -88,7 +100,7 @@ pub(super) fn emit_attention(
         emit_kv_write(g, cx, scratch, layer, aw, lin);
     }
     let q_attn = emit_query_rope(g, cx, scratch, layer, aw);
-    emit_attend(g, cx, layer, aw.sinks, key_bias, q_attn);
+    emit_attend(g, cx, layer, aw.sinks, key_bias, msa_sel, q_attn);
     emit_output(g, cx, scratch, layer, lw, aw, lin);
 }
 
@@ -623,6 +635,7 @@ fn emit_attend(
     layer: &AttnLayer,
     sinks: Option<TensorId>,
     key_bias: Option<TensorId>,
+    msa_sel: Option<(TensorId, u32)>,
     q_attn: TensorId,
 ) {
     let MixerCtx {
@@ -632,7 +645,6 @@ fn emit_attend(
         attn,
         k_cache,
         v_cache,
-        mask,
         ..
     } = *cx;
     let AttnLayer {
@@ -646,23 +658,42 @@ fn emit_attend(
     let (attn_pos, kv_len) = crate::mutation::attention_span(cx.c, start_pos, batch);
     #[cfg(not(feature = "mutations"))]
     let (attn_pos, kv_len) = (start_pos as u32, (start_pos + batch) as u32);
-    g.push(Op::Attention {
-        q: q_attn,
-        k_cache: k_cache[kv_src],
-        v_cache: v_cache[kv_src],
-        dst: attn,
-        rows: batch as u32,
-        kv_len,
-        n_head: nh as u32,
-        n_kv: nkv as u32,
-        head_dim: hd as u32,
-        scale,
-        mask,
-        pos: attn_pos,
-        sinks,
-        key_bias,
-        comp: None,
-    });
+    if let Some((block_idx, top_k)) = msa_sel {
+        g.push(Op::MsaAttention {
+            q: q_attn,
+            k_cache: k_cache[kv_src],
+            v_cache: v_cache[kv_src],
+            block_idx,
+            dst: attn,
+            rows: batch as u32,
+            kv_len,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale,
+            block_size: cx.c.indexer_block_size as u32,
+            top_k,
+            pos: attn_pos,
+        });
+    } else {
+        g.push(Op::Attention {
+            q: q_attn,
+            k_cache: k_cache[kv_src],
+            v_cache: v_cache[kv_src],
+            dst: attn,
+            rows: batch as u32,
+            kv_len,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale,
+            mask: cx.mask,
+            pos: attn_pos,
+            sinks,
+            key_bias,
+            comp: None,
+        });
+    }
 }
 
 /// What follows the attention: the per-head output gates, bitnet's sub-norm and the output

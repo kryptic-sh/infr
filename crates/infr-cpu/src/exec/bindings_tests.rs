@@ -1277,6 +1277,52 @@ fn ssmax_with_short_operands_is_refused() {
     says(&refusal(&g2), "x holds 3 elements, short of 8");
 }
 
+#[test]
+fn msa_indexer_and_attention_refuse_invalid_shapes_and_indices() {
+    let mut g = Graph::new();
+    let q = g.input(f32s(&[1, 4]));
+    let k = g.input(f32s(&[2, 4]));
+    let dst = g.output(TensorDesc::new(vec![1, 2], DType::I32));
+    g.push(Op::MsaIndexer {
+        q,
+        k_cache: k,
+        dst,
+        rows: 1,
+        kv_len: 4,
+        n_head: 1,
+        head_dim: 4,
+        block_size: 2,
+        top_k: 1,
+        local_blocks: 1,
+        pos: 3,
+    });
+    says(&refusal(&g), "indexer cache holds 2 rows but kv_len is 4");
+
+    let mut g2 = Graph::new();
+    let q2 = g2.input(f32s(&[1, 4]));
+    let k2 = g2.input(f32s(&[4, 4]));
+    let v2 = g2.input(f32s(&[4, 4]));
+    let bidx2 = g2.input(f32s(&[1]));
+    let dst2 = g2.output(f32s(&[1, 4]));
+    g2.push(Op::MsaAttention {
+        q: q2,
+        k_cache: k2,
+        v_cache: v2,
+        block_idx: bidx2,
+        dst: dst2,
+        rows: 1,
+        kv_len: 4,
+        n_head: 1,
+        n_kv: 1,
+        head_dim: 4,
+        scale: 1.0,
+        block_size: 2,
+        top_k: 2,
+        pos: 3,
+    });
+    says(&refusal(&g2), "block_idx holds 1 elements, need 2");
+}
+
 /// An output buffer of another size than the walk's values is refused before the walk, whether
 /// longer than them or, at a narrower declared dtype, as long as the tensor: the KV row an op of
 /// this graph writes stays as it was.

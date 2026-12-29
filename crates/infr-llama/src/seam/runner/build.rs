@@ -250,6 +250,8 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         && c.indexer_kpool > 0
         && (l_first..l_end).any(|l| c.is_qwen4exp_attn_layer(l) && c.layer_compress_ratio(l) > 0))
     .then(|| super::qsa::QsaTier::new(&mut g, c, start_pos, batch, &mut step_i32, &mut step_f32));
+    let msa_tier = (c.minimax_m3 && (l_first..l_end).any(|l| c.is_msa_layer(l)))
+        .then(|| super::msa::MsaTier::new(&mut g, c, start_pos, batch));
 
     let cx = DeclareCtx {
         c,
@@ -391,6 +393,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         dsv4_tiers: &dsv4_tiers,
         dsv41_tiers: &dsv41_tiers,
         qsa_tier: qsa_tier.as_ref(),
+        msa_tier: msa_tier.as_ref(),
         q_positions,
         per_layer_inp,
         q4_ple_in,

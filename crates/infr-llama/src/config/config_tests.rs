@@ -44,6 +44,9 @@ mod mimo2;
 #[path = "config_tests/minimax_m2.rs"]
 mod minimax_m2;
 
+#[path = "config_tests/minimax_m3.rs"]
+mod minimax_m3;
+
 #[path = "config_tests/mistral3.rs"]
 mod mistral3;
 

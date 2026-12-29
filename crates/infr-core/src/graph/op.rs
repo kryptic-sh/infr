@@ -526,6 +526,51 @@ pub enum Op {
         /// `None` leaves every backend on its plain code.
         comp: Option<CompSegment>,
     },
+    /// MiniMax-M3 MiniMax Sparse Attention (MSA) block-sparse indexer: for each query row `t`
+    /// (`0..rows`, at position `pos + t`) and each indexer head `h` (`0..n_head`), dots `q[t, h]`
+    /// against cached indexer keys `k_cache[j]` for every causally visible position `j <= pos + t`,
+    /// max-pools over blocks of `block_size` positions (`-inf` for blocks with no visible
+    /// positions), adds `+1e30` to the `local_blocks` blocks ending at `(pos + t) / block_size`
+    /// (`L - l` for `0 <= l < local_blocks && L >= l`), and selects the top `top_k` block indices
+    /// (`<= ceil(kv_len / block_size)`), breaking ties toward the lower block index.
+    MsaIndexer {
+        /// Indexer queries `[rows, n_head, head_dim]`, f32, RoPE already applied.
+        q: TensorId,
+        /// Indexer key cache `[cap_rows, head_dim]` — one row per position (`j`).
+        k_cache: TensorId,
+        /// Selected block indices `[rows, n_head, top_k]`, i32.
+        dst: TensorId,
+        rows: u32,
+        kv_len: u32,
+        n_head: u32,
+        head_dim: u32,
+        block_size: u32,
+        top_k: u32,
+        local_blocks: u32,
+        pos: u32,
+    },
+    /// MiniMax-M3 MiniMax Sparse Attention (MSA): grouped-query attention over only the blocks
+    /// selected by [`Op::MsaIndexer`]. For each query row `t` (`0..rows`, at position `pos + t`)
+    /// and query head `h` (`0..n_head`, GQA group `kvh = h / (n_head / n_kv)`), attends to every
+    /// causally visible key `j <= pos + t` whose block `j / block_size` appears in
+    /// `block_idx[t, kvh, 0..top_k]`.
+    MsaAttention {
+        q: TensorId,
+        k_cache: TensorId,
+        v_cache: TensorId,
+        /// Selected block indices `[rows, n_kv, top_k]`, i32 (from [`Op::MsaIndexer`]).
+        block_idx: TensorId,
+        dst: TensorId,
+        rows: u32,
+        kv_len: u32,
+        n_head: u32,
+        n_kv: u32,
+        head_dim: u32,
+        scale: f32,
+        block_size: u32,
+        top_k: u32,
+        pos: u32,
+    },
     /// Multi-head Latent Attention (DeepSeek V2/V3). Absorbed form: one compressed K row per token
     /// (V is an aliased prefix view), `wk_b` absorbs Q nope into the latent space before the dot
     /// product, and `wv_b` maps the attention output back to per-head space. See `docs/models/deepseek.md`.
@@ -1800,6 +1845,8 @@ impl Op {
             Self::QkNormRope { .. } => "QkNormRope",
             Self::WriteKv { .. } => "WriteKv",
             Self::Attention { .. } => "Attention",
+            Self::MsaIndexer { .. } => "MsaIndexer",
+            Self::MsaAttention { .. } => "MsaAttention",
             Self::Mla { .. } => "Mla",
             Self::LightningIndexer { .. } => "LightningIndexer",
             Self::LightningIndexerCand { .. } => "LightningIndexerCand",
@@ -1982,6 +2029,27 @@ impl Op {
                         on_read(t);
                     }
                 }
+                on_write(dst);
+            }
+            Self::MsaIndexer {
+                q, k_cache, dst, ..
+            } => {
+                on_read(q);
+                on_read(k_cache);
+                on_write(dst);
+            }
+            Self::MsaAttention {
+                q,
+                k_cache,
+                v_cache,
+                block_idx,
+                dst,
+                ..
+            } => {
+                on_read(q);
+                on_read(k_cache);
+                on_read(v_cache);
+                on_read(block_idx);
                 on_write(dst);
             }
             Self::Mla {
@@ -2602,6 +2670,27 @@ impl Op {
                     r(&mut c.cache);
                     r_opt(&mut c.bias);
                 }
+                w(dst);
+            }
+            Self::MsaIndexer {
+                q, k_cache, dst, ..
+            } => {
+                r(q);
+                r(k_cache);
+                w(dst);
+            }
+            Self::MsaAttention {
+                q,
+                k_cache,
+                v_cache,
+                block_idx,
+                dst,
+                ..
+            } => {
+                r(q);
+                r(k_cache);
+                r(v_cache);
+                r(block_idx);
                 w(dst);
             }
             Self::Mla {

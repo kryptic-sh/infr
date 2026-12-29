@@ -239,6 +239,8 @@ fn op_name(op: &Op) -> &'static str {
         Op::QkNormRope { .. } => "QkNormRope",
         Op::WriteKv { .. } => "WriteKv",
         Op::Attention { .. } => "Attention",
+        Op::MsaIndexer { .. } => "MsaIndexer",
+        Op::MsaAttention { .. } => "MsaAttention",
         Op::Mla { .. } => "Mla",
         Op::LightningIndexer { .. } => "LightningIndexer",
         Op::LightningIndexerCand { .. } => "LightningIndexerCand",
@@ -617,6 +619,8 @@ impl MetalBackend {
             | Op::PleGate { .. }
             | Op::LightningIndexerCand { .. }
             | Op::Kda { .. }
+            | Op::MsaIndexer { .. }
+            | Op::MsaAttention { .. }
             | Op::Ssmax { .. } => Err(Error::Unsupported(format!(
                 "Metal Op::{} is not yet implemented",
                 op.kind()

@@ -391,6 +391,99 @@ impl CpuBackend {
         Ok(())
     }
 
+    pub(super) fn op_msa_indexer<const CAPPED: bool>(
+        &self,
+        cx: ExecCtx<'_>,
+        op: &Op,
+    ) -> Result<()> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            ..
+        } = cx;
+        let Op::MsaIndexer {
+            q,
+            k_cache,
+            dst,
+            rows,
+            kv_len,
+            n_head,
+            head_dim,
+            block_size,
+            top_k,
+            local_blocks,
+            pos,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::MsaIndexer` here")
+        };
+        let (n_blk, _) = infr_core::graph::check_msa_indexer(g, op)
+            .map_err(|e| self.refuse(format!("cpu {e}")))?;
+        let (rows, kv_len, nh, hd, blk, top_k, local, pos) = (
+            rows as usize,
+            kv_len as usize,
+            n_head as usize,
+            head_dim as usize,
+            block_size as usize,
+            top_k as usize,
+            local_blocks as usize,
+            pos as usize,
+        );
+        let qs = &vals[q.0 as usize];
+        if qs.len() < rows * nh * hd {
+            return Err(self.refuse(format!(
+                "cpu Op::MsaIndexer: q holds {} elements, need {}",
+                qs.len(),
+                rows * nh * hd
+            )));
+        }
+        let max_hi = (pos + rows).min(kv_len);
+        let n_read = max_hi * hd;
+        let kbuf = bound(g, bindings, k_cache)?;
+        let kguard = cpu_buf(kbuf).read();
+        let ks = dequant_cache_prefix(&kguard, g.desc(k_cache).dtype, n_read);
+        drop(kguard);
+
+        let dots = Dots::resolve::<CAPPED>();
+        let mut out = vec![0f32; rows * nh * top_k];
+        self.pool()
+            .for_chunks_mut(&mut out, top_k, 1, &|pair, slots| {
+                let ti = pair / nh;
+                let h = pair % nh;
+                let abs = pos + ti;
+                let hi = (abs + 1).min(kv_len);
+                let q_th = &qs[(ti * nh + h) * hd..(ti * nh + h + 1) * hd];
+                let mut bmax = vec![f32::NEG_INFINITY; n_blk];
+                for (b, bm) in bmax.iter_mut().enumerate() {
+                    let j0 = b * blk;
+                    if j0 >= hi {
+                        break;
+                    }
+                    let j1 = ((b + 1) * blk).min(hi);
+                    let mut mx = f32::NEG_INFINITY;
+                    for j in j0..j1 {
+                        mx = mx.max(dots.dot(q_th, &ks[j * hd..(j + 1) * hd]));
+                    }
+                    *bm = mx;
+                }
+                if local > 0 && hi > 0 {
+                    let cur_blk = abs / blk;
+                    for l in 0..local {
+                        if let Some(b) = cur_blk.checked_sub(l)
+                            && b < n_blk
+                        {
+                            bmax[b] += 1e30_f32;
+                        }
+                    }
+                }
+                indexer::select_top_k(&bmax, slots);
+            });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
     pub(super) fn op_compress_pool(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
         let ExecCtx { vals, rc, dots, .. } = cx;
         let Op::CompressPool {
@@ -660,5 +753,75 @@ mod tests {
         assert_eq!(read_i32(o_cand.as_ref(), 2), vec![3, 1]);
         // Consumer restricts keys to blocks {1, 3} = keys {2, 3, 6, 7}, top 3 by score = [2, 3, 7].
         assert_eq!(read_i32(o_con.as_ref(), 3), vec![2, 3, 7]);
+    }
+
+    #[test]
+    fn msa_indexer_pools_blocks_forces_local_and_breaks_ties_to_lower_index() {
+        let be = CpuBackend::new();
+        let mut g = Graph::new();
+        // 2 rows (pos = 5, 6), 2 heads, head_dim = 4, block_size = 2, top_k = 2, local_blocks = 1.
+        // kv_len = 7 -> n_blk = 4 (blocks 0:[0,1], 1:[2,3], 2:[4,5], 3:[6]).
+        let q = g.input(TensorDesc::new(vec![2, 2 * 4], DType::F32));
+        let k = g.input(TensorDesc::new(vec![7, 4], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![2, 2 * 2], DType::I32));
+        g.push(Op::MsaIndexer {
+            q,
+            k_cache: k,
+            dst,
+            rows: 2,
+            kv_len: 7,
+            n_head: 2,
+            head_dim: 4,
+            block_size: 2,
+            top_k: 2,
+            local_blocks: 1,
+            pos: 5,
+        });
+        let plan = be.compile(&g).expect("compile");
+        // Head 0 queries [1,0,0,0], head 1 queries [0,1,0,0].
+        let q_vals = [
+            1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, // row 0 (pos=5)
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, // row 1 (pos=6)
+        ];
+        // Key scores:
+        // Block 0 (0,1): head0=(2, 1)->max 2; head1=(5, 1)->max 5
+        // Block 1 (2,3): head0=(2, 0)->max 2; head1=(1, 1)->max 1
+        // Block 2 (4,5): head0=(0.1, 0.2)->max 0.2; head1=(0.3, 0.4)->max 0.4
+        // Block 3 (6):   head0=(-1)->max -1; head1=(-2)->max -2
+        let k_vals = [
+            2.0f32, 5.0, 0.0, 0.0, // 0
+            1.0, 1.0, 0.0, 0.0, // 1
+            2.0, 1.0, 0.0, 0.0, // 2
+            0.0, 1.0, 0.0, 0.0, // 3
+            0.1, 0.3, 0.0, 0.0, // 4
+            0.2, 0.4, 0.0, 0.0, // 5
+            -1.0, -2.0, 0.0, 0.0, // 6
+        ];
+        let qb = be
+            .alloc(q_vals.len() * 4, BufferUsage::Activations)
+            .unwrap();
+        let kb = be
+            .alloc(k_vals.len() * 4, BufferUsage::Activations)
+            .unwrap();
+        let ob = be.alloc(2 * 2 * 2 * 4, BufferUsage::Readback).unwrap();
+        be.upload(qb.as_ref(), bytemuck::cast_slice(&q_vals))
+            .unwrap();
+        be.upload(kb.as_ref(), bytemuck::cast_slice(&k_vals))
+            .unwrap();
+        let mut b = Bindings::new();
+        b.bind(q, qb.as_ref())
+            .bind(k, kb.as_ref())
+            .bind(dst, ob.as_ref());
+        be.execute(plan.as_ref(), &b).expect("execute");
+        let mut raw = vec![0u8; 2 * 2 * 2 * 4];
+        be.download(ob.as_ref(), &mut raw).unwrap();
+        let got: &[i32] = bytemuck::cast_slice(&raw);
+        // Row 0 (pos=5 -> local block 2):
+        //   head 0: block 2 forced (+1e30), tie between block 0 (2.0) and block 1 (2.0) -> lower index 0!
+        //   head 1: block 2 forced (+1e30), best remaining is block 0 (5.0).
+        // Row 1 (pos=6 -> local block 3):
+        //   head 0: block 3 forced (+1e30), tie between block 0 and block 1 -> 0!
+        //   head 1: block 3 forced (+1e30), best remaining is block 0 (5.0).
+        assert_eq!(got, &[2, 0, 2, 0, 3, 0, 3, 0]);
     }
 }

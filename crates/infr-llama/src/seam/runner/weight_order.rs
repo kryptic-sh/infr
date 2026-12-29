@@ -825,8 +825,8 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
             up.layer_has_epb[l] = true;
         }
     }
-    // MiniMax M2: `exp_probs_b.bias` is created unconditionally per layer (`minimax-m2.cpp`).
-    if c.minimax_m2 {
+    // MiniMax M2 & M3: `exp_probs_b.bias` is created unconditionally per MoE layer.
+    if c.minimax_m2 || c.minimax_m3 {
         up.wload_layer(l, "exp_probs_b.bias")?;
         up.layer_has_epb[l] = true;
     }

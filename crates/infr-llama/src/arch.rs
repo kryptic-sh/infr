@@ -195,6 +195,14 @@ pub const GPT_OSS: &str = "gpt-oss";
 /// `expert_gating_func`-selected gating with top-k weight renormalization, unscaled).
 /// `llama.cpp: src/models/minimax-m2.cpp`.
 pub const MINIMAX_M2: &str = "minimax-m2";
+/// MiniMax M3 (`minimax-m3`): GQA with per-head pre-RoPE QK-norm (`attn_q_norm`/`attn_k_norm`
+/// `[head_dim]`) and partial NEOX RoPE (`Op::QkNormRope`), optional leading dense blocks
+/// (`leading_dense_block_count`), MiniMax Sparse Attention (MSA: `attention.indexer.*` dedicated
+/// indexer K cache + block-sparse selection on `is_msa_layer(il)` layers vs dense GQA otherwise),
+/// and `swigluoai` FFN activation on both leading dense and routed + ungated shared-expert MoE
+/// layers (`exp_probs_b.bias`, `expert_gating_func`, optional `expert_weights_norm`/
+/// `expert_weights_scale`, required `output.weight`). `llama.cpp: src/models/minimax-m3.cpp`.
+pub const MINIMAX_M3: &str = "minimax-m3";
 /// ByteDance Seed-OSS (`seed_oss`, e.g. Seed-OSS-36B): a dense GQA transformer with NEOX RoPE
 /// (`Config::permute_qk_neox` on Q/K weights and optional biases), `attn_norm` pre-norm,
 /// `post_attention_norm` RMSNorm applied after the attention residual add as the pre-FFN norm,
@@ -284,7 +292,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | MIMO2 | STEP35 | GLM_DSA
         | MISTRAL_LARGE4 | KIMI_LINEAR => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
-        GPT_OSS => Activation::SwigluOai,
+        GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
         _ => return None,
     })
@@ -315,6 +323,7 @@ pub const TRANSFORMER: &[&str] = &[
     LFM3,
     GPT_OSS,
     MINIMAX_M2,
+    MINIMAX_M3,
     SEED_OSS,
     HUNYUAN_DENSE,
     HUNYUAN_MOE,
@@ -439,6 +448,7 @@ pub const ALL: &[&str] = &[
     LFM3,
     GPT_OSS,
     MINIMAX_M2,
+    MINIMAX_M3,
     SEED_OSS,
     HUNYUAN_DENSE,
     HUNYUAN_MOE,

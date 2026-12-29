@@ -969,6 +969,8 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         | Op::PleGate { .. }
         | Op::LightningIndexerCand { .. }
         | Op::Kda { .. }
+        | Op::MsaIndexer { .. }
+        | Op::MsaAttention { .. }
         | Op::Ssmax { .. } => Err(Error::Unsupported(format!(
             "vulkan backend: Op::{} is not yet implemented",
             op.kind()

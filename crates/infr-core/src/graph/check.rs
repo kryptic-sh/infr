@@ -477,3 +477,103 @@ pub fn check_attention(g: &Graph, op: &Op) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Shared host-side validation for [`Op::MsaIndexer`] and [`Op::MsaAttention`] geometry.
+/// Returns `(n_blk, cap_rows)` on success.
+pub fn check_msa_indexer(g: &Graph, op: &Op) -> Result<(usize, usize), String> {
+    let Op::MsaIndexer {
+        k_cache,
+        rows,
+        kv_len,
+        n_head,
+        head_dim,
+        block_size,
+        top_k,
+        ..
+    } = *op
+    else {
+        return Err(format!("check_msa_indexer: got {}", op.kind()));
+    };
+    if rows == 0 || kv_len == 0 || n_head == 0 || head_dim == 0 || block_size == 0 || top_k == 0 {
+        return Err(format!(
+            "Op::MsaIndexer: rows ({rows}), kv_len ({kv_len}), n_head ({n_head}), \
+             head_dim ({head_dim}), block_size ({block_size}), and top_k ({top_k}) must be >= 1"
+        ));
+    }
+    let n_blk = kv_len.div_ceil(block_size) as usize;
+    if (top_k as usize) > n_blk {
+        return Err(format!(
+            "Op::MsaIndexer: top_k {top_k} exceeds block count {n_blk} (kv_len {kv_len}, block_size {block_size})"
+        ));
+    }
+    let hd = head_dim as usize;
+    let numel = g.desc(k_cache).numel();
+    let cap_rows = numel / hd;
+    if cap_rows < kv_len as usize {
+        return Err(format!(
+            "Op::MsaIndexer: indexer cache holds {cap_rows} rows but kv_len is {kv_len}"
+        ));
+    }
+    Ok((n_blk, cap_rows))
+}
+
+/// Shared host-side validation for [`Op::MsaAttention`]. Returns `(n_blk, cap_rows)` on success.
+pub fn check_msa_attention(g: &Graph, op: &Op) -> Result<(usize, usize), String> {
+    let Op::MsaAttention {
+        k_cache,
+        v_cache,
+        block_idx,
+        rows,
+        kv_len,
+        n_head,
+        n_kv,
+        head_dim,
+        block_size,
+        top_k,
+        ..
+    } = *op
+    else {
+        return Err(format!("check_msa_attention: got {}", op.kind()));
+    };
+    if rows == 0
+        || kv_len == 0
+        || n_head == 0
+        || n_kv == 0
+        || head_dim == 0
+        || block_size == 0
+        || top_k == 0
+    {
+        return Err(format!(
+            "Op::MsaAttention: rows ({rows}), kv_len ({kv_len}), n_head ({n_head}), n_kv ({n_kv}), \
+             head_dim ({head_dim}), block_size ({block_size}), and top_k ({top_k}) must be >= 1"
+        ));
+    }
+    if !n_head.is_multiple_of(n_kv) {
+        return Err(format!(
+            "Op::MsaAttention: n_head ({n_head}) is not divisible by n_kv ({n_kv})"
+        ));
+    }
+    let n_blk = kv_len.div_ceil(block_size) as usize;
+    if (top_k as usize) > n_blk {
+        return Err(format!(
+            "Op::MsaAttention: top_k {top_k} exceeds block count {n_blk} (kv_len {kv_len}, block_size {block_size})"
+        ));
+    }
+    let need_idx = rows as usize * n_kv as usize * top_k as usize;
+    let have_idx = g.desc(block_idx).numel();
+    if have_idx < need_idx {
+        return Err(format!(
+            "Op::MsaAttention: block_idx holds {have_idx} elements, need {need_idx}"
+        ));
+    }
+    let row_elems = n_kv as usize * head_dim as usize;
+    let cap_k = g.desc(k_cache).numel() / row_elems;
+    let cap_v = g.desc(v_cache).numel() / row_elems;
+    let cap_rows = cap_k.min(cap_v);
+    if cap_rows < kv_len as usize {
+        return Err(format!(
+            "Op::MsaAttention: cache holds {cap_rows} rows (k={cap_k}, v={cap_v}) but kv_len is {kv_len}"
+        ));
+    }
+    Ok((n_blk, cap_rows))
+}

@@ -265,6 +265,12 @@ pub fn static_walk_live_positions(
             Op::LightningIndexerCand { .. } => {
                 return Err("LightningIndexerCand keeps its baked position and length");
             }
+            Op::MsaIndexer { .. } => {
+                return Err("MsaIndexer keeps its baked position and length");
+            }
+            Op::MsaAttention { .. } => {
+                return Err("MsaAttention keeps its baked position and length");
+            }
             Op::CompressPool { .. } => return Err("CompressPool pools a baked number of rows"),
             Op::GatherRows { .. } => return Err("GatherRows gathers a baked number of rows"),
             Op::AttnTemp { .. } => return Err("AttnTemp scales by its baked position"),

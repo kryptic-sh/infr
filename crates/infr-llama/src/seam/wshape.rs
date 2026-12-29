@@ -116,12 +116,16 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "hc_attn_inject.weight" | "hc_ffn_inject.weight" if c.qwen4exp => {
             vec![c.hc_mult * ne, c.hc_mult]
         }
-        // qwen4exp QSA lightning indexer on full-attention layers.
-        "indexer.q_proj.weight" if attn && c.qwen4exp => {
+        // qwen4exp QSA and minimax-m3 MSA indexers on sparse attention layers.
+        "indexer.q_proj.weight" if attn && (c.qwen4exp || c.is_msa_layer(l)) => {
             vec![ne, c.indexer_n_head * c.indexer_head_size]
         }
-        "indexer.k_proj.weight" if attn && c.qwen4exp => vec![ne, c.indexer_head_size],
-        "indexer.q_norm.weight" | "indexer.k_norm.weight" if attn && c.qwen4exp => {
+        "indexer.k_proj.weight" if attn && (c.qwen4exp || c.is_msa_layer(l)) => {
+            vec![ne, c.indexer_head_size]
+        }
+        "indexer.q_norm.weight" | "indexer.k_norm.weight"
+            if attn && (c.qwen4exp || c.is_msa_layer(l)) =>
+        {
             vec![c.indexer_head_size]
         }
         // qwen4exp PLE n-gram hash module (on its single linear-attention layer).

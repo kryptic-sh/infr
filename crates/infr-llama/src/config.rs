@@ -15,6 +15,7 @@ mod kimi_linear;
 mod lfm3;
 mod mimo2;
 mod minimax_m2;
+mod minimax_m3;
 mod mistral3;
 mod mistral_large4;
 mod moe;
@@ -271,6 +272,10 @@ pub struct Config {
     /// MiniMax M2 (`arch::MINIMAX_M2`): GQA with full-projection QK-norm, partial NEOX RoPE, and
     /// a routed-only MoE FFN with required `exp_probs_b.bias`. `false` for every other arch.
     pub minimax_m2: bool,
+    /// MiniMax M3 (`arch::MINIMAX_M3`): GQA with per-head pre-RoPE QK-norm, partial NEOX RoPE,
+    /// MiniMax Sparse Attention (MSA) on `is_msa_layer(il)` layers, leading dense + routed and
+    /// ungated shared-expert MoE with `swigluoai` activation. `false` for every other arch.
+    pub minimax_m3: bool,
     /// ByteDance Seed-OSS (`arch::SEED_OSS`): dense GQA with NEOX RoPE, `post_attention_norm` as
     /// the pre-FFN RMSNorm, SiLU FFN, and optional `output.weight`. `false` for every other arch.
     pub seed_oss: bool,
@@ -446,8 +451,14 @@ pub struct Config {
     /// Per-trunk-layer DSA indexer flags (`{arch}.attention.indexer.types`): `true` = full
     /// lightning indexer (computes and caches keys and updates the top-k mask); `false` = shared
     /// indexer layer reusing the previous full layer's selected mask. Populated for `glm-dsa`,
-    /// `mistral-large4`, and `hy_v4` (when `indexer_top_k > 0`); empty elsewhere.
+    /// `mistral-large4`, and `hy_v4` (when `indexer_top_k > 0`), and for `minimax-m3` (`true` =
+    /// MSA sparse attention, `false` = dense GQA); empty elsewhere.
     pub indexer_types: Vec<bool>,
+    /// `minimax-m3` MSA block size (`attention.indexer.block_size`). `0` for every other arch.
+    pub indexer_block_size: usize,
+    /// `minimax-m3` MSA local forced block count (`attention.indexer.local_blocks`). `0` for every
+    /// other arch.
+    pub indexer_local_blocks: usize,
     /// Per-trunk-layer RoPE flags (`{arch}.attention.rope_pattern`): `true` = RoPE active,
     /// `false` = NoPE. Empty outside `mistral-large4`.
     pub rope_pattern: Vec<bool>,
@@ -905,6 +916,12 @@ impl Config {
     /// indexer KV cache on the V side).
     pub fn has_full_indexer(&self, il: usize) -> bool {
         self.has_indexer() && self.is_indexer_full(il)
+    }
+
+    /// Whether trunk layer `il` of a `minimax-m3` model uses MiniMax Sparse Attention (MSA)
+    /// (`true`) vs dense GQA (`false`).
+    pub fn is_msa_layer(&self, il: usize) -> bool {
+        self.minimax_m3 && self.indexer_types.get(il).copied().unwrap_or(false)
     }
 
     /// Whether any trunk layer shares an earlier full layer's lightning-indexer mask.

@@ -558,6 +558,155 @@ impl CpuBackend {
         }
         Ok(())
     }
+
+    pub(super) fn op_msa_attention(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            dots,
+            emu,
+            op_idx,
+            ..
+        } = cx;
+        let attn_emu = self.attn_emu_reader(emu);
+        let Op::MsaAttention {
+            q,
+            k_cache,
+            v_cache,
+            block_idx,
+            dst,
+            rows,
+            kv_len,
+            n_head,
+            n_kv,
+            head_dim,
+            scale,
+            block_size,
+            top_k,
+            pos,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::MsaAttention` here")
+        };
+        let (n_blk, cap_rows) = infr_core::graph::check_msa_attention(g, op)
+            .map_err(|e| infr_core::error::Error::backend(format!("cpu backend: {e}")))?;
+        op_tap::record(op_tap::TappedOp::Attention { rows });
+        let (rows, kv_len, nh, nkv, hd, blk, top_k, pos) = (
+            rows as usize,
+            kv_len as usize,
+            n_head as usize,
+            n_kv as usize,
+            head_dim as usize,
+            block_size as usize,
+            top_k as usize,
+            pos as usize,
+        );
+        let attn = attn_emu(op_idx)?;
+        if attn.needs_rows() {
+            return Err(self.refuse(format!(
+                "cpu backend: emulation: op {op_idx}: MsaAttention does not support row emulation"
+            )));
+        }
+        let qs = &vals[q.0 as usize];
+        if qs.len() < rows * nh * hd {
+            return Err(self.refuse(format!(
+                "cpu Op::MsaAttention: q holds {} elements, need {}",
+                qs.len(),
+                rows * nh * hd
+            )));
+        }
+        let bidx = &vals[block_idx.0 as usize];
+        if bidx.len() < rows * nkv * top_k {
+            return Err(self.refuse(format!(
+                "cpu Op::MsaAttention: block_idx holds {} entries, need {}",
+                bidx.len(),
+                rows * nkv * top_k
+            )));
+        }
+        for (i, v) in bidx[..rows * nkv * top_k].iter().enumerate() {
+            let b = v.to_bits() as usize;
+            if b >= n_blk {
+                return Err(self.refuse(format!(
+                    "cpu Op::MsaAttention: block index {b} at entry {i} is past block count {n_blk}"
+                )));
+            }
+        }
+        let kbuf = bound(g, bindings, k_cache)?;
+        let vbuf = bound(g, bindings, v_cache)?;
+        let need = kv_len.min(cap_rows) * nkv * hd;
+        let (k_in_place, v_in_place) = self.kv_in_place(g, k_cache, v_cache, kbuf, vbuf, attn);
+        let kguard = k_in_place.then(|| cpu_buf(kbuf).read());
+        let ks_own =
+            (!k_in_place).then(|| self.widen_kv(rc, kbuf, g.desc(k_cache).dtype, need, attn.k));
+        let ks = match (&kguard, &ks_own) {
+            (Some(g_), _) => attn_kv::KvRows::in_place(g_, g.desc(k_cache).dtype, need),
+            (None, Some(v)) => attn_kv::KvRows::F32(v),
+            (None, None) => unreachable!("K is read in place or materialized"),
+        };
+        let vguard = (v_in_place && v_cache != k_cache).then(|| cpu_buf(vbuf).read());
+        let vs_own = (!v_in_place && v_cache != k_cache)
+            .then(|| self.widen_kv(rc, vbuf, g.desc(v_cache).dtype, need, attn.v));
+        let vs = match (&vguard, &vs_own) {
+            (Some(g_), _) => attn_kv::KvRows::in_place(g_, g.desc(v_cache).dtype, need),
+            (None, Some(v)) => attn_kv::KvRows::F32(v),
+            (None, None) => ks,
+        };
+        let group = nh / nkv;
+        let mut out = rc.for_overwrite(rows * nh * hd);
+        out.fill(0.0);
+        self.pool()
+            .for_chunks_mut(&mut out, hd, 1, &|pair, ob_slice| {
+                let ti = pair / nh;
+                let h = pair % nh;
+                let kvh = h / group;
+                let abs = pos + ti;
+                let hi = (abs + 1).min(kv_len);
+                let mut selected = vec![false; n_blk];
+                let slot_base = (ti * nkv + kvh) * top_k;
+                for s in 0..top_k {
+                    selected[bidx[slot_base + s].to_bits() as usize] = true;
+                }
+                let qrow = &qs[(ti * nh + h) * hd..(ti * nh + h + 1) * hd];
+                let mut keys: Vec<usize> = Vec::with_capacity(top_k * blk);
+                let mut sc: Vec<f32> = Vec::with_capacity(top_k * blk);
+                let mut mx = f32::NEG_INFINITY;
+                for (b, &sel) in selected.iter().enumerate() {
+                    if !sel {
+                        continue;
+                    }
+                    let j0 = b * blk;
+                    if j0 >= hi {
+                        continue;
+                    }
+                    let j1 = ((b + 1) * blk).min(hi);
+                    for j in j0..j1 {
+                        let s = ks.dot(dots, qrow, (j * nkv + kvh) * hd, hd) * scale;
+                        mx = mx.max(s);
+                        keys.push(j);
+                        sc.push(s);
+                    }
+                }
+                if sc.is_empty() {
+                    return;
+                }
+                math::exp_sub_slice(&mut sc, mx);
+                let mut l = 0f32;
+                for &e in &sc {
+                    l += e;
+                }
+                for (&e, &j) in sc.iter().zip(&keys) {
+                    let p = e / l;
+                    vs.axpy(dots, ob_slice, (j * nkv + kvh) * hd, hd, p);
+                }
+            });
+        for own in [ks_own, vs_own].into_iter().flatten() {
+            rc.give(own);
+        }
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

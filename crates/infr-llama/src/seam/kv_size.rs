@@ -128,6 +128,16 @@ pub const DSV4_TIER_BUFS: usize = 3;
 /// An HCA layer (ratio 128) has one tier at `head_dim`. A CSA layer (ratio 4) has two: its own at
 /// `head_dim`, then the lightning indexer's at `indexer_head_size`.
 pub fn dsv4_comp_bufs(cfg: &Config, l: usize, want_ctx: usize, k_fmt: DType) -> Vec<Dsv4CompBuf> {
+    if cfg.minimax_m3 {
+        if cfg.is_msa_layer(l) {
+            return vec![Dsv4CompBuf {
+                dtype: k_fmt,
+                elems: want_ctx * cfg.indexer_head_size,
+                ring: false,
+            }];
+        }
+        return Vec::new();
+    }
     if cfg.qwen4exp {
         let ratio = cfg.layer_compress_ratio(l);
         if cfg.is_qwen4exp_attn_layer(l) && ratio > 0 {
@@ -821,7 +831,7 @@ pub fn kv_layer_alloc_bytes(
     // `want_ctx` here; this is what keeps that true if the ring gate ever widens, checked where the
     // buffer is actually sized.
     assert!(
-        !cfg.has_full_indexer(l) || rows >= want_ctx,
+        !(cfg.has_full_indexer(l) || cfg.is_msa_layer(l)) || rows >= want_ctx,
         "layer {l}: the lightning indexer's KV cache was sized at {rows} rows for a \
          {want_ctx}-token context — it must not ring, because the indexer's causal-only mask keeps \
          position 0 eligible for every query"

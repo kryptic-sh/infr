@@ -66,7 +66,7 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
     if is_attn {
         up.wload_layer(l, "attn_output.weight")?;
     }
-    if c.is_qwen4exp_attn_layer(l) {
+    if c.is_qwen4exp_attn_layer(l) || c.is_msa_layer(l) {
         for name in [
             "indexer.q_proj.weight",
             "indexer.k_proj.weight",
@@ -122,7 +122,7 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
         (None, None)
     };
     let wo = d.wpush();
-    let qsa = c.is_qwen4exp_attn_layer(l).then(|| QsaIndexerW {
+    let qsa = (c.is_qwen4exp_attn_layer(l) || c.is_msa_layer(l)).then(|| QsaIndexerW {
         q_proj: d.wpush(),
         k_proj: d.wpush(),
         q_norm: d.wpush(),

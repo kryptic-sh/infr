@@ -64,6 +64,11 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch=kimi-linear on the {be_name} backend is not yet implemented (CPU only)"
         ));
     }
+    if c.minimax_m3 && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch=minimax-m3 on the {be_name} backend is not yet implemented (CPU only)"
+        ));
+    }
     refuse_unimplemented_arch(c)
 }
 
@@ -200,6 +205,24 @@ mod tests {
                 .to_string();
             assert!(
                 err.contains("mistral-large4") && err.contains("CPU only"),
+                "{be}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn minimax_m3_refuses_every_non_cpu_backend() {
+        let cfg = Config {
+            minimax_m3: true,
+            ..Config::default()
+        };
+        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
+        for be in ["vulkan", "metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("non-CPU backend must refuse minimax-m3")
+                .to_string();
+            assert!(
+                err.contains("minimax-m3") && err.contains("CPU only"),
                 "{be}: {err}"
             );
         }

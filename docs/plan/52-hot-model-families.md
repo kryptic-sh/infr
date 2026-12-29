@@ -3,9 +3,8 @@
 **Status:** in progress (2026-12-29): S1 (`mistral4`) code written, checked on
 synthetic files only; S2 (`mistral3`) checked on the CPU, its GPU checks open;
 S3 (`kimi-k2`) tokenizer and EOG done (synthetic + `llama.cpp` probe; real GGUF
-unchecked); S4 (`minimax-m2`) and S5 (`glm-dsa`) CPU + synthetic parity done
-(real GGUFs and GPU checks open); S6a (`minimax-m3`) not started; S6b
-(`kimi-linear`) CPU + synthetic parity done (real GGUF and GPU checks open).
+unchecked); S4 (`minimax-m2`), S5 (`glm-dsa`), S6a (`minimax-m3`), and S6b
+(`kimi-linear`) CPU + synthetic parity done (real GGUFs and GPU checks open).
 
 ## Goal
 
@@ -253,11 +252,46 @@ optional MTP tensors (ignored while MTP is parked).
 Two larger architectures that each introduce a new attention/recurrent
 primitive:
 
-- **S6a — `minimax-m3` (MiniMax M3):** `ref/llama.cpp/src/models/minimax-m3.cpp`
-  (617 lines). Adds MiniMax Sparse Attention (MSA — block-sparse attention with
-  a dedicated index KV cache and gather/mask paths for decode vs prefill),
-  per-head QK-norm, and the `swigluoai` FFN activation on top of leading-dense +
-  routed/shared-expert MoE.
+- **S6a — `minimax-m3` (MiniMax M3) — CPU and synthetic parity done 2026-12-29,
+  GPU/real-file open:** `ref/llama.cpp/src/models/minimax-m3.cpp` (617 lines).
+  GQA with per-head pre-RoPE QK-norm, partial NEOX RoPE, MiniMax Sparse
+  Attention (MSA: dedicated indexer K cache + block max-pool + local-force
+  bias + per-KV-head top-k block selection on `is_msa_layer(il)` layers vs dense
+  GQA otherwise), and `swigluoai` activation on leading dense + routed and
+  ungated shared-expert MoE (`exp_probs_b.bias`, `expert_gating_func`, optional
+  `expert_weights_norm`/`expert_weights_scale`).
+  - **Landed (CPU + synthetic parity):**
+    - `MINIMAX_M3` registered in `crates/infr-llama/src/arch.rs` (`TRANSFORMER`,
+      `ALL`, `ffn_activation` -> `SwigluOai`) and wired through
+      `config/parse.rs`, `config/moe.rs`, `config/refusals.rs`, and
+      `config/minimax_m3.rs` (`minimax_m3_indexer_keys`,
+      `minimax_m3_indexer_types` defaulting to `il >= n_layer_dense_lead`, and
+      `minimax_m3_checks`).
+    - `Op::MsaIndexer` and `Op::MsaAttention` in `infr-core` (`graph/op.rs`,
+      `graph.rs`, `graph/check.rs`, `graph/graph_tests.rs`) and `infr-cpu`
+      (`exec/key_reduction.rs`, `exec/attention.rs`, `exec/attention_tests.rs`,
+      `exec/bindings_tests.rs`, `tests/op_hashes.rs`), with explicit
+      load/compile refusals in `infr-vulkan` (`adapter.rs`,
+      `adapter/eligibility.rs`), `infr-metal` (`exec.rs`, `policy.rs`), and
+      `seam/runner/refusals.rs`.
+    - Seam wiring in `seam/kv_size.rs` (non-ring indexer K cache for
+      `is_msa_layer(il)`), `seam/wshape.rs`, `seam/runner/msa.rs`,
+      `seam/runner/{mod,build,layer,attention,weight_order.rs}`, and decode
+      replay bypass in `seam/runner/decode/replay.rs`.
+    - Config parse & refusal unit tests in
+      `crates/infr-llama/src/config/config_tests/minimax_m3.rs` and synthetic
+      harness in `crates/infr-llama/tests/synthetic_minimax_m3.rs`: CPU logits
+      match `llama.cpp` `7b923e60af` (`f16` KV cache so dense `build_attn` and
+      MSA `build_attn_msa_fa` share `F16` precision under `--flash-attn on`;
+      `tests/fixtures/synthetic_minimax_m3{,_short}_llama_cpp.txt`, max |diff|
+      `1.19e-6` at 1 token and `3.81e-6` at 13 tokens), analytical `f32` forward
+      (`<= 3.34e-6`, plain and QKV-bias), planted ablations (MSA, QK-norm,
+      shared expert, routed MoE), chunked prefill row identity, and non-CPU
+      backend refusal.
+  - **Still open:** real MiniMax M3 GGUF metadata/logits verification (none in
+    local cache), CPU golden, Vulkan and Metal `Op::MsaIndexer` /
+    `Op::MsaAttention` implementations and `seam_op_parity` cases,
+    `INFR_PROF_OPS=1` dispatch check, and `infr compare` spot-check.
 - **S6b — `kimi-linear` (Kimi-Linear-48B-A3B):** CPU and synthetic parity done
   2026-12-29 (`ref/llama.cpp/src/models/kimi-linear.cpp`, 558 lines). Hybrid
   Kimi Delta Attention (KDA) recurrent layers interleaved with unroped absorbed
@@ -296,11 +330,12 @@ primitive:
     and seam parity, `INFR_PROF_OPS=1` dispatch check, and `infr compare`
     spot-check.
 
-- **Work:**
-  - Read each builder in full before writing code; classify every new `Op`
+- **Remaining GPU/backend parity:**
+  - Implement `Op::MsaIndexer`, `Op::MsaAttention`, and `Op::Kda` across Vulkan
+    and Metal (`Op::io()` completeness and `seam_op_parity` cases for each).
     needed across CPU, Vulkan, and Metal (`Op::io()` completeness and
-    `seam_op_parity` cases for each).
-  - Land `kimi-linear`'s KDA ops so `kimi-k3` / `kimi-k31` can reuse them
-    directly when promoted from candidate status.
-- **Verification:** Per-op CPU/Vulkan/Metal parity tests, synthetic and
-  real-model CPU logit parity vs `llama.cpp`, CPU golden, and GPU seam tests.
+    `seam_op_parity` cases for each), and land `kimi-linear`'s KDA ops so
+    `kimi-k3` / `kimi-k31` can reuse them directly when promoted from candidate
+    status.
+  - **Verification:** Per-op CPU/Vulkan/Metal parity tests, synthetic and
+    real-model CPU logit parity vs `llama.cpp`, CPU golden, and GPU seam tests.

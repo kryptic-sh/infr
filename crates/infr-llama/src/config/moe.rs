@@ -80,6 +80,7 @@ impl ArchCtx<'_> {
             qwen4exp,
             gpt_oss,
             minimax_m2,
+            minimax_m3,
             hunyuan_moe,
             hy_v3,
             hy_v4,
@@ -114,6 +115,7 @@ impl ArchCtx<'_> {
             || ernie4_5_moe
             || gpt_oss
             || minimax_m2
+            || minimax_m3
             || hunyuan_moe
             || hy_v3
             || hy_v4_has_moe
@@ -202,7 +204,7 @@ impl ArchCtx<'_> {
                     n_layer_all,
                     n_ff / n_used,
                 )?
-            } else if glm_dsa || mistral_large4 || kimi_linear {
+            } else if glm_dsa || mistral_large4 || kimi_linear || minimax_m3 {
                 glm_dsa_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if qwen4exp || deepseek4 {
                 qwen4exp_expert_ff(
@@ -308,6 +310,20 @@ impl ArchCtx<'_> {
                     other => bail!("{key} = {other} is not supported (llama.cpp aborts on it)"),
                 };
                 (gating, true, false, 1.0)
+            } else if minimax_m3 {
+                // `minimax-m3.cpp` requires `expert_gating_func` (`build_moe_ffn` aborts on 0),
+                // reads optional `expert_weights_norm` (default false) and optional
+                // `expert_weights_scale` (0 = unscaled = 1.0), and weights after FFN.
+                let key = mk("expert_gating_func");
+                let gf = meta_u8(g, &key)?.with_context(|| format!("{key} missing"))?;
+                let gating = match gf {
+                    1 => infr_core::graph::MoeGating::Softmax,
+                    2 => infr_core::graph::MoeGating::Sigmoid,
+                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
+                    other => bail!("{key} = {other} is not supported (llama.cpp aborts on it)"),
+                };
+                let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
+                (gating, norm, false, routed_weights_scale()?)
             } else if hy_v3 {
                 // `hy-v3.cpp` defaults `expert_gating_func` to SIGMOID (2) when NONE (0) or
                 // absent, reads optional `expert_weights_norm` (default false) and optional

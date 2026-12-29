@@ -54,6 +54,7 @@ mod handles;
 mod layer;
 mod mamba2;
 mod mla;
+mod msa;
 mod prefill;
 mod prologue;
 mod qsa;
@@ -913,6 +914,7 @@ struct MixerCtx<'a> {
     hfold: &'a dyn Fn(Site) -> bool,
     lfm_scratch: Option<(TensorId, TensorId, TensorId)>,
     qsa_tier: Option<&'a qsa::QsaTier>,
+    msa_tier: Option<&'a msa::MsaTier>,
     head_gate: Option<TensorId>,
     pub(super) attn_strided_ok: bool,
     pub(super) attn_bias_ok: bool,

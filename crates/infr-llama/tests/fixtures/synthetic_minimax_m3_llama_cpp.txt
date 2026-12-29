@@ -1,0 +1,74 @@
+# llama.cpp logits for the synthetic minimax-m3 of synthetic_minimax_m3.rs
+# at the last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none --flash-attn on`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_minimax_m3 -- --ignored \
+#   minimax_m3_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f16 --cache-type-v f16 --flash-attn on --device none
+# infr CPU at generation: max |logit diff| 3.8146973e-6
+# tokens: 3 11 5 40 27 8 61 14 33 20 45 7 19
+-2.3394492e0
+2.464003e0
+2.1638308e0
+4.522599e-1
+4.6796504e-1
+-1.21201515e-1
+-1.7721553e0
+7.3756164e-1
+8.5363686e-1
+-2.294179e0
+1.0769997e0
+9.177296e-1
+5.072913e-1
+-1.2387958e-1
+-1.796052e0
+-7.7242947e-1
+5.526616e-1
+3.475411e-1
+-1.2618964e0
+-6.067097e-1
+-2.3562324e0
+-2.8365055e-1
+1.3699033e0
+2.7566724e0
+1.3646159e0
+-1.4514251e0
+2.9616606e-1
+5.768036e-1
+-1.6542125e0
+-4.7872108e-1
+6.986313e-1
+-1.9607791e-1
+-1.0447584e0
+1.505443e0
+-2.2253876e0
+-2.6293137e0
+1.7447925e0
+-1.331448e-1
+2.3009175e-1
+-6.3436353e-1
+-8.2642126e-1
+-1.373782e0
+6.5583897e-1
+-1.1910154e0
+8.1294143e-1
+1.3420324e0
+9.6922773e-1
+1.0754275e-1
+-1.8842229e0
+-1.9432092e0
+-7.6223075e-2
+8.9113986e-1
+1.3141546e0
+7.815039e-2
+-3.2407248e-1
+-1.4292853e0
+1.2574118e0
+3.5256124e-1
+7.4099815e-1
+-8.903286e-1
+-2.653147e0
+1.2623847e0
+-5.3858113e-1
+3.186348e-2

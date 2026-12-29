@@ -593,6 +593,8 @@ impl CpuBackend {
             Op::Linear { .. } => self.op_linear::<CAPPED>(cx, op)?,
             Op::WriteKv { .. } => self.op_write_kv(cx, op)?,
             Op::Attention { .. } => self.op_attention(cx, op)?,
+            Op::MsaIndexer { .. } => self.op_msa_indexer::<CAPPED>(cx, op)?,
+            Op::MsaAttention { .. } => self.op_msa_attention(cx, op)?,
             Op::AttnTemp { .. } => self.op_attn_temp(cx, op)?,
             Op::Ssmax { .. } => self.op_ssmax(cx, op)?,
             Op::HeadGate { .. } => self.op_head_gate(cx, op)?,

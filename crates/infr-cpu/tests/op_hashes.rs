@@ -1496,6 +1496,44 @@ fn elementwise_cases() -> Vec<Case> {
         pos: 2,
     }));
 
+    let mut c = Case::new("MsaIndexer MsaAttention");
+    let iq = c.input_f32(vec![3, 2 * 8], 107);
+    let ik = c.input_f32(vec![6, 8], 108);
+    let bidx = c.output(vec![3, 2 * 2], DType::I32);
+    let mq = c.input_f32(vec![3, 4 * 8], 109);
+    let mk = c.input_f32(vec![6, 2 * 8], 110);
+    let mv = c.input_f32(vec![6, 2 * 8], 111);
+    let mdst = c.output(vec![3, 4 * 8], DType::F32);
+    let c = c.push(Op::MsaIndexer {
+        q: iq,
+        k_cache: ik,
+        dst: bidx,
+        rows: 3,
+        kv_len: 6,
+        n_head: 2,
+        head_dim: 8,
+        block_size: 2,
+        top_k: 2,
+        local_blocks: 1,
+        pos: 3,
+    });
+    v.push(c.push(Op::MsaAttention {
+        q: mq,
+        k_cache: mk,
+        v_cache: mv,
+        block_idx: bidx,
+        dst: mdst,
+        rows: 3,
+        kv_len: 6,
+        n_head: 4,
+        n_kv: 2,
+        head_dim: 8,
+        scale: 1.0 / (8.0f32).sqrt(),
+        block_size: 2,
+        top_k: 2,
+        pos: 3,
+    }));
+
     let vocab = 1000usize;
     let mut c = Case::new("Argmax ArgmaxProb Sample");
     let x = c.input_f32(vec![3, vocab], 81);
@@ -2041,6 +2079,8 @@ fn op_name(op: &Op) -> &'static str {
         Op::QkNormRope { .. } => "QkNormRope",
         Op::WriteKv { .. } => "WriteKv",
         Op::Attention { .. } => "Attention",
+        Op::MsaIndexer { .. } => "MsaIndexer",
+        Op::MsaAttention { .. } => "MsaAttention",
         Op::Mla { .. } => "Mla",
         Op::TopkMask { .. } => "TopkMask",
         Op::HyperConnectMix { .. } => "HyperConnectMix",
@@ -2091,7 +2131,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 57;
+const OP_VARIANTS: usize = 59;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -2281,6 +2321,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("HeadGate MoeSharedExpertAdd", 0xe7739c400283a04b),
     ("AttnTemp", 0x0f5b92be7fb74f97),
     ("Ssmax", 0xb78c16b2dfc0d44c),
+    ("MsaIndexer MsaAttention", 0xeabc9ed35abcd496),
     ("Argmax ArgmaxProb Sample", 0xd1d986129922ec54),
     ("Penalties", 0x47e3f7e6e5f95284),
     ("EbSample", 0x52be3df08df96efd),

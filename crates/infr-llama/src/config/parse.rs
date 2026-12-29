@@ -20,6 +20,7 @@ use super::mimo2::{
     check_mimo2_moe_keys, mimo2_checks, mimo2_dense_layers, mimo2_kv_heads, mimo2_swa_pattern,
 };
 use super::minimax_m2::{check_minimax_m2_expert_groups, minimax_m2_checks};
+use super::minimax_m3::{minimax_m3_checks, minimax_m3_indexer_keys, minimax_m3_indexer_types};
 use super::mistral_large4::{
     mistral_large4_checks, mistral_large4_kv_source_map, mistral_large4_rope_pattern,
 };
@@ -105,6 +106,7 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::DIFFUSION_GEMMA
         | crate::arch::LFM3
         | crate::arch::MINIMAX_M2
+        | crate::arch::MINIMAX_M3
         | crate::arch::HUNYUAN_DENSE
         | crate::arch::HUNYUAN_MOE
         | crate::arch::HY_V3
@@ -166,6 +168,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) lfm3: bool,
     pub(super) gpt_oss: bool,
     pub(super) minimax_m2: bool,
+    pub(super) minimax_m3: bool,
     pub(super) seed_oss: bool,
     pub(super) hunyuan_dense: bool,
     pub(super) hunyuan_moe: bool,
@@ -254,6 +257,9 @@ impl<'a> ArchCtx<'a> {
         let mistral3 = arch == crate::arch::MISTRAL3;
         // MiniMax M2: GQA with full-projection QK-norm, partial NEOX RoPE, and routed-only MoE.
         let minimax_m2 = arch == crate::arch::MINIMAX_M2;
+        // MiniMax M3: GQA with per-head pre-RoPE QK-norm, partial NEOX RoPE, MiniMax Sparse
+        // Attention (MSA), and swigluoai leading-dense + routed/shared-expert MoE.
+        let minimax_m3 = arch == crate::arch::MINIMAX_M3;
         // ByteDance Seed-OSS: dense GQA with NEOX RoPE and `post_attention_norm` pre-FFN norm.
         let seed_oss = arch == crate::arch::SEED_OSS;
         // Hunyuan Dense & Hunyuan MoE: GQA with post-RoPE per-head QK-norm, full-head NEOX RoPE.
@@ -294,6 +300,7 @@ impl<'a> ArchCtx<'a> {
             lfm3,
             gpt_oss,
             minimax_m2,
+            minimax_m3,
             seed_oss,
             hunyuan_dense,
             hunyuan_moe,
@@ -450,6 +457,7 @@ impl<'a> ArchCtx<'a> {
             mistral_large4,
             kimi_linear,
             minimax_m2,
+            minimax_m3,
             hy_v3,
             hy_v4,
             step35,
@@ -508,8 +516,8 @@ impl<'a> ArchCtx<'a> {
                 // `nemotron_h_layout` inspect layer roles).
                 vec![0; blocks.trunk]
             }
-            None if glm_dsa || mistral_large4 || kimi_linear => {
-                // `glm-dsa.cpp`, `mistral-large4.cpp`, and `kimi-linear.cpp` read
+            None if glm_dsa || mistral_large4 || kimi_linear || minimax_m3 => {
+                // `glm-dsa.cpp`, `mistral-large4.cpp`, `kimi-linear.cpp`, and `minimax-m3.cpp` read
                 // `feed_forward_length` optionally; when every trunk layer is MoE it is unused,
                 // and the arch check refuses 0 on any leading dense layer.
                 let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
@@ -564,6 +572,7 @@ impl<'a> ArchCtx<'a> {
             lfm3,
             gpt_oss,
             minimax_m2,
+            minimax_m3,
             seed_oss,
             hunyuan_dense,
             hunyuan_moe,
@@ -597,6 +606,7 @@ impl<'a> ArchCtx<'a> {
             || gpt_oss
             || mistral3
             || minimax_m2
+            || minimax_m3
             || seed_oss
             || hunyuan_dense
             || hunyuan_moe
@@ -848,6 +858,7 @@ impl<'a> ArchCtx<'a> {
             deepseek,
             deepseek2,
             deepseek4,
+            minimax_m3,
             hy_v3,
             hy_v4,
             kimi_linear,
@@ -889,7 +900,7 @@ impl<'a> ArchCtx<'a> {
                 )?
             } else if llama4 {
                 moe.map_or(0, |m| m.n_ff_exp)
-            } else if deepseek || deepseek2 || deepseek4 || hy_v4 {
+            } else if deepseek || deepseek2 || deepseek4 || hy_v4 || minimax_m3 {
                 self.shared_experts_width(moe.map_or(0, |m| m.n_ff_exp))?
             } else {
                 0
@@ -1009,6 +1020,7 @@ impl Config {
             lfm3,
             gpt_oss,
             minimax_m2,
+            minimax_m3,
             seed_oss,
             hunyuan_dense,
             hunyuan_moe,
@@ -1052,7 +1064,18 @@ impl Config {
         let (head_k_mla, v_head_dim) =
             cx.mla_head_dims(key_length_mla, value_length_mla, qk_rope_dim)?;
         let (n_expert_groups, n_expert_groups_used) = cx.expert_groups()?;
-        let (indexer_n_head, indexer_head_size, indexer_top_k) = cx.indexer_keys()?;
+        let (
+            indexer_n_head,
+            indexer_head_size,
+            indexer_top_k,
+            indexer_block_size,
+            indexer_local_blocks,
+        ) = if minimax_m3 {
+            minimax_m3_indexer_keys(g, &arch)?
+        } else {
+            let (nh, hs, tk) = cx.indexer_keys()?;
+            (nh, hs, tk, 0, 0)
+        };
         // The indexer's `k_norm` is a real (mean-centred) LayerNorm: `deepseek32.cpp` hardcodes
         // `f_norm_eps = 1e-6`, `deepseek41` reads optional `attention.layer_norm_epsilon`,
         // `mistral-large4.cpp` requires `attention.layer_norm_epsilon`, `glm-dsa.cpp` leaves
@@ -1072,12 +1095,22 @@ impl Config {
             trunk: n_layer,
             nextn: n_layer_nextn,
         } = blocks;
+        let n_layer_dense_lead =
+            if deepseek || deepseek2 || ernie4_5_moe || hy_v4 || kimi_linear || minimax_m3 {
+                meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize
+            } else if hy_v3 {
+                hy_v3_dense_lead(g, &arch, n_layer)?
+            } else {
+                0
+            };
         let indexer_types = if glm_dsa {
             glm_dsa_indexer_types(g, &arch, n_layer, n_ctx_train)?
         } else if hy_v4 && indexer_top_k > 0 {
             parse_indexer_types(g, &mk("attention.indexer.types"), n_layer, |_| false)?
         } else if mistral_large4 {
             parse_indexer_types(g, &mk("attention.indexer.types"), n_layer, |_| true)?
+        } else if minimax_m3 {
+            minimax_m3_indexer_types(g, &arch, n_layer, n_layer_dense_lead)?
         } else {
             Vec::new()
         };
@@ -1374,13 +1407,7 @@ impl Config {
         // DeepSeek: first N layers are dense FFN, the rest are MoE.
         // ernie4_5-moe reads the same key, optional (`ernie4-5.cpp::load_arch_hparams`).
         // hy_v3 reads optional `leading_dense_block_count` or infers it from absent routers.
-        let n_layer_dense_lead = if deepseek || deepseek2 || ernie4_5_moe || hy_v4 || kimi_linear {
-            meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize
-        } else if hy_v3 {
-            hy_v3_dense_lead(g, &arch, n_layer)?
-        } else {
-            0
-        };
+        // Computed above alongside `indexer_types` (which reads it on `minimax-m3`).
         let shexp_ff = cx.shared_expert_ff(moe, n_ff, n_layer, n_layer_dense_lead)?;
         // llama4 shared expert is summed in PLAIN (no per-token gate); qwen35moe, qwen3next and
         // qwen4exp gate by sigmoid. DeepSeek's shared expert is also plain-summed (no gate).
@@ -1500,6 +1527,7 @@ impl Config {
             lfm3,
             gpt_oss,
             minimax_m2,
+            minimax_m3,
             seed_oss,
             hunyuan_dense,
             hunyuan_moe,
@@ -1554,6 +1582,8 @@ impl Config {
             glm_dsa,
             mistral_large4,
             indexer_types,
+            indexer_block_size,
+            indexer_local_blocks,
             rope_pattern,
             kv_source_map,
             kimi_linear,
@@ -1614,6 +1644,9 @@ impl Config {
         }
         if minimax_m2 {
             minimax_m2_checks(g, &cfg)?;
+        }
+        if minimax_m3 {
+            minimax_m3_checks(g, &cfg)?;
         }
         if hunyuan_dense || hunyuan_moe {
             hunyuan_checks(g, &cfg)?;

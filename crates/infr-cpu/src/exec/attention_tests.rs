@@ -459,3 +459,73 @@ fn attention_rejects_aliased_comp_cache_and_sinks_without_deadlocking() {
         }
     });
 }
+
+#[test]
+fn msa_attention_attends_only_selected_causal_blocks_per_kv_head() {
+    let be = CpuBackend::new();
+    let mut g = Graph::new();
+    // 1 query row at pos=5, kv_len=6, n_head=2, n_kv=2, hd=2, block_size=2 (n_blk=3), top_k=1.
+    let q = g.input(TensorDesc::new(vec![1, 4], DType::F32));
+    let k = g.input(TensorDesc::new(vec![6, 4], DType::F32));
+    let v = g.input(TensorDesc::new(vec![6, 4], DType::F32));
+    let bidx = g.input(TensorDesc::new(vec![1, 2], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![1, 4], DType::F32));
+    g.push(Op::MsaAttention {
+        q,
+        k_cache: k,
+        v_cache: v,
+        block_idx: bidx,
+        dst,
+        rows: 1,
+        kv_len: 6,
+        n_head: 2,
+        n_kv: 2,
+        head_dim: 2,
+        scale: 1.0,
+        block_size: 2,
+        top_k: 1,
+        pos: 5,
+    });
+    let plan = be.compile(&g).expect("compile");
+    let qb = be.alloc(4 * 4, BufferUsage::Activations).unwrap();
+    let kb = be.alloc(6 * 4 * 4, BufferUsage::Activations).unwrap();
+    let vb = be.alloc(6 * 4 * 4, BufferUsage::Activations).unwrap();
+    let bb = be.alloc(2 * 4, BufferUsage::Activations).unwrap();
+    let ob = be.alloc(4 * 4, BufferUsage::Readback).unwrap();
+    // Head 0 attends block 0 (keys 0, 1); Head 1 attends block 2 (keys 4, 5).
+    be.upload(qb.as_ref(), bytemuck::cast_slice(&[1.0f32, 0.0, 1.0, 0.0]))
+        .unwrap();
+    let k_vals: Vec<f32> = (0..6)
+        .flat_map(|j| [j as f32, 0.0, j as f32, 0.0])
+        .collect();
+    let v_vals: Vec<f32> = (0..6)
+        .flat_map(|j| [(j * 10) as f32, 1.0, (j * 100) as f32, 2.0])
+        .collect();
+    be.upload(kb.as_ref(), bytemuck::cast_slice(&k_vals))
+        .unwrap();
+    be.upload(vb.as_ref(), bytemuck::cast_slice(&v_vals))
+        .unwrap();
+    be.upload(bb.as_ref(), bytemuck::cast_slice(&[0u32, 2u32]))
+        .unwrap();
+    let mut b = Bindings::new();
+    b.bind(q, qb.as_ref())
+        .bind(k, kb.as_ref())
+        .bind(v, vb.as_ref())
+        .bind(bidx, bb.as_ref())
+        .bind(dst, ob.as_ref());
+    be.execute(plan.as_ref(), &b).expect("execute");
+    let mut raw = vec![0u8; 4 * 4];
+    be.download(ob.as_ref(), &mut raw).unwrap();
+    let got: &[f32] = bytemuck::cast_slice(&raw);
+    let e = |x: f32| x.exp();
+    let w0 = e(1.0) / (e(0.0) + e(1.0));
+    let w1 = e(5.0) / (e(4.0) + e(5.0));
+    assert!((got[0] - w0 * 10.0).abs() < 1e-6, "got[0]={}", got[0]);
+    assert!((got[1] - 1.0).abs() < 1e-6, "got[1]={}", got[1]);
+    assert!(
+        (got[2] - ((1.0 - w1) * 400.0 + w1 * 500.0)).abs() < 1e-4,
+        "got[2]={}",
+        got[2]
+    );
+    assert!((got[3] - 2.0).abs() < 1e-6, "got[3]={}", got[3]);
+}

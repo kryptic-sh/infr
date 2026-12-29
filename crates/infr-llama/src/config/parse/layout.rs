@@ -168,6 +168,7 @@ impl ArchCtx<'_> {
             qwen35_moe,
             qwen3next,
             qwen4exp,
+            qwen3vl_moe,
             deepseek4,
             glm_dsa,
             glm5_next,
@@ -243,7 +244,8 @@ impl ArchCtx<'_> {
                 || self.afmoe
                 || self.mellum
                 || self.mimo2
-                || self.nemotron_h =>
+                || self.nemotron_h
+                || qwen3vl_moe =>
             {
                 // `minimax-m2.cpp` never reads `feed_forward_length`, and an all-MoE `lfm2moe` /
                 // `cohere2moe` / `bailingmoe2` / `dots1` / `mimo2` or FFN-less `nemotron_h` file

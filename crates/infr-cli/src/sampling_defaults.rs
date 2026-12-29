@@ -12,7 +12,9 @@ fn arch_sampling(arch: &str) -> (f32, usize, f32) {
     use infr_llama::arch::*;
     match arch {
         // Qwen3.x thinking rec (Qwen team): temp 0.6 / top_k 20 / top_p 0.95.
-        QWEN3 | QWEN3_MOE | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP => (0.6, 20, 0.95),
+        QWEN3 | QWEN3_MOE | QWEN3VL | QWEN3VLMOE | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP => {
+            (0.6, 20, 0.95)
+        }
         // Qwen2/2.5 rec: a touch hotter, tighter nucleus.
         QWEN2 => (0.7, 20, 0.8),
         // Gemma (Google): higher temp, wide top_k.

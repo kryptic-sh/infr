@@ -75,6 +75,8 @@ fn every_architecture_states_its_ffn_activation() {
         (QWEN2, Silu),
         (QWEN3, Silu),
         (QWEN3_MOE, Silu),
+        (QWEN3VL, Silu),
+        (QWEN3VLMOE, Silu),
         (GEMMA3, Gelu),
         (GEMMA3N, Gelu),
         (GEMMA4, Gelu),

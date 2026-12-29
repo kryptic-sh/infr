@@ -73,7 +73,12 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
         // `llama_model_hunyuan_vl::graph` (used by `hunyuan-dense`), and
         // `llama_model_lfm2::graph`: build_qkv, build_attn(wo_s), build_ffn(up/gate/down_s),
         // shortconv in/out_proj, output_s.
-        arch::QWEN3 | arch::SEED_OSS | arch::HUNYUAN_DENSE | arch::DREAM | arch::LLADA => {
+        arch::QWEN3
+        | arch::QWEN3VL
+        | arch::SEED_OSS
+        | arch::HUNYUAN_DENSE
+        | arch::DREAM
+        | arch::LLADA => {
             add(&QKV_SCALES);
             add(&["attn_output", "output"]);
             add(&FFN_SCALES);
@@ -258,8 +263,9 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
                 "output",
             ]);
         }
-        // `llama_model_qwen3moe::graph`: build_qkv, build_attn(wo_s), build_moe_ffn(*_exps_s), output_s.
-        arch::QWEN3_MOE => {
+        // `llama_model_qwen3moe::graph` / `llama_model_qwen3vlmoe::graph`:
+        // build_qkv, build_attn(wo_s), build_moe_ffn(*_exps_s), output_s.
+        arch::QWEN3_MOE | arch::QWEN3VLMOE => {
             add(&QKV_SCALES);
             add(&["attn_output", "output"]);
             add(&EXPS_SCALES);
@@ -559,7 +565,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 45] = [
+const QKV_BIAS_ARCHS: [&str; 47] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -567,6 +573,8 @@ const QKV_BIAS_ARCHS: [&str; 45] = [
     crate::arch::QWEN2VL,
     crate::arch::QWEN3,
     crate::arch::QWEN3_MOE,
+    crate::arch::QWEN3VL,
+    crate::arch::QWEN3VLMOE,
     crate::arch::GEMMA3,
     crate::arch::DEEPSEEK,
     crate::arch::DEEPSEEK2_OCR,

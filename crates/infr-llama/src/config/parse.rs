@@ -88,6 +88,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::DEEPSEEK2_OCR => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
+        | crate::arch::QWEN3VL
+        | crate::arch::QWEN3VLMOE
         | crate::arch::GEMMA3
         | crate::arch::GEMMA3N
         | crate::arch::GEMMA4
@@ -169,6 +171,8 @@ pub(super) struct ArchCtx<'a> {
     pub(super) qwen35: bool,
     pub(super) qwen3next: bool,
     pub(super) qwen4exp: bool,
+    pub(super) qwen3vl_moe: bool,
+    pub(super) qwen3vl: bool,
     pub(super) lfm2: bool,
     pub(super) lfm2_moe: bool,
     pub(super) lfm3: bool,
@@ -289,6 +293,8 @@ impl<'a> ArchCtx<'a> {
         let qwen35 = arch == crate::arch::QWEN35 || qwen35_moe;
         let qwen3next = arch == crate::arch::QWEN3NEXT;
         let qwen4exp = arch == crate::arch::QWEN4EXP;
+        let qwen3vl_moe = arch == crate::arch::QWEN3VLMOE;
+        let qwen3vl = arch == crate::arch::QWEN3VL || qwen3vl_moe;
         // LFM2 / LFM2-MoE: gated short-convolution layers interleaved with QK-normed NEOX-RoPE
         // attention layers (no `attn_gate`, no sandwich norms, final norm `token_embd_norm.weight`).
         let lfm2_moe = arch == crate::arch::LFM2MOE;
@@ -375,6 +381,8 @@ impl<'a> ArchCtx<'a> {
             qwen35,
             qwen3next,
             qwen4exp,
+            qwen3vl_moe,
+            qwen3vl,
             lfm2,
             lfm2_moe,
             lfm3,

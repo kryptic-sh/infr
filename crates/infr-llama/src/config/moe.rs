@@ -92,6 +92,7 @@ impl ArchCtx<'_> {
             qwen35_moe,
             qwen3next,
             qwen4exp,
+            qwen3vl_moe,
             gpt_oss,
             minimax_m2,
             minimax_m3,
@@ -137,6 +138,7 @@ impl ArchCtx<'_> {
         // `LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX`/`norm_w=true`, identical to qwen3moe); only its
         // Qwen2-MoE-style SHARED expert (`shexp_ff` below) is genuinely new.
         let moe = if arch == crate::arch::QWEN3_MOE
+            || qwen3vl_moe
             || diffusion_gemma
             || qwen35_moe
             || qwen3next
@@ -264,7 +266,7 @@ impl ArchCtx<'_> {
                     0 => bail!("{} must be positive", mk("expert_feed_forward_length")),
                     w => w,
                 }
-            } else if qwen3next {
+            } else if qwen3next || qwen3vl_moe {
                 qwen3next_expert_ff(
                     g,
                     &mk("expert_feed_forward_length"),

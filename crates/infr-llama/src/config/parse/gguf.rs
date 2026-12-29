@@ -70,6 +70,7 @@ use super::super::nemotron_h::{nemotron_h_checks, nemotron_h_layout};
 use super::super::nomic_bert::nomic_bert_checks;
 use super::super::plamo2::plamo2_checks;
 use super::super::qwen3next::qwen3next_checks;
+use super::super::qwen3vl::qwen3vl_checks;
 use super::super::qwen4exp::qwen4exp_checks;
 use super::super::qwen35::{check_recurrent_layers, qwen35_rope_sections};
 use super::super::refusals::{
@@ -160,6 +161,7 @@ impl Config {
             qwen35,
             qwen3next,
             qwen4exp,
+            qwen3vl,
             lfm2,
             lfm2_moe,
             lfm3,
@@ -710,7 +712,7 @@ impl Config {
                 deepseek4,
                 gemma4: gemma4 || gemma4_assistant,
                 step35,
-                qwen35: qwen35 || qwen4exp,
+                qwen35: qwen35 || qwen4exp || qwen3vl,
                 yarn: yarn_file.is_some(),
                 linear: rope_linear_factor != 1.0,
                 head_dim,
@@ -799,7 +801,7 @@ impl Config {
         } else {
             Vec::new()
         };
-        let rope_sections: [u32; 4] = if qwen35 || qwen4exp {
+        let rope_sections: [u32; 4] = if qwen35 || qwen4exp || qwen3vl {
             qwen35_rope_sections(g, &arch)?
         } else if qwen2vl || paddleocr {
             parse_mrope_sections(g, &arch, qwen2vl)?
@@ -809,6 +811,11 @@ impl Config {
             dflash_rope_sections(g, &arch, rope_dim)?
         } else {
             [0u32; 4]
+        };
+        let n_deepstack_layers = if qwen3vl {
+            cx.opt_number("n_deepstack_layers")?
+        } else {
+            0
         };
         let attn_out_gate = qwen35 || qwen3next || qwen4exp;
         let hadamard = crate::hadamard::PrismHadamard::from_gguf(
@@ -1178,6 +1185,8 @@ impl Config {
             ssm_n_group,
             ssm_dt_rank,
             rope_sections,
+            qwen3vl,
+            n_deepstack_layers,
             attn_out_gate,
             lfm2,
             lfm3,
@@ -1386,6 +1395,9 @@ impl Config {
         }
         if qwen4exp {
             qwen4exp_checks(g, &cfg)?;
+        }
+        if qwen3vl {
+            qwen3vl_checks(g, &cfg)?;
         }
         if qwen3next {
             qwen3next_checks(g, &cfg)?;

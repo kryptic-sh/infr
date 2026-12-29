@@ -80,6 +80,19 @@ pub const DEEPSEEK2_OCR: &str = "deepseek2-ocr";
 pub const QWEN3: &str = "qwen3";
 /// Qwen3 MoE (30B-A3B etc.): qwen3 + router/expert FFN banks.
 pub const QWEN3_MOE: &str = "qwen3moe";
+/// Qwen3-VL dense (`qwen3vl`): Qwen3 text decoder (per-head pre-RoPE QK-norm, full-head NEOX
+/// RoPE, SwiGLU FFN, optional `output.weight` tied to `token_embd.weight` when absent) plus
+/// required IMROPE `rope.dimension_sections` (collapses to plain NEOX RoPE on text-only prompts
+/// when every rotary pair lands in the first three streams) and optional `n_deepstack_layers`
+/// (no-op on text-only prompts until vision splicing lands). Runs on CPU only.
+/// `llama.cpp: src/models/qwen3vl.cpp`.
+pub const QWEN3VL: &str = "qwen3vl";
+/// Qwen3-VL MoE (`qwen3vlmoe`, e.g. 30B-A3B / 235B-A22B): Qwen3-MoE text decoder (per-head
+/// pre-RoPE QK-norm, full-head NEOX RoPE, softmax-gated top-k renormalized routed MoE, optional
+/// `output.weight` tied to `token_embd.weight` when absent) plus required IMROPE
+/// `rope.dimension_sections` and optional `n_deepstack_layers` (no-op on text-only prompts).
+/// Runs on CPU only. `llama.cpp: src/models/qwen3vlmoe.cpp`.
+pub const QWEN3VLMOE: &str = "qwen3vlmoe";
 /// Gemma 3: SWA + dual-rope, hd=256, GeGLU, sandwich norms, SPM tokenizer.
 pub const GEMMA3: &str = "gemma3";
 /// Gemma 3n (`gemma3n`): Gemma 3 backbone with AltUp (`n_altup = 4` parallel residual streams),
@@ -560,14 +573,15 @@ pub fn is_bitnet(arch: &str) -> bool {
 /// infr does not run, so that a new architecture has no activation until one is written here.
 pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
     Some(match arch {
-        LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
-        | DEEPSEEK32 | DEEPSEEK4 | DEEPSEEK41 | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP
-        | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM2 | LFM2MOE | LFM3 | MISTRAL3 | MINIMAX_M2
-        | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
-        | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
-        | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | DOTS3NOTE
-        | MINICPM5_MOE | AFMOE | MELLUM | APERTUS | NOMIC_BERT | LLAMA_EMBED | DREAM | LLADA
-        | LLADA_MOE | EAGLE3 | DFLASH | QWEN2VL | PADDLEOCR | DEEPSEEK2_OCR => Activation::Silu,
+        LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | QWEN3VL | QWEN3VLMOE | BITNET | DEEPSEEK
+        | DEEPSEEK2 | MISTRAL4 | DEEPSEEK32 | DEEPSEEK4 | DEEPSEEK41 | QWEN35 | QWEN35_MOE
+        | QWEN3NEXT | QWEN4EXP | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM2 | LFM2MOE | LFM3
+        | MISTRAL3 | MINIMAX_M2 | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4
+        | HY_V4_FLASH | MIMO2 | STEP35 | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR
+        | FALCON_H1 | GRANITE_HYBRID | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2
+        | BAILINGMOE3 | DOTS1 | DOTS3NOTE | MINICPM5_MOE | AFMOE | MELLUM | APERTUS
+        | NOMIC_BERT | LLAMA_EMBED | DREAM | LLADA | LLADA_MOE | EAGLE3 | DFLASH | QWEN2VL
+        | PADDLEOCR | DEEPSEEK2_OCR => Activation::Silu,
         GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA | NOMIC_BERT_MOE | GEMMA_EMBEDDING
         | GEMMA_EMBEDDING2 | JINA_BERT_V2 | JINA_BERT_V3 | GEMMA4_ASSISTANT => Activation::Gelu,
         MODERN_BERT => Activation::GeluErf,
@@ -592,6 +606,8 @@ pub const TRANSFORMER: &[&str] = &[
     QWEN2,
     QWEN3,
     QWEN3_MOE,
+    QWEN3VL,
+    QWEN3VLMOE,
     GEMMA3,
     GEMMA3N,
     GEMMA4,
@@ -747,6 +763,8 @@ pub const ALL: &[&str] = &[
     QWEN2,
     QWEN3,
     QWEN3_MOE,
+    QWEN3VL,
+    QWEN3VLMOE,
     GEMMA3,
     GEMMA3N,
     GEMMA4,

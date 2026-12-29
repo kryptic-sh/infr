@@ -128,6 +128,9 @@ mod qwen35;
 #[path = "config_tests/qwen3next.rs"]
 mod qwen3next;
 
+#[path = "config_tests/qwen3vl.rs"]
+mod qwen3vl;
+
 #[path = "config_tests/qwen4exp.rs"]
 mod qwen4exp;
 
@@ -182,7 +185,11 @@ fn arch_fixture(arch: &str, keys: &[(&str, u32)]) -> SyntheticModel {
         keys.iter()
             .map(|(key, value)| (format!("{arch}.{key}"), Meta::U32(*value))),
     );
-    if arch == crate::arch::QWEN35 || arch == crate::arch::QWEN35_MOE {
+    if arch == crate::arch::QWEN35
+        || arch == crate::arch::QWEN35_MOE
+        || arch == crate::arch::QWEN3VL
+        || arch == crate::arch::QWEN3VLMOE
+    {
         // The sections llama.cpp requires, rotating every pair of the rope dimension.
         let key = |k: &str| keys.iter().find(|(name, _)| *name == k).map(|&(_, v)| v);
         let rope_dim = key("rope.dimension_count").unwrap_or_else(|| {

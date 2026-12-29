@@ -46,6 +46,7 @@ mod parse;
 mod plamo2;
 mod qwen35;
 mod qwen3next;
+mod qwen3vl;
 mod qwen4exp;
 mod refusals;
 mod rope;
@@ -290,12 +291,20 @@ pub struct Config {
     /// which weights read a transformed input, and the transform. See `crate::hadamard`.
     pub(crate) hadamard: Option<crate::hadamard::PrismHadamard>,
     /// Sectioned RoPE (`rope.dimension_sections`, e.g. `[11,11,10,0]` or `[16,24,24,0]`). Parsed
-    /// for `qwen35`/`qwen35moe`/`qwen4exp`/`hy_v4_flash`/`bailingmoe3`/`dflash`/`qwen2vl`/
-    /// `paddleocr`. On text-only prompts, the first three M-RoPE / IMROPE streams take the same
-    /// 1-D position, so a rotation whose rotary pairs all land in those three collapses to
-    /// standard NEOX RoPE; sections leaving a pair to the fourth stream (never rotated for text)
-    /// are refused at load. `[0;4]` for models without sectioned RoPE.
+    /// for `qwen35`/`qwen35moe`/`qwen4exp`/`qwen3vl`/`qwen3vlmoe`/`hy_v4_flash`/`bailingmoe3`/
+    /// `dflash`/`qwen2vl`/`paddleocr`. On text-only prompts, the first three M-RoPE / IMROPE
+    /// streams take the same 1-D position, so a rotation whose rotary pairs all land in those
+    /// three collapses to standard NEOX RoPE; sections leaving a pair to the fourth stream (never
+    /// rotated for text) are refused at load. `[0;4]` for models without sectioned RoPE.
     pub rope_sections: [u32; 4],
+    /// Qwen3-VL dense and MoE (`arch::QWEN3VL` and `arch::QWEN3VLMOE`): Qwen3 / Qwen3-MoE
+    /// decoder backbone with required IMROPE `rope.dimension_sections` and optional
+    /// `n_deepstack_layers` (no-op on text-only prompts). `false` for every other arch.
+    pub qwen3vl: bool,
+    /// `qwen3vl` / `qwen3vlmoe` (`{arch}.n_deepstack_layers`): number of leading decoder layers
+    /// that receive deepstack vision feature injections when multimodal vision features are
+    /// present; `0` when omitted or on non-deepstack models. No-op on text-only prompts.
+    pub n_deepstack_layers: usize,
     /// qwen35 attention layers pack `q` and an output SIGMOID gate INTERLEAVED per head in
     /// `attn_q` (`[h0 q(hd) | h0 gate(hd) | h1 q | h1 gate | …]`, NOT two contiguous blocks) —
     /// the one real trap in `docs/models/qwen35.md`. `true` only for qwen35.

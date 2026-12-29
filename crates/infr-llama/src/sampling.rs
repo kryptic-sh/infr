@@ -9,6 +9,7 @@ mod step_gate;
 
 pub(crate) use penalties::Penalties;
 pub use request::{RequestCtx, RequestSampling, UnsupportedSampling, abort_requested};
+pub(crate) use step_gate::GatePass;
 pub use step_gate::StepGate;
 
 /// Token sampling: greedy when `temp <= 0`, else temperature + top-k + top-p (nucleus). Qwen3

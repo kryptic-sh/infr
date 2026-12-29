@@ -6,7 +6,7 @@ use super::embed::EmbedAccum;
 use super::prefill::{PrefillCtx, batched_prefill};
 use super::setup::DevicePenalties;
 use super::{GatedPlan, PrefillTap, SessionBufs, resident_after_gen};
-use crate::sampling::abort_requested;
+use crate::sampling::{GatePass, abort_requested};
 use crate::seam::TokenEmbd;
 use crate::seam::job::EmbedTap;
 use crate::seam::routing::{RouteAsk, RouteBufs, RouteTap};
@@ -573,18 +573,18 @@ fn decode_loop<F: FnMut(u32)>(
             break;
         }
         // ONE turn on the GPU per loop iteration — a single decode step, or one chained chunk of
-        // `chain_n` steps (the `can_chain` branch below submits them as one recording). Dropped at
-        // the end of the iteration (including on `continue`, `break`, and `?`), handing the baton
-        // to the longest-waiting sequence. THIS is the token-granularity round-robin: no request
-        // can be head-of-line blocked behind another's whole generation, only behind one step of
-        // it. `req` None (run/bench/tests) constructs nothing.
-        let _gp = req.and_then(|r| r.gate_pass());
+        // `chain_n` steps (the `can_chain` branch below submits them as one recording). Released as
+        // soon as that step's GPU calls return and BEFORE host callbacks (`on_token`, grammar
+        // stepping) run, handing the baton to the longest-waiting sequence so `--parallel N` slots
+        // never wait on another slot's detokenization or SSE send. `req` None (run/bench/tests)
+        // constructs nothing.
+        let mut gp = req.and_then(|r| r.gate_pass());
         if can_chain
             && pos + 1 >= prompt.len()
             && pos + 1 == st.cur.len()
             && st.logits_out.is_none()
         {
-            match chain_step(cx, st, ro, on_token, pos)? {
+            match chain_step(cx, st, ro, on_token, pos, &mut gp)? {
                 Chain::Declined => {}
                 Chain::Stopped => break,
                 Chain::Advanced(fed) => {
@@ -593,8 +593,16 @@ fn decode_loop<F: FnMut(u32)>(
                 }
                 Chain::Overflow(fed) => {
                     pos += fed;
-                    let ran = run_step(cx, st, ro, route.as_deref_mut(), pos, true)?;
-                    if take_token(cx, st, &ran, on_token)? {
+                    if step_and_take(
+                        cx,
+                        st,
+                        ro,
+                        route.as_deref_mut(),
+                        on_token,
+                        pos,
+                        true,
+                        req.and_then(|r| r.gate_pass()),
+                    )? {
                         break;
                     }
                     pos += 1;
@@ -602,13 +610,31 @@ fn decode_loop<F: FnMut(u32)>(
                 }
             }
         }
-        let ran = run_step(cx, st, ro, route.as_deref_mut(), pos, false)?;
-        if take_token(cx, st, &ran, on_token)? {
+        if step_and_take(cx, st, ro, route.as_deref_mut(), on_token, pos, false, gp)? {
             break;
         }
         pos += 1;
     }
     Ok(())
+}
+
+/// Run one decode step under `gp` and take its token, releasing `gp` before `on_token`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "thin forwarder pairing `run_step` with `take_token` under one `GatePass`"
+)]
+fn step_and_take<F: FnMut(u32)>(
+    cx: &DecodeCx<'_, '_>,
+    st: &mut DecodeState<'_>,
+    ro: &GatedPlan<'_, Replay<'_>>,
+    route: Option<&mut RouteTap<'_>>,
+    on_token: &mut F,
+    pos: usize,
+    force_host_sample: bool,
+    gp: Option<GatePass<'_>>,
+) -> AResult<bool> {
+    let ran = run_step(cx, st, ro, route, pos, force_host_sample)?;
+    take_token(cx, st, &ran, on_token, gp)
 }
 
 /// The planted mistake that negates the newest V row of a replayed decode.

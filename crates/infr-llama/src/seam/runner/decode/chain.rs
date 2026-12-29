@@ -3,6 +3,7 @@
 use super::super::{GatedPlan, SessionBufs};
 use super::replay::Replay;
 use super::{DecodeCx, DecodeState};
+use crate::sampling::GatePass;
 use crate::seam::routing::RouteAsk;
 use crate::seam::weights::MtpDeltaCkpt;
 use anyhow::{Result as AResult, anyhow};
@@ -166,6 +167,7 @@ pub(super) fn chain_step<F: FnMut(u32)>(
     ro: &GatedPlan<'_, Replay<'_>>,
     on_token: &mut F,
     pos: usize,
+    gp: &mut Option<GatePass<'_>>,
 ) -> AResult<Chain> {
     let DecodeCx {
         be,
@@ -229,6 +231,9 @@ pub(super) fn chain_step<F: FnMut(u32)>(
         let written_before = *st.written_end;
         *st.written_end = (*st.written_end).max(pos + n);
         if let Some(ids) = be.execute_chain(plan.as_ref(), b, n)? {
+            // The chained GPU submission has returned; release the GPU baton before running
+            // host-side `on_token` callbacks so other `--parallel N` slots can advance.
+            drop(gp.take());
             let mut stop = false;
             let mut overflowed = false;
             let mut fed = 0usize;

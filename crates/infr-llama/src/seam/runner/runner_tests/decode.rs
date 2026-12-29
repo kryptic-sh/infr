@@ -2020,3 +2020,332 @@ fn chained_penalties_overflow_matches_host_vulkan() {
         "chained penalized overflow diverged from host"
     );
 }
+
+/// CPU-backed spy that verifies GPU execution (`execute` and `execute_chain`) holds `StepGate`,
+/// and optionally simulates record-once chained execution (plus `u32::MAX` sample overflow)
+/// without needing a Vulkan GPU.
+struct DecodeGateSpy {
+    cpu: infr_cpu::CpuBackend,
+    gate: std::sync::Arc<crate::sampling::StepGate>,
+    replay: bool,
+    overflow_at: Option<usize>,
+    execs: std::sync::atomic::AtomicUsize,
+    chains: std::sync::atomic::AtomicUsize,
+}
+
+impl DecodeGateSpy {
+    fn new(
+        gate: std::sync::Arc<crate::sampling::StepGate>,
+        replay: bool,
+        overflow_at: Option<usize>,
+    ) -> Self {
+        Self {
+            cpu: infr_cpu::CpuBackend::new(),
+            gate,
+            replay,
+            overflow_at,
+            execs: std::sync::atomic::AtomicUsize::new(0),
+            chains: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+impl infr_core::backend::Backend for DecodeGateSpy {
+    fn name(&self) -> &str {
+        self.cpu.name()
+    }
+
+    fn capabilities(&self) -> infr_core::backend::Capabilities {
+        let mut caps = self.cpu.capabilities();
+        caps.decode_replay = self.replay;
+        caps
+    }
+
+    fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+        None
+    }
+
+    fn alloc(
+        &self,
+        bytes: usize,
+        usage: infr_core::backend::BufferUsage,
+    ) -> infr_core::error::Result<Box<dyn infr_core::backend::Buffer>> {
+        self.cpu.alloc(bytes, usage)
+    }
+
+    fn upload(
+        &self,
+        dst: &dyn infr_core::backend::Buffer,
+        src: &[u8],
+    ) -> infr_core::error::Result<()> {
+        self.cpu.upload(dst, src)
+    }
+
+    fn download(
+        &self,
+        src: &dyn infr_core::backend::Buffer,
+        dst: &mut [u8],
+    ) -> infr_core::error::Result<()> {
+        self.cpu.download(src, dst)
+    }
+
+    fn compile(
+        &self,
+        graph: &infr_core::graph::Graph,
+    ) -> infr_core::error::Result<Box<dyn infr_core::backend::Plan>> {
+        if self.replay && graph.replay_only {
+            let mut g = graph.clone();
+            g.replay_only = false;
+            return self.cpu.compile(&g);
+        }
+        self.cpu.compile(graph)
+    }
+
+    fn execute(
+        &self,
+        plan: &dyn infr_core::backend::Plan,
+        bindings: &infr_core::backend::Bindings,
+    ) -> infr_core::error::Result<()> {
+        assert!(
+            self.gate.is_held(),
+            "Backend::execute must run while StepGate is held"
+        );
+        self.execs
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.cpu.execute(plan, bindings)
+    }
+
+    fn sync(&self) -> infr_core::error::Result<()> {
+        self.cpu.sync()
+    }
+
+    fn decode_replay_ready(
+        &self,
+        _plan: &dyn infr_core::backend::Plan,
+        _bindings: &infr_core::backend::Bindings,
+    ) -> bool {
+        self.replay
+    }
+
+    fn max_decode_chain(&self) -> usize {
+        if self.replay { 8 } else { 1 }
+    }
+
+    fn execute_chain(
+        &self,
+        _plan: &dyn infr_core::backend::Plan,
+        _bindings: &infr_core::backend::Bindings,
+        n: usize,
+    ) -> infr_core::error::Result<Option<Vec<u32>>> {
+        assert!(
+            self.gate.is_held(),
+            "Backend::execute_chain must run while StepGate is held"
+        );
+        self.chains
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut ids = vec![1u32; n];
+        if let Some(idx) = self.overflow_at
+            && idx < ids.len()
+        {
+            ids[idx] = u32::MAX;
+        }
+        Ok(Some(ids))
+    }
+}
+
+/// Every `on_token` invocation in single-step decode, constrained decode, chained decode, and
+/// chained-decode overflow must run AFTER `gate_pass` is released so a concurrent slot can acquire
+/// the `StepGate` baton while host callbacks execute without deadlocking.
+#[test]
+fn on_token_runs_after_gate_pass_is_released() {
+    use llguidance::api::TopLevelGrammar;
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::{Arc, mpsc};
+
+    let run_checked = |be: &DecodeGateSpy,
+                       g: &Gguf,
+                       cfg: &Config,
+                       ec: &EngineConfig,
+                       prompt: &[u32],
+                       max_new: usize,
+                       sampling: crate::sampling::RequestSampling,
+                       constraint: Option<&mut crate::grammar::Constraint>| {
+        let req = crate::sampling::RequestCtx::with_gate(sampling, Arc::clone(&be.gate));
+        let peer_req = crate::sampling::RequestCtx::with_gate(
+            crate::sampling::RequestSampling::default(),
+            Arc::clone(&be.gate),
+        );
+        let bind = crate::seam::cpu_upload_bind(&be.cpu);
+        let embd = std::sync::OnceLock::new();
+        let (ask_tx, ask_rx) = mpsc::channel::<()>();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let mut emitted = Vec::new();
+        let stats = std::thread::scope(|s| {
+            let gate = Arc::clone(&be.gate);
+            s.spawn(move || {
+                while ask_rx.recv().is_ok() {
+                    let gp = peer_req.gate_pass();
+                    assert!(
+                        gate.is_held(),
+                        "peer gate_pass acquisition must hold StepGate"
+                    );
+                    drop(gp);
+                    done_tx.send(()).expect("decode thread waiting on peer");
+                }
+            });
+            let mut state = None;
+            let (_ids, stats) = super::generate_dense_backend(
+                be,
+                &bind,
+                g,
+                cfg,
+                ec,
+                TokenEmbd::new(&embd, g, cfg),
+                None,
+                prompt,
+                max_new,
+                |tok| {
+                    assert!(
+                        !be.gate.is_held(),
+                        "gate_pass must be released before on_token runs (token {tok})"
+                    );
+                    ask_tx.send(()).expect("peer thread alive");
+                    done_rx
+                        .recv()
+                        .expect("peer thread acquired gate_pass without deadlock");
+                    emitted.push(tok);
+                },
+                &mut state,
+                32,
+                super::ForwardJob {
+                    constraint,
+                    req: Some(&req),
+                    ..Default::default()
+                },
+            )
+            .expect("decode succeeds");
+            drop(ask_tx);
+            stats
+        });
+        assert!(
+            !be.gate.is_held(),
+            "StepGate must be released after decode finishes"
+        );
+        (emitted, stats)
+    };
+
+    // 1. Single-step unconstrained decode.
+    let (g, cfg) = open_synthetic("gate-release-single", &llama_gguf("llama", None));
+    let mut ec = EngineConfig::default();
+    ec.sampling.ignore_eos = true;
+    let gate = Arc::new(crate::sampling::StepGate::new());
+    let spy = DecodeGateSpy::new(Arc::clone(&gate), false, None);
+    let (emitted, _) = run_checked(
+        &spy,
+        &g,
+        &cfg,
+        &ec,
+        &[1, 2],
+        3,
+        crate::sampling::RequestSampling::default(),
+        None,
+    );
+    assert_eq!(emitted.len(), 3);
+    assert!(spy.execs.load(Relaxed) >= 3);
+    assert_eq!(spy.chains.load(Relaxed), 0);
+
+    // 2. Grammar-constrained decode.
+    let tok = crate::grammar::tests_support::byte_tokenizer();
+    let vocab = tok.get_vocab_size(true);
+    let id = |s: &str| tok.token_to_id(s).expect("single-byte token");
+    let (a, eos) = (id("a"), id("z"));
+    let mut cst_model = llama_gguf("llama", None);
+    cst_model.meta.iter_mut().for_each(|(k, v)| {
+        if k == "tokenizer.ggml.eos_token_id" {
+            *v = infr_testkit::gguf::Meta::U32(eos);
+        }
+    });
+    for t in &mut cst_model.tensors {
+        if t.name == "token_embd.weight" {
+            t.shape = vec![super::harness::Q35_NE, vocab];
+            t.fill = Fill::Rand(1.0);
+        } else if t.name == "output.weight" {
+            t.shape = vec![super::harness::Q35_NE, vocab];
+            t.fill = Fill::Rand(0.5);
+        }
+    }
+    let (g_cst, cfg_cst) = open_synthetic("gate-release-constrained", &cst_model);
+    let env = crate::grammar::build_tok_env(&tok, vocab, &[eos]).expect("tok env");
+    let grammar = TopLevelGrammar::from_lark("start: (\"a\" | \"b\") (\"a\" | \"b\")".to_string());
+    let mut constraint = crate::grammar::Constraint::new(env, grammar).expect("constraint");
+    let gate_cst = Arc::new(crate::sampling::StepGate::new());
+    let spy_cst = DecodeGateSpy::new(Arc::clone(&gate_cst), false, None);
+    let (emitted_cst, _) = run_checked(
+        &spy_cst,
+        &g_cst,
+        &cfg_cst,
+        &EngineConfig::default(),
+        &[a],
+        4,
+        crate::sampling::RequestSampling {
+            temp: Some(0.0),
+            ..Default::default()
+        },
+        Some(&mut constraint),
+    );
+    assert_eq!(emitted_cst.len(), 2);
+    assert!(spy_cst.execs.load(Relaxed) >= 2);
+
+    // 3. Chained decode (requires F16 token_embd so gpu_embed is active and can_chain is true).
+    let mut chain_model = llama_gguf("llama", None);
+    for t in &mut chain_model.tensors {
+        if t.name == "token_embd.weight" {
+            t.fill = Fill::ExactF16(vec![0.1; super::harness::Q35_NE * Q35_VOCAB]);
+        }
+    }
+    let (g_chain, cfg_chain) = open_synthetic("gate-release-chain", &chain_model);
+    let gate_chain = Arc::new(crate::sampling::StepGate::new());
+    let spy_chain = DecodeGateSpy::new(Arc::clone(&gate_chain), true, None);
+    let (emitted_chain, stats_chain) = run_checked(
+        &spy_chain,
+        &g_chain,
+        &cfg_chain,
+        &ec,
+        &[1],
+        3,
+        crate::sampling::RequestSampling::default(),
+        None,
+    );
+    assert_eq!(emitted_chain, [1, 1, 1]);
+    assert_eq!(stats_chain.n_chained, 3);
+    assert_eq!(spy_chain.chains.load(Relaxed), 1);
+
+    // 4. Chained decode overflow (`Chain::Overflow`): pre-overflow chained tokens and the
+    //    host-sampled fallback step both invoke `on_token` after releasing `gate_pass`.
+    let mut ec_sample = ec;
+    ec_sample.spec.gpu_sample = true;
+    let gate_ovf = Arc::new(crate::sampling::StepGate::new());
+    let spy_ovf = DecodeGateSpy::new(Arc::clone(&gate_ovf), true, Some(1));
+    let (emitted_ovf, _) = run_checked(
+        &spy_ovf,
+        &g_chain,
+        &cfg_chain,
+        &ec_sample,
+        &[1],
+        3,
+        crate::sampling::RequestSampling {
+            temp: Some(0.8),
+            top_k: Some(0),
+            top_p: Some(0.9),
+            seed: Some(42),
+            ..Default::default()
+        },
+        None,
+    );
+    assert_eq!(emitted_ovf.len(), 3);
+    assert_eq!(spy_ovf.chains.load(Relaxed), 1);
+    assert!(
+        spy_ovf.execs.load(Relaxed) >= 2,
+        "overflow fallback step and trailing step must execute under StepGate"
+    );
+}

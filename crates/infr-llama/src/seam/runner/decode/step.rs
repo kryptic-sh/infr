@@ -6,6 +6,7 @@ use super::super::{
 };
 use super::replay::{Replay, bind_step_input};
 use super::{DecodeCx, DecodeState};
+use crate::sampling::GatePass;
 use crate::seam::routing::RouteTap;
 use crate::seam::{dsv41_engram_rows, e2b_ipl_rows, hy_v4_flash_engram_rows, qwen4_ple_rows};
 use anyhow::{Result as AResult, anyhow};
@@ -293,6 +294,7 @@ pub(super) fn take_token<F: FnMut(u32)>(
     st: &mut DecodeState<'_>,
     ran: &Ran,
     on_token: &mut F,
+    gp: Option<GatePass<'_>>,
 ) -> AResult<bool> {
     let DecodeCx {
         be,
@@ -356,6 +358,9 @@ pub(super) fn take_token<F: FnMut(u32)>(
             *out = hrow;
         }
         if let Some(cst) = st.constraint.as_deref_mut() {
+            // All GPU downloads for this step are done; release the GPU baton before grammar
+            // stepping and host-side `on_token` callbacks.
+            drop(gp);
             // Grammar-forced span (serve's tool_choice "required"/named): the shared
             // llguidance step, which also applies and records the request's penalties.
             // Empty step ⇒ the constrained span ended.
@@ -452,6 +457,9 @@ pub(super) fn take_token<F: FnMut(u32)>(
                     .map_err(|e| anyhow!("{e}"))?;
                 }
             }
+            // All GPU downloads and uploads for this step are done; release the GPU baton before
+            // host-side `on_token` callbacks so other `--parallel N` slots can advance.
+            drop(gp);
             // A fed decode's length is the feed's, not the model's: its sampled ids are only
             // read, never fed, so an EOS among them ends nothing.
             let is_eos = !ignore_eos && decode_feed.is_none() && c.is_eos(next);

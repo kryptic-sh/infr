@@ -55,6 +55,7 @@ impl SeamModel {
     /// [`prefill_logits_cpu`](Self::prefill_logits_cpu)'s Vulkan twin, for the CPU/Vulkan
     /// cross-backend parity check.
     pub fn prefill_logits_vulkan(&self, tokens: &[u32]) -> Result<Vec<f32>> {
+        crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("vulkan init: {e}"))?;
         crate::seam::verify_dense_vulkan(
@@ -72,6 +73,7 @@ impl SeamModel {
     /// every position's next-token logits (`[tokens.len() * vocab]`) from one batched prefill
     /// forward. Dense non-MoE models only.
     pub fn verify_logits_vulkan(&self, tokens: &[u32]) -> Result<Vec<f32>> {
+        crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("vulkan init: {e}"))?;
         crate::seam::verify_rows_vulkan(

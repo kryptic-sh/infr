@@ -226,6 +226,7 @@ impl SeamModel {
         dev: Option<usize>,
         frac: f64,
     ) -> Result<DenseVulkanSession> {
+        crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = open_backend(dev, self.ecfg.clone())?;
         let pins = std::sync::Arc::new(
             crate::seam::PlacementPins::for_model(
@@ -416,6 +417,7 @@ impl SeamModel {
     /// [`infr_core::graph::Graph`] is compiled + executed by `VulkanBackend`; greedy tokens are
     /// detokenized. Same graph, two backends — this is the end-to-end dense CPU↔GPU parity path.
     pub fn generate_dense_vulkan(&self, prompt: &str, max_new: usize) -> Result<String> {
+        crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("vulkan init: {e}"))?;
@@ -449,6 +451,7 @@ impl SeamModel {
         max_new: usize,
         on_id: impl FnMut(u32),
     ) -> Result<Vec<u32>> {
+        crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("vulkan init: {e}"))?;
         let (generated, _stats) = crate::seam::generate_dense_vulkan(
@@ -490,6 +493,7 @@ impl SeamModel {
         reps: usize,
         rep_pause: std::time::Duration,
     ) -> Result<(Vec<f64>, BenchPlacement)> {
+        crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("vulkan init: {e}"))?;
         self.bench_vulkan_on(&vk, workload, n_prompt, n_gen, depth, pg, reps, rep_pause)

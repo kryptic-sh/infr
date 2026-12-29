@@ -157,6 +157,7 @@ impl SeamModel {
         req: Option<&crate::sampling::RequestCtx>,
         on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
+        crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "metal")?;
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
         let mtl = infr_metal::MetalBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("metal init: {e}"))?;

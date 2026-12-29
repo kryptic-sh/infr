@@ -71,6 +71,7 @@ pub fn generate_dense_vulkan_pipeline(
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
     dense_multi_gpu_guard(cfg, "INFR_PIPELINE")?;
+    crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
     let backends = open_vulkan_devices(devices, ec)?;
     let layer_map = infr_vulkan::PipelineBackend::balanced_layer_map(cfg.n_layer, backends.len());
     // Placement report: how many layers landed on each physical device.

@@ -230,6 +230,7 @@ pub fn generate_dense_vulkan_tp(
 ) -> AResult<(Vec<u32>, GenStats)> {
     dense_multi_gpu_guard(cfg, "INFR_TENSOR_PARALLEL")?;
     tp_guard(cfg)?;
+    crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
     let backends = open_vulkan_devices(devices, ec)?;
     let names = backends
         .iter()

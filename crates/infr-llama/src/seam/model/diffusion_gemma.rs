@@ -325,6 +325,7 @@ impl SeamModel {
         &self,
         max_ctx: usize,
     ) -> Result<DiffusionGemmaSession<infr_vulkan::VulkanBackend>> {
+        crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("vulkan init: {e}"))?;
         let pins = std::sync::Arc::new(
@@ -350,6 +351,7 @@ impl SeamModel {
         &self,
         max_ctx: usize,
     ) -> Result<DiffusionGemmaSession<infr_metal::MetalBackend>> {
+        crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "metal")?;
         let mtl = infr_metal::MetalBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("metal init: {e}"))?;
         Ok(DiffusionGemmaSession::new_metal(mtl, max_ctx))

@@ -488,6 +488,7 @@ pub fn forced_run_vulkan(
     route: Option<&Routing>,
     next: impl FnMut(usize, &[f32]) -> u32,
 ) -> AResult<ForcedLogits> {
+    crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
     settle_vram(&vk);
@@ -540,6 +541,7 @@ pub fn forced_run_metal(
     route: Option<&Routing>,
     next: impl FnMut(usize, &[f32]) -> u32,
 ) -> AResult<ForcedLogits> {
+    crate::seam::runner::refuse_unimplemented_arch_on(cfg, "metal")?;
     let be =
         infr_metal::MetalBackend::new_with(ec.clone()).map_err(|e| anyhow!("metal init: {e}"))?;
     let bind = metal_upload_bind(&be);
@@ -573,6 +575,7 @@ pub fn forced_ctx_vulkan(
     first: u32,
     want_ctx: usize,
 ) -> AResult<usize> {
+    crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
     settle_vram(&vk);
@@ -679,6 +682,7 @@ pub fn greedy_tail_vulkan(
     prompt: &[u32],
     n: usize,
 ) -> AResult<GreedyTail> {
+    crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
     settle_vram(&vk);

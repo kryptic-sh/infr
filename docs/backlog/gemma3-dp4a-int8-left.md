@@ -98,18 +98,20 @@ owner decided to keep one code there. What is left:
   and at the defaults on `0642de45` plus the change. At the defaults the
   two-code path is not reached, so the change is not its cause there; without
   coopmat it was not run without the change.
-- **`slo` in f32 costs the integrated GPU about 2.6% of Qwen3-1.7B pp512 with
-  two codes on**: 138.87 to 135.22 t/s under `agent-lock perf` (six rounds,
-  total CPU load 1.5 to 9.1%), the f16 build based on `main` at `3cadb520`
-  against the branch tip based on `2ce44bc1`, so `main`'s changes between the
-  bases are not separated out. gemma-3-1b measured −0.3% and the 7900 XTX
-  without coopmat −0.6%/+0.4% in a busier window. That build's `slo` also held
-  what the f16 block sum left of the block. It is now the second codes' sum
-  alone, an integer of at most 32·127 in magnitude, so int16 alone would hold
-  it, 2 bytes a block in place of 4, and may win the 2.6% back: the lead is the
-  read, the dp4a K-quant GEMM's staging of `slo` (`kq_stage.glsl`'s `pre_as2`),
-  which Qwen3's Q4_K/Q6_K Linears go through. An idea, not tried. The parameter
-  is off by default, so no shipped default pays it.
+- **`slo` in f32 cost the integrated GPU about 2.6% of Qwen3-1.7B pp512 with two
+  codes on before `ef535e877`**
+  (`fix(vulkan): store int8 block sums as integers`): 138.87 to 135.22 t/s under
+  `agent-lock perf` (six rounds, total CPU load 1.5 to 9.1%), the f16 build
+  based on `main` at `3cadb520` against the branch tip based on `2ce44bc1`, so
+  `main`'s changes between the bases are not separated out. gemma-3-1b measured
+  −0.3% and the 7900 XTX without coopmat −0.6%/+0.4% in a busier window. That
+  earlier build's `slo` also held what the f16 block sum left of the block;
+  since `ef535e877` it is the second codes' sum alone, an integer of at most
+  32·127 in magnitude, so int16 alone would hold it, 2 bytes a block in place of
+  4, and may win the 2.6% back: the lead is the read, the dp4a K-quant GEMM's
+  staging of `slo` (`kq_stage.glsl`'s `pre_as2`), which Qwen3's Q4_K/Q6_K
+  Linears go through. An idea, not tried or re-measured. The parameter is off by
+  default, so no shipped default pays it.
 - **A single NaN among finite values is not covered at the quantizer:** both AMD
   devices' subgroup max drops it, so `quant_q8`'s plain and `-DLO` builds alike
   give the block a finite scale (the NaN element's code is whatever the device's

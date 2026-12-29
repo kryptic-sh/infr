@@ -17,9 +17,12 @@ unless marked. The decisions and what JSON mode does are in `docs/server.md`,
   smaller. `the_keyword_lists_match_the_installed_llguidance` notices an
   llguidance upgrade that refuses or implements a listed keyword, not one that
   starts implementing a keyword infr treats as an annotation.
-- **The prompt is still tokenized twice** — once to count it, once inside the
-  backend, which takes text. Removing that needs a token-input path on every
-  backend. The render and the grammar compile happen once.
+- **The `/v1/chat/completions` prompt is still tokenized twice**
+  (`prepare_for_server`) — once to count it, once inside the backend, which
+  takes text. `/v1/completions` was fixed via `prepare_completion_for_server`
+  and `GenBackend::generate_ids` (`975847611`). Removing the remaining double
+  tokenization needs a token-input path on every backend. The render and the
+  grammar compile happen once.
 - **MTP sessions report no context limit before generation**, so an over-long
   prompt there is still refused by the runner, as a typed error frame on a
   stream.

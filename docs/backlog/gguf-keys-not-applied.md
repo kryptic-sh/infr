@@ -12,4 +12,5 @@
   have declares the missing keys.
 - **`{arch}.embedding_length_out`** (16384 on DeepSeek V4: the hyper-connection
   streams before they are collapsed). llama.cpp sizes its embeddings output with
-  it, never the logits. It matters only once infr has an embeddings endpoint.
+  it, never the logits. `POST /v1/embeddings` now exists (`515c7fee4`), while
+  `embedding_length_out` is still unhandled.

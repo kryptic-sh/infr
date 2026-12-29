@@ -6,13 +6,12 @@
 
 The PC went offline with this work open. Every branch is pushed.
 
-- **`windows-9060xt/mistral3`** (`71c011da2`): two commits, the architecture and
-  its GPU tests, both reviewed without findings. Nothing has run on a GPU yet.
-  Left: `gpu_synthetic_mistral3_*` on both cards;
+- **`mistral3` real-file GPU checks** (`93c5b8ad3` landed the architecture and
+  synthetic GPU tests on `main`): still open are
   `gpu_prefill_matches_llama_debug_dump` on Ministral 3 3B `Q4_K_M` at 6, 579
-  and 17,697 tokens; `infr serve` with tool calls on a card; decode speed;
-  rebase onto `main` and the light gate, which has not run on either commit.
-  infr-linux-9060xt takes this over; the Windows driver's runs stay here.
+  and 17,697 tokens, `infr serve` with tool calls on GPU, decode speed, and the
+  tolerance gate. infr-linux-9060xt takes this over; the Windows driver's runs
+  stay here.
 - Not started: the largest `Linear` inputs per model for
   [the activation scale plan](../plan/coopmat-activation-scale.md), the slowest
   GPU tests ([computed limits](../plan/computed-limits.md), "Faster tests"), and

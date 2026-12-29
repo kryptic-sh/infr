@@ -2,8 +2,7 @@
 
 2026-12-26.
 
-**Tag:** chat · **Blocked on:** the `mistral3` architecture
-([Plan 52](../plan/52-hot-model-families.md))
+**Tag:** chat · **Blocked on:** nothing (`mistral3` landed as `93c5b8ad3`)
 
 `infr serve` reads Mistral's marked tool calls, tested on synthetic vocabularies
 and templates only. `a_tool_call_round_trips_on_a_real_model`

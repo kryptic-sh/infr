@@ -43,13 +43,13 @@ and parity-tested on CPU + Vulkan (and typechecked on Metal). What is left:
   are pinned in exact arithmetic by `hyper_connect_details_are_load_bearing`. If
   a real V4 GGUF turns out to use a small eps, a backend that dropped the
   over-dst eps would pass every test here. Same blocker: the real file's eps.
-- **Not general yet: three later families need the same ops (2026-12-15).**
+- **Not general yet: `glm5-next` still needs these ops (2026-12-15).**
   `glm5-next`, `deepseek41` and `qwen4exp` read hyper-connections too (from
-  their key and tensor names in llama.cpp `5676dfbe0`; none was read in full),
-  and only `deepseek4` emits these ops. Before the first of the three is ported,
-  check their hyper-connection math against `deepseek4`'s and generalise the ops
-  (and the synthetic-model test in the style of
-  `tests/synthetic_deepseek2/deepseek4.rs`) rather than adding a second set.
-  Recorded when phase 04 of the plans (the MLA + indexer families, last present
-  at `90540239`) was folded into the candidates list in
-  `docs/models/adding-an-architecture.md`.
+  their key and tensor names in llama.cpp `5676dfbe0`; none was read in full).
+  `qwen4exp` (`401eca1e4`) and `deepseek41` (`8739c4745`) have landed on CPU;
+  `glm5-next` remains open. Before porting `glm5-next`, check its
+  hyper-connection math against `deepseek4`'s and generalise the ops (and the
+  synthetic-model test in the style of `tests/synthetic_deepseek2/deepseek4.rs`)
+  rather than adding a second set. Recorded when phase 04 of the plans (the
+  MLA-plus-indexer families, last present at `90540239`) was folded into the
+  candidates list in `docs/models/adding-an-architecture.md`.

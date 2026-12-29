@@ -22,9 +22,9 @@ and none of this is on `main`.
   ([`gcn-kq-fma-default`](gcn-kq-fma-default.md)); `rdna4-linux/streamed-fit` (a
   small context gets no room for its KV cache; CPU checks green, review open,
   not measured); `rdna4-linux/gate-switch` (CPU checks green, review open, no
-  card switched); the f32 reference for Qwen3.8-27B; then `mistral3`, taken over
-  from the Windows PC, `qwen4exp`, and steps 1 and 5 of "Faster tests" in
-  [`computed-limits`](../plan/computed-limits.md).
+  card switched); the f32 reference for Qwen3.8-27B; then `mistral3` (landed as
+  `93c5b8ad3`, leaving only its tolerance gate and speed), `qwen4exp`, and steps
+  1 and 5 of "Faster tests" in [`computed-limits`](../plan/computed-limits.md).
 - **infr-windows-9060xt:** only what needs AMD's Windows driver
   ([`amdwin-parked-2026-12-28`](amdwin-parked-2026-12-28.md)).
 - **infr-linux-intel-xe1-mx550:** `intel/mrow16-width`
@@ -64,10 +64,10 @@ free machine takes its highest item.
 2. **Models.** Qwen3.8-27B's check ([plan 33](../plan/33-qwen38-support.md),
    Stage A: what is left of the logits on infr-linux-9060xt, the 18 GB `Q4_K_M`
    streamed on both 16 GB cards, as the test of a dense model that does not fit,
-   and its resident benchmark on the RX 7900 XTX), then `mistral3` (plan 52's
-   S2, on infr-linux-9060xt), then `qwen4exp` (plan 33's Stage C, on
-   infr-linux-9060xt), then the rest of the plan README's order. The GPU fix for
-   large activations
+   and its resident benchmark on the RX 7900 XTX), then `mistral3` (landed as
+   `93c5b8ad3`, leaving only its tolerance gate and speed on infr-linux-9060xt),
+   then `qwen4exp` (plan 33's Stage C, on infr-linux-9060xt), then the rest of
+   the plan README's order. The GPU fix for large activations
    ([`gpu-large-activation-overflow`](gpu-large-activation-overflow.md)) comes
    first, as accuracy.
 3. **Speed gaps** (worst cells are in each `docs/perf/devices/` page's lagging
@@ -94,9 +94,8 @@ free machine takes its highest item.
       ([`xe-anv-register-spills`](xe-anv-register-spills.md));
    6. a wide `lm_head` at 2 to 4 rows (`vulkan-float-prefill-gaps`).
 
-**Beside the model work** (owner, 2026-12-26):
-[plan 59](../plan/59-serve-api.md), the OpenAI and Anthropic APIs in
-`infr serve`, on mxaddict-pc.
+**Beside the model work** (owner, 2026-12-26): Plan 59 is done; only Codex
+recorded fixtures remain open, on mxaddict-pc.
 
 **Who takes what** (owner, 2026-12-27; the rules are in
 [`AGENTS.md`](../../AGENTS.md), "Agent Orchestration and Workload"). The number
@@ -151,8 +150,9 @@ of coders is a start: each session adjusts it to what its machine carries.
   orchestrator owes the decision in
   [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md).
 - **Moved from infr-windows-9060xt** (2026-12-28), since another machine can do
-  it: to infr-linux-9060xt, `mistral3` and plan 60's S7 with its RADV runs; to
-  mxaddict-pc, the rest of plan 59 and the server's backlog items,
+  it: to infr-linux-9060xt, `mistral3`'s tolerance gate and speed (`mistral3`
+  landed as `93c5b8ad3`) and plan 60's S7 with its RADV runs; to mxaddict-pc,
+  Codex recorded fixtures (plan 59 is done) and the server's backlog items,
   [`bonsai-gpu-speed`](bonsai-gpu-speed.md) on the RX 7900 XTX, step 4 of
   "Faster tests", the largest `Linear` inputs per model for
   [`coopmat-activation-scale`](../plan/coopmat-activation-scale.md), and

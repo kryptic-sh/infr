@@ -23,6 +23,8 @@ Add one when a supported family uses it. Also open:
 
 - `gemma4`: llama.cpp splits at newline runs and has a whole-token case. infr
   has neither; the fixture matches without them.
-- The end-of-generation set was not checked against MiniMax vocabularies.
+- **`minimax-m2` EOG markers** were added and checked against upstream
+  (`4056fe37e`, `minimax_m2_eog_markers_stop_without_matching_turn_headers`);
+  still open: `minimax-m3` and real GGUF verification.
 
 - mmbert's `<mask>` strip rule: port it with the pre-type.

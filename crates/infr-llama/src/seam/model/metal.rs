@@ -13,6 +13,14 @@ use super::*;
 #[cfg(target_os = "macos")]
 pub type DenseMetalSession = DenseSession<infr_metal::MetalBackend>;
 
+#[cfg(target_os = "macos")]
+impl DenseMetalSession {
+    /// The name of the physical Metal device this session bound (`MTLDevice.name`).
+    pub fn device_name(&self) -> String {
+        self.be.capabilities().name
+    }
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl SeamModel {
     /// Open a persistent Metal seam session (the Apple-GPU twin of

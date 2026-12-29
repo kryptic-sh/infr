@@ -388,6 +388,11 @@ impl VulkanBackend {
         &self.shared.tuning_report
     }
 
+    /// Snapshot `VulkanN` index of the physical device this backend bound.
+    pub fn device_index(&self) -> usize {
+        self.shared.device_index
+    }
+
     /// Deterministic summary of this device's resolved [`MemoryPlan`]: heaps, per-class pinned
     /// memory types, fallback types, mapping, upload mode, and special types.
     pub fn memory_plan_dump(&self) -> String {

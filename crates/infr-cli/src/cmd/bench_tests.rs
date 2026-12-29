@@ -65,19 +65,31 @@ fn bench_json_line_parses_and_leads_with_avg_ts() {
         expert_layers: 48,
         rep_pause: std::time::Duration::ZERO,
     };
+    let cpu = infr_llama::BenchDevice::cpu();
+    let vk_dev = infr_llama::BenchDevice {
+        index: Some(0),
+        name: Some("AMD Radeon RX 7900 XTX".into()),
+        vendor: Some("amd".into()),
+        backend: "Vulkan",
+        driver_name: Some("MESA_RADV".into()),
+        driver_version: Some("0x6803001".into()),
+    };
     for (name, line) in [
-        ("bare", bench_json_line(&samples, "llama-bench", None, None)),
+        (
+            "bare",
+            bench_json_line(&samples, "llama-bench", None, None, &cpu),
+        ),
         (
             "placement",
-            bench_json_line(&samples, "llama-bench", None, Some(&place)),
+            bench_json_line(&samples, "llama-bench", None, Some(&place), &vk_dev),
         ),
         (
             "mtp",
-            bench_json_line(&samples, "llama-bench", Some(&mtp), None),
+            bench_json_line(&samples, "llama-bench", Some(&mtp), None, &cpu),
         ),
         (
             "both",
-            bench_json_line(&samples, "llama-bench", Some(&mtp), Some(&place)),
+            bench_json_line(&samples, "llama-bench", Some(&mtp), Some(&place), &vk_dev),
         ),
     ] {
         assert!(
@@ -104,11 +116,32 @@ fn bench_json_line_parses_and_leads_with_avg_ts() {
     // A file workload's label is a path, quoted as JSON.
     let label = r#"text:C:\a "b".txt"#;
     let v: serde_json::Value =
-        serde_json::from_str(&bench_json_line(&samples, label, None, None)).unwrap();
+        serde_json::from_str(&bench_json_line(&samples, label, None, None, &cpu)).unwrap();
     assert_eq!(v[0]["workload"].as_str(), Some(label));
+    assert_eq!(v[0]["device"]["backend"].as_str(), Some("CPU"));
+    assert!(v[0]["device"]["index"].is_null());
+    assert!(v[0]["device"]["name"].is_null());
+    assert!(v[0]["device"]["vendor"].is_null());
+    assert!(v[0]["device"]["driver_name"].is_null());
+    assert!(v[0]["device"]["driver_version"].is_null());
     // The placement block is what makes an archived number attributable after the fact.
-    let v: serde_json::Value =
-        serde_json::from_str(&bench_json_line(&samples, "text", Some(&mtp), Some(&place))).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&bench_json_line(
+        &samples,
+        "text",
+        Some(&mtp),
+        Some(&place),
+        &vk_dev,
+    ))
+    .unwrap();
+    assert_eq!(v[0]["device"]["index"].as_u64(), Some(0));
+    assert_eq!(
+        v[0]["device"]["name"].as_str(),
+        Some("AMD Radeon RX 7900 XTX")
+    );
+    assert_eq!(v[0]["device"]["vendor"].as_str(), Some("amd"));
+    assert_eq!(v[0]["device"]["backend"].as_str(), Some("Vulkan"));
+    assert_eq!(v[0]["device"]["driver_name"].as_str(), Some("MESA_RADV"));
+    assert_eq!(v[0]["device"]["driver_version"].as_str(), Some("0x6803001"));
     assert_eq!(v[0]["ubatch"].as_u64(), Some(256));
     assert_eq!(v[0]["ubatch_pinned"].as_bool(), Some(true));
     assert_eq!(v[0]["kv_k"].as_str(), Some("q8_0"));
@@ -124,7 +157,7 @@ fn bench_json_line_parses_and_leads_with_avg_ts() {
     // The CPU/Metal arms have no Vulkan placement: those keys must be ABSENT, not zeroed —
     // a `submit_cap: 0` there would read as "measured, unlimited" instead of "not applicable".
     let bare: serde_json::Value =
-        serde_json::from_str(&bench_json_line(&samples, "text", None, None)).unwrap();
+        serde_json::from_str(&bench_json_line(&samples, "text", None, None, &cpu)).unwrap();
     assert!(bare[0]["ubatch"].is_null());
     assert!(bare[0]["submit_cap"].is_null());
     // A Vulkan run of a DENSE model has a placement but no expert placement: those two keys
@@ -134,8 +167,14 @@ fn bench_json_line_parses_and_leads_with_avg_ts() {
         expert_layers: 0,
         ..place
     };
-    let v: serde_json::Value =
-        serde_json::from_str(&bench_json_line(&samples, "text", None, Some(&dense))).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&bench_json_line(
+        &samples,
+        "text",
+        None,
+        Some(&dense),
+        &vk_dev,
+    ))
+    .unwrap();
     assert_eq!(v[0]["ubatch"].as_u64(), Some(256));
     assert!(v[0]["experts_paged"].is_null());
     assert!(v[0]["expert_layers"].is_null());
@@ -304,14 +343,15 @@ fn a_rep_pause_is_on_the_result_line_and_in_its_json() {
         placement_note(Some(&place)),
         " [ubatch 1024, kv f16, submit unlimited, rep pause 21.5 ms]"
     );
-    let line = bench_json_line(&[1.0], "llama-bench", None, Some(&place));
+    let cpu = infr_llama::BenchDevice::cpu();
+    let line = bench_json_line(&[1.0], "llama-bench", None, Some(&place), &cpu);
     let v: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(v[0]["rep_pause_ms"].as_f64(), Some(21.5));
     let none = infr_llama::BenchPlacement {
         rep_pause: std::time::Duration::ZERO,
         ..place
     };
-    let line = bench_json_line(&[1.0], "llama-bench", None, Some(&none));
+    let line = bench_json_line(&[1.0], "llama-bench", None, Some(&none), &cpu);
     assert!(!line.contains("rep_pause_ms"), "{line}");
     assert_eq!(
         rep_pause_from_ms(21.5).unwrap(),

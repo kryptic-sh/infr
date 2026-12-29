@@ -1,6 +1,6 @@
 //! The diffusion-gemma bench: its decode measurement and its result line.
 
-use super::report::workload_note;
+use super::report::{bench_device_json, workload_note};
 use super::*;
 
 /// Aggregated result of one diffusion-gemma decode measurement (`docs/models/diffusion-gemma.md`):
@@ -22,6 +22,7 @@ pub struct DgBenchResult {
     pub steps: f64,
     last_np: usize,
     last_ng: usize,
+    pub device: infr_llama::BenchDevice,
 }
 
 /// Core diffusion-gemma decode loop (`docs/models/diffusion-gemma.md`): drives
@@ -162,6 +163,7 @@ pub fn dg_bench_run(
     let mut steps_v = Vec::with_capacity(reps.max(1));
     let mut parallel_v = Vec::with_capacity(reps.max(1));
     let (mut last_np, mut last_ng) = (0usize, 0usize);
+    let mut device: Option<infr_llama::BenchDevice> = None;
     // Untimed pipeline-warmup tokens: NOT a prefix of the timed sequence (reversed), so the
     // timed prefill still re-prefills from scratch after the prefix-diff — the warmup only
     // pre-compiles the lazily-built pipelines, exactly like the AR bench arms' untimed warmup
@@ -176,6 +178,7 @@ pub fn dg_bench_run(
         macro_rules! one_rep {
             ($sess:expr) => {{
                 let mut sess = $sess;
+                device.get_or_insert_with(|| sess.bench_device());
                 sess.prefill(&model, &warm_ids)?; // untimed pipeline warmup (see warm_ids)
                 if depth > 0 {
                     sess.prefill(&model, &dummy(depth))?; // untimed depth warm
@@ -245,6 +248,7 @@ pub fn dg_bench_run(
         steps: avg(&steps_v),
         last_np,
         last_ng,
+        device: device.unwrap_or_else(infr_llama::BenchDevice::cpu),
     })
 }
 
@@ -288,8 +292,11 @@ pub(super) fn cmd_bench_diffusion_gemma(
     };
     if json {
         let a = if n_gen > 0 { r.gen_ts } else { r.pp_ts };
+        let device = bench_device_json(&r.device);
         // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
-        println!("[{{\"avg_ts\": {a:.2}, \"workload\": \"{SENTENCE_WORKLOAD}\"}}]");
+        println!(
+            "[{{\"avg_ts\": {a:.2}, \"workload\": \"{SENTENCE_WORKLOAD}\", \"device\": {device}}}]"
+        );
     } else if n_gen > 0 {
         // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
         println!(

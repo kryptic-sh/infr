@@ -27,8 +27,10 @@ it that way.
 | `cpu`       | physical core count, compute-thread placement  |
 | `fileio`    | positioned reads and writes                    |
 | `helper`    | this program as a helper process, and its cap  |
+| `host`      | OS/kernel version and CPU model                |
 | `link`      | the content-addressed store's link step        |
-| `localtime` | `strftime` over the machine's local time       |
+| `load`      | 1-minute system load average                   |
+| `localtime` | `strftime` over local and UTC time             |
 | `lock`      | an exclusive, crash-safe file lock             |
 | `mem`       | committable host memory, mapped-page residency |
 | `paths`     | config / cache / home directory resolution     |
@@ -97,7 +99,12 @@ case is documented at its definition rather than smoothed over:
   `ThreadPoolBuilder::build_global` rather than `set_var`, and
   `crates/infr-core/tests/no_env_mutation.rs` enforces zero `set_var` /
   `remove_var` calls across all production `src/` files. Targets other than Unix
-  and Windows with the UCRT fail to compile.
+  and Windows with the UCRT fail to compile. `strftime_utc` and `utc_basic` use
+  `gmtime_r` / `gmtime_s`; on Windows UCRT `struct tm` carries no zone field, so
+  callers formatting UTC stamps use a literal `Z` rather than `%Z`/`%z`.
+- **`load::load_1min`** reads `/proc/loadavg` on Linux and `getloadavg(3)` on
+  macOS, and returns `None` on Windows (which has no POSIX load average);
+  `format_load_1min` formats `None` as `"not recorded"`.
 - **`proc::pid_alive`** answers `true` where there is no probe — losing a
   tripwire rather than reporting a live process as dead. A new platform should
   get a real probe, not inherit that arm.

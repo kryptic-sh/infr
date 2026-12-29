@@ -92,6 +92,70 @@ pub struct BenchPlacement {
     pub rep_pause: std::time::Duration,
 }
 
+/// The resolved device a benchmark ran on, reported in `infr bench --json`.
+///
+/// Fields that do not apply to a backend (such as `driver_name` on Metal, or everything other
+/// than `backend` on CPU) are `None`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenchDevice {
+    /// Physical device index (`VulkanN` index on Vulkan; `None` on Metal and CPU).
+    pub index: Option<usize>,
+    /// Reported device name (`VkPhysicalDeviceProperties::deviceName` on Vulkan,
+    /// `MTLDevice.name` on Metal; `None` on CPU).
+    pub name: Option<String>,
+    /// Short vendor name (`"amd"`, `"intel"`, `"nvidia"`, `"other"` on Vulkan, matching
+    /// `DeviceFacts::vendor()`; `None` on Metal and CPU).
+    pub vendor: Option<String>,
+    /// Backend name: `"Vulkan"`, `"Metal"`, or `"CPU"`.
+    pub backend: &'static str,
+    /// Driver identifier (e.g. `"MESA_RADV"`, `"AMD_PROPRIETARY"` on Vulkan; `None` when
+    /// unreported or not applicable).
+    pub driver_name: Option<String>,
+    /// Driver version hex string matching `infr tune show --json` (e.g. `"0x6803001"` on
+    /// Vulkan; `None` on Metal and CPU).
+    pub driver_version: Option<String>,
+}
+
+impl BenchDevice {
+    /// Device description for a CPU bench run.
+    pub fn cpu() -> Self {
+        Self {
+            index: None,
+            name: None,
+            vendor: None,
+            backend: "CPU",
+            driver_name: None,
+            driver_version: None,
+        }
+    }
+
+    /// Device description for a Vulkan bench run, read from `vk`'s resolved `DeviceFacts` and
+    /// bound snapshot index.
+    pub fn vulkan(vk: &infr_vulkan::VulkanBackend) -> Self {
+        let facts = &vk.tuning_report().device;
+        Self {
+            index: Some(vk.device_index()),
+            name: Some(facts.name.clone()),
+            vendor: Some(facts.vendor().to_string()),
+            backend: "Vulkan",
+            driver_name: facts.driver.clone(),
+            driver_version: Some(format!("{:#x}", facts.driver_version)),
+        }
+    }
+
+    /// Device description for a Metal bench run, carrying the Metal device's reported name.
+    pub fn metal(name: impl Into<String>) -> Self {
+        Self {
+            index: None,
+            name: Some(name.into()),
+            vendor: None,
+            backend: "Metal",
+            driver_name: None,
+            driver_version: None,
+        }
+    }
+}
+
 /// A **GPU-free** model for the CPU reference backend. Holds only what the agnostic CPU compute
 /// graph needs — the parsed [`Config`], the host f32 token embeddings (for the gather + tied lm
 /// head), the tokenizer, and the gemma4 E2B per-layer-embd tensors. No `VulkanBackend`, no VRAM,

@@ -7,9 +7,10 @@ use super::{
     sanitize, standard_json, standard_run,
 };
 use crate::compare::ModelBench;
-use crate::compare::cells::{Cell, load_1min, model_dir_name, refusal, split_model_name};
+use crate::compare::cells::{Cell, model_dir_name, refusal, split_model_name};
 use crate::compare::stop::Stop;
 use infr_core::config::Config;
+use infr_plat::load::load_1min;
 use std::sync::Arc;
 
 /// Resolve `model` and read its trained context. A failure of the model itself (it does not

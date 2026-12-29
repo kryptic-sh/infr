@@ -509,9 +509,9 @@ impl SeamModel {
     /// for the copy reset and refill `depth` untimed per rep), and time ONE metric: `pg` = a
     /// whole (P prefill + G decode)
     /// turn, `n_gen > 0` = decode at depth, else prefill of `n_prompt` at depth. Every step, warm
-    /// or timed, feeds what `workload` says. Returns the per-rep tokens/sec samples AND the
-    /// [`BenchPlacement`] the run actually used, so the number can be attributed after the fact
-    /// instead of being an unlabelled throughput figure.
+    /// or timed, feeds what `workload` says. Returns the per-rep tokens/sec samples, the
+    /// [`BenchPlacement`] the run actually used, and the resolved [`BenchDevice`], so the number
+    /// can be attributed after the fact instead of being an unlabelled throughput figure.
     ///
     /// Each rep busy-waits `rep_pause` once its KV is at `depth`, so it starts after a time with
     /// no GPU work.
@@ -525,7 +525,7 @@ impl SeamModel {
         pg: Option<(usize, usize)>,
         reps: usize,
         rep_pause: std::time::Duration,
-    ) -> Result<(Vec<f64>, BenchPlacement)> {
+    ) -> Result<(Vec<f64>, BenchPlacement, BenchDevice)> {
         crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("vulkan init: {e}"))?;
@@ -545,7 +545,7 @@ impl SeamModel {
         pg: Option<(usize, usize)>,
         reps: usize,
         rep_pause: std::time::Duration,
-    ) -> Result<(Vec<f64>, BenchPlacement)> {
+    ) -> Result<(Vec<f64>, BenchPlacement, BenchDevice)> {
         // One scope over every rep: they share one session, sized against these pins.
         let _scope = crate::seam::enter_model_scope(vk, &self.cfg);
         let (p_eff, g_eff) = pg.unwrap_or((n_prompt, n_gen));
@@ -692,7 +692,7 @@ impl SeamModel {
             rep_pause,
             ..self.build_bench_placement(state.as_ref(), vk.submit_cap_now(), experts_paged)
         };
-        Ok((samples, placement))
+        Ok((samples, placement, BenchDevice::vulkan(vk)))
     }
 
     /// Build a [`BenchPlacement`] from the live session's KV state (falling back to the resolved

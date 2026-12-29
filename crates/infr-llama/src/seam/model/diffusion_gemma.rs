@@ -165,6 +165,11 @@ impl DiffusionGemmaSession<CpuBackend> {
     pub(super) fn new_cpu(be: CpuBackend, max_ctx: usize) -> Self {
         Self::new(be, Box::new(CpuBinding), max_ctx)
     }
+
+    /// The resolved [`super::BenchDevice`] for this CPU session.
+    pub fn bench_device(&self) -> super::BenchDevice {
+        super::BenchDevice::cpu()
+    }
 }
 
 impl DiffusionGemmaSession<infr_vulkan::VulkanBackend> {
@@ -180,12 +185,22 @@ impl DiffusionGemmaSession<infr_vulkan::VulkanBackend> {
     pub(crate) fn vram_probe(&self) -> infr_vulkan::VramProbe {
         self.be.vram_probe()
     }
+
+    /// The resolved [`super::BenchDevice`] for this Vulkan session.
+    pub fn bench_device(&self) -> super::BenchDevice {
+        super::BenchDevice::vulkan(&self.be)
+    }
 }
 
 #[cfg(target_os = "macos")]
 impl DiffusionGemmaSession<infr_metal::MetalBackend> {
     pub(super) fn new_metal(be: infr_metal::MetalBackend, max_ctx: usize) -> Self {
         Self::new(be, Box::new(MetalBinding), max_ctx)
+    }
+
+    /// The resolved [`super::BenchDevice`] for this Metal session.
+    pub fn bench_device(&self) -> super::BenchDevice {
+        super::BenchDevice::metal(self.device_name())
     }
 }
 

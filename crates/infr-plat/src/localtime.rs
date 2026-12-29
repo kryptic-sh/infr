@@ -129,13 +129,20 @@ unsafe extern "C" {
 #[cfg(not(any(unix, all(windows, target_env = "msvc"))))]
 compile_error!("infr-plat's strftime_local is implemented for Unix and for Windows with the UCRT");
 
-/// Local calendar fields, as the C library's local-time conversion filled them. Only
-/// [`LocalTm::at`] makes one, so the `tm` that reaches `strftime` is never caller-built: its fields
-/// are in range, and its `tm_zone` pointer, where the platform has one, is the C library's own.
-struct LocalTm(libc::tm);
+/// Calendar fields, as the C library's local or UTC conversion filled them. Only
+/// [`CalendarTm::at`] makes one, so the `tm` that reaches `strftime` is never caller-built: its
+/// fields are in range, and its `tm_zone` pointer, where the platform has one, is the C
+/// library's own.
+struct CalendarTm(libc::tm);
 
-impl LocalTm {
-    fn at(now: SystemTime) -> Result<Self, StrftimeError> {
+#[derive(Clone, Copy)]
+enum Zone {
+    Local,
+    Utc,
+}
+
+impl CalendarTm {
+    fn at(now: SystemTime, zone: Zone) -> Result<Self, StrftimeError> {
         // Whole seconds since the epoch, rounded toward the past on both sides of it.
         let secs = match now.duration_since(UNIX_EPOCH) {
             Ok(since) => i64::try_from(since.as_secs()).ok(),
@@ -158,17 +165,24 @@ impl LocalTm {
         // SAFETY: every field of `tm` is an integer or, on the platforms that carry `tm_zone`, a
         // raw pointer, so all-zero bytes are a valid value of it.
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        // SAFETY: both pointers are to locals that are live and exclusively ours for the call,
-        // which reads one `time_t` and writes one `tm`. The call may also read the `TZ`
-        // environment variable (when is per C library, see `strftime_local`), and does so without
-        // `std`'s environment lock; nothing here can rule out a write racing that read, which is
-        // the limitation `strftime_local` documents, along with why it holds in this workspace.
         #[cfg(unix)]
-        let converted = unsafe { !libc::localtime_r(&time, &mut tm).is_null() };
-        // SAFETY: as above, with the UCRT's argument order (destination first). It reports a
-        // time it cannot convert through its return value.
+        let converted = match zone {
+            // SAFETY: both pointers are to locals that are live and exclusively ours for the call,
+            // which reads one `time_t` and writes one `tm`. `localtime_r` may also read the `TZ`
+            // environment variable without `std`'s environment lock; see `strftime_local`.
+            Zone::Local => unsafe { !libc::localtime_r(&time, &mut tm).is_null() },
+            // SAFETY: both pointers are to locals that are live and exclusively ours for the call,
+            // which reads one `time_t` and writes one UTC `tm`.
+            Zone::Utc => unsafe { !libc::gmtime_r(&time, &mut tm).is_null() },
+        };
         #[cfg(windows)]
-        let converted = unsafe { libc::localtime_s(&mut tm, &time) == 0 };
+        let converted = match zone {
+            // SAFETY: as above, with the UCRT's argument order (destination first). It reports a
+            // time it cannot convert through its return value.
+            Zone::Local => unsafe { libc::localtime_s(&mut tm, &time) == 0 },
+            // SAFETY: as above, converting `time` to UTC fields in `tm`.
+            Zone::Utc => unsafe { libc::gmtime_s(&mut tm, &time) == 0 },
+        };
         if converted {
             Ok(Self(tm))
         } else {
@@ -182,8 +196,8 @@ impl LocalTm {
         let mut buf = [0u8; FIELD_CAPACITY];
         // SAFETY: `buf` is writable for the `buf.len()` bytes `strftime` is told it may use, NUL
         // included. `format` is NUL-terminated by its last element and holds no earlier NUL
-        // (`conv.0` is one of `CONVERSIONS`). `self.0` came from the C library's own local-time
-        // conversion (see `LocalTm`), and `conv` is a conversion every supported C library
+        // (`conv.0` is one of `CONVERSIONS`). `self.0` came from the C library's own time
+        // conversion (see `CalendarTm`), and `conv` is a conversion every supported C library
         // implements, so the call cannot reach the UCRT's invalid-parameter handler.
         let written = unsafe {
             strftime(
@@ -261,7 +275,27 @@ fn unpadded(field: &str) -> &str {
 /// It holds in this workspace because no production code mutates the process environment, which
 /// `crates/infr-core/tests/no_env_mutation.rs` enforces across every crate's `src/` tree.
 pub fn strftime_local(fmt: &str, now: SystemTime) -> Result<String, StrftimeError> {
-    let tm = LocalTm::at(now)?;
+    strftime_with(fmt, now, Zone::Local)
+}
+
+/// Formats `now` in UTC (`gmtime_r` / `gmtime_s`) by the `strftime` format `fmt`, using the same
+/// conversion validation as [`strftime_local`].
+///
+/// On Windows UCRT, `struct tm` carries no timezone field, so `%z` and `%Z` still reflect the
+/// process's local zone there; callers formatting UTC timestamps should write a literal `Z` (as
+/// [`utc_basic`] does).
+pub fn strftime_utc(fmt: &str, now: SystemTime) -> Result<String, StrftimeError> {
+    strftime_with(fmt, now, Zone::Utc)
+}
+
+/// Formats `now` in UTC as a basic ISO 8601 stamp without colons (`YYYYMMDDTHHMMSSZ`, e.g.
+/// `20261221T081500Z`), which is safe in file names on Windows.
+pub fn utc_basic(now: SystemTime) -> Result<String, StrftimeError> {
+    strftime_utc("%Y%m%dT%H%M%SZ", now)
+}
+
+fn strftime_with(fmt: &str, now: SystemTime, zone: Zone) -> Result<String, StrftimeError> {
+    let tm = CalendarTm::at(now, zone)?;
     let mut out = String::with_capacity(fmt.len());
     let mut chars = fmt.chars();
     while let Some(c) = chars.next() {
@@ -429,6 +463,13 @@ mod tests {
                 }
             }
         }
+        // UTC ignores `TZ` in every zone.
+        if utc_basic(UNIX_EPOCH + NOON_UTC).as_deref() != Ok("20240705T120000Z") {
+            wrong.push(format!(
+                "utc_basic under {zone}: {:?}",
+                utc_basic(UNIX_EPOCH + NOON_UTC)
+            ));
+        }
         assert!(wrong.is_empty(), "TZ={zone}\n{}", wrong.join("\n"));
     }
 
@@ -593,6 +634,28 @@ mod tests {
         assert_eq!(
             strftime_local("literal", unconvertible),
             Err(StrftimeError::Time)
+        );
+        assert_eq!(strftime_utc("%Y", unconvertible), Err(StrftimeError::Time));
+    }
+
+    #[test]
+    fn utc_basic_formats_compact_stamp_without_colons() {
+        assert_eq!(
+            utc_basic(UNIX_EPOCH + NOON_UTC).as_deref(),
+            Ok("20240705T120000Z")
+        );
+        assert_eq!(utc_basic(UNIX_EPOCH).as_deref(), Ok("19700101T000000Z"));
+        let now_stamp = utc_basic(SystemTime::now()).expect("current system time formats");
+        assert_eq!(now_stamp.len(), 16, "{now_stamp}");
+        assert!(now_stamp.ends_with('Z'), "{now_stamp}");
+        assert!(!now_stamp.contains(':'), "{now_stamp}");
+        assert_eq!(
+            strftime_utc("%F %T", UNIX_EPOCH + NOON_UTC).as_deref(),
+            Ok("2024-07-05 12:00:00")
+        );
+        assert_eq!(
+            strftime_utc("%Q", UNIX_EPOCH + NOON_UTC),
+            Err(StrftimeError::Conversion("%Q".to_string()))
         );
     }
 }

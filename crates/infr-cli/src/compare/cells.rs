@@ -1,6 +1,6 @@
 //! The pure half of `infr compare --standard`: the shape cells, their canonical labels, the
 //! standard set's plan, number formatting, and the refusals a cell gets before any process starts.
-//! Nothing here runs a model or touches a file except [`load_1min`].
+//! Nothing here runs a model or touches a file.
 
 use anyhow::Context;
 
@@ -196,25 +196,6 @@ pub enum Tool {
 /// llama.cpp, llama.cpp, infr.
 pub const ABBA: [Tool; 4] = [Tool::Infr, Tool::Llama, Tool::Llama, Tool::Infr];
 
-/// The 1-minute load average, `None` where it cannot be read. Read from `/proc/loadavg`, so
-/// only verified on Linux; macOS and Windows report `None`.
-pub fn load_1min() -> Option<f64> {
-    #[cfg(target_os = "linux")]
-    {
-        parse_loadavg(&std::fs::read_to_string("/proc/loadavg").ok()?)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
-}
-
-/// The first field of a `/proc/loadavg` line.
-#[cfg(any(target_os = "linux", test))]
-pub fn parse_loadavg(text: &str) -> Option<f64> {
-    text.split_whitespace().next()?.parse().ok()
-}
-
 /// The model's name when `path` is inside a Hugging Face cache entry: the `<name>` of its
 /// `models--<org>--<name>` component. A model directory the hub resolved is a snapshot, named by
 /// its hash, so the file name of that path says nothing.
@@ -391,16 +372,6 @@ mod tests {
         assert_eq!(parse_turn(" 8192 , 512 ").unwrap(), (8192, 512));
         assert!(parse_turn("2048").is_err());
         assert!(parse_turn("a,b").is_err());
-    }
-
-    #[test]
-    fn the_load_is_the_first_loadavg_field() {
-        assert_eq!(
-            parse_loadavg("0.73 6.19 11.30 2/2000 2194431\n"),
-            Some(0.73)
-        );
-        assert_eq!(parse_loadavg(""), None);
-        assert_eq!(parse_loadavg("busy 1 2"), None);
     }
 
     #[test]

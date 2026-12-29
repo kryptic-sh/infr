@@ -21,6 +21,8 @@ pub struct VulkanShared {
     /// only the device.
     pub(crate) instance: &'static ash::Instance,
     pub(crate) physical_device: vk::PhysicalDevice,
+    /// Snapshot `VulkanN` index this backend bound (`select_physical_device`).
+    pub(crate) device_index: usize,
     pub(crate) device: ash::Device,
     pub(crate) queue: vk::Queue,
     pub(crate) submit_queue: crate::lease::Queue,

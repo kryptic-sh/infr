@@ -172,7 +172,7 @@ pub fn cmd_bench(
     // (`-u`/`device.ubatch`) rides the same config. Nothing to set here — straight to the seam.
     let model = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg.clone())?;
     let workload = workload_arg.load(&model)?;
-    let (samples, placement) =
+    let (samples, placement, device) =
         model.bench_vulkan(&workload, n_prompt, n_gen, depth, pg, reps, rep_pause)?;
     let label = if let Some((p, g)) = pg {
         format!("pg{p}+{g}")
@@ -209,6 +209,7 @@ pub fn cmd_bench(
         workload.label(),
         mtp.as_ref(),
         Some(&placement),
+        &device,
     );
     Ok(())
 }
@@ -388,6 +389,7 @@ fn cmd_bench_metal(
         // the depth warm resets the materialized tokens). A fresh backend per rep re-paid those
         // one-time costs inside the measurement.
         let mut sess = model.metal_session(shape.max_ctx)?;
+        let device = infr_llama::BenchDevice::metal(sess.device_name());
         // One untimed warmup: build the weight caches and compile pipelines.
         let _ = model.bench_metal(&mut sess, &workload, 8, 2, true, false);
         let reuse_depth =
@@ -454,6 +456,7 @@ fn cmd_bench_metal(
             workload.label(),
             mtp.as_ref(),
             None, // Metal has no Vulkan placement ladder / submit splitter to report.
+            &device,
         );
         Ok(())
     }
@@ -505,6 +508,7 @@ fn cmd_bench_cpu(
         json,
         workload.label(),
         None,
+        &infr_llama::BenchDevice::cpu(),
     );
     Ok(())
 }

@@ -195,9 +195,15 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     } else {
         0
     };
-    let per_row =
-        (12 * cfg.n_ff + 96 * cfg.n_embd + attn_pv + attn_s + moe + deltanet + shortconv + mamba2)
-            as u64;
+    let per_row = (12 * cfg.n_ff
+        + 96 * cfg.n_embd
+        + if cfg.cohere2 { 4 * cfg.n_embd } else { 0 }
+        + attn_pv
+        + attn_s
+        + moe
+        + deltanet
+        + shortconv
+        + mamba2) as u64;
     let split_shortfall = if !score_tile && head128_no_window && rows < 256 {
         // The adaptive per-row grid aims for a fixed chunk count whatever the context, so the
         // short turn's bound covers it while staying below the 256-row price.
@@ -268,11 +274,15 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
         cfg.moe.is_none() || cfg.dual_moe() || (0..cfg.n_layer).any(|l| !cfg.is_moe_layer(l));
     let dense_ffn_phase = if has_dense_ffn {
         let n_ff = cfg.n_ff as u64;
+        let par_attn = if cfg.cohere2 { 4 * n_embd } else { 0 };
         rows.saturating_mul(
-            12u64.saturating_mul(n_ff).max(
-                8u64.saturating_mul(n_ff)
-                    .saturating_add(6u64.saturating_mul(n_embd)),
-            ),
+            12u64
+                .saturating_mul(n_ff)
+                .max(
+                    8u64.saturating_mul(n_ff)
+                        .saturating_add(6u64.saturating_mul(n_embd)),
+                )
+                .saturating_add(par_attn),
         )
     } else {
         0

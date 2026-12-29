@@ -105,3 +105,15 @@ macro_rules! kimi_k2_pre_re {
 pub(super) const KIMI_K2_PRE_RE: &str = kimi_k2_pre_re!(
     r"\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{F900}-\x{FAFF}\x{20000}-\x{2A6DF}\x{2A700}-\x{2B73F}\x{2B740}-\x{2B81F}\x{2B820}-\x{2CEAF}\x{2CEB0}-\x{2EBEF}\x{2F800}-\x{2FA1F}"
 );
+
+/// Command-R / Cohere pre-tokenizer patterns (`tokenizer.ggml.pre == "command-r"` → llama.cpp's
+/// `LLAMA_VOCAB_PRE_TYPE_COMMAND_R`): split individual digits first, then the GPT-2 regex.
+pub(super) const COMMAND_R_PRE_RES: [&str; 2] = [
+    r"\p{N}",
+    r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)",
+];
+
+/// Tiny Aya / Cohere2MoE pre-tokenizer patterns (`tokenizer.ggml.pre` `"tiny_aya"` and
+/// `"cohere2moe"` → llama.cpp's `LLAMA_VOCAB_PRE_TYPE_TINY_AYA`): split digit runs into groups
+/// of three from the right, then the GPT-4o / Llama-4 regex.
+pub(super) const TINY_AYA_PRE_RES: [&str; 2] = [r"\d{1,3}(?=(?:\d{3})*\b)", LLAMA4_PRE_RE];

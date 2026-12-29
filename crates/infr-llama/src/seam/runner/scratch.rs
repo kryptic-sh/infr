@@ -69,6 +69,7 @@ pub(super) struct Scratch {
     pub(super) m2: Option<Mamba2Scratch>,
     pub(super) lfm_scratch: Option<(TensorId, TensorId, TensorId)>,
     pub(super) head_gate: Option<TensorId>,
+    pub(super) par_attn: Option<TensorId>,
 }
 
 /// Declare them; the order fixes their tensor ids.
@@ -228,6 +229,7 @@ pub(super) fn declare_scratch(
         .filter(|_| c.lfm3)
         .map(|(_, _, gate)| gate)
         .or_else(|| c.step35.then(|| g.internal(f32_2d(batch, c.max_n_head()))));
+    let par_attn = c.cohere2.then(|| g.internal(f32_2d(batch, ne)));
 
     Scratch {
         hn,
@@ -267,6 +269,7 @@ pub(super) fn declare_scratch(
         m2,
         lfm_scratch,
         head_gate,
+        par_attn,
     }
 }
 

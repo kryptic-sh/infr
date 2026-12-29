@@ -75,9 +75,10 @@ impl ArchCtx<'_> {
             && !hy_v3
             && !hy_v4_flash
             && arch != crate::arch::MIMO2
+            && arch != crate::arch::COHERE2MOE
         {
             bail!(
-                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
+                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
                  (MTP/NextN); got nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
                 crate::arch::QWEN35,
                 crate::arch::QWEN35_MOE,
@@ -92,11 +93,12 @@ impl ArchCtx<'_> {
                 crate::arch::HY_V3,
                 crate::arch::HY_V4_FLASH,
                 crate::arch::MIMO2,
+                crate::arch::COHERE2MOE,
             );
         }
         // The reference caps qwen35, qwen4exp, and glm-dsa MTP graphs at a single MTP block, while
         // infr skips trailing NextN blocks cleanly across deepseek32, glm-dsa, glm5-next, hy_v3,
-        // hy_v4_flash, mimo2, step35, nemotron_h*, and qwen3next.
+        // hy_v4_flash, mimo2, step35, nemotron_h*, cohere2moe, and qwen3next.
         if n_layer_nextn > 1
             && !deepseek32
             && !glm_dsa
@@ -107,6 +109,7 @@ impl ArchCtx<'_> {
             && arch != crate::arch::MIMO2
             && arch != crate::arch::STEP35
             && arch != crate::arch::QWEN3NEXT
+            && arch != crate::arch::COHERE2MOE
         {
             bail!(
                 "{arch} MTP: nextn_predict_layers={n_layer_nextn} > 1 not supported (the \
@@ -143,6 +146,7 @@ impl ArchCtx<'_> {
             minimax_m2,
             minimax_m3,
             lfm2_moe,
+            cohere2_moe,
             hy_v3,
             hy_v4,
             hy_v4_flash,
@@ -196,10 +200,11 @@ impl ArchCtx<'_> {
                 let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
                 vec![self.shared_experts_width(n_ff_exp)?; blocks.trunk]
             }
-            None if minimax_m2 || lfm2_moe || self.mimo2 || self.nemotron_h => {
+            None if minimax_m2 || lfm2_moe || cohere2_moe || self.mimo2 || self.nemotron_h => {
                 // `minimax-m2.cpp` never reads `feed_forward_length`, and an all-MoE `lfm2moe` /
-                // `mimo2` or FFN-less `nemotron_h` file needs no dense FFN scratch (`lfm2_checks` /
-                // `mimo2_checks` / `nemotron_h_layout` inspect layer roles).
+                // `cohere2moe` / `mimo2` or FFN-less `nemotron_h` file needs no dense FFN scratch
+                // (`lfm2_checks` / `cohere2_checks` / `mimo2_checks` / `nemotron_h_layout` inspect
+                // layer roles).
                 vec![0; blocks.trunk]
             }
             None if glm_dsa
@@ -294,6 +299,7 @@ impl ArchCtx<'_> {
             falcon_h1,
             granite_hybrid,
             plamo2,
+            cohere2_moe,
             qwen35,
             qwen3next,
             qwen4exp,
@@ -307,6 +313,18 @@ impl ArchCtx<'_> {
             // to it when absent.
             let norm_eps = self.req_f32("attention.layer_norm_epsilon")?;
             return Ok(rms_eps.unwrap_or(norm_eps));
+        }
+        if cohere2_moe {
+            // `cohere2moe.cpp`: at least one of `layer_norm_epsilon` or `layer_norm_rms_epsilon`
+            // must be present; absent `layer_norm_rms_epsilon` resolves to `0.0` (LayerNorm).
+            let has_norm = g
+                .metadata()
+                .get(&mk("attention.layer_norm_epsilon"))
+                .is_some();
+            if !has_norm && rms_eps.is_none() {
+                bail!("missing Cohere2 MoE norm epsilon");
+            }
+            return Ok(rms_eps.unwrap_or(0.0));
         }
         // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp`, `hunyuan-vl.cpp`,
         // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `qwen3next.cpp`, `seed-oss.cpp`, `hy-v3.cpp`,
@@ -355,6 +373,7 @@ impl ArchCtx<'_> {
             deepseek4,
             lfm2,
             lfm2_moe,
+            cohere2,
             lfm3,
             mimo2,
             gemma,
@@ -365,25 +384,26 @@ impl ArchCtx<'_> {
         } = *self;
         let mk = |k: &str| self.mk(k);
         // deepseek4 keeps `attention.sliding_window` required; LFM3, `openai-moe.cpp`, `mimo2.cpp`,
-        // `step35.cpp`, and `hy-v4-flash.cpp` read it too. `lfm2` reads it optionally (like
-        // `gemma`), while `lfm2moe` does not enable SWA.
-        let swa_window = if deepseek4 || lfm3 || gpt_oss || mimo2 || step35 || hy_v4_flash {
-            self.req_dim("attention.sliding_window")?
-        } else if gemma || (lfm2 && !lfm2_moe) {
-            self.opt_number("attention.sliding_window")?
-        } else {
-            0
-        };
+        // `step35.cpp`, `hy-v4-flash.cpp`, `cohere2.cpp`, and `cohere2moe.cpp` read it too. `lfm2`
+        // reads it optionally (like `gemma`), while `lfm2moe` does not enable SWA.
+        let swa_window =
+            if deepseek4 || lfm3 || gpt_oss || mimo2 || step35 || hy_v4_flash || cohere2 {
+                self.req_dim("attention.sliding_window")?
+            } else if gemma || (lfm2 && !lfm2_moe) {
+                self.opt_number("attention.sliding_window")?
+            } else {
+                0
+            };
         let swa_pattern = self.swa_pattern(swa_window, n_layer)?;
         // gemma3's SWA layers rope at a SMALLER base than its full layers, which is what this
-        // field is for. deepseek4's sliding-window layers do not, and `lfm2.cpp::get_rope_params`
-        // keeps the global `rope_theta` on SWA layers too.
+        // field is for. deepseek4's sliding-window layers do not, and `lfm2.cpp::get_rope_params` /
+        // `cohere2*.cpp::get_rope_params` keep the global `rope_theta` on SWA layers too.
         let swa_rope_theta = if lfm3 || hy_v4_flash {
             // Required, as `lfm3.cpp` reads it with a plain `get_key`.
             meta_f64(g, &mk("rope.freq_base_swa"))?
                 .with_context(|| format!("{} missing", mk("rope.freq_base_swa")))?
                 as f32
-        } else if swa_window > 0 && !deepseek4 && !gpt_oss && !lfm2 {
+        } else if swa_window > 0 && !deepseek4 && !gpt_oss && !lfm2 && !cohere2 {
             meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(10000.0, |f| f as f32)
         } else if gpt_oss {
             // `openai-moe.cpp` starts the window layers' base at the model's own, which the
@@ -674,6 +694,16 @@ impl ArchCtx<'_> {
                     n_layer_dense_lead,
                     moe.map_or(0, |m| m.n_ff_exp),
                 )?
+            } else if self.cohere2_moe {
+                let n_shared = self.opt_number("expert_shared_count")?;
+                if n_shared > 0 {
+                    match self.opt_number("expert_shared_feed_forward_length")? {
+                        0 => self.shared_experts_width(moe.map_or(0, |m| m.n_ff_exp))?,
+                        w => w,
+                    }
+                } else {
+                    0
+                }
             } else if llama4 {
                 moe.map_or(0, |m| m.n_ff_exp)
             } else if deepseek

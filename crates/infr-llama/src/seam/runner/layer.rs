@@ -65,6 +65,7 @@ pub(super) struct LayerCtx<'a> {
     pub(super) qk_ones: Option<TensorId>,
     pub(super) hc_ones: Option<TensorId>,
     pub(super) engram_lookup_ones: Option<TensorId>,
+    pub(super) ln_zero: Option<TensorId>,
     pub(super) mla_q_gain: Option<TensorId>,
     pub(super) ix_q_gain: Option<TensorId>,
     pub(super) hadamard: &'a Option<HadamardOps>,
@@ -723,14 +724,29 @@ pub(super) fn emit_layer(
         hidden
     };
     if let Some(an) = lw.attn_norm {
-        g.push(Op::RmsNorm {
-            x: attn_in,
-            weight: an,
-            dst: hn,
-            rows: batch as u32,
-            dim: ne as u32,
-            eps,
-        });
+        if c.layer_norm {
+            let ln_zero = lc
+                .ln_zero
+                .expect("layer_norm build always declares ln_zero");
+            g.push(Op::LayerNorm {
+                x: attn_in,
+                weight: an,
+                bias: ln_zero,
+                dst: hn,
+                rows: batch as u32,
+                dim: ne as u32,
+                eps: c.norm_eps,
+            });
+        } else {
+            g.push(Op::RmsNorm {
+                x: attn_in,
+                weight: an,
+                dst: hn,
+                rows: batch as u32,
+                dim: ne as u32,
+                eps,
+            });
+        }
     }
     if c.sub_norm {
         g.push(Op::ActQuant {
@@ -810,6 +826,33 @@ pub(super) fn emit_layer(
         g.push(Op::Add {
             a: hidden,
             b: sub,
+            dst: hidden,
+            n: (batch * ne) as u32,
+        });
+        return;
+    }
+    if c.cohere2 {
+        // Cohere2 / Cohere2-MoE: parallel attention + FFN sharing `hn = norm(hidden)`:
+        // `hidden = ffn(hn) + hidden + attn(hn)` (`cohere2.cpp` / `cohere2moe.cpp`).
+        emit_mixer(g, lc, &cx, &layer, lw, lin, last_mla_key_mask);
+        let par_attn = lc.s.par_attn.expect("cohere2 declares Scratch::par_attn");
+        g.push(Op::Copy {
+            src: sub,
+            src_off: 0,
+            dst: par_attn,
+            dst_off: 0,
+            n: (batch * ne) as u32,
+        });
+        emit_ffn(g, &cx, &ffn, lin, route_h);
+        g.push(Op::Add {
+            a: sub,
+            b: hidden,
+            dst: hidden,
+            n: (batch * ne) as u32,
+        });
+        g.push(Op::Add {
+            a: hidden,
+            b: par_attn,
             dst: hidden,
             n: (batch * ne) as u32,
         });

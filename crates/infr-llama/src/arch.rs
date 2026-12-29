@@ -339,6 +339,24 @@ pub const GRANITE_HYBRID: &str = "granitehybrid";
 /// `ffn_gate.weight`, and optional `output.weight` tied to `token_embd.weight` when absent.
 /// `llama.cpp: src/models/plamo2.cpp`.
 pub const PLAMO2: &str = "plamo2";
+/// Cohere 2 (`cohere2`, e.g. Command A / Aya Expanse): parallel attention + SwiGLU FFN sharing one
+/// `attn_norm` (`hidden = ffn(norm(hidden)) + hidden + attn(norm(hidden))`, no `ffn_norm`),
+/// mean-centered LayerNorm (`Op::LayerNorm` with zero bias and `attention.layer_norm_epsilon`),
+/// sliding-window attention pattern (default period 4, `dense_first = false`: SWA layers use
+/// NORM RoPE at global `rope.freq_base`, full layers are NoPE), required `logit_scale`
+/// multiplier on output logits, and output tied to `token_embd.weight`. Runs on CPU only.
+/// `llama.cpp: src/models/cohere2.cpp`.
+pub const COHERE2: &str = "cohere2";
+/// Cohere 2 MoE (`cohere2moe`, e.g. Tiny Aya / Command A Vision): the [`COHERE2`] parallel
+/// attention + FFN block with `dense_first = true` SWA pattern (default period 4; leading dense
+/// prefix `leading_dense_block_count` keeps RoPE even on non-SWA layers), dual norm selection
+/// (`attention.layer_norm_rms_epsilon` when non-zero -> RMSNorm, else `attention.layer_norm_epsilon`
+/// -> mean-centered LayerNorm), leading dense SiLU blocks + routed MoE (`expert_gating_func`
+/// defaulting to sigmoid, optional `expert_weights_norm` / `expert_weights_scale`, split or fused
+/// `ffn_gate_up_exps`, optional ungated shared expert averaged as `0.5 * (moe + shexp)`),
+/// optional `output.weight` fallback, and skipped trailing NextN/MTP blocks. Runs on CPU only.
+/// `llama.cpp: src/models/cohere2moe.cpp`.
+pub const COHERE2MOE: &str = "cohere2moe";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -355,7 +373,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM2 | LFM2MOE | LFM3 | MISTRAL3 | MINIMAX_M2
         | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
         | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
-        | PLAMO2 => Activation::Silu,
+        | PLAMO2 | COHERE2 | COHERE2MOE => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
@@ -411,6 +429,8 @@ pub const TRANSFORMER: &[&str] = &[
     FALCON_H1,
     GRANITE_HYBRID,
     PLAMO2,
+    COHERE2,
+    COHERE2MOE,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,
@@ -545,6 +565,8 @@ pub const ALL: &[&str] = &[
     FALCON_H1,
     GRANITE_HYBRID,
     PLAMO2,
+    COHERE2,
+    COHERE2MOE,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,

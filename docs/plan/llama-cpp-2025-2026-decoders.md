@@ -3,10 +3,10 @@
 **Status:** in progress (2026-12-29): Stage 1 CPU reference, synthetic
 `llama.cpp` parity, and non-CPU backend refusals done for all 5 Track 1A slices
 (`1A.1` `lfm2`, `1A.2` `lfm2moe`, `1A.3` `falcon-h1`, `1A.4` `granitehybrid`,
-and `1A.5` `plamo2`); remaining Stage 1 slices execute after current in-flight
-CPU plans, and Stage 2 executes after
-[Plan 61](61-gpu-shaders-for-new-models.md) and
-[Plan 62](62-hardware-shader-gaps.md).
+and `1A.5` `plamo2`) and Track 1B slices `1B.1` (`cohere2`) and `1B.2`
+(`cohere2moe`); remaining Stage 1 slices execute after current in-flight CPU
+plans, and Stage 2 executes after [Plan 61](61-gpu-shaders-for-new-models.md)
+and [Plan 62](62-hardware-shader-gaps.md).
 
 Scoped from `llama.cpp` upstream commit `89a6a4704` (2026-12-02) against
 `crates/infr-llama/src/arch.rs`. Covers **16 active** modern decoder
@@ -89,17 +89,17 @@ lineage):
 
 ### Track 1B — Active SWA / MLA / MoE Frontier Decoders (9)
 
-| Slice | Arch string    | Upstream builder (`src/models/`) | Core delta over infr today                                                                                                |
-| ----- | -------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| 1B.1  | `cohere2`      | `cohere2.cpp` (151L)             | SWA + NoPE layers, final logit scale, config/metadata branch over `llama`                                                 |
-| 1B.2  | `cohere2moe`   | `cohere2moe.cpp` (413L)          | `cohere2` SWA + NoPE + logit scale with routed MoE + shared expert                                                        |
-| 1B.3  | `bailingmoe2`  | `bailingmoe2.cpp` (207L)         | QK-norm + routed MoE with `exp_probs_b` bias and shared expert                                                            |
-| 1B.4  | `bailingmoe3`  | `bailingmoe3.cpp` (512L)         | `Op::Kda` (`kda_safe_gate`, `kda_gate_lower_bound`) + GQA/MLA hybrid + MoE                                                |
-| 1B.5  | `dots1`        | `dots1.cpp` (189L)               | QK-norm + routed MoE with `exp_probs_b` bias and shared expert                                                            |
-| 1B.6  | `dots3note`    | `dots3note.cpp` (438L)           | Absorbed MLA + per-layer SWA MLA (`*_swa`), DSA indexer (`indexer.types`), `Op::HeadGate`, dense lead + shared-expert MoE |
-| 1B.7  | `minicpm5_moe` | `minicpm5-moe.cpp` (221L)        | `Op::HeadGate` + routed MoE with `exp_probs_b` bias and shared expert                                                     |
-| 1B.8  | `mellum`       | `mellum.cpp` (373L)              | SWA + QK-norm + MoE code-model schedule                                                                                   |
-| 1B.9  | `afmoe`        | `afmoe.cpp` (271L)               | SWA + NoPE + QK-norm + sandwich norms + `Op::HeadGate` + routed MoE (`exp_probs_b` + `shexp`)                             |
+| Slice | Arch string    | Upstream builder (`src/models/`) | Core delta over infr today                                                                                                                                                                                                                                         |
+| ----- | -------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1B.1  | `cohere2`      | `cohere2.cpp` (151L)             | **CPU Stage 1 done (2026-12-29; Vulkan/Metal refused):** parallel attention + SwiGLU FFN, mean-centered `Op::LayerNorm`, SWA + NoPE (`dense_first = false`), `logit_scale` multiplier, tied `output`                                                               |
+| 1B.2  | `cohere2moe`   | `cohere2moe.cpp` (413L)          | **CPU Stage 1 done (2026-12-29; Vulkan/Metal refused):** `cohere2` parallel block (`dense_first = true`, RoPE on dense prefix), RMSNorm/LayerNorm selector, dense lead + routed MoE + `0.5 * (moe + shexp)` shared expert, `logit_scale` multiplier, skipped NextN |
+| 1B.3  | `bailingmoe2`  | `bailingmoe2.cpp` (207L)         | QK-norm + routed MoE with `exp_probs_b` bias and shared expert                                                                                                                                                                                                     |
+| 1B.4  | `bailingmoe3`  | `bailingmoe3.cpp` (512L)         | `Op::Kda` (`kda_safe_gate`, `kda_gate_lower_bound`) + GQA/MLA hybrid + MoE                                                                                                                                                                                         |
+| 1B.5  | `dots1`        | `dots1.cpp` (189L)               | QK-norm + routed MoE with `exp_probs_b` bias and shared expert                                                                                                                                                                                                     |
+| 1B.6  | `dots3note`    | `dots3note.cpp` (438L)           | Absorbed MLA + per-layer SWA MLA (`*_swa`), DSA indexer (`indexer.types`), `Op::HeadGate`, dense lead + shared-expert MoE                                                                                                                                          |
+| 1B.7  | `minicpm5_moe` | `minicpm5-moe.cpp` (221L)        | `Op::HeadGate` + routed MoE with `exp_probs_b` bias and shared expert                                                                                                                                                                                              |
+| 1B.8  | `mellum`       | `mellum.cpp` (373L)              | SWA + QK-norm + MoE code-model schedule                                                                                                                                                                                                                            |
+| 1B.9  | `afmoe`        | `afmoe.cpp` (271L)               | SWA + NoPE + QK-norm + sandwich norms + `Op::HeadGate` + routed MoE (`exp_probs_b` + `shexp`)                                                                                                                                                                      |
 
 ### Track 1C — Notable New-Block Decoders (2)
 
@@ -125,12 +125,12 @@ Executes after Stage 1 CPU parity is complete and after
    eligibility (`eligibility.rs`, `params.glsl`), and synced
    `crates/infr-vulkan/src/precision_table.rs` + `precision_tokens/*.snap`.
 2. **Existing-kernel fast path (`lfm2`, `lfm2moe`, `falcon-h1`, `granitehybrid`,
-   `plamo2`, Track 1B):** once Plan 61 / Plan 62 land `Op::Mamba2` and
-   `Op::Kda`, Track 1A and most of Track 1B reuse existing Vulkan `ShortConv`,
-   `Mamba2`, `Kda` (adding `-DLOWER_BOUND` to `kda*.comp` for `bailingmoe3`),
-   `Mla` / `LightningIndexer` (per-layer SWA MLA geometry for `dots3note`), and
-   MoE kernels — lift their Vulkan refusals alongside GPU seam and tolerance
-   tests.
+   `plamo2`, `cohere2`, `cohere2moe`, Track 1B):** once Plan 61 / Plan 62 land
+   `Op::Mamba2` and `Op::Kda`, Track 1A and most of Track 1B reuse existing
+   Vulkan `ShortConv`, `Mamba2`, `Kda` (adding `-DLOWER_BOUND` to `kda*.comp`
+   for `bailingmoe3`), `Mla` / `LightningIndexer` (per-layer SWA MLA geometry
+   for `dots3note`), and MoE kernels — lift their Vulkan refusals alongside GPU
+   seam and tolerance tests.
 3. **Track 1C shader slices:**
    - **2.1 — `Op::Xielu` (`apertus`):** vectorized `vec4` `xielu.comp` with
      `-DQ8` fusion and decode-replay eligibility.

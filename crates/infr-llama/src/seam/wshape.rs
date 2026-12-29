@@ -112,7 +112,9 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             vec![ne]
         }
         "post_attention_norm" | "post_ffw_norm" if c.plamo2 => vec![ne],
-        "ffn_norm.weight" if !c.qwen4exp && !c.nemotron_h && !c.falcon_h1 => vec![ne],
+        "ffn_norm.weight" if !c.qwen4exp && !c.nemotron_h && !c.falcon_h1 && !c.cohere2 => {
+            vec![ne]
+        }
         "ffn_norm" if c.falcon_h1 => vec![ne],
         "attn_res_score.weight" | "ffn_res_score.weight" if c.attn_res_block_size > 0 => {
             vec![ne]
@@ -1605,5 +1607,56 @@ mod tests {
         assert_checked(&cfg, "blk.1.attn_q_norm.weight", &[8, 4]);
         assert_checked(&cfg, "blk.1.attn_k_norm.weight", &[8, 2]);
         assert_checked(&cfg, "blk.1.attn_output.weight", &[32, 32]);
+    }
+
+    #[test]
+    fn cohere2_and_cohere2moe_shapes_are_checked() {
+        let cfg = Config {
+            cohere2: true,
+            layer_norm: true,
+            n_layer: 2,
+            n_embd: 32,
+            n_ff: 48,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            vocab: 40,
+            ..Config::default()
+        };
+        assert_checked(&cfg, "output_norm.weight", &[32]);
+        assert_checked(&cfg, "blk.0.attn_norm.weight", &[32]);
+        assert_eq!(expected_weight_shape(&cfg, "blk.0.ffn_norm.weight"), None);
+        assert_checked(&cfg, "blk.0.attn_q.weight", &[32, 32]);
+        assert_checked(&cfg, "blk.0.attn_k.weight", &[32, 16]);
+        assert_checked(&cfg, "blk.0.attn_v.weight", &[32, 16]);
+        assert_checked(&cfg, "blk.0.attn_output.weight", &[32, 32]);
+        assert_checked(&cfg, "blk.0.ffn_gate.weight", &[32, 48]);
+        assert_checked(&cfg, "blk.0.ffn_up.weight", &[32, 48]);
+        assert_checked(&cfg, "blk.0.ffn_down.weight", &[48, 32]);
+
+        let moe_cfg = Config {
+            cohere2: true,
+            n_layer: 2,
+            n_layer_dense_lead: 1,
+            n_embd: 32,
+            n_ff: 48,
+            shexp_ff: 24,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 16,
+            vocab: 40,
+            fused_exps_layers: [1].into(),
+            moe: Some(moe(4, 2, 24)),
+            ..Config::default()
+        };
+        assert_checked(&moe_cfg, "blk.0.attn_q.weight", &[32, 64]);
+        assert_checked(&moe_cfg, "blk.0.attn_output.weight", &[64, 32]);
+        assert_checked(&moe_cfg, "blk.0.ffn_gate.weight", &[32, 48]);
+        assert_checked(&moe_cfg, "blk.1.ffn_gate_inp.weight", &[32, 4]);
+        assert_checked(&moe_cfg, "blk.1.ffn_gate_up_exps.weight", &[32, 48, 4]);
+        assert_checked(&moe_cfg, "blk.1.ffn_down_exps.weight", &[24, 32, 4]);
+        assert_checked(&moe_cfg, "blk.1.ffn_gate_shexp.weight", &[32, 24]);
+        assert_checked(&moe_cfg, "blk.1.ffn_up_shexp.weight", &[32, 24]);
+        assert_checked(&moe_cfg, "blk.1.ffn_down_shexp.weight", &[24, 32]);
     }
 }

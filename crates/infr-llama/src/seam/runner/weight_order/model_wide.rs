@@ -221,6 +221,10 @@ pub(super) fn upload_ones(up: &mut Uploader<'_>) -> AResult<()> {
     {
         up.vector(&vec![1.0f32; engram.head_dim])?;
     }
+    // `cohere2` / `cohere2moe` (`Config::layer_norm`): zero bias for mean-centered `Op::LayerNorm`.
+    if c.layer_norm {
+        up.vector(&vec![0.0f32; c.n_embd])?;
+    }
     Ok(())
 }
 
@@ -231,12 +235,14 @@ pub(super) fn declare_ones(d: &mut Declarer<'_>) -> Ones {
     let qk = c.kq_l2norm.then(|| d.wpush());
     let hc = (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core() || c.glm5_next).then(|| d.wpush());
     let engram_lookup = (c.hy_v4_flash && c.dsv41_engram.is_some()).then(|| d.wpush());
+    let ln_zero = c.layer_norm.then(|| d.wpush());
     Ones {
         v,
         router,
         qk,
         hc,
         engram_lookup,
+        ln_zero,
     }
 }
 

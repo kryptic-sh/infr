@@ -744,6 +744,18 @@ fn pre_types_split_and_merge_like_the_reference() {
         &["HelloWorld", " it's"],
         &["333", "3", " x"],
     ];
+    // GPT-2 regex after splitting each digit individually (`command-r`).
+    const COMMAND_R: Chunks = [
+        &["e", "\u{301}", "x"],
+        &["HelloWorld", " it", "'s"],
+        &["3", "3", "3", "3", " x"],
+    ];
+    // GPT-4o regex after grouping digit runs in threes from the right (`tiny_aya` / `cohere2moe`).
+    const TINY_AYA: Chunks = [
+        &["e\u{301}x"],
+        &["Hello", "World", " it's"],
+        &["3", "333", " x"],
+    ];
     // (names, probe chunks, ids of "2024", ids of "abc"), by what llama.cpp does with them.
     let expected: &[Row] = &[
         (
@@ -795,6 +807,8 @@ fn pre_types_split_and_merge_like_the_reference() {
         (&["tekken", "pixtral"], TEKKEN, &SINGLES, &IGNORED),
         (&["tekken-num3"], TEKKEN_NUM3, &SINGLES, &IGNORED),
         (&["kimi-k2"], KIMI_K2, &TRIPLES, &MERGED),
+        (&["command-r"], COMMAND_R, &SINGLES, &MERGED),
+        (&["tiny_aya", "cohere2moe"], TINY_AYA, &SINGLES, &MERGED),
         (
             &["llama4", "gpt-4o", "kanana2", "talkie", "minimax-m2"],
             GPT4O,

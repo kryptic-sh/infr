@@ -1,6 +1,7 @@
 //! Model hyper-parameters: [`Config`], what a GGUF's metadata says about a model, and the
 //! getters derived from it. `config/parse.rs` reads it from the file.
 
+mod cohere2;
 mod deepseek;
 mod deepseek41;
 mod dimensions;
@@ -361,6 +362,15 @@ pub struct Config {
     /// `ssm_x` -> RMS-normed `B`/`C`/`dt`) + NEOX-RoPE GQA (per-head QK RMSNorm) + sandwich norms
     /// + fused `ffn_up.weight` (`[n_embd, 2*n_ff]`) SwiGLU FFN. `false` for every other arch.
     pub plamo2: bool,
+    /// Cohere 2 (`arch::COHERE2` / `arch::COHERE2MOE`): parallel attention + FFN sharing
+    /// `attn_norm` (no `ffn_norm`), SWA + NoPE layers (`swa_layers` / `rope_pattern`),
+    /// `logit_scale` multiplier on output logits, and `0.5 * (moe + shexp)` averaging when
+    /// `cohere2moe` carries a shared expert. `false` for every other arch.
+    pub cohere2: bool,
+    /// Whether `attn_norm` and `output_norm` run mean-centered `Op::LayerNorm` with zero bias
+    /// (`eps = norm_eps`) instead of `Op::RmsNorm` (`eps = rms_eps`). Set for `cohere2` and for
+    /// `cohere2moe` when `attention.layer_norm_rms_epsilon` is absent or `0.0`.
+    pub layer_norm: bool,
     /// `granitehybrid` / `plamo2`: which trunk layers are Mamba-2 recurrent layers
     /// (`attention.head_count_kv[il] == 0`). Empty for every other arch.
     pub mamba2_layers: Vec<bool>,
@@ -373,7 +383,8 @@ pub struct Config {
     pub residual_scale: f32,
     /// Granite `attention.scale` (`0.0` = default `1 / sqrt(head_dim)`).
     pub attention_scale: f32,
-    /// Granite `logit_scale` (`0.0` = unscaled; non-zero divides logits by `logit_scale`).
+    /// Output `logit_scale` (`0.0` = unscaled; Granite divides logits by `logit_scale`, while
+    /// `cohere2` / `cohere2moe` multiply logits by `logit_scale`).
     pub logit_scale: f32,
     /// LFM3: which layers are short-convolution layers (`attention.head_count_kv[il] == 0`, as
     /// `lfm3.cpp::load_arch_hparams` decides). Empty for every other arch.
@@ -637,10 +648,10 @@ pub struct Config {
     /// `deepseek4`.
     pub indexer_top_k: usize,
     /// llama.cpp's `hparams.f_norm_eps` — the epsilon of a non-RMS LayerNorm, DISTINCT from
-    /// [`Config::rms_eps`] (`f_norm_rms_eps`, read from the GGUF). The lightning indexer's
-    /// `k_norm` is the only mean-centred norm anywhere in this family, and `deepseek32.cpp`
-    /// HARDCODES its epsilon rather than reading a key. `0.0` for every other arch — none of them
-    /// emits `Op::LayerNorm` at all.
+    /// [`Config::rms_eps`] (`f_norm_rms_eps`, read from the GGUF). Used by lightning-indexer
+    /// `k_norm` (`deepseek32`, `mistral-large4`, etc.) and by `cohere2` / `cohere2moe` when
+    /// [`Config::layer_norm`] is active. `0.0` for every other arch — none of them emits
+    /// `Op::LayerNorm` at all.
     pub norm_eps: f32,
     /// DeepSeek V2+ MLA: Q LoRA rank (wq_a output dim, q_a_norm dim, wq_b input dim). `0` when the
     /// "lite" variant carries a direct `wq` instead.

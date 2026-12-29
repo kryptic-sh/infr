@@ -115,6 +115,8 @@ fn every_architecture_states_its_ffn_activation() {
         (FALCON_H1, Silu),
         (GRANITE_HYBRID, Silu),
         (PLAMO2, Silu),
+        (COHERE2, Silu),
+        (COHERE2MOE, Silu),
         (KIMI_LINEAR, Silu),
         (
             KIMI_K3,

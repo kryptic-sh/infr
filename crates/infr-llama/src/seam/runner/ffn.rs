@@ -550,6 +550,15 @@ fn emit_moe(
             rows: batch as u32,
             n: ne as u32,
         });
+        // `cohere2moe.cpp`: averages routed MoE and shared expert outputs (`0.5 * (moe + shexp)`).
+        if c.cohere2 {
+            g.push(Op::Scale {
+                x: sub,
+                dst: sub,
+                s: 0.5,
+                n: (batch * ne) as u32,
+            });
+        }
     }
 }
 

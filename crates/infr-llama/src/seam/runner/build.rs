@@ -324,6 +324,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
                 qk: qk_ones,
                 hc: hc_ones,
                 engram_lookup: engram_lookup_ones,
+                ln_zero,
             },
         mla_q_gain,
         ix_q_gain,
@@ -431,6 +432,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         qk_ones,
         hc_ones,
         engram_lookup_ones,
+        ln_zero,
         mla_q_gain,
         ix_q_gain,
         hadamard: &hadamard,
@@ -473,6 +475,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         q4_hc_head,
         hc_carry,
         hc_ones,
+        ln_zero,
         hc: s.hc,
     };
     emit_hc_head(&mut g, &tail);

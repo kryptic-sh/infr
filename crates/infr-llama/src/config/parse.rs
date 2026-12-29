@@ -69,7 +69,9 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::NEMOTRON_H
         | crate::arch::NEMOTRON_H_MOE
         | crate::arch::FALCON_H1
-        | crate::arch::GRANITE_HYBRID => false,
+        | crate::arch::GRANITE_HYBRID
+        | crate::arch::COHERE2
+        | crate::arch::COHERE2MOE => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
@@ -161,6 +163,8 @@ pub(super) struct ArchCtx<'a> {
     pub(super) falcon_h1: bool,
     pub(super) granite_hybrid: bool,
     pub(super) plamo2: bool,
+    pub(super) cohere2: bool,
+    pub(super) cohere2_moe: bool,
     pub(super) mistral3: bool,
 }
 
@@ -270,6 +274,8 @@ impl<'a> ArchCtx<'a> {
         let falcon_h1 = arch == crate::arch::FALCON_H1;
         let granite_hybrid = arch == crate::arch::GRANITE_HYBRID;
         let plamo2 = arch == crate::arch::PLAMO2;
+        let cohere2_moe = arch == crate::arch::COHERE2MOE;
+        let cohere2 = arch == crate::arch::COHERE2 || cohere2_moe;
         Ok(Self {
             g,
             arch,
@@ -313,6 +319,8 @@ impl<'a> ArchCtx<'a> {
             falcon_h1,
             granite_hybrid,
             plamo2,
+            cohere2,
+            cohere2_moe,
             mistral3,
         })
     }

@@ -1,5 +1,6 @@
 //! [`Config::from_gguf_file`]: parsing a [`Config`] from GGUF metadata and tensor headers.
 
+use super::super::cohere2::{cohere2_checks, cohere2_logit_scale, cohere2_swa_and_rope};
 use super::super::dimensions::{
     check_size_products, held_count, largest_tensor_dimension, model_number,
     positive_model_dimension,
@@ -144,6 +145,8 @@ impl Config {
             falcon_h1,
             granite_hybrid,
             plamo2,
+            cohere2,
+            cohere2_moe,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -205,6 +208,10 @@ impl Config {
             meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(0.0, |v| v as f32)
         } else if kimi_k31 {
             meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(1e-5, |v| v as f32)
+        } else if cohere2 && !cohere2_moe {
+            cx.req_f32("attention.layer_norm_epsilon")?
+        } else if cohere2_moe {
+            meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(0.0, |v| v as f32)
         } else {
             0.0
         };
@@ -226,6 +233,11 @@ impl Config {
             || lfm2_moe
         {
             meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize
+        } else if cohere2_moe {
+            model_number(
+                &mk("leading_dense_block_count"),
+                cx.req_u64("leading_dense_block_count")?,
+            )?
         } else if hy_v3 {
             hy_v3_dense_lead(g, &arch, n_layer)?
         } else {
@@ -246,8 +258,22 @@ impl Config {
         } else {
             Vec::new()
         };
+        let (cohere2_swa_layers, cohere2_rope_pattern) = if cohere2 {
+            cohere2_swa_and_rope(
+                g,
+                &arch,
+                n_layer_all,
+                n_layer,
+                n_layer_dense_lead,
+                cohere2_moe,
+            )?
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let rope_pattern = if mistral_large4 {
             mistral_large4_rope_pattern(g, &arch, n_layer)?
+        } else if cohere2 {
+            cohere2_rope_pattern
         } else {
             Vec::new()
         };
@@ -454,6 +480,19 @@ impl Config {
             rope_theta
         };
         let rms_eps = cx.rms_eps()?;
+        let layer_norm = (cohere2 && !cohere2_moe) || (cohere2_moe && rms_eps == 0.0);
+        if layer_norm && (!norm_eps.is_finite() || norm_eps < 0.0) {
+            bail!(
+                "{} = {norm_eps} must be finite and non-negative",
+                mk("attention.layer_norm_epsilon")
+            );
+        }
+        if cohere2_moe && (!rms_eps.is_finite() || rms_eps < 0.0) {
+            bail!(
+                "{} = {rms_eps} must be finite and non-negative",
+                mk("attention.layer_norm_rms_epsilon")
+            );
+        }
         let norm_eps = if hy_v4 && indexer_top_k > 0 {
             rms_eps
         } else {
@@ -536,7 +575,7 @@ impl Config {
                 yarn: yarn_file.is_some(),
                 linear: rope_linear_factor != 1.0,
                 head_dim,
-                swa_base: lfm3 || (swa_window > 0 && !deepseek4 && !lfm2),
+                swa_base: lfm3 || (swa_window > 0 && !deepseek4 && !lfm2 && !cohere2),
             },
             rope_dim,
             rope_theta,
@@ -602,6 +641,8 @@ impl Config {
             (mimo2_swa, 0)
         } else if step35 || hy_v4_flash {
             (step35_swa_layers, 0)
+        } else if cohere2 {
+            (cohere2_swa_layers, 0)
         } else if lfm2 {
             cx.lfm2_extras(swa_window, &shortconv_layers)?
         } else {
@@ -692,8 +733,11 @@ impl Config {
         } else {
             None
         };
-        let (embedding_scale, residual_scale, attention_scale, logit_scale) =
-            cx.granite_hybrid_scales()?;
+        let (embedding_scale, residual_scale, attention_scale, logit_scale) = if cohere2 {
+            (0.0, 0.0, 0.0, cohere2_logit_scale(g, &arch)?)
+        } else {
+            cx.granite_hybrid_scales()?
+        };
         let granite_nope =
             granite_hybrid && !meta_bool(g, &mk("rope.scaling.finetuned"))?.unwrap_or(true);
         let qkv_bias = qkv_projection_biases(g, &arch, n_layer, attn_mask.as_deref())?;
@@ -812,6 +856,8 @@ impl Config {
             falcon_h1,
             granite_hybrid,
             plamo2,
+            cohere2,
+            layer_norm,
             mamba2_layers,
             granite_nope,
             embedding_scale,
@@ -851,6 +897,7 @@ impl Config {
                 || qwen4exp
                 || qwen3next
                 || hy_v3
+                || cohere2_moe
             {
                 fused_exps_layers(g)
             } else {
@@ -992,6 +1039,9 @@ impl Config {
         }
         if plamo2 {
             plamo2_checks(g, &cfg)?;
+        }
+        if cohere2 {
+            cohere2_checks(g, &cfg, cohere2_moe)?;
         }
         Ok(cfg)
     }

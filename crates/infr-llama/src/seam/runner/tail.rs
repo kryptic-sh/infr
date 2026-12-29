@@ -36,6 +36,7 @@ pub(super) struct TailCtx<'a> {
     pub(super) q4_hc_head: Option<Qwen4HcMixW>,
     pub(super) hc_carry: bool,
     pub(super) hc_ones: Option<TensorId>,
+    pub(super) ln_zero: Option<TensorId>,
     pub(super) hc: HcScratch,
 }
 
@@ -195,6 +196,7 @@ pub(super) fn emit_lm_head(
         w_out_norm,
         w_lm,
         hadamard,
+        ln_zero,
         ..
     } = *cx;
     // Tail — skipped entirely for headless builds (`logits_rows == 0 && h_rows == 0`, the batched
@@ -227,14 +229,27 @@ pub(super) fn emit_lm_head(
             hidden
         };
     let normed = if let Some(w_out_norm) = w_out_norm {
-        g.push(Op::RmsNorm {
-            x: tail_in,
-            weight: w_out_norm,
-            dst: hn,
-            rows: batch as u32,
-            dim: ne as u32,
-            eps,
-        });
+        if c.layer_norm {
+            let zero_bias = ln_zero.expect("layer_norm build always declares ln_zero");
+            g.push(Op::LayerNorm {
+                x: tail_in,
+                weight: w_out_norm,
+                bias: zero_bias,
+                dst: hn,
+                rows: batch as u32,
+                dim: ne as u32,
+                eps: c.norm_eps,
+            });
+        } else {
+            g.push(Op::RmsNorm {
+                x: tail_in,
+                weight: w_out_norm,
+                dst: hn,
+                rows: batch as u32,
+                dim: ne as u32,
+                eps,
+            });
+        }
         hn
     } else {
         tail_in
@@ -287,7 +302,11 @@ pub(super) fn emit_lm_head(
             g.push(Op::Scale {
                 x: logits,
                 dst: logits,
-                s: 1.0 / c.logit_scale,
+                s: if c.cohere2 {
+                    c.logit_scale
+                } else {
+                    1.0 / c.logit_scale
+                },
                 n: (c.vocab * logits_rows) as u32,
             });
         }

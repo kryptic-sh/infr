@@ -94,6 +94,7 @@ impl ArchCtx<'_> {
             nemotron_h,
             granite_hybrid,
             lfm2_moe,
+            cohere2_moe,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -136,6 +137,7 @@ impl ArchCtx<'_> {
             || nemotron_h_has_moe
             || granite_hybrid_has_moe
             || lfm2_moe
+            || cohere2_moe
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -212,6 +214,12 @@ impl ArchCtx<'_> {
                 )?
             } else if granite_hybrid {
                 granite_hybrid_expert_ff(n_ff_layers, &mk("feed_forward_length"))?
+            } else if cohere2_moe {
+                match glm_dsa_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)? {
+                    0 if n_ff > 0 => n_ff,
+                    0 => bail!("{} must be positive", mk("expert_feed_forward_length")),
+                    w => w,
+                }
             } else if qwen3next {
                 qwen3next_expert_ff(
                     g,
@@ -393,6 +401,17 @@ impl ArchCtx<'_> {
                     other => bail!("{key} = {other} is not supported"),
                 };
                 (gating, true, false, 1.0)
+            } else if cohere2_moe {
+                let key = mk("expert_gating_func");
+                let gf = meta_u8(g, &key)?.unwrap_or(0);
+                let gating = match gf {
+                    0 | 2 => infr_core::graph::MoeGating::Sigmoid,
+                    1 => infr_core::graph::MoeGating::Softmax,
+                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
+                    other => bail!("{key} = {other} is not supported"),
+                };
+                let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
+                (gating, norm, false, routed_weights_scale()?)
             } else {
                 // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma, gpt-oss (whose builder asks
                 // for a softmax over the selected biased logits, the same weights as a full-row

@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic cohere2moe (LayerNorm + shared expert) of synthetic_cohere2.rs at
+# the last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_cohere2 -- --ignored \
+#   synthetic_cohere2_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 7.1525574e-7
+# tokens: 3 11 5 40 27 8 61 14 33 20 47 9
+-3.8134068e-1
+9.792958e-1
+8.3800244e-1
+1.2736912e-1
+9.104694e-1
+7.0771384e-1
+7.8348136e-1
+1.5549078e0
+-4.7920355e-1
+1.8895215e0
+-1.7302863e-2
+-7.077349e-1
+3.624001e-1
+1.0207124e0
+-3.297109e-1
+3.3667457e-1
+-9.340471e-1
+2.1974745e-1
+5.741462e-1
+-2.1226922e-1
+1.823616e-1
+2.3108076e-1
+4.4532835e-1
+2.1307893e-1
+-1.5529612e-1
+2.6505554e-1
+7.9275036e-1
+1.1518818e-1
+-8.846158e-1
+-1.2697108e-2
+1.1124902e0
+-1.9963346e-1
+7.341943e-1
+1.577607e-1
+-1.0359446e0
+5.448582e-1
+7.8104675e-1
+-1.3225925e0
+4.7980553e-1
+-8.2790154e-1
+-6.5387726e-1
+-5.4817915e-1
+-2.736532e-1
+-2.7442163e-1
+-1.6581802e0
+-7.5609624e-1
+-9.464541e-1
+-4.638437e-1
+-6.243428e-1
+-2.2487223e-1
+-8.961685e-1
+-4.4744056e-1
+4.390537e-1
+8.0859415e-2
+-1.6826079e0
+7.6962554e-1
+-9.862337e-1
+2.985342e-1
+5.0982326e-1
+-2.9055238e-1
+1.7072892e-1
+-5.4048675e-1
+6.213516e-3
+1.2811308e0

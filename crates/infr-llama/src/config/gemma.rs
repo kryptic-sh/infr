@@ -249,6 +249,7 @@ impl ArchCtx<'_> {
             gpt_oss,
             step35,
             hy_v4_flash,
+            cohere2,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -258,37 +259,44 @@ impl ArchCtx<'_> {
         // has no full layers (`set_swa_pattern(0)`). `Config::is_swa_layer` special-cases the arch
         // instead — reading `attention.sliding_window_pattern` here would invent a period the file
         // does not declare and make five layers in six look full.
-        // LFM3, mimo2, step35, and hy_v4_flash name each layer instead (`swa_layers` below), so they
-        // have no period either.
-        let swa_pattern =
-            if swa_window == 0 || deepseek4 || lfm2 || lfm3 || mimo2 || step35 || hy_v4_flash {
-                0
-            } else if let Some(arr) = g
-                .metadata()
-                .get(&mk("attention.sliding_window_pattern"))
-                .and_then(MetaValue::as_arr)
-            {
-                let pattern = arr
-                    .iter()
-                    .position(|v| matches!(v, MetaValue::Bool(false)))
-                    .map_or(default_pattern, |i| i + 1);
-                check_swa_pattern_periodic(
-                    &mk("attention.sliding_window_pattern"),
-                    arr,
-                    n_layer,
-                    pattern,
-                )?;
-                pattern
-            } else {
-                let key = mk("attention.sliding_window_pattern");
-                let pattern = meta_u64(g, &key)?.unwrap_or(default_pattern as u64) as usize;
-                // A period of 0 slides every layer in llama.cpp (`set_swa_pattern(0)`), which
-                // `periodic_swa_layer` cannot say.
-                if gpt_oss && pattern == 0 {
-                    bail!("{key} = 0 (every layer sliding-window) is not supported");
-                }
-                pattern
-            };
+        // LFM3, mimo2, step35, hy_v4_flash, and cohere2/cohere2moe name each layer instead
+        // (`swa_layers` below), so they have no period either.
+        let swa_pattern = if swa_window == 0
+            || deepseek4
+            || lfm2
+            || lfm3
+            || mimo2
+            || step35
+            || hy_v4_flash
+            || cohere2
+        {
+            0
+        } else if let Some(arr) = g
+            .metadata()
+            .get(&mk("attention.sliding_window_pattern"))
+            .and_then(MetaValue::as_arr)
+        {
+            let pattern = arr
+                .iter()
+                .position(|v| matches!(v, MetaValue::Bool(false)))
+                .map_or(default_pattern, |i| i + 1);
+            check_swa_pattern_periodic(
+                &mk("attention.sliding_window_pattern"),
+                arr,
+                n_layer,
+                pattern,
+            )?;
+            pattern
+        } else {
+            let key = mk("attention.sliding_window_pattern");
+            let pattern = meta_u64(g, &key)?.unwrap_or(default_pattern as u64) as usize;
+            // A period of 0 slides every layer in llama.cpp (`set_swa_pattern(0)`), which
+            // `periodic_swa_layer` cannot say.
+            if gpt_oss && pattern == 0 {
+                bail!("{key} = 0 (every layer sliding-window) is not supported");
+            }
+            pattern
+        };
         Ok(swa_pattern)
     }
 

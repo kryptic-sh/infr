@@ -150,6 +150,8 @@ pub(super) struct Ones {
     pub(super) hc: Option<TensorId>,
     /// `hy_v4_flash` Engram's `[head_dim]` ones vector for weightless bucket-row RMSNorm.
     pub(super) engram_lookup: Option<TensorId>,
+    /// Zero bias `[n_embd]` for `Op::LayerNorm` without a learned bias (`cohere2` / `cohere2moe`).
+    pub(super) ln_zero: Option<TensorId>,
 }
 
 /// The handles of a layer's norms between its mixer and its FFN.
@@ -692,7 +694,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
 /// The norms between the mixer and the FFN.
 fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
-    if c.nemotron_h {
+    if c.nemotron_h || c.cohere2 {
         return Ok(());
     }
     // bitnet SubLN: the attention-output RMSNorm sits BETWEEN the attention op and `wo` in
@@ -730,7 +732,7 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 
 fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
     let c = d.cx.c;
-    if c.nemotron_h {
+    if c.nemotron_h || c.cohere2 {
         return PreFfnNorms {
             attn_sub_norm: None,
             post_attn: None,

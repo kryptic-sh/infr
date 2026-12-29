@@ -11,6 +11,9 @@ use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 #[path = "config_tests/bounds.rs"]
 mod bounds;
 
+#[path = "config_tests/cohere2.rs"]
+mod cohere2;
+
 #[path = "config_tests/deepseek.rs"]
 mod deepseek;
 

@@ -40,7 +40,12 @@ pub(super) fn model_dims(c: &Config) -> ModelDims {
         0
     };
     let mla_qhead = if c.deepseek2 || c.hy_v4 {
-        c.head_k_mla + c.qk_rope_dim
+        let has_nope = (0..c.n_layer).any(|l| c.is_nope_layer(l));
+        if has_nope {
+            c.key_length + c.qk_rope_dim
+        } else {
+            c.head_k_mla + c.qk_rope_dim
+        }
     } else {
         0
     };

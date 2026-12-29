@@ -44,6 +44,9 @@ mod minimax_m2;
 #[path = "config_tests/mistral3.rs"]
 mod mistral3;
 
+#[path = "config_tests/mistral_large4.rs"]
+mod mistral_large4;
+
 #[path = "config_tests/moe.rs"]
 mod moe;
 

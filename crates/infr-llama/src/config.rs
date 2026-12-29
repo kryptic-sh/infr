@@ -15,6 +15,7 @@ mod lfm3;
 mod mimo2;
 mod minimax_m2;
 mod mistral3;
+mod mistral_large4;
 mod moe;
 mod parse;
 mod qwen35;
@@ -414,11 +415,26 @@ pub struct Config {
     /// (`neox = false`), `f_norm_eps = 0.0`, default-sigmoid MoE gating, and per-layer
     /// `attention.indexer.types` ([`Config::indexer_types`]).
     pub glm_dsa: bool,
+    /// Mistral Large 4 (`arch == "mistral-large4"`): also sets [`Config::deepseek2`] for the
+    /// shared absorbed MLA + MoE machinery, and adds SSMax on attention Q and indexer Q,
+    /// LayerNorm indexer Q with `attention.layer_norm_epsilon`, NORM RoPE on the indexer,
+    /// per-layer `attention.rope_pattern` (`NoPE` layers zero-pad the rope tail), cross-layer
+    /// `attention.kv_source_map`, `attention.indexer.types`, required `rope_freqs.weight`, raw
+    /// `yarn_log_multiplier`, plain `1/sqrt(key_length_mla)` score scale, and
+    /// `final_logit_softcapping`.
+    pub mistral_large4: bool,
     /// Per-trunk-layer DSA indexer flags (`{arch}.attention.indexer.types`): `true` = full
     /// lightning indexer (computes and caches keys and updates the top-k mask); `false` = shared
-    /// indexer layer reusing the previous full layer's selected mask. Populated for `glm-dsa` and
-    /// for `hy_v4` when `indexer_top_k > 0`; empty elsewhere.
+    /// indexer layer reusing the previous full layer's selected mask. Populated for `glm-dsa`,
+    /// `mistral-large4`, and `hy_v4` (when `indexer_top_k > 0`); empty elsewhere.
     pub indexer_types: Vec<bool>,
+    /// Per-trunk-layer RoPE flags (`{arch}.attention.rope_pattern`): `true` = RoPE active,
+    /// `false` = NoPE. Empty outside `mistral-large4`.
+    pub rope_pattern: Vec<bool>,
+    /// Per-trunk-layer MLA KV source index (`{arch}.attention.kv_source_map`): `kv_source_map[il]
+    /// == il` when layer `il` owns its MLA cache, else `< il` pointing to an earlier own-KV
+    /// layer. Empty outside `mistral-large4`.
+    pub kv_source_map: Vec<usize>,
     /// DeepSeek V4: `true` only for `arch == "deepseek4"`, and it sets NEITHER [`Config::deepseek2`]
     /// nor [`Config::deepseek32`] — V4 is not MLA (no `kv_lora_rank`, no `wk_b`/`wv_b`), so every
     /// gate those two drive is wrong for it. What V4 shares with the family is the MoE block, the
@@ -688,16 +704,26 @@ impl Config {
     }
 
     /// Whether layer `il` computes + caches its own K/V. gemma4 E2B's later layers (`il >=
-    /// n_layer_kv_from_start`) reuse an earlier layer's cache instead. `true` for every layer of a
-    /// non-sharing model.
+    /// n_layer_kv_from_start`) and mistral-large4 layers with `kv_source_map[il] != il` reuse an
+    /// earlier layer's cache instead. `true` for every layer of a non-sharing model.
     pub fn has_own_kv(&self, il: usize) -> bool {
-        il < self.n_layer_kv_from_start
+        if !self.kv_source_map.is_empty() {
+            return self.kv_source_map.get(il).is_none_or(|&src| src == il);
+        }
+        if self.gemma4 && self.n_layer_kv_from_start > 0 {
+            return il < self.n_layer_kv_from_start;
+        }
+        true
     }
 
-    /// The cache layer whose K/V layer `il` attends to. For an own-KV layer that's `il` itself; for a
-    /// gemma4 E2B shared layer it's `n_layer_kv_from_start - (2 if SWA else 1)` (matching llama.cpp's
-    /// gemma3n/gemma4 reuse: SWA shared layers reuse the last own SWA layer, full the last own full).
+    /// The cache layer whose K/V layer `il` attends to. For an own-KV layer that's `il` itself; for
+    /// `mistral-large4` it's `kv_source_map[il]`; for a gemma4 E2B shared layer it's
+    /// `n_layer_kv_from_start - (2 if SWA else 1)` (matching llama.cpp's gemma3n/gemma4 reuse:
+    /// SWA shared layers reuse the last own SWA layer, full the last own full).
     pub fn kv_src_layer(&self, il: usize) -> usize {
+        if !self.kv_source_map.is_empty() {
+            return self.kv_source_map.get(il).copied().unwrap_or(il);
+        }
         if self.has_own_kv(il) {
             il
         } else {
@@ -726,9 +752,13 @@ impl Config {
         self.n_head.max(self.n_head_swa)
     }
 
-    /// Whether layer `il` SKIPS rope (a NoPE layer: llama4 iRoPE's global-attention layers, or
-    /// smollm3's). `false` for every model with `no_rope_step == 0`.
+    /// Whether layer `il` SKIPS rope (a NoPE layer: `mistral-large4`'s `rope_pattern[il] ==
+    /// false`, llama4 iRoPE's global-attention layers, or smollm3's). `false` for every model
+    /// with `no_rope_step == 0` and empty `rope_pattern`.
     pub fn is_nope_layer(&self, il: usize) -> bool {
+        if !self.rope_pattern.is_empty() {
+            return !self.rope_pattern.get(il).copied().unwrap_or(true);
+        }
         self.no_rope_step > 0 && (il + 1).is_multiple_of(self.no_rope_step)
     }
 
@@ -796,9 +826,12 @@ impl Config {
     }
 
     /// Whether this model carries a DeepSeek32-style MLA lightning indexer (`deepseek32`,
-    /// `glm-dsa`, or `hy_v4` with `indexer_top_k > 0`).
+    /// `glm-dsa`, `mistral-large4`, or `hy_v4` with `indexer_top_k > 0`).
     pub fn has_indexer(&self) -> bool {
-        self.deepseek32 || self.glm_dsa || (self.hy_v4 && self.indexer_top_k > 0)
+        self.deepseek32
+            || self.glm_dsa
+            || self.mistral_large4
+            || (self.hy_v4 && self.indexer_top_k > 0)
     }
 
     /// Whether trunk layer `il` runs its own full lightning indexer (`true`) vs reusing the
@@ -807,7 +840,7 @@ impl Config {
         if self.deepseek32 {
             return true;
         }
-        if self.glm_dsa {
+        if self.glm_dsa || self.mistral_large4 {
             return self.indexer_types.get(il).copied().unwrap_or(true);
         }
         if self.hy_v4 {
@@ -824,7 +857,7 @@ impl Config {
 
     /// Whether any trunk layer shares an earlier full layer's lightning-indexer mask.
     pub fn has_shared_indexer(&self) -> bool {
-        (self.glm_dsa || (self.hy_v4 && self.indexer_top_k > 0))
+        (self.glm_dsa || self.mistral_large4 || (self.hy_v4 && self.indexer_top_k > 0))
             && (0..self.n_layer).any(|il| !self.is_indexer_full(il))
     }
 

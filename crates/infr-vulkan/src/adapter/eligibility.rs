@@ -357,6 +357,7 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             // The attention temperature's factor depends on the position baked into the op at
             // record time; a replayed tape would scale every later token by the recorded one.
             Op::AttnTemp { .. } => "AttnTemp",
+            Op::Ssmax { .. } => "Ssmax",
             Op::HyperConnectPreGated { .. } => "HyperConnectPreGated",
             Op::HyperConnectPostGated { .. } => "HyperConnectPostGated",
             Op::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",

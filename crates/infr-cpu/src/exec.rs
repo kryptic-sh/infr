@@ -591,6 +591,7 @@ impl CpuBackend {
             Op::WriteKv { .. } => self.op_write_kv(cx, op)?,
             Op::Attention { .. } => self.op_attention(cx, op)?,
             Op::AttnTemp { .. } => self.op_attn_temp(cx, op)?,
+            Op::Ssmax { .. } => self.op_ssmax(cx, op)?,
             Op::HeadGate { .. } => self.op_head_gate(cx, op)?,
             Op::GatherRows { .. } => self.op_gather_rows(cx, op)?,
             Op::Mla { .. } => self.op_mla(cx, op)?,

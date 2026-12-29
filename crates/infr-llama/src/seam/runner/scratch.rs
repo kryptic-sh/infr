@@ -40,6 +40,7 @@ pub(super) struct Scratch {
     pub(super) k16: TensorId,
     pub(super) attn: TensorId,
     pub(super) mla_q: Option<TensorId>,
+    pub(super) mla_q_pad: Option<TensorId>,
     pub(super) mla_k16: Option<TensorId>,
     pub(super) mla_kv_cmpr: Option<TensorId>,
     pub(super) mla_rope: Option<TensorId>,
@@ -112,6 +113,11 @@ pub(super) fn declare_scratch(
     // DeepSeek2 MLA scratch: mla_q (f32 query with [nope|rope] per head, roped by the kernel),
     // mla_k16 (f32 K row staging; cast to f16 only at WriteKv — raw wkv_a_mqa outputs exceed f16 max before RMSNorm), mla_kv_cmpr (f32 latent for norm), mla_rope (f32 k_pe).
     let mla_q = if mla_qrow > 0 {
+        Some(g.internal(f32_2d(batch, mla_qrow)))
+    } else {
+        None
+    };
+    let mla_q_pad = if mla_qrow > 0 && (0..c.n_layer).any(|l| c.is_nope_layer(l)) {
         Some(g.internal(f32_2d(batch, mla_qrow)))
     } else {
         None
@@ -213,6 +219,7 @@ pub(super) fn declare_scratch(
         k16,
         attn,
         mla_q,
+        mla_q_pad,
         mla_k16,
         mla_kv_cmpr,
         mla_rope,

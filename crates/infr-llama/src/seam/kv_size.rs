@@ -62,12 +62,17 @@ pub fn kv_v_fmt(cfg: &Config, k_fmt: DType, v_fmt: DType) -> DType {
 /// rather than per token, and the rings are fixed-size. [`dsv4_comp_bufs`] owns their geometry.
 pub fn kv_row_elems(cfg: &Config, l: usize) -> (usize, usize) {
     if cfg.deepseek2 || cfg.hy_v4 {
+        let k_row = if cfg.has_own_kv(l) {
+            cfg.kv_lora_rank + cfg.qk_rope_dim
+        } else {
+            0
+        };
         let v_row = if cfg.has_full_indexer(l) {
             cfg.indexer_head_size
         } else {
             0
         };
-        return (cfg.kv_lora_rank + cfg.qk_rope_dim, v_row);
+        return (k_row, v_row);
     }
     if cfg.is_recurrent_layer(l) {
         return (0, 0);

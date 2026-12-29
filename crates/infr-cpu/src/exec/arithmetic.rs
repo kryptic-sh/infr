@@ -438,6 +438,73 @@ impl CpuBackend {
         Ok(())
     }
 
+    // Per-head position-dependent query scale (`Op::Ssmax`): `s[h] * ln(p + 1) + b[h]`.
+    pub(super) fn op_ssmax(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            ..
+        } = cx;
+        let weight = self.weight_reader(g, bindings);
+        let Op::Ssmax {
+            x,
+            s,
+            b,
+            dst,
+            rows,
+            n_head,
+            head_dim,
+            pos,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::Ssmax` here")
+        };
+        let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
+        let sv = weight(s)?;
+        let bv = weight(b)?;
+        ensure!(
+            sv.len() >= nh && bv.len() >= nh,
+            "cpu Op::Ssmax: s/b lengths ({}, {}) short of n_head {nh}",
+            sv.len(),
+            bv.len()
+        );
+        let total = rows
+            .checked_mul(nh)
+            .and_then(|rh| rh.checked_mul(hd))
+            .ok_or_else(|| {
+                infr_core::error::Error::backend(format!(
+                    "cpu Op::Ssmax: shape overflow ({rows} x {nh} x {hd})"
+                ))
+            })?;
+        let xs = &vals[x.0 as usize];
+        ensure!(
+            xs.len() >= total,
+            "cpu Op::Ssmax: x holds {} elements, short of {total}",
+            xs.len()
+        );
+        if total == 0 {
+            let empty = rc.zeroed(0);
+            rc.set(vals, dst.0 as usize, empty);
+            return Ok(());
+        }
+        let mut out = rc.zeroed(total);
+        self.pool().for_chunks_mut(&mut out, hd, 16, &|rh, orow| {
+            let r = rh / nh;
+            let h = rh % nh;
+            let p = u64::from(pos) + r as u64;
+            let log_p1 = math::ln((p + 1) as f32);
+            let factor = sv[h] * log_p1 + bv[h];
+            let base = rh * hd;
+            for (i, o) in orow.iter_mut().enumerate() {
+                *o = xs[base + i] * factor;
+            }
+        });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
     // LFM3 attention output gate: one sigmoid per (row, head), broadcast over the
     // head's `head_dim` lanes — see the `Op::HeadGate` doc.
     pub(super) fn op_head_gate(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {

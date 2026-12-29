@@ -262,6 +262,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::Hadamard { .. } => "Hadamard",
         Op::HadamardPerm { .. } => "HadamardPerm",
         Op::AttnTemp { .. } => "AttnTemp",
+        Op::Ssmax { .. } => "Ssmax",
         Op::Softcap { .. } => "Softcap",
         Op::Argmax { .. } => "Argmax",
         Op::ArgmaxProb { .. } => "ArgmaxProb",
@@ -609,7 +610,8 @@ impl MetalBackend {
             | Op::HyperConnectPostIndep { .. }
             | Op::Silu { .. }
             | Op::PleGate { .. }
-            | Op::LightningIndexerCand { .. } => Err(Error::Unsupported(format!(
+            | Op::LightningIndexerCand { .. }
+            | Op::Ssmax { .. } => Err(Error::Unsupported(format!(
                 "Metal Op::{} is not yet implemented",
                 op.kind()
             ))),

@@ -40,17 +40,13 @@ const GLM_5_2_DEFAULT_INDEXER_TYPES: [bool; 78] = [
     true, false, false, false, //
 ];
 
-/// Parse `{arch}.attention.indexer.types` (`bool` or non-negative integer scalar or `n_layer`-entry
-/// array) into per-trunk-layer flags (`true` = full indexer, `false` = shared indexer), falling
-/// back to `default_full(il)` when absent.
-///
-/// Refuses layer 0 being shared (`false`), because a shared indexer layer must follow a previous
-/// full indexer layer.
-pub(super) fn parse_indexer_types(
+/// Parse `{key}` (`bool` or non-negative integer scalar or `n_layer`-entry array) into
+/// per-trunk-layer flags, falling back to `default_val(il)` when absent.
+pub(super) fn parse_per_layer_bools(
     g: &Gguf,
     key: &str,
     n_layer: usize,
-    default_full: impl Fn(usize) -> bool,
+    default_val: impl Fn(usize) -> bool,
 ) -> Result<Vec<bool>> {
     let parse_elem = |idx: Option<usize>, v: &MetaValue| -> Result<bool> {
         let loc = match idx {
@@ -71,18 +67,32 @@ pub(super) fn parse_indexer_types(
         }
     };
 
-    let out: Vec<bool> = match g.metadata().get(key) {
-        None => (0..n_layer).map(default_full).collect(),
+    match g.metadata().get(key) {
+        None => Ok((0..n_layer).map(default_val).collect()),
         Some(MetaValue::Arr(arr)) => {
             check_per_layer_len(key, arr.len(), n_layer)?;
             arr.iter()
                 .enumerate()
                 .map(|(il, v)| parse_elem(Some(il), v))
-                .collect::<Result<_>>()?
+                .collect()
         }
-        Some(v) => vec![parse_elem(None, v)?; n_layer],
-    };
+        Some(v) => Ok(vec![parse_elem(None, v)?; n_layer]),
+    }
+}
 
+/// Parse `{arch}.attention.indexer.types` (`bool` or non-negative integer scalar or `n_layer`-entry
+/// array) into per-trunk-layer flags (`true` = full indexer, `false` = shared indexer), falling
+/// back to `default_full(il)` when absent.
+///
+/// Refuses layer 0 being shared (`false`), because a shared indexer layer must follow a previous
+/// full indexer layer.
+pub(super) fn parse_indexer_types(
+    g: &Gguf,
+    key: &str,
+    n_layer: usize,
+    default_full: impl Fn(usize) -> bool,
+) -> Result<Vec<bool>> {
+    let out = parse_per_layer_bools(g, key, n_layer, default_full)?;
     if n_layer > 0 && !out[0] {
         bail!(
             "{key}[0] must be full (1 / true): a shared indexer layer must follow a previous full indexer layer"

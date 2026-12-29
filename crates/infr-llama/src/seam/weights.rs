@@ -195,16 +195,18 @@ pub(super) struct DeltaW {
 /// `deepseek32` (V3.2) uses this same mixer plus the five per-layer lightning-indexer tensors on
 /// [`IndexerW`] — see `docs/models/deepseek.md` § Stage 3.
 pub(super) struct MlaW {
-    /// Q low-rank input projection `[n_embd, q_lora_rank]` (absent in lite models).
+    /// Q low-rank input projection `[n_embd, q_lora_rank]` (absent in lite / mistral-large4).
     pub(super) wq_a: Option<TensorId>,
     /// RMSNorm on the q_lora_rank-dimensional intermediate, between wq_a and wq_b.
     pub(super) q_a_norm: Option<TensorId>,
-    /// Q low-rank output `[q_lora_rank, n_head * head_k_mla]` (`wq` for lite: `[n_embd, ...]`).
+    /// Q low-rank output `[q_lora_rank, n_head * head_k_mla]` (`wq` for lite / mistral-large4).
     pub(super) wq_b: TensorId,
-    /// Combined KV compression + rope projection `[n_embd, kv_lora_rank + qk_rope_dim]`.
-    pub(super) wkv_a_mqa: TensorId,
-    /// RMSNorm on the KV latent (`kv_lora_rank`-wide) AFTER the split from k_pe.
-    pub(super) kv_a_norm: TensorId,
+    /// Combined KV compression + rope projection `[n_embd, kv_lora_rank + n_rot_l]` (`None` on
+    /// `mistral-large4` layers whose `kv_source_map[l] != l`).
+    pub(super) wkv_a_mqa: Option<TensorId>,
+    /// RMSNorm on the KV latent (`kv_lora_rank`-wide) AFTER the split from k_pe (`None` when
+    /// `wkv_a_mqa` is absent).
+    pub(super) kv_a_norm: Option<TensorId>,
     /// Absorption weight, per-head `[qk_nope_dim, kv_lora_rank]` as stored in the GGUF (attn_k_b) — wk_b[h]ᵀ maps q_nope to latent.
     pub(super) wk_b: TensorId,
     /// Output weight, per-head `[kv_lora_rank, v_head_dim]` as stored in the GGUF (attn_v_b) — applied AFTER the KQV product.
@@ -215,15 +217,20 @@ pub(super) struct MlaW {
     pub(super) sinks: Option<TensorId>,
     /// `hy_v4` `attn_gate.weight` `[n_embd, n_head * v_head_dim]`, elementwise sigmoid gate.
     pub(super) wqkv_gate: Option<TensorId>,
-    /// deepseek32's / hy_v4 full layer's lightning indexer. `Some` when the layer owns an
-    /// indexer (`deepseek32` or `hy_v4` full indexer layers); `None` otherwise.
+    /// `mistral-large4`: `attn_ssmax.weight` / `.bias` (`[n_head]`) for `Op::Ssmax` on Q.
+    pub(super) attn_ssmax_s: Option<TensorId>,
+    pub(super) attn_ssmax_b: Option<TensorId>,
+    /// deepseek32's / glm-dsa's / hy_v4's / mistral-large4's lightning indexer. `Some` on full
+    /// indexer layers; `None` otherwise.
     pub(super) indexer: Option<IndexerW>,
 }
 
-/// DeepSeek V3.2's per-layer lightning-indexer weights — the five tensors V3.2 adds to
-/// `deepseek2`'s absorbed MLA, on EVERY layer (dense-lead included: `deepseek32.cpp` creates them
-/// outside the dense/MoE branch). See `docs/models/deepseek.md` § "The lightning indexer".
+/// DeepSeek V3.2's / GLM-DSA's / Mistral Large 4's per-layer lightning-indexer weights.
 pub(super) struct IndexerW {
+    /// `mistral-large4`: `indexer.q_norm.weight` / `.bias` (`[n_embd]`) mean-centred LayerNorm
+    /// applied to the attention-normed input before `indexer.attn_q_b`.
+    pub(super) q_norm: Option<TensorId>,
+    pub(super) q_norm_b: Option<TensorId>,
     /// `indexer.k_norm.weight` `[indexer_head_size]` — the gain of a mean-centred LayerNorm
     /// (`Op::LayerNorm`), the only non-RMS norm anywhere in the DeepSeek family.
     pub(super) k_norm: TensorId,
@@ -236,9 +243,13 @@ pub(super) struct IndexerW {
     /// `indexer.attn_k.weight` `[n_embd, indexer_head_size]` — the single shared indexer KEY head
     /// (MQA: one key row per token, dotted against every indexer query head).
     pub(super) attn_k: TensorId,
-    /// `indexer.attn_q_b.weight` `[q_lora_rank, indexer_n_head * indexer_head_size]` — the indexer
-    /// queries, read off the SAME normed low-rank `qr` that `wq_b` consumes.
+    /// `indexer.attn_q_b.weight` `[q_lora_rank, indexer_n_head * indexer_head_size]` (or
+    /// `[n_embd, ...]` on `mistral-large4`) — the indexer queries.
     pub(super) attn_q_b: TensorId,
+    /// `mistral-large4`: `indexer.ssmax.weight` / `.bias` (`[indexer_n_head]`) for `Op::Ssmax` on
+    /// indexer Q before RoPE and ReLU.
+    pub(super) ssmax_s: Option<TensorId>,
+    pub(super) ssmax_b: Option<TensorId>,
 }
 
 /// DeepSeek V4's attention-mixer weights. See `docs/models/deepseek-v4.md` § "What V4 changes".

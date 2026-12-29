@@ -22,6 +22,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     match name {
         "token_embd.weight" | "output.weight" => return Some(vec![ne, c.vocab]),
         "output_norm.weight" => return Some(vec![ne]),
+        "rope_freqs.weight" if c.mistral_large4 => return Some(vec![c.qk_rope_dim / 2]),
         // V4 / Hy4 hyper-connection head, collapsing the `hc_mult` residual streams before
         // `output_norm`.
         "output_hc_fn.weight" | "output_hc_base.weight" | "output_hc_scale.weight"
@@ -238,23 +239,46 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "layer_output_scale.weight" if c.gemma4 || c.diffusion_gemma => vec![1],
         "enc_layer_output_scale.weight" if c.diffusion_gemma => vec![1],
         // DeepSeek MLA's query LoRA, joint KV down-projection, head-major absorbed K/V banks,
-        // output projection, and (on V3.2) the five per-layer lightning-indexer tensors.
+        // output projection, and (on V3.2 / GLM-DSA / Mistral Large 4) the lightning-indexer
+        // tensors.
         "attn_q_a.weight" if mla => vec![ne, c.q_lora_rank],
         "attn_q_a_norm.weight" if mla => vec![c.q_lora_rank],
         "attn_q_b.weight" if mla => vec![c.q_lora_rank, c.n_head * mla_q_head_dim(c)],
         "attn_q.weight" if mla => vec![ne, c.n_head * mla_q_head_dim(c)],
-        "attn_kv_a_mqa.weight" if mla => vec![ne, c.kv_lora_rank + c.qk_rope_dim],
+        "attn_kv_a_mqa.weight" if mla => {
+            let rope = if c.is_nope_layer(l) { 0 } else { c.qk_rope_dim };
+            vec![ne, c.kv_lora_rank + rope]
+        }
         "attn_kv_a_norm.weight" if mla => vec![c.kv_lora_rank],
-        "attn_k_b.weight" if mla => vec![c.head_k_mla, c.kv_lora_rank, c.n_head],
+        "attn_k_b.weight" if mla => {
+            let nope = if c.is_nope_layer(l) {
+                c.key_length
+            } else {
+                c.head_k_mla
+            };
+            vec![nope, c.kv_lora_rank, c.n_head]
+        }
         "attn_v_b.weight" if mla => vec![c.kv_lora_rank, c.v_head_dim, c.n_head],
         "attn_output.weight" if mla => vec![c.n_head * c.v_head_dim, ne],
+        "attn_ssmax.weight" | "attn_ssmax.bias" if mla && c.mistral_large4 => vec![c.n_head],
+        "indexer.q_norm.weight" | "indexer.q_norm.bias"
+            if mla && c.mistral_large4 && c.has_full_indexer(l) =>
+        {
+            vec![ne]
+        }
         "indexer.k_norm.weight" | "indexer.k_norm.bias" if mla && c.has_full_indexer(l) => {
             vec![c.indexer_head_size]
         }
         "indexer.proj.weight" if mla && c.has_full_indexer(l) => vec![ne, c.indexer_n_head],
         "indexer.attn_k.weight" if mla && c.has_full_indexer(l) => vec![ne, c.indexer_head_size],
         "indexer.attn_q_b.weight" if mla && c.has_full_indexer(l) => {
-            vec![c.q_lora_rank, c.indexer_n_head * c.indexer_head_size]
+            let in_f = if c.mistral_large4 { ne } else { c.q_lora_rank };
+            vec![in_f, c.indexer_n_head * c.indexer_head_size]
+        }
+        "indexer.ssmax.weight" | "indexer.ssmax.bias"
+            if mla && c.mistral_large4 && c.has_full_indexer(l) =>
+        {
+            vec![c.indexer_n_head]
         }
         _ if c.deepseek41 => return dsv41_weight_shape(c, l, role),
         _ if c.deepseek4 => return dsv4_weight_shape(c, l, role),
@@ -1085,5 +1109,49 @@ mod tests {
         );
         assert_checked(&cfg, "blk.4.indexer.attn_q_b.weight", &[16, 64]);
         assert_checked(&cfg, "blk.4.indexer.proj.weight", &[32, 4]);
+    }
+
+    #[test]
+    fn mistral_large4_shapes_are_checked() {
+        let cfg = Config {
+            deepseek2: true,
+            mistral_large4: true,
+            is_lite: true,
+            rope_freq_factors: true,
+            n_layer: 2,
+            n_embd: 32,
+            n_head: 4,
+            n_kv: 1,
+            key_length: 24,
+            head_k_mla: 16,
+            v_head_dim: 16,
+            kv_lora_rank: 16,
+            qk_rope_dim: 8,
+            indexer_n_head: 2,
+            indexer_head_size: 16,
+            indexer_top_k: 3,
+            rope_pattern: vec![true, false],
+            kv_source_map: vec![0, 1],
+            indexer_types: vec![true, false],
+            moe: Some(moe(6, 2, 24)),
+            shexp_ff: 24,
+            vocab: 64,
+            ..Config::default()
+        };
+        assert_checked(&cfg, "rope_freqs.weight", &[4]);
+        // Layer 0 (RoPE + full indexer):
+        assert_checked(&cfg, "blk.0.attn_q.weight", &[32, 4 * 24]);
+        assert_checked(&cfg, "blk.0.attn_kv_a_mqa.weight", &[32, 16 + 8]);
+        assert_checked(&cfg, "blk.0.attn_k_b.weight", &[16, 16, 4]);
+        assert_checked(&cfg, "blk.0.attn_ssmax.weight", &[4]);
+        assert_checked(&cfg, "blk.0.attn_ssmax.bias", &[4]);
+        assert_checked(&cfg, "blk.0.indexer.q_norm.weight", &[32]);
+        assert_checked(&cfg, "blk.0.indexer.q_norm.bias", &[32]);
+        assert_checked(&cfg, "blk.0.indexer.attn_q_b.weight", &[32, 2 * 16]);
+        assert_checked(&cfg, "blk.0.indexer.ssmax.weight", &[2]);
+        assert_checked(&cfg, "blk.0.indexer.ssmax.bias", &[2]);
+        // Layer 1 (NoPE + shared indexer): full `key_length = 24` nope, no rope tail on KV.
+        assert_checked(&cfg, "blk.1.attn_kv_a_mqa.weight", &[32, 16]);
+        assert_checked(&cfg, "blk.1.attn_k_b.weight", &[24, 16, 4]);
     }
 }

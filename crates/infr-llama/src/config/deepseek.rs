@@ -126,15 +126,18 @@ impl ArchCtx<'_> {
             deepseek32,
             glm_dsa,
             hy_v4,
+            mistral_large4,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         // MLA metadata: shared across deepseek2/32/mistral4/glm-dsa and hy_v4.
         let (q_lora_rank, kv_lora_rank, key_length_mla, value_length_mla, qk_rope_dim) =
             if deepseek2 || hy_v4 {
-                let require_mla = deepseek32 || glm_dsa || hy_v4;
+                let require_mla = deepseek32 || glm_dsa || hy_v4 || mistral_large4;
+                let require_q_lora = deepseek32 || glm_dsa || hy_v4;
                 if require_mla {
-                    // `deepseek32.cpp`, `glm-dsa.cpp`, and `hy-v4.cpp` all require MLA
+                    // `deepseek32.cpp`, `glm-dsa.cpp`, `mistral-large4.cpp`, and `hy-v4.cpp` all
+                    // require MLA
                     // (`if (!hparams.is_mla()) throw "... architecture requires MLA"`), and
                     // `llama_hparams::is_mla()` is "both MLA head-length keys are non-zero".
                     for key in ["attention.key_length_mla", "attention.value_length_mla"] {
@@ -148,8 +151,10 @@ impl ArchCtx<'_> {
                 }
                 // `deepseek32.cpp`, `glm-dsa.cpp`, and `hy-v4.cpp` read `q_lora_rank`
                 // unconditionally — none of them has a "lite" variant carrying a direct `wq`.
+                // `mistral-large4.cpp` reads it optionally and always uses direct `attn_q`
+                // (`is_lite = true`).
                 let qlr_key = mk("attention.q_lora_rank");
-                let qlr = if require_mla {
+                let qlr = if require_q_lora {
                     meta_u64(g, &qlr_key)?.with_context(|| qlr_key.clone())?
                 } else {
                     meta_u64(g, &qlr_key)?.unwrap_or(0)
@@ -199,6 +204,7 @@ impl ArchCtx<'_> {
             deepseek4,
             glm_dsa,
             hy_v4,
+            mistral_large4,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -207,15 +213,16 @@ impl ArchCtx<'_> {
                 // deepseek2 tolerates the key's absence (0), which the MoE mapping below fills in by
                 // `deepseek2.cpp`'s rule for files written before the key existed; `glm-dsa.cpp`
                 // defaults absent/0 to SIGMOID; `hy-v4.cpp` aborts on `NONE = 0` when MoE layers
-                // are present. `deepseek32.cpp` and `deepseek4.cpp` require the key.
-                let gf = if deepseek32 || deepseek4 {
+                // are present. `deepseek32.cpp`, `mistral-large4.cpp`, and `deepseek4.cpp` require
+                // the key.
+                let gf = if deepseek32 || deepseek4 || mistral_large4 {
                     let key = mk("expert_gating_func");
                     let gf = meta_u8(g, &key)?.with_context(|| format!("{key} missing"))?;
                     // An explicit 0 is "no gating function": the reference keeps it, and
                     // `build_moe_ffn` (`llama-graph.cpp`) aborts on it at the first MoE layer, so
                     // llama.cpp cannot run the file. (deepseek4 refuses every value but
                     // sqrt-softplus further down.)
-                    if deepseek32 && gf == 0 {
+                    if (deepseek32 || mistral_large4) && gf == 0 {
                         bail!("{key} = 0 names no gating function (llama.cpp aborts on it)");
                     }
                     gf
@@ -225,12 +232,13 @@ impl ArchCtx<'_> {
                 let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
                 // `yarn_log_multiplier` is the input to deepseek2's MLA score mscale. Neither V4,
                 // `glm-dsa.cpp`, nor `hy-v4.cpp` reads it, so leave it at 0.0 for them.
+                // `mistral-large4.cpp` reads it raw without `deepseek2`'s `0.1` scaling fix.
                 let mut ylm = if deepseek2 && !glm_dsa {
                     meta_f64(g, &mk("rope.scaling.yarn_log_multiplier"))?.unwrap_or(0.0) as f32
                 } else {
                     0.0
                 };
-                if ylm != 0.0 {
+                if ylm != 0.0 && !mistral_large4 {
                     ylm /= 0.1_f32; // convert-script fix
                 }
                 (gf, norm, ylm)
@@ -366,7 +374,8 @@ impl ArchCtx<'_> {
         Ok((n_expert_groups, n_expert_groups_used))
     }
 
-    /// The DeepSeek / GLM-DSA lightning indexer's `(head_count, key_length, top_k)`.
+    /// The DeepSeek / GLM-DSA / Mistral-Large-4 lightning indexer's `(head_count, key_length,
+    /// top_k)`.
     pub(super) fn indexer_keys(&self) -> Result<(usize, usize, usize)> {
         let Self {
             g,
@@ -374,13 +383,14 @@ impl ArchCtx<'_> {
             deepseek4,
             glm_dsa,
             hy_v4,
+            mistral_large4,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // Lightning indexer (V3.2, V4, and GLM-DSA require all three keys; hy_v4 enables the
-        // indexer optionally when `attention.indexer.top_k > 0`).
+        // Lightning indexer (V3.2, V4, GLM-DSA, and Mistral Large 4 require all three keys; hy_v4
+        // enables the indexer optionally when `attention.indexer.top_k > 0`).
         let (indexer_n_head, indexer_head_size, indexer_top_k) =
-            if deepseek32 || deepseek4 || glm_dsa {
+            if deepseek32 || deepseek4 || glm_dsa || mistral_large4 {
                 let ix = |k: &str| -> Result<usize> {
                     let key = mk(k);
                     let v = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))?;
@@ -410,8 +420,8 @@ impl ArchCtx<'_> {
 
     /// Hold the lightning indexer's key width to what its heads carry: even, the indexer cache
     /// being read as packed pairs, and wide enough for the rope. V3.2's indexer head is
-    /// `[rope | nope]` with a non-rotary part; `glm-dsa` and V4 allow `indexer_head_size ==
-    /// rope_dim` (every dim rotated).
+    /// `[rope | nope]` with a non-rotary part; `glm-dsa`, `mistral-large4`, and V4 allow
+    /// `indexer_head_size == rope_dim` (every dim rotated).
     pub(super) fn check_indexer_width(
         &self,
         indexer_head_size: usize,
@@ -423,9 +433,10 @@ impl ArchCtx<'_> {
             deepseek4,
             deepseek41,
             glm_dsa,
+            mistral_large4,
             ..
         } = *self;
-        if !deepseek32 && !deepseek4 && !glm_dsa {
+        if !deepseek32 && !deepseek4 && !glm_dsa && !mistral_large4 {
             return Ok(());
         }
         let key = self.mk("attention.indexer.key_length");
@@ -441,7 +452,9 @@ impl ArchCtx<'_> {
         } else {
             compress_ratios.contains(&4)
         };
-        if ((deepseek4 && has_indexed_tier) || glm_dsa) && indexer_head_size < rope_dim {
+        if ((deepseek4 && has_indexed_tier) || glm_dsa || mistral_large4)
+            && indexer_head_size < rope_dim
+        {
             bail!("{key} = {indexer_head_size} is narrower than {rope_key} = {rope_dim}");
         }
         Ok(())
@@ -641,6 +654,7 @@ impl ArchCtx<'_> {
             deepseek2,
             deepseek32,
             glm_dsa,
+            mistral_large4,
             ..
         } = *self;
         // DeepSeek2 "lite" detection: the direct `wq` is present instead of the
@@ -649,7 +663,10 @@ impl ArchCtx<'_> {
         // (`deepseek2.cpp::load_arch_hparams`), which misclassifies any other model with the same
         // depth; the tensors say it directly.
         // Neither V3.2 nor GLM-DSA is ever lite — both read `q_lora_rank` unconditionally and have
-        // no `attn_q` arm — so the presence test does not run for them.
+        // no `attn_q` arm — while Mistral Large 4 always uses direct `attn_q` (`is_lite = true`).
+        if mistral_large4 {
+            return true;
+        }
         deepseek2
             && !deepseek32
             && !glm_dsa
@@ -664,6 +681,7 @@ impl ArchCtx<'_> {
             deepseek2,
             deepseek32,
             glm_dsa,
+            mistral_large4,
             mistral3,
             ..
         } = *self;
@@ -671,9 +689,14 @@ impl ArchCtx<'_> {
             return self.mistral3_temperature(n_ctx_train);
         }
         let mk = |k: &str| self.mk(k);
-        // See `Config::attn_temp_scale`. Neither `deepseek32.cpp` nor `glm-dsa.cpp` reads
-        // temperature keys, so only `deepseek2` / `mistral4` check them.
-        let (attn_temp_scale, attn_temp_floor_scale) = if deepseek2 && !deepseek32 && !glm_dsa {
+        // See `Config::attn_temp_scale`. Neither `deepseek32.cpp`, `glm-dsa.cpp`, nor
+        // `mistral-large4.cpp` uses `Op::AttnTemp` (`mistral-large4` uses per-head `Op::Ssmax`),
+        // so only `deepseek2` / `mistral4` check these keys.
+        let (attn_temp_scale, attn_temp_floor_scale) = if deepseek2
+            && !deepseek32
+            && !glm_dsa
+            && !mistral_large4
+        {
             let scale_key = mk("attention.temperature_scale");
             match meta_f64(g, &scale_key)? {
                 Some(scale) if scale != 0.0 => {

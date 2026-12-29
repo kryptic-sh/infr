@@ -244,6 +244,15 @@ pub const STEP35: &str = "step35";
 /// default-sigmoid routed MoE + ungated shared expert (`ffn_*_shexp`), optional `output.weight`
 /// fallback, and skipped trailing NextN/MTP blocks. `llama.cpp: src/models/glm-dsa.cpp`.
 pub const GLM_DSA: &str = "glm-dsa";
+/// Mistral Large 4 (`mistral-large4`): absorbed MLA with direct `attn_q` (no `q_lora_rank`),
+/// per-head position-dependent SSMax scaling (`attn_ssmax`, `indexer.ssmax` before ReLU) via
+/// `Op::Ssmax`, LayerNorm indexer Q (`attention.layer_norm_epsilon`) with NORM RoPE,
+/// per-layer `attention.rope_pattern` (NoPE layers zero-pad the rope tail), cross-layer
+/// `attention.kv_source_map`, `attention.indexer.types` (`full` vs `shared`), learned
+/// `rope_freqs.weight` combined with YaRN (raw `yarn_log_multiplier`), plain
+/// `1/sqrt(key_length_mla)` score scale, required `expert_gating_func` and `output.weight`,
+/// `final_logit_softcapping`, and no `exp_probs_b`. `llama.cpp: src/models/mistral-large4.cpp`.
+pub const MISTRAL_LARGE4: &str = "mistral-large4";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -258,9 +267,8 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
         | DEEPSEEK32 | DEEPSEEK4 | DEEPSEEK41 | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP
         | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS
-        | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | MIMO2 | STEP35 | GLM_DSA => {
-            Activation::Silu
-        }
+        | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | MIMO2 | STEP35 | GLM_DSA
+        | MISTRAL_LARGE4 => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS => Activation::SwigluOai,
         BITNET_B158 => Activation::ReluSquared,
@@ -300,6 +308,7 @@ pub const TRANSFORMER: &[&str] = &[
     MIMO2,
     STEP35,
     GLM_DSA,
+    MISTRAL_LARGE4,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -420,6 +429,7 @@ pub const ALL: &[&str] = &[
     MIMO2,
     STEP35,
     GLM_DSA,
+    MISTRAL_LARGE4,
 ];
 
 #[cfg(test)]

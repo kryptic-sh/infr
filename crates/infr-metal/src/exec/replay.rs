@@ -169,7 +169,9 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             // MLA has no params-driven twin, and the lightning indexer bakes its causal bound from
             // the `pos` param at encode time — a replayed tape would select keys for the position
             // it was recorded at. The attention temperature bakes its position the same way.
-            Op::Mla { .. } | Op::LightningIndexer { .. } | Op::AttnTemp { .. } => return false,
+            Op::Mla { .. } | Op::LightningIndexer { .. } | Op::AttnTemp { .. } | Op::Ssmax { .. } => {
+                return false;
+            }
             Op::Attention {
                 rows,
                 head_dim,

@@ -1471,6 +1471,22 @@ fn elementwise_cases() -> Vec<Case> {
         offset: 1,
     }));
 
+    let mut c = Case::new("Ssmax");
+    let x = c.input_f32(vec![rows, 4 * 16], 103);
+    let s = c.weight(vec![4], DType::F32, f32_bytes(&[0.5, -0.75, 0.0, 1.25]));
+    let b = c.weight(vec![4], DType::F32, f32_bytes(&[1.0, 0.25, 1.0, -0.5]));
+    let dst = c.output(vec![rows, 4 * 16], DType::F32);
+    v.push(c.push(Op::Ssmax {
+        x,
+        s,
+        b,
+        dst,
+        rows: rows as u32,
+        n_head: 4,
+        head_dim: 16,
+        pos: 2,
+    }));
+
     let vocab = 1000usize;
     let mut c = Case::new("Argmax ArgmaxProb Sample");
     let x = c.input_f32(vec![3, vocab], 81);
@@ -1860,6 +1876,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::Hadamard { .. } => "Hadamard",
         Op::HadamardPerm { .. } => "HadamardPerm",
         Op::AttnTemp { .. } => "AttnTemp",
+        Op::Ssmax { .. } => "Ssmax",
         Op::Softcap { .. } => "Softcap",
         Op::Argmax { .. } => "Argmax",
         Op::ArgmaxProb { .. } => "ArgmaxProb",
@@ -1883,7 +1900,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 53;
+const OP_VARIANTS: usize = 54;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -2071,6 +2088,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("HadamardPerm", 0x94237cbdb73a229d),
     ("HeadGate MoeSharedExpertAdd", 0xe7739c400283a04b),
     ("AttnTemp", 0x0f5b92be7fb74f97),
+    ("Ssmax", 0xb78c16b2dfc0d44c),
     ("Argmax ArgmaxProb Sample", 0xd1d986129922ec54),
     ("Penalties", 0x47e3f7e6e5f95284),
     ("EbSample", 0x52be3df08df96efd),

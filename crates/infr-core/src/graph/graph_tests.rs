@@ -447,6 +447,16 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             scale: _,
             offset: _,
         } => vec![x, dst],
+        Op::Ssmax {
+            x,
+            s,
+            b,
+            dst,
+            rows: _,
+            n_head: _,
+            head_dim: _,
+            pos: _,
+        } => vec![x, s, b, dst],
         Op::Softcap {
             x,
             dst,
@@ -1027,6 +1037,16 @@ fn every_op() -> Vec<Op> {
             floor_scale: 0,
             scale: 0.0,
             offset: 0,
+        },
+        Op::Ssmax {
+            x: t(),
+            s: t(),
+            b: t(),
+            dst: t(),
+            rows: 0,
+            n_head: 0,
+            head_dim: 0,
+            pos: 0,
         },
         Op::Softcap {
             x: t(),

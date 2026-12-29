@@ -1,5 +1,14 @@
 # Phase 07 — Mistral Large 4 (`mistral-large4`)
 
+**Status (2026-12-29):** Stages 1–6 CPU reference (`Op::Ssmax` in `infr-core` /
+`infr-cpu`, `mistral-large4` config parsing and validation, runner
+MLA/NoPE/`kv_source_map`/shared-indexer/`rope_freqs`/YaRN/softcap support, unit
+tests, and synthetic `llama.cpp` CPU parity fixtures) are implemented and
+passing; `infr-vulkan` and `infr-metal` explicitly refuse `Op::Ssmax` and
+non-CPU `mistral-large4` loads until GPU kernels are added. Stage 7 (real GGUF
+file, Tekken tokenizer verification, placement/streaming, GPU `Op::Ssmax`
+kernels and Vulkan/Metal parity) remains open.
+
 **What it is:** DeepSeek V3.2's design — multi-head latent attention (MLA), the
 lightning indexer, MoE with shared experts — with five additions and three
 removals. infr has the base from `deepseek2` / `deepseek32`. Only one addition
@@ -71,35 +80,35 @@ elsewhere, as it did for DeepSeek.
 
 ## Stages
 
-Each is testable alone through the synthetic harness
-(`tests/synthetic_deepseek2/`). The harness writer first needs bool and integer
-array metadata, which it cannot emit today; that is a small `infr-testkit`
-change and part of stage 1.
-
-1. **Config and load, refusing at graph build.** The arch const and flag
-   (widening `deepseek2` the way `deepseek32` does, auditing every read of that
-   flag), the new keys, per-layer tensor presence and shape. Tests: every tensor
-   consumed, a misshaped one refused, an invalid KV source map refused, a shared
-   indexer on layer 0 refused, bool arrays parsed.
-2. **The SSMax op:** CPU, a parity case against a from-definition reference,
-   then Vulkan and Metal. Tests: `s = 0, b = 1` is bit-identical to no op; a
-   negative factor flips the indexer's selection.
-3. **The uniform graph:** every layer rope, own KV, full indexer. Direct query,
-   LayerNorm indexer query with normal RoPE, the combined frequency divisors,
-   the plain score scale, the soft-cap. Tests: SSMax at identity equals the same
-   model without it; CPU against Vulkan.
-4. **NoPE layers** through zero-padded tails. Tripwire: an all-NoPE model's
-   logits do not move with `rope.freq_base`; a rope layer's do.
-5. **Shared indexer layers.** Tests: with `top_k` at least the context, the type
-   is irrelevant; below it, full and shared differ.
-6. **The KV source map:** per-layer cache rows including a layer with none, the
-   generalised source layer, MLA reading the source's cache. A layer with no K
-   side has never existed in infr, so every consumer of the cache shape
-   (allocation, fork, seeding, the VRAM estimate, the Vulkan row arithmetic)
-   gets checked. Mechanism test: zero the source layer's output projection so it
-   can only matter through the shared cache, then perturb its KV weights.
-7. **A real file:** the tekken pre-tokenizer, placement and streaming, a
-   reference dump comparison.
+1. **Config and load, refusing non-CPU backends:** **done (CPU).** Arch const
+   `MISTRAL_LARGE4`, metadata parsing (`attention.rope_pattern`,
+   `attention.kv_source_map`, `attention.indexer.types`,
+   `attention.layer_norm_epsilon`, `final_logit_softcapping`, required
+   `expert_gating_func` and `expert_shared_count`, raw
+   `rope.scaling.yarn_log_multiplier`, lite `attn_q`), tensor validation
+   (`rope_freqs.weight`, `output.weight`, `attn_ssmax.*`, `indexer.q_norm.*`,
+   `indexer.ssmax.*`, no `exp_probs_b.bias`), and non-CPU load refusal.
+2. **The SSMax op:** **CPU done; Vulkan and Metal open.** `Op::Ssmax` in
+   `infr-core` and `infr-cpu` (with identity and sign-flip unit tests); Vulkan
+   and Metal explicitly refuse `Op::Ssmax`.
+3. **The uniform graph:** **CPU done; Vulkan and Metal open.** Direct `attn_q`,
+   `LayerNorm` indexer query + SSMax + NORM RoPE, attention SSMax before
+   `Op::Mla`, combined `rope_freqs.weight` + YaRN frequency divisors, plain
+   `1/sqrt(key_length_mla)` score scale, sigmoid MoE + ungated shared expert,
+   and `final_logit_softcapping` (`Op::Softcap`).
+4. **NoPE layers:** **CPU done.** Zero-padded tails on `mla_q` and cached K row
+   preserving uniform cache geometry, skipping RoPE and YaRN query gain on NoPE
+   layers; verified invariant to `rope.freq_base`.
+5. **Shared indexer layers:** **CPU done.** Mask reuse across `shared` layers
+   diverging from all-full when `top_k < kv_len` and matching when
+   `top_k >= kv_len`.
+6. **The KV source map:** **CPU done; GPU row arithmetic open.** Zero-width K
+   cache rows (`kv_row_elems`), skipped `emit_kv_row` and KV weight loading on
+   sharing layers, `Op::Mla` reading `k_cache[kv_src_layer]`, `seed_from` and
+   `layer_stack_spannable` guards; verified by zeroing source output projection
+   and perturbing source KV weights.
+7. **A real file:** **open.** Tekken pre-tokenizer, GPU placement and streaming,
+   real-file `llama.cpp` logit comparison.
 
 ## Risks
 

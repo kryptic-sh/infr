@@ -105,7 +105,7 @@ impl ArchCtx<'_> {
                 .map_or(n_ctx_train, |n| n as usize);
             let attn_factor = meta_f64(g, &mk("rope.scaling.attn_factor"))?.unwrap_or(1.0) as f32;
             let knob = |key: &str, default: f32| -> Result<f32> {
-                if self.arch != crate::arch::MISTRAL4 {
+                if self.arch != crate::arch::MISTRAL4 && !self.mistral_large4 {
                     return Ok(default);
                 }
                 Ok(meta_f64(g, &mk(key))?.map_or(default, |b| b as f32))

@@ -151,6 +151,22 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&EXPS_SCALES);
             add(&SHEXP_SCALES);
         }
+        // `llama_model_mistral_large4::graph`: build_lora_mm on attn/indexer/dense/shexp/output,
+        // build_attn(wo_s).
+        arch::MISTRAL_LARGE4 => {
+            add(&[
+                "attn_q",
+                "attn_kv_a_mqa",
+                "attn_k_b",
+                "attn_output",
+                "indexer.attn_q_b",
+                "indexer.attn_k",
+                "indexer.proj",
+                "output",
+            ]);
+            add(&FFN_SCALES);
+            add(&SHEXP_SCALES);
+        }
         // `llama_model_qwen35::graph` / `llama_model_qwen35moe::graph`: the DeltaNet in-proj (`attn_qkv`), its z gate
         // (`attn_gate`), `ssm_alpha`/`ssm_beta`/`ssm_out`, the gated attention's q/k/v/o, output_s,
         // and the dense FFN (qwen35) or routed + shared experts (qwen35moe).

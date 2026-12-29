@@ -69,6 +69,7 @@ impl ArchCtx<'_> {
             deepseek4,
             deepseek41,
             glm_dsa,
+            mistral_large4,
             llama4,
             ernie4_5_moe,
             diffusion_gemma,
@@ -181,7 +182,7 @@ impl ArchCtx<'_> {
                     n_layer_all,
                     n_ff / n_used,
                 )?
-            } else if glm_dsa {
+            } else if glm_dsa || mistral_large4 {
                 glm_dsa_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if qwen4exp || deepseek4 {
                 qwen4exp_expert_ff(

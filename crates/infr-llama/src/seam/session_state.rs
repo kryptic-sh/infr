@@ -729,14 +729,16 @@ impl SeamKv {
                 self.ubatch,
                 be.kv_row_align(),
             );
-            be.copy_kv_prefix(
-                src.kbufs[l].as_ref(),
-                self.kbufs[l].as_ref(),
-                self.k_fmt,
-                p * k_row,
-                rows_l * k_row,
-            )
-            .map_err(|e| anyhow!("{e}"))?;
+            if k_row > 0 {
+                be.copy_kv_prefix(
+                    src.kbufs[l].as_ref(),
+                    self.kbufs[l].as_ref(),
+                    self.k_fmt,
+                    p * k_row,
+                    rows_l * k_row,
+                )
+                .map_err(|e| anyhow!("{e}"))?;
+            }
             // `v_row == 0`: this arch caches no V (MLA) and `vbufs[l]` is the placeholder — there
             // is nothing to seed.
             if v_row > 0 {

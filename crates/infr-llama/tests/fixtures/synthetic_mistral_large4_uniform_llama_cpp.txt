@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic mistral-large4 (uniform) of synthetic_mistral_large4.rs
+# at the last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_mistral_large4 -- --ignored \
+#   mistral_large4_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 1.2144446e-6
+# tokens: 3 11 5 40 27 8 61
+1.0484938e-1
+5.168308e-1
+7.6464355e-1
+-3.6321884e-1
+-9.005576e-1
+-6.5152407e-1
+-1.3378696e0
+8.774829e-1
+-1.7924061e-1
+-1.4695989e0
+-1.3556403e0
+-6.276849e-1
+-1.0821043e0
+6.528234e-2
+-1.3362421e-1
+1.1163285e0
+2.3432231e-1
+8.030803e-1
+-2.8530923e-1
+-5.047937e-1
+5.361397e-1
+-5.047317e-2
+-3.490308e-1
+-5.3719634e-1
+-2.658991e-1
+4.678967e-1
+8.269236e-1
+-5.84885e-1
+8.897803e-2
+-1.467569e-1
+-2.4538288e-1
+8.191018e-2
+1.5328492e0
+6.47992e-1
+1.9189423e-1
+-8.141197e-1
+7.6917523e-1
+3.9887726e-1
+-1.4792603e0
+-8.0023557e-1
+-6.228072e-1
+1.0068506e0
+-9.884142e-1
+-6.9647574e-1
+1.0372673e0
+-4.717914e-1
+8.4409565e-2
+7.922369e-3
+-2.9306525e-1
+-1.6931694e0
+-9.249959e-1
+-3.4485334e-1
+-4.7177446e-1
+-3.515166e-1
+-1.3189238e-1
+-7.256853e-1
+7.0612997e-1
+-3.2072636e-1
+4.71458e-1
+-3.98111e-1
+-1.2950776e0
+1.2289641e0
+-1.8035508e0
+4.0865567e-1

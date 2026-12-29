@@ -2540,6 +2540,17 @@ fn shared_kv_layers_are_not_spannable() {
         !super::super::prefill::layer_stack_spannable(&hy_v4_shared.cfg, false),
         "a hy_v4 model with shared indexer layers must not be spanned"
     );
+
+    let mut ml4_shared_kv = gemma3_12b_spec();
+    ml4_shared_kv.cfg.mistral_large4 = true;
+    ml4_shared_kv.cfg.indexer_types = vec![true; ml4_shared_kv.cfg.n_layer];
+    ml4_shared_kv.cfg.kv_source_map = (0..ml4_shared_kv.cfg.n_layer)
+        .map(|i| if i == 1 { 0 } else { i })
+        .collect();
+    assert!(
+        !super::super::prefill::layer_stack_spannable(&ml4_shared_kv.cfg, false),
+        "a mistral-large4 model with shared KV layers must not be spanned"
+    );
 }
 
 /// A layer span starting past layer 0 on a shared-KV model is refused by `build_graph`'s

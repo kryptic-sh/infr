@@ -1145,6 +1145,7 @@ fn emit_mixer(
         v,
         k16,
         mla_q,
+        mla_q_pad,
         mla_k16,
         mla_kv_cmpr,
         mla_rope,
@@ -1167,6 +1168,7 @@ fn emit_mixer(
     } else if let MixerW::Mla(mw) = &lw.mixer {
         let scratch = MlaScratch {
             mla_q,
+            mla_q_pad,
             mla_k16,
             mla_kv_cmpr,
             mla_rope,

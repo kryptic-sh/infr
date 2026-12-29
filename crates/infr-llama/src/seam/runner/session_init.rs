@@ -743,35 +743,39 @@ pub(super) fn session_stable(
     // (`Config::yarn_rope_divisors`), or gemma3's
     // `linear` factor (`Config::linear_rope_divisors`).
     // Bound as a per-step f32 Input.
-    let rope_freqs: Option<Vec<f32>> =
-        if c.rope_freq_factors && g.tensors().iter().any(|t| t.name == "rope_freqs.weight") {
-            let (v, _) = crate::load_tensor_dequant(g, "rope_freqs.weight")?;
-            // Every rope kernel reads `ff[p]` for each of the `rope_dim/2` pairs of the layers
-            // that take the table (the sliding-window layers take none). Its length is the one
-            // llama.cpp's loader pins: `{n_embd_head/2}` on gemma4 and LFM3, `{n_rot/2}` on the
-            // others. `rope_dim` is never more than the head dimension.
-            let (sized_by, dim) = if c.gemma4 || c.lfm3 {
-                ("attention head dimension", c.head_dim)
-            } else if c.step35 {
-                ("max layer rope dimension", c.rope_dim.max(c.rope_dim_swa))
-            } else {
-                ("rope.dimension_count", c.rope_dim)
-            };
-            if v.len() != dim / 2 {
-                return Err(anyhow!(
-                    "rope_freqs.weight has {} elements; {sized_by} {dim} needs {}",
-                    v.len(),
-                    dim / 2
-                ));
-            }
-            Some(v)
+    let rope_freqs: Option<Vec<f32>> = if c.rope_freq_factors
+        && !c.mistral_large4
+        && g.tensors().iter().any(|t| t.name == "rope_freqs.weight")
+    {
+        let (v, _) = crate::load_tensor_dequant(g, "rope_freqs.weight")?;
+        // Every rope kernel reads `ff[p]` for each of the `rope_dim/2` pairs of the layers
+        // that take the table (the sliding-window layers take none). Its length is the one
+        // llama.cpp's loader pins: `{n_embd_head/2}` on gemma4 and LFM3, `{n_rot/2}` on the
+        // others. `rope_dim` is never more than the head dimension.
+        let (sized_by, dim) = if c.gemma4 || c.lfm3 {
+            ("attention head dimension", c.head_dim)
+        } else if c.step35 {
+            ("max layer rope dimension", c.rope_dim.max(c.rope_dim_swa))
         } else {
-            // The generic archs' YaRN ramp rides the same Input: those files carry no
-            // `rope_freqs.weight`, and llama.cpp's rope divides by the ramp the same way.
-            // gemma3's `linear` scaling rides it too: one uniform divisor, bound on its global
-            // layers only (`Config::layer_linear_rope`).
-            c.yarn_rope_divisors().or_else(|| c.linear_rope_divisors())
+            ("rope.dimension_count", c.rope_dim)
         };
+        if v.len() != dim / 2 {
+            return Err(anyhow!(
+                "rope_freqs.weight has {} elements; {sized_by} {dim} needs {}",
+                v.len(),
+                dim / 2
+            ));
+        }
+        Some(v)
+    } else if !c.mistral_large4 {
+        // The generic archs' YaRN ramp rides the same Input: those files carry no
+        // `rope_freqs.weight`, and llama.cpp's rope divides by the ramp the same way.
+        // gemma3's `linear` scaling rides it too: one uniform divisor, bound on its global
+        // layers only (`Config::layer_linear_rope`).
+        c.yarn_rope_divisors().or_else(|| c.linear_rope_divisors())
+    } else {
+        None
+    };
     // DeepSeek V2+ YaRN per-pair frequency divisors (`qk_rope_dim/2` floats): the full
     // long-context ramp of `freq_scale = 1/factor` toward 1.0 below `corr_dim`, activated by
     // `rope.scaling.type == "yarn"` in the GGUF. Ported from llama.cpp's `ggml_rope_yarn`
@@ -779,8 +783,34 @@ pub(super) fn session_stable(
     // ramp applies at EVERY context length, not just past `n_ctx_train`. The ramp's `n_ctx_orig`
     // is `rope.scaling.original_context_length` (4096 for V2-Lite) — NOT `n_ctx_train`, which
     // this GGUF inflates to 163840. Bound as a per-step f32 Input exactly like `rope_freqs`.
+    // On `mistral-large4`, `rope_freqs.weight` is combined multiplicatively with the YaRN ramp
+    // (`ggml_rope_cache_init` passes `theta / ff` into `rope_yarn`).
     // `None` = plain rope (non-yarn models).
-    let yarn_ff: Option<Vec<f32>> = if c.rope_scaling_yarn && c.qk_rope_dim > 0 {
+    let yarn_ff: Option<Vec<f32>> = if c.mistral_large4 {
+        let (rf, _) = crate::load_tensor_dequant(g, "rope_freqs.weight")?;
+        if rf.len() != c.qk_rope_dim / 2 {
+            return Err(anyhow!(
+                "rope_freqs.weight has {} elements; rope.dimension_count {} needs {}",
+                rf.len(),
+                c.qk_rope_dim,
+                c.qk_rope_dim / 2
+            ));
+        }
+        if c.rope_scaling_yarn && c.qk_rope_dim > 0 {
+            let yff = crate::yarn::yarn_freq_divisors(
+                c.qk_rope_dim,
+                c.rope_theta,
+                c.rope_scaling_orig_ctx,
+                c.rope_scaling_factor,
+                c.rope_yarn_ext_factor,
+                c.rope_yarn_beta_fast,
+                c.rope_yarn_beta_slow,
+            );
+            Some(rf.into_iter().zip(yff).map(|(f, y)| f * y).collect())
+        } else {
+            Some(rf)
+        }
+    } else if c.rope_scaling_yarn && c.qk_rope_dim > 0 {
         // The two ramp corners are `beta_fast`/`beta_slow` (`ggml_rope_yarn_corr_dims`): see
         // `Config::rope_yarn_beta_fast` for which arches take the file's.
         Some(crate::yarn::yarn_freq_divisors(

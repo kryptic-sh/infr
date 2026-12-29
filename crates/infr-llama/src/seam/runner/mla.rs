@@ -21,6 +21,7 @@ pub(super) struct IndexerScratch {
 #[derive(Clone, Copy)]
 pub(super) struct MlaScratch {
     pub(super) mla_q: Option<TensorId>,
+    pub(super) mla_q_pad: Option<TensorId>,
     pub(super) mla_k16: Option<TensorId>,
     pub(super) mla_kv_cmpr: Option<TensorId>,
     pub(super) mla_rope: Option<TensorId>,
@@ -62,6 +63,7 @@ pub(super) fn emit_mla(
     let c = cx.c;
     let MlaScratch {
         mla_q,
+        mla_q_pad,
         mla_k16,
         mla_kv_cmpr,
         mla_rope,
@@ -73,7 +75,8 @@ pub(super) fn emit_mla(
     let kv_cmpr = mla_kv_cmpr.expect("deepseek2 model without mla_kv_cmpr scratch");
     let kv_rope = mla_rope.expect("deepseek2 model without mla_rope scratch");
     let key_len = (c.kv_lora_rank + c.qk_rope_dim) as u32;
-    let qk_nope = c.head_k_mla as u32;
+    let use_rope = !c.is_nope_layer(cx.l);
+    let qk_nope = if use_rope { c.head_k_mla } else { c.key_length } as u32;
     let qk_rope = c.qk_rope_dim as u32;
     let q_head_dim = qk_nope + qk_rope;
     let qrow = (c.n_head as u32) * q_head_dim;
@@ -89,19 +92,53 @@ pub(super) fn emit_mla(
         v_hd,
     };
 
-    emit_query_proj(g, cx, mw, &dims, mla_q);
-    let key_mask = emit_indexer(g, cx, scratch, mw, &dims, last_key_mask);
-    let kv_row = KvRowScratch {
-        mla_k16,
-        kv_cmpr,
-        kv_rope,
-    };
-    emit_kv_row(g, cx, mw, &dims, &kv_row);
-    emit_mla_attention(g, cx, scratch, mw, &dims, mla_q, key_mask);
+    let active_mla_q = emit_query_proj(g, cx, mw, &dims, mla_q, mla_q_pad, kv_rope, use_rope);
+    let key_mask = emit_indexer(g, cx, scratch, mw, &dims, use_rope, last_key_mask);
+    if c.has_own_kv(cx.l) {
+        let kv_row = KvRowScratch {
+            mla_k16,
+            kv_cmpr,
+            kv_rope,
+        };
+        emit_kv_row(g, cx, mw, &dims, &kv_row, use_rope);
+    }
+    emit_mla_attention(g, cx, scratch, mw, &dims, active_mla_q, key_mask, use_rope);
 }
 
-/// Project the MLA query `[q_nope | rope]` of every head into `mla_q`.
-fn emit_query_proj(g: &mut Graph, cx: &MixerCtx<'_>, mw: &MlaW, dims: &MlaDims, mla_q: TensorId) {
+/// Fill `kv_rope` with canonical `+0.0` (`hn + (-hn)`) so NoPE zero-padded tails never carry
+/// IEEE `-0.0` sign bits from `hn * 0.0` across chunk heights.
+fn emit_canonical_zero_rope(g: &mut Graph, hn: TensorId, kv_rope: TensorId, n: u32) {
+    g.push(Op::Scale {
+        x: hn,
+        dst: kv_rope,
+        s: -1.0,
+        n,
+    });
+    g.push(Op::Add {
+        a: hn,
+        b: kv_rope,
+        dst: kv_rope,
+        n,
+    });
+}
+
+/// Project the MLA query `[q_nope | rope]` of every head into `mla_q` (zero-padding the rope
+/// tail on NoPE layers into `mla_q_pad` so RoPE layers keep their tighter `mla_q` buffer and
+/// the MLA kernels run unchanged).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "query projection passes the layer weights, dims, and NoPE staging handles"
+)]
+fn emit_query_proj(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    mw: &MlaW,
+    dims: &MlaDims,
+    mla_q: TensorId,
+    mla_q_pad: Option<TensorId>,
+    kv_rope: TensorId,
+    use_rope: bool,
+) -> TensorId {
     let MixerCtx {
         c,
         batch,
@@ -109,9 +146,16 @@ fn emit_query_proj(g: &mut Graph, cx: &MixerCtx<'_>, mw: &MlaW, dims: &MlaDims, 
         eps,
         hn,
         attn,
+        q,
         ..
     } = *cx;
-    let MlaDims { qrow, .. } = *dims;
+    let MlaDims {
+        qk_nope,
+        qk_rope,
+        q_head_dim,
+        qrow,
+        ..
+    } = *dims;
     // Q: wq_a (opt) → RMSNorm → wq_b (or wq for lite).
     if let (Some(wq_a), Some(qan)) = (mw.wq_a, mw.q_a_norm) {
         g.push(Op::Linear {
@@ -140,7 +184,8 @@ fn emit_query_proj(g: &mut Graph, cx: &MixerCtx<'_>, mw: &MlaW, dims: &MlaDims, 
             out_f: qrow,
             w_off: 0,
         });
-    } else {
+        mla_q
+    } else if use_rope {
         g.push(Op::Linear {
             x: hn,
             weight: mw.wq_b,
@@ -150,6 +195,47 @@ fn emit_query_proj(g: &mut Graph, cx: &MixerCtx<'_>, mw: &MlaW, dims: &MlaDims, 
             out_f: qrow,
             w_off: 0,
         });
+        mla_q
+    } else {
+        // NoPE layer: `wq` outputs `n_head * key_length` (`qk_nope == key_length`), padded with
+        // `qk_rope_dim` zeros per head into `mla_q_pad` so `Op::Mla` shares one uniform layout.
+        assert!(
+            ne >= qk_rope as usize,
+            "embedding_length {ne} must be at least qk_rope_dim {qk_rope}"
+        );
+        let pad_dst = mla_q_pad.expect("NoPE MLA layer without mla_q_pad scratch");
+        let raw_qrow = (c.n_head as u32) * qk_nope;
+        g.push(Op::Linear {
+            x: hn,
+            weight: mw.wq_b,
+            dst: q,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: raw_qrow,
+            w_off: 0,
+        });
+        emit_canonical_zero_rope(g, hn, kv_rope, (batch as u32) * qk_rope);
+        g.push(Op::CopyStrided {
+            src: q,
+            src_off: 0,
+            src_stride: qk_nope,
+            dst: pad_dst,
+            dst_off: 0,
+            dst_stride: q_head_dim,
+            rows: (batch * c.n_head) as u32,
+            n: qk_nope,
+        });
+        g.push(Op::CopyStrided {
+            src: kv_rope,
+            src_off: 0,
+            src_stride: 0,
+            dst: pad_dst,
+            dst_off: qk_nope,
+            dst_stride: q_head_dim,
+            rows: (batch * c.n_head) as u32,
+            n: qk_rope,
+        });
+        pad_dst
     }
 }
 
@@ -211,14 +297,15 @@ fn emit_tail_norm_rope(
     });
 }
 
-/// deepseek32's / hy_v4's lightning indexer. Returns the score mask that hides every key outside
-/// its top-k, `None` for a model without an indexer.
+/// deepseek32's / glm-dsa's / hy_v4's / mistral-large4's lightning indexer. Returns the score mask
+/// that hides every key outside its top-k, `None` for a model without an indexer.
 fn emit_indexer(
     g: &mut Graph,
     cx: &MixerCtx<'_>,
     scratch: &MlaScratch,
     mw: &MlaW,
     dims: &MlaDims,
+    use_rope: bool,
     last_key_mask: &mut Option<TensorId>,
 ) -> Option<TensorId> {
     let MixerCtx {
@@ -228,6 +315,7 @@ fn emit_indexer(
         ne,
         hn,
         attn,
+        sub,
         positions,
         yarn_ff,
         v_cache,
@@ -248,8 +336,8 @@ fn emit_indexer(
     // Runs on EVERY layer, between q_a_norm and the MLA attention, and decides which
     // keys that layer's attention may see. `deepseek32.cpp`'s `// lightning indexer`
     // block, in its order: queries off the same normed low-rank `qr` that `wq_b`
-    // consumes (`attn`, which `Op::Mla` only overwrites later), keys and per-head
-    // weights off the attn-normed input (`hn` — llama.cpp's `cur`).
+    // consumes (`attn`, which `Op::Mla` only overwrites later), or on `mistral-large4`
+    // off `LayerNorm(hn)` (`sub`); keys and per-head weights off the attn-normed input (`hn`).
     //
     // The mask is `None` for deepseek2, which attends every causally-eligible key.
     // The emit reads `mw.indexer`, NOT `c.deepseek32`: a V3.2 model whose indexer
@@ -262,7 +350,7 @@ fn emit_indexer(
                     last_key_mask
                         .expect("hy_v4 shared indexer layer must follow a full indexer layer")
                 } else {
-                    ix_mask.expect("glm-dsa shared indexer layer without ix_mask scratch")
+                    ix_mask.expect("shared indexer layer without ix_mask scratch")
                 });
             }
             assert!(
@@ -282,14 +370,14 @@ fn emit_indexer(
             let ix_nh = c.indexer_n_head as u32;
             let ix_hd = c.indexer_head_size as u32;
             let kv_len = (start_pos + batch) as u32;
-            let neox = !c.glm_dsa;
+            let neox = !(c.glm_dsa || c.mistral_large4);
             // The indexer head is `[rope | nope]` — rope FIRST, the OPPOSITE of the
             // MLA head's `[nope | rope]`. `deepseek32` requires a non-empty nope tail while
-            // `glm-dsa` allows `indexer_head_size == qk_rope_dim`.
-            if c.glm_dsa {
+            // `glm-dsa` and `mistral-large4` allow `indexer_head_size == qk_rope_dim`.
+            if c.glm_dsa || c.mistral_large4 {
                 assert!(
                     c.indexer_head_size >= c.qk_rope_dim,
-                    "glm-dsa indexer head_size {} must be at least the rope width {}",
+                    "indexer head_size {} must be at least the rope width {}",
                     c.indexer_head_size,
                     c.qk_rope_dim
                 );
@@ -302,8 +390,8 @@ fn emit_indexer(
                     c.qk_rope_dim
                 );
             }
-            // indexer_k = LayerNorm(indexer_attn_k · x), rope'd, then cached. ONE key
-            // row per token, shared by every indexer query head (MQA).
+            // indexer_k = LayerNorm(indexer_attn_k · x), rope'd (when `use_rope`), then cached.
+            // ONE key row per token, shared by every indexer query head (MQA).
             g.push(Op::Linear {
                 x: hn,
                 weight: ix.attn_k,
@@ -313,9 +401,7 @@ fn emit_indexer(
                 out_f: ix_hd,
                 w_off: 0,
             });
-            // A real mean-centred LayerNorm WITH bias (`Op::LayerNorm`), on its own
-            // hardcoded 1e-6 epsilon — not the GGUF's RMS epsilon. The only non-RMS
-            // norm in the DeepSeek family.
+            // Mean-centred LayerNorm WITH bias (`Op::LayerNorm`).
             g.push(Op::LayerNorm {
                 x: ix_k,
                 weight: ix.k_norm,
@@ -327,9 +413,9 @@ fn emit_indexer(
             });
             if c.hy_v4 {
                 emit_tail_norm_rope(g, ix_k, qk_rope, ix_hd, 1, batch, positions, theta, yarn_ff);
-            } else {
-                // `deepseek32` hardcodes NEOX pairing; `glm-dsa` overrides `get_rope_params_indexer`
-                // to NORM (interleaved pairs).
+            } else if use_rope {
+                // `deepseek32` hardcodes NEOX pairing; `glm-dsa` and `mistral-large4` override
+                // `get_rope_params_indexer` to NORM (interleaved pairs).
                 g.push(Op::Rope {
                     x: ix_k,
                     positions,
@@ -348,8 +434,8 @@ fn emit_indexer(
                 });
             }
             // The indexer's own KV cache — a SECOND per-token cache alongside the
-            // 576-wide MLA one, carried on the V side this arch leaves unused (see
-            // `crate::seam::kv_row_elems`). Written before the scoring reads it.
+            // MLA one, carried on the V side (`crate::seam::kv_row_elems`).
+            // Written before the scoring reads it.
             g.push(Op::WriteKv {
                 src: ix_k,
                 cache: v_cache[l],
@@ -360,22 +446,55 @@ fn emit_indexer(
                 src_stride: 0,
                 bias: None,
             });
-            // indexer_q = indexer_attn_q_b · qr, same `[rope | nope]` head, same NEOX
-            // rope. Not cached — queries never are.
-            g.push(Op::Linear {
-                x: attn,
-                weight: ix.attn_q_b,
-                dst: ix_q,
-                m: batch as u32,
-                in_f: c.q_lora_rank as u32,
-                out_f: ix_nh * ix_hd,
-                w_off: 0,
-            });
+            // indexer_q: on `mistral-large4`, LayerNorm(hn) → indexer_attn_q_b → SSMax;
+            // elsewhere, indexer_attn_q_b · qr (`attn`).
+            if let (Some(qn), Some(qnb)) = (ix.q_norm, ix.q_norm_b) {
+                g.push(Op::LayerNorm {
+                    x: hn,
+                    weight: qn,
+                    bias: qnb,
+                    dst: sub,
+                    rows: batch as u32,
+                    dim: ne as u32,
+                    eps: c.norm_eps,
+                });
+                g.push(Op::Linear {
+                    x: sub,
+                    weight: ix.attn_q_b,
+                    dst: ix_q,
+                    m: batch as u32,
+                    in_f: ne as u32,
+                    out_f: ix_nh * ix_hd,
+                    w_off: 0,
+                });
+            } else {
+                g.push(Op::Linear {
+                    x: attn,
+                    weight: ix.attn_q_b,
+                    dst: ix_q,
+                    m: batch as u32,
+                    in_f: c.q_lora_rank as u32,
+                    out_f: ix_nh * ix_hd,
+                    w_off: 0,
+                });
+            }
+            if let (Some(ss), Some(sb)) = (ix.ssmax_s, ix.ssmax_b) {
+                g.push(Op::Ssmax {
+                    x: ix_q,
+                    s: ss,
+                    b: sb,
+                    dst: ix_q,
+                    rows: batch as u32,
+                    n_head: ix_nh,
+                    head_dim: ix_hd,
+                    pos: start_pos as u32,
+                });
+            }
             if c.hy_v4 {
                 emit_tail_norm_rope(
                     g, ix_q, qk_rope, ix_hd, ix_nh, batch, positions, theta, yarn_ff,
                 );
-            } else {
+            } else if use_rope {
                 g.push(Op::Rope {
                     x: ix_q,
                     positions,
@@ -392,17 +511,17 @@ fn emit_indexer(
                     x_off: 0,
                     bias: None,
                 });
-            }
-            // The YaRN magnitude the reference's rope puts on this query and on the
-            // cached key, applied to the query alone (`mla_q_rope_gain`).
-            if let Some(gain) = ix_q_gain {
-                g.push(Op::MulVec {
-                    x: ix_q,
-                    vec: gain,
-                    dst: ix_q,
-                    rows: batch as u32 * ix_nh,
-                    n: ix_hd,
-                });
+                // The YaRN magnitude the reference's rope puts on this query and on the
+                // cached key, applied to the query alone (`mla_q_rope_gain`).
+                if let Some(gain) = ix_q_gain {
+                    g.push(Op::MulVec {
+                        x: ix_q,
+                        vec: gain,
+                        dst: ix_q,
+                        rows: batch as u32 * ix_nh,
+                        n: ix_hd,
+                    });
+                }
             }
             // Per-head weights `w[t, h]`, UNSCALED — `Op::LightningIndexer` applies
             // the `1/sqrt(head_dim * n_head)` normaliser to the WEIGHT, which is where
@@ -450,9 +569,16 @@ fn emit_indexer(
     }
 }
 
-/// Project the MLA key row, norm its compressed latent and rope its `k_pe`, and write it to
-/// the layer's cache.
-fn emit_kv_row(g: &mut Graph, cx: &MixerCtx<'_>, mw: &MlaW, dims: &MlaDims, kv_row: &KvRowScratch) {
+/// Project the MLA key row, norm its compressed latent and rope its `k_pe` (or zero-pad the rope
+/// tail on NoPE layers), and write it to the layer's cache.
+fn emit_kv_row(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    mw: &MlaW,
+    dims: &MlaDims,
+    kv_row: &KvRowScratch,
+    use_rope: bool,
+) {
     let KvRowScratch {
         mla_k16,
         kv_cmpr,
@@ -477,10 +603,63 @@ fn emit_kv_row(g: &mut Graph, cx: &MixerCtx<'_>, mw: &MlaW, dims: &MlaDims, kv_r
         kv_lora,
         ..
     } = *dims;
+    let wkv_a_mqa = mw.wkv_a_mqa.expect("own-KV MLA layer without wkv_a_mqa");
+    let kv_a_norm = mw.kv_a_norm.expect("own-KV MLA layer without kv_a_norm");
+    if !use_rope {
+        g.push(Op::Linear {
+            x: hn,
+            weight: wkv_a_mqa,
+            dst: kv_cmpr,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: kv_lora,
+            w_off: 0,
+        });
+        g.push(Op::RmsNorm {
+            x: kv_cmpr,
+            weight: kv_a_norm,
+            dst: kv_cmpr,
+            rows: batch as u32,
+            dim: kv_lora,
+            eps,
+        });
+        emit_canonical_zero_rope(g, hn, kv_rope, (batch as u32) * qk_rope);
+        g.push(Op::CopyStrided {
+            src: kv_cmpr,
+            src_off: 0,
+            src_stride: kv_lora,
+            dst: mla_k16,
+            dst_off: 0,
+            dst_stride: key_len,
+            rows: batch as u32,
+            n: kv_lora,
+        });
+        g.push(Op::CopyStrided {
+            src: kv_rope,
+            src_off: 0,
+            src_stride: 0,
+            dst: mla_k16,
+            dst_off: kv_lora,
+            dst_stride: key_len,
+            rows: batch as u32,
+            n: qk_rope,
+        });
+        g.push(Op::WriteKv {
+            src: mla_k16,
+            cache: k_cache[l],
+            rows: batch as u32,
+            row_stride: key_len,
+            pos: start_pos as u32,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        return;
+    }
     // KV: wkv_a_mqa → mla_k16 (f32). Split into kv_cmpr and k_pe, norm+rope, reassemble.
     g.push(Op::Linear {
         x: hn,
-        weight: mw.wkv_a_mqa,
+        weight: wkv_a_mqa,
         dst: mla_k16,
         m: batch as u32,
         in_f: ne as u32,
@@ -500,7 +679,7 @@ fn emit_kv_row(g: &mut Graph, cx: &MixerCtx<'_>, mw: &MlaW, dims: &MlaDims, kv_r
     });
     g.push(Op::RmsNorm {
         x: kv_cmpr,
-        weight: mw.kv_a_norm,
+        weight: kv_a_norm,
         dst: kv_cmpr,
         rows: batch as u32,
         dim: kv_lora,
@@ -572,8 +751,11 @@ fn emit_kv_row(g: &mut Graph, cx: &MixerCtx<'_>, mw: &MlaW, dims: &MlaDims, kv_r
 }
 
 /// The scale `Op::Mla` multiplies its scores by: `mscale²` over `√q_head_dim`, with `mscale`
-/// from [`crate::config::mla_score_mscale`].
+/// from [`crate::config::mla_score_mscale`], or plain `1 / √key_length_mla` on `mistral-large4`.
 fn mla_score_scale(c: &Config, dims: &MlaDims) -> f32 {
+    if c.mistral_large4 {
+        return 1.0 / (c.key_length as f32).sqrt();
+    }
     let MlaDims {
         qk_nope, qk_rope, ..
     } = *dims;
@@ -596,6 +778,10 @@ fn mla_score_scale(c: &Config, dims: &MlaDims) -> f32 {
 }
 
 /// The MLA attention over the cached keys, and `wo` into `sub`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared MLA attention emit passes the layer's handles and rope toggle"
+)]
 fn emit_mla_attention(
     g: &mut Graph,
     cx: &MixerCtx<'_>,
@@ -604,6 +790,7 @@ fn emit_mla_attention(
     dims: &MlaDims,
     mla_q: TensorId,
     key_mask: Option<TensorId>,
+    use_rope: bool,
 ) {
     let mla_q_gain = scratch.mla_q_gain;
     let MixerCtx {
@@ -630,12 +817,13 @@ fn emit_mla_attention(
         v_hd,
         ..
     } = *dims;
+    let kv_src = c.kv_src_layer(l);
     // MLA attention (the kernel handles q_pe rope internally).
     let mla_scale = mla_score_scale(c, dims);
     // ggml's rope also scales q_pe and k_pe by the YaRN magnitude; that is the query
     // rotary gain here (`mla_q_rope_gain`). Rope is linear, so scaling before the
-    // kernel ropes q_pe is exact.
-    if let Some(gain) = mla_q_gain {
+    // kernel ropes q_pe is exact. NoPE layers run no rope, so they skip the gain.
+    if use_rope && let Some(gain) = mla_q_gain {
         g.push(Op::MulVec {
             x: mla_q,
             vec: gain,
@@ -651,9 +839,22 @@ fn emit_mla_attention(
     if let Some(op) = super::attn_temp_op(c, mla_q, qrow, start_pos, batch) {
         g.push(op);
     }
+    // Mistral-Large-4's per-head SSMax scale on the query before attention.
+    if let (Some(ss), Some(sb)) = (mw.attn_ssmax_s, mw.attn_ssmax_b) {
+        g.push(Op::Ssmax {
+            x: mla_q,
+            s: ss,
+            b: sb,
+            dst: mla_q,
+            rows: batch as u32,
+            n_head: c.n_head as u32,
+            head_dim: q_head_dim,
+            pos: start_pos as u32,
+        });
+    }
     g.push(Op::Mla {
         q: mla_q,
-        k_cache: k_cache[l],
+        k_cache: k_cache[kv_src],
         wk_b: mw.wk_b,
         wv_b: mw.wv_b,
         dst: attn,

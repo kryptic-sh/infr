@@ -1025,6 +1025,43 @@ fn a_hyper_connection_with_short_operands_is_refused() {
     says(&refusal(&g), "operand buffer too small for 1x2x4");
 }
 
+#[test]
+fn ssmax_with_short_operands_is_refused() {
+    let mut g = Graph::new();
+    let x = g.input(f32s(&[2, 4]));
+    let s = g.weight(f32s(&[1]));
+    let b = g.weight(f32s(&[2]));
+    let dst = g.output(f32s(&[2, 4]));
+    g.push(Op::Ssmax {
+        x,
+        s,
+        b,
+        dst,
+        rows: 2,
+        n_head: 2,
+        head_dim: 2,
+        pos: 0,
+    });
+    says(&refusal(&g), "s/b lengths (1, 2) short of n_head 2");
+
+    let mut g2 = Graph::new();
+    let x2 = g2.input(f32s(&[3]));
+    let s2 = g2.weight(f32s(&[2]));
+    let b2 = g2.weight(f32s(&[2]));
+    let dst2 = g2.output(f32s(&[2, 4]));
+    g2.push(Op::Ssmax {
+        x: x2,
+        s: s2,
+        b: b2,
+        dst: dst2,
+        rows: 2,
+        n_head: 2,
+        head_dim: 2,
+        pos: 0,
+    });
+    says(&refusal(&g2), "x holds 3 elements, short of 8");
+}
+
 /// An output buffer of another size than the walk's values is refused before the walk, whether
 /// longer than them or, at a narrower declared dtype, as long as the tensor: the KV row an op of
 /// this graph writes stays as it was.

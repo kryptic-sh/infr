@@ -17,6 +17,9 @@ use super::mimo2::{
     check_mimo2_moe_keys, mimo2_checks, mimo2_dense_layers, mimo2_kv_heads, mimo2_swa_pattern,
 };
 use super::minimax_m2::{check_minimax_m2_expert_groups, minimax_m2_checks};
+use super::mistral_large4::{
+    mistral_large4_checks, mistral_large4_kv_source_map, mistral_large4_rope_pattern,
+};
 use super::mistral3::check_mistral3;
 use super::qwen3next::qwen3next_checks;
 use super::qwen4exp::qwen4exp_checks;
@@ -86,7 +89,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::SEED_OSS
         | crate::arch::HY_V4
         | crate::arch::MIMO2
-        | crate::arch::GLM_DSA => false,
+        | crate::arch::GLM_DSA
+        | crate::arch::MISTRAL_LARGE4 => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
@@ -140,6 +144,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) deepseek4: bool,
     pub(super) deepseek41: bool,
     pub(super) glm_dsa: bool,
+    pub(super) mistral_large4: bool,
     pub(super) llama4: bool,
     pub(super) smollm3: bool,
     pub(super) ernie4_5_moe: bool,
@@ -183,10 +188,12 @@ impl<'a> ArchCtx<'a> {
         // expert_gating_func, the indexer).
         let deepseek32 = arch == crate::arch::DEEPSEEK32;
         let glm_dsa = arch == crate::arch::GLM_DSA;
+        let mistral_large4 = arch == crate::arch::MISTRAL_LARGE4;
         let deepseek2 = arch == crate::arch::DEEPSEEK2
             || arch == crate::arch::MISTRAL4
             || deepseek32
-            || glm_dsa;
+            || glm_dsa
+            || mistral_large4;
         // DeepSeek V4 does NOT widen `deepseek2`, and that is the whole point: V4 is not MLA. It
         // has no `kv_lora_rank`, no `wk_b`/`wv_b` and no compressed-KV row, so every `deepseek2`
         // gate — the MLA mixer, `kv_row_elems`' 576-wide row, the f16-only cache, the group-limited
@@ -261,6 +268,7 @@ impl<'a> ArchCtx<'a> {
             deepseek4,
             deepseek41,
             glm_dsa,
+            mistral_large4,
             llama4,
             smollm3,
             ernie4_5_moe,
@@ -421,6 +429,7 @@ impl<'a> ArchCtx<'a> {
             qwen4exp,
             deepseek4,
             glm_dsa,
+            mistral_large4,
             minimax_m2,
             hy_v3,
             hy_v4,
@@ -480,9 +489,10 @@ impl<'a> ArchCtx<'a> {
                 // refused in `mimo2_checks`).
                 vec![0; blocks.trunk]
             }
-            None if glm_dsa => {
-                // `glm-dsa.cpp` reads `feed_forward_length` optionally; when every trunk layer is
-                // MoE it is unused, and `glm_dsa_checks` refuses 0 on any leading dense layer.
+            None if glm_dsa || mistral_large4 => {
+                // `glm-dsa.cpp` and `mistral-large4.cpp` read `feed_forward_length` optionally;
+                // when every trunk layer is MoE it is unused, and the arch check refuses 0 on
+                // any leading dense layer.
                 let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
                 vec![self.shared_experts_width(n_ff_exp)?; blocks.trunk]
             }
@@ -542,6 +552,7 @@ impl<'a> ArchCtx<'a> {
             mimo2,
             step35,
             glm_dsa,
+            mistral_large4,
             qwen35,
             qwen3next,
             qwen4exp,
@@ -552,8 +563,8 @@ impl<'a> ArchCtx<'a> {
         let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
         // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp`, `hunyuan-vl.cpp`,
         // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `qwen3next.cpp`, `seed-oss.cpp`, `hy-v3.cpp`,
-        // `hy-v4.cpp`, `mimo2.cpp`, `step35.cpp`, and `glm-dsa.cpp` read the epsilon with a plain
-        // `get_key`: required there.
+        // `hy-v4.cpp`, `mimo2.cpp`, `step35.cpp`, `glm-dsa.cpp`, and `mistral-large4.cpp` read the
+        // epsilon with a plain `get_key`: required there.
         if (lfm3
             || gpt_oss
             || mistral3
@@ -567,7 +578,8 @@ impl<'a> ArchCtx<'a> {
             || qwen4exp
             || mimo2
             || step35
-            || glm_dsa)
+            || glm_dsa
+            || mistral_large4)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -936,6 +948,7 @@ impl Config {
             deepseek4,
             deepseek41,
             glm_dsa,
+            mistral_large4,
             llama4,
             ernie4_5_moe,
             diffusion_gemma,
@@ -993,10 +1006,12 @@ impl Config {
         let (indexer_n_head, indexer_head_size, indexer_top_k) = cx.indexer_keys()?;
         // The indexer's `k_norm` is a real (mean-centred) LayerNorm: `deepseek32.cpp` hardcodes
         // `f_norm_eps = 1e-6`, `deepseek41` reads optional `attention.layer_norm_epsilon`,
-        // `glm-dsa.cpp` leaves `f_norm_eps = 0.0`, and `hy-v4.cpp` updates it below to
-        // `f_norm_rms_eps` (`rms_eps`).
+        // `mistral-large4.cpp` requires `attention.layer_norm_epsilon`, `glm-dsa.cpp` leaves
+        // `f_norm_eps = 0.0`, and `hy-v4.cpp` updates it below to `f_norm_rms_eps` (`rms_eps`).
         let norm_eps = if deepseek32 {
             1e-6
+        } else if mistral_large4 {
+            cx.req_f32("attention.layer_norm_epsilon")?
         } else if deepseek41 {
             meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(0.0, |v| v as f32)
         } else {
@@ -1012,6 +1027,18 @@ impl Config {
             glm_dsa_indexer_types(g, &arch, n_layer, n_ctx_train)?
         } else if hy_v4 && indexer_top_k > 0 {
             parse_indexer_types(g, &mk("attention.indexer.types"), n_layer, |_| false)?
+        } else if mistral_large4 {
+            parse_indexer_types(g, &mk("attention.indexer.types"), n_layer, |_| true)?
+        } else {
+            Vec::new()
+        };
+        let rope_pattern = if mistral_large4 {
+            mistral_large4_rope_pattern(g, &arch, n_layer)?
+        } else {
+            Vec::new()
+        };
+        let kv_source_map = if mistral_large4 {
+            mistral_large4_kv_source_map(g, &arch, n_layer, &rope_pattern)?
         } else {
             Vec::new()
         };
@@ -1225,6 +1252,11 @@ impl Config {
         cx.check_indexer_width(indexer_head_size, rope_dim, &compress_ratios)?;
         cx.check_head_rows(n_head, n_head_swa, head_dim, head_dim_swa)?;
         let (final_softcap, n_embd_per_layer, n_layer_kv_from_start) = cx.gemma4_keys(n_layer)?;
+        let final_softcap = if mistral_large4 {
+            meta_f64(g, &mk("final_logit_softcapping"))?.unwrap_or(0.0) as f32
+        } else {
+            final_softcap
+        };
         let eos = crate::eos_token_id(g.metadata())?;
         let vocab = token_embd_vocab(g)?;
         let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = cx.ssm_dims()?;
@@ -1332,7 +1364,8 @@ impl Config {
                 || llama4
                 || gemma4
                 || lfm3
-                || step35,
+                || step35
+                || mistral_large4,
             gemma,
             gemma4,
             diffusion_gemma,
@@ -1401,10 +1434,15 @@ impl Config {
             ffn_act: Some(ffn_act),
             deepseek,
             n_layer_dense_lead,
-            optional_router_bias: deepseek2 || ernie4_5_moe || hy_v3 || hy_v4 || mimo2 || step35,
+            optional_router_bias: (deepseek2 && !mistral_large4)
+                || ernie4_5_moe
+                || hy_v3
+                || hy_v4
+                || mimo2
+                || step35,
             deepseek2,
             deepseek2_arch: arch == crate::arch::DEEPSEEK2,
-            fused_exps_layers: if (deepseek2 && !deepseek32 && !glm_dsa)
+            fused_exps_layers: if (deepseek2 && !deepseek32 && !glm_dsa && !mistral_large4)
                 || qwen4exp
                 || qwen3next
                 || hy_v3
@@ -1415,7 +1453,10 @@ impl Config {
             },
             deepseek32,
             glm_dsa,
+            mistral_large4,
             indexer_types,
+            rope_pattern,
+            kv_source_map,
             deepseek4,
             deepseek41,
             dsv41_kv_src,
@@ -1501,6 +1542,9 @@ impl Config {
         }
         if glm_dsa {
             glm_dsa_checks(g, &cfg)?;
+        }
+        if mistral_large4 {
+            mistral_large4_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

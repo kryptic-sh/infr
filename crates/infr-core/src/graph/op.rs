@@ -1182,6 +1182,23 @@ pub enum Op {
         scale: f32,
         offset: u32,
     },
+    /// Per-head position-dependent query scale (`mistral-large4`): for row `r` at absolute
+    /// position `p = pos + r`, head `h`, and lane `d`,
+    /// `dst[r, h, d] = x[r, h, d] * (s[h] * ln(p + 1) + b[h])`.
+    ///
+    /// `s` and `b` are `[n_head]` weights (`attn_ssmax.weight`/`.bias` on the attention query and
+    /// `indexer.ssmax.weight`/`.bias` on the lightning-indexer query before ReLU). In place when
+    /// `dst == x`. The starting position `pos` is baked in, like [`Op::AttnTemp::pos`].
+    Ssmax {
+        x: TensorId,
+        s: TensorId,
+        b: TensorId,
+        dst: TensorId,
+        rows: u32,
+        n_head: u32,
+        head_dim: u32,
+        pos: u32,
+    },
     /// `dst[i] = cap * tanh(x[i] / cap)` (Gemma final-logit softcap).
     Softcap {
         x: TensorId,
@@ -1731,6 +1748,7 @@ impl Op {
             Self::Hadamard { .. } => "Hadamard",
             Self::HadamardPerm { .. } => "HadamardPerm",
             Self::AttnTemp { .. } => "AttnTemp",
+            Self::Ssmax { .. } => "Ssmax",
             Self::Softcap { .. } => "Softcap",
             Self::Argmax { .. } => "Argmax",
             Self::ArgmaxProb { .. } => "ArgmaxProb",
@@ -2092,6 +2110,12 @@ impl Op {
             }
             Self::AttnTemp { x, dst, .. } => {
                 on_read(x);
+                on_write(dst);
+            }
+            Self::Ssmax { x, s, b, dst, .. } => {
+                on_read(x);
+                on_read(s);
+                on_read(b);
                 on_write(dst);
             }
             Self::Softcap { x, dst, .. } => {
@@ -2647,6 +2671,12 @@ impl Op {
             }
             Self::AttnTemp { x, dst, .. } => {
                 r(x);
+                w(dst);
+            }
+            Self::Ssmax { x, s, b, dst, .. } => {
+                r(x);
+                r(s);
+                r(b);
                 w(dst);
             }
             Self::Softcap { x, dst, .. } => {

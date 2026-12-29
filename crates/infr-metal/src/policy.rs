@@ -550,36 +550,41 @@ pub fn check_implemented_fields(op: &infr_core::graph::Op) -> Result<(), String>
 /// Refuses ops, activations, or masks that the Metal backend does not implement yet at compile
 /// time, before any command buffer runs.
 pub fn check_supported_graph(g: &infr_core::graph::Graph) -> Result<(), String> {
-    use infr_core::graph::{Activation, AttnMask, Op};
+    use infr_core::graph::{AttnMask, GatedFields, Op};
     for (i, op) in g.ops.iter().enumerate() {
-        match *op {
-            Op::GatedAct { act, .. } | Op::GatedActFused { act, .. } | Op::MoeFfn { act, .. }
-                if act == Activation::GeluErf =>
-            {
-                return Err(format!(
-                    "op {i} ({}) uses Activation::GeluErf, which is not yet implemented on Metal",
-                    op.kind()
-                ));
+        if let Some(fields) = GatedFields::of(op) {
+            for (set, what) in [
+                (fields.router_b.is_some(), "router_b"),
+                (fields.gate_exps_b.is_some(), "gate_exps_b"),
+                (fields.up_exps_b.is_some(), "up_exps_b"),
+                (fields.down_exps_b.is_some(), "down_exps_b"),
+            ] {
+                if set {
+                    return Err(format!(
+                        "op {i} ({}) uses {what}, which this backend does not implement",
+                        op.kind()
+                    ));
+                }
             }
-            Op::Attention { mask, .. }
-                if matches!(
-                    mask,
-                    AttnMask::BidirectionalSwa(_)
-                        | AttnMask::BidirectionalLeftWindow(_)
-                        | AttnMask::BidirectionalAlibi { .. }
-                ) =>
-            {
-                return Err(format!(
-                    "op {i} (Attention) uses {mask:?}, which is not yet implemented on Metal"
-                ));
-            }
-            _ => {}
+        }
+        if let Op::Attention { mask, .. } = *op
+            && matches!(
+                mask,
+                AttnMask::BidirectionalSwa(_)
+                    | AttnMask::BidirectionalLeftWindow(_)
+                    | AttnMask::BidirectionalAlibi { .. }
+            )
+        {
+            return Err(format!(
+                "op {i} (Attention) uses {mask:?}, which is not yet implemented on Metal"
+            ));
         }
     }
     Ok(())
 }
 
-/// The code `gated_act` in `shaders/rope_ffn.metal` switches on to pick `act`'s arm.
+/// The code `gated_act` / `gated_act_clamped` in `shaders/rope_ffn.metal` switches on to pick
+/// `act`'s arm.
 pub fn gated_act_code(act: infr_core::graph::Activation) -> u32 {
     use infr_core::graph::Activation;
     match act {
@@ -587,21 +592,48 @@ pub fn gated_act_code(act: infr_core::graph::Activation) -> u32 {
         Activation::Gelu => 1,
         Activation::Sigmoid => 2,
         Activation::ReluSquared => 3,
-        Activation::GeluErf => unreachable!("`compile` refuses Activation::GeluErf"),
-        Activation::SwigluOai => unreachable!("`compile` refuses Activation::SwigluOai"),
-        Activation::Situ { .. } => unreachable!("`compile` refuses Activation::Situ"),
+        Activation::GeluErf => 4,
+        Activation::SwigluOai => 5,
+        Activation::Situ { .. } => 6,
     }
 }
 
-/// Refuses a SwiGLU clamp on an activation that defines none, as the CPU backend does. `op` names
-/// the op in the message.
+/// Extra float parameters `(p0, p1)` passed to `gatedact_f32` / `gatedactfused_f32` for
+/// `Activation::SwigluOai` (`(alpha, limit)`) and `Activation::Situ` (`(beta, linear_beta)`).
+pub fn gated_act_extra_params(act: infr_core::graph::Activation) -> (f32, f32) {
+    use infr_core::graph::{Activation, SWIGLU_OAI_ALPHA, SWIGLU_OAI_LIMIT};
+    match act {
+        Activation::SwigluOai => (SWIGLU_OAI_ALPHA, SWIGLU_OAI_LIMIT),
+        Activation::Situ { beta, linear_beta } => (beta, linear_beta),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// Refuses invalid `Activation::Situ` parameters or a SwiGLU clamp on an activation that defines
+/// none, as the CPU backend does. `op` names the op in the message.
 pub fn check_gated_clamp(
     op: &str,
     act: infr_core::graph::Activation,
     swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
 ) -> Result<Option<infr_core::graph::SwigluClamp>, String> {
     use infr_core::graph::Activation;
-    if swiglu_clamp.is_some() && matches!(act, Activation::Sigmoid | Activation::ReluSquared) {
+    if let Activation::Situ { beta, linear_beta } = act
+        && !(beta > 0.0 && beta.is_finite() && linear_beta.is_finite())
+    {
+        return Err(format!(
+            "metal Op::{op}: Activation::Situ requires finite beta > 0 and finite \
+             linear_beta; got {act:?}"
+        ));
+    }
+    if swiglu_clamp.is_some()
+        && matches!(
+            act,
+            Activation::Sigmoid
+                | Activation::ReluSquared
+                | Activation::SwigluOai
+                | Activation::Situ { .. }
+        )
+    {
         return Err(format!(
             "metal Op::{op}: swiglu_clamp is defined for the gated SiLU/GELU forms only \
              (llama.cpp clamps in its LLM_FFN_SILU arm); got {act:?}"

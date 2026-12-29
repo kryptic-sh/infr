@@ -16,6 +16,7 @@ struct EmbedGatherParams {
     uint rows;
     uint ne;
     float scale;
+    uint n_rows;
 };
 
 // Quantized table: DEC decodes 16-element block `bi` (global 16-block index, ambient `codes`)
@@ -31,9 +32,13 @@ kernel void NAME(device const uchar*  codes [[buffer(0)]],                      
     uint lane = gid & 31u;                                                                       \
     if (row >= p.rows) return;                                                                   \
     uint tok = (uint)ids[row];                                                                   \
+    ulong obase = (ulong)row * p.ne;                                                             \
+    if (tok >= p.n_rows) {                                                                       \
+        for (uint k = lane; k < p.ne; k += 32u) dst[obase + k] = 0.0f;                           \
+        return;                                                                                  \
+    }                                                                                            \
     uint nb = p.ne >> 4u;                                                                        \
     ulong row16 = (ulong)tok * nb;                                                               \
-    ulong obase = (ulong)row * p.ne;                                                             \
     for (uint b = lane; b < nb; b += 32u) {                                                      \
         ulong bi = row16 + b;                                                                    \
         float wk[16];                                                                            \
@@ -74,8 +79,13 @@ kernel void embed_gather_f16(device const half*   table [[buffer(0)]],
     uint row = gid >> 5u;
     uint lane = gid & 31u;
     if (row >= p.rows) return;
-    ulong src = (ulong)((uint)ids[row]) * p.ne;
+    uint tok = (uint)ids[row];
     ulong o = (ulong)row * p.ne;
+    if (tok >= p.n_rows) {
+        for (uint k = lane; k < p.ne; k += 32u) dst[o + k] = 0.0f;
+        return;
+    }
+    ulong src = (ulong)tok * p.ne;
     for (uint k = lane; k < p.ne; k += 32u) dst[o + k] = (float)table[src + k] * p.scale;
 }
 
@@ -88,9 +98,34 @@ kernel void embed_gather_bf16(device const ushort* table [[buffer(0)]],
     uint row = gid >> 5u;
     uint lane = gid & 31u;
     if (row >= p.rows) return;
-    ulong src = (ulong)((uint)ids[row]) * p.ne;
+    uint tok = (uint)ids[row];
     ulong o = (ulong)row * p.ne;
+    if (tok >= p.n_rows) {
+        for (uint k = lane; k < p.ne; k += 32u) dst[o + k] = 0.0f;
+        return;
+    }
+    ulong src = (ulong)tok * p.ne;
     for (uint k = lane; k < p.ne; k += 32u) {
         dst[o + k] = as_type<float>((uint)table[src + k] << 16u) * p.scale;
     }
+}
+
+// f32 table: contiguous float rows, supports any ne > 0 (including non-multiples of 32, e.g.
+// kokoro's position_embd.weight), zeroing out-of-range ids (negative ids included, as uint).
+kernel void embed_gather_f32(device const float* table [[buffer(0)]],
+                             device const int*   ids   [[buffer(1)]],
+                             device float*       dst   [[buffer(2)]],
+                             constant EmbedGatherParams& p [[buffer(3)]],
+                             uint gid [[thread_position_in_grid]]) {
+    uint row = gid >> 5u;
+    uint lane = gid & 31u;
+    if (row >= p.rows) return;
+    uint tok = (uint)ids[row];
+    ulong o = (ulong)row * p.ne;
+    if (tok >= p.n_rows) {
+        for (uint k = lane; k < p.ne; k += 32u) dst[o + k] = 0.0f;
+        return;
+    }
+    ulong src = (ulong)tok * p.ne;
+    for (uint k = lane; k < p.ne; k += 32u) dst[o + k] = table[src + k] * p.scale;
 }

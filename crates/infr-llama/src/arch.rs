@@ -483,7 +483,7 @@ pub const MELLUM: &str = "mellum";
 /// `attn_k_norm`), full-head NEOX RoPE (`head_dim == rope_dim`, optional `rope_freqs.weight`
 /// divisors), fused or split QKV with optional Q/K/V biases and optional `attn_output.bias`,
 /// ungated FFN (`ffn_up` -> `Op::Xielu` with per-layer `xielu.alpha_n`/`alpha_p`/`beta`/`eps`
-/// -> `ffn_down`), and required `output.weight`. Runs on CPU only.
+/// -> `ffn_down`), and required `output.weight`. Runs on CPU, Vulkan, and Metal.
 /// `llama.cpp: src/models/apertus.cpp`.
 pub const APERTUS: &str = "apertus";
 /// Nomic BERT (`nomic-bert`): non-causal bidirectional embedding encoder with `token_embd_norm`
@@ -496,7 +496,7 @@ pub const NOMIC_BERT: &str = "nomic-bert";
 /// Nomic BERT MoE (`nomic-bert-moe`): [`NOMIC_BERT`] with interleaved ungated GELU dense FFN
 /// (`ffn_up` + optional bias -> `Op::Gelu` -> `ffn_down` + optional bias) and ungated GELU
 /// softmax-routed MoE (`il % moe_every_n_layers == 1`, `ffn_up_exps` `[ne, n_ff, n_expert]`,
-/// `ffn_down_exps`, `norm_w = false`). Runs on CPU only.
+/// `ffn_down_exps`, `norm_w = false`). Runs on CPU, Vulkan, and Metal.
 /// `llama.cpp: src/models/nomic-bert-moe.cpp`.
 pub const NOMIC_BERT_MOE: &str = "nomic-bert-moe";
 /// Gemma Embedding (`gemma-embedding`, e.g. EmbeddingGemma-300M): Gemma 3 bidirectional encoder
@@ -554,7 +554,7 @@ pub const JINA_BERT_V2: &str = "jina-bert-v2";
 /// optional row-0 `token_types.weight`, `token_embd_norm`, fused or split QKV with optional
 /// biases, optional `attn_output.bias`, post-attention and post-FFN LayerNorms, ungated GELU FFN
 /// (`ffn_up` + optional bias -> `Op::Gelu` -> `ffn_down` + optional bias), and no LM head. Runs
-/// on CPU only. `llama.cpp: src/models/jina-bert-v3.cpp` + `src/models/bert.cpp`.
+/// on CPU, Vulkan, and Metal. `llama.cpp: src/models/jina-bert-v3.cpp` + `src/models/bert.cpp`.
 pub const JINA_BERT_V3: &str = "jina-bert-v3";
 /// EAGLE-3 (`eagle3`): single-layer speculative drafter fusing 3 target-model hidden-state taps
 /// (`fc.weight` + optional `enc.output_norm.weight` when `norm_before_fc`) and concatenating
@@ -594,7 +594,7 @@ pub const MOSHI: &str = "moshi";
 /// learned biases (`attn_norm.bias`, `ffn_norm.bias`, `output_norm.bias`,
 /// `attention.layer_norm_epsilon`), fused or split QKV with optional biases, NORM/interleaved RoPE,
 /// ungated GELU FFN (`Op::Gelu`), and `token_embd.weight`-tied LM head (no `output.weight`).
-/// Runs on CPU and Vulkan (Metal and EP refused). `llama.cpp: src/models/pockettts.cpp`.
+/// Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/pockettts.cpp`.
 pub const POCKETTTS: &str = "pockettts";
 /// Zonos3 TTS backbone (`zonos3`): hybrid gated-DeltaNet (`ssm_conv1d`, `ssm_a`, `ssm_alpha`,
 /// `ssm_beta`, `ssm_dt.bias`, `ssm_norm`, `ssm_out`, weightless `1e-6` L2 QK norm) interleaved with
@@ -611,8 +611,8 @@ pub const ZONOS3: &str = "zonos3";
 /// `token_embd_norm.{weight,bias}` at `n_embd_tok`, `token_embd_proj.{weight,bias}` projecting
 /// `n_embd_tok -> n_embd`), weight-tied `blk.0.*` layers applied `n_layer` times, NoPE
 /// bidirectional MHA (`scale = 1 / sqrt(head_dim)`), post-attention and post-FFN LayerNorms,
-/// ungated GELU FFN (`Op::Gelu`), and no `output_norm`. Runs on CPU and Vulkan; Metal and EP are
-/// refused. `llama.cpp: src/models/kokoro.cpp`.
+/// ungated GELU FFN (`Op::Gelu`), and no `output_norm`. Runs on CPU, Vulkan, and Metal.
+/// `llama.cpp: src/models/kokoro.cpp`.
 pub const KOKORO: &str = "kokoro";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama

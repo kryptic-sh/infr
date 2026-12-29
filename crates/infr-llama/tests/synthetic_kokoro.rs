@@ -328,37 +328,20 @@ fn llama_debug_embeddings(
 }
 
 #[test]
-fn kokoro_allows_cpu_and_vulkan_and_refuses_metal_ep_text_gen_and_unsupported_pooling() {
+fn kokoro_allows_cpu_vulkan_metal_and_refuses_ep_text_gen_and_unsupported_pooling() {
     let model = load_cpu("kokoro-refuse", &kokoro_model(KokoroOpts::default()), true);
     let cfg = model.config();
-    assert!(refuse_unimplemented_arch_on(cfg, "cpu").is_ok());
-    assert!(refuse_unimplemented_arch_on(cfg, "vulkan").is_ok());
-    for be in ["metal", "expert_parallel"] {
-        let err = refuse_unimplemented_arch_on(cfg, be)
-            .expect_err("metal/EP backend must refuse kokoro")
-            .to_string();
-        assert!(
-            err.contains("kokoro") && err.contains("CPU and Vulkan only") && err.contains(be),
-            "{be}: {err}"
-        );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(refuse_unimplemented_arch_on(cfg, be).is_ok(), "{be}");
     }
-
-    let metal_err = model
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            &[3, 11, 5],
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("live Metal must refuse kokoro")
+    let err = refuse_unimplemented_arch_on(cfg, "expert_parallel")
+        .expect_err("EP backend must refuse kokoro")
         .to_string();
     assert!(
-        metal_err.contains("arch=kokoro on the metal backend is not yet implemented")
-            || metal_err.contains("macOS only"),
-        "unexpected metal refusal: {metal_err}"
+        err.contains("kokoro")
+            && err.contains("CPU, Vulkan, and Metal only")
+            && err.contains("expert_parallel"),
+        "expert_parallel: {err}"
     );
 
     let err = model

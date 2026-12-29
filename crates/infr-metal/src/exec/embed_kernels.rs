@@ -4,6 +4,7 @@ use infr_core::tensor::DType;
 
 pub fn metal_embed_gather_kern(dt: DType) -> Option<&'static str> {
     match dt {
+        DType::F32 => Some("embed_gather_f32"),
         DType::F16 => Some("embed_gather_f16"),
         DType::Bf16 => Some("embed_gather_bf16"),
         DType::Q8_0 => Some("embed_gather_q8_0"),

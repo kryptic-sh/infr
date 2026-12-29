@@ -5,19 +5,50 @@ use super::*;
 
 /// Gated-FFN activation applied to the gate value (the CPU backend's, element by element).
 fn act_fn(act: infr_core::graph::Activation, g: f32) -> f32 {
-    use infr_core::graph::Activation;
+    use infr_core::graph::{Activation, SWIGLU_OAI_ALPHA, SWIGLU_OAI_LIMIT};
     match act {
         Activation::Silu => math::silu(g),
         // gelu_pytorch_tanh: 0.5 g (1 + tanh(√(2/π)·(g + 0.044715 g³)))
         Activation::Gelu => math::gelu_tanh(g),
+        Activation::GeluErf => math::gelu_erf(g),
         Activation::Sigmoid => math::sigmoid(g),
         Activation::ReluSquared => {
             let r = g.max(0.0);
             r * r
         }
-        Activation::GeluErf => unreachable!("`compile` refuses Activation::GeluErf"),
-        Activation::SwigluOai => unreachable!("`compile` refuses Activation::SwigluOai"),
-        Activation::Situ { .. } => unreachable!("`compile` refuses Activation::Situ"),
+        Activation::SwigluOai => {
+            let gx = g.min(SWIGLU_OAI_LIMIT);
+            gx / (1.0 + math::exp(-SWIGLU_OAI_ALPHA * gx))
+        }
+        Activation::Situ { beta, .. } => (math::tanh(g / beta) * beta) * math::sigmoid(g),
+    }
+}
+
+/// Full `(gate, up)` gated activation for the host MoE path.
+fn gated_act_eval(
+    act: infr_core::graph::Activation,
+    swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
+    g: f32,
+    u: f32,
+) -> f32 {
+    use infr_core::graph::{Activation, SWIGLU_OAI_LIMIT, SwigluClamp};
+    match act {
+        Activation::SwigluOai => {
+            act_fn(act, g) * (u.clamp(-SWIGLU_OAI_LIMIT, SWIGLU_OAI_LIMIT) + 1.0)
+        }
+        Activation::Situ { linear_beta, .. } => {
+            let uy = if linear_beta > 0.0 {
+                math::tanh(u / linear_beta) * linear_beta
+            } else {
+                u
+            };
+            act_fn(act, g) * uy
+        }
+        _ => match swiglu_clamp {
+            None => act_fn(act, g) * u,
+            Some(SwigluClamp::PreAct(l)) => act_fn(act, g.min(l)) * u.clamp(-l, l),
+            Some(SwigluClamp::PostAct(l)) => act_fn(act, g).min(l) * u.clamp(-l, l),
+        },
     }
 }
 
@@ -458,6 +489,9 @@ impl MetalBackend {
         let (clamp_mode, clamp_limit) = policy::gated_clamp_params(swiglu_clamp);
         p.extend_from_slice(&clamp_mode.to_ne_bytes());
         p.extend_from_slice(&clamp_limit.to_ne_bytes());
+        let (p0, p1) = policy::gated_act_extra_params(args.act);
+        p.extend_from_slice(&p0.to_ne_bytes());
+        p.extend_from_slice(&p1.to_ne_bytes());
         self.encode(
             r,
             &pso,
@@ -579,6 +613,9 @@ impl MetalBackend {
         let (clamp_mode, clamp_limit) = policy::gated_clamp_params(swiglu_clamp);
         p.extend_from_slice(&clamp_mode.to_ne_bytes());
         p.extend_from_slice(&clamp_limit.to_ne_bytes());
+        let (p0, p1) = policy::gated_act_extra_params(args.act);
+        p.extend_from_slice(&p0.to_ne_bytes());
+        p.extend_from_slice(&p1.to_ne_bytes());
         self.encode_w(
             r,
             &pso,
@@ -625,7 +662,7 @@ impl MetalBackend {
         r: &mut Resident,
         args: &MoeArgs,
     ) -> Result<()> {
-        use infr_core::graph::{MoeGating, SwigluClamp};
+        use infr_core::graph::MoeGating;
         let MoeArgs {
             x,
             router_x,
@@ -836,19 +873,7 @@ impl MetalBackend {
                         )
                     };
                     (0..nffx)
-                        .map(|i| {
-                            let gv = wp * gate[i];
-                            let uv = wp * up[i];
-                            match swiglu_clamp {
-                                None => act_fn(act, gv) * uv,
-                                Some(SwigluClamp::PreAct(l)) => {
-                                    act_fn(act, gv.min(l)) * uv.clamp(-l, l)
-                                }
-                                Some(SwigluClamp::PostAct(l)) => {
-                                    act_fn(act, gv).min(l) * uv.clamp(-l, l)
-                                }
-                            }
-                        })
+                        .map(|i| gated_act_eval(act, swiglu_clamp, wp * gate[i], wp * up[i]))
                         .collect()
                 };
                 let dw = bytes_to_f32(&Self::read_bytes_range(dbuf, e * dsz, dsz), ddt)

@@ -39,9 +39,11 @@ impl MetalBackend {
         let bi = metal_buf(bindings.get(ids).expect("metal backend: unbound token IDs"));
         let bd = self.dev_dst(r, dst, rows_u * ne_u)?;
         let pso = self.pipelines.get(kern)?;
+        let n_rows = g.desc(table).numel().checked_div(ne_u).unwrap_or(0) as u32;
         let mut p = rows.to_ne_bytes().to_vec();
         p.extend_from_slice(&ne.to_ne_bytes());
         p.extend_from_slice(&scale.to_ne_bytes());
+        p.extend_from_slice(&n_rows.to_ne_bytes());
         self.encode_tg_w(
             r,
             &pso,

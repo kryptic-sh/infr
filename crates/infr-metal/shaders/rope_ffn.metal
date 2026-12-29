@@ -183,21 +183,38 @@ kernel void qknormrope_wide_f32(device const float* x   [[buffer(0)]],
 inline float gated_act(uint act, float g) {
     if (act == 0u) return g / (1.0f + exp(-g));                       // SiLU
     if (act == 1u)                                                    // GELU (gelu_pytorch_tanh)
-        return 0.5f * g * (1.0f + tanh(0.7978845608f * (g + 0.044715f * g * g * g)));
+        return 0.5f * g * (1.0f + safe_tanh(0.7978845608f * (g + 0.044715f * g * g * g)));
     if (act == 2u) return 1.0f / (1.0f + exp(-g));                    // Sigmoid
     if (act == 3u) {                                                  // squared ReLU
         float r = max(g, 0.0f);
         return r * r;
     }
+    if (act == 4u) return gelu_erf_eval(g);                           // GELU (exact erf)
     // A code with no arm here cannot be refused from a kernel: NaN shows in the output, where
     // any activation's value would pass for an answer.
     return NAN;
 }
-// Per-layer SwiGLU clamp:
+// Per-layer SwiGLU clamp and full-pair activations (`SwigluOai`, `Situ`):
+//   act == 5 (SwigluOai): x = min(g, p1), y = clamp(u, -p1, p1) + 1, out = x / (1 + exp(-p0 * x)) * y
+//   act == 6 (Situ):      a = (p0 * tanh(g / p0)) / (1 + exp(-g)),
+//                         y = (p1 > 0 ? p1 * tanh(u / p1) : u), out = a * y
 //   clamp_mode == 1 (PreAct, DeepSeek V4): y = act(min(g, limit)) * clamp(u, -limit, limit)
 //   clamp_mode == 2 (PostAct, Step3.5):    y = min(act(g), limit) * clamp(u, -limit, limit)
 //   clamp_mode == 0:                       y = act(g) * u (unclamped)
-inline float gated_act_clamped(uint act, uint clamp_mode, float limit, float g, float u) {
+inline float gated_act_clamped(
+    uint act, uint clamp_mode, float limit, float p0, float p1, float g, float u
+) {
+    if (act == 5u) {
+        float gx = min(g, p1);
+        float a = gx / (1.0f + exp(-p0 * gx));
+        float uy = clamp(u, -p1, p1) + 1.0f;
+        return a * uy;
+    }
+    if (act == 6u) {
+        float a = (safe_tanh(g / p0) * p0) / (1.0f + exp(-g));
+        float uy = (p1 > 0.0f) ? (safe_tanh(u / p1) * p1) : u;
+        return a * uy;
+    }
     if (clamp_mode == 1u) {
         g = min(g, limit);
         u = clamp(u, -limit, limit);
@@ -210,7 +227,7 @@ inline float gated_act_clamped(uint act, uint clamp_mode, float limit, float g, 
     }
     return gated_act(act, g) * u;
 }
-struct GatedParams { uint rows; uint nff; uint act; uint up_off; uint do_clamp; float limit; };
+struct GatedParams { uint rows; uint nff; uint act; uint up_off; uint do_clamp; float limit; float p0; float p1; };
 // Fused-projection form (`combined_gu`): gate|up live in ONE [rows, 2*nff] buffer (gate half
 // first), produced by a single Linear over the concatenated weights.
 kernel void gatedactfused_f32(device const float* gu  [[buffer(0)]],
@@ -221,12 +238,14 @@ kernel void gatedactfused_f32(device const float* gu  [[buffer(0)]],
     uint r = gid / p.nff;
     uint i = gid % p.nff;
     ulong gb = (ulong)r * 2u * p.nff;
-    dst[gid] = gated_act_clamped(p.act, p.do_clamp, p.limit, gu[gb + i], gu[gb + p.nff + i]);
+    dst[gid] = gated_act_clamped(
+        p.act, p.do_clamp, p.limit, p.p0, p.p1, gu[gb + i], gu[gb + p.nff + i]
+    );
 }
 // `up_stride`/`gate_stride`/`gate_block_width` read gate/up from wider interleaved buffers (qwen35
 // attn output gate reads the query+gate block layout; Gemma E2B reads a per-layer up slice) —
 // mirrors infr-cpu GatedAct. All zero = tightly-packed rows (stride = nff). `dst` is packed.
-struct GatedActParams { uint rows; uint nff; uint act; uint up_off; uint up_stride; uint gate_stride; uint gate_block_width; uint do_clamp; float limit; };
+struct GatedActParams { uint rows; uint nff; uint act; uint up_off; uint up_stride; uint gate_stride; uint gate_block_width; uint do_clamp; float limit; float p0; float p1; };
 kernel void gatedact_f32(device const float* gate [[buffer(0)]],
                          device const float* up   [[buffer(1)]],
                          device float*       dst  [[buffer(2)]],
@@ -246,5 +265,5 @@ kernel void gatedact_f32(device const float* gate [[buffer(0)]],
         gi = grow + i;
     }
     uint ub = (p.up_stride == 0u ? r * p.nff : r * p.up_stride) + p.up_off + i;
-    dst[gid] = gated_act_clamped(p.act, p.do_clamp, p.limit, gate[gi], up[ub]);
+    dst[gid] = gated_act_clamped(p.act, p.do_clamp, p.limit, p.p0, p.p1, gate[gi], up[ub]);
 }

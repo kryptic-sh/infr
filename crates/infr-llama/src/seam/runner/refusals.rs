@@ -52,23 +52,23 @@ fn check_backend_support(be_name: &str, allow_metal: bool, arch: &str) -> AResul
 
 /// Refuse an architecture on backends where it is not yet implemented (`step35` runs on all
 /// backends; `qwen2vl`, `paddleocr`, `deepseek2-ocr`, `qwen3vl` / `qwen3vlmoe`, `qwen3tts`,
-/// `qwen3next`, `hunyuan_vl`, `moshi`, `cohere2` / `cohere2moe`, `bailingmoe2`, `dots1`,
-/// `dots3note`, `minicpm5_moe`, `afmoe`, `mellum`, `lfm2` / `lfm2moe`, `nomic-bert`,
-/// `llama-embed`, `dream`, `llada`, `llada-moe`, `eagle3`, and `gemma4-assistant` run on CPU,
-/// Vulkan, and Metal and are refused on EP; `deepseek41`, `qwen4exp`, `mistral-large4`, `hy_v4`,
-/// `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `minimax-m3`, `glm5-next`, `nemotron_h` /
-/// `nemotron_h_moe`, `falcon-h1`, `granitehybrid`, `plamo2`, `bailingmoe3`, `apertus`, `gemma3n`,
-/// `pockettts`, `zonos3`, `kokoro`, `dflash`, `nomic-bert-moe`, `modern-bert`, `jina-bert-v2`,
-/// `jina-bert-v3`, `gemma-embedding`, and `gemma-embedding2` run on CPU and Vulkan and are
-/// refused on Metal and EP).
+/// `qwen3next`, `hunyuan_vl`, `moshi`, `pockettts`, `kokoro`, `cohere2` / `cohere2moe`,
+/// `bailingmoe2`, `dots1`, `dots3note`, `minicpm5_moe`, `afmoe`, `mellum`, `apertus`, `lfm2` /
+/// `lfm2moe`, `nomic-bert` / `nomic-bert-moe`, `jina-bert-v3`, `llama-embed`, `dream`, `llada`,
+/// `llada-moe`, `eagle3`, and `gemma4-assistant` run on CPU, Vulkan, and Metal and are refused
+/// on EP; `deepseek41`, `qwen4exp`, `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`,
+/// `kimi-k3`, `kimi-k31`, `minimax-m3`, `glm5-next`, `nemotron_h` / `nemotron_h_moe`,
+/// `falcon-h1`, `granitehybrid`, `plamo2`, `bailingmoe3`, `gemma3n`, `zonos3`, `dflash`,
+/// `modern-bert`, `jina-bert-v2`, `gemma-embedding`, and `gemma-embedding2` run on CPU and
+/// Vulkan and are refused on Metal and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.kokoro {
-        check_backend_support(be_name, false, crate::arch::KOKORO)?;
+        check_backend_support(be_name, true, crate::arch::KOKORO)?;
     }
     if c.moshi {
         check_backend_support(be_name, true, crate::arch::MOSHI)?;
     } else if c.pockettts {
-        check_backend_support(be_name, false, crate::arch::POCKETTTS)?;
+        check_backend_support(be_name, true, crate::arch::POCKETTTS)?;
     }
     if c.qwen2vl {
         check_backend_support(be_name, true, crate::arch::QWEN2VL)?;
@@ -109,9 +109,9 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
         } else if c.jina_bert_v2 {
             (crate::arch::JINA_BERT_V2, false)
         } else if c.jina_bert_v3 {
-            (crate::arch::JINA_BERT_V3, false)
+            (crate::arch::JINA_BERT_V3, true)
         } else if c.nomic_bert_moe {
-            (crate::arch::NOMIC_BERT_MOE, false)
+            (crate::arch::NOMIC_BERT_MOE, true)
         } else if c.nomic_bert {
             (crate::arch::NOMIC_BERT, true)
         } else if c.gemma_embedding2 {
@@ -197,11 +197,8 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.mellum {
         check_backend_support(be_name, true, crate::arch::MELLUM)?;
     }
-    if c.apertus && !matches!(be_name, "cpu" | "vulkan") {
-        return Err(anyhow!(
-            "arch={} on the {be_name} backend is not yet implemented (CPU and Vulkan only)",
-            crate::arch::APERTUS
-        ));
+    if c.apertus {
+        check_backend_support(be_name, true, crate::arch::APERTUS)?;
     }
     if c.deepseek41 && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
@@ -868,26 +865,25 @@ mod tests {
     }
 
     #[test]
-    fn apertus_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+    fn apertus_allows_cpu_vulkan_metal_and_refuses_ep() {
         let cfg = Config {
             apertus: true,
             ..Config::default()
         };
-        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("metal/EP backend must refuse apertus")
-                .to_string();
-            assert!(
-                err.contains("apertus") && err.contains("CPU and Vulkan only"),
-                "apertus on {be}: {err}"
-            );
+        for be in ["cpu", "vulkan", "metal"] {
+            assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
         }
+        let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+            .expect_err("EP backend must refuse apertus")
+            .to_string();
+        assert!(
+            err.contains("apertus") && err.contains("CPU, Vulkan, and Metal only"),
+            "apertus on expert_parallel: {err}"
+        );
     }
 
     #[test]
-    fn nomic_bert_allows_metal_and_other_berts_refuse_metal_and_ep() {
+    fn nomic_bert_and_jina_bert_v3_allow_metal_and_other_berts_refuse_metal_and_ep() {
         for (cfg, name, allow_metal) in [
             (
                 Config {
@@ -904,7 +900,7 @@ mod tests {
                     ..Config::default()
                 },
                 "nomic-bert-moe",
-                false,
+                true,
             ),
             (
                 Config {
@@ -928,7 +924,7 @@ mod tests {
                     ..Config::default()
                 },
                 "jina-bert-v3",
-                false,
+                true,
             ),
         ] {
             assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
@@ -1202,15 +1198,14 @@ mod tests {
     }
 
     #[test]
-    fn moshi_allows_metal_and_pockettts_refuses_metal_and_ep() {
-        for (cfg, name, allow_metal) in [
+    fn moshi_and_pockettts_allow_cpu_vulkan_metal_and_refuse_ep() {
+        for (cfg, name) in [
             (
                 Config {
                     moshi: true,
                     ..Config::default()
                 },
                 "moshi",
-                true,
             ),
             (
                 Config {
@@ -1218,29 +1213,12 @@ mod tests {
                     ..Config::default()
                 },
                 "pockettts",
-                false,
             ),
         ] {
-            for be in ["cpu", "vulkan"] {
+            for be in ["cpu", "vulkan", "metal"] {
                 assert!(
                     refuse_unimplemented_arch_on(&cfg, be).is_ok(),
                     "{name} on {be}"
-                );
-            }
-            if allow_metal {
-                assert!(
-                    refuse_unimplemented_arch_on(&cfg, "metal").is_ok(),
-                    "{name} on metal"
-                );
-            } else {
-                let err = refuse_unimplemented_arch_on(&cfg, "metal")
-                    .expect_err("metal backend must refuse pockettts")
-                    .to_string();
-                assert!(
-                    err.contains(name)
-                        && err.contains("CPU and Vulkan only")
-                        && err.contains("metal"),
-                    "{name} on metal: {err}"
                 );
             }
             let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
@@ -1248,7 +1226,7 @@ mod tests {
                 .to_string();
             assert!(
                 err.contains(name)
-                    && err.contains("not yet implemented")
+                    && err.contains("CPU, Vulkan, and Metal only")
                     && err.contains("expert_parallel"),
                 "{name} on expert_parallel: {err}"
             );
@@ -1312,21 +1290,22 @@ mod tests {
     }
 
     #[test]
-    fn kokoro_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+    fn kokoro_allows_cpu_vulkan_metal_and_refuses_ep() {
         let cfg = Config {
             kokoro: true,
             ..Config::default()
         };
-        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("metal/EP backend must refuse kokoro")
-                .to_string();
-            assert!(
-                err.contains("kokoro") && err.contains("CPU and Vulkan only") && err.contains(be),
-                "kokoro on {be}: {err}"
-            );
+        for be in ["cpu", "vulkan", "metal"] {
+            assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
         }
+        let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+            .expect_err("EP backend must refuse kokoro")
+            .to_string();
+        assert!(
+            err.contains("kokoro")
+                && err.contains("CPU, Vulkan, and Metal only")
+                && err.contains("expert_parallel"),
+            "kokoro on expert_parallel: {err}"
+        );
     }
 }

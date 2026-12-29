@@ -123,6 +123,11 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             Op::QkNorm { .. }
             | Op::GatedRmsNorm { .. }
             | Op::Scale { .. }
+            | Op::Silu { .. }
+            | Op::Gelu { .. }
+            | Op::GeluErf { .. }
+            | Op::ReluSquared { .. }
+            | Op::Xielu { .. }
             | Op::Copy { .. }
             | Op::CopyStrided { .. }
             | Op::HeadGate { .. }
@@ -181,10 +186,6 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             | Op::LightningIndexer { .. }
             | Op::AttnTemp { .. }
             | Op::Ssmax { .. }
-            | Op::Gelu { .. }
-            | Op::GeluErf { .. }
-            | Op::ReluSquared { .. }
-            | Op::Xielu { .. }
             | Op::GaussianTopk { .. }
             | Op::MatchMagnitude { .. }
             | Op::AltupPredict { .. }

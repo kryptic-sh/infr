@@ -1271,22 +1271,25 @@ fn a_gated_field_metal_lacks_is_refused_at_compile() {
     let be = MetalBackend::new().expect("Metal backend");
     let mut g = Graph::new();
     let x = g.input(TensorDesc::new(vec![1, 4], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![4, 4], DType::F32));
+    let b = g.weight(TensorDesc::new(vec![4], DType::F32));
     let dst = g.output(TensorDesc::new(vec![1, 4], DType::F32));
-    g.push(Op::GatedAct {
-        gate: x,
-        up: x,
-        dst,
-        rows: 1,
-        nff: 4,
-        act: infr_core::graph::Activation::SwigluOai,
-        up_off: 0,
-        up_stride: 0,
-        gate_stride: 0,
-        gate_block_width: 0,
-        swiglu_clamp: None,
+    g.push(Op::MoeRoute {
+        router_x: x,
+        router: w,
+        exp_probs_b: None,
+        router_b: Some(b),
+        dst_ids: dst,
+        dst_scores: None,
+        ne: 4,
+        n_expert: 4,
+        n_used: 2,
+        gating: infr_core::graph::MoeGating::Softmax,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
     });
     let Err(e) = be.compile(&g) else {
-        panic!("Metal compiled SwigluOai");
+        panic!("Metal compiled router_b");
     };
-    assert!(e.to_string().contains("Activation::SwigluOai"), "{e}");
+    assert!(e.to_string().contains("router_b"), "{e}");
 }

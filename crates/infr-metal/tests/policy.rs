@@ -19,7 +19,7 @@ use infr_core::tensor::{DType, EMBED_GATHER_DTYPES};
 #[test]
 fn every_embed_gather_format_has_a_kernel_in_the_library() {
     let library = include_str!("../shaders/embed_gather.metal");
-    for &dt in EMBED_GATHER_DTYPES {
+    for &dt in EMBED_GATHER_DTYPES.iter().chain(&[DType::F32]) {
         let name = embed_kernels::metal_embed_gather_kern(dt)
             .unwrap_or_else(|| panic!("no Metal embed gather kernel for {dt:?}"));
         assert!(
@@ -222,21 +222,30 @@ fn a_float_linear_takes_no_tiled_kernel_its_switch_or_dtype_rules_out() {
 /// code would run one of them as the other.
 #[test]
 fn every_activation_has_its_own_arm_in_the_gated_shader() {
-    use infr_core::graph::Activation;
+    use infr_core::graph::{Activation, SWIGLU_OAI_ALPHA, SWIGLU_OAI_LIMIT};
     let library = include_str!("../shaders/rope_ffn.metal");
     let all = [
         Activation::Silu,
         Activation::Gelu,
         Activation::Sigmoid,
         Activation::ReluSquared,
+        Activation::GeluErf,
+        Activation::SwigluOai,
+        Activation::Situ {
+            beta: 2.0,
+            linear_beta: 0.5,
+        },
     ];
     // A new activation does not compile here until it has an arm: add it to `all` with one.
     for act in all {
         match act {
-            Activation::Silu | Activation::Gelu | Activation::Sigmoid | Activation::ReluSquared => {
-            }
-            // No arm in the shader: `compile` refuses it.
-            Activation::GeluErf | Activation::SwigluOai | Activation::Situ { .. } => {}
+            Activation::Silu
+            | Activation::Gelu
+            | Activation::Sigmoid
+            | Activation::ReluSquared
+            | Activation::GeluErf
+            | Activation::SwigluOai
+            | Activation::Situ { .. } => {}
         }
     }
     let mut codes = std::collections::BTreeSet::new();
@@ -248,12 +257,32 @@ fn every_activation_has_its_own_arm_in_the_gated_shader() {
             "{act:?} (code {code}) has no arm in rope_ffn.metal"
         );
     }
+    assert_eq!(
+        policy::gated_act_extra_params(Activation::SwigluOai),
+        (SWIGLU_OAI_ALPHA, SWIGLU_OAI_LIMIT)
+    );
+    assert_eq!(
+        policy::gated_act_extra_params(Activation::Situ {
+            beta: 2.0,
+            linear_beta: 0.5,
+        }),
+        (2.0, 0.5)
+    );
+    assert_eq!(policy::gated_act_extra_params(Activation::Silu), (0.0, 0.0));
 }
 
 #[test]
-fn a_clamp_is_refused_on_a_sigmoid_or_squared_relu_gate_only() {
+fn a_clamp_is_refused_on_activations_that_define_none() {
     use infr_core::graph::{Activation, SwigluClamp};
-    for act in [Activation::Sigmoid, Activation::ReluSquared] {
+    for act in [
+        Activation::Sigmoid,
+        Activation::ReluSquared,
+        Activation::SwigluOai,
+        Activation::Situ {
+            beta: 2.0,
+            linear_beta: 0.0,
+        },
+    ] {
         let why =
             policy::check_gated_clamp("GatedAct", act, Some(SwigluClamp::PreAct(1.0))).unwrap_err();
         assert!(
@@ -263,7 +292,31 @@ fn a_clamp_is_refused_on_a_sigmoid_or_squared_relu_gate_only() {
         assert!(why.contains(&format!("got {act:?}")), "{why}");
         assert_eq!(policy::check_gated_clamp("GatedAct", act, None), Ok(None));
     }
-    for act in [Activation::Silu, Activation::Gelu] {
+    for bad in [
+        Activation::Situ {
+            beta: 0.0,
+            linear_beta: 0.0,
+        },
+        Activation::Situ {
+            beta: -1.0,
+            linear_beta: 0.0,
+        },
+        Activation::Situ {
+            beta: f32::NAN,
+            linear_beta: 0.0,
+        },
+        Activation::Situ {
+            beta: 1.0,
+            linear_beta: f32::INFINITY,
+        },
+    ] {
+        let why = policy::check_gated_clamp("GatedAct", bad, None).unwrap_err();
+        assert!(
+            why.contains("Activation::Situ requires finite beta > 0"),
+            "{why}"
+        );
+    }
+    for act in [Activation::Silu, Activation::Gelu, Activation::GeluErf] {
         assert_eq!(
             policy::check_gated_clamp("GatedAct", act, Some(SwigluClamp::PreAct(1.0))),
             Ok(Some(SwigluClamp::PreAct(1.0)))
@@ -294,25 +347,55 @@ fn every_moe_gating_mode_has_its_own_code() {
 }
 
 #[test]
-fn encoder_only_ops_and_masks_are_refused() {
-    use infr_core::graph::{Activation, AttnMask, Graph, Op};
+fn supported_activations_are_accepted_and_unimplemented_fields_and_masks_are_refused() {
+    use infr_core::graph::{Activation, AttnMask, Graph, MoeGating, Op};
     use infr_core::tensor::{DType, TensorDesc};
 
-    let mut g = Graph::new();
-    let gu = g.input(TensorDesc::new(vec![1, 8], DType::F32));
-    let dst = g.output(TensorDesc::new(vec![1, 4], DType::F32));
-    g.push(Op::GatedActFused {
-        gu,
-        dst,
-        rows: 1,
-        nff: 4,
-        act: Activation::GeluErf,
-        swiglu_clamp: None,
+    for act in [
+        Activation::GeluErf,
+        Activation::SwigluOai,
+        Activation::Situ {
+            beta: 2.0,
+            linear_beta: 0.5,
+        },
+    ] {
+        let mut g = Graph::new();
+        let gu = g.input(TensorDesc::new(vec![1, 8], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![1, 4], DType::F32));
+        g.push(Op::GatedActFused {
+            gu,
+            dst,
+            rows: 1,
+            nff: 4,
+            act,
+            swiglu_clamp: None,
+        });
+        assert!(policy::check_supported_graph(&g).is_ok(), "{act:?}");
+    }
+
+    let mut g_bias = Graph::new();
+    let x = g_bias.input(TensorDesc::new(vec![1, 4], DType::F32));
+    let w = g_bias.weight(TensorDesc::new(vec![4, 4], DType::F32));
+    let b = g_bias.weight(TensorDesc::new(vec![4], DType::F32));
+    let dst = g_bias.output(TensorDesc::new(vec![1, 4], DType::F32));
+    g_bias.push(Op::MoeRoute {
+        router_x: x,
+        router: w,
+        exp_probs_b: None,
+        router_b: Some(b),
+        dst_ids: dst,
+        dst_scores: None,
+        ne: 4,
+        n_expert: 4,
+        n_used: 2,
+        gating: MoeGating::Softmax,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
     });
     assert!(
-        policy::check_supported_graph(&g)
+        policy::check_supported_graph(&g_bias)
             .unwrap_err()
-            .contains("GeluErf")
+            .contains("router_b")
     );
 
     for mask in [

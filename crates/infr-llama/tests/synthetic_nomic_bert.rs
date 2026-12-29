@@ -298,8 +298,8 @@ fn assert_unit_norm(v: &[f32], label: &str) {
 
 #[test]
 fn nomic_bert_refuses_text_generation() {
-    for (tag, opts, allow_metal) in [
-        ("nomic-refuse-dense", NomicOpts::default(), true),
+    for (tag, opts) in [
+        ("nomic-refuse-dense", NomicOpts::default()),
         (
             "nomic-refuse-moe",
             NomicOpts {
@@ -307,25 +307,13 @@ fn nomic_bert_refuses_text_generation() {
                 moe_every_n_layers: 2,
                 ..Default::default()
             },
-            false,
         ),
     ] {
         let model = load_cpu(tag, &nomic_model(opts));
-        for be in ["cpu", "vulkan"] {
+        for be in ["cpu", "vulkan", "metal"] {
             assert!(
                 infr_llama::seam::refuse_unimplemented_arch_on(model.config(), be).is_ok(),
                 "{tag} on {be}"
-            );
-        }
-        if allow_metal {
-            assert!(
-                infr_llama::seam::refuse_unimplemented_arch_on(model.config(), "metal").is_ok(),
-                "{tag} on metal"
-            );
-        } else {
-            assert!(
-                infr_llama::seam::refuse_unimplemented_arch_on(model.config(), "metal").is_err(),
-                "{tag} must refuse metal"
             );
         }
         assert!(

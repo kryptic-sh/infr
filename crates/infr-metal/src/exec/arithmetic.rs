@@ -202,6 +202,89 @@ impl MetalBackend {
         Ok(())
     }
 
+    fn unary_act(
+        &self,
+        r: &mut Resident,
+        x: TensorId,
+        dst: TensorId,
+        n: u32,
+        kern: &'static str,
+    ) -> Result<()> {
+        let n_u = n as usize;
+        let bx = self.ensure_device(r, x)?;
+        let bd = self.dev_dst(r, dst, n_u)?;
+        let pso = self.pipelines.get(kern)?;
+        self.encode_w(
+            r,
+            &pso,
+            &[bx.as_ref(), bd.as_ref()],
+            1 << 1,
+            &n.to_ne_bytes(),
+            n_u,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn silu(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let Op::Silu { x, dst, n } = *op else {
+            unreachable!("`run_op` sends only `Op::Silu` here");
+        };
+        self.unary_act(cx.r, x, dst, n, "silu_f32")
+    }
+
+    pub(super) fn gelu(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let Op::Gelu { x, dst, n } = *op else {
+            unreachable!("`run_op` sends only `Op::Gelu` here");
+        };
+        self.unary_act(cx.r, x, dst, n, "gelu_f32")
+    }
+
+    pub(super) fn gelu_erf(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let Op::GeluErf { x, dst, n } = *op else {
+            unreachable!("`run_op` sends only `Op::GeluErf` here");
+        };
+        self.unary_act(cx.r, x, dst, n, "gelu_erf_f32")
+    }
+
+    pub(super) fn relu_squared(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let Op::ReluSquared { x, dst, n } = *op else {
+            unreachable!("`run_op` sends only `Op::ReluSquared` here");
+        };
+        self.unary_act(cx.r, x, dst, n, "relu_squared_f32")
+    }
+
+    pub(super) fn xielu(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { r, .. } = cx;
+        let Op::Xielu {
+            x,
+            dst,
+            n,
+            alpha_n,
+            alpha_p,
+            beta,
+            eps,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::Xielu` here");
+        };
+        let n_u = n as usize;
+        let bx = self.ensure_device(r, x)?;
+        let bd = self.dev_dst(r, dst, n_u)?;
+        let pso = self.pipelines.get("xielu_f32")?;
+        let alpha_n_eff = beta + math::softplus(alpha_n);
+        let alpha_p_eff = math::softplus(alpha_p);
+        let mut p = Vec::with_capacity(20);
+        p.extend_from_slice(&n.to_ne_bytes());
+        p.extend_from_slice(&alpha_n_eff.to_ne_bytes());
+        p.extend_from_slice(&alpha_p_eff.to_ne_bytes());
+        p.extend_from_slice(&beta.to_ne_bytes());
+        p.extend_from_slice(&eps.to_ne_bytes());
+        self.encode_w(r, &pso, &[bx.as_ref(), bd.as_ref()], 1 << 1, &p, n_u);
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
     pub(super) fn gated_act(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx { r, .. } = cx;
         let Op::GatedAct {
@@ -238,6 +321,9 @@ impl MetalBackend {
         let (clamp_mode, clamp_limit) = policy::gated_clamp_params(swiglu_clamp);
         p.extend_from_slice(&clamp_mode.to_ne_bytes());
         p.extend_from_slice(&clamp_limit.to_ne_bytes());
+        let (p0, p1) = policy::gated_act_extra_params(act);
+        p.extend_from_slice(&p0.to_ne_bytes());
+        p.extend_from_slice(&p1.to_ne_bytes());
         self.encode_w(
             r,
             &pso,
@@ -279,6 +365,9 @@ impl MetalBackend {
         let (clamp_mode, clamp_limit) = policy::gated_clamp_params(swiglu_clamp);
         p.extend_from_slice(&clamp_mode.to_ne_bytes());
         p.extend_from_slice(&clamp_limit.to_ne_bytes());
+        let (p0, p1) = policy::gated_act_extra_params(act);
+        p.extend_from_slice(&p0.to_ne_bytes());
+        p.extend_from_slice(&p1.to_ne_bytes());
         self.encode_w(r, &pso, &[bg.as_ref(), bd.as_ref()], 1 << 1, &p, rows * nff);
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())

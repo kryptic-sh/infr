@@ -124,7 +124,76 @@ kernel void softcap_f32(device const float* x   [[buffer(0)]],
                         device float*       dst [[buffer(1)]],
                         constant SoftcapParams& p [[buffer(2)]],
                         uint gid [[thread_position_in_grid]]) {
-    if (gid < p.n) dst[gid] = p.cap * tanh(x[gid] / p.cap);
+    if (gid < p.n) dst[gid] = p.cap * safe_tanh(x[gid] / p.cap);
+}
+
+// Unary elementwise activations (all in-place safe: each lane reads x[gid] before writing dst[gid]).
+kernel void silu_f32(device const float* x   [[buffer(0)]],
+                     device float*       dst [[buffer(1)]],
+                     constant uint&      n   [[buffer(2)]],
+                     uint gid [[thread_position_in_grid]]) {
+    if (gid < n) {
+        float v = x[gid];
+        dst[gid] = v / (1.0f + exp(-v));
+    }
+}
+
+kernel void gelu_f32(device const float* x   [[buffer(0)]],
+                     device float*       dst [[buffer(1)]],
+                     constant uint&      n   [[buffer(2)]],
+                     uint gid [[thread_position_in_grid]]) {
+    if (gid < n) {
+        float v = x[gid];
+        float inner = 0.7978845608f * (v + 0.044715f * v * v * v);
+        dst[gid] = 0.5f * v * (1.0f + safe_tanh(inner));
+    }
+}
+
+kernel void gelu_erf_f32(device const float* x   [[buffer(0)]],
+                         device float*       dst [[buffer(1)]],
+                         constant uint&      n   [[buffer(2)]],
+                         uint gid [[thread_position_in_grid]]) {
+    if (gid < n) {
+        dst[gid] = gelu_erf_eval(x[gid]);
+    }
+}
+
+kernel void relu_squared_f32(device const float* x   [[buffer(0)]],
+                             device float*       dst [[buffer(1)]],
+                             constant uint&      n   [[buffer(2)]],
+                             uint gid [[thread_position_in_grid]]) {
+    if (gid < n) {
+        float r = max(x[gid], 0.0f);
+        dst[gid] = r * r;
+    }
+}
+
+// Accurate `expm1(z)` avoiding catastrophic cancellation near zero: degree-6 Horner Taylor
+// polynomial for |z| <= 0.25 (< 5e-8 relative error) and `exp(z) - 1.0f` outside.
+inline float xielu_expm1(float z) {
+    if (abs(z) <= 0.25f) {
+        return z * (1.0f + z * (0.5f + z * (0.16666667f + z * (0.041666668f
+            + z * (0.008333334f + z * 0.0013888889f)))));
+    }
+    return exp(z) - 1.0f;
+}
+
+// Elementwise xIELU activation (Op::Xielu, apertus):
+//   alpha_n = beta + softplus(alpha_n_raw), alpha_p = softplus(alpha_p_raw) precomputed on host.
+struct XieluParams { uint n; float alpha_n; float alpha_p; float beta; float eps; };
+kernel void xielu_f32(device const float*   x   [[buffer(0)]],
+                      device float*         dst [[buffer(1)]],
+                      constant XieluParams& p   [[buffer(2)]],
+                      uint gid [[thread_position_in_grid]]) {
+    if (gid < p.n) {
+        float v = x[gid];
+        if (v > 0.0f) {
+            dst[gid] = p.alpha_p * v * v + p.beta * v;
+        } else {
+            float clamped = min(v, p.eps);
+            dst[gid] = (xielu_expm1(clamped) - v) * p.alpha_n + p.beta * v;
+        }
+    }
 }
 
 // Per-token 8-bit absmax activation rounding (`Op::ActQuant`, BitNet b1.58):

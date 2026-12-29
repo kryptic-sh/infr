@@ -3,7 +3,7 @@
 //! `rope_freqs.weight` divisors), fused or split QKV with optional Q/K/V and `attn_output` biases,
 //! ungated FFN (`ffn_up` -> `Op::Xielu` with per-layer `alpha_n`/`alpha_p`/`beta`/`eps` ->
 //! `ffn_down`), required `output.weight`, chunked prefill bit-identity, Vulkan GPU parity, and
-//! explicit refusals on unsupported backends (`metal`, `expert_parallel`).
+//! explicit refusals on unsupported backends (`expert_parallel`).
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_apertus --locked

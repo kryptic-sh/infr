@@ -624,15 +624,15 @@ impl MetalBackend {
             Op::HyperConnectMix { .. } => self.hyper_connect_mix(cx, op),
             Op::HyperConnectPre { .. } => self.hyper_connect_pre(cx, op),
             Op::HyperConnectPost { .. } => self.hyper_connect_post(cx, op),
+            Op::Silu { .. } => self.silu(cx, op),
+            Op::Gelu { .. } => self.gelu(cx, op),
+            Op::GeluErf { .. } => self.gelu_erf(cx, op),
+            Op::ReluSquared { .. } => self.relu_squared(cx, op),
+            Op::Xielu { .. } => self.xielu(cx, op),
             Op::HyperConnectPreGated { .. }
             | Op::HyperConnectPostGated { .. }
             | Op::HyperConnectMixIndep { .. }
             | Op::HyperConnectPostIndep { .. }
-            | Op::Silu { .. }
-            | Op::Gelu { .. }
-            | Op::GeluErf { .. }
-            | Op::ReluSquared { .. }
-            | Op::Xielu { .. }
             | Op::GaussianTopk { .. }
             | Op::MatchMagnitude { .. }
             | Op::AltupPredict { .. }

@@ -450,6 +450,14 @@ and, where it says otherwise, it wins here.
   opt-in or blocked, what is not built, and what should be used for each
   hardware target; update it whenever adding or changing hardware-feature
   support or testing status.
+- **New Vulkan shaders use `params.glsl` instead of baked subgroup/workgroup
+  sizes:** every new Vulkan compute shader that uses subgroup ops or a tunable
+  workgroup width must include `params.glsl` (`P_SG`, `P_WARPS`, `P_WG_X`,
+  `P_ROWS`) and specialize at pipeline creation via `kernel_params` rather than
+  hardcoding `local_size_x = 32` / `64` / `256` or baking `-D` width builds
+  (unless the kernel is strictly subgroup-free or fixed by a hardware
+  matrix-tile shape). Classify new stems in `tuning/classes.rs` and add them to
+  `spec_tests.rs`.
 
 ## Shell and local tests
 

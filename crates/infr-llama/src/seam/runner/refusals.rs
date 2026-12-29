@@ -54,13 +54,13 @@ fn check_backend_support(be_name: &str, allow_metal: bool, arch: &str) -> AResul
 /// backends; `qwen2vl`, `paddleocr`, `deepseek2-ocr`, `qwen3vl` / `qwen3vlmoe`, `qwen3tts`,
 /// `qwen3next`, `hunyuan_vl`, `moshi`, `pockettts`, `kokoro`, `cohere2` / `cohere2moe`,
 /// `bailingmoe2`, `dots1`, `dots3note`, `minicpm5_moe`, `afmoe`, `mellum`, `apertus`, `lfm2` /
-/// `lfm2moe`, `nomic-bert` / `nomic-bert-moe`, `jina-bert-v3`, `llama-embed`, `dream`, `llada`,
-/// `llada-moe`, `eagle3`, and `gemma4-assistant` run on CPU, Vulkan, and Metal and are refused
-/// on EP; `deepseek41`, `qwen4exp`, `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`,
-/// `kimi-k3`, `kimi-k31`, `minimax-m3`, `glm5-next`, `nemotron_h` / `nemotron_h_moe`,
-/// `falcon-h1`, `granitehybrid`, `plamo2`, `bailingmoe3`, `gemma3n`, `zonos3`, `dflash`,
-/// `modern-bert`, `jina-bert-v2`, `gemma-embedding`, and `gemma-embedding2` run on CPU and
-/// Vulkan and are refused on Metal and EP).
+/// `lfm2moe`, `nomic-bert` / `nomic-bert-moe`, `modern-bert`, `jina-bert-v2`, `jina-bert-v3`,
+/// `gemma-embedding`, `gemma-embedding2`, `llama-embed`, `dream`, `llada`, `llada-moe`, `eagle3`,
+/// `dflash`, and `gemma4-assistant` run on CPU, Vulkan, and Metal and are refused on EP;
+/// `deepseek41`, `qwen4exp`, `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`,
+/// `kimi-k31`, `minimax-m3`, `glm5-next`, `nemotron_h` / `nemotron_h_moe`, `falcon-h1`,
+/// `granitehybrid`, `plamo2`, `bailingmoe3`, `gemma3n`, and `zonos3` run on CPU and Vulkan and
+/// are refused on Metal and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.kokoro {
         check_backend_support(be_name, true, crate::arch::KOKORO)?;
@@ -94,34 +94,34 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
         check_backend_support(be_name, true, crate::arch::HUNYUAN_VL)?;
     }
     if c.is_speculative_drafter() {
-        let (arch, allow_metal) = if c.eagle3 {
-            (crate::arch::EAGLE3, true)
+        let arch = if c.eagle3 {
+            crate::arch::EAGLE3
         } else if c.dflash {
-            (crate::arch::DFLASH, false)
+            crate::arch::DFLASH
         } else {
-            (crate::arch::GEMMA4_ASSISTANT, true)
+            crate::arch::GEMMA4_ASSISTANT
         };
-        check_backend_support(be_name, allow_metal, arch)?;
+        check_backend_support(be_name, true, arch)?;
     }
     if c.is_embedding_only() && !c.kokoro {
-        let (arch, allow_metal) = if c.modern_bert {
-            (crate::arch::MODERN_BERT, false)
+        let arch = if c.modern_bert {
+            crate::arch::MODERN_BERT
         } else if c.jina_bert_v2 {
-            (crate::arch::JINA_BERT_V2, false)
+            crate::arch::JINA_BERT_V2
         } else if c.jina_bert_v3 {
-            (crate::arch::JINA_BERT_V3, true)
+            crate::arch::JINA_BERT_V3
         } else if c.nomic_bert_moe {
-            (crate::arch::NOMIC_BERT_MOE, true)
+            crate::arch::NOMIC_BERT_MOE
         } else if c.nomic_bert {
-            (crate::arch::NOMIC_BERT, true)
+            crate::arch::NOMIC_BERT
         } else if c.gemma_embedding2 {
-            (crate::arch::GEMMA_EMBEDDING2, false)
+            crate::arch::GEMMA_EMBEDDING2
         } else if c.gemma_embedding {
-            (crate::arch::GEMMA_EMBEDDING, false)
+            crate::arch::GEMMA_EMBEDDING
         } else {
-            (crate::arch::LLAMA_EMBED, true)
+            crate::arch::LLAMA_EMBED
         };
-        check_backend_support(be_name, allow_metal, arch)?;
+        check_backend_support(be_name, true, arch)?;
     }
     if c.is_text_diffusion() {
         let arch = if c.llada_moe {
@@ -883,15 +883,14 @@ mod tests {
     }
 
     #[test]
-    fn nomic_bert_and_jina_bert_v3_allow_metal_and_other_berts_refuse_metal_and_ep() {
-        for (cfg, name, allow_metal) in [
+    fn bert_encoders_allow_cpu_vulkan_metal_and_refuse_ep() {
+        for (cfg, name) in [
             (
                 Config {
                     nomic_bert: true,
                     ..Config::default()
                 },
                 "nomic-bert",
-                true,
             ),
             (
                 Config {
@@ -900,7 +899,6 @@ mod tests {
                     ..Config::default()
                 },
                 "nomic-bert-moe",
-                true,
             ),
             (
                 Config {
@@ -908,7 +906,6 @@ mod tests {
                     ..Config::default()
                 },
                 "modern-bert",
-                false,
             ),
             (
                 Config {
@@ -916,7 +913,6 @@ mod tests {
                     ..Config::default()
                 },
                 "jina-bert-v2",
-                false,
             ),
             (
                 Config {
@@ -924,48 +920,33 @@ mod tests {
                     ..Config::default()
                 },
                 "jina-bert-v3",
-                true,
             ),
         ] {
-            assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
-            assert!(
-                refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok(),
-                "{name}"
-            );
-            if allow_metal {
+            for be in ["cpu", "vulkan", "metal"] {
                 assert!(
-                    refuse_unimplemented_arch_on(&cfg, "metal").is_ok(),
-                    "{name}"
-                );
-            } else {
-                let err = refuse_unimplemented_arch_on(&cfg, "metal")
-                    .expect_err("metal backend must refuse encoder")
-                    .to_string();
-                assert!(
-                    err.contains(name) && err.contains("CPU and Vulkan only"),
-                    "{name} on metal: {err}"
+                    refuse_unimplemented_arch_on(&cfg, be).is_ok(),
+                    "{name} on {be}"
                 );
             }
             let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
                 .expect_err("EP backend must refuse encoder")
                 .to_string();
             assert!(
-                err.contains(name) && err.contains("not yet implemented"),
+                err.contains(name) && err.contains("CPU, Vulkan, and Metal only"),
                 "{name} on expert_parallel: {err}"
             );
         }
     }
 
     #[test]
-    fn llama_embed_allows_metal_and_gemma_embed_refuses_metal_and_ep() {
-        for (mut cfg, name, allow_metal) in [
+    fn gemma_and_llama_embed_allow_cpu_vulkan_metal_and_refuse_ep() {
+        for (mut cfg, name) in [
             (
                 Config {
                     gemma_embedding: true,
                     ..Config::default()
                 },
                 "gemma-embedding",
-                false,
             ),
             (
                 Config {
@@ -973,7 +954,6 @@ mod tests {
                     ..Config::default()
                 },
                 "gemma-embedding2",
-                false,
             ),
             (
                 Config {
@@ -981,34 +961,20 @@ mod tests {
                     ..Config::default()
                 },
                 "llama-embed",
-                true,
             ),
         ] {
             cfg.n_layer = 1;
-            assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
-            assert!(
-                refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok(),
-                "{name}"
-            );
-            if allow_metal {
+            for be in ["cpu", "vulkan", "metal"] {
                 assert!(
-                    refuse_unimplemented_arch_on(&cfg, "metal").is_ok(),
-                    "{name}"
-                );
-            } else {
-                let err = refuse_unimplemented_arch_on(&cfg, "metal")
-                    .expect_err("metal backend must refuse gemma encoder")
-                    .to_string();
-                assert!(
-                    err.contains(name) && err.contains("CPU and Vulkan only"),
-                    "{name} on metal: {err}"
+                    refuse_unimplemented_arch_on(&cfg, be).is_ok(),
+                    "{name} on {be}"
                 );
             }
             let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
                 .expect_err("EP backend must refuse encoder")
                 .to_string();
             assert!(
-                err.contains(name) && err.contains("not yet implemented"),
+                err.contains(name) && err.contains("CPU, Vulkan, and Metal only"),
                 "{name} on expert_parallel: {err}"
             );
         }
@@ -1056,15 +1022,14 @@ mod tests {
     }
 
     #[test]
-    fn eagle3_and_gemma4_assistant_allow_metal_and_dflash_refuses_metal_and_ep() {
-        for (cfg, name, allow_metal) in [
+    fn speculative_drafters_allow_cpu_vulkan_metal_and_refuse_ep() {
+        for (cfg, name) in [
             (
                 Config {
                     eagle3: true,
                     ..Config::default()
                 },
                 "eagle3",
-                true,
             ),
             (
                 Config {
@@ -1072,7 +1037,6 @@ mod tests {
                     ..Config::default()
                 },
                 "dflash",
-                false,
             ),
             (
                 Config {
@@ -1080,33 +1044,19 @@ mod tests {
                     ..Config::default()
                 },
                 "gemma4-assistant",
-                true,
             ),
         ] {
-            assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
-            assert!(
-                refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok(),
-                "{name}"
-            );
-            if allow_metal {
+            for be in ["cpu", "vulkan", "metal"] {
                 assert!(
-                    refuse_unimplemented_arch_on(&cfg, "metal").is_ok(),
-                    "{name}"
-                );
-            } else {
-                let err = refuse_unimplemented_arch_on(&cfg, "metal")
-                    .expect_err("metal backend must refuse dflash")
-                    .to_string();
-                assert!(
-                    err.contains(name) && err.contains("CPU and Vulkan only"),
-                    "{name} on metal: {err}"
+                    refuse_unimplemented_arch_on(&cfg, be).is_ok(),
+                    "{name} on {be}"
                 );
             }
             let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
                 .expect_err("EP backend must refuse speculative drafter")
                 .to_string();
             assert!(
-                err.contains(name) && err.contains("not yet implemented"),
+                err.contains(name) && err.contains("CPU, Vulkan, and Metal only"),
                 "{name} on expert_parallel: {err}"
             );
         }

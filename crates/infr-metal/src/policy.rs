@@ -567,7 +567,7 @@ pub fn check_supported_graph(g: &infr_core::graph::Graph) -> Result<(), String> 
                 }
             }
         }
-        if let Op::Attention { mask, .. } = *op
+        if let Op::Mla { mask, .. } = *op
             && matches!(
                 mask,
                 AttnMask::BidirectionalSwa(_)
@@ -576,7 +576,7 @@ pub fn check_supported_graph(g: &infr_core::graph::Graph) -> Result<(), String> 
             )
         {
             return Err(format!(
-                "op {i} (Attention) uses {mask:?}, which is not yet implemented on Metal"
+                "op {i} (Mla) uses {mask:?}, which is not supported on Metal"
             ));
         }
     }

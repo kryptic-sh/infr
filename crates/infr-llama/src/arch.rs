@@ -503,13 +503,13 @@ pub const NOMIC_BERT_MOE: &str = "nomic-bert-moe";
 /// (`LLAMA_SWA_TYPE_SYMMETRIC` with `causal_attn = false`, `attention_scale = 1 / sqrt(head_dim)`,
 /// pre-RoPE Q/K RMSNorm + NEOX RoPE, dual RoPE base `rope.freq_base_swa`, GeGLU FFN, sandwich
 /// norms), optional `dense_2.weight` / `dense_3.weight` post-pooling projection layers, and no
-/// LM head. Runs on CPU only. `llama.cpp: src/models/gemma-embedding.cpp`.
+/// LM head. Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/gemma-embedding.cpp`.
 pub const GEMMA_EMBEDDING: &str = "gemma-embedding";
 /// Gemma Embedding 2 (`gemma-embedding2`): Gemma 4 bidirectional encoder
 /// (`LLAMA_SWA_TYPE_SYMMETRIC` with `causal_attn = false`, `attention_scale = 1.0`, weightless
 /// per-head V-norm, heterogeneous SWA head/RoPE dims, sandwich norms, GeGLU FFN, per-layer
 /// residual projections without `per_layer_token_embd`, `blk.*.layer_output_scale.weight`), and
-/// required `output.weight` projecting `[n_embd, n_embd_out]`. Runs on CPU only.
+/// required `output.weight` projecting `[n_embd, n_embd_out]`. Runs on CPU, Vulkan, and Metal.
 /// `llama.cpp: src/models/gemma-embedding2.cpp`.
 pub const GEMMA_EMBEDDING2: &str = "gemma-embedding2";
 /// Llama Embed (`llama-embed`): Llama-family embedding-only encoder (`llama_model_llama::graph<true>`
@@ -539,15 +539,15 @@ pub const LLADA_MOE: &str = "llada-moe";
 /// `token_embd_norm.weight`, optional layer-0 `attn_norm.weight`, `output_norm.weight`), fused
 /// `attn_qkv.weight`, alternating global / symmetric-SWA NEOX RoPE attention (`pattern = 3,
 /// dense_first = true`, `rope.freq_base_swa`), fused `[ne, 2*n_ff]` `ffn_up.weight` with
-/// `hidden_activation` (default `Op::GeluErf`, or `Gelu` / `Silu`), and no LM head. Runs on CPU
-/// only. `llama.cpp: src/models/modern-bert.cpp`.
+/// `hidden_activation` (default `Op::GeluErf`, or `Gelu` / `Silu`), and no LM head. Runs on CPU,
+/// Vulkan, and Metal. `llama.cpp: src/models/modern-bert.cpp`.
 pub const MODERN_BERT: &str = "modern-bert";
 /// JinaBERT v2 (`jina-bert-v2`): post-norm bidirectional ALiBi (`f_max_alibi_bias = 8.0`, NoPE)
 /// embedding encoder with `token_types.weight`, `token_embd_norm`, fused or split QKV with
 /// optional biases, optional full-projection `attn_q_norm` / `attn_k_norm`, required
 /// `attn_output.bias` and `ffn_down.bias`, optional second post-attention residual norm
 /// `attn_norm_2`, and three GELU/GeGLU FFN shapes (`ffn_gate` + `ffn_up`, fused `2*n_ff`
-/// `ffn_up`, or ungated `n_ff` `ffn_up`). Runs on CPU only.
+/// `ffn_up`, or ungated `n_ff` `ffn_up`). Runs on CPU, Vulkan, and Metal.
 /// `llama.cpp: src/models/jina-bert-v2.cpp` + `src/models/bert.cpp`.
 pub const JINA_BERT_V2: &str = "jina-bert-v2";
 /// JinaBERT v3 (`jina-bert-v3`): post-norm bidirectional NEOX RoPE embedding encoder with
@@ -573,7 +573,8 @@ pub const EAGLE3: &str = "eagle3";
 /// `token_embd_norm`, `embedding_scale`, `attention.scale`, `attention.value_scale`,
 /// `hidden_act`, shared KV without `attn_v`), optional `token_embd`/`output` sharing, and optional
 /// `d2t` draft-to-target vocab scatter. Sub-variants (`dflash2`, `dspark`, `lilicorr`, `dsv4`,
-/// `ml4`, `ctx_mix`) are refused. Runs on CPU only. `llama.cpp: src/models/dflash.cpp`.
+/// `ml4`, `ctx_mix`) are refused. Runs on CPU, Vulkan, and Metal (`DrafterCore` sessions
+/// currently open on CPU and Vulkan). `llama.cpp: src/models/dflash.cpp`.
 pub const DFLASH: &str = "dflash";
 /// Gemma 4 Assistant (`gemma4-assistant`): multi-token speculative drafter sharing the target's
 /// KV cache (SWA + full caches, no own `attn_k`/`attn_v`/`attn_k_norm`), projecting

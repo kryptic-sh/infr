@@ -400,6 +400,7 @@ fn supported_activations_are_accepted_and_unimplemented_fields_and_masks_are_ref
 
     for mask in [
         AttnMask::BidirectionalSwa(4),
+        AttnMask::BidirectionalLeftWindow(4),
         AttnMask::BidirectionalAlibi {
             max_bias_bits: 8.0f32.to_bits(),
         },
@@ -426,6 +427,44 @@ fn supported_activations_are_accepted_and_unimplemented_fields_and_masks_are_ref
             key_bias: None,
             comp: None,
         });
-        assert!(policy::check_supported_graph(&g).is_err());
+        assert!(
+            policy::check_supported_graph(&g).is_ok(),
+            "Attention should accept {mask:?}"
+        );
+
+        let mut g_mla = Graph::new();
+        let q = g_mla.input(TensorDesc::new(vec![1, 8], DType::F32));
+        let k = g_mla.input(TensorDesc::new(vec![8], DType::F16));
+        let wk = g_mla.weight(TensorDesc::new(vec![16], DType::F32));
+        let wv = g_mla.weight(TensorDesc::new(vec![16], DType::F32));
+        let dst = g_mla.output(TensorDesc::new(vec![1, 4], DType::F32));
+        g_mla.push(Op::Mla {
+            q,
+            k_cache: k,
+            wk_b: wk,
+            wv_b: wv,
+            dst,
+            rows: 1,
+            kv_len: 1,
+            n_head: 1,
+            q_head_dim: 8,
+            kv_lora_rank: 4,
+            qk_nope_dim: 4,
+            qk_rope_dim: 4,
+            v_head_dim: 4,
+            scale: 0.5,
+            mask,
+            pos: 0,
+            theta: 10000.0,
+            freq_factors: None,
+            key_bias: None,
+            sinks: None,
+        });
+        assert!(
+            policy::check_supported_graph(&g_mla)
+                .unwrap_err()
+                .contains("Mla"),
+            "Mla should refuse {mask:?}"
+        );
     }
 }

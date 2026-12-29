@@ -466,7 +466,7 @@ fn assert_unit_norm(v: &[f32], expected_dim: usize, label: &str) {
 }
 
 #[test]
-fn modern_and_jina_bert_refuse_non_cpu_backends_and_text_generation() {
+fn modern_and_jina_bert_refuse_ep_backend_and_text_generation() {
     let fixtures = [
         ("mb-refuse", modern_bert_model(&ModernBertOpts::default())),
         ("jv2-refuse", jina_model(JinaOpts::default())),
@@ -481,6 +481,17 @@ fn modern_and_jina_bert_refuse_non_cpu_backends_and_text_generation() {
     ];
     for (tag, spec) in fixtures {
         let model = load_cpu(tag, &spec);
+        for be in ["cpu", "vulkan", "metal"] {
+            assert!(
+                infr_llama::seam::refuse_unimplemented_arch_on(model.config(), be).is_ok(),
+                "{tag} on {be}"
+            );
+        }
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(model.config(), "expert_parallel")
+                .is_err(),
+            "{tag} must refuse expert_parallel"
+        );
         let prompt = format!("{}{}", token_text(3), token_text(4));
         let gen_err = model
             .generate_cpu(&prompt, 1, None, |_| {})

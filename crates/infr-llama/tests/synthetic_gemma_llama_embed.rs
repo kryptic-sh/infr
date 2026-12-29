@@ -649,49 +649,31 @@ fn assert_unit_norm_len(v: &[f32], want_len: usize, label: &str) {
 }
 
 #[test]
-fn gemma_embed_and_llama_embed_refuse_non_cpu_and_text_generation() {
+fn gemma_embed_and_llama_embed_refuse_ep_and_text_generation() {
     let models = [
         (
             "ge-refuse",
             gemma_embedding_model(GemmaEmbedOpts::default()),
-            false,
         ),
         (
             "ge2-refuse",
             gemma_embedding2_model(GemmaEmbed2Opts::default()),
-            false,
         ),
-        (
-            "le-refuse",
-            llama_embed_model(LlamaEmbedOpts::default()),
-            true,
-        ),
+        ("le-refuse", llama_embed_model(LlamaEmbedOpts::default())),
         (
             "le-causal-refuse",
             llama_embed_model(LlamaEmbedOpts {
                 causal: Some(true),
                 ..Default::default()
             }),
-            true,
         ),
     ];
-    for (tag, spec, allow_metal) in models {
+    for (tag, spec) in models {
         let model = load_cpu(tag, &spec);
-        for be in ["cpu", "vulkan"] {
+        for be in ["cpu", "vulkan", "metal"] {
             assert!(
                 infr_llama::seam::refuse_unimplemented_arch_on(model.config(), be).is_ok(),
                 "{tag} on {be}"
-            );
-        }
-        if allow_metal {
-            assert!(
-                infr_llama::seam::refuse_unimplemented_arch_on(model.config(), "metal").is_ok(),
-                "{tag} on metal"
-            );
-        } else {
-            assert!(
-                infr_llama::seam::refuse_unimplemented_arch_on(model.config(), "metal").is_err(),
-                "{tag} must refuse metal"
             );
         }
         assert!(

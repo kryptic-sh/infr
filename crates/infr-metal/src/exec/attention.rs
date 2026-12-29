@@ -5,6 +5,43 @@ use super::*;
 /// One side's f16 dequant scratch; `None` where the attention reads the cache itself.
 type KvScratch = Option<Arc<MtlBuffer>>;
 
+/// 1:1 `#[repr(C)]` layout with `struct AttnBidirParams` in `shaders/attention.metal`.
+#[repr(C)]
+struct AttnBidirParams {
+    rows: u32,
+    kv_len: u32,
+    n_head: u32,
+    n_kv: u32,
+    head_dim: u32,
+    scale: f32,
+    window: u32,
+    pos: u32,
+    mask_type: u32,
+    has_sinks: u32,
+}
+
+impl AttnBidirParams {
+    fn to_bytes(&self) -> [u8; 40] {
+        let mut out = [0u8; 40];
+        let words = [
+            self.rows,
+            self.kv_len,
+            self.n_head,
+            self.n_kv,
+            self.head_dim,
+            self.scale.to_bits(),
+            self.window,
+            self.pos,
+            self.mask_type,
+            self.has_sinks,
+        ];
+        for (i, w) in words.into_iter().enumerate() {
+            out[i * 4..(i + 1) * 4].copy_from_slice(&w.to_ne_bytes());
+        }
+        out
+    }
+}
+
 /// What the steps of the `Op::Attention` arm share: the shape as this execution reads it (the
 /// live position already applied) and the buffers every path binds.
 struct AttnCall<'a> {
@@ -16,7 +53,9 @@ struct AttnCall<'a> {
     scale: f32,
     window: u32,
     pos: u32,
-    canvas_lo: Option<usize>,
+    /// `(mask_type, mask_param)` for bidirectional masks routed to `ATTNSPLIT_CANVAS_KERNEL`;
+    /// `None` for causal / causal sliding-window masks.
+    bidir_mask: Option<(u32, u32)>,
     k_cache: TensorId,
     v_cache: TensorId,
     dst: TensorId,
@@ -125,53 +164,49 @@ impl MetalBackend {
         let vbuf = metal_buf(bindings.get(v_cache).expect("metal: unbound v_cache"));
         let bq = self.ensure_device(r, q)?;
         let bd = self.dev_dst(r, dst, rows * nh * hd)?;
-        // DiffusionGemma canvas denoise (docs/models/diffusion-gemma.md, `AttnMask::Canvas`):
-        // EVERY row attends the SAME fixed bidirectional `[lo, kv_len)`, ignoring its own
-        // causal position entirely. `window` stays meaningless for it (the dedicated
-        // canvas kernel below never reads the field) — extract `lo` separately and route
-        // around the ordinary flash/split/vec tiers further down (see `canvas_lo`'s use).
-        if matches!(mask, infr_core::graph::AttnMask::BidirectionalSwa(_)) {
-            return Err(Error::Unsupported(
-                "metal attention: AttnMask::BidirectionalSwa is not supported on Metal".into(),
-            ));
-        }
-        let canvas_lo = match mask {
-            infr_core::graph::AttnMask::Canvas { lo } => Some(lo),
-            _ => None,
+        // Bidirectional masks (`Canvas`, `BidirectionalSwa`, `BidirectionalAlibi`,
+        // `BidirectionalLeftWindow`) route to the dedicated bidirectional split-KV kernel family
+        // (`ATTNSPLIT_CANVAS_KERNEL` in `shaders/attention.metal`), bypassing the causal
+        // flash/split/vec tiers below.
+        let bidir_mask: Option<(u32, u32)> = match mask {
+            infr_core::graph::AttnMask::Causal | infr_core::graph::AttnMask::SlidingWindow(_) => {
+                None
+            }
+            infr_core::graph::AttnMask::Canvas { lo } => Some((0, lo as u32)),
+            infr_core::graph::AttnMask::BidirectionalSwa(w) => Some((1, w as u32)),
+            infr_core::graph::AttnMask::BidirectionalAlibi { max_bias_bits } => {
+                Some((2, max_bias_bits))
+            }
+            infr_core::graph::AttnMask::BidirectionalLeftWindow(w) => Some((3, w as u32)),
         };
         let window: u32 = match mask {
-            infr_core::graph::AttnMask::Causal => 0,
             infr_core::graph::AttnMask::SlidingWindow(w) => w as u32,
-            infr_core::graph::AttnMask::Canvas { .. } => 0,
-            infr_core::graph::AttnMask::BidirectionalSwa(_)
-            | infr_core::graph::AttnMask::BidirectionalLeftWindow(_)
-            | infr_core::graph::AttnMask::BidirectionalAlibi { .. } => {
-                return Err(Error::Unsupported(format!(
-                    "metal attention: mask {mask:?} is not yet implemented"
-                )));
-            }
+            _ => 0,
         };
-        // Canvas is a denoise-prefill mask, never autoregressive decode, so it should
-        // never reach the record-once replay tape (rows==1, dyn-pos) — no dyn-pos canvas
-        // kernel exists. Fail loudly instead of silently running the wrong (causal) tape.
-        if canvas_lo.is_some() && r.posbuf.is_some() {
-            return Err(Error::Unsupported(
-                "metal attention: AttnMask::Canvas on a decode-replay tape is unexpected \
-                 (canvas is a denoise-prefill mask) — no dyn-pos canvas kernel exists"
-                    .into(),
-            ));
+        // Non-causal masks are prefill/encoder/denoise masks, never autoregressive decode, so they
+        // should never reach the record-once replay tape (rows==1, dyn-pos) — no dyn-pos
+        // bidirectional kernel exists. Fail loudly instead of silently running the causal tape.
+        if bidir_mask.is_some() && r.posbuf.is_some() {
+            return Err(Error::Unsupported(format!(
+                "metal attention: {mask:?} on a decode-replay tape is unexpected — no dyn-pos \
+                 bidirectional kernel exists"
+            )));
         }
         // Q8_0's attention family (attention_q8kv/attnvec_q8kv/attnflash2_q8kv_*) has no
-        // split-canvas sibling — only the f16 path below (native cache or the
-        // dequant-prepass scratch, which covers every other KV dtype) supports canvas.
-        if canvas_lo.is_some()
+        // bidirectional split sibling — only the f16/f32 path below (native cache or the
+        // dequant-prepass scratch, which covers every other KV dtype) supports bidirectional masks.
+        if bidir_mask.is_some()
             && (g.desc(k_cache).dtype == DType::Q8_0 || g.desc(v_cache).dtype == DType::Q8_0)
         {
-            return Err(Error::Unsupported(
-                "metal attention: AttnMask::Canvas over a Q8_0 KV cache has no kernel yet \
-                 — f16 cache (native or block-quant dequant-prepassed) only so far"
-                    .into(),
-            ));
+            return Err(Error::Unsupported(format!(
+                "metal attention: {mask:?} over a Q8_0 KV cache has no kernel yet — f16/f32 \
+                 cache (native or block-quant dequant-prepassed) only so far"
+            )));
+        }
+        if bidir_mask.is_some() && key_bias.is_some() {
+            return Err(Error::Unsupported(format!(
+                "metal attention: key_bias under {mask:?} has no kernel"
+            )));
         }
         let a = AttnCall {
             rows,
@@ -182,7 +217,7 @@ impl MetalBackend {
             scale,
             window,
             pos,
-            canvas_lo,
+            bidir_mask,
             k_cache,
             v_cache,
             dst,
@@ -192,13 +227,11 @@ impl MetalBackend {
             bd,
         };
         // Per-head attention sinks (deepseek4, `Op::Attention::sinks`) and the CSA top-k
-        // score bias (`Op::Attention::key_bias`) live in exactly ONE kernel family
+        // score bias (`Op::Attention::key_bias`) on causal/SWA masks live in ONE kernel family
         // (`ATTN_SINKS_KERNEL`/`ATTN_BIAS_KERNEL`/`ATTN_SINKS_BIAS_KERNEL` in
-        // attention.metal), combinable — DeepSeek V4's CSA layers carry both. None of the
-        // split / flash / vec / q8 tiers below knows about either, and a tier that quietly
-        // ignored one would produce a plausible softmax over the wrong denominator/scores
-        // — so route here unconditionally and refuse the shapes this family cannot serve.
-        if sinks.is_some() || key_bias.is_some() {
+        // attention.metal), combinable — DeepSeek V4's CSA layers carry both. Bidirectional masks
+        // with `sinks` run through `attention_bidir` below (after KV dequant prepass).
+        if bidir_mask.is_none() && (sinks.is_some() || key_bias.is_some()) {
             return self.attention_sinks_bias(r, g, bindings, &a, sinks, key_bias);
         }
         if let Some(posbuf) = r.posbuf.clone() {
@@ -237,19 +270,15 @@ impl MetalBackend {
         // so it was dropped.)
         // Prepassed quant KV reads an f16 scratch, so it takes the f16 attention path too.
         let f16 = g.desc(k_cache).dtype == DType::F16 || prep_active;
-        // DiffusionGemma canvas denoise (docs/models/diffusion-gemma.md, `AttnMask::Canvas`):
-        // route straight to the dedicated split-KV canvas kernel (`ATTNSPLIT_CANVAS_KERNEL`
-        // in attention.metal) instead of the flash/vec/plain routing below — none of those
-        // tiers can express a bound that's the SAME for every row regardless of its own
-        // position. Mirrors the Vulkan adapter forcing the split-K tier whenever
-        // `canvas_lo` is set (`split_ok`/`canvas_lo` in `infr-vulkan`'s
-        // `adapter/lower/attention/route.rs`). `k_raw`/`v_raw` above already resolve to an f16
-        // view for every KV dtype this reaches (Q8_0 was rejected earlier — no split-canvas
-        // sibling for it yet).
-        // The `attention_canvas_*` parity tests compare this branch with the CPU reference; the CI
-        // runner takes the 8-wide kernel (docs/backends/metal.md).
-        if let Some(lo) = canvas_lo {
-            return self.attention_canvas(r, &a, lo, f16, k_raw, v_raw);
+        // Bidirectional attention masks (`Canvas`, `BidirectionalSwa`, `BidirectionalAlibi`,
+        // `BidirectionalLeftWindow`) route straight to the dedicated bidirectional split-KV
+        // kernels (`ATTNSPLIT_CANVAS_KERNEL` in `shaders/attention.metal`), with optional
+        // per-head sinks. `k_raw`/`v_raw` above already resolve to an f16/f32 view for every
+        // supported KV dtype (Q8_0 was rejected earlier).
+        if let Some((mask_type, mask_param)) = bidir_mask {
+            return self.attention_bidir(
+                r, g, bindings, &a, mask_type, mask_param, sinks, f16, k_raw, v_raw,
+            );
         }
         self.attention_causal(r, &a, f16, k_raw, v_raw)
     }
@@ -273,7 +302,7 @@ impl MetalBackend {
             scale,
             window,
             pos,
-            canvas_lo,
+            bidir_mask,
             k_cache,
             v_cache,
             dst,
@@ -283,10 +312,10 @@ impl MetalBackend {
             ref bd,
         } = a;
         let (kdt, vdt) = (g.desc(k_cache).dtype, g.desc(v_cache).dtype);
-        if canvas_lo.is_some() || r.posbuf.is_some() {
+        if bidir_mask.is_some() || r.posbuf.is_some() {
             return Err(Error::Unsupported(
-                "metal attention: sinks/key_bias under AttnMask::Canvas or on a \
-                 decode-replay tape have no kernel (that family is causal/SWA, static)"
+                "metal attention: sinks/key_bias under a non-causal mask or on a \
+                 decode-replay tape have no kernel in the causal sinks/bias family"
                     .into(),
             ));
         }
@@ -448,7 +477,7 @@ impl MetalBackend {
             scale,
             window,
             pos,
-            canvas_lo,
+            bidir_mask,
             k_cache,
             v_cache,
             dst,
@@ -480,12 +509,11 @@ impl MetalBackend {
         // No kv_len floor: the replay tape's dyn kernel reads natively from token 1, so
         // the static walk must too — a shallow-kv prepass here would make replay-on/off
         // decode diverge (f16 scratch rounding vs exact f32) on the earliest tokens.
-        // Canvas never takes this fast path: `nat4_kern` reads `pos + ti`/`window` like
-        // every other non-canvas kernel here, with no notion of a per-row-independent
-        // `[lo, kv_len)` reach.
+        // Bidirectional masks never take this fast path: `nat4_kern` reads causal `pos + ti` /
+        // `window` like every other causal kernel here.
         if kdt == vdt
             && rows <= 8
-            && canvas_lo.is_none()
+            && bidir_mask.is_none()
             && let Some(kern) = nat4_kern()
         {
             let nsg = attnvec_nsg(hd);
@@ -700,12 +728,21 @@ impl MetalBackend {
         Ok(())
     }
 
-    /// DiffusionGemma's canvas denoise: the split-KV kernels over the fixed `[lo, kv_len)`.
-    fn attention_canvas(
+    /// Bidirectional split-KV attention (`Canvas`, `BidirectionalSwa`, `BidirectionalAlibi`,
+    /// `BidirectionalLeftWindow`) with optional per-head sinks.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared attention call state plus bidirectional mask, sinks, and KV cache views"
+    )]
+    fn attention_bidir(
         &self,
         r: &mut Resident,
+        g: &infr_core::graph::Graph,
+        bindings: &Bindings,
         a: &AttnCall<'_>,
-        lo: usize,
+        mask_type: u32,
+        mask_param: u32,
+        sinks: Option<TensorId>,
         f16: bool,
         k_raw: &MtlBuffer,
         v_raw: &MtlBuffer,
@@ -717,6 +754,7 @@ impl MetalBackend {
             nkv,
             hd,
             scale,
+            pos,
             dst,
             ref bq,
             ref bd,
@@ -748,29 +786,37 @@ impl MetalBackend {
             (split_name, 8usize)
         } else {
             return Err(Error::Unsupported(format!(
-                "metal attention: canvas split kernel {split_name} doesn't fit this \
+                "metal attention: bidirectional split kernel {split_name} doesn't fit this \
                  device's threadgroup cap"
             )));
         };
+        let bsk = sinks
+            .map(|sk| self.weight_buf(sk, CacheUse::NonLinear, g, bindings))
+            .transpose()?;
+        // Bind `bq` as an unread placeholder at buffer(3) when `has_sinks == 0`.
+        let sinks_buf: &MtlBuffer = match &bsk {
+            Some(b) => b.as_ref(),
+            None => bq.as_ref(),
+        };
         let pso = self.pipelines.get(kern)?;
-        let mut p = (rows as u32).to_ne_bytes().to_vec();
-        // Repurposed `kv_len` slot (dead in this kernel — see the macro's doc): the
-        // canvas `lo`, identical for every row.
-        p.extend_from_slice(&(lo as u32).to_ne_bytes());
-        p.extend_from_slice(&(nh as u32).to_ne_bytes());
-        p.extend_from_slice(&(nkv as u32).to_ne_bytes());
-        p.extend_from_slice(&(hd as u32).to_ne_bytes());
-        p.extend_from_slice(&scale.to_ne_bytes());
-        // window: unread by this kernel.
-        p.extend_from_slice(&0u32.to_ne_bytes());
-        // Repurposed `pos` slot: the fixed causal end `kv_len - 1`, identical for
-        // every row (not `pos + ti`).
-        p.extend_from_slice(&((kv_len - 1) as u32).to_ne_bytes());
-        self.encode_tg(
+        let params = AttnBidirParams {
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale,
+            window: mask_param,
+            pos,
+            mask_type,
+            has_sinks: u32::from(bsk.is_some()),
+        };
+        self.encode_tg_w(
             r,
             &pso,
-            &[bq.as_ref(), k_raw, v_raw, bd.as_ref()],
-            &p,
+            &[bq.as_ref(), k_raw, v_raw, sinks_buf, bd.as_ref()],
+            1 << 4,
+            &params.to_bytes(),
             rows * nh * nsg * 32,
             nsg * 32,
         );

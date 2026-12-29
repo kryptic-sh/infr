@@ -332,81 +332,132 @@ ATTNSPLIT_KERNEL(attnsplit_f16kv, half, 8u, 256u)
 ATTNSPLIT_KERNEL(attnsplit32_f32, float, 32u, 128u)
 ATTNSPLIT_KERNEL(attnsplit32_f16kv, half, 32u, 128u)
 
-// ---- Canvas split-KV attention (DiffusionGemma denoise, `AttnMask::Canvas` —
-// docs/models/diffusion-gemma.md): EVERY row attends the SAME fixed bidirectional `[lo, kv_len)` reach,
-// unlike ATTNSPLIT_KERNEL above (and every other kernel in this file), which derives a per-row
-// causal end from `pos + ti` and an optional sliding-window `lo`. Repurposing ATTNSPLIT_KERNEL's
-// fields with a sentinel would risk colliding with a genuine non-canvas dispatch (both would see
-// a nonzero `p.kv_len`, since that field — while dead in ATTNSPLIT_KERNEL — is always sent as the
-// real cache length by the ordinary routing path), so this is a DEDICATED kernel that never serves
-// a non-canvas caller: `p.pos` carries the fixed `hi = kv_len - 1` (identical for every row,
-// instead of `pos + ti`) and `p.kv_len` carries `lo` directly (not the cache length). Otherwise
-// identical split-KV structure (NSG simdgroups per (query, head), merged through threadgroup
-// memory) — see ATTNSPLIT_KERNEL's doc for the shape rationale.
-// UNVERIFIED: ported from the Vulkan `attn_partial.comp` canvas branch (`attn_kv_split`'s
-// `canvas_lo` push field, `adapter/lower/attention/record.rs`) without a Mac: the
-// `attention_canvas_*` parity tests are what compares it with the CPU reference.
+// Per-head ALiBi slope for `AttnMask::BidirectionalAlibi { max_bias_bits }`, matching
+// `crates/infr-cpu/src/exec/attention.rs` and `crates/infr-vulkan/shaders/alibi.glsl`.
+// Handles both power-of-2 and non-power-of-2 head counts (`n_head_log2 = 1 << floor(log2(nh))`).
+static inline float alibi_slope_for_head(uint h, uint nh, uint max_bias_bits) {
+    float max_bias = as_type<float>(max_bias_bits);
+    if (max_bias <= 0.0f || nh == 0u) {
+        return 0.0f;
+    }
+    uint n_head_log2 = 1u << (31u - clz(nh));
+    if (h < n_head_log2) {
+        return exp2((-max_bias / (float)n_head_log2) * (float)(h + 1u));
+    }
+    return exp2((-(max_bias * 0.5f) / (float)n_head_log2) * (float)(2u * (h - n_head_log2) + 1u));
+}
+
+// ---- Bidirectional split-KV attention (`AttnMask::Canvas`, `AttnMask::BidirectionalSwa`,
+// `AttnMask::BidirectionalAlibi`, `AttnMask::BidirectionalLeftWindow`) with optional per-head
+// sinks. Mirrors the 1:1 `#[repr(C)]` `AttnBidirParams` struct in `src/exec/attention.rs`.
+//   mask_type == 0: Canvas { lo = window } — every row attends `[min(lo, kv_len), kv_len)`.
+//   mask_type == 1: BidirectionalSwa(w = window) — symmetric window `[qpos - w/2, qpos + w/2]`.
+//   mask_type == 2: BidirectionalAlibi { max_bias_bits = window } — all keys `[0, kv_len)` with
+//                   additive `-slope[h] * |j - qpos|` score bias.
+//   mask_type == 3: BidirectionalLeftWindow(w = window) — `[max(0, qpos + 1 - w), kv_len)`.
+//   has_sinks != 0: fold `sinks[h]` into softmax max and denominator (no value row).
+// Otherwise identical split-KV structure (NSG simdgroups per (query, head), merged through
+// threadgroup memory) — see ATTNSPLIT_KERNEL's doc for the shape rationale.
+struct AttnBidirParams {
+    uint rows;
+    uint kv_len;
+    uint n_head;
+    uint n_kv;
+    uint head_dim;
+    float scale;
+    uint window;
+    uint pos;
+    uint mask_type;
+    uint has_sinks;
+};
 #define ATTNSPLIT_CANVAS_KERNEL(NAME, KVT, NSG, MAXHD)                                             \
-kernel void NAME(device const float* q   [[buffer(0)]],                                           \
-                 device const KVT*   k   [[buffer(1)]],                                           \
-                 device const KVT*   v   [[buffer(2)]],                                           \
-                 device float*       dst [[buffer(3)]],                                           \
-                 constant AttnParams& p  [[buffer(4)]],                                           \
-                 uint3 tgpig [[threadgroup_position_in_grid]],                                    \
-                 uint sgid [[simdgroup_index_in_threadgroup]],                                    \
-                 uint lane [[thread_index_in_simdgroup]]) {                                       \
-    uint tg = tgpig.x;                                                                            \
-    if (tg >= p.rows * p.n_head) return;   /* uniform per threadgroup — safe with the barrier */  \
-    uint h = tg % p.n_head;                                                                       \
-    uint group = p.n_head / p.n_kv;                                                               \
-    uint kvh = h / group;                                                                         \
-    uint qb = tg * p.head_dim;                                                                    \
-    uint hi = p.pos;      /* fixed for every row: kv_len - 1, NOT pos + ti */                      \
-    uint lo = p.kv_len;   /* fixed for every row: the mask's lo, NOT the cache length */           \
-                                                                                                  \
-    float acc[MAXHD / 32u];                                                                       \
-    for (uint t = 0; t < MAXHD / 32u; t++) acc[t] = 0.0f;                                         \
-    float m = -INFINITY, l = 0.0f;                                                                \
-    for (uint j = lo + sgid; j <= hi; j += NSG) {                                                 \
-        uint kb = (j * p.n_kv + kvh) * p.head_dim;                                                \
-        float part = 0.0f;                                                                        \
-        for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];       \
-        float sc = simd_sum(part) * p.scale;                                                      \
-        float mnew = max(m, sc);                                                                  \
-        float corr = exp(m - mnew);                                                               \
-        float pw = exp(sc - mnew);                                                                \
-        l = l * corr + pw;                                                                        \
-        uint t = 0;                                                                               \
-        for (uint d = lane; d < p.head_dim; d += 32u) {                                           \
-            acc[t] = acc[t] * corr + pw * (float)v[kb + d];                                       \
-            t++;                                                                                  \
-        }                                                                                         \
-        m = mnew;                                                                                 \
-    }                                                                                             \
+kernel void NAME(device const float* q     [[buffer(0)]],                                          \
+                 device const KVT*   k     [[buffer(1)]],                                          \
+                 device const KVT*   v     [[buffer(2)]],                                          \
+                 device const float* sinks [[buffer(3)]],                                          \
+                 device float*       dst   [[buffer(4)]],                                          \
+                 constant AttnBidirParams& p [[buffer(5)]],                                        \
+                 uint3 tgpig [[threadgroup_position_in_grid]],                                     \
+                 uint sgid [[simdgroup_index_in_threadgroup]],                                     \
+                 uint lane [[thread_index_in_simdgroup]]) {                                        \
+    uint tg = tgpig.x;                                                                             \
+    if (tg >= p.rows * p.n_head) return;   /* uniform per threadgroup — safe with the barrier */   \
+    uint ti = tg / p.n_head;                                                                       \
+    uint h = tg % p.n_head;                                                                        \
+    uint group = p.n_head / p.n_kv;                                                                \
+    uint kvh = h / group;                                                                          \
+    uint qb = tg * p.head_dim;                                                                     \
+    uint qpos = p.pos + ti;                                                                        \
+    uint lo = 0u;                                                                                  \
+    uint hi = p.kv_len;                                                                            \
+    float alibi_slope = (p.mask_type == 2u) ? alibi_slope_for_head(h, p.n_head, p.window) : 0.0f;  \
+    if (p.mask_type == 0u) {                                                                       \
+        lo = min(p.window, p.kv_len);                                                              \
+        hi = p.kv_len;                                                                             \
+    } else if (p.mask_type == 1u) {                                                                \
+        uint half_w = p.window / 2u;                                                               \
+        hi = (p.kv_len > qpos && p.kv_len - qpos > half_w + 1u) ? (qpos + half_w + 1u) : p.kv_len; \
+        lo = min((qpos > half_w) ? (qpos - half_w) : 0u, hi);                                      \
+    } else if (p.mask_type == 3u) {                                                                \
+        uint raw_lo = (p.window > 0u && qpos + 1u > p.window) ? (qpos + 1u - p.window) : 0u;       \
+        lo = min(raw_lo, p.kv_len);                                                                \
+        hi = p.kv_len;                                                                             \
+    }                                                                                              \
+                                                                                                   \
+    float acc[MAXHD / 32u];                                                                        \
+    for (uint t = 0; t < MAXHD / 32u; t++) acc[t] = 0.0f;                                          \
+    float m = -INFINITY, l = 0.0f;                                                                 \
+    for (uint j = lo + sgid; j < hi; j += NSG) {                                                   \
+        uint kb = (j * p.n_kv + kvh) * p.head_dim;                                                 \
+        float part = 0.0f;                                                                         \
+        for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];        \
+        float sc = simd_sum(part) * p.scale;                                                       \
+        if (p.mask_type == 2u && alibi_slope != 0.0f) {                                            \
+            uint dist = (j >= qpos) ? (j - qpos) : (qpos - j);                                     \
+            sc += alibi_slope * (-(float)dist);                                                    \
+        }                                                                                          \
+        float mnew = max(m, sc);                                                                   \
+        float corr = exp(m - mnew);                                                                \
+        float pw = exp(sc - mnew);                                                                 \
+        l = l * corr + pw;                                                                         \
+        uint t = 0;                                                                                \
+        for (uint d = lane; d < p.head_dim; d += 32u) {                                            \
+            acc[t] = acc[t] * corr + pw * (float)v[kb + d];                                        \
+            t++;                                                                                   \
+        }                                                                                          \
+        m = mnew;                                                                                  \
+    }                                                                                              \
     /* Merge the NSG partials. A simdgroup whose slice was empty has l==0 (skip; its m is -inf) */ \
-    threadgroup float tg_m[NSG], tg_l[NSG], tg_acc[NSG * MAXHD];                                  \
-    if (lane == 0u) { tg_m[sgid] = m; tg_l[sgid] = l; }                                           \
-    uint t = 0;                                                                                   \
-    for (uint d = lane; d < p.head_dim; d += 32u) {                                               \
-        tg_acc[sgid * p.head_dim + d] = acc[t];                                                   \
-        t++;                                                                                      \
-    }                                                                                             \
-    threadgroup_barrier(mem_flags::mem_threadgroup);                                              \
-    if (sgid == 0u) {                                                                             \
-        float gm = -INFINITY;                                                                     \
-        for (uint i = 0; i < NSG; i++) if (tg_l[i] > 0.0f) gm = max(gm, tg_m[i]);                 \
-        float gl = 0.0f;                                                                          \
-        float w[NSG];                                                                             \
-        for (uint i = 0; i < NSG; i++) {                                                          \
-            w[i] = (tg_l[i] > 0.0f) ? exp(tg_m[i] - gm) : 0.0f;                                   \
-            gl += tg_l[i] * w[i];                                                                 \
-        }                                                                                         \
-        for (uint d = lane; d < p.head_dim; d += 32u) {                                           \
-            float s = 0.0f;                                                                       \
-            for (uint i = 0; i < NSG; i++) s += tg_acc[i * p.head_dim + d] * w[i];                \
-            dst[qb + d] = s / gl;                                                                 \
-        }                                                                                         \
-    }                                                                                             \
+    threadgroup float tg_m[NSG], tg_l[NSG], tg_acc[NSG * MAXHD];                                   \
+    if (lane == 0u) { tg_m[sgid] = m; tg_l[sgid] = l; }                                            \
+    uint t = 0;                                                                                    \
+    for (uint d = lane; d < p.head_dim; d += 32u) {                                                \
+        tg_acc[sgid * p.head_dim + d] = acc[t];                                                    \
+        t++;                                                                                       \
+    }                                                                                              \
+    threadgroup_barrier(mem_flags::mem_threadgroup);                                               \
+    if (sgid == 0u) {                                                                              \
+        float gm = -INFINITY;                                                                      \
+        for (uint i = 0; i < NSG; i++) if (tg_l[i] > 0.0f) gm = max(gm, tg_m[i]);                  \
+        if (p.has_sinks != 0u) {                                                                   \
+            gm = max(gm, sinks[h]);                                                                \
+        }                                                                                          \
+        float gl = 0.0f;                                                                           \
+        float w[NSG];                                                                              \
+        for (uint i = 0; i < NSG; i++) {                                                           \
+            w[i] = (tg_l[i] > 0.0f) ? exp(tg_m[i] - gm) : 0.0f;                                    \
+            gl += tg_l[i] * w[i];                                                                  \
+        }                                                                                          \
+        if (p.has_sinks != 0u) {                                                                   \
+            gl += exp(sinks[h] - gm);                                                              \
+        }                                                                                          \
+        float inv_gl = (gl > 0.0f) ? (1.0f / gl) : 0.0f;                                           \
+        for (uint d = lane; d < p.head_dim; d += 32u) {                                            \
+            float s = 0.0f;                                                                        \
+            for (uint i = 0; i < NSG; i++) s += tg_acc[i * p.head_dim + d] * w[i];                 \
+            dst[qb + d] = s * inv_gl;                                                              \
+        }                                                                                          \
+    }                                                                                              \
 }
 
 ATTNSPLIT_CANVAS_KERNEL(attention_canvas_f32, float, 8u, 256u)

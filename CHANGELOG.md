@@ -79,6 +79,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Re-enabled self-speculative MTP (`mtp_enabled() == true`) with greedy
+  identity, `RequestCtx` parity, and shared Vulkan session** — fixed greedy
+  verify identity (`prime` frontier split, `MTP_REPRIME_MAX_M = 8`, tight-margin
+  `m = 1` re-verify, and MoE verify float-tier parity), propagated `RequestCtx`
+  sampling overrides/penalties/logit bias/min-p/logprobs/`natural_stop` and
+  deterministic `draft_rng`, removed `DenseSeamChat`'s duplicate `VulkanBackend`
+  via cached `MtpHeadCache` with graceful alloc-refusal fallback and KV budget
+  accounting, and added `hy_v4_flash` optional `nextn.*` trunk skip with named
+  draft refusal.
 - **Metal `MsaIndexer`, `MsaAttention`, `LightningIndexerCand`, `GatherI32`,
   and compressed `Attention` (`85/85` architectures on Metal)** — implemented
   all five remaining ops plus `MAX_HD = 512` single-simdgroup attention and raw

@@ -1,7 +1,7 @@
 //! The `device.*` parameters.
 
 use super::types::{Axis, Kind, Param, Ty, Value, uint};
-use crate::tuning::width;
+use crate::tuning::{LinearLineup, width};
 
 pub(super) const PARAMS: &[Param] = &[
     Param {
@@ -34,5 +34,36 @@ pub(super) const PARAMS: &[Param] = &[
         default: |_, _| Value::Uint(0),
         get: |t, _| Value::Uint(t.llc_bytes),
         set: |t, _, v| t.llc_bytes = v.uint(),
+    },
+    Param {
+        family: "linear",
+        name: "lineup",
+        kind: Kind::Variant,
+        ty: Ty::Choice(LinearLineup::NAMES),
+        axis: Axis::None,
+        doc: "activation lineup for quantized Linear and MoE lowering: float keeps prefill, \
+              decode, multi-row (m = 2..=16), MTP verify, and resident/paged MoE on f32 \
+              activations with no int8 dp4a or int8 cooperative-matrix routes (and turns on \
+              gemm.kq_fma and gemv.kq_fma unless individually overridden); int8 allows int8 \
+              activation paths when hardware supports them; auto chooses float without an \
+              accelerated int8 dot and int8 otherwise",
+        rule: "float where the driver does not report an accelerated packed int8 dot \
+               (!dot_accelerated: GCN, Vega, Polaris, and non-dp4a cards), else auto",
+        default: |f, _| {
+            Value::Text(
+                if f.dot_accelerated {
+                    LinearLineup::Auto
+                } else {
+                    LinearLineup::Float
+                }
+                .name()
+                .to_string(),
+            )
+        },
+        get: |t, _| Value::Text(t.linear_lineup.name().to_string()),
+        set: |t, _, v| {
+            t.linear_lineup =
+                LinearLineup::from_name(v.text()).expect("validated as a LinearLineup");
+        },
     },
 ];

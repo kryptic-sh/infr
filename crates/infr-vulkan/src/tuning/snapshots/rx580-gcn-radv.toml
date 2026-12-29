@@ -1,11 +1,12 @@
 device = "AMD Radeon RX 580 Series (RADV POLARIS10) (AmdGcn, MESA_RADV, wave64 emulation)"
 match = "vendor=amd arch=AmdGcn driver=MESA_RADV integrated=false device_id=0x67df cu=36 subgroup=64-64 driver_version=0x0"
-hash = "9dac8ea8"
+hash = "cb28d0c2"
 rows = []
 
 [params]
 "device.sg_pref" = { value = "32", source = "default" }
 "device.llc_bytes" = { value = "0", source = "default" }
+"linear.lineup" = { value = "float", source = "default" }
 "gemv.variant" = { value = "reg", source = "default" }
 "gemv.kq_fma" = { value = "true", source = "default" }
 "gemv.kq_warp" = { value = "false", source = "default" }
@@ -179,7 +180,7 @@ rows = []
 "gemm_warp.wide_min_grid" = { value = "128", source = "default" }
 "gemm_warp.wide_tile" = { value = "false", source = "default" }
 "gemm_warp.direct_a" = { value = "false", source = "default" }
-"gemm.kq_fma" = { value = "false", source = "default" }
+"gemm.kq_fma" = { value = "true", source = "default" }
 "gemm.kq_fma_split_k" = { value = "true", source = "default" }
 "gemm.dp4a_kq" = { value = "true", source = "default" }
 "gemm.dp4a_kq_min_rows" = { value = "64", source = "default" }

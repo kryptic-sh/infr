@@ -378,7 +378,7 @@ fn collect_quant_linear(
             }
         } else if mmv_decode_enabled(env.vk)
             && env.tuning.mmv_decode_enabled
-            && env.caps.i8_dot
+            && env.tuning.int8_dot_active(env.caps)
             && in_f.is_multiple_of(32)
             && in_f * out_f >= MMV_MIN_ELEMS
             && crate::kernels::native_mmv_kernel_name(dt, false).is_some()
@@ -418,14 +418,16 @@ fn collect_coopmat_gemm(
         && env.caps.f8_coopmat()
         && (f8_wide || f8_narrow)
         && env.tuning.gemm_f8cm_enabled;
-    let i8cm_ok = matches!(dt, infr_core::DType::Q8_0) && env.i8_coopmat_ready;
+    let i8cm_ok = matches!(dt, infr_core::DType::Q8_0)
+        && env.tuning.int8_coopmat_allowed()
+        && env.i8_coopmat_ready;
     let bf16cm_wide = out_f.is_multiple_of(256) && in_f.is_multiple_of(32);
     let bf16cm_narrow = !bf16cm_wide && out_f.is_multiple_of(128) && in_f.is_multiple_of(64);
     let bf16cm_ok = matches!(dt, infr_core::DType::Bf16)
         && env.caps.bf16_coopmat()
         && (bf16cm_wide || bf16cm_narrow)
         && env.tuning.gemm_bf16cm_enabled;
-    let i8cm_kq_tile = if env.i8cm_kq_ready {
+    let i8cm_kq_tile = if env.tuning.int8_coopmat_allowed() && env.i8cm_kq_ready {
         i8cm_kq_choice(
             dt,
             m,
@@ -466,7 +468,11 @@ fn collect_coopmat_gemm(
         b.use_q8_memo(op_idx, memo_prev, x, m, in_f, Q8_TAGS_MMQ, "mmq");
         return;
     }
-    if matches!(dt, infr_core::DType::Q4K) && !warp_ok && env.caps.i8_dot && env.tuning.gemm_mmq {
+    if matches!(dt, infr_core::DType::Q4K)
+        && !warp_ok
+        && env.tuning.int8_dot_active(env.caps)
+        && env.tuning.gemm_mmq
+    {
         let nblk = in_f / 32;
         let mpad = m.div_ceil(64) * 64;
         let specs = [

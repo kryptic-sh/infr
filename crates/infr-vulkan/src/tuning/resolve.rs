@@ -23,7 +23,7 @@ use infr_core::config::{Config, TuneLevel};
 use super::families::{self, Kind, PARAMS, Param, Qual, Value};
 use super::report::{ParamReport, RowReport, TuningReport};
 use super::table::{self, Row, Verified};
-use super::{DeviceFacts, Tuning, width};
+use super::{DeviceFacts, LinearLineup, Tuning, width};
 
 /// The resolved set and its report.
 #[derive(Debug)]
@@ -246,6 +246,9 @@ fn resolve_only(
             if let Some((followed, from)) = width::follow(p, &source, facts, &tuning, resolved) {
                 (value, source) = (followed, from);
             }
+            if let Some((followed, from)) = follow_lineup(p, &source, &tuning, resolved) {
+                (value, source) = (followed, from);
+            }
             if let Some((used, why)) = families::in_use(p, facts, &value) {
                 tracing::warn!("[infr] tuning: `{}` {why} — using {used}", p.key());
                 source = format!("{source}; {why}, so {used} is used");
@@ -358,6 +361,33 @@ fn note_row(row: &Row, set: &[String], out: &mut Vec<RowReport>, stage: Stage) {
         },
         params: set.to_vec(),
     });
+}
+
+/// When `linear.lineup` was set by a non-default level to `Float` or `Int8`, `gemv.kq_fma` and
+/// `gemm.kq_fma` follow it unless they were themselves set explicitly.
+fn follow_lineup<'a>(
+    p: &Param,
+    source: &str,
+    tuning: &Tuning,
+    resolved: impl Fn(&str) -> Option<&'a str>,
+) -> Option<(Value, String)> {
+    let is_kq_fma = (p.family == "gemv" || p.family == "gemm") && p.name == "kq_fma";
+    if !is_kq_fma || source != "default" {
+        return None;
+    }
+    let from = resolved("linear.lineup")?;
+    if from == "default" {
+        return None;
+    }
+    let followed = match tuning.linear_lineup {
+        LinearLineup::Float => true,
+        LinearLineup::Int8 => false,
+        LinearLineup::Auto => return None,
+    };
+    Some((
+        Value::Bool(followed),
+        format!("follows linear.lineup: {from}"),
+    ))
 }
 
 /// The source label of a tuning key set at `level`.

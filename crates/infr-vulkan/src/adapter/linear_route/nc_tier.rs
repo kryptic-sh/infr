@@ -168,7 +168,7 @@ pub(in crate::adapter) fn nc_gemm_choice(
             1
         };
         Some(NcGemm::KqFma { bn, splits })
-    } else if t.caps.i8_dot && t.tuning.gemm_mmq && nc_mmq_dtype_ok(dt) {
+    } else if t.tuning.int8_dot_active(t.caps) && t.tuning.gemm_mmq && nc_mmq_dtype_ok(dt) {
         Some(NcGemm::Mmq)
     } else if crate::kernels::native_gemm_fma_kernel_name(dt).is_some() {
         if m >= t.tuning.gemm_fma_wide_min_m

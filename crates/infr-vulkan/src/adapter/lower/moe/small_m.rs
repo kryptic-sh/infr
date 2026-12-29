@@ -75,13 +75,13 @@ pub(in crate::adapter) fn small_m_int8_dtype_ok(dt: infr_core::DType) -> bool {
 pub(in crate::adapter) fn small_m_int8_roles(
     rows: usize,
     caps: &infr_core::backend::Capabilities,
-    moe_int8_experts: bool,
+    tuning: &crate::tuning::Tuning,
     fused: bool,
     gdt: infr_core::DType,
     udt: infr_core::DType,
     ddt: infr_core::DType,
 ) -> (bool, bool) {
-    let sm_i8 = rows > 1 && caps.i8_dot && moe_int8_experts;
+    let sm_i8 = rows > 1 && tuning.int8_dot_active(caps) && tuning.moe_int8_experts;
     let gu_int8 = sm_i8 && (small_m_int8_dtype_ok(gdt) || (!fused && small_m_int8_dtype_ok(udt)));
     let down_int8 = sm_i8 && small_m_int8_dtype_ok(ddt);
     (gu_int8, down_int8)
@@ -242,7 +242,7 @@ pub(super) fn small_m_ffn(
     let (gu_int8, down_int8) = small_m_int8_roles(
         rows,
         be_.caps(),
-        be_.tuning().moe_int8_experts,
+        be_.tuning(),
         fused_gate_up || ungated,
         gdt,
         udt,

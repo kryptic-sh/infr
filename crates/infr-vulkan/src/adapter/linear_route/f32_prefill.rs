@@ -16,7 +16,7 @@ use super::*;
 /// batched arms' own shape and activation gates only narrow where this says yes, so a graph they
 /// would decline keeps the fp32 tile off too — the safe side.
 pub(in crate::adapter) fn moe_prefill_runs_int8(t: NcTier<'_>, rows: usize) -> bool {
-    rows > t.tuning.moe_small_m && t.caps.i8_dot && t.tuning.moe_int8_experts
+    rows > t.tuning.moe_small_m && t.tuning.int8_dot_active(t.caps) && t.tuning.moe_int8_experts
 }
 
 /// Whether every prefill computation in `graph` runs on a float arm with the fp32 K-quant tile
@@ -121,7 +121,7 @@ pub(in crate::adapter) fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> b
             !(gemm_ok
                 && t.vk.mmq_fallback
                 && !t.caps.f16_coopmat()
-                && t.caps.i8_dot
+                && t.tuning.int8_dot_active(t.caps)
                 && t.tuning.gemm_mmq
                 && nc_mmq_dtype_ok(dt)
                 && !kq_fma_covers(t, dt, m, in_f, out_f, w_off))
@@ -145,7 +145,7 @@ pub(in crate::adapter) fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> b
             let (gu_int8, down_int8) = super::super::lower::moe::small_m_int8_roles(
                 rows,
                 t.caps,
-                t.tuning.moe_int8_experts,
+                t.tuning,
                 *fused_gate_up,
                 gdt,
                 udt,
@@ -174,7 +174,9 @@ pub(in crate::adapter) fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> b
             Op::Linear { m, .. } if *m > 1 => Some(*m as usize),
             _ => None,
         });
-        if rows.is_some_and(|rows| rows > 1 && t.caps.i8_dot && t.tuning.moe_int8_experts) {
+        if rows.is_some_and(|rows| {
+            rows > 1 && t.tuning.int8_dot_active(t.caps) && t.tuning.moe_int8_experts
+        }) {
             return false;
         }
     }

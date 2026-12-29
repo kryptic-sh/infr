@@ -150,21 +150,18 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc: "the fp32 quantized-weight prefill GEMM for devices without an accelerated int8 dot: \
-              Q4_0/Q4_K/Q6_K/Q5_0/Q8_0/Q4_1/Q5_1/IQ4_NL weights dequantized in-shader \
-              (native_gemm_kq_fma), where the \
-              dp4a mmq tile emulates the int8 dot in ALU. Where it is chosen for a prefill the \
-              int8 multi-row GEMV gives up its int8 arm for every Linear of that graph, \
-              whatever the format (rows 3 to 8 take the f32 dequantizing multi-row GEMV, \
-              rows 9 and up the tile); a graph where any Linear stays on an int8 arm after \
-              that, or that is an MTP verify batch, keeps today's routes whole",
-        rule: "false: where int8 arms run, only those Linears move to f32, and gemma-3 measured \
-               further from the CPU reference with that mix than all-int8, both with the tile's \
-               earlier single running sum over k; where none run, the tile passed the \
-               whole-model shadow gate but reopened gemma-3's FloatNoCoopmat TABLE row, measured \
-               with that earlier sum (the full gate has not been recorded for the current \
-               order), while the per-row GEMV meets that row",
-        default: |_, _| Value::Bool(false),
+        doc: "the fp32 quantized-weight prefill GEMM and batched/paged fp32 MoE expert GEMM for \
+              devices without an accelerated int8 dot: Q4_K/Q5_K/Q6_K/Q3_K/Q2_K/IQ4_XS and \
+              Q4_0/Q5_0/Q8_0/Q4_1/Q5_1/IQ4_NL weights dequantized in-shader \
+              (native_gemm_kq_fma), where the dp4a mmq tile emulates the int8 dot in ALU. \
+              Where it is chosen for a prefill the int8 multi-row GEMV gives up its int8 arm for \
+              every Linear of that graph, whatever the format (rows 2 to 16 take the f32 \
+              dequantizing multi-row GEMV, larger batches the tile); a graph where any Linear \
+              stays on an int8 arm after that, or that is an MTP verify batch, keeps int8 routes \
+              whole unless linear.lineup = float",
+        rule: "true where the driver does not report an accelerated packed int8 dot \
+               (!dot_accelerated), else false (follows linear.lineup when set explicitly)",
+        default: |f, _| Value::Bool(!f.dot_accelerated),
         get: |t, _| Value::Bool(t.gemm_kq_fma),
         set: |t, _, v| t.gemm_kq_fma = v.flag(),
     },

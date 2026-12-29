@@ -172,8 +172,10 @@ fn small_m_q4k_moe_publishes_xb_q8_for_a_following_linear() {
     const N_USED: usize = 2;
     const ROWS: usize = 4;
 
-    let tuning =
-        crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", "moe.small_m=8")]);
+    let tuning = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "linear.lineup=auto,moe.small_m=8")],
+    );
     let caps = nc_caps(true);
     let cfg = crate::test_config();
     let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
@@ -286,8 +288,10 @@ fn small_m_q4k_moe_reuses_a_preceding_linears_xb_q8_memo() {
     const N_USED: usize = 2;
     const ROWS: usize = 4;
 
-    let tuning =
-        crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", "moe.small_m=8")]);
+    let tuning = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "linear.lineup=auto,moe.small_m=8")],
+    );
     let caps = nc_caps(true);
     let cfg = crate::test_config();
     let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);

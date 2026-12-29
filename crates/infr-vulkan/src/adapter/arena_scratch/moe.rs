@@ -79,7 +79,7 @@ pub(super) fn collect_moe_ffn(
         let act_ok = super::lower::moe::batched_act_ok(*act, *fused_gate_up, *ungated);
         let int8_batched = !float_batched
             && rows > env.tuning.moe_small_m
-            && env.caps.i8_dot
+            && env.tuning.int8_dot_active(env.caps)
             && env.tuning.moe_int8_experts
             && act_ok
             && infr_core::tensor::moe_paged_mmq_ok(gdt)
@@ -124,13 +124,7 @@ pub(super) fn collect_moe_ffn(
             b.add_op_local(op_idx, "moe_paged_a", n_slots * nff * 4);
             b.add_op_local(op_idx, "moe_paged_y", n_slots * ne * 4);
             let (gu_int8, down_int8) = super::lower::moe::small_m_int8_roles(
-                rows,
-                env.caps,
-                env.tuning.moe_int8_experts,
-                single_gu,
-                gdt,
-                udt,
-                ddt,
+                rows, env.caps, env.tuning, single_gu, gdt, udt, ddt,
             );
             if gu_int8 {
                 b.add_op_local(op_idx, "moe_paged_qa", rows * ne);
@@ -163,7 +157,7 @@ pub(super) fn collect_moe_ffn(
     );
     let int8_batched = !float_batched
         && rows > env.tuning.moe_small_m
-        && env.caps.i8_dot
+        && env.tuning.int8_dot_active(env.caps)
         && env.tuning.moe_int8_experts
         && infr_core::tensor::moe_expert_gemm_widths_ok(gu_width, ne);
     if float_batched || int8_batched {
@@ -226,13 +220,7 @@ pub(super) fn collect_moe_ffn(
         b.add_op_local(op_idx, "moe_sm_a", n_slots * nff * 4);
         b.add_op_local(op_idx, "moe_sm_y", n_slots * ne * 4);
         let (gu_int8, down_int8) = super::lower::moe::small_m_int8_roles(
-            rows,
-            env.caps,
-            env.tuning.moe_int8_experts,
-            single_gu,
-            gdt,
-            udt,
-            ddt,
+            rows, env.caps, env.tuning, single_gu, gdt, udt, ddt,
         );
         if gu_int8 {
             let consumer = if *dst != *x {

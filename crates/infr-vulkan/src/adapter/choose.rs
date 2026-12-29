@@ -776,7 +776,7 @@ pub(super) fn kq_warp_act_for(
 ) -> crate::kernels::KqWarpAct {
     use crate::kernels::KqWarpAct;
     if t.gemv_kq_warp_act == KqWarpAct::ExpInt8
-        && caps.i8_dot
+        && t.int8_dot_active(caps)
         && vk.mmv
         && t.mmv_decode_int8(dt)
         && !moe_float
@@ -889,7 +889,7 @@ pub(super) fn q2_warp_choice(
         infr_core::DType::Tq1_0 => 256,
         _ => return None,
     };
-    let shape_ok = caps.i8_dot
+    let shape_ok = t.int8_dot_active(caps)
         && vk.mmv
         && t.mmv_decode_int8(dt)
         && !moe_float
@@ -1004,7 +1004,7 @@ pub(super) fn mmv_mw_choice(
     out_f: usize,
     res: bool,
 ) -> bool {
-    if !caps.i8_dot || !t.mmv_decode_int8(dt) {
+    if !t.int8_dot_active(caps) || !t.mmv_decode_int8(dt) {
         return false;
     }
     // Enforce the 32-element K alignment and the optional element-count floor (`mmv_mw.min_elems`,

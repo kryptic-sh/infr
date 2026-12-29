@@ -760,6 +760,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **All-float Vulkan lineup default on GPUs without accelerated int8 dot** —
+  added `linear.lineup` (`auto` | `float` | `int8`) and defaulted cards without
+  accelerated int8 dot (GCN, Vega, Polaris, older GPUs) to the full fp32
+  lineup (`gemm.kq_fma`, `gemv.kq_fma`, `m = 2..=16` multi-row f32 GEMVs, and
+  batched/paged fp32 MoE expert tiles) instead of emulated int8 paths.
 - **Cleaner `infr pull` progress and quiet `infr launch` handoff** — replaced
   raw `tracing` pull status lines with clean stderr summaries, high-contrast
   `█▓░` progress bars with percentages, live `Verifying` (SHA-256) and

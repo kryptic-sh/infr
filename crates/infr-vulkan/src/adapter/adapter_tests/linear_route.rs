@@ -951,11 +951,16 @@ fn an_f32_multi_row_gemv_does_not_refuse_the_tile() {
 fn q2_warp_verify_refuses_f32_only_prefill() {
     let caps = nc_caps(true);
     let vk = infr_core::config::VulkanCfg::default();
-    let off =
-        crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", "mmv_mrow.min_m=3")]);
+    let off = crate::tuning::tests::fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "linear.lineup=auto,mmv_mrow.min_m=3")],
+    );
     let nr2 = crate::tuning::tests::fixture_tuning_env(
         "unknown",
-        &[("INFR_TUNE", "mmv_mw.q2_warp=nr2,mmv_mrow.min_m=3")],
+        &[(
+            "INFR_TUNE",
+            "linear.lineup=auto,mmv_mw.q2_warp=nr2,mmv_mrow.min_m=3",
+        )],
     );
 
     // Case 1: `mrow_arm` returns `Some(MrowArm::F32)` (`m = 2 < min_m = 3`), while
@@ -982,13 +987,16 @@ fn q2_warp_verify_refuses_f32_only_prefill() {
     // with `mmq_fallback = false` so only `q2_warp_choice` distinguishes int8 vs f32.
     let off_cap = crate::tuning::tests::fixture_tuning_env(
         "unknown",
-        &[("INFR_TUNE", "mmv_mrow.m16_wide_out_f_max=8192")],
+        &[(
+            "INFR_TUNE",
+            "linear.lineup=auto,mmv_mrow.m16_wide_out_f_max=8192",
+        )],
     );
     let k16_cap = crate::tuning::tests::fixture_tuning_env(
         "unknown",
         &[(
             "INFR_TUNE",
-            "mmv_mw.q2_warp=k16_nr1,mmv_mrow.m16_wide_out_f_max=8192",
+            "linear.lineup=auto,mmv_mw.q2_warp=k16_nr1,mmv_mrow.m16_wide_out_f_max=8192",
         )],
     );
     let mut vk_no_mmq = vk.clone();
@@ -1023,7 +1031,7 @@ fn exp_int8_kq_warp_verify_refuses_f32_only_prefill() {
             "unknown",
             &[(
                 "INFR_TUNE",
-                &format!("gemv.kq_warp=true,gemv.kq_warp_act={act},{extra}"),
+                &format!("linear.lineup=auto,gemv.kq_warp=true,gemv.kq_warp_act={act},{extra}"),
             )],
         )
     };
@@ -1083,8 +1091,17 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
     let no_dot = nc_caps(false);
     let g = Graph::new();
 
+    let unknown_auto = |extra: &str| {
+        let tune = if extra.is_empty() {
+            "linear.lineup=auto".to_string()
+        } else {
+            format!("linear.lineup=auto,{extra}")
+        };
+        crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", &tune)])
+    };
+
     // Shipped defaults.
-    let def = crate::tuning::tests::fixture_tuning("unknown");
+    let def = unknown_auto("");
     assert_eq!(
         (
             def.mmv_mrow_min_elems,
@@ -1121,10 +1138,7 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
         Some(MrowArm::Int8)
     );
     // Raising `min_elems` and `min_m` gates small weights and `m = 2` back to `F32`.
-    let floored = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[("INFR_TUNE", "mmv_mrow.min_elems=8388608,mmv_mrow.min_m=3")],
-    );
+    let floored = unknown_auto("mmv_mrow.min_elems=8388608,mmv_mrow.min_m=3");
     let t_floored = nc_tier(&dot, &vk, &floored);
     assert_eq!(
         mrow_arm(t_floored, &g, DType::Q4K, 2, 4096, 4096),
@@ -1161,10 +1175,7 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
     // Narrowing ONLY `mmv_mrow.m16_wide_out_f_max` (MX550 opt-out) keeps m = 5..=8 at
     // `wide_out_f_max = 65536` (`Int8` at 12288) while sending m = 9..=16 at out_f = 12288
     // to tiled GEMM (`None`), with out_f = 8192 still included (`<=`).
-    let narrow_m16 = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[("INFR_TUNE", "mmv_mrow.m16_wide_out_f_max=8192")],
-    );
+    let narrow_m16 = unknown_auto("mmv_mrow.m16_wide_out_f_max=8192");
     let t_narrow_m16 = nc_tier(&dot, &vk, &narrow_m16);
     assert_eq!(
         mrow_arm(t_narrow_m16, &g, DType::Q4K, 8, 2048, 12288),
@@ -1186,10 +1197,7 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
     // Narrowing ONLY `mmv_mrow.wide_out_f_max` sends m = 5..=8 at out_f = 12288 to tiled GEMM
     // (`None`) while keeping m = 9..=16 at `m16_wide_out_f_max = 65536` (`Int8` at 12288),
     // with out_f = 8192 still included (`<=`).
-    let narrow_m8 = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[("INFR_TUNE", "mmv_mrow.wide_out_f_max=8192")],
-    );
+    let narrow_m8 = unknown_auto("mmv_mrow.wide_out_f_max=8192");
     let t_narrow_m8 = nc_tier(&dot, &vk, &narrow_m8);
     assert_eq!(mrow_arm(t_narrow_m8, &g, DType::Q4K, 8, 2048, 12288), None);
     assert_eq!(
@@ -1204,13 +1212,7 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
 
     // Narrowing both to `8192` sends both m = 8 and m = 16 at out_f = 12288 to tiled GEMM
     // (`None`) while keeping m = 4 (`narrow_max_m = 4`) and out_f = 8192 (`<=`) on Int8.
-    let narrow_both = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[(
-            "INFR_TUNE",
-            "mmv_mrow.wide_out_f_max=8192,mmv_mrow.m16_wide_out_f_max=8192",
-        )],
-    );
+    let narrow_both = unknown_auto("mmv_mrow.wide_out_f_max=8192,mmv_mrow.m16_wide_out_f_max=8192");
     let t_narrow_both = nc_tier(&dot, &vk, &narrow_both);
     assert_eq!(
         mrow_arm(t_narrow_both, &g, DType::Q4K, 8, 2048, 12288),
@@ -1236,10 +1238,7 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
     // Zeroing each band ceiling independently: `wide_out_f_max = 0` sends m = 5..=8 to tiled
     // GEMM while keeping m = 2..=4 (`narrow_max_m = 4`) and m = 9..=16; `m16_wide_out_f_max =
     // 0` sends m = 9..=16 to tiled GEMM while keeping m = 5..=8.
-    let wide_zero = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[("INFR_TUNE", "mmv_mrow.wide_out_f_max=0")],
-    );
+    let wide_zero = unknown_auto("mmv_mrow.wide_out_f_max=0");
     let t_wide_zero = nc_tier(&dot, &vk, &wide_zero);
     assert_eq!(
         mrow_arm(t_wide_zero, &g, DType::Q4K, 4, 4096, 4096),
@@ -1247,16 +1246,14 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
     );
 
     // `mmv_mrow.max_m` caps the admitted mrows (setting 8 disables the 9..=16 band cleanly).
-    let cap8 =
-        crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", "mmv_mrow.max_m=8")]);
+    let cap8 = unknown_auto("mmv_mrow.max_m=8");
     let t_cap8 = nc_tier(&dot, &vk, &cap8);
     assert_eq!(
         mrow_arm(t_cap8, &g, DType::Q4K, 8, 4096, 4096),
         Some(MrowArm::Int8)
     );
     assert_eq!(mrow_arm(t_cap8, &g, DType::Q4K, 9, 4096, 4096), None);
-    let cap4 =
-        crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", "mmv_mrow.max_m=4")]);
+    let cap4 = unknown_auto("mmv_mrow.max_m=4");
     let t_cap4 = nc_tier(&dot, &vk, &cap4);
     assert_eq!(
         mrow_arm(t_cap4, &g, DType::Q4K, 4, 4096, 4096),
@@ -1265,26 +1262,14 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
     assert_eq!(mrow_arm(t_cap4, &g, DType::Q4K, 5, 4096, 4096), None);
 
     // `mmv_mrow.narrow_max_m` shifts where `wide_out_f_max` takes effect.
-    let narrow2 = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[(
-            "INFR_TUNE",
-            "mmv_mrow.narrow_max_m=2,mmv_mrow.wide_out_f_max=8192",
-        )],
-    );
+    let narrow2 = unknown_auto("mmv_mrow.narrow_max_m=2,mmv_mrow.wide_out_f_max=8192");
     let t_narrow2 = nc_tier(&dot, &vk, &narrow2);
     assert_eq!(
         mrow_arm(t_narrow2, &g, DType::Q4K, 2, 2048, 12288),
         Some(MrowArm::Int8)
     );
     assert_eq!(mrow_arm(t_narrow2, &g, DType::Q4K, 3, 2048, 12288), None);
-    let narrow6 = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[(
-            "INFR_TUNE",
-            "mmv_mrow.narrow_max_m=6,mmv_mrow.wide_out_f_max=8192",
-        )],
-    );
+    let narrow6 = unknown_auto("mmv_mrow.narrow_max_m=6,mmv_mrow.wide_out_f_max=8192");
     let t_narrow6 = nc_tier(&dot, &vk, &narrow6);
     assert_eq!(
         mrow_arm(t_narrow6, &g, DType::Q4K, 6, 2048, 12288),
@@ -1296,10 +1281,7 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
         mrow_arm(t_wide_zero, &g, DType::Q4K, 12, 4096, 4096),
         Some(MrowArm::Int8)
     );
-    let m16_zero = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[("INFR_TUNE", "mmv_mrow.m16_wide_out_f_max=0")],
-    );
+    let m16_zero = unknown_auto("mmv_mrow.m16_wide_out_f_max=0");
     let t_m16_zero = nc_tier(&dot, &vk, &m16_zero);
     assert_eq!(
         mrow_arm(t_m16_zero, &g, DType::Q4K, 8, 4096, 4096),
@@ -1309,13 +1291,7 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
 
     // Overriding all three routes m = 2, 1024x1024, and out_f = 151936 to Int8 when
     // `caps.i8_dot` is true, and keeps F32 when `caps.i8_dot` is false.
-    let open = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[(
-            "INFR_TUNE",
-            "mmv_mrow.min_elems=0,mmv_mrow.min_m=2,mmv_mrow.max_out_f=max",
-        )],
-    );
+    let open = unknown_auto("mmv_mrow.min_elems=0,mmv_mrow.min_m=2,mmv_mrow.max_out_f=max");
     let t_open = nc_tier(&dot, &vk, &open);
     let t_open_nodot = nc_tier(&no_dot, &vk, &open);
     for (m, in_f, out_f) in [(2, 4096, 4096), (4, 1024, 1024), (4, 1024, 151936)] {
@@ -1337,20 +1313,8 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
     assert!(!prefill_is_f32_only(t_open, &m2_graph));
 
     // Explicit numeric `max_out_f` enforces strict `<`.
-    let cap_exact = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[(
-            "INFR_TUNE",
-            "mmv_mrow.min_elems=0,mmv_mrow.max_out_f=151936",
-        )],
-    );
-    let cap_above = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[(
-            "INFR_TUNE",
-            "mmv_mrow.min_elems=0,mmv_mrow.max_out_f=151937",
-        )],
-    );
+    let cap_exact = unknown_auto("mmv_mrow.min_elems=0,mmv_mrow.max_out_f=151936");
+    let cap_above = unknown_auto("mmv_mrow.min_elems=0,mmv_mrow.max_out_f=151937");
     assert_eq!(
         mrow_arm(
             nc_tier(&dot, &vk, &cap_exact),
@@ -1376,10 +1340,7 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
 
     // `max_out_f = 0` disables `MrowArm::Int8`: `MROW_BAND` keeps `MrowArm::F32` and
     // `MROW16_BAND` falls through to `None` (tiled GEMM).
-    let cap_zero = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[("INFR_TUNE", "mmv_mrow.min_elems=0,mmv_mrow.max_out_f=0")],
-    );
+    let cap_zero = unknown_auto("mmv_mrow.min_elems=0,mmv_mrow.max_out_f=0");
     let t_zero = nc_tier(&dot, &vk, &cap_zero);
     assert_eq!(
         mrow_arm(t_zero, &g, DType::Q4K, 4, 4096, 4096),
@@ -1389,8 +1350,7 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
 
     // `MROW16_BAND` (m = 9..=16) has no f32 fallback: raising `min_m` past `m` must fall
     // through to `None` (tiled GEMM), never `Some(MrowArm::F32)`.
-    let high_min_m =
-        crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", "mmv_mrow.min_m=12")]);
+    let high_min_m = unknown_auto("mmv_mrow.min_m=12");
     let t_high = nc_tier(&dot, &vk, &high_min_m);
     assert_eq!(mrow_arm(t_high, &g, DType::Q4K, 10, 4096, 4096), None);
     assert_eq!(
@@ -1405,13 +1365,8 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
         mrow_arm(t_open, &verify, DType::Q4K, 2, 1024, 1024),
         Some(MrowArm::Int8)
     );
-    let open_q5k_off = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[(
-            "INFR_TUNE",
-            "mmv_mrow.min_elems=0,mmv_mrow.min_m=2,mmv_mw.decode_int8@q5_k=false",
-        )],
-    );
+    let open_q5k_off =
+        unknown_auto("mmv_mrow.min_elems=0,mmv_mrow.min_m=2,mmv_mw.decode_int8@q5_k=false");
     let t_open_q5k_off = nc_tier(&dot, &vk, &open_q5k_off);
     assert_eq!(
         mrow_arm(t_open_q5k_off, &verify, DType::Q5K, 2, 1024, 1024),
@@ -1430,10 +1385,7 @@ fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
         moe_verify_keep_float(&open, &verify, 12),
         "routed MTP verify at m=12 with mmv_mw.moe_float must stay off tiled int8 GEMM"
     );
-    let moe_float_off = crate::tuning::tests::fixture_tuning_env(
-        "unknown",
-        &[("INFR_TUNE", "mmv_mw.moe_float=false")],
-    );
+    let moe_float_off = unknown_auto("mmv_mw.moe_float=false");
     assert!(
         !moe_verify_keep_float(&moe_float_off, &verify, 12),
         "mmv_mw.moe_float=false releases the float verify guard"
@@ -1824,4 +1776,247 @@ fn non_add_bias_ops_invalidate_mmv_memo() {
             "expected {op:?} to invalidate mmv_memo"
         );
     }
+}
+
+/// Class (a) (`!i8_dot`, no coopmat) and class (b) (emulated `i8_dot = true`, `!dot_accelerated`,
+/// with or without f16 coopmat) resolve to the all-float lineup out of the box with zero int8
+/// routes across prefill, decode, multi-row (`m = 2..=16`), MTP verify, and MoE. Class (c)
+/// (`dot_accelerated = true`) keeps its existing default routing unchanged, and explicit
+/// `linear.lineup` overrides win cleanly in both directions.
+#[test]
+fn lineup_rule_routes_class_a_b_c_and_overrides_cleanly() {
+    let vk = infr_core::config::VulkanCfg::default();
+    let kq_formats = [
+        DType::Q4K,
+        DType::Q5K,
+        DType::Q6K,
+        DType::Q3K,
+        DType::Q2K,
+        DType::Iq4Xs,
+        DType::Q4_0,
+        DType::Q5_0,
+        DType::Q8_0,
+        DType::Q4_1,
+        DType::Q5_1,
+        DType::Iq4Nl,
+    ];
+    let uncovered_formats = [DType::Mxfp4, DType::Q2_0, DType::Iq2S, DType::Iq3S];
+
+    // Class (a): `!i8_dot`, no coopmat (GCN / Polaris / Vega / unknown).
+    // Class (b): emulated `i8_dot = true` on `!dot_accelerated`, both without and with coopmat.
+    let class_a_caps = nc_caps(false);
+    let class_b_nc_caps = nc_caps(true);
+    let class_b_cm_caps = infr_core::backend::Capabilities {
+        coopmat_f16: Some(infr_core::COOPMAT_TILE_16),
+        ..nc_caps(true)
+    };
+    let rx580 = crate::tuning::tests::fixture_tuning("rx580-gcn-radv");
+    let unknown = crate::tuning::tests::fixture_tuning("unknown");
+
+    for (label, caps, tuning) in [
+        ("class-a rx580", &class_a_caps, &rx580),
+        ("class-a unknown", &class_a_caps, &unknown),
+        ("class-b rx580 nc", &class_b_nc_caps, &rx580),
+        ("class-b rx580 cm", &class_b_cm_caps, &rx580),
+    ] {
+        assert!(tuning.float_lineup(caps), "{label}: must be float lineup");
+        assert!(
+            !tuning.int8_dot_active(caps),
+            "{label}: int8 dot must be gated off"
+        );
+        assert!(
+            !tuning.int8_coopmat_allowed(),
+            "{label}: int8 coopmat must be gated off"
+        );
+        let t = NcTier {
+            caps,
+            vk: &vk,
+            tuning,
+            max_x: Recorder::MAX_GROUP_COUNT_X,
+            demote_int8_mrow: false,
+        };
+        // Mixed-quant graph (covered + uncovered) stays 100% f32 — never mixes int8 and f32.
+        let mixed = prefill_graph(&[
+            (DType::Q4K, 64, 1024, 1024),
+            (DType::Q5_0, 64, 1024, 1024),
+            (DType::Mxfp4, 64, 1024, 1024),
+        ]);
+        assert!(
+            prefill_is_f32_only(t, &mixed),
+            "{label}: mixed prefill must stay f32-only"
+        );
+        assert!(
+            !moe_prefill_runs_int8(t, 64),
+            "{label}: MoE prefill must not run int8"
+        );
+
+        // Prefill: non-coopmat picks `KqFma` for all 12 covered formats, never `Mmq`.
+        if !caps.f16_coopmat() {
+            for dt in kq_formats {
+                let g = prefill_graph(&[(dt, 64, 1024, 1024)]);
+                assert!(
+                    matches!(
+                        nc_gemm_choice(t, &g, dt, true, 64, 1024, 1024, 0),
+                        Some(NcGemm::KqFma { .. })
+                    ),
+                    "{label} {dt:?}: expected KqFma prefill tile"
+                );
+            }
+            for dt in uncovered_formats {
+                let g = prefill_graph(&[(dt, 64, 1024, 1024)]);
+                assert_ne!(
+                    nc_gemm_choice(t, &g, dt, true, 64, 1024, 1024, 0),
+                    Some(NcGemm::Mmq),
+                    "{label} {dt:?}: must never drop into int8 Mmq"
+                );
+            }
+        }
+
+        // Multi-row (`m = 2..=16`): every format takes `MrowArm::F32`, never `MrowArm::Int8`.
+        for dt in kq_formats.into_iter().chain(uncovered_formats) {
+            for m in [2usize, 8, 9, 16] {
+                let g = prefill_graph(&[(dt, m, 1024, 1024)]);
+                assert_eq!(
+                    mrow_arm(t, &g, dt, m, 1024, 1024),
+                    Some(MrowArm::F32),
+                    "{label} {dt:?} m={m}: expected MrowArm::F32"
+                );
+                assert!(
+                    linear_q8_consumer_for(
+                        caps,
+                        &vk,
+                        tuning,
+                        Recorder::MAX_GROUP_COUNT_X,
+                        true,
+                        true,
+                        &g,
+                        dt,
+                        true,
+                        m,
+                        1024,
+                        1024,
+                        0,
+                        false,
+                    )
+                    .is_none(),
+                    "{label} {dt:?} m={m}: must not consume int8 Q8 memo"
+                );
+            }
+            // Decode (`m = 1`): zero int8 routes.
+            let dec = prefill_graph(&[(dt, 1, 1024, 1024)]);
+            assert!(
+                !mmv_mw_choice(caps, &vk, tuning, dt, 1024, 1024, false),
+                "{label} {dt:?}: mmv_mw_choice must be off"
+            );
+            assert!(
+                !decode_linear_uses_q8_memo_for(caps, &vk, tuning, &dec, dt, 1024, 1024, 0, false),
+                "{label} {dt:?}: decode must not use Q8 memo"
+            );
+        }
+    }
+
+    // Class (c): `dot_accelerated = true` keeps existing int8 defaults unchanged.
+    for id in ["rx7900xtx-radv", "intel-arc-a750-anv", "mx550-nvidia"] {
+        let t_def = crate::tuning::tests::fixture_tuning(id);
+        let c_caps = nc_caps(true);
+        assert!(
+            !t_def.float_lineup(&c_caps) && t_def.int8_dot_active(&c_caps),
+            "{id}: class (c) must keep int8 active by default"
+        );
+        let tier = NcTier {
+            caps: &c_caps,
+            vk: &vk,
+            tuning: &t_def,
+            max_x: Recorder::MAX_GROUP_COUNT_X,
+            demote_int8_mrow: false,
+        };
+        let g = prefill_graph(&[(DType::Q4K, 64, 1024, 1024)]);
+        assert_eq!(
+            nc_gemm_choice(tier, &g, DType::Q4K, true, 64, 1024, 1024, 0),
+            Some(NcGemm::Mmq),
+            "{id}: class (c) non-coopmat default must remain Mmq"
+        );
+        let g4 = prefill_graph(&[(DType::Q4K, 4, 1024, 1024)]);
+        assert_eq!(
+            mrow_arm(tier, &g4, DType::Q4K, 4, 1024, 1024),
+            Some(MrowArm::Int8),
+            "{id}: class (c) mrow default must remain Int8"
+        );
+
+        // Explicit `linear.lineup=float` on class (c) flips cleanly to all-float.
+        let t_float =
+            crate::tuning::tests::fixture_tuning_env(id, &[("INFR_TUNE", "linear.lineup=float")]);
+        let tier_f = NcTier {
+            tuning: &t_float,
+            ..tier
+        };
+        assert!(matches!(
+            nc_gemm_choice(tier_f, &g, DType::Q4K, true, 64, 1024, 1024, 0),
+            Some(NcGemm::KqFma { .. })
+        ));
+        assert_eq!(
+            mrow_arm(tier_f, &g4, DType::Q4K, 4, 1024, 1024),
+            Some(MrowArm::F32)
+        );
+    }
+
+    // Explicit `linear.lineup=int8` on class (b) restores int8 when `caps.i8_dot` is true.
+    let rx580_i8 = crate::tuning::tests::fixture_tuning_env(
+        "rx580-gcn-radv",
+        &[("INFR_TUNE", "linear.lineup=int8")],
+    );
+    assert!(rx580_i8.int8_dot_active(&class_b_nc_caps));
+    assert!(!rx580_i8.int8_dot_active(&class_a_caps));
+}
+
+/// Every int8-dot gate in the adapter lowering must route through `Tuning::int8_dot_active` so
+/// `linear.lineup = float` cannot be bypassed by a bare `.i8_dot` read.
+#[test]
+fn adapter_lowering_has_no_bare_i8_dot_reads() {
+    use std::path::Path;
+
+    fn scan(dir: &Path, hits: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("read adapter dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n == "adapter_tests") {
+                    continue;
+                }
+                scan(&path, hits);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs")
+                || path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with("_tests.rs"))
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read source");
+            let mut in_test_mod = false;
+            for (i, line) in text.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed == "#[cfg(test)]" {
+                    in_test_mod = true;
+                }
+                if in_test_mod || trimmed.starts_with("//") {
+                    continue;
+                }
+                let code = trimmed.split("//").next().unwrap_or("");
+                if code.contains(".i8_dot") {
+                    hits.push(format!("{}:{}: {trimmed}", path.display(), i + 1));
+                }
+            }
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapter");
+    let mut hits = Vec::new();
+    scan(&root, &mut hits);
+    assert!(
+        hits.is_empty(),
+        "bare `.i8_dot` reads in adapter lowering bypass `Tuning::int8_dot_active`:\n{}",
+        hits.join("\n")
+    );
 }

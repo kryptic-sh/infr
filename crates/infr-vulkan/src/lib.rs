@@ -461,10 +461,11 @@ impl Backend for VulkanBackend {
         Some(self)
     }
 
-    /// `moe.int8_experts`, the tuning switch the batched and paged expert GEMMs read; the seam's
-    /// prefill chunk cap asks for it because it only sees `Capabilities`.
+    /// Whether the batched and paged int8 expert GEMMs may run (`moe.int8_experts` and the
+    /// lineup is not all-float); the seam's prefill chunk cap asks for it because it only sees
+    /// `Capabilities`.
     fn moe_experts_int8(&self) -> Option<bool> {
-        Some(self.tuning().moe_int8_experts)
+        Some(self.tuning().moe_int8_experts && !self.tuning().float_lineup(&self.shared.caps))
     }
 
     fn act_arena(&self) -> bool {

@@ -538,6 +538,47 @@ impl MemoryPlacement {
     }
 }
 
+/// `linear.lineup`: activation lineup for quantized `Op::Linear` and `Op::MoeFfn` lowering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LinearLineup {
+    /// Device-chosen lineup: all-float when the device lacks a packed int8 dot (`!caps.i8_dot`),
+    /// int8-eligible when `caps.i8_dot` is available.
+    #[default]
+    Auto,
+    /// All-float lineup: every quantized `Op::Linear` (prefill, decode, multi-row `m = 2..=16`,
+    /// MTP verify) and every `Op::MoeFfn` (resident and paged, small-m and batched) runs on f32
+    /// activations; no int8 dp4a or int8 cooperative-matrix path is taken.
+    Float,
+    /// Int8-eligible lineup: int8 activation paths run according to hardware capabilities
+    /// (`caps.i8_dot`) and per-route tuning switches.
+    Int8,
+}
+
+impl LinearLineup {
+    /// Every value with its spelling, in the order `infr tune list` prints them.
+    pub const ALL: [(&'static str, Self); 3] = [
+        ("auto", Self::Auto),
+        ("float", Self::Float),
+        ("int8", Self::Int8),
+    ];
+    /// The spellings alone, for the parameter's declared range.
+    pub const NAMES: &'static [&'static str] = &["auto", "float", "int8"];
+
+    /// The tuning-key spelling of this value.
+    pub fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, v)| *v == self)
+            .map(|(n, _)| *n)
+            .expect("every value is listed")
+    }
+
+    /// Parse a tuning-key spelling back into a [`LinearLineup`].
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+}
+
 /// `attn_decode.short_pipeline`: the head dims whose split-K pass takes its `-DQK_SHORT` twin,
 /// with half the keys in registers. Head dims are switched apart because the two
 /// loops differ: at 128 the short one still has two keys in flight, at 256 only one.
@@ -716,6 +757,9 @@ pub(crate) struct Tuning {
     /// `device.llc_bytes` as a setting or row gives it. Its default, 0, stands for the measured
     /// figure, which is settled on first read: read it through `VulkanBackend::llc`, not here.
     pub llc_bytes: u64,
+    /// `linear.lineup`: activation lineup for quantized `Op::Linear` and `Op::MoeFfn` lowering
+    /// (`auto`, `float`, or `int8`).
+    pub linear_lineup: LinearLineup,
     /// `gemv.variant`: the multi-row decode GEMV build (`None` = the plain RM path).
     pub gemv_variant: Option<String>,
     /// `gemv.kq_fma`: the fp32 decode GEMVs for devices without an accelerated int8 dot
@@ -1151,6 +1195,30 @@ impl Tuning {
             .iter()
             .position(|&(_, d)| d == dt)
             .is_some_and(|i| self.gemm_q2_warp[i])
+    }
+
+    /// Whether this tuning resolves to the all-float activation lineup on `caps`: `true` when
+    /// `linear.lineup = float`, or when `linear.lineup = auto` and the device has no packed int8
+    /// dot (`!caps.i8_dot`).
+    pub fn float_lineup(&self, caps: &infr_core::backend::Capabilities) -> bool {
+        match self.linear_lineup {
+            LinearLineup::Float => true,
+            LinearLineup::Int8 => false,
+            LinearLineup::Auto => !caps.i8_dot,
+        }
+    }
+
+    /// Whether packed int8 dot-product (`dp4a`) kernels may run on `caps`: the device has the dot
+    /// (`caps.i8_dot`) and the lineup is not `float`. Every int8 Linear, verify, and MoE lowering
+    /// gate reads this instead of a bare `caps.i8_dot`.
+    pub fn int8_dot_active(&self, caps: &infr_core::backend::Capabilities) -> bool {
+        caps.i8_dot && !self.float_lineup(caps)
+    }
+
+    /// Whether int8 cooperative-matrix kernels (`i8cm_q8`, `i8cm_kq`, `moe.coopmat_experts`) are
+    /// allowed by the lineup: disabled under `linear.lineup = float`.
+    pub fn int8_coopmat_allowed(&self) -> bool {
+        self.linear_lineup != LinearLineup::Float
     }
 
     /// `gemm.mmq_lo` for `dt`: whether the non-coopmat tier's int8 prefill GEMMs run on two int8

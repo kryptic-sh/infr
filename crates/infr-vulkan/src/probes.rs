@@ -228,7 +228,9 @@ impl VulkanBackend {
     /// MEASURED to lay its accumulator fragment out in a layout the kernel has a build for (see
     /// [`Self::verify_i8_coopmat_layout`]). The adapter's dispatch gate reads exactly this.
     pub(crate) fn i8_coopmat_ready(&self) -> bool {
-        self.tuning().gemm_i8_coopmat_q8 && self.i8cm_layout().is_some()
+        self.tuning().int8_coopmat_allowed()
+            && self.tuning().gemm_i8_coopmat_q8
+            && self.i8cm_layout().is_some()
     }
 
     /// The int8 cooperative-matrix K-quant prefill GEMM (`native_gemm_i8cm_kq.comp`) may be
@@ -251,12 +253,14 @@ impl VulkanBackend {
     /// Whether the opt-in int8 cooperative-matrix batched-MoE expert GEMM
     /// (`native_gemm_i8cm_*_xp` / `_xp32`, gated on `moe.coopmat_experts`) may be dispatched.
     pub(crate) fn moe_i8cm_ready(&self) -> bool {
-        self.tuning().moe_coopmat_experts && self.i8cm_layout().is_some()
+        self.tuning().int8_coopmat_allowed()
+            && self.tuning().moe_coopmat_experts
+            && self.i8cm_layout().is_some()
     }
 
     /// Whether this run could dispatch the K-quant int8 coopmat GEMM, before the layout probe.
     fn i8cm_kq_wanted(&self) -> bool {
-        self.tuning().i8cm_kq_enabled
+        self.tuning().int8_coopmat_allowed() && self.tuning().i8cm_kq_enabled
     }
 
     /// Known-answer check of this driver's int8 coopmat accumulator fragment layout, run once at
@@ -275,9 +279,10 @@ impl VulkanBackend {
     /// opt-in, or [`Self::i8cm_kq_wanted`]), so a run that could not use one pays no init
     /// dispatch.
     pub(crate) fn verify_i8_coopmat_layout(&self) {
-        let wanted = self.tuning().gemm_i8_coopmat_q8
-            || self.i8cm_kq_wanted()
-            || self.tuning().moe_coopmat_experts;
+        let wanted = self.tuning().int8_coopmat_allowed()
+            && (self.tuning().gemm_i8_coopmat_q8
+                || self.i8cm_kq_wanted()
+                || self.tuning().moe_coopmat_experts);
         if !(self.shared.caps.i8_coopmat() && wanted) {
             return; // no int8 coopmat tier reachable this run — nothing to arm, nothing to check
         }

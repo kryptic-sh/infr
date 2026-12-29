@@ -38,7 +38,8 @@ fn mrow_arm_from(
     out_f: usize,
     min_m: usize,
 ) -> Option<MrowArm> {
-    let mmv_gate = t.caps.i8_dot
+    let i8_dot = t.tuning.int8_dot_active(t.caps);
+    let mmv_gate = i8_dot
         && t.tuning.mmv_mrow_enabled
         && m >= min_m
         && in_f * out_f >= t.tuning.mmv_mrow_min_elems
@@ -64,7 +65,7 @@ fn mrow_arm_from(
         && crate::kernels::native_mmv_mrow_m16_kernel_name(dt).is_some()
         && t.vk.mrow16;
     let f32_mrow16 = in_band(MROW16_BAND)
-        && (!t.caps.i8_dot || t.demote_int8_mrow)
+        && (!i8_dot || t.demote_int8_mrow)
         && !mmv_gate
         && crate::kernels::native_mrow_m16_kernel_name(dt).is_some()
         && t.vk.mrow16;

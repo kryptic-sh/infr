@@ -1,24 +1,114 @@
 use super::*;
 
-/// `gemm.kq_fma` is off by default on every device. Where int8 arms run, a prefill with only its
-/// Q4_0/Q4_K/Q6_K Linears on f32 measured further from the CPU reference than all-int8 (gemma-3,
-/// outside its Int8 row); where none run, the default waits for that tier's
-/// prefill to be f32 throughout and for the tile's full-gate verdict.
-/// `INFR_TUNE` turns it on, on any device; whether the device can then take the kernel (shared
-/// memory, grid width) is `kq_fma_plan`'s check.
+/// `linear.lineup` and `gemm.kq_fma` follow `dot_accelerated`:
+/// - class (a)/(b) (`!dot_accelerated`, e.g. `rx580-gcn-radv`, `unknown`, with or without matrix
+///   units) default to `linear.lineup = float`, `gemm.kq_fma = true`, and `gemv.kq_fma = true`;
+/// - class (c) (`dot_accelerated = true`, e.g. RDNA3/4, Xe1, MX550, RTX 2080 Ti) default to
+///   `linear.lineup = auto` and `gemm.kq_fma = false`, keeping their shipped defaults unchanged;
+/// - explicit overrides (`linear.lineup`, `gemm.kq_fma`, `gemv.kq_fma`) win cleanly, and setting
+///   `linear.lineup = float|int8` propagates to `gemm.kq_fma` and `gemv.kq_fma` unless those are
+///   set individually.
 #[test]
-fn the_kq_fma_gemm_is_off_unless_set() {
+fn kq_fma_gemm_and_lineup_follow_dot_accelerated_and_overrides() {
+    use crate::tuning::LinearLineup::{Auto, Float, Int8};
+
     let all = fixtures();
     assert!(
         all.iter().any(|(_, f)| !f.dot_accelerated),
         "no fixture without an accelerated dot"
     );
+    assert!(
+        all.iter().any(|(_, f)| f.dot_accelerated),
+        "no fixture with an accelerated dot"
+    );
     for (id, f) in &all {
-        let r = resolve_with(f, &Config::default(), &[], None).unwrap();
-        assert!(!r.tuning.gemm_kq_fma, "{id}: on by default");
-        let r = resolve_with(f, &env_cfg(&[("INFR_TUNE", "gemm.kq_fma=true")]), &[], None).unwrap();
-        assert!(r.tuning.gemm_kq_fma, "{id}: INFR_TUNE did not set it");
+        let r = resolve_with(f, &Config::default(), table::builtin(), None).unwrap();
+        let want_lineup = if f.dot_accelerated { Auto } else { Float };
+        assert_eq!(r.tuning.linear_lineup, want_lineup, "{id}: linear.lineup");
+        assert_eq!(
+            r.tuning.gemm_kq_fma, !f.dot_accelerated,
+            "{id}: gemm.kq_fma"
+        );
+        if !f.dot_accelerated {
+            assert!(r.tuning.gemv_kq_fma, "{id}: gemv.kq_fma");
+        }
+
+        // Explicit `gemm.kq_fma` override wins either way.
+        let r_on = resolve_with(
+            f,
+            &env_cfg(&[("INFR_TUNE", "gemm.kq_fma=true")]),
+            table::builtin(),
+            None,
+        )
+        .unwrap();
+        assert!(r_on.tuning.gemm_kq_fma, "{id}: INFR_TUNE gemm.kq_fma=true");
+        let r_off = resolve_with(
+            f,
+            &env_cfg(&[("INFR_TUNE", "gemm.kq_fma=false")]),
+            table::builtin(),
+            None,
+        )
+        .unwrap();
+        assert!(
+            !r_off.tuning.gemm_kq_fma,
+            "{id}: INFR_TUNE gemm.kq_fma=false"
+        );
     }
+
+    // Class (b) with matrix units (hypothetical f16 coopmat + unaccelerated int8 dot) still
+    // defaults to the float lineup because `dot_accelerated` is false.
+    let mut b_coopmat = fixture("rx580-gcn-radv");
+    b_coopmat.wave64 = false;
+    b_coopmat.subgroup_min = 32;
+    b_coopmat.subgroup_max = 32;
+    b_coopmat.matrix_units = true;
+    let r_b = resolve_with(&b_coopmat, &Config::default(), table::builtin(), None).unwrap();
+    assert_eq!(r_b.tuning.linear_lineup, Float);
+    assert!(r_b.tuning.gemm_kq_fma);
+    assert!(r_b.tuning.gemv_kq_fma);
+
+    // Explicit `linear.lineup=float` on class (c) propagates to `gemm.kq_fma` and `gemv.kq_fma`.
+    let r_c_float = resolve_fixture(
+        "rx7900xtx-radv",
+        &env_cfg(&[("INFR_TUNE", "linear.lineup=float")]),
+    );
+    assert_eq!(r_c_float.tuning.linear_lineup, Float);
+    assert!(r_c_float.tuning.gemm_kq_fma);
+    assert!(r_c_float.tuning.gemv_kq_fma);
+    assert_eq!(
+        value_of(&r_c_float, "gemm.kq_fma"),
+        (
+            "true".into(),
+            "follows linear.lineup: env INFR_TUNE (linear.lineup)".into()
+        )
+    );
+
+    // Individual `gemm.kq_fma=false` beats the `linear.lineup=float` follow.
+    let r_c_mixed = resolve_fixture(
+        "rx7900xtx-radv",
+        &env_cfg(&[("INFR_TUNE", "linear.lineup=float,gemm.kq_fma=false")]),
+    );
+    assert_eq!(r_c_mixed.tuning.linear_lineup, Float);
+    assert!(!r_c_mixed.tuning.gemm_kq_fma);
+    assert!(r_c_mixed.tuning.gemv_kq_fma);
+
+    // Explicit `linear.lineup=int8` on class (a)/(b) turns `gemm.kq_fma` and `gemv.kq_fma` off.
+    let r_b_int8 = resolve_fixture(
+        "rx580-gcn-radv",
+        &env_cfg(&[("INFR_TUNE", "linear.lineup=int8")]),
+    );
+    assert_eq!(r_b_int8.tuning.linear_lineup, Int8);
+    assert!(!r_b_int8.tuning.gemm_kq_fma);
+    assert!(!r_b_int8.tuning.gemv_kq_fma);
+
+    // Unknown spelling is rejected.
+    let bad = resolve_with(
+        &fixture("unknown"),
+        &env_cfg(&[("INFR_TUNE", "linear.lineup=hybrid")]),
+        table::builtin(),
+        None,
+    );
+    assert!(bad.is_err(), "unknown linear.lineup value must fail");
 }
 
 /// `gemm.dp4a_kq` is on on every fixture but the ones its table rows name: integrated Intel Xe1,

@@ -359,7 +359,8 @@ pub(super) fn execute_paged_moe<'a>(
 
     if let Some(hit) = spec_hit {
         let target = spec_target.expect("a hit-check hit needs its speculative target");
-        let sm_i8 = rows > 1 && be_.caps().i8_dot && be_.tuning().moe_int8_experts;
+        let sm_i8 =
+            rows > 1 && be_.tuning().int8_dot_active(be_.caps()) && be_.tuning().moe_int8_experts;
         let grid = |out_f: usize, int8: bool| {
             let nr = if int8 {
                 crate::kernels::NATIVE_MMV_IDM_NR
@@ -449,7 +450,7 @@ fn paged_batched_arm(
     let paged_mmq_ok = infr_core::tensor::moe_paged_mmq_ok;
     let act_ok = lower::moe::batched_act_ok(act, fused_gate_up, ungated);
     let int8_ok = rows > moe_small_m_threshold(be_)
-        && be_.caps().i8_dot
+        && be_.tuning().int8_dot_active(be_.caps())
         && be_.tuning().moe_int8_experts
         && act_ok
         && paged_mmq_ok(gdt)
@@ -1445,7 +1446,7 @@ fn paged_small_m_ffn(
     let (gu_int8, down_int8) = lower::moe::small_m_int8_roles(
         rows,
         be_.caps(),
-        be_.tuning().moe_int8_experts,
+        be_.tuning(),
         fused_gate_up || ungated,
         gdt,
         udt,

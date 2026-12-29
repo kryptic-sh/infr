@@ -155,7 +155,10 @@ fn kq_warp_int8_act_resolves_and_serves_decode_and_verify() {
     let vk = infr_core::config::VulkanCfg::default();
     let mut vk_no_mmv = vk.clone();
     vk_no_mmv.mmv = false;
-    let tune = |s: &str| crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", s)]);
+    let tune = |s: &str| {
+        let full = format!("linear.lineup=auto,{s}");
+        crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", &full)])
+    };
     let int8 =
         tune("gemv.kq_warp_act=exp_int8,mmv_mw.decode_int8@q4_k=true,mmv_mw.decode_int8@q6_k=true");
     let f32_act =
@@ -266,7 +269,7 @@ fn q2_warp_decode_and_verify_share_one_choice() {
             "unknown",
             &[(
                 "INFR_TUNE",
-                &format!("mmv_mw.q2_warp={mode_str},mmv_mw.min_elems=4096"),
+                &format!("linear.lineup=auto,mmv_mw.q2_warp={mode_str},mmv_mw.min_elems=4096"),
             )],
         );
         assert_eq!(t.mmv_q2_warp, want_mode);
@@ -345,20 +348,23 @@ fn q2_warp_decode_and_verify_share_one_choice() {
     // decline both decode and verify.
     let t_nr2 = crate::tuning::tests::fixture_tuning_env(
         "unknown",
-        &[("INFR_TUNE", "mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0")],
+        &[(
+            "INFR_TUNE",
+            "linear.lineup=auto,mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0",
+        )],
     );
     let t_q2_off = crate::tuning::tests::fixture_tuning_env(
         "unknown",
         &[(
             "INFR_TUNE",
-            "mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0,mmv_mw.decode_int8@q2_0=false",
+            "linear.lineup=auto,mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0,mmv_mw.decode_int8@q2_0=false",
         )],
     );
     let t_pq2_off = crate::tuning::tests::fixture_tuning_env(
         "unknown",
         &[(
             "INFR_TUNE",
-            "mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0,mmv_mw.decode_int8@pq2_0=false",
+            "linear.lineup=auto,mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0,mmv_mw.decode_int8@pq2_0=false",
         )],
     );
     assert_eq!(t_nr2.mmv_q2_warp, Q2WarpMode::Nr2);
@@ -495,11 +501,17 @@ fn int8_decode_and_mrow_tiers_agree_on_policy_dtypes() {
     // sweep step — no process env, no guard, no serialization needed. The decode set reads
     // no capability, so one device's tuning serves both vendors.
     let set = |v: &str| {
-        let tune = format!("mmv_mw.decode_int8={v}");
+        let tune = format!("linear.lineup=auto,mmv_mw.decode_int8={v}");
         crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", &tune)])
     };
     let settings = [
-        ("default", crate::tuning::tests::fixture_tuning("unknown")),
+        (
+            "default",
+            crate::tuning::tests::fixture_tuning_env(
+                "unknown",
+                &[("INFR_TUNE", "linear.lineup=auto")],
+            ),
+        ),
         ("true", set("true")),
         ("false", set("false")),
     ];
@@ -591,7 +603,8 @@ fn mmv_mw_choice_follows_min_elems() {
     let dot = nc_caps(true);
     let no_dot = nc_caps(false);
 
-    let def = crate::tuning::tests::fixture_tuning("unknown");
+    let def =
+        crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", "linear.lineup=auto")]);
     assert_eq!(def.mmv_mw_min_elems, 0);
     assert!(mmv_mw_choice(
         &dot,
@@ -622,7 +635,10 @@ fn mmv_mw_choice_follows_min_elems() {
     );
     let zero_q8_off = crate::tuning::tests::fixture_tuning_env(
         "unknown",
-        &[("INFR_TUNE", "mmv_mw.decode_int8@q8_0=false")],
+        &[(
+            "INFR_TUNE",
+            "linear.lineup=auto,mmv_mw.decode_int8@q8_0=false",
+        )],
     );
     assert!(
         !mmv_mw_choice(&dot, &vk, &zero_q8_off, DType::Q8_0, 1024, 1024, false),
@@ -631,7 +647,7 @@ fn mmv_mw_choice_follows_min_elems() {
 
     let floored = crate::tuning::tests::fixture_tuning_env(
         "unknown",
-        &[("INFR_TUNE", "mmv_mw.min_elems=2097152")],
+        &[("INFR_TUNE", "linear.lineup=auto,mmv_mw.min_elems=2097152")],
     );
     assert_eq!(floored.mmv_mw_min_elems, 2 << 20);
     assert!(!mmv_mw_choice(

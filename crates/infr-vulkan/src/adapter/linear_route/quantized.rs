@@ -609,7 +609,7 @@ pub(in crate::adapter) fn decode_linear_uses_q8_memo_for(
     is_fused_add
         && mmv_decode_enabled(vk)
         && tuning.mmv_decode_enabled
-        && caps.i8_dot
+        && tuning.int8_dot_active(caps)
         && in_f.is_multiple_of(32)
         && in_f * out_f >= MMV_MIN_ELEMS
         && crate::kernels::native_mmv_kernel_name(dt, true).is_some()
@@ -827,7 +827,9 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
         if resident_buf && f8cm_ok {
             return None;
         }
-        let i8cm_ok = matches!(dt, infr_core::DType::Q8_0) && i8_coopmat_ready;
+        let i8cm_ok = matches!(dt, infr_core::DType::Q8_0)
+            && tuning.int8_coopmat_allowed()
+            && i8_coopmat_ready;
         if resident_buf && i8cm_ok {
             return None;
         }
@@ -840,7 +842,7 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
         if resident_buf && bf16cm_ok {
             return None;
         }
-        let i8cm_kq_tile = if i8cm_kq_ready {
+        let i8cm_kq_tile = if tuning.int8_coopmat_allowed() && i8cm_kq_ready {
             i8cm_kq_choice(
                 dt,
                 m,
@@ -865,7 +867,11 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
             || (out_f.is_multiple_of(64)
                 && crate::kernels::native_gemm_warp_n64_kernel_name(dt).is_some()))
             && vk.gemm_warp;
-        if matches!(dt, infr_core::DType::Q4K) && !warp_ok && caps.i8_dot && tuning.gemm_mmq {
+        if matches!(dt, infr_core::DType::Q4K)
+            && !warp_ok
+            && tuning.int8_dot_active(caps)
+            && tuning.gemm_mmq
+        {
             return Some(Q8Consumer {
                 tags: Q8_TAGS_MMQ,
                 memo_tag: "mmq_nc",
@@ -1064,7 +1070,7 @@ fn per_row_gemv(
     } else if m == 1
             && mmv_decode_enabled(&be_.cfg().kernels.vulkan)
             && be_.tuning().mmv_decode_enabled
-            && be_.caps().i8_dot
+            && be_.tuning().int8_dot_active(be_.caps())
             && in_f.is_multiple_of(32)
             && in_f * out_f >= MMV_MIN_ELEMS
             && crate::kernels::native_mmv_kernel_name(dt, false).is_some()

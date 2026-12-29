@@ -587,7 +587,7 @@ pub(in crate::adapter) fn moe_ffn(
         return batched_ffn_kq_fma(&ffn, rec, pool);
     }
     if rows > moe_small_m_threshold(be_)
-        && be_.caps().i8_dot
+        && be_.tuning().int8_dot_active(be_.caps())
         && be_.tuning().moe_int8_experts
         && infr_core::tensor::moe_expert_gemm_widths_ok(gu_width, ne)
     {

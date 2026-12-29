@@ -140,7 +140,7 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
         // not overlap `y` because the arena keeps them apart (`collect_extra_scratch_with`).
         if matches!(dt, infr_core::DType::Q4K)
             && !el.warp_ok
-            && be_.caps().i8_dot
+            && be_.tuning().int8_dot_active(be_.caps())
             && be_.tuning().gemm_mmq
         {
             return Ok(false);
@@ -220,7 +220,7 @@ fn coopmat_gemm_inner(
             i8cm_kq_gemm(c, tile, out, residual, pool, mmv_memo)?;
         } else if matches!(dt, infr_core::DType::Q4K)
             && !el.warp_ok
-            && be_.caps().i8_dot
+            && be_.tuning().int8_dot_active(be_.caps())
             && be_.tuning().gemm_mmq
         {
             mmq_q4k_gemm(c, out, pool, mmv_memo)?;

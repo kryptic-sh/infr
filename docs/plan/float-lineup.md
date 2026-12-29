@@ -19,11 +19,14 @@ machines run no benchmark for it: correctness is verified here with the lineup
 forced, and once S1 and S3 to S6 are on `main` the RX 580's owner is asked to
 test the whole lineup. The default changes (S2) only after that.
 
-Of the slices, S3's tile arms (`60b4e837a`), S5's K-quant tile arms (`Q5_K`,
-`Q3_K`, `Q2_K`, `IQ4_XS`), and S6's multi-row f32 GEMVs (`m = 2..=16`, plain and
-fused `_res`, across all 28 quantized formats) are built. Statements marked
-**guess** are guesses. The format table's "what people run" column comes from
-reading the tensor types of the cached GGUF files, not from a survey.
+Of the slices, S1 (the all-float / all-int8 lineup rule and single int8 gate),
+S2 (sane out-of-the-box defaults for class (a)/(b) GPUs without accelerated int8
+dot), S3's tile arms (`60b4e837a`), S4's batched/paged MoE fp32 expert GEMMs,
+S5's K-quant tile arms (`Q5_K`, `Q3_K`, `Q2_K`, `IQ4_XS`), and S6's multi-row
+f32 GEMVs (`m = 2..=16`, plain and fused `_res`, across all 28 quantized
+formats) are built. Statements marked **guess** are guesses. The format table's
+"what people run" column comes from reading the tensor types of the cached GGUF
+files, not from a survey.
 
 **Relation to [reference-kernels](reference-kernels.md).**
 [reference-kernels](reference-kernels.md) makes the most accurate kernels the
@@ -62,22 +65,14 @@ the rule, not for new kernels.
 T is a tiled f32 GEMM, G a real f32 GEMV, R a per-row GEMV that re-reads the
 weight for every row (slow), and a dash means int8 only.
 
-| Formats                        | Prefill                      | Decode   | MoE batched experts | Found in                                           |
-| ------------------------------ | ---------------------------- | -------- | ------------------- | -------------------------------------------------- |
-| F32, F16, BF16                 | T                            | G        | never batched       | every file                                         |
-| <<<<<<< ours                   |
-| Q4_K, Q6_K                     | T (`in_f` a multiple of 256) | G, tuned | —                   | every Q4_K_M file                                  |
-| Q4_0                           | T (`in_f` a multiple of 32)  | G        | —                   |                                                    |
-| Q5_0, Q8_0, Q4_1, Q5_1, IQ4_NL | T (`in_f` a multiple of 32)  | G        | —                   | gemma-3 and Qwen2.5 Q4_K_M files; Qwen3.5 UD files |
-| Q5_K, Q3_K, Q2_K, IQ4_XS       | T (`in_f` a multiple of 256) | G        | —                   | ERNIE-21B, Qwen3.5 UD, gemma-4 E2B                 |
-| =======                        |
-| Q4_K, Q6_K                     | T (`in_f` a multiple of 256) | G, tuned | T (`gemm.kq_fma`)   | every Q4_K_M file                                  |
-| Q4_0                           | T (`in_f` a multiple of 32)  | G        | T (`gemm.kq_fma`)   |                                                    |
-| Q5_0, Q8_0, Q4_1, Q5_1, IQ4_NL | T (`in_f` a multiple of 32)  | G        | T (`gemm.kq_fma`)   | gemma-3 and Qwen2.5 Q4_K_M files; Qwen3.5 UD files |
-| Q5_K, Q3_K, Q2_K, IQ4_XS       | R                            | G        | —                   | ERNIE-21B, Qwen3.5 UD, gemma-4 E2B                 |
-
-> > > > > > > theirs | the other IQ, TQ and fp4 formats | R | G | — or small-m |
-> > > > > > > rare |
+| Formats                          | Prefill                      | Decode   | MoE batched experts | Found in                                           |
+| -------------------------------- | ---------------------------- | -------- | ------------------- | -------------------------------------------------- |
+| F32, F16, BF16                   | T                            | G        | never batched       | every file                                         |
+| Q4_K, Q6_K                       | T (`in_f` a multiple of 256) | G, tuned | T (`gemm.kq_fma`)   | every Q4_K_M file                                  |
+| Q4_0                             | T (`in_f` a multiple of 32)  | G        | T (`gemm.kq_fma`)   |                                                    |
+| Q5_0, Q8_0, Q4_1, Q5_1, IQ4_NL   | T (`in_f` a multiple of 32)  | G        | T (`gemm.kq_fma`)   | gemma-3 and Qwen2.5 Q4_K_M files; Qwen3.5 UD files |
+| Q5_K, Q3_K, Q2_K, IQ4_XS         | T (`in_f` a multiple of 256) | G        | T (`gemm.kq_fma`)   | ERNIE-21B, Qwen3.5 UD, gemma-4 E2B                 |
+| the other IQ, TQ and fp4 formats | R                            | G        | — or small-m        | rare                                               |
 
 Every T cell of a quantized format is the tile only under `gemm.kq_fma`; with it
 off, as it is by default, those prefills are R or int8.
@@ -93,39 +88,20 @@ What the int8 kernels do for speed, read from their shaders on 2026-12-22, and
 where the float ones stand. A slice that adds or touches a float kernel brings
 its row up to the int8 side, or records here why the trick does not apply.
 
-<<<<<<< ours
-
 | Trick (int8 kernel)                                                                                                                      | Float today                                                                                                                                             | Slice                             |
 | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
 | Weight tile decoded once into shared memory, register-blocked outputs (`native_gemm_mmq_*`)                                              | `native_gemm_kq_fma`: Q4_K, Q5_K, Q6_K, Q3_K, Q2_K, IQ4_XS and the 32-element formats                                                                   | S3, S5                            |
 | 128-row tile with 64 or 128 columns, weights cached in registers, shared arrays laid out without bank conflicts (`native_gemm_mmq_wide`) | 128 rows by 64 or 128 columns; register caching and layout to compare                                                                                   | S3                                |
 | Split-K when the grid is too small to fill the GPU                                                                                       | done (`gemm.kq_fma_split_k`)                                                                                                                            | S3 and S5 keep it for new formats |
-| Every expert of a MoE layer in one dispatch, indirect grid included (`_xp`, `_xpg`)                                                      | none                                                                                                                                                    | S4                                |
-| Short and wide expert tiles for few rows an expert (`_xp32`, `_xp32w`, `_xp128`)                                                         | none                                                                                                                                                    | S4                                |
-| Resident, streamed and paged weights read by device address                                                                              | resident and streamed for the tile and the decode GEMV; no paged build                                                                                  | S1, S4                            |
+| Every expert of a MoE layer in one dispatch, indirect grid included (`_xp`, `_xpg`)                                                      | done for all 12 `native_gemm_kq_fma` formats (`_xp`, `_xpg`), default on for `!dot_accelerated` via S2                                                  | S4 (done)                         |
+| Short and wide expert tiles for few rows an expert (`_xp32`, `_xp32w`, `_xp128`)                                                         | done (`_xp32`/`_xpg32` for all 12; `_xp128`/`_xp32w` for Q4_K and Q6_K)                                                                                 | S4 (done)                         |
+| Resident, streamed and paged weights read by device address                                                                              | resident, streamed, and paged for the tile; resident and streamed for the decode GEMV                                                                   | S1, S4 (done)                     |
 | Weight streamed once for `m` = 2 to 16 rows, with narrow and wide builds (`native_mmv_mrow`)                                             | `native_gemv_mrow` (`m = 2..=8` and `m = 9..=16` `-DMRV=GEMV_MROW_M16_ROWS`, plain and `_res`, all 28 quantized formats) plus `native_gemv_kq_fma_mrow` | S6 (done)                         |
 | Several output rows a workgroup, sharing the activation reads (`native_mmv_mw`, `native_mmv_mrow`)                                       | done for Q4_K and Q6_K (`gemv_kq_fma.rows`)                                                                                                             | S6                                |
 | One subgroup an output row, no barrier or shared memory, 16- and 32-lane builds (`native_mmv_mw`)                                        | `native_gemv_kq_warp`, Q4_K and Q6_K, off by default outside its rows                                                                                   | S6                                |
 | Residual add fused into the decode GEMV (`_res`)                                                                                         | done for Q4_K and Q6_K                                                                                                                                  | S6                                |
 | Wide 128-bit weight and activation loads, word-parallel unpacking                                                                        | in the Q4_K and Q6_K kernels                                                                                                                            | S3, S5, S6                        |
-| Geometry and thresholds as tuning parameters                                                                                             | `gemm_kq_fma.*`, `gemv_kq_fma.*`                                                                                                                        | every slice                       |
-| =======                                                                                                                                  |
-| Trick (int8 kernel)                                                                                                                      | Float today                                                                                                                                             | Slice                             |
-| ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------                                                                | --------------------------------- |
-| Weight tile decoded once into shared memory, register-blocked outputs (`native_gemm_mmq_*`)                                              | `native_gemm_kq_fma`: Q4_K, Q6_K and the 32-element formats                                                                                             | S3, S5                            |
-| 128-row tile with 64 or 128 columns, weights cached in registers, shared arrays laid out without bank conflicts (`native_gemm_mmq_wide`) | 128 rows by 64 or 128 columns; register caching and layout to compare                                                                                   | S3                                |
-| Split-K when the grid is too small to fill the GPU                                                                                       | done (`gemm.kq_fma_split_k`)                                                                                                                            | S3 and S5 keep it for new formats |
-| Every expert of a MoE layer in one dispatch, indirect grid included (`_xp`, `_xpg`)                                                      | done for the 8 `native_gemm_kq_fma` formats (`_xp`, `_xpg`), opt-in behind `gemm.kq_fma`                                                                | S4 (done)                         |
-| Short and wide expert tiles for few rows an expert (`_xp32`, `_xp32w`, `_xp128`)                                                         | done (`_xp32`/`_xpg32` for all 8; `_xp128`/`_xp32w` for Q4_K and Q6_K)                                                                                  | S4 (done)                         |
-| Resident, streamed and paged weights read by device address                                                                              | resident, streamed, and paged for the tile; resident and streamed for the decode GEMV                                                                   | S1, S4 (done)                     |
-| Weight streamed once for `m` = 2 to 16 rows, with narrow and wide builds (`native_mmv_mrow`)                                             | `native_gemv_kq_fma_mrow`, four rows a workgroup, Q4_K and Q6_K                                                                                         | S6                                |
-| Several output rows a workgroup, sharing the activation reads (`native_mmv_mw`, `native_mmv_mrow`)                                       | done for Q4_K and Q6_K (`gemv_kq_fma.rows`)                                                                                                             | S6                                |
-| One subgroup an output row, no barrier or shared memory, 16- and 32-lane builds (`native_mmv_mw`)                                        | `native_gemv_kq_warp`, Q4_K and Q6_K, off by default outside its rows                                                                                   | S6                                |
-| Residual add fused into the decode GEMV (`_res`)                                                                                         | done for Q4_K and Q6_K                                                                                                                                  | S6                                |
-| Wide 128-bit weight and activation loads, word-parallel unpacking                                                                        | in the Q4_K and Q6_K kernels                                                                                                                            | S3, S5, S6                        |
-| Geometry and thresholds as tuning parameters                                                                                             | `gemm_kq_fma.*`, `gemv_kq_fma.*`                                                                                                                        | every slice                       |
-
-> > > > > > > theirs
+| Geometry and thresholds as tuning parameters                                                                                             | `linear.lineup`, `gemm_kq_fma.*`, `gemv_kq_fma.*`                                                                                                       | every slice                       |
 
 Not carried over, because they only exist to make or correct int8 activations:
 the activation quantize pass and its fusion (`mmv_mw.fuse_quant`), the shared
@@ -209,8 +185,8 @@ this scope.
 
 | #   | Slice                                                                                                                                                                                                                                                                                                                                                                        | Unlocks                                                                                      |
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| S1  | The lineup plumbing, no new kernel: the graph stamp, the backend hook, `linear.lineup` (default `int8`), the single gate at every int8 site, f32 kernels unconditional under Float, the two-dimensional tile grid, and the seam's MoE chunk cap asking the backend                                                                                                           | opt-in Float for every model; Q4_K_M dense files fully tiled                                 |
-| S2  | **Last, after the RX 580 run on the finished lineup.** Default `auto`: Float where the dot is not accelerated (decision 1 below); class (a) always Float                                                                                                                                                                                                                     | every model float by default on class (b)                                                    |
+| S1  | **Done.** `linear.lineup` (`auto` / `float` / `int8`), single `Tuning::int8_dot_active` / `Tuning::int8_coopmat_allowed` gate at every Linear, verify, and MoE lowering site (guarded by a source-scan test), `Backend::moe_experts_int8` lineup awareness, and `linear.lineup` propagation to `gemm.kq_fma` / `gemv.kq_fma`                                                 | opt-in Float for every model; zero int8/f32 mixing                                           |
+| S2  | **Done.** Default `linear.lineup = float` and `gemm.kq_fma = true` (alongside `gemv.kq_fma = true`) on devices without an accelerated packed int8 dot (`!dot_accelerated`: classes (a) and (b)); class (c) (`dot_accelerated = true`) defaults to `linear.lineup = auto` with existing tuning unchanged                                                                      | every model float by default on classes (a) and (b)                                          |
 | S3  | **Arms and gate landed (`60b4e837a`).** Tile arms for the 32-element formats (Q5_0, Q8_0, Q4_1, Q5_1, IQ4_NL) and the multiple-of-32 gate. Left: one gate miss and the order A/B ([`float-prefill-tile-formats`](../backlog/float-prefill-tile-formats.md)), and comparing the register caching and shared-array layout with `native_gemm_mmq_wide` ("Tricks to carry over") | gemma-3 and Qwen2.5 Q4_K_M                                                                   |
 | S4  | **Done (opt-in behind `gemm.kq_fma`).** The f32 expert GEMM (`native_gemm_kq_fma.comp` `-DEXPERT_GRID`), resident (`_xp`/`_xp32`/`_xp128`/`_xp32w`) and paged (`_xpg`/`_xpg32`), wired into `batched` and `paged_moe`                                                                                                                                                        | Qwen3-30B-A3B; ERNIE-21B with S5                                                             |
 | S5  | **Done (K-quant arms landed).** K-quant arms (Q5_K, Q3_K, Q2_K, IQ4_XS) behind `gemm.kq_fma` (direct and split-K, `t64` and `t128`); generic arm for the remaining formats deferred                                                                                                                                                                                          | Qwen3.5 UD files, low-bit files                                                              |

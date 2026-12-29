@@ -17,6 +17,10 @@ fn small_m_int8_roles_cover_enabled_formats_above_one_row() {
             DType::Q4K | DType::Mxfp4 | DType::Q6K | DType::Q8_0 | DType::Q4_0 | DType::Iq4Nl
         )
     };
+    let tuning_for = |experts: bool| crate::tuning::Tuning {
+        moe_int8_experts: experts,
+        ..Default::default()
+    };
     for (rows, fused, gdt, udt, ddt, experts) in [
         (1, false, DType::Q4K, DType::Q4K, DType::Q4K, true),
         (2, false, DType::Q4K, DType::Q4K, DType::Q4K, true),
@@ -28,7 +32,8 @@ fn small_m_int8_roles_cover_enabled_formats_above_one_row() {
         (4, true, DType::Q5K, DType::Q4K, DType::F16, true),
         (4, false, DType::Q4K, DType::Q4K, DType::Q4K, false),
     ] {
-        let (gu, down) = small_m_int8_roles(rows, &on, experts, fused, gdt, udt, ddt);
+        let tuning = tuning_for(experts);
+        let (gu, down) = small_m_int8_roles(rows, &on, &tuning, fused, gdt, udt, ddt);
         assert_eq!(
             gu,
             rows > 1 && experts && (covered(gdt) || (!fused && covered(udt))),
@@ -40,7 +45,7 @@ fn small_m_int8_roles_cover_enabled_formats_above_one_row() {
             "down rows={rows} ddt={ddt:?} experts={experts}"
         );
         assert_eq!(
-            small_m_int8_roles(rows, &off, experts, fused, gdt, udt, ddt),
+            small_m_int8_roles(rows, &off, &tuning, fused, gdt, udt, ddt),
             (false, false),
             "no int8 dot means no int8 small-m role"
         );
@@ -162,4 +167,126 @@ fn moe_mmq_drift_test() {
             "{dt:?} is sact-classified but not in MOE_MMQ_DTYPES (subset violated)"
         );
     }
+}
+
+/// Under the all-float lineup (`linear.lineup = float`, default on `!dot_accelerated` cards like
+/// `rx580-gcn-radv` and `unknown`, or forced via `INFR_TUNE=linear.lineup=float` on class (c)),
+/// `small_m_int8_roles` stays off even when `caps.i8_dot` is true, and `batched_kq_fma_ok` is on
+/// out of the box for all 12 covered quantized formats.
+#[test]
+fn float_lineup_keeps_moe_small_m_off_int8_and_arms_batched_kq_fma() {
+    use crate::adapter::lower::moe::{batched_kq_fma_ok, small_m_int8_roles};
+    use infr_core::DType;
+
+    let caps_emulated = nc_caps(true);
+    let caps_no_dot = nc_caps(false);
+    let shared = 64 * 1024;
+    let covered = [
+        DType::Q4K,
+        DType::Q5K,
+        DType::Q6K,
+        DType::Q3K,
+        DType::Q2K,
+        DType::Iq4Xs,
+        DType::Q4_0,
+        DType::Q5_0,
+        DType::Q8_0,
+        DType::Q4_1,
+        DType::Q5_1,
+        DType::Iq4Nl,
+    ];
+
+    for id in ["rx580-gcn-radv", "unknown"] {
+        let t = crate::tuning::tests::fixture_tuning(id);
+        for dt in covered {
+            assert_eq!(
+                small_m_int8_roles(4, &caps_emulated, &t, false, dt, dt, dt),
+                (false, false),
+                "{id} {dt:?}: float lineup must block small_m int8 even with caps.i8_dot=true"
+            );
+            assert_eq!(
+                small_m_int8_roles(4, &caps_no_dot, &t, false, dt, dt, dt),
+                (false, false),
+                "{id} {dt:?}: float lineup must block small_m int8 without i8_dot"
+            );
+            assert!(
+                batched_kq_fma_ok(
+                    &t,
+                    shared,
+                    dt,
+                    dt,
+                    dt,
+                    Activation::Silu,
+                    false,
+                    false,
+                    1024,
+                    512,
+                    512,
+                    16,
+                ),
+                "{id} {dt:?}: batched fp32 expert GEMM should be armed by default"
+            );
+        }
+    }
+
+    // Class (c) keeps batched_kq_fma off by default and small_m int8 on when caps.i8_dot is true.
+    let c_def = crate::tuning::tests::fixture_tuning("rx7900xtx-radv");
+    assert_eq!(
+        small_m_int8_roles(
+            4,
+            &caps_emulated,
+            &c_def,
+            false,
+            DType::Q4K,
+            DType::Q4K,
+            DType::Q4K
+        ),
+        (true, true)
+    );
+    assert!(!batched_kq_fma_ok(
+        &c_def,
+        shared,
+        DType::Q4K,
+        DType::Q4K,
+        DType::Q4K,
+        Activation::Silu,
+        false,
+        false,
+        1024,
+        512,
+        512,
+        16,
+    ));
+
+    // Forcing `linear.lineup=float` on class (c) flips both cleanly.
+    let c_float = crate::tuning::tests::fixture_tuning_env(
+        "rx7900xtx-radv",
+        &[("INFR_TUNE", "linear.lineup=float")],
+    );
+    assert_eq!(
+        small_m_int8_roles(
+            4,
+            &caps_emulated,
+            &c_float,
+            false,
+            DType::Q4K,
+            DType::Q4K,
+            DType::Q4K
+        ),
+        (false, false)
+    );
+    assert!(batched_kq_fma_ok(
+        &c_float,
+        shared,
+        DType::Q4K,
+        DType::Q4K,
+        DType::Q4K,
+        Activation::Silu,
+        false,
+        false,
+        1024,
+        512,
+        512,
+        16,
+    ));
 }

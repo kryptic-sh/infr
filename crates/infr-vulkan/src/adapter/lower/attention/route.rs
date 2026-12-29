@@ -179,9 +179,9 @@ pub(in crate::adapter) fn replay_with(
     let chunk = crate::attn_chunk::baked_min_chunk(cap_rows, env.tuning.attn_decode_min_chunk);
     let n_chunks = infr_core::tier::n_chunks(cap_rows, chunk);
     // A cache past `ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS` rows bakes a chunk the
-    // partial kernel cannot stage; it takes the scalar decode instead. Inline 4-bit replay
-    // (`Q4_0`/`IQ4_NL`) always takes split-K (even at `n_chunks == 1`) because only
-    // `attn_partial_dynac_ml_*` carries its inline decoder.
+    // partial kernel cannot stage; it takes the scalar decode instead. Inline low-bit replay
+    // (`Q4_0`/`Q4_1`/`Q5_0`/`Q5_1`/`IQ4_NL`) always takes split-K (even at `n_chunks == 1`)
+    // because only `attn_partial_dynac_ml_*` carries its inline decoder.
     let split = hd % 4 == 0
         && hd <= 512
         && (n_chunks > 1 || kv_ml.is_some())

@@ -1,6 +1,7 @@
 #version 460
 // Cast KV activations into a DENSE KV cache: -DDST_F32 (f32 cache) or -DDST_BF16 (bf16 cache), from
 // an f16 source (-DSRC_F16, the roped K) or f32 (V). One thread per element, at element offset `off`.
+// USE_PARAMS = decode (off = row*n from a params SSBO, wrapping modulo pc.off when non-zero).
 // The read side expands these back to an f16 scratch (f32→f16 reuses store_f16; bf16→f16 uses the
 // dequant_kv FMT_BF16 path), so the standard f16 attention runs on them — GPU attention is f16, so
 // f32/bf16 KV is a storage/format choice bounded by the f16 query precision (bf16→f16 is lossless
@@ -21,6 +22,9 @@ layout(binding = 0) readonly buffer SB { float16_t src[]; };
 #else
 layout(binding = 0) readonly buffer SB { float src[]; };
 #endif
+#ifdef USE_PARAMS
+layout(binding = 1) readonly buffer PB { uint p_pos; uint p_kvlen; };
+#endif
 #ifdef DST_BF16
 #define KV_STORE_U16 // bf16 store needs the int16 write block
 #endif
@@ -33,13 +37,20 @@ void main() {
     uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
         + gl_LocalInvocationID.x;
     if (i >= pc.n) { return; }
+#ifdef USE_PARAMS
+    // pc.off carries optional ring row capacity under USE_PARAMS (0 = full-context cache).
+    uint row = (pc.off > 0u) ? (p_pos % pc.off) : p_pos;
+    uint off = row * pc.n;
+#else
+    uint off = pc.off;
+#endif
     float v = float(src[i]);
 #ifdef DST_BF16
     // bf16 = top 16 bits of f32, round-to-nearest-even.
     uint b = floatBitsToUint(v);
     uint bf = (b + 0x7FFFu + ((b >> 16) & 1u)) >> 16;
-    kv_store_u16(k_addr, pc.off + i, bf);
+    kv_store_u16(k_addr, off + i, bf);
 #else
-    kv_store_f32(k_addr, pc.off + i, v);
+    kv_store_f32(k_addr, off + i, v);
 #endif
 }

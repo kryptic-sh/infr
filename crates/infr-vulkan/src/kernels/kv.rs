@@ -45,6 +45,26 @@ pub fn store_kv_dense_kernel(
     }
 }
 
+/// (kernel name, SPIR-V) for the record-once decode (`-DUSE_PARAMS`) dense KV cast-store into
+/// `dst_dt` (F32/Bf16), `src_f16` = f16 K.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn store_kv_dense_dyn_kernel(
+    dst_dt: infr_core::DType,
+    src_f16: bool,
+) -> (&'static str, &'static [u32]) {
+    use infr_core::DType::*;
+    match (dst_dt, src_f16) {
+        (F32, false) => ("store_kv_f32_dyn", store_kv_f32_dyn_spv()),
+        (F32, true) => ("store_kv_f32_from_f16_dyn", store_kv_f32_from_f16_dyn_spv()),
+        (Bf16, false) => ("store_kv_bf16_dyn", store_kv_bf16_dyn_spv()),
+        (Bf16, true) => (
+            "store_kv_bf16_from_f16_dyn",
+            store_kv_bf16_from_f16_dyn_spv(),
+        ),
+        _ => unreachable!("store_kv_dense_dyn_kernel for non-dense KV dtype {dst_dt:?}"),
+    }
+}
+
 /// (kernel name, SPIR-V) for the KV quantize kernel of `dt` (`src_f16` = f16 K source, else f32 V).
 /// Distinct names per variant so the recorder's name-keyed pipeline cache never collides.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -66,13 +86,19 @@ pub fn quant_kv_kernel(dt: infr_core::DType, src_f16: bool) -> (&'static str, &'
 }
 
 /// (kernel name, SPIR-V) for the record-once decode (`-DUSE_PARAMS`) KV quantize kernel of `dt`
-/// (`Q4_0` or `IQ4_NL`; `src_f16` = f16 K source, else f32 V).
+/// (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, or `IQ4_NL`; `src_f16` = f16 K source, else f32 V).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn quant_kv_dyn_kernel(dt: infr_core::DType, src_f16: bool) -> (&'static str, &'static [u32]) {
     use infr_core::DType::*;
     match (dt, src_f16) {
         (Q4_0, false) => ("quant_kv_q4_0_dyn", quant_kv_q4_0_dyn_spv()),
         (Q4_0, true) => ("quant_kv_q4_0_f16_dyn", quant_kv_q4_0_f16_dyn_spv()),
+        (Q4_1, false) => ("quant_kv_q4_1_dyn", quant_kv_q4_1_dyn_spv()),
+        (Q4_1, true) => ("quant_kv_q4_1_f16_dyn", quant_kv_q4_1_f16_dyn_spv()),
+        (Q5_0, false) => ("quant_kv_q5_0_dyn", quant_kv_q5_0_dyn_spv()),
+        (Q5_0, true) => ("quant_kv_q5_0_f16_dyn", quant_kv_q5_0_f16_dyn_spv()),
+        (Q5_1, false) => ("quant_kv_q5_1_dyn", quant_kv_q5_1_dyn_spv()),
+        (Q5_1, true) => ("quant_kv_q5_1_f16_dyn", quant_kv_q5_1_f16_dyn_spv()),
         (Iq4Nl, false) => ("quant_kv_iq4_nl_dyn", quant_kv_iq4_nl_dyn_spv()),
         (Iq4Nl, true) => ("quant_kv_iq4_nl_f16_dyn", quant_kv_iq4_nl_f16_dyn_spv()),
         _ => unreachable!("quant_kv_dyn_kernel for non-replay KV-quant dtype {dt:?}"),

@@ -36,8 +36,8 @@ pub(super) fn compile_refusal(graph: &Graph) -> Option<DecodeRefusal> {
 }
 
 /// [`compile_refusal`] parameterized on `kv_inline_decode` (`kv.inline_decode`): when enabled,
-/// coupled `Q4_0` and `IQ4_NL` KV caches replay via `quant_kv_*_dyn` and
-/// `attn_partial_dynac_ml_*_bda`.
+/// coupled mainline low-bit KV caches (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `IQ4_NL`) replay via
+/// `quant_kv_*_dyn` and `attn_partial_dynac_ml_*_bda`.
 pub(super) fn compile_refusal_with(graph: &Graph, kv_inline_decode: bool) -> Option<DecodeRefusal> {
     let batched = graph.ops.iter().enumerate().find_map(|(op, o)| match o {
         Op::Attention { rows, head_dim, .. } if *rows != 1 => Some(DecodeRefusal::AttentionShape {
@@ -327,12 +327,12 @@ pub(super) fn graph_decode_refusal_with_kv(
                 // per-side mixed read only exists on the static attn_partial/attn_kv path.
                 // The dequant→f16 prepass dtypes (low-bit block quants, f32/bf16, turbo) force
                 // static too — their WriteKv/prepass have no dyn kernels.
-                // Coupled `Q4_0` / `IQ4_NL` KV caches replay via `quant_kv_*_dyn` and
-                // `attn_partial_dynac_ml_*_bda` when `kv.inline_decode` is enabled and the cache
-                // fits the split-K partial ceiling (`ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS`,
-                // above which `replay_with` falls back to scalar `attn_kv_dyn`, which has no
-                // inline 4-bit decoder). All other prepass dtypes (or decoupled sides) stay on
-                // the static path.
+                // Coupled mainline low-bit KV caches (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `IQ4_NL`)
+                // replay via `quant_kv_*_dyn` and `attn_partial_dynac_ml_*_bda` when
+                // `kv.inline_decode` is enabled and the cache fits the split-K partial ceiling
+                // (`ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS`, above which `replay_with` falls
+                // back to scalar `attn_kv_dyn`, which has no inline low-bit decoder). All other
+                // prepass dtypes (or decoupled sides) stay on the static path.
                 let (kdt, vdt) = (graph.desc(*k_cache).dtype, graph.desc(*v_cache).dtype);
                 let k_q8 = matches!(kdt, infr_core::DType::Q8_0);
                 let v_q8 = matches!(vdt, infr_core::DType::Q8_0);

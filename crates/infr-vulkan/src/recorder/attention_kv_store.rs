@@ -361,8 +361,9 @@ impl<'a> Recorder<'a> {
     }
 
     /// Record-once decode (`-DUSE_PARAMS`) variant of [`Recorder::quant_kv`]: writes one KV row
-    /// (`Q4_0` or `IQ4_NL`) at `p_pos` (wrapped modulo `cap_rows` when non-zero) read from
-    /// `params`. `dst` is written by device address and stays bound at slot 2 for hazard tracking.
+    /// (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, or `IQ4_NL`) at `p_pos` (wrapped modulo `cap_rows` when
+    /// non-zero) read from `params`. `dst` is written by device address and stays bound at slot 2
+    /// for hazard tracking.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding, dtype, and push constant"
@@ -473,6 +474,43 @@ impl<'a> Recorder<'a> {
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
+    /// Record-once decode (`-DUSE_PARAMS`) variant of [`Recorder::store_kv_dense`]: writes one KV
+    /// row (`F32` or `Bf16`) at `p_pos` (wrapped modulo `cap_rows` when non-zero) read from
+    /// `params`. `dst` is written by device address and stays bound at slot 2 for hazard tracking.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding, dtype, and push constant"
+    )]
+    pub fn store_kv_dense_dyn(
+        &self,
+        dst_dt: infr_core::DType,
+        src: &dyn Buffer,
+        params: &dyn Buffer,
+        dst: &dyn Buffer,
+        n: usize,
+        cap_rows: usize,
+        src_f16: bool,
+    ) {
+        let dst_addr = dst.device_addr().expect(
+            "store_kv_dense_dyn: KV cache dst must have a device address (BufferUsage::KvCache)",
+        );
+        let (name, spv) = crate::kernels::store_kv_dense_dyn_kernel(dst_dt, src_f16);
+        let k = self.be.kernel(name, spv, 3, 16);
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        self.rounds(om::kv_store(src_f16, dst_dt));
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(params), Self::vkb(dst)],
             1,
             &push,
             (n as u32).div_ceil(64),

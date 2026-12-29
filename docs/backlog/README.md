@@ -157,7 +157,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [`gemm.kq_fma` stays off until it passes the float rows and the prefill is f32 throughout](kq-fma-gemm-default.md)
   (#207)
 - [What `gemm.kq_fma` costs a 12-token prefill is half recorded](kq-fma-short-prefill-cost.md)
-- [Quantized KV store kernels lack `-DUSE_PARAMS` replay and BDA parity](kv-store-replay-params.md)
 - [GLM-4.7-Flash's experts alone take longer than llama.cpp's whole prefill](latent-attention-experts-prefill.md)
 - [LFM3 against llama.cpp: CPU closed, Vulkan items left](lfm3-vulkan-gap.md)
 - [The cache-aware decode ladder's cells owed](llc-decode-ladder-cells.md)

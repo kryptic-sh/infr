@@ -388,8 +388,9 @@ impl<'a> Recorder<'a> {
         window: usize,
         // Q8_0 KV cache (K==V==q8): coalesced planar Q8 read variant. `false` = f16 or inline 4-bit.
         q8: bool,
-        // Inline 4-bit KV cache (`Q4_0` / `IQ4_NL`): reads the compact cache directly via BDA
-        // (`attn_partial_dynac_ml_*_bda`). Mutually exclusive with `q8`; requires `kv_addr.is_some()`.
+        // Inline low-bit KV cache (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `IQ4_NL`): reads the compact
+        // cache directly via BDA (`attn_partial_dynac_ml_*_bda`). Mutually exclusive with `q8`;
+        // requires `kv_addr.is_some()`.
         kv_ml: Option<infr_core::DType>,
         // Planar Q8 scales region base = total cache elements (`cap`). Unused when `q8` is false.
         cap: usize,

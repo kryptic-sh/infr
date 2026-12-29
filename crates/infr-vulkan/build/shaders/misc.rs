@@ -382,8 +382,8 @@ pub(super) const MISC: &[Entry] = &[
         &["-DSRC_F16", "-DUSE_PARAMS"],
     ),
     // Mainline low-bit KV quants (standard GGUF blocks): a quantize kernel per format (f32 V +
-    // f16 K sources) and a dequant→f16 prefix expander per format (reuses native_decode `dq()`).
-    // Static only — a quantized KV cache forces per-execute static decode (see decode_eligible).
+    // f16 K sources, static + `-DUSE_PARAMS` replay) and a dequant→f16 prefix expander per format
+    // (reuses native_decode `dq()`).
     ("quant_kv", "quant_kv_q4_0", &["-DFMT_Q4_0"]),
     (
         "quant_kv",
@@ -414,7 +414,7 @@ pub(super) const MISC: &[Entry] = &[
         "quant_kv_iq4_nl_f16",
         &["-DFMT_IQ4NL", "-DSRC_F16"],
     ),
-    // Record-once decode replay (`-DUSE_PARAMS`) KV quantize builds for Q4_0 and IQ4_NL.
+    // Record-once decode replay (`-DUSE_PARAMS`) KV quantize builds across all mainline formats.
     (
         "quant_kv",
         "quant_kv_q4_0_dyn",
@@ -424,6 +424,36 @@ pub(super) const MISC: &[Entry] = &[
         "quant_kv",
         "quant_kv_q4_0_f16_dyn",
         &["-DFMT_Q4_0", "-DSRC_F16", "-DUSE_PARAMS"],
+    ),
+    (
+        "quant_kv",
+        "quant_kv_q4_1_dyn",
+        &["-DFMT_Q4_1", "-DUSE_PARAMS"],
+    ),
+    (
+        "quant_kv",
+        "quant_kv_q4_1_f16_dyn",
+        &["-DFMT_Q4_1", "-DSRC_F16", "-DUSE_PARAMS"],
+    ),
+    (
+        "quant_kv",
+        "quant_kv_q5_0_dyn",
+        &["-DFMT_Q5_0", "-DUSE_PARAMS"],
+    ),
+    (
+        "quant_kv",
+        "quant_kv_q5_0_f16_dyn",
+        &["-DFMT_Q5_0", "-DSRC_F16", "-DUSE_PARAMS"],
+    ),
+    (
+        "quant_kv",
+        "quant_kv_q5_1_dyn",
+        &["-DFMT_Q5_1", "-DUSE_PARAMS"],
+    ),
+    (
+        "quant_kv",
+        "quant_kv_q5_1_f16_dyn",
+        &["-DFMT_Q5_1", "-DSRC_F16", "-DUSE_PARAMS"],
     ),
     (
         "quant_kv",
@@ -440,8 +470,9 @@ pub(super) const MISC: &[Entry] = &[
     ("dequant_kv_f16", "dequant_kv_q5_0", &["-DFMT_Q5_0"]),
     ("dequant_kv_f16", "dequant_kv_q5_1", &["-DFMT_Q5_1"]),
     ("dequant_kv_f16", "dequant_kv_iq4_nl", &["-DFMT_IQ4NL"]),
-    // Dense KV caches (f32/bf16): a cast-store per (dst, src) + the bf16→f16 read (native_decode
-    // FMT_BF16). f32→f16 read reuses store_f16. K = f16 source, V = f32 source.
+    // Dense KV caches (f32/bf16): a cast-store per (dst, src) (static + `-DUSE_PARAMS` replay)
+    // + the bf16→f16 read (native_decode FMT_BF16). f32→f16 read reuses store_f16. K = f16
+    // source, V = f32 source.
     ("store_kv_dense", "store_kv_f32", &["-DDST_F32"]),
     (
         "store_kv_dense",
@@ -453,6 +484,26 @@ pub(super) const MISC: &[Entry] = &[
         "store_kv_dense",
         "store_kv_bf16_from_f16",
         &["-DDST_BF16", "-DSRC_F16"],
+    ),
+    (
+        "store_kv_dense",
+        "store_kv_f32_dyn",
+        &["-DDST_F32", "-DUSE_PARAMS"],
+    ),
+    (
+        "store_kv_dense",
+        "store_kv_f32_from_f16_dyn",
+        &["-DDST_F32", "-DSRC_F16", "-DUSE_PARAMS"],
+    ),
+    (
+        "store_kv_dense",
+        "store_kv_bf16_dyn",
+        &["-DDST_BF16", "-DUSE_PARAMS"],
+    ),
+    (
+        "store_kv_dense",
+        "store_kv_bf16_from_f16_dyn",
+        &["-DDST_BF16", "-DSRC_F16", "-DUSE_PARAMS"],
     ),
     ("dequant_kv_f16", "dequant_kv_bf16", &["-DFMT_BF16"]),
     // TurboQuant KV (WHT-rotated): quantize (f32 V + f16 K) + dequant→f16, per width.

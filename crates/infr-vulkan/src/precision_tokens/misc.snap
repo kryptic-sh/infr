@@ -301,8 +301,11 @@ quant_kv_iq4_nl_f16_dyn
 quant_kv_q4_0
 quant_kv_q4_0_dyn
 quant_kv_q4_1
+quant_kv_q4_1_dyn
 quant_kv_q5_0
+quant_kv_q5_0_dyn
 quant_kv_q5_1
+quant_kv_q5_1_dyn
   3 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u
@@ -319,8 +322,11 @@ quant_kv_q5_1
 quant_kv_q4_0_f16
 quant_kv_q4_0_f16_dyn
 quant_kv_q4_1_f16
+quant_kv_q4_1_f16_dyn
 quant_kv_q5_0_f16
+quant_kv_q5_0_f16_dyn
 quant_kv_q5_1_f16
+quant_kv_q5_1_f16_dyn
   3 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u
@@ -443,22 +449,26 @@ store_f16_row
   1 type float16_t
 
 store_kv_bf16
+store_kv_bf16_dyn
   1 ctor float16_t
   1 ctor uint16_t
   2 type float16_t
   1 type uint16_t
 
 store_kv_bf16_from_f16
+store_kv_bf16_from_f16_dyn
   1 ctor float16_t
   1 ctor uint16_t
   4 type float16_t
   1 type uint16_t
 
 store_kv_f32
+store_kv_f32_dyn
   1 ctor float16_t
   2 type float16_t
 
 store_kv_f32_from_f16
+store_kv_f32_from_f16_dyn
   1 ctor float16_t
   4 type float16_t
 

@@ -954,6 +954,12 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("quant_kv_iq4_nl_f16"),
     unprofiled("quant_kv_q4_0_dyn"),
     unprofiled("quant_kv_q4_0_f16_dyn"),
+    unprofiled("quant_kv_q4_1_dyn"),
+    unprofiled("quant_kv_q4_1_f16_dyn"),
+    unprofiled("quant_kv_q5_0_dyn"),
+    unprofiled("quant_kv_q5_0_f16_dyn"),
+    unprofiled("quant_kv_q5_1_dyn"),
+    unprofiled("quant_kv_q5_1_f16_dyn"),
     unprofiled("quant_kv_iq4_nl_dyn"),
     unprofiled("quant_kv_iq4_nl_f16_dyn"),
     unprofiled("dequant_kv_q4_0"),
@@ -962,11 +968,15 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("dequant_kv_q5_1"),
     unprofiled("dequant_kv_iq4_nl"),
     unprofiled("dequant_kv_bf16"),
-    // Dense KV cast-store (f32 / bf16 cache, from f16 K or f32 V).
+    // Dense KV cast-store (f32 / bf16 cache, from f16 K or f32 V, static + `-DUSE_PARAMS` replay).
     unprofiled("store_kv_f32"),
     unprofiled("store_kv_f32_from_f16"),
     unprofiled("store_kv_bf16"),
     unprofiled("store_kv_bf16_from_f16"),
+    unprofiled("store_kv_f32_dyn"),
+    unprofiled("store_kv_f32_from_f16_dyn"),
+    unprofiled("store_kv_bf16_dyn"),
+    unprofiled("store_kv_bf16_from_f16_dyn"),
     // ── KV-cache u64/BDA store + dequant-read twins (#74) ────────────────────────────────────
     // The `-DKV_BDA` builds: store kernels write the DEST cache / dequant kernels read the SOURCE
     // cache by 64-bit device address (kv_addr.glsl) instead of the bound KV SSBO. The store_f16
@@ -1140,6 +1150,12 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_partial_ml_iq4_nl_nohd_bda"),
     unprofiled("attn_partial_dynac_ml_q4_0_bda"),
     unprofiled("attn_partial_dynac_ml_q4_0_nohd_bda"),
+    unprofiled("attn_partial_dynac_ml_q4_1_bda"),
+    unprofiled("attn_partial_dynac_ml_q4_1_nohd_bda"),
+    unprofiled("attn_partial_dynac_ml_q5_0_bda"),
+    unprofiled("attn_partial_dynac_ml_q5_0_nohd_bda"),
+    unprofiled("attn_partial_dynac_ml_q5_1_bda"),
+    unprofiled("attn_partial_dynac_ml_q5_1_nohd_bda"),
     unprofiled("attn_partial_dynac_ml_iq4_nl_bda"),
     unprofiled("attn_partial_dynac_ml_iq4_nl_nohd_bda"),
     unprofiled("dequant_q8_f16"),

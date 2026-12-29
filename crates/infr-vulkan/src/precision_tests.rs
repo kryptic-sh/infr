@@ -1285,7 +1285,10 @@ const NARROW: &[(&str, Narrow)] = &[
             "store_f16_addressed_dyn",
         ]),
     ),
-    ("store_kv_dense", Narrow::Methods(&["store_kv_dense"])),
+    (
+        "store_kv_dense",
+        Narrow::Methods(&["store_kv_dense", "store_kv_dense_dyn"]),
+    ),
     (
         "store_q8",
         Narrow::Methods(&[

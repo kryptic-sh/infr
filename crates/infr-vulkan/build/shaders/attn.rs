@@ -610,9 +610,9 @@ pub(super) const ATTN: &[Entry] = &[
             "-DKV_BDA",
         ],
     ),
-    // Record-once decode replay (`-DUSE_PARAMS -DSELF_CHUNK`) inline 4-bit KV builds for Q4_0 and
-    // IQ4_NL: read the compact cache directly via `dqv4`, skipping the per-token f16 prepass and
-    // command-buffer re-recording.
+    // Record-once decode replay (`-DUSE_PARAMS -DSELF_CHUNK`) inline low-bit KV builds for all
+    // mainline formats (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `IQ4_NL`): read the compact cache
+    // directly via `dqv4`, skipping the per-token f16 prepass and command-buffer re-recording.
     (
         "attn_partial",
         "attn_partial_dynac_ml_q4_0_bda",
@@ -634,6 +634,81 @@ pub(super) const ATTN: &[Entry] = &[
             "-DKMAINLINE",
             "-DVMAINLINE",
             "-DFMT_Q4_0",
+            "-DNO_HD_SPEC",
+            "-DKV_BDA",
+        ],
+    ),
+    (
+        "attn_partial",
+        "attn_partial_dynac_ml_q4_1_bda",
+        &[
+            "-DUSE_PARAMS",
+            "-DSELF_CHUNK",
+            "-DKMAINLINE",
+            "-DVMAINLINE",
+            "-DFMT_Q4_1",
+            "-DKV_BDA",
+        ],
+    ),
+    (
+        "attn_partial",
+        "attn_partial_dynac_ml_q4_1_nohd_bda",
+        &[
+            "-DUSE_PARAMS",
+            "-DSELF_CHUNK",
+            "-DKMAINLINE",
+            "-DVMAINLINE",
+            "-DFMT_Q4_1",
+            "-DNO_HD_SPEC",
+            "-DKV_BDA",
+        ],
+    ),
+    (
+        "attn_partial",
+        "attn_partial_dynac_ml_q5_0_bda",
+        &[
+            "-DUSE_PARAMS",
+            "-DSELF_CHUNK",
+            "-DKMAINLINE",
+            "-DVMAINLINE",
+            "-DFMT_Q5_0",
+            "-DKV_BDA",
+        ],
+    ),
+    (
+        "attn_partial",
+        "attn_partial_dynac_ml_q5_0_nohd_bda",
+        &[
+            "-DUSE_PARAMS",
+            "-DSELF_CHUNK",
+            "-DKMAINLINE",
+            "-DVMAINLINE",
+            "-DFMT_Q5_0",
+            "-DNO_HD_SPEC",
+            "-DKV_BDA",
+        ],
+    ),
+    (
+        "attn_partial",
+        "attn_partial_dynac_ml_q5_1_bda",
+        &[
+            "-DUSE_PARAMS",
+            "-DSELF_CHUNK",
+            "-DKMAINLINE",
+            "-DVMAINLINE",
+            "-DFMT_Q5_1",
+            "-DKV_BDA",
+        ],
+    ),
+    (
+        "attn_partial",
+        "attn_partial_dynac_ml_q5_1_nohd_bda",
+        &[
+            "-DUSE_PARAMS",
+            "-DSELF_CHUNK",
+            "-DKMAINLINE",
+            "-DVMAINLINE",
+            "-DFMT_Q5_1",
             "-DNO_HD_SPEC",
             "-DKV_BDA",
         ],

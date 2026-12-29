@@ -1232,7 +1232,7 @@ pub fn attn_partial_ml_kernel(dt: infr_core::DType, nohd: bool) -> (&'static str
 }
 
 /// (kernel name, SPIR-V) for the record-once decode replay (`-DUSE_PARAMS -DSELF_CHUNK`)
-/// mainline-inline split-K partial pass (`Q4_0` / `IQ4_NL`, BDA-only).
+/// mainline-inline split-K partial pass (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `IQ4_NL`, BDA-only).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn attn_partial_dynac_ml_kernel(
     dt: infr_core::DType,
@@ -1247,6 +1247,30 @@ pub fn attn_partial_dynac_ml_kernel(
         (Q4_0, true) => (
             "attn_partial_dynac_ml_q4_0_nohd_bda",
             attn_partial_dynac_ml_q4_0_nohd_bda_spv(),
+        ),
+        (Q4_1, false) => (
+            "attn_partial_dynac_ml_q4_1_bda",
+            attn_partial_dynac_ml_q4_1_bda_spv(),
+        ),
+        (Q4_1, true) => (
+            "attn_partial_dynac_ml_q4_1_nohd_bda",
+            attn_partial_dynac_ml_q4_1_nohd_bda_spv(),
+        ),
+        (Q5_0, false) => (
+            "attn_partial_dynac_ml_q5_0_bda",
+            attn_partial_dynac_ml_q5_0_bda_spv(),
+        ),
+        (Q5_0, true) => (
+            "attn_partial_dynac_ml_q5_0_nohd_bda",
+            attn_partial_dynac_ml_q5_0_nohd_bda_spv(),
+        ),
+        (Q5_1, false) => (
+            "attn_partial_dynac_ml_q5_1_bda",
+            attn_partial_dynac_ml_q5_1_bda_spv(),
+        ),
+        (Q5_1, true) => (
+            "attn_partial_dynac_ml_q5_1_nohd_bda",
+            attn_partial_dynac_ml_q5_1_nohd_bda_spv(),
         ),
         (Iq4Nl, false) => (
             "attn_partial_dynac_ml_iq4_nl_bda",

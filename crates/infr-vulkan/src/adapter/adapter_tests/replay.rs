@@ -2830,8 +2830,9 @@ fn standalone_f16_write_kv_replay_bit_identically_to_static() {
     }
 }
 
-/// Coupled `Q4_0` and `IQ4_NL` decode graphs are replay-eligible when `kv.inline_decode` is on,
-/// and refused (`KvDtype`) when off or when sides are mixed / unsupported.
+/// Coupled mainline low-bit KV decode graphs (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `IQ4_NL`) are
+/// replay-eligible when `kv.inline_decode` is on, and refused (`KvDtype`) when off or when sides
+/// are mixed / unsupported.
 #[test]
 fn quant_4bit_kv_replay_eligibility_follows_inline_decode_flag() {
     let build = |kdt: DType, vdt: DType, addressed: bool, cap_rows: usize| -> Graph {
@@ -2922,7 +2923,13 @@ fn quant_4bit_kv_replay_eligibility_follows_inline_decode_flag() {
     };
 
     let max_replay_rows = ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS;
-    for dt in [DType::Q4_0, DType::Iq4Nl] {
+    for dt in [
+        DType::Q4_0,
+        DType::Q4_1,
+        DType::Q5_0,
+        DType::Q5_1,
+        DType::Iq4Nl,
+    ] {
         let g = build(dt, dt, false, 64);
         assert!(
             matches!(
@@ -2964,7 +2971,9 @@ fn quant_4bit_kv_replay_eligibility_follows_inline_decode_flag() {
     for (kdt, vdt) in [
         (DType::Q4_0, DType::F16),
         (DType::Q4_0, DType::Iq4Nl),
-        (DType::Q4_1, DType::Q4_1),
+        (DType::Q4_1, DType::Q5_0),
+        (DType::F32, DType::F32),
+        (DType::Bf16, DType::Bf16),
     ] {
         let g = build(kdt, vdt, false, 64);
         assert!(
@@ -2977,9 +2986,10 @@ fn quant_4bit_kv_replay_eligibility_follows_inline_decode_flag() {
     }
 }
 
-/// Coupled `Q4_0` and `IQ4_NL` decode graphs replay through `quant_kv_*_dyn` +
-/// `attn_partial_dynac_ml_*_bda` bit-identically to the static `dequant_kv_*` + `attn_partial`
-/// prepass across consecutive decode positions (`decode_recordings() == 1`).
+/// Coupled mainline low-bit KV decode graphs (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `IQ4_NL`) replay
+/// through `quant_kv_*_dyn` + `attn_partial_dynac_ml_*_bda` bit-identically to the static inline
+/// path across consecutive decode positions (`decode_recordings() == 1`), both on full-context
+/// caches and across sliding-window ring wrap.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn quant_4bit_kv_decode_replays_bit_identically_to_static() {
@@ -2991,8 +3001,7 @@ fn quant_4bit_kv_decode_replays_bit_identically_to_static() {
     let hd = 128usize;
     let qrow = nh * hd;
     let kvrow = nkv * hd;
-    let cap_rows = 128usize;
-    let build = |dt: DType, pos_val: u32, kv_len: u32| {
+    let build = |dt: DType, pos_val: u32, kv_len: u32, mask: AttnMask, cap_rows: usize| {
         let mut g = Graph::new();
         let q_in = g.input(TensorDesc::new(vec![1, qrow], DType::F32));
         let k_in = g.input(TensorDesc::new(vec![1, kvrow], DType::F32));
@@ -3067,7 +3076,7 @@ fn quant_4bit_kv_decode_replays_bit_identically_to_static() {
             n_kv: nkv as u32,
             head_dim: hd as u32,
             scale: 1.0 / (hd as f32).sqrt(),
-            mask: AttnMask::Causal,
+            mask,
             pos: pos_val,
             sinks: None,
             key_bias: None,
@@ -3083,105 +3092,262 @@ fn quant_4bit_kv_decode_replays_bit_identically_to_static() {
     };
     let floats = |v: &[f32]| bytemuck::cast_slice::<f32, u8>(v).to_vec();
 
-    for dt in [DType::Q4_0, DType::Iq4Nl] {
-        let cache_bytes = (cap_rows * kvrow / 32) * 18;
-        let run_seq = |replay: bool, inline_decode: bool| -> Vec<Vec<u8>> {
-            let mut cfg = be_.cfg().clone();
-            cfg.kernels.vulkan.replay = replay;
-            cfg.kv.inline_decode = inline_decode;
-            let be_seq = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
-            let (g0, q_in, k_in, v_in, qw, pos, kc, vc, dst) = build(dt, 0, 1);
-            let q_b = be_seq.alloc(qrow * 4, BufferUsage::Activations).unwrap();
-            let k_b = be_seq.alloc(kvrow * 4, BufferUsage::Activations).unwrap();
-            let v_b = be_seq.alloc(kvrow * 4, BufferUsage::Activations).unwrap();
-            let qw_b = be_seq.alloc(hd * 4, BufferUsage::Weights).unwrap();
-            be_seq
-                .upload(qw_b.as_ref(), &floats(&f32s(hd, 0.1, 1)))
-                .unwrap();
-            let pos_b = be_seq.alloc(4, BufferUsage::Staging).unwrap();
-            let kc_b = be_seq.alloc(cache_bytes, BufferUsage::KvCache).unwrap();
-            let vc_b = be_seq.alloc(cache_bytes, BufferUsage::KvCache).unwrap();
-            be_seq
-                .upload(kc_b.as_ref(), &vec![0u8; cache_bytes])
-                .unwrap();
-            be_seq
-                .upload(vc_b.as_ref(), &vec![0u8; cache_bytes])
-                .unwrap();
-            let dst_b = be_seq.alloc(qrow * 4, BufferUsage::Readback).unwrap();
-            let mut bind = Bindings::new();
-            bind.bind(q_in, q_b.as_ref())
-                .bind(k_in, k_b.as_ref())
-                .bind(v_in, v_b.as_ref())
-                .bind(qw, qw_b.as_ref())
-                .bind(pos, pos_b.as_ref())
-                .bind(kc, kc_b.as_ref())
-                .bind(vc, vc_b.as_ref())
-                .bind(dst, dst_b.as_ref());
+    for dt in [
+        DType::Q4_0,
+        DType::Q4_1,
+        DType::Q5_0,
+        DType::Q5_1,
+        DType::Iq4Nl,
+    ] {
+        let (blk_elems, blk_bytes) = infr_core::decode_spec::block_layout(dt);
+        for (label, mask, cap_rows, steps) in [
+            ("causal", AttnMask::Causal, 128usize, 5u32),
+            ("ring", AttnMask::SlidingWindow(4), 6usize, 9u32),
+        ] {
+            let cache_bytes = (cap_rows * kvrow / blk_elems) * blk_bytes;
+            let run_seq = |replay: bool, inline_decode: bool| -> Vec<Vec<u8>> {
+                let mut cfg = be_.cfg().clone();
+                cfg.kernels.vulkan.replay = replay;
+                cfg.kv.inline_decode = inline_decode;
+                let be_seq = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+                let (g0, q_in, k_in, v_in, qw, pos, kc, vc, dst) = build(dt, 0, 1, mask, cap_rows);
+                let q_b = be_seq.alloc(qrow * 4, BufferUsage::Activations).unwrap();
+                let k_b = be_seq.alloc(kvrow * 4, BufferUsage::Activations).unwrap();
+                let v_b = be_seq.alloc(kvrow * 4, BufferUsage::Activations).unwrap();
+                let qw_b = be_seq.alloc(hd * 4, BufferUsage::Weights).unwrap();
+                be_seq
+                    .upload(qw_b.as_ref(), &floats(&f32s(hd, 0.1, 1)))
+                    .unwrap();
+                let pos_b = be_seq.alloc(4, BufferUsage::Staging).unwrap();
+                let kc_b = be_seq.alloc(cache_bytes, BufferUsage::KvCache).unwrap();
+                let vc_b = be_seq.alloc(cache_bytes, BufferUsage::KvCache).unwrap();
+                be_seq
+                    .upload(kc_b.as_ref(), &vec![0u8; cache_bytes])
+                    .unwrap();
+                be_seq
+                    .upload(vc_b.as_ref(), &vec![0u8; cache_bytes])
+                    .unwrap();
+                let dst_b = be_seq.alloc(qrow * 4, BufferUsage::Readback).unwrap();
+                let mut bind = Bindings::new();
+                bind.bind(q_in, q_b.as_ref())
+                    .bind(k_in, k_b.as_ref())
+                    .bind(v_in, v_b.as_ref())
+                    .bind(qw, qw_b.as_ref())
+                    .bind(pos, pos_b.as_ref())
+                    .bind(kc, kc_b.as_ref())
+                    .bind(vc, vc_b.as_ref())
+                    .bind(dst, dst_b.as_ref());
 
-            let replay_plan = (replay && inline_decode).then(|| be_seq.compile(&g0).unwrap());
-            if let Some(p) = replay_plan.as_ref() {
-                let vk_plan = p.as_any().downcast_ref::<VkDecodePlan>().unwrap();
-                assert!(vk_plan.eligible, "{dt:?} replay plan must be eligible");
-            }
-            let mut outs = Vec::new();
-            for step in 0..5u32 {
-                be_seq
-                    .upload(q_b.as_ref(), &floats(&f32s(qrow, 0.12, step as usize + 2)))
-                    .unwrap();
-                be_seq
-                    .upload(k_b.as_ref(), &floats(&f32s(kvrow, 0.15, step as usize + 5)))
-                    .unwrap();
-                be_seq
-                    .upload(v_b.as_ref(), &floats(&f32s(kvrow, 0.18, step as usize + 9)))
-                    .unwrap();
-                be_seq
-                    .upload(pos_b.as_ref(), &(step as i32).to_le_bytes())
-                    .unwrap();
+                let replay_plan = (replay && inline_decode).then(|| be_seq.compile(&g0).unwrap());
                 if let Some(p) = replay_plan.as_ref() {
-                    be_seq.execute(p.as_ref(), &bind).unwrap();
-                } else {
-                    let (gs, ..) = build(dt, step, step + 1);
-                    let p = be_seq.compile(&gs).unwrap();
-                    be_seq.execute(p.as_ref(), &bind).unwrap();
+                    let vk_plan = p.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+                    assert!(
+                        vk_plan.eligible,
+                        "{dt:?} ({label}) replay plan must be eligible"
+                    );
                 }
-                let mut got = vec![0u8; qrow * 4];
-                be_seq.download(dst_b.as_ref(), &mut got).unwrap();
-                outs.push(got);
-            }
-            if replay && inline_decode {
-                assert_eq!(
-                    be_seq.decode_recordings(),
-                    1,
-                    "{dt:?} steps 0..4 must replay one recording"
-                );
-                let built = be_seq.built_kernel_names();
-                assert!(
-                    !built.iter().any(|k| k.starts_with("dequant_kv_")),
-                    "{dt:?} inline replay must not dispatch dequant_kv_*: {built:?}"
-                );
-            }
-            outs
-        };
+                let mut outs = Vec::new();
+                for step in 0..steps {
+                    be_seq
+                        .upload(q_b.as_ref(), &floats(&f32s(qrow, 0.12, step as usize + 2)))
+                        .unwrap();
+                    be_seq
+                        .upload(k_b.as_ref(), &floats(&f32s(kvrow, 0.15, step as usize + 5)))
+                        .unwrap();
+                    be_seq
+                        .upload(v_b.as_ref(), &floats(&f32s(kvrow, 0.18, step as usize + 9)))
+                        .unwrap();
+                    be_seq
+                        .upload(pos_b.as_ref(), &(step as i32).to_le_bytes())
+                        .unwrap();
+                    if let Some(p) = replay_plan.as_ref() {
+                        be_seq.execute(p.as_ref(), &bind).unwrap();
+                    } else {
+                        let (gs, ..) = build(dt, step, step + 1, mask, cap_rows);
+                        let p = be_seq.compile(&gs).unwrap();
+                        be_seq.execute(p.as_ref(), &bind).unwrap();
+                    }
+                    let mut got = vec![0u8; qrow * 4];
+                    be_seq.download(dst_b.as_ref(), &mut got).unwrap();
+                    outs.push(got);
+                }
+                if replay && inline_decode {
+                    assert_eq!(
+                        be_seq.decode_recordings(),
+                        1,
+                        "{dt:?} ({label}) steps 0..{steps} must replay one recording"
+                    );
+                    let built = be_seq.built_kernel_names();
+                    assert!(
+                        !built.iter().any(|k| k.starts_with("dequant_kv_")),
+                        "{dt:?} ({label}) inline replay must not dispatch dequant_kv_*: {built:?}"
+                    );
+                }
+                outs
+            };
 
-        let static_inline_outs = run_seq(false, true);
-        let replay_outs = run_seq(true, true);
-        let prepass_outs = run_seq(false, false);
-        for step in 0..5 {
-            assert_eq!(
-                replay_outs[step], static_inline_outs[step],
-                "{dt:?} inline replay diverged from static inline at step {step}"
-            );
-            let rf: &[f32] = bytemuck::cast_slice(&replay_outs[step]);
-            let pf: &[f32] = bytemuck::cast_slice(&prepass_outs[step]);
-            let max_diff = rf
-                .iter()
-                .zip(pf.iter())
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f32, f32::max);
-            assert!(
-                max_diff < 2e-3,
-                "{dt:?} inline replay vs f16 prepass max_diff={max_diff:e} at step {step}"
-            );
+            let static_inline_outs = run_seq(false, true);
+            let replay_outs = run_seq(true, true);
+            for step in 0..steps as usize {
+                assert_eq!(
+                    replay_outs[step], static_inline_outs[step],
+                    "{dt:?} ({label}) inline replay diverged from static inline at step {step}"
+                );
+            }
+            if matches!(mask, AttnMask::Causal) {
+                let prepass_outs = run_seq(false, false);
+                for step in 0..steps as usize {
+                    let rf: &[f32] = bytemuck::cast_slice(&replay_outs[step]);
+                    let pf: &[f32] = bytemuck::cast_slice(&prepass_outs[step]);
+                    let max_diff = rf
+                        .iter()
+                        .zip(pf.iter())
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0.0f32, f32::max);
+                    assert!(
+                        max_diff < 2e-3,
+                        "{dt:?} ({label}) inline replay vs f16 prepass max_diff={max_diff:e} at step {step}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `-DUSE_PARAMS` BDA KV store kernels (`quant_kv_dyn` for `Q4_0`/`Q4_1`/`Q5_0`/`Q5_1`/`IQ4_NL`
+/// and `store_kv_dense_dyn` for `F32`/`Bf16`, both f32 and f16 sources) write the exact same KV
+/// cache bytes as their static counterparts (`quant_kv` / `store_kv_dense`), both without ring
+/// wrap (`cap_rows = 0`) and across ring wrap (`cap_rows = 4`, writing positions `0..7`).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn kv_store_dyn_writes_bit_identically_to_static_across_formats_and_ring_wrap() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let row_elems = 256usize;
+    let f32s = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 11 + salt * 19) % 37) as f32 - 18.0) * 0.13)
+            .collect()
+    };
+    let f16_bytes = |v: &[f32]| -> Vec<u8> {
+        v.iter()
+            .flat_map(|&x| half::f16::from_f32(x).to_le_bytes())
+            .collect()
+    };
+    let row_bytes = |dt: DType| -> usize {
+        match dt {
+            DType::F32 => row_elems * 4,
+            DType::Bf16 => row_elems * 2,
+            _ => {
+                let (blk_elems, blk_bytes) = infr_core::decode_spec::block_layout(dt);
+                (row_elems / blk_elems) * blk_bytes
+            }
+        }
+    };
+
+    for dt in [
+        DType::Q4_0,
+        DType::Q4_1,
+        DType::Q5_0,
+        DType::Q5_1,
+        DType::Iq4Nl,
+        DType::F32,
+        DType::Bf16,
+    ] {
+        let is_dense = matches!(dt, DType::F32 | DType::Bf16);
+        let rb = row_bytes(dt);
+        for src_f16 in [false, true] {
+            for (label, cap_rows, alloc_rows, steps) in [
+                ("linear", 0usize, 6usize, 6u32),
+                ("ring", 4usize, 4usize, 7u32),
+            ] {
+                let cache_bytes = alloc_rows * rb;
+                let src_bytes = row_elems * if src_f16 { 2 } else { 4 };
+                let src_b = be_.alloc(src_bytes, BufferUsage::Activations).unwrap();
+                let params_b = be_.alloc(8, BufferUsage::Staging).unwrap();
+                let dst_static = be_.alloc(cache_bytes, BufferUsage::KvCache).unwrap();
+                let dst_dyn = be_.alloc(cache_bytes, BufferUsage::KvCache).unwrap();
+                be_.upload(dst_static.as_ref(), &vec![0xA5u8; cache_bytes])
+                    .unwrap();
+                be_.upload(dst_dyn.as_ref(), &vec![0xA5u8; cache_bytes])
+                    .unwrap();
+
+                let rec_dyn = be_.recorder_persistent().unwrap();
+                if is_dense {
+                    rec_dyn.store_kv_dense_dyn(
+                        dt,
+                        src_b.as_ref(),
+                        params_b.as_ref(),
+                        dst_dyn.as_ref(),
+                        row_elems,
+                        cap_rows,
+                        src_f16,
+                    );
+                } else {
+                    rec_dyn.quant_kv_dyn(
+                        dt,
+                        src_b.as_ref(),
+                        params_b.as_ref(),
+                        dst_dyn.as_ref(),
+                        row_elems,
+                        cap_rows,
+                        src_f16,
+                    );
+                }
+                let taped = RecordedCmd::from_segments(&be_, vec![rec_dyn.end_segment().unwrap()]);
+
+                for step in 0..steps {
+                    let vals = f32s(row_elems, step as usize + 1);
+                    if src_f16 {
+                        be_.upload(src_b.as_ref(), &f16_bytes(&vals)).unwrap();
+                    } else {
+                        be_.upload(src_b.as_ref(), bytemuck::cast_slice(&vals))
+                            .unwrap();
+                    }
+                    let mut pbytes = [0u8; 8];
+                    pbytes[0..4].copy_from_slice(&step.to_le_bytes());
+                    pbytes[4..8].copy_from_slice(&(step + 1).to_le_bytes());
+                    be_.upload(params_b.as_ref(), &pbytes).unwrap();
+                    taped.replay().unwrap();
+
+                    let row = if cap_rows > 0 {
+                        (step as usize) % cap_rows
+                    } else {
+                        step as usize
+                    };
+                    let rec_st = be_.recorder().unwrap();
+                    if is_dense {
+                        rec_st.store_kv_dense(
+                            dt,
+                            src_b.as_ref(),
+                            dst_static.as_ref(),
+                            row_elems,
+                            row * row_elems,
+                            src_f16,
+                        );
+                    } else {
+                        rec_st.quant_kv(
+                            dt,
+                            src_b.as_ref(),
+                            dst_static.as_ref(),
+                            row_elems,
+                            row * row_elems,
+                            src_f16,
+                        );
+                    }
+                    rec_st.finish().unwrap();
+
+                    let mut got_dyn = vec![0u8; cache_bytes];
+                    let mut got_st = vec![0u8; cache_bytes];
+                    be_.download(dst_dyn.as_ref(), &mut got_dyn).unwrap();
+                    be_.download(dst_static.as_ref(), &mut got_st).unwrap();
+                    assert_eq!(
+                        got_dyn, got_st,
+                        "{dt:?} src_f16={src_f16} ({label}) dyn store diverged from static at step {step}"
+                    );
+                }
+            }
         }
     }
 }

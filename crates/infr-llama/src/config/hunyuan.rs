@@ -54,11 +54,14 @@ pub(super) fn check_hunyuan_moe_routing(g: &Gguf, arch: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate `hunyuan-dense` and `hunyuan-moe` metadata invariants and tensor inventories against
-/// `llama.cpp`'s `hunyuan-vl.cpp` (used by `hunyuan-dense`) and `hunyuan-moe.cpp`.
+/// Validate `hunyuan-dense`, `hunyuan-moe`, and `hunyuan_vl` metadata invariants and tensor
+/// inventories against `llama.cpp`'s `hunyuan-vl.cpp` (also used by `hunyuan-dense`) and
+/// `hunyuan-moe.cpp`.
 pub(super) fn hunyuan_checks(g: &Gguf, cfg: &Config) -> Result<()> {
     let arch = if cfg.hunyuan_moe {
         crate::arch::HUNYUAN_MOE
+    } else if cfg.hunyuan_vl {
+        crate::arch::HUNYUAN_VL
     } else {
         crate::arch::HUNYUAN_DENSE
     };
@@ -93,12 +96,25 @@ pub(super) fn hunyuan_checks(g: &Gguf, cfg: &Config) -> Result<()> {
         );
     }
 
-    if cfg.hunyuan_dense {
+    if cfg.hunyuan_dense || cfg.hunyuan_vl {
         let exp_key = mk("expert_count");
         if let Some(n) = meta_u64(g, &exp_key)?.filter(|&n| n > 1) {
             bail!(
                 "{exp_key} = {n}: {arch} is dense-only (use arch={})",
                 crate::arch::HUNYUAN_MOE
+            );
+        }
+    }
+
+    if cfg.hunyuan_vl && cfg.rope_sections[0] > 0 && cfg.rope_sections[1] > 0 {
+        let sect_sum: u64 = cfg.rope_sections.iter().map(|&s| u64::from(s)).sum();
+        if sect_sum > cfg.head_dim as u64 {
+            bail!(
+                "{}: {} = {:?} sums to {sect_sum}, exceeding head_dim ({})",
+                arch,
+                mk("rope.dimension_sections"),
+                cfg.rope_sections,
+                cfg.head_dim
             );
         }
     }
@@ -130,15 +146,30 @@ pub(super) fn hunyuan_checks(g: &Gguf, cfg: &Config) -> Result<()> {
         let p = |n: &str| format!("blk.{l}.{n}");
         for n in [
             "attn_norm.weight",
-            "attn_q.weight",
-            "attn_k.weight",
-            "attn_v.weight",
             "attn_output.weight",
             "attn_q_norm.weight",
             "attn_k_norm.weight",
             "ffn_norm.weight",
         ] {
             required.push(p(n));
+        }
+        let qkv_name = p("attn_qkv.weight");
+        let q_name = p("attn_q.weight");
+        let k_name = p("attn_k.weight");
+        let v_name = p("attn_v.weight");
+        let has_qkv = present.contains(qkv_name.as_str());
+        let has_split = present.contains(q_name.as_str())
+            || present.contains(k_name.as_str())
+            || present.contains(v_name.as_str());
+        if (cfg.hunyuan_dense || cfg.hunyuan_vl) && has_qkv && has_split {
+            bail!(
+                "{arch}: {qkv_name} cannot appear beside split {q_name}/{k_name}/{v_name} on layer {l}"
+            );
+        }
+        if (cfg.hunyuan_dense || cfg.hunyuan_vl) && has_qkv {
+            required.push(qkv_name);
+        } else {
+            required.extend([q_name, k_name, v_name]);
         }
         if cfg.qkv_bias {
             for n in ["attn_q.bias", "attn_k.bias", "attn_v.bias"] {

@@ -334,3 +334,79 @@ fn hunyuan_refuses_invalid_keys_variants_and_tensors() {
     let err = refusal(config_from_fixture("hy-moe-sh-scale", &with_sh_scale));
     assert!(err.contains("blk.0.ffn_gate_shexp.scale"), "{err}");
 }
+
+#[test]
+fn hunyuan_vl_parses_optional_mrope_sections_alpha_and_fused_qkv() {
+    let names = hunyuan_dense_tensor_names(false);
+    let mut m = hunyuan_fixture("hunyuan_vl", HUNYUAN_DENSE_KEYS, Some(1e-5), &names);
+    m.meta
+        .push(("hunyuan_vl.rope.scaling.alpha".into(), Meta::F32(50.0)));
+    m.meta
+        .push(("hunyuan_vl.expert_count".into(), Meta::U32(1)));
+    let cfg = config_from_fixture("hy-vl-plain", &m).expect("hunyuan_vl plain NEOX parses");
+    assert!(
+        cfg.hunyuan_vl
+            && !cfg.hunyuan_dense
+            && !cfg.hunyuan_moe
+            && cfg.post_rope_qk_norm
+            && cfg.qk_norm
+            && cfg.permute_qk_neox
+    );
+    assert_eq!(cfg.rope_sections, [0, 0, 0, 0]);
+    let want_theta = 10_000.0f32 * 50.0f32.powf(16.0 / 14.0);
+    assert!((cfg.rope_theta - want_theta).abs() < 1e-1);
+
+    // Valid M-RoPE sections (`s3 == 0`) parse cleanly.
+    let mut m_mrope = hunyuan_fixture("hunyuan_vl", HUNYUAN_DENSE_KEYS, Some(1e-5), &names);
+    m_mrope.meta.push((
+        "hunyuan_vl.rope.dimension_sections".into(),
+        Meta::U32Arr(vec![2, 2, 4, 0]),
+    ));
+    let cfg_m = config_from_fixture("hy-vl-mrope", &m_mrope).expect("hunyuan_vl M-RoPE parses");
+    assert_eq!(cfg_m.rope_sections, [2, 2, 4, 0]);
+
+    // M-RoPE sections assigning pairs to stream 4 (`s3 > 0`) are refused.
+    let mut m_s3 = hunyuan_fixture("hunyuan_vl", HUNYUAN_DENSE_KEYS, Some(1e-5), &names);
+    m_s3.meta.push((
+        "hunyuan_vl.rope.dimension_sections".into(),
+        Meta::U32Arr(vec![2, 2, 2, 2]),
+    ));
+    let err = refusal(config_from_fixture("hy-vl-s3", &m_s3));
+    assert!(err.contains("fourth M-RoPE stream"), "{err}");
+
+    // M-RoPE sections exceeding head_dim are refused.
+    let mut m_wide = hunyuan_fixture("hunyuan_vl", HUNYUAN_DENSE_KEYS, Some(1e-5), &names);
+    m_wide.meta.push((
+        "hunyuan_vl.rope.dimension_sections".into(),
+        Meta::U32Arr(vec![8, 8, 8, 0]),
+    ));
+    let err = refusal(config_from_fixture("hy-vl-wide", &m_wide));
+    assert!(err.contains("exceeding head_dim"), "{err}");
+
+    // Fused `attn_qkv.weight` is accepted on `hunyuan_vl`, and `expert_count > 1` is refused.
+    let mut fused_names = vec!["output_norm.weight".into()];
+    for l in 0..2 {
+        for n in [
+            "attn_norm.weight",
+            "attn_qkv.weight",
+            "attn_output.weight",
+            "attn_q_norm.weight",
+            "attn_k_norm.weight",
+            "ffn_norm.weight",
+            "ffn_gate.weight",
+            "ffn_up.weight",
+            "ffn_down.weight",
+        ] {
+            fused_names.push(format!("blk.{l}.{n}"));
+        }
+    }
+    let m_fused = hunyuan_fixture("hunyuan_vl", HUNYUAN_DENSE_KEYS, Some(1e-5), &fused_names);
+    config_from_fixture("hy-vl-fused-qkv", &m_fused).expect("hunyuan_vl fused QKV parses");
+
+    let mut m_moe = m_fused;
+    m_moe
+        .meta
+        .push(("hunyuan_vl.expert_count".into(), Meta::U32(4)));
+    let err = refusal(config_from_fixture("hy-vl-moe", &m_moe));
+    assert!(err.contains("dense-only"), "{err}");
+}

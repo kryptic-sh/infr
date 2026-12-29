@@ -536,7 +536,8 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         hc: s.hc,
     };
     emit_hc_head(&mut g, &tail);
-    let (h_out, logits_host, tok_id, u_in, pen_hist, pen_state) = emit_lm_head(&mut g, &tail);
+    let (h_out, logits_host, tok_id, u_in, pen_hist, pen_state) =
+        emit_lm_head(&mut g, &tail, &mut step_f32);
     #[cfg(feature = "mutations")]
     crate::mutation::drop_last_mla_key(c, &mut g, start_pos, &mut step_i32);
     (

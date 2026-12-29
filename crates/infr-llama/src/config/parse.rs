@@ -92,6 +92,7 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::QWEN3_MOE
         | crate::arch::QWEN3VL
         | crate::arch::QWEN3VLMOE
+        | crate::arch::QWEN3TTS
         | crate::arch::GEMMA3
         | crate::arch::GEMMA3N
         | crate::arch::GEMMA4
@@ -108,6 +109,7 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::MINIMAX_M3
         | crate::arch::HUNYUAN_DENSE
         | crate::arch::HUNYUAN_MOE
+        | crate::arch::HUNYUAN_VL
         | crate::arch::HY_V3
         | crate::arch::STEP35
         | crate::arch::PLAMO2
@@ -175,6 +177,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) qwen4exp: bool,
     pub(super) qwen3vl_moe: bool,
     pub(super) qwen3vl: bool,
+    pub(super) qwen3tts: bool,
     pub(super) lfm2: bool,
     pub(super) lfm2_moe: bool,
     pub(super) lfm3: bool,
@@ -184,6 +187,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) seed_oss: bool,
     pub(super) hunyuan_dense: bool,
     pub(super) hunyuan_moe: bool,
+    pub(super) hunyuan_vl: bool,
     pub(super) hy_v3: bool,
     pub(super) hy_v4: bool,
     pub(super) hy_v4_flash: bool,
@@ -298,7 +302,8 @@ impl<'a> ArchCtx<'a> {
         let qwen3next = arch == crate::arch::QWEN3NEXT;
         let qwen4exp = arch == crate::arch::QWEN4EXP;
         let qwen3vl_moe = arch == crate::arch::QWEN3VLMOE;
-        let qwen3vl = arch == crate::arch::QWEN3VL || qwen3vl_moe;
+        let qwen3tts = arch == crate::arch::QWEN3TTS;
+        let qwen3vl = arch == crate::arch::QWEN3VL || qwen3vl_moe || qwen3tts;
         // LFM2 / LFM2-MoE: gated short-convolution layers interleaved with QK-normed NEOX-RoPE
         // attention layers (no `attn_gate`, no sandwich norms, final norm `token_embd_norm.weight`).
         let lfm2_moe = arch == crate::arch::LFM2MOE;
@@ -321,6 +326,7 @@ impl<'a> ArchCtx<'a> {
         // Hunyuan Dense & Hunyuan MoE: GQA with post-RoPE per-head QK-norm, full-head NEOX RoPE.
         let hunyuan_dense = arch == crate::arch::HUNYUAN_DENSE;
         let hunyuan_moe = arch == crate::arch::HUNYUAN_MOE;
+        let hunyuan_vl = arch == crate::arch::HUNYUAN_VL;
         // Tencent Hy3 / Hy-MT3: pre-RoPE Q/K RMSNorm + NEOX RoPE, leading dense + sigmoid MoE
         // with selection bias, ungated shared expert, and skipped inline NextN blocks.
         let hy_v3 = arch == crate::arch::HY_V3;
@@ -389,6 +395,7 @@ impl<'a> ArchCtx<'a> {
             qwen4exp,
             qwen3vl_moe,
             qwen3vl,
+            qwen3tts,
             lfm2,
             lfm2_moe,
             lfm3,
@@ -398,6 +405,7 @@ impl<'a> ArchCtx<'a> {
             seed_oss,
             hunyuan_dense,
             hunyuan_moe,
+            hunyuan_vl,
             hy_v3,
             hy_v4,
             hy_v4_flash,

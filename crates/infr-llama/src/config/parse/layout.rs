@@ -407,6 +407,7 @@ impl ArchCtx<'_> {
             || seed_oss
             || hunyuan_dense
             || hunyuan_moe
+            || self.hunyuan_vl
             || hy_v3
             || hy_v4
             || hy_v4_flash

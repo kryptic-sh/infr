@@ -305,3 +305,81 @@ fn qwen3vlmoe_refuses_unsupported_moe_routing_and_checks_wshapes() {
         "mismatched expert bank shape must fail"
     );
 }
+
+#[test]
+fn qwen3tts_parses_smaller_output_head_and_refuses_small_tied_vocab() {
+    let names = qwen3vl_dense_tensor_names(true, false);
+    let mut small_head = qwen3vl_fixture("qwen3tts", QWEN3VL_DENSE_KEYS, Some(1e-6), &names);
+    for t in &mut small_head.tensors {
+        if t.name == "token_embd.weight" {
+            t.shape = vec![64, 16];
+            t.fill = Fill::Exact(vec![0.0; 64 * 16]);
+        } else if t.name == "output.weight" {
+            t.shape = vec![64, 8];
+            t.fill = Fill::Exact(vec![0.0; 64 * 8]);
+        }
+    }
+    let cfg = config_from_fixture("q3tts-small-head", &small_head).expect("qwen3tts small head");
+    assert!(cfg.qwen3vl && cfg.qwen3tts && cfg.qk_norm && cfg.moe.is_none());
+    assert_eq!(cfg.vocab, 16);
+    assert_eq!(cfg.output_vocab, 8);
+    assert_eq!(cfg.effective_output_vocab(), 16);
+    assert_eq!(cfg.lm_head_vocab(), 8);
+    check_weight_shape(&cfg, "output.weight", &[64, 8]).expect("small output.weight matches");
+    assert!(check_weight_shape(&cfg, "output.weight", &[64, 16]).is_err());
+
+    // `output.weight` rows > `vocab` refused.
+    let mut oversize = qwen3vl_fixture("qwen3tts", QWEN3VL_DENSE_KEYS, Some(1e-6), &names);
+    for t in &mut oversize.tensors {
+        if t.name == "token_embd.weight" {
+            t.shape = vec![64, 16];
+            t.fill = Fill::Exact(vec![0.0; 64 * 16]);
+        } else if t.name == "output.weight" {
+            t.shape = vec![64, 32];
+            t.fill = Fill::Exact(vec![0.0; 64 * 32]);
+        }
+    }
+    assert!(
+        refusal(config_from_fixture("q3tts-oversize-head", &oversize))
+            .contains("invalid head size 32"),
+        "expected oversize output head refusal"
+    );
+
+    // Absent `output.weight` defaults head size to 3072 in `qwen3vl.cpp`, so `vocab < 3072` fails
+    // while `vocab >= 3072` ties cleanly.
+    let tied_names = qwen3vl_dense_tensor_names(false, false);
+    let mut tied_small = qwen3vl_fixture("qwen3tts", QWEN3VL_DENSE_KEYS, Some(1e-6), &tied_names);
+    for t in &mut tied_small.tensors {
+        if t.name == "token_embd.weight" {
+            t.shape = vec![64, 16];
+            t.fill = Fill::Exact(vec![0.0; 64 * 16]);
+        }
+    }
+    assert!(
+        refusal(config_from_fixture("q3tts-tied-small", &tied_small))
+            .contains("default head size 3072"),
+        "expected vocab < 3072 refusal for tied qwen3tts"
+    );
+
+    let mut tied_ok = tied_small;
+    for t in &mut tied_ok.tensors {
+        if t.name == "token_embd.weight" {
+            t.shape = vec![64, 3072];
+            t.fill = Fill::Exact(vec![0.0; 64 * 3072]);
+        }
+    }
+    let cfg_tied = config_from_fixture("q3tts-tied-ok", &tied_ok).expect("tied qwen3tts >= 3072");
+    assert_eq!((cfg_tied.vocab, cfg_tied.output_vocab), (3072, 0));
+    assert_eq!(cfg_tied.lm_head_vocab(), 3072);
+
+    // Dense-only check refuses expert_count > 0 without naming qwen3vlmoe.
+    let mut with_exps = small_head;
+    with_exps
+        .meta
+        .push(("qwen3tts.expert_count".into(), Meta::U32(4)));
+    let err = refusal(config_from_fixture("q3tts-exps", &with_exps));
+    assert!(
+        err.contains("dense-only") && !err.contains("qwen3vlmoe"),
+        "{err}"
+    );
+}

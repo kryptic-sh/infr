@@ -170,6 +170,7 @@ pub(super) fn emit_hc_head(g: &mut Graph, cx: &TailCtx<'_>) {
 pub(super) fn emit_lm_head(
     g: &mut Graph,
     cx: &TailCtx<'_>,
+    step_f32: &mut Vec<(TensorId, Vec<f32>)>,
 ) -> (
     Option<TensorId>,
     Option<TensorId>,
@@ -326,15 +327,52 @@ pub(super) fn emit_lm_head(
             Some(h) if h.head => h.forward(g, lm_in, logits_rows, ne),
             _ => lm_in,
         };
-        g.push(Op::Linear {
-            x: head_x,
-            weight: w_lm,
-            dst: logits,
-            m: logits_rows as u32,
-            in_f: ne as u32,
-            out_f: out_vocab as u32,
-            w_off: 0,
-        });
+        let lm_out_vocab = c.lm_head_vocab();
+        if lm_out_vocab < out_vocab {
+            let pad = out_vocab - lm_out_vocab;
+            let raw_logits = g.internal(f32_2d(logits_rows, lm_out_vocab));
+            g.push(Op::Linear {
+                x: head_x,
+                weight: w_lm,
+                dst: raw_logits,
+                m: logits_rows as u32,
+                in_f: ne as u32,
+                out_f: lm_out_vocab as u32,
+                w_off: 0,
+            });
+            let neg_inf = g.input(f32d(pad));
+            step_f32.push((neg_inf, vec![f32::NEG_INFINITY; pad]));
+            g.push(Op::CopyStrided {
+                src: neg_inf,
+                src_off: 0,
+                src_stride: 0,
+                dst: logits,
+                dst_off: 0,
+                dst_stride: out_vocab as u32,
+                rows: logits_rows as u32,
+                n: pad as u32,
+            });
+            g.push(Op::CopyStrided {
+                src: raw_logits,
+                src_off: 0,
+                src_stride: lm_out_vocab as u32,
+                dst: logits,
+                dst_off: pad as u32,
+                dst_stride: out_vocab as u32,
+                rows: logits_rows as u32,
+                n: lm_out_vocab as u32,
+            });
+        } else {
+            g.push(Op::Linear {
+                x: head_x,
+                weight: w_lm,
+                dst: logits,
+                m: logits_rows as u32,
+                in_f: ne as u32,
+                out_f: out_vocab as u32,
+                w_off: 0,
+            });
+        }
         if c.logit_scale != 0.0 {
             g.push(Op::Scale {
                 x: logits,

@@ -192,6 +192,7 @@ fn arch_fixture(arch: &str, keys: &[(&str, u32)]) -> SyntheticModel {
         || arch == crate::arch::QWEN35_MOE
         || arch == crate::arch::QWEN3VL
         || arch == crate::arch::QWEN3VLMOE
+        || arch == crate::arch::QWEN3TTS
     {
         // The sections llama.cpp requires, rotating every pair of the rope dimension.
         let key = |k: &str| keys.iter().find(|(name, _)| *name == k).map(|&(_, v)| v);

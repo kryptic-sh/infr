@@ -27,7 +27,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                 if c.gemma_embedding2 {
                     c.embed_out_dim()
                 } else {
-                    c.effective_output_vocab()
+                    c.lm_head_vocab()
                 },
             ]);
         }

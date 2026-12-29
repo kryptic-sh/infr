@@ -81,8 +81,10 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
         // shortconv in/out_proj, output_s.
         arch::QWEN3
         | arch::QWEN3VL
+        | arch::QWEN3TTS
         | arch::SEED_OSS
         | arch::HUNYUAN_DENSE
+        | arch::HUNYUAN_VL
         | arch::DREAM
         | arch::LLADA => {
             add(&QKV_SCALES);
@@ -571,7 +573,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 47] = [
+const QKV_BIAS_ARCHS: [&str; 49] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -581,6 +583,7 @@ const QKV_BIAS_ARCHS: [&str; 47] = [
     crate::arch::QWEN3_MOE,
     crate::arch::QWEN3VL,
     crate::arch::QWEN3VLMOE,
+    crate::arch::QWEN3TTS,
     crate::arch::GEMMA3,
     crate::arch::DEEPSEEK,
     crate::arch::DEEPSEEK2_OCR,
@@ -596,6 +599,7 @@ const QKV_BIAS_ARCHS: [&str; 47] = [
     crate::arch::SEED_OSS,
     crate::arch::HUNYUAN_DENSE,
     crate::arch::HUNYUAN_MOE,
+    crate::arch::HUNYUAN_VL,
     crate::arch::HY_V3,
     crate::arch::MIMO2,
     crate::arch::STEP35,
@@ -987,6 +991,20 @@ pub(super) fn refuse_unapplied_rope(
                 "{} = {sections:?} leaves rotary pair {pair} of {} to the fourth M-RoPE stream \
                  (or all zero active sections), which llama.cpp never rotates for text and infr \
                  does (docs/config.md)",
+                mk("rope.dimension_sections"),
+                rope_dim / 2
+            );
+        }
+    }
+    if arch == crate::arch::HUNYUAN_VL {
+        let sections = parse_mrope_sections(g, arch, false)?;
+        if sections[0] > 0
+            && sections[1] > 0
+            && let Some(pair) = mrope_unrotated_pair(sections, rope_dim / 2)
+        {
+            bail!(
+                "{} = {sections:?} leaves rotary pair {pair} of {} to the fourth M-RoPE stream, \
+                 which llama.cpp never rotates for text and infr does (docs/config.md)",
                 mk("rope.dimension_sections"),
                 rope_dim / 2
             );

@@ -93,6 +93,13 @@ pub const QWEN3VL: &str = "qwen3vl";
 /// `rope.dimension_sections` and optional `n_deepstack_layers` (no-op on text-only prompts).
 /// Runs on CPU and Vulkan. `llama.cpp: src/models/qwen3vlmoe.cpp`.
 pub const QWEN3VLMOE: &str = "qwen3vlmoe";
+/// Qwen3-TTS (`qwen3tts`): Qwen3-VL text decoder (per-head pre-RoPE QK-norm, full-head NEOX
+/// RoPE with required IMROPE `rope.dimension_sections`, SwiGLU FFN, optional `n_deepstack_layers`
+/// no-op on text-only prompts, optional `output.weight` tied to `token_embd.weight` when absent
+/// with vocab >= 3072, or smaller codec `output.weight` `[n_embd, n_vocab_out]` padded with
+/// leading `-inf` to `vocab`). Runs on CPU only. `llama.cpp: src/models/qwen3tts.cpp` +
+/// `qwen3vl.cpp`.
+pub const QWEN3TTS: &str = "qwen3tts";
 /// Gemma 3: SWA + dual-rope, hd=256, GeGLU, sandwich norms, SPM tokenizer.
 pub const GEMMA3: &str = "gemma3";
 /// Gemma 3n (`gemma3n`): Gemma 3 backbone with AltUp (`n_altup = 4` parallel residual streams),
@@ -273,6 +280,13 @@ pub const HUNYUAN_DENSE: &str = "hunyuan-dense";
 /// ungated always-active SwiGLU shared expert (`ffn_{gate,up,down}_shexp`).
 /// `llama.cpp: src/models/hunyuan-moe.cpp`.
 pub const HUNYUAN_MOE: &str = "hunyuan-moe";
+/// Tencent Hunyuan-VL / HunyuanOCR (`hunyuan_vl`): GQA with full-head NEOX RoPE (or optional
+/// non-interleaved M-RoPE `rope.dimension_sections` collapsing to NEOX on text-only prompts),
+/// **post-RoPE** per-head Q/K RMSNorm (`attn_q_norm` and `attn_k_norm`), SwiGLU dense FFN,
+/// optional `output.weight` tied to `token_embd.weight` when absent, and optional
+/// `rope.scaling.alpha` NTK-aware base scaling (`rope_theta * alpha^(dim / (dim - 2))`).
+/// Runs on CPU only. `llama.cpp: src/models/hunyuan-vl.cpp`.
+pub const HUNYUAN_VL: &str = "hunyuan_vl";
 /// Tencent Hy3 / Hy-MT3 (`hy_v3`, e.g. 30B-A3B): GQA with per-head pre-RoPE Q/K RMSNorm and NEOX
 /// RoPE (`Op::QkNormRope`), optional leading dense SiLU FFN blocks, routed MoE with default-sigmoid
 /// gating + optional `exp_probs_b` selection bias + fused `ffn_gate_up_exps` (or split
@@ -585,15 +599,15 @@ pub fn is_bitnet(arch: &str) -> bool {
 /// infr does not run, so that a new architecture has no activation until one is written here.
 pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
     Some(match arch {
-        LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | QWEN3VL | QWEN3VLMOE | BITNET | DEEPSEEK
-        | DEEPSEEK2 | MISTRAL4 | DEEPSEEK32 | DEEPSEEK4 | DEEPSEEK41 | QWEN35 | QWEN35_MOE
-        | QWEN3NEXT | QWEN4EXP | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM2 | LFM2MOE | LFM3
-        | MISTRAL3 | MINIMAX_M2 | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4
-        | HY_V4_FLASH | MIMO2 | STEP35 | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR
-        | FALCON_H1 | GRANITE_HYBRID | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2
-        | BAILINGMOE3 | DOTS1 | DOTS3NOTE | MINICPM5_MOE | AFMOE | MELLUM | APERTUS
-        | NOMIC_BERT | LLAMA_EMBED | DREAM | LLADA | LLADA_MOE | EAGLE3 | DFLASH | QWEN2VL
-        | PADDLEOCR | DEEPSEEK2_OCR | MOSHI => Activation::Silu,
+        LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | QWEN3VL | QWEN3VLMOE | QWEN3TTS | BITNET
+        | DEEPSEEK | DEEPSEEK2 | MISTRAL4 | DEEPSEEK32 | DEEPSEEK4 | DEEPSEEK41 | QWEN35
+        | QWEN35_MOE | QWEN3NEXT | QWEN4EXP | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM2
+        | LFM2MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE
+        | HUNYUAN_VL | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35 | GLM_DSA | GLM5_NEXT
+        | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID | PLAMO2 | COHERE2
+        | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | DOTS3NOTE | MINICPM5_MOE | AFMOE
+        | MELLUM | APERTUS | NOMIC_BERT | LLAMA_EMBED | DREAM | LLADA | LLADA_MOE | EAGLE3
+        | DFLASH | QWEN2VL | PADDLEOCR | DEEPSEEK2_OCR | MOSHI => Activation::Silu,
         GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA | NOMIC_BERT_MOE | GEMMA_EMBEDDING
         | GEMMA_EMBEDDING2 | JINA_BERT_V2 | JINA_BERT_V3 | GEMMA4_ASSISTANT | POCKETTTS => {
             Activation::Gelu
@@ -622,6 +636,7 @@ pub const TRANSFORMER: &[&str] = &[
     QWEN3_MOE,
     QWEN3VL,
     QWEN3VLMOE,
+    QWEN3TTS,
     GEMMA3,
     GEMMA3N,
     GEMMA4,
@@ -643,6 +658,7 @@ pub const TRANSFORMER: &[&str] = &[
     SEED_OSS,
     HUNYUAN_DENSE,
     HUNYUAN_MOE,
+    HUNYUAN_VL,
     HY_V3,
     HY_V4,
     HY_V4_FLASH,
@@ -781,6 +797,7 @@ pub const ALL: &[&str] = &[
     QWEN3_MOE,
     QWEN3VL,
     QWEN3VLMOE,
+    QWEN3TTS,
     GEMMA3,
     GEMMA3N,
     GEMMA4,
@@ -809,6 +826,7 @@ pub const ALL: &[&str] = &[
     SEED_OSS,
     HUNYUAN_DENSE,
     HUNYUAN_MOE,
+    HUNYUAN_VL,
     HY_V3,
     HY_V4,
     HY_V4_FLASH,

@@ -131,6 +131,7 @@ impl Config {
             || arch == crate::arch::SEED_OSS
             || arch == crate::arch::HUNYUAN_DENSE
             || arch == crate::arch::HUNYUAN_MOE
+            || arch == crate::arch::HUNYUAN_VL
             || arch == crate::arch::MIMO2
             || arch == crate::arch::FALCON_H1
             || arch == crate::arch::PLAMO2
@@ -163,6 +164,7 @@ impl Config {
             qwen3next,
             qwen4exp,
             qwen3vl,
+            qwen3tts,
             lfm2,
             lfm2_moe,
             lfm3,
@@ -172,6 +174,7 @@ impl Config {
             seed_oss,
             hunyuan_dense,
             hunyuan_moe,
+            hunyuan_vl,
             hy_v3,
             hy_v4,
             hy_v4_flash,
@@ -617,7 +620,7 @@ impl Config {
         };
         let rope_theta = meta_f64(g, &mk("rope.freq_base"))?
             .map_or(if qwen35 || qwen4exp { 1e7 } else { 10000.0 }, |f| f as f32);
-        let rope_theta = if hunyuan_dense {
+        let rope_theta = if hunyuan_dense || hunyuan_vl {
             hunyuan_dense_alpha_rope_theta(g, &arch, rope_theta, head_dim)?
         } else {
             rope_theta
@@ -774,6 +777,13 @@ impl Config {
             } else {
                 0
             }
+        } else if qwen3vl && !cx.qwen3vl_moe {
+            g.tensors()
+                .iter()
+                .find(|t| t.name == "output.weight")
+                .and_then(|t| t.shape.get(1).copied())
+                .filter(|&rows| rows > 0 && rows < vocab)
+                .unwrap_or(0)
         } else {
             0
         };
@@ -823,7 +833,7 @@ impl Config {
         };
         let rope_sections: [u32; 4] = if qwen35 || qwen4exp || qwen3vl {
             qwen35_rope_sections(g, &arch)?
-        } else if qwen2vl || paddleocr {
+        } else if qwen2vl || paddleocr || hunyuan_vl {
             parse_mrope_sections(g, &arch, qwen2vl)?
         } else if hy_v4_flash || bailingmoe3 {
             hy_v4_flash_rope_sections(g, &arch, qk_rope_dim)?
@@ -1148,7 +1158,7 @@ impl Config {
                 .collect(),
             qk_norm,
             full_proj_qk_norm: minimax_m2 || jina_bert_v2,
-            post_rope_qk_norm: hunyuan_dense || hunyuan_moe,
+            post_rope_qk_norm: hunyuan_dense || hunyuan_moe || hunyuan_vl,
             qkv_bias,
             attn_output_bias,
             permute_qk_neox,
@@ -1206,6 +1216,7 @@ impl Config {
             ssm_dt_rank,
             rope_sections,
             qwen3vl,
+            qwen3tts,
             n_deepstack_layers,
             attn_out_gate,
             lfm2,
@@ -1216,6 +1227,7 @@ impl Config {
             seed_oss,
             hunyuan_dense,
             hunyuan_moe,
+            hunyuan_vl,
             hy_v3,
             hy_v4,
             hy_v4_flash,
@@ -1257,6 +1269,7 @@ impl Config {
             norm_before_residual,
             norm_before_fc,
             draft_vocab,
+            output_vocab,
             dflash_block_size,
             shift_logits,
             mask_token,
@@ -1271,7 +1284,6 @@ impl Config {
             deepseek2_ocr,
             moshi,
             pockettts,
-            output_vocab,
             max_alibi_bias,
             non_causal,
             n_token_types,
@@ -1410,7 +1422,7 @@ impl Config {
         if minimax_m3 {
             minimax_m3_checks(g, &cfg)?;
         }
-        if hunyuan_dense || hunyuan_moe {
+        if hunyuan_dense || hunyuan_moe || hunyuan_vl {
             hunyuan_checks(g, &cfg)?;
         }
         if cx.mistral3 {

@@ -298,10 +298,15 @@ pub struct Config {
     /// three collapses to standard NEOX RoPE; sections leaving a pair to the fourth stream (never
     /// rotated for text) are refused at load. `[0;4]` for models without sectioned RoPE.
     pub rope_sections: [u32; 4],
-    /// Qwen3-VL dense and MoE (`arch::QWEN3VL` and `arch::QWEN3VLMOE`): Qwen3 / Qwen3-MoE
-    /// decoder backbone with required IMROPE `rope.dimension_sections` and optional
-    /// `n_deepstack_layers` (no-op on text-only prompts). `false` for every other arch.
+    /// Qwen3-VL dense, Qwen3-TTS, and Qwen3-VL MoE (`arch::QWEN3VL`, `arch::QWEN3TTS`, and
+    /// `arch::QWEN3VLMOE`): Qwen3 / Qwen3-MoE decoder backbone with required IMROPE
+    /// `rope.dimension_sections` and optional `n_deepstack_layers` (no-op on text-only prompts).
+    /// `false` for every other arch.
     pub qwen3vl: bool,
+    /// Qwen3-TTS (`arch::QWEN3TTS`): shares [`Config::qwen3vl`] and allows smaller codec
+    /// `output.weight` heads (or tied `token_embd.weight` when `vocab >= 3072`).
+    /// `false` for every other arch.
+    pub qwen3tts: bool,
     /// `qwen3vl` / `qwen3vlmoe` (`{arch}.n_deepstack_layers`): number of leading decoder layers
     /// that receive deepstack vision feature injections when multimodal vision features are
     /// present; `0` when omitted or on non-deepstack models. No-op on text-only prompts.
@@ -341,6 +346,10 @@ pub struct Config {
     /// RoPE, and softmax-gated MoE summed with an ungated shared SwiGLU FFN. `false` for every
     /// other arch.
     pub hunyuan_moe: bool,
+    /// Hunyuan-VL / HunyuanOCR (`arch::HUNYUAN_VL`): GQA with post-RoPE per-head QK-norm,
+    /// NEOX or M-RoPE `rope.dimension_sections`, optional `rope.scaling.alpha`, and SwiGLU dense
+    /// FFN. `false` for every other arch.
+    pub hunyuan_vl: bool,
     /// Tencent Hy3 / Hy-MT3 (`arch::HY_V3`): GQA with per-head pre-RoPE Q/K RMSNorm and NEOX RoPE,
     /// optional leading dense FFN blocks, routed MoE with default-sigmoid gating and optional
     /// `exp_probs_b` selection bias + ungated shared FFN, and skipped inline NextN blocks.
@@ -502,6 +511,11 @@ pub struct Config {
     /// Draft vocabulary size when the model carries a `d2t` mapping (`d2t.ne[0]`); `0` when no
     /// `d2t` remapping is used (output logits use `vocab` directly).
     pub draft_vocab: usize,
+    /// Explicit LM-head output row count (`output.weight.ne[1]`) when smaller than `vocab`
+    /// (`qwen3tts` / `qwen3vl` codec/aligner heads padded with leading `-inf`, or `moshi`
+    /// truncated output padded with trailing `-inf`); `0` when `output.weight` covers the full
+    /// `vocab` (or is tied).
+    pub output_vocab: usize,
     /// DFlash noise block size (`dflash.block_size`), `0` when omitted or unused.
     pub dflash_block_size: usize,
     /// Text diffusion shifted-logit prediction (`diffusion.shift_logits`): `true` when position
@@ -547,9 +561,6 @@ pub struct Config {
     /// LayerNorm + learned biases, NORM RoPE, ungated GELU FFN, and `token_embd`-tied output.
     /// `false` for every other arch.
     pub pockettts: bool,
-    /// Truncated output vocabulary width when `output.weight` has fewer rows than `vocab`
-    /// (`moshi` input-only trailing vocab tokens padded with `-inf`); `0` = full `vocab`.
-    pub output_vocab: usize,
     /// Maximum ALiBi head slope bias (`8.0` for `jina-bert-v2`, `0.0` elsewhere).
     pub max_alibi_bias: f32,
     /// Non-causal bidirectional attention (`!attention.causal`): full sequence runs in one pass
@@ -1040,10 +1051,20 @@ impl Config {
     pub fn effective_output_vocab(&self) -> usize {
         if self.draft_vocab > 0 {
             self.draft_vocab
-        } else if self.output_vocab > 0 {
+        } else if self.moshi && self.output_vocab > 0 {
             self.output_vocab
         } else {
             self.vocab
+        }
+    }
+
+    /// Row count of `output.weight` (`output_vocab` when an explicit smaller LM head is used on
+    /// `qwen3tts`/`qwen3vl`, otherwise [`Config::effective_output_vocab`]).
+    pub fn lm_head_vocab(&self) -> usize {
+        if self.output_vocab > 0 {
+            self.output_vocab
+        } else {
+            self.effective_output_vocab()
         }
     }
 

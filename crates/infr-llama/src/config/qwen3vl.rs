@@ -7,11 +7,13 @@ use anyhow::{Result, bail};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
 
-/// Validate `qwen3vl` and `qwen3vlmoe` metadata invariants and tensor inventories against
-/// `llama.cpp`'s `qwen3vl.cpp` and `qwen3vlmoe.cpp`.
+/// Validate `qwen3vl`, `qwen3vlmoe`, and `qwen3tts` metadata invariants and tensor inventories
+/// against `llama.cpp`'s `qwen3vl.cpp`, `qwen3vlmoe.cpp`, and `qwen3tts.cpp`.
 pub(super) fn qwen3vl_checks(g: &Gguf, cfg: &Config) -> Result<()> {
     let is_moe = cfg.moe.is_some();
-    let arch = if is_moe {
+    let arch = if cfg.qwen3tts {
+        crate::arch::QWEN3TTS
+    } else if is_moe {
         crate::arch::QWEN3VLMOE
     } else {
         crate::arch::QWEN3VL
@@ -74,6 +76,9 @@ pub(super) fn qwen3vl_checks(g: &Gguf, cfg: &Config) -> Result<()> {
     } else {
         let exp_key = mk("expert_count");
         if let Some(n) = meta_u64(g, &exp_key)?.filter(|&n| n != 0) {
+            if cfg.qwen3tts {
+                bail!("{exp_key} = {n}: {arch} is dense-only");
+            }
             bail!(
                 "{exp_key} = {n}: {arch} is dense-only (use arch={})",
                 crate::arch::QWEN3VLMOE
@@ -86,6 +91,21 @@ pub(super) fn qwen3vl_checks(g: &Gguf, cfg: &Config) -> Result<()> {
 
     let present: std::collections::HashSet<&str> =
         g.tensors().iter().map(|t| t.name.as_str()).collect();
+    if !is_moe && let Some(t) = g.tensors().iter().find(|t| t.name == "output.weight") {
+        let rows = t.shape.get(1).copied().unwrap_or(1);
+        if t.shape.contains(&0) || rows == 0 || rows > cfg.vocab {
+            bail!(
+                "{arch}: tensor 'output.weight' has invalid head size {rows} (vocab size {})",
+                cfg.vocab
+            );
+        }
+    }
+    if cfg.qwen3tts && !present.contains("output.weight") && cfg.vocab < 3072 {
+        bail!(
+            "{arch}: tensor 'output.weight' is absent and default head size 3072 exceeds vocab size {}",
+            cfg.vocab
+        );
+    }
     let mut required: Vec<String> = vec!["token_embd.weight".into(), "output_norm.weight".into()];
     let optional: Vec<String> = vec!["output.weight".into()];
 

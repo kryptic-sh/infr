@@ -50,6 +50,7 @@ fn arch_sampling_table_is_family_specific() {
     assert_eq!(arch_sampling(QWEN3), (0.6, 20, 0.95));
     assert_eq!(arch_sampling(QWEN3VL), (0.6, 20, 0.95));
     assert_eq!(arch_sampling(QWEN3VLMOE), (0.6, 20, 0.95));
+    assert_eq!(arch_sampling(QWEN3TTS), (0.6, 20, 0.95));
     assert_eq!(arch_sampling(QWEN35_MOE), (0.6, 20, 0.95));
     assert_eq!(arch_sampling(MISTRAL3), (0.6, 20, 0.95));
     assert_eq!(arch_sampling(MISTRAL4), (0.6, 20, 0.95));

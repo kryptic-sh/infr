@@ -397,6 +397,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan `head_dim == 256` GQA-folded FlashAttention, in-flash KV dequant,
+  and forced `attn_partial_mrows`** — added `attn_flash_own_fold{,_bm32,_bm16}_hd256`
+  (plus `_fa` twins), opt-in `-DSTAGE -DDEQUANT` builds (12,480 B LDS), and
+  `HD_MAX=256` `attn_partial_mrows` (`Mode::Force`), accelerating `Qwen3.5-4B`
+  small-M deep prefill on RX 7900 XTX by `+32.5%` to `+138.1%` (`pp4@d16k`
+  `138.5 -> 329.8 t/s`, `pp8@d16k` `336.6 -> 518.9 t/s`, `pp16@d16k`
+  `577.6 -> 765.5 t/s`).
 - **Vulkan float prefill (`F32` `FmaWide` & `gemm.fma_wide_min_m`)** — routed
   `F32` weights to `NcGemm::Fma` / `NcGemm::FmaWide` (including fused
   `Linear+Add`) when `gemm.float_coopmat` is disabled while keeping `m = 2..=8`

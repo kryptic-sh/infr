@@ -1,0 +1,149 @@
+# 2025–2026 decoder architectures from llama.cpp
+
+**Status:** not started (planned 2026-12-29; Stage 1 executes after current
+in-flight CPU plans, and Stage 2 executes after
+[Plan 61](61-gpu-shaders-for-new-models.md) and
+[Plan 62](62-hardware-shader-gaps.md)).
+
+Scoped from `llama.cpp` upstream commit `89a6a4704` (2026-12-02) against
+`crates/infr-llama/src/arch.rs`. Covers **16 active** modern decoder
+architectures (Track 1A: 5, Track 1B: 9, Track 1C: 2). Every architecture
+follows [the architecture recipe](../models/adding-an-architecture.md) strictly
+in two stages: Stage 1 (CPU reference + synthetic `llama.cpp` parity + explicit
+non-CPU backend load refusals) before Stage 2 (performant Vulkan GPU shaders +
+refusal lifts + computed-limit tolerance gates).
+
+**Related plans & docs:**
+
+- Sibling plans:
+  [encoders, diffusion, and drafters](llama-cpp-encoders-diffusion-drafters.md),
+  [multimodal and audio](llama-cpp-multimodal-audio.md)
+- Existing in-flight MLA / hybrid / GPU plans:
+  [Mistral Large 4](07-mistral-large4.md),
+  [Hot open-weight model families](52-hot-model-families.md),
+  [Tencent Hunyuan and Hy4-Flash](57-tencent-hunyuan-and-hy4-flash.md),
+  [Frontier and emerging model families](58-frontier-and-emerging-models.md),
+  [Performant Vulkan GPU shaders for new models](61-gpu-shaders-for-new-models.md),
+  [Hardware-aware GPU shader & dispatch gap closure](62-hardware-shader-gaps.md)
+- Cross-cutting specs:
+  [adding an architecture](../models/adding-an-architecture.md),
+  [shader guidelines](../internals/shader-guidelines.md),
+  [computed limits](computed-limits.md),
+  [Metal parity through CI](39-metal-parity-through-ci.md)
+
+## Out of scope
+
+Legacy 2020–2024 decoders, previously declined families
+([`adding-an-architecture.md`](../models/adding-an-architecture.md#families-considered-and-declined):
+`glm4moe`, `exaone4`, `olmo2`, `phi3`, `gemma2`, `glm4`, `granite`), and
+niche/one-off 2025–2026 architectures in `llama.cpp` `89a6a4704` are
+intentionally excluded so work stays focused on high-value modern models.
+
+## Stage 1 — CPU Reference, Synthetic `llama.cpp` Parity & Non-CPU Refusals
+
+### Mandatory Stage 1 Engineering Rules
+
+1. **Recipe order (`steps 0–7`):** start every slice by checking the upstream
+   `src/llama-arch.cpp` tensor table and `src/models/<arch>.cpp` forward pass at
+   `89a6a4704` (and dumping a real GGUF where available). Register the arch
+   constant in `crates/infr-llama/src/arch.rs`, parse metadata in
+   `crates/infr-llama/src/config/parse.rs`, load weights in
+   `crates/infr-llama/src/seam/weights.rs` + `seam/runner/weight_order.rs`, and
+   assemble the graph in `crates/infr-llama/src/seam/runner/build.rs`.
+2. **Explicit non-CPU refusals from day 1:** every architecture that requires an
+   unported GPU op or unverified GPU path must fail loudly on `vulkan` and
+   `metal` inside `refuse_unimplemented_arch_on`
+   (`crates/infr-llama/src/seam/runner/refusals.rs`). Keep macOS CI green
+   (`policy.rs`, `exec.rs`, `static_walk_live_positions`).
+3. **Host discipline & fused ops:** keep host work `O(N)` and allocation-free
+   per forward (`Op::visit_io`), emit fused CPU ops from day 1 (`RmsNormAdd`,
+   `GatedAct` / `GatedActFused`, `QkNormRope`, `WriteKv`), and reuse existing
+   ops (`Op::Mla`, `Op::LightningIndexer`, `Op::TopkMask`, `Op::Kda`,
+   `Op::ShortConv`, `Op::Mamba2`, `Op::MoeFfn`, `Op::HeadGate`) before adding a
+   new `Op` variant.
+4. **Stage 1 verification gate:**
+   - Synthetic `llama.cpp` CPU logit parity (prompt lengths 1 and multi-token,
+     chunked prefill vs token-by-token bit-identity, and ablation tests for each
+     new op/config knob);
+   - Unit tests for config parsing, tensor shape validation, and non-CPU
+     refusals;
+   - `seam_op_parity` CPU reference cases for every new `Op`;
+   - Tokenizer pre-regex and EOG marker checks plus `cpu_backend` goldens when
+     real GGUFs exist locally.
+
+### Track 1A — Near-Free Hybrids & Edge (5)
+
+Grouped around `Op::ShortConv` (`lfm3` lineage) and `Op::Mamba2` (`nemotron_h`
+lineage):
+
+| Slice | Arch string     | Upstream builder (`src/models/`) | Shared ops reused                             | New CPU delta / op                                                                         |
+| ----- | --------------- | -------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 1A.1  | `lfm2`          | `lfm2.cpp` (492L)                | `Op::ShortConv` (`lfm3` lineage), GQA, SwiGLU | `lfm2` short-conv + SWA/full pattern without `lfm3`'s `attn_gate`                          |
+| 1A.2  | `lfm2moe`       | `lfm2moe.cpp` (85L)              | `lfm2` attention/short-conv + batched MoE     | MoE FFN wiring on top of `lfm2`                                                            |
+| 1A.3  | `falcon-h1`     | `falcon-h1.cpp` (212L)           | `Op::Mamba2`, GQA, parallel/hybrid attention  | `falcon-h1` parallel Mamba-2 + attention multipliers and hybrid scaling                    |
+| 1A.4  | `granitehybrid` | `granite-hybrid.cpp` (294L)      | `Op::Mamba2`, GQA, MoE                        | `granitehybrid` Mamba-2 + GQA + MoE with Granite embedding/residual/attention/logit scales |
+| 1A.5  | `plamo2`        | `plamo2.cpp` (418L)              | `Op::Mamba2`, GQA, SwiGLU                     | `plamo2` Mamba-2 + attention hybrid schedule and `swiglu_split`                            |
+
+### Track 1B — Active SWA / MLA / MoE Frontier Decoders (9)
+
+| Slice | Arch string    | Upstream builder (`src/models/`) | Core delta over infr today                                                                                                |
+| ----- | -------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| 1B.1  | `cohere2`      | `cohere2.cpp` (151L)             | SWA + NoPE layers, final logit scale, config/metadata branch over `llama`                                                 |
+| 1B.2  | `cohere2moe`   | `cohere2moe.cpp` (413L)          | `cohere2` SWA + NoPE + logit scale with routed MoE + shared expert                                                        |
+| 1B.3  | `bailingmoe2`  | `bailingmoe2.cpp` (207L)         | QK-norm + routed MoE with `exp_probs_b` bias and shared expert                                                            |
+| 1B.4  | `bailingmoe3`  | `bailingmoe3.cpp` (512L)         | `Op::Kda` (`kda_safe_gate`, `kda_gate_lower_bound`) + GQA/MLA hybrid + MoE                                                |
+| 1B.5  | `dots1`        | `dots1.cpp` (189L)               | QK-norm + routed MoE with `exp_probs_b` bias and shared expert                                                            |
+| 1B.6  | `dots3note`    | `dots3note.cpp` (438L)           | Absorbed MLA + per-layer SWA MLA (`*_swa`), DSA indexer (`indexer.types`), `Op::HeadGate`, dense lead + shared-expert MoE |
+| 1B.7  | `minicpm5_moe` | `minicpm5-moe.cpp` (221L)        | `Op::HeadGate` + routed MoE with `exp_probs_b` bias and shared expert                                                     |
+| 1B.8  | `mellum`       | `mellum.cpp` (373L)              | SWA + QK-norm + MoE code-model schedule                                                                                   |
+| 1B.9  | `afmoe`        | `afmoe.cpp` (271L)               | SWA + NoPE + QK-norm + sandwich norms + `Op::HeadGate` + routed MoE (`exp_probs_b` + `shexp`)                             |
+
+### Track 1C — Notable New-Block Decoders (2)
+
+| Slice | Arch string | Upstream builder (`src/models/`) | Novel block / new CPU op                                                                                                                                              |
+| ----- | ----------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1C.1  | `gemma3n`   | `gemma3n.cpp` (459L)             | AltUp (`altup_predict_coef`, `altup_correct_*`, `altup_router`), LAUREL low-rank residual, PLE (`per_layer_tok_embd`), KV sharing (`n_layer_kv_from_start = 20`), SWA |
+| 1C.2  | `apertus`   | `apertus.cpp` (181L)             | **New op:** `Op::Xielu` (`ggml_xielu` with per-layer `alpha_n`, `alpha_p`, `beta`, `eps`)                                                                             |
+
+## Stage 2 — Performant Vulkan GPU Shaders, Refusal Lifts & Tolerance Gates
+
+Executes after Stage 1 CPU parity is complete and after
+[Plan 61](61-gpu-shaders-for-new-models.md) /
+[Plan 62](62-hardware-shader-gaps.md) land the shared `Op::Mamba2`, `Op::Kda`,
+`Op::HeadGate`, `Op::Mla`, and `Op::LightningIndexer` foundations.
+
+### Mandatory Stage 2 Shader & Verification Rules
+
+1. **Follow [`shader-guidelines.md`](../internals/shader-guidelines.md) from day
+   1:** single-body `#ifdef` shader variants (never copied `.comp` files),
+   shared `.glsl` includes, coalesced `vec4`/`uvec4` loads, `wave64.glsl`
+   subgroup-first reductions, scalar-base BDA (`saddr`) addressing, sub-32 KB
+   LDS safety, `precise` `a * b + c` accumulation, `-DUSE_PARAMS` decode-replay
+   eligibility (`eligibility.rs`, `params.glsl`), and synced
+   `crates/infr-vulkan/src/precision_table.rs` + `precision_tokens/*.snap`.
+2. **Existing-kernel fast path (`lfm2`, `lfm2moe`, `falcon-h1`, `granitehybrid`,
+   `plamo2`, Track 1B):** once Plan 61 / Plan 62 land `Op::Mamba2` and
+   `Op::Kda`, Track 1A and most of Track 1B reuse existing Vulkan `ShortConv`,
+   `Mamba2`, `Kda` (adding `-DLOWER_BOUND` to `kda*.comp` for `bailingmoe3`),
+   `Mla` / `LightningIndexer` (per-layer SWA MLA geometry for `dots3note`), and
+   MoE kernels — lift their Vulkan refusals alongside GPU seam and tolerance
+   tests.
+3. **Track 1C shader slices:**
+   - **2.1 — `Op::Xielu` (`apertus`):** vectorized `vec4` `xielu.comp` with
+     `-DQ8` fusion and decode-replay eligibility.
+   - **2.2 — `gemma3n` AltUp / LAUREL / PLE kernels:** fused AltUp
+     predict/correct and LAUREL low-rank residual kernels + host/GPU PLE gather
+     reuse from `gemma4` E2B.
+4. **Refusal lifts & Metal boundary:** lift each architecture's `vulkan` refusal
+   in `crates/infr-llama/src/seam/runner/refusals.rs` only after its Stage 2
+   checks pass; keep `metal` explicitly refused until ported under
+   [Plan 39](39-metal-parity-through-ci.md).
+5. **Verification & computed-limit gates:**
+   - `seam_op_parity` against CPU / `f64` reference for every new/modified
+     shader build;
+   - `INFR_PROF_OPS=1` dispatch check confirming zero unintended scalar
+     fallbacks or standalone `quant_q8` regressions;
+   - Record-once decode replay bit-identity for every decode-eligible kernel;
+   - Computed-limit tolerance rows under
+     [`computed-limits.md`](computed-limits.md) (no hand-tuned per-model
+     tolerance bounds) and `infr compare` ABBA speed audit against `llama.cpp`.

@@ -489,7 +489,7 @@ fn flash_gate(
     // resolved split count whenever the fold runs.
     let max_shared = env.max_shared;
     let hd256_flash = hd == crate::recorder::ATTN_FLASH_HD256_MAX_HD && env.tuning.flash_hd256;
-    let flash_fold = if (hd == crate::recorder::ATTN_FLASH_MAX_HD || hd256_flash)
+    let flash_fold = if (hd == 64 || hd == crate::recorder::ATTN_FLASH_MAX_HD || hd256_flash)
         && crate::recorder::flash_warp_on(env.tuning)
     {
         crate::recorder::flash_fold_plan(
@@ -505,7 +505,12 @@ fn flash_gate(
         None
     };
     let mpad = rows.div_ceil(64) * 64;
-    let flash_row_gate = flash_prefill_admits(rows, nkv, kv_len, graph.mtp_verify, env.tuning);
+    let hd64_fold_admit = hd == 64
+        && flash_fold.is_some()
+        && !keeps_decode_split(rows, graph.mtp_verify)
+        && rows.saturating_mul(nkv) >= env.tuning.flash_min_head_rows;
+    let flash_row_gate =
+        flash_prefill_admits(rows, nkv, kv_len, graph.mtp_verify, env.tuning) || hd64_fold_admit;
     let flash_geom = flash_row_gate
             && ((hd > 0 && hd <= crate::recorder::ATTN_FLASH_MAX_HD && hd.is_multiple_of(16))
                 || (hd == crate::recorder::ATTN_FLASH_HD256_MAX_HD && env.tuning.flash_hd256))

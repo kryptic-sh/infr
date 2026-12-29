@@ -182,7 +182,7 @@ pub(super) fn split_k_fixed_chunk(
 /// whose rows must bit-match the plain decode step, which no other tier's accumulation order does.
 /// The decode floor serves only the rows `split_ok` takes, so a verify batch from
 /// [`SPLIT_K_END_ROWS`] rows up (the MTP prime over a whole prompt) keeps its ordinary route.
-fn keeps_decode_split(rows: usize, mtp_verify: bool) -> bool {
+pub(super) fn keeps_decode_split(rows: usize, mtp_verify: bool) -> bool {
     mtp_verify && rows < SPLIT_K_END_ROWS
 }
 

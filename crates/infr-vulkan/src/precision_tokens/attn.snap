@@ -45,6 +45,16 @@ attn_decode_hd512
 attn_decode_hd512_dynac
 attn_decode_hd512_swa
 attn_decode_hd512_swa_dynac
+attn_decode_hd64
+attn_decode_hd64_dynac
+attn_decode_hd64_g2
+attn_decode_hd64_g2_dynac
+attn_decode_hd64_g4
+attn_decode_hd64_g4_dynac
+attn_decode_hd64_g8
+attn_decode_hd64_g8_dynac
+attn_decode_hd64_swa
+attn_decode_hd64_swa_dynac
 attn_decode_swa
 attn_decode_swa_dynac
 attn_dsplit_w1
@@ -220,6 +230,30 @@ attn_flash_own_fold_fa
   1 qual precise
   5 type float16_t
 
+attn_flash_own_fold_bm16_hd64
+  1 const BM=16
+  1 const BN=64u
+  1 const HD=64u
+  1 const WARPS_M=16
+  1 const WARPS_N=2u
+  4 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_own_fold_bm16_hd64_fa
+  1 const BM=16
+  1 const BN=64u
+  1 const HD=64u
+  1 const WARPS_M=16
+  1 const WARPS_N=2u
+  8 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
 attn_flash_own_fold_bm32_hd256
   1 const BM=32
   1 const BN=64u
@@ -244,6 +278,30 @@ attn_flash_own_fold_bm32_hd256_fa
   1 qual precise
   5 type float16_t
 
+attn_flash_own_fold_bm32_hd64
+  1 const BM=32
+  1 const BN=64u
+  1 const HD=64u
+  1 const WARPS_M=32
+  1 const WARPS_N=2u
+  4 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_own_fold_bm32_hd64_fa
+  1 const BM=32
+  1 const BN=64u
+  1 const HD=64u
+  1 const WARPS_M=32
+  1 const WARPS_N=2u
+  8 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
 attn_flash_own_fold_hd256
   1 const BM=64
   1 const BN=64u
@@ -260,6 +318,30 @@ attn_flash_own_fold_hd256_fa
   1 const BM=64
   1 const BN=64u
   1 const HD=256u
+  1 const WARPS_M=64
+  1 const WARPS_N=2u
+  8 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_own_fold_hd64
+  1 const BM=64
+  1 const BN=64u
+  1 const HD=64u
+  1 const WARPS_M=64
+  1 const WARPS_N=2u
+  4 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_own_fold_hd64_fa
+  1 const BM=64
+  1 const BN=64u
+  1 const HD=64u
   1 const WARPS_M=64
   1 const WARPS_N=2u
   8 coopmat float

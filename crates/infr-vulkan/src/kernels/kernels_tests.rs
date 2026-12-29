@@ -448,21 +448,28 @@ fn attn_mrows_gqa_heads_narrows_to_a_built_shape() {
     }
 }
 
-/// `attn_split.decode_gqa_heads` narrows like `attn_nc_fa.gqa_heads`, but only where the
-/// `-DGQA_G` decode builds exist (hd 128 without a window), and every count it returns there
-/// has a build in both form factors.
+/// `attn_split.decode_gqa_heads` narrows like `attn_nc_fa.gqa_heads`, only where the
+/// `-DGQA_G` decode builds exist (hd 64 up to 8 and hd 128 up to 4, without a window), and every
+/// count it returns there has a build in both form factors.
 #[test]
 fn attn_decode_gqa_heads_takes_only_built_shapes() {
     // (want, nh, nkv, hd, window, taken)
     for (want, nh, nkv, hd, window, g) in [
         (4, 32, 8, 128, 0, 4),
+        (8, 64, 8, 128, 0, 4),
         (2, 32, 8, 128, 0, 2),
         (1, 32, 8, 128, 0, 1),
         (4, 16, 8, 128, 0, 2),
         (4, 8, 8, 128, 0, 1),
         (4, 32, 8, 128, 512, 1),
         (4, 32, 8, 256, 0, 1),
-        (4, 32, 8, 64, 0, 1),
+        (8, 64, 8, 64, 0, 8),
+        (4, 64, 8, 64, 0, 4),
+        (2, 64, 8, 64, 0, 2),
+        (1, 64, 8, 64, 0, 1),
+        (8, 32, 8, 64, 0, 4),
+        (4, 32, 8, 64, 512, 1),
+        (4, 32, 8, 96, 0, 1),
     ] {
         let taken = attn_decode_gqa_heads(&Schedule::Fixed(want), nh, nkv, hd, window, 10, 0);
         assert_eq!(
@@ -470,7 +477,7 @@ fn attn_decode_gqa_heads_takes_only_built_shapes() {
             "want {want}, nh {nh}, nkv {nkv}, hd {hd}, window {window}"
         );
         for dynac in [false, true] {
-            if [128, 256, 512].contains(&hd) {
+            if [64, 128, 256, 512].contains(&hd) {
                 let (name, _) = attn_decode_kernel(hd, window > 0, dynac, taken, false)
                     .expect("a build for every narrowed count");
                 assert_eq!(name.contains(&format!("_g{taken}")), taken > 1, "{name}");
@@ -478,9 +485,21 @@ fn attn_decode_gqa_heads_takes_only_built_shapes() {
         }
     }
     for short in [false, true] {
+        assert!(attn_decode_kernel(64, true, false, 2, short).is_none());
         assert!(attn_decode_kernel(128, true, false, 2, short).is_none());
+        assert!(attn_decode_kernel(128, false, false, 8, short).is_none());
         assert!(attn_decode_kernel(256, false, true, 4, short).is_none());
     }
+    // Built-in auto ladder for hd == 64 starts at G=2 while KV fits LLC and steps to G=4 past 4x.
+    let llc = 96 * 1024 * 1024;
+    assert_eq!(
+        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, 32 * 1024 * 1024, llc),
+        2
+    );
+    assert_eq!(
+        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, 4 * llc, llc),
+        4
+    );
 }
 
 /// `attn_decode.short_pipeline` takes the `_short` twin of exactly the builds that have one, and

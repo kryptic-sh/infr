@@ -1996,3 +1996,89 @@ fn hd256_routes_flash_fold_dequant_and_forced_mrows() {
         &force_t
     ));
 }
+
+/// `hd == 64` GQA-folded short turns (`rows = 2, 4, 8` with `nh = 64, nkv = 8, g = 8` at deep
+/// context) take `Tier::Flash` with `flash_fold = Some((bm, splits))` (`bm = 16, 32, 64`),
+/// while `hd == 128` at `rows = 2` (below `attn_flash.min_rows = 4`) and MTP-verify batches stay
+/// on `Tier::SplitK`.
+#[test]
+fn hd64_gqa_fold_admits_short_turns_at_depth() {
+    use infr_core::AttnMask;
+    use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
+    use infr_core::config::VulkanCfg;
+    use lower::attention::AttnCall;
+    use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
+
+    let caps = Capabilities {
+        coopmat_f16: Some(COOPMAT_TILE_16),
+        compute_units: 96,
+        max_shared_memory_bytes: 64 * 1024,
+        ..Default::default()
+    };
+    let vk = VulkanCfg::default();
+    let mut tuning = crate::tuning::tests::fixture_tuning("unknown");
+    tuning.flash_gqa_fold = true;
+    tuning.flash_min_rows = 4;
+    tuning.flash_min_head_rows = 16;
+    let env = AttnRouteEnv {
+        caps: &caps,
+        vk: &vk,
+        kv_inline_decode: false,
+        tuning: &tuning,
+        max_shared: caps.max_shared_memory_bytes,
+    };
+
+    let route = |rows: usize, nh: usize, nkv: usize, hd: usize, kv_len: usize, mtp_verify: bool| {
+        let cap = kv_len + 64;
+        let mut g = Graph::new();
+        g.mtp_verify = mtp_verify;
+        let q = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F16));
+        let kc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
+        let dst = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+        let scale = 1.0 / (hd as f32).sqrt();
+        let mask = AttnMask::Causal;
+        let call = AttnCall {
+            q: &q,
+            k_cache: &kc,
+            v_cache: &vc,
+            dst: &dst,
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            pos: kv_len - rows,
+            scale: &scale,
+            mask: &mask,
+            k_q8: false,
+            v_q8: false,
+            cap: cap * nkv * hd,
+            att_cap_rows: cap,
+            fuse_q8: false,
+            sinks: None,
+        };
+        static_route_with(env, &g, &call)
+    };
+
+    for (rows, want_bm) in [(2usize, 16u32), (4, 32), (8, 64)] {
+        match route(rows, 64, 8, 64, 16_384, false).tier {
+            Tier::Flash(f) => {
+                assert_eq!(
+                    f.flash_fold.map(|(bm, _)| bm),
+                    Some(want_bm),
+                    "hd=64 rows={rows} must fold to BM={want_bm}"
+                );
+            }
+            _ => panic!("hd=64 rows={rows} at d=16384 must take Tier::Flash"),
+        }
+    }
+    assert!(
+        matches!(route(2, 32, 8, 128, 16_384, false).tier, Tier::SplitK(_)),
+        "hd=128 rows=2 below min_rows=4 must stay on Tier::SplitK"
+    );
+    assert!(
+        matches!(route(2, 64, 8, 64, 16_384, true).tier, Tier::SplitK(_)),
+        "MTP verify rows=2 must stay on Tier::SplitK"
+    );
+}

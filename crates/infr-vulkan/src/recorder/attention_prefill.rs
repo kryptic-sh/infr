@@ -544,6 +544,8 @@ impl<'a> Recorder<'a> {
                 let bm = fold.expect("checked").0;
                 if hd == ATTN_FLASH_HD256_MAX_HD {
                     crate::kernels::attn_flash_own_fold_hd256_spv(bm)
+                } else if hd == 64 {
+                    crate::kernels::attn_flash_own_fold_hd64_spv(bm)
                 } else {
                     crate::kernels::attn_flash_own_fold_spv(bm)
                 }
@@ -814,7 +816,13 @@ impl<'a> Recorder<'a> {
         // The GQA fold picks its own tile (the build the folded rows fill) and split
         // count (raised to refill the grid the fold shrank). When it activates it takes precedence
         // over `attn_flash.sg_rows` and `attn_flash.row_own`; unfolded calls keep their own route.
-        let fold = if bound_off_warp && !cm2 {
+        let fold = if (bound_off_warp
+            || (hd == 64
+                && matches!(stage, FlashStage::Off)
+                && kv_addr.is_none()
+                && flash_warp_on(self.be.tuning())))
+            && !cm2
+        {
             flash_fold_plan(
                 self.be.tuning(),
                 shared,

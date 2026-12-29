@@ -208,7 +208,11 @@ void main() {
         ? ((pc.kcap > 0u) ? (p_pos % pc.kcap) : p_pos)
         : 0u;
 #else
-    uint out_base = pc.out_base * p_pos; // pc.out_base is the 0/1 multiplier in dyn mode
+    // pc.out_base is the 0/1 write-to-cache switch in dyn mode; pc.pos_offset (unused under
+    // USE_PARAMS) carries the optional ring row capacity (`0` = full-context cache).
+    uint out_base = (pc.out_base != 0u)
+        ? ((pc.pos_offset > 0u) ? (p_pos % pc.pos_offset) : p_pos)
+        : 0u;
 #endif
 #else
     uint pos = pc.pos_offset + (idx / pc.nheads) * pc.pos_stride;

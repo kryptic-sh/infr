@@ -972,18 +972,15 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             }
             RopeMode::Dynamic(params) => {
                 let out_base_mul = usize::from(fused.is_some());
-                // The non-Q8 `rope_f16_dyn*` builds write row `pos` with no ring modulo; an SWA
-                // ring cache would land past its rows once the position outruns them.
-                if !cache_q8
+                let ring_cap = if !cache_q8
                     && fused.is_some()
                     && let Some(kv) = fused_kv_write.get(&op_idx).copied()
                     && may_be_ring_cache(graph, kv.cache())
                 {
-                    return Err(be(
-                        "vulkan adapter: record-once strided/bias Op::Rope cannot write a \
-                         sliding-window ring KV cache — rope_f16_dyn has no ring row mapping",
-                    ));
-                }
+                    cap_rows
+                } else {
+                    0
+                };
                 if cache_q8 {
                     let a = y_addr.ok_or_else(|| {
                         be("vulkan adapter: fused Q8 KV write cache has no device address")
@@ -1031,7 +1028,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                             crate::kernels::rope_f16_dyn_strided_bda_spv as fn() -> &'static [u32],
                         )
                     };
-                    rec.rope_f16_addressed_dyn(
+                    rec.rope_f16_addressed_dyn_ring(
                         name,
                         spv,
                         r(*x)?,
@@ -1049,6 +1046,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                         xoff,
                         xstride,
                         0,
+                        ring_cap,
                     );
                 } else {
                     let (name, spv) = if bbuf.is_some() {
@@ -1062,7 +1060,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                             crate::kernels::rope_f16_dyn_strided_spv as fn() -> &'static [u32],
                         )
                     };
-                    rec.rope_f16_addressed_dyn(
+                    rec.rope_f16_addressed_dyn_ring(
                         name,
                         spv,
                         r(*x)?,
@@ -1080,6 +1078,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                         xoff,
                         xstride,
                         0,
+                        ring_cap,
                     );
                 }
                 return Ok(());
@@ -1299,14 +1298,12 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                         ff,
                     );
                 } else {
-                    // `rope_f16_dyn` writes row `pos` with no ring modulo, so a replayed fused K
-                    // write into a ring cache would land past the ring once pos outran its rows.
-                    if may_be_ring_cache(graph, kv.cache()) {
-                        return Err(be("vulkan adapter: record-once Op::Rope cannot write a \
-                             sliding-window ring KV cache — rope_f16_dyn has no ring row \
-                             mapping"));
-                    }
-                    rec.rope_f16_dyn_at(
+                    let ring_cap = if may_be_ring_cache(graph, kv.cache()) {
+                        cap_rows
+                    } else {
+                        0
+                    };
+                    rec.rope_f16_dyn_ring_at(
                         r(*x)?,
                         *params,
                         out_buf,
@@ -1318,6 +1315,7 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                         *theta,
                         &*rf,
                         1,
+                        ring_cap,
                         ff,
                     );
                 }

@@ -443,6 +443,46 @@ impl<'a> Recorder<'a> {
         out_base_mul: usize,
         freq_factors: Option<&dyn Buffer>,
     ) {
+        self.rope_f16_dyn_ring_at(
+            x,
+            params,
+            y,
+            y_addr,
+            t,
+            n_heads,
+            hd,
+            rope_dim,
+            theta,
+            freqs,
+            out_base_mul,
+            0,
+            freq_factors,
+        );
+    }
+
+    /// Ring-capable twin of [`Self::rope_f16_dyn_at`]: when `cap_rows > 0` and `out_base_mul != 0`,
+    /// writes row `p_pos % cap_rows` in the sliding-window ring cache (riding `pc.pos_offset`,
+    /// otherwise unused under `USE_PARAMS`) while keeping the absolute `p_pos` for RoPE angles.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub(crate) fn rope_f16_dyn_ring_at(
+        &self,
+        x: &dyn Buffer,
+        params: &dyn Buffer,
+        y: &dyn Buffer,
+        y_addr: u64,
+        t: usize,
+        n_heads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        freqs: &dyn Buffer,
+        out_base_mul: usize,
+        cap_rows: usize,
+        freq_factors: Option<&dyn Buffer>,
+    ) {
         let mut push = [0u8; 40];
         rope_pc_base(
             &mut push,
@@ -451,7 +491,7 @@ impl<'a> Recorder<'a> {
             hd,
             rope_dim,
             theta,
-            0,
+            cap_rows,
             out_base_mul,
             1,
         );
@@ -1330,6 +1370,56 @@ impl<'a> Recorder<'a> {
         x_stride: usize,
         cap_rows: usize,
     ) {
+        self.rope_f16_addressed_dyn_ring(
+            kernel,
+            spv,
+            x,
+            params,
+            bias,
+            y,
+            y_addr,
+            t,
+            n_heads,
+            hd,
+            rope_dim,
+            theta,
+            freqs,
+            out_base_mul,
+            x_off,
+            x_stride,
+            cap_rows,
+            0,
+        );
+    }
+
+    /// Ring-capable twin of [`Self::rope_f16_addressed_dyn`]: `ring_cap_rows > 0` wraps f16
+    /// ring-cache writes via `p_pos % ring_cap_rows` (riding `pc.pos_offset`) without enabling
+    /// the Q8 path (`cap_rows != 0`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub(crate) fn rope_f16_addressed_dyn_ring(
+        &self,
+        kernel: &'static str,
+        spv: fn() -> &'static [u32],
+        x: &dyn Buffer,
+        params: &dyn Buffer,
+        bias: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        y_addr: Option<u64>,
+        t: usize,
+        n_heads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        freqs: &dyn Buffer,
+        out_base_mul: usize,
+        x_off: usize,
+        x_stride: usize,
+        cap_rows: usize,
+        ring_cap_rows: usize,
+    ) {
         let q8 = cap_rows != 0;
         if q8 {
             // `-DQ8_CACHE` pulls in `kv_q8_store.glsl` -> `wave64.glsl`: pin wave32 on wave64
@@ -1357,7 +1447,7 @@ impl<'a> Recorder<'a> {
             hd,
             rope_dim,
             theta,
-            0,
+            if q8 { 0 } else { ring_cap_rows },
             out_base_mul,
             1,
         );

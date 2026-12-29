@@ -146,6 +146,8 @@ impl Shape {
 /// group gives its chunk itself: past 16k a 64-key chunk on the static path and the replay's
 /// 512-key one, where `span / 32` must clamp to the kernel's score slab.
 const SHAPES: &[Shape] = &[
+    shape(523, 64, 8, 64, 0),
+    shape(523, 64, 8, 64, 1024),
     shape(512, 16, 16, 128, 0),
     shape(4096, 16, 16, 128, 0),
     shape(523, 32, 8, 128, 0),
@@ -272,14 +274,19 @@ impl Shape {
         }
     }
 
-    /// The query heads a workgroup can take: the `-DGQA_G` builds exist for hd 128 without a
-    /// window, and take heads of one kv head.
+    /// The query heads a workgroup can take: the `-DGQA_G` builds exist for hd 64 (up to 8) and
+    /// hd 128 (up to 4) without a window, and take heads of one kv head.
     fn heads(&self) -> impl Iterator<Item = usize> {
-        let (group, grouped) = (self.nh / self.nkv, self.hd == 128 && self.window() == 0);
+        let (group, grouped) = (
+            self.nh / self.nkv,
+            (self.hd == 64 || self.hd == 128) && self.window() == 0,
+        );
         let (hd, leftover) = (self.hd, self.leftover);
-        [1, 2, 4]
+        [1, 2, 4, 8]
             .into_iter()
-            .filter(move |&g| g == 1 || (grouped && group.is_multiple_of(g)))
+            .filter(move |&g| {
+                g == 1 || (grouped && (g <= 4 || hd == 64) && group.is_multiple_of(g))
+            })
             .filter(move |&g| !leftover || g == if hd == 128 { 2 } else { 1 })
     }
 
@@ -823,7 +830,7 @@ fn the_decode_shapes_name_every_attn_decode_build() {
             s.label()
         );
     }
-    for hd in [128, 256, 512] {
+    for hd in [64, 128, 256, 512] {
         assert!(
             all.iter().any(|s| s.hd == hd && s.ring > 0),
             "no ring shape at head dim {hd}"

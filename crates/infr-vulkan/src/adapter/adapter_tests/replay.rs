@@ -2996,3 +2996,201 @@ fn quant_4bit_kv_decode_replays_bit_identically_to_static() {
         }
     }
 }
+
+/// Fused f16-out `Op::Rope` → `Op::WriteKv` into a sliding-window ring KV cache (both dense and
+/// strided, `hd == 64`, `sinks = Some`, wrapping past `cap_rows`) is decode-replay eligible and
+/// matches static execution bit-for-bit across the ring wrap.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn rope_f16_ring_kv_replays_bit_identically_to_static() {
+    let cfg = infr_testkit::env_config();
+    let Some(be_) =
+        infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg.clone())))
+    else {
+        return;
+    };
+    let (nh, nkv, hd, window, cap_rows) = (16usize, 2usize, 64usize, 4usize, 6usize);
+    let (qrow, kvrow) = (nh * hd, nkv * hd);
+    let f32s = |n: usize, scale: f32, off: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 17 + off * 7) % 29) as f32 - 14.0) * scale)
+            .collect()
+    };
+    let floats = |v: &[f32]| -> Vec<u8> { bytemuck::cast_slice(v).to_vec() };
+
+    for strided in [false, true] {
+        let k_x_stride = if strided { 2 * kvrow } else { 0 };
+        let k_in_len = k_x_stride.max(kvrow);
+        let build = |pos_val: u32, kv_len: u32| {
+            let mut g = Graph::new();
+            let q_in = g.input(TensorDesc::new(vec![qrow], DType::F32));
+            let k_in = g.input(TensorDesc::new(vec![k_in_len], DType::F32));
+            let v_in = g.input(TensorDesc::new(vec![kvrow], DType::F32));
+            let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+            let kc = g.input(TensorDesc::new(vec![cap_rows * kvrow], DType::F16));
+            let vc = g.input(TensorDesc::new(vec![cap_rows * kvrow], DType::F16));
+            let sinks = g.weight(TensorDesc::new(vec![nh], DType::F32));
+            let q_rot = g.internal(TensorDesc::new(vec![qrow], DType::F16));
+            let k_rot = g.internal(TensorDesc::new(vec![kvrow], DType::F16));
+            let dst = g.output(TensorDesc::new(vec![qrow], DType::F32));
+
+            g.push(Op::Rope {
+                x: q_in,
+                positions: pos,
+                dst: q_rot,
+                rows: 1,
+                n_head: nh as u32,
+                head_dim: hd as u32,
+                rope_dim: hd as u32,
+                theta: 150_000.0,
+                freq_factors: None,
+                neox: false,
+                backward: false,
+                x_stride: 0,
+                x_off: 0,
+                bias: None,
+            });
+            g.push(Op::Rope {
+                x: k_in,
+                positions: pos,
+                dst: k_rot,
+                rows: 1,
+                n_head: nkv as u32,
+                head_dim: hd as u32,
+                rope_dim: hd as u32,
+                theta: 150_000.0,
+                freq_factors: None,
+                neox: false,
+                backward: false,
+                x_stride: k_x_stride as u32,
+                x_off: 0,
+                bias: None,
+            });
+            g.push(Op::WriteKv {
+                src: k_rot,
+                cache: kc,
+                rows: 1,
+                row_stride: kvrow as u32,
+                pos: pos_val,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
+            });
+            g.push(Op::WriteKv {
+                src: v_in,
+                cache: vc,
+                rows: 1,
+                row_stride: kvrow as u32,
+                pos: pos_val,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
+            });
+            g.push(Op::Attention {
+                q: q_rot,
+                k_cache: kc,
+                v_cache: vc,
+                dst,
+                rows: 1,
+                kv_len,
+                n_head: nh as u32,
+                n_kv: nkv as u32,
+                head_dim: hd as u32,
+                scale: 1.0 / (hd as f32).sqrt(),
+                mask: AttnMask::SlidingWindow(window),
+                pos: pos_val,
+                sinks: Some(sinks),
+                key_bias: None,
+                comp: None,
+            });
+            (g, q_in, k_in, v_in, pos, kc, vc, sinks, dst)
+        };
+
+        let (g0, ..) = build(0, 1);
+        assert!(
+            decode_refusal(&be_, &g0).is_none(),
+            "strided={strided}: Op::Rope fused into SWA ring KV cache must be replay eligible"
+        );
+
+        let run_seq = |replay: bool| -> Vec<Vec<u8>> {
+            let mut c = cfg.clone();
+            c.kernels.vulkan.replay = replay;
+            let be_seq = VulkanBackend::new_with(std::sync::Arc::new(c)).unwrap();
+            let (g0, q_in, k_in, v_in, pos, kc, vc, sinks, dst) = build(0, 1);
+            let q_b = be_seq.alloc(qrow * 4, BufferUsage::Activations).unwrap();
+            let k_b = be_seq
+                .alloc(k_in_len * 4, BufferUsage::Activations)
+                .unwrap();
+            let v_b = be_seq.alloc(kvrow * 4, BufferUsage::Activations).unwrap();
+            let pos_b = be_seq.alloc(4, BufferUsage::Staging).unwrap();
+            let kc_b = be_seq
+                .alloc(cap_rows * kvrow * 2, BufferUsage::KvCache)
+                .unwrap();
+            let vc_b = be_seq
+                .alloc(cap_rows * kvrow * 2, BufferUsage::KvCache)
+                .unwrap();
+            let sk_b = be_seq.alloc(nh * 4, BufferUsage::Weights).unwrap();
+            be_seq
+                .upload(sk_b.as_ref(), &floats(&f32s(nh, 0.25, 3)))
+                .unwrap();
+            let dst_b = be_seq.alloc(qrow * 4, BufferUsage::Readback).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(q_in, q_b.as_ref())
+                .bind(k_in, k_b.as_ref())
+                .bind(v_in, v_b.as_ref())
+                .bind(pos, pos_b.as_ref())
+                .bind(kc, kc_b.as_ref())
+                .bind(vc, vc_b.as_ref())
+                .bind(sinks, sk_b.as_ref())
+                .bind(dst, dst_b.as_ref());
+
+            let replay_plan = replay.then(|| be_seq.compile(&g0).unwrap());
+            let mut outs = Vec::new();
+            // Run 10 steps past `cap_rows = 6` so the ring wraps.
+            for step in 0..10u32 {
+                be_seq
+                    .upload(q_b.as_ref(), &floats(&f32s(qrow, 0.1, step as usize + 1)))
+                    .unwrap();
+                be_seq
+                    .upload(
+                        k_b.as_ref(),
+                        &floats(&f32s(k_in_len, 0.12, step as usize + 4)),
+                    )
+                    .unwrap();
+                be_seq
+                    .upload(v_b.as_ref(), &floats(&f32s(kvrow, 0.14, step as usize + 7)))
+                    .unwrap();
+                be_seq
+                    .upload(pos_b.as_ref(), &(step as i32).to_le_bytes())
+                    .unwrap();
+                if let Some(p) = replay_plan.as_ref() {
+                    be_seq.execute(p.as_ref(), &bind).unwrap();
+                } else {
+                    let (gs, ..) = build(step, step + 1);
+                    let p = be_seq.compile(&gs).unwrap();
+                    be_seq.execute(p.as_ref(), &bind).unwrap();
+                }
+                let mut got = vec![0u8; qrow * 4];
+                be_seq.download(dst_b.as_ref(), &mut got).unwrap();
+                outs.push(got);
+            }
+            if replay {
+                assert_eq!(
+                    be_seq.decode_recordings(),
+                    1,
+                    "strided={strided}: steps 0..10 across ring wrap must replay one recording"
+                );
+            }
+            outs
+        };
+
+        let static_outs = run_seq(false);
+        let replay_outs = run_seq(true);
+        for step in 0..10 {
+            assert_eq!(
+                replay_outs[step], static_outs[step],
+                "strided={strided}: ring-KV RoPE replay diverged from static at step {step}"
+            );
+        }
+    }
+}

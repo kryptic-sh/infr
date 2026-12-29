@@ -539,14 +539,14 @@ pub(super) const PARAMS: &[Param] = &[
         family: "attn_split",
         name: "decode_gqa_heads",
         kind: Kind::Variant,
-        ty: Ty::Schedule(&[1, 2, 4]),
+        ty: Ty::Schedule(&[1, 2, 4, 8]),
         axis: Axis::None,
         doc: "query heads of one kv group a decode split-K workgroup (attn_decode) takes, so \
-              each K/V row it loads serves that many heads (the _g2/_g4 builds, with 1's \
-              arithmetic per head; hd 128 without a window only); auto: a ladder over the \
-              layer's K/V bytes against device.llc_bytes, 1@0;2@1;4@4 unless a row or setting \
-              supplies another; a layer whose heads per kv head a step does not divide takes \
-              the largest of 2 and 1 that does",
+              each K/V row it loads serves that many heads (_g2/_g4 at hd 128 and _g2/_g4/_g8 at \
+              hd 64, with 1's arithmetic per head; no window only); auto: a ladder over the \
+              layer's K/V bytes against device.llc_bytes (1@0;2@1;4@4 at hd 128, 2@0;4@4 at hd 64) \
+              unless a row or setting supplies another; a layer whose heads per kv head a step \
+              does not divide takes the largest built count that does",
         rule: "2 (cross-tier win across discrete AMD RDNA3, integrated AMD RDNA2, integrated \
                Intel Xe1 and NVIDIA MX550; `auto` selects the cache-aware ladder 1@0;2@1;4@4 \
                against device.llc_bytes; rows set ladders on RX 7900 XTX RADV, RX 9060 XT RADV, \

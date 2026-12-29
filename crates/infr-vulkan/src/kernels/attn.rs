@@ -220,6 +220,16 @@ const ATTN_FLASH_OWN_FOLD_BM32_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_fold_bm32.spv"));
 const ATTN_FLASH_OWN_FOLD_BM16_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_fold_bm16.spv"));
+const ATTN_FLASH_OWN_FOLD_HD64_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_fold_hd64.spv"));
+const ATTN_FLASH_OWN_FOLD_BM32_HD64_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_own_fold_bm32_hd64.spv"
+));
+const ATTN_FLASH_OWN_FOLD_BM16_HD64_SPV_BYTES: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/attn_flash_own_fold_bm16_hd64.spv"
+));
 const ATTN_FLASH_OWN_FOLD_HD256_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_fold_hd256.spv"));
 const ATTN_FLASH_OWN_FOLD_BM32_HD256_SPV_BYTES: &[u8] = include_bytes!(concat!(
@@ -294,6 +304,9 @@ static ATTN_FLASH_OWN_HD256_DEQ_Q8_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_FOLD_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_FOLD_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_FOLD_BM16_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_FOLD_HD64_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_FOLD_BM32_HD64_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_FOLD_BM16_HD64_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_FOLD_HD256_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_FOLD_BM32_HD256_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_FOLD_BM16_HD256_SPV: OnceLock<Vec<u32>> = OnceLock::new();
@@ -499,6 +512,29 @@ pub fn attn_flash_own_fold_spv(bm: u32) -> (&'static str, &'static [u32]) {
     };
     (name, spv)
 }
+/// The hd=64 GQA-folded flash prefill (`attn_flash.gqa_fold` at `HD_TILE=64`); `bm` picks the
+/// 16-, 32- or 64-row build.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn attn_flash_own_fold_hd64_spv(bm: u32) -> (&'static str, &'static [u32]) {
+    let (name, spv): (&'static str, &'static [u32]) = match bm {
+        16 => (
+            "attn_flash_own_fold_bm16_hd64",
+            ATTN_FLASH_OWN_FOLD_BM16_HD64_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_OWN_FOLD_BM16_HD64_SPV_BYTES)),
+        ),
+        32 => (
+            "attn_flash_own_fold_bm32_hd64",
+            ATTN_FLASH_OWN_FOLD_BM32_HD64_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_OWN_FOLD_BM32_HD64_SPV_BYTES)),
+        ),
+        _ => (
+            "attn_flash_own_fold_hd64",
+            ATTN_FLASH_OWN_FOLD_HD64_SPV
+                .get_or_init(|| spv_words(ATTN_FLASH_OWN_FOLD_HD64_SPV_BYTES)),
+        ),
+    };
+    (name, spv)
+}
 /// The hd=256 GQA-folded flash prefill (`attn_flash.gqa_fold` at `HD_TILE=256`); `bm` picks the
 /// 16-, 32- or 64-row build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -550,6 +586,9 @@ pub fn attn_flash_fresh_acc_spv(plain: &str) -> Option<(&'static str, &'static [
         "attn_flash_own_fold" => twin!("attn_flash_own_fold_fa"),
         "attn_flash_own_fold_bm32" => twin!("attn_flash_own_fold_bm32_fa"),
         "attn_flash_own_fold_bm16" => twin!("attn_flash_own_fold_bm16_fa"),
+        "attn_flash_own_fold_hd64" => twin!("attn_flash_own_fold_hd64_fa"),
+        "attn_flash_own_fold_bm32_hd64" => twin!("attn_flash_own_fold_bm32_hd64_fa"),
+        "attn_flash_own_fold_bm16_hd64" => twin!("attn_flash_own_fold_bm16_hd64_fa"),
         "attn_flash_own_fold_hd256" => twin!("attn_flash_own_fold_hd256_fa"),
         "attn_flash_own_fold_bm32_hd256" => twin!("attn_flash_own_fold_bm32_hd256_fa"),
         "attn_flash_own_fold_bm16_hd256" => twin!("attn_flash_own_fold_bm16_hd256_fa"),
@@ -914,6 +953,19 @@ pub fn attn_decode_kernel(
         return Some(build);
     }
     Some(match (hd, swa, dynac, gqa_heads) {
+        (64, false, false, 1) => ("attn_decode_hd64", attn_decode_hd64_spv()),
+        (64, false, true, 1) => ("attn_decode_hd64_dynac", attn_decode_hd64_dynac_spv()),
+        (64, false, false, 2) => ("attn_decode_hd64_g2", attn_decode_hd64_g2_spv()),
+        (64, false, true, 2) => ("attn_decode_hd64_g2_dynac", attn_decode_hd64_g2_dynac_spv()),
+        (64, false, false, 4) => ("attn_decode_hd64_g4", attn_decode_hd64_g4_spv()),
+        (64, false, true, 4) => ("attn_decode_hd64_g4_dynac", attn_decode_hd64_g4_dynac_spv()),
+        (64, false, false, 8) => ("attn_decode_hd64_g8", attn_decode_hd64_g8_spv()),
+        (64, false, true, 8) => ("attn_decode_hd64_g8_dynac", attn_decode_hd64_g8_dynac_spv()),
+        (64, true, false, 1) => ("attn_decode_hd64_swa", attn_decode_hd64_swa_spv()),
+        (64, true, true, 1) => (
+            "attn_decode_hd64_swa_dynac",
+            attn_decode_hd64_swa_dynac_spv(),
+        ),
         (128, false, false, 1) => ("attn_decode", attn_decode_spv()),
         (128, false, true, 1) => ("attn_decode_dynac", attn_decode_dynac_spv()),
         (128, false, false, 2) => ("attn_decode_g2", attn_decode_g2_spv()),
@@ -986,15 +1038,29 @@ pub fn attn_decode_gqa_heads(
     kv_bytes: u64,
     llc_bytes: u64,
 ) -> usize {
-    if hd != 128 || window != 0 {
+    if (hd != 64 && hd != 128) || window != 0 {
         return 1;
     }
+    let ladder = if hd == 64 {
+        &DECODE_GQA_HD64_LADDER
+    } else {
+        &DECODE_GQA_LADDER
+    };
     let heads = match want {
         Schedule::Fixed(v) => *v,
         _ if llc_bytes == 0 => 1,
-        _ => want.eval(&DECODE_GQA_LADDER, kv_bytes, llc_bytes),
+        _ => want.eval(ladder, kv_bytes, llc_bytes),
     };
-    attn_gqa_heads(usize::try_from(heads).unwrap_or(usize::MAX), nh, nkv)
+    let cap = usize::try_from(heads).unwrap_or(usize::MAX);
+    if hd == 64 {
+        let hpk = nh.checked_div(nkv).unwrap_or(1).max(1);
+        [8, 4, 2]
+            .into_iter()
+            .find(|&g| g <= cap && hpk.is_multiple_of(g))
+            .unwrap_or(1)
+    } else {
+        attn_gqa_heads(cap, nh, nkv)
+    }
 }
 
 /// The G=4 threshold of the built-in decode ladder, in multiples of `device.llc_bytes`. The
@@ -1002,11 +1068,18 @@ pub fn attn_decode_gqa_heads(
 /// layer, and four heads a workgroup wins it (`docs/perf/vulkan-long-context.md`).
 pub const DECODE_GQA_G4_AT_LLC: u64 = 4;
 
-/// The built-in ladder `attn_split.decode_gqa_heads = auto` runs: one query head a workgroup
-/// while a layer's K and V fit `device.llc_bytes`, two from one cache's worth, four from
-/// [`DECODE_GQA_G4_AT_LLC`]. A device's row can replace it with its own ladder.
+/// The built-in ladder `attn_split.decode_gqa_heads = auto` runs for `hd == 128`: one query head
+/// a workgroup while a layer's K and V fit `device.llc_bytes`, two from one cache's worth, four
+/// from [`DECODE_GQA_G4_AT_LLC`]. A device's row can replace it with its own ladder.
 pub const DECODE_GQA_LADDER: Ladder =
     Ladder::from_steps(&[(0, 1), (1000, 2), (DECODE_GQA_G4_AT_LLC * 1000, 4)]);
+
+/// The built-in ladder `attn_split.decode_gqa_heads = auto` runs for `hd == 64` (`DHD4 = 16`):
+/// each workgroup uses 16 of 32 lanes and 5 KB LDS at `GQA_G = 2`, so grouping 2 query heads per
+/// KV head wins even while a single layer's K/V fits inside LLC (stepping to 4 past
+/// [`DECODE_GQA_G4_AT_LLC`]).
+pub const DECODE_GQA_HD64_LADDER: Ladder =
+    Ladder::from_steps(&[(0, 2), (DECODE_GQA_G4_AT_LLC * 1000, 4)]);
 
 /// The bytes a decode layer's K and V caches hold at `kv_len`: both tensors, `nkv * hd` elements
 /// a row at `element` bytes each (2 for f16, 1 for a Q8_0 cache; Q8's scales are ignored). The

@@ -916,6 +916,90 @@ fn attention_prefill_flash_gqa_fold_matches_cpu() {
     }
 }
 
+/// The `hd == 64` GQA-folded flash builds (`attn_flash_own_fold*_hd64`, `BM = 16, 32, 64`)
+/// dispatch on `rows = 2, 4, 8` with `nh = 64, nkv = 8` (`g = 8`) and match the CPU reference.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn attention_prefill_flash_gqa_fold_hd64_matches_cpu() {
+    const NAME: &str = "attention_prefill_flash_gqa_fold_hd64_matches_cpu";
+    let be = be_with(|v| {
+        v.tune.pin("attn_flash.gqa_fold", "true");
+    });
+    if !crate::test_has_f16_coopmat(&be, NAME) {
+        return;
+    }
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
+            .collect()
+    };
+    let (hd, nh, nkv, kv_len) = (64usize, 64usize, 8usize, 8704usize);
+    for (q_len, want_bm) in [(2usize, 16u32), (4, 32), (8, 64)] {
+        let pos_offset = kv_len - q_len;
+        let mpad = q_len.div_ceil(64) * 64;
+        let q = r16(&synth(q_len * nh * hd, 11 + q_len));
+        let k = r16(&synth(kv_len * nkv * hd, 37 + q_len));
+        let v = r16(&synth(kv_len * nkv * hd, 71 + q_len));
+        let want = attn_kv_cpu(&q, &k, &v, q_len, nh, nkv, hd, pos_offset, 0, 0.0);
+        let padrows = kv_len + 128;
+        let mut qp = q.clone();
+        qp.resize(mpad * nh * hd, 0.0);
+        let mut kp = k.clone();
+        kp.resize(padrows * nkv * hd, 0.0);
+        let mut vp = v.clone();
+        vp.resize(padrows * nkv * hd, 0.0);
+        let (fold_bm, fold_splits) = flash_fold_plan(
+            be.tuning(),
+            be.max_shared_memory_bytes(),
+            be.caps().compute_units,
+            q_len,
+            nh,
+            nkv,
+            kv_len,
+        )
+        .unwrap_or_else(|| {
+            panic!("{NAME}: q={q_len} kv={kv_len} nh={nh} nkv={nkv} hd={hd} takes no fold plan")
+        });
+        assert_eq!(fold_bm, want_bm, "{NAME}: q={q_len} expected BM={want_bm}");
+        let label = format!("{NAME} q={q_len} kv={kv_len} nh={nh} nkv={nkv} hd={hd} bm={fold_bm}");
+        let bq = upf16(&be, &qp);
+        let bk = upf16(&be, &kp);
+        let bv = upf16(&be, &vp);
+        let (bytes, grids) = crate::recorder::capture_test_grids(|| {
+            run_flash_bytes_with_splits(
+                &be,
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                q_len,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                pos_offset,
+                FlashStage::Off,
+                None,
+                fold_splits as usize,
+            )
+        });
+        let (fold_name, _) = crate::kernels::attn_flash_own_fold_hd64_spv(fold_bm);
+        let fold_wg = (q_len as u32).div_ceil(fold_bm / (nh / nkv) as u32) * nkv as u32;
+        let partials: Vec<_> = grids
+            .iter()
+            .filter(|(k, _)| *k != "attn_flash_combine")
+            .collect();
+        assert_eq!(
+            partials,
+            [&(fold_name, [fold_wg, fold_splits, 1])],
+            "{label}: the hd=64 folded partial did not run"
+        );
+        let got: &[f32] = bytemuck::cast_slice(&bytes);
+        let folded = &got[..q_len * nh * hd];
+        let (compared, _) = finite_rows_match(&label, folded, &want, hd, nh, 5e-3, |_| false);
+        assert_eq!(compared, q_len * nh, "{label}: a reference row was skipped");
+    }
+}
+
 /// The flash prefill takes any score scale: a YaRN file's `gain/√hd` and gemma4's 1.0 as well
 /// as the default, on the routes the shared flash kernels serve here (the fused kernel, the
 /// split-K partial and warp builds, the 32-row tile, the accumulator-O and subgroup-row

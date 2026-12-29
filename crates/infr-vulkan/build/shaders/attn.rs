@@ -387,6 +387,58 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_decode_swa_dynac",
         &["-DSWA", "-DRING", "-DUSE_PARAMS", "-DSELF_CHUNK"],
     ),
+    ("attn_decode", "attn_decode_hd64", &["-DDHD4=16"]),
+    (
+        "attn_decode",
+        "attn_decode_hd64_dynac",
+        &["-DDHD4=16", "-DUSE_PARAMS", "-DSELF_CHUNK"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_hd64_g2",
+        &["-DDHD4=16", "-DGQA_G=2"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_hd64_g2_dynac",
+        &["-DDHD4=16", "-DGQA_G=2", "-DUSE_PARAMS", "-DSELF_CHUNK"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_hd64_g4",
+        &["-DDHD4=16", "-DGQA_G=4"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_hd64_g4_dynac",
+        &["-DDHD4=16", "-DGQA_G=4", "-DUSE_PARAMS", "-DSELF_CHUNK"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_hd64_g8",
+        &["-DDHD4=16", "-DGQA_G=8"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_hd64_g8_dynac",
+        &["-DDHD4=16", "-DGQA_G=8", "-DUSE_PARAMS", "-DSELF_CHUNK"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_hd64_swa",
+        &["-DDHD4=16", "-DSWA", "-DRING"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_hd64_swa_dynac",
+        &[
+            "-DDHD4=16",
+            "-DSWA",
+            "-DRING",
+            "-DUSE_PARAMS",
+            "-DSELF_CHUNK",
+        ],
+    ),
     ("attn_decode", "attn_decode_hd256", &["-DDHD4=64"]),
     (
         "attn_decode",
@@ -825,6 +877,21 @@ pub(super) const ATTN: &[Entry] = &[
     ),
     (
         "attn_flash_own",
+        "attn_flash_own_fold_hd64",
+        &["-DGQA_FOLD", "-DHD_TILE=64u"],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_fold_bm32_hd64",
+        &["-DGQA_FOLD", "-DBM_TILE=32", "-DHD_TILE=64u"],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_fold_bm16_hd64",
+        &["-DGQA_FOLD", "-DBM_TILE=16", "-DHD_TILE=64u"],
+    ),
+    (
+        "attn_flash_own",
         "attn_flash_own_fold_hd256",
         &["-DGQA_FOLD", "-DHD_TILE=256u"],
     ),
@@ -881,6 +948,21 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_flash_own",
         "attn_flash_own_fold_bm16_fa",
         &["-DFRESH_ACC", "-DGQA_FOLD", "-DBM_TILE=16"],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_fold_hd64_fa",
+        &["-DFRESH_ACC", "-DGQA_FOLD", "-DHD_TILE=64u"],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_fold_bm32_hd64_fa",
+        &["-DFRESH_ACC", "-DGQA_FOLD", "-DBM_TILE=32", "-DHD_TILE=64u"],
+    ),
+    (
+        "attn_flash_own",
+        "attn_flash_own_fold_bm16_hd64_fa",
+        &["-DFRESH_ACC", "-DGQA_FOLD", "-DBM_TILE=16", "-DHD_TILE=64u"],
     ),
     (
         "attn_flash_own",

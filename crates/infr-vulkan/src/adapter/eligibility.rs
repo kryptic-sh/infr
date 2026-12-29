@@ -207,16 +207,15 @@ pub(super) fn graph_decode_refusal_with(
             },
         },
     );
-    graph_decode_refusal_with_kv(graph, &kv_fused.skip, &kv_fused.kv_write, kv_inline_decode)
+    graph_decode_refusal_with_kv(graph, &kv_fused.skip, kv_inline_decode)
 }
 
-/// [`graph_decode_refusal_with`] with the fusion skips and KV-write fusions already planned
-/// (`plan.skip` / `plan.kv_write` from `plan_fusions` with the adapter's `FusionCfg`), so a
-/// caller that already planned the graph does not plan it again.
+/// [`graph_decode_refusal_with`] with the fusion skips already planned (`plan.skip` from
+/// `plan_fusions` with the adapter's `FusionCfg`), so a caller that already planned the graph
+/// does not plan it again.
 pub(super) fn graph_decode_refusal_with_kv(
     graph: &Graph,
     kv_skip: &std::collections::HashSet<usize>,
-    kv_write: &std::collections::HashMap<usize, infr_core::fusion::KvWrite>,
     kv_inline_decode: bool,
 ) -> Option<DecodeRefusal> {
     if let Some(refusal) = unplanned_refusal(graph) {
@@ -358,9 +357,9 @@ pub(super) fn graph_decode_refusal_with_kv(
             }
             // freq_factors (gemma4 proportional RoPE) binds via qk_norm_rope_dyn_ff.
             Op::QkNormRope { .. } => has_rope = true,
-            // Standalone llama Rope replays via rope_f16_dyn (rope_f16_dyn_ff with freq_factors)
-            // — needs the f16-out forward non-NEOX builder shape, and cannot write a non-Q8
-            // sliding-window ring KV cache (`rope_f16_dyn` has no ring row mapping).
+            // Standalone llama Rope replays via rope_f16_dyn (rope_f16_dyn_ff with freq_factors),
+            // including sliding-window ring KV writes (pc.pos_offset carries cap_rows under
+            // USE_PARAMS) — needs the f16-out forward non-NEOX builder shape.
             Op::Rope {
                 dst,
                 neox,
@@ -375,27 +374,6 @@ pub(super) fn graph_decode_refusal_with_kv(
                         op: i,
                         kind: "Rope",
                     });
-                }
-                if let Some(kv) = kv_write.get(&i) {
-                    let cache = kv.cache();
-                    let cache_q8 = matches!(graph.desc(cache).dtype, infr_core::DType::Q8_0);
-                    let ring = graph.ops.iter().any(|op| {
-                        matches!(
-                            op,
-                            Op::Attention {
-                                k_cache,
-                                v_cache,
-                                mask: AttnMask::SlidingWindow(_),
-                                ..
-                            } if *k_cache == cache || *v_cache == cache
-                        )
-                    });
-                    if !cache_q8 && ring {
-                        return Some(DecodeRefusal::NoDynKernel {
-                            op: i,
-                            kind: "RopeRingKv",
-                        });
-                    }
                 }
                 has_rope = true;
             }

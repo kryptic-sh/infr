@@ -41,11 +41,12 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// `glm5-next`, `nemotron_h` / `nemotron_h_moe`, `lfm2` / `lfm2moe`, `falcon-h1`,
 /// `granitehybrid`, `plamo2`, `cohere2` / `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`,
 /// `dots3note`, `minicpm5_moe`, `afmoe`, `mellum`, `apertus`, `gemma3n`, `dream`, `llada`,
-/// `llada-moe`, and the 8 embedding-only encoder architectures (`nomic-bert`, `nomic-bert-moe`,
-/// `modern-bert`, `jina-bert-v2`, `jina-bert-v3`, `gemma-embedding`, `gemma-embedding2`,
-/// `llama-embed`) run on CPU and Vulkan and are refused on Metal and EP).
+/// `llada-moe`, the 3 speculative drafters (`eagle3`, `dflash`, `gemma4-assistant`), and the 8
+/// embedding-only encoder architectures (`nomic-bert`, `nomic-bert-moe`, `modern-bert`,
+/// `jina-bert-v2`, `jina-bert-v3`, `gemma-embedding`, `gemma-embedding2`, `llama-embed`) run on
+/// CPU and Vulkan and are refused on Metal and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
-    if c.is_speculative_drafter() && be_name != "cpu" {
+    if c.is_speculative_drafter() && !matches!(be_name, "cpu" | "vulkan") {
         let arch = if c.eagle3 {
             crate::arch::EAGLE3
         } else if c.dflash {
@@ -54,7 +55,7 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             crate::arch::GEMMA4_ASSISTANT
         };
         return Err(anyhow!(
-            "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
+            "arch={arch} on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
     if c.is_embedding_only() && !matches!(be_name, "cpu" | "vulkan") {
@@ -1018,6 +1019,48 @@ mod tests {
             for be in ["metal", "expert_parallel"] {
                 let err = refuse_unimplemented_arch_on(&cfg, be)
                     .expect_err("metal/EP backend must refuse text diffusion")
+                    .to_string();
+                assert!(
+                    err.contains(name) && err.contains("CPU and Vulkan only"),
+                    "{name} on {be}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn eagle3_dflash_and_gemma4_assistant_allow_cpu_and_vulkan_and_refuse_metal_and_ep() {
+        for (cfg, name) in [
+            (
+                Config {
+                    eagle3: true,
+                    ..Config::default()
+                },
+                "eagle3",
+            ),
+            (
+                Config {
+                    dflash: true,
+                    ..Config::default()
+                },
+                "dflash",
+            ),
+            (
+                Config {
+                    gemma4_assistant: true,
+                    ..Config::default()
+                },
+                "gemma4-assistant",
+            ),
+        ] {
+            assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
+            assert!(
+                refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok(),
+                "{name}"
+            );
+            for be in ["metal", "expert_parallel"] {
+                let err = refuse_unimplemented_arch_on(&cfg, be)
+                    .expect_err("metal/EP backend must refuse speculative drafter")
                     .to_string();
                 assert!(
                     err.contains(name) && err.contains("CPU and Vulkan only"),

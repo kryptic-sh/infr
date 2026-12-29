@@ -443,7 +443,7 @@ mod tests {
             }
         }
         // Count sanity: the arm above and ALL_DTYPES must list the same number of variants.
-        assert_eq!(ALL_DTYPES.len(), 38);
+        assert_eq!(ALL_DTYPES.len(), 39);
     }
 
     /// Drift guard: for EVERY `DType`, each `*_kernel_name` gate the recorder tests with

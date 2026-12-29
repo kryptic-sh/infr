@@ -3408,10 +3408,11 @@ fn quantized_kv_inline_decode_replay_and_flash_dequant_match_cpu() {
     }
 }
 
-/// Vulkan-vs-CPU parity for bidirectional encoder attention masks:
-/// `AttnMask::Canvas`, `AttnMask::BidirectionalSwa`, and `AttnMask::BidirectionalAlibi`
-/// (including non-power-of-two head counts, single-token `rows == 1`, and multi-tile `rows > 32`),
-/// exercising both `attn_nc_fa_bidir_*` (FlashAttention) and `attn_kv_bidir` (`nc_fa = false`).
+/// Vulkan-vs-CPU parity for bidirectional encoder/drafter attention masks:
+/// `AttnMask::Canvas`, `AttnMask::BidirectionalSwa`, `AttnMask::BidirectionalLeftWindow`, and
+/// `AttnMask::BidirectionalAlibi` (including non-power-of-two head counts, single-token
+/// `rows == 1`, non-zero `pos`, and multi-tile `rows > 32`), exercising both `attn_nc_fa_bidir_*`
+/// (FlashAttention) and `attn_kv_bidir` (`nc_fa = false`).
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn attention_bidirectional_swa_and_alibi_vulkan_parity() {
@@ -3430,29 +3431,93 @@ fn attention_bidirectional_swa_and_alibi_vulkan_parity() {
             .collect()
     };
 
-    let cases: &[(&str, usize, usize, usize, usize, AttnMask)] = &[
-        ("canvas_1tok", 1, 4, 2, 8, AttnMask::Canvas { lo: 0 }),
+    type BidirCase = (
+        &'static str,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        AttnMask,
+    );
+    let cases: &[BidirCase] = &[
+        ("canvas_1tok", 1, 1, 0, 4, 2, 8, AttnMask::Canvas { lo: 0 }),
         (
             "canvas_40tok_hd64",
             40,
+            40,
+            0,
             4,
             2,
             64,
             AttnMask::Canvas { lo: 0 },
         ),
-        ("bidir_swa_w0", 6, 4, 2, 8, AttnMask::BidirectionalSwa(0)),
-        ("bidir_swa_w2", 6, 6, 2, 8, AttnMask::BidirectionalSwa(2)),
+        (
+            "bidir_swa_w0",
+            6,
+            6,
+            0,
+            4,
+            2,
+            8,
+            AttnMask::BidirectionalSwa(0),
+        ),
+        (
+            "bidir_swa_w2",
+            6,
+            6,
+            0,
+            6,
+            2,
+            8,
+            AttnMask::BidirectionalSwa(2),
+        ),
         (
             "bidir_swa_w8_40tok",
             40,
+            40,
+            0,
             4,
             2,
             64,
             AttnMask::BidirectionalSwa(8),
         ),
         (
+            "bidir_left_win_w0",
+            6,
+            6,
+            0,
+            4,
+            2,
+            8,
+            AttnMask::BidirectionalLeftWindow(0),
+        ),
+        (
+            "bidir_left_win_w3_pos2",
+            4,
+            6,
+            2,
+            4,
+            2,
+            8,
+            AttnMask::BidirectionalLeftWindow(3),
+        ),
+        (
+            "bidir_left_win_w8_40tok_pos5",
+            40,
+            45,
+            5,
+            4,
+            2,
+            64,
+            AttnMask::BidirectionalLeftWindow(8),
+        ),
+        (
             "bidir_alibi_6h",
             6,
+            6,
+            0,
             6,
             6,
             8,
@@ -3463,6 +3528,8 @@ fn attention_bidirectional_swa_and_alibi_vulkan_parity() {
         (
             "bidir_alibi_4h_40tok",
             40,
+            40,
+            0,
             4,
             2,
             64,
@@ -3472,12 +3539,11 @@ fn attention_bidirectional_swa_and_alibi_vulkan_parity() {
         ),
     ];
 
-    for &(tag, rows, nh, nkv, hd, mask) in cases {
-        let kv_len = rows;
+    for &(tag, rows, kv_len, pos, nh, nkv, hd, mask) in cases {
         let scale = 1.0 / (hd as f32).sqrt();
         let qf = to_f16(&synth(rows * nh * hd, 51 + rows));
-        let kf = to_f16(&synth(kv_len * nkv * hd, 53 + rows));
-        let vf = to_f16(&synth(kv_len * nkv * hd, 57 + rows));
+        let kf = to_f16(&synth(kv_len * nkv * hd, 53 + kv_len));
+        let vf = to_f16(&synth(kv_len * nkv * hd, 57 + kv_len));
         let n_out = rows * nh * hd;
 
         let mut g = Graph::new();
@@ -3497,7 +3563,7 @@ fn attention_bidirectional_swa_and_alibi_vulkan_parity() {
             head_dim: hd as u32,
             scale,
             mask,
-            pos: 0,
+            pos: pos as u32,
             sinks: None,
             key_bias: None,
             comp: None,
@@ -3551,6 +3617,7 @@ fn attention_bidirectional_swa_and_alibi_vulkan_parity() {
     for mask in [
         AttnMask::Canvas { lo: 0 },
         AttnMask::BidirectionalSwa(2),
+        AttnMask::BidirectionalLeftWindow(3),
         AttnMask::BidirectionalAlibi {
             max_bias_bits: 8.0f32.to_bits(),
         },

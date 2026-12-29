@@ -1,4 +1,4 @@
-//! CPU reference session and graph builder for `gemma4-assistant`.
+//! Execution session and graph builder for `gemma4-assistant` (CPU and Vulkan).
 
 use super::{DrafterCore, check_batch_bounds};
 use crate::seam::runner::{f16_2d, f32_2d, f32d};
@@ -18,13 +18,16 @@ pub struct Gemma4AssistantStepOutput {
     pub h_next: Vec<f32>,
 }
 
-/// CPU reference execution session for `arch = "gemma4-assistant"`.
-pub struct Gemma4AssistantCpuSession {
+/// Stateful execution session for `arch = "gemma4-assistant"` on CPU or Vulkan.
+pub struct Gemma4AssistantSession {
     core: DrafterCore,
 }
 
-impl Gemma4AssistantCpuSession {
-    pub(crate) fn open(
+/// Backwards-compatible alias for [`Gemma4AssistantSession`].
+pub type Gemma4AssistantCpuSession = Gemma4AssistantSession;
+
+impl Gemma4AssistantSession {
+    pub(crate) fn open_cpu(
         g: &Gguf,
         cfg: &Config,
         ec: &std::sync::Arc<EngineConfig>,
@@ -35,7 +38,22 @@ impl Gemma4AssistantCpuSession {
             bail!("expected gemma4-assistant config");
         }
         Ok(Self {
-            core: DrafterCore::open(g, cfg, ec, token_embd, max_ctx)?,
+            core: DrafterCore::open_cpu(g, cfg, ec, token_embd, max_ctx)?,
+        })
+    }
+
+    pub(crate) fn open_vulkan(
+        g: &Gguf,
+        cfg: &Config,
+        ec: &std::sync::Arc<EngineConfig>,
+        token_embd: Option<&[f32]>,
+        max_ctx: usize,
+    ) -> AResult<Self> {
+        if !cfg.gemma4_assistant {
+            bail!("expected gemma4-assistant config");
+        }
+        Ok(Self {
+            core: DrafterCore::open_vulkan(g, cfg, ec, token_embd, max_ctx)?,
         })
     }
 

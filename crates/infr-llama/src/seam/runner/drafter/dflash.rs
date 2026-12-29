@@ -1,4 +1,4 @@
-//! CPU reference session and graph builder for base `dflash`.
+//! Execution session and graph builder for base `dflash` (CPU and Vulkan).
 
 use super::{DrafterCore, check_batch_bounds, scatter_d2t_logits};
 use crate::seam::runner::{f16_2d, f32_2d, f32d};
@@ -19,13 +19,16 @@ pub struct DflashDraftOutput {
     pub logits: Vec<f32>,
 }
 
-/// CPU reference execution session for base `arch = "dflash"`.
-pub struct DflashCpuSession {
+/// Stateful execution session for base `arch = "dflash"` on CPU or Vulkan.
+pub struct DflashSession {
     core: DrafterCore,
 }
 
-impl DflashCpuSession {
-    pub(crate) fn open(
+/// Backwards-compatible alias for [`DflashSession`].
+pub type DflashCpuSession = DflashSession;
+
+impl DflashSession {
+    pub(crate) fn open_cpu(
         g: &Gguf,
         cfg: &Config,
         ec: &std::sync::Arc<EngineConfig>,
@@ -36,7 +39,22 @@ impl DflashCpuSession {
             bail!("expected dflash config");
         }
         Ok(Self {
-            core: DrafterCore::open(g, cfg, ec, token_embd, max_ctx)?,
+            core: DrafterCore::open_cpu(g, cfg, ec, token_embd, max_ctx)?,
+        })
+    }
+
+    pub(crate) fn open_vulkan(
+        g: &Gguf,
+        cfg: &Config,
+        ec: &std::sync::Arc<EngineConfig>,
+        token_embd: Option<&[f32]>,
+        max_ctx: usize,
+    ) -> AResult<Self> {
+        if !cfg.dflash {
+            bail!("expected dflash config");
+        }
+        Ok(Self {
+            core: DrafterCore::open_vulkan(g, cfg, ec, token_embd, max_ctx)?,
         })
     }
 

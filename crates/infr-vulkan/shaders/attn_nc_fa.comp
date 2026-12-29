@@ -251,7 +251,7 @@ layout(push_constant) uniform PC {
     float scale; // 0 → 1/√hd
     uint cap; // total cache ELEMENTS (ring row mapping); matches attn_partial's push
 #ifdef BIDIR
-    uint mask_type; // 0 = Canvas(lo=window), 1 = BidirectionalSwa(w=window), 2 = BidirectionalAlibi(max_bias_bits=window)
+    uint mask_type; // 0 = Canvas(lo=window), 1 = BidirectionalSwa(w=window), 2 = BidirectionalAlibi(max_bias_bits=window), 3 = BidirectionalLeftWindow(w=window)
 #endif
 } pc;
 layout(binding = 0) readonly buffer QB { uvec2 q4[]; }; // [q_len, nh, hd]
@@ -347,6 +347,10 @@ void main() {
             uint lo = (qpos[i] > half_w) ? (qpos[i] - half_w) : 0u;
             lo_r[i] = min(lo, hi);
             hi_r[i] = hi;
+        } else if (pc.mask_type == 3u) {
+            uint lo = (pc.window > 0u && qpos[i] + 1u > pc.window) ? (qpos[i] + 1u - pc.window) : 0u;
+            lo_r[i] = min(lo, pc.kv_len);
+            hi_r[i] = pc.kv_len;
         } else {
             lo_r[i] = 0u;
             hi_r[i] = pc.kv_len;
@@ -384,6 +388,11 @@ void main() {
         uint qp_last = pc.pos + qr0 + BM - 1u;
         lo_tile = (qp_first > half_w) ? (qp_first - half_w) : 0u;
         kvend = min(qp_last + half_w + 1u, pc.kv_len);
+        lo_tile = min(lo_tile, kvend);
+    } else if (pc.mask_type == 3u) {
+        uint qp_first = pc.pos + qr0;
+        lo_tile = (pc.window > 0u && qp_first + 1u > pc.window) ? (qp_first + 1u - pc.window) : 0u;
+        kvend = pc.kv_len;
         lo_tile = min(lo_tile, kvend);
     } else {
         lo_tile = 0u;
@@ -538,6 +547,11 @@ void main() {
             uint qp_last = pc.pos + qr0 + BM - 1u;
             klo_hi = (qp_last > half_w) ? (qp_last - half_w) : 0u;
             khi_lo = min(qp_first + half_w + 1u, pc.kv_len);
+        } else if (pc.mask_type == 3u) {
+            uint qp_last = pc.pos + qr0 + BM - 1u;
+            klo_hi = (pc.window > 0u && qp_last + 1u > pc.window) ? (qp_last + 1u - pc.window) : 0u;
+            klo_hi = min(klo_hi, pc.kv_len);
+            khi_lo = pc.kv_len;
         } else {
             klo_hi = 0u;
             khi_lo = pc.kv_len;
@@ -588,6 +602,10 @@ void main() {
                         uint lo = (qp > half_w) ? (qp - half_w) : 0u;
                         klo[i] = min(lo, hi);
                         khi[i] = hi;
+                    } else if (pc.mask_type == 3u) {
+                        uint lo = (pc.window > 0u && qp + 1u > pc.window) ? (qp + 1u - pc.window) : 0u;
+                        klo[i] = min(lo, pc.kv_len);
+                        khi[i] = pc.kv_len;
                     } else {
                         klo[i] = 0u;
                         khi[i] = pc.kv_len;

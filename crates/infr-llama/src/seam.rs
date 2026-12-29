@@ -51,9 +51,9 @@ pub(crate) mod wshape;
 pub(crate) use job::{EmbedTap, ForwardJob};
 pub use routing::Routing;
 pub use runner::{
-    DflashCpuSession, DflashDraftOutput, Eagle3CpuSession, Eagle3StepOutput,
-    Gemma4AssistantCpuSession, Gemma4AssistantStepOutput, refuse_unimplemented_arch,
-    refuse_unimplemented_arch_on,
+    DflashCpuSession, DflashDraftOutput, DflashSession, Eagle3CpuSession, Eagle3Session,
+    Eagle3StepOutput, Gemma4AssistantCpuSession, Gemma4AssistantSession, Gemma4AssistantStepOutput,
+    refuse_unimplemented_arch, refuse_unimplemented_arch_on,
 };
 pub(crate) use runner::{generate_dense_backend, is_norm_weight, widen_to_f32_bytes};
 pub(crate) use sc::DenoiseReq;

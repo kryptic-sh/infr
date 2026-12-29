@@ -2089,10 +2089,10 @@ fn hd64_gqa_fold_admits_short_turns_at_depth() {
     );
 }
 
-/// Bidirectional masks (`Canvas`, `BidirectionalSwa`, `BidirectionalAlibi`) combined with
-/// `sinks` or `key_bias` must never route to `Tier::NcFa` or `Tier::SplitK` (whose `-DBIDIR`
-/// builds do not bind `sinks`/`key_bias`); they fall through to `Tier::Scalar`, which returns
-/// an explicit refusal.
+/// Bidirectional masks (`Canvas`, `BidirectionalSwa`, `BidirectionalLeftWindow`,
+/// `BidirectionalAlibi`) combined with `sinks` or `key_bias` must never route to `Tier::NcFa` or
+/// `Tier::SplitK` (whose `-DBIDIR` builds do not bind `sinks`/`key_bias`); they fall through to
+/// `Tier::Scalar`, which returns an explicit refusal.
 #[test]
 fn bidirectional_masks_with_sinks_or_key_bias_do_not_route_to_bidir_fast_paths() {
     use infr_core::AttnMask;
@@ -2130,6 +2130,7 @@ fn bidirectional_masks_with_sinks_or_key_bias_do_not_route_to_bidir_fast_paths()
     for mask in [
         AttnMask::Canvas { lo: 0 },
         AttnMask::BidirectionalSwa(4),
+        AttnMask::BidirectionalLeftWindow(4),
         AttnMask::BidirectionalAlibi {
             max_bias_bits: 8.0f32.to_bits(),
         },

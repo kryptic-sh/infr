@@ -1,4 +1,4 @@
-//! CPU reference session and graph builder for `eagle3`.
+//! Execution session and graph builder for `eagle3` (CPU and Vulkan).
 
 use super::{DrafterCore, check_batch_bounds, scatter_d2t_logits};
 use crate::seam::runner::{f16_2d, f32_2d, f32d};
@@ -22,13 +22,16 @@ pub struct Eagle3StepOutput {
     pub logits: Vec<f32>,
 }
 
-/// CPU reference execution session for `arch = "eagle3"`.
-pub struct Eagle3CpuSession {
+/// Stateful execution session for `arch = "eagle3"` on CPU or Vulkan.
+pub struct Eagle3Session {
     core: DrafterCore,
 }
 
-impl Eagle3CpuSession {
-    pub(crate) fn open(
+/// Backwards-compatible alias for [`Eagle3Session`].
+pub type Eagle3CpuSession = Eagle3Session;
+
+impl Eagle3Session {
+    pub(crate) fn open_cpu(
         g: &Gguf,
         cfg: &Config,
         ec: &std::sync::Arc<EngineConfig>,
@@ -39,7 +42,22 @@ impl Eagle3CpuSession {
             bail!("expected eagle3 config");
         }
         Ok(Self {
-            core: DrafterCore::open(g, cfg, ec, token_embd, max_ctx)?,
+            core: DrafterCore::open_cpu(g, cfg, ec, token_embd, max_ctx)?,
+        })
+    }
+
+    pub(crate) fn open_vulkan(
+        g: &Gguf,
+        cfg: &Config,
+        ec: &std::sync::Arc<EngineConfig>,
+        token_embd: Option<&[f32]>,
+        max_ctx: usize,
+    ) -> AResult<Self> {
+        if !cfg.eagle3 {
+            bail!("expected eagle3 config");
+        }
+        Ok(Self {
+            core: DrafterCore::open_vulkan(g, cfg, ec, token_embd, max_ctx)?,
         })
     }
 

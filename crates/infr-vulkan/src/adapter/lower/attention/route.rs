@@ -302,6 +302,7 @@ pub(in crate::adapter) fn static_route_with(
         a.mask,
         AttnMask::Canvas { .. }
             | AttnMask::BidirectionalSwa(_)
+            | AttnMask::BidirectionalLeftWindow(_)
             | AttnMask::BidirectionalAlibi { .. }
     );
     let nc_fa_bidir_ok = bidir
@@ -360,7 +361,9 @@ pub(in crate::adapter) fn static_route_with(
     // `attn_partial` carries the fixed `lo` override this mask needs; flash/nonfa don't.
     let split_ok = !matches!(
         a.mask,
-        AttnMask::BidirectionalSwa(_) | AttnMask::BidirectionalAlibi { .. }
+        AttnMask::BidirectionalSwa(_)
+            | AttnMask::BidirectionalLeftWindow(_)
+            | AttnMask::BidirectionalAlibi { .. }
     ) && !(bidir && (a.sinks.is_some() || a.key_bias.is_some()))
         && split_k_forced(
             rows,
@@ -616,6 +619,7 @@ fn kv_sides(
         mask,
         AttnMask::Canvas { .. }
             | AttnMask::BidirectionalSwa(_)
+            | AttnMask::BidirectionalLeftWindow(_)
             | AttnMask::BidirectionalAlibi { .. }
     );
     // Dequant a quantized KV side → a transient f16 scratch, then run the f16 attention on
@@ -734,6 +738,7 @@ fn nonfa_gate(
                 a.mask,
                 AttnMask::Canvas { .. }
                     | AttnMask::BidirectionalSwa(_)
+                    | AttnMask::BidirectionalLeftWindow(_)
                     | AttnMask::BidirectionalAlibi { .. }
             )
             && rows >= SPLIT_K_END_ROWS

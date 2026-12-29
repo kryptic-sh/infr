@@ -26,8 +26,8 @@ pub(super) use denoise::canvas_in_graph;
 use denoise::{DenoiseCtx, denoise_forward};
 pub(super) use drafter::scatter_d2t_logits;
 pub use drafter::{
-    DflashCpuSession, DflashDraftOutput, Eagle3CpuSession, Eagle3StepOutput,
-    Gemma4AssistantCpuSession, Gemma4AssistantStepOutput,
+    DflashCpuSession, DflashDraftOutput, DflashSession, Eagle3CpuSession, Eagle3Session,
+    Eagle3StepOutput, Gemma4AssistantCpuSession, Gemma4AssistantSession, Gemma4AssistantStepOutput,
 };
 use embed_non_causal::{EmbedNonCausalCtx, embed_non_causal};
 pub(super) use handles::DecodeHandles;

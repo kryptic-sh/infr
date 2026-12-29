@@ -717,9 +717,8 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             AttnMask::Canvas { lo } => Some((0u32, *lo as u32)),
             AttnMask::BidirectionalSwa(w) => Some((1u32, *w as u32)),
             AttnMask::BidirectionalAlibi { max_bias_bits } => Some((2u32, *max_bias_bits)),
-            AttnMask::Causal
-            | AttnMask::SlidingWindow(_)
-            | AttnMask::BidirectionalLeftWindow(_) => None,
+            AttnMask::BidirectionalLeftWindow(w) => Some((3u32, *w as u32)),
+            AttnMask::Causal | AttnMask::SlidingWindow(_) => None,
         } {
             if self.a.sinks.is_some() || self.a.key_bias.is_some() {
                 return Err(be(format!(
@@ -958,9 +957,8 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             AttnMask::Canvas { lo } => Some((0u32, *lo as u32)),
             AttnMask::BidirectionalSwa(w) => Some((1u32, *w as u32)),
             AttnMask::BidirectionalAlibi { max_bias_bits } => Some((2u32, *max_bias_bits)),
-            AttnMask::Causal
-            | AttnMask::SlidingWindow(_)
-            | AttnMask::BidirectionalLeftWindow(_) => None,
+            AttnMask::BidirectionalLeftWindow(w) => Some((3u32, *w as u32)),
+            AttnMask::Causal | AttnMask::SlidingWindow(_) => None,
         } {
             if self.a.sinks.is_some() || self.a.key_bias.is_some() {
                 return Err(be(format!(

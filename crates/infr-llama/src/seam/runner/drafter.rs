@@ -1,18 +1,21 @@
-//! CPU reference graph builders and sessions for speculative drafter architectures
-//! (`eagle3`, `dflash`, `gemma4-assistant`).
+//! Backend-agnostic graph builders and sessions for speculative drafter architectures
+//! (`eagle3`, `dflash`, `gemma4-assistant`) on CPU and Vulkan.
 
 mod dflash;
 mod eagle3;
 mod gemma4_assistant;
 
-pub use dflash::{DflashCpuSession, DflashDraftOutput};
-pub use eagle3::{Eagle3CpuSession, Eagle3StepOutput};
-pub use gemma4_assistant::{Gemma4AssistantCpuSession, Gemma4AssistantStepOutput};
+pub use dflash::{DflashCpuSession, DflashDraftOutput, DflashSession};
+pub use eagle3::{Eagle3CpuSession, Eagle3Session, Eagle3StepOutput};
+pub use gemma4_assistant::{
+    Gemma4AssistantCpuSession, Gemma4AssistantSession, Gemma4AssistantStepOutput,
+};
 
 use super::f32_2d;
 use super::session_init::session_stable;
 use super::weight_order::{DeclareCtx, Declared, LoadCtx, declare_weights, load_weights};
-use crate::seam::binders::cpu_upload_bind;
+use crate::seam::BindWeight;
+use crate::seam::binders::{cpu_upload_bind, vulkan_upload_bind};
 use crate::seam::kv_size::{kv_init_allocs, kv_row_elems, kv_rows_at, kv_side_elems};
 use crate::seam::weights::{FfnW, LayerW, SeamWeights, SessionStable};
 use crate::{Config, EngineConfig};
@@ -22,6 +25,7 @@ use infr_core::graph::{Activation, Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_cpu::CpuBackend;
 use infr_gguf::Gguf;
+use std::sync::Arc;
 
 /// Scatter draft-vocabulary logits `[n_rows * d2t.len()]` into full target-vocabulary logits
 /// `[n_rows * n_vocab]` filled with `-inf` using `d2t` (`draft_idx -> target_token_id`).
@@ -48,9 +52,9 @@ pub fn scatter_d2t_logits(
 }
 
 pub(super) struct DrafterCore {
-    pub(super) be: CpuBackend,
+    pub(super) be: Arc<dyn Backend>,
     pub(super) c: Config,
-    pub(super) stable: std::sync::Arc<SessionStable>,
+    pub(super) stable: Arc<SessionStable>,
     pub(super) weights: SeamWeights,
     pub(super) kbufs: Vec<Box<dyn Buffer>>,
     pub(super) vbufs: Vec<Box<dyn Buffer>>,
@@ -63,24 +67,53 @@ pub(super) struct DrafterCore {
 }
 
 impl DrafterCore {
-    pub(super) fn open(
+    pub(super) fn open_cpu(
         g: &Gguf,
         cfg: &Config,
-        ec: &std::sync::Arc<EngineConfig>,
+        ec: &Arc<EngineConfig>,
+        token_embd: Option<&[f32]>,
+        max_ctx: usize,
+    ) -> AResult<Self> {
+        let be = Arc::new(CpuBackend::new_with(ec.clone()));
+        let binder = cpu_upload_bind(be.as_ref());
+        Self::open_with(be.clone(), &*binder, g, cfg, ec, token_embd, max_ctx)
+    }
+
+    pub(super) fn open_vulkan(
+        g: &Gguf,
+        cfg: &Config,
+        ec: &Arc<EngineConfig>,
+        token_embd: Option<&[f32]>,
+        max_ctx: usize,
+    ) -> AResult<Self> {
+        super::refuse_unimplemented_arch_on(cfg, "vulkan")?;
+        let vk = Arc::new(
+            infr_vulkan::VulkanBackend::new_with(ec.clone())
+                .map_err(|e| anyhow!("vulkan init: {e}"))?,
+        );
+        let binder = vulkan_upload_bind(vk.as_ref(), g, cfg);
+        Self::open_with(vk.clone(), &*binder, g, cfg, ec, token_embd, max_ctx)
+    }
+
+    fn open_with(
+        be: Arc<dyn Backend>,
+        bind_weight: &BindWeight<'_>,
+        g: &Gguf,
+        cfg: &Config,
+        ec: &Arc<EngineConfig>,
         token_embd: Option<&[f32]>,
         max_ctx: usize,
     ) -> AResult<Self> {
         if max_ctx == 0 {
             bail!("drafter max_ctx must be positive");
         }
-        let be = CpuBackend::new_with(ec.clone());
-        let stable = std::sync::Arc::new(session_stable(&be, g, cfg, ec)?);
+        super::refuse_unimplemented_arch_on(cfg, be.name())?;
+        let stable = Arc::new(session_stable(be.as_ref(), g, cfg, ec)?);
         super::refuse_rope_past_angle_limit(max_ctx, stable.rope_freqs.iter().flatten().copied())?;
         let loaded = {
-            let binder = cpu_upload_bind(&be);
             let lcx = LoadCtx {
-                be: &be,
-                bind_weight: &binder,
+                be: be.as_ref(),
+                bind_weight,
                 g,
                 c: cfg,
                 has_wv: &stable.has_wv,

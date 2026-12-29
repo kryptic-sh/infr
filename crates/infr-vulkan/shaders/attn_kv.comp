@@ -15,7 +15,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC {
     uint q_len; uint kv_len; uint nh; uint nkv; uint hd; uint pos_offset; uint window; float scale; uint cap;
 #ifdef BIDIR
-    uint mask_type; // 0 = Canvas(lo=window), 1 = BidirectionalSwa(w=window), 2 = BidirectionalAlibi(max_bias_bits=window)
+    uint mask_type; // 0 = Canvas(lo=window), 1 = BidirectionalSwa(w=window), 2 = BidirectionalAlibi(max_bias_bits=window), 3 = BidirectionalLeftWindow(w=window)
 #endif
 #ifdef COMP
     // -DCOMP builds: the compressed segment's committed rows and positions per block
@@ -196,6 +196,10 @@ void main() {
         uint half_w = pc.window / 2u;
         kvlen = min(qpos + half_w + 1u, pc.kv_len);
         lo = min((qpos > half_w) ? (qpos - half_w) : 0u, kvlen);
+    } else if (pc.mask_type == 3u) {
+        uint raw_lo = (pc.window > 0u && qpos + 1u > pc.window) ? (qpos + 1u - pc.window) : 0u;
+        lo = min(raw_lo, pc.kv_len);
+        kvlen = pc.kv_len;
     } else {
         lo = 0u;
         kvlen = pc.kv_len;

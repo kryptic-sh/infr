@@ -1,4 +1,4 @@
-//! Synthetic-GGUF CPU reference parity, live `llama-debug` parity, and non-CPU backend
+//! Synthetic-GGUF CPU & Vulkan parity, live `llama-debug` parity, and Metal/EP/autoregressive
 //! refusal tests for speculative drafter architectures (`eagle3`, `dflash`, `gemma4-assistant`).
 
 #[path = "support/llama_fixture.rs"]
@@ -1130,8 +1130,20 @@ fn gemma4_assistant_cpu_shared_kv_and_step_parity() {
     );
 }
 
+fn load_model_with_prof(
+    tag: &str,
+    model: &SyntheticModel,
+    prof_ops: bool,
+) -> (TempGguf, SeamModel) {
+    let tmp = TempGguf::write(tag, model);
+    let mut cfg = infr_testkit::env_device_config();
+    cfg.prof.ops = prof_ops;
+    let loaded = SeamModel::load_with(tmp.path(), None, Arc::new(cfg)).expect("load model");
+    (tmp, loaded)
+}
+
 #[test]
-fn non_cpu_backends_and_autoregressive_decode_refuse_speculative_drafters() {
+fn metal_ep_and_autoregressive_decode_refuse_speculative_drafters() {
     for (tag, model) in [
         (
             "refuse-eagle3",
@@ -1144,17 +1156,21 @@ fn non_cpu_backends_and_autoregressive_decode_refuse_speculative_drafters() {
         ("refuse-gemma4-assistant", gemma4_assistant_model()),
     ] {
         let (_tmp, loaded) = load_model(tag, &model);
-        for be in ["vulkan", "metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(loaded.config(), be)
-                .expect_err("non-CPU backend must refuse drafter")
-                .to_string();
-            assert!(err.contains("CPU only") && err.contains(be), "{tag}: {err}");
+        for be in ["cpu", "vulkan"] {
+            assert!(
+                refuse_unimplemented_arch_on(loaded.config(), be).is_ok(),
+                "{tag} should allow {be}"
+            );
         }
-        let vk_err = loaded
-            .prefill_logits_vulkan(&[1, 2])
-            .expect_err("prefill_logits_vulkan must refuse drafter")
-            .to_string();
-        assert!(vk_err.contains("CPU only"), "{tag}: {vk_err}");
+        for be in ["metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(loaded.config(), be)
+                .expect_err("Metal/EP backend must refuse drafter")
+                .to_string();
+            assert!(
+                err.contains("CPU and Vulkan only") && err.contains(be),
+                "{tag}: {err}"
+            );
+        }
 
         let cpu_err = loaded
             .generate_cpu(" !", 2, None, |_| {})
@@ -1165,4 +1181,278 @@ fn non_cpu_backends_and_autoregressive_decode_refuse_speculative_drafters() {
             "{tag}: {cpu_err}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn eagle3_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops = infr_testkit::env_config().prof.ops;
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+
+    let d2t = [2i64, 7, 13, 19, 21];
+    let (ne, tgt_ne) = (32usize, 24usize);
+    let feats: Vec<f32> = (0..(2 * 3 * tgt_ne))
+        .map(|i| ((i as f32 * 0.13).sin()) * 0.4)
+        .collect();
+
+    for (tag, norm_before_fc, norm_before_residual, with_tok_output) in [
+        ("eagle3-full-vk", true, true, true),
+        ("eagle3-inherited-vk", false, false, false),
+    ] {
+        let model = eagle3_model(
+            with_tok_output,
+            with_tok_output,
+            with_tok_output.then_some(d2t.as_slice()),
+            norm_before_fc,
+            norm_before_residual,
+        );
+        let (_tmp, loaded) = load_model_with_prof(tag, &model, prof_ops);
+        let mut cpu = loaded.eagle3_cpu_session(32).expect("eagle3 cpu session");
+        let mut vk = loaded
+            .eagle3_vulkan_session(32)
+            .expect("eagle3 vulkan session");
+
+        let enc_cpu = cpu.encode_target_features(&feats).expect("cpu encode");
+        let enc_vk = vk.encode_target_features(&feats).expect("vk encode");
+        let enc_diff = max_abs_diff(&enc_cpu, &enc_vk);
+        assert!(enc_diff < 5e-3, "{tag} encoder diff: {enc_diff}");
+
+        let step0_embds: Vec<f32> = (0..2 * ne).map(|i| (i as f32 * 0.07).cos() * 0.3).collect();
+        let (out0_cpu, out0_vk) = if with_tok_output {
+            (
+                cpu.forward_step(&[3, 11], &enc_cpu, 0).expect("cpu step0"),
+                vk.forward_step(&[3, 11], &enc_vk, 0).expect("vk step0"),
+            )
+        } else {
+            (
+                cpu.forward_step_with_embds(&step0_embds, &enc_cpu, 0)
+                    .expect("cpu step0 embds"),
+                vk.forward_step_with_embds(&step0_embds, &enc_vk, 0)
+                    .expect("vk step0 embds"),
+            )
+        };
+        let h0_diff = max_abs_diff(&out0_cpu.h_next, &out0_vk.h_next);
+        let hn0_diff = max_abs_diff(&out0_cpu.hidden_normed, &out0_vk.hidden_normed);
+        assert!(h0_diff < 5e-3, "{tag} step0 h_next diff: {h0_diff}");
+        assert!(
+            hn0_diff < 5e-3,
+            "{tag} step0 hidden_normed diff: {hn0_diff}"
+        );
+
+        let mut max_logit_diff = 0.0f32;
+        if with_tok_output {
+            for (idx, (&c, &v)) in out0_cpu.logits.iter().zip(&out0_vk.logits).enumerate() {
+                if c.is_infinite() {
+                    assert_eq!(v, f32::NEG_INFINITY, "{tag} non-draft idx {idx}");
+                } else {
+                    max_logit_diff = max_logit_diff.max((c - v).abs());
+                }
+            }
+            assert!(
+                max_logit_diff < 5e-3,
+                "{tag} step0 logits diff: {max_logit_diff}"
+            );
+        } else {
+            assert!(out0_vk.logits.is_empty());
+        }
+
+        let step1_embd: Vec<f32> = (0..ne).map(|i| (i as f32 * 0.19).sin() * 0.25).collect();
+        let (out1_cpu, out1_vk) = if with_tok_output {
+            (
+                cpu.forward_step(&[7], &out0_cpu.h_next[ne..2 * ne], 2)
+                    .expect("cpu step1"),
+                vk.forward_step(&[7], &out0_vk.h_next[ne..2 * ne], 2)
+                    .expect("vk step1"),
+            )
+        } else {
+            (
+                cpu.forward_step_with_embds(&step1_embd, &out0_cpu.h_next[ne..2 * ne], 2)
+                    .expect("cpu step1 embds"),
+                vk.forward_step_with_embds(&step1_embd, &out0_vk.h_next[ne..2 * ne], 2)
+                    .expect("vk step1 embds"),
+            )
+        };
+        let h1_diff = max_abs_diff(&out1_cpu.h_next, &out1_vk.h_next);
+        assert!(h1_diff < 5e-3, "{tag} step1 h_next diff: {h1_diff}");
+        println!(
+            "{tag}: enc_diff={enc_diff:e}, step0_h={h0_diff:e}, step0_hn={hn0_diff:e}, step0_logits={max_logit_diff:e}, step1_h={h1_diff:e}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn dflash_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops = infr_testkit::env_config().prof.ops;
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+
+    let d2t = [1i64, 4, 8, 15, 22];
+    let (ne, n_ctx) = (32usize, 2usize);
+    let feats: Vec<f32> = (0..(n_ctx * 2 * ne))
+        .map(|i| ((i as f32 * 0.11).sin()) * 0.35)
+        .collect();
+    let draft_toks = [3u32, 9, 14];
+    let draft_embds: Vec<f32> = (0..(draft_toks.len() * ne))
+        .map(|i| ((i as f32 * 0.17).cos()) * 0.25)
+        .collect();
+
+    for (tag, shared_kv) in [
+        ("dflash-shared-kv-bidir-swa-vk", true),
+        ("dflash-separate-kv-bidir-swa-vk", false),
+    ] {
+        // BidirectionalLeftWindow(3) SWA without attn_sinks (Vulkan -DBIDIR refuses sinks).
+        let model = dflash_model(2, shared_kv, false, Some(3), false, Some(&d2t));
+        let (_tmp, loaded) = load_model_with_prof(tag, &model, prof_ops);
+        let mut cpu = loaded.dflash_cpu_session(32).expect("dflash cpu session");
+        let mut vk = loaded
+            .dflash_vulkan_session(32)
+            .expect("dflash vulkan session");
+
+        let inj_cpu = cpu.inject_target_kv(&feats, 0).expect("cpu inject");
+        let inj_vk = vk.inject_target_kv(&feats, 0).expect("vk inject");
+        let inj_diff = max_abs_diff(&inj_cpu, &inj_vk);
+        assert!(inj_diff < 5e-3, "{tag} inject diff: {inj_diff}");
+
+        let tok_cpu = cpu
+            .draft_tokens(&draft_toks, n_ctx)
+            .expect("cpu draft_tokens");
+        let tok_vk = vk
+            .draft_tokens(&draft_toks, n_ctx)
+            .expect("vk draft_tokens");
+        let h_tok_diff = max_abs_diff(&tok_cpu.hidden, &tok_vk.hidden);
+        let mut l_tok_diff = 0.0f32;
+        for (idx, (&c, &v)) in tok_cpu.logits.iter().zip(&tok_vk.logits).enumerate() {
+            if c.is_infinite() {
+                assert_eq!(v, f32::NEG_INFINITY, "{tag} non-draft idx {idx}");
+            } else {
+                l_tok_diff = l_tok_diff.max((c - v).abs());
+            }
+        }
+        assert!(
+            h_tok_diff < 5e-3,
+            "{tag} draft_tokens hidden diff: {h_tok_diff}"
+        );
+        assert!(
+            l_tok_diff < 5e-3,
+            "{tag} draft_tokens logits diff: {l_tok_diff}"
+        );
+
+        let emb_cpu = cpu
+            .draft_embds(&draft_embds, n_ctx)
+            .expect("cpu draft_embds");
+        let emb_vk = vk.draft_embds(&draft_embds, n_ctx).expect("vk draft_embds");
+        let h_emb_diff = max_abs_diff(&emb_cpu.hidden, &emb_vk.hidden);
+        assert!(
+            h_emb_diff < 5e-3,
+            "{tag} draft_embds hidden diff: {h_emb_diff}"
+        );
+        println!(
+            "{tag}: inject={inj_diff:e}, draft_tokens_h={h_tok_diff:e}, draft_tokens_logits={l_tok_diff:e}, draft_embds_h={h_emb_diff:e}"
+        );
+    }
+
+    // Standalone bidirectional `dflash` logits on Vulkan via `text_diffusion_logits_vulkan`.
+    let standalone_model = dflash_model(2, false, false, None, false, None);
+    let (_tmp, loaded) = load_model_with_prof("dflash-standalone-vk", &standalone_model, prof_ops);
+    let prompt_ids: Vec<u32> = vec![3, 7, 11, 17, 5, 13];
+    let want = loaded
+        .text_diffusion_logits_cpu(&prompt_ids)
+        .expect("cpu standalone dflash logits");
+    let got = loaded
+        .text_diffusion_logits_vulkan(&prompt_ids)
+        .expect("vk standalone dflash logits");
+    let diff = max_abs_diff(&want, &got);
+    assert!(
+        diff < 5e-3,
+        "dflash standalone bidirectional logits diff: {diff}"
+    );
+    let got_1 = loaded
+        .text_diffusion_logits_vulkan(&prompt_ids[..1])
+        .expect("vk standalone 1-tok dflash logits");
+    assert!(
+        max_abs_diff(&got[..VOCAB], &got_1) > 1e-2,
+        "dflash standalone Vulkan row 0 must react to bidirectional context"
+    );
+    println!("dflash-standalone-vk (6 tok): max_abs_diff={diff:e}");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gemma4_assistant_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops = infr_testkit::env_config().prof.ops;
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+
+    let model = gemma4_assistant_model();
+    let (_tmp, loaded) = load_model_with_prof("gemma4-assistant-vk", &model, prof_ops);
+    let mut cpu = loaded
+        .gemma4_assistant_cpu_session(32)
+        .expect("assistant cpu session");
+    let mut vk = loaded
+        .gemma4_assistant_vulkan_session(32)
+        .expect("assistant vulkan session");
+
+    let (backbone, nkv, hd_swa, hd_full) = (48usize, 2, 8, 16);
+    let kv_len = 3usize;
+    let start_pos = 1usize;
+    let rows = 2usize;
+
+    let k_swa: Vec<f32> = (0..(kv_len * nkv * hd_swa))
+        .map(|i| (i as f32 * 0.17).sin() * 0.3)
+        .collect();
+    let v_swa: Vec<f32> = (0..(kv_len * nkv * hd_swa))
+        .map(|i| (i as f32 * 0.23).cos() * 0.3)
+        .collect();
+    let k_full: Vec<f32> = (0..(kv_len * nkv * hd_full))
+        .map(|i| (i as f32 * 0.19).cos() * 0.3)
+        .collect();
+    let v_full: Vec<f32> = (0..(kv_len * nkv * hd_full))
+        .map(|i| (i as f32 * 0.29).sin() * 0.3)
+        .collect();
+
+    for sess in [&mut cpu, &mut vk] {
+        sess.seed_shared_kv(true, &k_swa, &v_swa, 0)
+            .expect("seed swa");
+        sess.seed_shared_kv(false, &k_full, &v_full, 0)
+            .expect("seed full");
+    }
+
+    let target_embds: Vec<f32> = (0..(rows * backbone))
+        .map(|i| (i as f32 * 0.09).sin() * 0.25)
+        .collect();
+    let inp_h: Vec<f32> = (0..(rows * backbone))
+        .map(|i| (i as f32 * 0.13).cos() * 0.25)
+        .collect();
+
+    let got_cpu = cpu
+        .forward_step(&target_embds, &inp_h, kv_len, start_pos)
+        .expect("cpu forward_step");
+    let got_vk = vk
+        .forward_step(&target_embds, &inp_h, kv_len, start_pos)
+        .expect("vk forward_step");
+    let logits_diff = max_abs_diff(&got_cpu.logits, &got_vk.logits);
+    let h_next_diff = max_abs_diff(&got_cpu.h_next, &got_vk.h_next);
+    println!("gemma4-assistant-vk: logits_diff={logits_diff:e}, h_next_diff={h_next_diff:e}");
+    assert!(
+        logits_diff < 5e-3,
+        "gemma4-assistant Vulkan logits diff: {logits_diff}"
+    );
+    assert!(
+        h_next_diff < 5e-3,
+        "gemma4-assistant Vulkan h_next diff: {h_next_diff}"
+    );
 }

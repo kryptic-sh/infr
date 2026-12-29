@@ -76,6 +76,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan GPU support for `moshi` and `pockettts` speech decoders** — lifted
+  Vulkan load refusals (keeping Metal and expert-parallel refused), sized
+  `Op::Penalties` state buffers to `effective_output_vocab()` for truncated
+  `moshi` vocabularies, and added live Vulkan-vs-CPU prefill and multi-step
+  decode parity tests; all 81 registered architectures now run on CPU and
+  Vulkan.
 - **Vulkan GPU support for `qwen2vl`, `qwen3vl`, `qwen3vlmoe`, `paddleocr`,
   and `deepseek2-ocr` text decoders** — lifted Vulkan load refusals (keeping
   Metal and expert-parallel refused) and added live Vulkan-vs-CPU prefill and

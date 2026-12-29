@@ -103,8 +103,9 @@ Already tracked elsewhere:
   [Plan 09](09-deepseek-v4-compressed.md), `docs/models/deepseek-v4.md`, and the
   backlog items `dsv4-hyperconnect-ops`, `dsv4-compress-pool-op`,
   `dsv4-attention-primitives`.
-- The shared MLA + indexer family (`mistral-large4`):
-  [Plan 07](07-mistral-large4.md).
+- The shared MLA + indexer family (`mistral-large4` — CPU + Vulkan landed;
+  real-file checks in
+  [`mistral-large4-real-file-check.md`](../backlog/mistral-large4-real-file-check.md)).
 - Vision pipeline and projector table: [Plan 29](29-image-input.md).
 - Tokenizer checks for `hunyuan-dense` and `hy_v4`:
   [`docs/backlog/deepseek-tokenizer-checks.md`](../backlog/deepseek-tokenizer-checks.md).
@@ -123,7 +124,7 @@ Already tracked elsewhere:
 | 2     | S6    | `hy_v4_flash` Engram n-gram lookup                     | `src/models/hy-v4-flash.cpp`                                   | Host n-gram hashing, shared giant table gather, valid mask, fused KV gate, disk-backed row streaming (**CPU + Vulkan synthetic parity done; real GGUF, large disk-paged run & Metal open**) |
 | 3     | S7    | `hy_v4_flash` MTP/NextN and DFly2/DFlash2 drafter      | `src/models/hy-v4-flash.cpp`, `dflash2.cpp`                    | Draft-block tensors today; scoped decision on implementing the draft path vs refusing it like upstream                                                                                      |
 | 3     | S8    | `hy_v4_flash` vision projector (`hy_v4_flash`)         | `tools/mtmd/models/hy-v4.cpp`                                  | SigLIP-style ViT + conv2d merge projector, 2D position table, M-RoPE image layout, image markers                                                                                            |
-| 3     | S9    | `hunyuan_vl` text + `hunyuanvl` projector (HunyuanOCR) | `src/models/hunyuan-vl.cpp`, `tools/mtmd/models/hunyuanvl.cpp` | `hunyuan_vl` text graph + XD-RoPE alpha base scaling; ViT + perceiver projector, BOI/EOI/newline layout, OCR task                                                                           |
+| 3     | S9    | `hunyuan_vl` text + `hunyuanvl` projector (HunyuanOCR) | `src/models/hunyuan-vl.cpp`, `tools/mtmd/models/hunyuanvl.cpp` | `hunyuan_vl` text graph + XD-RoPE alpha base scaling (**CPU + Vulkan synthetic parity done**); ViT + perceiver projector, BOI/EOI/newline layout, OCR task, real GGUF & Metal open          |
 
 ## Track 1 — Hunyuan-Dense, Hunyuan-MoE and Hy3
 
@@ -795,10 +796,19 @@ resize, splice/serve) and the text model from S4/S5.
   - HunyuanOCR prompt/task handling (OCR instruction and response decoding) is
     the model's chat template; verify the template text and EOG tokens from a
     real `HunyuanOCR-GGUF` file.
+- **Status (2026-12-29, text decoder):** `hunyuan_vl` text graph (`HUNYUAN_VL`
+  in `crates/infr-llama/src/arch.rs`, post-RoPE per-head QK-norm,
+  `rope.scaling.alpha` NTK-aware base scaling, optional non-interleaved M-RoPE
+  `rope.dimension_sections`, fused/split QKV, tied `output.weight` fallback) is
+  live on CPU and Vulkan (`synthetic_qwen3tts_hunyuan_vl.rs`, matching
+  `llama-debug` on CPU and CPU on Vulkan; Metal and EP refused). The `hunyuanvl`
+  vision projector (under [Plan 29](29-image-input.md)), real-GGUF
+  metadata/tokenizer/EOG checks, CPU golden, and Metal parity remain open.
 - **Work:**
   - Implement `hunyuan_vl` as the shared Hunyuan dense graph (S1) with
     `rope_sections` M-RoPE and XD-RoPE base scaling; it lands as the same arch
-    handler as `hunyuan-dense` (upstream subclasses them together).
+    handler as `hunyuan-dense` (upstream subclasses them together). (Done for
+    text-only prompts on CPU and Vulkan.)
   - Add the `hunyuanvl` projector row after Plan 29's pipeline; implement the
     conv2d merge/projector and the BOI/EOI/newline layout and position rules;
     add image-marker tokenization and chat-template verification.

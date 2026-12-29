@@ -39,7 +39,10 @@ through the other sessions.
   - `native_gemm_warp` tiles (plus `_res` residual builds) landed 2026-12-29 for
     `Q1_0`, `PQ1_0`, `TQ1_0`, `PTQ1_0` and enabled for `Q2_0`/`PQ2_0` via
     `radv-rdna3-q2-warp`, lifting `pp512@d0` 2.19×–2.68× on RX 7900 XTX; re-run
-    the full `rx7900xtx-radv` sweep to refresh the device page.
+    the full `rx7900xtx-radv` sweep to refresh the device page, and finish
+    cross-hardware tolerance and `infr compare` ABBA sweeps for
+    `Ternary-Bonsai-2.5-27B-GGUF` (plus `Xe1` / `MX550` ABBA benchmarks for the
+    new `mmq_wide` formats).
   - **`Q2_0` and `PQ2_0` also** lag in long replies at 16k and 32k, `tg128@d0`
     and `tg64@d4k`, and in `pp2` to `pp8` at d0 (run 6).
 - **`infr compare` prints no quant for `PTQ1_0` and `PQ2_0`:** the model name

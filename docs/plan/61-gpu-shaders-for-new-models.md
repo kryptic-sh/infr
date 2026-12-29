@@ -26,10 +26,10 @@ Run 19; `gpt-oss-20b` deep-prefill `hd=64` FlashAttention cliff resolved with
 speed remains tracked in
 [`mxfp4-moe-vulkan-speed`](../backlog/mxfp4-moe-vulkan-speed.md); remaining
 real-file sweeps stay open). Executes **after** all CPU reference and CPU
-production implementations in [Plan 07](07-mistral-large4.md),
+production implementations for `mistral-large4`,
 [Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
-[Plan 52](52-hot-model-families.md),
-[Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
+`mistral4` / `mistral3` / `minimax-m2` / `glm-dsa` / `minimax-m3` /
+`kimi-linear`, [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
 [Plan 58](58-frontier-and-emerging-models.md) are complete.
 
 ## Goal & Execution Order
@@ -85,12 +85,11 @@ S10, with fast-kernel sinks in S4 lifting `mimo2`'s scalar fallback):
 - `seed_oss` ([Plan 58](58-frontier-and-emerging-models.md) S1)
 - `mimo2` ([Plan 58](58-frontier-and-emerging-models.md) S4; fast-kernel sinks
   in S4 lifts the scalar `attn_kv -DSINKS` fallback)
-- `minimax-m2` ([Plan 52](52-hot-model-families.md) S4)
-- `glm-dsa` ([Plan 52](52-hot-model-families.md) S5)
-- Real-file, tolerance, and sweep follow-ups on `mistral4` and `mistral3`
-  ([Plan 52](52-hot-model-families.md) S1–S2), `qwen35`
-  ([Plan 33](33-qwen38-support.md) Stage A), and `gpt-oss`
-  ([Plan 58](58-frontier-and-emerging-models.md) S2)
+- `minimax-m2` (CPU + Vulkan landed)
+- `glm-dsa` (CPU + Vulkan landed)
+- Real-file, tolerance, and sweep follow-ups on `mistral4` and `mistral3` (CPU +
+  Vulkan landed), `qwen35` ([Plan 33](33-qwen38-support.md) Stage A), and
+  `gpt-oss` ([Plan 58](58-frontier-and-emerging-models.md) S2)
 
 ## Deduplicated Performant Shader Slices (S1–S10)
 
@@ -176,8 +175,8 @@ Covers `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`/`kimi-k31`, `glm5-next`,
   prefill), and `attn_kv.comp` (`-DUSE_PARAMS`, `-DKV_BDA`, `-DKQ8`/`-DVQ8`
   scalar fallbacks); lifted `sinks` off the scalar shortcut and decode-replay
   refusal (while keeping `Op::Rope` non-Q8 sliding-window ring caches out of
-  replay in `eligibility.rs`). Also closes [Plan 62](62-hardware-shader-gaps.md)
-  S2.
+  replay in `eligibility.rs`). Also closes the fast `Op::Attention` `sinks`
+  work.
 - **Verification:** `seam_op_parity` for `Op::Mla` (`-DSINKS`, `-DNO_ROPE`, and
   both + `key_bias`, prefill & decode, `mla_sg` & scalar) and `Op::Attention`
   with `sinks` across decode (`attn_decode`, `attn_decode_swa`,

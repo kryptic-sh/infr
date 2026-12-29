@@ -2,9 +2,9 @@
 
 2026-12-27.
 
-Left by [plan 59](../plan/59-serve-api.md), slices 8 to 10. Claude Code 2.1.358
-and the official Python SDK (`anthropic` 2.25.0) have been run against the
-server.
+Left by the `infr serve` OpenAI/Anthropic API rollout (slices 8 to 10). Claude
+Code 2.1.358 and the official Python SDK (`anthropic` 2.25.0) have been run
+against the server.
 
 - **No tool changes in a system message.** A `tool_addition` or `tool_removal`
   block answers `400` (`text_only` in `anthropic/history.rs`). No client run

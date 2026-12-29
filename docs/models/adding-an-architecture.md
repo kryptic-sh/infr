@@ -192,10 +192,9 @@ Considered and declined, with the reason, so they are not re-proposed:
   turns out to be config-only once dumped.
 - **`glm4moe`** (GLM-4.5 / GLM-4.6 / GLM-4.7 GQA MoE; note that GLM-4.7-Flash
   uses `deepseek2` MLA, not `glm4moe`): superseded as a target by `glm-dsa`
-  (GLM-5 / GLM-5.2, [plan 52](../plan/52-hot-model-families.md)) and
-  `glm5-next`. Scoped as mostly a standard MoE FFN (infr's batched-expert path)
-  with minor quirks (post-norm, partial RoPE); some GLM variants ship native MTP
-  heads, which infr parks ([`mtp.md`](mtp.md)).
+  (GLM-5 / GLM-5.2) and `glm5-next`. Scoped as mostly a standard MoE FFN (infr's
+  batched-expert path) with minor quirks (post-norm, partial RoPE); some GLM
+  variants ship native MTP heads, which infr parks ([`mtp.md`](mtp.md)).
 
 ## Notes on the model phases
 
@@ -233,25 +232,31 @@ permutation, and routed-only MoE with `exp_probs_b` bias), on the CPU compared
 with llama.cpp's logits (`8.94e-7` max abs diff) and an analytical reference
 (`2.15e-6`) on synthetic files; GPU and real-file checks are open.
 
-**Planned in [plan 52](../plan/52-hot-model-families.md) (in progress):**
-`kimi-k2` / Kimi-K2.5 (tokenizer and EOG verified on synthetic tests; real GGUF
-unchecked; runs on `deepseek2`), `glm-dsa` (GLM-5 / GLM-5.2 — MLA + DSA
-lightning indexer + shared-expert MoE), `minimax-m3` (MiniMax Sparse Attention +
-per-head QK-norm + `swigluoai` + leading-dense and routed/shared-expert MoE),
-and `kimi-linear` (Kimi-Linear-48B-A3B — KDA linear-attention + MLA hybrid,
-stepping stone toward `kimi-k3` / `kimi-k31`).
+**Supported since 2026-12-29 (CPU + Vulkan synthetic parity):** `kimi-k2` /
+Kimi-K2.5 (tokenizer and EOG verified on synthetic tests; real GGUF unchecked;
+runs on `deepseek2`), `glm-dsa` (GLM-5 / GLM-5.2 — MLA + DSA lightning indexer +
+shared-expert MoE), `minimax-m3` (MiniMax Sparse Attention + per-head QK-norm +
+`swigluoai` + leading-dense and routed/shared-expert MoE), `kimi-linear`
+(Kimi-Linear-48B-A3B — KDA linear-attention + MLA hybrid), and `mistral-large4`
+(Mistral Large 4 — absorbed MLA with `Op::Ssmax` and shared KV/indexer layers);
+real-GGUF checks remain in
+[`hot-models-real-file-checks.md`](../backlog/hot-models-real-file-checks.md)
+and
+[`mistral-large4-real-file-check.md`](../backlog/mistral-large4-real-file-check.md).
 
-**Planned in [Plan 57](../plan/57-tencent-hunyuan-and-hy4-flash.md) (not
-started):** `hunyuan-dense`, `hunyuan-moe`, `hy_v3` (Tencent Hunyuan-Dense /
-Hunyuan-MoE / Hunyuan-TurboS, Track 1), `hy_v4`, `hy_v4_flash` (Tencent Hy4 /
-Hy4-Flash / Hy4.1-Flash, Track 2) and `hunyuan_vl` (Track 3).
+**Planned in [Plan 57](../plan/57-tencent-hunyuan-and-hy4-flash.md) (text
+decoders live on CPU + Vulkan):** `hunyuan-dense`, `hunyuan-moe`, `hy_v3`
+(Tencent Hunyuan-Dense / Hunyuan-MoE / Hunyuan-TurboS, Track 1), `hy_v4`,
+`hy_v4_flash` (Tencent Hy4 / Hy4-Flash / Hy4.1-Flash, Track 2) and `hunyuan_vl`
+(Track 3 S9 text decoder live; `hunyuanvl` vision projector under
+[Plan 29](../plan/29-image-input.md)).
 
-**Planned in [Plan 58](../plan/58-frontier-and-emerging-models.md) (not
-started):** `seed_oss` (ByteDance Seed-OSS-36B), `mimo2` (Xiaomi MiMo-V2-Flash),
-`step35` (StepFun Step-3.5-Flash), `qwen3next` (Qwen3-Next-80B-A3B),
-`nemotron_h` and `nemotron_h_moe` (NVIDIA Nemotron-H / Nemotron-3), `kimi-k3`
-and `kimi-k31` (Moonshot Kimi-K3 / K3.1 Pro), `glm5-next` (Z.ai GLM-5.3-Flash /
-GLM-5.4) and `deepseek41` (DeepSeek-V4.1 / V4.1-Flash).
+**Planned in [Plan 58](../plan/58-frontier-and-emerging-models.md) (S1, S4–S10
+live on CPU + Vulkan):** `seed_oss` (ByteDance Seed-OSS-36B), `mimo2` (Xiaomi
+MiMo-V2-Flash), `step35` (StepFun Step-3.5-Flash), `qwen3next`
+(Qwen3-Next-80B-A3B), `nemotron_h` and `nemotron_h_moe` (NVIDIA Nemotron-H /
+Nemotron-3), `kimi-k3` and `kimi-k31` (Moonshot Kimi-K3 / K3.1 Pro), `glm5-next`
+(Z.ai GLM-5.3-Flash / GLM-5.4) and `deepseek41` (DeepSeek-V4.1 / V4.1-Flash).
 
 **Still without a phase:** none — every family read so far is planned or
 declined above.
@@ -275,9 +280,10 @@ column is what those names imply and nothing more.
 
 Where each stands: `deepseek4` is
 [plan 09](../plan/09-deepseek-v4-compressed.md); `mistral-large4` was read in
-full on 2026-11-13 and is plan 07 (the guess in the table held for the tensors
-it named and missed the removals: no query LoRA, no router bias, no YaRN boost
-on the score); `glm5-next`, `deepseek41` and `kimi-k31` are
+full on 2026-11-13 and is now live on CPU and Vulkan (formerly plan 07; the
+guess in the table held for the tensors it named and missed the removals: no
+query LoRA, no router bias, no YaRN boost on the score); `glm5-next`,
+`deepseek41` and `kimi-k31` are
 [plan 58](../plan/58-frontier-and-emerging-models.md) (S9, S10 and S8);
 `qwen4exp` is [plan 33](../plan/33-qwen38-support.md). `deepseek4` already has
 the hyper-connection ops that `glm5-next`, `deepseek41` and `qwen4exp` need;

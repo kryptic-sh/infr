@@ -81,8 +81,9 @@ from the GGUF's own `tokenizer.chat_template`.
 | Hunyuan / Hy4                              | `hunyuan-dense`, `hunyuan-moe`, `hy_v3`, `hy_v4`, `hy_v4_flash`                                | Post-RoPE QK-norm GQA, iHC gated MLA + DSA/IndexPool, and LatentMoE + Engram PLE                                                                                                               |
 | OpenAI `gpt-oss` / LFM / Nemotron / BitNet | `gpt-oss`, `lfm2`, `lfm2moe`, `lfm3`, `nemotron_h`, `nemotron_h_moe`, `bitnet`, `bitnet-b1.58` | Sinks/SwiGLU-OAI ([`docs/models/gpt-oss.md`](docs/models/gpt-oss.md)), ShortConv/Mamba-2 hybrids, and ternary SubLN ([`docs/models/bitnet.md`](docs/models/bitnet.md))                         |
 
-Full 71-architecture support matrix (all 71 architectures — 60 decoders, 8
-embedding encoders, and 3 text-diffusion models — run on CPU and Vulkan):
+Full 85-architecture support matrix (all 85 architectures — 60 text decoders, 8
+embedding encoders, 3 text-diffusion models, 3 speculative drafters, 6 VLM/OCR
+backbones, and 5 speech/TTS backbones — run on CPU and Vulkan):
 [`docs/models/README.md`](docs/models/README.md).
 
 Fine-tunes on these backbones run unchanged: **Ornith-1.0** on `qwen35` (9B) and

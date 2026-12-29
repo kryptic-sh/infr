@@ -4,7 +4,8 @@
 (`step35`), S6 (`qwen3next`), S7 (`nemotron_h`, `nemotron_h_moe`), S8
 (`kimi-k3`, `kimi-k31`), S9 (`glm5-next`), and S10 (`deepseek41`) CPU, Vulkan,
 and synthetic parity done (Metal/real-file open); S2 (`gpt-oss`) runs with
-resident experts on one device (S2a, S2d, S2b in part).
+resident and paged experts on Vulkan (EP/TP/PP and real-file `20b`/`120b` checks
+open).
 
 ## Goal
 
@@ -21,13 +22,12 @@ been dumped locally yet; recipe step 0 (dump the file and diff its header
 against the keys listed here) comes first in each slice and may refine the
 estimate or change a tokenizer pre-type.
 
-**Already tracked elsewhere:** `mistral4`, `mistral3`, `minimax-m2`
-(Alias/GQA+QK-norm), `glm-dsa` (GLM-5 / GLM-5.2), `minimax-m3` and `kimi-linear`
-are [Plan 52](52-hot-model-families.md); `deepseek4` is
-[Plan 09](09-deepseek-v4-compressed.md); `mistral-large4` is
-[Plan 07](07-mistral-large4.md); Qwen3.8 (`qwen35`, `qwen35moe`, `qwen4exp`) is
-[Plan 33](33-qwen38-support.md). The GLM-4.5-family (`glm4moe`) is already
-listed as considered and declined in
+**Already tracked elsewhere:** `mistral4`, `mistral3`, `minimax-m2`, `glm-dsa`,
+`minimax-m3`, `kimi-linear`, and `mistral-large4` have landed on CPU and Vulkan
+(remaining real-file checks in `docs/backlog/`); `deepseek4` is
+[Plan 09](09-deepseek-v4-compressed.md); Qwen3.8 (`qwen35`, `qwen35moe`,
+`qwen4exp`) is [Plan 33](33-qwen38-support.md). The GLM-4.5-family (`glm4moe`)
+is already listed as considered and declined in
 [adding-an-architecture.md](../models/adding-an-architecture.md#families-considered-and-declined)
 (superseded by `glm-dsa` and `glm5-next`), so S3 does not re-open it: the shared
 post-norm MoE skeleton lands with `glm5-next` in S9.
@@ -65,13 +65,12 @@ architectures:
   `Op::HyperConnectPost`) from `deepseek4`; S9 and S10 reuse them (the backlog
   item `dsv4-hyperconnect-ops` covers their generalisation).
 - **DSA lightning indexer and top-k mask** exist (`Op::LightningIndexer`,
-  `Op::TopkMask`) from `deepseek32` / Plan 52's `glm-dsa`; S8b and S9 reuse
-  them.
-- **KDA (Kimi Delta Attention)** comes from Plan 52 S6b (`kimi-linear`); S8 and
-  S9 build on it rather than introducing a second linear-attention path.
+  `Op::TopkMask`) from `deepseek32` / `glm-dsa`; S8b and S9 reuse them.
+- **KDA (Kimi Delta Attention)** comes from `kimi-linear` (`Op::Kda`); S8 and S9
+  build on it rather than introducing a second linear-attention path.
 - **MTP/NextN tensors** appear in several builders (S4–S9). They load and are
-  ignored at inference while MTP is parked ([`mtp.md`](../models/mtp.md)), as
-  Plan 52 already states; only the standard trunk is verified.
+  ignored at inference while MTP is parked ([`mtp.md`](../models/mtp.md)); only
+  the standard trunk is verified.
 
 ## Ordered slices
 
@@ -189,13 +188,10 @@ needs S2a, and S2b or S2c for its GPU runs. S2f follows S2d, and S2g comes last.
   tests have a module to go in.
 - **S2b — Vulkan MoE.** The same on the expert routes, the biases bound as
   resident weights (`[n_expert, n_ff]` or `[n_expert, ne]`, indexed by the
-  global expert id); a route that lacks them refuses. Done for experts resident
-  on one device: the batched and the small-batch routes, decode replay included
-  (the `swiglu_oai_mul*`, `moe_topk_router_bias`, `moe_accumulate_bias*`,
-  `moe_scatter_reduce_bias*` and `moe_bucket_scatter_ids` builds). Left:
-  - paged and streamed experts: the biases stay resident and are indexed by the
-    global id, so the paged routes need those builds, and the paged bucket path
-    needs each packed row's id as `moe_bucket_scatter_ids` writes it;
+  global expert id); a route that lacks them refuses. Done for resident experts
+  on one device (`swiglu_oai_mul*`, `moe_topk_router_bias`,
+  `moe_accumulate_bias*`, `moe_scatter_reduce_bias*`, `moe_bucket_scatter_ids`)
+  and paged experts (`paged_moe.rs`, `arena_scratch/moe.rs`). Left:
   - expert-parallel: map a band's local ids back to global ones, or bind each
     band's rows of the biases;
   - tensor-parallel and pipeline: pass the fields through and test them.

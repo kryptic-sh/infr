@@ -78,6 +78,7 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
+        | crate::arch::GEMMA3N
         | crate::arch::GEMMA4
         | crate::arch::DIFFUSION_GEMMA
         | crate::arch::LFM2
@@ -143,6 +144,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) smollm3: bool,
     pub(super) ernie4_5_moe: bool,
     pub(super) diffusion_gemma: bool,
+    pub(super) gemma3n: bool,
     pub(super) gemma4: bool,
     pub(super) gemma: bool,
     pub(super) gemma4_moe: bool,
@@ -230,12 +232,13 @@ impl<'a> ArchCtx<'a> {
         // `moe_interleave_step`, `shexp_ff`, `optional_router_bias`).
         let ernie4_5_moe = arch == crate::arch::ERNIE4_5_MOE;
         let diffusion_gemma = arch == crate::arch::DIFFUSION_GEMMA;
+        let gemma3n = arch == crate::arch::GEMMA3N;
         // diffusion-gemma's backbone IS gemma4's (heterogeneous per-layer dims, V-norm,
         // freq_factors, softcap) verbatim — see docs/models/diffusion-gemma.md — so it folds into the same
         // gate as every other gemma4-shared parse below. `diffusion_gemma` gates only what's
         // actually different (dual FFN, canvas/mask fields, encoder-scalar tensor name).
         let gemma4 = arch == crate::arch::GEMMA4 || diffusion_gemma;
-        let gemma = arch == crate::arch::GEMMA3 || gemma4;
+        let gemma = arch == crate::arch::GEMMA3 || gemma4 || gemma3n;
         // gemma4 MoE (26B-A4B): the same gemma4 backbone with a routed-expert FFN — structurally
         // identical to diffusion-gemma's dual FFN (dense GeGLU ∥ 128-expert MoE, fused `gate_up_exps`
         // + per-expert `down_exps` scale + router-input rmsnorm/scale, summed), minus the diffusion
@@ -315,6 +318,7 @@ impl<'a> ArchCtx<'a> {
             smollm3,
             ernie4_5_moe,
             diffusion_gemma,
+            gemma3n,
             gemma4,
             gemma,
             gemma4_moe,

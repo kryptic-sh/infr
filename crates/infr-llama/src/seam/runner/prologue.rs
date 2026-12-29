@@ -18,6 +18,7 @@ pub(super) struct PrologueCtx<'a> {
     pub(super) npl: usize,
     pub(super) eps: f32,
     pub(super) hidden: TensorId,
+    pub(super) hn: TensorId,
     pub(super) tok_ids: Option<TensorId>,
     pub(super) w_embd: Option<TensorId>,
     pub(super) pl_gathered: bool,
@@ -31,6 +32,7 @@ pub(super) struct PrologueCtx<'a> {
     pub(super) self_cond: &'a SelfCond,
     pub(super) temp_inv_id: Option<TensorId>,
     pub(super) router_ones: Option<TensorId>,
+    pub(super) altup_proj: Option<TensorId>,
     pub(super) hc: HcScratch,
 }
 
@@ -96,6 +98,9 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
     }
     if (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core() || c.glm5_next) && prologue {
         emit_hc_widen(g, cx);
+    }
+    if c.gemma3n && prologue {
+        super::gemma3n::emit_gemma3n_widen(g, cx);
     }
 
     per_layer_inp

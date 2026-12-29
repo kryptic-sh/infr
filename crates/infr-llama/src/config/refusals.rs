@@ -232,6 +232,23 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&FFN_SCALES);
             add(&EXPS_SCALES);
         }
+        // `llama_model_gemma3n::graph`: build_qkv, build_attn(wo_s), build_ffn(up/gate/down_s),
+        // per-layer embedding gate/proj, laurel, altup router/coefs, output_s.
+        arch::GEMMA3N => {
+            add(&QKV_SCALES);
+            add(&[
+                "attn_output",
+                "output",
+                "inp_gate",
+                "proj",
+                "laurel_l",
+                "laurel_r",
+                "altup_router",
+                "altup_predict_coef",
+                "altup_correct_coef",
+            ]);
+            add(&FFN_SCALES);
+        }
         // `llama_model_bitnet::graph`: build_qkv, wo_s, build_ffn(up/gate_s), the ffn_down
         // build_lora_mm; its LM head takes no scale. `bitnet-b1.58` takes the same scales: it
         // differs from `bitnet` in the FFN activation (`arch::ffn_activation`).
@@ -764,6 +781,7 @@ pub(super) fn refuse_unapplied_rope(
     let reference_reads_swa_base = matches!(
         arch,
         crate::arch::GEMMA3
+            | crate::arch::GEMMA3N
             | crate::arch::GEMMA4
             | crate::arch::LFM3
             | crate::arch::LLAMA4

@@ -168,6 +168,15 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
                     n: nff_l as u32,
                 });
             }
+            if c.gemma3n && cx.l < c.n_layer_sparsity {
+                g.push(Op::GaussianTopk {
+                    x: gbuf,
+                    dst: gbuf,
+                    rows: batch as u32,
+                    dim: nff_l as u32,
+                    std_mul: c.sparsity_std_mul,
+                });
+            }
             lin(g, ffn_x, wup, ubuf, batch, ne, nff_l);
             if let Some(bias) = up_b {
                 g.push(Op::AddBias {

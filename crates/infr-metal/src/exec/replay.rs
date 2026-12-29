@@ -182,6 +182,9 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             | Op::Ssmax { .. }
             | Op::ReluSquared { .. }
             | Op::Xielu { .. }
+            | Op::GaussianTopk { .. }
+            | Op::MatchMagnitude { .. }
+            | Op::AltupPredict { .. }
             | Op::Mamba2 { .. } => return false,
             Op::Attention {
                 rows,

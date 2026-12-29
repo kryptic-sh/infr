@@ -484,6 +484,19 @@ pub(super) struct Mamba2W {
     pub(super) out: TensorId,
 }
 
+/// Gemma 3n per-layer AltUp + LAUREL weights.
+#[derive(Clone, Copy)]
+pub(super) struct AltupLaurelW {
+    pub(super) correct_coef: TensorId,
+    pub(super) correct_scale: TensorId,
+    pub(super) predict_coef: TensorId,
+    pub(super) router: TensorId,
+    pub(super) router_norm: TensorId,
+    pub(super) laurel_l: TensorId,
+    pub(super) laurel_r: TensorId,
+    pub(super) laurel_post_norm: TensorId,
+}
+
 /// The layer's token mixer: classic attention, parallel GQA attention + Mamba-2 (`falcon-h1`),
 /// qwen35 gated-DeltaNet, KDA recurrent attention, Mamba-2 SSM, LFM short convolution, DeepSeek
 /// MLA, DeepSeek V4, DeepSeek V4.1, or absent (FFN-only layer on `nemotron_h`).
@@ -533,6 +546,8 @@ pub(super) struct LayerW {
     pub(super) pl_inp_gate: Option<TensorId>,
     pub(super) pl_proj: Option<TensorId>,
     pub(super) pl_post_norm: Option<TensorId>,
+    /// Gemma 3n AltUp + LAUREL per-layer weights.
+    pub(super) gemma3n: Option<AltupLaurelW>,
 }
 
 /// Where each layer's weight specs and the native EXL3 rotation sign vectors sit in a model's

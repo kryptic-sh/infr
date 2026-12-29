@@ -68,6 +68,13 @@ pub const QWEN3: &str = "qwen3";
 pub const QWEN3_MOE: &str = "qwen3moe";
 /// Gemma 3: SWA + dual-rope, hd=256, GeGLU, sandwich norms, SPM tokenizer.
 pub const GEMMA3: &str = "gemma3";
+/// Gemma 3n (`gemma3n`): Gemma 3 backbone with AltUp (`n_altup = 4` parallel residual streams),
+/// LAUREL low-rank residual (`laurel_rank = 64`), per-layer token embeddings (`n_embd_altup = 256`),
+/// activation sparsity (`gaussian_topk` on the first `n_layer_sparsity = 10` layers), weightless
+/// per-head RMSNorm on V, attention scale `1.0`, SWA pattern 5 with dual RoPE base, KV-layer sharing
+/// past layer `20`, and final logit softcap `30.0`. Runs on CPU only.
+/// `llama.cpp: src/models/gemma3n.cpp`.
+pub const GEMMA3N: &str = "gemma3n";
 /// Gemma 4 (incl. E2B): per-layer heterogeneous dims, V-norm, freq_factors, softcap,
 /// per-layer output scale; E2B adds KV-sharing + per-layer input embeddings. The 26B-A4B variant
 /// carries routed-expert tensors on the same string — `Config::gemma4_moe` detects them and swaps
@@ -451,7 +458,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
         | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | DOTS3NOTE
         | MINICPM5_MOE | AFMOE | MELLUM | APERTUS => Activation::Silu,
-        GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
+        GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
         KIMI_K3 | KIMI_K31 => Activation::Situ {
@@ -474,6 +481,7 @@ pub const TRANSFORMER: &[&str] = &[
     QWEN3,
     QWEN3_MOE,
     GEMMA3,
+    GEMMA3N,
     GEMMA4,
     DIFFUSION_GEMMA,
     BITNET,
@@ -611,6 +619,7 @@ pub const ALL: &[&str] = &[
     QWEN3,
     QWEN3_MOE,
     GEMMA3,
+    GEMMA3N,
     GEMMA4,
     DIFFUSION_GEMMA,
     BITNET,

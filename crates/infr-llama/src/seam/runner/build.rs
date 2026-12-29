@@ -317,9 +317,12 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         self_cond,
         mp_w,
         pn_w,
+        altup_proj,
+        altup_unembd_proj,
         ones:
             Ones {
                 v: v_ones,
+                altup: altup_ones,
                 router: router_ones,
                 qk: qk_ones,
                 hc: hc_ones,
@@ -371,6 +374,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         npl,
         eps,
         hidden,
+        hn,
         tok_ids,
         w_embd,
         pl_gathered,
@@ -384,6 +388,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         self_cond: &self_cond,
         temp_inv_id,
         router_ones,
+        altup_proj,
         hc: s.hc,
     };
     let per_layer_inp = emit_prologue(&mut g, &pro);
@@ -431,6 +436,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         v_ones,
         qk_ones,
         hc_ones,
+        altup_ones,
         engram_lookup_ones,
         ln_zero,
         mla_q_gain,
@@ -473,6 +479,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         hadamard: &hadamard,
         hc_head,
         q4_hc_head,
+        altup_unembd_proj,
         hc_carry,
         hc_ones,
         ln_zero,

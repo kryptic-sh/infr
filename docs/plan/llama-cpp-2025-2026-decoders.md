@@ -1,13 +1,12 @@
 # 2025–2026 decoder architectures from llama.cpp
 
-**Status:** in progress (2026-12-29): Stage 1 CPU reference, synthetic
-`llama.cpp` parity, and non-CPU backend refusals done for all 5 Track 1A slices
-(`1A.1` `lfm2`, `1A.2` `lfm2moe`, `1A.3` `falcon-h1`, `1A.4` `granitehybrid`,
-and `1A.5` `plamo2`), all 9 Track 1B slices (`1B.1` `cohere2`, `1B.2`
+**Status:** Stage 1 complete (2026-12-29): Stage 1 CPU reference, synthetic
+`llama.cpp` parity, and non-CPU backend refusals done for all 16 slices across
+Track 1A (`1A.1` `lfm2`, `1A.2` `lfm2moe`, `1A.3` `falcon-h1`, `1A.4`
+`granitehybrid`, `1A.5` `plamo2`), Track 1B (`1B.1` `cohere2`, `1B.2`
 `cohere2moe`, `1B.3` `bailingmoe2`, `1B.4` `bailingmoe3`, `1B.5` `dots1`, `1B.6`
-`dots3note`, `1B.7` `minicpm5_moe`, `1B.8` `mellum`, and `1B.9` `afmoe`), and
-Track 1C slice `1C.2` (`apertus`); remaining Stage 1 slice (`1C.1` `gemma3n`)
-executes after current in-flight CPU plans, and Stage 2 executes after
+`dots3note`, `1B.7` `minicpm5_moe`, `1B.8` `mellum`, `1B.9` `afmoe`), and Track
+1C (`1C.1` `gemma3n`, `1C.2` `apertus`); Stage 2 executes after
 [Plan 61](61-gpu-shaders-for-new-models.md) and
 [Plan 62](62-hardware-shader-gaps.md).
 
@@ -106,10 +105,10 @@ lineage):
 
 ### Track 1C — Notable New-Block Decoders (2)
 
-| Slice | Arch string | Upstream builder (`src/models/`) | Novel block / new CPU op                                                                                                                                                                                                                             |
-| ----- | ----------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1C.1  | `gemma3n`   | `gemma3n.cpp` (459L)             | AltUp (`altup_predict_coef`, `altup_correct_*`, `altup_router`), LAUREL low-rank residual, PLE (`per_layer_tok_embd`), KV sharing (`n_layer_kv_from_start = 20`), SWA                                                                                |
-| 1C.2  | `apertus`   | `apertus.cpp` (181L)             | **CPU Stage 1 done (2026-12-29; Vulkan/Metal refused):** `Op::Xielu` (`ggml_xielu` with per-layer `alpha_n`, `alpha_p`, `beta`, `eps`), QK-norm + NEOX RoPE, optional `rope_freqs.weight`, fused/split QKV + optional Q/K/V and `attn_output` biases |
+| Slice | Arch string | Upstream builder (`src/models/`) | Novel block / new CPU op                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ----- | ----------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1C.1  | `gemma3n`   | `gemma3n.cpp` (459L)             | **CPU Stage 1 done (2026-12-29; Vulkan/Metal refused):** AltUp (`altup_proj`, `altup_predict_coef`, `altup_correct_*`, `altup_router`, `altup_unembd_proj`, `Op::AltupPredict`, `Op::MatchMagnitude`), LAUREL low-rank residual, PLE (`per_layer_token_embd`), `Op::GaussianTopk` FFN sparsity on leading 10 layers, SWA pattern 5 + dual-RoPE, weightless per-head V-norm, and KV sharing (`n_layer_kv_from_start = 20`) |
+| 1C.2  | `apertus`   | `apertus.cpp` (181L)             | **CPU Stage 1 done (2026-12-29; Vulkan/Metal refused):** `Op::Xielu` (`ggml_xielu` with per-layer `alpha_n`, `alpha_p`, `beta`, `eps`), QK-norm + NEOX RoPE, optional `rope_freqs.weight`, fused/split QKV + optional Q/K/V and `attn_output` biases                                                                                                                                                                      |
 
 ## Stage 2 — Performant Vulkan GPU Shaders, Refusal Lifts & Tolerance Gates
 

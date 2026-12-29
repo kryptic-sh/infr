@@ -76,6 +76,7 @@ fn every_architecture_states_its_ffn_activation() {
         (QWEN3, Silu),
         (QWEN3_MOE, Silu),
         (GEMMA3, Gelu),
+        (GEMMA3N, Gelu),
         (GEMMA4, Gelu),
         (DIFFUSION_GEMMA, Gelu),
         (BITNET, Silu),

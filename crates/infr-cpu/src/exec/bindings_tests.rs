@@ -1608,3 +1608,95 @@ fn xielu_matches_ggml_formula_and_refuses_short_input() {
     });
     says(&refusal(&g_short), "short of 4");
 }
+
+#[test]
+fn gaussian_topk_match_magnitude_and_altup_predict_validate_and_compute() {
+    let cpu = CpuBackend::new();
+
+    // Op::GaussianTopk refuses dim < 2 and non-finite std_mul.
+    let mut g_bad_dim = Graph::new();
+    let x = g_bad_dim.input(f32s(&[2, 1]));
+    let dst = g_bad_dim.output(f32s(&[2, 1]));
+    g_bad_dim.push(Op::GaussianTopk {
+        x,
+        dst,
+        rows: 2,
+        dim: 1,
+        std_mul: 1.6448534,
+    });
+    says(&refusal(&g_bad_dim), "must be >= 2");
+
+    let mut g_bad_mul = Graph::new();
+    let x = g_bad_mul.input(f32s(&[1, 4]));
+    let dst = g_bad_mul.output(f32s(&[1, 4]));
+    g_bad_mul.push(Op::GaussianTopk {
+        x,
+        dst,
+        rows: 1,
+        dim: 4,
+        std_mul: f32::NAN,
+    });
+    says(&refusal(&g_bad_mul), "must be finite");
+
+    // Op::MatchMagnitude refuses dim == 0 and short buffers.
+    let mut g_mm_zero = Graph::new();
+    let x = g_mm_zero.input(f32s(&[1, 4]));
+    let t = g_mm_zero.input(f32s(&[1, 4]));
+    let dst = g_mm_zero.output(f32s(&[1, 4]));
+    g_mm_zero.push(Op::MatchMagnitude {
+        x,
+        target: t,
+        dst,
+        rows: 1,
+        dim: 0,
+    });
+    says(&refusal(&g_mm_zero), "dim must be >= 1");
+
+    // Op::AltupPredict computes exact stream combination and refuses invalid dims.
+    let mut g_ap_zero = Graph::new();
+    let x = g_ap_zero.input(f32s(&[1, 4]));
+    let c = g_ap_zero.input(f32s(&[1, 4]));
+    let dst = g_ap_zero.output(f32s(&[1, 4]));
+    g_ap_zero.push(Op::AltupPredict {
+        x,
+        coefs: c,
+        dst,
+        rows: 1,
+        n_altup: 0,
+        n_embd: 4,
+    });
+    says(&refusal(&g_ap_zero), "must be >= 1");
+
+    let mut g = Graph::new();
+    let x = g.input(f32s(&[1, 2, 3]));
+    let coefs = g.input(f32s(&[1, 4]));
+    let dst = g.output(f32s(&[1, 2, 3]));
+    g.push(Op::AltupPredict {
+        x,
+        coefs,
+        dst,
+        rows: 1,
+        n_altup: 2,
+        n_embd: 3,
+    });
+    let xv = [1.0f32, 2.0, -1.0, 0.5, -1.5, 3.0];
+    let cv = [0.25f32, -0.5, 1.0, 0.5];
+    let xb = cpu.alloc(xv.len() * 4, BufferUsage::Staging).unwrap();
+    let cb = cpu.alloc(cv.len() * 4, BufferUsage::Staging).unwrap();
+    let db = cpu.alloc(xv.len() * 4, BufferUsage::Staging).unwrap();
+    cpu.upload(xb.as_ref(), bytemuck::cast_slice(&xv)).unwrap();
+    cpu.upload(cb.as_ref(), bytemuck::cast_slice(&cv)).unwrap();
+    let plan = cpu.compile(&g).unwrap();
+    let mut b = Bindings::new();
+    b.bind(x, xb.as_ref())
+        .bind(coefs, cb.as_ref())
+        .bind(dst, db.as_ref());
+    cpu.execute(plan.as_ref(), &b).unwrap();
+    let mut got = vec![0.0f32; 6];
+    cpu.download(db.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    // dst[0, d] = x[0, d] * 0.25 + x[1, d] * (-0.5) + x[0, d]
+    // dst[1, d] = x[0, d] * 1.0  + x[1, d] * 0.5    + x[1, d]
+    let want = [1.0, 3.25, -2.75, 1.75, -0.25, 3.5];
+    assert_eq!(got, want);
+}

@@ -12,6 +12,7 @@ mod dots3note;
 mod ernie;
 mod falcon_h1;
 mod gemma;
+mod gemma3n;
 mod glm5_next;
 mod glm_dsa;
 mod gpt_oss;
@@ -171,6 +172,18 @@ pub struct Config {
     /// The activation of the gated FFN, `arch::ffn_activation`'s for the file's architecture.
     /// `None` only in the `Default` placeholder.
     pub ffn_act: Option<Activation>,
+    /// Gemma 3n (`arch::GEMMA3N`): AltUp (`hc_mult = 4`), LAUREL (`laurel_rank = 64`),
+    /// per-layer embeddings (`n_embd_per_layer = 256`), activation sparsity (`n_layer_sparsity =
+    /// 10`), weightless per-head V-norm, attention scale `1.0`, SWA pattern `5`, KV sharing
+    /// (`n_layer_kv_from_start = 20`), and final logit softcap `30.0`.
+    pub gemma3n: bool,
+    /// `gemma3n` LAUREL bottleneck rank (`64`). `0` for every other arch.
+    pub laurel_rank: usize,
+    /// `gemma3n` number of leading layers applying `Op::GaussianTopk` activation sparsity on the
+    /// FFN gate (`10`). `0` for every other arch.
+    pub n_layer_sparsity: usize,
+    /// `gemma3n` standard deviation multiplier (`normal_dist.icdf(0.95)`) for `Op::GaussianTopk`.
+    pub sparsity_std_mul: f32,
     /// gemma4: adds per-layer heterogeneous head dims (the `*_swa` fields), a weightless RMSNorm on V,
     /// attention scale 1.0 (no 1/√d — QK-norm handles magnitude), a final logit softcap, and
     /// proportional RoPE (freq_factors) on the full-attention layers. `true` for gemma4 AND
@@ -892,7 +905,7 @@ impl Config {
         if !self.kv_source_map.is_empty() {
             return self.kv_source_map.get(il).is_none_or(|&src| src == il);
         }
-        if self.gemma4 && self.n_layer_kv_from_start > 0 {
+        if (self.gemma4 || self.gemma3n) && self.n_layer_kv_from_start > 0 {
             return il < self.n_layer_kv_from_start;
         }
         true

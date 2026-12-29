@@ -64,6 +64,7 @@ pub(super) struct LayerCtx<'a> {
     pub(super) v_ones: Option<TensorId>,
     pub(super) qk_ones: Option<TensorId>,
     pub(super) hc_ones: Option<TensorId>,
+    pub(super) altup_ones: Option<TensorId>,
     pub(super) engram_lookup_ones: Option<TensorId>,
     pub(super) ln_zero: Option<TensorId>,
     pub(super) mla_q_gain: Option<TensorId>,
@@ -612,6 +613,76 @@ pub(super) fn emit_layer(
     } = *lc.s;
     let nh = c.layer_n_head(l);
     let nff_l = c.layer_n_ff(l);
+    if c.gemma3n {
+        let (layer, mask) = layer_attention(lc, l);
+        let theta = c.layer_rope_theta(l);
+        let hfold = |_site: Site| false;
+        let cx = MixerCtx {
+            c,
+            batch,
+            start_pos,
+            ne,
+            nh,
+            eps,
+            hn,
+            sub,
+            q,
+            q16,
+            attn,
+            positions,
+            yarn_ff,
+            k_cache,
+            v_cache,
+            comp,
+            l,
+            mix_x: hn,
+            theta,
+            mask,
+            hadamard,
+            hfold: &hfold,
+            lfm_scratch,
+            qsa_tier: lc.qsa_tier,
+            msa_tier: lc.msa_tier,
+            hy_v4_flash_kpool: lc.hy_v4_flash_kpool,
+            kpool_tier: lc.kpool_tier,
+            head_gate,
+            attn_strided_ok: lc.attn_strided_ok,
+            attn_bias_ok: lc.attn_bias_ok,
+        };
+        let ffn = FfnCtx {
+            lw,
+            nff_l,
+            act,
+            hidden,
+            gubuf,
+            gbuf,
+            ubuf,
+            actbuf,
+            d_out,
+            router_tmp,
+            moe_in,
+            moe_out,
+            moe_latent,
+            shexp_gate,
+            tok_ids,
+            route_ask,
+            clamp_exp: None,
+            clamp_shexp: None,
+        };
+        super::gemma3n::emit_gemma3n_layer(
+            g,
+            lc,
+            l,
+            lw,
+            lin,
+            route_h,
+            last_mla_key_mask,
+            &cx,
+            &ffn,
+            &layer,
+        );
+        return;
+    }
     if let Some(pw) = lw.q4_ple {
         emit_q4_ple(g, lc, pw, lin);
     }
@@ -914,7 +985,7 @@ fn per_layer_mix_active(lc: &LayerCtx<'_>, lw: &LayerW) -> bool {
 }
 
 /// What layer `l`'s attention is built with: its widths, rope and KV source, and its mask.
-fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMask) {
+pub(super) fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMask) {
     let LayerCtx {
         c,
         gemma4,
@@ -962,7 +1033,7 @@ fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMask) {
     // gemma4: attn scale 1.0 (QK-norm controls magnitude); Granite uses `attention.scale` when
     // non-zero; everyone else 1/√hd. A YaRN file's rope magnitude reaches the score as
     // `yarn_score_gain_for` (1 without YaRN, and on a NoPE layer, which ropes nothing).
-    let scale = if gemma4 {
+    let scale = if gemma4 || c.gemma3n {
         1.0
     } else if c.attention_scale != 0.0 {
         c.attention_scale * c.yarn_score_gain_for(l)
@@ -1331,7 +1402,7 @@ fn emit_per_layer_mix(g: &mut Graph, lc: &LayerCtx<'_>, l: usize, lw: &LayerW, s
 }
 
 /// The layer's mixer by kind, into `sub`, and gemma's post-attention norm on it.
-fn emit_mixer(
+pub(super) fn emit_mixer(
     g: &mut Graph,
     lc: &LayerCtx<'_>,
     cx: &MixerCtx<'_>,

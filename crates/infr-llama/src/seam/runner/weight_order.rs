@@ -6,8 +6,8 @@
 //! binds weights to the wrong handles, silently.
 use crate::Config;
 use crate::seam::weights::{
-    Dsv41EngramW, FfnW, HcTriple, LayerHcW, LayerW, MixerW, MoeBiasW, MoeSharedW, Qwen4HcMixW,
-    Qwen4PleW,
+    AltupLaurelW, Dsv41EngramW, FfnW, HcTriple, LayerHcW, LayerW, MixerW, MoeBiasW, MoeSharedW,
+    Qwen4HcMixW, Qwen4PleW,
 };
 use crate::seam::{BindWeight, WBytes};
 use anyhow::{Result as AResult, anyhow};
@@ -31,10 +31,10 @@ use mixers::{
     upload_mamba2, upload_mla, upload_short_conv,
 };
 use model_wide::{
-    declare_exl3_signs, declare_gather_tables, declare_hadamard, declare_head, declare_ones,
-    declare_per_layer_projection, declare_rope_gain, declare_self_cond, upload_exl3_signs,
-    upload_gather_tables, upload_hadamard, upload_head, upload_ones, upload_per_layer_projection,
-    upload_rope_gain, upload_self_cond,
+    declare_altup_proj, declare_exl3_signs, declare_gather_tables, declare_hadamard, declare_head,
+    declare_ones, declare_per_layer_projection, declare_rope_gain, declare_self_cond,
+    upload_altup_proj, upload_exl3_signs, upload_gather_tables, upload_hadamard, upload_head,
+    upload_ones, upload_per_layer_projection, upload_rope_gain, upload_self_cond,
 };
 
 /// What uploading a model's weights reads: the backend and its binder, the file, the model, and
@@ -120,6 +120,8 @@ pub(super) struct Declared {
     pub(super) self_cond: SelfCond,
     pub(super) mp_w: Option<TensorId>,
     pub(super) pn_w: Option<TensorId>,
+    pub(super) altup_proj: Option<TensorId>,
+    pub(super) altup_unembd_proj: Option<TensorId>,
     pub(super) ones: Ones,
     pub(super) mla_q_gain: Option<TensorId>,
     pub(super) ix_q_gain: Option<TensorId>,
@@ -141,6 +143,8 @@ pub(super) struct SelfCond {
 pub(super) struct Ones {
     /// gemma4's per-head V norm.
     pub(super) v: Option<TensorId>,
+    /// Gemma 3n's `[hc_mult]` ones vector for `altup_correct_coef + 1.0`.
+    pub(super) altup: Option<TensorId>,
     /// The dual-FFN MoE router's input norm. The prologue also uses it for the canvas
     /// embedding's post-norm on a `gpu_sc` build.
     pub(super) router: Option<TensorId>,
@@ -319,6 +323,7 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
     upload_gather_tables(&mut up)?;
     upload_self_cond(&mut up)?;
     upload_per_layer_projection(&mut up)?;
+    upload_altup_proj(&mut up)?;
     upload_ones(&mut up)?;
     upload_rope_gain(&mut up)?;
     upload_hadamard(&mut up)?;
@@ -381,6 +386,7 @@ pub(super) fn declare_weights(
     let (w_embd, w_ple) = declare_gather_tables(&mut d, w_lm);
     let self_cond = declare_self_cond(&mut d);
     let (mp_w, pn_w) = declare_per_layer_projection(&mut d);
+    let (altup_proj, altup_unembd_proj) = declare_altup_proj(&mut d);
     let ones = declare_ones(&mut d);
     let (mla_q_gain, ix_q_gain) = declare_rope_gain(&mut d);
     let hadamard = declare_hadamard(&mut d);
@@ -416,6 +422,8 @@ pub(super) fn declare_weights(
         self_cond,
         mp_w,
         pn_w,
+        altup_proj,
+        altup_unembd_proj,
         ones,
         mla_q_gain,
         ix_q_gain,
@@ -605,7 +613,8 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     upload_pre_ffn_norms(up, l)?;
     upload_ffn(up, l)?;
     upload_post_ffn(up, l)?;
-    upload_per_layer_input(up, l)
+    upload_per_layer_input(up, l)?;
+    upload_gemma3n_layer(up, l)
 }
 
 fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
@@ -668,6 +677,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     let ffn = declare_ffn(d, l);
     let (ffn_sub_norm, post_ffw) = declare_post_ffn(d);
     let [pl_inp_gate, pl_proj, pl_post_norm] = declare_per_layer_input(d);
+    let gemma3n = declare_gemma3n_layer(d);
     LayerW {
         attn_norm,
         attn_res_score,
@@ -686,6 +696,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         pl_inp_gate,
         pl_proj,
         pl_post_norm,
+        gemma3n,
     }
 }
 
@@ -1192,4 +1203,35 @@ fn declare_per_layer_input(d: &mut Declarer<'_>) -> [Option<TensorId>; 3] {
     } else {
         [None; 3]
     }
+}
+
+fn upload_gemma3n_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    if up.cx.c.gemma3n {
+        for name in [
+            "altup_correct_coef.weight",
+            "altup_correct_scale.weight",
+            "altup_predict_coef.weight",
+            "altup_router.weight",
+            "altup_router_norm.weight",
+            "laurel_l.weight",
+            "laurel_r.weight",
+            "laurel_post_norm.weight",
+        ] {
+            up.wload_layer(l, name)?;
+        }
+    }
+    Ok(())
+}
+
+fn declare_gemma3n_layer(d: &mut Declarer<'_>) -> Option<AltupLaurelW> {
+    d.cx.c.gemma3n.then(|| AltupLaurelW {
+        correct_coef: d.wpush(),
+        correct_scale: d.wpush(),
+        predict_coef: d.wpush(),
+        router: d.wpush(),
+        router_norm: d.wpush(),
+        laurel_l: d.wpush(),
+        laurel_r: d.wpush(),
+        laurel_post_norm: d.wpush(),
+    })
 }

@@ -34,6 +34,7 @@ pub(super) struct TailCtx<'a> {
     pub(super) hadamard: &'a Option<crate::hadamard::HadamardOps>,
     pub(super) hc_head: Option<HcTriple>,
     pub(super) q4_hc_head: Option<Qwen4HcMixW>,
+    pub(super) altup_unembd_proj: Option<TensorId>,
     pub(super) hc_carry: bool,
     pub(super) hc_ones: Option<TensorId>,
     pub(super) ln_zero: Option<TensorId>,
@@ -154,6 +155,8 @@ pub(super) fn emit_hc_head(g: &mut Graph, cx: &TailCtx<'_>) {
             s: 1.0 / hc_mult as f32,
             n: batch_u32 * ne_u32,
         });
+    } else if c.gemma3n && !hc_carry {
+        super::gemma3n::emit_gemma3n_head(g, cx);
     }
 }
 

@@ -369,7 +369,29 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             alpha_p: _,
             beta: _,
             eps: _,
+        }
+        | Op::GaussianTopk {
+            x,
+            dst,
+            rows: _,
+            dim: _,
+            std_mul: _,
         } => vec![x, dst],
+        Op::MatchMagnitude {
+            x,
+            target,
+            dst,
+            rows: _,
+            dim: _,
+        } => vec![x, target, dst],
+        Op::AltupPredict {
+            x,
+            coefs,
+            dst,
+            rows: _,
+            n_altup: _,
+            n_embd: _,
+        } => vec![x, coefs, dst],
         Op::PleGate {
             key,
             query,
@@ -1114,6 +1136,28 @@ fn every_op() -> Vec<Op> {
             alpha_p: 0.0,
             beta: 0.0,
             eps: 0.0,
+        },
+        Op::GaussianTopk {
+            x: t(),
+            dst: t(),
+            rows: 0,
+            dim: 0,
+            std_mul: 0.0,
+        },
+        Op::MatchMagnitude {
+            x: t(),
+            target: t(),
+            dst: t(),
+            rows: 0,
+            dim: 0,
+        },
+        Op::AltupPredict {
+            x: t(),
+            coefs: t(),
+            dst: t(),
+            rows: 0,
+            n_altup: 0,
+            n_embd: 0,
         },
         Op::PleGate {
             key: t(),

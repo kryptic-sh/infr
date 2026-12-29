@@ -61,6 +61,10 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "per_layer_proj_norm.weight" if c.n_embd_per_layer > 0 => {
             return Some(vec![c.n_embd_per_layer]);
         }
+        // Gemma 3n AltUp widening and unembed projections.
+        "altup_proj.weight" | "altup_unembd_proj.weight" if c.gemma3n => {
+            return Some(vec![ne, ne, c.hc_mult - 1]);
+        }
         // DiffusionGemma top-level self-conditioning gated-GELU MLP.
         "self_cond_pre_norm.weight" if c.diffusion_gemma => return Some(vec![ne]),
         "self_cond_gate.weight" | "self_cond_up.weight" if c.diffusion_gemma => {
@@ -377,6 +381,17 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "inp_gate.weight" if c.n_embd_per_layer > 0 => vec![ne, c.n_embd_per_layer],
         "proj.weight" if c.n_embd_per_layer > 0 => vec![c.n_embd_per_layer, ne],
         "post_norm.weight" if c.n_embd_per_layer > 0 => vec![ne],
+        // Gemma 3n AltUp + LAUREL per-layer tensors.
+        "altup_correct_coef.weight" if c.gemma3n => vec![c.hc_mult, c.hc_mult],
+        "altup_correct_scale.weight" | "altup_router_norm.weight" | "laurel_post_norm.weight"
+            if c.gemma3n =>
+        {
+            vec![ne]
+        }
+        "altup_predict_coef.weight" if c.gemma3n => vec![c.hc_mult, c.hc_mult * c.hc_mult],
+        "altup_router.weight" if c.gemma3n => vec![ne, c.hc_mult],
+        "laurel_l.weight" if c.gemma3n => vec![ne, c.laurel_rank],
+        "laurel_r.weight" if c.gemma3n => vec![c.laurel_rank, ne],
         // gemma4 / DiffusionGemma per-layer scalar output multiplier(s).
         "layer_output_scale.weight" if c.gemma4 || c.diffusion_gemma => vec![1],
         "enc_layer_output_scale.weight" if c.diffusion_gemma => vec![1],

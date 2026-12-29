@@ -41,8 +41,14 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// `glm5-next`, and `nemotron_h` / `nemotron_h_moe` run on CPU and Vulkan and are refused on
 /// Metal and EP; `lfm2` / `lfm2moe`, `falcon-h1`, `granitehybrid`, `plamo2`, `cohere2` /
 /// `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`, `dots3note`, `minicpm5_moe`, `afmoe`,
-/// `mellum`, and `apertus` run on CPU only and are refused on Vulkan, Metal, and EP).
+/// `mellum`, `apertus`, and `gemma3n` run on CPU only and are refused on Vulkan, Metal, and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
+    if c.gemma3n && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            crate::arch::GEMMA3N
+        ));
+    }
     if c.lfm2 && be_name != "cpu" {
         let arch = if c.moe.is_some() {
             crate::arch::LFM2MOE
@@ -767,6 +773,24 @@ mod tests {
             assert!(
                 err.contains("dots3note") && err.contains("CPU only"),
                 "dots3note on {be}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn gemma3n_allows_cpu_and_refuses_vulkan_metal_and_ep() {
+        let cfg = Config {
+            gemma3n: true,
+            ..Config::default()
+        };
+        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
+        for be in ["vulkan", "metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("non-CPU backend must refuse gemma3n")
+                .to_string();
+            assert!(
+                err.contains("gemma3n") && err.contains("CPU only"),
+                "gemma3n on {be}: {err}"
             );
         }
     }

@@ -1022,7 +1022,10 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::HyperConnectPostIndep { .. } => lower::hyper::hyper_connect_post_indep(cx, op),
         Op::Silu { .. } => lower::arithmetic::silu(cx, op),
         Op::ReluSquared { .. } => lower::arithmetic::relu_squared(cx, op),
-        Op::Xielu { .. } => Err(Error::Unsupported(format!(
+        Op::Xielu { .. }
+        | Op::GaussianTopk { .. }
+        | Op::MatchMagnitude { .. }
+        | Op::AltupPredict { .. } => Err(Error::Unsupported(format!(
             "vulkan backend: Op::{} is not yet implemented",
             op.kind()
         ))),

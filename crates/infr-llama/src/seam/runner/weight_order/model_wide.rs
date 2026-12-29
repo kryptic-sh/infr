@@ -184,6 +184,24 @@ pub(super) fn declare_per_layer_projection(
     }
 }
 
+/// Gemma 3n: model-wide `altup_proj.weight` and `altup_unembd_proj.weight`.
+pub(super) fn upload_altup_proj(up: &mut Uploader<'_>) -> AResult<()> {
+    if up.cx.c.gemma3n {
+        up.wload(&["altup_proj.weight"])?;
+        up.wload(&["altup_unembd_proj.weight"])?;
+    }
+    Ok(())
+}
+
+/// `(altup_proj, altup_unembd_proj)`.
+pub(super) fn declare_altup_proj(d: &mut Declarer<'_>) -> (Option<TensorId>, Option<TensorId>) {
+    if d.cx.c.gemma3n {
+        (Some(d.wpush()), Some(d.wpush()))
+    } else {
+        (None, None)
+    }
+}
+
 /// The weightless norms' unit weights: `Op::RmsNorm` and `QkNorm` require a weight, so a vector
 /// of 1.0 stands for none (`x * s * 1.0 == x * s` in IEEE).
 pub(super) fn upload_ones(up: &mut Uploader<'_>) -> AResult<()> {
@@ -191,8 +209,11 @@ pub(super) fn upload_ones(up: &mut Uploader<'_>) -> AResult<()> {
     // gemma4 weightless per-head V-norm = `QkNorm` with a unit weight (out = x/rms). One
     // ones-vector of the max head dim serves every layer (a narrower layer reads its leading
     // prefix).
-    if c.gemma4 {
+    if c.gemma4 || c.gemma3n {
         up.vector(&vec![1.0f32; c.max_head_dim()])?;
+    }
+    if c.gemma3n {
+        up.vector(&vec![1.0f32; c.hc_mult])?;
     }
     // dual-FFN MoE (diffusion-gemma / gemma4 26B-A4B): weightless FULL-WIDTH (ne-wide) RMSNorm
     // for the MoE router's own input (`rmsnorm_noscale(attn_out)`, see the graph-build wiring) —
@@ -230,7 +251,8 @@ pub(super) fn upload_ones(up: &mut Uploader<'_>) -> AResult<()> {
 
 pub(super) fn declare_ones(d: &mut Declarer<'_>) -> Ones {
     let c = d.cx.c;
-    let v = c.gemma4.then(|| d.wpush());
+    let v = (c.gemma4 || c.gemma3n).then(|| d.wpush());
+    let altup = c.gemma3n.then(|| d.wpush());
     let router = c.dual_moe().then(|| d.wpush());
     let qk = c.kq_l2norm.then(|| d.wpush());
     let hc = (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core() || c.glm5_next).then(|| d.wpush());
@@ -238,6 +260,7 @@ pub(super) fn declare_ones(d: &mut Declarer<'_>) -> Ones {
     let ln_zero = c.layer_norm.then(|| d.wpush());
     Ones {
         v,
+        altup,
         router,
         qk,
         hc,

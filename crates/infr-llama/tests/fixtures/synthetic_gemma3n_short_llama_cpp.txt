@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic gemma3n (12L split QKV + AltUp + LAUREL + PLE + GaussianTopk + SWA) of synthetic_gemma3n.rs at
+# the last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_gemma3n -- --ignored \
+#   synthetic_gemma3n_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 1.5387535e-3
+# tokens: 3
+5.644805e-1
+4.9301434e-1
+1.793083e-1
+-1.5371057e-1
+-7.485023e-2
+-1.8137111e-1
+2.850658e-1
+4.1239107e-1
+3.924368e-1
+-6.7445976e-1
+1.0988098e-1
+1.1751289e0
+4.6461093e-1
+-1.6374406e-1
+1.4424183e0
+-6.370132e-1
+-5.9363675e-1
+3.9071187e-1
+-3.0357555e-1
+-4.8354346e-2
+5.0592124e-1
+6.129413e-1
+9.6456015e-1
+5.743504e-3
+-6.2513405e-1
+-3.238748e-1
+2.339916e-1
+-1.2046046e0
+6.68613e-1
+-7.133183e-1
+6.437822e-1
+-5.000776e-1
+3.0724517e-1
+3.829237e-1
+-2.1710461e-1
+5.7640404e-1
+-5.94069e-1
+3.3545268e-1
+2.019867e-2
+4.5626986e-1
+3.3643728e-1
+4.9445692e-1
+8.3341074e-1
+-1.0452032e-2
+5.6324873e-2
+5.2321035e-1
+-1.8846636e-1
+6.652746e-1
+-4.9582842e-1
+6.457019e-1
+4.1862008e-1
+-9.098449e-2
+8.0352575e-2
+4.1905186e-1
+2.260682e-1
+4.5501247e-1
+3.6314934e-1
+-4.509523e-1
+1.347462e-1
+-2.9828608e-1
+-1.1699631e-1
+-1.0589137e0
+-1.0036022e-2
+-7.998135e-2

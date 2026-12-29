@@ -50,6 +50,7 @@ mod denoise;
 mod dsv4;
 mod embed;
 mod ffn;
+mod gemma3n;
 mod handles;
 mod kpool;
 mod layer;
@@ -109,6 +110,7 @@ fn f16_2d(rows: usize, cols: usize) -> TensorDesc {
 /// rationale.
 pub fn fuse_gu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
     combined_gu
+        && !c.gemma3n
         && !g
             .tensors()
             .iter()

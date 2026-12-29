@@ -252,11 +252,18 @@ impl ArchCtx<'_> {
             cohere2,
             afmoe,
             dots3note,
+            gemma3n,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // The period of a file that names none: `openai-moe.cpp` loads 2, gemma 6.
-        let default_pattern = if gpt_oss { 2 } else { 6 };
+        // The period of a file that names none: `openai-moe.cpp` loads 2, gemma3n loads 5, gemma 6.
+        let default_pattern = if gpt_oss {
+            2
+        } else if gemma3n {
+            5
+        } else {
+            6
+        };
         // deepseek4 keeps `swa_pattern` at 0: the field means "every p-th layer is FULL", and V4
         // has no full layers (`set_swa_pattern(0)`). `Config::is_swa_layer` special-cases the arch
         // instead — reading `attention.sliding_window_pattern` here would invent a period the file

@@ -348,6 +348,165 @@ impl CpuBackend {
         Ok(())
     }
 
+    pub(super) fn op_gaussian_topk(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx { vals, rc, .. } = cx;
+        let Op::GaussianTopk {
+            x,
+            dst,
+            rows,
+            dim,
+            std_mul,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::GaussianTopk` here")
+        };
+        let (rows, dim) = (rows as usize, dim as usize);
+        ensure!(
+            dim >= 2 && std_mul.is_finite(),
+            "cpu Op::GaussianTopk: dim ({dim}) must be >= 2 and std_mul ({std_mul}) must be finite"
+        );
+        let total = rows.checked_mul(dim).ok_or_else(|| {
+            infr_core::error::Error::backend(format!(
+                "cpu Op::GaussianTopk: shape overflow ({rows} x {dim})"
+            ))
+        })?;
+        let xs = &vals[x.0 as usize];
+        ensure!(
+            xs.len() >= total,
+            "cpu Op::GaussianTopk: x holds {} elements, short of {total}",
+            xs.len()
+        );
+        if total == 0 {
+            let out = rc.zeroed(0);
+            rc.set(vals, dst.0 as usize, out);
+            return Ok(());
+        }
+        let mut out = rc.for_overwrite(total);
+        self.pool().for_chunks_mut(&mut out, dim, 1, &|r, orow| {
+            let xrow = &xs[r * dim..(r + 1) * dim];
+            let mean = xrow.iter().copied().sum::<f32>() / dim as f32;
+            let var_sum: f32 = xrow
+                .iter()
+                .map(|&v| {
+                    let d = v - mean;
+                    d * d
+                })
+                .sum();
+            let std = (var_sum / (dim - 1) as f32).sqrt();
+            let cutoff = mean + std * std_mul;
+            for (o, &xv) in orow.iter_mut().zip(xrow) {
+                *o = (xv - cutoff).max(0.0);
+            }
+        });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
+    pub(super) fn op_match_magnitude(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx { vals, rc, .. } = cx;
+        let Op::MatchMagnitude {
+            x,
+            target,
+            dst,
+            rows,
+            dim,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::MatchMagnitude` here")
+        };
+        let (rows, dim) = (rows as usize, dim as usize);
+        ensure!(dim >= 1, "cpu Op::MatchMagnitude: dim must be >= 1");
+        let total = rows.checked_mul(dim).ok_or_else(|| {
+            infr_core::error::Error::backend(format!(
+                "cpu Op::MatchMagnitude: shape overflow ({rows} x {dim})"
+            ))
+        })?;
+        let xs = &vals[x.0 as usize];
+        let ts = &vals[target.0 as usize];
+        ensure!(
+            xs.len() >= total && ts.len() >= total,
+            "cpu Op::MatchMagnitude: operand buffer too small for {rows}x{dim}"
+        );
+        if total == 0 {
+            let out = rc.zeroed(0);
+            rc.set(vals, dst.0 as usize, out);
+            return Ok(());
+        }
+        let mut out = rc.for_overwrite(total);
+        self.pool().for_chunks_mut(&mut out, dim, 4, &|r, orow| {
+            let xrow = &xs[r * dim..(r + 1) * dim];
+            let trow = &ts[r * dim..(r + 1) * dim];
+            let t_mag = trow.iter().map(|&v| v * v).sum::<f32>().sqrt();
+            let x_mag = xrow.iter().map(|&v| v * v).sum::<f32>().sqrt();
+            for (o, &xv) in orow.iter_mut().zip(xrow) {
+                *o = (xv * t_mag) / x_mag;
+            }
+        });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
+    pub(super) fn op_altup_predict(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx { vals, rc, .. } = cx;
+        let Op::AltupPredict {
+            x,
+            coefs,
+            dst,
+            rows,
+            n_altup,
+            n_embd,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::AltupPredict` here")
+        };
+        let (rows, na, ne) = (rows as usize, n_altup as usize, n_embd as usize);
+        ensure!(
+            na >= 1 && ne >= 1,
+            "cpu Op::AltupPredict: n_altup ({na}) and n_embd ({ne}) must be >= 1"
+        );
+        let na2 = na.checked_mul(na).ok_or_else(|| {
+            infr_core::error::Error::backend("cpu Op::AltupPredict: n_altup^2 overflow")
+        })?;
+        let stride = na.checked_mul(ne).ok_or_else(|| {
+            infr_core::error::Error::backend("cpu Op::AltupPredict: stream stride overflow")
+        })?;
+        let need_x = rows.checked_mul(stride).ok_or_else(|| {
+            infr_core::error::Error::backend("cpu Op::AltupPredict: x size overflow")
+        })?;
+        let need_c = rows.checked_mul(na2).ok_or_else(|| {
+            infr_core::error::Error::backend("cpu Op::AltupPredict: coefs size overflow")
+        })?;
+        let xs = &vals[x.0 as usize];
+        let cs = &vals[coefs.0 as usize];
+        ensure!(
+            xs.len() >= need_x && cs.len() >= need_c,
+            "cpu Op::AltupPredict: operand buffer too small for {rows}x{na}x{ne}"
+        );
+        if need_x == 0 {
+            let out = rc.zeroed(0);
+            rc.set(vals, dst.0 as usize, out);
+            return Ok(());
+        }
+        let mut out = rc.for_overwrite(need_x);
+        self.pool().for_chunks_mut(&mut out, stride, 1, &|t, orow| {
+            let xrow = &xs[t * stride..(t + 1) * stride];
+            let crow = &cs[t * na2..(t + 1) * na2];
+            for dst_s in 0..na {
+                let doff = dst_s * ne;
+                let coff = dst_s * na;
+                for d in 0..ne {
+                    let mut sum = 0.0f32;
+                    for src_s in 0..na {
+                        sum += xrow[src_s * ne + d] * crow[coff + src_s];
+                    }
+                    orow[doff + d] = sum + xrow[doff + d];
+                }
+            }
+        });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
     // Broadcast multiply: the length-`n` `vec` scales every one of `rows` rows
     // (diffusion-gemma's router input scale — the multiplicative twin of `AddBias`).
     pub(super) fn op_mul_vec(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {

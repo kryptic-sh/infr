@@ -255,6 +255,9 @@ fn op_name(op: &Op) -> &'static str {
         Op::Silu { .. } => "Silu",
         Op::ReluSquared { .. } => "ReluSquared",
         Op::Xielu { .. } => "Xielu",
+        Op::GaussianTopk { .. } => "GaussianTopk",
+        Op::MatchMagnitude { .. } => "MatchMagnitude",
+        Op::AltupPredict { .. } => "AltupPredict",
         Op::PleGate { .. } => "PleGate",
         Op::IndexPool { .. } => "IndexPool",
         Op::IndexPoolSelect { .. } => "IndexPoolSelect",
@@ -620,6 +623,9 @@ impl MetalBackend {
             | Op::Silu { .. }
             | Op::ReluSquared { .. }
             | Op::Xielu { .. }
+            | Op::GaussianTopk { .. }
+            | Op::MatchMagnitude { .. }
+            | Op::AltupPredict { .. }
             | Op::Mamba2 { .. }
             | Op::PleGate { .. }
             | Op::IndexPool { .. }

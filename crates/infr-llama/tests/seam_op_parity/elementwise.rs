@@ -1101,3 +1101,132 @@ fn xielu_cpu_parity() {
         }
     }
 }
+
+/// CPU reference checks for `Op::GaussianTopk`, `Op::MatchMagnitude`, and `Op::AltupPredict`
+/// (`gemma3n`) against independent `f64` calculations.
+#[test]
+fn gemma3n_ops_cpu_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+
+    // Op::GaussianTopk
+    let (rows, dim, std_mul) = (3usize, 12usize, 1.644_853_4f32);
+    let gx = synth(rows * dim, 41);
+    let mut g_gt = Graph::new();
+    let gx_in = g_gt.input(f32d(rows * dim));
+    let g_dst = g_gt.output(f32d(rows * dim));
+    g_gt.push(Op::GaussianTopk {
+        x: gx_in,
+        dst: g_dst,
+        rows: rows as u32,
+        dim: dim as u32,
+        std_mul,
+    });
+    let got_gt = run(&cpu, &g_gt, &[(gx_in, &gx)], &[], g_dst, rows * dim);
+    for r in 0..rows {
+        let row = &gx[r * dim..(r + 1) * dim];
+        let mean = row.iter().map(|&v| v as f64).sum::<f64>() / dim as f64;
+        let var = row
+            .iter()
+            .map(|&v| {
+                let d = v as f64 - mean;
+                d * d
+            })
+            .sum::<f64>()
+            / (dim - 1) as f64;
+        let cutoff = mean + var.sqrt() * std_mul as f64;
+        for c in 0..dim {
+            let want = (row[c] as f64 - cutoff).max(0.0);
+            assert!(
+                (got_gt[r * dim + c] as f64 - want).abs() < 1e-5,
+                "GaussianTopk[{r},{c}]: got {}, want {want}",
+                got_gt[r * dim + c]
+            );
+        }
+    }
+
+    // Op::MatchMagnitude
+    let gt = synth(rows * dim, 42);
+    let mut g_mm = Graph::new();
+    let mx_in = g_mm.input(f32d(rows * dim));
+    let mt_in = g_mm.input(f32d(rows * dim));
+    let m_dst = g_mm.output(f32d(rows * dim));
+    g_mm.push(Op::MatchMagnitude {
+        x: mx_in,
+        target: mt_in,
+        dst: m_dst,
+        rows: rows as u32,
+        dim: dim as u32,
+    });
+    let got_mm = run(
+        &cpu,
+        &g_mm,
+        &[(mx_in, &gx), (mt_in, &gt)],
+        &[],
+        m_dst,
+        rows * dim,
+    );
+    for r in 0..rows {
+        let xr = &gx[r * dim..(r + 1) * dim];
+        let tr = &gt[r * dim..(r + 1) * dim];
+        let x_mag = xr
+            .iter()
+            .map(|&v| (v as f64) * (v as f64))
+            .sum::<f64>()
+            .sqrt();
+        let t_mag = tr
+            .iter()
+            .map(|&v| (v as f64) * (v as f64))
+            .sum::<f64>()
+            .sqrt();
+        for c in 0..dim {
+            let want = (xr[c] as f64 * t_mag) / x_mag;
+            assert!(
+                (got_mm[r * dim + c] as f64 - want).abs() < 1e-5,
+                "MatchMagnitude[{r},{c}]: got {}, want {want}",
+                got_mm[r * dim + c]
+            );
+        }
+    }
+
+    // Op::AltupPredict
+    let (na, ne) = (4usize, 6usize);
+    let ax = synth(rows * na * ne, 43);
+    let ac = synth(rows * na * na, 44);
+    let mut g_ap = Graph::new();
+    let ax_in = g_ap.input(f32d(rows * na * ne));
+    let ac_in = g_ap.input(f32d(rows * na * na));
+    let a_dst = g_ap.output(f32d(rows * na * ne));
+    g_ap.push(Op::AltupPredict {
+        x: ax_in,
+        coefs: ac_in,
+        dst: a_dst,
+        rows: rows as u32,
+        n_altup: na as u32,
+        n_embd: ne as u32,
+    });
+    let got_ap = run(
+        &cpu,
+        &g_ap,
+        &[(ax_in, &ax), (ac_in, &ac)],
+        &[],
+        a_dst,
+        rows * na * ne,
+    );
+    for t in 0..rows {
+        for dst_s in 0..na {
+            for d in 0..ne {
+                let mut sum = 0.0f64;
+                for src_s in 0..na {
+                    sum += ax[t * na * ne + src_s * ne + d] as f64
+                        * ac[t * na * na + dst_s * na + src_s] as f64;
+                }
+                let want = sum + ax[t * na * ne + dst_s * ne + d] as f64;
+                let got = got_ap[t * na * ne + dst_s * ne + d] as f64;
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "AltupPredict[{t},{dst_s},{d}]: got {got}, want {want}"
+                );
+            }
+        }
+    }
+}

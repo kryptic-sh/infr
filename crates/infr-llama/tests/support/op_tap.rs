@@ -169,7 +169,8 @@ fn op_family(op: &Op) -> &'static str {
         Op::GatedAct { .. }
         | Op::GatedActFused { .. }
         | Op::ReluSquared { .. }
-        | Op::Xielu { .. } => "activation",
+        | Op::Xielu { .. }
+        | Op::GaussianTopk { .. } => "activation",
         Op::Rope { .. } | Op::QkNormRope { .. } => "RoPE",
         Op::EmbedGather { .. } => "embedding",
         other => other.kind(),
@@ -559,6 +560,10 @@ pub fn row_width(graph: &Graph, end: usize, tensor: TensorId) -> usize {
             } => n_vhead * head_v,
             Op::GatedAct { nff, .. } => nff,
             Op::ReluSquared { n, .. } | Op::Xielu { n, .. } => n,
+            Op::GaussianTopk { dim, .. } | Op::MatchMagnitude { dim, .. } => dim,
+            Op::AltupPredict {
+                n_altup, n_embd, ..
+            } => n_altup * n_embd,
             Op::RmsNorm { dim, .. } => dim,
             Op::Add { a, .. } => row_width(graph, i, a) as u32,
             Op::GatedActFused { nff, .. } => nff,

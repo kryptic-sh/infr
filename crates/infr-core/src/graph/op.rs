@@ -901,6 +901,39 @@ pub enum Op {
         beta: f32,
         eps: f32,
     },
+    /// Activation sparsity (`gemma3n` FFN gate on the first `n_layer_sparsity` layers): for each
+    /// row `r` of `dim >= 2` elements, compute `mean = (sum_i x[r, i]) / dim` and sample standard
+    /// deviation `std = sqrt(sum_i (x[r, i] - mean)^2 / (dim - 1))`, then clamp
+    /// `dst[r, i] = max(x[r, i] - (mean + std * std_mul), 0)`. In place when `dst == x`.
+    GaussianTopk {
+        x: TensorId,
+        dst: TensorId,
+        rows: u32,
+        dim: u32,
+        std_mul: f32,
+    },
+    /// Per-row L2 magnitude match (`gemma3n` AltUp widen and unembed): for each row `r` of `dim`
+    /// elements, scale `x[r, :]` to have the same Euclidean norm as `target[r, :]`:
+    /// `dst[r, i] = (x[r, i] * sqrt(sum_j target[r, j]^2)) / sqrt(sum_j x[r, j]^2)`.
+    /// In place when `dst == x`.
+    MatchMagnitude {
+        x: TensorId,
+        target: TensorId,
+        dst: TensorId,
+        rows: u32,
+        dim: u32,
+    },
+    /// AltUp prediction step (`gemma3n` per-layer stream mix): given widened streams
+    /// `x: [rows, n_altup, n_embd]` and per-token mixing matrices `coefs: [rows, n_altup * n_altup]`,
+    /// computes `dst[t, dst_s, d] = sum_{src_s} x[t, src_s, d] * coefs[t, dst_s * n_altup + src_s] + x[t, dst_s, d]`.
+    AltupPredict {
+        x: TensorId,
+        coefs: TensorId,
+        dst: TensorId,
+        rows: u32,
+        n_altup: u32,
+        n_embd: u32,
+    },
     /// Per-layer n-gram hash embedding gate (`qwen4exp` PLE and `deepseek41` Engram):
     ///
     /// ```text
@@ -1959,6 +1992,9 @@ impl Op {
             Self::Silu { .. } => "Silu",
             Self::ReluSquared { .. } => "ReluSquared",
             Self::Xielu { .. } => "Xielu",
+            Self::GaussianTopk { .. } => "GaussianTopk",
+            Self::MatchMagnitude { .. } => "MatchMagnitude",
+            Self::AltupPredict { .. } => "AltupPredict",
             Self::PleGate { .. } => "PleGate",
             Self::IndexPool { .. } => "IndexPool",
             Self::IndexPoolSelect { .. } => "IndexPoolSelect",
@@ -2299,8 +2335,19 @@ impl Op {
             }
             Self::Silu { x, dst, .. }
             | Self::ReluSquared { x, dst, .. }
-            | Self::Xielu { x, dst, .. } => {
+            | Self::Xielu { x, dst, .. }
+            | Self::GaussianTopk { x, dst, .. } => {
                 on_read(x);
+                on_write(dst);
+            }
+            Self::MatchMagnitude { x, target, dst, .. } => {
+                on_read(x);
+                on_read(target);
+                on_write(dst);
+            }
+            Self::AltupPredict { x, coefs, dst, .. } => {
+                on_read(x);
+                on_read(coefs);
                 on_write(dst);
             }
             Self::PleGate {
@@ -2988,8 +3035,19 @@ impl Op {
             }
             Self::Silu { x, dst, .. }
             | Self::ReluSquared { x, dst, .. }
-            | Self::Xielu { x, dst, .. } => {
+            | Self::Xielu { x, dst, .. }
+            | Self::GaussianTopk { x, dst, .. } => {
                 r(x);
+                w(dst);
+            }
+            Self::MatchMagnitude { x, target, dst, .. } => {
+                r(x);
+                r(target);
+                w(dst);
+            }
+            Self::AltupPredict { x, coefs, dst, .. } => {
+                r(x);
+                r(coefs);
                 w(dst);
             }
             Self::PleGate {

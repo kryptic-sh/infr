@@ -351,6 +351,7 @@ impl ArchCtx<'_> {
             qwen3next,
             qwen4exp,
             mistral3,
+            gemma3n,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -407,7 +408,8 @@ impl ArchCtx<'_> {
             || dots3note
             || minicpm5_moe
             || afmoe
-            || mellum)
+            || mellum
+            || gemma3n)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -431,6 +433,7 @@ impl ArchCtx<'_> {
             lfm3,
             mimo2,
             gemma,
+            gemma3n,
             gpt_oss,
             step35,
             hy_v4_flash,
@@ -452,6 +455,7 @@ impl ArchCtx<'_> {
             || hy_v4_flash
             || dots3note
             || cohere2
+            || gemma3n
         {
             self.req_dim("attention.sliding_window")?
         } else if gemma || (lfm2 && !lfm2_moe) || afmoe || mellum {

@@ -16,6 +16,11 @@ use super::super::dots3note::{
 use super::super::ernie::ernie4_5_moe_tensors;
 use super::super::falcon_h1::falcon_h1_checks;
 use super::super::gemma::gemma3_linear_factor;
+use super::super::gemma3n::{
+    GEMMA3N_FINAL_SOFTCAP, GEMMA3N_LAUREL_RANK, GEMMA3N_N_ALTUP, GEMMA3N_N_EMBD_ALTUP,
+    GEMMA3N_N_LAYER_KV_FROM_START, GEMMA3N_N_LAYER_SPARSITY, GEMMA3N_SPARSITY_STD_MUL,
+    gemma3n_checks,
+};
 use super::super::glm_dsa::{
     glm_dsa_checks, glm_dsa_indexer_types, parse_indexer_types, parse_per_layer_bools,
 };
@@ -128,6 +133,7 @@ impl Config {
             llama4,
             ernie4_5_moe,
             diffusion_gemma,
+            gemma3n,
             gemma4,
             gemma,
             gemma4_moe,
@@ -379,6 +385,8 @@ impl Config {
             hy_hc_mult
         } else if glm5_next {
             g5_hc_mult
+        } else if gemma3n {
+            GEMMA3N_N_ALTUP
         } else {
             hc_mult
         };
@@ -645,7 +653,24 @@ impl Config {
         )?;
         cx.check_indexer_width(indexer_head_size, rope_dim, &compress_ratios)?;
         cx.check_head_rows(n_head, n_head_swa, head_dim, head_dim_swa)?;
-        let (final_softcap, n_embd_per_layer, n_layer_kv_from_start) = cx.gemma4_keys(n_layer)?;
+        let (final_softcap, n_embd_per_layer, n_layer_kv_from_start) = if gemma3n {
+            (
+                GEMMA3N_FINAL_SOFTCAP,
+                GEMMA3N_N_EMBD_ALTUP,
+                GEMMA3N_N_LAYER_KV_FROM_START,
+            )
+        } else {
+            cx.gemma4_keys(n_layer)?
+        };
+        let (laurel_rank, n_layer_sparsity, sparsity_std_mul) = if gemma3n {
+            (
+                GEMMA3N_LAUREL_RANK,
+                GEMMA3N_N_LAYER_SPARSITY,
+                GEMMA3N_SPARSITY_STD_MUL,
+            )
+        } else {
+            (0, 0, 0.0)
+        };
         let final_softcap = if mistral_large4 {
             meta_f64(g, &mk("final_logit_softcapping"))?.unwrap_or(0.0) as f32
         } else {
@@ -874,6 +899,10 @@ impl Config {
                 || granite_hybrid
                 || apertus,
             gemma,
+            gemma3n,
+            laurel_rank,
+            n_layer_sparsity,
+            sparsity_std_mul,
             gemma4,
             diffusion_gemma,
             gemma4_moe,
@@ -1155,6 +1184,9 @@ impl Config {
         }
         if apertus {
             apertus_checks(g, &cfg)?;
+        }
+        if gemma3n {
+            gemma3n_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

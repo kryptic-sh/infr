@@ -38,6 +38,9 @@ mod falcon_h1;
 #[path = "config_tests/gemma.rs"]
 mod gemma;
 
+#[path = "config_tests/gemma3n.rs"]
+mod gemma3n;
+
 #[path = "config_tests/glm_dsa.rs"]
 mod glm_dsa;
 

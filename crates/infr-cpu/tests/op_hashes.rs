@@ -1523,6 +1523,47 @@ fn elementwise_cases() -> Vec<Case> {
         n: nn,
     }));
 
+    let mut c = Case::new("GaussianTopk MatchMagnitude AltupPredict");
+    let gx = c.input_f32(vec![rows, 64], 150);
+    let gt = c.internal(vec![rows, 64], DType::F32);
+    let mt = c.input_f32(vec![rows, 64], 151);
+    let mm = c.internal(vec![rows, 64], DType::F32);
+    let ax = c.input_f32(vec![rows, 4, 16], 152);
+    let ac = c.input_f32(vec![rows, 16], 153);
+    let g_out = c.output(vec![rows, 64], DType::F32);
+    let a_out = c.output(vec![rows, 4, 16], DType::F32);
+    v.push(
+        c.push(Op::GaussianTopk {
+            x: gx,
+            dst: gt,
+            rows: rows as u32,
+            dim: 64,
+            std_mul: 1.644_853_4,
+        })
+        .push(Op::MatchMagnitude {
+            x: gt,
+            target: mt,
+            dst: mm,
+            rows: rows as u32,
+            dim: 64,
+        })
+        .push(Op::Copy {
+            src: mm,
+            src_off: 0,
+            dst: g_out,
+            dst_off: 0,
+            n: (rows * 64) as u32,
+        })
+        .push(Op::AltupPredict {
+            x: ax,
+            coefs: ac,
+            dst: a_out,
+            rows: rows as u32,
+            n_altup: 4,
+            n_embd: 16,
+        }),
+    );
+
     // Prism's block transform: forward, an inverse in place, and a forward into the output, over
     // rows of four blocks.
     let mut c = Case::new("Hadamard");
@@ -2220,6 +2261,9 @@ fn op_name(op: &Op) -> &'static str {
         Op::AttnRes { .. } => "AttnRes",
         Op::ReluSquared { .. } => "ReluSquared",
         Op::Xielu { .. } => "Xielu",
+        Op::GaussianTopk { .. } => "GaussianTopk",
+        Op::MatchMagnitude { .. } => "MatchMagnitude",
+        Op::AltupPredict { .. } => "AltupPredict",
         Op::PleGate { .. } => "PleGate",
         Op::IndexPool { .. } => "IndexPool",
         Op::IndexPoolSelect { .. } => "IndexPoolSelect",
@@ -2261,7 +2305,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 63;
+const OP_VARIANTS: usize = 66;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -2466,6 +2510,10 @@ const EXPECTED: &[(&str, u64)] = &[
     ("GatedAct Silu clamp Some(1.5)", 0xef63310dc5ea2c83),
     ("GatedActFused Silu clamp Some(1.5)", 0x50676ff33695f14a),
     ("Add AddBias Scale MulVec Softcap", 0xdf94bc9ec1d50176),
+    (
+        "GaussianTopk MatchMagnitude AltupPredict",
+        0x90af48e0d3530957,
+    ),
     ("Hadamard", 0x01df3643d8cd9a5c),
     ("HadamardPerm", 0x94237cbdb73a229d),
     ("HeadGate MoeSharedExpertAdd", 0xe7739c400283a04b),

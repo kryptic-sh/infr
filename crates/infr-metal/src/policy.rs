@@ -298,6 +298,9 @@ pub fn static_walk_live_positions(
             | Op::Silu { .. }
             | Op::ReluSquared { .. }
             | Op::Xielu { .. }
+            | Op::GaussianTopk { .. }
+            | Op::MatchMagnitude { .. }
+            | Op::AltupPredict { .. }
             | Op::Mamba2 { .. }
             | Op::PleGate { .. }
             | Op::GatedAct { .. }

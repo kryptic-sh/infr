@@ -697,3 +697,123 @@ fn moe_ffn_applies_in_scale_and_down_scale() {
         assert!((g - w).abs() < 1e-5, "idx {i}: got {g} want {w}");
     }
 }
+
+/// Multi-threaded `Op::MoeFfn` writes disjoint `&mut` slices from `SendPtr` across workers in
+/// `gate_up_gemms` (`gu_ptr` and split `up_ptr`) and `down_gemms` (`y_ptr`), with `ne` and
+/// `n_ff_exp` past `GEMM_TASK_ROWS` (64) so two tasks also write disjoint column ranges of one
+/// pair row concurrently, matching single-threaded execution bitwise.
+#[test]
+fn moe_workers_write_disjoint_gate_up_and_down_slices() {
+    let fill = |n: usize, s: f32| -> Vec<f32> {
+        (0..n).map(|i| ((i * 29 % 89) as f32 - 44.0) * s).collect()
+    };
+
+    let run_case = |threads: usize, ne: usize, nff: usize, fused_gate_up: bool| {
+        let (n_expert, n_used, rows) = (2usize, 2usize, 2usize);
+        let mut x = vec![0.0f32; rows * ne];
+        for (r, row) in x.chunks_exact_mut(ne).enumerate() {
+            for (c, v) in row.iter_mut().enumerate() {
+                *v = ((c + r * 7) % 19) as f32 * 0.05 - 0.4;
+            }
+        }
+        let mut router = vec![0.0f32; n_expert * ne];
+        router[0] = 2.0;
+        router[ne + 1] = 2.0;
+        x[0] = 2.0;
+        x[1] = 1.0;
+        x[ne] = 1.0;
+        x[ne + 1] = 2.0;
+
+        let be = CpuBackend::new_with(Arc::new(Config::default()));
+        let gu_rows = if fused_gate_up { 2 * nff } else { nff };
+        let mut g = Graph::new();
+        let xi = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let ri = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+        let gi = g.weight(TensorDesc::new(vec![n_expert, gu_rows, ne], DType::F32));
+        let ui = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::F32));
+        let di = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::F32));
+        let yi = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+        g.push(Op::MoeFfn {
+            x: xi,
+            router_x: xi,
+            router: ri,
+            gate_exps: gi,
+            up_exps: if fused_gate_up { gi } else { ui },
+            down_exps: di,
+            in_scale: None,
+            down_scale: None,
+            fused_gate_up,
+            ungated: false,
+            router_ne: 0,
+            dst: yi,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: n_used as u32,
+            n_ff_exp: nff as u32,
+            scale: 1.0,
+            act: Activation::Silu,
+            gating: MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            router_b: None,
+            gate_exps_b: None,
+            up_exps_b: None,
+            down_exps_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+        });
+        let mk = |vals: &[f32], usage| {
+            let b = be.alloc(vals.len() * 4, usage).unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(vals)).unwrap();
+            b
+        };
+        let xb = mk(&x, BufferUsage::Activations);
+        let rb = mk(&router, BufferUsage::Weights);
+        let gb = mk(&fill(n_expert * gu_rows * ne, 0.005), BufferUsage::Weights);
+        let ub =
+            (!fused_gate_up).then(|| mk(&fill(n_expert * nff * ne, 0.007), BufferUsage::Weights));
+        let db = mk(&fill(n_expert * ne * nff, 0.006), BufferUsage::Weights);
+        let yb = be.alloc(rows * ne * 4, BufferUsage::Activations).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(xi, xb.as_ref());
+        bind.bind(ri, rb.as_ref());
+        bind.bind(gi, gb.as_ref());
+        if let Some(ref ub) = ub {
+            bind.bind(ui, ub.as_ref());
+        }
+        bind.bind(di, db.as_ref());
+        bind.bind(yi, yb.as_ref());
+        let plan = be.compile(&g).unwrap();
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| be.execute(plan.as_ref(), &bind).unwrap());
+        assert_eq!(be.pool_threads(), Some(threads));
+        let mut got = vec![0.0f32; rows * ne];
+        be.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut got))
+            .unwrap();
+        got
+    };
+
+    // Unfused `(4, 65)` splits `gate_up_gemms` (`gu_ptr` and `up_ptr`) past `GEMM_TASK_ROWS` (64),
+    // unfused `(65, 4)` splits `down_gemms` (`y_ptr`) into disjoint column chunks (`0..64`,
+    // `64..65`) per pair row, and fused `(4, 4)` covers the fused `gu_ptr` + `y_ptr` path.
+    for (ne, nff, fused_gate_up) in [(4usize, 65usize, false), (65, 4, false), (4, 4, true)] {
+        let want = run_case(1, ne, nff, fused_gate_up);
+        assert!(want.iter().all(|v| v.is_finite()), "non-finite output");
+        assert!(want.iter().any(|&v| v != 0.0), "vacuous test output");
+        let got = run_case(2, ne, nff, fused_gate_up);
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(
+                g.to_bits(),
+                w.to_bits(),
+                "ne={ne} nff={nff} fused={fused_gate_up} elem={i}: {g} vs {w}"
+            );
+        }
+    }
+}

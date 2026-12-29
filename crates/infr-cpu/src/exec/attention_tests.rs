@@ -818,3 +818,98 @@ fn grouped_attention_matches_single_head_attend_bitwise() {
         }
     }
 }
+
+/// Multi-threaded `Op::Attention` writes disjoint `&mut` output slices from `SendPtr` across
+/// workers for single-head `attend` (`group == 1`), grouped `attend_group` (`g_splits == 1`), and
+/// a split KV group (`g_splits > 1` on one row), matching single-threaded execution bitwise.
+#[test]
+fn attention_workers_write_disjoint_single_head_and_grouped_slices() {
+    let run_case = |threads: usize,
+                    nh: usize,
+                    nkv: usize,
+                    hd: usize,
+                    rows: usize,
+                    pos: usize,
+                    qblk: usize,
+                    kv_dt: DType| {
+        let mut be = CpuBackend::new_with(Arc::new(Config::default()));
+        be.attn_query_block = qblk;
+        let kv_len = pos + rows;
+        let q: Vec<f32> = (0..rows * nh * hd)
+            .map(|i| ((i * 31 % 97) as f32 - 48.0) / 40.0)
+            .collect();
+        let mut g = Graph::new();
+        let qi = g.input(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+        let ki = g.input(TensorDesc::new(vec![kv_len * nkv * hd], kv_dt));
+        let vi = g.input(TensorDesc::new(vec![kv_len * nkv * hd], kv_dt));
+        let dst = g.output(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+        g.push(Op::Attention {
+            q: qi,
+            k_cache: ki,
+            v_cache: vi,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let up = |bytes: &[u8]| {
+            let b = be.alloc(bytes.len(), BufferUsage::Activations).unwrap();
+            be.upload(b.as_ref(), bytes).unwrap();
+            b
+        };
+        let n_kv_elems = kv_len * nkv * hd;
+        let (qb, kb, vb) = (
+            up(&f32_bytes(&q)),
+            up(&kv_bytes(kv_dt, n_kv_elems, 3)),
+            up(&kv_bytes(kv_dt, n_kv_elems, 11)),
+        );
+        let ob = be
+            .alloc(rows * nh * hd * 4, BufferUsage::Activations)
+            .unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(qi, qb.as_ref());
+        bind.bind(ki, kb.as_ref());
+        bind.bind(vi, vb.as_ref());
+        bind.bind(dst, ob.as_ref());
+        let plan = be.compile(&g).unwrap();
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| be.execute(plan.as_ref(), &bind).unwrap());
+        assert_eq!(be.pool_threads(), Some(threads));
+        let mut out = vec![0f32; rows * nh * hd];
+        be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut out))
+            .unwrap();
+        out
+    };
+
+    for (nh, nkv, hd, rows, pos, qblk, kv_dt) in [
+        // `group == 1`: takes `Attend::attend` inside `attend_group`.
+        (2usize, 2usize, 4usize, 2usize, 1usize, 1usize, DType::F16),
+        // `group == 3`, `n_blocks * nkv == 4`: takes `attend_group_chunk` with `2 + 1` panel.
+        (6, 2, 4, 2, 1, 1, DType::F16),
+        // `n_blocks * nkv == 1`, `threads == 2`: splits one KV group across 2 tasks on row 0.
+        (6, 1, 4, 1, 2, ATTN_QUERY_BLOCK, DType::F16),
+    ] {
+        let want = run_case(1, nh, nkv, hd, rows, pos, qblk, kv_dt);
+        assert!(want.iter().all(|v| v.is_finite()), "non-finite output");
+        assert!(want.iter().any(|&v| v != 0.0), "vacuous test output");
+        let got = run_case(2, nh, nkv, hd, rows, pos, qblk, kv_dt);
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(
+                g.to_bits(),
+                w.to_bits(),
+                "nh={nh} nkv={nkv} hd={hd} rows={rows} {kv_dt:?} elem={i}: {g} vs {w}"
+            );
+        }
+    }
+}

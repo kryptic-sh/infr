@@ -83,6 +83,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Dedicated `--rope-scaling`, `--rope-scale`, and `--yarn-orig-ctx` CLI
+  flags** — added `RopeOpts` to `infr run`, `infr serve`, `infr launch`, and
+  `infr bench` mapping to `rope.scaling`, `rope.scale`, and
+  `rope.yarn_orig_ctx` above `INFR_ROPE_*` and `--set`, with early cross-field
+  YaRN validation before model resolution.
 - **Vulkan Intel Arc/Xe2 XMX (`_cm8`) format parity** — extended the opt-in
   `8×8×16` cooperative-matrix prefill GEMM (`gemm.cm8`, default off) and its
   fused `Linear+Add` (`_res`) twins from `Q4_K`/`Q6_K`/`Q8_0` to `F16`, `BF16`,

@@ -6,7 +6,7 @@
 //! per-head `[head_dim, n_head]` / `[head_dim, n_kv]` pre-RoPE QK RMSNorm, and NEOX RoPE),
 //! sandwich norms (`post_attention_norm` and `post_ffw_norm` without `.weight` suffix), fused
 //! `ffn_up.weight` (`[n_embd, 2*n_ff]`) SwiGLU FFN without `ffn_gate.weight`, optional tied
-//! `output.weight`, and explicit non-CPU backend refusals.
+//! `output.weight`, Vulkan parity against the CPU, and explicit refusals on Metal and EP.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_plamo2 --locked
@@ -314,31 +314,171 @@ fn cpu_logits(tag: &str, model: &SyntheticModel, prompt: &[u32]) -> Vec<f32> {
 }
 
 #[test]
-fn synthetic_plamo2_parses_and_refuses_non_cpu_backends() {
+fn synthetic_plamo2_parses_and_refuses_metal_and_ep_backends() {
     let tmp = TempGguf::write("plamo2-refuse", &plamo2_model(Plamo2Opts::full()));
     let loaded = load(&tmp, ORACLE_KV).expect("plamo2 loads");
     let c = loaded.config();
-    assert!(c.plamo2 && c.qk_norm && c.sandwich_norm && !c.permute_qk_neox);
+    assert!(c.plamo2 && c.qk_norm && c.sandwich_norm && c.permute_qk_neox);
     assert!(c.is_mamba2_layer(0) && c.is_recurrent_layer(0));
     assert!(!c.is_mamba2_layer(1) && !c.is_recurrent_layer(1));
     assert!(c.has_unrewindable_state() && !c.can_truncate_to_depth());
 
-    let vk_err = loaded
-        .prefill_logits_vulkan(SHORT_PROMPT)
-        .expect_err("vulkan must refuse plamo2");
+    let metal_err = loaded
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Metal,
+            |_| {},
+            SHORT_PROMPT,
+            0,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, _| 0,
+        )
+        .expect_err("metal must refuse plamo2")
+        .to_string();
     assert!(
-        format!("{vk_err:#}").contains("arch=plamo2 on the vulkan backend is not yet implemented"),
-        "unexpected vulkan refusal: {vk_err:#}"
+        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
+        "unexpected metal refusal: {metal_err}"
     );
-    let vk_sess_err = loaded
-        .vulkan_session_default()
-        .err()
-        .expect("vulkan session must refuse plamo2");
+    let ep_err = loaded
+        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+        .expect_err("EP must refuse plamo2")
+        .to_string();
     assert!(
-        format!("{vk_sess_err:#}")
-            .contains("arch=plamo2 on the vulkan backend is not yet implemented"),
-        "unexpected vulkan session refusal: {vk_sess_err:#}"
+        ep_err.contains("plamo2") && ep_err.contains("not yet implemented"),
+        "unexpected EP refusal: {ep_err}"
     );
+}
+
+fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
+    for t in &mut model.tensors {
+        if matches!(t.fill, Fill::Quant(_)) {
+            t.fill = Fill::Quant(DType::Q8_0);
+        }
+    }
+    model
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn synthetic_plamo2_vulkan_matches_cpu() {
+    if infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()).is_none() {
+        return;
+    }
+    let prof_ops = infr_testkit::env_config().prof.ops;
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    let quant_opts = Plamo2Opts {
+        nff: 64,
+        quant: true,
+        ..Plamo2Opts::full()
+    };
+    for (tag, model, bound, is_quant) in [
+        (
+            "plamo2-full-f32-vk",
+            plamo2_model(Plamo2Opts::full()),
+            5.0e-3f32,
+            false,
+        ),
+        (
+            "plamo2-tied-partial-f32-vk",
+            plamo2_model(Plamo2Opts::tied_partial()),
+            5.0e-3f32,
+            false,
+        ),
+        (
+            "plamo2-full-q8-vk",
+            with_q8_0_weights(plamo2_model(quant_opts)),
+            6.0e-2f32,
+            true,
+        ),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load(&tmp, "f16").expect("plamo2 Vulkan load");
+        if !is_quant {
+            for prompt in PROMPTS {
+                let cpu_p = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let vk_p = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&cpu_p, &vk_p);
+                println!(
+                    "{tag} prefill ({} tok): max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "{tag} prefill ({} tok) diverges on Vulkan: {err:e} (bound {bound:e})",
+                    prompt.len()
+                );
+            }
+        }
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        for (chunk_label, ubatch) in [("unchunked", None), ("ub3", Some(3usize))] {
+            let vk_f = loaded
+                .forced_logits(
+                    infr_llama::seam::ForcedOn::Vulkan,
+                    |c| {
+                        c.prof.ops = prof_ops;
+                        if let Some(ub) = ubatch {
+                            c.device.ubatch = Some(ub);
+                            c.device.ubatch_specified = true;
+                        }
+                        if is_quant {
+                            c.kernels.vulkan.tune.pin("mmv_mrow.enabled", "false");
+                            c.kernels.vulkan.tune.pin("gemm.mmq", "false");
+                            c.kernels.vulkan.tune.pin("moe.int8_experts", "false");
+                        }
+                    },
+                    LONG_PROMPT,
+                    decode_tokens.len(),
+                    infr_llama::seam::PrefillHead::All,
+                    cpu_f.routing.as_ref(),
+                    |step, _| decode_tokens[step],
+                )
+                .expect("vulkan forced_logits");
+            let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+            let mag = cpu_f
+                .logits
+                .iter()
+                .fold(0.0f32, |m, &v| m.max(v.abs()))
+                .max(1.0);
+            let rel = err / mag;
+            println!(
+                "{tag} ({chunk_label}) prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+                decode_tokens.len()
+            );
+            if is_quant {
+                assert!(
+                    rel < bound,
+                    "{tag} ({chunk_label}) prefill+{}-decode rel diff on Vulkan: {rel:e} (bound {bound:e})",
+                    decode_tokens.len()
+                );
+            } else {
+                assert!(
+                    err < bound,
+                    "{tag} ({chunk_label}) prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                    decode_tokens.len()
+                );
+            }
+        }
+    }
 }
 
 #[test]

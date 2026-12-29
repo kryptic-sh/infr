@@ -70,12 +70,12 @@ impl Uploader<'_> {
         }
         let heads = if name.ends_with("attn_q.weight")
             || name.ends_with("attn_q.bias")
-            || (c.full_proj_qk_norm && name.ends_with("attn_q_norm.weight"))
+            || ((c.full_proj_qk_norm || c.plamo2) && name.ends_with("attn_q_norm.weight"))
         {
             c.n_head
         } else if name.ends_with("attn_k.weight")
             || name.ends_with("attn_k.bias")
-            || (c.full_proj_qk_norm && name.ends_with("attn_k_norm.weight"))
+            || ((c.full_proj_qk_norm || c.plamo2) && name.ends_with("attn_k_norm.weight"))
         {
             layer_index(name).map_or(c.n_kv, |l| c.layer_n_kv(l))
         } else if c.post_rope_qk_norm

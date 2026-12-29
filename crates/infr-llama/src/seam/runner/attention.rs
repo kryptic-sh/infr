@@ -452,7 +452,7 @@ fn emit_kv_write(
                 x_stride: 0,
                 x_off: 0,
                 bias: None,
-                neox: true,
+                neox: false,
                 backward: false,
             });
             k16
@@ -648,7 +648,7 @@ fn emit_query_rope(
                 x_stride: 0,
                 x_off: 0,
                 bias: None,
-                neox: true,
+                neox: false,
                 backward: false,
             });
             q16

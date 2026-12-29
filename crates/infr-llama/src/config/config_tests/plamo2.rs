@@ -82,7 +82,7 @@ fn plamo2_fixture(tied_output: bool) -> SyntheticModel {
 fn plamo2_parses_mamba2_and_attention_schedule() {
     let model = plamo2_fixture(false);
     let cfg = config_from_fixture("plamo2-ok", &model).expect("plamo2 parses");
-    assert!(cfg.plamo2 && cfg.qk_norm && cfg.sandwich_norm && !cfg.permute_qk_neox);
+    assert!(cfg.plamo2 && cfg.qk_norm && cfg.sandwich_norm && cfg.permute_qk_neox);
     assert_eq!(cfg.rms_eps, 1e-5);
     assert_eq!(cfg.ffn_act, Some(Activation::Silu));
     assert_eq!(

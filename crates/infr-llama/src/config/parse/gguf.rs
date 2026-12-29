@@ -114,6 +114,7 @@ impl Config {
             || arch == crate::arch::HUNYUAN_MOE
             || arch == crate::arch::MIMO2
             || arch == crate::arch::FALCON_H1
+            || arch == crate::arch::PLAMO2
             || arch == crate::arch::MINICPM5_MOE
             || crate::arch::is_bitnet(&arch);
         // bitnet (BitNet b1.58) SubLN: two extra RMSNorms per layer — `attn_sub_norm` on the

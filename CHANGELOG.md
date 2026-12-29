@@ -76,6 +76,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan GPU support for `eagle3`, `dflash`, and `gemma4-assistant`
+  drafters** — added `AttnMask::BidirectionalLeftWindow` (`mask_type == 3u`) to
+  Vulkan `-DBIDIR` attention (`attn_nc_fa` and `attn_kv`), generalized
+  `DrafterCore` over `Arc<dyn Backend>` with `eagle3_vulkan_session`,
+  `dflash_vulkan_session`, and `gemma4_assistant_vulkan_session`, lifted Vulkan
+  load refusals (keeping Metal and expert-parallel refused), and verified
+  `seam_op_parity` (`1.19e-7`) and synthetic Vulkan-vs-CPU parity; all 74
+  registered architectures now run on CPU and Vulkan.
 - **Speculative drafters (`eagle3`, `dflash`, `gemma4-assistant`) on CPU** —
   added `DType::I64`, `AttnMask::BidirectionalLeftWindow`, metadata/tensor
   validation, and stateful CPU drafter sessions (`Eagle3CpuSession`,

@@ -55,6 +55,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Activation::Situ`, `Op::AttnRes`, and `kimi-k3` / `kimi-k31` GPU
+  support** — added `-DSITU` (with `-DQ8` fusion) to `silu_mul*` across dense,
+  LatentMoE, and paged MoE paths, added single-pass `attn_res` with
+  bit-identical decode replay, and lifted the `kimi-k3` / `kimi-k31` Vulkan
+  load refusals (`<= 3.83e-5` F32 / `<= 1.58e-4` Q8_0 vs CPU); Metal and
+  expert-parallel remain refused.
 - **Vulkan `hy_v4`, `kimi-linear`, and `glm5-next` GPU support** — lifted
   Vulkan load refusals and verified synthetic Vulkan-vs-CPU parity (F32 & Q8_0
   prefill + 4-step decode) for `hy_v4` (`<= 3.02e-5`), `kimi-linear`

@@ -1,0 +1,231 @@
+# 61 — Performant Vulkan GPU shaders for new models
+
+**Status:** not started (planned 2026-12-29). Executes **after** all CPU
+reference and CPU production implementations in [Plan 07](07-mistral-large4.md),
+[Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
+[Plan 52](52-hot-model-families.md),
+[Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
+[Plan 58](58-frontier-and-emerging-models.md) are complete.
+
+## Goal & Execution Order
+
+Deliver performant, production-grade Vulkan compute shaders for every newly
+landed and in-flight model architecture, verify all supported architectures in a
+full GPU sweep, update the RX 7900 XTX device performance page with standardized
+speed ratios, and open targeted follow-up optimization plans for any lagging
+ops.
+
+### Mandatory Engineering Rules
+
+1. **CPU first:** every slice in this plan executes only after the corresponding
+   CPU op contract, CPU reference, and synthetic `llama.cpp` CPU parity are
+   complete.
+2. **Performant production shaders from day one:** no naive scalar prototypes.
+   Every kernel follows
+   [`docs/internals/shader-guidelines.md`](../internals/shader-guidelines.md):
+   - single-body `#ifdef` variants fused into existing fast shaders wherever
+     possible, with shared helpers in `.glsl` includes;
+   - coalesced 128-bit/64-bit loads (`vec4`/`uvec4`, `NW4`/`NW2`) and
+     subgroup-first reductions via `wave64.glsl`;
+   - shared-memory tiling with sub-32 KB LDS safety and compile-time
+     specialization;
+   - scalar-base BDA (`saddr`) addressing and storage-only bindings;
+   - `precise` FMA ordering (`a * b + c` where sum order is pinned) and
+     deterministic math includes;
+   - decode-replay eligibility (`eligibility.rs`, `params.glsl`, `-DUSE_PARAMS`,
+     zero per-step host readbacks);
+   - `crates/infr-vulkan/src/precision_table.rs` and
+     `crates/infr-vulkan/src/precision_tokens/*.snap` kept in sync.
+3. **Verification gate per slice:**
+   - `seam_op_parity` against CPU / `f64` reference across all active routes;
+   - `gpu_tolerance` and `infr compare` where real files are runnable;
+   - `INFR_PROF_OPS=1` dispatch verification confirming zero unintended scalar
+     or quantized fallbacks on hot paths;
+   - record-once decode replay bit-identity against re-recorded decode.
+4. **Metal policy:** keep macOS CI green (`policy.rs`, `exec.rs`, `op_name`,
+   `static_walk_live_positions`, and explicit backend refusals for unported
+   ops/architectures). Full Metal shader ports and Apple Silicon perf slices
+   remain under deferred [Plan 39](39-metal-parity-through-ci.md).
+
+## Models Already 100% Ready on Vulkan Today
+
+The following architectures require **zero missing Vulkan shaders** — every op
+they emit is already implemented on Vulkan. They need GPU seam parity,
+`gpu_tolerance` rows, real-file verification, and perf measurement (folded into
+S10, with fast-kernel sinks in S4 lifting `mimo2`'s scalar fallback):
+
+- `hunyuan-dense` and `hunyuan-moe`
+  ([Plan 57](57-tencent-hunyuan-and-hy4-flash.md) Track 1)
+- `hy_v3` ([Plan 57](57-tencent-hunyuan-and-hy4-flash.md) Track 1)
+- `seed_oss` ([Plan 58](58-frontier-and-emerging-models.md) S1)
+- `mimo2` ([Plan 58](58-frontier-and-emerging-models.md) S4; fast-kernel sinks
+  in S4 lifts the scalar `attn_kv -DSINKS` fallback)
+- `minimax-m2` ([Plan 52](52-hot-model-families.md) S4)
+- `glm-dsa` ([Plan 52](52-hot-model-families.md) S5)
+- Real-file, tolerance, and sweep follow-ups on `mistral4` and `mistral3`
+  ([Plan 52](52-hot-model-families.md) S1–S2), `qwen35`
+  ([Plan 33](33-qwen38-support.md) Stage A), and `gpt-oss`
+  ([Plan 58](58-frontier-and-emerging-models.md) S2)
+
+## Deduplicated Performant Shader Slices (S1–S10)
+
+### S1 — `SwigluClamp::PostAct` in Fused Gated-Act & MoE Shaders (`step35`)
+
+- **Scope:** add `-DPOST_ACT_CLAMP` to `silu_mul.comp`, `silu_mul_fused.comp`,
+  and the MoE activation/epilogue paths (batched, small-M, paged, EP/TP/PP).
+- **Performance & invariants:** keep `-DQ8` activation-quantization fusion
+  intact so clamped activations quantize in-register without an extra dispatch
+  or global-memory round trip; preserve decode replay eligibility.
+- **Refusal lift:** lift the `step35` Vulkan refusal
+  ([Plan 58](58-frontier-and-emerging-models.md) S5).
+- **Verification:** `seam_op_parity` on all gated-act and MoE routes (including
+  `-DQ8` and paged), `INFR_PROF_OPS=1` dispatch check, and synthetic `step35`
+  Vulkan-vs-CPU parity.
+
+### S2 — `Op::DeltaNet { grouped_heads: true }` (`qwen3next`)
+
+- **Scope:** add `-DGROUPED_HEADS` (`kh = h / (nv / nk)`) to all fast Vulkan
+  DeltaNet tiers: `deltanet_decode.comp`, `deltanet_chunked.comp`,
+  `deltanet_prep.comp`, `deltanet_scan.comp`, `deltanet_seq.comp`,
+  `deltanet.comp`, and `deltanet_strided.comp`.
+- **Performance & invariants:** preserve decode-replay eligibility and chunked
+  prefill speed across arbitrary `nv / nk` ratios without branching in inner
+  loops.
+- **Refusal lift:** lift the `qwen3next` Vulkan refusal
+  ([Plan 58](58-frontier-and-emerging-models.md) S6).
+- **Verification:** `seam_op_parity` across all DeltaNet tiers (decode, chunked,
+  seq, strided), decode-replay bit-identity, and synthetic `qwen3next`
+  Vulkan-vs-CPU parity.
+
+### S3 — `Op::Ssmax` (`mistral-large4`)
+
+- **Scope:** implement a vectorized `vec4` per-head
+  `s[h] * ln(pos + r + 1) + b[h]` shader (`ssmax.comp`) with `-DUSE_PARAMS`
+  dynamic position support for decode replay (`params.glsl`), covering both
+  attention queries and indexer queries before ReLU.
+- **Refusal lift:** lift the `mistral-large4` Vulkan refusal
+  ([Plan 07](07-mistral-large4.md) Stage 2–3).
+- **Verification:** `seam_op_parity` (including negative scale/bias sign flips
+  and dynamic replay positions), `INFR_PROF_OPS=1` check, and synthetic
+  `mistral-large4` Vulkan-vs-CPU parity (including NoPE and shared KV layers).
+
+### S4 — Fast `Op::Mla` (`-DSINKS`, `-DNO_ROPE`) & Fast-Kernel `attn_sinks`
+
+Covers `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`/`kimi-k31`, `glm5-next`,
+`mimo2`, `gpt-oss`, and `deepseek4`:
+
+- **MLA extensions:** extend `mla.comp` with `-DSINKS` (online softmax
+  denominator fold) and `-DNO_ROPE` (`theta == 0.0` skipping RoPE), plus
+  decode-replay prep where feasible.
+- **Fast-kernel `attn_sinks`:** add `-DSINKS` to fast GQA kernels
+  (`attn_flash*`, `attn_decode`, `attn_partial`) so `mimo2` and `gpt-oss` stop
+  falling back to scalar `attn_kv -DSINKS`
+  ([Plan 58](58-frontier-and-emerging-models.md) S2f).
+- **Verification:** `seam_op_parity` across decode, flash, and partial tiers
+  with multiple KV heads, sliding/full mixes, and non-trivial sinks; assert the
+  fast kernel ran (`INFR_PROF_OPS=1`); decode-replay bit-identity.
+
+### S5 — Performant Hyper-Connections & Elementwise Gates (`qwen4exp`, `hy_v4`, `hy_v4_flash`, `deepseek41`)
+
+- **Scope:** coalesced `vec4` + subgroup-reduction (`wave64.glsl`) kernels for:
+  - `Op::Silu`;
+  - `Op::PleGate { copysign }` — single-pass per-`(row, hc)` dot +
+    `sigmoid(copysign(sqrt(max(|dot|, 1e-6)), dot)) * value`;
+  - `Op::HyperConnectPreGated` and `Op::HyperConnectPostGated` (`qwen4exp`);
+  - `Op::HyperConnectMixIndep` and `Op::HyperConnectPostIndep` (`hy_v4` /
+    `hy_v4_flash`).
+- **Performance & invariants:** all kernels wired for decode replay
+  (`-DUSE_PARAMS` / static arena offsets, zero host readbacks).
+- **Refusal lift:** lift the `hy_v4` Vulkan refusal
+  ([Plan 57](57-tencent-hunyuan-and-hy4-flash.md) S3) and unblock
+  [Plan 33](33-qwen38-support.md) Q5/Q6.
+- **Verification:** `seam_op_parity` on all new ops, decode-replay bit-identity,
+  and synthetic Vulkan-vs-CPU parity for `hy_v4` and `qwen4exp` (up to the QSA
+  boundary).
+
+### S6 — Block-Sparse `Op::TopkMask { block_ratio > 1, pos }` & `Op::LightningIndexerCand`
+
+Covers `qwen4exp` QSA, `deepseek41`, `hy_v4_flash`, and `glm5-next`:
+
+- **Fused block-sparse mask:** fuse `block_ratio > 1` expansion (including
+  incomplete tail unmasking) into `lightning_indexer.comp -DMASK` and
+  `topk_mask.comp` so the hot path pays zero extra dispatch.
+- **Candidate block selection:** implement two-stage `Op::LightningIndexerCand`
+  (subgroup block-max pool with `+1e30` newest-block pin + block-restricted
+  consumer scoring).
+- **Paged MoE:** wire paged MoE `expert_ids` + `SwigluClamp::PreAct`
+  ([Plan 09](09-deepseek-v4-compressed.md) S9).
+- **Refusal lift:** lift `qwen4exp` QSA ([Plan 33](33-qwen38-support.md) Q8) and
+  `deepseek41` ([Plan 58](58-frontier-and-emerging-models.md) S10) Vulkan
+  refusals.
+- **Verification:** `seam_op_parity` for block-sparse `TopkMask`,
+  `LightningIndexerCand`, and paged clamped MoE; synthetic Vulkan-vs-CPU parity
+  past block boundaries for `qwen4exp` and `deepseek41`.
+
+### S7 — `Op::Conv1dSilu { bias }`, `Op::ReluSquared`, Latent/Ungated ReLU² MoE, & `Op::Mamba2`
+
+Covers `nemotron_h`, `nemotron_h_moe`, and LatentMoE for `hy_v4_flash` /
+`kimi-k3` / `glm5-next`:
+
+- **Biased conv1d:** add `-DBIAS` to `conv1d_silu.comp` and
+  `conv1d_silu_par.comp`.
+- **ReLU² & LatentMoE:** add `Op::ReluSquared` (`vec4` elementwise + `-DQ8`
+  fusion where helpful) and extend `Op::MoeFfn` Vulkan routes (batched, small-M,
+  paged) for `act: ReluSquared`, `ungated: true`, and `router_ne != ne`
+  (LatentMoE).
+- **Performant `Op::Mamba2`:** implement `mamba2.comp` / `mamba2_decode.comp` /
+  `mamba2_chunked.comp` using a shared-memory tiled selective scan (`d_state` in
+  registers/LDS, subgroup-parallel head/channel mapping, fused softplus `dt` +
+  `exp(dt * A)` + `D * x` skip, decode-replayable).
+- **Refusal lift:** lift `nemotron_h` and `nemotron_h_moe` Vulkan refusals
+  ([Plan 58](58-frontier-and-emerging-models.md) S7).
+- **Verification:** `seam_op_parity` per op (including state continuity across
+  chunked prefill and decode replay), `INFR_PROF_OPS=1` check, and synthetic
+  `nemotron_h` / `nemotron_h_moe` Vulkan-vs-CPU parity.
+
+### S8 — Performant `Op::Kda` (`kimi-linear`, `kimi-k3` / `kimi-k31`, `glm5-next`)
+
+- **Scope:** implement fast Vulkan KDA tiers mirroring `deltanet_decode`,
+  `deltanet_chunked`, and `deltanet_seq` (`kda.comp` / `kda_decode.comp` /
+  `kda_chunked.comp`), supporting per-key-dim decay, optional
+  `gate_lower_bound`, `1/sqrt(head_k)` post-scale, and decode-replay
+  eligibility.
+- **Refusal lift:** lift the `kimi-linear` Vulkan refusal
+  ([Plan 52](52-hot-model-families.md) S6b).
+- **Verification:** `seam_op_parity` across decode, chunked, and seq tiers,
+  decode-replay bit-identity, `INFR_PROF_OPS=1` dispatch check, and synthetic
+  `kimi-linear` Vulkan-vs-CPU parity.
+
+### S9 — Emerging Architecture Primitives (`hy_v4_flash`, `glm5-next`, `minimax-m3`, `kimi-k3` / `kimi-k31`)
+
+Executed as each architecture's CPU slice finishes:
+
+- **`IndexPool` (`hy_v4_flash`, `glm5-next`):** performant fused shaders for
+  `kpool` gather + per-channel masked softmax + APE + norm + pool-to-cell mask
+  expansion.
+- **MiniMax Sparse Attention (`MSA`, `minimax-m3`):** fused sparse selection and
+  attention path.
+- **`situ` activation (`kimi-k3` / `kimi-k31`):** fused variant in `silu_mul*`
+  and MoE activation/epilogue paths.
+- **Cross-layer `attn_res` (`kimi-k3` / `kimi-k31`):** checkpoint RMS-norm
+  scoring, softmax, and weighted residual mix.
+- **Refusal lift:** lift remaining Vulkan refusals for `hy_v4_flash`,
+  `glm5-next`, `minimax-m3`, and `kimi-k3` / `kimi-k31`.
+- **Verification:** `seam_op_parity` per primitive, decode-replay checks, and
+  synthetic Vulkan-vs-CPU parity.
+
+### S10 — Full GPU Verification Sweep, RX 7900 XTX Perf Page & Post-Perf Optimization Plans
+
+1. **Full GPU verification sweep:** run Vulkan seam parity, `gpu_tolerance`,
+   decode-replay bit-identity, and `INFR_PROF_OPS=1` dispatch checks across
+   every supported architecture (both existing families and all newly enabled
+   ones from S1–S9).
+2. **RX 7900 XTX benchmarking & perf page update:** benchmark all runnable
+   models on the RX 7900 XTX under `gatr perf` (using `infr compare --standard`
+   / `--sweep` per [Plan 40](40-benchmark-standard.md) and
+   [`docs/perf/README.md`](../perf/README.md)) and record the results on
+   [`docs/perf/devices/rx7900xtx-radv.md`](../perf/devices/rx7900xtx-radv.md)
+   using standardized `infr/llama` speed ratios.
+3. **Post-perf gap-closing optimization plans:** audit every lagging model and
+   shape (`infr/llama < 1.0`), profile bottlenecks with `INFR_PROF_OPS=1`, and
+   create targeted follow-up optimization plans for the slow kernels/ops.

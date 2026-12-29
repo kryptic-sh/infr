@@ -736,3 +736,6 @@ pub fn encode_with_gguf_specials(
 #[cfg(test)]
 #[path = "tokenizer/tokenizer_tests.rs"]
 mod tokenizer_tests;
+#[cfg(test)]
+#[path = "tokenizer/vocab_fixtures_tests.rs"]
+mod vocab_fixtures_tests;

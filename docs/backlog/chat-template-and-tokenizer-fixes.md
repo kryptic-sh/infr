@@ -21,12 +21,6 @@ in llama.cpp's chat route. Not repeated:
 [`tokenizer-llama-cpp-differences`](tokenizer-llama-cpp-differences.md),
 [`held-utf8-tail`](held-utf8-tail.md), [`stuck-grammar`](stuck-grammar.md).
 
-1. **No in-tree test runs llama.cpp's vocab fixtures**
-   (`models/ggml-vocab-*.gguf.inp/.out`); the matches `docs/server.md` cites
-   were one-off. `deepseek_v4_tokenizes_as_llama_cpp` is ignored and skips
-   without its model. Fix: an ignored test over the fixtures when
-   `ref/llama.cpp` is present, or vendor them (MIT) for CI.
-
 Not read: `stream.rs`, `tools.rs`, `tool_schemas.rs`, `grammar.rs`, the
 `jinja2_text` tests, the streaming-decode window, `hf/tokenizer.rs` past its
 first 320 lines.

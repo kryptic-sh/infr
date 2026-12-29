@@ -84,9 +84,10 @@ const MAGIC: [u8; 8] = *b"INFRMPC1";
 /// save catching the tail. Same value and same reasoning as Vulkan's.
 const SAVE_DEBOUNCE_SECS: u64 = 1;
 
-/// How long a leftover `.archive-in`/`.archive-out` temp may sit in the cache dir before a later
-/// launch sweeps it. Generous enough that a CONCURRENT run's live temp is never touched (its file
-/// is seconds old), short enough that a crashed run leaves no permanent litter.
+/// How long a leftover `.archive-in`/`.archive-out` or `<UUID>.metallib` temp may sit in the
+/// cache dir before a later launch sweeps it. Generous enough that a CONCURRENT run's live temp is
+/// never touched (its file is seconds old), short enough that a crashed run leaves no permanent
+/// litter.
 const TEMP_TTL: Duration = Duration::from_secs(3600);
 
 /// Per-process counter making each temp path unique, so two backends alive in one process (a
@@ -549,10 +550,12 @@ fn temp_path(blob: &Path, kind: &str) -> PathBuf {
     ))
 }
 
-/// Remove `.archive-in`/`.archive-out` temps older than [`TEMP_TTL`]. A run that dies between
-/// writing a temp and removing it would otherwise leave a copy of the archive in the cache dir
-/// forever; an age bound (rather than a liveness probe) keeps this dependency-free and cannot
-/// delete a concurrent run's file, which is always seconds old.
+/// Remove `.archive-in`/`.archive-out` temps and `<UUID>.metallib` leftovers older than
+/// [`TEMP_TTL`]. A run that dies between writing a temp and removing it — or during
+/// `serializeToURL:`, which writes a `<UUID>.metallib` temp of its own beside the target — would
+/// otherwise leave a copy of the archive in the cache dir forever; an age bound (rather than a
+/// liveness probe) keeps this dependency-free and cannot delete a concurrent run's file, which is
+/// always seconds old.
 fn sweep_stale_temps(blob: &Path) {
     let (Some(dir), Some(stem)) = (blob.parent(), blob.file_stem().and_then(|s| s.to_str())) else {
         return;
@@ -564,17 +567,35 @@ fn sweep_stale_temps(blob: &Path) {
     for e in entries.flatten() {
         let name = e.file_name();
         let Some(name) = name.to_str() else { continue };
-        if !name.starts_with(&prefix) {
+        if !name.starts_with(&prefix) && !is_uuid_metallib(name) {
             continue;
         }
-        let stale = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| SystemTime::now().duration_since(t).unwrap_or_default() > TEMP_TTL);
+        let stale = e.metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.modified().is_ok_and(|t| {
+                    SystemTime::now().duration_since(t).unwrap_or_default() > TEMP_TTL
+                })
+        });
         if stale {
             let _ = std::fs::remove_file(e.path());
         }
     }
+}
+
+/// Match Metal's `<UUID>.metallib` serializer temp name (`8-4-4-4-12` hex digits + `.metallib`,
+/// case-insensitive hex) so no other `.metallib` file in the cache dir can match.
+fn is_uuid_metallib(name: &str) -> bool {
+    let Some(uuid) = name.strip_suffix(".metallib") else {
+        return false;
+    };
+    let bytes = uuid.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(i, b)| match i {
+        8 | 13 | 18 | 23 => *b == b'-',
+        _ => b.is_ascii_hexdigit(),
+    })
 }
 
 /// A `file://` NSURL for a local path.
@@ -760,13 +781,112 @@ mod tests {
             );
             assert_eq!(t.parent(), blob.parent(), "temps live beside the blob");
         }
-        // ...and conversely, the seam's files must not match OUR sweep prefix.
+        // ...and conversely, the seam's files must not match OUR sweep prefix or UUID shape.
         for theirs in [
             "metal-pipelines-applem2.tmp.1.0",
             "metal-pipelines-applem2.seeded.1-0",
         ] {
             assert!(!theirs.starts_with("metal-pipelines-applem2.archive-"));
+            assert!(!is_uuid_metallib(theirs));
         }
+    }
+
+    #[test]
+    fn uuid_metallib_shape_matches_canonical_uuids_only() {
+        assert!(is_uuid_metallib(
+            "01234567-89ab-cdef-0123-456789abcdef.metallib"
+        ));
+        assert!(is_uuid_metallib(
+            "01234567-89AB-CDEF-0123-456789ABCDEF.metallib"
+        ));
+        assert!(is_uuid_metallib(
+            "a1B2c3D4-e5F6-7890-aBcD-Ef0123456789.metallib"
+        ));
+
+        for non_match in [
+            "foo.metallib",
+            ".metallib",
+            "01234567-89ab-cdef-0123-456789abcde.metallib",
+            "01234567-89ab-cdef-0123-456789abcdef0.metallib",
+            "01234567-89ab-cdeg-0123-456789abcdef.metallib",
+            "0123456789ab-cdef-0123-456789abcdef.metallib",
+            "01234567089ab0cdef001230456789abcdef.metallib",
+            "01234567-89ab-cdef0-123-456789abcdef.metallib",
+            "01234567-89ab-cdef-0123-456789abcdef.METALLIB",
+            "01234567-89ab-cdef-0123-456789abcdef.metallib.tmp",
+            "prefix-01234567-89ab-cdef-0123-456789abcdef.metallib",
+            "01234567-89ab-cdef-0123-456789abcdef",
+        ] {
+            assert!(!is_uuid_metallib(non_match), "{non_match} must not match");
+        }
+    }
+
+    #[test]
+    fn sweep_stale_temps_removes_only_stale_archive_and_uuid_metallib_files() {
+        let dir = infr_testkit::unique_path(&std::env::temp_dir(), "infr-metal-sweep", "");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = RemoveOnDrop(dir.clone());
+
+        let blob = dir.join("metal-pipelines-applem2.bin");
+        let stale_time = SystemTime::now() - TEMP_TTL - Duration::from_secs(60);
+        let fresh_time = SystemTime::now() - Duration::from_secs(60);
+
+        let touch = |name: &str, mtime: SystemTime| {
+            let path = dir.join(name);
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_modified(mtime).unwrap();
+            path
+        };
+
+        let stale_removed = [
+            touch("01234567-89ab-cdef-0123-456789abcdef.metallib", stale_time),
+            touch("01234567-89AB-CDEF-0123-456789ABCDEF.metallib", stale_time),
+            touch("a1B2c3D4-e5F6-7890-aBcD-Ef0123456789.metallib", stale_time),
+            touch("metal-pipelines-applem2.archive-in.1.0", stale_time),
+        ];
+
+        let fresh_kept = [
+            touch("fedcba98-7654-3210-fedc-ba9876543210.metallib", fresh_time),
+            touch("FEDCBA98-7654-3210-FEDC-BA9876543210.metallib", fresh_time),
+            touch("metal-pipelines-applem2.archive-out.1.0", fresh_time),
+        ];
+
+        let stale_untouched = [
+            touch("foo.metallib", stale_time),
+            touch("01234567-89ab-cdef-0123-456789abcde.metallib", stale_time),
+            touch("01234567-89ab-cdef-0123-456789abcdef0.metallib", stale_time),
+            touch("01234567-89ab-cdeg-0123-456789abcdef.metallib", stale_time),
+            touch("01234567089ab0cdef001230456789abcdef.metallib", stale_time),
+            touch("01234567-89ab-cdef0-123-456789abcdef.metallib", stale_time),
+            touch("metal-pipelines-applem2.bin", stale_time),
+            touch("metal-pipelines-applem2.tmp.1.0", stale_time),
+            touch("metal-pipelines-applem2.seeded.1-0", stale_time),
+        ];
+
+        let uuid_dir = dir.join("11111111-2222-3333-4444-555555555555.metallib");
+        std::fs::create_dir(&uuid_dir).unwrap();
+        std::fs::File::open(&uuid_dir)
+            .unwrap()
+            .set_modified(stale_time)
+            .unwrap();
+
+        sweep_stale_temps(&blob);
+
+        for path in &stale_removed {
+            assert!(
+                !path.exists(),
+                "stale temp {} should be removed",
+                path.display()
+            );
+        }
+        for path in fresh_kept.iter().chain(stale_untouched.iter()) {
+            assert!(path.exists(), "file {} must be kept", path.display());
+        }
+        assert!(
+            uuid_dir.is_dir(),
+            "directory {} must never be removed",
+            uuid_dir.display()
+        );
     }
 
     #[test]

@@ -471,8 +471,8 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
   MB or empty.
 - **Cause:** `serializeToURL:` writes a temporary file of its own beside the
   target.
-- **Avoid it:** delete them by hand; the sweep does not
-  ([backlog](backlog/metal-archive-temp-leftovers.md)).
+- **Avoid it:** `sweep_stale_temps` (`crates/infr-metal/src/pcache.rs`) removes
+  `<UUID>.metallib` files older than `TEMP_TTL` on a later launch.
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 

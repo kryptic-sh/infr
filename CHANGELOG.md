@@ -79,6 +79,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Specialized speculative drafters (`eagle3`, `dflash`, `gemma4-assistant`)
+  in `SpecChat`** — added zero-overhead target multi-layer residual (`LayerTaps`)
+  and shared-KV (`SharedKvTap`) tap extraction across CPU, Vulkan, and Metal,
+  `DrafterCore::open_metal` and Metal drafter session entry points, and
+  `Eagle3Drafter`, `DflashDrafter`, and `Gemma4AssistantDrafter` auto-dispatched
+  in `SpecChat` and `infr-cli` with upfront compatibility validation and target
+  embedding / LM-head inheritance.
 - **Vulkan, Metal, and CPU kernel build and lint parity** — added `spirv-val`
   validation over every compiled Vulkan `.spv` module, static Metal MSL lints
   (`msl_shader_lint`: no `fast::` intrinsics, no unclamped `tanh`, no

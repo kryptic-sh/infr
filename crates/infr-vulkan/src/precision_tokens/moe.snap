@@ -359,6 +359,12 @@ native_idm_tq2_0_paged
   1 call unpackHalf2x16
 
 native_mmv_id_q4k
+native_mmv_idm_iq4nl
+native_mmv_idm_iq4nl_sg16
+native_mmv_idm_mxfp4
+native_mmv_idm_mxfp4_sg16
+native_mmv_idm_q4_0
+native_mmv_idm_q4_0_sg16
 native_mmv_idm_q6k
 native_mmv_idm_q6k_sg16
 native_mmv_idm_q8_0

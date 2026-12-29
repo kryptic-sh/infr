@@ -2032,3 +2032,152 @@ fn moe_situ_latent_parity() {
         assert!(err < 2e-2, "MoeFfn(paged, Situ, latent) diverges: {err:e}");
     }
 }
+
+/// Helper for quantized resident `Op::MoeFfn` Vulkan-vs-CPU parity at arbitrary `rows` and
+/// expert `dtype`. Uses `ne = n_ff_exp = 256` (divisible by every quant's superblock size and
+/// `BN = 64`), `n_expert = 4`, `n_used = 2`, and `infr_testkit::synth_weight` so every format
+/// runs through the real adapter lowering.
+fn moe_quant_resident_parity(vk: &infr_vulkan::VulkanBackend, dt: DType, rows: usize) {
+    let cpu = infr_cpu::CpuBackend::new();
+    let (ne, n_expert, n_used, n_ff_exp) = (256usize, 4usize, 2usize, 256usize);
+    let mut g = Graph::new();
+    let x = g.input(f32d(rows * ne));
+    let router_x = g.input(f32d(rows * ne));
+    let router = g.weight(f32d(n_expert * ne));
+    let gate_exps = g.weight(TensorDesc::new(vec![n_expert, n_ff_exp, ne], dt));
+    let up_exps = g.weight(TensorDesc::new(vec![n_expert, n_ff_exp, ne], dt));
+    let down_exps = g.weight(TensorDesc::new(vec![n_expert, ne, n_ff_exp], dt));
+    let dst = g.output(f32d(rows * ne));
+    g.push(Op::MoeFfn {
+        x,
+        router_x,
+        router,
+        gate_exps,
+        up_exps,
+        down_exps,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: n_ff_exp as u32,
+        scale: 1.0,
+        act: Activation::Silu,
+        swiglu_clamp: None,
+        gating: MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        expert_ids: None,
+    });
+
+    // Vary router weights across tokens so different experts receive different partial counts.
+    let xi: Vec<f32> = synth(rows * ne, 700 + rows + dt as usize)
+        .into_iter()
+        .map(|v| v * 0.25)
+        .collect();
+    let ri: Vec<f32> = synth(n_expert * ne, 750 + dt as usize)
+        .into_iter()
+        .map(|v| v * 0.25)
+        .collect();
+    let gq = infr_testkit::synth_weight(dt, n_expert * n_ff_exp * ne, 0x1100 + dt as u32);
+    let uq = infr_testkit::synth_weight(dt, n_expert * n_ff_exp * ne, 0x2200 + dt as u32);
+    let dq = infr_testkit::synth_weight(dt, n_expert * ne * n_ff_exp, 0x3300 + dt as u32);
+
+    let exec = |be: &dyn Backend| -> Vec<f32> {
+        let plan = be.compile(&g).expect("compile quant MoeFfn");
+        let up_b = |usage: BufferUsage, bytes: &[u8]| {
+            let b = be.alloc(bytes.len(), usage).unwrap();
+            be.upload(b.as_ref(), bytes).unwrap();
+            b
+        };
+        let xb = up_b(BufferUsage::Activations, bytemuck::cast_slice(&xi));
+        let rb = up_b(BufferUsage::Weights, bytemuck::cast_slice(&ri));
+        let gb = up_b(BufferUsage::Weights, &gq);
+        let ub = up_b(BufferUsage::Weights, &uq);
+        let db = up_b(BufferUsage::Weights, &dq);
+        let yb = be.alloc(rows * ne * 4, BufferUsage::Readback).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(x, xb.as_ref())
+            .bind(router_x, xb.as_ref())
+            .bind(router, rb.as_ref())
+            .bind(gate_exps, gb.as_ref())
+            .bind(up_exps, ub.as_ref())
+            .bind(down_exps, db.as_ref())
+            .bind(dst, yb.as_ref());
+        be.execute(plan.as_ref(), &bind)
+            .expect("execute quant MoeFfn");
+        let mut out = vec![0f32; rows * ne];
+        be.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut out))
+            .unwrap();
+        out
+    };
+
+    let c = exec(&cpu);
+    let v = exec(vk);
+    let err = maxerr(&c, &v);
+    let scale = c.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+    let lim = 0.05 * scale + 2e-2;
+    println!("MoeFfn({dt:?}, rows={rows}) max_err={err:e} scale={scale:e} lim={lim:e}");
+    assert!(
+        err.is_finite() && err < lim,
+        "MoeFfn({dt:?}, rows={rows}) diverges: max_err={err:e} (lim={lim:e}, scale={scale:e})"
+    );
+}
+
+/// Small-M (`rows = 4`, within `moe.small_m = 8`) resident `Op::MoeFfn` parity across every
+/// format enabled by `small_m_int8_dtype_ok` (`Q4_K`, `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`, `IQ4_NL`).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn moe_small_m_int8_formats_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    for dt in [
+        DType::Q4K,
+        DType::Mxfp4,
+        DType::Q6K,
+        DType::Q8_0,
+        DType::Q4_0,
+        DType::Iq4Nl,
+    ] {
+        moe_quant_resident_parity(&vk, dt, 4);
+    }
+}
+
+/// Batched (`rows = 16`, past `moe.small_m = 8` with partial tiles `< BM_TILE` per expert)
+/// resident `Op::MoeFfn` parity across all 11 `EXPERT_GRID` `mmq` formats that gained `live`
+/// row masking (`Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q5_K`, `Q2_0`, `Q2_K`, `Q3_K`, `MXFP4`,
+/// `NVFP4`).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn moe_batched_live_mask_formats_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    for dt in [
+        DType::Q8_0,
+        DType::Q4_0,
+        DType::Q4_1,
+        DType::Q5_0,
+        DType::Q5_1,
+        DType::Q5K,
+        DType::Q2_0,
+        DType::Q2K,
+        DType::Q3K,
+        DType::Mxfp4,
+        DType::Nvfp4,
+    ] {
+        moe_quant_resident_parity(&vk, dt, 16);
+    }
+}

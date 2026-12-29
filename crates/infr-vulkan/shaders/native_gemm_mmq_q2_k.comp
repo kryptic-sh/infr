@@ -166,6 +166,14 @@ void main() {
     [[unroll]] for (uint i = 0u; i < TM; i++)
         [[unroll]] for (uint j = 0u; j < TN; j++) acc[i][j] = 0.0;
 
+#ifdef EXPERT_GRID
+    // Skip dead rows past `rowEnd` inside a partial tile while keeping staging and both barriers
+    // unconditional (same `live` mask as `native_gemm_mmq_q4_k.comp`).
+    bool live = (wgRow + tr * TM) < rowEnd;
+#else
+    const bool live = true;
+#endif
+
     for (uint sub = 0u; sub < nsub; sub++) {
         uint blk32 = sub >> 1u; // the 32-block this 16-sub-block lives in (for dact)
         // stage activations: BM rows × WPB packed words (rows ≥ m read garbage, output ignored)
@@ -210,6 +218,7 @@ void main() {
         }
         barrier();
 
+        if (live) {
         int qsum[TM][TN];
         [[unroll]] for (uint i = 0u; i < TM; i++)
             [[unroll]] for (uint j = 0u; j < TN; j++) qsum[i][j] = 0;
@@ -248,6 +257,7 @@ void main() {
                 // min is subtracted, unlike Q5_1's added min).
                 acc[i][j] += dval[i] * dl * float(qsum[i][j]) - mm * sval16[i];
             }
+        }
         }
         // Placed AFTER the shared-scale reads above (Bdl/Bmm), not after the qsum loop: every
         // shared read of this iteration (As/Bs in qsum AND the per-col scales here) must complete

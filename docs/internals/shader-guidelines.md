@@ -214,9 +214,8 @@ on 2026-12-26.
   Elsewhere: Vulkan has these (`mmv_mrow.q4k_packed_meta`, `[[unroll]]`).
 - **Inactive rows of an MoE tile computed** (#51). A partial expert tile ran the
   whole 32-row multiply: skipping dead fragments cut 25-37% of the layer. Look
-  for a store guarded by `rowEnd` while the math is not. Elsewhere: Vulkan masks
-  (`live`) only in some `native_gemm_mmq_*` builds; the rest are
-  [open](../backlog/vulkan-moe-dead-rows.md).
+  for a store guarded by `rowEnd` while the math is not. Elsewhere: all Vulkan
+  `EXPERT_GRID` `native_gemm_mmq_*` builds now mask dead rows with `live`.
 - **Shared values recomputed per consumer** (#71, #72). DeltaNet normalized q/k
   and built the gates once per value head; one pass per token gave 9-36% (21%
   end to end) and 2-7%, from 8 rows. Elsewhere: Vulkan prefill has the prepasses

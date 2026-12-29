@@ -335,6 +335,12 @@ pub fn native_mmv_idm_build_spv(
         (Q6K, true) => v!("native_mmv_idm_q6k_sg16"),
         (Q8_0, false) => v!("native_mmv_idm_q8_0"),
         (Q8_0, true) => v!("native_mmv_idm_q8_0_sg16"),
+        (Q4_0, false) => v!("native_mmv_idm_q4_0"),
+        (Q4_0, true) => v!("native_mmv_idm_q4_0_sg16"),
+        (Iq4Nl, false) => v!("native_mmv_idm_iq4nl"),
+        (Iq4Nl, true) => v!("native_mmv_idm_iq4nl_sg16"),
+        (Mxfp4, false) => v!("native_mmv_idm_mxfp4"),
+        (Mxfp4, true) => v!("native_mmv_idm_mxfp4_sg16"),
         _ => None,
     }
 }

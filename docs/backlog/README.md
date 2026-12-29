@@ -218,7 +218,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Without cooperative matrices, IQ2_XXS, IQ2_XS and IQ3_XXS prefill row by row](vulkan-codebook-prefill-tiles.md)
 - [Vulkan float prefill: F32 route, crossovers and the wide `lm_head`](vulkan-float-prefill-gaps.md)
 - [Vulkan lowering review, 2026-11-12: what was fixed, refused and left](vulkan-lowering-review-left.md)
-- [Some MoE expert GEMMs compute the dead rows of a partial tile](vulkan-moe-dead-rows.md)
 - [Vulkan findings confirmed by reading and not fixed](vulkan-review-findings-unfixed.md)
 - [Cross-process Vulkan sharing does not exist on Windows](vulkan-sharing-on-windows.md)
 - [Open Vulkan routing questions only other vendors' hardware can answer](vulkan-vendor-routing-questions.md)

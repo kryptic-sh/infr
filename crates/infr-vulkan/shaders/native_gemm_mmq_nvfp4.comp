@@ -160,6 +160,14 @@ void main() {
     [[unroll]] for (uint i = 0u; i < TM; i++)
         [[unroll]] for (uint j = 0u; j < TN; j++) acc[i][j] = 0.0;
 
+#ifdef EXPERT_GRID
+    // Skip dead rows past `rowEnd` inside a partial tile while keeping staging and both barriers
+    // unconditional (same `live` mask as `native_gemm_mmq_q4_k.comp`).
+    bool live = (wgRow + tr * TM) < rowEnd;
+#else
+    const bool live = true;
+#endif
+
     for (uint blk = 0u; blk < nblk; blk++) {
         // stage activations: BM rows × WPB packed words (rows ≥ m read garbage, output ignored)
         for (uint idx = li; idx < BM * WPB; idx += THREADS) {
@@ -198,6 +206,7 @@ void main() {
         }
         barrier();
 
+        if (live) {
         // Two dp4a accumulators per 32-chunk: words p<4 = the first 16-element sub-block
         // (scale Bdl0), p≥4 = the second (Bdl1).
         int qsum0[TM][TN];
@@ -229,6 +238,7 @@ void main() {
             [[unroll]] for (uint i = 0u; i < TM; i++) {
                 acc[i][j] += dval[i] * (dl0 * float(qsum0[i][j]) + dl1 * float(qsum1[i][j]));
             }
+        }
         }
         // Placed AFTER the shared-scale reads above (Bdl/Bmm), not after the qsum loop: every
         // shared read of this iteration (As/Bs in qsum AND the per-col scales here) must complete

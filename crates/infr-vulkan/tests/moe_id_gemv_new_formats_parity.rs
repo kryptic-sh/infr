@@ -17,7 +17,7 @@
 //! host dequant, so no `dqblk` arm is compared only with another Vulkan build. The multi-row
 //! id-GEMV shapes have their own tests: `id_gemv_multi_sg_rows_match_host` for the subgroup f32
 //! `native_gemv_id_multi_sg` (Q6_K/Q5_K/IQ3_S), `id_mmv_multi_rows_match_host` for the int8
-//! `native_mmv_id_multi` (Q4_K/Q5_K/Q6_K/Q8_0), and `id_gemv_multi_rejects_sub_block_in_f` for
+//! `native_mmv_id_multi` (Q4_K/Q5_K/Q6_K/Q8_0/Q4_0/IQ4_NL/MXFP4), and `id_gemv_multi_rejects_sub_block_in_f` for
 //! the sub-block K refusal.
 //!
 //! Run: `cargo test -p infr-vulkan --test moe_id_gemv_new_formats_parity -- --ignored --nocapture`
@@ -610,9 +610,9 @@ fn id_gemv_multi_sg_rows_match_host() {
 }
 
 /// Multi-row int8 `dp4a` id-GEMV (`native_mmv_id_multi.comp`) parity across `rows = 1, 2, 4, 8`
-/// and both `x_per_slot` modes for `Q4_K`, `Q5_K`, `Q6_K`, and `Q8_0` (plus an odd `out_f` tail
-/// on `Q4_K` exercising the `NR = 2` tail guard) against an `f64` host reference computed from
-/// the GPU's own Q8-quantized activations (`qa`/`dact` downloaded and dequantized).
+/// and both `x_per_slot` modes for `Q4_K`, `Q5_K`, `Q6_K`, `Q8_0`, `Q4_0`, `IQ4_NL`, and `MXFP4`
+/// (plus odd `out_f` tails exercising the `NR = 2` tail guard) against an `f64` host reference
+/// computed from the GPU's own Q8-quantized activations (`qa`/`dact` downloaded and dequantized).
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn id_mmv_multi_rows_match_host() {
@@ -632,6 +632,10 @@ fn id_mmv_multi_rows_match_host() {
         (DType::Q5K, 256usize),
         (DType::Q6K, 256usize),
         (DType::Q8_0, 256usize),
+        (DType::Q4_0, 256usize),
+        (DType::Iq4Nl, 256usize),
+        (DType::Mxfp4, 256usize),
+        (DType::Mxfp4, 257usize),
     ] {
         let stride = in_f * out_f;
         let bank = synth_bank(dt, n_expert * stride, 0x4d1d ^ dt as u64 ^ out_f as u64);

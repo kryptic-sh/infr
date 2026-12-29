@@ -86,13 +86,11 @@ free machine takes its highest item.
    2. F32 weights on the FMA tile, then the float crossovers above 16 rows, on
       the RX 7900 XTX and RX 9060 XT
       ([`vulkan-float-prefill-gaps`](vulkan-float-prefill-gaps.md));
-   3. the `live` mask in the other MoE expert GEMMs
-      ([`vulkan-moe-dead-rows`](vulkan-moe-dead-rows.md));
-   4. codebook prefill on the Xe1, MX550 and Raphael
+   3. codebook prefill on the Xe1, MX550 and Raphael
       ([`vulkan-codebook-prefill-tiles`](vulkan-codebook-prefill-tiles.md));
-   5. register spills on Xe1
+   4. register spills on Xe1
       ([`xe-anv-register-spills`](xe-anv-register-spills.md));
-   6. a wide `lm_head` at 2 to 4 rows (`vulkan-float-prefill-gaps`).
+   5. a wide `lm_head` at 2 to 4 rows (`vulkan-float-prefill-gaps`).
 
 **Beside the model work** (owner, 2026-12-26): Plan 59 is done; only Codex
 recorded fixtures remain open, on mxaddict-pc.

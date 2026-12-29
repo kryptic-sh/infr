@@ -17,6 +17,5 @@ llama.cpp. The plan holds the full table and how it was measured.
 since the attention hides them today, also at 1024 and 2048 rows a forward: with
 4 of 64 experts a token, each expert gets 32 rows on average at 512. Then
 compare the tiles they take with those of
-[`moe-gap-rx7900xtx`](moe-gap-rx7900xtx.md) and
-[`vulkan-moe-dead-rows`](vulkan-moe-dead-rows.md). Whether one of those two
-causes is at work here is not known.
+[`moe-gap-rx7900xtx`](moe-gap-rx7900xtx.md) (dead-row `live` masking is now
+wired in `native_gemm_mmq_q2_k` and `native_gemm_mmq_q3_k`).

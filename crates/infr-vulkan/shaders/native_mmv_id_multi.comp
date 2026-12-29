@@ -11,7 +11,8 @@
 // shared across both gate and up; for per-slot roles (`x_per_slot != 0`, down) `quant_q8` runs
 // over `[rows * n_used, in_f]`.
 //
-// -DFMT_Q4K / -DFMT_Q5K / -DFMT_Q6K / -DFMT_Q8_0 select the weight format.
+// -DFMT_Q4K / -DFMT_Q5K / -DFMT_Q6K / -DFMT_Q8_0 / -DFMT_Q4_0 / -DFMT_IQ4NL / -DFMT_MXFP4 select
+// the weight format.
 // -DNR=N (default 2) selects consecutive output rows per workgroup (activation loads are shared
 // across NR outputs).
 // -DSG=16|32 (default 32) selects the pinned subgroup width (one subgroup per workgroup; SG=16 is
@@ -50,12 +51,43 @@ layout(binding = 3) readonly buffer SA { int16_t sact[]; };  // per-block Σq [x
 layout(binding = 4) readonly buffer IDB { uint ids[]; };       // expert ids [rows * n_used]
 layout(binding = 5) buffer YB { float y_buf[]; };              // output [rows * n_used, out_f]
 
+#if !defined(FMT_Q4K) && !defined(FMT_Q5K) && !defined(FMT_Q6K) && !defined(FMT_Q8_0) \
+    && !defined(FMT_Q4_0) && !defined(FMT_IQ4NL) && !defined(FMT_MXFP4)
+#error "native_mmv_id_multi: define FMT_Q4K, FMT_Q5K, FMT_Q6K, FMT_Q8_0, FMT_Q4_0, FMT_IQ4NL, or FMT_MXFP4"
+#endif
+
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
 #include "wb_rb.glsl"
 #include "wb_ru16.glsl"
 #include "wb_f16.glsl"
 #include "wb_sgn8.glsl"
+
+#ifdef FMT_IQ4NL
+#include "kv_iq4nl.glsl"
+shared uint iq4_lut[16];
+#endif
+
+#ifdef FMT_MXFP4
+#include "kv_mxfp4.glsl"
+shared uint mxfp4_lut[16];
+float e8m0_half(uint x) {
+    if (x < 2u) { return uintBitsToFloat(0x00200000u << x); }
+    return uintBitsToFloat((x - 1u) << 23u);
+}
+#endif
+
+#if defined(FMT_Q8_0) || defined(FMT_Q4_0) || defined(FMT_IQ4NL) || defined(FMT_MXFP4)
+uvec4 rw4(uint bo) {
+    uint wb = bo >> 2u;
+    uint sh = (bo & 3u) << 3u;
+    uvec4 a = NW4(wb);
+    if (sh == 0u) { return a; }
+    uint t = NW(wb + 4u);
+    return uvec4((a.x >> sh) | (a.y << (32u - sh)), (a.y >> sh) | (a.z << (32u - sh)),
+                 (a.z >> sh) | (a.w << (32u - sh)), (a.w >> sh) | (t << (32u - sh)));
+}
+#endif
 
 #if defined(FMT_Q4K) || defined(FMT_Q5K)
 // The 16-byte [f16 d][f16 dmin][u8 scales[12]] header is 16-byte aligned by both Q4_K's 144-byte
@@ -172,16 +204,6 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 #ifdef FMT_Q8_0
 #define ARM_SINGLE_DP
 #define ARM_NO_MIN
-uvec4 rw4(uint bo) {
-    uint wb = bo >> 2u;
-    uint sh = (bo & 3u) << 3u;
-    uvec4 a = NW4(wb);
-    if (sh == 0u) { return a; }
-    uint t = NW(wb + 4u);
-    return uvec4((a.x >> sh) | (a.y << (32u - sh)), (a.y >> sh) | (a.z << (32u - sh)),
-                 (a.z >> sh) | (a.w << (32u - sh)), (a.w >> sh) | (t << (32u - sh)));
-}
-
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 34u;
     f0 = wb_f16tof32(wb_ru16(bd));
@@ -194,11 +216,78 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 }
 #endif
 
+#ifdef FMT_Q4_0
+#define ARM_SINGLE_DP
+#define ARM_NO_MIN
+void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
+    uint bd = (gelem / 32u) * 18u;
+    f0 = wb_f16tof32(wb_ru16(bd));
+    f1 = 0.0;
+    uvec4 qv = rw4(bd + 2u);
+    [[unroll]] for (uint j = 0u; j < 4u; j++) {
+        uint w = qv[j];
+        qp[j] = ((w & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+        qp[j + 4u] = (((w >> 4u) & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+    }
+}
+#endif
+
+#ifdef FMT_IQ4NL
+#define ARM_SINGLE_DP
+#define ARM_NO_MIN
+void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
+    uint bd = (gelem / 32u) * 18u;
+    f0 = wb_f16tof32(NW(bd >> 2u) >> ((bd & 2u) * 8u));
+    f1 = 0.0;
+    uvec4 qv = rw4(bd + 2u);
+    [[unroll]] for (uint j = 0u; j < 4u; j++) {
+        uint q = qv[j];
+        qp[j] = iq4_lut[q & 0xFu]
+              | (iq4_lut[(q >> 8u) & 0xFu] << 8u)
+              | (iq4_lut[(q >> 16u) & 0xFu] << 16u)
+              | (iq4_lut[(q >> 24u) & 0xFu] << 24u);
+        qp[j + 4u] = iq4_lut[(q >> 4u) & 0xFu]
+                   | (iq4_lut[(q >> 12u) & 0xFu] << 8u)
+                   | (iq4_lut[(q >> 20u) & 0xFu] << 16u)
+                   | (iq4_lut[q >> 28u] << 24u);
+    }
+}
+#endif
+
+#ifdef FMT_MXFP4
+#define ARM_SINGLE_DP
+#define ARM_NO_MIN
+void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
+    uint bd = (gelem / 32u) * 17u;
+    f0 = e8m0_half(wb_rb(bd));
+    f1 = 0.0;
+    uvec4 qv = rw4(bd + 1u);
+    [[unroll]] for (uint j = 0u; j < 4u; j++) {
+        uint q = qv[j];
+        qp[j] = mxfp4_lut[q & 0xFu]
+              | (mxfp4_lut[(q >> 8u) & 0xFu] << 8u)
+              | (mxfp4_lut[(q >> 16u) & 0xFu] << 16u)
+              | (mxfp4_lut[(q >> 24u) & 0xFu] << 24u);
+        qp[j + 4u] = mxfp4_lut[(q >> 4u) & 0xFu]
+                   | (mxfp4_lut[(q >> 12u) & 0xFu] << 8u)
+                   | (mxfp4_lut[(q >> 20u) & 0xFu] << 16u)
+                   | (mxfp4_lut[q >> 28u] << 24u);
+    }
+}
+#endif
+
 void main() {
     uint lane = gl_SubgroupInvocationID;
     uint og = (pc.out_f + uint(NR) - 1u) / uint(NR);
     uint unit = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (unit >= pc.rows * pc.n_used * og) { return; }
+#ifdef FMT_IQ4NL
+    if (lane < 16u) { iq4_lut[lane] = uint(kv_iq4nl(lane)) & 0xFFu; }
+    barrier();
+#elif defined(FMT_MXFP4)
+    if (lane < 16u) { mxfp4_lut[lane] = uint(kv_mxfp4(lane)) & 0xFFu; }
+    barrier();
+#endif
     uint slot_global = unit / og;
     uint o0 = (unit - slot_global * og) * uint(NR);
     uint row = slot_global / pc.n_used;

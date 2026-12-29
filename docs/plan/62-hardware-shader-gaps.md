@@ -2,7 +2,8 @@
 
 **Status:** in progress (2026-12-29): S2 (fast `Op::Attention` `sinks` + `_dyn`
 replay + quantized KV) done via [Plan 61](61-gpu-shaders-for-new-models.md) S4;
-S1, S3–S8 open. Executes **alongside or after**
+S6 (resident MoE `small_m_int8_dtype_ok` + remaining 11 `EXPERT_GRID` `live`
+masks) done; S1, S3–S5, S7–S8 open. Executes **alongside or after**
 [Plan 61](61-gpu-shaders-for-new-models.md) during the GPU wave. While Plan 61
 delivers missing Vulkan shaders for newly landed model architectures, Plan 62
 closes the hardware-tier performance, residency, and dispatch gaps revealed by
@@ -115,19 +116,29 @@ records measurements before flipping any default tuning row.
   multi-row/FMA crossover; `gpu_tolerance` on RDNA4 short-turn rows and
   `ERNIE F16`; `infr compare` ABBA under `gatr perf`.
 
-### S6 — Resident MoE `small_m_int8_dtype_ok` Beyond `Q4_K` & Remaining 11 `EXPERT_GRID` `live` Masks
+### S6 — Resident MoE `small_m_int8_dtype_ok` Beyond `Q4_K` & Remaining 11 `EXPERT_GRID` `live` Masks — done 2026-12-29
 
 - **Scope:**
-  - Extend `small_m_int8_dtype_ok` beyond `Q4_K` to `MXFP4`, `Q6_K`, `Q8_0`,
-    `Q4_0`, and `IQ4_NL` so resident MoE decode/small-M routes stay on the fast
-    int8 id-GEMV path.
-  - Add `live` row masking to the remaining 11 `EXPERT_GRID` `mmq` shaders so
-    partial expert tiles do not compute dead rows.
-- **Backlog:** [`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md),
-  [`vulkan-moe-dead-rows`](../backlog/vulkan-moe-dead-rows.md).
-- **Verification:** `seam_op_parity` across all newly enabled
-  `small_m_int8_dtype_ok` formats and all 11 `EXPERT_GRID` `mmq` shaders with
-  partial `live` masks; `INFR_PROF_OPS=1` dispatch check; `infr compare` ABBA.
+  - Extended `native_mmv_id_multi.comp` with `-DFMT_Q4_0`, `-DFMT_IQ4NL`, and
+    `-DFMT_MXFP4` builds (plus `_sg16` twins), registered them in
+    `build/shaders/moe.rs` and `kernels/gemv_id.rs`, and extended
+    `small_m_int8_dtype_ok` beyond `Q4_K` to `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`,
+    and `IQ4_NL` so resident small-M (`rows > 1`) MoE routes stay on the fast
+    int8 `dp4a` id-GEMV path.
+  - Added `live` row masking to the remaining 11 `EXPERT_GRID` `mmq` shaders
+    (`q8_0`, `q4_0`, `q4_1`, `q5_0`, `q5_1`, `q5_k`, `q2_0`, `q2_k`, `q3_k`,
+    `mxfp4`, and `nvfp4`) so partial expert tiles skip dead-row math while
+    keeping staging and barriers unconditional; closed `vulkan-moe-dead-rows`.
+- **Backlog:** advances [`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md)
+  and [`mxfp4-moe-vulkan-speed`](../backlog/mxfp4-moe-vulkan-speed.md).
+- **Verification:** `seam_op_parity` `moe::` (12 passed, including
+  `moe_small_m_int8_formats_parity` and `moe_batched_live_mask_formats_parity`
+  with `INFR_PROF_OPS=1` confirming `native_mmv_idm_*` dispatches across all 6
+  enabled formats); `id_mmv_multi_rows_match_host` across all 7 formats plus odd
+  `out_f` tails; `gpt-oss-20b` (`Vulkan0`, `INFR_PROF_OPS=1`) `pp4` jumped from
+  `279.2` (`native_idm_mxfp4`, `147.7us/ea`) to `417.2 t/s`
+  (`native_mmv_idm_mxfp4`, `74.8us/ea`, +49.4%); `pp16` `312.7 t/s`; `tg64`
+  `154.2 t/s`. Full `gpu_tolerance` and `infr compare` ABBA follow at wave end.
 
 ### S7 — Non-Coopmat `deltanet_prep` (`ChunkedSplit`) + `-DQ8` DeltaNet Fusion & `mmq_wide` Format Coverage
 

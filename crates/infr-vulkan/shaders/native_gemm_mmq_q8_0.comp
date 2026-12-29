@@ -168,6 +168,14 @@ void main() {
     [[unroll]] for (uint i = 0u; i < TM; i++)
         [[unroll]] for (uint j = 0u; j < TN; j++) acc[i][j] = 0.0;
 
+#ifdef EXPERT_GRID
+    // Skip dead rows past `rowEnd` inside a partial tile while keeping staging and both barriers
+    // unconditional (same `live` mask as `native_gemm_mmq_q4_k.comp`).
+    bool live = (wgRow + tr * TM) < rowEnd;
+#else
+    const bool live = true;
+#endif
+
     for (uint blk = 0u; blk < nblk; blk += BK_BLKS) {
         uint bcount = min(BK_BLKS, nblk - blk);
         uint valid_v = bcount * 2u;
@@ -232,6 +240,7 @@ void main() {
         }
         barrier();
 
+        if (live) {
         for (uint kb = 0u; kb < bcount; kb++) {
             uint col0 = kb * WPB;
             int qsum[TM][TN];
@@ -275,6 +284,7 @@ void main() {
                 }
             }
 #endif
+        }
         }
         // Placed AFTER all shared reads (As/Bs and Bdl across kb=0..bcount), so no fast thread
         // overwrites shared memory while a slower one is still reading it. Condition is uniform.

@@ -2,31 +2,41 @@
 
 use super::*;
 
-/// `small_m_int8_roles`: only `rows > 1` Q4_K roles run the int8 id-GEMV, while SiLU and GELU
+/// `small_m_int8_roles`: only `rows > 1` roles in the covered int8 id-GEMV formats (`Q4_K`,
+/// `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`, `IQ4_NL`) run the int8 id-GEMV, while SiLU and GELU
 /// (split or fused) fuse activation Q8 into `down_q8`.
 #[test]
-fn small_m_int8_roles_are_q4k_only_above_one_row() {
+fn small_m_int8_roles_cover_enabled_formats_above_one_row() {
     use crate::adapter::lower::moe::small_m_int8_roles;
     use infr_core::DType;
     let on = nc_caps(true);
     let off = nc_caps(false);
+    let covered = |dt| {
+        matches!(
+            dt,
+            DType::Q4K | DType::Mxfp4 | DType::Q6K | DType::Q8_0 | DType::Q4_0 | DType::Iq4Nl
+        )
+    };
     for (rows, fused, gdt, udt, ddt, experts) in [
         (1, false, DType::Q4K, DType::Q4K, DType::Q4K, true),
         (2, false, DType::Q4K, DType::Q4K, DType::Q4K, true),
         (2, true, DType::Q4K, DType::Q4K, DType::Q4K, true),
-        (4, false, DType::Q8_0, DType::Q4K, DType::Q4K, true),
-        (4, false, DType::Q4K, DType::Q4K, DType::Q8_0, true),
+        (4, true, DType::Mxfp4, DType::Mxfp4, DType::Mxfp4, true),
+        (4, false, DType::Q6K, DType::Q6K, DType::Q6K, true),
+        (4, false, DType::Q8_0, DType::Q4_0, DType::Iq4Nl, true),
+        (4, false, DType::Q5K, DType::Q4K, DType::Q5K, true),
+        (4, true, DType::Q5K, DType::Q4K, DType::F16, true),
         (4, false, DType::Q4K, DType::Q4K, DType::Q4K, false),
     ] {
         let (gu, down) = small_m_int8_roles(rows, &on, experts, fused, gdt, udt, ddt);
         assert_eq!(
             gu,
-            rows > 1 && experts && (gdt == DType::Q4K || (!fused && udt == DType::Q4K)),
+            rows > 1 && experts && (covered(gdt) || (!fused && covered(udt))),
             "gu rows={rows} fused={fused} gdt={gdt:?} udt={udt:?} experts={experts}"
         );
         assert_eq!(
             down,
-            rows > 1 && experts && ddt == DType::Q4K,
+            rows > 1 && experts && covered(ddt),
             "down rows={rows} ddt={ddt:?} experts={experts}"
         );
         assert_eq!(

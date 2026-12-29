@@ -559,6 +559,21 @@ pub(super) const MOE: &[Entry] = &[
         "native_mmv_idm_q8_0",
         &["-DFMT_Q8_0"],
     ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_q4_0",
+        &["-DFMT_Q4_0"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_iq4nl",
+        &["-DFMT_IQ4NL"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_mxfp4",
+        &["-DFMT_MXFP4"],
+    ),
 ];
 
 pub(super) const EXPERT_MMQ: &[Entry] = &[

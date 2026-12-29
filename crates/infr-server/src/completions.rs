@@ -74,8 +74,8 @@ pub struct CompletionRequest {
     temperature: Option<f32>,
     #[serde(default)]
     top_p: Option<f32>,
-    #[serde(default, deserialize_with = "whole_or_absent")]
-    top_k: Option<i64>,
+    #[serde(default)]
+    top_k: Option<serde_json::Value>,
     /// `-1` means "not set" (a random seed), as on the chat route.
     #[serde(default, deserialize_with = "minus_one_is_unset")]
     seed: Option<u64>,
@@ -149,7 +149,7 @@ impl CompletionRequest {
             max_completion_tokens: None,
             temperature: self.temperature,
             top_p: self.top_p,
-            top_k: self.top_k,
+            top_k: self.top_k.clone(),
             seed: self.seed,
             stop: self.stop.clone(),
             presence_penalty: self.presence_penalty,

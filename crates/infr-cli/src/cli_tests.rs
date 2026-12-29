@@ -83,6 +83,7 @@ fn sampling_flags_land_on_the_config_layer_and_beat_the_env() {
         temp: Some(0.0),
         top_k: Some(40),
         top_p: Some(0.8),
+        min_p: Some(0.05),
         seed: Some(7),
         max_new: Some(64),
         no_think: false,
@@ -94,10 +95,20 @@ fn sampling_flags_land_on_the_config_layer_and_beat_the_env() {
     // the default: the layer records that it was ASKED for, which is what stops the
     // model-recommended default from filling it in.
     assert!(flags.is_path_set("sampling.temp"));
-    let cfg = resolve_cfg(&[("INFR_TEMP", "0.6"), ("INFR_TOP_K", "20")], flags, &[]);
+    assert!(flags.is_path_set("sampling.min_p"));
+    let cfg = resolve_cfg(
+        &[
+            ("INFR_TEMP", "0.6"),
+            ("INFR_TOP_K", "20"),
+            ("INFR_MIN_P", "0.2"),
+        ],
+        flags,
+        &[],
+    );
     assert_eq!(cfg.sampling.temp, 0.0);
     assert_eq!(cfg.sampling.top_k, 40);
     assert!((cfg.sampling.top_p - 0.8).abs() < 1e-6);
+    assert!((cfg.sampling.min_p - 0.05).abs() < 1e-6);
     assert_eq!(cfg.sampling.seed, Some(7));
     assert_eq!(cfg.sampling.max_new, 64);
 
@@ -224,10 +235,39 @@ fn no_sampling_opts() -> SamplingOpts {
         temp: None,
         top_k: None,
         top_p: None,
+        min_p: None,
         seed: None,
         max_new: None,
         no_think: false,
         think: false,
+    }
+}
+
+#[test]
+fn min_p_flag_reaches_config_beats_env_and_set_and_validates_range() {
+    for argv in [
+        vec!["infr", "run", "m", "--min-p", "0.08"],
+        vec!["infr", "serve", "m", "--min-p", "0.08"],
+        vec!["infr", "launch", "claude", "m", "--min-p", "0.08"],
+    ] {
+        let cli = Cli::try_parse_from(&argv).expect("--min-p flag parses");
+        let flags = cli_flag_layer(&cli.cmd.expect("subcommand")).unwrap();
+        assert!(flags.is_path_set("sampling.min_p"));
+        let cfg = resolve_cfg(&[("INFR_MIN_P", "0.2")], flags, &["sampling.min_p=0.3"]);
+        assert!((cfg.sampling.min_p - 0.08).abs() < 1e-6, "{argv:?}");
+    }
+
+    for bad in ["1.5", "-0.1", "NaN"] {
+        let cli = Cli::try_parse_from(["infr", "run", "m", &format!("--min-p={bad}")])
+            .expect("clap parses numeric token");
+        let flags = cli_flag_layer(&cli.cmd.expect("subcommand")).unwrap();
+        let cli_layer = infr_core::config::ConfigLayer::cli(&ConfigOverrides {
+            flags,
+            ..Default::default()
+        })
+        .unwrap();
+        let err = Config::resolve(&[cli_layer]).unwrap_err().to_string();
+        assert!(err.contains("sampling.min_p"), "{bad}: {err}");
     }
 }
 

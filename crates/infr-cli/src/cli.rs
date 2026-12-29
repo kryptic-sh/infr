@@ -153,7 +153,7 @@ impl DeviceOpts {
 
 /// The shared SAMPLING flags for `run`/`serve` — the sibling of [`DeviceOpts`]. Same front-end
 /// pattern: every field is a `sampling.*` config knob (`INFR_TEMP`/`INFR_TOP_K`/`INFR_TOP_P`/
-/// `INFR_SEED`/`INFR_MAX_NEW`/`INFR_THINK`) that the decode loop resolves, so
+/// `INFR_MIN_P`/`INFR_SEED`/`INFR_MAX_NEW`/`INFR_THINK`) that the decode loop resolves, so
 /// [`overrides`](SamplingOpts::overrides) fills the CLI config layer instead of writing the envs.
 ///
 /// NOT on `bench`: bench pins greedy so its numbers are deterministic, so exposing sampling there
@@ -179,6 +179,10 @@ pub struct SamplingOpts {
     /// INFR_TOP_P. Default: model-recommended (e.g. 0.95 for Qwen3/Gemma, 0.9 for Llama).
     #[arg(long = "top-p", value_name = "P")]
     top_p: Option<f32>,
+    /// Min-p: keep tokens with probability ≥ p × the most likely token (0 = off). Config
+    /// `sampling.min_p` / INFR_MIN_P. Default: GGUF `general.sampling.min_p` if present, else 0.0.
+    #[arg(long = "min-p", value_name = "P")]
+    min_p: Option<f32>,
     /// RNG seed for reproducible sampling. Config `sampling.seed` / INFR_SEED. Unset = seeded from
     /// the clock.
     #[arg(long, value_name = "N")]
@@ -209,6 +213,9 @@ impl SamplingOpts {
         }
         if let Some(p) = self.top_p {
             layer.sampling.top_p = Some(p);
+        }
+        if let Some(p) = self.min_p {
+            layer.sampling.min_p = Some(p);
         }
         if let Some(s) = self.seed {
             layer.sampling.seed = Some(Some(s));

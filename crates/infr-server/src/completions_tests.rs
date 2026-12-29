@@ -784,10 +784,18 @@ fn whole_number_floats_read_as_integers_here_too() {
         r#"{"model":"m","prompt":"p","max_tokens":7.0,"seed":5.0,"top_k":40.0}"#,
     )
     .unwrap();
+    let params = GenParams::from_request(&r.sampling_shape()).unwrap();
     assert_eq!(
-        (r.max_tokens, r.seed, r.top_k),
+        (params.max_tokens, params.seed, params.top_k),
         (Some(7), Some(5), Some(40))
     );
+
+    for bad in [r#""top_k":"40""#, r#""top_k":40.5"#] {
+        let r: CompletionRequest =
+            serde_json::from_str(&format!(r#"{{"model":"m","prompt":"p",{bad}}}"#)).unwrap();
+        let err = GenParams::from_request(&r.sampling_shape()).unwrap_err();
+        assert_eq!(err.param, "top_k", "{bad}: {err:?}");
+    }
 }
 
 /// A request wrong in both of the ways that depend on the model is refused for the same one on

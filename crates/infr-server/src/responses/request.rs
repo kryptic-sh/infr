@@ -8,7 +8,6 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::request::null_is_default;
-use crate::request::whole_or_absent;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct ResponsesRequest {
@@ -32,8 +31,8 @@ pub struct ResponsesRequest {
     #[serde(default)]
     pub top_p: Option<f32>,
     /// Not in the OpenAI Responses schema; accepted for parity with `/v1/chat/completions`.
-    #[serde(default, deserialize_with = "whole_or_absent")]
-    pub top_k: Option<i64>,
+    #[serde(default)]
+    pub top_k: Option<Value>,
     #[serde(default, deserialize_with = "null_is_default")]
     pub stream: bool,
     #[serde(default)]

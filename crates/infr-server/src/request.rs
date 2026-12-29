@@ -10,7 +10,7 @@ mod response_format;
 mod thinking;
 mod tools;
 
-pub use lenient::{minus_one_is_unset, null_is_default, whole_number, whole_or_absent};
+pub use lenient::{minus_one_is_unset, null_is_default, whole_number};
 pub use logit_bias::LogitBiasArg;
 #[cfg(test)]
 use params::STOP_SEQUENCE_MAX_BYTES;
@@ -69,9 +69,11 @@ pub struct ChatRequest {
     pub temperature: Option<f32>,
     #[serde(default)]
     pub top_p: Option<f32>,
-    /// Not in the OpenAI schema; llama.cpp/vLLM/Ollama all accept it and so do we.
-    #[serde(default, deserialize_with = "whole_or_absent")]
-    pub top_k: Option<i64>,
+    /// Not in the OpenAI schema; llama.cpp/vLLM/Ollama all accept it and so do we. A raw value,
+    /// as `n`, `top_logprobs`, and `repeat_last_n`, so a non-integer or out-of-range value is a
+    /// `400` naming `top_k`.
+    #[serde(default)]
+    pub top_k: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "minus_one_is_unset")]
     pub seed: Option<u64>,
     /// `"\n"` or `["\n", "END"]`, at most `MAX_STOP_SEQUENCES`.

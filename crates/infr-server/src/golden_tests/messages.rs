@@ -678,6 +678,8 @@ async fn what_the_server_cannot_give_is_refused_by_name() {
             "temperature must be between 0 and 2, got 3",
         ),
         (r#","top_k":-1"#, "top_k must be >= 0, got -1"),
+        (r#","top_k":"40""#, "top_k must be an integer, got \"40\""),
+        (r#","top_k":40.5"#, "top_k must be an integer, got 40.5"),
         (r#","tools":{}"#, "tools: must be an array"),
         (
             r#","tools":[{"type":"web_search_20250305","name":"web_search"}]"#,

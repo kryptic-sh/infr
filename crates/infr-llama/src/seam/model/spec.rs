@@ -562,11 +562,28 @@ fn dist_prob(dist: &[(u32, f32)], x: u32) -> f32 {
 
 /// The rejection-sampling residual `max(p - q, 0)`, renormalized to sum to 1 — the distribution
 /// [`spec_accept_stochastic`] resamples from on a coin-flip rejection.
+///
+/// Indexes `q` by token id when both supports are nontrivial so two full-vocabulary
+/// distributions run in O(|p| + |q|) instead of O(|p| * |q|), while preserving `p`'s entry
+/// order and first-occurrence `q` lookup semantics.
 pub(super) fn residual_dist(p: &[(u32, f32)], q: &[(u32, f32)]) -> Vec<(u32, f32)> {
     let mut residual: Vec<(u32, f32)> = Vec::with_capacity(p.len());
     let mut sum = 0.0f32;
+    // Tiny `p` or `q` (e.g. a 1-entry n-gram proposal) stays zero-allocation in O(|p| + |q|).
+    let q_index = (p.len() > 8 && q.len() > 8).then(|| {
+        let mut map = std::collections::HashMap::with_capacity(q.len());
+        for &(id, qv) in q {
+            // Keep the first occurrence per token id, matching `dist_prob`'s linear `.find()`.
+            map.entry(id).or_insert(qv);
+        }
+        map
+    });
     for &(id, pv) in p {
-        let r = (pv - dist_prob(q, id)).max(0.0);
+        let qv = match &q_index {
+            Some(map) => map.get(&id).copied().unwrap_or(0.0),
+            None => dist_prob(q, id),
+        };
+        let r = (pv - qv).max(0.0);
         if r > 0.0 {
             residual.push((id, r));
             sum += r;

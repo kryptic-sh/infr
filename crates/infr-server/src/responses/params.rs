@@ -57,7 +57,7 @@ pub(super) fn parse(req: &ResponsesRequest, replies: bool) -> Result<GenParams, 
         max_tokens,
         temperature: req.temperature,
         top_p: req.top_p,
-        top_k: req.top_k,
+        top_k: req.top_k.clone(),
         parallel_tool_calls: req.parallel_tool_calls.clone(),
         ..ChatRequest::default()
     };

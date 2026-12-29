@@ -133,7 +133,7 @@ impl GenParams {
             }
         };
 
-        let top_k = parse_top_k(req.top_k)?;
+        let top_k = parse_top_k(req.top_k.as_ref())?;
 
         let stop = parse_stop(req.stop.as_ref())?;
 
@@ -281,8 +281,8 @@ fn parse_top_logprobs(v: Option<&serde_json::Value>, logprobs: bool) -> Result<u
 }
 
 /// `top_k`: absent, or a count that fits llama.cpp's signed 32-bit integer.
-fn parse_top_k(top_k: Option<i64>) -> Result<Option<usize>, ParamError> {
-    Ok(match top_k {
+fn parse_top_k(v: Option<&serde_json::Value>) -> Result<Option<usize>, ParamError> {
+    Ok(match whole_number("top_k", v)? {
         // 0 = "no top-k" in llama.cpp; negative is meaningless.
         Some(k) if k < 0 => {
             return Err(ParamError {

@@ -6,7 +6,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::request::{null_is_default, whole_or_absent};
+use crate::request::null_is_default;
 
 #[derive(Debug, Deserialize)]
 pub struct MessagesRequest {
@@ -25,8 +25,8 @@ pub struct MessagesRequest {
     pub temperature: Option<f32>,
     #[serde(default)]
     pub top_p: Option<f32>,
-    #[serde(default, deserialize_with = "whole_or_absent")]
-    pub top_k: Option<i64>,
+    #[serde(default)]
+    pub top_k: Option<Value>,
     #[serde(default, deserialize_with = "null_is_default")]
     pub stream: bool,
     #[serde(default)]

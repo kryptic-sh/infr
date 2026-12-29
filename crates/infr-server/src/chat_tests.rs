@@ -161,6 +161,14 @@ async fn empty_function_name_and_oversized_top_k_return_400() {
             r#"{"model":"a","messages":[{"role":"user","content":"hi"}],"top_k":2147483648}"#,
             "top_k",
         ),
+        (
+            r#"{"model":"a","messages":[{"role":"user","content":"hi"}],"top_k":40.5}"#,
+            "top_k",
+        ),
+        (
+            r#"{"model":"a","messages":[{"role":"user","content":"hi"}],"top_k":"40"}"#,
+            "top_k",
+        ),
     ];
     for (body, expected_param) in cases {
         let resp = multi_router()

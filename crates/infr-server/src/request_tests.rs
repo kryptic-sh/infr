@@ -754,13 +754,24 @@ fn a_whole_number_float_reads_as_its_integer() {
         r#""max_tokens":7.5"#,
         r#""max_tokens":4294967296.0"#,
         r#""max_completion_tokens":0.5"#,
-        r#""top_k":1.5"#,
-        r#""top_k":1e19"#,
-        r#""top_k":"4""#,
     ] {
         let raw = format!(r#"{{"model":"m","messages":[],{bad}}}"#);
         assert!(serde_json::from_str::<ChatRequest>(&raw).is_err(), "{bad}");
     }
+    for bad in [
+        r#""top_k":1.5"#,
+        r#""top_k":1e19"#,
+        r#""top_k":1e40"#,
+        r#""top_k":"4""#,
+        r#""top_k":"40""#,
+        r#""top_k":true"#,
+    ] {
+        let err = GenParams::from_request(&req(&format!(r#"{{"model":"m","messages":[],{bad}}}"#)))
+            .unwrap_err();
+        assert_eq!(err.param, "top_k", "{bad}: {err:?}");
+    }
+    let ok = GenParams::from_request(&req(r#"{"model":"m","messages":[],"top_k":40.0}"#)).unwrap();
+    assert_eq!(ok.top_k, Some(40));
 }
 
 /// A stop sequence is bounded in bytes, as a string or in the array, on both sides of the limit.
@@ -789,7 +800,7 @@ fn an_over_long_stop_sequence_is_a_400_naming_stop() {
 #[test]
 fn an_out_of_range_integer_is_quoted_as_parsed() {
     let parsed: serde_json::Number = serde_json::from_str("1e40").unwrap();
-    for field in ["seed", "max_tokens", "max_completion_tokens", "top_k"] {
+    for field in ["seed", "max_tokens", "max_completion_tokens"] {
         let raw = format!(r#"{{"model":"m","messages":[],"{field}":1e40}}"#);
         let e = serde_json::from_str::<ChatRequest>(&raw)
             .unwrap_err()

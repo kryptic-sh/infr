@@ -126,7 +126,7 @@ use oai::{CHAT_INPUT, dto_to_engine, make_id, tool_call_id, unix_ts};
 use refusal::{log_unprepared, refuse, refuse_body};
 use request::{
     MAX_TOP_LOGPROBS, check_against_model, minus_one_is_unset, null_is_default, parse_tool_choice,
-    validate_tool_choice, validate_tools, whole_number, whole_or_absent,
+    validate_tool_choice, validate_tools, whole_number,
 };
 use runner::{
     ReqCtx, RequestCount, RequestDeadline, StreamJob, Wire, prepare_bounded, run_streamed,

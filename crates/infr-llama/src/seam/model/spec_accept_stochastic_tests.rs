@@ -96,3 +96,100 @@ fn deterministic_given_fixed_seed() {
     assert_eq!(a, b, "same seed must reproduce the same accept decision");
     assert_eq!(rng_a, rng_b, "same seed must reproduce the same rng stream");
 }
+
+#[test]
+fn residual_matches_quadratic_reference_including_order_and_duplicates() {
+    fn reference(p: &[(u32, f32)], q: &[(u32, f32)]) -> Vec<(u32, f32)> {
+        let mut residual = Vec::with_capacity(p.len());
+        let mut sum = 0.0f32;
+        for &(id, pv) in p {
+            let qv = q
+                .iter()
+                .find(|&&(qid, _)| qid == id)
+                .map_or(0.0, |&(_, p)| p);
+            let r = (pv - qv).max(0.0);
+            if r > 0.0 {
+                residual.push((id, r));
+                sum += r;
+            }
+        }
+        if sum > 0.0 {
+            for e in &mut residual {
+                e.1 /= sum;
+            }
+        }
+        residual
+    }
+
+    // Unsorted ids across >8 entries so the indexed path runs, including duplicate ids in `q`
+    // (where the first entry must win), sparse huge ids, and ties/zeros.
+    let p = vec![
+        (u32::MAX, 0.12),
+        (42, 0.08),
+        (7, 0.15),
+        (100, 0.05),
+        (1, 0.10),
+        (999, 0.20),
+        (13, 0.03),
+        (77, 0.07),
+        (55, 0.11),
+        (3, 0.09),
+    ];
+    let q = vec![
+        (7, 0.20),
+        (1, 0.02),
+        (7, 0.00), // duplicate id in q: first (0.20) must win
+        (42, 0.08),
+        (500, 0.15),
+        (u32::MAX, 0.04),
+        (55, 0.05),
+        (13, 0.10),
+        (888, 0.06),
+        (3, 0.09),
+    ];
+
+    let got = residual_dist(&p, &q);
+    let want = reference(&p, &q);
+    assert_eq!(got.len(), want.len());
+    for (g, w) in got.iter().zip(want.iter()) {
+        assert_eq!(g.0, w.0, "order and token ids must match");
+        assert_eq!(
+            g.1.to_bits(),
+            w.1.to_bits(),
+            "probability bits for token {} must match exactly",
+            g.0
+        );
+    }
+}
+
+#[test]
+fn residual_handles_large_vocab_support_in_linear_time() {
+    let vocab = 32_768u32;
+    // Half of p lies above q (even ids), half below q (odd ids), reversed in q so a quadratic
+    // linear scan would touch ~V^2 / 2 entries.
+    let p_even = 1.5 / (vocab as f32);
+    let p_odd = 0.5 / (vocab as f32);
+    let q_even = 0.5 / (vocab as f32);
+    let q_odd = 1.5 / (vocab as f32);
+
+    let p: Vec<(u32, f32)> = (0..vocab)
+        .map(|id| (id, if id % 2 == 0 { p_even } else { p_odd }))
+        .collect();
+    let q: Vec<(u32, f32)> = (0..vocab)
+        .rev()
+        .map(|id| (id, if id % 2 == 0 { q_even } else { q_odd }))
+        .collect();
+
+    let t0 = std::time::Instant::now();
+    let r = residual_dist(&p, &q);
+    let elapsed = t0.elapsed();
+
+    assert_eq!(r.len(), (vocab / 2) as usize);
+    assert!(r.iter().all(|&(id, prob)| id % 2 == 0 && prob > 0.0));
+    let sum: f32 = r.iter().map(|&(_, prob)| prob).sum();
+    assert!((sum - 1.0).abs() < 1e-3, "sum={sum}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "32k residual_dist took {elapsed:?}, expected O(V)"
+    );
+}

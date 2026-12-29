@@ -91,7 +91,7 @@ pub(super) fn parse(
         max_tokens,
         temperature: req.temperature,
         top_p: req.top_p,
-        top_k: req.top_k,
+        top_k: req.top_k.clone(),
         stop,
         ..ChatRequest::default()
     };

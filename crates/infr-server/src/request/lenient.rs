@@ -31,19 +31,6 @@ where
     }
 }
 
-/// An optional integer field with no `-1` sentinel.
-pub fn whole_or_absent<'de, D>(d: D) -> Result<Option<i64>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::Error;
-    integer(d)?
-        .map(|(v, sent)| {
-            i64::try_from(v).map_err(|_| D::Error::custom(format!("{sent} is out of range")))
-        })
-        .transpose()
-}
-
 /// An optional [`whole`] JSON number, with the number for errors: as parsed, before conversion,
 /// which for a float need not be the client's text.
 fn integer<'de, D>(d: D) -> Result<Option<(i128, serde_json::Number)>, D::Error>
@@ -69,10 +56,10 @@ fn whole(n: &serde_json::Number) -> Option<i128> {
         .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i128))
 }
 
-/// An integer count field (`n`, `top_logprobs`, `repeat_last_n`): absent or `null` is `None`,
-/// and a whole number is that integer — `1.0` reads as `1`, as OpenAI's own validation reads it.
-/// Anything else is a 400 naming `param`, where typing the field as an integer made it a
-/// body-parse failure that named nothing.
+/// An integer count field (`n`, `top_k`, `top_logprobs`, `repeat_last_n`): absent or `null` is
+/// `None`, and a whole number is that integer — `1.0` reads as `1`, as OpenAI's own validation
+/// reads it. Anything else is a 400 naming `param`, where typing the field as an integer made it
+/// a body-parse failure that named nothing.
 pub fn whole_number(
     param: &'static str,
     v: Option<&serde_json::Value>,

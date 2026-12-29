@@ -181,6 +181,7 @@ also on `bench`); `infr <cmd> --help` is the authority.
 | `--temp`                 | `sampling.temp`      | `INFR_TEMP`               |
 | `--top-k`                | `sampling.top_k`     | `INFR_TOP_K`              |
 | `--top-p`                | `sampling.top_p`     | `INFR_TOP_P`              |
+| `--min-p`                | `sampling.min_p`     | `INFR_MIN_P`              |
 | `--seed`                 | `sampling.seed`      | `INFR_SEED`               |
 | `--max-new`              | `sampling.max_new`   | `INFR_MAX_NEW`            |
 | `--no-think` / `--think` | `sampling.think`     | `INFR_THINK`              |

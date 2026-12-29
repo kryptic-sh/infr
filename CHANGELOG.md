@@ -79,6 +79,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Unified CPU, Vulkan, and Metal draft-model speculative decoding** —
+  generalized speculative decoding into `SpecChat` (`SpecTarget` +
+  `SpecDrafter` + `ModelDrafter` with adaptive `k` EMA) supporting both greedy
+  and stochastic rejection sampling (`spec_accept_stochastic`), wired
+  `--draft <PATH>` and `--spec-k <N>` into `infr run`, `infr serve`, and
+  `infr launch`, and verified greedy token-identity on CPU and live Vulkan GPU.
 - **Metal MoE routing, `SwigluClamp::PostAct`, `Op::MoeSharedExpertAdd`, and
   `Op::DeltaNet` `grouped_heads`** — implemented `Sigmoid`, `SqrtSoftplus`, and
   `SoftmaxWeight` gating, `norm_w: false`, `weight_before`, group-limited

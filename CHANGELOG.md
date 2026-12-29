@@ -79,6 +79,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `store_f16` deduplication memo** — extended `MmvMemo` with
+  `MemoScratch::F16` and arena slot sharing so cooperative-matrix warp GEMMs
+  reading the same activation tensor (such as Q/K/V and gate/up projections)
+  record one `store_f16` cast instead of one per projection, verified
+  bit-identical on Vulkan GPU.
 - **Vulkan GPU support for `kokoro` phoneme encoder** — added `-DFMT_F32`
   (`embed_gather_f32`) to `embed_gather.comp` for arbitrary-width F32
   `position_embd.weight` tables, lifted the Vulkan load refusal (keeping Metal

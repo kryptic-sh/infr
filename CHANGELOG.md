@@ -64,6 +64,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan GPU support for `cohere2`, `cohere2moe`, `bailingmoe2`,
+  `bailingmoe3`, `dots1`, `dots3note`, `minicpm5_moe`, `mellum`, and `afmoe`**
+  — lifted Vulkan load refusals (keeping Metal and expert-parallel refused),
+  fixed NoPE + QK-norm F32-to-F16 lowering (`Op::QkNorm` stays same-dtype with
+  an explicit dtype-mismatch refusal guard in Vulkan), and verified synthetic
+  Vulkan-vs-CPU parity across all nine architectures; all 60 decoder
+  architectures now run on Vulkan.
 - **Nomic Embed (`nomic-bert`, `nomic-bert-moe`) on CPU** — added `Op::Gelu`,
   single-pass bidirectional embedding evaluation (`Mean`/`Cls`/`Last` pooling
   and L2 normalization, no KV prefix reuse, text generation refused), and CPU

@@ -197,6 +197,8 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_sub_norm.weight" if attn => vec![qrow],
         // LFM3's and step35's per-head output gate: one logit per head (`Op::HeadGate`).
         "attn_gate.weight" if attn && (c.lfm3 || c.step35) => vec![ne, nh],
+        // MiniCPM5-MoE and AFMoE elementwise attention output gate: one logit per Q lane.
+        "attn_gate.weight" if attn && (c.minicpm5_moe || c.afmoe) => vec![ne, qrow],
         // qwen35 / qwen4exp / qwen3next gated-DeltaNet linear-attention mixer.
         "attn_qkv.weight" if delta => vec![ne, c.q35_conv_channels()],
         "attn_gate.weight" if delta => vec![ne, c.ssm_d_inner],
@@ -1720,5 +1722,55 @@ mod tests {
         assert_checked(&d1_cfg, "blk.0.attn_v.bias", &[32]);
         assert_checked(&d1_cfg, "blk.0.attn_output.weight", &[32, 48]);
         assert_checked(&d1_cfg, "blk.1.ffn_gate_shexp.weight", &[48, 32]);
+    }
+
+    #[test]
+    fn minicpm5_moe_and_afmoe_shapes_are_checked() {
+        let mc_cfg = Config {
+            minicpm5_moe: true,
+            permute_qk_neox: true,
+            n_layer: 2,
+            n_layer_dense_lead: 1,
+            n_embd: 48,
+            n_ff: 64,
+            shexp_ff: 32,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            vocab: 40,
+            moe: Some(moe(4, 2, 16)),
+            ..Config::default()
+        };
+        assert_checked(&mc_cfg, "blk.0.attn_q.weight", &[48, 32]);
+        assert_checked(&mc_cfg, "blk.0.attn_k.weight", &[48, 16]);
+        assert_checked(&mc_cfg, "blk.0.attn_v.weight", &[48, 16]);
+        assert_checked(&mc_cfg, "blk.0.attn_gate.weight", &[48, 32]);
+        assert_checked(&mc_cfg, "blk.0.attn_output.weight", &[32, 48]);
+        assert_checked(&mc_cfg, "blk.1.exp_probs_b.bias", &[4]);
+        assert_checked(&mc_cfg, "blk.1.ffn_gate_shexp.weight", &[48, 32]);
+
+        let af_cfg = Config {
+            afmoe: true,
+            qk_norm: true,
+            sandwich_norm: true,
+            n_layer: 2,
+            n_layer_dense_lead: 1,
+            n_embd: 48,
+            n_ff: 64,
+            shexp_ff: 32,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            vocab: 40,
+            moe: Some(moe(4, 2, 16)),
+            ..Config::default()
+        };
+        assert_checked(&af_cfg, "blk.0.attn_q_norm.weight", &[8]);
+        assert_checked(&af_cfg, "blk.0.attn_k_norm.weight", &[8]);
+        assert_checked(&af_cfg, "blk.0.attn_gate.weight", &[48, 32]);
+        assert_checked(&af_cfg, "blk.0.post_attention_norm.weight", &[48]);
+        assert_checked(&af_cfg, "blk.0.post_ffw_norm.weight", &[48]);
+        assert_checked(&af_cfg, "blk.1.exp_probs_b.bias", &[4]);
+        assert_checked(&af_cfg, "blk.1.ffn_gate_shexp.weight", &[48, 32]);
     }
 }

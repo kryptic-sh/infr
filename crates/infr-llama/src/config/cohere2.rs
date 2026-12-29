@@ -9,20 +9,17 @@ use infr_core::WeightSource;
 use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 
-/// Parse `{arch}.attention.sliding_window_pattern` (array of bool/int or scalar period defaulting
-/// to `4`) and derive `(swa_layers, rope_pattern)` for `cohere2` (`dense_first = false`,
-/// `rope_pattern[il] = swa_layers[il]`) or `cohere2moe` (`dense_first = true`,
-/// `rope_pattern[il] = swa_layers[il] || il < n_layer_dense_lead`).
-pub(super) fn cohere2_swa_and_rope(
+/// Parse `{arch}.attention.sliding_window_pattern` (array of bool/int or scalar period
+/// defaulting to `4`) matching `llama_model_base::load_swa_pattern`.
+pub(super) fn parse_swa_pattern(
     g: &Gguf,
     arch: &str,
     n_layer_all: usize,
     n_layer: usize,
-    n_layer_dense_lead: usize,
     dense_first: bool,
-) -> Result<(Vec<bool>, Vec<bool>)> {
+) -> Result<Vec<bool>> {
     let key = format!("{arch}.attention.sliding_window_pattern");
-    let swa_layers: Vec<bool> = match g.metadata().get(&key) {
+    match g.metadata().get(&key) {
         Some(MetaValue::Arr(arr)) => {
             if arr.len() != n_layer_all && !(n_layer_all != n_layer && arr.len() == n_layer) {
                 check_per_layer_len(&key, arr.len(), n_layer_all)?;
@@ -45,7 +42,7 @@ pub(super) fn cohere2_swa_and_rope(
                 };
                 out.push(is_swa);
             }
-            out
+            Ok(out)
         }
         Some(v) => {
             let n_pattern = match v {
@@ -59,15 +56,29 @@ pub(super) fn cohere2_swa_and_rope(
                     meta_value_kind(other)
                 ),
             };
-            (0..n_layer)
+            Ok((0..n_layer)
                 .map(|il| swa_pattern_at(il, n_pattern, dense_first))
-                .collect()
+                .collect())
         }
-        None => (0..n_layer)
+        None => Ok((0..n_layer)
             .map(|il| swa_pattern_at(il, 4, dense_first))
-            .collect(),
-    };
+            .collect()),
+    }
+}
 
+/// Parse `{arch}.attention.sliding_window_pattern` (array of bool/int or scalar period defaulting
+/// to `4`) and derive `(swa_layers, rope_pattern)` for `cohere2` (`dense_first = false`,
+/// `rope_pattern[il] = swa_layers[il]`) or `cohere2moe` (`dense_first = true`,
+/// `rope_pattern[il] = swa_layers[il] || il < n_layer_dense_lead`).
+pub(super) fn cohere2_swa_and_rope(
+    g: &Gguf,
+    arch: &str,
+    n_layer_all: usize,
+    n_layer: usize,
+    n_layer_dense_lead: usize,
+    dense_first: bool,
+) -> Result<(Vec<bool>, Vec<bool>)> {
+    let swa_layers = parse_swa_pattern(g, arch, n_layer_all, n_layer, dense_first)?;
     let rope_pattern = (0..n_layer)
         .map(|il| swa_layers[il] || (dense_first && il < n_layer_dense_lead))
         .collect();

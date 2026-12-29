@@ -1,7 +1,9 @@
 //! [`Config::from_gguf_file`]: parsing a [`Config`] from GGUF metadata and tensor headers.
 
 use super::super::bailingmoe2::bailingmoe2_dots1_checks;
-use super::super::cohere2::{cohere2_checks, cohere2_logit_scale, cohere2_swa_and_rope};
+use super::super::cohere2::{
+    cohere2_checks, cohere2_logit_scale, cohere2_swa_and_rope, parse_swa_pattern,
+};
 use super::super::dimensions::{
     check_size_products, held_count, largest_tensor_dimension, model_number,
     positive_model_dimension,
@@ -33,6 +35,7 @@ use super::super::lfm3::lfm3_sandwich_norm;
 use super::super::mimo2::{
     check_mimo2_moe_keys, mimo2_checks, mimo2_dense_layers, mimo2_swa_pattern,
 };
+use super::super::minicpm5_afmoe::minicpm5_afmoe_checks;
 use super::super::minimax_m2::{check_minimax_m2_expert_groups, minimax_m2_checks};
 use super::super::minimax_m3::{
     minimax_m3_checks, minimax_m3_indexer_keys, minimax_m3_indexer_types,
@@ -100,6 +103,7 @@ impl Config {
             || arch == crate::arch::HUNYUAN_MOE
             || arch == crate::arch::MIMO2
             || arch == crate::arch::FALCON_H1
+            || arch == crate::arch::MINICPM5_MOE
             || crate::arch::is_bitnet(&arch);
         // bitnet (BitNet b1.58) SubLN: two extra RMSNorms per layer — `attn_sub_norm` on the
         // concatenated-heads attention output BEFORE the o-projection, and `ffn_sub_norm` on the
@@ -150,6 +154,8 @@ impl Config {
             cohere2_moe,
             bailingmoe2,
             dots1,
+            minicpm5_moe,
+            afmoe,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -236,9 +242,10 @@ impl Config {
             || lfm2_moe
             || bailingmoe2
             || dots1
+            || afmoe
         {
             meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize
-        } else if cohere2_moe {
+        } else if cohere2_moe || minicpm5_moe {
             model_number(
                 &mk("leading_dense_block_count"),
                 cx.req_u64("leading_dense_block_count")?,
@@ -580,7 +587,9 @@ impl Config {
                 yarn: yarn_file.is_some(),
                 linear: rope_linear_factor != 1.0,
                 head_dim,
-                swa_base: lfm3 || (swa_window > 0 && !deepseek4 && !lfm2 && !cohere2),
+                swa_base: lfm3
+                    || (afmoe && swa_window > 0)
+                    || (swa_window > 0 && !deepseek4 && !lfm2 && !cohere2),
             },
             rope_dim,
             rope_theta,
@@ -648,6 +657,8 @@ impl Config {
             (step35_swa_layers, 0)
         } else if cohere2 {
             (cohere2_swa_layers, 0)
+        } else if afmoe && swa_window > 0 {
+            (parse_swa_pattern(g, &arch, n_layer_all, n_layer, false)?, 0)
         } else if lfm2 {
             cx.lfm2_extras(swa_window, &shortconv_layers)?
         } else {
@@ -660,7 +671,7 @@ impl Config {
             Vec::new()
         };
         let sandwich_norm =
-            gemma || hy_v4_flash || plamo2 || (lfm3 && lfm3_sandwich_norm(g, n_layer)?);
+            gemma || hy_v4_flash || plamo2 || afmoe || (lfm3 && lfm3_sandwich_norm(g, n_layer)?);
         // DeepSeek: first N layers are dense FFN, the rest are MoE.
         // ernie4_5-moe reads the same key, optional (`ernie4-5.cpp::load_arch_hparams`).
         // hy_v3 reads optional `leading_dense_block_count` or infers it from absent routers.
@@ -864,6 +875,8 @@ impl Config {
             cohere2,
             bailingmoe2,
             dots1,
+            minicpm5_moe,
+            afmoe,
             layer_norm,
             mamba2_layers,
             granite_nope,
@@ -1054,6 +1067,9 @@ impl Config {
         }
         if bailingmoe2 || dots1 {
             bailingmoe2_dots1_checks(g, &cfg, dots1)?;
+        }
+        if minicpm5_moe || afmoe {
+            minicpm5_afmoe_checks(g, &cfg, afmoe)?;
         }
         Ok(cfg)
     }

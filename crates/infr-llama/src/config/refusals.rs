@@ -89,11 +89,18 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&FFN_SCALES);
         }
         // `llama_model_cohere2moe::graph`, `llama_model_bailingmoe2::graph`,
-        // `llama_model_dots1::graph`: build_qkv, build_attn(wo_s), dense and shared-expert
+        // `llama_model_dots1::graph`, `llama_model_minicpm5_moe::graph`,
+        // `llama_model_afmoe::graph`: build_qkv, build_attn(wo_s), dense and shared-expert
         // build_ffn, output_s (build_moe_ffn takes no `*_exps_s`).
         arch::COHERE2MOE | arch::BAILINGMOE2 | arch::DOTS1 => {
             add(&QKV_SCALES);
             add(&["attn_output", "output"]);
+            add(&FFN_SCALES);
+            add(&SHEXP_SCALES);
+        }
+        arch::MINICPM5_MOE | arch::AFMOE => {
+            add(&QKV_SCALES);
+            add(&["attn_gate", "attn_output", "output"]);
             add(&FFN_SCALES);
             add(&SHEXP_SCALES);
         }
@@ -433,7 +440,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 29] = [
+const QKV_BIAS_ARCHS: [&str; 31] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -463,6 +470,8 @@ const QKV_BIAS_ARCHS: [&str; 29] = [
     crate::arch::COHERE2,
     crate::arch::COHERE2MOE,
     crate::arch::DOTS1,
+    crate::arch::MINICPM5_MOE,
+    crate::arch::AFMOE,
 ];
 
 pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {
@@ -715,6 +724,7 @@ pub(super) fn refuse_unapplied_rope(
             | crate::arch::LLAMA4
             | crate::arch::MIMO2
             | crate::arch::STEP35
+            | crate::arch::AFMOE
     );
     let base_key = mk("rope.freq_base_swa");
     if let Some(v) = meta_f64(g, &base_key)?

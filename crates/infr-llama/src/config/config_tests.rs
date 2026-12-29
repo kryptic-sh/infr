@@ -65,6 +65,9 @@ mod lfm3;
 #[path = "config_tests/mimo2.rs"]
 mod mimo2;
 
+#[path = "config_tests/minicpm5_afmoe.rs"]
+mod minicpm5_afmoe;
+
 #[path = "config_tests/minimax_m2.rs"]
 mod minimax_m2;
 

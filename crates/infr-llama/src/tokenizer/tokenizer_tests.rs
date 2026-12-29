@@ -756,6 +756,12 @@ fn pre_types_split_and_merge_like_the_reference() {
         &["Hello", "World", " it's"],
         &["3", "333", " x"],
     ];
+    // AFMoE: DeepSeek-V3 letter/punctuation split with digits grouped in threes from the right.
+    const AFMOE: Chunks = [
+        &["e\u{301}x"],
+        &["HelloWorld", " it", "'s"],
+        &["3", "333", " x"],
+    ];
     // (names, probe chunks, ids of "2024", ids of "abc"), by what llama.cpp does with them.
     let expected: &[Row] = &[
         (
@@ -809,6 +815,8 @@ fn pre_types_split_and_merge_like_the_reference() {
         (&["kimi-k2"], KIMI_K2, &TRIPLES, &MERGED),
         (&["command-r"], COMMAND_R, &SINGLES, &MERGED),
         (&["tiny_aya", "cohere2moe"], TINY_AYA, &SINGLES, &MERGED),
+        (&["afmoe"], AFMOE, &SINGLES, &MERGED),
+        (&["minicpm5"], LLAMA3, &TRIPLES, &IGNORED),
         (
             &["bailingmoe", "bailingmoe2", "llada-moe"],
             QWEN2,

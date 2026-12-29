@@ -716,7 +716,7 @@ pub(super) fn session_stable(
                     .iter()
                     .any(|t| t.name == format!("blk.{l}.attn_gate.weight"))
             } else {
-                false
+                c.minicpm5_moe || c.afmoe
             }
         })
         .collect();

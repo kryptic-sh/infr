@@ -121,3 +121,20 @@ pub(super) const TINY_AYA_PRE_RES: [&str; 2] = [r"\d{1,3}(?=(?:\d{3})*\b)", LLAM
 /// BailingMoe / BailingMoe2 / LLaDA-MoE pre-tokenizer regex (`tokenizer.ggml.pre` `"bailingmoe"`,
 /// `"bailingmoe2"`, and `"llada-moe"` → llama.cpp's `LLAMA_VOCAB_PRE_TYPE_BAILINGMOE`).
 pub(super) const BAILINGMOE_PRE_RE: &str = r"'(?:[sSdDmMtT]|[lL][lL]|[vV][eE]|[rR][eE])|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]|\s+(?!\S)|\s+";
+
+/// MiniCPM5 pre-tokenizer patterns (`tokenizer.ggml.pre == "minicpm5"` → llama.cpp's
+/// `LLAMA_VOCAB_PRE_TYPE_MINICPM5`): split numbers in runs of up to three digits, then the
+/// Llama-3-style BPE regex.
+pub(super) const MINICPM5_PRE_RES: [&str; 2] = [
+    r"\p{N}{1,3}",
+    r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}+| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+];
+
+/// AFMoE pre-tokenizer patterns (`tokenizer.ggml.pre == "afmoe"` → llama.cpp's
+/// `LLAMA_VOCAB_PRE_TYPE_AFMOE`): group digits in threes from the right, split CJK/Asian script
+/// runs, then the DeepSeek-V3-style BPE pattern.
+pub(super) const AFMOE_PRE_RES: [&str; 3] = [
+    r"\d{1,3}(?=(?:\d{3})*\b)",
+    "[一-鿿㐀-䶿豈-﫿぀-ゟ゠-ヿ･-ﾟ⼀-⿟เ-๿຀-໿ក-៿က-႟ꩠ-ꩿꧠ-꧿가-힯ᄀ-ᇿ]+",
+    r##"[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"##,
+];

@@ -167,6 +167,10 @@ pub(super) struct AttnW {
     /// projected from the attention input and applied to that head's output before `wo`
     /// (`Op::HeadGate`). `None` on other archs (or a step35 layer without `attn_gate`).
     pub(super) head_gate: Option<TensorId>,
+    /// MiniCPM5-MoE / AFMoE `attn_gate.weight` `[n_embd, n_head * head_dim]`: elementwise
+    /// sigmoid output gate projected from `attn_norm(hidden)` and multiplied into the attention
+    /// output before `wo` (`Op::GatedAct(Sigmoid)`). `None` on other archs.
+    pub(super) wqkv_gate: Option<TensorId>,
     /// gpt-oss's or mistral3's `attn_output.bias` `[n_embd]`, added after `wo`; `None` on every
     /// other arch or a file without one.
     pub(super) out_bias: Option<TensorId>,

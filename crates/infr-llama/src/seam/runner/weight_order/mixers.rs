@@ -133,8 +133,13 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
         q_norm: d.wpush(),
         k_norm: d.wpush(),
     });
-    // LFM3's / step35's `attn_gate`, loaded right after `attn_output`.
-    let head_gate = cx.has_attn_gate[l].then(|| d.wpush());
+    // LFM3's / step35's per-head `attn_gate` vs MiniCPM5-MoE's / AFMoE's elementwise `attn_gate`,
+    // loaded right after `attn_output`.
+    let (head_gate, wqkv_gate) = if c.minicpm5_moe || c.afmoe {
+        (None, cx.has_attn_gate[l].then(|| d.wpush()))
+    } else {
+        (cx.has_attn_gate[l].then(|| d.wpush()), None)
+    };
     // The attention output bias (gpt-oss always, mistral3 / nemotron_h when the file carries one),
     // then gpt-oss's sinks, in upload order.
     let out_bias = cx.has_attn_out_bias[l].then(|| d.wpush());
@@ -150,6 +155,7 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
         k_norm,
         wo,
         head_gate,
+        wqkv_gate,
         out_bias,
         sinks,
         qsa,

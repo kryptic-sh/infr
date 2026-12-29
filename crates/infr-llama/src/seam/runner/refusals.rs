@@ -40,8 +40,8 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `minimax-m3`,
 /// `glm5-next`, and `nemotron_h` / `nemotron_h_moe` run on CPU and Vulkan and are refused on
 /// Metal and EP; `lfm2` / `lfm2moe`, `falcon-h1`, `granitehybrid`, `plamo2`, `cohere2` /
-/// `cohere2moe`, `bailingmoe2`, and `dots1` run on CPU only and are refused on Vulkan, Metal,
-/// and EP).
+/// `cohere2moe`, `bailingmoe2`, `dots1`, `minicpm5_moe`, and `afmoe` run on CPU only and are
+/// refused on Vulkan, Metal, and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.lfm2 && be_name != "cpu" {
         let arch = if c.moe.is_some() {
@@ -91,6 +91,18 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
         return Err(anyhow!(
             "arch={} on the {be_name} backend is not yet implemented (CPU only)",
             crate::arch::DOTS1
+        ));
+    }
+    if c.minicpm5_moe && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            crate::arch::MINICPM5_MOE
+        ));
+    }
+    if c.afmoe && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            crate::arch::AFMOE
         ));
     }
     if c.deepseek41 && !matches!(be_name, "cpu" | "vulkan") {
@@ -651,6 +663,27 @@ mod tests {
             for be in ["vulkan", "metal", "expert_parallel"] {
                 let err = refuse_unimplemented_arch_on(&cfg, be)
                     .expect_err("non-CPU backend must refuse bailingmoe2/dots1")
+                    .to_string();
+                assert!(
+                    err.contains(name) && err.contains("CPU only"),
+                    "{name} on {be}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn minicpm5_moe_and_afmoe_allow_cpu_and_refuse_vulkan_metal_and_ep() {
+        for (name, minicpm5_moe, afmoe) in [("minicpm5_moe", true, false), ("afmoe", false, true)] {
+            let cfg = Config {
+                minicpm5_moe,
+                afmoe,
+                ..Config::default()
+            };
+            assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
+            for be in ["vulkan", "metal", "expert_parallel"] {
+                let err = refuse_unimplemented_arch_on(&cfg, be)
+                    .expect_err("non-CPU backend must refuse minicpm5_moe/afmoe")
                     .to_string();
                 assert!(
                     err.contains(name) && err.contains("CPU only"),

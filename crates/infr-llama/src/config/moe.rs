@@ -17,6 +17,7 @@ use super::{ArchCtx, Config, SMOLLM3_NO_ROPE_STEP};
 use crate::{md_arr, meta_bool, meta_f64, meta_u8, meta_u64};
 use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
+use infr_gguf::Gguf;
 
 /// Routed-expert (MoE) shape: expert count, top-k, per-expert FFN width, routed-weight scale, and
 /// the gating semantics (`gating`/`norm_w`/`weight_before`) that differ between softmax MoE
@@ -47,6 +48,17 @@ pub struct MoeConfig {
 const GLM47_LITE_N_LAYER: [usize; 2] = [47, 48];
 
 const GLM47_LITE_N_VOCAB: u64 = 154_880;
+
+/// Parse optional `{arch}.expert_gating_func` defaulting `NONE` / absent (`0`) to `Sigmoid`.
+fn default_sigmoid_gating(g: &Gguf, key: &str) -> Result<infr_core::graph::MoeGating> {
+    let gf = meta_u8(g, key)?.unwrap_or(0);
+    Ok(match gf {
+        0 | 2 => infr_core::graph::MoeGating::Sigmoid,
+        1 => infr_core::graph::MoeGating::Softmax,
+        4 => infr_core::graph::MoeGating::SqrtSoftplus,
+        other => bail!("{key} = {other} is not supported"),
+    })
+}
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl ArchCtx<'_> {
@@ -97,6 +109,8 @@ impl ArchCtx<'_> {
             cohere2_moe,
             bailingmoe2,
             dots1,
+            minicpm5_moe,
+            afmoe,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -142,6 +156,8 @@ impl ArchCtx<'_> {
             || cohere2_moe
             || bailingmoe2
             || dots1
+            || minicpm5_moe
+            || afmoe
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -202,7 +218,14 @@ impl ArchCtx<'_> {
                     n_ff,
                     n_used,
                 )?
-            } else if hy_v4 || hy_v4_flash || lfm2_moe || bailingmoe2 || dots1 {
+            } else if hy_v4
+                || hy_v4_flash
+                || lfm2_moe
+                || bailingmoe2
+                || dots1
+                || minicpm5_moe
+                || afmoe
+            {
                 hy_v4_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if mimo2 {
                 mimo2_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
@@ -405,17 +428,24 @@ impl ArchCtx<'_> {
                     other => bail!("{key} = {other} is not supported"),
                 };
                 (gating, true, false, 1.0)
-            } else if cohere2_moe {
-                let key = mk("expert_gating_func");
-                let gf = meta_u8(g, &key)?.unwrap_or(0);
-                let gating = match gf {
-                    0 | 2 => infr_core::graph::MoeGating::Sigmoid,
-                    1 => infr_core::graph::MoeGating::Softmax,
-                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
-                    other => bail!("{key} = {other} is not supported"),
-                };
+            } else if cohere2_moe || afmoe {
+                let gating = default_sigmoid_gating(g, &mk("expert_gating_func"))?;
                 let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
                 (gating, norm, false, routed_weights_scale()?)
+            } else if minicpm5_moe {
+                let gating = default_sigmoid_gating(g, &mk("expert_gating_func"))?;
+                let norm_key = mk("expert_weights_norm");
+                let norm =
+                    meta_bool(g, &norm_key)?.with_context(|| format!("{norm_key} missing"))?;
+                let scale_key = mk("expert_weights_scale");
+                let scale_raw =
+                    meta_f64(g, &scale_key)?.with_context(|| format!("{scale_key} missing"))?;
+                let scale = if scale_raw == 0.0 {
+                    1.0
+                } else {
+                    scale_raw as f32
+                };
+                (gating, norm, false, scale)
             } else if bailingmoe2 {
                 let key = mk("expert_gating_func");
                 let gf = meta_u8(g, &key)?.with_context(|| format!("{key} missing"))?;
@@ -475,6 +505,7 @@ impl ArchCtx<'_> {
             llama4,
             smollm3,
             ernie4_5_moe,
+            afmoe,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -495,7 +526,7 @@ impl ArchCtx<'_> {
             // `use_kq_norm = type != LLM_TYPE_17B_128E` (i.e. n_expert != 128).
             let l2 = moe.is_none_or(|m| m.n_expert != 128);
             (step, no_rope, l2)
-        } else if smollm3 {
+        } else if smollm3 || afmoe {
             (0, SMOLLM3_NO_ROPE_STEP, false)
         } else if ernie4_5_moe {
             // Required, and asserted positive by the graph builder (`ernie4-5-moe.cpp`).

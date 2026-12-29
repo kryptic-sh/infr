@@ -250,6 +250,7 @@ impl ArchCtx<'_> {
             step35,
             hy_v4_flash,
             cohere2,
+            afmoe,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -259,7 +260,7 @@ impl ArchCtx<'_> {
         // has no full layers (`set_swa_pattern(0)`). `Config::is_swa_layer` special-cases the arch
         // instead — reading `attention.sliding_window_pattern` here would invent a period the file
         // does not declare and make five layers in six look full.
-        // LFM3, mimo2, step35, hy_v4_flash, and cohere2/cohere2moe name each layer instead
+        // LFM3, mimo2, step35, hy_v4_flash, cohere2/cohere2moe, and afmoe name each layer instead
         // (`swa_layers` below), so they have no period either.
         let swa_pattern = if swa_window == 0
             || deepseek4
@@ -269,6 +270,7 @@ impl ArchCtx<'_> {
             || step35
             || hy_v4_flash
             || cohere2
+            || afmoe
         {
             0
         } else if let Some(arr) = g

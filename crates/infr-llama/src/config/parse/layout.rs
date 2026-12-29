@@ -209,6 +209,8 @@ impl ArchCtx<'_> {
                 || cohere2_moe
                 || self.bailingmoe2
                 || self.dots1
+                || self.minicpm5_moe
+                || self.afmoe
                 || self.mimo2
                 || self.nemotron_h =>
             {
@@ -314,6 +316,8 @@ impl ArchCtx<'_> {
             cohere2_moe,
             bailingmoe2,
             dots1,
+            minicpm5_moe,
+            afmoe,
             qwen35,
             qwen3next,
             qwen4exp,
@@ -369,7 +373,9 @@ impl ArchCtx<'_> {
             || granite_hybrid
             || plamo2
             || bailingmoe2
-            || dots1)
+            || dots1
+            || minicpm5_moe
+            || afmoe)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -396,16 +402,17 @@ impl ArchCtx<'_> {
             gpt_oss,
             step35,
             hy_v4_flash,
+            afmoe,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         // deepseek4 keeps `attention.sliding_window` required; LFM3, `openai-moe.cpp`, `mimo2.cpp`,
         // `step35.cpp`, `hy-v4-flash.cpp`, `cohere2.cpp`, and `cohere2moe.cpp` read it too. `lfm2`
-        // reads it optionally (like `gemma`), while `lfm2moe` does not enable SWA.
+        // and `afmoe` read it optionally (like `gemma`), while `lfm2moe` does not enable SWA.
         let swa_window =
             if deepseek4 || lfm3 || gpt_oss || mimo2 || step35 || hy_v4_flash || cohere2 {
                 self.req_dim("attention.sliding_window")?
-            } else if gemma || (lfm2 && !lfm2_moe) {
+            } else if gemma || (lfm2 && !lfm2_moe) || afmoe {
                 self.opt_number("attention.sliding_window")?
             } else {
                 0
@@ -419,12 +426,12 @@ impl ArchCtx<'_> {
             meta_f64(g, &mk("rope.freq_base_swa"))?
                 .with_context(|| format!("{} missing", mk("rope.freq_base_swa")))?
                 as f32
-        } else if swa_window > 0 && !deepseek4 && !gpt_oss && !lfm2 && !cohere2 {
-            meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(10000.0, |f| f as f32)
-        } else if gpt_oss {
-            // `openai-moe.cpp` starts the window layers' base at the model's own, which the
-            // key overrides; the converter writes no such key.
+        } else if gpt_oss || (afmoe && swa_window > 0) {
+            // `openai-moe.cpp` and `afmoe.cpp` start the window layers' base at the model's own,
+            // which the key overrides when present.
             meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(rope_theta, |f| f as f32)
+        } else if swa_window > 0 && !deepseek4 && !lfm2 && !cohere2 {
+            meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(10000.0, |f| f as f32)
         } else {
             rope_theta
         };
@@ -740,7 +747,7 @@ impl ArchCtx<'_> {
                         base as u64 * n_shared as u64,
                     )?
                 }
-            } else if self.dots1 {
+            } else if self.dots1 || self.minicpm5_moe || self.afmoe {
                 let count_key = self.mk("expert_shared_count");
                 let n_shared = model_number(
                     &count_key,

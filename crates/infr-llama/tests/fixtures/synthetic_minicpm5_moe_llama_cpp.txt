@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic minicpm5_moe (sigmoid + epb + dense lead + shared + tied) of synthetic_minicpm5_afmoe.rs at
+# the last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_minicpm5_afmoe -- --ignored \
+#   synthetic_minicpm5_afmoe_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 2.861023e-6
+# tokens: 3 11 5 40 27 8 61 14 33 20 47 9
+-3.0797791e0
+-6.948487e-1
+-7.042372e-1
+2.1031784e-1
+-1.2504323e0
+6.0359e-1
+1.1313293e0
+-2.5043398e-1
+-9.1397566e-1
+9.177714e0
+-1.8051248e0
+-9.2823327e-1
+-1.4783497e0
+2.4345975e0
+9.6257305e-1
+7.687372e-1
+7.9388064e-1
+5.040227e-1
+6.94991e-1
+-1.7509173e0
+2.218346e0
+-8.343061e-1
+-1.0661058e0
+1.1370199e0
+-1.3215853e0
+1.9079823e0
+-1.5956628e0
+2.444852e0
+2.787907e0
+-1.6563753e0
+-7.154995e-1
+-9.1430926e-1
+2.6318197e0
+1.5243565e-1
+-1.2632028e0
+-4.8618665e0
+-3.4199497e-1
+1.2243276e0
+3.3130832e0
+-1.6392657e0
+-5.70748e-1
+-2.1988235e0
+-8.313717e-1
+-2.3316138e0
+-1.4324595e0
+3.0314488e0
+-8.655864e-2
+-1.569336e0
+-2.50686e0
+1.1986501e0
+-2.9100478e0
+-2.9258149e0
+1.7695844e-1
+-1.2576336e0
+-2.6706586e0
+-1.1303618e0
+1.2585776e0
+2.8236523e0
+-4.3690526e-1
+7.752639e-1
+-2.9884682e0
+-4.0470982e-1
+6.608853e-2
+3.5470862e0

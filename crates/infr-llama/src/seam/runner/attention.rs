@@ -457,6 +457,19 @@ fn emit_kv_write(
             });
             k16
         }
+        Some(kn) if nope => {
+            g.push(Op::QkNorm {
+                x: k,
+                weight: Some(kn),
+                dst: k16,
+                rows: batch as u32,
+                n_head: nkv as u32,
+                head_dim: hd as u32,
+                eps,
+                x_stride: 0,
+            });
+            k16
+        }
         Some(kn) if !cx.c.full_proj_qk_norm && !cx.c.post_rope_qk_norm => {
             g.push(Op::QkNormRope {
                 x: k_src,
@@ -637,6 +650,19 @@ fn emit_query_rope(
                 bias: None,
                 neox: true,
                 backward: false,
+            });
+            q16
+        }
+        Some(qn) if nope => {
+            g.push(Op::QkNorm {
+                x: q,
+                weight: Some(qn),
+                dst: q16,
+                rows: batch as u32,
+                n_head: nh as u32,
+                head_dim: hd as u32,
+                eps,
+                x_stride: 0,
             });
             q16
         }
@@ -829,6 +855,25 @@ fn emit_output(
             rows: batch as u32,
             n_head: nh as u32,
             head_dim: hd as u32,
+        });
+    }
+    // MiniCPM5-MoE / AFMoE: elementwise sigmoid output gate projected from `attn_norm` and
+    // applied to the attention output BEFORE `wo` (`attn_gate.weight` `[n_embd, qrow]`).
+    if let Some(wgate) = aw.wqkv_gate {
+        let gate = g.internal(super::f32_2d(batch, qrow));
+        lin(g, hn, wgate, gate, batch, ne, qrow);
+        g.push(Op::GatedAct {
+            gate,
+            up: attn,
+            dst: attn,
+            rows: batch as u32,
+            nff: qrow as u32,
+            act: Activation::Sigmoid,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: None,
         });
     }
     // qwen35: per-head SIGMOID output gate applied to the attention output BEFORE the

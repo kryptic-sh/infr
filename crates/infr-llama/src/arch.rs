@@ -374,6 +374,24 @@ pub const BAILINGMOE2: &str = "bailingmoe2";
 /// summed with an ungated shared SwiGLU expert (`expert_shared_count * expert_feed_forward_length`),
 /// and required `output.weight`. Runs on CPU only. `llama.cpp: src/models/dots1.cpp`.
 pub const DOTS1: &str = "dots1";
+/// OpenBMB MiniCPM5 MoE (`minicpm5_moe`): GQA attention with NEOX RoPE (`Config::permute_qk_neox`,
+/// no QK-norm) and an elementwise sigmoid gate (`attn_gate.weight` `[n_embd, n_head * head_dim]`)
+/// applied to the attention output before `attn_output.weight`, required `leading_dense_block_count`
+/// and routed MoE (`exp_probs_b.bias`, default-sigmoid `expert_gating_func`, required
+/// `expert_weights_norm` and `expert_weights_scale`) summed with an ungated shared SwiGLU expert
+/// (`expert_shared_count * expert_feed_forward_length`), and optional `output.weight` tied to
+/// `token_embd.weight` when absent. Runs on CPU only. `llama.cpp: src/models/minicpm5-moe.cpp`.
+pub const MINICPM5_MOE: &str = "minicpm5_moe";
+/// Arcee AFMoE (`afmoe`): `sqrt(n_embd)` embedding scaling, per-head pre-RoPE QK RMSNorm, SWA
+/// pattern (`dense_first = false`, default period 4, optional `attention.sliding_window` and
+/// `rope.freq_base_swa`) with hardcoded `no_rope_step = 4` NoPE layers (still QK-normed),
+/// elementwise sigmoid `attn_gate` (`[n_embd, n_head * head_dim]`) before `attn_output.weight`,
+/// sandwich norms (`post_attention_norm`, `post_ffw_norm`), optional `leading_dense_block_count`
+/// and routed MoE (`exp_probs_b.bias`, default-sigmoid `expert_gating_func`, optional
+/// `expert_weights_norm`/`expert_weights_scale`) summed with an ungated shared SwiGLU expert
+/// (`expert_shared_count * expert_feed_forward_length`), and optional `output.weight`. Runs on CPU
+/// only. `llama.cpp: src/models/afmoe.cpp`.
+pub const AFMOE: &str = "afmoe";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -390,7 +408,9 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM2 | LFM2MOE | LFM3 | MISTRAL3 | MINIMAX_M2
         | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
         | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
-        | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | DOTS1 => Activation::Silu,
+        | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | DOTS1 | MINICPM5_MOE | AFMOE => {
+            Activation::Silu
+        }
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
@@ -450,6 +470,8 @@ pub const TRANSFORMER: &[&str] = &[
     COHERE2MOE,
     BAILINGMOE2,
     DOTS1,
+    MINICPM5_MOE,
+    AFMOE,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,
@@ -588,6 +610,8 @@ pub const ALL: &[&str] = &[
     COHERE2MOE,
     BAILINGMOE2,
     DOTS1,
+    MINICPM5_MOE,
+    AFMOE,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,

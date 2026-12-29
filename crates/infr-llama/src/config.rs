@@ -22,6 +22,7 @@ mod kimi_linear;
 mod lfm2;
 mod lfm3;
 mod mimo2;
+mod minicpm5_afmoe;
 mod minimax_m2;
 mod minimax_m3;
 mod mistral3;
@@ -377,6 +378,15 @@ pub struct Config {
     /// QK-norm, full-head NEOX RoPE, leading dense + routed MoE with optional `exp_probs_b.bias`,
     /// and ungated shared expert. `false` for every other arch.
     pub dots1: bool,
+    /// OpenBMB MiniCPM5 MoE (`arch::MINICPM5_MOE`): GQA with NEOX RoPE (`permute_qk_neox`),
+    /// elementwise sigmoid `attn_gate` before `attn_output`, required `leading_dense_block_count`
+    /// and routed MoE (`exp_probs_b.bias`, `expert_weights_norm`/`scale`) + ungated shared expert.
+    /// `false` for every other arch.
+    pub minicpm5_moe: bool,
+    /// Arcee AFMoE (`arch::AFMOE`): `sqrt(n_embd)` embedding scale, SWA + NoPE (`no_rope_step =
+    /// 4`), pre-RoPE QK-norm, sandwich norms, elementwise sigmoid `attn_gate`, optional dense lead
+    /// and routed MoE (`exp_probs_b.bias`) + ungated shared expert. `false` for every other arch.
+    pub afmoe: bool,
     /// Whether `attn_norm` and `output_norm` run mean-centered `Op::LayerNorm` with zero bias
     /// (`eps = norm_eps`) instead of `Op::RmsNorm` (`eps = rms_eps`). Set for `cohere2` and for
     /// `cohere2moe` when `attention.layer_norm_rms_epsilon` is absent or `0.0`.
@@ -886,7 +896,7 @@ impl Config {
     /// Token embedding multiplier (`√n_embd` on Gemma, `embedding_scale` on Granite when non-zero,
     /// else `1.0`).
     pub fn embed_scale(&self) -> f32 {
-        if self.gemma {
+        if self.gemma || self.afmoe {
             (self.n_embd as f32).sqrt()
         } else if self.embedding_scale != 0.0 {
             self.embedding_scale

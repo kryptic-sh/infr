@@ -119,6 +119,8 @@ fn every_architecture_states_its_ffn_activation() {
         (COHERE2MOE, Silu),
         (BAILINGMOE2, Silu),
         (DOTS1, Silu),
+        (MINICPM5_MOE, Silu),
+        (AFMOE, Silu),
         (KIMI_LINEAR, Silu),
         (
             KIMI_K3,

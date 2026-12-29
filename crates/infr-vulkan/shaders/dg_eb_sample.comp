@@ -41,7 +41,7 @@ shared float part[16]; // one partial per subgroup (256 threads / sg; 8 waves @ 
 shared float sh_m;
 shared float sh_zsum;
 shared uint sh_sel;
-shared float sh_local_target;
+shared float sh_running;
 
 void main() {
     uint row = gl_WorkGroupID.x;
@@ -121,36 +121,42 @@ void main() {
     float target = u[row] * zs;
     if (t == 0u) {
         float running = 0.0;
-        uint sel = 255u; // fallback: last chunk (mirrors the host's `sampled = vocab-1` default)
-        float local_target = 1.0e30; // huge => the fallback chunk's scan never "finds" early
-        bool found = false;
+        uint sel = 256u; // sentinel: no chunk reached target -> fall back to dim - 1u
+        float sel_running = 0.0;
         for (uint b = 0u; b < 256u; b++) {
             float nxt = running + sval[b];
-            if (!found && nxt >= target) {
+            if (nxt >= target) {
                 sel = b;
-                local_target = target - running;
-                found = true;
+                sel_running = running;
+                break;
             }
             running = nxt;
         }
         sh_sel = sel;
-        sh_local_target = local_target;
+        sh_running = sel_running;
+        if (sel == 256u) {
+            sampled_id[row] = dim - 1u;
+        }
     }
     barrier();
     uint sel = sh_sel;
-    float local_target = sh_local_target;
+    float base_cum = sh_running;
 
     if (t == sel) {
         float cum = 0.0;
-        uint chosen = dim - 1u; // same fallback as the host's initial `sampled` value
-        bool picked = false;
+        // Fallback within the selected chunk: if a driver ever reassociates `cum` below
+        // `sval[sel]`, land on the chunk's last nonzero-probability token rather than `dim - 1u`.
+        uint chosen = c0;
         for (uint i = c0; i < c1; i++) {
             float z = logits[base + i] * temp_inv;
             float e = exp(z - m);
             cum += e;
-            if (!picked && cum >= local_target) {
+            if (e > 0.0) {
                 chosen = i;
-                picked = true;
+            }
+            if (base_cum + cum >= target) {
+                chosen = i;
+                break;
             }
         }
         sampled_id[row] = chosen;

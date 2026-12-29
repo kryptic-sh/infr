@@ -65,7 +65,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [What the deep-context tolerance check leaves](deep-tolerance-gaps.md)
 - [Default-on kernels that fail accuracy go default off](default-kernel-accuracy-audit.md)
 - [`deltanet.prefill_mode = chunked_split` misses the Qwen3.5-0.8B tolerance row on the RX 7900 XTX](deltanet-chunked-split-tolerance.md)
-- [The entropy-bound sampler can fall through to the last token](diffusion-sampler-rounding.md)
 - [DiffusionGemma has no tolerance case](diffusion-tolerance-case.md)
 - [What the emulated attention reference leaves](emulation-attention-gaps.md)
 - [Reproduce the GPU's reduction orders in the emulated reference](emulation-reduction-orders.md)

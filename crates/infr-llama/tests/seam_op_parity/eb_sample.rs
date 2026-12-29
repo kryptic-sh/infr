@@ -97,6 +97,28 @@ fn cases() -> Vec<(Case, Sampled)> {
         },
         vec![776, 775],
     ));
+
+    // Pass 3 rounding fall-through: with `n = 512`, chunk 0 is `[0, 2)` (sum 1.0) and chunk 1 is
+    // `[2, 4)` (`e[2] ≈ 7.5e-8`, between 0.5 and 1 ULP of 1.0). Chunk 2 adds ~6.2e-8 + 1.0 so
+    // `u = 0.5` puts `target` at `1.0 + 2^-23`. `running + sval[1]` rounds up to `1.0 + 2^-23`,
+    // selecting chunk 1, while `sval[1] < target - running` (= 2^-23) — the rescan must still
+    // pick token 2 instead of falling through to `n - 1`.
+    let n = 512;
+    let mut logits = vec![-1000.0f32; n];
+    logits[0] = 0.0;
+    logits[2] = -16.4;
+    logits[4] = -16.6;
+    logits[5] = 0.0;
+    v.push((
+        Case {
+            name: "chunk rounding fall-through",
+            n,
+            logits,
+            u: vec![0.5],
+            temp_inv: 1.0,
+        },
+        vec![2],
+    ));
     v
 }
 

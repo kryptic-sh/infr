@@ -206,12 +206,16 @@ pub(in crate::adapter) fn fuses_act_q8(
             .and_then(|n| u32::try_from(n).ok())
             .is_some()
         && if ungated {
-            act == Activation::ReluSquared
+            matches!(
+                act,
+                Activation::ReluSquared | Activation::Gelu | Activation::GeluErf
+            )
         } else {
             matches!(
                 act,
                 Activation::Silu
                     | Activation::Gelu
+                    | Activation::GeluErf
                     | Activation::SwigluOai
                     | Activation::Situ { .. }
             )

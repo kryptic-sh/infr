@@ -1272,6 +1272,8 @@ pub(super) const ATTN_KV: &[Entry] = &[
     // FREQ_FACTORS x KEY_BIAS axes.
     ("attn_kv", "attn_kv_bias", &["-DBIAS"]),
     ("attn_kv", "attn_kv_sinks_bias", &["-DSINKS", "-DBIAS"]),
+    // Bidirectional non-causal scalar fallback (Canvas / BidirectionalSwa / BidirectionalAlibi).
+    ("attn_kv", "attn_kv_bidir", &["-DBIDIR"]),
     // `Op::Attention::comp` (deepseek4's compressed CSA/HCA keys): the same ONE-build rule,
     // on the sinks and segment-bias axes V4 actually combines it with (HCA: sinks; CSA: sinks
     // and the top-k bias). The raw-side `-DBIAS` never combines with it.
@@ -1324,6 +1326,18 @@ pub(super) const NC_FA: &[Entry] = &[
     ("attn_nc_fa", "attn_nc_fa_hd128", &[]),
     ("attn_nc_fa", "attn_nc_fa_hd256", &["-DHD_MAX=256"]),
     ("attn_nc_fa", "attn_nc_fa_hd512", &["-DHD_MAX=512"]),
+    // Bidirectional non-causal FlashAttention (Canvas / BidirectionalSwa / BidirectionalAlibi).
+    ("attn_nc_fa", "attn_nc_fa_bidir_hd128", &["-DBIDIR"]),
+    (
+        "attn_nc_fa",
+        "attn_nc_fa_bidir_hd256",
+        &["-DHD_MAX=256", "-DBIDIR"],
+    ),
+    (
+        "attn_nc_fa",
+        "attn_nc_fa_bidir_hd512",
+        &["-DHD_MAX=512", "-DBIDIR"],
+    ),
     ("attn_nc_fa", "attn_nc_fa_hd128_sinks", &["-DSINKS"]),
     (
         "attn_nc_fa",

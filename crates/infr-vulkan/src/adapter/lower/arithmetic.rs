@@ -202,6 +202,106 @@ pub(in crate::adapter) fn relu_squared(cx: LowerCtx<'_, '_>, op: &Op) -> Result<
     Ok(())
 }
 
+/// Elementwise GELU tanh-approx activation (`Op::Gelu`, in-place safe). Fuses Q8 activation
+/// quantization (`gelu_q8`) when the immediately following `Op::Linear` consumes a Q8 memo over
+/// `dst`.
+pub(in crate::adapter) fn gelu(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx {
+        be_,
+        graph,
+        bindings,
+        op_idx,
+        rec,
+        fused_add,
+        pool,
+        mmv_memo,
+        ..
+    } = cx;
+    let Op::Gelu { x, dst, n } = op else {
+        unreachable!("`lower_op` sends only `Op::Gelu` here");
+    };
+    let (x_buf, dst_buf) = (r(*x)?, r(*dst)?);
+    if let Some(Op::Linear { x: lx, m, in_f, .. }) = graph.ops.get(op_idx + 1) {
+        let (rows_n, dim_n) = (*m as usize, *in_f as usize);
+        if *lx == *dst
+            && rows_n > 0
+            && dim_n > 0
+            && dim_n.is_multiple_of(32)
+            && rows_n.checked_mul(dim_n) == Some(*n as usize)
+            && graph.desc(*x).dtype == infr_core::DType::F32
+            && graph.desc(*dst).dtype == infr_core::DType::F32
+            && let Some(consumer) = next_linear_q8_consumer(
+                be_, bindings, graph, fused_add, op_idx, *dst, rows_n, dim_n,
+            )
+        {
+            let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, dim_n, consumer.tags)?;
+            rec.gelu_q8(
+                x_buf,
+                dst_buf,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                *n as usize,
+            );
+            *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, dim_n, consumer.memo_tag, &q8));
+            return Ok(());
+        }
+    }
+    rec.gelu(x_buf, dst_buf, *n);
+    Ok(())
+}
+
+/// Elementwise exact GELU activation (`Op::GeluErf`, in-place safe). Fuses Q8 activation
+/// quantization (`gelu_erf_q8`) when the immediately following `Op::Linear` consumes a Q8 memo
+/// over `dst`.
+pub(in crate::adapter) fn gelu_erf(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx {
+        be_,
+        graph,
+        bindings,
+        op_idx,
+        rec,
+        fused_add,
+        pool,
+        mmv_memo,
+        ..
+    } = cx;
+    let Op::GeluErf { x, dst, n } = op else {
+        unreachable!("`lower_op` sends only `Op::GeluErf` here");
+    };
+    let (x_buf, dst_buf) = (r(*x)?, r(*dst)?);
+    if let Some(Op::Linear { x: lx, m, in_f, .. }) = graph.ops.get(op_idx + 1) {
+        let (rows_n, dim_n) = (*m as usize, *in_f as usize);
+        if *lx == *dst
+            && rows_n > 0
+            && dim_n > 0
+            && dim_n.is_multiple_of(32)
+            && rows_n.checked_mul(dim_n) == Some(*n as usize)
+            && graph.desc(*x).dtype == infr_core::DType::F32
+            && graph.desc(*dst).dtype == infr_core::DType::F32
+            && let Some(consumer) = next_linear_q8_consumer(
+                be_, bindings, graph, fused_add, op_idx, *dst, rows_n, dim_n,
+            )
+        {
+            let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, dim_n, consumer.tags)?;
+            rec.gelu_erf_q8(
+                x_buf,
+                dst_buf,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                *n as usize,
+            );
+            *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, dim_n, consumer.memo_tag, &q8));
+            return Ok(());
+        }
+    }
+    rec.gelu_erf(x_buf, dst_buf, *n);
+    Ok(())
+}
+
 /// Elementwise xIELU activation (`apertus`, `Op::Xielu`, in-place safe). Fuses Q8 activation
 /// quantization (`xielu_q8`) when the immediately following `Op::Linear` consumes a Q8 memo over
 /// `dst`.

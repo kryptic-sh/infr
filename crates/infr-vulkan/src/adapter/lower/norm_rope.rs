@@ -787,13 +787,12 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         return Ok(());
     }
     let f16_out = matches!(graph.desc(*dst).dtype, infr_core::DType::F16);
-    // NEOX (deepseek32's indexer): only the static f32 builds carry `-DNEOX`.
-    // Dropping it silently would rotate the wrong element pairs — fluent nonsense, no
-    // error — so refuse instead.
-    if *neox && (f16_out || !matches!(mode, RopeMode::Static(_))) {
+    // NEOX: only static builds carry `-DNEOX` (f32 and f16-out, plain/ff/strided/bias).
+    // Record-once decode replay has no `-DNEOX` build, so refuse rather than silently rotate
+    // the wrong element pairs.
+    if *neox && !matches!(mode, RopeMode::Static(_)) {
         return Err(be(
-            "vulkan adapter: standalone NEOX Rope unsupported on this path (f16-out / \
-             record-once decode have no -DNEOX kernel build)",
+            "vulkan adapter: NEOX Rope unsupported on record-once decode replay",
         ));
     }
     // Same for BACKWARD (deepseek4's attention-output de-rope, `Op::Rope::backward`):
@@ -856,9 +855,9 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     );
     let addressed = bias.is_some() || *x_off != 0 || *x_stride != 0;
     if addressed {
-        if !f16_out || *neox || *backward || freq_factors.is_some() || l2norm {
+        if !f16_out || *backward || freq_factors.is_some() || l2norm {
             return Err(be(
-                "vulkan adapter: strided/bias Rope supports the f16 NORM forward form only",
+                "vulkan adapter: strided/bias Rope supports the f16 forward form only",
             ));
         }
         let bbuf = match bias {
@@ -870,7 +869,42 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             RopeMode::Static(rope_pos) => {
                 let pos = rope_pos[&(positions.0, *rows)];
                 let row0 = fused.unwrap_or(0);
-                if cache_q8 {
+                if *neox {
+                    if cache_q8 {
+                        return Err(be(
+                            "vulkan adapter: strided/bias NEOX Rope does not support fused Q8 KV write",
+                        ));
+                    }
+                    let (name, spv) = if bbuf.is_some() {
+                        (
+                            "rope_f16_bias_neox",
+                            crate::kernels::rope_f16_bias_neox_spv as fn() -> &'static [u32],
+                        )
+                    } else {
+                        (
+                            "rope_f16_strided_neox",
+                            crate::kernels::rope_f16_strided_neox_spv as fn() -> &'static [u32],
+                        )
+                    };
+                    rec.rope_f16_addressed_step(
+                        name,
+                        spv,
+                        r(*x)?,
+                        bbuf,
+                        out_buf,
+                        rows_n,
+                        nh,
+                        hd,
+                        rd,
+                        *theta,
+                        &*rf,
+                        pos.base,
+                        pos.step,
+                        row0,
+                        xoff,
+                        xstride,
+                    );
+                } else if cache_q8 {
                     let a = y_addr.ok_or_else(|| {
                         be("vulkan adapter: fused Q8 KV write cache has no device address")
                     })?;
@@ -1188,23 +1222,8 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                     }
                 }
             } else if f16_out {
-                match y_addr {
-                    Some(a) => rec.rope_f16_at_step(
-                        r(*x)?,
-                        out_buf,
-                        a,
-                        rows_n,
-                        nh,
-                        hd,
-                        rd,
-                        *theta,
-                        &*rf,
-                        pos.base,
-                        pos.step,
-                        0,
-                        ff,
-                    ),
-                    None => rec.rope_f16_step(
+                if *neox {
+                    rec.rope_f16_neox_step(
                         r(*x)?,
                         out_buf,
                         rows_n,
@@ -1217,7 +1236,39 @@ pub(in crate::adapter) fn rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
                         pos.step,
                         0,
                         ff,
-                    ),
+                    );
+                } else {
+                    match y_addr {
+                        Some(a) => rec.rope_f16_at_step(
+                            r(*x)?,
+                            out_buf,
+                            a,
+                            rows_n,
+                            nh,
+                            hd,
+                            rd,
+                            *theta,
+                            &*rf,
+                            pos.base,
+                            pos.step,
+                            0,
+                            ff,
+                        ),
+                        None => rec.rope_f16_step(
+                            r(*x)?,
+                            out_buf,
+                            rows_n,
+                            nh,
+                            hd,
+                            rd,
+                            *theta,
+                            &*rf,
+                            pos.base,
+                            pos.step,
+                            0,
+                            ff,
+                        ),
+                    }
                 }
             } else {
                 rec.rope_step(

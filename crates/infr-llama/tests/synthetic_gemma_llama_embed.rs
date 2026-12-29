@@ -670,21 +670,6 @@ fn gemma_embed_and_llama_embed_refuse_non_cpu_and_text_generation() {
     ];
     for (tag, spec) in models {
         let model = load_cpu(tag, &spec);
-        let vk_err = model
-            .prefill_logits_vulkan(&[3, 4])
-            .expect_err("vulkan must refuse embedding-only encoder");
-        assert!(
-            format!("{vk_err:#}").contains("CPU only"),
-            "{tag} vulkan err: {vk_err:#}"
-        );
-        let sess_err = model
-            .vulkan_session_default()
-            .err()
-            .expect("vulkan session must refuse embedding-only encoder");
-        assert!(
-            format!("{sess_err:#}").contains("CPU only"),
-            "{tag} vulkan session err: {sess_err:#}"
-        );
         let prompt = format!("{}{}", token_text(3), token_text(4));
         let gen_err = model
             .generate_cpu(&prompt, 1, None, |_| {})
@@ -1086,6 +1071,128 @@ fn gemma_embed_and_llama_embed_match_llama_embedding_when_installed() {
         assert!(
             err < max_err && dot > min_dot,
             "{tag}: diverges from llama-embedding (max_abs_diff={err:e}, cosine={dot})"
+        );
+    }
+}
+
+/// End-to-end Vulkan-vs-CPU embedding parity for `gemma-embedding`, `gemma-embedding2`, and
+/// `llama-embed` across F32 and Q8_0 weights, bidirectional SWA + global layers, `dense_2` /
+/// `dense_3` projections, `output.weight` projection, causal vs bidirectional `llama-embed`, and
+/// Mean/Cls/Last pooling + L2 norm.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gemma_embed_and_llama_embed_vulkan_matches_cpu() {
+    let Some(_vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prompt_ids = [3u32, 7, 11, 19, 23, 5];
+    let cases = [
+        (
+            "ge-vk-f32-dense23-mean",
+            false,
+            NE,
+            gemma_embedding_model(GemmaEmbedOpts {
+                fused_qkv: true,
+                with_qkv_bias: true,
+                with_dense_2: true,
+                with_dense_3: true,
+                pooling_type: Some(1),
+                ..Default::default()
+            }),
+        ),
+        (
+            "ge-vk-q8-dense2-cls",
+            true,
+            48,
+            gemma_embedding_model(GemmaEmbedOpts {
+                with_dense_2: true,
+                with_dense_3: false,
+                dense_2_out: 48,
+                pooling_type: Some(2),
+                quant: true,
+                ..Default::default()
+            }),
+        ),
+        (
+            "ge2-vk-f32-proj-mean",
+            false,
+            24,
+            gemma_embedding2_model(GemmaEmbed2Opts {
+                n_layer: 6,
+                n_embd_per_layer: 32,
+                ..Default::default()
+            }),
+        ),
+        (
+            "ge2-vk-q8-proj-mean",
+            true,
+            24,
+            gemma_embedding2_model(GemmaEmbed2Opts {
+                n_layer: 6,
+                n_embd_per_layer: 32,
+                quant: true,
+                ..Default::default()
+            }),
+        ),
+        (
+            "le-vk-f32-bidir-mean",
+            false,
+            NE,
+            llama_embed_model(LlamaEmbedOpts {
+                causal: Some(false),
+                fused_qkv: true,
+                with_qkv_bias: true,
+                with_out_bias: true,
+                with_ffn_bias: true,
+                with_rope_freqs: true,
+                pooling_type: Some(1),
+                ..Default::default()
+            }),
+        ),
+        (
+            "le-vk-q8-causal-last",
+            true,
+            NE,
+            llama_embed_model(LlamaEmbedOpts {
+                causal: Some(true),
+                pooling_type: Some(3),
+                quant: true,
+                ..Default::default()
+            }),
+        ),
+    ];
+
+    for (tag, quant, want_len, spec) in cases {
+        let tmp = TempGguf::write(tag, &spec);
+        let mut cfg = infr_testkit::env_device_config();
+        cfg.kernels.cpu.reference = !quant;
+        let model = SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg)).expect("load");
+        let cpu_vec = model.embed_ids(&prompt_ids).expect("cpu embed");
+        assert_unit_norm_len(&cpu_vec, want_len, tag);
+
+        let mut sess = model.vulkan_session_default().expect("vulkan session");
+        let (vk_vec, _) = model
+            .embed_vulkan_session_ids(&mut sess, &prompt_ids, None)
+            .expect("vulkan embed");
+        assert_unit_norm_len(&vk_vec, want_len, tag);
+
+        let err = max_abs_diff(&cpu_vec, &vk_vec);
+        let dot: f64 = cpu_vec
+            .iter()
+            .zip(&vk_vec)
+            .map(|(&a, &b)| f64::from(a) * f64::from(b))
+            .sum();
+        println!("{tag}: vk vs cpu max_abs_diff={err:e} cosine={dot:.9}");
+        // Default Vulkan Q8_0 runs fused `-DQ8` producers + int8-activation dp4a matmuls
+        // (`mmv_mrow`/`mmq`), which carries ~1-2% int8 activation quantization noise vs CPU.
+        let (max_err, min_dot) = if quant {
+            (2.5e-2, 0.998)
+        } else {
+            (5e-4, 0.999_99)
+        };
+        assert!(
+            err < max_err && dot > min_dot,
+            "{tag}: vulkan diverges from cpu (max_abs_diff={err:e}, cosine={dot})"
         );
     }
 }

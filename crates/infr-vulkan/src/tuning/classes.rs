@@ -90,6 +90,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("gather_i32", C5a),
     ("gather_rows", C5a),
     ("gaussian_topk", C2),
+    ("gelu", C3),
     ("hadamard", C2),
     ("head_gate", C3),
     ("hist_log", C5a),

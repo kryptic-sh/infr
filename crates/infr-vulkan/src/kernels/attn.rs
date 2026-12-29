@@ -79,6 +79,25 @@ pub fn attn_nc_fa_sinks_spv(hd: usize) -> Option<(&'static str, &'static [u32], 
     })
 }
 
+/// SPIR-V for the `-DBIDIR` build of `attn_nc_fa` (bidirectional Canvas / SWA / ALiBi,
+/// one-head tile, `pv_unroll8 = true`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn attn_nc_fa_bidir_spv(hd: usize) -> Option<(&'static str, &'static [u32], usize)> {
+    macro_rules! spv {
+        ($name:literal, $bm:literal) => {{
+            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            ($name, S.get_or_init(|| spv_words(BYTES)).as_slice(), $bm)
+        }};
+    }
+    Some(match hd {
+        ..=128 => spv!("attn_nc_fa_bidir_hd128", 32),
+        129..=256 => spv!("attn_nc_fa_bidir_hd256", 32),
+        257..=512 => spv!("attn_nc_fa_bidir_hd512", 16),
+        _ => return None,
+    })
+}
+
 /// Shared memory, in bytes, of the `attn_nc_fa` build with a `bm`-row tile and head-dim ceiling
 /// `hd_max`: the query tile (`Qs`: the whole tile where the shader defines `Q_ONCE`, else a chunk
 /// of it), the f16 K/V block (`KVs`), the score tile (`Ss`), the softmax partials (`redm`, `reds`)

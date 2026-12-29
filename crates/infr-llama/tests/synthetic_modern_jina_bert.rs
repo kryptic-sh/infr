@@ -481,21 +481,6 @@ fn modern_and_jina_bert_refuse_non_cpu_backends_and_text_generation() {
     ];
     for (tag, spec) in fixtures {
         let model = load_cpu(tag, &spec);
-        let vk_err = model
-            .prefill_logits_vulkan(&[3, 4])
-            .expect_err("vulkan must refuse encoder");
-        assert!(
-            format!("{vk_err:#}").contains("CPU only"),
-            "{tag} vulkan err: {vk_err:#}"
-        );
-        let sess_err = model
-            .vulkan_session_default()
-            .err()
-            .expect("vulkan session must refuse encoder");
-        assert!(
-            format!("{sess_err:#}").contains("CPU only"),
-            "{tag} vulkan session err: {sess_err:#}"
-        );
         let prompt = format!("{}{}", token_text(3), token_text(4));
         let gen_err = model
             .generate_cpu(&prompt, 1, None, |_| {})
@@ -1013,6 +998,139 @@ fn modern_and_jina_bert_match_llama_embedding_when_installed() {
             &prompt_ids,
             opts.quant,
             opts.ne,
+        );
+    }
+}
+
+/// End-to-end Vulkan-vs-CPU embedding parity for `modern-bert`, `jina-bert-v2`, and
+/// `jina-bert-v3` across F32 and Q8_0 weights, bidirectional SWA, non-power-of-two ALiBi,
+/// NEOX RoPE, `GeluErf` / `Gelu` / `Silu` activations, and Mean/Cls/Last pooling + L2 norm.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn modern_bert_and_jina_bert_vulkan_matches_cpu() {
+    let Some(_vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prompt_ids = [3u32, 7, 11, 19, 23, 5];
+    let cases = [
+        (
+            "mb-vk-f32-gelu-erf-mean",
+            false,
+            NE,
+            modern_bert_model(&ModernBertOpts::default()),
+        ),
+        (
+            "mb-vk-q8-gelu-erf-cls",
+            true,
+            NE,
+            modern_bert_model(&ModernBertOpts {
+                quant: true,
+                pooling_type: Some(2),
+                with_layer0_attn_norm: true,
+                ..Default::default()
+            }),
+        ),
+        (
+            "jv2-vk-f32-6h-qknorm-norm2-mean",
+            false,
+            48,
+            jina_model(JinaOpts {
+                n_head: 6,
+                n_kv: 6,
+                ne: 48,
+                with_qk_norm: true,
+                with_qk_norm_bias: true,
+                with_attn_norm_2: true,
+                v2_ffn: JinaV2Ffn::Split,
+                with_ffn_up_bias: true,
+                ..Default::default()
+            }),
+        ),
+        (
+            "jv2-vk-q8-fused-cls",
+            true,
+            NE,
+            jina_model(JinaOpts {
+                fused_qkv: true,
+                with_qkv_bias: true,
+                with_split_qkv_bias: false,
+                with_attn_norm_2: true,
+                v2_ffn: JinaV2Ffn::Fused,
+                quant: true,
+                pooling_type: Some(2),
+                ..Default::default()
+            }),
+        ),
+        (
+            "jv2-vk-f32-ungated-last",
+            false,
+            NE,
+            jina_model(JinaOpts {
+                v2_ffn: JinaV2Ffn::Ungated,
+                with_ffn_up_bias: true,
+                pooling_type: Some(3),
+                ..Default::default()
+            }),
+        ),
+        (
+            "jv3-vk-f32-fused-mean",
+            false,
+            NE,
+            jina_model(JinaOpts {
+                v2: false,
+                fused_qkv: true,
+                with_qkv_bias: true,
+                with_split_qkv_bias: false,
+                with_v3_biases: true,
+                pooling_type: Some(1),
+                ..Default::default()
+            }),
+        ),
+        (
+            "jv3-vk-q8-split-cls",
+            true,
+            NE,
+            jina_model(JinaOpts {
+                v2: false,
+                with_split_qkv_bias: false,
+                quant: true,
+                pooling_type: Some(2),
+                ..Default::default()
+            }),
+        ),
+    ];
+
+    for (tag, quant, want_len, spec) in cases {
+        let tmp = TempGguf::write(tag, &spec);
+        let mut cfg = infr_testkit::env_device_config();
+        cfg.kernels.cpu.reference = !quant;
+        let model = SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg)).expect("load");
+        let cpu_vec = model.embed_ids(&prompt_ids).expect("cpu embed");
+        assert_unit_norm(&cpu_vec, want_len, tag);
+
+        let mut sess = model.vulkan_session_default().expect("vulkan session");
+        let (vk_vec, _) = model
+            .embed_vulkan_session_ids(&mut sess, &prompt_ids, None)
+            .expect("vulkan embed");
+        assert_unit_norm(&vk_vec, want_len, tag);
+
+        let err = max_abs_diff(&cpu_vec, &vk_vec);
+        let dot: f64 = cpu_vec
+            .iter()
+            .zip(&vk_vec)
+            .map(|(&a, &b)| f64::from(a) * f64::from(b))
+            .sum();
+        println!("{tag}: vk vs cpu max_abs_diff={err:e} cosine={dot:.9}");
+        // Default Vulkan Q8_0 runs fused `-DQ8` producers + int8-activation dp4a matmuls
+        // (`mmv_mrow`/`mmq`), which carries ~1% int8 activation quantization noise vs CPU.
+        let (max_err, min_dot) = if quant {
+            (2.5e-2, 0.998)
+        } else {
+            (5e-4, 0.999_99)
+        };
+        assert!(
+            err < max_err && dot > min_dot,
+            "{tag}: vulkan diverges from cpu (max_abs_diff={err:e}, cosine={dot})"
         );
     }
 }

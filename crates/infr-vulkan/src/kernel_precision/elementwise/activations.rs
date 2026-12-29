@@ -15,6 +15,8 @@ pub(super) enum ActKind {
     SiluPostClamped,
     /// `Op::GatedAct` GELU (tanh form): `gelu_mul`.
     Gelu,
+    /// `Op::GatedAct` exact GELU (`erf`): `gelu_erf_mul`.
+    GeluErf,
     /// `Op::GatedAct` sigmoid: `mul_sigmoid`.
     Sigmoid,
     /// `Op::GatedActFused` SiLU: `silu_mul_fused`.
@@ -23,6 +25,8 @@ pub(super) enum ActKind {
     SiluFusedPostClamped,
     /// `Op::GatedActFused` GELU: `gelu_mul_fused`.
     GeluFused,
+    /// `Op::GatedActFused` exact GELU (`erf`): `gelu_erf_mul_fused`.
+    GeluErfFused,
     /// `Op::GatedAct` squared ReLU: `relu2_mul`.
     ReluSquared,
     /// `Op::GatedActFused` squared ReLU: `relu2_mul_fused`.
@@ -39,10 +43,12 @@ impl ActKind {
             Self::Silu | Self::SiluClamped => &["silu_mul"],
             Self::SiluPostClamped => &["silu_mul_post_clamp"],
             Self::Gelu => &["gelu_mul"],
+            Self::GeluErf => &["gelu_erf_mul"],
             Self::Sigmoid => &["mul_sigmoid"],
             Self::SiluFused => &["silu_mul_fused"],
             Self::SiluFusedPostClamped => &["silu_mul_fused_post_clamp"],
             Self::GeluFused => &["gelu_mul_fused"],
+            Self::GeluErfFused => &["gelu_erf_mul_fused"],
             Self::ReluSquared => &["relu2_mul"],
             Self::ReluSquaredFused => &["relu2_mul_fused"],
             Self::Situ => &["situ_mul"],
@@ -58,6 +64,7 @@ impl ActKind {
             | Self::SiluFused
             | Self::SiluFusedPostClamped => Activation::Silu,
             Self::Gelu | Self::GeluFused => Activation::Gelu,
+            Self::GeluErf | Self::GeluErfFused => Activation::GeluErf,
             Self::Sigmoid => Activation::Sigmoid,
             Self::ReluSquared | Self::ReluSquaredFused => Activation::ReluSquared,
             Self::Situ | Self::SituFused => Activation::Situ {
@@ -140,6 +147,7 @@ pub(super) fn run_act(be: &VulkanBackend, kind: ActKind, gate: &[f32], up: &[f32
         ActKind::SiluFused
         | ActKind::SiluFusedPostClamped
         | ActKind::GeluFused
+        | ActKind::GeluErfFused
         | ActKind::ReluSquaredFused
         | ActKind::SituFused => {
             let gu = f32_input(&mut g, 2 * n);
@@ -197,10 +205,14 @@ pub(super) fn act_reference(
             let a = match act {
                 Activation::Silu => silu(g),
                 Activation::Gelu => gelu(g),
+                Activation::GeluErf => {
+                    let v = f64::from(infr_core::math::gelu_erf(g.v as f32));
+                    let e = 16.0 * v.abs() * f64::from(f32::EPSILON) + 1.0e-6;
+                    Bounded { v, e }
+                }
                 // `mul_sigmoid.comp`: `a / (1 + exp(-g))`, `a` the up operand.
                 Activation::Sigmoid => return u.div(Bounded::exact(1.0).add(g.neg().exp())),
                 Activation::ReluSquared => return relu_squared_mul(g, u),
-                Activation::GeluErf => unreachable!("no Vulkan dense kernel computes GeluErf"),
                 Activation::SwigluOai => unreachable!("no Vulkan dense kernel computes SwigluOai"),
                 Activation::Situ { beta, linear_beta } => {
                     let b = Bounded::exact(beta);
@@ -238,10 +250,12 @@ pub(super) fn activation_cases() -> Vec<Case> {
         SiluClamped,
         SiluPostClamped,
         Gelu,
+        GeluErf,
         Sigmoid,
         SiluFused,
         SiluFusedPostClamped,
         GeluFused,
+        GeluErfFused,
         ReluSquared,
         ReluSquaredFused,
         Situ,

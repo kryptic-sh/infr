@@ -331,6 +331,8 @@ pub(in crate::adapter) struct AttnCall<'o> {
     pub(in crate::adapter) fuse_q8: bool,
     /// Optional per-head attention sinks `[nh]` (`Op::Attention::sinks`).
     pub(in crate::adapter) sinks: Option<TensorId>,
+    /// Optional additive per-(row, key) score bias `[rows, kv_len]` (`Op::Attention::key_bias`).
+    pub(in crate::adapter) key_bias: Option<TensorId>,
 }
 
 /// Whether the op immediately following an attention op at `op_idx` is a decode `Op::Linear`
@@ -439,14 +441,6 @@ pub(in crate::adapter) fn attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     // full-context cache kv_len <= att_cap_rows always, so none of these gates move.
     let att_cap_rows = cap / (nkv * hd).max(1);
     infr_core::graph::check_attention(graph, op).map_err(be)?;
-    if matches!(
-        mask,
-        AttnMask::BidirectionalSwa(_) | AttnMask::BidirectionalAlibi { .. }
-    ) {
-        return Err(Error::Unsupported(format!(
-            "vulkan backend: Op::Attention mask {mask:?} is not yet implemented"
-        )));
-    }
     let fuse_q8 = rows == 1
         && hd > 0
         && hd.is_multiple_of(32)
@@ -471,6 +465,7 @@ pub(in crate::adapter) fn attention(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
         att_cap_rows,
         fuse_q8,
         sinks: *sinks,
+        key_bias: *key_bias,
     };
     let out = Recording {
         be_,

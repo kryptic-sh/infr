@@ -297,7 +297,7 @@ fn assert_unit_norm(v: &[f32], label: &str) {
 }
 
 #[test]
-fn nomic_bert_refuses_non_cpu_backends_and_text_generation() {
+fn nomic_bert_refuses_text_generation() {
     for (tag, opts) in [
         ("nomic-refuse-dense", NomicOpts::default()),
         (
@@ -310,21 +310,6 @@ fn nomic_bert_refuses_non_cpu_backends_and_text_generation() {
         ),
     ] {
         let model = load_cpu(tag, &nomic_model(opts));
-        let vk_err = model
-            .prefill_logits_vulkan(&[3, 4])
-            .expect_err("vulkan must refuse nomic-bert");
-        assert!(
-            format!("{vk_err:#}").contains("CPU only"),
-            "{tag} vulkan err: {vk_err:#}"
-        );
-        let sess_err = model
-            .vulkan_session_default()
-            .err()
-            .expect("vulkan session must refuse nomic-bert");
-        assert!(
-            format!("{sess_err:#}").contains("CPU only"),
-            "{tag} vulkan session err: {sess_err:#}"
-        );
         let prompt = format!("{}{}", token_text(3), token_text(4));
         let gen_err = model
             .generate_cpu(&prompt, 1, None, |_| {})
@@ -650,6 +635,95 @@ fn nomic_bert_matches_llama_embedding_when_installed() {
         assert!(
             err < max_err && dot > min_dot,
             "{tag}: diverges from llama-embedding (max_abs_diff={err:e}, cosine={dot})"
+        );
+    }
+}
+
+/// End-to-end Vulkan-vs-CPU embedding parity for `nomic-bert` and `nomic-bert-moe` across
+/// F32 and Q8_0 weights, fused/split QKV with biases, and Mean/Cls/Last pooling + L2 norm.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn nomic_bert_and_moe_vulkan_matches_cpu() {
+    let Some(_vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prompt_ids = [3u32, 7, 11, 19, 23, 5];
+    let cases = [
+        (
+            "nomic-vk-dense-f32-mean",
+            NomicOpts {
+                fused_qkv: true,
+                with_qkv_bias: true,
+                with_out_bias: true,
+                with_ffn_bias: true,
+                pooling_type: Some(1),
+                ..Default::default()
+            },
+        ),
+        (
+            "nomic-vk-dense-q8-cls",
+            NomicOpts {
+                quant: true,
+                pooling_type: Some(2),
+                ..Default::default()
+            },
+        ),
+        (
+            "nomic-vk-moe-f32-mean",
+            NomicOpts {
+                moe: true,
+                moe_every_n_layers: 2,
+                fused_qkv: true,
+                with_qkv_bias: true,
+                with_out_bias: true,
+                with_ffn_bias: true,
+                pooling_type: Some(1),
+                ..Default::default()
+            },
+        ),
+        (
+            "nomic-vk-moe-q8-last",
+            NomicOpts {
+                moe: true,
+                moe_every_n_layers: 2,
+                quant: true,
+                pooling_type: Some(3),
+                ..Default::default()
+            },
+        ),
+    ];
+
+    for (tag, opts) in cases {
+        let tmp = TempGguf::write(tag, &nomic_model(opts));
+        let mut cfg = infr_testkit::env_device_config();
+        cfg.kernels.cpu.reference = !opts.quant;
+        let model = SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg)).expect("load");
+        let cpu_vec = model.embed_ids(&prompt_ids).expect("cpu embed");
+        assert_unit_norm(&cpu_vec, tag);
+
+        let mut sess = model.vulkan_session_default().expect("vulkan session");
+        let (vk_vec, _) = model
+            .embed_vulkan_session_ids(&mut sess, &prompt_ids, None)
+            .expect("vulkan embed");
+        assert_unit_norm(&vk_vec, tag);
+
+        let err = max_abs_diff(&cpu_vec, &vk_vec);
+        let dot: f64 = cpu_vec
+            .iter()
+            .zip(&vk_vec)
+            .map(|(&a, &b)| f64::from(a) * f64::from(b))
+            .sum();
+        println!("{tag}: vk vs cpu max_abs_diff={err:e} cosine={dot:.9}");
+        // Default Vulkan Q8_0 runs fused `-DQ8` producers + int8-activation dp4a matmuls
+        // (`mmv_mrow`/`mmq`), which carries ~1% int8 activation quantization noise vs CPU.
+        let (max_err, min_dot) = if opts.quant {
+            (2.5e-2, 0.998)
+        } else {
+            (5e-4, 0.999_99)
+        };
+        assert!(
+            err < max_err && dot > min_dot,
+            "{tag}: vulkan diverges from cpu (max_abs_diff={err:e}, cosine={dot})"
         );
     }
 }

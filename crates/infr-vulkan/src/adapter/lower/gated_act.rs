@@ -332,7 +332,56 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
             }
         }
         Activation::GeluErf => {
-            return Err(be("vulkan adapter: GatedAct GeluErf unsupported"));
+            if swiglu_clamp.is_some() {
+                return Err(be(
+                    "vulkan adapter: GatedAct GeluErf swiglu_clamp unsupported",
+                ));
+            }
+            let (rows_n, nff_n) = (*rows as usize, *nff as usize);
+            if rows_n > 0
+                && nff_n > 0
+                && nff_n.is_multiple_of(32)
+                && rows_n
+                    .checked_mul(nff_n)
+                    .is_some_and(|total| u32::try_from(total).is_ok())
+                && graph.desc(*gate).dtype == infr_core::DType::F32
+                && graph.desc(*up).dtype == infr_core::DType::F32
+                && graph.desc(*dst).dtype == infr_core::DType::F32
+                && let Some(consumer) = next_linear_q8_consumer(
+                    be_, bindings, graph, fused_add, op_idx, *dst, rows_n, nff_n,
+                )
+            {
+                let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff_n, consumer.tags)?;
+                rec.gelu_erf_mul_q8(
+                    g_,
+                    u_,
+                    *up_off as usize * eb,
+                    *up_stride as usize * eb,
+                    nff_n,
+                    *gate_stride as usize * eb,
+                    nff_n,
+                    (*gate_block_width as usize) * eb,
+                    y,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    n,
+                );
+                *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
+            } else {
+                rec.gelu_erf_mul_off(
+                    g_,
+                    u_,
+                    *up_off as usize * eb,
+                    *up_stride as usize * eb,
+                    nff_n,
+                    *gate_stride as usize * eb,
+                    nff_n,
+                    (*gate_block_width as usize) * eb,
+                    y,
+                    n,
+                );
+            }
         }
     }
     Ok(())
@@ -370,7 +419,11 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
     let (gu_, y) = (r(*gu)?, r(*dst)?);
     let q8_consumer = if matches!(
         act,
-        Activation::Silu | Activation::Gelu | Activation::SwigluOai | Activation::Situ { .. }
+        Activation::Silu
+            | Activation::Gelu
+            | Activation::GeluErf
+            | Activation::SwigluOai
+            | Activation::Situ { .. }
     ) && rows > 0
         && nff > 0
         && nff.is_multiple_of(32)
@@ -494,9 +547,27 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
             }
             rec.relu2_mul_fused(gu_, y, rows, nff);
         }
-        (Activation::GeluErf, _) => {
-            return Err(be("vulkan adapter: GatedActFused GeluErf unsupported"));
+        (Activation::GeluErf, Some(consumer)) => {
+            let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff, consumer.tags)?;
+            rec.gelu_erf_mul_fused_q8(
+                gu_,
+                y,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                rows,
+                nff,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+            );
+            *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
         }
+        (Activation::GeluErf, None) => rec.gelu_erf_mul_fused(
+            gu_,
+            y,
+            rows,
+            nff,
+            swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+        ),
     }
     Ok(())
 }

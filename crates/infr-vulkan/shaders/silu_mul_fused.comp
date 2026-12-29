@@ -18,11 +18,14 @@
 // -DSITU build (`situ_mul_fused`, `situ_mul_fused_q8`): Kimi-K3's
 // `Activation::Situ { beta, linear_beta }` over fused gate|up rows — see shaders/silu_mul.comp for
 // the arithmetic. Replaces `do_clamp`/`limit` with `beta`/`linear_beta` in the same 16-byte layout.
-#if defined(SWIGLU_OAI) && (defined(GELU) || defined(RELU2) || defined(SITU) || defined(WEIGHT_BEFORE) || defined(POST_ACT_CLAMP))
+#if defined(SWIGLU_OAI) && (defined(GELU) || defined(GELU_ERF) || defined(RELU2) || defined(SITU) || defined(WEIGHT_BEFORE) || defined(POST_ACT_CLAMP))
 #error "SWIGLU_OAI is its own activation and has no WEIGHT_BEFORE or POST_ACT_CLAMP form"
 #endif
-#if defined(SITU) && (defined(GELU) || defined(RELU2) || defined(WEIGHT_BEFORE) || defined(POST_ACT_CLAMP))
-#error "SITU is its own activation and has no GELU, RELU2, WEIGHT_BEFORE or POST_ACT_CLAMP form"
+#if defined(SITU) && (defined(GELU) || defined(GELU_ERF) || defined(RELU2) || defined(WEIGHT_BEFORE) || defined(POST_ACT_CLAMP))
+#error "SITU is its own activation and has no GELU, GELU_ERF, RELU2, WEIGHT_BEFORE or POST_ACT_CLAMP form"
+#endif
+#if defined(GELU_ERF) && (defined(GELU) || defined(RELU2) || defined(WEIGHT_BEFORE) || defined(POST_ACT_CLAMP))
+#error "GELU_ERF is mutually exclusive with GELU, RELU2, WEIGHT_BEFORE and POST_ACT_CLAMP"
 #endif
 // -DWEIGHT_BEFORE build (`silu_mul_fused_weight_before`, `silu_mul_fused_q8_weight_before`): folds
 // llama4's per-row routing weight into the activation — `weights[idx / nff]` multiplies gate and
@@ -87,6 +90,9 @@ layout(binding = 4) writeonly buffer SBuf { int16_t sact[]; };
 #endif
 
 #include "safe_tanh.glsl"
+#ifdef GELU_ERF
+#include "erf.glsl"
+#endif
 
 void main() {
     // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
@@ -120,6 +126,8 @@ void main() {
 #ifdef GELU
     // gelu_pytorch_tanh: 0.5*g*(1+tanh(sqrt(2/pi)*(g+0.044715*g^3)))
     float a = 0.5 * g * (1.0 + safe_tanh(0.7978845608028654 * (g + 0.044715 * g * g * g)));
+#elif defined(GELU_ERF)
+    float a = gelu_erf_eval(g);
 #elif defined(RELU2)
     float p = max(g, 0.0);
     float a = p * p;

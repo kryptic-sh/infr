@@ -4,10 +4,19 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #include "wave64.glsl"
+#ifdef BIDIR
+#if defined(USE_PARAMS) || defined(COMP) || defined(SINKS) || defined(BIAS) || defined(KV_BDA) || defined(KQ8) || defined(VQ8)
+#error "BIDIR is built for static f16 plain attn_kv only"
+#endif
+#include "alibi.glsl"
+#endif
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC {
     uint q_len; uint kv_len; uint nh; uint nkv; uint hd; uint pos_offset; uint window; float scale; uint cap;
+#ifdef BIDIR
+    uint mask_type; // 0 = Canvas(lo=window), 1 = BidirectionalSwa(w=window), 2 = BidirectionalAlibi(max_bias_bits=window)
+#endif
 #ifdef COMP
     // -DCOMP builds: the compressed segment's committed rows and positions per block
     // (`Op::Attention::comp`).
@@ -176,9 +185,26 @@ void main() {
     uint pos_offset = pc.pos_offset;
 #endif
     uint qpos = pos_offset + ti;
+#ifdef BIDIR
+    uint lo;
+    uint kvlen;
+    float alibi_slope = (pc.mask_type == 2u) ? alibi_slope_for_head(h, pc.nh, pc.window) : 0.0;
+    if (pc.mask_type == 0u) {
+        lo = min(pc.window, pc.kv_len);
+        kvlen = pc.kv_len;
+    } else if (pc.mask_type == 1u) {
+        uint half_w = pc.window / 2u;
+        kvlen = min(qpos + half_w + 1u, pc.kv_len);
+        lo = min((qpos > half_w) ? (qpos - half_w) : 0u, kvlen);
+    } else {
+        lo = 0u;
+        kvlen = pc.kv_len;
+    }
+#else
     uint kvlen = qpos + 1u;
     // Sliding-window attention: attend only keys j with j > qpos - window (j >= lo). 0 = full causal.
     uint lo = (pc.window > 0u && qpos + 1u > pc.window) ? (qpos + 1u - pc.window) : 0u;
+#endif
     uint kvh = h / (pc.nh / pc.nkv);
     uint hd = pc.hd;
     // SWA ring cache: row capacity = cap / row width. Key/value POSITION j lives at row j % rcap —
@@ -242,7 +268,15 @@ void main() {
                     for (uint d = 0u; d < hd; d++) { dotv += q_sh[d] * KREAD(kbase + d); }
                 }
 #endif
+#ifdef BIDIR
+                s = dotv * scale;
+                if (pc.mask_type == 2u && alibi_slope != 0.0) {
+                    uint dist = (j >= qpos) ? (j - qpos) : (qpos - j);
+                    s += alibi_slope * (-float(dist));
+                }
+#else
                 s = ADD_BIAS(dotv * scale, ti, j);
+#endif
             }
             sc[j - ts] = s;
             lmax = max(lmax, s);
@@ -349,7 +383,11 @@ void main() {
     l = l * scorr + exp(sk_h - mfin);
     for (uint c = 0u; c < uint(ATTN_KV_ACC); c++) { acc[c] *= scorr; }
 #endif
+#ifdef BIDIR
+    float inv = (l > 0.0) ? (1.0 / l) : 0.0;
+#else
     float inv = 1.0 / l;
+#endif
     for (uint c = 0u; c < uint(ATTN_KV_ACC); c++) {
         uint d = t + c * 64u;
         if (d < hd) { o[obase + d] = acc[c] * inv; }

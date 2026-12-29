@@ -506,6 +506,36 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Fused exact-GELU (`gelu_erf`) gate over a combined `gu` `[rows, 2*nff]` → `y` `[rows, nff]`.
+    pub fn gelu_erf_mul_fused(
+        &self,
+        gu: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        nff: usize,
+        clamp: Option<f32>,
+    ) {
+        let k = self.be.kernel(
+            "gelu_erf_mul_fused",
+            crate::kernels::gelu_erf_mul_fused_spv(),
+            2,
+            16,
+        );
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(nff as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());
+        push[12..16].copy_from_slice(&clamp.unwrap_or(0.0).to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(gu), Self::vkb(y)],
+            1,
+            &push,
+            ((rows * nff) as u32).div_ceil(64),
+        );
+    }
+
     /// Fused SwiGLU + `quant_q8` over a combined `gu` `[rows, 2*nff]` → `y` `[rows, nff]` and
     /// `(qa, dact, sact)` in one dispatch (`silu_mul_fused.comp`'s `-DQ8` build, plus
     /// `-DPOST_ACT_CLAMP` for [`SwigluClamp::PostAct`]). Bit-identical to [`Self::silu_mul_fused`]
@@ -607,6 +637,40 @@ impl<'a> Recorder<'a> {
         let spv = crate::kernels::gelu_mul_fused_q8_spv();
         self.gated_mul_fused_q8(
             "gelu_mul_fused_q8",
+            spv,
+            gu,
+            None,
+            y,
+            qa,
+            dact,
+            sact,
+            rows,
+            nff,
+            clamp,
+        );
+    }
+
+    /// Fused exact-GELU (`gelu_erf`) + `quant_q8` over a combined `gu` `[rows, 2*nff]` → `y`
+    /// `[rows, nff]` and `(qa, dact, sact)` in one dispatch (`silu_mul_fused.comp -DGELU_ERF -DQ8`).
+    /// Caller guarantees `nff > 0 && nff % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn gelu_erf_mul_fused_q8(
+        &self,
+        gu: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        rows: usize,
+        nff: usize,
+        clamp: Option<f32>,
+    ) {
+        let spv = crate::kernels::gelu_erf_mul_fused_q8_spv();
+        self.gated_mul_fused_q8(
+            "gelu_erf_mul_fused_q8",
             spv,
             gu,
             None,
@@ -1024,6 +1088,49 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Exact-GELU (`gelu_erf`) + `quant_q8` over separate `gate`/`up` buffers
+    /// (`silu_mul.comp -DGELU_ERF -DQ8`). Caller guarantees `n % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn gelu_erf_mul_q8(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        up_off_bytes: usize,
+        up_stride_bytes: usize,
+        row_width: usize,
+        gate_stride_bytes: usize,
+        gate_row_width: usize,
+        gate_block_width: usize,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        n: usize,
+    ) {
+        self.gated_mul_q8(
+            "gelu_erf_mul_q8",
+            crate::kernels::gelu_erf_mul_q8_spv(),
+            gate,
+            up,
+            None,
+            y,
+            qa,
+            dact,
+            sact,
+            n,
+            up_off_bytes / 4,
+            up_stride_bytes / 4,
+            row_width,
+            gate_stride_bytes / 4,
+            gate_row_width,
+            gate_block_width / 4,
+            None,
+        );
+    }
+
     /// The dispatch of a `-DQ8` `silu_mul.comp` build `name`.
     #[expect(
         clippy::too_many_arguments,
@@ -1301,6 +1408,45 @@ impl<'a> Recorder<'a> {
         // params — the trailing `do_clamp`/`limit` pair included, left zero here: no caller clamps
         // through this form (gemma4's per-layer-embd gate), and a short push would leave the
         // shader reading whatever the last dispatch left in those two words.
+        let mut push = [0u8; 36];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&((up_off_bytes / 4) as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&((up_stride_bytes / 4) as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(row_width as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&((gate_stride_bytes / 4) as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(gate_row_width as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&((gate_block_width / 4) as u32).to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(gate), Self::vkb(up), Self::vkb(y)],
+            1,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
+    /// Exact-GELU (`gelu_erf`) with separate gate/up buffers: `y[i] = gelu_erf(gate[i]) * up[idx(i)]`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn gelu_erf_mul_off(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        up_off_bytes: usize,
+        up_stride_bytes: usize,
+        row_width: usize,
+        gate_stride_bytes: usize,
+        gate_row_width: usize,
+        gate_block_width: usize,
+        y: &dyn Buffer,
+        n: usize,
+    ) {
+        let k = self
+            .be
+            .kernel("gelu_erf_mul", crate::kernels::gelu_erf_mul_spv(), 3, 36);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&((up_off_bytes / 4) as u32).to_ne_bytes());

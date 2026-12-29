@@ -97,7 +97,18 @@ pub(super) const ROPE: &[Entry] = &[
     ("rope", "rope_back", &["-DBACKWARD"]),
     ("rope", "rope_ff_back", &["-DFREQ_FACTORS", "-DBACKWARD"]),
     ("rope", "rope_f16", &["-DOUT_F16"]),
+    ("rope", "rope_f16_neox", &["-DOUT_F16", "-DNEOX"]),
+    (
+        "rope",
+        "rope_f16_ff_neox",
+        &["-DOUT_F16", "-DFREQ_FACTORS", "-DNEOX"],
+    ),
     ("rope", "rope_f16_strided", &["-DOUT_F16", "-DSTRIDED"]),
+    (
+        "rope",
+        "rope_f16_strided_neox",
+        &["-DOUT_F16", "-DSTRIDED", "-DNEOX"],
+    ),
     (
         "rope",
         "rope_f16_dyn_strided",
@@ -132,6 +143,11 @@ pub(super) const ROPE: &[Entry] = &[
     // Bias-prologue builds: `-DBIAS` implies strided addressing in `rope.comp`
     // (`#if defined(STRIDED) || defined(BIAS)`), so these cover strided+bias rows too.
     ("rope", "rope_f16_bias", &["-DOUT_F16", "-DBIAS"]),
+    (
+        "rope",
+        "rope_f16_bias_neox",
+        &["-DOUT_F16", "-DBIAS", "-DNEOX"],
+    ),
     (
         "rope",
         "rope_f16_dyn_bias",

@@ -288,11 +288,11 @@ pub(super) fn collect_q8_producer(
                     *up_off == 0 && *up_stride == 0 && *gate_stride == 0 && *gate_block_width == 0
                 }
                 Activation::Sigmoid => swiglu_clamp.is_none() && *up_off == 0 && *up_stride == 0,
-                Activation::Gelu => swiglu_clamp.is_none(),
+                Activation::Gelu | Activation::GeluErf => swiglu_clamp.is_none(),
                 Activation::Situ { .. } => {
                     swiglu_clamp.is_none() && *up_off == 0 && *up_stride == 0
                 }
-                Activation::ReluSquared | Activation::GeluErf => false,
+                Activation::ReluSquared => false,
             };
             if act_ok
                 && rows_n > 0
@@ -331,6 +331,7 @@ pub(super) fn collect_q8_producer(
                 act,
                 Activation::Silu
                     | Activation::Gelu
+                    | Activation::GeluErf
                     | Activation::SwigluOai
                     | Activation::Situ { .. }
             ) && rows_n > 0
@@ -544,7 +545,7 @@ pub(super) fn collect_q8_producer(
                 b.use_q8_consumer_memo(op_idx, *dst, rows_n, dim, consumer);
             }
         }
-        Op::Xielu { x, dst, n, .. } => {
+        Op::Xielu { x, dst, n, .. } | Op::Gelu { x, dst, n } | Op::GeluErf { x, dst, n } => {
             if let Some(Op::Linear { x: lx, m, in_f, .. }) = graph.ops.get(op_idx + 1) {
                 let (rows_n, dim_n) = (*m as usize, *in_f as usize);
                 if *lx == *dst

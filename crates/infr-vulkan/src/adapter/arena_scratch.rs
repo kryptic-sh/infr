@@ -234,7 +234,9 @@ pub(super) fn collect_extra_scratch_with(
             | Op::HadamardPerm { .. }
             | Op::HeadGate { .. }
             | Op::ShortConv { .. }
-            | Op::Xielu { .. } => {
+            | Op::Xielu { .. }
+            | Op::Gelu { .. }
+            | Op::GeluErf { .. } => {
                 collect_q8_producer(
                     &mut b,
                     env,

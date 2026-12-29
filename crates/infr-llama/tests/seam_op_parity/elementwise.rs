@@ -1790,8 +1790,8 @@ fn gemma3n_ops_vulkan_parity() {
     }
 }
 
-/// CPU reference parity for `Op::GeluErf`, `Op::GatedAct { act: Activation::GeluErf }`, and
-/// `Op::GatedActFused { act: Activation::GeluErf }`, plus explicit Vulkan refusal.
+/// CPU and Vulkan parity for `Op::GeluErf`, `Op::GatedAct { act: Activation::GeluErf }`, and
+/// `Op::GatedActFused { act: Activation::GeluErf }`.
 #[test]
 fn gelu_erf_cpu_reference_parity() {
     let cpu = infr_cpu::CpuBackend::new();
@@ -1821,10 +1821,9 @@ fn gelu_erf_cpu_reference_parity() {
     let want: Vec<f32> = gi.iter().map(|&v| infr_core::math::gelu_erf(v)).collect();
     assert!(maxerr(&got, &want) < 1e-6);
     if let Some(vk) = gpu() {
-        assert!(
-            exec_zeroed(&vk, &g, dst).is_err(),
-            "vulkan must refuse Op::GeluErf"
-        );
+        let vk_got = run(&vk, &g, &[(x, &gi)], &[], dst, rows * nff);
+        let err = maxerr(&got, &vk_got);
+        assert!(err < 1e-5, "vulkan Op::GeluErf diverges: {err:e}");
     }
 
     let want_gated: Vec<f32> = want.iter().zip(&ui).map(|(&a, &u)| a * u).collect();
@@ -1856,10 +1855,16 @@ fn gelu_erf_cpu_reference_parity() {
     );
     assert!(maxerr(&got_split, &want_gated) < 1e-6);
     if let Some(vk) = gpu() {
-        assert!(
-            exec_zeroed(&vk, &g_split, dst_split).is_err(),
-            "vulkan must refuse Activation::GeluErf"
+        let vk_split = run(
+            &vk,
+            &g_split,
+            &[(gate, &gi), (up, &ui)],
+            &[],
+            dst_split,
+            rows * nff,
         );
+        let err = maxerr(&got_split, &vk_split);
+        assert!(err < 1e-5, "vulkan GatedAct(GeluErf) diverges: {err:e}");
     }
 
     let mut g_fused = Graph::new();
@@ -1876,9 +1881,232 @@ fn gelu_erf_cpu_reference_parity() {
     let got_fused = run(&cpu, &g_fused, &[(gu_in, &gu)], &[], dst_fused, rows * nff);
     assert!(maxerr(&got_fused, &want_gated) < 1e-6);
     if let Some(vk) = gpu() {
+        let vk_fused = run(&vk, &g_fused, &[(gu_in, &gu)], &[], dst_fused, rows * nff);
+        let err = maxerr(&got_fused, &vk_fused);
         assert!(
-            exec_zeroed(&vk, &g_fused, dst_fused).is_err(),
-            "vulkan must refuse fused Activation::GeluErf"
+            err < 1e-5,
+            "vulkan GatedActFused(GeluErf) diverges: {err:e}"
         );
+    }
+}
+
+/// `Op::Gelu`, `Op::GeluErf`, `Op::GatedAct(GeluErf)`, and `Op::GatedActFused(GeluErf)`
+/// Vulkan-vs-CPU parity across aligned (`n % 4 == 0`), scalar-tail (`n % 4 != 0`), in-place,
+/// and Q8-fused (`gelu_q8` / `gelu_erf_q8` / `gelu_erf_mul_q8` / `gelu_erf_mul_fused_q8`) paths.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gelu_and_gelu_erf_vulkan_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    for n in [1usize, 3, 4, 7, 32, 255, 256, 515, 4096] {
+        // Span [-6, 6] so all three Chebyshev regions + saturation of `erf.glsl` are exercised.
+        let xi: Vec<f32> = (0..n)
+            .map(|i| -6.0 + 12.0 * (i as f32) / (n.max(2) as f32 - 1.0))
+            .collect();
+        for erf in [false, true] {
+            let label = if erf { "GeluErf" } else { "Gelu" };
+            let mut g = Graph::new();
+            let x = g.input(f32d(n));
+            let dst = g.output(f32d(n));
+            g.push(if erf {
+                Op::GeluErf {
+                    x,
+                    dst,
+                    n: n as u32,
+                }
+            } else {
+                Op::Gelu {
+                    x,
+                    dst,
+                    n: n as u32,
+                }
+            });
+            let c = run(&cpu, &g, &[(x, &xi)], &[], dst, n);
+            let v = run(&vk, &g, &[(x, &xi)], &[], dst, n);
+            let err = maxerr(&c, &v);
+            println!("{label} (n={n}) out-of-place max_err={err:e}");
+            assert!(err < 1e-5, "{label}(n={n}) out-of-place diverges: {err:e}");
+
+            // In-place (`dst == x`).
+            let mut gi = Graph::new();
+            let xi_t = gi.input(f32d(n));
+            let act = gi.internal(f32d(n));
+            let dsti = gi.output(f32d(n));
+            gi.push(Op::Copy {
+                src: xi_t,
+                src_off: 0,
+                dst: act,
+                dst_off: 0,
+                n: n as u32,
+            });
+            gi.push(if erf {
+                Op::GeluErf {
+                    x: act,
+                    dst: act,
+                    n: n as u32,
+                }
+            } else {
+                Op::Gelu {
+                    x: act,
+                    dst: act,
+                    n: n as u32,
+                }
+            });
+            gi.push(Op::Copy {
+                src: act,
+                src_off: 0,
+                dst: dsti,
+                dst_off: 0,
+                n: n as u32,
+            });
+            let ci = run(&cpu, &gi, &[(xi_t, &xi)], &[], dsti, n);
+            let vi = run(&vk, &gi, &[(xi_t, &xi)], &[], dsti, n);
+            let erri = maxerr(&ci, &vi);
+            println!("{label} (n={n}) in-place max_err={erri:e}");
+            assert!(erri < 1e-5, "{label}(n={n}) in-place diverges: {erri:e}");
+        }
+    }
+
+    // Fused `-DQ8` paths: act -> Q8_0 Linear (m=1 and m=4, in_f=64, out_f=32).
+    let (in_f, out_f) = (64usize, 32usize);
+    let w_f32 = synth(out_f * in_f, 131);
+    let mut w_q8 = Vec::with_capacity((w_f32.len() / 32) * 34);
+    for blk in w_f32.as_chunks::<32>().0 {
+        let amax = blk.iter().fold(0.0f32, |a, &x| a.max(x.abs()));
+        let d = amax / 127.0;
+        let inv = if d > 0.0 { 1.0 / d } else { 0.0 };
+        w_q8.extend_from_slice(&half::f16::from_f32(d).to_le_bytes());
+        for &x in blk {
+            w_q8.push((x * inv).round().clamp(-127.0, 127.0) as i8 as u8);
+        }
+    }
+    let run_q8 = |be: &dyn Backend,
+                  g: &Graph,
+                  ins: &[(TensorId, &[f32])],
+                  w_id: TensorId,
+                  dst_id: TensorId,
+                  out_len: usize|
+     -> Vec<f32> {
+        let plan = be.compile(g).expect("compile");
+        let mut keep: Vec<(TensorId, Box<dyn infr_core::backend::Buffer>)> = Vec::new();
+        for &(id, data) in ins {
+            let buf = be
+                .alloc(data.len() * 4, BufferUsage::Activations)
+                .expect("alloc in");
+            be.upload(buf.as_ref(), bytemuck::cast_slice(data)).unwrap();
+            keep.push((id, buf));
+        }
+        let wbuf = be.alloc(w_q8.len(), BufferUsage::Weights).expect("alloc w");
+        be.upload(wbuf.as_ref(), &w_q8).unwrap();
+        let obuf = be
+            .alloc(out_len * 4, BufferUsage::Readback)
+            .expect("alloc out");
+        let mut b = Bindings::new();
+        for (id, buf) in &keep {
+            b.bind(*id, buf.as_ref());
+        }
+        b.bind(w_id, wbuf.as_ref());
+        b.bind(dst_id, obuf.as_ref());
+        be.execute(plan.as_ref(), &b).expect("execute");
+        let mut o = vec![0f32; out_len];
+        be.download(obuf.as_ref(), bytemuck::cast_slice_mut(&mut o))
+            .unwrap();
+        o
+    };
+    for m in [1usize, 4usize] {
+        let gi: Vec<f32> = (0..m * in_f)
+            .map(|i| -4.5 + 9.0 * (i as f32) / ((m * in_f) as f32))
+            .collect();
+        let ui = synth(m * in_f, 137 + m);
+        let gu: Vec<f32> = (0..m)
+            .flat_map(|r| {
+                gi[r * in_f..(r + 1) * in_f]
+                    .iter()
+                    .chain(&ui[r * in_f..(r + 1) * in_f])
+                    .copied()
+                    .collect::<Vec<f32>>()
+            })
+            .collect();
+
+        for kind in [
+            "gelu_q8",
+            "gelu_erf_q8",
+            "gelu_erf_mul_q8",
+            "gelu_erf_mul_fused_q8",
+        ] {
+            let mut g = Graph::new();
+            let mid = g.internal(f32d(m * in_f));
+            let w = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q8_0));
+            let dst = g.output(f32d(m * out_f));
+            let mut ins: Vec<(TensorId, &[f32])> = Vec::new();
+            match kind {
+                "gelu_q8" => {
+                    let x = g.input(f32d(m * in_f));
+                    g.push(Op::Gelu {
+                        x,
+                        dst: mid,
+                        n: (m * in_f) as u32,
+                    });
+                    ins.push((x, &gi));
+                }
+                "gelu_erf_q8" => {
+                    let x = g.input(f32d(m * in_f));
+                    g.push(Op::GeluErf {
+                        x,
+                        dst: mid,
+                        n: (m * in_f) as u32,
+                    });
+                    ins.push((x, &gi));
+                }
+                "gelu_erf_mul_q8" => {
+                    let gate = g.input(f32d(m * in_f));
+                    let up = g.input(f32d(m * in_f));
+                    g.push(Op::GatedAct {
+                        gate,
+                        up,
+                        dst: mid,
+                        rows: m as u32,
+                        nff: in_f as u32,
+                        act: Activation::GeluErf,
+                        up_off: 0,
+                        up_stride: 0,
+                        gate_stride: 0,
+                        gate_block_width: 0,
+                        swiglu_clamp: None,
+                    });
+                    ins.push((gate, &gi));
+                    ins.push((up, &ui));
+                }
+                "gelu_erf_mul_fused_q8" => {
+                    let gu_t = g.input(f32d(m * 2 * in_f));
+                    g.push(Op::GatedActFused {
+                        gu: gu_t,
+                        dst: mid,
+                        rows: m as u32,
+                        nff: in_f as u32,
+                        act: Activation::GeluErf,
+                        swiglu_clamp: None,
+                    });
+                    ins.push((gu_t, &gu));
+                }
+                _ => unreachable!(),
+            }
+            g.push(Op::Linear {
+                x: mid,
+                weight: w,
+                dst,
+                m: m as u32,
+                in_f: in_f as u32,
+                out_f: out_f as u32,
+                w_off: 0,
+            });
+            let c = run_q8(&cpu, &g, &ins, w, dst, m * out_f);
+            let v = run_q8(&vk, &g, &ins, w, dst, m * out_f);
+            let err = maxerr(&c, &v);
+            println!("{kind} (m={m}) -> Q8_0 Linear max_err={err:e}");
+            assert!(err < 1e-2, "{kind} (m={m}) diverges from CPU: {err:e}");
+        }
     }
 }

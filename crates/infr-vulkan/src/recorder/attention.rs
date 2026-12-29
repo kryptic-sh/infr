@@ -40,6 +40,60 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Bidirectional non-causal scalar attention fallback (`attn_kv.comp -DBIDIR`): handles
+    /// `AttnMask::Canvas` (`mask_type = 0`, `mask_param = lo`), `AttnMask::BidirectionalSwa`
+    /// (`mask_type = 1`, `mask_param = window`), and `AttnMask::BidirectionalAlibi`
+    /// (`mask_type = 2`, `mask_param = max_bias_bits`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub(crate) fn attn_kv_bidir_impl(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        o: &dyn Buffer,
+        q_len: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        pos_offset: usize,
+        mask_type: u32,
+        mask_param: u32,
+        scale: f32,
+        cap: usize,
+    ) {
+        assert_shared_limit("attn_kv_bidir", "hd", hd, ATTN_KV_MAX_HD);
+        let kern = self.be.kernel_sg(
+            "attn_kv_bidir",
+            crate::kernels::attn_kv_bidir_spv(),
+            4,
+            40,
+            32,
+        );
+        let mut push = [0u8; 40];
+        push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(nh as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(nkv as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(hd as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&mask_param.to_ne_bytes());
+        push[28..32].copy_from_slice(&scale.to_ne_bytes());
+        push[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
+        push[36..40].copy_from_slice(&mask_type.to_ne_bytes());
+        self.math(om::ATTN_F32);
+        self.dispatch_wide(
+            kern,
+            &[Self::vkb(q), Self::vkb(kc), Self::vkb(vc), Self::vkb(o)],
+            1,
+            &push,
+            (q_len * nh) as u32,
+        );
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"

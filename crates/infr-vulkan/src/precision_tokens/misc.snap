@@ -155,6 +155,7 @@ deltanet_prep_strided
 
 deltanet_prep_nc
 deltanet_prep_nc_strided
+gelu
   6 qual precise
 
 dequant_kv_bf16
@@ -229,6 +230,41 @@ exl3_reduce_had_res
 gaussian_topk
 match_magnitude
   4 qual precise
+
+gelu_erf
+gelu_erf_mul
+gelu_erf_mul_fused
+  16 qual precise
+
+gelu_erf_mul_fused_q8
+gelu_erf_mul_q8
+gelu_erf_q8
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 ctor float16_t
+  1 ctor int16_t
+  1 ctor int8_t
+  21 qual precise
+  1 type float16_t
+  1 type int16_t
+  1 type int8_t
+
+gelu_q8
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 ctor float16_t
+  1 ctor int16_t
+  1 ctor int8_t
+  11 qual precise
+  1 type float16_t
+  1 type int16_t
+  1 type int8_t
 
 quant_kv_iq4_nl
 quant_kv_iq4_nl_dyn

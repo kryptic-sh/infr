@@ -417,6 +417,8 @@ pub(super) fn graph_decode_refusal_with_kv(
             | Op::Silu { .. }
             | Op::ReluSquared { .. }
             | Op::Xielu { .. }
+            | Op::Gelu { .. }
+            | Op::GeluErf { .. }
             | Op::PleGate { .. }
             | Op::AttnRes { .. }
             | Op::GaussianTopk { .. }
@@ -469,8 +471,6 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             Op::MsaAttention { .. } => "MsaAttention",
             Op::IndexPool { .. } => "IndexPool",
             Op::IndexPoolSelect { .. } => "IndexPoolSelect",
-            Op::Gelu { .. } => "Gelu",
-            Op::GeluErf { .. } => "GeluErf",
             _ => return None,
         };
         Some(DecodeRefusal::NoDynKernel { op, kind })

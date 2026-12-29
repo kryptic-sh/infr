@@ -297,20 +297,36 @@ pub(in crate::adapter) fn static_route_with(
     // requirement: the kernel guards pad-row reads/writes itself. Exercisable on
     // coopmat hardware via INFR_COOPMAT=0; INFR_NC_FA=0 disables the arm (A/B
     // against the scalar/split floor).
-    let nc_fa_ok = !flash_ok
-        && !nonfa_ok
-        && nc_fa_admits(
-            rows,
-            nkv,
-            hd,
-            kv_len,
-            env.caps.f16_coopmat(),
-            canvas_lo.is_some(),
-            k_q8_eff || v_q8_eff,
-            env.vk.nc_fa,
-            graph.mtp_verify,
-            env.tuning,
-        );
+    let bidir = matches!(
+        a.mask,
+        AttnMask::Canvas { .. }
+            | AttnMask::BidirectionalSwa(_)
+            | AttnMask::BidirectionalAlibi { .. }
+    );
+    let nc_fa_bidir_ok = bidir
+        && a.sinks.is_none()
+        && a.key_bias.is_none()
+        && hd > 0
+        && hd <= 512
+        && hd.is_multiple_of(4)
+        && !(k_q8_eff || v_q8_eff)
+        && env.vk.nc_fa;
+    let nc_fa_ok = nc_fa_bidir_ok
+        || (!flash_ok
+            && !nonfa_ok
+            && !bidir
+            && nc_fa_admits(
+                rows,
+                nkv,
+                hd,
+                kv_len,
+                env.caps.f16_coopmat(),
+                false,
+                k_q8_eff || v_q8_eff,
+                env.vk.nc_fa,
+                graph.mtp_verify,
+                env.tuning,
+            ));
     // SWA ring layer past its wrap (kv_len outran the ring's rows): the coopmat
     // prefill tiers were gated off above (no ring row mapping in their tile loads),
     // so the split-K path must take EVERY row count here — the scalar attn_kv
@@ -341,13 +357,18 @@ pub(in crate::adapter) fn static_route_with(
     };
     // Canvas forces the split-K tier regardless of row count (see `canvas_lo` above) —
     // `attn_partial` carries the fixed `lo` override this mask needs; flash/nonfa don't.
-    let split_ok = split_k_forced(
-        rows,
-        canvas_lo.is_some(),
-        ring_past,
-        cap_short,
-        nonfa_too_big,
-    ) && chunk <= chunk_max
+    let split_ok = !matches!(
+        a.mask,
+        AttnMask::BidirectionalSwa(_) | AttnMask::BidirectionalAlibi { .. }
+    ) && !(bidir && (a.sinks.is_some() || a.key_bias.is_some()))
+        && split_k_forced(
+            rows,
+            canvas_lo.is_some(),
+            ring_past,
+            cap_short,
+            nonfa_too_big,
+        )
+        && chunk <= chunk_max
         && span > chunk
         && hd % 4 == 0
         && hd <= 512
@@ -584,17 +605,28 @@ fn kv_sides(
     flash_deq_fmt: Option<infr_core::DType>,
 ) -> KvSides {
     let AttnCall {
-        rows, k_q8, v_q8, ..
+        rows,
+        k_q8,
+        v_q8,
+        mask,
+        ..
     } = *a;
+    let bidir = matches!(
+        mask,
+        AttnMask::Canvas { .. }
+            | AttnMask::BidirectionalSwa(_)
+            | AttnMask::BidirectionalAlibi { .. }
+    );
     // Dequant a quantized KV side → a transient f16 scratch, then run the f16 attention on
     // it. Q8 only dequants on PREFILL (rows>1; decode reads Q8 natively via the coalesced
-    // split/scalar kernels — the scalar O(kv²) path TDR-hangs at depth). The mainline
-    // low-bit quants (q4_0/…/iq4_nl) have no native read, so they dequant on EVERY pass
-    // (prefill + decode). The persistent cache stays quantized (footprint preserved).
-    let deq_k =
-        flash_deq_fmt.is_none() && ((k_q8 && rows > 1) || (is_kv_prepass(kdt) && !decode_inline));
-    let deq_v =
-        flash_deq_fmt.is_none() && ((v_q8 && rows > 1) || (is_kv_prepass(vdt) && !decode_inline));
+    // split/scalar kernels — the scalar O(kv²) path TDR-hangs at depth) and for bidirectional
+    // encoder masks (whose FlashAttention/scalar builds read f16). The mainline low-bit quants
+    // (q4_0/…/iq4_nl) have no native read, so they dequant on EVERY pass (prefill + decode).
+    // The persistent cache stays quantized (footprint preserved).
+    let deq_k = flash_deq_fmt.is_none()
+        && ((k_q8 && (rows > 1 || bidir)) || (is_kv_prepass(kdt) && !decode_inline));
+    let deq_v = flash_deq_fmt.is_none()
+        && ((v_q8 && (rows > 1 || bidir)) || (is_kv_prepass(vdt) && !decode_inline));
     // A dequanted side reads the f16 scratch; native Q8 read only when not dequanted.
     // Dequant-in-flash reads the quant cache DIRECTLY (neither f16 scratch nor native-Q8
     // planar read), so force q8-eff off — flash_ok then reduces to `flash_geom`.
@@ -683,10 +715,7 @@ fn nonfa_gate(
         k_q8_eff, v_q8_eff, ..
     } = sides;
     let KeySpan {
-        canvas_lo,
-        batched_attn,
-        span,
-        ..
+        batched_attn, span, ..
     } = *keys;
     // Prefill at hd≠128 (qwen35/gemma hd=256): the non-FA coopmat pipeline
     // (attn_qk → softmax → attn_pv) is hd-general and ~an order faster than the scalar
@@ -700,7 +729,12 @@ fn nonfa_gate(
     // deferred (Phase 4).
     let mpad = rows.div_ceil(64) * 64;
     let nonfa_shape_ok = !flash_ok
-            && canvas_lo.is_none()
+            && !matches!(
+                a.mask,
+                AttnMask::Canvas { .. }
+                    | AttnMask::BidirectionalSwa(_)
+                    | AttnMask::BidirectionalAlibi { .. }
+            )
             && rows >= SPLIT_K_END_ROWS
             // attn_qk reads K tiles up to ceil(kv_len/256)*256 rows (masked in softmax) —
             // a ring cache past its wrap has neither those rows nor a direct position →

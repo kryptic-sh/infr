@@ -949,6 +949,63 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Bidirectional non-causal FlashAttention (`attn_nc_fa.comp -DBIDIR`): handles
+    /// `AttnMask::Canvas` (`mask_type = 0`, `param = lo`), `AttnMask::BidirectionalSwa`
+    /// (`mask_type = 1`, `param = window`), and `AttnMask::BidirectionalAlibi`
+    /// (`mask_type = 2`, `param = max_bias_bits`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub(crate) fn attention_prefill_nc_fa_bidir_impl(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        attn: &dyn Buffer,
+        rows: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        pos: usize,
+        mask_type: u32,
+        mask_param: u32,
+        scale: f32,
+        cap: usize,
+    ) {
+        let (name, spv, bm) = crate::kernels::attn_nc_fa_bidir_spv(hd)
+            .expect("attention_prefill_nc_fa_bidir: hd gated <= 512");
+        let k = self.be.kernel(name, spv, 4, 40);
+        let mut p = [0u8; 40];
+        p[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        p[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
+        p[8..12].copy_from_slice(&(nh as u32).to_ne_bytes());
+        p[12..16].copy_from_slice(&(nkv as u32).to_ne_bytes());
+        p[16..20].copy_from_slice(&(hd as u32).to_ne_bytes());
+        p[20..24].copy_from_slice(&(pos as u32).to_ne_bytes());
+        p[24..28].copy_from_slice(&mask_param.to_ne_bytes());
+        p[28..32].copy_from_slice(&scale.to_ne_bytes());
+        p[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
+        p[36..40].copy_from_slice(&mask_type.to_ne_bytes());
+        let groups = (rows.div_ceil(bm) * nh) as u32;
+        if rows > 1 {
+            self.work_next(
+                crate::work::Family::FloatTile,
+                4 * rows as u64 * kv_len as u64 * hd as u64 * nh as u64,
+                crate::work::Split::Flat,
+            );
+        }
+        self.math(om::ATTN_F32);
+        self.dispatch(
+            k,
+            &[Self::vkb(q), Self::vkb(kc), Self::vkb(vc), Self::vkb(attn)],
+            1,
+            &p,
+            groups,
+        );
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"

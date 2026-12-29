@@ -425,13 +425,17 @@ fn paged_batched_arm_ok(
 ) -> bool {
     let paged_mmq_ok = infr_core::tensor::moe_paged_mmq_ok;
     let act_ok = if ungated {
-        matches!(act, Activation::ReluSquared | Activation::Silu)
+        matches!(
+            act,
+            Activation::ReluSquared | Activation::Silu | Activation::Gelu | Activation::GeluErf
+        )
     } else if fused_gate_up {
         // Fused callers ship GeGLU (gemma-4 MoE / DiffusionGemma), SwiGLU, SwigluOai, ReLU², or Situ.
         matches!(
             act,
             Activation::Silu
                 | Activation::Gelu
+                | Activation::GeluErf
                 | Activation::SwigluOai
                 | Activation::ReluSquared
                 | Activation::Situ { .. }
@@ -1053,6 +1057,32 @@ fn paged_batched_ffn(
                 pool[&ae].as_ref(),
                 (n_pairs * nff) as u32,
             ),
+            Activation::Gelu if fuse_act_q8 => rec.gelu_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs * nff,
+            ),
+            Activation::Gelu => rec.gelu(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                (n_pairs * nff) as u32,
+            ),
+            Activation::GeluErf if fuse_act_q8 => rec.gelu_erf_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs * nff,
+            ),
+            Activation::GeluErf => rec.gelu_erf(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                (n_pairs * nff) as u32,
+            ),
             _ => {
                 return Err(be(format!(
                     "vulkan adapter: ungated paged batched MoeFfn does not implement {act:?}"
@@ -1140,7 +1170,23 @@ fn paged_batched_ffn(
                 beta,
                 linear_beta,
             ),
-            Activation::GeluErf => unreachable!("`paged_batched_ok` excludes GeluErf"),
+            Activation::GeluErf if fuse_act_q8 => rec.gelu_erf_mul_fused_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs,
+                nff,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+            ),
+            Activation::GeluErf => rec.gelu_erf_mul_fused(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                n_pairs,
+                nff,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+            ),
         },
     }
     rec.op_part(Part::ExpertsDown);
@@ -1632,9 +1678,33 @@ fn paged_small_m_ffn(
                 beta,
                 linear_beta,
             ),
-            (Activation::GeluErf, _) => {
-                return Err(be("vulkan adapter: paged MoeFfn GeluErf unsupported"));
-            }
+            (Activation::GeluErf, Some((dqa, dda, dsa))) => rec.gelu_erf_mul_q8(
+                pool[&gbuf].as_ref(),
+                pool[ubuf].as_ref(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                pool[&abuf].as_ref(),
+                dqa,
+                dda,
+                dsa,
+                n_act,
+            ),
+            (Activation::GeluErf, None) => rec.gelu_erf_mul_off(
+                pool[&gbuf].as_ref(),
+                pool[ubuf].as_ref(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                pool[&abuf].as_ref(),
+                n_act,
+            ),
         },
         None if ungated => match (act, down_q8_bufs) {
             (Activation::ReluSquared, Some((dqa, dda, dsa))) => rec.relu_squared_q8(
@@ -1650,6 +1720,28 @@ fn paged_small_m_ffn(
             }
             (Activation::Silu, None) => {
                 rec.silu(pool[&gbuf].as_ref(), pool[&abuf].as_ref(), n_act as u32)
+            }
+            (Activation::Gelu, Some((dqa, dda, dsa))) => rec.gelu_q8(
+                pool[&gbuf].as_ref(),
+                pool[&abuf].as_ref(),
+                dqa,
+                dda,
+                dsa,
+                n_act,
+            ),
+            (Activation::Gelu, None) => {
+                rec.gelu(pool[&gbuf].as_ref(), pool[&abuf].as_ref(), n_act as u32)
+            }
+            (Activation::GeluErf, Some((dqa, dda, dsa))) => rec.gelu_erf_q8(
+                pool[&gbuf].as_ref(),
+                pool[&abuf].as_ref(),
+                dqa,
+                dda,
+                dsa,
+                n_act,
+            ),
+            (Activation::GeluErf, None) => {
+                rec.gelu_erf(pool[&gbuf].as_ref(), pool[&abuf].as_ref(), n_act as u32)
             }
             _ => {
                 return Err(be(format!(
@@ -1744,11 +1836,23 @@ fn paged_small_m_ffn(
                 beta,
                 linear_beta,
             ),
-            (Activation::GeluErf, _) => {
-                return Err(be(
-                    "vulkan adapter: fused_gate_up paged MoeFfn GeluErf unsupported",
-                ));
-            }
+            (Activation::GeluErf, Some((dqa, dda, dsa))) => rec.gelu_erf_mul_fused_q8(
+                pool[&gbuf].as_ref(),
+                pool[&abuf].as_ref(),
+                dqa,
+                dda,
+                dsa,
+                n_slots,
+                nff,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+            ),
+            (Activation::GeluErf, None) => rec.gelu_erf_mul_fused(
+                pool[&gbuf].as_ref(),
+                pool[&abuf].as_ref(),
+                n_slots,
+                nff,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+            ),
         },
     }
     rec.op_part(Part::ExpertsDown);

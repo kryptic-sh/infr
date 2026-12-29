@@ -245,6 +245,63 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    /// NEOX split-half twin of [`Self::rope_f16_step`]: writes f16 with `-DNEOX`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub(crate) fn rope_f16_neox_step(
+        &self,
+        x: &dyn Buffer,
+        y: &dyn Buffer,
+        t: usize,
+        n_heads: usize,
+        hd: usize,
+        rope_dim: usize,
+        theta: f32,
+        freqs: &dyn Buffer,
+        pos_offset: usize,
+        pos_stride: usize,
+        out_base: usize,
+        freq_factors: Option<&dyn Buffer>,
+    ) {
+        let mut push = [0u8; 32];
+        rope_pc_base(
+            &mut push, t, n_heads, hd, rope_dim, theta, pos_offset, out_base, pos_stride,
+        );
+        match freq_factors {
+            Some(ff) => {
+                let k = self.be.kernel(
+                    "rope_f16_ff_neox",
+                    crate::kernels::rope_f16_ff_neox_spv(),
+                    4,
+                    32,
+                );
+                self.rounds(Rounds::F16);
+                self.dispatch_wide(
+                    k,
+                    &[Self::vkb(x), Self::vkb(freqs), Self::vkb(ff), Self::vkb(y)],
+                    1,
+                    &push,
+                    (t * n_heads) as u32,
+                );
+            }
+            None => {
+                let k = self
+                    .be
+                    .kernel("rope_f16_neox", crate::kernels::rope_f16_neox_spv(), 3, 32);
+                self.rounds(Rounds::F16);
+                self.dispatch_wide(
+                    k,
+                    &[Self::vkb(x), Self::vkb(freqs), Self::vkb(y)],
+                    1,
+                    &push,
+                    (t * n_heads) as u32,
+                );
+            }
+        }
+    }
+
     /// Record-once variant of [`Self::rope_f16`]: pos from `params`; `out_base_mul` is the 0/1
     /// multiplier the shader scales by pos (1 -> write cache row pos, 0 -> row 0 of the Q scratch).
     /// `freq_factors` binds after `params` (the `rope_f16_dyn_ff` build).

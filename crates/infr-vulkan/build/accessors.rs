@@ -483,6 +483,14 @@ const ACCESSORS: &[Accessor] = &[
     profiled("relu_squared"),
     // SPIR-V for fused squared ReLU + Q8 activation quantizer (`relu_squared.comp -DQ8`).
     profiled("relu_squared_q8"),
+    // SPIR-V for elementwise GELU tanh-approx (`gelu.comp`, `Op::Gelu`).
+    profiled("gelu"),
+    // SPIR-V for fused GELU tanh-approx + Q8 activation quantizer (`gelu.comp -DQ8`).
+    profiled("gelu_q8"),
+    // SPIR-V for elementwise exact GELU (`gelu.comp -DERF`, `Op::GeluErf`).
+    profiled("gelu_erf"),
+    // SPIR-V for fused exact GELU + Q8 activation quantizer (`gelu.comp -DERF -DQ8`).
+    profiled("gelu_erf_q8"),
     // SPIR-V for elementwise xIELU activation (`xielu.comp`, `Op::Xielu`, `apertus`).
     profiled("xielu"),
     // SPIR-V for fused xIELU + Q8 activation quantizer (`xielu.comp -DQ8`).
@@ -747,6 +755,8 @@ const ACCESSORS: &[Accessor] = &[
     // per-layer-embd gate, and its fused Q8 twin (`silu_mul.comp`'s -DGELU -DQ8 build).
     profiled("gelu_mul"),
     profiled("gelu_mul_q8"),
+    profiled("gelu_erf_mul"),
+    profiled("gelu_erf_mul_q8"),
     // SPIR-V for the fused SwiGLU over a combined gate||up buffer, its fused Q8 twin
     // (`silu_mul_fused.comp`'s -DQ8 build), and their post-activation clamp twins (`-DPOST_ACT_CLAMP`).
     profiled("silu_mul_fused"),
@@ -761,6 +771,8 @@ const ACCESSORS: &[Accessor] = &[
     // and its fused Q8 twin (`silu_mul_fused.comp`'s -DGELU -DQ8 build).
     profiled("gelu_mul_fused"),
     profiled("gelu_mul_fused_q8"),
+    profiled("gelu_erf_mul_fused"),
+    profiled("gelu_erf_mul_fused_q8"),
     // SPIR-V for the gated squared ReLU (`y=max(gate,0)^2*up`, BitNet b1.58), separate and fused.
     profiled("relu2_mul"),
     profiled("relu2_mul_fused"),
@@ -827,6 +839,10 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("rope_f16_q8_strided_bda"),
     unprofiled("rope_f16_q8_dyn_strided_bda"),
     unprofiled("rope_f16_bias"),
+    unprofiled("rope_f16_bias_neox"),
+    unprofiled("rope_f16_neox"),
+    unprofiled("rope_f16_ff_neox"),
+    unprofiled("rope_f16_strided_neox"),
     unprofiled("rope_f16_dyn_bias"),
     unprofiled("rope_f16_bias_bda"),
     unprofiled("rope_f16_dyn_bias_bda"),
@@ -893,6 +909,7 @@ const ACCESSORS: &[Accessor] = &[
     // same way it does for sinks.
     unprofiled("attn_kv_bias"),
     unprofiled("attn_kv_sinks_bias"),
+    unprofiled("attn_kv_bidir"),
     // `Op::Attention::comp` (deepseek4's compressed key segment), with and without sinks and the
     // segment's own top-k bias — the adapter routes a comp op onto this scalar f16 path.
     unprofiled("attn_kv_comp"),

@@ -702,15 +702,6 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             ..
         } = self.a;
         let PrepassKeys { kc_key, vc_key } = *keys;
-        let window = match mask {
-            AttnMask::Causal => 0,
-            AttnMask::SlidingWindow(w) => *w,
-            AttnMask::Canvas { .. }
-            | AttnMask::BidirectionalSwa(_)
-            | AttnMask::BidirectionalAlibi { .. } => {
-                unreachable!("nc_fa_ok excludes bidirectional masks")
-            }
-        };
         let kcb = match &kc_key {
             Some(k) => pool[k].as_ref(),
             None => r(*k_cache)?,
@@ -718,6 +709,42 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         let vcb = match &vc_key {
             Some(k) => pool[k].as_ref(),
             None => r(*v_cache)?,
+        };
+        if let Some((mask_type, mask_param)) = match mask {
+            AttnMask::Canvas { lo } => Some((0u32, *lo as u32)),
+            AttnMask::BidirectionalSwa(w) => Some((1u32, *w as u32)),
+            AttnMask::BidirectionalAlibi { max_bias_bits } => Some((2u32, *max_bias_bits)),
+            AttnMask::Causal | AttnMask::SlidingWindow(_) => None,
+        } {
+            if self.a.sinks.is_some() || self.a.key_bias.is_some() {
+                return Err(be(format!(
+                    "vulkan adapter: Op::Attention with sinks/key_bias under {mask:?} has no kernel"
+                )));
+            }
+            rec.attention_prefill_nc_fa_bidir_impl(
+                r(*q)?,
+                kcb,
+                vcb,
+                r(*dst)?,
+                rows,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                pos,
+                mask_type,
+                mask_param,
+                *scale,
+                cap,
+            );
+            return Ok(());
+        }
+        let window = match mask {
+            AttnMask::Causal => 0,
+            AttnMask::SlidingWindow(w) => *w,
+            AttnMask::Canvas { .. }
+            | AttnMask::BidirectionalSwa(_)
+            | AttnMask::BidirectionalAlibi { .. } => unreachable!("handled above"),
         };
         let sk = self.a.sinks.map(r).transpose()?;
         rec.attention_prefill_nc_fa_impl(
@@ -911,18 +938,6 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             k_q8_eff, v_q8_eff, ..
         } = *route;
         let PrepassKeys { kc_key, vc_key } = *keys;
-        let window = match mask {
-            AttnMask::Causal => 0,
-            AttnMask::SlidingWindow(w) => *w,
-            AttnMask::Canvas { .. }
-            | AttnMask::BidirectionalSwa(_)
-            | AttnMask::BidirectionalAlibi { .. } => {
-                return Err(be(
-                    "vulkan adapter: bidirectional AttnMask requires the split-K attention \
-                         path (Canvas) or CPU (BidirectionalSwa)",
-                ));
-            }
-        };
         let kcb = match &kc_key {
             Some(k) => pool[k].as_ref(),
             None => r(*k_cache)?,
@@ -930,6 +945,42 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         let vcb = match &vc_key {
             Some(k) => pool[k].as_ref(),
             None => r(*v_cache)?,
+        };
+        if let Some((mask_type, mask_param)) = match mask {
+            AttnMask::Canvas { lo } => Some((0u32, *lo as u32)),
+            AttnMask::BidirectionalSwa(w) => Some((1u32, *w as u32)),
+            AttnMask::BidirectionalAlibi { max_bias_bits } => Some((2u32, *max_bias_bits)),
+            AttnMask::Causal | AttnMask::SlidingWindow(_) => None,
+        } {
+            if self.a.sinks.is_some() || self.a.key_bias.is_some() {
+                return Err(be(format!(
+                    "vulkan adapter: Op::Attention with sinks/key_bias under {mask:?} has no kernel"
+                )));
+            }
+            rec.attn_kv_bidir_impl(
+                r(*q)?,
+                kcb,
+                vcb,
+                r(*dst)?,
+                rows,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                pos,
+                mask_type,
+                mask_param,
+                *scale,
+                cap,
+            );
+            return Ok(());
+        }
+        let window = match mask {
+            AttnMask::Causal => 0,
+            AttnMask::SlidingWindow(w) => *w,
+            AttnMask::Canvas { .. }
+            | AttnMask::BidirectionalSwa(_)
+            | AttnMask::BidirectionalAlibi { .. } => unreachable!("handled above"),
         };
         let sk = self.a.sinks.map(r).transpose()?;
         // KV u64/BDA (#74): fork to the pointer-read twin when both KV buffers expose a

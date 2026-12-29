@@ -1237,6 +1237,7 @@ fn non_aligned_prefill_requires_padded_internal_scratch_for_flash_and_nonfa() {
             att_cap_rows: cap,
             fuse_q8: false,
             sinks: None,
+            key_bias: None,
         };
         let q_bytes = alloc_scratch_bytes(g.desc(q)).expect("q bytes");
         let dst_bytes = alloc_scratch_bytes(g.desc(dst)).expect("dst bytes");
@@ -1358,6 +1359,7 @@ fn hd256_flash_admits_bm16_and_falls_back_cleanly() {
             att_cap_rows: cap,
             fuse_q8: false,
             sinks: None,
+            key_bias: None,
         };
         static_route_with(env, &g, &call)
     };
@@ -1687,6 +1689,7 @@ fn cap_short_shallow_swa_prefill_takes_split_k_not_scalar() {
         att_cap_rows: cap,
         fuse_q8: false,
         sinks: None,
+        key_bias: None,
     };
     let route = static_route_with(env, &g, &call);
     match route.tier {
@@ -1760,6 +1763,7 @@ fn hd64_deep_causal_prefill_with_sinks_takes_flash_not_split_k() {
         att_cap_rows: cap,
         fuse_q8: false,
         sinks: Some(sinks),
+        key_bias: None,
     };
     let route = static_route_with(env, &g, &call);
     match route.tier {
@@ -1842,6 +1846,7 @@ fn hd256_routes_flash_fold_dequant_and_forced_mrows() {
             att_cap_rows: cap,
             fuse_q8: false,
             sinks: None,
+            key_bias: None,
         };
         static_route_with(env, &g, &call)
     };
@@ -2057,6 +2062,7 @@ fn hd64_gqa_fold_admits_short_turns_at_depth() {
             att_cap_rows: cap,
             fuse_q8: false,
             sinks: None,
+            key_bias: None,
         };
         static_route_with(env, &g, &call)
     };
@@ -2081,4 +2087,90 @@ fn hd64_gqa_fold_admits_short_turns_at_depth() {
         matches!(route(2, 64, 8, 64, 16_384, true).tier, Tier::SplitK(_)),
         "MTP verify rows=2 must stay on Tier::SplitK"
     );
+}
+
+/// Bidirectional masks (`Canvas`, `BidirectionalSwa`, `BidirectionalAlibi`) combined with
+/// `sinks` or `key_bias` must never route to `Tier::NcFa` or `Tier::SplitK` (whose `-DBIDIR`
+/// builds do not bind `sinks`/`key_bias`); they fall through to `Tier::Scalar`, which returns
+/// an explicit refusal.
+#[test]
+fn bidirectional_masks_with_sinks_or_key_bias_do_not_route_to_bidir_fast_paths() {
+    use infr_core::AttnMask;
+    use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
+    use infr_core::config::VulkanCfg;
+    use lower::attention::AttnCall;
+    use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
+
+    let caps = Capabilities {
+        coopmat_f16: Some(COOPMAT_TILE_16),
+        compute_units: 96,
+        max_shared_memory_bytes: 64 * 1024,
+        ..Default::default()
+    };
+    let vk = VulkanCfg::default();
+    let tuning = crate::tuning::tests::fixture_tuning("unknown");
+    let env = AttnRouteEnv {
+        caps: &caps,
+        vk: &vk,
+        kv_inline_decode: false,
+        tuning: &tuning,
+        max_shared: caps.max_shared_memory_bytes,
+    };
+
+    let (rows, kv_len, nh, nkv, hd) = (8usize, 8usize, 4usize, 2usize, 64usize);
+    let scale = 1.0 / (hd as f32).sqrt();
+    let mut g = Graph::new();
+    let q = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F16));
+    let kc = g.input(TensorDesc::new(vec![kv_len * nkv * hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len * nkv * hd], DType::F16));
+    let dst = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+    let sk = g.weight(TensorDesc::new(vec![nh], DType::F32));
+    let kb = g.input(TensorDesc::new(vec![rows * kv_len], DType::F32));
+
+    for mask in [
+        AttnMask::Canvas { lo: 0 },
+        AttnMask::BidirectionalSwa(4),
+        AttnMask::BidirectionalAlibi {
+            max_bias_bits: 8.0f32.to_bits(),
+        },
+    ] {
+        // Plain bidirectional takes `Tier::NcFa`.
+        let plain = AttnCall {
+            q: &q,
+            k_cache: &kc,
+            v_cache: &vc,
+            dst: &dst,
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            pos: 0,
+            scale: &scale,
+            mask: &mask,
+            k_q8: false,
+            v_q8: false,
+            cap: kv_len * nkv * hd,
+            att_cap_rows: kv_len,
+            fuse_q8: false,
+            sinks: None,
+            key_bias: None,
+        };
+        assert!(
+            matches!(static_route_with(env, &g, &plain).tier, Tier::NcFa),
+            "{mask:?} without sinks/key_bias should take Tier::NcFa"
+        );
+        // With sinks or key_bias, must fall through to `Tier::Scalar` (which refuses it).
+        for (sinks, key_bias) in [(Some(sk), None), (None, Some(kb)), (Some(sk), Some(kb))] {
+            let call = AttnCall {
+                sinks,
+                key_bias,
+                ..plain
+            };
+            assert!(
+                matches!(static_route_with(env, &g, &call).tier, Tier::Scalar),
+                "{mask:?} with sinks={sinks:?} key_bias={key_bias:?} must not take a fast tier"
+            );
+        }
+    }
 }

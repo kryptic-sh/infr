@@ -122,6 +122,113 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Elementwise GELU tanh-approx activation (`gelu.comp`, `Op::Gelu`). In-place safe (`x == dst`).
+    pub fn gelu(&self, x: &dyn Buffer, dst: &dyn Buffer, n: u32) {
+        if n == 0 {
+            return;
+        }
+        let k = self.be.kernel("gelu", crate::kernels::gelu_spv(), 2, 4);
+        let push = n.to_ne_bytes();
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(x), Self::vkb(dst)],
+            1,
+            &push,
+            n.div_ceil(256),
+        );
+    }
+
+    /// Fused GELU tanh-approx + Q8 activation quantizer (`gelu.comp -DQ8`): writes both `dst`
+    /// (`f32`) and `(qa, dact, sact)` in one dispatch. Caller guarantees `n % 32 == 0`.
+    pub fn gelu_q8(
+        &self,
+        x: &dyn Buffer,
+        dst: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        n: usize,
+    ) {
+        debug_assert!(n.is_multiple_of(32), "gelu_q8 requires n % 32 == 0");
+        if n == 0 {
+            return;
+        }
+        let k = self
+            .be
+            .kernel_sg("gelu_q8", crate::kernels::gelu_q8_spv(), 5, 4, 32);
+        let push = (n as u32).to_ne_bytes();
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(x),
+                Self::vkb(dst),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+            ],
+            4,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
+    /// Elementwise exact GELU activation (`gelu.comp -DERF`, `Op::GeluErf`). In-place safe
+    /// (`x == dst`).
+    pub fn gelu_erf(&self, x: &dyn Buffer, dst: &dyn Buffer, n: u32) {
+        if n == 0 {
+            return;
+        }
+        let k = self
+            .be
+            .kernel("gelu_erf", crate::kernels::gelu_erf_spv(), 2, 4);
+        let push = n.to_ne_bytes();
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(x), Self::vkb(dst)],
+            1,
+            &push,
+            n.div_ceil(256),
+        );
+    }
+
+    /// Fused exact GELU + Q8 activation quantizer (`gelu.comp -DERF -DQ8`): writes both `dst`
+    /// (`f32`) and `(qa, dact, sact)` in one dispatch. Caller guarantees `n % 32 == 0`.
+    pub fn gelu_erf_q8(
+        &self,
+        x: &dyn Buffer,
+        dst: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        n: usize,
+    ) {
+        debug_assert!(n.is_multiple_of(32), "gelu_erf_q8 requires n % 32 == 0");
+        if n == 0 {
+            return;
+        }
+        let k = self
+            .be
+            .kernel_sg("gelu_erf_q8", crate::kernels::gelu_erf_q8_spv(), 5, 4, 32);
+        let push = (n as u32).to_ne_bytes();
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(x),
+                Self::vkb(dst),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+            ],
+            4,
+            &push,
+            (n as u32).div_ceil(64),
+        );
+    }
+
     /// Elementwise xIELU activation (`xielu.comp`, `Op::Xielu`, `apertus`). In-place safe — bind
     /// `x == dst`. Precomputes `alpha_n_eff = beta + softplus(alpha_n)` and
     /// `alpha_p_eff = softplus(alpha_p)` once on the host.

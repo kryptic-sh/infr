@@ -38,12 +38,16 @@ pub(super) fn batched_ffn(
     let mmq_ok = infr_core::tensor::moe_mmq_ok;
     let down_ok = mmq_ok(ddt);
     let act_ok = if ungated {
-        matches!(act, Activation::ReluSquared | Activation::Silu)
+        matches!(
+            act,
+            Activation::ReluSquared | Activation::Silu | Activation::Gelu | Activation::GeluErf
+        )
     } else if fused_gate_up {
         matches!(
             act,
             Activation::Silu
                 | Activation::Gelu
+                | Activation::GeluErf
                 | Activation::SwigluOai
                 | Activation::ReluSquared
                 | Activation::Situ { .. }
@@ -622,6 +626,32 @@ fn run_bucketed_experts(
                 pool[&ae].as_ref(),
                 (n_pairs * nff) as u32,
             ),
+            Activation::Gelu if fuse_act_q8 => rec.gelu_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs * nff,
+            ),
+            Activation::Gelu => rec.gelu(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                (n_pairs * nff) as u32,
+            ),
+            Activation::GeluErf if fuse_act_q8 => rec.gelu_erf_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs * nff,
+            ),
+            Activation::GeluErf => rec.gelu_erf(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                (n_pairs * nff) as u32,
+            ),
             _ => {
                 return Err(be(format!(
                     "vulkan adapter: ungated batched MoeFfn does not implement {act:?}"
@@ -719,11 +749,23 @@ fn run_bucketed_experts(
                 beta,
                 linear_beta,
             ),
-            Activation::GeluErf => {
-                return Err(be(
-                    "vulkan adapter: fused_gate_up batched MoeFfn GeluErf unsupported",
-                ));
-            }
+            Activation::GeluErf if fuse_act_q8 => rec.gelu_erf_mul_fused_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs,
+                nff,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+            ),
+            Activation::GeluErf => rec.gelu_erf_mul_fused(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                n_pairs,
+                nff,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+            ),
         }
     }
     let dh = dha.map(|k| pool[&k].as_ref());

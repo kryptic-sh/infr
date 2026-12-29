@@ -144,8 +144,7 @@ fn qwen35_attention_reads_the_kv_rows_its_own_graph_writes() {
 
 /// CPU reference parity for encoder attention masks: [`AttnMask::BidirectionalSwa`] (ModernBERT
 /// local SWA, `|j - i| <= w / 2`) and [`AttnMask::BidirectionalAlibi`] (JinaBERT v2 bidirectional
-/// ALiBi, non-power-of-two head count `nh = 6` exercising both `m0` and `m1` head slopes), plus
-/// explicit Vulkan refusal.
+/// ALiBi, non-power-of-two head count `nh = 6` exercising both `m0` and `m1` head slopes).
 #[test]
 fn attention_symmetric_window_and_bidirectional_alibi_cpu_parity() {
     let cpu = infr_cpu::CpuBackend::new();
@@ -179,12 +178,6 @@ fn attention_symmetric_window_and_bidirectional_alibi_cpu_parity() {
             key_bias: None,
             comp: None,
         });
-        if let Some(vk) = gpu() {
-            assert!(
-                exec_zeroed(&vk, &g, dst).is_err(),
-                "vulkan must refuse {mask:?}"
-            );
-        }
         run(
             &cpu,
             &g,
@@ -3379,6 +3372,191 @@ fn quantized_kv_inline_decode_replay_and_flash_dequant_match_cpu() {
                 err < 2e-3,
                 "Inline decode replay {dt:?} step {s} vs CPU max_err={err:e}"
             );
+        }
+    }
+}
+
+/// Vulkan-vs-CPU parity for bidirectional encoder attention masks:
+/// `AttnMask::Canvas`, `AttnMask::BidirectionalSwa`, and `AttnMask::BidirectionalAlibi`
+/// (including non-power-of-two head counts, single-token `rows == 1`, and multi-tile `rows > 32`),
+/// exercising both `attn_nc_fa_bidir_*` (FlashAttention) and `attn_kv_bidir` (`nc_fa = false`).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attention_bidirectional_swa_and_alibi_vulkan_parity() {
+    let Some(vk_fa) = gpu() else {
+        return;
+    };
+    let mut cfg_scalar = infr_testkit::env_config();
+    cfg_scalar.kernels.vulkan.nc_fa = false;
+    let vk_scalar = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(cfg_scalar))
+        .expect("vulkan backend with nc_fa=false");
+    let cpu = infr_cpu::CpuBackend::new();
+
+    let to_f16 = |v: &[f32]| -> Vec<u8> {
+        v.iter()
+            .flat_map(|&x| half::f16::from_f32(x).to_le_bytes())
+            .collect()
+    };
+
+    let cases: &[(&str, usize, usize, usize, usize, AttnMask)] = &[
+        ("canvas_1tok", 1, 4, 2, 8, AttnMask::Canvas { lo: 0 }),
+        (
+            "canvas_40tok_hd64",
+            40,
+            4,
+            2,
+            64,
+            AttnMask::Canvas { lo: 0 },
+        ),
+        ("bidir_swa_w0", 6, 4, 2, 8, AttnMask::BidirectionalSwa(0)),
+        ("bidir_swa_w2", 6, 6, 2, 8, AttnMask::BidirectionalSwa(2)),
+        (
+            "bidir_swa_w8_40tok",
+            40,
+            4,
+            2,
+            64,
+            AttnMask::BidirectionalSwa(8),
+        ),
+        (
+            "bidir_alibi_6h",
+            6,
+            6,
+            6,
+            8,
+            AttnMask::BidirectionalAlibi {
+                max_bias_bits: 8.0f32.to_bits(),
+            },
+        ),
+        (
+            "bidir_alibi_4h_40tok",
+            40,
+            4,
+            2,
+            64,
+            AttnMask::BidirectionalAlibi {
+                max_bias_bits: 8.0f32.to_bits(),
+            },
+        ),
+    ];
+
+    for &(tag, rows, nh, nkv, hd, mask) in cases {
+        let kv_len = rows;
+        let scale = 1.0 / (hd as f32).sqrt();
+        let qf = to_f16(&synth(rows * nh * hd, 51 + rows));
+        let kf = to_f16(&synth(kv_len * nkv * hd, 53 + rows));
+        let vf = to_f16(&synth(kv_len * nkv * hd, 57 + rows));
+        let n_out = rows * nh * hd;
+
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows * nh * hd], DType::F16));
+        let kc = g.input(TensorDesc::new(vec![kv_len * nkv * hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![kv_len * nkv * hd], DType::F16));
+        let dst = g.output(f32d(n_out));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale,
+            mask,
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+
+        let exec = |be: &dyn Backend| -> Vec<f32> {
+            let plan = be.compile(&g).expect("compile");
+            let up = |bytes: &[u8], usage| {
+                let b = be.alloc(bytes.len(), usage).expect("alloc");
+                be.upload(b.as_ref(), bytes).unwrap();
+                b
+            };
+            let qb = up(&qf, BufferUsage::Activations);
+            let kcb = up(&kf, BufferUsage::KvCache);
+            let vcb = up(&vf, BufferUsage::KvCache);
+            let ob = be.alloc(n_out * 4, BufferUsage::Readback).unwrap();
+            let mut b = Bindings::new();
+            b.bind(q, qb.as_ref())
+                .bind(kc, kcb.as_ref())
+                .bind(vc, vcb.as_ref())
+                .bind(dst, ob.as_ref());
+            be.execute(plan.as_ref(), &b).expect("execute");
+            let mut out = vec![0f32; n_out];
+            be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut out))
+                .unwrap();
+            out
+        };
+
+        let cpu_out = exec(&cpu);
+        let fa_out = exec(&vk_fa);
+        let sc_out = exec(&vk_scalar);
+        let err_fa = maxerr(&cpu_out, &fa_out);
+        let err_sc = maxerr(&cpu_out, &sc_out);
+        println!(
+            "Bidir attention {tag} ({rows}x{nh}x{hd}): nc_fa_bidir max_err={err_fa:e}, scalar max_err={err_sc:e}"
+        );
+        assert!(
+            err_fa < 2e-3,
+            "{tag}: nc_fa_bidir diverges from CPU: {err_fa:e}"
+        );
+        assert!(
+            err_sc < 2e-3,
+            "{tag}: attn_kv_bidir diverges from CPU: {err_sc:e}"
+        );
+    }
+
+    // Combining any bidirectional mask with `sinks` or `key_bias` must be explicitly refused
+    // (neither `attn_nc_fa.comp -DBIDIR` nor `attn_kv.comp -DBIDIR` binds them).
+    let (rows, kv_len, nh, nkv, hd) = (4usize, 4usize, 4usize, 2usize, 8usize);
+    let scale = 1.0 / (hd as f32).sqrt();
+    for mask in [
+        AttnMask::Canvas { lo: 0 },
+        AttnMask::BidirectionalSwa(2),
+        AttnMask::BidirectionalAlibi {
+            max_bias_bits: 8.0f32.to_bits(),
+        },
+    ] {
+        for (with_sinks, with_bias) in [(true, false), (false, true), (true, true)] {
+            let mut g = Graph::new();
+            let q = g.input(TensorDesc::new(vec![rows * nh * hd], DType::F16));
+            let kc = g.input(TensorDesc::new(vec![kv_len * nkv * hd], DType::F16));
+            let vc = g.input(TensorDesc::new(vec![kv_len * nkv * hd], DType::F16));
+            let sk = with_sinks.then(|| g.weight(f32d(nh)));
+            let kb = with_bias.then(|| g.input(f32d(rows * kv_len)));
+            let dst = g.output(f32d(rows * nh * hd));
+            g.push(Op::Attention {
+                q,
+                k_cache: kc,
+                v_cache: vc,
+                dst,
+                rows: rows as u32,
+                kv_len: kv_len as u32,
+                n_head: nh as u32,
+                n_kv: nkv as u32,
+                head_dim: hd as u32,
+                scale,
+                mask,
+                pos: 0,
+                sinks: sk,
+                key_bias: kb,
+                comp: None,
+            });
+            for (label, be) in [("nc_fa", &vk_fa), ("scalar", &vk_scalar)] {
+                let err = exec_zeroed(be, &g, dst).expect_err(&format!(
+                    "{label}: {mask:?} with sinks={with_sinks} key_bias={with_bias} must be refused"
+                ));
+                assert!(
+                    err.to_string().contains("has no kernel"),
+                    "{label}: unexpected error for {mask:?}: {err}"
+                );
+            }
         }
     }
 }

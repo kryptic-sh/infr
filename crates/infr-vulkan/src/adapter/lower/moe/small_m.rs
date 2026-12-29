@@ -608,6 +608,16 @@ fn small_m_gate_up(
                 rec.relu_squared(ubuf.get(pool), abuf.get(pool), n_act as u32)
             }
             (Activation::Silu, None) => rec.silu(ubuf.get(pool), abuf.get(pool), n_act as u32),
+            (Activation::Gelu, Some((dqa, dda, dsa))) => {
+                rec.gelu_q8(ubuf.get(pool), abuf.get(pool), dqa, dda, dsa, n_act)
+            }
+            (Activation::Gelu, None) => rec.gelu(ubuf.get(pool), abuf.get(pool), n_act as u32),
+            (Activation::GeluErf, Some((dqa, dda, dsa))) => {
+                rec.gelu_erf_q8(ubuf.get(pool), abuf.get(pool), dqa, dda, dsa, n_act)
+            }
+            (Activation::GeluErf, None) => {
+                rec.gelu_erf(ubuf.get(pool), abuf.get(pool), n_act as u32)
+            }
             (act, _) => {
                 return Err(be(format!(
                     "vulkan adapter: ungated small-m MoeFfn does not implement {act:?}"
@@ -744,11 +754,23 @@ fn small_m_gate_up(
                 beta,
                 linear_beta,
             ),
-            (Activation::GeluErf, _) => {
-                return Err(be(
-                    "vulkan adapter: fused_gate_up MoeFfn GeluErf unsupported",
-                ));
-            }
+            (Activation::GeluErf, Some((dqa, dda, dsa))) => rec.gelu_erf_mul_fused_q8(
+                gubuf.get(pool),
+                abuf.get(pool),
+                dqa,
+                dda,
+                dsa,
+                n_slots,
+                nff,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+            ),
+            (Activation::GeluErf, None) => rec.gelu_erf_mul_fused(
+                gubuf.get(pool),
+                abuf.get(pool),
+                n_slots,
+                nff,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+            ),
         }
     } else {
         // Split per-role expert GEMVs: gate/up read the shared row; down reads each slot's act.
@@ -941,9 +963,33 @@ fn small_m_gate_up(
                 beta,
                 linear_beta,
             ),
-            (Activation::GeluErf, _) => {
-                return Err(be("vulkan adapter: MoeFfn GeluErf unsupported"));
-            }
+            (Activation::GeluErf, Some((dqa, dda, dsa))) => rec.gelu_erf_mul_q8(
+                gbuf.get(pool),
+                ubuf.get(pool),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                abuf.get(pool),
+                dqa,
+                dda,
+                dsa,
+                n_act,
+            ),
+            (Activation::GeluErf, None) => rec.gelu_erf_mul_off(
+                gbuf.get(pool),
+                ubuf.get(pool),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                abuf.get(pool),
+                n_act,
+            ),
         }
     }
     Ok(())

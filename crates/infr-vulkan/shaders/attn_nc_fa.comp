@@ -76,6 +76,13 @@
 // there; the gate keeps them excluded explicitly (no native-q8 read variant of this kernel).
 #extension GL_EXT_control_flow_attributes : require
 
+#ifdef BIDIR
+#if defined(GQA_G) || defined(SINKS)
+#error "BIDIR is built for single-head no-sinks tiles only"
+#endif
+#include "alibi.glsl"
+#endif
+
 #ifndef HD_MAX
 #define HD_MAX 128
 #endif
@@ -186,6 +193,23 @@ vec4 f16x4_widen(uvec2 u) {
 // still read by a row that holds the key live. There p is exactly +0, so the select adds +0 in
 // place of the product's ±0, and `part` starts at +0 and is never -0 (a sum is -0 only if both
 // terms are), so part + (±0) == part.
+#ifdef BIDIR
+#define PV_GROUP(j)                                                                            \
+    {                                                                                          \
+        vec4 p4[RO];                                                                           \
+        [[unroll]] for (uint i = 0u; i < RO; i++) {                                            \
+            p4[i] = Ss[(rp * RO + i) * SP4 + ((j) >> 2u)];                                     \
+        }                                                                                      \
+        [[unroll]] for (uint k = 0u; k < 4u; k++) {                                            \
+            vec4 v = f16x4_widen(KVs[((j) + k) * VP4 + dq]);                                   \
+            [[unroll]] for (uint i = 0u; i < RO; i++) {                                        \
+                uint kp = b0 + (j) + k;                                                        \
+                part[i] = fma(vec4(p4[i][k]), (kp >= klo[i] && kp < khi[i]) ? v : vec4(0.0),   \
+                              part[i]);                                                        \
+            }                                                                                  \
+        }                                                                                      \
+    }
+#else
 #define PV_GROUP(j)                                                                            \
     {                                                                                          \
         vec4 p4[RO];                                                                           \
@@ -201,6 +225,7 @@ vec4 f16x4_widen(uvec2 u) {
             }                                                                                  \
         }                                                                                      \
     }
+#endif
 
 // PV: thread (rp, dq) owns rows rp·RO .. +RO and dims dq·4 .. +4 of each V chunk.
 const uint PV_DQ = VC / 4u;
@@ -225,6 +250,9 @@ layout(push_constant) uniform PC {
     uint window; // sliding-window size (0 = full causal)
     float scale; // 0 → 1/√hd
     uint cap; // total cache ELEMENTS (ring row mapping); matches attn_partial's push
+#ifdef BIDIR
+    uint mask_type; // 0 = Canvas(lo=window), 1 = BidirectionalSwa(w=window), 2 = BidirectionalAlibi(max_bias_bits=window)
+#endif
 } pc;
 layout(binding = 0) readonly buffer QB { uvec2 q4[]; }; // [q_len, nh, hd]
 layout(binding = 1) readonly buffer KB { uvec2 k4[]; }; // [rcap, nkv, hd] (ring rows)
@@ -305,6 +333,26 @@ void main() {
     // The QK rows' causal ends and window bases.
     uint qpos[RS];
     uint lo_r[RS];
+#ifdef BIDIR
+    uint hi_r[RS];
+    float alibi_slope = (pc.mask_type == 2u) ? alibi_slope_for_head(h, pc.nh, pc.window) : 0.0;
+    uint half_w = pc.window / 2u;
+    [[unroll]] for (uint i = 0u; i < RS; i++) {
+        qpos[i] = pc.pos + qr0 + rg * RS + i;
+        if (pc.mask_type == 0u) {
+            lo_r[i] = min(pc.window, pc.kv_len);
+            hi_r[i] = pc.kv_len;
+        } else if (pc.mask_type == 1u) {
+            uint hi = min(qpos[i] + half_w + 1u, pc.kv_len);
+            uint lo = (qpos[i] > half_w) ? (qpos[i] - half_w) : 0u;
+            lo_r[i] = min(lo, hi);
+            hi_r[i] = hi;
+        } else {
+            lo_r[i] = 0u;
+            hi_r[i] = pc.kv_len;
+        }
+    }
+#else
     [[unroll]] for (uint i = 0u; i < RS; i++) {
 #ifdef GQA_G
         qpos[i] = pc.pos + qr0 + (rg * RS + i) % BMG;
@@ -313,6 +361,7 @@ void main() {
 #endif
         lo_r[i] = (pc.window > 0u && qpos[i] + 1u > pc.window) ? qpos[i] + 1u - pc.window : 0u;
     }
+#endif
 
     vec4 acc_o[RO][NVC];
     [[unroll]] for (uint i = 0u; i < RO; i++) {
@@ -324,7 +373,23 @@ void main() {
     // kv block range: [row 0's window base, last row's causal end). Later rows' window bases are
     // at most BM_ONE-1 > 0 positions above the base — always inside the first block
     // (BM_ONE <= 32 < BN).
-#ifdef GQA_G
+#ifdef BIDIR
+    uint lo_tile;
+    uint kvend;
+    if (pc.mask_type == 0u) {
+        lo_tile = min(pc.window, pc.kv_len);
+        kvend = pc.kv_len;
+    } else if (pc.mask_type == 1u) {
+        uint qp_first = pc.pos + qr0;
+        uint qp_last = pc.pos + qr0 + BM - 1u;
+        lo_tile = (qp_first > half_w) ? (qp_first - half_w) : 0u;
+        kvend = min(qp_last + half_w + 1u, pc.kv_len);
+        lo_tile = min(lo_tile, kvend);
+    } else {
+        lo_tile = 0u;
+        kvend = pc.kv_len;
+    }
+#elif defined(GQA_G)
     uint lo_tile = (pc.window > 0u && pc.pos + tbase + 1u > pc.window)
                        ? pc.pos + tbase + 1u - pc.window
                        : 0u;
@@ -396,8 +461,18 @@ void main() {
             [[unroll]] for (uint e = 0u; e < 2u; e++) {
                 uint j = cg + e * QK_COLS;
                 uint kpos = b0 + j;
+#ifdef BIDIR
+                bool dead = kpos >= hi_r[i] || kpos < lo_r[i];
+                float sc_val = s[i][e] * scale;
+                if (pc.mask_type == 2u && alibi_slope != 0.0) {
+                    uint dist = (kpos >= qpos[i]) ? (kpos - qpos[i]) : (qpos[i] - kpos);
+                    sc_val += alibi_slope * (-float(dist));
+                }
+                SS((rg * RS + i) * SP + j) = dead ? -1e30 : sc_val;
+#else
                 bool dead = kpos >= pc.kv_len || kpos > qpos[i] || kpos < lo_r[i];
                 SS((rg * RS + i) * SP + j) = dead ? -1e30 : s[i][e] * scale;
+#endif
             }
         }
         barrier();
@@ -452,6 +527,23 @@ void main() {
         // before the lowest causal end (and kv_len - 1). Uniform across the workgroup, so the
         // choice of PV_GROUP_LIVE or PV_GROUP below does not diverge. Any block that holds a key
         // masked for some row fails it and takes the select.
+#ifdef BIDIR
+        uint klo_hi;
+        uint khi_lo;
+        if (pc.mask_type == 0u) {
+            klo_hi = lo_tile;
+            khi_lo = pc.kv_len;
+        } else if (pc.mask_type == 1u) {
+            uint qp_first = pc.pos + qr0;
+            uint qp_last = pc.pos + qr0 + BM - 1u;
+            klo_hi = (qp_last > half_w) ? (qp_last - half_w) : 0u;
+            khi_lo = min(qp_first + half_w + 1u, pc.kv_len);
+        } else {
+            klo_hi = 0u;
+            khi_lo = pc.kv_len;
+        }
+        bool blk_live = b0 >= klo_hi && b0 + BN <= khi_lo;
+#else
 #ifdef GQA_G
         uint qp_hi = pc.pos + qr0 + BMG - 1u;
 #else
@@ -460,6 +552,7 @@ void main() {
         uint klo_hi = (pc.window > 0u && qp_hi + 1u > pc.window) ? qp_hi + 1u - pc.window : 0u;
         uint khi_lo = min(pc.pos + qr0, pc.kv_len - 1u);
         bool blk_live = b0 >= klo_hi && b0 + (BN - 1u) <= khi_lo;
+#endif
 
         // ── O = O·corr + P·V over VC-dim chunks of V (KVs restaged per chunk) ──
         [[unroll]] for (uint c = 0u; c < NVC; c++) {
@@ -486,8 +579,23 @@ void main() {
 #else
                     uint qp = pc.pos + qr0 + r;
 #endif
+#ifdef BIDIR
+                    if (pc.mask_type == 0u) {
+                        klo[i] = min(pc.window, pc.kv_len);
+                        khi[i] = pc.kv_len;
+                    } else if (pc.mask_type == 1u) {
+                        uint hi = min(qp + half_w + 1u, pc.kv_len);
+                        uint lo = (qp > half_w) ? (qp - half_w) : 0u;
+                        klo[i] = min(lo, hi);
+                        khi[i] = hi;
+                    } else {
+                        klo[i] = 0u;
+                        khi[i] = pc.kv_len;
+                    }
+#else
                     klo[i] = (pc.window > 0u && qp + 1u > pc.window) ? qp + 1u - pc.window : 0u;
                     khi[i] = min(qp, pc.kv_len - 1u);
+#endif
                 }
                 if (blk_live) {
                     PV_KEYS(PV_GROUP_LIVE)

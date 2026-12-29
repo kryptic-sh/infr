@@ -71,6 +71,7 @@ pub(super) fn collect_attention(
         att_cap_rows,
         fuse_q8,
         sinks: *sinks,
+        key_bias: *key_bias,
     };
     let aenv = env.attn_env();
     if is_dynamic {

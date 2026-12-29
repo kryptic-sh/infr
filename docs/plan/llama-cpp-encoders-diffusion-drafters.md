@@ -1,11 +1,11 @@
 # Encoders, diffusion, and speculative drafters from llama.cpp
 
-**Status:** in progress (2026-12-29): Stage 1 CPU reference, synthetic
-`llama-embedding` parity, and non-CPU backend refusals done for Track 1A slice
-`1A.1` (`nomic-bert` and `nomic-bert-moe`); remaining Stage 1 slices (`1A.2`,
-`1A.3`, `1B.1`, `1C.1`) execute next, and Stage 2 executes after
-[Plan 61](61-gpu-shaders-for-new-models.md) and
-[Plan 62](62-hardware-shader-gaps.md)).
+**Status:** in progress (2026-12-29): Track 1A (8/8 modern embeddings) + Stage
+2.1 (embeddings Vulkan) and Track 1C (3/3 text diffusion) + Stage 2.3 (text
+diffusion Vulkan) are complete; Track 1B / Stage 2.2 (speculative drafters
+`eagle3`, `dflash`, `gemma4-assistant`) is in progress, and real-file
+tolerance/perf sweeps + Metal parity ([Plan 39](39-metal-parity-through-ci.md))
+remain open.
 
 Scoped from `llama.cpp` upstream commit `89a6a4704` (2026-12-02) against
 `crates/infr-llama/src/arch.rs`. Covers **14 active** non-causal embedding,
@@ -72,11 +72,11 @@ Wired to `infr serve`'s `/v1/embeddings` endpoint ([Plan 59](59-serve-api.md)),
 supporting mean / CLS / last-token pooling and L2 normalization per GGUF
 metadata:
 
-| Slice | Architectures (8 total)                                                 | Upstream builder (`src/models/`)                                 | Core delta over infr today                                                                                                                                                                                                                                                                                                        |
-| ----- | ----------------------------------------------------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1A.1  | `nomic-bert` (51L), `nomic-bert-moe` (56L)                              | `nomic-bert.cpp`, `nomic-bert-moe.cpp`                           | **CPU Stage 1 done (2026-12-29; Vulkan/Metal refused):** Bidirectional non-causal attention (`AttnMask::Canvas { lo: 0 }`), `token_embd_norm.{weight,bias}` + optional row-0 `token_types.weight`, post-norm `Op::LayerNorm`, NEOX RoPE, `Op::Gelu` + interleaved ungated MoE (`nomic-bert-moe`), mean/CLS/last pooling + L2 norm |
-| 1A.2  | `modern-bert` (298L), `jina-bert-v2` (66L), `jina-bert-v3` (49L)        | `modern-bert.cpp`, `jina-bert-v2.cpp`, `jina-bert-v3.cpp`        | Alternating local/global bidirectional SWA + `ggml_gelu_erf` (`modern-bert`), ALiBi bidirectional attention (`jina-bert-v2/v3`), task LoRA/embedding adapters                                                                                                                                                                     |
-| 1A.3  | `gemma-embedding` (168L), `gemma-embedding2` (225L), `llama-embed` (6L) | `gemma-embedding.cpp`, `gemma-embedding2.cpp`, `llama-embed.cpp` | Bidirectional `gemma3` / `gemma4` / `llama` attention (`causal = false`), `dense` projection heads, mean/L2 pooling wired to `/v1/embeddings`                                                                                                                                                                                     |
+| Slice | Architectures (8 total)                                                 | Upstream builder (`src/models/`)                                 | Core delta over infr today                                                                                                                                                                                                                                                                                                                    |
+| ----- | ----------------------------------------------------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1A.1  | `nomic-bert` (51L), `nomic-bert-moe` (56L)                              | `nomic-bert.cpp`, `nomic-bert-moe.cpp`                           | **CPU Stage 1 & Vulkan Stage 2.1 done (2026-12-29; Metal refused):** Bidirectional non-causal attention (`AttnMask::Canvas { lo: 0 }`), `token_embd_norm.{weight,bias}` + optional row-0 `token_types.weight`, post-norm `Op::LayerNorm`, NEOX RoPE, `Op::Gelu` + interleaved ungated MoE (`nomic-bert-moe`), mean/CLS/last pooling + L2 norm |
+| 1A.2  | `modern-bert` (298L), `jina-bert-v2` (66L), `jina-bert-v3` (49L)        | `modern-bert.cpp`, `jina-bert-v2.cpp`, `jina-bert-v3.cpp`        | **CPU Stage 1 & Vulkan Stage 2.1 done (2026-12-29; Metal refused):** Alternating local/global bidirectional SWA + `ggml_gelu_erf` (`modern-bert`), ALiBi bidirectional attention (`jina-bert-v2/v3`), task LoRA/embedding adapters                                                                                                            |
+| 1A.3  | `gemma-embedding` (168L), `gemma-embedding2` (225L), `llama-embed` (6L) | `gemma-embedding.cpp`, `gemma-embedding2.cpp`, `llama-embed.cpp` | **CPU Stage 1 & Vulkan Stage 2.1 done (2026-12-29; Metal refused):** Bidirectional `gemma3` / `gemma4` / `llama` attention (`causal = false`), `dense` projection heads, mean/L2 pooling wired to `/v1/embeddings`                                                                                                                            |
 
 ### Track 1B — Speculative Drafters (3)
 
@@ -93,9 +93,9 @@ multi-token speculative draft execution:
 Builds directly on infr's [`diffusion-gemma`](../models/diffusion-gemma.md)
 unmasking loop and `AttnMask::Canvas` infrastructure:
 
-| Slice | Architectures (3 total)                            | Upstream builder (`src/models/`)          | Core delta over `diffusion-gemma`                                                                                                            |
-| ----- | -------------------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1C.1  | `dream` (133L), `llada` (156L), `llada-moe` (152L) | `dream.cpp`, `llada.cpp`, `llada-moe.cpp` | Bidirectional (`causal = false`) Qwen2 / Llama / MoE backbones, shifted-logit (`dream`) vs standard unmasking/remasking schedule integration |
+| Slice | Architectures (3 total)                            | Upstream builder (`src/models/`)          | Core delta over `diffusion-gemma`                                                                                                                                                                                 |
+| ----- | -------------------------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1C.1  | `dream` (133L), `llada` (156L), `llada-moe` (152L) | `dream.cpp`, `llada.cpp`, `llada-moe.cpp` | **CPU Stage 1 & Vulkan Stage 2.3 done (2026-12-29; Metal refused):** Bidirectional (`causal = false`) Qwen2 / Llama / MoE backbones, shifted-logit (`dream`) vs standard unmasking/remasking schedule integration |
 
 ## Stage 2 — Performant Vulkan GPU Shaders, Refusal Lifts & Tolerance Gates
 

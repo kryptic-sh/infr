@@ -14,7 +14,8 @@
 //! The Q8x32-activation kernels (Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, MXFP4, NVFP4, Q2_0, PQ2_0, PTQ1_0,
 //! Q1_0, PQ1_0, sub-256 Q8_0) are absent: `Op::Linear` calls the same `*_batch` dispatcher at one
 //! row and at several, so both land on one tier on any host. So are the grid-codebook formats,
-//! whose one-row and batch kernels have no tiers.
+//! whose one-row kernels forward directly to their `*_batch` dispatchers (so both land on one
+//! tier on any host).
 
 use super::*;
 use crate::quant::quantize_q8;

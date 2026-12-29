@@ -17,8 +17,8 @@
 //! odd block counts against the kernels' 2- and 4-block steps; activation counts cover the batch
 //! kernels' row-pair and row-quad tails.
 //!
-//! Families with no SIMD tier (the grid-codebook formats) are listed too: they must report no
-//! tier at all. The f32 dots (`dot`, `dot_n`, `dot_mn`, `dot_f16`, `dot_bf16`, `axpy`,
+//! Every quantized family (including the grid-codebook formats) has SIMD tiers on both x86-64 and
+//! aarch64. The f32 dots (`dot`, `dot_n`, `dot_mn`, `dot_f16`, `dot_bf16`, `axpy`,
 //! `dequant_dot_rows`) have their own tests at the end: on a build without FMA they dispatch to
 //! FMA code at the AVX2 tier, which must give the bits of the C runtime's `fmaf`, and every one
 //! of them must be fused at every tier.
@@ -160,7 +160,6 @@ fn x86_families() -> Vec<Family> {
     let k: &[SimdTier] = &[Avx2, Avx512];
     let kv: &[SimdTier] = &[Avx2, Avx512, Vnni];
     let v: &[SimdTier] = &[Avx2, Vnni];
-    let none: &[SimdTier] = &[];
     vec![
         ("q4k", DType::Q4K, k, One(tiered_fns!(vec_dot_q4k))),
         ("q2k", DType::Q2K, k, One(tiered_fns!(vec_dot_q2k))),
@@ -169,23 +168,13 @@ fn x86_families() -> Vec<Family> {
         ("q6k", DType::Q6K, k, One(tiered_fns!(vec_dot_q6k))),
         ("q8_0", DType::Q8_0, k, One(tiered_fns!(vec_dot_q8_0))),
         ("iq4xs", DType::Iq4Xs, kv, One(tiered_fns!(vec_dot_iq4xs))),
-        ("iq2s", DType::Iq2S, none, One(tiered_fns!(vec_dot_iq2s))),
-        (
-            "iq2xxs",
-            DType::Iq2Xxs,
-            none,
-            One(tiered_fns!(vec_dot_iq2xxs)),
-        ),
-        ("iq2xs", DType::Iq2Xs, none, One(tiered_fns!(vec_dot_iq2xs))),
-        ("iq3s", DType::Iq3S, none, One(tiered_fns!(vec_dot_iq3s))),
-        (
-            "iq3xxs",
-            DType::Iq3Xxs,
-            none,
-            One(tiered_fns!(vec_dot_iq3xxs)),
-        ),
-        ("iq1s", DType::Iq1S, none, One(tiered_fns!(vec_dot_iq1s))),
-        ("iq1m", DType::Iq1M, none, One(tiered_fns!(vec_dot_iq1m))),
+        ("iq2s", DType::Iq2S, v, One(tiered_fns!(vec_dot_iq2s))),
+        ("iq2xxs", DType::Iq2Xxs, v, One(tiered_fns!(vec_dot_iq2xxs))),
+        ("iq2xs", DType::Iq2Xs, v, One(tiered_fns!(vec_dot_iq2xs))),
+        ("iq3s", DType::Iq3S, v, One(tiered_fns!(vec_dot_iq3s))),
+        ("iq3xxs", DType::Iq3Xxs, v, One(tiered_fns!(vec_dot_iq3xxs))),
+        ("iq1s", DType::Iq1S, v, One(tiered_fns!(vec_dot_iq1s))),
+        ("iq1m", DType::Iq1M, v, One(tiered_fns!(vec_dot_iq1m))),
         ("tq1_0", DType::Tq1_0, kv, One(tiered_fns!(vec_dot_tq1_0))),
         ("tq2_0", DType::Tq2_0, kv, One(tiered_fns!(vec_dot_tq2_0))),
         (
@@ -236,43 +225,43 @@ fn x86_families() -> Vec<Family> {
         (
             "iq2s_batch",
             DType::Iq2S,
-            none,
+            v,
             Batch(tiered_fns!(vec_dot_iq2s_batch)),
         ),
         (
             "iq2xxs_batch",
             DType::Iq2Xxs,
-            none,
+            v,
             Batch(tiered_fns!(vec_dot_iq2xxs_batch)),
         ),
         (
             "iq2xs_batch",
             DType::Iq2Xs,
-            none,
+            v,
             Batch(tiered_fns!(vec_dot_iq2xs_batch)),
         ),
         (
             "iq3s_batch",
             DType::Iq3S,
-            none,
+            v,
             Batch(tiered_fns!(vec_dot_iq3s_batch)),
         ),
         (
             "iq3xxs_batch",
             DType::Iq3Xxs,
-            none,
+            v,
             Batch(tiered_fns!(vec_dot_iq3xxs_batch)),
         ),
         (
             "iq1s_batch",
             DType::Iq1S,
-            none,
+            v,
             Batch(tiered_fns!(vec_dot_iq1s_batch)),
         ),
         (
             "iq1m_batch",
             DType::Iq1M,
-            none,
+            v,
             Batch(tiered_fns!(vec_dot_iq1m_batch)),
         ),
         (

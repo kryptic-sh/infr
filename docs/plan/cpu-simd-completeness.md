@@ -1,20 +1,20 @@
 # CPU SIMD completeness and next-generation ISA tiers
 
-**Status:** planned (2026-12-30). Continues CPU kernel work after the closed CPU
-kernel speed and format coverage plan ([`docs/perf/cpu.md`](../perf/cpu.md)),
-preserving bit-identity across all `CAPPED` tiers and host `SimdTierGuard`
-tests.
+**Status:** in progress (2026-12-30): Slice 1 done; Slices 2–4 not started.
+Continues CPU kernel work after the closed CPU kernel speed and format coverage
+plan ([`docs/perf/cpu.md`](../perf/cpu.md)), preserving bit-identity across all
+`CAPPED` tiers and host `SimdTierGuard` tests.
 
-## Slice 1 — `x86_64` `iquant.rs` SIMD (`IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`)
+## Slice 1 — `x86_64` `iquant.rs` SIMD (`IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`) — done
 
-- Implement AVX2, AVX-VNNI (`avxvnni`), and AVX-512-VNNI twins of
+- Implemented AVX2, AVX-VNNI (`avxvnni`), and AVX-512-VNNI twins of
   `iquant_dot_groups` and `iquant_dot_groups_delta` in
   `crates/infr-cpu/src/kernels/iquant.rs` (matching the NEON helpers in
   `crates/infr-cpu/src/kernels/neon/iquant.rs`).
-- Replace per-row `Vec` allocations with stack-allocated or reusable expand
-  scratch.
+- Replaced per-row `Vec` allocations with reusable thread-local expand scratch.
 - **Verified by:** bit-identical `kernel_tests` / `tier_tests` outputs against
-  the scalar oracle across all 7 formats and every active `SimdTierGuard` tier.
+  the scalar oracle across all 7 formats and every active `SimdTierGuard` tier,
+  plus direct AVX2 / AVX-VNNI / AVX-512-VNNI kernel parity tests.
 
 ## Slice 2 — `x86_64` 256-bit `avxvnni` (`vpdpbusd`) rollout
 

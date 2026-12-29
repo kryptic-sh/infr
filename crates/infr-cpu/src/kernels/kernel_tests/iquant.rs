@@ -706,3 +706,281 @@ fn iq3xxs_matches_dequant_reference() {
         }
     }
 }
+
+/// Build adversarial `Q8` activations covering all-zero, all-`i8::MIN` (`-128`), all-`i8::MAX`
+/// (`127`), alternating `-128/+127`, mixed signs, negative scales, and negative zero scales.
+fn adversarial_q8s(in_f: usize, m: usize) -> Vec<Q8> {
+    let nb = in_f / 256;
+    let scales = [1.0f32, -1.0, 0.25, -0.0, 0.0, 3.5, -0.125];
+    (0..m)
+        .map(|r| {
+            let mut qs = vec![0i8; in_f];
+            let mut d = vec![0f32; nb];
+            for b in 0..nb {
+                d[b] = scales[(r + b) % scales.len()];
+                for i in 0..256usize {
+                    let idx = b * 256 + i;
+                    qs[idx] = match r % 6 {
+                        0 => i8::MIN,
+                        1 => i8::MAX,
+                        2 => {
+                            if i % 2 == 0 {
+                                i8::MIN
+                            } else {
+                                i8::MAX
+                            }
+                        }
+                        3 => 0,
+                        4 => -(((idx * 37 + r * 13) % 128) as i8),
+                        _ => ((idx * 53 + r * 19) % 256) as u8 as i8,
+                    };
+                }
+            }
+            Q8 {
+                qs,
+                d,
+                bsums: vec![0i32; nb * 8],
+                bsums16: vec![0i32; nb * 16],
+                hi: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+/// Every `IQ1`/`IQ2`/`IQ3` dispatcher produces bit-for-bit identical `f32` outputs across every
+/// supported `SimdTier` ceiling (`SimdTierGuard`), covering single-row and batched calls,
+/// 4/2/1-row tiling remainders, alternating row lengths (scratch reuse), and extreme `i8::MIN`
+/// activations.
+#[test]
+fn iquant_all_formats_are_bit_identical_across_simd_tiers() {
+    use infr_core::simd::{SimdTier, SimdTierGuard, set_max};
+
+    type OneFn = fn(&[u8], &Q8, usize) -> f32;
+    type BatchFn = fn(&[u8], &[Q8], usize, &mut [f32]);
+    type Builder = fn(usize, f32, u64) -> Vec<u8>;
+
+    let cases: [(&str, Builder, OneFn, BatchFn); 7] = [
+        (
+            "iq1s",
+            build_iq1s_rand,
+            vec_dot_iq1s::<true>,
+            vec_dot_iq1s_batch::<true>,
+        ),
+        (
+            "iq1m",
+            build_iq1m_rand,
+            vec_dot_iq1m::<true>,
+            vec_dot_iq1m_batch::<true>,
+        ),
+        (
+            "iq2xxs",
+            build_iq2xxs_rand,
+            vec_dot_iq2xxs::<true>,
+            vec_dot_iq2xxs_batch::<true>,
+        ),
+        (
+            "iq2xs",
+            build_iq2xs_rand,
+            vec_dot_iq2xs::<true>,
+            vec_dot_iq2xs_batch::<true>,
+        ),
+        (
+            "iq2s",
+            build_iq2s_rand,
+            vec_dot_iq2s::<true>,
+            vec_dot_iq2s_batch::<true>,
+        ),
+        (
+            "iq3xxs",
+            build_iq3xxs_rand,
+            vec_dot_iq3xxs::<true>,
+            vec_dot_iq3xxs_batch::<true>,
+        ),
+        (
+            "iq3s",
+            build_iq3s_rand,
+            vec_dot_iq3s::<true>,
+            vec_dot_iq3s_batch::<true>,
+        ),
+    ];
+
+    let _guard = SimdTierGuard::new();
+    let tiers: Vec<SimdTier> = SimdTier::ALL
+        .into_iter()
+        .filter(|t| t.supported())
+        .collect();
+
+    // Walk descending then ascending lengths to exercise thread-local scratch reuse without
+    // stale-tail leakage.
+    for &(in_f, m) in &[(1024usize, 7usize), (256, 3), (768, 5), (512, 1), (512, 2)] {
+        let nb = in_f / 256;
+        let q8s = adversarial_q8s(in_f, m);
+        for (idx, &(name, build, one, batch)) in cases.iter().enumerate() {
+            let d = if idx % 2 == 0 { 0.05 } else { -0.03 };
+            let w = build(nb, d, 500 + idx as u64 + in_f as u64);
+
+            set_max(Some(SimdTier::Scalar));
+            let mut want_batch = vec![0f32; m];
+            batch(&w, &q8s, in_f, &mut want_batch);
+            let want_single: Vec<f32> = q8s.iter().map(|q| one(&w, q, in_f)).collect();
+            for r in 0..m {
+                assert_eq!(
+                    want_batch[r].to_bits(),
+                    want_single[r].to_bits(),
+                    "{name} scalar batch vs single in_f={in_f} row={r}"
+                );
+            }
+
+            for &tier in &tiers {
+                set_max(Some(tier));
+                let mut got_batch = vec![0f32; m];
+                batch(&w, &q8s, in_f, &mut got_batch);
+                for r in 0..m {
+                    assert_eq!(
+                        got_batch[r].to_bits(),
+                        want_batch[r].to_bits(),
+                        "{name} batch {tier:?} vs scalar in_f={in_f} m={m} row={r}: got {}, want {}",
+                        got_batch[r],
+                        want_batch[r]
+                    );
+                    let got_one = one(&w, &q8s[r], in_f);
+                    assert_eq!(
+                        got_one.to_bits(),
+                        want_single[r].to_bits(),
+                        "{name} single {tier:?} vs scalar in_f={in_f} row={r}: got {got_one}, want {}",
+                        want_single[r]
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Direct `x86_64` tier kernel parity: explicitly exercises AVX2, AVX-VNNI (when supported), and
+/// AVX-512 VNNI (when supported) against the scalar oracle for all 7 `IQ1`/`IQ2`/`IQ3` formats.
+/// Calling AVX2 directly guarantees it is tested even on hosts with AVX-VNNI (where `SimdTier::Avx2`
+/// dispatches to AVX-VNNI).
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn iquant_x86_direct_tiers_match_scalar_bit_identically() {
+    type ExpandNoDelta = fn(&[u8], usize) -> (Vec<i8>, Vec<f32>);
+    type ExpandDelta = fn(&[u8], usize) -> (Vec<i8>, Vec<f32>, Vec<f32>);
+    type Builder = fn(usize, f32, u64) -> Vec<u8>;
+
+    let no_delta: [(&str, Builder, ExpandNoDelta); 5] = [
+        ("iq2xxs", build_iq2xxs_rand, iq2xxs_expand_row),
+        ("iq2xs", build_iq2xs_rand, iq2xs_expand_row),
+        ("iq2s", build_iq2s_rand, iq2s_expand_row),
+        ("iq3xxs", build_iq3xxs_rand, iq3xxs_expand_row),
+        ("iq3s", build_iq3s_rand, iq3s_expand_row),
+    ];
+    let with_delta: [(&str, Builder, ExpandDelta); 2] = [
+        ("iq1s", build_iq1s_rand, iq1s_expand_row),
+        ("iq1m", build_iq1m_rand, iq1m_expand_row),
+    ];
+
+    let has_avx2 = is_x86_feature_detected!("avx2");
+    let has_avxvnni = has_avx2 && is_x86_feature_detected!("avxvnni");
+    let has_vnni = is_x86_feature_detected!("avx512bw")
+        && is_x86_feature_detected!("avx512vl")
+        && is_x86_feature_detected!("avx512vnni");
+
+    for &(in_f, m) in &[(256usize, 1usize), (256, 2), (512, 3), (768, 7)] {
+        let nb = in_f / 256;
+        let q8s = adversarial_q8s(in_f, m);
+
+        for (idx, &(name, build, expand)) in no_delta.iter().enumerate() {
+            let w = build(nb, -0.04, 700 + idx as u64 + in_f as u64);
+            let (weights, dls) = expand(&w, in_f);
+            let mut want = vec![0f32; m];
+            iquant_dot_groups_scalar(&weights, &dls, &q8s, nb, &mut want);
+
+            if has_avx2 {
+                let mut got = vec![0f32; m];
+                // SAFETY: `has_avx2` checked above; expanded weights lie in `[-62, 62]`.
+                unsafe { iquant_dot_groups_avx2(&weights, &dls, &q8s, nb, &mut got) };
+                for r in 0..m {
+                    assert_eq!(
+                        got[r].to_bits(),
+                        want[r].to_bits(),
+                        "{name} avx2 vs scalar in_f={in_f} m={m} row={r}"
+                    );
+                }
+            }
+            if has_avxvnni {
+                let mut got = vec![0f32; m];
+                // SAFETY: `has_avxvnni` checked above.
+                unsafe { iquant_dot_groups_avxvnni(&weights, &dls, &q8s, nb, &mut got) };
+                for r in 0..m {
+                    assert_eq!(
+                        got[r].to_bits(),
+                        want[r].to_bits(),
+                        "{name} avxvnni vs scalar in_f={in_f} m={m} row={r}"
+                    );
+                }
+            }
+            if has_vnni {
+                let mut got = vec![0f32; m];
+                // SAFETY: `has_vnni` checked above.
+                unsafe { iquant_dot_groups_vnni(&weights, &dls, &q8s, nb, &mut got) };
+                for r in 0..m {
+                    assert_eq!(
+                        got[r].to_bits(),
+                        want[r].to_bits(),
+                        "{name} avx512vnni vs scalar in_f={in_f} m={m} row={r}"
+                    );
+                }
+            }
+        }
+
+        for (idx, &(name, build, expand)) in with_delta.iter().enumerate() {
+            let w = build(nb, -0.04, 800 + idx as u64 + in_f as u64);
+            let (weights, dls, deltas) = expand(&w, in_f);
+            let mut want = vec![0f32; m];
+            iquant_dot_groups_delta_scalar(&weights, &dls, &deltas, &q8s, nb, &mut want);
+
+            if has_avx2 {
+                let mut got = vec![0f32; m];
+                // SAFETY: `has_avx2` checked above; expanded weights lie in `[-1, 1]`.
+                unsafe {
+                    iquant_dot_groups_delta_avx2(&weights, &dls, &deltas, &q8s, nb, &mut got)
+                };
+                for r in 0..m {
+                    assert_eq!(
+                        got[r].to_bits(),
+                        want[r].to_bits(),
+                        "{name} delta avx2 vs scalar in_f={in_f} m={m} row={r}"
+                    );
+                }
+            }
+            if has_avxvnni {
+                let mut got = vec![0f32; m];
+                // SAFETY: `has_avxvnni` checked above.
+                unsafe {
+                    iquant_dot_groups_delta_avxvnni(&weights, &dls, &deltas, &q8s, nb, &mut got)
+                };
+                for r in 0..m {
+                    assert_eq!(
+                        got[r].to_bits(),
+                        want[r].to_bits(),
+                        "{name} delta avxvnni vs scalar in_f={in_f} m={m} row={r}"
+                    );
+                }
+            }
+            if has_vnni {
+                let mut got = vec![0f32; m];
+                // SAFETY: `has_vnni` checked above.
+                unsafe {
+                    iquant_dot_groups_delta_vnni(&weights, &dls, &deltas, &q8s, nb, &mut got)
+                };
+                for r in 0..m {
+                    assert_eq!(
+                        got[r].to_bits(),
+                        want[r].to_bits(),
+                        "{name} delta avx512vnni vs scalar in_f={in_f} m={m} row={r}"
+                    );
+                }
+            }
+        }
+    }
+}

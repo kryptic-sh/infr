@@ -60,8 +60,10 @@ use infr_gguf::Gguf;
 use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
 pub use refusals::{refuse_unimplemented_arch, refuse_unimplemented_arch_on};
 use session_init::{InitCtx, init_session, session_stable};
-pub(super) use setup::gpu_ple_active;
 use setup::{HostFeed, ModelDims, Sampling, host_feed, model_dims, reply_room, settle_sampling};
+pub(super) use setup::{
+    gpu_embed_active, gpu_embed_active_tensors, gpu_ple_active, gpu_ple_active_tensors,
+};
 use slot_start::{SlotStartCtx, settle_start};
 use text_diffusion::{TextDiffusionCtx, text_diffusion_forward};
 use verify::{VerifyCtx, verify_forward};
@@ -138,21 +140,28 @@ fn f16_2d(rows: usize, cols: usize) -> TensorDesc {
 /// `c.moe.is_none()`: a pure MoE arch has no `ffn_gate.weight` at all, so the `.all()` is false
 /// for it regardless; see the original comment block at the call site for the DiffusionGemma
 /// rationale.
-pub fn fuse_gu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
+pub(super) fn fuse_gu_decision_of(
+    combined_gu: bool,
+    tensors: &[infr_core::TensorInfo],
+    c: &Config,
+) -> bool {
     combined_gu
         && !c.gemma3n
-        && !g
-            .tensors()
+        && !tensors
             .iter()
             .any(|t| t.name.ends_with(".ffn_gate.bias") || t.name.ends_with(".ffn_up.bias"))
         && (0..c.n_layer).all(|l| {
             let probe = if c.kokoro { 0 } else { l };
             let dt = |s: &str| {
                 let name = format!("blk.{probe}.{s}");
-                g.tensors().iter().find(|t| t.name == name).map(|t| t.dtype)
+                tensors.iter().find(|t| t.name == name).map(|t| t.dtype)
             };
             dt("ffn_gate.weight").is_some() && dt("ffn_gate.weight") == dt("ffn_up.weight")
         })
+}
+
+pub fn fuse_gu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
+    fuse_gu_decision_of(combined_gu, g.tensors(), c)
 }
 
 /// Combined shared-expert gate+up upload decision (one `[2*sff, ne]` weight read by one
@@ -162,7 +171,11 @@ pub fn fuse_gu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
 /// backend's `combined_gu`, `Config::shexp_ff > 0`, and every MoE layer's shared-expert gate and
 /// up to exist in one dtype (each layer's concat is one tensor). Requires at least one MoE layer
 /// so an empty scan cannot pass vacuously.
-pub fn shexp_wgu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
+pub(super) fn shexp_wgu_decision_of(
+    combined_gu: bool,
+    tensors: &[infr_core::TensorInfo],
+    c: &Config,
+) -> bool {
     let moe_layers = || (0..c.n_layer).filter(|&l| c.is_moe_layer(l));
     combined_gu
         && c.shexp_ff > 0
@@ -170,11 +183,15 @@ pub fn shexp_wgu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
         && moe_layers().all(|l| {
             let dt = |s: &str| {
                 let name = format!("blk.{l}.{s}");
-                g.tensors().iter().find(|t| t.name == name).map(|t| t.dtype)
+                tensors.iter().find(|t| t.name == name).map(|t| t.dtype)
             };
             let gate = dt("ffn_gate_shexp.weight");
             gate.is_some() && gate == dt("ffn_up_shexp.weight")
         })
+}
+
+pub fn shexp_wgu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
+    shexp_wgu_decision_of(combined_gu, g.tensors(), c)
 }
 
 /// Combined QKV upload decision (one wide prefill GEMM; decode keeps three offset GEMVs via
@@ -183,7 +200,12 @@ pub fn shexp_wgu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
 /// (llama.cpp's Q4_K_M bumps attn_v to Q6_K on alternating layers) fail the uniform-dtype gate
 /// and keep the split form. `kernels.qkv_fuse` off (`INFR_QKV_FUSE=0`) forces the split form
 /// for A/B. Shared with the seam's dense-streaming plan — see [`fuse_gu_decision`].
-pub fn fuse_qkv_decision(combined_gu: bool, g: &Gguf, c: &Config, ec: &EngineConfig) -> bool {
+pub(super) fn fuse_qkv_decision_of(
+    combined_gu: bool,
+    tensors: &[infr_core::TensorInfo],
+    c: &Config,
+    ec: &EngineConfig,
+) -> bool {
     combined_gu
         && !c.nemotron_h
         && !c.eagle3
@@ -193,7 +215,7 @@ pub fn fuse_qkv_decision(combined_gu: bool, g: &Gguf, c: &Config, ec: &EngineCon
             let probe = if c.kokoro { 0 } else { l };
             let dt = |s: &str| {
                 let name = format!("blk.{probe}.{s}");
-                g.tensors().iter().find(|t| t.name == name).map(|t| t.dtype)
+                tensors.iter().find(|t| t.name == name).map(|t| t.dtype)
             };
             let q = dt("attn_q.weight");
             q.is_some()
@@ -207,6 +229,10 @@ pub fn fuse_qkv_decision(combined_gu: bool, g: &Gguf, c: &Config, ec: &EngineCon
                 && c.layer_n_head(l) == c.n_head
                 && c.has_own_kv(l)
         })
+}
+
+pub fn fuse_qkv_decision(combined_gu: bool, g: &Gguf, c: &Config, ec: &EngineConfig) -> bool {
+    fuse_qkv_decision_of(combined_gu, g.tensors(), c, ec)
 }
 
 /// Range-check externally-supplied token ids against the vocabulary BEFORE they index the

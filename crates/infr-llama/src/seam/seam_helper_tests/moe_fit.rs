@@ -1205,7 +1205,9 @@ fn qwen4_ple_table_is_excluded_from_moe_resident_vram_fit() {
         |name| !super::moe_bank_pages(name, &cfg, &unpaged),
     );
     assert_eq!(units_ple, units_base);
-    assert_eq!(units_ple.iter().sum::<u64>(), 2 * 64 * 64 * 4);
+    // `token_embd.weight` is F32 on an untied model (`output.weight` present), so it is also
+    // host-gathered and only `output.weight` is uploaded.
+    assert_eq!(units_ple.iter().sum::<u64>(), 64 * 64 * 4);
 
     // Same exclusion for `dsv41_engram`'s host-gathered `per_layer_token_embd.weight`.
     let mut engram_cfg = Config {

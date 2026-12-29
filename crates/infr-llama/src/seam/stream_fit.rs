@@ -377,8 +377,18 @@ pub fn dense_stream_groups(
     ec: &EngineConfig,
     combined_gu: bool,
 ) -> Vec<DenseStreamGroup> {
-    let fuse_gu = runner::fuse_gu_decision(combined_gu, g, cfg);
-    let fuse_qkv = runner::fuse_qkv_decision(combined_gu, g, cfg, ec);
+    dense_stream_groups_of(g.tensors(), cfg, ec, combined_gu)
+}
+
+/// [`dense_stream_groups`] over `tensors`, without needing a [`Gguf`] handle.
+pub(in crate::seam) fn dense_stream_groups_of(
+    tensors: &[infr_core::TensorInfo],
+    cfg: &Config,
+    ec: &EngineConfig,
+    combined_gu: bool,
+) -> Vec<DenseStreamGroup> {
+    let fuse_gu = runner::fuse_gu_decision_of(combined_gu, tensors, cfg);
+    let fuse_qkv = runner::fuse_qkv_decision_of(combined_gu, tensors, cfg, ec);
     // Candidate groups in LAYER ORDER. Key = names[0] (what `bind_weight` receives for the group).
     let mut groups: Vec<Vec<String>> = Vec::new();
     for l in 0..cfg.n_layer {
@@ -409,7 +419,7 @@ pub fn dense_stream_groups(
         }
         groups.push(vec![p("ffn_down.weight")]);
     }
-    let tinfo = |n: &str| g.tensors().iter().find(|t| t.name == n);
+    let tinfo = |n: &str| tensors.iter().find(|t| t.name == n);
     // Eligible groups with their (dtype, raw bytes, numel) — a group whose tensors are missing
     // or whose dtype has no arena-addressed dispatch simply stays resident.
     groups
@@ -552,31 +562,43 @@ pub fn weight_upload_units(
     weight_upload_units_of(g, cfg, ec, combined_gu, exl3, |_| true)
 }
 
-/// Whether `name` is a per-layer embedding tensor that stays on the host (never uploaded to
-/// VRAM): `qwen4exp` (`qwen4_ple`) and `deepseek41` / `hy_v4_flash` (`dsv41_engram`) always gather
-/// `per_layer_token_embd.weight` lazily on the host (and `qwen4exp` reads `.scale` on the host),
-/// while Gemma 3n / Gemma 4 E2B (`has_per_layer_tok_embd`) leaves `per_layer_token_embd.weight`
-/// on the host whenever [`runner::gpu_ple_active`] is `false`.
-fn is_host_gathered_ple(
+/// Whether `name` is an embedding table that stays on the host (never uploaded to VRAM) under
+/// the given `gpu_embed` / `gpu_ple` decisions:
+/// - `per_layer_token_embd.weight`: host-gathered on `qwen4exp` (`qwen4_ple`) and `deepseek41` /
+///   `hy_v4_flash` (`dsv41_engram`), and on Gemma 3n / Gemma 4 E2B (`has_per_layer_tok_embd`)
+///   whenever `gpu_ple` is `false`.
+/// - `per_layer_token_embd.scale`: always read on the host on `qwen4exp`.
+/// - `token_embd.weight`: host-gathered when `gpu_embed` is `false` and `upload_head` does not
+///   upload it as the tied LM head (untied `output.weight` present, embedding-only encoder, or
+///   `eagle3` / `dflash` drafter; `gemma4_assistant` always uploads it in `upload_head`).
+fn is_host_gathered_table(
     name: &str,
-    g: &Gguf,
+    tensors: &[infr_core::TensorInfo],
     cfg: &Config,
-    ec: &EngineConfig,
-    embed_gather: bool,
+    gpu_embed: bool,
+    gpu_ple: bool,
 ) -> bool {
     match name {
         "per_layer_token_embd.weight" => {
             (cfg.qwen4_ple.is_some() || cfg.dsv41_engram.is_some() || cfg.has_per_layer_tok_embd())
-                && !runner::gpu_ple_active(cfg, ec, g, embed_gather)
+                && !gpu_ple
         }
         "per_layer_token_embd.scale" => cfg.qwen4_ple.is_some(),
+        "token_embd.weight" => {
+            !gpu_embed
+                && !cfg.gemma4_assistant
+                && (cfg.is_embedding_only()
+                    || cfg.eagle3
+                    || cfg.dflash
+                    || tensors.iter().any(|t| t.name == "output.weight"))
+        }
         _ => false,
     }
 }
 
 /// [`weight_upload_units`] of the tensors whose names `keep` accepts: the units a load that
 /// uploads only those makes, such as the weights a streamed session keeps resident. Excludes
-/// host-gathered per-layer embedding tables (`is_host_gathered_ple`).
+/// host-gathered embedding tables (`is_host_gathered_table`).
 #[cfg(test)]
 pub fn weight_upload_units_of(
     g: &Gguf,
@@ -600,7 +622,7 @@ pub fn weight_upload_units_of(
 
 /// [`weight_upload_units_of`] with explicit `embed_gather` capability and `accepts_native_q8`
 /// telling whether the target backend reads a layer's `Q8_0` MLA `attn_k_b`/`attn_v_b` natively
-/// rather than widening them to `f32`.
+/// rather than widening them to `f32`, reading the session scope's `host_ple_pinned` state.
 #[expect(
     clippy::too_many_arguments,
     reason = "mirrors the backend capability and filter inputs of the resident/stream fit callers"
@@ -615,19 +637,54 @@ pub fn weight_upload_units_for(
     accepts_native_q8: impl Fn(u32, u32, u32, u32) -> bool,
     keep: impl Fn(&str) -> bool,
 ) -> Vec<u64> {
-    let fuse_qkv = runner::fuse_qkv_decision(combined_gu, g, cfg, ec);
-    // The runner uploads native EXL3 linears unfused (each has its own rotation signs).
-    let native = exl3 == infr_core::Exl3Weights::Native && !g.exl3_weights().is_empty();
-    let fuse_gu = runner::fuse_gu_decision(combined_gu, g, cfg) && !native;
-    let shexp_wgu = runner::shexp_wgu_decision(combined_gu, g, cfg) && !native;
-    upload_units_of_tensors(
+    let gpu_embed = runner::gpu_embed_active(cfg, ec, g, embed_gather);
+    let gpu_ple = runner::gpu_ple_active(cfg, ec, g, embed_gather) && !super::host_ple_pinned();
+    weight_upload_units_with_gather(
         g.tensors(),
+        !g.exl3_weights().is_empty(),
+        cfg,
+        ec,
+        combined_gu,
+        exl3,
+        gpu_embed,
+        gpu_ple,
+        accepts_native_q8,
+        keep,
+    )
+}
+
+/// Pure twin of [`weight_upload_units_for`] over raw `tensors` and explicit `gpu_embed`/`gpu_ple`
+/// decisions, allowing placement probes to test with and without on-device tables without
+/// mutating session pins.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent input of the upload-unit calculation"
+)]
+pub(super) fn weight_upload_units_with_gather(
+    tensors: &[infr_core::TensorInfo],
+    has_exl3: bool,
+    cfg: &Config,
+    ec: &EngineConfig,
+    combined_gu: bool,
+    exl3: infr_core::Exl3Weights,
+    gpu_embed: bool,
+    gpu_ple: bool,
+    accepts_native_q8: impl Fn(u32, u32, u32, u32) -> bool,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<u64> {
+    let fuse_qkv = runner::fuse_qkv_decision_of(combined_gu, tensors, cfg, ec);
+    // The runner uploads native EXL3 linears unfused (each has its own rotation signs).
+    let native = exl3 == infr_core::Exl3Weights::Native && has_exl3;
+    let fuse_gu = runner::fuse_gu_decision_of(combined_gu, tensors, cfg) && !native;
+    let shexp_wgu = runner::shexp_wgu_decision_of(combined_gu, tensors, cfg) && !native;
+    upload_units_of_tensors(
+        tensors,
         fuse_qkv,
         fuse_gu,
         shexp_wgu,
         exl3,
         accepts_native_q8,
-        |name| keep(name) && !is_host_gathered_ple(name, g, cfg, ec, embed_gather),
+        |name| keep(name) && !is_host_gathered_table(name, tensors, cfg, gpu_embed, gpu_ple),
     )
 }
 
@@ -679,11 +736,10 @@ pub(super) fn upload_units_of_tensors(
 /// arena's alignment, a unit of at least a block taking a block of exactly its size, and the rest
 /// sharing blocks, of which there are never fewer than their rounded total fills. A LOWER bound
 /// on what the arena commits for the units it is given, whatever order they arrive in: first-fit
-/// can strand a block's tail and open more blocks, never fewer. The units themselves
-/// ([`weight_upload_units`]) can include `token_embd` when the GPU embedding gather is off on an
-/// untied model, which over-counts it, the safe direction for a fit. Host-gathered per-layer
-/// embedding tables (`qwen4_ple`, `dsv41_engram`, and gemma-4 E2B when its on-device gather is
-/// off) are excluded by [`weight_upload_units_of`].
+/// can strand a block's tail and open more blocks, never fewer. Host-gathered embedding tables
+/// (`qwen4_ple`, `dsv41_engram`, gemma-4 E2B's `per_layer_token_embd.weight` when on-device
+/// gather is off or fell back to host, and untied `token_embd.weight` when GPU embed gather is
+/// off) are excluded by [`weight_upload_units_for`].
 pub fn weight_arena_floor(units: &[u64], cost: infr_vulkan::WeightLoadCost) -> u64 {
     let (mut whole, mut shared) = (0u64, 0u64);
     for &unit in units {
@@ -732,6 +788,64 @@ pub fn net_of_preload_weight_overhead(budget: u64, overhead_bp: u32) -> u64 {
         / (PRELOAD_WEIGHT_OVERHEAD_DENOM as u128 + overhead_bp as u128)) as u64
 }
 
+/// What a Vulkan device will hold beside a session's KV cache and activation reserve once its
+/// weights are loaded, priced before the load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreloadHeld {
+    /// The weights as the resident arena commits them, plus the pre-load arena-tail and driver
+    /// memory allowance (`with_preload_weight_overhead`).
+    pub weights: u64,
+    /// The part of the upload staging ring the reserve does not cover
+    /// (`staging_past_reserve`): the ring is freed before the post-load re-clamp reads the room,
+    /// so it is held only while the weights upload, never beside the reserve.
+    pub staging: u64,
+    /// What the re-clamp holds back for the driver's own later allocations.
+    pub reserve: u64,
+}
+
+impl PreloadHeld {
+    pub fn total(&self) -> u64 {
+        self.weights + self.staging + self.reserve
+    }
+}
+
+/// Pure device pricing inputs for dense fit and PLE-fallback decisions without needing a live
+/// [`infr_vulkan::VulkanBackend`].
+#[derive(Clone, Copy, Debug)]
+pub struct DenseFitDevice {
+    pub vram: infr_vulkan::VramInfo,
+    pub cost: infr_vulkan::WeightLoadCost,
+    pub align: KvAlign,
+    pub combined_gu: bool,
+    pub exl3: infr_core::Exl3Weights,
+    pub embed_gather: bool,
+    pub staging_vram_cap: u64,
+    pub staging_ring_doubled: bool,
+    pub spill_armed: bool,
+    pub system_placement: bool,
+    pub host_available_bytes: Option<u64>,
+}
+
+impl DenseFitDevice {
+    /// Collect device pricing inputs from a live Vulkan backend.
+    pub fn from_vk(vk: &infr_vulkan::VulkanBackend) -> Self {
+        let caps = vk.capabilities();
+        Self {
+            vram: vk.vram(),
+            cost: vk.weight_load_cost(),
+            align: KvAlign::of(vk),
+            combined_gu: caps.combined_gu,
+            exl3: caps.exl3,
+            embed_gather: caps.embed_gather,
+            staging_vram_cap: vk.staging_vram_cap(),
+            staging_ring_doubled: vk.staging_ring_doubled(),
+            spill_armed: infr_core::backend::DeviceMemory::kv_spill_armed(vk),
+            system_placement: vk.system_placement(),
+            host_available_bytes: infr_core::hostmem::available_bytes(),
+        }
+    }
+}
+
 /// What a dense model's resident weight load takes from the device's room besides the KV cache and
 /// what is allocated after it, priced before the load: `(weights, staging)`, the weights as the
 /// resident arena commits them at the least ([`weight_arena_floor`]) plus the pre-load
@@ -745,21 +859,62 @@ pub fn resident_load_held(
     cfg: &Config,
     ec: &EngineConfig,
 ) -> (u64, u64) {
-    let cost = vk.weight_load_cost();
     let caps = vk.capabilities();
-    let units = weight_upload_units_for(
-        g,
+    let vram = vk.vram();
+    let gpu_embed = runner::gpu_embed_active(cfg, ec, g, caps.embed_gather);
+    let gpu_ple =
+        runner::gpu_ple_active(cfg, ec, g, caps.embed_gather) && !super::host_ple_pinned();
+    resident_load_held_for(
+        g.tensors(),
+        !g.exl3_weights().is_empty(),
         cfg,
         ec,
         caps.combined_gu,
         caps.exl3,
-        caps.embed_gather,
+        gpu_embed,
+        gpu_ple,
         |nh, kv_lora, qk_nope, v_hd| vk.mla_native_q8_weights(nh, kv_lora, qk_nope, v_hd),
+        vk.weight_load_cost(),
+        vk.weight_overhead_bp(),
+        vram.post_kv_reserve,
+    )
+}
+
+/// Pure arithmetic twin of [`resident_load_held`] taking explicit tensor descriptors and
+/// device-pricing parameters.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the backend capability and memory-pricing inputs of resident_load_held"
+)]
+pub(in crate::seam) fn resident_load_held_for(
+    tensors: &[infr_core::TensorInfo],
+    has_exl3: bool,
+    cfg: &Config,
+    ec: &EngineConfig,
+    combined_gu: bool,
+    exl3: infr_core::Exl3Weights,
+    gpu_embed: bool,
+    gpu_ple: bool,
+    accepts_native_q8: impl Fn(u32, u32, u32, u32) -> bool,
+    cost: infr_vulkan::WeightLoadCost,
+    weight_overhead_bp: u32,
+    post_kv_reserve: u64,
+) -> (u64, u64) {
+    let units = weight_upload_units_with_gather(
+        tensors,
+        has_exl3,
+        cfg,
+        ec,
+        combined_gu,
+        exl3,
+        gpu_embed,
+        gpu_ple,
+        accepts_native_q8,
         |_| true,
     );
     (
-        with_preload_weight_overhead(weight_arena_floor(&units, cost), vk.weight_overhead_bp()),
-        staging_past_reserve(cost.staging, vk.vram().post_kv_reserve),
+        with_preload_weight_overhead(weight_arena_floor(&units, cost), weight_overhead_bp),
+        staging_past_reserve(cost.staging, post_kv_reserve),
     )
 }
 
@@ -778,25 +933,67 @@ pub(super) fn dense_stream_resident_held(
     ec: &EngineConfig,
     groups: &[DenseStreamGroup],
 ) -> (u64, u64) {
-    let streamed: std::collections::HashSet<&str> = groups
-        .iter()
-        .flat_map(|grp| grp.comps.iter().map(String::as_str))
-        .collect();
-    let cost = vk.weight_load_cost();
     let caps = vk.capabilities();
-    let units = weight_upload_units_for(
-        g,
+    let vram = vk.vram();
+    let gpu_embed = runner::gpu_embed_active(cfg, ec, g, caps.embed_gather);
+    let gpu_ple =
+        runner::gpu_ple_active(cfg, ec, g, caps.embed_gather) && !super::host_ple_pinned();
+    dense_stream_resident_held_for(
+        g.tensors(),
+        !g.exl3_weights().is_empty(),
         cfg,
         ec,
         caps.combined_gu,
         caps.exl3,
-        caps.embed_gather,
+        gpu_embed,
+        gpu_ple,
         |nh, kv_lora, qk_nope, v_hd| vk.mla_native_q8_weights(nh, kv_lora, qk_nope, v_hd),
+        vk.weight_load_cost(),
+        vk.weight_overhead_bp(),
+        vram.post_kv_reserve,
+        groups,
+    )
+}
+
+/// Pure arithmetic twin of [`dense_stream_resident_held`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the backend capability and memory-pricing inputs of dense_stream_resident_held"
+)]
+pub(in crate::seam) fn dense_stream_resident_held_for(
+    tensors: &[infr_core::TensorInfo],
+    has_exl3: bool,
+    cfg: &Config,
+    ec: &EngineConfig,
+    combined_gu: bool,
+    exl3: infr_core::Exl3Weights,
+    gpu_embed: bool,
+    gpu_ple: bool,
+    accepts_native_q8: impl Fn(u32, u32, u32, u32) -> bool,
+    cost: infr_vulkan::WeightLoadCost,
+    weight_overhead_bp: u32,
+    post_kv_reserve: u64,
+    groups: &[DenseStreamGroup],
+) -> (u64, u64) {
+    let streamed: std::collections::HashSet<&str> = groups
+        .iter()
+        .flat_map(|grp| grp.comps.iter().map(String::as_str))
+        .collect();
+    let units = weight_upload_units_with_gather(
+        tensors,
+        has_exl3,
+        cfg,
+        ec,
+        combined_gu,
+        exl3,
+        gpu_embed,
+        gpu_ple,
+        accepts_native_q8,
         |name| !streamed.contains(name),
     );
     (
-        with_preload_weight_overhead(weight_arena_floor(&units, cost), vk.weight_overhead_bp()),
-        staging_past_reserve(cost.staging, vk.vram().post_kv_reserve),
+        with_preload_weight_overhead(weight_arena_floor(&units, cost), weight_overhead_bp),
+        staging_past_reserve(cost.staging, post_kv_reserve),
     )
 }
 
@@ -817,25 +1014,465 @@ pub fn dense_stream_load_held(
     cfg: &Config,
     ec: &EngineConfig,
 ) -> Option<(u64, u64)> {
-    let groups = dense_stream_groups(g, cfg, ec, vk.capabilities().combined_gu);
+    let caps = vk.capabilities();
+    let vram = vk.vram();
+    let gpu_embed = runner::gpu_embed_active(cfg, ec, g, caps.embed_gather);
+    let gpu_ple =
+        runner::gpu_ple_active(cfg, ec, g, caps.embed_gather) && !super::host_ple_pinned();
+    dense_stream_load_held_for(
+        g.tensors(),
+        !g.exl3_weights().is_empty(),
+        cfg,
+        ec,
+        caps.combined_gu,
+        caps.exl3,
+        gpu_embed,
+        gpu_ple,
+        |nh, kv_lora, qk_nope, v_hd| vk.mla_native_q8_weights(nh, kv_lora, qk_nope, v_hd),
+        vk.weight_load_cost(),
+        &vram,
+        vk.staging_vram_cap(),
+        vk.staging_ring_doubled(),
+    )
+}
+
+/// Pure arithmetic twin of [`dense_stream_load_held`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the backend capability and memory-pricing inputs of dense_stream_load_held"
+)]
+pub(in crate::seam) fn dense_stream_load_held_for(
+    tensors: &[infr_core::TensorInfo],
+    has_exl3: bool,
+    cfg: &Config,
+    ec: &EngineConfig,
+    combined_gu: bool,
+    exl3: infr_core::Exl3Weights,
+    gpu_embed: bool,
+    gpu_ple: bool,
+    accepts_native_q8: impl Fn(u32, u32, u32, u32) -> bool,
+    cost: infr_vulkan::WeightLoadCost,
+    vram: &infr_vulkan::VramInfo,
+    staging_vram_cap: u64,
+    staging_ring_doubled: bool,
+) -> Option<(u64, u64)> {
+    let groups = dense_stream_groups_of(tensors, cfg, ec, combined_gu);
     if groups.is_empty() {
         return None;
     }
     let pools = dense_stream_pools(&groups);
     let floor = dense_stream_floor(&pools);
-    let (resident, staging) = dense_stream_resident_held(vk, g, cfg, ec, &groups);
+    let (resident, staging) = dense_stream_resident_held_for(
+        tensors,
+        has_exl3,
+        cfg,
+        ec,
+        combined_gu,
+        exl3,
+        gpu_embed,
+        gpu_ple,
+        accepts_native_q8,
+        cost,
+        vram.weight_overhead_bp,
+        vram.post_kv_reserve,
+        &groups,
+    );
     let stream_min = floor.saturating_add(pager_ring_vram_over(
         floor,
         ec.paging.ring,
         dense_stream_max_slot(&pools),
-        vk.staging_vram_cap(),
-        vk.staging_ring_doubled(),
+        staging_vram_cap,
+        staging_ring_doubled,
     ));
     Some((
         resident.saturating_add(with_preload_weight_overhead(
             stream_min,
-            vk.weight_overhead_bp(),
+            vram.weight_overhead_bp,
         )),
         staging,
     ))
+}
+
+/// Outcome of fitting a dense model's default context ([`fit_dense_default_ctx`] /
+/// [`fit_dense_default_with_ple`]).
+#[derive(Clone, Copy, Debug)]
+pub struct DenseDefaultOutcome {
+    pub rung: CtxRung,
+    pub raw_fit: usize,
+    pub held: PreloadHeld,
+    pub streamed: bool,
+    pub gpu_ple: bool,
+}
+
+/// Failure modes of [`fit_dense_default_ctx`] / [`fit_dense_default_with_ple`].
+#[derive(Debug)]
+pub enum DenseDefaultFail {
+    /// Pure recurrent-state arch (no per-token KV to size).
+    NoKv,
+    /// `kv.overflow` spill refused by `kv_spill`.
+    SpillRefused(anyhow::Error),
+    /// Neither resident nor streamed weights left a usable KV cache.
+    NoUsableCache {
+        fit: usize,
+        held: PreloadHeld,
+        streamed: bool,
+    },
+}
+
+/// Check the default-context spill checks (`refuse_spill_short_of_reserve` + `refuse_unhostable_kv`)
+/// against pure device inputs.
+pub fn refuse_default_spill_for(
+    cfg: &Config,
+    ec: &EngineConfig,
+    dev: &DenseFitDevice,
+    ctx: usize,
+    held: PreloadHeld,
+    streamed: bool,
+) -> anyhow::Result<()> {
+    let ubatch = spill_ubatch(ec);
+    let terms = kv_spill_reserve_terms(cfg, ec, ctx, ubatch, streamed, dev.vram.post_kv_reserve);
+    let room = spill_room_held(cfg, dev.vram.alloc_room(), held.weights, held.staging, 1);
+    refuse_spill_short_of_reserve(
+        ctx,
+        ubatch,
+        room,
+        &terms,
+        "once its weights are resident (priced before the load)",
+    )?;
+    let (k_fmt, v_fmt) = kv_fit_fmts(cfg, ec);
+    let split = spill_split_held(
+        cfg,
+        ec,
+        ctx,
+        1,
+        dev.align,
+        k_fmt,
+        v_fmt,
+        dev.vram.alloc_room().saturating_add(dev.vram.held),
+        held.weights,
+        held.staging,
+        streamed,
+        dev.vram.post_kv_reserve,
+    );
+    tracing::debug!(
+        ctx,
+        n_slots = 1usize,
+        kv_vram_bytes = split.vram,
+        kv_host_bytes = split.host,
+        streamed,
+        "kv overflow: the spilled cache priced before the load"
+    );
+    refuse_unhostable_kv(ctx, split, dev.host_available_bytes, 0, k_fmt, v_fmt)
+}
+
+/// Fit a dense model's default context at an explicit `gpu_ple` choice (`true` = keep
+/// `per_layer_token_embd.weight` on device, `false` = host-gather it).
+pub fn fit_dense_default_ctx(
+    tensors: &[infr_core::TensorInfo],
+    has_exl3: bool,
+    cfg: &Config,
+    ec: &EngineConfig,
+    dev: &DenseFitDevice,
+    want: usize,
+    gpu_ple: bool,
+) -> std::result::Result<DenseDefaultOutcome, DenseDefaultFail> {
+    let gpu_embed = runner::gpu_embed_active_tensors(cfg, ec, tensors, dev.embed_gather);
+    let (weights, staging) = resident_load_held_for(
+        tensors,
+        has_exl3,
+        cfg,
+        ec,
+        dev.combined_gu,
+        dev.exl3,
+        gpu_embed,
+        gpu_ple,
+        |_, _, _, _| false,
+        dev.cost,
+        dev.vram.weight_overhead_bp,
+        dev.vram.post_kv_reserve,
+    );
+    let mut held = PreloadHeld {
+        weights,
+        staging,
+        reserve: dev.vram.post_kv_reserve,
+    };
+    let (k_fmt, v_fmt) = kv_fit_fmts(cfg, ec);
+    let Some(mut fit) = kv_fit_ctx_for(cfg, ec, held.total(), &dev.vram, dev.align, k_fmt, v_fmt)
+    else {
+        return Err(DenseDefaultFail::NoKv);
+    };
+    let rung = post_load_ctx(want, false, dev.spill_armed, fit);
+    let mut streamed = false;
+    let resident_err = match rung {
+        CtxRung::Spill(ctx) => refuse_default_spill_for(cfg, ec, dev, ctx, held, false).err(),
+        _ => None,
+    };
+    if retake_needed(rung, resident_err.is_some())
+        && !dev.system_placement
+        && let Some((r_weights, r_staging)) = dense_stream_load_held_for(
+            tensors,
+            has_exl3,
+            cfg,
+            ec,
+            dev.combined_gu,
+            dev.exl3,
+            gpu_embed,
+            gpu_ple,
+            |_, _, _, _| false,
+            dev.cost,
+            &dev.vram,
+            dev.staging_vram_cap,
+            dev.staging_ring_doubled,
+        )
+    {
+        let r_held = PreloadHeld {
+            weights: r_weights,
+            staging: r_staging,
+            reserve: dev.vram.post_kv_reserve,
+        };
+        if let Some(r_fit) =
+            dense_stream_fit_ctx(cfg, ec, r_held.total(), &dev.vram, dev.align, k_fmt, v_fmt)
+        {
+            let r_rung = post_load_ctx(want, false, dev.spill_armed, r_fit);
+            let r_err = match r_rung {
+                CtxRung::Spill(ctx) => {
+                    refuse_default_spill_for(cfg, ec, dev, ctx, r_held, true).err()
+                }
+                _ => None,
+            };
+            if adopt_retake(r_rung, r_err.is_some()) {
+                return Ok(DenseDefaultOutcome {
+                    rung: r_rung,
+                    raw_fit: r_fit,
+                    held: r_held,
+                    streamed: true,
+                    gpu_ple,
+                });
+            } else if let Some(e) = r_err {
+                return Err(DenseDefaultFail::SpillRefused(e));
+            } else if matches!(rung, CtxRung::Refuse) {
+                fit = r_fit;
+                held = r_held;
+                streamed = true;
+            }
+        }
+    }
+    if let Some(e) = resident_err {
+        return Err(DenseDefaultFail::SpillRefused(e));
+    }
+    if matches!(rung, CtxRung::Refuse) {
+        return Err(DenseDefaultFail::NoUsableCache {
+            fit,
+            held,
+            streamed,
+        });
+    }
+    Ok(DenseDefaultOutcome {
+        rung,
+        raw_fit: fit,
+        held,
+        streamed,
+        gpu_ple,
+    })
+}
+
+/// Fit a dense model's default context, keeping `per_layer_token_embd.weight` on device when it
+/// fits and automatically falling back to host gathering (`gpu_ple = false`) when keeping it on
+/// device cannot fit VRAM alongside the session.
+pub fn fit_dense_default_with_ple(
+    tensors: &[infr_core::TensorInfo],
+    has_exl3: bool,
+    cfg: &Config,
+    ec: &EngineConfig,
+    dev: &DenseFitDevice,
+    want: usize,
+) -> std::result::Result<DenseDefaultOutcome, DenseDefaultFail> {
+    let can_gpu_ple = runner::gpu_ple_active_tensors(cfg, ec, tensors, dev.embed_gather)
+        && !super::host_ple_pinned();
+    match fit_dense_default_ctx(tensors, has_exl3, cfg, ec, dev, want, can_gpu_ple) {
+        Ok(outcome) => Ok(outcome),
+        Err(first_err) => {
+            if !can_gpu_ple || matches!(first_err, DenseDefaultFail::NoKv) {
+                return Err(first_err);
+            }
+            match fit_dense_default_ctx(tensors, has_exl3, cfg, ec, dev, want, false) {
+                Ok(outcome) => Ok(outcome),
+                Err(_) => Err(first_err),
+            }
+        }
+    }
+}
+
+/// Whether dense placement (when `clamp_default_ctx` was not used, e.g. explicit `--ctx N`,
+/// `--ctx 50%`, or one-shot) should fall back to host-gathering `per_layer_token_embd.weight`
+/// because keeping it on device leaves the session unable to stay resident or stream.
+pub fn should_fallback_host_ple_for_placement(
+    tensors: &[infr_core::TensorInfo],
+    has_exl3: bool,
+    cfg: &Config,
+    ec: &EngineConfig,
+    dev: &DenseFitDevice,
+    groups: &[DenseStreamGroup],
+    want_ctx: usize,
+) -> bool {
+    if dev.system_placement
+        || !runner::gpu_ple_active_tensors(cfg, ec, tensors, dev.embed_gather)
+        || super::host_ple_pinned()
+    {
+        return false;
+    }
+    let gpu_embed = runner::gpu_embed_active_tensors(cfg, ec, tensors, dev.embed_gather);
+    let (k_fmt, v_fmt) = kv_fit_fmts(cfg, ec);
+    let pools = dense_stream_pools(groups);
+    let stream_floor = dense_stream_floor(&pools);
+    let max_slot = dense_stream_max_slot(&pools);
+    let holds_floor = |b: u64| {
+        b.saturating_sub(pager_ring_vram_bytes(
+            b,
+            ec.paging.ring,
+            max_slot,
+            dev.staging_vram_cap,
+            dev.staging_ring_doubled,
+        )) >= stream_floor
+    };
+
+    let fits_with = |gpu_ple: bool| -> bool {
+        let total: u64 = weight_upload_units_with_gather(
+            tensors,
+            has_exl3,
+            cfg,
+            ec,
+            dev.combined_gu,
+            dev.exl3,
+            gpu_embed,
+            gpu_ple,
+            |_, _, _, _| false,
+            |_| true,
+        )
+        .into_iter()
+        .sum();
+        if dense_resident_fits(
+            cfg,
+            ec,
+            total,
+            &dev.vram,
+            want_ctx,
+            ubatch_rows(ec),
+            dev.align,
+        ) {
+            return true;
+        }
+        if !user_pinned_ubatch(ec)
+            && ec.paging.cache.is_none()
+            && dense_resident_rung(cfg, ec, total, &dev.vram, want_ctx, dev.align, k_fmt, v_fmt)
+                .is_some()
+        {
+            return true;
+        }
+        if dev.spill_armed && dev.vram.live && ec.paging.cache.is_none() {
+            let (held, staging) = resident_load_held_for(
+                tensors,
+                has_exl3,
+                cfg,
+                ec,
+                dev.combined_gu,
+                dev.exl3,
+                gpu_embed,
+                gpu_ple,
+                |_, _, _, _| false,
+                dev.cost,
+                dev.vram.weight_overhead_bp,
+                dev.vram.post_kv_reserve,
+            );
+            let room = dev
+                .vram
+                .alloc_room()
+                .saturating_sub(held.saturating_add(staging));
+            let ubatch = spill_ubatch(ec);
+            let reserve =
+                kv_spill_reserve(cfg, ec, want_ctx, ubatch, false, dev.vram.post_kv_reserve);
+            if room >= reserve {
+                return true;
+            }
+        }
+        let (resident_weights, staging) = dense_stream_resident_held_for(
+            tensors,
+            has_exl3,
+            cfg,
+            ec,
+            dev.combined_gu,
+            dev.exl3,
+            gpu_embed,
+            gpu_ple,
+            |_, _, _, _| false,
+            dev.cost,
+            dev.vram.weight_overhead_bp,
+            dev.vram.post_kv_reserve,
+            groups,
+        );
+        if let Some(spec) = ec.paging.cache {
+            let budget = paging_cache_budget(spec, &dev.vram);
+            return resident_weights
+                .saturating_add(staging)
+                .saturating_add(budget)
+                <= dev.vram.alloc_room();
+        }
+        if groups.is_empty() {
+            return false;
+        }
+        let cands = ubatch_candidates(ec);
+        let max_budget = cands
+            .iter()
+            .map(|&ub| {
+                dense_stream_budget_at(
+                    cfg,
+                    ec,
+                    resident_weights,
+                    staging,
+                    &dev.vram,
+                    want_ctx,
+                    ub,
+                    dev.align,
+                    k_fmt,
+                    v_fmt,
+                )
+            })
+            .max()
+            .unwrap_or(0);
+        if holds_floor(max_budget) {
+            return true;
+        }
+        if dev.spill_armed && dev.vram.live {
+            let spilled = dense_stream_spill_budget_at(
+                cfg,
+                ec,
+                resident_weights,
+                staging,
+                &dev.vram,
+                want_ctx,
+                spill_ubatch(ec),
+            );
+            return holds_floor(spilled);
+        }
+        false
+    };
+
+    !fits_with(true) && fits_with(false)
+}
+
+/// Emit the single info log line when `per_layer_token_embd.weight` falls back to host gathering.
+pub fn log_host_ple_fallback(tensors: &[infr_core::TensorInfo], vram: &infr_vulkan::VramInfo) {
+    let ple_bytes = tensors
+        .iter()
+        .find(|t| t.name == "per_layer_token_embd.weight")
+        .map_or(0, |t| t.nbytes as u64);
+    let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
+    tracing::info!(
+        ple_bytes,
+        alloc_room = vram.alloc_room(),
+        "per_layer_token_embd.weight ({:.2} GiB) does not fit in {:.2} GiB allocatable VRAM \
+         alongside the session; falling back to host-gathering it per token",
+        gib(ple_bytes),
+        gib(vram.alloc_room()),
+    );
 }

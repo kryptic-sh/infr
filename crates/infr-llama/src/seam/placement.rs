@@ -734,6 +734,10 @@ pub struct PlacementPins {
     /// the post-KV reserve to keep resident-admitted sessions from flapping on small room
     /// jitter) override the streamed fit back to resident.
     pub(super) dense_stream_fit: std::sync::OnceLock<()>,
+    /// Set when the session's available VRAM cannot fit `per_layer_token_embd.weight` on device
+    /// (Gemma 3n / E2B), so placement and the runner fall back to host-gathering it
+    /// (`gpu_ple = false`).
+    pub(super) host_ple: std::sync::OnceLock<()>,
     /// Has this session already reported an activation peak above what it reserved (the runner's
     /// `activation reserve too low` warning)? The condition persists for the session's whole life —
     /// the peak is a high-water mark and the reserve is fixed — so without a latch a server would
@@ -783,6 +787,7 @@ impl PlacementPins {
             moe_chunk_cap: Default::default(),
             default_ubatch: default_ubatch_rows(caps),
             dense_stream_fit: Default::default(),
+            host_ple: Default::default(),
             act_over_reserve_reported: Default::default(),
             host_tier_bytes: Default::default(),
             kv_spill_priced: Default::default(),
@@ -1048,5 +1053,24 @@ pub fn dense_stream_fit_pinned() -> bool {
 pub fn pin_dense_stream_fit() {
     with_placement_pins(|p| {
         let _ = p.dense_stream_fit.set(());
+    });
+}
+
+/// Whether the current session scope fell back to host-gathering `per_layer_token_embd.weight`
+/// because the table did not fit VRAM alongside the session.
+pub fn host_ple_pinned() -> bool {
+    with_placement_pins(|p| p.host_ple.get().is_some())
+}
+
+/// Pin the current session scope to host-gathered `per_layer_token_embd.weight` (`gpu_ple = false`).
+/// Idempotent (`OnceLock`). Must only be called inside an active session `PlacementScope` so the
+/// process-wide fallback pins are never mutated.
+pub fn pin_host_ple() {
+    debug_assert!(
+        in_placement_scope(),
+        "pin_host_ple must only be called inside a session PlacementScope"
+    );
+    with_placement_pins(|p| {
+        let _ = p.host_ple.set(());
     });
 }

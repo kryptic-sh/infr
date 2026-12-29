@@ -152,32 +152,36 @@ pub(crate) use placement::{
     PlacementPins, PlacementScope, claim_act_over_reserve_report, debug_assert_pins_for,
     debug_assert_scope_for, dense_act_reserve_at, dense_stream_fit_pinned, enter_backend_scope,
     enter_model_scope, extra_slot_logits_rows, forced_layer_major_bytes, host_layer_major,
-    host_tier_bytes, kv_spill_priced, layer_major_act_bytes, layer_major_prefill,
+    host_ple_pinned, host_tier_bytes, kv_spill_priced, layer_major_act_bytes, layer_major_prefill,
     layer_major_row_bytes, layer_major_segment_rows, layer_major_segments, layer_major_this_prompt,
-    logits_row_bytes, moe_experts_run_int8, pin_dense_stream_fit, pin_model_chunk_cap,
-    placement_room, room_with_reclaimable, staging_past_reserve, ubatch_candidates, ubatch_rows,
-    ubatch_rows_parallel, user_pinned_ubatch,
+    logits_row_bytes, moe_experts_run_int8, pin_dense_stream_fit, pin_host_ple,
+    pin_model_chunk_cap, placement_room, room_with_reclaimable, staging_past_reserve,
+    ubatch_candidates, ubatch_rows, ubatch_rows_parallel, user_pinned_ubatch,
 };
 use placement::{
     VRAM_SETTLE_STEP, backend_chunk_scope, pin_host_tier, pin_ubatch, repin_ubatch_lower,
     settle_vram_reading,
 };
 use stream_fit::dense_stream_resident_held;
+pub(crate) use stream_fit::{
+    DenseDefaultFail, DenseFitDevice, PreloadHeld, dense_resident_fits, dense_resident_rung,
+    dense_stream_budget_at, dense_stream_fit_ctx, dense_stream_floor, dense_stream_groups,
+    dense_stream_load_held, dense_stream_max_slot, dense_stream_plan, dense_stream_pool_slots,
+    dense_stream_pools, dense_stream_spill_budget_at, fit_dense_default_with_ple,
+    log_host_ple_fallback, net_of_preload_weight_overhead, pin_streamed_fit_rung, placement_ring,
+    resident_load_held, should_fallback_host_ple_for_placement, stream_layer_major_bytes,
+    weight_arena_floor, weight_upload_units_for, with_preload_weight_overhead,
+};
 #[cfg(test)]
 pub(crate) use stream_fit::{
     DenseStreamGroup, PRELOAD_WEIGHT_OVERHEAD_DENOM, dense_placement_fits, dense_resident_need,
     dense_stream_fit_rung, preload_weight_overhead, weight_upload_units, weight_upload_units_of,
 };
-pub(crate) use stream_fit::{
-    dense_resident_fits, dense_resident_rung, dense_stream_budget_at, dense_stream_fit_ctx,
-    dense_stream_floor, dense_stream_groups, dense_stream_load_held, dense_stream_max_slot,
-    dense_stream_plan, dense_stream_pool_slots, dense_stream_pools, dense_stream_spill_budget_at,
-    net_of_preload_weight_overhead, pin_streamed_fit_rung, placement_ring, resident_load_held,
-    stream_layer_major_bytes, weight_arena_floor, weight_upload_units_for,
-    with_preload_weight_overhead,
-};
 #[cfg(test)]
-use stream_fit::{dense_stream_floor_slots, upload_units_of_tensors};
+use stream_fit::{
+    dense_stream_floor_slots, dense_stream_groups_of, dense_stream_resident_held_for,
+    fit_dense_default_ctx, upload_units_of_tensors,
+};
 pub use verify::{TargetTapSpec, TargetTaps, VerifyOutput};
 pub(crate) use verify::{
     prefill_logits_cpu_session, prefill_logits_vulkan_session, verify_dense_cpu,

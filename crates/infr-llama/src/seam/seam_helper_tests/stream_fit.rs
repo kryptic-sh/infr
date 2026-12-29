@@ -1093,4 +1093,410 @@ fn host_gathered_ple_tables_follow_on_device_gather() {
         !units_no_cap.contains(&ple_bytes),
         "embed_gather=false must exclude per_layer_token_embd.weight: {units_no_cap:?}"
     );
+    assert_eq!(
+        units_no_cap, units_env_off,
+        "embed_gather=false and INFR_GPU_EMBED=0 yield the same upload units"
+    );
+}
+
+/// Untied `token_embd.weight` counts in `weight_upload_units_for` when `gpu_embed_active` is
+/// `true` and is excluded when `gpu_embed_active` is `false` (`ec.spec.gpu_embed = false`,
+/// `embed_gather = false`, or unsupported `F32` dtype), while tied `token_embd.weight` (no
+/// `output.weight`) is always uploaded as the LM head and therefore always counted.
+#[test]
+fn host_gathered_untied_token_embd_follows_on_device_gather() {
+    use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf, TensorSpec};
+    let untied = TempGguf::write(
+        "untied-embd-units",
+        &SyntheticModel {
+            meta: vec![],
+            tensors: vec![
+                TensorSpec::new("token_embd.weight", vec![256, 64], Fill::Quant(DType::Q4K)),
+                TensorSpec::new("output.weight", vec![256, 64], Fill::Quant(DType::Q4K)),
+            ],
+        },
+    );
+    let tied = TempGguf::write(
+        "tied-embd-units",
+        &SyntheticModel {
+            meta: vec![],
+            tensors: vec![TensorSpec::new(
+                "token_embd.weight",
+                vec![256, 64],
+                Fill::Quant(DType::Q4K),
+            )],
+        },
+    );
+    let g_untied = Gguf::open(untied.path()).expect("open untied fixture");
+    let g_tied = Gguf::open(tied.path()).expect("open tied fixture");
+    let embd_bytes = g_untied
+        .tensors()
+        .iter()
+        .find(|t| t.name == "token_embd.weight")
+        .expect("token_embd.weight")
+        .nbytes as u64;
+    let cfg = Config {
+        n_layer: 1,
+        n_embd: 256,
+        vocab: 64,
+        ..Default::default()
+    };
+    let ec_on = EngineConfig::default();
+    let mut ec_off = EngineConfig::default();
+    ec_off.spec.gpu_embed = false;
+
+    let untied_on = super::weight_upload_units_for(
+        &g_untied,
+        &cfg,
+        &ec_on,
+        true,
+        infr_core::Exl3Weights::Refused,
+        true,
+        |_, _, _, _| false,
+        |_| true,
+    );
+    assert_eq!(
+        untied_on.len(),
+        2,
+        "untied gpu_embed=true uploads both: {untied_on:?}"
+    );
+
+    let untied_env_off = super::weight_upload_units_for(
+        &g_untied,
+        &cfg,
+        &ec_off,
+        true,
+        infr_core::Exl3Weights::Refused,
+        true,
+        |_, _, _, _| false,
+        |_| true,
+    );
+    assert_eq!(
+        untied_env_off,
+        vec![embd_bytes],
+        "untied INFR_GPU_EMBED=0 must exclude token_embd.weight: {untied_env_off:?}"
+    );
+
+    let untied_no_cap = super::weight_upload_units_for(
+        &g_untied,
+        &cfg,
+        &ec_on,
+        true,
+        infr_core::Exl3Weights::Refused,
+        false,
+        |_, _, _, _| false,
+        |_| true,
+    );
+    assert_eq!(
+        untied_no_cap,
+        vec![embd_bytes],
+        "untied embed_gather=false must exclude token_embd.weight: {untied_no_cap:?}"
+    );
+
+    let tied_off = super::weight_upload_units_for(
+        &g_tied,
+        &cfg,
+        &ec_off,
+        true,
+        infr_core::Exl3Weights::Refused,
+        true,
+        |_, _, _, _| false,
+        |_| true,
+    );
+    assert_eq!(
+        tied_off,
+        vec![embd_bytes],
+        "tied token_embd.weight is the LM head and must still be counted: {tied_off:?}"
+    );
+}
+
+/// Gemma-4-E2B-shaped model (`1.504 GiB` `per_layer_token_embd.weight` + `0.211 GiB` tied
+/// `token_embd.weight` + 35 layers of Q4K projections) on a 1.9 GiB card (MX550) vs an 8 GiB
+/// card:
+/// - On 1.9 GiB, keeping `per_layer_token_embd.weight` on device leaves 0.00 GiB allocatable
+///   and fails both default-context fitting and explicit-context streaming placement.
+/// - With automatic host-PLE fallback, both default-context fitting and explicit-context
+///   streaming placement succeed with `gpu_ple = false` (no `INFR_GPU_EMBED=0` needed).
+/// - On an 8 GiB card with ample room, `gpu_ple` stays `true` (zero behavior/speed change).
+#[test]
+fn gemma4_e2b_falls_back_to_host_ple_on_small_card_and_stays_on_device_with_room() {
+    const GIB: u64 = 1 << 30;
+    const MIB: u64 = 1 << 20;
+    let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+
+    let n_layer = 35usize;
+    let n_embd = 1536usize;
+    let n_embd_per_layer = 256usize;
+    let vocab = 262_144usize;
+    let n_ff = 16384usize;
+    let cfg = Config {
+        n_layer,
+        n_head: 8,
+        n_kv: 1,
+        n_kv_swa: 1,
+        head_dim: 512,
+        head_dim_swa: 256,
+        swa_window: 512,
+        n_embd,
+        n_embd_per_layer,
+        n_ff,
+        vocab,
+        n_ctx_train: 131_072,
+        n_layer_kv_from_start: 15,
+        gemma4: true,
+        ..Default::default()
+    };
+
+    let tinfo =
+        |name: &str, dtype: DType, shape: Vec<usize>, nbytes: usize| infr_core::TensorInfo {
+            name: name.to_string(),
+            shape,
+            dtype,
+            offset: 0,
+            nbytes,
+        };
+    let mut tensors = vec![
+        // 0.211 GiB tied token_embd.weight ([1536, 262144] Q4K = 226,492,416 bytes)
+        tinfo(
+            "token_embd.weight",
+            DType::Q4K,
+            vec![n_embd, vocab],
+            226_492_416,
+        ),
+        // 1.504 GiB per_layer_token_embd.weight ([8960, 262144] Q5_0 = 1,614,807,040 bytes)
+        tinfo(
+            "per_layer_token_embd.weight",
+            DType::Q5_0,
+            vec![n_layer * n_embd_per_layer, vocab],
+            1_614_807_040,
+        ),
+        tinfo("output_norm.weight", DType::F32, vec![n_embd], n_embd * 4),
+    ];
+    for l in 0..n_layer {
+        let hd = if l % 5 == 4 { 512 } else { 256 };
+        let q_bytes = n_embd * 8 * hd / 256 * 144;
+        let k_bytes = n_embd * hd / 256 * 144;
+        let out_bytes = 8 * hd * n_embd / 256 * 144;
+        let ff_bytes = n_embd * n_ff / 256 * 144;
+        tensors.push(tinfo(
+            &format!("blk.{l}.attn_q.weight"),
+            DType::Q4K,
+            vec![n_embd, 8 * hd],
+            q_bytes,
+        ));
+        if cfg.has_own_kv(l) {
+            tensors.push(tinfo(
+                &format!("blk.{l}.attn_k.weight"),
+                DType::Q4K,
+                vec![n_embd, hd],
+                k_bytes,
+            ));
+        }
+        tensors.push(tinfo(
+            &format!("blk.{l}.attn_output.weight"),
+            DType::Q4K,
+            vec![8 * hd, n_embd],
+            out_bytes,
+        ));
+        tensors.push(tinfo(
+            &format!("blk.{l}.ffn_gate.weight"),
+            DType::Q4K,
+            vec![n_embd, n_ff],
+            ff_bytes,
+        ));
+        tensors.push(tinfo(
+            &format!("blk.{l}.ffn_up.weight"),
+            DType::Q4K,
+            vec![n_embd, n_ff],
+            ff_bytes,
+        ));
+        tensors.push(tinfo(
+            &format!("blk.{l}.ffn_down.weight"),
+            DType::Q4K,
+            vec![n_ff, n_embd],
+            ff_bytes,
+        ));
+        tensors.push(tinfo(
+            &format!("blk.{l}.inp_gate.weight"),
+            DType::Q4K,
+            vec![n_embd, n_embd_per_layer],
+            n_embd * n_embd_per_layer / 256 * 144,
+        ));
+        tensors.push(tinfo(
+            &format!("blk.{l}.proj.weight"),
+            DType::Q4K,
+            vec![n_embd_per_layer, n_embd],
+            n_embd_per_layer * n_embd / 256 * 144,
+        ));
+        tensors.push(tinfo(
+            &format!("blk.{l}.post_norm.weight"),
+            DType::F32,
+            vec![n_embd],
+            n_embd * 4,
+        ));
+    }
+
+    let ec = EngineConfig::default();
+    let cost = infr_vulkan::WeightLoadCost {
+        align: 256,
+        block_min: 64 * MIB,
+        staging: 128 * MIB,
+    };
+    let make_dev = |avail: u64, total: u64, spill_armed: bool| super::DenseFitDevice {
+        vram: infr_vulkan::VramInfo {
+            total,
+            available: avail,
+            live: true,
+            uma: false,
+            guard_headroom: 64 * MIB,
+            post_kv_reserve: 256 * MIB,
+            weight_overhead_bp: 31,
+            ..Default::default()
+        },
+        cost,
+        align: super::KvAlign::NONE,
+        combined_gu: true,
+        exl3: infr_core::Exl3Weights::Refused,
+        embed_gather: true,
+        staging_vram_cap: 256 * MIB,
+        staging_ring_doubled: true,
+        spill_armed,
+        system_placement: false,
+        host_available_bytes: Some(16 * GIB),
+    };
+
+    // 1.9 GiB MX550 card: without fallback (`gpu_ple = true`), both spill-armed and spill-off
+    // refuse because per_layer_token_embd (1.504 GiB) + token_embd (0.211 GiB) + norms + streaming
+    // floor exceed the 1.9 GiB budget ("0.00 GiB allocatable").
+    let mx550_avail = (19u64 * GIB) / 10;
+    let dev_mx550_spill = make_dev(mx550_avail, 2 * GIB, true);
+    let err_with_ple = super::fit_dense_default_ctx(
+        &tensors,
+        false,
+        &cfg,
+        &ec,
+        &dev_mx550_spill,
+        cfg.n_ctx_train,
+        true,
+    )
+    .expect_err("MX550 cannot fit E2B with 1.504 GiB PLE table on device");
+    match err_with_ple {
+        super::DenseDefaultFail::SpillRefused(e) => {
+            assert!(
+                e.to_string().contains("0.00 GiB allocatable"),
+                "expected 0.00 GiB allocatable error, got: {e}"
+            );
+        }
+        other => panic!("expected SpillRefused, got {other:?}"),
+    }
+
+    let dev_mx550_no_spill = make_dev(mx550_avail, 2 * GIB, false);
+    assert!(
+        matches!(
+            super::fit_dense_default_ctx(
+                &tensors,
+                false,
+                &cfg,
+                &ec,
+                &dev_mx550_no_spill,
+                cfg.n_ctx_train,
+                true,
+            ),
+            Err(super::DenseDefaultFail::NoUsableCache { .. })
+        ),
+        "MX550 without spill must also refuse with gpu_ple = true"
+    );
+
+    // With auto-fallback (`fit_dense_default_with_ple`), both succeed with `gpu_ple = false` and
+    // `streamed = true`!
+    for dev in [dev_mx550_spill, dev_mx550_no_spill] {
+        let out =
+            super::fit_dense_default_with_ple(&tensors, false, &cfg, &ec, &dev, cfg.n_ctx_train)
+                .expect("MX550 must succeed by falling back to host PLE");
+        assert!(
+            !out.gpu_ple,
+            "MX550 must fall back to host-gathering per_layer_token_embd.weight"
+        );
+        assert!(out.streamed, "MX550 streams the dense layers");
+        assert!(
+            out.raw_fit >= super::MIN_SESSION_CTX,
+            "MX550 host-PLE fit ({}) must be usable (>= {})",
+            out.raw_fit,
+            super::MIN_SESSION_CTX
+        );
+    }
+
+    // Explicit-context placement (`should_fallback_host_ple_for_placement`) also falls back on
+    // MX550 and yields a streaming budget above `dense_stream_floor`.
+    let groups = super::dense_stream_groups_of(&tensors, &cfg, &ec, true);
+    let pools = super::dense_stream_pools(&groups);
+    let floor = super::dense_stream_floor(&pools);
+    let max_slot = super::dense_stream_max_slot(&pools);
+    assert!(
+        super::should_fallback_host_ple_for_placement(
+            &tensors,
+            false,
+            &cfg,
+            &ec,
+            &dev_mx550_spill,
+            &groups,
+            4096,
+        ),
+        "explicit-context placement on MX550 must fall back to host PLE"
+    );
+    let (res_no_ple, stg_no_ple) = super::dense_stream_resident_held_for(
+        &tensors,
+        false,
+        &cfg,
+        &ec,
+        true,
+        infr_core::Exl3Weights::Refused,
+        true,
+        false,
+        |_, _, _, _| false,
+        cost,
+        dev_mx550_spill.vram.weight_overhead_bp,
+        dev_mx550_spill.vram.post_kv_reserve,
+        &groups,
+    );
+    let budget_no_ple = super::dense_stream_budget_at(
+        &cfg,
+        &ec,
+        res_no_ple,
+        stg_no_ple,
+        &dev_mx550_spill.vram,
+        4096,
+        128,
+        super::KvAlign::NONE,
+        DType::F16,
+        DType::F16,
+    );
+    let ring_no_ple = super::pager_ring_vram_bytes(
+        budget_no_ple,
+        ec.paging.ring,
+        max_slot,
+        dev_mx550_spill.staging_vram_cap,
+        dev_mx550_spill.staging_ring_doubled,
+    );
+    assert!(
+        budget_no_ple.saturating_sub(ring_no_ple) >= floor,
+        "host-PLE fallback must leave streaming budget >= floor ({budget_no_ple} - {ring_no_ple} vs {floor})"
+    );
+
+    // 8 GiB card with ample room: keeps `gpu_ple = true` in both default-ctx fit and explicit
+    // placement.
+    let dev_8g = make_dev(8 * GIB, 8 * GIB, true);
+    let out_8g =
+        super::fit_dense_default_with_ple(&tensors, false, &cfg, &ec, &dev_8g, cfg.n_ctx_train)
+            .expect("8 GiB card must fit E2B");
+    assert!(
+        out_8g.gpu_ple,
+        "8 GiB card must keep per_layer_token_embd.weight on device"
+    );
+    assert!(
+        !super::should_fallback_host_ple_for_placement(
+            &tensors, false, &cfg, &ec, &dev_8g, &groups, 4096,
+        ),
+        "8 GiB card explicit-context placement must keep gpu_ple = true"
+    );
 }

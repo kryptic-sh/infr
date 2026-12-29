@@ -35,7 +35,14 @@ pub struct DenseStreamParams {
 /// Decide where a dense model's weights and cache go, and install the streaming session where
 /// they do not all stay resident.
 pub(super) fn place_dense(cx: &Place<'_>) -> AResult<DensePlacement> {
-    let Place { vk, g, cfg, ec, .. } = *cx;
+    let Place {
+        vk,
+        g,
+        cfg,
+        ec,
+        want_ctx,
+        ..
+    } = *cx;
     if vk.system_placement() {
         tracing::info!(
             "dense placement: layer streaming and host tier disabled under \
@@ -43,14 +50,39 @@ pub(super) fn place_dense(cx: &Place<'_>) -> AResult<DensePlacement> {
         );
         return Ok(DensePlacement::default());
     }
-    let groups = dense_stream_groups(g, cfg, ec, vk.capabilities().combined_gu);
-    let fp = crate::weights::weight_footprint_for_backend(g, vk);
-    let vram = vk.vram();
+    let caps = vk.capabilities();
+    let groups = dense_stream_groups(g, cfg, ec, caps.combined_gu);
+    let dev = DenseFitDevice::from_vk(vk);
+    if should_fallback_host_ple_for_placement(
+        g.tensors(),
+        !g.exl3_weights().is_empty(),
+        cfg,
+        ec,
+        &dev,
+        &groups,
+        want_ctx,
+    ) {
+        pin_host_ple();
+        log_host_ple_fallback(g.tensors(), &dev.vram);
+    }
+    let total: u64 = weight_upload_units_for(
+        g,
+        cfg,
+        ec,
+        caps.combined_gu,
+        caps.exl3,
+        caps.embed_gather,
+        |nh, kv_lora, qk_nope, v_hd| vk.mla_native_q8_weights(nh, kv_lora, qk_nope, v_hd),
+        |_| true,
+    )
+    .into_iter()
+    .sum();
+    let vram = dev.vram;
     // Per-layer rows ring at window+ubatch rows (see `kv_rows_at`) — what lets a mostly-SWA
     // model (gemma-4-31B: 50/60 layers SWA) price its KV small enough to take the try-resident
     // tier at real contexts instead of streaming.
     let (kv_k, kv_v) = kv_fit_fmts(cfg, ec);
-    let (resident, spill_armed) = dense_residency(cx, &vram, fp.total(), kv_k, kv_v);
+    let (resident, spill_armed) = dense_residency(cx, &vram, total, kv_k, kv_v);
     // Pools keyed by (dtype, stride); blocks assigned ids in layer order per pool.
     let pools = dense_stream_pools(&groups);
     let plan = dense_stream_plan(&groups, &pools);
@@ -74,7 +106,7 @@ pub(super) fn place_dense(cx: &Place<'_>) -> AResult<DensePlacement> {
         vram,
         kv_k,
         kv_v,
-        total: fp.total(),
+        total,
         stream_floor,
         max_slot,
         staging_vram_cap,

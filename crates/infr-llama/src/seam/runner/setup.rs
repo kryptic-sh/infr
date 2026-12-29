@@ -82,34 +82,59 @@ pub(super) struct HostFeed {
 }
 
 /// Whether the runner uploads `token_embd.weight` and runs `Op::EmbedGather` on it.
-fn gpu_embed_active(c: &Config, ec: &EngineConfig, g: &Gguf, embed_gather: bool) -> bool {
+pub(in crate::seam) fn gpu_embed_active_tensors(
+    c: &Config,
+    ec: &EngineConfig,
+    tensors: &[infr_core::TensorInfo],
+    embed_gather: bool,
+) -> bool {
     embed_gather
         && c.n_embd.is_multiple_of(32)
-        && g.tensors()
+        && tensors
             .iter()
             .find(|t| t.name == "token_embd.weight")
             .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype))
         && ec.spec.gpu_embed
 }
 
-/// Whether the runner uploads `per_layer_token_embd.weight` to VRAM and gathers rows on-device.
-/// Only Gemma 3n / Gemma 4 E2B (`Config::has_per_layer_tok_embd`) uses an on-device PLE table;
-/// `qwen4exp` (`qwen4_ple`) and `deepseek41` / `hy_v4_flash` (`dsv41_engram`) always gather lazily
-/// from host memory, and E2B stays on the host whenever on-device embed gather is off, the
-/// per-layer width is not 32-aligned, or its dtype has no `EmbedGather` kernel.
+/// Whether the runner uploads `token_embd.weight` and runs `Op::EmbedGather` on it.
+pub(in crate::seam) fn gpu_embed_active(
+    c: &Config,
+    ec: &EngineConfig,
+    g: &Gguf,
+    embed_gather: bool,
+) -> bool {
+    gpu_embed_active_tensors(c, ec, g.tensors(), embed_gather)
+}
+
+/// Whether the runner uploads `per_layer_token_embd.weight` to VRAM and gathers rows on-device
+/// when VRAM permits. Only Gemma 3n / Gemma 4 E2B (`Config::has_per_layer_tok_embd`) uses an
+/// on-device PLE table; `qwen4exp` (`qwen4_ple`) and `deepseek41` / `hy_v4_flash` (`dsv41_engram`)
+/// always gather lazily from host memory, and E2B stays on the host whenever on-device embed
+/// gather is off, the per-layer width is not 32-aligned, or its dtype has no `EmbedGather` kernel.
+pub(in crate::seam) fn gpu_ple_active_tensors(
+    c: &Config,
+    ec: &EngineConfig,
+    tensors: &[infr_core::TensorInfo],
+    embed_gather: bool,
+) -> bool {
+    gpu_embed_active_tensors(c, ec, tensors, embed_gather)
+        && c.has_per_layer_tok_embd()
+        && (c.n_layer * c.n_embd_per_layer).is_multiple_of(32)
+        && tensors
+            .iter()
+            .find(|t| t.name == "per_layer_token_embd.weight")
+            .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype))
+}
+
+/// [`gpu_ple_active_tensors`] over `g`'s tensor directory.
 pub(in crate::seam) fn gpu_ple_active(
     c: &Config,
     ec: &EngineConfig,
     g: &Gguf,
     embed_gather: bool,
 ) -> bool {
-    gpu_embed_active(c, ec, g, embed_gather)
-        && c.has_per_layer_tok_embd()
-        && (c.n_layer * c.n_embd_per_layer).is_multiple_of(32)
-        && g.tensors()
-            .iter()
-            .find(|t| t.name == "per_layer_token_embd.weight")
-            .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype))
+    gpu_ple_active_tensors(c, ec, g.tensors(), embed_gather)
 }
 
 pub(super) fn host_feed(
@@ -137,7 +162,9 @@ pub(super) fn host_feed(
     // Op::EmbedGather, table = per_layer_token_embd, scale = sqrt(npl)) — the last host-side
     // per-token gather. Costs the quantized table's on-disk size in VRAM (uploaded once);
     // unlocks the chained decode for E2B (its host ipl gather was the stale-rows blocker).
-    let gpu_ple = gpu_ple_active(c, ec, g, caps.embed_gather);
+    // Falls back to host-gathering (`!host_ple_pinned()`) when placement/fit determined the table
+    // does not fit VRAM alongside the session.
+    let gpu_ple = gpu_ple_active(c, ec, g, caps.embed_gather) && !crate::seam::host_ple_pinned();
     HostFeed {
         untied_lm,
         gpu_embed,

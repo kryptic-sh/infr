@@ -2,6 +2,8 @@
 //! to host memory, and what is refused.
 
 use super::*;
+pub(super) use crate::seam::PreloadHeld;
+use infr_core::WeightSource;
 
 /// The fit before the load ([`crate::seam::post_load_ctx`]) for an explicit `want`-token context
 /// across `n_slots` caches, each of which owns a full cache: `fit` is the tokens the session's own
@@ -15,27 +17,6 @@ pub(super) fn explicit_ctx_rung(
     fit: usize,
 ) -> crate::seam::CtxRung {
     crate::seam::post_load_ctx(want, true, overflow, fit / n_slots.max(1))
-}
-
-/// What a Vulkan device will hold beside a session's KV cache and activation reserve once its
-/// weights are loaded, priced before the load (`SeamModel::preload_held`).
-#[derive(Clone, Copy, Debug)]
-pub(super) struct PreloadHeld {
-    /// The weights as the resident arena commits them, plus the pre-load arena-tail and driver
-    /// memory allowance (`with_preload_weight_overhead`).
-    pub(super) weights: u64,
-    /// The part of the upload staging ring the reserve does not cover
-    /// (`crate::seam::staging_past_reserve`): the ring is freed before the post-load re-clamp
-    /// reads the room, so it is held only while the weights upload, never beside the reserve.
-    pub(super) staging: u64,
-    /// What the re-clamp holds back for the driver's own later allocations.
-    pub(super) reserve: u64,
-}
-
-impl PreloadHeld {
-    pub(super) fn total(&self) -> u64 {
-        self.weights + self.staging + self.reserve
-    }
 }
 
 /// What [`SeamModel::clamp_default_ctx`]'s refusal retake priced, for the messages and the refusal
@@ -104,38 +85,94 @@ impl SeamModel {
         vk: &infr_vulkan::VulkanBackend,
         want: usize,
     ) -> Result<usize> {
-        use crate::seam::CtxRung;
+        use crate::seam::{CtxRung, DenseDefaultFail};
         crate::seam::debug_assert_scope_for(vk);
-        let Some(mut fit) = self.kv_fit_ctx(vk) else {
-            return Ok(want); // pure recurrent-state arch: no per-token KV to size.
-        };
-        // Whether the cache can spill: the flag the backend's own KV placement reads
-        // (`kv.overflow`, off the `Config` the backend was built with); never on a unified-memory
-        // device, where it frees nothing.
-        let spill = infr_core::backend::DeviceMemory::kv_spill_armed(vk);
-        let mut rung = crate::seam::post_load_ctx(want, false, spill, fit);
-        let mut held = self.preload_held(vk);
-        let mut retake = PreloadRetake::Resident;
-        // The ladder's order is decided: a window is clamped, then spilled at the minimum with the
-        // weights resident, and only a rung that cannot stand falls back to a footprint that
-        // streams. Decode re-reads every streamed weight on each token, where a spill costs PCIe
-        // in proportion to depth, so a resident spill that passes its checks is kept.
-        let mut resident_err = match rung {
-            CtxRung::Spill(ctx) => self.refuse_default_spill(vk, ctx, held, false).err(),
-            _ => None,
-        };
-        // A rung that cannot stand is a refusal or a spill the room or the host cannot hold. It is
-        // retaken with only what stays resident plus the arenas' floor and upload ring held back:
-        // an expert-paged footprint, or a dense model's streamed layers. A model that can do
-        // neither keeps the rung it had.
-        if crate::seam::retake_needed(rung, resident_err.is_some()) {
-            let retaken = if let Some((p_fit, p_held)) = self.paged_preload_fit(vk) {
-                Some((p_fit, p_held, PreloadRetake::PagedExperts))
-            } else {
-                self.streamed_preload_fit(vk)
-                    .map(|(s_fit, s_held)| (s_fit, s_held, PreloadRetake::StreamedLayers))
+        let (fit, rung, held, retake) = if self.cfg.moe.is_none() {
+            let dev = crate::seam::DenseFitDevice::from_vk(vk);
+            match crate::seam::fit_dense_default_with_ple(
+                self.gguf.tensors(),
+                !self.gguf.exl3_weights().is_empty(),
+                &self.cfg,
+                &self.ecfg,
+                &dev,
+                want,
+            ) {
+                Ok(out) => {
+                    if !out.gpu_ple
+                        && crate::seam::runner::gpu_ple_active(
+                            &self.cfg,
+                            &self.ecfg,
+                            &self.gguf,
+                            vk.capabilities().embed_gather,
+                        )
+                        && !crate::seam::host_ple_pinned()
+                    {
+                        crate::seam::pin_host_ple();
+                        crate::seam::log_host_ple_fallback(self.gguf.tensors(), &vk.vram());
+                    }
+                    let retake = if out.streamed {
+                        crate::seam::pin_dense_stream_fit();
+                        self.pin_streamed_retake(vk, out.held, out.raw_fit, want);
+                        tracing::warn!(
+                            requested_ctx = want,
+                            fit_ctx = out.raw_fit,
+                            resident_weights_bytes = out.held.weights,
+                            "ctx fit: the weights resident leave no usable KV cache at this \
+                             model's default context {want} that placement can hold, but its \
+                             layer weights can stream — fitting the context as streamed (a \
+                             {}-token fit) so placement keeps what stays resident in VRAM instead \
+                             of refusing the model",
+                            out.raw_fit,
+                        );
+                        PreloadRetake::StreamedLayers
+                    } else {
+                        PreloadRetake::Resident
+                    };
+                    (out.raw_fit, out.rung, out.held, retake)
+                }
+                Err(DenseDefaultFail::NoKv) => return Ok(want),
+                Err(DenseDefaultFail::SpillRefused(e)) => return Err(e),
+                Err(DenseDefaultFail::NoUsableCache {
+                    fit,
+                    held,
+                    streamed,
+                }) => {
+                    let retake = if streamed {
+                        PreloadRetake::StreamedLayers
+                    } else {
+                        PreloadRetake::Resident
+                    };
+                    (fit, CtxRung::Refuse, held, retake)
+                }
+            }
+        } else {
+            let Some(mut fit) = self.kv_fit_ctx(vk) else {
+                return Ok(want); // pure recurrent-state arch: no per-token KV to size.
             };
-            if let Some((r_fit, r_held, kind)) = retaken {
+            // Whether the cache can spill: the flag the backend's own KV placement reads
+            // (`kv.overflow`, off the `Config` the backend was built with); never on a
+            // unified-memory device, where it frees nothing.
+            let spill = infr_core::backend::DeviceMemory::kv_spill_armed(vk);
+            let mut rung = crate::seam::post_load_ctx(want, false, spill, fit);
+            let mut held = self.preload_held(vk);
+            let mut retake = PreloadRetake::Resident;
+            // The ladder's order is decided: a window is clamped, then spilled at the minimum with
+            // the weights resident, and only a rung that cannot stand falls back to a footprint
+            // that streams. Decode re-reads every streamed weight on each token, where a spill
+            // costs PCIe in proportion to depth, so a resident spill that passes its checks is
+            // kept.
+            let mut resident_err = match rung {
+                CtxRung::Spill(ctx) => self.refuse_default_spill(vk, ctx, held, false).err(),
+                _ => None,
+            };
+            // A rung that cannot stand is a refusal or a spill the room or the host cannot hold.
+            // It is retaken with only what stays resident plus the arenas' floor and upload ring
+            // held back: an expert-paged footprint. A model that can do neither keeps the rung it
+            // had.
+            if crate::seam::retake_needed(rung, resident_err.is_some())
+                && let Some((r_fit, r_held)) = self.paged_preload_fit(vk)
+            {
+                let kind = PreloadRetake::PagedExperts;
                 let r_rung = crate::seam::post_load_ctx(want, false, spill, r_fit);
                 let r_err = match r_rung {
                     CtxRung::Spill(ctx) => self
@@ -144,26 +181,14 @@ impl SeamModel {
                     _ => None,
                 };
                 if crate::seam::adopt_retake(r_rung, r_err.is_some()) {
-                    if matches!(kind, PreloadRetake::StreamedLayers) {
-                        crate::seam::pin_dense_stream_fit();
-                        self.pin_streamed_retake(vk, r_held, r_fit, want);
-                    }
                     tracing::warn!(
                         requested_ctx = want,
                         fit_ctx = r_fit,
                         resident_weights_bytes = r_held.weights,
                         "ctx fit: the weights resident leave no usable KV cache at this model's \
-                         default context {want} that placement can hold, but its {} can {} — \
-                         fitting the context as streamed (a {r_fit}-token fit) so placement keeps \
-                         what stays resident in VRAM instead of refusing the model",
-                        match kind {
-                            PreloadRetake::StreamedLayers => "layer weights",
-                            _ => "expert banks",
-                        },
-                        match kind {
-                            PreloadRetake::StreamedLayers => "stream",
-                            _ => "page",
-                        },
+                         default context {want} that placement can hold, but its expert banks can \
+                         page — fitting the context as streamed (a {r_fit}-token fit) so \
+                         placement keeps what stays resident in VRAM instead of refusing the model",
                     );
                     fit = r_fit;
                     rung = r_rung;
@@ -177,17 +202,18 @@ impl SeamModel {
                     return Err(e);
                 } else if matches!(rung, CtxRung::Refuse) {
                     // Also when the retake does not stand: the refusal should say what a run with
-                    // the weights streamed or paged would have had, not price them resident.
+                    // the weights paged would have had, not price them resident.
                     fit = r_fit;
                     rung = r_rung;
                     held = r_held;
                     retake = kind;
                 }
             }
-        }
-        if let Some(e) = resident_err {
-            return Err(e);
-        }
+            if let Some(e) = resident_err {
+                return Err(e);
+            }
+            (fit, rung, held, retake)
+        };
         let min = crate::seam::MIN_SESSION_CTX;
         let vram = vk.vram();
         let gib = |b: u64| b as f64 / (1u64 << 30) as f64;

@@ -674,9 +674,10 @@ fn weight_upload_units_follow_the_runner_concatenations() {
     use infr_core::WeightSource;
     let mut model = llama_gguf("llama", None);
     for t in &mut model.tensors {
-        if ["attn_q", "attn_k", "attn_v"]
-            .iter()
-            .any(|p| t.name == format!("blk.0.{p}.weight"))
+        if t.name == "token_embd.weight"
+            || ["attn_q", "attn_k", "attn_v"]
+                .iter()
+                .any(|p| t.name == format!("blk.0.{p}.weight"))
         {
             t.fill = Fill::Quant(infr_core::DType::Q8_0);
         }

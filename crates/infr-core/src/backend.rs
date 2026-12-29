@@ -212,6 +212,25 @@ pub trait Backend: Send + Sync {
         true
     }
 
+    /// Whether this backend's `Op::Mla` accepts native `Q8_0` `wk_b`/`wv_b` matrices for a layer
+    /// with the given shape (`n_head`, `kv_lora_rank`, `qk_nope_dim`, `v_head_dim`), rather than
+    /// requiring the loader to widen them to `f32`.
+    ///
+    /// Defaults to `false` (widen to `f32`, which `mla.comp` and Metal's `mla_f16kv` read).
+    /// Vulkan answers `true` when `mla.route` is `three_step` or `flash` and the device and shape
+    /// satisfy the three-step lowering's static gates. CPU answers `true` because its interpreter
+    /// reads quantized weights on demand without a widened copy. Multi-device wrappers answer
+    /// `true` only when every rank does.
+    fn mla_native_q8_weights(
+        &self,
+        _n_head: u32,
+        _kv_lora_rank: u32,
+        _qk_nope_dim: u32,
+        _v_head_dim: u32,
+    ) -> bool {
+        false
+    }
+
     /// The device memory this backend manages ([`DeviceMemory`]): `Some` for a backend with a room
     /// of its own, which only the Vulkan backend has. `None` leaves every caller on its estimate.
     /// A wrapper over several devices answers `None`: it must neither forward one rank's memory

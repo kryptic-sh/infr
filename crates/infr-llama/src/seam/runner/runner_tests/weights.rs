@@ -689,7 +689,7 @@ fn weight_upload_units_follow_the_runner_concatenations() {
             .iter()
             .find(|t| t.name == name)
             .unwrap_or_else(|| panic!("{name} is in the model"));
-        crate::weights::tensor_resident_bytes(t.dtype, t.shape.iter().product(), t.nbytes)
+        crate::weights::tensor_resident_bytes(t.dtype, t.shape.iter().product(), t.nbytes, false)
     };
     let mut every: Vec<u64> = g.tensors().iter().map(|t| bytes(&t.name)).collect();
     every.sort_unstable();
@@ -1491,4 +1491,260 @@ fn a_declare_walk_short_of_the_uploaded_weights_is_refused() {
 #[should_panic(expected = "declare_weights: the walk takes more than the 1 weights uploaded")]
 fn a_declare_walk_past_the_uploaded_weights_is_refused() {
     declare_no_layers(1);
+}
+
+/// Minimal 1-layer `deepseek2` lite model with `attn_k_b.weight` in `kb_dt` and
+/// `attn_v_b.weight` in `vb_dt` so the loader's MLA widening gate and `tensor_resident_bytes`
+/// can be checked against the exact bytes uploaded to the backend.
+fn mla_lite_gguf(kb_dt: infr_core::DType, vb_dt: infr_core::DType) -> SyntheticModel {
+    let (ne, nh, qk_nope, qk_rope, kv_lora, v_hd, nff, vocab) = (64, 4, 32, 16, 32, 32, 64, 16);
+    let q_hd = qk_nope + qk_rope;
+    SyntheticModel {
+        meta: vec![
+            ("general.architecture".into(), Meta::Str("deepseek2".into())),
+            ("deepseek2.block_count".into(), Meta::U32(1)),
+            ("deepseek2.embedding_length".into(), Meta::U32(ne as u32)),
+            (
+                "deepseek2.feed_forward_length".into(),
+                Meta::U32(nff as u32),
+            ),
+            (
+                "deepseek2.attention.head_count".into(),
+                Meta::U32(nh as u32),
+            ),
+            (
+                "deepseek2.attention.head_count_kv".into(),
+                Meta::U32(nh as u32),
+            ),
+            (
+                "deepseek2.attention.key_length_mla".into(),
+                Meta::U32(q_hd as u32),
+            ),
+            (
+                "deepseek2.attention.value_length_mla".into(),
+                Meta::U32(v_hd as u32),
+            ),
+            (
+                "deepseek2.attention.kv_lora_rank".into(),
+                Meta::U32(kv_lora as u32),
+            ),
+            (
+                "deepseek2.rope.dimension_count".into(),
+                Meta::U32(qk_rope as u32),
+            ),
+            ("deepseek2.context_length".into(), Meta::U32(64)),
+            ("deepseek2.leading_dense_block_count".into(), Meta::U32(1)),
+            ("deepseek2.expert_count".into(), Meta::U32(2)),
+            ("deepseek2.expert_used_count".into(), Meta::U32(1)),
+            (
+                "deepseek2.expert_feed_forward_length".into(),
+                Meta::U32(nff as u32),
+            ),
+            (
+                "deepseek2.attention.layer_norm_rms_epsilon".into(),
+                Meta::F32(1e-5),
+            ),
+        ],
+        tensors: vec![
+            TensorSpec::new("token_embd.weight", vec![ne, vocab], Fill::Rand(0.1)),
+            TensorSpec::new("output_norm.weight", vec![ne], Fill::Gain),
+            TensorSpec::new("output.weight", vec![ne, vocab], Fill::Rand(0.1)),
+            TensorSpec::new("blk.0.attn_norm.weight", vec![ne], Fill::Gain),
+            TensorSpec::new("blk.0.attn_q.weight", vec![ne, nh * q_hd], Fill::Rand(0.1)),
+            TensorSpec::new(
+                "blk.0.attn_kv_a_mqa.weight",
+                vec![ne, kv_lora + qk_rope],
+                Fill::Rand(0.1),
+            ),
+            TensorSpec::new("blk.0.attn_kv_a_norm.weight", vec![kv_lora], Fill::Gain),
+            TensorSpec::new(
+                "blk.0.attn_k_b.weight",
+                vec![qk_nope, kv_lora, nh],
+                Fill::Quant(kb_dt),
+            ),
+            TensorSpec::new(
+                "blk.0.attn_v_b.weight",
+                vec![kv_lora, v_hd, nh],
+                Fill::Quant(vb_dt),
+            ),
+            TensorSpec::new(
+                "blk.0.attn_output.weight",
+                vec![nh * v_hd, ne],
+                Fill::Rand(0.1),
+            ),
+            TensorSpec::new("blk.0.ffn_norm.weight", vec![ne], Fill::Gain),
+            TensorSpec::new("blk.0.ffn_gate.weight", vec![ne, nff], Fill::Rand(0.1)),
+            TensorSpec::new("blk.0.ffn_up.weight", vec![ne, nff], Fill::Rand(0.1)),
+            TensorSpec::new("blk.0.ffn_down.weight", vec![nff, ne], Fill::Rand(0.1)),
+        ],
+    }
+}
+
+/// Loader + pricing parity for MLA `attn_k_b`/`attn_v_b`:
+/// - when the backend refuses native `Q8_0` (`single` route), the loader widens both to `F32` and
+///   `tensor_resident_bytes` / `weight_footprint_for_backend` price the exact `numel * 4` bytes
+///   allocated;
+/// - when the backend accepts native `Q8_0` (`three_step` / `flash` route), the loader keeps both
+///   in `Q8_0` without widening and prices the exact u32-padded `Q8_0` bytes allocated;
+/// - when one of the pair is not `Q8_0` (e.g. `Q8_0` + `Q5_0`), both widen to `F32` even on a
+///   native-`Q8_0` backend, and both are priced at `numel * 4`.
+#[test]
+fn mla_absorbed_weights_upload_and_pricing_match_route() {
+    use infr_core::backend::{
+        Backend, Bindings, Buffer, BufferUsage, Capabilities, DeviceMemory, Plan,
+    };
+    use infr_core::{DType, WeightSource};
+    use std::cell::RefCell;
+
+    struct RouteBackend {
+        cpu: infr_cpu::CpuBackend,
+        native_q8: bool,
+    }
+    impl Backend for RouteBackend {
+        fn name(&self) -> &str {
+            "route-test"
+        }
+        fn capabilities(&self) -> Capabilities {
+            let mut c = self.cpu.capabilities();
+            c.combined_gu = false;
+            c
+        }
+        fn mla_native_q8_weights(&self, _: u32, _: u32, _: u32, _: u32) -> bool {
+            self.native_q8
+        }
+        fn memory(&self) -> Option<&dyn DeviceMemory> {
+            None
+        }
+        fn alloc(&self, bytes: usize, usage: BufferUsage) -> infr_core::Result<Box<dyn Buffer>> {
+            self.cpu.alloc(bytes, usage)
+        }
+        fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> infr_core::Result<()> {
+            self.cpu.upload(dst, src)
+        }
+        fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> infr_core::Result<()> {
+            self.cpu.download(src, dst)
+        }
+        fn compile(&self, graph: &infr_core::graph::Graph) -> infr_core::Result<Box<dyn Plan>> {
+            self.cpu.compile(graph)
+        }
+        fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> infr_core::Result<()> {
+            self.cpu.execute(plan, bindings)
+        }
+        fn sync(&self) -> infr_core::Result<()> {
+            self.cpu.sync()
+        }
+    }
+
+    let check = |tag: &str, kb_dt: DType, vb_dt: DType, native_q8: bool, expect_native: bool| {
+        let model = mla_lite_gguf(kb_dt, vb_dt);
+        let (g, cfg) = open_synthetic(tag, &model);
+        let be = RouteBackend {
+            cpu: infr_cpu::CpuBackend::new(),
+            native_q8,
+        };
+        let uploaded: RefCell<std::collections::HashMap<String, (DType, usize)>> =
+            RefCell::new(std::collections::HashMap::new());
+        let bind = |name: &str,
+                    bytes: crate::seam::WBytes,
+                    dt: DType,
+                    _numel: usize|
+         -> anyhow::Result<(Box<dyn Buffer>, DType)> {
+            let raw = bytes.materialize();
+            let padded = (raw.len() + 3) & !3;
+            uploaded.borrow_mut().insert(name.to_string(), (dt, padded));
+            let buf = be.alloc(padded, BufferUsage::Weights)?;
+            Ok((buf, dt))
+        };
+        let cx = super::super::weight_order::LoadCtx {
+            be: &be,
+            bind_weight: &bind,
+            g: &g,
+            c: &cfg,
+            has_wv: &[false],
+            has_wk: &[false],
+            has_q_norm: &[false],
+            has_k_norm: &[false],
+            has_q_norm_b: &[false],
+            has_k_norm_b: &[false],
+            has_layer0_attn_norm: true,
+            has_attn_norm_2: &[false],
+            has_attn_post_norm: &[false],
+            has_ffn_post_norm: &[false],
+            has_tok_embd: true,
+            has_lm_head: true,
+            has_tok_norm: false,
+            has_ffn_gate: &[true],
+            has_fused_ffn_up: &[false],
+            has_sinks: &[false],
+            has_disk_wqkv: &[false],
+            has_attn_gate: &[false],
+            has_ssm_conv_bias: &[false],
+            has_ssm_norm: &[false],
+            has_attn_out_bias: &[false],
+            has_ffn_gate_bias: &[false],
+            has_ffn_up_bias: &[false],
+            has_ffn_down_bias: &[false],
+            has_latent_moe: &[false],
+            has_routed_norm: &[false],
+            has_ungated_exps: &[false],
+            has_type_embd: false,
+            fuse_qkv: false,
+            fuse_gu: false,
+            shexp_wgu: false,
+            gpu_embed: true,
+            untied_lm: true,
+            gpu_ple: false,
+        };
+        super::super::weight_order::load_weights(&cx).expect("load_weights");
+        let uploaded = uploaded.into_inner();
+
+        for name in ["blk.0.attn_k_b.weight", "blk.0.attn_v_b.weight"] {
+            let info = g
+                .tensors()
+                .iter()
+                .find(|t| t.name == name)
+                .expect("mla weight in gguf");
+            let numel: usize = info.shape.iter().product();
+            let (got_dt, got_bytes) = uploaded[name];
+            let widened = crate::weights::mla_weight_widened_f32(
+                info,
+                g.tensors(),
+                |nh, kv_lora, qk_nope, v_hd| be.mla_native_q8_weights(nh, kv_lora, qk_nope, v_hd),
+            );
+            assert_eq!(widened, !expect_native, "{tag} {name}: widened flag");
+            assert_eq!(
+                got_dt,
+                if expect_native {
+                    DType::Q8_0
+                } else {
+                    DType::F32
+                },
+                "{tag} {name}: uploaded dtype"
+            );
+            let priced =
+                crate::weights::tensor_resident_bytes(info.dtype, numel, info.nbytes, widened);
+            assert_eq!(
+                priced, got_bytes as u64,
+                "{tag} {name}: tensor_resident_bytes must equal allocated bytes"
+            );
+        }
+
+        let total_uploaded: u64 = uploaded.values().map(|&(_, b)| b as u64).sum();
+        let fp = crate::weights::weight_footprint_for_backend(&g, &be);
+        assert_eq!(
+            fp.total(),
+            total_uploaded,
+            "{tag}: weight_footprint_for_backend must equal total uploaded bytes"
+        );
+    };
+
+    check("mla-single-widened", DType::Q8_0, DType::Q8_0, false, false);
+    check(
+        "mla-three-step-native",
+        DType::Q8_0,
+        DType::Q8_0,
+        true,
+        true,
+    );
+    check("mla-mixed-q8-q5", DType::Q8_0, DType::Q5_0, true, false);
 }

@@ -589,6 +589,18 @@ impl Backend for CpuBackend {
         true
     }
 
+    /// `Op::Mla` reads `wk_b`/`wv_b` through `weight_reader`, which dequantizes `Q8_0` on demand
+    /// without a widened `f32` weight buffer.
+    fn mla_native_q8_weights(
+        &self,
+        _n_head: u32,
+        _kv_lora_rank: u32,
+        _qk_nope_dim: u32,
+        _v_head_dim: u32,
+    ) -> bool {
+        true
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             name: "cpu-reference".into(),

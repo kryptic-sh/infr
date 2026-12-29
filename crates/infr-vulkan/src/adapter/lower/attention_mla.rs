@@ -15,6 +15,54 @@ pub(in crate::adapter) const MLA_MAX_KEY_LEN: u32 = crate::recorder::MLA_MAX_KEY
 pub(in crate::adapter) const MLA_MAX_KV_LORA_RANK: u32 =
     crate::recorder::MLA_MAX_KV_LORA_RANK as u32;
 
+/// Whether the device, `mla.route`, and static MLA layer shape satisfy the three-step lowering's
+/// gates for native `Q8_0` `wk_b`/`wv_b` matrices (everything in [`mla_uses_three_step`] that
+/// does not depend on the per-dispatch `rows` or runtime weight dtypes). Shared by weight loading
+/// (`Backend::mla_native_q8_weights`) and lowering so the loader keeps `Q8_0` weights un-widened
+/// iff the device will lower them natively.
+pub fn mla_three_step_static_ok(
+    tuning: &crate::tuning::Tuning,
+    caps: &infr_core::backend::Capabilities,
+    max_x: u32,
+    n_head: u32,
+    kv_lora_rank: u32,
+    qk_nope_dim: u32,
+    v_head_dim: u32,
+) -> bool {
+    if !matches!(
+        tuning.mla_route,
+        crate::tuning::MlaRoute::ThreeStep | crate::tuning::MlaRoute::Flash
+    ) || !caps.f16_coopmat()
+        || caps.subgroup_min > 32
+        || 32 > caps.subgroup_max
+        || n_head == 0
+        || n_head > 65_535
+        || qk_nope_dim == 0
+        || !qk_nope_dim.is_multiple_of(32)
+        || kv_lora_rank == 0
+        || !kv_lora_rank.is_multiple_of(32)
+        || v_head_dim == 0
+    {
+        return false;
+    }
+    if u64::from(kv_lora_rank.div_ceil(128)) > u64::from(max_x)
+        || u64::from(v_head_dim.div_ceil(128)) > u64::from(max_x)
+    {
+        return false;
+    }
+    let wk_bytes = u64::from(n_head)
+        .saturating_mul(u64::from(kv_lora_rank))
+        .saturating_mul(u64::from(qk_nope_dim))
+        / 32
+        * 34;
+    let wv_bytes = u64::from(n_head)
+        .saturating_mul(u64::from(v_head_dim))
+        .saturating_mul(u64::from(kv_lora_rank))
+        / 32
+        * 34;
+    wk_bytes <= u64::from(u32::MAX) && wv_bytes <= u64::from(u32::MAX)
+}
+
 /// Whether `Op::Mla` takes the three-step lowering (batched multi-head `Q8_0` absorb + query
 /// RoPE, absorbed-query `mla.comp` core, batched multi-head `Q8_0` project). Shared by lowering
 /// and `arena_scratch` so scratch collection and dispatch never disagree.
@@ -34,22 +82,18 @@ pub(in crate::adapter) fn mla_uses_three_step(
     qk_nope_dim: u32,
     v_head_dim: u32,
 ) -> bool {
-    if !matches!(
-        tuning.mla_route,
-        crate::tuning::MlaRoute::ThreeStep | crate::tuning::MlaRoute::Flash
-    ) || wk_dt != infr_core::DType::Q8_0
+    if wk_dt != infr_core::DType::Q8_0
         || wv_dt != infr_core::DType::Q8_0
-        || !caps.f16_coopmat()
-        || caps.subgroup_min > 32
-        || 32 > caps.subgroup_max
         || rows == 0
-        || n_head == 0
-        || n_head > 65_535
-        || qk_nope_dim == 0
-        || !qk_nope_dim.is_multiple_of(32)
-        || kv_lora_rank == 0
-        || !kv_lora_rank.is_multiple_of(32)
-        || v_head_dim == 0
+        || !mla_three_step_static_ok(
+            tuning,
+            caps,
+            max_x,
+            n_head,
+            kv_lora_rank,
+            qk_nope_dim,
+            v_head_dim,
+        )
     {
         return false;
     }
@@ -63,20 +107,7 @@ pub(in crate::adapter) fn mla_uses_three_step(
     let tiles_m = u64::from(rows.div_ceil(bm));
     let absorb_x = tiles_m.saturating_mul(u64::from(kv_lora_rank.div_ceil(128)));
     let proj_x = tiles_m.saturating_mul(u64::from(v_head_dim.div_ceil(128)));
-    if absorb_x > u64::from(max_x) || proj_x > u64::from(max_x) {
-        return false;
-    }
-    let wk_bytes = u64::from(n_head)
-        .saturating_mul(u64::from(kv_lora_rank))
-        .saturating_mul(u64::from(qk_nope_dim))
-        / 32
-        * 34;
-    let wv_bytes = u64::from(n_head)
-        .saturating_mul(u64::from(v_head_dim))
-        .saturating_mul(u64::from(kv_lora_rank))
-        / 32
-        * 34;
-    wk_bytes <= u64::from(u32::MAX) && wv_bytes <= u64::from(u32::MAX)
+    absorb_x <= u64::from(max_x) && proj_x <= u64::from(max_x)
 }
 
 /// Whether a three-step `Op::Mla` dispatch replaces its absorbed `mla.comp` core with the 576/512

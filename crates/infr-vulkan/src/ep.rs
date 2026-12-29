@@ -468,6 +468,18 @@ impl Backend for ExpertParallelBackend {
         )
     }
 
+    fn mla_native_q8_weights(
+        &self,
+        n_head: u32,
+        kv_lora_rank: u32,
+        qk_nope_dim: u32,
+        v_head_dim: u32,
+    ) -> bool {
+        self.ranks
+            .iter()
+            .all(|b| b.mla_native_q8_weights(n_head, kv_lora_rank, qk_nope_dim, v_head_dim))
+    }
+
     fn alloc(&self, bytes: usize, usage: BufferUsage) -> Result<Box<dyn Buffer>> {
         // Every allocation is REPLICATED to every rank: KV (each rank keeps the full KV — attention
         // is replicated, not head-sharded like TP), the Staging hidden/positions, Activations

@@ -1,7 +1,7 @@
 # Latent attention's prefill, tiled over rows and keys
 
-**Status:** in progress (2026-12-30). S0 and S1 (`5838b6266`) are done; S2 is in
-progress. The first work on the RX 9060 XT after v0.11.0.
+**Status:** in progress (2026-12-30). S0, S1 (`5838b6266`), S2 and S3 are done.
+The first work on the RX 9060 XT after v0.11.0.
 
 Latent attention (`Op::Mla`: `deepseek2`, `deepseek32`, `mistral4`, and
 GLM-4.7-Flash, which is a `deepseek2` file) is the largest gap to llama.cpp on
@@ -184,20 +184,21 @@ Every slice reports `pp512` at depth 0, 16,384 and 32,768.
   build, 40 a layer, each with an offset into the input and the output that the
   kernel does not have. Matrices of another type stay on `mla.comp`:
   DeepSeek-V2-Lite `Q4_K_M` has `Q5_0` and `Q4_K`, a slice of its own.
-- **S2. The flash core (C) (in progress).** The 576/512 build of
-  `attn_flash_own`, split over the keys as today, with `attn_flash_combine`.
-  Causal, no key bias, no wrapped ring; everything else stays on S1's core.
-  _Accuracy:_ a new case in the `attn_flash` family with unequal widths and 20
-  heads over one, shallow and deep, plus a planted fault that reads the values
-  at stride 512. It adds two roundings that `mla.comp` does not have, the query
-  to f16 and the weights P to f16; the emulation models both. _Timed before its
-  default flips:_ the RX 9060 XT and the RX 7900 XTX under RADV, and the RX 9060
-  XT under AMD's Windows driver. The padding that limits the waves is a tuning
-  parameter with a row per card.
-- **S3. What stays widened.** S1's multiplies read `Q8_0`, but `mla.comp` still
-  needs the f32 matrices wherever it runs: load the widened copy only for a
-  model or card that takes that route, and price it in `tensor_resident_bytes`.
-  _Accuracy:_ no value changes; a test holds the price to what is allocated.
+- **S2. The flash core (C) (done).** The 576/512 build of `attn_flash_own`,
+  split over the keys as today, with `attn_flash_combine`. Causal, no key bias,
+  no wrapped ring; everything else stays on S1's core. _Accuracy:_ a new case in
+  the `attn_flash` family with unequal widths and 20 heads over one, shallow and
+  deep, plus a planted fault that reads the values at stride 512. It adds two
+  roundings that `mla.comp` does not have, the query to f16 and the weights P to
+  f16; the emulation models both. _Timed before its default flips:_ the RX 9060
+  XT and the RX 7900 XTX under RADV, and the RX 9060 XT under AMD's Windows
+  driver. The padding that limits the waves is a tuning parameter with a row per
+  card.
+- **S3. What stays widened (done).** S1's multiplies read `Q8_0`, but `mla.comp`
+  still needs the f32 matrices wherever it runs: load the widened copy only for
+  a model or card that takes that route, and price it in
+  `tensor_resident_bytes`. _Accuracy:_ no value changes; a test holds the price
+  to what is allocated.
 - **S4. Cards without matrix units (D):** the same tile over shared memory, from
   `attn_nc_fa`, which stops at a head of 512. Timed on the Ryzen 5 7600's
   Raphael first, with GLM if the host memory allows and as kernel timings if

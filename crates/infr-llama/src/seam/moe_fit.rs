@@ -306,6 +306,7 @@ pub(super) fn moe_resident_load_held(
         caps.combined_gu,
         caps.exl3,
         caps.embed_gather,
+        |nh, kv_lora, qk_nope, v_hd| vk.mla_native_q8_weights(nh, kv_lora, qk_nope, v_hd),
         vk.weight_load_cost(),
         vk.weight_overhead_bp(),
         vk.vram().post_kv_reserve,
@@ -325,14 +326,22 @@ pub(super) fn moe_resident_load_held_for(
     combined_gu: bool,
     exl3: infr_core::Exl3Weights,
     embed_gather: bool,
+    accepts_native_q8: impl Fn(u32, u32, u32, u32) -> bool,
     cost: infr_vulkan::WeightLoadCost,
     weight_overhead_bp: u32,
     post_kv_reserve: u64,
 ) -> (u64, u64) {
     let unpaged = unpaged_expert_layers(g, cfg);
-    let units = weight_upload_units_for(g, cfg, ec, combined_gu, exl3, embed_gather, |name| {
-        !moe_bank_pages(name, cfg, &unpaged)
-    });
+    let units = weight_upload_units_for(
+        g,
+        cfg,
+        ec,
+        combined_gu,
+        exl3,
+        embed_gather,
+        accepts_native_q8,
+        |name| !moe_bank_pages(name, cfg, &unpaged),
+    );
     (
         with_preload_weight_overhead(weight_arena_floor(&units, cost), weight_overhead_bp),
         staging_past_reserve(cost.staging, post_kv_reserve),

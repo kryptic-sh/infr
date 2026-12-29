@@ -50,7 +50,7 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
             }
             None => {
                 let mode = vk.capabilities().exl3;
-                let fp = crate::weights::weight_footprint_for(g, mode);
+                let fp = crate::weights::weight_footprint_for_backend(g, vk);
                 // What the pager would serve: the banks that stay resident whatever is decided
                 // here are priced with the other resident weights.
                 let experts = fp.expert - unpaged_expert_bytes(g, cfg, mode);

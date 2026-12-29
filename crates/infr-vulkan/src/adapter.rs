@@ -27,6 +27,7 @@ mod exec;
 mod exl3_linear;
 mod linear_route;
 mod lower;
+pub use lower::attention_mla::mla_three_step_static_ok;
 mod moe_fields;
 pub use moe_fields::check_multi_device_fields;
 mod paged_handoff;

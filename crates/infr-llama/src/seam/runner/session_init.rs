@@ -339,7 +339,7 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     // upload, before the context fit: on Vulkan closing it drains and frees the upload
     // staging ring, which the fit must not count as held.
     let weight_pb = prebound.is_none().then(|| {
-        let fp = crate::weights::weight_footprint_for(g, be.capabilities().exl3);
+        let fp = crate::weights::weight_footprint_for_backend(g, be);
         let extra = crate::weights::exl3_extra_bytes(g, be.capabilities().exl3);
         be.weight_progress(Some(fp.dense + fp.expert + extra))
     });

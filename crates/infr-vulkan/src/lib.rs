@@ -461,6 +461,24 @@ impl Backend for VulkanBackend {
         attn_scratch_grows_with_depth(&self.shared.caps, &self.cfg)
     }
 
+    fn mla_native_q8_weights(
+        &self,
+        n_head: u32,
+        kv_lora_rank: u32,
+        qk_nope_dim: u32,
+        v_head_dim: u32,
+    ) -> bool {
+        adapter::mla_three_step_static_ok(
+            self.tuning(),
+            &self.shared.caps,
+            self.kernel_limits().workgroup_count[0],
+            n_head,
+            kv_lora_rank,
+            qk_nope_dim,
+            v_head_dim,
+        )
+    }
+
     fn kv_alloc_cost(&self) -> KvAllocCost {
         self.shared.kv_alloc_cost().0
     }

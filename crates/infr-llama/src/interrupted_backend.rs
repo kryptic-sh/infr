@@ -55,6 +55,16 @@ impl Backend for Interrupted {
     fn capabilities(&self) -> Capabilities {
         self.cpu.capabilities()
     }
+    fn mla_native_q8_weights(
+        &self,
+        n_head: u32,
+        kv_lora_rank: u32,
+        qk_nope_dim: u32,
+        v_head_dim: u32,
+    ) -> bool {
+        self.cpu
+            .mla_native_q8_weights(n_head, kv_lora_rank, qk_nope_dim, v_head_dim)
+    }
     fn memory(&self) -> Option<&dyn DeviceMemory> {
         None
     }

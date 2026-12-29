@@ -292,10 +292,21 @@ impl Uploader<'_> {
                 || name.ends_with("engram_lookup_norm.weight")
                 || name.ends_with("engram_hc_scale.weight")
                 || is_norm_weight(name));
-        if f32_wide
-            || c.has_mla()
-                && (name.ends_with("attn_k_b.weight") || name.ends_with("attn_v_b.weight"))
-        {
+        // MLA absorbed-form weights: the `single` `mla.comp` kernel (and Metal's `mla_f16kv`)
+        // read wk_b/wv_b as PLAIN f32, whereas Vulkan's `three_step`/`flash` route (and CPU's
+        // on-demand `weight_reader`) read native `Q8_0` without a 4x widened copy. Keep `Q8_0`
+        // un-widened whenever both weights of the layer are `Q8_0` and the backend accepts them
+        // natively; widen to f32 otherwise (e.g. `single` route, devices without f16 coopmat,
+        // Metal, or non-`Q8_0` formats like V2-Lite's `Q5_0`/`Q4_K`).
+        let mla_wide = c.has_mla()
+            && crate::weights::mla_weight_widened_f32(
+                &i,
+                g.tensors(),
+                |nh, kv_lora, qk_nope, v_hd| {
+                    self.cx.be.mla_native_q8_weights(nh, kv_lora, qk_nope, v_hd)
+                },
+            );
+        if f32_wide || mla_wide {
             let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;
             let numel = i.shape.iter().product();
             let bytes = widen_to_f32_bytes(i.dtype, &tb)?;

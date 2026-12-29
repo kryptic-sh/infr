@@ -326,6 +326,18 @@ impl Backend for TensorParallelBackend {
         )
     }
 
+    fn mla_native_q8_weights(
+        &self,
+        n_head: u32,
+        kv_lora_rank: u32,
+        qk_nope_dim: u32,
+        v_head_dim: u32,
+    ) -> bool {
+        self.ranks
+            .iter()
+            .all(|b| b.mla_native_q8_weights(n_head, kv_lora_rank, qk_nope_dim, v_head_dim))
+    }
+
     fn alloc(&self, bytes: usize, usage: BufferUsage) -> Result<Box<dyn Buffer>> {
         match usage {
             BufferUsage::KvCache => {

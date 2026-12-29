@@ -200,12 +200,15 @@ struct LoadReadings {
 /// it at `be`'s `memory.weight_overhead_bp`.
 fn resident_floor(model: &SeamModel, be: &infr_vulkan::VulkanBackend) -> u64 {
     let caps = be.capabilities();
-    let units = crate::seam::weight_upload_units(
+    let units = crate::seam::weight_upload_units_for(
         &model.gguf,
         &model.cfg,
         &model.ecfg,
         caps.combined_gu,
         caps.exl3,
+        caps.embed_gather,
+        |nh, kv_lora, qk_nope, v_hd| be.mla_native_q8_weights(nh, kv_lora, qk_nope, v_hd),
+        |_| true,
     );
     crate::seam::weight_arena_floor(&units, be.weight_load_cost())
 }

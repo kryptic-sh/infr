@@ -44,7 +44,7 @@ pub(super) fn place_dense(cx: &Place<'_>) -> AResult<DensePlacement> {
         return Ok(DensePlacement::default());
     }
     let groups = dense_stream_groups(g, cfg, ec, vk.capabilities().combined_gu);
-    let fp = crate::weights::weight_footprint_for(g, vk.capabilities().exl3);
+    let fp = crate::weights::weight_footprint_for_backend(g, vk);
     let vram = vk.vram();
     // Per-layer rows ring at window+ubatch rows (see `kv_rows_at`) — what lets a mostly-SWA
     // model (gemma-4-31B: 50/60 layers SWA) price its KV small enough to take the try-resident

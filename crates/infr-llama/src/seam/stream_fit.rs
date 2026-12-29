@@ -535,9 +535,12 @@ pub fn dense_stream_max_slot(pools: &[(DType, usize, usize)]) -> u64 {
 /// The units a fully resident weight load uploads, in bytes: each tensor at the bytes the runner
 /// uploads it as ([`crate::weights::tensor_resident_bytes`]), except that a layer's q/k/v
 /// projections, and its gate/up projections, are one unit each wherever the runner uploads them
-/// concatenated ([`runner::fuse_qkv_decision`], [`runner::fuse_gu_decision`]). Not covered: the
-/// tensors the runner widens to f32 by name count at their file size, and the small ones-vectors
-/// some architectures upload count not at all.
+/// concatenated ([`runner::fuse_qkv_decision`], [`runner::fuse_gu_decision`]). Quantized MLA
+/// `attn_k_b`/`attn_v_b` weights are priced at their widened `f32` size here; use
+/// [`weight_upload_units_for`] when a backend is available so native `Q8_0` MLA routes price
+/// their un-widened `Q8_0` size. Not covered: the small 1-D/conv tensors the runner widens to
+/// f32 by name count at their file size, and the small ones-vectors some architectures upload
+/// count not at all.
 #[cfg(test)]
 pub fn weight_upload_units(
     g: &Gguf,
@@ -583,19 +586,33 @@ pub fn weight_upload_units_of(
     exl3: infr_core::Exl3Weights,
     keep: impl Fn(&str) -> bool,
 ) -> Vec<u64> {
-    weight_upload_units_for(g, cfg, ec, combined_gu, exl3, true, keep)
+    weight_upload_units_for(
+        g,
+        cfg,
+        ec,
+        combined_gu,
+        exl3,
+        true,
+        |_, _, _, _| false,
+        keep,
+    )
 }
 
-/// [`weight_upload_units_of`] with explicit `embed_gather` device capability, used by the
-/// backend-aware fit helpers ([`resident_load_held`], [`dense_stream_resident_held`],
-/// [`moe_resident_load_held`](super::moe_fit::moe_resident_load_held)).
-pub(super) fn weight_upload_units_for(
+/// [`weight_upload_units_of`] with explicit `embed_gather` capability and `accepts_native_q8`
+/// telling whether the target backend reads a layer's `Q8_0` MLA `attn_k_b`/`attn_v_b` natively
+/// rather than widening them to `f32`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the backend capability and filter inputs of the resident/stream fit callers"
+)]
+pub fn weight_upload_units_for(
     g: &Gguf,
     cfg: &Config,
     ec: &EngineConfig,
     combined_gu: bool,
     exl3: infr_core::Exl3Weights,
     embed_gather: bool,
+    accepts_native_q8: impl Fn(u32, u32, u32, u32) -> bool,
     keep: impl Fn(&str) -> bool,
 ) -> Vec<u64> {
     let fuse_qkv = runner::fuse_qkv_decision(combined_gu, g, cfg, ec);
@@ -603,19 +620,26 @@ pub(super) fn weight_upload_units_for(
     let native = exl3 == infr_core::Exl3Weights::Native && !g.exl3_weights().is_empty();
     let fuse_gu = runner::fuse_gu_decision(combined_gu, g, cfg) && !native;
     let shexp_wgu = runner::shexp_wgu_decision(combined_gu, g, cfg) && !native;
-    upload_units_of_tensors(g.tensors(), fuse_qkv, fuse_gu, shexp_wgu, exl3, |name| {
-        keep(name) && !is_host_gathered_ple(name, g, cfg, ec, embed_gather)
-    })
+    upload_units_of_tensors(
+        g.tensors(),
+        fuse_qkv,
+        fuse_gu,
+        shexp_wgu,
+        exl3,
+        accepts_native_q8,
+        |name| keep(name) && !is_host_gathered_ple(name, g, cfg, ec, embed_gather),
+    )
 }
 
-/// [`weight_upload_units_of`] over `tensors`, given the fusion decisions: the pricing itself, with
-/// no model behind it.
+/// [`weight_upload_units_for`] over `tensors`, given the fusion decisions: the pricing itself,
+/// with no model behind it.
 pub(super) fn upload_units_of_tensors(
     tensors: &[infr_core::TensorInfo],
     fuse_qkv: bool,
     fuse_gu: bool,
     shexp_wgu: bool,
     exl3: infr_core::Exl3Weights,
+    accepts_native_q8: impl Fn(u32, u32, u32, u32) -> bool,
     keep: impl Fn(&str) -> bool,
 ) -> Vec<u64> {
     // The fused unit a tensor belongs to, keyed by its layer and which concatenation it joins.
@@ -632,7 +656,8 @@ pub(super) fn upload_units_of_tensors(
     let mut units = Vec::new();
     let mut fused: std::collections::BTreeMap<(usize, u8), u64> = Default::default();
     for t in tensors.iter().filter(|t| keep(&t.name)) {
-        let uploads = crate::weights::upload_units(t, exl3);
+        let widened = crate::weights::mla_weight_widened_f32(t, tensors, &accepts_native_q8);
+        let uploads = crate::weights::upload_units_with(t, exl3, widened);
         match fused_unit(&t.name) {
             Some(key) => *fused.entry(key).or_default() += uploads.iter().sum::<u64>(),
             None => units.extend(uploads),
@@ -729,6 +754,7 @@ pub fn resident_load_held(
         caps.combined_gu,
         caps.exl3,
         caps.embed_gather,
+        |nh, kv_lora, qk_nope, v_hd| vk.mla_native_q8_weights(nh, kv_lora, qk_nope, v_hd),
         |_| true,
     );
     (
@@ -765,6 +791,7 @@ pub(super) fn dense_stream_resident_held(
         caps.combined_gu,
         caps.exl3,
         caps.embed_gather,
+        |nh, kv_lora, qk_nope, v_hd| vk.mla_native_q8_weights(nh, kv_lora, qk_nope, v_hd),
         |name| !streamed.contains(name),
     );
     (

@@ -828,6 +828,7 @@ fn upload_units_price_native_exl3_as_it_is_uploaded() {
         false,
         false,
         infr_core::Exl3Weights::Native,
+        |_, _, _, _| false,
         |_| true,
     );
     native.sort_unstable();
@@ -851,6 +852,7 @@ fn upload_units_price_native_exl3_as_it_is_uploaded() {
         true,
         false,
         infr_core::Exl3Weights::DenseF16,
+        |_, _, _, _| false,
         |_| true,
     );
     dense.sort_unstable();
@@ -862,9 +864,68 @@ fn upload_units_price_native_exl3_as_it_is_uploaded() {
         false,
         false,
         infr_core::Exl3Weights::Native,
+        |_, _, _, _| false,
         |n| n == "output.weight",
     );
     assert_eq!(only_head, vec![256 * 1000 * 2]);
+}
+
+/// `upload_units_of_tensors` prices quantized MLA `attn_k_b`/`attn_v_b` at their widened `f32`
+/// byte size when the backend refuses native `Q8_0` (`single`), and at their u32-padded `Q8_0`
+/// byte size when the backend accepts native `Q8_0` (`three_step`/`flash`).
+#[test]
+fn upload_units_price_mla_weights_for_widened_and_native_q8_routes() {
+    let t = |name: &str, dtype, shape: &[usize], nbytes| infr_core::TensorInfo {
+        name: name.into(),
+        shape: shape.to_vec(),
+        dtype,
+        offset: 0,
+        nbytes,
+    };
+    let kb_numel = 64 * 32 * 4;
+    let vb_numel = 32 * 64 * 4;
+    let kb_q8 = kb_numel / 32 * 34;
+    let vb_q8 = vb_numel / 32 * 34;
+    let tensors = vec![
+        t(
+            "blk.0.attn_k_b.weight",
+            infr_core::DType::Q8_0,
+            &[64, 32, 4],
+            kb_q8,
+        ),
+        t(
+            "blk.0.attn_v_b.weight",
+            infr_core::DType::Q8_0,
+            &[32, 64, 4],
+            vb_q8,
+        ),
+    ];
+    let mut widened = super::upload_units_of_tensors(
+        &tensors,
+        false,
+        false,
+        false,
+        infr_core::Exl3Weights::Refused,
+        |_, _, _, _| false,
+        |_| true,
+    );
+    widened.sort_unstable();
+    assert_eq!(widened, vec![(kb_numel * 4) as u64, (vb_numel * 4) as u64]);
+
+    let mut native = super::upload_units_of_tensors(
+        &tensors,
+        false,
+        false,
+        false,
+        infr_core::Exl3Weights::Refused,
+        |nh, kv_lora, qk_nope, v_hd| nh == 4 && kv_lora == 32 && qk_nope == 64 && v_hd == 64,
+        |_| true,
+    );
+    native.sort_unstable();
+    assert_eq!(
+        native,
+        vec![((kb_q8 + 3) & !3) as u64, ((vb_q8 + 3) & !3) as u64]
+    );
 }
 
 #[test]
@@ -995,6 +1056,7 @@ fn host_gathered_ple_tables_follow_on_device_gather() {
         true,
         infr_core::Exl3Weights::Refused,
         true,
+        |_, _, _, _| false,
         |_| true,
     );
     assert!(
@@ -1009,6 +1071,7 @@ fn host_gathered_ple_tables_follow_on_device_gather() {
         true,
         infr_core::Exl3Weights::Refused,
         true,
+        |_, _, _, _| false,
         |_| true,
     );
     assert!(
@@ -1023,6 +1086,7 @@ fn host_gathered_ple_tables_follow_on_device_gather() {
         true,
         infr_core::Exl3Weights::Refused,
         false,
+        |_, _, _, _| false,
         |_| true,
     );
     assert!(

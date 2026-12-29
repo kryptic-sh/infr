@@ -79,6 +79,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan GPU support for `kokoro` phoneme encoder** — added `-DFMT_F32`
+  (`embed_gather_f32`) to `embed_gather.comp` for arbitrary-width F32
+  `position_embd.weight` tables, lifted the Vulkan load refusal (keeping Metal
+  and expert-parallel refused), and verified live Vulkan-vs-CPU embedding
+  parity (`cosine >= 0.999999980` on F32); all 85 registered architectures now
+  run on CPU and Vulkan.
 - **Vulkan GPU support for `zonos3` speech decoder** — added
   `MoeGating::SoftmaxWeight` (`gating == 3u`) to `moe_topk.comp`, wired it in
   `lower/moe.rs` and `paged_moe.rs`, lifted the Vulkan load refusal (keeping

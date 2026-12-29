@@ -588,6 +588,16 @@ pub const MOSHI: &str = "moshi";
 /// ungated GELU FFN (`Op::Gelu`), and `token_embd.weight`-tied LM head (no `output.weight`).
 /// Runs on CPU and Vulkan (Metal and EP refused). `llama.cpp: src/models/pockettts.cpp`.
 pub const POCKETTTS: &str = "pockettts";
+/// Zonos3 TTS backbone (`zonos3`): hybrid gated-DeltaNet (`ssm_conv1d`, `ssm_a`, `ssm_alpha`,
+/// `ssm_beta`, `ssm_dt.bias`, `ssm_norm`, `ssm_out`, weightless `1e-6` L2 QK norm) interleaved with
+/// NORM-RoPE GQA full-attention layers (weightless `1e-6` QK RMSNorm + per-head `[head_dim, n_head]`
+/// `attn_q_norm.weight` scale + per-head sigmoid `attn_gate.weight` `[n_embd, n_head]`), weightless
+/// `emb_norm`, cross-layer residual attention routing (`attn_res_score`, `ffn_res_score`,
+/// `output_res_score`), leading dense SiLU blocks (`leading_dense_block_count`) + LatentMoE
+/// (`ffn_latent_down`, `ffn_latent_up`, `exp_probs_b.bias`, weightless RMSNorm router input,
+/// `SoftmaxWeight` top-k-then-softmax gating), and `output` tied to `token_embd.weight`. Runs on
+/// CPU only. `llama.cpp: src/models/zonos3.cpp`.
+pub const ZONOS3: &str = "zonos3";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -607,7 +617,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID | PLAMO2 | COHERE2
         | COHERE2MOE | BAILINGMOE2 | BAILINGMOE3 | DOTS1 | DOTS3NOTE | MINICPM5_MOE | AFMOE
         | MELLUM | APERTUS | NOMIC_BERT | LLAMA_EMBED | DREAM | LLADA | LLADA_MOE | EAGLE3
-        | DFLASH | QWEN2VL | PADDLEOCR | DEEPSEEK2_OCR | MOSHI => Activation::Silu,
+        | DFLASH | QWEN2VL | PADDLEOCR | DEEPSEEK2_OCR | MOSHI | ZONOS3 => Activation::Silu,
         GEMMA3 | GEMMA3N | GEMMA4 | DIFFUSION_GEMMA | NOMIC_BERT_MOE | GEMMA_EMBEDDING
         | GEMMA_EMBEDDING2 | JINA_BERT_V2 | JINA_BERT_V3 | GEMMA4_ASSISTANT | POCKETTTS => {
             Activation::Gelu
@@ -704,6 +714,7 @@ pub const TRANSFORMER: &[&str] = &[
     DEEPSEEK2_OCR,
     MOSHI,
     POCKETTTS,
+    ZONOS3,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -872,6 +883,7 @@ pub const ALL: &[&str] = &[
     DEEPSEEK2_OCR,
     MOSHI,
     POCKETTTS,
+    ZONOS3,
 ];
 
 #[cfg(test)]

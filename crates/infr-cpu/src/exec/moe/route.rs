@@ -78,9 +78,20 @@ fn route_rows(
         };
         // `norm_w`: renormalize the selected weights to sum to 1 before scaling
         // (softmax MoE); llama4 uses the raw sigmoid prob × scale (no renorm).
+        // `SoftmaxWeight` (`zonos3`): `probs` holds raw unbiased logits, and the
+        // selected top-k logits take softmax after selection.
         // Hash routing changes nothing here — llama.cpp reads the weights out of
         // the same unbiased `probs` at the selected ids on either path.
-        let w: Vec<f32> = if norm_w {
+        let w: Vec<f32> = if gating == infr_core::graph::MoeGating::SoftmaxWeight {
+            let mut sel_logits: Vec<f32> = idx.iter().map(|&e| probs[e]).collect();
+            let maxl = sel_logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            math::exp_sub_slice(&mut sel_logits, maxl);
+            let wsum: f32 = sel_logits.iter().sum();
+            for v in &mut sel_logits {
+                *v = *v / wsum * scale;
+            }
+            sel_logits
+        } else if norm_w {
             let wsum: f32 = idx.iter().map(|&e| probs[e]).sum::<f32>().max(1e-20);
             idx.iter().map(|&e| probs[e] / wsum * scale).collect()
         } else {

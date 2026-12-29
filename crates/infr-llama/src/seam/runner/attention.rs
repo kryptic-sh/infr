@@ -137,6 +137,7 @@ fn kv_direct(cx: &MixerCtx<'_>, scratch: &AttnScratch, layer: &AttnLayer, aw: &A
         && !cx.c.attn_out_gate
         && !cx.c.full_proj_qk_norm
         && !cx.c.plamo2
+        && !cx.c.zonos3
         && !nope
         && v_ones.is_none()
         && layer_ff.is_none()
@@ -531,6 +532,35 @@ fn emit_kv_write(
             });
             k16
         }
+        None if cx.c.zonos3 => {
+            g.push(Op::QkNorm {
+                x: k,
+                weight: None,
+                dst: k,
+                rows: batch as u32,
+                n_head: nkv as u32,
+                head_dim: hd as u32,
+                eps: 1e-6,
+                x_stride: 0,
+            });
+            g.push(Op::Rope {
+                x: k,
+                positions,
+                dst: k16,
+                rows: batch as u32,
+                n_head: nkv as u32,
+                head_dim: hd as u32,
+                rope_dim: rope_dim as u32,
+                theta,
+                freq_factors: layer_ff,
+                x_stride: 0,
+                x_off: 0,
+                bias: None,
+                neox: false,
+                backward: false,
+            });
+            k16
+        }
         _ => {
             g.push(Op::Rope {
                 x: k_src,
@@ -649,7 +679,7 @@ fn emit_query_rope(
         (q, 0, 0, 0)
     };
     match aw.q_norm {
-        Some(qn) if c.plamo2 => {
+        Some(qn) if c.plamo2 || c.zonos3 => {
             g.push(Op::QkNorm {
                 x: q,
                 weight: None,
@@ -657,7 +687,7 @@ fn emit_query_rope(
                 rows: batch as u32,
                 n_head: nh as u32,
                 head_dim: hd as u32,
-                eps,
+                eps: if c.zonos3 { 1e-6 } else { eps },
                 x_stride: 0,
             });
             g.push(Op::MulVec {

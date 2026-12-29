@@ -130,6 +130,9 @@ pub enum MoeGating {
     /// `probs = sqrt(softplus(logits))` per expert (deepseek2/3/4 with `expert_gating_func=4`).
     /// Monotone in the logit like sigmoid; top-k picks the same experts as by raw logits.
     SqrtSoftplus,
+    /// `probs = logits` for ranking (with optional `exp_probs_b`), then
+    /// `weights = softmax(logits[selected])` over the picked top-k experts (`zonos3`).
+    SoftmaxWeight,
 }
 
 /// Largest `hc_mult` (parallel residual-stream count) any backend accepts for DeepSeek V4's

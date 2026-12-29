@@ -118,7 +118,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::AFMOE
         | crate::arch::MELLUM
         | crate::arch::APERTUS
-        | crate::arch::JINA_BERT_V2 => true,
+        | crate::arch::JINA_BERT_V2
+        | crate::arch::ZONOS3 => true,
         // qwen35's full-attention layers are qk-normed like qwen3/gemma (see `docs/models/qwen35.md`).
         // Kept as its own match arm (rather than folded into `arch::TRANSFORMER` above) because
         // `qwen35` gates a handful of qwen35-only fields; the error message renders both lists so
@@ -230,6 +231,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) deepseek2_ocr: bool,
     pub(super) moshi: bool,
     pub(super) pockettts: bool,
+    pub(super) zonos3: bool,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -370,6 +372,7 @@ impl<'a> ArchCtx<'a> {
         let deepseek2_ocr = arch == crate::arch::DEEPSEEK2_OCR;
         let moshi = arch == crate::arch::MOSHI;
         let pockettts = arch == crate::arch::POCKETTTS;
+        let zonos3 = arch == crate::arch::ZONOS3;
         Ok(Self {
             g,
             arch,
@@ -448,6 +451,7 @@ impl<'a> ArchCtx<'a> {
             deepseek2_ocr,
             moshi,
             pockettts,
+            zonos3,
         })
     }
 

@@ -69,6 +69,12 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch={arch} on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
+    if c.zonos3 && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            crate::arch::ZONOS3
+        ));
+    }
     if c.qwen3tts && be_name != "cpu" {
         return Err(anyhow!(
             "arch={} on the {be_name} backend is not yet implemented (CPU only)",
@@ -1252,11 +1258,18 @@ mod tests {
                     ..Config::default()
                 },
             ),
+            (
+                "zonos3",
+                Config {
+                    zonos3: true,
+                    ..Config::default()
+                },
+            ),
         ] {
             assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
             for be in ["vulkan", "metal", "expert_parallel"] {
                 let err = refuse_unimplemented_arch_on(&cfg, be)
-                    .expect_err("non-CPU backend must refuse qwen3tts/hunyuan_vl")
+                    .expect_err("non-CPU backend must refuse CPU-only arch")
                     .to_string();
                 assert!(
                     err.contains(name) && err.contains("CPU only") && err.contains(be),

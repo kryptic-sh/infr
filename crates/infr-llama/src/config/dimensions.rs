@@ -211,6 +211,17 @@ pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
             }
         }
     }
+    if c.zonos3 {
+        let max_ckpt = c.n_layer.saturating_mul(2);
+        product(("2 * block_count", max_ckpt), embd)?;
+        product(("moe_latent_size", c.moe_latent_size), embd)?;
+        if let Some(mc) = c.moe {
+            product(
+                ("moe_latent_size", c.moe_latent_size),
+                ("expert_feed_forward_length", mc.n_ff_exp),
+            )?;
+        }
+    }
     if (c.nemotron_h || c.falcon_h1 || c.granite_hybrid || c.plamo2)
         && !size_fits(Some(c.mamba2_in_proj_dim()))
     {

@@ -150,6 +150,20 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
         }
     }
 
+    if c.zonos3 && prologue {
+        let ones = cx
+            .router_ones
+            .expect("zonos3 prologue always declares router_ones");
+        g.push(Op::RmsNorm {
+            x: hidden,
+            weight: ones,
+            dst: hidden,
+            rows: batch as u32,
+            dim: ne as u32,
+            eps: cx.eps,
+        });
+    }
+
     let per_layer_inp = emit_per_layer_input(g, cx);
     if let (Some(sc_on), true) = (gpu_sc, prologue) {
         emit_canvas_embed(g, cx, sc_on);

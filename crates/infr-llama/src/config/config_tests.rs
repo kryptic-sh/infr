@@ -152,6 +152,9 @@ mod step35;
 #[path = "config_tests/vlm_ocr.rs"]
 mod vlm_ocr;
 
+#[path = "config_tests/zonos3.rs"]
+mod zonos3;
+
 /// A dense four-key fixture of `arch` with `meta` added, parsed.
 fn rope_fixture(tag: &str, arch: &str, meta: Vec<(String, Meta)>) -> Result<Config> {
     let mut model = arch_fixture(

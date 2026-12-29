@@ -15,6 +15,7 @@ use super::super::lfm3::lfm3_layer_kinds;
 use super::super::mimo2::mimo2_kv_heads;
 use super::super::qwen35::qwen35_recurrent_block;
 use super::super::rope::rope_dimension_count;
+use super::super::zonos3::zonos3_kv_heads;
 use super::{ArchCtx, BlockCounts};
 use crate::{check_per_layer_len, meta_f64, meta_u64, meta_value_kind};
 use anyhow::{Context, Result, bail};
@@ -245,7 +246,8 @@ impl ArchCtx<'_> {
                 || self.mellum
                 || self.mimo2
                 || self.nemotron_h
-                || qwen3vl_moe =>
+                || qwen3vl_moe
+                || self.zonos3 =>
             {
                 // `minimax-m2.cpp` never reads `feed_forward_length`, and an all-MoE `lfm2moe` /
                 // `cohere2moe` / `bailingmoe2` / `dots1` / `mimo2` or FFN-less `nemotron_h` file
@@ -441,7 +443,8 @@ impl ArchCtx<'_> {
             || self.gemma4_assistant
             || self.paddleocr
             || self.deepseek2_ocr
-            || self.moshi)
+            || self.moshi
+            || self.zonos3)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -524,6 +527,10 @@ impl ArchCtx<'_> {
     }
 
     /// `(n_kv, n_kv_swa, shortconv_layers)` from `attention.head_count_kv`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "takes precomputed block, head, SWA, and recurrent layer geometry"
+    )]
     pub(super) fn kv_layout(
         &self,
         blocks: BlockCounts,
@@ -532,6 +539,7 @@ impl ArchCtx<'_> {
         swa_window: usize,
         swa_pattern: usize,
         mimo2_swa: &[bool],
+        zonos3_recr: &[bool],
     ) -> Result<(usize, usize, Vec<bool>)> {
         let Self {
             g,
@@ -614,6 +622,17 @@ impl ArchCtx<'_> {
                     n_head,
                 )?;
                 (full, swa, Vec::new())
+            } else if self.zonos3 {
+                let n_kv = zonos3_kv_heads(
+                    g,
+                    &kv_key,
+                    blocks.total,
+                    blocks.trunk,
+                    zonos3_recr,
+                    &head_key,
+                    n_head,
+                )?;
+                (n_kv, n_kv, Vec::new())
             } else {
                 let n_kv = kv_head_count(
                     g,

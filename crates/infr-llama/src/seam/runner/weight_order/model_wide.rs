@@ -108,7 +108,7 @@ pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
         up.wload(&["output_hc_base.weight"])?;
         up.wload(&["output_hc_scale.weight"])?;
     }
-    if up.cx.c.attn_res_block_size > 0 {
+    if up.cx.c.attn_res_block_size > 0 || up.cx.c.zonos3 {
         up.wload(&["output_res_score.weight"])?;
     }
     Ok(())
@@ -308,7 +308,7 @@ pub(super) fn declare_head(d: &mut Declarer<'_>) -> HeadDeclared {
     // indices.
     let hc_head = ((d.cx.c.deepseek4 && !d.cx.c.deepseek41) || d.cx.c.is_hy_v4_core())
         .then(|| declare_hc_triple(d));
-    let output_res_score = (d.cx.c.attn_res_block_size > 0).then(|| d.wpush());
+    let output_res_score = (d.cx.c.attn_res_block_size > 0 || d.cx.c.zonos3).then(|| d.wpush());
     HeadDeclared {
         w_out_norm,
         w_out_norm_b,
@@ -503,7 +503,7 @@ pub(super) fn upload_ones(up: &mut Uploader<'_>) -> AResult<()> {
     // for the MoE router's own input (`rmsnorm_noscale(attn_out)`, see the graph-build wiring) —
     // a SEPARATE ones-vector from the V-norm's above (that one's per-HEAD width; this is the
     // whole residual width).
-    if c.dual_moe() {
+    if c.dual_moe() || c.zonos3 {
         up.vector(&vec![1.0f32; c.n_embd])?;
     }
     // llama4 `Llama4TextL2Norm`: a WEIGHTLESS per-head RMS/L2-norm on Q and K after rope (rope
@@ -539,7 +539,7 @@ pub(super) fn declare_ones(d: &mut Declarer<'_>) -> Ones {
     let v =
         (c.gemma4 || c.gemma3n || (c.dflash && d.cx.has_wv.iter().any(|&w| !w))).then(|| d.wpush());
     let altup = c.gemma3n.then(|| d.wpush());
-    let router = c.dual_moe().then(|| d.wpush());
+    let router = (c.dual_moe() || c.zonos3).then(|| d.wpush());
     let qk = c.kq_l2norm.then(|| d.wpush());
     let hc = (c.deepseek4 || c.qwen4exp || c.is_hy_v4_core() || c.glm5_next).then(|| d.wpush());
     let engram_lookup = (c.hy_v4_flash && c.dsv41_engram.is_some()).then(|| d.wpush());

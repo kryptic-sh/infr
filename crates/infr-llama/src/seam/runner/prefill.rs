@@ -55,6 +55,7 @@ pub(super) fn layer_stack_spannable(c: &Config, e2b: bool) -> bool {
         && !c.has_shared_indexer()
         && !c.deepseek41
         && c.attn_res_block_size == 0
+        && !c.zonos3
 }
 
 /// Prefill the un-cached suffix, all but its last token, in chunks, and return the position the

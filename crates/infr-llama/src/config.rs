@@ -54,6 +54,7 @@ mod rope;
 mod seed_oss;
 mod step35;
 mod vlm_ocr;
+mod zonos3;
 
 pub use deepseek::mla_score_mscale;
 #[cfg(test)]
@@ -561,6 +562,13 @@ pub struct Config {
     /// LayerNorm + learned biases, NORM RoPE, ungated GELU FFN, and `token_embd`-tied output.
     /// `false` for every other arch.
     pub pockettts: bool,
+    /// Zonos3 TTS backbone (`arch::ZONOS3`): hybrid gated-DeltaNet + NORM-RoPE GQA attention,
+    /// cross-layer residual attention (`attn_res_*`), leading dense SiLU blocks + LatentMoE with
+    /// `SoftmaxWeight` gating, and `output` tied to `token_embd.weight`. `false` for every other
+    /// arch.
+    pub zonos3: bool,
+    /// Per-trunk-layer recurrent (gated-DeltaNet) flags for `zonos3`. Empty for every other arch.
+    pub zonos3_recr_layers: Vec<bool>,
     /// Maximum ALiBi head slope bias (`8.0` for `jina-bert-v2`, `0.0` elsewhere).
     pub max_alibi_bias: f32,
     /// Non-causal bidirectional attention (`!attention.causal`): full sequence runs in one pass
@@ -1324,17 +1332,18 @@ impl Config {
     }
 
     /// Whether layer `il` is a gated-DeltaNet linear-attention layer on any hybrid arch
-    /// (`qwen35`/`qwen35moe`, `qwen4exp`, `qwen3next`).
+    /// (`qwen35`/`qwen35moe`, `qwen4exp`, `qwen3next`, `zonos3`).
     pub(crate) fn is_delta_layer(&self, il: usize) -> bool {
         self.is_qwen35_delta_layer(il)
             || self.is_qwen4exp_delta_layer(il)
             || self.is_qwen3next_delta_layer(il)
+            || self.is_zonos3_delta_layer(il)
     }
 
     /// Whether this model uses gated-DeltaNet layers (`qwen35`/`qwen35moe`, `qwen4exp`,
-    /// `qwen3next`).
+    /// `qwen3next`, `zonos3`).
     pub(crate) fn has_deltanet(&self) -> bool {
-        self.qwen35 || self.qwen4exp || self.qwen3next
+        self.qwen35 || self.qwen4exp || self.qwen3next || self.zonos3
     }
 
     /// Whether any layer keeps a recurrent state ([`Config::is_recurrent_layer`]).

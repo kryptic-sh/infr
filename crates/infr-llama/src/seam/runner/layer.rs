@@ -64,6 +64,7 @@ pub(super) struct LayerCtx<'a> {
     pub(super) v_ones: Option<TensorId>,
     pub(super) qk_ones: Option<TensorId>,
     pub(super) hc_ones: Option<TensorId>,
+    pub(super) router_ones: Option<TensorId>,
     pub(super) altup_ones: Option<TensorId>,
     pub(super) engram_lookup_ones: Option<TensorId>,
     pub(super) ln_zero: Option<TensorId>,
@@ -661,6 +662,7 @@ pub(super) fn emit_layer(
             actbuf,
             d_out,
             router_tmp,
+            router_ones: lc.router_ones,
             moe_in,
             moe_out,
             moe_latent,
@@ -792,6 +794,33 @@ pub(super) fn emit_layer(
             });
         }
         mixed
+    } else if c.zonos3 {
+        let res_bank = lc.s.res_bank.expect("zonos3 build declares res_bank");
+        let res_cur = lc.s.res_cur.expect("zonos3 build declares res_cur");
+        let attn_in = if l > 0 {
+            let score_w = lw.attn_res_score.expect("zonos3 layer has attn_res_score");
+            g.push(Op::AttnRes {
+                bank: res_bank,
+                cur: hidden,
+                score_w,
+                dst: res_cur,
+                rows: batch as u32,
+                n_ckpt: (2 * l) as u32,
+                n_embd: ne as u32,
+                eps,
+            });
+            res_cur
+        } else {
+            hidden
+        };
+        g.push(Op::Copy {
+            src: hidden,
+            src_off: 0,
+            dst: res_bank,
+            dst_off: ((2 * l) * batch * ne) as u32,
+            n: (batch * ne) as u32,
+        });
+        attn_in
     } else {
         hidden
     };
@@ -837,6 +866,7 @@ pub(super) fn emit_layer(
         || lw.hc.is_some()
         || lw.q4_hc.is_some()
         || c.attn_res_block_size > 0
+        || c.zonos3
     {
         hn
     } else {
@@ -890,6 +920,7 @@ pub(super) fn emit_layer(
         actbuf,
         d_out,
         router_tmp,
+        router_ones: lc.router_ones,
         moe_in,
         moe_out,
         moe_latent,
@@ -1310,6 +1341,36 @@ fn emit_ffn_input(g: &mut Graph, lc: &LayerCtx<'_>, l: usize, lw: &LayerW) {
             dim: ne as u32,
             eps,
         });
+    } else if c.zonos3 {
+        let res_bank = lc.s.res_bank.expect("zonos3 build declares res_bank");
+        let res_cur = lc.s.res_cur.expect("zonos3 build declares res_cur");
+        let score_w = lw.ffn_res_score.expect("zonos3 layer has ffn_res_score");
+        g.push(Op::AttnRes {
+            bank: res_bank,
+            cur: sub,
+            score_w,
+            dst: res_cur,
+            rows: batch as u32,
+            n_ckpt: (2 * l + 1) as u32,
+            n_embd: ne as u32,
+            eps,
+        });
+        g.push(Op::Copy {
+            src: sub,
+            src_off: 0,
+            dst: res_bank,
+            dst_off: ((2 * l + 1) * batch * ne) as u32,
+            n: (batch * ne) as u32,
+        });
+        let fn_w = lw.ffn_norm.expect("zonos3 layer always has ffn_norm");
+        g.push(Op::RmsNorm {
+            x: res_cur,
+            weight: fn_w,
+            dst: hn,
+            rows: batch as u32,
+            dim: ne as u32,
+            eps,
+        });
     } else {
         #[cfg(feature = "mutations")]
         let keep_residual = crate::mutation::keeps_attn_residual(c, l);
@@ -1444,6 +1505,14 @@ fn emit_ffn_residual(g: &mut Graph, lc: &LayerCtx<'_>, lw: &LayerW, post_ffw_sca
             rows: batch as u32,
             hc: c.hc_mult as u32,
             n_embd: ne as u32,
+        });
+    } else if c.zonos3 {
+        g.push(Op::Copy {
+            src: sub,
+            src_off: 0,
+            dst: hidden,
+            dst_off: 0,
+            n: (batch * ne) as u32,
         });
     } else {
         if c.residual_scale != 0.0 {

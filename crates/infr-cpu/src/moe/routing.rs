@@ -121,6 +121,7 @@ pub fn router_probs(logits: &[f32], gating: MoeGating) -> Vec<f32> {
                 })
                 .collect()
         }
+        MoeGating::SoftmaxWeight => logits.to_vec(),
     }
 }
 

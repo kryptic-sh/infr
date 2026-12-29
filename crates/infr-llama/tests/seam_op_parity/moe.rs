@@ -46,6 +46,7 @@ fn moe_ref(
                 sp.sqrt()
             })
             .collect(),
+        MoeGating::SoftmaxWeight => logits.clone(),
     };
     // Selection-only copy: `bias` shifts top-k selection; the UNBIASED `probs` still drive weights.
     let sel: Vec<f32> = match bias {
@@ -54,9 +55,15 @@ fn moe_ref(
     };
     let idx = select_experts(sel, n_expert_groups, n_expert_groups_used, n_used);
     // norm_w: renormalize the selected (UNBIASED) probs to sum to 1, then scale.
-    let wsum: f32 = idx.iter().map(|&e| probs[e]).sum::<f32>().max(1e-20);
+    let sel_probs: Vec<f32> = if gating == MoeGating::SoftmaxWeight {
+        let sel_logits: Vec<f32> = idx.iter().map(|&e| probs[e]).collect();
+        softmax_ref(&sel_logits)
+    } else {
+        let wsum: f32 = idx.iter().map(|&e| probs[e]).sum::<f32>().max(1e-20);
+        idx.iter().map(|&e| probs[e] / wsum).collect()
+    };
     let mut out = vec![0f32; ne];
-    for &e in &idx {
+    for (&e, &p_e) in idx.iter().zip(&sel_probs) {
         // gate/up are [n_expert, n_ff_exp, ne], down is [n_expert, ne, n_ff_exp] (row-major).
         let gs = e * n_ff_exp * ne;
         let ds = e * ne * n_ff_exp;
@@ -68,7 +75,7 @@ fn moe_ref(
                 silu(g) * u
             })
             .collect();
-        let w_e = probs[e] / wsum * scale;
+        let w_e = p_e * scale;
         for i in 0..ne {
             out[i] += w_e * dot(&down[ds + i * n_ff_exp..ds + (i + 1) * n_ff_exp], &actv);
         }
@@ -258,6 +265,130 @@ fn moe_softmax_groups_parity() {
     assert_eq!(select_experts(softmax_ref(&lead), 2, 1, 2), [0, 1]);
     assert_eq!(select_experts(lead.to_vec(), 2, 1, 2), [2, 3]);
     moe_routing_parity("softmax+groups", MoeGating::Softmax, &lead, None, (2, 1), 2);
+}
+
+/// `MoeGating::SoftmaxWeight` (zonos3): top-k selection ranks raw unbiased logits + `exp_probs_b`,
+/// then weights are softmax over ONLY the `n_used` selected unbiased logits (with `norm_w = false`).
+/// Bias +2.0 on experts 2 and 3 makes selection pick {2, 3} (while unbiased logits pick {0, 1}),
+/// and weights come from `softmax([0.8, 0.6])`, not `softmax([2.8, 2.6, ...])` or all 4 logits.
+#[test]
+fn moe_softmax_weight_bias_parity() {
+    let cpu = infr_cpu::CpuBackend::new();
+    let (ne, n_expert, n_used, n_ff_exp) = (32usize, 4usize, 2usize, 32usize);
+    let mut g = Graph::new();
+    let x = g.input(f32d(ne));
+    let router_x = g.input(f32d(ne));
+    let router = g.weight(f32d(n_expert * ne));
+    let gate_exps = g.weight(f32d(n_expert * n_ff_exp * ne));
+    let up_exps = g.weight(f32d(n_expert * n_ff_exp * ne));
+    let down_exps = g.weight(f32d(n_expert * ne * n_ff_exp));
+    let exp_probs_b = g.weight(f32d(n_expert));
+    let dst = g.output(f32d(ne));
+    g.push(Op::MoeFfn {
+        x,
+        router_x,
+        router,
+        gate_exps,
+        up_exps,
+        down_exps,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: n_ff_exp as u32,
+        scale: 1.0,
+        act: Activation::Silu,
+        gating: MoeGating::SoftmaxWeight,
+        norm_w: false,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: Some(exp_probs_b),
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    let lead = [1.8f32, 1.4, 0.8, 0.6];
+    let bias = [0.0f32, 0.0, 2.0, 2.0];
+    let biased: Vec<f32> = lead.iter().zip(&bias).map(|(a, b)| a + b).collect();
+    assert_eq!(select_experts(biased, 0, 0, 2), [2, 3]);
+    assert_eq!(select_experts(lead.to_vec(), 0, 0, 2), [0, 1]);
+
+    let xi = [1.0f32; 32];
+    let ri: Vec<f32> = (0..n_expert * ne)
+        .map(|i| if i % ne == 0 { lead[i / ne] } else { 0.0 })
+        .collect();
+    let gi = synth(n_expert * n_ff_exp * ne, 31);
+    let ui = synth(n_expert * n_ff_exp * ne, 32);
+    let di = synth(n_expert * ne * n_ff_exp, 33);
+    let ins = [(x, &xi[..]), (router_x, &xi[..])];
+    let ws = [
+        (router, &ri[..]),
+        (gate_exps, &gi[..]),
+        (up_exps, &ui[..]),
+        (down_exps, &di[..]),
+        (exp_probs_b, &bias[..]),
+    ];
+    let c = run(&cpu, &g, &ins, &ws, dst, ne);
+    let reference = moe_ref(
+        &xi,
+        &ri,
+        &gi,
+        &ui,
+        &di,
+        ne,
+        n_expert,
+        n_used,
+        n_ff_exp,
+        1.0,
+        MoeGating::SoftmaxWeight,
+        Some(&bias),
+        0,
+        0,
+    );
+    let e = maxerr(&c, &reference);
+    println!("MoeFfn(softmax-weight+bias) cpu-vs-ref max_err={e:e}");
+    assert!(
+        e < 1e-4,
+        "MoeFfn softmax-weight diverges from reference: max_err={e:e}"
+    );
+    if let Some(vk) = gpu() {
+        let plan = vk.compile(&g).expect("compile");
+        let mut keep = Vec::new();
+        for (id, d) in ins {
+            let buf = vk
+                .alloc(d.len() * 4, BufferUsage::Activations)
+                .expect("alloc in");
+            vk.upload(buf.as_ref(), bytemuck::cast_slice(d)).unwrap();
+            keep.push((id, buf));
+        }
+        for (id, d) in ws {
+            let buf = vk
+                .alloc(d.len() * 4, BufferUsage::Weights)
+                .expect("alloc w");
+            vk.upload(buf.as_ref(), bytemuck::cast_slice(d)).unwrap();
+            keep.push((id, buf));
+        }
+        let obuf = vk.alloc(ne * 4, BufferUsage::Readback).expect("alloc out");
+        let mut b = Bindings::new();
+        for (id, buf) in &keep {
+            b.bind(*id, buf.as_ref());
+        }
+        b.bind(dst, obuf.as_ref());
+        let err = vk
+            .execute(plan.as_ref(), &b)
+            .expect_err("Vulkan must refuse MoeGating::SoftmaxWeight")
+            .to_string();
+        assert!(err.contains("SoftmaxWeight"), "{err}");
+    }
 }
 
 /// `Op::MoeFfn` with DeepSeek V4 gating — `MoeGating::SqrtSoftplus` (`sqrt(softplus(logit))`,

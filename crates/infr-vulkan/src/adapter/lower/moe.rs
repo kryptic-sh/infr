@@ -88,6 +88,11 @@ pub(in crate::adapter) fn moe_route(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
         infr_core::graph::MoeGating::Softmax => 0u32,
         infr_core::graph::MoeGating::Sigmoid => 1u32,
         infr_core::graph::MoeGating::SqrtSoftplus => 2u32,
+        infr_core::graph::MoeGating::SoftmaxWeight => {
+            return Err(be(
+                "vulkan adapter: MoeGating::SoftmaxWeight is not yet implemented",
+            ));
+        }
     };
     let bias_buf: &dyn Buffer = match exp_probs_b {
         Some(epb) => r(*epb)?,
@@ -306,6 +311,11 @@ pub(in crate::adapter) fn moe_ffn(
         infr_core::graph::MoeGating::Softmax => 0u32,
         infr_core::graph::MoeGating::Sigmoid => 1u32,
         infr_core::graph::MoeGating::SqrtSoftplus => 2u32,
+        infr_core::graph::MoeGating::SoftmaxWeight => {
+            return Err(be(
+                "vulkan adapter: MoeGating::SoftmaxWeight is not yet implemented",
+            ));
+        }
     };
     // exp_probs_b: resolve if present, else bind the backend's placeholder (the shader
     // ignores it when `has_bias == 0`). One float is enough — the shader reads only

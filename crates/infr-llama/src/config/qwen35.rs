@@ -183,15 +183,17 @@ impl ArchCtx<'_> {
             falcon_h1,
             granite_hybrid,
             plamo2,
+            zonos3,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // qwen35 / qwen4exp / qwen3next (gated-DeltaNet hybrid) and nemotron_h / falcon-h1 /
-        // granitehybrid / plamo2 (Mamba-2 hybrid) extras. These metadata keys sit directly under
-        // `{arch}.*` (NOT `{arch}.attention.*`).
+        // qwen35 / qwen4exp / qwen3next / zonos3 (gated-DeltaNet hybrid) and nemotron_h /
+        // falcon-h1 / granitehybrid / plamo2 (Mamba-2 hybrid) extras. These metadata keys sit
+        // directly under `{arch}.*` (NOT `{arch}.attention.*`).
         let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = if qwen35
             || qwen4exp
             || qwen3next
+            || zonos3
             || nemotron_h
             || falcon_h1
             || granite_hybrid
@@ -202,6 +204,7 @@ impl ArchCtx<'_> {
                 let value = meta_u64(g, &key)?.with_context(|| format!("{} {k}", self.arch))?;
                 if qwen4exp
                     || qwen3next
+                    || zonos3
                     || nemotron_h
                     || falcon_h1
                     || granite_hybrid

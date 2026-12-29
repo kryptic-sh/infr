@@ -490,6 +490,21 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
                 add(&SHEXP_SCALES);
             }
         }
+        // `llama_model_zonos3::graph`: DeltaNet (`attn_qkv`, `attn_gate`, `ssm_alpha`, `ssm_beta`,
+        // `ssm_out`), attention (`QKV_SCALES`, `attn_gate`, `attn_output`), dense `build_ffn`,
+        // LatentMoE (`ffn_gate_inp`, `ffn_latent_down`, `ffn_latent_up`), and `output`.
+        arch::ZONOS3 => {
+            add(&["ssm_alpha", "ssm_beta", "ssm_out", "attn_gate"]);
+            add(&QKV_SCALES);
+            add(&[
+                "attn_output",
+                "output",
+                "ffn_gate_inp",
+                "ffn_latent_down",
+                "ffn_latent_up",
+            ]);
+            add(&FFN_SCALES);
+        }
         // `llama_model_qwen3next::graph`: DeltaNet (`attn_qkv`+`attn_gate` or legacy `ssm_in`,
         // `ssm_ba`, `ssm_out`), gated attention (`attn_q`/`attn_k`/`attn_v`/`attn_output`),
         // routed + gated shared experts, output_s.

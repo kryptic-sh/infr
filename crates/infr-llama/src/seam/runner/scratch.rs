@@ -147,8 +147,12 @@ pub(super) fn declare_scratch(
     } else {
         None
     };
-    let (res_bank, res_cur) = if c.attn_res_block_size > 0 {
-        let max_ckpt = c.n_layer.div_ceil(c.attn_res_block_size).max(1);
+    let (res_bank, res_cur) = if c.attn_res_block_size > 0 || c.zonos3 {
+        let max_ckpt = if c.zonos3 {
+            (2 * c.n_layer).max(1)
+        } else {
+            c.n_layer.div_ceil(c.attn_res_block_size).max(1)
+        };
         (
             Some(g.internal(f32d(max_ckpt * batch * ne))),
             Some(g.internal(f32_2d(batch, ne))),
@@ -231,7 +235,7 @@ pub(super) fn declare_scratch(
     let head_gate = lfm_scratch
         .filter(|_| c.lfm3)
         .map(|(_, _, gate)| gate)
-        .or_else(|| c.step35.then(|| g.internal(f32_2d(batch, c.max_n_head()))));
+        .or_else(|| (c.step35 || c.zonos3).then(|| g.internal(f32_2d(batch, c.max_n_head()))));
     let par_attn = c.cohere2.then(|| g.internal(f32_2d(batch, ne)));
 
     Scratch {

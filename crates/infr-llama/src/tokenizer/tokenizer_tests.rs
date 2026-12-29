@@ -1937,3 +1937,21 @@ fn mistyped_tokenizer_metadata_is_refused() {
         &["tokenizer.ggml.metaspace.prepend_scheme", "not a string"],
     );
 }
+
+#[test]
+fn zonos3_pre_tokenizer_compiles_and_splits_superbpe() {
+    assert!(
+        BPE_PRE_TYPES
+            .iter()
+            .any(|(name, _, ignore)| *name == "zonos3" && !ignore),
+        "zonos3 must be registered in BPE_PRE_TYPES"
+    );
+    assert_eq!(
+        pre_chunks(&[ZONOS3_PRE_RE], "hello world 1234!!   "),
+        vec!["hello world ", "123", "4", "!!", "   "]
+    );
+    assert_eq!(
+        pre_chunks(&[ZONOS3_PRE_RE], "foo   bar"),
+        vec!["foo", "  ", " bar"]
+    );
+}

@@ -485,6 +485,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         v_ones,
         qk_ones,
         hc_ones,
+        router_ones,
         altup_ones,
         engram_lookup_ones,
         ln_zero,

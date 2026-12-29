@@ -22,6 +22,7 @@ pub(super) struct FfnCtx<'a> {
     pub(super) actbuf: TensorId,
     pub(super) d_out: TensorId,
     pub(super) router_tmp: TensorId,
+    pub(super) router_ones: Option<TensorId>,
     pub(super) moe_in: TensorId,
     pub(super) moe_out: TensorId,
     pub(super) moe_latent: Option<TensorId>,
@@ -411,6 +412,22 @@ fn emit_moe(
         });
         sel
     });
+    let router_x = if c.zonos3 {
+        let ones = f
+            .router_ones
+            .expect("zonos3 MoE build always declares router_ones");
+        g.push(Op::RmsNorm {
+            x: hn,
+            weight: ones,
+            dst: f.router_tmp,
+            rows: batch as u32,
+            dim: ne as u32,
+            eps: cx.eps,
+        });
+        f.router_tmp
+    } else {
+        hn
+    };
     // The teacher-forced harness (`RouteTap`): read the router's own selection
     // back and, on a forced run, take the reference's in its place. A selection
     // that is supplied leaves the bias and the groups nothing to rank, which is
@@ -424,7 +441,7 @@ fn emit_moe(
             batch,
             ne,
             &mc,
-            hn,
+            router_x,
             router,
             exp_probs_b,
             bias.map(|b| b.router),
@@ -448,7 +465,7 @@ fn emit_moe(
     };
     g.push(Op::MoeFfn {
         x: moe_in_x,
-        router_x: hn, // router always reads the full `n_embd` normed input
+        router_x,
         router,
         gate_exps,
         up_exps,

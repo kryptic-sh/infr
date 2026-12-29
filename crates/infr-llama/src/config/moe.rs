@@ -125,6 +125,9 @@ impl ArchCtx<'_> {
             (hy_v4 || hy_v4_flash) && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
         let nemotron_h_has_moe =
             nemotron_h && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
+        let zonos3_has_moe = self.zonos3
+            && (meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) < n_layer as u64
+                || meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0));
         let granite_hybrid_has_moe =
             granite_hybrid && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
         let deepseek2_ocr_has_moe = self.deepseek2_ocr
@@ -174,6 +177,7 @@ impl ArchCtx<'_> {
             || nomic_bert_moe
             || llada_moe
             || deepseek2_ocr_has_moe
+            || zonos3_has_moe
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -273,7 +277,13 @@ impl ArchCtx<'_> {
                     n_layer_all,
                     n_ff / n_used,
                 )?
-            } else if glm_dsa || glm5_next || mistral_large4 || kimi_linear || kimi_k3 || minimax_m3
+            } else if glm_dsa
+                || glm5_next
+                || mistral_large4
+                || kimi_linear
+                || kimi_k3
+                || minimax_m3
+                || self.zonos3
             {
                 glm_dsa_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if qwen4exp || deepseek4 {
@@ -555,6 +565,16 @@ impl ArchCtx<'_> {
                 // `norm_w = false`, but `load_arch_hparams` never reads `expert_weights_scale`, so
                 // it stays at `0.0` (unscaled = `1.0`).
                 (infr_core::graph::MoeGating::Softmax, false, false, 1.0)
+            } else if self.zonos3 {
+                // `zonos3.cpp`: picks top-k of `logits + bias`, then takes softmax over the
+                // picked logits (`LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX_WEIGHT`), `norm_w = false`,
+                // unscaled.
+                (
+                    infr_core::graph::MoeGating::SoftmaxWeight,
+                    false,
+                    false,
+                    1.0,
+                )
             } else {
                 // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma, gpt-oss (whose builder asks
                 // for a softmax over the selected biased logits, the same weights as a full-row

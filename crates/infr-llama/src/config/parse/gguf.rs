@@ -84,6 +84,7 @@ use super::super::step35::{
     step35_checks, step35_head_counts, step35_kv_heads, step35_moe_layers, step35_swa_pattern,
 };
 use super::super::vlm_ocr::{parse_mrope_sections, vlm_ocr_checks};
+use super::super::zonos3::{zonos3_checks, zonos3_recurrent_layers};
 use super::super::{Config, LLAMA4_ATTN_CHUNK, NemotronLayerRole, PoolingType};
 use super::{
     ArchCtx, BlockCounts, arch_qk_norm, declared_context_length, fused_exps_layers,
@@ -216,6 +217,7 @@ impl Config {
             deepseek2_ocr,
             moshi,
             pockettts,
+            zonos3,
             ..
         } = cx;
         if dflash {
@@ -355,7 +357,7 @@ impl Config {
             || afmoe
         {
             meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize
-        } else if cohere2_moe || minicpm5_moe || bailingmoe3 || dots3note {
+        } else if cohere2_moe || minicpm5_moe || bailingmoe3 || dots3note || zonos3 {
             model_number(
                 &mk("leading_dense_block_count"),
                 cx.req_u64("leading_dense_block_count")?,
@@ -658,6 +660,11 @@ impl Config {
         } else {
             Vec::new()
         };
+        let zonos3_recr_layers = if zonos3 {
+            zonos3_recurrent_layers(g, &arch, n_layer_all, n_layer)?
+        } else {
+            Vec::new()
+        };
         let (n_kv, n_kv_swa, mixer_layers) = if step35 || gemma4_assistant {
             let (full, swa) = step35_kv_heads(
                 g,
@@ -680,6 +687,7 @@ impl Config {
                 swa_window,
                 swa_pattern,
                 &mimo2_swa,
+                &zonos3_recr_layers,
             )?
         };
         let (shortconv_layers, mamba2_layers) = if granite_hybrid || plamo2 {
@@ -933,6 +941,8 @@ impl Config {
         ) = cx.diffusion_sampler()?;
         let moe_latent_size = if nemotron_h {
             cx.opt_number("moe_latent_size")?
+        } else if zonos3 {
+            cx.req_dim("moe_latent_size")?
         } else if kimi_k3 {
             cx.opt_number("expert_latent_length")?
         } else {
@@ -1284,6 +1294,8 @@ impl Config {
             deepseek2_ocr,
             moshi,
             pockettts,
+            zonos3,
+            zonos3_recr_layers,
             max_alibi_bias,
             non_causal,
             n_token_types,
@@ -1538,6 +1550,9 @@ impl Config {
         }
         if moshi || pockettts {
             moshi_pockettts_checks(g, &cfg)?;
+        }
+        if zonos3 {
+            zonos3_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

@@ -215,7 +215,11 @@ pub(super) fn emit_lm_head(
     }
     let tail_in =
         if let (Some(bank), Some(cur), Some(score_w)) = (res_bank, res_cur, output_res_score) {
-            let n_ckpt = c.n_layer.div_ceil(c.attn_res_block_size);
+            let n_ckpt = if c.zonos3 {
+                2 * c.n_layer
+            } else {
+                c.n_layer.div_ceil(c.attn_res_block_size)
+            };
             if n_ckpt > 0 {
                 g.push(Op::AttnRes {
                     bank,

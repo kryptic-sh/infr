@@ -716,6 +716,8 @@ pub(super) fn session_stable(
         .map(|l| {
             if c.step35 || c.jina_bert_v2 {
                 tensor_present(l, "attn_q_norm.weight")
+            } else if c.zonos3 {
+                !c.is_delta_layer(l)
             } else {
                 c.qk_norm
             }
@@ -723,7 +725,7 @@ pub(super) fn session_stable(
         .collect();
     let has_k_norm: Vec<bool> = (0..c.n_layer)
         .map(|l| {
-            if c.gemma4_assistant {
+            if c.gemma4_assistant || c.zonos3 {
                 false
             } else if c.step35 || c.jina_bert_v2 {
                 tensor_present(l, "attn_k_norm.weight")
@@ -779,6 +781,8 @@ pub(super) fn session_stable(
                 g.tensors()
                     .iter()
                     .any(|t| t.name == format!("blk.{l}.attn_gate.weight"))
+            } else if c.zonos3 {
+                !c.is_delta_layer(l)
             } else {
                 c.minicpm5_moe || c.afmoe
             }
@@ -859,7 +863,7 @@ pub(super) fn session_stable(
     let has_latent_moe: Vec<bool> = (0..c.n_layer)
         .map(|l| {
             (c.nemotron_h && c.is_moe_layer(l) && tensor_present(l, "ffn_latent_down.weight"))
-                || (c.kimi_k3 && c.is_moe_layer(l) && c.moe_latent_size > 0)
+                || ((c.kimi_k3 || c.zonos3) && c.is_moe_layer(l) && c.moe_latent_size > 0)
         })
         .collect();
     let has_routed_norm: Vec<bool> = (0..c.n_layer)

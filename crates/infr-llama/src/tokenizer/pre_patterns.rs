@@ -138,3 +138,7 @@ pub(super) const AFMOE_PRE_RES: [&str; 3] = [
     "[一-鿿㐀-䶿豈-﫿぀-ゟ゠-ヿ･-ﾟ⼀-⿟เ-๿຀-໿ក-៿က-႟ꩠ-ꩿꧠ-꧿가-힯ᄀ-ᇿ]+",
     r##"[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"##,
 ];
+
+/// Zonos3 SuperBPE pre-tokenizer regex (`tokenizer.ggml.pre == "zonos3"` → llama.cpp's
+/// `LLAMA_VOCAB_PRE_TYPE_ZONOS3`): no split on whitespace, tokens can span several words.
+pub(super) const ZONOS3_PRE_RE: &str = r"\p{N}{1,3}| ?[^\s\p{L}\p{N}]{2,}[\r\n/]*| +(?!\S)";

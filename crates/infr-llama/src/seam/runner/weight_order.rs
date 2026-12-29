@@ -646,7 +646,7 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
             up.wload_layer(l, "attn_norm_2.weight")?;
         }
     }
-    if c.attn_res_block_size > 0 {
+    if c.attn_res_block_size > 0 || c.zonos3 {
         up.wload_layer(l, "attn_res_score.weight")?;
         up.wload_layer(l, "ffn_res_score.weight")?;
     }
@@ -703,7 +703,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
             None,
         )
     };
-    let (attn_res_score, ffn_res_score) = if c.attn_res_block_size > 0 {
+    let (attn_res_score, ffn_res_score) = if c.attn_res_block_size > 0 || c.zonos3 {
         (Some(d.wpush()), Some(d.wpush()))
     } else {
         (None, None)
@@ -1169,8 +1169,8 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
             up.layer_has_epb[l] = true;
         }
     }
-    // MiniMax M2 & M3 / GLM5-Next / LFM2-MoE / MiniCPM5-MoE / AFMoE / BailingMoe3 / Dots3Note:
-    // `exp_probs_b.bias` is created unconditionally per MoE layer.
+    // MiniMax M2 & M3 / GLM5-Next / LFM2-MoE / MiniCPM5-MoE / AFMoE / BailingMoe3 / Dots3Note /
+    // Zonos3: `exp_probs_b.bias` is created unconditionally per MoE layer.
     if c.minimax_m2
         || c.minimax_m3
         || c.glm5_next
@@ -1179,6 +1179,7 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         || c.afmoe
         || c.bailingmoe3
         || c.dots3note
+        || c.zonos3
     {
         up.wload_layer(l, "exp_probs_b.bias")?;
         up.layer_has_epb[l] = true;
@@ -1202,6 +1203,10 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
             up.wload_layer(l, "ffn_routed_norm.weight")?;
         }
         up.wload_layer(l, "ffn_routed_up.weight")?;
+    }
+    if c.zonos3 && up.cx.has_latent_moe[l] {
+        up.wload_layer(l, "ffn_latent_down.weight")?;
+        up.wload_layer(l, "ffn_latent_up.weight")?;
     }
     if c.shexp_ff > 0 {
         // Shared expert (qwen35moe / llama4): a dense SwiGLU FFN alongside the routed
@@ -1289,6 +1294,8 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
             cx.has_routed_norm[l].then(|| d.wpush()),
             Some(d.wpush()),
         )
+    } else if c.zonos3 && cx.has_latent_moe[l] {
+        (Some(d.wpush()), None, Some(d.wpush()))
     } else {
         (latent_down, None, latent_up)
     };

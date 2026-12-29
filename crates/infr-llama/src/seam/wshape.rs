@@ -55,7 +55,9 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "token_embd_norm.bias" if c.is_bert_encoder() => return Some(vec![ne]),
         "token_types.weight" if c.is_bert_encoder() => return Some(vec![ne, c.n_token_types]),
         "output.bias" if c.dream => return Some(vec![c.vocab]),
-        "output_res_score.weight" if c.attn_res_block_size > 0 => return Some(vec![ne]),
+        "output_res_score.weight" if c.attn_res_block_size > 0 || c.zonos3 => {
+            return Some(vec![ne]);
+        }
         "rope_freqs.weight" if c.mistral_large4 || c.llada => return Some(vec![c.qk_rope_dim / 2]),
         // V4 / Hy4 hyper-connection head, collapsing the `hc_mult` residual streams before
         // `output_norm`.
@@ -177,7 +179,9 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
             vec![ne]
         }
         "ffn_norm" if c.falcon_h1 => vec![ne],
-        "attn_res_score.weight" | "ffn_res_score.weight" if c.attn_res_block_size > 0 => {
+        "attn_res_score.weight" | "ffn_res_score.weight"
+            if c.attn_res_block_size > 0 || c.zonos3 =>
+        {
             vec![ne]
         }
         // qwen4exp hyper-connections: two mixers per layer (pre-attn, pre-MoE).
@@ -228,13 +232,13 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_q.bias" if attn => vec![qrow],
         "attn_k.bias" | "attn_v.bias" if attn => vec![kvrow],
         "attn_q_norm.weight" if attn => {
-            if c.plamo2 {
+            if c.plamo2 || c.zonos3 {
                 vec![hd, nh]
             } else {
                 vec![if c.full_proj_qk_norm { qrow } else { hd }]
             }
         }
-        "attn_k_norm.weight" if attn => {
+        "attn_k_norm.weight" if attn && !c.zonos3 => {
             if c.plamo2 {
                 vec![hd, nkv]
             } else {
@@ -279,8 +283,8 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         }
         "hc_attn_scale.weight" | "hc_ffn_scale.weight" if c.glm5_next => vec![3],
         "attn_sub_norm.weight" if attn => vec![qrow],
-        // LFM3's and step35's per-head output gate: one logit per head (`Op::HeadGate`).
-        "attn_gate.weight" if attn && (c.lfm3 || c.step35) => vec![ne, nh],
+        // LFM3's, step35's, and zonos3's per-head output gate: one logit per head (`Op::HeadGate`).
+        "attn_gate.weight" if attn && (c.lfm3 || c.step35 || c.zonos3) => vec![ne, nh],
         // MiniCPM5-MoE and AFMoE elementwise attention output gate: one logit per Q lane.
         "attn_gate.weight" if attn && (c.minicpm5_moe || c.afmoe) => vec![ne, qrow],
         // qwen35 / qwen4exp / qwen3next gated-DeltaNet linear-attention mixer.
@@ -463,10 +467,14 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "ffn_routed_norm.weight" if moe_layer && c.kimi_k3 && c.moe_latent_size > 0 => {
             vec![c.moe_latent_size]
         }
-        "ffn_latent_down.weight" if moe_layer && c.nemotron_h && c.moe_latent_size > 0 => {
+        "ffn_latent_down.weight"
+            if moe_layer && (c.nemotron_h || c.zonos3) && c.moe_latent_size > 0 =>
+        {
             vec![ne, c.moe_latent_size]
         }
-        "ffn_latent_up.weight" if moe_layer && c.nemotron_h && c.moe_latent_size > 0 => {
+        "ffn_latent_up.weight"
+            if moe_layer && (c.nemotron_h || c.zonos3) && c.moe_latent_size > 0 =>
+        {
             vec![c.moe_latent_size, ne]
         }
         "ffn_routed_down.weight" if moe_layer && c.hy_v4_flash && c.expert_latent_length > 0 => {

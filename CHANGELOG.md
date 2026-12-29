@@ -55,6 +55,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **LFM2 & LFM2-MoE (CPU)** — added CPU reference support for Liquid AI `lfm2`
+  and `lfm2moe` hybrid short-convolution/GQA models (`token_embd_norm.weight`,
+  optional uniform SWA on `lfm2`, and routed MoE with `exp_probs_b.bias` on
+  `lfm2moe`), verified against `llama.cpp` (`<= 2.38e-6`); non-CPU backends are
+  explicitly refused pending GPU verification.
 - **Vulkan shallow SWA prefill fix and 7-architecture GPU parity** — restricted
   `split_k_fixed_chunk` in `attention/route.rs` to `nonfa_too_big || span > 512`
   so shallow `cap_short`/`ring_past` SWA prefills stay on `SplitK` instead of

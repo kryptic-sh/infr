@@ -1,27 +1,87 @@
-//! [`TextDiffusionChat`]: the CPU masked text-diffusion [`ChatModel`] (`dream`, `llada`, `llada-moe`).
+//! [`TextDiffusionChat`]: the masked text-diffusion [`ChatModel`] (`dream`, `llada`, `llada-moe`)
+//! on CPU or Vulkan.
 
 use super::ChatModel;
 use crate::diffusion::{
-    CpuMaskedDiffusionSession, MaskedDiffusionParams, StepView, masked_diffusion_generate,
+    CpuMaskedDiffusionSession, MaskedDiffusionParams, MaskedDiffusionSession, StepView,
+    VulkanMaskedDiffusionSession, masked_diffusion_generate,
 };
 use crate::{GenStats, SeamModel};
 use anyhow::Result;
 
-/// Masked text-diffusion chat adapter (`dream`, `llada`, `llada-moe`) running on CPU via
-/// [`CpuMaskedDiffusionSession`] and [`masked_diffusion_generate`].
+enum TextDiffusionSession {
+    Cpu(Box<CpuMaskedDiffusionSession>),
+    Vulkan(Box<VulkanMaskedDiffusionSession>),
+}
+
+impl TextDiffusionSession {
+    fn reset(&mut self) {
+        match self {
+            Self::Cpu(s) => s.reset(),
+            Self::Vulkan(s) => s.reset(),
+        }
+    }
+}
+
+impl MaskedDiffusionSession for TextDiffusionSession {
+    fn step_logits(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<Vec<f32>> {
+        match self {
+            Self::Cpu(s) => s.step_logits(model, tokens),
+            Self::Vulkan(s) => s.step_logits(model, tokens),
+        }
+    }
+}
+
+/// Masked text-diffusion chat adapter (`dream`, `llada`, `llada-moe`) running on CPU
+/// ([`CpuMaskedDiffusionSession`]) or Vulkan ([`VulkanMaskedDiffusionSession`]) via
+/// [`masked_diffusion_generate`].
 pub struct TextDiffusionChat {
     model: SeamModel,
-    sess: CpuMaskedDiffusionSession,
+    sess: TextDiffusionSession,
     owner: super::CacheOwner,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl TextDiffusionChat {
+    /// Reference CPU session (`INFR_DEV=cpu`).
     pub fn new(model: SeamModel) -> Self {
+        Self::new_cpu(model)
+    }
+
+    /// Reference CPU session (`INFR_DEV=cpu`).
+    pub fn new_cpu(model: SeamModel) -> Self {
         Self {
             model,
-            sess: CpuMaskedDiffusionSession::new(),
+            sess: TextDiffusionSession::Cpu(Box::new(CpuMaskedDiffusionSession::new())),
             owner: Default::default(),
+        }
+    }
+
+    /// Production Vulkan session on the default GPU.
+    pub fn new_vulkan(model: SeamModel) -> Self {
+        Self {
+            model,
+            sess: TextDiffusionSession::Vulkan(Box::new(VulkanMaskedDiffusionSession::new())),
+            owner: Default::default(),
+        }
+    }
+
+    /// Production Vulkan session pinned to physical device `idx` (`VulkanN`).
+    pub fn new_vulkan_on(model: SeamModel, idx: usize) -> Self {
+        Self {
+            model,
+            sess: TextDiffusionSession::Vulkan(Box::new(VulkanMaskedDiffusionSession::new_on(idx))),
+            owner: Default::default(),
+        }
+    }
+
+    fn effective_max_ctx(&mut self) -> Result<usize> {
+        match &mut self.sess {
+            TextDiffusionSession::Cpu(_) => Ok(crate::seam::one_shot_ctx(
+                self.model.config(),
+                self.model.engine_cfg(),
+            )),
+            TextDiffusionSession::Vulkan(s) => Ok(s.ensure_session(&self.model)?.max_ctx),
         }
     }
 
@@ -48,14 +108,14 @@ impl TextDiffusionChat {
             self.sess.reset();
         }
 
-        let cfg = self.model.config();
-        let Some(mask_token_id) = cfg.mask_token else {
+        let Some(mask_token_id) = self.model.config().mask_token else {
             anyhow::bail!(
                 "arch={arch} has no mask token (`tokenizer.ggml.mask_token_id` or `<|mask|>`/`[MASK]` in vocabulary)"
             );
         };
 
-        let max_ctx = crate::seam::one_shot_ctx(cfg, self.model.engine_cfg());
+        let max_ctx = self.effective_max_ctx()?;
+        let cfg = self.model.config();
         if prompt_tokens.len() >= max_ctx {
             return Err(crate::ContextOverflow {
                 prompt: prompt_tokens.len(),
@@ -122,25 +182,45 @@ impl ChatModel for TextDiffusionChat {
     }
 
     fn max_prompt_tokens(&self) -> Option<usize> {
-        Some(
-            crate::seam::one_shot_ctx(self.model.config(), self.model.engine_cfg())
-                .saturating_sub(1),
-        )
+        self.ctx_len().map(|c| c.saturating_sub(1))
     }
 
     fn device_name(&self) -> Option<String> {
-        Some("cpu".into())
+        match &self.sess {
+            TextDiffusionSession::Cpu(_) => Some("cpu".into()),
+            TextDiffusionSession::Vulkan(s) => s.device_name(),
+        }
     }
 
     fn ctx_len(&self) -> Option<usize> {
-        Some(crate::seam::one_shot_ctx(
-            self.model.config(),
-            self.model.engine_cfg(),
-        ))
+        match &self.sess {
+            TextDiffusionSession::Cpu(_) => Some(crate::seam::one_shot_ctx(
+                self.model.config(),
+                self.model.engine_cfg(),
+            )),
+            TextDiffusionSession::Vulkan(s) => s.max_ctx().or_else(|| {
+                Some(crate::seam::one_shot_ctx(
+                    self.model.config(),
+                    self.model.engine_cfg(),
+                ))
+            }),
+        }
     }
 
     fn reset_kv(&mut self) {
         self.sess.reset();
+    }
+
+    fn warmup(&mut self) -> Result<()> {
+        if matches!(self.sess, TextDiffusionSession::Vulkan(_)) {
+            crate::with_profiling_suppressed(|| -> Result<()> {
+                let tok = self.model.config().mask_token.unwrap_or(0);
+                let _ = self.sess.step_logits(&self.model, &[tok, tok])?;
+                self.sess.reset();
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     fn generate(

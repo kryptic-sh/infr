@@ -42,17 +42,36 @@ pub(super) fn text_diffusion_forward(cx: TextDiffusionCtx<'_>) -> AResult<(Vec<u
         build,
     } = cx;
     let m = prompt.len();
-    let scale = c.embed_scale();
-    let mut hidden_vals = Vec::with_capacity(m * ne);
-    let token_embd = token_embd.get()?;
-    for &tok in prompt {
-        let base = tok as usize * ne;
-        hidden_vals.extend(token_embd[base..base + ne].iter().map(|&x| x * scale));
-    }
+    let use_ids = build.gpu_embed;
+    let ids_buf = if use_ids {
+        let tok_ids: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
+        let buf = be
+            .alloc(m * 4, BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        be.upload(buf.as_ref(), bytemuck::cast_slice(&tok_ids))
+            .map_err(|e| anyhow!("{e}"))?;
+        Some(buf)
+    } else {
+        None
+    };
+    let hidden_buf = if !use_ids {
+        let scale = c.embed_scale();
+        let mut hidden_vals = Vec::with_capacity(m * ne);
+        let token_embd = token_embd.get()?;
+        for &tok in prompt {
+            let base = tok as usize * ne;
+            hidden_vals.extend(token_embd[base..base + ne].iter().map(|&x| x * scale));
+        }
+        let buf = be
+            .alloc(m * ne * 4, BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        be.upload(buf.as_ref(), bytemuck::cast_slice(&hidden_vals))
+            .map_err(|e| anyhow!("{e}"))?;
+        Some(buf)
+    } else {
+        None
+    };
     let positions: Vec<i32> = (0..m as i32).collect();
-    let hidden_buf = be
-        .alloc(m * ne * 4, BufferUsage::Staging)
-        .map_err(|e| anyhow!("{e}"))?;
     let pos_buf = be
         .alloc(m * 4, BufferUsage::Staging)
         .map_err(|e| anyhow!("{e}"))?;
@@ -69,8 +88,6 @@ pub(super) fn text_diffusion_forward(cx: TextDiffusionCtx<'_>) -> AResult<(Vec<u
         .transpose()
         .map_err(|e| anyhow!("{e}"))?;
 
-    be.upload(hidden_buf.as_ref(), bytemuck::cast_slice(&hidden_vals))
-        .map_err(|e| anyhow!("{e}"))?;
     be.upload(pos_buf.as_ref(), bytemuck::cast_slice(&positions))
         .map_err(|e| anyhow!("{e}"))?;
 
@@ -88,7 +105,7 @@ pub(super) fn text_diffusion_forward(cx: TextDiffusionCtx<'_>) -> AResult<(Vec<u
             gpu_sample: false,
             gpu_penalties: false,
             copy_logits_to_host: false,
-            use_ids: false,
+            use_ids,
             replay_only: false,
             mtp_verify: false,
             span: None,
@@ -97,7 +114,11 @@ pub(super) fn text_diffusion_forward(cx: TextDiffusionCtx<'_>) -> AResult<(Vec<u
     let plan = be.compile(&tg).map_err(|e| anyhow!("{e}"))?;
     let step_bufs = upload_step_inputs(be, &th)?;
     let mut tb = Bindings::new();
-    tb.bind(th.hidden, hidden_buf.as_ref());
+    if let Some(buf) = &ids_buf {
+        tb.bind(th.tok_ids.expect("use_ids declares tok_ids"), buf.as_ref());
+    } else if let Some(buf) = &hidden_buf {
+        tb.bind(th.hidden, buf.as_ref());
+    }
     tb.bind(th.positions, pos_buf.as_ref());
     bind_layer_io(&mut tb, &th, 0..c.n_layer, &bufs, &step_bufs[..]);
     tb.bind(

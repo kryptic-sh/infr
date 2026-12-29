@@ -15,7 +15,7 @@ pub mod masked;
 
 pub use masked::{
     CpuMaskedDiffusionSession, DiffusionAlgorithm, DiffusionSchedule, MaskedDiffusionParams,
-    MaskedDiffusionSession, masked_diffusion_generate,
+    MaskedDiffusionSession, VulkanMaskedDiffusionSession, masked_diffusion_generate,
 };
 
 use crate::seam::DenoiseOutcome;

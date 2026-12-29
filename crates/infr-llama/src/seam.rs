@@ -787,6 +787,59 @@ pub(crate) fn embed_dense_vulkan_session(
     Ok((vec_out, stats.n_cached))
 }
 
+/// All-positions raw logits on the Vulkan seam through a caller-held [`SeamKv`] for non-causal
+/// text diffusion (`dream`, `llada`, `llada-moe`): keeps bound weights and session buffers warm
+/// across diffusion steps. Returns `[tokens.len() * vocab]` floats.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn text_diffusion_logits_vulkan_session(
+    vk: &infr_vulkan::VulkanBackend,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    tokens: &[u32],
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+) -> AResult<Vec<f32>> {
+    debug_assert_scope_for(vk);
+    pin_model_chunk_cap(cfg, vk);
+    let bind = if state.is_some() {
+        warm_binder()
+    } else {
+        let _gp = req.and_then(|r| r.gate_pass());
+        vulkan_moe_binder(vk, g, cfg, ec, true, want_ctx)?
+    };
+    let mut logits = Vec::new();
+    generate_dense_backend(
+        vk,
+        &*bind,
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        tokens,
+        0,
+        |_| {},
+        state,
+        want_ctx,
+        ForwardJob {
+            req,
+            verify: Some(&mut logits),
+            ..Default::default()
+        },
+    )?;
+    vk.print_moe_pager_stats();
+    vk.print_dense_pager_stats();
+    Ok(logits)
+}
+
 /// Metal seam runner: the SAME dense forward as [`generate_dense_cpu`], on the reference Metal
 /// backend through the agnostic [`Graph`](infr_core::graph::Graph). Weights are uploaded to Metal
 /// buffers in their NATIVE GGUF dtype (the backend dequantizes lazily in its own `bytes_to_f32`,

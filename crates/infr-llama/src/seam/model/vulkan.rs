@@ -411,6 +411,39 @@ impl SeamModel {
         res
     }
 
+    /// Run one non-causal text diffusion forward over `tokens` on a persistent Vulkan session
+    /// ([`DenseVulkanSession`]), keeping weights and session buffers warm across diffusion steps.
+    pub fn text_diffusion_step_logits_vulkan(
+        &self,
+        session: &mut DenseVulkanSession,
+        tokens: &[u32],
+        req: Option<&crate::sampling::RequestCtx>,
+    ) -> Result<Vec<f32>> {
+        let slot = session.pool.pick(
+            &session.be,
+            &self.cfg,
+            &session.cfg,
+            tokens,
+            req.and_then(|r| r.tenant()),
+        )?;
+        let max_ctx = session.max_ctx;
+        let _scope = crate::seam::PlacementScope::enter(session.pins().clone());
+        let res = crate::seam::text_diffusion_logits_vulkan_session(
+            &session.be,
+            &self.gguf,
+            &self.cfg,
+            &session.cfg,
+            self.embd(),
+            self.per_layer_embd.as_ref(),
+            tokens,
+            &mut session.pool.slots[slot],
+            max_ctx,
+            req,
+        );
+        session.refresh_max_ctx(slot);
+        res
+    }
+
     /// Run the dense decode through the agnostic compute seam on the **Vulkan** backend — the GPU
     /// twin of [`generate_cpu`](Self::generate_cpu). Each native-dtype GGUF weight is padded +
     /// uploaded to VRAM (the CPU path maps it zero-copy instead); the per-token

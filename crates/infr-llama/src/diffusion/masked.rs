@@ -127,6 +127,76 @@ impl MaskedDiffusionSession for CpuMaskedDiffusionSession {
     }
 }
 
+/// Persistent Vulkan session reusing bound weights and KV/scratch buffers across diffusion steps.
+#[derive(Default)]
+pub struct VulkanMaskedDiffusionSession {
+    session: Option<crate::seam::model::DenseVulkanSession>,
+    dev: Option<usize>,
+}
+
+impl VulkanMaskedDiffusionSession {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Pin this session to physical device `idx` (`VulkanN`).
+    pub fn new_on(idx: usize) -> Self {
+        Self {
+            session: None,
+            dev: Some(idx),
+        }
+    }
+
+    /// Wrap an already-opened [`crate::seam::model::DenseVulkanSession`].
+    pub fn from_session(session: crate::seam::model::DenseVulkanSession) -> Self {
+        Self {
+            session: Some(session),
+            dev: None,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        if let Some(sess) = &mut self.session {
+            sess.reset_cache();
+        }
+    }
+
+    pub fn device_name(&self) -> Option<String> {
+        self.session
+            .as_ref()
+            .map(crate::seam::model::DenseVulkanSession::device_name)
+    }
+
+    pub fn max_ctx(&self) -> Option<usize> {
+        self.session.as_ref().map(|s| s.max_ctx)
+    }
+
+    pub(crate) fn ensure_session(
+        &mut self,
+        model: &SeamModel,
+    ) -> Result<&mut crate::seam::model::DenseVulkanSession> {
+        if self.session.is_none() {
+            self.session = Some(match model.engine_cfg().device.ctx {
+                Some(infr_core::SizeSpec::Bytes(ctx)) => {
+                    model.vulkan_session_on(self.dev, ctx as usize)?
+                }
+                Some(infr_core::SizeSpec::Percent(f)) => {
+                    model.vulkan_session_frac_on(self.dev, f)?
+                }
+                None => model.vulkan_session_default_on(self.dev)?,
+            });
+        }
+        Ok(self.session.as_mut().expect("session opened above"))
+    }
+}
+
+impl MaskedDiffusionSession for VulkanMaskedDiffusionSession {
+    fn step_logits(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<Vec<f32>> {
+        let sess = self.ensure_session(model)?;
+        model.text_diffusion_step_logits_vulkan(sess, tokens, None)
+    }
+}
+
 /// Evenly partition `mask_count` tokens across `steps` steps (`get_num_transfer_tokens`).
 fn block_transfer_counts(mask_count: usize, steps: usize) -> Vec<usize> {
     let steps = steps.max(1);

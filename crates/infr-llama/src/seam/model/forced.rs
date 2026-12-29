@@ -60,6 +60,13 @@ impl SeamModel {
         Ok(logits)
     }
 
+    /// [`text_diffusion_logits_cpu`](Self::text_diffusion_logits_cpu)'s Vulkan twin: runs a
+    /// single bidirectional forward over `tokens` (`[tokens.len() * vocab]`) on the Vulkan
+    /// backend for `dream`, `llada`, and `llada-moe` (including MoE).
+    pub fn text_diffusion_logits_vulkan(&self, tokens: &[u32]) -> Result<Vec<f32>> {
+        self.verify_logits_vulkan(tokens)
+    }
+
     /// [`prefill_logits_cpu`](Self::prefill_logits_cpu)'s Vulkan twin, for the CPU/Vulkan
     /// cross-backend parity check.
     pub fn prefill_logits_vulkan(&self, tokens: &[u32]) -> Result<Vec<f32>> {

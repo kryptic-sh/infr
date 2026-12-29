@@ -89,7 +89,12 @@ pub fn build_chat_model(
         ChatBackend::Vulkan => {
             let loaded = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
             if loaded.config().is_text_diffusion() {
-                infr_llama::seam::refuse_unimplemented_arch_on(loaded.config(), "vulkan")?;
+                tracing::info!(
+                    "[vulkan seam — masked text-diffusion forward on Vulkan via the agnostic compute graph]"
+                );
+                return Ok(Box::new(infr_llama::chat::TextDiffusionChat::new_vulkan(
+                    loaded,
+                )));
             }
             tracing::info!(
                 "[vulkan seam — dense/MoE on the agnostic compute graph, persistent KV session]"

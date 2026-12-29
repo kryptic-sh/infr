@@ -8,7 +8,7 @@ use infr_core::tensor::DType;
 use infr_llama::chat::{ChatModel, TextDiffusionChat};
 use infr_llama::diffusion::{
     CpuMaskedDiffusionSession, DiffusionAlgorithm, DiffusionSchedule, MaskedDiffusionParams,
-    masked_diffusion_generate,
+    VulkanMaskedDiffusionSession, masked_diffusion_generate,
 };
 use infr_llama::seam::model::SeamModel;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
@@ -563,7 +563,7 @@ fn shifted_logits_vs_unshifted_and_unmasking_schedules() {
 }
 
 #[test]
-fn non_cpu_and_incompatible_modes_refuse_dream_llada_and_llada_moe() {
+fn incompatible_modes_refuse_dream_llada_and_llada_moe() {
     for (tag, model) in [
         ("refuse-dream", dream_model(false, false, false)),
         ("refuse-llada", llada_model(false)),
@@ -587,24 +587,190 @@ fn non_cpu_and_incompatible_modes_refuse_dream_llada_and_llada_moe() {
             .expect_err("autoregressive generate_cpu must refuse text diffusion")
             .to_string();
         assert!(err.contains("autoregressive"), "{tag} ar err: {err}");
-
-        // Vulkan backend explicitly refused (even when no GPU is attached or GPU IS attached).
-        let err = loaded
-            .prefill_logits_vulkan(&PROMPT_A[..4])
-            .expect_err("prefill_logits_vulkan must refuse text diffusion")
-            .to_string();
-        assert!(
-            err.contains("vulkan") && err.contains("CPU only"),
-            "{tag} vulkan prefill err: {err}"
-        );
-
-        let err = match loaded.vulkan_session_default() {
-            Ok(_) => panic!("{tag}: vulkan_session_default must refuse text diffusion"),
-            Err(e) => e.to_string(),
-        };
-        assert!(
-            err.contains("vulkan") && err.contains("CPU only"),
-            "{tag} vulkan session err: {err}"
-        );
     }
+}
+
+fn load_model_default(tag: &str, model: &SyntheticModel, prof_ops: bool) -> (TempGguf, SeamModel) {
+    let tmp = TempGguf::write(tag, model);
+    let mut cfg = infr_testkit::env_device_config();
+    cfg.prof.ops = prof_ops;
+    let loaded =
+        SeamModel::load_with(tmp.path(), None, Arc::new(cfg)).expect("synthetic model load");
+    (tmp, loaded)
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn dream_llada_and_llada_moe_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops = infr_testkit::env_config().prof.ops;
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+
+    for (tag, model, logit_tol, is_rel, check_gen) in [
+        (
+            "dream-split-bias-vk",
+            dream_model(false, true, true),
+            5.0e-3f32,
+            false,
+            true,
+        ),
+        (
+            "dream-fused-bias-vk",
+            dream_model(true, true, false),
+            5.0e-3f32,
+            false,
+            false,
+        ),
+        ("llada-f32-vk", llada_model(true), 5.0e-3f32, false, true),
+        (
+            "llada-moe-f32-vk",
+            llada_moe_model(false, 1.75),
+            5.0e-3f32,
+            false,
+            true,
+        ),
+        (
+            "llada-moe-q8-vk",
+            llada_moe_model(true, 1.75),
+            3.0e-2f32,
+            true,
+            true,
+        ),
+    ] {
+        let (_tmp, loaded) = load_model_default(tag, &model, prof_ops);
+
+        // 1. Raw bidirectional logits parity over the full sequence.
+        let want = loaded
+            .text_diffusion_logits_cpu(PROMPT_A)
+            .expect("CPU bidirectional logits");
+        let got = loaded
+            .text_diffusion_logits_vulkan(PROMPT_A)
+            .expect("Vulkan bidirectional logits");
+        assert_eq!(got.len(), PROMPT_A.len() * VOCAB);
+        let err = max_abs_diff(&want, &got);
+        let max_mag = want
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0f32, f32::max)
+            .max(1e-6);
+        let rel = err / max_mag;
+        println!(
+            "{tag} logits ({} tok): max |logit diff| = {err:e}, rel = {rel:e} (max_mag = {max_mag:.3})",
+            PROMPT_A.len()
+        );
+        if is_rel {
+            assert!(
+                rel < logit_tol,
+                "{tag}: Vulkan bidirectional logits rel diff {rel:e} (abs {err:e}) >= {logit_tol:e}"
+            );
+        } else {
+            assert!(
+                err < logit_tol,
+                "{tag}: Vulkan bidirectional logits diverged from CPU ({err:e} >= {logit_tol:e})"
+            );
+        }
+
+        // 2. Bidirectional flow on Vulkan: flipping the last token must move row 0.
+        let got_b = loaded
+            .text_diffusion_logits_vulkan(PROMPT_B)
+            .expect("Vulkan bidirectional logits B");
+        let row0_diff = max_abs_diff(&got[..VOCAB], &got_b[..VOCAB]);
+        assert!(
+            row0_diff > MIN_ABLATION_SEP,
+            "{tag}: Vulkan row 0 did not react to last token ({row0_diff:e})"
+        );
+
+        // 3. Single-token edge case (exercises scalar fallback guard for Canvas { lo: 0 }).
+        let want_1 = loaded
+            .text_diffusion_logits_cpu(&PROMPT_A[..1])
+            .expect("CPU 1-tok logits");
+        let got_1 = loaded
+            .text_diffusion_logits_vulkan(&PROMPT_A[..1])
+            .expect("Vulkan 1-tok logits");
+        let err_1 = max_abs_diff(&want_1, &got_1);
+        let max_mag_1 = want_1
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0f32, f32::max)
+            .max(1e-6);
+        let rel_1 = err_1 / max_mag_1;
+        if is_rel {
+            assert!(
+                rel_1 < logit_tol,
+                "{tag}: Vulkan 1-tok logits rel diff {rel_1:e} (abs {err_1:e}) >= {logit_tol:e}"
+            );
+        } else {
+            assert!(
+                err_1 < logit_tol,
+                "{tag}: Vulkan 1-tok logits diverged ({err_1:e} >= {logit_tol:e})"
+            );
+        }
+
+        // 4. End-to-end masked_diffusion_generate parity (persistent Vulkan session vs CPU).
+        if check_gen {
+            let mut params = MaskedDiffusionParams::for_config(loaded.config(), 6, 42);
+            params.steps = 6;
+            params.block_length = 3;
+            params.temperature = 0.0;
+
+            let mut cpu_sess = CpuMaskedDiffusionSession::new();
+            let cpu_res = masked_diffusion_generate(
+                &mut cpu_sess,
+                &loaded,
+                &PROMPT_A[..4],
+                VOCAB,
+                loaded.config().eos_ids.as_slice(),
+                &params,
+                6,
+                None,
+                None,
+            )
+            .expect("CPU masked_diffusion_generate");
+
+            let mut vk_sess = VulkanMaskedDiffusionSession::new();
+            let vk_res = masked_diffusion_generate(
+                &mut vk_sess,
+                &loaded,
+                &PROMPT_A[..4],
+                VOCAB,
+                loaded.config().eos_ids.as_slice(),
+                &params,
+                6,
+                None,
+                None,
+            )
+            .expect("Vulkan masked_diffusion_generate");
+
+            assert_eq!(
+                vk_res.tokens, cpu_res.tokens,
+                "{tag}: masked_diffusion_generate token mismatch (vk={:?}, cpu={:?})",
+                vk_res.tokens, cpu_res.tokens
+            );
+            assert!(
+                vk_sess.device_name().is_some(),
+                "{tag}: Vulkan session reported no device_name"
+            );
+        }
+    }
+
+    // 5. End-to-end TextDiffusionChat::new_vulkan warmup + generate.
+    let (_tmp, llada) = load_model_default("chat-llada-vk", &llada_model(false), prof_ops);
+    let mut chat = TextDiffusionChat::new_vulkan(llada);
+    chat.warmup().expect("Vulkan TextDiffusionChat warmup");
+    let dev_name = chat
+        .device_name()
+        .expect("Vulkan TextDiffusionChat reports device name after warmup");
+    assert_ne!(dev_name, "cpu");
+    let mut streamed = String::new();
+    let stats = chat
+        .generate(&prompt_str(&PROMPT_A[..4]), 6, None, &mut |piece| {
+            streamed.push_str(piece);
+        })
+        .expect("TextDiffusionChat generation succeeds on Vulkan");
+    assert_eq!(stats.n_prompt, 4);
+    assert!(stats.n_gen <= 6);
 }

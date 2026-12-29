@@ -40,10 +40,10 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `minimax-m3`,
 /// `glm5-next`, `nemotron_h` / `nemotron_h_moe`, `lfm2` / `lfm2moe`, `falcon-h1`,
 /// `granitehybrid`, `plamo2`, `cohere2` / `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`,
-/// `dots3note`, `minicpm5_moe`, `afmoe`, `mellum`, `apertus`, `gemma3n`, and the 8 embedding-only
-/// encoder architectures (`nomic-bert`, `nomic-bert-moe`, `modern-bert`, `jina-bert-v2`,
-/// `jina-bert-v3`, `gemma-embedding`, `gemma-embedding2`, `llama-embed`) run on CPU and Vulkan
-/// and are refused on Metal and EP).
+/// `dots3note`, `minicpm5_moe`, `afmoe`, `mellum`, `apertus`, `gemma3n`, `dream`, `llada`,
+/// `llada-moe`, and the 8 embedding-only encoder architectures (`nomic-bert`, `nomic-bert-moe`,
+/// `modern-bert`, `jina-bert-v2`, `jina-bert-v3`, `gemma-embedding`, `gemma-embedding2`,
+/// `llama-embed`) run on CPU and Vulkan and are refused on Metal and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.is_embedding_only() && !matches!(be_name, "cpu" | "vulkan") {
         let arch = if c.modern_bert {
@@ -67,7 +67,7 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch={arch} on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
-    if c.is_text_diffusion() && be_name != "cpu" {
+    if c.is_text_diffusion() && !matches!(be_name, "cpu" | "vulkan") {
         let arch = if c.llada_moe {
             crate::arch::LLADA_MOE
         } else if c.llada {
@@ -76,7 +76,7 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             crate::arch::DREAM
         };
         return Err(anyhow!(
-            "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
+            "arch={arch} on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
     if c.gemma3n && !matches!(be_name, "cpu" | "vulkan") {
@@ -974,7 +974,7 @@ mod tests {
     }
 
     #[test]
-    fn dream_llada_and_llada_moe_allow_cpu_and_refuse_vulkan_metal_and_ep() {
+    fn dream_llada_and_llada_moe_allow_cpu_and_vulkan_and_refuse_metal_and_ep() {
         for (cfg, name) in [
             (
                 Config {
@@ -999,12 +999,16 @@ mod tests {
             ),
         ] {
             assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
-            for be in ["vulkan", "metal", "expert_parallel"] {
+            assert!(
+                refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok(),
+                "{name}"
+            );
+            for be in ["metal", "expert_parallel"] {
                 let err = refuse_unimplemented_arch_on(&cfg, be)
-                    .expect_err("non-CPU backend must refuse text diffusion")
+                    .expect_err("metal/EP backend must refuse text diffusion")
                     .to_string();
                 assert!(
-                    err.contains(name) && err.contains("CPU only"),
+                    err.contains(name) && err.contains("CPU and Vulkan only"),
                     "{name} on {be}: {err}"
                 );
             }

@@ -1,0 +1,30 @@
+[package]
+name = "infr-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+infr-chat = { path = "../crates/infr-chat" }
+
+# Keep full crate line tables in backtraces; an excluded fuzz root omits
+# `[profile.dev.package."*"] debug = false`.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+debug = "line-tables-only"
+
+[[bin]]
+name = "parse_tool_calls"
+path = "fuzz_targets/parse_tool_calls.rs"
+test = false
+doc = false
+bench = false

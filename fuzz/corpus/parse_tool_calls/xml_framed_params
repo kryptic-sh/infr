@@ -1,0 +1,6 @@
+<tool_call><function=search><parameter=query>
+</parameter><parameter=undeclared>
+</parameter>
+</parameter><parameter=tags>
+[1,2,3]
+</parameter></function></tool_call>

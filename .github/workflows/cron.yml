@@ -16,9 +16,9 @@ name: Cron
 #   them.
 #
 # Mirrors the sibling repos' `cron.yml` (hjkl, crcbl, hrdr, langr, tikr) in
-# schedule and shape. Jobs those have and this does not: `fuzz` (no fuzz targets
-# in this tree yet), `bench` (infr's benchmarks need a GPU and multi-GB models,
-# so they run on the workstation, not a runner), and `wasm_size` (not a target).
+# schedule and shape. Jobs those have and this does not: `bench` (infr's
+# benchmarks need a GPU and multi-GB models, so they run on the workstation, not
+# a runner), and `wasm_size` (not a target).
 
 on:
   schedule:
@@ -130,3 +130,36 @@ jobs:
           tests: |
             -p infr-cpu pool::
             -p infr-core hostpager::
+
+  # Fuzzing: libFuzzer over the chat tool-call parsers (excluded `fuzz/` crate).
+  # Runs `parse_tool_calls` for a fixed weekly time budget; does not skip if
+  # anything is missing, so broken fuzz setup or regressions fail visibly.
+  fuzz:
+    name: cargo-fuzz (parse_tool_calls)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: nightly
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install nightly toolchain
+        run: >-
+          rustup toolchain install nightly --profile minimal --component
+          rust-src --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          key: fuzz
+          cache-on-failure: 'false'
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-fuzz@0.13.1
+      - name: Fuzz parse_tool_calls
+        run: cargo fuzz run parse_tool_calls -- -max_total_time=120
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore

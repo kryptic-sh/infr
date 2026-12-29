@@ -1,0 +1,1 @@
+before <tool_call>{"name":"bash","arguments":"{\"command\":\"ls -la\",\"timeout\":5}"}</tool_call> after

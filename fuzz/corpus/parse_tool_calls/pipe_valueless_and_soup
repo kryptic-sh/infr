@@ -1,0 +1,1 @@
+<|tool_call>call:x{a:,b:1,c:'unclosed,d:{foo} see http://x}<tool_call|>

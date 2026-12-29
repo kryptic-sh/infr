@@ -1,0 +1,1 @@
+{prefix:1} <tool_call>not json</tool_call> <|tool_call>call:ping{}<tool_call|>

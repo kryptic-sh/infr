@@ -1,0 +1,1 @@
+<|tool_call>call:x{s:"a\n\t\"\\\/\b\f\u0041\uD83D\uDE00\uZZZZ\q",raw:<|"|>hello<tool_call|><|"|>,num:1e999}<tool_call|>

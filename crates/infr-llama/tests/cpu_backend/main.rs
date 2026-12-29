@@ -782,9 +782,17 @@ fn cpu_gen(model: &infr_llama::SeamModel, prompt: &str, n: usize) -> String {
     out
 }
 
+/// Render `prompt` through `model`'s chat template at [`fixed_chat_time`], so templates that
+/// stamp `strftime_now` into their prompt produce the same golden input on every day.
+fn render_golden_chat(model: &infr_llama::SeamModel, prompt: &str) -> String {
+    model
+        .render_chat_at(prompt, Some(fixed_chat_time()))
+        .expect("render chat")
+}
+
 /// Assert (or, with `INFR_BLESS=1`, print) the golden hash for each case.
 fn check_golden(model: &infr_llama::SeamModel, cases: &[(&str, usize, u64)]) {
-    check_golden_with(model, |p| model.render_chat(p).expect("render chat"), cases);
+    check_golden_with(model, |p| render_golden_chat(model, p), cases);
 }
 
 /// [`check_golden`] with the prompt turned into the model's input by `render` instead of
@@ -907,6 +915,89 @@ fn llama32_1b() -> Option<PathBuf> {
 /// prompt every day.
 fn fixed_chat_time() -> std::time::SystemTime {
     std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_795_089_600)
+}
+
+#[test]
+fn golden_chat_prompt_uses_the_pinned_clock() {
+    use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+    const NE: usize = 64;
+    const NFF: usize = 128;
+    const N_HEAD: usize = 2;
+    const N_KV: usize = 2;
+    const HD: usize = NE / N_HEAD;
+    const VOCAB: usize = 32;
+    let k = |key: &str| format!("llama.{key}");
+    let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
+    let model_def = SyntheticModel {
+        meta: vec![
+            ("general.architecture".into(), Meta::Str("llama".into())),
+            u("block_count", 1),
+            u("context_length", 128),
+            u("embedding_length", NE),
+            u("feed_forward_length", NFF),
+            u("attention.head_count", N_HEAD),
+            u("attention.head_count_kv", N_KV),
+            u("rope.dimension_count", HD),
+            (k("rope.freq_base"), Meta::F32(1.0e4)),
+            (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-5)),
+            ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
+            (
+                "tokenizer.ggml.tokens".into(),
+                Meta::StrArr(
+                    (0..VOCAB)
+                        .map(|i| char::from(b'!' + i as u8).to_string())
+                        .collect(),
+                ),
+            ),
+            ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+            ("tokenizer.ggml.bos_token_id".into(), Meta::U32(0)),
+            ("tokenizer.ggml.eos_token_id".into(), Meta::U32(0)),
+            ("tokenizer.ggml.add_bos_token".into(), Meta::Bool(false)),
+            (
+                "tokenizer.chat_template".into(),
+                Meta::Str("{{ strftime_now('%Y-%m-%d') }}:{{ messages[0].content }}".into()),
+            ),
+        ],
+        tensors: vec![
+            TensorSpec::new("token_embd.weight", vec![NE, VOCAB], Fill::Rand(1.0)),
+            TensorSpec::new("output_norm.weight", vec![NE], Fill::Gain),
+            TensorSpec::new("output.weight", vec![NE, VOCAB], Fill::Rand(0.5)),
+            TensorSpec::new("blk.0.attn_norm.weight", vec![NE], Fill::Gain),
+            TensorSpec::new("blk.0.ffn_norm.weight", vec![NE], Fill::Gain),
+            TensorSpec::new(
+                "blk.0.attn_q.weight",
+                vec![NE, N_HEAD * HD],
+                Fill::Rand(0.3),
+            ),
+            TensorSpec::new("blk.0.attn_k.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+            TensorSpec::new("blk.0.attn_v.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+            TensorSpec::new(
+                "blk.0.attn_output.weight",
+                vec![N_HEAD * HD, NE],
+                Fill::Rand(0.2),
+            ),
+            TensorSpec::new("blk.0.ffn_gate.weight", vec![NE, NFF], Fill::Rand(0.2)),
+            TensorSpec::new("blk.0.ffn_up.weight", vec![NE, NFF], Fill::Rand(0.2)),
+            TensorSpec::new("blk.0.ffn_down.weight", vec![NFF, NE], Fill::Rand(0.1)),
+        ],
+    };
+    let gguf = TempGguf::write("cpu-backend-golden-clock", &model_def);
+    let model = model_default(gguf.path());
+
+    let expected_date =
+        infr_plat::localtime::strftime_local("%Y-%m-%d", fixed_chat_time()).expect("strftime");
+    let epoch_date =
+        infr_plat::localtime::strftime_local("%Y-%m-%d", std::time::UNIX_EPOCH).expect("strftime");
+    assert_ne!(expected_date, epoch_date);
+
+    let got = render_golden_chat(&model, "hi");
+    assert_eq!(got, format!("{expected_date}:hi"));
+    assert_ne!(
+        got,
+        model
+            .render_chat_at("hi", Some(std::time::UNIX_EPOCH))
+            .expect("render epoch")
+    );
 }
 
 fn smollm3_3b() -> Option<PathBuf> {

@@ -571,8 +571,11 @@ day.
 Goldens checked (2026-11-19): `cpu_golden_smollm3` renders through
 `smollm3_render`, whose `/system_override` system message replaces the dated
 block, and asserts the render has no `Today Date`; of the cached GGUFs the CPU
-goldens use (Qwen3, Qwen3.5, gemma-3-1b, ERNIE, LFM3, Qwen3-30B-A3B, ERNIE-21B),
-only SmolLM3's template contains `strftime_now`.
+goldens use (Qwen3, Qwen3.5, gemma-3-1b, ERNIE, LFM3, Qwen3-30B-A3B, ERNIE-21B,
+and `unsloth/gemma-4-E2B-it-GGUF`, checked later), only SmolLM3's template
+contains `strftime_now`. `check_golden` now renders through `render_chat_at` at
+the same fixed instant (`fixed_chat_time`), and `greedy::chat_prompt` pins the
+same instant (`CHAT_PROMPT_TIME`).
 
 ### What it does not fix
 

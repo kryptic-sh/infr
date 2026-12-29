@@ -283,11 +283,12 @@ holds a set of decode kernels of its own (`GREEDY_CONFIGS`: the shipped kernels,
 the int8-free ones, the q8 KV cache's).
 
 **The prompts** are the case's three plain-text ones and, for a real model, one
-more rendered through the model's own chat template (`greedy::chat_prompt`), so
-that the template's special tokens go through the device's embedding gather,
-which the forced runs' prompts never feed. That prompt is in the greedy check
-only: the forced rows are not scored on it, because the table's rows were not
-measured with it.
+more rendered through the model's own chat template at a fixed instant
+(`greedy::chat_prompt`), so that the template's special tokens go through the
+device's embedding gather, which the forced runs' prompts never feed, while
+date-stamping templates stay identical across days. That prompt is in the greedy
+check only: the forced rows are not scored on it, because the table's rows were
+not measured with it.
 
 **Three generations of each prompt, on one device and configuration**, each
 asked for `GREEDY_STEPS` greedy tokens. That count is one more than a whole

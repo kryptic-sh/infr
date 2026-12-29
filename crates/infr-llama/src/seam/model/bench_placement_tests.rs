@@ -1,6 +1,6 @@
 use super::*;
 
-fn tiny_llama_model() -> infr_testkit::gguf::SyntheticModel {
+pub fn tiny_llama_model() -> infr_testkit::gguf::SyntheticModel {
     use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
     const NE: usize = 64;
     const NFF: usize = 128;

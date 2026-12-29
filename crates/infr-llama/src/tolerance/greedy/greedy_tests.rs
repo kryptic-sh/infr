@@ -1,6 +1,6 @@
 use super::*;
 use crate::SeamModel;
-use crate::seam::model::bench_placement_tests::tiny_llama_gguf;
+use crate::seam::model::bench_placement_tests::{tiny_llama_gguf, tiny_llama_model};
 
 /// Run `judge` on the checker of a case that chains and expects `decode_refusal`, with one
 /// configuration, one prompt and a per-token path of one token. No prompt is generated from: the
@@ -196,4 +196,38 @@ fn a_refused_decode_is_expected_to_chain_nothing() {
             }
         });
     }
+}
+
+#[test]
+fn chat_prompt_uses_the_pinned_clock_regardless_of_wall_time() {
+    use infr_testkit::gguf::{Meta, TempGguf};
+    let mut m = tiny_llama_model();
+    m.meta.push((
+        "tokenizer.chat_template".into(),
+        Meta::Str("{{ strftime_now('%Y-%m-%d') }}".into()),
+    ));
+    m.meta
+        .push(("tokenizer.ggml.bos_token_id".into(), Meta::U32(0)));
+    let gguf = TempGguf::write("greedy-chat-prompt-clock", &m);
+    let model = SeamModel::load_with(gguf.path(), None, Default::default()).expect("load");
+
+    let pinned = std::time::UNIX_EPOCH + CHAT_PROMPT_TIME;
+    let expected_date = infr_plat::localtime::strftime_local("%Y-%m-%d", pinned).expect("strftime");
+    let epoch_date =
+        infr_plat::localtime::strftime_local("%Y-%m-%d", std::time::UNIX_EPOCH).expect("strftime");
+    assert_ne!(expected_date, epoch_date);
+
+    let got = chat_prompt(&model).expect("chat_prompt");
+    assert_eq!(got, model.encode(&expected_date).expect("encode pinned"));
+    assert_eq!(
+        got,
+        model
+            .encode(
+                &model
+                    .render_chat_at(CHAT_MESSAGE, Some(pinned))
+                    .expect("render pinned"),
+            )
+            .expect("encode rendered"),
+    );
+    assert_ne!(got, model.encode(&epoch_date).expect("encode epoch"));
 }

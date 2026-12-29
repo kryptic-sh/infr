@@ -54,11 +54,19 @@ pub const GREEDY_STEPS: usize = 33;
 /// its own chat template ([`chat_prompt`]).
 const CHAT_MESSAGE: &str = "The capital of France is";
 
-/// `CHAT_MESSAGE` rendered through `model`'s chat template and tokenized: a prompt whose
-/// special tokens (the template's role and turn markers) go through the device's embedding
-/// gather, which the plain-text prompts of the forced runs never feed.
+/// Fixed timestamp (2026-11-19 12:00:00 UTC; the same instant as `PROMPT_TIME` in
+/// `cpu_act_quant` and `fixed_chat_time` in `cpu_backend`), so date-stamping templates (such as
+/// Llama-3.2-1B's `Today Date:` line) tokenize identically on every day.
+const CHAT_PROMPT_TIME: std::time::Duration = std::time::Duration::from_secs(1_795_089_600);
+
+/// `CHAT_MESSAGE` rendered through `model`'s chat template at [`CHAT_PROMPT_TIME`] and tokenized:
+/// a prompt whose special tokens (the template's role and turn markers) go through the device's
+/// embedding gather, which the plain-text prompts of the forced runs never feed.
 pub fn chat_prompt(model: &crate::SeamModel) -> Result<Vec<u32>> {
-    let rendered = model.render_chat(CHAT_MESSAGE).context("render chat")?;
+    let now = std::time::UNIX_EPOCH + CHAT_PROMPT_TIME;
+    let rendered = model
+        .render_chat_at(CHAT_MESSAGE, Some(now))
+        .context("render chat")?;
     model.encode(&rendered).context("encode")
 }
 

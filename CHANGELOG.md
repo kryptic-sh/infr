@@ -381,6 +381,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan `hd <= 128` FlashAttention routing and `attn_flash_sg_hd64`** —
+  admitted `head_dim <= 128` (multiple of 16) causal prefill to Vulkan
+  FlashAttention and parameterized `attn_flash_sg.comp` with `HD_TILE=64u`
+  (`attn_flash_sg_hd64` / `attn_flash_sg_hd64_fa`), lifting `gpt-oss-20b`
+  `pp4096@d16384` on RX 7900 XTX from `449` to `2,295 t/s` (`5.11×`).
 - **Vulkan small-M int8 MoE formats and `EXPERT_GRID` live row masks** —
   extended `small_m_int8_dtype_ok` and `native_mmv_id_multi.comp` beyond
   `Q4_K` to `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`, and `IQ4_NL` (+49.4% on

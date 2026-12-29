@@ -10,7 +10,8 @@ mod iquant;
 mod ternary;
 
 pub use affine::{
-    Factored, dequant_factored, expand_factored, factor_block, has_factored_form, k4,
+    Factored, dequant_affine_into, dequant_factored, expand_factored, factor_block,
+    has_factored_form, k4,
 };
 pub use fp4::{KVALUES_MXFP4, e8m0_to_fp32_half, ue4m3_to_fp32};
 pub use iquant::{IQ1S_DELTA, KVALUES_IQ4NL};
@@ -29,11 +30,11 @@ pub use ternary::I2S_GROUP_ELEMS;
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_block(dtype: infr_core::DType, bytes: &[u8]) -> Result<Vec<f32>> {
     use infr_core::DType::*;
-    // The affine formats are checked by `dequant_factored` and i2_s by its arm below.
+    // I2S is checked by its arm below.
     match dtype {
         F32 => check_whole(dtype, bytes.len(), 4, "elements")?,
         F16 | Bf16 => check_whole(dtype, bytes.len(), 2, "elements")?,
-        d if d != I2S && is_codebook_quant(d) => {
+        d if is_quant(d) || (d != I2S && is_codebook_quant(d)) => {
             check_whole(d, bytes.len(), block_layout(d).1, "blocks")?
         }
         _ => {}
@@ -59,24 +60,13 @@ pub fn dequant_block(dtype: infr_core::DType, bytes: &[u8]) -> Result<Vec<f32>> 
             .iter()
             .map(|&c| f32::from_bits((u16::from_le_bytes(c) as u32) << 16))
             .collect(),
-        // Affine quants: decode once into the compact factored form, then expand in a
-        // single fused pass, writing straight into the output: the f16 super scales are
-        // widened once per `dblk` and the `(sc, m)` multipliers once per 16-element block,
-        // and no numel-sized scale or min buffer is allocated. [`expand_factored`] owns the
-        // arithmetic, so another consumer of the factored form gets the same bits.
+        // Affine quants: decode straight into `out` via the canonical per-format decoders shared
+        // with `factor_block`, producing the exact same bits as `dequant_factored` +
+        // `expand_factored` without materializing intermediate buffers.
         d if is_quant(d) => {
-            let f = dequant_factored(d, bytes)?;
-            let mut out = vec![0f32; f.codes.len()];
-            let spb = f.dblk / 16 * 2; // dblk is a multiple of 16
-            for (b, o) in out.chunks_exact_mut(f.dblk).enumerate() {
-                expand_factored(
-                    f.dd[2 * b].to_f32(),
-                    f.dd[2 * b + 1].to_f32(),
-                    &f.codes[b * f.dblk..(b + 1) * f.dblk],
-                    &f.scm[b * spb..(b + 1) * spb],
-                    o,
-                );
-            }
+            let (qpb, bpb) = block_layout(d);
+            let mut out = vec![0f32; bytes.len() / bpb * qpb];
+            dequant_affine_into(d, bytes, &mut out);
             out
         }
         I2S => {

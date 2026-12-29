@@ -96,15 +96,132 @@ pub fn dequant_factored(dtype: infr_core::DType, bytes: &[u8]) -> Result<Factore
     })
 }
 
+/// Target for the canonical affine block decoders: either recording `(codes, scm, dd)` for
+/// [`Factored`] or expanding straight into `f32` without intermediate stack buffers.
+trait AffineSink {
+    fn set_super(&mut self, d: half::f16, dmin: half::f16);
+    fn run<const N: usize>(&mut self, off: usize, sc: i16, m: i16, code: impl FnMut(usize) -> u8);
+    fn quad16(
+        &mut self,
+        off: usize,
+        sc: [i16; 4],
+        m: [i16; 4],
+        codes: impl FnMut(usize) -> [u8; 4],
+    );
+}
+
+struct FactoredSink<'a> {
+    codes: &'a mut [u8],
+    scm: &'a mut [i16],
+    dd: [half::f16; 2],
+}
+
+impl AffineSink for FactoredSink<'_> {
+    #[inline(always)]
+    fn set_super(&mut self, d: half::f16, dmin: half::f16) {
+        self.dd = [d, dmin];
+    }
+
+    #[inline(always)]
+    fn run<const N: usize>(
+        &mut self,
+        off: usize,
+        sc: i16,
+        m: i16,
+        mut code: impl FnMut(usize) -> u8,
+    ) {
+        const { assert!(N == 16 || N == 32) };
+        let b16 = off / 16;
+        set_run_scale(self.scm, b16, sc, m);
+        if N == 32 {
+            set_run_scale(self.scm, b16 + 1, sc, m);
+        }
+        for (i, slot) in self.codes[off..off + N].iter_mut().enumerate() {
+            *slot = code(i);
+        }
+    }
+
+    #[inline(always)]
+    fn quad16(
+        &mut self,
+        off: usize,
+        sc: [i16; 4],
+        m: [i16; 4],
+        mut codes: impl FnMut(usize) -> [u8; 4],
+    ) {
+        let b16 = off / 16;
+        for q in 0..4 {
+            set_run_scale(self.scm, b16 + 2 * q, sc[q], m[q]);
+        }
+        let dst = &mut self.codes[off..off + 112];
+        for l in 0..16 {
+            let c = codes(l);
+            dst[l] = c[0];
+            dst[32 + l] = c[1];
+            dst[64 + l] = c[2];
+            dst[96 + l] = c[3];
+        }
+    }
+}
+
+struct F32Sink<'a> {
+    d: f32,
+    dmin: f32,
+    out: &'a mut [f32],
+}
+
+impl AffineSink for F32Sink<'_> {
+    #[inline(always)]
+    fn set_super(&mut self, d: half::f16, dmin: half::f16) {
+        self.d = d.to_f32();
+        self.dmin = dmin.to_f32();
+    }
+
+    #[inline(always)]
+    fn run<const N: usize>(
+        &mut self,
+        off: usize,
+        sc: i16,
+        m: i16,
+        mut code: impl FnMut(usize) -> u8,
+    ) {
+        let scf = self.d * sc as f32;
+        let mnf = self.dmin * m as f32;
+        for (i, slot) in self.out[off..off + N].iter_mut().enumerate() {
+            *slot = scf * code(i) as f32 + mnf;
+        }
+    }
+
+    #[inline(always)]
+    fn quad16(
+        &mut self,
+        off: usize,
+        sc: [i16; 4],
+        m: [i16; 4],
+        mut codes: impl FnMut(usize) -> [u8; 4],
+    ) {
+        let scf = sc.map(|s| self.d * s as f32);
+        let mnf = m.map(|mv| self.dmin * mv as f32);
+        let dst = &mut self.out[off..off + 112];
+        for l in 0..16 {
+            let c = codes(l);
+            dst[l] = scf[0] * c[0] as f32 + mnf[0];
+            dst[32 + l] = scf[1] * c[1] as f32 + mnf[1];
+            dst[64 + l] = scf[2] * c[2] as f32 + mnf[2];
+            dst[96 + l] = scf[3] * c[3] as f32 + mnf[3];
+        }
+    }
+}
+
 /// Decode ONE quant block `blk` of the affine `dtype` into its factored parts: the block's
 /// `qpb` codes into `codes`, its `(sc, m)` pair per 16 elements into `scm` (interleaved, as in
 /// [`Factored::scm`]), and its `[d, dmin]` super scales as the return value. The value of element
 /// `i` is then `(d·sc)·codes[i] + (dmin·m)` — see [`expand_factored`].
 ///
 /// The one place the affine formats' bit layouts are decoded: [`dequant_factored`] runs it per
-/// block, and a caller that wants one block at a time (the CPU backend's f32 expert dot) runs it
-/// directly. `#[inline(always)]` so a caller passing a constant `dtype` can have the dispatch
-/// folded away.
+/// block, and [`dequant_affine_into`] shares the same per-format decoders to expand straight to
+/// `f32`. `#[inline(always)]` so a caller passing a constant `dtype` can have the dispatch folded
+/// away.
 ///
 /// # Panics
 /// On a dtype without a factored form ([`has_factored_form`]), or on buffers not sized to one
@@ -117,18 +234,73 @@ pub fn factor_block(
     scm: &mut [i16],
 ) -> [half::f16; 2] {
     use infr_core::DType::*;
+    let mut sink = FactoredSink {
+        codes,
+        scm,
+        dd: [half::f16::ZERO; 2],
+    };
     match dtype {
-        Q4_0 => factor_q4_0(blk, codes, scm),
-        Q4_1 => factor_q4_1(blk, codes, scm),
-        Q5_0 => factor_q5_0(blk, codes, scm),
-        Q5_1 => factor_q5_1(blk, codes, scm),
-        Q8_0 => factor_q8_0(blk, codes, scm),
-        Q2K => factor_q2_k(blk, codes, scm),
-        Q3K => factor_q3_k(blk, codes, scm),
-        Q4K => factor_q4_k(blk, codes, scm),
-        Q5K => factor_q5_k(blk, codes, scm),
-        Q6K => factor_q6_k(blk, codes, scm),
+        Q4_0 => decode_q4_0(blk, &mut sink),
+        Q4_1 => decode_q4_1(blk, &mut sink),
+        Q5_0 => decode_q5_0(blk, &mut sink),
+        Q5_1 => decode_q5_1(blk, &mut sink),
+        Q8_0 => decode_q8_0(blk, &mut sink),
+        Q2K => decode_q2_k(blk, &mut sink),
+        Q3K => decode_q3_k(blk, &mut sink),
+        Q4K => decode_q4_k(blk, &mut sink),
+        Q5K => decode_q5_k(blk, &mut sink),
+        Q6K => decode_q6_k(blk, &mut sink),
         other => panic!("factor_block: {other:?} has no factored form"),
+    }
+    sink.dd
+}
+
+/// Dequantize whole blocks of an affine quant (`has_factored_form(dtype)`) straight into `out`,
+/// sharing the canonical bit-layout decoders with [`factor_block`] and producing the exact same
+/// bits as `dequant_factored` + `expand_factored`.
+///
+/// # Panics
+/// Panics if `dtype` has no factored form, if `bytes` is not whole blocks of `dtype`, or if
+/// `out.len()` does not match the decoded element count.
+#[inline(always)]
+pub fn dequant_affine_into(dtype: infr_core::DType, bytes: &[u8], out: &mut [f32]) {
+    use infr_core::DType::*;
+    let (qpb, bpb) = block_layout(dtype);
+    assert!(
+        has_factored_form(dtype),
+        "dequant_affine_into: {dtype:?} has no factored form"
+    );
+    assert!(
+        bytes.len().is_multiple_of(bpb) && out.len() == bytes.len() / bpb * qpb,
+        "dequant_affine_into: {} bytes of {dtype:?} vs {} output slots",
+        bytes.len(),
+        out.len()
+    );
+    macro_rules! arm {
+        ($d:ident, $f:ident) => {{
+            let (qpb, bpb) = const { block_layout($d) };
+            for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
+                let mut sink = F32Sink {
+                    d: 0.0,
+                    dmin: 0.0,
+                    out: o,
+                };
+                $f(blk, &mut sink);
+            }
+        }};
+    }
+    match dtype {
+        Q4_0 => arm!(Q4_0, decode_q4_0),
+        Q4_1 => arm!(Q4_1, decode_q4_1),
+        Q5_0 => arm!(Q5_0, decode_q5_0),
+        Q5_1 => arm!(Q5_1, decode_q5_1),
+        Q8_0 => arm!(Q8_0, decode_q8_0),
+        Q2K => arm!(Q2K, decode_q2_k),
+        Q3K => arm!(Q3K, decode_q3_k),
+        Q4K => arm!(Q4K, decode_q4_k),
+        Q5K => arm!(Q5K, decode_q5_k),
+        Q6K => arm!(Q6K, decode_q6_k),
+        other => unreachable!("`has_factored_form` excludes {other:?}"),
     }
 }
 
@@ -141,36 +313,21 @@ fn set_run_scale(scm: &mut [i16], b16: usize, sc: i16, m: i16) {
 
 /// Split the 16 bytes of a Q4_0/Q4_1 block into its 32 codes: low nibbles first, then high.
 #[inline(always)]
-fn unpack_q4_nibbles(qs: &[u8], codes: &mut [u8]) {
-    for j in 0..16 {
-        codes[j] = qs[j] & 0x0F;
-        codes[j + 16] = qs[j] >> 4;
-    }
+fn unpack_q4_nibbles<S: AffineSink>(qs: &[u8], sc: i16, m: i16, sink: &mut S) {
+    sink.run::<16>(0, sc, m, |j| qs[j] & 0x0F);
+    sink.run::<16>(16, sc, m, |j| qs[j] >> 4);
 }
 
 /// Join the 16 bytes of a Q5_0/Q5_1 block with `qh`, which holds each code's fifth bit, into
 /// its 32 codes.
 #[inline(always)]
-fn unpack_q5_codes(qh: u32, qs: &[u8], codes: &mut [u8]) {
-    for j in 0..16 {
-        let xh0 = ((qh >> j) << 4) & 0x10;
-        let xh1 = (qh >> (j + 12)) & 0x10;
-        codes[j] = ((qs[j] as u32 & 0x0F) | xh0) as u8;
-        codes[j + 16] = ((qs[j] as u32 >> 4) | xh1) as u8;
-    }
-}
-
-/// Write the scales of group `j` of a Q4_K/Q5_K block: its two 32-element sub-blocks, two
-/// 16-element runs each.
-#[inline(always)]
-fn set_k4_scales(scales: &[u8], j: usize, scm: &mut [i16]) {
-    let (sc1, m1) = k4(2 * j, scales);
-    let (sc2, m2) = k4(2 * j + 1, scales);
-    let b16 = j * 4;
-    set_run_scale(scm, b16, sc1 as i16, -(m1 as i16));
-    set_run_scale(scm, b16 + 1, sc1 as i16, -(m1 as i16));
-    set_run_scale(scm, b16 + 2, sc2 as i16, -(m2 as i16));
-    set_run_scale(scm, b16 + 3, sc2 as i16, -(m2 as i16));
+fn unpack_q5_codes<S: AffineSink>(qh: u32, qs: &[u8], sc: i16, m: i16, sink: &mut S) {
+    sink.run::<16>(0, sc, m, |j| {
+        (((qs[j] as u32) & 0x0F) | (((qh >> j) << 4) & 0x10)) as u8
+    });
+    sink.run::<16>(16, sc, m, |j| {
+        (((qs[j] as u32) >> 4) | ((qh >> (j + 12)) & 0x10)) as u8
+    });
 }
 
 /// Q4_0: y = d*(q4 - 8), q4 ∈ 0..15
@@ -180,13 +337,10 @@ fn set_k4_scales(scales: &[u8], j: usize, scm: &mut [i16]) {
 /// ```
 /// Ref: llama.cpp dequantize_row_q4_0 (ggml-quants.c)
 #[inline(always)]
-fn factor_q4_0(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] {
+fn decode_q4_0<S: AffineSink>(blk: &[u8], sink: &mut S) {
     let d = rf16(blk);
-    set_run_scale(scm, 0, 1, -8);
-    set_run_scale(scm, 1, 1, -8);
-    let qs = &blk[2..18];
-    unpack_q4_nibbles(qs, codes);
-    [d, d]
+    sink.set_super(d, d);
+    unpack_q4_nibbles(&blk[2..18], 1, -8, sink);
 }
 
 /// Q4_1: y = d*q4 + m
@@ -196,14 +350,9 @@ fn factor_q4_0(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
 /// ```
 /// Ref: llama.cpp dequantize_row_q4_1 (ggml-quants.c)
 #[inline(always)]
-fn factor_q4_1(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] {
-    let d = rf16(blk);
-    let m = rf16(&blk[2..4]);
-    set_run_scale(scm, 0, 1, 1);
-    set_run_scale(scm, 1, 1, 1);
-    let qs = &blk[4..20];
-    unpack_q4_nibbles(qs, codes);
-    [d, m]
+fn decode_q4_1<S: AffineSink>(blk: &[u8], sink: &mut S) {
+    sink.set_super(rf16(blk), rf16(&blk[2..4]));
+    unpack_q4_nibbles(&blk[4..20], 1, 1, sink);
 }
 
 /// Q5_0: y = d*(q5 - 16), q5 ∈ 0..31
@@ -213,14 +362,11 @@ fn factor_q4_1(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
 /// ```
 /// Ref: llama.cpp dequantize_row_q5_0 (ggml-quants.c)
 #[inline(always)]
-fn factor_q5_0(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] {
+fn decode_q5_0<S: AffineSink>(blk: &[u8], sink: &mut S) {
     let d = rf16(blk);
-    set_run_scale(scm, 0, 1, -16);
-    set_run_scale(scm, 1, 1, -16);
+    sink.set_super(d, d);
     let qh = u32::from_le_bytes(super::field(&blk[2..6]));
-    let qs = &blk[6..22];
-    unpack_q5_codes(qh, qs, codes);
-    [d, d]
+    unpack_q5_codes(qh, &blk[6..22], 1, -16, sink);
 }
 
 /// Q5_1: y = d*q5 + m
@@ -230,27 +376,19 @@ fn factor_q5_0(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
 /// ```
 /// Ref: llama.cpp dequantize_row_q5_1 (ggml-quants.c)
 #[inline(always)]
-fn factor_q5_1(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] {
-    let d = rf16(blk);
-    let m = rf16(&blk[2..4]);
-    set_run_scale(scm, 0, 1, 1);
-    set_run_scale(scm, 1, 1, 1);
+fn decode_q5_1<S: AffineSink>(blk: &[u8], sink: &mut S) {
+    sink.set_super(rf16(blk), rf16(&blk[2..4]));
     let qh = u32::from_le_bytes(super::field(&blk[4..8]));
-    let qs = &blk[8..24];
-    unpack_q5_codes(qh, qs, codes);
-    [d, m]
+    unpack_q5_codes(qh, &blk[8..24], 1, 1, sink);
 }
 
 /// Q8_0: y = d*q8, q8 i8 stored biased by +128 → scale = d·1, min = d·(-128)
 #[inline(always)]
-fn factor_q8_0(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] {
+fn decode_q8_0<S: AffineSink>(blk: &[u8], sink: &mut S) {
     let d = rf16(blk);
-    set_run_scale(scm, 0, 1, -128);
-    set_run_scale(scm, 1, 1, -128);
-    for i in 0..32 {
-        codes[i] = (blk[2 + i] as i8 as i16 + 128) as u8;
-    }
-    [d, d]
+    sink.set_super(d, d);
+    let qs = &blk[2..34];
+    sink.run::<32>(0, 1, -128, |i| (qs[i] as i8 as i16 + 128) as u8);
 }
 
 /// Q2_K: y = d*(sc&0xF)*q2 - dmin*(sc>>4); per-16-elem sub-block scale/min
@@ -260,10 +398,10 @@ fn factor_q8_0(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
 /// ```
 /// Ref: llama.cpp dequantize_row_q2_K (ggml-quants.c)
 #[inline(always)]
-fn factor_q2_k(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] {
+fn decode_q2_k<S: AffineSink>(blk: &[u8], sink: &mut S) {
     let scales = &blk[0..16];
     let qs = &blk[16..80];
-    let dd = [rf16(&blk[80..82]), rf16(&blk[82..84])];
+    sink.set_super(rf16(&blk[80..82]), rf16(&blk[82..84]));
     let mut out = 0usize;
     let mut is = 0usize;
     let mut qoff = 0usize;
@@ -273,17 +411,16 @@ fn factor_q2_k(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
             for half in 0..2 {
                 let sc = scales[is];
                 is += 1;
-                set_run_scale(scm, out / 16, (sc & 0xF) as i16, -((sc >> 4) as i16));
-                for l in 0..16 {
-                    codes[out] = (qs[qoff + half * 16 + l] >> shift) & 3;
-                    out += 1;
-                }
+                let q = &qs[qoff + half * 16..qoff + half * 16 + 16];
+                sink.run::<16>(out, (sc & 0xF) as i16, -((sc >> 4) as i16), |l| {
+                    (q[l] >> shift) & 3
+                });
+                out += 16;
             }
             shift += 2;
         }
         qoff += 32;
     }
-    dd
 }
 
 /// Q3_K: y = d*(sc6-32)*(q3u - 4); per-16-elem 6-bit sub-block scale
@@ -294,11 +431,12 @@ fn factor_q2_k(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
 /// ```
 /// Ref: llama.cpp dequantize_row_q3_K (ggml-quants.c)
 #[inline(always)]
-fn factor_q3_k(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] {
+fn decode_q3_k<S: AffineSink>(blk: &[u8], sink: &mut S) {
     let hmask = &blk[0..32];
     let qs = &blk[32..96];
     let scales_raw = &blk[96..108];
     let d = rf16(&blk[108..110]);
+    sink.set_super(d, d);
 
     // Decode 6-bit scales: port of the llama.cpp bit manipulation exactly.
     // scales_raw is 12 bytes encoding 16 × 6-bit values.
@@ -330,64 +468,58 @@ fn factor_q3_k(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
             for half in 0..2 {
                 let s = sc6(is);
                 is += 1;
-                set_run_scale(scm, out / 16, s, -4 * s);
-                for l in 0..16 {
-                    let low2 = (qs[qoff + half * 16 + l] >> shift) & 3;
-                    let high = if hmask[half * 16 + l] & m != 0 {
-                        1u8
-                    } else {
-                        0u8
-                    };
-                    codes[out] = low2 | (high << 2); // 0..7
-                    out += 1;
-                }
+                let q = &qs[qoff + half * 16..qoff + half * 16 + 16];
+                let hm = &hmask[half * 16..half * 16 + 16];
+                sink.run::<16>(out, s, -4 * s, |l| {
+                    let low2 = (q[l] >> shift) & 3;
+                    let high = if hm[l] & m != 0 { 1u8 } else { 0u8 };
+                    low2 | (high << 2) // 0..7
+                });
+                out += 16;
             }
             shift += 2;
             m <<= 1;
         }
         qoff += 32;
     }
-    [d, d]
 }
 
 /// Q4_K: y = d*sc6·q4 - dmin*m6; 6-bit scale/min per 32-elem sub-block
 ///
 /// Ref: llama.cpp dequantize_row_q4_K (via get_scale_min_k4)
 #[inline(always)]
-fn factor_q4_k(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] {
-    let dd = [rf16(&blk[0..2]), rf16(&blk[2..4])];
+fn decode_q4_k<S: AffineSink>(blk: &[u8], sink: &mut S) {
+    sink.set_super(rf16(&blk[0..2]), rf16(&blk[2..4]));
     let scales = &blk[4..16];
     let qs = &blk[16..144];
-    for j in 0..4 {
-        set_k4_scales(scales, j, scm);
-        for l in 0..32 {
-            let v = qs[j * 32 + l];
-            codes[j * 64 + l] = v & 0xF;
-            codes[j * 64 + 32 + l] = v >> 4;
-        }
+    for (j, q) in qs.as_chunks::<32>().0.iter().enumerate() {
+        let (sc1, m1) = k4(2 * j, scales);
+        sink.run::<32>(j * 64, sc1 as i16, -(m1 as i16), |l| q[l] & 0xF);
+        let (sc2, m2) = k4(2 * j + 1, scales);
+        sink.run::<32>(j * 64 + 32, sc2 as i16, -(m2 as i16), |l| q[l] >> 4);
     }
-    dd
 }
 
 /// Q5_K: like Q4_K with a 5th code bit from qh
 #[inline(always)]
-fn factor_q5_k(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] {
-    let dd = [rf16(&blk[0..2]), rf16(&blk[2..4])];
+fn decode_q5_k<S: AffineSink>(blk: &[u8], sink: &mut S) {
+    sink.set_super(rf16(&blk[0..2]), rf16(&blk[2..4]));
     let scales = &blk[4..16];
     let qh = &blk[16..48];
     let qs = &blk[48..176];
     let (mut u1, mut u2) = (1u8, 2u8);
-    for j in 0..4 {
-        set_k4_scales(scales, j, scm);
-        for l in 0..32 {
-            let v = qs[j * 32 + l];
-            codes[j * 64 + l] = (v & 0xF) + if qh[l] & u1 != 0 { 16 } else { 0 };
-            codes[j * 64 + 32 + l] = (v >> 4) + if qh[l] & u2 != 0 { 16 } else { 0 };
-        }
+    for (j, q) in qs.as_chunks::<32>().0.iter().enumerate() {
+        let (sc1, m1) = k4(2 * j, scales);
+        sink.run::<32>(j * 64, sc1 as i16, -(m1 as i16), |l| {
+            (q[l] & 0xF) + if qh[l] & u1 != 0 { 16 } else { 0 }
+        });
+        let (sc2, m2) = k4(2 * j + 1, scales);
+        sink.run::<32>(j * 64 + 32, sc2 as i16, -(m2 as i16), |l| {
+            (q[l] >> 4) + if qh[l] & u2 != 0 { 16 } else { 0 }
+        });
         u1 <<= 2;
         u2 <<= 2;
     }
-    dd
 }
 
 /// Q6_K: y = d*sc_i8*(q6 - 32); i8 scale per 16-elem sub-block
@@ -396,34 +528,41 @@ fn factor_q5_k(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] 
 /// scale = d·sc, min = -32·scale = d·(-32·sc); -32·sc ∈ [-4064, 4096] needs i16.
 /// ```
 #[inline(always)]
-fn factor_q6_k(blk: &[u8], codes: &mut [u8], scm: &mut [i16]) -> [half::f16; 2] {
+fn decode_q6_k<S: AffineSink>(blk: &[u8], sink: &mut S) {
     let ql = &blk[0..128];
     let qh = &blk[128..192];
     let scales = &blk[192..208]; // 16 × int8
     let d = rf16(&blk[208..210]);
+    sink.set_super(d, d);
     for half in 0..2 {
         let (qlo, qho, sco, base) = (half * 64, half * 32, half * 8, half * 128);
-        for sci in [0usize, 2, 4, 6] {
-            for is in 0..2usize {
-                let s = scales[sco + is + sci] as i8 as i16;
-                set_run_scale(scm, base / 16 + sci + is, s, -32 * s);
-            }
-        }
-        for l in 0..32 {
-            codes[base + l] = (ql[qlo + l] & 0xF) | ((qh[qho + l] & 3) << 4);
-            codes[base + l + 32] = (ql[qlo + l + 32] & 0xF) | (((qh[qho + l] >> 2) & 3) << 4);
-            codes[base + l + 64] = (ql[qlo + l] >> 4) | (((qh[qho + l] >> 4) & 3) << 4);
-            codes[base + l + 96] = (ql[qlo + l + 32] >> 4) | (((qh[qho + l] >> 6) & 3) << 4);
+        for g in 0..2 {
+            let r = g * 16;
+            let sc = [0, 2, 4, 6].map(|k| scales[sco + k + g] as i8 as i16);
+            let m = sc.map(|s| -32 * s);
+            let ql0 = &ql[qlo + r..qlo + r + 16];
+            let ql1 = &ql[qlo + r + 32..qlo + r + 48];
+            let qh0 = &qh[qho + r..qho + r + 16];
+            sink.quad16(base + r, sc, m, |l| {
+                let a = ql0[l];
+                let b = ql1[l];
+                let h = qh0[l];
+                [
+                    (a & 0xF) | ((h & 3) << 4),
+                    (b & 0xF) | (((h >> 2) & 3) << 4),
+                    (a >> 4) | (((h >> 4) & 3) << 4),
+                    (b >> 4) | (((h >> 6) & 3) << 4),
+                ]
+            });
         }
     }
-    [d, d]
 }
 
 /// Expand factored parts sharing one `(d, dmin)` pair to f32: per 16-element run `k`,
 /// `out[i] = (d·scm[2k])·codes[i] + (dmin·scm[2k+1])` — a multiply then an add, no FMA
 /// contraction. `d`/`dmin` are the block's f16 super scales already widened.
-/// [`dequant_block`](super::dequant_block) expands through this, so anything else that does is the
-/// same bits by construction.
+/// [`dequant_block`](super::dequant_block) expands directly through [`dequant_affine_into`] using
+/// the same per-16-element arithmetic, bit-identical to `expand_factored`.
 #[inline(always)]
 pub fn expand_factored(d: f32, dmin: f32, codes: &[u8], scm: &[i16], out: &mut [f32]) {
     let runs = out

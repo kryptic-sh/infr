@@ -7,17 +7,13 @@
 //! second expansion pass, each with its own allocations: the dominant cost of a CPU MoE decode.
 //! Every weight quant (both the affine formats with a factored form and the per-block
 //! codebook/ternary/FP4 formats) instead decodes here a span at a time on the stack to the same
-//! bits (see [`decode_span`] for which formats share `bytes_to_f32`'s own decode and which have
-//! hand-written copies), and the dot keeps [`Dots::dot`]'s lane order.
+//! bits through `infr_gguf::dequant`'s shared block decoders ([`decode_span`]), and the dot keeps
+//! [`Dots::dot`]'s lane order.
 use crate::bytes_to_f32;
-use crate::kernels::{
-    Dots, Q4K_BYTES, Q4K_D, Q4K_MIN, Q5K_BYTES, Q5K_D, Q5K_MIN, Q6K_D, Q8_0_BYTES, Q8_0_D,
-    dot_scalar, fma_twin,
-};
+use crate::kernels::{Dots, dot_scalar, fma_twin};
 use infr_core::tensor::DType;
 use infr_gguf::dequant::{
-    dequant_codebook_into, expand_factored, factor_block, has_factored_form,
-    is_block_codebook_quant, k4, rdf16,
+    dequant_affine_into, dequant_codebook_into, has_factored_form, is_block_codebook_quant,
 };
 
 /// Elements decoded per step: one K-quant super-block, or eight 32-element blocks.
@@ -132,172 +128,18 @@ fma_twin! {
 
 /// Dequantize whole blocks of `dt` (`span` holds `out.len()` elements' worth) into `out`.
 ///
-/// Q4_K, Q5_K, Q6_K and Q8_0 — the affine formats MoE expert banks commonly ship in — decode
-/// through the hand-written per-format functions below, which write f32 straight from the block
-/// bytes. The other affine formats go through `infr_gguf::dequant::{factor_block, expand_factored}`,
-/// and all per-block codebook/ternary/FP4 formats go through `infr_gguf::dequant::dequant_codebook_into`
-/// — the exact decode `bytes_to_f32` itself uses, so they match by construction. The hand-written
-/// decoders DUPLICATE `factor_block`'s bit layouts: routing them through it too decodes far slower,
-/// even with the shared decode inlined and monomorphised per format. The tests hold each against
-/// `bytes_to_f32` bit for bit.
+/// Every affine format routes through `infr_gguf::dequant::dequant_affine_into` (sharing the
+/// canonical bit layouts with `factor_block`) and every per-block codebook/ternary/FP4 format
+/// routes through `infr_gguf::dequant::dequant_codebook_into` — the exact decoders `bytes_to_f32`
+/// itself uses, so they match bit for bit by construction.
 fn decode_span(span: &[u8], dt: DType, out: &mut [f32]) {
-    macro_rules! hand {
-        ($f:ident, $d:ident) => {{
-            let (qpb, bpb) = const { infr_core::decode_spec::block_layout(DType::$d) };
-            for (blk, o) in span.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
-                $f(blk, o);
-            }
-        }};
+    if has_factored_form(dt) {
+        dequant_affine_into(dt, span, out);
+    } else if is_block_codebook_quant(dt) {
+        dequant_codebook_into(dt, span, out);
+    } else {
+        unreachable!("decode_span: {dt:?} has no block decoder");
     }
-    // The geometry as a compile-time constant: `block_layout` is not inlined across the crate
-    // boundary, and a runtime block size leaves every code store bounds-checked.
-    macro_rules! arm {
-        ($d:ident) => {
-            decode_span_as(
-                DType::$d,
-                const { infr_core::decode_spec::block_layout(DType::$d) },
-                span,
-                out,
-            )
-        };
-    }
-    match dt {
-        DType::Q4_0 => arm!(Q4_0),
-        DType::Q4_1 => arm!(Q4_1),
-        DType::Q5_0 => arm!(Q5_0),
-        DType::Q5_1 => arm!(Q5_1),
-        DType::Q8_0 => hand!(q8_0_block, Q8_0),
-        DType::Q2K => arm!(Q2K),
-        DType::Q3K => arm!(Q3K),
-        DType::Q4K => hand!(q4k_block, Q4K),
-        DType::Q5K => hand!(q5k_block, Q5K),
-        DType::Q6K => hand!(q6k_block, Q6K),
-        dt if is_block_codebook_quant(dt) => dequant_codebook_into(dt, span, out),
-        other => unreachable!("decode_span: {other:?} has no block decoder"),
-    }
-}
-
-#[inline(always)]
-fn decode_span_as(dt: DType, (qpb, bpb): (usize, usize), span: &[u8], out: &mut [f32]) {
-    let mut codes = [0u8; SPAN];
-    let mut scm = [0i16; SPAN / 16 * 2];
-    let (codes, scm) = (&mut codes[..qpb], &mut scm[..qpb / 16 * 2]);
-    for (blk, o) in span.chunks_exact(bpb).zip(out.chunks_exact_mut(qpb)) {
-        let [d, dmin] = factor_block(dt, blk, codes, scm);
-        expand_factored(d.to_f32(), dmin.to_f32(), codes, scm, o);
-    }
-}
-
-/// `out[i] = sc · codes[i] + mn` over one run sharing a `(sc, mn)` pair — the expansion
-/// `dequant_block` applies per 16-element block (a plain multiply then add: no FMA contraction).
-#[inline(always)]
-fn expand(sc: f32, mn: f32, codes: impl Iterator<Item = u8>, out: &mut [f32]) {
-    for (o, c) in out.iter_mut().zip(codes) {
-        *o = sc * c as f32 + mn;
-    }
-}
-
-/// Q4_K (144 bytes, 256 elements): 8 sub-blocks of 32, 6-bit `(sc, m)` each from `k4`; the
-/// factored form stores `(sc, -m)` against `(d, dmin)`.
-fn q4k_block(blk: &[u8], out: &mut [f32]) {
-    let d = rdf16(&blk[Q4K_D..Q4K_D + 2]);
-    let dmin = rdf16(&blk[Q4K_MIN..Q4K_MIN + 2]);
-    let scales = &blk[4..16];
-    let qs = &blk[16..Q4K_BYTES];
-    for j in 0..4 {
-        let q = &qs[j * 32..j * 32 + 32];
-        for (s, hi) in [(2 * j, false), (2 * j + 1, true)] {
-            let (sc, m) = k4(s, scales);
-            let scf = d * (sc as i16) as f32;
-            let mnf = dmin * (-(m as i16)) as f32;
-            let o = &mut out[s * 32..s * 32 + 32];
-            if hi {
-                expand(scf, mnf, q.iter().map(|&v| v >> 4), o);
-            } else {
-                expand(scf, mnf, q.iter().map(|&v| v & 0xF), o);
-            }
-        }
-    }
-}
-
-/// Q5_K (176 bytes, 256 elements): Q4_K's scales with a fifth code bit per element from `qh`.
-fn q5k_block(blk: &[u8], out: &mut [f32]) {
-    let d = rdf16(&blk[Q5K_D..Q5K_D + 2]);
-    let dmin = rdf16(&blk[Q5K_MIN..Q5K_MIN + 2]);
-    let scales = &blk[4..16];
-    let qh = &blk[16..48];
-    let qs = &blk[48..Q5K_BYTES];
-    for j in 0..4 {
-        let q = &qs[j * 32..j * 32 + 32];
-        let (u1, u2) = (1u8 << (2 * j), 2u8 << (2 * j));
-        for (s, hi) in [(2 * j, false), (2 * j + 1, true)] {
-            let (sc, m) = k4(s, scales);
-            let scf = d * (sc as i16) as f32;
-            let mnf = dmin * (-(m as i16)) as f32;
-            let o = &mut out[s * 32..s * 32 + 32];
-            if hi {
-                let codes = q
-                    .iter()
-                    .zip(qh)
-                    .map(|(&v, &h)| (v >> 4) + if h & u2 != 0 { 16 } else { 0 });
-                expand(scf, mnf, codes, o);
-            } else {
-                let codes = q
-                    .iter()
-                    .zip(qh)
-                    .map(|(&v, &h)| (v & 0xF) + if h & u1 != 0 { 16 } else { 0 });
-                expand(scf, mnf, codes, o);
-            }
-        }
-    }
-}
-
-/// Q6_K (210 bytes, 256 elements): an i8 scale `s` per 16 elements, factored as `(s, -32·s)`
-/// against `(d, d)`; 6-bit codes split over `ql` (low nibble) and `qh` (top two bits).
-fn q6k_block(blk: &[u8], out: &mut [f32]) {
-    let ql = &blk[0..128];
-    let qh = &blk[128..192];
-    let scales = &blk[192..Q6K_D];
-    let d = rdf16(&blk[Q6K_D..Q6K_D + 2]);
-    for half in 0..2 {
-        let (ql, qh) = (
-            &ql[half * 64..half * 64 + 64],
-            &qh[half * 32..half * 32 + 32],
-        );
-        // The four 32-element quarters of this half: (ql offset, ql nibble shift, qh shift).
-        for (k, (lo, nib, hs)) in [(0, 0, 0), (32, 0, 2), (0, 4, 4), (32, 4, 6)]
-            .into_iter()
-            .enumerate()
-        {
-            let base = half * 128 + k * 32;
-            for g in 0..2 {
-                let t = base / 16 + g; // the 16-element block, and its scale's index
-                let s = scales[t] as i8 as i16;
-                let scf = d * s as f32;
-                let mnf = d * (-32 * s) as f32;
-                let r = g * 16..g * 16 + 16;
-                let codes = ql[lo + r.start..lo + r.end]
-                    .iter()
-                    .zip(&qh[r.clone()])
-                    .map(|(&l, &h)| ((l >> nib) & 0xF) | (((h >> hs) & 3) << 4));
-                expand(scf, mnf, codes, &mut out[base + r.start..base + r.end]);
-            }
-        }
-    }
-}
-
-/// Q8_0 (34 bytes, 32 elements): the factored form biases each i8 by +128 and folds the bias
-/// back as `min = d·(-128)`, so the value is `d·(q + 128) + d·(-128)`. Kept rather than
-/// simplified to `d·q`: for a finite `d` the two are equal, but they differ in the sign of zero
-/// at `q == 0` and for an infinite `d`, and the reference computes this form.
-fn q8_0_block(blk: &[u8], out: &mut [f32]) {
-    let d = rdf16(&blk[Q8_0_D..Q8_0_D + 2]);
-    let scf = d * 1.0;
-    let mnf = d * (-128i16) as f32;
-    let codes = blk[2..Q8_0_BYTES]
-        .iter()
-        .map(|&q| (q as i8 as i16 + 128) as u8);
-    expand(scf, mnf, codes, out);
 }
 
 #[cfg(test)]

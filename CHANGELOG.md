@@ -766,6 +766,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Unified single-pass CPU affine block decoders (`Q8_0`, `Q2_K`, `Q3_K`
+  3.5×–11× faster)** — replaced duplicate block decoders in
+  `infr-cpu/src/dequant_row.rs` with register-resident single-pass
+  `infr_gguf::dequant::dequant_affine_into` across all 10 affine formats.
 - **Native subgroup-width Vulkan dispatch and hardware-matched defaults** —
   parameterized decode GEMVs, norms, softmax, quantizers, DeltaNet/KDA, and
   split attention over `params.glsl` (`P_SG` / `P_WARPS` / `P_WG_X`), enabled

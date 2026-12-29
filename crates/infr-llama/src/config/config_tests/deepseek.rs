@@ -733,3 +733,291 @@ fn an_mla_rope_factor_is_checked_only_where_the_type_uses_it() {
         assert!(why.contains("finite positive"), "{ty:?}: {why:?}");
     }
 }
+
+/// `deepseek2` splits trailing NextN/MTP blocks off `block_count` (`n_layer = block_count -
+/// nextn_predict_layers`), preserves GLM 4.7 Lite's trunk-depth sigmoid rule, and refuses
+/// invalid/degenerate counts (`nextn_predict_layers >= block_count` or negative).
+#[test]
+fn deepseek2_nextn_predict_layers_splits_trunk_and_refuses_invalid() {
+    for n_nextn in [1u32, 2] {
+        let mut keys = deepseek2_keys_with(&[("block_count", 27 + n_nextn)]);
+        keys.push(("nextn_predict_layers", n_nextn));
+        let cfg = config_from_fixture(&format!("ds2-nextn-{n_nextn}"), &deepseek2_fixture(&keys))
+            .expect("deepseek2 with nextn_predict_layers must parse");
+        assert_eq!(cfg.n_layer, 27);
+        assert_eq!(cfg.n_layer_nextn, n_nextn as usize);
+    }
+
+    // GLM 4.7 Lite shipped with `block_count = 48` and `nextn_predict_layers = 1`: its trunk is
+    // 47 layers, so `glm47_lite` still detects Sigmoid routing without `expert_gating_func`.
+    let mut glm_keys = deepseek2_keys_with(&[("block_count", 48)]);
+    glm_keys.push(("nextn_predict_layers", 1));
+    let mut glm_model = deepseek2_fixture(&glm_keys);
+    glm_model
+        .meta
+        .push(("deepseek2.vocab_size".into(), Meta::U32(154_880)));
+    let glm_cfg =
+        config_from_fixture("ds2-glm47-nextn", &glm_model).expect("GLM 4.7 Lite with MTP parses");
+    assert_eq!((glm_cfg.n_layer, glm_cfg.n_layer_nextn), (47, 1));
+    assert_eq!(
+        glm_cfg.moe.expect("GLM 4.7 Lite has MoE").gating,
+        infr_core::graph::MoeGating::Sigmoid
+    );
+
+    // Invalid counts: `nextn_predict_layers >= block_count` and negative values are refused.
+    for (tag, block_count, nextn) in [
+        ("ds2-nextn-eq", 4u32, 4u32),
+        ("ds2-nextn-gt", 4, 5),
+        ("ds2-nextn-one-eq", 1, 1),
+    ] {
+        let mut keys = deepseek2_keys_with(&[("block_count", block_count)]);
+        keys.push(("nextn_predict_layers", nextn));
+        let why = refusal(config_from_fixture(tag, &deepseek2_fixture(&keys)));
+        assert!(
+            why.contains(&format!(
+                "nextn_predict_layers={nextn} must be < block_count={block_count}"
+            )),
+            "{tag}: {why}"
+        );
+    }
+
+    let mut neg = deepseek2_fixture(DEEPSEEK2_BASE_KEYS);
+    neg.meta
+        .push(("deepseek2.nextn_predict_layers".into(), Meta::I32(-1)));
+    let why = refusal(config_from_fixture("ds2-nextn-neg", &neg));
+    assert!(why.contains("negative"), "{why}");
+}
+
+/// Complete minimal `deepseek2` GGUF with `n_trunk = 2` (layer 0 dense, layer 1 MoE + shared
+/// expert) and `n_nextn` trailing NextN blocks carrying `blk.{l}.*` and `nextn.*` tensors.
+fn deepseek2_with_nextn_gguf(n_nextn: usize) -> SyntheticModel {
+    let (ne, nh, qk_nope, qk_rope, kv_lora, v_hd, nff, vocab) = (32, 2, 16, 16, 16, 16, 32, 16);
+    let q_hd = qk_nope + qk_rope;
+    let n_trunk = 2usize;
+    let n_all = n_trunk + n_nextn;
+    let (n_expert, n_used, n_ff_exp, n_shared) = (4, 2, 16, 1);
+
+    let mut meta = vec![
+        ("general.architecture".into(), Meta::Str("deepseek2".into())),
+        ("deepseek2.block_count".into(), Meta::U32(n_all as u32)),
+        ("deepseek2.embedding_length".into(), Meta::U32(ne as u32)),
+        (
+            "deepseek2.feed_forward_length".into(),
+            Meta::U32(nff as u32),
+        ),
+        (
+            "deepseek2.attention.head_count".into(),
+            Meta::U32(nh as u32),
+        ),
+        (
+            "deepseek2.attention.head_count_kv".into(),
+            Meta::U32(nh as u32),
+        ),
+        (
+            "deepseek2.attention.key_length_mla".into(),
+            Meta::U32(q_hd as u32),
+        ),
+        (
+            "deepseek2.attention.value_length_mla".into(),
+            Meta::U32(v_hd as u32),
+        ),
+        (
+            "deepseek2.attention.kv_lora_rank".into(),
+            Meta::U32(kv_lora as u32),
+        ),
+        (
+            "deepseek2.rope.dimension_count".into(),
+            Meta::U32(qk_rope as u32),
+        ),
+        ("deepseek2.context_length".into(), Meta::U32(64)),
+        ("deepseek2.leading_dense_block_count".into(), Meta::U32(1)),
+        ("deepseek2.expert_count".into(), Meta::U32(n_expert as u32)),
+        (
+            "deepseek2.expert_used_count".into(),
+            Meta::U32(n_used as u32),
+        ),
+        (
+            "deepseek2.expert_feed_forward_length".into(),
+            Meta::U32(n_ff_exp as u32),
+        ),
+        (
+            "deepseek2.expert_shared_count".into(),
+            Meta::U32(n_shared as u32),
+        ),
+        ("deepseek2.expert_gating_func".into(), Meta::U32(2)),
+        ("deepseek2.expert_weights_norm".into(), Meta::Bool(true)),
+        ("deepseek2.expert_weights_scale".into(), Meta::F32(1.0)),
+        (
+            "deepseek2.attention.layer_norm_rms_epsilon".into(),
+            Meta::F32(1e-5),
+        ),
+        ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
+        (
+            "tokenizer.ggml.tokens".into(),
+            Meta::StrArr((0..vocab).map(|i| format!("t{i}")).collect()),
+        ),
+        ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+    ];
+    if n_nextn > 0 {
+        meta.push((
+            "deepseek2.nextn_predict_layers".into(),
+            Meta::U32(n_nextn as u32),
+        ));
+    }
+
+    let mut tensors = vec![
+        TensorSpec::new("token_embd.weight", vec![ne, vocab], Fill::Rand(0.1)),
+        TensorSpec::new("output_norm.weight", vec![ne], Fill::Gain),
+        TensorSpec::new("output.weight", vec![ne, vocab], Fill::Rand(0.1)),
+    ];
+    for l in 0..n_trunk {
+        let p = |s: &str| format!("blk.{l}.{s}");
+        tensors.extend([
+            TensorSpec::new(p("attn_norm.weight"), vec![ne], Fill::Gain),
+            TensorSpec::new(p("attn_q.weight"), vec![ne, nh * q_hd], Fill::Rand(0.1)),
+            TensorSpec::new(
+                p("attn_kv_a_mqa.weight"),
+                vec![ne, kv_lora + qk_rope],
+                Fill::Rand(0.1),
+            ),
+            TensorSpec::new(p("attn_kv_a_norm.weight"), vec![kv_lora], Fill::Gain),
+            TensorSpec::new(
+                p("attn_k_b.weight"),
+                vec![qk_nope, kv_lora, nh],
+                Fill::Rand(0.1),
+            ),
+            TensorSpec::new(
+                p("attn_v_b.weight"),
+                vec![kv_lora, v_hd, nh],
+                Fill::Rand(0.1),
+            ),
+            TensorSpec::new(
+                p("attn_output.weight"),
+                vec![nh * v_hd, ne],
+                Fill::Rand(0.1),
+            ),
+            TensorSpec::new(p("ffn_norm.weight"), vec![ne], Fill::Gain),
+        ]);
+        if l == 0 {
+            tensors.extend([
+                TensorSpec::new(p("ffn_gate.weight"), vec![ne, nff], Fill::Rand(0.1)),
+                TensorSpec::new(p("ffn_up.weight"), vec![ne, nff], Fill::Rand(0.1)),
+                TensorSpec::new(p("ffn_down.weight"), vec![nff, ne], Fill::Rand(0.1)),
+            ]);
+        } else {
+            tensors.extend([
+                TensorSpec::new(
+                    p("ffn_gate_inp.weight"),
+                    vec![ne, n_expert],
+                    Fill::Rand(0.1),
+                ),
+                TensorSpec::new(
+                    p("ffn_gate_exps.weight"),
+                    vec![ne, n_ff_exp, n_expert],
+                    Fill::Rand(0.1),
+                ),
+                TensorSpec::new(
+                    p("ffn_up_exps.weight"),
+                    vec![ne, n_ff_exp, n_expert],
+                    Fill::Rand(0.1),
+                ),
+                TensorSpec::new(
+                    p("ffn_down_exps.weight"),
+                    vec![n_ff_exp, ne, n_expert],
+                    Fill::Rand(0.1),
+                ),
+                TensorSpec::new(
+                    p("ffn_gate_shexp.weight"),
+                    vec![ne, n_ff_exp * n_shared],
+                    Fill::Rand(0.1),
+                ),
+                TensorSpec::new(
+                    p("ffn_up_shexp.weight"),
+                    vec![ne, n_ff_exp * n_shared],
+                    Fill::Rand(0.1),
+                ),
+                TensorSpec::new(
+                    p("ffn_down_shexp.weight"),
+                    vec![n_ff_exp * n_shared, ne],
+                    Fill::Rand(0.1),
+                ),
+                TensorSpec::new(p("exp_probs_b.bias"), vec![n_expert], Fill::Rand(0.05)),
+            ]);
+        }
+    }
+    for l in n_trunk..n_all {
+        let p = |s: &str| format!("blk.{l}.{s}");
+        tensors.extend([
+            TensorSpec::new(p("attn_norm.weight"), vec![ne], Fill::Gain),
+            TensorSpec::new(
+                p("ffn_gate_exps.weight"),
+                vec![ne, n_ff_exp, n_expert],
+                Fill::Rand(0.1),
+            ),
+            TensorSpec::new(p("nextn.eh_proj.weight"), vec![2 * ne, ne], Fill::Rand(0.1)),
+            TensorSpec::new(p("nextn.enorm.weight"), vec![ne], Fill::Gain),
+            TensorSpec::new(p("nextn.hnorm.weight"), vec![ne], Fill::Gain),
+            TensorSpec::new(p("nextn.shared_head_norm.weight"), vec![ne], Fill::Gain),
+            TensorSpec::new(
+                p("nextn.embed_tokens.weight"),
+                vec![ne, vocab],
+                Fill::Rand(0.1),
+            ),
+            TensorSpec::new(
+                p("nextn.shared_head_head.weight"),
+                vec![ne, vocab],
+                Fill::Rand(0.1),
+            ),
+        ]);
+    }
+    if n_nextn > 0 {
+        tensors.push(TensorSpec::new(
+            "nextn.embed_tokens.weight",
+            vec![ne, vocab],
+            Fill::Rand(0.1),
+        ));
+    }
+    SyntheticModel { meta, tensors }
+}
+
+/// A `deepseek2` GGUF with `nextn_predict_layers > 0` and trailing NextN tensors parses with
+/// `n_layer = block_count - nextn_predict_layers`, loads cleanly, and runs the trunk forward to
+/// the exact same logits as the NextN-free baseline.
+#[test]
+fn deepseek2_nextn_layers_load_and_run_forward_cleanly() {
+    let ec = std::sync::Arc::new(crate::EngineConfig::default());
+    let prompt = [1u32, 4, 7];
+
+    let base_tmp = TempGguf::write("ds2-nextn-base", &deepseek2_with_nextn_gguf(0));
+    let base =
+        crate::SeamModel::load_with(base_tmp.path(), None, ec.clone()).expect("base model loads");
+    assert_eq!((base.config().n_layer, base.config().n_layer_nextn), (2, 0));
+    let base_logits = base
+        .prefill_logits_cpu(&prompt)
+        .expect("base model CPU prefill");
+    assert!(base_logits.iter().all(|v| v.is_finite()));
+
+    for n_nextn in [1usize, 2] {
+        let tmp = TempGguf::write(
+            &format!("ds2-nextn-run-{n_nextn}"),
+            &deepseek2_with_nextn_gguf(n_nextn),
+        );
+        let model =
+            crate::SeamModel::load_with(tmp.path(), None, ec.clone()).expect("nextn model loads");
+        assert_eq!(
+            (model.config().n_layer, model.config().n_layer_nextn),
+            (2, n_nextn)
+        );
+        let logits = model
+            .prefill_logits_cpu(&prompt)
+            .expect("nextn model CPU prefill");
+        assert_eq!(
+            logits, base_logits,
+            "nextn_predict_layers={n_nextn} must skip trailing blocks without altering trunk logits"
+        );
+        let generated = model
+            .generate_cpu_ids(&prompt, 1, |_| {})
+            .expect("nextn model CPU decode");
+        assert_eq!(generated.len(), 1);
+    }
+}

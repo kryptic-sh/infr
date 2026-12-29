@@ -672,7 +672,7 @@ pub(super) const PARAMS: &[Param] = &[
         doc: "fewest query rows that take the rows-batched split-K tier at attn_mrows.min_kv+ \
               keys (hd=128 shapes below attn_flash.min_head_rows also enter from 8 rows)",
         rule: "12 (rows lower it to 4 for integrated AMD RDNA2 under AMD_PROPRIETARY, and to 2 \
-               for integrated Intel Xe1 under Mesa ANV and the NVIDIA MX550)",
+               for Intel Xe1 under Mesa ANV — integrated and discrete — and the NVIDIA MX550)",
         default: |_, _| Value::Uint(12),
         get: |t, _| Value::Uint(t.attn_mrows_min_rows as u64),
         set: |t, _, v| t.attn_mrows_min_rows = v.usize(),
@@ -684,8 +684,8 @@ pub(super) const PARAMS: &[Param] = &[
         ty: uint(0, USIZE),
         axis: Axis::None,
         doc: "fewest cached keys that take the rows-batched split-K attention tier",
-        rule: "8192 (rows lower it to 2048 for integrated Intel Xe1 under Mesa ANV and integrated \
-               AMD RDNA2 under AMD_PROPRIETARY, and to 1024 for the NVIDIA MX550)",
+        rule: "8192 (rows lower it to 2048 for Intel Xe1 under Mesa ANV — integrated and discrete \
+               — and integrated AMD RDNA2 under AMD_PROPRIETARY, and to 1024 for the NVIDIA MX550)",
         default: |_, _| Value::Uint(8192),
         get: |t, _| Value::Uint(t.attn_mrows_min_kv as u64),
         set: |t, _, v| t.attn_mrows_min_kv = v.usize(),

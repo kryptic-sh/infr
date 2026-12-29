@@ -368,3 +368,72 @@ fn synthetic_deepseek2_misshaped_weight_is_refused() {
         );
     }
 }
+
+/// **NextN/MTP blocks on `deepseek2` are split off and skipped**, matching `deepseek2.cpp`'s
+/// `i >= n_layer` → `TENSOR_SKIP` arm. Both with no trailing tensors and with `blk.{n_layer}.*` /
+/// `nextn.*` tensors present, the trunk loads and produces identical logits to the NextN-free
+/// baseline.
+#[test]
+fn synthetic_deepseek2_nextn_blocks_are_skipped_without_changing_logits() {
+    let want = cpu_logits("ds2-nextn-want", &grouped_model());
+    let base_d = ds2_dims(N_GROUPS, N_GROUPS_USED, Some(force_bias()));
+
+    for n_nextn in [1usize, 2] {
+        let d = Ds2Dims {
+            n_layer_nextn: n_nextn,
+            ..base_d.clone()
+        };
+        let mut m = deepseek2_model(&d);
+        for l in d.n_layer..(d.n_layer + n_nextn) {
+            m.tensors.extend([
+                TensorSpec::new(
+                    format!("blk.{l}.attn_norm.weight"),
+                    vec![d.n_embd],
+                    Fill::Gain,
+                ),
+                TensorSpec::new(
+                    format!("blk.{l}.ffn_gate_exps.weight"),
+                    vec![d.n_embd, d.n_ff_exp, d.n_expert],
+                    Fill::Rand(0.25),
+                ),
+                TensorSpec::new(
+                    format!("blk.{l}.nextn.eh_proj.weight"),
+                    vec![2 * d.n_embd, d.n_embd],
+                    Fill::Rand(0.25),
+                ),
+                TensorSpec::new(
+                    format!("blk.{l}.nextn.enorm.weight"),
+                    vec![d.n_embd],
+                    Fill::Gain,
+                ),
+                TensorSpec::new(
+                    format!("blk.{l}.nextn.hnorm.weight"),
+                    vec![d.n_embd],
+                    Fill::Gain,
+                ),
+                TensorSpec::new(
+                    format!("blk.{l}.nextn.shared_head_norm.weight"),
+                    vec![d.n_embd],
+                    Fill::Gain,
+                ),
+            ]);
+        }
+        m.tensors.push(TensorSpec::new(
+            "nextn.embed_tokens.weight",
+            vec![d.n_embd, d.vocab],
+            Fill::Rand(0.25),
+        ));
+
+        let tmp = TempGguf::write(&format!("ds2-nextn-{n_nextn}"), &m);
+        let g = infr_gguf::Gguf::open(tmp.path()).expect("open synthetic GGUF");
+        let cfg = infr_llama::Config::from_gguf(&g).expect("Config::from_gguf");
+        assert_eq!(cfg.n_layer_nextn, n_nextn);
+        assert_eq!(cfg.n_layer, d.n_layer, "trunk excludes NextN blocks");
+
+        let got = cpu_logits(&format!("ds2-nextn-run-{n_nextn}"), &m);
+        assert_eq!(
+            got, want,
+            "deepseek2 with nextn_predict_layers={n_nextn} must match NextN-free trunk logits"
+        );
+    }
+}

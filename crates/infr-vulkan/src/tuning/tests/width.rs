@@ -117,7 +117,7 @@ fn per_family_width_defaults_match_hardware_class() {
         );
     }
 
-    // Intel Xe1: 16 for sg_pref & gemv_sg.width; attn_mrows.subgroup 16 on iGPU (table row), 32 on discrete.
+    // Intel Xe1: 16 for sg_pref, gemv_sg.width, and attn_mrows.subgroup on both iGPU and discrete ANV (table rows).
     let igpu = resolve_fixture("intel-rplu-igpu-anv", &Config::default()).tuning;
     assert_eq!(
         (igpu.sg_pref, igpu.gemv_sg_width, igpu.attn_mrows_subgroup),
@@ -126,7 +126,7 @@ fn per_family_width_defaults_match_hardware_class() {
     let arc = resolve_fixture("intel-arc-a750-anv", &Config::default()).tuning;
     assert_eq!(
         (arc.sg_pref, arc.gemv_sg_width, arc.attn_mrows_subgroup),
-        (16, 16, 32)
+        (16, 16, 16)
     );
 
     // Narrow-only synthetic fixtures ([8, 16], [8, 8], [4, 4]): resolve to their largest width.

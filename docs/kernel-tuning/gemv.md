@@ -183,6 +183,11 @@ Opt-in native bfloat16 dot-product BF16 decode/multi-row GEMV
 `caps.f16 && caps.bf16 && caps.bf16_dot`. Takes precedence over
 `gemv.subgroup_rotate` when both are enabled.
 
+**Discrete Intel Xe1 measurement (Arc A770, Mesa 26.2.4 ANV, `#208`,
+`@netkid4ever` ABBA):** on `Qwen3-0.6B-BF16`, `gemv.bf16_dot = true` regressed
+decode `tg128@d0` `200.7 -> 165.3 t/s` (`-17.6%`) with `pp512@d0` flat (`0.0%`),
+so it is kept `false` on discrete Xe1.
+
 ### `gemv.subgroup_rotate`
 
 - **Type / default:** `bool`, default `false`.

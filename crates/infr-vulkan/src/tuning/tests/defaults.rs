@@ -135,7 +135,7 @@ fn defaults_are_the_pre_table_rules() {
             t.attn_mrows_subgroup,
             if f.wave64 {
                 64
-            } else if xe1_anv_igpu {
+            } else if xe1_anv_igpu || xe1_anv_discrete {
                 16
             } else {
                 32
@@ -144,7 +144,7 @@ fn defaults_are_the_pre_table_rules() {
         );
         assert_eq!(
             (t.attn_mrows_min_rows, t.attn_mrows_min_kv),
-            if xe1_anv_igpu {
+            if xe1_anv_igpu || xe1_anv_discrete {
                 (2, 2048)
             } else if rdna2_amdwin_igpu {
                 (4, 2048)

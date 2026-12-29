@@ -1,20 +1,23 @@
 use super::*;
 
 /// `attn_mrows.{enabled,min_rows,min_kv}` default to `(true, 12, 8192)` on every fixture except
-/// integrated Intel Xe1 under Mesa ANV (`(true, 2, 2048)`), integrated AMD RDNA2 under
-/// `AMD_PROPRIETARY` (`(true, 4, 2048)`), and the NVIDIA MX550 (`(true, 2, 1024)`), restore
+/// integrated and discrete Intel Xe1 under Mesa ANV (`(true, 2, 2048)`), integrated AMD RDNA2
+/// under `AMD_PROPRIETARY` (`(true, 4, 2048)`), and the NVIDIA MX550 (`(true, 2, 1024)`), restore
 /// generic defaults under `rows = false`, honor overrides from `INFR_TUNE`,
 /// `[kernels.vulkan.tune]`, and `--set`, and reject out-of-range `attn_mrows.min_rows` outside
 /// `2..=64`.
 #[test]
 fn attn_mrows_thresholds_default_and_override() {
     const IGPU: &str = "intel-rplu-igpu-anv";
+    const A750: &str = "intel-arc-a750-anv";
+    const A770: &str = "intel-arc-a770-anv";
     const MX550: &str = "mx550-nvidia";
     const RAPHAEL_WIN: &str = "raphael-igpu-amdwin";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
         let (want_rows, want_kv, want_src) = match id.as_str() {
             IGPU => (2, 2048, "row intel-xe-lp-anv-integrated-attn-depth-short"),
+            A750 | A770 => (2, 2048, "row intel-xe1-discrete-attn-mrows"),
             RAPHAEL_WIN => (
                 4,
                 2048,
@@ -51,7 +54,7 @@ fn attn_mrows_thresholds_default_and_override() {
 
     let mut no_rows = Config::default();
     no_rows.kernels.vulkan.tuning.rows = false;
-    for id in [IGPU, MX550, RAPHAEL_WIN] {
+    for id in [IGPU, A750, A770, MX550, RAPHAEL_WIN] {
         let t = resolve_fixture(id, &no_rows).tuning;
         assert_eq!(
             (

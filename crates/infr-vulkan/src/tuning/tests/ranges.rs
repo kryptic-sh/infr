@@ -158,9 +158,9 @@ fn an_unpinnable_sg_pref_reports_the_width_in_use() {
 /// do, the NVIDIA MX550 (fixed 32), the wave64-only RX 580 (range [64, 64]) and a device with no
 /// known range do not, and take 32 whatever the setting, with the reason in the source. A device
 /// that claims a pinnable range but runs the wave64 path takes 32 too, since that path pins 64 for
-/// every pipeline. With no rows every device resolves 32; with the built-in table integrated Intel
-/// Xe1 under Mesa ANV takes 16 from `intel-xe-lp-anv-integrated-mrows-sg16` (overridable to 32)
-/// and every other fixture stays at 32.
+/// every pipeline. With no rows every device resolves 32; with the built-in table Intel Xe1
+/// under Mesa ANV (integrated and discrete) takes 16 from `intel-xe-lp-anv-integrated-mrows-sg16`
+/// and `intel-xe1-discrete-attn-mrows` (overridable to 32), and every other fixture stays at 32.
 #[test]
 fn attn_mrows_subgroup_16_falls_back_where_it_cannot_be_pinned() {
     let ask = |facts: &DeviceFacts| {
@@ -190,7 +190,7 @@ fn attn_mrows_subgroup_16_falls_back_where_it_cannot_be_pinned() {
         let builtin = resolve_fixture(id, &Config::default());
         let builtin_want = if fixture(id).wave64 {
             64
-        } else if id == "intel-rplu-igpu-anv" {
+        } else if matches!(id, "intel-rplu-igpu-anv" | "intel-arc-a770-anv") {
             16
         } else {
             32
@@ -200,6 +200,8 @@ fn attn_mrows_subgroup_16_falls_back_where_it_cannot_be_pinned() {
         assert_eq!(bv, builtin_want.to_string(), "{id}");
         if id == "intel-rplu-igpu-anv" {
             assert_eq!(bsrc, "row intel-xe-lp-anv-integrated-mrows-sg16", "{id}");
+        } else if id == "intel-arc-a770-anv" {
+            assert_eq!(bsrc, "row intel-xe1-discrete-attn-mrows", "{id}");
         }
     }
     let back_to_32 = resolve_fixture(

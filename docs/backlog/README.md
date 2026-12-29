@@ -310,7 +310,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The DeepSeek docs are pinned to an old llama.cpp](deepseek-reference-recheck.md)
 - [Load DeepSeek's own safetensors directories](deepseek-safetensors.md)
 - [DeepSeek V3.2's routing is checked on a real file on the CPU only](deepseek-v32-real-file-gaps.md)
-- [`deepseek2` files with MTP layers are refused (GLM 4.7 Lite)](deepseek2-mtp-layers-refused.md)
 - [What the V4 attention primitives do NOT cover yet](dsv4-attention-primitives.md)
 - [What `Op::CompressPool` does NOT cover yet](dsv4-compress-pool-op.md)
 - [What the V4 graph slice still owes](dsv4-graph-left.md)

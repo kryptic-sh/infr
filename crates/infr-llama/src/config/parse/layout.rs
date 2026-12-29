@@ -65,10 +65,10 @@ impl ArchCtx<'_> {
         // The bail exists because a NextN block that is NOT split off the trunk gets fed to the
         // per-layer loop as if it were an ordinary block, and then either fails on missing tensors
         // or (worse) misreads the ones it finds. It is not "MTP is unimplemented": qwen35 splits
-        // and USES the block, and `deepseek32` splits and SKIPS it, which is exactly what
-        // `deepseek32.cpp::load_arch_tensors` does with its `i >= n_layer` → `TENSOR_SKIP` arm. So
-        // the arch list here is "arches that handle the split", and an arch missing from it still
-        // fails loudly rather than silently.
+        // and USES the block, and `deepseek2` / `deepseek32` split and SKIP it, which is exactly
+        // what `deepseek2.cpp::load_arch_tensors` and `deepseek32.cpp::load_arch_tensors` do
+        // with their `i >= n_layer` → `TENSOR_SKIP` arm. So the arch list here is "arches that
+        // handle the split", and an arch missing from it still fails loudly rather than silently.
         if n_layer_nextn > 0
             && arch != crate::arch::QWEN35
             && arch != crate::arch::QWEN35_MOE
@@ -76,6 +76,7 @@ impl ArchCtx<'_> {
             && arch != crate::arch::QWEN4EXP
             && arch != crate::arch::STEP35
             && !nemotron_h
+            && arch != crate::arch::DEEPSEEK2
             && !deepseek32
             && !glm_dsa
             && !glm5_next
@@ -90,7 +91,7 @@ impl ArchCtx<'_> {
             && arch != crate::arch::GEMMA4_ASSISTANT
         {
             bail!(
-                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
+                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
                  (MTP/NextN); got nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
                 crate::arch::QWEN35,
                 crate::arch::QWEN35_MOE,
@@ -99,6 +100,7 @@ impl ArchCtx<'_> {
                 crate::arch::STEP35,
                 crate::arch::NEMOTRON_H,
                 crate::arch::NEMOTRON_H_MOE,
+                crate::arch::DEEPSEEK2,
                 crate::arch::DEEPSEEK32,
                 crate::arch::GLM_DSA,
                 crate::arch::GLM5_NEXT,
@@ -113,10 +115,11 @@ impl ArchCtx<'_> {
             );
         }
         // The reference caps qwen35, qwen4exp, and glm-dsa MTP graphs at a single MTP block, while
-        // infr skips trailing NextN blocks cleanly across deepseek32, glm-dsa, glm5-next, hy_v3,
-        // hy_v4_flash, mimo2, step35, nemotron_h*, cohere2moe, bailingmoe2, bailingmoe3,
+        // infr skips trailing NextN blocks cleanly across deepseek2, deepseek32, glm-dsa, glm5-next,
+        // hy_v3, hy_v4_flash, mimo2, step35, nemotron_h*, cohere2moe, bailingmoe2, bailingmoe3,
         // dots3note, mellum, and qwen3next.
         if n_layer_nextn > 1
+            && arch != crate::arch::DEEPSEEK2
             && !deepseek32
             && !glm_dsa
             && !glm5_next

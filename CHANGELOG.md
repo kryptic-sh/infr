@@ -932,6 +932,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`deepseek2` models with trailing MTP layers (such as GLM 4.7 Lite) now
+  load cleanly** — allowed `nextn_predict_layers` on `deepseek2` (`n_layer =
+  block_count - nextn_predict_layers`, skipping trailing `blk.{l}.*` and
+  `nextn.*` tensors instead of refusing the file).
 - **Multi-turn tool-call KV prefix reuse** — `ChatStream` holds pure leading
   whitespace (up to `REASONING_WS_MAX_BYTES`) before `<tool_call>` /
   `<|tool_call>` openers and settles it with the call instead of emitting a

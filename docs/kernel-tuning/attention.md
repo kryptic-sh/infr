@@ -260,10 +260,14 @@ Controls `attn_partial_mrows_c256` for small-`m` deep-KV prefills:
   the kernel serves the shape.
 - **`attn_mrows.min_rows`:** `2..=64`, default `12`; lowered to `2` on
   integrated Intel Xe1 ANV (`intel-xe-lp-anv-integrated-attn-depth-short`, after
-  `subgroup = 16` lifted `pp2` by `+24.8%` to `+56.5%`), `4` on integrated AMD
-  RDNA2 AMD Windows (`amd-proprietary-rdna2-integrated-attn-depth-short`), and
-  `2` on NVIDIA MX550 (`nvidia-mx550-attn-depth-short`). At `hd == 128`, shapes
-  with `rows * nkv < attn_flash.min_head_rows` also enter from 8 rows.
+  `subgroup = 16` lifted `pp2` by `+24.8%` to `+56.5%`), `2` on discrete Intel
+  Xe1 ANV (`intel-xe1-discrete-attn-mrows`, Arc A770 Mesa 26.2.4 ANV ABBA
+  `#208`, `3b96386`, `Qwen3-1.7B-Q4_K_M`: `+36–42%` on `pp4@d4k–d16k`,
+  specifically `pp4@d4096` `+37.1%`, `pp4@d8192` `+42.0%`, `pp4@d16384`
+  `+36.3%`, `pp16@d8192` `-0.1%`), `4` on integrated AMD RDNA2 AMD Windows
+  (`amd-proprietary-rdna2-integrated-attn-depth-short`), and `2` on NVIDIA MX550
+  (`nvidia-mx550-attn-depth-short`). At `hd == 128`, shapes with
+  `rows * nkv < attn_flash.min_head_rows` also enter from 8 rows.
   - On RX 7900 XTX RADV (2026-12-20): `2`/`3`/`4` lose at `pp2`/`pp4` at
     `d16384`/`d32768` on Qwen3-0.6B/1.7B, keeping `12` as generic default.
   - On Raphael iGPU RADV (2026-12-20): `2` loses at `pp2` (`0.745x`/`0.807x`)
@@ -272,8 +276,8 @@ Controls `attn_partial_mrows_c256` for small-`m` deep-KV prefills:
     with `min_kv = 4096` beats `12`/`8192` on `pp3`/`pp4@d16384`/`d32768` across
     Qwen3-0.6B/1.7B/8B and lifts `pp8`/`pp16`/`pp32@d4096` by `+18%` to `+53%`.
 - **`attn_mrows.min_kv`:** `0..=usize::MAX`, default `8192`; lowered to `2048`
-  on integrated Intel Xe1 ANV and integrated AMD RDNA2 AMD Windows, and `1024`
-  on NVIDIA MX550.
+  on Intel Xe1 ANV (integrated and discrete) and integrated AMD RDNA2 AMD
+  Windows, and `1024` on NVIDIA MX550.
 - **`attn_mrows.gqa_heads`:** `{1, 2, 4}`, default `1`; `radv-rdna3-mrows-gqa4`
   sets `4` on discrete AMD RDNA3 under RADV. Query heads of one KV group a
   workgroup takes (`_g2`/`_g4`, bit-identical to `1`; masked re-sum
@@ -281,14 +285,15 @@ Controls `attn_partial_mrows_c256` for small-`m` deep-KV prefills:
   `-27.3%`) and Xe1 ANV (`-59.0%` to `-81.5%` on `pp2`/`pp4@d8192`/`d16384`,
   2026-12-15) due to SIMD32 register spills.
 - **`attn_mrows.subgroup`:** `{16, 32}`, default `32`;
-  `intel-xe-lp-anv-integrated-mrows-sg16` sets `16` on integrated Intel Xe1
-  under ANV. Subgroup lanes pinned via `requiredSubgroupSize`: `16` (`-DSG=16`,
-  `_sg16` builds) gives each lane two vec4s of head dim and sums over 16 lanes
-  (**not** bit-identical to `32`, held to `Lanes16` + 4-subgroup PV emulation;
-  devices unable to pin 16 or on wave64 resolve to `32`). On Intel Xe1 ANV
-  26.3.1, `INTEL_DEBUG=cs` spills/fills on 1-head BDA dropped `66/268` ->
-  `13/89`, lifting `pp4@d8192`/`d16384` by `+58.9%` to `+81.9%` and passing the
-  deep shadow gate (`gpu_deep_tolerance_qwen3` at `d4096`, `bbf05063`).
+  `intel-xe-lp-anv-integrated-mrows-sg16` and `intel-xe1-discrete-attn-mrows`
+  set `16` on integrated and discrete Intel Xe1 under ANV. Subgroup lanes pinned
+  via `requiredSubgroupSize`: `16` (`-DSG=16`, `_sg16` builds) gives each lane
+  two vec4s of head dim and sums over 16 lanes (**not** bit-identical to `32`,
+  held to `Lanes16` + 4-subgroup PV emulation; devices unable to pin 16 or on
+  wave64 resolve to `32`). On Intel Xe1 ANV 26.3.1, `INTEL_DEBUG=cs`
+  spills/fills on 1-head BDA dropped `66/268` -> `13/89`, lifting
+  `pp4@d8192`/`d16384` by `+58.9%` to `+81.9%` and passing the deep shadow gate
+  (`gpu_deep_tolerance_qwen3` at `d4096`, `bbf05063`).
 
 ## Decode and static split-K attention (`attn_split.*`, `attn_decode.*`)
 

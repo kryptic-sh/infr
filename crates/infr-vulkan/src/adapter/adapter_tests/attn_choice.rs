@@ -227,11 +227,8 @@ fn an_mtp_verify_batch_is_not_admitted_to_flash_prefill() {
 #[test]
 fn an_mtp_verify_batch_is_not_admitted_to_nc_fa() {
     let t = crate::tuning::tests::fixture_tuning("unknown");
-    let admits = |rows, mtp_verify| {
-        nc_fa_admits(
-            rows, 8, 128, 32_000, false, false, false, true, mtp_verify, &t,
-        )
-    };
+    let admits =
+        |rows, mtp_verify| nc_fa_admits(rows, 8, 128, 32_000, false, false, false, mtp_verify, &t);
     let last = SPLIT_K_END_ROWS - 1;
     assert!(admits(16, false));
     assert!(!admits(16, true));
@@ -254,72 +251,73 @@ fn nc_fa_admits_honors_its_own_min_head_rows() {
     // Default 24: one KV head is refused at 8, 16 and 23 rows and admitted from 24, and 8
     // rows of 4 KV heads are admitted.
     assert!(!nc_fa_admits(
-        8, 1, 128, 8_192, false, false, false, true, false, &t
+        8, 1, 128, 8_192, false, false, false, false, &t
     ));
     assert!(!nc_fa_admits(
-        16, 1, 128, 8_192, false, false, false, true, false, &t
+        16, 1, 128, 8_192, false, false, false, false, &t
     ));
     assert!(!nc_fa_admits(
-        23, 1, 128, 8_192, false, false, false, true, false, &t
+        23, 1, 128, 8_192, false, false, false, false, &t
     ));
     assert!(nc_fa_admits(
-        24, 1, 128, 8_192, false, false, false, true, false, &t
+        24, 1, 128, 8_192, false, false, false, false, &t
     ));
     assert!(nc_fa_admits(
-        8, 4, 128, 8_192, false, false, false, true, false, &t
+        8, 4, 128, 8_192, false, false, false, false, &t
     ));
     // 64+ rows are admitted regardless of `nkv` or depth.
     assert!(nc_fa_admits(
-        64, 1, 128, 1_024, false, false, false, true, false, &t
+        64, 1, 128, 1_024, false, false, false, false, &t
     ));
 
     // The coopmat floor does not move it either way.
     t.flash_min_head_rows = 1;
     assert!(!nc_fa_admits(
-        16, 1, 128, 8_192, false, false, false, true, false, &t
+        16, 1, 128, 8_192, false, false, false, false, &t
     ));
     t.flash_min_head_rows = 128;
     assert!(nc_fa_admits(
-        24, 1, 128, 8_192, false, false, false, true, false, &t
+        24, 1, 128, 8_192, false, false, false, false, &t
     ));
 
     // Lowered to 16: one KV head is admitted at 16 rows on a deep cache, still refused at 8
     // rows and below `attn_flash.min_kv_deep`.
     t.attn_nc_fa_min_head_rows = 16;
     assert!(nc_fa_admits(
-        16, 1, 128, 8_192, false, false, false, true, false, &t
+        16, 1, 128, 8_192, false, false, false, false, &t
     ));
     assert!(!nc_fa_admits(
-        8, 1, 128, 8_192, false, false, false, true, false, &t
+        8, 1, 128, 8_192, false, false, false, false, &t
     ));
     assert!(!nc_fa_admits(
-        16, 1, 128, 8_191, false, false, false, true, false, &t
+        16, 1, 128, 8_191, false, false, false, false, &t
     ));
 
     // Every other term refuses on its own: a canvas mask, a q8 KV cache, a head size that is
     // not a multiple of 4 or is past 512.
     assert!(!nc_fa_admits(
-        8, 8, 128, 8_192, false, true, false, true, false, &t
+        8, 8, 128, 8_192, false, true, false, false, &t
     ));
     assert!(!nc_fa_admits(
-        8, 8, 128, 8_192, false, false, true, true, false, &t
+        8, 8, 128, 8_192, false, false, true, false, &t
     ));
     assert!(!nc_fa_admits(
-        8, 8, 130, 8_192, false, false, false, true, false, &t
+        8, 8, 130, 8_192, false, false, false, false, &t
     ));
     assert!(!nc_fa_admits(
-        8, 8, 516, 8_192, false, false, false, true, false, &t
+        8, 8, 516, 8_192, false, false, false, false, &t
     ));
     assert!(nc_fa_admits(
-        8, 8, 512, 8_192, false, false, false, true, false, &t
+        8, 8, 512, 8_192, false, false, false, false, &t
     ));
 
     // Coopmat capability and explicit disable still refuse `nc_fa`.
     assert!(!nc_fa_admits(
-        8, 8, 128, 8_192, true, false, false, true, false, &t
+        8, 8, 128, 8_192, true, false, false, false, &t
     ));
+    t.attn_nc_fa_enabled = false;
     assert!(!nc_fa_admits(
-        8, 8, 128, 8_192, false, false, false, false, false, &t
+        8, 8, 128, 8_192, false, false, false, false, &t
     ));
 }
 
@@ -1925,7 +1923,6 @@ fn an_mtp_verify_graph_dispatches_the_per_row_split_k_kernel() {
 fn non_aligned_prefill_requires_padded_internal_scratch_for_flash_and_nonfa() {
     use infr_core::AttnMask;
     use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
-    use infr_core::config::VulkanCfg;
     use lower::attention::AttnCall;
     use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
 
@@ -1939,11 +1936,9 @@ fn non_aligned_prefill_requires_padded_internal_scratch_for_flash_and_nonfa() {
         max_shared_memory_bytes: 64 * 1024,
         ..Default::default()
     };
-    let vk = VulkanCfg::default();
     let tuning = crate::tuning::tests::fixture_tuning("unknown");
     let env = AttnRouteEnv {
         caps: &caps,
-        vk: &vk,
         kv_inline_decode: false,
         tuning: &tuning,
         max_shared: caps.max_shared_memory_bytes,
@@ -2040,7 +2035,6 @@ fn hd256_flash_admits_bm16_and_falls_back_cleanly() {
     use crate::recorder::FlashStage;
     use infr_core::AttnMask;
     use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
-    use infr_core::config::VulkanCfg;
     use lower::attention::AttnCall;
     use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
 
@@ -2062,13 +2056,11 @@ fn hd256_flash_admits_bm16_and_falls_back_cleanly() {
             max_shared_memory_bytes: max_shared,
             ..Default::default()
         };
-        let vk = VulkanCfg::default();
         let mut tuning = crate::tuning::tests::fixture_tuning("unknown");
         tuning.flash_hd256 = hd256_on.get();
         let hd = head_dim.get();
         let env = AttnRouteEnv {
             caps: &caps,
-            vk: &vk,
             kv_inline_decode: false,
             tuning: &tuning,
             max_shared,
@@ -2382,7 +2374,6 @@ fn hd256_prefill_dispatches_flash_only_while_attn_flash_hd256_is_on() {
 fn cap_short_shallow_swa_prefill_takes_split_k_not_scalar() {
     use infr_core::AttnMask;
     use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
-    use infr_core::config::VulkanCfg;
     use lower::attention::AttnCall;
     use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
 
@@ -2393,11 +2384,9 @@ fn cap_short_shallow_swa_prefill_takes_split_k_not_scalar() {
         max_shared_memory_bytes: 64 * 1024,
         ..Default::default()
     };
-    let vk = VulkanCfg::default();
     let tuning = crate::tuning::tests::fixture_tuning("unknown");
     let env = AttnRouteEnv {
         caps: &caps,
-        vk: &vk,
         kv_inline_decode: false,
         tuning: &tuning,
         max_shared: 64 * 1024,
@@ -2448,7 +2437,6 @@ fn cap_short_shallow_swa_prefill_takes_split_k_not_scalar() {
 fn hd64_deep_causal_prefill_with_sinks_takes_flash_not_split_k() {
     use infr_core::AttnMask;
     use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
-    use infr_core::config::VulkanCfg;
     use lower::attention::AttnCall;
     use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
 
@@ -2466,11 +2454,9 @@ fn hd64_deep_causal_prefill_with_sinks_takes_flash_not_split_k() {
         max_shared_memory_bytes: 64 * 1024,
         ..Default::default()
     };
-    let vk = VulkanCfg::default();
     let tuning = crate::tuning::tests::fixture_tuning("unknown");
     let env = AttnRouteEnv {
         caps: &caps,
-        vk: &vk,
         kv_inline_decode: false,
         tuning: &tuning,
         max_shared: 64 * 1024,
@@ -2531,7 +2517,6 @@ fn hd256_routes_flash_fold_dequant_and_forced_mrows() {
     use infr_core::{
         AttnMask, DType,
         backend::{COOPMAT_TILE_16, Capabilities},
-        config::VulkanCfg,
         graph::Graph,
         tensor::TensorDesc,
     };
@@ -2542,7 +2527,6 @@ fn hd256_routes_flash_fold_dequant_and_forced_mrows() {
         max_shared_memory_bytes: 64 * 1024,
         ..Default::default()
     };
-    let vk = VulkanCfg::default();
     let route_one = |tuning: &crate::tuning::Tuning,
                      rows: usize,
                      kv_len: usize,
@@ -2561,7 +2545,6 @@ fn hd256_routes_flash_fold_dequant_and_forced_mrows() {
         let scale = 1.0 / (hd as f32).sqrt();
         let env = AttnRouteEnv {
             caps: &caps,
-            vk: &vk,
             kv_inline_decode: false,
             tuning,
             max_shared: 64 * 1024,
@@ -2749,7 +2732,6 @@ fn hd256_routes_flash_fold_dequant_and_forced_mrows() {
 fn hd64_gqa_fold_admits_short_turns_at_depth() {
     use infr_core::AttnMask;
     use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
-    use infr_core::config::VulkanCfg;
     use lower::attention::AttnCall;
     use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
 
@@ -2759,14 +2741,12 @@ fn hd64_gqa_fold_admits_short_turns_at_depth() {
         max_shared_memory_bytes: 64 * 1024,
         ..Default::default()
     };
-    let vk = VulkanCfg::default();
     let mut tuning = crate::tuning::tests::fixture_tuning("unknown");
     tuning.flash_gqa_fold = true;
     tuning.flash_min_rows = 4;
     tuning.flash_min_head_rows = 16;
     let env = AttnRouteEnv {
         caps: &caps,
-        vk: &vk,
         kv_inline_decode: false,
         tuning: &tuning,
         max_shared: caps.max_shared_memory_bytes,
@@ -2836,7 +2816,6 @@ fn hd64_gqa_fold_admits_short_turns_at_depth() {
 fn bidirectional_masks_with_sinks_or_key_bias_do_not_route_to_bidir_fast_paths() {
     use infr_core::AttnMask;
     use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
-    use infr_core::config::VulkanCfg;
     use lower::attention::AttnCall;
     use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
 
@@ -2846,11 +2825,9 @@ fn bidirectional_masks_with_sinks_or_key_bias_do_not_route_to_bidir_fast_paths()
         max_shared_memory_bytes: 64 * 1024,
         ..Default::default()
     };
-    let vk = VulkanCfg::default();
     let tuning = crate::tuning::tests::fixture_tuning("unknown");
     let env = AttnRouteEnv {
         caps: &caps,
-        vk: &vk,
         kv_inline_decode: false,
         tuning: &tuning,
         max_shared: caps.max_shared_memory_bytes,
@@ -2913,4 +2890,106 @@ fn bidirectional_masks_with_sinks_or_key_bias_do_not_route_to_bidir_fast_paths()
             );
         }
     }
+}
+
+/// Turning `attn_nc_fa.enabled` off skips `Tier::NcFa` on both causal non-coopmat prefills
+/// (falling through to `Tier::SplitK` below `SPLIT_K_END_ROWS` and `Tier::Scalar` at 64+ rows)
+/// and bidirectional masks (falling through to `Tier::SplitK` for `Canvas` and `Tier::Scalar` for
+/// the others).
+#[test]
+fn attn_nc_fa_enabled_false_disables_nc_fa_for_causal_and_bidir() {
+    use infr_core::AttnMask;
+    use infr_core::backend::Capabilities;
+    use lower::attention::AttnCall;
+    use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
+
+    let caps = Capabilities {
+        coopmat_f16: None,
+        compute_units: 32,
+        max_shared_memory_bytes: 64 * 1024,
+        ..Default::default()
+    };
+    let mut on = crate::tuning::tests::fixture_tuning("unknown");
+    let mut off = on.clone();
+    off.attn_nc_fa_enabled = false;
+    on.attn_nc_fa_enabled = true;
+
+    let (nh, nkv, hd) = (8usize, 4usize, 128usize);
+    let scale = 1.0 / (hd as f32).sqrt();
+    let env_on = AttnRouteEnv {
+        caps: &caps,
+        kv_inline_decode: false,
+        tuning: &on,
+        max_shared: caps.max_shared_memory_bytes,
+    };
+    let env_off = AttnRouteEnv {
+        tuning: &off,
+        ..env_on
+    };
+
+    let route_for = |env: AttnRouteEnv<'_>, rows: usize, kv_len: usize, mask: &AttnMask| {
+        let mut g = Graph::new();
+        let q = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F16));
+        let kc = g.input(TensorDesc::new(vec![kv_len * nkv * hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![kv_len * nkv * hd], DType::F16));
+        let dst = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+        let call = AttnCall {
+            q: &q,
+            k_cache: &kc,
+            v_cache: &vc,
+            dst: &dst,
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            pos: 0,
+            scale: &scale,
+            mask,
+            k_q8: false,
+            v_q8: false,
+            cap: kv_len * nkv * hd,
+            att_cap_rows: kv_len,
+            fuse_q8: false,
+            sinks: None,
+            key_bias: None,
+        };
+        static_route_with(env, &g, &call)
+    };
+
+    assert!(matches!(
+        route_for(env_on, 16, 8192, &AttnMask::Causal).tier,
+        Tier::NcFa
+    ));
+    assert!(matches!(
+        route_for(env_off, 16, 8192, &AttnMask::Causal).tier,
+        Tier::SplitK(_)
+    ));
+
+    assert!(matches!(
+        route_for(env_on, 64, 4096, &AttnMask::Causal).tier,
+        Tier::NcFa
+    ));
+    assert!(matches!(
+        route_for(env_off, 64, 4096, &AttnMask::Causal).tier,
+        Tier::Scalar
+    ));
+
+    assert!(matches!(
+        route_for(env_on, 64, 4096, &AttnMask::Canvas { lo: 0 }).tier,
+        Tier::NcFa
+    ));
+    assert!(matches!(
+        route_for(env_off, 64, 4096, &AttnMask::Canvas { lo: 0 }).tier,
+        Tier::SplitK(_)
+    ));
+
+    assert!(matches!(
+        route_for(env_on, 64, 4096, &AttnMask::BidirectionalSwa(64)).tier,
+        Tier::NcFa
+    ));
+    assert!(matches!(
+        route_for(env_off, 64, 4096, &AttnMask::BidirectionalSwa(64)).tier,
+        Tier::Scalar
+    ));
 }

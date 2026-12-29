@@ -918,6 +918,9 @@ pub(crate) struct Tuning {
     /// 8-warp `attn_qk_warp` / `attn_pv_warp` builds, else the 4-warp ones.
     pub nonfa_qk_warp: bool,
     pub nonfa_pv_warp: bool,
+    /// `attn_nc_fa.enabled`: the non-coopmat flash attention tier (`attn_nc_fa`) for static
+    /// attention on a device without f16 cooperative matrices (and bidirectional masks).
+    pub attn_nc_fa_enabled: bool,
     /// `attn_nc_fa.pv_unroll8`: the non-coopmat flash prefill takes its P·V-unrolled-by-8 builds
     /// (`crate::kernels::attn_nc_fa_spv`), else their `-DPV_FULL_UNROLL` twins.
     pub attn_nc_fa_pv_unroll8: bool,

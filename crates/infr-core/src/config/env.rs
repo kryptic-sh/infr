@@ -318,7 +318,6 @@ fn vulkan(get: Get, v: &mut PartialVulkanCfg) -> Result<(), ConfigError> {
     v.f32_mrow = switch(get, "INFR_F32_MROW")?;
     v.f32_v4 = switch(get, "INFR_F32_V4")?;
 
-    v.nc_fa = switch(get, "INFR_NC_FA")?;
     v.attn_hd_spec = switch(get, "INFR_ATTN_HD_SPEC")?;
 
     v.delta_strided = switch(get, "INFR_DELTA_STRIDED")?;

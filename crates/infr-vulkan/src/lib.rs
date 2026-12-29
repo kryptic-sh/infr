@@ -431,12 +431,16 @@ impl VulkanBackend {
 /// f16 tile. Without it `attn_nc_fa` holds none, but with that tier off a long prefill can take
 /// split-K, and a KV cache requested in another format than f16 is expanded whole into an f16
 /// scratch: both keep the tile's price as their allowance.
-fn attn_scratch_grows_with_depth(caps: &Capabilities, cfg: &Config) -> bool {
+fn attn_scratch_grows_with_depth(
+    caps: &Capabilities,
+    cfg: &Config,
+    tuning: &tuning::Tuning,
+) -> bool {
     let kv_prepass = [cfg.kv.type_k, cfg.kv.type_v]
         .into_iter()
         .flatten()
         .any(|dt| dt != infr_core::DType::F16);
-    caps.f16_coopmat() || !cfg.kernels.vulkan.nc_fa || kv_prepass
+    caps.f16_coopmat() || !tuning.attn_nc_fa_enabled || kv_prepass
 }
 
 // ── Backend impl ──────────────────────────────────────────────────────────────
@@ -475,7 +479,7 @@ impl Backend for VulkanBackend {
     }
 
     fn attn_score_tile(&self) -> bool {
-        attn_scratch_grows_with_depth(&self.shared.caps, &self.cfg)
+        attn_scratch_grows_with_depth(&self.shared.caps, &self.cfg, self.tuning())
     }
 
     fn mla_native_q8_weights(

@@ -481,18 +481,30 @@ fn attention_scratch_grows_with_depth_unless_nc_fa_reads_an_f16_cache() {
         ..Default::default()
     };
     let cfg = Config::default();
-    assert!(crate::attn_scratch_grows_with_depth(&tile, &cfg));
-    assert!(!crate::attn_scratch_grows_with_depth(&none, &cfg));
-    assert!(!crate::attn_scratch_grows_with_depth(&small_tile, &cfg));
+    let tuning = crate::tuning::tests::fixture_tuning("unknown");
+    assert!(tuning.attn_nc_fa_enabled);
+    assert!(crate::attn_scratch_grows_with_depth(&tile, &cfg, &tuning));
+    assert!(!crate::attn_scratch_grows_with_depth(&none, &cfg, &tuning));
+    assert!(!crate::attn_scratch_grows_with_depth(
+        &small_tile,
+        &cfg,
+        &tuning
+    ));
 
-    let mut nc_fa_off = Config::default();
-    nc_fa_off.kernels.vulkan.nc_fa = false;
-    assert!(crate::attn_scratch_grows_with_depth(&none, &nc_fa_off));
+    let mut nc_fa_off = tuning.clone();
+    nc_fa_off.attn_nc_fa_enabled = false;
+    assert!(crate::attn_scratch_grows_with_depth(
+        &none, &cfg, &nc_fa_off
+    ));
 
     let mut q8_keys = Config::default();
     q8_keys.kv.type_k = Some(infr_core::DType::Q8_0);
-    assert!(crate::attn_scratch_grows_with_depth(&none, &q8_keys));
+    assert!(crate::attn_scratch_grows_with_depth(
+        &none, &q8_keys, &tuning
+    ));
     let mut f16_keys = Config::default();
     f16_keys.kv.type_k = Some(infr_core::DType::F16);
-    assert!(!crate::attn_scratch_grows_with_depth(&none, &f16_keys));
+    assert!(!crate::attn_scratch_grows_with_depth(
+        &none, &f16_keys, &tuning
+    ));
 }

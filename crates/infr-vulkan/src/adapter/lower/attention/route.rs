@@ -8,7 +8,6 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(in crate::adapter) struct AttnRouteEnv<'a> {
     pub(in crate::adapter) caps: &'a infr_core::backend::Capabilities,
-    pub(in crate::adapter) vk: &'a infr_core::config::VulkanCfg,
     pub(in crate::adapter) kv_inline_decode: bool,
     pub(in crate::adapter) tuning: &'a crate::tuning::Tuning,
     pub(in crate::adapter) max_shared: u32,
@@ -18,7 +17,6 @@ impl<'a> AttnRouteEnv<'a> {
     pub(in crate::adapter) fn of(be_: &'a VulkanBackend) -> Self {
         Self {
             caps: be_.caps(),
-            vk: &be_.cfg().kernels.vulkan,
             kv_inline_decode: be_.cfg().kv.inline_decode,
             tuning: be_.tuning(),
             max_shared: be_.max_shared_memory_bytes(),
@@ -301,8 +299,8 @@ pub(in crate::adapter) fn static_route_with(
     // to the f16 ring-layout scratch by the prepass at rows>1 (`k/v_q8_eff` false by
     // construction), and the gate keeps the exclusion explicit. No Internal-buffer
     // requirement: the kernel guards pad-row reads/writes itself. Exercisable on
-    // coopmat hardware via INFR_COOPMAT=0; INFR_NC_FA=0 disables the arm (A/B
-    // against the scalar/split floor).
+    // coopmat hardware via INFR_COOPMAT=0; attn_nc_fa.enabled=false disables the arm
+    // (A/B against the scalar/split floor).
     let bidir = matches!(
         a.mask,
         AttnMask::Canvas { .. }
@@ -317,7 +315,7 @@ pub(in crate::adapter) fn static_route_with(
         && hd <= 512
         && hd.is_multiple_of(4)
         && !(k_q8_eff || v_q8_eff)
-        && env.vk.nc_fa;
+        && env.tuning.attn_nc_fa_enabled;
     let nc_fa_ok = nc_fa_bidir_ok
         || (!flash_ok
             && !nonfa_ok
@@ -330,7 +328,6 @@ pub(in crate::adapter) fn static_route_with(
                 env.caps.f16_coopmat(),
                 false,
                 k_q8_eff || v_q8_eff,
-                env.vk.nc_fa,
                 graph.mtp_verify,
                 env.tuning,
             ));

@@ -91,7 +91,6 @@ impl<'a> ArenaScratchEnv<'a> {
     fn attn_env(self) -> attn_route::AttnRouteEnv<'a> {
         attn_route::AttnRouteEnv {
             caps: self.caps,
-            vk: self.vk,
             kv_inline_decode: self.kv_inline_decode,
             tuning: self.tuning,
             max_shared: self.max_shared,
@@ -744,7 +743,10 @@ pub fn collect_fixture_extra_scratch(
         .find(|(id, _)| id == fixture_id)
         .unwrap_or_else(|| panic!("unknown vulkan fixture `{fixture_id}`"));
     let mut cfg = infr_core::config::Config::default();
-    cfg.kernels.vulkan.nc_fa = nc_fa;
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("attn_nc_fa.enabled", if nc_fa { "true" } else { "false" });
     let tuning = crate::tuning::resolve::resolve_with_file_quiet(facts, &cfg, None)
         .expect("built-in fixture resolves")
         .tuning;

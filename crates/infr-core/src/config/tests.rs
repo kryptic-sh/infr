@@ -1923,6 +1923,13 @@ fn removed_coopmat_8x8_spellings_are_not_read() {
     );
 }
 
+/// The removed `kernels.vulkan.nc_fa` and its `INFR_NC_FA` (replaced by the Vulkan tuning
+/// parameter `attn_nc_fa.enabled`) are not read in any layer. Turns red if either reappears.
+#[test]
+fn removed_nc_fa_spellings_are_not_read() {
+    assert_not_read(&[("INFR_NC_FA", "0")], &[("kernels.vulkan.nc_fa", "false")]);
+}
+
 /// The removed `kernels.vulkan.attn_decode` (`INFR_NO_ATTN_DECODE`) and
 /// `kernels.vulkan.mrows_attn` (`INFR_NO_MROWS_ATTN` / `INFR_MROWS_ATTN`), shipped since v0.1.0 and
 /// removed after v0.4.0 (the tuning parameters `attn_decode.enabled` and `attn_mrows.mode`

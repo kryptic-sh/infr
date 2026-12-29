@@ -163,7 +163,6 @@ knobs! {
     "INFR_F32_V4"       => "kernels.vulkan.f32_v4",       Switch, Error, "1";
 
     // ── kernels.vulkan — attention ───────────────────────────────────────────
-    "INFR_NC_FA"        => "kernels.vulkan.nc_fa",        Switch, Error, "1";
     "INFR_ATTN_HD_SPEC" => "kernels.vulkan.attn_hd_spec", Switch, Error, "1";
 
     // ── kernels.vulkan — DeltaNet + misc ─────────────────────────────────────
@@ -697,6 +696,11 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   `kernels.vulkan.coopmat_8x8`; the Vulkan tuning parameter `gemm.cm8` replaced it. The only
 ///   reference left is `config::tests::removed_coopmat_8x8_spellings_are_not_read`, which holds
 ///   both unread. Do not add either to `Config`.
+/// - `INFR_NC_FA` — DEAD, shipped since v0.1.0 and removed after v0.9.1: enabled the
+///   non-coopmat flash attention tier (`attn_nc_fa`), removed with `kernels.vulkan.nc_fa`; the
+///   Vulkan tuning parameter `attn_nc_fa.enabled` replaced it. The only reference left is
+///   `config::tests::removed_nc_fa_spellings_are_not_read`, which holds both unread. Do not add
+///   either to `Config`.
 /// - `INFR_NO_*`, `INFR_NOBARRIER`, `INFR_METAL_NODELTA`, `INFR_METAL_NOMOE`, `INFR_FULLBARRIER`,
 ///   `INFR_L4_NOBOS`, `INFR_TOL_NO_REPLAY`, `INFR_SEAM_NO_REPLAY`, `INFR_TUNE_NO_ROWS` — DEAD,
 ///   removed after v0.9.1: the switches' negative spellings, replaced by positive ones. Held
@@ -764,6 +768,7 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_NO_MROWS_ATTN",
     "INFR_MROWS_ATTN",
     "INFR_CM_8X8",
+    "INFR_NC_FA",
     "INFR_NO_COOPMAT",
     "INFR_NO_F16",
     "INFR_NO_GEMM_WARP",

@@ -3415,7 +3415,7 @@ fn quantized_kv_inline_decode_replay_and_flash_dequant_match_cpu() {
 /// `AttnMask::Canvas`, `AttnMask::BidirectionalSwa`, `AttnMask::BidirectionalLeftWindow`, and
 /// `AttnMask::BidirectionalAlibi` (including non-power-of-two head counts, single-token
 /// `rows == 1`, non-zero `pos`, and multi-tile `rows > 32`), exercising both `attn_nc_fa_bidir_*`
-/// (FlashAttention) and `attn_kv_bidir` (`nc_fa = false`).
+/// (FlashAttention) and `attn_kv_bidir` (`attn_nc_fa.enabled = false`).
 #[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
@@ -3424,9 +3424,13 @@ fn attention_bidirectional_swa_and_alibi_vulkan_parity() {
         return;
     };
     let mut cfg_scalar = infr_testkit::env_config();
-    cfg_scalar.kernels.vulkan.nc_fa = false;
+    cfg_scalar
+        .kernels
+        .vulkan
+        .tune
+        .pin("attn_nc_fa.enabled", "false");
     let vk_scalar = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(cfg_scalar))
-        .expect("vulkan backend with nc_fa=false");
+        .expect("vulkan backend with attn_nc_fa.enabled=false");
     let cpu = infr_cpu::CpuBackend::new();
 
     let to_f16 = |v: &[f32]| -> Vec<u8> {

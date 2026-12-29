@@ -1,6 +1,6 @@
 device = "Unknown GPU (Other, driver unreported)"
 match = "vendor=other arch=Other driver=unreported integrated=false device_id=0x0001 cu=0 subgroup=32-32 driver_version=0x0"
-hash = "08bb87ec"
+hash = "afa484d8"
 rows = []
 
 [params]
@@ -137,6 +137,7 @@ rows = []
 "attn_nonfa.qk_warp" = { value = "true", source = "default" }
 "attn_nonfa.pv_warp" = { value = "true", source = "default" }
 "attn_canvas.chunks" = { value = "3", source = "default" }
+"attn_nc_fa.enabled" = { value = "true", source = "default" }
 "attn_nc_fa.pv_unroll8" = { value = "true", source = "default" }
 "attn_nc_fa.gqa_heads" = { value = "2", source = "default" }
 "attn_nc_fa.rows" = { value = "32", source = "default" }

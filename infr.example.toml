@@ -401,6 +401,10 @@ replay = true # false records no decode replay tape
 # DeepSeek MLA's subgroup single-pass tier (false takes the scalar two-pass
 # builds). Default: true.
 # "mla.sg_enabled" = true
+# Non-coopmat flash attention tier (attn_nc_fa) for static attention on a
+# device without f16 cooperative matrices and bidirectional masks (false falls
+# through to split-K or the scalar kernel). Default: true.
+# "attn_nc_fa.enabled" = true
 # Query heads of one KV group a non-coopmat flash prefill (attn_nc_fa) workgroup
 # takes (1, 2 or 4; bit-identical to 1). Default: 2.
 # "attn_nc_fa.gqa_heads" = 2

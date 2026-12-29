@@ -291,7 +291,6 @@ pub(super) fn nc_fa_admits(
     f16_coopmat: bool,
     canvas: bool,
     kv_q8: bool,
-    nc_fa_enabled: bool,
     mtp_verify: bool,
     t: &crate::tuning::Tuning,
 ) -> bool {
@@ -302,7 +301,7 @@ pub(super) fn nc_fa_admits(
         && hd.is_multiple_of(4)
         && hd <= 512
         && !kv_q8
-        && nc_fa_enabled
+        && t.attn_nc_fa_enabled
 }
 
 /// Flash-decoding split-K chunk policy: ~32 chunks/head, each 64..`ATTN_PARTIAL_MAX_CHUNK` keys,

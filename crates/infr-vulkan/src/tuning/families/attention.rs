@@ -425,6 +425,20 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_nc_fa",
+        name: "enabled",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the non-coopmat flash attention tier (attn_nc_fa) for static attention on a device \
+              without f16 cooperative matrices (and bidirectional masks); off falls through to \
+              split-K or the scalar kernel",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.attn_nc_fa_enabled),
+        set: |t, _, v| t.attn_nc_fa_enabled = v.flag(),
+    },
+    Param {
+        family: "attn_nc_fa",
         name: "pv_unroll8",
         kind: Kind::Variant,
         ty: Ty::Bool,

@@ -196,6 +196,14 @@ past 2,096,896 keys at 64 rows of 16 heads).
 
 ## Non-coopmat flash prefill and canvas attention (`attn_nc_fa.*`, `attn_canvas.*`)
 
+### `attn_nc_fa.enabled`
+
+- **Type / default:** `bool`, default `true` on every device.
+
+Enables the non-coopmat flash attention tier (`attn_nc_fa`) for static attention
+on a device without f16 cooperative matrices (and bidirectional masks); `false`
+falls through to split-K or the scalar kernel.
+
 ### `attn_nc_fa.pv_unroll8`
 
 - **Type / default:** `bool`, default `true` on every device.

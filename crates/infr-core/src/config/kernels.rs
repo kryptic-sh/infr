@@ -86,8 +86,6 @@ cfg_struct! {
         /// `INFR_F32_V4`.
         f32_v4: bool = true,
 
-        /// `INFR_NC_FA`.
-        nc_fa: bool = true,
         /// `INFR_ATTN_HD_SPEC`: build the attention partial kernels with head-dim specialization.
         attn_hd_spec: bool = true,
 

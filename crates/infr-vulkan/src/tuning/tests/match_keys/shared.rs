@@ -216,6 +216,7 @@ fn attention_params_default_to_todays_values_and_take_overrides() {
         assert!(!t.flash_dequant, "{id}");
         assert!(t.nonfa_qk_warp, "{id}");
         assert!(t.nonfa_pv_warp, "{id}");
+        assert!(t.attn_nc_fa_enabled, "{id}");
         assert!(t.mla_sg_enabled, "{id}");
     }
 
@@ -226,7 +227,7 @@ fn attention_params_default_to_todays_values_and_take_overrides() {
             "attn_flash.fold_max_splits=16,attn_flash.fold_kv_per_split=1024,\
              attn_flash.warp=false,attn_flash.kv_bda=true,attn_flash.stage=true,\
              attn_flash.dequant=true,attn_nonfa.qk_warp=false,attn_nonfa.pv_warp=false,\
-             mla.sg_enabled=false",
+             attn_nc_fa.enabled=false,mla.sg_enabled=false",
         )],
     );
     assert_eq!(t.flash_fold_max_splits, 16);
@@ -237,6 +238,7 @@ fn attention_params_default_to_todays_values_and_take_overrides() {
     assert!(t.flash_dequant);
     assert!(!t.nonfa_qk_warp);
     assert!(!t.nonfa_pv_warp);
+    assert!(!t.attn_nc_fa_enabled);
     assert!(!t.mla_sg_enabled);
 }
 

@@ -455,6 +455,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan `MXFP4` MoE prefill and decode speedup** — rewrote
+  `native_gemm_mmq_mxfp4.comp` with a 128-thread `BK_BLKS=2` register-blocked
+  tile (~10 KB LDS), fused 5-word `MXFP4` block prefetching, `uvec4` staging,
+  and a 256-entry `KV_MXFP4_PAIR` byte-pair LUT, and added subgroup id-GEMV
+  builds (`native_idm_mxfp4_sg{2,4,8}` + `_sg16` twins), lifting RX 7900 XTX
+  `gpt-oss-20b` (`MXFP4`) from `2,757` to `4,765 t/s` on `pp512@d0` (`+72.8%`),
+  `2,373` to `3,226 t/s` on `pp4096@d16384` (`+35.9%`), and `171` to
+  `218–221 t/s` on `tg64@d0` (`+28%`).
 - **Vulkan `mmq_wide` formats and Bonsai warp prefill tiles** — extended
   `native_gemm_mmq_wide` to `Q4_0`, `IQ4_NL`, `IQ4_XS`, and `MXFP4` (`+15.5%`
   on `Qwen3-0.6B-Q4_0` and `+17.2%` on `Qwen3-0.6B-IQ4_XS` `pp512` on Raphael

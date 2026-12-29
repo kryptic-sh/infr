@@ -4,6 +4,7 @@ argmax_prob
 argmax_prob_part
 compress_pool
 dg_eb_sample
+embed_gather_f32
 gather_i32
 gather_rows
 hist_log

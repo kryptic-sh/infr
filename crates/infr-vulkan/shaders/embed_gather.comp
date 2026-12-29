@@ -2,8 +2,10 @@
 // Gather + dequantize embedding rows (Op::EmbedGather): dst[r, :] = table[ids[r], :] * scale.
 // One workgroup per row, 64 threads each dequantize whole 32-element sub-blocks via the shared
 // native_decode.glsl dqblk (same per-format decode as the native GEMV/GEMM family; -DFMT_*
-// selects the format). `ids` is the i32 token-id input — the host uploads 4 bytes per token
-// instead of a dequantized f32 embedding row.
+// selects the format), or copy raw f32 elements directly under -DFMT_F32 (any row width `ne > 0`,
+// e.g. `kokoro`'s `position_embd.weight` where `n_embd_tok` may not be a multiple of 32).
+// `ids` is the i32 token-id input — the host uploads 4 bytes per token instead of a dequantized
+// f32 embedding row.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // Resident-BDA (STREAMED is the only weight build): the token-embedding table is read from the
 // arena pool by 64-bit device address (native_weight_addr.glsl). `ids` selects the row within THIS
@@ -29,12 +31,35 @@ layout(binding = 2) writeonly buffer YB { float y_buf[]; };
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
 
+#ifndef FMT_F32
 #include "native_decode.glsl"
+#endif
 
 void main() {
     uint row = gl_WorkGroupID.x;
     if (row >= pc.rows) { return; }
     uint t = gl_LocalInvocationID.x;
+#ifdef FMT_F32
+    if (uint(ids[row]) >= pc.n_rows) {
+        for (uint j = t; j < pc.ne; j += 64u) {
+            y_buf[row * pc.ne + j] = 0.0;
+        }
+        return;
+    }
+    if (pc.row_bytes == 0u) {
+        w_addr = arena_base(pc.arena_lo, pc.arena_hi);
+        uint base = uint(ids[row]) * pc.ne;
+        for (uint j = t; j < pc.ne; j += 64u) {
+            y_buf[row * pc.ne + j] = uintBitsToFloat(NW(base + j)) * pc.scale;
+        }
+    } else {
+        w_addr = arena_base(pc.arena_lo, pc.arena_hi)
+               + uint64_t(uint(ids[row])) * uint64_t(pc.row_bytes);
+        for (uint j = t; j < pc.ne; j += 64u) {
+            y_buf[row * pc.ne + j] = uintBitsToFloat(NW(j)) * pc.scale;
+        }
+    }
+#else
     uint nsub = pc.ne / 32u;
     if (uint(ids[row]) >= pc.n_rows) {
         for (uint s = t; s < nsub; s += 64u) {
@@ -69,4 +94,5 @@ void main() {
             for (uint w = 0u; w < 32u; w++) { y_buf[o + w] = v[w] * pc.scale; }
         }
     }
+#endif
 }

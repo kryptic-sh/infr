@@ -246,15 +246,27 @@ impl<'a> Recorder<'a> {
         row_bytes: u32,
         n_rows: usize,
     ) {
-        // The shader gathers in whole 32-element sub-blocks (`nsub = ne / 32`), so a ragged tail of
-        // `ne % 32` elements is left unwritten (uninitialized embedding rows) and `ne < 32` writes
-        // nothing at all — the same silent-zeros class as the GEMV families, guarded the same way
-        // (see [`check_native_k`], which also says why release builds check it too).
-        if !self.native_k_fits("embed_gather_at (row width ne)", ne) {
+        // The dequant shaders gather in whole 32-element sub-blocks (`nsub = ne / 32`), so a
+        // ragged tail of `ne % 32` elements is left unwritten (uninitialized embedding rows) and
+        // `ne < 32` writes nothing at all — the same silent-zeros class as the GEMV families,
+        // guarded the same way (see [`check_native_k`], which also says why release builds check
+        // it too). The raw F32 build (`embed_gather_f32`) indexes elementwise and accepts any
+        // `ne > 0`.
+        if dtype == infr_core::DType::F32 {
+            if ne == 0 {
+                self.fail(be(
+                    "embed_gather_at (F32): table row (ne=0) must be positive".to_string(),
+                ));
+                return;
+            }
+        } else if !self.native_k_fits("embed_gather_at (row width ne)", ne) {
             return;
         }
-        let (name, spv) =
-            crate::kernels::embed_gather_spv(dtype).expect("embed_gather streamed spv");
+        let (name, spv) = if dtype == infr_core::DType::F32 {
+            ("embed_gather_f32", crate::kernels::embed_gather_f32_spv())
+        } else {
+            crate::kernels::embed_gather_spv(dtype).expect("embed_gather streamed spv")
+        };
         let k = self.be.kernel(name, spv, 3, 28);
         let mut push = [0u8; 28];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -1965,9 +1977,18 @@ impl<'a> Recorder<'a> {
     }
 }
 
-/// Refuses an embedding row the gather kernels cannot read: they take whole 32-element sub-blocks
-/// (see `check_native_k`), and a row is whole blocks of its dtype.
+/// Refuses an embedding row the gather kernels cannot read: the dequant builds take whole
+/// 32-element sub-blocks (see `check_native_k`) and whole blocks of their dtype, while the raw
+/// F32 build (`embed_gather_f32`) accepts any positive `ne`.
 fn check_embed_row(dtype: infr_core::DType, ne: usize) -> Result<()> {
+    if dtype == infr_core::DType::F32 {
+        if ne == 0 {
+            return Err(be(
+                "embed_gather: table row (ne=0) must be positive".to_string()
+            ));
+        }
+        return Ok(());
+    }
     let (block_elems, _) = infr_gguf::block_layout(dtype);
     if ne == 0 || !ne.is_multiple_of(32) || !ne.is_multiple_of(block_elems) {
         return Err(be(format!(
@@ -1989,7 +2010,12 @@ mod embed_row_tests {
         for (dtype, ne) in [(DType::F16, 48), (DType::F32, 0), (DType::Q4K, 32)] {
             assert!(check_embed_row(dtype, ne).is_err(), "{dtype:?} ne={ne}");
         }
-        for (dtype, ne) in [(DType::F16, 64), (DType::Q4K, 256)] {
+        for (dtype, ne) in [
+            (DType::F32, 12),
+            (DType::F32, 16),
+            (DType::F16, 64),
+            (DType::Q4K, 256),
+        ] {
             assert!(check_embed_row(dtype, ne).is_ok(), "{dtype:?} ne={ne}");
         }
     }

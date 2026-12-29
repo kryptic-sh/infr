@@ -1,5 +1,5 @@
-//! Synthetic-GGUF CPU parity, tensor-shape validation, ablation, and non-CPU backend refusal
-//! tests for `kokoro` (`llama.cpp/src/models/kokoro.cpp`):
+//! Synthetic-GGUF CPU and Vulkan parity, tensor-shape validation, ablation, and Metal/EP
+//! refusal tests for `kokoro` (`llama.cpp/src/models/kokoro.cpp`):
 //! - ALBERT / PL-BERT phoneme encoder with bottleneck token+position width (`n_embd_tok <=
 //!   n_embd`), `token_embd_norm.{weight,bias}` at `n_embd_tok`, and `token_embd_proj.{weight,bias}`
 //!   projecting `n_embd_tok -> n_embd`,
@@ -328,19 +328,38 @@ fn llama_debug_embeddings(
 }
 
 #[test]
-fn kokoro_refuses_non_cpu_backends_text_gen_and_unsupported_pooling() {
+fn kokoro_allows_cpu_and_vulkan_and_refuses_metal_ep_text_gen_and_unsupported_pooling() {
     let model = load_cpu("kokoro-refuse", &kokoro_model(KokoroOpts::default()), true);
     let cfg = model.config();
     assert!(refuse_unimplemented_arch_on(cfg, "cpu").is_ok());
-    for be in ["vulkan", "metal", "expert_parallel"] {
+    assert!(refuse_unimplemented_arch_on(cfg, "vulkan").is_ok());
+    for be in ["metal", "expert_parallel"] {
         let err = refuse_unimplemented_arch_on(cfg, be)
-            .expect_err("non-CPU backend must refuse kokoro")
+            .expect_err("metal/EP backend must refuse kokoro")
             .to_string();
         assert!(
-            err.contains("kokoro") && err.contains("CPU only") && err.contains(be),
+            err.contains("kokoro") && err.contains("CPU and Vulkan only") && err.contains(be),
             "{be}: {err}"
         );
     }
+
+    let metal_err = model
+        .forced_logits(
+            infr_llama::seam::ForcedOn::Metal,
+            |_| {},
+            &[3, 11, 5],
+            0,
+            infr_llama::seam::PrefillHead::All,
+            None,
+            |_, _| 0,
+        )
+        .expect_err("live Metal must refuse kokoro")
+        .to_string();
+    assert!(
+        metal_err.contains("arch=kokoro on the metal backend is not yet implemented")
+            || metal_err.contains("macOS only"),
+        "unexpected metal refusal: {metal_err}"
+    );
 
     let err = model
         .generate_cpu_ids(&[3, 11, 5], 2, |_| {})
@@ -610,6 +629,134 @@ fn kokoro_cpu_embeddings_match_llama_debug() {
         assert!(
             err < tol && cosine > min_cos,
             "{tag}: max_abs_diff {err:e} (tol {tol:e}) / cosine {cosine} (min {min_cos})"
+        );
+    }
+}
+
+/// End-to-end Vulkan-vs-CPU embedding parity for `kokoro` across bottleneck (`n_embd_tok < n_embd`,
+/// including non-multiple-of-32 widths), full-width (`n_embd_tok == n_embd`), split and fused QKV
+/// with biases, and Q8_0 weights.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn kokoro_vulkan_matches_cpu() {
+    let Some(_vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prompt_ids = [3u32, 11, 5, 40, 27, 8, 19, 31];
+    let cases = [
+        (
+            "kokoro-vk-bottleneck16-split-mean",
+            KokoroOpts {
+                n_layer: 2,
+                n_embd_tok: 16,
+                fused_qkv: false,
+                with_split_qkv_bias: true,
+                pooling_type: Some(1),
+                ..Default::default()
+            },
+        ),
+        (
+            "kokoro-vk-bottleneck12-fused-last",
+            KokoroOpts {
+                n_layer: 3,
+                n_embd_tok: 12,
+                fused_qkv: true,
+                with_qkv_bias: true,
+                pooling_type: Some(3),
+                ..Default::default()
+            },
+        ),
+        (
+            "kokoro-vk-full-split-nobias-mean",
+            KokoroOpts {
+                n_layer: 2,
+                n_embd_tok: NE,
+                fused_qkv: false,
+                with_split_qkv_bias: false,
+                pooling_type: Some(1),
+                ..Default::default()
+            },
+        ),
+        (
+            "kokoro-vk-full-fused-cls",
+            KokoroOpts {
+                n_layer: 2,
+                n_embd_tok: NE,
+                fused_qkv: true,
+                with_qkv_bias: true,
+                pooling_type: Some(2),
+                ..Default::default()
+            },
+        ),
+        (
+            "kokoro-vk-bottleneck32-q8-split-mean",
+            KokoroOpts {
+                n_layer: 2,
+                n_embd_tok: 32,
+                n_embd: 64,
+                n_ff: 64,
+                n_head: 4,
+                n_kv: 2,
+                fused_qkv: false,
+                with_split_qkv_bias: true,
+                pooling_type: Some(1),
+                quant: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "kokoro-vk-full64-q8-fused-cls",
+            KokoroOpts {
+                n_layer: 2,
+                n_embd_tok: 64,
+                n_embd: 64,
+                n_ff: 64,
+                n_head: 4,
+                n_kv: 4,
+                fused_qkv: true,
+                with_qkv_bias: true,
+                pooling_type: Some(2),
+                quant: true,
+                ..Default::default()
+            },
+        ),
+    ];
+
+    for (tag, opts) in cases {
+        let tmp = TempGguf::write(tag, &kokoro_model(opts));
+        let mut cfg = infr_testkit::env_device_config();
+        cfg.kernels.cpu.reference = !opts.quant;
+        let model = SeamModel::load_with(tmp.path(), None, Arc::new(cfg)).expect("load");
+        let cpu_vec = model.embed_ids(&prompt_ids).expect("cpu embed");
+        assert_eq!(cpu_vec.len(), opts.n_embd, "{tag}: cpu embd len");
+
+        let mut sess = model.vulkan_session_default().expect("vulkan session");
+        let (vk_vec, _) = model
+            .embed_vulkan_session_ids(&mut sess, &prompt_ids, None)
+            .expect("vulkan embed");
+        assert_eq!(vk_vec.len(), opts.n_embd, "{tag}: vk embd len");
+
+        let err = max_abs_diff(&cpu_vec, &vk_vec);
+        let (dot_num, norm_c, norm_v) =
+            cpu_vec
+                .iter()
+                .zip(&vk_vec)
+                .fold((0.0f64, 0.0f64, 0.0f64), |(d, nc, nv), (&c, &v)| {
+                    let (cf, vf) = (f64::from(c), f64::from(v));
+                    (d + cf * vf, nc + cf * cf, nv + vf * vf)
+                });
+        let cosine = dot_num / (norm_c.sqrt() * norm_v.sqrt());
+        println!("{tag}: vk-vs-cpu max |embd diff| = {err:e}, cosine = {cosine:.9}");
+        // Default Vulkan Q8_0 runs fused `-DQ8` producers + int8-activation dp4a matmuls
+        // (`mmv_mrow`/`mmq`), which carries ~1% int8 activation quantization noise vs CPU.
+        let (max_err, min_cos) = if opts.quant {
+            (2.5e-2, 0.998)
+        } else {
+            (5e-4, 0.999_99)
+        };
+        assert!(
+            err < max_err && cosine >= min_cos,
+            "{tag}: vulkan diverges from cpu (max_abs_diff={err:e} tol={max_err:e}, cosine={cosine} min={min_cos})"
         );
     }
 }

@@ -59,6 +59,7 @@ pub(super) const SAMPLE: &[Entry] = &[
 
 pub(super) const GATHER: &[Entry] = &[
     // Embedding-row gather+dequant (Op::EmbedGather): one .spv per table format.
+    ("embed_gather", "embed_gather_f32", &["-DFMT_F32"]),
     ("embed_gather", "embed_gather_q8_0", &["-DFMT_Q8_0"]),
     ("embed_gather", "embed_gather_bf16", &["-DFMT_BF16"]),
     ("embed_gather", "embed_gather_f16", &["-DFMT_F16"]),

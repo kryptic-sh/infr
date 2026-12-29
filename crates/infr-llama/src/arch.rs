@@ -603,8 +603,8 @@ pub const ZONOS3: &str = "zonos3";
 /// `token_embd_norm.{weight,bias}` at `n_embd_tok`, `token_embd_proj.{weight,bias}` projecting
 /// `n_embd_tok -> n_embd`), weight-tied `blk.0.*` layers applied `n_layer` times, NoPE
 /// bidirectional MHA (`scale = 1 / sqrt(head_dim)`), post-attention and post-FFN LayerNorms,
-/// ungated GELU FFN (`Op::Gelu`), and no `output_norm`. Runs on CPU only until Vulkan enablement.
-/// `llama.cpp: src/models/kokoro.cpp`.
+/// ungated GELU FFN (`Op::Gelu`), and no `output_norm`. Runs on CPU and Vulkan; Metal and EP are
+/// refused. `llama.cpp: src/models/kokoro.cpp`.
 pub const KOKORO: &str = "kokoro";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama

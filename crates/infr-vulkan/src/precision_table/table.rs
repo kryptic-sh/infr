@@ -2089,6 +2089,7 @@ pub static TABLE: &[Row] = &[
         stems: &[
             Stem::Prefix("argmax_prob"),
             Stem::Prefix("dg_"),
+            Stem::Exact("embed_gather_f32"),
             Stem::Exact("embed_gather_iq4nl"),
             Stem::Exact("embed_gather_iq4xs"),
             Stem::Exact("embed_gather_pq1_0"),

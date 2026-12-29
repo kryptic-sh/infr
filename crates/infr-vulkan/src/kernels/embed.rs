@@ -53,3 +53,19 @@ pub fn embed_gather_spv(dtype: infr_core::DType) -> Option<(&'static str, &'stat
         _ => None,
     }
 }
+
+/// SPIR-V words for the F32 row-gather build (`embed_gather.comp -DFMT_F32`), which copies raw
+/// f32 elements for any positive row width `ne` (not restricted to multiples of 32, e.g.
+/// `kokoro`'s `position_embd.weight`). Kept separate from [`embed_gather_spv`] so
+/// [`embed_gather_spv`] stays equal to `infr_core::tensor::EMBED_GATHER_DTYPES`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn embed_gather_f32_spv() -> &'static [u32] {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| {
+        spv_words(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/embed_gather_f32.spv"
+        )))
+    })
+    .as_slice()
+}

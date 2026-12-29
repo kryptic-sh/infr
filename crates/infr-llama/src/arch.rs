@@ -392,6 +392,15 @@ pub const MINICPM5_MOE: &str = "minicpm5_moe";
 /// (`expert_shared_count * expert_feed_forward_length`), and optional `output.weight`. Runs on CPU
 /// only. `llama.cpp: src/models/afmoe.cpp`.
 pub const AFMOE: &str = "afmoe";
+/// JetBrains Mellum (`mellum`): GQA with per-head pre-RoPE QK RMSNorm (`attn_q_norm` /
+/// `attn_k_norm`), full-head NEOX RoPE (`head_dim == rope_dim`, optional `attention.sliding_window`
+/// with `dense_first = false` default period 4 and `rope.freq_base_swa` defaulting to
+/// `rope.freq_base`), fused or split QKV with optional Q/K/V biases, routed MoE (`expert_count`,
+/// `expert_used_count`, `expert_feed_forward_length`, optional `expert_weights_norm` defaulting to
+/// `true`, optional `expert_gating_func` defaulting to softmax, no `exp_probs_b.bias`, no shared
+/// expert), required `output.weight`, and skipped trailing NextN blocks (`nextn_predict_layers`).
+/// Runs on CPU only. `llama.cpp: src/models/mellum.cpp`.
+pub const MELLUM: &str = "mellum";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -408,7 +417,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM2 | LFM2MOE | LFM3 | MISTRAL3 | MINIMAX_M2
         | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
         | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
-        | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | DOTS1 | MINICPM5_MOE | AFMOE => {
+        | PLAMO2 | COHERE2 | COHERE2MOE | BAILINGMOE2 | DOTS1 | MINICPM5_MOE | AFMOE | MELLUM => {
             Activation::Silu
         }
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
@@ -472,6 +481,7 @@ pub const TRANSFORMER: &[&str] = &[
     DOTS1,
     MINICPM5_MOE,
     AFMOE,
+    MELLUM,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,
@@ -612,6 +622,7 @@ pub const ALL: &[&str] = &[
     DOTS1,
     MINICPM5_MOE,
     AFMOE,
+    MELLUM,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,

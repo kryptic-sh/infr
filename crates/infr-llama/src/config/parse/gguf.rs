@@ -32,6 +32,7 @@ use super::super::kimi_k3::kimi_k3_checks;
 use super::super::kimi_linear::{kimi_linear_checks, kimi_linear_kda_layers};
 use super::super::lfm2::lfm2_checks;
 use super::super::lfm3::lfm3_sandwich_norm;
+use super::super::mellum::mellum_checks;
 use super::super::mimo2::{
     check_mimo2_moe_keys, mimo2_checks, mimo2_dense_layers, mimo2_swa_pattern,
 };
@@ -156,6 +157,7 @@ impl Config {
             dots1,
             minicpm5_moe,
             afmoe,
+            mellum,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -588,7 +590,7 @@ impl Config {
                 linear: rope_linear_factor != 1.0,
                 head_dim,
                 swa_base: lfm3
-                    || (afmoe && swa_window > 0)
+                    || ((afmoe || mellum) && swa_window > 0)
                     || (swa_window > 0 && !deepseek4 && !lfm2 && !cohere2),
             },
             rope_dim,
@@ -657,7 +659,7 @@ impl Config {
             (step35_swa_layers, 0)
         } else if cohere2 {
             (cohere2_swa_layers, 0)
-        } else if afmoe && swa_window > 0 {
+        } else if (afmoe || mellum) && swa_window > 0 {
             (parse_swa_pattern(g, &arch, n_layer_all, n_layer, false)?, 0)
         } else if lfm2 {
             cx.lfm2_extras(swa_window, &shortconv_layers)?
@@ -877,6 +879,7 @@ impl Config {
             dots1,
             minicpm5_moe,
             afmoe,
+            mellum,
             layer_norm,
             mamba2_layers,
             granite_nope,
@@ -1070,6 +1073,9 @@ impl Config {
         }
         if minicpm5_moe || afmoe {
             minicpm5_afmoe_checks(g, &cfg, afmoe)?;
+        }
+        if mellum {
+            mellum_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

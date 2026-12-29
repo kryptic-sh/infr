@@ -1,6 +1,6 @@
 # Supported models
 
-The full matrix of all 55 `general.architecture` strings registered in
+The full matrix of all 56 `general.architecture` strings registered in
 [`crates/infr-llama/src/arch.rs`](../../crates/infr-llama/src/arch.rs) and their
 backend status against
 [`crates/infr-llama/src/seam/runner/refusals.rs`](../../crates/infr-llama/src/seam/runner/refusals.rs).
@@ -81,6 +81,7 @@ The chat template is read from each GGUF's own `tokenizer.chat_template`.
 | RedNote Dots1                   | `dots1`           | Synthetic | Refused      | Refused             | MHA (`head_count_kv == head_count`), fused or split QKV with optional QKV biases, per-head pre-RoPE QK RMSNorm, full-head NEOX RoPE, leading dense SiLU blocks + routed MoE (optional `exp_probs_b.bias`, `expert_gating_func`, `expert_weights_norm`, `expert_weights_scale`) summed with an ungated shared SwiGLU expert, and required `output.weight`; synthetic files checked against llama.cpp on CPU; Vulkan and Metal refused pending GPU verification.                                                                                               |
 | OpenBMB MiniCPM5 MoE            | `minicpm5_moe`    | Synthetic | Refused      | Refused             | GQA with NEOX RoPE, elementwise sigmoid `attn_gate` (`[n_embd, n_head * head_dim]`) before `attn_output`, required leading dense SiLU blocks + routed MoE (`exp_probs_b.bias`, default-sigmoid `expert_gating_func`, required `expert_weights_norm` and `expert_weights_scale`) summed with an ungated shared SwiGLU expert, and optional `output.weight`; synthetic files checked against llama.cpp on CPU; Vulkan and Metal refused pending GPU verification.                                                                                              |
 | Arcee AFMoE                     | `afmoe`           | Synthetic | Refused      | Refused             | `sqrt(n_embd)` embedding scale, SWA + NoPE (`no_rope_step = 4`) with per-head pre-RoPE QK RMSNorm, optional `attention.sliding_window` and `rope.freq_base_swa`, elementwise sigmoid `attn_gate` before `attn_output`, sandwich norms (`post_attention_norm`, `post_ffw_norm`), optional leading dense SiLU blocks + routed MoE (`exp_probs_b.bias`, default-sigmoid gating) summed with an ungated shared SwiGLU expert, and optional `output.weight`; synthetic files checked against llama.cpp on CPU; Vulkan and Metal refused pending GPU verification. |
+| JetBrains Mellum                | `mellum`          | Synthetic | Refused      | Refused             | GQA with per-head pre-RoPE QK RMSNorm, full-head NEOX RoPE, optional SWA (`dense_first = false`, default period 4, `rope.freq_base_swa` defaulting to `rope.freq_base`), fused or split QKV with optional Q/K/V biases, routed MoE without `exp_probs_b.bias` or shared expert (default softmax with `expert_weights_norm = true`, optional sigmoid), required `output.weight`, and skipped trailing NextN blocks; synthetic files checked against llama.cpp on CPU; Vulkan and Metal refused pending GPU verification.                                      |
 
 ## Fine-tunes and speculative decoding
 

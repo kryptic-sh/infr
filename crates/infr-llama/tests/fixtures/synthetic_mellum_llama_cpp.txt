@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic mellum (SWA + freq_base_swa + QK-norm + softmax + NextN) of synthetic_mellum.rs at
+# the last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_mellum -- --ignored \
+#   synthetic_mellum_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 4.7683716e-7
+# tokens: 3 11 5 40 27 8 61 14 33 20 47 9
+-5.9243202e-2
+-6.9910324e-1
+-1.0150428e0
+1.3106306e0
+-9.1683793e-1
+5.027966e-1
+-1.0060451e0
+-2.2992006e-1
+2.2897363e-2
+-1.0462897e0
+5.8841825e-2
+-5.7869804e-1
+1.0689223e-1
+-3.1138986e-1
+-7.374383e-1
+4.1705024e-1
+1.7810443e-1
+-1.6329348e-1
+-9.9643564e-1
+3.6965507e-1
+-1.0051727e-3
+-1.1189427e0
+-3.7774378e-1
+-1.867474e-1
+9.5502377e-1
+2.4283668e-1
+2.4433365e-1
+5.962777e-1
+-8.020725e-1
+3.7728655e-1
+1.0504973e0
+9.1457015e-1
+-1.0819014e0
+-2.3646086e-1
+6.894868e-1
+7.4458915e-1
+9.330657e-1
+-1.1047406e0
+-2.1278083e-1
+-5.849501e-1
+-4.2317367e-1
+-8.345942e-1
+2.2020048e-1
+-3.4790337e-2
+8.3712316e-1
+3.616249e-1
+3.180601e-1
+-4.2110294e-1
+-6.554653e-1
+6.83189e-1
+2.1199599e-1
+4.6530834e-1
+-2.0184083e0
+-1.2491368e-1
+-1.265341e0
+-5.76693e-1
+-1.5291638e0
+-1.5306735e0
+1.218782e0
+-1.3679564e-1
+-2.075032e-1
+-3.3388335e-1
+6.1169106e-1
+-8.7308735e-2

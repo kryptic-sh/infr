@@ -111,6 +111,7 @@ impl ArchCtx<'_> {
             dots1,
             minicpm5_moe,
             afmoe,
+            mellum,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -158,6 +159,7 @@ impl ArchCtx<'_> {
             || dots1
             || minicpm5_moe
             || afmoe
+            || mellum
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -210,7 +212,7 @@ impl ArchCtx<'_> {
             }
             let n_ff_exp = if ernie4_5_moe || gpt_oss || minimax_m2 || hunyuan_moe {
                 ernie4_5_moe_expert_ff(g, &mk("expert_feed_forward_length"), n_layer)?
-            } else if hy_v3 {
+            } else if hy_v3 || mellum {
                 hy_v3_expert_ff(
                     g,
                     &mk("expert_feed_forward_length"),
@@ -472,6 +474,18 @@ impl ArchCtx<'_> {
                 };
                 let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
                 (gating, norm, false, routed_weights_scale()?)
+            } else if mellum {
+                let key = mk("expert_gating_func");
+                let gf = meta_u8(g, &key)?.unwrap_or(1);
+                let gating = match gf {
+                    1 => infr_core::graph::MoeGating::Softmax,
+                    2 => infr_core::graph::MoeGating::Sigmoid,
+                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
+                    0 => bail!("{key} = 0 (NONE): llama.cpp aborts on MoE layers"),
+                    other => bail!("{key} = {other} is not supported"),
+                };
+                let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(true);
+                (gating, norm, false, 1.0)
             } else {
                 // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma, gpt-oss (whose builder asks
                 // for a softmax over the selected biased logits, the same weights as a full-row

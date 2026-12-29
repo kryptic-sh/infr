@@ -21,6 +21,7 @@ mod kimi_k3;
 mod kimi_linear;
 mod lfm2;
 mod lfm3;
+mod mellum;
 mod mimo2;
 mod minicpm5_afmoe;
 mod minimax_m2;
@@ -387,6 +388,11 @@ pub struct Config {
     /// 4`), pre-RoPE QK-norm, sandwich norms, elementwise sigmoid `attn_gate`, optional dense lead
     /// and routed MoE (`exp_probs_b.bias`) + ungated shared expert. `false` for every other arch.
     pub afmoe: bool,
+    /// JetBrains Mellum (`arch::MELLUM`): GQA with per-head pre-RoPE QK-norm, full-head NEOX
+    /// RoPE, optional SWA (`dense_first = false`, `rope.freq_base_swa`), routed MoE without
+    /// `exp_probs_b.bias` or shared expert, required `output.weight`, and skipped trailing NextN
+    /// blocks. `false` for every other arch.
+    pub mellum: bool,
     /// Whether `attn_norm` and `output_norm` run mean-centered `Op::LayerNorm` with zero bias
     /// (`eps = norm_eps`) instead of `Op::RmsNorm` (`eps = rms_eps`). Set for `cohere2` and for
     /// `cohere2moe` when `attention.layer_norm_rms_epsilon` is absent or `0.0`.

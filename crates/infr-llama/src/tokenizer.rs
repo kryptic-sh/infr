@@ -379,6 +379,7 @@ const BPE_PRE_TYPES: &[(&str, PreSplit, bool)] = &[
     ("tekken-num3", PreSplit::One(TEKKEN_NUM3_PRE_RE), true),
     ("kimi-k2", PreSplit::One(KIMI_K2_PRE_RE), false),
     ("command-r", PreSplit::Seq(&COMMAND_R_PRE_RES), false),
+    ("mellum2", PreSplit::Seq(&COMMAND_R_PRE_RES), false),
     ("tiny_aya", PreSplit::Seq(&TINY_AYA_PRE_RES), false),
     ("cohere2moe", PreSplit::Seq(&TINY_AYA_PRE_RES), false),
     ("bailingmoe", PreSplit::One(BAILINGMOE_PRE_RE), false),

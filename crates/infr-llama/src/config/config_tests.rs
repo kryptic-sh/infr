@@ -62,6 +62,9 @@ mod lfm2;
 #[path = "config_tests/lfm3.rs"]
 mod lfm3;
 
+#[path = "config_tests/mellum.rs"]
+mod mellum;
+
 #[path = "config_tests/mimo2.rs"]
 mod mimo2;
 

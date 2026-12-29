@@ -1773,4 +1773,34 @@ mod tests {
         assert_checked(&af_cfg, "blk.1.exp_probs_b.bias", &[4]);
         assert_checked(&af_cfg, "blk.1.ffn_gate_shexp.weight", &[48, 32]);
     }
+
+    #[test]
+    fn mellum_shapes_are_checked() {
+        let cfg = Config {
+            mellum: true,
+            qk_norm: true,
+            n_layer: 2,
+            n_layer_nextn: 1,
+            n_embd: 48,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            vocab: 40,
+            moe: Some(moe(4, 2, 16)),
+            ..Config::default()
+        };
+        assert_checked(&cfg, "output.weight", &[48, 40]);
+        assert_checked(&cfg, "blk.0.attn_q.weight", &[48, 32]);
+        assert_checked(&cfg, "blk.0.attn_k.weight", &[48, 16]);
+        assert_checked(&cfg, "blk.0.attn_v.weight", &[48, 16]);
+        assert_checked(&cfg, "blk.0.attn_qkv.weight", &[48, 64]);
+        assert_checked(&cfg, "blk.0.attn_q_norm.weight", &[8]);
+        assert_checked(&cfg, "blk.0.attn_k_norm.weight", &[8]);
+        assert_checked(&cfg, "blk.0.attn_output.weight", &[32, 48]);
+        assert_checked(&cfg, "blk.0.ffn_gate_inp.weight", &[48, 4]);
+        assert_checked(&cfg, "blk.0.ffn_gate_exps.weight", &[48, 16, 4]);
+        assert_checked(&cfg, "blk.0.ffn_up_exps.weight", &[48, 16, 4]);
+        assert_checked(&cfg, "blk.0.ffn_down_exps.weight", &[16, 48, 4]);
+        assert_eq!(expected_weight_shape(&cfg, "blk.2.attn_norm.weight"), None);
+    }
 }

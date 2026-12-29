@@ -813,7 +813,7 @@ fn pre_types_split_and_merge_like_the_reference() {
         (&["tekken", "pixtral"], TEKKEN, &SINGLES, &IGNORED),
         (&["tekken-num3"], TEKKEN_NUM3, &SINGLES, &IGNORED),
         (&["kimi-k2"], KIMI_K2, &TRIPLES, &MERGED),
-        (&["command-r"], COMMAND_R, &SINGLES, &MERGED),
+        (&["command-r", "mellum2"], COMMAND_R, &SINGLES, &MERGED),
         (&["tiny_aya", "cohere2moe"], TINY_AYA, &SINGLES, &MERGED),
         (&["afmoe"], AFMOE, &SINGLES, &MERGED),
         (&["minicpm5"], LLAMA3, &TRIPLES, &IGNORED),

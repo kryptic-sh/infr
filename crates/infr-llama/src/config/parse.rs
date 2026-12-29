@@ -90,7 +90,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::PLAMO2
         | crate::arch::BAILINGMOE2
         | crate::arch::DOTS1
-        | crate::arch::AFMOE => true,
+        | crate::arch::AFMOE
+        | crate::arch::MELLUM => true,
         // qwen35's full-attention layers are qk-normed like qwen3/gemma (see `docs/models/qwen35.md`).
         // Kept as its own match arm (rather than folded into `arch::TRANSFORMER` above) because
         // `qwen35` gates a handful of qwen35-only fields; the error message renders both lists so
@@ -173,6 +174,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) dots1: bool,
     pub(super) minicpm5_moe: bool,
     pub(super) afmoe: bool,
+    pub(super) mellum: bool,
     pub(super) mistral3: bool,
 }
 
@@ -288,6 +290,7 @@ impl<'a> ArchCtx<'a> {
         let dots1 = arch == crate::arch::DOTS1;
         let minicpm5_moe = arch == crate::arch::MINICPM5_MOE;
         let afmoe = arch == crate::arch::AFMOE;
+        let mellum = arch == crate::arch::MELLUM;
         Ok(Self {
             g,
             arch,
@@ -337,6 +340,7 @@ impl<'a> ArchCtx<'a> {
             dots1,
             minicpm5_moe,
             afmoe,
+            mellum,
             mistral3,
         })
     }

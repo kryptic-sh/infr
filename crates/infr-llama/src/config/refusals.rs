@@ -42,9 +42,10 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
         }
         // `llama_model_llama4::graph`, `llama_model_qwen2::graph`, `llama_model_gemma3::graph`,
         // `llama_model_deepseek::graph`, `llama_model_smollm3::graph`, `llama_model_ernie4_5::graph`,
-        // `llama_model_ernie4_5_moe::graph`, `llama_model_minimax_m2::graph`: build_qkv,
-        // build_attn(wo_s), output_s; every FFN scale NULL (ernie4_5-moe and minimax-m2 call the
-        // `build_moe_ffn` overload without `*_exps_s`).
+        // `llama_model_ernie4_5_moe::graph`, `llama_model_minimax_m2::graph`,
+        // `llama_model_mellum::graph`: build_qkv, build_attn(wo_s), output_s; every FFN scale
+        // NULL (ernie4_5-moe, minimax-m2, and mellum call the `build_moe_ffn` overload without
+        // `*_exps_s`).
         arch::LLAMA4
         | arch::QWEN2
         | arch::GEMMA3
@@ -52,7 +53,8 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
         | arch::SMOLLM3
         | arch::ERNIE4_5
         | arch::ERNIE4_5_MOE
-        | arch::MINIMAX_M2 => {
+        | arch::MINIMAX_M2
+        | arch::MELLUM => {
             add(&QKV_SCALES);
             add(&["attn_output", "output"]);
         }
@@ -440,7 +442,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 31] = [
+const QKV_BIAS_ARCHS: [&str; 32] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -472,6 +474,7 @@ const QKV_BIAS_ARCHS: [&str; 31] = [
     crate::arch::DOTS1,
     crate::arch::MINICPM5_MOE,
     crate::arch::AFMOE,
+    crate::arch::MELLUM,
 ];
 
 pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {
@@ -725,6 +728,7 @@ pub(super) fn refuse_unapplied_rope(
             | crate::arch::MIMO2
             | crate::arch::STEP35
             | crate::arch::AFMOE
+            | crate::arch::MELLUM
     );
     let base_key = mk("rope.freq_base_swa");
     if let Some(v) = meta_f64(g, &base_key)?

@@ -36,6 +36,7 @@ impl ArchCtx<'_> {
             hy_v4_flash,
             nemotron_h,
             bailingmoe2,
+            mellum,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -78,9 +79,10 @@ impl ArchCtx<'_> {
             && arch != crate::arch::MIMO2
             && arch != crate::arch::COHERE2MOE
             && !bailingmoe2
+            && !mellum
         {
             bail!(
-                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
+                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{} \
                  (MTP/NextN); got nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
                 crate::arch::QWEN35,
                 crate::arch::QWEN35_MOE,
@@ -97,11 +99,12 @@ impl ArchCtx<'_> {
                 crate::arch::MIMO2,
                 crate::arch::COHERE2MOE,
                 crate::arch::BAILINGMOE2,
+                crate::arch::MELLUM,
             );
         }
         // The reference caps qwen35, qwen4exp, and glm-dsa MTP graphs at a single MTP block, while
         // infr skips trailing NextN blocks cleanly across deepseek32, glm-dsa, glm5-next, hy_v3,
-        // hy_v4_flash, mimo2, step35, nemotron_h*, cohere2moe, bailingmoe2, and qwen3next.
+        // hy_v4_flash, mimo2, step35, nemotron_h*, cohere2moe, bailingmoe2, mellum, and qwen3next.
         if n_layer_nextn > 1
             && !deepseek32
             && !glm_dsa
@@ -110,6 +113,7 @@ impl ArchCtx<'_> {
             && !hy_v4_flash
             && !nemotron_h
             && !bailingmoe2
+            && !mellum
             && arch != crate::arch::MIMO2
             && arch != crate::arch::STEP35
             && arch != crate::arch::QWEN3NEXT
@@ -211,6 +215,7 @@ impl ArchCtx<'_> {
                 || self.dots1
                 || self.minicpm5_moe
                 || self.afmoe
+                || self.mellum
                 || self.mimo2
                 || self.nemotron_h =>
             {
@@ -318,6 +323,7 @@ impl ArchCtx<'_> {
             dots1,
             minicpm5_moe,
             afmoe,
+            mellum,
             qwen35,
             qwen3next,
             qwen4exp,
@@ -375,7 +381,8 @@ impl ArchCtx<'_> {
             || bailingmoe2
             || dots1
             || minicpm5_moe
-            || afmoe)
+            || afmoe
+            || mellum)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -403,16 +410,18 @@ impl ArchCtx<'_> {
             step35,
             hy_v4_flash,
             afmoe,
+            mellum,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         // deepseek4 keeps `attention.sliding_window` required; LFM3, `openai-moe.cpp`, `mimo2.cpp`,
-        // `step35.cpp`, `hy-v4-flash.cpp`, `cohere2.cpp`, and `cohere2moe.cpp` read it too. `lfm2`
-        // and `afmoe` read it optionally (like `gemma`), while `lfm2moe` does not enable SWA.
+        // `step35.cpp`, `hy-v4-flash.cpp`, `cohere2.cpp`, and `cohere2moe.cpp` read it too. `lfm2`,
+        // `afmoe`, and `mellum` read it optionally (like `gemma`), while `lfm2moe` does not enable
+        // SWA.
         let swa_window =
             if deepseek4 || lfm3 || gpt_oss || mimo2 || step35 || hy_v4_flash || cohere2 {
                 self.req_dim("attention.sliding_window")?
-            } else if gemma || (lfm2 && !lfm2_moe) || afmoe {
+            } else if gemma || (lfm2 && !lfm2_moe) || afmoe || mellum {
                 self.opt_number("attention.sliding_window")?
             } else {
                 0
@@ -426,9 +435,9 @@ impl ArchCtx<'_> {
             meta_f64(g, &mk("rope.freq_base_swa"))?
                 .with_context(|| format!("{} missing", mk("rope.freq_base_swa")))?
                 as f32
-        } else if gpt_oss || (afmoe && swa_window > 0) {
-            // `openai-moe.cpp` and `afmoe.cpp` start the window layers' base at the model's own,
-            // which the key overrides when present.
+        } else if gpt_oss || ((afmoe || mellum) && swa_window > 0) {
+            // `openai-moe.cpp`, `afmoe.cpp`, and `mellum.cpp` start the window layers' base at the
+            // model's own, which the key overrides when present.
             meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(rope_theta, |f| f as f32)
         } else if swa_window > 0 && !deepseek4 && !lfm2 && !cohere2 {
             meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(10000.0, |f| f as f32)

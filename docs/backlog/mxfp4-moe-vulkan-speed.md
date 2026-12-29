@@ -4,26 +4,31 @@
 
 **Tag:** vulkan · perf · **Blocked on:** nothing
 
-In Run 19 of [`rx7900xtx-radv.md`](../perf/devices/rx7900xtx-radv.md)
-(`7c53196e`, Mesa RADV 26.3.3, `llama.cpp` `7b923e60af` build 13368,
-`--standard --ctx 16384`), `gpt-oss-20b` (`MXFP4`) lags across all 18 measured
-cells, including shallow prefill and decode:
+After optimizing `native_gemm_mmq_mxfp4.comp` (`BK_BLKS=2`, 128-thread
+`TM=8`/`TM=4` register-blocked tile, `uvec4` activation loads, 5-word fused
+`arena_word4`+`arena_word` MXFP4 block loads, and a 256-entry `KV_MXFP4_PAIR`
+byte-pair LUT) and adding `native_idm_mxfp4_sg{2,4,8}` (plus `_sg16` twins) to
+`native_gemv_id_multi_sg.comp` and `native_id_sg_choice`, RX 7900 XTX (RADV
+NAVI31) throughput on `ggml-org/gpt-oss-20b-GGUF:MXFP4` improved sharply:
 
-- `pp512@d0`: `2,599` vs `5,677` t/s (`0.458×`)
-- `pp8k@d0`: `2,486` vs `5,220` t/s (`0.476×`)
-- `pp16k@d0`: `1,774` vs `4,691` t/s (`0.378×`)
-- `tg128@d0`: `167` vs `243` t/s (`0.687×`)
-- `tg256@d16k`: `95.9` vs `211` t/s (`0.454×`)
+- `pp512@d0`: `2,757` -> `4,811` t/s (+74.5%; `expert_gateup` `2.07ms` ->
+  `0.97ms`, `expert_down` `2.14ms` -> `0.99ms`) vs llama.cpp `5,677` t/s
+- `pp4096@d16384`: `2,373` -> `3,230` t/s (+36.1%)
+- `tg64@d0`: `171.1` -> `219.5` t/s (+28.3%; `native_idm_mxfp4` `37.7us` ->
+  `21.5us` on `native_idm_mxfp4_sg2`, ~820 GB/s DRAM bandwidth) vs llama.cpp
+  `243` t/s
 
-**Profiles:**
+**Remaining gap:**
 
-- **Prefill (`pp512@d0`):** `expert_gateup` takes `52.7%` and `expert_down`
-  takes `27.3%` (`80.0%` of GPU time combined, `2.2ms/ea`).
-- **Decode (`tg128@d0`):** `native_idm_mxfp4` takes `50.4%` of GPU time
-  (`37.9us/ea`); there is no multi-SG `MXFP4` id-GEMV yet.
+- **Prefill (`pp512@d0`):** `expert_gateup` (`43.1%`, `0.97ms/ea`) and
+  `expert_down` (`22.0%`, `0.99ms/ea`) run on scalar `dp4a` instead of
+  cooperative-matrix `EXPERT_GRID` (f16 or int8 WMMA); dense Q8_0 `o_proj`
+  (`4096x2880`, `16.6%`, `748us/ea`) falls back from `native_gemm_warp_q8_0`
+  because `2880` is not a multiple of `128`.
+- **Decode (`tg64@d0`):** `native_idm_mxfp4_sg2` is now at the DRAM bandwidth
+  floor (`21.5us/ea`); remaining decode time is in `lin_vocab_out` (`16.2%`),
+  dense `gemv_streamed`, and per-token launch/sync overhead.
 
-**Next:** coordinate with [`moe-gap-rx7900xtx.md`](moe-gap-rx7900xtx.md) and
-[Plan 62](../plan/62-hardware-shader-gaps.md) S6–S7 (`small_m_int8_dtype_ok` /
-multi-SG `MXFP4` id-GEMV for decode and `mmq_wide` / expert GEMM speedup for
-`MXFP4` prefill), then re-verify `seam_op_parity`, `gpu_tolerance`,
-`INFR_PROF_OPS=1`, and ABBA `infr compare`.
+**Next:** consider cooperative-matrix `EXPERT_GRID` for `MXFP4` (or `BN=64` warp
+GEMM for `n % 128 != 0` dense Q8_0) and re-run full ABBA `infr compare` across
+the `--standard --ctx 16384` matrix.

@@ -18,6 +18,12 @@ moe_scatter_reduce_res
 moe_topk
 moe_topk_router_bias
 moe_weight_scale
+native_idm_mxfp4_sg2
+native_idm_mxfp4_sg2_sg16
+native_idm_mxfp4_sg4
+native_idm_mxfp4_sg4_sg16
+native_idm_mxfp4_sg8
+native_idm_mxfp4_sg8_sg16
 
 moe_paged_hit
   1 const NOT_RESIDENT=0xFFFFFFFFu
@@ -72,6 +78,24 @@ native_gemm_mmq_q6k_xpg32
 
 native_gemm_mmq_mxfp4_xp
 native_gemm_mmq_mxfp4_xpg
+  1 const BK_BLKS=2u
+  1 const BLK=32u
+  1 const BM=64u
+  1 const BN=64u
+  1 const THREADS=128u
+  1 const TN=4u
+  1 type float16_t
+
+native_gemm_mmq_mxfp4_xp32
+native_gemm_mmq_mxfp4_xpg32
+  1 const BK_BLKS=2u
+  1 const BLK=32u
+  1 const BM=32u
+  1 const BN=64u
+  1 const THREADS=128u
+  1 const TN=4u
+  1 type float16_t
+
 native_gemm_mmq_nvfp4_xp
 native_gemm_mmq_nvfp4_xpg
   1 const BLK=32u
@@ -81,8 +105,6 @@ native_gemm_mmq_nvfp4_xpg
   1 const TN=4u
   1 type float16_t
 
-native_gemm_mmq_mxfp4_xp32
-native_gemm_mmq_mxfp4_xpg32
 native_gemm_mmq_nvfp4_xp32
 native_gemm_mmq_nvfp4_xpg32
   1 const BLK=32u

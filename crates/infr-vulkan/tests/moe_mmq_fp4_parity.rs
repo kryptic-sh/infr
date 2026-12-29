@@ -344,3 +344,126 @@ fn mmq_fp4_expert_gemm_matches_host() {
         "fp4 paged xp",
     );
 }
+
+/// Exercises the odd-`nblk` (`k % 64 == 32`) tail guard of `native_gemm_mmq_mxfp4.comp`'s
+/// `BK_BLKS = 2` staging loop on both the `BM = 32` (`_xp32`) and `BM = 64` (`_xp`) expert builds.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mxfp4_odd_block_count_expert_gemm_matches_host() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let (k, n) = (96usize, 64usize);
+    let stride = k * n;
+
+    for (n_expert, counts_host, offsets_host, rows, label) in [
+        (
+            3usize,
+            &[0u32, 4, 3][..],
+            &[0u32, 0, 4][..],
+            7usize,
+            "mxfp4 odd-k xp32",
+        ),
+        (
+            2usize,
+            &[40u32, 24][..],
+            &[0u32, 40][..],
+            64usize,
+            "mxfp4 odd-k xp",
+        ),
+    ] {
+        let banks: Vec<Vec<u8>> = (0..n_expert)
+            .map(|e| synth_mxfp4(stride, 0x9930 + e as u64))
+            .collect();
+        let host: Vec<Vec<f32>> = banks
+            .iter()
+            .map(|b| infr_gguf::dequant::dequant_block(DType::Mxfp4, b).unwrap())
+            .collect();
+        let mut stacked = Vec::with_capacity(banks.iter().map(Vec::len).sum());
+        for b in &banks {
+            stacked.extend_from_slice(b);
+        }
+        while !stacked.len().is_multiple_of(4) {
+            stacked.push(0);
+        }
+        let wbuf = be.alloc(stacked.len(), BufferUsage::Weights).unwrap();
+        be.upload(wbuf.as_ref(), &stacked).unwrap();
+
+        let n_pairs: usize = counts_host.iter().sum::<u32>() as usize;
+        let npad = n_pairs.div_ceil(64) * 64 + 64;
+        let x: Vec<f32> = (0..n_pairs * k)
+            .map(|i| (i as f32 * 0.13).sin() * 0.15 + 0.02)
+            .collect();
+        let mk_u32 = |v: &[u32]| {
+            let b = be.alloc(v.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(v)).unwrap();
+            b
+        };
+        let counts = mk_u32(counts_host);
+        let offsets = mk_u32(offsets_host);
+        let xbuf = be.alloc(n_pairs * k * 4, BufferUsage::Activations).unwrap();
+        be.upload(xbuf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+        let qa = be.alloc(npad * k, BufferUsage::Activations).unwrap();
+        let qda = be
+            .alloc(npad * (k / 32) * 2, BufferUsage::Activations)
+            .unwrap();
+        let qsa = be
+            .alloc(npad * (k / 32) * 2, BufferUsage::Activations)
+            .unwrap();
+        let gbuf = be.alloc(npad * n * 4, BufferUsage::Activations).unwrap();
+
+        let rec = be.recorder().unwrap();
+        rec.quant_q8(
+            xbuf.as_ref(),
+            qa.as_ref(),
+            qda.as_ref(),
+            qsa.as_ref(),
+            n_pairs,
+            k,
+        );
+        rec.matmul_mmq_experts(
+            DType::Mxfp4,
+            "expert_gateup",
+            qa.as_ref(),
+            qda.as_ref(),
+            None,
+            wbuf.as_ref(),
+            0,
+            stride,
+            counts.as_ref(),
+            offsets.as_ref(),
+            gbuf.as_ref(),
+            rows,
+            k,
+            n,
+            n_expert,
+            1,
+        );
+        rec.finish().unwrap();
+
+        let xq_gpu = dequantize_downloaded(&be, qa.as_ref(), qda.as_ref(), k, npad, n_pairs);
+        let mut g_bytes = vec![0u8; n_pairs * n * 4];
+        be.download(gbuf.as_ref(), &mut g_bytes).unwrap();
+        let g_out: &[f32] = bytemuck::cast_slice(&g_bytes);
+
+        for e in 0..n_expert {
+            let (off, cnt) = (offsets_host[e] as usize, counts_host[e] as usize);
+            for r in off..off + cnt {
+                let xr = &xq_gpu[r * k..(r + 1) * k];
+                for o in 0..n {
+                    let want: f32 = host[e][o * k..(o + 1) * k]
+                        .iter()
+                        .zip(xr)
+                        .map(|(a, b)| a * b)
+                        .sum();
+                    let got = g_out[r * n + o];
+                    assert!(
+                        (got - want).abs() < 1e-3 + 1e-3 * want.abs(),
+                        "{label}: mismatch row {r} out {o}: got {got} want {want}"
+                    );
+                }
+            }
+        }
+        println!("{label}: OK");
+    }
+}

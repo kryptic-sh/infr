@@ -300,6 +300,12 @@ pub fn native_idm_sg_build_spv(
         (Iq3S, 2, true) => v!("native_idm_iq3s_sg2_sg16"),
         (Iq3S, 4, true) => v!("native_idm_iq3s_sg4_sg16"),
         (Iq3S, 8, true) => v!("native_idm_iq3s_sg8_sg16"),
+        (Mxfp4, 2, false) => v!("native_idm_mxfp4_sg2"),
+        (Mxfp4, 4, false) => v!("native_idm_mxfp4_sg4"),
+        (Mxfp4, 8, false) => v!("native_idm_mxfp4_sg8"),
+        (Mxfp4, 2, true) => v!("native_idm_mxfp4_sg2_sg16"),
+        (Mxfp4, 4, true) => v!("native_idm_mxfp4_sg4_sg16"),
+        (Mxfp4, 8, true) => v!("native_idm_mxfp4_sg8_sg16"),
         _ => None,
     }
 }

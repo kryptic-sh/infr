@@ -776,6 +776,14 @@ native_gemm_mmq_tq1_0_res
 
 native_gemm_mmq_mxfp4
 native_gemm_mmq_mxfp4_res
+  1 const BK_BLKS=2u
+  1 const BLK=32u
+  1 const BM=64u
+  1 const BN=64u
+  1 const THREADS=128u
+  1 const TN=4u
+  1 type float16_t
+
 native_gemm_mmq_nvfp4
 native_gemm_mmq_nvfp4_res
   1 const BLK=32u

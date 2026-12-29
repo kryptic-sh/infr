@@ -534,6 +534,23 @@ pub(super) const MOE: &[Entry] = &[
         "native_idm_iq3s_sg8",
         &["-DFMT_IQ3S", "-DUSE_GRID", "-DNR=8"],
     ),
+    // MXFP4 SG id variant: 17-byte blocks fused into one 5-word (b128 + b32) load per sub-block,
+    // vec4 activation loads shared across NR output rows, and a 16-entry float LUT in LDS.
+    (
+        "native_gemv_id_multi_sg",
+        "native_idm_mxfp4_sg2",
+        &["-DFMT_MXFP4", "-DNR=2"],
+    ),
+    (
+        "native_gemv_id_multi_sg",
+        "native_idm_mxfp4_sg4",
+        &["-DFMT_MXFP4", "-DNR=4"],
+    ),
+    (
+        "native_gemv_id_multi_sg",
+        "native_idm_mxfp4_sg8",
+        &["-DFMT_MXFP4", "-DNR=8"],
+    ),
     ("moe_accumulate", "moe_accumulate", &[]),
     ("moe_accumulate", "moe_accumulate_res", &["-DUSE_RES"]),
     ("moe_accumulate", "moe_accumulate_bias", &["-DDOWN_BIAS"]),

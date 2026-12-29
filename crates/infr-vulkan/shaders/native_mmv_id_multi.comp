@@ -272,9 +272,21 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 #define ARM_NO_MIN
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 17u;
-    f0 = e8m0_half(wb_rb(bd));
+    uint wi = bd >> 2u;
+    uint rem = bd & 3u;
+    uvec4 wa = NW4(wi);
+    uint w4 = NW(wi + 4u);
+    f0 = e8m0_half((wa.x >> (rem * 8u)) & 0xFFu);
     f1 = 0.0;
-    uvec4 qv = rw4(bd + 1u);
+    uvec4 qv;
+    if (rem == 3u) {
+        qv = uvec4(wa.y, wa.z, wa.w, w4);
+    } else {
+        uint qsh = (rem + 1u) * 8u;
+        uint rsh = 32u - qsh;
+        qv = uvec4((wa.x >> qsh) | (wa.y << rsh), (wa.y >> qsh) | (wa.z << rsh),
+                   (wa.z >> qsh) | (wa.w << rsh), (wa.w >> qsh) | (w4 << rsh));
+    }
     [[unroll]] for (uint j = 0u; j < 4u; j++) {
         uint q = qv[j];
         qp[j] = mxfp4_lut[q & 0xFu]

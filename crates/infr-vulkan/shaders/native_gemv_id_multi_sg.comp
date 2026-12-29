@@ -37,7 +37,11 @@ layout(push_constant) uniform PC {
     uint in_f; uint out_f; uint n_used; uint stride; uint x_per_slot; uint rows;
     uint arena_lo; uint arena_hi;
 } pc;
+#ifdef FMT_MXFP4
+layout(binding = 1) readonly buffer XB4 { vec4 x4[]; };
+#else
 layout(binding = 1) readonly buffer XB { float x_buf[]; };
+#endif
 layout(binding = 2) readonly buffer IDB { uint ids[]; };
 layout(binding = 3) buffer YB { float y_buf[]; };
 
@@ -48,6 +52,17 @@ layout(binding = 3) buffer YB { float y_buf[]; };
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
 
+#ifdef FMT_MXFP4
+#include "kv_mxfp4.glsl"
+shared float mxfp4_f[16];
+float e8m0_half(uint x) {
+    if (x < 2u) { return uintBitsToFloat(0x00200000u << x); }
+    return uintBitsToFloat((x - 1u) << 23u);
+}
+#define GRID_INIT \
+    if (gl_SubgroupInvocationID < 16u) { mxfp4_f[gl_SubgroupInvocationID] = float(kv_mxfp4(gl_SubgroupInvocationID)); } \
+    barrier();
+#else
 #include "native_decode.glsl"
 
 // Dot one 32-elem sub-block of weights (decoded once) against the matching activation run.
@@ -58,6 +73,7 @@ float dqsub(uint gstart, uint xoff) {
     for (uint w = 0u; w < 32u; w++) { a += v[w] * x_buf[xoff + w]; }
     return a;
 }
+#endif
 
 void main() {
     // Grid-codebook builds (IQ2_S/IQ3_S) stage their codebook into `shared` here — barrier inside,
@@ -92,6 +108,49 @@ void main() {
     float acc[NR];
     [[unroll]] for (uint rr = 0u; rr < uint(NR); rr++) { acc[rr] = 0.0; }
     for (uint s = lane; s < nsub; s += uint(SG)) {
+#ifdef FMT_MXFP4
+        // Load the 32 activation floats once as 8 vec4s and reuse across all NR output rows.
+        uint xb4 = (xbase >> 2u) + s * 8u;
+        vec4 xv[8];
+        [[unroll]] for (uint k = 0u; k < 8u; k++) { xv[k] = x4[xb4 + k]; }
+        [[unroll]] for (uint rr = 0u; rr < uint(NR); rr++) {
+            uint o = o0 + rr;
+            if (o < pc.out_f) {
+                uint bd = ((wexp + o * pc.in_f + s * 32u) / 32u) * 17u;
+                uint wi = bd >> 2u;
+                uint rem = bd & 3u;
+                uvec4 wa = NW4(wi);
+                uint w4 = NW(wi + 4u);
+                float d = e8m0_half((wa.x >> (rem * 8u)) & 0xFFu);
+                uint q[4];
+                if (rem == 3u) {
+                    q[0] = wa.y; q[1] = wa.z; q[2] = wa.w; q[3] = w4;
+                } else {
+                    uint qsh = (rem + 1u) * 8u;
+                    uint rsh = 32u - qsh;
+                    q[0] = (wa.x >> qsh) | (wa.y << rsh);
+                    q[1] = (wa.y >> qsh) | (wa.z << rsh);
+                    q[2] = (wa.z >> qsh) | (wa.w << rsh);
+                    q[3] = (wa.w >> qsh) | (w4 << rsh);
+                }
+                float dot32 = 0.0;
+                [[unroll]] for (uint j = 0u; j < 4u; j++) {
+                    uint qw = q[j];
+                    vec4 xl = xv[j];
+                    vec4 xh = xv[j + 4u];
+                    dot32 += mxfp4_f[qw & 0xFu] * xl.x;
+                    dot32 += mxfp4_f[(qw >> 8u) & 0xFu] * xl.y;
+                    dot32 += mxfp4_f[(qw >> 16u) & 0xFu] * xl.z;
+                    dot32 += mxfp4_f[(qw >> 24u) & 0xFu] * xl.w;
+                    dot32 += mxfp4_f[(qw >> 4u) & 0xFu] * xh.x;
+                    dot32 += mxfp4_f[(qw >> 12u) & 0xFu] * xh.y;
+                    dot32 += mxfp4_f[(qw >> 20u) & 0xFu] * xh.z;
+                    dot32 += mxfp4_f[qw >> 28u] * xh.w;
+                }
+                acc[rr] += d * dot32;
+            }
+        }
+#else
         uint xoff = xbase + s * 32u;
         [[unroll]] for (uint rr = 0u; rr < uint(NR); rr++) {
             uint o = o0 + rr;
@@ -99,6 +158,7 @@ void main() {
                 acc[rr] += dqsub(wexp + o * pc.in_f + s * 32u, xoff);
             }
         }
+#endif
     }
     [[unroll]] for (uint rr = 0u; rr < uint(NR); rr++) {
         float sum = subgroupAdd(acc[rr]);

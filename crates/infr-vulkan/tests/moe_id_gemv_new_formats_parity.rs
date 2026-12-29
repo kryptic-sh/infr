@@ -522,9 +522,9 @@ fn id_gemv_multi_rejects_sub_block_in_f() {
 }
 
 /// Multi-row subgroup id-GEMV (`native_gemv_id_multi_sg.comp`) parity across `rows = 1, 2, 4, 8`
-/// for `Q6_K`, `Q5_K`, and `IQ3_S` inside the default `gemv_id_sg` projection band (`out_f >= 2048`),
-/// exercising both shared (`x_per_slot = false`) and per-slot (`x_per_slot = true`) inputs as well
-/// as an odd `out_f` tail not divisible by `NR`.
+/// for `Q6_K`, `Q5_K`, `IQ3_S`, and `MXFP4` inside the default `gemv_id_sg` projection band
+/// (`out_f >= 2048`), exercising both shared (`x_per_slot = false`) and per-slot
+/// (`x_per_slot = true`) inputs as well as odd `out_f` tails not divisible by `NR`.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn id_gemv_multi_sg_rows_match_host() {
@@ -540,6 +540,9 @@ fn id_gemv_multi_sg_rows_match_host() {
         (DType::Iq3S, 2048usize),
         // Q5_K has a 176-byte superblock (4-byte aligned), so odd out_f exercises the NR tail guard.
         (DType::Q5K, 2049usize),
+        (DType::Mxfp4, 2048usize),
+        // With in_f=256 (8 blocks * 17B = 136B/row, 4-byte aligned), odd out_f exercises the NR tail guard.
+        (DType::Mxfp4, 2049usize),
     ] {
         let stride = in_f * out_f;
         let bank = synth_bank(dt, n_expert * stride, 0x56a1 ^ dt as u64 ^ out_f as u64);

@@ -99,6 +99,10 @@ fn gemv_and_proj_shape_picks_follow_tuning() {
     // `gemv_id_sg.{min_out, max_out, rows}` govern the expert route on their own: the dense
     // band's parameters no longer move it.
     assert_eq!(native_id_sg_choice(Q6K, 4096, 2048, &def), Some(2));
+    assert_eq!(
+        native_id_sg_choice(infr_core::DType::Mxfp4, 2880, 2880, &def),
+        Some(2)
+    );
     assert_eq!(native_id_sg_choice(Q6K, 4096, 1024, &def), None);
     assert_eq!(native_id_sg_choice(Q6K, 4096, 16384, &def), None);
     let id = tuned("gemv_id_sg.min_out=512,gemv_id_sg.max_out=16384,gemv_id_sg.rows=4");

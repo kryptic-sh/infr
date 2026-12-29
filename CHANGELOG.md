@@ -76,6 +76,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan GPU support for `qwen2vl`, `qwen3vl`, `qwen3vlmoe`, `paddleocr`,
+  and `deepseek2-ocr` text decoders** — lifted Vulkan load refusals (keeping
+  Metal and expert-parallel refused) and added live Vulkan-vs-CPU prefill and
+  multi-step decode parity tests across all five architectures.
 - **Speech decoders (`moshi`, `pockettts`) on CPU** — added `moshi` all-layer
   SWA, NORM RoPE, and truncated `output.weight` logits `-inf` padding plus
   `pockettts` mean-centered LayerNorm with learned biases, ungated `Op::Gelu`

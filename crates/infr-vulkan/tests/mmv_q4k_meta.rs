@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Exact scalar/packed Q4_K and Q5_K metadata parity, including two-output, OUTS4 tails, all row
 //! caps (`_m4`, `_m16`), fused residuals, and `FUSE_QUANT` builds.
 //! Run headlessly with INFR_DEV=VulkanN; GPU workloads must run serially. The bandwidth bench

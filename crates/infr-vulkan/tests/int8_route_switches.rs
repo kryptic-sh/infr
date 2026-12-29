@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! The four per-route int8 switches — `gemm.mmq`, `mmv_mrow.enabled`,
 //! `moe.int8_experts` and `mmv_decode.enabled` — on a real device: a route's default pipeline is
 //! exactly the one it builds with the parameter spelled out as `true`, and each switch off takes

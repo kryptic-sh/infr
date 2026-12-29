@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU stochastic sampler (`Recorder::sample_topk` / `Op::Sample`) vs the host reference: the same
 //! logits and the same uniform draw pick the same token here, for draws away from a CDF boundary
 //! (the shader's `exp` is not `math::exp`, so a seed need not reproduce the host's tokens in

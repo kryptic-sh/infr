@@ -130,6 +130,23 @@ pub struct AttnSplitCfg {
     pub rounding: ChunkRounding,
 }
 
+/// The keys a chunk of the rows-batched split-K pass (`attn_partial_mrows_c256`) may hold.
+pub const ATTN_MROWS_CHUNK: usize = 256;
+
+/// The query rows from which per-row split-K stops being the default tier of a static attention:
+/// flash (and, past it, non-FA) always admits this many rows, and `split_ok` serves fewer. Ring,
+/// capacity-limited and canvas shapes still take split-K above it.
+pub const SPLIT_K_END_ROWS: usize = 64;
+
+/// Default adaptive split-K attention chunk policy (the measured Vulkan `attn_partial` shape; see
+/// [`ChunkRounding`] for why rounding is config).
+pub const ATTN_SPLIT: AttnSplitCfg = AttnSplitCfg {
+    target_chunks: 32,
+    min_chunk: 64,
+    max_chunk: 1024,
+    rounding: ChunkRounding::Down,
+};
+
 /// The adaptive chunk SIZE (in keys) for a KV `span`. Does NOT apply any chunk-COUNT cap — a
 /// backend whose combine kernel has a fixed per-chunk shared array must additionally run the
 /// result through [`cap_chunk_count`].

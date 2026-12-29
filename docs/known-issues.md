@@ -155,14 +155,15 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 
 ## A package-feed outage fails the `glslc` install, and the run
 
-- **Affects:** CI runners: apt on Ubuntu, Homebrew and GitHub Packages on macOS.
-- **Looks like:** every job fails at the install step; a release is skipped. On
-  2026-11-11 the runners could not resolve the Ubuntu mirrors for three runs in
-  a row.
+- **Affects:** Linux and Windows CI runners: apt on Ubuntu, Chocolatey on
+  Windows.
+- **Looks like:** every Linux and Windows job fails at the install step; a
+  release is skipped. On 2026-11-11 the runners could not resolve the Ubuntu
+  mirrors for three runs in a row.
 - **Cause:** the feed is unreachable from the runner.
-- **Avoid it:** `.github/actions/install-glslc` retries, and caches on Linux and
-  Windows ([CI](testing/ci-matrix.md)). macOS has no cache
-  ([backlog](backlog/macos-glslc-not-cached.md)).
+- **Avoid it:** `.github/actions/install-glslc` retries and caches on Linux and
+  Windows ([CI](testing/ci-matrix.md)). macOS builds CPU and Metal only and does
+  not install `glslc`.
 - **Upstream:** none known.
 - **Delete when:** unknown.
 

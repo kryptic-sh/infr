@@ -20,8 +20,7 @@ use infr_core::graph::{
     Activation, AttnMask, ExtraScratch, Graph, MoeGating, Op, TensorKind, plan_arena_with_scratch,
 };
 use infr_core::tensor::{DType, TensorDesc, TensorId};
-use infr_core::tier::{adaptive_chunk, cap_chunk_count};
-use infr_vulkan::{ATTN_MROWS_CHUNK, ATTN_SPLIT};
+use infr_core::tier::{ATTN_MROWS_CHUNK, ATTN_SPLIT, adaptive_chunk, cap_chunk_count};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 

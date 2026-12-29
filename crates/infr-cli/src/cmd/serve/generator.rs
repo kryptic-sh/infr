@@ -118,7 +118,8 @@ pub(super) struct Facts {
     device: Option<String>,
     /// [`infr_llama::chat::ChatModel::ctx_len`].
     ctx_per_slot: Option<usize>,
-    /// [`infr_llama::chat::ChatModel::vram_reader`].
+    /// `infr_llama::chat::ChatModel::vram_reader`.
+    #[cfg(not(target_os = "macos"))]
     vram: Option<infr_llama::chat::VramReader>,
 }
 
@@ -127,13 +128,15 @@ impl Facts {
         Self {
             device: model.device_name(),
             ctx_per_slot: model.ctx_len(),
+            #[cfg(not(target_os = "macos"))]
             vram: model.vram_reader(),
         }
     }
 }
 
 /// CONCURRENT: N KV slots on the Vulkan seam, round-robin on the GPU at token granularity — see
-/// [`infr_llama::parallel::ParallelSeam`]. The `infr serve --parallel N` default path.
+/// `infr_llama::parallel::ParallelSeam`. The `infr serve --parallel N` default path off macOS.
+#[cfg(not(target_os = "macos"))]
 pub(super) struct ParallelGenerator {
     engine: infr_llama::parallel::ParallelSeam,
     renderer: infr_llama::chat::OaiRenderer,
@@ -144,6 +147,7 @@ pub(super) struct ParallelGenerator {
     embd_dim: usize,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl ParallelGenerator {
     /// `tok` is the sidecar the model was loaded with, as for [`SeamGenerator::new`].
     pub(super) fn new(
@@ -392,6 +396,7 @@ pub(super) fn lock_recovered(
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 impl GenBackend for ParallelGenerator {
     fn renderer(&self) -> &infr_llama::chat::OaiRenderer {
         &self.renderer
@@ -470,6 +475,7 @@ impl GenBackend for ParallelGenerator {
 }
 
 /// A Vulkan memory snapshot as `/status` words it.
+#[cfg(not(target_os = "macos"))]
 fn vram_memory(vram: infr_vulkan::VramInfo) -> infr_server::DeviceMemory {
     infr_server::DeviceMemory {
         total_bytes: vram.total,
@@ -528,7 +534,14 @@ impl infr_server::ChatGenerator for SeamGenerator {
     /// behind a lock a generation holds, so its backend cannot be asked directly; the flag is
     /// process-wide, so it also fires for a poisoned device this model does not use.
     fn poisoned(&self) -> bool {
-        self.backend == "vulkan" && infr_vulkan::any_backend_poisoned()
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.backend == "vulkan" && infr_vulkan::any_backend_poisoned()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            false
+        }
     }
 
     /// The copied [`Facts`] and a memory reading taken now; never waits on `self.model`.
@@ -542,7 +555,10 @@ impl infr_server::ChatGenerator for SeamGenerator {
                 "cpu" => cpu_memory(),
                 "metal" => metal_memory(),
                 // Diffusion-gemma: every other Vulkan model is a `ParallelGenerator`'s.
+                #[cfg(not(target_os = "macos"))]
                 _ => facts.vram.map(|read| vram_memory(read())),
+                #[cfg(target_os = "macos")]
+                _ => None,
             },
         }
     }
@@ -687,6 +703,7 @@ impl infr_server::ChatGenerator for SeamGenerator {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl infr_server::ChatGenerator for ParallelGenerator {
     fn poisoned(&self) -> bool {
         // Always a Vulkan engine, so no backend check as in `SeamGenerator`.

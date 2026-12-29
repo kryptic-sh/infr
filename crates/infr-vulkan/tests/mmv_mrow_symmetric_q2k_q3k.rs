@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Symmetric-int8 proof for Q2_K/Q3_K/Q5_K: the multi-row kernel (`linear_mmv_mrow`), which serves
 //! plain decode at rows=1 (the adapter's `mmv_mw_choice`) and the m>=2 verify/prefill tier, must
 //! agree row for row with the one-row kernel `linear_mmv_mw`. That one is only the reference this

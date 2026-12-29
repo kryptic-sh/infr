@@ -619,6 +619,7 @@ fn kokoro_cpu_embeddings_match_llama_debug() {
 /// End-to-end Vulkan-vs-CPU embedding parity for `kokoro` across bottleneck (`n_embd_tok < n_embd`,
 /// including non-multiple-of-32 widths), full-width (`n_embd_tok == n_embd`), split and fused QKV
 /// with biases, and Q8_0 weights.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn kokoro_vulkan_matches_cpu() {

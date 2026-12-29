@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU parity for `Op::HadamardPerm` across the `hadamard_s512`, `hadamard_s1024` and
 //! `hadamard_q8` builds, against a host-permuted `Op::Hadamard`.
 

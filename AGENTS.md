@@ -689,13 +689,14 @@ on every command. Run GPU commands one at a time.
   `kryptic-sh/actions/rust-checks`). A dependency used only through a macro's
   expansion goes under `[package.metadata.cargo-machete] ignored` with a comment
   saying where.
-- Apple (`aarch64-apple-darwin`, covering the pure-Rust crates including
-  `infr-metal` — matching `.github/workflows/ci.yml`'s `metal-check` job) and
-  Windows (`x86_64-pc-windows-msvc`) `cfg` arms can be clippy-checked from Linux
-  via
-  `cargo clippy -p infr-plat -p infr-prof -p infr-prof-rt -p infr-core -p infr-gguf -p infr-cpu -p infr-vulkan -p infr-metal -p infr-testkit --all-targets --locked --target <triple> -- -D warnings`.
-  This catches `cfg`-gated drift before pushing; crates pulling C/C++
-  dependencies (`ring`, `onig_sys`) stay covered by the native CI jobs.
+- Apple (`aarch64-apple-darwin`, covering the eight pure-Rust crates built for
+  macOS including `infr-metal`, matching `.github/workflows/ci.yml`'s
+  `metal-check` job) and Windows (`x86_64-pc-windows-msvc`, all nine pure-Rust
+  crates) `cfg` arms can be clippy-checked from Linux via
+  `cargo clippy -p infr-plat -p infr-prof -p infr-prof-rt -p infr-core -p infr-gguf -p infr-cpu -p infr-metal -p infr-testkit --all-targets --locked --target aarch64-apple-darwin -- -D warnings`
+  (adding `-p infr-vulkan` on `x86_64-pc-windows-msvc`). This catches
+  `cfg`-gated drift before pushing; crates pulling C/C++ dependencies (`ring`,
+  `onig_sys`) stay covered by the native CI jobs.
 - Watch CI for the pushed commit, inspect its jobs, and resolve failures before
   another slice lands. Poll CI with `gh run view`, not `gh run watch` (which
   blocks and burns API quota on repeated polling). A successful push alone is

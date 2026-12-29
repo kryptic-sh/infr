@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Proves `matmul_mmq_experts_paged` (the batched-MoE dp4a expert GEMM reading a `GpuPager`
 //! arena through the slot-index LUT — Scout's batched paged prefill) matches a host reference,
 //! INCLUDING under eviction churn: experts are made resident, evicted by touching others, and

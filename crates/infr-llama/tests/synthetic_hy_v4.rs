@@ -488,6 +488,7 @@ fn synthetic_hy_v4_refuses_metal_and_ep_backends() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_hy_v4_vulkan_matches_cpu() {

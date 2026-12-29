@@ -476,6 +476,7 @@ fn synthetic_lfm2_and_lfm2moe_parse_and_refuse_metal_and_ep_backends() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     for t in &mut model.tensors {
         if matches!(t.fill, Fill::Quant(_)) {
@@ -485,6 +486,7 @@ fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     model
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_lfm2_and_lfm2moe_vulkan_matches_cpu() {

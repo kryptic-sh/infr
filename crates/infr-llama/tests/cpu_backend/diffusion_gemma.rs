@@ -69,6 +69,7 @@ fn cpu_diffusion_gemma_prefill_finite() {
 /// last-row logits within tolerance (quantized-weight + f16-vs-f32 numeric drift — the same class
 /// of divergence the golden-hash tests sidestep by locking per-backend hashes instead of a direct
 /// float compare; here we compare directly since Phase 1 has no generation golden yet).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_diffusion_gemma() {
@@ -257,6 +258,7 @@ fn cpu_diffusion_gemma_denoise_step() {
 /// between f32 CPU and f16-native-quant Vulkan, diverging the downstream FFN output for that
 /// token — assert per-row cosine + top-5 overlap on a handful of rows rather than a tight
 /// tolerance across all 256.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_diffusion_gemma_denoise() {
@@ -369,6 +371,7 @@ fn gpu_seam_matches_cpu_diffusion_gemma_denoise() {
 /// min row cosine 0.68 → visibly different generated text between the two modes. The fix tags
 /// every DG graph `no_decode_replay` so both modes run the SAME static kernels; two separate
 /// same-kernel sessions are bit-deterministic (also verified), hence the exact assert.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_diffusion_gemma_denoise_replay_matches_static() {
@@ -446,6 +449,7 @@ fn gpu_diffusion_gemma_denoise_replay_matches_static() {
 /// Vulkan-gated (like Phase 2's GPU tests): the entropy-bound decode loop end-to-end for "What is
 /// the capital of France?", `n_predict=64`, greedy (`INFR_SEED` default 42). Prints the decoded
 /// text, step count and block count; asserts the post-thought answer contains "Paris".
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn diffusion_gemma_decode_matches_oracle() {

@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU↔host parity + determinism for the Q2_0 (Bonsai ternary) batched dp4a mmq expert-GEMM
 //! family: `matmul_mmq_experts` (`_xp`/`_xp32`) and `matmul_mmq_experts_paged`
 //! (`_xpg`/`_xpg32`), both row-tile variants each — the same two configurations per

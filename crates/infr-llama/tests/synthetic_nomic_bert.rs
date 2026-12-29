@@ -652,6 +652,7 @@ fn nomic_bert_matches_llama_embedding_when_installed() {
 
 /// End-to-end Vulkan-vs-CPU embedding parity for `nomic-bert` and `nomic-bert-moe` across
 /// F32 and Q8_0 weights, fused/split QKV with biases, and Mean/Cls/Last pooling + L2 norm.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn nomic_bert_and_moe_vulkan_matches_cpu() {

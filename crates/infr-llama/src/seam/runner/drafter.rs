@@ -15,7 +15,9 @@ use super::f32_2d;
 use super::session_init::session_stable;
 use super::weight_order::{DeclareCtx, Declared, LoadCtx, declare_weights, load_weights};
 use crate::seam::BindWeight;
-use crate::seam::binders::{cpu_upload_bind, vulkan_upload_bind};
+use crate::seam::binders::cpu_upload_bind;
+#[cfg(not(target_os = "macos"))]
+use crate::seam::binders::vulkan_upload_bind;
 use crate::seam::kv_size::{kv_init_allocs, kv_row_elems, kv_rows_at, kv_side_elems};
 use crate::seam::weights::{FfnW, LayerW, SeamWeights, SessionStable};
 use crate::{Config, EngineConfig};
@@ -79,6 +81,7 @@ impl DrafterCore {
         Self::open_with(be.clone(), &*binder, g, cfg, ec, token_embd, max_ctx)
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn open_vulkan(
         g: &Gguf,
         cfg: &Config,

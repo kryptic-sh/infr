@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Synthetic grid id-GEMV regression: discrete real dimensions, integrated scaled parity only.
 //! Submissions are bounded by bench_support, not a replay of a single decode-step submit.
 //! Run serially: `cargo test --release --locked --offline -p infr-vulkan --test moe_id_gemv_real_dims -- --include-ignored --nocapture --test-threads=1`

@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Pure-CPU validation of the CHUNKED gated delta rule against the sequential recurrence —
 //! the math the `deltanet_chunked` Vulkan kernel implements. No GPU required.
 //!

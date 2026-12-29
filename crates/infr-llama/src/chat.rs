@@ -22,6 +22,7 @@ mod metal;
 mod renderer;
 mod spec;
 mod text_diffusion;
+#[cfg(not(target_os = "macos"))]
 mod vulkan;
 
 pub use cpu::CpuDenseChat;
@@ -31,9 +32,11 @@ pub use metal::{MetalSeamChat, SpecMetalChat};
 pub use renderer::{OaiRenderer, output_format_of};
 pub use spec::SpecChat;
 pub use text_diffusion::TextDiffusionChat;
+#[cfg(not(target_os = "macos"))]
 pub use vulkan::DenseSeamChat;
 
 /// Reads a Vulkan device's memory without borrowing the model that runs on it.
+#[cfg(not(target_os = "macos"))]
 pub type VramReader = std::sync::Arc<dyn Fn() -> infr_vulkan::VramInfo + Send + Sync>;
 
 // Chat-template rendering (`render_chat_jinja`, `render_chat_user`) lives in the shared `infr-chat`
@@ -225,8 +228,9 @@ pub trait ChatModel {
         None
     }
 
-    /// A [`VramReader`] of this backend's device, for serve to read while a generation runs.
+    /// A `VramReader` of this backend's device, for serve to read while a generation runs.
     /// `None`, the default, where the backend offers none.
+    #[cfg(not(target_os = "macos"))]
     fn vram_reader(&self) -> Option<VramReader> {
         None
     }

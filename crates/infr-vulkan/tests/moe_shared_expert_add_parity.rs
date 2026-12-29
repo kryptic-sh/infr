@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU bit-identity parity for the fused `MoeSharedExpertAdd` + residual `Add` epilogue against
 //! the separate `moe_shared_expert_add` + `add` dispatches, for gated (qwen35moe) and plain
 //! (llama4) combines and both absorbed-Add operand orders.

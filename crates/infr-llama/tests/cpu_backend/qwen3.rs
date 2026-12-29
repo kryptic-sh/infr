@@ -21,6 +21,7 @@ fn qwen2_05b() -> Option<PathBuf> {
 
 /// Qwen2.5 through the Vulkan seam must match the CPU oracle token-for-token — validates the QKV
 /// bias (`AddBias`) end to end on prefill + decode + record-once replay, plus tied embeddings.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_qwen2() {
@@ -97,6 +98,7 @@ fn cpu_reply_ending_mid_character_flushes_its_tail_on_request() {
 /// 0.6B model; its lm_head is tied Q6_K) — the codebook-gather-then-dp4a int8 mmv. This 0.6B's IQ4_XS
 /// projections are all small, so it exercises the `dqblk` path; the assertion guards that the decode
 /// stays bit-faithful (token-for-token with the f32 CPU reference).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_qwen3_iq4xs() {
@@ -119,6 +121,7 @@ fn gpu_seam_matches_cpu_qwen3_iq4xs() {
 /// 4.5e-3 for Q2_K against the host decode) while the Vulkan f32 dequant GEMV sits at ~1e-7. At
 /// 2 bits that gap flips a greedy token. The oracle is now `CpuBackend::reference` (weights
 /// decoded to f32, f32 dot), against which the Vulkan seam matches token-for-token.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_qwen3_q2k() {
@@ -135,6 +138,7 @@ fn gpu_seam_matches_cpu_qwen3_q2k() {
 /// `caps.i8_coopmat` (the toggle is a no-op on hardware/driver that doesn't detect the config — see
 /// `Capabilities::i8_coopmat`'s doc — so this test would otherwise silently run the default f16
 /// path and prove nothing).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_qwen3_q8_0_i8coopmat() {
@@ -153,6 +157,7 @@ fn gpu_seam_matches_cpu_qwen3_q8_0_i8coopmat() {
 /// converted to f16 (the matmul_proj / f16-GEMM prefill path) while the norm weights stay f32 (the
 /// rmsnorm/qk_norm kernels read f32). Must match the CPU reference oracle token-for-token — proving
 /// the float-weight GPU path is correct, not just fast.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_bf16_matches_cpu() {
@@ -273,6 +278,7 @@ fn every_qwen3_quant_golden_has_one_test() {
 /// answer that turned "no" for a model that replays would cost a several-fold decode slowdown with
 /// every parity test still green. Qwen3 replays: one recording serves its whole decode, where a
 /// plan compiled per token would record once per token.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_qwen3_decode_replays_from_one_recording() {

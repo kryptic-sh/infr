@@ -649,6 +649,7 @@ fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_metal_and_ep() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_minicpm5_moe_and_afmoe_vulkan_matches_cpu() {

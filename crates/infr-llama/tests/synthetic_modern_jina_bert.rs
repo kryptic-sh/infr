@@ -1016,6 +1016,7 @@ fn modern_and_jina_bert_match_llama_embedding_when_installed() {
 /// End-to-end Vulkan-vs-CPU embedding parity for `modern-bert`, `jina-bert-v2`, and
 /// `jina-bert-v3` across F32 and Q8_0 weights, bidirectional SWA, non-power-of-two ALiBi,
 /// NEOX RoPE, `GeluErf` / `Gelu` / `Silu` activations, and Mean/Cls/Last pooling + L2 norm.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn modern_bert_and_jina_bert_vulkan_matches_cpu() {

@@ -389,6 +389,7 @@ fn synthetic_falcon_h1_parses_and_refuses_ep_backend() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     for t in &mut model.tensors {
         if matches!(t.fill, Fill::Quant(_)) {
@@ -398,6 +399,7 @@ fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     model
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_falcon_h1_vulkan_matches_cpu() {

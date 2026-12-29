@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Vulkan backend (`ash` + SPIR-V). The MVP `Backend` impl.
 //!
 //! Reference: `ref/llama.cpp/ggml/src/ggml-vulkan/` and its `vulkan-shaders/*.comp`

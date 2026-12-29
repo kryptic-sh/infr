@@ -40,7 +40,7 @@ fn top2_margin(row: &[f32]) -> (u32, f32) {
 /// per cycle before a batched verify.
 pub const DEFAULT_N_MAX: usize = 6;
 
-/// Cumulative per-phase wall time + accept-rate counters over one [`generate_mtp_spec_vulkan_timed`]
+/// Cumulative per-phase wall time + accept-rate counters over one `generate_mtp_spec_vulkan_timed`
 /// run (issue #33 — `infr bench`/`infr compare`'s perf-bottleneck visibility pass: the numbers of
 /// the per-cycle `tracing` lines `INFR_PROF_STAGES` prints (`docs/models/mtp.md`), returned so a
 /// caller need not scrape the log). `draft_secs`/`verify_secs`/`catchup_secs` sum every

@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU bit-identity parity for the MoE residual epilogues: `moe_accumulate_res`,
 //! `moe_accumulate_scaled_res` and `moe_scatter_reduce_res` against the unfused
 //! accumulate / scatter-reduce followed by `add`, for both `prescaled` modes and both Add operand

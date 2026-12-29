@@ -1,5 +1,5 @@
 //! Metal-backed [`ChatModel`]s (macOS only): [`MetalSeamChat`] (dense/MoE persistent-session
-//! twin of [`crate::chat::DenseSeamChat`]) and [`SpecMetalChat`] (target+draft speculative decode).
+//! twin of `DenseSeamChat`) and [`SpecMetalChat`] (target+draft speculative decode).
 
 #[cfg(target_os = "macos")]
 use super::ChatModel;
@@ -11,7 +11,7 @@ use anyhow::Result;
 use infr_core::backend::Backend;
 
 /// Metal seam backend for dense/MoE with a persistent session — the Apple-GPU twin of
-/// [`DenseSeamChat`](crate::chat::DenseSeamChat): weights upload once, the KV cache persists
+/// `DenseSeamChat`: weights upload once, the KV cache persists
 /// across turns, and each turn prefills only the suffix that differs from the previous rendered
 /// history.
 #[cfg(target_os = "macos")]

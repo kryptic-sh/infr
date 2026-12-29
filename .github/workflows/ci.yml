@@ -42,13 +42,14 @@ env:
 # the tests, plus fmt, docs, audit and machete on Linux) are the steps of one job
 # (`linux`, `windows`, `macos`; see `docs/testing/ci-matrix.md`) built on
 # `kryptic-sh/actions/rust-checks`: a job apiece paid its own runner start,
-# checkout, toolchain and cold build, and macOS runners are the scarce ones. Every
-# runner needs `glslc` — shaderc's GLSL compiler — because
+# checkout, toolchain and cold build, and macOS runners are the scarce ones.
+# Linux and Windows runners need `glslc` — shaderc's GLSL compiler — because
 # `infr-vulkan`'s build script compiles the compute shaders to SPIR-V at build time
 # with no prebuilt fallback; `.github/actions/install-glslc` is the one place
-# that knows how per platform. ash dlopens Vulkan at runtime, so no libvulkan is
-# needed to BUILD, and the GPU integration tests are `#[ignore]`d (they need a
-# real device) — CI runs the CPU suite.
+# that knows how per platform. macOS builds CPU and Metal only (`infr-vulkan`
+# is compiled out on macOS), so it needs no `glslc`. ash dlopens Vulkan at
+# runtime, so no libvulkan is needed to BUILD, and the GPU integration tests
+# are `#[ignore]`d (they need a real device) — CI runs the CPU suite.
 #
 # The CPU output is the same bits on every OS, SIMD tier and thread count
 # (`docs/internals/math.md`), so the exact-token goldens run on all
@@ -356,18 +357,18 @@ jobs:
   # "macos")]`). Catches arch-conditional dead code and Op-signature drift in
   # under a minute, before the `macos` job spends its minutes.
   #
-  # The crate list is every crate that cross-builds. The rest cannot: `ring`
-  # (via rustls → reqwest → infr-hub) and `onig_sys` (via tokenizers →
-  # infr-chat/infr-llama) are C/C++ and need an Apple toolchain, which takes
-  # infr-hub, infr-chat, infr-llama, infr-server and infr-cli with
-  # them. Those are covered natively by the `macos` job.
+  # The crate list is the eight pure-Rust crates built for macOS
+  # (`infr-vulkan` is compiled out on macOS and requires no `glslc`). The rest
+  # cannot cross-build from Linux: `ring` (via rustls → reqwest → infr-hub) and
+  # `onig_sys` (via tokenizers → infr-chat/infr-llama) are C/C++ and need an
+  # Apple toolchain, which takes infr-hub, infr-chat, infr-llama, infr-server
+  # and infr-cli with them. Those are covered natively by the `macos` job.
   metal-check:
     name: cargo clippy (Apple target)
     if: github.event.action != 'closed'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/install-glslc
       - uses: kryptic-sh/actions/rust-setup@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           targets: aarch64-apple-darwin
@@ -377,7 +378,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run:
           cargo clippy -p infr-plat -p infr-prof -p infr-prof-rt -p infr-core -p
-          infr-gguf -p infr-cpu -p infr-vulkan -p infr-metal -p infr-testkit
+          infr-gguf -p infr-cpu -p infr-metal -p infr-testkit
           --all-targets --locked --target aarch64-apple-darwin -- -D warnings
 
   # The whole workspace for the aarch64 Linux release target. Nothing else
@@ -477,9 +478,10 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/install-glslc
-      # The `mutations` and `profile` feature clippy runs of the `linux` job are
-      # Linux only (the code is the same on every platform), so none here.
+      # `infr-vulkan` is compiled out on macOS (CPU + Metal only), so no `glslc`
+      # is needed here. The `mutations` and `profile` feature clippy runs of
+      # the `linux` job are Linux only (the code is the same on every platform),
+      # so none here.
       - id: checks
         uses: kryptic-sh/actions/rust-checks@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:

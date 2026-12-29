@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU↔host parity for the NEWLY covered MoE id-GEMV dtypes (the dense-parity extension of the
 //! expert-kernel floor): fp4 (MXFP4/NVFP4), ternary (TQ1_0/PTQ1_0/TQ2_0, Q2_0/PQ2_0), 1-bit
 //! (Q1_0/PQ1_0), the grid i-quants (IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S), and the float

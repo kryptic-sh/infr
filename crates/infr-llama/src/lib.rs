@@ -1,6 +1,6 @@
 //! Running GGUF language models on infr's backends: a loaded model ([`SeamModel`]) and its graph on
 //! the CPU, Vulkan and Metal backends ([`seam`]), sampling and grammar constraints ([`sampling`],
-//! [`grammar`]), chat turns ([`chat`], [`parallel`]) and the gate that holds a GPU run to the CPU
+//! [`grammar`]), chat turns ([`chat`], `parallel` on non-macOS targets) and the gate that holds a GPU run to the CPU
 //! reference ([`tolerance`]).
 
 // The shared V4 test fixture (`tests/dsv4_fixture`) names this crate by its public name; unit
@@ -40,6 +40,7 @@ pub mod grammar;
 #[cfg(feature = "mutations")]
 pub mod mutation;
 /// N-slot concurrent generation (`infr serve --parallel N`) — see [`parallel::ParallelSeam`].
+#[cfg(not(target_os = "macos"))]
 pub mod parallel;
 pub mod sampling;
 pub mod tolerance;

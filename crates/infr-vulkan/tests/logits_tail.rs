@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Timing for the final-logit tail kernels (softcap, two-stage argmax). Their accuracy is the
 //! per-kernel harness's (`kernel_precision`'s `softcap` and `argmax` families).
 //! Run: INFR_MEASURE=1 cargo test -p infr-vulkan --release --test logits_tail -- --ignored --nocapture

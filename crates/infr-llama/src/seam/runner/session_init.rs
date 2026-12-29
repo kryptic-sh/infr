@@ -212,6 +212,7 @@ pub(super) fn init_session(
     let logits = crate::seam::logits::HostLogits::session_row(be, c.effective_output_vocab() * 4)?;
     // `prof.vram`: the device once a fresh load's session init is done — its weights, KV
     // cache and step buffers allocated. Through a weight buffer, as the checkpoint in `alloc_kv`.
+    #[cfg(not(target_os = "macos"))]
     if ec.prof.vram
         && prebound.is_none()
         && let Some(buf) = weights.wbufs.first()
@@ -393,13 +394,20 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     // The weight-upload staging ring's bytes on this session's device, for the test that
     // the fit reads the room with the ring freed.
     #[cfg(test)]
-    let ring_bytes = || {
-        fresh
-            .as_ref()
-            .map(|f| &f.wbufs)
-            .or_else(|| prebound.map(|p| &p.weights.wbufs))
-            .and_then(|w| w.first())
-            .and_then(|b| infr_vulkan::staging_ring_bytes(b.as_ref()))
+    let ring_bytes = || -> Option<u64> {
+        #[cfg(not(target_os = "macos"))]
+        {
+            fresh
+                .as_ref()
+                .map(|f| &f.wbufs)
+                .or_else(|| prebound.map(|p| &p.weights.wbufs))
+                .and_then(|w| w.first())
+                .and_then(|b| infr_vulkan::staging_ring_bytes(b.as_ref()))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            None
+        }
     };
     #[cfg(test)]
     let ring_at_load_end = ring_bytes();
@@ -416,12 +424,21 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     // release in it: the heap readings and the room beside the reclaimable estimate, for the
     // tests that compare the fit with what the load took.
     #[cfg(test)]
-    let heaps_after_load = fresh
-        .as_ref()
-        .map(|f| &f.wbufs)
-        .or_else(|| prebound.map(|p| &p.weights.wbufs))
-        .and_then(|w| w.first())
-        .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
+    let heaps_after_load = {
+        #[cfg(not(target_os = "macos"))]
+        {
+            fresh
+                .as_ref()
+                .map(|f| &f.wbufs)
+                .or_else(|| prebound.map(|p| &p.weights.wbufs))
+                .and_then(|w| w.first())
+                .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            None
+        }
+    };
     #[cfg(test)]
     let (room_after_load, reclaimable_after_load) = (
         be.memory().map(|memory| memory.alloc_room()),
@@ -513,12 +530,21 @@ fn alloc_kv(
     let placement_room = readings.map(|(room, reclaimable)| room.saturating_add(reclaimable));
     // The heap readings beside `readings`, taken after the release, where the KV span starts.
     #[cfg(test)]
-    let heaps_before_kv = fresh
-        .as_ref()
-        .map(|f| &f.wbufs)
-        .or_else(|| prebound.map(|p| &p.weights.wbufs))
-        .and_then(|w| w.first())
-        .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
+    let heaps_before_kv = {
+        #[cfg(not(target_os = "macos"))]
+        {
+            fresh
+                .as_ref()
+                .map(|f| &f.wbufs)
+                .or_else(|| prebound.map(|p| &p.weights.wbufs))
+                .and_then(|w| w.first())
+                .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            None
+        }
+    };
     crate::seam::refuse_unallocatable_kv(
         ec,
         spill,
@@ -546,6 +572,7 @@ fn alloc_kv(
     // and allocates nothing, so this is also the device right after the weight load. Reached
     // through a weight buffer, as the seam holds the backend only as `&dyn Backend`; a backend
     // other than single-device Vulkan logs nothing.
+    #[cfg(not(target_os = "macos"))]
     if ec.prof.vram {
         let weights = fresh.as_ref().map(|f| &f.wbufs);
         let any = weights
@@ -608,9 +635,18 @@ fn alloc_kv(
     // The heap readings behind the KV allocation, beside `heaps_before_kv`: the process's
     // own usage, which another process on the device cannot move.
     #[cfg(test)]
-    let heaps_after_kv = kbufs
-        .first()
-        .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
+    let heaps_after_kv = {
+        #[cfg(not(target_os = "macos"))]
+        {
+            kbufs
+                .first()
+                .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            None
+        }
+    };
     // What the allocations above took from the device's budget, as the device reports it: the
     // buffers themselves plus whatever the driver committed around them (on Vulkan each
     // buffer's own allocation, rounded up by the driver). A budget figure, so on a

@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU↔host parity for the Bonsai 1-bit and ternary prefill GEMMs — `Q1_0`, `PQ1_0`, `TQ1_0`,
 //! and `PTQ1_0` across the int8 MMQ dense tile, the wide MMQ tile, and the int8
 //! cooperative-matrix K-quant prefill GEMM at `m = 64` (medium tile) and `m = 128` (large tile).

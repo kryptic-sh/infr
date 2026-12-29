@@ -50,7 +50,13 @@ fn infr_dev_env_parses_same_grammar_as_dev_flag() {
     let msg = format!("{e:#}");
     assert!(msg.contains("INFR_DEV"), "message names the source: {msg}");
     assert!(msg.contains("foo"), "message echoes the bad value: {msg}");
-    // No env at all → the default, first discrete Vulkan GPU.
+    // No env at all → Metal on macOS, else first discrete Vulkan GPU.
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        resolve_backend(None, BackendEnv::default()).unwrap(),
+        Backend::Metal
+    );
+    #[cfg(not(target_os = "macos"))]
     assert_eq!(
         resolve_backend(None, BackendEnv::default()).unwrap(),
         Backend::Vulkan(None)
@@ -61,13 +67,16 @@ fn infr_dev_env_parses_same_grammar_as_dev_flag() {
 fn legacy_metal_cpu_flags_are_no_longer_read() {
     // The old INFR_METAL=1 / INFR_CPU=1 flags were removed cleanly — with no INFR_DEV set they
     // do NOT select a backend (they are not even config knobs: `manifest::NOT_KNOBS`), so the
-    // resolver falls through to the Vulkan default.
+    // resolver falls through to the OS default.
     let cfg = resolve_cfg(
         &[("INFR_CPU", "1"), ("INFR_METAL", "1")],
         PartialConfig::default(),
         &[],
     );
     assert_eq!(cfg.device.dev, None);
+    #[cfg(target_os = "macos")]
+    assert_eq!(selected_backend(&cfg).unwrap(), Backend::Metal);
+    #[cfg(not(target_os = "macos"))]
     assert_eq!(selected_backend(&cfg).unwrap(), Backend::Vulkan(None));
 }
 
@@ -117,6 +126,30 @@ fn metal_is_refused_before_the_model_loads_off_macos() {
     }
 }
 
+/// On macOS, `build_chat_model` refuses the Vulkan backend at selection, before it touches the
+/// model file: a path that does not exist still gets the Vulkan message, for the diffusion-gemma
+/// funnel and the dense one alike.
+#[cfg(target_os = "macos")]
+#[test]
+fn vulkan_is_refused_before_the_model_loads_on_macos() {
+    let cfg = Arc::new(resolve_cfg(
+        &[("INFR_DEV", "Vulkan0")],
+        PartialConfig::default(),
+        &[],
+    ));
+    let missing = Path::new("/nonexistent/infr-r2-vulkan-refusal.gguf");
+    for is_dg in [true, false] {
+        let Err(err) = build_chat_model(missing, None, is_dg, &cfg) else {
+            panic!("is_dg={is_dg}: the Vulkan backend must be refused on macOS");
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("the Vulkan backend is not available on macOS"),
+            "is_dg={is_dg}: {msg}"
+        );
+    }
+}
+
 #[test]
 fn unset_dev_flag_preserves_the_inherited_infr_dev() {
     // The other half of the precedence `DeviceOpts` has always documented: an UNSET `--dev`
@@ -132,5 +165,8 @@ fn unset_dev_flag_preserves_the_inherited_infr_dev() {
     );
     // …and with neither, the default pick.
     let cfg = resolve_cfg(&[], PartialConfig::default(), &[]);
+    #[cfg(target_os = "macos")]
+    assert_eq!(selected_backend(&cfg).unwrap(), Backend::Metal);
+    #[cfg(not(target_os = "macos"))]
     assert_eq!(selected_backend(&cfg).unwrap(), Backend::Vulkan(None));
 }

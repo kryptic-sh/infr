@@ -17,7 +17,7 @@ brew install kryptic-sh/tap/infr          # macOS
 yay -S infr-bin                           # Arch Linux (AUR)
 scoop bucket add kryptic-sh https://github.com/kryptic-sh/scoop-bucket
 scoop install infr                        # Windows (PowerShell, after the bucket add)
-cargo install infr-cli --locked           # from source; needs glslc, see docs/setup.md
+cargo install infr-cli --locked           # from source; needs glslc on Linux/Windows, see docs/setup.md
 ```
 
 Prebuilt archives (Linux x86_64/aarch64, macOS, Windows) are on the
@@ -166,9 +166,11 @@ dead ends: [`docs/perf/playbook.md`](docs/perf/playbook.md).
 cargo build --release -p infr-cli   # → target/release/infr
 ```
 
-Needs Rust 1.98+ and `glslc` (shaderc), which compiles the compute shaders at
-build time; at runtime only a GPU driver is required. Per-OS prerequisites,
-known-good shaderc versions and Windows setup: [`docs/setup.md`](docs/setup.md).
+Needs Rust 1.98+, and `glslc` (shaderc) on Linux and Windows (which compiles the
+Vulkan compute shaders at build time; macOS builds CPU + Metal only without
+`glslc` or Vulkan). At runtime only a GPU driver is required. Per-OS
+prerequisites, known-good shaderc versions and Windows setup:
+[`docs/setup.md`](docs/setup.md).
 
 ## Documentation
 

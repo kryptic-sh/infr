@@ -2,6 +2,7 @@
 //! (65504): llama.cpp's commit 0a8b29a6 reports a Mistral Small 4 layer reaching them.
 
 use super::*;
+#[cfg(not(target_os = "macos"))]
 use infr_core::precision::{Act, Phase, Precision, PrecisionReport};
 use infr_gguf::dequant::dequant_block;
 use infr_testkit::bound::gamma;
@@ -314,6 +315,7 @@ fn moe_large_activations_on_the_cpu() {
 
 /// Every expert and down bank, on Vulkan: one token (a decode step), a few, and enough for the
 /// batched expert GEMMs.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn moe_large_activations_on_vulkan() {
@@ -333,14 +335,18 @@ fn moe_large_activations_on_vulkan() {
 
 /// The width of the dense cases' activation rows, and their output counts: the second is a
 /// multiple of 128, where `Q4_K` takes a cooperative-matrix GEMM too.
+#[cfg(not(target_os = "macos"))]
 const DENSE_IN: usize = 256;
+#[cfg(not(target_os = "macos"))]
 const DENSE_OUTS: [usize; 2] = [64, 128];
 /// Each element of a dense case's same-signed rows: a 32-element block of them sums far past
 /// f16's range, while each value is well inside it.
+#[cfg(not(target_os = "macos"))]
 const DENSE_VALUE: f32 = 3000.0;
 
 /// A `rows`-row `Op::Linear` over a `dtype` weight whose activations are large as `pattern` says,
 /// and those activations.
+#[cfg(not(target_os = "macos"))]
 fn linear_case(
     rows: usize,
     out_f: usize,
@@ -386,6 +392,7 @@ fn linear_case(
 /// `native_gemm_warp`) that reads its activations as f16, cast by a `store_f16` pass before it or
 /// in its own staging. Which GEMM a shape takes depends on the device, the driver and the tuning,
 /// so this reads the kernels that ran.
+#[cfg(not(target_os = "macos"))]
 fn ran_f16_gemm(report: &PrecisionReport) -> bool {
     let math: Vec<_> = report.prefill.ops.values().flat_map(|e| &e.math).collect();
     assert!(!math.is_empty(), "the run recorded no kernel of the Linear");
@@ -400,6 +407,7 @@ fn ran_f16_gemm(report: &PrecisionReport) -> bool {
 /// [`LARGE`] element of [`Pattern::Lone`] is past that type: those cells are asserted to come out
 /// non-finite, so that the exemption goes when the defect does (the backlog's large-activation
 /// item).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn linear_large_activations_on_vulkan() {
@@ -451,6 +459,7 @@ fn linear_large_activations_on_vulkan() {
 }
 
 /// Open a Vulkan backend with the given tuning pins, skipping if no device is present.
+#[cfg(not(target_os = "macos"))]
 fn gpu_pinned(pins: &[(&str, &str)]) -> Option<infr_vulkan::VulkanBackend> {
     let mut cfg = infr_testkit::env_config();
     for &(k, v) in pins {
@@ -463,6 +472,7 @@ fn gpu_pinned(pins: &[(&str, &str)]) -> Option<infr_vulkan::VulkanBackend> {
 
 /// Finite weight bytes for `dtype`: `synth_weight` for quantized formats, and bounded `[-0.5, 0.5]`
 /// values for `F16` / `Bf16` (whose raw random bytes from `synth_weight` would contain NaN/Inf).
+#[cfg(not(target_os = "macos"))]
 fn weight_bytes(dtype: DType, n: usize, seed: u32) -> Vec<u8> {
     let vals = || {
         (0..n).map(|i| {
@@ -486,6 +496,7 @@ fn weight_bytes(dtype: DType, n: usize, seed: u32) -> Vec<u8> {
 
 /// A `rows`-row `Op::Linear` (and optional trailing `Op::Add` residual) with explicit activations
 /// and shape `(rows, in_f, out_f)`.
+#[cfg(not(target_os = "macos"))]
 fn linear_shape_case(
     rows: usize,
     in_f: usize,
@@ -545,6 +556,7 @@ fn linear_shape_case(
 }
 
 /// Whether the recorded `Linear` reported `Act::F16RowScaled` on a `native_gemm_warp` kernel.
+#[cfg(not(target_os = "macos"))]
 fn ran_f16_row_scaled_warp(report: &PrecisionReport) -> bool {
     report
         .prefill
@@ -564,6 +576,7 @@ fn ran_f16_row_scaled_warp(report: &PrecisionReport) -> bool {
 }
 
 /// All math kernels dispatched in prefill on `report`.
+#[cfg(not(target_os = "macos"))]
 fn prefill_kernels(report: &PrecisionReport) -> Vec<&'static str> {
     report
         .prefill
@@ -582,6 +595,7 @@ fn prefill_kernels(report: &PrecisionReport) -> Vec<&'static str> {
 ///   quiet row stays bit-identical to `gemm.act_scale = off`.
 /// - Normal quiet inputs (`amax <= 65504.0`) produce bit-identical outputs with
 ///   `gemm.act_scale = row` vs `gemm.act_scale = off` across plain, BM=32, split-K, and residual.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn linear_large_activations_act_scale_row_on_vulkan() {
@@ -910,6 +924,7 @@ fn linear_large_activations_act_scale_row_on_vulkan() {
 }
 
 /// Whether the recorded `Linear` reported `Act::F16RowScaled` on any `native_gemm` kernel.
+#[cfg(not(target_os = "macos"))]
 fn ran_f16_row_scaled_gemm(report: &PrecisionReport) -> bool {
     report
         .prefill
@@ -939,6 +954,7 @@ fn ran_f16_row_scaled_gemm(report: &PrecisionReport) -> bool {
 /// - Normal quiet inputs (`amax <= 65504.0`) produce bit-identical outputs with
 ///   `gemm.act_scale = row` vs `gemm.act_scale = off`.
 /// - Consecutive staged Linears sharing an input dispatch `row_scale_f16` once (memoized).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn linear_large_activations_act_scale_row_staged_on_vulkan() {

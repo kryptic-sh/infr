@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! The multi-warp dp4a decode GEMV (`native_mmv_mw.comp`, wave32-native route) must match the
 //! validated 64-thread `native_mmv` dp4a kernel at the real projection shapes — both quantize the
 //! activation identically (quant_q8) and use the identical `mmv_dpsub` math, differing ONLY in the

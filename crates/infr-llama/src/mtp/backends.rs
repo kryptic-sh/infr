@@ -13,6 +13,7 @@ use super::{
 /// Persistent Vulkan MTP state: caches uploaded head weights/KV and trunk `SeamKv` across turns
 /// on the same [`infr_vulkan::VulkanBackend`] so `BdaWeightArena` memory stays flat instead of
 /// re-binding all weights on every call.
+#[cfg(not(target_os = "macos"))]
 #[derive(Default)]
 pub struct MtpVulkanCache {
     head: Option<MtpHeadCache>,
@@ -21,6 +22,7 @@ pub struct MtpVulkanCache {
 
 /// Ensure `head_cache` is populated on `vk` with at least `max_ctx` head KV slots, uploading
 /// head weights only on the first call.
+#[cfg(not(target_os = "macos"))]
 pub fn ensure_mtp_head_cache(
     vk: &infr_vulkan::VulkanBackend,
     head_cache: &mut Option<MtpHeadCache>,
@@ -124,6 +126,7 @@ pub fn ensure_mtp_head_cache(
 /// between speculative phases/cycles, and after each emitted token so a client disconnect or
 /// stop-sequence hit stops promptly instead of running to `max_new`) and its tail-flush preference
 /// ([`RequestCtx::with_tail_flush`](crate::sampling::RequestCtx::with_tail_flush)).
+#[cfg(not(target_os = "macos"))]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn generate_mtp_spec_vulkan(
     model: &crate::SeamModel,
@@ -149,6 +152,7 @@ pub fn generate_mtp_spec_vulkan(
 /// the backend itself — otherwise every call re-pays a full VkDevice + allocator + pipeline-cache
 /// init (issue: an `INFR_MTP=1` chat run used to construct TWO full Vulkan backends — one for
 /// `warmup()`, one for the first real turn — for exactly this reason).
+#[cfg(not(target_os = "macos"))]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn generate_mtp_spec_vulkan_timed(
     model: &crate::SeamModel,
@@ -172,6 +176,7 @@ pub fn generate_mtp_spec_vulkan_timed(
 /// SESSION (KV cache state) by design — see this module's doc on "no cross-turn KV reuse" — that
 /// is an ordinary-sized allocation, not a VkDevice re-init, so sharing the backend loses nothing
 /// while dropping the redundant device construction.
+#[cfg(not(target_os = "macos"))]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn generate_mtp_spec_vulkan_timed_on(
     vk: &infr_vulkan::VulkanBackend,
@@ -196,6 +201,7 @@ pub fn generate_mtp_spec_vulkan_timed_on(
 
 /// Token-id twin of [`generate_mtp_spec_vulkan_timed_on`]: prefill `prompt_tokens` directly without
 /// re-tokenizing text.
+#[cfg(not(target_os = "macos"))]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn generate_mtp_spec_vulkan_timed_on_tokens(
     vk: &infr_vulkan::VulkanBackend,
@@ -240,6 +246,7 @@ pub fn generate_mtp_spec_vulkan_timed_on_tokens(
 
 /// Cached twin of [`generate_mtp_spec_vulkan_timed_on_tokens`]: reuses uploaded head and trunk
 /// weights in `cache` across repeated turns on `vk` so device memory stays flat.
+#[cfg(not(target_os = "macos"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "backend, cache, model, head, tokens, budget, request context, and callback"
@@ -290,6 +297,7 @@ pub fn generate_mtp_spec_vulkan_timed_on_cached(
 /// using a cached [`MtpHeadCache`] bound on the same `VulkanBackend`. Shares the session's
 /// uploaded trunk weights, KV cache, and placement pins — no second `VulkanBackend`, no
 /// cross-turn `BdaWeightArena` retention leak, and no conflict with `generate_constrained`.
+#[cfg(not(target_os = "macos"))]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn generate_mtp_spec_vulkan_session_tokens(
     session: &mut crate::seam::model::DenseVulkanSession,
@@ -340,7 +348,7 @@ pub fn generate_mtp_spec_vulkan_session_tokens(
     res
 }
 
-/// Metal twin of [`generate_mtp_spec_vulkan_timed`] — the SAME draft-verify-catchup driver over
+/// Metal twin of `generate_mtp_spec_vulkan_timed` — the SAME draft-verify-catchup driver over
 /// the Apple-GPU trunk + head (raw native-dtype weight upload, `MtpHeadSession::new_metal`).
 #[cfg(target_os = "macos")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

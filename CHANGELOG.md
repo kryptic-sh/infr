@@ -760,6 +760,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **macOS builds are CPU + Metal only (no Vulkan or `glslc`/shaderc required)**
+  — gated `infr-vulkan` out of `target_os = "macos"` builds, switched the macOS
+  default backend to Metal (`--dev vulkan` returns a clear error on macOS),
+  removed `install-glslc` from macOS CI jobs, and updated `docs/setup.md` and
+  related docs.
 - **Long chats read a new message much faster on Metal**, with the default f16
   KV cache. On an Apple M3 Pro, with 16,384 tokens of context, Qwen3-0.6B reads
   4 new tokens about 2.5 times as fast and 512 about 1.5 times. Since 0.5.0 the

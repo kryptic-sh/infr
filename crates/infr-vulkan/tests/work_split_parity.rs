@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! The work bound (`docs/internals/dispatch.md`, `crate::work`) cuts a heavy dispatch of a prefill
 //! GEMM or GEMV, or of latent attention at any row count, into ranges of its workgroup grid, each
 //! in its own submit, without changing a bit of the output.

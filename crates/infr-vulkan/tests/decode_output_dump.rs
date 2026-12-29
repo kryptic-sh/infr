@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Prints a hash of each native-decode kernel's output, for comparing two builds or two drivers: a
 //! decode change that must not move an output shows that here, on the device at hand. It asserts
 //! only that each kernel ran (its zeroed output is no longer all zero) and gave finite values. It

@@ -914,6 +914,7 @@ fn synthetic_deepseek4_csa_layer_generates_unless_its_indexer_cannot_rope() {
 /// than run it unverified, and say how to select the CPU. The refusal comes before the weight
 /// upload, which the GPU binder would otherwise run. Both tiers: an HCA-only file, and the
 /// canonical one, whose first compressed layer is a CSA layer.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_deepseek4_refuses_a_compressed_layer_on_vulkan() {
@@ -1399,6 +1400,7 @@ fn synthetic_deepseek4_bf16_router_matches_f32() {
 
 /// [`synthetic_deepseek4_bf16_router_matches_f32`] on Vulkan, against the CPU's f32 router: the GPU
 /// binder may re-encode float weights on upload, which is a second place a bf16 router can go wrong.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_deepseek4_bf16_router_matches_cpu() {
@@ -1487,6 +1489,7 @@ fn synthetic_deepseek4_derope_inverts_the_query_rope() {
 /// the fixture's `wo_a` is f32 — the dtype the Vulkan adapter refused a weight offset on until this
 /// slice taught its f32 GEMV to take the slice as a shifted device address. A Vulkan run that
 /// ignored `w_off` would read group 0's rows twice and land here as a logit mismatch.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_deepseek4_ratio0_matches_cpu() {
@@ -1520,6 +1523,7 @@ fn gpu_synthetic_deepseek4_ratio0_matches_cpu() {
 ///    neighbouring row would run a different expert and land here;
 /// 2. perturbing the table row of a prompt token moves the Vulkan logits;
 /// 3. perturbing the row of a non-prompt token is EXACTLY inert on Vulkan too.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_deepseek4_hash_routing_matches_cpu() {
@@ -1569,6 +1573,7 @@ fn gpu_synthetic_deepseek4_hash_routing_matches_cpu() {
 /// The two mechanism tests above, repeated on Vulkan: `hyper_mix.comp`'s Sinkhorn and `rope_back`
 /// are separate implementations of the same rules, so proving them on the CPU proves nothing about
 /// the GPU.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_deepseek4_mechanisms_execute() {

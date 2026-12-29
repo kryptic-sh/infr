@@ -118,6 +118,7 @@ fn cpu_llama4_scout_greedy() {
 /// across every layer (verified — unlike the UD quants
 /// `gpu_seam_paged_moe_matches_resident_and_cpu` documents, whose mixed down role spans two arena
 /// pools), so this is the classic one-pool-per-role split-bank shape.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_paged_moe_matches_scout_oracle() {

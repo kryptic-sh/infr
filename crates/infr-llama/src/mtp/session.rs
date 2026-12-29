@@ -5,7 +5,7 @@ use super::*;
 /// Cached device-side MTP head weights and KV buffers reusable across turns on the same backend.
 ///
 /// Owns only `'static` device buffers (no borrow of the backend), so a persistent caller such as
-/// [`crate::chat::DenseSeamChat`] can keep it beside its `VulkanBackend` and avoid re-uploading
+/// `DenseSeamChat` can keep it beside its `VulkanBackend` and avoid re-uploading
 /// head weights into `BdaWeightArena` on every turn.
 pub struct MtpHeadCache {
     own_embed: Option<Vec<f32>>,
@@ -51,6 +51,7 @@ impl MtpHeadCache {
     }
 
     /// Construct on a Vulkan backend using its standard weight binder.
+    #[cfg(not(target_os = "macos"))]
     pub(crate) fn new_vulkan(
         vk: &infr_vulkan::VulkanBackend,
         g: &Gguf,
@@ -105,7 +106,7 @@ impl MtpHeadStore<'_> {
 /// trunk's — `docs/models/mtp.md`'s "The driver" section), driven by
 /// `forward`/`catch_up`/`draft`. Borrows the
 /// backend and the host embedding table for its lifetime (mirrors `seam`'s session
-/// structs) — construct via [`new_cpu`](Self::new_cpu) / [`new_vulkan`](Self::new_vulkan) or
+/// structs) — construct via [`new_cpu`](Self::new_cpu) / `new_vulkan` or
 /// `from_cache`.
 pub struct MtpHeadSession<'a> {
     pub(super) be: &'a dyn Backend,
@@ -164,6 +165,7 @@ impl<'a> MtpHeadSession<'a> {
 
     /// Construct over the Vulkan backend (padded upload — mirrors
     /// `VulkanBinding` in `seam/model/diffusion_gemma.rs`, which calls `vulkan_moe_binder`).
+    #[cfg(not(target_os = "macos"))]
     pub fn new_vulkan(
         vk: &'a infr_vulkan::VulkanBackend,
         g: &Gguf,

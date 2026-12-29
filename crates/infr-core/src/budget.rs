@@ -40,6 +40,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 // ── KV format sizing ─────────────────────────────────────────────────────────
 
+/// Smallest device-local commitment the VRAM budget guard checks: an allocation of its own (every
+/// KV buffer is one) below it is let through unasked, as is a pooled buffer that lands in a shared
+/// block already open, which commits nothing; a pooled buffer that opens a block is checked for
+/// the whole block. Public so a caller proving that an allocation set MUST be refused (the seam's
+/// KV refuse rung) can count exactly the allocations the guard will see.
+pub const VRAM_GUARD_MIN_ALLOC: u64 = 1 << 20;
+
 /// The `INFR_KV_TYPE_K` / `INFR_KV_TYPE_V` name grammar (llama.cpp's `--cache-type-k` /
 /// `--cache-type-v`): a spelling → KV dtype, or `None` for unset/unrecognized, which every caller
 /// treats as "fall through to the default ladder".
@@ -281,6 +288,59 @@ pub fn spill_report_line(
             fmt_bytes(c.host_bytes),
             n.spill_note,
         )
+    })
+}
+
+/// Whether `want` more bytes fit a budget of which `used` is already taken: the comparison the
+/// guard and the VRAM-first KV placement share.
+pub fn fits_budget(used: u64, want: u64, budget: u64) -> bool {
+    used.saturating_add(want) <= budget
+}
+
+/// Diagnostic cap (in bytes) on cumulative KV bytes the VRAM-first spill places in device-local
+/// VRAM before spilling the rest to host: `kv.overflow_vram_mib` (`INFR_KV_OVERFLOW_VRAM_MIB`).
+/// Unset means no cap; `0` means nothing resident (whole-host).
+pub fn kv_overflow_vram_cap(cfg: &crate::config::Config) -> Option<u64> {
+    mib_bytes(cfg.kv.overflow_vram_mib)
+}
+
+/// `INFR_KV_OVERFLOW`'s placement rule for one KV buffer of `bytes`: it goes to device memory when
+/// `cap` ([`kv_overflow_vram_cap`]) admits it beside the KV bytes `placed` there already
+/// ([`SpillTally::admits`]), and, with `used` of the guard's `budget` taken, the `committed`
+/// bytes it takes there (`Backend::kv_alloc_cost`) leave `reserve` free **and one more buffer of
+/// that size free beyond it**; to system RAM otherwise.
+pub fn kv_stays_in_vram(
+    used: u64,
+    budget: u64,
+    reserve: u64,
+    committed: u64,
+    placed: &SpillTally,
+    cap: Option<u64>,
+    bytes: u64,
+) -> bool {
+    let want = committed.saturating_mul(2).saturating_add(reserve);
+    placed.admits(cap, bytes) && fits_budget(used, want, budget)
+}
+
+/// The device-memory bytes, as committed, of a KV cache whose buffers ask for `bytes` and commit
+/// `committed` each (`(bytes, committed)`, in the order they are allocated) that
+/// `INFR_KV_OVERFLOW`'s placement keeps in device memory when `room` is free before the first,
+/// `reserve` must stay free, one more buffer of a placed buffer's size must stay free past it
+/// ([`kv_stays_in_vram`]) and `cap` bounds the KV bytes it places there.
+pub fn kv_vram_bytes(
+    buffers: impl IntoIterator<Item = (u64, u64)>,
+    room: u64,
+    reserve: u64,
+    cap: Option<u64>,
+) -> u64 {
+    let placed = SpillTally::default();
+    buffers.into_iter().fold(0, |used, (bytes, c)| {
+        if kv_stays_in_vram(used, room, reserve, c, &placed, cap, bytes) {
+            placed.record_vram(bytes);
+            used + c
+        } else {
+            used
+        }
     })
 }
 

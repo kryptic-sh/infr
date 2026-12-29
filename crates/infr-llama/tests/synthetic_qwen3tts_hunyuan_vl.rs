@@ -467,6 +467,7 @@ fn qwen3tts_and_hunyuan_vl_allow_cpu_vulkan_metal_and_refuse_ep_and_invalid_mode
     assert!(err.contains("fourth M-RoPE stream"), "{err}");
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn qwen3tts_and_hunyuan_vl_vulkan_matches_cpu() {

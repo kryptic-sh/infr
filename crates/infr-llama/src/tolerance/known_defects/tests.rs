@@ -1403,7 +1403,18 @@ pub(super) fn run_env_for(config: &str, device: &RunEnv) -> RunEnv {
     let vulkan = &engine.kernels.vulkan;
     let pinned_or = |key, resolved| {
         vulkan.tune.value_for(key).map_or(resolved, |v| {
-            infr_vulkan::tuning::parse_bool(v).expect("a boolean pin")
+            #[cfg(not(target_os = "macos"))]
+            {
+                infr_vulkan::tuning::parse_bool(v).expect("a boolean pin")
+            }
+            #[cfg(target_os = "macos")]
+            {
+                match v {
+                    "1" | "true" | "yes" | "on" => true,
+                    "0" | "false" | "no" | "off" => false,
+                    other => panic!("expected true or false (got {other:?})"),
+                }
+            }
         })
     };
     RunEnv {
@@ -2126,6 +2137,7 @@ fn the_exl3_tail_conflict_entries_cover_each_coopmat_class_no_run_has_cleared() 
 
 /// One device of the Vulkan tuning table's fixtures, as [`RunEnv`] reports it, with what the
 /// table resolves on it.
+#[cfg(not(target_os = "macos"))]
 struct FixtureDevice {
     id: &'static str,
     env: RunEnv,
@@ -2133,6 +2145,7 @@ struct FixtureDevice {
 }
 
 /// The tuning table's fixture devices (`infr-vulkan/src/tuning/fixtures.toml`).
+#[cfg(not(target_os = "macos"))]
 fn fixture_devices() -> Vec<FixtureDevice> {
     infr_vulkan::tuning::builtin_fixture_reports()
         .expect("the fixtures resolve")
@@ -2161,6 +2174,7 @@ fn fixture_devices() -> Vec<FixtureDevice> {
 
 /// Whether `param` is on for `device`, by a row of the built-in tuning table or by its generic
 /// default.
+#[cfg(not(target_os = "macos"))]
 fn is_on(param: &str, device: &FixtureDevice) -> bool {
     let resolved = device
         .report
@@ -2178,6 +2192,7 @@ fn is_on(param: &str, device: &FixtureDevice) -> bool {
 /// entry: one that gains a row brings entries of its own. The ERNIE entries are left out: their
 /// float Linear comes from the `mmv_mrow.max_out_f` ceiling, which every device has, not from
 /// these rows.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn the_kq_warp_entries_apply_exactly_where_a_row_turns_it_on() {
     let devices = fixture_devices();

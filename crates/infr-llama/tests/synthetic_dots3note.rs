@@ -712,6 +712,7 @@ fn synthetic_dots3note_refuses_metal_and_ep() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_dots3note_vulkan_matches_cpu() {

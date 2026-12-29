@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU↔host parity for the `Q2_0` int8 cooperative-matrix prefill GEMM
 //! (`native_gemm_i8cm_kq.comp` with `-DFMT_Q2_0`, both `_l` and `_m` tile geometries).
 //!

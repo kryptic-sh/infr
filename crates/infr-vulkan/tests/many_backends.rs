@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Many backends in one process keep their device. A driver can stop listing its GPU after a
 //! fixed number of `VkInstance` lifetimes in one process, so every backend and listing must share
 //! one process-wide instance. This builds more backends than such a limit, one after another, on

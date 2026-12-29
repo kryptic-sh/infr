@@ -17,10 +17,7 @@ pub const ATTN_MAX_CHUNKS: usize = crate::recorder::ATTN_MAX_CHUNKS;
 /// kernel.
 pub const ATTN_PARTIAL_MAX_CHUNK: usize = crate::recorder::ATTN_PARTIAL_MAX_CHUNK;
 
-/// The rows-batched split-K tier (`attn_partial_mrows_c256`) stages its chunk scores in a shared
-/// array sized by its `-DSC_MAX` build define (`build/shaders/attn.rs`): its fixed chunk, and its
-/// bound.
-pub const ATTN_MROWS_CHUNK: usize = crate::recorder::ATTN_MROWS_CHUNK;
+pub use infr_core::tier::ATTN_MROWS_CHUNK;
 
 /// Whether a prefill of `rows` query rows over a `kv_len`-deep cache takes the coopmat flash
 /// prefill: [`small_m_deep_covers`] with the coopmat floor `attn_flash.min_head_rows`. The rest of
@@ -35,10 +32,7 @@ pub(super) fn flash_prefill_covers(
     small_m_deep_covers(rows, nkv, kv_len, t.flash_min_head_rows, t)
 }
 
-/// The query rows from which per-row split-K stops being the default tier of a static attention:
-/// flash (and, past it, non-FA) always admits this many rows, and `split_ok` serves fewer. Ring,
-/// capacity-limited and canvas shapes still take split-K above it.
-pub const SPLIT_K_END_ROWS: usize = 64;
+pub use infr_core::tier::SPLIT_K_END_ROWS;
 
 /// The bytes of the two scratch buffers the non-FA coopmat prefill binds whole for a chunk, as
 /// `(scores, split-K PV partials)`: the `[nh, mpad, kv_pad]` score tile of `score_bytes` a score
@@ -312,25 +306,7 @@ pub(super) fn nc_fa_admits(
 }
 
 /// Flash-decoding split-K chunk policy: ~32 chunks/head, each 64..`ATTN_PARTIAL_MAX_CHUNK` keys,
-/// floor-rounded (the measured Vulkan `attn_partial` shape — see
-/// [`infr_core::tier::ChunkRounding`] for why the rounding is config and not a shared constant).
-/// Decode rows, and the MTP verify rows that must match them, take the same shape with the floor of
-/// the tuning parameter `attn_split.decode_min_chunk` and the ceiling
-/// `crate::attn_chunk::ATTN_DECODE_MAX_CHUNK` (512, matching `attn_decode.comp`'s `SC_MAX`).
-///
-/// The ceiling is the kernel's own stage bound rather than a smaller policy cap. It used to be 512,
-/// which a span of 16k keys already reaches: every deeper short prefill then ran twice as many
-/// chunks as the target asks for, and a 4/8/16-row turn at 32k spent 92% of its device time in
-/// `attn_partial_bda` at half the throughput it could reach. Letting the chunk keep growing to the
-/// bound, measured on the RX 7900 XTX under RADV on Qwen3-1.7B Q4_K_M at d=32000: pp8 180.6 ->
-/// 286.1 t/s, pp4 159 -> 300.2, pp16 202 -> 352.8, with decode (its own floor) and shallow prefill
-/// unchanged (docs/backlog/short-turns-at-depth.md).
-pub const ATTN_SPLIT: infr_core::tier::AttnSplitCfg = infr_core::tier::AttnSplitCfg {
-    target_chunks: 32,
-    min_chunk: 64,
-    max_chunk: ATTN_PARTIAL_MAX_CHUNK,
-    rounding: infr_core::tier::ChunkRounding::Down,
-};
+pub use infr_core::tier::ATTN_SPLIT;
 
 /// Whether static attention takes the rows-batched split-K tier (`attn_partial_mrows_c256`; see the
 /// adapter's `batched_attn`) under `attn_mrows.mode`: `off` never, `force` bypassing the heuristic

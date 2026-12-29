@@ -182,6 +182,7 @@ fn no_bias_model() -> SyntheticModel {
 /// Serialize the Vulkan tests against each other: each `prefill_logits_vulkan` opens its own
 /// device session, and cargo runs a binary's tests in parallel. Mirrors `cpu_backend/main.rs`'s
 /// `test_serial_lock`, and poison-tolerant for the same reason.
+#[cfg(not(target_os = "macos"))]
 fn gpu_serial_lock() -> std::sync::MutexGuard<'static, ()> {
     static GPU_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     GPU_SERIAL.lock().unwrap_or_else(|e| e.into_inner())
@@ -234,6 +235,7 @@ fn cpu_logits(tag: &str, model: &SyntheticModel) -> Vec<f32> {
 }
 
 /// [`cpu_logits`]'s Vulkan twin.
+#[cfg(not(target_os = "macos"))]
 fn vulkan_logits(tag: &str, model: &SyntheticModel) -> Vec<f32> {
     let tmp = TempGguf::write(tag, model);
     load(&tmp)
@@ -608,4 +610,5 @@ mod mistral4;
 mod mistral4_llama_cpp;
 mod mistral_large3;
 mod mla_magnitude;
+#[cfg(not(target_os = "macos"))]
 mod vulkan;

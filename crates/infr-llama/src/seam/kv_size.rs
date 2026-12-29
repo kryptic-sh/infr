@@ -592,7 +592,7 @@ pub fn kv_ring_for(cfg: &Config, ec: &EngineConfig, k_fmt: DType, v_fmt: DType) 
 /// every derived per-slot / fractional window is held to.
 pub const MIN_SESSION_CTX: usize = 1024;
 
-/// Hard ceiling on [`kv_fit_ctx_for`]'s search. Reached only by a model whose KV bytes AND
+/// Hard ceiling on `kv_fit_ctx_for`'s search. Reached only by a model whose KV bytes AND
 /// activation reserve both PLATEAU with context — every attention layer sliding-window (so the
 /// ring caps its rows) and head_dim 128 with no score tile. There the fit is bounded by nothing
 /// physical, and a number is still needed; 4 Mi tokens is past any trained window in existence.
@@ -625,6 +625,7 @@ const CTX_FIT_SEARCH_MAX_TOKENS: usize = 1 << 22;
 /// residency sweep ([`moe_resident_rung`]) walks. One whose banks page is priced by
 /// [`paged_fit_ctx`] instead, at the session's chunk alone: the paged placement never sweeps the
 /// ladder, so pricing every rung here would admit a context the pager's grant cannot host.
+#[cfg(not(target_os = "macos"))]
 pub fn kv_fit_ctx_for(
     cfg: &Config,
     ec: &EngineConfig,
@@ -653,15 +654,17 @@ pub fn kv_fit_ctx_for(
 /// it pins a shorter rung only when that rung makes the experts RESIDENT, which the fit's refusal
 /// has ruled out. So a context admitted at a shorter rung would be one the pager's grant cannot
 /// host, and the fit admits it only where placement prices it.
+#[cfg(not(target_os = "macos"))]
 pub fn paged_fit_candidates(ec: &EngineConfig) -> Vec<usize> {
     vec![ubatch_rows(ec)]
 }
 
 /// The default-context fit for a model whose expert banks page: the device holds `held` — the
 /// resident half at its arena floor, the pager's arena floor and upload ring, the upload staging
-/// past the reserve and the re-clamp's reserve ([`paged_load_held`]) — and the pager's grant is
+/// past the reserve and the re-clamp's reserve (`paged_load_held`) — and the pager's grant is
 /// priced at the session's chunk ([`paged_fit_candidates`]), so the context this admits is one the
 /// grant hosts.
+#[cfg(not(target_os = "macos"))]
 pub fn paged_fit_ctx(
     cfg: &Config,
     ec: &EngineConfig,
@@ -708,11 +711,11 @@ pub(super) fn largest_fitting_ctx(fits: impl Fn(usize) -> bool) -> usize {
     lo
 }
 
-/// The search half of [`kv_fit_ctx_for`], against a budget that is ALREADY net of the weights:
+/// The search half of `kv_fit_ctx_for`, against a budget that is ALREADY net of the weights:
 /// the largest context whose KV cache plus its activation reserve fit `budget` bytes.
 ///
 /// Split out because the two callers know the weight bytes with very different confidence. Before
-/// the load, [`kv_fit_ctx_for`] can only subtract an ESTIMATE of them (`SeamModel::preload_held`:
+/// the load, `kv_fit_ctx_for` can only subtract an ESTIMATE of them (`SeamModel::preload_held`:
 /// the arena's commitment at the least ([`weight_arena_floor`]) plus the pre-load allowance for
 /// first-fit tails and driver memory ([`with_preload_weight_overhead`]), the upload staging past
 /// the reserve ([`staging_past_reserve`]) and the snapshot's `post_kv_reserve`). After the load,
@@ -981,7 +984,7 @@ fn kv_guarded_bytes(
     let total = sizes
         .iter()
         .flat_map(|&(k, v)| [k as u64, v as u64])
-        .filter(|&b| b >= infr_vulkan::VRAM_GUARD_MIN_ALLOC)
+        .filter(|&b| b >= infr_core::budget::VRAM_GUARD_MIN_ALLOC)
         .sum();
     Some(total)
 }

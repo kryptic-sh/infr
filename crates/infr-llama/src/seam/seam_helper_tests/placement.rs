@@ -563,6 +563,7 @@ fn dense_ubatch_ladder_is_the_only_one() {
 /// The start-up VRAM wait stops at the FIRST reading whose placement decision improves, and
 /// returns THAT reading — not the stale first one and not the last read. Three reads, two
 /// sleeps: the bound is up to a second away and must not be waited out.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_settling_vram_read_stops_at_the_first_improving_reading() {
     let stale = xtx(XTX_FREE - (16 << 30));
@@ -591,6 +592,7 @@ fn a_settling_vram_read_stops_at_the_first_improving_reading() {
 /// With nothing improving, the wait ends at exactly the bound's read count and hands back the
 /// LAST reading: the run then pages (or refuses) on what the device actually has, exactly as it
 /// would without the wait.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_settling_vram_read_gives_up_at_the_bound_with_the_last_reading() {
     let mut reads_made = 0usize;
@@ -616,6 +618,7 @@ fn a_settling_vram_read_gives_up_at_the_bound_with_the_last_reading() {
 
 /// A reading that already decides the placement costs exactly one read and no sleep — the
 /// reason arming the wait only on a short reading is acceptable.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_healthy_vram_reading_costs_one_read_and_no_sleep() {
     let mut reads = 0usize;

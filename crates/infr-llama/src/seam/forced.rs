@@ -557,6 +557,7 @@ impl std::error::Error for EmulationRefused {}
 
 /// Wait for driver-reported VRAM usage on `vk` to settle before placement reads `vram()`, so
 /// async BO frees from an earlier forced/greedy run or probe backend finish first.
+#[cfg(not(target_os = "macos"))]
 fn settle_vram(vk: &infr_vulkan::VulkanBackend) {
     const PERIOD: std::time::Duration = std::time::Duration::from_millis(100);
     const STEADY: usize = 4;
@@ -603,6 +604,7 @@ fn settle_vram(vk: &infr_vulkan::VulkanBackend) {
 }
 
 /// [`forced_run`] on a fresh Vulkan backend for `ec`'s device.
+#[cfg(not(target_os = "macos"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -703,6 +705,7 @@ pub fn forced_want_ctx(prompt_len: usize, n_steps: usize) -> usize {
 /// against the room the uploaded weights leave (`reclamp_ctx_to_live_room`) before the prompt is
 /// read, so this is the context the real run would get, learned for the cost of a model load: a
 /// caller sees that a run would not fit before it spends anything on that run's reference.
+#[cfg(not(target_os = "macos"))]
 pub fn forced_ctx_vulkan(
     g: &Gguf,
     cfg: &Config,
@@ -760,7 +763,7 @@ pub struct GreedyTail {
     pub recordings: u64,
     /// Why the backend would not replay the last graph the generation compiled, its last decode
     /// step's where it compiles one per token
-    /// ([`infr_vulkan::VulkanBackend::decode_refusal`]); `None` where it would.
+    /// (`infr_vulkan::VulkanBackend::decode_refusal`); `None` where it would.
     pub decode_refusal: Option<&'static str>,
     /// The expert layers the pager still served when the generation ended.
     pub paged_layers: usize,
@@ -787,6 +790,7 @@ pub struct GreedyTail {
 /// token but the last, as it must after a recurrent model's chained generation that ended on an
 /// end token ([`GreedyTail::resumed_at_boundary`]). Without a chain the decode never runs past
 /// its stop, so the same resume there is a fault, not this.
+#[cfg(any(test, not(target_os = "macos")))]
 pub(super) fn resumed_at_boundary(
     recurrent: bool,
     stats: &crate::GenStats,
@@ -810,6 +814,7 @@ pub(super) fn resumed_at_boundary(
 ///
 /// One thing differs from [`generate_dense_vulkan`]: the session is opened with room for that
 /// extra step, a context one row longer than the one-shot call asks for.
+#[cfg(not(target_os = "macos"))]
 pub fn greedy_tail_vulkan(
     g: &Gguf,
     cfg: &Config,

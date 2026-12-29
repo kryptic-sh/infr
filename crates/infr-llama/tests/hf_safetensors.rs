@@ -776,6 +776,7 @@ fn the_cpu_reference_takes_an_exl3_weight_as_f32() {
 /// device, so it is not bit-identical to the twin; it is held to the CPU reference's f32 weights by
 /// `gpu_seam_tolerance_exl3_qwen3`. A model that refuses a padded width on a GPU says so, naming
 /// the weight, on either route.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "needs a Vulkan GPU"]
 fn gpu_runs_an_exl3_directory_as_its_dense_twin() {
@@ -854,6 +855,7 @@ fn gpu_runs_an_exl3_directory_as_its_dense_twin() {
 /// prompts are run: one whose prefill takes the multi-row trellis GEMV, and one that dequantizes
 /// and has more than `GEMV_MROW_M16_ROWS` rows, so that `W_hat`'s product is the fma GEMM. The
 /// forced decode steps take the one-row trellis GEMV in both.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "needs a Vulkan GPU"]
 fn gpu_native_exl3_directory_agrees_with_the_cpu_reference() {
@@ -967,12 +969,14 @@ fn an_exl3_weight_stored_at_the_wrong_width_is_refused() {
 /// one step apart on the two sides, but flipping those near a tie on the CPU does not move the
 /// logits of this test's prompt, so the bound has no room for a flip. A CPU that narrows its
 /// activations to bf16, or a misread norm weight, is outside it.
+#[cfg(not(target_os = "macos"))]
 const GPU_LOGIT_REL_TOL: f32 = 1e-5;
 
 /// A directory whose norm weights are F16 or BF16 runs on Vulkan as it does on the CPU reference,
 /// on the device `INFR_DEV` names. The GPU norm kernels read f32 weights, so the loader widens
 /// them; unwidened, the kernel reads each 2-byte weight pair as one float and runs off the
 /// buffer's end.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with INFR_DEV=Vulkan0 and --run-ignored all"]
 fn f16_and_bf16_norms_in_a_directory_run_on_vulkan_as_on_the_cpu() {

@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Proves the scalar decode attention kernel (`attn_kv`) reads its K/V cache correctly by
 //! 64-bit device address (`kv_addr.glsl`) — the KV-side mirror of `weight_addr_parity.rs`. The
 //! `-DKV_BDA` twin (`attn_kv_at`) must compute BIT-IDENTICALLY to the bound-SSBO build

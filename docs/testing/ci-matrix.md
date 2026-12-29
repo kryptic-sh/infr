@@ -38,27 +38,28 @@ target directory outside `target/`, so the entry holds no packaging artifacts
 (it does hold `target/release` from the kernel-timings step's release test
 build).
 
-Every runner needs `glslc`: `infr-vulkan/build/glslc.rs` shells out to it once
-per compute shader and has no prebuilt-SPIR-V fallback, so it is a hard build
-requirement rather than a Vulkan-runtime concern. Ubuntu 24.04's shaderc 2023.8
-is known not to compile the shaders (#93). The versions CI installs are not
-pinned; a run on 2026-11-16 got shaderc 2026.1 from `ubuntu-26.04`'s apt, 2026.4
-from Homebrew and 2026.4 from the Windows Vulkan SDK, all of which build every
-shader. The build script compiles a few of the shaders most likely to trip an
-old `glslc` before the rest, and any failed compile stops the build with one
-message naming the shader, the `glslc` and its version. The per-platform recipe
-(apt, Homebrew, and the Vulkan SDK on Windows, whose installer leaves its `Bin`
-directory off `PATH`) lives in `.github/actions/install-glslc`, which ends by
-running `glslc --version` — an install step that silently no-ops would otherwise
-surface minutes later as a build script error on whichever job reached
-`infr-vulkan` first.
+Linux and Windows runners need `glslc`: `infr-vulkan/build/glslc.rs` shells out
+to it once per compute shader and has no prebuilt-SPIR-V fallback, so it is a
+hard build requirement on those platforms rather than a Vulkan-runtime concern.
+macOS builds CPU and Metal only (`infr-vulkan` is compiled out for
+`target_os = "macos"`), so it needs no `glslc`. Ubuntu 24.04's shaderc 2023.8 is
+known not to compile the shaders (#93). The versions CI installs are not pinned;
+a run on 2026-11-16 got shaderc 2026.1 from `ubuntu-26.04`'s apt and 2026.4 from
+the Windows Vulkan SDK, both of which build every shader. The build script
+compiles a few of the shaders most likely to trip an old `glslc` before the
+rest, and any failed compile stops the build with one message naming the shader,
+the `glslc` and its version. The per-platform recipe (apt on Linux, and the
+Vulkan SDK on Windows, whose installer leaves its `Bin` directory off `PATH`)
+lives in `.github/actions/install-glslc`, which ends by running
+`glslc --version` — an install step that silently no-ops would otherwise surface
+minutes later as a build script error on whichever job reached `infr-vulkan`
+first.
 
-The action retries each install, and on Linux and Windows it caches the result
-under a key that carries the runner image version: a warm run installs with no
-package feed at all, and a cold run with the feed down falls back to the newest
-older entry. A package-feed outage otherwise fails every job of a run, and
-through the build jobs skips a release. macOS is retried but not cached
-([`macos-glslc-not-cached`](../backlog/macos-glslc-not-cached.md)).
+The action retries each install, and caches the result under a key that carries
+the runner image version: a warm run installs with no package feed at all, and a
+cold run with the feed down falls back to the newest older entry. A package-feed
+outage otherwise fails the Linux and Windows jobs of a run, and through the
+build jobs skips a release.
 
 ## Single-platform jobs, and why
 
@@ -109,11 +110,12 @@ through the build jobs skips a release. macOS is retried but not cached
   the `macos` job downloads only the two CPU-golden models, never the model a
   Metal test loads.
 - **`metal-check`** cross-lints for `aarch64-apple-darwin` from the Linux
-  runner. It covers the nine crates that cross-build; `ring` (via rustls →
-  reqwest → infr-hub) and `onig_sys` (via tokenizers → infr-chat/infr-llama) are
-  C/C++ and need an Apple toolchain, which rules out the other six. Those are
-  covered by the native jobs. Keeping this job is about latency, not coverage:
-  an arch-conditional problem fails here in about a minute instead of three.
+  runner. It covers the eight pure-Rust crates built for macOS (`infr-vulkan` is
+  compiled out on macOS); `ring` (via rustls → reqwest → infr-hub) and
+  `onig_sys` (via tokenizers → infr-chat/infr-llama) are C/C++ and need an Apple
+  toolchain, which rules out the remaining workspace crates. Those are covered
+  by the native jobs. Keeping this job is about latency, not coverage: an
+  arch-conditional problem fails here in about a minute instead of three.
 - **`linux-arm-check`** runs `cargo-zigbuild check` over the whole workspace,
   all targets, for `aarch64-unknown-linux-gnu`, on pull requests and pushes to
   `main` (not tags). `dist` is the only other job that compiles that target, and
@@ -147,12 +149,12 @@ On a pull request each target is compiled by something else, or by nothing.
 `x86_64-apple-darwin` is not a release target: the last release with an Intel
 macOS archive is v0.9.1.
 
-| Target                      | Compiled on a pull request by                                        |
-| --------------------------- | -------------------------------------------------------------------- |
-| `x86_64-unknown-linux-gnu`  | `linux`, `build` (release)                                           |
-| `aarch64-unknown-linux-gnu` | `linux-arm-check` (check only, no link)                              |
-| `x86_64-pc-windows-msvc`    | `windows`, `windows-smoke` (release)                                 |
-| `aarch64-apple-darwin`      | the `macos` job on `macos-15`; `metal-check` cross-lints nine crates |
+| Target                      | Compiled on a pull request by                                         |
+| --------------------------- | --------------------------------------------------------------------- |
+| `x86_64-unknown-linux-gnu`  | `linux`, `build` (release)                                            |
+| `aarch64-unknown-linux-gnu` | `linux-arm-check` (check only, no link)                               |
+| `x86_64-pc-windows-msvc`    | `windows`, `windows-smoke` (release)                                  |
+| `aarch64-apple-darwin`      | the `macos` job on `macos-15`; `metal-check` cross-lints eight crates |
 
 What only a push exercises: a release-profile build for aarch64 Linux and the
 macOS target, `CARGO_PROFILE_RELEASE_STRIP=debuginfo`, the glibc 2.28 link

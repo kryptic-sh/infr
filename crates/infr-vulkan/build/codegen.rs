@@ -168,9 +168,9 @@ const MMV_MROW_ROWS: usize = 8;
 const MMV_MROW_M16_ROWS: usize = 16;
 
 /// The keys a chunk of the rows-batched split-K pass (`attn_partial_mrows_c256`) may hold.
-const ATTN_MROWS_CHUNK: usize = 256;
+const ATTN_MROWS_CHUNK: usize = infr_core::tier::ATTN_MROWS_CHUNK;
 /// The keys a chunk of `attn_partial.comp`'s split-K pass may hold.
-const ATTN_PARTIAL_MAX_CHUNK: usize = 1024;
+const ATTN_PARTIAL_MAX_CHUNK: usize = infr_core::tier::ATTN_SPLIT.max_chunk;
 /// The chunks `attn_combine.comp` can merge.
 const ATTN_MAX_CHUNKS: usize = 1024;
 /// The widest head `attn_kv.comp` serves.
@@ -182,7 +182,7 @@ const ATTN_FLASH_MAX_HD: usize = 128;
 /// bound unchanged.
 const ATTN_FLASH_HD256_MAX_HD: usize = 256;
 /// The most candidates `sample_topk.comp` gathers, so the largest `top_k`.
-const SAMPLE_KMAX: usize = 64;
+const SAMPLE_KMAX: usize = infr_core::backend::SAMPLE_KMAX;
 /// The widest key head the DeltaNet kernels hold.
 const DN_MAX_KD: usize = 128;
 /// The longest key (`kv_lora_rank + qk_rope_dim`) `mla.comp` holds.

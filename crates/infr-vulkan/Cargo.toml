@@ -27,7 +27,10 @@ parity = []
 [build-dependencies]
 infr-core.workspace = true
 
-[dependencies]
+# Disabled on macOS (`#![cfg(not(target_os = "macos"))]`), where the crate compiles to an empty
+# lib with no dependencies; moving deps here keeps `unused_dependencies` / `cargo machete` clean
+# on macOS builds (mirroring `infr-metal`'s `[target.'cfg(target_os = "macos")']` gating).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
 infr-prof = { workspace = true, optional = true }
 infr-prof-rt.workspace = true
 infr-core.workspace = true
@@ -46,7 +49,7 @@ toml.workspace = true
 heapr-vulkan.workspace = true
 heapr.workspace = true
 
-[dev-dependencies]
+[target.'cfg(not(target_os = "macos"))'.dev-dependencies]
 memmap2.workspace = true
 # The shared backend decode-parity harness (`tests/shared_decode_parity.rs`, plus the converted
 # `*_matches_host` unit tests in `adapter/adapter_tests/`).

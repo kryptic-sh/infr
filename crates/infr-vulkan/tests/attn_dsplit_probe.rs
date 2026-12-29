@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! PROBE (docs/backlog/decode-at-depth-workgroup-width.md) — decode attention pass 1 at a
 //! PARAMETERIZED subgroup reduction width.
 //!

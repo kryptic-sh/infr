@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU bit-identity parity for llama4's weight-before-FFN folded into the SiLU activation
 //! (`silu_mul_weight_before`, `silu_mul_q8_weight_before`, `silu_mul_fused_weight_before`,
 //! `silu_mul_fused_q8_weight_before`) against `moe_weight_scale` over the gate/up buffers followed

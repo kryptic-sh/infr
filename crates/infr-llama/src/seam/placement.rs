@@ -1,15 +1,16 @@
 //! Placement decisions: the prefill chunk and its pins.
 
 use super::*;
-use infr_vulkan::{ATTN_MROWS_CHUNK, ATTN_SPLIT, SPLIT_K_END_ROWS};
+use infr_core::tier::{ATTN_MROWS_CHUNK, ATTN_SPLIT, SPLIT_K_END_ROWS};
 
 mod room;
 #[cfg(test)]
-pub use room::{POST_KV_DEVICE_RESERVE, vram_settle_reads};
-pub use room::{
-    VRAM_SETTLE_STEP, placement_room, room_with_reclaimable, settle_vram_reading,
-    staging_past_reserve,
-};
+pub use room::POST_KV_DEVICE_RESERVE;
+#[cfg(all(test, not(target_os = "macos")))]
+pub use room::vram_settle_reads;
+#[cfg(not(target_os = "macos"))]
+pub use room::{VRAM_SETTLE_STEP, settle_vram_reading};
+pub use room::{placement_room, room_with_reclaimable, staging_past_reserve};
 
 mod layer_major;
 #[cfg(test)]
@@ -655,6 +656,7 @@ pub(super) fn default_ubatch_rows(caps: &infr_core::backend::Capabilities) -> us
 /// [`ubatch_rows`]); a chunk the enclosing scope already pinned carries over, the
 /// chunk lowered to the backend's default when that is smaller. The model `cfg`'s chunk cap
 /// ([`moe_small_m_chunk_cap`]) applies, as does one the enclosing scope held.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn backend_chunk_scope(be: &dyn Backend, cfg: &Config) -> PlacementScope {
     use std::sync::atomic::Ordering::Relaxed;
     let pins = PlacementPins::for_model(&be.capabilities(), cfg, moe_experts_run_int8(be))
@@ -1022,6 +1024,7 @@ pub fn claim_act_over_reserve_report() -> bool {
 /// Record the host memory the current session's weight-streaming host tier takes and the spilled
 /// KV cache placement priced beside it (see [`PlacementPins`]'s `host_tier_bytes` and
 /// `kv_spill_priced`).
+#[cfg(not(target_os = "macos"))]
 pub(super) fn pin_host_tier(tier_bytes: u64, kv_spill_priced: u64) {
     with_placement_pins(|p| {
         p.host_tier_bytes
@@ -1044,12 +1047,14 @@ pub fn host_tier_bytes() -> u64 {
 }
 
 /// Whether `SeamModel::clamp_default_ctx` admitted this session through `streamed_preload_fit`.
+#[cfg(not(target_os = "macos"))]
 pub fn dense_stream_fit_pinned() -> bool {
     with_placement_pins(PlacementPins::is_dense_stream_fit)
 }
 
 /// Pin the current session scope to the dense streaming tier (called when `clamp_default_ctx`
 /// fell through from a refused resident fit to `streamed_preload_fit`). Idempotent (`OnceLock`).
+#[cfg(not(target_os = "macos"))]
 pub fn pin_dense_stream_fit() {
     with_placement_pins(|p| {
         let _ = p.dense_stream_fit.set(());

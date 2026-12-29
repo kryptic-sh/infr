@@ -11,6 +11,8 @@
 //! Run: `INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --test gpu_kernel_inventory
 //! --run-ignored all --test-threads 1 --no-capture`
 
+#![cfg(not(target_os = "macos"))]
+
 #[expect(
     dead_code,
     unused_imports,

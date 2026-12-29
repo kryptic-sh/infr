@@ -12,6 +12,7 @@ fn the_cpu_binding_drops_the_sampler_inputs() {
 }
 
 /// The Vulkan binding forwards them, so the test above cannot pass by every binding dropping.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn the_vulkan_binding_forwards_the_sampler_inputs() {
     let binding = VulkanBinding {

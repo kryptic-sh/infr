@@ -752,22 +752,44 @@ fn topk_mask_block_sparse_parity() {
             (k_cache, f16_bytes(&cache), BufferUsage::Activations),
         ];
         let c = exec_bytes(&cpu, &g, &binds, mask, rows * mask_kv_len);
-        if let Some(vk) = gpu() {
-            let v = exec_bytes(&vk, &g, &binds, mask, rows * mask_kv_len);
-            assert_eq!(
-                v, c,
-                "fused LightningIndexer+TopkMask (block_ratio={block_ratio}, select_tail={select_tail}): Vulkan vs CPU"
-            );
-            let built = vk.built_kernel_names();
-            assert!(
-                built.contains(&"lightning_indexer_mask"),
-                "expected fused lightning_indexer_mask to build: {built:?}"
-            );
-            assert!(
-                !built.contains(&"topk_mask"),
-                "fused block-sparse TopkMask must not dispatch standalone topk_mask: {built:?}"
-            );
-        }
+        #[cfg(not(target_os = "macos"))]
+        check_fused_topk_mask_vulkan(
+            block_ratio,
+            select_tail,
+            &g,
+            &binds,
+            mask,
+            rows * mask_kv_len,
+            &c,
+        );
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn check_fused_topk_mask_vulkan(
+    block_ratio: usize,
+    select_tail: bool,
+    g: &Graph,
+    binds: &[(TensorId, Vec<u8>, BufferUsage)],
+    mask: TensorId,
+    out_len: usize,
+    c: &[f32],
+) {
+    if let Some(vk) = gpu() {
+        let v = exec_bytes(&vk, g, binds, mask, out_len);
+        assert_eq!(
+            v, c,
+            "fused LightningIndexer+TopkMask (block_ratio={block_ratio}, select_tail={select_tail}): Vulkan vs CPU"
+        );
+        let built = vk.built_kernel_names();
+        assert!(
+            built.contains(&"lightning_indexer_mask"),
+            "expected fused lightning_indexer_mask to build: {built:?}"
+        );
+        assert!(
+            !built.contains(&"topk_mask"),
+            "fused block-sparse TopkMask must not dispatch standalone topk_mask: {built:?}"
+        );
     }
 }
 
@@ -902,24 +924,36 @@ fn lightning_indexer_cand_parity() {
                 "newest visible block {newest_blk} must be pinned first in cand_dst: {cc:?}"
             );
         }
-        if let Some(vk) = gpu() {
-            let (vs, vc, vd) = run(&vk);
-            assert_eq!(vs, cs, "LightningIndexerCand {name} src dst: Vulkan vs CPU");
-            assert_eq!(
-                vc, cc,
-                "LightningIndexerCand {name} cand_dst: Vulkan vs CPU"
-            );
-            assert_eq!(vd, cd, "LightningIndexerCand {name} con dst: Vulkan vs CPU");
-            let built = vk.built_kernel_names();
-            assert!(
-                built.contains(&"lightning_indexer_cand_dst"),
-                "expected lightning_indexer_cand_dst to build: {built:?}"
-            );
-            assert!(
-                built.contains(&"lightning_indexer_cand_src"),
-                "expected lightning_indexer_cand_src to build: {built:?}"
-            );
-        }
+        #[cfg(not(target_os = "macos"))]
+        check_lightning_indexer_cand_vulkan(name, &cs, &cc, &cd, run);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn check_lightning_indexer_cand_vulkan(
+    name: &str,
+    cs: &[u32],
+    cc: &[u32],
+    cd: &[u32],
+    run: impl FnOnce(&dyn Backend) -> (Vec<u32>, Vec<u32>, Vec<u32>),
+) {
+    if let Some(vk) = gpu() {
+        let (vs, vc, vd) = run(&vk);
+        assert_eq!(vs, cs, "LightningIndexerCand {name} src dst: Vulkan vs CPU");
+        assert_eq!(
+            vc, cc,
+            "LightningIndexerCand {name} cand_dst: Vulkan vs CPU"
+        );
+        assert_eq!(vd, cd, "LightningIndexerCand {name} con dst: Vulkan vs CPU");
+        let built = vk.built_kernel_names();
+        assert!(
+            built.contains(&"lightning_indexer_cand_dst"),
+            "expected lightning_indexer_cand_dst to build: {built:?}"
+        );
+        assert!(
+            built.contains(&"lightning_indexer_cand_src"),
+            "expected lightning_indexer_cand_src to build: {built:?}"
+        );
     }
 }
 
@@ -1135,33 +1169,44 @@ fn msa_indexer_and_attention_parity() {
         };
 
         let (c_idx, c_out) = run(&cpu);
-        if let Some(vk) = gpu() {
-            let (v_idx, v_out) = run(&vk);
-            assert_eq!(v_idx, c_idx, "MsaIndexer {}: Vulkan vs CPU", c.name);
-            let max_diff = c_out
-                .iter()
-                .zip(&v_out)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0f32, f32::max);
-            assert!(
-                max_diff < 1e-3,
-                "MsaAttention {}: Vulkan vs CPU max |diff| {max_diff:e}",
-                c.name
-            );
-            let built = vk.built_kernel_names();
-            let expected_idx = if c.iq_f16 {
-                "msa_indexer_q16"
-            } else {
-                "msa_indexer"
-            };
-            assert!(
-                built.contains(&expected_idx),
-                "expected {expected_idx} to build: {built:?}"
-            );
-            assert!(
-                built.contains(&"msa_attention"),
-                "expected msa_attention to build: {built:?}"
-            );
-        }
+        #[cfg(not(target_os = "macos"))]
+        check_msa_vulkan(c.name, c.iq_f16, &c_idx, &c_out, run);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn check_msa_vulkan(
+    name: &str,
+    iq_f16: bool,
+    c_idx: &[u32],
+    c_out: &[f32],
+    run: impl FnOnce(&dyn Backend) -> (Vec<u32>, Vec<f32>),
+) {
+    if let Some(vk) = gpu() {
+        let (v_idx, v_out) = run(&vk);
+        assert_eq!(v_idx, c_idx, "MsaIndexer {name}: Vulkan vs CPU");
+        let max_diff = c_out
+            .iter()
+            .zip(&v_out)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(
+            max_diff < 1e-3,
+            "MsaAttention {name}: Vulkan vs CPU max |diff| {max_diff:e}",
+        );
+        let built = vk.built_kernel_names();
+        let expected_idx = if iq_f16 {
+            "msa_indexer_q16"
+        } else {
+            "msa_indexer"
+        };
+        assert!(
+            built.contains(&expected_idx),
+            "expected {expected_idx} to build: {built:?}"
+        );
+        assert!(
+            built.contains(&"msa_attention"),
+            "expected msa_attention to build: {built:?}"
+        );
     }
 }

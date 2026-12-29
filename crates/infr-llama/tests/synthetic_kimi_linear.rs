@@ -509,6 +509,7 @@ fn synthetic_kimi_linear_refuses_metal_and_ep_backends() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_kimi_linear_vulkan_matches_cpu() {

@@ -583,6 +583,7 @@ fn synthetic_deepseek41_refuses_metal_backend() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_deepseek41_vulkan_matches_cpu() {

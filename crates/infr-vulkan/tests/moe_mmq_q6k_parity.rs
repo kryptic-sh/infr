@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU↔host parity + determinism for the resident Q6_K batched expert mmq GEMM
 //! (`native_gemm_mmq_q6k`'s EXPERT_GRID builds) at every tile `matmul_mmq_experts` picks:
 //! `_xp` (BM=64, BN=64), `_xp128` (BM=64, BN=128), `_xp32` (BM=32, BN=64) and `_xp32w`

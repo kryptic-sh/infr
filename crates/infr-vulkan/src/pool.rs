@@ -382,11 +382,7 @@ pub fn admits(commit: Commit, reading: impl FnOnce() -> (u64, u64)) -> bool {
     }
 }
 
-/// Whether `want` more bytes fit a budget of which `used` is already taken: the comparison the
-/// guard and the VRAM-first KV placement share.
-pub fn fits_budget(used: u64, want: u64, budget: u64) -> bool {
-    used.saturating_add(want) <= budget
-}
+pub use infr_core::budget::fits_budget;
 
 /// What the guard is asked about a request that [`heapr::Heap::alloc`] plans to commit as `plan`:
 /// `size` is the request's size, and `live` a device with a live budget, without one of which the

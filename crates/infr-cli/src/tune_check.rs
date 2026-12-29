@@ -1,11 +1,16 @@
 //! `infr tune check`: the GPU tolerance gate's evaluation on one model and the selected Vulkan
 //! device, from the shipped binary (`docs/testing/gpu-tolerance.md`, "The command").
 
+#[cfg(not(target_os = "macos"))]
 use super::{ensure_vulkan_backend, resolve, tune_backend};
-use anyhow::{Context, anyhow};
+#[cfg(not(target_os = "macos"))]
+use anyhow::Context;
+use anyhow::anyhow;
 use infr_core::config::Config;
 use infr_core::precision::{Phase, PhaseMath, PrecisionReport};
-use infr_llama::tolerance::gate::{self, Event, FileIdentity, Overridden};
+#[cfg(not(target_os = "macos"))]
+use infr_llama::tolerance::gate::Event;
+use infr_llama::tolerance::gate::{self, FileIdentity, Overridden};
 use infr_llama::tolerance::{Check, Limit, PathClass};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -359,120 +364,130 @@ fn target(
 /// one model and the selected Vulkan device, under the configuration this invocation resolved,
 /// so a tuning override given by `--set`, `INFR_TUNE` or a tuning file is in effect in every run.
 pub fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<()> {
-    ensure_vulkan_backend(cfg)?;
-    let (gguf, runs) = target(model, infr_hub::resolve_file_name, |m| {
-        Ok(resolve(m, cfg)?.0)
-    })?;
-    let table = table_name(&gguf)?;
-    let (device, tune_hash) = {
-        let be = tune_backend(cfg)?;
-        let report = be.tuning_report();
-        let index = infr_vulkan::VulkanBackend::enumerate_devices(cfg)
-            .context("listing the Vulkan devices")?
-            .into_iter()
-            .find(|d| d.is_default_pick)
-            .map_or_default(|d| format!("Vulkan{} ", d.index));
-        (format!("{index}{}", report.device.name), report.hash())
-    };
-    // Stamped before the first load and checked before the verdict is reported: a file that
-    // changes in between would be scored as a device out of tolerance, or as one within it.
-    let watch = infr_llama::WeightWatch::open_model(&gguf)?;
-    // The GGUF's own vocabulary, never a `tokenizer.json` beside it: the rows were measured on
-    // the prompts as the embedded tokenizer splits them. The reference is loaded under the
-    // shipped defaults, so nothing this invocation sets (a KV format, say) moves it; the device
-    // runs under everything it sets.
-    let load = |ecfg: Arc<Config>| -> anyhow::Result<gate::Case> {
-        gate::Case::of_model(infr_llama::SeamModel::load_with(&gguf, None, ecfg)?)
-    };
-    let reference = load(Arc::new(Config::default()))?;
-    let case = load(Arc::clone(cfg))?;
-    let identity = FileIdentity::of(&case.model);
-    gate::check_file(table, &identity).map_err(|e| {
-        anyhow!("{e}. Rows are found by file name only; nothing was scored and this is not a pass")
-    })?;
-    let mut report = CheckReport {
-        row: table.to_string(),
-        file: gguf.clone(),
-        identity,
-        device,
-        tune_hash,
-        runs: Vec::new(),
-        greedy: Vec::new(),
-        failures: Vec::new(),
-        not_exercised: Vec::new(),
-    };
-    tracing::info!(
-        "checking {} on {} (tune:{}) against the CPU reference: {} configurations on {} \
-         prompts, then the greedy check",
-        gguf.display(),
-        report.device,
-        report.tune_hash,
-        runs.len(),
-        case.prompts.len()
-    );
-    tracing::info!(
-        "the rows of `{table}` were found by {ROW_MATCH} only, and no check ties them to this \
-         file's contents beyond its kind of weights; the file says: {}",
-        report.identity_text()
-    );
-    let verdict = gate::check(table, table, &reference, &case, &runs, &mut |e| match e {
-        Event::Time { .. } => tracing::info!("{e}"),
-        // Every prompt's values: diagnostics, off by default.
-        Event::Values(_) => tracing::debug!("{e}"),
-    })?;
-    watch.check()?;
-    let class = |c: PathClass| format!("{c:?}");
-    report.runs = verdict
-        .forced
-        .runs
-        .iter()
-        .map(|r| CheckSection {
-            config: r.name.clone(),
-            class: class(r.class),
-            overridden: r.overridden.clone(),
-            checks: r
-                .checks()
-                .into_iter()
-                .map(|(phase, c)| (phase.to_string(), c))
-                .collect(),
-            precision: r.precision.clone(),
-        })
-        .collect();
-    report.greedy = verdict
-        .greedy
-        .runs
-        .iter()
-        .map(|r| CheckSection {
-            config: r.name.clone(),
-            class: class(r.class),
-            // The greedy check runs a configuration the forced runs ran too.
-            overridden: verdict
-                .forced
-                .runs
-                .iter()
-                .find(|f| f.name == r.name)
-                .map_or_default(|f| f.overridden.clone()),
-            checks: r
-                .checks()
-                .into_iter()
-                .map(|c| ("tokens".to_string(), c))
-                .collect(),
-            precision: Some(r.precision.clone()),
-        })
-        .collect();
-    report.failures = verdict.failures();
-    report.not_exercised = verdict.not_exercised();
-    if json {
-        // print-ok: program OUTPUT — the `infr tune check --json` document.
-        println!("{}", serde_json::to_string_pretty(&report.json())?);
-    } else {
-        // print-ok: program OUTPUT — the `infr tune check` table.
-        print!("{}", report.text());
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (model, json, cfg);
+        Err(crate::vulkan_unavailable())
     }
-    if report.pass() {
-        Ok(())
-    } else {
-        Err(OutOfTolerance.into())
+    #[cfg(not(target_os = "macos"))]
+    {
+        ensure_vulkan_backend(cfg)?;
+        let (gguf, runs) = target(model, infr_hub::resolve_file_name, |m| {
+            Ok(resolve(m, cfg)?.0)
+        })?;
+        let table = table_name(&gguf)?;
+        let (device, tune_hash) = {
+            let be = tune_backend(cfg)?;
+            let report = be.tuning_report();
+            let index = infr_vulkan::VulkanBackend::enumerate_devices(cfg)
+                .context("listing the Vulkan devices")?
+                .into_iter()
+                .find(|d| d.is_default_pick)
+                .map_or_default(|d| format!("Vulkan{} ", d.index));
+            (format!("{index}{}", report.device.name), report.hash())
+        };
+        // Stamped before the first load and checked before the verdict is reported: a file that
+        // changes in between would be scored as a device out of tolerance, or as one within it.
+        let watch = infr_llama::WeightWatch::open_model(&gguf)?;
+        // The GGUF's own vocabulary, never a `tokenizer.json` beside it: the rows were measured on
+        // the prompts as the embedded tokenizer splits them. The reference is loaded under the
+        // shipped defaults, so nothing this invocation sets (a KV format, say) moves it; the device
+        // runs under everything it sets.
+        let load = |ecfg: Arc<Config>| -> anyhow::Result<gate::Case> {
+            gate::Case::of_model(infr_llama::SeamModel::load_with(&gguf, None, ecfg)?)
+        };
+        let reference = load(Arc::new(Config::default()))?;
+        let case = load(Arc::clone(cfg))?;
+        let identity = FileIdentity::of(&case.model);
+        gate::check_file(table, &identity).map_err(|e| {
+            anyhow!(
+                "{e}. Rows are found by file name only; nothing was scored and this is not a pass"
+            )
+        })?;
+        let mut report = CheckReport {
+            row: table.to_string(),
+            file: gguf.clone(),
+            identity,
+            device,
+            tune_hash,
+            runs: Vec::new(),
+            greedy: Vec::new(),
+            failures: Vec::new(),
+            not_exercised: Vec::new(),
+        };
+        tracing::info!(
+            "checking {} on {} (tune:{}) against the CPU reference: {} configurations on {} \
+             prompts, then the greedy check",
+            gguf.display(),
+            report.device,
+            report.tune_hash,
+            runs.len(),
+            case.prompts.len()
+        );
+        tracing::info!(
+            "the rows of `{table}` were found by {ROW_MATCH} only, and no check ties them to this \
+             file's contents beyond its kind of weights; the file says: {}",
+            report.identity_text()
+        );
+        let verdict = gate::check(table, table, &reference, &case, &runs, &mut |e| match e {
+            Event::Time { .. } => tracing::info!("{e}"),
+            // Every prompt's values: diagnostics, off by default.
+            Event::Values(_) => tracing::debug!("{e}"),
+        })?;
+        watch.check()?;
+        let class = |c: PathClass| format!("{c:?}");
+        report.runs = verdict
+            .forced
+            .runs
+            .iter()
+            .map(|r| CheckSection {
+                config: r.name.clone(),
+                class: class(r.class),
+                overridden: r.overridden.clone(),
+                checks: r
+                    .checks()
+                    .into_iter()
+                    .map(|(phase, c)| (phase.to_string(), c))
+                    .collect(),
+                precision: r.precision.clone(),
+            })
+            .collect();
+        report.greedy = verdict
+            .greedy
+            .runs
+            .iter()
+            .map(|r| CheckSection {
+                config: r.name.clone(),
+                class: class(r.class),
+                // The greedy check runs a configuration the forced runs ran too.
+                overridden: verdict
+                    .forced
+                    .runs
+                    .iter()
+                    .find(|f| f.name == r.name)
+                    .map_or_default(|f| f.overridden.clone()),
+                checks: r
+                    .checks()
+                    .into_iter()
+                    .map(|c| ("tokens".to_string(), c))
+                    .collect(),
+                precision: Some(r.precision.clone()),
+            })
+            .collect();
+        report.failures = verdict.failures();
+        report.not_exercised = verdict.not_exercised();
+        if json {
+            // print-ok: program OUTPUT — the `infr tune check --json` document.
+            println!("{}", serde_json::to_string_pretty(&report.json())?);
+        } else {
+            // print-ok: program OUTPUT — the `infr tune check` table.
+            print!("{}", report.text());
+        }
+        if report.pass() {
+            Ok(())
+        } else {
+            Err(OutOfTolerance.into())
+        }
     }
 }
 

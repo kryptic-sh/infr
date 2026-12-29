@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 // Isolate the Vulkan planar Q8_0 KV write/read: store an f32 ramp → planar Q8 cache, dequant it back
 // to f16, and confirm the round-trip is within Q8 tolerance. Splits store_q8 / dequant_q8_f16 from
 // the full attention path so a layout bug is caught directly.

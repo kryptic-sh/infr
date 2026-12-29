@@ -1,9 +1,11 @@
 //! Backend-generic speculative [`ChatModel`] ([`SpecChat`]) across CPU, Vulkan, and Metal.
 
 use super::ChatModel;
+#[cfg(not(target_os = "macos"))]
+use crate::seam::model::DenseVulkanSession;
 use crate::seam::model::{
-    CpuSession, DenseVulkanSession, PromptLookupDrafter, SpecDrafter, SpecStats,
-    SpecializedDrafter, validate_specialized_draft,
+    CpuSession, PromptLookupDrafter, SpecDrafter, SpecStats, SpecializedDrafter,
+    validate_specialized_draft,
 };
 use crate::{GenStats, SeamModel};
 use anyhow::{Result, anyhow};
@@ -22,6 +24,7 @@ enum SpecBackend {
         draft_session: Option<CpuSession>,
         specialized_drafter: Option<SpecializedDrafter>,
     },
+    #[cfg(not(target_os = "macos"))]
     Vulkan {
         dev: Option<usize>,
         target_session: Option<Box<DenseVulkanSession>>,
@@ -94,11 +97,13 @@ impl SpecChat {
     }
 
     /// Speculative chat on the default Vulkan device.
+    #[cfg(not(target_os = "macos"))]
     pub fn new_vulkan(target: SeamModel, draft: SeamModel, k: usize) -> Self {
         Self::new_vulkan_on(target, draft, k, None)
     }
 
     /// Draft-free prompt-lookup n-gram speculative chat on the default Vulkan device.
+    #[cfg(not(target_os = "macos"))]
     pub fn new_ngram_vulkan(
         target: SeamModel,
         k: usize,
@@ -109,6 +114,7 @@ impl SpecChat {
     }
 
     /// Speculative chat on a pinned Vulkan device (`Some(idx)` = `VulkanN`, `None` = default).
+    #[cfg(not(target_os = "macos"))]
     pub fn new_vulkan_on(
         target: SeamModel,
         draft: SeamModel,
@@ -137,6 +143,7 @@ impl SpecChat {
 
     /// Draft-free prompt-lookup n-gram speculative chat on a pinned Vulkan device (`Some(idx)` =
     /// `VulkanN`, `None` = default).
+    #[cfg(not(target_os = "macos"))]
     pub fn new_ngram_vulkan_on(
         target: SeamModel,
         k: usize,
@@ -249,6 +256,7 @@ impl SpecChat {
                 }
                 Ok(())
             }
+            #[cfg(not(target_os = "macos"))]
             SpecBackend::Vulkan {
                 dev,
                 target_session,
@@ -339,6 +347,7 @@ impl SpecChat {
                     d.reset();
                 }
             }
+            #[cfg(not(target_os = "macos"))]
             SpecBackend::Vulkan {
                 target_session,
                 draft_session,
@@ -442,6 +451,7 @@ impl SpecChat {
                     |p| on_piece(p),
                 )?
             }
+            #[cfg(not(target_os = "macos"))]
             (
                 SpecBackend::Vulkan {
                     target_session,
@@ -463,6 +473,7 @@ impl SpecChat {
                     |p| on_piece(p),
                 )?
             }
+            #[cfg(not(target_os = "macos"))]
             (
                 SpecBackend::Vulkan {
                     target_session,
@@ -485,6 +496,7 @@ impl SpecChat {
                     |p| on_piece(p),
                 )?
             }
+            #[cfg(not(target_os = "macos"))]
             (SpecBackend::Vulkan { target_session, .. }, SpecDraftMode::Ngram { min, max }) => {
                 let ts = target_session.as_mut().expect("ensure_sessions opened it");
                 let mut drafter = PromptLookupDrafter::new(*min, *max);
@@ -581,6 +593,7 @@ impl ChatModel for SpecChat {
     fn device_name(&self) -> Option<String> {
         match &self.backend {
             SpecBackend::Cpu { .. } => Some("cpu".into()),
+            #[cfg(not(target_os = "macos"))]
             SpecBackend::Vulkan { target_session, .. } => target_session
                 .as_deref()
                 .map(DenseVulkanSession::device_name),
@@ -597,6 +610,7 @@ impl ChatModel for SpecChat {
                 self.target.config(),
                 self.target.engine_cfg(),
             )),
+            #[cfg(not(target_os = "macos"))]
             SpecBackend::Vulkan { target_session, .. } => {
                 target_session.as_ref().map(|s| s.max_ctx)
             }
@@ -612,6 +626,7 @@ impl ChatModel for SpecChat {
     fn warmup(&mut self) -> Result<()> {
         match &self.backend {
             SpecBackend::Cpu { .. } => Ok(()),
+            #[cfg(not(target_os = "macos"))]
             SpecBackend::Vulkan { .. } => {
                 crate::with_profiling_suppressed(|| self.warmup_session())
             }

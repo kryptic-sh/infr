@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! The dp4a (mmq) prefill GEMMs stage whole row tiles of the quantized activations, so a row count
 //! that is not a multiple of the tile reads `qa`/`dact`/`sact` rows past `m`. Those rows only feed
 //! output rows nobody reads, so the result cannot show it; GPU-assisted validation reports the

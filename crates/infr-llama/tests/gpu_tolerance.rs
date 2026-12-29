@@ -1549,7 +1549,7 @@ fn gpu_seam_tolerance_goes_red_on_a_scaled_weight() {
     let clean = forced::open_case("synthetic-f32").expect("synthetic model");
     let scaled = forced::open_case_scaled("synthetic-f32", Some((RED_TENSOR, RED_SCALE)))
         .expect("synthetic model");
-    if forced::open_backend().is_none() {
+    if !forced::has_vulkan_device() {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
@@ -1577,7 +1577,7 @@ fn gpu_seam_tolerance_prefill_head_leaves_decode_unchanged() {
     use infr_llama::seam::{ForcedOn, PrefillHead};
     let _guard = forced::watchdog("the prefill-head check", forced::GATE_TIMEOUT);
     let case = forced::open_case("synthetic-f32").expect("synthetic model");
-    if forced::open_backend().is_none() {
+    if !forced::has_vulkan_device() {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
@@ -1666,7 +1666,7 @@ fn gpu_seam_tolerance_float_runs_build_no_int8_kernel() {
     let Some(case) = forced::open_or_skip("qwen3-0.6b") else {
         return;
     };
-    if forced::open_backend().is_none() {
+    if !forced::has_vulkan_device() {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
@@ -2373,7 +2373,7 @@ fn gpu_seam_tolerance_own_routing_is_the_selection_it_runs() {
     use infr_llama::seam::{ForcedOn, PrefillHead};
     let _guard = forced::watchdog("the own-routing check", forced::GATE_TIMEOUT);
     let case = forced::open_case(forced::SYNTHETIC_MOE).expect("synthetic model");
-    if forced::open_backend().is_none() {
+    if !forced::has_vulkan_device() {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
@@ -2452,7 +2452,7 @@ fn gpu_seam_tolerance_paged_experts_beside_a_rewritten_bank_are_the_resident_bit
 fn paged_experts_are_the_resident_bits(key: &str) {
     let _guard = forced::watchdog("the paged-experts check", forced::GATE_TIMEOUT);
     let case = forced::open_case(key).expect("synthetic model");
-    if forced::open_backend().is_none() {
+    if !forced::has_vulkan_device() {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
@@ -2560,7 +2560,7 @@ fn gpu_seam_tolerance_static_decode_is_the_replayed_bits() {
     }
     use infr_llama::seam::{ForcedOn, PrefillHead};
     let _guard = forced::watchdog("the static-decode check", forced::GATE_TIMEOUT);
-    if forced::open_backend().is_none() {
+    if !forced::has_vulkan_device() {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     }

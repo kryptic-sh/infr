@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU bit-identity parity for fused `gelu_mul_q8` (split GeGLU, `silu_mul.comp -DGELU -DQ8`)
 //! against `gelu_mul_off` followed by `quant_q8`, including strided up and gate inputs.
 

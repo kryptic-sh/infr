@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Every memory block the pool makes carries `VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT`: a buffer
 //! created with `SHADER_DEVICE_ADDRESS` must be bound to memory allocated with it
 //! (`VUID-vkBindBufferMemory-bufferDeviceAddress-03339`), and only the Khronos validation layer

@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU parity for the fused coopmat prefill `Linear(m > 1) + Add` residual epilogues
 //! (`-DUSE_RES` builds of `native_gemm_warp`, `native_gemm_i8cm_kq`, and
 //! `native_gemm_warp_cm8`) against the unfused `Linear` followed by `Add`, with the `_res`

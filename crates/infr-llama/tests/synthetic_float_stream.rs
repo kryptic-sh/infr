@@ -23,6 +23,8 @@
 //! INFR_DEV=Vulkan0 cargo test -p infr-llama --release --test synthetic_float_stream -- --ignored
 //! ```
 
+#![cfg(not(target_os = "macos"))]
+
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};

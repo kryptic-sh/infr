@@ -467,6 +467,19 @@ fn swiglu_post_clamp_gated_act_parity() {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
+    check_swiglu_post_clamp_q8_vulkan(rows, nff, &gi, &ui, &gu, &cpu);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn check_swiglu_post_clamp_q8_vulkan(
+    rows: usize,
+    nff: usize,
+    gi: &[f32],
+    ui: &[f32],
+    gu: &[f32],
+    cpu: &infr_cpu::CpuBackend,
+) {
     // Fused Q8 producer parity: GatedAct(PostAct) / GatedActFused(PostAct) -> Q8_0 Linear must
     // select `silu_mul_q8_post_clamp` / `silu_mul_fused_q8_post_clamp` and match CPU.
     if let Some(vk) = gpu() {
@@ -496,7 +509,7 @@ fn swiglu_post_clamp_gated_act_parity() {
                     act: Activation::Silu,
                     swiglu_clamp: clamp,
                 });
-                (vec![gu_t], vec![&gu[..]])
+                (vec![gu_t], vec![gu])
             } else {
                 let gt = g.input(f32d(rows * nff));
                 let ut = g.input(f32d(rows * nff));
@@ -513,7 +526,7 @@ fn swiglu_post_clamp_gated_act_parity() {
                     gate_block_width: 0,
                     swiglu_clamp: clamp,
                 });
-                (vec![gt, ut], vec![&gi[..], &ui[..]])
+                (vec![gt, ut], vec![gi, ui])
             };
             g.push(Op::Linear {
                 x: act_out,
@@ -551,7 +564,7 @@ fn swiglu_post_clamp_gated_act_parity() {
                     .unwrap();
                 out
             };
-            let c_out = exec(&cpu);
+            let c_out = exec(cpu);
             let v_out = exec(&vk);
             let built = vk.built_kernel_names();
             let want_stem = if fused {
@@ -1165,6 +1178,7 @@ fn xielu_cpu_parity() {
 /// inputs across the Taylor/exp boundary, scalar and per-layer `(alpha_n, alpha_p, beta, eps)`,
 /// aligned and unaligned widths, in-place execution (`dst == x`), fused `xielu_q8` before a Q8_0
 /// `Op::Linear`, and record-once decode-replay bit-identity.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn xielu_vulkan_parity() {
@@ -1599,6 +1613,7 @@ fn gemma3n_ops_cpu_parity() {
 /// Vulkan-vs-CPU op parity for `Op::GaussianTopk`, `Op::MatchMagnitude`, and `Op::AltupPredict`
 /// (`gemma3n`), covering aligned and tail dimensions, in-place aliasing, and `n_altup == 4` vs
 /// general `n_altup`.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn gemma3n_ops_vulkan_parity() {

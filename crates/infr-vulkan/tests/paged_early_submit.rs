@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! The early submit of a static forward.
 //!
 //! A PAGED forward's cadence (`paging.early_submit_dispatches`) cuts the forward into segments the

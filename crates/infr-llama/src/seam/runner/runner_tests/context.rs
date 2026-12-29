@@ -281,6 +281,7 @@ fn llama4_session_ctx_resolves_to_the_cap() {
 /// The Vulkan session constructors themselves — explicit (`--ctx`), default and fraction
 /// (`INFR_CTX=N%`) — hand back the capped window, and `--ctx 1000000` on this tiny model is
 /// neither refused nor pushed to a q8 cache (it is judged at the cap).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn llama4_vulkan_sessions_open_at_the_cap() {

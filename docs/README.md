@@ -86,11 +86,12 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 
 ## Backends
 
-- Vulkan is the default backend on every OS: the CLI picks the first discrete
-  Vulkan GPU unless `--dev` or `INFR_DEV` says otherwise. Its tuning is in
-  [kernel-tuning.md](kernel-tuning.md); its performance analyses are the
+- Vulkan is the default backend on Linux and Windows: the CLI picks the first
+  discrete Vulkan GPU unless `--dev` or `INFR_DEV` says otherwise. Its tuning is
+  in [kernel-tuning.md](kernel-tuning.md); its performance analyses are the
   `perf/vulkan-*.md` docs, indexed in [perf/README.md](perf/README.md).
-- Metal is selected on macOS with `--dev metal`, `INFR_DEV=metal` or
+- Metal is the default backend on macOS (where `infr-vulkan` is not built),
+  selectable explicitly with `--dev metal`, `INFR_DEV=metal` or
   `[device] dev = "metal"`; see below.
 - [hardware-features.md](hardware-features.md): hardware features, extensions,
   and ISA tiers across Vulkan, Metal, and CPU — support status, target hardware,

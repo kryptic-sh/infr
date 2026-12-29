@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! The GPU int8 activation quantizers against their host emulation (`infr_core::emulate`):
 //! `quant_q8` (plain, outlier `-DHI`, two-code `-DLO`) and `quant_q8_row`, on rows built
 //! to reach every branch: ties at half a step, an all-zero block, an outlier past the ratio and

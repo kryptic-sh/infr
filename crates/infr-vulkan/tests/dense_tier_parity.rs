@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Proves the dense streaming path's THIRD tier — VRAM over host DRAM over the model file
 //! (`docs/internals/disk-streaming.md` §3.7) — stages the right bytes in all three of its cases, and
 //! that it stages the SAME bytes the mmap source does.

@@ -52,6 +52,7 @@ fn cpu_golden_qwen35() {
 ///   (b) a prompt that does NOT extend it (a divergent turn) must fall back to a FULL re-prefill —
 ///       `n_prompt` equal to what a brand-new session prefills for the same prompt (proving the
 ///       state was zero-reset, not silently reused from a wrong point).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn unified_qwen35_session_no_rewind() {
@@ -184,6 +185,7 @@ fn cpu_qwen35moe_prefill_finite() {
 /// token/logit compare: top-5 overlap (either side's #1 token appears in the other's top-5) AND a
 /// cosine floor on the whole-vocab last-row logits, NOT bit-identical (CPU f32 vs Vulkan f16-native
 /// routing legitimately flips near-tie expert selection).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_qwen35moe() {

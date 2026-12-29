@@ -296,7 +296,7 @@ pub(super) fn settle_sampling<'a>(
     // overflows `SAMPLE_KMAX`). `top_k == 0` with `top_p >= 1.0` and `min_p <= 0.0`, `logit_bias`,
     // logprobs, and grammar-constrained decodes keep the host path. `gpu_argmax` needs no `min_p`
     // guard: min-p always keeps the top token. INFR_GPU_SAMPLE=0 = A/B.
-    let gpu_sample_k_ok = (2..=infr_vulkan::Recorder::SAMPLE_KMAX).contains(&sampler.top_k)
+    let gpu_sample_k_ok = (2..=infr_core::backend::SAMPLE_KMAX).contains(&sampler.top_k)
         || (sampler.top_k == 0
             && (sampler.top_p < 1.0 || sampler.min_p > 0.0)
             && caps.gpu_sample_full_vocab);

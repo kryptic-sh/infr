@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! The tuning parameter `gemm.mmq_lo` through the adapter: a prefill `Op::Linear` on the
 //! non-coopmat tier (`kernels.vulkan.coopmat` off, so it runs on any device with a packed int8
 //! dot) runs on two int8 codes per activation when the parameter is on, both where a `-DACT_LO`

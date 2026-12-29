@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Small-m Linear cost on the Vulkan seam — the spec-decode verify / short-suffix-prefill shape
 //! (m = 2..8 rows). Today the adapter routes any m>1 to the tiled coopmat GEMM, whose grid is only
 //! n/64 workgroups at a single M-tile (underfills a 48-WGP GPU); the alternative GEMV re-streams

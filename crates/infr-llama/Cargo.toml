@@ -27,7 +27,6 @@ infr-prof = { workspace = true, optional = true }
 infr-prof-rt.workspace = true
 infr-core.workspace = true
 infr-chat.workspace = true
-infr-vulkan.workspace = true
 infr-gguf.workspace = true
 infr-cpu.workspace = true
 infr-plat.workspace = true
@@ -58,3 +57,6 @@ serde.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 infr-metal.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+infr-vulkan.workspace = true

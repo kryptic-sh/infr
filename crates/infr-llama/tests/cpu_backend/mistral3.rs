@@ -54,6 +54,7 @@ fn cpu_mistral3_loads_and_generates() {
 /// The prompt is below the original context (16384), so this checks the llama block and YaRN on
 /// the real file; the query temperature past the floor is covered by the synthetic `mistral3`
 /// Vulkan cases in `synthetic_deepseek2`.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_mistral3() {

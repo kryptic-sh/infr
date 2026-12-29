@@ -13,9 +13,11 @@
 
 pub mod masked;
 
+#[cfg(not(target_os = "macos"))]
+pub use masked::VulkanMaskedDiffusionSession;
 pub use masked::{
     CpuMaskedDiffusionSession, DiffusionAlgorithm, DiffusionSchedule, MaskedDiffusionParams,
-    MaskedDiffusionSession, VulkanMaskedDiffusionSession, masked_diffusion_generate,
+    MaskedDiffusionSession, masked_diffusion_generate,
 };
 
 use crate::seam::DenoiseOutcome;

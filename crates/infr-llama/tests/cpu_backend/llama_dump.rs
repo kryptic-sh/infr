@@ -80,6 +80,7 @@ fn cpu_prefill_matches_llama_debug_dump() {
 /// The same external oracle against the VULKAN seam. Same dump, same ids, same floors — the two
 /// backends are scored separately because a shared-graph defect shows up on both (which is exactly
 /// how the doubled MLA residual of `MixerW::Mla` was found) while a kernel defect shows up on one.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_prefill_matches_llama_debug_dump() {
@@ -150,9 +151,14 @@ fn prefill_matches_llama_debug_dump(vulkan: bool) -> Option<LlamaDumpScore> {
     );
     let t0 = std::time::Instant::now();
     let ours = if vulkan {
-        model
-            .prefill_logits_vulkan(&tokens)
-            .expect("vulkan prefill")
+        #[cfg(not(target_os = "macos"))]
+        {
+            model
+                .prefill_logits_vulkan(&tokens)
+                .expect("vulkan prefill")
+        }
+        #[cfg(target_os = "macos")]
+        unreachable!("gpu_prefill_matches_llama_debug_dump is disabled on macOS")
     } else {
         model.prefill_logits_cpu(&tokens).expect("cpu prefill")
     };

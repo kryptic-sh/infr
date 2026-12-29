@@ -671,6 +671,7 @@ fn assert_exact_boundary(
 /// The linear (no-ring) branch, both element sizes: the returned context is the exact largest
 /// that fits, not an approximation of it. A `0.95` haircut or a `saturating_sub(64)` on the
 /// RESULT — what this replaced — fails the second half of the boundary check.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn kv_fit_linear_is_the_exact_largest_context() {
     let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
@@ -718,6 +719,7 @@ fn kv_fit_linear_is_the_exact_largest_context() {
 /// The SWA-ring branch, both element sizes. A window layer's KV stops growing with context
 /// once the ring caps its rows, so the fit is enormously larger than the same model priced
 /// without the ring — and it is still the EXACT boundary.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn kv_fit_swa_ring_is_exact_and_much_larger_than_linear() {
     let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
@@ -771,6 +773,7 @@ fn kv_fit_swa_ring_is_exact_and_much_larger_than_linear() {
 ///
 /// (Whole-run confirmation is `infr bench -d 120000` on the real model, which peaks at
 /// 17.5 GiB of 24.0 GiB — GPU + 8 GiB of weights, so not something a unit test can host.)
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn kv_fit_walks_the_placement_chunk_ladder_gemma3_12b() {
     let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
@@ -819,6 +822,7 @@ fn kv_fit_walks_the_placement_chunk_ladder_gemma3_12b() {
 /// small number (possibly `0`) rather than a floored 1024 that reads as "a session fits".
 /// `clamp_default_ctx` turns that into an error naming the numbers; that half needs a live
 /// backend, so it is only exercised by the GPU tests.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn kv_fit_reports_below_the_floor_instead_of_pretending() {
     let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
@@ -843,6 +847,7 @@ fn kv_fit_reports_below_the_floor_instead_of_pretending() {
 
 /// A pure recurrent-state arch has no per-token KV to size — `None`, not `0`, so callers keep
 /// the trained window instead of clamping to nothing.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn kv_fit_is_none_without_a_per_token_cache() {
     let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
@@ -868,6 +873,7 @@ fn kv_fit_is_none_without_a_per_token_cache() {
 /// The KV refuse rung fires only when the buffers the guard checks provably cannot land: past
 /// the room it refuses with the numbers, at the room it lets the session through, and it stays
 /// out of the way wherever the guard is not the last word.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn kv_refuse_rung_fires_only_when_the_guard_must_refuse() {
     let (k, v) = (DType::F16, DType::F16);

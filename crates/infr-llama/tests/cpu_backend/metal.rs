@@ -204,7 +204,7 @@ fn metal_llama_replay_matches_static() {
 /// prepasses on a prompt wide enough to enter prefill attention before continuing through decode.
 ///
 /// Every pair's greedy reply must equal the REFERENCE CPU backend's with an f16 KV cache, for the
-/// reason in [`seam_vulkan_matches_cpu`]'s doc. The KV formats round differently, so an exact match
+/// reason in `seam_vulkan_matches_cpu`'s doc. The KV formats round differently, so an exact match
 /// needs a prompt whose reply has no near tie: a changed prompt or date can fail here without a
 /// defect (`docs/backends/metal.md`, "Quantized KV caches").
 #[cfg(target_os = "macos")]

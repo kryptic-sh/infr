@@ -326,12 +326,14 @@ impl SpecTarget for CpuSpecTarget<'_> {
 }
 
 /// Vulkan persistent-session [`SpecTarget`] over [`DenseVulkanSession`].
+#[cfg(not(target_os = "macos"))]
 pub struct VulkanSpecTarget<'a> {
     model: &'a SeamModel,
     session: &'a mut DenseVulkanSession,
     slot: usize,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl<'a> VulkanSpecTarget<'a> {
     /// Prepare a Vulkan target session slot for `prompt`.
     pub fn new(
@@ -352,6 +354,7 @@ impl<'a> VulkanSpecTarget<'a> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl SpecTarget for VulkanSpecTarget<'_> {
     fn vocab(&self) -> usize {
         self.model.cfg.vocab

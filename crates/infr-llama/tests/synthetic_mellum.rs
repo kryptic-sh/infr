@@ -359,6 +359,7 @@ fn synthetic_mellum_parses_and_refuses_metal_and_ep() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_mellum_vulkan_matches_cpu() {

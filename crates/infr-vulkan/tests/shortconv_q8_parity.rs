@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU bit-identity parity for fused `shortconv_q8` and `shortconv_batch_q8` against
 //! `shortconv` / `shortconv_batch` followed by `quant_q8`, covering the token-serial and batch
 //! paths over several row counts, channel counts and kernel widths.

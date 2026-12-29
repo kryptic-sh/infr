@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Shader source lints. The old built-in lint (`docs/internals/math.md`), which banned the loose
 //! GLSL built-ins outside `math.glsl`, is gone with that library: the shaders use the driver's
 //! built-ins now.

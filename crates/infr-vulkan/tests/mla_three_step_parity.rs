@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Live Vulkan GPU parity tests for three-step `Op::Mla` lowering (`mla.route=three_step`):
 //! batched multi-head `Q8_0` absorb + query RoPE, absorbed-query `mla.comp` core, and batched
 //! multi-head `Q8_0` project. Includes planted transposed-matrix fault checks confirming that

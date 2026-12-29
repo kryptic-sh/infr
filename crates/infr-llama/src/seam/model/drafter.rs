@@ -20,6 +20,7 @@ impl SeamModel {
     }
 
     /// Open a stateful Vulkan GPU session for `arch = "eagle3"`.
+    #[cfg(not(target_os = "macos"))]
     pub fn eagle3_vulkan_session(&self, max_ctx: usize) -> Result<Eagle3Session> {
         let token_embd = self
             .cfg
@@ -51,6 +52,7 @@ impl SeamModel {
     }
 
     /// Open a stateful Vulkan GPU session for base `arch = "dflash"`.
+    #[cfg(not(target_os = "macos"))]
     pub fn dflash_vulkan_session(&self, max_ctx: usize) -> Result<DflashSession> {
         let token_embd = self
             .cfg
@@ -78,6 +80,7 @@ impl SeamModel {
     }
 
     /// Open a stateful Vulkan GPU session for `arch = "gemma4-assistant"`.
+    #[cfg(not(target_os = "macos"))]
     pub fn gemma4_assistant_vulkan_session(
         &self,
         max_ctx: usize,

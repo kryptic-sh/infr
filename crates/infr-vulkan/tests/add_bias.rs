@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 // Isolate the Vulkan broadcast bias add (Qwen2/2.5 q/k/v `Wx + b`): `dst[r*n+c] = x[r*n+c] +
 // bias[c]` for every row. Exercises the shader + recorder directly so a broadcast/indexing bug is
 // caught without a full model.

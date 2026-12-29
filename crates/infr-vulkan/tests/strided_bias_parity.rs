@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU parity for the strided and bias-prologue `QkNormRope`, `Rope` and `WriteKv`
 //! builds, compared bit-for-bit against the packed unfused equivalent on the same device.
 

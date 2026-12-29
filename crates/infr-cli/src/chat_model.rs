@@ -2,21 +2,25 @@
 
 use crate::*;
 
-/// The backends the chat funnel ([`build_chat_model`]) builds a model for: [`Backend`] without
-/// Metal off macOS, so a match over it is exhaustive on every target.
+/// The backends the chat funnel ([`build_chat_model`]) builds a model for: only the backends
+/// compiled for the current target OS, so a match over it is exhaustive on every target.
 enum ChatBackend {
     Cpu,
+    #[cfg(not(target_os = "macos"))]
     Vulkan,
     #[cfg(target_os = "macos")]
     Metal,
 }
 
-/// Narrow `backend` to what the chat funnel can build; off macOS the Metal backend is refused here,
+/// Narrow `backend` to what the chat funnel can build; unavailable backends are refused here,
 /// before any model is opened.
 fn chat_backend(backend: Backend) -> anyhow::Result<ChatBackend> {
     match backend {
         Backend::Cpu => Ok(ChatBackend::Cpu),
+        #[cfg(not(target_os = "macos"))]
         Backend::Vulkan(_) => Ok(ChatBackend::Vulkan),
+        #[cfg(target_os = "macos")]
+        Backend::Vulkan(_) => Err(vulkan_unavailable()),
         #[cfg(target_os = "macos")]
         Backend::Metal => Ok(ChatBackend::Metal),
         #[cfg(not(target_os = "macos"))]
@@ -59,6 +63,7 @@ pub fn build_chat_model(
                 ChatBackend::Cpu => "cpu backend",
                 #[cfg(target_os = "macos")]
                 ChatBackend::Metal => "metal backend",
+                #[cfg(not(target_os = "macos"))]
                 ChatBackend::Vulkan => "vulkan seam",
             }
         );
@@ -67,6 +72,7 @@ pub fn build_chat_model(
             ChatBackend::Cpu => Box::new(infr_llama::chat::DiffusionGemmaChat::new_cpu(loaded)),
             #[cfg(target_os = "macos")]
             ChatBackend::Metal => Box::new(infr_llama::chat::DiffusionGemmaChat::new_metal(loaded)),
+            #[cfg(not(target_os = "macos"))]
             ChatBackend::Vulkan => Box::new(infr_llama::chat::DiffusionGemmaChat::new(loaded)),
         });
     }
@@ -101,10 +107,9 @@ pub fn build_chat_model(
             );
             Ok(Box::new(infr_llama::chat::CpuDenseChat::new(loaded)))
         }
-        // The default: dense/MoE on the VULKAN agnostic seam — persistent multi-slot KV sessions
-        // (per-turn suffix-only prefill), record-once decode replay, MoE expert auto-fit. qwen35
-        // (Qwen3.5) lands here too (same seam, `Config::from_gguf` + `MixerW::DeltaNet`), as does
-        // llama4 Scout (its Q2_K bank runs on the paged expert cache).
+        // Dense/MoE on the VULKAN agnostic seam — persistent multi-slot KV sessions (per-turn
+        // suffix-only prefill), record-once decode replay, MoE expert auto-fit.
+        #[cfg(not(target_os = "macos"))]
         ChatBackend::Vulkan => {
             let loaded = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
             if loaded.config().is_text_diffusion() {
@@ -151,6 +156,7 @@ fn spec_chat_model(
     }
     let backend_label = match backend {
         ChatBackend::Cpu => "cpu",
+        #[cfg(not(target_os = "macos"))]
         ChatBackend::Vulkan => "vulkan",
         #[cfg(target_os = "macos")]
         ChatBackend::Metal => "metal",
@@ -172,6 +178,7 @@ fn spec_chat_model(
     tracing::info!("[{backend_label} spec — target + {k}-token {drafter_label} verify, {mode}]");
     Ok(Box::new(match backend {
         ChatBackend::Cpu => infr_llama::chat::SpecChat::new_cpu(target, draft, k),
+        #[cfg(not(target_os = "macos"))]
         ChatBackend::Vulkan => infr_llama::chat::SpecChat::new_vulkan(target, draft, k),
         #[cfg(target_os = "macos")]
         ChatBackend::Metal => infr_llama::chat::SpecChat::new_metal(target, draft, k),
@@ -193,6 +200,7 @@ fn ngram_spec_chat_model(
     let ngram_max = cfg.spec.ngram_max;
     let backend_label = match backend {
         ChatBackend::Cpu => "cpu",
+        #[cfg(not(target_os = "macos"))]
         ChatBackend::Vulkan => "vulkan",
         #[cfg(target_os = "macos")]
         ChatBackend::Metal => "metal",
@@ -209,6 +217,7 @@ fn ngram_spec_chat_model(
         ChatBackend::Cpu => {
             infr_llama::chat::SpecChat::new_ngram_cpu(target, k, ngram_min, ngram_max)
         }
+        #[cfg(not(target_os = "macos"))]
         ChatBackend::Vulkan => {
             infr_llama::chat::SpecChat::new_ngram_vulkan(target, k, ngram_min, ngram_max)
         }

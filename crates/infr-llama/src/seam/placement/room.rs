@@ -9,12 +9,15 @@ use super::*;
 /// ~150 ms of one can see a stale figure and page every expert layer for its whole life, or be
 /// refused outright on a smaller card (`docs/internals/disk-streaming.md` §3.8). The wait is
 /// entered only when the first reading would page or refuse, so a healthy load never pays it.
+#[cfg(not(target_os = "macos"))]
 const VRAM_SETTLE_BOUND: std::time::Duration = std::time::Duration::from_millis(1000);
 
+#[cfg(not(target_os = "macos"))]
 pub const VRAM_SETTLE_STEP: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// The number of reads [`settle_vram_reading`] may make: the first one plus one per
 /// [`VRAM_SETTLE_STEP`] inside [`VRAM_SETTLE_BOUND`]. Derived from the two so they cannot drift.
+#[cfg(not(target_os = "macos"))]
 pub fn vram_settle_reads() -> usize {
     (VRAM_SETTLE_BOUND.as_millis() / VRAM_SETTLE_STEP.as_millis()) as usize + 1
 }
@@ -25,6 +28,7 @@ pub fn vram_settle_reads() -> usize {
 /// budget / rung it is about to decide on, so "improved" means the outcome, not a byte figure.
 /// `sleep` is injected so a test can run the whole bound instantly; production passes
 /// [`std::thread::sleep`] at [`VRAM_SETTLE_STEP`].
+#[cfg(not(target_os = "macos"))]
 pub fn settle_vram_reading(
     mut read: impl FnMut() -> infr_vulkan::VramInfo,
     mut improved: impl FnMut(&infr_vulkan::VramInfo) -> bool,
@@ -91,7 +95,7 @@ pub fn placement_room(memory: &dyn DeviceMemory, spill: bool) -> (u64, u64) {
 }
 
 /// The part of the weight upload's staging ring (`staging`, from
-/// [`infr_vulkan::VulkanBackend::weight_load_cost`]) a fit holds back beside the post-KV reserve
+/// `infr_vulkan::VulkanBackend::weight_load_cost`) a fit holds back beside the post-KV reserve
 /// (`reserve`, the snapshot's `memory.post_kv_reserve_mib`): what the ring exceeds the reserve by,
 /// else nothing. The cold init ends the weight-load scope, which frees the ring, before the
 /// re-clamp reads the room and before the KV cache, the activations or anything the reserve covers

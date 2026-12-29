@@ -126,6 +126,7 @@ fn cpu_golden_ernie4_5_moe() {
 /// and a cosine floor on the last-row logits rather than equality. The cosine floor sits well
 /// under what this pair measures and far above what unrelated rows give
 /// (`cpu_prefill_matches_llama_debug_dump`'s table).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_ernie4_5_moe() {
@@ -178,6 +179,7 @@ fn gpu_seam_matches_cpu_ernie4_5_moe() {
 /// lead is about nine times the larger gap. Thinner leads exist elsewhere — infr's production
 /// int8-activation CPU path leads by only 0.2335 there — which is why this compares against the
 /// reference backend.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_ernie4_5_moe_tokens() {
@@ -199,6 +201,7 @@ fn gpu_seam_matches_cpu_ernie4_5_moe_tokens() {
 /// so both down pools hold less than one layer and experts are re-read from the file every layer.
 /// Prefill is pinned to one row per chunk on every run so all of them take the same small-m
 /// expert kernels and a divergence can only be the pager's.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_paged_ernie4_5_moe_matches_resident() {
@@ -270,6 +273,7 @@ fn gpu_seam_paged_ernie4_5_moe_matches_resident() {
 
 /// One generation on `sess`, and how many router-id readbacks (`SegmentCuts::drain`) its forwards
 /// made.
+#[cfg(not(target_os = "macos"))]
 fn paged_generation(
     model: &infr_llama::SeamModel,
     sess: &mut infr_llama::seam::model::DenseVulkanSession,
@@ -299,6 +303,7 @@ fn paged_generation(
 ///
 /// At 4 GiB and at 10 GiB of VRAM the pools cannot hold the model, so nothing is filled, and the
 /// output is still the resident one.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_paged_moe_fills_until_wholly_resident() {
@@ -443,6 +448,7 @@ fn gpu_seam_paged_moe_fills_until_wholly_resident() {
 /// ERNIE 4.5 MoE decodes from one record-once recording on Vulkan: the routed FFN is replay-safe
 /// (GPU-side top-k feeding id-indexed expert kernels), so the router bias and shared expert must
 /// not knock it off that path (see [`gpu_seam_qwen3_decode_replays_from_one_recording`]).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_ernie4_5_moe_decode_replays_from_one_recording() {
@@ -459,6 +465,7 @@ fn gpu_seam_ernie4_5_moe_decode_replays_from_one_recording() {
 
 /// ERNIE 4.5 writes every K through the rope→WriteKv pair the replay fuses, so its decode is one
 /// record-once replay, as Qwen3's is (see [`gpu_seam_qwen3_decode_replays_from_one_recording`]).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_ernie4_5_decode_replays_from_one_recording() {

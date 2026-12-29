@@ -32,6 +32,10 @@ pub use submit::{
     submit_cap_from_measurement,
 };
 
+/// Largest `top_k` the GPU stochastic sampler (`sample_topk`) handles; above this the caller
+/// samples on the host.
+pub const SAMPLE_KMAX: usize = 64;
+
 /// Bounds-check a [`Backend::copy_buffer`] prefix request: the copied prefix (`bytes`) must fit
 /// inside the source buffer (`src_len`). Returns a `Backend` error rather than letting a downstream
 /// slice/download panic on an oversize `bytes`.

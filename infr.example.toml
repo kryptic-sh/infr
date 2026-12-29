@@ -21,8 +21,8 @@
 # ── device ───────────────────────────────────────────────────────────────────
 
 [device]
-# Device for the forward: "Vulkan0"/"Vulkan1"/…, "metal", "cpu".
-# Same grammar as `--dev` / INFR_DEV. Default: unset = first discrete Vulkan GPU.
+# Device for the forward: "Vulkan0"/"Vulkan1"/… (Linux/Windows), "metal" (macOS), "cpu".
+# Same grammar as `--dev` / INFR_DEV. Default: unset = Metal on macOS; first discrete Vulkan GPU elsewhere.
 # dev = "Vulkan0"
 
 # Context window. Shared size grammar: 8192 / 256k / 50% (of the free-VRAM KV

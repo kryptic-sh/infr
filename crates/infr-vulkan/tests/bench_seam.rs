@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! **No GPU bench submits a raw recorder in a timed loop.** A [`Recorder`] never closes a submit
 //! between ops, so a bench that records N dispatches into one and times the submit puts all of
 //! them in one submit: past about two seconds the Raphael iGPU's watchdog resets the device

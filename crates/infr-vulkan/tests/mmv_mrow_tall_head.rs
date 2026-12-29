@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! A head tall enough that the 4-output int8 GEMV (`native_mmv_mrow.comp`, `-DOUTS4`) needs more
 //! than `Recorder::MAX_GROUP_COUNT_X` workgroups, so `dispatch_wide` splits it into a 2-D grid
 //! whose padding workgroups recover an `o0` past `out_f`.

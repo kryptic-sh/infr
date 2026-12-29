@@ -100,6 +100,7 @@ fn bench_json_stdout_parses_as_clean_json() {
 
 /// Live Vulkan GPU check: `infr bench --json` reports the resolved Vulkan device fields matching
 /// `infr tune show --json`.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn bench_json_stdout_vulkan_reports_device_fields() {

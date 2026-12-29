@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU bit-identity parity for the fused `rmsnorm_act_quant` kernel against separate `rmsnorm` +
 //! `act_quant` dispatches, across row counts, dims, wide decode builds and in-place `x == dst`.
 

@@ -1,14 +1,19 @@
 //! The recurrent state's snapshot at the prefill boundary, around chains that stop early.
+#[cfg(not(target_os = "macos"))]
 use super::harness::{
     Hooked, LFM3_RING_CTX, Q35_FIRST, Q35_VOCAB, Q35Run, VkHooks, lfm3_gguf, qwen35_gguf,
     with_vulkan_run,
 };
+#[cfg(not(target_os = "macos"))]
 use super::{Config, EngineConfig};
+#[cfg(not(target_os = "macos"))]
 use infr_core::backend::Backend as _;
+#[cfg(not(target_os = "macos"))]
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf};
 
 /// Build the Vulkan fixture for the qwen35 chain tests and hand `body` the device and a runner
 /// ([`with_chain_vulkan`] on the synthetic qwen35 with its attention layer).
+#[cfg(not(target_os = "macos"))]
 fn with_q35_vulkan(body: impl FnOnce(&infr_vulkan::VulkanBackend, &Q35Run<'_>)) {
     with_chain_vulkan(
         "qwen35-chain",
@@ -26,6 +31,7 @@ fn with_q35_vulkan(body: impl FnOnce(&infr_vulkan::VulkanBackend, &Q35Run<'_>)) 
 /// loop takes no prefill-boundary snapshot, so the snapshot tests' mechanism cannot be
 /// reached. The skip names the reason on the harness's own stderr, so it shows without
 /// `--nocapture`.
+#[cfg(not(target_os = "macos"))]
 fn with_chain_vulkan(
     tag: &str,
     model: &SyntheticModel,
@@ -52,6 +58,7 @@ fn with_chain_vulkan(
 /// The logits for `then` on a fresh slot that first prefilled `first` minus its last token
 /// (`max_new = 0`): the same split a turn resuming from `first`'s prefill boundary takes —
 /// those rows, then the rest of `then` — so the two agree bit for bit.
+#[cfg(not(target_os = "macos"))]
 fn q35_boundary_reference(
     vk: &infr_vulkan::VulkanBackend,
     run: &Q35Run<'_>,
@@ -70,6 +77,7 @@ fn q35_boundary_reference(
 /// extends `cached` must not reuse that state, and must not pay for it with a prefill from
 /// zero either: it resumes from the snapshot the decode loop took at the first turn's prefill
 /// boundary, and its logits equal a slot that ran the same rows without the overrun.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn qwen35_chain_stopped_early_is_not_reused_vulkan() {
@@ -109,6 +117,7 @@ fn qwen35_chain_stopped_early_is_not_reused_vulkan() {
 
 /// The synthetic qwen35 (with its attention layer, so it chains) loaded as a `SeamModel`, with
 /// `eos` as its end token and a vocabulary its tokenizer can be built from.
+#[cfg(not(target_os = "macos"))]
 fn q35_seam_model(eos: u32) -> (TempGguf, crate::SeamModel) {
     let mut m = qwen35_gguf(true);
     const EOS: &str = "tokenizer.ggml.eos_token_id";
@@ -179,6 +188,7 @@ fn only_a_chained_recurrent_stop_resumes_at_the_boundary() {
 /// past it on the device, so the step after it resumes from the prefill-boundary snapshot.
 /// `greedy_tail_vulkan` takes exactly that resume and says so, rather than refuse it as a
 /// re-prefill, which failed the tolerance gate's greedy check on every device that chains.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_chained_generation_ended_by_an_end_token_resumes_at_the_boundary_vulkan() {
@@ -228,6 +238,7 @@ fn a_chained_generation_ended_by_an_end_token_resumes_at_the_boundary_vulkan() {
 /// A turn that ended cleanly and is then sent again unchanged cannot reuse its state (that
 /// would sample from the state after the whole prompt and the reply), but it can resume from
 /// the snapshot at the prefill boundary instead of re-prefilling from zero.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn qwen35_identical_resend_resumes_from_the_boundary_vulkan() {
@@ -258,6 +269,7 @@ fn qwen35_identical_resend_resumes_from_the_boundary_vulkan() {
 ///
 /// It also fails the `fail_copy_at`-th `copy_buffer` (counted in `copies`, 0 = never), for a
 /// device copy that dies partway through restoring a snapshot.
+#[cfg(not(target_os = "macos"))]
 struct RefuseKv<'a> {
     vk: &'a infr_vulkan::VulkanBackend,
     refuse: std::sync::atomic::AtomicBool,
@@ -266,6 +278,7 @@ struct RefuseKv<'a> {
     copies: std::sync::atomic::AtomicUsize,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl VkHooks for RefuseKv<'_> {
     fn vk(&self) -> &infr_vulkan::VulkanBackend {
         self.vk
@@ -304,6 +317,7 @@ impl VkHooks for RefuseKv<'_> {
 /// The prefill-boundary snapshot is best effort: when its allocation is refused the turn
 /// still succeeds, the refusal is remembered rather than retried every turn, and a turn after
 /// a stop mid-chain re-prefills from zero and is still correct.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn qwen35_refused_snapshot_is_best_effort_vulkan() {
@@ -361,6 +375,7 @@ fn qwen35_refused_snapshot_is_best_effort_vulkan() {
 /// A resume whose snapshot copy fails partway leaves the live state half restored. The slot
 /// must not go on claiming the old `cached`: a next prompt that extends it would take plain
 /// reuse and decode on that state. Instead the next turn zeroes, and matches a fresh slot.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn qwen35_failed_resume_is_not_reused_vulkan() {
@@ -406,12 +421,14 @@ fn qwen35_failed_resume_is_not_reused_vulkan() {
     });
 }
 
+#[cfg(not(target_os = "macos"))]
 const LFM3_RING_UBATCH: usize = 16;
 
 /// [`with_chain_vulkan`] on the synthetic LFM3 with [`LFM3_RING_UBATCH`]-row chunks, EOS
 /// ignored so a turn decodes all it is asked to; `body` also gets the config and the window
 /// layer's ring rows. The embedding table is f16, a dtype the device-side gather reads: a
 /// decode chain needs that gather, and the f32 table would leave the decode per token.
+#[cfg(not(target_os = "macos"))]
 fn with_lfm3_ring_vulkan(
     body: impl FnOnce(&infr_vulkan::VulkanBackend, &Q35Run<'_>, &Config, usize),
 ) {
@@ -458,6 +475,7 @@ fn with_lfm3_ring_vulkan(
 /// short convolution's history comes back from the snapshot, the window layer reads ring rows
 /// the stopped chain left intact, and the turn lands on a slot that ran the same rows without
 /// the overrun.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn lfm3_chain_stopped_early_resumes_past_the_window_vulkan() {
@@ -500,6 +518,7 @@ fn lfm3_chain_stopped_early_resumes_past_the_window_vulkan() {
 /// A snapshot is not resumed from once a later turn has recycled the ring rows its next
 /// token's window reads: a long reply wraps the ring past the snapshot point, and a prompt
 /// that diverges inside that reply must prefill from zero, matching a fresh slot.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn lfm3_snapshot_behind_a_recycled_ring_is_not_resumed_vulkan() {

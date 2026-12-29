@@ -670,6 +670,7 @@ fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_metal_and_ep() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_cohere2_and_cohere2moe_vulkan_matches_cpu() {

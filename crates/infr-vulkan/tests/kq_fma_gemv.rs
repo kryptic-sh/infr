@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Parity and decode bandwidth for the fp32 K-quant GEMV (`native_gemv_kq_fma.comp`) and its
 //! multi-row verify twin (`native_gemv_kq_fma_mrow.comp`), and the tuning parameter that selects
 //! them and the two float decode GEMVs that came with them (`gemv.kq_fma`).

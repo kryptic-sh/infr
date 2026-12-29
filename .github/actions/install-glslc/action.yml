@@ -1,13 +1,14 @@
 name: Install glslc
 description: >
-  Put `glslc` on PATH. `infr-vulkan/build/glslc.rs` shells out to it for every compute
-  shader, with no prebuilt-SPIR-V fallback, so it is a hard build requirement on
-  every platform — not a Vulkan-runtime concern.
+  Put `glslc` on PATH on Linux and Windows. `infr-vulkan/build/glslc.rs` shells
+  out to it for every compute shader, with no prebuilt-SPIR-V fallback, so it is
+  a hard build requirement on platforms that build `infr-vulkan` (macOS builds
+  CPU and Metal only, so it does not use this action).
 
-# Every job of a run starts here, and the publish jobs depend on the build jobs,
-# so one package-feed outage fails the whole run and skips a release. Each
-# platform therefore retries its install, and Linux and Windows also keep what
-# they installed in the Actions cache:
+# Every Linux and Windows job of a run starts here, and the publish jobs depend
+# on the build jobs, so one package-feed outage fails the run and skips a
+# release. Both platforms therefore retry their install and keep what they
+# installed in the Actions cache:
 #
 #   - an exact cache hit (same runner image) installs with no network at all;
 #   - a miss installs from the feed and saves the result;
@@ -26,7 +27,6 @@ runs:
 
     - name: Restore cached glslc
       id: restore
-      if: runner.os != 'macOS'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/glslc-cache
@@ -95,25 +95,6 @@ runs:
           fi
         fi
         echo "fresh=$fresh" >> "$GITHUB_OUTPUT"
-
-    # Not cached: the bottle alone is not enough for an offline install (brew
-    # still fetches its formula index), and a cached copy of the keg has not
-    # been shown to work. Retried only.
-    - name: Install glslc (Homebrew)
-      if: runner.os == 'macOS'
-      shell: bash
-      run: |
-        for attempt in 1 2 3; do
-          if brew install shaderc; then
-            exit 0
-          fi
-          if [ "$attempt" -lt 3 ]; then
-            echo "::warning::brew install shaderc failed (attempt $attempt); retrying in 30s"
-            sleep 30
-          fi
-        done
-        echo "::error::brew install shaderc failed 3 times"
-        exit 1
 
     # No standalone shaderc package on Windows; glslc ships inside the Vulkan SDK,
     # whose installer does not add its Bin directory to PATH.

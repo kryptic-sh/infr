@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! The submit splitter protects a slow device's FIRST forward (issue 94): on a device in the
 //! slow class (`tuning::DeviceFacts::slow_class`: wave64-only, or neither matrix units nor an
 //! accelerated int8 dot) a prefill-shaped forward is cut into submits from its first run, without

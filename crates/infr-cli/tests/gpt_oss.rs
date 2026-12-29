@@ -1,6 +1,8 @@
 //! End-to-end subprocess check: `infr run` of gpt-oss shows its reasoning and answer without
 //! harmony's headers.
 
+#![cfg(not(target_os = "macos"))]
+
 #[expect(dead_code, reason = "the tiny model is for the other end-to-end tests")]
 mod support;
 

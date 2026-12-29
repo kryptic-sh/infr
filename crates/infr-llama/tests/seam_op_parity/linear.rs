@@ -724,6 +724,7 @@ fn kquant_quant_memo_matches_per_projection_quantization() {
 /// plain and fused `Linear+Add`) and F16 (`m = 8..=65`, crossing `m = 16 -> 17` and `64 -> 65`)
 /// bands, under both `gemm.fma_wide_min_m = 65` (`NcGemm::Fma`) and `gemm.fma_wide_min_m = 9`
 /// (`NcGemm::FmaWide`) with `gemm.float_coopmat = false`.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore]
 fn float_prefill_f32_and_f16_crossover_parity() {

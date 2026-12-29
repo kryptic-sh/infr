@@ -6,6 +6,7 @@ use super::*;
 
 /// llama (no qk-norm: standalone INTERLEAVED RoPE — llama.cpp's ROPE_TYPE_NORM — through the
 /// f16-out Rope shape, fused KV write, and the rope_f16_dyn record-once replay).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_llama() {
@@ -74,6 +75,7 @@ fn cpu_golden_smollm3() {
 
 /// SmolLM3's NoPE layers write their K unroped, through the same `Op::Copy` path as llama4's;
 /// the Vulkan seam must still match the CPU oracle token-for-token.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_smollm3() {
@@ -84,6 +86,7 @@ fn gpu_seam_matches_cpu_smollm3() {
 
 /// SmolLM3's NoPE layers write their f16 K through `store_f16_f16_dyn`, so its decode records
 /// once and replays across steps.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_smollm3_decode_replays() {

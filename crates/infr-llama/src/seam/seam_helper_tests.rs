@@ -9,14 +9,17 @@ use infr_core::backend::Backend;
 mod host_tier;
 #[path = "seam_helper_tests/kv_size.rs"]
 mod kv_size;
+#[cfg(not(target_os = "macos"))]
 #[path = "seam_helper_tests/kv_spill.rs"]
 mod kv_spill;
+#[cfg(not(target_os = "macos"))]
 #[path = "seam_helper_tests/moe_fit.rs"]
 mod moe_fit;
 #[path = "seam_helper_tests/moe_promote.rs"]
 mod moe_promote;
 #[path = "seam_helper_tests/placement.rs"]
 mod placement;
+#[cfg(not(target_os = "macos"))]
 #[path = "seam_helper_tests/stream_fit.rs"]
 mod stream_fit;
 
@@ -55,10 +58,12 @@ fn kv_geometry(n_kv: usize, head_dim: usize) -> Config {
 // live free ~23.94 GiB on an idle desktop).
 
 /// RX 7900 XTX, 24 GB.
+#[cfg(not(target_os = "macos"))]
 const XTX_TOTAL: u64 = 25_753_026_560;
 
 /// Live FREE bytes on an idle XTX (~23.94 GiB) — the raw `VramInfo::available` figure, which is
 /// NOT the budget: see [`xtx_room`].
+#[cfg(not(target_os = "macos"))]
 const XTX_FREE: u64 = 25_701_257_216;
 
 /// A softmax MoE shape for the placement tests: `n_expert` experts of `n_ff_exp` width, `n_used`
@@ -78,6 +83,7 @@ pub(super) fn test_moe(n_expert: usize, n_used: usize, n_ff_exp: usize) -> crate
 }
 
 /// That box's VRAM snapshot at an arbitrary free figure, as the backend would report it.
+#[cfg(not(target_os = "macos"))]
 fn xtx(available: u64) -> infr_vulkan::VramInfo {
     infr_vulkan::VramInfo {
         total: XTX_TOTAL,
@@ -89,9 +95,10 @@ fn xtx(available: u64) -> infr_vulkan::VramInfo {
     }
 }
 
-/// What [`VramInfo::alloc_room`] yields for [`xtx`] at [`XTX_FREE`]: live free minus the guard
+/// What `VramInfo::alloc_room` yields for [`xtx`] at [`XTX_FREE`]: live free minus the guard
 /// headroom the snapshot carries. Anything a fit or placement decision plans past this the VRAM
 /// guard will refuse, so this — not the raw free figure — is the budget.
+#[cfg(not(target_os = "macos"))]
 fn xtx_room() -> u64 {
     xtx(XTX_FREE).alloc_room()
 }

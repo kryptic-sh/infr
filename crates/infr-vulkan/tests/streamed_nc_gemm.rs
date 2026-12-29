@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! A STREAMED dense prefill `Op::Linear` (its weight a registered `DensePagerSession` block, read
 //! from the pool arena by 64-bit address) takes the same tiled GEMM the resident Linear does, not
 //! the per-row streamed GEMV that re-reads the whole weight once per row.

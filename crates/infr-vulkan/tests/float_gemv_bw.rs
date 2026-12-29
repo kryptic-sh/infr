@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Decode (m=1) bandwidth of the float-weight GEMVs at Gemma 4 E4B's per-layer shapes.
 //! The bandwidths are taken only under `INFR_MEASURE=1`; the parity tests run either way.
 //! Run: INFR_MEASURE=1 cargo test -p infr-vulkan --release --test float_gemv_bw -- --ignored --nocapture

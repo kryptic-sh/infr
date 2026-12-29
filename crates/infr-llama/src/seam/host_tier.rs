@@ -272,6 +272,7 @@ const CPU_ACTIVATION_RESERVE: u64 = 1 << 30;
 /// The tier is priced before it is built ([`price_host_tier`]): a KV cache spilled to system RAM
 /// (`kv.overflow`) is mandatory and the arena elastic, so an automatic budget is what the spill
 /// leaves, and the spill is refused beside the arena when the two do not fit together.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn vulkan_host_tier(
     g: &Gguf,
     what: &str,
@@ -537,6 +538,7 @@ pub(super) fn report_host_paging(store: &infr_cpu::paged::PagedWeights) {
 }
 
 /// The host memory the arenas of `tiers` take ([`infr_core::hostpager::HostPager::arena_bytes`]).
+#[cfg(not(target_os = "macos"))]
 pub(super) fn host_arena_bytes<'a>(
     tiers: impl IntoIterator<Item = &'a Option<std::sync::Arc<infr_core::hostpager::HostPager>>>,
 ) -> u64 {

@@ -17,19 +17,7 @@ use super::*;
 /// The range check is `resolve_snapshot_index`'s, against the snapshot the request resolves
 /// through.
 pub fn resolve_infr_dev_index(spec: Option<&str>) -> Result<Option<usize>> {
-    // Which specs name a Vulkan device at all is `vulkan_dev_spec`'s to say, shared with the
-    // test kit's skip policy.
-    let (Some(spec), Some(s)) = (spec, infr_core::config::vulkan_dev_spec(spec)) else {
-        return Ok(None);
-    };
-    let lower = s.to_ascii_lowercase();
-    let idx_str = lower.strip_prefix("vulkan").unwrap_or(&lower);
-    let idx: usize = idx_str.parse().map_err(|_| {
-        be(format!(
-            "INFR_DEV/--dev: expected `VulkanN` (e.g. Vulkan0, Vulkan1), got `{spec}`"
-        ))
-    })?;
-    Ok(Some(idx))
+    infr_core::config::resolve_vulkan_dev_index(spec).map_err(be)
 }
 
 /// What the selection rules know about one enumerated physical device.

@@ -601,6 +601,7 @@ fn incompatible_modes_refuse_dream_llada_and_llada_moe() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn load_model_default(tag: &str, model: &SyntheticModel, prof_ops: bool) -> (TempGguf, SeamModel) {
     let tmp = TempGguf::write(tag, model);
     let mut cfg = infr_testkit::env_device_config();
@@ -610,6 +611,7 @@ fn load_model_default(tag: &str, model: &SyntheticModel, prof_ops: bool) -> (Tem
     (tmp, loaded)
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn dream_llada_and_llada_moe_vulkan_matches_cpu() {

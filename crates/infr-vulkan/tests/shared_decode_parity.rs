@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Vulkan block-decode parity on the **shared** `infr-testkit` harness (backend-unification
 //! candidate H).
 //!

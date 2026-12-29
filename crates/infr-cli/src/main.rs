@@ -16,7 +16,9 @@ mod tune_check;
 #[cfg(test)]
 mod test_log;
 
-use backend::{Backend, dev_spec_of, metal_unavailable, parse_dev_spec, selected_backend};
+use backend::{
+    Backend, dev_spec_of, metal_unavailable, parse_dev_spec, selected_backend, vulkan_unavailable,
+};
 use chat_model::build_chat_model;
 use cli::{Against, Cli, Cmd, TuneCmd, WorkloadArg};
 use cmd::bench::{DgBenchResult, MTP_SENTENCE, cmd_bench, dg_bench_run};
@@ -24,7 +26,9 @@ use cmd::devices::cmd_devices;
 use cmd::launch::{LaunchExit, cmd_launch};
 use cmd::run::cmd_run;
 use cmd::serve::{cmd_multi, cmd_serve};
-use cmd::tune::{cmd_tune, ensure_vulkan_backend, tune_backend};
+use cmd::tune::cmd_tune;
+#[cfg(not(target_os = "macos"))]
+use cmd::tune::{ensure_vulkan_backend, tune_backend};
 use compare::{CompareOpts, StandardOpts, cmd_compare, cmd_compare_standard, cmd_compare_sweep};
 use sampling_defaults::apply_model_sampling_defaults;
 

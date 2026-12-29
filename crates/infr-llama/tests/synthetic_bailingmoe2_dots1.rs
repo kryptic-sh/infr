@@ -668,6 +668,7 @@ fn synthetic_bailingmoe2_and_dots1_parse_and_refuse_metal_and_ep() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_bailingmoe2_and_dots1_vulkan_matches_cpu() {

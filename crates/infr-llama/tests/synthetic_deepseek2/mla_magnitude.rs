@@ -346,6 +346,7 @@ fn synthetic_deepseek32_yarn_rule_matches_the_reference() {
 /// [`synthetic_deepseek32_mla_magnitude_matches_the_reference_scores`] on Vulkan: the gain is an
 /// in-place `MulVec` on each query there too. The two runs round alike only up to the device's
 /// reassociation, so they agree to a tolerance.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn vulkan_synthetic_deepseek32_mla_magnitude_matches_the_reference_scores() {

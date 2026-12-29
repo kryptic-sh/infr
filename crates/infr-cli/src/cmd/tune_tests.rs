@@ -1,3 +1,5 @@
+#![cfg(not(target_os = "macos"))]
+
 use super::*;
 
 fn sample_tuning_report() -> infr_vulkan::tuning::TuningReport {

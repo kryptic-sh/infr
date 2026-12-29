@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Proves the Vulkan ops that stand UPSTREAM of a transformer layer's first Linear agree with the
 //! host on the real weights of a real model: the in-shader weight dequant (`native_decode.glsl`'s
 //! `dqblk`, shared by every GEMM/GEMV tier and by `Op::EmbedGather`) and `Op::RmsNorm`. A

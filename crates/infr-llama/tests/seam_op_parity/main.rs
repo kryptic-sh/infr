@@ -79,8 +79,14 @@ fn run_and_read(
     (o, read)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn gpu() -> Option<infr_vulkan::VulkanBackend> {
     infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new())
+}
+
+#[cfg(target_os = "macos")]
+fn gpu() -> Option<infr_cpu::CpuBackend> {
+    None
 }
 
 /// Max |a - b|, NaN if any difference is NaN.
@@ -361,7 +367,10 @@ mod linear;
 mod mla;
 mod moe;
 mod moe_large_acts;
+#[cfg(not(target_os = "macos"))]
 mod moe_swiglu_oai;
 mod norm_rope;
+#[cfg(not(target_os = "macos"))]
 mod paged_moe;
+#[cfg(not(target_os = "macos"))]
 mod recurrent;

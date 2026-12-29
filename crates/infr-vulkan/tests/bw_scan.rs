@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! How fast can this device read DRAM when nothing else is in the way?
 //!
 //! `bw_scan.comp` streams a buffer with every thread reading consecutive `vec4` words, so a warp

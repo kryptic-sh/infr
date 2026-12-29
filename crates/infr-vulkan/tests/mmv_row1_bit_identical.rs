@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! THE bit-identity guard the mmv_mw/mrow reassociation gap needed (README footnote 3): the m=1
 //! DECODE tier and the m>=3 VERIFY/prefill tier must produce EXACT (not 5e-3-tolerant) results for
 //! the same weights/activations/position, or `mtp_spec_matches_target_only_greedy` can fail even

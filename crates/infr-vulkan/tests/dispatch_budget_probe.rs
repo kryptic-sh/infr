@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Measurement probe: how long ONE heavy dispatch, or one submit of several, may run on the
 //! `INFR_DEV` device before the driver's watchdog drops the work (`docs/internals/dispatch.md`
 //! section 0d, whose table it produced). Every iteration executes one graph, one submit unless the

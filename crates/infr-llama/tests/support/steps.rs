@@ -113,9 +113,9 @@ fn card(checked: &forced::Checked) -> Card {
     Card {
         name: checked.device.clone(),
         dev: checked.dev.clone(),
-        driver: checked.facts.driver.clone(),
-        driver_version: checked.facts.driver_version,
-        device_id: checked.facts.device_id,
+        driver: checked.driver.clone(),
+        driver_version: checked.driver_version,
+        device_id: checked.device_id,
     }
 }
 

@@ -1090,6 +1090,7 @@ fn gemma_embed_and_llama_embed_match_llama_embedding_when_installed() {
 /// `llama-embed` across F32 and Q8_0 weights, bidirectional SWA + global layers, `dense_2` /
 /// `dense_3` projections, `output.weight` projection, causal vs bidirectional `llama-embed`, and
 /// Mean/Cls/Last pooling + L2 norm.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gemma_embed_and_llama_embed_vulkan_matches_cpu() {

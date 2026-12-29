@@ -28,6 +28,7 @@ mod deltanet;
 mod denoise;
 #[path = "runner_tests/denoise_emulated.rs"]
 mod denoise_emulated;
+#[cfg(not(target_os = "macos"))]
 #[path = "runner_tests/denoise_feed.rs"]
 mod denoise_feed;
 #[path = "runner_tests/device_memory.rs"]

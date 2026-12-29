@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU bit-identity parity for the fused pre-norm `add_rmsnorm` and `add_rmsnorm_q8` kernels
 //! against separate `add` + `rmsnorm` / `rmsnorm_q8` dispatches, across row counts, dims, wide
 //! decode builds and in-place residual aliases.

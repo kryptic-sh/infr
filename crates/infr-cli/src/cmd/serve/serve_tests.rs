@@ -1352,8 +1352,10 @@ fn a_vulkan_model_with_no_memory_reader_reports_no_memory_rather_than_the_hosts(
 }
 
 /// A model whose backend offers a memory reader.
+#[cfg(not(target_os = "macos"))]
 struct ReaderChat;
 
+#[cfg(not(target_os = "macos"))]
 impl infr_llama::chat::ChatModel for ReaderChat {
     fn render(&self, _messages: &[(&str, &str)]) -> anyhow::Result<String> {
         Ok(String::new())
@@ -1379,6 +1381,7 @@ impl infr_llama::chat::ChatModel for ReaderChat {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_vulkan_models_memory_reader_is_what_the_status_reports() {
     let gguf = chat_only_gguf();

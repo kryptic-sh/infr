@@ -6,87 +6,98 @@
 //! Run with:
 //!   cargo run -p infr-vulkan --example smoke
 
-use std::time::Instant;
+#[cfg(target_os = "macos")]
+fn main() {}
 
-use infr_core::Backend;
-use infr_vulkan::VulkanBackend;
-
-fn cpu_matmul(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
-    let mut c = vec![0.0f32; m * n];
-    for i in 0..m {
-        for j in 0..n {
-            let mut sum = 0.0f32;
-            for kk in 0..k {
-                sum += a[i * k + kk] * b[kk * n + j];
-            }
-            c[i * n + j] = sum;
-        }
-    }
-    c
+#[cfg(not(target_os = "macos"))]
+fn main() -> infr_core::Result<()> {
+    imp::run()
 }
 
-fn main() -> infr_core::Result<()> {
-    // ── init Vulkan backend ───────────────────────────────────────────────────
-    let backend = VulkanBackend::new()?;
-    let caps = backend.capabilities();
-    println!("=== Vulkan device: {} ===", caps.name);
-    println!("    f16={} coop_matrix={}", caps.f16, caps.f16_coopmat(),);
-    println!();
+#[cfg(not(target_os = "macos"))]
+mod imp {
+    use std::time::Instant;
 
-    // ── problem size ──────────────────────────────────────────────────────────
-    let (m, k, n) = (64usize, 64usize, 64usize);
+    use infr_core::Backend;
+    use infr_vulkan::VulkanBackend;
 
-    // Fill A and B with predictable values (row/col index scaled small).
-    let a: Vec<f32> = (0..m * k).map(|i| (i as f32) * 0.001).collect();
-    let b: Vec<f32> = (0..k * n).map(|i| (i as f32) * 0.001).collect();
+    fn cpu_matmul(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
+        let mut c = vec![0.0f32; m * n];
+        for i in 0..m {
+            for j in 0..n {
+                let mut sum = 0.0f32;
+                for kk in 0..k {
+                    sum += a[i * k + kk] * b[kk * n + j];
+                }
+                c[i * n + j] = sum;
+            }
+        }
+        c
+    }
 
-    // ── CPU reference ─────────────────────────────────────────────────────────
-    let t_cpu = Instant::now();
-    let c_ref = cpu_matmul(&a, &b, m, k, n);
-    let cpu_ms = t_cpu.elapsed().as_millis();
-    println!("CPU matmul {m}×{k}×{n} in {cpu_ms}ms");
+    pub fn run() -> infr_core::Result<()> {
+        // ── init Vulkan backend ───────────────────────────────────────────────────
+        let backend = VulkanBackend::new()?;
+        let caps = backend.capabilities();
+        println!("=== Vulkan device: {} ===", caps.name);
+        println!("    f16={} coop_matrix={}", caps.f16, caps.f16_coopmat(),);
+        println!();
 
-    // ── GPU dispatch ──────────────────────────────────────────────────────────
-    // First call compiles WGSL→SPIR-V via naga (cached for subsequent calls).
-    let t_gpu = Instant::now();
-    let c_gpu = backend.matmul_f32(&a, &b, m, k, n)?;
-    let gpu_ms = t_gpu.elapsed().as_millis();
-    println!(
-        "GPU matmul {m}×{k}×{n} in {gpu_ms}ms (includes pipeline create + upload + dispatch + download)"
-    );
+        // ── problem size ──────────────────────────────────────────────────────────
+        let (m, k, n) = (64usize, 64usize, 64usize);
 
-    // ── validate ──────────────────────────────────────────────────────────────
-    assert_eq!(c_gpu.len(), m * n, "output length mismatch");
+        // Fill A and B with predictable values (row/col index scaled small).
+        let a: Vec<f32> = (0..m * k).map(|i| (i as f32) * 0.001).collect();
+        let b: Vec<f32> = (0..k * n).map(|i| (i as f32) * 0.001).collect();
 
-    let max_abs_err = c_gpu
-        .iter()
-        .zip(c_ref.iter())
-        .map(|(g, r)| (*g - r).abs())
-        .fold(0.0f32, infr_testkit::nan_max);
-    let max_ref = c_ref
-        .iter()
-        .map(|r| r.abs())
-        .fold(0.0f32, infr_testkit::nan_max);
-    let max_rel_err = if max_ref > 1e-9 {
-        max_abs_err / max_ref
-    } else {
-        max_abs_err
-    };
+        // ── CPU reference ─────────────────────────────────────────────────────────
+        let t_cpu = Instant::now();
+        let c_ref = cpu_matmul(&a, &b, m, k, n);
+        let cpu_ms = t_cpu.elapsed().as_millis();
+        println!("CPU matmul {m}×{k}×{n} in {cpu_ms}ms");
 
-    println!();
-    println!("max absolute error : {max_abs_err:.3e}");
-    println!("max relative error : {max_rel_err:.3e}  (threshold 1e-3)");
+        // ── GPU dispatch ──────────────────────────────────────────────────────────
+        // First call compiles WGSL→SPIR-V via naga (cached for subsequent calls).
+        let t_gpu = Instant::now();
+        let c_gpu = backend.matmul_f32(&a, &b, m, k, n)?;
+        let gpu_ms = t_gpu.elapsed().as_millis();
+        println!(
+            "GPU matmul {m}×{k}×{n} in {gpu_ms}ms (includes pipeline create + upload + dispatch + download)"
+        );
 
-    assert!(
-        max_rel_err < 1e-3,
-        "SMOKE FAIL — max relative error {max_rel_err:.3e} exceeds 1e-3"
-    );
+        // ── validate ──────────────────────────────────────────────────────────────
+        assert_eq!(c_gpu.len(), m * n, "output length mismatch");
 
-    println!();
-    println!("SMOKE OK");
+        let max_abs_err = c_gpu
+            .iter()
+            .zip(c_ref.iter())
+            .map(|(g, r)| (*g - r).abs())
+            .fold(0.0f32, infr_testkit::nan_max);
+        let max_ref = c_ref
+            .iter()
+            .map(|r| r.abs())
+            .fold(0.0f32, infr_testkit::nan_max);
+        let max_rel_err = if max_ref > 1e-9 {
+            max_abs_err / max_ref
+        } else {
+            max_abs_err
+        };
 
-    // TODO(sonnet): coop-matrix f16 matmul variant gated on caps.f16_coopmat
-    // Leave as stretch goal once the naive f32 path is verified.
+        println!();
+        println!("max absolute error : {max_abs_err:.3e}");
+        println!("max relative error : {max_rel_err:.3e}  (threshold 1e-3)");
 
-    Ok(())
+        assert!(
+            max_rel_err < 1e-3,
+            "SMOKE FAIL — max relative error {max_rel_err:.3e} exceeds 1e-3"
+        );
+
+        println!();
+        println!("SMOKE OK");
+
+        // TODO(sonnet): coop-matrix f16 matmul variant gated on caps.f16_coopmat
+        // Leave as stretch goal once the naive f32 path is verified.
+
+        Ok(())
+    }
 }

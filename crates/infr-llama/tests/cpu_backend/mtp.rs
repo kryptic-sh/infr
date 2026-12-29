@@ -279,6 +279,7 @@ fn mtp_head_forward_finite() {
 /// produce the IDENTICAL token sequence (dense head, no MoE/routing noise to legitimately diverge
 /// on — unlike the CPU/GPU generation goldens elsewhere in this test crate, which tolerate
 /// divergence).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn mtp_head_cpu_vulkan_parity() {
@@ -359,6 +360,7 @@ fn mtp_head_cpu_vulkan_parity() {
 /// every pos-dependent op from ONE shared params position — collapsing all `n_max` steps onto the
 /// same KV row / RoPE angle / kv_len and corrupting every step past the first. Fuzzes several
 /// realistic primed states (each prompt row's trunk-`h` as `pending_h`, varied `id_last`).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn mtp_draft_chain_matches_per_step() {
@@ -527,6 +529,7 @@ fn mtp_head_trunk_acceptance_rate() {
 /// target-greedy invariant `docs/models/mtp.md`'s own oracle run holds ("byte-identical output"). No
 /// tolerance, no golden hash — a real string equality on a real generation. If this fails, the
 /// accept/commit/KV logic is wrong — debug that, don't relax this assertion.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "needs Qwen3.5-4B-MTP in the HF cache and a Vulkan GPU"]
 fn mtp_spec_matches_target_only_greedy() {
@@ -569,6 +572,7 @@ fn mtp_spec_matches_target_only_greedy() {
 /// it). Not gated on a specific number (`mtp_head_trunk_acceptance_rate` already sanity-checks the
 /// head's own per-step rate against the oracle's implied ~0.5) — this just surfaces the aggregate
 /// alpha the full loop achieves so it's visible in normal test output.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn mtp_spec_acceptance_stats() {

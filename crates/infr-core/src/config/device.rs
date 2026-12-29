@@ -107,3 +107,18 @@ pub fn vulkan_dev_spec(spec: Option<&str>) -> Option<&str> {
     let other_backend = s.eq_ignore_ascii_case("metal") || s.eq_ignore_ascii_case("cpu");
     (!s.is_empty() && !other_backend).then_some(s)
 }
+
+/// Parse an `INFR_DEV` / `--dev` value into the Vulkan physical-device index it asks for (`None`
+/// = use the discrete default, or a non-Vulkan backend was named). Unparseable Vulkan specs
+/// return an error naming the invalid value.
+pub fn resolve_vulkan_dev_index(spec: Option<&str>) -> std::result::Result<Option<usize>, String> {
+    let (Some(spec), Some(s)) = (spec, vulkan_dev_spec(spec)) else {
+        return Ok(None);
+    };
+    let lower = s.to_ascii_lowercase();
+    let idx_str = lower.strip_prefix("vulkan").unwrap_or(&lower);
+    let idx: usize = idx_str.parse().map_err(|_| {
+        format!("INFR_DEV/--dev: expected `VulkanN` (e.g. Vulkan0, Vulkan1), got `{spec}`")
+    })?;
+    Ok(Some(idx))
+}

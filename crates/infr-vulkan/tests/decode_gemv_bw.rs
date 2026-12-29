@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Cold-weight decode GEMV bandwidth at the real Qwen3-8B decode shapes. Rotates through DISTINCT
 //! weight buffers so the aggregate working set exceeds the 96 MiB Infinity Cache — the reported
 //! GB/s is TRUE DRAM bandwidth (the in-model INFR_PROF_OPS numbers for small tensors are cache-

@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Proves the MoE paging session's tier below VRAM is consulted exactly when the VRAM arena
 //! misses, that every expert staged through it lands in VRAM byte-for-byte, and that a miss whose
 //! bytes cannot be produced leaves nothing behind.

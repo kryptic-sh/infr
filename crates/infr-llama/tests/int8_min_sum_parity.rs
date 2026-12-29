@@ -15,24 +15,37 @@
 //!
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-llama --test int8_min_sum_parity -- --ignored --nocapture`
 
+#[cfg(not(target_os = "macos"))]
 use infr_core::DType;
+#[cfg(not(target_os = "macos"))]
 use infr_core::backend::Backend;
+#[cfg(not(target_os = "macos"))]
 use infr_core::graph::{Graph, Op};
+#[cfg(not(target_os = "macos"))]
 use infr_core::precision::{Act, MinSum, Phase, Precision, PrecisionReport, Weight};
+#[cfg(not(target_os = "macos"))]
 use infr_core::tensor::TensorDesc;
+#[cfg(not(target_os = "macos"))]
 use infr_cpu::CpuBackend;
+#[cfg(not(target_os = "macos"))]
 use infr_cpu::emulation::Emulation;
+#[cfg(not(target_os = "macos"))]
 use infr_vulkan::VulkanBackend;
+#[cfg(not(target_os = "macos"))]
 use std::sync::Arc;
 
+#[cfg(not(target_os = "macos"))]
 const IN_F: usize = 2048;
+#[cfg(not(target_os = "macos"))]
 const OUT_F: usize = 2048;
 
 /// The activation rows each case compares.
+#[cfg(not(target_os = "macos"))]
 const ROWS: usize = 64;
 
 /// One Linear of `m` rows over an `OUT_F × IN_F` weight of `dt`: the graph, its input, weight and
 /// output.
+#[cfg(not(target_os = "macos"))]
 fn linear(dt: DType, m: usize) -> (Graph, [infr_core::tensor::TensorId; 3]) {
     let mut g = Graph::new();
     let x = g.input(TensorDesc::new(vec![m, IN_F], DType::F32));
@@ -52,6 +65,7 @@ fn linear(dt: DType, m: usize) -> (Graph, [infr_core::tensor::TensorId; 3]) {
 
 /// Activations whose blocks span a few orders of magnitude, so their scales are not ones f16
 /// holds.
+#[cfg(not(target_os = "macos"))]
 fn activations(n: usize) -> Vec<f32> {
     (0..n)
         .map(|i| {
@@ -62,6 +76,7 @@ fn activations(n: usize) -> Vec<f32> {
 }
 
 /// The int8 precision the report filed for the graph's one Linear, with the kernel that ran.
+#[cfg(not(target_os = "macos"))]
 fn declared(report: &PrecisionReport, phase: Phase) -> (Precision, &'static str) {
     let ops = &report.phase(phase).ops;
     assert_eq!(ops.len(), 1, "{phase:?}: one op filed");
@@ -72,6 +87,7 @@ fn declared(report: &PrecisionReport, phase: Phase) -> (Precision, &'static str)
 }
 
 /// `report` with its one Linear's min term taken from `min`.
+#[cfg(not(target_os = "macos"))]
 fn with_min(report: &PrecisionReport, phase: Phase, min: MinSum) -> PrecisionReport {
     let mut r = report.clone();
     for op in r.phase_mut(phase).ops.values_mut() {
@@ -107,6 +123,7 @@ fn a_nan_output_is_not_exact() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn the_emulated_min_term_is_the_decoded_sum() {

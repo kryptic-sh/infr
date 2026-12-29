@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Proves that the MoE paging session's background fills (`MoePagerSession::request_fills`,
 //! `stage_ready_fills`) put every expert's own bytes into the arena, from every tier a miss reads
 //! from, each read once — and that the reader stops once nothing is left to fill.

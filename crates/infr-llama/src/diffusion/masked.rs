@@ -128,12 +128,14 @@ impl MaskedDiffusionSession for CpuMaskedDiffusionSession {
 }
 
 /// Persistent Vulkan session reusing bound weights and KV/scratch buffers across diffusion steps.
+#[cfg(not(target_os = "macos"))]
 #[derive(Default)]
 pub struct VulkanMaskedDiffusionSession {
     session: Option<crate::seam::model::DenseVulkanSession>,
     dev: Option<usize>,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl VulkanMaskedDiffusionSession {
     pub fn new() -> Self {
         Self::default()
@@ -190,6 +192,7 @@ impl VulkanMaskedDiffusionSession {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl MaskedDiffusionSession for VulkanMaskedDiffusionSession {
     fn step_logits(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<Vec<f32>> {
         let sess = self.ensure_session(model)?;

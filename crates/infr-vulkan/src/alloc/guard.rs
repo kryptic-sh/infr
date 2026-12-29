@@ -21,12 +21,7 @@ pub fn admit_memory_allocation(live: u64, limit: u64) -> Result<()> {
     )))
 }
 
-/// Smallest device-local commitment the VRAM budget guard checks: an allocation of its own (every
-/// KV buffer is one) below it is let through unasked, as is a pooled buffer that lands in a shared
-/// block already open, which commits nothing; a pooled buffer that opens a block is checked for
-/// the whole block. Public so a caller proving that an allocation set MUST be refused (the seam's
-/// KV refuse rung) can count exactly the allocations the guard will see.
-pub const VRAM_GUARD_MIN_ALLOC: u64 = 1 << 20;
+pub use infr_core::budget::VRAM_GUARD_MIN_ALLOC;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {

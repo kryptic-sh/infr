@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! A graph built for record-once decode replay (`Graph::replay_only`) has its position baked in
 //! and is right only when replayed. When the adapter will not replay its plan, running it
 //! statically would decode every later token at the baked position, which is wrong output with no

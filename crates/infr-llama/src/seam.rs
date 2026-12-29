@@ -35,6 +35,7 @@ mod kv_size;
 mod kv_spill;
 pub(crate) mod logits;
 pub mod model;
+#[cfg(not(target_os = "macos"))]
 mod moe_fit;
 mod moe_promote;
 mod placement;
@@ -43,6 +44,7 @@ mod routing;
 mod runner;
 mod sc;
 mod session_state;
+#[cfg(not(target_os = "macos"))]
 mod stream_fit;
 mod verify;
 mod weights;
@@ -61,27 +63,30 @@ pub use sc::{DenoiseOutcome, EbReduced};
 pub(crate) use sc::{DenoiseReq, ScLogits};
 pub(crate) use weights::SeamKv;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 use binders::DenseStreamParams;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 use binders::decide_dense_residency;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 use binders::decide_dense_stream_budget;
 #[cfg(target_os = "macos")]
 use binders::metal_upload_bind;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 use binders::{
     BDA_ELEMENT_UNIT_MAX, check_bda_dense_chunk_cap, check_bda_element_cap,
     chunk_covered_dense_tensor, dense_multi_gpu_guard, dense_shape_dims, run_dense_oneshot,
 };
 use binders::{cpu_bind_with, cpu_upload_bind, warm_binder};
+#[cfg(not(target_os = "macos"))]
 pub use binders::{expert_parallel_devices, pipeline_devices, tensor_parallel_devices};
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 pub(crate) use binders::{expert_parallel_guard, tp_guard, tp_weight_role};
+#[cfg(not(target_os = "macos"))]
 pub(crate) use binders::{
     generate_dense_vulkan_pipeline, generate_dense_vulkan_tp, generate_moe_vulkan_ep,
     vulkan_moe_binder, vulkan_upload_bind,
 };
+pub(crate) use forced::forced_run_cpu;
 #[cfg(target_os = "macos")]
 pub(crate) use forced::forced_run_metal;
 #[cfg(test)]
@@ -92,28 +97,30 @@ pub use forced::{
     DenoiseStep, EmulationRefused, ForcedLogits, ForcedOn, GraphShape, GreedyTail, PrefillHead,
     forced_want_ctx,
 };
-pub(crate) use forced::{forced_ctx_vulkan, forced_run_cpu, forced_run_vulkan, greedy_tail_vulkan};
-use host_tier::{
-    StreamedSpill, cpu_paged_store, host_arena_bytes, price_host_tier, report_host_paging,
-    vulkan_host_tier,
-};
+#[cfg(not(target_os = "macos"))]
+pub(crate) use forced::{forced_ctx_vulkan, forced_run_vulkan, greedy_tail_vulkan};
+use host_tier::{StreamedSpill, cpu_paged_store, price_host_tier, report_host_paging};
 #[cfg(test)]
 use host_tier::{cpu_kv_bytes, cpu_repack_reserve};
+#[cfg(not(target_os = "macos"))]
+use host_tier::{host_arena_bytes, vulkan_host_tier};
 use kv_size::largest_fitting_ctx;
+#[cfg(all(test, not(target_os = "macos")))]
+pub(crate) use kv_size::paged_fit_candidates;
 pub use kv_size::window_ring_rows;
 pub(crate) use kv_size::{
     DSV4_TIER_BUFS, Dsv4CompBuf, KvAlign, MIN_SESSION_CTX, dsv4_comp_bufs, kv_bytes_estimate_fmt,
-    kv_fit_ctx_for, kv_fit_ctx_in_budget, kv_fit_fmts, kv_floor_alloc_bytes, kv_init_allocs,
-    kv_init_bytes, kv_ladder_fmts, kv_layer_alloc_bytes, kv_recurrent_alloc_bytes, kv_ring_for,
-    kv_ring_wanted, kv_row_elems, kv_rows_at, kv_session_fmts, kv_side_elems, kv_slot_allocs,
-    kv_v_fmt, moe_kv_estimate, paged_fit_ctx, q4_ple_state_bytes, q4_ple_state_elems,
-    refuse_unallocatable_kv,
+    kv_fit_ctx_in_budget, kv_fit_fmts, kv_floor_alloc_bytes, kv_init_allocs, kv_init_bytes,
+    kv_ladder_fmts, kv_layer_alloc_bytes, kv_recurrent_alloc_bytes, kv_ring_for, kv_ring_wanted,
+    kv_row_elems, kv_rows_at, kv_session_fmts, kv_side_elems, kv_slot_allocs, kv_v_fmt,
+    moe_kv_estimate, q4_ple_state_bytes, q4_ple_state_elems, refuse_unallocatable_kv,
 };
 #[cfg(test)]
 pub(crate) use kv_size::{
     KV_PLACEHOLDER_ELEMS, kv_row_align_ok, kv_side_bytes, kv_turbo_align_ok, mla_kv_fmt,
-    paged_fit_candidates,
 };
+#[cfg(not(target_os = "macos"))]
+pub(crate) use kv_size::{kv_fit_ctx_for, paged_fit_ctx};
 pub(crate) use kv_spill::{
     CtxRung, KvSplit, adopt_retake, kv_spill_cap, kv_spill_reserve, kv_spill_reserve_terms,
     kv_spill_split, post_load_ctx, reclamp_ctx_to_live_room, refuse_spill_short_of_reserve,
@@ -124,14 +131,16 @@ pub(crate) use kv_spill::{
 use kv_spill::{ForkSource, reclamp_ctx_with_host, refuse_unhostable_forks_with_host};
 #[cfg(test)]
 pub(crate) use kv_spill::{LiveCtx, refuse_unpriced_kv};
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 use moe_fit::moe_resident_load_held_for;
+#[cfg(not(target_os = "macos"))]
 use moe_fit::{
     exps_layer, is_expert_bank, moe_pool_blocks, moe_pool_slots, moe_resident_load_held,
     moe_role_of, paged_bank, staging_ring_vram_charge, unpaged_expert_bytes, unpaged_expert_layers,
 };
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 pub(crate) use moe_fit::{moe_bank_pages, moe_max_slot, moe_page_floor, pager_ring_over};
+#[cfg(not(target_os = "macos"))]
 pub(crate) use moe_fit::{
     moe_expert_budget, moe_expert_layers, moe_kv_and_act_at, moe_resident_rung, paged_load_held,
     pager_ring_bytes, pager_ring_vram_bytes, pager_ring_vram_over, paging_cache_budget,
@@ -141,8 +150,10 @@ pub(crate) use moe_promote::next_promotable;
 #[cfg(test)]
 use moe_promote::{MOE_PROMOTE_RETRY, confirm_promotion, plan_promotion};
 pub(crate) use moe_promote::{MoePromotion, promote_moe_expert_layer};
+#[cfg(all(test, not(target_os = "macos")))]
+use placement::vram_settle_reads;
 #[cfg(test)]
-use placement::{ACT_RESERVE_PAD, default_ubatch_rows, vram_settle_reads};
+use placement::{ACT_RESERVE_PAD, default_ubatch_rows};
 #[cfg(test)]
 pub(crate) use placement::{
     DENSE_UBATCH_LADDER, HOST_LAYER_MAJOR_MIN_ROWS, NONFA_TILE_BIND_MAX_BYTES,
@@ -150,19 +161,27 @@ pub(crate) use placement::{
 };
 pub(crate) use placement::{
     PlacementPins, PlacementScope, claim_act_over_reserve_report, debug_assert_pins_for,
-    debug_assert_scope_for, dense_act_reserve_at, dense_stream_fit_pinned, enter_backend_scope,
-    enter_model_scope, extra_slot_logits_rows, forced_layer_major_bytes, host_layer_major,
-    host_ple_pinned, host_tier_bytes, kv_spill_priced, layer_major_act_bytes, layer_major_prefill,
+    debug_assert_scope_for, dense_act_reserve_at, enter_backend_scope, enter_model_scope,
+    extra_slot_logits_rows, forced_layer_major_bytes, host_layer_major, host_ple_pinned,
+    host_tier_bytes, kv_spill_priced, layer_major_act_bytes, layer_major_prefill,
     layer_major_row_bytes, layer_major_segment_rows, layer_major_segments, layer_major_this_prompt,
-    logits_row_bytes, moe_experts_run_int8, pin_dense_stream_fit, pin_host_ple,
-    pin_model_chunk_cap, placement_room, room_with_reclaimable, staging_past_reserve,
-    ubatch_candidates, ubatch_rows, ubatch_rows_parallel, user_pinned_ubatch,
+    logits_row_bytes, moe_experts_run_int8, pin_model_chunk_cap, placement_room,
+    room_with_reclaimable, staging_past_reserve, ubatch_candidates, ubatch_rows,
+    ubatch_rows_parallel, user_pinned_ubatch,
 };
+#[cfg(not(target_os = "macos"))]
 use placement::{
     VRAM_SETTLE_STEP, backend_chunk_scope, pin_host_tier, pin_ubatch, repin_ubatch_lower,
     settle_vram_reading,
 };
+#[cfg(not(target_os = "macos"))]
+pub(crate) use placement::{dense_stream_fit_pinned, pin_dense_stream_fit, pin_host_ple};
+#[cfg(target_os = "macos")]
+#[cfg(test)]
+use placement::{pin_ubatch, repin_ubatch_lower};
+#[cfg(not(target_os = "macos"))]
 use stream_fit::dense_stream_resident_held;
+#[cfg(not(target_os = "macos"))]
 pub(crate) use stream_fit::{
     DenseDefaultFail, DenseFitDevice, PreloadHeld, dense_resident_fits, dense_resident_rung,
     dense_stream_budget_at, dense_stream_fit_ctx, dense_stream_floor, dense_stream_groups,
@@ -172,27 +191,30 @@ pub(crate) use stream_fit::{
     resident_load_held, should_fallback_host_ple_for_placement, stream_layer_major_bytes,
     weight_arena_floor, weight_upload_units_for, with_preload_weight_overhead,
 };
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 pub(crate) use stream_fit::{
     DenseStreamGroup, PRELOAD_WEIGHT_OVERHEAD_DENOM, dense_placement_fits, dense_resident_need,
     dense_stream_fit_rung, preload_weight_overhead, weight_upload_units, weight_upload_units_of,
 };
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 use stream_fit::{
     dense_stream_floor_slots, dense_stream_groups_of, dense_stream_resident_held_for,
     fit_dense_default_ctx, upload_units_of_tensors,
 };
 pub use verify::{TargetTapSpec, TargetTaps, VerifyOutput};
 pub(crate) use verify::{
-    prefill_logits_cpu_session, prefill_logits_vulkan_session, verify_dense_cpu,
-    verify_dense_cpu_session, verify_dense_cpu_session_with_taps, verify_dense_cpu_with_h,
-    verify_dense_vulkan, verify_dense_vulkan_session, verify_dense_vulkan_session_with_taps,
-    verify_rows_cpu_with_h, verify_rows_vulkan,
+    prefill_logits_cpu_session, verify_dense_cpu, verify_dense_cpu_session,
+    verify_dense_cpu_session_with_taps, verify_dense_cpu_with_h, verify_rows_cpu_with_h,
 };
 #[cfg(target_os = "macos")]
 pub(crate) use verify::{
     prefill_logits_metal_session, verify_dense_metal_session, verify_dense_metal_session_with_taps,
     verify_dense_metal2,
+};
+#[cfg(not(target_os = "macos"))]
+pub(crate) use verify::{
+    prefill_logits_vulkan_session, verify_dense_vulkan, verify_dense_vulkan_session,
+    verify_dense_vulkan_session_with_taps, verify_rows_vulkan,
 };
 
 /// A LAZILY-dequantized host f32 token-embedding table, threaded through the seam runners in place
@@ -644,6 +666,7 @@ pub(crate) fn text_diffusion_logits_cpu_session(
 /// oracle proves the adapter, and its decode tok/s (still recompiling the graph per token) is the
 /// baseline record-once replay must close. Prefill's batched attention is decode-only on the seam,
 /// so the caller may pass short prompts to force the per-token path.
+#[cfg(not(target_os = "macos"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one input of the run, handed on to the runner"
@@ -679,6 +702,7 @@ pub(crate) fn generate_dense_vulkan(
 /// [`generate_dense_vulkan`] with a caller-held [`SeamKv`]: hold `state` (+ a `want_ctx` capacity)
 /// across calls and each turn prefills only the suffix that differs from the cached tokens —
 /// KV reuse on the agnostic seam.
+#[cfg(not(target_os = "macos"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one input of the run, handed on to the runner"
@@ -750,6 +774,7 @@ pub(crate) fn generate_dense_vulkan_session(
 
 /// Sequence embedding on the Vulkan seam through a caller-held [`SeamKv`]: skips the LM head
 /// matmul, pools per `cfg.effective_pooling_type()`, and L2-normalizes the `[n_embd]` vector.
+#[cfg(not(target_os = "macos"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one input of the run, handed on to the runner"
@@ -807,6 +832,7 @@ pub(crate) fn embed_dense_vulkan_session(
 /// All-positions raw logits on the Vulkan seam through a caller-held [`SeamKv`] for non-causal
 /// text diffusion (`dream`, `llada`, `llada-moe`): keeps bound weights and session buffers warm
 /// across diffusion steps. Returns `[tokens.len() * vocab]` floats.
+#[cfg(not(target_os = "macos"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one input of the run, handed on to the runner"
@@ -893,7 +919,7 @@ pub(crate) fn generate_dense_metal(
     )
 }
 
-/// Persistent-session Metal seam runner — the Metal twin of [`generate_dense_vulkan_session`]:
+/// Persistent-session Metal seam runner — the Metal twin of `generate_dense_vulkan_session`:
 /// weights upload once into `state`, the KV cache is sized to `want_ctx`, and each call prefills
 /// only the suffix that differs from the tokens already materialized in the cache.
 #[cfg(target_os = "macos")]
@@ -1379,7 +1405,7 @@ fn common_prefix_len(a: &[u32], b: &[u32]) -> usize {
     a.iter().zip(b).take_while(|(x, y)| x == y).count()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 #[path = "seam/bda_cap_tests.rs"]
 mod bda_cap_tests;
 
@@ -1389,10 +1415,10 @@ mod seam_helper_tests;
 
 // The integration tests' restatement of the residency arithmetic in `stream_fit` and `placement`,
 // held equal to it here.
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 #[path = "../tests/support/placement_room.rs"]
 mod placement_room;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 #[path = "seam/placement_room_tests.rs"]
 mod placement_room_tests;

@@ -46,6 +46,7 @@ impl Eagle3Session {
         })
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub(crate) fn open_vulkan(
         g: &Gguf,
         cfg: &Config,

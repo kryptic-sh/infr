@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU bit-identity parity for fused decode `attn_combine_q8` (static split-K) and
 //! `attn_combine_live_q8` (record-once replay) against separate `attn_combine` /
 //! `attn_combine_live` + `quant_q8` dispatches across `hd = 64, 128` and multiple `nh`.

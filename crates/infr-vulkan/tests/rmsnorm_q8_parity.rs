@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU bit-identity parity for fused `rmsnorm_q8`, `rmsnorm_wide_q8`, `rmsnorm_gate_q8`,
 //! `hadamard_s128_q8`, `hadamard_s512_q8`, `hadamard_s1024_q8` and `hadamard_q8` against separate producer + `quant_q8` dispatches across
 //! single-row and multi-row shapes (`rows = 1, 2, 4, 8, 16, 64`).

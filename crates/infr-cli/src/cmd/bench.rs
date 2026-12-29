@@ -91,6 +91,9 @@ pub fn cmd_bench(
     if cfg!(not(target_os = "macos")) && matches!(backend, Backend::Metal) {
         return Err(metal_unavailable());
     }
+    if cfg!(target_os = "macos") && matches!(backend, Backend::Vulkan(_)) {
+        return Err(vulkan_unavailable());
+    }
     anyhow::ensure!(
         rep_pause.is_zero() || matches!(backend, Backend::Vulkan(_)),
         "`--rep-pause-ms` is for the Vulkan backend"
@@ -170,48 +173,56 @@ pub fn cmd_bench(
     // `--dev VulkanN` is `device.dev` on this `cfg`, which the seam hands to
     // `VulkanBackend::new_with` when it picks the physical device; the prefill chunk
     // (`-u`/`device.ubatch`) rides the same config. Nothing to set here — straight to the seam.
-    let model = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg.clone())?;
-    let workload = workload_arg.load(&model)?;
-    let (samples, placement, device) =
-        model.bench_vulkan(&workload, n_prompt, n_gen, depth, pg, reps, rep_pause)?;
-    let label = if let Some((p, g)) = pg {
-        format!("pg{p}+{g}")
-    } else if n_gen > 0 {
-        format!("tg{n_gen}")
-    } else {
-        format!("pp{n_prompt}")
-    };
-    // MTP arm: a model that ships an MTP head gets its self-speculative decode measured
-    // ADDITIONALLY alongside the baseline tg above (not instead: seeing the two side by side in one
-    // run is the point). Only when there's a decode length to measure (`-n > 0`) and no `--pg`
-    // (that's a combined ingest+reply shape the MTP arm doesn't have an equivalent for). Models
-    // without a head take the exact path above unchanged — `mtp` stays `None`,
-    // `print_bench_avg_mtp` falls straight through to the pre-existing `print_bench_avg` line.
-    let mtp = if infr_llama::mtp::mtp_enabled()
-        && pg.is_none()
-        && n_gen > 0
-        && model.config().n_layer_nextn > 0
+    #[cfg(target_os = "macos")]
     {
-        Some(bench_mtp_tg(&model, n_prompt, depth, n_gen, reps, cfg)?)
-    } else {
-        None
-    };
-    // Numbers measured against a mapping whose file moved under it are not numbers. Checked
-    // before REPORTING rather than before running, so the whole timed window is covered.
-    watch.check()?;
-    print_bench_avg_mtp(
-        &samples,
-        &label,
-        depth,
-        "",
-        reps,
-        json,
-        workload.label(),
-        mtp.as_ref(),
-        Some(&placement),
-        &device,
-    );
-    Ok(())
+        let _ = (watch, rep_pause);
+        Err(vulkan_unavailable())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let model = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg.clone())?;
+        let workload = workload_arg.load(&model)?;
+        let (samples, placement, device) =
+            model.bench_vulkan(&workload, n_prompt, n_gen, depth, pg, reps, rep_pause)?;
+        let label = if let Some((p, g)) = pg {
+            format!("pg{p}+{g}")
+        } else if n_gen > 0 {
+            format!("tg{n_gen}")
+        } else {
+            format!("pp{n_prompt}")
+        };
+        // MTP arm: a model that ships an MTP head gets its self-speculative decode measured
+        // ADDITIONALLY alongside the baseline tg above (not instead: seeing the two side by side in one
+        // run is the point). Only when there's a decode length to measure (`-n > 0`) and no `--pg`
+        // (that's a combined ingest+reply shape the MTP arm doesn't have an equivalent for). Models
+        // without a head take the exact path above unchanged — `mtp` stays `None`,
+        // `print_bench_avg_mtp` falls straight through to the pre-existing `print_bench_avg` line.
+        let mtp = if infr_llama::mtp::mtp_enabled()
+            && pg.is_none()
+            && n_gen > 0
+            && model.config().n_layer_nextn > 0
+        {
+            Some(bench_mtp_tg(&model, n_prompt, depth, n_gen, reps, cfg)?)
+        } else {
+            None
+        };
+        // Numbers measured against a mapping whose file moved under it are not numbers. Checked
+        // before REPORTING rather than before running, so the whole timed window is covered.
+        watch.check()?;
+        print_bench_avg_mtp(
+            &samples,
+            &label,
+            depth,
+            "",
+            reps,
+            json,
+            workload.label(),
+            mtp.as_ref(),
+            Some(&placement),
+            &device,
+        );
+        Ok(())
+    }
 }
 
 /// What [`bench_mtp_tg`] measured.
@@ -279,14 +290,21 @@ fn bench_mtp_tg(
                 return Err(metal_unavailable());
             }
         } else {
-            infr_llama::mtp::generate_mtp_spec_vulkan_timed(
-                model,
-                &head,
-                &prompt,
-                n_gen,
-                None,
-                |_| {},
-            )?
+            #[cfg(not(target_os = "macos"))]
+            {
+                infr_llama::mtp::generate_mtp_spec_vulkan_timed(
+                    model,
+                    &head,
+                    &prompt,
+                    n_gen,
+                    None,
+                    |_| {},
+                )?
+            }
+            #[cfg(target_os = "macos")]
+            {
+                return Err(vulkan_unavailable());
+            }
         };
         // A stopped run's rate is over a reply it cut, so none is reported.
         infr_core::shutdown::ensure_not_requested()?;

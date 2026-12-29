@@ -35,8 +35,9 @@ struct BackendEnv {
 
 impl BackendEnv {
     /// The device spec the resolved config carries. The empty-string filter is this consumer's
-    /// policy and stays here (the config layer keeps the raw spec, because `infr-vulkan`'s
-    /// `resolve_infr_dev_index` tolerates an empty value and this parser does not).
+    /// policy and stays here (the config layer keeps the raw spec, because
+    /// [`infr_core::config::resolve_vulkan_dev_index`] tolerates an empty value and this parser
+    /// does not).
     fn from_cfg(cfg: &Config) -> Self {
         Self {
             dev: cfg.device.dev.clone().filter(|s| !s.trim().is_empty()),
@@ -64,9 +65,10 @@ pub fn parse_dev_spec(d: &str) -> anyhow::Result<Backend> {
 /// The SINGLE backend decision, shared by `--dev` resolution and the per-command readers.
 ///
 /// Precedence (mirrors how `--ctx`/`-u`/`-t` relate to their envs): the `--dev` flag > the
-/// `INFR_DEV` env (SAME grammar/parser as `--dev`) > the default (`Vulkan(None)` = first discrete
-/// GPU, else device 0). A garbage `--dev`/`INFR_DEV` errors early. The legacy `INFR_METAL`/`INFR_CPU`
-/// flags were removed cleanly — they are no longer read; `INFR_DEV=metal`/`cpu` replaces them.
+/// `INFR_DEV` env (SAME grammar/parser as `--dev`) > the default (Metal on macOS; `Vulkan(None)` =
+/// first discrete GPU, else device 0 elsewhere). A garbage `--dev`/`INFR_DEV` errors early. The
+/// legacy `INFR_METAL`/`INFR_CPU` flags were removed cleanly — they are no longer read;
+/// `INFR_DEV=metal`/`cpu` replaces them.
 fn resolve_backend(dev: Option<&str>, env: BackendEnv) -> anyhow::Result<Backend> {
     // 1. an explicit `--dev` flag wins outright.
     if let Some(d) = dev {
@@ -76,8 +78,15 @@ fn resolve_backend(dev: Option<&str>, env: BackendEnv) -> anyhow::Result<Backend
     if let Some(d) = env.dev.as_deref() {
         return parse_dev_spec(d).with_context(|| format!("invalid INFR_DEV `{d}`"));
     }
-    // 3. default: the first discrete Vulkan GPU.
-    Ok(Backend::Vulkan(None))
+    // 3. default: Metal on macOS; the first discrete Vulkan GPU elsewhere.
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Backend::Metal)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(Backend::Vulkan(None))
+    }
 }
 
 /// The backend the resolved [`Config`] selects — the ONE reader precedence for `run`/`serve`/
@@ -93,10 +102,15 @@ pub fn metal_unavailable() -> anyhow::Error {
     anyhow::anyhow!("the Metal backend is only available on macOS")
 }
 
+/// The refusal of the Vulkan backend by a build that has none.
+pub fn vulkan_unavailable() -> anyhow::Error {
+    anyhow::anyhow!("the Vulkan backend is not available on macOS")
+}
+
 /// The `device.dev` spelling for a parsed [`Backend`] — the inverse of [`parse_dev_spec`], and the
-/// value `--dev` contributes to the CLI config layer. That layer is now the ONLY route to
-/// `infr-vulkan`'s device pick: it takes `cfg.device.dev` off the `Arc<Config>` it is constructed
-/// with, so nothing re-publishes `INFR_DEV` any more.
+/// value `--dev` contributes to the CLI config layer. That layer is now the ONLY route to a
+/// backend's device pick: it takes `cfg.device.dev` off the `Arc<Config>` it is constructed with, so
+/// nothing re-publishes `INFR_DEV` any more.
 pub fn dev_spec_of(backend: &Backend) -> String {
     match backend {
         Backend::Vulkan(Some(d)) => d.clone(),

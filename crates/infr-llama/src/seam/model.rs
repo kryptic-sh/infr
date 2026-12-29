@@ -15,19 +15,22 @@ use tokenizers::Tokenizer;
 mod bench;
 mod cpu;
 mod cpu_session;
+#[cfg(not(target_os = "macos"))]
 mod ctx_fit;
 mod diffusion_gemma;
 mod drafter;
 mod forced;
 #[cfg(target_os = "macos")]
 mod metal;
+#[cfg(not(target_os = "macos"))]
 mod multi_gpu;
 mod reply;
 mod spec;
+#[cfg(not(target_os = "macos"))]
 mod vulkan;
 pub use bench::{BENCH_TEXT_BUILTIN, BenchWorkload};
 pub use cpu_session::CpuSession;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 use ctx_fit::{PreloadHeld, PreloadRetake, explicit_ctx_rung};
 pub use diffusion_gemma::DiffusionGemmaSession;
 pub use drafter::{
@@ -38,20 +41,22 @@ pub use drafter::{
 pub use metal::DenseMetalSession;
 #[cfg(target_os = "macos")]
 pub use spec::MetalSpecTarget;
+#[cfg(not(target_os = "macos"))]
+pub use spec::VulkanSpecTarget;
 #[cfg(test)]
 use spec::residual_dist;
 pub use spec::{
     CpuSpecTarget, DflashDrafter, DraftProposal, Eagle3Drafter, Gemma4AssistantDrafter,
     ModelDrafter, PromptLookupDrafter, SpecDrafter, SpecStats, SpecTarget, SpecializedDrafter,
-    VulkanSpecTarget, generate_spec_core, spec_accept, spec_accept_stochastic,
-    validate_specialized_draft,
+    generate_spec_core, spec_accept, spec_accept_stochastic, validate_specialized_draft,
 };
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 use vulkan::open_backend;
+#[cfg(not(target_os = "macos"))]
 pub use vulkan::{DenseVulkanSession, VulkanSessionPins};
 
 /// The placement/dispatch choices a Vulkan bench run actually settled on — reported next to the
-/// throughput figure by [`SeamModel::bench_vulkan`]'s caller.
+/// throughput figure by `SeamModel::bench_vulkan`'s caller.
 ///
 /// **Why a throughput number is not interpretable without this.** Three of the inputs are decided
 /// at RUN time rather than by the shape being measured: the prefill chunk comes off the placement
@@ -131,6 +136,7 @@ impl BenchDevice {
 
     /// Device description for a Vulkan bench run, read from `vk`'s resolved `DeviceFacts` and
     /// bound snapshot index.
+    #[cfg(not(target_os = "macos"))]
     pub fn vulkan(vk: &infr_vulkan::VulkanBackend) -> Self {
         let facts = &vk.tuning_report().device;
         Self {
@@ -297,7 +303,7 @@ impl SlotRoom for SameSize {
 /// `B` is the backend (it is only ever passed to the seam as `&dyn Backend`, so no bound is needed
 /// here); `X` is per-backend extension state — `()` where a backend needs none (Metal),
 /// Vulkan's per-session placement pins (`crate::seam::PlacementPins`) otherwise. Each backend names
-/// its own concrete pairing through a type alias ([`DenseVulkanSession`], `DenseMetalSession`)
+/// its own concrete pairing through a type alias (`DenseVulkanSession`, `DenseMetalSession`)
 /// so every call site is unchanged.
 pub struct DenseSession<B, X = ()> {
     pub(crate) be: B,
@@ -864,13 +870,13 @@ mod spec_accept_stochastic_tests;
 #[path = "model/pick_continuation_tests.rs"]
 mod pick_continuation_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 mod max_vram_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 mod vram_fill_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 #[path = "model/explicit_ctx_tests.rs"]
 mod explicit_ctx_tests;
 

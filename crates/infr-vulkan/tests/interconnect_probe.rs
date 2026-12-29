@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Multi-GPU foundation gates + the interconnect decision spike.
 //!
 //! Two tests, both hardware-gated (need ≥2 Vulkan devices; skip cleanly otherwise):

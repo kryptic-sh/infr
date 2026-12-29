@@ -705,6 +705,7 @@ fn synthetic_bailingmoe3_refuses_metal_and_ep() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_bailingmoe3_vulkan_matches_cpu() {

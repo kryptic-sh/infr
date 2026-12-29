@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Pager design gate (deliverable 0 of the MoE-expert-pager task): measures REAL host→device copy
 //! bandwidth for the two block sizes the pager will move — one expert (~40 MiB) and one layer's
 //! stacked expert bank (~660 MiB, Llama-4-Scout Q2_K numbers) — before any pager code is written.

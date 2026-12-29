@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Proves the decode-GEMV / weight-read kernels correctly read their weight by 64-bit device
 //! address (`native_weight_addr.glsl`) — i.e. that passing an explicit `arena_addr` base, at any
 //! byte offset, decodes the right bytes. Two forms, depending on whether the family still has a

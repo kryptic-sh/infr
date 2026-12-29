@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Determinism regression for the batched-MoE dp4a expert GEMMs (`matmul_mmq_experts`), at the
 //! shapes that select the BN=128 `_xp32w` wide tile — the configuration that exposed a
 //! shared-memory data race in the whole `native_gemm_mmq_*` family: the per-column scale arrays

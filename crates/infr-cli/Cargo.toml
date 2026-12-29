@@ -40,7 +40,6 @@ profile = ["infr-core/profile", "infr-vulkan/profile", "infr-llama/profile"]
 infr-core.workspace = true
 infr-plat.workspace = true
 infr-prof-rt.workspace = true
-infr-vulkan.workspace = true
 infr-hub.workspace = true
 infr-chat.workspace = true
 infr-server.workspace = true
@@ -56,6 +55,9 @@ tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+infr-vulkan.workspace = true
 
 [dev-dependencies]
 infr-hub = { workspace = true, features = ["test-support"] }

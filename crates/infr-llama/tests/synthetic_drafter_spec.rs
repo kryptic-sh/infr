@@ -11,7 +11,9 @@
 mod llama_fixture;
 
 use infr_core::tensor::DType;
-use infr_llama::chat::{ChatModel, CpuDenseChat, DenseSeamChat, SpecChat};
+#[cfg(not(target_os = "macos"))]
+use infr_llama::chat::DenseSeamChat;
+use infr_llama::chat::{ChatModel, CpuDenseChat, SpecChat};
 use infr_llama::sampling::Sampler;
 use infr_llama::seam::TargetTapSpec;
 use infr_llama::seam::model::{CpuSession, CpuSpecTarget, SpecTarget, validate_specialized_draft};
@@ -818,6 +820,7 @@ fn specialized_drafter_refuses_incompatible_target_pairs() {
     assert!(err.contains("SWA"), "{err}");
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn vulkan_specialized_drafters_match_target_only_greedy() {

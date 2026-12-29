@@ -177,7 +177,7 @@ outside users: then split that crate out into its own repository, as `heapr` and
 
 ```bash
 infr pull    <model-ref>        # download + cache (HF GGUF or safetensors repo, or a path)
-infr devices                    # list the Vulkan GPUs, marking the default
+infr devices                    # list the Vulkan GPUs (Linux/Windows), marking the default
 infr run     <model-ref> [msg]  # interactive terminal chat (auto-pulls)
 infr serve   <model-ref>        # HTTP API: OpenAI's, and Anthropic's Messages
 infr multi   <spec>…            # data-parallel: MODEL[@VulkanN] per GPU, Vulkan only

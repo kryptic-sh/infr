@@ -261,6 +261,7 @@ pub fn prefill_logits_cpu_session(
 /// Persistent-session speculative VERIFY on the Vulkan seam: one batched forward of `tokens`'
 /// un-cached suffix with the LM head on every suffix row. Leaves `state`'s KV + `cached` covering
 /// all of `tokens`.
+#[cfg(not(target_os = "macos"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -297,6 +298,7 @@ pub fn verify_dense_vulkan_session(
 
 /// [`verify_dense_vulkan_session`] with optional multi-layer residual, post-norm hidden, and
 /// shared-KV tap extraction for specialized drafters.
+#[cfg(not(target_os = "macos"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -382,6 +384,7 @@ pub fn verify_dense_vulkan_session_with_taps(
 
 /// Persistent-session single-step prefill on the Vulkan seam: prefills `tokens` and captures the
 /// frontier row's raw logits without feeding the sampled token back (`cached == tokens`).
+#[cfg(not(target_os = "macos"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -735,6 +738,7 @@ pub fn verify_rows_cpu_with_h(
 
 /// [`verify_dense_cpu`]'s Vulkan twin — the same one-shot causal prefill through the production
 /// Vulkan seam, for the CPU/Vulkan cross-backend parity check.
+#[cfg(not(target_os = "macos"))]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn verify_dense_vulkan(
     vk: &infr_vulkan::VulkanBackend,
@@ -773,6 +777,7 @@ pub fn verify_dense_vulkan(
 /// token through the production Vulkan seam, returning `[tokens.len() * vocab]` logits — the
 /// all-positions shape a next-token accuracy comparison against the CPU reference needs. Dense
 /// non-MoE models only, as the VERIFY branch it rides.
+#[cfg(not(target_os = "macos"))]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn verify_rows_vulkan(
     vk: &infr_vulkan::VulkanBackend,

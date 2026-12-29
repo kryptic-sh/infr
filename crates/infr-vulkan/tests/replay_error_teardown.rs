@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! A record-once decode replay that fails part-way through recording must free the command buffer
 //! and descriptor pools it already holds. `Recorder` has no `Drop`, so an error path that skips the
 //! teardown leaks them silently: the decode just falls over with its error, and the only witness

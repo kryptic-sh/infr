@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU bit-identity parity for fused `head_gate_q8` against `head_gate` followed by `quant_q8`,
 //! out-of-place and in-place (`y` aliases `x`), over several row counts, head counts and head
 //! widths.

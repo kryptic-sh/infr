@@ -273,6 +273,7 @@ fn qwen3vl_and_qwen3vlmoe_allow_cpu_vulkan_metal_and_refuse_ep_and_bad_tensor_sh
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn qwen3vl_and_qwen3vlmoe_vulkan_matches_cpu() {

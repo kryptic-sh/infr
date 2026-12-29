@@ -7,7 +7,8 @@ description: >
   Windows) and its `macos` job (the Apple target), so a packaging change
   lands once.
 
-# The caller has already checked out, installed glslc, the toolchain and the
+# The caller has already checked out, installed glslc (Linux and Windows),
+# the toolchain and the
 # target, and (for a zigbuild target) zig and cargo-zigbuild. This action holds
 # the part that must not drift between callers: the flags, the archive name and
 # layout, and the checks.

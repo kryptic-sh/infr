@@ -19,7 +19,9 @@ pub use specialized::{
 };
 #[cfg(target_os = "macos")]
 pub use target::MetalSpecTarget;
-pub use target::{CpuSpecTarget, SpecTarget, VulkanSpecTarget};
+#[cfg(not(target_os = "macos"))]
+pub use target::VulkanSpecTarget;
+pub use target::{CpuSpecTarget, SpecTarget};
 
 /// Acceptance statistics for one speculative decode generation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -345,6 +347,7 @@ impl SeamModel {
     }
 
     /// Speculative decoding on the Vulkan seam with any [`SpecDrafter`].
+    #[cfg(not(target_os = "macos"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is a separate input of the run"
@@ -376,6 +379,7 @@ impl SeamModel {
     }
 
     /// Speculative decoding on the Vulkan seam (`self` = target, `draft` = small same-vocab draft).
+    #[cfg(not(target_os = "macos"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is a separate input of the run"

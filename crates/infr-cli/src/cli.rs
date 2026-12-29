@@ -90,8 +90,8 @@ impl CompletionShell {
 #[derive(clap::Args)]
 pub struct DeviceOpts {
     /// Device for the forward: a Vulkan GPU (`Vulkan0`/`Vulkan1`/…), `metal` (Apple GPU), or `cpu`
-    /// (reference backend). Case-insensitive; matches llama.cpp's --dev. Unset = the first discrete
-    /// Vulkan GPU, else device 0.
+    /// (reference backend). Case-insensitive; matches llama.cpp's --dev. Unset = Metal on macOS,
+    /// else the first discrete Vulkan GPU (falling back to device 0).
     #[arg(long)]
     pub(super) dev: Option<String>,
     /// Context window in tokens (`8192`, `256k`, or `50%` of the free-VRAM KV capacity). Config

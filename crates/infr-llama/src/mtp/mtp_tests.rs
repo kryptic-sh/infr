@@ -1233,6 +1233,7 @@ fn mtp_head_session_prefers_own_embed_tokens_and_falls_back_to_token_embd() {
 
     // When a Vulkan device is available, also verify host-path `draft` and device-path
     // `draft_chain` agree on `nextn.embed_tokens`.
+    #[cfg(not(target_os = "macos"))]
     if let Ok(vk) = infr_vulkan::VulkanBackend::new() {
         let mut vk_draft = MtpHeadSession::new_vulkan(
             &vk,
@@ -1539,6 +1540,7 @@ fn mtp_head_cache_kv_estimate_and_session_reuse() {
 
     // On a Vulkan GPU, verify cached repeated MTP turns and constrained↔MTP switching on
     // `DenseSeamChat` share one backend without leaking weight memory across turns.
+    #[cfg(not(target_os = "macos"))]
     if let Ok(vk) = infr_vulkan::VulkanBackend::new() {
         let mut cache = super::MtpVulkanCache::default();
         let prompt = model.encode("abc").expect("encode");
@@ -1653,6 +1655,7 @@ fn mtp_enabled_and_token_by_token_draft_parity_cpu_and_vulkan() {
     );
 
     // When a Vulkan GPU is present, verify token-by-token draft ids + probs and full greedy loop.
+    #[cfg(not(target_os = "macos"))]
     if let Ok(vk) = infr_vulkan::VulkanBackend::new() {
         let mut vk_sess = MtpHeadSession::new_vulkan(
             &vk,

@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 // DiffusionGemma (docs/models/diffusion-gemma.md): validates the fused GPU entropy-bound
 // sampler reduction (`dg_eb_sample.comp`, `Op::EbSample`'s lowering) against a host reference
 // that's a straight port of `infr_core::sampling::eb_sample_row` — same math, same

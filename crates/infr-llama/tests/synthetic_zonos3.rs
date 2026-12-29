@@ -550,6 +550,7 @@ fn synthetic_zonos3_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_zonos3_vulkan_matches_cpu() {

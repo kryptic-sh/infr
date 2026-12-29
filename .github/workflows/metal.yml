@@ -7,9 +7,9 @@ name: Metal
 # a workflow on the default branch, so this file lands on `main` before it can
 # run a branch.
 #
-# It runs the Metal steps of `ci.yml`'s `macos` job without what an
-# `infr-metal`-only run does not need: the workspace build, and `glslc`. The job
-# id is `macos`, as in `ci.yml`,
+# It runs the Metal steps of `ci.yml`'s `macos` job without the workspace build
+# (macOS builds do not compile `infr-vulkan` or run `glslc`). The job id is
+# `macos`, as in `ci.yml`,
 # so rust-cache finds the cache `main` saves; the key also hashes the `CARGO_*`
 # and `RUST*` environment, so the workflow-level `env` below is `ci.yml`'s
 # exactly, and the `env` input is applied to the test step only. `save-if: false`
@@ -88,10 +88,6 @@ jobs:
           echo "::error::the whole-model leg is not built yet: metal-parity-through-ci S2"
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # `infr-llama` depends on `infr-vulkan`, whose build script runs `glslc`; an
-      # `infr-metal`-only run does not need it.
-      - if: ${{ inputs.whole_model || inputs.clippy }}
-        uses: ./.github/actions/install-glslc
       - uses: kryptic-sh/actions/rust-setup@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           components: clippy

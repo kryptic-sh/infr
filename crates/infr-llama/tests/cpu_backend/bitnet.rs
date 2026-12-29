@@ -174,6 +174,7 @@ fn cpu_bitnet_prefill_matches_transformers() {
 /// bitnet's causal prompt prefill through the Vulkan seam vs the CPU oracle, at each of the
 /// fixture's prompts. Bit-identical isn't expected (CPU f32 vs Vulkan f16), so this locks the #1
 /// next token, a tight whole-vocab cosine and the largest logit difference.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_bitnet() {

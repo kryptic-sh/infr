@@ -25,10 +25,12 @@
 //!   INFR_ACC_LLAMA="vulkan=<dump>,cpu=<dump>" \
 //!   cargo test -p infr-llama --release --test int8_prefill_accuracy -- --ignored --nocapture
 //! ```
+#[cfg(not(target_os = "macos"))]
 use std::path::Path;
 
 /// A `llama-perplexity --kl-divergence-base` file: the header, every window's tokens, and the
 /// scored rows' encoded log-probabilities.
+#[cfg(not(target_os = "macos"))]
 struct LlamaDump {
     n_ctx: usize,
     n_vocab: usize,
@@ -38,6 +40,7 @@ struct LlamaDump {
     rows: Vec<u8>,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl LlamaDump {
     fn read(path: &Path) -> Self {
         let b = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -91,6 +94,7 @@ impl LlamaDump {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn log_softmax(logits: &[f32]) -> Vec<f64> {
     let max = logits.iter().fold(f32::NEG_INFINITY, |a, &v| a.max(v)) as f64;
     let lse = logits
@@ -105,6 +109,7 @@ fn log_softmax(logits: &[f32]) -> Vec<f64> {
 /// `logits` as log-probabilities the way a `llama-perplexity --kl-divergence-base` dump stores and
 /// reads them back (the encoding `perplexity.cpp`'s `log_softmax` writes, in its f32 arithmetic): every logit more
 /// than 16 below the top raised to that floor, the rest rounded to 65535 steps above it.
+#[cfg(not(target_os = "macos"))]
 fn as_dumped(logits: &[f32]) -> Vec<f64> {
     let max = logits.iter().fold(f32::NEG_INFINITY, |a, &v| a.max(v));
     let min = logits
@@ -196,6 +201,7 @@ impl Score {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn line(&self, name: &str) -> String {
         let r = self.rows as f64;
         let ppl = if self.has_logits {
@@ -223,6 +229,7 @@ impl Score {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn model(path: &Path, f: impl FnOnce(&mut infr_llama::EngineConfig)) -> infr_llama::SeamModel {
     let mut cfg = infr_testkit::env_device_config();
     f(&mut cfg);
@@ -245,6 +252,7 @@ fn a_row_holding_a_nan_is_refused() {
     assert!(refused.is_err(), "a NaN log-probability");
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "measurement: needs INFR_ACC_MODEL, llama-perplexity dumps and a Vulkan GPU"]
 fn int8_prefill_accuracy_against_the_cpu_reference() {

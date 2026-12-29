@@ -3,11 +3,11 @@
 
 use super::hex;
 use anyhow::{Context, Result, ensure};
+use infr_core::config::resolve_vulkan_dev_index;
 use infr_llama::EngineConfig;
 use infr_llama::tolerance::PathClass;
 use infr_llama::tolerance::gate;
 use infr_llama::tolerance::oracle::weights_lines;
-use infr_vulkan::resolve_infr_dev_index;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -173,11 +173,11 @@ impl Card {
     /// Scoring opens no device, so it can only refuse an `INFR_DEV` that resolves to another
     /// index. One that names no Vulkan device asks for none.
     pub(super) fn check_asked(&self, asked: Option<&str>) -> Result<()> {
-        let Some(index) = resolve_infr_dev_index(asked)? else {
+        let Some(index) = resolve_vulkan_dev_index(asked).map_err(anyhow::Error::msg)? else {
             return Ok(());
         };
         ensure!(
-            resolve_infr_dev_index(Some(&self.dev))? == Some(index),
+            resolve_vulkan_dev_index(Some(&self.dev)).map_err(anyhow::Error::msg)? == Some(index),
             "INFR_DEV is {}, and the run was made on {} ({})",
             asked.unwrap_or_default(),
             self.dev,

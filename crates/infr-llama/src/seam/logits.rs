@@ -32,7 +32,7 @@ pub struct HostLogits {
 
 impl HostLogits {
     /// A session's decode row of `bytes` on `be`: written directly when the `Readback` buffer it
-    /// allocates is mapped device-local memory ([`infr_vulkan::mapped_device_local`]) or the
+    /// allocates is mapped device-local memory (`infr_vulkan::mapped_device_local`) or the
     /// device's `logits.decode_row` tuning is `direct`, otherwise through a device-local buffer.
     /// A buffer that is not a plain Vulkan one is written directly: a CPU or Metal buffer has no
     /// such distinction, and a multi-device wrapper's (tensor, expert or pipeline parallel) is not
@@ -141,8 +141,16 @@ fn write_direct(host: &dyn Buffer) -> bool {
     if let Some(direct) = test_hooks::FORCE_DIRECT.with(std::cell::Cell::get) {
         return direct;
     }
-    infr_vulkan::decode_logits_direct_for(host).unwrap_or(false)
-        || infr_vulkan::mapped_device_local(host).unwrap_or(true)
+    #[cfg(not(target_os = "macos"))]
+    {
+        infr_vulkan::decode_logits_direct_for(host).unwrap_or(false)
+            || infr_vulkan::mapped_device_local(host).unwrap_or(true)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = host;
+        true
+    }
 }
 
 /// The tests' handles on the choice: a forced placement, and counts of the standalone

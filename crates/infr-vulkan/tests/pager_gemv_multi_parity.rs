@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Proves `linear_native_id_multi_paged` (the multi-slot paged GEMV `execute_paged_moe`'s gate/up/
 //! down dispatches use) is correct WHEN CHAINED with a dependent dispatch in the SAME recording —
 //! not just in isolation. A single-dispatch-then-`finish()` test (`pager_gemv_parity.rs`) can't

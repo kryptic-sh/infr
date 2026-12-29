@@ -813,6 +813,7 @@ fn synthetic_kimi_k3_and_k31_refuse_metal_and_ep_backends() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_kimi_k3_and_k31_vulkan_matches_cpu() {

@@ -3,10 +3,11 @@
 infr builds, tests and runs natively on Linux, macOS (Apple Silicon) and Windows
 (x86_64, MSVC toolchain). This page gets a fresh machine from nothing to a green
 `cargo test` and a model generating, and lists the places where the platforms
-genuinely behave differently. The default backend is Vulkan on every OS; macOS
-has the native Metal backend ([backends/metal.md](backends/metal.md)), selected
-with `--dev metal`, `INFR_DEV=metal` or `[device] dev = "metal"`; every platform
-has the CPU reference backend.
+genuinely behave differently. Vulkan is the default backend on Linux and
+Windows; on macOS the default backend is native Metal
+([backends/metal.md](backends/metal.md)), selected explicitly with
+`--dev metal`, `INFR_DEV=metal` or `[device] dev = "metal"`. Every platform has
+the CPU reference backend.
 
 What has been verified where:
 
@@ -63,15 +64,17 @@ returns a reply. `devices` on its own confirms enumeration, not inference. See
 
 - **Rust, stable, 1.98 or newer.** `rust-toolchain.toml` selects `stable` with
   `clippy` and `rustfmt`; the workspace's `rust-version` is 1.98.
-- **`glslc`** (shaderc), which `crates/infr-vulkan/build/glslc.rs` runs on every
-  compute shader to produce SPIR-V at build time. There is no prebuilt fallback,
-  so it is a build requirement on every platform, macOS included, because
-  `infr-vulkan` is a dependency of `infr-cli` and `infr-llama` on all of them.
-  Use a current Vulkan SDK or shaderc 2026 or newer: shaderc 2026.1, 2026.3 and
-  2026.4 are known to build every shader, while 2023.8 (Ubuntu 24.04's package)
-  is known not to. The build runs the `glslc` on `PATH`, else `$VULKAN_SDK/Bin`
-  (or `bin`); if a shader fails to compile it stops with one message naming the
-  shader, the `glslc` and its version.
+- **`glslc`** (shaderc, **Linux and Windows only**), which
+  `crates/infr-vulkan/build/glslc.rs` runs on every compute shader to produce
+  SPIR-V at build time. There is no prebuilt fallback on Linux or Windows, so
+  `glslc` is a hard build requirement there. macOS builds CPU and Metal only
+  (`infr-vulkan` is compiled out for `target_os = "macos"`), so it does not need
+  `glslc`, shaderc, or Vulkan. Use a current Vulkan SDK or shaderc 2026 or
+  newer: shaderc 2026.1, 2026.3 and 2026.4 are known to build every shader,
+  while 2023.8 (Ubuntu 24.04's package) is known not to. The build runs the
+  `glslc` on `PATH`, else `$VULKAN_SDK/Bin` (or `bin`); if a shader fails to
+  compile it stops with one message naming the shader, the `glslc` and its
+  version.
 - **A GPU driver**, at runtime only. `ash` loads Vulkan at runtime, so no Vulkan
   library is needed to build (comment in `.github/workflows/ci.yml`).
   `--dev cpu` needs no GPU at all.
@@ -100,10 +103,10 @@ returns a reply. `devices` on its own confirms enumeration, not inference. See
 
 ### macOS
 
-- **`glslc`:** CI installs it with `brew install shaderc`
-  (`.github/actions/install-glslc`). The Vulkan backend is compiled on macOS and
-  is still the default there; to run Metal, select it as above. Whether Vulkan
-  works on a Mac without that (MoltenVK) is unverified.
+- **No `glslc` or Vulkan required:** `infr-vulkan` is compiled out on macOS, so
+  macOS builds CPU and Metal only without `glslc`/shaderc or any Vulkan
+  libraries. Native Metal is the default backend (`--dev vulkan` /
+  `INFR_DEV=vulkan` returns an error on macOS).
 - **Metal needs no shader compiler at build time:** `infr-metal` embeds its MSL
   sources with `include_str!` and compiles them at runtime through
   `newLibraryWithSource:` (`crates/infr-metal/src/shaders.rs`).
@@ -113,8 +116,7 @@ returns a reply. `devices` on its own confirms enumeration, not inference. See
 - **Apple Silicon:** CI covers `aarch64-apple-darwin` only, and it is the one
   macOS release target; `x86_64-apple-darwin` is not built, tested or published
   (`docs/testing/ci-matrix.md`), so an Intel Mac builds from source. The Metal
-  backend needs a real Metal device. macOS with MoltenVK as a Vulkan driver is
-  unverified.
+  backend needs a real Metal device.
 
 ### Windows
 
@@ -139,6 +141,8 @@ build script falls back to `%VULKAN_SDK%\Bin\glslc.exe` when `glslc` is not on
 `PATH`, so an old shell still builds.
 
 ### Check the install
+
+On Linux and Windows:
 
 ```bash
 glslc --version          # shaderc: see the known-good and known-bad releases above
@@ -167,9 +171,10 @@ cargo build --release -p infr-cli
 .\target\release\infr.exe run unsloth/Qwen3-0.6B-GGUF:Q4_K_M "What is the capital of France?"
 ```
 
-The first build compiles every shader variant — several hundred `glslc` runs,
-spread across all cores. Later builds recompile shaders only when something
-under `crates/infr-vulkan/shaders/` changes.
+On Linux and Windows, the first build compiles every Vulkan shader variant —
+several hundred `glslc` runs, spread across all cores. Later builds recompile
+shaders only when something under `crates/infr-vulkan/shaders/` changes. On
+macOS, `infr-vulkan` is compiled out and no shaders are compiled at build time.
 
 Models are cached where `huggingface_hub` and llama.cpp put them:
 `~/.cache/huggingface/hub` (on Windows `%USERPROFILE%\.cache\huggingface\hub`),
@@ -179,12 +184,15 @@ order is in `infr_hub::Store::discover` (`crates/infr-hub/src/store.rs`).
 
 ## Picking a GPU
 
-`infr devices` lists every Vulkan GPU with the index `--dev` takes. With no
-`--dev` infr binds the first **discrete** GPU; on a desktop with an APU that is
-the add-in card, not the integrated graphics. On macOS the Metal GPU is selected
-with `--dev metal` (or `INFR_DEV=metal`); the CLI accepts `VulkanN`, `metal` and
-`cpu` (`crates/infr-cli/src/backend.rs`). To use the iGPU (Windows shown; on
-Linux and macOS set the variable with `export INFR_DEV=Vulkan1`):
+`infr devices` lists every Vulkan GPU on Linux and Windows with the index
+`--dev` takes (on macOS `infr devices` errors because Vulkan is unavailable).
+With no `--dev`, infr binds the first **discrete** Vulkan GPU on Linux and
+Windows (on a desktop with an APU that is the add-in card, not the integrated
+graphics), and native **Metal** on macOS. On macOS `--dev metal` (or
+`INFR_DEV=metal`) selects Metal explicitly; the CLI accepts `VulkanN` (Linux and
+Windows), `metal` (macOS) and `cpu` (`crates/infr-cli/src/backend.rs`). To use
+the iGPU on Linux or Windows (PowerShell shown; on Linux set the variable with
+`export INFR_DEV=Vulkan1`):
 
 ```powershell
 infr devices
@@ -386,10 +394,11 @@ file.
 
 - **Ctrl-C** is `SIGINT` on Unix (`crates/infr-cli/src/main.rs`); the Windows
   entry below describes the same behaviour through a console handler.
-- **Metal on macOS** is the GPU backend when selected with `--dev metal` (it is
-  not the default), with its own shader path (above).
+- **Metal on macOS** is the default GPU backend, with its own shader path
+  (above).
 - **Unverified:** whether multi-GPU sharing across processes (`p2p.rs`,
-  `tp_sem.rs`, POSIX file descriptors) works on macOS.
+  `tp_sem.rs`, POSIX file descriptors) works on other POSIX targets beyond
+  Linux.
 
 ### Windows
 
@@ -423,17 +432,17 @@ file.
 
 ### All platforms
 
-- **`cannot run glslc`** — `glslc` is missing, or neither `PATH` nor
-  `VULKAN_SDK` reaches it. Install it as in Prerequisites; on Windows open a new
-  shell after installing the SDK.
-- **`glslc failed to compile shaders/...`** — the message names the shader, the
-  `glslc` that ran and its version, and what `glslc` printed. A diagnostic
-  usually means a shaderc too old for the shaders; install a current Vulkan SDK,
-  or put a newer `glslc` earlier on `PATH`. If it printed nothing, the `glslc`
-  install itself is broken.
-- **No Vulkan devices** — `vulkaninfo --summary` shows what the driver exposes;
-  if it lists nothing, the driver install is the problem, not infr. (On macOS
-  the GPU backend is Metal: pass `--dev metal`.)
+- **`cannot run glslc`** (Linux and Windows) — `glslc` is missing, or neither
+  `PATH` nor `VULKAN_SDK` reaches it. Install it as in Prerequisites; on Windows
+  open a new shell after installing the SDK.
+- **`glslc failed to compile shaders/...`** (Linux and Windows) — the message
+  names the shader, the `glslc` that ran and its version, and what `glslc`
+  printed. A diagnostic usually means a shaderc too old for the shaders; install
+  a current Vulkan SDK, or put a newer `glslc` earlier on `PATH`. If it printed
+  nothing, the `glslc` install itself is broken.
+- **No Vulkan devices** (Linux and Windows) — `vulkaninfo --summary` shows what
+  the driver exposes; if it lists nothing, the driver install is the problem,
+  not infr.
 
 ### Linux
 
@@ -445,8 +454,9 @@ file.
 
 ### macOS
 
-- **`cannot run glslc`** even though you plan to run Metal — the Vulkan backend
-  is still compiled; `brew install shaderc` (what CI does).
+- **`the Vulkan backend is not available on macOS`** — Vulkan is compiled out on
+  macOS; omit `--dev` (Metal is the default) or pass `--dev metal` /
+  `--dev cpu`.
 - Other macOS-specific failures are not recorded in the tree.
 
 ### Windows

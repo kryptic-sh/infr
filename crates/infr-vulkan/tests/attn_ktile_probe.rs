@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! PROBE (docs/backlog/decode-at-depth-workgroup-width.md) — LDS-staged **K-tile** decode
 //! attention pass 1.
 //!

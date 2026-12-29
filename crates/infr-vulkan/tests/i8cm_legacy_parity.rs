@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU↔host parity for the legacy 32-element (`Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`), IQ4
 //! (`IQ4_NL`, `IQ4_XS`), and low-bit K-quant (`Q3_K`, `Q2_K`) int8 cooperative-matrix prefill
 //! GEMMs (`native_gemm_i8cm_kq.comp`, both `_l` and `_m` tile geometries).

@@ -102,10 +102,12 @@ impl Binding<infr_metal::MetalBackend> for MetalBinding {
 /// fused `ffn_gate_up_exps` bank pages under `Role::Gate` and its mixed Q5_0/Q8_0 down banks
 /// split into per-byte-size pools (see `infr_vulkan::pager`'s MoE-session doc). The session's own
 /// placement pins stay per-session, entered as the scope around every call.
+#[cfg(not(target_os = "macos"))]
 struct VulkanBinding {
     pins: std::sync::Arc<crate::seam::PlacementPins>,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Binding<infr_vulkan::VulkanBackend> for VulkanBinding {
     fn enter(&self) -> Option<PlacementScope> {
         Some(PlacementScope::enter(self.pins.clone()))
@@ -172,6 +174,7 @@ impl DiffusionGemmaSession<CpuBackend> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl DiffusionGemmaSession<infr_vulkan::VulkanBackend> {
     pub(super) fn new_vulkan(
         be: infr_vulkan::VulkanBackend,
@@ -341,6 +344,7 @@ impl SeamModel {
 
     /// [`diffusion_gemma_cpu_session`](Self::diffusion_gemma_cpu_session)'s Vulkan twin, for the
     /// CPU/Vulkan cross-backend parity check.
+    #[cfg(not(target_os = "macos"))]
     pub fn diffusion_gemma_vulkan_session(
         &self,
         max_ctx: usize,

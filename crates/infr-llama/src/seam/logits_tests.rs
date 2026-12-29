@@ -885,6 +885,7 @@ mod tests {
     /// `logits.decode_row` picks the placement itself, with no test hook: `direct` never copies,
     /// `auto` copies once per decode step where the device's `Readback` memory is not mapped
     /// device-local, and the rows are the same bits either way.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     #[ignore = "requires a Vulkan GPU and Qwen3-0.6B"]
     fn the_decode_row_tuning_picks_the_placement_with_identical_rows() {
@@ -944,6 +945,7 @@ mod tests {
 
     /// Which placement the device's own `Readback` memory picks, printed for the report; a
     /// placement the device does not pick is still exercised by the tests above.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn readback_placement_follows_the_memory_type() {

@@ -235,7 +235,14 @@ pub fn dg_bench_run(
                 return Err(metal_unavailable());
             }
         } else {
-            one_rep!(model.diffusion_gemma_vulkan_session(max_ctx)?);
+            #[cfg(not(target_os = "macos"))]
+            {
+                one_rep!(model.diffusion_gemma_vulkan_session(max_ctx)?);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                return Err(vulkan_unavailable());
+            }
         }
     }
 

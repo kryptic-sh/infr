@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU bit-identity parity for fused `-DQ8` DeltaNet kernels (`deltanet_q8`,
 //! `deltanet_strided_q8`, `deltanet_decode_q8`, `deltanet_decode_strided_q8`,
 //! `deltanet_seq_split_q8`, `deltanet_chunked_split_q8`, `deltanet_chunked_q8`) against their

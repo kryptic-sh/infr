@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU↔host parity for the NEW batched dp4a mmq expert-GEMM dtypes: MXFP4 and NVFP4 (the
 //! MXFP4_MOE quant family — signed E2M1 codebook → dp4a, IQ4_NL's treatment; NVFP4 additionally
 //! splits each 32-block into two dp4a halves for its per-16 UE4M3 sub-block scales). Two

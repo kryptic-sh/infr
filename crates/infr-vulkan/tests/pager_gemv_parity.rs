@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Proves the MoE expert pager's LUT indirection (`infr_vulkan::pager::GpuPager` +
 //! `native_gemv_id_*_paged` shaders, `w_addr = arena_base + uint64_t(lut[expert_id]) *
 //! slot_bytes` slot-index addressing) computes the SAME GEMV a host

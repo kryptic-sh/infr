@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Decode split-K attention against a host reference: the partial pass and `attn_combine.comp`
 //! together must give the softmax attention a plain f64 loop gives, at every chunk count.
 //!

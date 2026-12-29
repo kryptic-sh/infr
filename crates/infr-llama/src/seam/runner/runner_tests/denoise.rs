@@ -619,6 +619,7 @@ fn a_routing_that_is_not_the_canvas_is_refused() {
 }
 
 /// One Vulkan slot with a prefilled prompt: [`Slot`]'s twin on the device.
+#[cfg(not(target_os = "macos"))]
 pub(super) struct VulkanSlot<'m> {
     pub(super) vk: infr_vulkan::VulkanBackend,
     g: &'m Gguf,
@@ -627,6 +628,7 @@ pub(super) struct VulkanSlot<'m> {
     state: Option<SeamKv>,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl<'m> VulkanSlot<'m> {
     /// `None`, with the skip noted, where no Vulkan device opens.
     pub(super) fn new(g: &'m Gguf, cfg: &'m Config) -> Option<Self> {
@@ -701,6 +703,7 @@ fn a_nan_logit_is_no_share_of_the_largest_entry() {
 /// A selection recorded on one backend forces the other: under the CPU's, under Vulkan's and
 /// under a shifted one, the two sides on the same selection are far closer than two selections
 /// are. This says nothing of the card's accuracy, which is the tolerance gate's.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_canvas_routing_crosses_from_the_cpu_to_vulkan_and_back() {

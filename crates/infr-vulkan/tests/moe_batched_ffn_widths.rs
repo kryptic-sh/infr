@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! `Op::MoeFfn` against an f64 host reference at expert widths the batched expert GEMMs' column
 //! tile does and does not divide, at row counts on both sides of the small-m threshold and of the
 //! GEMMs' row tiles.

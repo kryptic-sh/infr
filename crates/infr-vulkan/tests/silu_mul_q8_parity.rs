@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU bit-identity parity for fused `silu_mul_fused_q8`, `gelu_mul_fused_q8` and `silu_mul_q8`
 //! against separate `silu_mul_fused` / `gelu_mul_fused` / `silu_mul` + `quant_q8` dispatches over
 //! single-row and multi-row shapes (`rows = 1, 2, 4, 8, 16, 64`, `nff = 256, 3072, 12288`), with

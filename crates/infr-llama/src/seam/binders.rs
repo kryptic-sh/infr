@@ -2,27 +2,38 @@
 
 use super::*;
 
+#[cfg(not(target_os = "macos"))]
 mod ep;
+#[cfg(not(target_os = "macos"))]
 mod moe;
+#[cfg(not(target_os = "macos"))]
 mod pipeline;
+#[cfg(not(target_os = "macos"))]
 mod tp;
 
+#[cfg(not(target_os = "macos"))]
 pub use ep::expert_parallel_devices;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 pub use ep::expert_parallel_guard;
+#[cfg(not(target_os = "macos"))]
 pub use ep::generate_moe_vulkan_ep;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 pub(super) use moe::DenseStreamParams;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 pub(super) use moe::decide_dense_residency;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 pub(super) use moe::decide_dense_stream_budget;
+#[cfg(not(target_os = "macos"))]
 pub use moe::vulkan_moe_binder;
+#[cfg(not(target_os = "macos"))]
 pub use pipeline::generate_dense_vulkan_pipeline;
+#[cfg(not(target_os = "macos"))]
 pub use pipeline::pipeline_devices;
+#[cfg(not(target_os = "macos"))]
 pub use tp::generate_dense_vulkan_tp;
+#[cfg(not(target_os = "macos"))]
 pub use tp::tensor_parallel_devices;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 pub use tp::{tp_guard, tp_weight_role};
 
 /// The CPU seam weight binder, hoisted so the CPU runner and every CPU `verify_*` entry share one
@@ -186,6 +197,7 @@ fn dense_weight_dims(g: &Gguf, cfg: &Config, name: &str, numel: usize) -> Option
 /// that the cap can split it along `out_f` into aligned row chunks. Refuses a too-small cap cleanly
 /// at load time with an error naming the config key and minimum required value instead of panicking
 /// later at record time. Covers every dense weight (not only LM head and embedding tables).
+#[cfg(not(target_os = "macos"))]
 pub(super) fn check_bda_dense_chunk_cap(
     name: &str,
     dtype: DType,
@@ -204,6 +216,7 @@ pub(super) fn check_bda_dense_chunk_cap(
 ///
 /// Every backend gets the SAME `Arc<Config>`: there are no per-device configs, and the multi-GPU
 /// paths all read one process environment.
+#[cfg(not(target_os = "macos"))]
 fn open_vulkan_devices(
     devices: &[usize],
     ec: &EngineConfig,
@@ -222,6 +235,7 @@ fn open_vulkan_devices(
 /// dense-attention Qwen3/Llama/Gemma only, rejecting MoE / qwen35 DeltaNet / gemma-E2B /
 /// diffusion-gemma with a clear per-flag message (`label` = the env var). Expert parallelism has
 /// its own guard (it REQUIRES MoE).
+#[cfg(not(target_os = "macos"))]
 pub(super) fn dense_multi_gpu_guard(cfg: &Config, label: &str) -> AResult<()> {
     // Ahead of the MoE refusal, whose advice (expert parallelism) refuses gpt-oss too.
     if cfg.gpt_oss {
@@ -257,6 +271,7 @@ pub(super) fn dense_multi_gpu_guard(cfg: &Config, label: &str) -> AResult<()> {
 /// eight trailing hooks (constraint / verify / verify_ids / logits_out / h_out / denoise_req /
 /// req) all unused. The shared tail of the multi-GPU `generate_*` wrappers, run inside
 /// [`backend_chunk_scope`] so the prefill chunk is sized for `be`'s devices.
+#[cfg(not(target_os = "macos"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -301,6 +316,7 @@ pub(super) fn run_dense_oneshot(
 
 /// The Vulkan binder the one-shot verify forwards and MTP Vulkan paths share: check the BDA chunk
 /// cap on dense weights, pad each weight to a 4-byte multiple, and upload it.
+#[cfg(not(target_os = "macos"))]
 pub fn vulkan_upload_bind<'a>(
     vk: &'a infr_vulkan::VulkanBackend,
     g: &'a Gguf,

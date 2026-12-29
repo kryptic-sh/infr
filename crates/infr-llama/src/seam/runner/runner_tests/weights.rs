@@ -281,6 +281,7 @@ fn qwen35_hadamard_folded_matches_unfolded_on_cpu() {
 
 /// The Vulkan half of `qwen35_hadamard_folded_matches_unfolded_on_cpu`: the folded model on the
 /// device scores like the CPU reference of the same file.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn qwen35_hadamard_folded_vulkan_matches_cpu() {
@@ -669,6 +670,7 @@ fn norm_weights_reach_the_backend_as_f32_from_f16_and_bf16_files() {
 /// leaves every tensor its own unit where it does not. The synthetic llama's q/k/v are made
 /// q8_0 so the q/k/v concatenation applies at all (it needs a native quantized dtype); neither
 /// cached GPU model takes either concatenation.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn weight_upload_units_follow_the_runner_concatenations() {
     use infr_core::WeightSource;

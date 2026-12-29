@@ -93,7 +93,7 @@ pub struct KvSplit {
 /// memory are free before the first buffer, `reserve` ([`kv_spill_reserve`]) must stay free and
 /// `cap` ([`kv_spill_cap`]) bounds what the cache places in device memory:
 /// every buffer of [`kv_slot_allocs`], slot after slot, in the order the runner allocates them,
-/// through the backend's own placement rule ([`infr_vulkan::kv_vram_bytes`]), which keeps one
+/// through the backend's own placement rule ([`infr_core::budget::kv_vram_bytes`]), which keeps one
 /// more buffer's commitment free past the reserve (the placement's granularity). The one answer to
 /// "how much of this cache goes to VRAM" for the fit before the load, placement and the re-clamp
 /// after it, each passing the room as it knows it; the allocation applies the same rule to the
@@ -128,7 +128,7 @@ pub fn kv_spill_split(
                 .map(move |b| (b as u64, align.commit.committed(b as u64)))
         })
     };
-    let vram = infr_vulkan::kv_vram_bytes(buffers(), room, reserve, cap);
+    let vram = infr_core::budget::kv_vram_bytes(buffers(), room, reserve, cap);
     KvSplit {
         vram,
         host: buffers().map(|(_, c)| c).sum::<u64>() - vram,
@@ -136,9 +136,9 @@ pub fn kv_spill_split(
 }
 
 /// The diagnostic cap `kv.overflow_vram_mib` puts on a spilled cache's device memory
-/// ([`infr_vulkan::kv_overflow_vram_cap`]), which the allocation applies: every split passes it.
+/// ([`infr_core::budget::kv_overflow_vram_cap`]), which the allocation applies: every split passes it.
 pub fn kv_spill_cap(ec: &EngineConfig) -> Option<u64> {
-    infr_vulkan::kv_overflow_vram_cap(ec)
+    infr_core::budget::kv_overflow_vram_cap(ec)
 }
 
 /// Refuse a spilled cache whose run cannot keep its reserve: `Err`, with the terms, when the

@@ -2,15 +2,18 @@
 //! on CPU or Vulkan.
 
 use super::ChatModel;
+#[cfg(not(target_os = "macos"))]
+use crate::diffusion::VulkanMaskedDiffusionSession;
 use crate::diffusion::{
     CpuMaskedDiffusionSession, MaskedDiffusionParams, MaskedDiffusionSession, StepView,
-    VulkanMaskedDiffusionSession, masked_diffusion_generate,
+    masked_diffusion_generate,
 };
 use crate::{GenStats, SeamModel};
 use anyhow::Result;
 
 enum TextDiffusionSession {
     Cpu(Box<CpuMaskedDiffusionSession>),
+    #[cfg(not(target_os = "macos"))]
     Vulkan(Box<VulkanMaskedDiffusionSession>),
 }
 
@@ -18,6 +21,7 @@ impl TextDiffusionSession {
     fn reset(&mut self) {
         match self {
             Self::Cpu(s) => s.reset(),
+            #[cfg(not(target_os = "macos"))]
             Self::Vulkan(s) => s.reset(),
         }
     }
@@ -27,13 +31,14 @@ impl MaskedDiffusionSession for TextDiffusionSession {
     fn step_logits(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<Vec<f32>> {
         match self {
             Self::Cpu(s) => s.step_logits(model, tokens),
+            #[cfg(not(target_os = "macos"))]
             Self::Vulkan(s) => s.step_logits(model, tokens),
         }
     }
 }
 
 /// Masked text-diffusion chat adapter (`dream`, `llada`, `llada-moe`) running on CPU
-/// ([`CpuMaskedDiffusionSession`]) or Vulkan ([`VulkanMaskedDiffusionSession`]) via
+/// ([`CpuMaskedDiffusionSession`]) or Vulkan (`VulkanMaskedDiffusionSession`) via
 /// [`masked_diffusion_generate`].
 pub struct TextDiffusionChat {
     model: SeamModel,
@@ -58,6 +63,7 @@ impl TextDiffusionChat {
     }
 
     /// Production Vulkan session on the default GPU.
+    #[cfg(not(target_os = "macos"))]
     pub fn new_vulkan(model: SeamModel) -> Self {
         Self {
             model,
@@ -67,6 +73,7 @@ impl TextDiffusionChat {
     }
 
     /// Production Vulkan session pinned to physical device `idx` (`VulkanN`).
+    #[cfg(not(target_os = "macos"))]
     pub fn new_vulkan_on(model: SeamModel, idx: usize) -> Self {
         Self {
             model,
@@ -81,6 +88,7 @@ impl TextDiffusionChat {
                 self.model.config(),
                 self.model.engine_cfg(),
             )),
+            #[cfg(not(target_os = "macos"))]
             TextDiffusionSession::Vulkan(s) => Ok(s.ensure_session(&self.model)?.max_ctx),
         }
     }
@@ -188,6 +196,7 @@ impl ChatModel for TextDiffusionChat {
     fn device_name(&self) -> Option<String> {
         match &self.sess {
             TextDiffusionSession::Cpu(_) => Some("cpu".into()),
+            #[cfg(not(target_os = "macos"))]
             TextDiffusionSession::Vulkan(s) => s.device_name(),
         }
     }
@@ -198,6 +207,7 @@ impl ChatModel for TextDiffusionChat {
                 self.model.config(),
                 self.model.engine_cfg(),
             )),
+            #[cfg(not(target_os = "macos"))]
             TextDiffusionSession::Vulkan(s) => s.max_ctx().or_else(|| {
                 Some(crate::seam::one_shot_ctx(
                     self.model.config(),
@@ -212,6 +222,7 @@ impl ChatModel for TextDiffusionChat {
     }
 
     fn warmup(&mut self) -> Result<()> {
+        #[cfg(not(target_os = "macos"))]
         if matches!(self.sess, TextDiffusionSession::Vulkan(_)) {
             crate::with_profiling_suppressed(|| -> Result<()> {
                 let tok = self.model.config().mask_token.unwrap_or(0);

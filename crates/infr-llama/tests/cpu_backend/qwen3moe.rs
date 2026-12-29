@@ -7,6 +7,7 @@ use super::*;
 /// quant tolerance) — a numeric path the f32 CPU oracle can diverge from on a near-tie greedy
 /// pick, so per the repo convention this locks its OWN golden (deterministic + read for
 /// coherence; refresh with INFR_BLESS=1) instead of comparing token-for-token.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_golden_qwen3moe() {
@@ -85,6 +86,7 @@ fn cpu_golden_qwen3moe() {
 /// a coarser-precision route that `gpu_seam_golden_qwen3moe`'s own doc notes CAN diverge from the
 /// f32 CPU oracle on a near-tie greedy pick, which would make any divergence here ambiguous
 /// (quantization noise vs a real bug).
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_paged_moe_matches_resident_and_cpu() {
@@ -175,6 +177,7 @@ fn gpu_seam_paged_moe_matches_resident_and_cpu() {
 /// `INFR_UBATCH=1` pins both legs to the same expert kernels, as in
 /// `gpu_seam_paged_moe_matches_resident_and_cpu`: without it the resident run takes the batched
 /// int8 prefill path the paged run cannot, and a near-tie divergence would be ambiguous.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU and Qwen3-30B-A3B: run with --include-ignored on a GPU box"]
 fn gpu_moe_promotes_a_layer_after_the_ballast_frees() {
@@ -287,6 +290,7 @@ fn gpu_moe_promotes_a_layer_after_the_ballast_frees() {
 /// banks, so neither tier holds its working set and experts are genuinely re-read into recycled
 /// slots — the case where a wrong slot or a wrong file offset yields plausible garbage rather than
 /// an error.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_paged_moe_host_tier_matches_resident() {

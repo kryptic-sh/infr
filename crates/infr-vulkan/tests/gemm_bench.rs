@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Perf micro-benchmarks with zero-filled weights and activations; no parity claim, but for the
 //! comparison `decode_attn_variants_bench` opens with.
 //! Integrated devices use reduced shapes before recording any work. Unsupported direct coopmat

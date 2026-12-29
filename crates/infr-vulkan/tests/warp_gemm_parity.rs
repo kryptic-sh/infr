@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! Bitwise parity for the Q4K warp GEMM A_GLOBAL pairs (n128_ag and sk_ag, resident vs
 //! `-DSTREAMED` twin) — the prefill-hot tile variants weight_addr_parity.rs doesn't cover.
 //! Born as the resident-BDA perf campaign's ISA probe and kept for the coverage; it still doubles

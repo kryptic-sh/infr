@@ -446,9 +446,9 @@ contributor's M3 Pro the tests launch all 20.
    S9?** If the table retires first, Metal has no gate in between.
 3. **Copy the `macos` job's Metal steps, or a reusable workflow?** A reusable
    workflow changes the check's name; does branch protection match it?
-4. **[`macos-default-backend`](../backlog/macos-default-backend.md):** should a
-   Mac with no `--dev` default to Metal? Today `resolve_backend` falls back to
-   `Vulkan(None)` with no device.
+4. **Resolved:** on macOS with no `--dev`, `resolve_backend` now defaults to
+   `Backend::Metal`, and `infr-vulkan` / `glslc` are decoupled from macOS
+   builds.
 5. **Does [pq2_0m-kv-cache](pq2_0m-kv-cache.md) S4** (Metal `PQ2_0M`) wait for
    S2 and S8? Its op-level check may need only S1 and a Metal write and read;
    its whole-model check would need S2, and the shadow gate S8. Decide, then

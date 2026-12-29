@@ -203,6 +203,7 @@ fn synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time() {
 /// path the one-row run takes (and caps its chunk); if those kernels gain partial-tile support, the
 /// chunked run moves to int8 activations and this bound will need revisiting. Against the CPU they
 /// are int8-activation rounding apart, too far to judge the mapping.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time() {
@@ -246,6 +247,7 @@ const ML3_VULKAN_ORACLE_MAX_ABS: f32 = 1e-2;
 /// `attn_temp.comp` on the prefill chunk and on every decode step. Vulkan's MLA reads an f16 cache
 /// only, so it is held tightly to the CPU at that cache, and to llama.cpp at the f16 cache's own
 /// distance from it.
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral_large3_matches_llama_cpp() {
@@ -315,6 +317,7 @@ fn synthetic_mistral_large3_temperature_is_inert_before_its_length() {
     temperature_is_inert_before_its_length(cpu_logits_of);
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral_large3_temperature_is_inert_before_its_length() {

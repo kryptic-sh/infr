@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! GPU bit-identity parity for fused `mul_sigmoid_q8` against `mul_sigmoid` followed by
 //! `quant_q8` over flat, per-row strided and head-interleaved gate layouts.
 

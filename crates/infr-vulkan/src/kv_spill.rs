@@ -68,76 +68,7 @@ pub const KV_SPILL: SpillNouns<'static> = SpillNouns {
                  on the spilled layers). Spilled KV bytes are exempt from the VRAM budget guard.",
 };
 
-/// Diagnostic cap (in MiB) on CUMULATIVE KV bytes the VRAM-first spill will place in device-local
-/// VRAM before spilling the rest to host: `INFR_KV_OVERFLOW_VRAM_MIB`. Unset ⇒ no cap (spill only
-/// when VRAM is genuinely full). `0` ⇒ nothing resident (whole-host). Its ONLY purpose is to make
-/// the partial-spill mix and the whole-host case reproducible on models that would otherwise fit
-/// entirely — for tests and apples-to-apples benchmarking. Gates KV placement alone, never the real
-/// VRAM guard. Ignored when `INFR_KV_OVERFLOW` is off.
-///
-/// Carried on the `Config` in MiB (`kv.overflow_vram_mib`); the byte conversion is this accessor's.
-///
-/// It costs nothing when unset, and it is what makes a partial-spill placement reproducible on
-/// hardware where the model would otherwise fit, so a placement bug can be re-created on a machine
-/// that is not the one that hit it.
-pub fn kv_overflow_vram_cap(cfg: &infr_core::config::Config) -> Option<u64> {
-    infr_core::budget::mib_bytes(cfg.kv.overflow_vram_mib)
-}
-
-/// `INFR_KV_OVERFLOW`'s placement rule for one KV buffer of `bytes`: it goes to device memory when
-/// the diagnostic cap ([`kv_overflow_vram_cap`]) admits it beside the KV bytes `placed` there
-/// already ([`SpillTally::admits`]), and, with `used` of the guard's `budget` taken, the
-/// `committed` bytes it takes there (`Backend::kv_alloc_cost`) leave `reserve` free **and one more
-/// buffer of that size free beyond it**; to system RAM otherwise.
-///
-/// The second buffer is the placement's granularity: a cache places whole buffers, so the last one
-/// that fits takes the room right up to the line, and whatever the device commits past a buffer's
-/// price (a host-mapped buffer's GPU page tables, a driver that rounds or re-budgets —
-/// docs/backlog/kv-estimate-left.md) comes out of the reserve instead. Holding one buffer of room
-/// past the reserve absorbs it; the MX550's measured overshoot is recorded with its run in
-/// `docs/kernel-tuning.md`, "A whole-buffer placement past the price". A cache whose whole extent
-/// fits with one buffer to spare still places every buffer.
-///
-/// The allocation decides each buffer with it against the live budget and this backend's tally;
-/// [`kv_vram_bytes`] applies it to a whole cache before anything is allocated.
-pub fn kv_stays_in_vram(
-    used: u64,
-    budget: u64,
-    reserve: u64,
-    committed: u64,
-    placed: &SpillTally,
-    cap: Option<u64>,
-    bytes: u64,
-) -> bool {
-    let want = committed.saturating_mul(2).saturating_add(reserve);
-    placed.admits(cap, bytes) && pool::fits_budget(used, want, budget)
-}
-
-/// The device-memory bytes, as committed, of a KV cache whose buffers ask for `bytes` and commit
-/// `committed` each (`(bytes, committed)`, in the order they are allocated) that
-/// `INFR_KV_OVERFLOW`'s placement keeps in device memory when `room` is free before the first,
-/// `reserve` must stay free, one more buffer of a placed buffer's size must stay free past it
-/// ([`kv_stays_in_vram`]) and `cap` bounds the KV bytes it places there
-/// ([`kv_stays_in_vram`], buffer by buffer: one that does not fit goes to system RAM, and a
-/// smaller one after it can still fit). The rest of the cache is what spills. The cap is counted
-/// from this cache's first buffer, where the allocation counts it over the backend's life: a cache
-/// allocated after another on the same backend has less of it left.
-pub fn kv_vram_bytes(
-    buffers: impl IntoIterator<Item = (u64, u64)>,
-    room: u64,
-    reserve: u64,
-    cap: Option<u64>,
-) -> u64 {
-    let placed = SpillTally::default();
-    buffers.into_iter().fold(0, |used, (bytes, c)| {
-        if kv_stays_in_vram(used, room, reserve, c, &placed, cap, bytes) {
-            placed.record_vram(bytes);
-            used + c
-        } else {
-            used
-        }
-    })
-}
+pub use infr_core::budget::{kv_overflow_vram_cap, kv_stays_in_vram, kv_vram_bytes};
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {

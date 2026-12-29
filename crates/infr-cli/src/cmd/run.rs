@@ -204,54 +204,64 @@ pub fn cmd_run(
     // every rank, each computes only its band's experts, and one P2P all-reduce per MoE layer
     // combines the partial expert outputs. MoE models only; output equals single-device to
     // reduction-order tolerance.
-    type OneShot = anyhow::Result<(String, infr_llama::GenStats)>;
-    type Generate = fn(&infr_llama::SeamModel, &[usize], &str, usize) -> OneShot;
-    let multi_gpu: Option<(&str, &str, &[usize], Generate)> =
-        if let Some(devices) = infr_llama::seam::pipeline_devices(cfg) {
-            Some((
-                "INFR_PIPELINE",
-                "dense",
-                devices,
-                infr_llama::SeamModel::generate_dense_vulkan_pipeline,
-            ))
-        } else if let Some(devices) = infr_llama::seam::tensor_parallel_devices(cfg) {
-            Some((
-                "INFR_TENSOR_PARALLEL",
-                "dense",
-                devices,
-                infr_llama::SeamModel::generate_dense_vulkan_tp,
-            ))
-        } else if let Some(devices) = infr_llama::seam::expert_parallel_devices(cfg) {
-            Some((
-                "INFR_EXPERT_PARALLEL",
-                "MoE",
-                devices,
-                infr_llama::SeamModel::generate_moe_vulkan_ep,
-            ))
-        } else {
-            None
-        };
-    if let Some((var, kind, devices, generate)) = multi_gpu {
-        let Some(msg) = message else {
-            anyhow::bail!(
-                "{var} runs one-shot: pass a message, e.g. \
-                 {var}=Vulkan0,Vulkan1 infr run {model} \"your prompt\""
-            );
-        };
-        if is_dg || is_text_diff || !matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
-            anyhow::bail!(
-                "{var} is a Vulkan {kind} path — not compatible with INFR_DEV=cpu / INFR_DEV=metal / diffusion"
-            );
+    #[cfg(target_os = "macos")]
+    if cfg.multi.pipeline.is_some()
+        || cfg.multi.tensor_parallel.is_some()
+        || cfg.multi.expert_parallel.is_some()
+    {
+        return Err(vulkan_unavailable());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        type OneShot = anyhow::Result<(String, infr_llama::GenStats)>;
+        type Generate = fn(&infr_llama::SeamModel, &[usize], &str, usize) -> OneShot;
+        let multi_gpu: Option<(&str, &str, &[usize], Generate)> =
+            if let Some(devices) = infr_llama::seam::pipeline_devices(cfg) {
+                Some((
+                    "INFR_PIPELINE",
+                    "dense",
+                    devices,
+                    infr_llama::SeamModel::generate_dense_vulkan_pipeline,
+                ))
+            } else if let Some(devices) = infr_llama::seam::tensor_parallel_devices(cfg) {
+                Some((
+                    "INFR_TENSOR_PARALLEL",
+                    "dense",
+                    devices,
+                    infr_llama::SeamModel::generate_dense_vulkan_tp,
+                ))
+            } else if let Some(devices) = infr_llama::seam::expert_parallel_devices(cfg) {
+                Some((
+                    "INFR_EXPERT_PARALLEL",
+                    "MoE",
+                    devices,
+                    infr_llama::SeamModel::generate_moe_vulkan_ep,
+                ))
+            } else {
+                None
+            };
+        if let Some((var, kind, devices, generate)) = multi_gpu {
+            let Some(msg) = message else {
+                anyhow::bail!(
+                    "{var} runs one-shot: pass a message, e.g. \
+                     {var}=Vulkan0,Vulkan1 infr run {model} \"your prompt\""
+                );
+            };
+            if is_dg || is_text_diff || !matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
+                anyhow::bail!(
+                    "{var} is a Vulkan {kind} path — not compatible with INFR_DEV=cpu / INFR_DEV=metal / diffusion"
+                );
+            }
+            let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
+            let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg)?;
+            let rendered = loaded.render_chat(msg)?;
+            let (out, stats) =
+                checked_one_shot(&watch, || generate(&loaded, devices, &rendered, max_new))?;
+            // print-ok: program OUTPUT — the one-shot generated text, the point of the command.
+            println!("{out}");
+            warn_if_cut(&stats);
+            return Ok(());
         }
-        let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
-        let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg)?;
-        let rendered = loaded.render_chat(msg)?;
-        let (out, stats) =
-            checked_one_shot(&watch, || generate(&loaded, devices, &rendered, max_new))?;
-        // print-ok: program OUTPUT — the one-shot generated text, the point of the command.
-        println!("{out}");
-        warn_if_cut(&stats);
-        return Ok(());
     }
 
     // Build the per-backend generation primitive (`ChatModel`) — the ONE `build_chat_model` funnel

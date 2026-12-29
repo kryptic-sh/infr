@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "macos"))]
 //! F16 and F32 dense weights stream: an `Op::Linear` whose weight is a registered
 //! `DensePagerSession` block of a float dtype runs the resident float dispatch (`float_linear` in
 //! the adapter) with the arena slot's address in place of the resident buffer's.

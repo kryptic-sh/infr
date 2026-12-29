@@ -25,7 +25,10 @@
 //! features too, so a code path gated on "the active tier is at least X" may use the features of
 //! X and of every tier below it.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::thread::ThreadId;
 
 use crate::math;
 
@@ -159,40 +162,44 @@ impl SimdTier {
     }
 }
 
-/// The active tier, as `index + 1` into [`SimdTier::ALL`]; 0 until the first call resolves it.
-/// Only this architecture's tiers are ever stored, and each one's discriminant is its index in
-/// `ALL` (`names_and_order` holds that), so every other architecture's tier compares above every
-/// stored value.
-static ACTIVE: AtomicU8 = AtomicU8::new(0);
+/// Packed active tier + capped bit:
+/// - `0` until the first call resolves [`SimdTier::best`];
+/// - otherwise `(tier as u8 + 1) | (CAPPED_BIT if tier < best else 0)`.
+///
+/// Packing both into one `AtomicU8` guarantees `active()`, `allows()`, and `capped()` cannot
+/// observe a torn pair across a concurrent [`set_max`].
+static STATE: AtomicU8 = AtomicU8::new(0);
+const TIER_MASK: u8 = 0x7f;
+const CAPPED_BIT: u8 = 0x80;
 
 fn encode(t: SimdTier) -> u8 {
     debug_assert!(t.native(), "{t:?} is not one of this architecture's tiers");
     t as u8 + 1
 }
 
-fn decode(n: u8) -> SimdTier {
-    SimdTier::ALL[n as usize - 1]
+fn decode(s: u8) -> SimdTier {
+    SimdTier::ALL[(s & TIER_MASK) as usize - 1]
 }
 
 /// The tier code runs at: the one [`set_max`] last chose, else [`SimdTier::best`], installed on
 /// first use.
 #[inline]
 pub fn active() -> SimdTier {
-    match ACTIVE.load(Ordering::Relaxed) {
+    match STATE.load(Ordering::Acquire) {
         0 => install_first(SimdTier::best()),
-        n => decode(n),
+        s => decode(s),
     }
 }
 
-/// Whether code of tier `t` may run: `active() >= t`, as one relaxed load and one integer
+/// Whether code of tier `t` may run: `active() >= t`, as one acquire load, bit-mask, and integer
 /// comparison. Every SIMD dispatch in the CPU backend asks this per call (per weight row, for the
 /// batch kernels), so it is kept to that. False for every other architecture's tier.
 #[inline(always)]
 pub fn allows(t: SimdTier) -> bool {
-    match ACTIVE.load(Ordering::Relaxed) {
+    match STATE.load(Ordering::Acquire) {
         0 => allows_first(t),
         // `encode(a) = a + 1`, so `a >= t` is `encode(a) > t`.
-        n => n > t as u8,
+        s => (s & TIER_MASK) > t as u8,
     }
 }
 
@@ -206,14 +213,12 @@ fn allows_first(t: SimdTier) -> bool {
 /// a first use racing a [`set_max`] must not overwrite the tier that call chose.
 #[cold]
 fn install_first(auto: SimdTier) -> SimdTier {
-    match ACTIVE.compare_exchange(0, encode(auto), Ordering::Relaxed, Ordering::Relaxed) {
+    // `auto` is `SimdTier::best()`, so `CAPPED_BIT` is unset.
+    match STATE.compare_exchange(0, encode(auto), Ordering::AcqRel, Ordering::Acquire) {
         Ok(_) => auto,
-        Err(n) => decode(n),
+        Err(s) => decode(s),
     }
 }
-
-/// Whether a ceiling below [`SimdTier::best`] is in force: false until [`set_max`] lowers it.
-static CAPPED: AtomicBool = AtomicBool::new(false);
 
 /// Whether [`set_max`] put a ceiling below [`SimdTier::best`] in force. The CPU backend reads it
 /// once per graph to choose between its two compilations of the interpreter: with no ceiling, the
@@ -222,7 +227,78 @@ static CAPPED: AtomicBool = AtomicBool::new(false);
 /// one, the dispatch that asks [`allows`] at every call.
 #[inline]
 pub fn capped() -> bool {
-    CAPPED.load(Ordering::Relaxed)
+    (STATE.load(Ordering::Acquire) & CAPPED_BIT) != 0
+}
+
+struct GuardState {
+    owner: Option<ThreadId>,
+    depth: usize,
+}
+
+static GUARD: Mutex<GuardState> = Mutex::new(GuardState {
+    owner: None,
+    depth: 0,
+});
+static GUARD_CV: Condvar = Condvar::new();
+
+/// Scoped exclusive guard over the process-wide SIMD tier ceiling.
+///
+/// Tests that change or assert on the process-wide ceiling (`set_max`, `CpuBackend::new_with`
+/// with `max_tier`, `active`, `capped`) hold this guard so concurrent tests in the same test
+/// binary cannot overwrite or observe each other's temporary ceiling.
+///
+/// Re-entrant on the thread holding the guard: [`set_max`] calls from the owning thread succeed
+/// immediately, while [`set_max`] calls from any other thread block until the guard is dropped.
+/// Acquiring the outermost guard resets the ceiling to uncapped (`None`), and dropping the
+/// outermost guard restores it to uncapped (`None`).
+pub struct SimdTierGuard {
+    _not_send: PhantomData<*const ()>,
+}
+
+impl SimdTierGuard {
+    /// Acquire exclusive control over the process-wide SIMD tier ceiling, waiting if another
+    /// thread currently holds a [`SimdTierGuard`].
+    pub fn new() -> Self {
+        let me = std::thread::current().id();
+        let mut st = GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        while st.depth > 0 && st.owner != Some(me) {
+            st = GUARD_CV.wait(st).unwrap_or_else(PoisonError::into_inner);
+        }
+        if st.depth == 0 {
+            store_max(None);
+        }
+        st.owner = Some(me);
+        st.depth += 1;
+        Self {
+            _not_send: PhantomData,
+        }
+    }
+}
+
+impl Default for SimdTierGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for SimdTierGuard {
+    fn drop(&mut self) {
+        let mut st = GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        st.depth -= 1;
+        if st.depth == 0 {
+            store_max(None);
+            st.owner = None;
+            GUARD_CV.notify_all();
+        }
+    }
+}
+
+fn store_max(max: Option<SimdTier>) -> SimdTier {
+    let best = SimdTier::best();
+    let tier = max.map_or(best, |m| m.min(best));
+    let packed = encode(tier) | if tier < best { CAPPED_BIT } else { 0 };
+    STATE.store(packed, Ordering::Release);
+    tier
 }
 
 /// Run at most `max` from now on (`None`: no ceiling, the widest tier the CPU has), and return
@@ -230,12 +306,16 @@ pub fn capped() -> bool {
 /// [`SimdTier::best`]: it is a ceiling, not a demand. Another architecture's tier ranks above
 /// every tier of this one, so it is clamped the same way. This is the `kernels.cpu.max_tier`
 /// debug setting, and it is process-wide: the last call wins for every thread and every backend.
+///
+/// If another thread currently holds a [`SimdTierGuard`], this blocks until that guard is
+/// dropped so concurrent ceiling tests cannot overwrite one another.
 pub fn set_max(max: Option<SimdTier>) -> SimdTier {
-    let best = SimdTier::best();
-    let tier = max.map_or(best, |m| m.min(best));
-    ACTIVE.store(encode(tier), Ordering::Relaxed);
-    CAPPED.store(tier < best, Ordering::Relaxed);
-    tier
+    let me = std::thread::current().id();
+    let mut st = GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+    while st.depth > 0 && st.owner != Some(me) {
+        st = GUARD_CV.wait(st).unwrap_or_else(PoisonError::into_inner);
+    }
+    store_max(max)
 }
 
 #[cfg(test)]
@@ -280,6 +360,7 @@ mod tests {
     /// stores unconditionally.
     #[test]
     fn ceiling_clamps_and_first_use_never_overwrites() {
+        let _guard = SimdTierGuard::new();
         for t in SimdTier::NAMED.into_iter().filter(|t| !t.supported()) {
             assert_eq!(set_max(Some(t)), SimdTier::best(), "{t:?}");
             assert_eq!(active(), SimdTier::best());
@@ -301,5 +382,51 @@ mod tests {
             assert_eq!(allows(t), t.supported(), "{t:?}");
         }
         assert_eq!(math::tier(), SimdTier::best().math());
+    }
+
+    /// The packed `STATE` atomic never tears `capped` from `active`, and `SimdTierGuard`
+    /// serializes concurrent threads that alter the ceiling and restores `None` on drop.
+    #[test]
+    fn tier_guard_serializes_concurrent_ceilings_and_never_tears() {
+        use std::sync::atomic::AtomicUsize;
+
+        let _outer = SimdTierGuard::new();
+        // Re-entrancy on the same thread works and preserves the outer guard.
+        {
+            let _inner = SimdTierGuard::new();
+            assert_eq!(set_max(Some(SimdTier::Scalar)), SimdTier::Scalar);
+            assert_eq!(active(), SimdTier::Scalar);
+            assert_eq!(capped(), SimdTier::best() > SimdTier::Scalar);
+        }
+        // Dropping the inner guard does not reset while the outer guard is still held.
+        assert_eq!(active(), SimdTier::Scalar);
+        drop(_outer);
+        assert_eq!(active(), SimdTier::best());
+        assert!(!capped());
+
+        let active_holders = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for i in 0..4 {
+                let active_holders = &active_holders;
+                s.spawn(move || {
+                    let _g = SimdTierGuard::new();
+                    assert_eq!(active_holders.fetch_add(1, Ordering::SeqCst), 0);
+                    let want = if i % 2 == 0 {
+                        Some(SimdTier::Scalar)
+                    } else {
+                        None
+                    };
+                    let got = set_max(want);
+                    assert_eq!(active(), got);
+                    assert_eq!(capped(), got < SimdTier::best());
+                    // Single packed load always holds the invariant between tier and capped bit.
+                    let raw = STATE.load(Ordering::Acquire);
+                    assert_eq!((raw & CAPPED_BIT) != 0, decode(raw) < SimdTier::best());
+                    assert_eq!(active_holders.fetch_sub(1, Ordering::SeqCst), 1);
+                });
+            }
+        });
+        assert_eq!(active(), SimdTier::best());
+        assert!(!capped());
     }
 }

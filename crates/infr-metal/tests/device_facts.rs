@@ -187,7 +187,7 @@ fn every_pipeline_binding_site_records_its_kernel_name() {
 #[cfg(target_os = "macos")]
 mod device {
     use super::cap_checked_kernels;
-    use metal::{CompileOptions, Device, MTLCounterSamplingPoint, MTLGPUFamily};
+    use metal::{Device, MTLCounterSamplingPoint, MTLGPUFamily};
 
     #[test]
     #[ignore = "requires a Metal GPU"]
@@ -225,10 +225,10 @@ mod device {
             println!("device_fact: {name} = {value}");
         }
 
-        // The backend's own compile options (`Pipelines::build`): fast math off. The cap is a
-        // property of the compiled pipeline, so the same source and options give the same cap.
-        let opts = CompileOptions::new();
-        opts.set_fast_math_enabled(false);
+        // The backend's own compile options (`Pipelines::build`): fast math off and MSL 3.1. The
+        // cap is a property of the compiled pipeline, so the same source and options give the
+        // same cap.
+        let opts = infr_metal::compile_options();
         let lib = dev
             .new_library_with_source(&infr_metal::msl_source(), &opts)
             .expect("MSL library compile");

@@ -47,7 +47,7 @@ mod shaders;
 
 use idcache::{BufId, IdCache};
 use policy::BackendId;
-pub use shaders::{PipelineCacheStats, msl_source};
+pub use shaders::{PipelineCacheStats, compile_options, msl_source};
 
 /// Terse local shorthand for the shared backend-error constructor.
 use infr_core::error::backend as be;

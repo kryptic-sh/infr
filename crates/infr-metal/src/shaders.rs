@@ -147,6 +147,20 @@ fn iquant_grids_msl() -> String {
     s
 }
 
+/// The `MTLCompileOptions` every Metal library compile uses: fast-math disabled for CPU numeric
+/// parity and MSL 3.1 (`bfloat` / `simdgroup_bfloat8x8` in `moe.metal` require macOS 14+).
+pub fn compile_options() -> metal::CompileOptions {
+    let opts = metal::CompileOptions::new();
+    // Reference backend: prefer accurate transcendentals (sin/cos/tanh) over fast intrinsics so
+    // results stay in tight numeric parity with the CPU interpreter. This is load-bearing for
+    // parity AND is folded into the pipeline cache's key — an archive built with fast-math
+    // on must never be reloaded here.
+    opts.set_fast_math_enabled(false);
+    // Pin the MSL language version explicitly rather than leaving Metal on the OS default.
+    opts.set_language_version(metal::MTLLanguageVersion::V3_1);
+    opts
+}
+
 impl Pipelines {
     /// Compile the MSL library and open this device's persisted pipeline archive.
     ///
@@ -154,12 +168,7 @@ impl Pipelines {
     /// `prof.stages` the timing line) — handed in rather than read from the environment, like every
     /// other knob this backend takes.
     pub fn build(device: &Device, cfg: &Config) -> Result<Self> {
-        let opts = metal::CompileOptions::new();
-        // Reference backend: prefer accurate transcendentals (sin/cos/tanh) over fast intrinsics so
-        // results stay in tight numeric parity with the CPU interpreter. This is load-bearing for
-        // parity AND is folded into the pipeline cache's key — an archive built with fast-math
-        // on must never be reloaded here.
-        opts.set_fast_math_enabled(false);
+        let opts = compile_options();
         let src = msl_source();
         let t0 = Instant::now();
         let library = device

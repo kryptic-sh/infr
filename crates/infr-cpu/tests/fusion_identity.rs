@@ -113,7 +113,7 @@ impl Case {
     }
 }
 
-fn run_case(case: &Case, tier: SimdTier, fuse: bool) -> Vec<Vec<u32>> {
+fn run_case(pool: &rayon::ThreadPool, case: &Case, tier: SimdTier, fuse: bool) -> Vec<Vec<u32>> {
     let mut cfg = Config::default();
     cfg.kernels.cpu.max_tier = Some(tier);
     cfg.kernels.cpu.fuse = fuse;
@@ -139,7 +139,7 @@ fn run_case(case: &Case, tier: SimdTier, fuse: bool) -> Vec<Vec<u32>> {
     for (id, b) in &bufs {
         bindings.bind(*id, b.as_ref());
     }
-    be.execute(plan.as_ref(), &bindings).expect("execute");
+    pool.install(|| be.execute(plan.as_ref(), &bindings).expect("execute"));
 
     case.outputs
         .iter()
@@ -605,6 +605,7 @@ fn moe_shared_expert_add_case(rows: usize, n: usize, gate: bool, dst_is_a: bool)
 
 #[test]
 fn fused_matches_unfused_bit_identically_across_tiers_and_threads() {
+    let _guard = infr_core::simd::SimdTierGuard::new();
     let mut cases: Vec<Case> = Vec::new();
 
     // 1. Linear + Add across decode and prefill (including packed VNNI m=19 + tail rows + spiky HiBatch).
@@ -677,18 +678,16 @@ fn fused_matches_unfused_bit_identically_across_tiers_and_threads() {
             .num_threads(threads)
             .build()
             .expect("rayon pool");
-        pool.install(|| {
-            for &tier in &tiers {
-                for case in &cases {
-                    let unfused = run_case(case, tier, false);
-                    let fused = run_case(case, tier, true);
-                    assert_eq!(
-                        fused, unfused,
-                        "fusion bit mismatch in case {} at tier {:?}, threads={threads}",
-                        case.name, tier
-                    );
-                }
+        for &tier in &tiers {
+            for case in &cases {
+                let unfused = run_case(&pool, case, tier, false);
+                let fused = run_case(&pool, case, tier, true);
+                assert_eq!(
+                    fused, unfused,
+                    "fusion bit mismatch in case {} at tier {:?}, threads={threads}",
+                    case.name, tier
+                );
             }
-        });
+        }
     }
 }

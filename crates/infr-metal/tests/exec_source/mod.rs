@@ -1,6 +1,6 @@
 //! The executor's source, for the tests that scrape it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// `src/exec.rs` and then every module in `src/exec/`, test files (`_tests` stems) left out, each
@@ -30,7 +30,61 @@ pub fn exec_files() -> &'static [(String, String)] {
     })
 }
 
+/// Every non-test `.rs` file recursively under `src/` (excluding `*_tests.rs` files and trailing
+/// inline `#[cfg(test)] mod tests` blocks), each with its path under `src/`.
+#[allow(
+    dead_code,
+    reason = "shared by kernel_names and policy tests; not every helper is called by both"
+)]
+pub fn all_src_files() -> &'static [(String, String)] {
+    static FILES: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut paths = Vec::new();
+        collect_rs(&src, &mut paths);
+        paths.sort();
+        assert!(!paths.is_empty(), "no modules found in {}", src.display());
+        paths
+            .into_iter()
+            .map(|path| {
+                let raw = std::fs::read_to_string(&path).expect("read source file");
+                // Inline unit test modules sit at the bottom of a file and may hold synthetic
+                // kernel names for framing tests (e.g. `pcache_blob.rs`).
+                let prod = raw
+                    .split("\n#[cfg(test)]\nmod tests")
+                    .next()
+                    .unwrap_or(&raw)
+                    .to_string();
+                let name = path.strip_prefix(&src).expect("a path under src");
+                (name.display().to_string(), prod)
+            })
+            .collect()
+    })
+}
+
+#[allow(
+    dead_code,
+    reason = "shared by kernel_names and policy tests; only all_src_files calls this"
+)]
+fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("read src dir") {
+        let path = entry.expect("read src entry").path();
+        if path.is_dir() {
+            collect_rs(&path, out);
+        } else if path.extension().is_some_and(|x| x == "rs") {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if !stem.ends_with("_tests") {
+                out.push(path);
+            }
+        }
+    }
+}
+
 /// The text of every one of [`exec_files`], joined.
+#[allow(
+    dead_code,
+    reason = "shared by kernel_names and policy tests; not every helper is called by both"
+)]
 pub fn exec_src() -> &'static str {
     static SRC: OnceLock<String> = OnceLock::new();
     SRC.get_or_init(|| exec_files().iter().map(|(_, text)| text.as_str()).collect())

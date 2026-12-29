@@ -257,6 +257,7 @@ mod tests {
     /// check. Turns red if a check ignores the tier it runs under or reports another.
     #[test]
     fn checks_obey_the_tier_they_run_under() {
+        let _guard = infr_core::simd::SimdTierGuard::new();
         assert!(
             !capped(),
             "no ceiling and no thread tier in this test binary's default"

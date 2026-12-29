@@ -305,21 +305,14 @@ fn linear_prefill_is_bit_identical_under_every_blocking() {
         (Some(1 << 62), Some(usize::MAX), Some(usize::MAX)),
         (None, None, None),
     ];
-    use infr_core::simd::SimdTier;
+    use infr_core::simd::{SimdTier, SimdTierGuard};
     // The host's widest tier, then AVX2 where the host has more: the decode-once routes
     // differ between them (Q8_0's, Q4_K's), and `INFR_CPU_MAX_TIER` does not reach a backend
-    // built from its own config. The ceiling is process-wide, and any backend another test
-    // builds resets it, so the AVX2 pass is reliable only under nextest (one process per
-    // test); the checks after every run make a reset fail loudly under plain `cargo test`
-    // rather than pass at the host's tier. It cannot move to a binary of its own: it reads
-    // the backend's `#[cfg(test)]` fields (`per_row_only`, `decoded_linears`).
-    struct ResetCeiling;
-    impl Drop for ResetCeiling {
-        fn drop(&mut self) {
-            infr_core::simd::set_max(None);
-        }
-    }
-    let _reset = ResetCeiling;
+    // built from its own config. `SimdTierGuard` serializes this test against any concurrent
+    // test in the binary that builds a backend or inspects the ceiling, and restores `None` on
+    // drop. It cannot move to a binary of its own: it reads the backend's `#[cfg(test)]` fields
+    // (`per_row_only`, `decoded_linears`).
+    let _guard = SimdTierGuard::new();
     let ceiling_held = |tier: Option<SimdTier>| {
         if let Some(t) = tier {
             assert_eq!(infr_core::simd::active(), t, "the ceiling did not hold");

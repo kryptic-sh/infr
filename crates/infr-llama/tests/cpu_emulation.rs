@@ -554,25 +554,15 @@ fn emulated_bound(r: &Runs) -> f32 {
     EPS_OP * r.linears as f32 * largest_logit(&r.reference)
 }
 
-/// Puts the SIMD ceiling back (`kernels.cpu.max_tier` is process-wide) when the test ends.
-struct RestoreTier;
-
-impl Drop for RestoreTier {
-    fn drop(&mut self) {
-        infr_core::simd::set_max(None);
-    }
-}
-
 /// The CPU's int8 path is bit-deterministic over thread counts and SIMD tiers: the int8 dots sum
 /// integers (exact in any order) and add one float epilogue per block, so no order of a sum
 /// differs, which is what lets the emulated reference be compared with it at all. Every run
 /// builds its own backend, and a construction applies the tier ceiling (`CpuBackend::new_with`),
-/// which the test reads back. The ceiling is process-wide, so this relies on nextest running each
-/// test in a process of its own; under plain `cargo test` the other tests share it (harmlessly:
-/// every tier gives the same bits).
+/// which the test reads back. `SimdTierGuard` serializes this test against any concurrent test
+/// in the binary that constructs a backend and restores the uncapped ceiling on drop.
 #[test]
 fn production_int8_is_the_same_bits_at_every_thread_count_and_simd_tier() {
-    let _restore = RestoreTier;
+    let _guard = infr_core::simd::SimdTierGuard::new();
     let (_f, model) = open("emu-det", &synthetic_llama(Fill::Quant(DType::Q4K)));
     let prompt = prompt_at(0);
     let reference = run_on(&model, ForcedOn::CpuReference, &prompt, None, no_edit);

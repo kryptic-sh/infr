@@ -488,3 +488,122 @@ fn the_division_scan_flags_float_divisions_only() {
     assert_eq!(flagged("#define HALF(v) ((v) / 2.0)\n"), 1);
     assert_eq!(flagged("#define SG 32\n#define NSG (256 / SG)\n"), 0);
 }
+
+#[expect(
+    dead_code,
+    reason = "built_stems.rs also defines BUILT_ARGS and BUILT_FAMILIES for precision_table tests"
+)]
+mod built_stems {
+    include!(concat!(env!("INFR_TEST_SPV_DIR"), "/built_stems.rs"));
+}
+
+/// Locate `spirv-val` on `PATH` or under `$VULKAN_SDK/{Bin,bin}`, returning `None` if absent.
+fn spirv_val_path() -> Option<std::path::PathBuf> {
+    let exe = format!("spirv-val{}", std::env::consts::EXE_SUFFIX);
+    if let Some(paths) = std::env::var_os("PATH")
+        && let Some(found) = std::env::split_paths(&paths)
+            .map(|dir| dir.join(&exe))
+            .find(|cand| cand.is_file())
+    {
+        return Some(found);
+    }
+    let sdk = std::env::var_os("VULKAN_SDK")?;
+    let sdk = std::path::PathBuf::from(sdk);
+    ["Bin", "bin"]
+        .iter()
+        .map(|bin| sdk.join(bin).join(&exe))
+        .find(|cand| cand.is_file())
+}
+
+/// Every `.spv` artifact compiled by `build/main.rs` (`BUILT_STEMS`) passes
+/// `spirv-val --target-env vulkan1.3` when `spirv-val` is installed.
+#[test]
+fn every_compiled_spv_passes_spirv_val() {
+    let Some(spirv_val) = spirv_val_path() else {
+        infr_testkit::note_skip(&"spirv-val not found on PATH or in VULKAN_SDK");
+        return;
+    };
+    let spv_dir = Path::new(env!("INFR_TEST_SPV_DIR"));
+    let stems = built_stems::BUILT_STEMS;
+    assert!(!stems.is_empty(), "BUILT_STEMS is empty");
+
+    let jobs = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(stems.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failures = std::sync::Mutex::new(Vec::<String>::new());
+
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&stem) = stems.get(i) else {
+                        break;
+                    };
+                    let spv = spv_dir.join(format!("{stem}.spv"));
+                    if !spv.is_file() {
+                        failures
+                            .lock()
+                            .unwrap()
+                            .push(format!("{stem}.spv: missing in {}", spv_dir.display()));
+                        continue;
+                    }
+                    let out = std::process::Command::new(&spirv_val)
+                        .arg("--target-env")
+                        .arg("vulkan1.3")
+                        .arg(&spv)
+                        .output()
+                        .unwrap_or_else(|e| panic!("failed to run {}: {e}", spirv_val.display()));
+                    if !out.status.success() {
+                        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        let detail = if stderr.is_empty() { stdout } else { stderr };
+                        failures
+                            .lock()
+                            .unwrap()
+                            .push(format!("{stem}.spv ({}): {detail}", out.status));
+                    }
+                }
+            });
+        }
+    });
+
+    let mut failures = failures.into_inner().unwrap();
+    failures.sort();
+    assert!(
+        failures.is_empty(),
+        "{} compiled SPIR-V shader(s) failed `spirv-val --target-env vulkan1.3`:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// Self-test: `spirv-val --target-env vulkan1.3` actually rejects an intentionally malformed
+/// SPIR-V module, so `every_compiled_spv_passes_spirv_val` cannot pass vacuously.
+#[test]
+fn spirv_val_rejects_malformed_spirv() {
+    use std::io::Write as _;
+    let Some(spirv_val) = spirv_val_path() else {
+        infr_testkit::note_skip(&"spirv-val not found on PATH or in VULKAN_SDK");
+        return;
+    };
+    let mut child = std::process::Command::new(&spirv_val)
+        .args(["--target-env", "vulkan1.3", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("failed to spawn {}: {e}", spirv_val.display()));
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin piped")
+        .write_all(&[0u8; 16])
+        .expect("write malformed SPIR-V");
+    let out = child.wait_with_output().expect("wait spirv-val");
+    assert!(
+        !out.status.success(),
+        "spirv-val unexpectedly accepted a 16-byte all-zero SPIR-V module"
+    );
+}

@@ -2657,6 +2657,7 @@ const EXPECTED: &[(&str, u64)] = &[
 /// a case's value moved.
 #[test]
 fn every_op_gives_its_one_hash_at_every_tier_and_thread_count() {
+    let _guard = simd::SimdTierGuard::new();
     let bless = infr_testkit::switch("INFR_OP_HASH_BLESS", std::env::var_os("INFR_OP_HASH_BLESS"))
         == Some(true);
     let tiers: Vec<SimdTier> = SimdTier::ALL
@@ -2720,7 +2721,6 @@ fn every_op_gives_its_one_hash_at_every_tier_and_thread_count() {
             }
         }
     }
-    simd::set_max(None);
     // The thread counts reached the ops: most cases ran on a pool of the requested size.
     assert!(
         pooled_cases * 2 > cases.len(),

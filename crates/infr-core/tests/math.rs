@@ -949,6 +949,7 @@ fn slices_equal_scalars() {
 #[test]
 fn tier_switch() {
     use infr_core::simd::{self, SimdTier};
+    let _guard = simd::SimdTierGuard::new();
     for t in math::Tier::ALL {
         assert_eq!(math::Tier::parse(t.name()), Some(t));
         assert_eq!(math::Tier::parse(&t.name().to_uppercase()), Some(t));

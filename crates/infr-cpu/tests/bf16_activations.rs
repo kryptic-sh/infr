@@ -7,7 +7,7 @@
 //! Every bound is computed from the inputs. An f32 sum of `n` fused products, in any order, is
 //! within `γ(n)·Σ|w·x|` of the exact sum ([`gamma`]).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::config::Config;
@@ -135,9 +135,7 @@ fn at_every_tier(
         .iter()
         .map(|&v| half::bf16::from_f32(v).to_f32())
         .collect();
-    // The tier ceiling is process-wide: `cargo test` runs a binary's tests as threads of one.
-    static CEILING: Mutex<()> = Mutex::new(());
-    let _ceiling = CEILING.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = simd::SimdTierGuard::new();
     let mut tiers: Vec<Option<SimdTier>> = SimdTier::ALL
         .into_iter()
         .filter(|t| t.supported())
@@ -170,7 +168,6 @@ fn at_every_tier(
             ));
         }
     }
-    simd::set_max(None);
 }
 
 #[test]

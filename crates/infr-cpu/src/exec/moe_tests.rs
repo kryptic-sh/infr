@@ -99,16 +99,10 @@ fn moe_group_routing_survives_a_nan_router_score() {
 #[test]
 fn moe_prefill_is_bit_identical_under_every_blocking() {
     use crate::synth::{spiky_row, synth_weights};
-    use infr_core::simd::SimdTier;
+    use infr_core::simd::{SimdTier, SimdTierGuard};
     use infr_core::tensor::TensorDesc;
     let (ne, nff, n_expert, n_used) = (768usize, 256usize, 4usize, 2usize);
-    struct ResetCeiling;
-    impl Drop for ResetCeiling {
-        fn drop(&mut self) {
-            infr_core::simd::set_max(None);
-        }
-    }
-    let _reset = ResetCeiling;
+    let _guard = SimdTierGuard::new();
     let mut tiers: Vec<Option<SimdTier>> = vec![None];
     if cfg!(target_arch = "x86_64")
         && SimdTier::Avx2.supported()

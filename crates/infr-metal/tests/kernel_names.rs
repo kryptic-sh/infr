@@ -13,7 +13,7 @@
 //! compiles the library on a Mac and checks that the text was read as Metal reads it.
 
 mod exec_source;
-use exec_source::{exec_files, exec_src};
+use exec_source::{all_src_files, exec_files, exec_src};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -432,10 +432,10 @@ fn every_executor_file_yields_a_kernel_name() {
 #[test]
 fn every_name_in_the_executor_is_a_kernel_of_the_library() {
     let library = library_kernels();
-    // The executor's own unit tests dispatch kernels too (`exec/exec_tests.rs`), so they are
-    // scraped with it. Each file is scraped on its own, so a stray quote in one cannot shift the
-    // pairing in the files after it.
-    let missing: BTreeSet<String> = exec_files()
+    // Scrape every production file recursively under `src/` plus `exec/exec_tests.rs`, which
+    // dispatches kernels too. Each file is scraped on its own, so a stray quote in one cannot
+    // shift the pairing in the files after it.
+    let missing: BTreeSet<String> = all_src_files()
         .iter()
         .map(|(_, text)| text.as_str())
         .chain([include_str!("../src/exec/exec_tests.rs")])
@@ -444,7 +444,7 @@ fn every_name_in_the_executor_is_a_kernel_of_the_library() {
         .collect();
     assert!(
         missing.is_empty(),
-        "the executor names kernels that do NOT exist in the MSL library (the runtime would \
+        "the crate names kernels that do NOT exist in the MSL library (the runtime would \
          silently treat them as capability-absent and fall back): {missing:?}"
     );
 }
@@ -454,7 +454,7 @@ fn every_name_in_the_executor_is_a_kernel_of_the_library() {
 #[test]
 fn every_kernel_of_the_library_is_named_by_the_executor() {
     let library = library_kernels();
-    let named: BTreeSet<String> = exec_files()
+    let named: BTreeSet<String> = all_src_files()
         .iter()
         .flat_map(|(_, text)| literals(text).into_iter().chain(derived_names(text)))
         .collect();
@@ -465,7 +465,7 @@ fn every_kernel_of_the_library_is_named_by_the_executor() {
         .collect();
     assert!(
         unnamed.is_empty(),
-        "the MSL library has kernels that the executor never names: {unnamed:?}"
+        "the MSL library has kernels that the crate never names: {unnamed:?}"
     );
 }
 
@@ -474,10 +474,11 @@ fn every_kernel_of_the_library_is_named_by_the_executor() {
 #[ignore = "requires a Metal GPU"]
 fn the_compiled_library_holds_the_kernels_read_from_the_sources() {
     let dev = metal::Device::system_default().expect("no Metal device");
-    // EXACTLY the source the runtime compiles (infr_metal::msl_source is the backend's own
-    // assembly — no separately-maintained file list to drift).
+    // EXACTLY the source and options the runtime compiles (`infr_metal::msl_source` and
+    // `infr_metal::compile_options` — fast-math disabled and explicit MSL 3.1).
+    let opts = infr_metal::compile_options();
     let lib = dev
-        .new_library_with_source(&infr_metal::msl_source(), &metal::CompileOptions::new())
+        .new_library_with_source(&infr_metal::msl_source(), &opts)
         .expect("MSL library compile");
     let have: BTreeSet<String> = lib.function_names().into_iter().collect();
     assert_eq!(have, library_kernels());

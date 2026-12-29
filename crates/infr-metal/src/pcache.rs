@@ -859,8 +859,7 @@ mod tests {
             return;
         }
         // The options of `Pipelines::build`.
-        let options = metal::CompileOptions::new();
-        options.set_fast_math_enabled(false);
+        let options = crate::shaders::compile_options();
         let library = device
             .new_library_with_source(&crate::msl_source(), &options)
             .expect("the kernels compile");

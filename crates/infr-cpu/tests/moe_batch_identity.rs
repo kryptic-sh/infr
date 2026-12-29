@@ -32,7 +32,7 @@
 //!
 //! Run: `cargo nextest run -p infr-cpu --test moe_batch_identity`
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::config::Config;
@@ -271,10 +271,7 @@ fn backend(tier: Option<SimdTier>, reference: bool, blocked: bool) -> CpuBackend
 /// its bucket's size, tile or token block, or if one row and several take different activation
 /// paths.
 fn prefill_moe_matches_one_row_moe_bitwise(name: &str) {
-    // The tier ceiling is process-wide: nextest runs each test in a process of its own, but
-    // `cargo test` runs them as threads of one, and a case must not see another's ceiling.
-    static CEILING: Mutex<()> = Mutex::new(());
-    let _ceiling = CEILING.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = simd::SimdTierGuard::new();
     let bank = banks()
         .into_iter()
         .find(|b| b.name == name)
@@ -365,7 +362,6 @@ fn prefill_moe_matches_one_row_moe_bitwise(name: &str) {
     );
     let per: usize = ROWS.iter().sum();
     assert_eq!(checked, tiers.len() * 3 * per);
-    simd::set_max(None);
 }
 
 /// One test per bank, so the banks run in parallel; [`BANK_TESTS`] lists the banks they cover.

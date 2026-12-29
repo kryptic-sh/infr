@@ -22,6 +22,8 @@ fn main() {
     let glslc = glslc_path();
     // The compiler the kernel-to-precision test preprocesses with (`glslc -E`), test-only.
     println!("cargo:rustc-env=INFR_TEST_GLSLC={}", glslc.display());
+    // The compiled SPIR-V directory and `built_stems.rs`, for the `spirv-val` integration test.
+    println!("cargo:rustc-env=INFR_TEST_SPV_DIR={out_text}");
     if let Err(msg) = compile_shaders(&glslc, &out, &builds) {
         // `cargo::error` prints each line once as `error: infr-vulkan@…: <line>` and fails the
         // build when the script returns. Exiting non-zero instead would make cargo also dump the

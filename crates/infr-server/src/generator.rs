@@ -252,7 +252,8 @@ pub trait ChatGenerator: Send + Sync {
     }
 
     /// Ready an embedding request before it waits for a slot (validate backend/model support,
-    /// `dimensions`, and token counts), returning `Ok(None)` when the backend defers to [`embed`].
+    /// `dimensions`, and token counts), returning `Ok(None)` when the backend defers to
+    /// [`Self::embed`].
     fn prepare_embeddings(
         &self,
         _inputs: &[EmbeddingInput],

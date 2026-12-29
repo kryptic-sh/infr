@@ -505,8 +505,7 @@ pub(super) struct PreparedCompletion {
 
 /// [`infr_server::ChatGenerator::prepare_completion`] for every serve backend: tokenize the raw
 /// prompt (with BOS when the GGUF asks for one) once, count its tokens against the backend's
-/// limit, and carry the token ids to
-/// [`infr_server::ChatGenerator::complete_prepared`](infr_server::ChatGenerator::complete_prepared).
+/// limit, and carry the token ids to [`infr_server::ChatGenerator::complete_prepared`].
 pub(super) fn prepare_completion_for_server(
     be: &dyn GenBackend,
     prompt: &str,

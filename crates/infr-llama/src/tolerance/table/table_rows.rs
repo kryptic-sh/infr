@@ -621,8 +621,8 @@ pub const TABLE: &[Entry] = &[
 /// The rows of the deep-context case (`docs/testing/gpu-tolerance/yarn-and-depth.md`, "At depth"): the same models
 /// and classes as [`TABLE`], scored on the last `gate::DEEP_TAIL` prefill rows and the decode
 /// rows of one prompt `gate::DEEP_DEPTH` tokens deep, where the attention reads a cache that
-/// long. Every position scored is far past [`FIRST_ROWS`], so each row's `first` bound is its
-/// `steady` one, which nothing reads.
+/// long. Every position scored is far past [`super::FIRST_ROWS`], so each row's `first` bound is
+/// its `steady` one, which nothing reads.
 ///
 /// **Provenance.** `measure_gpu_tolerance` at `INFR_TOL_DEPTH=16384`, native lanes, tuning rows
 /// on, reference never cached, on Windows 11 with the AMD proprietary driver

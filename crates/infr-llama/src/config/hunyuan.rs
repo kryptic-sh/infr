@@ -29,7 +29,7 @@ pub(super) fn hunyuan_dense_alpha_rope_theta(
         bail!("{key} = {alpha} requires head_dim > 2 (got {head_dim})");
     }
     let exp = head_dim as f32 / (head_dim - 2) as f32;
-    let scaled = rope_theta * (alpha as f32).powf(exp);
+    let scaled = rope_theta * infr_core::math::powf(alpha as f32, exp);
     if !scaled.is_finite() || scaled <= 0.0 {
         bail!("{key} = {alpha} produces invalid rope_theta = {scaled}");
     }

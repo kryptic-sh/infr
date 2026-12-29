@@ -31,6 +31,7 @@ mod kv_write;
 mod linear;
 mod moe;
 mod moe_grouped;
+mod msa;
 mod norm_rope;
 mod recurrent;
 mod replay;
@@ -643,16 +644,13 @@ impl MetalBackend {
             Op::Kda { .. } => self.kda(cx, op),
             Op::Ssmax { .. } => self.ssmax(cx, op),
             Op::AttnRes { .. } => self.attn_res(cx, op),
-            Op::LightningIndexerCand { .. } | Op::MsaIndexer { .. } | Op::MsaAttention { .. } => {
-                Err(Error::Unsupported(format!(
-                    "Metal Op::{} is not yet implemented",
-                    op.kind()
-                )))
-            }
+            Op::LightningIndexerCand { .. } => self.lightning_indexer_cand(cx, op),
+            Op::MsaIndexer { .. } => self.msa_indexer(cx, op),
+            Op::MsaAttention { .. } => self.msa_attention(cx, op),
             Op::CompressPool { .. } => self.compress_pool(cx, op),
             Op::GatherRows { .. } => self.gather_rows(cx, op),
             Op::MoeSharedExpertAdd { .. } => self.moe_shared_expert_add(cx, op),
-            Op::GatherI32 { .. } => self.gather_i32(),
+            Op::GatherI32 { .. } => self.gather_i32(cx, op),
             Op::MoeRoute { .. } => self.moe_route(),
         }
     }

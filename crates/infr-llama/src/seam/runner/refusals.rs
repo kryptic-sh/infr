@@ -51,16 +51,8 @@ fn check_backend_support(be_name: &str, allow_metal: bool, arch: &str) -> AResul
 }
 
 /// Refuse an architecture on backends where it is not yet implemented (`step35` runs on all
-/// backends; `qwen2vl`, `paddleocr`, `deepseek2-ocr`, `qwen3vl` / `qwen3vlmoe`, `qwen3tts`,
-/// `qwen3next`, `hunyuan_vl`, `moshi`, `pockettts`, `kokoro`, `cohere2` / `cohere2moe`,
-/// `bailingmoe2`, `bailingmoe3`, `dots1`, `dots3note`, `minicpm5_moe`, `afmoe`, `mellum`,
-/// `apertus`, `lfm2` / `lfm2moe`, `falcon-h1`, `granitehybrid`, `plamo2`, `nemotron_h` /
-/// `nemotron_h_moe`, `nomic-bert` / `nomic-bert-moe`, `modern-bert`, `jina-bert-v2`,
-/// `jina-bert-v3`, `gemma-embedding`, `gemma-embedding2`, `llama-embed`, `dream`, `llada`,
-/// `llada-moe`, `eagle3`, `dflash`, `gemma4-assistant`, `gemma3n`, `mistral-large4`, `hy_v4`,
-/// `hy_v4_flash`, `qwen4exp`, `kimi-linear`, `glm5-next`, `zonos3`, `kimi-k3`, and `kimi-k31` run
-/// on CPU, Vulkan, and Metal and are refused on EP; `deepseek41` and `minimax-m3` run on CPU and
-/// Vulkan and are refused on Metal and EP).
+/// backends; all other architectures gated here — including `minimax-m3` and `deepseek41` — run
+/// on CPU, Vulkan, and Metal and are refused on EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.kokoro {
         check_backend_support(be_name, true, crate::arch::KOKORO)?;
@@ -185,10 +177,8 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.apertus {
         check_backend_support(be_name, true, crate::arch::APERTUS)?;
     }
-    if c.deepseek41 && !matches!(be_name, "cpu" | "vulkan") {
-        return Err(anyhow!(
-            "arch=deepseek41 on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
-        ));
+    if c.deepseek41 {
+        check_backend_support(be_name, true, crate::arch::DEEPSEEK41)?;
     }
     if c.qwen4exp {
         check_backend_support(be_name, true, crate::arch::QWEN4EXP)?;
@@ -216,10 +206,8 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.kimi_linear {
         check_backend_support(be_name, true, crate::arch::KIMI_LINEAR)?;
     }
-    if c.minimax_m3 && !matches!(be_name, "cpu" | "vulkan") {
-        return Err(anyhow!(
-            "arch=minimax-m3 on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
-        ));
+    if c.minimax_m3 {
+        check_backend_support(be_name, true, crate::arch::MINIMAX_M3)?;
     }
     if c.glm5_next {
         check_backend_support(be_name, true, crate::arch::GLM5_NEXT)?;
@@ -235,18 +223,17 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     refuse_unimplemented_arch(c)
 }
 
-/// Refuse a compressed layer on a backend other than the CPU. Runs before the weight upload.
+/// Refuse a `deepseek4` compressed layer on a GPU backend that has not lifted it yet (Vulkan;
+/// CPU and Metal run compressed layers). Runs before the weight upload.
 pub(super) fn refuse_dsv4_compressed_on_gpu(be: &dyn Backend, c: &Config) -> AResult<()> {
-    // DeepSeek V4's compressed tiers on a GPU backend. Their graph (`Op::GatherRows`,
+    // DeepSeek V4's compressed tiers on Vulkan. Their graph (`Op::GatherRows`,
     // `Op::CompressPool`, the compressor ring persisted through `Op::Copy` into an f32 Input, the
-    // two-segment `Op::Attention`) is checked against llama.cpp on the CPU interpreter only; no GPU
-    // backend has run it. Refused before the weight upload and the cache
-    // allocation, unlike the tier refusals of [`refuse_dsv4_shapes`], which run after the upload
-    // on purpose so that every tensor of a V4 file is validated first; this one does not depend on
-    // the tensors.
+    // two-segment `Op::Attention`) is supported on CPU and Metal; Vulkan still refuses it before
+    // the weight upload and cache allocation, unlike the tier refusals of [`refuse_dsv4_shapes`],
+    // which run after the upload on purpose so that every tensor of a V4 file is validated first.
     if c.deepseek4
         && !c.deepseek41
-        && be.name() != "cpu"
+        && !matches!(be.name(), "cpu" | "metal")
         && let Some(l) = (0..c.n_layer).find(|&l| c.layer_compress_ratio(l) != 0)
     {
         return Err(anyhow!(
@@ -444,22 +431,21 @@ mod tests {
     }
 
     #[test]
-    fn minimax_m3_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+    fn minimax_m3_allows_cpu_vulkan_metal_and_refuses_ep() {
         let cfg = Config {
             minimax_m3: true,
             ..Config::default()
         };
-        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("metal/EP backend must refuse minimax-m3")
-                .to_string();
-            assert!(
-                err.contains("minimax-m3") && err.contains("CPU and Vulkan only"),
-                "{be}: {err}"
-            );
+        for be in ["cpu", "vulkan", "metal"] {
+            assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
         }
+        let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+            .expect_err("EP backend must refuse minimax-m3")
+            .to_string();
+        assert!(
+            err.contains("minimax-m3") && err.contains("CPU, Vulkan, and Metal only"),
+            "expert_parallel: {err}"
+        );
     }
 
     #[test]
@@ -619,24 +605,22 @@ mod tests {
     }
 
     #[test]
-    fn deepseek41_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+    fn deepseek41_allows_cpu_vulkan_metal_and_refuses_ep() {
         let cfg = Config {
             deepseek4: true,
             deepseek41: true,
             ..Config::default()
         };
-        for be in ["cpu", "vulkan"] {
+        for be in ["cpu", "vulkan", "metal"] {
             assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
         }
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("metal and ep must refuse deepseek41")
-                .to_string();
-            assert!(
-                err.contains("deepseek41") && err.contains("CPU and Vulkan only"),
-                "{be}: {err}"
-            );
-        }
+        let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+            .expect_err("EP backend must refuse deepseek41")
+            .to_string();
+        assert!(
+            err.contains("deepseek41") && err.contains("CPU, Vulkan, and Metal only"),
+            "expert_parallel: {err}"
+        );
     }
 
     #[test]

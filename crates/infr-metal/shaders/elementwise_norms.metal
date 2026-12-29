@@ -1253,6 +1253,24 @@ kernel void gather_rows_f32(device const float* src [[buffer(0)]],
         : src[uint(i) * p.src_stride + p.src_col + c];
 }
 
+// I32 row gather (`Op::GatherI32`): `dst[r, j] = table[ids[r] * ne + j]`, copying raw 32-bit
+// integers verbatim (DeepSeek V4 `ffn_gate_tid2eid` hash-routing lookup). Out-of-range ids
+// (including negative ones, interpreted as uint) write 0 rather than reading past the table.
+struct GatherI32Params { uint rows; uint ne; uint n_rows; };
+
+kernel void gather_i32(device const int* table [[buffer(0)]],
+                       device const int* ids   [[buffer(1)]],
+                       device int*       dst   [[buffer(2)]],
+                       constant GatherI32Params& p [[buffer(3)]],
+                       uint gid [[thread_position_in_grid]]) {
+    uint total = p.rows * p.ne;
+    if (gid >= total) return;
+    uint r = gid / p.ne;
+    uint j = gid - r * p.ne;
+    uint id = (uint)ids[r];
+    dst[gid] = (id < p.n_rows) ? table[(ulong)id * (ulong)p.ne + j] : 0;
+}
+
 // `Op::CompressPool` (DeepSeek V4 compressor pooling): per channel, softmax `scores` over the
 // WINDOW axis — not over n_embd — then average `values` under those weights.
 //

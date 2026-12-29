@@ -355,7 +355,7 @@ impl MetalBackend {
         // top-k. Absent, `logits` is rebound as a harmless placeholder the kernel
         // never reads (`hash == 0`) — Metal needs every declared buffer bound.
         let hb = match expert_ids {
-            Some(hid) => self.ensure_device(r, hid)?,
+            Some(hid) => self.ensure_device_i32(r, g, bindings, hid)?,
             None => logits.clone(),
         };
         // The router bias, or the same harmless placeholder (`has_bias == 0`).
@@ -721,10 +721,48 @@ impl MetalBackend {
         let dscale = down_scale
             .map(|id| self.weight_host(id, g, bindings))
             .transpose()?;
-        let hash_ids: Option<Vec<f32>> = expert_ids
-            .map(|id| {
-                self.ensure_host(r, g, id)?;
-                Ok::<_, Error>(r.vals[id.0 as usize].clone())
+        let hash_ids: Option<Vec<i32>> = expert_ids
+            .map(|id| -> Result<Vec<i32>> {
+                let need = rows.checked_mul(n_used).ok_or_else(|| {
+                    Error::Backend(format!(
+                        "metal Op::MoeFfn: rows ({rows}) * n_used ({n_used}) overflows"
+                    ))
+                })?;
+                let i = id.0 as usize;
+                if r.loc[i] == Loc::Device {
+                    self.flush(r)?;
+                    let dev = r.dev[i]
+                        .as_ref()
+                        .expect("a Device value has a device buffer");
+                    if (dev.length() as usize) / 4 < need {
+                        return Err(Error::Backend(format!(
+                            "metal Op::MoeFfn: expert_ids buffer holds {} slots, need {need}",
+                            (dev.length() as usize) / 4
+                        )));
+                    }
+                    Ok(Self::read_i32(dev, need))
+                } else if matches!(g.desc(id).dtype, DType::I32 | DType::U32)
+                    && let Some(bound) = bindings.get(id)
+                {
+                    let b = metal_buf(bound);
+                    if b.len / 4 < need {
+                        return Err(Error::Backend(format!(
+                            "metal Op::MoeFfn: expert_ids holds {} slots, need {need}",
+                            b.len / 4
+                        )));
+                    }
+                    Ok(Self::read_i32(&b.raw, need))
+                } else {
+                    self.ensure_host(r, g, id)?;
+                    let vals = &r.vals[i];
+                    if vals.len() < need {
+                        return Err(Error::Backend(format!(
+                            "metal Op::MoeFfn: expert_ids holds {} slots, need {need}",
+                            vals.len()
+                        )));
+                    }
+                    Ok(vals[..need].iter().map(|&v| v as i32).collect())
+                }
             })
             .transpose()?;
         let bias = exp_probs_b
@@ -775,7 +813,13 @@ impl MetalBackend {
             let idx: Vec<usize> = match &hash_ids {
                 Some(h) => (0..n_used)
                     .map(|k| {
-                        let e = h[row * n_used + k] as usize;
+                        let raw = h[row * n_used + k];
+                        let e = usize::try_from(raw).map_err(|_| {
+                            Error::Backend(format!(
+                                "metal Op::MoeFfn: negative hash-routed expert id {raw} at \
+                                 (row {row}, slot {k})"
+                            ))
+                        })?;
                         if e >= n_expert {
                             return Err(Error::Backend(format!(
                                 "metal Op::MoeFfn: hash-routed expert id {e} at (row {row}, \

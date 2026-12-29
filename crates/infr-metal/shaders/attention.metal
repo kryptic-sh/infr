@@ -3,7 +3,7 @@
 // and each lane owns a head_dim/32 slice of the online-softmax `acc`. All lanes see the same score,
 // so `m`/`l` stay in sync with no cross-lane state. Fixes the old one-thread-per-(query,head) kernel,
 // where decode (1 query) ran each head's whole O(kv_len·head_dim) pass on a single thread.
-constant constexpr uint MAX_HD = 256;
+constant constexpr uint MAX_HD = 512;
 constant constexpr uint MAX_DPL = MAX_HD / 32u;   // head_dim slots per lane (head_dim ≤ MAX_HD)
 struct AttnParams { uint rows; uint kv_len; uint n_head; uint n_kv; uint head_dim; float scale; uint window; uint pos; };
 kernel void attention_f32(device const float* q   [[buffer(0)]],
@@ -249,6 +249,99 @@ kernel void NAME(device const float* q     [[buffer(0)]],                       
 }
 ATTN_SINKS_BIAS_KERNEL(attention_sinks_bias_f32, float)
 ATTN_SINKS_BIAS_KERNEL(attention_sinks_bias_f16kv, half)
+
+// ---- Attention with a compressed KV segment (`Op::Attention::comp`, DeepSeek V4 / V4.1 CSA/HCA
+// layers) plus optional per-head sinks and optional compressed-segment score bias (`comp.bias`,
+// from `Op::TopkMask`). Attends to the causal/sliding-window raw segment first, then folds the
+// causally visible compressed blocks `j < min((abs + 1) / comp_ratio, comp_len)` (where each
+// compressed row serves as both key and value) into the same running `(m, l, acc)` online softmax,
+// and finally folds optional per-head sinks. Supports `head_dim <= MAX_HD` (512).
+struct AttnCompParams {
+    uint rows;
+    uint kv_len;
+    uint n_head;
+    uint n_kv;
+    uint head_dim;
+    float scale;
+    uint window;
+    uint pos;
+    uint comp_len;
+    uint comp_ratio;
+    uint has_sinks;
+    uint has_comp_bias;
+};
+
+#define ATTN_COMP_KERNEL(NAME, KVT)                                                                \
+kernel void NAME(device const float*   q         [[buffer(0)]],                                    \
+                 device const KVT*     k         [[buffer(1)]],                                    \
+                 device const KVT*     v         [[buffer(2)]],                                    \
+                 device const KVT*     comp_k    [[buffer(3)]],                                    \
+                 device const float*   sinks     [[buffer(4)]],                                    \
+                 device const float*   comp_bias [[buffer(5)]],                                    \
+                 device float*         dst       [[buffer(6)]],                                    \
+                 constant AttnCompParams& p      [[buffer(7)]],                                    \
+                 uint gid  [[thread_position_in_grid]],                                            \
+                 uint lane [[thread_index_in_simdgroup]]) {                                        \
+    uint sg = gid / 32u;                                                                           \
+    if (sg >= p.rows * p.n_head) return;                                                           \
+    uint ti = sg / p.n_head;                                                                       \
+    uint h = sg % p.n_head;                                                                        \
+    uint group = p.n_head / p.n_kv;                                                                \
+    uint kvh = h / group;                                                                          \
+    ulong qb = (ulong)sg * p.head_dim;                                                             \
+    uint abs = p.pos + ti;                                                                         \
+    uint lo = (p.window > 0u && abs + 1u > p.window) ? (abs + 1u - p.window) : 0u;                 \
+    float acc[MAX_DPL];                                                                            \
+    for (uint t = 0; t < MAX_DPL; t++) acc[t] = 0.0f;                                              \
+    float m = -INFINITY, l = 0.0f;                                                                 \
+    for (uint j = lo; j <= abs; j++) {                                                             \
+        ulong kb = ((ulong)j * p.n_kv + kvh) * p.head_dim;                                         \
+        float part = 0.0f;                                                                         \
+        for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];        \
+        float sc = simd_sum(part) * p.scale;                                                       \
+        float mnew = max(m, sc);                                                                   \
+        float corr = exp(m - mnew);                                                                \
+        float pw = exp(sc - mnew);                                                                 \
+        l = l * corr + pw;                                                                         \
+        uint t = 0u;                                                                               \
+        for (uint d = lane; d < p.head_dim; d += 32u) {                                            \
+            acc[t] = acc[t] * corr + pw * (float)v[kb + d];                                        \
+            t++;                                                                                   \
+        }                                                                                          \
+        m = mnew;                                                                                  \
+    }                                                                                              \
+    uint nvis = min((abs + 1u) / p.comp_ratio, p.comp_len);                                        \
+    for (uint j = 0u; j < nvis; j++) {                                                             \
+        float b = (p.has_comp_bias != 0u) ? comp_bias[(ulong)ti * p.comp_len + j] : 0.0f;          \
+        if (b == -INFINITY) continue;                                                              \
+        ulong ckb = ((ulong)j * p.n_kv + kvh) * p.head_dim;                                        \
+        float part = 0.0f;                                                                         \
+        for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)comp_k[ckb + d];  \
+        float sc = simd_sum(part) * p.scale + b;                                                   \
+        float mnew = max(m, sc);                                                                   \
+        bool none_yet = (mnew == -INFINITY);                                                       \
+        float corr = none_yet ? 1.0f : exp(m - mnew);                                              \
+        float pw = none_yet ? 0.0f : exp(sc - mnew);                                               \
+        l = l * corr + pw;                                                                         \
+        uint t = 0u;                                                                               \
+        for (uint d = lane; d < p.head_dim; d += 32u) {                                            \
+            acc[t] = acc[t] * corr + pw * (float)comp_k[ckb + d];                                  \
+            t++;                                                                                   \
+        }                                                                                          \
+        m = mnew;                                                                                  \
+    }                                                                                              \
+    if (p.has_sinks != 0u) {                                                                       \
+        float sk = sinks[h];                                                                       \
+        float mfin = max(m, sk);                                                                   \
+        float scorr = exp(m - mfin);                                                               \
+        l = l * scorr + exp(sk - mfin);                                                            \
+        for (uint t = 0; t < MAX_DPL; t++) acc[t] *= scorr;                                        \
+    }                                                                                              \
+    uint t = 0u;                                                                                   \
+    for (uint d = lane; d < p.head_dim; d += 32u) { dst[qb + d] = acc[t] / l; t++; }               \
+}
+ATTN_COMP_KERNEL(attention_comp_f32, float)
+ATTN_COMP_KERNEL(attention_comp_f16kv, half)
 
 // ---- Split-KV ("flash-decode") attention: same math as attention_*, but NSG simdgroups per
 // (query, head) threadgroup, each running a private online softmax over a strided slice of the KV
@@ -1636,3 +1729,373 @@ kernel void index_pool_select_f32(device const float* q         [[buffer(0)]],
         }
     }
 }
+
+// ---- DeepSeek V4.1 two-stage candidate-block lightning indexer (`Op::LightningIndexerCand`).
+// Source mode (`lightning_indexer_cand_dst_f16kv`) scores all eligible keys, selects top_k into
+// `dst`, then block-max-pools into `bmax` (pinning the newest visible block with +1e30) and
+// selects top `cand_top_k` blocks into `cand_dst`.
+// Consumer mode (`lightning_indexer_cand_src_f16kv`) scores only keys inside the `cand_top_k`
+// blocks from `cand_src` (disallowed eligible keys stay -INFINITY), then selects top_k into `dst`.
+struct LidxCandParams {
+    uint rows;
+    uint kv_len;
+    uint n_head;
+    uint head_dim;
+    uint top_k;
+    float scale;
+    uint pos;
+    uint block_ratio;
+    uint cand_block_size;
+    uint cand_top_k;
+};
+
+static inline float lidx_score_key(device const float* q,
+                                   device const half*  k_cache,
+                                   device const float* w,
+                                   uint row,
+                                   uint j,
+                                   uint n_head,
+                                   uint head_dim,
+                                   float scale) {
+    float acc = 0.0f;
+    ulong kbase = (ulong)j * head_dim;
+    for (uint h = 0u; h < n_head; h++) {
+        ulong qo = ((ulong)row * n_head + h) * head_dim;
+        float d = 0.0f;
+        for (uint i = 0u; i < head_dim; i++) {
+            d += q[qo + i] * (float)k_cache[kbase + i];
+        }
+        acc += (w[(ulong)row * n_head + h] * scale) * max(d, 0.0f);
+    }
+    return acc;
+}
+
+kernel void lightning_indexer_cand_src_f16kv(device const float* q        [[buffer(0)]],
+                                             device const half*  k_cache  [[buffer(1)]],
+                                             device const float* w        [[buffer(2)]],
+                                             device const uint*  cand_src [[buffer(3)]],
+                                             device float*       scores   [[buffer(4)]],
+                                             device uint*        dst      [[buffer(5)]],
+                                             constant LidxCandParams& p   [[buffer(6)]],
+                                             uint t    [[thread_position_in_threadgroup]],
+                                             uint row  [[threadgroup_position_in_grid]],
+                                             uint ntgr [[threads_per_threadgroup]]) {
+    threadgroup float sval[LIDX_NTHREAD];
+    threadgroup uint  sidx[LIDX_NTHREAD];
+    threadgroup uint  prev_idx;
+    threadgroup float prev_val;
+    if (row >= p.rows) return;
+    uint ntg = min(ntgr, LIDX_NTHREAD);
+    uint hi = min((p.pos + row + 1u) / p.block_ratio, p.kv_len);
+    ulong sbase = (ulong)row * p.kv_len;
+
+    for (uint j = t; j < p.kv_len; j += ntg) {
+        scores[sbase + j] = (j < hi) ? -INFINITY : 0.0f;
+    }
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+
+    uint n_blk = (p.kv_len + p.cand_block_size - 1u) / p.cand_block_size;
+    uint total_cand = p.cand_top_k * p.cand_block_size;
+    for (uint idx = t; idx < total_cand; idx += ntg) {
+        uint ci = idx / p.cand_block_size;
+        uint off = idx - ci * p.cand_block_size;
+        uint b = cand_src[(ulong)row * p.cand_top_k + ci];
+        if (b < n_blk) {
+            uint j = b * p.cand_block_size + off;
+            if (j < hi) {
+                scores[sbase + j] = lidx_score_key(q, k_cache, w, row, j, p.n_head, p.head_dim, p.scale);
+            }
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+
+    for (uint k = 0u; k < p.top_k; k++) {
+        uint bi = LIDX_INVALID;
+        float bv = 0.0f;
+        for (uint j = t; j < p.kv_len; j += ntg) {
+            float s = scores[sbase + j];
+            if (k > 0u && !lidx_ranks_above(prev_idx, prev_val, j, s, hi)) continue;
+            if (bi == LIDX_INVALID || lidx_ranks_above(j, s, bi, bv, hi)) { bi = j; bv = s; }
+        }
+        sval[t] = bv;
+        sidx[t] = bi;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint stride = LIDX_NTHREAD / 2u; stride > 0u; stride >>= 1u) {
+            if (t < stride && t + stride < ntg
+                && lidx_ranks_above(sidx[t + stride], sval[t + stride], sidx[t], sval[t], hi)) {
+                sval[t] = sval[t + stride];
+                sidx[t] = sidx[t + stride];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (t == 0u) {
+            dst[(ulong)row * p.top_k + k] = sidx[0];
+            prev_idx = sidx[0];
+            prev_val = sval[0];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
+kernel void lightning_indexer_cand_dst_f16kv(device const float* q        [[buffer(0)]],
+                                             device const half*  k_cache  [[buffer(1)]],
+                                             device const float* w        [[buffer(2)]],
+                                             device float*       scores   [[buffer(3)]],
+                                             device float*       bmax     [[buffer(4)]],
+                                             device uint*        dst      [[buffer(5)]],
+                                             device uint*        cand_dst [[buffer(6)]],
+                                             constant LidxCandParams& p   [[buffer(7)]],
+                                             uint t    [[thread_position_in_threadgroup]],
+                                             uint row  [[threadgroup_position_in_grid]],
+                                             uint ntgr [[threads_per_threadgroup]]) {
+    threadgroup float sval[LIDX_NTHREAD];
+    threadgroup uint  sidx[LIDX_NTHREAD];
+    threadgroup uint  prev_idx;
+    threadgroup float prev_val;
+    if (row >= p.rows) return;
+    uint ntg = min(ntgr, LIDX_NTHREAD);
+    uint hi = min((p.pos + row + 1u) / p.block_ratio, p.kv_len);
+    ulong sbase = (ulong)row * p.kv_len;
+
+    for (uint j = t; j < p.kv_len; j += ntg) {
+        if (j >= hi) {
+            scores[sbase + j] = 0.0f;
+            continue;
+        }
+        scores[sbase + j] = lidx_score_key(q, k_cache, w, row, j, p.n_head, p.head_dim, p.scale);
+    }
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+
+    for (uint k = 0u; k < p.top_k; k++) {
+        uint bi = LIDX_INVALID;
+        float bv = 0.0f;
+        for (uint j = t; j < p.kv_len; j += ntg) {
+            float s = scores[sbase + j];
+            if (k > 0u && !lidx_ranks_above(prev_idx, prev_val, j, s, hi)) continue;
+            if (bi == LIDX_INVALID || lidx_ranks_above(j, s, bi, bv, hi)) { bi = j; bv = s; }
+        }
+        sval[t] = bv;
+        sidx[t] = bi;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint stride = LIDX_NTHREAD / 2u; stride > 0u; stride >>= 1u) {
+            if (t < stride && t + stride < ntg
+                && lidx_ranks_above(sidx[t + stride], sval[t + stride], sidx[t], sval[t], hi)) {
+                sval[t] = sval[t + stride];
+                sidx[t] = sidx[t + stride];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (t == 0u) {
+            dst[(ulong)row * p.top_k + k] = sidx[0];
+            prev_idx = sidx[0];
+            prev_val = sval[0];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    uint n_blk = (p.kv_len + p.cand_block_size - 1u) / p.cand_block_size;
+    uint newest_blk = (hi > 0u) ? ((hi - 1u) / p.cand_block_size) : LIDX_INVALID;
+    ulong bbase = (ulong)row * n_blk;
+    for (uint b = t; b < n_blk; b += ntg) {
+        uint j0 = b * p.cand_block_size;
+        uint j1 = (j0 < hi) ? min(j0 + p.cand_block_size, hi) : j0;
+        float mx = -INFINITY;
+        for (uint j = j0; j < j1; j++) {
+            mx = max(mx, scores[sbase + j]);
+        }
+        if (b == newest_blk) {
+            mx += 1e30f;
+        }
+        bmax[bbase + b] = mx;
+    }
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+
+    for (uint k = 0u; k < p.cand_top_k; k++) {
+        uint bi = LIDX_INVALID;
+        float bv = 0.0f;
+        for (uint b = t; b < n_blk; b += ntg) {
+            float s = bmax[bbase + b];
+            if (k > 0u && !lidx_ranks_above(prev_idx, prev_val, b, s, n_blk)) continue;
+            if (bi == LIDX_INVALID || lidx_ranks_above(b, s, bi, bv, n_blk)) { bi = b; bv = s; }
+        }
+        sval[t] = bv;
+        sidx[t] = bi;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint stride = LIDX_NTHREAD / 2u; stride > 0u; stride >>= 1u) {
+            if (t < stride && t + stride < ntg
+                && lidx_ranks_above(sidx[t + stride], sval[t + stride], sidx[t], sval[t], n_blk)) {
+                sval[t] = sval[t + stride];
+                sidx[t] = sidx[t + stride];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (t == 0u) {
+            cand_dst[(ulong)row * p.cand_top_k + k] = sidx[0];
+            prev_idx = sidx[0];
+            prev_val = sval[0];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
+// ---- MiniMax M3 sparse attention indexer (`Op::MsaIndexer`): per `(row, head)` pair, max-pool
+// `dot(q[row, h], k_cache[j])` over blocks of `block_size` causally visible keys, add `+1e30` to
+// the `local_blocks` blocks ending at `(pos + row) / block_size`, and select the top `top_k`
+// block indices by `(score DESC, block_idx ASC)`.
+struct MsaIdxParams {
+    uint rows;
+    uint kv_len;
+    uint n_head;
+    uint head_dim;
+    uint block_size;
+    uint top_k;
+    uint local_blocks;
+    uint pos;
+    uint n_blk;
+};
+
+#define MSA_INDEXER_KERNEL(NAME, KVT)                                                              \
+kernel void NAME(device const float* q       [[buffer(0)]],                                        \
+                 device const KVT*   k_cache [[buffer(1)]],                                        \
+                 device float*       bmax    [[buffer(2)]],                                        \
+                 device uint*        dst     [[buffer(3)]],                                        \
+                 constant MsaIdxParams& p    [[buffer(4)]],                                        \
+                 uint t    [[thread_position_in_threadgroup]],                                     \
+                 uint pair [[threadgroup_position_in_grid]],                                       \
+                 uint ntgr [[threads_per_threadgroup]]) {                                          \
+    threadgroup float q_sh[MAX_HD];                                                                \
+    threadgroup float sval[LIDX_NTHREAD];                                                          \
+    threadgroup uint  sidx[LIDX_NTHREAD];                                                          \
+    threadgroup uint  prev_idx;                                                                    \
+    threadgroup float prev_val;                                                                    \
+    if (pair >= p.rows * p.n_head) return;                                                         \
+    uint ntg = min(ntgr, LIDX_NTHREAD);                                                            \
+    uint row = pair / p.n_head;                                                                    \
+    ulong qbase = (ulong)pair * p.head_dim;                                                        \
+    for (uint i = t; i < p.head_dim; i += ntg) {                                                   \
+        q_sh[i] = q[qbase + i];                                                                    \
+    }                                                                                              \
+    threadgroup_barrier(mem_flags::mem_threadgroup);                                               \
+    uint abs_pos = p.pos + row;                                                                    \
+    uint hi = min(abs_pos + 1u, p.kv_len);                                                         \
+    uint cur_blk = abs_pos / p.block_size;                                                         \
+    ulong bbase = (ulong)pair * p.n_blk;                                                           \
+    for (uint b = t; b < p.n_blk; b += ntg) {                                                      \
+        uint j0 = b * p.block_size;                                                                \
+        uint j1 = (j0 < hi) ? min(j0 + p.block_size, hi) : j0;                                     \
+        float mx = -INFINITY;                                                                      \
+        for (uint j = j0; j < j1; j++) {                                                           \
+            ulong kbase = (ulong)j * p.head_dim;                                                   \
+            float d = 0.0f;                                                                        \
+            for (uint i = 0u; i < p.head_dim; i++) {                                               \
+                d += q_sh[i] * (float)k_cache[kbase + i];                                          \
+            }                                                                                      \
+            mx = max(mx, d);                                                                       \
+        }                                                                                          \
+        if (p.local_blocks > 0u && hi > 0u && b <= cur_blk && (cur_blk - b) < p.local_blocks) {    \
+            mx += 1e30f;                                                                           \
+        }                                                                                          \
+        bmax[bbase + b] = mx;                                                                      \
+    }                                                                                              \
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);                       \
+    for (uint k = 0u; k < p.top_k; k++) {                                                          \
+        uint bi = LIDX_INVALID;                                                                    \
+        float bv = 0.0f;                                                                           \
+        for (uint b = t; b < p.n_blk; b += ntg) {                                                  \
+            float s = bmax[bbase + b];                                                             \
+            if (k > 0u && !lidx_ranks_above(prev_idx, prev_val, b, s, p.n_blk)) continue;          \
+            if (bi == LIDX_INVALID || lidx_ranks_above(b, s, bi, bv, p.n_blk)) { bi = b; bv = s; } \
+        }                                                                                          \
+        sval[t] = bv;                                                                              \
+        sidx[t] = bi;                                                                              \
+        threadgroup_barrier(mem_flags::mem_threadgroup);                                           \
+        for (uint stride = LIDX_NTHREAD / 2u; stride > 0u; stride >>= 1u) {                        \
+            if (t < stride && t + stride < ntg                                                     \
+                && lidx_ranks_above(sidx[t + stride], sval[t + stride], sidx[t], sval[t], p.n_blk)) { \
+                sval[t] = sval[t + stride];                                                        \
+                sidx[t] = sidx[t + stride];                                                        \
+            }                                                                                      \
+            threadgroup_barrier(mem_flags::mem_threadgroup);                                       \
+        }                                                                                          \
+        if (t == 0u) {                                                                             \
+            dst[(ulong)pair * p.top_k + k] = sidx[0];                                              \
+            prev_idx = sidx[0];                                                                    \
+            prev_val = sval[0];                                                                    \
+        }                                                                                          \
+        threadgroup_barrier(mem_flags::mem_threadgroup);                                           \
+    }                                                                                              \
+}
+MSA_INDEXER_KERNEL(msa_indexer_f32, float)
+MSA_INDEXER_KERNEL(msa_indexer_f16kv, half)
+
+// ---- MiniMax M3 sparse grouped-query attention (`Op::MsaAttention`): one simdgroup (32 lanes)
+// per `(row, head)` attends to every causally visible key `j < min(pos + row + 1, kv_len)` whose
+// block `j / block_size` appears in `block_idx[row, kvh, 0..top_k]` (deduplicated).
+struct MsaAttnParams {
+    uint rows;
+    uint kv_len;
+    uint n_head;
+    uint n_kv;
+    uint head_dim;
+    float scale;
+    uint block_size;
+    uint top_k;
+    uint pos;
+    uint n_blk;
+};
+
+#define MSA_ATTN_KERNEL(NAME, KVT)                                                                 \
+kernel void NAME(device const float* q         [[buffer(0)]],                                      \
+                 device const KVT*   k         [[buffer(1)]],                                      \
+                 device const KVT*   v         [[buffer(2)]],                                      \
+                 device const uint*  block_idx [[buffer(3)]],                                      \
+                 device float*       dst       [[buffer(4)]],                                      \
+                 constant MsaAttnParams& p     [[buffer(5)]],                                      \
+                 uint gid  [[thread_position_in_grid]],                                            \
+                 uint lane [[thread_index_in_simdgroup]]) {                                        \
+    uint sg = gid / 32u;                                                                           \
+    if (sg >= p.rows * p.n_head) return;                                                           \
+    uint ti = sg / p.n_head;                                                                       \
+    uint h = sg % p.n_head;                                                                        \
+    uint group = p.n_head / p.n_kv;                                                                \
+    uint kvh = h / group;                                                                          \
+    ulong qb = (ulong)sg * p.head_dim;                                                             \
+    uint hi = min(p.pos + ti + 1u, p.kv_len);                                                      \
+    ulong slot_base = ((ulong)ti * p.n_kv + kvh) * p.top_k;                                        \
+    float acc[MAX_DPL];                                                                            \
+    for (uint t = 0u; t < MAX_DPL; t++) acc[t] = 0.0f;                                             \
+    float m = -INFINITY, l = 0.0f;                                                                 \
+    for (uint s = 0u; s < p.top_k; s++) {                                                          \
+        uint b = block_idx[slot_base + s];                                                         \
+        if (b >= p.n_blk) continue;                                                                \
+        bool dup = false;                                                                          \
+        for (uint prev = 0u; prev < s; prev++) {                                                   \
+            if (block_idx[slot_base + prev] == b) { dup = true; break; }                           \
+        }                                                                                          \
+        if (dup) continue;                                                                         \
+        uint j0 = b * p.block_size;                                                                \
+        if (j0 >= hi) continue;                                                                    \
+        uint j1 = min(j0 + p.block_size, hi);                                                      \
+        for (uint j = j0; j < j1; j++) {                                                           \
+            ulong kb = ((ulong)j * p.n_kv + kvh) * p.head_dim;                                     \
+            float part = 0.0f;                                                                     \
+            for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];    \
+            float sc = simd_sum(part) * p.scale;                                                   \
+            float mnew = max(m, sc);                                                               \
+            float corr = exp(m - mnew);                                                            \
+            float pw = exp(sc - mnew);                                                             \
+            l = l * corr + pw;                                                                     \
+            uint t = 0u;                                                                           \
+            for (uint d = lane; d < p.head_dim; d += 32u) {                                        \
+                acc[t] = acc[t] * corr + pw * (float)v[kb + d];                                    \
+                t++;                                                                               \
+            }                                                                                      \
+            m = mnew;                                                                              \
+        }                                                                                          \
+    }                                                                                              \
+    float inv_l = (l > 0.0f) ? (1.0f / l) : 0.0f;                                                  \
+    uint t = 0u;                                                                                   \
+    for (uint d = lane; d < p.head_dim; d += 32u) { dst[qb + d] = acc[t] * inv_l; t++; }           \
+}
+MSA_ATTN_KERNEL(msa_attention_f32, float)
+MSA_ATTN_KERNEL(msa_attention_f16kv, half)

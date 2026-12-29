@@ -127,18 +127,7 @@ impl MetalBackend {
         else {
             unreachable!("`run_op` sends only `Op::Attention` here");
         };
-        // DeepSeek V4's compressed key segment (`Op::Attention::comp`) has no Metal kernel:
-        // its only consumer has a head wider than this backend's attention bound below,
-        // so a kernel here would serve no model. Refuse it rather than attend the raw
-        // keys alone.
         infr_core::graph::check_attention(g, op).map_err(Error::Unsupported)?;
-        if comp.is_some() {
-            return Err(Error::Unsupported(
-                "metal attention: Op::Attention::comp (DeepSeek V4's compressed keys) has \
-                 no Metal kernel"
-                    .into(),
-            ));
-        }
         let (rows, kv_len, nh, nkv, hd) = (
             rows as usize,
             kv_len as usize,
@@ -152,9 +141,9 @@ impl MetalBackend {
             Some(dp) if rows == 1 => (dp, dp as usize + 1),
             _ => (pos, kv_len),
         };
-        if hd > 256 {
+        if hd > 512 {
             return Err(Error::Unsupported(format!(
-                "metal attention: head_dim {hd} exceeds MAX_HD 256 (shader acc[] cap)"
+                "metal attention: head_dim {hd} exceeds MAX_HD 512 (shader acc[] cap)"
             )));
         }
         // Read K/V straight from the bound cache buffers on-device (no host materialize):
@@ -226,6 +215,12 @@ impl MetalBackend {
             bq,
             bd,
         };
+        // DeepSeek V4 / V4.1 compressed KV segment (`Op::Attention::comp`, optionally combined
+        // with per-head sinks and `comp.bias`). `check_attention` already refused non-causal masks
+        // and raw `key_bias`.
+        if let Some(comp) = comp {
+            return self.attention_comp(r, g, bindings, &a, sinks, comp);
+        }
         // Per-head attention sinks (deepseek4, `Op::Attention::sinks`) and the CSA top-k
         // score bias (`Op::Attention::key_bias`) on causal/SWA masks live in ONE kernel family
         // (`ATTN_SINKS_KERNEL`/`ATTN_BIAS_KERNEL`/`ATTN_SINKS_BIAS_KERNEL` in
@@ -281,6 +276,119 @@ impl MetalBackend {
             );
         }
         self.attention_causal(r, &a, f16, k_raw, v_raw)
+    }
+
+    /// Compressed KV segment attention (`Op::Attention::comp`, DeepSeek V4 / V4.1 CSA and HCA
+    /// tiers), with optional per-head sinks and optional compressed-segment score bias.
+    fn attention_comp(
+        &self,
+        r: &mut Resident,
+        g: &infr_core::graph::Graph,
+        bindings: &Bindings,
+        a: &AttnCall<'_>,
+        sinks: Option<TensorId>,
+        comp: infr_core::graph::CompSegment,
+    ) -> Result<()> {
+        let &AttnCall {
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            scale,
+            window,
+            pos,
+            k_cache,
+            v_cache,
+            dst,
+            kbuf,
+            vbuf,
+            ref bq,
+            ref bd,
+            ..
+        } = a;
+        if r.posbuf.is_some() {
+            return Err(Error::Unsupported(
+                "metal attention: Op::Attention::comp has no decode-replay kernel".into(),
+            ));
+        }
+        if comp.bias == Some(dst) {
+            return Err(Error::Backend(
+                "metal attention: comp.bias must not alias dst".into(),
+            ));
+        }
+        let (kdt, vdt, cdt) = (
+            g.desc(k_cache).dtype,
+            g.desc(v_cache).dtype,
+            g.desc(comp.cache).dtype,
+        );
+        if kdt != vdt || cdt != kdt || !matches!(kdt, DType::F32 | DType::F16) {
+            return Err(Error::Unsupported(format!(
+                "metal attention: comp requires coupled f32 or f16 raw and compressed KV \
+                 caches, got K={kdt:?} V={vdt:?} comp={cdt:?}"
+            )));
+        }
+        let cbuf = metal_buf(
+            bindings
+                .get(comp.cache)
+                .ok_or_else(|| Error::Backend("metal attention: unbound comp.cache".into()))?,
+        );
+        let bsk = sinks
+            .map(|sk| self.weight_buf(sk, CacheUse::NonLinear, g, bindings))
+            .transpose()?;
+        let bcb = comp.bias.map(|b| self.ensure_device(r, b)).transpose()?;
+        let sinks_buf: &MtlBuffer = bsk.as_deref().unwrap_or_else(|| bq.as_ref());
+        let bias_buf: &MtlBuffer = bcb.as_deref().unwrap_or_else(|| bq.as_ref());
+        let threads = rows
+            .checked_mul(nh)
+            .and_then(|v| v.checked_mul(32))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal attention: comp grid overflow ({rows} x {nh} x 32)"
+                ))
+            })?;
+        let mut p = Vec::with_capacity(48);
+        for w in [
+            rows as u32,
+            kv_len as u32,
+            nh as u32,
+            nkv as u32,
+            hd as u32,
+            scale.to_bits(),
+            window,
+            pos,
+            comp.len,
+            comp.ratio,
+            u32::from(bsk.is_some()),
+            u32::from(bcb.is_some()),
+        ] {
+            p.extend_from_slice(&w.to_ne_bytes());
+        }
+        let kern = if kdt == DType::F16 {
+            "attention_comp_f16kv"
+        } else {
+            "attention_comp_f32"
+        };
+        let pso = self.pipelines.get(kern)?;
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[
+                bq.as_ref(),
+                &kbuf.raw,
+                &vbuf.raw,
+                &cbuf.raw,
+                sinks_buf,
+                bias_buf,
+                bd.as_ref(),
+            ],
+            1 << 6,
+            &p,
+            threads,
+            32,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
     }
 
     /// The one kernel family that reads the per-head sinks and the CSA score bias.
@@ -760,6 +868,11 @@ impl MetalBackend {
             ref bd,
             ..
         } = a;
+        if hd > 256 {
+            return Err(Error::Unsupported(format!(
+                "metal attention: bidirectional head_dim {hd} exceeds split kernel cap 256"
+            )));
+        }
         let split32_name = if f16 {
             "attention_canvas32_f16kv"
         } else {

@@ -124,17 +124,77 @@ impl MetalBackend {
         Ok(())
     }
 
-    pub(super) fn gather_i32(&self) -> Result<()> {
-        // DeepSeek V4's hash-routing gather (`ffn_gate_tid2eid` by token id) — CPU +
-        // Vulkan only. No Metal kernel, and no host arm either: a V4 MoE layer cannot run
-        // on this backend regardless, because `Op::MoeFfn` refuses any gating but
-        // `MoeGating::Softmax` with an error and V4's gating is mandatory `SqrtSoftplus` (see
-        // `docs/backlog/dsv4-hash-moe-clamp.md`. Implementing the gather alone would move the
-        // failure one op later without making anything work, so it refuses HERE, by name.
-        Err(Error::Unsupported(
-            "Metal Op::GatherI32 (DeepSeek V4 ffn_gate_tid2eid hash routing) not \
-             implemented — Metal's device MoE path refuses V4's sqrt-softplus gating too"
-                .into(),
-        ))
+    pub(super) fn gather_i32(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::GatherI32 {
+            ids,
+            table,
+            dst,
+            rows,
+            ne,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::GatherI32` here");
+        };
+        let dt = g.desc(table).dtype;
+        if dt != DType::I32 {
+            return Err(Error::Unsupported(format!(
+                "metal Op::GatherI32: table must be I32, got {dt:?}"
+            )));
+        }
+        if ids == dst || table == dst {
+            return Err(Error::Backend(
+                "metal Op::GatherI32: dst must not alias ids or table".into(),
+            ));
+        }
+        let total = rows.checked_mul(ne).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::GatherI32: shape overflow ({rows} x {ne})"
+            ))
+        })? as usize;
+        if g.desc(ids).numel() < rows as usize {
+            return Err(Error::Backend(format!(
+                "metal Op::GatherI32: ids holds {} entries, need {rows}",
+                g.desc(ids).numel()
+            )));
+        }
+        if g.desc(dst).numel() < total {
+            return Err(Error::Backend(format!(
+                "metal Op::GatherI32: dst holds {} entries, need {total}",
+                g.desc(dst).numel()
+            )));
+        }
+        let bd = self.dev_dst(r, dst, total)?;
+        if total == 0 {
+            r.loc[dst.0 as usize] = Loc::Device;
+            return Ok(());
+        }
+        let bt = metal_buf(
+            bindings
+                .get(table)
+                .ok_or_else(|| Error::Backend("metal Op::GatherI32: unbound table".into()))?,
+        );
+        let bi = self.ensure_device_i32(r, g, bindings, ids)?;
+        let n_rows_usize = g.desc(table).numel() / (ne as usize);
+        let n_rows = u32::try_from(n_rows_usize).map_err(|_| {
+            Error::Backend(format!(
+                "metal Op::GatherI32: table row count {n_rows_usize} exceeds u32"
+            ))
+        })?;
+        let mut p = Vec::with_capacity(12);
+        for w in [rows, ne, n_rows] {
+            p.extend_from_slice(&w.to_ne_bytes());
+        }
+        let pso = self.pipelines.get("gather_i32")?;
+        self.encode_w(
+            r,
+            &pso,
+            &[&bt.raw, bi.as_ref(), bd.as_ref()],
+            1 << 2,
+            &p,
+            total,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
     }
 }

@@ -200,14 +200,14 @@ pub const DEEPSEEK32: &str = "deepseek32";
 /// NextN. llama.cpp keeps it in its own model class (`src/models/deepseek4.cpp`).
 ///
 /// The load path is complete — config, every tensor — and every tier generates: the pure
-/// sliding-window one on CPU and Vulkan, the compressed ones (ratio 4, CSA with the lightning
-/// indexer; ratio 128, HCA) on the CPU backend only. See docs/models/deepseek-v4.md § "Status".
+/// sliding-window one on CPU, Vulkan, and Metal, and the compressed ones (ratio 4, CSA with the
+/// lightning indexer; ratio 128, HCA) on CPU and Metal. See docs/models/deepseek-v4.md § "Status".
 pub const DEEPSEEK4: &str = "deepseek4";
 /// DeepSeek V4.1 / V4.1-Flash (`deepseek41`): single-pass mHC (collapsing the final widened
 /// residual with the last FFN pre-mix, no `output_hc_*` head), shared KV and lightning-indexer
 /// source layers across compressed tiers (`compress_ratios` in `{0, 1, 2}`), optional
 /// two-stage candidate-block indexer selection, and optional Engram PLE n-gram hash modules.
-/// Runs on the CPU backend only (`llama.cpp/src/models/deepseek41.cpp`).
+/// Runs on CPU, Vulkan, and Metal (`llama.cpp/src/models/deepseek41.cpp`).
 pub const DEEPSEEK41: &str = "deepseek41";
 /// Microsoft's official BitNet-b1.58 GGUFs (`microsoft/bitnet-b1.58-2B-4T-gguf`) declare
 /// `general.architecture = "bitnet-b1.58"` and prefix EVERY metadata key with it
@@ -262,7 +262,8 @@ pub const MINIMAX_M2: &str = "minimax-m2";
 /// indexer K cache + block-sparse selection on `is_msa_layer(il)` layers vs dense GQA otherwise),
 /// and `swigluoai` FFN activation on both leading dense and routed + ungated shared-expert MoE
 /// layers (`exp_probs_b.bias`, `expert_gating_func`, optional `expert_weights_norm`/
-/// `expert_weights_scale`, required `output.weight`). `llama.cpp: src/models/minimax-m3.cpp`.
+/// `expert_weights_scale`, required `output.weight`). Runs on CPU, Vulkan, and Metal.
+/// `llama.cpp: src/models/minimax-m3.cpp`.
 pub const MINIMAX_M3: &str = "minimax-m3";
 /// ByteDance Seed-OSS (`seed_oss`, e.g. Seed-OSS-36B): a dense GQA transformer with NEOX RoPE
 /// (`Config::permute_qk_neox` on Q/K weights and optional biases), `attn_norm` pre-norm,

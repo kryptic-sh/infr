@@ -141,6 +141,11 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             | Op::CopyStrided { .. }
             | Op::HeadGate { .. }
             | Op::MoeSharedExpertAdd { .. } => {}
+            Op::GatherI32 { table, .. } => {
+                if g.desc(*table).dtype != DType::I32 || bindings.get(*table).is_none() {
+                    return false;
+                }
+            }
             // LFM's ShortConv takes the same device gate as Conv1dSilu.
             Op::Conv1dSilu { state, kernel, .. } => {
                 if *kernel > 8 || !m.deltanet || bindings.get(*state).is_none() {
@@ -221,11 +226,15 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
                     return false;
                 }
             }
-            // MLA has no params-driven twin, and the lightning indexer bakes its causal bound from
-            // the `pos` param at encode time — a replayed tape would select keys for the position
-            // it was recorded at. The attention temperature bakes its position the same way.
+            // MLA has no params-driven twin, and the lightning/MSA indexers bake their causal
+            // bound from the `pos` param at encode time — a replayed tape would select keys for
+            // the position it was recorded at. The attention temperature and SSMax bake their
+            // position the same way.
             Op::Mla { .. }
             | Op::LightningIndexer { .. }
+            | Op::LightningIndexerCand { .. }
+            | Op::MsaIndexer { .. }
+            | Op::MsaAttention { .. }
             | Op::AttnTemp { .. }
             | Op::Ssmax { .. } => return false,
             Op::Attention {
@@ -233,8 +242,12 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
                 head_dim,
                 k_cache,
                 v_cache,
+                comp,
                 ..
             } => {
+                if comp.is_some() {
+                    return false;
+                }
                 has_attn = true;
                 let (kdt, vdt) = (g.desc(*k_cache).dtype, g.desc(*v_cache).dtype);
                 // Only a COUPLED pair has a native-read dyn kernel, so require k == v for EVERY

@@ -282,8 +282,211 @@ impl MetalBackend {
         Ok(())
     }
 
+    pub(super) fn lightning_indexer_cand(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::LightningIndexerCand {
+            q,
+            k_cache,
+            weights,
+            dst,
+            cand_src,
+            cand_dst,
+            rows,
+            kv_len,
+            n_head,
+            head_dim,
+            top_k,
+            cand_block_size,
+            cand_top_k,
+            scale,
+            pos,
+            block_ratio,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::LightningIndexerCand` here");
+        };
+        if block_ratio == 0 {
+            return Err(Error::Unsupported(
+                "metal Op::LightningIndexerCand: block_ratio 0 — a key covers at least one \
+                 position"
+                    .into(),
+            ));
+        }
+        if g.desc(k_cache).dtype != DType::F16 {
+            return Err(Error::Unsupported(
+                "metal Op::LightningIndexerCand: f16 indexer KV cache required".into(),
+            ));
+        }
+        if kv_len == 0 || top_k == 0 {
+            return Err(Error::Unsupported(format!(
+                "metal Op::LightningIndexerCand: kv_len {kv_len} / top_k {top_k} — an indexer \
+                 over no keys selects nothing"
+            )));
+        }
+        if top_k > kv_len {
+            return Err(Error::Unsupported(format!(
+                "metal Op::LightningIndexerCand: top_k {top_k} exceeds kv_len {kv_len}"
+            )));
+        }
+        if cand_block_size == 0 || cand_top_k == 0 {
+            return Err(Error::Unsupported(format!(
+                "metal Op::LightningIndexerCand: cand_block_size ({cand_block_size}) and \
+                 cand_top_k ({cand_top_k}) must be >= 1"
+            )));
+        }
+        if cand_src.is_some() == cand_dst.is_some() {
+            return Err(Error::Unsupported(
+                "metal Op::LightningIndexerCand: exactly one of cand_src or cand_dst must be Some"
+                    .into(),
+            ));
+        }
+        if cand_src == Some(dst) || cand_dst == Some(dst) {
+            return Err(Error::Backend(
+                "metal Op::LightningIndexerCand: dst must not alias cand_src or cand_dst".into(),
+            ));
+        }
+        let n_blk = kv_len.div_ceil(cand_block_size);
+        if cand_top_k > n_blk {
+            return Err(Error::Unsupported(format!(
+                "metal Op::LightningIndexerCand: cand_top_k ({cand_top_k}) exceeds block count \
+                 {n_blk}"
+            )));
+        }
+        cand_top_k.checked_mul(cand_block_size).ok_or_else(|| {
+            Error::Unsupported(format!(
+                "metal Op::LightningIndexerCand: cand_top_k ({cand_top_k}) * cand_block_size \
+                 ({cand_block_size}) overflows u32"
+            ))
+        })?;
+        let score_elems = rows.checked_mul(kv_len).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::LightningIndexerCand: score scratch overflow ({rows} x {kv_len})"
+            ))
+        })? as usize;
+        let dst_elems = rows.checked_mul(top_k).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::LightningIndexerCand: dst overflow ({rows} x {top_k})"
+            ))
+        })? as usize;
+        let cand_elems = rows.checked_mul(cand_top_k).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::LightningIndexerCand: cand overflow ({rows} x {cand_top_k})"
+            ))
+        })? as usize;
+        let bmax_elems = rows.checked_mul(n_blk).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::LightningIndexerCand: bmax scratch overflow ({rows} x {n_blk})"
+            ))
+        })? as usize;
+        rows.checked_mul(n_head)
+            .and_then(|v| v.checked_mul(head_dim))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::LightningIndexerCand: q overflow ({rows} x {n_head} x {head_dim})"
+                ))
+            })?;
+        let cap_rows = (g.desc(k_cache).numel() / (head_dim as usize).max(1)) as u32;
+        if cap_rows < kv_len {
+            return Err(Error::Unsupported(format!(
+                "metal Op::LightningIndexerCand: indexer cache holds {cap_rows} rows but kv_len \
+                 is {kv_len}"
+            )));
+        }
+        let bq = self.ensure_device(r, q)?;
+        let bw = self.ensure_device(r, weights)?;
+        let bcache = metal_buf(bindings.get(k_cache).ok_or_else(|| {
+            Error::Backend("metal Op::LightningIndexerCand: unbound indexer KV cache".into())
+        })?);
+        let bs = self.scratch_buf(score_elems, 23)?;
+        let bd = self.dev_dst(r, dst, dst_elems)?;
+        let mut p = Vec::with_capacity(40);
+        for w in [
+            rows,
+            kv_len,
+            n_head,
+            head_dim,
+            top_k,
+            scale.to_bits(),
+            pos,
+            block_ratio,
+            cand_block_size,
+            cand_top_k,
+        ] {
+            p.extend_from_slice(&w.to_ne_bytes());
+        }
+        if let Some(cdst) = cand_dst {
+            if g.desc(cdst).numel() < cand_elems {
+                return Err(Error::Backend(format!(
+                    "metal Op::LightningIndexerCand: cand_dst holds {} entries, need {cand_elems}",
+                    g.desc(cdst).numel()
+                )));
+            }
+            let bm = self.scratch_buf(bmax_elems, 25)?;
+            let bcd = self.dev_dst(r, cdst, cand_elems)?;
+            let pso = self.pipelines.get("lightning_indexer_cand_dst_f16kv")?;
+            let tgw = 256
+                .min(pso.max_total_threads_per_threadgroup() as usize)
+                .max(1);
+            let grid = (rows as usize).checked_mul(tgw).ok_or_else(|| {
+                Error::Backend("metal Op::LightningIndexerCand: grid overflow".into())
+            })?;
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[
+                    bq.as_ref(),
+                    &bcache.raw,
+                    bw.as_ref(),
+                    bs.as_ref(),
+                    bm.as_ref(),
+                    bd.as_ref(),
+                    bcd.as_ref(),
+                ],
+                (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6),
+                &p,
+                grid,
+                tgw,
+            );
+            r.loc[cdst.0 as usize] = Loc::Device;
+        } else {
+            let csrc = cand_src.expect("checked above");
+            if g.desc(csrc).numel() < cand_elems {
+                return Err(Error::Backend(format!(
+                    "metal Op::LightningIndexerCand: cand_src holds {} entries, need {cand_elems}",
+                    g.desc(csrc).numel()
+                )));
+            }
+            let bcs = self.ensure_device_i32(r, g, bindings, csrc)?;
+            let pso = self.pipelines.get("lightning_indexer_cand_src_f16kv")?;
+            let tgw = 256
+                .min(pso.max_total_threads_per_threadgroup() as usize)
+                .max(1);
+            let grid = (rows as usize).checked_mul(tgw).ok_or_else(|| {
+                Error::Backend("metal Op::LightningIndexerCand: grid overflow".into())
+            })?;
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[
+                    bq.as_ref(),
+                    &bcache.raw,
+                    bw.as_ref(),
+                    bcs.as_ref(),
+                    bs.as_ref(),
+                    bd.as_ref(),
+                ],
+                (1 << 4) | (1 << 5),
+                &p,
+                grid,
+                tgw,
+            );
+        }
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
     pub(super) fn topk_mask(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
-        let RunCtx { r, .. } = cx;
+        let RunCtx { g, bindings, r, .. } = cx;
         let Op::TopkMask {
             idx,
             dst,
@@ -341,7 +544,7 @@ impl MetalBackend {
                     "metal Op::TopkMask: scatter count overflow ({rows} x {top_k} x {block_ratio})"
                 ))
             })? as usize;
-        let bi = self.ensure_device(r, idx)?;
+        let bi = self.ensure_device_i32(r, g, bindings, idx)?;
         let bd = self.dev_dst(r, dst, slots)?;
         let mut p = Vec::with_capacity(24);
         for w in [

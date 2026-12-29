@@ -271,6 +271,53 @@ impl MetalBackend {
         out
     }
 
+    /// Read `n` i32s out of a device buffer.
+    ///
+    /// # Panics
+    ///
+    /// When `buf` is shorter than `n` i32s.
+    pub(super) fn read_i32(buf: &MtlBuffer, n: usize) -> Vec<i32> {
+        assert!(
+            buf.length() as usize / 4 >= n,
+            "a device buffer of {} bytes holds fewer than {n} i32s",
+            buf.length()
+        );
+        let mut out = vec![0i32; n];
+        // SAFETY: the buffer holds `n` i32s (asserted), shared and page-aligned. The executor's
+        // caller holds `MetalBackend::access`, and every GPU write to it has been waited for.
+        unsafe {
+            std::ptr::copy_nonoverlapping(buf.contents() as *const i32, out.as_mut_ptr(), n);
+        }
+        out
+    }
+
+    /// Ensure an integer (`I32` / `U32`) tensor's raw 32-bit device buffer is available:
+    /// - If already on device (`Loc::Device`), returns its device buffer directly (raw 32-bit
+    ///   integer words written by an earlier GPU op).
+    /// - Else if it is a bound `I32` / `U32` input, returns the bound buffer directly rather than
+    ///   uploading the `f32`-widened host mirror.
+    /// - Otherwise falls back to [`Self::ensure_device`].
+    pub(super) fn ensure_device_i32(
+        &self,
+        r: &mut Resident,
+        g: &infr_core::graph::Graph,
+        bindings: &Bindings,
+        id: TensorId,
+    ) -> Result<Arc<MtlBuffer>> {
+        let i = id.0 as usize;
+        if r.loc[i] == Loc::Device
+            && let Some(dev) = &r.dev[i]
+        {
+            return Ok(dev.clone());
+        }
+        if matches!(g.desc(id).dtype, DType::I32 | DType::U32)
+            && let Some(bound) = bindings.get(id)
+        {
+            return Ok(Arc::new(metal_buf(bound).raw.clone()));
+        }
+        self.ensure_device(r, id)
+    }
+
     /// Ensure a tensor's value is a device buffer (uploading from the host mirror if needed), and
     /// return it. Tensors already produced on-device are returned as-is — no round-trip.
     pub(super) fn ensure_device(&self, r: &mut Resident, id: TensorId) -> Result<Arc<MtlBuffer>> {

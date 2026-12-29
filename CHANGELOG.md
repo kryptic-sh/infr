@@ -79,6 +79,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal MLA sinks/NoPE, index pooling, block-sparse `TopkMask`, `Ssmax`,
+  `Kda`, and `AttnRes`** — implemented `sinks` and `theta == 0.0` (NoPE) on
+  `Op::Mla`, `Op::IndexPool`, `Op::IndexPoolSelect`, `block_ratio` and
+  `select_tail` on `Op::TopkMask`, `Op::Ssmax`, `Op::Kda`, and `Op::AttnRes`
+  in `infr-metal`, lifting Metal load refusals for 10 more architectures
+  (`mistral-large4`, `hy_v4`, `hy_v4_flash`, `qwen4exp`, `kimi-linear`,
+  `bailingmoe3`, `glm5-next`, `zonos3`, `kimi-k3`, `kimi-k31`).
 - **Specialized speculative drafters (`eagle3`, `dflash`, `gemma4-assistant`)
   in `SpecChat`** — added zero-overhead target multi-layer residual (`LayerTaps`)
   and shared-KV (`SharedKvTap`) tap extraction across CPU, Vulkan, and Metal,

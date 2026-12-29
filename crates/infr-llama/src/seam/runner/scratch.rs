@@ -45,6 +45,8 @@ pub(super) struct Scratch {
     pub(super) mla_k16: Option<TensorId>,
     pub(super) mla_kv_cmpr: Option<TensorId>,
     pub(super) mla_rope: Option<TensorId>,
+    pub(super) res_bank: Option<TensorId>,
+    pub(super) res_cur: Option<TensorId>,
     pub(super) hc: HcScratch,
     pub(super) d4: Dsv4Scratch,
     pub(super) ix: IndexerScratch,
@@ -141,6 +143,15 @@ pub(super) fn declare_scratch(
     } else {
         None
     };
+    let (res_bank, res_cur) = if c.attn_res_block_size > 0 {
+        let max_ckpt = c.n_layer.div_ceil(c.attn_res_block_size).max(1);
+        (
+            Some(g.internal(f32d(max_ckpt * batch * ne))),
+            Some(g.internal(f32_2d(batch, ne))),
+        )
+    } else {
+        (None, None)
+    };
     let hc = declare_hc(g, c, batch, ne, hc_carry);
     let d4 = declare_dsv4(g, c, batch, nh);
     let ix = declare_indexer(g, c, batch, start_pos);
@@ -230,6 +241,8 @@ pub(super) fn declare_scratch(
         mla_k16,
         mla_kv_cmpr,
         mla_rope,
+        res_bank,
+        res_cur,
         hc,
         d4,
         ix,

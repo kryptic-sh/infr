@@ -387,6 +387,44 @@ pub fn act_slice(act: Activation, xs: &mut [f32]) {
             }
         }
         Activation::SwigluOai => swiglu_oai_gate_slice(xs),
+        Activation::Situ { beta, .. } => situ_gate_slice(xs, beta),
+    }
+}
+
+/// [`Activation::Situ`]'s gate half, in place: `beta * tanh(g / beta) * sigmoid(g)`.
+fn situ_gate_slice(xs: &mut [f32], beta: f32) {
+    let inv_beta = 1.0 / beta;
+    let mut scaled = [0f32; 64];
+    let mut sig = [0f32; 64];
+    for chunk in xs.chunks_mut(scaled.len()) {
+        let len = chunk.len();
+        let sc = &mut scaled[..len];
+        let sg = &mut sig[..len];
+        for ((x, s), g) in chunk.iter().zip(sc.iter_mut()).zip(sg.iter_mut()) {
+            *s = *x * inv_beta;
+            *g = *x;
+        }
+        math::tanh_slice(sc);
+        math::sigmoid_slice(sg);
+        for ((x, &s), &g) in chunk.iter_mut().zip(sc.iter()).zip(sg.iter()) {
+            *x = (s * beta) * g;
+        }
+    }
+}
+
+/// [`Activation::Situ`]'s up half, in place when `linear_beta > 0.0`:
+/// `linear_beta * tanh(u / linear_beta)`.
+fn situ_up_slice(xs: &mut [f32], linear_beta: f32) {
+    if linear_beta <= 0.0 {
+        return;
+    }
+    let inv_beta = 1.0 / linear_beta;
+    for x in xs.iter_mut() {
+        *x *= inv_beta;
+    }
+    math::tanh_slice(xs);
+    for x in xs.iter_mut() {
+        *x *= linear_beta;
     }
 }
 
@@ -432,6 +470,33 @@ pub fn gated_act_row(
             act_slice(act, out);
             for (i, o) in out.iter_mut().enumerate() {
                 *o *= up(i).clamp(-SWIGLU_OAI_LIMIT, SWIGLU_OAI_LIMIT) + 1.0;
+            }
+        }
+        None if matches!(act, Activation::Situ { .. }) => {
+            let Activation::Situ { beta, linear_beta } = act else {
+                unreachable!()
+            };
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = gate(i);
+            }
+            situ_gate_slice(out, beta);
+            if linear_beta > 0.0 {
+                let mut ubuf = [0f32; 64];
+                for (base, chunk) in out.chunks_mut(ubuf.len()).enumerate() {
+                    let off = base * ubuf.len();
+                    let us = &mut ubuf[..chunk.len()];
+                    for (j, u) in us.iter_mut().enumerate() {
+                        *u = up(off + j);
+                    }
+                    situ_up_slice(us, linear_beta);
+                    for (o, &u) in chunk.iter_mut().zip(us.iter()) {
+                        *o *= u;
+                    }
+                }
+            } else {
+                for (i, o) in out.iter_mut().enumerate() {
+                    *o *= up(i);
+                }
             }
         }
         None => {

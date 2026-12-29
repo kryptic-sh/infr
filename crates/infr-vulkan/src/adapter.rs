@@ -973,7 +973,8 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         | Op::Kda { .. }
         | Op::MsaIndexer { .. }
         | Op::MsaAttention { .. }
-        | Op::Ssmax { .. } => Err(Error::Unsupported(format!(
+        | Op::Ssmax { .. }
+        | Op::AttnRes { .. } => Err(Error::Unsupported(format!(
             "vulkan backend: Op::{} is not yet implemented",
             op.kind()
         ))),

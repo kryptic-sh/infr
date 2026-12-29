@@ -41,9 +41,11 @@ pub(super) enum FfnW {
         /// `up_exps` and `Op::MoeFfn::ungated` is true (`nemotron_h_moe`).
         ungated: bool,
         down_exps: TensorId,
-        /// Optional latent MoE projections (`nemotron_h_moe`): `ffn_latent_down` `[ne, moe_ne]`
-        /// before the expert bank and `ffn_latent_up` `[moe_ne, ne]` after it.
+        /// Optional latent MoE projections (`nemotron_h_moe`, `kimi-k3`):
+        /// `ffn_latent_down` / `ffn_routed_down` `[ne, moe_ne]`, optional `ffn_routed_norm`
+        /// `[moe_ne]`, and `ffn_latent_up` / `ffn_routed_up` `[moe_ne, ne]`.
         latent_down: Option<TensorId>,
+        latent_norm: Option<TensorId>,
         latent_up: Option<TensorId>,
         /// Shared expert (qwen35moe / llama4 / nemotron_h_moe): `Some` when `Config::shexp_ff > 0`.
         shexp: Option<MoeSharedW>,
@@ -221,7 +223,7 @@ pub(super) struct KdaW {
     pub(super) ssm_a: TensorId,
     pub(super) dt_bias: TensorId,
     pub(super) g_a: TensorId,
-    pub(super) g_b: TensorId,
+    pub(super) g_b: Option<TensorId>,
     pub(super) ssm_norm: TensorId,
     pub(super) out: TensorId,
 }
@@ -476,6 +478,8 @@ pub(super) enum MixerW {
 /// The order they're declared in MUST match the upload order so `weights[i]` binds to `wbufs[i]`.
 pub(super) struct LayerW {
     pub(super) attn_norm: Option<TensorId>, // the mixer INPUT norm (`None` on qwen4exp)
+    pub(super) attn_res_score: Option<TensorId>,
+    pub(super) ffn_res_score: Option<TensorId>,
     pub(super) mixer: MixerW,
     /// DeepSeek V4 / Hy4 / GLM5-Next per-layer hyper-connection triples. `Some` for
     /// `MixerW::Dsv4`, `hy_v4`, and `glm5_next`; `None` for every other arch. They are NOT mixer

@@ -22,6 +22,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     match name {
         "token_embd.weight" | "output.weight" => return Some(vec![ne, c.vocab]),
         "output_norm.weight" => return Some(vec![ne]),
+        "output_res_score.weight" if c.attn_res_block_size > 0 => return Some(vec![ne]),
         "rope_freqs.weight" if c.mistral_large4 => return Some(vec![c.qk_rope_dim / 2]),
         // V4 / Hy4 hyper-connection head, collapsing the `hc_mult` residual streams before
         // `output_norm`.
@@ -105,6 +106,9 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         {
             vec![ne]
         }
+        "attn_res_score.weight" | "ffn_res_score.weight" if c.attn_res_block_size > 0 => {
+            vec![ne]
+        }
         // qwen4exp hyper-connections: two mixers per layer (pre-attn, pre-MoE).
         "hc_attn_norm.weight" | "hc_ffn_norm.weight" if c.qwen4exp => vec![ne, c.hc_mult],
         "hc_attn_down.weight" | "hc_ffn_down.weight" if c.qwen4exp => {
@@ -151,7 +155,9 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_output.weight" if attn => vec![qrow, ne],
         "attn_output.bias" if attn && (c.attn_output_bias || c.nemotron_h) => vec![ne],
         "attn_sinks.weight" if (attn && (c.gpt_oss || c.mimo2)) || c.is_hy_v4_core() => vec![nh],
-        "attn_gate.weight" if c.is_hy_v4_core() => vec![ne, nh * c.v_head_dim],
+        "attn_gate.weight" if c.is_hy_v4_core() || (mla && c.kimi_k3) => {
+            vec![ne, nh * c.v_head_dim]
+        }
         "hc_attn_fn.weight" | "hc_ffn_fn.weight" if c.is_hy_v4_core() => {
             vec![c.hc_mult * ne, 2 * c.hc_mult]
         }
@@ -192,13 +198,16 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "ssm_conv1d_q.weight" | "ssm_conv1d_k.weight" | "ssm_conv1d_v.weight" if kda => {
             vec![c.ssm_d_conv, 1, c.n_head * c.kda_head_dim]
         }
-        "ssm_f_a.weight" | "ssm_g_a.weight" if kda => vec![ne, c.kda_head_dim],
-        "ssm_f_b.weight" | "ssm_g_b.weight" if kda => {
+        "ssm_f_a.weight" if kda => vec![ne, c.kda_head_dim],
+        "ssm_f_b.weight" if kda => vec![c.kda_head_dim, c.n_head * c.kda_head_dim],
+        "ssm_g_a.weight" if kda && !c.kimi_k3 => vec![ne, c.kda_head_dim],
+        "ssm_g_b.weight" if kda && !c.kimi_k3 => {
             vec![c.kda_head_dim, c.n_head * c.kda_head_dim]
         }
+        "ssm_g.weight" if kda && c.kimi_k3 => vec![ne, c.n_head * c.kda_head_dim],
         "ssm_beta.weight" if kda => vec![ne, c.n_head],
-        "ssm_a" if kda && c.glm5_next => vec![c.n_head],
-        "ssm_a" if kda => vec![1, c.n_head],
+        "ssm_a" if kda && (c.kimi_k3 || c.glm5_next) => vec![c.n_head],
+        "ssm_a" if kda && !c.kimi_k3 && !c.glm5_next => vec![1, c.n_head],
         "ssm_dt.bias" if kda => vec![c.n_head * c.kda_head_dim],
         "ssm_norm.weight" if kda => vec![c.kda_head_dim],
         "attn_output.weight" if kda => vec![c.n_head * c.kda_head_dim, ne],
@@ -263,6 +272,15 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "ffn_gate_exps.weight" if moe_layer && !c.nemotron_h => {
             let mc = c.moe?;
             vec![c.moe_n_embd(), mc.n_ff_exp, mc.n_expert]
+        }
+        "ffn_routed_down.weight" if moe_layer && c.kimi_k3 && c.moe_latent_size > 0 => {
+            vec![ne, c.moe_latent_size]
+        }
+        "ffn_routed_up.weight" if moe_layer && c.kimi_k3 && c.moe_latent_size > 0 => {
+            vec![c.moe_latent_size, ne]
+        }
+        "ffn_routed_norm.weight" if moe_layer && c.kimi_k3 && c.moe_latent_size > 0 => {
+            vec![c.moe_latent_size]
         }
         "ffn_latent_down.weight" if moe_layer && c.nemotron_h && c.moe_latent_size > 0 => {
             vec![ne, c.moe_latent_size]

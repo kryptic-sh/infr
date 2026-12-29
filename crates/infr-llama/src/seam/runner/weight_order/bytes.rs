@@ -356,6 +356,7 @@ fn layer_index(name: &str) -> Option<usize> {
 /// `ends_with("norm.weight")` would also catch tensors that merely contain the word.
 const NORM_WEIGHT_STEMS: &[&str] = &[
     "attn_norm",
+    "attn_res_score",
     "attn_q_norm",
     "attn_k_norm",
     "attn_q_a_norm",
@@ -380,6 +381,8 @@ const NORM_WEIGHT_STEMS: &[&str] = &[
     "nextn.shared_head_norm",
     "post_attention_norm",
     "ffn_norm",
+    "ffn_res_score",
+    "ffn_routed_norm",
     "ffn_sub_norm",
     "post_ffw_norm",
     "post_ffw_norm_1",
@@ -387,6 +390,7 @@ const NORM_WEIGHT_STEMS: &[&str] = &[
     "pre_ffw_norm_2",
     "post_norm",
     "output_norm",
+    "output_res_score",
     "self_cond_pre_norm",
     "per_layer_proj_norm",
 ];

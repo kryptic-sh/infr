@@ -289,7 +289,7 @@ pub(super) fn collect_q8_producer(
                 }
                 Activation::Sigmoid => swiglu_clamp.is_none() && *up_off == 0 && *up_stride == 0,
                 Activation::Gelu => swiglu_clamp.is_none(),
-                Activation::ReluSquared | Activation::SwigluOai => false,
+                Activation::ReluSquared | Activation::SwigluOai | Activation::Situ { .. } => false,
             };
             if act_ok
                 && rows_n > 0

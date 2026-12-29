@@ -716,3 +716,110 @@ fn ple_gate_applies_hc_scale_offset_and_zeroes_invalid_tokens() {
     assert!((out[3] - (-2.0) * g0).abs() < 1e-6);
     assert_eq!(&out[4..8], &[0.0, 0.0, 0.0, 0.0]);
 }
+
+/// `Op::AttnRes` normalizes each checkpoint and `cur` by RMSNorm, scores with `score_w`,
+/// softmaxes across sources, and blends the raw vectors (including when `dst` aliases `cur`).
+#[test]
+fn attn_res_blends_raw_checkpoints_with_rms_scored_softmax() {
+    let (rows, n_ckpt, ne, eps) = (2usize, 2usize, 4usize, 1e-5f32);
+    let bank_vals = vec![
+        1.0, -2.0, 0.5, 1.5, // ckpt 0, row 0
+        -1.0, 0.5, 2.0, -0.5, // ckpt 0, row 1
+        0.25, 0.5, -1.0, 2.0, // ckpt 1, row 0
+        1.5, -1.5, 0.25, 0.75, // ckpt 1, row 1
+    ];
+    let cur_vals = vec![
+        0.5, 1.0, -1.5, 0.25, // row 0
+        -0.5, 2.0, 0.5, -1.0, // row 1
+    ];
+    let score_w_vals = vec![0.4f32, -0.3, 0.7, 0.2];
+
+    for alias_cur in [false, true] {
+        let mut g = Graph::default();
+        let bank = g.input(TensorDesc::new(vec![n_ckpt, rows, ne], DType::F32));
+        let cur = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let score_w = g.weight(TensorDesc::new(vec![ne], DType::F32));
+        let dst = if alias_cur {
+            cur
+        } else {
+            g.output(TensorDesc::new(vec![rows, ne], DType::F32))
+        };
+        g.push(Op::AttnRes {
+            bank,
+            cur,
+            score_w,
+            dst,
+            rows: rows as u32,
+            n_ckpt: n_ckpt as u32,
+            n_embd: ne as u32,
+            eps,
+        });
+        let be = CpuBackend::new();
+        let plan = be.compile(&g).expect("compile");
+        let bank_buf = be
+            .alloc(bank_vals.len() * 4, BufferUsage::Activations)
+            .unwrap();
+        be.upload(bank_buf.as_ref(), &f32_bytes(&bank_vals))
+            .unwrap();
+        let cur_buf = be
+            .alloc(cur_vals.len() * 4, BufferUsage::Activations)
+            .unwrap();
+        be.upload(cur_buf.as_ref(), &f32_bytes(&cur_vals)).unwrap();
+        let w_buf = be
+            .alloc(score_w_vals.len() * 4, BufferUsage::Weights)
+            .unwrap();
+        be.upload(w_buf.as_ref(), &f32_bytes(&score_w_vals))
+            .unwrap();
+        let out_buf = (!alias_cur).then(|| {
+            be.alloc(rows * ne * 4, BufferUsage::Activations)
+                .expect("alloc")
+        });
+        let mut b = Bindings::new();
+        b.bind(bank, bank_buf.as_ref());
+        b.bind(cur, cur_buf.as_ref());
+        b.bind(score_w, w_buf.as_ref());
+        if let Some(ob) = out_buf.as_ref() {
+            b.bind(dst, ob.as_ref());
+        }
+        be.execute(plan.as_ref(), &b).expect("execute");
+        let mut raw = vec![0u8; rows * ne * 4];
+        be.download(
+            out_buf.as_deref().unwrap_or_else(|| cur_buf.as_ref()),
+            &mut raw,
+        )
+        .unwrap();
+        let got = bytemuck::cast_slice::<u8, f32>(&raw);
+        for t in 0..rows {
+            let mut scores = vec![0.0f64; n_ckpt + 1];
+            for (s, sc) in scores.iter_mut().enumerate() {
+                let v = if s < n_ckpt {
+                    &bank_vals[(s * rows + t) * ne..(s * rows + t) * ne + ne]
+                } else {
+                    &cur_vals[t * ne..t * ne + ne]
+                };
+                let ss: f64 = v.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / ne as f64;
+                let inv_rms = 1.0 / (ss + eps as f64).sqrt();
+                *sc = v
+                    .iter()
+                    .zip(&score_w_vals)
+                    .map(|(&x, &w)| (x as f64 * inv_rms) * w as f64)
+                    .sum();
+            }
+            let mx = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let exps: Vec<f64> = scores.iter().map(|&s| (s - mx).exp()).collect();
+            let sum: f64 = exps.iter().sum();
+            for i in 0..ne {
+                let mut want = 0.0f64;
+                for s in 0..n_ckpt {
+                    want += bank_vals[(s * rows + t) * ne + i] as f64 * (exps[s] / sum);
+                }
+                want += cur_vals[t * ne + i] as f64 * (exps[n_ckpt] / sum);
+                let g = got[t * ne + i] as f64;
+                assert!(
+                    (g - want).abs() < 1e-6,
+                    "alias={alias_cur} row={t} col={i}: got {g}, want {want}"
+                );
+            }
+        }
+    }
+}

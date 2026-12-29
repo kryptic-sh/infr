@@ -513,6 +513,7 @@ pub fn generate_dense_backend_bound(
     let has_ffn_up_bias = &stable.has_ffn_up_bias;
     let has_ffn_down_bias = &stable.has_ffn_down_bias;
     let has_latent_moe = &stable.has_latent_moe;
+    let has_routed_norm = &stable.has_routed_norm;
     let out_scale = &stable.out_scale;
     let dec_out_scale = &stable.dec_out_scale;
     let fuse_gu = stable.fuse_gu;
@@ -762,6 +763,7 @@ pub fn generate_dense_backend_bound(
         has_ffn_up_bias,
         has_ffn_down_bias,
         has_latent_moe,
+        has_routed_norm,
         fuse_qkv,
         fuse_gu,
         shexp_wgu,

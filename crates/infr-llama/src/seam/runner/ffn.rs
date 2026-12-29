@@ -227,6 +227,7 @@ fn emit_moe(
         c,
         batch,
         ne,
+        eps,
         hn,
         sub,
         l,
@@ -257,6 +258,7 @@ fn emit_moe(
         ungated,
         down_exps,
         latent_down,
+        latent_norm,
         latent_up,
         exp_probs_b,
         tid2eid,
@@ -367,6 +369,16 @@ fn emit_moe(
         // is the router's own top-k.
         expert_ids,
     });
+    if let Some(ln) = latent_norm {
+        g.push(Op::RmsNorm {
+            x: moe_dst,
+            weight: ln,
+            dst: moe_dst,
+            rows: batch as u32,
+            dim: moe_ne as u32,
+            eps,
+        });
+    }
     let routed_out = if let Some(lu) = latent_up {
         let proj_dst = if shexp.is_some() { moe_in } else { sub };
         lin(g, moe_dst, lu, proj_dst, batch, moe_ne, ne);

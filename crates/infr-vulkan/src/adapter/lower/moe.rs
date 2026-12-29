@@ -293,6 +293,9 @@ pub(in crate::adapter) fn moe_ffn(
     if *act == Activation::ReluSquared {
         return Err(be(MOE_RELU_SQUARED_REFUSAL));
     }
+    if matches!(act, Activation::Situ { .. }) {
+        return Err(be("vulkan adapter: MoeFfn Situ unsupported"));
+    }
     // Router gating (softmax vs sigmoid) and renormalization are `moe_topk` push-constant
     // flags — see its shader doc. `weight_before` (llama4: the routing weight scales the
     // expert INPUT) is folded in as a post-GEMM/GEMV, pre-activation scale of the gate/up

@@ -791,6 +791,16 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             v.push(dst);
             v
         }
+        Op::AttnRes {
+            bank,
+            cur,
+            score_w,
+            dst,
+            rows: _,
+            n_ckpt: _,
+            n_embd: _,
+            eps: _,
+        } => vec![bank, cur, score_w, dst],
     }
 }
 
@@ -1070,6 +1080,16 @@ fn every_op() -> Vec<Op> {
             x: t(),
             dst: t(),
             n: 0,
+        },
+        Op::AttnRes {
+            bank: t(),
+            cur: t(),
+            score_w: t(),
+            dst: t(),
+            rows: 0,
+            n_ckpt: 0,
+            n_embd: 0,
+            eps: 0.0,
         },
         Op::ReluSquared {
             x: t(),
@@ -2180,6 +2200,17 @@ fn gated_fields_are_refused_by_name() {
         assert!(e.contains(what), "{e}");
     };
     refused(&moe(Activation::SwigluOai, off).0, "Activation::SwigluOai");
+    refused(
+        &moe(
+            Activation::Situ {
+                beta: 20.0,
+                linear_beta: 30.0,
+            },
+            off,
+        )
+        .0,
+        "Activation::Situ",
+    );
     for (i, name) in ["router_b", "gate_exps_b", "up_exps_b", "down_exps_b"]
         .into_iter()
         .enumerate()

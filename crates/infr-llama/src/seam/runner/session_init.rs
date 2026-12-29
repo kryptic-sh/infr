@@ -312,6 +312,7 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     let has_ffn_up_bias = &stable.has_ffn_up_bias;
     let has_ffn_down_bias = &stable.has_ffn_down_bias;
     let has_latent_moe = &stable.has_latent_moe;
+    let has_routed_norm = &stable.has_routed_norm;
     let fuse_gu = stable.fuse_gu;
     let shexp_wgu = stable.shexp_wgu;
     let fuse_qkv = stable.fuse_qkv;
@@ -348,6 +349,7 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
             has_ffn_up_bias,
             has_ffn_down_bias,
             has_latent_moe,
+            has_routed_norm,
             fuse_qkv,
             fuse_gu,
             shexp_wgu,
@@ -703,6 +705,10 @@ pub(super) fn session_stable(
                 g.tensors()
                     .iter()
                     .any(|t| t.name == format!("blk.{l}.attn_gate.weight"))
+            } else if c.kimi_k3 && !c.is_kda_layer(l) {
+                g.tensors()
+                    .iter()
+                    .any(|t| t.name == format!("blk.{l}.attn_gate.weight"))
             } else {
                 false
             }
@@ -754,7 +760,18 @@ pub(super) fn session_stable(
         })
         .collect();
     let has_latent_moe: Vec<bool> = (0..c.n_layer)
-        .map(|l| c.nemotron_h && c.is_moe_layer(l) && tensor_present(l, "ffn_latent_down.weight"))
+        .map(|l| {
+            (c.nemotron_h && c.is_moe_layer(l) && tensor_present(l, "ffn_latent_down.weight"))
+                || (c.kimi_k3 && c.is_moe_layer(l) && c.moe_latent_size > 0)
+        })
+        .collect();
+    let has_routed_norm: Vec<bool> = (0..c.n_layer)
+        .map(|l| {
+            c.kimi_k3
+                && c.is_moe_layer(l)
+                && c.moe_latent_size > 0
+                && tensor_present(l, "ffn_routed_norm.weight")
+        })
         .collect();
     // gemma4 per-layer output scale (`layer_output_scale.weight`, a single scalar multiplying the
     // layer output before the next layer). Read host-side; applied as an `Op::Scale`. diffusion-
@@ -963,6 +980,7 @@ pub(super) fn session_stable(
         has_ffn_up_bias,
         has_ffn_down_bias,
         has_latent_moe,
+        has_routed_norm,
         out_scale,
         dec_out_scale,
         rope_freqs,

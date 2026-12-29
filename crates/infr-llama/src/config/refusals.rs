@@ -244,6 +244,36 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&FFN_SCALES);
             add(&SHEXP_SCALES);
         }
+        // `llama_model_kimi_k3::graph` / `llama_model_kimi_k31::graph`: KDA (`attn_q/k/v/qkv`,
+        // `ssm_f_a`, `ssm_f_b`, `ssm_beta`, `ssm_g`, `attn_output`), MLA (`attn_q_a`, `attn_q_b`,
+        // `attn_q`, `attn_kv_a_mqa`, `attn_k_b`, `attn_gate`, `attn_output`), dense `build_ffn`,
+        // LatentMoE (`ffn_routed_down`, `ffn_routed_up`, `ffn_gate_inp`), shared-expert
+        // `build_ffn`, optional K3.1 indexer (`indexer.attn_q_b`, `indexer.attn_k`,
+        // `indexer.proj`), and `output`.
+        arch::KIMI_K3 | arch::KIMI_K31 => {
+            add(&QKV_SCALES);
+            add(&[
+                "ssm_f_a",
+                "ssm_f_b",
+                "ssm_beta",
+                "ssm_g",
+                "attn_q_a",
+                "attn_q_b",
+                "attn_kv_a_mqa",
+                "attn_k_b",
+                "attn_gate",
+                "attn_output",
+                "ffn_routed_down",
+                "ffn_routed_up",
+                "ffn_gate_inp",
+                "output",
+            ]);
+            if arch == arch::KIMI_K31 {
+                add(&["indexer.attn_q_b", "indexer.attn_k", "indexer.proj"]);
+            }
+            add(&FFN_SCALES);
+            add(&SHEXP_SCALES);
+        }
         // `llama_model_qwen35::graph` / `llama_model_qwen35moe::graph`: the DeltaNet in-proj (`attn_qkv`), its z gate
         // (`attn_gate`), `ssm_alpha`/`ssm_beta`/`ssm_out`, the gated attention's q/k/v/o, output_s,
         // and the dense FFN (qwen35) or routed + shared experts (qwen35moe).

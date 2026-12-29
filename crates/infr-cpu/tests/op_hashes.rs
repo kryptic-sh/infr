@@ -1237,6 +1237,23 @@ fn hyper_cases() -> Vec<Case> {
         n: (rows * ne) as u32,
     }));
 
+    let mut c = Case::new("AttnRes");
+    let n_ckpt = 2usize;
+    let bank = c.input_f32(vec![n_ckpt, rows, ne], 166);
+    let cur = c.input_f32(vec![rows, ne], 167);
+    let score_w = c.weight_f32(vec![ne], 168);
+    let dst = c.output(vec![rows, ne], DType::F32);
+    v.push(c.push(Op::AttnRes {
+        bank,
+        cur,
+        score_w,
+        dst,
+        rows: rows as u32,
+        n_ckpt: n_ckpt as u32,
+        n_embd: ne as u32,
+        eps: 1e-5,
+    }));
+
     for (name, copysign) in [("PleGate", false), ("PleGate copysign", true)] {
         let mut c = Case::new(name);
         let mut k_vals = vals(156, rows * hc * ne);
@@ -1403,6 +1420,20 @@ fn elementwise_cases() -> Vec<Case> {
         (Activation::Gelu, None),
         (Activation::Sigmoid, None),
         (Activation::ReluSquared, None),
+        (
+            Activation::Situ {
+                beta: 20.0,
+                linear_beta: 30.0,
+            },
+            None,
+        ),
+        (
+            Activation::Situ {
+                beta: 20.0,
+                linear_beta: 0.0,
+            },
+            None,
+        ),
         (Activation::Silu, Some(1.5f32)),
     ] {
         let mut c = Case::new(format!("GatedAct {act:?} clamp {clamp:?}"));
@@ -2173,6 +2204,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",
         Op::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
         Op::Silu { .. } => "Silu",
+        Op::AttnRes { .. } => "AttnRes",
         Op::ReluSquared { .. } => "ReluSquared",
         Op::PleGate { .. } => "PleGate",
         Op::IndexPool { .. } => "IndexPool",
@@ -2215,7 +2247,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 61;
+const OP_VARIANTS: usize = 62;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -2385,6 +2417,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("HyperConnectPostIndep", 0xd0b34d3e4532343f),
     ("Silu", 0x0316bcb0a8d52f1a),
     ("ReluSquared", 0x388bf93c00686d5b),
+    ("AttnRes", 0x3320f28892fdece1),
     ("PleGate", 0xf9db39d1015d06fa),
     ("PleGate copysign", 0xc0851e69141aa383),
     ("PleGate hc_scale valid", 0xef3b73dadf4eb00e),
@@ -2399,6 +2432,22 @@ const EXPECTED: &[(&str, u64)] = &[
     ("GatedActFused Sigmoid clamp None", 0x69a6198ddd0fea5a),
     ("GatedAct ReluSquared clamp None", 0x2e7d5acb5eaa6c21),
     ("GatedActFused ReluSquared clamp None", 0xd7fde7a36512dee7),
+    (
+        "GatedAct Situ { beta: 20.0, linear_beta: 30.0 } clamp None",
+        0x584402542d62463f,
+    ),
+    (
+        "GatedActFused Situ { beta: 20.0, linear_beta: 30.0 } clamp None",
+        0xec6585817635caae,
+    ),
+    (
+        "GatedAct Situ { beta: 20.0, linear_beta: 0.0 } clamp None",
+        0x3ab1222e59a53574,
+    ),
+    (
+        "GatedActFused Situ { beta: 20.0, linear_beta: 0.0 } clamp None",
+        0x9f539c66dc32ad09,
+    ),
     ("GatedAct Silu clamp Some(1.5)", 0xef63310dc5ea2c83),
     ("GatedActFused Silu clamp Some(1.5)", 0x50676ff33695f14a),
     ("Add AddBias Scale MulVec Softcap", 0xdf94bc9ec1d50176),

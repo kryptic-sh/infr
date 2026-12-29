@@ -26,7 +26,7 @@ pub const SWIGLU_OAI_ALPHA: f32 = 1.702;
 pub const SWIGLU_OAI_LIMIT: f32 = 7.0;
 
 /// Activation used by the gated FFN (`act(gate) * up`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Activation {
     /// SwiGLU: `silu(gate) * up` (Llama / Qwen).
     Silu,
@@ -41,6 +41,10 @@ pub enum Activation {
     /// clamps are part of the function, so it takes no `swiglu_clamp`. The CPU computes it for any
     /// gated op, Vulkan for resident routed experts.
     SwigluOai,
+    /// Kimi-K3's gated activation (`situ`): `beta * tanh(gate / beta) * sigmoid(gate) * up_act`,
+    /// where `up_act` is `linear_beta * tanh(up / linear_beta)` when `linear_beta > 0.0` and
+    /// `up` otherwise.
+    Situ { beta: f32, linear_beta: f32 },
 }
 
 /// Largest per-layer SwiGLU clamp limit that still means "this layer does NOT clamp". llama.cpp
@@ -1874,6 +1878,31 @@ pub enum Op {
         rows: u32,
         n: u32,
     },
+    /// Cross-layer block-wise residual attention (`kimi-k3` / `kimi-k31`).
+    ///
+    /// For each token `t` in `0..rows`, attends over the `n_ckpt` cached block checkpoints in
+    /// `bank` (`[n_ckpt, rows, n_embd]`) plus the current residual `cur` (`[rows, n_embd]`):
+    ///
+    /// ```text
+    /// for s in 0..=n_ckpt:
+    ///     v        = bank[s, t] if s < n_ckpt else cur[t]
+    ///     inv_rms  = 1 / sqrt(mean_i(v[i]^2) + eps)
+    ///     score[s] = sum_i((v[i] * inv_rms) * score_w[i])
+    /// probs        = softmax(score)
+    /// dst[t]       = sum_{s < n_ckpt} bank[s, t] * probs[s] + cur[t] * probs[n_ckpt]
+    /// ```
+    ///
+    /// `dst` may alias `cur`. `score_w` is `[n_embd]`.
+    AttnRes {
+        bank: TensorId,
+        cur: TensorId,
+        score_w: TensorId,
+        dst: TensorId,
+        rows: u32,
+        n_ckpt: u32,
+        n_embd: u32,
+        eps: f32,
+    },
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -1943,6 +1972,7 @@ impl Op {
             Self::Kda { .. } => "Kda",
             Self::Mamba2 { .. } => "Mamba2",
             Self::MoeSharedExpertAdd { .. } => "MoeSharedExpertAdd",
+            Self::AttnRes { .. } => "AttnRes",
         }
     }
 
@@ -2611,6 +2641,18 @@ impl Op {
                 }
                 on_write(dst);
             }
+            Self::AttnRes {
+                bank,
+                cur,
+                score_w,
+                dst,
+                ..
+            } => {
+                on_read(bank);
+                on_read(cur);
+                on_read(score_w);
+                on_write(dst);
+            }
         }
     }
 
@@ -3248,6 +3290,18 @@ impl Op {
                 r(moe);
                 r(shexp);
                 r_opt(gate);
+                w(dst);
+            }
+            Self::AttnRes {
+                bank,
+                cur,
+                score_w,
+                dst,
+                ..
+            } => {
+                r(bank);
+                r(cur);
+                r(score_w);
                 w(dst);
             }
         }

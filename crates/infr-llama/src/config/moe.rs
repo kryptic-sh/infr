@@ -87,6 +87,7 @@ impl ArchCtx<'_> {
             hy_v4,
             hy_v4_flash,
             kimi_linear,
+            kimi_k3,
             mimo2,
             step35,
             nemotron_h,
@@ -123,6 +124,7 @@ impl ArchCtx<'_> {
             || hy_v3
             || hy_v4_has_moe
             || kimi_linear
+            || kimi_k3
             || glm5_next
             || mimo2_has_moe
             || step35
@@ -208,7 +210,8 @@ impl ArchCtx<'_> {
                     n_layer_all,
                     n_ff / n_used,
                 )?
-            } else if glm_dsa || glm5_next || mistral_large4 || kimi_linear || minimax_m3 {
+            } else if glm_dsa || glm5_next || mistral_large4 || kimi_linear || kimi_k3 || minimax_m3
+            {
                 glm_dsa_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if qwen4exp || deepseek4 {
                 qwen4exp_expert_ff(
@@ -247,7 +250,7 @@ impl ArchCtx<'_> {
                     true,
                     routed_weights_scale()?,
                 )
-            } else if deepseek2 || deepseek4 || kimi_linear || glm5_next {
+            } else if deepseek2 || deepseek4 || kimi_linear || kimi_k3 || glm5_next {
                 // For the GLM 4.7 Lite test in `config_tests/deepseek.rs`,
                 // `deepseek2.cpp::load_arch_hparams` sizes the vocabulary from
                 // `{arch}.vocab_size`, else the token list (not the embedding rows `vocab` is

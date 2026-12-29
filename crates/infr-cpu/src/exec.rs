@@ -590,6 +590,7 @@ impl CpuBackend {
             Op::Argmax { .. } => self.op_argmax(cx, op)?,
             Op::ArgmaxProb { .. } => self.op_argmax_prob(cx, op)?,
             Op::MoeSharedExpertAdd { .. } => self.op_moe_shared_expert_add(cx, op)?,
+            Op::AttnRes { .. } => self.op_attn_res(cx, op)?,
             Op::MoeFfn { .. } => self.op_moe_ffn::<CAPPED>(cx, op)?,
             Op::MoeRoute { .. } => self.op_moe_route::<CAPPED>(cx, op)?,
             Op::Linear { .. } => self.op_linear::<CAPPED>(cx, op)?,

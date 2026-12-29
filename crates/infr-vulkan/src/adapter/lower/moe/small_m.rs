@@ -653,6 +653,9 @@ fn small_m_gate_up(
             (Activation::ReluSquared, _) => {
                 return Err(be(super::MOE_RELU_SQUARED_REFUSAL));
             }
+            (Activation::Situ { .. }, _) => {
+                return Err(be("vulkan adapter: small-m MoeFfn Situ unsupported"));
+            }
         }
     } else {
         // Split per-role expert GEMVs: gate/up read the shared row; down reads each slot's act.
@@ -825,6 +828,9 @@ fn small_m_gate_up(
             }
             (Activation::ReluSquared, _) => {
                 return Err(be(super::MOE_RELU_SQUARED_REFUSAL));
+            }
+            (Activation::Situ { .. }, _) => {
+                return Err(be("vulkan adapter: small-m MoeFfn Situ unsupported"));
             }
         }
     }

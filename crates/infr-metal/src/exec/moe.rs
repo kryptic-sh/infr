@@ -16,6 +16,7 @@ fn act_fn(act: infr_core::graph::Activation, g: f32) -> f32 {
             r * r
         }
         Activation::SwigluOai => unreachable!("`compile` refuses Activation::SwigluOai"),
+        Activation::Situ { .. } => unreachable!("`compile` refuses Activation::Situ"),
     }
 }
 

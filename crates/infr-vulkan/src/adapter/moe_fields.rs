@@ -32,12 +32,18 @@ pub fn check_multi_device_fields(graph: &Graph) -> Result<()> {
                 )));
             }
             Op::MoeFfn {
+                act,
                 ungated,
                 router_ne,
                 ne,
                 swiglu_clamp: clamp,
                 ..
             } => {
+                if matches!(act, Activation::Situ { .. }) {
+                    return Err(be(format!(
+                        "vulkan adapter: multi-device op {i} (MoeFfn) uses Activation::Situ, which is not yet implemented"
+                    )));
+                }
                 if ungated {
                     return Err(be(format!(
                         "vulkan adapter: multi-device op {i} (MoeFfn) ungated is not yet implemented"
@@ -111,10 +117,10 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
                 act, swiglu_clamp, ..
             } => {
                 pre_act_clamp(swiglu_clamp, &format!("op {i} ({})", op.kind()))?;
-                if act == Activation::SwigluOai {
-                    return Err(at(
-                        "uses Activation::SwigluOai, which no dense Vulkan kernel computes".into(),
-                    ));
+                if matches!(act, Activation::SwigluOai | Activation::Situ { .. }) {
+                    return Err(at(format!(
+                        "uses {act:?}, which no dense Vulkan kernel computes"
+                    )));
                 }
             }
             Op::MoeRoute {
@@ -142,6 +148,11 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
                 n_ff_exp,
                 ..
             } => {
+                if matches!(act, Activation::Situ { .. }) {
+                    return Err(at(
+                        "uses Activation::Situ, which no Vulkan kernel computes".into()
+                    ));
+                }
                 if ungated {
                     return Err(at(
                         "uses ungated MoeFfn, which this backend does not implement".into(),

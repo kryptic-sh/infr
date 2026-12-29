@@ -39,8 +39,11 @@ pub struct SessionStable {
     /// Per-layer presence of `ffn_up.bias` / `ffn_down.bias` (optional on `nemotron_h` dense FFN).
     pub(super) has_ffn_up_bias: Vec<bool>,
     pub(super) has_ffn_down_bias: Vec<bool>,
-    /// Per-layer presence of `ffn_latent_down.weight` & `ffn_latent_up.weight` (`nemotron_h_moe`).
+    /// Per-layer presence of `ffn_latent_down.weight` & `ffn_latent_up.weight` (`nemotron_h_moe`)
+    /// or `ffn_routed_down.weight` & `ffn_routed_up.weight` (`kimi-k3`).
     pub(super) has_latent_moe: Vec<bool>,
+    /// Per-layer presence of optional `ffn_routed_norm.weight` (`kimi-k3` LatentMoE).
+    pub(super) has_routed_norm: Vec<bool>,
     /// gemma4 per-layer output scalar (`layer_output_scale` / `enc_layer_output_scale`), dequanted.
     pub(super) out_scale: Vec<Option<f32>>,
     /// diffusion-gemma DECODER per-layer output scalar (`layer_output_scale`), dequanted.

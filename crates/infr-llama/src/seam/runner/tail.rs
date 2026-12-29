@@ -25,6 +25,9 @@ pub(super) struct TailCtx<'a> {
     pub(super) sampler: crate::sampling::Sampler,
     pub(super) hidden: TensorId,
     pub(super) hn: TensorId,
+    pub(super) res_bank: Option<TensorId>,
+    pub(super) res_cur: Option<TensorId>,
+    pub(super) output_res_score: Option<TensorId>,
     pub(super) logits: Option<TensorId>,
     pub(super) w_out_norm: Option<TensorId>,
     pub(super) w_lm: TensorId,
@@ -185,6 +188,9 @@ pub(super) fn emit_lm_head(
         sampler,
         hidden,
         hn,
+        res_bank,
+        res_cur,
+        output_res_score,
         logits,
         w_out_norm,
         w_lm,
@@ -199,9 +205,30 @@ pub(super) fn emit_lm_head(
     if tail_rows == 0 {
         return (None, None, None, None, None, None);
     }
+    let tail_in =
+        if let (Some(bank), Some(cur), Some(score_w)) = (res_bank, res_cur, output_res_score) {
+            let n_ckpt = c.n_layer.div_ceil(c.attn_res_block_size);
+            if n_ckpt > 0 {
+                g.push(Op::AttnRes {
+                    bank,
+                    cur: hidden,
+                    score_w,
+                    dst: cur,
+                    rows: batch as u32,
+                    n_ckpt: n_ckpt as u32,
+                    n_embd: ne as u32,
+                    eps,
+                });
+                cur
+            } else {
+                hidden
+            }
+        } else {
+            hidden
+        };
     let normed = if let Some(w_out_norm) = w_out_norm {
         g.push(Op::RmsNorm {
-            x: hidden,
+            x: tail_in,
             weight: w_out_norm,
             dst: hn,
             rows: batch as u32,
@@ -210,7 +237,7 @@ pub(super) fn emit_lm_head(
         });
         hn
     } else {
-        hidden
+        tail_in
     };
     // For tail_rows < batch: extract only the LAST `tail_rows` tokens' hidden states via Op::Copy
     // before the head/tap so outputs are sized to `tail_rows` rather than `batch`.

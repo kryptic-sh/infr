@@ -70,3 +70,40 @@ fn swiglu_oai_keeps_a_nan_gate() {
     act_slice(Activation::SwigluOai, &mut xs);
     assert!(xs[0].is_nan());
 }
+
+/// Situ's row against the f64 formula, both with `linear_beta > 0.0` (tanh-clamped up) and
+/// `linear_beta == 0.0` (linear up).
+#[test]
+fn situ_matches_tanh_sigmoid_formula() {
+    let points = [-10.0f32, -3.5, -0.5, 0.0, 0.5, 3.5, 10.0];
+    let pairs: Vec<(f32, f32)> = points
+        .iter()
+        .flat_map(|&g| points.iter().map(move |&u| (g, u)))
+        .collect();
+    for linear_beta in [0.0f32, 30.0] {
+        let beta = 20.0f32;
+        let mut out = vec![0f32; pairs.len()];
+        gated_act_row(
+            Activation::Situ { beta, linear_beta },
+            None,
+            &mut out,
+            |i| pairs[i].0,
+            |i| pairs[i].1,
+        );
+        for (&(g, u), &got) in pairs.iter().zip(&out) {
+            let (gf, uf, bf, lbf) = (g as f64, u as f64, beta as f64, linear_beta as f64);
+            let a = bf * (gf / bf).tanh() * (1.0 / (1.0 + (-gf).exp()));
+            let up_act = if lbf > 0.0 {
+                lbf * (uf / lbf).tanh()
+            } else {
+                uf
+            };
+            let want = a * up_act;
+            let tol = want.abs() * 1e-6 + 1e-12;
+            assert!(
+                (got as f64 - want).abs() <= tol,
+                "linear_beta={linear_beta} gate={g} up={u}: got {got}, want {want}"
+            );
+        }
+    }
+}

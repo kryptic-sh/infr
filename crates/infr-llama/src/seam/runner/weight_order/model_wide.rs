@@ -31,10 +31,13 @@ pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
         up.wload(&["output_hc_base.weight"])?;
         up.wload(&["output_hc_scale.weight"])?;
     }
+    if up.cx.c.attn_res_block_size > 0 {
+        up.wload(&["output_res_score.weight"])?;
+    }
     Ok(())
 }
 
-/// `(output_norm, lm_head, hc head, qwen4exp hc head)`.
+/// `(output_norm, lm_head, hc head, qwen4exp hc head, output_res_score)`.
 pub(super) fn declare_head(
     d: &mut Declarer<'_>,
 ) -> (
@@ -42,6 +45,7 @@ pub(super) fn declare_head(
     TensorId,
     Option<HcTriple>,
     Option<Qwen4HcMixW>,
+    Option<TensorId>,
 ) {
     let (w_out_norm, q4_hc_head) = if d.cx.c.qwen4exp {
         (None, Some(declare_q4_hc(d, false)))
@@ -55,7 +59,8 @@ pub(super) fn declare_head(
     // indices.
     let hc_head = ((d.cx.c.deepseek4 && !d.cx.c.deepseek41) || d.cx.c.is_hy_v4_core())
         .then(|| declare_hc_triple(d));
-    (w_out_norm, w_lm, hc_head, q4_hc_head)
+    let output_res_score = (d.cx.c.attn_res_block_size > 0).then(|| d.wpush());
+    (w_out_norm, w_lm, hc_head, q4_hc_head, output_res_score)
 }
 
 /// The tables the on-device gathers read: the token embedding and gemma4 E2B's per-layer one.

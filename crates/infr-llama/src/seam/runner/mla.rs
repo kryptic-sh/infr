@@ -441,9 +441,8 @@ fn emit_indexer(
                 if c.glm5_next {
                     return *last_key_mask;
                 }
-                return Some(if c.hy_v4 {
-                    last_key_mask
-                        .expect("hy_v4 shared indexer layer must follow a full indexer layer")
+                return Some(if c.hy_v4 || c.kimi_k31 {
+                    last_key_mask.expect("shared indexer layer must follow a full indexer layer")
                 } else {
                     ix_mask.expect("shared indexer layer without ix_mask scratch")
                 });
@@ -485,7 +484,9 @@ fn emit_indexer(
             // The indexer head is `[rope | nope]` — rope FIRST, the OPPOSITE of the
             // MLA head's `[nope | rope]`. `deepseek32` requires a non-empty nope tail while
             // `glm-dsa` and `mistral-large4` allow `indexer_head_size == qk_rope_dim`.
-            if c.glm_dsa || c.mistral_large4 {
+            if c.kimi_k31 {
+                // K3.1 indexer queries and keys are unroped.
+            } else if c.glm_dsa || c.mistral_large4 {
                 assert!(
                     c.indexer_head_size >= c.qk_rope_dim,
                     "indexer head_size {} must be at least the rope width {}",
@@ -524,7 +525,7 @@ fn emit_indexer(
             });
             if c.hy_v4 {
                 emit_tail_norm_rope(g, ix_k, qk_rope, ix_hd, 1, batch, positions, theta, yarn_ff);
-            } else if use_rope {
+            } else if use_rope && !c.kimi_k31 {
                 // `deepseek32` hardcodes NEOX pairing; `glm-dsa` and `mistral-large4` override
                 // `get_rope_params_indexer` to NORM (interleaved pairs).
                 g.push(Op::Rope {
@@ -605,7 +606,7 @@ fn emit_indexer(
                 emit_tail_norm_rope(
                     g, ix_q, qk_rope, ix_hd, ix_nh, batch, positions, theta, yarn_ff,
                 );
-            } else if use_rope {
+            } else if use_rope && !c.kimi_k31 {
                 g.push(Op::Rope {
                     x: ix_q,
                     positions,
@@ -840,7 +841,7 @@ fn emit_kv_row(
         rows: batch as u32,
         n: kv_lora,
     });
-    if !c.kimi_linear {
+    if !c.kimi_linear && !c.kimi_k3 && qk_rope > 0 {
         // Extract k_pe (last qk_rope columns), rope it.
         g.push(Op::CopyStrided {
             src: mla_k16,
@@ -905,7 +906,7 @@ fn mla_score_scale(c: &Config, dims: &MlaDims) -> f32 {
     let MlaDims {
         qk_nope, qk_rope, ..
     } = *dims;
-    if c.kimi_linear || c.glm5_next {
+    if c.kimi_linear || c.kimi_k3 || c.glm5_next {
         return 1.0 / ((qk_nope + qk_rope) as f32).sqrt();
     }
     // YaRN mscale² adjustment, applied as a CONSTANT — not gated on context length: the
@@ -1022,7 +1023,7 @@ fn emit_mla_attention(
         scale: mla_scale,
         mask,
         pos: start_pos as u32,
-        theta: if c.kimi_linear || c.glm5_next {
+        theta: if c.kimi_linear || c.kimi_k3 || c.glm5_next {
             0.0
         } else {
             theta

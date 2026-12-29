@@ -13,6 +13,7 @@ mod hunyuan;
 mod hy_v3;
 mod hy_v4;
 mod hy_v4_flash;
+mod kimi_k3;
 mod kimi_linear;
 mod lfm3;
 mod mimo2;
@@ -488,9 +489,22 @@ pub struct Config {
     /// 4-stream Sinkhorn mHC with mean head collapse, clamped SwiGLU, sigmoid MoE + ungated shared
     /// expert, and skipped NextN blocks. `false` for every other arch.
     pub glm5_next: bool,
-    /// Optional KDA decay lower bound (`{arch}.kda.gate_lower_bound`), used when `glm5-next`
-    /// clamps `g1 = lb * sigmoid(-a * (f_b(f_a(x)) + dt_bias))`.
+    /// Moonshot Kimi-K3 / Kimi-K3.1 Pro (`kimi-k3` / `kimi-k31`): hybrid KDA + NoPE MLA (optional
+    /// Q-LoRA and `attn_gate`), cross-layer residual attention (`attn_res_block_size`), LatentMoE,
+    /// and `situ` activation.
+    pub kimi_k3: bool,
+    /// Moonshot Kimi-K3.1 Pro (`kimi-k31`): adds unroped DSA lightning indexer on full MLA layers
+    /// (`attention.indexer.*`, `attention.indexer.types`).
+    pub kimi_k31: bool,
+    /// Optional KDA decay lower bound (`{arch}.kda.gate_lower_bound`), used when `glm5-next` or
+    /// `kimi-k3` clamps `g1 = lb * sigmoid(-a * (f_b(f_a(x)) + dt_bias))`.
     pub kda_gate_lower_bound: Option<f32>,
+    /// Cross-layer residual attention checkpoint interval (`{arch}.attn_res.block_size`). `0` = off.
+    pub attn_res_block_size: usize,
+    /// `situ` gate tanh saturation scale (`{arch}.activation.situ_beta`).
+    pub situ_beta: f32,
+    /// `situ` up-branch tanh saturation scale (`{arch}.activation.situ_linear_beta`; `<= 0` = linear).
+    pub situ_linear_beta: f32,
     /// KDA per-head dimension (`{arch}.kda.head_dim`). `0` for every non-KDA model.
     pub kda_head_dim: usize,
     /// Per-trunk-layer KDA flags (`true` = KDA recurrent layer, `false` = MLA attention layer).
@@ -856,21 +870,22 @@ impl Config {
     }
 
     /// Whether this model uses Kimi Delta Attention (KDA) recurrent layers (`kimi-linear`,
-    /// `glm5-next`).
+    /// `kimi-k3`, `kimi-k31`, `glm5-next`).
     pub fn is_kda(&self) -> bool {
-        self.kimi_linear || self.glm5_next
+        self.kimi_linear || self.kimi_k3 || self.glm5_next
     }
 
     /// Whether layer `il` is a Kimi Delta Attention (KDA) recurrent layer (`kimi-linear`,
-    /// `glm5-next`).
+    /// `kimi-k3`, `kimi-k31`, `glm5-next`).
     pub fn is_kda_layer(&self, il: usize) -> bool {
         self.is_kda() && self.kda_layers.get(il).copied().unwrap_or(false)
     }
 
     /// Whether this model carries absorbed MLA layers (`deepseek2`, `deepseek32`, `mistral4`,
-    /// `glm-dsa`, `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, or `glm5-next`).
+    /// `glm-dsa`, `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`,
+    /// or `glm5-next`).
     pub fn has_mla(&self) -> bool {
-        self.deepseek2 || self.is_hy_v4_core() || self.kimi_linear || self.glm5_next
+        self.deepseek2 || self.is_hy_v4_core() || self.kimi_linear || self.kimi_k3 || self.glm5_next
     }
 
     /// Whether trunk layer `il` is an absorbed MLA layer (as opposed to a recurrent layer on
@@ -921,7 +936,8 @@ impl Config {
             || ((self.qwen4exp || self.hy_v4_flash || self.glm5_next) && self.indexer_kpool > 0)
     }
 
-    /// Whether this model carries a DeepSeek32-style, `hy_v4_flash`, or `glm5-next` lightning indexer.
+    /// Whether this model carries a DeepSeek32-style, `hy_v4_flash`, `glm5-next`, or `kimi-k31`
+    /// lightning indexer.
     pub fn has_indexer(&self) -> bool {
         self.deepseek32
             || self.glm_dsa
@@ -929,6 +945,7 @@ impl Config {
             || self.glm5_next
             || (self.hy_v4 && self.indexer_top_k > 0)
             || (self.hy_v4_flash && self.indexer_top_k > 0)
+            || (self.kimi_k31 && self.indexer_top_k > 0)
     }
 
     /// Whether trunk layer `il` runs its own full lightning indexer (`true`) vs reusing the
@@ -951,6 +968,11 @@ impl Config {
                 && !self.is_swa_layer(il)
                 && self.indexer_types.get(il).copied().unwrap_or(false);
         }
+        if self.kimi_k31 {
+            return self.indexer_top_k > 0
+                && !self.is_kda_layer(il)
+                && self.indexer_types.get(il).copied().unwrap_or(true);
+        }
         false
     }
 
@@ -972,7 +994,8 @@ impl Config {
         (self.glm_dsa
             || self.mistral_large4
             || (self.glm5_next && self.is_mla_layer(il))
-            || (self.hy_v4 && self.indexer_top_k > 0))
+            || (self.hy_v4 && self.indexer_top_k > 0)
+            || (self.kimi_k31 && self.indexer_top_k > 0 && self.is_mla_layer(il)))
             && !self.is_indexer_full(il)
     }
 

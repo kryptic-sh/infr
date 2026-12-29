@@ -56,6 +56,7 @@ pub(super) struct LoadCtx<'a> {
     pub(super) has_ffn_up_bias: &'a [bool],
     pub(super) has_ffn_down_bias: &'a [bool],
     pub(super) has_latent_moe: &'a [bool],
+    pub(super) has_routed_norm: &'a [bool],
     pub(super) fuse_qkv: bool,
     pub(super) fuse_gu: bool,
     pub(super) shexp_wgu: bool,
@@ -84,6 +85,7 @@ pub(super) struct DeclareCtx<'a> {
     pub(super) has_ffn_up_bias: &'a [bool],
     pub(super) has_ffn_down_bias: &'a [bool],
     pub(super) has_latent_moe: &'a [bool],
+    pub(super) has_routed_norm: &'a [bool],
     pub(super) fuse_qkv: bool,
     pub(super) fuse_gu: bool,
     pub(super) shexp_wgu: bool,
@@ -104,6 +106,7 @@ pub(super) struct Declared {
     pub(super) lw: Vec<LayerW>,
     pub(super) w_out_norm: Option<TensorId>,
     pub(super) w_lm: TensorId,
+    pub(super) output_res_score: Option<TensorId>,
     pub(super) hc_head: Option<HcTriple>,
     pub(super) q4_hc_head: Option<Qwen4HcMixW>,
     pub(super) w_embd: Option<TensorId>,
@@ -366,7 +369,7 @@ pub(super) fn declare_weights(
     }
     // The model-wide weights are uploaded after every layer's.
     d.next = cx.layout.layers.last().map_or(0, |slots| slots.end);
-    let (w_out_norm, w_lm, hc_head, q4_hc_head) = declare_head(&mut d);
+    let (w_out_norm, w_lm, hc_head, q4_hc_head, output_res_score) = declare_head(&mut d);
     let (w_embd, w_ple) = declare_gather_tables(&mut d, w_lm);
     let self_cond = declare_self_cond(&mut d);
     let (mp_w, pn_w) = declare_per_layer_projection(&mut d);
@@ -397,6 +400,7 @@ pub(super) fn declare_weights(
         lw,
         w_out_norm,
         w_lm,
+        output_res_score,
         hc_head,
         q4_hc_head,
         w_embd,
@@ -556,6 +560,10 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     } else {
         up.wload_layer(l, "attn_norm.weight")?;
     }
+    if c.attn_res_block_size > 0 {
+        up.wload_layer(l, "attn_res_score.weight")?;
+        up.wload_layer(l, "ffn_res_score.weight")?;
+    }
     if c.is_mla_layer(l) {
         upload_mla(up, l)?;
         if c.is_hy_v4_core() || c.glm5_next {
@@ -594,6 +602,11 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         (None, Some(declare_q4_hc(d, true)))
     } else {
         (Some(d.wpush()), None)
+    };
+    let (attn_res_score, ffn_res_score) = if c.attn_res_block_size > 0 {
+        (Some(d.wpush()), Some(d.wpush()))
+    } else {
+        (None, None)
     };
     let (mixer, hc) = if c.deepseek41 {
         let (mixer, hc) = declare_dsv41(d, l);
@@ -638,6 +651,8 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     let [pl_inp_gate, pl_proj, pl_post_norm] = declare_per_layer_input(d);
     LayerW {
         attn_norm,
+        attn_res_score,
+        ffn_res_score,
         mixer,
         hc,
         q4_hc,
@@ -888,6 +903,13 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
             up.layer_has_epb[l] = true;
         }
     }
+    if c.kimi_k3 && up.cx.has_latent_moe[l] {
+        up.wload_layer(l, "ffn_routed_down.weight")?;
+        if up.cx.has_routed_norm[l] {
+            up.wload_layer(l, "ffn_routed_norm.weight")?;
+        }
+        up.wload_layer(l, "ffn_routed_up.weight")?;
+    }
     if c.shexp_ff > 0 {
         // Shared expert (qwen35moe / llama4): a dense SwiGLU FFN alongside the routed
         // bank. qwen35moe gates it by a per-token sigmoid (`ffn_gate_inp_shexp`); llama4
@@ -934,6 +956,7 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
             ungated: true,
             down_exps,
             latent_down,
+            latent_norm: None,
             latent_up,
             exp_probs_b,
             tid2eid: None,
@@ -958,6 +981,17 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
         up: d.wpush(),
         down: d.wpush(),
     });
+    let exp_probs_b = cx.layer_has_epb[l].then(|| d.wpush());
+    let tid2eid = c.is_hash_moe_layer(l).then(|| d.wpush());
+    let (latent_down, latent_norm, latent_up) = if c.kimi_k3 && cx.has_latent_moe[l] {
+        (
+            Some(d.wpush()),
+            cx.has_routed_norm[l].then(|| d.wpush()),
+            Some(d.wpush()),
+        )
+    } else {
+        (latent_down, None, latent_up)
+    };
     FfnW::Moe {
         router,
         gate_exps,
@@ -966,13 +1000,14 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
         ungated: false,
         down_exps,
         latent_down,
+        latent_norm,
         latent_up,
         bias,
         // ONE slot, two possible tensors: on deepseek4 `upload_moe` uploads
         // `ffn_gate_tid2eid.weight` on a hash-routed layer and `exp_probs_b.bias` on every
         // other, exclusively — so exactly one handle is pushed here, in that slot.
-        exp_probs_b: cx.layer_has_epb[l].then(|| d.wpush()),
-        tid2eid: c.is_hash_moe_layer(l).then(|| d.wpush()),
+        exp_probs_b,
+        tid2eid,
         // `gate_inp` (qwen35moe only) precedes the gate/up/down. llama4 has no gate tensor
         // (`gate_inp = None`).
         shexp: (c.shexp_ff > 0).then(|| {

@@ -1,13 +1,10 @@
 # 58 — Frontier and emerging model families
 
 **Status:** in progress (2026-12-29): S1 (`seed_oss`), S4 (`mimo2`), S5
-(`step35`), S6 (`qwen3next`), S7 (`nemotron_h`, `nemotron_h_moe`), and S10
-(`deepseek41`) CPU + synthetic `llama.cpp` parity done (GPU/real-file open); S2
-(`gpt-oss`) runs with resident experts on one device (S2a, S2d, S2b in part);
-S8–S9 wait on the Plan 52 primitives whose architecture lands first
-([Plan 52](52-hot-model-families.md): `glm-dsa`, `kimi-linear`, `kimi-k2`
-pre-tokenizer, `minimax-m3`) and on [Plan 09](09-deepseek-v4-compressed.md) for
-the DeepSeek V4 base.
+(`step35`), S6 (`qwen3next`), S7 (`nemotron_h`, `nemotron_h_moe`), S8
+(`kimi-k3`, `kimi-k31`), S9 (`glm5-next`), and S10 (`deepseek41`) CPU +
+synthetic `llama.cpp` parity done (GPU/real-file open); S2 (`gpt-oss`) runs with
+resident experts on one device (S2a, S2d, S2b in part).
 
 ## Goal
 
@@ -409,12 +406,13 @@ with per-layer dense or MoE FFNs and an appended MTP block in the MoE variant.
   `infr-metal`) `Op::Mamba2`, `Op::ReluSquared`, conv bias, and latent/ungated
   MoE kernel + seam parity.
 
-### S8 — `kimi-k3` and `kimi-k31` (Moonshot Kimi-K3 / Kimi-K3.1 Pro)
+### S8 — `kimi-k3` and `kimi-k31` (Moonshot Kimi-K3 / Kimi-K3.1 Pro) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
 
 Two upstream llama.cpp builders: `kimi-k3.cpp` (572 lines) and `kimi-k31.cpp`
 (691 lines). Both are 93-layer hybrids of KDA linear layers and no-RoPE MLA
 full-attention layers, with cross-layer residual attention, latent MoE and the
-`situ` activation. K3.1 adds a DSA lightning indexer on full-attention layers.
+`situ` activation. K3.1 adds an unroped DSA lightning indexer on full-attention
+layers.
 
 - **GGUF keys:** `{arch}.attention.layer_norm_rms_epsilon`,
   `{arch}.attention.key_length_mla`, `{arch}.attention.value_length_mla`,
@@ -429,45 +427,45 @@ full-attention layers, with cross-layer residual attention, latent MoE and the
   `{arch}.attention.layer_norm_epsilon`, `{arch}.attention.indexer.head_count`,
   `{arch}.attention.indexer.key_length`, `{arch}.attention.indexer.top_k`,
   `{arch}.attention.indexer.types` (per-layer full/shared).
-- **Delta over infr today:**
-  - KDA layers are Plan 52 S6b's `kimi-linear` KDA variant plus K3's plain 1-D
-    `ssm_a` and single full-rank output gate `ssm_g` (instead of the
-    `ssm_g_a`/`ssm_g_b` pair), with `gate_lower_bound` selecting the
-    `lower_bound * sigmoid(-ssm_a * (...))` decay form.
-  - MLA layers are nope-only (no RoPE, `n_rot == 0` when converted nope) with an
-    optional sigmoid output gate `attn_gate` applied to the attention output
-    before `wo` (per-element gate, reusing `Op::GatedAct` or an output-gate
-    field on `Op::Mla`).
-  - Cross-layer residual attention (`attn_res.block_size`): RMS-norm-score each
-    banked checkpoint (stack append-only), softmax over the checkpoint scores
-    plus current stream, weighted sum via the existing `HyperConnectPre`-style
-    preconditioner, plus the unnormalised raw sum. New `Op` for the
-    cross-checkpoint score/softmax/mix unless it composes cleanly from
-    `RmsNorm`/`Linear`/`Softmax`/`HyperConnectPre`; verify the exact score
-    denominator in upstream before deciding.
-  - Latent MoE: `ffn_routed_down`/`ffn_routed_up`/`ffn_routed_norm` around
-    routed experts in the latent width, router logits computed from the full
-    input, `situ` activation
-    (`beta*tanh(gate/beta)*sigmoid(gate) * lb*tanh(up/lb)`) replacing SwiGLU
-    everywhere including shared experts. **New activation/`Op` for `situ`** (or
-    an extension of `Op::GatedAct` carrying `beta`/`linear_beta`).
-  - K3.1 DSA: MLA q latent feeds `indexer_attn_q_b`, indexer keys built from the
-    layer input via `indexer_attn_k` + `indexer_k_norm` (with bias), a per-token
-    indexer key cache sharing the attention cells, `indexer_proj` weights
-    pre-scaled by `1/sqrt(key_length * head_count)`, top-k cells → `TopkMask`,
-    attention over selected cells; reuse `LightningIndexer` and `TopkMask` from
-    `deepseek32`/`glm-dsa`, but the indexer cache sharing the MLA cell layout is
-    a new memory/cache pairing to verify carefully.
-- **Tokenizer:** both are expected to use `tokenizer.ggml.pre = "kimi-k2"` (Plan
-  52 S3 adds the regex); check `tokenizer.ggml.pre` and EOG on the real header.
-  Blocked on Plan 52 S3's pre-tokenizer row and S6b's KDA ops.
-- **Work:** split into S8a `kimi-k3` then S8b `kimi-k31`; read both builders in
-  full and land `situ`, cross-layer residual attention and latent MoE as shared
-  building blocks; then wire K3.1's indexer.
-- **Verification:** synthetic CPU logit parity vs upstream llama.cpp for both
-  arches (full 93-layer models are too large for one consumer GPU), CPU golden,
-  GPU seam parity per new op (KDA output gate, residual attention, latent MoE,
-  `situ`, indexer), tokenizer parity.
+- **Landed (2026-12-29, CPU + synthetic `llama.cpp` parity):**
+  - Registered `KIMI_K3` (`"kimi-k3"`) and `KIMI_K31` (`"kimi-k31"`) in
+    `crates/infr-llama/src/arch.rs` (`TRANSFORMER`, `ALL`, `ffn_activation` →
+    `Activation::Situ { beta: 1.0, linear_beta: 0.0 }` refined by metadata).
+  - Parsed and validated in
+    `crates/infr-llama/src/config/{parse,deepseek,moe,dimensions,refusals,kimi_k3}.rs`:
+    optional `q_lora_rank`, NoPE (`rope.dimension_count = 0` permitted),
+    `kda.gate_lower_bound`, `attn_res.block_size`, `expert_latent_length`,
+    `activation.situ_beta` / `activation.situ_linear_beta`, and K3.1 unroped DSA
+    indexer (`attention.indexer.*`, `attention.indexer.types` parsed with
+    `parse_per_layer_bools` and first MLA layer enforced full).
+  - Added `Activation::Situ { beta, linear_beta }` and `Op::AttnRes` in
+    `infr-core` + `infr-cpu` (`kernels.rs`, `exec/arithmetic.rs`,
+    `exec/moe/ffn.rs`, `exec/norm_rope.rs`, `op_hashes.rs`, unit tests).
+    Explicitly refused the new activation/op and both architectures on
+    `infr-vulkan`, `infr-metal`, and `refuse_unimplemented_arch_on` (CPU-only
+    for now).
+  - Wired into `crates/infr-llama/src/seam/`: KDA plain 1-D `ssm_a` + single
+    full-rank `ssm_g` + `kda.gate_lower_bound` decay, NoPE MLA with optional
+    `attn_gate`, cross-layer residual attention checkpoints (`attn_res_score`,
+    `ffn_res_score`, `output_res_score`), LatentMoE
+    (`ffn_routed_down`/`ffn_routed_norm`/`ffn_routed_up` + `situ` routed and
+    shared experts), and K3.1 unroped DSA indexer with shared mask reuse across
+    MLA layers (`kv_size.rs` + `seam_helper_tests/kv_size.rs`).
+  - Unit tests in `crates/infr-llama/src/config/config_tests/kimi_k3.rs` and
+    `seam/runner/refusals.rs`; synthetic `llama.cpp` parity in
+    `crates/infr-llama/tests/synthetic_kimi_k3.rs`: CPU logits match `llama.cpp`
+    at prompt length 1 (`7.90e-7` for both arches) and prompt length 7
+    (`2.00e-5` for `kimi-k3`; `5.96e-7` for `kimi-k31` past `top_k = 3`), fused
+    `attn_qkv` matches split Q/K/V bit-for-bit, 13 planted ablations (`ssm_g`,
+    `ssm_a`, `attn_gate`, `attn_res_score`, `output_res_score`, `ffn_routed_up`,
+    `ffn_routed_norm`, `ffn_down_shexp`, `indexer_proj`, `kda.gate_lower_bound`,
+    `situ_beta`, `situ_linear_beta`, `indexer.types`) move logits, `Q8_0`
+    chunked prefill `[7, 3, 2, 1]` matches token-by-token bit-for-bit, and
+    non-CPU loads are refused.
+- **Remaining open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre` =
+  `"kimi-k2"` + EOG markers, `infr compare`), CPU golden, and GPU (`infr-vulkan`
+  / `infr-metal`) `Activation::Situ`, `Op::AttnRes`, `kda.gate_lower_bound` /
+  single `ssm_g`, LatentMoE, and K3.1 unroped indexer seam parity.
 
 ### S9 — `glm5-next` (Z.ai GLM-5.3-Flash / GLM-5.4) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
 

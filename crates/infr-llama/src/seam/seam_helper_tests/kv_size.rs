@@ -1091,11 +1091,31 @@ fn kv_families() -> Vec<(&'static str, Config)> {
         ssm_d_conv: 4,
         ..Default::default()
     };
+    let kimi_k31 = Config {
+        n_layer: 4,
+        n_embd: 64,
+        n_head: 4,
+        n_kv: 4,
+        head_dim: 24,
+        kv_lora_rank: 16,
+        qk_rope_dim: 8,
+        kimi_k3: true,
+        kimi_k31: true,
+        kda_head_dim: 16,
+        kda_layers: vec![true, false, true, false],
+        ssm_d_conv: 4,
+        indexer_n_head: 2,
+        indexer_head_size: 16,
+        indexer_top_k: 4,
+        indexer_types: vec![false, true, false, false],
+        ..Default::default()
+    };
     vec![
         ("qwen35", qwen35_small()),
         ("qwen4exp qsa", qwen4exp),
         ("lfm3", lfm3),
         ("kimi-linear", kimi_linear),
+        ("kimi-k31", kimi_k31),
         ("gemma3 ring", gemma3_12b()),
         ("mla", deepseek_v2_lite_kv()),
         ("mla + indexer", deepseek32),
@@ -1327,7 +1347,10 @@ fn kv_floor_is_the_cold_init_and_the_estimate_adds_the_snapshot() {
         let snapshot = snapshot_bytes(cfg);
         assert_eq!(
             snapshot > 0,
-            matches!(*name, "qwen35" | "qwen4exp qsa" | "lfm3" | "kimi-linear"),
+            matches!(
+                *name,
+                "qwen35" | "qwen4exp qsa" | "lfm3" | "kimi-linear" | "kimi-k31"
+            ),
             "{name}: a snapshot"
         );
         let estimate = super::kv_bytes_estimate_fmt(
@@ -1559,4 +1582,50 @@ fn glm5_next_kv_row_elems_and_kpool_comp_bufs_split_kda_full_and_shared_mla() {
             (4 * 16, DType::F32, true),
         ]
     );
+}
+
+#[test]
+fn kimi_k3_and_k31_kv_row_elems_separate_kda_full_dsa_and_shared_dsa() {
+    let k3 = Config {
+        kimi_k3: true,
+        n_layer: 4,
+        n_head: 4,
+        kda_head_dim: 16,
+        kda_layers: vec![true, false, true, false],
+        ssm_d_conv: 4,
+        kv_lora_rank: 16,
+        qk_rope_dim: 8,
+        ..Default::default()
+    };
+    for l in [0, 2] {
+        assert_eq!(super::kv_row_elems(&k3, l), (0, 0));
+        assert_eq!(k3.recurrent_state_elems(l), Some((3 * 3 * 64, 4 * 16 * 16)));
+    }
+    assert_eq!(super::kv_row_elems(&k3, 1), (24, 0));
+    assert_eq!(k3.recurrent_state_elems(1), None);
+    assert_eq!(super::kv_row_elems(&k3, 3), (24, 0));
+    assert_eq!(k3.recurrent_state_elems(3), None);
+
+    let k31 = Config {
+        kimi_k31: true,
+        indexer_top_k: 3,
+        indexer_n_head: 2,
+        indexer_head_size: 24,
+        indexer_types: vec![false, true, false, false],
+        ..k3
+    };
+    // KDA layers hold recurrent state and no per-token KV rows.
+    for l in [0, 2] {
+        assert_eq!(super::kv_row_elems(&k31, l), (0, 0));
+        assert_eq!(
+            k31.recurrent_state_elems(l),
+            Some((3 * 3 * 64, 4 * 16 * 16))
+        );
+    }
+    // Full indexer MLA layer caches both MLA K row and indexer K row on V side.
+    assert_eq!(super::kv_row_elems(&k31, 1), (24, 24));
+    assert_eq!(k31.recurrent_state_elems(1), None);
+    // Shared indexer MLA layer caches MLA K row and reuses layer 1's selection mask.
+    assert_eq!(super::kv_row_elems(&k31, 3), (24, 0));
+    assert_eq!(k31.recurrent_state_elems(3), None);
 }

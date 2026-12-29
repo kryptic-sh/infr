@@ -255,6 +255,16 @@ pub const STEP35: &str = "step35";
 /// interleaved with unroped absorbed MLA layers, leading dense SiLU FFN blocks, and routed MoE +
 /// ungated shared expert (`ffn_*_shexp`). `llama.cpp: src/models/kimi-linear.cpp`.
 pub const KIMI_LINEAR: &str = "kimi-linear";
+/// Moonshot Kimi-K3 (`kimi-k3`): hybrid KDA recurrent layers (plain 1-D `ssm_a`, single full-rank
+/// `ssm_g`, optional `kda.gate_lower_bound`) interleaved with NoPE-only MLA layers (optional Q-LoRA
+/// and optional sigmoid `attn_gate`), cross-layer residual attention (`attn_res.block_size`),
+/// LatentMoE (`expert_latent_length` with optional `ffn_routed_norm`) + optional shared expert, and
+/// `situ` FFN activation everywhere. Runs on CPU only. `llama.cpp: src/models/kimi-k3.cpp`.
+pub const KIMI_K3: &str = "kimi-k3";
+/// Moonshot Kimi-K3.1 Pro (`kimi-k31`): [`KIMI_K3`] plus unroped DSA lightning indexer on full
+/// MLA layers with `attention.indexer.types` full/shared mask reuse. Runs on CPU only.
+/// `llama.cpp: src/models/kimi-k31.cpp`.
+pub const KIMI_K31: &str = "kimi-k31";
 /// Z.ai GLM-5 / GLM-5.2 (`glm-dsa`): DeepSeek2-style absorbed MLA with mandatory `q_lora_rank`,
 /// NORM-paired DeepSeek Sparse Attention (DSA) lightning indexer (`attention.indexer.*`) with
 /// per-layer `attention.indexer.types` (`full` layers compute and cache indexer K and top-k masks;
@@ -306,6 +316,10 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
+        KIMI_K3 | KIMI_K31 => Activation::Situ {
+            beta: 1.0,
+            linear_beta: 0.0,
+        },
         _ => return None,
     })
 }
@@ -350,6 +364,8 @@ pub const TRANSFORMER: &[&str] = &[
     NEMOTRON_H,
     NEMOTRON_H_MOE,
     KIMI_LINEAR,
+    KIMI_K3,
+    KIMI_K31,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -477,6 +493,8 @@ pub const ALL: &[&str] = &[
     NEMOTRON_H,
     NEMOTRON_H_MOE,
     KIMI_LINEAR,
+    KIMI_K3,
+    KIMI_K31,
 ];
 
 #[cfg(test)]

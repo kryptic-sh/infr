@@ -1296,6 +1296,89 @@ impl CpuBackend {
         rc.set(vals, dst.0 as usize, out);
         Ok(())
     }
+
+    pub(super) fn op_attn_res(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            ..
+        } = cx;
+        let weight = self.weight_reader(g, bindings);
+        let Op::AttnRes {
+            bank,
+            cur,
+            score_w,
+            dst,
+            rows,
+            n_ckpt,
+            n_embd,
+            eps,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::AttnRes` here")
+        };
+        let (rows, n_ckpt, ne) = (rows as usize, n_ckpt as usize, n_embd as usize);
+        ensure!(
+            n_ckpt >= 1 && ne >= 1,
+            "cpu Op::AttnRes: n_ckpt ({n_ckpt}) and n_embd ({ne}) must be >= 1"
+        );
+        let bs = &vals[bank.0 as usize];
+        let cs = &vals[cur.0 as usize];
+        let ws = weight(score_w)?;
+        let need_bank = n_ckpt
+            .checked_mul(rows)
+            .and_then(|n| n.checked_mul(ne))
+            .ok_or_else(|| infr_core::error::Error::backend("cpu Op::AttnRes: size overflow"))?;
+        let need_cur = rows
+            .checked_mul(ne)
+            .ok_or_else(|| infr_core::error::Error::backend("cpu Op::AttnRes: size overflow"))?;
+        ensure!(
+            bs.len() >= need_bank && cs.len() >= need_cur && ws.len() >= ne,
+            "cpu Op::AttnRes: operand buffer too small for rows={rows}, n_ckpt={n_ckpt}, n_embd={ne}"
+        );
+        let mut out = rc.for_overwrite(need_cur);
+        if rows > 0 {
+            self.pool().for_chunks_mut(&mut out, ne, 1, &|t, orow| {
+                let mut scores = vec![0.0f32; n_ckpt + 1];
+                for (s, sc) in scores.iter_mut().enumerate() {
+                    let v = if s < n_ckpt {
+                        &bs[(s * rows + t) * ne..(s * rows + t) * ne + ne]
+                    } else {
+                        &cs[t * ne..t * ne + ne]
+                    };
+                    let ss: f32 = v.iter().map(|&x| x * x).sum::<f32>() / ne as f32;
+                    let inv_rms = 1.0 / (ss + eps).sqrt();
+                    let mut dot = 0.0f32;
+                    for (&x, &w) in v.iter().zip(&ws[..ne]) {
+                        dot += (x * inv_rms) * w;
+                    }
+                    *sc = dot;
+                }
+                let mx = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                math::exp_sub_slice(&mut scores, mx);
+                let sum: f32 = scores.iter().sum();
+                for p in &mut scores {
+                    *p /= sum;
+                }
+                orow.fill(0.0);
+                for (s, &p) in scores.iter().take(n_ckpt).enumerate() {
+                    let v = &bs[(s * rows + t) * ne..(s * rows + t) * ne + ne];
+                    for (o, &x) in orow.iter_mut().zip(v) {
+                        *o += x * p;
+                    }
+                }
+                let p_cur = scores[n_ckpt];
+                let v_cur = &cs[t * ne..t * ne + ne];
+                for (o, &x) in orow.iter_mut().zip(v_cur) {
+                    *o += x * p_cur;
+                }
+            });
+        }
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

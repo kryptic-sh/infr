@@ -38,6 +38,9 @@ mod hy_v4;
 #[path = "config_tests/hy_v4_flash.rs"]
 mod hy_v4_flash;
 
+#[path = "config_tests/kimi_k3.rs"]
+mod kimi_k3;
+
 #[path = "config_tests/kimi_linear.rs"]
 mod kimi_linear;
 

@@ -642,6 +642,9 @@ fn run_bucketed_experts(
             }
             Activation::ReluSquared => return Err(be(super::MOE_RELU_SQUARED_REFUSAL)),
             Activation::SwigluOai => swiglu_oai(GateUp::Fused(pool[&ge].as_ref()))?,
+            Activation::Situ { .. } => {
+                return Err(be("vulkan adapter: batched MoeFfn Situ unsupported"));
+            }
         }
     }
     let dh = dha.map(|k| pool[&k].as_ref());

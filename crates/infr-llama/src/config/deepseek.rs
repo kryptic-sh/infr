@@ -130,18 +130,22 @@ impl ArchCtx<'_> {
             hy_v4_flash,
             mistral_large4,
             kimi_linear,
+            kimi_k3,
+            kimi_k31,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // MLA metadata: shared across deepseek2/32/mistral4/glm-dsa, hy_v4/hy_v4_flash, kimi-linear, and glm5-next.
+        // MLA metadata: shared across deepseek2/32/mistral4/glm-dsa, hy_v4/hy_v4_flash,
+        // kimi-linear, kimi-k3/kimi-k31, and glm5-next.
         let (q_lora_rank, kv_lora_rank, key_length_mla, value_length_mla, qk_rope_dim) =
-            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || glm5_next {
+            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || kimi_k3 || glm5_next {
                 let require_mla = deepseek32
                     || glm_dsa
                     || hy_v4
                     || hy_v4_flash
                     || mistral_large4
                     || kimi_linear
+                    || kimi_k3
                     || glm5_next;
                 let require_q_lora = deepseek32 || glm_dsa || hy_v4 || hy_v4_flash || glm5_next;
                 if require_mla {
@@ -165,6 +169,8 @@ impl ArchCtx<'_> {
                 let qlr_key = mk("attention.q_lora_rank");
                 let qlr = if kimi_linear {
                     0
+                } else if kimi_k31 {
+                    meta_u64(g, &qlr_key)?.unwrap_or(0)
                 } else if require_q_lora {
                     meta_u64(g, &qlr_key)?.with_context(|| qlr_key.clone())?
                 } else {
@@ -196,6 +202,11 @@ impl ArchCtx<'_> {
                         bail!("{rope_key} = {raw}: glm5-next MLA is nope-only and requires 0");
                     }
                     0
+                } else if kimi_k3 {
+                    match meta_u64(g, &rope_key)? {
+                        Some(0) | None => 0,
+                        Some(v) => even_rope_dimension(&rope_key, v)?,
+                    }
                 } else {
                     even_rope_dimension(&rope_key, meta_u64(g, &rope_key)?.unwrap_or(64))?
                 };
@@ -228,50 +239,57 @@ impl ArchCtx<'_> {
             hy_v4_flash,
             mistral_large4,
             kimi_linear,
+            kimi_k3,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        let (expert_gating_func, expert_weights_norm, rope_yarn_log_mul) =
-            if deepseek2 || deepseek4 || hy_v4 || hy_v4_flash || kimi_linear || glm5_next {
-                // deepseek2 tolerates the key's absence (0), which the MoE mapping below fills in by
-                // `deepseek2.cpp`'s rule for files written before the key existed; `glm-dsa.cpp`
-                // defaults absent/0 to SIGMOID; `hy-v4.cpp` aborts on `NONE = 0` when MoE layers
-                // are present. `deepseek32.cpp`, `mistral-large4.cpp`, `deepseek4.cpp`, and
-                // `kimi-linear.cpp` require the key.
-                let gf = if deepseek32 || deepseek4 || mistral_large4 || kimi_linear {
-                    let key = mk("expert_gating_func");
-                    let gf = meta_u8(g, &key)?.with_context(|| format!("{key} missing"))?;
-                    // An explicit 0 is "no gating function": the reference keeps it, and
-                    // `build_moe_ffn` (`llama-graph.cpp`) aborts on it at the first MoE layer, so
-                    // llama.cpp cannot run the file. (deepseek4 refuses every value but
-                    // sqrt-softplus further down.)
-                    if (deepseek32 || mistral_large4 || kimi_linear) && gf == 0 {
-                        bail!("{key} = 0 names no gating function (llama.cpp aborts on it)");
-                    }
-                    gf
-                } else {
-                    meta_u8(g, &mk("expert_gating_func"))?.unwrap_or(0)
-                };
-                let norm = if kimi_linear {
-                    true
-                } else {
-                    meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false)
-                };
-                // `yarn_log_multiplier` is the input to deepseek2's MLA score mscale. Neither V4,
-                // `glm-dsa.cpp`, nor `hy-v4.cpp` reads it, so leave it at 0.0 for them.
-                // `mistral-large4.cpp` reads it raw without `deepseek2`'s `0.1` scaling fix.
-                let mut ylm = if deepseek2 && !glm_dsa {
-                    meta_f64(g, &mk("rope.scaling.yarn_log_multiplier"))?.unwrap_or(0.0) as f32
-                } else {
-                    0.0
-                };
-                if ylm != 0.0 && !mistral_large4 {
-                    ylm /= 0.1_f32; // convert-script fix
+        let (expert_gating_func, expert_weights_norm, rope_yarn_log_mul) = if deepseek2
+            || deepseek4
+            || hy_v4
+            || hy_v4_flash
+            || kimi_linear
+            || kimi_k3
+            || glm5_next
+        {
+            // deepseek2 tolerates the key's absence (0), which the MoE mapping below fills in by
+            // `deepseek2.cpp`'s rule for files written before the key existed; `glm-dsa.cpp`
+            // defaults absent/0 to SIGMOID; `hy-v4.cpp` aborts on `NONE = 0` when MoE layers
+            // are present. `deepseek32.cpp`, `mistral-large4.cpp`, `deepseek4.cpp`,
+            // `kimi-linear.cpp`, and `kimi-k3.cpp` require the key.
+            let gf = if deepseek32 || deepseek4 || mistral_large4 || kimi_linear || kimi_k3 {
+                let key = mk("expert_gating_func");
+                let gf = meta_u8(g, &key)?.with_context(|| format!("{key} missing"))?;
+                // An explicit 0 is "no gating function": the reference keeps it, and
+                // `build_moe_ffn` (`llama-graph.cpp`) aborts on it at the first MoE layer, so
+                // llama.cpp cannot run the file. (deepseek4 refuses every value but
+                // sqrt-softplus further down.)
+                if (deepseek32 || mistral_large4 || kimi_linear || kimi_k3) && gf == 0 {
+                    bail!("{key} = 0 names no gating function (llama.cpp aborts on it)");
                 }
-                (gf, norm, ylm)
+                gf
             } else {
-                (0, false, 0.0)
+                meta_u8(g, &mk("expert_gating_func"))?.unwrap_or(0)
             };
+            let norm = if kimi_linear {
+                true
+            } else {
+                meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false)
+            };
+            // `yarn_log_multiplier` is the input to deepseek2's MLA score mscale. Neither V4,
+            // `glm-dsa.cpp`, nor `hy-v4.cpp` reads it, so leave it at 0.0 for them.
+            // `mistral-large4.cpp` reads it raw without `deepseek2`'s `0.1` scaling fix.
+            let mut ylm = if deepseek2 && !glm_dsa {
+                meta_f64(g, &mk("rope.scaling.yarn_log_multiplier"))?.unwrap_or(0.0) as f32
+            } else {
+                0.0
+            };
+            if ylm != 0.0 && !mistral_large4 {
+                ylm /= 0.1_f32; // convert-script fix
+            }
+            (gf, norm, ylm)
+        } else {
+            (0, false, 0.0)
+        };
         Ok((expert_gating_func, expert_weights_norm, rope_yarn_log_mul))
     }
 
@@ -348,8 +366,12 @@ impl ArchCtx<'_> {
         value_length_mla: usize,
         qk_rope_dim: usize,
     ) -> Result<(usize, usize)> {
-        let deepseek2 =
-            self.deepseek2 || self.hy_v4 || self.hy_v4_flash || self.kimi_linear || self.glm5_next;
+        let deepseek2 = self.deepseek2
+            || self.hy_v4
+            || self.hy_v4_flash
+            || self.kimi_linear
+            || self.kimi_k3
+            || self.glm5_next;
         // MLA per-head dims, derived exactly as the reference does (`src/models/deepseek2.cpp`
         // and `llama_hparams::n_embd_head_v_mla`): the NOPE width is the full per-head key width
         // minus the rotary part, and the V width is the GGUF key verbatim.
@@ -413,11 +435,12 @@ impl ArchCtx<'_> {
             glm5_next,
             hy_v4,
             mistral_large4,
+            kimi_k31,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         // Lightning indexer (V3.2, V4, GLM-DSA, GLM5-Next, and Mistral Large 4 require all three
-        // keys; hy_v4 enables the indexer optionally when `attention.indexer.top_k > 0`).
+        // keys; Kimi-K3.1 requires them when `top_k > 0`; `hy_v4` enables optionally).
         let (indexer_n_head, indexer_head_size, indexer_top_k) =
             if deepseek32 || deepseek4 || glm_dsa || glm5_next || mistral_large4 {
                 let ix = |k: &str| -> Result<usize> {
@@ -430,6 +453,25 @@ impl ArchCtx<'_> {
                     ix("attention.indexer.key_length")?,
                     ix("attention.indexer.top_k")?,
                 )
+            } else if kimi_k31 {
+                let req_num = |k: &str| -> Result<usize> {
+                    let key = mk(k);
+                    let v = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))?;
+                    model_number(&key, v)
+                };
+                let top_k = req_num("attention.indexer.top_k")?;
+                let nh = req_num("attention.indexer.head_count")?;
+                let hd = req_num("attention.indexer.key_length")?;
+                if top_k > 0 && (nh == 0 || hd == 0) {
+                    bail!(
+                        "{}: {} ({nh}) and {} ({hd}) must be positive when {} = {top_k}",
+                        self.arch,
+                        mk("attention.indexer.head_count"),
+                        mk("attention.indexer.key_length"),
+                        mk("attention.indexer.top_k"),
+                    );
+                }
+                (nh, hd, top_k)
             } else if hy_v4 {
                 let top_k = self.opt_number("attention.indexer.top_k")?;
                 if top_k > 0 {
@@ -693,6 +735,7 @@ impl ArchCtx<'_> {
             glm_dsa,
             mistral_large4,
             kimi_linear,
+            kimi_k3,
             ..
         } = *self;
         // DeepSeek2 "lite" detection: the direct `wq` is present instead of the
@@ -702,9 +745,13 @@ impl ArchCtx<'_> {
         // depth; the tensors say it directly.
         // Neither V3.2 nor GLM-DSA is ever lite — both read `q_lora_rank` unconditionally and have
         // no `attn_q` arm — while Mistral Large 4 and Kimi-Linear always use direct `attn_q`
-        // (`is_lite = true`).
+        // (`is_lite = true`), and Kimi-K3 / K3.1 check whether any MLA layer carries
+        // `attn_q_a_norm.weight`.
         if mistral_large4 || kimi_linear {
             return true;
+        }
+        if kimi_k3 {
+            return super::kimi_k3::kimi_k3_is_lite(g);
         }
         deepseek2
             && !deepseek32

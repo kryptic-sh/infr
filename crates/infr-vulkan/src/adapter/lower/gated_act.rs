@@ -157,6 +157,9 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
             rec.relu2_mul(g_, u_, y, n);
         }
         Activation::SwigluOai => return Err(be(SWIGLU_OAI_REFUSAL)),
+        Activation::Situ { .. } => {
+            return Err(be("vulkan adapter: GatedAct Situ unsupported"));
+        }
         Activation::Gelu => {
             // `gelu_mul_off` is the strided form, which pushes the clamp words as zero —
             // no GELU caller clamps (V4 is SiLU), so this stays a refusal rather than a
@@ -292,6 +295,9 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
             return Err(be("vulkan adapter: GatedActFused Sigmoid unsupported"));
         }
         (Activation::SwigluOai, _) => return Err(be(SWIGLU_OAI_REFUSAL)),
+        (Activation::Situ { .. }, _) => {
+            return Err(be("vulkan adapter: GatedActFused Situ unsupported"));
+        }
         (Activation::ReluSquared, _) => {
             if swiglu_clamp.is_some() {
                 return Err(be(

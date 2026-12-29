@@ -77,7 +77,7 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
         }
     }
     // LFM3's and step35's per-head output gate (`attn_gate.weight`).
-    if up.cx.has_attn_gate[l] {
+    if is_attn && up.cx.has_attn_gate[l] {
         up.wload_layer(l, "attn_gate.weight")?;
     }
     // gpt-oss / mistral3 / nemotron_h attention output bias, and gpt-oss / mimo2 sinks.
@@ -177,7 +177,7 @@ pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     up.wload_layer(l, "attn_k_b.weight")?;
     up.wload_layer(l, "attn_v_b.weight")?;
     up.wload_layer(l, "attn_output.weight")?;
-    if c.is_hy_v4_core() {
+    if c.is_hy_v4_core() || (c.kimi_k3 && up.cx.has_attn_gate[l]) {
         up.wload_layer(l, "attn_gate.weight")?;
     }
     if c.mistral_large4 {
@@ -241,7 +241,7 @@ pub(super) fn declare_mla(d: &mut Declarer<'_>, l: usize) -> MlaW {
     let wk_b = d.wpush();
     let wv_b = d.wpush();
     let wo = d.wpush();
-    let wqkv_gate = c.is_hy_v4_core().then(|| d.wpush());
+    let wqkv_gate = (c.is_hy_v4_core() || (c.kimi_k3 && d.cx.has_attn_gate[l])).then(|| d.wpush());
     let (attn_ssmax_s, attn_ssmax_b) = if c.mistral_large4 {
         (Some(d.wpush()), Some(d.wpush()))
     } else {
@@ -695,11 +695,16 @@ pub(super) fn upload_kda(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         "ssm_beta.weight",
         "ssm_a",
         "ssm_dt.bias",
-        "ssm_g_a.weight",
-        "ssm_g_b.weight",
-        "ssm_norm.weight",
-        "attn_output.weight",
     ] {
+        up.wload_layer(l, name)?;
+    }
+    if c.kimi_k3 {
+        up.wload_layer(l, "ssm_g.weight")?;
+    } else {
+        up.wload_layer(l, "ssm_g_a.weight")?;
+        up.wload_layer(l, "ssm_g_b.weight")?;
+    }
+    for name in ["ssm_norm.weight", "attn_output.weight"] {
         up.wload_layer(l, name)?;
     }
     Ok(())
@@ -722,7 +727,7 @@ pub(super) fn declare_kda(d: &mut Declarer<'_>, l: usize) -> KdaW {
         ssm_a: d.wpush(),
         dt_bias: d.wpush(),
         g_a: d.wpush(),
-        g_b: d.wpush(),
+        g_b: (!d.cx.c.kimi_k3).then(|| d.wpush()),
         ssm_norm: d.wpush(),
         out: d.wpush(),
     }

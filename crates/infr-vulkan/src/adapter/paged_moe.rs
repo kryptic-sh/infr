@@ -945,6 +945,9 @@ fn paged_batched_ffn(
             Activation::Sigmoid => unreachable!("`execute_paged_moe` sends no Sigmoid here"),
             Activation::ReluSquared => return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL)),
             Activation::SwigluOai => return Err(be(lower::moe::SWIGLU_OAI_REFUSAL)),
+            Activation::Situ { .. } => {
+                return Err(be("vulkan adapter: paged MoeFfn Situ unsupported"));
+            }
         },
     }
     rec.op_part(Part::ExpertsDown);
@@ -1199,6 +1202,9 @@ fn paged_small_m_ffn(
             ),
             Activation::ReluSquared => return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL)),
             Activation::SwigluOai => return Err(be(lower::moe::SWIGLU_OAI_REFUSAL)),
+            Activation::Situ { .. } => {
+                return Err(be("vulkan adapter: paged MoeFfn Situ unsupported"));
+            }
         },
         // Fused: `gbuf` is [n_slots, 2*nff] gate|up rows; the fused activation kernels split it
         // (gate half first, up half second per row — `Op::GatedActFused`'s convention), exactly
@@ -1233,6 +1239,9 @@ fn paged_small_m_ffn(
             }
             Activation::ReluSquared => return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL)),
             Activation::SwigluOai => return Err(be(lower::moe::SWIGLU_OAI_REFUSAL)),
+            Activation::Situ { .. } => {
+                return Err(be("vulkan adapter: paged MoeFfn Situ unsupported"));
+            }
         },
     }
     rec.op_part(Part::ExpertsDown);

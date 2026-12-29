@@ -230,6 +230,19 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::MoeFfn` here")
         };
         ensure!(
+            !matches!(
+                act,
+                Activation::Situ { beta, linear_beta }
+                    if !(beta > 0.0 && beta.is_finite() && linear_beta.is_finite())
+            ),
+            "cpu Op::MoeFfn: Activation::Situ requires finite beta > 0 and finite \
+             linear_beta; got {act:?}"
+        );
+        ensure!(
+            !(ungated && matches!(act, Activation::Situ { .. })),
+            "cpu Op::MoeFfn: Activation::Situ requires gated up projections"
+        );
+        ensure!(
             !(ungated && fused_gate_up),
             "cpu Op::MoeFfn: ungated is incompatible with fused_gate_up"
         );
@@ -248,22 +261,25 @@ impl CpuBackend {
             swiglu_clamp.is_none()
                 || (!matches!(
                     act,
-                    Activation::Sigmoid | Activation::ReluSquared | Activation::SwigluOai
+                    Activation::Sigmoid
+                        | Activation::ReluSquared
+                        | Activation::SwigluOai
+                        | Activation::Situ { .. }
                 ) && !weight_before),
             "cpu Op::MoeFfn: swiglu_clamp is defined for the gated SiLU/GELU forms \
                  with output-side weighting only (llama.cpp clamps in its LLM_FFN_SILU \
                  arm); got act={act:?} weight_before={weight_before}"
         );
         // `weight_before` scales the gate/up values ahead of the activation, which the clamps of
-        // SwigluOai and a bias added to them do not commute with.
+        // SwigluOai/Situ and a bias added to them do not commute with.
         ensure!(
             !weight_before
-                || (act != Activation::SwigluOai
+                || (!matches!(act, Activation::SwigluOai | Activation::Situ { .. })
                     && gate_exps_b.is_none()
                     && up_exps_b.is_none()
                     && down_exps_b.is_none()),
-            "cpu Op::MoeFfn: weight_before is not defined with Activation::SwigluOai or \
-                 expert biases; got act={act:?}"
+            "cpu Op::MoeFfn: weight_before is not defined with Activation::SwigluOai, \
+                 Activation::Situ, or expert biases; got act={act:?}"
         );
         ensure!(
             down_scale.is_none() || down_exps_b.is_none(),

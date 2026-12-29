@@ -393,25 +393,38 @@ pub(super) fn emit_kda(
         gate_lower_bound: c.kda_gate_lower_bound,
         src_stride: if delta_strided_ok { kda_cc as u32 } else { 0 },
     });
-    // Output gate `g2 = g_b(g_a(hn))`, per-head RMSNorm (`ssm_norm`), sigmoid gate, and `wo`.
-    g.push(Op::Linear {
-        x: hn,
-        weight: kw.g_a,
-        dst: dn_rank,
-        m: batch as u32,
-        in_f: ne as u32,
-        out_f: kda_hd as u32,
-        w_off: 0,
-    });
-    g.push(Op::Linear {
-        x: dn_rank,
-        weight: kw.g_b,
-        dst: dn_zbuf,
-        m: batch as u32,
-        in_f: kda_hd as u32,
-        out_f: kda_di as u32,
-        w_off: 0,
-    });
+    // Output gate `g2 = g_b(g_a(hn))` (or single full-rank `ssm_g(hn)` on `kimi-k3`), per-head
+    // RMSNorm (`ssm_norm`), sigmoid gate, and `wo`.
+    if let Some(g_b) = kw.g_b {
+        g.push(Op::Linear {
+            x: hn,
+            weight: kw.g_a,
+            dst: dn_rank,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: kda_hd as u32,
+            w_off: 0,
+        });
+        g.push(Op::Linear {
+            x: dn_rank,
+            weight: g_b,
+            dst: dn_zbuf,
+            m: batch as u32,
+            in_f: kda_hd as u32,
+            out_f: kda_di as u32,
+            w_off: 0,
+        });
+    } else {
+        g.push(Op::Linear {
+            x: hn,
+            weight: kw.g_a,
+            dst: dn_zbuf,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: kda_di as u32,
+            w_off: 0,
+        });
+    }
     g.push(Op::QkNorm {
         x: dn_out,
         weight: Some(kw.ssm_norm),

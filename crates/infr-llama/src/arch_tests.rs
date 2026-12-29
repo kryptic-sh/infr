@@ -111,6 +111,20 @@ fn every_architecture_states_its_ffn_activation() {
         (NEMOTRON_H, ReluSquared),
         (NEMOTRON_H_MOE, ReluSquared),
         (KIMI_LINEAR, Silu),
+        (
+            KIMI_K3,
+            Activation::Situ {
+                beta: 1.0,
+                linear_beta: 0.0,
+            },
+        ),
+        (
+            KIMI_K31,
+            Activation::Situ {
+                beta: 1.0,
+                linear_beta: 0.0,
+            },
+        ),
     ];
     assert_eq!(stated.map(|(arch, _)| arch).as_slice(), ALL);
     for (arch, act) in stated {

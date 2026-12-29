@@ -33,10 +33,22 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::GatedAct` here")
         };
         ensure!(
+            !matches!(
+                act,
+                Activation::Situ { beta, linear_beta }
+                    if !(beta > 0.0 && beta.is_finite() && linear_beta.is_finite())
+            ),
+            "cpu Op::GatedAct: Activation::Situ requires finite beta > 0 and finite \
+             linear_beta; got {act:?}"
+        );
+        ensure!(
             swiglu_clamp.is_none()
                 || !matches!(
                     act,
-                    Activation::Sigmoid | Activation::ReluSquared | Activation::SwigluOai
+                    Activation::Sigmoid
+                        | Activation::ReluSquared
+                        | Activation::SwigluOai
+                        | Activation::Situ { .. }
                 ),
             "cpu Op::GatedAct: swiglu_clamp is defined for the gated SiLU/GELU forms \
                  only (llama.cpp clamps in its LLM_FFN_SILU arm); got {act:?}"
@@ -121,10 +133,22 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::GatedActFused` here")
         };
         ensure!(
+            !matches!(
+                act,
+                Activation::Situ { beta, linear_beta }
+                    if !(beta > 0.0 && beta.is_finite() && linear_beta.is_finite())
+            ),
+            "cpu Op::GatedActFused: Activation::Situ requires finite beta > 0 and finite \
+             linear_beta; got {act:?}"
+        );
+        ensure!(
             swiglu_clamp.is_none()
                 || !matches!(
                     act,
-                    Activation::Sigmoid | Activation::ReluSquared | Activation::SwigluOai
+                    Activation::Sigmoid
+                        | Activation::ReluSquared
+                        | Activation::SwigluOai
+                        | Activation::Situ { .. }
                 ),
             "cpu Op::GatedActFused: swiglu_clamp is defined for the gated SiLU/GELU \
                  forms only (llama.cpp clamps in its LLM_FFN_SILU arm); got {act:?}"

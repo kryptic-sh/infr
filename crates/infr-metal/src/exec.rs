@@ -288,6 +288,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::Kda { .. } => "Kda",
         Op::Mamba2 { .. } => "Mamba2",
         Op::MoeSharedExpertAdd { .. } => "MoeSharedExpertAdd",
+        Op::AttnRes { .. } => "AttnRes",
     }
 }
 
@@ -625,7 +626,8 @@ impl MetalBackend {
             | Op::Kda { .. }
             | Op::MsaIndexer { .. }
             | Op::MsaAttention { .. }
-            | Op::Ssmax { .. } => Err(Error::Unsupported(format!(
+            | Op::Ssmax { .. }
+            | Op::AttnRes { .. } => Err(Error::Unsupported(format!(
                 "Metal Op::{} is not yet implemented",
                 op.kind()
             ))),

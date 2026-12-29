@@ -323,7 +323,8 @@ pub fn static_walk_live_positions(
             | Op::HeadGate { .. }
             | Op::DeltaNet { .. }
             | Op::Kda { .. }
-            | Op::MoeSharedExpertAdd { .. } => {}
+            | Op::MoeSharedExpertAdd { .. }
+            | Op::AttnRes { .. } => {}
         }
     }
     Ok(positions)
@@ -556,6 +557,7 @@ pub fn gated_act_code(act: infr_core::graph::Activation) -> u32 {
         Activation::Sigmoid => 2,
         Activation::ReluSquared => 3,
         Activation::SwigluOai => unreachable!("`compile` refuses Activation::SwigluOai"),
+        Activation::Situ { .. } => unreachable!("`compile` refuses Activation::Situ"),
     }
 }
 

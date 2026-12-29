@@ -1339,6 +1339,26 @@ fn msa_indexer_and_attention_refuse_invalid_shapes_and_indices() {
     says(&refusal(&g2), "block_idx holds 1 elements, need 2");
 }
 
+#[test]
+fn attn_res_with_short_operands_is_refused() {
+    let mut g = Graph::new();
+    let bank = g.input(f32s(&[1, 2, 4]));
+    let cur = g.input(f32s(&[2, 4]));
+    let score_w = g.weight(f32s(&[4]));
+    let dst = g.output(f32s(&[2, 4]));
+    g.push(Op::AttnRes {
+        bank,
+        cur,
+        score_w,
+        dst,
+        rows: 2,
+        n_ckpt: 2,
+        n_embd: 4,
+        eps: 1e-5,
+    });
+    says(&refusal(&g), "operand buffer too small");
+}
+
 /// An output buffer of another size than the walk's values is refused before the walk, whether
 /// longer than them or, at a narrower declared dtype, as long as the tensor: the KV row an op of
 /// this graph writes stays as it was.

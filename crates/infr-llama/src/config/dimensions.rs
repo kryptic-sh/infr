@@ -155,7 +155,7 @@ pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
         embd,
         shortconv.checked_mul(c.n_embd),
     )?;
-    if c.kimi_linear || c.glm5_next {
+    if c.kimi_linear || c.kimi_k3 || c.glm5_next {
         let conv_channels = c.n_head.checked_mul(c.kda_head_dim);
         let conv_history = c.ssm_d_conv.saturating_sub(1);
         pair(
@@ -172,6 +172,19 @@ pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
             ("kda.head_dim^2", state_per_head.unwrap_or(usize::MAX)),
             state_per_head.and_then(|s| c.n_head.checked_mul(s)),
         )?;
+        if c.attn_res_block_size > 0 {
+            let max_ckpt = c.n_layer.div_ceil(c.attn_res_block_size);
+            product(("attn_res checkpoint count", max_ckpt), embd)?;
+        }
+        if c.moe_latent_size > 0 {
+            product(("expert_latent_length", c.moe_latent_size), embd)?;
+            if let Some(mc) = c.moe {
+                product(
+                    ("expert_latent_length", c.moe_latent_size),
+                    ("expert_feed_forward_length", mc.n_ff_exp),
+                )?;
+            }
+        }
     }
     if c.nemotron_h && !size_fits(Some(c.mamba2_in_proj_dim())) {
         bail!(

@@ -1447,6 +1447,7 @@ fn declare_no_layers(uploaded: usize) {
         has_ffn_up_bias: &[],
         has_ffn_down_bias: &[],
         has_latent_moe: &[],
+        has_routed_norm: &[],
         fuse_qkv: false,
         fuse_gu: false,
         shexp_wgu: false,

@@ -686,6 +686,39 @@ pub(super) fn emit_layer(
             g, c, batch, ne, eps, ones, lc.s.hc, attn_hc, hcr[0], hn, true,
         );
         hn
+    } else if c.attn_res_block_size > 0 {
+        let res_bs = c.attn_res_block_size;
+        let res_bank = lc.s.res_bank.expect("attn_res build declares res_bank");
+        let res_cur = lc.s.res_cur.expect("attn_res build declares res_cur");
+        let n_ckpt = l.div_ceil(res_bs);
+        let mixed = if n_ckpt > 0 {
+            let score_w = lw
+                .attn_res_score
+                .expect("attn_res layer has attn_res_score");
+            g.push(Op::AttnRes {
+                bank: res_bank,
+                cur: hidden,
+                score_w,
+                dst: res_cur,
+                rows: batch as u32,
+                n_ckpt: n_ckpt as u32,
+                n_embd: ne as u32,
+                eps,
+            });
+            res_cur
+        } else {
+            hidden
+        };
+        if l.is_multiple_of(res_bs) {
+            g.push(Op::Copy {
+                src: hidden,
+                src_off: 0,
+                dst: res_bank,
+                dst_off: ((l / res_bs) * batch * ne) as u32,
+                n: (batch * ne) as u32,
+            });
+        }
+        mixed
     } else {
         hidden
     };
@@ -924,16 +957,7 @@ fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMask) {
 /// Between the mixer and the FFN: add the mixer's output to the residual stream (for
 /// DeepSeek V4 the hyper-connection POST and the FFN's own wrap) and leave the FFN's normed
 /// input in `hn`.
-fn emit_ffn_input(
-    g: &mut Graph,
-    lc: &LayerCtx<'_>,
-    #[cfg_attr(
-        not(feature = "mutations"),
-        expect(unused_variables, reason = "only a planted mistake is per layer")
-    )]
-    l: usize,
-    lw: &LayerW,
-) {
+fn emit_ffn_input(g: &mut Graph, lc: &LayerCtx<'_>, l: usize, lw: &LayerW) {
     let LayerCtx {
         c,
         ne,
@@ -1017,6 +1041,47 @@ fn emit_ffn_input(
         emit_q4_hc_mix(
             g, c, batch, ne, eps, ones, lc.s.hc, ffn_hc, hcr[1], hn, true,
         );
+    } else if c.attn_res_block_size > 0 {
+        let res_bs = c.attn_res_block_size;
+        let res_bank = lc.s.res_bank.expect("attn_res build declares res_bank");
+        let res_cur = lc.s.res_cur.expect("attn_res build declares res_cur");
+        if l.is_multiple_of(res_bs) {
+            g.push(Op::Copy {
+                src: sub,
+                src_off: 0,
+                dst: hidden,
+                dst_off: 0,
+                n: (batch * ne) as u32,
+            });
+        } else {
+            g.push(Op::Add {
+                a: hidden,
+                b: sub,
+                dst: hidden,
+                n: (batch * ne) as u32,
+            });
+        }
+        let ffn_ckpt = l / res_bs + 1;
+        let score_w = lw.ffn_res_score.expect("attn_res layer has ffn_res_score");
+        g.push(Op::AttnRes {
+            bank: res_bank,
+            cur: hidden,
+            score_w,
+            dst: res_cur,
+            rows: batch as u32,
+            n_ckpt: ffn_ckpt as u32,
+            n_embd: ne as u32,
+            eps,
+        });
+        let fn_w = lw.ffn_norm.expect("attn_res layer always has ffn_norm");
+        g.push(Op::RmsNorm {
+            x: res_cur,
+            weight: fn_w,
+            dst: hn,
+            rows: batch as u32,
+            dim: ne as u32,
+            eps,
+        });
     } else {
         #[cfg(feature = "mutations")]
         let keep_residual = crate::mutation::keeps_attn_residual(c, l);

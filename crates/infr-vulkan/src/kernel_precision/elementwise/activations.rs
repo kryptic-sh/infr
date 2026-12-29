@@ -169,6 +169,7 @@ pub(super) fn act_reference(
                 Activation::Sigmoid => u.div(Bounded::exact(1.0).add(g.neg().exp())),
                 Activation::ReluSquared => relu_squared_mul(g, u),
                 Activation::SwigluOai => unreachable!("no Vulkan dense kernel computes SwigluOai"),
+                Activation::Situ { .. } => unreachable!("no Vulkan dense kernel computes Situ"),
             }
         })
         .collect()

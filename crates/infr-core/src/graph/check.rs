@@ -16,6 +16,7 @@ pub fn check_norm_weights_f32(g: &Graph) -> Result<(), String> {
             | Op::QkNormRope { weight, .. } => [Some(weight), None],
             Op::LayerNorm { weight, bias, .. } => [Some(weight), Some(bias)],
             Op::QkNorm { weight, .. } => [weight, None],
+            Op::AttnRes { score_w, .. } => [Some(score_w), None],
             _ => continue,
         };
         for w in weights.into_iter().flatten() {
@@ -131,6 +132,10 @@ impl GatedFields {
             (
                 self.act == Some(Activation::SwigluOai),
                 "Activation::SwigluOai",
+            ),
+            (
+                matches!(self.act, Some(Activation::Situ { .. })),
+                "Activation::Situ",
             ),
             (self.router_b.is_some(), "router_b"),
             (self.gate_exps_b.is_some(), "gate_exps_b"),

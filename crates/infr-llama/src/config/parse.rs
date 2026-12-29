@@ -21,6 +21,7 @@ use super::hy_v4_flash::{
     check_hy_v4_flash_kv_heads, check_hy_v4_flash_mla_swa, hy_v4_flash_checks, hy_v4_flash_engram,
     hy_v4_flash_indexer_keys, hy_v4_flash_rope_sections,
 };
+use super::kimi_k3::{kimi_k3_checks, kimi_k3_shared_expert_ff};
 use super::kimi_linear::{
     kimi_linear_checks, kimi_linear_kda_layers, kimi_linear_shared_expert_ff,
 };
@@ -108,6 +109,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::GLM5_NEXT
         | crate::arch::MISTRAL_LARGE4
         | crate::arch::KIMI_LINEAR
+        | crate::arch::KIMI_K3
+        | crate::arch::KIMI_K31
         | crate::arch::NEMOTRON_H
         | crate::arch::NEMOTRON_H_MOE => false,
         crate::arch::QWEN3
@@ -188,6 +191,8 @@ pub(super) struct ArchCtx<'a> {
     pub(super) hy_v4: bool,
     pub(super) hy_v4_flash: bool,
     pub(super) kimi_linear: bool,
+    pub(super) kimi_k3: bool,
+    pub(super) kimi_k31: bool,
     pub(super) mimo2: bool,
     pub(super) step35: bool,
     pub(super) nemotron_h: bool,
@@ -286,6 +291,8 @@ impl<'a> ArchCtx<'a> {
         let hy_v4 = arch == crate::arch::HY_V4;
         let hy_v4_flash = arch == crate::arch::HY_V4_FLASH;
         let kimi_linear = arch == crate::arch::KIMI_LINEAR;
+        let kimi_k31 = arch == crate::arch::KIMI_K31;
+        let kimi_k3 = arch == crate::arch::KIMI_K3 || kimi_k31;
         // Xiaomi MiMo-V2: alternating SWA/full GQA, partial NEOX RoPE, optional sinks, value scale,
         // dense/sigmoid-MoE layers, and skipped trailing NextN blocks.
         let mimo2 = arch == crate::arch::MIMO2;
@@ -324,6 +331,8 @@ impl<'a> ArchCtx<'a> {
             hy_v4,
             hy_v4_flash,
             kimi_linear,
+            kimi_k3,
+            kimi_k31,
             mimo2,
             step35,
             nemotron_h,
@@ -482,6 +491,7 @@ impl<'a> ArchCtx<'a> {
             glm5_next,
             mistral_large4,
             kimi_linear,
+            kimi_k3,
             minimax_m2,
             minimax_m3,
             hy_v3,
@@ -543,9 +553,15 @@ impl<'a> ArchCtx<'a> {
                 // `nemotron_h_layout` inspect layer roles).
                 vec![0; blocks.trunk]
             }
-            None if glm_dsa || glm5_next || mistral_large4 || kimi_linear || minimax_m3 => {
-                // `glm-dsa.cpp`, `glm5-next.cpp`, `mistral-large4.cpp`, `kimi-linear.cpp`, and
-                // `minimax-m3.cpp` read
+            None if glm_dsa
+                || glm5_next
+                || mistral_large4
+                || kimi_linear
+                || kimi_k3
+                || minimax_m3 =>
+            {
+                // `glm-dsa.cpp`, `glm5-next.cpp`, `mistral-large4.cpp`, `kimi-linear.cpp`,
+                // `kimi-k3.cpp`, and `minimax-m3.cpp` read
                 // `feed_forward_length` optionally; when every trunk layer is MoE it is unused,
                 // and the arch check refuses 0 on any leading dense layer.
                 let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
@@ -572,12 +588,13 @@ impl<'a> ArchCtx<'a> {
             hy_v4,
             hy_v4_flash,
             kimi_linear,
+            kimi_k3,
             glm5_next,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         Ok(
-            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || glm5_next {
+            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || kimi_k3 || glm5_next {
                 key_length_mla
             } else {
                 let key = mk("attention.key_length");
@@ -612,6 +629,7 @@ impl<'a> ArchCtx<'a> {
             hy_v4,
             hy_v4_flash,
             kimi_linear,
+            kimi_k3,
             glm5_next,
             mimo2,
             step35,
@@ -654,7 +672,8 @@ impl<'a> ArchCtx<'a> {
             || glm_dsa
             || glm5_next
             || mistral_large4
-            || kimi_linear)
+            || kimi_linear
+            || kimi_k3)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -725,6 +744,7 @@ impl<'a> ArchCtx<'a> {
             hy_v4,
             hy_v4_flash,
             kimi_linear,
+            kimi_k3,
             glm5_next,
             lfm3,
             mimo2,
@@ -738,7 +758,7 @@ impl<'a> ArchCtx<'a> {
         let kv_key = mk("attention.head_count_kv");
         let head_key = mk("attention.head_count");
         Ok(
-            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || glm5_next {
+            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || kimi_k3 || glm5_next {
                 if hy_v4_flash {
                     check_hy_v4_flash_kv_heads(g, self.arch, blocks.total, blocks.trunk)?;
                 }
@@ -801,13 +821,14 @@ impl<'a> ArchCtx<'a> {
             hy_v4,
             hy_v4_flash,
             kimi_linear,
+            kimi_k3,
             glm5_next,
             nemotron_h,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         Ok(
-            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || glm5_next {
+            if deepseek2 || hy_v4 || hy_v4_flash || kimi_linear || kimi_k3 || glm5_next {
                 qk_rope_dim
             } else if nemotron_h {
                 // Nemotron-H is NoPE (`LLAMA_ROPE_TYPE_NONE`): RoPE is never applied.
@@ -862,6 +883,7 @@ impl<'a> ArchCtx<'a> {
             || self.hy_v4
             || self.hy_v4_flash
             || self.kimi_linear
+            || self.kimi_k3
             || self.glm5_next
         {
             "attention.key_length_mla"
@@ -917,6 +939,7 @@ impl<'a> ArchCtx<'a> {
             hy_v4,
             hy_v4_flash,
             kimi_linear,
+            kimi_k3,
             glm5_next,
             ..
         } = *self;
@@ -948,6 +971,14 @@ impl<'a> ArchCtx<'a> {
                 )?
             } else if kimi_linear {
                 kimi_linear_shared_expert_ff(
+                    g,
+                    arch,
+                    n_layer,
+                    n_layer_dense_lead,
+                    moe.map_or(0, |m| m.n_ff_exp),
+                )?
+            } else if kimi_k3 {
+                kimi_k3_shared_expert_ff(
                     g,
                     arch,
                     n_layer,
@@ -1092,6 +1123,8 @@ impl Config {
             hy_v4,
             hy_v4_flash,
             kimi_linear,
+            kimi_k3,
+            kimi_k31,
             mimo2,
             step35,
             nemotron_h,
@@ -1154,6 +1187,8 @@ impl Config {
             cx.req_f32("attention.layer_norm_epsilon")?
         } else if deepseek41 || glm5_next {
             meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(0.0, |v| v as f32)
+        } else if kimi_k31 {
+            meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(1e-5, |v| v as f32)
         } else {
             0.0
         };
@@ -1169,6 +1204,7 @@ impl Config {
             || hy_v4
             || hy_v4_flash
             || kimi_linear
+            || kimi_k3
             || minimax_m3
             || glm5_next
         {
@@ -1184,6 +1220,8 @@ impl Config {
             parse_per_layer_bools(g, &mk("attention.indexer.types"), n_layer, |_| true)?
         } else if hy_v4 && indexer_top_k > 0 {
             parse_indexer_types(g, &mk("attention.indexer.types"), n_layer, |_| false)?
+        } else if kimi_k31 && indexer_top_k > 0 {
+            parse_per_layer_bools(g, &mk("attention.indexer.types"), n_layer, |_| true)?
         } else if mistral_large4 {
             parse_indexer_types(g, &mk("attention.indexer.types"), n_layer, |_| true)?
         } else if minimax_m3 {
@@ -1488,21 +1526,26 @@ impl Config {
         let eos = crate::eos_token_id(g.metadata())?;
         let vocab = token_embd_vocab(g)?;
         let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = cx.ssm_dims()?;
-        let (ssm_d_conv, kda_head_dim, kda_gate_lower_bound) = if kimi_linear || glm5_next {
-            let lb = if glm5_next {
-                glm5_next_kda_gate_lower_bound(g, &arch)?
+        let (ssm_d_conv, kda_head_dim, kda_gate_lower_bound) =
+            if kimi_linear || glm5_next || kimi_k3 {
+                let lb = if glm5_next {
+                    glm5_next_kda_gate_lower_bound(g, &arch)?
+                } else if kimi_k3 {
+                    meta_f64(g, &mk("kda.gate_lower_bound"))?
+                        .map(|v| v as f32)
+                        .filter(|v| v.is_finite())
+                } else {
+                    None
+                };
+                (
+                    cx.req_dim("ssm.conv_kernel")?,
+                    cx.req_dim("kda.head_dim")?,
+                    lb,
+                )
             } else {
-                None
+                (ssm_d_conv, 0, None)
             };
-            (
-                cx.req_dim("ssm.conv_kernel")?,
-                cx.req_dim("kda.head_dim")?,
-                lb,
-            )
-        } else {
-            (ssm_d_conv, 0, None)
-        };
-        let kda_layers = if kimi_linear || glm5_next {
+        let kda_layers = if kimi_linear || glm5_next || kimi_k3 {
             kimi_linear_kda_layers(
                 g,
                 &mk("attention.head_count_kv"),
@@ -1568,8 +1611,42 @@ impl Config {
         ) = cx.diffusion_sampler()?;
         let moe_latent_size = if nemotron_h {
             cx.opt_number("moe_latent_size")?
+        } else if kimi_k3 {
+            cx.opt_number("expert_latent_length")?
         } else {
             0
+        };
+        let (attn_res_block_size, situ_beta, situ_linear_beta) = if kimi_k3 {
+            let res_key = mk("attn_res.block_size");
+            let bs = model_number(
+                &res_key,
+                meta_u64(g, &res_key)?.with_context(|| format!("{res_key} missing"))?,
+            )?;
+            let sb = cx.req_f32("activation.situ_beta")?;
+            if !sb.is_finite() || sb <= 0.0 {
+                bail!(
+                    "{} = {sb} must be finite and positive",
+                    mk("activation.situ_beta")
+                );
+            }
+            let slb = cx.req_f32("activation.situ_linear_beta")?;
+            if !slb.is_finite() {
+                bail!(
+                    "{} = {slb} must be finite",
+                    mk("activation.situ_linear_beta")
+                );
+            }
+            (bs, sb, slb)
+        } else {
+            (0, 0.0, 0.0)
+        };
+        let ffn_act = if kimi_k3 {
+            infr_core::graph::Activation::Situ {
+                beta: situ_beta,
+                linear_beta: situ_linear_beta,
+            }
+        } else {
+            ffn_act
         };
         refuse_unapplied_weight_scales(g, &arch, gemma4_moe || diffusion_gemma)?;
         let nemotron_attn_mask: Option<Vec<bool>> = nemotron_h.then(|| {
@@ -1713,6 +1790,7 @@ impl Config {
                 || hy_v4
                 || hy_v4_flash
                 || kimi_linear
+                || kimi_k3
                 || mimo2
                 || step35,
             deepseek2,
@@ -1736,7 +1814,12 @@ impl Config {
             kv_source_map,
             kimi_linear,
             glm5_next,
+            kimi_k3,
+            kimi_k31,
             kda_gate_lower_bound,
+            attn_res_block_size,
+            situ_beta,
+            situ_linear_beta,
             kda_head_dim,
             kda_layers,
             deepseek4,
@@ -1842,6 +1925,9 @@ impl Config {
         }
         if glm5_next {
             glm5_next_checks(g, &cfg)?;
+        }
+        if kimi_k3 {
+            kimi_k3_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

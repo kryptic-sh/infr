@@ -47,9 +47,7 @@ case:
   ([`accuracy-workarounds`](accuracy-workarounds.md)) is S5g's to judge, not
   this slice's. `mla_ref` in `infr-llama`'s `seam_op_parity/mla.rs` stays: it
   checks the CPU backend's mask and ring addressing, not GPU precision.
-- `lightning_*` and `compress_*`: no case, and `lightning_indexer` is still
-  declared neutral
-  ([`precision-tags-undeclared`](precision-tags-undeclared.md)).
+- `lightning_*` and `compress_*`: no case yet.
 - The worst-case bound is blind to P faults. The worst-case score error is loose
   by about the square root of the dot length, and the perturbation it puts on a
   weight is about twice it, more than a whole f16 step on these inputs, so every

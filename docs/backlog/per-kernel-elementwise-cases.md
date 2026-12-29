@@ -11,8 +11,7 @@ cases have these gaps:
   (`add_scaled`, `add_scaled_id`), `head_gate`, `argmax_prob`, the samplers and
   `topk_mask`, `dg_eb_sample`, the quantized `embed_gather_*` builds,
   `gather_i32`, `gather_rows`, `id_log`, `params_advance` and the `hyper_*`
-  mixes (still declared neutral,
-  [`precision-tags-undeclared`](precision-tags-undeclared.md)).
+  mixes.
 - The MLA rope. `mla.comp` rotates `q_pe` with the same `rope_angle.glsl`
   arithmetic as `rope.comp` (`precise float ang`, `exact_div`, `rope_sincos`,
   then `a·c − b·s`), but every S5f MLA case zeroes `q_pe`. A case needs

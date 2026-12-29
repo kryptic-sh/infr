@@ -543,7 +543,7 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&scale.to_ne_bytes());
         push[24..28].copy_from_slice(&pos.to_ne_bytes());
         push[28..32].copy_from_slice(&block_ratio.to_ne_bytes());
-        self.neutral();
+        self.math(om::ATTN_F32_Q);
         self.dispatch_wide(
             k,
             &[

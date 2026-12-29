@@ -278,7 +278,7 @@ impl<'a> Recorder<'a> {
         push[36..40].copy_from_slice(&mask_block_ratio.to_ne_bytes());
         push[40..44].copy_from_slice(&mask_pos.to_ne_bytes());
         push[44..48].copy_from_slice(&u32::from(mask_select_tail).to_ne_bytes());
-        self.neutral();
+        self.math(om::ATTN_F32_Q);
         self.dispatch_wide(
             k,
             &[
@@ -340,7 +340,7 @@ impl<'a> Recorder<'a> {
         push[28..32].copy_from_slice(&block_ratio.to_ne_bytes());
         push[32..36].copy_from_slice(&cand_block_size.to_ne_bytes());
         push[36..40].copy_from_slice(&cand_top_k.to_ne_bytes());
-        self.neutral();
+        self.math(om::ATTN_F32_Q);
         self.dispatch_wide(
             k,
             &[
@@ -404,7 +404,7 @@ impl<'a> Recorder<'a> {
         push[28..32].copy_from_slice(&block_ratio.to_ne_bytes());
         push[32..36].copy_from_slice(&cand_block_size.to_ne_bytes());
         push[36..40].copy_from_slice(&cand_top_k.to_ne_bytes());
-        self.neutral();
+        self.math(om::ATTN_F32_Q);
         self.dispatch_wide(
             k,
             &[

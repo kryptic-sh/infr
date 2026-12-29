@@ -24,8 +24,9 @@
   `native_bf16_res`, the expert GEMVs on float weights (`native_idm_f16`,
   `native_idm_f16_paged`, `native_idm_bf16*`, `native_idm_f32*` and the float
   builds under `native_id_`) and the fused `e2b_*`; and `native_gemm_ab_f32`,
-  `native_gemm_ab_f16` and `native_gemm_warp_ab_f16`, which no recorder dispatch
-  declares ([`precision-tags-undeclared`](precision-tags-undeclared.md)).
+  `native_gemm_ab_f16` and `native_gemm_warp_ab_f16`, which are dispatched only
+  by eager `one_shot` helpers outside the recorder (`matmul.rs`,
+  `kernels/gemm_eager.rs`).
 - GEMM builds no case reaches: the F16-operand coopmat pair
   (`native_gemm_warp_f16`, `native_gemm_warp_f16_fa`), the dense quantized and
   bf16 builds of `native_gemm_*`, `native_gemm_warp_bf16cm`, the warp quantized

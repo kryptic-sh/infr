@@ -51,7 +51,7 @@ impl<'a> Recorder<'a> {
         push[16..20].copy_from_slice(&n_iter.to_ne_bytes());
         // `pre` and (with gates) `post` + `comb` are the writes — the trailing bindings.
         let n_out = if gates.is_some() { 3 } else { 1 };
-        self.neutral();
+        self.math(om::F32_WEIGHT_LINEAR);
         self.dispatch(k, &bufs, n_out, &push, rows.div_ceil(64));
     }
 
@@ -74,7 +74,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&hc.to_ne_bytes());
         push[4..8].copy_from_slice(&n_embd.to_ne_bytes());
         push[8..12].copy_from_slice(&total.to_ne_bytes());
-        self.neutral();
+        self.math(om::F32_WEIGHT_LINEAR);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(w), Self::vkb(dst)],
@@ -110,7 +110,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&hc.to_ne_bytes());
         push[4..8].copy_from_slice(&n_embd.to_ne_bytes());
         push[8..12].copy_from_slice(&total.to_ne_bytes());
-        self.neutral();
+        self.math(om::F32_WEIGHT_LINEAR);
         self.dispatch_wide(
             k,
             &[
@@ -169,7 +169,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&total.to_ne_bytes());
         push[12..16].copy_from_slice(&eps.to_ne_bytes());
         push[16..20].copy_from_slice(&magnitude.to_ne_bytes());
-        self.neutral();
+        self.math(om::F32_WEIGHT_LINEAR);
         self.dispatch_wide(
             k,
             &[
@@ -222,7 +222,7 @@ impl<'a> Recorder<'a> {
         push[4..8].copy_from_slice(&n_embd.to_ne_bytes());
         push[8..12].copy_from_slice(&total.to_ne_bytes());
         push[12..16].copy_from_slice(&inv_hc.to_ne_bytes());
-        self.neutral();
+        self.math(om::F32_WEIGHT_LINEAR);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(gate), Self::vkb(dst)],
@@ -274,7 +274,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&hc.to_ne_bytes());
         push[4..8].copy_from_slice(&n_embd.to_ne_bytes());
         push[8..12].copy_from_slice(&total.to_ne_bytes());
-        self.neutral();
+        self.math(om::F32_WEIGHT_LINEAR);
         self.dispatch_wide(
             k,
             &[

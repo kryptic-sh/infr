@@ -1101,7 +1101,11 @@ impl<'a> Recorder<'a> {
         if strided {
             p1[20..24].copy_from_slice(&(src_stride as u32).to_ne_bytes());
         }
-        self.neutral();
+        if use_coopmat {
+            self.math(om::f16_operand(infr_core::DType::F32));
+        } else {
+            self.neutral();
+        }
         self.dispatch(
             kp,
             &[

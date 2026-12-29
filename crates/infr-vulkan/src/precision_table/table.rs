@@ -12,6 +12,13 @@ pub(super) const fn int8_lanes(lanes: usize, term: Term) -> Int8Order {
     }
 }
 
+/// An f16-operand kernel over f32 values rounded to f16 in shared memory (`deltanet_prep`).
+const F16_STAGED: &[Precision] = &[Precision::Linear {
+    act: Act::F16,
+    weight: Weight::F16 { exact: false },
+    acc: Acc::F32,
+}];
+
 /// An f16-operand kernel over a weight of another format, decoded and staged to f16, reading
 /// either plain f16 or per-row power-of-two scaled f16 activations (`gemm.act_scale = row`).
 const F16_STAGED_SCALED: &[Precision] = &[
@@ -454,13 +461,13 @@ pub static TABLE: &[Row] = &[
     Row {
         stems: &[Stem::Prefix("lightning_")],
         unit: Some(ComputeUnit::Fma),
-        allowed: &[],
+        allowed: &[ATTN_F32_Q],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet (docs/backlog/per-kernel-attention-cases.md); lightning_indexer is declared neutral at its dispatch although it computes dot-product scores; whether it carries a Precision is open",
+            "no per-kernel case yet: DeepSeek V3.2/V4 lightning indexer (docs/backlog/per-kernel-attention-cases.md)",
         ),
     },
     Row {
@@ -2232,14 +2239,14 @@ pub static TABLE: &[Row] = &[
     },
     Row {
         stems: &[Stem::Prefix("hyper_")],
-        unit: Some(ComputeUnit::Scalar),
-        allowed: &[],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[F32_WEIGHT_LINEAR],
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet: the hyper-connection mixes, which multiply streams but declare no Precision at their dispatch (docs/backlog/per-kernel-elementwise-cases.md)",
+            "no per-kernel case yet: the hyper-connection mixes (docs/backlog/per-kernel-elementwise-cases.md)",
         ),
     },
     Row {
@@ -2370,13 +2377,13 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("deltanet_prep_strided"),
         ],
         unit: Some(ComputeUnit::Coopmat),
-        allowed: &[],
+        allowed: F16_STAGED,
         narrow: &[],
         router: false,
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet: the chunked DeltaNet's preparation, which multiplies on cooperative matrices but declares no Precision at its dispatch, so the allowed set stays empty (docs/backlog/per-kernel-moe-recurrent-cases.md, docs/backlog/precision-tags-undeclared.md)",
+            "no per-kernel case yet: the chunked DeltaNet's preparation (docs/backlog/per-kernel-moe-recurrent-cases.md)",
         ),
     },
     Row {

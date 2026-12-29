@@ -585,3 +585,93 @@ fn check_tag_enforces_router_precision_and_flag() {
     let err = check_tag(&forged).unwrap_err();
     assert!(err.contains("router_row=true"), "{err}");
 }
+
+/// The newly declared kernels (`deltanet_prep*`, `lightning_indexer*`, `hyper_*`, and the eager
+/// `native_gemm_ab_*` helpers) pass `check_tag` under their table descriptors and fail under a
+/// wrong precision or an undeclared matrix tag.
+#[test]
+fn declared_deltanet_prep_indexer_hyper_and_ab_gemm_tags_match_table() {
+    use infr_core::DType;
+    use infr_core::precision::{DispatchTag, OpRole, Part, Phase};
+    let attn_tag = |kernel, prec| DispatchTag {
+        role: OpRole::Attention,
+        op: "Attention",
+        ..tagged(kernel, prec)
+    };
+    let staged_f16 = crate::precision::f16_operand(DType::F32);
+    for stem in ["deltanet_prep", "deltanet_prep_strided"] {
+        assert!(check_tag(&tagged(stem, Some(staged_f16))).is_ok(), "{stem}");
+        assert!(check_tag(&tagged(stem, None)).is_err(), "{stem}");
+        assert!(
+            check_tag(&tagged(stem, Some(F32_LINEAR))).is_err(),
+            "{stem}"
+        );
+    }
+    for stem in [
+        "lightning_indexer",
+        "lightning_indexer_mask",
+        "lightning_indexer_cand_src",
+        "lightning_indexer_cand_dst",
+    ] {
+        assert!(
+            check_tag(&attn_tag(stem, Some(ATTN_F32_Q))).is_ok(),
+            "{stem}"
+        );
+        assert!(
+            check_tag(&attn_tag(stem, Some(ATTN_FLASH))).is_err(),
+            "{stem}"
+        );
+    }
+    for stem in [
+        "hyper_mix",
+        "hyper_mix_gates",
+        "hyper_mix_indep",
+        "hyper_pre",
+        "hyper_pre_gated",
+        "hyper_post",
+        "hyper_post_indep",
+        "hyper_post_gated",
+    ] {
+        assert!(
+            check_tag(&tagged(stem, Some(F32_WEIGHT_LINEAR))).is_ok(),
+            "{stem}"
+        );
+        assert!(
+            check_tag(&tagged(stem, Some(F32_LINEAR))).is_err(),
+            "{stem}"
+        );
+        assert!(check_tag(&tagged(stem, Some(F16_TILE))).is_err(), "{stem}");
+    }
+    for stem in ["native_gemm_ab_f16", "native_gemm_warp_ab_f16"] {
+        assert!(
+            check_tag(&tagged(
+                stem,
+                Some(crate::precision::f16_operand(DType::F16))
+            ))
+            .is_ok(),
+            "{stem}"
+        );
+        assert!(check_tag(&tagged(stem, None)).is_err(), "{stem}");
+        assert!(
+            check_tag(&tagged(stem, Some(F32_LINEAR))).is_err(),
+            "{stem}"
+        );
+    }
+    let ab_f32 = DispatchTag {
+        phase: Phase::Prefill,
+        role: OpRole::Linear,
+        op: "Linear",
+        graph: 0,
+        index: 0,
+        part: Part::Whole,
+        prec: Some(F32_WEIGHT_LINEAR),
+        rounds: None,
+        kv: None,
+        kernel: "native_gemm_ab_f32",
+        router_row: false,
+        order: None,
+    };
+    assert!(check_tag(&ab_f32).is_ok());
+    assert!(check_tag(&tagged("native_gemm_ab_f32", Some(F32_LINEAR))).is_err());
+    assert!(check_tag(&tagged("native_gemm_ab_f32", Some(F16_TILE))).is_err());
+}

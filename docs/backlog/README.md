@@ -95,7 +95,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Per-kernel MoE and recurrent cases left](per-kernel-moe-recurrent-cases.md)
 - [Two bounds assume round-to-nearest](precision-bounds-rounding-mode.md)
 - [What the precision report's checks leave unchecked](precision-s2-gaps.md)
-- [Dispatches whose precision tag does not say what they compute](precision-tags-undeclared.md)
 - [Qwen3-0.6B at `d32768` on RDNA3 is over the deep bounds in int8](qwen3-deep-int8-kl-mean.md)
 - [Qwen3-0.6B Q2_K's exact-match test sits on near ties](qwen3-q2k-near-tie-prompt.md)
 - [Qwen3-0.6B's `gpu-float-ub32` prefill is 3% over its bound on the RX 7900 XTX](qwen3-ub32-prefill-rdna3.md)

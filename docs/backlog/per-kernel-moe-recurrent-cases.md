@@ -19,8 +19,7 @@ kernels they cover are listed in
   and row-scale quantizers (`quant_q8_lo`, `quant_q8_row*`), and the chunked and
   sequence-split DeltaNet kernels (`deltanet_chunked`, `deltanet_prep`,
   `deltanet_gates*`, `deltanet_scan`, `deltanet_norm`, `deltanet_seq`,
-  `deltanet_strided`). `deltanet_prep` also declares no precision
-  ([`precision-tags-undeclared`](precision-tags-undeclared.md)).
+  `deltanet_strided`).
 - **The outlier inputs are invented.** The cases and the S10 measurements plant
   single activations of 100, 1500 and 10000 (`OUTLIER`, `OUTLIER_SWEEP` in
   `kernel_precision/moe/quantizers.rs`) at random lanes. Real massive

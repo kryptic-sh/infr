@@ -32,14 +32,16 @@
 #include "wave64.glsl"
 #include "exact_div.glsl"
 
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
 
 layout(push_constant) uniform PC { uint m; uint k; } pc;
 layout(binding = 0) readonly buffer ABuf { float a[]; };          // [m, k]
 layout(binding = 1) writeonly buffer QBuf { floate4m3_t qa[]; };  // [m, k]
 layout(binding = 2) writeonly buffer SBuf { float srow[]; };      // [m] — ONE scale per row
 
-shared float red[8]; // one subgroupMax partial per subgroup (256/32 = 8 subgroups)
+shared float red[P_WARPS]; // one subgroupMax partial per subgroup
 shared float rowMaxSh;
 
 void main() {
@@ -48,7 +50,7 @@ void main() {
     uint base = row * pc.k;
 
     float lmax = 0.0;
-    for (uint i = t; i < pc.k; i += 256u) {
+    for (uint i = t; i < pc.k; i += P_WG_X) {
         lmax = max(lmax, abs(a[base + i]));
     }
     float sgmax = subgroupMax(lmax);
@@ -58,7 +60,7 @@ void main() {
     barrier();
     if (t == 0u) {
         float rmax = red[0];
-        [[unroll]] for (uint s = 1u; s < 8u; s++) {
+        for (uint s = 1u; s < P_WARPS; s++) {
             rmax = max(rmax, red[s]);
         }
         rowMaxSh = rmax;
@@ -70,7 +72,7 @@ void main() {
     // row's largest-magnitude activation lands exactly at that ceiling.
     float scale = (amax > 0.0) ? exact_div(amax, 448.0) : 1.0;
     float inv = (amax > 0.0) ? exact_div(448.0, amax) : 0.0;
-    for (uint i = t; i < pc.k; i += 256u) {
+    for (uint i = t; i < pc.k; i += P_WG_X) {
         qa[base + i] = floate4m3_t(a[base + i] * inv);
     }
     if (t == 0u) {

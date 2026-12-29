@@ -16,15 +16,13 @@
 #include "wave64.glsl"
 #include "exact_div.glsl"
 
+#define P_SG_DEFAULT 32
 #ifdef WIDE
-#define NTHREAD 1024u
-#define NSGMAX 32
+#define P_WARPS_DEFAULT 32
 #else
-#define NTHREAD 256u
-#define NSGMAX 8
+#define P_WARPS_DEFAULT 8
 #endif
-
-layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
+#include "params.glsl"
 
 layout(push_constant) uniform PC { uint rows; uint dim; } pc;
 #ifdef WIDE
@@ -35,7 +33,7 @@ layout(binding = 0) readonly buffer XB { float x[]; };
 layout(binding = 1) buffer YB { float y[]; };
 #endif
 
-shared float part[NSGMAX];
+shared float part[P_WARPS];
 
 void main() {
     uint r = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -46,14 +44,14 @@ void main() {
     uint n4 = pc.dim >> 2u;
     uint base4 = r * n4;
     float mx = 0.0;
-    for (uint i = t; i < n4; i += NTHREAD) {
+    for (uint i = t; i < n4; i += P_WG_X) {
         vec4 v = abs(x4[base4 + i]);
         mx = max(mx, max(max(v.x, v.y), max(v.z, v.w)));
     }
 #else
     uint base = r * pc.dim;
     float mx = 0.0;
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         mx = max(mx, abs(x[base + i]));
     }
 #endif
@@ -63,14 +61,13 @@ void main() {
     barrier();
 
     float amax = 1e-5;
-    uint nsg = gl_NumSubgroups;
-    for (uint s = 0u; s < nsg; s++) {
+    for (uint s = 0u; s < P_WARPS; s++) {
         amax = max(amax, part[s]);
     }
     float scale = exact_div(127.0, amax);
 
 #ifdef WIDE
-    for (uint i = t; i < n4; i += NTHREAD) {
+    for (uint i = t; i < n4; i += P_WG_X) {
         vec4 q = clamp(roundEven(x4[base4 + i] * scale), vec4(-128.0), vec4(127.0));
         y4[base4 + i] = vec4(
             exact_div(q.x, scale),
@@ -80,7 +77,7 @@ void main() {
         );
     }
 #else
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         float q = clamp(roundEven(x[base + i] * scale), -128.0, 127.0);
         y[base + i] = exact_div(q, scale);
     }

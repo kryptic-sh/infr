@@ -1571,7 +1571,9 @@ impl<'a> Recorder<'a> {
             Self::vkb(hres.unwrap_or(sact)),
         ];
         let bufs = &all[..4 + usize::from(hres.is_some())];
-        let kq = self.be.kernel_sg(name, spv, bufs.len(), 12, 32);
+        let params = self.quant_q8_params();
+        let blocks_per_wg = (params.sg * params.warps) as usize / 32;
+        let kq = self.be.kernel_params(name, spv, bufs.len(), 12, params);
         let mut p = [0u8; 12];
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
@@ -1588,7 +1590,7 @@ impl<'a> Recorder<'a> {
             bufs,
             bufs.len() - 1,
             &p,
-            (m * (k / 32)).div_ceil(QUANT_Q8_BLOCKS_PER_WG) as u32,
+            (m * (k / 32)).div_ceil(blocks_per_wg) as u32,
         );
     }
 
@@ -1619,12 +1621,14 @@ impl<'a> Recorder<'a> {
             Self::vkb(qlo),
             Self::vkb(slo),
         ];
-        let kq = self.be.kernel_sg(
+        let params = self.quant_q8_params();
+        let blocks_per_wg = (params.sg * params.warps) as usize / 32;
+        let kq = self.be.kernel_params(
             "quant_q8_lo",
             crate::kernels::quant_q8_lo_spv(),
             bufs.len(),
             12,
-            32,
+            params,
         );
         let mut p = [0u8; 12];
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
@@ -1642,7 +1646,7 @@ impl<'a> Recorder<'a> {
             &bufs,
             bufs.len() - 1,
             &p,
-            (m * (k / 32)).div_ceil(QUANT_Q8_BLOCKS_PER_WG) as u32,
+            (m * (k / 32)).div_ceil(blocks_per_wg) as u32,
         );
     }
 

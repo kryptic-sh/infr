@@ -17,7 +17,8 @@
 #include "wave64.glsl"
 #include "exact_div.glsl"
 
-layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#include "params.glsl"
 
 // #74: write the planar-Q8 cache by 64-bit device address (kv_addr.glsl `k_addr`, d_lo/d_hi) — this
 // kernel is BDA-only (slice 5 deleted the bound-`cbuf` twin). The cache stays bound at the write slot
@@ -54,9 +55,10 @@ void main() {
     // `maxComputeWorkGroupCount[0]`; equal to `gl_WorkGroupID.x` when unsplit. A padding
     // workgroup (one 32-element block) returns whole, before any subgroup op, so control flow
     // stays uniform.
-    uint blk = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x; // 0 .. n/32-1 (source block)
+    uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint blk = wg * (P_SG >> 5u) + (gl_LocalInvocationID.x >> 5u); // 0 .. n/32-1 (source block)
     if (blk >= pc.n / 32u) { return; }
-    uint t = gl_LocalInvocationID.x;     // 0 .. 31      (element within block)
+    uint t = gl_LocalInvocationID.x & 31u; // 0 .. 31 (element within block)
 #ifdef USE_PARAMS
     // SWA ring cache: row capacity = cap/n (total elements / row width; decode writes one row, so
     // n IS the row width here). The ring recycles rows the window mask already excludes, so the
@@ -80,7 +82,7 @@ void main() {
 #else
     float v = float(src[pc.src_off + blk * 32u + t]);
 #endif
-    float amax = subgroupMax(abs(v));
+    float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(v), 32u) : subgroupMax(abs(v));
     float d = exact_div(amax, 127.0);
     float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
     int q = clamp(int(roundEven(v * inv)), -127, 127);

@@ -56,7 +56,9 @@
 #define QUANT_Q8_HI_RATIO 16.0
 #include "quant_lo.glsl"
 #include "exact_div.glsl"
-layout(local_size_x = 32 * QUANT_Q8_BLOCKS_PER_WG, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT QUANT_Q8_BLOCKS_PER_WG
+#include "params.glsl"
 
 layout(push_constant) uniform PC { uint m; uint k; uint blk; } pc;
 // Binding order mirrors the recorder's hazard convention (inputs first, outputs last), so the
@@ -118,11 +120,12 @@ void main() {
     // unsplit), then this subgroup's block within the workgroup. A block past the end returns
     // with its whole subgroup, so the subgroup ops below stay uniform.
     uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    uint gid = wg * QUANT_Q8_BLOCKS_PER_WG + gl_SubgroupID; // 0 .. m*nblk-1
+    uint blocks_per_wg = P_WG_X >> 5u;
+    uint gid = wg * blocks_per_wg + (gl_LocalInvocationID.x >> 5u); // 0 .. m*nblk-1
     if (gid >= pc.m * nblk) { return; }
     uint row = gid / nblk;
     uint blk = gid % nblk;
-    uint t = gl_SubgroupInvocationID;  // 0 .. blk-1
+    uint t = gl_LocalInvocationID.x & 31u; // 0 .. blk-1
     uint idx = row * pc.k + blk * pc.blk + t;
 
 #ifdef GATHER
@@ -130,11 +133,15 @@ void main() {
 #else
     float v = a[idx];
 #endif
-    float amax = subgroupMax(abs(v));
+    float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(v), 32u) : subgroupMax(abs(v));
 #ifdef HI
     // The lowest lane holding the largest magnitude, and the largest magnitude of the others.
-    uint top = subgroupMin(abs(v) == amax ? t : 32u);
-    float next = subgroupMax(t == top ? 0.0 : abs(v));
+    uint top = (P_SG > 32u)
+        ? subgroupClusteredMin(abs(v) == amax ? t : 32u, 32u)
+        : subgroupMin(abs(v) == amax ? t : 32u);
+    float next = (P_SG > 32u)
+        ? subgroupClusteredMax(t == top ? 0.0 : abs(v), 32u)
+        : subgroupMax(t == top ? 0.0 : abs(v));
     bool split = amax > QUANT_Q8_HI_RATIO * next;
     if (split) {
         amax = next;
@@ -157,7 +164,7 @@ void main() {
     int q = int(roundEven(v * inv));
     q = clamp(q, -127, 127);
     qa[idx] = int8_t(q);
-    int s = subgroupAdd(q);
+    int s = (P_SG > 32u) ? subgroupClusteredAdd(q, 32u) : subgroupAdd(q);
 #ifdef HI
     // The outlier's own lane holds its remainder, so it writes it without a reduction.
     if (split && t == top) {
@@ -177,7 +184,7 @@ void main() {
     precise float r = v - float(q) * dread;
     int ql = clamp(int(roundEven(r * inv * QUANT_Q8_LO_DIV)), -127, 127);
     qlo[idx] = int8_t(ql);
-    float sl = subgroupAdd(float(ql));
+    float sl = (P_SG > 32u) ? subgroupClusteredAdd(float(ql), 32u) : subgroupAdd(float(ql));
     if (t == 0u) {
         slo[row * nblk + blk] = sl;
     }

@@ -18,13 +18,16 @@ pub mod tests {
 
     /// The shader sources that include `params.glsl` (and for `native_gemv_rm_v2.comp`, only the
     /// subgroup variants `VARIANT_SG` / `VARIANT_REG`).
-    const PARAMS_SOURCES: [&str; 15] = [
+    const PARAMS_SOURCES: [&str; 23] = [
+        "act_quant.comp",
+        "add_rmsnorm.comp",
         "deltanet_decode.comp",
         "deltanet_gates.comp",
         "deltanet_norm.comp",
         "deltanet_seq.comp",
         "kda_decode.comp",
         "kda_seq.comp",
+        "layernorm.comp",
         "native_gemv_id.comp",
         "native_gemv_id_multi.comp",
         "native_gemv_id_multi_sg.comp",
@@ -33,7 +36,12 @@ pub mod tests {
         "native_gemv_sg.comp",
         "native_mmv_mrow.comp",
         "native_mmv_mw.comp",
+        "quant_f8_row.comp",
+        "quant_q8.comp",
+        "rmsnorm.comp",
+        "softmax.comp",
         "spec_probe.comp",
+        "store_q8.comp",
     ];
 
     fn built(stem: &str) -> Vec<u32> {

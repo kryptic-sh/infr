@@ -238,8 +238,10 @@ impl<'a> Recorder<'a> {
         } else {
             ("store_q8", crate::kernels::store_q8_spv())
         };
-        // Pinned like `quant_q8`: the block scale is one `subgroupMax` over the 32-lane workgroup.
-        let k = self.be.kernel_sg(name, spv, 2, 24, 32);
+        let params = self.sg32_params();
+        let blocks_per_wg = (params.sg / 32) as usize;
+        // Pinned like `quant_q8`: each 32-lane cluster quantizes one 32-element block.
+        let k = self.be.kernel_params(name, spv, 2, 24, params);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
@@ -247,14 +249,14 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(src_off as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
-        // One workgroup (32 lanes) per 32-element block.
+        // One workgroup per `blocks_per_wg` 32-element blocks.
         self.rounds(om::kv_store(src_f16, infr_core::DType::Q8_0));
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(dst)],
             1,
             &push,
-            (n as u32) / 32,
+            (n / 32).div_ceil(blocks_per_wg) as u32,
         );
     }
 
@@ -279,7 +281,9 @@ impl<'a> Recorder<'a> {
         } else {
             ("store_q8_dyn", crate::kernels::store_q8_dyn_spv())
         };
-        let k = self.be.kernel_sg(name, spv, 3, 24, 32);
+        let k_params = self.sg32_params();
+        let blocks_per_wg = (k_params.sg / 32) as usize;
+        let k = self.be.kernel_params(name, spv, 3, 24, k_params);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         // [4..8] off: unused (from params). [12..16] src_off: always 0 here (a single decode row
@@ -293,7 +297,7 @@ impl<'a> Recorder<'a> {
             &[Self::vkb(src), Self::vkb(params), Self::vkb(dst)],
             1,
             &push,
-            (n as u32) / 32,
+            (n / 32).div_ceil(blocks_per_wg) as u32,
         );
     }
 
@@ -801,9 +805,11 @@ impl<'a> Recorder<'a> {
         } else {
             ("store_q8_strided", crate::kernels::store_q8_strided_spv())
         };
+        let k_params = self.sg32_params();
+        let blocks_per_wg = (k_params.sg / 32) as usize;
         let k = self
             .be
-            .kernel_sg(name, spv, 2 + usize::from(bias.is_some()), 32, 32);
+            .kernel_params(name, spv, 2 + usize::from(bias.is_some()), 32, k_params);
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
@@ -824,7 +830,7 @@ impl<'a> Recorder<'a> {
             &bind.iter().map(|b| Self::vkb(*b)).collect::<Vec<_>>(),
             1,
             &push,
-            (n as u32) / 32,
+            (n / 32).div_ceil(blocks_per_wg) as u32,
         );
     }
 
@@ -856,9 +862,11 @@ impl<'a> Recorder<'a> {
                 crate::kernels::store_q8_dyn_strided_spv(),
             )
         };
+        let k_params = self.sg32_params();
+        let blocks_per_wg = (k_params.sg / 32) as usize;
         let k = self
             .be
-            .kernel_sg(name, spv, 3 + usize::from(bias.is_some()), 32, 32);
+            .kernel_params(name, spv, 3 + usize::from(bias.is_some()), 32, k_params);
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(cap as u32).to_ne_bytes());
@@ -878,7 +886,7 @@ impl<'a> Recorder<'a> {
             &bind.iter().map(|b| Self::vkb(*b)).collect::<Vec<_>>(),
             1,
             &push,
-            (n as u32) / 32,
+            (n / 32).div_ceil(blocks_per_wg) as u32,
         );
     }
 }

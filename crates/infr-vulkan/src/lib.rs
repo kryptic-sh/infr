@@ -49,6 +49,8 @@ mod matmul;
 mod memory;
 mod memory_plan;
 mod multi;
+#[cfg(test)]
+mod norm_softmax_quant_sg_tests;
 pub mod op_tap;
 mod ops;
 pub mod p2p;

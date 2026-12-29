@@ -450,6 +450,29 @@ impl<'a> Recorder<'a> {
         crate::spec::KernelParams::multi(sg, 64 / sg)
     }
 
+    /// Default parameters of a 256-invocation multi-subgroup `params.glsl` kernel (norms,
+    /// softmax, row quantizers): 8 subgroups of 32 lanes.
+    fn wg256_params(&self) -> crate::spec::KernelParams {
+        crate::spec::KernelParams::multi(32, 8)
+    }
+
+    /// Default parameters of a 1024-invocation `-DWIDE` multi-subgroup `params.glsl` kernel:
+    /// 32 subgroups of 32 lanes.
+    fn wg1024_params(&self) -> crate::spec::KernelParams {
+        crate::spec::KernelParams::multi(32, 32)
+    }
+
+    /// Default parameters of a single-subgroup 32-lane `params.glsl` kernel (`store_q8`).
+    fn sg32_params(&self) -> crate::spec::KernelParams {
+        crate::spec::KernelParams::single(32, 1)
+    }
+
+    /// Default parameters of `quant_q8.comp`: `QUANT_Q8_BLOCKS_PER_WG` 32-lane blocks per
+    /// workgroup (256 invocations).
+    fn quant_q8_params(&self) -> crate::spec::KernelParams {
+        crate::spec::KernelParams::multi(32, QUANT_Q8_BLOCKS_PER_WG as u32)
+    }
+
     /// Largest `top_k` the GPU stochastic sampler handles; above this the caller samples on the host.
     pub const SAMPLE_KMAX: usize = crate::kernels::SAMPLE_KMAX;
 }

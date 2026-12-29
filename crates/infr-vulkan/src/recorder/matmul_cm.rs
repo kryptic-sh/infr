@@ -657,9 +657,13 @@ impl<'a> Recorder<'a> {
         m: usize,
         k: usize,
     ) {
-        let kq = self
-            .be
-            .kernel_sg("quant_f8_row", crate::kernels::quant_f8_row_spv(), 3, 8, 32);
+        let kq = self.be.kernel_params(
+            "quant_f8_row",
+            crate::kernels::quant_f8_row_spv(),
+            3,
+            8,
+            self.wg256_params(),
+        );
         let mut p = [0u8; 8];
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k as u32).to_ne_bytes());

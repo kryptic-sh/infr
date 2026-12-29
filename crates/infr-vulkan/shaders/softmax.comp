@@ -13,7 +13,9 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "wave64.glsl"
 
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 8
+#include "params.glsl"
 
 #ifdef USE_SCALE_BUF
 layout(push_constant) uniform PC { uint rows; uint dim; } pc;
@@ -26,9 +28,7 @@ layout(binding = 0) readonly buffer XB { float x[]; };
 layout(binding = 1) buffer YB { float y[]; };
 #endif
 
-// Sized 256/MIN_SG (min subgroup 16) so a 16-lane subgroup can't overrun; the pipeline pins
-// requiredSubgroupSize=32 (kernel_sg(..., 32)), so only part[0..gl_NumSubgroups) (=8) is ever used.
-shared float part[16]; // one partial per subgroup (256 threads / sg; 8 waves @ sg32)
+shared float part[P_WARPS]; // one partial per subgroup
 
 void main() {
     uint r = gl_WorkGroupID.x;
@@ -42,23 +42,23 @@ void main() {
 
     // row max (numerically stable exp)
     float mx = -1e30; // sentinel below any real logit (matches argmax.comp)
-    for (uint i = t; i < pc.dim; i += 256u) { mx = max(mx, x[base + i] * scale); }
+    for (uint i = t; i < pc.dim; i += P_WG_X) { mx = max(mx, x[base + i] * scale); }
     mx = subgroupMax(mx);
     if (subgroupElect()) { part[gl_SubgroupID] = mx; }
     barrier();
     float m0 = part[0];
-    for (uint s = 1u; s < gl_NumSubgroups; s++) { m0 = max(m0, part[s]); }
+    for (uint s = 1u; s < P_WARPS; s++) { m0 = max(m0, part[s]); }
     barrier(); // every thread has read `part[]` for m0 before it's reused below
 
     // row sum of exp(x*scale - m0)
     float sum = 0.0;
-    for (uint i = t; i < pc.dim; i += 256u) { sum += exp(x[base + i] * scale - m0); }
+    for (uint i = t; i < pc.dim; i += P_WG_X) { sum += exp(x[base + i] * scale - m0); }
     sum = subgroupAdd(sum);
     if (subgroupElect()) { part[gl_SubgroupID] = sum; }
     barrier();
     float tot = 0.0;
-    for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[s]; }
+    for (uint s = 0u; s < P_WARPS; s++) { tot += part[s]; }
     float inv = 1.0 / tot;
 
-    for (uint i = t; i < pc.dim; i += 256u) { y[base + i] = exp(x[base + i] * scale - m0) * inv; }
+    for (uint i = t; i < pc.dim; i += P_WG_X) { y[base + i] = exp(x[base + i] * scale - m0) * inv; }
 }

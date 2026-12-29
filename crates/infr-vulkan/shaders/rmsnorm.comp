@@ -86,15 +86,13 @@
 #include "exact_div.glsl"
 #endif
 
+#define P_SG_DEFAULT 32
 #ifdef WIDE
-#define NTHREAD 1024u
-#define NSGMAX 32
+#define P_WARPS_DEFAULT 32
 #else
-#define NTHREAD 256u
-#define NSGMAX 8
+#define P_WARPS_DEFAULT 8
 #endif
-
-layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
+#include "params.glsl"
 
 layout(push_constant) uniform PC { uint rows; uint dim; float eps;
 #ifdef ADD
@@ -171,11 +169,11 @@ layout(binding = 2) buffer YB { float y[]; };
 #include "kv_addr.glsl"
 #endif
 
-shared float part[NSGMAX];
+shared float part[P_WARPS];
 #ifdef ACT_QUANT
 // Pass 2 writes the absmax here while slower subgroups may still be reading `part` for the
 // norm scale, so it needs its own array (reusing `part` would be a WAR race without a barrier).
-shared float part_mx[NSGMAX];
+shared float part_mx[P_WARPS];
 #endif
 
 void main() {
@@ -212,7 +210,7 @@ void main() {
     // Scalar loads grouped into `rmsnorm_wide`'s vec4 chunks and reduced with `dot(v, v)`, so the
     // scale stays bit-identical to the wide reference; an in-place `y == x` alias is ordered by
     // the pass-1 barrier's buffer semantics.
-    for (uint i = t; i < n4; i += NTHREAD) {
+    for (uint i = t; i < n4; i += P_WG_X) {
         uint j = (base4 + i) << 2u;
         vec4 v = vec4(x[j], x[j + 1u], x[j + 2u], x[j + 3u]);
         ss += dot(v, v);
@@ -220,7 +218,7 @@ void main() {
 #else
     // Pass 1: sum of squares, one `dot(v, v)` per `vec4`. The `precise` mean below makes `glslc`
     // mark the `dot` and the adds `NoContraction`.
-    for (uint i = t; i < n4; i += NTHREAD) {
+    for (uint i = t; i < n4; i += P_WG_X) {
         vec4 v = x4[base4 + i];
         ss += dot(v, v);
     }
@@ -230,9 +228,9 @@ void main() {
 
     float ss = 0.0;
 #ifdef F16IO
-    for (uint i = t; i < pc.dim; i += NTHREAD) { float v = float(x[base + i]); ss += v * v; }
+    for (uint i = t; i < pc.dim; i += P_WG_X) { float v = float(x[base + i]); ss += v * v; }
 #else
-    for (uint i = t; i < pc.dim; i += NTHREAD) { float v = x[base + i]; ss += v * v; }
+    for (uint i = t; i < pc.dim; i += P_WG_X) { float v = x[base + i]; ss += v * v; }
 #endif
 #endif
 
@@ -249,8 +247,7 @@ void main() {
 #endif
 
     float tot = 0.0;
-    uint nsg = gl_NumSubgroups;
-    for (uint s = 0u; s < nsg; s++) { tot += part[s]; }
+    for (uint s = 0u; s < P_WARPS; s++) { tot += part[s]; }
     // `precise`: without it, `rmsnorm_wide` and `rmsnorm_wide_q8` rounded this line
     // differently on the MX550 at some dims; with it they are equal. It is not isolated in a
     // function (`docs/internals/math.md`) on purpose: builds that must agree on the mean must agree
@@ -263,14 +260,14 @@ void main() {
     // act_quant's loop order; pass 3 rounds dst in place with exact_div.
     float mx = 0.0;
 #ifdef WIDE
-    for (uint i = t; i < n4; i += NTHREAD) {
+    for (uint i = t; i < n4; i += P_WG_X) {
         vec4 yv = x4[base4 + i] * scale * w4[i];
         y4[base4 + i] = yv;
         vec4 av = abs(yv);
         mx = max(mx, max(max(av.x, av.y), max(av.z, av.w)));
     }
 #else
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         float yv = x[base + i] * scale * w[i];
         y[base + i] = yv;
         mx = max(mx, abs(yv));
@@ -280,12 +277,12 @@ void main() {
     if (subgroupElect()) { part_mx[gl_SubgroupID] = mx; }
     barrier();
     float amax = 1e-5;
-    for (uint s = 0u; s < nsg; s++) {
+    for (uint s = 0u; s < P_WARPS; s++) {
         amax = max(amax, part_mx[s]);
     }
     float qscale = exact_div(127.0, amax);
 #ifdef WIDE
-    for (uint i = t; i < n4; i += NTHREAD) {
+    for (uint i = t; i < n4; i += P_WG_X) {
         vec4 q = clamp(roundEven(y4[base4 + i] * qscale), vec4(-128.0), vec4(127.0));
         y4[base4 + i] = vec4(
             exact_div(q.x, qscale),
@@ -295,38 +292,38 @@ void main() {
         );
     }
 #else
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         float q = clamp(roundEven(y[base + i] * qscale), -128.0, 127.0);
         y[base + i] = exact_div(q, qscale);
     }
 #endif
 #elif defined(Q8)
-    // Pass 2: normalize (with optional SiLU z-gate) and quantize to Q8 in one pass. Each wave32
-    // subgroup owns one contiguous 32-element block (host gates dim % 32 == 0, so the condition
-    // is uniform across every 32-lane subgroup).
+    // Pass 2: normalize (with optional SiLU z-gate) and quantize to Q8 in one pass. Each
+    // 32-lane cluster owns one contiguous 32-element block (host gates dim % 32 == 0, so the
+    // condition is uniform across every 32-lane cluster).
 #ifdef WIDE
     uint base = r * pc.dim;
     uint nblk = pc.dim >> 5u;
-    uint blk = shard * 32u + gl_SubgroupID;
+    uint blk = shard * 32u + (t >> 5u);
     if (blk < nblk) {
-        uint i = blk * 32u + gl_SubgroupInvocationID;
+        uint i = blk * 32u + (t & 31u);
         float xv = x[base + i];
         float v = xv * scale * w[i];
         y[base + i] = v;
-        float amax = subgroupMax(abs(v));
+        float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(v), 32u) : subgroupMax(abs(v));
         float d = exact_div(amax, 127.0);
         float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
         int q = clamp(int(roundEven(v * inv)), -127, 127);
         qa[base + i] = int8_t(q);
-        int s = subgroupAdd(q);
-        if (gl_SubgroupInvocationID == 0u) {
+        int s = (P_SG > 32u) ? subgroupClusteredAdd(q, 32u) : subgroupAdd(q);
+        if ((t & 31u) == 0u) {
             dact[r * nblk + blk] = float16_t(d);
             sact[r * nblk + blk] = int16_t(s);
         }
     }
 #else
     uint nblk = pc.dim >> 5u;
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         float xv = x[base + i];
 #ifdef GATE
         float zv = z[base + i];
@@ -336,13 +333,13 @@ void main() {
         float v = xv * scale * w[i];
 #endif
         y[base + i] = v;
-        float amax = subgroupMax(abs(v));
+        float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(v), 32u) : subgroupMax(abs(v));
         float d = exact_div(amax, 127.0);
         float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
         int q = clamp(int(roundEven(v * inv)), -127, 127);
         qa[base + i] = int8_t(q);
-        int s = subgroupAdd(q);
-        if (gl_SubgroupInvocationID == 0u) {
+        int s = (P_SG > 32u) ? subgroupClusteredAdd(q, 32u) : subgroupAdd(q);
+        if ((t & 31u) == 0u) {
             uint blk = i >> 5u;
             dact[r * nblk + blk] = float16_t(d);
             sact[r * nblk + blk] = int16_t(s);
@@ -352,11 +349,11 @@ void main() {
 #elif defined(WIDE)
     // Pass 2: re-read x from L2 (it was just streamed in — cheaper than spilling it to LDS or
     // holding a variable-length register array) and store the normalized row.
-    for (uint i = t; i < n4; i += NTHREAD) {
+    for (uint i = t; i < n4; i += P_WG_X) {
         y4[base4 + i] = x4[base4 + i] * scale * w4[i];
     }
 #elif defined(GATE)
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         float zv = z[base + i];
         float gate = zv / (1.0 + exp(-zv));
         y[base + i] = x[base + i] * scale * w[i] * gate;
@@ -372,29 +369,29 @@ void main() {
     uint out_elem = ((row0 + batch) * pc.nheads + (r - batch * pc.nheads)) * pc.dim;
 #ifdef KV_Q8
     uint cap = pc.kcap * pc.nheads * pc.dim;
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         float v = x[base + i] * scale * w[i];
-        float amax = subgroupMax(abs(v));
+        float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(v), 32u) : subgroupMax(abs(v));
         kv_q8_store_block(k_addr, out_elem + i, v, amax, cap);
     }
 #else
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         float v = x[base + i] * scale * w[i];
         kv_store_half(k_addr, out_elem + i, v);
     }
 #endif
 #elif defined(ADD)
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         float v = dst[base + i] + x[base + i] * scale * w[i];
         dst[base + i] = (pc.out_scale == 1.0) ? v : v * pc.out_scale;
     }
 #elif defined(F16IO)
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         y[base + i] = float16_t(float(x[base + i]) * scale * w[i]);
     }
 #elif defined(NO_WEIGHT)
-    for (uint i = t; i < pc.dim; i += NTHREAD) { y[base + i] = x[base + i] * scale; }
+    for (uint i = t; i < pc.dim; i += P_WG_X) { y[base + i] = x[base + i] * scale; }
 #else
-    for (uint i = t; i < pc.dim; i += NTHREAD) { y[base + i] = x[base + i] * scale * w[i]; }
+    for (uint i = t; i < pc.dim; i += P_WG_X) { y[base + i] = x[base + i] * scale * w[i]; }
 #endif
 }

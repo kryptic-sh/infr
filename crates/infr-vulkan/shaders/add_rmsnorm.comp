@@ -37,15 +37,13 @@
 #include "exact_div.glsl"
 #endif
 
+#define P_SG_DEFAULT 32
 #ifdef WIDE
-#define NTHREAD 1024u
-#define NSGMAX 32
+#define P_WARPS_DEFAULT 32
 #else
-#define NTHREAD 256u
-#define NSGMAX 8
+#define P_WARPS_DEFAULT 8
 #endif
-
-layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
+#include "params.glsl"
 
 layout(push_constant) uniform PC { uint rows; uint dim; float eps; } pc;
 #ifdef Q8
@@ -73,7 +71,7 @@ layout(binding = 3) buffer RB { float res[]; };
 layout(binding = 4) buffer YB { float y[]; };
 #endif
 
-shared float part[NSGMAX];
+shared float part[P_WARPS];
 
 void main() {
     // Flat row index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
@@ -108,7 +106,7 @@ void main() {
     uint n4 = pc.dim >> 2u;
     uint base4 = r * n4;
     float ss = 0.0;
-    for (uint i = t; i < n4; i += NTHREAD) {
+    for (uint i = t; i < n4; i += P_WG_X) {
         uint j = (base4 + i) << 2u;
         vec4 h = vec4(a[j] + b[j], a[j + 1u] + b[j + 1u],
                       a[j + 2u] + b[j + 2u], a[j + 3u] + b[j + 3u]);
@@ -116,7 +114,7 @@ void main() {
     }
 #else
     float ss = 0.0;
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         float h = a[base + i] + b[base + i];
         ss += h * h;
     }
@@ -127,7 +125,7 @@ void main() {
 
     // Pass 1: sum of squares of a + b, vec4-wide.
     float ss = 0.0;
-    for (uint i = t; i < n4; i += NTHREAD) {
+    for (uint i = t; i < n4; i += P_WG_X) {
         vec4 h = a4[base4 + i] + b4[base4 + i];
         ss += dot(h, h);
     }
@@ -135,7 +133,7 @@ void main() {
     uint base = r * pc.dim;
 
     float ss = 0.0;
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         float h = a[base + i] + b[base + i];
         ss += h * h;
     }
@@ -154,8 +152,7 @@ void main() {
 #endif
 
     float tot = 0.0;
-    uint nsg = gl_NumSubgroups;
-    for (uint s = 0u; s < nsg; s++) { tot += part[s]; }
+    for (uint s = 0u; s < P_WARPS; s++) { tot += part[s]; }
     // A `precise` mean, as in `rmsnorm.comp`: builds that compute it must agree.
     precise float ms = tot / float(pc.dim) + pc.eps;
     float scale = inversesqrt(ms);
@@ -164,37 +161,37 @@ void main() {
     // Pass 2: write the residual `a + b`, normalize and quantize to Q8 in one pass.
     uint nblk = pc.dim >> 5u;
 #ifdef WIDE
-    uint blk = shard * 32u + gl_SubgroupID;
+    uint blk = shard * 32u + (t >> 5u);
     if (blk < nblk) {
-        uint i = blk * 32u + gl_SubgroupInvocationID;
+        uint i = blk * 32u + (t & 31u);
         float h = a[base + i] + b[base + i];
         res[base + i] = h;
         float v = h * scale * w[i];
         y[base + i] = v;
-        float amax = subgroupMax(abs(v));
+        float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(v), 32u) : subgroupMax(abs(v));
         float d = exact_div(amax, 127.0);
         float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
         int q = clamp(int(roundEven(v * inv)), -127, 127);
         qa[base + i] = int8_t(q);
-        int s = subgroupAdd(q);
-        if (gl_SubgroupInvocationID == 0u) {
+        int s = (P_SG > 32u) ? subgroupClusteredAdd(q, 32u) : subgroupAdd(q);
+        if ((t & 31u) == 0u) {
             dact[r * nblk + blk] = float16_t(d);
             sact[r * nblk + blk] = int16_t(s);
         }
     }
 #else
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         float h = a[base + i] + b[base + i];
         res[base + i] = h;
         float v = h * scale * w[i];
         y[base + i] = v;
-        float amax = subgroupMax(abs(v));
+        float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(v), 32u) : subgroupMax(abs(v));
         float d = exact_div(amax, 127.0);
         float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
         int q = clamp(int(roundEven(v * inv)), -127, 127);
         qa[base + i] = int8_t(q);
-        int s = subgroupAdd(q);
-        if (gl_SubgroupInvocationID == 0u) {
+        int s = (P_SG > 32u) ? subgroupClusteredAdd(q, 32u) : subgroupAdd(q);
+        if ((t & 31u) == 0u) {
             uint blk = i >> 5u;
             dact[r * nblk + blk] = float16_t(d);
             sact[r * nblk + blk] = int16_t(s);
@@ -203,13 +200,13 @@ void main() {
 #endif
 #elif defined(WIDE)
     // Pass 2: recompute a + b, store the residual and the normalized row.
-    for (uint i = t; i < n4; i += NTHREAD) {
+    for (uint i = t; i < n4; i += P_WG_X) {
         vec4 h = a4[base4 + i] + b4[base4 + i];
         res4[base4 + i] = h;
         y4[base4 + i] = h * scale * w4[i];
     }
 #else
-    for (uint i = t; i < pc.dim; i += NTHREAD) {
+    for (uint i = t; i < pc.dim; i += P_WG_X) {
         float h = a[base + i] + b[base + i];
         res[base + i] = h;
         y[base + i] = h * scale * w[i];

@@ -25,8 +25,6 @@ penalties_dyn
 sample_topk
 sample_topk_chain
 sample_topk_part
-softmax
-softmax_dyn
 topk_mask
 
 embed_gather_bf16
@@ -73,4 +71,9 @@ msa_indexer
 
 msa_indexer_q16
   6 call unpackHalf2x16
+
+softmax
+softmax_dyn
+  1 const P_SG=32
+  1 const P_WARPS=8
 

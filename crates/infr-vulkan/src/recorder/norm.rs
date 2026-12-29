@@ -23,26 +23,31 @@ impl<'a> Recorder<'a> {
     /// Safe in place (`y == x`). Single-row wide inputs (`rows == 1 && dim >= 2048 && dim % 4 == 0`)
     /// take the 1024-thread vec4 `-DWIDE` twin when device limits admit it.
     pub fn act_quant(&self, x: &dyn Buffer, y: &dyn Buffer, rows: usize, dim: usize) {
-        let sg = 32;
+        let wide_params = self.wg1024_params();
         let wide = rows == 1
             && self.be.tuning().rmsnorm_wide
             && dim >= self.be.tuning().rmsnorm_wide_min_dim
             && dim.is_multiple_of(4)
             && self.be.admits(
                 crate::kernels::act_quant_wide_spv(),
-                crate::spec::Shape::Pinned(sg),
+                crate::spec::Shape::Params(wide_params),
             );
         let k = if wide {
-            self.be.kernel_sg(
+            self.be.kernel_params(
                 "act_quant_wide",
                 crate::kernels::act_quant_wide_spv(),
                 2,
                 8,
-                sg,
+                wide_params,
             )
         } else {
-            self.be
-                .kernel_sg("act_quant", crate::kernels::act_quant_spv(), 2, 8, sg)
+            self.be.kernel_params(
+                "act_quant",
+                crate::kernels::act_quant_spv(),
+                2,
+                8,
+                self.wg256_params(),
+            )
         };
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -68,9 +73,13 @@ impl<'a> Recorder<'a> {
         eps: f32,
         scale: f32,
     ) {
-        let k = self
-            .be
-            .kernel_sg("rmsnorm_add", crate::kernels::rmsnorm_add_spv(), 3, 16, 32);
+        let k = self.be.kernel_params(
+            "rmsnorm_add",
+            crate::kernels::rmsnorm_add_spv(),
+            3,
+            16,
+            self.wg256_params(),
+        );
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -103,26 +112,31 @@ impl<'a> Recorder<'a> {
         dim: usize,
         eps: f32,
     ) {
-        let sg = 32;
+        let wide_params = self.wg1024_params();
         let wide = rows == 1
             && self.be.tuning().rmsnorm_wide
             && dim >= self.be.tuning().rmsnorm_wide_min_dim
             && dim.is_multiple_of(4)
             && self.be.admits(
                 crate::kernels::add_rmsnorm_wide_spv(),
-                crate::spec::Shape::Pinned(sg),
+                crate::spec::Shape::Params(wide_params),
             );
         let k = if wide {
-            self.be.kernel_sg(
+            self.be.kernel_params(
                 "add_rmsnorm_wide",
                 crate::kernels::add_rmsnorm_wide_spv(),
                 5,
                 12,
-                sg,
+                wide_params,
             )
         } else {
-            self.be
-                .kernel_sg("add_rmsnorm", crate::kernels::add_rmsnorm_spv(), 5, 12, sg)
+            self.be.kernel_params(
+                "add_rmsnorm",
+                crate::kernels::add_rmsnorm_spv(),
+                5,
+                12,
+                self.wg256_params(),
+            )
         };
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -170,7 +184,7 @@ impl<'a> Recorder<'a> {
         dim: usize,
         eps: f32,
     ) {
-        let sg = 32;
+        let wide_params = self.wg1024_params();
         // Sharded pass 2 (dim > 1024) reads the full row in every shard while other shards write
         // `residual`/`y`, so aliasing any of them against `a`/`b` races; fall back to the non-wide
         // single-workgroup build there. At dim <= 1024 `split == 1`, so the wide build is safe.
@@ -185,23 +199,23 @@ impl<'a> Recorder<'a> {
             && (dim <= 1024 || non_aliased)
             && self.be.admits(
                 crate::kernels::add_rmsnorm_wide_q8_spv(),
-                crate::spec::Shape::Pinned(sg),
+                crate::spec::Shape::Params(wide_params),
             );
         let k = if wide {
-            self.be.kernel_sg(
+            self.be.kernel_params(
                 "add_rmsnorm_wide_q8",
                 crate::kernels::add_rmsnorm_wide_q8_spv(),
                 8,
                 12,
-                sg,
+                wide_params,
             )
         } else {
-            self.be.kernel_sg(
+            self.be.kernel_params(
                 "add_rmsnorm_q8",
                 crate::kernels::add_rmsnorm_q8_spv(),
                 8,
                 12,
-                sg,
+                self.wg256_params(),
             )
         };
         let mut push = [0u8; 12];
@@ -258,26 +272,31 @@ impl<'a> Recorder<'a> {
         // limits cannot hold the 1024-wide workgroup decodes on the 256-thread build too: same
         // bindings, same push block, same result.
         // The width both builds ask for; the check below is told it, as the build is.
-        let sg = 32;
+        let wide_params = self.wg1024_params();
         let wide = rows == 1
             && self.be.tuning().rmsnorm_wide
             && dim >= self.be.tuning().rmsnorm_wide_min_dim
             && dim.is_multiple_of(4)
             && self.be.admits(
                 crate::kernels::rmsnorm_wide_spv(),
-                crate::spec::Shape::Pinned(sg),
+                crate::spec::Shape::Params(wide_params),
             );
         let k = if wide {
-            self.be.kernel_sg(
+            self.be.kernel_params(
                 "rmsnorm_wide",
                 crate::kernels::rmsnorm_wide_spv(),
                 3,
                 12,
-                sg,
+                wide_params,
             )
         } else {
-            self.be
-                .kernel_sg("rmsnorm", crate::kernels::rmsnorm_spv(), 3, 12, sg)
+            self.be.kernel_params(
+                "rmsnorm",
+                crate::kernels::rmsnorm_spv(),
+                3,
+                12,
+                self.wg256_params(),
+            )
         };
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -306,30 +325,30 @@ impl<'a> Recorder<'a> {
         dim: usize,
         eps: f32,
     ) {
-        let sg = 32;
+        let wide_params = self.wg1024_params();
         let wide = rows == 1
             && self.be.tuning().rmsnorm_wide
             && dim >= self.be.tuning().rmsnorm_wide_min_dim
             && dim.is_multiple_of(4)
             && self.be.admits(
                 crate::kernels::rmsnorm_act_quant_wide_spv(),
-                crate::spec::Shape::Pinned(sg),
+                crate::spec::Shape::Params(wide_params),
             );
         let k = if wide {
-            self.be.kernel_sg(
+            self.be.kernel_params(
                 "rmsnorm_act_quant_wide",
                 crate::kernels::rmsnorm_act_quant_wide_spv(),
                 3,
                 12,
-                sg,
+                wide_params,
             )
         } else {
-            self.be.kernel_sg(
+            self.be.kernel_params(
                 "rmsnorm_act_quant",
                 crate::kernels::rmsnorm_act_quant_spv(),
                 3,
                 12,
-                sg,
+                self.wg256_params(),
             )
         };
         let mut push = [0u8; 12];
@@ -370,7 +389,7 @@ impl<'a> Recorder<'a> {
         dim: usize,
         eps: f32,
     ) {
-        let sg = 32;
+        let wide_params = self.wg1024_params();
         // Prefer the 1024-thread build for any decode width past 256 so each wave32 subgroup
         // runs `exact_div` once per block instead of looping 4x in a 256-thread workgroup.
         // Sharded pass 2 (dim > 1024) reads the full row in every shard while other shards write
@@ -383,19 +402,24 @@ impl<'a> Recorder<'a> {
             && (dim <= 1024 || !crate::buffer::buffers_overlap(x, y))
             && self.be.admits(
                 crate::kernels::rmsnorm_wide_q8_spv(),
-                crate::spec::Shape::Pinned(sg),
+                crate::spec::Shape::Params(wide_params),
             );
         let k = if wide {
-            self.be.kernel_sg(
+            self.be.kernel_params(
                 "rmsnorm_wide_q8",
                 crate::kernels::rmsnorm_wide_q8_spv(),
                 6,
                 12,
-                sg,
+                wide_params,
             )
         } else {
-            self.be
-                .kernel_sg("rmsnorm_q8", crate::kernels::rmsnorm_q8_spv(), 6, 12, sg)
+            self.be.kernel_params(
+                "rmsnorm_q8",
+                crate::kernels::rmsnorm_q8_spv(),
+                6,
+                12,
+                self.wg256_params(),
+            )
         };
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -422,9 +446,13 @@ impl<'a> Recorder<'a> {
     /// (`rmsnorm.comp`'s -DNO_WEIGHT build) — `Op::QkNorm { weight: None }`, deepseek4's bare
     /// per-head `ggml_rms_norm` on Q. Same reduction as [`Self::rmsnorm`], one binding fewer.
     pub fn rmsnorm_nw(&self, x: &dyn Buffer, y: &dyn Buffer, rows: usize, dim: usize, eps: f32) {
-        let k = self
-            .be
-            .kernel_sg("rmsnorm_nw", crate::kernels::rmsnorm_nw_spv(), 2, 12, 32);
+        let k = self.be.kernel_params(
+            "rmsnorm_nw",
+            crate::kernels::rmsnorm_nw_spv(),
+            2,
+            12,
+            self.wg256_params(),
+        );
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -460,12 +488,12 @@ impl<'a> Recorder<'a> {
         out_base: usize,
         cap_rows: usize,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "rmsnorm_kv_f16_bda",
             crate::kernels::rmsnorm_kv_f16_bda_spv(),
             3,
             32,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -505,12 +533,12 @@ impl<'a> Recorder<'a> {
         eps: f32,
         cap_rows: usize,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "rmsnorm_kv_f16_dyn_bda",
             crate::kernels::rmsnorm_kv_f16_dyn_bda_spv(),
             4,
             32,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -548,12 +576,12 @@ impl<'a> Recorder<'a> {
         out_base: usize,
         cap_rows: usize,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "rmsnorm_kv_q8_bda",
             crate::kernels::rmsnorm_kv_q8_bda_spv(),
             3,
             32,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -592,12 +620,12 @@ impl<'a> Recorder<'a> {
         eps: f32,
         cap_rows: usize,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "rmsnorm_kv_q8_dyn_bda",
             crate::kernels::rmsnorm_kv_q8_dyn_bda_spv(),
             4,
             32,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -635,9 +663,13 @@ impl<'a> Recorder<'a> {
         dim: usize,
         eps: f32,
     ) {
-        let k = self
-            .be
-            .kernel_sg("layernorm", crate::kernels::layernorm_spv(), 4, 12, 32);
+        let k = self.be.kernel_params(
+            "layernorm",
+            crate::kernels::layernorm_spv(),
+            4,
+            12,
+            self.wg256_params(),
+        );
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -664,9 +696,13 @@ impl<'a> Recorder<'a> {
         dim: usize,
         eps: f32,
     ) {
-        let k = self
-            .be
-            .kernel_sg("rmsnorm_f16", crate::kernels::rmsnorm_f16_spv(), 3, 12, 32);
+        let k = self.be.kernel_params(
+            "rmsnorm_f16",
+            crate::kernels::rmsnorm_f16_spv(),
+            3,
+            12,
+            self.wg256_params(),
+        );
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -701,12 +737,12 @@ impl<'a> Recorder<'a> {
         dim: usize,
         eps: f32,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "rmsnorm_gate",
             crate::kernels::rmsnorm_gate_spv(),
             4,
             12,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -746,12 +782,12 @@ impl<'a> Recorder<'a> {
         dim: usize,
         eps: f32,
     ) {
-        let k = self.be.kernel_sg(
+        let k = self.be.kernel_params(
             "rmsnorm_gate_q8",
             crate::kernels::rmsnorm_gate_q8_spv(),
             7,
             12,
-            32,
+            self.wg256_params(),
         );
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -782,9 +818,13 @@ impl<'a> Recorder<'a> {
     /// and the reference's `dg_canvas_embed`). Same 256-thread subgroup-reduction shape as
     /// `rmsnorm` — `dim` here is the vocab, so the cooperative reduction matters just as much.
     pub fn softmax(&self, x: &dyn Buffer, y: &dyn Buffer, rows: usize, dim: usize, scale: f32) {
-        let k = self
-            .be
-            .kernel_sg("softmax", crate::kernels::softmax_spv(), 2, 12, 32);
+        let k = self.be.kernel_params(
+            "softmax",
+            crate::kernels::softmax_spv(),
+            2,
+            12,
+            self.wg256_params(),
+        );
         let mut push = [0u8; 12];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -806,9 +846,13 @@ impl<'a> Recorder<'a> {
         rows: usize,
         dim: usize,
     ) {
-        let k = self
-            .be
-            .kernel_sg("softmax_dyn", crate::kernels::softmax_dyn_spv(), 3, 8, 32);
+        let k = self.be.kernel_params(
+            "softmax_dyn",
+            crate::kernels::softmax_dyn_spv(),
+            3,
+            8,
+            self.wg256_params(),
+        );
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());

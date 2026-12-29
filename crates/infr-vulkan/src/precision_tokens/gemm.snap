@@ -2113,6 +2113,8 @@ quant_f8_row
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=8
   1 ctor floate4m3_t
   5 qual precise
   1 type floate4m3_t
@@ -2124,6 +2126,8 @@ quant_q8_gather
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=8u
   1 ctor float16_t
   1 ctor int16_t
   1 ctor int8_t
@@ -2139,6 +2143,8 @@ quant_q8_hi
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=8u
   1 ctor float16_t
   1 ctor int16_t
   1 ctor int8_t
@@ -2153,6 +2159,8 @@ quant_q8_lo
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=8u
   1 ctor float16_t
   1 ctor int16_t
   2 ctor int8_t

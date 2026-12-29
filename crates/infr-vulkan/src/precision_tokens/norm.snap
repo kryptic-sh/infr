@@ -4,6 +4,8 @@ act_quant
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=8
   5 qual precise
 
 act_quant_wide
@@ -12,28 +14,53 @@ act_quant_wide
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=32
   5 qual precise
 
 add_rmsnorm
-add_rmsnorm_wide
 layernorm
 rmsnorm
 rmsnorm_add
 rmsnorm_gate
 rmsnorm_nw
-rmsnorm_wide
+  1 const P_SG=32
+  1 const P_WARPS=8
   1 qual precise
 
 add_rmsnorm_q8
-add_rmsnorm_wide_q8
 rmsnorm_gate_q8
 rmsnorm_q8
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=8
+  1 ctor float16_t
+  1 ctor int16_t
+  1 ctor int8_t
+  6 qual precise
+  1 type float16_t
+  1 type int16_t
+  1 type int8_t
+
+add_rmsnorm_wide
+rmsnorm_wide
+  1 const P_SG=32
+  1 const P_WARPS=32
+  1 qual precise
+
+add_rmsnorm_wide_q8
 rmsnorm_wide_q8
   3 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=32
   1 ctor float16_t
   1 ctor int16_t
   1 ctor int8_t
@@ -148,6 +175,8 @@ rmsnorm_act_quant
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=8
   6 qual precise
 
 rmsnorm_act_quant_wide
@@ -156,11 +185,15 @@ rmsnorm_act_quant_wide
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=32
   6 qual precise
 
 rmsnorm_f16
 rmsnorm_kv_f16_bda
 rmsnorm_kv_f16_dyn_bda
+  1 const P_SG=32
+  1 const P_WARPS=8
   1 ctor float16_t
   1 qual precise
   2 type float16_t
@@ -172,6 +205,8 @@ rmsnorm_kv_q8_dyn_bda
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=8
   2 ctor float16_t
   1 ctor uint16_t
   1 ctor uint8_t

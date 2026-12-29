@@ -495,7 +495,9 @@ impl<'a> Recorder<'a> {
             Self::vkb(hres.unwrap_or(sact)),
         ];
         let bufs = &all[..5 + usize::from(hres.is_some())];
-        let kq = self.be.kernel_sg(name, spv, bufs.len(), 12, 32);
+        let params = self.quant_q8_params();
+        let blocks_per_wg = (params.sg * params.warps) as usize / 32;
+        let kq = self.be.kernel_params(name, spv, bufs.len(), 12, params);
         let mut p = [0u8; 12];
         p[0..4].copy_from_slice(&(n_slots as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k_dim as u32).to_ne_bytes());
@@ -512,7 +514,7 @@ impl<'a> Recorder<'a> {
             bufs,
             bufs.len() - 2,
             &p,
-            (n_slots * (k_dim / 32)).div_ceil(QUANT_Q8_BLOCKS_PER_WG) as u32,
+            (n_slots * (k_dim / 32)).div_ceil(blocks_per_wg) as u32,
         );
     }
 

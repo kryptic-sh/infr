@@ -22,7 +22,7 @@ void kv_q8_store_block(uint64_t base, uint elem, float v, float amax, uint cap) 
     float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
     int q = clamp(int(roundEven(v * inv)), -127, 127);
     kv_store_byte(base, elem, uint(q) & 0xFFu);
-    if (gl_SubgroupInvocationID == 0u) {
+    if ((gl_SubgroupInvocationID & 31u) == 0u) {
         uint sb = cap + (elem >> 5u) * 2u;
         uint16_t s = float16BitsToUint16(float16_t(d));
         kv_store_byte(base, sb, uint(s & uint16_t(0xFFu)));

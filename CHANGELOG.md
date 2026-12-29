@@ -55,6 +55,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Op::Ssmax` shader and `mistral-large4` GPU support** — added
+  vectorized `ssmax` and `-DUSE_PARAMS` `ssmax_dyn` Vulkan shaders (with
+  in-place safety, `dispatch_wide` indexing, and bit-identical decode replay),
+  lifting the `mistral-large4` Vulkan load refusal with synthetic Vulkan-vs-CPU
+  parity (`<= 8.94e-7` across uniform and mixed NoPE / shared-KV / shared-indexer
+  configs); Metal and expert-parallel remain refused.
 - **Vulkan `SwigluClamp::PostAct` shaders and `step35` GPU support** — added
   `-DPOST_ACT_CLAMP` variants to `silu_mul` and `silu_mul_fused` (preserving
   in-register `-DQ8` activation quantization fusion and decode-replay

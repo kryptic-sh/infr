@@ -222,7 +222,7 @@ fn coopmat_gemm_inner(
             // LDS to Bs-only → ~1.5x on the 8B prefill shapes (o proj 29→44 TF). Pool pad
             // rows may hold stale garbage; GEMM rows are independent, and dst pad rows are
             // never read.
-            native_warp_gemm(c, out, residual, pool)?;
+            native_warp_gemm(c, out, residual, pool, mmv_memo)?;
         }
         Ok(())
     })
@@ -501,17 +501,22 @@ fn native_warp_gemm(
     out: &dyn Buffer,
     residual: Option<&dyn Buffer>,
     pool: &mut ScratchPool,
+    mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<()> {
     let QuantCall {
         be_,
         dt,
         w,
         w_off,
+        x,
         xb,
+        y,
+        dst,
         m,
         in_f,
         out_f,
         rec,
+        memo_prev,
         ..
     } = c;
     let w_addr = w.addr;
@@ -541,7 +546,13 @@ fn native_warp_gemm(
     let a16 = if use_ag {
         let mpad = m.div_ceil(64) * 64;
         let key = pooled(pool, be_, "lin_a16", mpad * in_f * 2)?;
-        rec.store_f16(xb, pool[&key].as_ref(), m * in_f, 0);
+        let memo_cur = MmvMemo::f16(*x, m, in_f, key);
+        if !MmvMemo::can_reuse(memo_prev, memo_cur) {
+            rec.store_f16(xb, pool[&key].as_ref(), m * in_f, 0);
+        }
+        if *dst != *x && !buffers_overlap(xb, y) {
+            *mmv_memo = Some(memo_cur);
+        }
         Some(key)
     } else {
         None

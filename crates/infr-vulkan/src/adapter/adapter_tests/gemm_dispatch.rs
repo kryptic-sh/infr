@@ -783,3 +783,245 @@ fn kq_fma_declines_a_breaching_weight() {
         "{off:.2e} of the output RMS off the host"
     );
 }
+
+/// Three coopmat-warp `Op::Linear` ops reading the same input (Q/K/V, with `AddBias` on Q in
+/// between) record ONE `store_f16` dispatch instead of three, produce bit-identical outputs to
+/// running each Linear independently, and re-record `store_f16` when an intervening op writes the
+/// input tensor.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn coopmat_warp_store_f16_memo_dedups_dispatches_and_matches_bits() {
+    let (m, in_f, q_out, kv_out) = (64usize, 256usize, 256usize, 128usize);
+    let mut cfg = crate::test_config();
+    let tune = &mut cfg.kernels.vulkan.tune;
+    tune.pin("gemm.quant_coopmat", "true");
+    tune.pin("gemm_warp.direct_a", "false");
+    tune.pin("gemm_i8cm_kq.enabled", "false");
+    let Some(be_) =
+        infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+    else {
+        return; // no GPU — self-skip
+    };
+    if !be_.caps().f16_coopmat() || be_.caps().f16_coopmat_8x8() {
+        infr_testkit::note_skip(&"this device does not take the 16x16x16 coopmat warp GEMM");
+        return;
+    }
+
+    let x: Vec<f32> = (0..m * in_f)
+        .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
+        .collect();
+    let mk_w = |out_f: usize, phase: f32| -> Vec<u8> {
+        let w: Vec<f32> = (0..out_f * in_f)
+            .map(|i| (i as f32 * 0.031 + phase).sin() * 0.4)
+            .collect();
+        q4k(&w)
+    };
+    let wq_bytes = mk_w(q_out, 0.0);
+    let wk_bytes = mk_w(kv_out, 1.3);
+    let wv_bytes = mk_w(kv_out, 2.7);
+    let bq: Vec<f32> = (0..q_out).map(|i| (i as f32 * 0.07).cos() * 0.05).collect();
+
+    // Independent single-Linear reference runs (each records its own `store_f16`).
+    let run_single = |w_bytes: &[u8], out_f: usize, bias: Option<&[f32]>| -> (Vec<f32>, usize) {
+        let mut g = Graph::new();
+        let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+        let wi = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q4K));
+        let bi = bias.map(|_| g.weight(TensorDesc::new(vec![out_f], DType::F32)));
+        let yi = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+        g.push(Op::Linear {
+            x: xi,
+            weight: wi,
+            dst: yi,
+            m: m as u32,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        if let Some(bi) = bi {
+            g.push(Op::AddBias {
+                x: yi,
+                bias: bi,
+                dst: yi,
+                rows: m as u32,
+                n: out_f as u32,
+            });
+        }
+        let mut inputs = vec![(xi, infr_testkit::f32_bytes(&x)), (wi, w_bytes.to_vec())];
+        if let (Some(bi), Some(b)) = (bi, bias) {
+            inputs.push((bi, infr_testkit::f32_bytes(b)));
+        }
+        let (out, grids) = crate::recorder::capture_test_grids(|| {
+            infr_testkit::run_graph(&be_, &g, &inputs, yi, m * out_f)
+        });
+        let n_store_f16 = grids.iter().filter(|(k, _)| *k == "store_f16").count();
+        (out, n_store_f16)
+    };
+    let (ref_q, q_sf16) = run_single(&wq_bytes, q_out, Some(&bq));
+    let (ref_k, k_sf16) = run_single(&wk_bytes, kv_out, None);
+    let (ref_v, v_sf16) = run_single(&wv_bytes, kv_out, None);
+    assert_eq!((q_sf16, k_sf16, v_sf16), (1, 1, 1));
+
+    // Shared-input 3-Linear graph: Q (+ AddBias), K, V -> 1 `store_f16` total.
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let wqi = g.weight(TensorDesc::new(vec![q_out, in_f], DType::Q4K));
+    let bqi = g.weight(TensorDesc::new(vec![q_out], DType::F32));
+    let wki = g.weight(TensorDesc::new(vec![kv_out, in_f], DType::Q4K));
+    let wvi = g.weight(TensorDesc::new(vec![kv_out, in_f], DType::Q4K));
+    let qi = g.output(TensorDesc::new(vec![m, q_out], DType::F32));
+    let ki = g.output(TensorDesc::new(vec![m, kv_out], DType::F32));
+    let vi = g.output(TensorDesc::new(vec![m, kv_out], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wqi,
+        dst: qi,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: q_out as u32,
+        w_off: 0,
+    });
+    g.push(Op::AddBias {
+        x: qi,
+        bias: bqi,
+        dst: qi,
+        rows: m as u32,
+        n: q_out as u32,
+    });
+    g.push(Op::Linear {
+        x: xi,
+        weight: wki,
+        dst: ki,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: kv_out as u32,
+        w_off: 0,
+    });
+    g.push(Op::Linear {
+        x: xi,
+        weight: wvi,
+        dst: vi,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: kv_out as u32,
+        w_off: 0,
+    });
+
+    let plan = be_.compile(&g).unwrap();
+    let xb = be_.alloc(m * in_f * 4, BufferUsage::Activations).unwrap();
+    let wqb = be_.alloc(wq_bytes.len(), BufferUsage::Weights).unwrap();
+    let bqb = be_.alloc(q_out * 4, BufferUsage::Weights).unwrap();
+    let wkb = be_.alloc(wk_bytes.len(), BufferUsage::Weights).unwrap();
+    let wvb = be_.alloc(wv_bytes.len(), BufferUsage::Weights).unwrap();
+    let qb = be_.alloc(m * q_out * 4, BufferUsage::Activations).unwrap();
+    let kb = be_.alloc(m * kv_out * 4, BufferUsage::Activations).unwrap();
+    let vb = be_.alloc(m * kv_out * 4, BufferUsage::Activations).unwrap();
+    be_.upload(xb.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+    be_.upload(wqb.as_ref(), &wq_bytes).unwrap();
+    be_.upload(bqb.as_ref(), bytemuck::cast_slice(&bq)).unwrap();
+    be_.upload(wkb.as_ref(), &wk_bytes).unwrap();
+    be_.upload(wvb.as_ref(), &wv_bytes).unwrap();
+    let mut bind = Bindings::new();
+    for (t, b) in [
+        (xi, &xb),
+        (wqi, &wqb),
+        (bqi, &bqb),
+        (wki, &wkb),
+        (wvi, &wvb),
+        (qi, &qb),
+        (ki, &kb),
+        (vi, &vb),
+    ] {
+        bind.bind(t, b.as_ref());
+    }
+    let ((), grids) = crate::recorder::capture_test_grids(|| {
+        be_.execute(plan.as_ref(), &bind).unwrap();
+    });
+    let qkv_sf16 = grids.iter().filter(|(k, _)| *k == "store_f16").count();
+    assert_eq!(
+        qkv_sf16, 1,
+        "three shared-input Linears must record 1 store_f16, got {qkv_sf16} ({grids:?})"
+    );
+
+    let download_f32 = |buf: &dyn Buffer, len: usize| -> Vec<f32> {
+        let mut raw = vec![0u8; len * 4];
+        be_.download(buf, &mut raw).unwrap();
+        raw.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_ne_bytes(*b))
+            .collect()
+    };
+    let got_q = download_f32(qb.as_ref(), m * q_out);
+    let got_k = download_f32(kb.as_ref(), m * kv_out);
+    let got_v = download_f32(vb.as_ref(), m * kv_out);
+    let bits = |v: &[f32]| -> Vec<u32> { v.iter().map(|f| f.to_bits()).collect() };
+    assert_eq!(bits(&got_q), bits(&ref_q), "Q output bits drifted");
+    assert_eq!(bits(&got_k), bits(&ref_k), "K output bits drifted");
+    assert_eq!(bits(&got_v), bits(&ref_v), "V output bits drifted");
+
+    // Invalidation: writing `x` between two Linears must re-record `store_f16` (2 dispatches)
+    // and reflect the scaled input in the second Linear's output.
+    let mut g2 = Graph::new();
+    let xi2 = g2.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let wki2 = g2.weight(TensorDesc::new(vec![kv_out, in_f], DType::Q4K));
+    let wvi2 = g2.weight(TensorDesc::new(vec![kv_out, in_f], DType::Q4K));
+    let x_work = g2.internal(TensorDesc::new(vec![m, in_f], DType::F32));
+    let k1i = g2.output(TensorDesc::new(vec![m, kv_out], DType::F32));
+    let v2i = g2.output(TensorDesc::new(vec![m, kv_out], DType::F32));
+    g2.push(Op::Scale {
+        x: xi2,
+        dst: x_work,
+        n: (m * in_f) as u32,
+        s: 1.0,
+    });
+    g2.push(Op::Linear {
+        x: x_work,
+        weight: wki2,
+        dst: k1i,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: kv_out as u32,
+        w_off: 0,
+    });
+    g2.push(Op::Scale {
+        x: x_work,
+        dst: x_work,
+        n: (m * in_f) as u32,
+        s: 2.0,
+    });
+    g2.push(Op::Linear {
+        x: x_work,
+        weight: wvi2,
+        dst: v2i,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: kv_out as u32,
+        w_off: 0,
+    });
+    let plan2 = be_.compile(&g2).unwrap();
+    let mut bind2 = Bindings::new();
+    for (t, b) in [
+        (xi2, &xb),
+        (wki2, &wkb),
+        (wvi2, &wvb),
+        (k1i, &kb),
+        (v2i, &vb),
+    ] {
+        bind2.bind(t, b.as_ref());
+    }
+    let ((), grids2) = crate::recorder::capture_test_grids(|| {
+        be_.execute(plan2.as_ref(), &bind2).unwrap();
+    });
+    let inv_sf16 = grids2.iter().filter(|(k, _)| *k == "store_f16").count();
+    assert_eq!(
+        inv_sf16, 2,
+        "writing x between two Linears must re-record store_f16, got {inv_sf16} ({grids2:?})"
+    );
+    let got_v_scaled = download_f32(vb.as_ref(), m * kv_out);
+    let want_v_scaled: Vec<f32> = ref_v.iter().map(|v| v * 2.0).collect();
+    assert_eq!(
+        bits(&got_v_scaled),
+        bits(&want_v_scaled),
+        "post-write Linear must read the updated x (2x) bit-identically"
+    );
+}

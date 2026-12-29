@@ -1095,3 +1095,221 @@ fn deltanet_q8_producer_plans_scratch_and_memo_across_routes() {
         }
     }
 }
+
+/// Three coopmat-warp `Op::Linear` projections sharing one input (Q, K, V, with an `AddBias` on
+/// `q` in between) share a single `lin_a16` `ExtraScratch` slot spanning ops 1..=4; an
+/// intervening write to `x` (`Scale(x -> x)`) or an in-place `Linear(x -> x)` breaks the memo so
+/// later Linears allocate fresh `lin_a16` slots.
+#[test]
+fn lin_a16_memo_chain_spans_qkv_and_breaks_on_input_write() {
+    const M: usize = 64;
+    const IN_F: usize = 256;
+    const Q_OUT: usize = 256;
+    const KV_OUT: usize = 128;
+
+    let mut g = Graph::new();
+    let x_in = g.input(TensorDesc::new(vec![M, IN_F], DType::F32));
+    let w_norm = g.weight(TensorDesc::new(vec![IN_F], DType::F32));
+    let w_q = g.weight(TensorDesc::new(vec![Q_OUT, IN_F], DType::Q4K));
+    let b_q = g.weight(TensorDesc::new(vec![Q_OUT], DType::F32));
+    let w_k = g.weight(TensorDesc::new(vec![KV_OUT, IN_F], DType::Q4K));
+    let w_v = g.weight(TensorDesc::new(vec![KV_OUT, IN_F], DType::Q4K));
+    let w_q2 = g.weight(TensorDesc::new(vec![Q_OUT, IN_F], DType::Q4K));
+    let w_self = g.weight(TensorDesc::new(vec![IN_F, IN_F], DType::Q4K));
+    let w_k2 = g.weight(TensorDesc::new(vec![KV_OUT, IN_F], DType::Q4K));
+
+    let x = g.internal(TensorDesc::new(vec![M, IN_F], DType::F32));
+    let q = g.output(TensorDesc::new(vec![M, Q_OUT], DType::F32));
+    let k = g.output(TensorDesc::new(vec![M, KV_OUT], DType::F32));
+    let v = g.output(TensorDesc::new(vec![M, KV_OUT], DType::F32));
+    let q2 = g.output(TensorDesc::new(vec![M, Q_OUT], DType::F32));
+    let k2 = g.output(TensorDesc::new(vec![M, KV_OUT], DType::F32));
+
+    // op 0: RmsNorm(x_in -> x)
+    g.push(Op::RmsNorm {
+        x: x_in,
+        weight: w_norm,
+        dst: x,
+        rows: M as u32,
+        dim: IN_F as u32,
+        eps: 1e-5,
+    });
+    // op 1: Linear(x -> q) — first `lin_a16` producer
+    g.push(Op::Linear {
+        x,
+        weight: w_q,
+        dst: q,
+        m: M as u32,
+        in_f: IN_F as u32,
+        out_f: Q_OUT as u32,
+        w_off: 0,
+    });
+    // op 2: AddBias(q, b_q -> q) — preserves `lin_a16` memo (dst != x)
+    g.push(Op::AddBias {
+        x: q,
+        bias: b_q,
+        dst: q,
+        rows: M as u32,
+        n: Q_OUT as u32,
+    });
+    // op 3: Linear(x -> k) — reuses op 1's `lin_a16`
+    g.push(Op::Linear {
+        x,
+        weight: w_k,
+        dst: k,
+        m: M as u32,
+        in_f: IN_F as u32,
+        out_f: KV_OUT as u32,
+        w_off: 0,
+    });
+    // op 4: Linear(x -> v) — reuses op 1's `lin_a16`
+    g.push(Op::Linear {
+        x,
+        weight: w_v,
+        dst: v,
+        m: M as u32,
+        in_f: IN_F as u32,
+        out_f: KV_OUT as u32,
+        w_off: 0,
+    });
+    // op 5: Scale(x -> x) — overwrites `x`, invalidating the memo
+    g.push(Op::Scale {
+        x,
+        dst: x,
+        n: (M * IN_F) as u32,
+        s: 0.5,
+    });
+    // op 6: Linear(x -> q2) — fresh `lin_a16` slot
+    g.push(Op::Linear {
+        x,
+        weight: w_q2,
+        dst: q2,
+        m: M as u32,
+        in_f: IN_F as u32,
+        out_f: Q_OUT as u32,
+        w_off: 0,
+    });
+    // op 7: Linear(x -> x) — in-place write to `x`: reuses op 6's `lin_a16`, then clears memo
+    g.push(Op::Linear {
+        x,
+        weight: w_self,
+        dst: x,
+        m: M as u32,
+        in_f: IN_F as u32,
+        out_f: IN_F as u32,
+        w_off: 0,
+    });
+    // op 8: Linear(x -> k2) — must allocate a fresh `lin_a16` slot after op 7 overwrote `x`
+    g.push(Op::Linear {
+        x,
+        weight: w_k2,
+        dst: k2,
+        m: M as u32,
+        in_f: IN_F as u32,
+        out_f: KV_OUT as u32,
+        w_off: 0,
+    });
+
+    let mut caps = nc_caps(true);
+    caps.coopmat_f16 = Some((16, 16, 16));
+    let cfg = crate::test_config();
+    let tuning = crate::tuning::Tuning {
+        mmv_mrow_enabled: false,
+        gemm_quant_coopmat: true,
+        gemm_warp_direct_a: false,
+        rmsnorm_fuse_q8: false,
+        ..Default::default()
+    };
+    let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+    let extra_plan = arena_scratch::collect_extra_scratch_with(
+        env,
+        &g,
+        &exl3_linear::Exl3Folds::plan(
+            &g,
+            env.tuning.exl3_mmv_fuse_had,
+            env.vk.fuse_add,
+            &HashMap::new(),
+        ),
+        &HashMap::new(),
+        &HashMap::new(),
+        &HashMap::new(),
+        &std::collections::HashSet::new(),
+        false,
+        |_| false,
+        |_| false,
+    );
+
+    let a16_bytes = (M.div_ceil(64) * 64 * IN_F * 2).next_multiple_of(4);
+    let s1 = extra_plan.planned[&(1, "lin_a16", a16_bytes)];
+    let s3 = extra_plan.planned[&(3, "lin_a16", a16_bytes)];
+    let s4 = extra_plan.planned[&(4, "lin_a16", a16_bytes)];
+    assert_eq!(s1, s3, "K must share Q's lin_a16 slot across AddBias");
+    assert_eq!(s1, s4, "V must share Q's lin_a16 slot");
+    assert_eq!(
+        (extra_plan.extra[s1].first_op, extra_plan.extra[s1].last_op),
+        (1, 4),
+        "Q/K/V lin_a16 slot must span ops 1..=4"
+    );
+
+    let s6 = extra_plan.planned[&(6, "lin_a16", a16_bytes)];
+    let s7 = extra_plan.planned[&(7, "lin_a16", a16_bytes)];
+    assert_ne!(s6, s1, "Scale(x -> x) must break the lin_a16 memo");
+    assert_eq!(s6, s7, "op 7 reads x before overwriting it and reuses op 6");
+    assert_eq!(
+        (extra_plan.extra[s6].first_op, extra_plan.extra[s6].last_op),
+        (6, 7),
+        "post-Scale lin_a16 slot must span ops 6..=7"
+    );
+
+    let s8 = extra_plan.planned[&(8, "lin_a16", a16_bytes)];
+    assert_ne!(
+        s8, s6,
+        "in-place Linear(x -> x) must clear the lin_a16 memo"
+    );
+    assert_eq!(
+        (extra_plan.extra[s8].first_op, extra_plan.extra[s8].last_op),
+        (8, 8)
+    );
+
+    let arena = infr_core::graph::plan_arena_with_scratch(
+        &g,
+        STORAGE_OFFSET_ALIGN,
+        |desc| alloc_scratch_bytes(desc).unwrap().next_multiple_of(4),
+        &extra_plan.extra,
+    );
+    assert_eq!(arena.verify_no_overlaps(), Ok(()));
+}
+
+/// `MmvMemo::f16` reuses only on matching `(tid, m, in_f, ScratchKey)` and refuses Arena/Pool,
+/// distinct-slot, shape, and Q8-vs-F16 mismatches.
+#[test]
+fn f16_memo_scratch_key_mismatch_forces_recast() {
+    let tid = TensorId(3);
+    let arena0 = MmvMemo::f16(tid, 64, 256, ScratchKey::Arena(0));
+    let arena1 = MmvMemo::f16(tid, 64, 256, ScratchKey::Arena(1));
+    let pool0 = MmvMemo::f16(tid, 64, 256, ScratchKey::Pool(("lin_a16", 64 * 256 * 2)));
+    let diff_m = MmvMemo::f16(tid, 32, 256, ScratchKey::Arena(0));
+    let diff_k = MmvMemo::f16(tid, 64, 512, ScratchKey::Arena(0));
+    let diff_tid = MmvMemo::f16(TensorId(4), 64, 256, ScratchKey::Arena(0));
+    let q8_same_slot = MmvMemo::q8(
+        tid,
+        64,
+        256,
+        "lin_a16",
+        &Q8Act {
+            qa: ScratchKey::Arena(0),
+            dact: ScratchKey::Arena(1),
+            sact: ScratchKey::Arena(2),
+        },
+    );
+
+    assert!(MmvMemo::can_reuse(Some(arena0), arena0));
+    assert!(MmvMemo::can_reuse(Some(pool0), pool0));
+    assert!(!MmvMemo::can_reuse(None, arena0));
+    assert!(!MmvMemo::can_reuse(Some(arena0), arena1));
+    assert!(!MmvMemo::can_reuse(Some(arena0), pool0));
+    assert!(!MmvMemo::can_reuse(Some(arena0), diff_m));
+    assert!(!MmvMemo::can_reuse(Some(arena0), diff_k));
+    assert!(!MmvMemo::can_reuse(Some(arena0), diff_tid));
+    assert!(!MmvMemo::can_reuse(Some(q8_same_slot), arena0));
+}

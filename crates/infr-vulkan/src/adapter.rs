@@ -763,24 +763,35 @@ enum RopeMode<'a> {
     Dynamic(&'a dyn Buffer),
 }
 
-/// Quantized-activation memo: records which activation tensor and shape `(tid, m, in_f, tag)` was
-/// quantized AND the exact [`ScratchKey`]s (`qa`, `dact`, `sact`, plus optional `lo = (qlo, slo)`)
-/// that hold those quantized buffers.
+/// Backing [`ScratchKey`]s held by an [`MmvMemo`]: either `quant_q8`'s 3-to-5 int8 activation
+/// buffers (`mmv_*`, `mmvr_*`, `mmq_*`) or `native_warp_gemm`'s pre-cast f16 activation buffer
+/// (`lin_a16`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::adapter) enum MemoScratch {
+    Q8 {
+        qa: ScratchKey,
+        dact: ScratchKey,
+        sact: ScratchKey,
+        lo: Option<(ScratchKey, ScratchKey)>,
+    },
+    F16(ScratchKey),
+}
+
+/// Pre-converted activation memo: records which activation tensor and shape `(tid, m, in_f, tag)`
+/// was converted (`quant_q8` or `store_f16`) AND the exact [`ScratchKey`]s that hold those
+/// buffers.
 ///
 /// Checking both the activation identity and every resolved [`ScratchKey`] guarantees a consumer
-/// reuses quantized activations only when it resolves the exact same backing buffers the producer
+/// reuses converted activations only when it resolves the exact same backing buffers the producer
 /// wrote (same `Arena(slot)` interval or same persistent `Pool(k)` fallback). Any divergence
-/// between producer and consumer forces re-quantization instead of reading uninitialized memory.
+/// between producer and consumer forces re-conversion instead of reading uninitialized memory.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::adapter) struct MmvMemo {
     pub(in crate::adapter) tid: TensorId,
     pub(in crate::adapter) m: usize,
     pub(in crate::adapter) in_f: usize,
     pub(in crate::adapter) tag: &'static str,
-    pub(in crate::adapter) qa: ScratchKey,
-    pub(in crate::adapter) dact: ScratchKey,
-    pub(in crate::adapter) sact: ScratchKey,
-    pub(in crate::adapter) lo: Option<(ScratchKey, ScratchKey)>,
+    pub(in crate::adapter) scratch: MemoScratch,
 }
 
 impl MmvMemo {
@@ -797,10 +808,12 @@ impl MmvMemo {
             m,
             in_f,
             tag,
-            qa: act.qa,
-            dact: act.dact,
-            sact: act.sact,
-            lo: None,
+            scratch: MemoScratch::Q8 {
+                qa: act.qa,
+                dact: act.dact,
+                sact: act.sact,
+                lo: None,
+            },
         }
     }
 
@@ -824,10 +837,18 @@ impl MmvMemo {
             m,
             in_f,
             tag,
-            qa,
-            dact,
-            sact,
-            lo,
+            scratch: MemoScratch::Q8 { qa, dact, sact, lo },
+        }
+    }
+
+    /// Construct a memo for `native_warp_gemm`'s pre-cast f16 activation buffer (`lin_a16`).
+    pub(in crate::adapter) fn f16(tid: TensorId, m: usize, in_f: usize, a16: ScratchKey) -> Self {
+        Self {
+            tid,
+            m,
+            in_f,
+            tag: "lin_a16",
+            scratch: MemoScratch::F16(a16),
         }
     }
 
@@ -920,19 +941,18 @@ struct LowerCtx<'a, 'r> {
     /// gemma4-12b's hd 256/512) holds a few.
     dyn_args: &'a mut Vec<DynAttnCtx>,
     pool: &'a mut ScratchPool,
-    /// Quantized-activation memo: `Some((x, m, in_f, pool))` when the pooled `{pool}_*` scratch
-    /// (`mmvr` for the multi-row mmv, `mmv` for the m=1 int8 decode GEMV, `mmq` for the int8
-    /// coopmat GEMM, `mmq_nc` for the non-coopmat tier's dp4a GEMMs, whose `mmq_*` scratch is
-    /// padded to whole 64-row tiles) already holds `quant_q8(x)` for that shape. Consecutive same-x
-    /// Linears (fused-QKV offset GEMVs, gate+up, separate q/k/v GEMMs) then skip the requant —
-    /// which not only drops the repeated quant dispatches but removes the WAR hazard (quant
-    /// rewrites qa → barrier against the previous reader) that would otherwise serialize the
+    /// Pre-converted activation memo: `Some` when a pooled scratch buffer already holds the
+    /// converted `x` for `(x, m, in_f, tag)` — `quant_q8(x)` in `{mmvr,mmv,mmq,mmq_nc}_*` or
+    /// `store_f16(x)` in `lin_a16` (for `native_warp_gemm`'s `A_GLOBAL` path). Consecutive
+    /// same-`x` Linears (fused-QKV offset GEMVs, gate+up, separate Q/K/V GEMMs) then skip the
+    /// repeated conversion — which drops both the extra dispatches and the WAR hazard (rewriting
+    /// the scratch buffer → barrier against the previous reader) that would otherwise serialize
     /// sibling Linears. `take()`n at the top of every `lower_op` call: ONLY the branches that fill
     /// a pool — and non-aliasing ops accepted by [`preserves_mmv_memo`] (such as `Op::AddBias`
     /// with `dst != x`, which touches neither `x` nor any pooled scratch) — restore it, so any
     /// other op in between (which may rewrite `x` — e.g. next layer's RmsNorm into the same
     /// scratch id) invalidates the memo by construction, and the pool tag keeps one branch from
-    /// trusting the other's scratch.
+    /// trusting another's scratch.
     mmv_memo: &'a mut Option<MmvMemo>,
     /// Dense layer streaming (see `pager::DensePagerSession`): `Some(arena_addr)` when this op is
     /// an `Op::Linear` whose weight is a streamed block — `arena_addr` is the resident slot's arena
@@ -966,13 +986,13 @@ impl<'a> LowerCtx<'a, '_> {
     }
 }
 
-/// Whether `op` leaves `memo_tid` untouched and writes no pooled `quant_q8` scratch
-/// (`mmv_*`/`mmvr_*`/`mmq_*`), so `LowerCtx::mmv_memo` stays valid across it.
+/// Whether `op` leaves `memo_tid` untouched and writes no pooled activation scratch
+/// (`mmv_*`/`mmvr_*`/`mmq_*`/`lin_a16`), so `LowerCtx::mmv_memo` stays valid across it.
 ///
 /// Only `Op::AddBias` on a different destination tensor is preserved: in Qwen2-style Q/K/V
 /// projections, `AddBias(q, qb -> q)` sits between `Linear(hn -> q)` and `Linear(hn -> k)`,
-/// mutating only `q` and touching no `ScratchPool` buffer, so `quant_q8(hn)` remains valid for
-/// `k` and `v`.
+/// mutating only `q` and touching no `ScratchPool` buffer, so `quant_q8(hn)` or `store_f16(hn)`
+/// remains valid for `k` and `v`.
 fn preserves_mmv_memo(op: &Op, memo_tid: TensorId) -> bool {
     matches!(op, Op::AddBias { dst, .. } if *dst != memo_tid)
 }

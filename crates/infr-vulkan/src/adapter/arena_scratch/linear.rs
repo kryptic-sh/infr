@@ -20,15 +20,18 @@ pub(super) fn collect_linear(
     let Op::Linear {
         x,
         weight,
+        dst,
         m,
         in_f,
         out_f,
         w_off,
-        ..
     } = op
     else {
         return;
     };
+    let written_dst = fused_add
+        .get(&op_idx)
+        .map_or(*dst, |&(_, final_dst)| final_dst);
     let (m, in_f, out_f, w_off) = (
         *m as usize,
         *in_f as usize,
@@ -92,7 +95,19 @@ pub(super) fn collect_linear(
     }
 
     collect_quant_linear(
-        b, env, graph, op_idx, dt, !streamed, *x, m, in_f, out_f, w_off, memo_prev,
+        b,
+        env,
+        graph,
+        op_idx,
+        dt,
+        !streamed,
+        *x,
+        written_dst,
+        m,
+        in_f,
+        out_f,
+        w_off,
+        memo_prev,
     );
 }
 
@@ -172,6 +187,7 @@ fn collect_quant_linear(
     dt: infr_core::DType,
     resident_buf: bool,
     x: TensorId,
+    written_dst: TensorId,
     m: usize,
     in_f: usize,
     out_f: usize,
@@ -292,6 +308,7 @@ fn collect_quant_linear(
             resident_buf,
             cm8_ok,
             x,
+            written_dst,
             m,
             in_f,
             out_f,
@@ -349,6 +366,7 @@ fn collect_coopmat_gemm(
     resident_buf: bool,
     cm8_ok: bool,
     x: TensorId,
+    written_dst: TensorId,
     m: usize,
     in_f: usize,
     out_f: usize,
@@ -438,7 +456,15 @@ fn collect_coopmat_gemm(
         && env.vk.gemm_warp;
     let mpad = m.div_ceil(64) * 64;
     if use_ag {
-        b.add_op_local(op_idx, "lin_a16", mpad * in_f * 2);
+        b.use_memo(
+            op_idx,
+            memo_prev,
+            (x, m, in_f, "lin_a16"),
+            &[("lin_a16", mpad * in_f * 2)],
+        );
+        if written_dst == x {
+            b.active_memo = None;
+        }
     }
     let splits = split_k_plan_for(env.tuning, env.caps.compute_units, m, in_f, out_f);
     let split_tile = if use_ag {

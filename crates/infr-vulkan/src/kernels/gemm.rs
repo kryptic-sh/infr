@@ -86,6 +86,8 @@ pub fn native_gemm_mmq_dense_spv(
         (Tq1_0, true) => spv!("native_gemm_mmq_tq1_0_res"),
         (Ptq1_0, false) => spv!("native_gemm_mmq_ptq1_0"),
         (Ptq1_0, true) => spv!("native_gemm_mmq_ptq1_0_res"),
+        (Tq2_0, false) => spv!("native_gemm_mmq_tq2_0"),
+        (Tq2_0, true) => spv!("native_gemm_mmq_tq2_0_res"),
         _ => return None,
     })
 }
@@ -933,6 +935,39 @@ pub fn native_gemm_warp_on(t: &crate::tuning::Tuning, dtype: infr_core::DType) -
     !matches!(dtype, infr_core::DType::Q2_0 | infr_core::DType::Pq2_0) || t.gemm_q2_warp(dtype)
 }
 
+/// SPIR-V (kernel-cache name + words) for the int8 cooperative-matrix batched-MoE `EXPERT_GRID`
+/// GEMM (`native_gemm_i8cm_kq.comp -DEXPERT_GRID`) for `Q4_K`, `Q6_K`, and `MXFP4`, in the build
+/// matching `layout` (`BT=64, BW=64, BKS=2` when `!small_tile`; `BT=32, BW=64, BKS=2` when
+/// `small_tile`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_gemm_i8cm_kq_xp_spv(
+    dtype: infr_core::DType,
+    small_tile: bool,
+    layout: I8cmLayout,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::{Mxfp4, Q4K, Q6K};
+    Some(match (dtype, small_tile) {
+        (Q4K, false) => i8cm_spv!(layout, "native_gemm_i8cm_q4k_xp"),
+        (Q4K, true) => i8cm_spv!(layout, "native_gemm_i8cm_q4k_xp32"),
+        (Q6K, false) => i8cm_spv!(layout, "native_gemm_i8cm_q6k_xp"),
+        (Q6K, true) => i8cm_spv!(layout, "native_gemm_i8cm_q6k_xp32"),
+        (Mxfp4, false) => i8cm_spv!(layout, "native_gemm_i8cm_mxfp4_xp"),
+        (Mxfp4, true) => i8cm_spv!(layout, "native_gemm_i8cm_mxfp4_xp32"),
+        _ => return None,
+    })
+}
+
+/// Whether `native_gemm_i8cm_kq` has an `EXPERT_GRID` build for `dtype`, and the block alignment
+/// required on `k` (in addition to the `BKS=2` -> 64-element tile alignment).
+pub fn native_gemm_i8cm_kq_xp_block_align(dtype: infr_core::DType) -> Option<usize> {
+    use infr_core::DType::{Mxfp4, Q4K, Q6K};
+    match dtype {
+        Q4K | Q6K => Some(256),
+        Mxfp4 => Some(32),
+        _ => None,
+    }
+}
+
 /// NARROW_N (BN=128) + A_GLOBAL.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_warp_n128_ag_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
@@ -958,6 +993,33 @@ pub fn native_gemm_warp_n128_ag_kernel_name(dtype: infr_core::DType) -> Option<&
         Ptq1_0 => "native_gemm_warp_ptq1_0_n128_ag",
         _ => return None,
     })
+}
+
+/// NARROW_N64 (BN=64, BK=64) warp GEMM for `out_f % 128 != 0 && out_f % 64 == 0` shapes.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_gemm_warp_n64_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+    match dtype {
+        infr_core::DType::Q8_0 => Some("native_gemm_warp_q8_0_n64"),
+        _ => None,
+    }
+}
+
+/// NARROW_N64 (BN=64, BK=64) + A_GLOBAL warp GEMM for `out_f % 128 != 0 && out_f % 64 == 0` shapes.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_gemm_warp_n64_ag_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+    match dtype {
+        infr_core::DType::Q8_0 => Some("native_gemm_warp_q8_0_n64_ag"),
+        _ => None,
+    }
+}
+
+/// BM=32 row-tile variant of [`native_gemm_warp_n64_ag_kernel_name`].
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_gemm_warp_n64_ag_bm32_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
+    match dtype {
+        infr_core::DType::Q8_0 => Some("native_gemm_warp_q8_0_n64_ag_bm32"),
+        _ => None,
+    }
 }
 
 /// SPLIT_K (NARROW_N tile) + A_GLOBAL.

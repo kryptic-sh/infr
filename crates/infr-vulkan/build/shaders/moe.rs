@@ -611,6 +611,41 @@ pub(super) const MOE: &[Entry] = &[
         "native_mmv_idm_nvfp4",
         &["-DFMT_NVFP4"],
     ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_q2_0",
+        &["-DFMT_Q2_0"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_pq2_0",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_q1_0",
+        &["-DFMT_Q1_0"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_pq1_0",
+        &["-DFMT_Q1_0", "-DQ1_0_QK=64u"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_tq1_0",
+        &["-DFMT_TQ1_0"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_ptq1_0",
+        &["-DFMT_TQ1_0", "-DTQ1_0_QK=128"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_tq2_0",
+        &["-DFMT_TQ2_0"],
+    ),
     // Paged twins of the multi-row int8 dp4a id-indexed GEMV: LUT window hop over the pager arena
     // (`-DPAGED`), matching the resident format set above (plus automatic `_sg16` twins).
     (
@@ -652,6 +687,41 @@ pub(super) const MOE: &[Entry] = &[
         "native_mmv_id_multi",
         "native_mmv_idm_nvfp4_paged",
         &["-DFMT_NVFP4", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_q2_0_paged",
+        &["-DFMT_Q2_0", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_pq2_0_paged",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_q1_0_paged",
+        &["-DFMT_Q1_0", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_pq1_0_paged",
+        &["-DFMT_Q1_0", "-DQ1_0_QK=64u", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_tq1_0_paged",
+        &["-DFMT_TQ1_0", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_ptq1_0_paged",
+        &["-DFMT_TQ1_0", "-DTQ1_0_QK=128", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_tq2_0_paged",
+        &["-DFMT_TQ2_0", "-DPAGED"],
     ),
 ];
 
@@ -752,6 +822,31 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
         "native_gemm_mmq_q2_0",
         "native_gemm_mmq_pq2_0_xp",
         &["-DQ2_0_QK=128u", "-DEXPERT_GRID"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_q1_0_xp",
+        &["-DFMT_Q1_0", "-DEXPERT_GRID"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_pq1_0_xp",
+        &["-DFMT_Q1_0", "-DQ1_0_QK=64u", "-DEXPERT_GRID"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_tq1_0_xp",
+        &["-DFMT_TQ1_0", "-DEXPERT_GRID"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_ptq1_0_xp",
+        &["-DFMT_TQ1_0", "-DTQ1_0_QK=128", "-DEXPERT_GRID"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_tq2_0_xp",
+        &["-DFMT_TQ2_0", "-DEXPERT_GRID"],
     ),
     // IQ2_S (gate/up) / IQ3_S (down) — the Qwen3.6-35B-A3B-UD-IQ3_S expert pair.
     (
@@ -888,6 +983,41 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
         "native_gemm_mmq_pq2_0_xp32",
         &["-DQ2_0_QK=128u", "-DEXPERT_GRID", "-DBM_TILE=32u"],
     ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_q1_0_xp32",
+        &["-DFMT_Q1_0", "-DEXPERT_GRID", "-DBM_TILE=32u"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_pq1_0_xp32",
+        &[
+            "-DFMT_Q1_0",
+            "-DQ1_0_QK=64u",
+            "-DEXPERT_GRID",
+            "-DBM_TILE=32u",
+        ],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_tq1_0_xp32",
+        &["-DFMT_TQ1_0", "-DEXPERT_GRID", "-DBM_TILE=32u"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_ptq1_0_xp32",
+        &[
+            "-DFMT_TQ1_0",
+            "-DTQ1_0_QK=128",
+            "-DEXPERT_GRID",
+            "-DBM_TILE=32u",
+        ],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_tq2_0_xp32",
+        &["-DFMT_TQ2_0", "-DEXPERT_GRID", "-DBM_TILE=32u"],
+    ),
     // PAGED expert-grid variants (Scout's batched prefill through the GpuPager arena+LUT — see the
     // shaders' PAGED doc): every dtype the batched-MoE gate (`mmq_ok`) covers; `paged_mmq_ok`
     // mirrors that gate in full (`moe_mmq_drift_test` checks the mirror).
@@ -944,6 +1074,138 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
             "-DEXPERT_GRID",
             "-DPAGED",
             "-DBM_TILE=32u",
+        ],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_q1_0_xpg",
+        &["-DFMT_Q1_0", "-DEXPERT_GRID", "-DPAGED"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_q1_0_xpg32",
+        &["-DFMT_Q1_0", "-DEXPERT_GRID", "-DPAGED", "-DBM_TILE=32u"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_pq1_0_xpg",
+        &["-DFMT_Q1_0", "-DQ1_0_QK=64u", "-DEXPERT_GRID", "-DPAGED"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_pq1_0_xpg32",
+        &[
+            "-DFMT_Q1_0",
+            "-DQ1_0_QK=64u",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32u",
+        ],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_tq1_0_xpg",
+        &["-DFMT_TQ1_0", "-DEXPERT_GRID", "-DPAGED"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_tq1_0_xpg32",
+        &["-DFMT_TQ1_0", "-DEXPERT_GRID", "-DPAGED", "-DBM_TILE=32u"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_ptq1_0_xpg",
+        &["-DFMT_TQ1_0", "-DTQ1_0_QK=128", "-DEXPERT_GRID", "-DPAGED"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_ptq1_0_xpg32",
+        &[
+            "-DFMT_TQ1_0",
+            "-DTQ1_0_QK=128",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32u",
+        ],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_tq2_0_xpg",
+        &["-DFMT_TQ2_0", "-DEXPERT_GRID", "-DPAGED"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_tq2_0_xpg32",
+        &["-DFMT_TQ2_0", "-DEXPERT_GRID", "-DPAGED", "-DBM_TILE=32u"],
+    ),
+    // Cooperative-matrix (int8 WMMA) batched-MoE expert GEMMs (`-DEXPERT_GRID`, gated behind
+    // `moe.coopmat_experts`, default off until measured on RX 7900 XTX). `TILE_BW=64` matches
+    // `MOE_EXPERT_GEMM_TILE_N`, and `TILE_BKS=2` covers `k % 64 == 0` shapes such as
+    // `gpt-oss-20b` (`2880`). Each entry also gets an automatic `_gfx12` twin in `build/main.rs`.
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q4k_xp",
+        &[
+            "-DFMT_Q4K",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=64u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q4k_xp32",
+        &[
+            "-DFMT_Q4K",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=32u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q6k_xp",
+        &[
+            "-DFMT_Q6K",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=64u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q6k_xp32",
+        &[
+            "-DFMT_Q6K",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=32u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_mxfp4_xp",
+        &[
+            "-DFMT_MXFP4",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=64u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_mxfp4_xp32",
+        &[
+            "-DFMT_MXFP4",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=32u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
         ],
     ),
     (

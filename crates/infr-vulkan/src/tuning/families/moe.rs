@@ -37,6 +37,21 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "moe",
+        name: "coopmat_experts",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in int8 cooperative-matrix EXPERT_GRID batched MoE expert GEMM \
+              (native_gemm_i8cm_*_xp / _xp32) for Q4_K, Q6_K, and MXFP4 when the device \
+              enumerates int8 coopmat and passes the accumulator-layout probe; off by default \
+              until measured on target hardware",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.moe_coopmat_experts),
+        set: |t, _, v| t.moe_coopmat_experts = v.flag(),
+    },
+    Param {
+        family: "moe",
         name: "coopvec",
         kind: Kind::Variant,
         ty: Ty::Bool,

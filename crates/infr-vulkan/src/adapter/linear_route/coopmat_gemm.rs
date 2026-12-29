@@ -39,11 +39,15 @@ fn gemm_eligibility(c: &QuantCall<'_, '_>) -> GemmEligibility {
     let m = c.m;
     let in_f = c.in_f;
     let out_f = c.out_f;
-    let warp_ok = out_f.is_multiple_of(128)
+    let warp_n128 = out_f.is_multiple_of(128)
         && (crate::kernels::native_gemm_warp_kernel_name(dt).is_some()
             || (crate::kernels::native_gemm_warp_on(be_.tuning(), dt)
-                && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some()))
-        && be_.cfg().kernels.vulkan.gemm_warp;
+                && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some()));
+    let warp_n64 = out_f.is_multiple_of(64)
+        && (crate::kernels::native_gemm_warp_n64_kernel_name(dt).is_some()
+            || (crate::kernels::native_gemm_warp_on(be_.tuning(), dt)
+                && crate::kernels::native_gemm_warp_n64_ag_kernel_name(dt).is_some()));
+    let warp_ok = (warp_n128 || warp_n64) && be_.cfg().kernels.vulkan.gemm_warp;
     let f8_wide = out_f.is_multiple_of(256) && in_f.is_multiple_of(32);
     let f8_narrow = !f8_wide && out_f.is_multiple_of(128) && in_f.is_multiple_of(64);
     let f8cm_ok = matches!(dt, infr_core::DType::Q8_0)
@@ -147,7 +151,11 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
                 .then(|| crate::kernels::native_gemm_warp_sk_ag_kernel_name(dt))
                 .flatten()
         });
-        if splits > 1 && in_f.is_multiple_of(64) && split_tile.is_some() {
+        if splits > 1
+            && out_f.is_multiple_of(128)
+            && in_f.is_multiple_of(64)
+            && split_tile.is_some()
+        {
             return Ok(false);
         }
         // The `_res` twins exist only for `native_gemm_warp` builds: the recorder must pick a
@@ -570,9 +578,11 @@ fn native_warp_gemm(
     // these: without `use_ag` they end in `matmul_native_off`'s 64x64 tile.
     let use_ag = !use_direct
         && crate::kernels::native_gemm_warp_on(be_.tuning(), dt)
-        && out_f.is_multiple_of(128)
         && k64
-        && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some()
+        && ((out_f.is_multiple_of(128)
+            && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some())
+            || (out_f.is_multiple_of(64)
+                && crate::kernels::native_gemm_warp_n64_ag_kernel_name(dt).is_some()))
         && be_.cfg().kernels.vulkan.gemm_warp;
     let act_scale_row = be_.tuning().gemm_act_scale.is_row();
     let a16 = if use_ag {
@@ -611,7 +621,7 @@ fn native_warp_gemm(
         Some(_) => crate::kernels::native_gemm_warp_sk_ag_kernel_name(dt),
         None => crate::kernels::native_gemm_warp_sk_kernel_name(dt),
     };
-    if splits > 1 && k64 && split_tile.is_some() {
+    if splits > 1 && out_f.is_multiple_of(128) && k64 && split_tile.is_some() {
         let mpad = m.div_ceil(64) * 64;
         let pk = pooled(pool, be_, "splitk_part", splits * mpad * out_f * 4)?;
         let a: &dyn Buffer = match &a16 {

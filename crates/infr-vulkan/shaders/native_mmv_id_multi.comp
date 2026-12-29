@@ -65,8 +65,9 @@ layout(binding = 5) buffer YB { float y_buf[]; };              // output [rows *
 #endif
 
 #if !defined(FMT_Q4K) && !defined(FMT_Q5K) && !defined(FMT_Q6K) && !defined(FMT_Q8_0) \
-    && !defined(FMT_Q4_0) && !defined(FMT_IQ4NL) && !defined(FMT_MXFP4) && !defined(FMT_NVFP4)
-#error "native_mmv_id_multi: define FMT_Q4K, FMT_Q5K, FMT_Q6K, FMT_Q8_0, FMT_Q4_0, FMT_IQ4NL, FMT_MXFP4, or FMT_NVFP4"
+    && !defined(FMT_Q4_0) && !defined(FMT_IQ4NL) && !defined(FMT_MXFP4) && !defined(FMT_NVFP4) \
+    && !defined(FMT_Q2_0) && !defined(FMT_Q1_0) && !defined(FMT_TQ1_0) && !defined(FMT_TQ2_0)
+#error "native_mmv_id_multi: define FMT_Q4K, FMT_Q5K, FMT_Q6K, FMT_Q8_0, FMT_Q4_0, FMT_IQ4NL, FMT_MXFP4, FMT_NVFP4, FMT_Q2_0, FMT_Q1_0, FMT_TQ1_0, or FMT_TQ2_0"
 #endif
 
 #include "native_weight_addr.glsl"
@@ -75,6 +76,22 @@ layout(binding = 5) buffer YB { float y_buf[]; };              // output [rows *
 #include "wb_ru16.glsl"
 #include "wb_f16.glsl"
 #include "wb_sgn8.glsl"
+#ifdef FMT_Q2_0
+#include "wb_unpack_q2.glsl"
+#endif
+#ifdef FMT_Q1_0
+#include "mmv_unpack_q1.glsl"
+#endif
+#ifdef FMT_TQ1_0
+#include "mmv_unpack_tq1.glsl"
+#endif
+#if defined(FMT_Q1_0) || defined(FMT_TQ1_0) || defined(FMT_TQ2_0)
+uint mmv_read4(uint off) {
+    uint w = NW(off >> 2u);
+    if ((off & 3u) == 0u) { return w; }
+    return (w >> 16u) | (NW((off >> 2u) + 1u) << 16u);
+}
+#endif
 
 #ifdef FMT_IQ4NL
 #include "kv_iq4nl.glsl"
@@ -341,6 +358,89 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
                    | (mxfp4_lut[(q1 >> 12u) & 0xFu] << 8u)
                    | (mxfp4_lut[(q1 >> 20u) & 0xFu] << 16u)
                    | (mxfp4_lut[q1 >> 28u] << 24u);
+    }
+}
+#endif
+
+#ifdef FMT_Q2_0
+#define ARM_SINGLE_DP
+#define ARM_NO_MIN
+#ifndef Q2_0_QK
+#define Q2_0_QK 64u
+#endif
+#define Q2_0_BPB (2u + Q2_0_QK / 4u)
+void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
+    uint bd = (gelem / Q2_0_QK) * Q2_0_BPB;
+    f0 = wb_f16tof32(NW(bd >> 2u) >> ((bd & 2u) * 8u));
+    f1 = 0.0;
+    uint qbase = (bd + 2u + ((gelem % Q2_0_QK) >> 2u)) >> 2u;
+    uvec2 q01 = arena_word2(qbase);
+    uint w0, w1;
+    if ((bd & 2u) == 0u) {
+        uint q2 = NW(qbase + 2u);
+        w0 = (q01.x >> 16u) | (q01.y << 16u);
+        w1 = (q01.y >> 16u) | (q2 << 16u);
+    } else {
+        w0 = q01.x;
+        w1 = q01.y;
+    }
+    qp[0] = wb_unpack_q2(w0 & 0xFFu);
+    qp[1] = wb_unpack_q2((w0 >> 8u) & 0xFFu);
+    qp[2] = wb_unpack_q2((w0 >> 16u) & 0xFFu);
+    qp[3] = wb_unpack_q2(w0 >> 24u);
+    qp[4] = wb_unpack_q2(w1 & 0xFFu);
+    qp[5] = wb_unpack_q2((w1 >> 8u) & 0xFFu);
+    qp[6] = wb_unpack_q2((w1 >> 16u) & 0xFFu);
+    qp[7] = wb_unpack_q2(w1 >> 24u);
+}
+#endif
+
+#ifdef FMT_Q1_0
+#define ARM_SINGLE_DP
+#define ARM_NO_MIN
+void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
+    uint bd = (gelem / Q1_0_QK) * Q1_0_BPB;
+    f0 = wb_f16tof32(NW(bd >> 2u) >> ((bd & 2u) * 8u));
+    f1 = 0.0;
+    uint bits = mmv_read4(bd + 2u + ((gelem % Q1_0_QK) >> 3u));
+    [[unroll]] for (uint q = 0u; q < 8u; q++) {
+        qp[q] = uint(mmv_unpack_q1(bits >> (4u * q)));
+    }
+}
+#endif
+
+#ifdef FMT_TQ1_0
+#define ARM_SINGLE_DP
+#define ARM_NO_MIN
+void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
+    uint bd = (gelem / uint(TQ1_0_QK)) * TQ1_0_BPB;
+    uint sbd = bd + TQ1_0_BPB - 2u;
+    f0 = wb_f16tof32(NW(sbd >> 2u) >> ((sbd & 2u) * 8u));
+    f1 = 0.0;
+    uint p0 = gelem % uint(TQ1_0_QK);
+    [[unroll]] for (uint q = 0u; q < 8u; q++) {
+        uint gp = p0 + q * 4u;
+        uint qw = mmv_read4(bd + mmv_tq1_src4(gp));
+        qp[q] = uint(mmv_unpack_tq1_group4(gp, qw));
+    }
+}
+#endif
+
+#ifdef FMT_TQ2_0
+#define ARM_SINGLE_DP
+#define ARM_NO_MIN
+void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
+    uint bd = (gelem / 256u) * 66u;
+    uint sbd = bd + 64u;
+    f0 = wb_f16tof32(NW(sbd >> 2u) >> ((sbd & 2u) * 8u));
+    f1 = 0.0;
+    uint p0 = gelem % 256u;
+    uint qoff = bd + (p0 / 128u) * 32u;
+    uint shift = 2u * ((p0 % 128u) / 32u);
+    [[unroll]] for (uint q = 0u; q < 8u; q++) {
+        uint qw = mmv_read4(qoff + q * 4u);
+        uint q4 = (qw >> shift) & 0x03030303u;
+        qp[q] = (q4 + 0x7F7F7F7Fu) ^ 0x80808080u;
     }
 }
 #endif

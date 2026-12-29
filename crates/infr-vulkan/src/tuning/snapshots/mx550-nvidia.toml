@@ -1,6 +1,6 @@
 device = "NVIDIA GeForce MX550 (NvidiaPreTuring, NVIDIA_PROPRIETARY)"
 match = "vendor=nvidia arch=NvidiaPreTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1f9f cu=16 subgroup=32-32 driver_version=0x9b124100"
-hash = "ce9dc142"
+hash = "c0b430b6"
 rows = [
   "nvidia-mx550-nc-fa-head-rows [device row, maintainer] sets attn_nc_fa.min_head_rows",
   "nvidia-mx550-gemv-kq-fma [device row, maintainer] sets gemv.kq_fma",
@@ -156,6 +156,7 @@ rows = [
 "mla.route" = { value = "single", source = "default" }
 "moe.small_m" = { value = "8", source = "default" }
 "moe.int8_experts" = { value = "true", source = "default" }
+"moe.coopmat_experts" = { value = "false", source = "default" }
 "moe.coopvec" = { value = "false", source = "default" }
 "moe.paged_decode_handoff" = { value = "false", source = "default" }
 "moe_mmq.bm32_max_avg_rows" = { value = "24", source = "default" }
@@ -222,6 +223,11 @@ rows = [
 "gemm.mmq_lo@nvfp4" = { value = "false", source = "default" }
 "gemm.mmq_lo@q2_0" = { value = "false", source = "default" }
 "gemm.mmq_lo@pq2_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@q1_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@pq1_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@tq1_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@ptq1_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@tq2_0" = { value = "false", source = "default" }
 "gemm.act_scale" = { value = "off", source = "default" }
 "gemm.mmq_wide" = { value = "128x64", source = "device row nvidia-mx550-gemm-mmq-wide" }
 "gemm.mmq_wide_min_m" = { value = "65", source = "default" }

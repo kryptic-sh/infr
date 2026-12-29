@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 9060 XT (RADV GFX1200) (AmdRdna4, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna4 driver=MESA_RADV integrated=false device_id=0x7590 cu=32 subgroup=32-64 driver_version=0x6403005"
-hash = "9581517f"
+hash = "6aeb208e"
 rows = [
   "radv-rdna4-flash-bm32 [class row, maintainer] sets attn_flash.force_bm32",
   "radv-rdna4-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
@@ -152,6 +152,7 @@ rows = [
 "mla.route" = { value = "single", source = "default" }
 "moe.small_m" = { value = "8", source = "default" }
 "moe.int8_experts" = { value = "true", source = "default" }
+"moe.coopmat_experts" = { value = "false", source = "default" }
 "moe.coopvec" = { value = "false", source = "default" }
 "moe.paged_decode_handoff" = { value = "false", source = "default" }
 "moe_mmq.bm32_max_avg_rows" = { value = "24", source = "default" }
@@ -218,6 +219,11 @@ rows = [
 "gemm.mmq_lo@nvfp4" = { value = "false", source = "default" }
 "gemm.mmq_lo@q2_0" = { value = "false", source = "default" }
 "gemm.mmq_lo@pq2_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@q1_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@pq1_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@tq1_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@ptq1_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@tq2_0" = { value = "false", source = "default" }
 "gemm.act_scale" = { value = "off", source = "default" }
 "gemm.mmq_wide" = { value = "off", source = "default" }
 "gemm.mmq_wide_min_m" = { value = "65", source = "default" }

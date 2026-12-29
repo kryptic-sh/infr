@@ -310,6 +310,83 @@ impl<'a> Recorder<'a> {
         self.dispatch3(kern, &bufs, 1, &push, gx, n_expert as u32, 1);
     }
 
+    /// Int8 cooperative-matrix (`WMMA`) batched-MoE `EXPERT_GRID` GEMM
+    /// (`native_gemm_i8cm_kq.comp -DEXPERT_GRID`) for `Q4_K`, `Q6_K`, and `MXFP4`: same bucketed
+    /// expert contract and push layout as [`Self::matmul_mmq_experts_with`], gated behind
+    /// `moe.coopmat_experts` and a verified int8 coopmat fragment layout
+    /// (`VulkanBackend::moe_i8cm_ready`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"
+    )]
+    pub fn matmul_i8cm_kq_experts(
+        &self,
+        dtype: infr_core::DType,
+        stage: &'static str,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        w: &dyn Buffer,
+        w_base: usize,
+        stride: usize,
+        counts: &dyn Buffer,
+        offsets: &dyn Buffer,
+        c: &dyn Buffer,
+        rows: usize,
+        k: usize,
+        n: usize,
+        n_expert: usize,
+        n_used: usize,
+    ) {
+        if !self.native_k_fits("matmul_i8cm_kq_experts", k) {
+            return;
+        }
+        let avg_rows = rows.saturating_mul(n_used) / n_expert.max(1);
+        let small_tile = avg_rows <= self.tuning().moe_mmq_bm32_max_avg_rows;
+        let bm: usize = if small_tile { 32 } else { 64 };
+        let bn: usize = MOE_EXPERT_BN;
+        let (name, spv) = crate::kernels::native_gemm_i8cm_kq_xp_spv(
+            dtype,
+            small_tile,
+            self.be.i8cm_build_layout(),
+        )
+        .unwrap_or_else(|| {
+            panic!("matmul_i8cm_kq_experts: no EXPERT_GRID int8 coopmat build for {dtype:?}")
+        });
+        let Some(gx) = self.expert_grid_x_or_refuse(name, dtype, rows, bm, n, bn) else {
+            return;
+        };
+        let Some(stride_bytes) = self.expert_stride(dtype, stride) else {
+            return;
+        };
+        let arena_addr = w.device_addr().expect(
+            "resident-BDA weight: matmul_i8cm_kq_experts requires a u64 BDA device address",
+        );
+        self.label_next(stage);
+        if self.op_shapes {
+            self.next_label
+                .set(Some(intern_label(format!("{stage}:{name}:{k}x{n}"))));
+        }
+        let kern = self.be.kernel_sg(name, spv, 6, 24, 32);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&stride_bytes.to_ne_bytes());
+        push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let bufs = [
+            Self::vkb(qa),
+            Self::vkb(dact),
+            Self::vkb(sact),
+            Self::vkb(counts),
+            Self::vkb(offsets),
+            Self::vkb(c),
+        ];
+        self.math(om::int8(Q8_PLAIN));
+        self.dispatch3(kern, &bufs, 1, &push, gx, n_expert as u32, 1);
+    }
+
     /// [`Self::matmul_mmq_experts`]'s paged twin: `arena` is a `GpuPager` arena (uniform slots)
     /// and `lut` a buffer of resident SLOT INDICES; the kernel resolves each bucket's arena
     /// address as `arena_base + uint64_t(lut[lut_base + expert]) * slot_bytes` instead of

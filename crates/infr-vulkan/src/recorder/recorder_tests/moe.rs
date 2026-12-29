@@ -80,6 +80,11 @@ fn moe_mmq_table_matches_frozen_names() {
         (D::Nvfp4, "nvfp4", 6),
         (D::Q2_0, "q2_0", 6),
         (D::Pq2_0, "pq2_0", 6),
+        (D::Q1_0, "q1_0", 6),
+        (D::Pq1_0, "pq1_0", 6),
+        (D::Tq1_0, "tq1_0", 6),
+        (D::Ptq1_0, "ptq1_0", 6),
+        (D::Tq2_0, "tq2_0", 6),
     ];
     // Golden and MOE_MMQ_DTYPES must cover exactly the same set.
     assert_eq!(golden.len(), infr_core::tensor::MOE_MMQ_DTYPES.len());

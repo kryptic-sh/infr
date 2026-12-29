@@ -23,7 +23,7 @@
 #ifndef BM_TILE
 #define BM_TILE 64u
 #endif
-#if !defined(FMT_Q1_0) && !defined(FMT_TQ1_0)
+#if !defined(FMT_Q1_0) && !defined(FMT_TQ1_0) && !defined(FMT_TQ2_0)
 #ifndef Q2_0_QK
 #define Q2_0_QK 64u
 #endif
@@ -40,6 +40,9 @@
 #endif
 #define MMQ_QK uint(TQ1_0_QK)
 #define MMQ_BPB TQ1_0_BPB
+#elif defined(FMT_TQ2_0)
+#define MMQ_QK 256u
+#define MMQ_BPB 66u
 #else
 #define Q2_0_BPB (2u + Q2_0_QK / 4u)
 #define MMQ_QK Q2_0_QK
@@ -129,7 +132,7 @@ uvec2 rw2(uint wi) { return uvec2(nw[wi], nw[wi + 1u]); }
 #include "mmv_unpack_q1.glsl"
 #elif defined(FMT_TQ1_0)
 #include "mmv_unpack_tq1.glsl"
-#else
+#elif !defined(FMT_TQ2_0)
 #include "wb_unpack_q2.glsl"
 #endif
 uint mmq_read4(uint off) {
@@ -208,7 +211,7 @@ void main() {
         for (uint cc = li; cc < BN; cc += THREADS) {
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
             uint bd = (gelem / MMQ_QK) * MMQ_BPB;
-#if defined(FMT_TQ1_0)
+#if defined(FMT_TQ1_0) || defined(FMT_TQ2_0)
             uint sbd = bd + MMQ_BPB - 2u;
 #else
             uint sbd = bd;
@@ -226,6 +229,15 @@ void main() {
                 uint gp = p0 + q * 4u;
                 uint qw = mmq_read4(bd + mmv_tq1_src4(gp));
                 Bs[o + q] = uint(mmv_unpack_tq1_group4(gp, qw));
+            }
+#elif defined(FMT_TQ2_0)
+            uint p0 = gelem % 256u;
+            uint qoff = bd + (p0 / 128u) * 32u;
+            uint shift = 2u * ((p0 % 128u) / 32u);
+            [[unroll]] for (uint q = 0u; q < 8u; q++) {
+                uint qw = mmq_read4(qoff + q * 4u);
+                uint q4 = (qw >> shift) & 0x03030303u;
+                Bs[o + q] = (q4 + 0x7F7F7F7Fu) ^ 0x80808080u;
             }
 #else
             uint qbase = (bd + 2u + ((gelem % Q2_0_QK) >> 2u)) >> 2u;

@@ -218,6 +218,11 @@ pub(crate) const MMQ_DTYPES: &[(&str, infr_core::DType)] = {
         ("nvfp4", Nvfp4),
         ("q2_0", Q2_0),
         ("pq2_0", Pq2_0),
+        ("q1_0", Q1_0),
+        ("pq1_0", Pq1_0),
+        ("tq1_0", Tq1_0),
+        ("ptq1_0", Ptq1_0),
+        ("tq2_0", Tq2_0),
     ]
 };
 
@@ -914,6 +919,9 @@ pub(crate) struct Tuning {
     /// `moe.small_m` (`adapter`'s resident and paged arms, `moe_prefill_runs_int8`); also reported
     /// to the seam through `Backend::moe_experts_int8` for its prefill chunk cap.
     pub moe_int8_experts: bool,
+    /// `moe.coopmat_experts`: opt-in int8 cooperative-matrix `EXPERT_GRID` batched MoE expert
+    /// GEMM (`native_gemm_i8cm_*_xp` / `_xp32`) for `Q4_K`, `Q6_K`, and `MXFP4`.
+    pub moe_coopmat_experts: bool,
     /// `moe.coopvec`: opt-in `VK_NV_cooperative_vector` MoE expert GEMV over an F16 expert bank
     /// (`native_idm_f16_coopvec`, requires `caps.f16 && caps.coopvec_f16_f32`,
     /// `in_f % 32 == 0 && out_f % 16 == 0`, and a 64-byte aligned arena base and per-expert

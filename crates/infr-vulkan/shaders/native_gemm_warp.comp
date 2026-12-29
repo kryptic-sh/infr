@@ -98,7 +98,14 @@ const uint WM = 16u;
 const uint BM = 64u;
 const uint WM = 32u;
 #endif
-#ifdef NARROW_N
+#ifdef NARROW_N64
+#ifdef BM16
+#error "NARROW_N64 (BN=64) cannot compose with BM16 (WARPS_N=8 would require WN=8 < CM_N=16)"
+#endif
+const uint BN = 64u;
+const uint BK = 64u;
+const uint WN = 16u;
+#elif defined(NARROW_N)
 const uint BN = 128u;
 #ifdef BK32
 const uint BK = 32u;

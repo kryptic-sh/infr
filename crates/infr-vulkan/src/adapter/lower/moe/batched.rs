@@ -134,12 +134,23 @@ pub(super) fn batched_ffn(
     let dsa = pooled(pool, be_, "moe_dsa", npad * (nff / 32) * 2)?;
     let ye = pooled(pool, be_, "moe_ye", npad * ne * 4)?;
     // `quant_q8.experts_hi`: each stage whose GEMMs all have an outlier build quantizes
-    // on it and carries each block's outlier remainder (`vec2`, 8 bytes a block).
+    // on it and carries each block's outlier remainder (`vec2`, 8 bytes a block), unless the
+    // opt-in int8 cooperative-matrix `EXPERT_GRID` tier (`moe.coopmat_experts`) takes that stage.
+    let i8cm_stage_ok = |dt: infr_core::DType, k: usize, n: usize| {
+        be_.moe_i8cm_ready()
+            && crate::kernels::native_gemm_i8cm_kq_xp_block_align(dt).is_some_and(|align| {
+                k.is_multiple_of(align) && k.is_multiple_of(64) && n.is_multiple_of(64)
+            })
+    };
+    let gu_i8cm = i8cm_stage_ok(gdt, ne, gu_width)
+        && (fused_gate_up || ungated || i8cm_stage_ok(udt, ne, nff));
+    let down_i8cm = i8cm_stage_ok(ddt, nff, ne);
     let hi = be_.tuning().quant_q8_experts_hi;
     let gu_hi = hi
+        && !gu_i8cm
         && crate::recorder::moe_mmq_hi_ok(gdt)
         && (fused_gate_up || ungated || crate::recorder::moe_mmq_hi_ok(udt));
-    let down_hi = hi && crate::recorder::moe_mmq_hi_ok(ddt);
+    let down_hi = hi && !down_i8cm && crate::recorder::moe_mmq_hi_ok(ddt);
     let qha = if gu_hi {
         Some(pooled(pool, be_, "moe_qha", npad * (ne / 32) * 8)?)
     } else {
@@ -458,50 +469,99 @@ fn run_bucketed_experts(
     // `native_gemm_mmq_q2_k.comp`'s doc). Same split `down_needs_sact` already uses
     // below. Mirrored per-role here since gate/up can each independently be any
     // `MOE_MMQ_DTYPES` member.
+    let i8cm_xp_ok = |dt: infr_core::DType, k: usize, n: usize, has_hi: bool| {
+        ffn.be_.moe_i8cm_ready()
+            && !has_hi
+            && crate::kernels::native_gemm_i8cm_kq_xp_block_align(dt).is_some_and(|align| {
+                k.is_multiple_of(align) && k.is_multiple_of(64) && n.is_multiple_of(64)
+            })
+    };
     let gate_needs_sact = infr_core::tensor::moe_mmq_needs_sact(gdt);
-    rec.matmul_mmq_experts_with(
-        gdt,
-        "expert_gateup",
-        pool[&qa].as_ref(),
-        pool[&qda].as_ref(),
-        gate_needs_sact.then(|| pool[&qsa].as_ref()),
-        qh,
-        gw,
-        0,
-        stride,
-        counts,
-        offsets,
-        pool[&ge].as_ref(),
-        rows,
-        ne,
-        gu_width,
-        n_expert_local,
-        n_used,
-    );
+    if i8cm_xp_ok(gdt, ne, gu_width, qh.is_some()) {
+        rec.matmul_i8cm_kq_experts(
+            gdt,
+            "expert_gateup",
+            pool[&qa].as_ref(),
+            pool[&qda].as_ref(),
+            pool[&qsa].as_ref(),
+            gw,
+            0,
+            stride,
+            counts,
+            offsets,
+            pool[&ge].as_ref(),
+            rows,
+            ne,
+            gu_width,
+            n_expert_local,
+            n_used,
+        );
+    } else {
+        rec.matmul_mmq_experts_with(
+            gdt,
+            "expert_gateup",
+            pool[&qa].as_ref(),
+            pool[&qda].as_ref(),
+            gate_needs_sact.then(|| pool[&qsa].as_ref()),
+            qh,
+            gw,
+            0,
+            stride,
+            counts,
+            offsets,
+            pool[&ge].as_ref(),
+            rows,
+            ne,
+            gu_width,
+            n_expert_local,
+            n_used,
+        );
+    }
     if let Some(ue) = ue {
         // Split (qwen3moe, llama4): the up GEMM reads the same quantized activations
         // and writes its own buffer — disjoint from the gate GEMM, no barrier needed.
         let up_needs_sact = infr_core::tensor::moe_mmq_needs_sact(udt);
         rec.suppress_sync(true);
-        rec.matmul_mmq_experts_with(
-            udt,
-            "expert_gateup",
-            pool[&qa].as_ref(),
-            pool[&qda].as_ref(),
-            up_needs_sact.then(|| pool[&qsa].as_ref()),
-            qh,
-            r(up_exps)?,
-            0,
-            stride,
-            counts,
-            offsets,
-            pool[&ue].as_ref(),
-            rows,
-            ne,
-            nff,
-            n_expert_local,
-            n_used,
-        );
+        if i8cm_xp_ok(udt, ne, nff, qh.is_some()) {
+            rec.matmul_i8cm_kq_experts(
+                udt,
+                "expert_gateup",
+                pool[&qa].as_ref(),
+                pool[&qda].as_ref(),
+                pool[&qsa].as_ref(),
+                r(up_exps)?,
+                0,
+                stride,
+                counts,
+                offsets,
+                pool[&ue].as_ref(),
+                rows,
+                ne,
+                nff,
+                n_expert_local,
+                n_used,
+            );
+        } else {
+            rec.matmul_mmq_experts_with(
+                udt,
+                "expert_gateup",
+                pool[&qa].as_ref(),
+                pool[&qda].as_ref(),
+                up_needs_sact.then(|| pool[&qsa].as_ref()),
+                qh,
+                r(up_exps)?,
+                0,
+                stride,
+                counts,
+                offsets,
+                pool[&ue].as_ref(),
+                rows,
+                ne,
+                nff,
+                n_expert_local,
+                n_used,
+            );
+        }
         rec.suppress_sync(false);
         // llama4 weight-before-FFN: fold the gate/up GEMM outputs' packed per-pair routing weight
         // (`bucket_wts`, indexed the same way `ge`/`ue` are packed) into the SiLU activation
@@ -786,25 +846,46 @@ fn run_bucketed_experts(
     // self-computes its own min term in-shader (see the gate/up `_needs_sact` comment
     // above), same as the per-token path's dtype-gated `sact` use.
     let down_needs_sact = infr_core::tensor::moe_mmq_needs_sact(ddt);
-    rec.matmul_mmq_experts_with(
-        ddt,
-        "expert_down",
-        pool[&dqa].as_ref(),
-        pool[&dda].as_ref(),
-        down_needs_sact.then(|| pool[&dsa].as_ref()),
-        dh,
-        dw,
-        0,
-        down_stride,
-        counts,
-        offsets,
-        pool[&ye].as_ref(),
-        rows,
-        nff,
-        ne,
-        n_expert_local,
-        n_used,
-    );
+    if i8cm_xp_ok(ddt, nff, ne, dh.is_some()) {
+        rec.matmul_i8cm_kq_experts(
+            ddt,
+            "expert_down",
+            pool[&dqa].as_ref(),
+            pool[&dda].as_ref(),
+            pool[&dsa].as_ref(),
+            dw,
+            0,
+            down_stride,
+            counts,
+            offsets,
+            pool[&ye].as_ref(),
+            rows,
+            nff,
+            ne,
+            n_expert_local,
+            n_used,
+        );
+    } else {
+        rec.matmul_mmq_experts_with(
+            ddt,
+            "expert_down",
+            pool[&dqa].as_ref(),
+            pool[&dda].as_ref(),
+            down_needs_sact.then(|| pool[&dsa].as_ref()),
+            dh,
+            dw,
+            0,
+            down_stride,
+            counts,
+            offsets,
+            pool[&ye].as_ref(),
+            rows,
+            nff,
+            ne,
+            n_expert_local,
+            n_used,
+        );
+    }
     let residual_in = match residual {
         Some((res, dst_is_a)) => Some((r(res)?, dst_is_a)),
         None => None,

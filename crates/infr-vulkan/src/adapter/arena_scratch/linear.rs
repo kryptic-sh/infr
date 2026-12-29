@@ -407,8 +407,10 @@ fn collect_coopmat_gemm(
     w_off: usize,
     memo_prev: Option<ActiveMemo>,
 ) {
-    let warp_ok = out_f.is_multiple_of(128)
-        && crate::kernels::native_gemm_warp_kernel_name(dt).is_some()
+    let warp_ok = ((out_f.is_multiple_of(128)
+        && crate::kernels::native_gemm_warp_kernel_name(dt).is_some())
+        || (out_f.is_multiple_of(64)
+            && crate::kernels::native_gemm_warp_n64_kernel_name(dt).is_some()))
         && env.vk.gemm_warp;
     let f8_wide = out_f.is_multiple_of(256) && in_f.is_multiple_of(32);
     let f8_narrow = !f8_wide && out_f.is_multiple_of(128) && in_f.is_multiple_of(64);
@@ -484,9 +486,11 @@ fn collect_coopmat_gemm(
         && crate::kernels::native_gemm_warp_n128_direct_kernel_name(dt).is_some();
     let use_ag = !use_direct
         && crate::kernels::native_gemm_warp_on(env.tuning, dt)
-        && out_f.is_multiple_of(128)
         && k64
-        && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some()
+        && ((out_f.is_multiple_of(128)
+            && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some())
+            || (out_f.is_multiple_of(64)
+                && crate::kernels::native_gemm_warp_n64_ag_kernel_name(dt).is_some()))
         && env.vk.gemm_warp;
     let mpad = m.div_ceil(64) * 64;
     if use_ag {

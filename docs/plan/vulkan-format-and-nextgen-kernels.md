@@ -1,6 +1,6 @@
 # Vulkan format completeness and next-generation kernels
 
-**Status:** in progress (2026-12-30; Slice 1 done, Slices 2–5 not started).
+**Status:** in progress (2026-12-30; Slices 1–2 done, Slices 3–5 not started).
 Follows
 [`docs/internals/shader-guidelines.md`](../internals/shader-guidelines.md):
 single-body `#ifdef` variants, `spirv-val` (`shader_builtin_lint`), CPU/oracle
@@ -22,23 +22,31 @@ synchronization, and decode-replay eligibility.
   routes asserting the new kernels dispatch without host fallback, and
   `precision_table.rs` coverage.
 
-## Slice 2 — MoE format and cooperative-matrix expansion
+## Slice 2 — MoE format and cooperative-matrix expansion (done)
 
-- **Cooperative-matrix `EXPERT_GRID`:** add f16 / int8 WMMA `EXPERT_GRID` builds
-  for `Q4_K`, `Q6_K`, and `MXFP4`, addressing the scalar `dp4a` MoE prefill gap
-  recorded in [`mxfp4-moe-vulkan-speed`](../backlog/mxfp4-moe-vulkan-speed.md)
-  and [`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md).
-- **`BN=64` warp GEMM for `out_f % 128 != 0` dense `Q8_0`:** add a `BN=64`
-  `native_gemm_warp` variant so non-128-multiple `Q8_0` dense projections (such
-  as `4096x2880` `o_proj` in `gpt-oss-20b`,
+- **Cooperative-matrix `EXPERT_GRID`:** add opt-in int8 WMMA `EXPERT_GRID`
+  builds (`native_gemm_i8cm_kq.comp -DEXPERT_GRID`, gated behind
+  `moe.coopmat_experts`, default off until measured) for `Q4_K`, `Q6_K`, and
+  `MXFP4` (`BM=64` `_xp` and `BM=32` `_xp32` plus `_gfx12` twins), addressing
+  the scalar `dp4a` MoE prefill gap recorded in
+  [`mxfp4-moe-vulkan-speed`](../backlog/mxfp4-moe-vulkan-speed.md) and
+  [`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md).
+- **`BN=64` warp GEMM for `out_f % 128 != 0` dense `Q8_0`:** add `-DNARROW_N64`
+  (`BN=64`, `BK=64`) `native_gemm_warp_q8_0_n64*` variants so non-128-multiple
+  `Q8_0` dense projections (such as `4096x2880` `o_proj` in `gpt-oss-20b`,
   [`mxfp4-moe-vulkan-speed`](../backlog/mxfp4-moe-vulkan-speed.md)) stay on the
   warp GEMM instead of falling back.
 - **Bonsai & `TQ2_0` batched MoE and wide MMQ parity:** add batched `moe_mmq`
-  and `native_mmv_idm` for Bonsai (`Q2_0`, `PQ2_0`, `Q1_0`, `PQ1_0`, `TQ1_0`,
-  `PTQ1_0`) and `TQ2_0`, plus `native_gemm_mmq_wide` for `PQ2_0`, `Q1_0`,
-  `PQ1_0`, `TQ1_0`, and `PTQ1_0` (keeping `moe_mmq_ok` / `moe_mmq_needs_sact`
-  drift tests in sync; remaining speed sweeps tracked in
+  (`_xp`, `_xp32`, `_xpg`, `_xpg32`), dense `native_gemm_mmq_tq2_0`, and
+  `native_mmv_idm` for Bonsai (`Q2_0`, `PQ2_0`, `Q1_0`, `PQ1_0`, `TQ1_0`,
+  `PTQ1_0`) and `TQ2_0` (with `native_gemm_mmq_wide` already covering all six
+  Bonsai formats, keeping `moe_mmq_ok` / `moe_mmq_needs_sact` drift tests in
+  sync; remaining speed sweeps tracked in
   [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md)).
+- **Verified by:** `every_compiled_spv_passes_spirv_val`,
+  `moe_coopmat_bonsai_parity` live RX 7900 XTX GPU parity tests,
+  `precision_table.rs`, `precision_tokens/*.snap`, and
+  `tuning/snapshots/*.toml`.
 
 ## Slice 3 — Codebook (`IQ1`/`IQ2`/`IQ3`) and `TQ2_0` prefill/multi-row
 

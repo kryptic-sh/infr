@@ -304,6 +304,16 @@ pub(super) const MMQ: &[Entry] = &[
         "native_gemm_mmq_ptq1_0_res",
         &["-DFMT_TQ1_0", "-DTQ1_0_QK=128", "-DUSE_RES"],
     ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_tq2_0",
+        &["-DFMT_TQ2_0"],
+    ),
+    (
+        "native_gemm_mmq_q2_0",
+        "native_gemm_mmq_tq2_0_res",
+        &["-DFMT_TQ2_0", "-DUSE_RES"],
+    ),
     // Non-coopmat float-weight prefill GEMM ("fma-warp" tier, see native_gemm_fma.comp): the
     // shared-memory fma warptile for f16/bf16/f32 weights on devices without a usable f16
     // coopmat (the adapter's `nc_fma`). No subgroup ops, no f16 extensions — dispatchable on
@@ -1400,6 +1410,11 @@ pub(super) const WARP: &[Entry] = &[
     ),
     (
         "native_gemm_warp",
+        "native_gemm_warp_q8_0_n64",
+        &["-DFMT_Q8_0", "-DNARROW_N64"],
+    ),
+    (
+        "native_gemm_warp",
         "native_gemm_warp_q4k_sk",
         &["-DFMT_Q4K", "-DNARROW_N", "-DSPLIT_K"],
     ),
@@ -1462,6 +1477,11 @@ pub(super) const WARP: &[Entry] = &[
         "native_gemm_warp",
         "native_gemm_warp_q8_0_n128_ag",
         &["-DFMT_Q8_0", "-DNARROW_N", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q8_0_n64_ag",
+        &["-DFMT_Q8_0", "-DNARROW_N64", "-DA_GLOBAL"],
     ),
     (
         "native_gemm_warp",
@@ -1915,6 +1935,11 @@ pub(super) const WARP: &[Entry] = &[
         "native_gemm_warp",
         "native_gemm_warp_q8_0_n128_ag_bm32",
         &["-DFMT_Q8_0", "-DNARROW_N", "-DA_GLOBAL", "-DBM32"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q8_0_n64_ag_bm32",
+        &["-DFMT_Q8_0", "-DNARROW_N64", "-DA_GLOBAL", "-DBM32"],
     ),
     // BM=16 row-tile variants — one coopmat M-frag floor, mirroring the BM=32 family above but
     // for the m<=~12-16 sub-band where BM=32's own tile is still ~half masked waste (see

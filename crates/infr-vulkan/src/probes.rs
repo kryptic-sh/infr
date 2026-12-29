@@ -248,6 +248,12 @@ impl VulkanBackend {
         self.i8cm_kq_wanted() && self.i8cm_layout().is_some()
     }
 
+    /// Whether the opt-in int8 cooperative-matrix batched-MoE expert GEMM
+    /// (`native_gemm_i8cm_*_xp` / `_xp32`, gated on `moe.coopmat_experts`) may be dispatched.
+    pub(crate) fn moe_i8cm_ready(&self) -> bool {
+        self.tuning().moe_coopmat_experts && self.i8cm_layout().is_some()
+    }
+
     /// Whether this run could dispatch the K-quant int8 coopmat GEMM, before the layout probe.
     fn i8cm_kq_wanted(&self) -> bool {
         self.tuning().i8cm_kq_enabled
@@ -269,7 +275,9 @@ impl VulkanBackend {
     /// opt-in, or [`Self::i8cm_kq_wanted`]), so a run that could not use one pays no init
     /// dispatch.
     pub(crate) fn verify_i8_coopmat_layout(&self) {
-        let wanted = self.tuning().gemm_i8_coopmat_q8 || self.i8cm_kq_wanted();
+        let wanted = self.tuning().gemm_i8_coopmat_q8
+            || self.i8cm_kq_wanted()
+            || self.tuning().moe_coopmat_experts;
         if !(self.shared.caps.i8_coopmat() && wanted) {
             return; // no int8 coopmat tier reachable this run — nothing to arm, nothing to check
         }

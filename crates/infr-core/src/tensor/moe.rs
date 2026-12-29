@@ -12,10 +12,6 @@ use super::DType;
 ///
 /// DELIBERATE EXCLUSIONS (these fall back to the looped id-GEMV expert path for prefill —
 /// correct, just slower; this doc is the SSOT for why each stays out):
-///   * `Tq1_0`/`Tq2_0` (ternary): the values ARE tiny signed ints, but no int8 staging is written
-///     for them. TQ1_0's base-3 digits (three packing regions per 256-block) would need their own;
-///     the float decode reads them a word at a time, so that is work to do, not a bar. No shipped
-///     MoE GGUF quantizes expert banks ternary, so neither earns a kernel until one does.
 ///   * `Iq1S`/`Iq1M`/`Iq2Xxs`/`Iq2Xs`/`Iq3Xxs` (remaining grid i-quants): NOT ALU-impossible —
 ///     the original "grid gather + sign staging is ALU-bound" rationale was DISPROVEN by the
 ///     shared-memory grid-LUT staging fix (grid_init(); see build/codegen.rs::gen_grids) and the
@@ -53,6 +49,11 @@ pub const MOE_MMQ_DTYPES: &[DType] = &[
     // the dense builds earn the full family.
     DType::Q2_0,
     DType::Pq2_0,
+    DType::Q1_0,
+    DType::Pq1_0,
+    DType::Tq1_0,
+    DType::Ptq1_0,
+    DType::Tq2_0,
 ];
 
 /// True for dtypes the batched-MoE dp4a mmq expert-GEMM family covers (gate/up/down each
@@ -104,6 +105,11 @@ pub const MOE_MMQ_PAGED_DTYPES: &[DType] = &[
     DType::Nvfp4,
     DType::Q2_0,
     DType::Pq2_0,
+    DType::Q1_0,
+    DType::Pq1_0,
+    DType::Tq1_0,
+    DType::Ptq1_0,
+    DType::Tq2_0,
 ];
 
 /// True for [`MOE_MMQ_DTYPES`] members with a paged (Scout-style GpuPager) batched expert-GEMM

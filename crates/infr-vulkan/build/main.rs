@@ -85,7 +85,12 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
             // init-time probe recognised (`caps::I8cmLayout`); the define only swaps the
             // `FRAG_ROW` macro, so the default build stays byte-identical. Every residual twin
             // added below is cloned too (`<stem>_res` -> `<stem>_res_gfx12`).
-            if src_stem == "native_gemm_i8cm_kq" && !base.2.iter().any(|d| d == "-DUSE_RES") {
+            if src_stem == "native_gemm_i8cm_kq"
+                && !base
+                    .2
+                    .iter()
+                    .any(|d| d == "-DUSE_RES" || d == "-DEXPERT_GRID")
+            {
                 let mut res = base.2.clone();
                 res.push("-DUSE_RES".to_string());
                 out.push((family, (base.0.clone(), format!("{}_res", base.1), res)));

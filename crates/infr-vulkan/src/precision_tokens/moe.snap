@@ -34,6 +34,88 @@ native_idm_nvfp4_sg8_sg16
 moe_paged_hit
   1 const NOT_RESIDENT=0xFFFFFFFFu
 
+native_gemm_i8cm_mxfp4_xp
+native_gemm_i8cm_mxfp4_xp_gfx12
+  1 const BK_STEP=2u
+  1 const BT=64u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const MXFP4_BYTES=17u
+  2 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_i8cm_mxfp4_xp32
+native_gemm_i8cm_mxfp4_xp32_gfx12
+  1 const BK_STEP=2u
+  1 const BT=32u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const MXFP4_BYTES=17u
+  2 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_i8cm_q4k_xp
+native_gemm_i8cm_q4k_xp_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=64u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const SB_WORDS=36u
+  2 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_i8cm_q4k_xp32
+native_gemm_i8cm_q4k_xp32_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=32u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const SB_WORDS=36u
+  2 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_i8cm_q6k_xp
+native_gemm_i8cm_q6k_xp_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=64u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=2u
+  1 const SB_BYTES=210u
+  4 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_i8cm_q6k_xp32
+native_gemm_i8cm_q6k_xp32_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=32u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=2u
+  1 const SB_BYTES=210u
+  4 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
 native_gemm_mmq_iq2_s_xp
 native_gemm_mmq_iq2_s_xpg
 native_gemm_mmq_iq3_s_xp
@@ -42,14 +124,24 @@ native_gemm_mmq_iq4_nl_xp
 native_gemm_mmq_iq4_nl_xpg
 native_gemm_mmq_iq4_xs_xp
 native_gemm_mmq_iq4_xs_xpg
+native_gemm_mmq_pq1_0_xp
+native_gemm_mmq_pq1_0_xpg
 native_gemm_mmq_pq2_0_xp
 native_gemm_mmq_pq2_0_xpg
+native_gemm_mmq_ptq1_0_xp
+native_gemm_mmq_ptq1_0_xpg
+native_gemm_mmq_q1_0_xp
+native_gemm_mmq_q1_0_xpg
 native_gemm_mmq_q2_0_xp
 native_gemm_mmq_q2_0_xpg
 native_gemm_mmq_q4_0_xp
 native_gemm_mmq_q4_0_xpg
 native_gemm_mmq_q6k_xp
 native_gemm_mmq_q6k_xpg
+native_gemm_mmq_tq1_0_xp
+native_gemm_mmq_tq1_0_xpg
+native_gemm_mmq_tq2_0_xp
+native_gemm_mmq_tq2_0_xpg
   1 call unpackHalf2x16
   1 const BLK=32u
   1 const BM=64u
@@ -66,14 +158,24 @@ native_gemm_mmq_iq4_nl_xp32
 native_gemm_mmq_iq4_nl_xpg32
 native_gemm_mmq_iq4_xs_xp32
 native_gemm_mmq_iq4_xs_xpg32
+native_gemm_mmq_pq1_0_xp32
+native_gemm_mmq_pq1_0_xpg32
 native_gemm_mmq_pq2_0_xp32
 native_gemm_mmq_pq2_0_xpg32
+native_gemm_mmq_ptq1_0_xp32
+native_gemm_mmq_ptq1_0_xpg32
+native_gemm_mmq_q1_0_xp32
+native_gemm_mmq_q1_0_xpg32
 native_gemm_mmq_q2_0_xp32
 native_gemm_mmq_q2_0_xpg32
 native_gemm_mmq_q4_0_xp32
 native_gemm_mmq_q4_0_xpg32
 native_gemm_mmq_q6k_xp32
 native_gemm_mmq_q6k_xpg32
+native_gemm_mmq_tq1_0_xp32
+native_gemm_mmq_tq1_0_xpg32
+native_gemm_mmq_tq2_0_xp32
+native_gemm_mmq_tq2_0_xpg32
   1 call unpackHalf2x16
   1 const BLK=32u
   1 const BM=32u
@@ -399,6 +501,26 @@ native_mmv_idm_nvfp4
 native_mmv_idm_nvfp4_paged
 native_mmv_idm_nvfp4_paged_sg16
 native_mmv_idm_nvfp4_sg16
+native_mmv_idm_pq1_0
+native_mmv_idm_pq1_0_paged
+native_mmv_idm_pq1_0_paged_sg16
+native_mmv_idm_pq1_0_sg16
+native_mmv_idm_pq2_0
+native_mmv_idm_pq2_0_paged
+native_mmv_idm_pq2_0_paged_sg16
+native_mmv_idm_pq2_0_sg16
+native_mmv_idm_ptq1_0
+native_mmv_idm_ptq1_0_paged
+native_mmv_idm_ptq1_0_paged_sg16
+native_mmv_idm_ptq1_0_sg16
+native_mmv_idm_q1_0
+native_mmv_idm_q1_0_paged
+native_mmv_idm_q1_0_paged_sg16
+native_mmv_idm_q1_0_sg16
+native_mmv_idm_q2_0
+native_mmv_idm_q2_0_paged
+native_mmv_idm_q2_0_paged_sg16
+native_mmv_idm_q2_0_sg16
 native_mmv_idm_q4_0
 native_mmv_idm_q4_0_paged
 native_mmv_idm_q4_0_paged_sg16
@@ -411,6 +533,14 @@ native_mmv_idm_q8_0
 native_mmv_idm_q8_0_paged
 native_mmv_idm_q8_0_paged_sg16
 native_mmv_idm_q8_0_sg16
+native_mmv_idm_tq1_0
+native_mmv_idm_tq1_0_paged
+native_mmv_idm_tq1_0_paged_sg16
+native_mmv_idm_tq1_0_sg16
+native_mmv_idm_tq2_0
+native_mmv_idm_tq2_0_paged
+native_mmv_idm_tq2_0_paged_sg16
+native_mmv_idm_tq2_0_sg16
   1 call unpackHalf2x16
   1 type float16_t
   1 type int16_t

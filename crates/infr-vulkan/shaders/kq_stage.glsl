@@ -274,6 +274,10 @@ int sum_i8x16(uvec4 v) {
 }
 #endif
 
+#ifndef KQ_ROW_END
+#define KQ_ROW_END pc.m
+#endif
+
 void prefetch(uint t0, uint o0, uint kb, uint tid) {
     uint nblk = pc.k / 32u;
     [[unroll]] for (uint i = 0u; i < A_PER; i++) {
@@ -281,9 +285,9 @@ void prefetch(uint t0, uint o0, uint kb, uint tid) {
         uint r = idx / (BK_STEP * 2u);
         uint q = idx % (BK_STEP * 2u);
         uint row = t0 + r;
-        pre_a[i] = row < pc.m ? qa4[row * (pc.k / 16u) + kb * 2u + q] : uvec4(0u);
+        pre_a[i] = row < KQ_ROW_END ? qa4[row * (pc.k / 16u) + kb * 2u + q] : uvec4(0u);
 #ifdef ACT_LO
-        pre_a2[i] = row < pc.m ? qlo4[row * (pc.k / 16u) + kb * 2u + q] : uvec4(0u);
+        pre_a2[i] = row < KQ_ROW_END ? qlo4[row * (pc.k / 16u) + kb * 2u + q] : uvec4(0u);
 #endif
     }
     [[unroll]] for (uint i = 0u; i < AS_PER; i++) {
@@ -291,7 +295,7 @@ void prefetch(uint t0, uint o0, uint kb, uint tid) {
         uint r = idx / BK_STEP;
         uint ks = idx % BK_STEP;
         uint row = t0 + r;
-        bool live = idx < BT * BK_STEP && row < pc.m;
+        bool live = idx < BT * BK_STEP && row < KQ_ROW_END;
         uint at = row * nblk + kb + ks;
         pre_as[i] = live ? float(dact[at]) : 0.0;
         pre_sact[i] = live ? int(sact[at]) : 0;

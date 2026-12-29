@@ -860,8 +860,10 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
                 alloc_rows: m,
             });
         }
-        let warp_ok = out_f.is_multiple_of(128)
-            && crate::kernels::native_gemm_warp_kernel_name(dt).is_some()
+        let warp_ok = ((out_f.is_multiple_of(128)
+            && crate::kernels::native_gemm_warp_kernel_name(dt).is_some())
+            || (out_f.is_multiple_of(64)
+                && crate::kernels::native_gemm_warp_n64_kernel_name(dt).is_some()))
             && vk.gemm_warp;
         if matches!(dt, infr_core::DType::Q4K) && !warp_ok && caps.i8_dot && tuning.gemm_mmq {
             return Some(Q8Consumer {

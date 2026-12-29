@@ -72,13 +72,27 @@ const uint THREADS = NSG * 32u;
 
 layout(local_size_x = THREADS, local_size_y = 1, local_size_z = 1) in;
 
+#if defined(USE_RES) && defined(EXPERT_GRID)
+#error "native_gemm_i8cm_kq: USE_RES and EXPERT_GRID are mutually exclusive"
+#endif
+
 layout(push_constant) uniform PC {
     uint m; uint n; uint k; uint w_base; uint w_lo; uint w_hi;
 } pc;
 layout(binding = 0) readonly buffer QA { uvec4 qa4[]; };       // [m, k] int8, 16 per uvec4
 layout(binding = 1) readonly buffer DA { float16_t dact[]; };  // [m, k/32]
 layout(binding = 2) readonly buffer SA { int16_t sact[]; };  // [m, k/32]
-#ifdef USE_RES
+#ifdef EXPERT_GRID
+// Batched-MoE all-experts-in-one-dispatch: gl_WorkGroupID.y = expert id; the packed activation
+// rows for expert e live at [offsets[e], offsets[e]+counts[e]). pc.m is repurposed as the
+// per-expert BYTE stride applied onto the 64-bit BDA weight pointer (same contract as
+// native_gemm_mmq_*.comp -DSTREAMED -DEXPERT_GRID).
+layout(binding = 3) readonly buffer CNT { uint counts[]; };
+layout(binding = 4) readonly buffer OFF { uint offsets[]; };
+layout(binding = 5) writeonly buffer CB { float c[]; };        // [n_pairs, n] packed
+uint kq_row_end;
+#define KQ_ROW_END kq_row_end
+#elif defined(USE_RES)
 layout(binding = 3) readonly buffer RES { float res[]; };      // [m, n] fused residual
 layout(binding = 4) writeonly buffer CB { float c[]; };        // [m, n]
 #else
@@ -88,10 +102,21 @@ layout(binding = 3) writeonly buffer CB { float c[]; };        // [m, n]
 #include "kq_stage.glsl"
 
 void main() {
+#ifdef EXPERT_GRID
+    uint tiles_w = pc.n / BW;
+    uint ex = gl_WorkGroupID.y;
+    uint cnt = counts[ex];
+    if ((gl_WorkGroupID.x / tiles_w) * BT >= cnt) { return; }
+    uint t0 = offsets[ex] + (gl_WorkGroupID.x / tiles_w) * BT;
+    kq_row_end = offsets[ex] + cnt;
+    uint o0 = (gl_WorkGroupID.x % tiles_w) * BW;
+    w_addr = arena_base(pc.w_lo, pc.w_hi) + uint64_t(ex) * uint64_t(pc.m);
+#else
     w_addr = arena_base(pc.w_lo, pc.w_hi);
     uint tiles_t = (pc.m + BT - 1u) / BT;
     uint t0 = (gl_WorkGroupID.x % tiles_t) * BT;
     uint o0 = (gl_WorkGroupID.x / tiles_t) * BW;
+#endif
     uint tid = gl_LocalInvocationIndex;
     uint sg = gl_SubgroupID;
     uint lane = gl_SubgroupInvocationID;
@@ -212,7 +237,7 @@ void main() {
             uint oc = o0 + ww0 + cf * FRAG + col;
             [[unroll]] for (uint e = 0u; e < 8u; e++) {
                 uint tr = FRAG_ROW_AT(t0 + wt0 + r * FRAG, e, rhalf);
-                if (tr < pc.m) {
+                if (tr < KQ_ROW_END) {
 #ifdef USE_RES
                     c[tr * pc.n + oc] = res[tr * pc.n + oc] + sums[s + e];
 #else

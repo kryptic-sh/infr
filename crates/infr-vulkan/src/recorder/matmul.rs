@@ -307,6 +307,8 @@ impl<'a> Recorder<'a> {
             } else if n.is_multiple_of(128) && k.is_multiple_of(64) {
                 // The narrow tile's k-stage is 64 wide with no tail guard.
                 crate::kernels::native_gemm_warp_n128_kernel_name(dtype).map(|_| 128usize)
+            } else if n.is_multiple_of(64) && k.is_multiple_of(64) {
+                crate::kernels::native_gemm_warp_n64_kernel_name(dtype).map(|_| 64usize)
             } else {
                 None
             }
@@ -331,6 +333,7 @@ impl<'a> Recorder<'a> {
             (Some(256), infr_core::DType::Q5K) => "native_gemm_warp_q5k",
             (Some(256), infr_core::DType::Q6K) => "native_gemm_warp_q6k",
             (Some(256), infr_core::DType::Q8_0) => "native_gemm_warp_q8_0",
+            (Some(64), infr_core::DType::Q8_0) => "native_gemm_warp_q8_0_n64",
             (Some(_), infr_core::DType::Bf16) => "native_gemm_warp_bf16_n128",
             (Some(_), infr_core::DType::Q3K) => "native_gemm_warp_q3k_n128",
             (Some(_), infr_core::DType::Q5_0) => "native_gemm_warp_q5_0_n128",
@@ -616,11 +619,18 @@ impl<'a> Recorder<'a> {
         // split-K). Bit-identical to the wide tile (both BK=64, same k-accumulation order).
         // `gemm_warp.wide_tile` restores the old BN=256 tile for A/B.
         let (use_wide, small_bm, bm16) = gemm_warp_tile_choice(self.tuning(), m, n);
-        let bm16 = bm16
+        let n128 = n.is_multiple_of(128);
+        let bm16 = (bm16 && n128)
             .then(|| crate::kernels::native_gemm_warp_n128_ag_bm16_kernel_name(dtype))
             .flatten();
         let bm32 = small_bm
-            .then(|| crate::kernels::native_gemm_warp_n128_ag_bm32_kernel_name(dtype))
+            .then(|| {
+                if n128 {
+                    crate::kernels::native_gemm_warp_n128_ag_bm32_kernel_name(dtype)
+                } else {
+                    crate::kernels::native_gemm_warp_n64_ag_bm32_kernel_name(dtype)
+                }
+            })
             .flatten();
         // Resident A_GLOBAL tile NAME the `_streamed` twin keys off — the weight is read by 64-bit
         // address, so nothing binds a resident SSBO; the getters report the tile name/availability.
@@ -637,11 +647,17 @@ impl<'a> Recorder<'a> {
         } else if let Some(name) = bm16 {
             (name, 128, 16)
         } else if let Some(name) = bm32 {
-            (name, 128, 32)
-        } else {
+            (name, if n128 { 128 } else { 64 }, 32)
+        } else if n128 {
             (
                 crate::kernels::native_gemm_warp_n128_ag_kernel_name(dtype).expect("ag n128 name"),
                 128,
+                64,
+            )
+        } else {
+            (
+                crate::kernels::native_gemm_warp_n64_ag_kernel_name(dtype).expect("ag n64 name"),
+                64,
                 64,
             )
         };

@@ -518,6 +518,108 @@ pub(super) fn moe_mmq_desc(dtype: infr_core::DType) -> Option<MoeMmqDesc> {
                 g::native_gemm_mmq_pq2_0_xpg32_spv(),
             ),
         },
+        D::Q1_0 => MoeMmqDesc {
+            resident_nb: 6,
+            xp: ("native_gemm_mmq_q1_0_xp", g::native_gemm_mmq_q1_0_xp_spv()),
+            xp32: (
+                "native_gemm_mmq_q1_0_xp32",
+                g::native_gemm_mmq_q1_0_xp32_spv(),
+            ),
+            xp_wide: None,
+            xp_hi: None,
+            xpg: (
+                "native_gemm_mmq_q1_0_xpg",
+                g::native_gemm_mmq_q1_0_xpg_spv(),
+            ),
+            xpg32: (
+                "native_gemm_mmq_q1_0_xpg32",
+                g::native_gemm_mmq_q1_0_xpg32_spv(),
+            ),
+        },
+        D::Pq1_0 => MoeMmqDesc {
+            resident_nb: 6,
+            xp: (
+                "native_gemm_mmq_pq1_0_xp",
+                g::native_gemm_mmq_pq1_0_xp_spv(),
+            ),
+            xp32: (
+                "native_gemm_mmq_pq1_0_xp32",
+                g::native_gemm_mmq_pq1_0_xp32_spv(),
+            ),
+            xp_wide: None,
+            xp_hi: None,
+            xpg: (
+                "native_gemm_mmq_pq1_0_xpg",
+                g::native_gemm_mmq_pq1_0_xpg_spv(),
+            ),
+            xpg32: (
+                "native_gemm_mmq_pq1_0_xpg32",
+                g::native_gemm_mmq_pq1_0_xpg32_spv(),
+            ),
+        },
+        D::Tq1_0 => MoeMmqDesc {
+            resident_nb: 6,
+            xp: (
+                "native_gemm_mmq_tq1_0_xp",
+                g::native_gemm_mmq_tq1_0_xp_spv(),
+            ),
+            xp32: (
+                "native_gemm_mmq_tq1_0_xp32",
+                g::native_gemm_mmq_tq1_0_xp32_spv(),
+            ),
+            xp_wide: None,
+            xp_hi: None,
+            xpg: (
+                "native_gemm_mmq_tq1_0_xpg",
+                g::native_gemm_mmq_tq1_0_xpg_spv(),
+            ),
+            xpg32: (
+                "native_gemm_mmq_tq1_0_xpg32",
+                g::native_gemm_mmq_tq1_0_xpg32_spv(),
+            ),
+        },
+        D::Ptq1_0 => MoeMmqDesc {
+            resident_nb: 6,
+            xp: (
+                "native_gemm_mmq_ptq1_0_xp",
+                g::native_gemm_mmq_ptq1_0_xp_spv(),
+            ),
+            xp32: (
+                "native_gemm_mmq_ptq1_0_xp32",
+                g::native_gemm_mmq_ptq1_0_xp32_spv(),
+            ),
+            xp_wide: None,
+            xp_hi: None,
+            xpg: (
+                "native_gemm_mmq_ptq1_0_xpg",
+                g::native_gemm_mmq_ptq1_0_xpg_spv(),
+            ),
+            xpg32: (
+                "native_gemm_mmq_ptq1_0_xpg32",
+                g::native_gemm_mmq_ptq1_0_xpg32_spv(),
+            ),
+        },
+        D::Tq2_0 => MoeMmqDesc {
+            resident_nb: 6,
+            xp: (
+                "native_gemm_mmq_tq2_0_xp",
+                g::native_gemm_mmq_tq2_0_xp_spv(),
+            ),
+            xp32: (
+                "native_gemm_mmq_tq2_0_xp32",
+                g::native_gemm_mmq_tq2_0_xp32_spv(),
+            ),
+            xp_wide: None,
+            xp_hi: None,
+            xpg: (
+                "native_gemm_mmq_tq2_0_xpg",
+                g::native_gemm_mmq_tq2_0_xpg_spv(),
+            ),
+            xpg32: (
+                "native_gemm_mmq_tq2_0_xpg32",
+                g::native_gemm_mmq_tq2_0_xpg32_spv(),
+            ),
+        },
         _ => return None,
     };
     Some(d)

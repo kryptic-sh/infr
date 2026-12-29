@@ -27,6 +27,10 @@ pub(super) enum ActKind {
     ReluSquared,
     /// `Op::GatedActFused` squared ReLU: `relu2_mul_fused`.
     ReluSquaredFused,
+    /// `Op::GatedAct` Situ: `situ_mul`.
+    Situ,
+    /// `Op::GatedActFused` Situ: `situ_mul_fused`.
+    SituFused,
 }
 
 impl ActKind {
@@ -41,6 +45,8 @@ impl ActKind {
             Self::GeluFused => &["gelu_mul_fused"],
             Self::ReluSquared => &["relu2_mul"],
             Self::ReluSquaredFused => &["relu2_mul_fused"],
+            Self::Situ => &["situ_mul"],
+            Self::SituFused => &["situ_mul_fused"],
         }
     }
 
@@ -54,6 +60,10 @@ impl ActKind {
             Self::Gelu | Self::GeluFused => Activation::Gelu,
             Self::Sigmoid => Activation::Sigmoid,
             Self::ReluSquared | Self::ReluSquaredFused => Activation::ReluSquared,
+            Self::Situ | Self::SituFused => Activation::Situ {
+                beta: 20.0,
+                linear_beta: 30.0,
+            },
         }
     }
 
@@ -130,7 +140,8 @@ pub(super) fn run_act(be: &VulkanBackend, kind: ActKind, gate: &[f32], up: &[f32
         ActKind::SiluFused
         | ActKind::SiluFusedPostClamped
         | ActKind::GeluFused
-        | ActKind::ReluSquaredFused => {
+        | ActKind::ReluSquaredFused
+        | ActKind::SituFused => {
             let gu = f32_input(&mut g, 2 * n);
             g.push(Op::GatedActFused {
                 gu,
@@ -190,7 +201,25 @@ pub(super) fn act_reference(
                 Activation::Sigmoid => return u.div(Bounded::exact(1.0).add(g.neg().exp())),
                 Activation::ReluSquared => return relu_squared_mul(g, u),
                 Activation::SwigluOai => unreachable!("no Vulkan dense kernel computes SwigluOai"),
-                Activation::Situ { .. } => unreachable!("no Vulkan dense kernel computes Situ"),
+                Activation::Situ { beta, linear_beta } => {
+                    let b = Bounded::exact(beta);
+                    let gt = g
+                        .div(b)
+                        .clamp(-SAFE_TANH_MAX_ARG, SAFE_TANH_MAX_ARG)
+                        .tanh()
+                        .mul(b)
+                        .div(Bounded::exact(1.0).add(g.neg().exp()));
+                    let ut = if linear_beta > 0.0 {
+                        let lb = Bounded::exact(linear_beta);
+                        u.div(lb)
+                            .clamp(-SAFE_TANH_MAX_ARG, SAFE_TANH_MAX_ARG)
+                            .tanh()
+                            .mul(lb)
+                    } else {
+                        u
+                    };
+                    return gt.mul(ut);
+                }
             };
             let a = match clamp {
                 Some(SwigluClamp::PostAct(l)) => a.min(l),
@@ -214,6 +243,8 @@ pub(super) fn activation_cases() -> Vec<Case> {
         GeluFused,
         ReluSquared,
         ReluSquaredFused,
+        Situ,
+        SituFused,
     ]
     .into_iter()
     .map(|kind| Case {

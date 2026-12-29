@@ -778,7 +778,7 @@ fn synthetic_kimi_k3_and_k31_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_kimi_k3_and_k31_refuse_non_cpu_backends() {
+fn synthetic_kimi_k3_and_k31_refuse_metal_and_ep_backends() {
     for (tag, spec) in [
         ("kimi-k3", k3_default_spec()),
         ("kimi-k31", k31_default_spec()),
@@ -786,12 +786,149 @@ fn synthetic_kimi_k3_and_k31_refuse_non_cpu_backends() {
         let model = kimi_k3_model(spec);
         let tmp = TempGguf::write(&format!("{tag}-refusal"), &model);
         let seam = load(&tmp, ORACLE_KV).expect("load");
-        let vk_err = seam
-            .vulkan_session(32)
-            .err()
-            .unwrap_or_else(|| panic!("vulkan_session must refuse {tag}"))
+        let metal_err = seam
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Metal,
+                |_| {},
+                SHORT_PROMPT,
+                0,
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |_, _| 0,
+            )
+            .expect_err("Metal must refuse kimi-k3/kimi-k31")
             .to_string();
-        assert!(vk_err.contains("not yet implemented"), "{vk_err}");
+        assert!(
+            metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
+            "{tag} metal: {metal_err}"
+        );
+        let ep_err = seam
+            .generate_ep_ids(&[0, 1], SHORT_PROMPT, 1, |_| {})
+            .expect_err("expert_parallel must refuse kimi-k3/kimi-k31")
+            .to_string();
+        assert!(
+            ep_err.contains(tag) && ep_err.contains("not yet implemented"),
+            "{tag} ep: {ep_err}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn synthetic_kimi_k3_and_k31_vulkan_matches_cpu() {
+    let Some(_vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let prof_ops =
+        infr_testkit::switch("INFR_PROF_OPS", std::env::var_os("INFR_PROF_OPS")) == Some(true);
+    if prof_ops {
+        infr_prof_rt::arm_device_report();
+    }
+    let decode_tokens: [u32; 4] = [14, 29, 7, 52];
+
+    for (tag, spec, kv, bound, is_quant) in [
+        ("kimi-k3-f32", k3_default_spec(), "f16", 1.5e-2f32, false),
+        ("kimi-k31-f32", k31_default_spec(), "f16", 1.5e-2f32, false),
+        (
+            "kimi-k3-q8",
+            ModelSpec {
+                expert_dtype: DType::Q8_0,
+                ..k3_default_spec()
+            },
+            "f16",
+            3.0e-2f32,
+            true,
+        ),
+        (
+            "kimi-k31-q8",
+            ModelSpec {
+                expert_dtype: DType::Q8_0,
+                ..k31_default_spec()
+            },
+            "f16",
+            3.0e-2f32,
+            true,
+        ),
+    ] {
+        let model = kimi_k3_model(spec);
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load(&tmp, kv).expect("kimi-k3 model loads");
+        if !is_quant {
+            for prompt in PROMPTS {
+                let cpu_p = loaded.prefill_logits_cpu(prompt).expect("cpu prefill");
+                let vk_p = loaded
+                    .prefill_logits_vulkan(prompt)
+                    .expect("vulkan prefill");
+                let err = max_abs_diff(&cpu_p, &vk_p);
+                println!(
+                    "{tag} prefill ({} tok): max |logit diff| {err:e}",
+                    prompt.len()
+                );
+                assert!(
+                    err < bound,
+                    "{tag} prefill ({} tok) diverges on Vulkan: {err:e} (bound {bound:e})",
+                    prompt.len()
+                );
+            }
+        }
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |c| {
+                    c.prof.ops = prof_ops;
+                    if is_quant {
+                        c.kernels.vulkan.tune.pin("mmv_mrow.enabled", "false");
+                        c.kernels.vulkan.tune.pin("gemm.mmq", "false");
+                        c.kernels.vulkan.tune.pin("moe.int8_experts", "false");
+                    }
+                },
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
+            assert!(
+                rel < bound,
+                "{tag} prefill+{}-decode rel diff on Vulkan: {rel:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
     }
 }
 

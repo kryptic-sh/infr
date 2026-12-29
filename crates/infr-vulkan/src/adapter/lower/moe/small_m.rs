@@ -716,9 +716,26 @@ fn small_m_gate_up(
             (Activation::ReluSquared, _) => {
                 rec.relu2_mul_fused(gubuf.get(pool), abuf.get(pool), n_slots, nff)
             }
-            (Activation::Situ { .. }, _) => {
-                return Err(be("vulkan adapter: small-m MoeFfn Situ unsupported"));
-            }
+            (Activation::Situ { beta, linear_beta }, Some((dqa, dda, dsa))) => rec
+                .situ_mul_fused_q8(
+                    gubuf.get(pool),
+                    abuf.get(pool),
+                    dqa,
+                    dda,
+                    dsa,
+                    n_slots,
+                    nff,
+                    beta,
+                    linear_beta,
+                ),
+            (Activation::Situ { beta, linear_beta }, None) => rec.situ_mul_fused(
+                gubuf.get(pool),
+                abuf.get(pool),
+                n_slots,
+                nff,
+                beta,
+                linear_beta,
+            ),
         }
     } else {
         // Split per-role expert GEMVs: gate/up read the shared row; down reads each slot's act.
@@ -892,9 +909,25 @@ fn small_m_gate_up(
             (Activation::ReluSquared, _) => {
                 rec.relu2_mul(gbuf.get(pool), ubuf.get(pool), abuf.get(pool), n_act)
             }
-            (Activation::Situ { .. }, _) => {
-                return Err(be("vulkan adapter: small-m MoeFfn Situ unsupported"));
-            }
+            (Activation::Situ { beta, linear_beta }, Some((dqa, dda, dsa))) => rec.situ_mul_q8(
+                gbuf.get(pool),
+                ubuf.get(pool),
+                abuf.get(pool),
+                dqa,
+                dda,
+                dsa,
+                n_act,
+                beta,
+                linear_beta,
+            ),
+            (Activation::Situ { beta, linear_beta }, None) => rec.situ_mul(
+                gbuf.get(pool),
+                ubuf.get(pool),
+                abuf.get(pool),
+                n_act,
+                beta,
+                linear_beta,
+            ),
         }
     }
     Ok(())

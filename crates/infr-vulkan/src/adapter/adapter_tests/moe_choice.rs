@@ -67,6 +67,15 @@ fn batched_moe_act_q8_fusion_requires_plain_down_and_a_q8_activation() {
     assert!(!fuses_act_q8(Activation::Gelu, false, true, 16, 32));
     assert!(fuses_act_q8(Activation::Gelu, false, false, 16, 256));
     assert!(!fuses_act_q8(Activation::Gelu, false, true, 16, 256));
+    // Situ fuses via `situ_mul_q8` / `situ_mul_fused_q8` when gated, plain down, 32-aligned.
+    let situ = Activation::Situ {
+        beta: 2.0,
+        linear_beta: 1.5,
+    };
+    assert!(fuses_act_q8(situ, false, false, 16, 256));
+    assert!(!fuses_act_q8(situ, false, true, 16, 256));
+    assert!(!fuses_act_q8(situ, false, false, 16, 48));
+    assert!(!fuses_act_q8(situ, true, false, 16, 256));
     // Ungated ReluSquared fuses via `relu_squared_q8`; gated ReluSquared and Sigmoid do not.
     assert!(fuses_act_q8(Activation::ReluSquared, true, false, 16, 256));
     assert!(!fuses_act_q8(Activation::ReluSquared, true, true, 16, 256));

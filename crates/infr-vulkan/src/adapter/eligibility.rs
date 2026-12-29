@@ -371,6 +371,7 @@ pub(super) fn graph_decode_refusal_with_kv(
             | Op::Silu { .. }
             | Op::ReluSquared { .. }
             | Op::PleGate { .. }
+            | Op::AttnRes { .. }
             | Op::HyperConnectPreGated { .. }
             | Op::HyperConnectPostGated { .. }
             | Op::HyperConnectMixIndep { .. }
@@ -421,7 +422,6 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             Op::AttnTemp { .. } => "AttnTemp",
             Op::IndexPool { .. } => "IndexPool",
             Op::IndexPoolSelect { .. } => "IndexPoolSelect",
-            Op::AttnRes { .. } => "AttnRes",
             _ => return None,
         };
         Some(DecodeRefusal::NoDynKernel { op, kind })

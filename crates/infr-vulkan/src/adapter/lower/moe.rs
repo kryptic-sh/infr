@@ -215,7 +215,10 @@ pub(in crate::adapter) fn fuses_act_q8(
         } else {
             matches!(
                 act,
-                Activation::Silu | Activation::Gelu | Activation::SwigluOai
+                Activation::Silu
+                    | Activation::Gelu
+                    | Activation::SwigluOai
+                    | Activation::Situ { .. }
             )
         }
 }
@@ -286,8 +289,13 @@ pub(in crate::adapter) fn moe_ffn(
             "vulkan adapter: Op::MoeFfn ungated is incompatible with fused_gate_up",
         ));
     }
-    if matches!(act, Activation::Situ { .. }) {
-        return Err(be("vulkan adapter: MoeFfn Situ unsupported"));
+    crate::adapter::moe_fields::check_situ_params(*act, "MoeFfn")?;
+    if matches!(act, Activation::Situ { .. })
+        && (*ungated || *weight_before || swiglu_clamp.is_some())
+    {
+        return Err(be(
+            "vulkan adapter: Op::MoeFfn Activation::Situ requires gated, output-weighted, unclamped experts",
+        ));
     }
     // Router gating (softmax vs sigmoid) and renormalization are `moe_topk` push-constant
     // flags — see its shader doc. `weight_before` (llama4: the routing weight scales the

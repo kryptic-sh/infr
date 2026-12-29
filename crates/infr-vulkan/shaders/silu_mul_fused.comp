@@ -15,8 +15,14 @@
 // `Activation::SwigluOai` over the fused gate|up rows — see shaders/silu_mul.comp for the
 // arithmetic, the push constants and the per-expert biases. Row `r` belongs to the expert
 // `row_expert[r]`.
-#if defined(SWIGLU_OAI) && (defined(GELU) || defined(RELU2) || defined(WEIGHT_BEFORE) || defined(POST_ACT_CLAMP))
+// -DSITU build (`situ_mul_fused`, `situ_mul_fused_q8`): Kimi-K3's
+// `Activation::Situ { beta, linear_beta }` over fused gate|up rows — see shaders/silu_mul.comp for
+// the arithmetic. Replaces `do_clamp`/`limit` with `beta`/`linear_beta` in the same 16-byte layout.
+#if defined(SWIGLU_OAI) && (defined(GELU) || defined(RELU2) || defined(SITU) || defined(WEIGHT_BEFORE) || defined(POST_ACT_CLAMP))
 #error "SWIGLU_OAI is its own activation and has no WEIGHT_BEFORE or POST_ACT_CLAMP form"
+#endif
+#if defined(SITU) && (defined(GELU) || defined(RELU2) || defined(WEIGHT_BEFORE) || defined(POST_ACT_CLAMP))
+#error "SITU is its own activation and has no GELU, RELU2, WEIGHT_BEFORE or POST_ACT_CLAMP form"
 #endif
 // -DWEIGHT_BEFORE build (`silu_mul_fused_weight_before`, `silu_mul_fused_q8_weight_before`): folds
 // llama4's per-row routing weight into the activation — `weights[idx / nff]` multiplies gate and
@@ -47,6 +53,8 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC {
     uint rows; uint nff; uint has_gate_b; uint has_up_b; float alpha; float limit;
 } pc;
+#elif defined(SITU)
+layout(push_constant) uniform PC { uint rows; uint nff; float beta; float linear_beta; } pc;
 #else
 layout(push_constant) uniform PC { uint rows; uint nff; uint do_clamp; float limit; } pc;
 #endif
@@ -106,7 +114,7 @@ void main() {
     float w = weights[r];
     g *= w;
 #endif
-#ifndef POST_ACT_CLAMP
+#if !defined(POST_ACT_CLAMP) && !defined(SITU)
     if (pc.do_clamp != 0u) { g = min(g, pc.limit); }
 #endif
 #ifdef GELU
@@ -115,6 +123,8 @@ void main() {
 #elif defined(RELU2)
     float p = max(g, 0.0);
     float a = p * p;
+#elif defined(SITU)
+    float a = (safe_tanh(g / pc.beta) * pc.beta) / (1.0 + exp(-g));
 #else
     float a = g / (1.0 + exp(-g));
 #endif
@@ -125,7 +135,13 @@ void main() {
 #ifdef WEIGHT_BEFORE
     u *= w;
 #endif
+#ifdef SITU
+    if (pc.linear_beta > 0.0) {
+        u = safe_tanh(u / pc.linear_beta) * pc.linear_beta;
+    }
+#else
     if (pc.do_clamp != 0u) { u = clamp(u, -pc.limit, pc.limit); }
+#endif
 #endif
     float v = a * u;
     y[idx] = v;

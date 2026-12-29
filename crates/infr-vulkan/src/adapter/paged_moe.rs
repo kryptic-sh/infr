@@ -405,13 +405,16 @@ fn paged_batched_arm_ok(
     let act_ok = if ungated {
         matches!(act, Activation::ReluSquared | Activation::Silu)
     } else if fused_gate_up {
-        // Fused callers ship GeGLU (gemma-4 MoE / DiffusionGemma), SwiGLU, or ReLU².
+        // Fused callers ship GeGLU (gemma-4 MoE / DiffusionGemma), SwiGLU, ReLU², or Situ.
         matches!(
             act,
-            Activation::Silu | Activation::Gelu | Activation::ReluSquared
+            Activation::Silu | Activation::Gelu | Activation::ReluSquared | Activation::Situ { .. }
         )
     } else {
-        matches!(act, Activation::Silu | Activation::ReluSquared)
+        matches!(
+            act,
+            Activation::Silu | Activation::ReluSquared | Activation::Situ { .. }
+        )
     };
     rows > moe_small_m_threshold(be_)
         && be_.caps().i8_dot
@@ -908,7 +911,18 @@ fn paged_batched_ffn(
                 pool[&dsa].as_ref(),
                 n_pairs * nff,
             ),
-            _ => unreachable!("fuses_act_q8 excludes non-SiLU/GELU activations"),
+            Activation::Situ { beta, linear_beta } => rec.situ_mul_q8(
+                pool[&ge].as_ref(),
+                pool[ue].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs * nff,
+                beta,
+                linear_beta,
+            ),
+            _ => unreachable!("fuses_act_q8 excludes non-SiLU/GELU/Situ activations"),
         },
         Some(ue) if weight_before && act == Activation::Silu => rec.silu_mul_weight_before(
             pool[&ge].as_ref(),
@@ -925,6 +939,19 @@ fn paged_batched_ffn(
             pool[&ae].as_ref(),
             n_pairs * nff,
         ),
+        Some(ue) if matches!(act, Activation::Situ { .. }) => {
+            let Activation::Situ { beta, linear_beta } = act else {
+                unreachable!()
+            };
+            rec.situ_mul(
+                pool[&ge].as_ref(),
+                pool[ue].as_ref(),
+                pool[&ae].as_ref(),
+                n_pairs * nff,
+                beta,
+                linear_beta,
+            )
+        }
         Some(ue) => rec.silu_mul(
             pool[&ge].as_ref(),
             pool[ue].as_ref(),
@@ -1019,9 +1046,25 @@ fn paged_batched_ffn(
                 rec.relu2_mul_fused(pool[&ge].as_ref(), pool[&ae].as_ref(), n_pairs, nff)
             }
             Activation::SwigluOai => return Err(be(lower::moe::SWIGLU_OAI_REFUSAL)),
-            Activation::Situ { .. } => {
-                return Err(be("vulkan adapter: paged MoeFfn Situ unsupported"));
-            }
+            Activation::Situ { beta, linear_beta } if fuse_act_q8 => rec.situ_mul_fused_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs,
+                nff,
+                beta,
+                linear_beta,
+            ),
+            Activation::Situ { beta, linear_beta } => rec.situ_mul_fused(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                n_pairs,
+                nff,
+                beta,
+                linear_beta,
+            ),
         },
     }
     rec.op_part(Part::ExpertsDown);
@@ -1282,9 +1325,14 @@ fn paged_small_m_ffn(
                 n_act,
             ),
             Activation::SwigluOai => return Err(be(lower::moe::SWIGLU_OAI_REFUSAL)),
-            Activation::Situ { .. } => {
-                return Err(be("vulkan adapter: paged MoeFfn Situ unsupported"));
-            }
+            Activation::Situ { beta, linear_beta } => rec.situ_mul(
+                pool[&gbuf].as_ref(),
+                pool[ubuf].as_ref(),
+                pool[&abuf].as_ref(),
+                n_act,
+                beta,
+                linear_beta,
+            ),
         },
         None if ungated => match act {
             Activation::ReluSquared => {
@@ -1332,9 +1380,14 @@ fn paged_small_m_ffn(
                 rec.relu2_mul_fused(pool[&gbuf].as_ref(), pool[&abuf].as_ref(), n_slots, nff)
             }
             Activation::SwigluOai => return Err(be(lower::moe::SWIGLU_OAI_REFUSAL)),
-            Activation::Situ { .. } => {
-                return Err(be("vulkan adapter: paged MoeFfn Situ unsupported"));
-            }
+            Activation::Situ { beta, linear_beta } => rec.situ_mul_fused(
+                pool[&gbuf].as_ref(),
+                pool[&abuf].as_ref(),
+                n_slots,
+                nff,
+                beta,
+                linear_beta,
+            ),
         },
     }
     rec.op_part(Part::ExpertsDown);

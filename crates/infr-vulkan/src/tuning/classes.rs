@@ -55,6 +55,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("attn_pv_warp", C4),
     ("attn_qk", C4),
     ("attn_qk_warp", C4),
+    ("attn_res", C2),
     ("attn_softmax", C5b),
     ("attn_temp", C5a),
     ("bw_check", C5a),

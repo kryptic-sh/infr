@@ -27,8 +27,15 @@
 // added to gate and up before the activation when `has_gate_b` / `has_up_b` are set (a
 // placeholder is bound otherwise). Flat reads only: the strided fields of the plain build are
 // not there.
-#if defined(SWIGLU_OAI) && (defined(GELU) || defined(RELU2) || defined(WEIGHT_BEFORE) || defined(POST_ACT_CLAMP))
+// -DSITU build (`situ_mul`, `situ_mul_q8`): Kimi-K3's `Activation::Situ { beta, linear_beta }`:
+// `a = (beta * tanh(gate / beta)) * sigmoid(gate)`, `u = linear_beta * tanh(up / linear_beta)`
+// when `linear_beta > 0.0` else `up`. Replaces `do_clamp`/`limit` with `beta`/`linear_beta` in the
+// same 36-byte push-constant layout.
+#if defined(SWIGLU_OAI) && (defined(GELU) || defined(RELU2) || defined(SITU) || defined(WEIGHT_BEFORE) || defined(POST_ACT_CLAMP))
 #error "SWIGLU_OAI is its own activation and has no WEIGHT_BEFORE or POST_ACT_CLAMP form"
+#endif
+#if defined(SITU) && (defined(GELU) || defined(RELU2) || defined(WEIGHT_BEFORE) || defined(POST_ACT_CLAMP))
+#error "SITU is its own activation and has no GELU, RELU2, WEIGHT_BEFORE or POST_ACT_CLAMP form"
 #endif
 // -DWEIGHT_BEFORE build (`silu_mul_weight_before`, `silu_mul_q8_weight_before`): folds llama4's
 // per-row routing weight into the activation — `weights[i / pc.row_width]` multiplies gate and up
@@ -59,6 +66,12 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #ifdef SWIGLU_OAI
 layout(push_constant) uniform PC {
     uint n; uint row_width; uint has_gate_b; uint has_up_b; float alpha; float limit;
+} pc;
+#elif defined(SITU)
+layout(push_constant) uniform PC {
+    uint n; uint up_off; uint up_stride; uint row_width;
+    uint gate_stride; uint gate_row_width; uint gate_block_width;
+    float beta; float linear_beta;
 } pc;
 #else
 layout(push_constant) uniform PC {
@@ -142,7 +155,7 @@ void main() {
     float w = weights[i / pc.row_width];
     g *= w;
 #endif
-#ifndef POST_ACT_CLAMP
+#if !defined(POST_ACT_CLAMP) && !defined(SITU)
     if (pc.do_clamp != 0u) { g = min(g, pc.limit); }
 #endif
 #ifdef GELU
@@ -150,6 +163,8 @@ void main() {
 #elif defined(RELU2)
     float p = max(g, 0.0);
     float a = p * p;
+#elif defined(SITU)
+    float a = (safe_tanh(g / pc.beta) * pc.beta) / (1.0 + exp(-g));
 #else
     float a = g / (1.0 + exp(-g));
 #endif
@@ -168,7 +183,13 @@ void main() {
 #ifdef WEIGHT_BEFORE
     u *= w;
 #endif
+#ifdef SITU
+    if (pc.linear_beta > 0.0) {
+        u = safe_tanh(u / pc.linear_beta) * pc.linear_beta;
+    }
+#else
     if (pc.do_clamp != 0u) { u = clamp(u, -pc.limit, pc.limit); }
+#endif
 #endif
     float v = a * u;
     y[i] = v;

@@ -12,11 +12,13 @@ across decode/partial/flash/nonfa/`nc_fa` + `_dyn` replay), S5
 lifted), S8 (`Op::Kda` Vulkan shaders & replay; `kimi-linear`, `hy_v4`, and
 `glm5-next` Vulkan refusals lifted and synthetic Vulkan-vs-CPU parity verified),
 S9a (`Op::MsaIndexer`, `Op::MsaAttention`, dense `SwigluOai`, `minimax-m3`
-Vulkan refusal lifted), and S9b (`Op::IndexPool` and `Op::IndexPoolSelect`
-Vulkan shaders) done; S9c and S10 open. Executes **after** all CPU reference and
-CPU production implementations in [Plan 07](07-mistral-large4.md),
-[Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
-[Plan 52](52-hot-model-families.md),
+Vulkan refusal lifted), S9b (`Op::IndexPool` and `Op::IndexPoolSelect` Vulkan
+shaders), and S9c (`Activation::Situ` `-DSITU`/`-DQ8`, `Op::AttnRes`, `kimi-k3`
+/ `kimi-k31` Vulkan refusals lifted) done; remaining join refusal lifts
+(`qwen4exp`, `deepseek41`, `hy_v4_flash`) and S10 open. Executes **after** all
+CPU reference and CPU production implementations in
+[Plan 07](07-mistral-large4.md), [Plan 09](09-deepseek-v4-compressed.md),
+[Plan 33](33-qwen38-support.md), [Plan 52](52-hot-model-families.md),
 [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
 [Plan 58](58-frontier-and-emerging-models.md) are complete.
 
@@ -336,15 +338,26 @@ Executed as each architecture's CPU slice finishes:
   prefill (`<= 4.38e-4`) + 4-token session decode parity, and `INFR_PROF_OPS=1`
   confirming `msa_indexer_q16`, `msa_attention`, `qk_norm_rope_bda`, and
   `swiglu_oai_mul*`.
-- **`situ` activation (`kimi-k3` / `kimi-k31`):** fused variant in `silu_mul*`
-  and MoE activation/epilogue paths.
-- **Cross-layer `attn_res` (`kimi-k3` / `kimi-k31`):** checkpoint RMS-norm
-  scoring, softmax, and weighted residual mix.
-- **Refusal lift:** lift remaining Vulkan refusals for `hy_v4_flash` and
-  `kimi-k3` / `kimi-k31` (`minimax-m3` lifted in S9a; `glm5-next` lifted in
-  S4+S6+S8).
-- **Verification:** `seam_op_parity` per primitive, decode-replay checks, and
-  synthetic Vulkan-vs-CPU parity.
+- **S9c — `situ` activation & cross-layer `attn_res` (`kimi-k3` / `kimi-k31`) —
+  done 2026-12-29:** added `-DSITU` to `silu_mul.comp` and `silu_mul_fused.comp`
+  (`situ_mul`, `situ_mul_q8`, `situ_mul_fused`, `situ_mul_fused_q8`), preserving
+  `-DQ8` activation-quantization fusion, LatentMoE (`router_ne != ne`), paged
+  MoE, and decode-replay eligibility; implemented `attn_res.comp` (single-pass
+  coalesced `vec4` + `wave64.glsl` subgroup reductions for checkpoint RMSNorm
+  scoring, parallel softmax across `0..=n_ckpt`, and weighted residual mix,
+  4,352 B LDS, `dispatch_wide`, decode-replay eligible); updated
+  `precision_table/table.rs`, `precision_tokens/misc.snap`, and
+  `kernel_precision` activation cases; lifted `kimi-k3` and `kimi-k31` Vulkan
+  refusals in `crates/infr-llama/src/seam/runner/refusals.rs` (Metal and
+  `expert_parallel` remain refused). Verified via `seam_op_parity`
+  (`situ_gated_act_parity`, `attn_res_parity`, `moe_situ_latent_parity`),
+  `attn_res_and_situ_replay_bit_identically_to_static`, `precision_marks`,
+  `INFR_PROF_OPS=1` dispatch check (`attn_res`, `situ_mul`, `situ_mul_fused`),
+  and `synthetic_kimi_k3` Vulkan-vs-CPU parity for both `kimi-k3` and `kimi-k31`
+  (F32 and Q8_0, prefill + decode).
+- **Refusal lift:** lift remaining join Vulkan refusals for `qwen4exp`,
+  `deepseek41`, and `hy_v4_flash` (`minimax-m3`, `glm5-next`, and
+  `kimi-k3`/`kimi-k31` lifted).
 
 ### S10 — Full GPU Verification Sweep, RX 7900 XTX Perf Page & Post-Perf Optimization Plans
 

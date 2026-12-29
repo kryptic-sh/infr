@@ -161,3 +161,53 @@ pub(in crate::adapter) fn ple_gate(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         *copysign,
     )
 }
+
+pub(in crate::adapter) fn attn_res(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx { graph, rec, .. } = cx;
+    let Op::AttnRes {
+        bank,
+        cur,
+        score_w,
+        dst,
+        rows,
+        n_ckpt,
+        n_embd,
+        eps,
+    } = *op
+    else {
+        unreachable!("`lower_op` sends only `Op::AttnRes` here");
+    };
+    let (rows_n, ckpt_n, ne_n) = (rows as usize, n_ckpt as usize, n_embd as usize);
+    if ckpt_n < 1 || ne_n < 1 {
+        return Err(be(format!(
+            "vulkan Op::AttnRes: n_ckpt ({n_ckpt}) and n_embd ({n_embd}) must be >= 1"
+        )));
+    }
+    let need_bank = ckpt_n
+        .checked_mul(rows_n)
+        .and_then(|n| n.checked_mul(ne_n))
+        .ok_or_else(|| be("vulkan Op::AttnRes: size overflow"))?;
+    let need_cur = rows_n
+        .checked_mul(ne_n)
+        .ok_or_else(|| be("vulkan Op::AttnRes: size overflow"))?;
+    if graph.desc(bank).numel() < need_bank
+        || graph.desc(cur).numel() < need_cur
+        || graph.desc(score_w).numel() < ne_n
+        || graph.desc(dst).numel() < need_cur
+    {
+        return Err(be(format!(
+            "vulkan Op::AttnRes: operand buffer too small for rows={rows}, n_ckpt={n_ckpt}, n_embd={n_embd}"
+        )));
+    }
+    rec.attn_res(
+        r(bank)?,
+        r(cur)?,
+        r(score_w)?,
+        r(dst)?,
+        rows,
+        n_ckpt,
+        n_embd,
+        eps,
+    )
+}

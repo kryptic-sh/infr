@@ -2024,3 +2024,232 @@ fn mamba2_conv_bias_relu2_and_latent_moe_replay_bit_identically_to_static() {
         );
     }
 }
+
+/// `Op::AttnRes` + `Op::GatedAct` / `Op::GatedActFused` with `Activation::Situ` (including `-DQ8`
+/// consumer fusion) stay decode-replay eligible and produce the exact same bits across advancing
+/// decode steps as freshly compiled static executes.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn attn_res_and_situ_replay_bit_identically_to_static() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    const ROWS: usize = 4;
+    let (nh, nkv, hd, n_ckpt, nff) = (4usize, 1usize, 64usize, 3usize, 128usize);
+    let ne = nh * hd;
+    let situ = Activation::Situ {
+        beta: 2.0,
+        linear_beta: 1.5,
+    };
+    let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
+    let build = |pos_val: u32, kv_len: u32| {
+        let mut g = Graph::new();
+        let bank = g.input(f32d(n_ckpt * ne));
+        let cur = g.input(f32d(ne));
+        let score_w = g.weight(f32d(ne));
+        let qw = g.weight(f32d(hd));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let kc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+        let gate_in = g.input(f32d(nff));
+        let up_in = g.input(f32d(nff));
+        let gu_in = g.input(f32d(2 * nff));
+
+        let ar_out = g.internal(f32d(ne));
+        let qa = g.internal(f32d(ne));
+        let attn_out = g.internal(f32d(ne));
+        let situ_split = g.internal(f32d(nff));
+        let situ_fused = g.internal(f32d(nff));
+        let combined = g.internal(f32d(nff));
+        let dst = g.output(f32d(ne));
+
+        g.push(Op::AttnRes {
+            bank,
+            cur,
+            score_w,
+            dst: ar_out,
+            rows: 1,
+            n_ckpt: n_ckpt as u32,
+            n_embd: ne as u32,
+            eps: 1e-6,
+        });
+        g.push(Op::QkNormRope {
+            x: ar_out,
+            weight: qw,
+            positions: pos,
+            dst: qa,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e6,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::Attention {
+            q: qa,
+            k_cache: kc,
+            v_cache: vc,
+            dst: attn_out,
+            rows: 1,
+            kv_len,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: pos_val,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        g.push(Op::GatedAct {
+            gate: gate_in,
+            up: up_in,
+            dst: situ_split,
+            rows: 1,
+            nff: nff as u32,
+            act: situ,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: None,
+        });
+        g.push(Op::GatedActFused {
+            gu: gu_in,
+            dst: situ_fused,
+            rows: 1,
+            nff: nff as u32,
+            act: situ,
+            swiglu_clamp: None,
+        });
+        g.push(Op::Add {
+            a: situ_split,
+            b: situ_fused,
+            dst: combined,
+            n: nff as u32,
+        });
+        g.push(Op::Add {
+            a: attn_out,
+            b: ar_out,
+            dst,
+            n: ne as u32,
+        });
+        // Fold `combined` into the first `nff` lanes of `dst` so Situ outputs are verified too.
+        g.push(Op::Add {
+            a: dst,
+            b: combined,
+            dst,
+            n: nff as u32,
+        });
+        (
+            g, bank, cur, score_w, qw, pos, kc, vc, gate_in, up_in, gu_in, dst,
+        )
+    };
+    let (g0, bank, cur, score_w, qw, pos, kc, vc, gate_in, up_in, gu_in, dst) = build(0, 1);
+    assert!(
+        decode_refusal(&be_, &g0).is_none(),
+        "AttnRes + Situ decode graph must be replay eligible"
+    );
+
+    let f32s = |n: usize, scale: f32, off: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 11 + off) % 17) as f32 - 8.0) * scale)
+            .collect()
+    };
+    let floats = |v: &[f32]| bytemuck::cast_slice::<f32, u8>(v).to_vec();
+    let f16s: Vec<u8> = (0..ROWS * nkv * hd)
+        .flat_map(|i| half::f16::from_f32((i % 7) as f32 * 0.1).to_le_bytes())
+        .collect();
+
+    let run_seq = |replay: bool| -> Vec<Vec<u8>> {
+        let mut cfg = be_.cfg().clone();
+        cfg.kernels.vulkan.replay = replay;
+        let be_seq = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+        let alloc_upload = |usage: BufferUsage, bytes: &[u8]| {
+            let buf = be_seq.alloc(bytes.len(), usage).unwrap();
+            be_seq.upload(buf.as_ref(), bytes).unwrap();
+            buf
+        };
+        let bank_b = alloc_upload(
+            BufferUsage::Activations,
+            &floats(&f32s(n_ckpt * ne, 0.08, 1)),
+        );
+        let cur_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(ne, 0.09, 2)));
+        let score_b = alloc_upload(BufferUsage::Weights, &floats(&f32s(ne, 0.12, 3)));
+        let qw_b = alloc_upload(BufferUsage::Weights, &floats(&f32s(hd, 0.05, 4)));
+        let pos_b = alloc_upload(BufferUsage::Staging, &0i32.to_le_bytes());
+        let kc_b = alloc_upload(BufferUsage::KvCache, &f16s);
+        let vc_b = alloc_upload(BufferUsage::KvCache, &f16s);
+        let gate_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(nff, 0.25, 5)));
+        let up_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(nff, 0.2, 6)));
+        let gu_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(2 * nff, 0.22, 7)));
+        let dst_b = be_seq.alloc(ne * 4, BufferUsage::Readback).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(bank, bank_b.as_ref())
+            .bind(cur, cur_b.as_ref())
+            .bind(score_w, score_b.as_ref())
+            .bind(qw, qw_b.as_ref())
+            .bind(pos, pos_b.as_ref())
+            .bind(kc, kc_b.as_ref())
+            .bind(vc, vc_b.as_ref())
+            .bind(gate_in, gate_b.as_ref())
+            .bind(up_in, up_b.as_ref())
+            .bind(gu_in, gu_b.as_ref())
+            .bind(dst, dst_b.as_ref());
+
+        let mut outs = Vec::new();
+        let replay_plan = replay.then(|| be_seq.compile(&g0).unwrap());
+        if let Some(p) = replay_plan.as_ref() {
+            let vk_plan = p.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+            assert!(
+                vk_plan.eligible,
+                "AttnRes + Situ decode plan must be eligible"
+            );
+        }
+        for step in 0..3u32 {
+            be_seq
+                .upload(pos_b.as_ref(), &(step as i32).to_le_bytes())
+                .unwrap();
+            if let Some(p) = replay_plan.as_ref() {
+                be_seq.execute(p.as_ref(), &bind).unwrap();
+            } else {
+                let (gs, ..) = build(step, step + 1);
+                let p = be_seq.compile(&gs).unwrap();
+                be_seq.execute(p.as_ref(), &bind).unwrap();
+            }
+            let mut got = vec![0u8; ne * 4];
+            be_seq.download(dst_b.as_ref(), &mut got).unwrap();
+            outs.push(got);
+        }
+        if replay {
+            assert_eq!(
+                be_seq.decode_recordings(),
+                1,
+                "steps 0..3 must replay one recording"
+            );
+        }
+        outs
+    };
+
+    let static_outs = run_seq(false);
+    let replay_outs = run_seq(true);
+    assert_ne!(
+        static_outs[0], static_outs[1],
+        "step 0 vs step 1 must differ"
+    );
+    assert_ne!(
+        static_outs[1], static_outs[2],
+        "step 1 vs step 2 must differ"
+    );
+    for step in 0..3 {
+        assert_eq!(
+            replay_outs[step], static_outs[step],
+            "AttnRes + Situ replay diverged at step {step}"
+        );
+    }
+}

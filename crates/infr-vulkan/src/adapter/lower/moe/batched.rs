@@ -42,19 +42,26 @@ pub(super) fn batched_ffn(
     } else if fused_gate_up {
         matches!(
             act,
-            Activation::Silu | Activation::Gelu | Activation::SwigluOai | Activation::ReluSquared
+            Activation::Silu
+                | Activation::Gelu
+                | Activation::SwigluOai
+                | Activation::ReluSquared
+                | Activation::Situ { .. }
         )
     } else {
         matches!(
             act,
-            Activation::Silu | Activation::SwigluOai | Activation::ReluSquared
+            Activation::Silu
+                | Activation::SwigluOai
+                | Activation::ReluSquared
+                | Activation::Situ { .. }
         )
     };
     if !(mmq_ok(gdt) && mmq_ok(udt) && down_ok && act_ok) {
         return Err(be(format!(
             "vulkan adapter: batched MoeFfn needs a dtype in \
                  infr_core::tensor::MOE_MMQ_DTYPES for gate/up/down \
-                 (+ SiLU, SwigluOai, or ReluSquared, or GELU when fused_gate_up) \
+                 (+ SiLU, SwigluOai, ReluSquared, or Situ, or GELU when fused_gate_up) \
                  (got gate={gdt:?} up={udt:?} \
                  down={ddt:?} act={act:?} fused={fused_gate_up} ungated={ungated})"
         )));
@@ -543,7 +550,18 @@ fn run_bucketed_experts(
                     pool[&dsa].as_ref(),
                     n_pairs * nff,
                 ),
-                _ => unreachable!("only SiLU and GELU fused Q8 builds are left"),
+                Activation::Situ { beta, linear_beta } => rec.situ_mul_q8(
+                    pool[&ge].as_ref(),
+                    pool[&ue].as_ref(),
+                    pool[&ae].as_ref(),
+                    pool[&dqa].as_ref(),
+                    pool[&dda].as_ref(),
+                    pool[&dsa].as_ref(),
+                    n_pairs * nff,
+                    beta,
+                    linear_beta,
+                ),
+                _ => unreachable!("only SiLU, GELU, and Situ fused Q8 builds are left"),
             }
         } else if weight_before && act == Activation::Silu {
             rec.silu_mul_weight_before(
@@ -561,6 +579,15 @@ fn run_bucketed_experts(
                 pool[&ue].as_ref(),
                 pool[&ae].as_ref(),
                 n_pairs * nff,
+            );
+        } else if let Activation::Situ { beta, linear_beta } = act {
+            rec.situ_mul(
+                pool[&ge].as_ref(),
+                pool[&ue].as_ref(),
+                pool[&ae].as_ref(),
+                n_pairs * nff,
+                beta,
+                linear_beta,
             );
         } else {
             rec.silu_mul(
@@ -673,9 +700,25 @@ fn run_bucketed_experts(
                 rec.relu2_mul_fused(pool[&ge].as_ref(), pool[&ae].as_ref(), n_pairs, nff)
             }
             Activation::SwigluOai => swiglu_oai(GateUp::Fused(pool[&ge].as_ref()))?,
-            Activation::Situ { .. } => {
-                return Err(be("vulkan adapter: batched MoeFfn Situ unsupported"));
-            }
+            Activation::Situ { beta, linear_beta } if fuse_act_q8 => rec.situ_mul_fused_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs,
+                nff,
+                beta,
+                linear_beta,
+            ),
+            Activation::Situ { beta, linear_beta } => rec.situ_mul_fused(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                n_pairs,
+                nff,
+                beta,
+                linear_beta,
+            ),
         }
     }
     let dh = dha.map(|k| pool[&k].as_ref());

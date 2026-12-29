@@ -96,9 +96,9 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch=glm5-next on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
-    if c.kimi_k3 && be_name != "cpu" {
+    if c.kimi_k3 && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            "arch={} on the {be_name} backend is not yet implemented (CPU and Vulkan only)",
             if c.kimi_k31 { "kimi-k31" } else { "kimi-k3" }
         ));
     }
@@ -377,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn kimi_k3_and_kimi_k31_refuse_every_non_cpu_backend() {
+    fn kimi_k3_and_kimi_k31_allow_cpu_and_vulkan_and_refuse_metal_and_ep() {
         for (name, k31) in [("kimi-k3", false), ("kimi-k31", true)] {
             let cfg = Config {
                 kimi_k3: true,
@@ -385,12 +385,13 @@ mod tests {
                 ..Config::default()
             };
             assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-            for be in ["vulkan", "metal", "expert_parallel"] {
+            assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
+            for be in ["metal", "expert_parallel"] {
                 let err = refuse_unimplemented_arch_on(&cfg, be)
-                    .expect_err("non-CPU backend must refuse kimi-k3/kimi-k31")
+                    .expect_err("metal/EP backend must refuse kimi-k3/kimi-k31")
                     .to_string();
                 assert!(
-                    err.contains(name) && err.contains("CPU only"),
+                    err.contains(name) && err.contains("CPU and Vulkan only"),
                     "{be}: {err}"
                 );
             }

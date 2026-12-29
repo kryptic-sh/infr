@@ -66,10 +66,16 @@ pub(super) fn collect_moe_ffn(
         } else if *fused_gate_up {
             matches!(
                 act,
-                Activation::Silu | Activation::Gelu | Activation::ReluSquared
+                Activation::Silu
+                    | Activation::Gelu
+                    | Activation::ReluSquared
+                    | Activation::Situ { .. }
             )
         } else {
-            matches!(act, Activation::Silu | Activation::ReluSquared)
+            matches!(
+                act,
+                Activation::Silu | Activation::ReluSquared | Activation::Situ { .. }
+            )
         };
         if rows > env.tuning.moe_small_m
             && env.caps.i8_dot

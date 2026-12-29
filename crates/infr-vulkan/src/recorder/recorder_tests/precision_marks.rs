@@ -113,6 +113,12 @@ fn cases() -> Vec<Case> {
         case("gelu_mul_fused_q8", 5, &[1], &[2, 3, 4], |r, b| {
             r.gelu_mul_fused_q8(b[0], b[1], b[2], b[3], b[4], 2, DIM, None)
         }),
+        case("situ_mul_fused_q8", 5, &[1], &[2, 3, 4], |r, b| {
+            r.situ_mul_fused_q8(b[0], b[1], b[2], b[3], b[4], 2, DIM, 2.0, 1.5)
+        }),
+        case("situ_mul_q8", 6, &[2], &[3, 4, 5], |r, b| {
+            r.situ_mul_q8(b[0], b[1], b[2], b[3], b[4], b[5], N, 2.0, 1.5)
+        }),
         case("silu_mul_q8", 6, &[2], &[3, 4, 5], |r, b| {
             r.silu_mul_q8(b[0], b[1], b[2], b[3], b[4], b[5], N, None)
         }),

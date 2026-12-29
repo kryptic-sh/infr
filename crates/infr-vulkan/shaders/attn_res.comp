@@ -1,0 +1,181 @@
+#version 460
+// Cross-layer residual attention (`Op::AttnRes`, Kimi-K3 / Kimi-K3.1): one workgroup per row `t`.
+//
+// For each source `s` in `0..=n_ckpt` (`bank[s, t, :]` for `s < n_ckpt`, `cur[t, :]` for
+// `s == n_ckpt`):
+//   ss_s     = (1 / n_embd) * sum_i v_s[i]^2
+//   score[s] = inversesqrt(ss_s + eps) * sum_i (v_s[i] * score_w[i])
+//   p        = softmax(score[0..=n_ckpt])
+//   dst[t,i] = sum_{s=0..n_ckpt-1} bank[s, t, i] * p[s] + cur[t, i] * p[n_ckpt]
+//
+// Coalesced vec4 loads + subgroup-first reductions (`wave64.glsl`); sub-32 KB LDS (4,352 B).
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_memory_scope_semantics : require
+#include "wave64.glsl"
+
+#define NTHREAD 256u
+// Covers subgroup widths 8, 16, 32 and virtual wave32 on wave64 without overflow.
+#define NSGMAX 32
+// Maximum number of sources (`n_ckpt + 1`); keeps total LDS at 4,352 B.
+#define MAX_SOURCES 1024u
+
+layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint rows;
+    uint n_ckpt;
+    uint n_embd;
+    float eps;
+} pc;
+
+layout(binding = 0) readonly buffer BB { float bank[]; };
+layout(binding = 1) readonly buffer CB { float cur[]; };
+layout(binding = 2) readonly buffer WB { float score_w[]; };
+layout(binding = 3) buffer DB { float dst[]; };
+
+shared float part_ss[NSGMAX];
+shared float part_dw[NSGMAX];
+shared float scores[MAX_SOURCES];
+
+void main() {
+    // Flat workgroup index across `Recorder::dispatch_wide`'s 2-D split; uniform early return
+    // ahead of any subgroup op or barrier.
+    uint t = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (t >= pc.rows || pc.n_ckpt == 0u || pc.n_embd == 0u || pc.n_ckpt >= MAX_SOURCES) {
+        return;
+    }
+
+    uint tid = gl_LocalInvocationIndex;
+    uint n4 = pc.n_embd >> 2u;
+    uint tail_base = n4 << 2u;
+    uint n_src = pc.n_ckpt + 1u;
+    uint nsg = gl_NumSubgroups;
+    uint cur_base = t * pc.n_embd;
+
+    // Pass 1: single-pass RMS sum-of-squares and score_w dot product per source.
+    for (uint s = 0u; s < n_src; ++s) {
+        bool is_bank = s < pc.n_ckpt;
+        uint v_base = is_bank ? ((s * pc.rows + t) * pc.n_embd) : cur_base;
+        float ss = 0.0;
+        float dw = 0.0;
+        for (uint i = tid; i < n4; i += NTHREAD) {
+            uint o = i << 2u;
+            vec4 v4 = is_bank
+                ? vec4(
+                    bank[v_base + o],
+                    bank[v_base + o + 1u],
+                    bank[v_base + o + 2u],
+                    bank[v_base + o + 3u]
+                )
+                : vec4(
+                    cur[v_base + o],
+                    cur[v_base + o + 1u],
+                    cur[v_base + o + 2u],
+                    cur[v_base + o + 3u]
+                );
+            vec4 w4 = vec4(score_w[o], score_w[o + 1u], score_w[o + 2u], score_w[o + 3u]);
+            ss += dot(v4, v4);
+            dw += dot(v4, w4);
+        }
+        if (tail_base + tid < pc.n_embd) {
+            uint o = tail_base + tid;
+            float v = is_bank ? bank[v_base + o] : cur[v_base + o];
+            ss += v * v;
+            dw += v * score_w[o];
+        }
+        ss = subgroupAdd(ss);
+        dw = subgroupAdd(dw);
+        if (subgroupElect()) {
+            part_ss[gl_SubgroupID] = ss;
+            part_dw[gl_SubgroupID] = dw;
+        }
+        barrier();
+        if (tid == 0u) {
+            float tot_ss = 0.0;
+            float tot_dw = 0.0;
+            for (uint g = 0u; g < nsg; ++g) {
+                tot_ss += part_ss[g];
+                tot_dw += part_dw[g];
+            }
+            float inv_rms = inversesqrt(tot_ss / float(pc.n_embd) + pc.eps);
+            scores[s] = tot_dw * inv_rms;
+        }
+        barrier();
+    }
+
+    // Pass 2: softmax over `scores[0..n_src]`.
+    float local_mx = scores[0];
+    for (uint s = tid; s < n_src; s += NTHREAD) {
+        local_mx = max(local_mx, scores[s]);
+    }
+    local_mx = subgroupMax(local_mx);
+    if (subgroupElect()) {
+        part_ss[gl_SubgroupID] = local_mx;
+    }
+    barrier();
+    float mx = part_ss[0];
+    for (uint g = 1u; g < nsg; ++g) {
+        mx = max(mx, part_ss[g]);
+    }
+
+    float local_sum = 0.0;
+    for (uint s = tid; s < n_src; s += NTHREAD) {
+        float e = exp(scores[s] - mx);
+        scores[s] = e;
+        local_sum += e;
+    }
+    local_sum = subgroupAdd(local_sum);
+    if (subgroupElect()) {
+        part_dw[gl_SubgroupID] = local_sum;
+    }
+    barrier();
+    float tot_sum = 0.0;
+    for (uint g = 0u; g < nsg; ++g) {
+        tot_sum += part_dw[g];
+    }
+    float inv_sum = 1.0 / tot_sum;
+    for (uint s = tid; s < n_src; s += NTHREAD) {
+        scores[s] *= inv_sum;
+    }
+    // Order both shared-memory `scores` writes and pass-1 buffer reads ahead of pass-3 stores
+    // (safe even if `dst` aliases `cur`).
+    controlBarrier(
+        gl_ScopeWorkgroup,
+        gl_ScopeWorkgroup,
+        gl_StorageSemanticsBuffer | gl_StorageSemanticsShared,
+        gl_SemanticsAcquireRelease
+    );
+
+    // Pass 3: weighted residual mix into `dst[t, :]`.
+    float p_cur = scores[pc.n_ckpt];
+    for (uint i = tid; i < n4; i += NTHREAD) {
+        uint o = i << 2u;
+        vec4 acc = vec4(0.0);
+        for (uint s = 0u; s < pc.n_ckpt; ++s) {
+            uint bo = (s * pc.rows + t) * pc.n_embd + o;
+            vec4 b4 = vec4(bank[bo], bank[bo + 1u], bank[bo + 2u], bank[bo + 3u]);
+            acc += b4 * scores[s];
+        }
+        vec4 c4 = vec4(
+            cur[cur_base + o],
+            cur[cur_base + o + 1u],
+            cur[cur_base + o + 2u],
+            cur[cur_base + o + 3u]
+        );
+        acc += c4 * p_cur;
+        dst[cur_base + o]      = acc.x;
+        dst[cur_base + o + 1u] = acc.y;
+        dst[cur_base + o + 2u] = acc.z;
+        dst[cur_base + o + 3u] = acc.w;
+    }
+    if (tail_base + tid < pc.n_embd) {
+        uint o = tail_base + tid;
+        float acc = 0.0;
+        for (uint s = 0u; s < pc.n_ckpt; ++s) {
+            acc += bank[(s * pc.rows + t) * pc.n_embd + o] * scores[s];
+        }
+        acc += cur[cur_base + o] * p_cur;
+        dst[cur_base + o] = acc;
+    }
+}

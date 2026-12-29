@@ -217,8 +217,66 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                 rec.swiglu_oai_mul(GateUp::Split(g_, u_), bias, y, None, rows_n, nff_n)?;
             }
         }
-        Activation::Situ { .. } => {
-            return Err(be("vulkan adapter: GatedAct Situ unsupported"));
+        Activation::Situ { beta, linear_beta } => {
+            crate::adapter::moe_fields::check_situ_params(*act, "GatedAct")?;
+            if *up_off != 0 || *up_stride != 0 {
+                return Err(be(
+                    "vulkan adapter: GatedAct Situ up_off/stride!=0 unsupported",
+                ));
+            }
+            if swiglu_clamp.is_some() {
+                return Err(be("vulkan adapter: GatedAct Situ swiglu_clamp unsupported"));
+            }
+            let (rows_n, nff_n) = (*rows as usize, *nff as usize);
+            let (g_stride, g_block) = (*gate_stride as usize, *gate_block_width as usize);
+            if rows_n > 0
+                && nff_n > 0
+                && nff_n.is_multiple_of(32)
+                && rows_n
+                    .checked_mul(nff_n)
+                    .is_some_and(|total| u32::try_from(total).is_ok())
+                && graph.desc(*gate).dtype == infr_core::DType::F32
+                && graph.desc(*up).dtype == infr_core::DType::F32
+                && graph.desc(*dst).dtype == infr_core::DType::F32
+                && let Some(consumer) = next_linear_q8_consumer(
+                    be_, bindings, graph, fused_add, op_idx, *dst, rows_n, nff_n,
+                )
+            {
+                let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff_n, consumer.tags)?;
+                if g_stride != 0 || g_block != 0 {
+                    rec.situ_mul_q8_strided(
+                        g_,
+                        u_,
+                        y,
+                        pool[&q8.qa].as_ref(),
+                        pool[&q8.dact].as_ref(),
+                        pool[&q8.sact].as_ref(),
+                        n,
+                        nff_n,
+                        g_stride,
+                        g_block,
+                        *beta,
+                        *linear_beta,
+                    );
+                } else {
+                    rec.situ_mul_q8(
+                        g_,
+                        u_,
+                        y,
+                        pool[&q8.qa].as_ref(),
+                        pool[&q8.dact].as_ref(),
+                        pool[&q8.sact].as_ref(),
+                        n,
+                        *beta,
+                        *linear_beta,
+                    );
+                }
+                *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
+            } else if g_stride != 0 || g_block != 0 {
+                rec.situ_mul_strided(g_, u_, y, n, nff_n, g_stride, g_block, *beta, *linear_beta);
+            } else {
+                rec.situ_mul(g_, u_, y, n, *beta, *linear_beta);
+            }
         }
         Activation::Gelu => {
             // `gelu_mul_off` is the strided form, which pushes the clamp words as zero —
@@ -307,8 +365,10 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
         crate::adapter::moe_fields::check_swiglu_clamp(*swiglu_clamp, *act, "GatedActFused")?;
     let (rows, nff) = (*rows as usize, *nff as usize);
     let (gu_, y) = (r(*gu)?, r(*dst)?);
-    let q8_consumer = if matches!(act, Activation::Silu | Activation::Gelu)
-        && rows > 0
+    let q8_consumer = if matches!(
+        act,
+        Activation::Silu | Activation::Gelu | Activation::SwigluOai | Activation::Situ { .. }
+    ) && rows > 0
         && nff > 0
         && nff.is_multiple_of(32)
         && rows
@@ -393,8 +453,35 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
             rows,
             nff,
         )?,
-        (Activation::Situ { .. }, _) => {
-            return Err(be("vulkan adapter: GatedActFused Situ unsupported"));
+        (Activation::Situ { beta, linear_beta }, Some(consumer)) => {
+            crate::adapter::moe_fields::check_situ_params(*act, "GatedActFused")?;
+            if swiglu_clamp.is_some() {
+                return Err(be(
+                    "vulkan adapter: GatedActFused Situ swiglu_clamp unsupported",
+                ));
+            }
+            let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff, consumer.tags)?;
+            rec.situ_mul_fused_q8(
+                gu_,
+                y,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                rows,
+                nff,
+                *beta,
+                *linear_beta,
+            );
+            *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
+        }
+        (Activation::Situ { beta, linear_beta }, None) => {
+            crate::adapter::moe_fields::check_situ_params(*act, "GatedActFused")?;
+            if swiglu_clamp.is_some() {
+                return Err(be(
+                    "vulkan adapter: GatedActFused Situ swiglu_clamp unsupported",
+                ));
+            }
+            rec.situ_mul_fused(gu_, y, rows, nff, *beta, *linear_beta);
         }
         (Activation::ReluSquared, _) => {
             if swiglu_clamp.is_some() {

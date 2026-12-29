@@ -865,3 +865,190 @@ fn relu_squared_parity() {
         );
     }
 }
+
+/// `Op::GatedAct` and `Op::GatedActFused` with [`Activation::Situ`] (`linear_beta > 0.0` and
+/// `linear_beta == 0.0`), plain and with `-DQ8` consumer fusion (`Q8_0` `Op::Linear`), against
+/// CPU and an `f64` reference.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn situ_gated_act_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    let (rows, nff, out_f) = (4usize, 64usize, 32usize);
+    let gi: Vec<f32> = (0..rows * nff)
+        .map(|i| CLAMP_GATES[i % CLAMP_GATES.len()])
+        .collect();
+    let ui: Vec<f32> = (0..rows * nff)
+        .map(|i| CLAMP_UPS[(i + i / nff) % CLAMP_UPS.len()])
+        .collect();
+    let gu: Vec<f32> = (0..rows)
+        .flat_map(|r| {
+            gi[r * nff..(r + 1) * nff]
+                .iter()
+                .chain(&ui[r * nff..(r + 1) * nff])
+                .copied()
+                .collect::<Vec<f32>>()
+        })
+        .collect();
+    let w_f32: Vec<f32> = synth(out_f * nff, 777)
+        .into_iter()
+        .map(|v| v * 0.25)
+        .collect();
+    let w_q8 = {
+        let mut out = Vec::with_capacity((w_f32.len() / 32) * 34);
+        for blk in w_f32.as_chunks::<32>().0 {
+            let amax = blk.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+            let d = amax / 127.0;
+            let inv = if d > 0.0 { 1.0 / d } else { 0.0 };
+            out.extend_from_slice(&half::f16::from_f32(d).to_le_bytes());
+            for &x in blk {
+                out.push((x * inv).round().clamp(-127.0, 127.0) as i8 as u8);
+            }
+        }
+        out
+    };
+
+    for (beta, linear_beta) in [(2.0f32, 1.5f32), (20.0f32, 0.0f32)] {
+        let act = Activation::Situ { beta, linear_beta };
+        let want: Vec<f64> = gi
+            .iter()
+            .zip(&ui)
+            .map(|(&g, &u)| {
+                let (gd, ud, bd, lbd) = (g as f64, u as f64, beta as f64, linear_beta as f64);
+                let a = (bd * (gd / bd).tanh()) / (1.0 + (-gd).exp());
+                let uv = if lbd > 0.0 {
+                    lbd * (ud / lbd).tanh()
+                } else {
+                    ud
+                };
+                a * uv
+            })
+            .collect();
+
+        // Split GatedAct.
+        let mut g = Graph::new();
+        let gate = g.input(f32d(rows * nff));
+        let up = g.input(f32d(rows * nff));
+        let dst = g.output(f32d(rows * nff));
+        g.push(Op::GatedAct {
+            gate,
+            up,
+            dst,
+            rows: rows as u32,
+            nff: nff as u32,
+            act,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: None,
+        });
+        let c = run(&cpu, &g, &[(gate, &gi), (up, &ui)], &[], dst, rows * nff);
+        let v = run(&vk, &g, &[(gate, &gi), (up, &ui)], &[], dst, rows * nff);
+        let ec = maxerr64(&c, &want);
+        let ev = maxerr64(&v, &want);
+        println!("GatedAct(Situ beta={beta} lb={linear_beta}): cpu={ec:e} vk={ev:e}");
+        assert!(ec < 1e-5, "CPU GatedAct Situ diverges: {ec:e}");
+        assert!(ev < 1e-5, "Vulkan GatedAct Situ diverges: {ev:e}");
+
+        // Fused GatedActFused.
+        let mut gf = Graph::new();
+        let gub = gf.input(f32d(rows * 2 * nff));
+        let dstf = gf.output(f32d(rows * nff));
+        gf.push(Op::GatedActFused {
+            gu: gub,
+            dst: dstf,
+            rows: rows as u32,
+            nff: nff as u32,
+            act,
+            swiglu_clamp: None,
+        });
+        let cf = run(&cpu, &gf, &[(gub, &gu)], &[], dstf, rows * nff);
+        let vf = run(&vk, &gf, &[(gub, &gu)], &[], dstf, rows * nff);
+        let ecf = maxerr64(&cf, &want);
+        let evf = maxerr64(&vf, &want);
+        println!("GatedActFused(Situ beta={beta} lb={linear_beta}): cpu={ecf:e} vk={evf:e}");
+        assert!(ecf < 1e-5, "CPU GatedActFused Situ diverges: {ecf:e}");
+        assert!(evf < 1e-5, "Vulkan GatedActFused Situ diverges: {evf:e}");
+
+        // -DQ8 consumer fusion: GatedAct / GatedActFused feeding a Q8_0 Op::Linear.
+        for fused in [false, true] {
+            let mut gq = Graph::new();
+            let mid = gq.internal(f32d(rows * nff));
+            let w = gq.weight(TensorDesc::new(vec![out_f, nff], DType::Q8_0));
+            let out = gq.output(f32d(rows * out_f));
+            let (in_ids, in_data): (Vec<TensorId>, Vec<&[f32]>) = if fused {
+                let gub = gq.input(f32d(rows * 2 * nff));
+                gq.push(Op::GatedActFused {
+                    gu: gub,
+                    dst: mid,
+                    rows: rows as u32,
+                    nff: nff as u32,
+                    act,
+                    swiglu_clamp: None,
+                });
+                (vec![gub], vec![&gu[..]])
+            } else {
+                let g_in = gq.input(f32d(rows * nff));
+                let u_in = gq.input(f32d(rows * nff));
+                gq.push(Op::GatedAct {
+                    gate: g_in,
+                    up: u_in,
+                    dst: mid,
+                    rows: rows as u32,
+                    nff: nff as u32,
+                    act,
+                    up_off: 0,
+                    up_stride: 0,
+                    gate_stride: 0,
+                    gate_block_width: 0,
+                    swiglu_clamp: None,
+                });
+                (vec![g_in, u_in], vec![&gi[..], &ui[..]])
+            };
+            gq.push(Op::Linear {
+                x: mid,
+                weight: w,
+                dst: out,
+                m: rows as u32,
+                in_f: nff as u32,
+                out_f: out_f as u32,
+                w_off: 0,
+            });
+            let exec_q8 = |be: &dyn Backend| -> Vec<f32> {
+                let plan = be.compile(&gq).expect("compile Situ+Q8 Linear");
+                let mut bufs = Vec::new();
+                for data in &in_data {
+                    let b = be.alloc(data.len() * 4, BufferUsage::Activations).unwrap();
+                    be.upload(b.as_ref(), bytemuck::cast_slice(data)).unwrap();
+                    bufs.push(b);
+                }
+                let wb = be.alloc(w_q8.len(), BufferUsage::Weights).unwrap();
+                be.upload(wb.as_ref(), &w_q8).unwrap();
+                let ob = be.alloc(rows * out_f * 4, BufferUsage::Readback).unwrap();
+                let mut bind = Bindings::new();
+                for (id, buf) in in_ids.iter().zip(&bufs) {
+                    bind.bind(*id, buf.as_ref());
+                }
+                bind.bind(w, wb.as_ref()).bind(out, ob.as_ref());
+                be.execute(plan.as_ref(), &bind).unwrap();
+                let mut res = vec![0f32; rows * out_f];
+                be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut res))
+                    .unwrap();
+                res
+            };
+            let cq = exec_q8(&cpu);
+            let vq = exec_q8(&vk);
+            let eq = maxerr(&cq, &vq);
+            println!(
+                "Situ+Q8(fused={fused} beta={beta} lb={linear_beta}) vk-vs-cpu max_err={eq:e}"
+            );
+            assert!(
+                eq < 2e-2,
+                "Situ+Q8(fused={fused} beta={beta} lb={linear_beta}) diverges: {eq:e}"
+            );
+        }
+    }
+}

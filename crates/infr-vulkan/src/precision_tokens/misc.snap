@@ -1,6 +1,7 @@
 add
 add_bias
 add_scaled
+attn_res
 attn_temp
 bw_check
 bw_scan
@@ -72,6 +73,8 @@ silu_mul_fused_post_clamp
 silu_mul_fused_weight_before
 silu_mul_post_clamp
 silu_mul_weight_before
+situ_mul
+situ_mul_fused
 softcap
 splitk_reduce
 ssmax
@@ -178,6 +181,8 @@ silu_mul_fused_q8_weight_before
 silu_mul_q8
 silu_mul_q8_post_clamp
 silu_mul_q8_weight_before
+situ_mul_fused_q8
+situ_mul_q8
 swiglu_oai_mul_fused_q8
 swiglu_oai_mul_q8
   3 call exact_div

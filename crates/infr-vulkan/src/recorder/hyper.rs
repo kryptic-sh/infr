@@ -289,4 +289,69 @@ impl<'a> Recorder<'a> {
         );
         Ok(())
     }
+
+    /// Cross-layer residual attention (`attn_res.comp`, `Op::AttnRes`): single-pass coalesced
+    /// `vec4` + subgroup-reduction RMSNorm scoring over `0..=n_ckpt` sources, softmax, and
+    /// weighted residual mix. One workgroup per row.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn attn_res(
+        &self,
+        bank: &dyn Buffer,
+        cur: &dyn Buffer,
+        score_w: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        n_ckpt: u32,
+        n_embd: u32,
+        eps: f32,
+    ) -> Result<()> {
+        // Matches `MAX_SOURCES` in `shaders/attn_res.comp` (`n_ckpt + 1 <= 1024`).
+        const ATTN_RES_MAX_SOURCES: u32 = 1024;
+        if n_ckpt < 1 || n_embd < 1 {
+            return Err(be(format!(
+                "attn_res: n_ckpt ({n_ckpt}) and n_embd ({n_embd}) must be >= 1"
+            )));
+        }
+        if n_ckpt >= ATTN_RES_MAX_SOURCES {
+            return Err(be(format!(
+                "attn_res: n_ckpt ({n_ckpt}) + 1 exceeds shader MAX_SOURCES ({ATTN_RES_MAX_SOURCES})"
+            )));
+        }
+        n_ckpt
+            .checked_mul(rows)
+            .and_then(|n| n.checked_mul(n_embd))
+            .ok_or_else(|| {
+                be(format!(
+                    "attn_res: {n_ckpt} x {rows} x {n_embd} exceeds attn_res.comp's u32 index"
+                ))
+            })?;
+        if rows == 0 {
+            return Ok(());
+        }
+        let k = self
+            .be
+            .kernel_sg("attn_res", crate::kernels::attn_res_spv(), 4, 16, 32);
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&rows.to_ne_bytes());
+        push[4..8].copy_from_slice(&n_ckpt.to_ne_bytes());
+        push[8..12].copy_from_slice(&n_embd.to_ne_bytes());
+        push[12..16].copy_from_slice(&eps.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(bank),
+                Self::vkb(cur),
+                Self::vkb(score_w),
+                Self::vkb(dst),
+            ],
+            1,
+            &push,
+            rows,
+        );
+        Ok(())
+    }
 }

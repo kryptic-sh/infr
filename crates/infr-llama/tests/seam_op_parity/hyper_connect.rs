@@ -1344,3 +1344,152 @@ fn hyper_connect_indep_parity() {
         }
     }
 }
+
+/// `Op::AttnRes` across decode (`rows=1`) and prefill (`rows=5`), varied checkpoint counts and
+/// embedding widths (including non-multiple-of-4 tail and >256 wide rows), plus in-place
+/// `dst == cur` safety, against both CPU and an `f64` reference.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attn_res_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    let eps = 1.0e-6f32;
+
+    for (rows, n_ckpt, ne) in [
+        (1usize, 1usize, 16usize),
+        (1, 3, 63),
+        (5, 4, 256),
+        (3, 7, 300),
+    ] {
+        let bank_i: Vec<f32> = synth(n_ckpt * rows * ne, 201 + rows * 13 + n_ckpt)
+            .into_iter()
+            .map(|v| v * 0.5)
+            .collect();
+        let cur_i: Vec<f32> = synth(rows * ne, 307 + ne)
+            .into_iter()
+            .map(|v| v * 0.5)
+            .collect();
+        let score_wi: Vec<f32> = synth(ne, 409 + n_ckpt)
+            .into_iter()
+            .map(|v| v * 0.4)
+            .collect();
+
+        // f64 reference.
+        let mut want = vec![0.0f64; rows * ne];
+        for t in 0..rows {
+            let mut sc = vec![0.0f64; n_ckpt + 1];
+            for (s, sc_s) in sc.iter_mut().enumerate() {
+                let v = if s < n_ckpt {
+                    &bank_i[(s * rows + t) * ne..(s * rows + t) * ne + ne]
+                } else {
+                    &cur_i[t * ne..t * ne + ne]
+                };
+                let ss = v.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / ne as f64;
+                let inv_rms = 1.0 / (ss + eps as f64).sqrt();
+                *sc_s = v
+                    .iter()
+                    .zip(&score_wi)
+                    .map(|(&x, &w)| (x as f64 * inv_rms) * w as f64)
+                    .sum::<f64>();
+            }
+            let mx = sc.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let exps: Vec<f64> = sc.iter().map(|&z| (z - mx).exp()).collect();
+            let sum: f64 = exps.iter().sum();
+            let ps: Vec<f64> = exps.into_iter().map(|e| e / sum).collect();
+            for i in 0..ne {
+                let mut acc = 0.0f64;
+                for (s, &p) in ps.iter().take(n_ckpt).enumerate() {
+                    acc += bank_i[(s * rows + t) * ne + i] as f64 * p;
+                }
+                acc += cur_i[t * ne + i] as f64 * ps[n_ckpt];
+                want[t * ne + i] = acc;
+            }
+        }
+
+        let mut g = Graph::new();
+        let bank = g.input(f32d(n_ckpt * rows * ne));
+        let cur = g.input(f32d(rows * ne));
+        let score_w = g.weight(f32d(ne));
+        let dst = g.output(f32d(rows * ne));
+        g.push(Op::AttnRes {
+            bank,
+            cur,
+            score_w,
+            dst,
+            rows: rows as u32,
+            n_ckpt: n_ckpt as u32,
+            n_embd: ne as u32,
+            eps,
+        });
+        let c = run(
+            &cpu,
+            &g,
+            &[(bank, &bank_i), (cur, &cur_i)],
+            &[(score_w, &score_wi)],
+            dst,
+            rows * ne,
+        );
+        let v = run(
+            &vk,
+            &g,
+            &[(bank, &bank_i), (cur, &cur_i)],
+            &[(score_w, &score_wi)],
+            dst,
+            rows * ne,
+        );
+        let ec = maxerr64(&c, &want);
+        let ev = maxerr64(&v, &want);
+        let evc = maxerr(&v, &c);
+        println!(
+            "AttnRes ({rows}x{n_ckpt}x{ne}): cpu-vs-ref={ec:e} vk-vs-ref={ev:e} vk-vs-cpu={evc:e}"
+        );
+        assert!(ec < 1e-5, "CPU AttnRes diverges: {ec:e}");
+        assert!(ev < 1e-5, "Vulkan AttnRes diverges: {ev:e}");
+
+        // In-place `dst == cur` safety on an internal buffer.
+        let mut gi = Graph::new();
+        let ibank = gi.input(f32d(n_ckpt * rows * ne));
+        let icur = gi.input(f32d(rows * ne));
+        let iscore_w = gi.weight(f32d(ne));
+        let mid = gi.internal(f32d(rows * ne));
+        let idst = gi.output(f32d(rows * ne));
+        gi.push(Op::Copy {
+            src: icur,
+            src_off: 0,
+            dst: mid,
+            dst_off: 0,
+            n: (rows * ne) as u32,
+        });
+        gi.push(Op::AttnRes {
+            bank: ibank,
+            cur: mid,
+            score_w: iscore_w,
+            dst: mid,
+            rows: rows as u32,
+            n_ckpt: n_ckpt as u32,
+            n_embd: ne as u32,
+            eps,
+        });
+        gi.push(Op::Copy {
+            src: mid,
+            src_off: 0,
+            dst: idst,
+            dst_off: 0,
+            n: (rows * ne) as u32,
+        });
+        let vi = run(
+            &vk,
+            &gi,
+            &[(ibank, &bank_i), (icur, &cur_i)],
+            &[(iscore_w, &score_wi)],
+            idst,
+            rows * ne,
+        );
+        assert_eq!(
+            v, vi,
+            "AttnRes ({rows}x{n_ckpt}x{ne}) in-place must be bit-identical to out-of-place"
+        );
+    }
+}

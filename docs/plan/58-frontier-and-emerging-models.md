@@ -422,7 +422,7 @@ with per-layer dense or MoE FFNs and an appended MTP block in the MoE variant.
   `infr-metal`) `Op::Mamba2`, `Op::ReluSquared`, conv bias, and latent/ungated
   MoE kernel + seam parity.
 
-### S8 — `kimi-k3` and `kimi-k31` (Moonshot Kimi-K3 / Kimi-K3.1 Pro) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
+### S8 — `kimi-k3` and `kimi-k31` (Moonshot Kimi-K3 / Kimi-K3.1 Pro) — CPU, Vulkan, and synthetic parity done 2026-12-29, Metal/real-file open
 
 Two upstream llama.cpp builders: `kimi-k3.cpp` (572 lines) and `kimi-k31.cpp`
 (691 lines). Both are 93-layer hybrids of KDA linear layers and no-RoPE MLA
@@ -478,10 +478,21 @@ layers.
     `situ_beta`, `situ_linear_beta`, `indexer.types`) move logits, `Q8_0`
     chunked prefill `[7, 3, 2, 1]` matches token-by-token bit-for-bit, and
     non-CPU loads are refused.
+  - **Vulkan GPU support (2026-12-29,
+    [Plan 61](61-gpu-shaders-for-new-models.md) S9c):** added `-DSITU` to
+    `silu_mul.comp` / `silu_mul_fused.comp` (`situ_mul`, `situ_mul_q8`,
+    `situ_mul_fused`, `situ_mul_fused_q8`) across `GatedAct`, `GatedActFused`,
+    and all MoE routes (small-M, batched `-DQ8`, paged, LatentMoE), and
+    implemented `attn_res.comp` (coalesced `vec4` + subgroup-reduction RMSNorm
+    scoring, softmax, and weighted residual mix, decode-replay eligible); lifted
+    the Vulkan refusal for `kimi-k3` and `kimi-k31` (Metal and `expert_parallel`
+    remain refused) and verified `seam_op_parity`, decode-replay bit-identity,
+    `INFR_PROF_OPS=1`, and synthetic Vulkan-vs-CPU prefill + decode parity for
+    both `kimi-k3` and `kimi-k31` (F32 and Q8_0).
 - **Remaining open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre` =
-  `"kimi-k2"` + EOG markers, `infr compare`), CPU golden, and GPU (`infr-vulkan`
-  / `infr-metal`) `Activation::Situ`, `Op::AttnRes`, `kda.gate_lower_bound` /
-  single `ssm_g`, LatentMoE, and K3.1 unroped indexer seam parity.
+  `"kimi-k2"` + EOG markers, `infr compare`), CPU golden, and `infr-metal`
+  `Activation::Situ`, `Op::AttnRes`, `Op::Kda`, LatentMoE, and K3.1 unroped
+  indexer parity.
 
 ### S9 — `glm5-next` (Z.ai GLM-5.3-Flash / GLM-5.4) — CPU, Vulkan, and synthetic parity done 2026-12-29, Metal/real-file open
 

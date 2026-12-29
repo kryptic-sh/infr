@@ -482,6 +482,8 @@ const ACCESSORS: &[Accessor] = &[
     profiled("relu_squared_q8"),
     // SPIR-V for per-layer n-gram hash embedding gate (`ple_gate.comp`, `Op::PleGate`).
     profiled("ple_gate"),
+    // SPIR-V for cross-layer residual attention (`attn_res.comp`, `Op::AttnRes`).
+    profiled("attn_res"),
     // PAGED expert-grid variants — the batched-MoE mmq GEMM reading a GpuPager
     // arena through the word-base LUT (Scout's batched paged prefill; see the shaders' PAGED doc).
     profiled("native_gemm_mmq_q2_k_xpg"),
@@ -609,6 +611,12 @@ const ACCESSORS: &[Accessor] = &[
     profiled("swiglu_oai_mul_q8"),
     profiled("swiglu_oai_mul_fused"),
     profiled("swiglu_oai_mul_fused_q8"),
+    // Kimi-K3's `Activation::Situ { beta, linear_beta }` (`silu_mul.comp` and
+    // `silu_mul_fused.comp`'s -DSITU builds), plain and with fused Q8 quantize.
+    profiled("situ_mul"),
+    profiled("situ_mul_q8"),
+    profiled("situ_mul_fused"),
+    profiled("situ_mul_fused_q8"),
     // SPIR-V for llama4's weight-before-FFN folded into the SiLU activation (`silu_mul.comp`'s
     // -DWEIGHT_BEFORE builds): the per-row routing weight multiplies gate/up before activation.
     profiled("silu_mul_weight_before"),

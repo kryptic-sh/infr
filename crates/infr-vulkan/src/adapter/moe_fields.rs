@@ -73,9 +73,27 @@ pub fn check_multi_device_fields(graph: &Graph) -> Result<()> {
     Ok(())
 }
 
-/// Refuses any of `fields` on the paged-expert route, whose kernels read none of them.
+/// Validate `Activation::Situ` parameters: finite `beta > 0.0` and finite `linear_beta`.
+pub(super) fn check_situ_params(act: Activation, what: &str) -> Result<()> {
+    if let Activation::Situ { beta, linear_beta } = act
+        && !(beta > 0.0 && beta.is_finite() && linear_beta.is_finite())
+    {
+        return Err(be(format!(
+            "vulkan adapter: {what} Activation::Situ requires finite beta > 0 and finite \
+             linear_beta; got {act:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses any of `fields` on the paged-expert route, whose kernels read none of them except
+/// `Activation::Situ`.
 pub(super) fn refuse_paged(fields: GatedFields) -> Result<()> {
-    match fields.first() {
+    let unsupported = GatedFields {
+        act: fields.act.filter(|a| !matches!(a, Activation::Situ { .. })),
+        ..fields
+    };
+    match unsupported.first() {
         Some(what) => Err(be(format!(
             "vulkan adapter: the paged-expert MoeFfn route does not compute {what}"
         ))),
@@ -118,10 +136,9 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
                 act, swiglu_clamp, ..
             } => {
                 check_swiglu_clamp(swiglu_clamp, act, &format!("op {i} ({})", op.kind()))?;
-                if matches!(act, Activation::Situ { .. }) {
-                    return Err(at(format!(
-                        "uses {act:?}, which no dense Vulkan kernel computes"
-                    )));
+                check_situ_params(act, &format!("op {i} ({})", op.kind()))?;
+                if matches!(act, Activation::Situ { .. }) && swiglu_clamp.is_some() {
+                    return Err(at("has swiglu_clamp with Activation::Situ".into()));
                 }
             }
             Op::MoeRoute {
@@ -144,10 +161,9 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
                 n_ff_exp,
                 ..
             } => {
-                if matches!(act, Activation::Situ { .. }) {
-                    return Err(at(
-                        "uses Activation::Situ, which no Vulkan kernel computes".into()
-                    ));
+                check_situ_params(act, &format!("op {i} ({})", op.kind()))?;
+                if ungated && matches!(act, Activation::Situ { .. }) {
+                    return Err(at("Activation::Situ requires gated up projections".into()));
                 }
                 if ungated && fused_gate_up {
                     return Err(at("ungated is incompatible with fused_gate_up".into()));
@@ -166,9 +182,15 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
                     continue;
                 };
                 if paged {
-                    return Err(at(format!(
-                        "uses {what}, which the paged-expert route does not compute"
-                    )));
+                    let paged_unsupported = GatedFields {
+                        act: fields.act.filter(|a| !matches!(a, Activation::Situ { .. })),
+                        ..fields
+                    };
+                    if let Some(what) = paged_unsupported.first() {
+                        return Err(at(format!(
+                            "uses {what}, which the paged-expert route does not compute"
+                        )));
+                    }
                 }
                 if ep_band.is_some() {
                     return Err(at(format!(
@@ -183,11 +205,15 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
                     )));
                 }
                 let expert_b = gate_up_b || down_exps_b.is_some();
-                if weight_before && (act == Activation::SwigluOai || expert_b) {
+                if weight_before
+                    && (matches!(act, Activation::SwigluOai | Activation::Situ { .. }) || expert_b)
+                {
                     return Err(at(format!("has weight_before with {what}")));
                 }
-                if swiglu_clamp.is_some() && act == Activation::SwigluOai {
-                    return Err(at("has swiglu_clamp with Activation::SwigluOai".into()));
+                if swiglu_clamp.is_some()
+                    && matches!(act, Activation::SwigluOai | Activation::Situ { .. })
+                {
+                    return Err(at(format!("has swiglu_clamp with {act:?}")));
                 }
                 if down_scale.is_some() && expert_b {
                     return Err(at("has down_scale with expert biases".into()));

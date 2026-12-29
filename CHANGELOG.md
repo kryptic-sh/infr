@@ -55,6 +55,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `hy_v4`, `kimi-linear`, and `glm5-next` GPU support** — lifted
+  Vulkan load refusals and verified synthetic Vulkan-vs-CPU parity (F32 & Q8_0
+  prefill + 4-step decode) for `hy_v4` (`<= 3.02e-5`), `kimi-linear`
+  (`<= 3.11e-4`), and `glm5-next` (`<= 2.99e-5`); Metal and expert-parallel
+  remain refused.
 - **Vulkan `Op::IndexPool` and `Op::IndexPoolSelect` shaders** — added 0-LDS
   packed `[value | gate]` F16 `index_pool` (`<= 5.96e-7` vs CPU) and
   subgroup-parallel `index_pool_select` / `index_pool_select_tail` shaders

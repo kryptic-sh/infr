@@ -49,16 +49,20 @@ and Metal's current path:
 
 Each slice ships independently through coder + reviewer with parity tests.
 
-### S0 — Real-hardware diagnostics on M3 Max ([#224](https://github.com/kryptic-sh/infr/issues/224))
+### S0 — Real-hardware diagnostics on M3 Max ([#224](https://github.com/kryptic-sh/infr/issues/224)) _(completed)_
 
-- Ask testers with Apple Silicon (`#224`) to capture:
-  1. Per-step stage timing (`sc` vs `build` vs `exec` vs `dl`):
-     `INFR_PROF_STAGES=1 infr bench --dev metal unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1`
-  2. Per-op Metal GPU kernel timing:
-     `INFR_PROF_OPS=1 INFR_PROF_METAL_DEVICE_TIME=counters infr bench --dev metal unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1`
-     (fallback: `INFR_PROF_METAL_DEVICE_TIME=flush`).
-- **Does not block S1–S3**, which eliminate known host-round-trip and rebuild
-  gaps directly visible in the code; S0 prioritizes S4's shader work.
+M3 Max (96 GiB, `bfc2e5a`) `INFR_PROF_STAGES=1` +
+`INFR_PROF_OPS=1 INFR_PROF_METAL_DEVICE_TIME=counters` on
+`unsloth/diffusiongemma-26B-A4B-it-GGUF` (`-p 0 -n 128 -r 1`, 48 steps, 67.7s
+total GPU device time):
+
+| Op                                          | Total GPU | Share    | Dispatches | Avg        | Note                                                                                                     |
+| ------------------------------------------- | --------- | -------- | ---------- | ---------- | -------------------------------------------------------------------------------------------------------- |
+| `MoeFfn`                                    | `46.2s`   | `68.24%` | `1530`     | `30.2 ms`  | Disqualified from grouped `cmm_id` by `fused_gate_up` + `down_scale` (falling back to single-row GEMVs!) |
+| `row_scale_f16` (dense `cmm` linears)       | `8.36s`   | `12.35%` | `1`        | `8.36 s`   | Dense `cmm` linear attribution across 51 forwards (~164 ms/forward)                                      |
+| `Attention`                                 | `5.93s`   | `8.76%`  | `1530`     | `3.9 ms`   | `attention_canvas_hd512_f16kv` (1 query row per threadgroup)                                             |
+| `linear_f16_cmm` (`sc_embT`)                | `5.57s`   | `8.23%`  | `47`       | `118.5 ms` | Native F16 `cmm` on `[128, 262144] × [262144, 2816]`                                                     |
+| `RmsNorm` + `QkNormRope` + `Softmax` + rest | `1.64s`   | `2.42%`  | `24070`    | —          | Minor (`Softmax` CPU encode was 1.19s before S1+S2)                                                      |
 
 ### S1 — Metal GPU `Op::EbSample` kernel (`dg_eb_sample`) — **implemented**
 
@@ -107,14 +111,31 @@ Each slice ships independently through coder + reviewer with parity tests.
 - **Verified by:** `infr-metal` `linear` kernel-name unit test and `infr-cli`
   bench tests.
 
-### S4 — Tiled `head_dim = 512` Metal canvas attention & canvas-M MoE/Linear tuning
+### S4a — Metal grouped `cmm_id` MoE for `fused_gate_up`, `down_scale`, and additional quant formats
 
-- **Code (guided by S0 `INFR_PROF_OPS` profile):**
-  - If `attention_canvas_hd512_f16kv` is a top GPU `exec` consumer, add a tiled
-    Q×K `hd512` canvas attention kernel amortizing K/V loads across 8–16 canvas
-    query rows per threadgroup.
-  - Address any secondary `M = 16..128` MoE grouped GEMM (`moe_grouped.rs`) or
-    linear tile bottlenecks surfaced by S0's per-op profile.
+- **Code (targets 68.24% of M3 Max GPU time — 46.2s / 30.2 ms per layer):**
+  - Lift the `!fused_gate_up` and `down_scale.is_none()` exclusions from
+    `grouped_eligible` in `crates/infr-metal/src/exec/moe.rs`:
+    - For `fused_gate_up`: pass `expert_stride = 2 * nffx * row_bytes` (or
+      explicit byte-offset + stride in `MOE_CMM_KERNEL` params) so gate reads
+      half `[0..nffx)` and up reads half `[nffx..2*nffx)` of each expert slab.
+    - For `down_scale`: multiply per-expert routing weights by
+      `down_scale[expert]` (either in `moe_route` / a lightweight scale pass on
+      `tbl` or inside `MOE_CMM_KERNEL` weighted down-projection).
+  - Expand `MOE_CMM_KERNEL` (`crates/infr-metal/shaders/moe.metal`) and
+    `cmm_id_kernels` (`crates/infr-metal/src/exec/moe_grouped.rs`) beyond
+    `Q4_K`/`Q6_K` to cover `Q8_0`, `Q5_0`, `Q5_K`, and `Q4_0` (matching the
+    quant formats present in Unsloth DiffusionGemma / Gemma 4 26B-A4B GGUFs).
+- **Verified by:** Metal unit tests in `crates/infr-metal/tests/policy.rs` +
+  `crates/infr-metal/tests/parity/moe.rs` (fused gate+up + `down_scale` grouped
+  `cmm_id` parity vs CPU), Linux `aarch64-apple-darwin` cross-clippy + MSL
+  lints, and M3 Max before/after `infr bench` numbers on `#224`.
+
+### S4b — Tiled `head_dim = 512` Metal canvas attention
+
+- **Code (targets 8.76% of M3 Max GPU time — 5.93s / 3.9 ms per layer):**
+  - Add a tiled Q×K `head_dim = 512` Metal canvas attention kernel amortizing
+    K/V loads across 8–16 canvas query rows per threadgroup.
 - **Verified by:** `crates/infr-metal/tests/parity/attention.rs` parity tests
   (within emulated tolerance) and before/after M3 Max `infr bench` numbers on
   `#224`.

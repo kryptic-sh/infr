@@ -315,6 +315,18 @@ pub struct VulkanShared {
     /// The bound on every host wait for GPU work, and the poisoned state a failed wait leaves
     /// (see `gpu_wait`).
     pub(crate) gpu_wait: gpu_wait::GpuWait,
+    /// Query and descriptor pools from dropped `PendingSegment`/`RecordedCmd` instances whose wait
+    /// was refused (e.g. under a `QueueHold`) while the device was still live; destroyed in
+    /// `Drop(&mut self)` after `wait_queue_idle` drains the queue.
+    pub(crate) leaked_transients: Mutex<LeakedTransients>,
+}
+
+/// Vulkan pools parked on [`VulkanShared`] when a segment or recording drops without waiting on a
+/// still-live device (e.g. under a [`QueueHold`](crate::lease::QueueHold)).
+#[derive(Default)]
+pub struct LeakedTransients {
+    query_pools: Vec<vk::QueryPool>,
+    desc_pools: Vec<vk::DescriptorPool>,
 }
 
 // SAFETY: `VulkanShared` is safe to transfer across threads:
@@ -329,7 +341,7 @@ pub struct VulkanShared {
 // - Every other field is either immutable, `OnceLock`, atomic, or `Mutex`-guarded (`pool`,
 //   `cmd_pools`, `submit_queue`, `admissions`, `kernels`, `build_errors`, `base_pipelines`,
 //   `work`, `pcache`, `weight_pb`, `vram_checkpoints`, `decode_refusal`, `precision`,
-//   `staging_ring`, `gpu_wait`).
+//   `staging_ring`, `gpu_wait`, `leaked_transients`).
 unsafe impl Send for VulkanShared {}
 
 // SAFETY: Concurrent access through `&VulkanShared` is sound:
@@ -346,7 +358,7 @@ unsafe impl Send for VulkanShared {}
 // - Shared mutable fields synchronize via `OnceLock`, atomics (including `memory_plan` and
 //   `kv_spill`), or `Mutex` (`pool`, `cmd_pools`, `submit_queue`, `admissions`, `kernels`,
 //   `build_errors`, `base_pipelines`, `work`, `pcache`, `weight_pb`, `vram_checkpoints`,
-//   `decode_refusal`, `precision`, `staging_ring`, `gpu_wait`).
+//   `decode_refusal`, `precision`, `staging_ring`, `gpu_wait`, `leaked_transients`).
 // - `cmd_pool` (whose `Mutex` only guards copying the handle out, not allocate/free calls) and
 //   direct submits to `queue` that bypass `submit_queue` (in `staging.rs` and
 //   `tp_sem.rs::tp_submit_wait_free`) rely on callers serialising use of a backend across
@@ -397,6 +409,29 @@ impl VulkanShared {
     /// yet ([`probe_kv_alloc_cost`]; the backend's construction does it first).
     pub(crate) fn kv_alloc_cost(&self) -> (KvAllocCost, bool) {
         *self.kv_alloc_cost.get_or_init(|| probe_kv_alloc_cost(self))
+    }
+
+    /// Park pools owned by an unwaited segment or recording so [`Drop`] can destroy them once
+    /// `wait_queue_idle` drains the device.
+    pub(crate) fn park_leaked_transients(
+        &self,
+        query_pools: impl IntoIterator<Item = vk::QueryPool>,
+        desc_pools: impl IntoIterator<Item = vk::DescriptorPool>,
+    ) {
+        let mut leaked = self
+            .leaked_transients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        leaked.query_pools.extend(
+            query_pools
+                .into_iter()
+                .filter(|&p| p != vk::QueryPool::null()),
+        );
+        leaked.desc_pools.extend(
+            desc_pools
+                .into_iter()
+                .filter(|&p| p != vk::DescriptorPool::null()),
+        );
     }
 }
 
@@ -464,6 +499,18 @@ impl Drop for VulkanShared {
             self.device.destroy_command_pool(pool, None);
             // Every `CmdLease` holds this struct alive, so none is left.
             self.cmd_pools.destroy();
+            {
+                let mut leaked = self
+                    .leaked_transients
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for qp in leaked.query_pools.drain(..) {
+                    self.device.destroy_query_pool(qp, None);
+                }
+                for dp in leaked.desc_pools.drain(..) {
+                    self.device.destroy_descriptor_pool(dp, None);
+                }
+            }
             // Drop the allocator *before* destroying the device.
             ManuallyDrop::drop(&mut self.pool);
             // The device is the last object this backend owns. The instance is the process's

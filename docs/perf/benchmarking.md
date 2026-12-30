@@ -499,9 +499,8 @@ It sees bound buffers and indirect arguments. It does not see a read or a write
 by device address (weights, and the KV cache where a kernel takes its address),
 so silence there proves nothing. Show first that it reports a planted fault.
 Without the message limit in the command, the layer drops a report after its
-tenth copy, also those of later tests. The tests are not silent yet
-([what they report](../backlog/recorder-sync-validation-reports.md)), so compare
-with the same run on the commit before the change.
+tenth copy, also those of later tests. The `recorder::` tests are clean under
+synchronization validation (0 validation errors/warnings expected).
 
 The layer ships with the `vulkan-validation-layers` package. It slows GPU work
 noticeably — use it for correctness passes, never inside timed benches.

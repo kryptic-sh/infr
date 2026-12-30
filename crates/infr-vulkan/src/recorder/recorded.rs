@@ -205,9 +205,15 @@ impl RecordedCmd {
 impl Drop for RecordedCmd {
     fn drop(&mut self) {
         // A replay that never completed may still be executing these command buffers: on a
-        // failed wait they are leaked, not freed (see `gpu_wait`).
+        // poisoned backend they are leaked, not freed (see `gpu_wait`). When a wait was refused
+        // on a live device (e.g. a QueueHold), park the pools for device teardown after queue
+        // drain.
         let idle = self.wait_idle(&|| format!("{} before freeing it", self.replay_desc(1)));
         if idle.is_err() {
+            if !self.shared.poisoned() {
+                let pools = self.segments.iter_mut().flat_map(|seg| seg.pools.drain(..));
+                self.shared.park_leaked_transients([], pools);
+            }
             return;
         }
         let device = &self.shared.device;

@@ -271,12 +271,21 @@ fn each_command_is_held_against_the_ranges_it_touches() {
     });
     assert_eq!(offset, 0, "a copy writes at its destination offset");
 
-    let batch = barriers(&|rec| {
-        rec.scale(a.as_ref(), 2.0, 64);
-        rec.suppress_sync(true);
-        rec.scale(a.as_ref(), 2.0, 64);
-        rec.suppress_sync(false);
-    });
+    let mut full_cfg = crate::test_config();
+    full_cfg.debug.full_barrier = true;
+    let full_be = VulkanBackend::new_with(std::sync::Arc::new(full_cfg)).unwrap();
+    let (full_a, full_b) = (
+        full_be.alloc(256, BufferUsage::Activations).unwrap(),
+        full_be.alloc(256, BufferUsage::Activations).unwrap(),
+    );
+    let rec = full_be.recorder().unwrap();
+    rec.scale(full_a.as_ref(), 2.0, 64);
+    let before = *rec.barriers.borrow();
+    rec.suppress_sync(true);
+    rec.scale(full_b.as_ref(), 2.0, 64);
+    rec.suppress_sync(false);
+    let batch = *rec.barriers.borrow() - before;
+    rec.finish().unwrap();
     assert_eq!(batch, 0, "a batch member is not held against its batch");
 
     let k = be.kernel("scale", crate::kernels::scale_spv(), 1, 8);

@@ -22,6 +22,12 @@ impl WatchStamps {
     /// Timed dispatches one recorder can hold; past it a dispatch is simply not timed.
     const PAIRS: u32 = 64;
 
+    pub(super) fn take_pool(&mut self) -> Option<vk::QueryPool> {
+        let pool = std::mem::replace(&mut self.pool, vk::QueryPool::null());
+        self.covered.clear();
+        (pool != vk::QueryPool::null()).then_some(pool)
+    }
+
     pub(super) fn destroy(&mut self, device: &ash::Device) {
         if self.pool != vk::QueryPool::null() {
             // SAFETY: the pool was created by `watch_stamp` on this device, and no submitted work
@@ -217,6 +223,12 @@ impl<'a> Recorder<'a> {
                 return;
             }
         };
+        if self.failed.borrow().is_some() {
+            // A failed recording is never submitted: skip recording into the doomed command buffer
+            // so validation does not flag unbarriered cut ranges that skip rollover.
+            self.be.note_work_split(pieces);
+            return;
+        }
         // Same layout as `k.pipeline`: the descriptors and push constants bound for it stay bound.
         // SAFETY: `self.cmd` is this recorder's open command buffer on `device`, and `twin` was
         // built on `device` and stays cached in `self.be.shared.base_pipelines` until teardown.

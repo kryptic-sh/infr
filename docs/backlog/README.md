@@ -187,7 +187,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [qwen4exp: QSA row gather, decode replay, fused HC, and pp512 speed](qwen4exp-vulkan-speed.md)
 - [Two buffers of a `Recorder` call can be swapped unnoticed](recorder-arg-structs.md)
 - [Tie the buffers a recording names to its submission](recorder-buffer-borrows.md)
-- [The recorder tests are not clean under synchronization validation](recorder-sync-validation-reports.md)
 - [A paged MoE model could run its one replay plan statically](replay-only-static.md)
 - [The run decode is not fully checked off AMD Windows](run-decode-other-drivers.md)
 - [PRs 105 to 107 as tuning parameters: what is still open](rx580-pr-parameters-open.md)

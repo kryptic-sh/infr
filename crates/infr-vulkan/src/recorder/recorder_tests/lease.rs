@@ -31,6 +31,7 @@ fn run_every_path(be: &VulkanBackend, buf: &dyn infr_core::backend::Buffer) {
     record().discard().expect("discard");
     drop(record());
     let replay = be.recorder_persistent().expect("recorder");
+    replay.seed_barrier();
     replay.zero(buf, BYTES / 4);
     let replay = replay.finish_record().expect("record");
     replay.replay().expect("replay");
@@ -55,13 +56,13 @@ fn every_way_a_recording_ends_gives_its_buffer_back() {
 #[ignore = "requires a Vulkan-capable GPU"]
 fn several_segments_in_flight_have_buffers_of_their_own() {
     let be = backend();
-    let buf = buffer(&be);
-    let submit = || {
+    let (first_buf, second_buf) = (buffer(&be), buffer(&be));
+    let submit = |buf: &dyn infr_core::backend::Buffer| {
         let rec = be.recorder().expect("recorder");
-        rec.zero(buf.as_ref(), BYTES / 4);
+        rec.zero(buf, BYTES / 4);
         rec.finish_nowait().expect("submit")
     };
-    let (first, second) = (submit(), submit());
+    let (first, second) = (submit(first_buf.as_ref()), submit(second_buf.as_ref()));
     assert_eq!(be.shared.cmd_pools.idle() + 2, be.shared.cmd_pools.live());
     second.wait().expect("the second");
     first.wait().expect("the first");

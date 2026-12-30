@@ -503,6 +503,7 @@ impl VulkanBackend {
                 staging_ring: Mutex::new(None),
                 ring_placement: OnceLock::new(),
                 gpu_wait,
+                leaked_transients: Mutex::new(shared::LeakedTransients::default()),
             }),
         };
 

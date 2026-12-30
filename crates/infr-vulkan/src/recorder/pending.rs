@@ -85,6 +85,21 @@ impl PendingSegment {
         }
         Ok(gpu_ns)
     }
+
+    /// Park unwaited pools on `VulkanShared` when `drain` left them behind on a live device (e.g.
+    /// after a refused wait under a `QueueHold`), so device teardown destroys them after draining
+    /// the queue.
+    fn park_leaked(&mut self) {
+        let qp = std::mem::replace(&mut self.seg_query_pool, vk::QueryPool::null());
+        let watch_qp = self.watch.take_pool().unwrap_or(vk::QueryPool::null());
+        let desc_pools = std::mem::take(&mut self.pools);
+        if qp == vk::QueryPool::null() && watch_qp == vk::QueryPool::null() && desc_pools.is_empty()
+        {
+            return;
+        }
+        self.shared
+            .park_leaked_transients([qp, watch_qp], desc_pools);
+    }
 }
 
 /// Add one segment's GPU interval to the backend's running sum (or count it untimed) — the input
@@ -156,5 +171,8 @@ pub(super) fn account_segment(
 impl Drop for PendingSegment {
     fn drop(&mut self) {
         let _ = self.drain();
+        if !self.shared.poisoned() {
+            self.park_leaked();
+        }
     }
 }

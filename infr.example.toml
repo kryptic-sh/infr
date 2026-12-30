@@ -179,9 +179,10 @@ replay = true # false records no decode replay tape
 # (amd-proprietary-rdna4-wddm-budget-90).
 # "memory.wddm_budget_pct" = 85
 # The share, in parts per ten thousand (0 to 10000; 200 = 2%), that a pre-load
-# fit adds to the weight arena's committed bytes for first-fit tails and the
-# driver's own memory during the load. 0 prices exactly the arena floor, which
-# under-prices any load that commits past it. Default: 200; 31 on the NVIDIA MX550
+# fit adds to the weight arena's floor and to a streaming or paged arena, for
+# what is committed past the floor and the driver's own memory during the load.
+# A resident load is never priced below what the arena's first-fit commits for
+# it, whatever this says. Default: 200; 31 on the NVIDIA MX550
 # (nvidia-mx550-weight-overhead).
 # "memory.weight_overhead_bp" = 200
 # Which memory the weight-load upload staging ring lives in: bar (the

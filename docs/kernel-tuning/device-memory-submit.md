@@ -199,8 +199,11 @@ driver 620.85.02):**
   measured on RX 7900 XTX); `nvidia-mx550-weight-overhead` sets `31` on MX550.
 
 Share in parts per ten thousand (`VramInfo::weight_overhead_bp`) added to
-`weight_arena_floor` by every pre-load fit, streaming/paged grant, and spill
-budget for first-fit tails and driver overhead during weight load.
+`weight_arena_floor` and to a streaming or paged arena by every pre-load fit,
+streaming/paged grant, and spill budget for what is committed past the floor and
+driver overhead during weight load. A resident weight load is never priced below
+what the arena's first-fit commits for its uploads (`weight_arena_price`),
+whatever this share says.
 
 **MX550 measurement (`weight_commit_over_floor_by_model`, driver 620.85.02,
 three byte-identical runs):** `heapBudget` rose `983,040` bytes on every load:

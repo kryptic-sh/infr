@@ -124,10 +124,9 @@ pub fn dense_resident_rung(
 /// allocates and the guard then refuses, and every byte it under-states is context the fit admits
 /// and the post-load re-clamp then cuts.
 ///
-/// `resident_weights` is the resident half at the ARENA FLOOR plus its pre-load overhead
-/// ([`with_preload_weight_overhead`] of [`weight_arena_floor`]), not its raw footprint: the arena
-/// pads each upload unit to its alignment and its block minimum, and first-fit tails plus driver
-/// overhead sit past that floor.
+/// `resident_weights` is the resident half as the arena commits it ([`weight_arena_price`]), not
+/// its raw footprint: the arena pads each upload unit to its alignment and its block minimum, and
+/// first-fit tails plus driver overhead sit past that.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
@@ -600,17 +599,24 @@ pub(super) fn upload_units_of_tensors(
             _ => None,
         }
     };
-    let mut units = Vec::new();
-    let mut fused: std::collections::BTreeMap<(usize, u8), u64> = Default::default();
+    let mut units: Vec<u64> = Vec::new();
+    // Where each fused unit sits in `units`: at its first component, so the units keep the
+    // tensors' order, which the arena's price depends on.
+    let mut fused: std::collections::HashMap<(usize, u8), usize> = Default::default();
     for t in tensors.iter().filter(|t| keep(&t.name)) {
         let widened = crate::weights::mla_weight_widened_f32(t, tensors, &accepts_native_q8);
         let uploads = crate::weights::upload_units_with(t, exl3, widened);
         match fused_unit(&t.name) {
-            Some(key) => *fused.entry(key).or_default() += uploads.iter().sum::<u64>(),
+            Some(key) => {
+                let at = *fused.entry(key).or_insert_with(|| {
+                    units.push(0);
+                    units.len() - 1
+                });
+                units[at] += uploads.iter().sum::<u64>();
+            }
             None => units.extend(uploads),
         }
     }
-    units.extend(fused.into_values());
     // The native path's one `W_hat` scratch is a device allocation of the session beside the
     // weights.
     let scratch =
@@ -643,12 +649,28 @@ pub fn weight_arena_floor(units: &[u64], cost: infr_vulkan::WeightLoadCost) -> u
     whole + shared.div_ceil(cost.block_min) * cost.block_min
 }
 
+/// What a load of upload units `units` bytes, in upload order, is priced at before it: what the
+/// arena's first-fit commits for them ([`infr_vulkan::WeightLoadCost::arena_bytes`]), or, where
+/// that is more, [`weight_arena_floor`] with its overhead share
+/// ([`with_preload_weight_overhead`]). Neither alone will do: blocks no later unit fits in can
+/// commit far more than the share allows for, and the share also covers the driver's own memory,
+/// which the placement rule does not see.
+pub fn weight_arena_price(
+    units: &[u64],
+    cost: infr_vulkan::WeightLoadCost,
+    overhead_bp: u32,
+) -> u64 {
+    with_preload_weight_overhead(weight_arena_floor(units, cost), overhead_bp)
+        .max(cost.arena_bytes(units.iter().copied()))
+}
+
 /// Denominator of `memory.weight_overhead_bp`, the pre-load weight/driver overhead allowance: it is
 /// in parts per ten thousand, so a share below one percent is exact.
 pub const PRELOAD_WEIGHT_OVERHEAD_DENOM: u64 = 10_000;
 
 /// The allowance the load of `bytes` of weight or pager-arena allocations is priced with
-/// beyond them, for both BDA first-fit arena tails past [`weight_arena_floor`] and the Vulkan
+/// beyond them, for both BDA first-fit arena tails past [`weight_arena_floor`] (a resident load
+/// is also held to its tails in full, [`weight_arena_price`]) and the Vulkan
 /// driver's own memory during weight/arena allocation (`docs/kernel-tuning.md` has what was
 /// measured): `overhead_bp` parts per ten thousand of
 /// `bytes`, rounded up. `overhead_bp` is the backend's `memory.weight_overhead_bp`
@@ -738,8 +760,7 @@ impl DenseFitDevice {
 
 /// What a dense model's resident weight load takes from the device's room besides the KV cache and
 /// what is allocated after it, priced before the load: `(weights, staging)`, the weights as the
-/// resident arena commits them at the least ([`weight_arena_floor`]) plus the pre-load
-/// arena-tail and driver-memory allowance ([`with_preload_weight_overhead`]), and the part of the
+/// resident arena commits them ([`weight_arena_price`]), and the part of the
 /// upload staging ring the post-load reserve does not already cover ([`staging_past_reserve`]:
 /// the ring is freed before the re-clamp reads the room). The weights half of what the fit before
 /// the load (`SeamModel::preload_held`) and the spill rung of dense placement hold back.
@@ -803,15 +824,14 @@ pub(in crate::seam) fn resident_load_held_for(
         |_| true,
     );
     (
-        with_preload_weight_overhead(weight_arena_floor(&units, cost), weight_overhead_bp),
+        weight_arena_price(&units, cost, weight_overhead_bp),
         staging_past_reserve(cost.staging, post_kv_reserve),
     )
 }
 
 /// The resident half of a streamed dense load and its upload staging: every tensor no streamable
-/// group covers ([`dense_stream_groups`]) as the arena commits them at the least
-/// ([`weight_arena_floor`]) plus the pre-load arena-tail and driver-memory allowance
-/// ([`with_preload_weight_overhead`]), and the part of the staging ring the uploads copy through
+/// group covers ([`dense_stream_groups`]) as the arena commits them ([`weight_arena_price`]),
+/// and the part of the staging ring the uploads copy through
 /// ([`infr_vulkan::VulkanBackend::weight_load_cost`]) that the post-load reserve does not cover
 /// ([`staging_past_reserve`]). Shared by the streamed fit
 /// ([`dense_stream_load_held`]) and placement's streaming budget, so the two hold back one set of
@@ -882,14 +902,14 @@ pub(in crate::seam) fn dense_stream_resident_held_for(
         |name| !streamed.contains(name),
     );
     (
-        with_preload_weight_overhead(weight_arena_floor(&units, cost), weight_overhead_bp),
+        weight_arena_price(&units, cost, weight_overhead_bp),
         staging_past_reserve(cost.staging, post_kv_reserve),
     )
 }
 
 /// [`resident_load_held`] for a model whose per-layer dense weights stream instead of staying
 /// resident: the weights that DO stay in device memory (every tensor no streamable group covers,
-/// at the arena floor plus pre-load overhead, plus the streaming arenas' slot floor
+/// at [`weight_arena_price`], plus the streaming arenas' slot floor
 /// [`dense_stream_floor`] and their counted VRAM upload ring [`pager_ring_vram_over`] at the price
 /// the guard charges for it, with pre-load overhead, widened to the largest slot as
 /// `DensePagerSession::new` sizes it) and the upload staging past the reserve

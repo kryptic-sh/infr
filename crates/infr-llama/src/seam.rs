@@ -209,13 +209,14 @@ pub(crate) use stream_fit::{
     dense_stream_load_held, dense_stream_max_slot, dense_stream_plan, dense_stream_pool_slots,
     dense_stream_pools, dense_stream_spill_budget_at, fit_dense_default_with_ple,
     log_host_ple_fallback, net_of_preload_weight_overhead, pin_streamed_fit_rung,
-    resident_load_held, should_fallback_host_ple_for_placement, weight_arena_floor,
+    resident_load_held, should_fallback_host_ple_for_placement, weight_arena_price,
     weight_upload_units_for, with_preload_weight_overhead,
 };
 #[cfg(all(test, not(target_os = "macos")))]
 pub(crate) use stream_fit::{
     DenseStreamGroup, PRELOAD_WEIGHT_OVERHEAD_DENOM, dense_placement_fits, dense_resident_need,
-    dense_stream_fit_rung, preload_weight_overhead, weight_upload_units, weight_upload_units_of,
+    dense_stream_fit_rung, preload_weight_overhead, weight_arena_floor, weight_upload_units,
+    weight_upload_units_of,
 };
 #[cfg(all(test, not(target_os = "macos")))]
 use stream_fit::{

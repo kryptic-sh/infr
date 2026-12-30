@@ -1,16 +1,12 @@
-# Streamed VRAM fit: charge KV cache before the block cache
+# Streamed VRAM fit: verify on 16 GB hardware
 
 2026-12-30.
 
-**Parked branch:** `origin/rdna4-linux/streamed-fit` (`fcfd9fc0b`, 1 commit).
+The resident and streamed VRAM fit fix (`weight_arena_price`,
+`WeightLoadCost::arena_bytes`, `arena_fit`, and charging
+`session_layer_major_bytes` in post-load re-clamp) has been rebased onto `main`.
 
-Fixes resident and streamed VRAM fit across `seam/stream_fit.rs`, `kv_size.rs`,
-`kv_spill.rs`, `placement/layer_major.rs`, `bda_arena.rs`, and
-`staging/pricing.rs` so weight-load pricing replays arena first-fit upload units
-in tensor order and streamed fits charge the layer-major residual and KV cache
-before the block cache (preventing a small context from losing room for its KV
-cache).
-
-**What is left:** rebase `rdna4-linux/streamed-fit` onto current `main`, finish
-independent review, measure streamed model fit on real hardware (e.g. a 16 GB
-card with Qwen3.8-27B), and pass full gates.
+**What is left:** measure streamed model fit on real 16 GB hardware (e.g. an RX
+9060 XT 16 GB with Qwen3.8-27B `Q4_K_M`) to confirm the KV cache is charged
+before the block cache across small, mid, and default contexts without spilling
+or clamping below the prompt.

@@ -396,7 +396,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Which prefill chunk a session with a spilled KV cache should use](spilled-kv-prefill-chunk.md)
 - [A tensor larger than a tier's whole budget](stream-a-tensor-larger-than-the-arena.md)
 - [Stream weights that are rewritten at load](stream-weights-rewritten-at-load.md)
-- [Streamed VRAM fit: charge KV cache before the block cache](streamed-fit-kv-before-blocks.md)
+- [Streamed VRAM fit: verify on 16 GB hardware](streamed-fit-kv-before-blocks.md)
 - [Unverified paths of the streamed-spill, PR 113-116 and `mmv_mw.moe_float` slices](streamed-spill-gaps.md)
 - [Tiered weight paging: phase 4 unbuilt, three phase-5 levers in](tiered-paging-phase4-5.md)
 - [A second queue for transfers, as llama.cpp has: a candidate for the streaming work](transfer-queue.md)

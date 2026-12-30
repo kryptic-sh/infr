@@ -437,16 +437,15 @@ pub struct LiveCtx {
 /// after it has ended the weight-load scope, so the upload staging ring is freed and not counted.
 ///
 /// **Why this exists at all.** Every pre-load estimate of "will this fit?" has to model the weight
-/// bytes. The fit before the load prices the arena's block rounding as a lower bound
-/// ([`weight_arena_floor`]), a proportional allowance for first-fit tails and driver memory
-/// ([`with_preload_weight_overhead`]), and the upload staging past the reserve
-/// ([`staging_past_reserve`]), but the true tails and driver memory vary by model and driver (the
-/// arena's tails alone were measured at **+2.20%** of the footprint on gemma-4-31B UD-Q5_K_XL
-/// (481 MiB), +2.43% on gemma-3-12b and +1.16% on Qwen3-14B Q4_K_M). At THIS point none of that
-/// has to be modelled: the weights, the tails and the driver's memory so far are all allocated,
-/// and the staging freed, so the live budget query prices them exactly. What remains predicted is
-/// the activation reserve ([`dense_act_reserve_with_kv`]) and the device's post-KV reserve
-/// (`DeviceMemory::post_kv_reserve`).
+/// bytes. The fit before the load prices the arena's first-fit commitment (`weight_arena_price`,
+/// floored at the arena floor plus its proportional allowance for tails and driver memory) and the
+/// upload staging past the reserve ([`staging_past_reserve`]), but the true tails and driver
+/// memory vary by model and driver (the arena's tails alone were measured at **+2.20%** of the
+/// footprint on gemma-4-31B UD-Q5_K_XL (481 MiB), +2.43% on gemma-3-12b and +1.16% on Qwen3-14B
+/// Q4_K_M). At THIS point none of that has to be modelled: the weights, the tails and the driver's
+/// memory so far are all allocated, and the staging freed, so the live budget query prices them
+/// exactly. What remains predicted is the activation reserve ([`dense_act_reserve_with_kv`]) and
+/// the device's post-KV reserve (`DeviceMemory::post_kv_reserve`).
 ///
 /// **Only ever shrinks**, only a context the SESSION chose, and never below the minimum
 /// ([`post_load_ctx`] has the rule): a window that would fall below it is spilled at the minimum

@@ -726,8 +726,7 @@ pub(super) fn largest_fitting_ctx(fits: impl Fn(usize) -> bool) -> usize {
 ///
 /// Split out because the two callers know the weight bytes with very different confidence. Before
 /// the load, `kv_fit_ctx_for` can only subtract an ESTIMATE of them (`SeamModel::preload_held`:
-/// the arena's commitment at the least ([`weight_arena_floor`]) plus the pre-load allowance for
-/// first-fit tails and driver memory ([`with_preload_weight_overhead`]), the upload staging past
+/// the arena's commitment (`weight_arena_price`), the upload staging past
 /// the reserve ([`staging_past_reserve`]) and the snapshot's `post_kv_reserve`). After the load,
 /// the runner asks the device what is left (`DeviceMemory::alloc_room`) and passes that here — a
 /// budget with the real tails and the driver's own memory already netted out, because they have

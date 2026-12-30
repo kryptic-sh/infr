@@ -504,7 +504,7 @@ impl SeamModel {
         reps: usize,
         rep_pause: std::time::Duration,
     ) -> Result<(Vec<f64>, BenchPlacement, BenchDevice)> {
-        if let Some(multi) = BenchMulti::from_cfg(&self.ecfg) {
+        if let Some(multi) = BenchMulti::resolve(&self.ecfg)? {
             return self.bench_vulkan_multi(
                 &multi, workload, n_prompt, n_gen, depth, pg, reps, rep_pause,
             );

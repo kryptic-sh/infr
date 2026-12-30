@@ -1,10 +1,176 @@
-//! [`SeamModel`]'s multi-GPU generations: pipeline (layer split), tensor-parallel and
-//! expert-parallel.
+//! [`SeamModel`]'s multi-GPU generations, persistent sessions, and benchmarks: pipeline (layer
+//! split), tensor-parallel and expert-parallel.
 
+use super::reply::ReplyStream;
 use super::*;
+
+enum MultiGpuBackend {
+    Pipeline(infr_vulkan::PipelineBackend),
+    TensorParallel(infr_vulkan::TensorParallelBackend),
+    ExpertParallel(infr_vulkan::ExpertParallelBackend),
+}
+
+impl MultiGpuBackend {
+    fn as_backend(&self) -> &dyn infr_core::backend::Backend {
+        match self {
+            Self::Pipeline(pb) => pb,
+            Self::TensorParallel(tp) => tp,
+            Self::ExpertParallel(ep) => ep,
+        }
+    }
+
+    fn binder<'a>(
+        &'a self,
+        g: &'a infr_gguf::Gguf,
+        cfg: &'a crate::Config,
+    ) -> Box<crate::seam::BindWeight<'a>> {
+        match self {
+            Self::Pipeline(pb) => crate::seam::pipeline_binder(pb, g, cfg),
+            Self::TensorParallel(tp) => crate::seam::tensor_parallel_binder(tp, g, cfg),
+            Self::ExpertParallel(ep) => crate::seam::expert_parallel_binder(ep, g, cfg),
+        }
+    }
+
+    fn device_name(&self) -> String {
+        let mut names = Vec::new();
+        match self {
+            Self::Pipeline(pb) => {
+                for d in 0..pb.n_devices() {
+                    names.push(pb.backend(d).tuning_report().device.name.clone());
+                }
+            }
+            Self::TensorParallel(tp) => {
+                for r in 0..tp.world() {
+                    names.push(tp.rank(r).tuning_report().device.name.clone());
+                }
+            }
+            Self::ExpertParallel(ep) => {
+                for r in 0..ep.world() {
+                    names.push(ep.rank(r).tuning_report().device.name.clone());
+                }
+            }
+        }
+        names.join(" + ")
+    }
+}
+
+/// Persistent multi-GPU Vulkan seam session (`Pipeline`, `TensorParallel`, or `ExpertParallel`):
+/// owns the opened multi-GPU backend and one persistent [`crate::seam::SeamKv`] so weights upload
+/// once on cold init and subsequent turns reuse both the bound weights and the KV cache prefix.
+pub struct MultiGpuVulkanSession {
+    /// Declared BEFORE `be` so all GPU weight/KV buffers drop before the `VkDevice`s are destroyed.
+    state: Option<crate::seam::SeamKv>,
+    be: MultiGpuBackend,
+    max_ctx: usize,
+    device_name: String,
+}
+
+impl MultiGpuVulkanSession {
+    /// Forget the materialized token prefix while keeping the bound weights and allocated KV
+    /// buffers resident across devices.
+    pub fn reset_cache(&mut self) {
+        if let Some(kv) = &mut self.state {
+            kv.reset();
+        }
+    }
+
+    /// Context window this session is sized to, in tokens.
+    pub fn max_ctx(&self) -> usize {
+        self.max_ctx
+    }
+
+    /// Combined physical device names across all ranks/stages (joined with `" + "`).
+    pub fn device_name(&self) -> &str {
+        &self.device_name
+    }
+}
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl SeamModel {
+    /// Open a persistent multi-GPU Vulkan session for `multi` (`Pipeline`, `TensorParallel`, or
+    /// `ExpertParallel`) sized to `max_ctx`. Weights upload lazily on the first generation call
+    /// and stay resident for all subsequent turns.
+    pub fn vulkan_multi_session(
+        &self,
+        multi: &BenchMulti,
+        max_ctx: usize,
+    ) -> Result<MultiGpuVulkanSession> {
+        multi.validate()?;
+        let be = match multi.mode {
+            BenchMultiMode::Pipeline => MultiGpuBackend::Pipeline(
+                crate::seam::open_pipeline_backend(&multi.devices, &self.cfg, &self.ecfg)?,
+            ),
+            BenchMultiMode::TensorParallel => MultiGpuBackend::TensorParallel(
+                crate::seam::open_tp_backend(&multi.devices, &self.cfg, &self.ecfg)?,
+            ),
+            BenchMultiMode::ExpertParallel => MultiGpuBackend::ExpertParallel(
+                crate::seam::open_ep_backend(&multi.devices, &self.cfg, &self.ecfg)?,
+            ),
+        };
+        let device_name = be.device_name();
+        let max_ctx = session_ctx(&self.cfg, max_ctx);
+        Ok(MultiGpuVulkanSession {
+            state: None,
+            be,
+            max_ctx,
+            device_name,
+        })
+    }
+
+    /// Generate a completion on a persistent [`MultiGpuVulkanSession`], streaming decoded text
+    /// through `on_piece`. Uploads weights once on cold init (`session.state.is_none()`) and uses
+    /// [`crate::seam::warm_binder`] on every subsequent turn.
+    pub fn generate_vulkan_multi_session_tokens(
+        &self,
+        session: &mut MultiGpuVulkanSession,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        constraint: Option<&mut crate::grammar::Constraint>,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: impl FnMut(&str),
+    ) -> Result<crate::GenStats> {
+        let mut reply = ReplyStream::new(&self.tokenizer, req, on_piece);
+        let max_ctx = session.max_ctx;
+        let budget = reply_budget(max_new, max_ctx, prompt_tokens.len());
+        let be = session.be.as_backend();
+        let _scope = crate::seam::backend_chunk_scope(be, &self.cfg);
+        let warm = crate::seam::warm_binder();
+        let cold_bind;
+        let binder: &crate::seam::BindWeight<'_> = if session.state.is_some() {
+            &*warm
+        } else {
+            cold_bind = session.be.binder(&self.gguf, &self.cfg);
+            &*cold_bind
+        };
+        let res = crate::seam::generate_dense_backend(
+            be,
+            binder,
+            &self.gguf,
+            &self.cfg,
+            &self.ecfg,
+            self.embd(),
+            self.per_layer_embd.as_ref(),
+            prompt_tokens,
+            budget,
+            |id| reply.push(id),
+            &mut session.state,
+            max_ctx,
+            crate::seam::ForwardJob {
+                constraint,
+                req,
+                ..Default::default()
+            },
+        );
+        if let Some(kv) = session.state.as_ref() {
+            session.max_ctx = kv.max_ctx();
+        }
+        let (_generated, mut stats) = res?;
+        reply.finish();
+        let effective_budget = reply_budget(max_new, session.max_ctx, prompt_tokens.len());
+        stats.ctx_full = crate::ran_out_of_context(max_new, effective_budget, &stats);
+        Ok(stats)
+    }
+
     /// Multi-GPU PIPELINE (layer-split) twin of
     /// [`generate_dense_vulkan`](Self::generate_dense_vulkan): split this model's transformer
     /// layers across the physical `devices` (e.g. `[0, 1]`), each layer's weights + KV resident on

@@ -88,7 +88,7 @@ pub fn cmd_bench(
         selected_backend(cfg)?
     };
     // Refused as soon as the device is chosen, before any model file is looked for.
-    let multi = infr_llama::BenchMulti::from_cfg(cfg);
+    let multi = infr_llama::BenchMulti::resolve(cfg)?;
     if let Some(m) = &multi {
         if cfg!(target_os = "macos") {
             return Err(vulkan_unavailable());

@@ -39,6 +39,8 @@ pub use drafter::{
 };
 #[cfg(target_os = "macos")]
 pub use metal::DenseMetalSession;
+#[cfg(not(target_os = "macos"))]
+pub use multi_gpu::MultiGpuVulkanSession;
 #[cfg(target_os = "macos")]
 pub use spec::MetalSpecTarget;
 #[cfg(not(target_os = "macos"))]
@@ -172,9 +174,61 @@ impl BenchMulti {
         })
     }
 
-    /// Human-readable tag for `infr bench` text output, e.g. `" [pipeline Vulkan0,Vulkan1]"`
-    /// (with `", p2p=off"` when P2P is disabled).
-    pub fn bench_tag(&self) -> String {
+    /// Validate this split's device list: `pipeline` and `tensor_parallel` require at least 2
+    /// devices; `expert_parallel` requires at least 1 device.
+    pub fn validate(&self) -> Result<()> {
+        let min = match self.mode {
+            BenchMultiMode::Pipeline | BenchMultiMode::TensorParallel => 2,
+            BenchMultiMode::ExpertParallel => 1,
+        };
+        if self.devices.len() < min {
+            anyhow::bail!(
+                "multi.{} ({}) requires at least {min} {}, got {}",
+                self.mode.as_str(),
+                self.mode.env_var(),
+                if min == 1 { "device" } else { "devices" },
+                self.devices.len(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Resolve and validate the active `[multi]` split from `ec`.
+    ///
+    /// Unlike [`from_cfg`](Self::from_cfg), this refuses conflicting `[multi]` modes (more than
+    /// one of `pipeline`, `tensor_parallel`, `expert_parallel` set at once) and invalid device
+    /// counts (`< 2` for `pipeline` / `tensor_parallel`, `< 1` for `expert_parallel`).
+    pub fn resolve(ec: &crate::EngineConfig) -> Result<Option<Self>> {
+        let mut active = Vec::new();
+        if ec.multi.pipeline.is_some() {
+            active.push("multi.pipeline (INFR_PIPELINE)");
+        }
+        if ec.multi.tensor_parallel.is_some() {
+            active.push("multi.tensor_parallel (INFR_TENSOR_PARALLEL)");
+        }
+        if ec.multi.expert_parallel.is_some() {
+            active.push("multi.expert_parallel (INFR_EXPERT_PARALLEL)");
+        }
+        if active.len() > 1 {
+            anyhow::bail!(
+                "cannot combine multiple [multi] modes ({}); choose one of multi.pipeline \
+                 (INFR_PIPELINE), multi.tensor_parallel (INFR_TENSOR_PARALLEL), or \
+                 multi.expert_parallel (INFR_EXPERT_PARALLEL)",
+                active.join(", ")
+            );
+        }
+        match Self::from_cfg(ec) {
+            Some(m) => {
+                m.validate()?;
+                Ok(Some(m))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Short human-readable summary, e.g. `"pipeline Vulkan0,Vulkan1"` (with `", p2p=off"` when
+    /// P2P is disabled).
+    pub fn summary(&self) -> String {
         let devs = self
             .devices
             .iter()
@@ -182,7 +236,13 @@ impl BenchMulti {
             .collect::<Vec<_>>()
             .join(",");
         let p2p = if self.p2p { "" } else { ", p2p=off" };
-        format!(" [{} {devs}{p2p}]", self.mode.as_str())
+        format!("{} {devs}{p2p}", self.mode.as_str())
+    }
+
+    /// Human-readable tag for `infr bench` text output, e.g. `" [pipeline Vulkan0,Vulkan1]"`
+    /// (with `", p2p=off"` when P2P is disabled).
+    pub fn bench_tag(&self) -> String {
+        format!(" [{}]", self.summary())
     }
 }
 

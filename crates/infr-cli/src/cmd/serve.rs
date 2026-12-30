@@ -96,6 +96,21 @@ fn model_id_of(arg: &str, resolved: &std::path::Path) -> String {
         .to_string()
 }
 
+/// Whether `prepare_server` should take the single-GPU concurrent Vulkan [`ParallelSeam`] path.
+/// Returns `false` for diffusion models, speculative decoding, multi-GPU `[multi]` splits, and
+/// non-Vulkan backends (all of which route through `build_chat_model` -> `SeamGenerator`).
+#[cfg(any(test, not(target_os = "macos")))]
+pub fn use_parallel_seam(backend: Backend, is_dg: bool, is_text_diff: bool, cfg: &Config) -> bool {
+    !is_dg
+        && !is_text_diff
+        && cfg.spec.draft.is_none()
+        && !cfg.spec.ngram
+        && cfg.multi.pipeline.is_none()
+        && cfg.multi.tensor_parallel.is_none()
+        && cfg.multi.expert_parallel.is_none()
+        && matches!(backend, Backend::Vulkan(_))
+}
+
 /// A model loaded and warmed up, ready to be served on an HTTP listener: the engine and generator
 /// `infr serve` runs until the process stops, and `infr launch` runs until its harness child
 /// exits.
@@ -106,6 +121,9 @@ pub(super) struct ReadyServer {
     /// The Vulkan concurrent engine's per-slot context, which the `infr serve` banner names with
     /// the slot count; `None` for the serialised backends (one slot, `agnostic seam`).
     pub(super) concurrent_ctx: Option<usize>,
+    /// Human-readable multi-GPU split summary (e.g. `"pipeline Vulkan0,Vulkan1"`) when `[multi]`
+    /// is active; `None` for single-device runs.
+    pub(super) multi_tag: Option<String>,
 }
 
 /// Resolve, load and warm up `model` for an HTTP server: the shared half of `infr serve` and
@@ -118,6 +136,7 @@ pub(super) fn prepare_server(
     specified: &PartialConfig,
 ) -> anyhow::Result<ReadyServer> {
     crate::chat_model::validate_spec_cfg(cfg)?;
+    let multi = crate::chat_model::validate_multi_cfg(cfg)?;
     cfg.rope.yarn_opt_in().map_err(anyhow::Error::msg)?;
     if cfg!(target_os = "macos") && matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
         return Err(vulkan_unavailable());
@@ -141,12 +160,11 @@ pub(super) fn prepare_server(
     let is_dg = infr_llama::diffusion::is_diffusion_gemma(&gguf)?;
     #[cfg(not(target_os = "macos"))]
     let is_text_diff = infr_llama::diffusion::is_text_diffusion(&gguf)?;
+    #[cfg(target_os = "macos")]
+    let is_text_diff = false;
+    crate::chat_model::validate_multi_arch(multi.as_ref(), is_dg, is_text_diff)?;
     #[cfg(not(target_os = "macos"))]
-    let is_vulkan = !is_dg
-        && !is_text_diff
-        && cfg.spec.draft.is_none()
-        && !cfg.spec.ngram
-        && matches!(selected_backend(cfg)?, Backend::Vulkan(_));
+    let is_vulkan = use_parallel_seam(selected_backend(cfg)?, is_dg, is_text_diff, cfg);
 
     let cfg = &apply_model_sampling_defaults(cfg, specified, &gguf);
 
@@ -176,18 +194,20 @@ pub(super) fn prepare_server(
             model_id,
             n_slots,
             concurrent_ctx: Some(max_ctx),
+            multi_tag: None,
         });
     }
 
-    // ── the SERIALISED path: CPU / Metal / diffusion-gemma ────────────────────────────
+    // ── the SERIALISED path: multi-GPU / CPU / Metal / diffusion-gemma / spec ─────────
     // These have no multi-slot engine (one `&mut` ChatModel, one KV session), so concurrent
     // requests would only queue behind a Mutex. Warn ONLY when the user EXPLICITLY asked for
     // parallelism (`--parallel N>1`) — the default (unset) must stay silent, since every
-    // CPU/Metal/diffusion serve would otherwise print a spurious "ignored" note.
+    // CPU/Metal/diffusion/multi-GPU serve would otherwise print a spurious "ignored" note.
     if let Some(n) = parallel_explicit.filter(|&n| n > 1) {
         tracing::warn!(
-            "note: --parallel {n} ignored on the CPU/Metal/diffusion backends (no multi-slot \
-             engine); serving 1 request at a time. The Vulkan seam is the concurrent engine."
+            "note: --parallel {n} ignored on the multi-GPU/CPU/Metal/diffusion backends (no \
+             multi-slot engine); serving 1 request at a time. The single-GPU Vulkan seam is the \
+             concurrent engine."
         );
     }
 
@@ -220,6 +240,7 @@ pub(super) fn prepare_server(
             model_id,
             n_slots: 1,
             concurrent_ctx: None,
+            multi_tag: multi.as_ref().map(infr_llama::BenchMulti::summary),
         })
     }
 }
@@ -240,14 +261,18 @@ pub fn cmd_serve(
     let ready = prepare_server(model, parallel, 1, cfg, specified)?;
     let rt = tokio::runtime::Runtime::new()?;
     // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-    let banner = match ready.concurrent_ctx {
-        Some(max_ctx) => format!(
+    let banner = match (ready.concurrent_ctx, ready.multi_tag.as_deref()) {
+        (Some(max_ctx), _) => format!(
             "infr serve: {} on http://{sockaddr}  (OpenAI /v1, {} slot{} x {max_ctx} ctx)",
             ready.model_id,
             ready.n_slots,
             if ready.n_slots == 1 { "" } else { "s" },
         ),
-        None => format!(
+        (None, Some(tag)) => format!(
+            "infr serve: {} on http://{sockaddr}  (OpenAI /v1, {tag})",
+            ready.model_id,
+        ),
+        (None, None) => format!(
             "infr serve: {} on http://{sockaddr}  (OpenAI /v1, agnostic seam)",
             ready.model_id,
         ),

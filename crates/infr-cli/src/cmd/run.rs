@@ -152,9 +152,10 @@ pub fn cmd_run(
     specified: &PartialConfig,
 ) -> anyhow::Result<()> {
     use std::io::Write;
-    // Fail fast on a missing/unreadable/malformed template file or invalid spec combination before
-    // downloading or loading weights.
+    // Fail fast on a missing/unreadable/malformed template file or invalid spec/multi combination
+    // before downloading or loading weights.
     crate::chat_model::validate_spec_cfg(cfg)?;
+    let multi = crate::chat_model::validate_multi_cfg(cfg)?;
     cfg.rope.yarn_opt_in().map_err(anyhow::Error::msg)?;
     if let Some(path) = cfg.chat.template_file.as_deref() {
         infr_chat::load_template_file(path)?;
@@ -168,6 +169,7 @@ pub fn cmd_run(
     // chat reply and still overridable via INFR_MAX_NEW.
     let is_dg = infr_llama::diffusion::is_diffusion_gemma(&gguf)?;
     let is_text_diff = infr_llama::diffusion::is_text_diffusion(&gguf)?;
+    crate::chat_model::validate_multi_arch(multi.as_ref(), is_dg, is_text_diff)?;
     // Generation ceiling per reply (a turn also caps to remaining context). High enough for long
     // answers (lists/stories); override with `--max-new` / `sampling.max_new` / INFR_MAX_NEW.
     //
@@ -184,84 +186,6 @@ pub fn cmd_run(
     } else {
         2048
     };
-
-    // The multi-GPU modes run one-shot. Unset ⇒ the normal persistent-session chat below.
-    //
-    // PIPELINE (layer split), `INFR_PIPELINE=Vulkan0,Vulkan1`: ONE model's layers are split across
-    // the listed devices (weights + KV per layer resident on their device, the residual handed
-    // across the boundary). Dense models only: a capacity path (run a model too big for one
-    // device), byte-identical to single-device.
-    //
-    // TENSOR PARALLELISM, `INFR_TENSOR_PARALLEL`: each layer's weight matrices are SHARDED across
-    // the devices (column-parallel q/k/v/gate/up, row-parallel o/down) with a P2P all-reduce per
-    // attention + per FFN, which splits the single-stream decode's weight GEMV. Dense models only;
-    // output equals single-device to reduction-order tolerance.
-    //
-    // EXPERT PARALLELISM (MoE), `INFR_EXPERT_PARALLEL`: the model's experts are SPLIT across the
-    // devices (rank r owns experts [r·E/W, (r+1)·E/W)); the router + attention run replicated on
-    // every rank, each computes only its band's experts, and one P2P all-reduce per MoE layer
-    // combines the partial expert outputs. MoE models only; output equals single-device to
-    // reduction-order tolerance.
-    #[cfg(target_os = "macos")]
-    if cfg.multi.pipeline.is_some()
-        || cfg.multi.tensor_parallel.is_some()
-        || cfg.multi.expert_parallel.is_some()
-    {
-        return Err(vulkan_unavailable());
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        type OneShot = anyhow::Result<(String, infr_llama::GenStats)>;
-        type Generate = fn(&infr_llama::SeamModel, &[usize], &str, usize) -> OneShot;
-        let multi_gpu: Option<(&str, &str, &[usize], Generate)> =
-            if let Some(devices) = infr_llama::seam::pipeline_devices(cfg) {
-                Some((
-                    "INFR_PIPELINE",
-                    "dense",
-                    devices,
-                    infr_llama::SeamModel::generate_dense_vulkan_pipeline,
-                ))
-            } else if let Some(devices) = infr_llama::seam::tensor_parallel_devices(cfg) {
-                Some((
-                    "INFR_TENSOR_PARALLEL",
-                    "dense",
-                    devices,
-                    infr_llama::SeamModel::generate_dense_vulkan_tp,
-                ))
-            } else if let Some(devices) = infr_llama::seam::expert_parallel_devices(cfg) {
-                Some((
-                    "INFR_EXPERT_PARALLEL",
-                    "MoE",
-                    devices,
-                    infr_llama::SeamModel::generate_moe_vulkan_ep,
-                ))
-            } else {
-                None
-            };
-        if let Some((var, kind, devices, generate)) = multi_gpu {
-            let Some(msg) = message else {
-                anyhow::bail!(
-                    "{var} runs one-shot: pass a message, e.g. \
-                     {var}=Vulkan0,Vulkan1 infr run {model} \"your prompt\""
-                );
-            };
-            if is_dg || is_text_diff || !matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
-                anyhow::bail!(
-                    "{var} is a Vulkan {kind} path — not compatible with INFR_DEV=cpu / INFR_DEV=metal / diffusion"
-                );
-            }
-            let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
-            let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg)?;
-            let watch = loaded.weight_watch()?;
-            let rendered = loaded.render_chat(msg)?;
-            let (out, stats) =
-                checked_one_shot(&watch, || generate(&loaded, devices, &rendered, max_new))?;
-            // print-ok: program OUTPUT — the one-shot generated text, the point of the command.
-            println!("{out}");
-            warn_if_cut(&stats);
-            return Ok(());
-        }
-    }
 
     // Build the per-backend generation primitive (`ChatModel`) — the ONE `build_chat_model` funnel
     // shared with `cmd_serve` (DG→Metal→CPU→Vulkan by the env-selected backend) — then wrap it in
@@ -355,7 +279,7 @@ fn failed_turn_line(e: &anyhow::Error) -> String {
 /// Run a one-shot generation between two checks of the weight files, as [`run_chat_turn`] does
 /// around a turn: its output is returned only if both pass, so a reply that may have been read out
 /// of a mapping that no longer matches its file is an error and is never printed.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(test)]
 fn checked_one_shot<T>(
     watch: &infr_llama::WeightWatch,
     generate: impl FnOnce() -> anyhow::Result<T>,

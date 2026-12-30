@@ -316,6 +316,76 @@ mod tests {
         );
     }
 
+    #[test]
+    fn bench_multi_resolve_validates_modes_and_device_counts() {
+        use super::super::{BenchMulti, BenchMultiMode};
+
+        // Unset -> None.
+        let ec = crate::EngineConfig::default();
+        assert_eq!(BenchMulti::resolve(&ec).unwrap(), None);
+
+        // Valid pipeline (>= 2 devices).
+        let mut ec = crate::EngineConfig::default();
+        ec.multi.pipeline = Some(vec![0, 1]);
+        let m = BenchMulti::resolve(&ec).unwrap().expect("pipeline");
+        assert_eq!(m.mode, BenchMultiMode::Pipeline);
+        assert_eq!(m.devices, vec![0, 1]);
+        assert_eq!(m.summary(), "pipeline Vulkan0,Vulkan1");
+
+        // Valid tensor_parallel (>= 2 devices).
+        let mut ec = crate::EngineConfig::default();
+        ec.multi.tensor_parallel = Some(vec![0, 1]);
+        ec.multi.tp_p2p = false;
+        let m = BenchMulti::resolve(&ec).unwrap().expect("tp");
+        assert_eq!(m.mode, BenchMultiMode::TensorParallel);
+        assert_eq!(m.summary(), "tensor_parallel Vulkan0,Vulkan1, p2p=off");
+
+        // Valid expert_parallel (>= 1 device).
+        let mut ec = crate::EngineConfig::default();
+        ec.multi.expert_parallel = Some(vec![0]);
+        let m = BenchMulti::resolve(&ec).unwrap().expect("ep");
+        assert_eq!(m.mode, BenchMultiMode::ExpertParallel);
+        assert_eq!(m.devices, vec![0]);
+
+        // Too few devices for pipeline.
+        let mut ec = crate::EngineConfig::default();
+        ec.multi.pipeline = Some(vec![0]);
+        let err = BenchMulti::resolve(&ec).unwrap_err();
+        assert!(err.to_string().contains("at least 2 devices"), "{err:#}");
+
+        // Too few devices for tensor_parallel.
+        let mut ec = crate::EngineConfig::default();
+        ec.multi.tensor_parallel = Some(vec![0]);
+        let err = BenchMulti::resolve(&ec).unwrap_err();
+        assert!(err.to_string().contains("at least 2 devices"), "{err:#}");
+
+        // Too few devices for expert_parallel.
+        let mut ec = crate::EngineConfig::default();
+        ec.multi.expert_parallel = Some(vec![]);
+        let err = BenchMulti::resolve(&ec).unwrap_err();
+        assert!(err.to_string().contains("at least 1 device"), "{err:#}");
+
+        // Conflicting modes: pipeline + tensor_parallel.
+        let mut ec = crate::EngineConfig::default();
+        ec.multi.pipeline = Some(vec![0, 1]);
+        ec.multi.tensor_parallel = Some(vec![0, 1]);
+        let err = BenchMulti::resolve(&ec).unwrap_err();
+        assert!(
+            err.to_string().contains("cannot combine multiple [multi]"),
+            "{err:#}"
+        );
+
+        // Conflicting modes: tensor_parallel + expert_parallel.
+        let mut ec = crate::EngineConfig::default();
+        ec.multi.tensor_parallel = Some(vec![0, 1]);
+        ec.multi.expert_parallel = Some(vec![0, 1]);
+        let err = BenchMulti::resolve(&ec).unwrap_err();
+        assert!(
+            err.to_string().contains("cannot combine multiple [multi]"),
+            "{err:#}"
+        );
+    }
+
     /// The shared `bench_backend_loop` (used by both single-device and multi-GPU Vulkan benches)
     /// must bind weights once on the cold warmup and reuse the session across `pp`, `tg`, `pg`,
     /// and `depth > 0` reps without re-binding.

@@ -24,6 +24,8 @@ mod spec;
 mod text_diffusion;
 #[cfg(not(target_os = "macos"))]
 mod vulkan;
+#[cfg(not(target_os = "macos"))]
+mod vulkan_multi;
 
 pub use cpu::CpuDenseChat;
 pub use diffusion::DiffusionGemmaChat;
@@ -34,6 +36,8 @@ pub use spec::SpecChat;
 pub use text_diffusion::TextDiffusionChat;
 #[cfg(not(target_os = "macos"))]
 pub use vulkan::DenseSeamChat;
+#[cfg(not(target_os = "macos"))]
+pub use vulkan_multi::MultiGpuVulkanChat;
 
 /// Reads a Vulkan device's memory without borrowing the model that runs on it.
 #[cfg(not(target_os = "macos"))]

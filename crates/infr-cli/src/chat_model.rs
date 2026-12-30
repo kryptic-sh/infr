@@ -40,6 +40,56 @@ pub fn validate_spec_cfg(cfg: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Resolve and validate `[multi]` (`pipeline`, `tensor_parallel`, `expert_parallel`) against the
+/// target OS, selected backend, and speculative-decoding flags before resolving or loading any
+/// model. Returns `Ok(None)` when no `[multi]` mode is configured.
+pub fn validate_multi_cfg(cfg: &Config) -> anyhow::Result<Option<infr_llama::BenchMulti>> {
+    let Some(multi) = infr_llama::BenchMulti::resolve(cfg)? else {
+        return Ok(None);
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let _ = multi;
+        Err(vulkan_unavailable())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let backend = selected_backend(cfg)?;
+        if !matches!(backend, Backend::Vulkan(_)) {
+            anyhow::bail!(
+                "{} is a Vulkan {} path — not compatible with INFR_DEV=cpu / INFR_DEV=metal",
+                multi.mode.env_var(),
+                multi.mode.model_kind(),
+            );
+        }
+        if cfg.spec.draft.is_some() || cfg.spec.ngram {
+            anyhow::bail!(
+                "{} is not compatible with speculative decoding (--draft / --spec-ngram)",
+                multi.mode.env_var(),
+            );
+        }
+        Ok(Some(multi))
+    }
+}
+
+/// Refuse `[multi]` combined with a diffusion model (diffusion-gemma or masked text-diffusion).
+pub fn validate_multi_arch(
+    multi: Option<&infr_llama::BenchMulti>,
+    is_dg: bool,
+    is_text_diff: bool,
+) -> anyhow::Result<()> {
+    if let Some(m) = multi
+        && (is_dg || is_text_diff)
+    {
+        anyhow::bail!(
+            "{} is a Vulkan {} path — not compatible with diffusion models",
+            m.mode.env_var(),
+            m.mode.model_kind(),
+        );
+    }
+    Ok(())
+}
+
 /// Build the per-backend generation primitive (`ChatModel`) for run AND serve, from the backend the
 /// resolved config selects ([`selected_backend`]) and the cheap diffusion-gemma arch peek the caller
 /// already did. ONE funnel so `cmd_run` and `cmd_serve` can never disagree on how a backend is
@@ -52,6 +102,8 @@ pub fn build_chat_model(
     cfg: &Arc<Config>,
 ) -> anyhow::Result<Box<dyn infr_llama::chat::ChatModel + Send>> {
     validate_spec_cfg(cfg)?;
+    let multi = validate_multi_cfg(cfg)?;
+    validate_multi_arch(multi.as_ref(), is_dg, false)?;
     let backend = chat_backend(selected_backend(cfg)?)?;
     if is_dg {
         // diffusion-gemma (docs/models/diffusion-gemma.md): the entropy-bound block-diffusion
@@ -117,13 +169,24 @@ pub fn build_chat_model(
         #[cfg(not(target_os = "macos"))]
         ChatBackend::Vulkan => {
             let loaded = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
-            if loaded.config().is_text_diffusion() {
+            let is_text_diff = loaded.config().is_text_diffusion();
+            validate_multi_arch(multi.as_ref(), is_dg, is_text_diff)?;
+            if is_text_diff {
                 tracing::info!(
                     "[vulkan seam — masked text-diffusion forward on Vulkan via the agnostic compute graph]"
                 );
                 return Ok(Box::new(infr_llama::chat::TextDiffusionChat::new_vulkan(
                     loaded,
                 )));
+            }
+            if let Some(multi) = multi {
+                tracing::info!(
+                    "[vulkan multi-gpu — {}, persistent KV session]",
+                    multi.summary(),
+                );
+                return Ok(Box::new(infr_llama::chat::MultiGpuVulkanChat::new(
+                    loaded, multi,
+                )?));
             }
             tracing::info!(
                 "[vulkan seam — dense/MoE on the agnostic compute graph, persistent KV session]"

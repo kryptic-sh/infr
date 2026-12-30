@@ -117,12 +117,12 @@ does **not** rescue decode (weights still ≫ 128 MB).
   block's activations are read from L2 once per group instead of streaming from
   L3 or DRAM once per group, and the tokens go through the whole weight a span
   at a time sized to the smallest last-level instance. The decode-once per-row
-  kernels (Q6_K, Q5_0 on x86-64 at AVX2 and up, and Q4_K below AVX-512, where
-  its 8-row tile does not take it) decode a task's eight rows once and take the
-  same token blocks and spans. The other per-row batch kernels decode their row
-  on every call and keep the fixed schedule (eight rows a task, every token in
-  one call) unless a size is forced: token blocks or spans there repeat the
-  decode, and both measured slower (below). The sizes come from
+  kernels (`Q6_K`, `Q5_0` on x86-64 at AVX2 and up, and `Q4_K` below AVX-512,
+  where its 8-row tile does not take it) decode a task's eight rows once and
+  take the same token blocks and spans. The other per-row batch kernels decode
+  their row on every call and keep the fixed schedule (eight rows a task, every
+  token in one call) unless a size is forced: token blocks or spans there repeat
+  the decode, and both measured slower (below). The sizes come from
   `infr_plat::cache` (the OS's cache report, each instance divided among the
   workers on it), with the formula and its constants in the module doc;
   `kernels.cpu.prefill_*` force them. Bit-identical under any blocking
@@ -269,8 +269,27 @@ deep prefill, where it gains, is where speed matters more. At AVX-512 it lost at
 both sizes on the 7600, so there Llama runs `main`'s kernels and schedule, with
 the same bits, through the refactored `Q8_0Rows::batch` (which adds the
 activation length checks); the 9950X3D's default-tier Llama row above describes
-the decode-once build, not the shipped one. The AVX-512 question is
+the decode-once build, not the shipped one. The AVX-512 decode-once question is
 [`cpu-prefill-blocking-left`](../backlog/cpu-prefill-blocking-left.md).
+
+**AVX-512 Q8_0 dot rewrite (2026-12-30).** The old AVX-512 Q8_0 kernel had no
+AVX-512 VNNI arm and round-tripped every pair of 32-element blocks through
+256-bit `abs`/`sign` + `vinserti64x4` + 2 dependent `f32` adds per pair, which
+left default AVX-512 slower than `INFR_CPU_MAX_TIER=avx2` (where 256-bit
+AVX-VNNI ran). Adding `vec_dot_q8_0_vnni` / `vec_dot_q8_0_dec_vnni` (512-bit
+`+128` XOR bias + `_mm512_dpbusd_epi32` + `128 * q8.bsums`), replacing the
+AVX-512BW kernel's 256↔512 lane inserts with pure 512-bit `abs` and mask-based
+`sign`, reducing all 8 sub-blocks of a super-block in parallel, and accumulating
+4 tokens at a time in exact scalar `f32` order (100% bit-identical across all
+tiers) nearly doubled Q8_0 prefill on the Ryzen 9 9950X3D (Linux,
+`infr --config /dev/null bench --dev cpu Llama-3.2-1B-Instruct-Q8_0.gguf -r 3`,
+ABBA under `gatr perf`):
+
+| Benchmark | Base default (A mean) | New AVX-512 VNNI (B mean) | Gain           | New AVX-512BW (`avx512`) | New AVX2 (`avx2`) |
+| --------- | --------------------- | ------------------------- | -------------- | ------------------------ | ----------------- |
+| pp512     | 356.2 (362.9, 349.5)  | 705.0 (701.1, 708.9)      | +97.9% (1.98×) | 684.1                    | 408.0             |
+| pp2048    | 336.0 (336.0, 336.0)  | 625.4 (626.7, 624.1)      | +86.1% (1.86×) | 596.8                    | 377.0             |
+| tg128     | 46.6 (45.0, 48.2)     | 46.8 (48.0, 45.5)         | +0.3% (flat)   | 47.8                     | 47.6              |
 
 ## The span at long prompts, and cache counters (2026-11-30)
 

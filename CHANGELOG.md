@@ -881,6 +881,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **AVX-512 VNNI & pure-512-bit AVX-512BW `Q8_0` CPU dot kernels** — added
+  AVX-512 VNNI dispatch (`vec_dot_q8_0_vnni` and 512-bit `vec_dot_q8_0_dec_vnni`
+  with `+128` XOR bias and vector `bsums` subtraction) and rewrote the AVX-512BW
+  `Q8_0` paths with pure 512-bit abs/sign, parallel 8-sub-block reduction, and
+  4-token in-order `f32` accumulation (preserving exact L2 bit-identity). On
+  Ryzen 9 9950X3D (`Llama-3.2-1B-Instruct-Q8_0`), `pp512` rises from `356.2` to
+  `705.0 t/s` (`+97.9%`, `1.98×`) and `pp2048` from `336.0` to `625.4 t/s`
+  (`+86.1%`, `1.86×`).
 - **Replaced `llguidance`, `toktrie`, and `derivre` with `mskr`** — JSON Schema,
   regex, and Lark grammar-constrained decoding in `infr-llama` now run on our
   pure-Rust `mskr` (`0.2.0`, `features = ["tknz"]`) crate, deleting

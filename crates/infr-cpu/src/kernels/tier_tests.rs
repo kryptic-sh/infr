@@ -166,7 +166,7 @@ fn x86_families() -> Vec<Family> {
         ("q3k", DType::Q3K, k, One(tiered_fns!(vec_dot_q3k))),
         ("q5k", DType::Q5K, k, One(tiered_fns!(vec_dot_q5k))),
         ("q6k", DType::Q6K, k, One(tiered_fns!(vec_dot_q6k))),
-        ("q8_0", DType::Q8_0, k, One(tiered_fns!(vec_dot_q8_0))),
+        ("q8_0", DType::Q8_0, kv, One(tiered_fns!(vec_dot_q8_0))),
         ("iq4xs", DType::Iq4Xs, kv, One(tiered_fns!(vec_dot_iq4xs))),
         ("iq2s", DType::Iq2S, v, One(tiered_fns!(vec_dot_iq2s))),
         ("iq2xxs", DType::Iq2Xxs, v, One(tiered_fns!(vec_dot_iq2xxs))),
@@ -213,7 +213,7 @@ fn x86_families() -> Vec<Family> {
         (
             "q8_0_batch",
             DType::Q8_0,
-            k,
+            kv,
             Batch(tiered_fns!(vec_dot_q8_0_batch)),
         ),
         (

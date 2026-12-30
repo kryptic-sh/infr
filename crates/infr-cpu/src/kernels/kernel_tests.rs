@@ -734,6 +734,32 @@ fn x86_simd_vec_dot_kernels_reject_short_slices_in_release() {
             }),
         );
     }
+    if has_vnni {
+        assert_panics(
+            "vec_dot_q8_0_vnni short qs",
+            Box::new({
+                let w = w_q8_full.clone();
+                let q = q8_short.clone();
+                // SAFETY: the feature check above licenses the kernel, and its own `assert!`s stop
+                // the short slice before any load, which is what this asserts.
+                move || unsafe {
+                    let _ = vec_dot_q8_0_vnni(&w, &q, in_f_256);
+                }
+            }),
+        );
+        assert_panics(
+            "vec_dot_q8_0_vnni short row",
+            Box::new({
+                let w = w_q8_short.to_vec();
+                let q = q8_full.clone();
+                // SAFETY: the feature check above licenses the kernel, and its own `assert!`s stop
+                // the short slice before any load, which is what this asserts.
+                move || unsafe {
+                    let _ = vec_dot_q8_0_vnni(&w, &q, in_f_256);
+                }
+            }),
+        );
+    }
 
     // Native 32/64-block batch kernels.
     let in_f_128 = 128usize; // multiple of 32, 64, and 128

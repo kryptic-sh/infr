@@ -145,6 +145,37 @@ build jobs skips a release.
   x86_64 Linux and aarch64 macOS. A change that adds such a `cfg` switches this
   job to `cargo-zigbuild clippy`, or the new arm is linted nowhere.
 
+## Pull-request job selection
+
+`changes` runs `scripts/ci-scope.sh` first on every non-closed run (`push`,
+`pull_request`, `workflow_dispatch`), logs the selected and skipped jobs with
+reasons to the job summary, and emits per-job booleans plus `allow-skipped` for
+`ci-verdict`:
+
+- **Non-PR runs** (`push` to `main` and `v*` tags, `workflow_dispatch`) select
+  every applicable job so release and dry-run packaging coverage is unaffected
+  (`docs-check` skips because `linux` already runs all doc-reading tests;
+  `linux-arm-check` skips on tags where `dist` builds
+  `aarch64-unknown-linux-gnu`).
+- **Global, build, or CI changes** (`.github/`, `Cargo.lock`, any `Cargo.toml`,
+  `rust-toolchain.toml`, `deny.toml`, `.cargo/`, `.config/`, `scripts/`, or any
+  unrecognized file) select all PR check jobs (`dist` stays skipped on PRs).
+- **Docs-only changes** (`docs/`, `README.md`, `AGENTS.md`, `CHANGELOG.md`, and
+  `*.md` outside `crates/`) run only `docs-check`
+  (`cargo metadata --no-deps --locked` and `no_local_file_citations`, plus
+  `tolerance::known_defects::tests` when `docs/backlog/` changes), skipping the
+  OS build, test, and golden jobs.
+- **`crates/infr-vulkan/`-only changes** run `linux`, `windows`, `build`, and
+  `linux-arm-check`, skipping `macos` and `metal-check` (`infr-vulkan` is
+  compiled out on macOS) as well as CPU real-model jobs (`cpu-goldens`,
+  `windows-smoke`).
+- **`crates/infr-metal/`-only changes** run `linux`, `windows`, `build`,
+  `metal-check`, `linux-arm-check`, and `macos`, skipping `cpu-goldens` and
+  `windows-smoke`.
+- **Shared crates** (`infr-core`, `infr-gguf`, `infr-cpu`, `infr-chat`,
+  `infr-hub`, `infr-plat`, `infr-llama`, `infr-server`, `infr-cli`, `infr-prof`,
+  `infr-prof-rt`, `infr-testkit`) select all PR check jobs.
+
 ## Release targets on pull requests
 
 Packaging runs on every push that is not a pull request, and on manual runs, on
@@ -256,15 +287,19 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   All install a prebuilt binary. A dependency that only a macro's expansion
   names (`infr-prof-rt`, through `#[infr_prof::instrument]`) is listed under
   `[package.metadata.cargo-machete]` in its manifest with the reason.
-- **`ci-verdict` is the run's one verdict.** It needs every check job of
-  `ci.yml` (`linux`, `windows`, `cpu-goldens`, `build`, `metal-check`,
-  `linux-arm-check`, `macos`, `windows-smoke`, and `dist` are in), runs
+- **`ci-verdict` is the run's one verdict.** It needs `changes`, `docs-check`,
+  and every check job of `ci.yml` (`linux`, `windows`, `cpu-goldens`, `build`,
+  `metal-check`, `linux-arm-check`, `macos`, `windows-smoke`, and `dist`), runs
   `if: !cancelled()` (and not on a pull request's `closed` event, where every
-  check job and `ci-verdict` itself are skipped) and calls
-  `kryptic-sh/actions/ci-verdict`: a needed job that failed, was cancelled or
-  was skipped fails it. `dist` (skipped on pull requests) and `linux-arm-check`
-  (skipped on tags) are in its `allow-skipped`; every other skip is a failure.
-  The publish jobs are not in it, and a new check job is added to its `needs`.
+  check job and `ci-verdict` itself are skipped), and calls
+  `kryptic-sh/actions/ci-verdict` with
+  `allow-skipped: ${{ needs.changes.outputs.allow-skipped }}`. Only jobs that
+  `changes` intentionally omitted (`docs-check` on code/non-PR runs, `dist` on
+  pull requests, `linux-arm-check` on tags, and unaffected jobs on scoped pull
+  requests) are allowed to be skipped; if `changes` itself fails, `ci-verdict`
+  fails both on `changes` and on the unallowed downstream skips. The publish
+  jobs are not in `needs`, and a new check job is added to `changes`,
+  `scripts/ci-scope.sh`, and `ci-verdict`'s `needs`.
 - **What a newer run cancels.** In `ci.yml` each pull request has one
   concurrency group with `cancel-in-progress: true`, and `pull_request` listens
   to `[opened, synchronize, reopened, closed]`. A newer push to a PR cancels its

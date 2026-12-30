@@ -63,6 +63,84 @@ env:
 # download and run models in other jobs.
 
 jobs:
+  # Scope selector: on pushes and manual runs it selects every applicable job; on
+  # pull requests it diffs the PR against its base (`scripts/ci-scope.sh`) so
+  # docs-only or single-backend changes skip unaffected runners. `ci-verdict`
+  # reads `allow-skipped` from this job's outputs and depends on `changes`
+  # directly, so a failure here or an unexpected downstream skip still fails the
+  # run.
+  changes:
+    name: Select PR scope
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      docs-check: ${{ steps.scope.outputs.docs-check }}
+      docs-backlog: ${{ steps.scope.outputs.docs-backlog }}
+      linux: ${{ steps.scope.outputs.linux }}
+      windows: ${{ steps.scope.outputs.windows }}
+      cpu-goldens: ${{ steps.scope.outputs.cpu-goldens }}
+      build: ${{ steps.scope.outputs.build }}
+      metal-check: ${{ steps.scope.outputs.metal-check }}
+      linux-arm-check: ${{ steps.scope.outputs.linux-arm-check }}
+      macos: ${{ steps.scope.outputs.macos }}
+      windows-smoke: ${{ steps.scope.outputs.windows-smoke }}
+      dist: ${{ steps.scope.outputs.dist }}
+      allow-skipped: ${{ steps.scope.outputs.allow-skipped }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Classify changed paths
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            if ! git rev-parse --verify -q HEAD^2 >/dev/null 2>&1 &&
+               ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$PR_BASE_SHA" || true
+            fi
+          fi
+          bash scripts/ci-scope.sh \
+            --event "$EVENT_NAME" \
+            --ref "$GITHUB_REF_FULL" \
+            --base "$PR_BASE_SHA" \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+  # Lightweight check for docs-only pull requests (`docs/`, `README.md`,
+  # `AGENTS.md`, `CHANGELOG.md`, and `*.md` outside `crates/`): verifies
+  # workspace manifests and runs the doc-reading tests (`no_local_file_citations`
+  # always, plus `tolerance::known_defects::tests` when `docs/backlog/`
+  # changes) without starting Windows, macOS, or full-workspace builds.
+  docs-check:
+    name: Docs & citation check
+    needs: [changes]
+    if: github.event.action != 'closed' && needs.changes.outputs.docs-check == 'true'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/install-glslc
+        if: needs.changes.outputs.docs-backlog == 'true'
+      - uses: kryptic-sh/actions/rust-setup@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
+        with:
+          cache: false
+          rustflags: -D warnings
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: "false"
+      - name: Verify workspace manifests
+        run: cargo metadata --no-deps --locked > /dev/null
+      - name: Check for local file citations
+        run: cargo test -p infr-core --test no_local_file_citations --locked
+      - name: Check backlog list and known_defects references
+        if: needs.changes.outputs.docs-backlog == 'true'
+        run: cargo test -p infr-llama --lib --locked tolerance::known_defects::tests
+
   # Linux, in ONE job: fmt, clippy (the default run and the two feature builds),
   # the intra-doc link check, audit, machete, the whole test suite and the
   # planted-bug demonstration. They were six jobs, each paying a runner start, a
@@ -97,7 +175,8 @@ jobs:
   # every platform.
   linux:
     name: Linux (fmt, clippy, docs, audit, machete, tests)
-    if: github.event.action != 'closed'
+    needs: [changes]
+    if: github.event.action != 'closed' && needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,7 +215,8 @@ jobs:
   # macOS is the `macos` job.
   windows:
     name: Windows (clippy, tests, CPU goldens)
-    if: github.event.action != 'closed'
+    needs: [changes]
+    if: github.event.action != 'closed' && needs.changes.outputs.windows == 'true'
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -250,7 +330,8 @@ jobs:
   #                                          July's cause, this job will say.
   cpu-goldens:
     name: cargo test (CPU goldens, real models)
-    if: github.event.action != 'closed'
+    needs: [changes]
+    if: github.event.action != 'closed' && needs.changes.outputs.cpu-goldens == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -338,7 +419,8 @@ jobs:
 
   build:
     name: cargo build --release
-    if: github.event.action != 'closed'
+    needs: [changes]
+    if: github.event.action != 'closed' && needs.changes.outputs.build == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -364,7 +446,8 @@ jobs:
   # are covered natively by the `macos` job.
   metal-check:
     name: cargo clippy (Apple target)
-    if: github.event.action != 'closed'
+    needs: [changes]
+    if: github.event.action != 'closed' && needs.changes.outputs.metal-check == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -405,7 +488,10 @@ jobs:
   # new entry per run (its key carries the run id).
   linux-arm-check:
     name: cargo check (aarch64 Linux target)
-    if: ${{ !startsWith(github.ref, 'refs/tags/') && github.event.action != 'closed' }}
+    needs: [changes]
+    if: >-
+      ${{ !startsWith(github.ref, 'refs/tags/') && github.event.action != 'closed'
+      && needs.changes.outputs.linux-arm-check == 'true' }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -473,7 +559,8 @@ jobs:
   # packaged binary and builds nothing.
   macos:
     name: macOS (clippy, tests, Metal, packaging dry run)
-    if: github.event.action != 'closed'
+    needs: [changes]
+    if: github.event.action != 'closed' && needs.changes.outputs.macos == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -681,7 +768,8 @@ jobs:
   # live in `cpu-goldens`, which is pinned to one CPU for reproducibility.
   windows-smoke:
     name: infr run (Windows, end to end)
-    if: github.event.action != 'closed'
+    needs: [changes]
+    if: github.event.action != 'closed' && needs.changes.outputs.windows-smoke == 'true'
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -751,7 +839,8 @@ jobs:
   # from the triple instead of being matrix keys.
   dist:
     name: Package, dry run on main and release on tags
-    if: github.event_name != 'pull_request'
+    needs: [changes]
+    if: github.event_name != 'pull_request' && needs.changes.outputs.dist == 'true'
     runs-on:
       ${{ fromJSON('{
       "x86_64-unknown-linux-gnu":"ubuntu-26.04",
@@ -850,15 +939,19 @@ jobs:
   # older in-progress run for that PR). `!cancelled()`, not `always()`: a job
   # that still runs after a cancel keeps the cancelled run, and its concurrency
   # group, alive until a runner takes it. The action fails on a needed job that
-  # failed, was cancelled, or was skipped without being allowed to be. Two are
-  # skipped by design: `dist` on pull requests (its dry run is for pushes and
-  # manual runs) and `linux-arm-check` on tags (`dist` covers that target
-  # there). The publish jobs are not in `needs`: they are gated on the checks
-  # themselves and run on tags only.
+  # failed, was cancelled, or was skipped without being allowed to be. Skipped
+  # jobs are allowed only when `changes` itself succeeded and deliberately
+  # omitted them via `allow-skipped` (`docs-check` on code/non-PR runs, `dist`
+  # on pull requests, `linux-arm-check` on tags, and unaffected jobs on scoped
+  # pull requests): an upstream failure in `changes` leaves `changes` failed
+  # and `allow-skipped` empty, so `ci-verdict` fails. The publish jobs are not
+  # in `needs`: they are gated on the checks themselves and run on tags only.
   ci-verdict:
     name: CI verdict
     needs:
       [
+        changes,
+        docs-check,
         linux,
         windows,
         cpu-goldens,
@@ -876,7 +969,7 @@ jobs:
       - uses: kryptic-sh/actions/ci-verdict@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           needs: ${{ toJSON(needs) }}
-          allow-skipped: linux-arm-check dist
+          allow-skipped: ${{ needs.changes.outputs.allow-skipped }}
 
   # Gated on every check job, so a red check SKIPS the release rather than
   # shipping past it — read the run's job list, not its summary, after a tag.

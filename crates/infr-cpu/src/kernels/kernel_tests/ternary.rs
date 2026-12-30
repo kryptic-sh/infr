@@ -2,18 +2,18 @@
 
 use super::*;
 
-/// SIMD (VNNI/AVX2, whichever this host has) must match the Q2_0-codec scalar oracle
-/// bit-for-bit, at both block sizes (`Q2_0`'s 64 and `PQ2_0`'s 128): the integer dot is exact
-/// and the per-sub-block f32 accumulation order is identical. Covers a single block,
-/// 256-aligned rows, and rows that are not (704 = 11×64, 640 = 5×128); full-random qs so all
-/// four 2-bit codes appear (asserted); batch (m>1) and single-row (m=1) dispatch entries.
+/// SIMD (VNNI/AVX2 on x86_64, NEON on aarch64) must match the Q2_0-codec scalar oracle within the
+/// cross-block `f32` summation tolerance on x86_64 (and bit-for-bit on non-x86_64), at both block
+/// sizes (`Q2_0`'s 64 and `PQ2_0`'s 128), while batch (`m>1`) and single-row (`m=1`) SIMD outputs
+/// stay bit-identical. Covers a single block, 256-aligned rows, and rows that are not (704 =
+/// 11×64, 640 = 5×128); full-random qs so all four 2-bit codes appear (asserted).
 #[test]
-fn q2_0_simd_bit_identical_to_scalar() {
-    q2_0_codec_simd_bit_identical_to_scalar::<64>(&[64, 256, 704], 200);
-    q2_0_codec_simd_bit_identical_to_scalar::<128>(&[128, 256, 640], 220);
+fn q2_0_simd_matches_scalar_and_batch_matches_single() {
+    q2_0_codec_simd_matches_scalar::<64>(&[64, 256, 704], 200);
+    q2_0_codec_simd_matches_scalar::<128>(&[128, 256, 640], 220);
 }
 
-fn q2_0_codec_simd_bit_identical_to_scalar<const QK: usize>(in_fs: &[usize], seed: u64) {
+fn q2_0_codec_simd_matches_scalar<const QK: usize>(in_fs: &[usize], seed: u64) {
     let bpb = q2_0_block_bytes(QK);
     for &in_f in in_fs {
         let nb = in_f / QK;
@@ -44,22 +44,32 @@ fn q2_0_codec_simd_bit_identical_to_scalar<const QK: usize>(in_fs: &[usize], see
         let mut scalar_out = vec![f32::NAN; m];
         vec_dot_q2_0_batch_scalar::<QK>(&w, &q8s, in_f, &mut scalar_out);
         for r in 0..m {
-            assert_eq!(
-                simd_out[r].to_bits(),
-                scalar_out[r].to_bits(),
-                "QK={QK} batch in_f={in_f} row={r}: simd {}, scalar {}",
-                simd_out[r],
-                scalar_out[r]
-            );
+            if cfg!(target_arch = "x86_64") {
+                let bound = (scalar_out[r].abs() * 1e-4).max(1e-4);
+                assert!(
+                    (simd_out[r] - scalar_out[r]).abs() <= bound,
+                    "QK={QK} batch in_f={in_f} row={r}: simd {}, scalar {}",
+                    simd_out[r],
+                    scalar_out[r]
+                );
+            } else {
+                assert_eq!(
+                    simd_out[r].to_bits(),
+                    scalar_out[r].to_bits(),
+                    "QK={QK} batch in_f={in_f} row={r}: simd {}, scalar {}",
+                    simd_out[r],
+                    scalar_out[r]
+                );
+            }
         }
-        // Single-row (m=1) dispatch must agree too.
+        // Single-row (m=1) dispatch must agree with batch bit-for-bit.
         for r in 0..m {
             let mut one = [f32::NAN; 1];
             vec_dot_q2_0_batch::<false, QK>(&w, std::slice::from_ref(&q8s[r]), in_f, &mut one);
             assert_eq!(
                 one[0].to_bits(),
-                scalar_out[r].to_bits(),
-                "QK={QK} single in_f={in_f} row={r}"
+                simd_out[r].to_bits(),
+                "QK={QK} single vs batch in_f={in_f} row={r}"
             );
         }
         // Empty batch (m=0) must be a clean no-op.
@@ -476,9 +486,9 @@ fn assert_q8x32_simd_matches_scalar(
     // SAFETY: Caller verified the required CPU features for `simd`; slices are valid for `in_f`.
     unsafe { simd(w, q8s, in_f, &mut got) };
     for r in 0..m {
-        assert_eq!(
-            got[r].to_bits(),
-            want[r].to_bits(),
+        let bound = (want[r].abs() * 1e-4).max(1e-4);
+        assert!(
+            (got[r] - want[r]).abs() <= bound,
             "{name} batch in_f={in_f} row={r}: simd {}, scalar {}",
             got[r],
             want[r]
@@ -490,8 +500,8 @@ fn assert_q8x32_simd_matches_scalar(
         unsafe { simd(w, std::slice::from_ref(&q8s[r]), in_f, &mut one) };
         assert_eq!(
             one[0].to_bits(),
-            want[r].to_bits(),
-            "{name} single in_f={in_f} row={r}"
+            got[r].to_bits(),
+            "{name} single vs batch in_f={in_f} row={r}"
         );
     }
     // Empty batch (m=0) and zero-width (in_f=0) edge cases.
@@ -652,12 +662,13 @@ fn tq1_0_simd_bit_identical_to_scalar() {
 }
 
 /// Every supported x86_64 SIMD tier (`avx2`, `avxvnni`, `avx512bw`, `vnni`) for `PTQ1_0` must
-/// match the scalar oracle bit-for-bit on batch (`m>1`), single-row (`m=1`), empty-batch (`m=0`),
-/// zero-width (`in_f=0`), and raw-byte blocks spanning all `0x00..=0xFF` values (including the
-/// base-3 digit thresholds `85/86`, `170/171`, `242`, `243..=255`).
+/// match the scalar oracle within cross-block `f32` summation tolerance (with batch vs. single-row
+/// bit-identical) on batch (`m>1`), single-row (`m=1`), empty-batch (`m=0`), zero-width
+/// (`in_f=0`), and raw-byte blocks spanning all `0x00..=0xFF` values (including the base-3 digit
+/// thresholds `85/86`, `170/171`, `242`, `243..=255`).
 #[cfg(target_arch = "x86_64")]
 #[test]
-fn ptq1_0_simd_bit_identical_to_scalar() {
+fn ptq1_0_simd_matches_scalar_within_tolerance() {
     let mut edge_w = vec![0u8; 12 * PTQ1_0_BYTES];
     for b in 0..10usize {
         let blk = &mut edge_w[b * PTQ1_0_BYTES..b * PTQ1_0_BYTES + PTQ1_0_BYTES];
@@ -747,17 +758,18 @@ fn ptq1_0_simd_bit_identical_to_scalar() {
 }
 
 /// Every supported x86_64 SIMD tier (`avx2`, `avxvnni`, `avx512bw`, `vnni`) for `Q1_0` (`QK=128`)
-/// and `PQ1_0` (`QK=64`) must match the scalar oracle bit-for-bit on batch (`m>1`), single-row
-/// (`m=1`), empty-batch (`m=0`), and zero-width (`in_f=0`) inputs.
+/// and `PQ1_0` (`QK=64`) must match the scalar oracle within cross-block `f32` summation tolerance
+/// (with batch vs. single-row bit-identical) on batch (`m>1`), single-row (`m=1`), empty-batch
+/// (`m=0`), and zero-width (`in_f=0`) inputs.
 #[cfg(target_arch = "x86_64")]
 #[test]
-fn q1_0_simd_bit_identical_to_scalar() {
-    q1_0_codec_simd_bit_identical_to_scalar::<128>(&[128, 384, 640], 340);
-    q1_0_codec_simd_bit_identical_to_scalar::<64>(&[64, 192, 320], 350);
+fn q1_0_simd_matches_scalar_within_tolerance() {
+    q1_0_codec_simd_matches_scalar::<128>(&[128, 384, 640], 340);
+    q1_0_codec_simd_matches_scalar::<64>(&[64, 192, 320], 350);
 }
 
 #[cfg(target_arch = "x86_64")]
-fn q1_0_codec_simd_bit_identical_to_scalar<const QK: usize>(in_fs: &[usize], seed: u64) {
+fn q1_0_codec_simd_matches_scalar<const QK: usize>(in_fs: &[usize], seed: u64) {
     for &in_f in in_fs {
         let w = build_q1_0_rand::<QK>(in_f / QK, 0.05, seed + in_f as u64);
         let q8s: Vec<Q8x32> = (0..5)

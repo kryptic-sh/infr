@@ -27,8 +27,10 @@ pub fn vec_dot_hi_32(dt: DType, row: &[u8], q8: &Q8x32, _in_f: usize) -> f32 {
 }
 
 /// [`vec_dot_hi_32`] by its definition: each part expanded to a one-weight-block `Q8x32` and
-/// dotted by the format's `blk32` batch kernel at the tier `CAPPED` selects, summed in `q8.hi`
-/// order. Tests hold [`vec_dot_hi_32`] to this bit for bit across all formats and SIMD tiers.
+/// dotted by the format's `blk32` batch kernel at the tier `CAPPED` selects — or the scalar oracle
+/// directly for the five cross-block vector-accumulated Bonsai formats (`Q2_0`, `PQ2_0`, `Q1_0`,
+/// `PQ1_0`, `PTQ1_0`) — summed in `q8.hi` order. Tests hold [`vec_dot_hi_32`] to this bit for bit
+/// across all formats and SIMD tiers.
 #[cfg(test)]
 pub fn vec_dot_hi_32_reference<const CAPPED: bool>(
     dt: DType,
@@ -52,11 +54,11 @@ pub fn vec_dot_hi_32_reference<const CAPPED: bool>(
             DType::Iq4Nl => super::vec_dot_iq4nl_32_batch::<CAPPED>(blk, &act, qk, &mut out),
             DType::Mxfp4 => super::vec_dot_mxfp4_32_batch::<CAPPED>(blk, &act, qk, &mut out),
             DType::Nvfp4 => super::vec_dot_nvfp4_batch::<CAPPED>(blk, &act, qk, &mut out),
-            DType::Q2_0 => super::vec_dot_q2_0_batch::<CAPPED, Q2_0_QK>(blk, &act, qk, &mut out),
-            DType::Pq2_0 => super::vec_dot_q2_0_batch::<CAPPED, PQ2_0_QK>(blk, &act, qk, &mut out),
-            DType::Q1_0 => super::vec_dot_q1_0_batch::<CAPPED, Q1_0_QK>(blk, &act, qk, &mut out),
-            DType::Pq1_0 => super::vec_dot_q1_0_batch::<CAPPED, PQ1_0_QK>(blk, &act, qk, &mut out),
-            DType::Ptq1_0 => super::vec_dot_ptq1_0_batch::<CAPPED>(blk, &act, qk, &mut out),
+            DType::Q2_0 => super::vec_dot_q2_0_batch_scalar::<Q2_0_QK>(blk, &act, qk, &mut out),
+            DType::Pq2_0 => super::vec_dot_q2_0_batch_scalar::<PQ2_0_QK>(blk, &act, qk, &mut out),
+            DType::Q1_0 => super::vec_dot_q1_0_batch_scalar::<Q1_0_QK>(blk, &act, qk, &mut out),
+            DType::Pq1_0 => super::vec_dot_q1_0_batch_scalar::<PQ1_0_QK>(blk, &act, qk, &mut out),
+            DType::Ptq1_0 => super::vec_dot_ptq1_0_batch_scalar(blk, &act, qk, &mut out),
             other => unreachable!("{other:?} does not take Q8x32 activations"),
         }
         s + out[0]

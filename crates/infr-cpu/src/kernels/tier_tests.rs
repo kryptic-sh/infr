@@ -1,4 +1,7 @@
-//! Every kernel family gives its scalar kernel's bits at every SIMD tier, for every input.
+//! Every kernel family gives its scalar kernel's bits at every SIMD tier, for every input —
+//! except the non-reference f16/bf16 dots (`production_f16_and_bf16_dots_respect_tier_and_tolerance`)
+//! and the x86_64 cross-block vector-accumulated Bonsai `Q8x32` families (`q2_0`, `pq2_0`,
+//! `ptq1_0`, `q1_0`, `pq1_0`), which are held to an analytical `f32` summation tolerance bound.
 //!
 //! The CPU's output is defined to be the same at every tier (`crate::simd`'s rule): integer
 //! accumulation is exact in any order, and the floating-point expression a kernel finishes with
@@ -7,8 +10,10 @@
 //! same dispatcher at [`SimdTier::Scalar`]. Each run also asserts the tier the dispatcher
 //! actually took (the widest tier a check allowed), so a ceiling that did nothing, or a family
 //! that gained or lost a tier without this table noticing, fails here instead of passing as
-//! "identical". The one exception, the f16/bf16 dots outside reference mode, has its own test
-//! (`production_f16_and_bf16_dots_respect_tier_and_tolerance`).
+//! "identical". The exceptions are the f16/bf16 dots outside reference mode
+//! (`production_f16_and_bf16_dots_respect_tier_and_tolerance`) and the five x86_64 cross-block
+//! vector-accumulated Bonsai `Q8x32` families (`q2_0`, `pq2_0`, `ptq1_0`, `q1_0`, `pq1_0`), which
+//! are held to [`cross_block_tol`] below while still checking tier dispatch.
 //!
 //! The inputs are integer-generated: LCG weight payloads with every code pattern, per-block
 //! scales of both signs, zero, negative zero, f16 subnormals and large ones, and activation rows
@@ -494,10 +499,23 @@ fn lengths(dt: DType, form: Form) -> Vec<usize> {
 /// Activation counts: one, the batch kernels' pair and quad tails, a row-pair tile plus one.
 const ACTS: [usize; 4] = [1, 3, 9, 17];
 
-/// Each family, at each tier this CPU has, gives the scalar tier's bits on every input, and its
-/// dispatcher took the tier the table says; and so does each dispatcher's uncapped compilation. Turns red when a tier's kernel computes a different
-/// value (a different float association, a saturating intermediate, a different rounding) or a
-/// dispatcher ignores the ceiling.
+/// Families that use cross-block vector `f32` accumulators on x86_64 (changing float summation
+/// order relative to scalar, so held to an analytical `f32` summation tolerance bound instead of
+/// bit identity).
+fn uses_cross_block_vec_acc(name: &str) -> bool {
+    cfg!(target_arch = "x86_64") && matches!(name, "q2_0" | "pq2_0" | "ptq1_0" | "q1_0" | "pq1_0")
+}
+
+/// Analytical upper bound on `|got - want|` when reassociating `f32` summation across blocks for
+/// a `Q8x32` ternary/1-bit dot over `in_f` elements (`|code| <= 3`, `SCALES` max `|d| = 64.0`).
+fn cross_block_tol(in_f: usize, act: &[f32]) -> f32 {
+    let x_l1: f32 = act.iter().map(|v| v.abs()).sum();
+    (in_f as f32 * f32::EPSILON * 4.0) * (192.0 * x_l1) + 1e-6
+}
+
+/// Each family, at each tier this CPU has, gives the scalar tier's bits on every input (or stays
+/// within [`cross_block_tol`] for cross-block vector-accumulated Bonsai families), and its
+/// dispatcher took the tier the table says; and so does each dispatcher's uncapped compilation.
 #[test]
 fn every_kernel_family_gives_the_scalar_bits_at_every_tier() {
     let host: Vec<SimdTier> = SimdTier::ALL
@@ -555,10 +573,15 @@ fn every_kernel_family_gives_the_scalar_bits_at_every_tier() {
                         t.name()
                     );
                     *ran.entry(t).or_default() += 1;
-                    let diff = got
-                        .iter()
-                        .zip(&want)
-                        .position(|(g, w)| g.to_bits() != w.to_bits());
+                    let tol_mode = uses_cross_block_vec_acc(name);
+                    let diff = got.iter().zip(&want).enumerate().position(|(idx, (g, w))| {
+                        if tol_mode {
+                            let bnd = cross_block_tol(in_f, &x[idx % m]);
+                            !(g.is_finite() && w.is_finite() && (*g - *w).abs() <= bnd)
+                        } else {
+                            g.to_bits() != w.to_bits()
+                        }
+                    });
                     if let Some(i) = diff {
                         failures.push(format!(
                             "{name} at {}: in_f {in_f}, m {m}, weight row {}, act {}: \
@@ -588,11 +611,15 @@ fn every_kernel_family_gives_the_scalar_bits_at_every_tier() {
                     expected(tiers, SimdTier::best()),
                     "{name} in_f {in_f} m {m}: uncapped compilation fell back from host best tier"
                 );
-                if got
-                    .iter()
-                    .zip(&want)
-                    .any(|(g, w)| g.to_bits() != w.to_bits())
-                {
+                let tol_mode = uses_cross_block_vec_acc(name);
+                if got.iter().zip(&want).enumerate().any(|(idx, (g, w))| {
+                    if tol_mode {
+                        let bnd = cross_block_tol(in_f, &x[idx % m]);
+                        !(g.is_finite() && w.is_finite() && (*g - *w).abs() <= bnd)
+                    } else {
+                        g.to_bits() != w.to_bits()
+                    }
+                }) {
                     failures.push(format!("{name} uncapped: in_f {in_f}, m {m} differs"));
                 }
                 uncapped += 1;

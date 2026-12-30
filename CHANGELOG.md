@@ -881,6 +881,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Cross-block vector accumulators and 4-token L1 tiling for Bonsai CPU
+  kernels** — unified x86_64 `Q2_0`, `PQ2_0`, `PTQ1_0`, `Q1_0`, and `PQ1_0` onto
+  cross-block `f32` vector accumulators (`__m256` on AVX2/AVX-VNNI, `__m512` on
+  AVX-512BW/AVX-512 VNNI) and 4-token batched tiling across `q8x32` and `q8_256`
+  (`TQ2_0`, `TQ1_0`) while preserving exact `reference = true` cross-tier
+  bit-identity. On Ryzen 9 9950X3D, `pp512` rises `+88.4%` (`1.88×`) on
+  `Ternary-Bonsai-2-2B` (`Q2_0`), `+108.1%` (`2.08×`) on `Ternary-Bonsai-8B`
+  (`Q2_0`), and `+109.4%` (`2.09×`) on `Ternary-Bonsai-2.5-27B` (`PQ2_0`), with
+  `tg128` `+4.8%` to `+5.7%`.
 - **AVX-512 VNNI & pure-512-bit AVX-512BW `Q8_0` CPU dot kernels** — added
   AVX-512 VNNI dispatch (`vec_dot_q8_0_vnni` and 512-bit `vec_dot_q8_0_dec_vnni`
   with `+128` XOR bias and vector `bsums` subtraction) and rewrote the AVX-512BW
@@ -7533,8 +7542,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   class.** It decides whether the non-coopmat tier's Q4*K, Q5_K and Q6_K prefill
   GEMMs above the dp4a tile's row floor (`DP4A_KQ_MIN_ROWS`) take the
   register-blocked `native_gemm_dp4a_kq.comp` or the per-dtype
-  `native_gemm_mmq*\*` tile, on one int8 code or two (`gemm.mmq_lo`) alike, so a tuning-table row can turn it off for a device class. On by default, as before, except on integrated Intel Xe1 under Mesa ANV, where a row turns it off (see Changed). `INFR_TUNE=gemm.dp4a_kq=false`
-  turns it off.
+  `native_gemm_mmq*\*` tile, on one int8 code or two (`gemm.mmq_lo`) alike, so a
+  tuning-table row can turn it off for a device class. On by default, as before,
+  except on integrated Intel Xe1 under Mesa ANV, where a row turns it off (see
+  Changed). `INFR_TUNE=gemm.dp4a_kq=false` turns it off.
 - **Tuning parameter `mmv_mrow.q4k_packed_meta`: packed Q4_K header loads in the
   four-output int8 decode GEMV.** It selects a twin of `native_mmv_mrow_q4k_o4`,
   `_o4_m4` and `_o4_m4_res` that reads each super-block header with one 16-byte
@@ -8285,14 +8296,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   where the batch kernels decoded a row on every call. The tokens go through the
   whole weight in spans sized to the smallest last-level cache instance. The
   sizes come from `infr_plat::cache` (above, under Added) for the compute pool's
-  thread count, and
-  `kernels.cpu.prefill*\*`force them;`RUST_LOG=infr_cpu=debug` logs each route's chosen sizes once per route, format and weight shape (`cpu
-  prefill blocks:
-  …`). The other per-row kernels keep their schedule unless forced. Output is bit-identical under every blocking. Six alternated rounds each: on a Ryzen 9 9950X3D Qwen3-1.7B Q4_K_M pp2048 went from 643.3 to 656.0 t/s, about 2%, as in two earlier runs (+1.6%, +2.0%; pp512 read 1081.9 to 1131.1, but the old build's rounds spread wide there and the earlier runs gave +0.5% and +2.0%), and gemma-3-1b-it Q4_K_M from 593.8 to 644.8 t/s at pp512 and 517.7 to 589.3 at pp2048 (+8.6%, +13.8%; its Q5_0 projections); on a Ryzen 5 7600 gemma-3-1b-it from 212.4 to 228.1 and 200.8 to 215.6 (+7.4%, +7.3%); on an AVX2-only Intel i7-1355U gemma-3-1b-it from 79.23 to 84.63 and 74.35 to 80.78 (+6.8%, +8.7%) and Qwen3-1.7B from 46.35 to 47.32 and 34.35 to 35.72 (+2.1%, +4.0%). Q8_0 below AVX-512 trades a small loss on short prompts for a larger gain on long ones, which is where prefill speed matters more: Llama-3.2-1B-Instruct Q8_0 on the i7-1355U went from 78.25 to 77.74 t/s at pp512 (−0.65%) and 61.05 to 64.04 at pp2048 (+4.9%), and on the 9950X3D held to AVX2 (`INFR_CPU_MAX_TIER=avx2`)
-  from 395.6 to 410.9 and 334.6 to 356.2 (+3.9%, +6.5%). At AVX-512 the route
-  lost at both sizes on the 7600 (pp512 118.2 to 114.9, pp2048 104.1 to 102.1),
-  so Q8_0 keeps the batch kernel's fixed schedule there, with the same kernels
-  and bits as before.
+  thread count, and `kernels.cpu.prefill*\*`force them;`RUST_LOG=infr_cpu=debug`
+  logs each route's chosen sizes once per route, format and weight shape
+  (`cpu prefill blocks: …`). The other per-row kernels keep their schedule
+  unless forced. Output is bit-identical under every blocking. Six alternated
+  rounds each: on a Ryzen 9 9950X3D Qwen3-1.7B Q4_K_M pp2048 went from 643.3 to
+  656.0 t/s, about 2%, as in two earlier runs (+1.6%, +2.0%; pp512 read 1081.9
+  to 1131.1, but the old build's rounds spread wide there and the earlier runs
+  gave +0.5% and +2.0%), and gemma-3-1b-it Q4_K_M from 593.8 to 644.8 t/s at
+  pp512 and 517.7 to 589.3 at pp2048 (+8.6%, +13.8%; its Q5_0 projections); on a
+  Ryzen 5 7600 gemma-3-1b-it from 212.4 to 228.1 and 200.8 to 215.6 (+7.4%,
+  +7.3%); on an AVX2-only Intel i7-1355U gemma-3-1b-it from 79.23 to 84.63 and
+  74.35 to 80.78 (+6.8%, +8.7%) and Qwen3-1.7B from 46.35 to 47.32 and 34.35 to
+  35.72 (+2.1%, +4.0%). Q8_0 below AVX-512 trades a small loss on short prompts
+  for a larger gain on long ones, which is where prefill speed matters more:
+  Llama-3.2-1B-Instruct Q8_0 on the i7-1355U went from 78.25 to 77.74 t/s at
+  pp512 (−0.65%) and 61.05 to 64.04 at pp2048 (+4.9%), and on the 9950X3D held
+  to AVX2 (`INFR_CPU_MAX_TIER=avx2`) from 395.6 to 410.9 and 334.6 to 356.2
+  (+3.9%, +6.5%). At AVX-512 the route lost at both sizes on the 7600 (pp512
+  118.2 to 114.9, pp2048 104.1 to 102.1), so Q8_0 keeps the batch kernel's fixed
+  schedule there, with the same kernels and bits as before.
 - **AMD RDNA4 cards resolve as their own architecture, `AmdRdna4`**, instead of
   `AmdRdna3`. The bucket is told apart by `VK_EXT_shader_float8` in the device's
   extension list, checked before the mixed-signedness packed-dot bit RDNA4
@@ -8334,12 +8357,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   path, pp512 9536.52 to 9421.52 (−1.21%) and pp2048 8997.90 to 8711.75
   (−3.18%). On a Raptor Lake-U integrated GPU (Intel Xe1, Mesa 26.3.1-arch1.3
   ANV on the i915 kernel driver), the tree with the pre-PR `attn_nc_fa.comp`
-  against this one, with no config file and no
-  `INFR*\*`tuning set, so at the built-in table (which on that class turns on`gemm.mmq_lo`through the`intel-xe-lp-anv-integrated-mmq-lo`row), with`infr
-  bench --dev Vulkan0 -p {512,2048} -n 0 -r 3
-  unsloth/Qwen3-1.7B-GGUF:Q4_K_M`over three alternated rounds under`agent-lock
-  perf` (load average 0.1–3.3): pp512 80.26 to 80.48 t/s (+0.28%) and pp2048
-  76.60 to 77.22 (+0.81%), means of the three rounds.
+  against this one, with no config file and no `INFR*\*`tuning set, so at the
+  built-in table (which on that class turns on`gemm.mmq_lo`through
+  the`intel-xe-lp-anv-integrated-mmq-lo`row),
+  with`infr bench --dev Vulkan0 -p {512,2048} -n 0 -r 3 unsloth/Qwen3-1.7B-GGUF:Q4_K_M`over
+  three alternated rounds under`agent-lock perf` (load average 0.1–3.3): pp512
+  80.26 to 80.48 t/s (+0.28%) and pp2048 76.60 to 77.22 (+0.81%), means of the
+  three rounds.
 - **A MoE model's prefill chunk on a Vulkan device that uses no packed int8 dot
   is capped at `infr_core::tensor::MOE_SMALL_M_CHUNK_CAP` rows**, as a model
   whose expert widths the batched expert GEMMs cannot cover now is (see Fixed).
@@ -8880,8 +8904,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     on Intel Xe1 under ANV, row above) take a new register-blocked int8-dot GEMM
     (`native_gemm_dp4a_kq.comp`: 128 tokens by 64 weight rows per workgroup, 8
     by 8 outputs per thread, two 32-element k blocks per barrier pair, on the
-    int8 coopmat GEMM's staging) where the per-dtype
-    `native_gemm_mmq*\*`tile computed 4 by 4 outputs per thread and synchronized every k block. The integer sums are the old kernel's; only the float association of the per-block scaling moved. Per call on Qwen3-1.7B pp512: the fused gate/up 13.6 to 8.0 ms, the Q6_K`ffn_down`8.0 to 4.1 ms, the 2048-wide projections 2.3 to 1.3 ms. Turn it off with`INFR_TUNE=gemm.dp4a_kq=false`.
+    int8 coopmat GEMM's staging) where the per-dtype `native_gemm_mmq*\*`tile
+    computed 4 by 4 outputs per thread and synchronized every k block. The
+    integer sums are the old kernel's; only the float association of the
+    per-block scaling moved. Per call on Qwen3-1.7B pp512: the fused gate/up
+    13.6 to 8.0 ms, the Q6_K`ffn_down`8.0 to 4.1 ms, the 2048-wide projections
+    2.3 to 1.3 ms. Turn it off with`INFR_TUNE=gemm.dp4a_kq=false`.
   - **Non-coopmat prefill attention (`attn_nc_fa.comp`)** register-blocks the
     score and output tiles, runs the softmax on every thread and keeps the
     output accumulator in registers: 6.5 to 2.3 ms per call on Qwen3-1.7B pp512.

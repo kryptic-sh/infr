@@ -338,11 +338,11 @@ fn avxvnni_superblock_kernels_match_scalar_bit_identically() {
     }
 }
 
-/// Every `Q8x32` `avxvnni` kernel (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `IQ4_NL`, `MXFP4`,
-/// `NVFP4`, `Q2_0`, `PQ2_0`) matches its scalar oracle bit-for-bit across odd/even block counts,
+/// Every bit-identical `Q8x32` `avxvnni` kernel (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `IQ4_NL`,
+/// `MXFP4`, `NVFP4`) matches its scalar oracle bit-for-bit across odd/even block counts,
 /// single-token and batched calls, and adversarial `i8::MIN`/`i8::MAX` activations.
 #[test]
-fn avxvnni_block32_fp4_and_q2_0_kernels_match_scalar_bit_identically() {
+fn avxvnni_block32_and_fp4_kernels_match_scalar_bit_identically() {
     if !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("avxvnni")) {
         return;
     }
@@ -498,6 +498,19 @@ fn avxvnni_block32_fp4_and_q2_0_kernels_match_scalar_bit_identically() {
                 );
             }
         }
+    }
+}
+
+/// Cross-block vector-accumulated `Q2_0` and `PQ2_0` `avxvnni` kernels match their scalar oracles
+/// within `f32` summation tolerance across odd/even block counts and adversarial activations.
+#[test]
+fn avxvnni_q2_0_kernels_match_scalar_within_tolerance() {
+    if !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("avxvnni")) {
+        return;
+    }
+
+    for &(in_f, m) in &[(64usize, 1usize), (128, 5), (256, 7), (384, 2)] {
+        let q8s = adversarial_q8x32s(in_f, m);
 
         // Q2_0 (64-element blocks)
         if in_f % Q2_0_QK == 0 {
@@ -508,10 +521,12 @@ fn avxvnni_block32_fp4_and_q2_0_kernels_match_scalar_bit_identically() {
             // SAFETY: `avx2` and `avxvnni` detected above.
             unsafe { vec_dot_q2_0_batch_avxvnni::<Q2_0_QK>(&w, &q8s, in_f, &mut got) };
             for r in 0..m {
-                assert_eq!(
-                    got[r].to_bits(),
-                    want[r].to_bits(),
-                    "q2_0 in_f={in_f} r={r}"
+                let bound = (want[r].abs() * 1e-4).max(1e-4);
+                assert!(
+                    (got[r] - want[r]).abs() <= bound,
+                    "q2_0 in_f={in_f} r={r}: got {} vs want {}",
+                    got[r],
+                    want[r]
                 );
             }
         }
@@ -525,10 +540,12 @@ fn avxvnni_block32_fp4_and_q2_0_kernels_match_scalar_bit_identically() {
             // SAFETY: `avx2` and `avxvnni` detected above.
             unsafe { vec_dot_q2_0_batch_avxvnni::<PQ2_0_QK>(&w, &q8s, in_f, &mut got) };
             for r in 0..m {
-                assert_eq!(
-                    got[r].to_bits(),
-                    want[r].to_bits(),
-                    "pq2_0 in_f={in_f} r={r}"
+                let bound = (want[r].abs() * 1e-4).max(1e-4);
+                assert!(
+                    (got[r] - want[r]).abs() <= bound,
+                    "pq2_0 in_f={in_f} r={r}: got {} vs want {}",
+                    got[r],
+                    want[r]
                 );
             }
         }

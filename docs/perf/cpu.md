@@ -1496,8 +1496,32 @@ measured (2026-12-25)" above):
   256-bit `avxvnni` (`vpdpbusd`) dispatch tier (`crates/infr-cpu/src/simd.rs`)
   for CPUs without AVX-512 plus AVX2 and AVX-VNNI register-unpack kernels for
   `TQ2_0`, `TQ1_0`, `PTQ1_0`, `Q1_0`, and `PQ1_0` (`kernels/ternary.rs`,
-  bit-identical against scalar). Cross-block vector accumulators and optional
-  repack stay in [`bonsai-cpu-speed`](../backlog/bonsai-cpu-speed.md).
+  bit-identical against scalar).
+- **Bonsai x86_64 cross-block vector accumulators & 4-token tiling:** replaced
+  per-32-element horizontal reductions in `Q2_0`, `PQ2_0`, `PTQ1_0`, `Q1_0`, and
+  `PQ1_0` (`kernels/ternary.rs`, `ternary/base3.rs`, `ternary/onebit.rs`) with
+  cross-block `f32` vector accumulators (`__m256` on AVX2/AVX-VNNI, `__m512` on
+  AVX-512BW/AVX-512 VNNI) reduced once per row, plus 4-token L1-resident batch
+  tiling across all seven ternary/Bonsai kernels (keeping batch vs. single-token
+  bit-identical and holding the five `Q8x32` families to an analytical `f32`
+  summation tolerance against scalar). Measured ABBA under `gatr perf` on Ryzen
+  9 9950X3D (Linux, `infr --config /dev/null bench --dev cpu MODEL -r 3`, `-r 2`
+  on 27B):
+
+| Model                          | Tier                   | Bench | Base (A mean)        | Cross-block (B mean) | Gain            |
+| ------------------------------ | ---------------------- | ----- | -------------------- | -------------------- | --------------- |
+| Ternary-Bonsai-2-2B `Q2_0`     | default (AVX-512 VNNI) | pp512 | 170.6 (171.8, 169.4) | 321.4 (321.2, 321.5) | +88.4% (1.88×)  |
+| Ternary-Bonsai-2-2B `Q2_0`     | default (AVX-512 VNNI) | tg128 | 66.25 (66.5, 66.0)   | 70.00 (70.3, 69.7)   | +5.7%           |
+| Ternary-Bonsai-2-2B `Q2_0`     | `avx2` (AVX-VNNI)      | pp512 | 178.1 (178.7, 177.5) | 285.1 (285.0, 285.2) | +60.1% (1.60×)  |
+| Ternary-Bonsai-2-2B `Q2_0`     | `avx2` (AVX-VNNI)      | tg128 | 66.55 (67.4, 65.7)   | 69.25 (68.8, 69.7)   | +4.1%           |
+| Ternary-Bonsai-8B `Q2_0_g64`   | default (AVX-512 VNNI) | pp512 | 41.3 (41.3, 41.3)    | 85.95 (86.2, 85.7)   | +108.1% (2.08×) |
+| Ternary-Bonsai-8B `Q2_0_g64`   | default (AVX-512 VNNI) | tg128 | 23.95 (24.1, 23.8)   | 25.10 (25.5, 24.7)   | +4.8%           |
+| Ternary-Bonsai-2.5-27B `PQ2_0` | default (AVX-512 VNNI) | pp512 | 10.1 (10.1, 10.1)    | 21.15 (21.1, 21.2)   | +109.4% (2.09×) |
+| Ternary-Bonsai-2.5-27B `PQ2_0` | default (AVX-512 VNNI) | tg128 | 6.8 (6.8, 6.8)       | 7.15 (7.2, 7.1)      | +5.1%           |
+
+Optional repacked weight layout and fork benchmarks stay in
+[`bonsai-cpu-speed`](../backlog/bonsai-cpu-speed.md).
+
 - **`IQ4_XS` AVX-512 VNNI tier (`133fdf18f`):** extended
   `crates/infr-cpu/src/kernels/iq4xs.rs` past AVX-512BW with a bit-identical
   AVX-512 VNNI dot-product tier.

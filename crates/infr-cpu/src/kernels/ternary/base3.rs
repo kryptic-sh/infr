@@ -357,7 +357,7 @@ pub(in crate::kernels) unsafe fn vec_dot_ptq1_0_batch_avx2(
         in_f,
         out,
         |blk| ptq1_0_unpack_128_avx2(blk),
-        |w, a| hadd_i32_ymm(_mm256_madd_epi16(_mm256_maddubs_epi16(w, a), ones16))
+        |w, a| _mm256_madd_epi16(_mm256_maddubs_epi16(w, a), ones16)
     );
 }
 
@@ -388,7 +388,7 @@ pub(in crate::kernels) unsafe fn vec_dot_ptq1_0_batch_avxvnni(
         in_f,
         out,
         |blk| ptq1_0_unpack_128_avx2(blk),
-        |w, a| hadd_i32_ymm(_mm256_dpbusd_avx_epi32(zero, w, a))
+        |w, a| _mm256_dpbusd_avx_epi32(zero, w, a)
     );
 }
 
@@ -419,13 +419,7 @@ pub(in crate::kernels) unsafe fn vec_dot_ptq1_0_batch_avx512bw(
         in_f,
         out,
         |blk| ptq1_0_unpack_128_zmm(blk),
-        |w, a| {
-            let sum32_z = _mm512_madd_epi16(_mm512_maddubs_epi16(w, a), ones16);
-            (
-                hadd_i32_ymm(_mm512_castsi512_si256(sum32_z)),
-                hadd_i32_ymm(_mm512_extracti64x4_epi64::<1>(sum32_z)),
-            )
-        }
+        |w, a| _mm512_madd_epi16(_mm512_maddubs_epi16(w, a), ones16)
     );
 }
 
@@ -456,12 +450,6 @@ pub(in crate::kernels) unsafe fn vec_dot_ptq1_0_batch_vnni(
         in_f,
         out,
         |blk| ptq1_0_unpack_128_zmm(blk),
-        |w, a| {
-            let sum32_z = _mm512_dpbusd_epi32(zero, w, a);
-            (
-                hadd_i32_ymm(_mm512_castsi512_si256(sum32_z)),
-                hadd_i32_ymm(_mm512_extracti64x4_epi64::<1>(sum32_z)),
-            )
-        }
+        |w, a| _mm512_dpbusd_epi32(zero, w, a)
     );
 }

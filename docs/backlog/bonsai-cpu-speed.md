@@ -11,16 +11,15 @@ Queued after [`bonsai-fork-parity`](bonsai-fork-parity.md).
 
 Landed: zero-alloc register unpack for `Q2_0` (`1705b41a9`), the 256-bit
 `avxvnni` (`vpdpbusd`) dispatch tier plus AVX2 / AVX-VNNI register-unpack
-kernels for `TQ2_0`, `TQ1_0`, `PTQ1_0`, `Q1_0`, and `PQ1_0` (`7092ebc89`), and
-NEON kernels across all ternary/Bonsai formats (`3cb209d67`).
+kernels for `TQ2_0`, `TQ1_0`, `PTQ1_0`, `Q1_0`, and `PQ1_0` (`7092ebc89`), NEON
+kernels across all ternary/Bonsai formats (`3cb209d67`), and x86_64 cross-block
+vector accumulators + 4-token batch tiling for `Q2_0`, `PQ2_0`, `PTQ1_0`,
+`Q1_0`, and `PQ1_0` (plus 4-token tiling for `TQ2_0` / `TQ1_0`; +60–109% `pp512`
+and +4–6% `tg128` on Ryzen 9 9950X3D, recorded in `docs/perf/cpu.md`).
 
-Remaining (non-NEON / non-AVX2):
+Remaining:
 
-1. **Cross-block vector accumulators:** keep vector accumulators across blocks
-   instead of horizontal-adding each 32-element group. This changes float
-   summation order, so it is held to the tolerance rows rather than bit
-   identity.
-2. **Optional repacked layout & fork benchmarks:** evaluate a repacked weight
+1. **Optional repacked layout & fork benchmarks:** evaluate a repacked weight
    layout if host measurements show decode is not memory-bandwidth-bound, and
    record x86_64 / host aarch64 before/after benchmarks against the Bonsai
    llama.cpp fork (`pp512`, `tg128`, `d16384`, `d32768`) in `docs/perf/cpu.md`.

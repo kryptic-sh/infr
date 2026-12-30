@@ -212,15 +212,19 @@ and how:
   `dot_bf16`, `axpy`, `mul_add_into`, `dequant_dot_rows`) have one source that
   fixes the order of every `mul_add` and of the lane sum; on a build without FMA
   they run an FMA compilation of it (below), held to the scalar bits the same
-  way and checked to be fused at every tier. The exception is `dot_f16` and
-  `dot_bf16` outside reference mode from the `avx512` tier up, which sum 16
-  lanes wide and are held to the f32 summation bound instead.
+  way and checked to be fused at every tier. The exceptions outside reference
+  mode are `dot_f16` and `dot_bf16` from the `avx512` tier up (which sum 16
+  lanes wide) and the five x86-64 cross-block vector-accumulated Bonsai `Q8x32`
+  families (`Q2_0`, `PQ2_0`, `PTQ1_0`, `Q1_0`, `PQ1_0`), which are held to
+  analytical `f32` summation bounds instead (`reference = true` stays
+  bit-identical across every tier and architecture).
 - **Every op, tier and thread count.** `crates/infr-cpu/tests/op_hashes.rs`:
   every `Op` variant, one checked-in hash per case at every tier and at 1, 2, 3,
   7, 33 and the machine's threads. The F16 and BF16 `Linear` and `MoeFfn` cases
-  run in reference mode, so this does not cover their production dots. The
-  packed VNNI GEMMs and the MoE expert tiles are covered there (they have no
-  scalar form of their own to compare with).
+  and the five Bonsai `Q8x32` `Linear` cases (`Q2_0`, `PQ2_0`, `PTQ1_0`, `Q1_0`,
+  `PQ1_0`) run in reference mode, so this does not cover their non-reference
+  vector-accumulated dots. The packed VNNI GEMMs and the MoE expert tiles are
+  covered there (they have no scalar form of their own to compare with).
 - **Every prefill chunk height** for the dense families
   (`crates/infr-llama/tests/support/row_identity.rs`): the same ids and the same
   bits in everything the last position and the decode steps write, at heights
@@ -237,14 +241,17 @@ and how:
 9950X3D), Windows and Linux under WSL:
 
 - every quantized kernel family's dispatcher at every x86 tier, both of its
-  compilations, against the scalar kernel bit for bit (`tier_tests`);
+  compilations, against the scalar kernel bit for bit (`tier_tests`, with the
+  five x86-64 cross-block Bonsai `Q8x32` families held to an analytical `f32`
+  summation tolerance);
 - every `Op` variant at every tier and at 1, 2, 3, 7, 33 and 32 threads
-  (`op_hashes`, its F16 and BF16 `Linear` and `MoeFfn` cases in reference mode),
-  including every KV cache format the CPU backend implements (F32, F16, BF16,
-  Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, Turbo2/3/4) written and read back, and
-  one shape past each pool size threshold (a decode `Op::Linear` whose rows per
-  task range over `DECODE_ROWS_MIN..=MAX`, a decode attention over a deep f16
-  prefix read in place, a lightning indexer with several score tasks);
+  (`op_hashes`, its F16/BF16 `Linear`/`MoeFfn` cases and five Bonsai `Q8x32`
+  `Linear` cases in reference mode), including every KV cache format the CPU
+  backend implements (F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL,
+  Turbo2/3/4) written and read back, and one shape past each pool size threshold
+  (a decode `Op::Linear` whose rows per task range over `DECODE_ROWS_MIN..=MAX`,
+  a decode attention over a deep f16 prefix read in place, a lightning indexer
+  with several score tasks);
 - prefill chunk heights 512, 7, 3 and 1 on six cached dense models, and in CI on
   the synthetic LFM3 with f32 weights and with Q4_K, Q5_0 and Q8_0 weights;
 - `f32::mul_add` correctly rounded on native and baseline builds
@@ -429,9 +436,11 @@ The f32 dots (`kernels::Dots`: `dot`, `dot_n`, `dot_mn`, `dot_f16`, `dot_bf16`,
 the value sums `axpy` and `mul_add_into`, and `dequant_dot_rows`, the
 f32-activation expert GEMM) are `mul_add` chains in one fixed order: 8 lanes,
 lane `i % 8` taking element `i`, the lanes folded by `iter().sum()`, an `n % 8`
-tail done serially. The exception is production (non-reference) `dot_f16` and
-`dot_bf16` at the `avx512` tiers, which are 16 lanes wide and sum in another
-order ([`perf/cpu.md`](../perf/cpu.md)). On a build whose target has FMA
+tail done serially. The exceptions outside reference mode are production
+`dot_f16` and `dot_bf16` at the `avx512` tiers (16 lanes wide) and the five
+x86-64 cross-block vector-accumulated Bonsai `Q8x32` kernels (`Q2_0`, `PQ2_0`,
+`PTQ1_0`, `Q1_0`, `PQ1_0`), which sum in another order
+([`perf/cpu.md`](../perf/cpu.md)). On a build whose target has FMA
 (`target-cpu=native` here, and aarch64) `mul_add` is the instruction. On a
 baseline x86-64 build (the released binaries and CI) it is a call to the C
 runtime's `fmaf` per element: exact, so the bits are the same, but attention's
@@ -1667,7 +1676,7 @@ a slow library call on the baseline x86 builds CI and the release ship.
   forced blocking (`INFR_CPU_PREFILL_ROWS=24`, `_TOKENS=5`, `_SPAN=13`), on a
   Ryzen 9 9950X3D under Windows at the commit "docs: measure the prefill span,
   note invariance": `cpu_golden_qwen3` (Qwen3-0.6B), `cpu_golden_gemma3`
-  (gemma-3-1b) and `cpu_golden_qwen35` (Qwen3.5-0.8B), all Q4_K_M, and
+  (gemma-3-1b) and `cpu_golden_qwen35` (Qwen3.5-0.8B), all `Q4_K_M`, and
   `cpu_golden_qwen3_quants` (now `cpu_golden_qwen3_quant_*`; the Qwen3-0.6B
   quants in the cache), `4 passed; 0 failed; 1 ignored`.
 - **L3 — identical across architectures.** aarch64 runs the scalar kernels and

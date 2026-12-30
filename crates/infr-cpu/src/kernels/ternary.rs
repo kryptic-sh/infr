@@ -161,7 +161,24 @@ unsafe fn dot_u8_256_vnni(w: &[__m512i; 4], q8b: &[i8]) -> i32 {
     }
 }
 
+/// Horizontal sum of 8 `f32` lanes in a `ymm` register.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+fn hadd_f32_ymm(v: std::arch::x86_64::__m256) -> f32 {
+    use std::arch::x86_64::*;
+    let hi = _mm256_extractf128_ps::<1>(v);
+    let lo = _mm256_castps256_ps128(v);
+    let s128 = _mm_add_ps(lo, hi);
+    let shuf = _mm_movehdup_ps(s128);
+    let s64 = _mm_add_ps(s128, shuf);
+    let s32 = _mm_add_ss(s64, _mm_movehl_ps(shuf, s64));
+    _mm_cvtss_f32(s32)
+}
+
 /// Shared 256-element block loop for `TQ2_0` and `TQ1_0` across every x86_64 SIMD tier.
+/// Processes activations in 4-token tiles so the weight row stays L1-resident while preserving
+/// exact per-block scalar `f32` summation order.
 #[cfg(target_arch = "x86_64")]
 macro_rules! q8_256_batch_body {
     ($op:expr, $bpr:expr, $d_off:expr, $row:expr, $q8s:expr, $in_f:expr, $out:expr, $unpack:expr, $dot:expr) => {{
@@ -170,11 +187,42 @@ macro_rules! q8_256_batch_body {
         if $q8s.is_empty() {
             return;
         }
-        if let [q8] = $q8s {
-            let mut sumf = 0f32;
-            // SAFETY: `assert_q8_row_batch_bounds` bounds `row`, `q8.qs`, `q8.d`, and `q8.bsums`;
-            // the enclosing fn enables the required target features.
-            unsafe {
+        // SAFETY: `assert_q8_row_batch_bounds` bounds `row`, `q8.qs`, `q8.d`, and `q8.bsums`;
+        // the enclosing fn enables the required target features.
+        unsafe {
+            let mut q_chunks = $q8s.chunks_exact(4);
+            let mut o_chunks = $out[..$q8s.len()].chunks_exact_mut(4);
+            for (qc, oc) in q_chunks.by_ref().zip(o_chunks.by_ref()) {
+                let mut s0 = 0f32;
+                let mut s1 = 0f32;
+                let mut s2 = 0f32;
+                let mut s3 = 0f32;
+                for b in 0..nb {
+                    let blk = &$row[b * $bpr..b * $bpr + $bpr];
+                    let d = rdf16(&blk[$d_off..$d_off + 2]);
+                    let w = $unpack(blk);
+                    let off = b * 256;
+                    let boff = b * 8;
+                    let i0 = $dot(&w, &qc[0].qs[off..off + 256])
+                        - hadd_i32_ymm(load256(&qc[0].bsums, boff));
+                    let i1 = $dot(&w, &qc[1].qs[off..off + 256])
+                        - hadd_i32_ymm(load256(&qc[1].bsums, boff));
+                    let i2 = $dot(&w, &qc[2].qs[off..off + 256])
+                        - hadd_i32_ymm(load256(&qc[2].bsums, boff));
+                    let i3 = $dot(&w, &qc[3].qs[off..off + 256])
+                        - hadd_i32_ymm(load256(&qc[3].bsums, boff));
+                    s0 += d * qc[0].d[b] * i0 as f32;
+                    s1 += d * qc[1].d[b] * i1 as f32;
+                    s2 += d * qc[2].d[b] * i2 as f32;
+                    s3 += d * qc[3].d[b] * i3 as f32;
+                }
+                oc[0] = s0;
+                oc[1] = s1;
+                oc[2] = s2;
+                oc[3] = s3;
+            }
+            for (q8, o) in q_chunks.remainder().iter().zip(o_chunks.into_remainder()) {
+                let mut sumf = 0f32;
                 for b in 0..nb {
                     let blk = &$row[b * $bpr..b * $bpr + $bpr];
                     let d = rdf16(&blk[$d_off..$d_off + 2]);
@@ -183,34 +231,26 @@ macro_rules! q8_256_batch_body {
                     let bsum = hadd_i32_ymm(load256(&q8.bsums, b * 8));
                     sumf += d * q8.d[b] * (iprod_u - bsum) as f32;
                 }
-            }
-            $out[0] = sumf;
-            return;
-        }
-        $out[..$q8s.len()].fill(0.0);
-        // SAFETY: as above.
-        unsafe {
-            for b in 0..nb {
-                let blk = &$row[b * $bpr..b * $bpr + $bpr];
-                let d = rdf16(&blk[$d_off..$d_off + 2]);
-                let w = $unpack(blk);
-                for (q8, o) in $q8s.iter().zip($out.iter_mut()) {
-                    let iprod_u = $dot(&w, &q8.qs[b * 256..b * 256 + 256]);
-                    let bsum = hadd_i32_ymm(load256(&q8.bsums, b * 8));
-                    *o += d * q8.d[b] * (iprod_u - bsum) as f32;
-                }
+                *o = sumf;
             }
         }
     }};
 }
 
-/// Shared `Q8x32` block loop for `PTQ1_0`, `Q1_0`, and `PQ1_0` across every x86_64 SIMD tier.
+/// Shared `Q8x32` block loop for `Q2_0`, `PQ2_0`, `PTQ1_0`, `Q1_0`, and `PQ1_0` across every
+/// x86_64 SIMD tier.
+///
+/// Keeps a vector `f32` accumulator (`__m256` on AVX2/AVX-VNNI, `__m512` on AVX-512BW/AVX-512
+/// VNNI) across all blocks instead of horizontal-adding every 32-element sub-block, reducing once
+/// at the end of the row. Batched calls (`m > 1`) process 4 tokens per tile with the exact same
+/// per-token accumulator sequence as `m == 1`, keeping batch and single-token outputs bit-identical.
 #[cfg(target_arch = "x86_64")]
 macro_rules! q8x32_batch_body {
     (
         avx2_like: $op:expr, $qk:expr, $bpr:expr, $d_off:expr, $scale2:expr,
-        $row:expr, $q8s:expr, $in_f:expr, $out:expr, $unpack:expr, $dot32:expr
+        $row:expr, $q8s:expr, $in_f:expr, $out:expr, $unpack:expr, $dot32_vec:expr
     ) => {{
+        use std::arch::x86_64::*;
         let nb = $in_f / $qk;
         let subs = $qk / 32;
         assert_q8x32_batch_bounds(
@@ -225,60 +265,70 @@ macro_rules! q8x32_batch_body {
         if $q8s.is_empty() {
             return;
         }
-        if let [q8] = $q8s {
-            let mut sumf = 0f32;
-            // SAFETY: `assert_q8x32_batch_bounds` bounds `row`, `q8.qs`, `q8.d`, and `q8.bsum`;
-            // the enclosing fn enables the required target features.
-            unsafe {
+        // SAFETY: `assert_q8x32_batch_bounds` bounds `row`, `q8.qs`, `q8.d`, and `q8.bsum`;
+        // the enclosing fn enables the required target features.
+        unsafe {
+            let mut q_chunks = $q8s.chunks_exact(4);
+            let mut o_chunks = $out[..$q8s.len()].chunks_exact_mut(4);
+            for (qc, oc) in q_chunks.by_ref().zip(o_chunks.by_ref()) {
+                let mut acc = [_mm256_setzero_ps(); 4];
+                let mut bsum = [0f32; 4];
                 for b in 0..nb {
                     let blk = &$row[b * $bpr..b * $bpr + $bpr];
                     let d = rdf16(&blk[$d_off..$d_off + 2]);
                     let w = $unpack(blk);
-                    let mut sumi = 0f32;
                     for sub in 0..subs {
                         let s = subs * b + sub;
-                        let ip_u = $dot32(w[sub], load256(&q8.qs, s * 32));
-                        let iprod = if $scale2 {
-                            2 * ip_u - q8.bsum[s]
-                        } else {
-                            ip_u - q8.bsum[s]
-                        };
-                        sumi += q8.d[s] * iprod as f32;
+                        let ws = w[sub];
+                        let off = s * 32;
+                        for t in 0..4 {
+                            let ds = d * qc[t].d[s];
+                            let sum32 = $dot32_vec(ws, load256(&qc[t].qs, off));
+                            acc[t] = _mm256_add_ps(
+                                acc[t],
+                                _mm256_mul_ps(_mm256_cvtepi32_ps(sum32), _mm256_set1_ps(ds)),
+                            );
+                            bsum[t] -= ds * qc[t].bsum[s] as f32;
+                        }
                     }
-                    sumf += d * sumi;
+                }
+                for t in 0..4 {
+                    let su = hadd_f32_ymm(acc[t]);
+                    oc[t] = if $scale2 {
+                        2.0 * su + bsum[t]
+                    } else {
+                        su + bsum[t]
+                    };
                 }
             }
-            $out[0] = sumf;
-            return;
-        }
-        $out[..$q8s.len()].fill(0.0);
-        // SAFETY: as above.
-        unsafe {
-            for b in 0..nb {
-                let blk = &$row[b * $bpr..b * $bpr + $bpr];
-                let d = rdf16(&blk[$d_off..$d_off + 2]);
-                let w = $unpack(blk);
-                for (q8, o) in $q8s.iter().zip($out.iter_mut()) {
-                    let mut sumi = 0f32;
+            for (q8, o) in q_chunks.remainder().iter().zip(o_chunks.into_remainder()) {
+                let mut acc = _mm256_setzero_ps();
+                let mut bsum = 0f32;
+                for b in 0..nb {
+                    let blk = &$row[b * $bpr..b * $bpr + $bpr];
+                    let d = rdf16(&blk[$d_off..$d_off + 2]);
+                    let w = $unpack(blk);
                     for sub in 0..subs {
                         let s = subs * b + sub;
-                        let ip_u = $dot32(w[sub], load256(&q8.qs, s * 32));
-                        let iprod = if $scale2 {
-                            2 * ip_u - q8.bsum[s]
-                        } else {
-                            ip_u - q8.bsum[s]
-                        };
-                        sumi += q8.d[s] * iprod as f32;
+                        let ds = d * q8.d[s];
+                        let sum32 = $dot32_vec(w[sub], load256(&q8.qs, s * 32));
+                        acc = _mm256_add_ps(
+                            acc,
+                            _mm256_mul_ps(_mm256_cvtepi32_ps(sum32), _mm256_set1_ps(ds)),
+                        );
+                        bsum -= ds * q8.bsum[s] as f32;
                     }
-                    *o += d * sumi;
                 }
+                let su = hadd_f32_ymm(acc);
+                *o = if $scale2 { 2.0 * su + bsum } else { su + bsum };
             }
         }
     }};
     (
         avx512_like: $op:expr, $qk:expr, $bpr:expr, $d_off:expr, $scale2:expr,
-        $row:expr, $q8s:expr, $in_f:expr, $out:expr, $unpack:expr, $dot64:expr
+        $row:expr, $q8s:expr, $in_f:expr, $out:expr, $unpack:expr, $dot64_vec:expr
     ) => {{
+        use std::arch::x86_64::*;
         let nb = $in_f / $qk;
         let subs = $qk / 32;
         let pairs = $qk / 64;
@@ -294,57 +344,70 @@ macro_rules! q8x32_batch_body {
         if $q8s.is_empty() {
             return;
         }
-        if let [q8] = $q8s {
-            let mut sumf = 0f32;
-            // SAFETY: `assert_q8x32_batch_bounds` bounds `row`, `q8.qs`, `q8.d`, and `q8.bsum`;
-            // the enclosing fn enables the required target features.
-            unsafe {
+        // SAFETY: `assert_q8x32_batch_bounds` bounds `row`, `q8.qs`, `q8.d`, and `q8.bsum`;
+        // the enclosing fn enables the required target features.
+        unsafe {
+            let mut q_chunks = $q8s.chunks_exact(4);
+            let mut o_chunks = $out[..$q8s.len()].chunks_exact_mut(4);
+            for (qc, oc) in q_chunks.by_ref().zip(o_chunks.by_ref()) {
+                let mut acc = [_mm512_setzero_ps(); 4];
+                let mut bsum0 = [0f32; 4];
+                let mut bsum1 = [0f32; 4];
                 for b in 0..nb {
                     let blk = &$row[b * $bpr..b * $bpr + $bpr];
                     let d = rdf16(&blk[$d_off..$d_off + 2]);
                     let w = $unpack(blk);
-                    let mut sumi = 0f32;
                     for pair in 0..pairs {
                         let s0 = subs * b + 2 * pair;
                         let s1 = s0 + 1;
-                        let (ip_u0, ip_u1) = $dot64(w[pair], load512(&q8.qs, s0 * 32));
-                        let (ip0, ip1) = if $scale2 {
-                            (2 * ip_u0 - q8.bsum[s0], 2 * ip_u1 - q8.bsum[s1])
-                        } else {
-                            (ip_u0 - q8.bsum[s0], ip_u1 - q8.bsum[s1])
-                        };
-                        sumi += q8.d[s0] * ip0 as f32;
-                        sumi += q8.d[s1] * ip1 as f32;
+                        let wp = w[pair];
+                        let off = s0 * 32;
+                        for t in 0..4 {
+                            let d0 = d * qc[t].d[s0];
+                            let d1 = d * qc[t].d[s1];
+                            let sum32 = $dot64_vec(wp, load512(&qc[t].qs, off));
+                            let scale_z = _mm512_castpd_ps(_mm512_insertf64x4::<1>(
+                                _mm512_castpd256_pd512(_mm256_castps_pd(_mm256_set1_ps(d0))),
+                                _mm256_castps_pd(_mm256_set1_ps(d1)),
+                            ));
+                            acc[t] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(sum32), scale_z, acc[t]);
+                            bsum0[t] -= d0 * qc[t].bsum[s0] as f32;
+                            bsum1[t] -= d1 * qc[t].bsum[s1] as f32;
+                        }
                     }
-                    sumf += d * sumi;
+                }
+                for t in 0..4 {
+                    let su = _mm512_reduce_add_ps(acc[t]);
+                    let bt = bsum0[t] + bsum1[t];
+                    oc[t] = if $scale2 { 2.0 * su + bt } else { su + bt };
                 }
             }
-            $out[0] = sumf;
-            return;
-        }
-        $out[..$q8s.len()].fill(0.0);
-        // SAFETY: as above.
-        unsafe {
-            for b in 0..nb {
-                let blk = &$row[b * $bpr..b * $bpr + $bpr];
-                let d = rdf16(&blk[$d_off..$d_off + 2]);
-                let w = $unpack(blk);
-                for (q8, o) in $q8s.iter().zip($out.iter_mut()) {
-                    let mut sumi = 0f32;
+            for (q8, o) in q_chunks.remainder().iter().zip(o_chunks.into_remainder()) {
+                let mut acc = _mm512_setzero_ps();
+                let mut bsum0 = 0f32;
+                let mut bsum1 = 0f32;
+                for b in 0..nb {
+                    let blk = &$row[b * $bpr..b * $bpr + $bpr];
+                    let d = rdf16(&blk[$d_off..$d_off + 2]);
+                    let w = $unpack(blk);
                     for pair in 0..pairs {
                         let s0 = subs * b + 2 * pair;
                         let s1 = s0 + 1;
-                        let (ip_u0, ip_u1) = $dot64(w[pair], load512(&q8.qs, s0 * 32));
-                        let (ip0, ip1) = if $scale2 {
-                            (2 * ip_u0 - q8.bsum[s0], 2 * ip_u1 - q8.bsum[s1])
-                        } else {
-                            (ip_u0 - q8.bsum[s0], ip_u1 - q8.bsum[s1])
-                        };
-                        sumi += q8.d[s0] * ip0 as f32;
-                        sumi += q8.d[s1] * ip1 as f32;
+                        let d0 = d * q8.d[s0];
+                        let d1 = d * q8.d[s1];
+                        let sum32 = $dot64_vec(w[pair], load512(&q8.qs, s0 * 32));
+                        let scale_z = _mm512_castpd_ps(_mm512_insertf64x4::<1>(
+                            _mm512_castpd256_pd512(_mm256_castps_pd(_mm256_set1_ps(d0))),
+                            _mm256_castps_pd(_mm256_set1_ps(d1)),
+                        ));
+                        acc = _mm512_fmadd_ps(_mm512_cvtepi32_ps(sum32), scale_z, acc);
+                        bsum0 -= d0 * q8.bsum[s0] as f32;
+                        bsum1 -= d1 * q8.bsum[s1] as f32;
                     }
-                    *o += d * sumi;
                 }
+                let su = _mm512_reduce_add_ps(acc);
+                let bt = bsum0 + bsum1;
+                *o = if $scale2 { 2.0 * su + bt } else { su + bt };
             }
         }
     }};
@@ -611,8 +674,9 @@ fn dot_i8_block_q8x32<const QK: usize>(w: &[i8; QK], d: f32, b: usize, q8: &Q8x3
 
 /// Batched `Σ weight·x` for one Prism ML `PTQ1_0` row (the TQ1_0 codec on 128-element blocks)
 /// against `m` [`Q8x32`] activations, as the fork's `ggml_vec_dot_ptq1_0_q8_0` pairs it with Q8_0.
-/// Unpacks base-3 digits in registers with zero heap allocation and bit-identical per-block f32
-/// summation across every SIMD tier. `in_f` must be a multiple of 128.
+/// Unpacks base-3 digits in registers with zero heap allocation; x86_64 SIMD tiers use cross-block
+/// vector `f32` accumulators (held to an analytical `f32` summation tolerance against scalar, with
+/// batch and single-token outputs bit-identical). `in_f` must be a multiple of 128.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn vec_dot_ptq1_0_batch<const CAPPED: bool>(
     row: &[u8],
@@ -676,8 +740,10 @@ pub(super) fn vec_dot_ptq1_0_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize
 /// Batched `Σ weight·x` for one row of the Q1_0 codec on `QK`-element blocks (`Q1_0` at 128,
 /// Prism ML's `PQ1_0` at 64) against `m` [`Q8x32`] activations, as the fork's
 /// `ggml_vec_dot_q1_0_q8_0` pairs it with Q8_0. Unpacks 1-bit sign masks in registers (`w01 ∈
-/// {0, 1}`, computing `2·iprod_01 − bsum` per sub-block) with zero heap allocation and
-/// bit-identical per-block f32 summation across every SIMD tier. `in_f` must be a multiple of `QK`.
+/// {0, 1}`, computing `2·iprod_01 − bsum` per sub-block) with zero heap allocation; x86_64 SIMD
+/// tiers use cross-block vector `f32` accumulators (held to an analytical `f32` summation tolerance
+/// against scalar, with batch and single-token outputs bit-identical). `in_f` must be a multiple
+/// of `QK`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn vec_dot_q1_0_batch<const CAPPED: bool, const QK: usize>(
     row: &[u8],
@@ -872,18 +938,57 @@ fn q2_0_unpack_64_zmm(raw16: __m128i) -> __m512i {
     _mm512_shuffle_i64x2::<0xD8>(z, z)
 }
 
-/// AVX2 kernel for `vec_dot_q2_0_batch`: unpacks each 16-byte / 64-weight group in registers
-/// ([`q2_0_unpack_64_avx2`]) with zero heap allocation, then runs `maddubs(code_u8, q8_s8)` per
-/// 32-element sub-block — codes ≤3 × |q8| ≤127 cannot saturate the i16 pair sums. For `m > 1`,
-/// each unpacked 64-weight pair is reused across all activations in the batch; for `m == 1`, the
-/// accumulator stays in a register. Bit-identical to the scalar oracle (integer dot exact; the
-/// per-sub-block f32 adds stay separate and in scalar order).
+/// Unpack one `Q2_0`/`PQ2_0` block into up to four 32-byte sub-blocks (`QK / 32`) of unsigned
+/// 2-bit codes (`0..=3`) in registers.
 ///
 /// # Safety
-/// The CPU must have AVX2. No length is the caller's duty: `assert_q8x32_batch_bounds` runs before
-/// the first load and bounds `row`, every activation in `q8s`, and `out`. Within each block of
-/// `2 + QK / 4` bytes (`QK ∈ {64, 128}`), `pair < QK / 64` keeps `load128(blk, 2 + pair * 16)`
-/// inside `blk`, and `s1 < nb * (QK / 32)` keeps both `load256(&q8.qs, s * 32)` inside `q8.qs`.
+/// `blk` must hold at least `2 + QK / 4` bytes (`QK ∈ {64, 128}`) and the CPU must support AVX2.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn q2_0_unpack_avx2<const QK: usize>(blk: &[u8]) -> [__m256i; 4] {
+    use std::arch::x86_64::*;
+    let mut out = [_mm256_setzero_si256(); 4];
+    // SAFETY: Caller guarantees `blk.len() >= 2 + QK / 4` and AVX2.
+    unsafe {
+        for pair in 0..QK / 64 {
+            let (c0, c1) = q2_0_unpack_64_avx2(load128(blk, 2 + pair * 16));
+            out[2 * pair] = c0;
+            out[2 * pair + 1] = c1;
+        }
+    }
+    out
+}
+
+/// Unpack one `Q2_0`/`PQ2_0` block into up to two 64-byte `zmm` vectors (`QK / 64`) of unsigned
+/// 2-bit codes (`0..=3`) in registers.
+///
+/// # Safety
+/// `blk` must hold at least `2 + QK / 4` bytes (`QK ∈ {64, 128}`) and the CPU must support AVX2
+/// and AVX-512F.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avx512f")]
+#[inline]
+unsafe fn q2_0_unpack_zmm<const QK: usize>(blk: &[u8]) -> [__m512i; 2] {
+    use std::arch::x86_64::*;
+    let mut out = [_mm512_setzero_si512(); 2];
+    // SAFETY: Caller guarantees `blk.len() >= 2 + QK / 4`, AVX2, and AVX-512F.
+    unsafe {
+        for (pair, dst) in out[..QK / 64].iter_mut().enumerate() {
+            *dst = q2_0_unpack_64_zmm(load128(blk, 2 + pair * 16));
+        }
+    }
+    out
+}
+
+/// AVX2 kernel for `vec_dot_q2_0_batch`: unpacks each 16-byte / 64-weight group in registers
+/// ([`q2_0_unpack_64_avx2`]) with zero heap allocation, then accumulates `maddubs`+`madd` results
+/// into a cross-block 8-lane `f32` vector accumulator per token, reducing horizontally once at the
+/// end of the row.
+///
+/// # Safety
+/// The CPU must have AVX2. `assert_q8x32_batch_bounds` bounds `row`, every activation in `q8s`,
+/// and `out` before any load.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -897,83 +1002,30 @@ pub(super) unsafe fn vec_dot_q2_0_batch_avx2<const QK: usize>(
     const {
         assert!(QK == Q2_0_QK || QK == PQ2_0_QK);
     };
-    let nb = in_f / QK;
-    let subs = QK / 32;
-    let bpr = q2_0_block_bytes(QK);
-    assert_q8x32_batch_bounds(
+    let ones16 = _mm256_set1_epi16(1i16);
+    q8x32_batch_body!(
+        avx2_like:
         "vec_dot_q2_0_batch_avx2",
+        QK,
+        q2_0_block_bytes(QK),
+        0,
+        false,
         row,
-        nb.saturating_mul(bpr),
         q8s,
-        nb.saturating_mul(QK),
-        true,
+        in_f,
         out,
+        |blk| q2_0_unpack_avx2::<QK>(blk),
+        |w, a| _mm256_madd_epi16(_mm256_maddubs_epi16(w, a), ones16)
     );
-    if q8s.is_empty() {
-        return;
-    }
-    let ones = _mm256_set1_epi16(1i16);
-    if let [q8] = q8s {
-        let mut sumf = 0f32;
-        // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and this fn
-        // has the CPU features of the functions it calls.
-        unsafe {
-            for b in 0..nb {
-                let blk = &row[b * bpr..b * bpr + bpr];
-                let d = rdf16(&blk[0..2]);
-                for pair in 0..subs / 2 {
-                    let (code0, code1) = q2_0_unpack_64_avx2(load128(blk, 2 + pair * 16));
-                    let s0 = subs * b + 2 * pair;
-                    let s1 = s0 + 1;
-                    let q8v0 = load256(&q8.qs, s0 * 32);
-                    let iprod0 =
-                        hadd_i32_ymm(_mm256_madd_epi16(_mm256_maddubs_epi16(code0, q8v0), ones));
-                    sumf += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
-                    let q8v1 = load256(&q8.qs, s1 * 32);
-                    let iprod1 =
-                        hadd_i32_ymm(_mm256_madd_epi16(_mm256_maddubs_epi16(code1, q8v1), ones));
-                    sumf += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
-                }
-            }
-        }
-        out[0] = sumf;
-        return;
-    }
-    out[..q8s.len()].fill(0.0);
-    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and this fn has
-    // the CPU features of the functions it calls.
-    unsafe {
-        for b in 0..nb {
-            let blk = &row[b * bpr..b * bpr + bpr];
-            let d = rdf16(&blk[0..2]);
-            for pair in 0..subs / 2 {
-                let (code0, code1) = q2_0_unpack_64_avx2(load128(blk, 2 + pair * 16));
-                let s0 = subs * b + 2 * pair;
-                let s1 = s0 + 1;
-                for (q8, o) in q8s.iter().zip(out.iter_mut()) {
-                    let q8v0 = load256(&q8.qs, s0 * 32);
-                    let iprod0 =
-                        hadd_i32_ymm(_mm256_madd_epi16(_mm256_maddubs_epi16(code0, q8v0), ones));
-                    *o += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
-                    let q8v1 = load256(&q8.qs, s1 * 32);
-                    let iprod1 =
-                        hadd_i32_ymm(_mm256_madd_epi16(_mm256_maddubs_epi16(code1, q8v1), ones));
-                    *o += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
-                }
-            }
-        }
-    }
 }
 
-/// 256-bit AVX-VNNI kernel for `vec_dot_q2_0_batch`: same in-register 64-weight unpack as
-/// [`vec_dot_q2_0_batch_avx2`], replacing `maddubs`+`madd` with `_mm256_dpbusd_avx_epi32`.
+/// 256-bit AVX-VNNI kernel for `vec_dot_q2_0_batch`: same in-register 64-weight unpack and
+/// cross-block 8-lane `f32` vector accumulator as [`vec_dot_q2_0_batch_avx2`], replacing
+/// `maddubs`+`madd` with `_mm256_dpbusd_avx_epi32`.
 ///
 /// # Safety
-/// The CPU must have AVX2 and AVX-VNNI. No length is the caller's duty: `assert_q8x32_batch_bounds`
-/// runs before the first load and bounds `row`, every activation in `q8s`, and `out`. Within each
-/// block of `2 + QK / 4` bytes (`QK ∈ {64, 128}`), `pair < QK / 64` keeps
-/// `load128(blk, 2 + pair * 16)` inside `blk`, and `s1 < nb * (QK / 32)` keeps both
-/// `load256(&q8.qs, s * 32)` inside `q8.qs`.
+/// The CPU must have AVX2 and AVX-VNNI. `assert_q8x32_batch_bounds` bounds `row`, every
+/// activation in `q8s`, and `out` before any load.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,avxvnni")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -987,82 +1039,30 @@ pub(super) unsafe fn vec_dot_q2_0_batch_avxvnni<const QK: usize>(
     const {
         assert!(QK == Q2_0_QK || QK == PQ2_0_QK);
     };
-    let nb = in_f / QK;
-    let subs = QK / 32;
-    let bpr = q2_0_block_bytes(QK);
-    assert_q8x32_batch_bounds(
-        "vec_dot_q2_0_batch_avxvnni",
-        row,
-        nb.saturating_mul(bpr),
-        q8s,
-        nb.saturating_mul(QK),
-        true,
-        out,
-    );
-    if q8s.is_empty() {
-        return;
-    }
     let zero = _mm256_setzero_si256();
-    if let [q8] = q8s {
-        let mut sumf = 0f32;
-        // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and this fn
-        // has the CPU features of the functions it calls.
-        unsafe {
-            for b in 0..nb {
-                let blk = &row[b * bpr..b * bpr + bpr];
-                let d = rdf16(&blk[0..2]);
-                for pair in 0..subs / 2 {
-                    let (code0, code1) = q2_0_unpack_64_avx2(load128(blk, 2 + pair * 16));
-                    let s0 = subs * b + 2 * pair;
-                    let s1 = s0 + 1;
-                    let q8v0 = load256(&q8.qs, s0 * 32);
-                    let iprod0 = hadd_i32_ymm(_mm256_dpbusd_avx_epi32(zero, code0, q8v0));
-                    sumf += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
-                    let q8v1 = load256(&q8.qs, s1 * 32);
-                    let iprod1 = hadd_i32_ymm(_mm256_dpbusd_avx_epi32(zero, code1, q8v1));
-                    sumf += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
-                }
-            }
-        }
-        out[0] = sumf;
-        return;
-    }
-    out[..q8s.len()].fill(0.0);
-    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and this fn has
-    // the CPU features of the functions it calls.
-    unsafe {
-        for b in 0..nb {
-            let blk = &row[b * bpr..b * bpr + bpr];
-            let d = rdf16(&blk[0..2]);
-            for pair in 0..subs / 2 {
-                let (code0, code1) = q2_0_unpack_64_avx2(load128(blk, 2 + pair * 16));
-                let s0 = subs * b + 2 * pair;
-                let s1 = s0 + 1;
-                for (q8, o) in q8s.iter().zip(out.iter_mut()) {
-                    let q8v0 = load256(&q8.qs, s0 * 32);
-                    let iprod0 = hadd_i32_ymm(_mm256_dpbusd_avx_epi32(zero, code0, q8v0));
-                    *o += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
-                    let q8v1 = load256(&q8.qs, s1 * 32);
-                    let iprod1 = hadd_i32_ymm(_mm256_dpbusd_avx_epi32(zero, code1, q8v1));
-                    *o += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
-                }
-            }
-        }
-    }
+    q8x32_batch_body!(
+        avx2_like:
+        "vec_dot_q2_0_batch_avxvnni",
+        QK,
+        q2_0_block_bytes(QK),
+        0,
+        false,
+        row,
+        q8s,
+        in_f,
+        out,
+        |blk| q2_0_unpack_avx2::<QK>(blk),
+        |w, a| _mm256_dpbusd_avx_epi32(zero, w, a)
+    );
 }
 
-/// AVX512-VNNI kernel for `vec_dot_q2_0_batch`: unpacks each 16-byte / 64-weight group in
-/// registers into one `zmm` ([`q2_0_unpack_64_zmm`], two 32-element sub-blocks fill the 64 bytes
-/// exactly) with zero heap allocation, then runs `dpbusd` in place of the maddubs+madd pair — the
-/// low 8 i32 lanes are the first sub-block, the high 8 the second. See the AVX2 variant's
-/// bit-identity note; the per-sub-block f32 adds stay separate and in scalar order.
+/// AVX512-VNNI kernel for `vec_dot_q2_0_batch`: unpacks each 16-byte / 64-weight group into one
+/// `zmm` ([`q2_0_unpack_64_zmm`]) and accumulates `_mm512_dpbusd_epi32` into a cross-block 16-lane
+/// `f32` vector accumulator per token, reducing horizontally once at the end of the row.
 ///
 /// # Safety
-/// The CPU must have AVX-512BW, AVX-512 VNNI and AVX-512VL. No length is the caller's duty:
-/// `assert_q8x32_batch_bounds` runs before the first load and bounds `row`, every activation in
-/// `q8s`, and `out`. Within each block of `2 + QK / 4` bytes (`QK ∈ {64, 128}`), `pair < QK / 64`
-/// keeps `load128(blk, 2 + pair * 16)` inside `blk`, and `s0 + 2 <= nb * (QK / 32)` keeps
-/// `load512(&q8.qs, s0 * 32)` inside `q8.qs`.
+/// The CPU must have AVX-512BW, AVX-512 VNNI and AVX-512VL. `assert_q8x32_batch_bounds` bounds
+/// `row`, every activation in `q8s`, and `out` before any load.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -1076,68 +1076,21 @@ pub(super) unsafe fn vec_dot_q2_0_batch_vnni<const QK: usize>(
     const {
         assert!(QK == Q2_0_QK || QK == PQ2_0_QK);
     };
-    let nb = in_f / QK;
-    let subs = QK / 32;
-    let bpr = q2_0_block_bytes(QK);
-    assert_q8x32_batch_bounds(
-        "vec_dot_q2_0_batch_vnni",
-        row,
-        nb.saturating_mul(bpr),
-        q8s,
-        nb.saturating_mul(QK),
-        true,
-        out,
-    );
-    if q8s.is_empty() {
-        return;
-    }
     let zero = _mm512_setzero_si512();
-    if let [q8] = q8s {
-        let mut sumf = 0f32;
-        // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and this fn
-        // has the CPU features of the functions it calls.
-        unsafe {
-            for b in 0..nb {
-                let blk = &row[b * bpr..b * bpr + bpr];
-                let d = rdf16(&blk[0..2]);
-                for pair in 0..subs / 2 {
-                    let s0 = subs * b + 2 * pair;
-                    let s1 = s0 + 1;
-                    let code_z = q2_0_unpack_64_zmm(load128(blk, 2 + pair * 16));
-                    let qx_z = load512(&q8.qs, s0 * 32);
-                    let sum32_z = _mm512_dpbusd_epi32(zero, code_z, qx_z);
-                    let iprod0 = hadd_i32_ymm(_mm512_castsi512_si256(sum32_z));
-                    let iprod1 = hadd_i32_ymm(_mm512_extracti64x4_epi64::<1>(sum32_z));
-                    sumf += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
-                    sumf += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
-                }
-            }
-        }
-        out[0] = sumf;
-        return;
-    }
-    out[..q8s.len()].fill(0.0);
-    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and this fn has
-    // the CPU features of the functions it calls.
-    unsafe {
-        for b in 0..nb {
-            let blk = &row[b * bpr..b * bpr + bpr];
-            let d = rdf16(&blk[0..2]);
-            for pair in 0..subs / 2 {
-                let s0 = subs * b + 2 * pair;
-                let s1 = s0 + 1;
-                let code_z = q2_0_unpack_64_zmm(load128(blk, 2 + pair * 16));
-                for (q8, o) in q8s.iter().zip(out.iter_mut()) {
-                    let qx_z = load512(&q8.qs, s0 * 32);
-                    let sum32_z = _mm512_dpbusd_epi32(zero, code_z, qx_z);
-                    let iprod0 = hadd_i32_ymm(_mm512_castsi512_si256(sum32_z));
-                    let iprod1 = hadd_i32_ymm(_mm512_extracti64x4_epi64::<1>(sum32_z));
-                    *o += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
-                    *o += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
-                }
-            }
-        }
-    }
+    q8x32_batch_body!(
+        avx512_like:
+        "vec_dot_q2_0_batch_vnni",
+        QK,
+        q2_0_block_bytes(QK),
+        0,
+        false,
+        row,
+        q8s,
+        in_f,
+        out,
+        |blk| q2_0_unpack_zmm::<QK>(blk),
+        |w, a| _mm512_dpbusd_epi32(zero, w, a)
+    );
 }
 
 /// Scalar oracle for `vec_dot_q2_0_batch` (also the non-x86 path). Per `QK`-weight block: `QK / 32`

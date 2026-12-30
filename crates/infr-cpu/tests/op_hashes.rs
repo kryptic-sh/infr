@@ -405,12 +405,22 @@ fn linear_cases() -> Vec<Case> {
             .filter(|d| !matches!(d, DType::Turbo2 | DType::Turbo3 | DType::Turbo4)),
     );
     for dt in dts {
-        // Production F16 and Bf16 dots use AVX-512F reductions that intentionally
-        // differ from 8-lane scalar; pin their op-hash cases in reference mode so cross-tier and
+        // Production F16/Bf16 dots (AVX-512F) and x86_64 cross-block vector-accumulated Bonsai
+        // Q8x32 kernels (`Q2_0`, `Pq2_0`, `Ptq1_0`, `Q1_0`, `Pq1_0`) intentionally differ in float
+        // summation order from scalar; pin their op-hash cases in reference mode so cross-tier and
         // cross-OS bit-identity remains verified.
         for m in [1usize, 5, 19] {
             let mut c = linear(dt, m, 512, 20, false);
-            if matches!(dt, DType::F16 | DType::Bf16) {
+            if matches!(
+                dt,
+                DType::F16
+                    | DType::Bf16
+                    | DType::Q2_0
+                    | DType::Pq2_0
+                    | DType::Ptq1_0
+                    | DType::Q1_0
+                    | DType::Pq1_0
+            ) {
                 c.reference = true;
             }
             v.push(c);
@@ -2477,21 +2487,21 @@ const EXPECTED: &[(&str, u64)] = &[
     ("Linear Tq2_0 m1 512x20", 0x93e548e9678e9779),
     ("Linear Tq2_0 m5 512x20", 0xf4ee3e6ae1636620),
     ("Linear Tq2_0 m19 512x20", 0x6545134e48179edd),
-    ("Linear Q2_0 m1 512x20", 0x8a1d67ced568fda6),
-    ("Linear Q2_0 m5 512x20", 0xbe2e8108aec4edef),
-    ("Linear Q2_0 m19 512x20", 0xdc71b213ec2ea86f),
-    ("Linear Pq2_0 m1 512x20", 0xa18785ebd062ec63),
-    ("Linear Pq2_0 m5 512x20", 0x644211a5a916898d),
-    ("Linear Pq2_0 m19 512x20", 0xdc52aad9e60389f7),
-    ("Linear Ptq1_0 m1 512x20", 0x91993d2c93b0217c),
-    ("Linear Ptq1_0 m5 512x20", 0xc31317868f447714),
-    ("Linear Ptq1_0 m19 512x20", 0x85db8c9916ec4fe1),
-    ("Linear Q1_0 m1 512x20", 0xf82369da2276e6ae),
-    ("Linear Q1_0 m5 512x20", 0xfb828665538cd7d1),
-    ("Linear Q1_0 m19 512x20", 0x25f004d676799944),
-    ("Linear Pq1_0 m1 512x20", 0x6eb565cfc8bff57a),
-    ("Linear Pq1_0 m5 512x20", 0xc5a76d1c8f0b5288),
-    ("Linear Pq1_0 m19 512x20", 0xa46a6e00e5664d17),
+    ("Linear Q2_0 m1 512x20", 0x66f5485e80bb28fe),
+    ("Linear Q2_0 m5 512x20", 0x7e503aef301d3428),
+    ("Linear Q2_0 m19 512x20", 0x45062cc4ba51d9bb),
+    ("Linear Pq2_0 m1 512x20", 0xccf0527289ef297b),
+    ("Linear Pq2_0 m5 512x20", 0x6b02629f86fbf76e),
+    ("Linear Pq2_0 m19 512x20", 0x3c170fde8439c1c9),
+    ("Linear Ptq1_0 m1 512x20", 0x01968d70614baa42),
+    ("Linear Ptq1_0 m5 512x20", 0xf5fc5bf6a52a416a),
+    ("Linear Ptq1_0 m19 512x20", 0xbf24e15720f1d47b),
+    ("Linear Q1_0 m1 512x20", 0xbdaf24e7a13112f2),
+    ("Linear Q1_0 m5 512x20", 0xf70729c964698bcc),
+    ("Linear Q1_0 m19 512x20", 0xa15c5d9d075c510f),
+    ("Linear Pq1_0 m1 512x20", 0x5d06f1a386071a78),
+    ("Linear Pq1_0 m5 512x20", 0x8197ede159a28771),
+    ("Linear Pq1_0 m19 512x20", 0x1e9e9ccca694063b),
     ("Linear Mxfp4 m1 512x20", 0x9873f84287a3a8da),
     ("Linear Mxfp4 m5 512x20", 0x8d1c47e5ba21b683),
     ("Linear Mxfp4 m19 512x20", 0x72dffb5f3abf5dd1),

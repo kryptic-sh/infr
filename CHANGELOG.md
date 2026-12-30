@@ -113,6 +113,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tunable `mla.sg_width` and `mmv_decode.min_elems` Vulkan parameters** —
+  promoted `mla.sg_width` from `fixed` (`32`) to a tunable subgroup-width pin
+  (`{4, 8, 16, 32, 64}`, defaulting to `64` on wave64-only GCN, `subgroup_max`
+  on narrower-only devices, and `32` elsewhere) wired into `mla` /
+  `mla_absorbed` `params.glsl` specialization, and promoted `MMV_MIN_ELEMS`
+  (`48 Mi`) to `mmv_decode.min_elems` (`0..=usize::MAX`, default `50331648`).
 - **Vulkan fused two-code `*_q8_lo` producer kernels** — added 15 single-body
   `-DQ8 -DACT_LO` shader builds (`rmsnorm_q8_lo`, `rmsnorm_gate_q8_lo`,
   `add_rmsnorm_q8_lo`, and split/fused `silu`/`gelu`/`gelu_erf`/`situ`/

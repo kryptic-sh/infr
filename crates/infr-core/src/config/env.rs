@@ -231,12 +231,6 @@ fn device(get: Get, p: &mut PartialDeviceCfg) -> Result<(), ConfigError> {
         .map(Some);
     p.ubatch_specified = presence(get, "INFR_UBATCH");
     p.ubatch_parallel = num_pos(get, "INFR_UBATCH_PARALLEL")?;
-    // A bad value is an error, never the default cap.
-    if let Some(v) = get("INFR_SUBMIT_DISPATCHES") {
-        let expected = "a dispatch count (0 = never split)";
-        let n = parsed("INFR_SUBMIT_DISPATCHES", expected, &v)?;
-        p.submit_dispatches = Some(Some(n));
-    }
     // A safety bound: a typo meant to change it must not silently leave the default in place.
     if let Some(v) = get("INFR_GPU_WAIT_TIMEOUT_MS") {
         let expected = "milliseconds (0 = wait forever)";
@@ -271,7 +265,6 @@ fn kv(get: Get, p: &mut PartialKvCfg) -> Result<(), ConfigError> {
     p.type_v_specified = presence(get, "INFR_KV_TYPE_V");
     p.slots = num_pos(get, "INFR_KV_SLOTS")?;
     p.ring = switch(get, "INFR_KV_RING")?;
-    p.inline_decode = switch(get, "INFR_KV_INLINE")?;
     p.overflow = switch(get, "INFR_KV_OVERFLOW")?;
     p.overflow_vram_mib = opt_mib(get, "INFR_KV_OVERFLOW_VRAM_MIB")?;
     p.overflow_reserve_mib = opt_mib(get, "INFR_KV_OVERFLOW_RESERVE_MIB")?;
@@ -313,8 +306,6 @@ fn vulkan(get: Get, v: &mut PartialVulkanCfg) -> Result<(), ConfigError> {
     v.mrow = switch(get, "INFR_MROW")?;
     v.f32_mrow = switch(get, "INFR_F32_MROW")?;
     v.f32_v4 = switch(get, "INFR_F32_V4")?;
-
-    v.attn_hd_spec = switch(get, "INFR_ATTN_HD_SPEC")?;
 
     v.delta_strided = switch(get, "INFR_DELTA_STRIDED")?;
     v.push_desc = switch(get, "INFR_PUSH_DESC")?;

@@ -2,21 +2,35 @@
 
 use super::*;
 
-/// `device.submit_dispatches` (`INFR_SUBMIT_DISPATCHES`) overrides the measured initial submit
-/// cap, `0` meaning "never split"; unset keeps `initial_submit_dispatch_cap(integrated, slow)`.
-/// A configured 0 is also a kill switch: a forward that would arm the splitter does not.
+/// `submit.initial_dispatches` overrides the measured initial submit cap, `0` meaning "never
+/// split"; unset keeps `initial_submit_dispatch_cap(integrated, slow)`. An explicit `0` is also
+/// the kill switch: a forward that would arm the splitter does not.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
-fn config_submit_dispatches_zero_is_never_armed() {
+fn explicit_submit_initial_dispatches_zero_is_never_armed() {
     let mut cfg = test_config();
-    cfg.device.submit_dispatches = Some(0);
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("submit.initial_dispatches", "0");
     let be = VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend::new_with");
     be.observe_forward(3 * infr_core::SUBMIT_DANGER_NS, 750);
     assert_eq!(
         be.submit_dispatch_cap(),
         0,
-        "INFR_SUBMIT_DISPATCHES=0 re-armed"
+        "submit.initial_dispatches=0 re-armed"
     );
+}
+
+/// The explicit `0` kill switch vs the derived `0` default: only an explicit `0`
+/// (`!initial_cap_is_derived`) acts as the kill switch; the derived discrete default `0` starts
+/// unsplit and stays armable.
+#[test]
+fn submit_split_kill_switch_requires_explicit_zero() {
+    assert!(!submit_split_kill_switch(true, 0));
+    assert!(submit_split_kill_switch(false, 0));
+    assert!(!submit_split_kill_switch(true, 64));
+    assert!(!submit_split_kill_switch(false, 64));
 }
 
 /// The arming rule over GPU-busy time: a never-split device arms only past the danger
@@ -24,14 +38,14 @@ fn config_submit_dispatches_zero_is_never_armed() {
 #[test]
 fn only_the_derived_slow_class_seed_spares_decode() {
     // The slow-class seed: prefill only.
-    assert!(prefill_only_seed(None, true, false, true, 64));
-    // A cap set by tuning (row, file, user) or `device.submit_dispatches` applies everywhere.
-    assert!(!prefill_only_seed(None, false, false, true, 16));
-    assert!(!prefill_only_seed(Some(64), true, false, true, 64));
+    assert!(prefill_only_seed(true, false, true, 64));
+    // A cap set by tuning (row, file, user) applies everywhere.
+    assert!(!prefill_only_seed(false, false, true, 16));
+    assert!(!prefill_only_seed(false, false, true, 64));
     // Integrated devices, fast devices and a cap of 0 (no split) never take the exemption.
-    assert!(!prefill_only_seed(None, true, true, true, 128));
-    assert!(!prefill_only_seed(None, true, false, false, 64));
-    assert!(!prefill_only_seed(None, true, false, true, 0));
+    assert!(!prefill_only_seed(true, true, true, 128));
+    assert!(!prefill_only_seed(true, false, false, 64));
+    assert!(!prefill_only_seed(true, false, true, 0));
 }
 
 #[test]
@@ -154,10 +168,15 @@ fn finish_timed_returns_the_segments_gpu_time() {
 
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
-fn config_submit_dispatches_overrides_the_splitter_cap() {
+fn submit_initial_dispatches_overrides_the_splitter_cap() {
     let build = |n: Option<usize>| {
         let mut cfg = test_config();
-        cfg.device.submit_dispatches = n;
+        if let Some(cap) = n {
+            cfg.kernels
+                .vulkan
+                .tune
+                .pin("submit.initial_dispatches", &cap.to_string());
+        }
         VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend::new_with")
     };
     let dflt = build(None);

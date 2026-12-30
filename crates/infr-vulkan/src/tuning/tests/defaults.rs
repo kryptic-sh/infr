@@ -182,6 +182,8 @@ fn defaults_are_the_pre_table_rules() {
         assert!(t.moe_int8_experts, "{id}");
         assert!(!t.moe_paged_decode_handoff, "{id}");
         assert!(!t.mmv_decode_enabled, "{id}");
+        assert!(t.attn_split_hd_spec, "{id}");
+        assert!(!t.kv_inline_decode, "{id}");
         assert_eq!(t.canvas_chunks, 3, "{id}");
         assert_eq!((t.flash.splits, t.pv.splits), (0, 0));
         assert!(

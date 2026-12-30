@@ -15,16 +15,17 @@
 //! Knobs: `INFR_PROBE_ROWS` (default 64), `INFR_PROBE_PIECES` (1), `INFR_PROBE_ITERS` (10), and
 //! `INFR_PROBE_CHAIN` (set: every piece writes the same output, so a barrier separates each from
 //! the next). The rest of the configuration comes from the environment as usual:
-//! `INFR_SUBMIT_DISPATCHES=0` keeps every iteration one submit (the splitter's kill switch, under
-//! which the work bound cuts nothing either), `INFR_TUNE=submit.budget_ms=0` keeps the work bound
-//! from cutting the probed dispatch while the dispatch-count splitter stays on, and with neither
-//! the probe shows what the work bound does with it. Neither stops the early submit, which cuts
-//! an iteration of more dispatches than `submit.early_dispatches`: set that to `0` for one
-//! submit.
+//! `INFR_TUNE=submit.initial_dispatches=0` keeps every iteration one submit (the splitter's kill
+//! switch, under which the work bound cuts nothing either), `INFR_TUNE=submit.budget_ms=0` keeps
+//! the work bound from cutting the probed dispatch while the dispatch-count splitter stays on, and
+//! with neither the probe shows what the work bound does with it. Neither stops the early submit,
+//! which cuts an iteration of more dispatches than `submit.early_dispatches`: set that to `0` for
+//! one submit.
 //!
-//! Run: `INFR_MEASURE=1 INFR_DEV=Vulkan1 INFR_I8_DOT=0 INFR_SUBMIT_DISPATCHES=0
-//! INFR_TUNE=submit.budget_ms=0,submit.early_dispatches=0 INFR_PROBE_ROWS=640 cargo test
-//! -p infr-vulkan --release --test dispatch_budget_probe -- --ignored --nocapture`
+//! Run: `INFR_MEASURE=1 INFR_DEV=Vulkan1 INFR_I8_DOT=0
+//! INFR_TUNE=submit.initial_dispatches=0,submit.budget_ms=0,submit.early_dispatches=0
+//! INFR_PROBE_ROWS=640 cargo test -p infr-vulkan --release --test dispatch_budget_probe --
+//! --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::{DType, Graph, Op, TensorDesc};
 use infr_vulkan::VulkanBackend;

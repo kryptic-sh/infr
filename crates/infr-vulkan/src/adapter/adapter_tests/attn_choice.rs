@@ -609,7 +609,6 @@ fn mla_three_step_arena_scratch_is_zero_on_single_and_sized_on_three_step() {
         let env = crate::adapter::arena_scratch::ArenaScratchEnv {
             caps: &caps,
             vk: &vk,
-            kv_inline_decode: false,
             tuning: t,
             max_shared: 65_536,
             max_x: 65_535,
@@ -1044,7 +1043,6 @@ fn mla_flash_core_gates_and_arena_scratch() {
         let env = crate::adapter::arena_scratch::ArenaScratchEnv {
             caps: c,
             vk: &vk,
-            kv_inline_decode: false,
             tuning: t,
             max_shared: 65_536,
             max_x: 65_535,
@@ -1939,7 +1937,6 @@ fn non_aligned_prefill_requires_padded_internal_scratch_for_flash_and_nonfa() {
     let tuning = crate::tuning::tests::fixture_tuning("unknown");
     let env = AttnRouteEnv {
         caps: &caps,
-        kv_inline_decode: false,
         tuning: &tuning,
         max_shared: caps.max_shared_memory_bytes,
     };
@@ -2061,7 +2058,6 @@ fn hd256_flash_admits_bm16_and_falls_back_cleanly() {
         let hd = head_dim.get();
         let env = AttnRouteEnv {
             caps: &caps,
-            kv_inline_decode: false,
             tuning: &tuning,
             max_shared,
         };
@@ -2387,7 +2383,6 @@ fn cap_short_shallow_swa_prefill_takes_split_k_not_scalar() {
     let tuning = crate::tuning::tests::fixture_tuning("unknown");
     let env = AttnRouteEnv {
         caps: &caps,
-        kv_inline_decode: false,
         tuning: &tuning,
         max_shared: 64 * 1024,
     };
@@ -2457,7 +2452,6 @@ fn hd64_deep_causal_prefill_with_sinks_takes_flash_not_split_k() {
     let tuning = crate::tuning::tests::fixture_tuning("unknown");
     let env = AttnRouteEnv {
         caps: &caps,
-        kv_inline_decode: false,
         tuning: &tuning,
         max_shared: 64 * 1024,
     };
@@ -2545,7 +2539,6 @@ fn hd256_routes_flash_fold_dequant_and_forced_mrows() {
         let scale = 1.0 / (hd as f32).sqrt();
         let env = AttnRouteEnv {
             caps: &caps,
-            kv_inline_decode: false,
             tuning,
             max_shared: 64 * 1024,
         };
@@ -2747,7 +2740,6 @@ fn hd64_gqa_fold_admits_short_turns_at_depth() {
     tuning.flash_min_head_rows = 16;
     let env = AttnRouteEnv {
         caps: &caps,
-        kv_inline_decode: false,
         tuning: &tuning,
         max_shared: caps.max_shared_memory_bytes,
     };
@@ -2828,7 +2820,6 @@ fn bidirectional_masks_with_sinks_or_key_bias_do_not_route_to_bidir_fast_paths()
     let tuning = crate::tuning::tests::fixture_tuning("unknown");
     let env = AttnRouteEnv {
         caps: &caps,
-        kv_inline_decode: false,
         tuning: &tuning,
         max_shared: caps.max_shared_memory_bytes,
     };
@@ -2918,7 +2909,6 @@ fn attn_nc_fa_enabled_false_disables_nc_fa_for_causal_and_bidir() {
     let scale = 1.0 / (hd as f32).sqrt();
     let env_on = AttnRouteEnv {
         caps: &caps,
-        kv_inline_decode: false,
         tuning: &on,
         max_shared: caps.max_shared_memory_bytes,
     };

@@ -3087,7 +3087,7 @@ fn quantized_kv_inline_decode_replay_and_flash_dequant_match_cpu() {
 
     let mut cfg = infr_testkit::env_config();
     cfg.kernels.vulkan.replay = true;
-    cfg.kv.inline_decode = true;
+    cfg.kernels.vulkan.tune.pin("kv.inline_decode", "true");
     cfg.kernels.vulkan.tune.pin("attn_flash.dequant", "true");
     cfg.kernels.vulkan.tune.pin("attn_flash.hd256", "true");
     let vk = VulkanBackend::new_with(std::sync::Arc::new(cfg)).expect("VulkanBackend");
@@ -3238,7 +3238,7 @@ fn quantized_kv_inline_decode_replay_and_flash_dequant_match_cpu() {
     for dt in [DType::Q4_0, DType::Iq4Nl] {
         let mut cfg_dec = infr_testkit::env_config();
         cfg_dec.kernels.vulkan.replay = true;
-        cfg_dec.kv.inline_decode = true;
+        cfg_dec.kernels.vulkan.tune.pin("kv.inline_decode", "true");
         let vk_dec = VulkanBackend::new_with(std::sync::Arc::new(cfg_dec)).expect("VulkanBackend");
 
         let build_step = |pos_val: u32| {

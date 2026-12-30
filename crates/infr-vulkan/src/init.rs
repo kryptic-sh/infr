@@ -118,8 +118,7 @@ impl VulkanBackend {
 
     /// Default-device constructor for callers that have no [`Config`] to hand in — this crate's own
     /// `#[cfg(test)]` GPU tests and external library users. Resolves `Default` < environment once
-    /// ([`Config::load_from_env`], so `INFR_SUBMIT_DISPATCHES` / the device lists / `INFR_TUNE` /
-    /// a malformed number reject a bad value LOUDLY here) and forwards to
+    /// ([`Config::load_from_env`], so the device lists / `INFR_TUNE` / a malformed number reject a bad value LOUDLY here) and forwards to
     /// [`new_with`](Self::new_with). Every caller inside `infr-llama` and `infr-cli` passes its own
     /// `Arc<Config>` instead.
     pub fn new() -> Result<Self> {

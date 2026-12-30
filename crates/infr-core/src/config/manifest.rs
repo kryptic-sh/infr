@@ -105,7 +105,6 @@ knobs! {
     "INFR_CTX"                 => "device.ctx",                 Size, Error,   "32k";
     "INFR_UBATCH"              => "device.ubatch",              Int,  Error,   "512";
     "INFR_UBATCH_PARALLEL"     => "device.ubatch_parallel",     Int,  Error,   "128";
-    "INFR_SUBMIT_DISPATCHES"   => "device.submit_dispatches",   Int,  Error,   "64";
     "INFR_GPU_WAIT_TIMEOUT_MS" => "device.gpu_wait_timeout_ms", Int,  Error,   "30000";
 
     // ── sampling ─────────────────────────────────────────────────────────────
@@ -127,7 +126,6 @@ knobs! {
     "INFR_KV_TYPE_V"               => "kv.type_v",               Dtype,  Ignored, "q8_0";
     "INFR_KV_SLOTS"                => "kv.slots",                Int,    Error,   "8";
     "INFR_KV_RING"                 => "kv.ring",                 Switch, Error,   "1";
-    "INFR_KV_INLINE"               => "kv.inline_decode",        Switch, Error,   "1";
     "INFR_KV_OVERFLOW"             => "kv.overflow",             Switch, Error,   "1";
     "INFR_KV_OVERFLOW_VRAM_MIB"    => "kv.overflow_vram_mib",    Mib,    Error,   "512";
     "INFR_KV_OVERFLOW_RESERVE_MIB" => "kv.overflow_reserve_mib", Mib,    Error,   "128";
@@ -157,9 +155,6 @@ knobs! {
     "INFR_MROW"         => "kernels.vulkan.mrow",         Switch, Error, "1";
     "INFR_F32_MROW"     => "kernels.vulkan.f32_mrow",     Switch, Error, "1";
     "INFR_F32_V4"       => "kernels.vulkan.f32_v4",       Switch, Error, "1";
-
-    // ── kernels.vulkan — attention ───────────────────────────────────────────
-    "INFR_ATTN_HD_SPEC" => "kernels.vulkan.attn_hd_spec", Switch, Error, "1";
 
     // ── kernels.vulkan — DeltaNet + misc ─────────────────────────────────────
     "INFR_DELTA_STRIDED"   => "kernels.vulkan.delta_strided",       Switch, Error, "1";
@@ -722,6 +717,17 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   `INFR_CPU_REPACK_MB` — DEAD, removed after v0.9.1: The settings that held MiB under an `_mb`
 ///   name. Held unread by `config::tests::removed_mb_spellings_are_not_read`. Do not add them to
 ///   `Config`.
+/// - `INFR_ATTN_HD_SPEC`, `INFR_KV_INLINE` — DEAD, shipped since v0.1.0 and removed after
+///   v0.9.1: `INFR_ATTN_HD_SPEC` (`kernels.vulkan.attn_hd_spec`) moved to `attn_split.hd_spec`
+///   and `INFR_KV_INLINE` (`kv.inline_decode`) moved to the Vulkan tuning parameter
+///   `kv.inline_decode`. Held unread by
+///   `config::tests::removed_attn_hd_spec_and_kv_inline_spellings_are_not_read`. Do not add either
+///   to `Config`.
+/// - `INFR_SUBMIT_DISPATCHES` — DEAD, shipped since v0.1.0 and removed after v0.9.1:
+///   `device.submit_dispatches` folded into the Vulkan tuning parameter
+///   `submit.initial_dispatches` (where an explicit `0` is the kill switch). Held unread by
+///   `config::tests::removed_submit_dispatches_spellings_are_not_read`. Do not add either to
+///   `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_CPU",
     "INFR_METAL",
@@ -846,4 +852,7 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_KV_OVERFLOW_RESERVE_MB",
     "INFR_ACT_RECYCLE_MB",
     "INFR_CPU_REPACK_MB",
+    "INFR_ATTN_HD_SPEC",
+    "INFR_KV_INLINE",
+    "INFR_SUBMIT_DISPATCHES",
 ];

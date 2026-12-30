@@ -955,6 +955,14 @@ pub(crate) struct Tuning {
     /// `(rows * group, n_chunks, nkv)` (`-DROWS_X` builds of `attn_partial.comp`, bit-identical
     /// to the default grid order) so every reader of one `(kvh, chunk)` K/V slice runs together.
     pub attn_split_rows_x: bool,
+    /// `attn_split.hd_spec`: build and dispatch split-K attention partials (`attn_partial*` and
+    /// `attn_decode` for `hd != 128`) with head-dim specialization; `false` selects the general
+    /// `-DNO_HD_SPEC` loops.
+    pub attn_split_hd_spec: bool,
+    /// `kv.inline_decode`: Vulkan decode attention reads a coupled mainline low-bit KV cache
+    /// (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `IQ4_NL`) inline in the shader (and records replay via
+    /// `quant_kv_*_dyn` + `attn_partial_dynac_ml_*_bda`) instead of a `dequant_kv_f16` prepass.
+    pub kv_inline_decode: bool,
     /// `attn_mrows.*`: the rows-batched split-K attention tier (`attn_partial_mrows_c256`).
     pub attn_mrows_mode: AttnMrowsMode,
     pub attn_mrows_min_rows: usize,
@@ -1158,7 +1166,8 @@ pub(crate) struct Tuning {
     /// `logits.decode_row`: where the LM head writes a session's decode logits row.
     pub logits_decode_row: LogitsDecodeRow,
     /// `submit.initial_dispatches`: the submit splitter's cap before any forward has been
-    /// measured (`0` = never split).
+    /// measured (`0` = never split; an explicit `0` is the kill switch that prevents measurement
+    /// from arming the splitter and disables the work bound).
     pub submit_initial_dispatches: usize,
     /// `submit.budget_ms`: the estimated GPU time past which a dispatch is cut into ranges and
     /// a submit is closed at the next op boundary (`0` = no work bound; see `crate::work`).

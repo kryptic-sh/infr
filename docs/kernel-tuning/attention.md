@@ -4,9 +4,9 @@ Vulkan tuning parameters for flash prefill, non-flash coopmat prefill,
 non-coopmat flash prefill, canvas split-K, rows-batched split-K, decode split-K,
 Multi-Head Latent Attention (MLA), and DeltaNet (`attn_flash.*`, `attn_pv.*`,
 `attn_nonfa.*`, `attn_canvas.*`, `attn_nc_fa.*`, `attn_split.*`,
-`attn_decode.*`, `attn_mrows.*`, `mla.*`, `deltanet.*`, `deltanet_seq.*`). See
-[`../kernel-tuning.md`](../kernel-tuning.md) for resolution levels, CLI
-inspection, and overrides.
+`attn_decode.*`, `attn_mrows.*`, `mla.*`, `kv.*`, `deltanet.*`,
+`deltanet_seq.*`). See [`../kernel-tuning.md`](../kernel-tuning.md) for
+resolution levels, CLI inspection, and overrides.
 
 ## Cooperative-matrix flash prefill entry and variants (`attn_flash.*`)
 
@@ -367,6 +367,31 @@ Single-row decode and `attn_mrows` are untouched. Mixed on RX 7900 XTX RADV
 MX550 (`+8.3%` to `+24.3%`), and stays off on Xe1 ANV where `attn_mrows`
 (`min_rows = 2`, `subgroup = 16`) beats `attn_partial` + `rows_x` by `+27.7%` to
 `+37.0%` on `hd <= 128` `pp2`.
+
+### `attn_split.hd_spec`
+
+- **Type / default:** `bool`, default `true` across all Vulkan devices.
+
+Dispatches split-K attention partials (`attn_partial*`, and `attn_decode` for
+`hd != 128`) with head-dim specialization; `false` selects the general-loop
+`-DNO_HD_SPEC` builds (`attn_decode` at `hd == 128` is unaffected). Diagnostic
+A/B switch (`hd_spec = false` is not bit-identical and lost `4.2%` at `d4096` in
+earlier checks).
+
+### `kv.inline_decode`
+
+- **Type / default:** `bool`, default `false` across all Vulkan devices.
+
+Makes Vulkan decode attention read a coupled quantized KV cache (`Q4_0`, `Q4_1`,
+`Q5_0`, `Q5_1`, `IQ4_NL`) and decode it inline in the shader (and record
+quantized KV decode replay via `quant_kv_*_dyn` and
+`attn_partial_dynac_ml_*_bda`) instead of running the `dequant_kv_f16` prepass.
+Only applies on single-row decode with `head_dim % 4 == 0`, `head_dim <= 512`, a
+span longer than one split-K chunk, and no wrapped ring cache; every other shape
+keeps the prepass. Output is bit-identical to the prepass's. Opt-in because it
+ties or slightly loses: on an RX 7900 XTX with `Qwen3-8B`, `Q4_0` ran at
+`0.98x`, `1.00x`, and `1.00x` of the prepass and `Q5_0` at `0.97x`, `0.97x`, and
+`0.95x` at depths `1024`, `4096`, and `8192`.
 
 ### `attn_decode.enabled`, `dsw`, `wg`
 

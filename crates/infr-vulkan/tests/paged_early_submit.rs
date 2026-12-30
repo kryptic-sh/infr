@@ -65,7 +65,12 @@ const EARLY_AFTER_WORK: usize = 96;
 fn backend(early_submit_dispatches: usize, submit_dispatches: Option<usize>) -> VulkanBackend {
     let mut cfg = infr_testkit::env_device_config();
     cfg.paging.early_submit_dispatches = early_submit_dispatches;
-    cfg.device.submit_dispatches = submit_dispatches;
+    if let Some(n) = submit_dispatches {
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("submit.initial_dispatches", &n.to_string());
+    }
     VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device")
 }
 
@@ -73,7 +78,10 @@ fn backend(early_submit_dispatches: usize, submit_dispatches: Option<usize>) -> 
 /// says, and the submit splitter off, so the early submit is the only cut a forward can take.
 fn resident_backend(early: usize, prof: impl FnOnce(&mut Config)) -> VulkanBackend {
     let mut cfg = infr_testkit::env_device_config();
-    cfg.device.submit_dispatches = Some(0);
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("submit.initial_dispatches", "0");
     cfg.kernels
         .vulkan
         .tune
@@ -407,8 +415,11 @@ fn no_early_submit_follows_a_work_cut() {
     let (_, want) = resident(&resident_backend(0, |_| {}), &ws, &x);
     // The splitter on, its dispatch cap past the forward, and an estimate the first ops pass.
     let mut cfg = infr_testkit::env_device_config();
-    cfg.device.submit_dispatches = Some(WORK_CHAIN_LAYERS * 16);
     for (key, value) in [
+        (
+            "submit.initial_dispatches",
+            (WORK_CHAIN_LAYERS * 16).to_string(),
+        ),
         ("submit.early_dispatches", EARLY_AFTER_WORK.to_string()),
         ("submit.budget_ms", "5".to_string()),
         ("submit.prior_gflops", "1".to_string()),
@@ -503,7 +514,7 @@ fn the_watchdog_cut_survives_early_submit() {
     const CADENCE: usize = 2;
     let be = backend(CADENCE, Some(CADENCE));
     let (cuts, ys) = streamed(&be, &ws, &x, Ring::Rotating);
-    println!("early_submit_dispatches={CADENCE}, submit_dispatches={CADENCE}: {cuts:?}");
+    println!("early_submit_dispatches={CADENCE}, submit.initial_dispatches={CADENCE}: {cuts:?}");
     assert!(cuts.watchdog > 0, "the splitter never cut: {cuts:?}");
     assert_eq!(
         cuts.early, 0,

@@ -590,6 +590,20 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_split",
+        name: "hd_spec",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "dispatch split-K attention partials (attn_partial* and attn_decode for hd != 128) \
+              with head-dim specialization; false selects the general-loop -DNO_HD_SPEC builds \
+              (A/B diagnostic; hd=128 attn_decode is unaffected)",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.attn_split_hd_spec),
+        set: |t, _, v| t.attn_split_hd_spec = v.flag(),
+    },
+    Param {
+        family: "attn_split",
         name: "max_chunk",
         kind: Kind::Fixed,
         ty: uint(64, crate::adapter::ATTN_PARTIAL_MAX_CHUNK as u64),
@@ -782,5 +796,21 @@ pub(super) const PARAMS: &[Param] = &[
         set: |t, _, v| {
             t.mla_route = MlaRoute::from_name(v.text()).expect("validated as an mla route");
         },
+    },
+    Param {
+        family: "kv",
+        name: "inline_decode",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "Vulkan decode attention reads a coupled Q4_0/Q4_1/Q5_0/Q5_1/IQ4_NL KV cache and \
+              dequantizes it inline in the shader (and records quantized KV decode replay via \
+              quant_kv_*_dyn + attn_partial_dynac_ml_*_bda) instead of a dequant_kv_f16 prepass; \
+              only applies on single-row decode with head_dim % 4 == 0, head_dim <= 512, span > 1 \
+              chunk, and no wrapped ring cache",
+        rule: "false (opt-in: ties or slightly loses against dequant_kv_f16 on measured GPUs)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.kv_inline_decode),
+        set: |t, _, v| t.kv_inline_decode = v.flag(),
     },
 ];

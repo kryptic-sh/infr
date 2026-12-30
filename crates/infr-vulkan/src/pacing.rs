@@ -2,24 +2,30 @@
 
 use super::*;
 
+/// Whether `submit.initial_dispatches` acts as the kill switch: an explicit `0` (not the
+/// discrete non-slow-class derived default of `0`), which keeps measurement from arming the
+/// splitter and disables the work bound for the life of the backend. Pure, so the rule is testable
+/// without a GPU.
+pub fn submit_split_kill_switch(initial_cap_is_derived: bool, cap: usize) -> bool {
+    !initial_cap_is_derived && cap == 0
+}
+
 /// Whether the initial submit cap protects prefill only (`VulkanShared::split_prefill_only`): only
 /// when it is the slow-class seed — the derived default of `submit.initial_dispatches` on a
-/// discrete slow-class device, with `device.submit_dispatches` unset — and splits at all. Any cap
-/// a person or a tuning row chose applies to every forward. Pure, so the rule is testable without
-/// a GPU.
+/// discrete slow-class device — and splits at all. Any cap a person or a tuning row chose applies
+/// to every forward. Pure, so the rule is testable without a GPU.
 pub fn prefill_only_seed(
-    submit_dispatches: Option<usize>,
     initial_cap_is_derived: bool,
     integrated: bool,
     slow_class: bool,
     cap: usize,
 ) -> bool {
-    submit_dispatches.is_none() && initial_cap_is_derived && !integrated && slow_class && cap > 0
+    initial_cap_is_derived && !integrated && slow_class && cap > 0
 }
 
 /// The submit splitter's cap after one forward: `cur` is the cap now, `busy_ns` the forward's
 /// GPU-busy time across `dispatches` dispatches, `disabled` the configured kill switch
-/// (`INFR_SUBMIT_DISPATCHES=0`). Pure, so the arming rule is testable without a GPU.
+/// (`INFR_TUNE=submit.initial_dispatches=0`). Pure, so the arming rule is testable without a GPU.
 ///
 /// A never-split device (`cur == 0`) arms only on a forward that kept the GPU busy past
 /// `infr_core::SUBMIT_DANGER_NS`; a splitting device only ever tightens. By default a discrete
@@ -190,7 +196,7 @@ impl VulkanBackend {
                     "[infr] submit splitter ARMED: a forward kept the GPU busy {:.0} ms over \
                      {dispatches} dispatches (past the {} ms danger threshold), so forwards now \
                      split every {next} dispatches for the rest of this process. Set \
-                     INFR_SUBMIT_DISPATCHES=0 to disable.",
+                     INFR_TUNE=submit.initial_dispatches=0 to disable.",
                     busy_ns as f64 / 1e6,
                     infr_core::SUBMIT_DANGER_NS / 1_000_000,
                 );
@@ -199,7 +205,8 @@ impl VulkanBackend {
     }
 
     /// The estimated work, in ns, at which a forward closes its open segment: `submit.budget_ms`,
-    /// or `0` (never) when it is 0 or the kill switch `device.submit_dispatches = 0` is set.
+    /// or `0` (never) when it is 0 or the explicit `submit.initial_dispatches = 0` kill switch is
+    /// set.
     pub(crate) fn work_cut_budget_ns(&self) -> u64 {
         if self.shared.submit_split_disabled {
             0

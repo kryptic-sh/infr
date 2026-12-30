@@ -78,9 +78,6 @@ cfg_struct! {
         /// `INFR_F32_V4`.
         f32_v4: bool = true,
 
-        /// `INFR_ATTN_HD_SPEC`: build the attention partial kernels with head-dim specialization.
-        attn_hd_spec: bool = true,
-
         /// `INFR_DELTA_STRIDED`. Read by `infr-llama`'s runner, which emits the strided
         /// `Op::DeltaNet` for decode and prefill, only on a backend reporting
         /// `Backend::deltanet_strided`.

@@ -8,7 +8,6 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(in crate::adapter) struct AttnRouteEnv<'a> {
     pub(in crate::adapter) caps: &'a infr_core::backend::Capabilities,
-    pub(in crate::adapter) kv_inline_decode: bool,
     pub(in crate::adapter) tuning: &'a crate::tuning::Tuning,
     pub(in crate::adapter) max_shared: u32,
 }
@@ -17,7 +16,6 @@ impl<'a> AttnRouteEnv<'a> {
     pub(in crate::adapter) fn of(be_: &'a VulkanBackend) -> Self {
         Self {
             caps: be_.caps(),
-            kv_inline_decode: be_.cfg().kv.inline_decode,
             tuning: be_.tuning(),
             max_shared: be_.max_shared_memory_bytes(),
         }
@@ -464,7 +462,7 @@ fn decode_inline(
         && is_kv_inline_decode(kdt)
         // OPT-IN (default OFF): the inline block decode does not beat the
         // dequant→f16 prepass, so it stays behind `kv.inline_decode` for A/B runs.
-        && env.kv_inline_decode
+        && env.tuning.kv_inline_decode
 }
 
 /// Whether `tid` is an `Internal` tensor whose padded byte allocation covers at least

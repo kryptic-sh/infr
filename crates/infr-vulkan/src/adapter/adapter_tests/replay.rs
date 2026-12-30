@@ -3121,7 +3121,10 @@ fn quant_4bit_kv_decode_replays_bit_identically_to_static() {
             let run_seq = |replay: bool, inline_decode: bool| -> Vec<Vec<u8>> {
                 let mut cfg = be_.cfg().clone();
                 cfg.kernels.vulkan.replay = replay;
-                cfg.kv.inline_decode = inline_decode;
+                cfg.kernels.vulkan.tune.pin(
+                    "kv.inline_decode",
+                    if inline_decode { "true" } else { "false" },
+                );
                 let be_seq = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
                 let (g0, q_in, k_in, v_in, qw, pos, kc, vc, dst) = build(dt, 0, 1, mask, cap_rows);
                 let q_b = be_seq.alloc(qrow * 4, BufferUsage::Activations).unwrap();

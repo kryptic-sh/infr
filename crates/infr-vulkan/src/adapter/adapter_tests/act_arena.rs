@@ -81,7 +81,6 @@ pub(super) fn cpu_q8_env<'a>(
     arena_scratch::ArenaScratchEnv {
         caps,
         vk,
-        kv_inline_decode: false,
         tuning,
         max_shared: 65536,
         max_x: 65535,

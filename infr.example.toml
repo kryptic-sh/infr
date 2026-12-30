@@ -40,16 +40,6 @@
 # Prefill chunk for a sequence sharing the GPU (`serve --parallel N`).
 ubatch_parallel = 256
 
-# Dispatches per submit a forward STARTS with; the splitter only lowers it from
-# there, to what each measured forward needed, so a larger value does not raise
-# where it ends. 0 = never split, by dispatch count and by the work bound
-# (`submit.budget_ms` under [kernels.vulkan.tune]) alike. The early submits have
-# counts of their own (`submit.early_dispatches`,
-# `paging.early_submit_dispatches`).
-# Default: unset = the per-device value (`infr tune show`,
-# `submit.initial_dispatches`). A bad value is a HARD error, not a fallback.
-# submit_dispatches = 64
-
 # Longest one host wait for GPU work, in milliseconds, before the Vulkan
 # backend reports the submit it was waiting on and refuses further work (the
 # process should then exit). 0 = wait forever, for debugging; any other value
@@ -103,11 +93,6 @@ slots = 4
 
 # The sliding-window ring cache (INFR_KV_RING).
 ring = true
-
-# Decode attention decodes a Q4_0/Q4_1/Q5_0/Q5_1 KV cache in the shader, a block
-# at a time, instead of in an f16 prepass (INFR_KV_INLINE). Opt-in: it ties or
-# slightly loses.
-inline_decode = false
 
 # Spill the KV cache to host RAM when VRAM runs out (VRAM-first, Vulkan). On by
 # default. An explicit context the cache format does not fit beside the weights
@@ -454,6 +439,14 @@ replay = true # false records no decode replay tape
 # radv-rdna2-integrated-attn-split-rows-x and NVIDIA MX550 via
 # nvidia-mx550-attn-split-rows-x).
 # "attn_split.rows_x" = false
+# Build/dispatch split-K attention partials (attn_partial* and attn_decode for
+# hd != 128) with head-dim specialization; false selects general-loop
+# -DNO_HD_SPEC builds (hd=128 attn_decode is unaffected). Default: true.
+# "attn_split.hd_spec" = true
+# Opt-in: Vulkan decode attention reads a coupled Q4_0/Q4_1/Q5_0/Q5_1/IQ4_NL
+# KV cache inline in the shader instead of running a dequant_kv_f16 prepass
+# (bit-identical to the prepass; ties or slightly loses). Default: false.
+# "kv.inline_decode" = false
 # Whether a one-row Linear of a weight format takes the int8 decode GEMV; false
 # keeps it on the float GEMV. Unqualified ("mmv_mw.decode_int8") sets every format.
 # "mmv_mw.decode_int8@q4_k" = false
@@ -600,6 +593,12 @@ replay = true # false records no decode replay tape
 # ladder, before it records), kept beside the pipeline cache (pipeline_cache_disk
 # = false turns that file off too).
 # "device.llc_bytes" = 100663296
+# Initial dispatch cap per submit before any forward has been measured (`0` =
+# never split). An explicit `0` (not the derived discrete `0` default) is the
+# kill switch that keeps measurement from arming the splitter and disables the
+# work bound (`submit.budget_ms`). Default: 128 integrated, 64 slow discrete,
+# else 0.
+# "submit.initial_dispatches" = 0
 # "submit.budget_ms" = 250   # estimated GPU time, in ms, past which work is cut:
 #                            # a heavier prefill GEMM or latent attention is
 #                            # recorded as ranges, each its own submit, and a

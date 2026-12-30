@@ -11,7 +11,7 @@ use super::*;
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn decode_eligible(be_: &VulkanBackend, graph: &Graph) -> bool {
     let refusal = if be_.cfg().kernels.vulkan.replay {
-        compile_refusal_with(graph, be_.cfg().kv.inline_decode)
+        compile_refusal_with(graph, be_.tuning().kv_inline_decode)
     } else {
         Some(DecodeRefusal::NoReplayKnob)
     };
@@ -176,7 +176,7 @@ pub(super) fn decode_refusal(be_: &VulkanBackend, graph: &Graph) -> Option<Decod
     if !be_.cfg().kernels.vulkan.replay {
         return Some(DecodeRefusal::NoReplayKnob);
     }
-    graph_decode_refusal_with(graph, be_.cfg().kv.inline_decode)
+    graph_decode_refusal_with(graph, be_.tuning().kv_inline_decode)
 }
 
 /// Why `graph` itself could not replay, whatever the configuration says: [`decode_refusal`] less

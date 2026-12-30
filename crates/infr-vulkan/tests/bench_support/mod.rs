@@ -288,7 +288,7 @@ mod tests {
             assert!(!unavailable(&error, true));
         }
         for message in [
-            "invalid INFR_SUBMIT_DISPATCHES",
+            "invalid INFR_TUNE",
             "INFR_DEV: no such Vulkan device",
             "create_device: ERROR_DEVICE_LOST",
         ] {

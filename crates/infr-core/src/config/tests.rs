@@ -76,7 +76,6 @@ fn default_config_matches_documented_defaults() {
     // `Option` means "the user pinned it"; the 1024 / iGPU-adaptive chain stays at its site.
     assert_eq!(d.device.ubatch, None);
     assert_eq!(d.device.ubatch_parallel, 256);
-    assert_eq!(d.device.submit_dispatches, None);
     // kv.
     assert_eq!(d.kv.slots, 4);
     assert!(d.kv.ring);
@@ -118,32 +117,35 @@ fn default_config_matches_documented_defaults() {
 #[test]
 fn env_overrides_file() {
     let cfg = Config::load_from_layers(&[
-        file_layer("[device]\nsubmit_dispatches = 2\n"),
-        env_layer(&[("INFR_SUBMIT_DISPATCHES", "4")]),
+        file_layer("[device]\ngpu_wait_timeout_ms = 6000\n"),
+        env_layer(&[("INFR_GPU_WAIT_TIMEOUT_MS", "8000")]),
     ]);
-    assert_eq!(cfg.device.submit_dispatches, Some(4));
+    assert_eq!(cfg.device.gpu_wait_timeout_ms, Some(8000));
 }
 
 /// A CLI flag beats the environment.
 #[test]
 fn cli_overrides_env() {
     let cfg = Config::load_from_layers(&[
-        env_layer(&[("INFR_SUBMIT_DISPATCHES", "4")]),
-        cli_layer(&["device.submit_dispatches=8"]),
+        env_layer(&[("INFR_GPU_WAIT_TIMEOUT_MS", "8000")]),
+        cli_layer(&["device.gpu_wait_timeout_ms=10000"]),
     ]);
-    assert_eq!(cfg.device.submit_dispatches, Some(8));
+    assert_eq!(cfg.device.gpu_wait_timeout_ms, Some(10000));
 }
 
 /// A layer only overrides what it actually specifies — a `None` never clobbers a `Some`.
 #[test]
 fn absent_layer_does_not_clobber() {
     let cfg = Config::load_from_layers(&[
-        env_layer(&[("INFR_SUBMIT_DISPATCHES", "4"), ("INFR_GEMM_WARP", "0")]),
+        env_layer(&[
+            ("INFR_GPU_WAIT_TIMEOUT_MS", "8000"),
+            ("INFR_GEMM_WARP", "0"),
+        ]),
         // The file mentions ONLY [kv]; it must not reset the Vulkan section.
         file_layer("[kv]\nslots = 9\n"),
     ]);
     assert_eq!(cfg.kv.slots, 9);
-    assert_eq!(cfg.device.submit_dispatches, Some(4));
+    assert_eq!(cfg.device.gpu_wait_timeout_ms, Some(8000));
     assert!(!cfg.kernels.vulkan.gemm_warp);
     // …and everything neither layer mentioned is still the default.
     assert_eq!(cfg.device.ubatch_parallel, 256);
@@ -422,7 +424,6 @@ fn every_boolean_variable_reads_one_grammar() {
     const OPTIONAL: &[&str] = &["paging.layer_major", "serve.prefix_cache_per_key"];
     const OFF_BY_DEFAULT: &[&str] = &[
         "sampling.ignore_eos",
-        "kv.inline_decode",
         "paging.dram_bypass",
         "paging.stats",
         "kernels.vulkan.f8_prepack",
@@ -1928,6 +1929,31 @@ fn removed_nc_fa_spellings_are_not_read() {
     assert_not_read(&[("INFR_NC_FA", "0")], &[("kernels.vulkan.nc_fa", "false")]);
 }
 
+/// The removed `kernels.vulkan.attn_hd_spec` (`INFR_ATTN_HD_SPEC`) and `kv.inline_decode`
+/// (`INFR_KV_INLINE`), replaced by the Vulkan tuning parameters `attn_split.hd_spec` and
+/// `kv.inline_decode`, are not read in any layer. Turns red if any of them reappears.
+#[test]
+fn removed_attn_hd_spec_and_kv_inline_spellings_are_not_read() {
+    assert_not_read(
+        &[("INFR_ATTN_HD_SPEC", "0"), ("INFR_KV_INLINE", "1")],
+        &[
+            ("kernels.vulkan.attn_hd_spec", "false"),
+            ("kv.inline_decode", "true"),
+        ],
+    );
+}
+
+/// The removed `device.submit_dispatches` (`INFR_SUBMIT_DISPATCHES`), folded into the Vulkan
+/// tuning parameter `submit.initial_dispatches`, is not read in any layer. Turns red if either
+/// reappears.
+#[test]
+fn removed_submit_dispatches_spellings_are_not_read() {
+    assert_not_read(
+        &[("INFR_SUBMIT_DISPATCHES", "64")],
+        &[("device.submit_dispatches", "64")],
+    );
+}
+
 /// The removed `kernels.vulkan.mmv_o4` (`INFR_MMV_O4`), `kernels.vulkan.mmv_m4` (`INFR_MMV_M4`),
 /// `kernels.vulkan.mrow16` (`INFR_MROW16`), and `kernels.vulkan.mmv_decode` (`INFR_MMV_DECODE`)
 /// (deleted or replaced by `mmv_mrow.m4`, `mmv_mrow.m16`, and `mmv_decode.enabled`) are not read
@@ -2292,7 +2318,6 @@ fn a_layer_without_tuning_keys_has_no_tuning_map() {
 fn positive_switches_take_both_values_from_every_layer() {
     for (path, env) in [
         ("sampling.think", "INFR_THINK"),
-        ("kernels.vulkan.attn_hd_spec", "INFR_ATTN_HD_SPEC"),
         ("kernels.vulkan.vram_guard", "INFR_VRAM_GUARD"),
         ("kernels.vulkan.moe_sm_pool", "INFR_MOE_SM_POOL"),
         ("kernels.vulkan.replay", "INFR_SEAM_REPLAY"),

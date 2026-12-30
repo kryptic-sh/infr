@@ -36,7 +36,6 @@ pub(super) struct ExtraScratchPlan {
 pub(super) struct ArenaScratchEnv<'a> {
     pub(super) caps: &'a infr_core::backend::Capabilities,
     pub(super) vk: &'a infr_core::config::VulkanCfg,
-    pub(super) kv_inline_decode: bool,
     pub(super) tuning: &'a crate::tuning::Tuning,
     pub(super) max_shared: u32,
     pub(super) max_x: u32,
@@ -66,7 +65,6 @@ impl<'a> ArenaScratchEnv<'a> {
         Self {
             caps: be_.caps(),
             vk: &be_.cfg().kernels.vulkan,
-            kv_inline_decode: be_.cfg().kv.inline_decode,
             tuning: be_.tuning(),
             max_shared: be_.max_shared_memory_bytes(),
             max_x,
@@ -91,7 +89,6 @@ impl<'a> ArenaScratchEnv<'a> {
     fn attn_env(self) -> attn_route::AttnRouteEnv<'a> {
         attn_route::AttnRouteEnv {
             caps: self.caps,
-            kv_inline_decode: self.kv_inline_decode,
             tuning: self.tuning,
             max_shared: self.max_shared,
         }
@@ -784,13 +781,12 @@ pub fn collect_fixture_extra_scratch(
         && super::eligibility::graph_decode_refusal_with_kv(
             graph,
             &plan.skip,
-            cfg.kv.inline_decode,
+            tuning.kv_inline_decode,
         )
         .is_none();
     let env = ArenaScratchEnv {
         caps: &caps,
         vk: &cfg.kernels.vulkan,
-        kv_inline_decode: cfg.kv.inline_decode,
         tuning: &tuning,
         max_shared: facts.max_shared_memory,
         max_x: 65_535,

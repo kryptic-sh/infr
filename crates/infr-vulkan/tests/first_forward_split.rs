@@ -8,7 +8,7 @@
 //! The slow class is forced on the hardware here with `kernels.vulkan.force_wave64`
 //! (`INFR_FORCE_WAVE64`) where the device can pin 64; a device that cannot is run as it is when
 //! that is slow already (`slow_class_support`), and skipped otherwise. The reference for the
-//! output is the same backend with the splitter off (`device.submit_dispatches = 0`), since the
+//! output is the same backend with the splitter off (`submit.initial_dispatches = 0`), since the
 //! wave64 path runs other kernels than the native one.
 //!
 //! Observable: `VulkanBackend::segment_cuts().watchdog`, the submits a forward cut before its
@@ -42,7 +42,12 @@ fn backend(wave64: bool, submit_dispatches: Option<usize>) -> VulkanBackend {
 }
 
 fn build(mut cfg: Config, wave64: bool, submit_dispatches: Option<usize>) -> VulkanBackend {
-    cfg.device.submit_dispatches = submit_dispatches;
+    if let Some(n) = submit_dispatches {
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("submit.initial_dispatches", &n.to_string());
+    }
     // After `env_device_config`, which copies the environment's `force_wave64` over the default.
     cfg.kernels.vulkan.force_wave64 |= wave64;
     VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device")

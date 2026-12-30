@@ -477,7 +477,6 @@ fn fused_indexer_mask_stretches_lidx_scratch_through_the_absorbed_topk_mask() {
     let env = arena_scratch::ArenaScratchEnv {
         caps: &caps,
         vk: &cfg.kernels.vulkan,
-        kv_inline_decode: false,
         tuning: &tuning,
         max_shared: 65536,
         max_x: 65535,

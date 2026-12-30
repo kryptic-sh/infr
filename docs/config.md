@@ -111,9 +111,9 @@ limit cannot leave the server without one. Where `0` means nothing, it is
 refused too: `INFR_UBATCH_PARALLEL`, `INFR_KV_SLOTS`,
 `INFR_SERVE_MAX_REPLY_TOKENS`, `INFR_SERVE_MAX_BODY_BYTES`, and a
 `INFR_BDA_CHUNK_*` below 2. `INFR_UBATCH=0` stays accepted as "pinned, no usable
-height", as `--ubatch 0` is. The device lists, `INFR_SUBMIT_DISPATCHES`,
-`INFR_GPU_WAIT_TIMEOUT_MS`, `INFR_MAX_VRAM`, `INFR_CPU_MAX_TIER` and `INFR_TUNE`
-(see [Vulkan kernel tuning](kernel-tuning.md)) are strict the same way. A
+height", as `--ubatch 0` is. The device lists, `INFR_GPU_WAIT_TIMEOUT_MS`,
+`INFR_MAX_VRAM`, `INFR_CPU_MAX_TIER` and `INFR_TUNE` (see
+[Vulkan kernel tuning](kernel-tuning.md)) are strict the same way. A
 free-string, path or KV dtype value is read as given.
 
 A set `INFR_*` variable that infr does not know, a misspelt or removed one, is
@@ -206,11 +206,11 @@ table that the tests check against the tree. `Config::all_paths()` is the full
 path list. What follows is the shape plus the knobs people actually reach for.
 
 **`[device]`** — which GPU (`dev`), how much context (`ctx`), the prefill
-micro-batch (`ubatch`, `ubatch_parallel`), CPU `threads`, and two low-level
-device knobs (`submit_dispatches`, the submit splitter's starting cap and kill
-switch, see [Vulkan kernel tuning](kernel-tuning.md), and `gpu_wait_timeout_ms`,
-below). The subgroup width is the `device.sg_pref` tuning parameter, and
-`gemv_sg.width` for the dense subgroup GEMV.
+micro-batch (`ubatch`, `ubatch_parallel`), CPU `threads`, and
+`gpu_wait_timeout_ms` (below). The subgroup width is the `device.sg_pref` tuning
+parameter, `gemv_sg.width` for the dense subgroup GEMV, and the submit
+splitter's starting cap and kill switch live under `submit.initial_dispatches`
+(see [Vulkan kernel tuning](kernel-tuning.md)).
 
 **`device.gpu_wait_timeout_ms`** (`INFR_GPU_WAIT_TIMEOUT_MS`, default 120000) is
 the longest the Vulkan backend waits for one piece of submitted GPU work. A wait
@@ -300,17 +300,6 @@ allocated (on a discrete GPU without `VK_EXT_memory_budget`, startup logs a
 one-line warning that the flag has no effect and why, when `kv.overflow` was set
 in the file, `INFR_KV_OVERFLOW` or `--set`; the default says nothing).
 
-`kv.inline_decode` (`INFR_KV_INLINE`; default off) makes the Vulkan decode
-attention read a quantized KV cache and decode it in the shader, a block at a
-time, instead of running the dequantize-to-f16 prepass. It reaches Q4_0, Q4_1,
-Q5_0 and Q5_1 only, with K and V the same type, on a decode step (one row) with
-a head size that is a multiple of 4 and at most 512, a span longer than one
-split-K chunk and no sliding-window cache past its wrap; every other case keeps
-the prepass. The output is bit-identical to the prepass's. It is opt-in because
-it ties or slightly loses: on a 7900 XTX with Qwen3-8B, Q4_0 ran at 0.98, 1.00
-and 1.00x of the prepass and Q5_0 at 0.97, 0.97 and 0.95x, at depths 1024, 4096
-and 8192.
-
 **`[paging]`** — the MoE expert cache and dense layer streaming: `cache` sizes
 the paged VRAM budget (and forces paging even when the weights would have fit),
 `ring` overrides the upload staging ring, `dram` (`INFR_DRAM_CACHE`) sizes the
@@ -348,14 +337,14 @@ GPU would idle until the host had recorded all of it. Submitting the open
 segment once it holds this many dispatches lets the GPU run those while the host
 records the rest. The count doubles after every cut and starts over when the
 forward drains the queue or rotates its staging ring. A segment is also closed
-by `device.submit_dispatches`, so this never lengthens a submit the splitter
+by `submit.initial_dispatches`, so this never lengthens a submit the splitter
 would have cut.
 
 A resident forward has a count of its own, the tuning parameter
 `submit.early_dispatches` (default 64, `0` = off): its open segment is submitted
 once, when it holds that many dispatches. A profiled forward (`prof.stages`,
-`prof.ops`) is not submitted early. `device.submit_dispatches = 0` turns off
-neither count: see [Vulkan kernel tuning](kernel-tuning.md).
+`prof.ops`) is not submitted early. An explicit `submit.initial_dispatches = 0`
+turns off neither count: see [Vulkan kernel tuning](kernel-tuning.md).
 
 `release_uploaded`: without it every page the upload read stays in the process's
 resident set for as long as the model is loaded, and on Windows those pages
@@ -475,7 +464,6 @@ read the words of every [boolean variable](#boolean-variables):
 | `mmq_fallback`    | `INFR_MMQ_FALLBACK`    | on      | the non-coopmat tiled prefill GEMM tier: off turns off all three of its tiles (the dp4a `mmq`, the fp32 K-quant `kq_fma` and the fma warptile), and, in the check that decides whether a prefill is f32-only, a `Linear` no longer counts as int8 for want of the `mmq` tile. `mmq` is a different switch: it turns off the coopmat tier's Q4_K `matmul_mmq_q4k` arm                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `f32_mrow`        | `INFR_F32_MROW`        | on      | the row-tiled builds (several rows per workgroup) of the f32 GEMV                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `f32_v4`          | `INFR_F32_V4`          | on      | the vec4 K stream of the f32 GEMV                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `attn_hd_spec`    | `INFR_ATTN_HD_SPEC`    | on      | build the attention partial kernels with head-dim specialization; off selects the builds with general loops only                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `delta_strided`   | `INFR_DELTA_STRIDED`   | off     | experimental: emit the strided `Op::DeltaNet` for decode and prefill, only on a backend that reads the strided q/k/v                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `moe_sm_pool`     | `INFR_MOE_SM_POOL`     | on      | take the small-batch MoE path's router, top-k, gate/up, activation and output scratch buffers from a pool; off, each MoE layer gets fresh zero-filled ones (an A/B correctness oracle)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `gpu_pos`         | `INFR_GPU_POS`         | on      | advance the decode position on the device, so a replay needs no host position read or params upload; off keeps those per replay                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |

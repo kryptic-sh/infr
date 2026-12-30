@@ -699,7 +699,10 @@ fn a_failed_kernel_build_fails_the_forward_and_not_the_next() {
 #[ignore = "requires a Vulkan-capable GPU"]
 fn a_failed_kernel_build_in_a_later_part_of_a_split_forward_fails_it() {
     let mut cfg = crate::test_config();
-    cfg.device.submit_dispatches = Some(1);
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("submit.initial_dispatches", "1");
     let Some(be_) =
         infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
     else {
@@ -871,7 +874,10 @@ fn a_decode_recording_stops_at_the_first_kernel_that_does_not_build() {
 #[ignore = "requires a Vulkan-capable GPU"]
 fn a_failed_id_log_build_tears_down_earlier_decode_segments_and_recovers() {
     let mut cfg = crate::test_config();
-    cfg.device.submit_dispatches = Some(1);
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("submit.initial_dispatches", "1");
     cfg.kernels.vulkan.gpu_pos = true;
     let Some(be_) =
         infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))

@@ -409,7 +409,7 @@ fn coopmat_fused_add_partial_last_tile_m150_matches_unfused() {
 /// Run `layers` of `Linear(m, K -> N) -> Add` whose residual and destination are one `Input`, each
 /// layer with its own weight, on a fresh backend. Returns the residual, the backend's peak of live
 /// activation bytes, the names of the kernels it built and the segments its dispatch cap cut.
-/// `cap` is `device.submit_dispatches`.
+/// `cap` is `submit.initial_dispatches` (when `Some`).
 fn run_fused_layers(
     tune: &[(&str, &str)],
     fuse_add: bool,
@@ -420,7 +420,12 @@ fn run_fused_layers(
     const WEIGHTS: usize = 4;
     assert!(layers <= WEIGHTS);
     let mut cfg = config(fuse_add, tune);
-    cfg.device.submit_dispatches = cap;
+    if let Some(n) = cap {
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("submit.initial_dispatches", &n.to_string());
+    }
     let be = VulkanBackend::new_with(Arc::new(cfg)).unwrap();
     let x: Vec<f32> = (0..m * K)
         .map(|i| ((i as f32 * 0.13 + 1.0).sin()) * 0.5)

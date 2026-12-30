@@ -28,6 +28,39 @@ fn initial_submit_cap_follows_the_device_facts() {
         &env_cfg(&[("INFR_TUNE", "submit.initial_dispatches=16")]),
     );
     assert_eq!(r.tuning.submit_initial_dispatches, 16);
+
+    // `0` is cleanly expressible in the range across `INFR_TUNE`, config file, and `--set` and
+    // marks the source as non-default so `submit_split_kill_switch` distinguishes it from the
+    // derived discrete `0` default.
+    for (label, cfg) in [
+        (
+            "env",
+            env_cfg(&[("INFR_TUNE", "submit.initial_dispatches=0")]),
+        ),
+        (
+            "file",
+            Config::load_from_layers(&[file_layer(
+                "[kernels.vulkan.tune]\n\"submit.initial_dispatches\" = 0\n",
+            )]),
+        ),
+        (
+            "cli",
+            Config::load_from_layers(&[cli_layer(&[
+                "kernels.vulkan.tune.submit.initial_dispatches=0",
+            ])]),
+        ),
+    ] {
+        for id in ["rx580-gcn-radv", "raphael-igpu-amdwin", "rx7900xtx-radv"] {
+            let r = resolve_fixture(id, &cfg);
+            assert_eq!(r.tuning.submit_initial_dispatches, 0, "{label} {id}");
+            let (val, src) = value_of(&r, "submit.initial_dispatches");
+            assert_eq!(val, "0", "{label} {id}");
+            assert_ne!(src, "default", "{label} {id}");
+        }
+    }
+    let def_xtx = resolve_fixture("rx7900xtx-radv", &Config::default());
+    assert_eq!(def_xtx.tuning.submit_initial_dispatches, 0);
+    assert_eq!(value_of(&def_xtx, "submit.initial_dispatches").1, "default");
 }
 
 /// `submit.ubatch_rows` defaults to `1024` on discrete GPUs and

@@ -144,7 +144,7 @@ impl<'a> Recorder<'a> {
     /// the output is bit-identical), each range in its own submit ([`Self::rollover`]). A
     /// watchdog counts a submit's time, so ranges sharing one submit would not help: a recording
     /// that cannot open submits of its own (a persistent one, replayed whole, or any under the
-    /// splitter's kill switch `device.submit_dispatches = 0`) keeps the dispatch whole, as does
+    /// splitter's kill switch `submit.initial_dispatches = 0`) keeps the dispatch whole, as does
     /// a kernel whose grid cannot be cut the way its tag says. A grid has no more ranges than
     /// workgroups along the dimension that is cut, so a range can still be estimated past the
     /// budget. If the twin cannot be built the dispatch is not recorded and the error is kept

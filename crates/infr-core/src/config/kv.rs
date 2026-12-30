@@ -23,8 +23,6 @@ cfg_struct! {
         slots: usize = 4,
         /// `INFR_KV_RING`: the SWA ring cache.
         ring: bool = true,
-        /// `INFR_KV_INLINE`.
-        inline_decode: bool = false,
         /// `INFR_KV_OVERFLOW`: spill the part of the KV cache that does not fit VRAM to host RAM.
         /// ON by default. Armed only where `infr_vulkan::kv_spill_armed` allows it (not on
         /// unified memory, not without `VK_EXT_memory_budget`).

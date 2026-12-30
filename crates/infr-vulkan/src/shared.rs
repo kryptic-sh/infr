@@ -233,10 +233,10 @@ pub struct VulkanShared {
     pub(crate) submit_dispatch_cap: AtomicUsize,
     /// Cap is only a `slow_device` seed: decode ignores it until a measured forward tightens it.
     pub(crate) split_prefill_only: AtomicBool,
-    /// `device.submit_dispatches = 0` (`INFR_SUBMIT_DISPATCHES=0`) was configured: the splitter
-    /// is OFF for the life of the backend, and `observe_forward` never arms it. The variable's
-    /// documented meaning ("0 = never split — the kill switch if this ever misjudges a device");
-    /// before this flag a configured 0 only seeded the cap and the first slow forward re-armed it.
+    /// An explicit `submit.initial_dispatches = 0` (`INFR_TUNE=submit.initial_dispatches=0`) was
+    /// configured: the splitter is OFF for the life of the backend, and `observe_forward` never
+    /// arms it. Distinguished from the discrete non-slow-class derived default of `0`, which starts
+    /// unsplit and arms if a forward exceeds `SUBMIT_DANGER_NS`.
     pub(crate) submit_split_disabled: bool,
     /// Nanoseconds per timestamp tick for the per-SEGMENT GPU timing every non-persistent
     /// [`Recorder`] writes (a timestamp before its first command and after its last), or `None`

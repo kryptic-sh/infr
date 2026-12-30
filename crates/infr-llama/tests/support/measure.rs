@@ -413,8 +413,11 @@ impl gate::Device for Measuring<'_> {
             |c| {
                 (call.config.edit)(c);
                 c.kernels.vulkan.replay &= !m.static_decode;
-                if m.submit.is_some() {
-                    c.device.submit_dispatches = m.submit;
+                if let Some(n) = m.submit {
+                    c.kernels
+                        .vulkan
+                        .tune
+                        .pin("submit.initial_dispatches", &n.to_string());
                 }
                 if m.ubatch.is_some() {
                     c.device.ubatch = m.ubatch;

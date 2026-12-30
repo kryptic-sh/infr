@@ -344,11 +344,11 @@ impl<'a> Recorder<'a> {
             debug_assert!(bda && !k_q8 && !v_q8 && !batched);
             crate::kernels::attn_partial_ml_kernel(
                 dt,
-                crate::kernels::attn_hd_spec_disabled(self.vk()),
+                crate::kernels::attn_hd_spec_disabled(self.tuning()),
             )
         } else {
             match (k_q8, v_q8) {
-                (false, false) if crate::kernels::attn_hd_spec_disabled(self.vk()) => {
+                (false, false) if crate::kernels::attn_hd_spec_disabled(self.tuning()) => {
                     match (bda, rows_x) {
                         (true, true) => (
                             "attn_partial_nohd_bda_rx",
@@ -607,11 +607,11 @@ impl<'a> Recorder<'a> {
             && canvas_lo.is_none()
             && chunk <= crate::attn_chunk::ATTN_DECODE_MAX_CHUNK
             && ring_safe
-            // INFR_ATTN_HD_SPEC=0 exists to A/B the hd 256/512 specialization against the general
-            // runtime-hd4 loops; the family's hd256/hd512 builds ARE that specialization, so honor
-            // the knob by falling back to `attn_partial_nohd_bda` for those dims. hd == 128 is
-            // unaffected by NO_HD_SPEC either way.
-            && (hd == 128 || !crate::kernels::attn_hd_spec_disabled(self.vk()));
+            // attn_split.hd_spec=false exists to A/B the hd 256/512 specialization against the
+            // general runtime-hd4 loops; the family's hd256/hd512 builds ARE that specialization,
+            // so honor the parameter by falling back to `attn_partial_nohd_bda` for those dims.
+            // hd == 128 is unaffected by NO_HD_SPEC either way.
+            && (hd == 128 || !crate::kernels::attn_hd_spec_disabled(self.tuning()));
         // Query heads per workgroup: the `-DGQA_G` builds take several heads of one kv head, so
         // the caller's grid has nh/gqa workgroups per chunk.
         let gqa = if decode_only {

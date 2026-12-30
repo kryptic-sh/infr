@@ -93,15 +93,8 @@ pub(super) fn announce_device(
         );
     }
     // Submit splitter (see `VulkanShared::submit_dispatch_cap`): the initial, pre-measurement
-    // cap. `device.submit_dispatches` (`INFR_SUBMIT_DISPATCHES`) overrides it (`0` = never
-    // split) — the kill switch if this ever misjudges a device. A non-numeric value is still
-    // rejected loudly, now by the env layer, with the SAME text
-    // (`ConfigError::Env` renders as `INFR_SUBMIT_DISPATCHES: expected a dispatch count …`).
-    // A configured 0 is the kill switch: never split, and never let a measurement arm it.
-    let submit_split_disabled = cfg.device.submit_dispatches == Some(0);
-    // The unset value is the tuning parameter `submit.initial_dispatches` (its default is
-    // `infr_core::initial_submit_dispatch_cap` over the device facts, so `infr tune show`
-    // says what the first forward runs with and why).
+    // cap from `submit.initial_dispatches` (`0` = never split; an explicit `0` from any non-default
+    // source is the kill switch: never split, and never let a measurement arm it).
     let slow_device = facts.slow_class();
     // The work bound (`crate::work`).
     let work = crate::work::WorkModel::new(
@@ -110,20 +103,17 @@ pub(super) fn announce_device(
         facts.dot_accelerated,
         facts.reset_prone(),
     );
-    let submit_dispatch_cap = cfg
-        .device
-        .submit_dispatches
-        .unwrap_or(tuned.submit_initial_dispatches);
+    let submit_dispatch_cap = tuned.submit_initial_dispatches;
     // The slow-class seed (the parameter's derived default) protects prefill only (see
-    // `decode_submit_cap`); a cap set anywhere else — `device.submit_dispatches`, or
-    // `submit.initial_dispatches` from a tuning row, a tuning file or the user — applies to
-    // every forward, as on an integrated device.
+    // `decode_submit_cap`); a cap set anywhere else (`submit.initial_dispatches` from a tuning
+    // row, a tuning file or the user) applies to every forward, as on an integrated device.
     let initial_cap_is_derived = tuning_report
         .params
         .iter()
         .any(|p| p.key == "submit.initial_dispatches" && p.source == "default");
+    let submit_split_disabled =
+        submit_split_kill_switch(initial_cap_is_derived, submit_dispatch_cap);
     let split_prefill_only = prefill_only_seed(
-        cfg.device.submit_dispatches,
         initial_cap_is_derived,
         caps.integrated,
         slow_device,
@@ -137,7 +127,7 @@ pub(super) fn announce_device(
         tracing::info!(
             "[infr] GPU: INTEGRATED (cu:{}) — prefill chunk {} rows, forward split every {} \
              dispatches to stay under the GPU hang watchdog; INFR_UBATCH / \
-             INFR_SUBMIT_DISPATCHES override",
+             INFR_TUNE=submit.initial_dispatches=N override",
             if caps.compute_units > 0 {
                 caps.compute_units.to_string()
             } else {

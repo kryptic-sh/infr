@@ -42,6 +42,15 @@ fn backend(extra: &[(&str, &str)]) -> Option<VulkanBackend> {
         .filter(|(k, _)| k.starts_with("INFR_") && k != "INFR_TUNE")
         .collect();
     for (k, v) in extra {
+        if *k == "INFR_TUNE"
+            && let Some((_, prev)) = pairs.iter_mut().find(|(n, _)| n == "INFR_TUNE")
+        {
+            if !prev.is_empty() {
+                prev.push(',');
+            }
+            prev.push_str(v);
+            continue;
+        }
         pairs.retain(|(n, _)| n != k);
         pairs.push((k.to_string(), v.to_string()));
     }
@@ -254,7 +263,7 @@ fn gpu_seam_work_split_int8_gemm() {
     case("int8 q8_0", &masks, DType::Q8_0, 192, 2048);
 }
 
-/// The splitter's kill switch (`device.submit_dispatches = 0`) turns the work bound off too: it
+/// The splitter's kill switch (`submit.initial_dispatches = 0`) turns the work bound off too: it
 /// neither cuts a dispatch nor opens a submit, however small the budget, and the output is the
 /// unsplit one. The early submit is not the splitter's and stays on, but this forward is too
 /// short for it, so it is one submit.
@@ -267,8 +276,10 @@ fn gpu_seam_work_split_kill_switch_keeps_one_submit() {
         v.extend_from_slice(extra);
         backend(&v)
     };
-    let (Some(off), Some(killed)) = (with(&[OFF]), with(&[TINY, ("INFR_SUBMIT_DISPATCHES", "0")]))
-    else {
+    let (Some(off), Some(killed)) = (
+        with(&[OFF]),
+        with(&[TINY, ("INFR_TUNE", "submit.initial_dispatches=0")]),
+    ) else {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
@@ -325,8 +336,10 @@ fn gpu_seam_work_split_slow_class_forward_under_the_default_budget() {
     } else {
         (1024, &[("INFR_TUNE", "submit.prior_gflops=288")])
     };
-    let (Some(whole), Some(bounded)) = (with(&[("INFR_SUBMIT_DISPATCHES", "0")]), with(tuning))
-    else {
+    let (Some(whole), Some(bounded)) = (
+        with(&[("INFR_TUNE", "submit.initial_dispatches=0")]),
+        with(tuning),
+    ) else {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     };

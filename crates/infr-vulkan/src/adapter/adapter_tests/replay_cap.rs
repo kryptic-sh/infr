@@ -126,7 +126,12 @@ fn multi_dispatch_decode_graph(
 fn decode_replay_resegments_after_observe_forward_ratchets_cap() {
     for initial_cap in [None, Some(64)] {
         let mut cfg = crate::test_config();
-        cfg.device.submit_dispatches = initial_cap;
+        if let Some(cap) = initial_cap {
+            cfg.kernels
+                .vulkan
+                .tune
+                .pin("submit.initial_dispatches", &cap.to_string());
+        }
         let Some(be_) =
             infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
         else {

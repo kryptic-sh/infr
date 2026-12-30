@@ -231,3 +231,69 @@ fn fold_count_raises_splits_for_shrunken_grid() {
     split.splits = 6;
     assert_eq!(split.fold_count(4, 32_768, 96, maxs, kvps), 6);
 }
+
+/// `attn_split.hd_spec` defaults to `true` and `kv.inline_decode` defaults to `false` across all
+/// fixtures; both honor overrides via `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set`, and
+/// refuse non-boolean values.
+#[test]
+fn attn_split_hd_spec_and_kv_inline_decode_default_and_override() {
+    for (id, _) in fixtures() {
+        let r = resolve_fixture(&id, &Config::default());
+        assert!(r.tuning.attn_split_hd_spec, "{id}");
+        assert!(!r.tuning.kv_inline_decode, "{id}");
+        assert_eq!(
+            value_of(&r, "attn_split.hd_spec"),
+            ("true".into(), "default".into()),
+            "{id}"
+        );
+        assert_eq!(
+            value_of(&r, "kv.inline_decode"),
+            ("false".into(), "default".into()),
+            "{id}"
+        );
+    }
+
+    let env = resolve_fixture(
+        "rx7900xtx-radv",
+        &env_cfg(&[(
+            "INFR_TUNE",
+            "attn_split.hd_spec=false,kv.inline_decode=true",
+        )]),
+    );
+    assert!(!env.tuning.attn_split_hd_spec);
+    assert!(env.tuning.kv_inline_decode);
+    assert_eq!(value_of(&env, "attn_split.hd_spec").0, "false");
+    assert_eq!(value_of(&env, "kv.inline_decode").0, "true");
+
+    let file = resolve_fixture(
+        "unknown",
+        &Config::load_from_layers(&[file_layer(
+            "[kernels.vulkan.tune]\n\
+             \"attn_split.hd_spec\" = false\n\
+             \"kv.inline_decode\" = true\n",
+        )]),
+    );
+    assert!(!file.tuning.attn_split_hd_spec);
+    assert!(file.tuning.kv_inline_decode);
+
+    let cli = resolve_fixture(
+        "unknown",
+        &Config::load_from_layers(&[cli_layer(&[
+            "kernels.vulkan.tune.attn_split.hd_spec=false",
+            "kernels.vulkan.tune.kv.inline_decode=true",
+        ])]),
+    );
+    assert!(!cli.tuning.attn_split_hd_spec);
+    assert!(cli.tuning.kv_inline_decode);
+
+    for bad in ["attn_split.hd_spec=2", "kv.inline_decode=maybe"] {
+        let e = resolve_with(
+            &fixture("unknown"),
+            &env_cfg(&[("INFR_TUNE", bad)]),
+            &[],
+            None,
+        )
+        .unwrap_err();
+        assert!(e.contains("true or false"), "{bad}: {e}");
+    }
+}

@@ -14,7 +14,9 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "dispatches per submit before any forward has been measured (0 = never split); \
               protects the first forward from a driver's job timeout until the measured \
-              splitter takes over. `device.submit_dispatches` overrides it",
+              splitter takes over. An explicit 0 (not the discrete non-slow-class derived \
+              default) is the kill switch: it keeps measurement from arming the splitter and \
+              disables the work bound",
         rule: "128 integrated; 64 on a discrete device without matrix units and accelerated \
                int8 dot, or wave64-only; else 0",
         default: |f, _| {

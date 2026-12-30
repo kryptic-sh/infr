@@ -108,6 +108,39 @@ the 0.8B, `-r 5` for `pp2048@d0`, `-r 3` at depth; 1-minute load 5.7 falling to
 Every logit of Qwen3 0.6B Q4_K_M over three prompts (12, 34 and 180 tokens) and
 their forced decode is bit-identical between the two arms.
 
+### Ping-ponging `hidden` across fused residuals: declined
+
+Alternating between two row-padded `hidden` buffers so each fused `Linear+Add`
+residual could write directly without `with_padded_dst`'s `copy_buffer` back to
+`hidden` was considered and declined (2026-12-30). Because
+`ScratchPool::take_padded` already reuses one pooled padded buffer per size
+across the forward, a second row-padded `hidden` buffer saves no memory (and
+`lm_head` still uses `with_padded_dst` for `Output` logits), while the copies
+themselves are negligible.
+
+Measured 2026-12-30 on the RX 7900 XTX (`INFR_DEV=Vulkan0`, RADV, Mesa 26.3.3,
+Linux 7.3.11-arch1-2, commit `599b19541`) with
+`INFR_PROF_OPS=1 infr bench <model> -p P -n 0 [-u 1024] -r 3 --ctx C` under
+`gatr perf` (totals across the 3 counted reps, warmup excluded):
+
+| Model, quant               | Shape            | Copies | `copy_buffer` | Prefill GPU | Share |
+| -------------------------- | ---------------- | -----: | ------------: | ----------: | ----: |
+| Qwen3-8B Q4_K_M            | `pp512`          |    216 |      568.1 us |    368.9 ms | 0.15% |
+| Qwen3-8B Q4_K_M            | `pp1024 -u 1024` |    216 |        1.6 ms |    751.2 ms | 0.21% |
+| Qwen3-1.7B Q4_K_M          | `pp512`          |    168 |      449.5 us |     92.3 ms | 0.49% |
+| Qwen3-1.7B Q4_K_M          | `pp1024 -u 1024` |    168 |      828.0 us |    168.8 ms | 0.49% |
+| Llama-3.2-1B-Instruct Q8_0 | `pp512`          |     96 |      189.2 us |     62.6 ms | 0.30% |
+| Llama-3.2-1B-Instruct Q8_0 | `pp1024 -u 1024` |     96 |      361.0 us |    113.0 ms | 0.32% |
+| Qwen3-0.6B Q8_0            | `pp1024 -u 1024` |    168 |      273.1 us |     69.6 ms | 0.39% |
+| Qwen3-0.6B Q4_K_M          | `pp512`          |      0 |          0 us |     41.3 ms | 0.00% |
+| Qwen3-0.6B Q4_K_M          | `pp1024 -u 1024` |    168 |      419.3 us |     71.3 ms | 0.59% |
+| Qwen3-0.6B Q4_K_M          | `pp2048 -u 1024` |    336 |      830.2 us |    156.7 ms | 0.53% |
+
+On Qwen3-8B at 1,024 rows (72 copies of 16 MiB per forward, 7.4 us/copy), all 72
+copies sum to 0.53 ms out of a 250.4 ms forward (0.21%). Even on the smallest
+model (`Qwen3-0.6B Q4_K_M` at `pp1024`), they are 0.14 ms per forward (0.59%),
+and at `pp512` split-K runs unfused (`0` copies).
+
 ## Retention under RADV
 
 On the RX 7900 XTX (`Vulkan0`, RADV, Mesa 26.3.1), Qwen3-30B-A3B streamed

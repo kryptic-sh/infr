@@ -50,7 +50,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Running sums and promised orders a driver may still regroup](mla-sg-batch-order.md)
 - [Recheck the RX 9060 XT's tuning rows under AMD Windows](amdwin-rx9060xt-tuning-recheck.md)
 - [Does keeping more activation memory still help under WDDM?](activation-retain-wddm.md)
-- [Every fused residual add copies its result back into `hidden`](hidden-buffer-copy.md)
 - [Fuse the int8 activation quantize into its producer](int8-quantize-fusion.md)
 - [Read the WDDM video-memory budget from DXGI](wddm-video-memory-budget.md)
 

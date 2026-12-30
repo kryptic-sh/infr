@@ -110,6 +110,54 @@ fn rmsnorm_vec4_multirow_gate_parity() {
     check_rmsnorm_parity(4, 2048, 103);
 }
 
+fn check_rmsnorm_parity_kern(rows: usize, dim: usize, seed: u64, expect_kern: &str) {
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, dim], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![dim], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![rows, dim], DType::F32));
+    g.push(Op::RmsNorm {
+        x,
+        weight: w,
+        dst,
+        rows: rows as u32,
+        dim: dim as u32,
+        eps: 1e-6,
+    });
+    let bound = vec![
+        (x, f32_bytes(&rand_f32(rows * dim, seed))),
+        (w, f32_bytes(&rand_f32(dim, seed + 1))),
+    ];
+    let be = MetalBackend::new().expect("metal backend");
+    be.observe_dispatches(true);
+    let mtl = run(&be, &g, &bound, dst, rows * dim);
+    let names = be.dispatched_kernel_names();
+    assert!(
+        names.contains(&expect_kern),
+        "rows={rows} dim={dim}: expected Metal kernel `{expect_kern}` to dispatch; saw {names:?}"
+    );
+    let cpu = CpuBackend::new();
+    let reference = run(&cpu, &g, &bound, dst, rows * dim);
+    for (i, (&r, &mm)) in reference.iter().zip(mtl.iter()).enumerate() {
+        let err = (r - mm).abs() / r.abs().max(1.0);
+        assert!(
+            mm.is_finite() && err <= 1e-5,
+            "rows={rows} dim={dim} elem {i}: ref={r} metal={mm} err={err} > 1e-5"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn rmsnorm_wide_and_vec4_up_to_32_rows_parity() {
+    check_rmsnorm_parity_kern(8, 2048, 107, "rmsnorm_vec4_f32");
+    check_rmsnorm_parity_kern(32, 2048, 109, "rmsnorm_vec4_f32");
+    check_rmsnorm_parity_kern(33, 2048, 110, "rmsnorm_f32");
+    check_rmsnorm_parity_kern(8, 1152, 111, "rmsnorm_wide_f32");
+    check_rmsnorm_parity_kern(32, 1152, 113, "rmsnorm_wide_f32");
+    check_rmsnorm_parity_kern(33, 1152, 114, "rmsnorm_f32");
+    check_rmsnorm_parity_kern(8, 512, 115, "rmsnorm_f32");
+}
+
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn rmsnorm_scalar_fallback_shape_parity() {

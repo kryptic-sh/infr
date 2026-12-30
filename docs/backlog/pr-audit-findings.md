@@ -46,9 +46,7 @@ To fix:
 2. **Builds no op-level test dispatches:** `native_gemm_mmq_q4k_xpg` (the paged
    64-row tile); the dense resident and `_streamed` builds are held to the host
    only at a loose bound and to each other bit for bit, on shared staging code;
-   `moe_ffn_batched_experts_hi_switch` reaches one `_hi` tile at one superblock;
-   nothing tests the layer-span `part_of_routed` mark in the seam's graph
-   builder.
+   `moe_ffn_batched_experts_hi_switch` reaches one `_hi` tile at one superblock.
 3. **To re-measure:** the cost of `quant_q8.experts_hi` (changelog and
    `docs/internals/int8-activations.md`, "Speed") was measured before PR #111,
    which adds prefetch registers to the `_hi` builds. The changelog entry for PR

@@ -2131,3 +2131,82 @@ fn a_shared_indexer_layer_span_past_layer_0_is_refused_for_hy_v4() {
     shared.cfg.indexer_types = (0..shared.cfg.n_layer).map(|i| i == 0).collect();
     let _ = build_model_graph_with(&shared, 2, 0, 4096, Some(2..3));
 }
+
+/// `build_graph` sets `Graph::part_of_routed` for every layer-span graph (`span: Some(_)`) iff
+/// the model has at least one routed MoE layer (`Config::is_moe_layer`), so a dense-only span
+/// of a mixed dense/MoE model still answers `true` to `Graph::has_routed_experts()` while
+/// whole-model builds (`span: None`) and dense-only models leave `part_of_routed` `false`.
+#[test]
+fn a_layer_span_marks_part_of_routed_from_the_whole_model() {
+    let has_moe_ffn = |g: &Graph| g.ops.iter().any(|op| matches!(op, Op::MoeFfn { .. }));
+
+    // Pure dense model: neither whole-model nor layer-span graphs carry `part_of_routed` or
+    // routed expert ops.
+    let dense = qwen3_8b_spec();
+    for (batch, span) in [(1, None), (2, None), (2, Some(0..1)), (2, Some(1..2))] {
+        let (g, _) = build_model_graph_with(&dense, batch, 0, 4096, span.clone());
+        assert!(!g.part_of_routed, "dense batch={batch} span={span:?}");
+        assert!(!has_moe_ffn(&g), "dense batch={batch} span={span:?}");
+        assert!(!g.has_routed_experts(), "dense batch={batch} span={span:?}");
+    }
+
+    // All-MoE model: a whole-model build leaves `part_of_routed` false (its own `Op::MoeFfn`
+    // ops answer `has_routed_experts()`), while a layer-span build sets `part_of_routed`.
+    let moe = qwen3_30b_a3b_spec();
+    let (whole_moe, _) = build_model_graph_with(&moe, 1, 0, 4096, None);
+    assert!(!whole_moe.part_of_routed);
+    assert!(has_moe_ffn(&whole_moe));
+    assert!(whole_moe.has_routed_experts());
+
+    let (span_moe, _) = build_model_graph_with(&moe, 2, 0, 4096, Some(0..1));
+    assert!(span_moe.part_of_routed);
+    assert!(has_moe_ffn(&span_moe));
+    assert!(span_moe.has_routed_experts());
+
+    // MoE-configured model whose layers are all dense (`n_layer_dense_lead == n_layer`):
+    // `is_moe_layer` is false for every layer, so a span must NOT set `part_of_routed`.
+    let mut all_dense_lead = qwen3_30b_a3b_spec();
+    all_dense_lead.cfg.n_layer = 2;
+    all_dense_lead.cfg.n_layer_kv_from_start = 2;
+    all_dense_lead.cfg.n_ff_layers = vec![6144; 2];
+    all_dense_lead.cfg.n_layer_dense_lead = 2;
+    let (all_dense_span, _) = build_model_graph_with(&all_dense_lead, 2, 0, 4096, Some(0..1));
+    assert!(!all_dense_span.part_of_routed);
+    assert!(!has_moe_ffn(&all_dense_span));
+    assert!(!all_dense_span.has_routed_experts());
+
+    // Mixed dense + MoE models: both `n_layer_dense_lead` and `moe_interleave_step` (where
+    // neither the first nor last layer is MoE). Every span gets `part_of_routed = true` and
+    // `has_routed_experts() = true`, even a dense-only span that emits no `Op::MoeFfn`.
+    let mut lead_dense = qwen3_30b_a3b_spec();
+    lead_dense.cfg.n_layer = 2;
+    lead_dense.cfg.n_layer_kv_from_start = 2;
+    lead_dense.cfg.n_ff_layers = vec![6144; 2];
+    lead_dense.cfg.n_layer_dense_lead = 1;
+    let (lead_whole, _) = build_model_graph_with(&lead_dense, 1, 0, 4096, None);
+    assert!(!lead_whole.part_of_routed);
+    assert!(has_moe_ffn(&lead_whole));
+    assert!(lead_whole.has_routed_experts());
+
+    let (lead_dense_span, _) = build_model_graph_with(&lead_dense, 2, 0, 4096, Some(0..1));
+    assert!(!has_moe_ffn(&lead_dense_span));
+    assert!(lead_dense_span.part_of_routed);
+    assert!(lead_dense_span.has_routed_experts());
+
+    let (lead_moe_span, _) = build_model_graph_with(&lead_dense, 2, 0, 4096, Some(1..2));
+    assert!(has_moe_ffn(&lead_moe_span));
+    assert!(lead_moe_span.part_of_routed);
+    assert!(lead_moe_span.has_routed_experts());
+
+    let mut interleaved = qwen3_30b_a3b_spec();
+    interleaved.cfg.n_layer = 3;
+    interleaved.cfg.n_layer_kv_from_start = 3;
+    interleaved.cfg.n_ff_layers = vec![6144; 3];
+    interleaved.cfg.moe_interleave_step = 2; // layer 0 dense, layer 1 MoE, layer 2 dense
+    for (span, expect_moe_op) in [(0..1, false), (1..2, true), (2..3, false)] {
+        let (g, _) = build_model_graph_with(&interleaved, 2, 0, 4096, Some(span.clone()));
+        assert_eq!(has_moe_ffn(&g), expect_moe_op, "interleaved span={span:?}");
+        assert!(g.part_of_routed, "interleaved span={span:?}");
+        assert!(g.has_routed_experts(), "interleaved span={span:?}");
+    }
+}

@@ -71,13 +71,21 @@ pub(super) fn lower_tp_graph(
                             i,
                             "column-parallel Linear needs a replicated input",
                         )?;
-                        if let Op::Linear { out_f, w_off, .. } = &mut *op {
-                            require(
-                                *w_off == 0,
-                                i,
-                                "column-parallel Linear must be unfused (w_off==0) under TP",
-                            )?;
+                        if let Op::Linear {
+                            in_f, out_f, w_off, ..
+                        } = &mut *op
+                        {
                             *out_f = shard_dim(*out_f, wu, i, "column-parallel out_f")?;
+                            if *w_off != 0 {
+                                require(
+                                    *in_f > 0 && (*w_off).is_multiple_of(*in_f),
+                                    i,
+                                    "column-parallel Linear w_off must be row-aligned (multiple of in_f) under TP",
+                                )?;
+                                let row_off =
+                                    shard_dim(*w_off / *in_f, wu, i, "column-parallel w_off rows")?;
+                                *w_off = row_off * *in_f;
+                            }
                         }
                         state.insert(dst, Shard::Sharded);
                     }
@@ -187,6 +195,26 @@ pub(super) fn lower_tp_graph(
                 )?;
                 state.insert(dst, Shard::Rep);
             }
+            Op::CopyStrided { src, dst, .. } => {
+                let sx = shard_of(&state, src);
+                if sx == Shard::Sharded
+                    && let Op::CopyStrided {
+                        src_off,
+                        src_stride,
+                        dst_off,
+                        dst_stride,
+                        n,
+                        ..
+                    } = &mut *op
+                {
+                    *src_off = shard_dim(*src_off, wu, i, "CopyStrided src_off")?;
+                    *src_stride = shard_dim(*src_stride, wu, i, "CopyStrided src_stride")?;
+                    *dst_off = shard_dim(*dst_off, wu, i, "CopyStrided dst_off")?;
+                    *dst_stride = shard_dim(*dst_stride, wu, i, "CopyStrided dst_stride")?;
+                    *n = shard_dim(*n, wu, i, "CopyStrided n")?;
+                }
+                state.insert(dst, sx);
+            }
             Op::AddBias { x, dst, .. }
             | Op::Scale { x, dst, .. }
             | Op::MulVec { x, dst, .. }
@@ -194,8 +222,7 @@ pub(super) fn lower_tp_graph(
             | Op::HadamardPerm { x, dst, .. }
             | Op::Softcap { x, dst, .. }
             | Op::Softmax { x, dst, .. }
-            | Op::Copy { src: x, dst, .. }
-            | Op::CopyStrided { src: x, dst, .. } => {
+            | Op::Copy { src: x, dst, .. } => {
                 require(
                     shard_of(&state, x) == Shard::Rep,
                     i,

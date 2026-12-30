@@ -45,13 +45,15 @@
 //! # Scope (v1, correctness-first)
 //!
 //! Dense attention models only (Qwen3/Llama/Gemma-dense); MoE / qwen35 DeltaNet / gemma-E2B /
-//! diffusion-gemma are rejected up front (they need per-op sharding beyond this slice). The fused
-//! qkv / gate-up weight concatenations are turned OFF via [`infr_core::backend::Backend::capabilities`]
-//! so each projection is a cleanly sliceable weight + op, while the GPU-resident decode fast paths
-//! (decode replay, embed-gather, GPU sampling, argmax) stay ON (except `gpu_penalties`, whose
-//! tail segment has no RoPE/attention for `penalties_dyn` + `hist_log`). Generalizes to any world
-//! size `W` that divides `n_head`, `n_kv` and `n_ff`; the all-reduce data path is `W`-general,
-//! only its ring/tree schedule optimization is deferred (v1 does an all-to-all-ish exchange).
+//! diffusion-gemma are rejected up front (they need per-op sharding beyond this slice). Fused QKV
+//! and fused gate+up weights are inherited conservatively from the ranks via
+//! [`infr_core::backend::Backend::capabilities`] (`combined_gu`), with each component matrix
+//! column-sharded independently by the TP binder and lowered through `CopyStrided` /
+//! `GatedActFused` / offset `Linear`, while the GPU-resident decode fast paths (decode replay,
+//! embed-gather, GPU sampling, argmax) stay ON (except `gpu_penalties`, whose tail segment has no
+//! RoPE/attention for `penalties_dyn` + `hist_log`). Generalizes to any world size `W` that
+//! divides `n_head`, `n_kv` and `n_ff`; the all-reduce data path is `W`-general, only its
+//! ring/tree schedule optimization is deferred (v1 does an all-to-all-ish exchange).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -301,13 +303,11 @@ impl Backend for TensorParallelBackend {
     fn capabilities(&self) -> Capabilities {
         // The ranks' most conservative caps (see `crate::multi::conservative_capabilities`) with
         // the GPU-resident decode fast paths (decode_replay, embed_gather, gpu_sample,
-        // gpu_sample_full_vocab, argmax_rows, argmax_prob) LEFT ON. `combined_gu=false` forces
-        // fuse_qkv AND fuse_gu off so each projection is a cleanly sliceable weight + op;
-        // `gpu_penalties` stays OFF because the LM-head tail segment sits after the last FFN cut
-        // with no RoPE/Attention to drive `penalties_dyn` + `hist_log` under decode replay.
+        // gpu_sample_full_vocab, argmax_rows, argmax_prob, combined_gu) LEFT ON. `gpu_penalties`
+        // stays OFF because the LM-head tail segment sits after the last FFN cut with no
+        // RoPE/Attention to drive `penalties_dyn` + `hist_log` under decode replay.
         let mut c = crate::multi::conservative_capabilities(&self.ranks);
         c.gpu_penalties = false;
-        c.combined_gu = false;
         c.gated_rmsnorm = false;
         // The lowering rewrites the graph per rank and gathers the sharded results, so a caller
         // cannot count on its own `Input` buffer holding what the ops wrote.

@@ -208,6 +208,7 @@ fn merge_conservative(mut caps: impl Iterator<Item = Capabilities>) -> Capabilit
         c.gpu_penalties &= o.gpu_penalties;
         c.argmax_rows &= o.argmax_rows;
         c.argmax_prob &= o.argmax_prob;
+        c.combined_gu &= o.combined_gu;
     }
     c.default_ubatch = any_explicit.then_some(min_ubatch);
     // Rank 0's dense EXL3 mode is for one device: sharding a dense EXL3 weight across ranks is
@@ -258,6 +259,7 @@ mod tests {
     fn merged_capabilities_take_the_weakest_rank() {
         let discrete = Capabilities {
             i8_dot: true,
+            combined_gu: true,
             ..caps(false, 96, 65536)
         };
         let igpu = caps(true, 2, 32768);
@@ -271,11 +273,16 @@ mod tests {
             assert_eq!(m.max_shared_memory_bytes, 32768);
             assert!(!m.unified_memory, "budget as the discrete rank does");
             assert!(!m.i8_dot, "a rank without the int8 dot caps the MoE chunk");
+            assert!(
+                !m.combined_gu,
+                "a rank without combined_gu disables fused QKV/gate+up"
+            );
         }
         let one = merge_conservative(std::iter::once(discrete.clone()));
         assert!(!one.integrated);
         assert_eq!(one.compute_units, 96);
         assert!(one.i8_dot);
+        assert!(one.combined_gu);
         assert_eq!(one.default_ubatch, None);
 
         // `default_ubatch` merges conservatively in both rank orders:

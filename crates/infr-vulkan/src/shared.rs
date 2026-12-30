@@ -146,12 +146,11 @@ pub struct VulkanShared {
     /// report one. A P2P import is refused unless both devices report the same driver
     /// (`p2p::import_same_driver`).
     pub(crate) driver_id: Option<vk::DriverId>,
-    /// `VK_KHR_external_semaphore_fd` loader — exports/imports a semaphore fd so a tensor-parallel
-    /// all-reduce can order a peer's read after this device's GPU-side signal with no host round-trip
-    /// (`AllReduceMode::P2pSemaphore`). `None` = the all-reduce uses the host fence (`queue_wait_idle`)
-    /// instead. `Some` whenever the device enabled the extension, in which case the semaphore-ordered
-    /// all-reduce path is LIVE (see `external_semaphore_supported`); a device that can't import a
-    /// cross-device semaphore falls back to the host fence.
+    /// `VK_KHR_external_semaphore_fd` loader for the explicit timeline semaphore export/import
+    /// primitives in `tp_sem.rs` (`tp_export_timeline`, `tp_import_timeline`,
+    /// `tp_submit_copy_signal`, `tp_submit_copies_wait`). `crate::tp_allreduce::AllReduce` now
+    /// orders P2P publish before gather via bounded sliced host publish-fence waits
+    /// (`AllReduceMode::P2pHostFence`) so no cross-device wait is ever pending on a lost rank.
     pub(crate) external_semaphore_fd: Option<ash::khr::external_semaphore_fd::Device>,
     /// Generic cache of compute kernels by name and parameters (see `cached_kernels.rs`).
     pub(crate) kernels: Mutex<KernelCache>,

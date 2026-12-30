@@ -1,32 +1,54 @@
-//! GPU-side cross-device synchronization for the tensor-parallel all-reduce, via
-//! `VK_KHR_external_semaphore_fd` — a TIMELINE semaphore exported as an fd on one device and imported
-//! on another, so a peer's read waits on the producer's GPU-side signal with NO host round-trip.
+//! Cross-device tensor-parallel P2P copy submission, bounded per-rank host fences, and
+//! `VK_KHR_external_semaphore_fd` timeline semaphore primitives.
 //!
-//! Mirrors the memory export/import in [`crate::p2p`], for semaphores instead of buffers:
+//! [`crate::tp_allreduce::AllReduce`] (`AllReduceMode::P2pHostFence`) uses the bounded per-rank
+//! [`TpFence`] primitives ([`VulkanBackend::tp_create_fence`], [`VulkanBackend::tp_wait_fence_slice`],
+//! [`VulkanBackend::tp_reset_fence`], [`VulkanBackend::tp_submit_publish_fenced`],
+//! [`VulkanBackend::tp_submit_gather_fenced`]) so every rank's publish fence is waited on the host
+//! in slices before gathers are submitted, preventing pending cross-device waits on a lost rank.
+//!
+//! Also hosts the `VK_KHR_external_semaphore_fd` timeline semaphore export/import primitives
+//! mirroring [`crate::p2p`]:
 //! * [`VulkanBackend::tp_export_timeline`] creates a timeline `VkSemaphore` with an `OPAQUE_FD`
 //!   export handle and exports the fd (`vkGetSemaphoreFdKHR`).
 //! * [`VulkanBackend::tp_import_timeline`] creates a timeline semaphore on the consumer and imports
 //!   the (dup'd) fd (`vkImportSemaphoreFdKHR`, permanent) so it shares the producer's payload — a
 //!   value signalled on the producer's semaphore is observed by the consumer's.
-//!
-//! The submit primitives record a buffer copy and submit it with timeline wait/signal semaphores and
-//! NO `queue_wait_idle`, so the host issues the producer's publish and the consumer's gather
-//! back-to-back and the GPUs enforce the ordering themselves. `OPAQUE_FD` semaphore sharing is
-//! same-driver cross-device (the dGPU+iGPU pair here are both RADV), and is GATED behind
-//! [`VulkanBackend::external_semaphore_supported`] — a device/driver that can't import one makes the
-//! all-reduce fall back to the host fence.
+//! * [`VulkanBackend::tp_submit_copy_signal`] / [`VulkanBackend::tp_submit_copies_wait`] submit
+//!   without a host wait using those timeline semaphores.
 
 #[cfg(target_os = "windows")]
 type RawFd = std::os::raw::c_int;
 #[cfg(not(target_os = "windows"))]
 use std::os::fd::RawFd;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use ash::vk;
 
 use crate::{VulkanBackend, VulkanShared, as_own_vk_buf, be, check_extent};
 use infr_core::backend::Buffer;
-use infr_core::error::Result;
+use infr_core::error::{Error, Result};
+
+/// A reusable host-visible fence owned by one rank's backend for bounded tensor-parallel
+/// publish/gather waits. Leaked on drop when the backend is poisoned or the fence is still in
+/// flight so a hung rank never has a pending fence destroyed under it.
+pub(crate) struct TpFence {
+    shared: Arc<VulkanShared>,
+    fence: vk::Fence,
+    in_flight: AtomicBool,
+}
+
+impl Drop for TpFence {
+    fn drop(&mut self) {
+        // A submit that never completed may still signal it (see `gpu_wait`).
+        if !self.shared.poisoned() && !self.in_flight.load(Ordering::Acquire) {
+            // SAFETY: not poisoned and not in flight, so no pending submit signals this fence.
+            unsafe { self.shared.device.destroy_fence(self.fence, None) };
+        }
+    }
+}
 
 /// A timeline semaphore exported as an fd on the PRODUCER device. The producer signals a monotonic
 /// value on it (per all-reduce); importers on other devices wait that value. Owns the semaphore + fd,
@@ -201,23 +223,7 @@ impl VulkanBackend {
             .command_buffers(&cmds)
             .signal_semaphores(&sems)
             .push_next(&mut tl);
-        // SAFETY: `cmd` was recorded and ended above, and `submit` and what it chains are locals.
-        // That `sem` is this device's is the caller's, and so is the queue's external
-        // synchronisation: this submit does not take `submit_queue`'s lock.
-        if let Err(e) = unsafe {
-            self.shared
-                .device
-                .queue_submit(self.shared.queue, &[submit], vk::Fence::null())
-        } {
-            // Poison BEFORE freeing so `tp_free_cmds` leaks `cmd` on `ERROR_DEVICE_LOST` and
-            // frees it on an ordinary submit error.
-            let err = self.shared.submit_failed(e, "tp_submit_copy_signal");
-            // SAFETY: `cmd` is this backend's and the failed submit queued nothing; a lost
-            // device has poisoned the backend.
-            unsafe { self.tp_free_cmds(&[cmd]) };
-            return Err(err);
-        }
-        Ok(cmd)
+        self.tp_submit_fenced(cmd, submit, None, "tp_submit_copy_signal")
     }
 
     /// Record all `copies` into one command buffer and submit it WAITING on each `(sem, value)` (at
@@ -246,17 +252,135 @@ impl VulkanBackend {
             .wait_semaphores(&wait_sems)
             .wait_dst_stage_mask(&wait_stages)
             .push_next(&mut tl);
-        // SAFETY: `cmd` was recorded and ended above, and `submit` and what it chains are locals.
-        // That the semaphores are this device's is the caller's, and so is the queue's external
-        // synchronisation: this submit does not take `submit_queue`'s lock.
-        if let Err(e) = unsafe {
+        self.tp_submit_fenced(cmd, submit, None, "tp_submit_copies_wait")
+    }
+
+    /// Create an unsignalled reusable fence for bounded tensor-parallel publish/gather waits.
+    pub(crate) fn tp_create_fence(&self) -> Result<TpFence> {
+        self.shared.live()?;
+        // SAFETY: `device` is live and `FenceCreateInfo::default()` is unsignalled.
+        let fence = unsafe {
             self.shared
                 .device
-                .queue_submit(self.shared.queue, &[submit], vk::Fence::null())
-        } {
-            let err = self.shared.submit_failed(e, "tp_submit_copies_wait");
-            // SAFETY: `cmd` is this backend's and the failed submit queued nothing; a lost
-            // device has poisoned the backend.
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+        }
+        .map_err(|e| be(format!("tp_create_fence: {e}")))?;
+        Ok(TpFence {
+            shared: Arc::clone(&self.shared),
+            fence,
+            in_flight: AtomicBool::new(false),
+        })
+    }
+
+    /// Wait up to `slice` for `fence`: `Ok(true)` if signalled, `Ok(false)` on `TIMEOUT`, or the
+    /// raw `vk::Result` (such as `ERROR_DEVICE_LOST`).
+    pub(crate) fn tp_wait_fence_slice(
+        &self,
+        fence: &TpFence,
+        slice: Duration,
+    ) -> std::result::Result<bool, vk::Result> {
+        let ns = slice.as_nanos().min(u64::MAX as u128) as u64;
+        // SAFETY: `fence.fence` is owned by `self.shared.device`.
+        match unsafe { self.shared.device.wait_for_fences(&[fence.fence], true, ns) } {
+            Ok(()) => {
+                fence.in_flight.store(false, Ordering::Release);
+                Ok(true)
+            }
+            Err(vk::Result::TIMEOUT) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Reset a fence that just signalled so the next all-reduce can reuse it. A reset failure
+    /// poisons this backend so the fence is never reused in a signalled state.
+    pub(crate) fn tp_reset_fence(&self, fence: &TpFence, what: &str) -> Result<()> {
+        // SAFETY: callers only reset a fence after `tp_wait_fence_slice` returned `Ok(true)`.
+        if let Err(e) = unsafe { self.shared.device.reset_fences(&[fence.fence]) } {
+            return Err(self.shared.poison_with(
+                format!("resetting {what} fence failed: {e}"),
+                None,
+                e == vk::Result::ERROR_DEVICE_LOST,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Poison this backend after a failed or timed-out tensor-parallel fence wait.
+    pub(crate) fn tp_poison_wait(
+        &self,
+        result: vk::Result,
+        waited: Duration,
+        bound_ns: Option<u64>,
+        fence: &TpFence,
+        what: &str,
+    ) -> Error {
+        self.shared
+            .poison_wait(result, Some(waited), bound_ns, Some(fence.fence), what)
+    }
+
+    /// Record and submit a P2P publish copy (`src → dst`, releasing `dst` to
+    /// `QUEUE_FAMILY_EXTERNAL`) signalling `fence`, with no host wait here.
+    pub(crate) fn tp_submit_publish_fenced(
+        &self,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        bytes: usize,
+        fence: &TpFence,
+    ) -> Result<vk::CommandBuffer> {
+        let cmd = self.tp_record_copies(&[(src, dst, bytes)], &[], &[dst])?;
+        let cmds = [cmd];
+        let submit = vk::SubmitInfo::default().command_buffers(&cmds);
+        self.tp_submit_fenced(cmd, submit, Some(fence), "tp_submit_publish_fenced")
+    }
+
+    /// Record and submit a P2P gather batch (acquiring each imported `src` from
+    /// `QUEUE_FAMILY_EXTERNAL` and copying into local scratch `dst`) signalling `fence`, with no
+    /// cross-device semaphore wait (the host already waited on every rank's publish fence).
+    pub(crate) fn tp_submit_gather_fenced(
+        &self,
+        copies: &[(&dyn Buffer, &dyn Buffer, usize)],
+        fence: &TpFence,
+    ) -> Result<vk::CommandBuffer> {
+        let acquire: Vec<&dyn Buffer> = copies.iter().map(|(s, _, _)| *s).collect();
+        let cmd = self.tp_record_copies(copies, &acquire, &[])?;
+        let cmds = [cmd];
+        let submit = vk::SubmitInfo::default().command_buffers(&cmds);
+        self.tp_submit_fenced(cmd, submit, Some(fence), "tp_submit_gather_fenced")
+    }
+
+    /// Shared submit path for `tp_submit_*`: serializes `self.shared.queue` via `submit_queue`,
+    /// tracks `fence.in_flight`, and on submit error poisons on `DEVICE_LOST` before freeing `cmd`.
+    fn tp_submit_fenced(
+        &self,
+        cmd: vk::CommandBuffer,
+        submit: vk::SubmitInfo<'_>,
+        fence: Option<&TpFence>,
+        what: &str,
+    ) -> Result<vk::CommandBuffer> {
+        let vk_fence = fence.map_or(vk::Fence::null(), |f| {
+            f.in_flight.store(true, Ordering::Release);
+            f.fence
+        });
+        let res = {
+            let _held = self.shared.submit_queue.hold();
+            // SAFETY: `cmd` was recorded and ended above, `submit` and its chained structs are
+            // live for this call, `vk_fence` is either null or an unsignalled fence of this
+            // device, and `_held` keeps other `submit_queue` submits out.
+            unsafe {
+                self.shared
+                    .device
+                    .queue_submit(self.shared.queue, &[submit], vk_fence)
+            }
+        };
+        if let Err(e) = res {
+            if let Some(f) = fence {
+                f.in_flight.store(false, Ordering::Release);
+            }
+            // Poison BEFORE freeing so `tp_free_cmds` leaks `cmd` on `ERROR_DEVICE_LOST` and frees
+            // it on an ordinary submit error.
+            let err = self.shared.submit_failed(e, what);
+            // SAFETY: `cmd` is this backend's and the failed submit queued nothing; a lost device
+            // has poisoned the backend.
             unsafe { self.tp_free_cmds(&[cmd]) };
             return Err(err);
         }

@@ -146,16 +146,13 @@ impl VulkanBackend {
             }
     }
 
-    /// Can this device order a cross-device dependency with an EXPORTED/IMPORTED timeline/binary
-    /// semaphore (`VK_KHR_external_semaphore_fd`)? When every rank in a tensor-parallel group says
-    /// yes, the all-reduce waits on a peer's GPU-side signal with no host round-trip
-    /// (`AllReduceMode::P2pSemaphore`); otherwise the P2P data path is ordered by the host fence.
+    /// Can this device export/import timeline/binary semaphores via
+    /// `VK_KHR_external_semaphore_fd`?
     ///
-    /// This returns `true` whenever the device enabled `VK_KHR_external_semaphore_fd`, i.e. the
-    /// semaphore-ordered all-reduce path is LIVE (not gated off) on such a device — the all-reduce
-    /// selects [`crate::tp_allreduce::AllReduceMode::P2pSemaphore`] and orders the peer read GPU-side. A device/driver
-    /// that cannot import a cross-device `OPAQUE_FD` semaphore reports the exact failure and the
-    /// all-reduce falls back to the host fence (`AllReduceMode::P2pHostFence`).
+    /// Returns `true` whenever the device enabled `VK_KHR_external_semaphore_fd`. Note that
+    /// [`crate::tp_allreduce::AllReduce`] now orders P2P publish before gather with bounded sliced
+    /// host waits on per-rank publish fences (`AllReduceMode::P2pHostFence`) rather than pending
+    /// cross-device semaphore waits, so a lost rank cannot hang healthy peers or teardown.
     pub fn external_semaphore_supported(&self) -> bool {
         self.shared.external_semaphore_fd.is_some()
     }

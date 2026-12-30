@@ -259,6 +259,11 @@ impl VulkanShared {
         self.gpu_wait.poison.get().is_some()
     }
 
+    /// Configured wait bound in nanoseconds (`u64::MAX` = wait forever).
+    pub(crate) fn wait_timeout_ns(&self) -> u64 {
+        self.gpu_wait.timeout_ns.load(Ordering::Relaxed)
+    }
+
     /// Change the bound after creation — the unit tests' way to force the timeout path on a real
     /// device, after the backend's own creation-time probes have run under the normal bound.
     #[cfg(test)]
@@ -463,14 +468,32 @@ impl VulkanShared {
         fence: Option<vk::Fence>,
         what: &str,
     ) -> Error {
-        let bound = self.gpu_wait.timeout_ns.load(Ordering::Relaxed);
+        self.poison_wait(result, waited, None, fence, what)
+    }
+
+    /// [`Self::poison`] with an optional explicit `bound_ns` (used when a cross-rank wait enforces
+    /// the tightest rank's bound across the world).
+    pub(crate) fn poison_wait(
+        &self,
+        result: vk::Result,
+        waited: Option<Duration>,
+        bound_ns: Option<u64>,
+        fence: Option<vk::Fence>,
+        what: &str,
+    ) -> Error {
+        let bound = bound_ns.unwrap_or_else(|| self.gpu_wait.timeout_ns.load(Ordering::Relaxed));
         let headline = failure_headline(result, waited, bound, what);
         self.poison_with(headline, fence, result == vk::Result::ERROR_DEVICE_LOST)
     }
 
     /// [`Self::poison`] with the headline written: adds the fence's state, the device-fault
     /// report and the closing sentence, and records the first failure.
-    fn poison_with(&self, mut msg: String, fence: Option<vk::Fence>, lost: bool) -> Error {
+    pub(crate) fn poison_with(
+        &self,
+        mut msg: String,
+        fence: Option<vk::Fence>,
+        lost: bool,
+    ) -> Error {
         if let Some(f) = fence {
             // SAFETY: `f` is a live fence of this device.
             let state = match unsafe { self.device.get_fence_status(f) } {

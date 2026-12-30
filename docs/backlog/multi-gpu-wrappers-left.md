@@ -21,11 +21,6 @@ script). Refused or left:
   graph (the model is not cached); read to pass.
 - **Expert-parallel refuses a graph ending in `MoeFfn`.** With several MoE
   layers and a trailing one the last partial was never all-reduced.
-- **Open: a lost GPU hangs the semaphore all-reduce.** `tp_queue_wait_idle` has
-  no timeout. A timed wait is small, but on timeout the healthy ranks' gather
-  command buffers stay pending on a semaphore that will never be signalled, and
-  teardown hangs anyway. Options: host-signal the imported timeline semaphores
-  to release the waiters, or give up the zero-host-stall property.
 - Pipeline refuses a second KV set (a `fork`, the MTP checkpoint) when the world
   has more than one device: an allocation cannot say which layer it belongs to.
 - `INFR_F8_COOPMAT`'s GEMM casts dequantised weights to E4M3 unscaled, so most

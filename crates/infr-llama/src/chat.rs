@@ -240,7 +240,7 @@ pub trait ChatModel {
         None
     }
 
-    /// Like [`generate`](Self::generate), with an llguidance grammar constraint applied to the
+    /// Like [`generate`](Self::generate), with an `mskr` grammar constraint applied to the
     /// decode (serve's FORCED tool_choice and `response_format`). Backends without constraint
     /// support return an error, and the serve request then fails: a forced choice is never
     /// answered unconstrained. The default refuses with the typed

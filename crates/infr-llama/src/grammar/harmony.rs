@@ -11,8 +11,7 @@ use serde_json::Value;
 use tknz::Tokenizer;
 
 use super::GrammarRejected;
-use super::request::{call_schema, object_schema, with_json_options};
-use super::shape;
+use super::request::{call_schema, drop_dialect, object_schema, validate_tool_schema};
 
 pub(super) struct HarmonyCalls {
     /// `<|channel|>`'s token, which opens a message.
@@ -55,9 +54,8 @@ impl HarmonyCalls {
                 ));
             }
             let mut params = object_schema(tool["function"].get("parameters"))?;
-            shape::drop_dialect(&mut params);
-            let params = with_json_options(&params);
-            shape::check_shape(&params).map_err(|r| GrammarRejected::tools(r.message))?;
+            drop_dialect(&mut params);
+            validate_tool_schema(&params)?;
             names.push(format!("call{i}"));
             // Writing into a `String` cannot fail.
             let _ = writeln!(

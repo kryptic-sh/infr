@@ -685,14 +685,17 @@ fn byte_model(tag: &str, also: impl FnOnce(&mut EngineConfig)) -> crate::SeamMod
     load_with(tag, model, also)
 }
 
-/// A grammar whose only reply is `abab`, over `model`'s tokenizer.
+/// A 4-token constrained grammar over `model`'s tokenizer (each position chooses `a` or `b`,
+/// so every token is decoded through the model rather than fast-forwarded in one step).
 fn abab(model: &crate::SeamModel) -> crate::grammar::Constraint {
     let env =
         crate::grammar::build_tok_env(model.tokenizer(), BYTE_VOCAB, &[BYTE_VOCAB as u32 - 1])
             .expect("tok env");
     crate::grammar::Constraint::new(
         env,
-        llguidance::api::TopLevelGrammar::from_lark("start: \"abab\"".to_string()),
+        mskr::Grammar::lark(
+            "start: (\"a\" | \"b\") (\"a\" | \"b\") (\"a\" | \"b\") (\"a\" | \"b\")",
+        ),
     )
     .expect("constraint")
 }

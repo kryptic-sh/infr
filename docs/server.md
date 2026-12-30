@@ -697,27 +697,19 @@ These status codes are provisional.
 
 Recorded 2026-11-21, when `response_format` JSON mode shipped:
 
-- **JSON mode narrows numbers.** A number the schema leaves unbounded is limited
-  (`NUMBER_MAX_MAGNITUDE`, `NUMBER_STEP` in `infr-llama/src/grammar/caps.rs`)
-  and exponent form is never produced, so `6.02e23` cannot be written. The
-  fraction limit is coarser than llama.cpp's because llguidance's `multipleOf`
-  matcher does its arithmetic in 32 bits. Strings, array lengths and nesting are
-  not bounded, as in llama.cpp, so a reply can still run to `max_tokens` inside
-  a string. Numbers in intersected subschemas (`allOf`, applicators beside
-  sibling keywords, a property that also matches a pattern property, and
-  definitions referenced from those) keep only the schema's own bounds, because
-  adding bounds there makes llguidance refuse valid schemas. A digit run there
-  can still reach `max_tokens`.
-- **The schema guard over-refuses by design** (`grammar/shape.rs`,
-  `grammar/caps.rs`). It exists because llguidance compiles recursively and a
-  stack overflow aborts the process. Refused although some could compile: any
-  `$ref` that is not a plain local pointer; `$id`, `$anchor` and the
-  dynamic/recursive keywords even where inert; a draft-04 `$schema`; a 2019-09+
-  keyword under a draft-06/07 `$schema` even as an annotation; two `multipleOf`
-  steps that would combine badly but never meet; a `multipleOf` coefficient
-  above `MAX_STEP_COEFFICIENT`, which llguidance compiles slowly or fails on at
-  the first mask. Fractional steps that llguidance's own float conversion
-  mangles (`0.0007`) are its 400, not infr's.
+- **JSON mode narrows numbers.** Unconstrained numbers are bounded via
+  `mskr::NumberBounds` (`DEFAULT_MAX_NUMBER_DIGITS = 16` integral and 16
+  fractional digits in `infr-llama/src/grammar.rs`, matching llama.cpp) applied
+  after all `allOf`, `$ref`, and sibling intersections complete without
+  contradicting explicit user bounds. Exponent form is not produced for
+  default-bounded numbers. Strings, array lengths and nesting are not bounded,
+  as in llama.cpp, so a reply can still run to `max_tokens` inside a string.
+- **The schema validator enforces iterative budgets** (`mskr::Limits`). Refused
+  with `400`: any `$ref` that is not a plain local pointer; `$id`, `$anchor` and
+  the dynamic/recursive keywords; a draft-04 `$schema`; unsupported keywords
+  (`not`, `if`/`then`/`else`, `uniqueItems`, etc.); schemas exceeding
+  `max_schema_depth`, `max_json_values`, `max_refs`, or `max_compile_fuel`; and
+  `multipleOf` divisors (or combined LCMs) exceeding `max_multiple_of_divisor`.
 
 ## Streamed tool calls
 
@@ -1437,9 +1429,9 @@ the slot's token record back to the reused prefix before any GPU work, recurrent
 state that cannot be rewound is restored from the delta snapshot or zeroed, and
 the SWA ring is checked through `written_end`. Sampler, stop matcher,
 `ChatStream`, grammar `Constraint` and the abort latch are per-call locals. A
-schema llguidance cannot compile comes back as `GrammarRejected`, a `400`, and
-is compiled on its own large stack, so it is refused rather than crashing the
-process.
+schema `mskr` cannot compile comes back as `GrammarRejected`, a `400`, and
+compiles iteratively under bounded limits, so it is refused cleanly rather than
+crashing the process.
 
 ## Rate limiting
 

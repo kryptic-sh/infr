@@ -985,7 +985,7 @@ fn runner_seeds_repeat_penalty_from_full_prompt_including_cached_prefix() {
 #[test]
 fn grammar_constrained_decode_emits_logprobs() {
     use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
-    use llguidance::api::TopLevelGrammar;
+    use mskr::Grammar;
 
     let tok = crate::grammar::tests_support::byte_tokenizer();
     let vocab = tok.vocab_size();
@@ -1041,11 +1041,9 @@ fn grammar_constrained_decode_emits_logprobs() {
     let cpu = infr_cpu::CpuBackend::new();
     let embd = std::sync::OnceLock::new();
 
-    // 1. Sampled constrained decode (non-canonical env, choice between "a" and "b").
+    // 1. Sampled constrained decode (choice between "a" and "b").
     let env = crate::grammar::build_tok_env(&tok, vocab, &[eos]).expect("tok env");
-    let grammar = TopLevelGrammar::from_lark(
-        "start: (\"a\" | \"b\") (\"a\" | \"b\") (\"a\" | \"b\")".to_string(),
-    );
+    let grammar = Grammar::lark("start: (\"a\" | \"b\") (\"a\" | \"b\") (\"a\" | \"b\")");
     let mut constraint = crate::grammar::Constraint::new(env, grammar).expect("constraint");
     let req = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
         temp: Some(0.0),
@@ -1109,27 +1107,11 @@ fn grammar_constrained_decode_emits_logprobs() {
         );
     }
 
-    // 2. Forced fast-forward constrained decode (canonical env + fixed literal): each forced
-    //    token receives certainty (logprob 0.0) before on_token runs.
-    struct CanonicalEnv(llguidance::toktrie::TokEnv);
-    impl llguidance::toktrie::TokenizerEnv for CanonicalEnv {
-        fn tok_trie(&self) -> &llguidance::toktrie::TokTrie {
-            self.0.tok_trie()
-        }
-        fn tokenize_bytes(&self, s: &[u8]) -> Vec<llguidance::toktrie::TokenId> {
-            self.0.tokenize_bytes(s)
-        }
-        fn tokenize_is_canonical(&self) -> bool {
-            true
-        }
-    }
+    // 2. Forced fast-forward constrained decode (fixed literal): each forced token receives
+    //    certainty (logprob 0.0) before on_token runs.
     let base_env = crate::grammar::build_tok_env(&tok, vocab, &[eos]).expect("base env");
-    let canon_env: llguidance::toktrie::TokEnv = std::sync::Arc::new(CanonicalEnv(base_env));
-    let mut forced_cst = crate::grammar::Constraint::new(
-        canon_env,
-        TopLevelGrammar::from_lark("start: \"ab\"".to_string()),
-    )
-    .expect("forced constraint");
+    let mut forced_cst = crate::grammar::Constraint::new(base_env, Grammar::lark("start: \"ab\""))
+        .expect("forced constraint");
     let req2 = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
         temp: Some(0.0),
         logprobs: Some(2),
@@ -2165,7 +2147,7 @@ impl infr_core::backend::Backend for DecodeGateSpy {
 /// the `StepGate` baton while host callbacks execute without deadlocking.
 #[test]
 fn on_token_runs_after_gate_pass_is_released() {
-    use llguidance::api::TopLevelGrammar;
+    use mskr::Grammar;
     use std::sync::atomic::Ordering::Relaxed;
     use std::sync::{Arc, mpsc};
 
@@ -2283,7 +2265,7 @@ fn on_token_runs_after_gate_pass_is_released() {
     }
     let (g_cst, cfg_cst) = open_synthetic("gate-release-constrained", &cst_model);
     let env = crate::grammar::build_tok_env(&tok, vocab, &[eos]).expect("tok env");
-    let grammar = TopLevelGrammar::from_lark("start: (\"a\" | \"b\") (\"a\" | \"b\")".to_string());
+    let grammar = Grammar::lark("start: (\"a\" | \"b\") (\"a\" | \"b\")");
     let mut constraint = crate::grammar::Constraint::new(env, grammar).expect("constraint");
     let gate_cst = Arc::new(crate::sampling::StepGate::new());
     let spy_cst = DecodeGateSpy::new(Arc::clone(&gate_cst), false, None);

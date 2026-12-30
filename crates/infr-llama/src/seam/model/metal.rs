@@ -65,7 +65,7 @@ impl SeamModel {
         self.generate_metal_session_constrained(session, prompt, max_new, None, req, on_piece)
     }
 
-    /// [`generate_metal_session`](Self::generate_metal_session) with an optional llguidance
+    /// [`generate_metal_session`](Self::generate_metal_session) with an optional `mskr`
     /// grammar constraint (serve's forced tool_choice) applied to the decode.
     #[cfg(target_os = "macos")]
     pub fn generate_metal_session_constrained(

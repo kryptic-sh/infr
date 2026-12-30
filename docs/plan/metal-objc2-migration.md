@@ -61,12 +61,11 @@ no `objc2-quartz-core`, `objc2-core-foundation`, or `block2` is needed because
    - Replace raw `msg_send![cb, error]` and
      `msg_send![csb, resolveCounterRange:]` with typed `cb.error()` and
      `csb.resolveCounterRange(NSRange { ... })`.
-4. **Cleanup & docs (`Cargo.toml`, `deny.toml`, `docs/backends/metal.md`,
-   `docs/backlog/bespoke-crate-order.md`):**
+4. **Cleanup & docs (`Cargo.toml`, `deny.toml`, `docs/backends/metal.md`):**
    - Remove `metal` and `objc`, drop `[workspace.lints.rust]` `cargo-clippy`
      workaround, and prune `RUSTSEC-2024-0436` from `deny.toml` if `paste` is no
      longer in `Cargo.lock`.
-   - Update `docs/backends/metal.md` and `docs/backlog/bespoke-crate-order.md`.
+   - Update `docs/backends/metal.md`.
 
 ## Verification
 

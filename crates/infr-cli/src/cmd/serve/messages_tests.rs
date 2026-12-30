@@ -707,8 +707,7 @@ async fn a_referenced_tool_can_be_forced_without_being_listed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn any_offers_a_deferred_tool_only_once_it_is_referenced() {
     let mut unbounded = deferred(client_tool("open"));
-    unbounded["input_schema"]["properties"]["id"] =
-        serde_json::json!({"type": "integer", "maximum": 1e300});
+    unbounded["input_schema"]["properties"]["id"] = serde_json::json!({"not": {"type": "null"}});
     let call = r#"{"name": "find", "arguments": {}}"#;
     for (turn, status) in [(0, 200), (1, 400)] {
         let mut request = tool_search_turns()[turn].clone();

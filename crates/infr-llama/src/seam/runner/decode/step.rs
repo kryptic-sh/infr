@@ -363,7 +363,7 @@ pub(super) fn take_token<F: FnMut(u32)>(
             // stepping and host-side `on_token` callbacks.
             drop(gp);
             // Grammar-forced span (serve's tool_choice "required"/named): the shared
-            // llguidance step, which also applies and records the request's penalties.
+            // mskr grammar step, which also applies and records the request's penalties.
             // Empty step ⇒ the constrained span ended.
             let crate::grammar::ConstrainedStep {
                 tokens: step,

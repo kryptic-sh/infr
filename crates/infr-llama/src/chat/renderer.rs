@@ -46,7 +46,7 @@ pub struct OaiRenderer {
     route: Route,
     eos: Option<u32>,
     /// All end-of-generation ids (`eos` plus chat/EOT/EOM stop tokens from `eog::eog_ids`),
-    /// passed to llguidance so constrained replies can terminate on any chat EOG token rather than
+    /// passed to `mskr` so constrained replies can terminate on any chat EOG token rather than
     /// masking them to `-inf`.
     eos_ids: Vec<u32>,
     /// Validated `tokenizer.ggml.bos_token_id`, if present in the GGUF. Checked at open time so
@@ -682,7 +682,7 @@ mod tests {
     }
 
     /// `OaiRenderer::tool_constraint` and `response_constraint` pass the full end-of-generation
-    /// set (`eos` plus chat EOG tokens like `<|im_end|>` and `eot_token_id`) to llguidance so
+    /// set (`eos` plus chat EOG tokens like `<|im_end|>` and `eot_token_id`) to `mskr` so
     /// chat stop tokens are allowed when the grammar accepts rather than masked to `-inf`.
     #[test]
     fn oai_renderer_constraints_allow_all_eog_tokens() {
@@ -766,7 +766,7 @@ mod tests {
         for id in [eos_id, im_end_id, eot_id] {
             assert!(
                 resp.eos_tokens().contains(&id),
-                "response_constraint tok_trie missing EOG id {id}: {:?}",
+                "response_constraint trie missing EOG id {id}: {:?}",
                 resp.eos_tokens()
             );
         }
@@ -785,7 +785,7 @@ mod tests {
         );
 
         // 2. tool_constraint on a FRESH OaiRenderer (so tool_constraint builds ToolConstrainer's
-        //    TokEnv itself) -> its tok_trie carries every EOG token.
+        //    TokenTrie itself) -> its trie carries every EOG token.
         let renderer2 = OaiRenderer::open_with_tokenizer(tmp.path(), None, ecfg)
             .expect("second synthetic GGUF opens");
         let tools = serde_json::json!([{
@@ -806,7 +806,7 @@ mod tests {
         for id in [eos_id, im_end_id, eot_id] {
             assert!(
                 tool.eos_tokens().contains(&id),
-                "tool_constraint tok_trie missing EOG id {id}: {:?}",
+                "tool_constraint trie missing EOG id {id}: {:?}",
                 tool.eos_tokens()
             );
         }

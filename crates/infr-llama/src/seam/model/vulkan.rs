@@ -284,7 +284,7 @@ impl SeamModel {
         Ok(generated)
     }
 
-    /// [`generate_vulkan_session`](Self::generate_vulkan_session) with an optional llguidance
+    /// [`generate_vulkan_session`](Self::generate_vulkan_session) with an optional `mskr`
     /// grammar constraint (serve's forced tool_choice) applied to the decode.
     pub fn generate_vulkan_session_constrained(
         &self,

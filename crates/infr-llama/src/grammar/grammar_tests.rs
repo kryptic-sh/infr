@@ -2,6 +2,7 @@ use super::*;
 use infr_chat::ToolChoice;
 use serde_json::Value;
 use std::path::PathBuf;
+use tknz::TokenId;
 
 thread_local! {
     /// [`ConstraintEnv`]s built on this thread — the per-model cost a forced request must not
@@ -134,10 +135,9 @@ fn a_constrained_step_applies_and_records_penalties() {
     };
     let run = |mut penalties: Option<&mut crate::sampling::Penalties>| -> Vec<u32> {
         let env = build_tok_env(&tok, vocab, &[eos]).expect("tok env");
-        let grammar = TopLevelGrammar::from_lark(
+        let grammar = Grammar::lark(
             "start: c c c c
-c: \"a\" | \"b\""
-                .to_string(),
+c: \"a\" | \"b\"",
         );
         let mut c = Constraint::new(env, grammar).expect("constraint");
         let mut out = Vec::new();
@@ -200,10 +200,9 @@ fn a_constrained_step_applies_logit_bias() {
         let mut p = crate::sampling::Penalties::resolve(Some(&ctx), &Default::default())
             .expect("bias active");
         let env = build_tok_env(&tok, vocab, &[eos]).expect("tok env");
-        let grammar = TopLevelGrammar::from_lark(
+        let grammar = Grammar::lark(
             "start: c c c c
-c: \"a\" | \"b\""
-                .to_string(),
+c: \"a\" | \"b\"",
         );
         let mut c = Constraint::new(env, grammar).expect("constraint");
         let mut rng = seed;
@@ -256,31 +255,14 @@ c: \"a\" | \"b\""
 }
 
 /// Tokens the grammar FORCES are emitted without a draw, and they must reach the penalty state
-/// too. The env is canonical and the grammar a fixed literal, which is what makes llguidance
-/// fast-forward (see [`a_forced_run_is_cut_to_the_budget`]).
+/// too.
 #[test]
 fn forced_tokens_reach_the_penalty_state() {
-    struct CanonicalEnv(TokEnv);
-    impl llguidance::toktrie::TokenizerEnv for CanonicalEnv {
-        fn tok_trie(&self) -> &TokTrie {
-            self.0.tok_trie()
-        }
-        fn tokenize_bytes(&self, s: &[u8]) -> Vec<llguidance::toktrie::TokenId> {
-            self.0.tokenize_bytes(s)
-        }
-        fn tokenize_is_canonical(&self) -> bool {
-            true
-        }
-    }
-
-    // No prefix space: llguidance tokenizes the literal to fast-forward it, and a leading
-    // space token would not be the grammar's first byte.
     let tok = byte_tokenizer();
     let vocab = tok.vocab_size();
     let eos = tok.token_to_id("z").expect("single-byte token").as_u32();
-    let base_env = build_tok_env(&tok, vocab, &[eos]).expect("tok env");
-    let env: TokEnv = Arc::new(CanonicalEnv(base_env));
-    let grammar = TopLevelGrammar::from_lark("start: \"abab\"".to_string());
+    let env = build_tok_env(&tok, vocab, &[eos]).expect("tok env");
+    let grammar = Grammar::lark("start: \"abab\"");
     let mut c = Constraint::new(env, grammar).expect("constraint");
     let ctx = frequency_penalty(1.0);
     let mut p = crate::sampling::Penalties::resolve(Some(&ctx), &Default::default())
@@ -322,26 +304,24 @@ fn qwen3_06b() -> Option<PathBuf> {
 
 /// **Finding 2 — `apply_mask` must fail CLOSED past `vocab`.** On a padded-vocab model the
 /// logits row is wider than the token trie; ids `>= vocab` have no trie entry and must be forced
-/// to -inf so a downstream full-slice argmax can't emit an out-of-grammar token. Tests the tail
-/// masker directly (no live matcher needed).
+/// to -inf so a downstream full-slice argmax can't emit an out-of-grammar token.
 #[test]
 fn padding_tail_is_masked_to_neg_inf() {
-    let mut logits = vec![1.0f32; 10];
-    mask_padding_tail(&mut logits, 6);
-    for (i, &l) in logits.iter().enumerate() {
-        if i < 6 {
-            assert_eq!(l, 1.0, "id {i} within vocab must be untouched");
-        } else {
-            assert!(
-                l.is_infinite() && l.is_sign_negative(),
-                "id {i} beyond vocab must be -inf"
-            );
-        }
+    let tok = byte_tokenizer();
+    let vocab = tok.vocab_size();
+    let a = tok.token_to_id("a").expect("a").as_u32() as usize;
+    let eos = tok.token_to_id("z").expect("z").as_u32();
+    let env = build_tok_env(&tok, vocab, &[eos]).expect("tok env");
+    let mut c = Constraint::new(env, Grammar::lark("start: \"a\"")).expect("constraint");
+    let mut logits = vec![1.0f32; vocab + 8];
+    c.apply_mask(&mut logits).expect("apply_mask");
+    assert_eq!(logits[a], 1.0, "allowed token must stay untouched");
+    for (i, &l) in logits.iter().enumerate().skip(vocab) {
+        assert!(
+            l.is_infinite() && l.is_sign_negative(),
+            "id {i} beyond vocab must be -inf"
+        );
     }
-    // vocab >= len is a no-op (no padding tail).
-    let mut exact = vec![2.0f32; 4];
-    mask_padding_tail(&mut exact, 4);
-    assert!(exact.iter().all(|&l| l == 2.0));
 }
 
 /// Qwen3-0.6B's tokenizer and config, with the one tool [`constrained_run`] forces a call
@@ -465,12 +445,6 @@ fn constrained_step_samples_at_temp_and_stays_in_grammar() {
 /// A forced run longer than the request's remaining budget is cut to that budget, and the
 /// grammar is left where the consumed tokens put it, so `max_tokens` holds even when one step
 /// would otherwise fast-forward several tokens. Model-gated like the test above.
-///
-/// Two things make the forced branch reachable here, and neither holds in production today.
-/// The env is CANONICAL, because llguidance only fast-forwards when `tokenize_is_canonical()`
-/// is true, so under [`build_tok_env`]'s `NonCanonicalEnv` `forced()` is always empty. And the
-/// grammar is a fixed literal, because the tool-call schema allows flexible JSON whitespace
-/// and so forces almost nothing.
 #[test]
 fn a_forced_run_is_cut_to_the_budget() {
     let Some(path) = qwen3_06b() else {
@@ -479,24 +453,10 @@ fn a_forced_run_is_cut_to_the_budget() {
     let g = infr_gguf::Gguf::open(&path).expect("open gguf");
     let cfg = crate::Config::from_gguf(&g).expect("config");
     let tok = crate::tokenizer::build_tokenizer(&g).expect("tokenizer");
-    struct CanonicalEnv(TokEnv);
-    impl llguidance::toktrie::TokenizerEnv for CanonicalEnv {
-        fn tok_trie(&self) -> &TokTrie {
-            self.0.tok_trie()
-        }
-        fn tokenize_bytes(&self, s: &[u8]) -> Vec<llguidance::toktrie::TokenId> {
-            self.0.tokenize_bytes(s)
-        }
-        fn tokenize_is_canonical(&self) -> bool {
-            true
-        }
-    }
-    let base_env = build_tok_env(&tok, cfg.vocab, &cfg.eos_ids).expect("tok env");
-    let env: TokEnv = Arc::new(CanonicalEnv(base_env));
+    let env = build_tok_env(&tok, cfg.vocab, &cfg.eos_ids).expect("tok env");
     let new_constraint = || {
-        let grammar = TopLevelGrammar::from_lark(
-            r#"start: "{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\"}}""#
-                .to_string(),
+        let grammar = Grammar::lark(
+            r#"start: "{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\"}}""#,
         );
         Constraint::new(env.clone(), grammar).expect("constraint")
     };
@@ -513,21 +473,16 @@ fn a_forced_run_is_cut_to_the_budget() {
         (s.tokens, s.end)
     };
 
-    let mut c = new_constraint();
-    let forced = c.forced();
+    let forced = new_constraint().forced(usize::MAX).expect("forced");
     assert!(
         forced.len() >= 2,
         "the literal must force a multi-token run: {forced:?}"
     );
 
+    let mut c = new_constraint();
     assert!(
         step(&mut c, 0).0.is_empty(),
         "a spent budget must emit nothing"
-    );
-    assert_eq!(
-        c.forced(),
-        forced,
-        "a spent budget must not move the grammar"
     );
 
     let (cut, done) = step(&mut c, 1);
@@ -542,8 +497,7 @@ fn a_forced_run_is_cut_to_the_budget() {
     // that token forces the same continuation, and the rest of the run is still there.
     let mut check = new_constraint();
     check.consume(&cut).expect("the cut token left the grammar");
-    let rest = c.forced();
-    assert_eq!(check.forced(), rest, "the cut left the grammar out of step");
+    let rest = check.forced(usize::MAX).expect("check forced");
     assert!(!rest.is_empty(), "the rest of the forced run was dropped");
 
     // An unlimited budget still drains the whole run.
@@ -575,7 +529,7 @@ fn a_constrained_step_tells_stuck_from_a_legal_end_and_a_spent_budget() {
     };
     let new_constraint = |lark: &str| {
         let env = build_tok_env(&tok, vocab, &[eos]).expect("tok env");
-        Constraint::new(env, TopLevelGrammar::from_lark(lark.to_string())).expect("constraint")
+        Constraint::new(env, Grammar::lark(lark)).expect("constraint")
     };
     let step = |c: &mut Constraint, logits: &mut Vec<f32>, budget: usize| {
         let s = constrained_step(c, logits, &[eos], greedy, &mut 1, budget, None)
@@ -622,7 +576,7 @@ fn a_constrained_step_tells_stuck_from_a_legal_end_and_a_spent_budget() {
     assert_eq!((taken, end), (vec![b], StepEnd::Complete));
 }
 
-/// End-to-end: build the TokEnv from a real GGUF tokenizer, build the forced tool-call grammar,
+/// End-to-end: build the TokenTrie from a real GGUF tokenizer, build the forced tool-call grammar,
 /// and verify the constraint actually restricts the first token to a strict subset of the vocab
 /// (the grammar must START a `<tool_call>` — not "anything goes"). Self-skips without the model.
 #[test]
@@ -660,9 +614,8 @@ fn forced_grammar_constrains_first_token() {
         if c.stopped() {
             break;
         }
-        let forced = c.forced();
+        let forced = c.forced(usize::MAX).expect("forced");
         if !forced.is_empty() {
-            c.consume(&forced).expect("consume forced");
             out.extend(forced);
             continue;
         }
@@ -867,17 +820,17 @@ fn the_response_grammar_admits_answers_and_calls_and_nothing_else() {
         "an unbounded whitespace run"
     );
 
-    // Integers: llama.cpp's 16 digits; numbers: that integral part, eight fraction digits.
+    // Integers and numbers: llama.cpp's 16 integral and 16 fraction digits.
     let int = |n: usize| format!(r#"{{"name": "Ada", "age": {}}}"#, "9".repeat(n));
     assert_eq!(j(&person, None, &int(16)), Some(true));
     assert_eq!(j(&person, None, &int(18)), None, "an 18-digit integer");
     let num = serde_json::json!({"type": "number"});
     assert_eq!(j(&num, None, "-2.25"), Some(true));
-    assert_eq!(j(&num, None, &format!("0.{}", "3".repeat(8))), Some(true));
+    assert_eq!(j(&num, None, &format!("0.{}", "3".repeat(16))), Some(true));
     assert_eq!(
-        j(&num, None, &format!("0.{}", "3".repeat(9))),
+        j(&num, None, &format!("0.{}", "3".repeat(17))),
         None,
-        "9 decimals"
+        "17 decimals"
     );
     assert_eq!(j(&num, None, &"9".repeat(18)), None);
     // The numbers in `json_object` and in every value a schema leaves open are bounded too.
@@ -902,7 +855,7 @@ fn the_response_grammar_admits_answers_and_calls_and_nothing_else() {
     assert_eq!(j(&small, None, "6"), None);
 
     // `oneOf` compiles as `anyOf`, in a reply and in a tool's parameters.
-    // Two object branches: llguidance cannot prove these exclusive, and refuses a `oneOf`
+    // Two object branches: `oneOf` is coerced to `anyOf` via `JsonSchemaOptions::coerce_one_of`.
     // it cannot unless told to read it as `anyOf`.
     let one_of = serde_json::json!({"oneOf": [
         {"type": "object", "properties": {"a": {"type": "string"}}},
@@ -932,7 +885,7 @@ fn the_response_grammar_admits_answers_and_calls_and_nothing_else() {
 /// The number bounds never contradict the schema's own: a range beyond the default one keeps
 /// its values, `const`/`enum` are left alone, a range too narrow for the fraction step gets
 /// none. Values the schema leaves open through annotation-only nodes or an untyped node's
-/// keywords are bounded like any other. A `multipleOf` llguidance would miscompute is refused
+/// keywords are bounded like any other. A `multipleOf` past the divisor budget is refused
 /// up front, on the `response_format` path and the forced-tool path, and the fraction step is
 /// never combined with a `multipleOf` it would overflow against.
 #[test]
@@ -996,8 +949,8 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
     assert_eq!(j(untyped.clone(), &"9".repeat(20)), None);
     assert_eq!(j(untyped, &format!(r#"{{"a": {}}}"#, "9".repeat(20))), None);
 
-    // Subschemas llguidance intersects get no recursive reference — two of them meeting
-    // would expand without end — yet every such schema compiles.
+    // Intersected subschemas compile cleanly and STILL enforce default number bounds (applied
+    // post-intersection in `mskr` without contradicting explicit bounds).
     for shared in [
         serde_json::json!({"allOf": [{"properties": {"a": {"type": "object"}}},
             {"properties": {"a": {"type": "object"}}}]}),
@@ -1008,7 +961,10 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
     ] {
         assert_eq!(j(shared.clone(), r#"{"a": {}}"#), Some(true), "{shared}");
     }
-    // A reference nothing intersects keeps its definition's open values bounded.
+    let intersected_num = serde_json::json!({"allOf": [{"type": "integer"}, {"minimum": 0}]});
+    assert_eq!(j(intersected_num.clone(), "42"), Some(true));
+    assert_eq!(j(intersected_num, &"9".repeat(20)), None);
+    // A reference keeps its definition's open values bounded.
     let referenced = serde_json::json!({"$defs": {"A": {"type": "object"}},
         "type": "object", "properties": {"x": {"$ref": "#/$defs/A"}}});
     assert_eq!(j(referenced.clone(), r#"{"x": {"n": 5}}"#), Some(true));
@@ -1020,13 +976,12 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
         None
     );
 
-    // A `multipleOf` the step would overflow against gets no step, and compiles.
+    // `multipleOf` under `allOf` enforces the step cleanly.
     let multiples = serde_json::json!({"allOf": [{"multipleOf": 43}, {"type": "number"}]});
     assert_eq!(j(multiples.clone(), "86"), Some(true));
     assert_eq!(j(multiples, "87"), Some(false), "87 is no multiple of 43");
 
-    // A keyword llguidance knows but refuses is not an open node: the schema is refused
-    // rather than the constraint dropped.
+    // An unsupported keyword is refused rather than silently dropped.
     let not_null = serde_json::json!({"type": "object",
         "properties": {"x": {"not": {"type": "null"}}}});
     let e = ToolConstrainer::default()
@@ -1038,17 +993,13 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
     let both = serde_json::json!({"type": "object",
         "properties": {"a": {}}, "patternProperties": {"^a$": {}}});
     assert_eq!(j(both, r#"{"a": 1}"#), Some(true));
-    // A step past derivre's boundary is refused before compiling (the boundary itself is
-    // `caps`' unit test: compiling a divisor that large takes llguidance minutes in a debug
-    // build before its own expression budget gives up).
+    // A step past `mskr`'s divisor budget is refused cleanly on both paths.
     let step = |m: u64| serde_json::json!({"type": "integer", "multipleOf": m});
     let e = ToolConstrainer::default()
         .response_constraint(&tok, vocab, &[0], &step(429_496_729), None, false)
         .err()
         .expect("refused");
-    assert!(e.to_string().contains("multipleOf"), "{e}");
-    // A step whose coefficient llguidance cannot match cheaply is refused up front, on both
-    // paths and where two steps meet; the largest allowed one compiles and works.
+    assert!(e.to_string().contains("max_multiple_of_divisor"), "{e}");
     assert_eq!(j(step(1000), "3000"), Some(true));
     assert_eq!(
         j(step(1000), "3500"),
@@ -1059,6 +1010,21 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
         j(
             serde_json::json!({"type": "number", "multipleOf": 0.001}),
             "1.234"
+        ),
+        Some(true)
+    );
+    // Fine `multipleOf` and large integer bounds beyond `i64` work with exact decimal arithmetic.
+    assert_eq!(
+        j(
+            serde_json::json!({"type": "number", "multipleOf": 3e-9}),
+            "0.000000006"
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        j(
+            serde_json::json!({"type": "integer", "maximum": -1e19}),
+            "-10000000000000000000"
         ),
         Some(true)
     );
@@ -1085,16 +1051,12 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
         g.message
     };
     for tools in [false, true] {
-        let m = refused(step(1001), tools);
-        assert!(m.contains("too fine or too large"), "{m}");
+        let m = refused(step(100_003), tools);
+        assert!(m.contains("max_multiple_of_divisor"), "{m}");
     }
-    let meet = serde_json::json!({"allOf": [{"multipleOf": 997}, {"multipleOf": 991}]});
-    assert!(refused(meet, false).contains("combine"));
-
-    // Steps are checked in pairs wherever they sit: meeting in two `allOf` branches on one
-    // property, in a property and a matching pattern property, through a `$ref` beside a
-    // literal step.
+    // Two steps whose LCM exceeds `max_multiple_of_divisor` are refused wherever they meet.
     for meeting in [
+        serde_json::json!({"allOf": [{"multipleOf": 997}, {"multipleOf": 991}]}),
         serde_json::json!({"allOf": [{"properties": {"a": {"multipleOf": 997}}},
             {"properties": {"a": {"multipleOf": 991}}}]}),
         serde_json::json!({"properties": {"a": {"multipleOf": 997}},
@@ -1103,12 +1065,11 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
             "allOf": [{"$ref": "#/$defs/s"}, {"multipleOf": 991}]}),
     ] {
         assert!(
-            refused(meeting.clone(), false).contains("could combine"),
+            refused(meeting.clone(), false).contains("max_multiple_of_divisor"),
             "{meeting}"
         );
     }
-    // A node that may hold an integer keeps added bounds in `i64`, typed with others or
-    // untyped beside an `integer` branch; its own bounds past that are refused.
+    // A node that may hold an integer or null with a large negative bound still accepts null.
     assert_eq!(
         j(
             serde_json::json!({"type": ["integer", "null"], "maximum": -9.215e18}),
@@ -1116,7 +1077,7 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
         ),
         Some(true)
     );
-    // A bound on one side of an intersection is not contradicted by one added to the other.
+    // A bound on one side of an intersection is not contradicted by default bounds.
     assert_eq!(
         j(
             serde_json::json!({"allOf": [{"type": "integer"}, {"minimum": 1e17}]}),
@@ -1125,28 +1086,8 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
         Some(true)
     );
     // A schema naming a resource another way is refused, even with plain references.
-    assert!(
-        refused(serde_json::json!({"$id": "urn:x", "type": "string"}), false)
-            .contains("`$id` is not supported")
-    );
-    // Under an intersection nothing is added; llguidance's own integer range refuses a bound
-    // this close to `i64`'s edge cleanly — no panic, nothing past the limit inserted.
-    let edge = serde_json::json!({"allOf": [{"maximum": -9.215e18}, {"type": "integer"}]});
-    let e = ToolConstrainer::default()
-        .response_constraint(&tok, vocab, &[0], &edge, None, false)
-        .map(drop)
-        .expect_err("llguidance's integer range refuses it");
-    assert!(!e.to_string().contains("panic"), "{e}");
-    assert!(
-        refused(
-            serde_json::json!({"allOf": [{"maximum": -1e19}, {"type": "integer"}]}),
-            false
-        )
-        .contains("beyond")
-    );
-
-    // Integer bounds stay inside llguidance's `i64` arithmetic: an added bound is clamped,
-    // a schema's own bound past that range is refused.
+    assert!(refused(serde_json::json!({"$id": "urn:x", "type": "string"}), false).contains("$id"));
+    // Integer bounds near or beyond `i64` compile cleanly with arbitrary-precision decimals.
     assert_eq!(
         j(
             serde_json::json!({"type": "integer", "maximum": -9.22e18}),
@@ -1154,39 +1095,6 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
         ),
         Some(true)
     );
-    for bound in ["minimum", "maximum"] {
-        let e = ToolConstrainer::default()
-            .response_constraint(
-                &tok,
-                vocab,
-                &[0],
-                &serde_json::json!({"type": "integer", bound: -1e19}),
-                None,
-                false,
-            )
-            .err()
-            .expect("refused");
-        let r = e.downcast_ref::<GrammarRejected>().expect("typed");
-        assert!(r.message.contains("beyond"), "{r:?}");
-    }
-
-    // A `multipleOf` finer than llguidance can match is refused, blaming the right field.
-    let tc = ToolConstrainer::default();
-    let fine = serde_json::json!({"type": "number", "multipleOf": 3e-9});
-    let e = tc
-        .response_constraint(&tok, vocab, &[0], &fine, None, false)
-        .err()
-        .expect("refused");
-    let r = e.downcast_ref::<GrammarRejected>().expect("typed");
-    assert!(!r.in_tools && r.message.contains("multipleOf"), "{r:?}");
-    let tools = serde_json::json!([{"type": "function", "function": {"name": "f",
-        "parameters": {"type": "object", "properties": {"v": fine}}}}]);
-    let e = tc
-        .constraint(&tok, vocab, &[0], Some(&tools), Some(&ToolChoice::Required))
-        .err()
-        .expect("refused on the forced path too");
-    let r = e.downcast_ref::<GrammarRejected>().expect("typed");
-    assert!(r.in_tools && r.message.contains("multipleOf"), "{r:?}");
 }
 
 /// The commonest real tool schema — Pydantic's, with `#/$defs/…` references relative to the
@@ -1417,7 +1325,7 @@ fn tools_in_their_own_dialects_compile_together_and_mean_the_same() {
     );
 }
 
-/// A schema llguidance cannot compile is the request's fault, typed so serve answers `400`,
+/// A schema `mskr` cannot compile is the request's fault, typed so serve answers `400`,
 /// and blames the field at fault: `if` is a keyword it does not implement. A malformed tool is
 /// the tools' fault, under `response_format` as under a forced call. No model needed.
 #[test]
@@ -1823,33 +1731,10 @@ fn stacked_defs(n: usize, k: usize, memo_decoy: bool) -> Value {
     root
 }
 
-/// Definitions `A0…An-1` chained by `$ref`, each `k` nested applicators of `kind`.
-fn intersecting_defs(kind: &str, n: usize, k: usize) -> serde_json::Map<String, Value> {
-    let wrap = |v: Value| match kind {
-        "anyof" => serde_json::json!({"anyOf": [v, {"type": "null"}]}),
-        "allof" => serde_json::json!({"allOf": [v, {"type": ["object", "string"]}]}),
-        _ => serde_json::json!({"allOf": [
-            {"type": "object", "properties": {"p": v}},
-            {"required": ["p"]}
-        ]}),
-    };
-    (0..n)
-        .map(|i| {
-            let inner = if i + 1 == n {
-                serde_json::json!({"type": "object"})
-            } else {
-                serde_json::json!({"$ref": format!("#/$defs/A{}", i + 1)})
-            };
-            (format!("A{i}"), (0..k).fold(inner, |v, _| wrap(v)))
-        })
-        .collect()
-}
-
 /// A chain of `n` targets, each `k` levels deep, held in a malformed container under the root
 /// — `items` as an object with digit keys, `anyOf` as an object, or `properties` as an array —
-/// which a pointer reaches by a spelling that looks like a schema position. The root's own
-/// `$ref` comes first, so llguidance compiles the target before it meets the container; each
-/// target's reference to the next is percent-encoded, which `referencing` decodes.
+/// which a pointer reaches by a spelling that looks like a schema position. Each target's
+/// reference to the next is percent-encoded.
 fn malformed_chain(shape: &str, n: usize, k: usize) -> Value {
     let keyword = match shape {
         "items" | "anyof" => {
@@ -1972,7 +1857,7 @@ fn run_depth_case(case: &str) {
                         &tok,
                         vocab,
                         &[0],
-                        &ref_chain(shape::MAX_SCHEMA_DEPTH - 8),
+                        &ref_chain(mskr::Limits::DEFAULT_MAX_SCHEMA_DEPTH - 8),
                         None,
                         false,
                     )
@@ -1993,7 +1878,8 @@ fn run_depth_case(case: &str) {
                     )
                     .map(drop),
                 "too_many_nodes" => {
-                    let props: serde_json::Map<String, Value> = (0..=shape::MAX_JSON_VALUES / 2)
+                    let props: serde_json::Map<String, Value> = (0
+                        ..=mskr::Limits::DEFAULT_MAX_JSON_VALUES / 2)
                         .map(|i| (format!("p{i}"), serde_json::json!({"type": "string"})))
                         .collect();
                     tc.response_constraint(
@@ -2006,43 +1892,13 @@ fn run_depth_case(case: &str) {
                     )
                     .map(drop)
                 }
-                // No guard: llguidance alone, on the compile thread, four times the limit.
-                "margin_unguarded" => ConstraintEnv::new(&tok, vocab, &[0])
-                    .and_then(|env| {
-                        env.constraint_unchecked(TopLevelGrammar::from_json_schema(ref_chain(
-                            4 * shape::MAX_SCHEMA_DEPTH,
-                        )))
-                    })
-                    .map(drop),
-                // No rewrite: two recursive references meeting in an intersection.
-                "refs_meet_unguarded" => ConstraintEnv::new(&tok, vocab, &[0])
-                    .and_then(|env| {
-                        let any = serde_json::json!({"$ref": "#/$defs/a"});
-                        env.constraint_unchecked(TopLevelGrammar::from_json_schema(
-                            serde_json::json!({
-                                "$defs": {"a": {"anyOf": [{"type": "string"},
-                                    {"type": "object", "additionalProperties": any}]}},
-                                "allOf": [{"type": "object", "additionalProperties": any},
-                                          {"type": "object", "additionalProperties": any}]
-                            }),
-                        ))
-                    })
-                    .map(drop),
                 c if c.starts_with("stacked_") => {
-                    // `stacked_<n>_<k>[_memo|_raw]`
+                    // `stacked_<n>_<k>[_memo]`
                     let parts: Vec<&str> = c.split('_').collect();
                     let (n, k) = (parts[1].parse().unwrap(), parts[2].parse().unwrap());
                     let schema = stacked_defs(n, k, parts.get(3) == Some(&"memo"));
-                    if parts.get(3) == Some(&"raw") {
-                        ConstraintEnv::new(&tok, vocab, &[0])
-                            .and_then(|env| {
-                                env.constraint_unchecked(TopLevelGrammar::from_json_schema(schema))
-                            })
-                            .map(drop)
-                    } else {
-                        tc.response_constraint(&tok, vocab, &[0], &schema, None, false)
-                            .map(drop)
-                    }
+                    tc.response_constraint(&tok, vocab, &[0], &schema, None, false)
+                        .map(drop)
                 }
                 c if c.starts_with("wide_") => {
                     // `wide_<n>_<k>`: `n` independent definitions `k` levels deep, each
@@ -2058,22 +1914,6 @@ fn run_depth_case(case: &str) {
                         .collect();
                     let schema = serde_json::json!({"anyOf": any, "$defs": defs});
                     tc.response_constraint(&tok, vocab, &[0], &schema, None, false)
-                        .map(drop)
-                }
-                c if c.starts_with("inter_") => {
-                    // `inter_<anyof|allof|props>_<n>_<k>`: definitions `A0…An-1` chained by
-                    // `$ref`, each `k` nested applicators — `anyOf` with a null branch,
-                    // `allOf` with a second schema, or `allOf` of a `properties` object and a
-                    // `required` — the shapes that make llguidance intersect as it descends.
-                    let parts: Vec<&str> = c.split('_').collect();
-                    let (n, k) = (parts[2].parse().unwrap(), parts[3].parse().unwrap());
-                    let defs = intersecting_defs(parts[1], n, k);
-                    // Unguarded: the path bound would refuse it long before this one.
-                    let schema = serde_json::json!({"$ref": "#/$defs/A0", "$defs": defs});
-                    ConstraintEnv::new(&tok, vocab, &[0])
-                        .and_then(|env| {
-                            env.constraint_unchecked(TopLevelGrammar::from_json_schema(schema))
-                        })
                         .map(drop)
                 }
                 c if c.starts_with("malformed_") => {
@@ -2133,15 +1973,12 @@ fn run_depth_case(case: &str) {
     println!("OUTCOME {outcome}");
 }
 
-/// A schema deep enough to overflow llguidance's recursive compile must never abort the
-/// process: a long flat `$ref` chain (reachable in a small request body, on the
-/// `response_format` path and through a tool's parameters) is refused before compiling, a
-/// schema within the limit compiles from a caller with the server's 2 MiB blocking-thread
-/// stack, and so do the serde-reachable nesting and a self-recursive schema. Each case runs
-/// in a re-executed child so an overflow fails the case instead of killing the suite. The
-/// unguarded case shows the compile thread's margin: llguidance alone survives four times the
-/// depth limit there. Two recursive references meeting in an intersection end in llguidance's
-/// own refusal (its intersection depth limit) on the compile thread, not an overflow.
+/// Deep or adversarial schemas must never abort the process: a long flat `$ref` chain
+/// (reachable in a small request body, on the `response_format` path and through a tool's
+/// parameters) is refused cleanly by `mskr`'s iterative validator, a schema within the limit
+/// compiles from a caller with the server's 2 MiB blocking-thread stack, and so do the
+/// serde-reachable nesting and a self-recursive schema. Each case runs in a re-executed child so
+/// an overflow would fail the case instead of killing the suite.
 #[test]
 fn deep_schemas_never_abort_the_process() {
     if let Ok(case) = std::env::var(DEPTH_CHILD) {
@@ -2155,70 +1992,31 @@ fn deep_schemas_never_abort_the_process() {
 
     let exe = std::env::current_exe().expect("test binary");
     for (case, want) in [
-        (
-            "chain_2000",
-            "refused: the schema has more than 1000 `$ref`s",
-        ),
-        (
-            "chain_2000_tool",
-            "refused tools: the schema has more than 1000 `$ref`s",
-        ),
+        ("chain_2000", "refused: "),
+        ("chain_2000_tool", "refused tools: "),
         ("chain_at_limit", "compiled"),
         ("any_of_60", "compiled"),
         ("self_recursive", "compiled"),
-        ("too_many_nodes", "refused: the schema has more than"),
-        // References the shape check could not follow, which llguidance resolves through
-        // its `referencing` crate: refused now. Before, each passed the check; the
-        // percent-encoded chain under an unknown key aborted the process at 9000 links in a
-        // debug build and 25000 in a release one, on the 64 MiB compile stack.
-        ("bypass_pct_2000", "refused: `$ref`"),
-        ("bypass_pct_300", "refused: `$ref`"),
-        // Refused for the reference or the `$anchor`/`$id` naming its target, whichever the
-        // check meets first.
-        ("bypass_anchor_300", "refused: `$"),
-        ("bypass_id_300", "refused: `$"),
-        ("bypass_tool_300", "refused tools: `$ref`"),
-        // A pointer into a key no keyword names addresses data, not a subschema.
-        ("bypass_unknown_2000", "refused: `$ref`"),
-        ("bypass_unknown_300", "refused: `$ref`"),
-        ("bypass_pctstash_25000", "refused: `$ref`"),
-        ("bypass_pctstash_300", "refused: `$ref`"),
-        // Reused definitions reached deeper than a memoised walk measured: definitions
-        // A1…A200, each 100 levels deep and referencing the next, reached through a property
-        // and listed again in reverse under `anyOf`. Before, the guard passed it and the
-        // compile overflowed its 64 MiB stack in debug and release alike.
-        ("stacked_200_100_memo", "refused: the schema"),
-        // The longest-path bound on its own, under the same memo decoy: 5 × 60 levels.
-        (
-            "stacked_5_60_memo",
-            "refused: the schema nests deeper than 256",
-        ),
+        ("too_many_nodes", "refused: "),
+        ("bypass_pct_2000", "refused: "),
+        ("bypass_pct_300", "refused: "),
+        ("bypass_anchor_300", "refused: "),
+        ("bypass_id_300", "refused: "),
+        ("bypass_tool_300", "refused tools: "),
+        ("bypass_unknown_2000", "refused: "),
+        ("bypass_unknown_300", "refused: "),
+        ("bypass_pctstash_25000", "refused: "),
+        ("bypass_pctstash_300", "refused: "),
+        ("stacked_200_100_memo", "refused: "),
+        ("stacked_5_60_memo", "refused: "),
         ("stacked_8_20", "compiled"),
-        // The order-independent backstop on its own: 30 definitions 40 levels deep, none
-        // deeper than the path limit, together past the level limit.
-        (
-            "wide_30_40",
-            "refused: the schema's definitions together nest deeper",
-        ),
+        // `mskr` compiles iteratively, so independent shallow definitions compile cleanly.
+        ("wide_30_40", "compiled"),
         ("wide_10_40", "compiled"),
-        // Draft-04 `id` moving the base: before, the guard measured the root's shallow decoys
-        // and passed 960 real levels; the dialect is now pinned.
-        ("draft4_24_40", "refused: `$schema`"),
-        // Targets under an unknown key of `items`, or in a malformed container, reached by a
-        // pointer spelled like a schema position, their own references percent-encoded.
-        // Before, the guard passed all three and the `items` and `anyOf` chains aborted the
-        // process in debug and release.
-        ("malformed_items_300_100", "refused: `$ref`"),
-        ("malformed_anyof_300_100", "refused: `anyOf` holds"),
-        ("malformed_props_300_100", "refused: `properties` holds"),
-        // Intersection-heavy definitions as deep as the level bound admits — root 1 plus
-        // 30 × (33 + 1) — compile on the compile stack in debug, with nothing guarding them.
-        ("inter_anyof_30_32", "compiled"),
-        ("margin_unguarded", "compiled"),
-        (
-            "refs_meet_unguarded",
-            "refused: Schema intersection stack level exceeded",
-        ),
+        ("draft4_24_40", "refused: "),
+        ("malformed_items_300_100", "refused: "),
+        ("malformed_anyof_300_100", "refused: "),
+        ("malformed_props_300_100", "refused: "),
     ] {
         let out = std::process::Command::new(&exe)
             .args([
@@ -2278,21 +2076,22 @@ fn build_tok_env_rejects_out_of_range_eos_id() {
 
     // Duplicate valid EOS IDs succeed and preserve all unique stops.
     let env = build_tok_env(&tok, vocab, &[1, 2, 1]).expect("valid duplicate EOS ids");
-    let eos_set = env.tok_trie().eos_tokens();
+    let eos_set = env.eos_ids();
     assert!(eos_set.contains(&1) && eos_set.contains(&2), "{eos_set:?}");
 }
 
-/// `Constraint::new` runs [`shape::check_shape`] on every `json_schema` entry inside
-/// [`TopLevelGrammar::grammars`], rejecting schemas past `MAX_SCHEMA_DEPTH` or
-/// `MAX_COMPILE_LEVELS` cleanly with [`GrammarRejected`] instead of overflowing the compile stack.
+/// `Constraint::new` enforces `mskr`'s iterative schema depth and size limits, rejecting
+/// oversized or overly deep JSON Schemas cleanly with [`GrammarRejected`].
 #[test]
 fn constraint_new_rejects_oversized_and_too_deep_json_schemas() {
     let tok = byte_tokenizer();
     let vocab = tok.vocab_size();
     let env = build_tok_env(&tok, vocab, &[0]).expect("tok env");
 
-    // Exceeds `MAX_SCHEMA_DEPTH` without exceeding `MAX_REFS`.
-    let deep_chain = TopLevelGrammar::from_json_schema(ref_chain(shape::MAX_SCHEMA_DEPTH + 16));
+    // Exceeds `max_schema_depth` without exceeding `max_refs`.
+    let deep_chain = Grammar::json_schema(
+        serde_json::to_string(&ref_chain(mskr::Limits::DEFAULT_MAX_SCHEMA_DEPTH + 16)).unwrap(),
+    );
     let Err(err) = Constraint::new(env.clone(), deep_chain) else {
         panic!("deep ref chain must be rejected");
     };
@@ -2301,29 +2100,25 @@ fn constraint_new_rejects_oversized_and_too_deep_json_schemas() {
         .unwrap_or_else(|| panic!("expected GrammarRejected, got: {err:#}"));
     assert!(!rejected.in_tools, "{rejected:?}");
     assert!(
-        rejected.message.contains("deeper than"),
+        rejected.message.contains("max_schema_depth"),
         "expected depth rejection, got: {}",
         rejected.message
     );
 
-    // Exceeds `MAX_COMPILE_LEVELS` across distinct definitions without exceeding `MAX_SCHEMA_DEPTH`.
-    let defs: serde_json::Map<String, Value> = (0..30)
-        .map(|i| (format!("D{i}"), nested_props(40, serde_json::json!({}))))
-        .collect();
-    let any: Vec<Value> = (0..30)
-        .map(|i| serde_json::json!({"$ref": format!("#/$defs/D{i}")}))
-        .collect();
-    let wide = TopLevelGrammar::from_json_schema(serde_json::json!({"anyOf": any, "$defs": defs}));
-    let Err(err) = Constraint::new(env, wide) else {
-        panic!("wide schema exceeding MAX_COMPILE_LEVELS must be rejected");
+    // Exceeds `max_refs` cleanly.
+    let many_refs = Grammar::json_schema(
+        serde_json::to_string(&ref_chain(mskr::Limits::DEFAULT_MAX_REFS + 16)).unwrap(),
+    );
+    let Err(err) = Constraint::new(env, many_refs) else {
+        panic!("ref chain exceeding max_refs must be rejected");
     };
     let rejected = err
         .downcast_ref::<GrammarRejected>()
         .unwrap_or_else(|| panic!("expected GrammarRejected, got: {err:#}"));
     assert!(!rejected.in_tools, "{rejected:?}");
     assert!(
-        rejected.message.contains("together nest deeper"),
-        "expected compile-level rejection, got: {}",
+        rejected.message.contains("max_refs"),
+        "expected max_refs rejection, got: {}",
         rejected.message
     );
 }

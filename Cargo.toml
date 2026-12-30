@@ -144,7 +144,7 @@ sha2 = "0.10"
 indicatif = "0.17"
 dirs = "5"
 tknz = "0.1"
-llguidance = "1"
+mskr = { version = "0.2.0", features = ["tknz"] }
 
 # The shared lints: a member takes them with `workspace = true` under `[lints]`.
 # A member not clean yet usually keeps `[lints]` empty, since cargo warns about one without and CI denies it.

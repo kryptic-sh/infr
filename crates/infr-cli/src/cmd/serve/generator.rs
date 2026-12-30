@@ -8,7 +8,7 @@ use super::*;
 /// (`infr_chat::render_chat_oai`, model-independent), generates through the SAME `ChatModel`
 /// primitive `infr run`/`bench` drive (persistent session ⇒ per-request suffix-only prefill), and
 /// streams through the same `ChatStream` splitter (reasoning/content/auto-parsed tool calls).
-/// Grammar-FORCED tool_choice and `response_format` build an llguidance constraint and generate
+/// Grammar-FORCED tool_choice and `response_format` build an `mskr` constraint and generate
 /// through `generate_constrained` (llama.cpp-parity reliability); auto/none stream through the
 /// parser.
 /// SERIALISED: the backend is a `&mut`-only `ChatModel` with a single KV session, so concurrent

@@ -2394,11 +2394,9 @@ fn cpu_mtp_constrained_turn_and_stochastic_reuse_match_baseline() {
     // Turn 2: constrained turn advances trunk state without updating the MTP head.
     let env =
         crate::grammar::build_tok_env(chat.render_model().tokenizer(), 16, &[15]).expect("tok env");
-    let mut constraint = crate::grammar::Constraint::new(
-        env,
-        llguidance::api::TopLevelGrammar::from_lark("start: \"efgh\"".to_string()),
-    )
-    .expect("constraint");
+    let mut constraint =
+        crate::grammar::Constraint::new(env, mskr::Grammar::lark("start: \"efgh\""))
+            .expect("constraint");
     let p2 = format!("{p1}{r1}a");
     let mut r2 = String::new();
     let s2 = chat

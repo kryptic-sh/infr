@@ -69,7 +69,7 @@ allow-wildcard-paths = true
 # NOT gated, deliberately, and this is the one place worth explaining rather
 # than pretending. The duplicate set is dominated by pairs we do not control
 # (such as the Windows `windows-sys` families and transitive version pins from
-# `reqwest`, `llguidance`, and `axum`). Turning this to `deny` today means a
+# `reqwest` and `axum`). Turning this to `deny` today means a
 # skip list of other people's version pins — `cargo deny check bans` prints the
 # current set.
 multiple-versions = "allow"

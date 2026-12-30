@@ -280,7 +280,7 @@ impl SeamModel {
         self.generate_cpu_constrained(prompt, max_new, None, req, on_piece)
     }
 
-    /// [`Self::generate_cpu`] with an optional llguidance grammar constraint applied to the decode
+    /// [`Self::generate_cpu`] with an optional `mskr` grammar constraint applied to the decode
     /// (serve's forced `tool_choice`), through the same runner path the Vulkan session uses.
     pub fn generate_cpu_constrained(
         &self,

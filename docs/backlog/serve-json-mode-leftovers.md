@@ -7,16 +7,6 @@ preparing a request before it takes a slot have shipped. Left, all read in code
 unless marked. The decisions and what JSON mode does are in `docs/server.md`,
 "Tool calls and constrained replies" and "Request fields" (`max_tokens: -1`):
 
-- **Numbers in intersected subschemas keep only the schema's own bounds**
-  (`allOf`, applicators beside sibling keywords, a property matching a pattern
-  property, definitions referenced from those places): adding bounds or the
-  any-value definition there makes llguidance refuse valid schemas. A digit run
-  there can still reach `max_tokens`.
-- **The stack measurements behind `MAX_COMPILE_LEVELS` are debug-build ones**;
-  intersection-heavy chains were not re-measured in release, where frames are
-  smaller. `the_keyword_lists_match_the_installed_llguidance` notices an
-  llguidance upgrade that refuses or implements a listed keyword, not one that
-  starts implementing a keyword infr treats as an annotation.
 - **The `/v1/chat/completions` prompt is still tokenized twice**
   (`prepare_for_server`) — once to count it, once inside the backend, which
   takes text. `/v1/completions` was fixed via `prepare_completion_for_server`
@@ -27,7 +17,3 @@ unless marked. The decisions and what JSON mode does are in `docs/server.md`,
   `max_prompt_tokens` overrides on `SpecMetalChat` in `chat/metal.rs`; JSON mode
   on Metal; the DiffusionGemma reply trim on a real model (its sizing is tested
   as a pure function).
-
-Known issue:
-[`llguidance`'s decimal arithmetic cannot enforce some number limits](../known-issues.md#llguidances-decimal-arithmetic-cannot-enforce-some-number-limits),
-[`llguidance` refuses valid schemas with added bounds in intersections](../known-issues.md#llguidance-refuses-valid-schemas-with-added-bounds-in-intersections).

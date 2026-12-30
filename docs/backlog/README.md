@@ -6,7 +6,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Waiting on the owner
 
-- [Which dependencies to replace with our own crates, and in what order](bespoke-crate-order.md)
 - [Which of the Bonsai fork's optional extras to build](bonsai-fork-extras.md)
 - [The chat route adds a BOS only where the template writes one](chat-bos-policy.md)
 - [Text parts of a message are joined with nothing between them](chat-text-parts-separator.md)

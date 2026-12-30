@@ -97,38 +97,6 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 
-## `llguidance`'s decimal arithmetic cannot enforce some number limits
-
-- **Affects:** `llguidance` 1.11.0 and `derivre` 0.3.13 (`Cargo.lock`);
-  `grammar/caps.rs` was written against `llguidance` 1.9.
-- **Looks like:** a `400` for a schema with a very fine or very large
-  `multipleOf`, two steps that combine badly, or an integer bound beyond `i64`.
-- **Cause:** its `multipleOf` matcher works in 32 bits, so a step finer than
-  `NUMBER_STEP` is computed wrong; a large enough coefficient is compiled slowly
-  or fails at the first mask; it holds integer bounds as `i64`; and its float
-  conversion mangles a step such as `0.0007`.
-- **Avoid it:** `check_schema` in `crates/infr-llama/src/grammar/caps.rs`
-  refuses the others, with `MAX_STEP_COEFFICIENT` as infr's safety margin on the
-  coefficient, while `0.0007` gets `llguidance`'s own error; `cap_numbers`
-  inserts no finer step ([server reference](server.md),
-  [what is left](backlog/serve-json-mode-leftovers.md)).
-- **Upstream:** not reported.
-- **Delete when:** unknown, retry at the next upgrade.
-
-## `llguidance` refuses valid schemas with added bounds in intersections
-
-- **Affects:** `llguidance` 1.11.0 (`Cargo.lock`); `grammar/caps.rs` was written
-  against 1.9.
-- **Looks like:** a valid schema is refused once number bounds or the "any
-  value" definition are added inside `allOf`, an applicator beside sibling
-  keywords, or a property that also matches a pattern property.
-- **Cause:** not known.
-- **Avoid it:** infr adds nothing there, so a run of digits there can reach
-  `max_tokens` ([server reference](server.md),
-  [what is left](backlog/serve-json-mode-leftovers.md)).
-- **Upstream:** not reported.
-- **Delete when:** unknown, retry at the next upgrade.
-
 ## A GitHub macOS job never gets a runner
 
 - **Affects:** the `macos` job on GitHub-hosted runners.

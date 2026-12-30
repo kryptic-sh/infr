@@ -285,7 +285,7 @@ pub(super) fn settle_sampling<'a>(
     // GPU-resident greedy sampling (`Op::Argmax` appended to the decode graph): only the 4-byte
     // token id is read back per step — the [vocab] logits stay in VRAM (downloaded only for the
     // one-time `logits_out` hook). Grammar-constrained decodes need host logits every step
-    // (llguidance masking). INFR_GPU_ARGMAX=0 forces the host path (A/B).
+    // (`mskr` grammar masking). INFR_GPU_ARGMAX=0 forces the host path (A/B).
     let gpu_argmax = (sampler.temp <= 0.0 || sampler.top_k == 1)
         && !constrained
         && !host_penalize

@@ -881,6 +881,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Replaced `llguidance`, `toktrie`, and `derivre` with `mskr`** — JSON Schema,
+  regex, and Lark grammar-constrained decoding in `infr-llama` now run on our
+  pure-Rust `mskr` (`0.2.0`, `features = ["tknz"]`) crate, deleting
+  `grammar/caps.rs` and `grammar/shape.rs`, dropping 22 packages from
+  `Cargo.lock` (272 total alongside `tknz` and `jnjr`), and retiring both
+  `llguidance` entries from `docs/known-issues.md`.
 - **Replaced `minijinja` and `minijinja-contrib` with `jnjr`** — chat template
   compilation and rendering in `infr-chat` now run on our pure-Rust `jnjr`
   (`0.1.0`, `features = ["serde"]`) crate, deleting all 6 `minijinja` shim

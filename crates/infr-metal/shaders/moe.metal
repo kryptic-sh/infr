@@ -188,23 +188,25 @@ kernel void moe_map(device const uint* tbl [[buffer(0)]],
     tpe[tid] = n;
 }
 
-struct MoeCmmParams { uint in_f; uint out_f; uint n_used; uint cap; uint row0; uint ntt; };
+struct MoeCmmParams { uint in_f; uint out_f; uint n_used; uint cap; uint row0; uint ntt; uint has_down_scale; };
 // DIVROW: gate/up read x[row0 + t/n_used]; down (DIVROW=0) reads its (row, slot) activation row.
-// WSCALE: fold the routing weight tbl[(row0 + t/n_used)*(2*n_used) + n_used + t%n_used] during the scatter.
-#define MOE_CMM_KERNEL(NAME, DEC, DIVROW, WSCALE)                                                 \
-kernel void NAME(device const float*  x     [[buffer(0)]],                                       \
-                 device const uchar*  codes [[buffer(1)]],                                       \
-                 device const uchar*  scm   [[buffer(2)]],                                       \
-                 device const uchar*  dd    [[buffer(3)]],                                       \
-                 device float*        dst   [[buffer(4)]],                                       \
-                 device const uint*   ids   [[buffer(5)]],                                       \
-                 device const uint*   tpe   [[buffer(6)]],                                       \
-                 device const uint*   tbl   [[buffer(7)]],                                       \
-                 device const float*  srow  [[buffer(8)]],                                       \
-                 constant MoeCmmParams& p   [[buffer(9)]],                                       \
-                 uint gid  [[thread_position_in_grid]],                                          \
-                 uint lane [[thread_index_in_simdgroup]],                                        \
-                 uint sgid [[simdgroup_index_in_threadgroup]]) {                                 \
+// WSCALE: fold the routing weight tbl[(row0 + t/n_used)*(2*n_used) + n_used + t%n_used] (and
+// optional per-expert down_scale[e]) during the scatter.
+#define MOE_CMM_KERNEL(NAME, DEC, QK, BLKB, DIVROW, WSCALE)                                       \
+kernel void NAME(device const float*  x          [[buffer(0)]],                                   \
+                 device const uchar*  codes_all  [[buffer(1)]],                                   \
+                 device const uchar*  scm        [[buffer(2)]],                                   \
+                 device const uchar*  dd         [[buffer(3)]],                                   \
+                 device float*        dst        [[buffer(4)]],                                   \
+                 device const uint*   ids        [[buffer(5)]],                                   \
+                 device const uint*   tpe        [[buffer(6)]],                                   \
+                 device const uint*   tbl        [[buffer(7)]],                                   \
+                 device const float*  srow       [[buffer(8)]],                                   \
+                 device const float*  down_scale [[buffer(9)]],                                   \
+                 constant MoeCmmParams& p        [[buffer(10)]],                                  \
+                 uint gid  [[thread_position_in_grid]],                                           \
+                 uint lane [[thread_index_in_simdgroup]],                                         \
+                 uint sgid [[simdgroup_index_in_threadgroup]]) {                                  \
     uint tgix = gid / 128u;                                                                       \
     uint nto = p.out_f / 64u;                                                                     \
     uint e = tgix / (p.ntt * nto);                                                                \
@@ -237,9 +239,10 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
     for (uint i = 0; i < 8u; i++) mc[i] = simdgroup_float8x8(0.0f);                               \
                                                                                                   \
     uint nb = p.in_f >> 4;                                                                        \
-    ulong ebase = (ulong)e * p.out_f * nb;   /* expert's first block index */                     \
+    ulong row_b = (ulong)(p.in_f / (QK)) * (BLKB);                                                \
+    device const uchar* codes = codes_all + (ulong)e * p.out_f * row_b;                           \
     for (uint k0 = 0; k0 < p.in_f; k0 += 32u) {                                                   \
-        ulong bi = ebase + (ulong)(ro + lr0) * nb + (ulong)(k0 >> 4) + il0;                       \
+        ulong bi = (ulong)(ro + lr0) * nb + (ulong)(k0 >> 4) + il0;                               \
         float wk[16];                                                                             \
         DEC(wk)                                                                                   \
         device const float4* yy =                                                                 \
@@ -294,12 +297,13 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
         simdgroup_store(mc[i], tc + 8u * (i & 3u) + 8u * 64u * (i >> 2), 64u);                    \
     threadgroup_barrier(mem_flags::mem_threadgroup);                                              \
     if (sgid == 0u) {                                                                             \
+        float ds = (WSCALE && p.has_down_scale != 0u) ? down_scale[e] : 1.0f;                     \
         for (uint j = lane; j < nr1; j += 32u) {                                                  \
             uint t = ids[e * p.cap + tt0 + j];                                                    \
             uint xrow_j = DIVROW ? (p.row0 + t / p.n_used) : t;                                   \
             float w = WSCALE                                                                      \
                 ? as_type<float>(tbl[(ulong)(p.row0 + t / p.n_used) * (2u * p.n_used)             \
-                                     + p.n_used + t % p.n_used])                                  \
+                                     + p.n_used + t % p.n_used]) * ds                             \
                 : 1.0f;                                                                           \
             float sc = w * srow[xrow_j];                                                          \
             device float* d2 = dst + (ulong)t * p.out_f + ro;                                     \
@@ -308,10 +312,18 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
         }                                                                                         \
     }                                                                                             \
 }
-MOE_CMM_KERNEL(linear_q4k_cmm_id,   DEC16_Q4K, 1, 0)
-MOE_CMM_KERNEL(linear_q4k_cmm_id_w, DEC16_Q4K, 0, 1)
-MOE_CMM_KERNEL(linear_q6k_cmm_id,   DEC16_Q6K, 1, 0)
-MOE_CMM_KERNEL(linear_q6k_cmm_id_w, DEC16_Q6K, 0, 1)
+MOE_CMM_KERNEL(linear_q4k_cmm_id,    DEC16_Q4K,  256u, 144ul, 1, 0)
+MOE_CMM_KERNEL(linear_q4k_cmm_id_w,  DEC16_Q4K,  256u, 144ul, 0, 1)
+MOE_CMM_KERNEL(linear_q6k_cmm_id,    DEC16_Q6K,  256u, 210ul, 1, 0)
+MOE_CMM_KERNEL(linear_q6k_cmm_id_w,  DEC16_Q6K,  256u, 210ul, 0, 1)
+MOE_CMM_KERNEL(linear_q8_0_cmm_id,   DEC16_Q8_0,  32u,  34ul, 1, 0)
+MOE_CMM_KERNEL(linear_q8_0_cmm_id_w, DEC16_Q8_0,  32u,  34ul, 0, 1)
+MOE_CMM_KERNEL(linear_q5_0_cmm_id,   DEC16_Q5_0,  32u,  22ul, 1, 0)
+MOE_CMM_KERNEL(linear_q5_0_cmm_id_w, DEC16_Q5_0,  32u,  22ul, 0, 1)
+MOE_CMM_KERNEL(linear_q5k_cmm_id,    DEC16_Q5K,  256u, 176ul, 1, 0)
+MOE_CMM_KERNEL(linear_q5k_cmm_id_w,  DEC16_Q5K,  256u, 176ul, 0, 1)
+MOE_CMM_KERNEL(linear_q4_0_cmm_id,   DEC16_Q4_0,  32u,  18ul, 1, 0)
+MOE_CMM_KERNEL(linear_q4_0_cmm_id_w, DEC16_Q4_0,  32u,  18ul, 0, 1)
 #undef MOE_CMM_KERNEL
 
 // Weighted expert sum: slot-ascending order matches the CPU reference.

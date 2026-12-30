@@ -113,6 +113,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal grouped `cmm_id` MoE for `fused_gate_up`, `down_scale`, and 6 quant
+  formats (DiffusionGemma S4a)** — lifted the `!fused_gate_up` and
+  `down_scale.is_none()` exclusions from Metal's expert-grouped cooperative GEMM
+  path (`crates/infr-metal/src/exec/moe.rs`), added single-dispatch
+  `out_f = 2 * nffx` fused gate+up grouped execution and epilogue-folded
+  `down_scale[e]`, and instantiated `*_cmm_id` / `*_cmm_id_w` for `Q4_K`,
+  `Q6_K`, `Q8_0`, `Q5_0`, `Q5_K`, and `Q4_0` with `ulong` per-expert byte
+  offsets (targeting 68.2% of M3 Max DiffusionGemma GPU time; also accelerates
+  Gemma 4 26B-A4B on Metal, #224).
 - **Persistent `DiffusionGemmaSession` reuse in `infr bench` and Metal F16
   `sc_embT` verification (DiffusionGemma S3)** — exposed
   `DiffusionGemmaSession::reset()` (clearing KV and ping validity while

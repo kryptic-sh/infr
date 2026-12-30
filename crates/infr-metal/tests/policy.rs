@@ -32,7 +32,7 @@ fn every_embed_gather_format_has_a_kernel_in_the_library() {
 
 /// Three different kernels, so that each of the route's dispatches has its own to fail on.
 fn mixed_cmm_id_kernels() -> [&'static str; 3] {
-    moe_grouped::cmm_id_kernels(DType::Q4K, DType::Q6K, DType::Q4K)
+    moe_grouped::cmm_id_kernels(DType::Q4K, DType::Q6K, DType::Q4K).expect("Q4K/Q6K supported")
 }
 
 #[test]
@@ -47,12 +47,193 @@ fn the_grouped_moe_route_names_each_bank_by_its_dtype_and_role() {
     );
     assert_eq!(
         moe_grouped::cmm_id_kernels(DType::Q6K, DType::Q4K, DType::Q6K),
-        [
+        Some([
             "linear_q6k_cmm_id",
             "linear_q4k_cmm_id",
             "linear_q6k_cmm_id_w"
+        ])
+    );
+    assert_eq!(
+        moe_grouped::cmm_id_kernels(DType::Q4K, DType::Q4K, DType::Q8_0),
+        Some([
+            "linear_q4k_cmm_id",
+            "linear_q4k_cmm_id",
+            "linear_q8_0_cmm_id_w"
+        ])
+    );
+    assert_eq!(
+        moe_grouped::cmm_id_kernels(DType::Q5K, DType::Q5_0, DType::Q4_0),
+        Some([
+            "linear_q5k_cmm_id",
+            "linear_q5_0_cmm_id",
+            "linear_q4_0_cmm_id_w"
+        ])
+    );
+
+    let library = include_str!("../shaders/moe.metal");
+    for (dt, plain, weighted) in [
+        (DType::Q4K, "linear_q4k_cmm_id", "linear_q4k_cmm_id_w"),
+        (DType::Q6K, "linear_q6k_cmm_id", "linear_q6k_cmm_id_w"),
+        (DType::Q8_0, "linear_q8_0_cmm_id", "linear_q8_0_cmm_id_w"),
+        (DType::Q5_0, "linear_q5_0_cmm_id", "linear_q5_0_cmm_id_w"),
+        (DType::Q5K, "linear_q5k_cmm_id", "linear_q5k_cmm_id_w"),
+        (DType::Q4_0, "linear_q4_0_cmm_id", "linear_q4_0_cmm_id_w"),
+    ] {
+        assert_eq!(
+            moe_grouped::cmm_id_kernels(dt, dt, dt),
+            Some([plain, plain, weighted]),
+            "{dt:?}"
+        );
+        assert!(
+            library.contains(&format!("MOE_CMM_KERNEL({plain},")),
+            "{plain} missing from moe.metal"
+        );
+        assert!(
+            library.contains(&format!("MOE_CMM_KERNEL({weighted},")),
+            "{weighted} missing from moe.metal"
+        );
+    }
+
+    for unsupported in [
+        DType::F32,
+        DType::F16,
+        DType::Bf16,
+        DType::Mxfp4,
+        DType::Q4_1,
+    ] {
+        assert_eq!(
+            moe_grouped::cmm_id_kernels(unsupported, DType::Q4K, DType::Q4K),
+            None,
+            "gate {unsupported:?}"
+        );
+        assert_eq!(
+            moe_grouped::cmm_id_kernels(DType::Q4K, unsupported, DType::Q4K),
+            None,
+            "up {unsupported:?}"
+        );
+        assert_eq!(
+            moe_grouped::cmm_id_kernels(DType::Q4K, DType::Q4K, unsupported),
+            None,
+            "down {unsupported:?}"
+        );
+    }
+}
+
+#[test]
+fn the_grouped_moe_route_accepts_fused_gate_up_and_down_scale() {
+    use infr_core::graph::{Activation, Graph, MoeGating, Op};
+    use infr_core::tensor::TensorDesc;
+
+    // DiffusionGemma / Gemma 4 26B-A4B shape: ne = 2816, nffx = 704 (64-aligned, not 256-aligned),
+    // fused_gate_up + down_scale, Q4_K gate/up + Q8_0 down.
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![16, 2816], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![128, 2816], DType::F32));
+    let gate_up = g.weight(TensorDesc::new(vec![128, 1408, 2816], DType::Q4K));
+    let down = g.weight(TensorDesc::new(vec![128, 2816, 704], DType::Q8_0));
+    let down_scale = g.weight(TensorDesc::new(vec![128], DType::F32));
+    let bias = g.weight(TensorDesc::new(vec![128, 704], DType::F32));
+    let down_bias = g.weight(TensorDesc::new(vec![128, 2816], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![16, 2816], DType::F32));
+    let base = Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate_up,
+        up_exps: gate_up,
+        down_exps: down,
+        in_scale: None,
+        down_scale: Some(down_scale),
+        fused_gate_up: true,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: 2816,
+        n_expert: 128,
+        n_used: 8,
+        n_ff_exp: 704,
+        scale: 1.0,
+        act: Activation::Gelu,
+        gating: MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    };
+    assert!(moe_grouped::moe_ffn_on_device(
+        &base,
+        &g,
+        &MetalCfg::default()
+    ));
+    let kerns = moe_grouped::moe_grouped_kernels(&base, &g)
+        .expect("fused_gate_up + down_scale should be grouped-eligible");
+    assert_eq!(
+        kerns,
+        [
+            "linear_q4k_cmm_id",
+            "linear_q4k_cmm_id",
+            "linear_q8_0_cmm_id_w"
         ]
     );
+    assert!(moe_grouped::takes_grouped(
+        16,
+        2816,
+        704,
+        128,
+        kerns,
+        |_| Some(moe_grouped::CMM_ID_THREADS)
+    ));
+
+    // Exclusions stay on the chunked GEMV path: ungated, weight_before, and *_exps_b.
+    let mut ungated = base.clone();
+    if let Op::MoeFfn {
+        ungated: u,
+        fused_gate_up: f,
+        ..
+    } = &mut ungated
+    {
+        *u = true;
+        *f = false;
+    }
+    assert_eq!(moe_grouped::moe_grouped_kernels(&ungated, &g), None);
+
+    let mut wb = base.clone();
+    if let Op::MoeFfn { weight_before, .. } = &mut wb {
+        *weight_before = true;
+    }
+    assert_eq!(moe_grouped::moe_grouped_kernels(&wb, &g), None);
+
+    let mut gb = base.clone();
+    if let Op::MoeFfn { gate_exps_b, .. } = &mut gb {
+        *gate_exps_b = Some(bias);
+    }
+    assert_eq!(moe_grouped::moe_grouped_kernels(&gb, &g), None);
+
+    let mut ub = base.clone();
+    if let Op::MoeFfn { up_exps_b, .. } = &mut ub {
+        *up_exps_b = Some(bias);
+    }
+    assert_eq!(moe_grouped::moe_grouped_kernels(&ub, &g), None);
+
+    let mut db = base;
+    if let Op::MoeFfn {
+        down_exps_b,
+        down_scale: ds,
+        ..
+    } = &mut db
+    {
+        *down_exps_b = Some(down_bias);
+        *ds = None;
+    }
+    assert_eq!(moe_grouped::moe_grouped_kernels(&db, &g), None);
 }
 
 #[test]
@@ -74,7 +255,7 @@ fn the_grouped_moe_route_needs_every_kernel_it_dispatches() {
 
 #[test]
 fn the_grouped_moe_route_asks_for_a_shared_gate_and_up_kernel_once() {
-    let kernels = moe_grouped::cmm_id_kernels(DType::Q4K, DType::Q4K, DType::Q4K);
+    let kernels = moe_grouped::cmm_id_kernels(DType::Q4K, DType::Q4K, DType::Q4K).expect("Q4K");
     let mut asked = Vec::new();
     assert!(moe_grouped::takes_grouped(16, 256, 256, 8, kernels, |k| {
         asked.push(k);

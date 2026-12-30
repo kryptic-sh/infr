@@ -111,7 +111,7 @@ total GPU device time):
 - **Verified by:** `infr-metal` `linear` kernel-name unit test and `infr-cli`
   bench tests.
 
-### S4a — Metal grouped `cmm_id` MoE for `fused_gate_up`, `down_scale`, and additional quant formats
+### S4a — Metal grouped `cmm_id` MoE for `fused_gate_up`, `down_scale`, and additional quant formats _(implemented)_
 
 - **Code (targets 68.24% of M3 Max GPU time — 46.2s / 30.2 ms per layer):**
   - Lift the `!fused_gate_up` and `down_scale.is_none()` exclusions from

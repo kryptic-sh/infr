@@ -1112,6 +1112,122 @@ fn moe_ffn_large_activations_grouped_cmm_parity() {
     }
 }
 
+/// Grouped MoE prefill (`*_cmm_id` + `*_cmm_id_w`) with `fused_gate_up = true` and
+/// `down_scale = Some(...)` across `Q4_K`, `Q6_K`, `Q8_0`, `Q5_0`, `Q5_K`, and `Q4_0`
+/// (including mixed bank dtypes and non-256-multiple `nff` on 32-block down banks).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_fused_gate_up_down_scale_grouped_cmm_parity() {
+    use super::quant_synth::{quantize_q4_0, quantize_q8_0, synth_q5_0, synth_q5k};
+
+    let make_bank = |dt: DType, n_elem: usize, seed: u32| -> Vec<u8> {
+        match dt {
+            DType::Q4K => synth_q4k(n_elem, seed),
+            DType::Q6K => synth_q6k(n_elem, seed),
+            DType::Q5K => synth_q5k(n_elem, seed),
+            DType::Q8_0 => quantize_q8_0(&rand_f32(n_elem, seed as u64)),
+            DType::Q5_0 => synth_q5_0(n_elem, seed),
+            DType::Q4_0 => quantize_q4_0(&rand_f32(n_elem, seed as u64)),
+            other => panic!("unexpected dtype {other:?}"),
+        }
+    };
+
+    let cases = [
+        (
+            DType::Q4K,
+            DType::Q6K,
+            256usize,
+            256usize,
+            "linear_q4k_cmm_id",
+            "linear_q6k_cmm_id_w",
+            1100u32,
+        ),
+        (
+            DType::Q5K,
+            DType::Q8_0,
+            256,
+            128,
+            "linear_q5k_cmm_id",
+            "linear_q8_0_cmm_id_w",
+            1110,
+        ),
+        (
+            DType::Q5_0,
+            DType::Q4_0,
+            128,
+            128,
+            "linear_q5_0_cmm_id",
+            "linear_q4_0_cmm_id_w",
+            1120,
+        ),
+    ];
+
+    let (rows, n_expert, n_used) = (20usize, 6usize, 2usize);
+    let ds_vals = [-1.5f32, 0.25, 2.0, -0.75, 1.25, 0.5];
+
+    for (gdt, ddt, ne, nff, gate_kern, down_kern, seed) in cases {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+        let gate_up = g.weight(TensorDesc::new(vec![n_expert, 2 * nff, ne], gdt));
+        let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], ddt));
+        let down_scale = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+        g.push(Op::MoeFfn {
+            x,
+            router_x: x,
+            router,
+            gate_exps: gate_up,
+            up_exps: gate_up,
+            down_exps: down,
+            in_scale: None,
+            down_scale: Some(down_scale),
+            fused_gate_up: true,
+            ungated: false,
+            router_ne: 0,
+            dst,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: n_used as u32,
+            n_ff_exp: nff as u32,
+            scale: 1.0,
+            act: infr_core::graph::Activation::Gelu,
+            gating: infr_core::graph::MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            router_b: None,
+            gate_exps_b: None,
+            up_exps_b: None,
+            down_exps_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+        });
+        let xs: Vec<f32> = rand_f32(rows * ne, seed as u64)
+            .into_iter()
+            .map(|v| v * 0.05)
+            .collect();
+        let bound = vec![
+            (x, f32_bytes(&xs)),
+            (router, f32_bytes(&rand_f32(n_expert * ne, seed as u64 + 1))),
+            (gate_up, make_bank(gdt, n_expert * 2 * nff * ne, seed + 2)),
+            (down, make_bank(ddt, n_expert * ne * nff, seed + 3)),
+            (down_scale, f32_bytes(&ds_vals)),
+        ];
+        assert_moe_device_parity(
+            &g,
+            &bound,
+            dst,
+            rows * ne,
+            5e-3,
+            &["row_scale_f16", "gatedact_f32", gate_kern, down_kern],
+        );
+    }
+}
+
 /// `Op::MoeRoute` matches the CPU reference for both `dst_ids` and `dst_scores` across all four
 /// `MoeGating` modes, optional `router_b`, optional `exp_probs_b`, and group-limited `-inf`
 /// masking.

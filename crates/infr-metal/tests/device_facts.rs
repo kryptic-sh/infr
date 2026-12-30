@@ -120,6 +120,14 @@ fn cap_checked_kernels() -> Vec<(String, u64)> {
         "linear_q4k_cmm_id_w",
         "linear_q6k_cmm_id",
         "linear_q6k_cmm_id_w",
+        "linear_q8_0_cmm_id",
+        "linear_q8_0_cmm_id_w",
+        "linear_q5_0_cmm_id",
+        "linear_q5_0_cmm_id_w",
+        "linear_q5k_cmm_id",
+        "linear_q5k_cmm_id_w",
+        "linear_q4_0_cmm_id",
+        "linear_q4_0_cmm_id_w",
     ] {
         add(name.into(), 128);
     }

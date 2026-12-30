@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 7900 XTX (RADV NAVI31) (AmdRdna3, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna3 driver=MESA_RADV integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x6803001"
-hash = "7f646f56"
+hash = "442f1b78"
 rows = [
   "radv-rdna3-flash-row-own [class row, maintainer] sets attn_flash.row_own",
   "radv-rdna3-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
@@ -13,6 +13,7 @@ rows = [
   "radv-rdna3-mrows-gqa4 [class row, maintainer] sets attn_mrows.gqa_heads",
   "radv-rdna3-flash-few-rows [class row, maintainer] sets attn_flash.min_head_rows, attn_flash.min_rows",
   "radv-rdna3-moe-coopmat-experts [class row, maintainer] sets moe.coopmat_experts",
+  "radv-rdna3-rmsnorm-fuse-q8-max-rows [class row, maintainer] sets rmsnorm.fuse_q8_max_rows",
   "radv-rx7900xtx-llc [device row, maintainer] sets device.llc_bytes",
   "radv-rx7900xtx-decode-gqa-ladder [device row, maintainer] sets attn_split.decode_gqa_heads",
   "radv-rx7900xtx-logits-direct [device row, maintainer] sets logits.decode_row",
@@ -274,6 +275,7 @@ rows = [
 "rmsnorm.wide_min_dim" = { value = "2048", source = "default" }
 "rmsnorm.fuse_q8" = { value = "true", source = "default" }
 "rmsnorm.fuse_q8_max_dim" = { value = "8192", source = "default" }
+"rmsnorm.fuse_q8_max_rows" = { value = "1", source = "row radv-rdna3-rmsnorm-fuse-q8-max-rows" }
 "rmsnorm.fuse_q8_wide_min_rows" = { value = "32", source = "default" }
 "quant_q8.blocks_per_wg" = { value = "8", source = "fixed" }
 "quant_q8.experts_hi" = { value = "true", source = "default" }

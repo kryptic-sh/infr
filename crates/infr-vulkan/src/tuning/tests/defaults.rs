@@ -201,6 +201,12 @@ fn defaults_are_the_pre_table_rules() {
                 && t.rmsnorm_fuse_q8_max_dim == 8192
                 && t.rmsnorm_fuse_q8_wide_min_rows == 32
         );
+        let expected_max_rows = if id == "rx7900xtx-radv" {
+            1
+        } else {
+            usize::MAX
+        };
+        assert_eq!(t.rmsnorm_fuse_q8_max_rows, expected_max_rows, "{id}");
     }
 }
 
@@ -259,12 +265,14 @@ fn split_policy_matches_the_pre_table_formulas() {
     assert_eq!(fixed.count(1, 1), 3);
 }
 
-/// A norm quantizes in its own dispatch up to `rmsnorm.fuse_q8_max_dim` at any row count, and a
-/// wider row only from `rmsnorm.fuse_q8_wide_min_rows` rows on.
+/// A norm quantizes in its own dispatch up to `rmsnorm.fuse_q8_max_rows` rows, and up to
+/// `rmsnorm.fuse_q8_max_dim` at any row count within that ceiling (or a wider row from
+/// `rmsnorm.fuse_q8_wide_min_rows` rows on).
 #[test]
 fn a_wide_row_fuses_q8_only_from_the_row_limit() {
     let t = crate::tuning::Tuning {
         rmsnorm_fuse_q8_max_dim: 1024,
+        rmsnorm_fuse_q8_max_rows: usize::MAX,
         rmsnorm_fuse_q8_wide_min_rows: 32,
         ..Default::default()
     };
@@ -283,6 +291,26 @@ fn a_wide_row_fuses_q8_only_from_the_row_limit() {
             t.rmsnorm_q8_width_fuses(rows, dim),
             fuses,
             "rows {rows} dim {dim}"
+        );
+    }
+
+    let capped = crate::tuning::Tuning {
+        rmsnorm_fuse_q8_max_dim: 8192,
+        rmsnorm_fuse_q8_max_rows: 1,
+        rmsnorm_fuse_q8_wide_min_rows: 32,
+        ..Default::default()
+    };
+    for (rows, dim, fuses) in [
+        (1, 1024, true),
+        (1, 4096, true),
+        (2, 1024, false),
+        (16, 4096, false),
+        (32, 4096, false),
+    ] {
+        assert_eq!(
+            capped.rmsnorm_q8_width_fuses(rows, dim),
+            fuses,
+            "capped rows {rows} dim {dim}"
         );
     }
 }

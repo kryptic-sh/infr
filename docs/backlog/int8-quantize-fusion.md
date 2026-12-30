@@ -12,12 +12,12 @@ sections.
 - **Still open:**
   - `rmsnorm.fuse_q8_max_dim` is `8192` (`601b33682`); `rmsnorm_q8_parity`
     (4/4), `add_rmsnorm_parity` (2/2), and `rmsnorm.fuse_q8_max_dim` (`1024` vs
-    `8192`) ABBA passed on `Vulkan1` (Raphael iGPU). Still open: full-model
-    tolerance gates on `Vulkan1` (iGPU), and deciding whether multi-row
-    (`m > 1`) `rmsnorm_q8` on discrete cards (`Vulkan0` `pp16` −0.9% to −2.7%
-    from the 256-thread non-wide `exact_div` loop) should shard or gate off
-    above `m = 1` on discrete GPUs (while remaining +0.3% to +0.7% on 2-CU
-    `Vulkan1`).
+    `8192`) ABBA passed on `Vulkan1` (Raphael iGPU). Discrete RDNA3 under RADV
+    now gates multi-row `rmsnorm_q8` off via `rmsnorm.fuse_q8_max_rows = 1`
+    (`radv-rdna3-rmsnorm-fuse-q8-max-rows`, +1.9% to +9.6% across `pp2`..`pp16`
+    on `Vulkan0`, while 2-CU `Vulkan1` keeps the `max` default). Still open:
+    full-model tolerance gates on `Vulkan1` (iGPU), and measuring
+    `rmsnorm.fuse_q8_max_rows` on other discrete GPUs (RDNA4, Arc, NVIDIA).
   - Fuse `-DQ8` into multi-row `m > 1` `Attention`/`Mla` where measured
     beneficial.
   - Optionally fuse `rmsnorm` into the GEMV prologue if warranted, and bring the

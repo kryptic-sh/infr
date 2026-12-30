@@ -314,6 +314,7 @@ fn add_rms_norm_q8_scratch_spans_the_fused_pair_and_its_linear_consumer() {
         mmv_mw_min_elems: 0,
         rmsnorm_fuse_q8: true,
         rmsnorm_fuse_q8_max_dim: 4096,
+        rmsnorm_fuse_q8_max_rows: usize::MAX,
         rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,
         ..Default::default()
     };
@@ -391,6 +392,7 @@ fn q8_producer_aliasing_gate_applies_only_at_rows_one() {
         rmsnorm_wide: true,
         rmsnorm_fuse_q8: true,
         rmsnorm_fuse_q8_max_dim: 4096,
+        rmsnorm_fuse_q8_max_rows: usize::MAX,
         rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,
         ..Default::default()
     };
@@ -529,6 +531,7 @@ fn q8_producer_single_row_gates_wide_build_on_wide_min_dim() {
         rmsnorm_wide_min_dim: 2048,
         rmsnorm_fuse_q8: true,
         rmsnorm_fuse_q8_max_dim: 4096,
+        rmsnorm_fuse_q8_max_rows: usize::MAX,
         rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,
         ..Default::default()
     };

@@ -660,6 +660,7 @@ fn a_fused_linear_add_keeps_its_scratch_off_the_adds_output() {
             gemm_warp_enabled: true,
             rmsnorm_fuse_q8: true,
             rmsnorm_fuse_q8_max_dim: 4096,
+            rmsnorm_fuse_q8_max_rows: usize::MAX,
             rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,
             ..Default::default()
         };
@@ -729,6 +730,7 @@ fn a_wide_add_rms_norm_plans_q8_from_the_row_limit() {
         rmsnorm_wide: true,
         rmsnorm_fuse_q8: true,
         rmsnorm_fuse_q8_max_dim: 1024,
+        rmsnorm_fuse_q8_max_rows: usize::MAX,
         rmsnorm_fuse_q8_wide_min_rows: 4,
         ..Default::default()
     };

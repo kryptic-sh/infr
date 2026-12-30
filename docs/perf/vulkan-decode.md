@@ -1057,6 +1057,35 @@ unsloth `Q4_K_M`, `gatr perf`, ABBA):
   `m == 1` `rmsnorm_wide_q8`. On 2-CU `Vulkan1` (`native_gemm_mmq` at `pp64` and
   `pp512`), `rmsnorm.fuse_q8` gains +0.3% to +0.7% across `pp16`/`pp64`/`pp512`.
 
+- **`rmsnorm.fuse_q8_max_rows` (`max` vs `1`) ABBA on `Vulkan0` (RX 7900 XTX,
+  RADV Mesa `26.3.3-arch1.1`, `gatr perf`, load 7.55 to 5.90, `-r 5`):**
+  `radv-rdna3-rmsnorm-fuse-q8-max-rows` caps discrete RDNA3 under RADV at `1` so
+  single-row decode keeps sharded `rmsnorm_wide_q8` while multi-row prefill
+  (`pp2`..`pp16`) runs unfused `rmsnorm` + `quant_q8` (`INFR_PROF_OPS=1` on
+  `Qwen3-1.7B` `pp16`: 56 `rmsnorm_q8` 777.1 µs + 28 `quant_q8` 111.3 µs = 888.4
+  µs vs 56 `rmsnorm` 340.2 µs + 84 `quant_q8` 229.3 µs = 569.5 µs). The generic
+  default stays `max` so 2-CU `Vulkan1` keeps its +0.3% to +0.7% multi-row win.
+
+  | Model      | Shape    | `max` mean t/s | `1` mean t/s | Change |
+  | ---------- | -------- | -------------: | -----------: | -----: |
+  | Qwen3-0.6B | pp2 d0   |         824.19 |       864.95 | +4.95% |
+  | Qwen3-0.6B | pp4 d0   |        1597.93 |      1677.16 | +4.96% |
+  | Qwen3-0.6B | pp8 d0   |        2745.77 |      2924.74 | +6.52% |
+  | Qwen3-0.6B | pp16 d0  |        3807.39 |      4024.70 | +5.71% |
+  | Qwen3-1.7B | pp2 d0   |         587.16 |       636.85 | +8.46% |
+  | Qwen3-1.7B | pp4 d0   |        1040.31 |      1139.88 | +9.57% |
+  | Qwen3-1.7B | pp8 d0   |        1856.54 |      1922.88 | +3.57% |
+  | Qwen3-1.7B | pp16 d0  |        2854.83 |      2952.45 | +3.42% |
+  | Qwen3-1.7B | tg128 d0 |         467.22 |       462.66 | −0.97% |
+  | Qwen3-8B   | pp2 d0   |         238.72 |       256.93 | +7.62% |
+  | Qwen3-8B   | pp4 d0   |         460.98 |       486.25 | +5.48% |
+  | Qwen3-8B   | pp8 d0   |         786.72 |       818.70 | +4.07% |
+  | Qwen3-8B   | pp16 d0  |        1105.46 |      1126.68 | +1.92% |
+  | Qwen3-8B   | tg128 d0 |         149.76 |       150.26 | +0.33% |
+
+  (`tg128` dispatches the identical sharded `rmsnorm_wide_q8` kernel in both
+  arms; the −0.97% / +0.33% delta is run-to-run variance.)
+
 ## Producer-Q8 fusion and 64-lane RoPE on RX 7900 XTX (2026-12-25)
 
 The Vulkan decode producers that write the next `Linear`'s int8 blocks

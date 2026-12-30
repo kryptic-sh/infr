@@ -74,6 +74,7 @@ fn mmv_memo_chain_spans_producer_to_last_consumer_across_add_bias() {
         mmv_mw_min_elems: 0,
         rmsnorm_fuse_q8: true,
         rmsnorm_fuse_q8_max_dim: 4096,
+        rmsnorm_fuse_q8_max_rows: usize::MAX,
         rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,
         ..Default::default()
     };
@@ -359,6 +360,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
             mmv_mrow_wide_out_f_max: 65536,
             mmv_mrow_m16_wide_out_f_max: 65536,
             rmsnorm_fuse_q8: true,
+            rmsnorm_fuse_q8_max_rows: usize::MAX,
             ..Default::default()
         };
         let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
@@ -426,6 +428,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
         let cfg = crate::test_config();
         let tuning = crate::tuning::Tuning {
             rmsnorm_fuse_q8: true,
+            rmsnorm_fuse_q8_max_rows: usize::MAX,
             gemm_quant_coopmat: true,
             ..Default::default()
         };
@@ -493,6 +496,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
         // Plain NcGemm::Mmq -> fused with mpad = 64.
         let tuning_plain = crate::tuning::Tuning {
             rmsnorm_fuse_q8: true,
+            rmsnorm_fuse_q8_max_rows: usize::MAX,
             gemm_mmq: true,
             gemm_mmq_fallback: true,
             gemm_mmq_lo: [false; crate::tuning::MMQ_DTYPES.len()],
@@ -526,6 +530,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
         // shared by op 0 (`rmsnorm_q8_lo`) and op 1 (`nc_prefill_gemm`).
         let tuning_lo = crate::tuning::Tuning {
             rmsnorm_fuse_q8: true,
+            rmsnorm_fuse_q8_max_rows: usize::MAX,
             gemm_mmq: true,
             gemm_mmq_fallback: true,
             gemm_mmq_lo: [true; crate::tuning::MMQ_DTYPES.len()],
@@ -750,6 +755,7 @@ fn new_q8_producers_plan_their_linear_consumer_memo() {
         mmv_mw_min_elems: 0,
         rmsnorm_fuse_q8: true,
         rmsnorm_fuse_q8_max_dim: 4096,
+        rmsnorm_fuse_q8_max_rows: usize::MAX,
         rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,
         ..Default::default()
     };

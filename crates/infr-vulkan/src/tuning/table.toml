@@ -248,6 +248,20 @@ command = "ABBA prefill benchmark and 64-token greedy parity check on RX 7900 XT
 evidence = "Qwen3.6-35B-A3B ABBA on RX 7900 XTX RADV: pp512@d0 4404 -> 4701 t/s (+6.75%), pp2048@d0 4968 -> 5211 t/s (+4.88%), 64/64 greedy identical; MXFP4 stays off (moe.coopmat_mxfp4 = false) because gpt-oss-20b MXFP4 regressed -10.08% under coopmat"
 
 [[row]]
+id = "radv-rdna3-rmsnorm-fuse-q8-max-rows"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
+verified = "maintainer"
+params = { "rmsnorm.fuse_q8_max_rows" = 1 }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (RADV NAVI31, 96 CUs)"
+driver = "Mesa 26.3.3-arch1.1 RADV (MESA_RADV)"
+date = "2026-12-30"
+command = "INFR_TUNE=rmsnorm.fuse_q8_max_rows=max|1 infr --config /dev/null bench --dev Vulkan0 <model> -p P -n N -r 5 --json (ABBA under gatr perf, load 7.55 -> 5.90) on unsloth Qwen3-{0.6B,1.7B,8B}-Q4_K_M across pp2/pp4/pp8/pp16 and tg128; INFR_PROF_OPS=1 on Qwen3-1.7B pp16; rmsnorm_q8_parity and add_rmsnorm_parity on Vulkan0"
+evidence = "Multi-row rmsnorm_q8 runs one 256-thread workgroup per row with a serial exact_div loop (Qwen3-1.7B pp16: 56 dispatches 777.1 us + 28 quant_q8 111.3 us = 888.4 us vs unfused 56 rmsnorm 340.2 us + 84 quant_q8 229.3 us = 569.5 us). ABBA means (max -> 1): Qwen3-0.6B pp2 824.19 -> 864.95 (+4.95%), pp4 1597.93 -> 1677.16 (+4.96%), pp8 2745.77 -> 2924.74 (+6.52%), pp16 3807.39 -> 4024.70 (+5.71%); Qwen3-1.7B pp2 587.16 -> 636.85 (+8.46%), pp4 1040.31 -> 1139.88 (+9.57%), pp8 1856.54 -> 1922.88 (+3.57%), pp16 2854.83 -> 2952.45 (+3.42%); Qwen3-8B pp2 238.72 -> 256.93 (+7.62%), pp4 460.98 -> 486.25 (+5.48%), pp8 786.72 -> 818.70 (+4.07%), pp16 1105.46 -> 1126.68 (+1.92%). Single-row decode (rows == 1) still fuses sharded rmsnorm_wide_q8; bit-identical to unfused rmsnorm + quant_q8 (rmsnorm_q8_parity and add_rmsnorm_parity pass on Vulkan0); 2-CU Raphael iGPU stays on default max where multi-row fusion gains +0.3% to +0.7% (docs/perf/vulkan-decode.md)"
+
+[[row]]
 id = "amd-proprietary-rdna3-flash-row-own"
 match = { vendor = "amd", arch = "AmdRdna3", driver = "AMD_PROPRIETARY", integrated = false }
 verified = "maintainer"

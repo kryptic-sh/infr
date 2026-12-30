@@ -788,24 +788,32 @@ ignored GPU tests `an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks` and
 - **`rmsnorm.wide_min_dim`:** `0..=usize::MAX`, default `2048`. Smallest row
   width (`dim`) the wide RMSNorm build takes.
 
-### `rmsnorm.fuse_q8`, `fuse_q8_max_dim`, `fuse_q8_wide_min_rows`
+### `rmsnorm.fuse_q8`, `fuse_q8_max_dim`, `fuse_q8_max_rows`, `fuse_q8_wide_min_rows`
 
 - **`rmsnorm.fuse_q8`:** `bool`, default `true`. Quantizes an RMSNorm's output
   in the norm's own dispatch when the next `Linear` takes int8 activations.
 - **`rmsnorm.fuse_q8_max_dim`:** `0..=usize::MAX`, default `8192`. Widest row
   that fuses `quant_q8` into RMSNorm below `rmsnorm.fuse_q8_wide_min_rows` rows;
   wide Q8 shards pass 2 across 1024-element workgroups.
+- **`rmsnorm.fuse_q8_max_rows`:** `0..=usize::MAX`, default `max` (no ceiling);
+  `1` on discrete RDNA3 under RADV (`radv-rdna3-rmsnorm-fuse-q8-max-rows`). Most
+  rows that fuse `quant_q8` into RMSNorm (`1` keeps single-row decode fused on
+  sharded `rmsnorm_wide_q8` while leaving multi-row prefill unfused; `0` turns
+  norm Q8 fusion off).
 - **`rmsnorm.fuse_q8_wide_min_rows`:** `2..=usize::MAX`, default `32`. Fewest
   rows at which a row wider than `rmsnorm.fuse_q8_max_dim` still fuses
-  `quant_q8`.
+  `quant_q8` (still capped by `rmsnorm.fuse_q8_max_rows`).
 
-On the RX 7900 XTX under RADV (`Vulkan0`), prefill with fusion on against
-`rmsnorm.fuse_q8=false` ran at 0.93 to 0.99 of the speed for 2 to 16 rows and
-0.995 to 1.01 for 32 and 64 (`pp2` to `pp64`, Qwen3-1.7B, Qwen3-8B and
-gemma-3-1b `Q4_K_M`, rows 2048, 4096 and 1152 wide). Both `rmsnorm_q8` and
-`add_rmsnorm_q8` gate their wide builds on `dim >= rmsnorm.wide_min_dim`,
-matching `rmsnorm` and `add_rmsnorm`, so `y` and the int8 blocks stay
-bit-identical whether fusion is on or off.
+On the RX 7900 XTX under RADV (`Vulkan0`), multi-row `rmsnorm_q8` runs one
+256-thread workgroup per row with a serial `exact_div` loop, losing to separate
+`rmsnorm` + `quant_q8` (which fans `quant_q8` out across all 96 CUs): capping
+`rmsnorm.fuse_q8_max_rows = 1` gains +1.9% to +9.6% across `pp2`..`pp16` on
+Qwen3-{0.6B,1.7B,8B} `Q4_K_M` while keeping single-row decode fused on sharded
+`rmsnorm_wide_q8` ([`vulkan-decode.md`](../perf/vulkan-decode.md)). On 2-CU
+Raphael iGPU (`Vulkan1`), multi-row fusion gains +0.3% to +0.7%, so the generic
+default stays `max`. Both `rmsnorm_q8` and `add_rmsnorm_q8` gate their wide
+builds on `dim >= rmsnorm.wide_min_dim`, matching `rmsnorm` and `add_rmsnorm`,
+so `y` and the int8 blocks stay bit-identical whether fusion is on or off.
 
 ### `quant_q8.blocks_per_wg` and `quant_q8.experts_hi`
 

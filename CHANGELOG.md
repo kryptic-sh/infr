@@ -919,6 +919,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Added `rmsnorm.fuse_q8_max_rows` (default `max`) and capped discrete RDNA3
+  under RADV at `1` (`radv-rdna3-rmsnorm-fuse-q8-max-rows`)** — multi-row
+  prefill (`pp2`–`pp16`) on RX 7900 XTX now uses unfused `rmsnorm` + `quant_q8`
+  (`+1.9%` to `+9.6%` across Qwen3-0.6B/1.7B/8B `Q4_K_M`) while single-row
+  decode keeps sharded `rmsnorm_wide_q8` and 2-CU iGPUs keep multi-row fusion.
 - **Replaced `ring` with `rustls-graviola` for HTTPS in `infr-hub`** — switched
   `reqwest` to `rustls-tls-webpki-roots-no-provider` with
   `rustls_graviola::default_provider()`, eliminating the last `cc` / C /

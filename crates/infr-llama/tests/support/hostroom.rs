@@ -129,6 +129,10 @@ pub fn host_load_room(unified: bool, load_bytes: u64) -> Result<(), String> {
 /// explicit `paging.cache` is allocated at the size asked, not sized down to what is free, so a
 /// device short of it refuses the run rather than paging further, and a run that must stay
 /// resident would page instead of failing.
+#[allow(
+    dead_code,
+    reason = "gpu_tolerance and mapped_release only call device_verdict on non-macOS builds"
+)]
 pub fn device_verdict(need: u64, room: u64) -> Result<(), String> {
     if need <= room {
         return Ok(());

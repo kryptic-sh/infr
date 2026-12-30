@@ -267,7 +267,7 @@ pub fn cmd_serve(
 /// text after the LAST `@` when it is `VulkanN` (case-insensitive) or bare digits; anything else is
 /// treated as part of the model reference (so an `@` inside a path or HF ref is left alone).
 /// Returns an error for an `@`-suffix that looks device-shaped but isn't a valid index.
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(not(target_os = "macos"), test))]
 fn parse_model_spec(spec: &str) -> anyhow::Result<(&str, Option<usize>)> {
     let Some(at) = spec.rfind('@') else {
         return Ok((spec, None));

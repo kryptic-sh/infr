@@ -904,11 +904,28 @@ mod tests {
         let library = device
             .newLibraryWithSource_options_error(&src, Some(&options))
             .expect("the kernels compile");
-        let functions: Vec<_> = library
-            .functionNames()
-            .into_iter()
-            .filter_map(|name| library.newFunctionWithName(&name))
-            .take(SAVES)
+        const KERNELS: [&str; SAVES] = [
+            "add_f32",
+            "add_bias_f32",
+            "mul_vec_f32",
+            "hadamard_f32",
+            "scale_f32",
+            "softcap_f32",
+            "silu_f32",
+            "gelu_f32",
+            "gelu_erf_f32",
+            "relu_squared_f32",
+        ];
+        // Pick deterministic compute kernels rather than `library.functionNames()`, whose
+        // hash-table order can surface functions the paravirtual Metal device refuses to serialize
+        // into a binary archive.
+        let functions: Vec<_> = KERNELS
+            .iter()
+            .map(|name| {
+                library
+                    .newFunctionWithName(&NSString::from_str(name))
+                    .unwrap_or_else(|| panic!("missing test kernel `{name}`"))
+            })
             .collect();
         assert_eq!(functions.len(), SAVES);
 

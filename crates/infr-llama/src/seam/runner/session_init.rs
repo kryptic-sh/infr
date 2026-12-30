@@ -720,35 +720,42 @@ pub(super) fn session_stable(
     // heap `String name`) and read fields off the cached copy — this function otherwise queried the
     // backend 8× per build.
     let caps = be.capabilities();
-    // Per-layer presence of an explicit V projection. gemma4 full-attention layers omit it (V = the
-    // raw K projection); every layer of every other model has one.
-    let has_wv: Vec<bool> = (0..c.n_layer)
-        .map(|l| {
-            g.tensors()
-                .iter()
-                .any(|t| t.name == format!("blk.{l}.attn_v.weight"))
-        })
-        .collect();
-    // gemma4 KV sharing: a layer past `n_layer_kv_from_start` reads an earlier layer's cache, and
-    // llama.cpp's `gemma4.cpp` loads its `attn_k`/`attn_k_norm` with `TENSOR_NOT_REQUIRED`
-    // (`attn_v` is optional on every layer, covered by `has_wv`). A layer that owns its KV always
-    // loads them, so a file missing one is still refused by name in `wload`.
-    let loads_kv_tensor = |l: usize, role: &str| {
-        if c.gemma4_assistant {
-            return false;
-        }
-        c.has_own_kv(l)
-            || g.tensors()
-                .iter()
-                .any(|t| t.name == format!("blk.{l}.{role}"))
-    };
-    let has_wk: Vec<bool> = (0..c.n_layer)
-        .map(|l| loads_kv_tensor(l, "attn_k.weight"))
-        .collect();
     let tensor_present = |l: usize, role: &str| {
         let name = format!("blk.{l}.{role}");
         g.tensors().iter().any(|t| t.name == name)
     };
+    // Per-layer whether an explicit V projection is loaded when not using fused `attn_qkv`:
+    // - `gemma4-assistant` shares target KV caches and never carries `attn_k`/`attn_v`.
+    // - `gemma4` (excluding `gemma-embedding2`, which requires `attn_v`) and `dflash` define
+    //   `V = K` (and `gemma4` KV-sharing layers need no own V), so `attn_v.weight` is optional there.
+    // - Every other split-QKV attention layer must ship `attn_v.weight`: keeping `has_wv[l]`
+    //   `true` makes `wload` refuse a missing `blk.{l}.attn_v.weight` by name instead of
+    //   silently running with `V = K`. (Layers with `attn_qkv.weight` or non-plain-attention
+    //   mixers never consult `has_wv`.)
+    let has_wv: Vec<bool> = (0..c.n_layer)
+        .map(|l| {
+            if c.gemma4_assistant {
+                false
+            } else if (c.gemma4 && !c.gemma_embedding2) || c.dflash {
+                tensor_present(l, "attn_v.weight")
+            } else {
+                true
+            }
+        })
+        .collect();
+    // gemma4 KV sharing: a layer past `n_layer_kv_from_start` reads an earlier layer's cache, and
+    // llama.cpp's `gemma4.cpp` loads its `attn_k`/`attn_k_norm` with `TENSOR_NOT_REQUIRED`. A
+    // layer that owns its KV always loads them, so a file missing one is still refused by name in
+    // `wload`.
+    let loads_kv_tensor = |l: usize, role: &str| {
+        if c.gemma4_assistant {
+            return false;
+        }
+        c.has_own_kv(l) || tensor_present(l, role)
+    };
+    let has_wk: Vec<bool> = (0..c.n_layer)
+        .map(|l| loads_kv_tensor(l, "attn_k.weight"))
+        .collect();
     let has_q_norm: Vec<bool> = (0..c.n_layer)
         .map(|l| {
             if c.step35 || c.jina_bert_v2 {

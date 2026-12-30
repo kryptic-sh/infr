@@ -1751,3 +1751,144 @@ fn mla_absorbed_weights_upload_and_pricing_match_route() {
     );
     check("mla-mixed-q8-q5", DType::Q8_0, DType::Q5_0, true, false);
 }
+
+/// Only `gemma4` (and `dflash` / `gemma4-assistant`) may omit `blk.{l}.attn_v.weight` on a
+/// split-QKV attention layer:
+/// - `llama` and `qwen3` missing `blk.0.attn_v.weight` must be refused by name rather than
+///   silently running with `V = K`;
+/// - a non-`gemma4` model carrying fused `blk.0.attn_qkv.weight` still runs without `attn_v`;
+/// - `gemma4` with `V = K` (no `blk.0.attn_v.weight`) still loads and produces finite logits.
+#[test]
+fn split_qkv_missing_attn_v_is_refused_outside_gemma4() {
+    let hd = Q35_NE / 2;
+    let be = infr_cpu::CpuBackend::new();
+    let bind = crate::seam::cpu_upload_bind(&be);
+    let ec = EngineConfig::default();
+
+    let run = |tag: &str, model: &SyntheticModel| {
+        let (g, cfg) = open_synthetic(tag, model);
+        let embd = std::sync::OnceLock::new();
+        let mut logits = Vec::new();
+        super::generate_dense_backend(
+            &be,
+            &bind,
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g, &cfg),
+            None,
+            &[1, 2, 3],
+            1,
+            |_| {},
+            &mut None,
+            64,
+            super::ForwardJob {
+                logits_out: Some(&mut logits),
+                ..Default::default()
+            },
+        )
+        .map(|_| logits)
+    };
+
+    let mut llama_no_v = llama_gguf("llama", None);
+    llama_no_v
+        .tensors
+        .retain(|t| t.name != "blk.0.attn_v.weight");
+    let err = run("llama-no-attn-v", &llama_no_v)
+        .expect_err("llama missing blk.0.attn_v.weight must be refused")
+        .to_string();
+    assert!(
+        err.contains("blk.0.attn_v.weight"),
+        "llama refusal must name missing tensor: {err}"
+    );
+
+    let mut qwen3_no_v = llama_gguf("qwen3", None);
+    qwen3_no_v
+        .tensors
+        .retain(|t| t.name != "blk.0.attn_v.weight");
+    qwen3_no_v.tensors.extend([
+        TensorSpec::new("blk.0.attn_q_norm.weight", vec![hd], Fill::Gain),
+        TensorSpec::new("blk.0.attn_k_norm.weight", vec![hd], Fill::Gain),
+    ]);
+    let err = run("qwen3-no-attn-v", &qwen3_no_v)
+        .expect_err("qwen3 missing blk.0.attn_v.weight must be refused")
+        .to_string();
+    assert!(
+        err.contains("blk.0.attn_v.weight"),
+        "qwen3 refusal must name missing tensor: {err}"
+    );
+
+    let mut llama_fused_qkv = llama_gguf("llama", None);
+    llama_fused_qkv.tensors.retain(|t| {
+        !matches!(
+            t.name.as_str(),
+            "blk.0.attn_q.weight" | "blk.0.attn_k.weight" | "blk.0.attn_v.weight"
+        )
+    });
+    llama_fused_qkv.tensors.push(TensorSpec::new(
+        "blk.0.attn_qkv.weight",
+        vec![Q35_NE, 6 * hd],
+        Fill::Rand(0.2),
+    ));
+    let fused_logits =
+        run("llama-fused-qkv", &llama_fused_qkv).expect("fused attn_qkv model must run cleanly");
+    assert_eq!(fused_logits.len(), Q35_VOCAB);
+    assert!(fused_logits.iter().all(|v| v.is_finite()));
+
+    let nff = Q35_NE;
+    let gemma4_v_eq_k = SyntheticModel {
+        meta: vec![
+            ("general.architecture".into(), Meta::Str("gemma4".into())),
+            ("gemma4.block_count".into(), Meta::U32(1)),
+            ("gemma4.context_length".into(), Meta::U32(256)),
+            ("gemma4.embedding_length".into(), Meta::U32(Q35_NE as u32)),
+            ("gemma4.feed_forward_length".into(), Meta::U32(nff as u32)),
+            ("gemma4.attention.head_count".into(), Meta::U32(2)),
+            ("gemma4.attention.head_count_kv".into(), Meta::U32(2)),
+            ("gemma4.attention.key_length".into(), Meta::U32(hd as u32)),
+            ("gemma4.attention.value_length".into(), Meta::U32(hd as u32)),
+            ("gemma4.rope.dimension_count".into(), Meta::U32(hd as u32)),
+            (
+                "gemma4.attention.layer_norm_rms_epsilon".into(),
+                Meta::F32(1e-6),
+            ),
+            (
+                "tokenizer.ggml.eos_token_id".into(),
+                Meta::U32(Q35_VOCAB as u32 - 1),
+            ),
+        ],
+        tensors: vec![
+            TensorSpec::new(
+                "token_embd.weight",
+                vec![Q35_NE, Q35_VOCAB],
+                Fill::Rand(0.3),
+            ),
+            TensorSpec::new("output_norm.weight", vec![Q35_NE], Fill::Gain),
+            TensorSpec::new("blk.0.attn_norm.weight", vec![Q35_NE], Fill::Gain),
+            TensorSpec::new("blk.0.attn_q.weight", vec![Q35_NE, 2 * hd], Fill::Rand(0.2)),
+            TensorSpec::new("blk.0.attn_k.weight", vec![Q35_NE, 2 * hd], Fill::Rand(0.2)),
+            TensorSpec::new("blk.0.attn_q_norm.weight", vec![hd], Fill::Gain),
+            TensorSpec::new("blk.0.attn_k_norm.weight", vec![hd], Fill::Gain),
+            TensorSpec::new(
+                "blk.0.attn_output.weight",
+                vec![2 * hd, Q35_NE],
+                Fill::Rand(0.2),
+            ),
+            TensorSpec::new("blk.0.post_attention_norm.weight", vec![Q35_NE], Fill::Gain),
+            TensorSpec::new("blk.0.ffn_norm.weight", vec![Q35_NE], Fill::Gain),
+            TensorSpec::new("blk.0.ffn_gate.weight", vec![Q35_NE, nff], Fill::Rand(0.2)),
+            TensorSpec::new("blk.0.ffn_up.weight", vec![Q35_NE, nff], Fill::Rand(0.2)),
+            TensorSpec::new("blk.0.ffn_down.weight", vec![nff, Q35_NE], Fill::Rand(0.2)),
+            TensorSpec::new("blk.0.post_ffw_norm.weight", vec![Q35_NE], Fill::Gain),
+            TensorSpec::new(
+                "blk.0.layer_output_scale.weight",
+                vec![1],
+                Fill::Exact(vec![0.5]),
+            ),
+        ],
+    };
+    let gemma4_logits =
+        run("gemma4-v-eq-k", &gemma4_v_eq_k).expect("gemma4 with V = K must load and run cleanly");
+    assert_eq!(gemma4_logits.len(), Q35_VOCAB);
+    assert!(gemma4_logits.iter().all(|v| v.is_finite()));
+}

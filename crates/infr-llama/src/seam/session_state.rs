@@ -16,7 +16,11 @@ use infr_core::tensor::DType;
 /// (via `Arc`) on warm calls and forks instead of re-running the per-layer tensor scans / real
 /// `load_tensor_dequant`s every request. See `runner::session_init::session_stable`.
 pub struct SessionStable {
-    /// Per-layer presence of an explicit V projection (gemma4 full-attention layers omit it).
+    /// Per-layer: whether the layer's `attn_v.weight` is loaded when not using fused `attn_qkv`.
+    /// Always `true` for standard architectures (so a file missing `attn_v.weight` is refused by
+    /// name at load instead of silently running with `V = K`); `false` on `gemma4-assistant`
+    /// (shared target KV, no own `attn_v`); and presence-gated on non-embedding `gemma4` and
+    /// `dflash` where `V = K` or KV sharing makes `attn_v` optional.
     pub(super) has_wv: Vec<bool>,
     /// Per-layer: whether the layer's `attn_k` / `attn_k_norm` is loaded. Always on a layer that
     /// computes its own K/V (a file missing one is refused by name); on a gemma4 KV-sharing

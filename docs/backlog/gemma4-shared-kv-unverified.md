@@ -27,8 +27,3 @@ a 10-token prompt (CPU and Vulkan, 5/5 top-5, same argmax). Not verified:
   holds for E2B and E4B. Neither implementation checks the source layer's window
   type or head width against the sharing layer; whether infr validates that
   anywhere else was not checked.
-- Found by the review, older than this slice and not fixed: `has_wv` in
-  `session_stable` is gated by the tensor's presence on every architecture, so a
-  file of any family missing `attn_v` would run with V = K where only gemma4
-  defines that. Read in code; whether another per-architecture tensor check
-  refuses such a file first was not checked.

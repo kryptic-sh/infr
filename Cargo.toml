@@ -102,7 +102,7 @@ ash = "0.38"
 # `Location` (where a buffer's memory lives: device-only, host-to-device, device-to-host) and the
 # Vulkan memory-type choice for it, from the heapr allocator family; `heapr` is the sub-allocator they
 # plug into.
-heapr-vulkan = "0.2"
+heapr-vulkan = "0.2.1"
 heapr = "0.2"
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = [

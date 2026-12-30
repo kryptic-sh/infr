@@ -45,7 +45,7 @@ use std::os::fd::RawFd;
 use ash::vk;
 
 use crate::{BUFFER_USAGE, Backing, VkBuffer, VulkanBackend, be, create_size};
-use heapr_vulkan::Location;
+use heapr_vulkan::{Location, host_sysmem_type};
 use infr_core::backend::Buffer;
 use infr_core::error::Result;
 use std::sync::Arc;
@@ -70,8 +70,8 @@ pub enum P2pHandleType {
 pub enum P2pPlacement {
     /// Device-local memory (VRAM on a discrete card), for direct VRAM-to-VRAM PCIe P2P.
     DeviceLocal,
-    /// Shared host-visible, host-coherent system memory (non-`DEVICE_LOCAL`), used as a
-    /// zero-CPU-copy `dma-buf` fallback when direct VRAM `dma-buf` import is rejected by the
+    /// Shared host-visible, host-coherent system memory (non-`DEVICE_LOCAL` when available), used as
+    /// a zero-CPU-copy `dma-buf` fallback when direct VRAM `dma-buf` import is rejected by the
     /// driver or PCIe topology.
     HostSysmem,
 }
@@ -211,9 +211,11 @@ impl VulkanBackend {
     ///
     /// - [`P2pPlacement::DeviceLocal`]: placed on a `DEVICE_LOCAL` type when allowed (VRAM on a
     ///   discrete card), otherwise the first allowed type.
-    /// - [`P2pPlacement::HostSysmem`]: placed on a `HOST_VISIBLE | HOST_COHERENT` type that is NOT
-    ///   `DEVICE_LOCAL` (system/TT memory shareable across discrete GPUs over `dma-buf` without
-    ///   PCIe P2P BAR access). Returns an error if no such type exists (e.g. unified-memory iGPU).
+    /// - [`P2pPlacement::HostSysmem`]: placed via [`heapr_vulkan::host_sysmem_type`] — prefers a
+    ///   `HOST_VISIBLE | HOST_COHERENT` type that is NOT `DEVICE_LOCAL` (system/TT memory
+    ///   shareable across discrete GPUs over `dma-buf` without PCIe P2P BAR access), falling back
+    ///   to any `HOST_VISIBLE | HOST_COHERENT` type on unified-memory devices, and skipping
+    ///   feature-gated types (`PROTECTED`, `DEVICE_COHERENT_AMD`, `TILE_MEMORY_QCOM`).
     ///
     /// It is NOT counted against the VRAM budget guard — this is a probe/transport capability,
     /// explicit and self-bounded, not a model allocation.
@@ -259,22 +261,20 @@ impl VulkanBackend {
 
         // SAFETY: `buffer` was just created on this device.
         let req = unsafe { device.get_buffer_memory_requirements(buffer) };
-        let mem_types = crate::probes::reported_types(self.shared.memory_plan.props());
-        let ty = select_export_memory_type(mem_types, req.memory_type_bits, placement).ok_or_else(
-            || {
+        let props = self.shared.memory_plan.props();
+        let ty =
+            select_export_memory_type(props, req.memory_type_bits, placement).ok_or_else(|| {
                 cleanup_buf(device);
                 match placement {
                     P2pPlacement::DeviceLocal => {
                         be("p2p_export: no memory type satisfies the exportable buffer")
                     }
                     P2pPlacement::HostSysmem => be(
-                        "p2p_export(HostSysmem): no non-DEVICE_LOCAL HOST_VISIBLE|HOST_COHERENT \
-                         memory type satisfies the exportable buffer (unified-memory GPU or \
-                         unsupported buffer requirements)",
+                        "p2p_export(HostSysmem): no HOST_VISIBLE|HOST_COHERENT memory type \
+                         satisfies the exportable buffer",
                     ),
                 }
-            },
-        )?;
+            })?;
 
         // ── dedicated, exportable allocation ─────────────────────────────────────────────────
         let mut export_info = vk::ExportMemoryAllocateInfo::default().handle_types(ht);
@@ -658,37 +658,30 @@ pub fn p2p_export_and_import_pair(
 ///
 /// - [`P2pPlacement::DeviceLocal`]: prefers a `DEVICE_LOCAL` type (VRAM on a discrete card),
 ///   falling back to the first allowed type.
-/// - [`P2pPlacement::HostSysmem`]: requires a `HOST_VISIBLE | HOST_COHERENT` type that is NOT
-///   `DEVICE_LOCAL` (system/TT memory shareable across discrete GPUs over `dma-buf` without
-///   PCIe P2P BAR access). Returns `None` on unified-memory GPUs where every `HOST_VISIBLE` type
-///   is also `DEVICE_LOCAL`.
+/// - [`P2pPlacement::HostSysmem`]: delegates to [`heapr_vulkan::host_sysmem_type`], preferring a
+///   non-`DEVICE_LOCAL` `HOST_VISIBLE | HOST_COHERENT` type (system/TT memory shareable across
+///   discrete GPUs over `dma-buf` without PCIe P2P BAR access), falling back to any
+///   `HOST_VISIBLE | HOST_COHERENT` type on unified-memory devices, and skipping feature-gated
+///   types (`PROTECTED`, `DEVICE_COHERENT_AMD`, `TILE_MEMORY_QCOM`).
 fn select_export_memory_type(
-    mem_types: &[vk::MemoryType],
+    props: &vk::PhysicalDeviceMemoryProperties,
     type_bits: u32,
     placement: P2pPlacement,
 ) -> Option<u32> {
-    let n = mem_types.len().min(32) as u32;
     match placement {
-        P2pPlacement::DeviceLocal => (0..n)
-            .find(|&i| {
-                (type_bits & (1u32 << i)) != 0
-                    && mem_types[i as usize]
-                        .property_flags
-                        .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
-            })
-            .or_else(|| (0..n).find(|&i| (type_bits & (1u32 << i)) != 0)),
-        P2pPlacement::HostSysmem => {
-            let host_coherent =
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-            (0..n).find(|&i| {
-                if (type_bits & (1u32 << i)) == 0 {
-                    return false;
-                }
-                let flags = mem_types[i as usize].property_flags;
-                flags.contains(host_coherent)
-                    && !flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
-            })
+        P2pPlacement::DeviceLocal => {
+            let mem_types = crate::probes::reported_types(props);
+            let n = mem_types.len().min(32) as u32;
+            (0..n)
+                .find(|&i| {
+                    (type_bits & (1u32 << i)) != 0
+                        && mem_types[i as usize]
+                            .property_flags
+                            .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                })
+                .or_else(|| (0..n).find(|&i| (type_bits & (1u32 << i)) != 0))
         }
+        P2pPlacement::HostSysmem => host_sysmem_type(props, type_bits),
     }
 }
 
@@ -807,9 +800,22 @@ mod tests {
         ]
     }
 
+    fn props_from_types(types: &[vk::MemoryType]) -> vk::PhysicalDeviceMemoryProperties {
+        let mut props = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: types.len() as u32,
+            memory_heap_count: 1,
+            ..Default::default()
+        };
+        for (i, ty) in types.iter().enumerate() {
+            props.memory_types[i] = *ty;
+            props.memory_heap_count = props.memory_heap_count.max(ty.heap_index + 1);
+        }
+        props
+    }
+
     #[test]
     fn export_memory_type_selection_handles_discrete_and_unified_gpus() {
-        let discrete = discrete_gpu_types();
+        let discrete = props_from_types(&discrete_gpu_types());
         // DeviceLocal picks type 0 (VRAM) on a discrete GPU.
         assert_eq!(
             select_export_memory_type(&discrete, 0b1111, P2pPlacement::DeviceLocal),
@@ -830,21 +836,97 @@ mod tests {
             select_export_memory_type(&discrete, 0b1011, P2pPlacement::HostSysmem),
             Some(3)
         );
-        // HostSysmem returns None when only DEVICE_LOCAL types are allowed.
+        // When only DEVICE_LOCAL types are allowed, HostSysmem falls back to the ReBAR
+        // HOST_VISIBLE | HOST_COHERENT type (1) and returns None if none is host-coherent.
         assert_eq!(
             select_export_memory_type(&discrete, 0b0011, P2pPlacement::HostSysmem),
+            Some(1)
+        );
+        assert_eq!(
+            select_export_memory_type(&discrete, 0b0001, P2pPlacement::HostSysmem),
             None
         );
 
-        // Unified GPU: every type is DEVICE_LOCAL -> HostSysmem returns None, DeviceLocal succeeds.
-        let unified = unified_gpu_types();
+        // Unified GPU: every type is DEVICE_LOCAL -> HostSysmem falls back to the first
+        // HOST_VISIBLE | HOST_COHERENT type (1), while DeviceLocal picks type 0.
+        let unified = props_from_types(&unified_gpu_types());
         assert_eq!(
             select_export_memory_type(&unified, 0b111, P2pPlacement::DeviceLocal),
             Some(0)
         );
         assert_eq!(
             select_export_memory_type(&unified, 0b111, P2pPlacement::HostSysmem),
+            Some(1)
+        );
+        assert_eq!(
+            select_export_memory_type(&unified, 0b001, P2pPlacement::HostSysmem),
             None
+        );
+    }
+
+    #[test]
+    fn host_sysmem_export_skips_feature_gated_memory_types() {
+        let hv_hc = MemFlags::HOST_VISIBLE | MemFlags::HOST_COHERENT;
+        for flag in [MemFlags::PROTECTED, MemFlags::DEVICE_COHERENT_AMD] {
+            let props = props_from_types(&[
+                mem_type(hv_hc | flag),
+                mem_type(MemFlags::DEVICE_LOCAL | hv_hc),
+                mem_type(hv_hc),
+            ]);
+            assert_eq!(
+                select_export_memory_type(&props, 0b111, P2pPlacement::HostSysmem),
+                Some(2),
+                "{flag:?}"
+            );
+            assert_eq!(
+                select_export_memory_type(&props, 0b001, P2pPlacement::HostSysmem),
+                None,
+                "{flag:?}"
+            );
+
+            let uma_props = props_from_types(&[
+                mem_type(MemFlags::DEVICE_LOCAL | hv_hc | flag),
+                mem_type(MemFlags::DEVICE_LOCAL | hv_hc),
+            ]);
+            assert_eq!(
+                select_export_memory_type(&uma_props, 0b11, P2pPlacement::HostSysmem),
+                Some(1),
+                "{flag:?}"
+            );
+            assert_eq!(
+                select_export_memory_type(&uma_props, 0b01, P2pPlacement::HostSysmem),
+                None,
+                "{flag:?}"
+            );
+        }
+
+        // `VK_MEMORY_HEAP_TILE_MEMORY_BIT_QCOM` (bit 3) is also skipped via heapr_vulkan.
+        let mut tile_props = props_from_types(&[
+            vk::MemoryType {
+                property_flags: hv_hc,
+                heap_index: 0,
+            },
+            vk::MemoryType {
+                property_flags: MemFlags::DEVICE_LOCAL | hv_hc,
+                heap_index: 1,
+            },
+            vk::MemoryType {
+                property_flags: hv_hc,
+                heap_index: 1,
+            },
+        ]);
+        tile_props.memory_heaps[0].flags = vk::MemoryHeapFlags::from_raw(1 << 3);
+        assert_eq!(
+            select_export_memory_type(&tile_props, 0b111, P2pPlacement::HostSysmem),
+            Some(2)
+        );
+        assert_eq!(
+            select_export_memory_type(&tile_props, 0b001, P2pPlacement::HostSysmem),
+            None
+        );
+        assert_eq!(
+            select_export_memory_type(&tile_props, 0b011, P2pPlacement::HostSysmem),
+            Some(1)
         );
     }
 

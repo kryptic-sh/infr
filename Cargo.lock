@@ -578,15 +578,15 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "heapr"
-version = "0.2.2"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc71eb96863549df0611bb36bb0319643d02395d69d17db3ef8e9f087f13be35"
+checksum = "3e0f6f7118b1daa2741ba7c726a1293712e0b83ad60897b713815d038dd22fb1"
 
 [[package]]
 name = "heapr-vulkan"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f30253d8c65ab79cae6ed12e97d4921c1ded1bcb63d2a855c4f8ac0196c0c9ab"
+checksum = "d8c9eb8d609d193e3f105a050f7ac5868a5895533a7ca383483da84f64e2a389"
 dependencies = [
  "ash",
  "heapr",

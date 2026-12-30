@@ -530,9 +530,11 @@ fn multi_row_dequant_and_int8_gemvs_hold_past_the_group_limit() {
     ] {
         let mut cfg = infr_testkit::env_config();
         let vk = &mut cfg.kernels.vulkan;
-        vk.mmv_o4 = o4;
-        vk.mmv_m4 = true;
-        vk.tune.pin("mmv_mrow.o4_all_widths", "true");
+        vk.tune.pin("mmv_mrow.o4_all_widths", &o4.to_string());
+        if !o4 {
+            vk.tune.pin("mmv_mrow.o4_max_in_f", "0");
+        }
+        vk.tune.pin("mmv_mrow.m4", "true");
         vk.tune.pin("mmv_mrow.q4k_packed_meta", "false");
         vk.tune.pin("mmv_mrow.m1_decode", "false");
         let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();

@@ -10,15 +10,15 @@ use super::*;
 fn fused_add_residual_builds_are_selected_for_multi_row_and_streamed_shapes() {
     use crate::recorder::{MmvO4, mmv_mrow_variant};
     use infr_core::DType;
-    let vk = infr_core::config::VulkanCfg::default();
     let o4 = MmvO4 {
         max_in_f: 0,
         all_widths: true,
+        m4: true,
         q4k_packed_meta: false,
         m1_decode: false,
     };
     for rows in [2usize, 4, 8, 9, 16] {
-        let (name, _, _) = mmv_mrow_variant(&vk, DType::Q4K, rows, 256, true, o4)
+        let (name, _, _) = mmv_mrow_variant(DType::Q4K, rows, 256, true, o4)
             .unwrap_or_else(|| panic!("no residual mrow build for rows={rows}"));
         assert!(
             name.ends_with("_res"),

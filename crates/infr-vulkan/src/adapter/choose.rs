@@ -529,7 +529,7 @@ pub(super) const MMV_MIN_ELEMS: usize = 48 << 20;
 
 /// The multi-row GEMV (`mrow`) bands of the dense `Linear` m-ladder, in selection order. Only the
 /// SHAPE arithmetic lives in the shared [`infr_core::tier`] policy; the capability half (an mrow
-/// build for the dtype, `caps.i8_dot`, the int8 dtype sets, `INFR_MROW`/`INFR_MROW16`) stays
+/// build for the dtype, `caps.i8_dot`, the int8 dtype sets, `INFR_MROW`/`mmv_mrow.m16`) stays
 /// at the `Op::Linear` arm, which is where the measured rationale for each number is written up.
 ///
 /// - [`MROW_BAND`] (m = 2..=8): the small multi-row batch — spec-decode verify rows, a short
@@ -574,7 +574,7 @@ pub(super) const MROW_BAND: usize = 0;
 /// Index of the m = 9..=16 int8 band in [`MROW_BANDS`].
 pub(super) const MROW16_BAND: usize = 1;
 
-/// The m=1 DECODE int8 mmv is DEFAULT-OFF (opt in with `INFR_MMV_DECODE=1`). The word-parallel
+/// The m=1 DECODE int8 mmv is DEFAULT-OFF (opt in with `mmv_decode.enabled=true`). The word-parallel
 /// K-quant `dqblk` (whole-u32 decode, commit 51a35c8) sped up the SCALAR dequant GEMV enough that
 /// it now beats the int8 mmv at m=1 across the board — measured `INFR_MMV=0` (scalar) vs mmv,
 /// tg128 r=3 on a 7900 XTX: Qwen3-8B 127.3 vs 123.0 (+3.5%), qwen35-4B 142.5 vs 139.4 (+2.2%),
@@ -582,12 +582,10 @@ pub(super) const MROW16_BAND: usize = 1;
 /// GEMV; the mmv kernels stay reachable for A/B + future re-tuning. (The m≥3 mrow PREFILL mmv is
 /// UNAFFECTED — it still wins: E2B pp4@d4096 loses 5.3% under `INFR_MMV=0`.)
 ///
-/// The two knobs interact here: `INFR_MMV_DECODE` (`mmv_decode`) is off by default, `INFR_MMV`
-/// (`mmv`) on, and the site is `mmv_decode && mmv`. The tuning parameter `mmv_decode.enabled` is a
-/// third, independent AND at the call sites (default `true`, so both config keys on is exactly what
-/// ran before it).
+/// The tuning parameter `mmv_decode.enabled` (default `false`) is ANDed with `kernels.vulkan.mmv`
+/// (`INFR_MMV`, default on) at the call sites.
 pub(super) fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
-    vk.mmv_decode && vk.mmv
+    vk.mmv
 }
 
 /// Per-dtype int8 PREFILL policy for the m>=3 ORDINARY (non-MTP-verify) batched forward — the
@@ -1004,7 +1002,6 @@ pub(super) fn moe_decode_float(be_: &VulkanBackend, graph: &Graph) -> bool {
 /// escapes stay symmetric too.
 pub(super) fn mmv_mw_choice(
     caps: &infr_core::backend::Capabilities,
-    vk: &infr_core::config::VulkanCfg,
     t: &crate::tuning::Tuning,
     dt: infr_core::DType,
     in_f: usize,
@@ -1023,5 +1020,5 @@ pub(super) fn mmv_mw_choice(
     // SPIR-V existence gate: the rows=1 path dispatches exactly the build this lookup names (same
     // knobs, same residual flag), so `true` here can never reach a variant the recorder lacks —
     // the residual twins cover the same layouts as the plain int8 mrow builds.
-    crate::recorder::mmv_mrow_variant(vk, dt, 1, in_f, res, crate::recorder::MmvO4::of(t)).is_some()
+    crate::recorder::mmv_mrow_variant(dt, 1, in_f, res, crate::recorder::MmvO4::of(t)).is_some()
 }

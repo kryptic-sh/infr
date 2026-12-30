@@ -63,12 +63,12 @@ fn mrow_arm_from(
     let int8_mrow16 = in_band(MROW16_BAND)
         && mmv_gate
         && crate::kernels::native_mmv_mrow_m16_kernel_name(dt).is_some()
-        && t.vk.mrow16;
+        && t.tuning.mmv_mrow_m16;
     let f32_mrow16 = in_band(MROW16_BAND)
         && (!i8_dot || t.demote_int8_mrow)
         && !mmv_gate
         && crate::kernels::native_mrow_m16_kernel_name(dt).is_some()
-        && t.vk.mrow16;
+        && t.tuning.mmv_mrow_m16;
     if (in_band(MROW_BAND) || int8_mrow16 || f32_mrow16)
         && in_f.is_multiple_of(32)
         && crate::kernels::native_mrow_kernel_name(dt).is_some()

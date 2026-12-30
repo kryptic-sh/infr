@@ -71,16 +71,8 @@ cfg_struct! {
         mmq_fallback: bool = true,
         /// `INFR_MMV`.
         mmv: bool = true,
-        /// `INFR_MMV_DECODE`. The site is `mmv_decode && mmv`.
-        mmv_decode: bool = false,
-        /// `INFR_MMV_M4`.
-        mmv_m4: bool = true,
-        /// `INFR_MMV_O4`.
-        mmv_o4: bool = true,
         /// `INFR_MROW`.
         mrow: bool = true,
-        /// `INFR_MROW16`.
-        mrow16: bool = true,
         /// `INFR_F32_MROW`.
         f32_mrow: bool = true,
         /// `INFR_F32_V4`.

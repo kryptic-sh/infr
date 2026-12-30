@@ -310,11 +310,7 @@ fn vulkan(get: Get, v: &mut PartialVulkanCfg) -> Result<(), ConfigError> {
     v.gemm_warp = switch(get, "INFR_GEMM_WARP")?;
     v.mmq_fallback = switch(get, "INFR_MMQ_FALLBACK")?;
     v.mmv = switch(get, "INFR_MMV")?;
-    v.mmv_decode = switch(get, "INFR_MMV_DECODE")?;
-    v.mmv_m4 = switch(get, "INFR_MMV_M4")?;
-    v.mmv_o4 = switch(get, "INFR_MMV_O4")?;
     v.mrow = switch(get, "INFR_MROW")?;
-    v.mrow16 = switch(get, "INFR_MROW16")?;
     v.f32_mrow = switch(get, "INFR_F32_MROW")?;
     v.f32_v4 = switch(get, "INFR_F32_V4")?;
 

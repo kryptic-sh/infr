@@ -356,7 +356,6 @@ fn q6k_fused_quantize_mrow_matches_quantize_then_mrow() {
         (true, "native_mmv_mrow_q6k_o4_m4_fuseq"),
     ] {
         let be = bench_support::backend_with(|vk| {
-            vk.mmv_o4 = o4;
             vk.tune.pin("mmv_mrow.o4_all_widths", &o4.to_string());
             vk.tune.pin("mmv_mrow.o4_max_in_f", "0");
         });

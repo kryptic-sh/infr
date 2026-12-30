@@ -18,21 +18,18 @@ use infr_core::tensor::TensorDesc;
 use infr_vulkan::VulkanBackend;
 
 /// A fresh backend on the environment's device, with the non-coopmat prefill tier forced (so the
-/// dense `gemm.mmq` route exists on every device), the legacy decode GEMV's config key on (its
-/// tuning switch is what these arms compare), and `settings` pinned above the table.
+/// dense `gemm.mmq` route exists on every device), and `settings` pinned above the table.
 fn backend(settings: &[(&str, &str)]) -> Option<VulkanBackend> {
     let mut cfg = infr_testkit::env_config();
     // `NcGemm::Mmq` is the non-coopmat tier's arm; a coopmat device would take its own tier.
     cfg.kernels.vulkan.coopmat = false;
-    // The legacy decode GEMV is opt-in through its config key; `mmv_decode.enabled` is the switch
-    // under test. `mmv_mw.decode_int8@q4_k=false` makes `mmv_mw` decline the same one-row Q4_K
-    // Linear, which is the only way that legacy arm is reached.
-    cfg.kernels.vulkan.mmv_decode = true;
     // The fp32 K-quant decode GEMVs (`gemv.kq_warp` / `gemv.kq_fma`) are dispatched ahead of every
     // int8 decode route and some rows turn them on; off, the one-row Q4_K Linear reaches the legacy
     // route this test's `mmv_decode` arm is about.
     cfg.kernels.vulkan.tune.pin("gemv.kq_warp", "false");
     cfg.kernels.vulkan.tune.pin("gemv.kq_fma", "false");
+    // `mmv_mw.decode_int8@q4_k=false` makes `mmv_mw` decline the same one-row Q4_K Linear, which
+    // is the only way that legacy arm is reached.
     cfg.kernels
         .vulkan
         .tune
@@ -141,9 +138,9 @@ fn run_moe(be: &VulkanBackend, rows: usize, ne: usize, nff: usize) {
     );
 }
 
-/// Run every route's graph on one backend and return its built kernel names.
-fn run_all() -> Vec<&'static str> {
-    let Some(be) = backend(&[]) else {
+/// Run every route's graph on one backend (`settings` pinned) and return its built kernel names.
+fn run_all_with(settings: &[(&str, &str)]) -> Vec<&'static str> {
+    let Some(be) = backend(settings) else {
         return Vec::new();
     };
     if !be.capabilities().i8_dot {
@@ -161,29 +158,7 @@ fn run_all() -> Vec<&'static str> {
     run_moe(&be, 32, 64, 64);
     // The legacy m=1 decode GEMV (`mmv_mw` declined above, so its own gate is the only one left).
     run_linear(&be, 1, 16384, 4096);
-    let names = be.built_kernel_names();
-    // A silently-skipped route would make the arms below vacuous.
-    for (route, any) in [
-        (
-            "gemm.mmq",
-            names
-                .iter()
-                .any(|n| n.starts_with("native_gemm_mmq") && !n.contains("_xp")),
-        ),
-        (
-            "mmv_mrow.enabled",
-            names.iter().any(|n| n.starts_with("native_mmv_mrow")),
-        ),
-        ("moe.int8_experts", names.iter().any(|n| is_expert_gemm(n))),
-        ("mmv_decode.enabled", names.iter().any(|n| is_legacy_mmv(n))),
-    ] {
-        assert!(
-            any,
-            "{route}: its kernel did not run at the default (built: {names:?})"
-        );
-    }
-    println!("default route kernels: {names:?}");
-    names
+    be.built_kernel_names()
 }
 
 fn is_expert_gemm(kernel: &str) -> bool {
@@ -198,34 +173,52 @@ fn is_legacy_mmv(kernel: &str) -> bool {
         && !kernel.starts_with("native_mmv_q2_warp")
 }
 
-/// Every route's default pipeline is the one it builds with its switch spelled out as `true` — a
-/// switch at its default changes nothing — and each switch off takes that route's kernels away and
-/// leaves the fallback its doc names.
+/// Every route's default pipeline is the one it builds with its switch spelled out (`true` for the
+/// three default-on routes, `false` for `mmv_decode.enabled`), and toggling each switch turns its
+/// route on/off leaving the documented fallback.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn int8_route_switches_keep_their_default_pipeline_and_turn_their_route_off() {
-    let default = run_all();
+    let default = run_all_with(&[]);
     if default.is_empty() {
         return; // no device, or no accelerated int8 dot (the reason is printed)
     }
-    let explicit = {
-        let Some(be) = backend(&[
-            ("gemm.mmq", "true"),
-            ("mmv_mrow.enabled", "true"),
-            ("moe.int8_experts", "true"),
-            ("mmv_decode.enabled", "true"),
-        ]) else {
-            return;
-        };
-        run_linear(&be, 32, 1024, 1024);
-        run_linear(&be, 4, 4096, 4096);
-        run_moe(&be, 32, 64, 64);
-        run_linear(&be, 1, 16384, 4096);
-        be.built_kernel_names()
-    };
+    for (route, any) in [
+        (
+            "gemm.mmq",
+            default
+                .iter()
+                .any(|n| n.starts_with("native_gemm_mmq") && !n.contains("_xp")),
+        ),
+        (
+            "mmv_mrow.enabled",
+            default.iter().any(|n| n.starts_with("native_mmv_mrow")),
+        ),
+        (
+            "moe.int8_experts",
+            default.iter().any(|n| is_expert_gemm(n)),
+        ),
+    ] {
+        assert!(
+            any,
+            "{route}: its kernel did not run at the default (built: {default:?})"
+        );
+    }
+    assert!(
+        !default.iter().any(|n| is_legacy_mmv(n)),
+        "mmv_decode.enabled defaults to false and must not build legacy mmv at default: {default:?}"
+    );
+    println!("default route kernels: {default:?}");
+
+    let explicit = run_all_with(&[
+        ("gemm.mmq", "true"),
+        ("mmv_mrow.enabled", "true"),
+        ("moe.int8_experts", "true"),
+        ("mmv_decode.enabled", "false"),
+    ]);
     assert_eq!(
         explicit, default,
-        "a switch at its default must not change the dispatched pipeline"
+        "switches at their defaults must not change the dispatched pipeline"
     );
 
     // `gemm.mmq` off: no dense dp4a tile, the scalar dequant GEMV instead.
@@ -274,8 +267,17 @@ fn int8_route_switches_keep_their_default_pipeline_and_turn_their_route_off() {
         "moe.int8_experts = false left no small-batch expert GEMV: {off:?}"
     );
 
-    // `mmv_decode.enabled` off: the legacy int8 decode GEMV is not built; the documented fallback
+    // `mmv_decode.enabled` on: the legacy int8 decode GEMV is built; off, the documented fallback
     // (the int8 multi-row GEMV's rows=1 dispatch or the scalar dequant GEMV) runs.
+    let Some(be_on) = backend(&[("mmv_decode.enabled", "true")]) else {
+        return;
+    };
+    run_linear(&be_on, 1, 16384, 4096);
+    let on = be_on.built_kernel_names();
+    assert!(
+        on.iter().any(|n| is_legacy_mmv(n)),
+        "mmv_decode.enabled = true did not build the legacy int8 decode GEMV: {on:?}"
+    );
     let Some(be) = backend(&[("mmv_decode.enabled", "false")]) else {
         return;
     };

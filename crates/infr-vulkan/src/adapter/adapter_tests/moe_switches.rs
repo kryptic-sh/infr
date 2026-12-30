@@ -291,7 +291,6 @@ fn moe_decode_float_switch_config(
 /// `moe_float = false` and leaves it off when `moe_float = true` or `off_everywhere = true`.
 #[test]
 fn moe_decode_float_switch_config_routes_q4k_to_mmv_on_all_device_rows() {
-    let vk = infr_core::config::VulkanCfg::default();
     for id in [
         "intel-rplu-igpu-anv",
         "mx550-nvidia",
@@ -352,7 +351,7 @@ fn moe_decode_float_switch_config_routes_q4k_to_mmv_on_all_device_rows() {
                 "{id}: mmv_mw.moe_float for moe_float={moe_float:?}"
             );
             for (in_f, out_f, res) in [(2048, 1024, false), (2048, 2048, true)] {
-                let mw_choice = mmv_mw_choice(&caps, &vk, &t, DType::Q4K, in_f, out_f, res);
+                let mw_choice = mmv_mw_choice(&caps, &t, DType::Q4K, in_f, out_f, res);
                 assert_eq!(
                     mw_choice, want_decode_int8,
                     "{id} ({in_f}x{out_f}, res={res}): mmv_mw_choice for off_everywhere={off_everywhere}"

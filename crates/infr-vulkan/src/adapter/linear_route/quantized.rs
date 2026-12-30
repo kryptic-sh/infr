@@ -597,11 +597,10 @@ pub(in crate::adapter) fn decode_linear_uses_q8_memo_for(
     }
     let mw = (is_fused_add || !breaches)
         && !moe_float
-        && mmv_mw_choice(caps, vk, tuning, dt, in_f, out_f, is_fused_add);
+        && mmv_mw_choice(caps, tuning, dt, in_f, out_f, is_fused_add);
     if mw {
         return !(tuning.mmv_mw_fuse_quant
             && crate::recorder::mmv_mrow_fuseq_variant(
-                vk,
                 dt,
                 in_f,
                 is_fused_add,
@@ -1004,7 +1003,7 @@ fn per_row_gemv(
     } = c;
     // Decode (m=1) on int-dot-capable K-quants → mmv (see the fused-add branch above).
     // The int8 decode GEMV goes first where `mmv_mw_choice` offers it; otherwise the
-    // scalar GEMV (default) or the old mmv (INFR_MMV_DECODE=1).
+    // scalar GEMV (default) or the old mmv (`mmv_decode.enabled=true`).
     // A `>= 2^32`-element lm_head is chunk-covered on the native dequant GEMV
     // (`linear_native`, the `else` below) but NOT on this multi-warp int8 dp4a mmv
     // route — route a breaching weight to the chunked path rather than wrap its u32
@@ -1014,21 +1013,12 @@ fn per_row_gemv(
     let mw = m == 1
         && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan)
         && !moe_decode_float(be_, graph)
-        && mmv_mw_choice(
-            be_.caps(),
-            &be_.cfg().kernels.vulkan,
-            be_.tuning(),
-            dt,
-            in_f,
-            out_f,
-            false,
-        );
+        && mmv_mw_choice(be_.caps(), be_.tuning(), dt, in_f, out_f, false);
     if mw {
         // FUSE_QUANT opt-in (`mmv_mw.fuse_quant`): inline activation quantization, skip
         // the separate quant_q8 dispatch. Only some dtypes have that build.
         if be_.tuning().mmv_mw_fuse_quant
             && crate::recorder::mmv_mrow_fuseq_variant(
-                &be_.cfg().kernels.vulkan,
                 dt,
                 in_f,
                 false,

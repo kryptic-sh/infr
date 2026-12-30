@@ -381,11 +381,10 @@ fn collect_quant_linear(
 
     // 6. Per-row decode GEMV (`per_row_gemv`).
     if native_dense_supported(dt) && m == 1 && !breaches {
-        let mw = !moe_float && mmv_mw_choice(env.caps, env.vk, env.tuning, dt, in_f, out_f, false);
+        let mw = !moe_float && mmv_mw_choice(env.caps, env.tuning, dt, in_f, out_f, false);
         if mw {
             let fuseq = env.tuning.mmv_mw_fuse_quant
                 && crate::recorder::mmv_mrow_fuseq_variant(
-                    env.vk,
                     dt,
                     in_f,
                     false,

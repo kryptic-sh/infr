@@ -1482,7 +1482,7 @@ fn f16_linear_add_stays_unfused_without_shader_float16() {
 }
 
 /// The int8 decode GEMV's opt-in knobs must never route a shape onto a build that does not
-/// exist: `INFR_MMV_M4=0` (no residual twin outside `m4`) on a fused decode `Linear→Add`, and
+/// exist: `mmv_mrow.m4=false` (no residual twin outside `m4`) on a fused decode `Linear→Add`, and
 /// `mmv_mw.fuse_quant` (Q4_K/Q6_K builds only) on a default-set dtype outside that pair,
 /// fused and plain. Each must run and match the host.
 #[test]
@@ -1490,7 +1490,11 @@ fn f16_linear_add_stays_unfused_without_shader_float16() {
 fn int8_decode_knobs_never_request_a_missing_build() {
     type Knob = fn(&mut infr_core::config::VulkanCfg);
     let cases: [(&str, Knob, DType); 2] = [
-        ("mmv_m4 off", |v| v.mmv_m4 = false, DType::Q4K),
+        (
+            "mmv_mrow.m4 off",
+            |v| v.tune.pin("mmv_mrow.m4", "false"),
+            DType::Q4K,
+        ),
         (
             "mmv_mw.fuse_quant",
             |v| v.tune.pin("mmv_mw.fuse_quant", "true"),

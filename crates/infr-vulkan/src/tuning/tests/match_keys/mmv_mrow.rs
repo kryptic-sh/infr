@@ -237,3 +237,68 @@ fn mmv_mrow_m1_decode_row_needs_a_discrete_xe1_under_mesa_anv() {
         );
     }
 }
+
+/// `mmv_mrow.m4` and `mmv_mrow.m16` default to `true` across all 13 fixtures (and under
+/// `rows = false`), and honor overrides from `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set`.
+#[test]
+fn mmv_mrow_m4_and_m16_default_and_override() {
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        assert!(r.tuning.mmv_mrow_m4, "{id}");
+        assert!(r.tuning.mmv_mrow_m16, "{id}");
+        assert_eq!(
+            value_of(&r, "mmv_mrow.m4"),
+            ("true".into(), "default".into()),
+            "{id}"
+        );
+        assert_eq!(
+            value_of(&r, "mmv_mrow.m16"),
+            ("true".into(), "default".into()),
+            "{id}"
+        );
+    }
+
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    for id in ["intel-rplu-igpu-anv", "mx550-nvidia", "rx7900xtx-radv"] {
+        let t = resolve_fixture(id, &no_rows).tuning;
+        assert!(t.mmv_mrow_m4 && t.mmv_mrow_m16, "{id} rows=false");
+    }
+
+    let env = resolve_fixture(
+        "rx7900xtx-radv",
+        &env_cfg(&[("INFR_TUNE", "mmv_mrow.m4=false,mmv_mrow.m16=false")]),
+    );
+    assert!(!env.tuning.mmv_mrow_m4);
+    assert!(!env.tuning.mmv_mrow_m16);
+    assert_eq!(value_of(&env, "mmv_mrow.m4").0, "false");
+    assert_eq!(value_of(&env, "mmv_mrow.m16").0, "false");
+
+    let file = resolve_fixture(
+        "unknown",
+        &Config::load_from_layers(&[file_layer(
+            "[kernels.vulkan.tune]\n\
+             \"mmv_mrow.m4\" = false\n\
+             \"mmv_mrow.m16\" = false\n",
+        )]),
+    );
+    assert!(!file.tuning.mmv_mrow_m4);
+    assert!(!file.tuning.mmv_mrow_m16);
+
+    let cli = resolve_fixture(
+        "unknown",
+        &Config::load_from_layers(&[
+            file_layer(
+                "[kernels.vulkan.tune]\n\
+                 \"mmv_mrow.m4\" = false\n\
+                 \"mmv_mrow.m16\" = false\n",
+            ),
+            cli_layer(&[
+                "kernels.vulkan.tune.mmv_mrow.m4=true",
+                "kernels.vulkan.tune.mmv_mrow.m16=true",
+            ]),
+        ]),
+    );
+    assert!(cli.tuning.mmv_mrow_m4);
+    assert!(cli.tuning.mmv_mrow_m16);
+}

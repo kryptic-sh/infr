@@ -42,6 +42,8 @@ fn kq_tuning() -> crate::tuning::Tuning {
         gemm_mmq: true,
         gemm_fma_wide_min_m: 65,
         mmv_mrow_enabled: true,
+        mmv_mrow_m4: true,
+        mmv_mrow_m16: true,
         mmv_decode_enabled: true,
         mmv_mw_min_elems: 2 << 20,
         mmv_mrow_min_elems: 8 << 20,
@@ -427,6 +429,29 @@ fn an_int8_multi_row_gemv_is_an_int8_phase_the_fp32_tile_demotes() {
         nc_gemm_choice(t, &int8, DType::Q4K, true, 4, 4096, 4096, 0),
         Some(NcGemm::KqFma { .. })
     ));
+
+    // `mmv_mrow.m16` off disables both the int8 and f32 `9..=16` multi-row band while keeping
+    // `m = 2..=8` on the multi-row GEMV.
+    let m16_off = crate::tuning::Tuning {
+        mmv_mrow_m16: false,
+        ..kq_tuning()
+    };
+    let t_m16_off = nc_tier(&caps, &vk, &m16_off);
+    assert_eq!(mrow_arm(t_m16_off, &int8, DType::Q4K, 12, 4096, 4096), None);
+    assert_eq!(
+        mrow_arm(t_m16_off, &int8, DType::Q4K, 4, 4096, 4096),
+        Some(MrowArm::Int8)
+    );
+    let f32_no_dot = nc_caps(false);
+    let t_f32_m16_off = nc_tier(&f32_no_dot, &vk, &m16_off);
+    assert_eq!(
+        mrow_arm(t_f32_m16_off, &int8, DType::Q4K, 12, 4096, 4096),
+        None
+    );
+    assert_eq!(
+        mrow_arm(t_f32_m16_off, &int8, DType::Q4K, 4, 4096, 4096),
+        Some(MrowArm::F32)
+    );
 }
 
 /// The tuning an int8 prefill on a device without a tiled path for the weight runs: the int8
@@ -1919,7 +1944,7 @@ fn lineup_rule_routes_class_a_b_c_and_overrides_cleanly() {
             // Decode (`m = 1`): zero int8 routes.
             let dec = prefill_graph(&[(dt, 1, 1024, 1024)]);
             assert!(
-                !mmv_mw_choice(caps, &vk, tuning, dt, 1024, 1024, false),
+                !mmv_mw_choice(caps, tuning, dt, 1024, 1024, false),
                 "{label} {dt:?}: mmv_mw_choice must be off"
             );
             assert!(

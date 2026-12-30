@@ -166,24 +166,27 @@ pub(super) fn kq_warp_math(act: crate::kernels::KqWarpAct) -> Precision {
 /// it measured faster at every LFM3-1.7B decode shape on the RDNA2 iGPU (the per-op timings are
 /// in the CHANGELOG and `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`, "Int8 decode GEMV
 /// for the small k/v projections").
-pub(super) fn mmv_o4(vk: &infr_core::config::VulkanCfg, in_f: usize, o4: MmvO4) -> bool {
-    vk.mmv_o4 && (in_f < o4.max_in_f || o4.all_widths)
+pub(super) fn mmv_o4(in_f: usize, o4: MmvO4) -> bool {
+    in_f < o4.max_in_f || o4.all_widths
 }
 
-/// When [`mmv_o4`] takes the four-outputs build: the `mmv_mrow.o4_max_in_f` and
-/// `mmv_mrow.o4_all_widths` tuning parameters (the latter on by default on an integrated GPU),
-/// whether its Q4_K builds take their packed-metadata twin (`mmv_mrow.q4k_packed_meta`), and
-/// whether one row takes a one-row build (`mmv_mrow.m1_decode`).
+/// When [`mmv_o4`] takes the four-outputs build (`mmv_mrow.o4_max_in_f` and
+/// `mmv_mrow.o4_all_widths`, the latter on by default on an integrated GPU), whether up to four
+/// rows take the four-row build (`mmv_mrow.m4`), whether its Q4_K builds take their
+/// packed-metadata twin (`mmv_mrow.q4k_packed_meta`), and whether one row takes a one-row build
+/// (`mmv_mrow.m1_decode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MmvO4 {
     /// Below this input width.
     pub max_in_f: usize,
     /// At every width.
     pub all_widths: bool,
+    /// Up to four rows take the `-DMRV=4` build (`mmv_mrow.m4`); off keeps the eight-row build.
+    pub m4: bool,
     /// The Q4_K builds read each super-block header with one 16-byte load.
     pub q4k_packed_meta: bool,
     /// A one-row dispatch takes its one-row build (`mmv_mrow.m1_decode`), where the format has one
-    /// and `mmv_m4` is on.
+    /// and `mmv_mrow.m4` is on.
     pub m1_decode: bool,
 }
 
@@ -192,6 +195,7 @@ impl MmvO4 {
         Self {
             max_in_f: t.mmv_o4_max_in_f,
             all_widths: t.mmv_o4_all_widths,
+            m4: t.mmv_mrow_m4,
             q4k_packed_meta: t.mmv_q4k_packed_meta,
             m1_decode: t.mmv_m1_decode,
         }
@@ -199,14 +203,13 @@ impl MmvO4 {
 }
 
 /// The int8 dp4a multi-row GEMV build [`Recorder::linear_mmv_mrow_at`] dispatches for `rows`
-/// activation rows of width `in_f` on an `integrated` GPU or not, under `vk`'s layout knobs
-/// (`mmv_o4`, `mmv_m4`; see [`mmv_o4`]), with or without the fused residual:
-/// `(kernel name, SPIR-V, outputs per workgroup)`. `None` when no
+/// activation rows of width `in_f` under `o4`'s `mmv_mrow.*` layout knobs (`o4_max_in_f`,
+/// `o4_all_widths`, `m4`, `q4k_packed_meta`, `m1_decode`; see [`mmv_o4`]), with or without the
+/// fused residual: `(kernel name, SPIR-V, outputs per workgroup)`. `None` when no
 /// such build exists, so a tier gate that asks this before choosing the kernel can never pick a
 /// variant the recorder would then fail to find — the variant tables are sparse (a residual twin
 /// covers every layout and row tier, but only for the dtypes with builds of their own).
 pub fn mmv_mrow_variant(
-    vk: &infr_core::config::VulkanCfg,
     dtype: infr_core::DType,
     rows: usize,
     in_f: usize,
@@ -223,8 +226,8 @@ pub fn mmv_mrow_variant(
     }
     let packed_meta = o4.q4k_packed_meta;
     let m1_decode = o4.m1_decode;
-    let o4 = mmv_o4(vk, in_f, o4);
-    let m4 = rows <= MMV_MROW_M4_ROWS && vk.mmv_m4;
+    let m4 = rows <= MMV_MROW_M4_ROWS && o4.m4;
+    let o4 = mmv_o4(in_f, o4);
     // One row, in a build without code for the others; same lanes, same order.
     if rows == 1
         && m4
@@ -277,14 +280,13 @@ pub fn mmv_mrow_declared(
 /// the build [`Recorder::linear_mmv_mrow_fuseq`] dispatches. Only a few dtypes have one; `None`
 /// sends the caller to the separate-`quant_q8` route.
 pub fn mmv_mrow_fuseq_variant(
-    vk: &infr_core::config::VulkanCfg,
     dtype: infr_core::DType,
     in_f: usize,
     res: bool,
     o4: MmvO4,
 ) -> Option<(&'static str, &'static [u32], u32)> {
     let packed_meta = o4.q4k_packed_meta;
-    let o4 = mmv_o4(vk, in_f, o4);
+    let o4 = mmv_o4(in_f, o4);
     if packed_meta
         && let Some((n, s)) =
             crate::kernels::native_mmv_mrow_variant_fuseq_packed_meta_spv(dtype, o4, true, res)

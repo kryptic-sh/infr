@@ -536,7 +536,6 @@ fn int8_decode_and_mrow_tiers_agree_on_policy_dtypes() {
         }
     }
     // The rest of the assertions are on the SHIPPING default.
-    let vk = infr_core::config::VulkanCfg::default();
     let t = &settings[0].1;
     // The shipping generic default: all 13 `MMV_MW_DTYPES` (including IQ4_XS) are ON in both
     // decode and verify.
@@ -561,14 +560,14 @@ fn int8_decode_and_mrow_tiers_agree_on_policy_dtypes() {
     let (in_f, out_f) = (4096, 4096);
     let mut offered = 0;
     for dt in POLICY_DTYPES {
-        let pick = mmv_mw_choice(&amd, &vk, t, dt, in_f, out_f, false);
+        let pick = mmv_mw_choice(&amd, t, dt, in_f, out_f, false);
         assert_eq!(
             pick,
-            mmv_mw_choice(&intel, &vk, t, dt, in_f, out_f, false),
+            mmv_mw_choice(&intel, t, dt, in_f, out_f, false),
             "{dt:?}: the int8 decode tier differs by vendor"
         );
         assert!(
-            !mmv_mw_choice(&no_dp4a, &vk, t, dt, in_f, out_f, false),
+            !mmv_mw_choice(&no_dp4a, t, dt, in_f, out_f, false),
             "{dt:?}: an int8 GEMV offered to a device without packed int8 dot"
         );
         offered += usize::from(pick);
@@ -580,15 +579,7 @@ fn int8_decode_and_mrow_tiers_agree_on_policy_dtypes() {
     // Every format off: no format reaches the tier, on either vendor.
     for dt in POLICY_DTYPES {
         for caps in [&amd, &intel] {
-            assert!(!mmv_mw_choice(
-                caps,
-                &vk,
-                &settings[2].1,
-                dt,
-                in_f,
-                out_f,
-                false
-            ));
+            assert!(!mmv_mw_choice(caps, &settings[2].1, dt, in_f, out_f, false));
         }
     }
 }
@@ -599,38 +590,21 @@ fn int8_decode_and_mrow_tiers_agree_on_policy_dtypes() {
 /// `>= 2 << 20` (`2048x1024`), and `max` declines even large projections.
 #[test]
 fn mmv_mw_choice_follows_min_elems() {
-    let vk = infr_core::config::VulkanCfg::default();
     let dot = nc_caps(true);
     let no_dot = nc_caps(false);
 
     let def =
         crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", "linear.lineup=auto")]);
     assert_eq!(def.mmv_mw_min_elems, 0);
-    assert!(mmv_mw_choice(
-        &dot,
-        &vk,
-        &def,
-        DType::Q4K,
-        1024,
-        1024,
-        false
-    ));
-    assert!(mmv_mw_choice(
-        &dot,
-        &vk,
-        &def,
-        DType::Q4K,
-        1152,
-        1152,
-        false
-    ));
-    assert!(mmv_mw_choice(&dot, &vk, &def, DType::Q4K, 256, 256, false));
+    assert!(mmv_mw_choice(&dot, &def, DType::Q4K, 1024, 1024, false));
+    assert!(mmv_mw_choice(&dot, &def, DType::Q4K, 1152, 1152, false));
+    assert!(mmv_mw_choice(&dot, &def, DType::Q4K, 256, 256, false));
     assert!(
-        !mmv_mw_choice(&dot, &vk, &def, DType::Q4K, 1000, 1024, false),
+        !mmv_mw_choice(&dot, &def, DType::Q4K, 1000, 1024, false),
         "in_f % 32 != 0 must stay off even at min_elems=0"
     );
     assert!(
-        !mmv_mw_choice(&no_dot, &vk, &def, DType::Q4K, 1024, 1024, false),
+        !mmv_mw_choice(&no_dot, &def, DType::Q4K, 1024, 1024, false),
         "no i8_dot must stay off even at min_elems=0"
     );
     let zero_q8_off = crate::tuning::tests::fixture_tuning_env(
@@ -641,7 +615,7 @@ fn mmv_mw_choice_follows_min_elems() {
         )],
     );
     assert!(
-        !mmv_mw_choice(&dot, &vk, &zero_q8_off, DType::Q8_0, 1024, 1024, false),
+        !mmv_mw_choice(&dot, &zero_q8_off, DType::Q8_0, 1024, 1024, false),
         "disabled decode dtype must stay off even at min_elems=0"
     );
 
@@ -652,7 +626,6 @@ fn mmv_mw_choice_follows_min_elems() {
     assert_eq!(floored.mmv_mw_min_elems, 2 << 20);
     assert!(!mmv_mw_choice(
         &dot,
-        &vk,
         &floored,
         DType::Q4K,
         1024,
@@ -661,31 +634,14 @@ fn mmv_mw_choice_follows_min_elems() {
     ));
     assert!(!mmv_mw_choice(
         &dot,
-        &vk,
         &floored,
         DType::Q4K,
         1152,
         1152,
         false
     ));
-    assert!(mmv_mw_choice(
-        &dot,
-        &vk,
-        &floored,
-        DType::Q4K,
-        2048,
-        1024,
-        false
-    ));
-    assert!(mmv_mw_choice(
-        &dot,
-        &vk,
-        &floored,
-        DType::Q4K,
-        1024,
-        2048,
-        false
-    ));
+    assert!(mmv_mw_choice(&dot, &floored, DType::Q4K, 2048, 1024, false));
+    assert!(mmv_mw_choice(&dot, &floored, DType::Q4K, 1024, 2048, false));
 
     let cap_max = crate::tuning::tests::fixture_tuning_env(
         "unknown",
@@ -694,7 +650,6 @@ fn mmv_mw_choice_follows_min_elems() {
     assert_eq!(cap_max.mmv_mw_min_elems, usize::MAX);
     assert!(!mmv_mw_choice(
         &dot,
-        &vk,
         &cap_max,
         DType::Q4K,
         4096,
@@ -720,8 +675,8 @@ fn o4_of(integrated: bool) -> crate::recorder::MmvO4 {
 /// The decode tier offers the int8 mrow kernel only when the EXACT build the recorder will
 /// request exists: for every int8 decode dtype, layout knob and residual flag, on a discrete
 /// and an integrated device, a `true` from `mmv_mw_choice` must name a variant
-/// `mmv_mrow_variant` can load. The residual twins now cover every layout (not only `mmv_m4`),
-/// so a fused decode under `mmv_m4=false` is offered and must resolve too.
+/// `mmv_mrow_variant` can load. The residual twins now cover every layout (not only `mmv_mrow.m4`),
+/// so a fused decode under `mmv_mrow.m4=false` is offered and must resolve too.
 #[test]
 fn mmv_choice_offers_only_built_variants() {
     let mut checked_res = 0;
@@ -736,13 +691,8 @@ fn mmv_choice_offers_only_built_variants() {
                 for o4 in [false, true] {
                     for res in [false, true] {
                         for in_f in [1024usize, 4096] {
-                            let vk = infr_core::config::VulkanCfg {
-                                mmv_m4: m4,
-                                mmv_o4: o4,
-                                ..Default::default()
-                            };
                             let out_f = 4096;
-                            let t = crate::tuning::tests::fixture_tuning_env(
+                            let mut t = crate::tuning::tests::fixture_tuning_env(
                                 if integrated {
                                     "raphael-igpu-amdwin"
                                 } else {
@@ -750,9 +700,13 @@ fn mmv_choice_offers_only_built_variants() {
                                 },
                                 &[("INFR_TUNE", "mmv_mw.decode_int8=true")],
                             );
-                            let offered = mmv_mw_choice(&caps, &vk, &t, dt, in_f, out_f, res);
+                            t.mmv_mrow_m4 = m4;
+                            if !o4 {
+                                t.mmv_o4_max_in_f = 0;
+                                t.mmv_o4_all_widths = false;
+                            }
+                            let offered = mmv_mw_choice(&caps, &t, dt, in_f, out_f, res);
                             let built = crate::recorder::mmv_mrow_variant(
-                                &vk,
                                 dt,
                                 1,
                                 in_f,
@@ -772,7 +726,7 @@ fn mmv_choice_offers_only_built_variants() {
                                 assert!(
                                     built,
                                     "{dt:?} integrated={integrated} m4={m4} o4={o4} \
-                                     res={res} in_f={in_f}: no residual variant outside mmv_m4"
+                                     res={res} in_f={in_f}: no residual variant outside mmv_mrow.m4"
                                 );
                                 checked_res += 1;
                             }
@@ -784,7 +738,7 @@ fn mmv_choice_offers_only_built_variants() {
     }
     assert!(
         checked_res > 0,
-        "no fused decode was checked under mmv_m4=false — the check above never ran"
+        "no fused decode was checked under mmv_mrow.m4=false — the check above never ran"
     );
 }
 
@@ -806,16 +760,21 @@ fn integrated_mmv_selection_finds_every_build() {
         );
         for m4 in [false, true] {
             for o4 in [false, true] {
-                let vk = infr_core::config::VulkanCfg {
-                    mmv_m4: m4,
-                    mmv_o4: o4,
-                    ..Default::default()
-                };
+                let mut o4_igpu = o4_of(true);
+                let mut o4_dgpu = o4_of(false);
+                o4_igpu.m4 = m4;
+                o4_dgpu.m4 = m4;
+                if !o4 {
+                    o4_igpu.max_in_f = 0;
+                    o4_igpu.all_widths = false;
+                    o4_dgpu.max_in_f = 0;
+                    o4_dgpu.all_widths = false;
+                }
                 // Below, at and above the width where a discrete GPU drops the `o4` build.
                 for in_f in [1024usize, 2048, 4096] {
                     for rows in 1..=16 {
                         let Some((name, _, outs)) =
-                            mmv_mrow_variant(&vk, dt, rows, in_f, false, o4_of(true))
+                            mmv_mrow_variant(dt, rows, in_f, false, o4_igpu)
                         else {
                             panic!(
                                 "{dt:?} m4={m4} o4={o4} in_f={in_f} rows={rows}: no int8 \
@@ -827,10 +786,8 @@ fn integrated_mmv_selection_finds_every_build() {
                             o4_wide += 1;
                         }
                     }
-                    let res_integrated =
-                        mmv_mrow_variant(&vk, dt, 1, in_f, true, o4_of(true)).is_some();
-                    let res_discrete =
-                        mmv_mrow_variant(&vk, dt, 1, in_f, true, o4_of(false)).is_some();
+                    let res_integrated = mmv_mrow_variant(dt, 1, in_f, true, o4_igpu).is_some();
+                    let res_discrete = mmv_mrow_variant(dt, 1, in_f, true, o4_dgpu).is_some();
                     assert_eq!(
                         res_integrated, res_discrete,
                         "{dt:?} m4={m4} o4={o4} in_f={in_f}: the fused-residual build \
@@ -841,7 +798,7 @@ fn integrated_mmv_selection_finds_every_build() {
                             .is_some()
                         {
                             assert!(
-                                mmv_mrow_fuseq_variant(&vk, dt, in_f, res, o4_of(true)).is_some(),
+                                mmv_mrow_fuseq_variant(dt, in_f, res, o4_igpu).is_some(),
                                 "{dt:?} o4={o4} in_f={in_f} res={res}: no FUSE_QUANT build \
                                  for an integrated device"
                             );
@@ -877,16 +834,13 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
                 for res in [false, true] {
                     for in_f in [1024usize, 4096] {
                         for rows in 1..=16 {
-                            let vk = infr_core::config::VulkanCfg {
-                                mmv_m4: m4,
-                                ..Default::default()
-                            };
                             let pick = |meta| {
                                 let o4 = MmvO4 {
+                                    m4,
                                     q4k_packed_meta: meta,
                                     ..o4_base
                                 };
-                                mmv_mrow_variant(&vk, dt, rows, in_f, res, o4)
+                                mmv_mrow_variant(dt, rows, in_f, res, o4)
                                     .map(|(n, _, outs)| (n, outs))
                             };
                             let (scalar, on) = (pick(false), pick(true));
@@ -924,14 +878,12 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
                             }
                         }
                         // FUSE_QUANT builds (Q4_K has packed twins, Q6_K does not).
-                        let vk = infr_core::config::VulkanCfg::default();
                         let pick_fq = |meta| {
                             let o4 = MmvO4 {
                                 q4k_packed_meta: meta,
                                 ..o4_base
                             };
-                            mmv_mrow_fuseq_variant(&vk, dt, in_f, res, o4)
-                                .map(|(n, _, outs)| (n, outs))
+                            mmv_mrow_fuseq_variant(dt, in_f, res, o4).map(|(n, _, outs)| (n, outs))
                         };
                         let (fq_scalar, fq_on) = (pick_fq(false), pick_fq(true));
                         if dt == DType::Q4K {
@@ -970,7 +922,7 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
 
 /// `mmv_mrow.m1_decode` swaps the one-row build in for a one-row dispatch of Q4_K or Q6_K, in the
 /// same layout, header and residual form, and changes no other pick: not more rows, not another
-/// format, and nothing with `mmv_m4` off.
+/// format, and nothing with `mmv_mrow.m4` off.
 #[test]
 fn mmv_m1_decode_selects_the_one_row_twin() {
     use crate::recorder::{MmvO4, mmv_mrow_variant};
@@ -980,10 +932,6 @@ fn mmv_m1_decode_selects_the_one_row_twin() {
     for knobs in 0..16u32 {
         let [integrated, mmv_m4, res, meta] = [1, 2, 4, 8].map(|bit| knobs & bit != 0);
         let o4_base = o4_bases[usize::from(integrated)];
-        let vk = infr_core::config::VulkanCfg {
-            mmv_m4,
-            ..Default::default()
-        };
         for &dt in &POLICY_DTYPES {
             for (in_f, rows) in [1024usize, 4096]
                 .into_iter()
@@ -991,11 +939,12 @@ fn mmv_m1_decode_selects_the_one_row_twin() {
             {
                 let pick = |m1_decode| {
                     let o4 = MmvO4 {
+                        m4: mmv_m4,
                         q4k_packed_meta: meta,
                         m1_decode,
                         ..o4_base
                     };
-                    mmv_mrow_variant(&vk, dt, rows, in_f, res, o4).map(|(n, _, outs)| (n, outs))
+                    mmv_mrow_variant(dt, rows, in_f, res, o4).map(|(n, _, outs)| (n, outs))
                 };
                 let (off, on) = (pick(false), pick(true));
                 let at = format!("{dt:?} knobs={knobs:#b} in_f={in_f} rows={rows}");
@@ -1025,16 +974,8 @@ fn mmv_q4k_packed_meta_default_and_overrides() {
     const MX550: &str = "mx550-nvidia";
     // A Q4_K decode GEMV that takes the four-output build on both device classes.
     let name = |t: &crate::tuning::Tuning| {
-        let vk = infr_core::config::VulkanCfg::default();
-        crate::recorder::mmv_mrow_variant(
-            &vk,
-            DType::Q4K,
-            1,
-            1024,
-            false,
-            crate::recorder::MmvO4::of(t),
-        )
-        .map(|(n, _, _)| n)
+        crate::recorder::mmv_mrow_variant(DType::Q4K, 1, 1024, false, crate::recorder::MmvO4::of(t))
+            .map(|(n, _, _)| n)
     };
     // (fixture, environment layer, the parameter it should resolve to)
     type Case = (&'static str, &'static [(&'static str, &'static str)], bool);
@@ -1146,15 +1087,9 @@ fn an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks() {
             let want: Vec<(&str, [u32; 3])> = [16, 16, tail]
                 .into_iter()
                 .map(|rows| {
-                    let (name, _, outs) = crate::recorder::mmv_mrow_variant(
-                        &be_.cfg().kernels.vulkan,
-                        dt,
-                        rows,
-                        in_f,
-                        false,
-                        o4,
-                    )
-                    .expect("an int8 build for every chunk's row count");
+                    let (name, _, outs) =
+                        crate::recorder::mmv_mrow_variant(dt, rows, in_f, false, o4)
+                            .expect("an int8 build for every chunk's row count");
                     (name, [(out_f as u32).div_ceil(outs), 1, 1])
                 })
                 .collect();

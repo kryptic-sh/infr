@@ -530,15 +530,15 @@ outputs/WG), or `k16_nr2` (2x16 K-lanes/output, 4 outputs/WG).
 
 ### `mmv_decode.enabled`
 
-- **Type / default:** `bool`, default `true`.
+- **Type / default:** `bool`, default `false`.
 
 The legacy `m=1` int8 decode GEMV (`native_mmv_*.comp`: `linear_mmv_at`, and
 `linear_add_mmv` for the fused `Linear+Add`), the route `mmv_mw.decode_int8`
-leaves when it declines a one-row `Linear`. It is a third, independent AND with
-the two older config keys that gate the same route, `kernels.vulkan.mmv_decode`
-(`INFR_MMV_DECODE`, default off) and `kernels.vulkan.mmv` (`INFR_MMV`, default
-on): off, a one-row `Linear` the legacy GEMV would have taken keeps the int8
-multi-row GEMV's `rows=1` dispatch or the scalar dequant GEMV.
+leaves when it declines a one-row `Linear`. Folded from
+`kernels.vulkan.mmv_decode` (`INFR_MMV_DECODE`, default off) and still ANDed
+with `kernels.vulkan.mmv` (`INFR_MMV`, default on): off (the default), a one-row
+`Linear` the legacy GEMV would have taken keeps the int8 multi-row GEMV's
+`rows=1` dispatch or the scalar dequant GEMV.
 
 ## Int8 multi-row GEMVs (`mmv_mrow.*`)
 
@@ -634,6 +634,15 @@ every format.
 - **`mmv_mrow.o4_all_widths`:** `bool`, default `true` on an integrated GPU,
   else `false`. Takes the four-outputs-per-workgroup build at every input width.
 
+### `mmv_mrow.m4` and `mmv_mrow.m16`
+
+- **`mmv_mrow.m4`:** `bool`, default `true`. Takes the four-row build
+  (`-DMRV=4`) of the int8 multi-row GEMV for up to four rows; `false` keeps the
+  eight-row build.
+- **`mmv_mrow.m16`:** `bool`, default `true`. Enables the 16-row build of the
+  multi-row GEMV (both int8 and f32) for the `9..=16` row band; `false` falls
+  through to the tiled GEMM above eight rows.
+
 ### `mmv_mrow.q4k_packed_meta`
 
 - **Type / default:** `bool`, default `true` across all Vulkan devices.
@@ -661,9 +670,9 @@ one-row build to an f64 reference. Dispatches of two rows or more, verify
 batches and prefill, keep their builds, as do the other formats; a prefill chunk
 of a single row, which `mmv_mrow.untiled_int8` can leave last, takes the one-row
 build too; `mmv_mw.fuse_quant` takes a one-row dispatch first, and
-`INFR_MMV_M4=0` turns the parameter off. Speculative decoding needs decode (one
-row) and verify (more rows) to give the same bits, and with the parameter on
-they come from different builds. On the cards tested (Arc A750 under Mesa ANV
+`mmv_mrow.m4 = false` turns the parameter off. Speculative decoding needs decode
+(one row) and verify (more rows) to give the same bits, and with the parameter
+on they come from different builds. On the cards tested (Arc A750 under Mesa ANV
 26.3.3, RX 7900 XTX and Raphael iGPU under RADV) the one-row builds gave the
 bits of the four-row ones; elsewhere that is unproven, since a driver may
 contract the two builds differently. On the A750 the four-row `Q6_K` build

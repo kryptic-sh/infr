@@ -83,7 +83,6 @@ fn default_config_matches_documented_defaults() {
 
     // The mmv tier is ON by default.
     assert!(d.kernels.vulkan.mmv);
-    assert!(!d.kernels.vulkan.mmv_decode);
     // cpu, serve.
     assert_eq!(d.kernels.cpu.max_spins, 1 << 15);
     assert!(d.kernels.cpu.spinpool);
@@ -429,7 +428,6 @@ fn every_boolean_variable_reads_one_grammar() {
         "kernels.vulkan.f8_prepack",
         "kernels.vulkan.i8_row_scale",
         "kernels.vulkan.force_wave64",
-        "kernels.vulkan.mmv_decode",
         "kernels.vulkan.delta_strided",
         "kernels.metal.lmhead_mrv",
         "spec.mtp",
@@ -1928,6 +1926,28 @@ fn removed_coopmat_8x8_spellings_are_not_read() {
 #[test]
 fn removed_nc_fa_spellings_are_not_read() {
     assert_not_read(&[("INFR_NC_FA", "0")], &[("kernels.vulkan.nc_fa", "false")]);
+}
+
+/// The removed `kernels.vulkan.mmv_o4` (`INFR_MMV_O4`), `kernels.vulkan.mmv_m4` (`INFR_MMV_M4`),
+/// `kernels.vulkan.mrow16` (`INFR_MROW16`), and `kernels.vulkan.mmv_decode` (`INFR_MMV_DECODE`)
+/// (deleted or replaced by `mmv_mrow.m4`, `mmv_mrow.m16`, and `mmv_decode.enabled`) are not read
+/// in any layer. Turns red if any of them reappears.
+#[test]
+fn removed_mmv_mrow_and_o4_spellings_are_not_read() {
+    assert_not_read(
+        &[
+            ("INFR_MMV_O4", "0"),
+            ("INFR_MMV_M4", "0"),
+            ("INFR_MROW16", "0"),
+            ("INFR_MMV_DECODE", "1"),
+        ],
+        &[
+            ("kernels.vulkan.mmv_o4", "false"),
+            ("kernels.vulkan.mmv_m4", "false"),
+            ("kernels.vulkan.mrow16", "false"),
+            ("kernels.vulkan.mmv_decode", "true"),
+        ],
+    );
 }
 
 /// The removed `kernels.vulkan.attn_decode` (`INFR_NO_ATTN_DECODE`) and

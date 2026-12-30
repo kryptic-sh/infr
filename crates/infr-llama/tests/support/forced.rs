@@ -819,9 +819,9 @@ pub fn line(tag: &str, s: &Scored) -> String {
 
 /// Configurations for diagnosis, run by [`measure`] only when `INFR_TOL_ONLY` names them and
 /// scored by no gate. Each turns int8 on ([`int8_on`]: the `kernels.vulkan.i8_dot` mask set in
-/// code and the four route switches pinned), though the route masks (`kernels.vulkan.mrow`,
-/// `.mmv`) and a device's fp32 decode GEMV (`gemv.kq_fma`) still decide which int8
-/// kernels run.
+/// code and the three default-on int8 route switches pinned), though the route masks
+/// (`kernels.vulkan.mrow`, `.mmv`) and a device's fp32 decode GEMV (`gemv.kq_fma`) still decide
+/// which int8 kernels run.
 pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
     // The shipped configuration without the dp4a K-quant prefill GEMM (`gemm.dp4a_kq`): its
     // weights then take the `mmq` GEMM, still on int8 activations.
@@ -941,18 +941,13 @@ fn no_experts_hi(c: &mut EngineConfig) {
 }
 
 /// The packed int8 dot on: the config mask (`kernels.vulkan.i8_dot`) set in code over any lower
-/// layer, and the int8 routes' own tuning parameters (`gemm.mmq`, `mmv_mrow.enabled`,
-/// `moe.int8_experts`, `mmv_decode.enabled`) pinned on, which the mask alone cannot override. The
-/// per-format decode set (`mmv_mw.decode_int8@dtype`) is left to the configuration: a
-/// `dense_float` edit pins it off on purpose.
+/// layer, and the three default-on int8 routes' own tuning parameters (`gemm.mmq`,
+/// `mmv_mrow.enabled`, `moe.int8_experts`) pinned on, which the mask alone cannot override. The
+/// per-format decode set (`mmv_mw.decode_int8@dtype`) and opt-in `mmv_decode.enabled` are left
+/// to the configuration: a `dense_float` edit pins them off on purpose.
 pub fn int8_on(c: &mut EngineConfig) {
     c.kernels.vulkan.i8_dot = true;
-    for key in [
-        "gemm.mmq",
-        "mmv_mrow.enabled",
-        "moe.int8_experts",
-        "mmv_decode.enabled",
-    ] {
+    for key in ["gemm.mmq", "mmv_mrow.enabled", "moe.int8_experts"] {
         tune(c, key, "true");
     }
 }

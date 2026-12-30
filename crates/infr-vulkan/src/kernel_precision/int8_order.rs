@@ -82,7 +82,6 @@ struct Build {
 
 /// Every build the recorder can pick for [`FORMATS`] that it declares an order for, by stem.
 fn builds() -> BTreeMap<&'static str, Build> {
-    let vk = infr_core::config::VulkanCfg::default();
     let mut out = BTreeMap::new();
     for dtype in FORMATS {
         for knobs in 0..8u32 {
@@ -92,11 +91,11 @@ fn builds() -> BTreeMap<&'static str, Build> {
                 let o4 = MmvO4 {
                     max_in_f: 0,
                     all_widths,
+                    m4: true,
                     q4k_packed_meta: packed_meta,
                     m1_decode,
                 };
-                let Some((stem, ..)) = mmv_mrow_variant(&vk, dtype, rows, WIDTHS[0], res, o4)
-                else {
+                let Some((stem, ..)) = mmv_mrow_variant(dtype, rows, WIDTHS[0], res, o4) else {
                     continue;
                 };
                 out.entry(stem)

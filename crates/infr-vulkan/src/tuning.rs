@@ -860,6 +860,12 @@ pub(crate) struct Tuning {
     pub mmv_mrow_m16_wide_out_f_max: usize,
     pub mmv_o4_max_in_f: usize,
     pub mmv_o4_all_widths: bool,
+    /// `mmv_mrow.m4`: the four-row build (`-DMRV=4`) of the int8 multi-row GEMV, for up to four
+    /// rows; off keeps the eight-row build.
+    pub mmv_mrow_m4: bool,
+    /// `mmv_mrow.m16`: the 16-row build of the multi-row GEMV (int8 and f32), for the `9..=16` row
+    /// band.
+    pub mmv_mrow_m16: bool,
     /// `mmv_mrow.q4k_packed_meta`: the Q4_K four-outputs builds take their packed-metadata twin.
     pub mmv_q4k_packed_meta: bool,
     /// `mmv_mrow.m1_decode`: a one-row int8 GEMV takes its `-DMRV=1` build.
@@ -868,8 +874,7 @@ pub(crate) struct Tuning {
     /// take runs the int8 multi-row GEMV in row chunks (the adapter's `untiled_int8_chunk`).
     pub mmv_mrow_untiled_int8: bool,
     /// `mmv_decode.enabled`: the legacy m=1 int8 decode GEMV (`native_mmv_*.comp`:
-    /// `linear_mmv_at`, and `linear_add_mmv`), ANDed with the `kernels.vulkan.mmv_decode` and
-    /// `kernels.vulkan.mmv` config keys at its call sites.
+    /// `linear_mmv_at`, and `linear_add_mmv`), ANDed with `kernels.vulkan.mmv` at its call sites.
     pub mmv_decode_enabled: bool,
     /// `attn_flash.*`: the coopmat flash-attention prefill.
     pub flash: AttnSplit,

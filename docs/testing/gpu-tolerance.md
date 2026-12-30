@@ -1531,15 +1531,14 @@ diagnosis only (`DIAGNOSIS_CONFIGS`): no gate scores it, and
 `gpu-no-dp4a-kq` is the shipped configuration without the dp4a K-quant prefill
 GEMM. Every diagnosis configuration splits the int8 kernels, so each turns int8
 on (`forced::int8_on`: the `kernels.vulkan.i8_dot` mask set in code over any
-config layer that turns it off, and `gemm.mmq`, `mmv_mrow.enabled`,
-`moe.int8_experts` and `mmv_decode.enabled` pinned on), though the route masks
-(`kernels.vulkan.mrow`, `.mmv`) still apply and a device's fp32 decode GEMV
-(`gemv.kq_fma`) still decides its decode route: where the environment or a
-user's tuning turns them off, they score the int8 kernels a run with that
-setting does not take. The three `gpu-float-nocoopmat*` configurations (the
-Float ones with the whole cooperative-matrix tier off) were diagnosis too until
-2026-11-23; they are gated now, for gemma-3, and a default measurement runs them
-for every model.
+config layer that turns it off, and `gemm.mmq`, `mmv_mrow.enabled` and
+`moe.int8_experts` pinned on), though the route masks (`kernels.vulkan.mrow`,
+`.mmv`), `mmv_decode.enabled` (default off) and a device's fp32 decode GEMV
+(`gemv.kq_fma`) still decide its decode route: where the environment or a user's
+tuning turns them off, they score the int8 kernels a run with that setting does
+not take. The three `gpu-float-nocoopmat*` configurations (the Float ones with
+the whole cooperative-matrix tier off) were diagnosis too until 2026-11-23; they
+are gated now, for gemma-3, and a default measurement runs them for every model.
 
 Beside the knobs above and the `rope.*` settings, no `INFR_*` setting reaches
 the config the harness builds. The first time it builds one, it names on stderr

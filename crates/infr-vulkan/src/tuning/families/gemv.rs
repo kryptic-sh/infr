@@ -597,6 +597,31 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "mmv_mrow",
+        name: "m4",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the four-row build (-DMRV=4) of the int8 multi-row GEMV for up to four rows; off \
+              keeps the eight-row build",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.mmv_mrow_m4),
+        set: |t, _, v| t.mmv_mrow_m4 = v.flag(),
+    },
+    Param {
+        family: "mmv_mrow",
+        name: "m16",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the 16-row build of the multi-row GEMV (both int8 and f32) for the 9..=16 row band",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.mmv_mrow_m16),
+        set: |t, _, v| t.mmv_mrow_m16 = v.flag(),
+    },
+    Param {
+        family: "mmv_mrow",
         name: "q4k_packed_meta",
         kind: Kind::Variant,
         ty: Ty::Bool,
@@ -623,7 +648,7 @@ pub(super) const PARAMS: &[Param] = &[
               ANV), elsewhere that is unproven. There Qwen3-0.6B, 1.7B and gemma-3-1b Q4_K_M \
               decode 1.01 to 1.07 times as fast (tg64, depth 0 to 32768). Other formats keep \
               the four-row build, mmv_mw.fuse_quant takes a one-row dispatch first, and with \
-              kernels.vulkan.mmv_m4 off every format keeps the eight-row one",
+              mmv_mrow.m4 off every format keeps the eight-row one",
         rule: "false (its speed was measured, and its output compared with the four-row builds', on \
                one card only; a row turns it on for discrete Xe1 under Mesa ANV, that card's class)",
         default: |_, _| Value::Bool(false),
@@ -659,9 +684,9 @@ pub(super) const PARAMS: &[Param] = &[
               for a fused Linear+Add), where mmv_mw.decode_int8 does not take the one-row Linear; \
               off, a one-row Linear the legacy GEMV would have taken keeps the int8 multi-row GEMV's \
               rows=1 dispatch, or the scalar dequant GEMV",
-        rule: "true (ANDed with kernels.vulkan.mmv_decode and kernels.vulkan.mmv; mmv_decode is off \
-               by default, so the route stays off until a run opts in)",
-        default: |_, _| Value::Bool(true),
+        rule: "false (opt-in; ANDed with kernels.vulkan.mmv at call sites, since the scalar \
+               dequant GEMV beats it on measured cards)",
+        default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.mmv_decode_enabled),
         set: |t, _, v| t.mmv_decode_enabled = v.flag(),
     },

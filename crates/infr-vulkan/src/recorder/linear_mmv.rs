@@ -166,20 +166,15 @@ impl<'a> Recorder<'a> {
         }
         let res = residual.is_some();
         // Callers gate on this same lookup (`mmv_mrow_variant`), so a miss is a caller bug.
-        let (name, spv, outs) = mmv_mrow_variant(
-            self.vk(),
-            dtype,
-            rows,
-            in_f,
-            res,
-            MmvO4::of(self.be.tuning()),
-        )
-        .unwrap_or_else(|| {
-            panic!(
-                "linear_mmv_mrow_at: no int8 mrow build for {dtype:?} rows={rows} \
-                     in_f={in_f} residual={res} under the mmv_o4/mmv_m4 knobs"
-            )
-        });
+        let (name, spv, outs) =
+            mmv_mrow_variant(dtype, rows, in_f, res, MmvO4::of(self.be.tuning())).unwrap_or_else(
+                || {
+                    panic!(
+                        "linear_mmv_mrow_at: no int8 mrow build for {dtype:?} rows={rows} \
+                     in_f={in_f} residual={res} under the mmv_mrow knobs"
+                    )
+                },
+            );
         let groups = (out_f as u32).div_ceil(outs);
         let nbind = if res { 6 } else { 5 };
         // Pin `sg_pref` via `params.glsl` so decode (rows=1), verify (rows=2..=16), and
@@ -558,12 +553,13 @@ impl<'a> Recorder<'a> {
         let res = residual.is_some();
         // Callers gate on this same lookup (`mmv_mrow_fuseq_variant`), so a miss is a caller bug.
         let (name, spv, outs) =
-            mmv_mrow_fuseq_variant(self.vk(), dtype, in_f, res, MmvO4::of(self.be.tuning()))
-                .unwrap_or_else(|| {
+            mmv_mrow_fuseq_variant(dtype, in_f, res, MmvO4::of(self.be.tuning())).unwrap_or_else(
+                || {
                     panic!(
                         "linear_mmv_mrow_fuseq: no FUSE_QUANT build for {dtype:?} residual={res}"
                     )
-                });
+                },
+            );
         let nbind: usize = if res { 3 } else { 2 };
         // Pin `sg_pref` via `params.glsl` to match `linear_mmv_mrow_rows_at` so every
         // `native_mmv_mrow.comp` build compiles at the same subgroup width and uses the same

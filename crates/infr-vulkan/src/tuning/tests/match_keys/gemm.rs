@@ -199,25 +199,26 @@ params = { "gemm.dp4a_kq" = false }
     assert!(resolve(&env).tuning.gemm_dp4a_kq);
 }
 
-/// The four per-route int8 switches — `gemm.mmq`, `mmv_mrow.enabled`, `moe.int8_experts` and
-/// `mmv_decode.enabled` — default to on on every fixture (each one's route is what every measured
-/// device runs), and each turns its own route off alone: `INFR_TUNE`, a config file's
-/// `[kernels.vulkan.tune]` table and `--set` all reach it, and a later `true` turns it back on.
+/// The three default-on per-route int8 switches — `gemm.mmq`, `mmv_mrow.enabled`, and
+/// `moe.int8_experts` — default to on on every fixture, while `mmv_decode.enabled` defaults to
+/// off (folded from `kernels.vulkan.mmv_decode`). Each toggles its own route alone: `INFR_TUNE`,
+/// a config file's `[kernels.vulkan.tune]` table, and `--set` all reach it, and a higher layer
+/// flips it back.
 #[test]
 fn int8_route_switches_default_on_and_take_overrides() {
-    const KEYS: [&str; 4] = [
-        "gemm.mmq",
-        "mmv_mrow.enabled",
-        "moe.int8_experts",
-        "mmv_decode.enabled",
-    ];
+    const ON_KEYS: [&str; 3] = ["gemm.mmq", "mmv_mrow.enabled", "moe.int8_experts"];
     let value = |t: &Tuning, key: &str| (families::find(key).expect("a parameter").get)(t, None);
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
-        for key in KEYS {
+        for key in ON_KEYS {
             assert_eq!(value(&r.tuning, key), Value::Bool(true), "{id}: {key}");
         }
-        for key in KEYS {
+        assert_eq!(
+            value(&r.tuning, "mmv_decode.enabled"),
+            Value::Bool(false),
+            "{id}: mmv_decode.enabled"
+        );
+        for key in ON_KEYS {
             let off = format!("{key}=false");
             let r = resolve_with(
                 &f,
@@ -227,14 +228,34 @@ fn int8_route_switches_default_on_and_take_overrides() {
             )
             .unwrap();
             assert_eq!(value(&r.tuning, key), Value::Bool(false), "{id}: {key}");
-            // The other three stay on: each switch is its own route's.
-            for other in KEYS.into_iter().filter(|&o| o != key) {
+            // The others stay at their defaults: each switch is its own route's.
+            for other in ON_KEYS.into_iter().filter(|&o| o != key) {
                 assert_eq!(
                     value(&r.tuning, other),
                     Value::Bool(true),
                     "{id}: {other} beside {key}=false"
                 );
             }
+            assert_eq!(
+                value(&r.tuning, "mmv_decode.enabled"),
+                Value::Bool(false),
+                "{id}: mmv_decode.enabled beside {key}=false"
+            );
+        }
+        let r = resolve_with(
+            &f,
+            &env_cfg(&[("INFR_TUNE", "mmv_decode.enabled=true")]),
+            table::builtin(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(value(&r.tuning, "mmv_decode.enabled"), Value::Bool(true));
+        for other in ON_KEYS {
+            assert_eq!(
+                value(&r.tuning, other),
+                Value::Bool(true),
+                "{id}: {other} beside mmv_decode.enabled=true"
+            );
         }
     }
     // The layers report where a value came from, and the command line wins over the file.
@@ -253,6 +274,17 @@ fn int8_route_switches_default_on_and_take_overrides() {
     ]);
     let r = resolve_with(&facts, &back, table::builtin(), None).unwrap();
     assert_eq!(value(&r.tuning, "gemm.mmq"), Value::Bool(true));
+    let decode_on = Config::load_from_layers(&[file_layer(
+        "[kernels.vulkan.tune]\n\"mmv_decode.enabled\" = true\n",
+    )]);
+    let r = resolve_with(&facts, &decode_on, table::builtin(), None).unwrap();
+    assert_eq!(value(&r.tuning, "mmv_decode.enabled"), Value::Bool(true));
+    let decode_back = Config::load_from_layers(&[
+        file_layer("[kernels.vulkan.tune]\n\"mmv_decode.enabled\" = true\n"),
+        cli_layer(&["kernels.vulkan.tune.mmv_decode.enabled=false"]),
+    ]);
+    let r = resolve_with(&facts, &decode_back, table::builtin(), None).unwrap();
+    assert_eq!(value(&r.tuning, "mmv_decode.enabled"), Value::Bool(false));
 }
 
 /// `MMQ_DTYPES` covers the exact set of formats in `infr_core::tensor::MOE_MMQ_DTYPES` with no

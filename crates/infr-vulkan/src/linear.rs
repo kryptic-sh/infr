@@ -642,7 +642,6 @@ mod tests {
     fn iq4xs_reports_mrow_residual() {
         use crate::kernels;
         use infr_core::DType::{Iq4Xs, Q4K};
-        let vk = infr_core::config::VulkanCfg::default();
         let o4 =
             crate::recorder::MmvO4::of(&crate::tuning::tests::fixture_tuning("rx7900xtx-amdwin"));
         assert!(
@@ -651,10 +650,10 @@ mod tests {
         );
         for in_f in [1024, 4096] {
             assert!(
-                crate::recorder::mmv_mrow_variant(&vk, Iq4Xs, 1, in_f, true, o4).is_some(),
+                crate::recorder::mmv_mrow_variant(Iq4Xs, 1, in_f, true, o4).is_some(),
                 "Iq4Xs has _res mrow builds — the lookup must report them (in_f={in_f})"
             );
-            assert!(crate::recorder::mmv_mrow_variant(&vk, Q4K, 1, in_f, true, o4).is_some());
+            assert!(crate::recorder::mmv_mrow_variant(Q4K, 1, in_f, true, o4).is_some());
         }
     }
 

@@ -240,10 +240,12 @@ fn packed_metadata_matches_scalar_exact() {
                 // One row on the build several rows take, whatever a device's rows say: the one-row
                 // builds are `int8_mmv`'s and `mmv_row1_bit_identical`'s.
                 vk.tune.pin("mmv_mrow.m1_decode", "false");
-                vk.mmv_m4 = m4;
-                vk.mmv_o4 = o4;
+                vk.tune.pin("mmv_mrow.m4", &m4.to_string());
                 if wide {
                     vk.tune.pin("mmv_mrow.o4_all_widths", "true");
+                } else if !o4 {
+                    vk.tune.pin("mmv_mrow.o4_all_widths", "false");
+                    vk.tune.pin("mmv_mrow.o4_max_in_f", "0");
                 }
             };
             let old = bench_support::backend_with(|vk| configure(vk, false));
@@ -363,9 +365,9 @@ fn packed_metadata_fuseq_matches_scalar_exact() {
     for o4 in [false, true] {
         let configure = |vk: &mut infr_core::config::VulkanCfg, packed: bool| {
             vk.tune.pin("mmv_mrow.q4k_packed_meta", &packed.to_string());
-            vk.mmv_o4 = o4;
-            if o4 {
-                vk.tune.pin("mmv_mrow.o4_all_widths", "true");
+            vk.tune.pin("mmv_mrow.o4_all_widths", &o4.to_string());
+            if !o4 {
+                vk.tune.pin("mmv_mrow.o4_max_in_f", "0");
             }
         };
         let old = bench_support::backend_with(|vk| configure(vk, false));
@@ -512,11 +514,9 @@ fn packed_metadata_bw() {
     use std::cell::Cell;
     let old = bench_support::backend_with(|vk| {
         vk.tune.pin("mmv_mrow.q4k_packed_meta", "false");
-        vk.mmv_o4 = true;
     });
     let new = bench_support::backend_with(|vk| {
         vk.tune.pin("mmv_mrow.q4k_packed_meta", "true");
-        vk.mmv_o4 = true;
     });
     let shapes = if old.capabilities().integrated {
         vec![(1536, 1024), (1024, 2048)]

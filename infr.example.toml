@@ -493,6 +493,15 @@ replay = true # false records no decode replay tape
 # fast. Weights in other formats are not affected.
 # Default: false, except on discrete Intel Xe1 under Mesa ANV.
 # "mmv_mrow.m1_decode" = false
+# Four-row (-DMRV=4) build of the int8 multi-row GEMV for up to four rows
+# (false keeps the eight-row build). Default: true.
+# "mmv_mrow.m4" = true
+# 16-row build of the multi-row GEMV (int8 and f32) for 9..=16 rows.
+# Default: true.
+# "mmv_mrow.m16" = true
+# Legacy m=1 int8 decode GEMV (native_mmv_*.comp) when mmv_mw.decode_int8
+# declines a one-row Linear (ANDed with kernels.vulkan.mmv). Default: false.
+# "mmv_decode.enabled" = false
 # Non-coopmat dp4a K-quant prefill GEMM row floor (`m > dp4a_kq_min_rows`, 1..=4096).
 # "gemm.dp4a_kq_min_rows" = 64
 # Whether the non-coopmat tier's int8 prefill GEMMs of a weight format run on two

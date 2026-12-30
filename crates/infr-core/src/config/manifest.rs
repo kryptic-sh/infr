@@ -154,11 +154,7 @@ knobs! {
     "INFR_GEMM_WARP"    => "kernels.vulkan.gemm_warp",    Switch, Error, "1";
     "INFR_MMQ_FALLBACK" => "kernels.vulkan.mmq_fallback", Switch, Error, "1";
     "INFR_MMV"          => "kernels.vulkan.mmv",          Switch, Error, "1";
-    "INFR_MMV_DECODE"   => "kernels.vulkan.mmv_decode",   Switch, Error, "1";
-    "INFR_MMV_M4"       => "kernels.vulkan.mmv_m4",       Switch, Error, "1";
-    "INFR_MMV_O4"       => "kernels.vulkan.mmv_o4",       Switch, Error, "1";
     "INFR_MROW"         => "kernels.vulkan.mrow",         Switch, Error, "1";
-    "INFR_MROW16"       => "kernels.vulkan.mrow16",       Switch, Error, "1";
     "INFR_F32_MROW"     => "kernels.vulkan.f32_mrow",     Switch, Error, "1";
     "INFR_F32_V4"       => "kernels.vulkan.f32_v4",       Switch, Error, "1";
 
@@ -701,6 +697,14 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   Vulkan tuning parameter `attn_nc_fa.enabled` replaced it. The only reference left is
 ///   `config::tests::removed_nc_fa_spellings_are_not_read`, which holds both unread. Do not add
 ///   either to `Config`.
+/// - `INFR_MMV_O4`, `INFR_MMV_M4`, `INFR_MROW16`, `INFR_MMV_DECODE` — DEAD, shipped since v0.1.0
+///   and removed after v0.9.1: `INFR_MMV_O4` (`kernels.vulkan.mmv_o4`) was superseded by
+///   `mmv_mrow.o4_max_in_f` and `mmv_mrow.o4_all_widths`; `INFR_MMV_M4` (`kernels.vulkan.mmv_m4`)
+///   moved to `mmv_mrow.m4`; `INFR_MROW16` (`kernels.vulkan.mrow16`) moved to `mmv_mrow.m16`; and
+///   `INFR_MMV_DECODE` (`kernels.vulkan.mmv_decode`, default off) folded into
+///   `mmv_decode.enabled` (now default `false`). Held unread by
+///   `config::tests::removed_mmv_mrow_and_o4_spellings_are_not_read`. Do not add any of them to
+///   `Config`.
 /// - `INFR_NO_*`, `INFR_NOBARRIER`, `INFR_METAL_NODELTA`, `INFR_METAL_NOMOE`, `INFR_FULLBARRIER`,
 ///   `INFR_L4_NOBOS`, `INFR_TOL_NO_REPLAY`, `INFR_SEAM_NO_REPLAY`, `INFR_TUNE_NO_ROWS` — DEAD,
 ///   removed after v0.9.1: the switches' negative spellings, replaced by positive ones. Held
@@ -769,6 +773,10 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_MROWS_ATTN",
     "INFR_CM_8X8",
     "INFR_NC_FA",
+    "INFR_MMV_O4",
+    "INFR_MMV_M4",
+    "INFR_MROW16",
+    "INFR_MMV_DECODE",
     "INFR_NO_COOPMAT",
     "INFR_NO_F16",
     "INFR_NO_GEMM_WARP",

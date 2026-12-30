@@ -233,7 +233,6 @@ fn the_recorders_int8_gemv_orders_are_the_tables() {
     use crate::recorder::{MmvO4, mmv_mrow_order, mmv_mrow_variant};
     use infr_core::DType;
 
-    let mut vk = infr_core::config::VulkanCfg::default();
     let mut declared = std::collections::BTreeSet::new();
     for dtype in [
         DType::Q4_0,
@@ -251,19 +250,18 @@ fn the_recorders_int8_gemv_orders_are_the_tables() {
         DType::Q2_0,
         DType::Pq2_0,
     ] {
-        // Bit 0: `mmv_m4`; bit 1: the four-output builds; bit 2: the packed Q4_K header; bit 3:
-        // the one-row builds.
+        // Bit 0: `mmv_mrow.m4`; bit 1: the four-output builds; bit 2: the packed Q4_K header;
+        // bit 3: the one-row builds.
         for knobs in 0..16u32 {
-            vk.mmv_m4 = knobs & 1 != 0;
             let o4 = MmvO4 {
                 max_in_f: 0,
                 all_widths: knobs & 2 != 0,
+                m4: knobs & 1 != 0,
                 q4k_packed_meta: knobs & 4 != 0,
                 m1_decode: knobs & 8 != 0,
             };
             for (rows, res) in (1..=16).flat_map(|r| [(r, false), (r, true)]) {
-                let Some((stem, _, outs)) = mmv_mrow_variant(&vk, dtype, rows, 4096, res, o4)
-                else {
+                let Some((stem, _, outs)) = mmv_mrow_variant(dtype, rows, 4096, res, o4) else {
                     continue;
                 };
                 let row = row_of(TABLE, stem).unwrap();

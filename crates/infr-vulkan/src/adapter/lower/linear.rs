@@ -423,22 +423,13 @@ fn fused_add_gemv(
         // The int8 decode GEMV takes precedence where `mmv_mw_choice` offers it;
         // otherwise the scalar/old-mmv path.
         let mw = !moe_decode_float(be_, graph)
-            && mmv_mw_choice(
-                be_.caps(),
-                &be_.cfg().kernels.vulkan,
-                be_.tuning(),
-                dt,
-                in_f,
-                out_f,
-                true,
-            );
+            && mmv_mw_choice(be_.caps(), be_.tuning(), dt, in_f, out_f, true);
         if mw {
             // FUSE_QUANT opt-in (`mmv_mw.fuse_quant`): inline activation
             // quantization, skip the separate quant_q8 dispatch. Only some dtypes
             // have that build (rows == 1 decode only).
             if be_.tuning().mmv_mw_fuse_quant
                 && crate::recorder::mmv_mrow_fuseq_variant(
-                    &be_.cfg().kernels.vulkan,
                     dt,
                     in_f,
                     true,

@@ -173,13 +173,15 @@ fn defaults_are_the_pre_table_rules() {
         assert_eq!(t.flash_row_own, rdna3_discrete, "{id}");
         assert!(t.flash_hd256, "{id}");
         assert_eq!(t.moe_small_m, 8, "{id}");
-        // The per-route int8 switches turn a route off alone; their defaults are the routes every
-        // measured device runs, so all four are on.
+        // The three default-on per-route int8 switches turn a route off alone; `mmv_decode.enabled`
+        // defaults off (opt-in, folded from `kernels.vulkan.mmv_decode`).
         assert!(t.gemm_mmq, "{id}");
         assert!(t.mmv_mrow_enabled, "{id}");
+        assert!(t.mmv_mrow_m4, "{id}");
+        assert!(t.mmv_mrow_m16, "{id}");
         assert!(t.moe_int8_experts, "{id}");
         assert!(!t.moe_paged_decode_handoff, "{id}");
-        assert!(t.mmv_decode_enabled, "{id}");
+        assert!(!t.mmv_decode_enabled, "{id}");
         assert_eq!(t.canvas_chunks, 3, "{id}");
         assert_eq!((t.flash.splits, t.pv.splits), (0, 0));
         assert!(

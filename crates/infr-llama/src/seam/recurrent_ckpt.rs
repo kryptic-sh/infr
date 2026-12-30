@@ -1,7 +1,7 @@
 //! The snapshot of a slot's recurrent state: taking it, restoring it and dropping it.
 use crate::Config;
 use anyhow::{Result as AResult, anyhow};
-use infr_core::backend::{Backend, Buffer, BufferUsage};
+use infr_core::backend::{Backend, Buffer};
 
 /// The device-resident recurrent-state snapshot backing [`snapshot_delta`] — a copy of both state
 /// buffers of every recurrent layer (`Config::is_recurrent_layer`: qwen35 DeltaNet, LFM short
@@ -47,21 +47,14 @@ pub(super) fn snapshot_delta(
         let mut ck_v = Vec::with_capacity(sizes.len());
         for (l, (k_bytes, v_bytes)) in sizes {
             layers.push(l);
-            ck_k.push(
-                be.alloc(k_bytes, BufferUsage::KvCache)
-                    .map_err(|e| anyhow!("{e}"))?,
-            );
-            ck_v.push(
-                be.alloc(v_bytes, BufferUsage::KvCache)
-                    .map_err(|e| anyhow!("{e}"))?,
-            );
+            ck_k.push(be.alloc_kv(k_bytes, l).map_err(|e| anyhow!("{e}"))?);
+            ck_v.push(be.alloc_kv(v_bytes, l).map_err(|e| anyhow!("{e}"))?);
         }
-        let ck_ple = match ple_bytes {
-            Some(bytes) => Some(
-                be.alloc(bytes, BufferUsage::KvCache)
-                    .map_err(|e| anyhow!("{e}"))?,
-            ),
-            None => None,
+        let ck_ple = match (cfg.qwen4_ple.as_ref(), ple_bytes) {
+            (Some(ple), Some(bytes)) => {
+                Some(be.alloc_kv(bytes, ple.layer).map_err(|e| anyhow!("{e}"))?)
+            }
+            _ => None,
         };
         *ckpt = Some(MtpDeltaCkpt {
             kbufs: ck_k,

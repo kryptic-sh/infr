@@ -115,17 +115,6 @@ measured it. Left:
   line uses the default cost; no budget decision does. Read in code. Metal keeps
   the default (`KvAllocCost::IDENTITY`); what a Metal shared buffer commits was
   not checked.
-- **A split model and KV allocations past two per layer.**
-  `PipelineBackend::next_kv_device` places `KvCache` allocations by pair index
-  and, on more than one device, refuses any past `2 x n_layer`
-  (`kv_past_the_last_layer_is_refused_across_devices`). Neither a recurrent
-  snapshot nor a V4 compressed buffer reaches it today: `dense_multi_gpu_guard`
-  refuses recurrent-state and MoE models (V4 is MoE) under `INFR_PIPELINE` and
-  `INFR_TENSOR_PARALLEL` before anything is allocated. If those guards were
-  lifted, V4's cold init would fail on its first compressed buffer
-  (`alloc_dsv4_comp_bufs` runs after the pair loop), and a snapshot would be
-  refused on first use: the decode loop carries on without it, MTP fails the
-  request. Read in code, not run.
 - **Coverage of the clamped runs.** `clamped_default_ctx_allocates_its_estimate`
   and `clamped_kv_commits_no_more_than_its_buffers_price` run Qwen3-0.6B and
   Qwen3.5-0.8B on the integrated GPU only. No qwen35moe file is cached, so its

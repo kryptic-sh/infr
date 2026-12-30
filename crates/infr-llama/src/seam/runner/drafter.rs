@@ -231,9 +231,9 @@ impl DrafterCore {
         .collect();
         let mut kbufs = Vec::with_capacity(cfg.n_layer);
         let mut vbufs = Vec::with_capacity(cfg.n_layer);
-        for (kb, vb) in kv_sizes {
-            kbufs.push(be.alloc(kb, BufferUsage::KvCache)?);
-            vbufs.push(be.alloc(vb, BufferUsage::KvCache)?);
+        for (l, (kb, vb)) in kv_sizes.into_iter().enumerate() {
+            kbufs.push(be.alloc_kv(kb, l)?);
+            vbufs.push(be.alloc_kv(vb, l)?);
         }
         let embd = if let Some(e) = token_embd {
             Some(e.to_vec())

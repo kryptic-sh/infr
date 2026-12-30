@@ -255,6 +255,16 @@ pub trait Backend: Send + Sync {
     /// uninitialized VRAM otherwise, so relying on implicit zeroing is a silent CPU-works/GPU-garbage
     /// trap — always `alloc` unless you can prove every element is written before it's read.
     fn alloc(&self, bytes: usize, usage: BufferUsage) -> Result<Box<dyn Buffer>>;
+    /// Allocate a zero-initialized [`BufferUsage::KvCache`] buffer belonging to transformer `layer`.
+    ///
+    /// Backends that place every layer on the same device (CPU, Metal, single-device Vulkan, TP,
+    /// EP) ignore `layer` and forward to [`alloc`](Self::alloc) with [`BufferUsage::KvCache`].
+    /// Layer-split backends (`PipelineBackend`) use `layer` to place the buffer on the stage that
+    /// owns that layer, so multiple KV sets (slot forks, recurrent checkpoints, depth snapshots)
+    /// can allocate for any layer in any order.
+    fn alloc_kv(&self, bytes: usize, _layer: usize) -> Result<Box<dyn Buffer>> {
+        self.alloc(bytes, BufferUsage::KvCache)
+    }
     /// Allocate WITHOUT zero-initialization — an explicit opt-out for hot buffers whose full extent is
     /// provably written before any read (e.g. weights, which are immediately uploaded). Faster (skips
     /// the zero-fill) but UNSAFE if misused. In debug builds the returned memory is POISONED (filled

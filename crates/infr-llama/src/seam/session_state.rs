@@ -294,10 +294,7 @@ pub(super) fn alloc_dsv4_comp_bufs(
         .map(|l| {
             crate::seam::dsv4_comp_bufs(cfg, l, max_ctx, k_fmt)
                 .iter()
-                .map(|b| {
-                    be.alloc(b.bytes(), BufferUsage::KvCache)
-                        .map_err(|e| anyhow!("{e}"))
-                })
+                .map(|b| be.alloc_kv(b.bytes(), l).map_err(|e| anyhow!("{e}")))
                 .collect()
         })
         .collect()
@@ -543,14 +540,8 @@ impl SeamKv {
                 self.k_fmt,
                 self.v_fmt,
             );
-            kbufs.push(
-                be.alloc(k_bytes, BufferUsage::KvCache)
-                    .map_err(|e| anyhow!("{e}"))?,
-            );
-            vbufs.push(
-                be.alloc(v_bytes, BufferUsage::KvCache)
-                    .map_err(|e| anyhow!("{e}"))?,
-            );
+            kbufs.push(be.alloc_kv(k_bytes, l).map_err(|e| anyhow!("{e}"))?);
+            vbufs.push(be.alloc_kv(v_bytes, l).map_err(|e| anyhow!("{e}"))?);
         }
         let cbufs = alloc_dsv4_comp_bufs(be, cfg, max_ctx, self.k_fmt)?;
         let q4_ple_buf = if cfg.qwen4_ple.is_some() {
@@ -561,12 +552,11 @@ impl SeamKv {
         } else {
             None
         };
-        let q4_ple_state = match crate::seam::q4_ple_state_bytes(cfg) {
-            Some(bytes) => Some(
-                be.alloc(bytes, BufferUsage::KvCache)
-                    .map_err(|e| anyhow!("{e}"))?,
-            ),
-            None => None,
+        let q4_ple_state = match (cfg.qwen4_ple.as_ref(), crate::seam::q4_ple_state_bytes(cfg)) {
+            (Some(ple), Some(bytes)) => {
+                Some(be.alloc_kv(bytes, ple.layer).map_err(|e| anyhow!("{e}"))?)
+            }
+            _ => None,
         };
         let dsv41_engram_buf = match cfg.dsv41_engram.as_ref() {
             Some(engram) => Some(

@@ -113,6 +113,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Multi-KV-set (`fork` / MTP checkpoint) support on `PipelineBackend`** —
+  added layer-aware `Backend::alloc_kv(bytes, layer)` so forked slots, MTP
+  checkpoints, DeepSeek V4 compressed buffers, and depth snapshots allocate each
+  layer's KV buffer directly on its owning pipeline stage while still refusing
+  cross-stage copies and misplaced KV buffers.
 - **Model residency core (`infr_llama::residency`, Model Manager Slice T1)** —
   keeps a loaded backend and `BoundWeights` alive across prompts and greedy runs
   of the same model instance and configuration

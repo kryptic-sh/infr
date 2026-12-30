@@ -46,11 +46,12 @@ impl MtpHeadCache {
         let own_embed = resolve_own_embed_table(g, head)?;
         let (wbufs, wspecs, wscales) = upload_mtp_head_bufs(be, bind_weight, g, cfg, head)?;
         let kvrow = cfg.n_kv * cfg.head_dim;
+        let mtp_layer = cfg.n_layer.saturating_sub(1);
         let k_cache = be
-            .alloc(max_ctx * kvrow * 2, BufferUsage::KvCache) // f16 KV — 2 bytes/elem
+            .alloc_kv(max_ctx * kvrow * 2, mtp_layer) // f16 KV — 2 bytes/elem
             .map_err(|e| anyhow!("{e}"))?;
         let v_cache = be
-            .alloc(max_ctx * kvrow * 2, BufferUsage::KvCache)
+            .alloc_kv(max_ctx * kvrow * 2, mtp_layer)
             .map_err(|e| anyhow!("{e}"))?;
         let (embed_buf, embed_dtype) = build_embed_chain_buf(be, bind_weight, g, cfg, head)?;
         Ok(Self {
@@ -110,11 +111,12 @@ impl MtpHeadCache {
             return Ok(());
         }
         let kvrow = cfg.n_kv * cfg.head_dim;
+        let mtp_layer = cfg.n_layer.saturating_sub(1);
         let k_cache = be
-            .alloc(need_ctx * kvrow * 2, BufferUsage::KvCache)
+            .alloc_kv(need_ctx * kvrow * 2, mtp_layer)
             .map_err(|e| anyhow!("{e}"))?;
         let v_cache = be
-            .alloc(need_ctx * kvrow * 2, BufferUsage::KvCache)
+            .alloc_kv(need_ctx * kvrow * 2, mtp_layer)
             .map_err(|e| anyhow!("{e}"))?;
         let copy_rows = keep_rows.min(self.max_ctx);
         if copy_rows > 0 && kvrow > 0 {

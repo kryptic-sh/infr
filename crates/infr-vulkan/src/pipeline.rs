@@ -18,10 +18,10 @@
 //!   `infr_llama::seam::pipeline_binder`): `blk.{l}.*` → device of layer `l`, `output*`/final norm
 //!   → last device. Each returns a single-device [`PipelineBuffer`], so an op that reads it is
 //!   pinned to that device.
-//! * **KV** (`alloc(KvCache)`) is placed per-layer by the strictly-ordered `(k,v)`-pair alloc
-//!   counter — the runner allocs `kbufs[l]` then `vbufs[l]` for `l = 0..n_layer`, so alloc pair `l`
-//!   is layer `l`. Across several devices a KV allocation past the last layer (a second KV set)
-//!   is refused.
+//! * **KV** (`alloc_kv(bytes, layer)`) is placed directly on `layer_device[layer]` by layer index,
+//!   so multiple KV sets (slot forks, recurrent checkpoints, depth snapshots) place every layer's
+//!   cache on its owning stage regardless of allocation order. Layer-less `alloc(KvCache)` /
+//!   `alloc_uninit(KvCache)` is refused when the world has more than one device.
 //! * **IO** — the host-embedded `hidden` residual, `positions`, the rope table, the weightless
 //!   ones-vectors (`Staging`/`Weights`/`Activations`) — is REPLICATED to every device (each device
 //!   reads its own copy). The residual is the one replicated buffer the ops WRITE, so it is the
@@ -48,7 +48,6 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
 use infr_core::error::Result;
@@ -207,10 +206,56 @@ pub struct PipelineBackend {
     /// `layer_device[l]` = the device index that runs layer `l`. Non-decreasing (a forward
     /// pipeline crosses each device boundary once).
     layer_device: Vec<usize>,
-    /// Next `(k,v)`-pair index for a `KvCache` alloc (placement by layer order).
-    kv_alloc_pairs: AtomicUsize,
     /// Handoff transport preference: try P2P (dma-buf) first, else host-bounce.
     use_p2p: bool,
+}
+
+/// Resolve the device index for a `KvCache` allocation belonging to `layer`.
+///
+/// Refuses any `layer >= layer_device.len()` so an out-of-range layer index never silently lands
+/// on the last stage and fails later as a cross-device operand.
+fn kv_device_for_layer(layer_device: &[usize], layer: usize) -> Result<usize> {
+    layer_device.get(layer).copied().ok_or_else(|| {
+        be(format!(
+            "pipeline: alloc_kv layer {layer} out of range (pipeline has {} layers)",
+            layer_device.len()
+        ))
+    })
+}
+
+/// Resolve the device index for a layer-less `alloc(_, BufferUsage::KvCache)` or `alloc_uninit`.
+/// A one-device world has only device 0; across multiple devices a KV allocation without a layer
+/// index cannot say which stage owns it and is refused (callers must use [`Backend::alloc_kv`]).
+fn unlayered_kv_device(n_backends: usize) -> Result<usize> {
+    if n_backends > 1 {
+        return Err(be(
+            "pipeline: BufferUsage::KvCache allocation requires a layer index across multiple \
+             devices — use Backend::alloc_kv(bytes, layer)",
+        ));
+    }
+    Ok(0)
+}
+
+/// Where a buffer-to-buffer copy (`copy_buffer` / `copy_kv_prefix`) executes: on one shared stage
+/// or across every replica. Cross-stage and single-vs-replicated copies are refused.
+#[derive(Debug, PartialEq, Eq)]
+enum CopyTarget {
+    Single(usize),
+    Replicated,
+}
+
+fn check_copy_target(src: Option<usize>, dst: Option<usize>, op_name: &str) -> Result<CopyTarget> {
+    match (src, dst) {
+        (Some(sd), Some(dd)) if sd == dd => Ok(CopyTarget::Single(sd)),
+        (None, None) => Ok(CopyTarget::Replicated),
+        (Some(sd), Some(dd)) => Err(be(format!(
+            "pipeline: {op_name} across devices ({sd} -> {dd}) is not supported \
+             (cross-device KV copy)"
+        ))),
+        _ => Err(be(format!(
+            "pipeline: {op_name} between a single-device and a replicated buffer is not supported"
+        ))),
+    }
 }
 
 /// Validate [`PipelineBackend::new`]'s device count and layer-to-device map. Pure (no GPU) so
@@ -300,7 +345,6 @@ impl PipelineBackend {
         Ok(Self {
             backends,
             layer_device,
-            kv_alloc_pairs: AtomicUsize::new(0),
             use_p2p,
         })
     }
@@ -342,25 +386,6 @@ impl PipelineBackend {
             return self.last_device();
         }
         0
-    }
-
-    /// The device of the next `KvCache` allocation, placed by layer order: the runner allocs
-    /// `kbufs[l]` then `vbufs[l]` for `l = 0..n_layer`, so the pair index IS the layer. An
-    /// allocation has no other way to say which layer it is for, so in a multi-device world a
-    /// second KV set (a slot fork, an MTP checkpoint, a resize) cannot be placed and is refused
-    /// here, instead of landing on the last device and failing later as a cross-device operand.
-    /// A one-device world has only one place to put it.
-    fn next_kv_device(&self) -> Result<usize> {
-        let pair = self.kv_alloc_pairs.fetch_add(1, Ordering::SeqCst) / 2;
-        if pair >= self.layer_device.len() && self.backends.len() > 1 {
-            return Err(be(format!(
-                "INFR_PIPELINE places KV by layer allocation order and has placed all {} layers' \
-                 caches; a further KV cache (a slot fork, an MTP checkpoint or a resized cache) \
-                 has no layer to follow and is not supported under INFR_PIPELINE",
-                self.layer_device.len()
-            )));
-        }
-        Ok(self.layer_device(pair))
     }
 
     /// The real backend for device `d` — the binder allocs/uploads a per-layer weight through it.
@@ -607,7 +632,7 @@ impl Backend for PipelineBackend {
     fn alloc(&self, bytes: usize, usage: BufferUsage) -> Result<Box<dyn Buffer>> {
         match usage {
             BufferUsage::KvCache => {
-                let d = self.next_kv_device()?;
+                let d = unlayered_kv_device(self.backends.len())?;
                 Ok(PipelineBuffer::single(
                     d,
                     self.backends[d].alloc(bytes, usage)?,
@@ -626,10 +651,18 @@ impl Backend for PipelineBackend {
         }
     }
 
+    fn alloc_kv(&self, bytes: usize, layer: usize) -> Result<Box<dyn Buffer>> {
+        let d = kv_device_for_layer(&self.layer_device, layer)?;
+        Ok(PipelineBuffer::single(
+            d,
+            self.backends[d].alloc(bytes, BufferUsage::KvCache)?,
+        ))
+    }
+
     fn alloc_uninit(&self, bytes: usize, usage: BufferUsage) -> Result<Box<dyn Buffer>> {
         match usage {
             BufferUsage::KvCache => {
-                let d = self.next_kv_device()?;
+                let d = unlayered_kv_device(self.backends.len())?;
                 Ok(PipelineBuffer::single(
                     d,
                     self.backends[d].alloc_uninit(bytes, usage)?,
@@ -672,19 +705,16 @@ impl Backend for PipelineBackend {
         let (s, d) = (as_pipe(src)?, as_pipe(dst)?);
         // Both must share a device (KV fork/seed copies are same-layer → same device). A common
         // single device, or a replica set: copy on every shared device.
-        match (s.single_device(), d.single_device()) {
-            (Some(sd), Some(dd)) if sd == dd => {
-                self.backends[sd].copy_buffer(s.bufs[0].as_ref(), d.bufs[0].as_ref(), bytes)
+        match check_copy_target(s.single_device(), d.single_device(), "copy_buffer")? {
+            CopyTarget::Single(dev) => {
+                self.backends[dev].copy_buffer(s.bufs[0].as_ref(), d.bufs[0].as_ref(), bytes)
             }
-            (None, None) => {
+            CopyTarget::Replicated => {
                 for (i, b) in self.backends.iter().enumerate() {
                     b.copy_buffer(s.on(i)?, d.on(i)?, bytes)?;
                 }
                 Ok(())
             }
-            _ => Err(be(
-                "pipeline: copy_buffer across devices is not supported (cross-device KV copy)",
-            )),
         }
     }
 
@@ -699,23 +729,20 @@ impl Backend for PipelineBackend {
         cap: usize,
     ) -> Result<()> {
         let (s, d) = (as_pipe(src)?, as_pipe(dst)?);
-        match (s.single_device(), d.single_device()) {
-            (Some(sd), Some(dd)) if sd == dd => self.backends[sd].copy_kv_prefix(
+        match check_copy_target(s.single_device(), d.single_device(), "copy_kv_prefix")? {
+            CopyTarget::Single(dev) => self.backends[dev].copy_kv_prefix(
                 s.bufs[0].as_ref(),
                 d.bufs[0].as_ref(),
                 dtype,
                 elems,
                 cap,
             ),
-            (None, None) => {
+            CopyTarget::Replicated => {
                 for (i, b) in self.backends.iter().enumerate() {
                     b.copy_kv_prefix(s.on(i)?, d.on(i)?, dtype, elems, cap)?;
                 }
                 Ok(())
             }
-            _ => Err(be(
-                "pipeline: copy_kv_prefix across devices is not supported (cross-device KV copy)",
-            )),
         }
     }
 
@@ -846,31 +873,293 @@ mod tests {
         assert_eq!(m.get(&t(1)), Some(&0));
     }
 
-    /// KV is placed by allocation order, one `(k, v)` pair per layer. Across two devices an
-    /// allocation past the last layer (a slot fork, an MTP checkpoint) has no layer to follow and is
-    /// refused rather than parked on the last device; in a one-device world it lands on that device
-    /// as before.
+    /// Dummy buffer for device-free `PipelineBuffer` unit tests.
+    struct DummyBuf(usize);
+
+    impl Buffer for DummyBuf {
+        fn len_bytes(&self) -> usize {
+            self.0
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn multi_kv_sets_place_each_layer_on_its_owning_stage() {
+        let map = PipelineBackend::balanced_layer_map(6, 3);
+        assert_eq!(map, vec![0, 0, 1, 1, 2, 2]);
+
+        // Two full KV sets (e.g. cold slot + forked slot) and a sparse subset (e.g. MTP recurrent
+        // checkpoint on layers 1, 3, 5) all resolve every layer to its owning stage regardless of
+        // allocation order.
+        for _set in 0..3 {
+            for (l, &want_dev) in map.iter().enumerate() {
+                assert_eq!(kv_device_for_layer(&map, l).expect("valid layer"), want_dev);
+                assert_eq!(kv_device_for_layer(&map, l).expect("valid layer"), want_dev);
+            }
+        }
+        for (l, want_dev) in [(5, 2), (1, 0), (3, 1)] {
+            assert_eq!(
+                kv_device_for_layer(&map, l).expect("sparse layer"),
+                want_dev
+            );
+        }
+
+        // An out-of-range layer index is refused rather than silently clamped to the last stage.
+        let err = kv_device_for_layer(&map, 6)
+            .expect_err("layer past n_layer must be refused")
+            .to_string();
+        assert!(err.contains("out of range"), "{err}");
+
+        // Layer-less KvCache allocation is allowed on a single device and refused across devices.
+        assert_eq!(unlayered_kv_device(1).expect("1-device unlayered"), 0);
+        let err = unlayered_kv_device(2)
+            .expect_err("unlayered KvCache across devices must be refused")
+            .to_string();
+        assert!(err.contains("Backend::alloc_kv"), "{err}");
+    }
+
+    #[test]
+    fn copy_kv_prefix_matches_same_stage_and_refuses_cross_stage() {
+        let map = PipelineBackend::balanced_layer_map(4, 2);
+        // Two KV sets: layer l in set 0 and layer l in set 1 share the same stage.
+        for l in 0..4 {
+            let d0 = kv_device_for_layer(&map, l).expect("set 0 layer");
+            let d1 = kv_device_for_layer(&map, l).expect("set 1 layer");
+            assert_eq!(
+                check_copy_target(Some(d0), Some(d1), "copy_kv_prefix")
+                    .expect("same-layer copy across KV sets"),
+                CopyTarget::Single(d0)
+            );
+        }
+        // Replicated-to-replicated copy is allowed.
+        assert_eq!(
+            check_copy_target(None, None, "copy_kv_prefix").expect("replicated copy"),
+            CopyTarget::Replicated
+        );
+        // Cross-stage KV copy (layer 0 on stage 0 -> layer 2 on stage 1) is refused.
+        let err = check_copy_target(Some(0), Some(1), "copy_kv_prefix")
+            .expect_err("cross-stage copy must be refused")
+            .to_string();
+        assert!(err.contains("across devices (0 -> 1)"), "{err}");
+        // Single-vs-replicated copy is refused.
+        let err = check_copy_target(Some(0), None, "copy_buffer")
+            .expect_err("single-to-replicated copy must be refused")
+            .to_string();
+        assert!(err.contains("single-device and a replicated"), "{err}");
+    }
+
+    #[test]
+    fn pipeline_buffer_refuses_wrong_stage_usage() {
+        let stage0_kv = PipelineBuffer {
+            device: Some(0),
+            bufs: vec![Box::new(DummyBuf(128))],
+        };
+        assert_eq!(stage0_kv.on(0).expect("owning stage").len_bytes(), 128);
+        let err = stage0_kv
+            .on(1)
+            .err()
+            .expect("using a stage-0 KV buffer on stage 1 must be refused")
+            .to_string();
+        assert!(
+            err.contains("device-0 buffer is needed on device 1"),
+            "{err}"
+        );
+
+        let replicated = PipelineBuffer {
+            device: None,
+            bufs: vec![Box::new(DummyBuf(64)), Box::new(DummyBuf(64))],
+        };
+        assert_eq!(replicated.on(0).expect("replica 0").len_bytes(), 64);
+        assert_eq!(replicated.on(1).expect("replica 1").len_bytes(), 64);
+    }
+
+    #[test]
+    fn multi_kv_sets_partition_identically_and_refuse_misplaced_kv_stage() {
+        use infr_core::graph::{AttnMask, Op};
+        use infr_core::tensor::TensorDesc;
+
+        let (ne, n_head, n_kv, hd) = (8usize, 2usize, 2usize, 4usize);
+        let mut g = Graph::new();
+        let hidden = g.input(TensorDesc::new(vec![1, ne], DType::F32));
+        let k0 = g.input(TensorDesc::new(vec![4, n_kv * hd], DType::F16));
+        let v0 = g.input(TensorDesc::new(vec![4, n_kv * hd], DType::F16));
+        let w0 = g.weight(TensorDesc::new(vec![ne, ne], DType::F32));
+        let k1 = g.input(TensorDesc::new(vec![4, n_kv * hd], DType::F16));
+        let v1 = g.input(TensorDesc::new(vec![4, n_kv * hd], DType::F16));
+        let w1 = g.weight(TensorDesc::new(vec![ne, ne], DType::F32));
+        let attn0 = g.internal(TensorDesc::new(vec![1, ne], DType::F32));
+        let attn1 = g.internal(TensorDesc::new(vec![1, ne], DType::F32));
+
+        // Layer 0 (stage 0)
+        g.push(Op::Attention {
+            q: hidden,
+            k_cache: k0,
+            v_cache: v0,
+            dst: attn0,
+            rows: 1,
+            kv_len: 1,
+            n_head: n_head as u32,
+            n_kv: n_kv as u32,
+            head_dim: hd as u32,
+            scale: 0.5,
+            mask: AttnMask::Causal,
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        g.push(Op::Linear {
+            x: attn0,
+            weight: w0,
+            dst: hidden,
+            m: 1,
+            in_f: ne as u32,
+            out_f: ne as u32,
+            w_off: 0,
+        });
+        // Layer 1 (stage 1)
+        g.push(Op::Attention {
+            q: hidden,
+            k_cache: k1,
+            v_cache: v1,
+            dst: attn1,
+            rows: 1,
+            kv_len: 1,
+            n_head: n_head as u32,
+            n_kv: n_kv as u32,
+            head_dim: hd as u32,
+            scale: 0.5,
+            mask: AttnMask::Causal,
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        g.push(Op::Linear {
+            x: attn1,
+            weight: w1,
+            dst: hidden,
+            m: 1,
+            in_f: ne as u32,
+            out_f: ne as u32,
+            w_off: 0,
+        });
+
+        let map = PipelineBackend::balanced_layer_map(2, 2);
+        // Set 0 and Set 1 both place k0/v0 on layer 0's stage and k1/v1 on layer 1's stage.
+        for _set in 0..2 {
+            let (op_dev, ends) = partition_pipeline_ops(&g, |tid| {
+                if tid == w0 || tid == k0 || tid == v0 {
+                    Ok(Some(kv_device_for_layer(&map, 0)?))
+                } else if tid == w1 || tid == k1 || tid == v1 {
+                    Ok(Some(kv_device_for_layer(&map, 1)?))
+                } else {
+                    Ok(None)
+                }
+            })
+            .expect("multi-KV-set bindings partition cleanly");
+            assert_eq!(op_dev, vec![0, 0, 1, 1]);
+            assert_eq!(ends, vec![2, 4]);
+        }
+
+        // Binding layer 1's KV buffer (stage 1) to layer 0's v_cache while k0 is on stage 0 is
+        // refused as a cross-device operand.
+        let err = partition_pipeline_ops(&g, |tid| {
+            if tid == w0 || tid == k0 {
+                Ok(Some(0))
+            } else if tid == v0 || tid == w1 || tid == k1 || tid == v1 {
+                Ok(Some(1))
+            } else {
+                Ok(None)
+            }
+        })
+        .expect_err("wrong-stage KV buffer must be refused")
+        .to_string();
+        assert!(err.contains("reads operands on two devices"), "{err}");
+    }
+
+    /// `alloc_kv(bytes, layer)` places multiple full KV sets and partial/MTP subsets on each
+    /// layer's owning stage; `copy_kv_prefix` succeeds between matching layers across sets and is
+    /// refused across stages; out-of-range layers and layer-less multi-device KV allocs are
+    /// refused.
     #[test]
     #[ignore = "requires a Vulkan GPU (two for the multi-device leg)"]
-    fn kv_past_the_last_layer_is_refused_across_devices() {
+    fn multi_kv_sets_place_each_layer_on_its_stage_and_refuse_cross_stage_copy() {
         let Some(devs) = crate::test_gpus() else {
             return;
         };
         let n_layer = 2;
-        let fill = |pb: &PipelineBackend| {
-            for _ in 0..2 * n_layer {
-                pb.alloc(256, BufferUsage::KvCache)
-                    .expect("one (k, v) pair per layer is placed");
+        let check = |pb: &PipelineBackend| {
+            // Allocate two full KV sets (slot 0 + forked slot 1) plus a sparse checkpoint on layer
+            // 1 only, verifying every buffer lands on its layer's owning stage.
+            let mut sets = Vec::new();
+            for _ in 0..2 {
+                let mut ks = Vec::new();
+                let mut vs = Vec::new();
+                for l in 0..n_layer {
+                    let k = pb.alloc_kv(256, l).expect("K alloc_kv");
+                    let v = pb.alloc_kv(256, l).expect("V alloc_kv");
+                    assert_eq!(
+                        as_pipe(k.as_ref()).unwrap().single_device(),
+                        Some(pb.layer_device(l))
+                    );
+                    assert_eq!(
+                        as_pipe(v.as_ref()).unwrap().single_device(),
+                        Some(pb.layer_device(l))
+                    );
+                    ks.push(k);
+                    vs.push(v);
+                }
+                sets.push((ks, vs));
             }
-            pb.alloc_uninit(256, BufferUsage::KvCache)
+            let ckpt = pb.alloc_kv(256, 1).expect("sparse checkpoint alloc_kv");
+            assert_eq!(
+                as_pipe(ckpt.as_ref()).unwrap().single_device(),
+                Some(pb.layer_device(1))
+            );
+
+            // Seed slot 1 from slot 0 via copy_kv_prefix on every layer.
+            let payload: Vec<u8> = (0u8..128).collect();
+            for l in 0..n_layer {
+                pb.upload(sets[0].0[l].as_ref(), &payload).expect("upload");
+                pb.copy_kv_prefix(
+                    sets[0].0[l].as_ref(),
+                    sets[1].0[l].as_ref(),
+                    DType::F16,
+                    64,
+                    128,
+                )
+                .expect("same-stage copy_kv_prefix succeeds");
+                let mut got = vec![0u8; 128];
+                pb.download(sets[1].0[l].as_ref(), &mut got)
+                    .expect("download");
+                assert_eq!(got, payload);
+            }
+
+            // Out-of-range layer index is always refused.
+            let err = pb
+                .alloc_kv(256, n_layer)
+                .err()
+                .expect("out-of-range layer must be refused")
+                .to_string();
+            assert!(err.contains("out of range"), "{err}");
+
+            sets
         };
+
         let one = PipelineBackend::new(
             vec![VulkanBackend::new().expect("vulkan")],
             PipelineBackend::balanced_layer_map(n_layer, 1),
             false,
         )
         .expect("1-device pipeline");
-        fill(&one).expect("a one-device world places a second KV set on its only device");
+        check(&one);
+        one.alloc(256, BufferUsage::KvCache)
+            .expect("1-device pipeline accepts unlayered KvCache alloc");
+        one.alloc_uninit(256, BufferUsage::KvCache)
+            .expect("1-device pipeline accepts unlayered KvCache alloc_uninit");
 
         if devs.len() < 2 {
             infr_testkit::note_skip(&"the multi-device leg needs >=2 Vulkan devices");
@@ -885,11 +1174,28 @@ mod tests {
             false,
         )
         .expect("2-device pipeline");
-        let err = fill(&two)
-            .err()
-            .expect("a second KV set must be refused across devices")
+        let sets = check(&two);
+
+        // Cross-stage copy_kv_prefix (layer 0 on device 0 -> layer 1 on device 1) is refused.
+        let err = two
+            .copy_kv_prefix(
+                sets[0].0[0].as_ref(),
+                sets[1].0[1].as_ref(),
+                DType::F16,
+                64,
+                128,
+            )
+            .expect_err("cross-stage copy_kv_prefix must be refused")
             .to_string();
-        assert!(err.contains("INFR_PIPELINE places KV by layer"), "{err}");
+        assert!(err.contains("across devices (0 -> 1)"), "{err}");
+
+        // Layer-less KvCache alloc is refused across devices.
+        let err = two
+            .alloc_uninit(256, BufferUsage::KvCache)
+            .err()
+            .expect("unlayered KvCache alloc_uninit must be refused across devices")
+            .to_string();
+        assert!(err.contains("Backend::alloc_kv"), "{err}");
     }
 
     #[test]

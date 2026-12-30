@@ -597,23 +597,16 @@ fn alloc_kv(
     });
     let mut kbufs: Vec<Box<dyn Buffer>> = Vec::new();
     let mut vbufs: Vec<Box<dyn Buffer>> = Vec::new();
-    for &(k_bytes, v_bytes) in kv_sizes {
-        kbufs.push(
-            be.alloc(k_bytes, BufferUsage::KvCache)
-                .map_err(|e| anyhow!("{e}"))?,
-        );
-        vbufs.push(
-            be.alloc(v_bytes, BufferUsage::KvCache)
-                .map_err(|e| anyhow!("{e}"))?,
-        );
+    for (l, &(k_bytes, v_bytes)) in kv_sizes.iter().enumerate() {
+        kbufs.push(be.alloc_kv(k_bytes, l).map_err(|e| anyhow!("{e}"))?);
+        vbufs.push(be.alloc_kv(v_bytes, l).map_err(|e| anyhow!("{e}"))?);
     }
     let cbufs = crate::seam::weights::alloc_dsv4_comp_bufs(be, c, want_ctx, k_fmt)?;
-    let q4_ple_state = match crate::seam::q4_ple_state_bytes(c) {
-        Some(bytes) => Some(
-            be.alloc(bytes, BufferUsage::KvCache)
-                .map_err(|e| anyhow!("{e}"))?,
-        ),
-        None => None,
+    let q4_ple_state = match (c.qwen4_ple.as_ref(), crate::seam::q4_ple_state_bytes(c)) {
+        (Some(ple), Some(bytes)) => {
+            Some(be.alloc_kv(bytes, ple.layer).map_err(|e| anyhow!("{e}"))?)
+        }
+        _ => None,
     };
     drop(restore);
     // The heap readings behind the KV allocation, beside `heaps_before_kv`: the process's

@@ -8,8 +8,6 @@ the first time, and every in-shader weight decoder was compared with
 `ggml-quants.c` (all match; the i-quant grids and sign tables were compared by
 script). Refused or left:
 
-- Pipeline refuses a second KV set (a `fork`, the MTP checkpoint) when the world
-  has more than one device: an allocation cannot say which layer it belongs to.
 - `INFR_F8_COOPMAT`'s GEMM casts dequantised weights to E4M3 unscaled, so most
   weights land in the format's subnormal range. It is opt-in, never validated on
   hardware, and now says so in a warning; a per-column scale undone in the

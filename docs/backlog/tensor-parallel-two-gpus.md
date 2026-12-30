@@ -1,17 +1,18 @@
-# Tensor parallel has never been shown to run on two GPUs
+# Tensor parallel on two GPUs: test run and KV checkpoints left
 
-2026-08-01.
+2026-08-01, updated 2026-12-30.
 
-`TensorParallelBackend` needs two GPUs, so CI cannot run it. An ignored test
-exists, `tensor_parallel_matches_single_device`
-(`crates/infr-llama/tests/cpu_backend/multi_gpu.rs`), and returns early with
-fewer than two devices. A pass is on record for the Windows box (2026-11-13),
-but not whether the test executed or returned early.
+On 2× Arc A770 (Linux 6.18 `xe`, Mesa 26.2.4 ANV, commit `b34efab`, #219),
+`pipeline = [0, 1]` and `tensor_parallel = [0, 1]` both produced output
+byte-identical to single-GPU on `Qwen3-1.7B-Q4_K_M`.
 
-To do: run it on a machine with two GPUs, such as the RX 7900 XTX and the
-Raphael iGPU, and check in the output that it did not skip.
+Still open:
 
-It does not reach the KV checkpoints, where the one known bug was (allocated at
-`full/W²`, copied at `full/W`). MTP (`mtp_enabled() == true`) and `SpecChat`
-recurrent rollback use them. Their byte counts have unit tests; the multi-GPU
-path itself has never run.
+- Run `tensor_parallel_matches_single_device`
+  (`crates/infr-llama/tests/cpu_backend/multi_gpu.rs`) on a two-GPU machine and
+  check in the output that it did not skip (the 2026-11-13 Windows pass did not
+  record whether it executed or returned early).
+- Exercise the multi-GPU KV checkpoints (`copy_buffer` / `copy_kv_prefix` for
+  MTP when `mtp_enabled() == true` and `SpecChat` recurrent rollback): unit
+  tests cover byte counts, while the multi-GPU runtime path itself has never
+  run.

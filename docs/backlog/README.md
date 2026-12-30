@@ -138,6 +138,8 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Dispatch-seam questions that were never measured](dispatch-seam-unknowns.md)
 - [Dma-buf sharing across Vulkan drivers: what is left](dmabuf-cross-driver.md)
 - [`dot_accelerated` ignores the feature bit](dot-accelerated-without-feature.md)
+- [Expert parallel outputs 1 blank byte on Gemma-4 MoE](ep-gemma4-moe-blank-output.md)
+  (#219)
 - [The segment-abort error paths are wired but never fired](execute-failure-routes.md)
 - [Make the experimental int8 `kq_warp` GEMV worth turning on](experimental-int8-kq-warp.md)
 - [The batched-MoE expert GEMM grid is refused past the x limit, not split](expert-gemm-grid-limit.md)
@@ -197,6 +199,8 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Vulkan streamed prefill and the default decode GEMV, 2026-11-13 read](streamed-prefill-gemv-read-left.md)
 - [The specialized subgroup GEMV: GCN, and width 8 on the Xe1](subgroup-gemv-widths.md)
 - [Decode gets a submit cap of its own](submit-cap-ratchet.md)
+- [`AllReduce` re-initializes on every TP and EP forward pass](tp-allreduce-per-forward-init.md)
+  (#219)
 - [The XTX and Raphael cells still behind llama.cpp, and the owed reruns](tunable-shape-cells-behind.md)
 - [Research kernels for hardware no maintainer has](untested-hardware-kernels.md)
 - [Vulkan float prefill: remaining crossovers and the wide `lm_head`](vulkan-float-prefill-gaps.md)
@@ -232,6 +236,8 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 ## Intel and NVIDIA GPUs
 
 - [The Arc A750 deep in a long context](a750-deep-context.md)
+- [Mesa ANV (`xe` KMD) rejects cross-device dma-buf `p2p_import` on memory type 0](anv-dmabuf-p2p-import-rejected.md)
+  (#219)
 - [Mesa folds an f16 round trip back to f32](anv-f16-round-trip-fold.md)
 - [What the budget ceiling left on the Intel iGPU](anv-uma-budget-guard.md)
 - [The one-head replay build of `attn_decode` is slow at depth on ANV](decode-attention-replay-anv.md)
@@ -342,6 +348,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Server and CLI
 
+- [`infr bench` ignores `[multi]` multi-GPU settings](bench-multi-gpu.md) (#219)
 - [Cancelling a DiffusionGemma request has never been tried on a live server](diffusion-cancel-live-server.md)
 - [CLI, hub, chat templates and platform crate, 2026-11-12: fixed and left](hub-and-chat-leftovers.md)
 - [Untested parts of the logprobs and completions routes](logprobs-routes-untested.md)
@@ -428,7 +435,8 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Compile only the shaders whose inputs changed](shader-incremental-build.md)
 - [What the GPU tests skip on a 2 GB card](small-card-test-coverage.md)
 - [Architectures without a synthetic fixture, and the harness work they wait on](synthetic-fixtures-left.md)
-- [Tensor parallel has never been shown to run on two GPUs](tensor-parallel-two-gpus.md)
+- [Tensor parallel on two GPUs: test run and KV checkpoints left](tensor-parallel-two-gpus.md)
+  (#219)
 - [Each integration test file links its own copy of the crate](test-binaries-merge.md)
 - [The test suite repeats expensive CPU setup in every process](test-suite-cpu-bound.md)
 - [Move the RDNA4 AMD Windows `tune show` snapshots to the device pages](tune-show-snapshots-move.md)

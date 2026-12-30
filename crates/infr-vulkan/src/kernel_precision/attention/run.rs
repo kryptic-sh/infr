@@ -153,6 +153,14 @@ fn run_mla(case: &AttnCase, inp: &MlaInputs) -> Option<AttnRun> {
     let kc = g.input(TensorDesc::new(vec![inp.cap * key_len], DType::F16));
     let wk = g.weight(TensorDesc::new(vec![inp.wk.len()], DType::F32));
     let wv = g.weight(TensorDesc::new(vec![inp.wv.len()], DType::F32));
+    let ff = inp
+        .freq_factors
+        .as_ref()
+        .map(|v| g.weight(TensorDesc::new(vec![v.len()], DType::F32)));
+    let kb = inp
+        .key_bias
+        .as_ref()
+        .map(|v| g.input(TensorDesc::new(vec![v.len()], DType::F32)));
     let dst = g.output(TensorDesc::new(vec![n], DType::F32));
     g.push(Op::Mla {
         q,
@@ -172,22 +180,23 @@ fn run_mla(case: &AttnCase, inp: &MlaInputs) -> Option<AttnRun> {
         mask: AttnMask::Causal,
         pos: case.pos() as u32,
         theta: 10_000.0,
-        freq_factors: None,
-        key_bias: None,
+        freq_factors: ff,
+        key_bias: kb,
         sinks: None,
     });
-    let got = infr_testkit::run_graph(
-        &be,
-        &g,
-        &[
-            (q, infr_testkit::f32_bytes(&inp.q)),
-            (kc, infr_testkit::f16_bytes(&inp.cache)),
-            (wk, infr_testkit::f32_bytes(&inp.wk)),
-            (wv, infr_testkit::f32_bytes(&inp.wv)),
-        ],
-        dst,
-        n,
-    );
+    let mut bindings = vec![
+        (q, infr_testkit::f32_bytes(&inp.q)),
+        (kc, infr_testkit::f16_bytes(&inp.cache)),
+        (wk, infr_testkit::f32_bytes(&inp.wk)),
+        (wv, infr_testkit::f32_bytes(&inp.wv)),
+    ];
+    if let (Some(id), Some(vals)) = (ff, inp.freq_factors.as_deref()) {
+        bindings.push((id, infr_testkit::f32_bytes(vals)));
+    }
+    if let (Some(id), Some(vals)) = (kb, inp.key_bias.as_deref()) {
+        bindings.push((id, infr_testkit::f32_bytes(vals)));
+    }
+    let got = infr_testkit::run_graph(&be, &g, &bindings, dst, n);
     Some(finish(&be, case, got))
 }
 
@@ -506,7 +515,7 @@ pub(super) fn unreachable_reason(case: &AttnCase, run: &AttnRun) -> Option<&'sta
             "the device cannot pin subgroup width 16, so attn_mrows runs the 32-lane build",
         );
     }
-    (case.kind == (Kind::Mla { sg: true }) && !run.mla_sg).then_some(
+    (matches!(case.kind, Kind::Mla { sg: true, .. }) && !run.mla_sg).then_some(
         "the device cannot pin the subgroup width mla_sg's fixup sums, so latent attention takes mla",
     )
 }

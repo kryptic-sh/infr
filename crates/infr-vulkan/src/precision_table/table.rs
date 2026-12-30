@@ -414,7 +414,13 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
-        stems: &[Stem::Exact("mla"), Stem::Exact("mla_sg")],
+        stems: &[
+            Stem::Exact("mla"),
+            Stem::Exact("mla_sg"),
+            Stem::Exact("mla_sg_ff"),
+            Stem::Exact("mla_sg_bias"),
+            Stem::Exact("mla_sg_ff_bias"),
+        ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32_Q],
         narrow: &[],
@@ -439,7 +445,12 @@ pub static TABLE: &[Row] = &[
             Stem::Prefix("mla_bias"),
             Stem::Prefix("mla_ff"),
             Stem::Prefix("mla_norope"),
-            Stem::Prefix("mla_sg_"),
+            Stem::Prefix("mla_sg_abs"),
+            Stem::Prefix("mla_sg_norope"),
+            Stem::Exact("mla_sg_sinks"),
+            Stem::Exact("mla_sg_ff_sinks"),
+            Stem::Exact("mla_sg_bias_sinks"),
+            Stem::Exact("mla_sg_ff_bias_sinks"),
             Stem::Exact("mla_sinks"),
         ],
         unit: Some(ComputeUnit::Fma),
@@ -449,7 +460,7 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet: the YaRN frequency-factor (_ff), key-bias (_bias), absorbed-query (_abs) and sinks latent attention builds (docs/backlog/per-kernel-attention-cases.md)",
+            "no per-kernel case yet: the scalar YaRN frequency-factor (mla_ff*), scalar key-bias (mla_bias*), no-rope (*_norope*), absorbed-query (*_abs*) and sinks (*_sinks) latent attention builds (docs/backlog/per-kernel-attention-cases.md)",
         ),
     },
     Row {

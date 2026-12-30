@@ -1,26 +1,30 @@
 # Running sums and promised orders a driver may still regroup
 
-2026-12-24, cut down on 2026-12-26.
+2026-12-24, updated on 2026-12-30.
 
 **Tag:** vulkan · accuracy · amd
 
 `mla_sg` now marks the two adds that take a batch of keys into its running sums
-`precise`. What made that necessary, and the figures before and after it, are in
+`precise`. What made that necessary, and the figures before and after it (on AMD
+Windows 26.12.1 and RX 7900 XTX RADV Mesa 26.3.3), are in
 [`findings.md`](../testing/gpu-tolerance/findings.md), "`mla_sg`'s running sums
 on AMD's Windows 26.12.1".
 
 **Owed for the fix:**
 
-- `attn_mla_matches_its_emulation` and `mla_sg_adds_sv_and_l_in_one_order`
-  (`kernel_precision/attention/sum_order.rs`) under RADV.
-- Time `mla_sg` against the kernel before the fix at depth, on the Windows
-  driver and under RADV.
+- Time `mla_sg` against the kernel before the fix at depth on the Windows driver
+  (RX 7900 XTX RADV precision, `sum_order` and depth timing are verified in
+  [`findings.md`](../testing/gpu-tolerance/findings.md); RADV on RDNA4 is still
+  unrun).
 
 **What the fix does not cover:**
 
 - The order inside a batch, `acc` and `psum`, is the driver's.
-- `mla_sg_ff`, `mla_sg_bias` and `mla_sg_ff_bias` have the same source but no
-  case.
+- The `_sinks`, `_norope` and `_abs` `mla_sg` builds share `running_sum`
+  (checked statically by
+  `every_mla_sg_build_adds_into_its_running_sums_through_running_sum`) with no
+  per-kernel case yet (`mla_sg_ff`, `mla_sg_bias` and `mla_sg_ff_bias` now run
+  in `attn_mla_matches_its_emulation` and `mla_sg_adds_sv_and_l_in_one_order`).
 
 **Reading the driver's machine code**, which is how the regrouping was found:
 branch `windows-9060xt/attn-decode-errors-parked` (`1704e5597`) writes each

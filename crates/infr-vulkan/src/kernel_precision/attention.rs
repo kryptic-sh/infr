@@ -724,7 +724,11 @@ fn attn_order_classes() -> Vec<(&'static str, AttnCase)> {
     let flash = |stem, kv, tune| a("attn_flash", (64, kv, 8, 2, 128), stem, tune);
     let mla = |sg: bool, stem| AttnCase {
         family: "attn_mla",
-        kind: Kind::Mla { sg },
+        kind: Kind::Mla {
+            sg,
+            ff: false,
+            bias: false,
+        },
         rows: 1,
         kv: DEEP,
         nh: MLA_NH,
@@ -1094,7 +1098,7 @@ fn the_reference_rounds_p_against_each_blocks_running_max() {
             chain: 3,
             ops: 4,
         };
-        reference_row(&spec, &[1.0], &key_refs, &val_refs, &[0.0; 4]).want[0]
+        reference_row(&spec, &[1.0], &key_refs, &val_refs, &[0.0; 4], None).want[0]
     };
     let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got} against {want}");
     near(row(2, None), TWO_BLOCK_ROW);

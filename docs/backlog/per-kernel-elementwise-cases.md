@@ -14,14 +14,15 @@ cases have these gaps:
   mixes.
 - The MLA rope. `mla.comp` rotates `q_pe` with the same `rope_angle.glsl`
   arithmetic as `rope.comp` (`precise float ang`, `exact_div`, `rope_sincos`,
-  then `a·c − b·s`), but every S5f MLA case zeroes `q_pe`. A case needs
-  `mla_inputs` with a nonzero rope half, the rotated `q_pe` in `mla_reference`
-  (its sine and cosine at `ROPE_SINCOS_ABS`) and `mla_floor`, and positions past
-  131072, which a causal case can reach only with a cache that deep: the
-  `Canvas` mask keeps the key range fixed while the rope reads `pos`, if the
-  adapter accepts a canvas MLA op there (not checked). The rope verdict below
-  ([`accuracy-workarounds`](accuracy-workarounds.md)) applies to `mla.comp`'s
-  copy of the arithmetic by reading, not by a run.
+  then `a·c − b·s`). `mla_inputs`, `mla_reference` (at `ROPE_SINCOS_ABS`) and
+  `mla_floor` now populate and model nonzero `q_pe` for `mla_sg_ff` and
+  `mla_sg_ff_bias`, leaving non-`ff` and scalar MLA builds (which still zero
+  `q_pe`) and positions past 131072 open. Reaching positions past 131072 needs
+  the `Canvas` mask to keep the key range fixed while the rope reads `pos`, if
+  the adapter accepts a canvas MLA op there (not checked). The rope verdict
+  below ([`accuracy-workarounds`](accuracy-workarounds.md)) applies to
+  `mla.comp`'s copy of the arithmetic for those unrun builds and high positions
+  by reading, not by a run.
 - Pure elementwise ops are held by the worst-case bound alone, at the spec's
   allowance per step, so a fault inside it passes: `exp` is allowed `3 + 2·|x|`
   ulp, so a SiLU off by a few ulp at a large gate is not seen.

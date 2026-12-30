@@ -462,7 +462,34 @@ keys, RMS over u·Σ|t| against a floor of 0.4381:
 | RX 9060 XT | 1.287e-5, 8192 of 8192 outputs over, fails | 5.960e-8, none over |
 | Raphael    | 1.192e-7, none over                        | 1.192e-7, none over |
 
-Not run: RADV, and any speed measurement.
+**Under RADV on the RX 7900 XTX** (2026-12-30, Mesa 26.3.3, release build,
+`INFR_DEV=Vulkan0`):
+
+- `attn_mla_matches_its_emulation` (14 cases, 0 skipped; worst ratio to the
+  bound `0.0008`, worst RMS over its floor `1.198`; RMS error in units of
+  `u·Σ|t|` against each case's floor):
+
+  | Build            | `1 × 64` (RMS / floor)  | `1 × 4096` (RMS / floor) | `4 × 512` (RMS / floor) |
+  | ---------------- | ----------------------- | ------------------------ | ----------------------- |
+  | `mla_sg`         | 0.3489 / 0.3074 (1.13x) | 0.4158 / 0.4390 (0.95x)  | 0.3384 / 0.3144 (1.08x) |
+  | `mla_sg_ff`      | 0.2667 / 0.2770 (0.96x) | 0.3253 / 0.3354 (0.97x)  | 0.3008 / 0.2898 (1.04x) |
+  | `mla_sg_bias`    | 0.3182 / 0.2827 (1.13x) | 0.4588 / 0.4548 (1.01x)  | 0.3313 / 0.3344 (0.99x) |
+  | `mla_sg_ff_bias` | 0.2975 / 0.2812 (1.06x) | 0.3914 / 0.4233 (0.92x)  | 0.3511 / 0.2931 (1.20x) |
+  | `mla` (scalar)   | 0.3541 / 0.3363 (1.05x) | 2.0955 / 2.0896 (1.00x)  | —                       |
+
+- `mla_sg_adds_sv_and_l_in_one_order`: all four `mla_sg`, `mla_sg_ff`,
+  `mla_sg_bias` and `mla_sg_ff_bias` builds read `5.960e-8` worst `|sv/l - 1|`
+  against the `3.576e-7` limit (`0 of 8192 over`).
+- **Timing at depth** (ABBA order through `bench::run` GPU timestamps after
+  32-rep warmups, `rows = 1`, `nh = 16`, comparing current `mla_sg` with
+  `precise` on `running_sum` against `mla_sg` with `precise` removed from
+  `running_sum`):
+  - `kv = 4096` (200 reps/leg): unpinned `(3303.69, 3303.49) -> 3303.59 us`,
+    fixed `(3307.75, 3308.06) -> 3307.90 us` (`+0.13%`).
+  - `kv = 16384` (100 reps/leg): unpinned `(12261.43, 12265.57) -> 12263.50 us`,
+    fixed `(12276.19, 12280.73) -> 12278.46 us` (`+0.12%`).
+
+Not run: RADV on RDNA4 (RX 9060 XT), and timing on AMD's Windows driver.
 
 ### What holds the `attn_decode` builds (2026-12-27)
 

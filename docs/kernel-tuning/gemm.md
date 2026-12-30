@@ -228,6 +228,67 @@ tiers was considered and declined: unlike int8 (which reads accumulator elements
 directly), those tiers only move data via `coopMatLoad`/ `coopMatStore` with an
 explicit layout enum.
 
+### `gemm.act_scale`
+
+- **Type / default:** `{"off", "row"}`, default `"off"` everywhere.
+
+Enables per-row power-of-two activation scaling before f16 casts in the
+cooperative-matrix prefill GEMMs (`store_f16_row` on the pre-cast `*_ag` path,
+max-only `row_scale_f16` on the staged `native_gemm`, `native_gemm_warp`,
+`native_gemm_f16`, and `native_gemm_warp_f16` paths, with `splitk_reduce_srow`
+and `*_srow` epilogues undoing the scale in f32; CPU emulation
+`Act::F16RowScaled`). Quiet rows (`amax <= 65504`) keep `e = 0` and remain
+bit-identical to `off`; loud rows scale by `2^-e` before the f16 cast so inputs
+past `65504` stay finite instead of turning into `inf` / `NaN`. Opt-in
+`gemm_warp.direct_a`, `gemm.cm8`, and `gemv.coopvec` remain unscaled.
+
+**Real-model dense `Op::Linear` activation loudness (2026-12-30):** measured on
+the CPU reference (`infr_cpu::linear_tap`, `ForcedOn::CpuReference`,
+`PrefillHead::LastOfChunk`) across three chat-templated prompts (when a chat
+template is present), raw prompt 0, and 4 greedy decode steps per prompt (all
+prefill rows on `<= 40`-token models below `10^9` dense `layers * ne * nff`
+weights; 8–10 sampled rows spanning early, middle, and late positions on larger
+models and long system-prompted templates, plus all 4 single-row decode steps).
+No cached dense or MoE model's dense `Op::Linear` reached `65504`; peak across
+all 25 tested files was `17,557.9` (`Qwen3-1.7B-Q4_K_M`, `ffn_down` row 0):
+
+| Model                                      | Kind / layers    | `ffn_down` max \|x\| | `attn_output` max \|x\| | Overall max \|x\| | Where overall max occurs                        |
+| ------------------------------------------ | ---------------- | -------------------: | ----------------------: | ----------------: | ----------------------------------------------- |
+| `Qwen3-1.7B-Q4_K_M.gguf`                   | dense, 28L       |             17,557.9 |                   102.0 |          17,557.9 | `ffn_down`, chat0 prefill row 0                 |
+| `Qwen3-8B-Q4_K_M.gguf`                     | dense, 36L       |             10,596.6 |                    36.7 |          10,596.6 | `ffn_down`, chat0 prefill row 0                 |
+| `Qwen3-14B-Q8_0.gguf`                      | dense, 40L       |              7,247.6 |                    73.9 |           7,247.6 | `ffn_down`, chat0 prefill row 0                 |
+| `gemma-3-12b-it-Q4_K_M.gguf`               | dense, 48L       |              7,074.3 |                   548.0 |           7,074.3 | `ffn_down`, chat0 prefill row 1                 |
+| `Qwen3-0.6B-Q4_K_M.gguf`                   | dense, 28L       |              4,198.2 |                    50.4 |           4,198.2 | `ffn_down`, chat0 prefill row 0                 |
+| `gemma-4-12b-it-Q4_K_M.gguf`               | dense, 48L       |              3,051.3 |                    21.9 |           3,051.3 | `ffn_down`, chat2 decode                        |
+| `Ministral-3-3B-Instruct-2512-Q4_K_M.gguf` | dense, 26L       |              2,920.1 |                     5.3 |           2,920.1 | `ffn_down`, raw0 prefill row 0                  |
+| `diffusiongemma-26B-A4B-it-Q4_K_M.gguf`    | MoE + dense, 30L |              2,886.0 |                    21.3 |           2,886.0 | dense `ffn_down`, chat0 prefill row 0           |
+| `gemma-4-E2B-it-Q4_K_M.gguf`               | dense PLE, 35L   |                836.8 |                    22.1 |           1,915.1 | `per_layer_proj_in` (`1536×256`), chat2 row 25  |
+| `ERNIE-4.5-0.3B-PT-Q4_K_M.gguf`            | dense, 18L       |              1,818.6 |                     8.2 |           1,818.6 | `ffn_down`, raw0 prefill row 0                  |
+| `Ternary-Bonsai-8B-Q2_0_g64.gguf`          | dense, 36L       |              1,201.0 |                    58.1 |           1,201.0 | `ffn_down`, chat0 prefill row 2                 |
+| `Llama-3.2-1B-Instruct-Q8_0.gguf`          | dense, 16L       |              1,161.3 |                     3.4 |           1,161.3 | `ffn_down`, chat0 prefill row 0                 |
+| `ggml-model-i2_s.gguf` (BitNet 2B-4T)      | dense SubLN, 30L |                826.5 |                   107.8 |             826.5 | `ffn_down`, chat2 decode                        |
+| `SmolLM3-3B-Q4_K_M.gguf`                   | dense, 36L       |                677.4 |                     8.9 |             677.4 | `ffn_down`, chat0 prefill row 0                 |
+| `qwen2.5-0.5b-instruct-q4_k_m.gguf`        | dense, 24L       |                439.2 |                    10.4 |             439.2 | `ffn_down`, chat0 prefill row 0                 |
+| `gemma-3-1b-it-Q4_K_M.gguf`                | dense, 26L       |                369.3 |                    81.9 |             369.3 | `ffn_down`, chat0 prefill row 0                 |
+| `gpt-oss-20b-MXFP4.gguf`                   | MoE 32x4, 24L    |                    — |                    26.8 |             244.4 | `lm_head` decode (`attn_qkv` 206.7)             |
+| `Qwen3.5-4B-Q4_K_M.gguf`                   | dense, 32L       |                167.5 |                    49.2 |             167.5 | `ffn_down`, chat0 prefill row 2                 |
+| `ERNIE-4.5-21B-A3B-PT-Q4_K_M.gguf`         | MoE 64x6, 28L    |                156.5 |                    25.4 |             156.5 | shared-expert `ffn_down`, chat1 prefill row 22  |
+| `Qwen3.6-35B-A3B-UD-Q4_K_M.gguf`           | MoE 256x8, 40L   |                152.0 |                    69.2 |             152.0 | shared-expert `ffn_down`, chat0 prefill row 1   |
+| `Qwen3-30B-A3B-Q4_K_M.gguf`                | MoE 128x8, 48L   |                    — |                    15.1 |              89.6 | `lm_head` decode                                |
+| `Ternary-Bonsai-2.5-27B-PQ2_0.gguf`        | dense, 64L       |                  9.3 |                     9.9 |              78.6 | DeltaNet gate (`5120×48`), chat0 prefill row 0  |
+| `Qwen3.5-0.8B-Q4_K_M.gguf`                 | dense, 24L       |                 74.4 |                    40.4 |              74.4 | `ffn_down`, chat0 prefill row 0                 |
+| `LFM3-1.7B-Q4_K_M.gguf`                    | dense, 24L       |                 41.5 |                  <=15.2 |              41.5 | `ffn_down`, raw0 decode                         |
+| `Ternary-Bonsai-2-2B-Q2_0.gguf`            | dense, 24L       |                 10.2 |                     6.7 |              33.7 | DeltaNet gate (`2048×16`), chat0 prefill row 19 |
+
+Notes: `—` indicates routed-only MoE models whose expert down projections run
+through `Op::MoeFfn` (int8-quantized on Vulkan with integer block sums) rather
+than `Op::Linear`; `ERNIE-4.5-21B-A3B` layer 0 dense `ffn_down` peaked at `12.8`
+(below its shared-expert `156.5`). `gemma-4` reports the larger of its SWA and
+global attention outputs (`16.0` / `22.1` on E2B, `16.0` / `21.9` on 12B).
+`LFM3-1.7B` shares `(2048, 2048)` across `attn_q`, `attn_output`, and shortconv
+out projections (`15.2` is the maximum across all `2048×2048` ops). Every tested
+model's dense `Op::Linear` inputs stayed at least `3.7x` below `65504`.
+
 ### `gemm_proj.warp_min_m`
 
 - **Type / default:** `1..=usize::MAX`, default `768`.

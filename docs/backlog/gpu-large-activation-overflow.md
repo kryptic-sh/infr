@@ -26,13 +26,13 @@ The Vulkan int8 quantizers store a block's sum as an integer (the fix, tests
   `splitk_reduce_srow`, `*_srow` epilogues) and staged (`native_gemm`,
   `native_gemm_warp`, `native_gemm_f16`, `native_gemm_warp_f16` via
   `store_f16.comp -DMAX_ONLY` and `-DACT_SCALE` `_srow` twins) paths plus CPU
-  emulation (`Act::F16RowScaled`). Remaining on Vulkan:
-  - **T0 real-model loudness check:** run `infr_cpu::linear_tap` on CPU for the
-    largest input of each `Linear` (above all `ffn_down` and attention output)
-    across Gemma 3, `gpt-oss-20b`, Qwen3, and Mistral 3 to record a table in the
-    topic doc and check whether any dense `Linear` reaches `>= 65504` in
-    practice (llama.cpp's `0a8b29a6` reports `~1e5` at a Mistral Small 4 expert
-    down projection, which the integer block sum already covers).
+  emulation (`Act::F16RowScaled`). The real-model loudness check across 25
+  cached dense and MoE models (`infr_cpu::linear_tap`, recorded in
+  [`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md#gemmact_scale)) found no
+  dense `Op::Linear` reaching `65504` (peak `17,557.9` on `Qwen3-1.7B-Q4_K_M`
+  `ffn_down`; llama.cpp's `0a8b29a6` reports `~1e5` at a Mistral Small 4 expert
+  down projection, which the integer block sum already covers). Remaining on
+  Vulkan:
   - **S5 timing and default flip (`gemm.act_scale = row`):** benchmark RX 7900
     XTX and RX 9060 XT (both drivers) on `Q4_K_M` 8B and a small model at
     `pp512`, `pp2048`, 17–32 tokens, and `pp512` at 16k and 32k, plus an F16

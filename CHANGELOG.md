@@ -129,6 +129,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   instead of running a few long threadgroups; activations stay exact `float` (no
   half rounding of softmax probabilities). `DEC16_F16` now decodes with `half4`
   loads. The LM head and other shallow-K linears keep `linear_f16_cmm` (#224).
+- **Metal bidirectional cooperative flash attention for `head_dim = 256` canvas
+  layers (DiffusionGemma S4e)** — added `attnflash2_canvas_f16kv_hd256` (the
+  shared `attnflash2_body` with bidirectional kv ranges for all 4 mask types,
+  ALiBi bias, and optional per-head `sinks`), so the 25 sliding-window canvas
+  layers run one cooperative flash kernel instead of the 8-way split
+  `attention_canvas_f16kv` when `rows * n_head >= 128` and `kv_len >= 64`; also
+  hoisted each lane's `q` slice into registers in `ATTNSPLIT_CANVAS_KERNEL`
+  (#224).
 - **Metal zero-copy F32 graph-input binding and 4-row tiled `head_dim = 512`
   canvas attention (DiffusionGemma S4b)** — direct-bound `DType::F32`
   `TensorKind::Input` `MTLBuffer`s in `MetalBackend::execute` (eliminating the

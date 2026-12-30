@@ -186,6 +186,35 @@ pub fn prefer_canvas_hd512_q4(f16: bool, hd: usize, rows: usize, kv_len: usize) 
     f16 && hd > 256 && rows >= 4 && kv_len >= CANVAS_HD512_Q4_MIN_KV_LEN
 }
 
+/// Minimum `rows * n_head` for the bidirectional cooperative flash kernel
+/// (`attnflash2_canvas_f16kv_hd256`): the wide-launch bar the causal flash routing uses, below
+/// which the 8-way split kernel keeps more threadgroups in flight.
+pub const CANVAS_FLASH2_MIN_QUERY_HEADS: usize = 128;
+
+/// Minimum `kv_len` for the bidirectional cooperative flash kernel: one 64-position KV block,
+/// as on the causal flash routing.
+pub const CANVAS_FLASH2_MIN_KV_LEN: usize = 64;
+
+/// Whether a bidirectional attention launch should take the cooperative flash kernel
+/// `attnflash2_canvas_f16kv_hd256` (subject to its 128-thread pipeline cap): an f16 K/V view at
+/// `head_dim = 256` (the only instantiation), a wide launch over at least one KV block, and K/V
+/// buffers holding `kv_cap_rows` rows, enough for every row the kernel reads. Its 8-row K
+/// fragments end at the 8-row boundary past the last key, `kv_len - 1`: what the causal
+/// cooperative kernel reads for `kv_len` queries from position 0.
+pub fn prefer_canvas_flash2(
+    f16: bool,
+    hd: usize,
+    rows: usize,
+    n_head: usize,
+    kv_len: usize,
+    kv_cap_rows: usize,
+) -> bool {
+    f16 && hd == 256
+        && rows * n_head >= CANVAS_FLASH2_MIN_QUERY_HEADS
+        && kv_len >= CANVAS_FLASH2_MIN_KV_LEN
+        && flash_kv_reads_fit(FlashKernel::Coop, 0, kv_len, kv_cap_rows)
+}
+
 /// Upper bound on pooled buffer reuse for small `dev_dst` requests: requests smaller than half
 /// this size may still reuse any pooled buffer up to this ceiling, while larger buffers (such as
 /// 134 MiB logits/softmax buffers) remain reserved for matching large requests.

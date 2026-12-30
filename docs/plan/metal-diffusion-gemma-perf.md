@@ -206,3 +206,43 @@ total GPU device time):
   `in_f = 32800` at `m = 16` with non-half-exact softmax-like activations),
   `device_facts`, `kernel_names`, `msl_shader_lint`, `aarch64-apple-darwin`
   cross-clippy, and `cargo doc -p infr-metal`.
+
+### S4e — Bidirectional cooperative flash attention for `head_dim = 256` canvas layers _(implemented)_
+
+- **Code (targets canvas `Attention` on the 25 `head_dim = 256` sliding-window
+  layers of DiffusionGemma 26B-A4B, which ran the 8-way split
+  `attention_canvas_f16kv` because the cooperative flash kernel was causal
+  only):**
+  - Move the body of `attnflash2_f16kv_t` in
+    `crates/infr-metal/shaders/attention.metal` into
+    `attnflash2_body<hd, NSG, C, BIDIR>`, with per-row `[lo, hi)` ranges from
+    `flash2_kv_range` (the causal range unchanged for `BIDIR = false`), and add
+    `attnflash2_canvas_f16kv_hd256`: the same body over `AttnBidirParams`, with
+    `bidir_kv_range` for all 4 bidirectional mask types, the ALiBi score bias,
+    and optional per-head `sinks` folded into the final softmax denominator,
+    matching `ATTNSPLIT_CANVAS_KERNEL`.
+  - Route wide f16 `head_dim = 256` bidirectional launches to it in
+    `attention_bidir` (`crates/infr-metal/src/exec/attention.rs`) through
+    `policy::prefer_canvas_flash2` (`rows * n_head >= 128`, `kv_len >= 64`, and
+    K/V buffers holding the 8-row boundary past `kv_len - 1` that its K
+    fragments read), gated on the 128-thread pipeline cap; everything else keeps
+    the split kernels.
+  - Hoist each lane's `q` slice into registers in `ATTNSPLIT_CANVAS_KERNEL`
+    (bit-identical arithmetic). Vectorizing its `q`/`k`/`v` loads to `half4` /
+    `float4` was left out: it changes the lane-to-column mapping and the merge
+    layout of all 6 instantiations and needs a `head_dim % 4` fallback.
+- **Verified by:** locally, `cargo fmt --check`, `cargo clippy -p infr-metal` on
+  the host and `--target aarch64-apple-darwin` (`-D warnings`),
+  `cargo doc -p infr-metal` (`-D warnings`), and `cargo test -p infr-metal`
+  (`canvas_flash2_takes_wide_f16_hd256_launches_whose_buffers_hold_its_reads` in
+  `crates/infr-metal/src/policy/policy_tests.rs`, `device_facts`,
+  `kernel_names`, `msl_shader_lint`). The shader compile, the GPU-gated tests in
+  `crates/infr-metal/tests/parity/attention.rs` —
+  `attention_canvas_flash2_hd256_matches_reference` (all 4 masks, with and
+  without sinks, `rows = 1` to `128`, `kv_len` off the 8- and 64-row blocks,
+  windows starting mid-block, interior blocks, an empty canvas with sinks, and
+  the split fallback for a cache without the rows past `kv_len`; f16-exact Q at
+  a `1e-4` tolerance) and the bidirectional case of
+  `attention_prefill_flash_masked_nonfinite_v` — and the existing causal flash
+  parity tests run only in `ci.yml`'s macOS job (`--include-ignored`); not yet
+  observed. M3 Max confirmation pending on `#224`.

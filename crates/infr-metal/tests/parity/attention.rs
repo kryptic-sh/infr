@@ -764,6 +764,24 @@ fn attention_prefill_flash_masked_nonfinite_v() {
             dead: vec![128, 383],
             seed: 614,
         },
+        // The bidirectional build: the key just below the canvas floor shares an edge block with
+        // live keys, interior blocks lie between, and the last 8-key fragment reads past kv_len.
+        MaskedVCase {
+            what: "attnflash2_canvas_f16kv_hd256 canvas lo 70",
+            kernel: "attnflash2_canvas_f16kv_hd256",
+            not_kernel: "attention_canvas_f16kv",
+            rows: 17,
+            kv_len: 326,
+            nh: 8,
+            nkv: 2,
+            hd: 256,
+            pos: 0,
+            mask: AttnMask::Canvas { lo: 70 },
+            dt: DType::F16,
+            cache_rows: 336,
+            dead: std::iter::once(69).chain(326..336).collect(),
+            seed: 615,
+        },
     ];
     for c in &cases {
         assert!(!c.dead.is_empty(), "{}: nothing planted", c.what);
@@ -1309,6 +1327,245 @@ fn attention_canvas_split8_hd256_matches_reference() {
         (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 513))),
     ];
     assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
+}
+
+/// One bidirectional `head_dim = 256` case for [`attention_canvas_flash2_hd256_matches_reference`].
+struct CanvasFlashCase {
+    what: &'static str,
+    rows: usize,
+    nh: usize,
+    nkv: usize,
+    pos: usize,
+    kv_len: usize,
+    /// Rows the K/V caches hold (at least `kv_len`).
+    cache_rows: usize,
+    mask: AttnMask,
+    with_sinks: bool,
+    /// The kernel the routing must pick.
+    kernel: &'static str,
+    seed: u64,
+}
+
+/// Bidirectional `head_dim = 256` attention (DiffusionGemma's sliding-window canvas layers) on the
+/// cooperative flash kernel `attnflash2_canvas_f16kv_hd256`, for every bidirectional mask, with
+/// and without sinks: one row and many, partial last query tiles, `kv_len` off the 8- and 64-row
+/// block sizes, windows that start mid-block, and interior blocks. Q is rounded to f16 before
+/// binding, so the kernel's f16 cast of it is exact and the result must match the CPU reference
+/// as tightly as the split kernels do. A cache without the rows the kernel's 8-row K fragments
+/// read past `kv_len` falls back to the split kernel.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_canvas_flash2_hd256_matches_reference() {
+    const FLASH: &str = "attnflash2_canvas_f16kv_hd256";
+    const SPLIT: &str = "attention_canvas_f16kv";
+    let case = |what, rows, nh, nkv, pos, kv_len, cache_rows, mask, with_sinks, kernel, seed| {
+        CanvasFlashCase {
+            what,
+            rows,
+            nh,
+            nkv,
+            pos,
+            kv_len,
+            cache_rows,
+            mask,
+            with_sinks,
+            kernel,
+            seed,
+        }
+    };
+    let alibi = AttnMask::BidirectionalAlibi {
+        max_bias_bits: 8.0f32.to_bits(),
+    };
+    let cases = [
+        case(
+            "canvas, DiffusionGemma shape (128 rows, kv_len 135)",
+            128,
+            16,
+            8,
+            7,
+            135,
+            144,
+            AttnMask::Canvas { lo: 40 },
+            false,
+            FLASH,
+            820u64,
+        ),
+        case(
+            "canvas, partial last tile, kv_len 200",
+            17,
+            8,
+            2,
+            0,
+            200,
+            208,
+            AttnMask::Canvas { lo: 0 },
+            false,
+            FLASH,
+            823,
+        ),
+        case(
+            "canvas, interior blocks, kv_len 301",
+            16,
+            8,
+            2,
+            0,
+            301,
+            304,
+            AttnMask::Canvas { lo: 3 },
+            false,
+            FLASH,
+            826,
+        ),
+        case(
+            "canvas, one row, sinks",
+            1,
+            128,
+            8,
+            0,
+            70,
+            72,
+            AttnMask::Canvas { lo: 5 },
+            true,
+            FLASH,
+            829,
+        ),
+        case(
+            "bidirectional swa 50, windows start mid-block",
+            100,
+            2,
+            1,
+            13,
+            113,
+            120,
+            AttnMask::BidirectionalSwa(50),
+            false,
+            FLASH,
+            832,
+        ),
+        case(
+            "bidirectional swa 50, sinks",
+            24,
+            8,
+            4,
+            40,
+            150,
+            152,
+            AttnMask::BidirectionalSwa(50),
+            true,
+            FLASH,
+            835,
+        ),
+        case(
+            "bidirectional left window 37",
+            9,
+            16,
+            2,
+            60,
+            150,
+            152,
+            AttnMask::BidirectionalLeftWindow(37),
+            false,
+            FLASH,
+            838,
+        ),
+        case(
+            "bidirectional alibi, sinks",
+            12,
+            16,
+            16,
+            0,
+            77,
+            80,
+            alibi,
+            true,
+            FLASH,
+            841,
+        ),
+        case(
+            "canvas floor at kv_len, sinks: every row is empty",
+            16,
+            8,
+            2,
+            0,
+            80,
+            80,
+            AttnMask::Canvas { lo: 80 },
+            true,
+            FLASH,
+            847,
+        ),
+        case(
+            "canvas, cache without the rows past kv_len",
+            128,
+            16,
+            8,
+            7,
+            135,
+            135,
+            AttnMask::Canvas { lo: 40 },
+            false,
+            SPLIT,
+            844,
+        ),
+    ];
+    let hd = 256usize;
+    let be = MetalBackend::new().expect("metal backend");
+    let cpu = CpuBackend::new();
+    let fits = be.kernel_fits(FLASH, 128);
+    for c in cases {
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![c.rows, c.nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![c.cache_rows, c.nkv, hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![c.cache_rows, c.nkv, hd], DType::F16));
+        let sk = c
+            .with_sinks
+            .then(|| g.weight(TensorDesc::new(vec![c.nh], DType::F32)));
+        let dst = g.output(TensorDesc::new(vec![c.rows, c.nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: c.rows as u32,
+            kv_len: c.kv_len as u32,
+            n_head: c.nh as u32,
+            n_kv: c.nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: c.mask,
+            pos: c.pos as u32,
+            sinks: sk,
+            key_bias: None,
+            comp: None,
+        });
+        let q_f16: Vec<f32> = rand_f32(c.rows * c.nh * hd, c.seed)
+            .into_iter()
+            .map(|x| half::f16::from_f32(x).to_f32())
+            .collect();
+        let cache_n = c.cache_rows * c.nkv * hd;
+        let mut bound = vec![
+            (q, f32_bytes(&q_f16)),
+            (kc, f16_bytes(&rand_f32(cache_n, c.seed + 1))),
+            (vc, f16_bytes(&rand_f32(cache_n, c.seed + 2))),
+        ];
+        if let Some(sk_id) = sk {
+            let sinks: Vec<f32> = (0..c.nh).map(|h| [1.5, -2.0, 0.5, 3.0][h % 4]).collect();
+            bound.push((sk_id, f32_bytes(&sinks)));
+        }
+        let out_n = c.rows * c.nh * hd;
+        let want = run(&cpu, &g, &bound, dst, out_n);
+        be.observe_dispatches(true);
+        let got = run(&be, &g, &bound, dst, out_n);
+        match (&fits, c.kernel) {
+            (Err(why), FLASH) => infr_testkit::not_exercised(
+                "attention_canvas_flash2_hd256_matches_reference",
+                &format!("{}: {why}", c.what),
+            ),
+            _ => be.assert_kernel_dispatched(c.kernel),
+        }
+        be.observe_dispatches(false);
+        assert_close(&want, &got, 1e-4, c.what);
+    }
 }
 
 /// `Op::Attention { sinks }` — deepseek4's `attn_sinks`. Two regimes: a DOMINANT sink (which

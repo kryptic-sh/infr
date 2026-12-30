@@ -5,6 +5,10 @@ use super::*;
 /// One side's f16 dequant scratch; `None` where the attention reads the cache itself.
 type KvScratch = Option<Arc<MtlBuffer>>;
 
+/// The cooperative flash kernel for bidirectional masks; `policy::prefer_canvas_flash2` routes
+/// only its one head size (256) here.
+const CANVAS_FLASH2_KERNEL: &str = "attnflash2_canvas_f16kv_hd256";
+
 /// 1:1 `#[repr(C)]` layout with `struct AttnBidirParams` in `shaders/attention.metal`.
 #[repr(C)]
 struct AttnBidirParams {
@@ -838,8 +842,9 @@ impl MetalBackend {
         Ok(())
     }
 
-    /// Bidirectional split-KV attention (`Canvas`, `BidirectionalSwa`, `BidirectionalAlibi`,
-    /// `BidirectionalLeftWindow`) with optional per-head sinks.
+    /// Bidirectional attention (`Canvas`, `BidirectionalSwa`, `BidirectionalAlibi`,
+    /// `BidirectionalLeftWindow`) with optional per-head sinks: the cooperative flash kernel for
+    /// wide f16 `head_dim = 256` launches, else the split-KV family.
     #[expect(
         clippy::too_many_arguments,
         reason = "shared attention call state plus bidirectional mask, sinks, and KV cache views"
@@ -896,6 +901,58 @@ impl MetalBackend {
                 .max_total_threads_per_threadgroup()
                 >= threads)
         };
+        let bsk = sinks
+            .map(|sk| self.weight_buf(sk, CacheUse::NonLinear, g, bindings))
+            .transpose()?;
+        // Bind `bq` as an unread placeholder at buffer(3) when `has_sinks == 0`.
+        let sinks_buf: &MtlBuffer = match &bsk {
+            Some(b) => b.as_ref(),
+            None => bq.as_ref(),
+        };
+        let params = AttnBidirParams {
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale,
+            window: mask_param,
+            pos,
+            mask_type,
+            has_sinks: u32::from(bsk.is_some()),
+        };
+        // The cooperative flash kernel reads whole 8-row K fragments, so it runs only where the
+        // bound f16 K/V views hold every row it reads (see `policy::prefer_canvas_flash2`).
+        let kv_cap_rows =
+            (k_raw.length().min(v_raw.length()) / (nkv * hd * 2).max(1) as u64) as usize;
+        if policy::prefer_canvas_flash2(f16, hd, rows, nh, kv_len, kv_cap_rows)
+            && fits(CANVAS_FLASH2_KERNEL, 128)?
+        {
+            let pso = self.pipelines.get(CANVAS_FLASH2_KERNEL)?;
+            // Cast q to f16 once, as the causal flash path does; tag 22 is its pooled scratch.
+            let n = rows * nh * hd;
+            let qh = self.scratch_buf((n * 2).max(4).div_ceil(4), 22)?;
+            let cast = self.pipelines.get("cast_f32_f16")?;
+            self.encode(
+                r,
+                &cast,
+                &[bq.as_ref(), qh.as_ref()],
+                &(n as u32).to_ne_bytes(),
+                n,
+            );
+            // 4 cooperating simdgroups per (8-query tile, head) threadgroup.
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[qh.as_ref(), k_raw, v_raw, sinks_buf, bd.as_ref()],
+                1 << 4,
+                &params.to_bytes(),
+                rows.div_ceil(8) * nh * 128,
+                128,
+            );
+            r.loc[dst.0 as usize] = Loc::Device;
+            return Ok(());
+        }
         let (kern, nsg, row_groups) = if policy::prefer_canvas_hd512_q4(f16, hd, rows, kv_len)
             && fits("attention_canvas_hd512_q4_f16kv", 256)?
         {
@@ -910,27 +967,7 @@ impl MetalBackend {
                  device's threadgroup cap"
             )));
         };
-        let bsk = sinks
-            .map(|sk| self.weight_buf(sk, CacheUse::NonLinear, g, bindings))
-            .transpose()?;
-        // Bind `bq` as an unread placeholder at buffer(3) when `has_sinks == 0`.
-        let sinks_buf: &MtlBuffer = match &bsk {
-            Some(b) => b.as_ref(),
-            None => bq.as_ref(),
-        };
         let pso = self.pipelines.get(kern)?;
-        let params = AttnBidirParams {
-            rows: rows as u32,
-            kv_len: kv_len as u32,
-            n_head: nh as u32,
-            n_kv: nkv as u32,
-            head_dim: hd as u32,
-            scale,
-            window: mask_param,
-            pos,
-            mask_type,
-            has_sinks: u32::from(bsk.is_some()),
-        };
         self.encode_tg_w(
             r,
             &pso,

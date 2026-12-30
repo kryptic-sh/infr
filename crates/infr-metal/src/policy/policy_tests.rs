@@ -355,6 +355,23 @@ fn canvas_hd512_q4_is_gated_to_kv_len_at_least_512() {
 }
 
 #[test]
+fn canvas_flash2_takes_wide_f16_hd256_launches_whose_buffers_hold_its_reads() {
+    // DiffusionGemma's canvas shape: 128 rows, kv_len 135 over a cache padded to 144 rows.
+    assert!(prefer_canvas_flash2(true, 256, 128, 16, 135, 144));
+    // The K fragments read to the 8-row boundary past the last key.
+    assert!(prefer_canvas_flash2(true, 256, 128, 16, 135, 136));
+    assert!(!prefer_canvas_flash2(true, 256, 128, 16, 135, 135));
+    assert!(prefer_canvas_flash2(true, 256, 32, 4, 64, 64));
+    // Narrow launches and shallow contexts keep the split kernel.
+    assert!(!prefer_canvas_flash2(true, 256, 31, 4, 200, 208));
+    assert!(!prefer_canvas_flash2(true, 256, 128, 16, 63, 64));
+    // Only the f16 hd 256 instantiation exists.
+    assert!(!prefer_canvas_flash2(false, 256, 128, 16, 135, 144));
+    assert!(!prefer_canvas_flash2(true, 128, 128, 16, 135, 144));
+    assert!(!prefer_canvas_flash2(true, 512, 128, 16, 135, 144));
+}
+
+#[test]
 fn pooled_dev_dst_picks_best_fit_without_stealing_oversized_buffers() {
     const BIG_BYTES: usize = 128 * 262_144 * 4;
     let small_cap = POOL_SMALL_REQUEST_MAX_BYTES;

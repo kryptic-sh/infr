@@ -326,7 +326,10 @@ the `.metal` shaders; that takes a Metal device (CI's macOS job, or a Mac).
   variant). Q8_0 KV cache + canvas is explicitly rejected (`Error::Unsupported`)
   — Q8_0's attention family has no split-canvas sibling yet; every other KV
   dtype (native f16, or a block-quant that goes through the existing
-  dequant-to-f16-scratch prepass) is covered.
+  dequant-to-f16-scratch prepass) is covered. Wide f16 `head_dim = 256` launches
+  (`policy::prefer_canvas_flash2`) take `attnflash2_canvas_f16kv_hd256` instead:
+  the cooperative flash kernel's body with the bidirectional per-row range,
+  ALiBi bias and sinks.
 - **Self-conditioning** (`gpu_sc`, Phase B): widened from Vulkan-only to
   `matches!(be.name(), "vulkan" | "metal")` — verified by reading, not running:
   `softmax_wide_f32` is a plain grid-stride loop over `(rows, dim)` with no

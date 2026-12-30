@@ -22,7 +22,7 @@ pub fn deltanet_kpl_index(kd: usize) -> Option<usize> {
 pub enum FlashKernel {
     /// `attnflash_f16kv`: one simdgroup per 8-query tile, two 8-row score fragments per step.
     Single,
-    /// `attnflash2_f16kv_*` / `attnflash2_c128_*`: cooperative, 8-row KV fragments.
+    /// `attnflash2_f16kv_*` / `attnflash2_c128_*` / `attnflash2_gqa_*`: cooperative, 8-row KV fragments.
     Coop,
 }
 
@@ -103,6 +103,8 @@ pub const KV_ROW_ALIGN: usize = 16;
 /// this; the executor maps each family to its kernel name for the head size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttnKernel {
+    /// GQA-packed, split-KV cooperative flash (hd 64/128/256) with `n_splits` KV partitions.
+    Flash2Gqa { n_splits: usize },
     /// Cooperative flash at 128 KV positions per step (the 4-row, many-head, hd 128 shape).
     Flash2C128,
     /// Cooperative flash, per head-size instantiation (hd 64/128/256).
@@ -123,6 +125,8 @@ pub enum AttnKernel {
 /// width its kernel needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttnPipe {
+    Flash2Gqa,
+    Flash2Reduce,
     Flash2C128,
     Flash2,
     Vec,
@@ -137,6 +141,7 @@ pub struct AttnShape {
     pub(crate) f16: bool,
     pub(crate) rows: usize,
     pub(crate) n_head: usize,
+    pub(crate) n_kv: usize,
     pub(crate) kv_len: usize,
     pub(crate) head_dim: usize,
     /// Position of the first query row.
@@ -149,20 +154,65 @@ pub struct AttnShape {
     pub(crate) kv_cap_rows: usize,
 }
 
+/// Matches `QT` in `attnflash2_gqa_f16kv_t` (`shaders/attention.metal`).
+pub const ATTN_GQA_QT: usize = 8;
+/// Matches `C` in `attnflash2_gqa_f16kv_t` (`shaders/attention.metal`).
+pub const ATTN_GQA_KV_BLOCK: usize = 32;
+/// Matches `ATTN_GQA_MAX_SPLITS` in `attnflash2_gqa_reduce_f32` (`shaders/attention.metal`).
+pub const ATTN_GQA_MAX_SPLITS: usize = 32;
+/// Minimum active causal depth (`pos + rows`) for [`AttnKernel::Flash2Gqa`]. Below 4,096 keys
+/// on M3 Pro, split-KV partial writes and the reduction pass lose to single-dispatch
+/// `attnflash2_f16kv` / `attnvec_f16kv`.
+pub const ATTN_GQA_MIN_CAUSAL_END: usize = 4096;
+/// Higher active causal depth floor for shapes where existing kernels beat split-KV at 4,096 keys
+/// on M3 Pro: wide 9..=16-row `hd <= 128` launches (`rows * n_head >= 128`), and narrow 2..=3-row
+/// `hd == 256` launches.
+pub const ATTN_GQA_DEEP_MIN_CAUSAL_END: usize = 8192;
+
+/// Choose the KV split count for [`AttnKernel::Flash2Gqa`], targeting enough threadgroups to
+/// saturate the GPU while keeping at least `MIN_BLKS_PER_SPLIT` blocks of `ATTN_GQA_KV_BLOCK`
+/// positions per split. The targets
+/// (144 for `hd <= 128`, 72 for `hd == 256`) were tuned on Apple M3 Pro (18 GPU cores); `hd = 256`
+/// uses a lower target so split partial buffers and the reduction pass stay small.
+pub fn attn_gqa_splits(s: &AttnShape) -> usize {
+    const MIN_BLKS_PER_SPLIT: usize = 4;
+
+    if s.n_kv == 0 || !s.n_head.is_multiple_of(s.n_kv) || s.rows == 0 {
+        return 1;
+    }
+    let target_tgs = if s.head_dim == 256 { 72 } else { 144 };
+    let gqa = s.n_head / s.n_kv;
+    let ntq = (s.rows * gqa).div_ceil(ATTN_GQA_QT);
+    let base_tiles = s.n_kv * ntq;
+    if base_tiles >= target_tgs {
+        return 1;
+    }
+    let abs_max = s.pos + s.rows - 1;
+    let n_blks = abs_max / ATTN_GQA_KV_BLOCK + 1;
+    let max_splits = (n_blks / MIN_BLKS_PER_SPLIT).clamp(1, ATTN_GQA_MAX_SPLITS);
+    target_tgs.div_ceil(base_tiles.max(1)).clamp(1, max_splits)
+}
+
 /// The attention kernel family for `s`. `usable` answers whether a pipeline can run; it is asked
-/// in routing order. The four-row cooperative pipeline is asked about only once its shape and
+/// in routing order. The four-row cooperative pipeline runs below 4,096 active keys, for
+/// sliding-window launches on a plain cache (a wrapped ring needs `rows * n_head >= 256`), or
+/// when the GQA pipeline is unavailable, and is asked about only once its shape and
 /// ring/read-fit conditions hold; the standard cooperative one is asked about for every head size
 /// it is instantiated for whose ring/read-fit conditions hold, whatever the launch.
 ///
-/// Wide launches on an f16 cache take flash: cooperative where its head size is instantiated,
-/// its ring/read-fit check passes ([`flash_coop_ring_fits`]), and its pipeline fits, else
-/// single-simdgroup (which tops out at hd 128) — only when unwrapped and the bound buffers hold
-/// every row it reads ([`flash_kv_reads_fit`]). Wrapped sliding-window rings require
+/// Small-batch causal f16 launches (`window == 0`, `rows in 2..=16`, `pos + rows >= 4096`, or
+/// `>= 8192` for wide 9..=16-row `hd <= 128` launches with `rows * n_head >= 128` and narrow
+/// 2..=3-row `hd == 256` launches) take GQA-packed split-KV cooperative flash when its pipeline
+/// fits and the bound buffers hold every row it reads. Wide launches on an f16 cache take flash:
+/// cooperative where its head size is
+/// instantiated, its ring/read-fit check passes ([`flash_coop_ring_fits`]), and its pipeline fits,
+/// else single-simdgroup (which tops out at hd 128) — only when unwrapped and the bound buffers
+/// hold every row it reads ([`flash_kv_reads_fit`]). Wrapped sliding-window rings require
 /// `rows * n_head >= 256` (including 4-row launches) because narrower wrapped launches under-fill
 /// the GPU and pay extra `cast_f32_f16` dispatches instead of reading `f32` `Q` directly in the
-/// vector kernel. Otherwise the split-KV family serves short-launch or
-/// long-context shapes (vector flash first on f16, then 32-way, then 8-way, each gated on its
-/// pipeline) and the plain kernel the rest.
+/// vector kernel. Otherwise the split-KV family serves short-launch or long-context shapes (vector
+/// flash first on f16, then 32-way, then 8-way, each gated on its pipeline) and the plain kernel
+/// the rest.
 pub fn select_attention<E>(
     s: &AttnShape,
     mut usable: impl FnMut(AttnPipe) -> Result<bool, E>,
@@ -171,6 +221,28 @@ pub fn select_attention<E>(
     let fits = |k| flash_kv_reads_fit(k, s.pos, rows, s.kv_cap_rows);
     let coop_fits = |c| flash_coop_ring_fits(s.pos, rows, s.window, c, s.cap_rows, s.kv_cap_rows);
     let instantiated = matches!(hd, 64 | 128 | 256);
+    let causal_end = s.pos + rows;
+    let min_causal_end = if (hd <= 128 && rows > 8 && rows * nh >= 128) || (hd == 256 && rows < 4) {
+        ATTN_GQA_DEEP_MIN_CAUSAL_END
+    } else {
+        ATTN_GQA_MIN_CAUSAL_END
+    };
+    let prefer_gqa = s.f16
+        && s.window == 0
+        && instantiated
+        && s.n_kv > 0
+        && nh.is_multiple_of(s.n_kv)
+        && (2..=16).contains(&rows)
+        && causal_end >= min_causal_end
+        && (s.cap_rows == 0 || s.cap_rows >= kv_len.max(causal_end))
+        && fits(FlashKernel::Coop);
+    if prefer_gqa && usable(AttnPipe::Flash2Gqa)? {
+        let mut n_splits = attn_gqa_splits(s);
+        if n_splits > 1 && !usable(AttnPipe::Flash2Reduce)? {
+            n_splits = 1;
+        }
+        return Ok(AttnKernel::Flash2Gqa { n_splits });
+    }
     let flash2 = if s.f16
         && rows == 4
         && nh >= 16

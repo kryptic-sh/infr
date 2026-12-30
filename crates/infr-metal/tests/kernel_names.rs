@@ -77,6 +77,20 @@ fn four_row_attention_has_a_wide_kv_chunk() {
 }
 
 #[test]
+fn small_batch_depth_attention_uses_gqa_split_flash() {
+    let src = include_str!("../shaders/attention.metal");
+    asserts_token_seq(src, "host_name(\"attnflash2_gqa_f16kv_hd64\")");
+    asserts_token_seq(src, "host_name(\"attnflash2_gqa_f16kv_hd128\")");
+    asserts_token_seq(src, "host_name(\"attnflash2_gqa_f16kv_hd256\")");
+    asserts_token_seq(src, "kernel void attnflash2_gqa_reduce_f32");
+    asserts_token_seq(src, "attnflash2_gqa_f16kv_t<64, 4, 32, 1>");
+    asserts_token_seq(src, "attnflash2_gqa_f16kv_t<128, 4, 32, 2>");
+    asserts_token_seq(src, "attnflash2_gqa_f16kv_t<256, 4, 32, 2>");
+    asserts_token_seq(src, "constant constexpr uint ATTN_GQA_MAX_SPLITS = 32u;");
+    asserts_token_seq(src, "threadgroup float tg_w[ATTN_GQA_MAX_SPLITS];");
+}
+
+#[test]
 fn moe_cmm_masks_inactive_matrix_row_fragments() {
     // Partial expert tiles must skip dead 8-row fragments instead of running the full MMA and
     // discarding half of it (see moe.metal). `row_base` is derived from `sgid` alone, which is

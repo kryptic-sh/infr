@@ -123,6 +123,41 @@ All scalar variants share `AttnParams` and an online-softmax core; routing is by
 launch shape because the scalar kernels are latency-bound on their serial
 O(kv_len) chain:
 
+- **`attnflash2_gqa_f16kv` (hd 64/128/256) + `attnflash2_gqa_reduce_f32`** —
+  GQA-packed, split-KV, register-resident-`O` cooperative flash attention for
+  small-batch causal `f16` launches (`window == 0`, `rows in 2..=16`,
+  `pos + rows >= 4096`, or `>= 8192` for wide `9..=16`-row `hd <= 128` launches
+  with `rows * n_head >= 128` and narrow `2..=3`-row `hd == 256` launches,
+  `FlashKernel::Coop` read-fit gate). Packs all `gqa = n_head / n_kv` query
+  heads sharing a KV head into an 8-row tile so each KV row is loaded once per
+  tile, assigns each KV simdgroup every `KV_SG`-th 32-key block with `O` in
+  registers (zero `threadgroup_barrier` inside the KV loop), and splits active
+  KV blocks across `n_splits` threadgroups (up to `ATTN_GQA_MAX_SPLITS = 32`,
+  targeting 144 threadgroups at `hd <= 128` and 72 at `hd == 256`, tuned on M3
+  Pro; `CSPLIT = 1` for `hd 64`, `CSPLIT = 2` for `hd 128/256`). When
+  `n_splits == 1`, writes `dst` directly without launching
+  `attnflash2_gqa_reduce_f32`; without the reduce pipeline, runs unsplit. When
+  the GQA pipeline does not fit, routing falls back to the standard cooperative
+  / vector / split chain below. Sliding-window layers (`window > 0`) stay on the
+  existing chain because the GQA kernel implements causal masking only (no
+  window mask). For `rows == 4`, `nh >= 16`, `hd == 128`, and `kv_len >= 64`,
+  `attnflash2_c128_f16kv_hd128` handles launches below 4,096 keys,
+  sliding-window launches on a plain cache (a wrapped ring needs
+  `rows * n_head >= 256`), or when the GQA pipeline is unavailable; other shapes
+  fall through to the cooperative / vector / split chain below. On Apple M3 Pro
+  (isolated warm archives, `A-B-B-A`, `r=3`), post-#235 small-batch prefill
+  gains against `03b749d07` reach `2.042×` on `Qwen3.5-0.8B-Q4_K_M`
+  (`pp8@d32768`: `286.61 -> 585.27 t/s`), `1.777×` on `Qwen3-1.7B-Q4_K_M`
+  (`pp4@d32768`: `56.05 -> 99.62 t/s`; `pp4@d16384`: `98.34 -> 153.68 t/s`,
+  `1.563×`), `1.598×` on `Llama-3.2-1B-Q8_0` (`pp4@d32768`:
+  `134.37 -> 214.68 t/s`), and `1.389×` on `gemma-3-1b-it-Q4_K_M`
+  (`pp16@d16384`: `842.44 -> 1169.99 t/s`). Against `90e833b5e`,
+  `Qwen3-1.7B-Q4_K_M` gained `1.307×` (`pp8@d8192`: `307.19 -> 401.62 t/s`) and
+  `1.211×` (`pp4@d4096`: `228.32 -> 276.57 t/s`), `Llama-3.2-1B-Q8_0` gained
+  `1.082×` (`pp16@d8192`: `925.31 -> 1001.57 t/s`), and `gemma-3-1b-it-Q4_K_M`
+  gained `1.043×` (`pp16@d4096`: `1242.13 -> 1295.20 t/s`).
+  `pp512@d16384/d32768` does not reach these kernels at 512 rows and stayed flat
+  (`0.997×–1.003×` before #235).
 - **`attnflash2_f16kv` (hd 64/128/256)** — the llama.cpp `kernel_flash_attn_ext`
   structure for wide launches: NSG=4 simdgroups cooperate on ONE (8-query tile,
   head) threadgroup over C=64 KV positions per iteration, each phase split along

@@ -1892,3 +1892,115 @@ fn split_qkv_missing_attn_v_is_refused_outside_gemma4() {
     assert_eq!(gemma4_logits.len(), Q35_VOCAB);
     assert!(gemma4_logits.iter().all(|v| v.is_finite()));
 }
+
+/// A qwen35 model storing `blk.0.ssm_conv1d.weight` in `F16` widens it to `F32` at load and
+/// produces bit-identical prefill + decode logits to an `F32` reference holding the exact
+/// widened values.
+#[test]
+fn qwen35_widens_f16_ssm_conv1d_weight_to_match_f32_reference() {
+    use infr_core::{DType, WeightSource};
+
+    const CONV_NAME: &str = "blk.0.ssm_conv1d.weight";
+    let base = qwen35_gguf(true);
+    let raw_conv = base
+        .tensors
+        .iter()
+        .find(|t| t.name == CONV_NAME)
+        .expect("qwen35 conv1d kernel")
+        .values();
+    let widened_conv: Vec<f32> = raw_conv
+        .iter()
+        .map(|&x| half::f16::from_f32(x).to_f32())
+        .collect();
+    let conv_len = raw_conv.len();
+
+    let with_conv = |fill: Fill| {
+        let mut m = qwen35_gguf(true);
+        let t = m
+            .tensors
+            .iter_mut()
+            .find(|t| t.name == CONV_NAME)
+            .expect("qwen35 conv1d kernel");
+        t.fill = fill;
+        m
+    };
+
+    let prompt = [3u32, 1, 4, 1, 5, 9, 2, 6];
+    let n_decode = 4;
+    let run = |tag: &str, model: &SyntheticModel| {
+        let (g, cfg) = open_synthetic(tag, model);
+        let file_dt = g
+            .tensors()
+            .iter()
+            .find(|t| t.name == CONV_NAME)
+            .expect("conv tensor in GGUF")
+            .dtype;
+        let be = infr_cpu::CpuBackend::new();
+        let inner = crate::seam::cpu_upload_bind(&be);
+        let seen = std::sync::Mutex::new(Vec::new());
+        let bind = |name: &str, tb, dt, n| {
+            seen.lock().unwrap().push((name.to_string(), dt));
+            inner(name, tb, dt, n)
+        };
+        let ec = EngineConfig::default();
+        let embd = std::sync::OnceLock::new();
+        let out = crate::seam::forced::forced_run(
+            &be,
+            &bind,
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g, &cfg),
+            None,
+            &prompt,
+            n_decode,
+            crate::seam::PrefillHead::All,
+            None,
+            false,
+            &[],
+            None,
+            |_, row| {
+                (0..row.len())
+                    .max_by(|&a, &b| row[a].total_cmp(&row[b]))
+                    .expect("a logit row") as u32
+            },
+        )
+        .expect("qwen35 forced run");
+        let bound_dts: Vec<DType> = seen
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .filter_map(|(n, dt)| (n == CONV_NAME).then_some(dt))
+            .collect();
+        (file_dt, bound_dts, out)
+    };
+
+    let (f16_file_dt, f16_bound_dts, f16_out) =
+        run("q35-conv-f16", &with_conv(Fill::ExactF16(raw_conv)));
+    assert_eq!(f16_file_dt, DType::F16);
+    assert_eq!(f16_bound_dts, vec![DType::F32]);
+
+    let (f32_file_dt, f32_bound_dts, f32_out) =
+        run("q35-conv-f32", &with_conv(Fill::Exact(widened_conv)));
+    assert_eq!(f32_file_dt, DType::F32);
+    assert_eq!(f32_bound_dts, vec![DType::F32]);
+
+    assert_eq!(f16_out.prefill_rows, prompt.len() - 1);
+    assert_eq!(f16_out.positions.len(), prompt.len() - 1 + n_decode);
+    assert_eq!(f16_out.seq, f32_out.seq);
+    assert_eq!(
+        super::harness::bits(&f16_out.logits),
+        super::harness::bits(&f32_out.logits),
+        "f16 ssm_conv1d.weight must widen to match the f32 reference bit-for-bit across prefill + decode"
+    );
+
+    let (_, _, zero_out) = run(
+        "q35-conv-zero",
+        &with_conv(Fill::Exact(vec![0.0; conv_len])),
+    );
+    assert_ne!(
+        super::harness::bits(&f16_out.logits),
+        super::harness::bits(&zero_out.logits),
+        "ssm_conv1d.weight must reach the logits"
+    );
+}

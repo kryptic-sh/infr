@@ -321,7 +321,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [What a read of `infr-gguf` left open](gguf-loader-hardening.md)
 - [Hot model families: remaining real-GGUF, tolerance and iGPU checks](hot-models-real-file-checks.md)
 - [`hy_v4_flash` NextN and `DFlash2` draft path decision](hy-v4-flash-nextn-draft.md)
-- [LFM3 shapes infr refuses, and an untested qwen35 conversion](lfm3-refused-shapes.md)
+- [LFM3 shapes infr refuses](lfm3-refused-shapes.md)
 - [What the LFM3 phase did not verify](lfm3-unverified.md)
 - [Llama 4 past its first attention chunk](llama4-chunked-attention.md)
 - [Mistral Large 4: real-file metadata, tokenizer and oracle checks](mistral-large4-real-file-check.md)

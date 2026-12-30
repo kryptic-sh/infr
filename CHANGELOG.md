@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Removed `kernels.vulkan.attn_hd_spec` (`INFR_ATTN_HD_SPEC`),
+  `kv.inline_decode` (`INFR_KV_INLINE`), and `device.submit_dispatches`
+  (`INFR_SUBMIT_DISPATCHES`)** — replaced by Vulkan tuning parameters
+  `attn_split.hd_spec` (`bool`, default `true`), `kv.inline_decode` (`bool`,
+  default `false`), and `submit.initial_dispatches` (where an explicit `0` acts
+  as the kill switch disabling the splitter and work bound, while a derived
+  discrete `0` default remains armable).
 - **Removed `kernels.vulkan.mmv_o4`, `mmv_m4`, `mrow16`, and `mmv_decode`
   (`INFR_MMV_O4`, `INFR_MMV_M4`, `INFR_MROW16`, `INFR_MMV_DECODE`)** — `mmv_o4`
   was superseded by `mmv_mrow.o4_max_in_f` and `mmv_mrow.o4_all_widths` (set
@@ -988,6 +995,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **CLI weight watches now track the loaded model's own handles** — exposed
+  `SeamModel::weight_watch`, `ParallelSeam::weight_watch`, and
+  `ChatModel::weight_watch` (backed by `WeightWatch::for_model`) and threaded
+  them through `infr run`, `infr serve`, `infr multi`, `infr bench`, and
+  `infr tune check`, eliminating the second file open/mmap and the rename race
+  window between model load and watch creation.
 - **Linear-time speculative `residual_dist`, `--min-p` CLI flag, and named
   `top_k` 400 errors** — indexed `residual_dist` by token ID in `infr-llama` so
   two full-vocabulary supports run in O(V) instead of O(V²) with identical order

@@ -19,9 +19,7 @@ shader bodies.
   now honors `RequestCtx` `temperature`, `top_k`, `top_p`, `min_p`, `seed`, and
   cancellation), and `serve` refuses requests carrying unsupported fields
   (`refuse_seam_only_fields`, a 400). Returning several choices is feature work
-  nobody has asked for. `sample_from_dist` (MTP's draw over `truncated_dist`, id
-  order when `top_p` is 1) keeps the zero-draw shape `sample_logits` was fixed
-  for: a uniform of exactly 0 takes the lowest id with any mass.
+  nobody has asked for.
   [`serve-json-mode-leftovers`](serve-json-mode-leftovers.md) records what JSON
   mode (`response_format`) left.
 - **Question, needs a run:** `constrained_step` (`grammar.rs`) resamples the

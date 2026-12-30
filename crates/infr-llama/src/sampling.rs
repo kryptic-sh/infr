@@ -506,14 +506,34 @@ pub(crate) fn sample_from_dist(dist: &[(u32, f32)], rng: &mut u64) -> u32 {
         return 0; // empty distribution: nothing to draw (caller-guaranteed not to happen)
     };
     let r = next_uniform(rng);
+    // Match `sample_logits`: a draw of exactly 0 (one uniform in 2^24) would otherwise land on the
+    // first entry with any mass (or even a leading zero-mass entry). On the index-order support
+    // (`top_k` 0, `top_p` 1) that is the lowest id, which can be a `logit_bias`-banned token whose
+    // mass failed to underflow; take the most likely token instead.
+    if r == 0.0 {
+        let mut best_id = dist[0].0;
+        let mut best_p = f32::NEG_INFINITY;
+        for &(id, p) in dist {
+            if p > best_p {
+                best_p = p;
+                best_id = id;
+            }
+        }
+        return best_id;
+    }
     let mut acc = 0.0;
+    let mut last_nonzero = None;
     for &(id, p) in dist {
-        acc += p;
-        if r <= acc {
-            return id;
+        if p > 0.0 {
+            last_nonzero = Some(id);
+            acc += p;
+            if r <= acc {
+                return id;
+            }
         }
     }
-    last_id // float rounding: r landed a hair past the cumulative sum — take the last entry
+    // Float rounding: r landed a hair past the cumulative sum — take the last entry with mass.
+    last_nonzero.unwrap_or(last_id)
 }
 
 #[cfg(test)]

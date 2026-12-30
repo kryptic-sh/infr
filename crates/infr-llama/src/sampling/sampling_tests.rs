@@ -679,6 +679,49 @@ fn a_zero_draw_takes_the_most_likely_token_in_index_order() {
     assert_eq!(sample_logits(&row, s, &mut 1), 1);
 }
 
+/// A uniform of exactly 0 on [`sample_from_dist`] matches [`sample_logits`]'s invariant: take
+/// the most likely token rather than the lowest id with mass (e.g. a `logit_bias`-banned token on
+/// `truncated_dist`'s index-order support) or a leading zero-mass entry, and never pick a
+/// zero-mass token on any draw (including a float-rounding tail).
+#[test]
+fn sample_from_dist_zero_draw_takes_the_most_likely_nonzero_token() {
+    assert_eq!(next_uniform(&mut 1), 0.0, "state 1 no longer draws 0");
+    let row = [-95.0f32, 5.0, 4.0];
+    let s = Sampler {
+        temp: 1.0,
+        top_k: 0,
+        top_p: 1.0,
+        min_p: 0.0,
+    };
+    let dist = truncated_dist(&row, s);
+    assert!(dist[0].1 > 0.0, "token 0's mass underflowed");
+    assert_eq!(
+        sample_from_dist(&dist, &mut 1),
+        sample_logits(&row, s, &mut 1)
+    );
+    assert_eq!(sample_from_dist(&dist, &mut 1), 1);
+
+    // Leading zero-probability tokens must never be selected when r == 0.0; pick the mode.
+    let leading_zeros = [(0u32, 0.0f32), (1, 0.0), (2, 0.25), (3, 0.75)];
+    assert_eq!(sample_from_dist(&leading_zeros, &mut 1), 3);
+
+    let mode_middle = [(10u32, 0.0f32), (20, 0.8), (30, 0.2)];
+    assert_eq!(sample_from_dist(&mode_middle, &mut 1), 20);
+
+    // Trailing zero-probability token must never be selected when the CDF tail falls short of r.
+    let trailing_zero = [(10u32, 0.0f32), (20, 0.5), (30, 0.49), (40, 0.0)];
+    assert_eq!(sample_from_dist(&trailing_zero, &mut 1), 20);
+    // Find a deterministic mixed state whose first draw exceeds 0.99 to exercise the tail fallback.
+    let tail_state = (1u64..10_000)
+        .map(|s| rngr::XorShift64::from_mixed(s).state())
+        .find(|&st| {
+            let mut rng = st;
+            next_uniform(&mut rng) > 0.99
+        })
+        .expect("found a high-uniform state");
+    assert_eq!(sample_from_dist(&trailing_zero, &mut { tail_state }), 30);
+}
+
 /// The backends that never read the request's sampler refuse the fields only the seam decode
 /// applies, naming the field, and accept a request without them (`min_p: 0` included, and the
 /// neutral penalties: zero presence and frequency, `repeat_penalty` of `1.0` or with a zero

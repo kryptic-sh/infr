@@ -48,22 +48,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_core::Op::GaussianTopk`, `Op::MatchMagnitude`, and `Op::AltupPredict`
   added** for Google `gemma3n`; Vulkan and Metal explicitly refuse all three
   until Stage 2 GPU shaders land.
-- **`infr_core::Op::Xielu` added** for Swiss AI `apertus` (softplus-parameterized
-  xIELU activation using deterministic `infr_core::math::expm1`); Vulkan and
-  Metal explicitly refuse `Op::Xielu` until GPU shaders land.
+- **`infr_core::Op::Xielu` added** for Swiss AI `apertus`
+  (softplus-parameterized xIELU activation using deterministic
+  `infr_core::math::expm1`); Vulkan and Metal explicitly refuse `Op::Xielu`
+  until GPU shaders land.
 - **`infr_core::Activation::Situ` and `infr_core::Op::AttnRes` added** for
   Moonshot `kimi-k3` / `kimi-k31` (gated SiTU activation and cross-layer
-  residual attention); Vulkan and Metal explicitly refuse both until GPU
-  kernels land.
+  residual attention); Vulkan and Metal explicitly refuse both until GPU kernels
+  land.
 - **`infr_core::Op::PleGate` gains optional `hc_scale` and `valid`** (alongside
-  new `Op::IndexPool` and `Op::IndexPoolSelect`) for `hy_v4_flash` pooled
-  sparse MLA and Engram n-gram lookup; Vulkan and Metal explicitly refuse the
-  new ops and fields until GPU kernels land.
+  new `Op::IndexPool` and `Op::IndexPoolSelect`) for `hy_v4_flash` pooled sparse
+  MLA and Engram n-gram lookup; Vulkan and Metal explicitly refuse the new ops
+  and fields until GPU kernels land.
 - **`infr_core::Op::Conv1dSilu` gains `bias: Option<TensorId>` and `Op::MoeFfn`
   gains `ungated: bool` and `router_ne: u32`** (alongside new `Op::Mamba2`,
   `Op::ReluSquared`, and `Op::Kda`, plus unroped `Op::Mla` with `theta == 0.0`)
-  for `nemotron_h` / `nemotron_h_moe` and `kimi-linear`; Vulkan and Metal
-  refuse the new ops and fields until GPU support lands.
+  for `nemotron_h` / `nemotron_h_moe` and `kimi-linear`; Vulkan and Metal refuse
+  the new ops and fields until GPU support lands.
 - **`infr_core::Op::PleGate` gains `copysign: bool`** (and
   `Op::LightningIndexerCand` is added) for `deepseek41` Engram PLE gating and
   two-stage candidate-block indexer selection; Vulkan and Metal refuse both
@@ -81,14 +82,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`deepseek4`); Vulkan and Metal refuse `PostAct` until GPU support lands.
 - **`infr_core::Op::TopkMask` gains `block_ratio: u32`, `pos: u32`, and
   `select_tail: bool`** for block-sparse mask expansion (`qwen4exp` QSA and
-  `glm5-next` `kpool`); Vulkan and Metal refuse `block_ratio != 1 ||
-  select_tail` until GPU support lands.
+  `glm5-next` `kpool`); Vulkan and Metal refuse
+  `block_ratio != 1 || select_tail` until GPU support lands.
 - **`infr_chat::fold_system_messages` takes a third argument**,
   `renders_tool_result`: whether the template renders a `tool` result message,
   so a folded system message is kept out of a result the template drops.
-- **`ToolConstrainer::response_constraint` and `OaiRenderer::response_constraint`
-  take `single_tool_call`**, a `bool` limiting the grammar's tool-call branch to
-  at most one call (`OaiRenderer::encode_ids` is added as well).
+- **`ToolConstrainer::response_constraint` and
+  `OaiRenderer::response_constraint` take `single_tool_call`**, a `bool`
+  limiting the grammar's tool-call branch to at most one call
+  (`OaiRenderer::encode_ids` is added as well).
 - **`infr_server::ChatGenerator::prepare_completion` returns
   `anyhow::Result<Option<PreparedRequest>>`** instead of
   `anyhow::Result<Option<(u32, Option<u32>)>>`, paired with
@@ -98,11 +100,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan opt-in `VK_NV_cooperative_matrix2` and quantized/overflow-safe
+  `VK_NV_cooperative_vector` builds** — added default-off, `spirv-val`-gated
+  `coopmat2` builds for `hd=64`/`256`/`512` and MLA `576/512` flash attention,
+  workgroup-scope F16/BF16 GEMMs, and layout-independent `Q4_K`/`Q6_K` dense and
+  MoE expert GEMMs, plus per-32-block exact power-of-two overflow protection and
+  64-byte-aligned quantized (`Q8_0`/`Q4_K`/INT8/FP8) `coopvec` decode and MoE
+  GEMV builds.
 - **Dedicated `--rope-scaling`, `--rope-scale`, and `--yarn-orig-ctx` CLI
   flags** — added `RopeOpts` to `infr run`, `infr serve`, `infr launch`, and
-  `infr bench` mapping to `rope.scaling`, `rope.scale`, and
-  `rope.yarn_orig_ctx` above `INFR_ROPE_*` and `--set`, with early cross-field
-  YaRN validation before model resolution.
+  `infr bench` mapping to `rope.scaling`, `rope.scale`, and `rope.yarn_orig_ctx`
+  above `INFR_ROPE_*` and `--set`, with early cross-field YaRN validation before
+  model resolution.
 - **Vulkan Intel Arc/Xe2 XMX (`_cm8`) format parity** — extended the opt-in
   `8×8×16` cooperative-matrix prefill GEMM (`gemm.cm8`, default off) and its
   fused `Linear+Add` (`_res`) twins from `Q4_K`/`Q6_K`/`Q8_0` to `F16`, `BF16`,
@@ -110,8 +119,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `NVFP4`, and Bonsai (`Q2_0`, `PQ2_0`, `Q1_0`, `PQ1_0`, `TQ1_0`, `PTQ1_0`)
   weights, including `F16` routing through `float_linear` and fused prefill
   residual lowering.
-- **Engine-wide `[sampling]` penalty/min-p defaults & GGUF
-  `general.sampling.*` / `{arch}.embedding_length_out` support** — added
+- **Engine-wide `[sampling]` penalty/min-p defaults & GGUF `general.sampling.*`
+  / `{arch}.embedding_length_out` support** — added
   `sampling.{min_p,repeat_penalty,repeat_last_n,frequency_penalty,presence_penalty}`
   config/env keys layered under per-request overrides, applied GGUF
   `general.sampling.{min_p,penalty_repeat,penalty_last_n}`, and honored
@@ -127,21 +136,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   masked-V NaN loads across Metal vector/decode/flash/bias attention kernels,
   and enabled `Exl3Weights::DenseF16Unpadded` on Metal (awaiting Apple Silicon
   CI).
-- **Metal SWA ring KV (`Capabilities::kv_swa_ring`) and plain `Op::Rope`
-  decode replay** — added modulo-`cap_rows` ring wrapping across all static and
-  `_dyn` KV writers, fused RoPE writers, and attention kernels in `infr-metal`,
-  and added `rope_f32_dyn` so single-row plain `Op::Rope` replays on the decode
-  tape (awaiting Apple Silicon CI).
+- **Metal SWA ring KV (`Capabilities::kv_swa_ring`) and plain `Op::Rope` decode
+  replay** — added modulo-`cap_rows` ring wrapping across all static and `_dyn`
+  KV writers, fused RoPE writers, and attention kernels in `infr-metal`, and
+  added `rope_f32_dyn` so single-row plain `Op::Rope` replays on the decode tape
+  (awaiting Apple Silicon CI).
 - **Per-model `/metrics` and `/status` counters under `infr multi`** — tracked
   per-model `ServeStats` alongside server-wide aggregates and exposed
   `infr_model_*` Prometheus families and `/status` `models[].stats` when serving
   multiple models (single-model `/metrics` and `/status` output unchanged).
 - **Metal `Op::MoeRoute` (`dst_scores`), MoE error hygiene, and multi-row
   `Argmax` / `ArgmaxProb`** — implemented `Op::MoeRoute` (GPU + host fallback
-  with `dst_scores` and `router_b` across all 4 `MoeGating` modes), replaced
-  MoE runtime panics/unwraps with clean errors, and added multi-row `Op::Argmax`
-  and `Op::ArgmaxProb` (`Capabilities::{argmax_rows, argmax_prob}`, awaiting
-  Apple Silicon CI).
+  with `dst_scores` and `router_b` across all 4 `MoeGating` modes), replaced MoE
+  runtime panics/unwraps with clean errors, and added multi-row `Op::Argmax` and
+  `Op::ArgmaxProb` (`Capabilities::{argmax_rows, argmax_prob}`, awaiting Apple
+  Silicon CI).
 - **Metal `_dyn` decode-replay coverage** — admitted `Q4_1`/`Q5_0`/`Q5_1`/
   `BF16`/`F32` KV writes, `Penalties`, `AttnTemp`, `Ssmax`, `Mla`, `TopkMask`,
   `LightningIndexer*`, `Msa*`, `IndexPool*`, strided `QkNorm`/`Rope`/`WriteKv`/
@@ -154,8 +163,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `IndexPoolSelect`, wired `F32`/`BF16` KV replay readers into `attn_kv` and
   `attn_partial` while keeping fast `Q8_0` GQA replay active, and added
   `-DWRITE_SCORES` score output to `moe_topk.comp`, verified live on Vulkan GPU.
-- **Metal large-activation overflow protection, IQ `embed_gather`, and
-  expanded `_mrv` multi-row GEMVs** — added exact power-of-two per-row scaling
+- **Metal large-activation overflow protection, IQ `embed_gather`, and expanded
+  `_mrv` multi-row GEMVs** — added exact power-of-two per-row scaling
   (`row_scale_f16`, `cast_f32_f16_srow`) across `HGEMM`, `CMM`, `CMMKS`, and
   `MOE_CMM` prefill GEMMs in `infr-metal` (bit-identical for `amax <= 65504`),
   verified all 7 grid-table IQ `embed_gather` kernels with parity tests, and
@@ -163,10 +172,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `F16`/`BF16`/`F32`.
 - **Vulkan codebook (`IQ1`/`IQ2`/`IQ3`) and `TQ2_0` prefill & int8 multi-row
   parity** — added `IQ2_S`/`IQ3_S` `native_gemm_warp` and `native_gemm_mmq_wide`
-  prefill tiles, `IQ1_S`/`IQ1_M`/`IQ2_XXS`/`IQ2_XS`/`IQ3_XXS` dense `mmq`
-  tiles, and `native_mmv_mrow` int8 multi-row kernels across all 8 formats
-  (expanding `MMV_MW_DTYPES` to all 28 quantized formats), verified live on
-  Vulkan GPU.
+  prefill tiles, `IQ1_S`/`IQ1_M`/`IQ2_XXS`/`IQ2_XS`/`IQ3_XXS` dense `mmq` tiles,
+  and `native_mmv_mrow` int8 multi-row kernels across all 8 formats (expanding
+  `MMV_MW_DTYPES` to all 28 quantized formats), verified live on Vulkan GPU.
 - **Self-describing `infr compare` runs & `--out-dir` archival** — added
   structured JSON and device-page Markdown output for `--sweep` (`models`,
   `biggest_gaps`) and single-model mode (`sections`), `--out-dir` no-replace
@@ -194,9 +202,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   via cached `MtpHeadCache` with graceful alloc-refusal fallback and KV budget
   accounting, and added `hy_v4_flash` optional `nextn.*` trunk skip with named
   draft refusal.
-- **Metal `MsaIndexer`, `MsaAttention`, `LightningIndexerCand`, `GatherI32`,
-  and compressed `Attention` (`85/85` architectures on Metal)** — implemented
-  all five remaining ops plus `MAX_HD = 512` single-simdgroup attention and raw
+- **Metal `MsaIndexer`, `MsaAttention`, `LightningIndexerCand`, `GatherI32`, and
+  compressed `Attention` (`85/85` architectures on Metal)** — implemented all
+  five remaining ops plus `MAX_HD = 512` single-simdgroup attention and raw
   `i32` device buffer helpers (`ensure_device_i32` / `read_i32`) in
   `infr-metal`, lifting the last Metal load refusals (`minimax-m3`,
   `deepseek41`, and `deepseek4` compressed layers) so all 85 registered
@@ -204,12 +212,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Metal MLA sinks/NoPE, index pooling, block-sparse `TopkMask`, `Ssmax`,
   `Kda`, and `AttnRes`** — implemented `sinks` and `theta == 0.0` (NoPE) on
   `Op::Mla`, `Op::IndexPool`, `Op::IndexPoolSelect`, `block_ratio` and
-  `select_tail` on `Op::TopkMask`, `Op::Ssmax`, `Op::Kda`, and `Op::AttnRes`
-  in `infr-metal`, lifting Metal load refusals for 10 more architectures
+  `select_tail` on `Op::TopkMask`, `Op::Ssmax`, `Op::Kda`, and `Op::AttnRes` in
+  `infr-metal`, lifting Metal load refusals for 10 more architectures
   (`mistral-large4`, `hy_v4`, `hy_v4_flash`, `qwen4exp`, `kimi-linear`,
   `bailingmoe3`, `glm5-next`, `zonos3`, `kimi-k3`, `kimi-k31`).
-- **Specialized speculative drafters (`eagle3`, `dflash`, `gemma4-assistant`)
-  in `SpecChat`** — added zero-overhead target multi-layer residual (`LayerTaps`)
+- **Specialized speculative drafters (`eagle3`, `dflash`, `gemma4-assistant`) in
+  `SpecChat`** — added zero-overhead target multi-layer residual (`LayerTaps`)
   and shared-KV (`SharedKvTap`) tap extraction across CPU, Vulkan, and Metal,
   `DrafterCore::open_metal` and Metal drafter session entry points, and
   `Eagle3Drafter`, `DflashDrafter`, and `Gemma4AssistantDrafter` auto-dispatched
@@ -220,13 +228,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`msl_shader_lint`: no `fast::` intrinsics, no unclamped `tanh`, no
   `#pragma clang fp`) plus explicit `compile_options()` fast-math opt-out in
   `infr-metal`, and thread-safe `SimdTierGuard` (`STATE: AtomicU8`) in
-  `infr-core` eliminating parallel test races in `infr-cpu` and
-  `cpu_emulation`.
+  `infr-core` eliminating parallel test races in `infr-cpu` and `cpu_emulation`.
 - **Metal Gemma 3n, independent/gated Hyper-Connections, and `PleGate`** —
   implemented `gaussian_topk_f32`, `match_magnitude_f32`, `altup_predict_f32`,
   `hyper_mix_indep_f32`, `hyper_post_indep_f32`, `hyper_pre_gated_f32`,
-  `hyper_post_gated_f32`, and `ple_gate_f32` in `infr-metal` (with decode
-  replay admission), lifting the Metal load refusal for `gemma3n`.
+  `hyper_post_gated_f32`, and `ple_gate_f32` in `infr-metal` (with decode replay
+  admission), lifting the Metal load refusal for `gemma3n`.
 - **Metal `Op::Mamba2` and `Op::Conv1dSilu` bias support** — implemented
   `mamba2_f32` (32-lane simdgroup kernel with `d_state <= 128` register fast
   path + streaming/host fallbacks) and `Conv1dSilu` optional bias in
@@ -245,11 +252,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `spec.ngram`, `spec.ngram_min`, `spec.ngram_max`, `INFR_SPEC_NGRAM*`, and
   `--spec-ngram`.
 - **Metal unary activations, `GeluErf`/`SwigluOai`/`Situ`, and F32
-  `embed_gather`** — implemented `Op::{Silu, Gelu, GeluErf, ReluSquared,
-  Xielu}`, `safe_tanh`, polynomial `infr_erf`, gated/MoE `GeluErf`/`SwigluOai`/
-  `Situ`, and `embed_gather_f32` in `infr-metal`, lifting Metal load refusals
-  for 5 more architectures (`apertus`, `pockettts`, `jina-bert-v3`, `kokoro`,
-  `nomic-bert-moe`).
+  `embed_gather`** — implemented
+  `Op::{Silu, Gelu, GeluErf, ReluSquared, Xielu}`, `safe_tanh`, polynomial
+  `infr_erf`, gated/MoE `GeluErf`/`SwigluOai`/ `Situ`, and `embed_gather_f32` in
+  `infr-metal`, lifting Metal load refusals for 5 more architectures (`apertus`,
+  `pockettts`, `jina-bert-v3`, `kokoro`, `nomic-bert-moe`).
 - **Unified CPU, Vulkan, and Metal draft-model speculative decoding** —
   generalized speculative decoding into `SpecChat` (`SpecTarget` +
   `SpecDrafter` + `ModelDrafter` with adaptive `k` EMA) supporting both greedy
@@ -278,9 +285,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Vulkan GPU support for `kokoro` phoneme encoder** — added `-DFMT_F32`
   (`embed_gather_f32`) to `embed_gather.comp` for arbitrary-width F32
   `position_embd.weight` tables, lifted the Vulkan load refusal (keeping Metal
-  and expert-parallel refused), and verified live Vulkan-vs-CPU embedding
-  parity (`cosine >= 0.999999980` on F32); all 85 registered architectures now
-  run on CPU and Vulkan.
+  and expert-parallel refused), and verified live Vulkan-vs-CPU embedding parity
+  (`cosine >= 0.999999980` on F32); all 85 registered architectures now run on
+  CPU and Vulkan.
 - **Vulkan GPU support for `zonos3` speech decoder** — added
   `MoeGating::SoftmaxWeight` (`gating == 3u`) to `moe_topk.comp`, wired it in
   `lower/moe.rs` and `paged_moe.rs`, lifted the Vulkan load refusal (keeping
@@ -291,8 +298,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   phoneme encoder backbone (bottleneck `n_embd_tok <= n_embd` embeddings with
   `token_embd_norm` + `token_embd_proj`, weight-tied `blk.0` layers, NoPE
   bidirectional attention, post-norm LayerNorms, and ungated `Op::Gelu` FFN),
-  verified against `llama-debug` on CPU; non-CPU backends are explicitly
-  refused pending GPU support.
+  verified against `llama-debug` on CPU; non-CPU backends are explicitly refused
+  pending GPU support.
 - **Vulkan GPU support for `qwen3tts` and `hunyuan_vl` decoders** — lifted
   Vulkan load refusals (keeping Metal and expert-parallel refused) and added
   live Vulkan-vs-CPU prefill and multi-step decode parity tests (including
@@ -302,23 +309,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   SuperBPE `zonos3` pre-tokenizer regex, hybrid gated-DeltaNet + NORM-RoPE GQA
   attention (`attn_q_norm`, per-head sigmoid `attn_gate`), full cross-layer
   `Op::AttnRes` bank, leading dense SiLU + LatentMoE, and tied embeddings,
-  verified against `llama-debug` on CPU; non-CPU backends are explicitly
-  refused pending GPU support.
-- **Speech & VLM decoders (`qwen3tts`, `hunyuan_vl`) on CPU** — added
-  `qwen3tts` (`qwen3vl` lineage with smaller `output.weight` leading `-inf`
-  padding and CLI sampling defaults) and `hunyuan_vl` (post-RoPE QK-norm,
-  `rope.scaling.alpha`, optional M-RoPE `dimension_sections`, fused/split QKV,
-  and tied embeddings), verified against `llama-debug` on CPU; non-CPU backends
-  are explicitly refused pending GPU support.
+  verified against `llama-debug` on CPU; non-CPU backends are explicitly refused
+  pending GPU support.
+- **Speech & VLM decoders (`qwen3tts`, `hunyuan_vl`) on CPU** — added `qwen3tts`
+  (`qwen3vl` lineage with smaller `output.weight` leading `-inf` padding and CLI
+  sampling defaults) and `hunyuan_vl` (post-RoPE QK-norm, `rope.scaling.alpha`,
+  optional M-RoPE `dimension_sections`, fused/split QKV, and tied embeddings),
+  verified against `llama-debug` on CPU; non-CPU backends are explicitly refused
+  pending GPU support.
 - **Vulkan GPU support for `moshi` and `pockettts` speech decoders** — lifted
   Vulkan load refusals (keeping Metal and expert-parallel refused), sized
   `Op::Penalties` state buffers to `effective_output_vocab()` for truncated
   `moshi` vocabularies, and added live Vulkan-vs-CPU prefill and multi-step
   decode parity tests; all 81 registered architectures now run on CPU and
   Vulkan.
-- **Vulkan GPU support for `qwen2vl`, `qwen3vl`, `qwen3vlmoe`, `paddleocr`,
-  and `deepseek2-ocr` text decoders** — lifted Vulkan load refusals (keeping
-  Metal and expert-parallel refused) and added live Vulkan-vs-CPU prefill and
+- **Vulkan GPU support for `qwen2vl`, `qwen3vl`, `qwen3vlmoe`, `paddleocr`, and
+  `deepseek2-ocr` text decoders** — lifted Vulkan load refusals (keeping Metal
+  and expert-parallel refused) and added live Vulkan-vs-CPU prefill and
   multi-step decode parity tests across all five architectures.
 - **Speech decoders (`moshi`, `pockettts`) on CPU** — added `moshi` all-layer
   SWA, NORM RoPE, and truncated `output.weight` logits `-inf` padding plus
@@ -326,30 +333,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   FFN, and tied embeddings, verified against `llama-debug` on CPU; non-CPU
   backends are explicitly refused pending GPU support.
 - **VLM text decoders (`qwen3vl`, `qwen3vlmoe`) on CPU** — added IMRoPE
-  `rope.dimension_sections` and `n_deepstack_layers` parsing, tied-embedding
-  and per-layer `expert_feed_forward_length` array support, and CLI sampling
+  `rope.dimension_sections` and `n_deepstack_layers` parsing, tied-embedding and
+  per-layer `expert_feed_forward_length` array support, and CLI sampling
   defaults, verified against `llama-debug` on CPU; non-CPU backends are
   explicitly refused pending GPU support.
-- **VLM / OCR text decoders (`qwen2vl`, `paddleocr`, `deepseek2-ocr`) on CPU**
-  — added M-RoPE `rope.dimension_sections` parsing and unrotated-pair checks,
+- **VLM / OCR text decoders (`qwen2vl`, `paddleocr`, `deepseek2-ocr`) on CPU** —
+  added M-RoPE `rope.dimension_sections` parsing and unrotated-pair checks,
   `paddleocr` optional `attn_output.bias`, and `deepseek2-ocr` non-MLA MoE with
   leading dense layers and shared expert, verified against `llama-debug`
   (`6.18e-7`–`2.26e-6`, `qwen2vl` text-only bit-identical to `qwen2`); non-CPU
   backends are explicitly refused pending Stage 2 GPU support.
-- **Vulkan GPU support for `eagle3`, `dflash`, and `gemma4-assistant`
-  drafters** — added `AttnMask::BidirectionalLeftWindow` (`mask_type == 3u`) to
-  Vulkan `-DBIDIR` attention (`attn_nc_fa` and `attn_kv`), generalized
-  `DrafterCore` over `Arc<dyn Backend>` with `eagle3_vulkan_session`,
-  `dflash_vulkan_session`, and `gemma4_assistant_vulkan_session`, lifted Vulkan
-  load refusals (keeping Metal and expert-parallel refused), and verified
-  `seam_op_parity` (`1.19e-7`) and synthetic Vulkan-vs-CPU parity; all 74
-  registered architectures now run on CPU and Vulkan.
+- **Vulkan GPU support for `eagle3`, `dflash`, and `gemma4-assistant` drafters**
+  — added `AttnMask::BidirectionalLeftWindow` (`mask_type == 3u`) to Vulkan
+  `-DBIDIR` attention (`attn_nc_fa` and `attn_kv`), generalized `DrafterCore`
+  over `Arc<dyn Backend>` with `eagle3_vulkan_session`, `dflash_vulkan_session`,
+  and `gemma4_assistant_vulkan_session`, lifted Vulkan load refusals (keeping
+  Metal and expert-parallel refused), and verified `seam_op_parity` (`1.19e-7`)
+  and synthetic Vulkan-vs-CPU parity; all 74 registered architectures now run on
+  CPU and Vulkan.
 - **Speculative drafters (`eagle3`, `dflash`, `gemma4-assistant`) on CPU** —
   added `DType::I64`, `AttnMask::BidirectionalLeftWindow`, metadata/tensor
   validation, and stateful CPU drafter sessions (`Eagle3CpuSession`,
-  `DflashCpuSession`, `Gemma4AssistantCpuSession`) plus standalone
-  bidirectional `dflash` logits verified against `llama-debug`; non-CPU
-  backends are explicitly refused pending Stage 2 GPU support.
+  `DflashCpuSession`, `Gemma4AssistantCpuSession`) plus standalone bidirectional
+  `dflash` logits verified against `llama-debug`; non-CPU backends are
+  explicitly refused pending Stage 2 GPU support.
 - **Vulkan GPU support for `dream`, `llada`, and `llada-moe` text diffusion** —
   wired on-device `Op::EmbedGather`, persistent `DenseVulkanSession` / `SeamKv`,
   `VulkanMaskedDiffusionSession`, and `TextDiffusionChat::new_vulkan` (used by
@@ -365,8 +372,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `BidirectionalSwa`, and `BidirectionalAlibi`), static `OUT_F16` NEOX RoPE
   builds, and ungated `Gelu`/`GeluErf` MoE, lifting Vulkan load refusals for
   `nomic-bert`, `nomic-bert-moe`, `modern-bert`, `jina-bert-v2`, `jina-bert-v3`,
-  `gemma-embedding`, `gemma-embedding2`, and `llama-embed` (`cosine >=
-  0.999999804` vs CPU; Metal and expert-parallel remain refused).
+  `gemma-embedding`, `gemma-embedding2`, and `llama-embed`
+  (`cosine >= 0.999999804` vs CPU; Metal and expert-parallel remain refused).
 - **Text diffusion (`dream`, `llada`, `llada-moe`) on CPU** — added single-pass
   bidirectional `AttnMask::Canvas` forward, `CpuMaskedDiffusionSession`
   (timestep and block schedules, `Origin`/`Entropy`/`Margin`/`Random`/
@@ -375,8 +382,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `infr serve`, and CPU reference support for `dream`, `llada`, and `llada-moe`
   verified against `llama-debug` (`2.29e-6`–`2.77e-6`); non-CPU backends are
   explicitly refused pending Stage 2 GPU support.
-- **ModernBERT (`modern-bert`) and JinaBERT (`jina-bert-v2`, `jina-bert-v3`)
-  on CPU** — added pure-Rust IEEE-754 `erf`/`gelu_erf`, `Op::GeluErf`,
+- **ModernBERT (`modern-bert`) and JinaBERT (`jina-bert-v2`, `jina-bert-v3`) on
+  CPU** — added pure-Rust IEEE-754 `erf`/`gelu_erf`, `Op::GeluErf`,
   `Activation::GeluErf`, `AttnMask::BidirectionalAlibi`, and CPU reference
   support for `modern-bert` (pre-norm biasless LayerNorm, alternating symmetric
   SWA, fused `GeluErf`/`Gelu`/`Silu` FFN), `jina-bert-v2` (bidirectional ALiBi
@@ -384,21 +391,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and `jina-bert-v3` (post-norm NEOX RoPE ungated GELU), verified against
   `llama-embedding` (`3.8e-5`–`7.1e-5`, cosine `>= 0.999999933`); non-CPU
   backends are explicitly refused pending Stage 2 GPU shaders.
-- **Gemma Embedding (`gemma-embedding`, `gemma-embedding2`) and `llama-embed`
-  on CPU** — added `AttnMask::BidirectionalSwa` and CPU reference support for
+- **Gemma Embedding (`gemma-embedding`, `gemma-embedding2`) and `llama-embed` on
+  CPU** — added `AttnMask::BidirectionalSwa` and CPU reference support for
   bidirectional `gemma3`/`gemma4`/`llama` embedding encoders (optional
   `dense_2`/`dense_3` projection heads, `gemma-embedding2` projection PLE
   without `per_layer_token_embd` + `layer_output_scale` + `output.weight`
   projection, `llama-embed` optional `attention.causal` / biases /
   `rope_freqs.weight`, and `Mean`/`Cls`/`Last` pooling + L2 normalization),
   verified against `llama-embedding` (`1.07e-7`–`1.10e-4`, cosine
-  `>= 0.999999955`); non-CPU backends are explicitly refused pending Stage 2
-  GPU shaders.
+  `>= 0.999999955`); non-CPU backends are explicitly refused pending Stage 2 GPU
+  shaders.
 - **Vulkan GPU support for `cohere2`, `cohere2moe`, `bailingmoe2`,
-  `bailingmoe3`, `dots1`, `dots3note`, `minicpm5_moe`, `mellum`, and `afmoe`**
-  — lifted Vulkan load refusals (keeping Metal and expert-parallel refused),
-  fixed NoPE + QK-norm F32-to-F16 lowering (`Op::QkNorm` stays same-dtype with
-  an explicit dtype-mismatch refusal guard in Vulkan), and verified synthetic
+  `bailingmoe3`, `dots1`, `dots3note`, `minicpm5_moe`, `mellum`, and `afmoe`** —
+  lifted Vulkan load refusals (keeping Metal and expert-parallel refused), fixed
+  NoPE + QK-norm F32-to-F16 lowering (`Op::QkNorm` stays same-dtype with an
+  explicit dtype-mismatch refusal guard in Vulkan), and verified synthetic
   Vulkan-vs-CPU parity across all nine architectures; all 60 decoder
   architectures now run on Vulkan.
 - **Nomic Embed (`nomic-bert`, `nomic-bert-moe`) on CPU** — added `Op::Gelu`,
@@ -408,35 +415,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `token_types.weight`, `token_embd_norm`, bidirectional `AttnMask::Canvas` +
   NEOX RoPE, post-attention/post-FFN `LayerNorm`, dense SwiGLU or GELU/ungated
   softmax MoE), verified against `llama-embedding` (`<= 6.34e-5`, cosine
-  `>= 0.999999958`); non-CPU backends are explicitly refused pending Stage 2
-  GPU shaders.
-- **Vulkan `gemma3n` shaders and Google Gemma 3n GPU support** — added
-  coalesced `vec4` Vulkan shaders for `Op::GaussianTopk`, `Op::MatchMagnitude`,
-  and `Op::AltupPredict` (with `wave64` subgroup reductions, in-place
+  `>= 0.999999958`); non-CPU backends are explicitly refused pending Stage 2 GPU
+  shaders.
+- **Vulkan `gemma3n` shaders and Google Gemma 3n GPU support** — added coalesced
+  `vec4` Vulkan shaders for `Op::GaussianTopk`, `Op::MatchMagnitude`, and
+  `Op::AltupPredict` (with `wave64` subgroup reductions, in-place
   `controlBarrier` safety, register-cached `n_altup == 4` fast path, and
   bit-identical record-once decode replay), lifted the `gemma3n` Vulkan load
   refusal (keeping Metal and expert-parallel refused), and verified
   `seam_op_parity` and synthetic 12L/25L Vulkan-vs-CPU parity.
 - **Vulkan `Op::Xielu` shaders and Swiss AI `apertus` GPU support** — added
-  single-body `xielu.comp` (`xielu` and fused `-DQ8` `xielu_q8` with
-  record-once decode replay and zero standalone `quant_q8` after `xielu`),
-  lifted the `apertus` Vulkan load refusal (keeping Metal and expert-parallel
-  refused), and verified `seam_op_parity` and synthetic Vulkan-vs-CPU parity
-  across split/fused+bias F32 and Q8_0 models.
-- **Vulkan GPU support for `lfm2`, `lfm2moe`, `falcon-h1`, `granitehybrid`,
-  and `plamo2`** — lifted Vulkan load refusals (keeping Metal and
-  expert-parallel refused), enabled load-time NEOX-to-NORM QK/norm weight
-  permutation for `plamo2` so it runs on Vulkan's f16-out and record-once
-  decode-replay RoPE kernels, and verified synthetic Vulkan-vs-CPU parity
-  across prefill, 4-step decode, chunking, and F32/Q8_0 weights.
+  single-body `xielu.comp` (`xielu` and fused `-DQ8` `xielu_q8` with record-once
+  decode replay and zero standalone `quant_q8` after `xielu`), lifted the
+  `apertus` Vulkan load refusal (keeping Metal and expert-parallel refused), and
+  verified `seam_op_parity` and synthetic Vulkan-vs-CPU parity across
+  split/fused+bias F32 and Q8_0 models.
+- **Vulkan GPU support for `lfm2`, `lfm2moe`, `falcon-h1`, `granitehybrid`, and
+  `plamo2`** — lifted Vulkan load refusals (keeping Metal and expert-parallel
+  refused), enabled load-time NEOX-to-NORM QK/norm weight permutation for
+  `plamo2` so it runs on Vulkan's f16-out and record-once decode-replay RoPE
+  kernels, and verified synthetic Vulkan-vs-CPU parity across prefill, 4-step
+  decode, chunking, and F32/Q8_0 weights.
 - **Google Gemma 3n (`gemma3n`) on CPU** — added `Op::GaussianTopk`,
   `Op::MatchMagnitude`, `Op::AltupPredict`, and CPU reference support for
   `gemma3n` (AltUp 4-stream widening/predict/correct/unembed, LAUREL low-rank
   residual, per-layer token/model input embeddings on inactive streams,
   leading-layer Gaussian top-k FFN sparsity, SWA pattern 5 with dual-RoPE and
   weightless per-head V-norm, KV sharing past layer 20, and final logit softcap
-  `30.0`), verified against `llama.cpp` synthetic fixtures; non-CPU backends
-  are explicitly refused pending Stage 2 GPU shaders.
+  `30.0`), verified against `llama.cpp` synthetic fixtures; non-CPU backends are
+  explicitly refused pending Stage 2 GPU shaders.
 - **Swiss AI Apertus (`apertus`) on CPU** — added `Op::Xielu` and CPU reference
   support for `apertus` (scalar or per-layer `xielu.{alpha_n,alpha_p,beta,eps}`,
   per-head pre-RoPE Q/K RMSNorm + full-head NEOX RoPE, optional
@@ -446,13 +453,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Stage 2 GPU shaders.
 - **RedNote Dots3Note (`dots3note`) on CPU** — added CPU reference support for
   absorbed MLA with per-layer SWA MLA geometry (`kv_lora_rank_swa`,
-  `key_length_mla_swa`, `value_length_mla_swa`, `rope.freq_base_swa`),
-  per-layer `head_count`, pre-RoPE RMSNorm `attn_k_norm`, head-wise sigmoid
-  `attn_gate`, DSA lightning indexer on full-attention layers, leading dense +
-  routed MoE (`exp_probs_b.bias`) + ungated shared expert, optional tied
-  `output.weight`, and skipped NextN blocks, verified against `llama.cpp`
-  (`<= 1.64e-6`); non-CPU backends are explicitly refused pending GPU
-  verification.
+  `key_length_mla_swa`, `value_length_mla_swa`, `rope.freq_base_swa`), per-layer
+  `head_count`, pre-RoPE RMSNorm `attn_k_norm`, head-wise sigmoid `attn_gate`,
+  DSA lightning indexer on full-attention layers, leading dense + routed MoE
+  (`exp_probs_b.bias`) + ungated shared expert, optional tied `output.weight`,
+  and skipped NextN blocks, verified against `llama.cpp` (`<= 1.64e-6`); non-CPU
+  backends are explicitly refused pending GPU verification.
 - **BailingMoe3 (`bailingmoe3`) on CPU** — added CPU reference support for
   hybrid KDA recurrent layers (full-rank `ssm_f_a`/`ssm_g_a`, `kda.safe_gate`,
   negative `kda.gate_lower_bound`) interleaved with NORM-RoPE / M-RoPE absorbed
@@ -470,19 +476,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   backends are explicitly refused pending GPU verification.
 - **MiniCPM5 MoE & AFMoE (CPU)** — added CPU reference support for OpenBMB
   `minicpm5_moe` and Arcee `afmoe` MoE decoders (elementwise sigmoid
-  `attn_gate`, NEOX RoPE, `sqrt(n_embd)` embedding scaling + SWA/NoPE +
-  pre-RoPE QK RMSNorm + sandwich norms on `afmoe`, dense lead + routed MoE with
+  `attn_gate`, NEOX RoPE, `sqrt(n_embd)` embedding scaling + SWA/NoPE + pre-RoPE
+  QK RMSNorm + sandwich norms on `afmoe`, dense lead + routed MoE with
   `exp_probs_b.bias`, default-sigmoid gating, ungated shared SwiGLU expert,
   optional tied `output.weight`, and `minicpm5`/`afmoe` tokenizer pre-types),
   verified against `llama.cpp` (`<= 2.86e-6`); non-CPU backends are explicitly
   refused pending GPU verification.
 - **BailingMoE2 & Dots1 (CPU)** — added CPU reference support for Ant Group
   `bailingmoe2` and RedNote `dots1` MoE decoders (per-head pre-RoPE QK RMSNorm
-  + NEOX RoPE, fused/split QKV, routed MoE with optional `exp_probs_b.bias` and
-  ungated shared expert, skipped NextN blocks on `bailingmoe2`, and
-  `bailingmoe`/`bailingmoe2`/`llada-moe` tokenizer pre-types), verified against
-  `llama.cpp` (`<= 1.07e-6`); non-CPU backends are explicitly refused pending
-  GPU verification.
+  - NEOX RoPE, fused/split QKV, routed MoE with optional `exp_probs_b.bias` and
+    ungated shared expert, skipped NextN blocks on `bailingmoe2`, and
+    `bailingmoe`/`bailingmoe2`/`llada-moe` tokenizer pre-types), verified
+    against `llama.cpp` (`<= 1.07e-6`); non-CPU backends are explicitly refused
+    pending GPU verification.
 - **Cohere2 & Cohere2-MoE (CPU)** — added CPU reference support for `cohere2`
   and `cohere2moe` (parallel attention + SwiGLU FFN sharing `attn_norm`,
   LayerNorm/RMSNorm modes, per-layer SWA + NoPE patterns, multiplied
@@ -492,27 +498,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pending GPU verification.
 - **PLaMo-2 (CPU)** — added CPU reference support for Preferred Networks
   `plamo2` interleaved Mamba-2 + NEOX-RoPE GQA models (per-head interleaved
-  `(z, x)` `ssm_in`, RMS-normed `B`/`C`/`dt`, per-head QK RMSNorm, bare
-  sandwich norms, disk-fused `ffn_up.weight` SwiGLU FFN, optional tied
-  `output.weight`), verified against `llama.cpp` (`<= 1.01e-5`); non-CPU
-  backends are explicitly refused pending GPU verification.
-- **Granite Hybrid (CPU)** — added CPU reference support for IBM
-  `granitehybrid` interleaved Mamba-2 + NORM-RoPE GQA models (RoPE/NoPE
-  toggle, optional Granite embedding/residual/attention/logit scales, optional
-  attention/FFN biases, dense and MoE FFN with optional ungated experts and
-  shared expert), verified against `llama.cpp` (`<= 5.36e-7`); non-CPU
-  backends are explicitly refused pending GPU verification.
-- **Falcon-H1 (CPU)** — added CPU reference support for TII `falcon-h1`
-  parallel Mamba-2 + NEOX-RoPE GQA hybrid models (`MixerW::AttnMamba2`, bare
+  `(z, x)` `ssm_in`, RMS-normed `B`/`C`/`dt`, per-head QK RMSNorm, bare sandwich
+  norms, disk-fused `ffn_up.weight` SwiGLU FFN, optional tied `output.weight`),
+  verified against `llama.cpp` (`<= 1.01e-5`); non-CPU backends are explicitly
+  refused pending GPU verification.
+- **Granite Hybrid (CPU)** — added CPU reference support for IBM `granitehybrid`
+  interleaved Mamba-2 + NORM-RoPE GQA models (RoPE/NoPE toggle, optional Granite
+  embedding/residual/attention/logit scales, optional attention/FFN biases,
+  dense and MoE FFN with optional ungated experts and shared expert), verified
+  against `llama.cpp` (`<= 5.36e-7`); non-CPU backends are explicitly refused
+  pending GPU verification.
+- **Falcon-H1 (CPU)** — added CPU reference support for TII `falcon-h1` parallel
+  Mamba-2 + NEOX-RoPE GQA hybrid models (`MixerW::AttnMamba2`, bare
   `blk.{i}.ffn_norm`, optional `ssm_norm.weight`/QKV/FFN biases), verified
   against `llama.cpp` (`<= 2.38e-6`); non-CPU backends are explicitly refused
   pending GPU verification.
 - **Vulkan paged MoE parity** — wired `Activation::SwigluOai` and router/expert
   biases into paged MoE layers (unblocking paged `gpt-oss` models on
-  smaller-VRAM GPUs), added planar `Q8_0` KV row-range snapshot/rollback
-  support to `moe.paged_decode_handoff`, and added `-DPAGED` multi-row
-  (`rows > 1`) int8 `dp4a` id-GEMV (`native_mmv_idm_*_paged` across all 7
-  formats) with `fuses_act_q8`.
+  smaller-VRAM GPUs), added planar `Q8_0` KV row-range snapshot/rollback support
+  to `moe.paged_decode_handoff`, and added `-DPAGED` multi-row (`rows > 1`) int8
+  `dp4a` id-GEMV (`native_mmv_idm_*_paged` across all 7 formats) with
+  `fuses_act_q8`.
 - **LFM2 & LFM2-MoE (CPU)** — added CPU reference support for Liquid AI `lfm2`
   and `lfm2moe` hybrid short-convolution/GQA models (`token_embd_norm.weight`,
   optional uniform SWA on `lfm2`, and routed MoE with `exp_probs_b.bias` on
@@ -525,10 +531,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `hunyuan-dense`, `hunyuan-moe`, `hy_v3`, `seed_oss`, `mimo2` (zero `attn_kv`
   fallback + bit-identical decode replay), `minimax-m2`, and `glm-dsa`.
 - **Vulkan `hy_v4_flash` GPU support** — lifted the final Vulkan load refusal
-  and fixed `HyV4FlashKpool` `pool_pos` uniform RoPE stride, verifying
-  synthetic Vulkan-vs-CPU parity across tail, non-tail, IMROPE, and Q8_0
-  (`<= 2.55e-4` F32 / `7.02e-5` Q8_0); all 44 supported architectures now run
-  on Vulkan (Metal and expert-parallel remain refused for newly added models).
+  and fixed `HyV4FlashKpool` `pool_pos` uniform RoPE stride, verifying synthetic
+  Vulkan-vs-CPU parity across tail, non-tail, IMROPE, and Q8_0 (`<= 2.55e-4` F32
+  / `7.02e-5` Q8_0); all 44 supported architectures now run on Vulkan (Metal and
+  expert-parallel remain refused for newly added models).
 - **Vulkan `qwen4exp` and `deepseek41` GPU support + strided RoPE** — lifted
   Vulkan load refusals and verified synthetic Vulkan-vs-CPU parity for
   `qwen4exp` (including QSA past block boundaries and PLE) and `deepseek41`
@@ -539,11 +545,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Vulkan `Activation::Situ`, `Op::AttnRes`, and `kimi-k3` / `kimi-k31` GPU
   support** — added `-DSITU` (with `-DQ8` fusion) to `silu_mul*` across dense,
   LatentMoE, and paged MoE paths, added single-pass `attn_res` with
-  bit-identical decode replay, and lifted the `kimi-k3` / `kimi-k31` Vulkan
-  load refusals (`<= 3.83e-5` F32 / `<= 1.58e-4` Q8_0 vs CPU); Metal and
+  bit-identical decode replay, and lifted the `kimi-k3` / `kimi-k31` Vulkan load
+  refusals (`<= 3.83e-5` F32 / `<= 1.58e-4` Q8_0 vs CPU); Metal and
   expert-parallel remain refused.
-- **Vulkan `hy_v4`, `kimi-linear`, and `glm5-next` GPU support** — lifted
-  Vulkan load refusals and verified synthetic Vulkan-vs-CPU parity (F32 & Q8_0
+- **Vulkan `hy_v4`, `kimi-linear`, and `glm5-next` GPU support** — lifted Vulkan
+  load refusals and verified synthetic Vulkan-vs-CPU parity (F32 & Q8_0
   prefill + 4-step decode) for `hy_v4` (`<= 3.02e-5`), `kimi-linear`
   (`<= 3.11e-4`), and `glm5-next` (`<= 2.99e-5`); Metal and expert-parallel
   remain refused.
@@ -561,9 +567,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Latent/Ungated ReLU² MoE, and `nemotron_h` / `nemotron_h_moe` GPU support** —
   added `-DBIAS` to `conv1d_silu*`, coalesced `relu_squared` /
   `relu_squared_q8`, 0-LDS `mamba2_d128` + general `mamba2`, and Latent/Ungated
-  ReLU² support across small-M, batched, and paged MoE with bit-identical
-  decode replay, lifting the `nemotron_h` / `nemotron_h_moe` Vulkan load
-  refusals; Metal and expert-parallel remain refused.
+  ReLU² support across small-M, batched, and paged MoE with bit-identical decode
+  replay, lifting the `nemotron_h` / `nemotron_h_moe` Vulkan load refusals;
+  Metal and expert-parallel remain refused.
 - **Vulkan `Op::Kda` shaders with decode replay** — added 0-LDS
   register-resident `kda_decode` / `kda_seq`, sub-32 KB LDS `kda_chunked`,
   `kda_gates_seq`, and general `kda` shaders (contiguous and strided, unbounded
@@ -572,9 +578,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Vulkan `Op::Mla` sinks/NoPE and fast-kernel `Op::Attention` sinks with
   decode replay** — extended `mla.comp` (`mla_sg*` and scalar `mla*`) with
   `-DSINKS` and `-DNO_ROPE` (`<= 1.49e-7` vs CPU), and folded `Op::Attention`
-  sinks into `attn_combine`, `attn_flash_combine`, `attn_softmax`,
-  `attn_nc_fa`, and `attn_kv` so `mimo2` and `gpt-oss` stay on fast tiers and
-  record-once `_dyn` decode replay bit-identically with zero scalar fallback.
+  sinks into `attn_combine`, `attn_flash_combine`, `attn_softmax`, `attn_nc_fa`,
+  and `attn_kv` so `mimo2` and `gpt-oss` stay on fast tiers and record-once
+  `_dyn` decode replay bit-identically with zero scalar fallback.
 - **Vulkan block-sparse `Op::TopkMask`, `Op::LightningIndexerCand`, and paged
   MoE hash routing** — extended `topk_mask` and fused `lightning_indexer_mask`
   with `block_ratio > 1` and `select_tail`, added two-stage
@@ -597,8 +603,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   vectorized `ssmax` and `-DUSE_PARAMS` `ssmax_dyn` Vulkan shaders (with
   in-place safety, `dispatch_wide` indexing, and bit-identical decode replay),
   lifting the `mistral-large4` Vulkan load refusal with synthetic Vulkan-vs-CPU
-  parity (`<= 8.94e-7` across uniform and mixed NoPE / shared-KV / shared-indexer
-  configs); Metal and expert-parallel remain refused.
+  parity (`<= 8.94e-7` across uniform and mixed NoPE / shared-KV /
+  shared-indexer configs); Metal and expert-parallel remain refused.
 - **Vulkan `SwigluClamp::PostAct` shaders and `step35` GPU support** — added
   `-DPOST_ACT_CLAMP` variants to `silu_mul` and `silu_mul_fused` (preserving
   in-register `-DQ8` activation quantization fusion and decode-replay
@@ -632,11 +638,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   indexer cache with per-channel softmax and optional tail cells), per-layer
   head counts, sandwich norms (`post_attention_norm`, `post_ffw_norm`),
   independent hyper-connections, LatentMoE (`ffn_routed_down`/`ffn_routed_up`
-  with full-width router), optional IMROPE `rope.dimension_sections`, and
-  Engram PLE n-gram lookup (`engram_lookup_norm`, `engram_kv_b`,
-  `engram_pre_gamma`, `engram_hc_scale` via `Op::PleGate`). Synthetic CPU
-  logits match `llama.cpp` within `5.01e-6`; non-CPU backends refuse
-  `hy_v4_flash` and the new ops until GPU kernels land.
+  with full-width router), optional IMROPE `rope.dimension_sections`, and Engram
+  PLE n-gram lookup (`engram_lookup_norm`, `engram_kv_b`, `engram_pre_gamma`,
+  `engram_hc_scale` via `Op::PleGate`). Synthetic CPU logits match `llama.cpp`
+  within `5.01e-6`; non-CPU backends refuse `hy_v4_flash` and the new ops until
+  GPU kernels land.
 - **MiniMax M3 (`minimax-m3`) CPU & synthetic support** — registered
   `minimax-m3` in `infr-llama` with `Op::MsaIndexer` and `Op::MsaAttention`
   (MiniMax Sparse Attention: dedicated non-ring indexer K cache, block
@@ -657,8 +663,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bias, `Op::MoeFfn` `ungated` / `router_ne` support, heterogeneous Mamba-2 /
   NoPE GQA / ReLU² dense FFN & latent sigmoid MoE + shared-expert layers, and
   skipped inline NextN blocks; synthetic CPU logits match `llama.cpp` within
-  `2.15e-6`, while non-CPU backends refuse both arches and the new ops until
-  GPU kernels land.
+  `2.15e-6`, while non-CPU backends refuse both arches and the new ops until GPU
+  kernels land.
 - **Mistral Large 4 (`mistral-large4`) CPU & synthetic support** — registered
   `mistral-large4` in `infr-llama` with `Op::Ssmax` (`s * ln(pos + 1) + b` on
   attention and indexer queries before ReLU), `LayerNorm` indexer queries with
@@ -666,10 +672,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   NoPE tails), cross-layer MLA KV sharing (`attention.kv_source_map`), shared
   indexer layers (`attention.indexer.types`), learned `rope_freqs.weight`
   combined with YaRN and raw `yarn_log_multiplier`, plain
-  `1/sqrt(key_length_mla)` score scale, and `final_logit_softcapping`.
-  Synthetic CPU logits match `llama.cpp` within `1.21e-6` across uniform and
-  mixed configs; non-CPU backends refuse `mistral-large4` and `Op::Ssmax` until
-  GPU kernels land.
+  `1/sqrt(key_length_mla)` score scale, and `final_logit_softcapping`. Synthetic
+  CPU logits match `llama.cpp` within `1.21e-6` across uniform and mixed
+  configs; non-CPU backends refuse `mistral-large4` and `Op::Ssmax` until GPU
+  kernels land.
 - **DeepSeek-V4.1 (`deepseek41`, V4.1 / V4.1-Flash) CPU & synthetic support** —
   registered `deepseek41` in `infr-llama` with single-pass mHC (omitting
   `output_hc_*`), shared KV/indexer source layers (`compress_ratios` 0/1/2),
@@ -687,10 +693,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   configs; GPU backends refuse `hy_v4` and the new ops until GPU kernels land.
 - **Z.ai GLM-5 / GLM-5.2 (`glm-dsa`) CPU & synthetic support** — registered
   `glm-dsa` in `infr-llama` with absorbed MLA (mandatory `q_lora_rank`),
-  NORM-RoPE DeepSeek Sparse Attention (DSA) lightning indexer (`f_norm_eps =
-  0.0`, `attention.indexer.types` supporting both full-indexer every layer and
-  shared-indexer layers that reuse the preceding full layer's top-k mask),
-  leading dense SiLU blocks, default-sigmoid MoE with optional
+  NORM-RoPE DeepSeek Sparse Attention (DSA) lightning indexer
+  (`f_norm_eps = 0.0`, `attention.indexer.types` supporting both full-indexer
+  every layer and shared-indexer layers that reuse the preceding full layer's
+  top-k mask), leading dense SiLU blocks, default-sigmoid MoE with optional
   `exp_probs_b.bias` and ungated shared expert, optional `output.weight`
   fallback, and skipped trailing NextN blocks. Synthetic CPU logits for both
   full and shared configs match `llama.cpp` within `1.49e-6` max abs diff (with
@@ -712,25 +718,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   full layers), optional per-head Q/K RMSNorm, head-wise sigmoid attention
   output gate (`attn_gate` via `Op::HeadGate`), post-SiLU SwiGLU clamps
   (`SwigluClamp::PostAct` for `swiglu_clamp_exp`/`swiglu_clamp_shexp`), dense
-  lead + sigmoid MoE with optional `exp_probs_b.bias` and ungated shared
-  expert, and skipped inline NextN blocks; synthetic CPU logits match
-  `llama.cpp` within `1.2e-5` at 1 and 7 tokens, while GPU and real-file checks
-  remain open.
+  lead + sigmoid MoE with optional `exp_probs_b.bias` and ungated shared expert,
+  and skipped inline NextN blocks; synthetic CPU logits match `llama.cpp` within
+  `1.2e-5` at 1 and 7 tokens, while GPU and real-file checks remain open.
 - **Xiaomi MiMo-V2 (`mimo2`) CPU & synthetic support** — registered `mimo2` in
   `infr-llama` with alternating SWA/full GQA attention, per-layer KV head
   counts, dual SWA/full RoPE bases, partial NEOX RoPE (supporting both fused
-  `attn_qkv.weight` and split `attn_q/k/v.weight` per layer), optional
-  per-layer `attn_sinks.weight`, `attention.value_scale`, dense and
-  sigmoid-routed MoE (`exp_probs_b.bias`), and skipped inline NextN blocks.
-  Synthetic CPU logits match `llama.cpp` at 1 and 11 tokens (`<= 1.55e-6` max
-  abs diff); GPU and real-file checks remain open.
+  `attn_qkv.weight` and split `attn_q/k/v.weight` per layer), optional per-layer
+  `attn_sinks.weight`, `attention.value_scale`, dense and sigmoid-routed MoE
+  (`exp_probs_b.bias`), and skipped inline NextN blocks. Synthetic CPU logits
+  match `llama.cpp` at 1 and 11 tokens (`<= 1.55e-6` max abs diff); GPU and
+  real-file checks remain open.
 - **Tencent Hy3 / Hy-MT3 (`hy_v3`) CPU & synthetic support** — GQA attention
   with pre-RoPE per-head Q/K RMSNorm (`Op::QkNormRope`) and NEOX RoPE, optional
   leading dense SiLU FFN layers, routed MoE with default-sigmoid gating,
   `exp_probs_b` selection bias, fused `ffn_gate_up_exps` or split expert banks,
   optional ungated shared SiLU FFN, `output.weight` fallback, and skipped inline
-  NextN/MTP blocks; synthetic CPU logits match `llama.cpp` within `2.35e-6` at
-  7 tokens (`1.19e-6` at 1 token), while real-file, CPU golden, and GPU checks
+  NextN/MTP blocks; synthetic CPU logits match `llama.cpp` within `2.35e-6` at 7
+  tokens (`1.19e-6` at 1 token), while real-file, CPU golden, and GPU checks
   remain open.
 - **Qwen4 (`qwen4exp`, Qwen4-35B-A3B / Qwen3.8-Flash-Next) CPU & synthetic
   support** — registered `qwen4exp` with merged/split tensor loading
@@ -776,12 +781,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   preserving cross-slot prefix sharing.
 - **MiniMax M2 (`minimax-m2`) CPU & synthetic support** — registered
   `minimax-m2` in `infr-llama`, added full-projection QK-norm (`Op::RmsNorm`
-  over flat Q/K before head reshape and partial NEOX RoPE via load-time
-  Q/K/norm row permutation), routed-only MoE with required `exp_probs_b.bias`
-  and `expert_gating_func` selection, EOG marker verification (`[e~[`), and
-  synthetic CPU logit parity against `llama.cpp` (`8.94e-7` max abs diff) and
-  an analytical reference (`2.15e-6`). GPU checks and real-file verification
-  remain open.
+  over flat Q/K before head reshape and partial NEOX RoPE via load-time Q/K/norm
+  row permutation), routed-only MoE with required `exp_probs_b.bias` and
+  `expert_gating_func` selection, EOG marker verification (`[e~[`), and
+  synthetic CPU logit parity against `llama.cpp` (`8.94e-7` max abs diff) and an
+  analytical reference (`2.15e-6`). GPU checks and real-file verification remain
+  open.
 - **`kimi-k2` pre-tokenizer (`Kimi-K2` / `Kimi-K2.5`)** mapped in
   `BPE_PRE_TYPES` (`KIMI_K2_PRE_RE`) without a GPT-2 fallback warning, matching
   llama.cpp's `unicode_regex_split_custom_kimi_k2` splits (including Han-block
@@ -796,10 +801,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   on the CPU against llama.cpp on synthetic files and on Ministral 3 3B Instruct
   `Q4_K_M`, and the synthetic and real-file Vulkan seam tests pass on an RX 7900
   XTX; the tolerance gate, GPU serve, `infr compare` and speed figures are still
-  open, and no Mistral Small or Devstral file has been run. llama.cpp's converter
-  writes the YaRN and temperature keys only where the checkpoint's config has
-  them, so a Mistral Small or Devstral file may be `mistral3` without them, or
-  `llama`. MoE, Voxtral realtime, MLP-bias and non-causal files
+  open, and no Mistral Small or Devstral file has been run. llama.cpp's
+  converter writes the YaRN and temperature keys only where the checkpoint's
+  config has them, so a Mistral Small or Devstral file may be `mistral3` without
+  them, or `llama`. MoE, Voxtral realtime, MLP-bias and non-causal files
   (`attention.causal = false`, Nemotron Embed) are refused, and so is a model
   with an attention temperature under `INFR_TENSOR_PARALLEL`.
 - **`infr launch <claude|codex|hrdr|opencode> <model>`** starts `infr serve` on
@@ -834,12 +839,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Includes a Codex setup guide in `docs/server.md`.
 - **`POST /v1/responses` custom tools with grammars:** `tools` now accepts
   `{"type": "custom", "name", "description"?, "format"?}` (`format` defaulting
-  to `{"type": "text"}`, or `{"type": "grammar", "syntax": "lark" | "regex",
-  "definition": "..."}`), `tool_choice` supports `{"type": "custom", "name"}`
-  (enforcing Lark/regex grammars via `llguidance`, and validating malformed
-  grammars with `400` naming `tools`), `input` replays `custom_tool_call` and
-  `custom_tool_call_output`, and replies emit `custom_tool_call` items in both
-  JSON responses and SSE streams (`response.custom_tool_call_input.delta` and
+  to `{"type": "text"}`, or
+  `{"type": "grammar", "syntax": "lark" | "regex", "definition": "..."}`),
+  `tool_choice` supports `{"type": "custom", "name"}` (enforcing Lark/regex
+  grammars via `llguidance`, and validating malformed grammars with `400` naming
+  `tools`), `input` replays `custom_tool_call` and `custom_tool_call_output`,
+  and replies emit `custom_tool_call` items in both JSON responses and SSE
+  streams (`response.custom_tool_call_input.delta` and
   `response.custom_tool_call_input.done`).
 
 ### Changed
@@ -891,8 +897,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `INFR_SUBGROUP_WIDTH`), and kept RDNA, NVIDIA, and Intel defaults intact.
 - **All-float Vulkan lineup default on GPUs without accelerated int8 dot** —
   added `linear.lineup` (`auto` | `float` | `int8`) and defaulted cards without
-  accelerated int8 dot (GCN, Vega, Polaris, older GPUs) to the full fp32
-  lineup (`gemm.kq_fma`, `gemv.kq_fma`, `m = 2..=16` multi-row f32 GEMVs, and
+  accelerated int8 dot (GCN, Vega, Polaris, older GPUs) to the full fp32 lineup
+  (`gemm.kq_fma`, `gemv.kq_fma`, `m = 2..=16` multi-row f32 GEMVs, and
   batched/paged fp32 MoE expert tiles) instead of emulated int8 paths.
 - **Cleaner `infr pull` progress and quiet `infr launch` handoff** — replaced
   raw `tracing` pull status lines with clean stderr summaries, high-contrast
@@ -913,13 +919,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   output is the same, bit for bit.
 - **Vulkan `hd=64` GQA-grouped decode, folded flash prefill, and SWA ring
   `Op::Rope` replay** — added `-DGQA_GROUP` `attn_decode_hd64*` builds (full
-  `_dyn`, `_sinks`, `_bda`, and `_dynac_ml` variants), GQA-folded `hd=64`
-  flash prefill (`attn_flash_own_fold{,_bm32,_bm16}_hd64` + `_fa`), and
-  record-once decode replay for SWA ring `Op::Rope`, lifting RX 7900 XTX
-  `gpt-oss-20b` (`MXFP4`) `tg64@d0` `220.65 -> 236.90 t/s` (`+7.4%`),
-  `tg64@d4096` `181.26 -> 218.45 t/s` (`+20.5%`), `tg64@d16384`
-  `126.31 -> 179.53 t/s` (`+42.1%`), and `pp2..pp8@d16384` by `+24.7%` to
-  `+48.8%`.
+  `_dyn`, `_sinks`, `_bda`, and `_dynac_ml` variants), GQA-folded `hd=64` flash
+  prefill (`attn_flash_own_fold{,_bm32,_bm16}_hd64` + `_fa`), and record-once
+  decode replay for SWA ring `Op::Rope`, lifting RX 7900 XTX `gpt-oss-20b`
+  (`MXFP4`) `tg64@d0` `220.65 -> 236.90 t/s` (`+7.4%`), `tg64@d4096`
+  `181.26 -> 218.45 t/s` (`+20.5%`), `tg64@d16384` `126.31 -> 179.53 t/s`
+  (`+42.1%`), and `pp2..pp8@d16384` by `+24.7%` to `+48.8%`.
 - **Vulkan `MXFP4` MoE prefill and decode speedup** — rewrote
   `native_gemm_mmq_mxfp4.comp` with a 128-thread `BK_BLKS=2` register-blocked
   tile (~10 KB LDS), fused 5-word `MXFP4` block prefetching, `uvec4` staging,
@@ -929,8 +934,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `2,373` to `3,226 t/s` on `pp4096@d16384` (`+35.9%`), and `171` to
   `218–221 t/s` on `tg64@d0` (`+28%`).
 - **Vulkan `mmq_wide` formats and Bonsai warp prefill tiles** — extended
-  `native_gemm_mmq_wide` to `Q4_0`, `IQ4_NL`, `IQ4_XS`, and `MXFP4` (`+15.5%`
-  on `Qwen3-0.6B-Q4_0` and `+17.2%` on `Qwen3-0.6B-IQ4_XS` `pp512` on Raphael
+  `native_gemm_mmq_wide` to `Q4_0`, `IQ4_NL`, `IQ4_XS`, and `MXFP4` (`+15.5%` on
+  `Qwen3-0.6B-Q4_0` and `+17.2%` on `Qwen3-0.6B-IQ4_XS` `pp512` on Raphael
   iGPU), added coopmat `A_GLOBAL` warp prefill tiles (`_ag`, `_n128_ag`,
   `_sk_ag`, `_fa`, and fused `-DUSE_RES` `_res` twins) for Bonsai `Q1_0`,
   `PQ1_0`, `TQ1_0`, and `PTQ1_0` plus `_res` builds for `Q2_0`/`PQ2_0`, and
@@ -941,19 +946,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and `IQ4_NL` KV caches (`attn_partial_dynac_ml_*_bda` + ring-wrapping
   `quant_kv_*_dyn` under `kv.inline_decode`; `+13.7%–14.4%` on RX 7900 XTX
   `tg64@d16k` and `+15.9%–27.4%` on Raphael `tg32@d4k`), and planar `Q8_0` /
-  `IQ4_NL` in-flash prefill dequantization at `hd=128` and `hd=256` under
-  opt-in `attn_flash.dequant`.
+  `IQ4_NL` in-flash prefill dequantization at `hd=128` and `hd=256` under opt-in
+  `attn_flash.dequant`.
 - **Vulkan non-coopmat `deltanet_prep_nc` and fused `-DQ8` `Op::DeltaNet`** —
   added a sub-32 KB (25,920 B LDS) non-coopmat FMA `deltanet_prep_nc` path for
   `DeltaNetRoute::ChunkedSplit` (lifting `f16_coopmat` and `head_k % 16 == 0`
   gates) and 20 fused `-DQ8` DeltaNet kernel builds across all routes to
   eliminate standalone `quant_q8` dispatches (verified bit-for-bit on RX 7900
   XTX and Raphael iGPU).
-- **Vulkan `head_dim == 256` GQA-folded FlashAttention, in-flash KV dequant,
-  and forced `attn_partial_mrows`** — added `attn_flash_own_fold{,_bm32,_bm16}_hd256`
-  (plus `_fa` twins), opt-in `-DSTAGE -DDEQUANT` builds (12,480 B LDS), and
-  `HD_MAX=256` `attn_partial_mrows` (`Mode::Force`), accelerating `Qwen3.5-4B`
-  small-M deep prefill on RX 7900 XTX by `+32.5%` to `+138.1%` (`pp4@d16k`
+- **Vulkan `head_dim == 256` GQA-folded FlashAttention, in-flash KV dequant, and
+  forced `attn_partial_mrows`** — added
+  `attn_flash_own_fold{,_bm32,_bm16}_hd256` (plus `_fa` twins), opt-in
+  `-DSTAGE -DDEQUANT` builds (12,480 B LDS), and `HD_MAX=256`
+  `attn_partial_mrows` (`Mode::Force`), accelerating `Qwen3.5-4B` small-M deep
+  prefill on RX 7900 XTX by `+32.5%` to `+138.1%` (`pp4@d16k`
   `138.5 -> 329.8 t/s`, `pp8@d16k` `336.6 -> 518.9 t/s`, `pp16@d16k`
   `577.6 -> 765.5 t/s`).
 - **Vulkan float prefill (`F32` `FmaWide` & `gemm.fma_wide_min_m`)** — routed
@@ -961,8 +967,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Linear+Add`) when `gemm.float_coopmat` is disabled while keeping `m = 2..=8`
   on row-tiled `native_gemv_f32_mrow{4,8}_v4`, exposed `gemm.fma_wide_min_m`
   (default `65`), and added `radv-rdna3-fma-wide-min-m = 9` (`1.93×–2.17×` on
-  `ERNIE-4.5-0.3B-PT` F16 `pp17..pp64`, `+36.6%` to `+65.9%` on `LFM3-1.7B`
-  F16, and `2.0×–2.77×` faster `F32` projections on `gemma-4-E2B`).
+  `ERNIE-4.5-0.3B-PT` F16 `pp17..pp64`, `+36.6%` to `+65.9%` on `LFM3-1.7B` F16,
+  and `2.0×–2.77×` faster `F32` projections on `gemma-4-E2B`).
 - **Vulkan `AttnTemp` & F16 `WriteKv` decode replay and wider `rmsnorm` Q8
   fusion** — added `-DUSE_PARAMS` decode replay for `Op::AttnTemp`
   (`attn_temp_dyn`) and standalone F16 `WriteKv` (`store_f16_f16_dyn` / `_bda`)
@@ -974,11 +980,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`attn_flash_sg_hd64` / `attn_flash_sg_hd64_fa`), lifting `gpt-oss-20b`
   `pp4096@d16384` on RX 7900 XTX from `449` to `2,295 t/s` (`5.11×`).
 - **Vulkan small-M int8 MoE formats and `EXPERT_GRID` live row masks** —
-  extended `small_m_int8_dtype_ok` and `native_mmv_id_multi.comp` beyond
-  `Q4_K` to `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`, and `IQ4_NL` (+49.4% on
-  `gpt-oss-20b` `pp4` on RX 7900 XTX), and added `EXPERT_GRID` `live` row
-  masking to the remaining 11 `native_gemm_mmq_*.comp` shaders so partial
-  expert tiles skip dead-row math.
+  extended `small_m_int8_dtype_ok` and `native_mmv_id_multi.comp` beyond `Q4_K`
+  to `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`, and `IQ4_NL` (+49.4% on `gpt-oss-20b`
+  `pp4` on RX 7900 XTX), and added `EXPERT_GRID` `live` row masking to the
+  remaining 11 `native_gemm_mmq_*.comp` shaders so partial expert tiles skip
+  dead-row math.
 
 ### Fixed
 
@@ -994,10 +1000,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `yarn_attn_factor` for `deepseek2`, `deepseek32`, and `glm-dsa` (matching
   `mistral4`/`mistral-large4` and current `llama.cpp`), preserving defaults when
   omitted.
-- **`deepseek2` models with trailing MTP layers (such as GLM 4.7 Lite) now
-  load cleanly** — allowed `nextn_predict_layers` on `deepseek2` (`n_layer =
-  block_count - nextn_predict_layers`, skipping trailing `blk.{l}.*` and
-  `nextn.*` tensors instead of refusing the file).
+- **`deepseek2` models with trailing MTP layers (such as GLM 4.7 Lite) now load
+  cleanly** — allowed `nextn_predict_layers` on `deepseek2`
+  (`n_layer = block_count - nextn_predict_layers`, skipping trailing `blk.{l}.*`
+  and `nextn.*` tensors instead of refusing the file).
 - **Multi-turn tool-call KV prefix reuse** — `ChatStream` holds pure leading
   whitespace (up to `REASONING_WS_MAX_BYTES`) before `<tool_call>` /
   `<|tool_call>` openers and settles it with the call instead of emitting a

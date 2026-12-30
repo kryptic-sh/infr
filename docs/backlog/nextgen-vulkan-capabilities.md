@@ -28,11 +28,5 @@ Owed:
   `moe_f16_coopvec_gemv_matches_host`, then validate `gemv.coopvec` and
   `moe.coopvec` and measure `moe.coopvec` against `native_idm_f16`. Read the
   mapping caveat in `docs/kernel-tuning.md` before judging a slow result.
-- **The coopvec kernels' f16 activation range:** an activation past 65504
-  becomes inf (the down projection's input is not normalised). A scaled input,
-  or an F32-input entry where a device lists one, would close it.
 - **Native FP4 (`E2M1`) coopmat kernels** are blocked until glslang accepts E2M1
   cooperative-matrix components ([`kernel-tuning.md`](../kernel-tuning.md)).
-- **Naming nit:** `native_gemm_f8cm_q8_0.comp`'s `-DUSE_CM2` callback
-  `descaleElem` lacks the domain prefix GLSL helpers take (it would be
-  `gemm_f8cm_descale`); for a change that touches that shader anyway.

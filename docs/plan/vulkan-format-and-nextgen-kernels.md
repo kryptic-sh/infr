@@ -1,7 +1,8 @@
 # Vulkan format completeness and next-generation kernels
 
-**Status:** in progress (2026-12-30; Slices 1–3 and 5 done, Slice 4 not
-started). Follows
+**Status:** done for all actionable items (2026-12-30; Slices 1–5 done, except
+RDNA4 FP8 KV which remains gated on owner decision in
+[`rdna4-matrix-units`](../backlog/rdna4-matrix-units.md)). Follows
 [`docs/internals/shader-guidelines.md`](../internals/shader-guidelines.md):
 single-body `#ifdef` variants, `spirv-val` (`shader_builtin_lint`), CPU/oracle
 parity (`seam_op_parity`), `precision_table.rs` / `precision_tokens/*.snap`
@@ -71,7 +72,7 @@ synchronization, and decode-replay eligibility.
   `precision_table.rs`, `precision_tokens/*.snap`, and
   `tuning/snapshots/*.toml`.
 
-## Slice 4 — Next-gen vendor extensions
+## Slice 4 — Next-gen vendor extensions (done except gated RDNA4 FP8 KV)
 
 All kernels in this slice are **opt-in, `spirv-val`- and parity-gated, and
 default off until validated on target hardware**, following the one-writer rule

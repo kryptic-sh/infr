@@ -34,10 +34,11 @@ turned out not to be this: it is the AMD Windows driver's `tanh`.
   `[max(base, lo), qpos1)` and `attn_decode.comp` loops over `[j0, j1)` inside
   `[lo, kv_len)`. Metal's `attnvec_body`, `attnvec_split_body`,
   `attnvec_q_body`, `attnflash_f16kv`, `attnflash2_f16kv_t`,
-  `attnflash2_f16kv_rego_t`, and `attnflash2_q8kv_t` skip `pw == 0` on
-  edge/diagonal blocks and decode blocks
+  `attnflash2_f16kv_rego_t`, `attnflash2_q8kv_t`, and `attnflash2_gqa_f16kv_t`
+  skip `pw == 0` on edge/diagonal blocks and decode blocks
   (`crates/infr-metal/tests/parity/attention.rs`,
-  `crates/infr-metal/tests/parity/attention_decode_split.rs`). On `attnflash2`
+  `crates/infr-metal/tests/parity/attention_decode_split.rs`,
+  `crates/infr-metal/tests/parity/attention_gqa.rs`). On `attnflash2`
   edge/diagonal blocks, a live key whose `2^15`-scaled weight underflows to `0`
   in `half` (`< 2^-40`) also skips its V load, while interior blocks still carry
   it through the MMA. The CPU attention

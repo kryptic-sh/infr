@@ -1519,6 +1519,407 @@ typedef decltype(attnflash2_canvas_f16kv_t<256, 4, 64>) attnflash2_canvas_t;
 template [[host_name("attnflash2_canvas_f16kv_hd256")]]
 kernel attnflash2_canvas_t attnflash2_canvas_f16kv_t<256, 4, 64>;
 
+// ---- GQA-packed, split-KV, register-resident-O cooperative flash attention for small-batch
+// causal prefill (f16 KV cache, hd 64/128/256): packs all `gqa = n_head / n_kv` query heads
+// sharing a KV head into the QT-row query tile so each KV row is read once per tile instead of
+// `gqa` times, splits the active KV block range across `n_splits` threadgroups so few-tile
+// launches occupy all GPU cores, and gives each simdgroup an independent KV slice with `O` held in
+// registers (zero `threadgroup_barrier` inside the KV loop). Reads f32 `q` directly and converts
+// to half during shared staging, eliminating the separate `cast_f32_f16` dispatch. Tail K
+// fragment loads stop at `(abs_max + 1).next_multiple_of(8)` (exact `FlashKernel::Coop` read-fit
+// contract). Diagonal blocks run a per-row scalar P*V pass skipping `pw == 0` so non-finite V
+// under masked keys never enters a row that masks it; if any row in a simdgroup gets a non-finite
+// score (e.g. a NaN query), subsequent rescales run per-row instead of via diagonal matrix multiply
+// so one row's NaN never bleeds across the tile. A `static_assert` enforces `KV_SG >= 2` and
+// `KV_SG * C > QT - 1` so no simdgroup can ever execute a partial-live V block followed by another
+// block (keeping the fast diagonal `simdgroup_multiply` safe from live non-finite V leaks).
+struct AttnGqaParams {
+    uint rows;
+    uint n_head;
+    uint n_kv;
+    float scale;
+    uint pos;
+    uint n_splits;
+};
+
+struct AttnReduceParams {
+    uint rows;
+    uint n_head;
+    uint head_dim;
+    uint n_splits;
+};
+
+template<uint hd, uint NSG, uint C, uint CSPLIT>
+kernel void attnflash2_gqa_f16kv_t(device const float* q          [[buffer(0)]],
+                                   device const half*  k          [[buffer(1)]],
+                                   device const half*  v          [[buffer(2)]],
+                                   device float*       dst        [[buffer(3)]],
+                                   device float*       partial_o  [[buffer(4)]],
+                                   device float*       partial_ml [[buffer(5)]],
+                                   constant AttnGqaParams& p      [[buffer(6)]],
+                                   uint3  tgpig [[threadgroup_position_in_grid]],
+                                   ushort sgitg [[simdgroup_index_in_threadgroup]],
+                                   ushort tiisg [[thread_index_in_simdgroup]]) {
+    constexpr uint QT = 8u;
+    constexpr uint NQ = QT / NSG;
+    constexpr uint hd4 = hd / 4u;
+    constexpr uint KV_SG = NSG / CSPLIT;
+    static_assert(KV_SG >= 2u && C > QT - 1u,
+                  "C > QT - 1 ensures at most two consecutive blocks are partial-live, and "
+                  "KV_SG >= 2 ensures no simdgroup runs a partial-live block followed by another "
+                  "block; relaxing this requires latching has_nonfinite_o from O");
+    constexpr uint NO = (hd / 8u) / CSPLIT;
+    constexpr uint NC = C / 8u;
+
+    threadgroup half  sq[QT * hd];
+    threadgroup float ss[NSG * QT * C];       // per-SG scores / float P; reused as merge_buf
+    threadgroup float tgD[NSG * 64u];         // per-SG diagonal rescale / edge tmp_o
+    threadgroup float tgM[NSG * QT];
+    threadgroup float tgS[NSG * QT];
+
+    uint kv_sg = sgitg / CSPLIT;
+    uint col_sg = sgitg % CSPLIT;
+    uint d_base = col_sg * (NO * 8u);
+
+    uint gqa = p.n_head / p.n_kv;
+    uint q_total = p.rows * gqa;
+    uint ntq = (q_total + QT - 1u) / QT;
+    uint split = tgpig.x % p.n_splits;
+    uint tile = tgpig.x / p.n_splits;
+    uint qt = tile % ntq;
+    uint kvh = tile / ntq;
+    uint q0 = qt * QT;
+
+    // Stage f32 Q directly as f16 into shared, packing `gqa` query heads per row block.
+    for (uint jj = 0u; jj < NQ; jj++) {
+        uint j = jj * NSG + sgitg;
+        uint q_idx = q0 + j;
+        bool live = q_idx < q_total;
+        uint q_clamped = live ? q_idx : (q_total - 1u);
+        uint ti = q_clamped / gqa;
+        uint h = kvh * gqa + (q_clamped % gqa);
+        device const float4* q4 = (device const float4*)(q + ((ulong)ti * p.n_head + h) * hd);
+        threadgroup half4* sq4 = (threadgroup half4*)sq + j * hd4;
+        for (uint i = tiisg; i < hd4; i += 32u) {
+            sq4[i] = live ? half4(q4[i]) : half4(0.0h);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Active causal KV span over live rows in this tile, partitioned contiguously across `n_splits`.
+    uint q_last = min(q0 + QT, q_total) - 1u;
+    uint ti_min = q0 / gqa;
+    uint ti_max = q_last / gqa;
+    uint abs_min = p.pos + ti_min;
+    uint abs_max = p.pos + ti_max;
+    uint blk_end = (abs_max / C) + 1u;
+    uint split_blk_lo = (uint)(((ulong)split * blk_end) / p.n_splits);
+    uint split_blk_hi = (uint)(((ulong)(split + 1u) * blk_end) / p.n_splits);
+
+    ulong kvstride = (ulong)p.n_kv * hd;
+    uint row_j = tiisg >> 2;                  // 0..7 (4 lanes per query row)
+    uint col_g = tiisg & 3u;                  // 0..3 (8 consecutive KV cols per lane)
+    uint q_row_idx = q0 + row_j;
+    bool row_live = q_row_idx < q_total;
+    uint absr = p.pos + (q_row_idx / gqa);
+
+    threadgroup float* ss_sg = ss + sgitg * (QT * C);
+    threadgroup float* tgD_sg = tgD + sgitg * 64u;
+
+    simdgroup_float8x8 oa[NO];
+    for (uint ii = 0u; ii < NO; ii++) {
+        oa[ii] = simdgroup_float8x8(0.0f);
+    }
+    float m_sg = -MAXFLOAT / 2;
+    float s_sg = 0.0f;
+    bool has_nonfinite_o = false;
+
+    // Independent per-KV-simdgroup loop: zero threadgroup_barrier inside.
+    for (uint blk = split_blk_lo + kv_sg; blk < split_blk_hi; blk += KV_SG) {
+        uint ic = blk * C;
+        // 1. Q * K^T (8 x C): guard every 8-row K fragment load at abs_max.
+        {
+            device const half* pk = k + ((ulong)ic * p.n_kv + kvh) * hd;
+            threadgroup float* ps = ss_sg;
+            for (uint cc = 0u; cc < NC; cc++) {
+                simdgroup_float8x8 mqk = simdgroup_float8x8(0.0f);
+                if (ic + 8u * cc <= abs_max) {
+                    for (uint i = 0u; i < hd; i += 16u) {
+                        simdgroup_half8x8 mq, mk;
+                        simdgroup_load(mq, sq + i, hd);
+                        simdgroup_load(mk, pk + i, kvstride, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(mqk, mq, mk, mqk);
+                        simdgroup_load(mq, sq + i + 8u, hd);
+                        simdgroup_load(mk, pk + i + 8u, kvstride, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(mqk, mq, mk, mqk);
+                    }
+                }
+                simdgroup_store(mqk, ps, C);
+                pk += 8ul * kvstride;
+                ps += 8u;
+            }
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        // 2. Online softmax: 4 lanes per row, 8 cols (two float4) per lane.
+        bool interior = (ic + C - 1u <= abs_min);
+        threadgroup float4* ss4 = (threadgroup float4*)(ss_sg + row_j * C) + col_g * 2u;
+        float4 r0 = ss4[0] * p.scale;
+        float4 r1 = ss4[1] * p.scale;
+        uint c_base = ic + col_g * 8u;
+        bool v0 = row_live && (c_base + 0u <= absr);
+        bool v1 = row_live && (c_base + 1u <= absr);
+        bool v2 = row_live && (c_base + 2u <= absr);
+        bool v3 = row_live && (c_base + 3u <= absr);
+        bool v4 = row_live && (c_base + 4u <= absr);
+        bool v5 = row_live && (c_base + 5u <= absr);
+        bool v6 = row_live && (c_base + 6u <= absr);
+        bool v7 = row_live && (c_base + 7u <= absr);
+
+        bool score_nan = (v0 && isnan(r0.x)) || (v1 && isnan(r0.y))
+                      || (v2 && isnan(r0.z)) || (v3 && isnan(r0.w))
+                      || (v4 && isnan(r1.x)) || (v5 && isnan(r1.y))
+                      || (v6 && isnan(r1.z)) || (v7 && isnan(r1.w));
+        uint nf = score_nan ? 1u : 0u;
+        nf |= simd_shuffle_xor(nf, 2u);
+        nf |= simd_shuffle_xor(nf, 1u);
+        score_nan = (nf != 0u);
+
+        float lmax = m_sg;
+        lmax = max(lmax, max(v0 ? r0.x : -MAXFLOAT / 2, v1 ? r0.y : -MAXFLOAT / 2));
+        lmax = max(lmax, max(v2 ? r0.z : -MAXFLOAT / 2, v3 ? r0.w : -MAXFLOAT / 2));
+        lmax = max(lmax, max(v4 ? r1.x : -MAXFLOAT / 2, v5 ? r1.y : -MAXFLOAT / 2));
+        lmax = max(lmax, max(v6 ? r1.z : -MAXFLOAT / 2, v7 ? r1.w : -MAXFLOAT / 2));
+        lmax = max(lmax, simd_shuffle_xor(lmax, 2u));
+        float mnew = score_nan ? NAN : max(lmax, simd_shuffle_xor(lmax, 1u));
+
+        float4 p0 = float4(v0 ? exp(r0.x - mnew) : 0.0f,
+                           v1 ? exp(r0.y - mnew) : 0.0f,
+                           v2 ? exp(r0.z - mnew) : 0.0f,
+                           v3 ? exp(r0.w - mnew) : 0.0f);
+        float4 p1 = float4(v4 ? exp(r1.x - mnew) : 0.0f,
+                           v5 ? exp(r1.y - mnew) : 0.0f,
+                           v6 ? exp(r1.z - mnew) : 0.0f,
+                           v7 ? exp(r1.w - mnew) : 0.0f);
+        ss4[0] = p0;
+        ss4[1] = p1;
+
+        float lsum = (p0.x + p0.y) + (p0.z + p0.w) + (p1.x + p1.y) + (p1.z + p1.w);
+        lsum += simd_shuffle_xor(lsum, 2u);
+        lsum += simd_shuffle_xor(lsum, 1u);
+
+        float corr = (s_sg == 0.0f || m_sg == mnew) ? 1.0f : exp(m_sg - mnew);
+        bool any_rescale = simd_any(corr != 1.0f);
+        bool any_nf = simd_any(!isfinite(mnew)) || has_nonfinite_o;
+        if (any_rescale) {
+            if (any_nf) {
+                if (col_g == 0u) {
+                    tgM[sgitg * QT + row_j] = corr;
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                for (uint ii = 0u; ii < NO; ii++) {
+                    simdgroup_store(oa[ii], tgD_sg, 8u);
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                    for (uint e = tiisg; e < 64u; e += 32u) {
+                        uint r = e >> 3;
+                        tgD_sg[e] *= tgM[sgitg * QT + r];
+                    }
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                    simdgroup_load(oa[ii], tgD_sg, 8u);
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                }
+            } else {
+                if (col_g == 0u) {
+                    threadgroup float* drow = tgD_sg + row_j * 8u;
+                    for (uint cc = 0u; cc < 8u; cc++) {
+                        drow[cc] = (cc == row_j) ? corr : 0.0f;
+                    }
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                simdgroup_float8x8 df;
+                simdgroup_load(df, tgD_sg, 8u);
+                for (uint ii = 0u; ii < NO; ii++) {
+                    simdgroup_float8x8 tmp;
+                    simdgroup_multiply(tmp, df, oa[ii]);
+                    oa[ii] = tmp;
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+            }
+        }
+        has_nonfinite_o = any_nf;
+        s_sg = s_sg * corr + lsum;
+        m_sg = mnew;
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        // 3. O += P * V.
+        if (interior) {
+            device const half* pv = v + ((ulong)ic * p.n_kv + kvh) * hd + d_base;
+            for (uint cc = 0u; cc < NC; cc++) {
+                simdgroup_float8x8 mp;
+                simdgroup_load(mp, ss_sg + 8u * cc, C);
+                for (uint ii = 0u; ii < NO; ii++) {
+                    simdgroup_half8x8 mv;
+                    simdgroup_load(mv, pv + 8u * ii, kvstride);
+                    simdgroup_multiply_accumulate(oa[ii], mp, mv, oa[ii]);
+                }
+                pv += 8ul * kvstride;
+            }
+        } else {
+            uint nkeys = min(C, abs_max - ic + 1u);
+            for (uint ii = 0u; ii < NO; ii++) {
+                simdgroup_store(oa[ii], tgD_sg, 8u);
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                for (uint e = tiisg; e < 64u; e += 32u) {
+                    uint r = e >> 3;
+                    uint d = e & 7u;
+                    float acc = tgD_sg[e];
+                    if (q0 + r < q_total) {
+                        threadgroup const float* ps_r = ss_sg + r * C;
+                        for (uint kk = 0u; kk < nkeys; kk++) {
+                            float pw = ps_r[kk];
+                            if (pw != 0.0f) {
+                                acc += pw * (float)v[((ulong)(ic + kk) * p.n_kv + kvh) * hd + d_base + ii * 8u + d];
+                            }
+                        }
+                    }
+                    tgD_sg[e] = acc;
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                simdgroup_load(oa[ii], tgD_sg, 8u);
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+            }
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    // Final KV_SG merge per column slice (1 KB reused from `ss` for any head_dim).
+    if (col_g == 0u) {
+        tgM[sgitg * QT + row_j] = m_sg;
+        tgS[sgitg * QT + row_j] = s_sg;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float gm = -INFINITY;
+    for (uint kv = 0u; kv < KV_SG; kv++) {
+        uint sg = kv * CSPLIT + col_sg;
+        float ls = tgS[sg * QT + row_j];
+        float ms = tgM[sg * QT + row_j];
+        if (ls != 0.0f) {
+            gm = max(gm, ms);
+        }
+    }
+    float gl = 0.0f;
+    float w[KV_SG];
+    for (uint kv = 0u; kv < KV_SG; kv++) {
+        uint sg = kv * CSPLIT + col_sg;
+        float ls = tgS[sg * QT + row_j];
+        float ms = tgM[sg * QT + row_j];
+        w[kv] = (ls != 0.0f) ? exp(ms - gm) : 0.0f;
+        gl += ls * w[kv];
+    }
+
+    threadgroup float* merge_buf = ss;
+    for (uint ii = 0u; ii < NO; ii++) {
+        simdgroup_store(oa[ii], merge_buf + sgitg * 64u, 8u);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (kv_sg == 0u && row_live) {
+            uint ti = q_row_idx / gqa;
+            uint h = kvh * gqa + (q_row_idx % gqa);
+            uint d0 = d_base + ii * 8u + col_g * 2u;
+            float inv_gl = (p.n_splits == 1u) ? ((gl == 0.0f) ? 0.0f : (1.0f / gl)) : 1.0f;
+            float v0 = 0.0f;
+            float v1 = 0.0f;
+            for (uint kv = 0u; kv < KV_SG; kv++) {
+                uint sg = kv * CSPLIT + col_sg;
+                float ws = w[kv];
+                if (ws != 0.0f) {
+                    v0 += merge_buf[sg * 64u + row_j * 8u + col_g * 2u + 0u] * ws;
+                    v1 += merge_buf[sg * 64u + row_j * 8u + col_g * 2u + 1u] * ws;
+                }
+            }
+            device float* out_ptr = (p.n_splits == 1u)
+                ? (dst + ((ulong)ti * p.n_head + h) * hd + d0)
+                : (partial_o + (((ulong)split * p.rows + ti) * p.n_head + h) * hd + d0);
+            out_ptr[0] = v0 * inv_gl;
+            out_ptr[1] = v1 * inv_gl;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (p.n_splits > 1u && kv_sg == 0u && col_sg == 0u && col_g == 0u && row_live) {
+        uint ti = q_row_idx / gqa;
+        uint h = kvh * gqa + (q_row_idx % gqa);
+        ulong ml_idx = (((ulong)split * p.rows + ti) * p.n_head + h) * 2u;
+        partial_ml[ml_idx + 0u] = (gl == 0.0f) ? -INFINITY : gm;
+        partial_ml[ml_idx + 1u] = gl;
+    }
+}
+
+typedef decltype(attnflash2_gqa_f16kv_t<64, 4, 32, 1>) attnflash2_gqa_hd64_t;
+template [[host_name("attnflash2_gqa_f16kv_hd64")]] kernel attnflash2_gqa_hd64_t attnflash2_gqa_f16kv_t<64, 4, 32, 1>;
+typedef decltype(attnflash2_gqa_f16kv_t<128, 4, 32, 2>) attnflash2_gqa_hd128_t;
+template [[host_name("attnflash2_gqa_f16kv_hd128")]] kernel attnflash2_gqa_hd128_t attnflash2_gqa_f16kv_t<128, 4, 32, 2>;
+typedef decltype(attnflash2_gqa_f16kv_t<256, 4, 32, 2>) attnflash2_gqa_hd256_t;
+template [[host_name("attnflash2_gqa_f16kv_hd256")]] kernel attnflash2_gqa_hd256_t attnflash2_gqa_f16kv_t<256, 4, 32, 2>;
+
+// Reduction kernel for split-KV `attnflash2_gqa_f16kv_*`: one simdgroup (32 lanes) per (row, head).
+// `tg_w` size matches `policy::ATTN_GQA_MAX_SPLITS` (32).
+constant constexpr uint ATTN_GQA_MAX_SPLITS = 32u;
+kernel void attnflash2_gqa_reduce_f32(device const float* partial_o  [[buffer(0)]],
+                                      device const float* partial_ml [[buffer(1)]],
+                                      device float*       dst        [[buffer(2)]],
+                                      constant AttnReduceParams& p   [[buffer(3)]],
+                                      uint3 tgpig [[threadgroup_position_in_grid]],
+                                      uint  lane  [[thread_index_in_simdgroup]]) {
+    uint pair = tgpig.x;
+    uint total_pairs = p.rows * p.n_head;
+    if (pair >= total_pairs) return;
+    ulong pair_stride = (ulong)total_pairs;
+    ulong out_base = (ulong)pair * p.head_dim;
+
+    float lm = -INFINITY;
+    if (lane < p.n_splits) {
+        ulong ml_idx = ((ulong)lane * pair_stride + pair) * 2u;
+        float ms = partial_ml[ml_idx + 0u];
+        float ls = partial_ml[ml_idx + 1u];
+        if (ls != 0.0f) {
+            lm = ms;
+        }
+    }
+    float gm = simd_max(lm);
+
+    threadgroup float tg_w[ATTN_GQA_MAX_SPLITS];
+    float ll = 0.0f;
+    if (lane < p.n_splits) {
+        ulong ml_idx = ((ulong)lane * pair_stride + pair) * 2u;
+        float ms = partial_ml[ml_idx + 0u];
+        float ls = partial_ml[ml_idx + 1u];
+        float ws = (ls != 0.0f) ? exp(ms - gm) : 0.0f;
+        tg_w[lane] = ws;
+        ll = ls * ws;
+    }
+    float gl = simd_sum(ll);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (gl == 0.0f) {
+        for (uint d = lane; d < p.head_dim; d += 32u) {
+            dst[out_base + d] = 0.0f;
+        }
+        return;
+    }
+    float inv_gl = 1.0f / gl;
+    for (uint d = lane; d < p.head_dim; d += 32u) {
+        float acc = 0.0f;
+        for (uint s = 0u; s < p.n_splits; s++) {
+            float ws = tg_w[s];
+            if (ws != 0.0f) {
+                acc += partial_o[((ulong)s * pair_stride + pair) * p.head_dim + d] * ws;
+            }
+        }
+        dst[out_base + d] = acc * inv_gl;
+    }
+}
+
 // Shared single 32-key block step for `attnvec_body` (`O_REG = false`, accumulating into
 // threadgroup `so4`) and `attnvec_split_body` (`O_REG = true`, accumulating into register `o_reg`).
 // Callers seed `M = -MAXFLOAT / 2`: MSL `max(x, y)` drops NaN with either floor and `exp(s - M)`

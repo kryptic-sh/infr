@@ -1,19 +1,13 @@
-# Metal's only numbers are from July, with no device page
+# Q2_K and Q3_K: `kernels.metal.kquant_native` on and off are unmeasured
 
 2026-12-12.
 
 **Tag:** metal · perf · **Blocked on:** a Mac
 
-The only Metal figures are in `docs/backends/metal.md` ("Numbers (M3 Pro
-18-core, `infr compare --sweep --dev MTL0`)", state as of 2026-07-05): decode
-about 0.89–1.00× of llama.cpp's Metal backend, prefill 0.80–0.92×. They carry no
-per-row date, there is no Mac page under `docs/perf/devices/` and no Metal row
-in `docs/perf/results.md`, and five months of changes have landed since. Owed:
-an `infr compare --sweep` on a Mac against llama.cpp Metal, with the 16k and 32k
-depth cells and both tools' raw t/s, recorded on a new device page and in
-`results.md`. The goal (beat llama.cpp on every supported model) cannot be
-judged on Metal without it. When fresh numbers land, drop the provenance note
-above the table in `docs/backends/metal.md` along with the old table.
-
-Include Q2_K and Q3_K with `kernels.metal.kquant_native` on and off: both read
-natively by default, though pull request 45 measured native 2% and 8% slower.
+Both `Q2_K` and `Q3_K` read natively on Metal by default (the K-quants are gated
+by `kernels.metal.kquant_native`), though pull request 45 measured native 2% and
+8% slower. No standard sweep has run both values on an M3 Pro: run
+`infr compare --standard --dev MTL0` on `Q2_K` and `Q3_K` files with
+`--set kernels.metal.kquant_native=true|false` (or
+`INFR_METAL_KQUANT_NATIVE=1|0`), and put the cells and raw t/s on
+[`apple-m3-pro-metal.md`](../perf/devices/apple-m3-pro-metal.md).

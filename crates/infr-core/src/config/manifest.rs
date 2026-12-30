@@ -187,6 +187,7 @@ knobs! {
     "INFR_METAL_F32_RT"        => "kernels.metal.f32_rt",        Switch, Error, "1";
     "INFR_METAL_KQUANT_NATIVE" => "kernels.metal.kquant_native", Switch, Error, "1";
     "INFR_METAL_Q5K_RT"        => "kernels.metal.q5k_rt",        Switch, Error, "1";
+    "INFR_METAL_SMM"           => "kernels.metal.smm",           Switch, Error, "1";
     "INFR_METAL_RMSNORM_VEC4"  => "kernels.metal.rmsnorm_vec4",  Switch, Error, "1";
     "INFR_METAL_CONV1D_PAR"    => "kernels.metal.conv1d_par",    Switch, Error, "1";
     "INFR_METAL_DN_GATE_PREP"  => "kernels.metal.dn_gate_prep",  Switch, Error, "1";

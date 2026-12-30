@@ -10,7 +10,7 @@ use infr_core::config::Config;
 use std::sync::Arc;
 
 // naive reference matmul: dst[r,o] = sum_i x[r,i] * w[o,i]   (w row-major [out_f, in_f])
-fn ref_linear(x: &[f32], w: &[f32], m: usize, in_f: usize, out_f: usize) -> Vec<f32> {
+pub fn ref_linear(x: &[f32], w: &[f32], m: usize, in_f: usize, out_f: usize) -> Vec<f32> {
     let mut out = vec![0f32; m * out_f];
     for r in 0..m {
         for o in 0..out_f {
@@ -127,10 +127,42 @@ pub fn check_quant_linear_parity_impl(
     tol: f32,
     half_ops: bool,
 ) {
+    check_quant_linear_parity_cfg(
+        dtype,
+        wbytes,
+        (m, in_f, out_f),
+        tol,
+        half_ops,
+        Config::default(),
+    );
+}
+
+pub fn check_quant_linear_parity_no_smm(
+    dtype: DType,
+    wbytes: Vec<u8>,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    tol: f32,
+    half_ops: bool,
+) {
+    let mut cfg = Config::default();
+    cfg.kernels.metal.smm = false;
+    check_quant_linear_parity_cfg(dtype, wbytes, (m, in_f, out_f), tol, half_ops, cfg);
+}
+
+fn check_quant_linear_parity_cfg(
+    dtype: DType,
+    wbytes: Vec<u8>,
+    (m, in_f, out_f): (usize, usize, usize),
+    tol: f32,
+    half_ops: bool,
+    cfg: Config,
+) {
     use infr_gguf::dequant::dequant_block;
     let mut xs = rand_f32(m * in_f, 24);
     let mut wref = dequant_block(dtype, &wbytes).unwrap();
-    // Half-fragment GEMM path (m >= 16): the kernel rounds weights and activations to f16, so
+    // Half-fragment GEMM path (`cmm`/`hmm`): the kernel rounds weights and activations to f16, so
     // the reference mirrors that rounding — the comparison then checks the kernel, not f16.
     if half_ops {
         for v in xs.iter_mut().chain(wref.iter_mut()) {
@@ -154,7 +186,7 @@ pub fn check_quant_linear_parity_impl(
     });
     let bound = vec![(x, f32_bytes(&xs)), (w, wbytes)];
     let mtl = run(
-        &MetalBackend::new().expect("metal backend"),
+        &MetalBackend::new_with(Arc::new(cfg)).expect("metal backend"),
         &g,
         &bound,
         dst,
@@ -1507,6 +1539,24 @@ fn check_large_activation_gemm_parity(
     tol: f32,
     expect_kerns: &[&str],
 ) {
+    check_large_activation_gemm_parity_cfg(
+        dtype,
+        wbytes,
+        (m, in_f, out_f),
+        tol,
+        expect_kerns,
+        Config::default(),
+    );
+}
+
+fn check_large_activation_gemm_parity_cfg(
+    dtype: DType,
+    wbytes: Vec<u8>,
+    (m, in_f, out_f): (usize, usize, usize),
+    tol: f32,
+    expect_kerns: &[&str],
+    cfg: Config,
+) {
     use infr_gguf::dequant::dequant_block;
     let mut xs = rand_f32(m * in_f, 240);
     // Scale odd rows (and row 0) past half::f16::MAX (65504.0) while leaving other rows normal.
@@ -1534,7 +1584,8 @@ fn check_large_activation_gemm_parity(
         w_off: 0,
     });
     let bound = vec![(x, f32_bytes(&xs)), (w, wbytes)];
-    let be = MetalBackend::new().expect("metal backend");
+    let be = MetalBackend::new_with(Arc::new(cfg)).expect("metal backend");
+    be.observe_dispatches(true);
     let mtl = run(&be, &g, &bound, dst, m * out_f);
     let names = be.dispatched_kernel_names();
     for &k in expect_kerns {
@@ -1575,17 +1626,75 @@ fn linear_large_activations_cmm_parity() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_large_activations_cmm_ks_parity() {
-    // m=12 with deep k=2048 and out_f=256 engages split-K `linear_q4k_cmm_ks` + `cmm_ks_reduce`.
+    // m=12 with deep k=2048 and out_f=256 engages split-K `linear_q4k_cmm_ks` + `cmm_ks_reduce`
+    // when SMM is switched off.
     let (m, in_f, out_f) = (12usize, 2048usize, 256usize);
-    check_large_activation_gemm_parity(
+    let mut cfg = Config::default();
+    cfg.kernels.metal.smm = false;
+    check_large_activation_gemm_parity_cfg(
         DType::Q4K,
         synth_q4k(out_f * in_f, 242),
-        m,
-        in_f,
-        out_f,
+        (m, in_f, out_f),
         5e-3,
         &["row_scale_f16", "linear_q4k_cmm_ks", "cmm_ks_reduce"],
+        cfg,
     );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_large_activations_smm_parity() {
+    // Same loud rows (~1e5, past f16 max) through pure-f32 `linear_q4k_smm_rt2` — verifies SMM
+    // skips `row_scale_f16` and stays finite and accurate against the f32 reference.
+    let (m, in_f, out_f) = (12usize, 2048usize, 256usize);
+    let mut xs = rand_f32(m * in_f, 240);
+    for r in 0..m {
+        if r == 0 || r % 2 == 1 {
+            for c in 0..in_f {
+                xs[r * in_f + c] *= 1.0e5;
+            }
+        }
+    }
+    let wbytes = synth_q4k(out_f * in_f, 242);
+    let wref = infr_gguf::dequant::dequant_block(DType::Q4K, &wbytes).unwrap();
+    let reference = ref_linear(&xs, &wref, m, in_f, out_f);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q4K));
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let bound = vec![(x, f32_bytes(&xs)), (w, wbytes)];
+    let be = MetalBackend::new().expect("metal backend");
+    be.observe_dispatches(true);
+    let mtl = run(&be, &g, &bound, dst, m * out_f);
+    let names = be.dispatched_kernel_names();
+    assert!(
+        names.contains(&"linear_q4k_smm_rt2"),
+        "expected linear_q4k_smm_rt2; saw {names:?}"
+    );
+    assert!(
+        !names.contains(&"row_scale_f16"),
+        "SMM should not dispatch row_scale_f16; saw {names:?}"
+    );
+    for (i, (&r, &mm)) in reference.iter().zip(mtl.iter()).enumerate() {
+        assert!(
+            mm.is_finite(),
+            "Q4K elem {i}: non-finite metal={mm} (ref={r})"
+        );
+        let err = (r - mm).abs() / r.abs().max(1.0);
+        assert!(
+            err <= 1e-3,
+            "Q4K elem {i}: ref={r} metal={mm} err={err} > 1e-3"
+        );
+    }
 }
 
 #[test]
@@ -1689,7 +1798,12 @@ fn linear_expanded_quant_mrv_matches_dequant_reference() {
             w_off: 0,
         });
         let bound = vec![(x, f32_bytes(&xs)), (w, wbytes.clone())];
-        let be = MetalBackend::new().expect("metal backend");
+        // Disable SMM so m=5 still exercises the `_mrv` route for all 12 formats (including IQ4_NL,
+        // whose RT exception covers m=2..=4).
+        let mut cfg = Config::default();
+        cfg.kernels.metal.smm = false;
+        let be = MetalBackend::new_with(Arc::new(cfg)).expect("metal backend");
+        be.observe_dispatches(true);
         let mtl = run(&be, &g, &bound, dst, m * out_f);
         let names = be.dispatched_kernel_names();
         assert!(

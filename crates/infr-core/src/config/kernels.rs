@@ -140,6 +140,9 @@ cfg_struct! {
         kquant_native: bool = true,
         /// `INFR_METAL_Q5K_RT`.
         q5k_rt: bool = true,
+        /// `INFR_METAL_SMM`: register-tiled `simdgroup_float8x8` quantized `Linear` for 4 to 16
+        /// rows with `in_f` divisible by 64.
+        smm: bool = true,
         /// `INFR_METAL_RMSNORM_VEC4`.
         rmsnorm_vec4: bool = true,
         /// `INFR_METAL_CONV1D_PAR`.

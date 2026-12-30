@@ -6,11 +6,13 @@
 #![cfg(target_os = "macos")]
 
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
+use infr_core::config::Config;
 use infr_core::graph::{AttnMask, Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_cpu::CpuBackend;
 use infr_metal::MetalBackend;
 use infr_testkit::lcg_bytes;
+use std::sync::Arc;
 
 mod attention;
 mod attention_kv;
@@ -30,6 +32,7 @@ mod norm_rope;
 mod quant_synth;
 mod recurrent;
 mod resident_decode;
+mod smm;
 mod split_k;
 mod swa_ring;
 

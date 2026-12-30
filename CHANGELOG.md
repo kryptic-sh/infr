@@ -1032,6 +1032,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Refuse missing `attn_v.weight` on split-QKV models outside `gemma4` and
+  `dflash`** — `SessionStable::has_wv` is now gated by architecture rather than
+  tensor presence alone, so non-`gemma4` split-QKV models missing
+  `blk.{l}.attn_v.weight` fail at load instead of silently running with `V = K`.
 - **Driver-independent masked-V handling in `attn_partial_mrows`** — replaced
   the exponent-bit (`0x7f800000`) non-finite re-sum loop and `precise` helper in
   `attn_partial_mrows.comp` with explicit-`fma` V accumulation selecting `0.0`

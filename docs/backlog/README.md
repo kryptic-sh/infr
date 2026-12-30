@@ -365,6 +365,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [What the explicit `--ctx N` fit ladder still does not cover](explicit-ctx-ladder-gaps.md)
 - [The first weight opens a whole BDA block](first-weight-bda-block.md)
 - [What float dense streaming left](float-dense-streaming-left.md)
+- [Delegate P2P host-sysmem memory-type selection to `heapr-vulkan`](heapr-host-sysmem-selector.md)
 - [Model downloads: what is unmeasured and untested](hub-download-left.md)
 - [`infr tune check`: untested on Windows, and `tunable-kernels` section 3.5 naming](hub-file-name-without-fetch.md)
 - [Never run: the cache tripwire on NFS, cgroup headroom in a container](kernel-cache-and-cgroup-unverified.md)

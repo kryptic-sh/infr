@@ -59,7 +59,7 @@ const CHAT_MESSAGE: &str = "The capital of France is";
 /// Llama-3.2-1B's `Today Date:` line) tokenize identically on every day.
 const CHAT_PROMPT_TIME: std::time::Duration = std::time::Duration::from_secs(1_795_089_600);
 
-/// `CHAT_MESSAGE` rendered through `model`'s chat template at [`CHAT_PROMPT_TIME`] and tokenized:
+/// `CHAT_MESSAGE` rendered through `model`'s chat template at `CHAT_PROMPT_TIME` and tokenized:
 /// a prompt whose special tokens (the template's role and turn markers) go through the device's
 /// embedding gather, which the plain-text prompts of the forced runs never feed.
 pub fn chat_prompt(model: &crate::SeamModel) -> Result<Vec<u32>> {

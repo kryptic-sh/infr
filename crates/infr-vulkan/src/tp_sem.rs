@@ -2,9 +2,9 @@
 //! `VK_KHR_external_semaphore_fd` timeline semaphore primitives.
 //!
 //! [`crate::tp_allreduce::AllReduce`] (`AllReduceMode::P2pHostFence`) uses the bounded per-rank
-//! [`TpFence`] primitives ([`VulkanBackend::tp_create_fence`], [`VulkanBackend::tp_wait_fence_slice`],
-//! [`VulkanBackend::tp_reset_fence`], [`VulkanBackend::tp_submit_publish_fenced`],
-//! [`VulkanBackend::tp_submit_gather_fenced`]) so every rank's publish fence is waited on the host
+//! `TpFence` primitives (`VulkanBackend::tp_create_fence`, `VulkanBackend::tp_wait_fence_slice`,
+//! `VulkanBackend::tp_reset_fence`, `VulkanBackend::tp_submit_publish_fenced`,
+//! `VulkanBackend::tp_submit_gather_fenced`) so every rank's publish fence is waited on the host
 //! in slices before gathers are submitted, preventing pending cross-device waits on a lost rank.
 //!
 //! Also hosts the `VK_KHR_external_semaphore_fd` timeline semaphore export/import primitives

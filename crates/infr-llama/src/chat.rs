@@ -88,7 +88,7 @@ pub trait ChatModel {
         unreachable!("ChatModel::render_model must be implemented when using the default render()")
     }
 
-    /// Watch this backend's loaded weight files through [`SeamModel::weight_watch`].
+    /// Watch this backend's loaded weight files through [`SeamModel::weight_watch`](crate::SeamModel::weight_watch).
     fn weight_watch(&self) -> Result<crate::WeightWatch> {
         self.render_model().weight_watch()
     }

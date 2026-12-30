@@ -919,6 +919,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Replaced `ring` with `rustls-graviola` for HTTPS in `infr-hub`** — switched
+  `reqwest` to `rustls-tls-webpki-roots-no-provider` with
+  `rustls_graviola::default_provider()`, eliminating the last `cc` / C /
+  external-assembly build dependency across the workspace.
 - **Optimized `native_mmv_q2_warp` and enabled `mmv_mw.q2_warp = "nr2"` on
   discrete RDNA3 RADV** — added precomputed activation sub-block sums (`sum_a`)
   with unsigned 2-bit unpack (`mmv_unpack_q2_u`), switched `-DK16`

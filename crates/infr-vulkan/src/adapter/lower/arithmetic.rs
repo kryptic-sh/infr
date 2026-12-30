@@ -161,9 +161,15 @@ pub(in crate::adapter) fn scale(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         unreachable!("`lower_op` sends only `Op::Scale` here");
     };
     let n = *n as usize;
+    let (sdt, ddt) = (graph.desc(*x).dtype, graph.desc(*dst).dtype);
+    if sdt != ddt {
+        return Err(be(format!(
+            "vulkan adapter: Op::Scale {sdt:?}→{ddt:?} requires matching dtypes"
+        )));
+    }
+    let eb = dense_elem_bytes("Op::Scale", ddt)?;
     // recorder `scale` is in place on its buffer; copy x→dst first if they differ.
     if x != dst {
-        let eb = graph.desc(*dst).dtype.dense_bytes(1).unwrap_or(4);
         rec.copy(r(*x)?, 0, r(*dst)?, 0, n * eb);
     }
     rec.scale(r(*dst)?, *s, n);

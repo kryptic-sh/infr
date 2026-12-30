@@ -469,6 +469,16 @@ fn resolve<'a>(
     }
 }
 
+/// Byte size of one element of a dense dtype; refuses block-quantised and other non-dense
+/// dtypes whose element offsets do not map linearly to bytes.
+fn dense_elem_bytes(op_name: &str, dtype: infr_core::DType) -> Result<usize> {
+    dtype.dense_bytes(1).ok_or_else(|| {
+        be(format!(
+            "vulkan adapter: {op_name} requires a dense dtype, got {dtype:?}"
+        ))
+    })
+}
+
 /// Byte size of one `Internal` activation tensor, with the leading (row) dim padded to a multiple
 /// of 64 so the prefill GEMM / flash kernels — which write `ceil(rows/64)*64` output rows — write
 /// directly into the buffer.

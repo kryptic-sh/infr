@@ -5,7 +5,9 @@ use super::*;
 /// Whether [`with_padded_dst`] records a GEMM straight into its `y` (an Internal `dst` whose
 /// scratch already holds `ceil(m/64)*64` rows) instead of the padded temp.
 pub(super) fn padded_dst_direct(graph: &Graph, dst: &TensorId, m: usize, out_f: usize) -> bool {
-    let eb = graph.desc(*dst).dtype.dense_bytes(1).unwrap_or(4);
+    let Some(eb) = graph.desc(*dst).dtype.dense_bytes(1) else {
+        return false;
+    };
     let mpad = m.div_ceil(64) * 64;
     let need = mpad * out_f * eb;
     matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal)
@@ -43,7 +45,7 @@ where
     if padded_dst_direct(graph, dst, m, out_f) {
         return record(pool, y);
     }
-    let eb = graph.desc(*dst).dtype.dense_bytes(1).unwrap_or(4);
+    let eb = dense_elem_bytes("tiled GEMM", graph.desc(*dst).dtype)?;
     let mpad = m.div_ceil(64) * 64;
     let bytes = (mpad * out_f * eb).max(4);
     // alloc_uninit: the copy reads only the m real rows, and the GEMM writes every one of them.

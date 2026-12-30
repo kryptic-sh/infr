@@ -562,24 +562,28 @@ fn op_limits_are_refused_by_name() {
         );
     }
 
-    // Copy: only identity copies and F32→F16 convert.
-    let copy = |sdt: DType, ddt: DType| {
+    // Copy: only dense identity copies and F32→F16 convert.
+    let copy_n = |sdt: DType, ddt: DType, n: usize| {
         let mut g = Graph::new();
-        let src = g.input(TensorDesc::new(vec![8], sdt));
-        let dst = g.output(TensorDesc::new(vec![8], ddt));
+        let src = g.input(TensorDesc::new(vec![n], sdt));
+        let dst = g.output(TensorDesc::new(vec![n], ddt));
         g.push(Op::Copy {
             src,
             src_off: 0,
             dst,
             dst_off: 0,
-            n: 8,
+            n: n as u32,
         });
         run_zeroed(&be_, &g, &[])
     };
-    copy(DType::F16, DType::F16).expect("an identity copy must run");
-    copy(DType::F32, DType::F16).expect("the F32→F16 conversion must run");
-    refused(copy(DType::F16, DType::F32), "Op::Copy F16→F32");
-    refused(copy(DType::I32, DType::F32), "Op::Copy I32→F32");
+    copy_n(DType::F16, DType::F16, 8).expect("an identity copy must run");
+    copy_n(DType::F32, DType::F16, 8).expect("the F32→F16 conversion must run");
+    refused(copy_n(DType::F16, DType::F32, 8), "Op::Copy F16→F32");
+    refused(copy_n(DType::I32, DType::F32, 8), "Op::Copy I32→F32");
+    refused(
+        copy_n(DType::Q8_0, DType::Q8_0, 32),
+        "Op::Copy requires a dense dtype",
+    );
 
     // QkNorm: standalone norm kernels require matching x and dst dtypes (an F32→F16 mismatch
     // would otherwise write F32 bytes into an F16 buffer).

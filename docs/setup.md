@@ -265,8 +265,13 @@ infr doctor --json
   note on CPU-only builds (`--no-default-features`).
 - **Multi-GPU P2P Matrix:** when two or more Vulkan GPUs are present, every
   ordered `(src, dst)` pair runs a live 64 KiB `dma-buf` export/import probe
-  (`VulkanBackend::p2p_export` -> `VulkanBackend::p2p_import`) and reports
-  either `direct P2P` or `host-bounce (<exact error>)`.
+  (`p2p_export_and_import_pair`) and reports one of three tiers:
+  - `direct P2P` — direct VRAM-to-VRAM `dma-buf` (`DEVICE_LOCAL`);
+  - `shared sysmem dma-buf` — shared host-visible, non-`DEVICE_LOCAL` system
+    memory `dma-buf` (both GPUs DMA to/from the same system-RAM pages with no
+    CPU copy) when direct VRAM `dma-buf` import is rejected;
+  - `host-bounce (<exact error>)` — full CPU staging fallback when both
+    `dma-buf` tiers are rejected.
 - **Linux PCIe / IOMMU / ReBAR Hints:** read-only inspection of
   `/proc/sys/kernel/osrelease`, `/proc/cmdline` (`iommu=pt`, `intel_iommu=`,
   `amd_iommu=`), and `/sys/class/drm/card*/device/{driver,iommu_group,resource}`
@@ -275,14 +280,16 @@ infr doctor --json
 
 ### Linux PCIe P2P checklist
 
-When `infr doctor` reports `host-bounce` on Linux, check:
+When `infr doctor` reports `shared sysmem dma-buf` or `host-bounce` on Linux,
+check:
 
 1. **Driver support:** Mesa RADV (`amdgpu`) supports cross-device VRAM `dma-buf`
    import on cards that can reach each other over PCIe. Mesa ANV on Linux `xe`
    currently rejects cross-device VRAM `dma-buf` import with
    `ERROR_INVALID_EXTERNAL_HANDLE`
    ([`anv-dmabuf-p2p-import-rejected`](backlog/anv-dmabuf-p2p-import-rejected.md));
-   `infr` automatically falls back to host-bounce transport.
+   `infr` first attempts the zero-CPU-copy shared system-memory `dma-buf` tier
+   and falls back to CPU host-bounce if that is also rejected.
 2. **Resizable BAR (ReBAR):** enable Resizable BAR and Above 4G Decoding in BIOS
    so GPU VRAM BARs are ≥ 1 GiB (`rebar=yes` in `infr doctor`).
 3. **PCIe topology:** GPUs should share a PCIe switch or report
@@ -293,15 +300,16 @@ When `infr doctor` reports `host-bounce` on Linux, check:
 
 ### Choosing a multi-GPU mode without direct P2P
 
-When direct VRAM P2P falls back to host-bounce, pick the multi-GPU layout that
-minimizes cross-GPU transfers:
+When direct VRAM P2P falls back to `shared sysmem dma-buf` (which avoids CPU
+copies, though transfers still cross system RAM over PCIe) or `host-bounce`,
+pick the multi-GPU layout that minimizes cross-GPU transfers:
 
 - **Models that fit on one GPU:** use `infr multi model@Vulkan0 model@Vulkan1`
   to serve load-balanced independent replicas — zero inter-GPU traffic and
   roughly 2× aggregate throughput for concurrent requests.
 - **Models larger than one GPU:** prefer `pipeline` (one handoff per stage
   boundary) or `expert_parallel` (for MoE models) over `tensor_parallel` (which
-  performs two host-bounce all-reduces per layer).
+  performs two all-reduces per layer).
 
 ## Tests
 

@@ -65,6 +65,37 @@ pub enum P2pHandleType {
     OpaqueFd,
 }
 
+/// Memory placement for a P2P external-memory export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum P2pPlacement {
+    /// Device-local memory (VRAM on a discrete card), for direct VRAM-to-VRAM PCIe P2P.
+    DeviceLocal,
+    /// Shared host-visible, host-coherent system memory (non-`DEVICE_LOCAL`), used as a
+    /// zero-CPU-copy `dma-buf` fallback when direct VRAM `dma-buf` import is rejected by the
+    /// driver or PCIe topology.
+    HostSysmem,
+}
+
+/// Outcome of negotiating a cross-device P2P export/import pair (`src -> dst`) with automatic
+/// fallback from direct VRAM (`DeviceLocal`) to shared system-memory (`HostSysmem`) `dma-buf`.
+///
+/// `imported` is declared BEFORE `export` in each variant so dropping the outcome without
+/// destructuring always drops the imported alias before the underlying exported memory and fd.
+pub enum P2pPairOutcome {
+    /// Direct VRAM P2P succeeded (`P2pPlacement::DeviceLocal`).
+    DirectVram {
+        imported: Box<dyn Buffer>,
+        export: P2pExport,
+    },
+    /// Direct VRAM P2P was rejected (`vram_error`), but shared system-memory `dma-buf`
+    /// (`P2pPlacement::HostSysmem`) succeeded without CPU copies.
+    SharedSysmemDmaBuf {
+        imported: Box<dyn Buffer>,
+        export: P2pExport,
+        vram_error: String,
+    },
+}
+
 impl P2pHandleType {
     fn vk(self) -> vk::ExternalMemoryHandleTypeFlags {
         match self {
@@ -97,6 +128,7 @@ pub struct P2pExport {
     /// rejecting a valid cross-device import.
     mem_type: u32,
     handle_type: P2pHandleType,
+    placement: P2pPlacement,
     /// The exporting device's driver (`None` when it reports none): an import is refused unless
     /// the importing device reports the same one ([`import_same_driver`]).
     driver_id: Option<vk::DriverId>,
@@ -117,6 +149,12 @@ impl P2pExport {
     /// The handle type this memory was exported as.
     pub fn handle_type(&self) -> P2pHandleType {
         self.handle_type
+    }
+
+    /// The memory placement (`DeviceLocal` VRAM vs `HostSysmem` shared system memory) chosen for
+    /// this export.
+    pub fn placement(&self) -> P2pPlacement {
+        self.placement
     }
 }
 
@@ -162,11 +200,29 @@ impl VulkanBackend {
     /// device-A buffer (upload into it via [`P2pExport::buffer`]) and the fd; import it on another
     /// backend with [`p2p_import`](Self::p2p_import).
     ///
-    /// The memory is placed on a DEVICE_LOCAL type when the buffer's requirements allow one (so a
-    /// discrete card exports real VRAM); otherwise the first allowed type. It is NOT counted against
-    /// the VRAM budget guard — this is a probe/transport capability, explicit and self-bounded, not
-    /// a model allocation.
+    /// Delegates to [`p2p_export_with_placement`](Self::p2p_export_with_placement) with
+    /// [`P2pPlacement::DeviceLocal`].
     pub fn p2p_export(&self, size: usize, handle_type: P2pHandleType) -> Result<P2pExport> {
+        self.p2p_export_with_placement(size, handle_type, P2pPlacement::DeviceLocal)
+    }
+
+    /// Allocate a `size`-byte buffer on THIS backend (device A) with the requested [`P2pPlacement`]
+    /// whose backing memory is EXPORTABLE as `handle_type`, and export it as an fd.
+    ///
+    /// - [`P2pPlacement::DeviceLocal`]: placed on a `DEVICE_LOCAL` type when allowed (VRAM on a
+    ///   discrete card), otherwise the first allowed type.
+    /// - [`P2pPlacement::HostSysmem`]: placed on a `HOST_VISIBLE | HOST_COHERENT` type that is NOT
+    ///   `DEVICE_LOCAL` (system/TT memory shareable across discrete GPUs over `dma-buf` without
+    ///   PCIe P2P BAR access). Returns an error if no such type exists (e.g. unified-memory iGPU).
+    ///
+    /// It is NOT counted against the VRAM budget guard — this is a probe/transport capability,
+    /// explicit and self-bounded, not a model allocation.
+    pub fn p2p_export_with_placement(
+        &self,
+        size: usize,
+        handle_type: P2pHandleType,
+        placement: P2pPlacement,
+    ) -> Result<P2pExport> {
         if !self.p2p_supported(handle_type) {
             return Err(be(format!(
                 "p2p_export: this device does not support the {handle_type:?} external-memory \
@@ -203,14 +259,22 @@ impl VulkanBackend {
 
         // SAFETY: `buffer` was just created on this device.
         let req = unsafe { device.get_buffer_memory_requirements(buffer) };
-        // Prefer real device-local memory (VRAM on a discrete card); fall back to any allowed type.
-        let ty = self
-            .find_memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
-            .or_else(|| (req.memory_type_bits != 0).then(|| req.memory_type_bits.trailing_zeros()))
-            .ok_or_else(|| {
+        let mem_types = crate::probes::reported_types(self.shared.memory_plan.props());
+        let ty = select_export_memory_type(mem_types, req.memory_type_bits, placement).ok_or_else(
+            || {
                 cleanup_buf(device);
-                be("p2p_export: no memory type satisfies the exportable buffer")
-            })?;
+                match placement {
+                    P2pPlacement::DeviceLocal => {
+                        be("p2p_export: no memory type satisfies the exportable buffer")
+                    }
+                    P2pPlacement::HostSysmem => be(
+                        "p2p_export(HostSysmem): no non-DEVICE_LOCAL HOST_VISIBLE|HOST_COHERENT \
+                         memory type satisfies the exportable buffer (unified-memory GPU or \
+                         unsupported buffer requirements)",
+                    ),
+                }
+            },
+        )?;
 
         // ── dedicated, exportable allocation ─────────────────────────────────────────────────
         let mut export_info = vk::ExportMemoryAllocateInfo::default().handle_types(ht);
@@ -227,7 +291,7 @@ impl VulkanBackend {
             Err(e) => {
                 cleanup_buf(device);
                 return Err(be(format!(
-                    "p2p_export allocate_memory({} bytes, {handle_type:?}): {e}",
+                    "p2p_export allocate_memory({} bytes, {handle_type:?}, {placement:?}): {e}",
                     req.size
                 )));
             }
@@ -282,6 +346,7 @@ impl VulkanBackend {
             size,
             mem_type: ty,
             handle_type,
+            placement,
             driver_id: self.shared.driver_id,
         })
     }
@@ -392,14 +457,18 @@ impl VulkanBackend {
                 export.handle_type, req.memory_type_bits
             )));
         }
-        // Order candidate memory types from `allowed`: try the exporter's type first when it is
-        // allowed (required to match for `OpaqueFd` and preferred on RADV/NVIDIA), then for
-        // `DmaBuf` try every remaining set bit in `allowed` — Mesa ANV (`xe` KMD) reports multiple
-        // bits in `vkGetMemoryFdPropertiesKHR::memory_type_bits` and can reject `memory_type_index
-        // = 0` (`DEVICE_LOCAL` VRAM) with `ERROR_INVALID_EXTERNAL_HANDLE` while accepting another
-        // compatible memory type.
-        let candidates =
-            import_memory_type_candidates(allowed, export.mem_type, export.handle_type);
+        // Order candidate memory types from `allowed`: for `DeviceLocal` try the exporter's type
+        // first when allowed, then remaining bits; for `HostSysmem` prefer non-`DEVICE_LOCAL`
+        // `HOST_VISIBLE` types (starting with the exporter's type when it matches) before falling
+        // back to remaining allowed bits.
+        let mem_types = crate::probes::reported_types(self.shared.memory_plan.props());
+        let candidates = import_memory_type_candidates(
+            allowed,
+            export.mem_type,
+            export.handle_type,
+            export.placement,
+            mem_types,
+        );
 
         // ── import + bind ────────────────────────────────────────────────────────────────────
         let mut imported_mem: Option<vk::DeviceMemory> = None;
@@ -522,36 +591,175 @@ fn import_fits(required: u64, exported: u64) -> Result<()> {
     Ok(())
 }
 
+/// Negotiate a cross-device P2P export/import pair (`src -> dst`):
+///
+/// 1. Try [`P2pPlacement::DeviceLocal`] export on `src` + `p2p_import` on `dst` (direct VRAM P2P).
+/// 2. If `handle_type == P2pHandleType::DmaBuf` and direct VRAM fails, try
+///    [`P2pPlacement::HostSysmem`] export on `src` + `p2p_import` on `dst` (shared system-memory
+///    `dma-buf` without CPU copies).
+/// 3. If both fail, return an error describing the failure(s) so the caller can fall back to
+///    CPU host-bounce.
+pub fn p2p_export_and_import_pair(
+    src: &VulkanBackend,
+    dst: &VulkanBackend,
+    size: usize,
+    handle_type: P2pHandleType,
+) -> Result<P2pPairOutcome> {
+    if !src.p2p_supported(handle_type) {
+        return Err(be(format!(
+            "p2p: source device does not support {handle_type:?} external memory"
+        )));
+    }
+    if !dst.p2p_supported(handle_type) {
+        return Err(be(format!(
+            "p2p: destination device does not support {handle_type:?} external memory"
+        )));
+    }
+
+    let vram_err = match src.p2p_export_with_placement(size, handle_type, P2pPlacement::DeviceLocal)
+    {
+        Ok(export) => match dst.p2p_import(&export) {
+            Ok(imported) => {
+                return Ok(P2pPairOutcome::DirectVram { export, imported });
+            }
+            Err(e) => {
+                drop(export);
+                e
+            }
+        },
+        Err(e) => e,
+    };
+
+    if handle_type != P2pHandleType::DmaBuf {
+        return Err(vram_err);
+    }
+
+    match src.p2p_export_with_placement(size, P2pHandleType::DmaBuf, P2pPlacement::HostSysmem) {
+        Ok(export) => match dst.p2p_import(&export) {
+            Ok(imported) => Ok(P2pPairOutcome::SharedSysmemDmaBuf {
+                export,
+                imported,
+                vram_error: vram_err.to_string(),
+            }),
+            Err(sysmem_err) => {
+                drop(export);
+                Err(be(format!(
+                    "{vram_err}; shared sysmem dma-buf fallback also failed: {sysmem_err}"
+                )))
+            }
+        },
+        Err(sysmem_err) => Err(be(format!(
+            "{vram_err}; shared sysmem dma-buf fallback also failed: {sysmem_err}"
+        ))),
+    }
+}
+
+/// Pick a memory type index for an exportable buffer with `type_bits` and `placement`.
+///
+/// - [`P2pPlacement::DeviceLocal`]: prefers a `DEVICE_LOCAL` type (VRAM on a discrete card),
+///   falling back to the first allowed type.
+/// - [`P2pPlacement::HostSysmem`]: requires a `HOST_VISIBLE | HOST_COHERENT` type that is NOT
+///   `DEVICE_LOCAL` (system/TT memory shareable across discrete GPUs over `dma-buf` without
+///   PCIe P2P BAR access). Returns `None` on unified-memory GPUs where every `HOST_VISIBLE` type
+///   is also `DEVICE_LOCAL`.
+fn select_export_memory_type(
+    mem_types: &[vk::MemoryType],
+    type_bits: u32,
+    placement: P2pPlacement,
+) -> Option<u32> {
+    let n = mem_types.len().min(32) as u32;
+    match placement {
+        P2pPlacement::DeviceLocal => (0..n)
+            .find(|&i| {
+                (type_bits & (1u32 << i)) != 0
+                    && mem_types[i as usize]
+                        .property_flags
+                        .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+            })
+            .or_else(|| (0..n).find(|&i| (type_bits & (1u32 << i)) != 0)),
+        P2pPlacement::HostSysmem => {
+            let host_coherent =
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            (0..n).find(|&i| {
+                if (type_bits & (1u32 << i)) == 0 {
+                    return false;
+                }
+                let flags = mem_types[i as usize].property_flags;
+                flags.contains(host_coherent)
+                    && !flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+            })
+        }
+    }
+}
+
+/// Whether `ty` is a non-`DEVICE_LOCAL`, `HOST_VISIBLE` system-memory type on the importing device.
+fn is_host_sysmem_type(mem_types: &[vk::MemoryType], ty: u32) -> bool {
+    mem_types.get(ty as usize).is_some_and(|mt| {
+        mt.property_flags
+            .contains(vk::MemoryPropertyFlags::HOST_VISIBLE)
+            && !mt
+                .property_flags
+                .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+    })
+}
+
 /// Ordered candidate memory-type indices to try in `vkAllocateMemory` for an external-memory fd
-/// import. Starts with `exporter_mem_type` when it is present in `allowed`; for `DmaBuf`, appends
-/// every remaining set bit in `allowed` so a driver that reports multiple types in
-/// `vkGetMemoryFdPropertiesKHR::memory_type_bits` but refuses one (e.g. Mesa ANV on `xe` KMD
-/// rejecting `DEVICE_LOCAL` type 0 for a foreign dma-buf) can still succeed on another allowed type.
+/// import.
+///
+/// - For [`P2pHandleType::OpaqueFd`]: keeps only `exporter_mem_type` if allowed, else the lowest
+///   allowed bit.
+/// - For [`P2pHandleType::DmaBuf`] + [`P2pPlacement::DeviceLocal`]: starts with `exporter_mem_type`
+///   when allowed, then appends every remaining set bit in `allowed` in ascending order.
+/// - For [`P2pHandleType::DmaBuf`] + [`P2pPlacement::HostSysmem`]: prefers non-`DEVICE_LOCAL`
+///   `HOST_VISIBLE` types first (putting `exporter_mem_type` first when it matches), then
+///   `exporter_mem_type` if allowed, then every remaining set bit in `allowed` in ascending order.
 fn import_memory_type_candidates(
     allowed: u32,
     exporter_mem_type: u32,
     handle_type: P2pHandleType,
+    placement: P2pPlacement,
+    mem_types: &[vk::MemoryType],
 ) -> Vec<u32> {
     if allowed == 0 {
         return Vec::new();
     }
     let mut out = Vec::new();
+    let push_unique = |out: &mut Vec<u32>, ty: u32| {
+        if !out.contains(&ty) {
+            out.push(ty);
+        }
+    };
     let preferred = (exporter_mem_type < 32 && (allowed & (1u32 << exporter_mem_type)) != 0)
         .then_some(exporter_mem_type);
-    if let Some(ty) = preferred {
-        out.push(ty);
-    }
+
     match handle_type {
-        P2pHandleType::DmaBuf => {
-            for ty in 0..32u32 {
-                if (allowed & (1u32 << ty)) != 0 && Some(ty) != preferred {
-                    out.push(ty);
-                }
+        P2pHandleType::OpaqueFd => {
+            if let Some(ty) = preferred {
+                out.push(ty);
+            } else {
+                out.push(allowed.trailing_zeros());
             }
         }
-        P2pHandleType::OpaqueFd => {
-            if out.is_empty() {
-                out.push(allowed.trailing_zeros());
+        P2pHandleType::DmaBuf => {
+            if placement == P2pPlacement::HostSysmem {
+                if let Some(ty) = preferred
+                    && is_host_sysmem_type(mem_types, ty)
+                {
+                    push_unique(&mut out, ty);
+                }
+                for ty in 0..32u32 {
+                    if (allowed & (1u32 << ty)) != 0 && is_host_sysmem_type(mem_types, ty) {
+                        push_unique(&mut out, ty);
+                    }
+                }
+            }
+            if let Some(ty) = preferred {
+                push_unique(&mut out, ty);
+            }
+            for ty in 0..32u32 {
+                if (allowed & (1u32 << ty)) != 0 {
+                    push_unique(&mut out, ty);
+                }
             }
         }
     }
@@ -560,38 +768,192 @@ fn import_memory_type_candidates(
 
 #[cfg(test)]
 mod tests {
-    use super::{P2pHandleType, import_fits, import_memory_type_candidates, import_same_driver};
-    use ash::vk::DriverId;
+    use super::{
+        P2pHandleType, P2pPlacement, import_fits, import_memory_type_candidates,
+        import_same_driver, select_export_memory_type,
+    };
+    use ash::vk::{self, DriverId, MemoryPropertyFlags as MemFlags};
+
+    fn mem_type(flags: MemFlags) -> vk::MemoryType {
+        vk::MemoryType {
+            property_flags: flags,
+            heap_index: 0,
+        }
+    }
+
+    fn discrete_gpu_types() -> Vec<vk::MemoryType> {
+        vec![
+            // 0: VRAM only
+            mem_type(MemFlags::DEVICE_LOCAL),
+            // 1: ReBAR VRAM (still DEVICE_LOCAL)
+            mem_type(MemFlags::DEVICE_LOCAL | MemFlags::HOST_VISIBLE | MemFlags::HOST_COHERENT),
+            // 2: System memory (non-DEVICE_LOCAL, HOST_VISIBLE | HOST_COHERENT)
+            mem_type(MemFlags::HOST_VISIBLE | MemFlags::HOST_COHERENT),
+            // 3: Cached system memory
+            mem_type(MemFlags::HOST_VISIBLE | MemFlags::HOST_COHERENT | MemFlags::HOST_CACHED),
+        ]
+    }
+
+    fn unified_gpu_types() -> Vec<vk::MemoryType> {
+        vec![
+            mem_type(MemFlags::DEVICE_LOCAL),
+            mem_type(MemFlags::DEVICE_LOCAL | MemFlags::HOST_VISIBLE | MemFlags::HOST_COHERENT),
+            mem_type(
+                MemFlags::DEVICE_LOCAL
+                    | MemFlags::HOST_VISIBLE
+                    | MemFlags::HOST_COHERENT
+                    | MemFlags::HOST_CACHED,
+            ),
+        ]
+    }
+
+    #[test]
+    fn export_memory_type_selection_handles_discrete_and_unified_gpus() {
+        let discrete = discrete_gpu_types();
+        // DeviceLocal picks type 0 (VRAM) on a discrete GPU.
+        assert_eq!(
+            select_export_memory_type(&discrete, 0b1111, P2pPlacement::DeviceLocal),
+            Some(0)
+        );
+        // DeviceLocal falls back to first allowed type if no DEVICE_LOCAL bit is allowed.
+        assert_eq!(
+            select_export_memory_type(&discrete, 0b1100, P2pPlacement::DeviceLocal),
+            Some(2)
+        );
+        // HostSysmem skips DEVICE_LOCAL types (including ReBAR type 1) and picks type 2.
+        assert_eq!(
+            select_export_memory_type(&discrete, 0b1111, P2pPlacement::HostSysmem),
+            Some(2)
+        );
+        // HostSysmem respects type_bits mask.
+        assert_eq!(
+            select_export_memory_type(&discrete, 0b1011, P2pPlacement::HostSysmem),
+            Some(3)
+        );
+        // HostSysmem returns None when only DEVICE_LOCAL types are allowed.
+        assert_eq!(
+            select_export_memory_type(&discrete, 0b0011, P2pPlacement::HostSysmem),
+            None
+        );
+
+        // Unified GPU: every type is DEVICE_LOCAL -> HostSysmem returns None, DeviceLocal succeeds.
+        let unified = unified_gpu_types();
+        assert_eq!(
+            select_export_memory_type(&unified, 0b111, P2pPlacement::DeviceLocal),
+            Some(0)
+        );
+        assert_eq!(
+            select_export_memory_type(&unified, 0b111, P2pPlacement::HostSysmem),
+            None
+        );
+    }
 
     #[test]
     fn dmabuf_import_tries_exporter_type_then_remaining_allowed_bits() {
+        let discrete = discrete_gpu_types();
         assert_eq!(
-            import_memory_type_candidates(0, 0, P2pHandleType::DmaBuf),
+            import_memory_type_candidates(
+                0,
+                0,
+                P2pHandleType::DmaBuf,
+                P2pPlacement::DeviceLocal,
+                &discrete,
+            ),
             Vec::<u32>::new()
         );
-        // ANV/xe case: exporter used type 0, importer reports types 0, 1, 2 allowed.
+        // ANV/xe case (DeviceLocal): exporter used type 0, importer reports types 0, 1, 2 allowed.
         assert_eq!(
-            import_memory_type_candidates(0b111, 0, P2pHandleType::DmaBuf),
+            import_memory_type_candidates(
+                0b111,
+                0,
+                P2pHandleType::DmaBuf,
+                P2pPlacement::DeviceLocal,
+                &discrete,
+            ),
             vec![0, 1, 2]
         );
         // Exporter type 0 not in allowed set: try the allowed types in ascending order.
         assert_eq!(
-            import_memory_type_candidates(0b110, 0, P2pHandleType::DmaBuf),
+            import_memory_type_candidates(
+                0b110,
+                0,
+                P2pHandleType::DmaBuf,
+                P2pPlacement::DeviceLocal,
+                &discrete,
+            ),
             vec![1, 2]
         );
         // Non-zero exporter type in allowed set goes first, then the rest.
         assert_eq!(
-            import_memory_type_candidates(0b1011, 3, P2pHandleType::DmaBuf),
+            import_memory_type_candidates(
+                0b1011,
+                3,
+                P2pHandleType::DmaBuf,
+                P2pPlacement::DeviceLocal,
+                &discrete,
+            ),
             vec![3, 0, 1]
         );
         // OpaqueFd keeps only the single preferred/fallback type.
         assert_eq!(
-            import_memory_type_candidates(0b111, 1, P2pHandleType::OpaqueFd),
+            import_memory_type_candidates(
+                0b111,
+                1,
+                P2pHandleType::OpaqueFd,
+                P2pPlacement::DeviceLocal,
+                &discrete,
+            ),
             vec![1]
         );
         assert_eq!(
-            import_memory_type_candidates(0b110, 0, P2pHandleType::OpaqueFd),
+            import_memory_type_candidates(
+                0b110,
+                0,
+                P2pHandleType::OpaqueFd,
+                P2pPlacement::DeviceLocal,
+                &discrete,
+            ),
             vec![1]
+        );
+    }
+
+    #[test]
+    fn dmabuf_host_sysmem_import_prefers_non_device_local_host_visible_types() {
+        let discrete = discrete_gpu_types();
+        // Identical cards: exporter used type 2 (HostSysmem), importer allows all 4 types.
+        // Prefers exporter's sysmem type 2, then other sysmem type 3, then remaining [0, 1].
+        assert_eq!(
+            import_memory_type_candidates(
+                0b1111,
+                2,
+                P2pHandleType::DmaBuf,
+                P2pPlacement::HostSysmem,
+                &discrete,
+            ),
+            vec![2, 3, 0, 1]
+        );
+        // Exporter used cached sysmem type 3: prefers 3 first, then 2, then remaining [0, 1].
+        assert_eq!(
+            import_memory_type_candidates(
+                0b1111,
+                3,
+                P2pHandleType::DmaBuf,
+                P2pPlacement::HostSysmem,
+                &discrete,
+            ),
+            vec![3, 2, 0, 1]
+        );
+        // Asymmetric type numbering: exporter used type 1 (which is DEVICE_LOCAL on importer),
+        // importer's sysmem types are 2 and 3 -> tries 2, 3 first, then exporter type 1, then 0.
+        assert_eq!(
+            import_memory_type_candidates(
+                0b1111,
+                1,
+                P2pHandleType::DmaBuf,
+                P2pPlacement::HostSysmem,
+                &discrete,
+            ),
+            vec![2, 3, 1, 0]
         );
     }
 

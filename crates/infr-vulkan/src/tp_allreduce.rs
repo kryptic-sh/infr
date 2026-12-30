@@ -42,7 +42,7 @@ use infr_core::error::{Error, Result};
 use infr_core::tensor::DType;
 
 use crate::tp_sem::TpFence;
-use crate::{P2pExport, P2pHandleType, VulkanBackend, be};
+use crate::{P2pExport, P2pHandleType, P2pPlacement, VulkanBackend, be};
 
 /// Slice duration for polling per-rank fences on the host so a failed or lost rank surfaces
 /// promptly instead of blocking behind another rank's full timeout bound.
@@ -254,9 +254,59 @@ impl<T> TransportCache<T> {
     }
 }
 
+/// Per-rank exported publish buffers paired with the cross-rank imported alias matrix
+/// (`imported[r][p]` imports rank `p`'s export onto rank `r`).
+type P2pRing = (Vec<Option<P2pExport>>, Vec<Vec<Option<Box<dyn Buffer>>>>);
+
+/// Export one `dma-buf` publish buffer per rank with `placement` and cross-import every peer's
+/// export on every other rank. On any failure, drops all imported aliases before the exports and
+/// returns the failing error.
+fn try_p2p_ring(
+    ranks: &[VulkanBackend],
+    alloc_bytes: usize,
+    placement: P2pPlacement,
+) -> Result<P2pRing> {
+    let w = ranks.len();
+    let mut exports: Vec<Option<P2pExport>> = (0..w).map(|_| None).collect();
+    let mut imported: Vec<Vec<Option<Box<dyn Buffer>>>> =
+        (0..w).map(|_| (0..w).map(|_| None).collect()).collect();
+
+    for (p, ex) in exports.iter_mut().enumerate() {
+        match ranks[p].p2p_export_with_placement(alloc_bytes, P2pHandleType::DmaBuf, placement) {
+            Ok(e) => *ex = Some(e),
+            Err(e) => {
+                return Err(be(format!(
+                    "p2p_export({placement:?}) on rank {p} failed: {e}"
+                )));
+            }
+        }
+    }
+    for r in 0..w {
+        for p in 0..w {
+            if p == r {
+                continue;
+            }
+            let export = exports[p].as_ref().expect("the exports were made above");
+            match ranks[r].p2p_import(export) {
+                Ok(buf) => imported[r][p] = Some(buf),
+                Err(e) => {
+                    // Drop imported aliases before exports so exported memory/fds outlive imports.
+                    drop(imported);
+                    drop(exports);
+                    return Err(be(format!(
+                        "p2p_import({placement:?}) rank{p}->rank{r} rejected: {e}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok((exports, imported))
+}
+
 /// The per-rank all-reduce transport for ONE boundary size, set up once and reused every layer.
 pub struct AllReduce {
     mode: AllReduceMode,
+    p2p_placement: Option<P2pPlacement>,
     wire_dtype: AllReduceDType,
     /// Wire byte length transferred per peer (`elems * 4` for `F32`, `elems * 2` for `F16`/`Bf16`).
     wire_bytes: usize,
@@ -295,6 +345,12 @@ impl AllReduce {
     /// The transport mode chosen for the report.
     pub fn mode(&self) -> AllReduceMode {
         self.mode
+    }
+
+    /// The P2P memory placement (`DeviceLocal` VRAM vs `HostSysmem` shared system memory) when
+    /// running in a P2P mode, or `None` in [`AllReduceMode::Host`].
+    pub fn p2p_placement(&self) -> Option<P2pPlacement> {
+        self.p2p_placement
     }
 
     /// The wire dtype used for cross-device transport (`F32`, `F16`, or `Bf16`).
@@ -348,51 +404,40 @@ impl AllReduce {
         let mut exports: Vec<Option<P2pExport>> = (0..w).map(|_| None).collect();
         let mut imported: Vec<Vec<Option<Box<dyn Buffer>>>> =
             (0..w).map(|_| (0..w).map(|_| None).collect()).collect();
-        let mut p2p_ok = all_dma;
+        let mut p2p_placement: Option<P2pPlacement> = None;
 
         if all_dma {
-            // Publish buffer per producer rank (sized to `alloc_bytes`, half-size for F16/Bf16).
-            for (p, ex) in exports.iter_mut().enumerate() {
-                match ranks[p].p2p_export(alloc_bytes, P2pHandleType::DmaBuf) {
-                    Ok(e) => *ex = Some(e),
-                    Err(e) => {
-                        tracing::warn!(
-                            "tp all-reduce: p2p_export on rank {p} failed ({e}); host bounce"
-                        );
-                        p2p_ok = false;
-                        break;
-                    }
+            // Tier 1: direct VRAM-to-VRAM PCIe P2P (`DeviceLocal`).
+            match try_p2p_ring(ranks, alloc_bytes, P2pPlacement::DeviceLocal) {
+                Ok((ex, imp)) => {
+                    exports = ex;
+                    imported = imp;
+                    p2p_placement = Some(P2pPlacement::DeviceLocal);
                 }
-            }
-            // Cross-import: rank r imports every other rank's export.
-            if p2p_ok {
-                'outer: for r in 0..w {
-                    for p in 0..w {
-                        if p == r {
-                            continue;
+                Err(vram_err) => {
+                    // Tier 2: zero-CPU-copy shared system-memory `dma-buf` (`HostSysmem`).
+                    match try_p2p_ring(ranks, alloc_bytes, P2pPlacement::HostSysmem) {
+                        Ok((ex, imp)) => {
+                            exports = ex;
+                            imported = imp;
+                            p2p_placement = Some(P2pPlacement::HostSysmem);
+                            tracing::info!(
+                                "tp all-reduce: direct VRAM P2P rejected ({vram_err}); \
+                                 using shared sysmem dma-buf"
+                            );
                         }
-                        let export = exports[p].as_ref().expect("the exports were made above");
-                        match ranks[r].p2p_import(export) {
-                            Ok(buf) => imported[r][p] = Some(buf),
-                            Err(e) => {
-                                tracing::warn!(
-                                    "tp all-reduce: p2p import rank{p}->rank{r} rejected ({e}); \
-                                     host bounce"
-                                );
-                                p2p_ok = false;
-                                break 'outer;
-                            }
+                        Err(sysmem_err) => {
+                            tracing::warn!(
+                                "tp all-reduce: direct VRAM P2P failed ({vram_err}); \
+                                 shared sysmem dma-buf fallback also failed ({sysmem_err}); \
+                                 host bounce"
+                            );
                         }
                     }
                 }
             }
         }
-        if !p2p_ok {
-            // Clear imported buffers before exports so imported aliases always drop before the
-            // underlying exported memory and fds.
-            imported = (0..w).map(|_| (0..w).map(|_| None).collect()).collect();
-            exports = (0..w).map(|_| None).collect();
-        }
+        let p2p_ok = p2p_placement.is_some();
 
         // Reusable per-rank publish fences for P2P F32 mode (sliced host waits before
         // gather+reduce so no cross-device wait is ever pending on a lost rank).
@@ -415,7 +460,11 @@ impl AllReduce {
                 }
                 AllReduceMode::Host => "host-bounce (no cross-device dma-buf)",
             };
-            let data = if p2p_ok { "P2P dma-buf" } else { "host RAM" };
+            let data = match p2p_placement {
+                Some(P2pPlacement::DeviceLocal) => "direct VRAM P2P dma-buf",
+                Some(P2pPlacement::HostSysmem) => "shared sysmem dma-buf",
+                None => "host bounce (RAM)",
+            };
             tracing::info!(
                 "tp all-reduce: {w}-way, {wb} wire bytes/boundary ({wire_dtype}, {bytes} f32 bytes) \
                  — data path: {data}, cross-device sync: {sync}"
@@ -452,6 +501,7 @@ impl AllReduce {
 
         Ok(Self {
             mode,
+            p2p_placement,
             wire_dtype,
             wire_bytes: wb,
             elems,
@@ -994,6 +1044,7 @@ mod tests {
         fn new_for_test() -> Self {
             Self {
                 mode: AllReduceMode::P2pHostFence,
+                p2p_placement: Some(P2pPlacement::DeviceLocal),
                 wire_dtype: AllReduceDType::F32,
                 wire_bytes: 64,
                 elems: 16,

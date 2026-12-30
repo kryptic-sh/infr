@@ -111,7 +111,7 @@ pub use memory_plan::{
     BufferClass, ClassPlacement, HeapInfo, MemoryPlan, PlacementMode, PlacementSetting, UploadMode,
     UploadSetting,
 };
-pub use p2p::{P2pExport, P2pHandleType};
+pub use p2p::{P2pExport, P2pHandleType, P2pPairOutcome, P2pPlacement, p2p_export_and_import_pair};
 pub use pacing::SegmentCuts;
 pub use pipeline::{PipelineBackend, PipelineBuffer};
 pub use recorder::{

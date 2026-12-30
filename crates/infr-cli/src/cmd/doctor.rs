@@ -122,9 +122,13 @@ pub struct P2pPairReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum P2pStatus {
-    /// Export on `src` and import on `dst` succeeded directly over `dma-buf`.
+    /// Direct VRAM export on `src` and import on `dst` succeeded over `dma-buf`.
     DirectP2p,
-    /// Export or import was rejected; runtime falls back to host-bounce transport.
+    /// Direct VRAM `dma-buf` import was rejected, but shared system-memory (`HOST_VISIBLE`,
+    /// non-`DEVICE_LOCAL`) `dma-buf` succeeded with no CPU copy.
+    SharedSysmemDmaBuf { vram_error: String },
+    /// Both direct VRAM and shared sysmem `dma-buf` were rejected; runtime falls back to
+    /// host-bounce transport.
     HostBounce { reason: String },
     /// Required Vulkan external-memory extensions are missing on one or both GPUs.
     Unsupported { reason: String },
@@ -362,19 +366,25 @@ fn collect_gpus_and_p2p(cfg: &Config) -> (GpuSection, Vec<P2pPairReport>) {
                         reason: missing.to_string(),
                     }
                 } else {
-                    match src_be.p2p_export(P2P_PROBE_BYTES, P2pHandleType::DmaBuf) {
-                        Ok(export) => {
-                            let st = match dst_be.p2p_import(&export) {
-                                Ok(imported) => {
-                                    drop(imported);
-                                    P2pStatus::DirectP2p
-                                }
-                                Err(err) => P2pStatus::HostBounce {
-                                    reason: err.to_string(),
-                                },
-                            };
+                    match infr_vulkan::p2p_export_and_import_pair(
+                        src_be,
+                        dst_be,
+                        P2P_PROBE_BYTES,
+                        P2pHandleType::DmaBuf,
+                    ) {
+                        Ok(infr_vulkan::P2pPairOutcome::DirectVram { export, imported }) => {
+                            drop(imported);
                             drop(export);
-                            st
+                            P2pStatus::DirectP2p
+                        }
+                        Ok(infr_vulkan::P2pPairOutcome::SharedSysmemDmaBuf {
+                            export,
+                            imported,
+                            vram_error,
+                        }) => {
+                            drop(imported);
+                            drop(export);
+                            P2pStatus::SharedSysmemDmaBuf { vram_error }
                         }
                         Err(err) => P2pStatus::HostBounce {
                             reason: err.to_string(),
@@ -709,6 +719,10 @@ impl DoctorReport {
             .p2p_matrix
             .iter()
             .any(|p| !matches!(p.status, P2pStatus::DirectP2p));
+        let any_shared_sysmem = self
+            .p2p_matrix
+            .iter()
+            .any(|p| matches!(p.status, P2pStatus::SharedSysmemDmaBuf { .. }));
         if !self.p2p_matrix.is_empty() {
             let _ = writeln!(out, "\nMulti-GPU P2P Matrix (64 KiB dma-buf probe)");
             for pair in &self.p2p_matrix {
@@ -724,13 +738,19 @@ impl DoctorReport {
             }
             if any_p2p_fallback {
                 let _ = writeln!(out, "\nMulti-GPU Mode Guidance (without direct P2P)");
+                if any_shared_sysmem {
+                    let _ = writeln!(
+                        out,
+                        "  - Shared sysmem dma-buf avoids CPU copies compared to host-bounce, but transfers still cross system RAM over PCIe."
+                    );
+                }
                 let _ = writeln!(
                     out,
                     "  - Models that fit on one GPU: use `infr multi model@Vulkan0 model@Vulkan1` (load-balanced independent replicas — zero inter-GPU traffic, ~2x aggregate throughput for concurrent requests)."
                 );
                 let _ = writeln!(
                     out,
-                    "  - Models larger than one GPU: prefer `pipeline` (one handoff per stage boundary) or `expert_parallel` (for MoE) over `tensor_parallel` (which does 2 host-bounce all-reduces per layer)."
+                    "  - Models larger than one GPU: prefer `pipeline` (one handoff per stage boundary) or `expert_parallel` (for MoE) over `tensor_parallel` (which does 2 all-reduces per layer)."
                 );
             }
         }
@@ -795,6 +815,9 @@ impl DoctorReport {
 pub fn format_p2p_status(status: &P2pStatus) -> String {
     match status {
         P2pStatus::DirectP2p => "direct P2P".to_string(),
+        P2pStatus::SharedSysmemDmaBuf { vram_error } => {
+            format!("shared sysmem dma-buf (no CPU copy; direct VRAM rejected: {vram_error})")
+        }
         P2pStatus::HostBounce { reason } => format!("host-bounce ({reason})"),
         P2pStatus::Unsupported { reason } => format!("unsupported ({reason})"),
     }

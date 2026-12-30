@@ -113,6 +113,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Shared system-memory `dma-buf` P2P fallback tier** — added
+  `P2pPlacement::HostSysmem` (`HOST_VISIBLE | HOST_COHERENT`,
+  non-`DEVICE_LOCAL`) and `p2p_export_and_import_pair` in `infr-vulkan`,
+  negotiating direct VRAM P2P → shared sysmem `dma-buf` (zero CPU copy) → CPU
+  host-bounce across `tp_allreduce`, `PipelineBackend`, and
+  `infr doctor [--json]`.
 - **Server `ModelManager` and `ManagedModel` lifecycle split (Model Manager
   Slice M1)** — split `ModelEntry` in `infr-server` into always-present
   metadata/semaphores and a resident engine behind `ModelManager` /

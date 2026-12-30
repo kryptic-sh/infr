@@ -78,6 +78,7 @@ impl VulkanBackend {
     }
 
     /// First memory type compatible with `type_bits` (from a buffer's requirements) and `props`.
+    #[cfg(test)]
     pub(crate) fn find_memory_type(
         &self,
         type_bits: u32,

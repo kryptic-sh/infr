@@ -149,6 +149,12 @@ fn doctor_report_formats_text_and_valid_json() {
 fn p2p_status_formats_every_variant() {
     assert_eq!(format_p2p_status(&P2pStatus::DirectP2p), "direct P2P");
     assert_eq!(
+        format_p2p_status(&P2pStatus::SharedSysmemDmaBuf {
+            vram_error: "ERROR_INVALID_EXTERNAL_HANDLE".to_string(),
+        }),
+        "shared sysmem dma-buf (no CPU copy; direct VRAM rejected: ERROR_INVALID_EXTERNAL_HANDLE)"
+    );
+    assert_eq!(
         format_p2p_status(&P2pStatus::HostBounce {
             reason: "driver rejected fd".to_string()
         }),
@@ -159,6 +165,57 @@ fn p2p_status_formats_every_variant() {
             reason: "source device lacks dma-buf external memory".to_string()
         }),
         "unsupported (source device lacks dma-buf external memory)"
+    );
+}
+
+#[test]
+fn shared_sysmem_dmabuf_formats_text_json_and_keeps_guidance() {
+    let report = sample_report(
+        vec![P2pPairReport {
+            src_index: 0,
+            src_name: "Intel Arc A770".to_string(),
+            dst_index: 1,
+            dst_name: "Intel Arc A770".to_string(),
+            dmabuf_supported: true,
+            external_semaphore_supported: true,
+            status: P2pStatus::SharedSysmemDmaBuf {
+                vram_error: "ERROR_INVALID_EXTERNAL_HANDLE".to_string(),
+            },
+        }],
+        Some(LinuxPcieHints {
+            kernel_release: Some("6.18.0".to_string()),
+            iommu_cmdline: IommuCmdline::default(),
+            iommu_group_count: 2,
+            drm_cards: Vec::new(),
+        }),
+    );
+
+    let text = report.format_text();
+    assert!(
+        text.contains(
+            "Vulkan0 -> Vulkan1: shared sysmem dma-buf (no CPU copy; direct VRAM rejected: ERROR_INVALID_EXTERNAL_HANDLE) (dma_buf=yes, ext_sem=yes)"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("Multi-GPU Mode Guidance (without direct P2P)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Shared sysmem dma-buf avoids CPU copies"),
+        "{text}"
+    );
+    assert!(text.contains("Linux P2P Troubleshooting"), "{text}");
+
+    let json_str = serde_json::to_string_pretty(&report).expect("serializes");
+    let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("valid JSON");
+    assert_eq!(
+        parsed["p2p_matrix"][0]["status"]["mode"],
+        "shared_sysmem_dma_buf"
+    );
+    assert_eq!(
+        parsed["p2p_matrix"][0]["status"]["vram_error"],
+        "ERROR_INVALID_EXTERNAL_HANDLE"
     );
 }
 

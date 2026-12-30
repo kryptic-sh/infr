@@ -55,7 +55,7 @@ use infr_core::error::Result;
 use infr_core::graph::Graph;
 use infr_core::tensor::{DType, TensorId};
 
-use crate::{P2pHandleType, VulkanBackend, be};
+use crate::{P2pHandleType, P2pPairOutcome, VulkanBackend, be, p2p_export_and_import_pair};
 
 /// A buffer owned by a [`PipelineBackend`]: either resident on ONE device (weights, KV, logits) or
 /// REPLICATED across every device (the residual, positions, rope table, ones-vectors). The inner
@@ -155,13 +155,14 @@ fn last_writer_devices<'a>(
 /// The residual-handoff transport between two devices. Built once (per plan boundary) and reused
 /// every step: the tiny `[tokens × n_embd]` residual is copied producer→consumer here.
 enum Handoff {
-    /// Host-less P2P: `export` is a device-local exportable buffer on the PRODUCER; `imported`
-    /// aliases it on the CONSUMER. Each step copies producer-replica → export, then imported →
-    /// consumer-replica (a real PCIe read), byte-for-byte. Boxed: an export holds a whole
-    /// `VkBuffer`, far larger than the host variant.
+    /// Host-less P2P: `export` is an exportable buffer on the PRODUCER (`DeviceLocal` VRAM or
+    /// `HostSysmem` shared system memory); `imported` aliases it on the CONSUMER. Declared BEFORE
+    /// `export` so imported aliases drop before the underlying exported memory and fd. Each step
+    /// copies producer-replica → export, then imported → consumer-replica, byte-for-byte. Boxed:
+    /// an export holds a whole `VkBuffer`, far larger than the host variant.
     P2p {
-        export: Box<crate::P2pExport>,
         imported: Box<dyn Buffer>,
+        export: Box<crate::P2pExport>,
     },
     /// Host-bounce fallback: producer→host RAM→consumer.
     Host { scratch: Mutex<Vec<u8>> },
@@ -544,37 +545,51 @@ impl PipelineBackend {
         Ok(Prepared { segments })
     }
 
-    /// Set up a residual handoff producer→consumer: P2P dma-buf when both devices support it and
-    /// the session latch remains enabled, else host-bounce.
+    /// Set up a residual handoff producer→consumer: direct VRAM P2P `dma-buf` first, then shared
+    /// system-memory `dma-buf` fallback, else host-bounce (latching P2P off for the session on
+    /// full fallback).
     fn build_handoff(&self, producer: usize, consumer: usize, bytes: usize) -> Handoff {
         let supported = self.backends[producer].p2p_supported(P2pHandleType::DmaBuf)
             && self.backends[consumer].p2p_supported(P2pHandleType::DmaBuf);
         self.p2p_latch.get_or_fallback(
             supported,
-            || {
-                // Try the host-less path; a per-pair rejection (some driver/direction combos refuse
-                // a cross-device import) is not fatal — fall back to host-bounce and latch off.
-                match self.backends[producer].p2p_export(bytes, P2pHandleType::DmaBuf) {
-                    Ok(export) => match self.backends[consumer].p2p_import(&export) {
-                        Ok(imported) => Some(Handoff::P2p {
-                            export: Box::new(export),
-                            imported,
-                        }),
-                        Err(e) => {
-                            tracing::warn!(
-                                "pipeline: P2P import Vulkan{producer}→Vulkan{consumer} rejected \
-                                 ({e}); using host-bounce handoff"
-                            );
-                            None
-                        }
-                    },
-                    Err(e) => {
-                        tracing::warn!(
-                            "pipeline: P2P export on Vulkan{producer} failed ({e}); host-bounce \
-                             handoff"
-                        );
-                        None
-                    }
+            || match p2p_export_and_import_pair(
+                &self.backends[producer],
+                &self.backends[consumer],
+                bytes,
+                P2pHandleType::DmaBuf,
+            ) {
+                Ok(P2pPairOutcome::DirectVram { export, imported }) => {
+                    tracing::info!(
+                        "pipeline: Vulkan{producer}→Vulkan{consumer} handoff using direct \
+                             VRAM P2P ({bytes} bytes)"
+                    );
+                    Some(Handoff::P2p {
+                        imported,
+                        export: Box::new(export),
+                    })
+                }
+                Ok(P2pPairOutcome::SharedSysmemDmaBuf {
+                    export,
+                    imported,
+                    vram_error,
+                }) => {
+                    tracing::info!(
+                        "pipeline: Vulkan{producer}→Vulkan{consumer} handoff using shared \
+                             sysmem dma-buf ({bytes} bytes; direct VRAM P2P rejected: \
+                             {vram_error})"
+                    );
+                    Some(Handoff::P2p {
+                        imported,
+                        export: Box::new(export),
+                    })
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "pipeline: P2P handoff Vulkan{producer}→Vulkan{consumer} unavailable \
+                             ({e}); using host-bounce handoff"
+                    );
+                    None
                 }
             },
             || Handoff::Host {

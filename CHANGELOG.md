@@ -113,6 +113,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Windows GNU (`x86_64-pc-windows-gnu`) toolchain support and CI job** —
+  formatted all 35 non-`%Z` C99 `strftime` conversions in pure Rust from
+  `CalendarTm` on Windows (delegating only C89 `%Z` to `strftime` and computing
+  `%z` from local-vs-UTC `CalendarTm`, avoiding `msvcrt.dll` CRT aborts),
+  enabled `windows-gnu` alongside `msvc` and `gnullvm` in `infr-plat`, and added
+  a `windows-gnu` CI job mirroring the MSVC build/test flow (#216).
 - **Metal `head_dim = 512` bidirectional and causal split-KV attention** — added
   dedicated `NSG=8, MAXHD=512` MSL kernels (`attention_canvas_hd512_{f32,f16kv}`
   and `attnsplit_hd512_{f32,f16kv}`) using 16 registers/lane and 16.06 KiB

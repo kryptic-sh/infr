@@ -79,6 +79,7 @@ jobs:
       docs-backlog: ${{ steps.scope.outputs.docs-backlog }}
       linux: ${{ steps.scope.outputs.linux }}
       windows: ${{ steps.scope.outputs.windows }}
+      windows-gnu: ${{ steps.scope.outputs.windows-gnu }}
       cpu-goldens: ${{ steps.scope.outputs.cpu-goldens }}
       build: ${{ steps.scope.outputs.build }}
       metal-check: ${{ steps.scope.outputs.metal-check }}
@@ -300,6 +301,30 @@ jobs:
             -E 'test(=cmd::serve::tests::completions_route_matches_the_engine_on_a_real_model) | test(=cmd::serve::tests::completions_logprobs_are_the_models_on_a_real_model) | test(=cmd::serve::tests::a_reply_ending_mid_character_is_flushed_only_when_not_streamed_on_a_real_model)' 2>&1 \
             | tee completions.log
           grep -E "Summary .* 3 tests run: 3 passed" completions.log
+
+  # Windows GNU (`x86_64-pc-windows-gnu`, MinGW / `msvcrt.dll`), in ONE job:
+  # clippy, build, nextest, and doc tests. `RUSTUP_TOOLCHAIN` is exported in
+  # `env` so `cargo` overrides `rust-toolchain.toml`'s bare `channel = "stable"`
+  # (which would otherwise select `stable-x86_64-pc-windows-msvc` on the
+  # Windows runner). The two CPU goldens stay on `windows` (MSVC) so Windows
+  # does not duplicate the model-cache download and run time.
+  windows-gnu:
+    name: Windows GNU (clippy, tests)
+    needs: [changes]
+    if: github.event.action != 'closed' && needs.changes.outputs.windows-gnu == 'true'
+    runs-on: windows-2025
+    env:
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/install-glslc
+      - id: checks
+        uses: kryptic-sh/actions/rust-checks@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+          rustflags: -D warnings
+          cache-on-failure: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
   # CPU generation goldens against REAL models. The `cpu_golden_*` /
   # `cpu_kv_*` tests in `infr-llama/tests/cpu_backend/` self-skip when the
@@ -967,6 +992,7 @@ jobs:
         docs-check,
         linux,
         windows,
+        windows-gnu,
         cpu-goldens,
         build,
         metal-check,
@@ -993,6 +1019,7 @@ jobs:
         dist,
         linux,
         windows,
+        windows-gnu,
         cpu-goldens,
         build,
         metal-check,

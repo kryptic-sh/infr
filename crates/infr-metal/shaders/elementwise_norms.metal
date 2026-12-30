@@ -304,7 +304,8 @@ kernel void rmsnorm_add_f32(device const float* x   [[buffer(0)]],
     }
 }
 
-// Wide RMSNorm for DECODE (rows == 1): 8 simdgroups (256 threads) cooperate on the one row.
+// Wide RMSNorm for decode and small batches (up to RMSNORM_WIDE_MAX_ROWS at wide dims):
+// 8 simdgroups (256 threads) cooperate on each row.
 // The 32-lane kernel is latency-bound on its dim/32 serial loads — ~20 us per launch at
 // dim=1152 (the counter profiler's first catch: gemma decode fires 105 of these per token,
 // 20% of its GPU time). Partials fold through threadgroup memory; every thread re-sums the 8
@@ -333,7 +334,7 @@ kernel void rmsnorm_wide_f32(device const float* x   [[buffer(0)]],
     for (uint i = tid; i < p.dim; i += 256u) dst[base + i] = x[base + i] * s * w[i];
 }
 
-// Wide decode RMSNorm with 16-byte loads/stores. Apple GPUs prefer the existing 256-thread
+// Wide RMSNorm with 16-byte loads/stores. Apple GPUs prefer the existing 256-thread
 // launch width here: the float4 stream measured 23-43% faster at dim 2048..5376, while raising
 // the threadgroup to Vulkan's 1024-thread form was slower. Host gating guarantees dim % 4 == 0,
 // so every row base is naturally float4-aligned.

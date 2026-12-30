@@ -288,8 +288,9 @@ serializing dim/32 dependent loads (~20 µs) with nothing else resident at
 rows==1. The same disease showed in three more places, each fixed the same way:
 
 - `rmsnorm_wide_f32` / `qknormrope_wide_f32`: 8 simdgroups per row (per head for
-  rope), partials folded through threadgroup memory, routed at rows ≤ 4. Fleet
-  decode +8-19%.
+  rope), partials folded through threadgroup memory; `rmsnorm_wide_f32` /
+  `rmsnorm_vec4_f32` stay active up to 32 rows for `dim >= 1152`, while
+  `qknormrope_wide_f32` stays at rows ≤ 4. Fleet decode +8-19%.
 - `rope_f32` ran ONE THREAD per (row, head) — serial pairs, trig included, plus
   a whole-head copy (19% of TinyLlama decode). Now one thread per rotation pair.
 - The k-split GEMVs above (4 simdgroups per row group) — small/mid GEMVs
@@ -696,8 +697,9 @@ a new evidence class or new hardware:
   likely M5-only.
 - gemma decode at depth (0.92×): +0.58 ms/token of hd=256 vec attention on the
   global layers — 4% of one cell, measured and parked.
-- The routing gates (k-split thresholds, wide-norm rows ≤ 4) were tuned on an M3
-  Pro; a boot-time micro-sweep would adapt them across M1-M4.
+- The routing gates (k-split thresholds, `qknormrope` wide rows ≤ 4, `rmsnorm`
+  wide rows ≤ 32 at `dim >= 1152`) were tuned on an M3 Pro; a boot-time
+  micro-sweep would adapt them across M1-M4.
 - Spec-verify flat cost (the ~2× acceptance ceiling): all three kernel classes
   measured and excluded (register-hoisted ALU-bound, split-K cooperative
   latency-bound, lockstep a wash) — needs a genuinely new shape.

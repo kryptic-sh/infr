@@ -4,7 +4,7 @@ use super::linear::{
     MRV_BAND, counter_linear_label, float_mrv_kern, prefer_iq4nl_rt, prefer_q5k_rt, quant_mrv_kern,
     qui_linear_kerns,
 };
-use super::norm_rope::{SoftmaxTier, prefer_rmsnorm_vec4, softmax_tier};
+use super::norm_rope::{SoftmaxTier, prefer_rmsnorm_vec4, prefer_rmsnorm_wide, softmax_tier};
 use super::recurrent::{
     prefer_conv1d_parallel, prefer_deltanet_gate_prep, prefer_deltanet_norm_prep,
 };
@@ -323,12 +323,22 @@ fn rmsnorm_add_has_a_gpu_entrypoint() {
 }
 
 #[test]
-fn rmsnorm_vec4_policy_only_targets_wide_decode_rows() {
+fn rmsnorm_wide_and_vec4_policy_covers_up_to_32_rows() {
     assert!(prefer_rmsnorm_vec4(1, 2048));
     assert!(prefer_rmsnorm_vec4(4, 5376));
-    assert!(!prefer_rmsnorm_vec4(5, 5376));
+    assert!(prefer_rmsnorm_vec4(8, 2048));
+    assert!(prefer_rmsnorm_vec4(16, 2048));
+    assert!(prefer_rmsnorm_vec4(32, 5376));
+    assert!(!prefer_rmsnorm_vec4(33, 5376));
     assert!(!prefer_rmsnorm_vec4(1, 1152));
     assert!(!prefer_rmsnorm_vec4(1, 2049));
+
+    assert!(prefer_rmsnorm_wide(4, 512));
+    assert!(!prefer_rmsnorm_wide(5, 512));
+    assert!(!prefer_rmsnorm_wide(8, 1024));
+    assert!(prefer_rmsnorm_wide(8, 1152));
+    assert!(prefer_rmsnorm_wide(32, 1152));
+    assert!(!prefer_rmsnorm_wide(33, 1152));
 }
 
 #[test]

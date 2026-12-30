@@ -10,8 +10,6 @@ in the same page's "Fused decode RMSNorm + Q8 quantize" and "Producer-Q8 fusion"
 sections.
 
 - **Still open:**
-  - The wide Q8 rmsnorm build changes `y` bits against the unfused route
-    ([`rmsnorm-q8-wide-sum-order`](rmsnorm-q8-wide-sum-order.md)).
   - `rmsnorm.fuse_q8_max_dim` stays `1024`: run `rmsnorm_q8_parity`,
     `add_rmsnorm_parity` and the full-model tolerance gates on `Vulkan1` (iGPU),
     and ABBA under `gatr perf` there, to decide whether to raise it past 1024.

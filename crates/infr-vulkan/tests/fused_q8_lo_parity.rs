@@ -1084,19 +1084,10 @@ fn assert_q8_bit_exact(
     assert_eq!(r.sact, f.sact, "{label}: sact differs");
 }
 
-fn narrow_rmsnorm_backend() -> Option<VulkanBackend> {
-    let cfg = infr_testkit::gpu_env::env_config_with_tune(&[("rmsnorm.wide", "false")]);
-    infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg)))
-}
-
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn fused_q8_producers_are_bit_identical_to_unfused_plus_quant_q8_across_row_counts() {
     let Some(be) = gpu_backend() else {
-        infr_testkit::note_skip(&"no Vulkan device");
-        return;
-    };
-    let Some(be_narrow) = narrow_rmsnorm_backend() else {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
@@ -1107,6 +1098,7 @@ fn fused_q8_producers_are_bit_identical_to_unfused_plus_quant_q8_across_row_coun
             let n = rows * dim;
             let x_buf = upload_f32(&be, &synth_f32(n, 21));
             let b_buf = upload_f32(&be, &synth_f32(n, 22));
+            let w_buf = upload_f32(&be, &synth_f32(dim, 23));
             let z_buf = upload_f32(&be, &synth_f32(n, 24));
             let gu_buf = upload_f32(&be, &synth_f32(rows * 2 * dim, 25));
             let signs_data: Vec<f32> = synth_f32(dim, 26)
@@ -1249,23 +1241,22 @@ fn fused_q8_producers_are_bit_identical_to_unfused_plus_quant_q8_across_row_coun
                 );
             }
 
-            // 4. rmsnorm_q8: multi-row (m > 1) and m = 1, dim = 256 run narrow `rmsnorm_q8` on
-            //    the default backend; for m = 1 at dim = 512/1024, `be_narrow` aligns the pass-1
-            //    sum order of `rmsnorm` and `rmsnorm_q8` (see `rmsnorm-q8-wide-sum-order`).
+            // 4. rmsnorm_q8: default tuning gates wide Q8 on `rmsnorm.wide_min_dim`, matching
+            //    unfused `rmsnorm` across both narrow (`dim < wide_min_dim`) and wide widths.
             {
-                let norm_be = if rows == 1 && dim > 256 {
-                    &be_narrow
-                } else {
-                    &be
-                };
-                let xn = upload_f32(norm_be, &synth_f32(n, 21));
-                let wn = upload_f32(norm_be, &synth_f32(dim, 23));
-                let y_ref = norm_be.alloc(n * 4, BufferUsage::Readback).unwrap();
-                let y_fus = norm_be.alloc(n * 4, BufferUsage::Readback).unwrap();
-                let q_ref = Q8Bufs::new(norm_be, rows, dim);
-                let q_fus = Q8Bufs::new(norm_be, rows, dim);
-                submit(norm_be, |rec| {
-                    rec.rmsnorm(xn.as_ref(), wn.as_ref(), y_ref.as_ref(), rows, dim, eps);
+                let y_ref = be.alloc(n * 4, BufferUsage::Readback).unwrap();
+                let y_fus = be.alloc(n * 4, BufferUsage::Readback).unwrap();
+                let q_ref = Q8Bufs::new(&be, rows, dim);
+                let q_fus = Q8Bufs::new(&be, rows, dim);
+                submit(&be, |rec| {
+                    rec.rmsnorm(
+                        x_buf.as_ref(),
+                        w_buf.as_ref(),
+                        y_ref.as_ref(),
+                        rows,
+                        dim,
+                        eps,
+                    );
                     rec.quant_q8(
                         y_ref.as_ref(),
                         q_ref.qa.as_ref(),
@@ -1275,8 +1266,8 @@ fn fused_q8_producers_are_bit_identical_to_unfused_plus_quant_q8_across_row_coun
                         dim,
                     );
                     rec.rmsnorm_q8(
-                        xn.as_ref(),
-                        wn.as_ref(),
+                        x_buf.as_ref(),
+                        w_buf.as_ref(),
                         y_fus.as_ref(),
                         q_fus.qa.as_ref(),
                         q_fus.dact.as_ref(),
@@ -1288,7 +1279,7 @@ fn fused_q8_producers_are_bit_identical_to_unfused_plus_quant_q8_across_row_coun
                 });
                 assert_q8_bit_exact(
                     &format!("rmsnorm_q8 m={rows} dim={dim}"),
-                    norm_be,
+                    &be,
                     rows,
                     dim,
                     y_ref.as_ref(),
@@ -1721,5 +1712,149 @@ fn adapter_fuses_q8_producers_at_mrow_and_eliminates_standalone_quant_q8() {
     println!(
         "adapter fused -DQ8 graph (mrow m=7 and !gemm.mmq_lo NcGemm::Mmq m=48) matched unfused \
          bit-for-bit with zero standalone quant_q8"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn decode_rmsnorm_q8_and_add_rmsnorm_q8_match_unfused_bit_for_bit_across_dims() {
+    let Some(be) = gpu_backend() else {
+        infr_testkit::note_skip(&"no Vulkan device");
+        return;
+    };
+    let eps = 1e-5f32;
+    let dims = [288usize, 512, 768, 1024, 1536, 2048, 4096];
+
+    for &dim in &dims {
+        for seed in 0..8u32 {
+            let x_buf = upload_f32(&be, &synth_f32(dim, 100 + seed * 10));
+            let b_buf = upload_f32(&be, &synth_f32(dim, 101 + seed * 10));
+            let w_buf = upload_f32(&be, &synth_f32(dim, 102 + seed * 10));
+
+            // 1. rmsnorm_q8 vs rmsnorm + quant_q8
+            {
+                let y_ref = be.alloc(dim * 4, BufferUsage::Readback).unwrap();
+                let y_fus = be.alloc(dim * 4, BufferUsage::Readback).unwrap();
+                let q_ref = Q8Bufs::new(&be, 1, dim);
+                let q_fus = Q8Bufs::new(&be, 1, dim);
+                submit(&be, |rec| {
+                    rec.rmsnorm(x_buf.as_ref(), w_buf.as_ref(), y_ref.as_ref(), 1, dim, eps);
+                    rec.quant_q8(
+                        y_ref.as_ref(),
+                        q_ref.qa.as_ref(),
+                        q_ref.dact.as_ref(),
+                        q_ref.sact.as_ref(),
+                        1,
+                        dim,
+                    );
+                    rec.rmsnorm_q8(
+                        x_buf.as_ref(),
+                        w_buf.as_ref(),
+                        y_fus.as_ref(),
+                        q_fus.qa.as_ref(),
+                        q_fus.dact.as_ref(),
+                        q_fus.sact.as_ref(),
+                        1,
+                        dim,
+                        eps,
+                    );
+                });
+                assert_q8_bit_exact(
+                    &format!("rmsnorm_q8 decode dim={dim} seed={seed}"),
+                    &be,
+                    1,
+                    dim,
+                    y_ref.as_ref(),
+                    y_fus.as_ref(),
+                    &q_ref,
+                    &q_fus,
+                );
+            }
+
+            // 2. add_rmsnorm_q8 vs add_rmsnorm + quant_q8
+            {
+                let res_ref = be.alloc(dim * 4, BufferUsage::Readback).unwrap();
+                let res_fus = be.alloc(dim * 4, BufferUsage::Readback).unwrap();
+                let y_ref = be.alloc(dim * 4, BufferUsage::Readback).unwrap();
+                let y_fus = be.alloc(dim * 4, BufferUsage::Readback).unwrap();
+                let q_ref = Q8Bufs::new(&be, 1, dim);
+                let q_fus = Q8Bufs::new(&be, 1, dim);
+                submit(&be, |rec| {
+                    rec.add_rmsnorm(
+                        x_buf.as_ref(),
+                        b_buf.as_ref(),
+                        w_buf.as_ref(),
+                        res_ref.as_ref(),
+                        y_ref.as_ref(),
+                        1,
+                        dim,
+                        eps,
+                    );
+                    rec.quant_q8(
+                        y_ref.as_ref(),
+                        q_ref.qa.as_ref(),
+                        q_ref.dact.as_ref(),
+                        q_ref.sact.as_ref(),
+                        1,
+                        dim,
+                    );
+                    rec.add_rmsnorm_q8(
+                        x_buf.as_ref(),
+                        b_buf.as_ref(),
+                        w_buf.as_ref(),
+                        res_fus.as_ref(),
+                        y_fus.as_ref(),
+                        q_fus.qa.as_ref(),
+                        q_fus.dact.as_ref(),
+                        q_fus.sact.as_ref(),
+                        1,
+                        dim,
+                        eps,
+                    );
+                });
+                let mut rr = vec![0u32; dim];
+                let mut rf = vec![0u32; dim];
+                be.download(res_ref.as_ref(), bytemuck::cast_slice_mut(&mut rr))
+                    .unwrap();
+                be.download(res_fus.as_ref(), bytemuck::cast_slice_mut(&mut rf))
+                    .unwrap();
+                assert_eq!(
+                    rr, rf,
+                    "add_rmsnorm_q8 decode dim={dim} seed={seed}: residual differs"
+                );
+                assert_q8_bit_exact(
+                    &format!("add_rmsnorm_q8 decode dim={dim} seed={seed}"),
+                    &be,
+                    1,
+                    dim,
+                    y_ref.as_ref(),
+                    y_fus.as_ref(),
+                    &q_ref,
+                    &q_fus,
+                );
+            }
+        }
+    }
+
+    let built = be.built_kernel_names();
+    for want in ["rmsnorm", "rmsnorm_q8", "add_rmsnorm", "add_rmsnorm_q8"] {
+        assert!(
+            built.contains(&want),
+            "expected narrow `{want}` below rmsnorm.wide_min_dim ({built:?})"
+        );
+    }
+    assert_eq!(
+        built.contains(&"rmsnorm_wide"),
+        built.contains(&"rmsnorm_wide_q8"),
+        "wide rmsnorm_q8 selection diverged from unfused rmsnorm ({built:?})"
+    );
+    assert_eq!(
+        built.contains(&"add_rmsnorm_wide"),
+        built.contains(&"add_rmsnorm_wide_q8"),
+        "wide add_rmsnorm_q8 selection diverged from unfused add_rmsnorm ({built:?})"
+    );
+    println!(
+        "default-tuning decode rmsnorm_q8 and add_rmsnorm_q8 matched unfused + quant_q8 \
+         bit-for-bit across dim = 288, 512, 768, 1024, 1536, 2048, 4096 (8 seeds each)"
     );
 }

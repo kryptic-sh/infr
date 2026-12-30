@@ -758,8 +758,8 @@ on the worst and 2.4e-3 on the mean. `INFR_TOL_ROWS=1` on
   the kernel list), and all 128 prefill rows print the same KL. The model's
   one-row norms, 1024 wide, take `rmsnorm_wide_q8` with the fusion and the
   narrow `rmsnorm` without, which add the squares in another order, while
-  prefill rows take the narrow build either way
-  ([`rmsnorm-q8-wide-sum-order`](../../backlog/rmsnorm-q8-wide-sum-order.md)).
+  prefill rows take the narrow build either way (before `rmsnorm_q8`'s wide gate
+  was aligned with `rmsnorm.wide_min_dim`).
 - Against the shipped build, the KL is lower with the switch in 17 of the 32
   rows, and at ubatch 96 in 15.
 - So the verdict is marginal on both figures under this driver. The fused norm's

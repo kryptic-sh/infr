@@ -618,7 +618,7 @@ change that made the bench pin its routes, means of 3 runs, Q4_K in GB/s,
 
 The float default (`reg`) is at or near the bottom at every shape; RM4
 (bit-identical to `tree`) or `dbuf` beats it by up to 2x, and int8 beats them
-all. A decode profile of Qwen3-1.7B Q4_K_M there ran every GEMV on the int8
+all. A decode profile of Qwen3-1.7B `Q4_K_M` there ran every GEMV on the int8
 `native_mmv_mrow_*` kernels, so model decode does not pay the float gap.
 
 **Every column, RX 9060 XT under RADV** (2026-11-30, `5ac0d13f`, Mesa 25.3.5,
@@ -1012,12 +1012,10 @@ eliminating the earlier -4.1% regression) and Qwen3-30B-A3B Q4_K_M 217.75 ->
 ## Producer-Q8 fusion and 64-lane RoPE on RX 7900 XTX (2026-12-25)
 
 The Vulkan decode producers that write the next `Linear`'s int8 blocks
-themselves (their int8 blocks and scales verified bit-identical to a separate
-`quant_q8` on the RX 7900 XTX and the Raphael iGPU; the fused `y` is not
-bit-identical on every route,
-[`rmsnorm-q8-wide-sum-order`](../backlog/rmsnorm-q8-wide-sum-order.md)):
-`rmsnorm_q8` / `rmsnorm_wide_q8` (`39b73ec9`; `rmsnorm.fuse_q8`, default `true`,
-and `rmsnorm.fuse_q8_max_dim`, default `1024`), `silu_mul_q8`,
+themselves (their outputs and int8 blocks/scales verified bit-identical to
+separate producer + `quant_q8` on the RX 7900 XTX, and int8 blocks/scales on the
+Raphael iGPU): `rmsnorm_q8` / `rmsnorm_wide_q8` (`39b73ec9`; `rmsnorm.fuse_q8`,
+default `true`, and `rmsnorm.fuse_q8_max_dim`, default `1024`), `silu_mul_q8`,
 `silu_mul_fused_q8`, `gelu_mul_fused_q8` (`4d9416aa`), `attn_combine_q8`,
 `attn_combine_live_q8` (`c227d836`), `rmsnorm_gate_q8`, `hadamard_q8` and the
 pre-norm `add_rmsnorm_q8`. `rmsnorm_add` (`rmsnorm.comp -DADD`) has no `-DQ8`

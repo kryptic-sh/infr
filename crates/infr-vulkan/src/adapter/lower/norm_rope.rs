@@ -154,22 +154,22 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         );
         return Ok(());
     }
+    let q8_ok = be_.admits(
+        crate::kernels::rmsnorm_q8_spv(),
+        crate::spec::Shape::Pinned(32),
+    );
+    let wide_q8_ok = be_.admits(
+        crate::kernels::rmsnorm_wide_q8_spv(),
+        crate::spec::Shape::Pinned(32),
+    );
     let width_fuses = be_.tuning().rmsnorm_q8_width_fuses(rows_n, dim_n);
-    let kernel_ok = if rows_n == 1 {
-        // At one row, only a build that quantizes the row without looping: the narrow
-        // one up to 256 elements, the wide one above that.
-        dim_n <= 256
-            || (be_.tuning().rmsnorm_wide
-                && be_.admits(
-                    crate::kernels::rmsnorm_wide_q8_spv(),
-                    crate::spec::Shape::Pinned(32),
-                ))
-    } else {
-        be_.admits(
-            crate::kernels::rmsnorm_q8_spv(),
-            crate::spec::Shape::Pinned(32),
-        )
-    };
+    let kernel_ok = crate::adapter::arena_scratch::rmsnorm_q8_kernel_ok(
+        be_.tuning(),
+        rows_n,
+        dim_n,
+        q8_ok,
+        wide_q8_ok,
+    );
     if rows_n > 0
         && dim_n > 0
         && dim_n.is_multiple_of(32)
@@ -290,13 +290,13 @@ pub(in crate::adapter) fn add_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
         crate::spec::Shape::Pinned(32),
     );
     let width_fuses = be_.tuning().rmsnorm_q8_width_fuses(rows_n, dim_n);
-    let kernel_ok = if rows_n == 1 {
-        // At one row, only a build that quantizes the row without looping: the narrow
-        // one up to 256 elements, the wide one above that.
-        (dim_n <= 256 && q8_ok) || (be_.tuning().rmsnorm_wide && wide_q8_ok)
-    } else {
-        q8_ok
-    };
+    let kernel_ok = crate::adapter::arena_scratch::rmsnorm_q8_kernel_ok(
+        be_.tuning(),
+        rows_n,
+        dim_n,
+        q8_ok,
+        wide_q8_ok,
+    );
     if rows_n > 0
         && dim_n > 0
         && dim_n.is_multiple_of(32)

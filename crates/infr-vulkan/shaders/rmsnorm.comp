@@ -29,7 +29,7 @@
 // bytes per request) = up to 16x more bytes in flight, which is what actually hides the latency.
 // Host gates plain WIDE to rows==1 && dim>=2048 && dim%4==0 — prefill (rows>1, already fills the
 // GPU with row-workgroups) and the per-head V/Q/K norms (rows=n_head, small dim) keep the
-// 256-thread build. The `-DWIDE -DQ8` build (gated to rows==1 && dim>256 && dim%4==0) shards pass 2
+// 256-thread build. The `-DWIDE -DQ8` build (gated to rows==1 && dim>=rmsnorm.wide_min_dim && dim%4==0) shards pass 2
 // across one workgroup per 1024-element shard, so past `dim = 1024` it runs `split` workgroups per
 // row that each recompute the full-row pass 1. Mutually exclusive with GATE/ADD/F16IO.
 //

@@ -113,6 +113,29 @@ pub(in crate::adapter) fn q8_shard_ok(rows: usize, dim: usize, aliased: bool) ->
     rows > 1 || dim <= 1024 || !aliased
 }
 
+/// Whether a fused Q8 norm (`rmsnorm_q8` or `add_rmsnorm_q8`) has a non-looping kernel build
+/// admitted for `(rows, dim)`: multi-row batches take the 256-thread build; at `rows == 1`,
+/// `Recorder::rmsnorm_q8` / `Recorder::add_rmsnorm_q8` select the 1024-thread wide build only when
+/// `rmsnorm.wide` is enabled and `dim >= rmsnorm.wide_min_dim`, so narrower rows keep the narrow
+/// build only up to `dim <= 256`.
+pub(in crate::adapter) fn rmsnorm_q8_kernel_ok(
+    tuning: &crate::tuning::Tuning,
+    rows: usize,
+    dim: usize,
+    q8_ok: bool,
+    wide_q8_ok: bool,
+) -> bool {
+    if rows == 1 {
+        if tuning.rmsnorm_wide && dim >= tuning.rmsnorm_wide_min_dim {
+            wide_q8_ok
+        } else {
+            dim <= 256 && q8_ok
+        }
+    } else {
+        q8_ok
+    }
+}
+
 /// Collect op-internal scratch intervals for `graph` under `be_`'s active configuration, fusion
 /// plan, and pager state.
 #[expect(

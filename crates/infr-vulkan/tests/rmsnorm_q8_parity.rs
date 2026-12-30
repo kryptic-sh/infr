@@ -490,16 +490,16 @@ fn hadamard_q8_matches_separate_hadamard_and_quant_q8_bit_for_bit() {
 }
 
 /// In-place `rmsnorm_q8` (`x == y`, as DeepSeek V4's in-place `q_a_norm` runs it) against the
-/// same call with separate buffers, bit for bit, at the wide Q8 dims 288, 512, 768 and 1024.
-/// The wide build is used in place only up to `dim = 1024` (`split == 1`); past that the
-/// recorder falls back to the non-wide single-workgroup build, so this compares the wide build
-/// with itself rather than against the narrow `rmsnorm` reference, whose pass-1 sum order
-/// differs below `dim = 1024`.
+/// same call with separate buffers, bit for bit, when `rmsnorm.wide_min_dim` is lowered to 288
+/// at dims 288, 512, 768 and 1024. The wide build is used in place only up to `dim = 1024`
+/// (`split == 1`); past that the recorder falls back to the non-wide single-workgroup build, so
+/// this exercises the wide build in place across all unsharded widths.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn rmsnorm_q8_in_place_matches_out_of_place_bit_for_bit() {
     let mut cfg = Config::default();
     cfg.kernels.vulkan.tune.pin("rmsnorm.wide", "true");
+    cfg.kernels.vulkan.tune.pin("rmsnorm.wide_min_dim", "288");
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg))) else {
         infr_testkit::note_skip(&"no Vulkan device");
         return;

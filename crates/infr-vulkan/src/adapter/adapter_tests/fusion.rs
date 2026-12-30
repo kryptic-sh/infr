@@ -515,6 +515,164 @@ fn q8_producer_aliasing_gate_applies_only_at_rows_one() {
     }
 }
 
+/// At `rows == 1`, `rmsnorm_q8` and `add_rmsnorm_q8` skip Q8 fusion between `256` and
+/// `rmsnorm.wide_min_dim` (where the recorder dispatches the looping 256-thread build) and fuse
+/// from `rmsnorm.wide_min_dim` on when the wide Q8 kernel is admitted.
+#[test]
+fn q8_producer_single_row_gates_wide_build_on_wide_min_dim() {
+    const OUT_F: usize = 256;
+
+    let tuning = crate::tuning::Tuning {
+        mmv_mw_decode_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
+        mmv_mw_min_elems: 0,
+        rmsnorm_wide: true,
+        rmsnorm_wide_min_dim: 2048,
+        rmsnorm_fuse_q8: true,
+        rmsnorm_fuse_q8_max_dim: 4096,
+        rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,
+        ..Default::default()
+    };
+    let caps = nc_caps(true);
+    let cfg = crate::test_config();
+    let collect = |env: arena_scratch::ArenaScratchEnv<'_>,
+                   g: &Graph,
+                   fused_add_rms_norm: &HashMap<usize, usize>,
+                   skip: &std::collections::HashSet<usize>| {
+        arena_scratch::collect_extra_scratch_with(
+            env,
+            g,
+            &exl3_linear::Exl3Folds::plan(
+                g,
+                env.tuning.exl3_mmv_fuse_had,
+                env.vk.fuse_add,
+                fused_add_rms_norm,
+            ),
+            &HashMap::new(),
+            fused_add_rms_norm,
+            &HashMap::new(),
+            skip,
+            false,
+            |_| false,
+            |_| false,
+        )
+    };
+    let producer_planned = |plan: &arena_scratch::ExtraScratchPlan, op: usize| {
+        plan.planned
+            .keys()
+            .any(|&(op_idx, tag, _)| op_idx == op && tag.starts_with("mmv"))
+    };
+
+    for (dim, wide_ok, want_fused) in [
+        (256usize, true, true),
+        (512, true, false),
+        (1024, true, false),
+        (2048, true, true),
+        (2048, false, false),
+    ] {
+        let mut env = scratch_env(&caps, &cfg.kernels.vulkan, &tuning);
+        env.rmsnorm_wide_q8_ok = wide_ok;
+        env.add_rmsnorm_wide_q8_ok = wide_ok;
+
+        // 1. Standalone Op::RmsNorm -> Op::Linear
+        {
+            let mut g = Graph::new();
+            let x = g.input(TensorDesc::new(vec![1, dim], DType::F32));
+            let w = g.weight(TensorDesc::new(vec![dim], DType::F32));
+            let dst = g.internal(TensorDesc::new(vec![1, dim], DType::F32));
+            let wq = g.weight(TensorDesc::new(vec![OUT_F, dim], DType::Q4K));
+            let out = g.output(TensorDesc::new(vec![1, OUT_F], DType::F32));
+            g.push(Op::RmsNorm {
+                x,
+                weight: w,
+                dst,
+                rows: 1,
+                dim: dim as u32,
+                eps: 1e-6,
+            });
+            g.push(Op::Linear {
+                x: dst,
+                weight: wq,
+                dst: out,
+                m: 1,
+                in_f: dim as u32,
+                out_f: OUT_F as u32,
+                w_off: 0,
+            });
+            let plan = collect(env, &g, &HashMap::new(), &std::collections::HashSet::new());
+            assert_eq!(
+                producer_planned(&plan, 0),
+                want_fused,
+                "RmsNorm rows=1 dim={dim} wide_ok={wide_ok}"
+            );
+            assert_eq!(
+                arena_scratch::rmsnorm_q8_kernel_ok(
+                    &tuning,
+                    1,
+                    dim,
+                    env.rmsnorm_q8_ok,
+                    env.rmsnorm_wide_q8_ok
+                ),
+                want_fused,
+                "rmsnorm_q8_kernel_ok mismatch at dim={dim} wide_ok={wide_ok}"
+            );
+        }
+
+        // 2. Fused Op::Add + Op::RmsNorm -> Op::Linear
+        {
+            let mut g = Graph::new();
+            let a = g.input(TensorDesc::new(vec![1, dim], DType::F32));
+            let b = g.input(TensorDesc::new(vec![1, dim], DType::F32));
+            let res = g.internal(TensorDesc::new(vec![1, dim], DType::F32));
+            let w = g.weight(TensorDesc::new(vec![dim], DType::F32));
+            let norm = g.internal(TensorDesc::new(vec![1, dim], DType::F32));
+            let wq = g.weight(TensorDesc::new(vec![OUT_F, dim], DType::Q4K));
+            let out = g.output(TensorDesc::new(vec![1, OUT_F], DType::F32));
+            g.push(Op::Add {
+                a,
+                b,
+                dst: res,
+                n: dim as u32,
+            });
+            g.push(Op::RmsNorm {
+                x: res,
+                weight: w,
+                dst: norm,
+                rows: 1,
+                dim: dim as u32,
+                eps: 1e-6,
+            });
+            g.push(Op::Linear {
+                x: norm,
+                weight: wq,
+                dst: out,
+                m: 1,
+                in_f: dim as u32,
+                out_f: OUT_F as u32,
+                w_off: 0,
+            });
+            let fused_map = HashMap::from([(0usize, 1usize)]);
+            let skip = std::collections::HashSet::from([1usize]);
+            let plan = collect(env, &g, &fused_map, &skip);
+            assert_eq!(
+                producer_planned(&plan, 0),
+                want_fused,
+                "Add+RmsNorm rows=1 dim={dim} wide_ok={wide_ok}"
+            );
+            assert_eq!(
+                arena_scratch::rmsnorm_q8_kernel_ok(
+                    &tuning,
+                    1,
+                    dim,
+                    env.add_rmsnorm_q8_ok,
+                    env.add_rmsnorm_wide_q8_ok
+                ),
+                want_fused,
+                "add_rmsnorm_q8_kernel_ok mismatch at dim={dim} wide_ok={wide_ok}"
+            );
+        }
+    }
+}
+
 // ─── GPU parity ────────────────────────────────────────────────────────────────────────────────
 
 fn f32_bytes(v: &[f32]) -> Vec<u8> {

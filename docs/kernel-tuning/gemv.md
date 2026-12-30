@@ -802,11 +802,10 @@ ignored GPU tests `an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks` and
 On the RX 7900 XTX under RADV (`Vulkan0`), prefill with fusion on against
 `rmsnorm.fuse_q8=false` ran at 0.93 to 0.99 of the speed for 2 to 16 rows and
 0.995 to 1.01 for 32 and 64 (`pp2` to `pp64`, Qwen3-1.7B, Qwen3-8B and
-gemma-3-1b `Q4_K_M`, rows 2048, 4096 and 1152 wide). At several rows the int8
-blocks and scales are the same either way. At one row, 288 to 1024 wide, the
-fused route takes the wide build and the separate one the narrow build, so `y`
-can differ in its last bits
-([backlog](../backlog/rmsnorm-q8-wide-sum-order.md)).
+gemma-3-1b `Q4_K_M`, rows 2048, 4096 and 1152 wide). Both `rmsnorm_q8` and
+`add_rmsnorm_q8` gate their wide builds on `dim >= rmsnorm.wide_min_dim`,
+matching `rmsnorm` and `add_rmsnorm`, so `y` and the int8 blocks stay
+bit-identical whether fusion is on or off.
 
 ### `quant_q8.blocks_per_wg` and `quant_q8.experts_hi`
 

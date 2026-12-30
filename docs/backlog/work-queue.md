@@ -58,8 +58,7 @@ free machine takes its highest item.
    - [`amdwin-deep-float-decode`](amdwin-deep-float-decode.md),
      [`deltanet-chunked-split-tolerance`](deltanet-chunked-split-tolerance.md),
      [`default-kernel-accuracy-audit`](default-kernel-accuracy-audit.md);
-   - [`rmsnorm-q8-wide-sum-order`](rmsnorm-q8-wide-sum-order.md),
-     [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
+   - [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
    - unblocking these:
      [tolerance-by-data-type](../plan/tolerance-by-data-type.md)'s S9
      (`rdna4-linux/gate-switch`, not on `main`), then
@@ -122,8 +121,7 @@ of coders is a start: each session adjusts it to what its machine carries.
 - **mxaddict-pc** (RX 7900 XTX and Raphael; orchestrator): the import layout;
   the port of [tolerance-by-data-type](../plan/tolerance-by-data-type.md)'s S9
   switch; `qwen3-deep-int8-kl-mean`, `qwen3-ub32-prefill-rdna3`, the XTX's S9
-  switch; [`rmsnorm-q8-wide-sum-order`](rmsnorm-q8-wide-sum-order.md) and
-  [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
+  switch; [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
   [`gpu-large-activation-overflow`](gpu-large-activation-overflow.md), then
   `gpt-oss` ([`gpt-oss-refused-paths`](gpt-oss-refused-paths.md),
   [`hot-models-real-file-checks`](hot-models-real-file-checks.md));

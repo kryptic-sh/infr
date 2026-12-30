@@ -64,33 +64,78 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                 )
             {
                 let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff_n, consumer.tags)?;
-                if g_stride != 0 || g_block != 0 {
-                    rec.silu_mul_q8_strided(
-                        g_,
-                        u_,
-                        y,
-                        pool[&q8.qa].as_ref(),
-                        pool[&q8.dact].as_ref(),
-                        pool[&q8.sact].as_ref(),
-                        n,
+                if let Some(lo_tags) = consumer.lo_tags {
+                    let (qlo, slo) =
+                        alloc_q8_lo_pooled(pool, be_, consumer.alloc_rows, nff_n, lo_tags)?;
+                    if g_stride != 0 || g_block != 0 {
+                        rec.silu_mul_q8_strided_lo(
+                            g_,
+                            u_,
+                            y,
+                            pool[&q8.qa].as_ref(),
+                            pool[&q8.dact].as_ref(),
+                            pool[&q8.sact].as_ref(),
+                            pool[&qlo].as_ref(),
+                            pool[&slo].as_ref(),
+                            n,
+                            nff_n,
+                            g_stride,
+                            g_block,
+                            swiglu_clamp,
+                        );
+                    } else {
+                        rec.silu_mul_q8_lo(
+                            g_,
+                            u_,
+                            y,
+                            pool[&q8.qa].as_ref(),
+                            pool[&q8.dact].as_ref(),
+                            pool[&q8.sact].as_ref(),
+                            pool[&qlo].as_ref(),
+                            pool[&slo].as_ref(),
+                            n,
+                            swiglu_clamp,
+                        );
+                    }
+                    *mmv_memo = Some(MmvMemo::mmq(
+                        *dst,
+                        rows_n,
                         nff_n,
-                        g_stride,
-                        g_block,
-                        swiglu_clamp,
-                    );
+                        consumer.memo_tag,
+                        q8.qa,
+                        q8.dact,
+                        q8.sact,
+                        Some((qlo, slo)),
+                    ));
                 } else {
-                    rec.silu_mul_q8(
-                        g_,
-                        u_,
-                        y,
-                        pool[&q8.qa].as_ref(),
-                        pool[&q8.dact].as_ref(),
-                        pool[&q8.sact].as_ref(),
-                        n,
-                        swiglu_clamp,
-                    );
+                    if g_stride != 0 || g_block != 0 {
+                        rec.silu_mul_q8_strided(
+                            g_,
+                            u_,
+                            y,
+                            pool[&q8.qa].as_ref(),
+                            pool[&q8.dact].as_ref(),
+                            pool[&q8.sact].as_ref(),
+                            n,
+                            nff_n,
+                            g_stride,
+                            g_block,
+                            swiglu_clamp,
+                        );
+                    } else {
+                        rec.silu_mul_q8(
+                            g_,
+                            u_,
+                            y,
+                            pool[&q8.qa].as_ref(),
+                            pool[&q8.dact].as_ref(),
+                            pool[&q8.sact].as_ref(),
+                            n,
+                            swiglu_clamp,
+                        );
+                    }
+                    *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
                 }
-                *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
             } else if g_stride != 0 || g_block != 0 {
                 rec.silu_mul_strided(g_, u_, y, n, nff_n, g_stride, g_block, swiglu_clamp);
             } else {
@@ -121,6 +166,7 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                 && let Some(consumer) = next_linear_q8_consumer(
                     be_, bindings, graph, fused_add, op_idx, *dst, rows_n, nff_n,
                 )
+                .filter(|c| c.lo_tags.is_none())
             {
                 let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff_n, consumer.tags)?;
                 rec.mul_sigmoid_q8(
@@ -200,19 +246,48 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                 )
             {
                 let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff_n, consumer.tags)?;
-                rec.swiglu_oai_mul(
-                    GateUp::Split(g_, u_),
-                    bias,
-                    y,
-                    Some(Q8Out {
-                        qa: pool[&q8.qa].as_ref(),
-                        dact: pool[&q8.dact].as_ref(),
-                        sact: pool[&q8.sact].as_ref(),
-                    }),
-                    rows_n,
-                    nff_n,
-                )?;
-                *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
+                if let Some(lo_tags) = consumer.lo_tags {
+                    let (qlo, slo) =
+                        alloc_q8_lo_pooled(pool, be_, consumer.alloc_rows, nff_n, lo_tags)?;
+                    rec.swiglu_oai_mul_q8_lo(
+                        GateUp::Split(g_, u_),
+                        bias,
+                        y,
+                        Q8Out {
+                            qa: pool[&q8.qa].as_ref(),
+                            dact: pool[&q8.dact].as_ref(),
+                            sact: pool[&q8.sact].as_ref(),
+                        },
+                        pool[&qlo].as_ref(),
+                        pool[&slo].as_ref(),
+                        rows_n,
+                        nff_n,
+                    )?;
+                    *mmv_memo = Some(MmvMemo::mmq(
+                        *dst,
+                        rows_n,
+                        nff_n,
+                        consumer.memo_tag,
+                        q8.qa,
+                        q8.dact,
+                        q8.sact,
+                        Some((qlo, slo)),
+                    ));
+                } else {
+                    rec.swiglu_oai_mul(
+                        GateUp::Split(g_, u_),
+                        bias,
+                        y,
+                        Some(Q8Out {
+                            qa: pool[&q8.qa].as_ref(),
+                            dact: pool[&q8.dact].as_ref(),
+                            sact: pool[&q8.sact].as_ref(),
+                        }),
+                        rows_n,
+                        nff_n,
+                    )?;
+                    *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
+                }
             } else {
                 rec.swiglu_oai_mul(GateUp::Split(g_, u_), bias, y, None, rows_n, nff_n)?;
             }
@@ -243,35 +318,82 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                 )
             {
                 let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff_n, consumer.tags)?;
-                if g_stride != 0 || g_block != 0 {
-                    rec.situ_mul_q8_strided(
-                        g_,
-                        u_,
-                        y,
-                        pool[&q8.qa].as_ref(),
-                        pool[&q8.dact].as_ref(),
-                        pool[&q8.sact].as_ref(),
-                        n,
+                if let Some(lo_tags) = consumer.lo_tags {
+                    let (qlo, slo) =
+                        alloc_q8_lo_pooled(pool, be_, consumer.alloc_rows, nff_n, lo_tags)?;
+                    if g_stride != 0 || g_block != 0 {
+                        rec.situ_mul_q8_strided_lo(
+                            g_,
+                            u_,
+                            y,
+                            pool[&q8.qa].as_ref(),
+                            pool[&q8.dact].as_ref(),
+                            pool[&q8.sact].as_ref(),
+                            pool[&qlo].as_ref(),
+                            pool[&slo].as_ref(),
+                            n,
+                            nff_n,
+                            g_stride,
+                            g_block,
+                            *beta,
+                            *linear_beta,
+                        );
+                    } else {
+                        rec.situ_mul_q8_lo(
+                            g_,
+                            u_,
+                            y,
+                            pool[&q8.qa].as_ref(),
+                            pool[&q8.dact].as_ref(),
+                            pool[&q8.sact].as_ref(),
+                            pool[&qlo].as_ref(),
+                            pool[&slo].as_ref(),
+                            n,
+                            *beta,
+                            *linear_beta,
+                        );
+                    }
+                    *mmv_memo = Some(MmvMemo::mmq(
+                        *dst,
+                        rows_n,
                         nff_n,
-                        g_stride,
-                        g_block,
-                        *beta,
-                        *linear_beta,
-                    );
+                        consumer.memo_tag,
+                        q8.qa,
+                        q8.dact,
+                        q8.sact,
+                        Some((qlo, slo)),
+                    ));
                 } else {
-                    rec.situ_mul_q8(
-                        g_,
-                        u_,
-                        y,
-                        pool[&q8.qa].as_ref(),
-                        pool[&q8.dact].as_ref(),
-                        pool[&q8.sact].as_ref(),
-                        n,
-                        *beta,
-                        *linear_beta,
-                    );
+                    if g_stride != 0 || g_block != 0 {
+                        rec.situ_mul_q8_strided(
+                            g_,
+                            u_,
+                            y,
+                            pool[&q8.qa].as_ref(),
+                            pool[&q8.dact].as_ref(),
+                            pool[&q8.sact].as_ref(),
+                            n,
+                            nff_n,
+                            g_stride,
+                            g_block,
+                            *beta,
+                            *linear_beta,
+                        );
+                    } else {
+                        rec.situ_mul_q8(
+                            g_,
+                            u_,
+                            y,
+                            pool[&q8.qa].as_ref(),
+                            pool[&q8.dact].as_ref(),
+                            pool[&q8.sact].as_ref(),
+                            n,
+                            *beta,
+                            *linear_beta,
+                        );
+                    }
+                    *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
                 }
-                *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
             } else if g_stride != 0 || g_block != 0 {
                 rec.situ_mul_strided(g_, u_, y, n, nff_n, g_stride, g_block, *beta, *linear_beta);
             } else {
@@ -300,22 +422,54 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                 )
             {
                 let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff_n, consumer.tags)?;
-                rec.gelu_mul_q8(
-                    g_,
-                    u_,
-                    *up_off as usize * eb,
-                    *up_stride as usize * eb,
-                    nff_n,
-                    *gate_stride as usize * eb,
-                    nff_n,
-                    (*gate_block_width as usize) * eb,
-                    y,
-                    pool[&q8.qa].as_ref(),
-                    pool[&q8.dact].as_ref(),
-                    pool[&q8.sact].as_ref(),
-                    n,
-                );
-                *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
+                if let Some(lo_tags) = consumer.lo_tags {
+                    let (qlo, slo) =
+                        alloc_q8_lo_pooled(pool, be_, consumer.alloc_rows, nff_n, lo_tags)?;
+                    rec.gelu_mul_q8_lo(
+                        g_,
+                        u_,
+                        *up_off as usize * eb,
+                        *up_stride as usize * eb,
+                        nff_n,
+                        *gate_stride as usize * eb,
+                        nff_n,
+                        (*gate_block_width as usize) * eb,
+                        y,
+                        pool[&q8.qa].as_ref(),
+                        pool[&q8.dact].as_ref(),
+                        pool[&q8.sact].as_ref(),
+                        pool[&qlo].as_ref(),
+                        pool[&slo].as_ref(),
+                        n,
+                    );
+                    *mmv_memo = Some(MmvMemo::mmq(
+                        *dst,
+                        rows_n,
+                        nff_n,
+                        consumer.memo_tag,
+                        q8.qa,
+                        q8.dact,
+                        q8.sact,
+                        Some((qlo, slo)),
+                    ));
+                } else {
+                    rec.gelu_mul_q8(
+                        g_,
+                        u_,
+                        *up_off as usize * eb,
+                        *up_stride as usize * eb,
+                        nff_n,
+                        *gate_stride as usize * eb,
+                        nff_n,
+                        (*gate_block_width as usize) * eb,
+                        y,
+                        pool[&q8.qa].as_ref(),
+                        pool[&q8.dact].as_ref(),
+                        pool[&q8.sact].as_ref(),
+                        n,
+                    );
+                    *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
+                }
             } else {
                 rec.gelu_mul_off(
                     g_,
@@ -352,22 +506,54 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                 )
             {
                 let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff_n, consumer.tags)?;
-                rec.gelu_erf_mul_q8(
-                    g_,
-                    u_,
-                    *up_off as usize * eb,
-                    *up_stride as usize * eb,
-                    nff_n,
-                    *gate_stride as usize * eb,
-                    nff_n,
-                    (*gate_block_width as usize) * eb,
-                    y,
-                    pool[&q8.qa].as_ref(),
-                    pool[&q8.dact].as_ref(),
-                    pool[&q8.sact].as_ref(),
-                    n,
-                );
-                *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
+                if let Some(lo_tags) = consumer.lo_tags {
+                    let (qlo, slo) =
+                        alloc_q8_lo_pooled(pool, be_, consumer.alloc_rows, nff_n, lo_tags)?;
+                    rec.gelu_erf_mul_q8_lo(
+                        g_,
+                        u_,
+                        *up_off as usize * eb,
+                        *up_stride as usize * eb,
+                        nff_n,
+                        *gate_stride as usize * eb,
+                        nff_n,
+                        (*gate_block_width as usize) * eb,
+                        y,
+                        pool[&q8.qa].as_ref(),
+                        pool[&q8.dact].as_ref(),
+                        pool[&q8.sact].as_ref(),
+                        pool[&qlo].as_ref(),
+                        pool[&slo].as_ref(),
+                        n,
+                    );
+                    *mmv_memo = Some(MmvMemo::mmq(
+                        *dst,
+                        rows_n,
+                        nff_n,
+                        consumer.memo_tag,
+                        q8.qa,
+                        q8.dact,
+                        q8.sact,
+                        Some((qlo, slo)),
+                    ));
+                } else {
+                    rec.gelu_erf_mul_q8(
+                        g_,
+                        u_,
+                        *up_off as usize * eb,
+                        *up_stride as usize * eb,
+                        nff_n,
+                        *gate_stride as usize * eb,
+                        nff_n,
+                        (*gate_block_width as usize) * eb,
+                        y,
+                        pool[&q8.qa].as_ref(),
+                        pool[&q8.dact].as_ref(),
+                        pool[&q8.sact].as_ref(),
+                        n,
+                    );
+                    *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, nff_n, consumer.memo_tag, &q8));
+                }
             } else {
                 rec.gelu_erf_mul_off(
                     g_,
@@ -440,31 +626,83 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
     match (act, q8_consumer) {
         (Activation::Silu, Some(consumer)) => {
             let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff, consumer.tags)?;
-            rec.silu_mul_fused_q8(
-                gu_,
-                y,
-                pool[&q8.qa].as_ref(),
-                pool[&q8.dact].as_ref(),
-                pool[&q8.sact].as_ref(),
-                rows,
-                nff,
-                swiglu_clamp,
-            );
-            *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
+            if let Some(lo_tags) = consumer.lo_tags {
+                let (qlo, slo) = alloc_q8_lo_pooled(pool, be_, consumer.alloc_rows, nff, lo_tags)?;
+                rec.silu_mul_fused_q8_lo(
+                    gu_,
+                    y,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    pool[&qlo].as_ref(),
+                    pool[&slo].as_ref(),
+                    rows,
+                    nff,
+                    swiglu_clamp,
+                );
+                *mmv_memo = Some(MmvMemo::mmq(
+                    *dst,
+                    rows,
+                    nff,
+                    consumer.memo_tag,
+                    q8.qa,
+                    q8.dact,
+                    q8.sact,
+                    Some((qlo, slo)),
+                ));
+            } else {
+                rec.silu_mul_fused_q8(
+                    gu_,
+                    y,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    rows,
+                    nff,
+                    swiglu_clamp,
+                );
+                *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
+            }
         }
         (Activation::Gelu, Some(consumer)) => {
             let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff, consumer.tags)?;
-            rec.gelu_mul_fused_q8(
-                gu_,
-                y,
-                pool[&q8.qa].as_ref(),
-                pool[&q8.dact].as_ref(),
-                pool[&q8.sact].as_ref(),
-                rows,
-                nff,
-                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
-            );
-            *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
+            if let Some(lo_tags) = consumer.lo_tags {
+                let (qlo, slo) = alloc_q8_lo_pooled(pool, be_, consumer.alloc_rows, nff, lo_tags)?;
+                rec.gelu_mul_fused_q8_lo(
+                    gu_,
+                    y,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    pool[&qlo].as_ref(),
+                    pool[&slo].as_ref(),
+                    rows,
+                    nff,
+                    swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+                );
+                *mmv_memo = Some(MmvMemo::mmq(
+                    *dst,
+                    rows,
+                    nff,
+                    consumer.memo_tag,
+                    q8.qa,
+                    q8.dact,
+                    q8.sact,
+                    Some((qlo, slo)),
+                ));
+            } else {
+                rec.gelu_mul_fused_q8(
+                    gu_,
+                    y,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    rows,
+                    nff,
+                    swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+                );
+                *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
+            }
         }
         (Activation::Silu, None) => rec.silu_mul_fused(gu_, y, rows, nff, swiglu_clamp),
         (Activation::Gelu, None) => rec.gelu_mul_fused(
@@ -479,23 +717,52 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
         }
         (Activation::SwigluOai, Some(consumer)) => {
             let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff, consumer.tags)?;
-            rec.swiglu_oai_mul(
-                GateUp::Fused(gu_),
-                ActBias {
-                    gate: None,
-                    up: None,
-                    row_expert: None,
-                },
-                y,
-                Some(Q8Out {
-                    qa: pool[&q8.qa].as_ref(),
-                    dact: pool[&q8.dact].as_ref(),
-                    sact: pool[&q8.sact].as_ref(),
-                }),
-                rows,
-                nff,
-            )?;
-            *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
+            let bias = ActBias {
+                gate: None,
+                up: None,
+                row_expert: None,
+            };
+            if let Some(lo_tags) = consumer.lo_tags {
+                let (qlo, slo) = alloc_q8_lo_pooled(pool, be_, consumer.alloc_rows, nff, lo_tags)?;
+                rec.swiglu_oai_mul_q8_lo(
+                    GateUp::Fused(gu_),
+                    bias,
+                    y,
+                    Q8Out {
+                        qa: pool[&q8.qa].as_ref(),
+                        dact: pool[&q8.dact].as_ref(),
+                        sact: pool[&q8.sact].as_ref(),
+                    },
+                    pool[&qlo].as_ref(),
+                    pool[&slo].as_ref(),
+                    rows,
+                    nff,
+                )?;
+                *mmv_memo = Some(MmvMemo::mmq(
+                    *dst,
+                    rows,
+                    nff,
+                    consumer.memo_tag,
+                    q8.qa,
+                    q8.dact,
+                    q8.sact,
+                    Some((qlo, slo)),
+                ));
+            } else {
+                rec.swiglu_oai_mul(
+                    GateUp::Fused(gu_),
+                    bias,
+                    y,
+                    Some(Q8Out {
+                        qa: pool[&q8.qa].as_ref(),
+                        dact: pool[&q8.dact].as_ref(),
+                        sact: pool[&q8.sact].as_ref(),
+                    }),
+                    rows,
+                    nff,
+                )?;
+                *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
+            }
         }
         (Activation::SwigluOai, None) => rec.swiglu_oai_mul(
             GateUp::Fused(gu_),
@@ -517,18 +784,45 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
                 ));
             }
             let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff, consumer.tags)?;
-            rec.situ_mul_fused_q8(
-                gu_,
-                y,
-                pool[&q8.qa].as_ref(),
-                pool[&q8.dact].as_ref(),
-                pool[&q8.sact].as_ref(),
-                rows,
-                nff,
-                *beta,
-                *linear_beta,
-            );
-            *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
+            if let Some(lo_tags) = consumer.lo_tags {
+                let (qlo, slo) = alloc_q8_lo_pooled(pool, be_, consumer.alloc_rows, nff, lo_tags)?;
+                rec.situ_mul_fused_q8_lo(
+                    gu_,
+                    y,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    pool[&qlo].as_ref(),
+                    pool[&slo].as_ref(),
+                    rows,
+                    nff,
+                    *beta,
+                    *linear_beta,
+                );
+                *mmv_memo = Some(MmvMemo::mmq(
+                    *dst,
+                    rows,
+                    nff,
+                    consumer.memo_tag,
+                    q8.qa,
+                    q8.dact,
+                    q8.sact,
+                    Some((qlo, slo)),
+                ));
+            } else {
+                rec.situ_mul_fused_q8(
+                    gu_,
+                    y,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    rows,
+                    nff,
+                    *beta,
+                    *linear_beta,
+                );
+                *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
+            }
         }
         (Activation::Situ { beta, linear_beta }, None) => {
             crate::adapter::moe_fields::check_situ_params(*act, "GatedActFused")?;
@@ -549,17 +843,43 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
         }
         (Activation::GeluErf, Some(consumer)) => {
             let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, nff, consumer.tags)?;
-            rec.gelu_erf_mul_fused_q8(
-                gu_,
-                y,
-                pool[&q8.qa].as_ref(),
-                pool[&q8.dact].as_ref(),
-                pool[&q8.sact].as_ref(),
-                rows,
-                nff,
-                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
-            );
-            *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
+            if let Some(lo_tags) = consumer.lo_tags {
+                let (qlo, slo) = alloc_q8_lo_pooled(pool, be_, consumer.alloc_rows, nff, lo_tags)?;
+                rec.gelu_erf_mul_fused_q8_lo(
+                    gu_,
+                    y,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    pool[&qlo].as_ref(),
+                    pool[&slo].as_ref(),
+                    rows,
+                    nff,
+                    swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+                );
+                *mmv_memo = Some(MmvMemo::mmq(
+                    *dst,
+                    rows,
+                    nff,
+                    consumer.memo_tag,
+                    q8.qa,
+                    q8.dact,
+                    q8.sact,
+                    Some((qlo, slo)),
+                ));
+            } else {
+                rec.gelu_erf_mul_fused_q8(
+                    gu_,
+                    y,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    rows,
+                    nff,
+                    swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+                );
+                *mmv_memo = Some(MmvMemo::q8(*dst, rows, nff, consumer.memo_tag, &q8));
+            }
         }
         (Activation::GeluErf, None) => rec.gelu_erf_mul_fused(
             gu_,

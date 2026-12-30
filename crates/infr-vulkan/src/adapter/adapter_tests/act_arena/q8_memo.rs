@@ -457,7 +457,8 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
     }
 
     // 3. `m = 32` `NcGemm::Mmq`: plain (`!gemm_mmq_lo`) fuses with `mpad = 64` `"mmq_nc"`;
-    //    `gemm_mmq_lo` active does NOT fuse (producer allocates nothing, consumer owns `"mmq_nc_lo"`).
+    //    `gemm_mmq_lo` active fuses `RmsNorm` into 5-buffer `"mmq_nc_lo"` (`rmsnorm_q8_lo`),
+    //    while a producer without a `_q8_lo` build (`HeadGate`) stays unfused.
     {
         const M: usize = 32;
         const MPAD: usize = 64;
@@ -521,7 +522,8 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
         }
         run_pool_check(&plan_plain, &[(0, 1)], Q8_TAGS_MMQ, MPAD, M, "mmq_nc");
 
-        // Two-code gemm_mmq_lo active -> producer must NOT fuse (op 0 has no planned scratch).
+        // Two-code gemm_mmq_lo active -> RmsNorm fuses into 5-buffer `"mmq_nc_lo"` scratch
+        // shared by op 0 (`rmsnorm_q8_lo`) and op 1 (`nc_prefill_gemm`).
         let tuning_lo = crate::tuning::Tuning {
             rmsnorm_fuse_q8: true,
             gemm_mmq: true,
@@ -547,16 +549,65 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
             |_| false,
             |_| false,
         );
-        assert!(
-            plan_lo.planned.keys().all(|&(op_idx, _, _)| op_idx != 0),
-            "producer op 0 must not fuse Q8 when consumer runs two-code gemm.mmq_lo"
-        );
         assert_eq!(
             plan_lo.extra.len(),
             5,
-            "consumer op 1 allocates its own 5-buffer mmq_nc_lo scratch"
+            "fused rmsnorm_q8_lo and consumer share 5-buffer mmq_nc_lo scratch"
         );
         for e in &plan_lo.extra {
+            assert_eq!((e.first_op, e.last_op), (0, 1));
+        }
+
+        // A producer without a `_q8_lo` build (`HeadGate`) stays unfused under `gemm.mmq_lo`.
+        let mut g_unfused = Graph::new();
+        let gx = g_unfused.input(TensorDesc::new(vec![M, DIM], DType::F32));
+        let ggate = g_unfused.input(TensorDesc::new(vec![M, DIM / 64], DType::F32));
+        let gw = g_unfused.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+        let gdst = g_unfused.internal(TensorDesc::new(vec![M, DIM], DType::F32));
+        let gout = g_unfused.output(TensorDesc::new(vec![M, OUT_F], DType::F32));
+        g_unfused.push(Op::HeadGate {
+            x: gx,
+            gate: ggate,
+            dst: gdst,
+            rows: M as u32,
+            n_head: (DIM / 64) as u32,
+            head_dim: 64,
+        });
+        g_unfused.push(Op::Linear {
+            x: gdst,
+            weight: gw,
+            dst: gout,
+            m: M as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+        let plan_unfused = arena_scratch::collect_extra_scratch_with(
+            env_lo,
+            &g_unfused,
+            &exl3_linear::Exl3Folds::plan(
+                &g_unfused,
+                env_lo.tuning.exl3_mmv_fuse_had,
+                env_lo.vk.fuse_add,
+                &HashMap::new(),
+            ),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &std::collections::HashSet::new(),
+            false,
+            |_| false,
+            |_| false,
+        );
+        assert!(
+            plan_unfused
+                .planned
+                .keys()
+                .all(|&(op_idx, _, _)| op_idx != 0),
+            "non-_q8_lo producer op 0 must not fuse when consumer runs two-code gemm.mmq_lo"
+        );
+        assert_eq!(plan_unfused.extra.len(), 5);
+        for e in &plan_unfused.extra {
             assert_eq!((e.first_op, e.last_op), (1, 1));
         }
     }

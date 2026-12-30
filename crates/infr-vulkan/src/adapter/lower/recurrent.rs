@@ -100,6 +100,7 @@ pub(in crate::adapter) fn short_conv(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()
         && graph.desc(*dst).dtype == infr_core::DType::F32
         && let Some(consumer) =
             next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, *dst, rows_n, cc)
+                .filter(|c| c.lo_tags.is_none())
     {
         let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, cc, consumer.tags)?;
         let (b, w, s, y) = (r(*bcx)?, r(*weight)?, r(*state)?, r(*dst)?);
@@ -224,6 +225,7 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         && graph.desc(*dst).dtype == infr_core::DType::F32
     {
         next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, *dst, rows_, dim)
+            .filter(|c| c.lo_tags.is_none())
     } else {
         None
     };

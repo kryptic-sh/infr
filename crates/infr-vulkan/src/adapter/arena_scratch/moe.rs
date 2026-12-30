@@ -234,6 +234,7 @@ pub(super) fn collect_moe_ffn(
                     ne,
                     is_streamed_linear,
                 )
+                .filter(|c| c.lo_tags.is_none())
             } else {
                 None
             };

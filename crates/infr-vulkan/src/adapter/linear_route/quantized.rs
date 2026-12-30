@@ -5,7 +5,9 @@ use super::f32_prefill::mrow_tier_of;
 use super::mrow::{MrowArm, moe_verify_keep_float, mrow_arm, untiled_int8_chunk};
 use super::nc_gemm::{dp4a_kq_ok, nc_prefill_gemm};
 use super::nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};
-use super::q8::{Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act, quant_q8_pooled};
+use super::q8::{
+    Q8_LO_TAGS_MMQ, Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act, quant_q8_pooled,
+};
 use super::*;
 
 /// The int8 activation scratch layout an `Op::Linear` consumer expects from `mmv_memo`.
@@ -13,6 +15,8 @@ use super::*;
 pub(in crate::adapter) struct Q8Consumer {
     /// Pool tags `(qa, dact, sact)` for [`ScratchPool`] allocation.
     pub(in crate::adapter) tags: (&'static str, &'static str, &'static str),
+    /// Optional two-code pool tags `(qlo, slo)` when the consumer runs `gemm.mmq_lo`.
+    pub(in crate::adapter) lo_tags: Option<(&'static str, &'static str)>,
     /// [`MmvMemo::tag`] distinguishing disjoint pools and padded layouts.
     pub(in crate::adapter) memo_tag: &'static str,
     /// Row count allocated in the pool (`m` for unpadded consumers, `m.div_ceil(64) * 64` for
@@ -682,6 +686,7 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
         )
         .then_some(Q8Consumer {
             tags: Q8_TAGS_DECODE,
+            lo_tags: None,
             memo_tag: "mmv",
             alloc_rows: 1,
         });
@@ -711,12 +716,14 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
             return Some(if mode == KqFma::Decode {
                 Q8Consumer {
                     tags: Q8_TAGS_DECODE,
+                    lo_tags: None,
                     memo_tag: "mmv",
                     alloc_rows: 1,
                 }
             } else {
                 Q8Consumer {
                     tags: Q8_TAGS_VERIFY,
+                    lo_tags: None,
                     memo_tag: "mmvr",
                     alloc_rows: m,
                 }
@@ -755,11 +762,13 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
         return Some(match q2 {
             Q2Warp::Decode(_) => Q8Consumer {
                 tags: Q8_TAGS_DECODE,
+                lo_tags: None,
                 memo_tag: "mmv",
                 alloc_rows: 1,
             },
             Q2Warp::Verify(_) => Q8Consumer {
                 tags: Q8_TAGS_VERIFY,
+                lo_tags: None,
                 memo_tag: "mmvr",
                 alloc_rows: m,
             },
@@ -785,6 +794,7 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
     if let Some(arm) = mrow_arm(mrow_tier, graph, dt, m, in_f, out_f) {
         return (arm == MrowArm::Int8).then_some(Q8Consumer {
             tags: Q8_TAGS_VERIFY,
+            lo_tags: None,
             memo_tag: "mmvr",
             alloc_rows: m,
         });
@@ -792,6 +802,7 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
     if untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f).is_some() {
         return Some(Q8Consumer {
             tags: Q8_TAGS_VERIFY,
+            lo_tags: None,
             memo_tag: "mmvr",
             alloc_rows: m,
         });
@@ -855,6 +866,7 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
         if i8cm_kq_tile.is_some() {
             return Some(Q8Consumer {
                 tags: Q8_TAGS_MMQ,
+                lo_tags: None,
                 memo_tag: "mmq",
                 alloc_rows: m,
             });
@@ -871,6 +883,7 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
         {
             return Some(Q8Consumer {
                 tags: Q8_TAGS_MMQ,
+                lo_tags: None,
                 memo_tag: "mmq_nc",
                 alloc_rows: m.div_ceil(64) * 64,
             });
@@ -887,13 +900,12 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
         let mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt).is_some();
         let lo = tuning.gemm_mmq_lo(dt)
             && (kq_lo || mmq_lo || !infr_core::tensor::moe_mmq_needs_sact(dt));
-        if !lo {
-            return Some(Q8Consumer {
-                tags: Q8_TAGS_MMQ,
-                memo_tag: "mmq_nc",
-                alloc_rows: m.div_ceil(64) * 64,
-            });
-        }
+        return Some(Q8Consumer {
+            tags: Q8_TAGS_MMQ,
+            lo_tags: lo.then_some(Q8_LO_TAGS_MMQ),
+            memo_tag: if lo { "mmq_nc_lo" } else { "mmq_nc" },
+            alloc_rows: m.div_ceil(64) * 64,
+        });
     }
 
     None

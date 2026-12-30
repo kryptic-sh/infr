@@ -22,18 +22,25 @@ pub(super) const NORM: &[Entry] = &[
     // Fused decode RMSNorm + Q8 activation quantize: writes `y` and `(qa, dact, sact)` in one
     // dispatch when the following decode `Linear` consumes `Q8_TAGS_DECODE`.
     ("rmsnorm", "rmsnorm_q8", &["-DQ8"]),
+    ("rmsnorm", "rmsnorm_q8_lo", &["-DQ8", "-DACT_LO"]),
     ("rmsnorm", "rmsnorm_wide_q8", &["-DWIDE", "-DQ8"]),
     // Fused per-head RMSNorm + SiLU gate multiply (qwen35 DeltaNet z-gate, Op::GatedRmsNorm) —
     // same reduction as `rmsnorm`, one extra buffer + the gate multiply on store, plus its fused
-    // decode Q8 activation quantize twin (`-DGATE -DQ8`).
+    // Q8 and two-code Q8 activation quantize twins (`-DGATE -DQ8`, `-DGATE -DQ8 -DACT_LO`).
     ("rmsnorm", "rmsnorm_gate", &["-DGATE"]),
     ("rmsnorm", "rmsnorm_gate_q8", &["-DGATE", "-DQ8"]),
+    (
+        "rmsnorm",
+        "rmsnorm_gate_q8_lo",
+        &["-DGATE", "-DQ8", "-DACT_LO"],
+    ),
     ("rmsnorm", "rmsnorm_add", &["-DADD"]),
     // Fused pre-norm residual add + RMSNorm: `res = a + b`, `y = rmsnorm(a + b) * w`, plus its
-    // decode `-DWIDE` twin and fused Q8 activation quantize builds.
+    // decode `-DWIDE` twin and fused Q8 / two-code Q8 activation quantize builds.
     ("add_rmsnorm", "add_rmsnorm", &[]),
     ("add_rmsnorm", "add_rmsnorm_wide", &["-DWIDE"]),
     ("add_rmsnorm", "add_rmsnorm_q8", &["-DQ8"]),
+    ("add_rmsnorm", "add_rmsnorm_q8_lo", &["-DQ8", "-DACT_LO"]),
     ("add_rmsnorm", "add_rmsnorm_wide_q8", &["-DWIDE", "-DQ8"]),
     // f16-in/f16-out RMSNorm (llama4's post-rope weightless Q/K L2-norm, `Op::QkNorm` on the
     // f16 rope scratch — `w` stays f32).

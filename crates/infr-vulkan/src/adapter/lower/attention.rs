@@ -549,6 +549,7 @@ pub(in crate::adapter) fn head_gate(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
         && graph.desc(*dst).dtype == infr_core::DType::F32
         && let Some(consumer) =
             next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, *dst, rows_n, dim)
+                .filter(|c| c.lo_tags.is_none())
     {
         let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, dim, consumer.tags)?;
         rec.head_gate_q8(

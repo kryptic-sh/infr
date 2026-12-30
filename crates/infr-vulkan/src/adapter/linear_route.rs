@@ -84,7 +84,8 @@ pub(super) use mrow::{MrowArm, moe_verify_keep_float, mrow_arm, untiled_int8_chu
 pub(super) use nc_gemm::{dp4a_kq_ok, mmq_wide_ok, nc_prefill_gemm};
 pub(super) use nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};
 pub(super) use q8::{
-    Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act, alloc_q8_pooled, quant_q8_pooled,
+    Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act, alloc_q8_lo_pooled, alloc_q8_pooled,
+    quant_q8_pooled,
 };
 pub(super) use quantized::{
     Q8Consumer, QuantWeight, decode_linear_uses_q8_memo, decode_linear_uses_q8_memo_for,

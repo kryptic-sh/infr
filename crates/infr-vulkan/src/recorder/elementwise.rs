@@ -585,6 +585,53 @@ impl<'a> Recorder<'a> {
             qa,
             dact,
             sact,
+            None,
+            rows,
+            nff,
+            clamp.map(SwigluClamp::limit),
+        );
+    }
+
+    /// Fused SwiGLU + two-code `quant_q8_lo` over a combined `gu` `[rows, 2*nff]`
+    /// (`silu_mul_fused.comp`'s `-DQ8 -DACT_LO` build, plus `-DPOST_ACT_CLAMP` for
+    /// [`SwigluClamp::PostAct`]). Caller guarantees `nff > 0 && nff % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn silu_mul_fused_q8_lo(
+        &self,
+        gu: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        rows: usize,
+        nff: usize,
+        clamp: Option<SwigluClamp>,
+    ) {
+        let (name, spv) = match clamp {
+            Some(SwigluClamp::PostAct(_)) => (
+                "silu_mul_fused_q8_post_clamp_lo",
+                crate::kernels::silu_mul_fused_q8_post_clamp_lo_spv(),
+            ),
+            None | Some(SwigluClamp::PreAct(_)) => (
+                "silu_mul_fused_q8_lo",
+                crate::kernels::silu_mul_fused_q8_lo_spv(),
+            ),
+        };
+        self.gated_mul_fused_q8(
+            name,
+            spv,
+            gu,
+            None,
+            y,
+            qa,
+            dact,
+            sact,
+            Some((qlo, slo)),
             rows,
             nff,
             clamp.map(SwigluClamp::limit),
@@ -621,6 +668,7 @@ impl<'a> Recorder<'a> {
             qa,
             dact,
             sact,
+            None,
             rows,
             nff,
             clamp,
@@ -656,6 +704,44 @@ impl<'a> Recorder<'a> {
             qa,
             dact,
             sact,
+            None,
+            rows,
+            nff,
+            clamp,
+        );
+    }
+
+    /// Fused GeGLU + two-code `quant_q8_lo` over a combined `gu` `[rows, 2*nff]`
+    /// (`silu_mul_fused.comp`'s `-DGELU -DQ8 -DACT_LO` build).
+    /// Caller guarantees `nff > 0 && nff % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn gelu_mul_fused_q8_lo(
+        &self,
+        gu: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        rows: usize,
+        nff: usize,
+        clamp: Option<f32>,
+    ) {
+        let spv = crate::kernels::gelu_mul_fused_q8_lo_spv();
+        self.gated_mul_fused_q8(
+            "gelu_mul_fused_q8_lo",
+            spv,
+            gu,
+            None,
+            y,
+            qa,
+            dact,
+            sact,
+            Some((qlo, slo)),
             rows,
             nff,
             clamp,
@@ -690,13 +776,50 @@ impl<'a> Recorder<'a> {
             qa,
             dact,
             sact,
+            None,
             rows,
             nff,
             clamp,
         );
     }
 
-    /// The dispatch of a `-DQ8` `silu_mul_fused.comp` build `name`.
+    /// Fused exact-GELU (`gelu_erf`) + two-code `quant_q8_lo` over a combined `gu` `[rows, 2*nff]`
+    /// (`silu_mul_fused.comp -DGELU_ERF -DQ8 -DACT_LO`). Caller guarantees `nff > 0 && nff % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn gelu_erf_mul_fused_q8_lo(
+        &self,
+        gu: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        rows: usize,
+        nff: usize,
+        clamp: Option<f32>,
+    ) {
+        let spv = crate::kernels::gelu_erf_mul_fused_q8_lo_spv();
+        self.gated_mul_fused_q8(
+            "gelu_erf_mul_fused_q8_lo",
+            spv,
+            gu,
+            None,
+            y,
+            qa,
+            dact,
+            sact,
+            Some((qlo, slo)),
+            rows,
+            nff,
+            clamp,
+        );
+    }
+
+    /// The dispatch of a `-DQ8` (or `-DQ8 -DACT_LO`) `silu_mul_fused.comp` build `name`.
     #[expect(
         clippy::too_many_arguments,
         reason = "the kernel, then one argument per binding and push constant"
@@ -711,14 +834,16 @@ impl<'a> Recorder<'a> {
         qa: &dyn Buffer,
         dact: &dyn Buffer,
         sact: &dyn Buffer,
+        lo: Option<(&dyn Buffer, &dyn Buffer)>,
         rows: usize,
         nff: usize,
         clamp: Option<f32>,
     ) {
+        let n_lo = if lo.is_some() { 2 } else { 0 };
         let k = self.be.kernel_params(
             name,
             spv,
-            5 + usize::from(weights.is_some()),
+            5 + usize::from(weights.is_some()) + n_lo,
             16,
             self.wg64_q8_params(),
         );
@@ -728,7 +853,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());
         push[12..16].copy_from_slice(&clamp.unwrap_or(0.0).to_ne_bytes());
         let groups = ((rows * nff) as u32).div_ceil(64);
-        let mut binds = Vec::with_capacity(6);
+        let mut binds = Vec::with_capacity(6 + n_lo);
         binds.push(Self::vkb(gu));
         if let Some(weights) = weights {
             binds.push(Self::vkb(weights));
@@ -739,8 +864,14 @@ impl<'a> Recorder<'a> {
             Self::vkb(dact),
             Self::vkb(sact),
         ]);
-        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
-        self.dispatch_wide(k, &binds, 4, &push, groups);
+        if let Some((qlo, slo)) = lo {
+            binds.extend([Self::vkb(qlo), Self::vkb(slo)]);
+            self.rounds_tail(Rounds::ActInt8(Q8_TWO_CODE), Outputs::RESULT_THEN_Q8_LO);
+            self.dispatch_wide(k, &binds, 6, &push, groups);
+        } else {
+            self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
+            self.dispatch_wide(k, &binds, 4, &push, groups);
+        }
     }
 
     /// SwiGLU over separate contiguous `gate`/`up` buffers. `clamp` is the per-layer SwiGLU limit
@@ -892,6 +1023,60 @@ impl<'a> Recorder<'a> {
             qa,
             dact,
             sact,
+            None,
+            n,
+            0,
+            0,
+            row_width,
+            gate_stride,
+            row_width,
+            gate_block_width,
+            clamp.map(SwigluClamp::limit),
+        );
+    }
+
+    /// SwiGLU + two-code `quant_q8_lo` over separate `gate`/`up` buffers with optional per-row
+    /// `gate_stride` / `gate_block_width`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn silu_mul_q8_strided_lo(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        n: usize,
+        row_width: usize,
+        gate_stride: usize,
+        gate_block_width: usize,
+        clamp: Option<SwigluClamp>,
+    ) {
+        let (name, spv) = match clamp {
+            Some(SwigluClamp::PostAct(_)) => (
+                "silu_mul_q8_post_clamp_lo",
+                crate::kernels::silu_mul_q8_post_clamp_lo_spv(),
+            ),
+            None | Some(SwigluClamp::PreAct(_)) => {
+                ("silu_mul_q8_lo", crate::kernels::silu_mul_q8_lo_spv())
+            }
+        };
+        self.gated_mul_q8(
+            name,
+            spv,
+            gate,
+            up,
+            None,
+            y,
+            qa,
+            dact,
+            sact,
+            Some((qlo, slo)),
             n,
             0,
             0,
@@ -1006,6 +1191,58 @@ impl<'a> Recorder<'a> {
             qa,
             dact,
             sact,
+            None,
+            n,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            clamp.map(SwigluClamp::limit),
+        );
+    }
+
+    /// SwiGLU + two-code `quant_q8_lo` over separate contiguous `gate`/`up` buffers
+    /// (`silu_mul.comp`'s `-DQ8 -DACT_LO` build, plus `-DPOST_ACT_CLAMP` for
+    /// [`SwigluClamp::PostAct`]). Caller guarantees `n > 0 && n % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn silu_mul_q8_lo(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        n: usize,
+        clamp: Option<SwigluClamp>,
+    ) {
+        let (name, spv) = match clamp {
+            Some(SwigluClamp::PostAct(_)) => (
+                "silu_mul_q8_post_clamp_lo",
+                crate::kernels::silu_mul_q8_post_clamp_lo_spv(),
+            ),
+            None | Some(SwigluClamp::PreAct(_)) => {
+                ("silu_mul_q8_lo", crate::kernels::silu_mul_q8_lo_spv())
+            }
+        };
+        self.gated_mul_q8(
+            name,
+            spv,
+            gate,
+            up,
+            None,
+            y,
+            qa,
+            dact,
+            sact,
+            Some((qlo, slo)),
             n,
             0,
             0,
@@ -1048,6 +1285,7 @@ impl<'a> Recorder<'a> {
             qa,
             dact,
             sact,
+            None,
             n,
             0,
             0,
@@ -1093,6 +1331,53 @@ impl<'a> Recorder<'a> {
             qa,
             dact,
             sact,
+            None,
+            n,
+            up_off_bytes / 4,
+            up_stride_bytes / 4,
+            row_width,
+            gate_stride_bytes / 4,
+            gate_row_width,
+            gate_block_width / 4,
+            None,
+        );
+    }
+
+    /// Strided GeGLU + two-code `quant_q8_lo` over separate `gate`/`up` buffers
+    /// (`silu_mul.comp`'s `-DGELU -DQ8 -DACT_LO` build). Caller guarantees `n > 0 && n % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn gelu_mul_q8_lo(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        up_off_bytes: usize,
+        up_stride_bytes: usize,
+        row_width: usize,
+        gate_stride_bytes: usize,
+        gate_row_width: usize,
+        gate_block_width: usize,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        n: usize,
+    ) {
+        self.gated_mul_q8(
+            "gelu_mul_q8_lo",
+            crate::kernels::gelu_mul_q8_lo_spv(),
+            gate,
+            up,
+            None,
+            y,
+            qa,
+            dact,
+            sact,
+            Some((qlo, slo)),
             n,
             up_off_bytes / 4,
             up_stride_bytes / 4,
@@ -1136,6 +1421,7 @@ impl<'a> Recorder<'a> {
             qa,
             dact,
             sact,
+            None,
             n,
             up_off_bytes / 4,
             up_stride_bytes / 4,
@@ -1147,7 +1433,53 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// The dispatch of a `-DQ8` `silu_mul.comp` build `name`.
+    /// Exact-GELU (`gelu_erf`) + two-code `quant_q8_lo` over separate `gate`/`up` buffers
+    /// (`silu_mul.comp -DGELU_ERF -DQ8 -DACT_LO`). Caller guarantees `n % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn gelu_erf_mul_q8_lo(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        up_off_bytes: usize,
+        up_stride_bytes: usize,
+        row_width: usize,
+        gate_stride_bytes: usize,
+        gate_row_width: usize,
+        gate_block_width: usize,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        n: usize,
+    ) {
+        self.gated_mul_q8(
+            "gelu_erf_mul_q8_lo",
+            crate::kernels::gelu_erf_mul_q8_lo_spv(),
+            gate,
+            up,
+            None,
+            y,
+            qa,
+            dact,
+            sact,
+            Some((qlo, slo)),
+            n,
+            up_off_bytes / 4,
+            up_stride_bytes / 4,
+            row_width,
+            gate_stride_bytes / 4,
+            gate_row_width,
+            gate_block_width / 4,
+            None,
+        );
+    }
+
+    /// The dispatch of a `-DQ8` (or `-DQ8 -DACT_LO`) `silu_mul.comp` build `name`.
     #[expect(
         clippy::too_many_arguments,
         reason = "the kernel, then one argument per binding and push constant"
@@ -1163,6 +1495,7 @@ impl<'a> Recorder<'a> {
         qa: &dyn Buffer,
         dact: &dyn Buffer,
         sact: &dyn Buffer,
+        lo: Option<(&dyn Buffer, &dyn Buffer)>,
         n: usize,
         up_off: usize,
         up_stride: usize,
@@ -1172,10 +1505,11 @@ impl<'a> Recorder<'a> {
         gate_block_width: usize,
         clamp: Option<f32>,
     ) {
+        let n_lo = if lo.is_some() { 2 } else { 0 };
         let k = self.be.kernel_params(
             name,
             spv,
-            6 + usize::from(weights.is_some()),
+            6 + usize::from(weights.is_some()) + n_lo,
             36,
             self.wg64_q8_params(),
         );
@@ -1190,7 +1524,7 @@ impl<'a> Recorder<'a> {
         push[28..32].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());
         push[32..36].copy_from_slice(&clamp.unwrap_or(0.0).to_ne_bytes());
         let groups = (n as u32).div_ceil(64);
-        let mut binds = Vec::with_capacity(7);
+        let mut binds = Vec::with_capacity(7 + n_lo);
         binds.push(Self::vkb(gate));
         binds.push(Self::vkb(up));
         if let Some(weights) = weights {
@@ -1202,8 +1536,14 @@ impl<'a> Recorder<'a> {
             Self::vkb(dact),
             Self::vkb(sact),
         ]);
-        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
-        self.dispatch_wide(k, &binds, 4, &push, groups);
+        if let Some((qlo, slo)) = lo {
+            binds.extend([Self::vkb(qlo), Self::vkb(slo)]);
+            self.rounds_tail(Rounds::ActInt8(Q8_TWO_CODE), Outputs::RESULT_THEN_Q8_LO);
+            self.dispatch_wide(k, &binds, 6, &push, groups);
+        } else {
+            self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
+            self.dispatch_wide(k, &binds, 4, &push, groups);
+        }
     }
 
     /// Batched strided row copy in ONE dispatch (word granularity): `rows` slices of `nw` u32

@@ -247,6 +247,68 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Fused prefill Add + RMSNorm + two-code `quant_q8_lo` (`add_rmsnorm.comp`'s
+    /// `-DQ8 -DACT_LO` build): writes `residual = a + b`, `y = rmsnorm(residual) * w`, and
+    /// `(qa, dact, sact, qlo, slo)` bit-identical to [`Self::add_rmsnorm`] followed by
+    /// [`Self::quant_q8_lo`]. Caller guarantees `dim > 0 && dim % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn add_rmsnorm_q8_lo(
+        &self,
+        a: &dyn Buffer,
+        b: &dyn Buffer,
+        w: &dyn Buffer,
+        residual: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        rows: usize,
+        dim: usize,
+        eps: f32,
+    ) {
+        let k = self.be.kernel_params(
+            "add_rmsnorm_q8_lo",
+            crate::kernels::add_rmsnorm_q8_lo_spv(),
+            10,
+            12,
+            self.wg256_q8_params(),
+        );
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        self.rounds_tail(
+            Rounds::ActInt8(Q8_TWO_CODE),
+            Outputs {
+                full: 2,
+                rounded: 5,
+            },
+        );
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(a),
+                Self::vkb(b),
+                Self::vkb(w),
+                Self::vkb(residual),
+                Self::vkb(y),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+                Self::vkb(qlo),
+                Self::vkb(slo),
+            ],
+            7,
+            &push,
+            rows as u32,
+        );
+    }
+
     pub fn rmsnorm(
         &self,
         x: &dyn Buffer,
@@ -439,6 +501,57 @@ impl<'a> Recorder<'a> {
             4,
             &push,
             q8_grid(rows, dim, wide),
+        );
+    }
+
+    /// Fused prefill RMSNorm + two-code `quant_q8_lo` (`rmsnorm.comp`'s `-DQ8 -DACT_LO` build):
+    /// writes `y` and `(qa, dact, sact, qlo, slo)` bit-identical to [`Self::rmsnorm`] followed by
+    /// [`Self::quant_q8_lo`]. Caller guarantees `dim > 0 && dim % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn rmsnorm_q8_lo(
+        &self,
+        x: &dyn Buffer,
+        w: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        rows: usize,
+        dim: usize,
+        eps: f32,
+    ) {
+        let k = self.be.kernel_params(
+            "rmsnorm_q8_lo",
+            crate::kernels::rmsnorm_q8_lo_spv(),
+            8,
+            12,
+            self.wg256_q8_params(),
+        );
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        self.rounds_tail(Rounds::ActInt8(Q8_TWO_CODE), Outputs::RESULT_THEN_Q8_LO);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(x),
+                Self::vkb(w),
+                Self::vkb(y),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+                Self::vkb(qlo),
+                Self::vkb(slo),
+            ],
+            6,
+            &push,
+            rows as u32,
         );
     }
 
@@ -808,6 +921,59 @@ impl<'a> Recorder<'a> {
                 Self::vkb(sact),
             ],
             4,
+            &push,
+            rows as u32,
+        );
+    }
+
+    /// Fused prefill per-head RMSNorm + SiLU z-gate + two-code `quant_q8_lo` (`rmsnorm.comp`'s
+    /// `-DGATE -DQ8 -DACT_LO` build): bit-identical to [`Self::rmsnorm_gate`] followed by
+    /// [`Self::quant_q8_lo`]. Caller guarantees `dim > 0 && dim % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn rmsnorm_gate_q8_lo(
+        &self,
+        x: &dyn Buffer,
+        w: &dyn Buffer,
+        z: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        rows: usize,
+        dim: usize,
+        eps: f32,
+    ) {
+        let k = self.be.kernel_params(
+            "rmsnorm_gate_q8_lo",
+            crate::kernels::rmsnorm_gate_q8_lo_spv(),
+            9,
+            12,
+            self.wg256_q8_params(),
+        );
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        self.rounds_tail(Rounds::ActInt8(Q8_TWO_CODE), Outputs::RESULT_THEN_Q8_LO);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(x),
+                Self::vkb(w),
+                Self::vkb(z),
+                Self::vkb(y),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+                Self::vkb(qlo),
+                Self::vkb(slo),
+            ],
+            6,
             &push,
             rows as u32,
         );

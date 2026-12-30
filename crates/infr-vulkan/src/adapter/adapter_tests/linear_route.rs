@@ -1664,6 +1664,7 @@ fn a_fused_prefill_add_linear_consumes_the_mmvr_q8_memo() {
                     ),
                     Some(Q8Consumer {
                         tags: Q8_TAGS_VERIFY,
+                        lo_tags: None,
                         memo_tag: "mmvr",
                         alloc_rows: m,
                     }),

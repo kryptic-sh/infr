@@ -46,6 +46,24 @@ rmsnorm_q8
   1 type int16_t
   1 type int8_t
 
+add_rmsnorm_q8_lo
+rmsnorm_gate_q8_lo
+rmsnorm_q8_lo
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 const P_SG=32
+  1 const P_WARPS=8
+  1 ctor float16_t
+  1 ctor int16_t
+  2 ctor int8_t
+  7 qual precise
+  1 type float16_t
+  1 type int16_t
+  2 type int8_t
+
 add_rmsnorm_wide
 rmsnorm_wide
   1 const P_SG=32

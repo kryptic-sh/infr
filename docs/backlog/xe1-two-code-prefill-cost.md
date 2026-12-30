@@ -15,10 +15,11 @@ issue #208 measured the cost on an Arc A770 (v0.11.1, Mesa 26.2.4, `-r 3`),
 | gemma-3-1b `Q4_K_M`, pp128  | 3600.5   | 2407.2    |
 
 By their profile 92% to 95% of the loss is the slower matmuls, the rest the
-activation quantizer: with two codes the `*_q8` producers no longer fuse, and
-`quant_q8_lo` runs on its own.
+activation quantizer (two-code `*_q8_lo` producer fusion is now implemented for
+`rmsnorm`, `add_rmsnorm`, `rmsnorm_gate`, and the `silu_mul*` / `gelu_mul*` /
+`swiglu_oai_mul*` / `situ_mul*` gated activations).
 
-**To try:** two-code builds of the fused `*_q8` producers; `gemm.mmq_wide` off
-for short prompts with two codes (pp128 on E4B, Mesa 25.0.7: 838.6 without it,
-814.8 with it); two codes only for the formats or layers that need them; and
-whether one code meets the computed bounds once Xe1 switches to them.
+**To try:** `gemm.mmq_wide` off for short prompts with two codes (pp128 on E4B,
+Mesa 25.0.7: 838.6 without it, 814.8 with it); two codes only for the formats or
+layers that need them; and whether one code meets the computed bounds once Xe1
+switches to them.

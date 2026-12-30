@@ -250,6 +250,7 @@ pub(super) fn small_m_ffn(
     );
     let gu_consumer = if gu_int8 && dst != x {
         next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, x, rows, ne)
+            .filter(|c| c.lo_tags.is_none())
     } else {
         None
     };

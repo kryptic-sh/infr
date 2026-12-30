@@ -295,11 +295,17 @@ pub(super) const MISC: &[Entry] = &[
     ("altup_predict", "altup_predict", &[]),
     ("silu_mul", "silu_mul", &[]),
     ("silu_mul", "silu_mul_q8", &["-DQ8"]),
+    ("silu_mul", "silu_mul_q8_lo", &["-DQ8", "-DACT_LO"]),
     ("silu_mul", "silu_mul_post_clamp", &["-DPOST_ACT_CLAMP"]),
     (
         "silu_mul",
         "silu_mul_q8_post_clamp",
         &["-DPOST_ACT_CLAMP", "-DQ8"],
+    ),
+    (
+        "silu_mul",
+        "silu_mul_q8_post_clamp_lo",
+        &["-DPOST_ACT_CLAMP", "-DQ8", "-DACT_LO"],
     ),
     // llama4's weight-before-FFN folded into the SiLU activation (`-DWEIGHT_BEFORE`): the
     // per-row routing weight multiplies gate and up before the activation, bit-identical to
@@ -311,18 +317,43 @@ pub(super) const MISC: &[Entry] = &[
         &["-DWEIGHT_BEFORE", "-DQ8"],
     ),
     // gpt-oss's routed-expert activation (`Activation::SwigluOai`) with the per-expert gate/up
-    // biases, plain and with the fused Q8 quantize.
+    // biases, plain and with the fused Q8 / two-code Q8 quantize.
     ("silu_mul", "swiglu_oai_mul", &["-DSWIGLU_OAI"]),
     ("silu_mul", "swiglu_oai_mul_q8", &["-DSWIGLU_OAI", "-DQ8"]),
+    (
+        "silu_mul",
+        "swiglu_oai_mul_q8_lo",
+        &["-DSWIGLU_OAI", "-DQ8", "-DACT_LO"],
+    ),
     ("silu_mul", "situ_mul", &["-DSITU"]),
     ("silu_mul", "situ_mul_q8", &["-DSITU", "-DQ8"]),
+    (
+        "silu_mul",
+        "situ_mul_q8_lo",
+        &["-DSITU", "-DQ8", "-DACT_LO"],
+    ),
     ("silu_mul", "gelu_mul", &["-DGELU"]),
     ("silu_mul", "gelu_mul_q8", &["-DGELU", "-DQ8"]),
+    (
+        "silu_mul",
+        "gelu_mul_q8_lo",
+        &["-DGELU", "-DQ8", "-DACT_LO"],
+    ),
     ("silu_mul", "gelu_erf_mul", &["-DGELU_ERF"]),
     ("silu_mul", "gelu_erf_mul_q8", &["-DGELU_ERF", "-DQ8"]),
+    (
+        "silu_mul",
+        "gelu_erf_mul_q8_lo",
+        &["-DGELU_ERF", "-DQ8", "-DACT_LO"],
+    ),
     ("silu_mul", "relu2_mul", &["-DRELU2"]),
     ("silu_mul_fused", "silu_mul_fused", &[]),
     ("silu_mul_fused", "silu_mul_fused_q8", &["-DQ8"]),
+    (
+        "silu_mul_fused",
+        "silu_mul_fused_q8_lo",
+        &["-DQ8", "-DACT_LO"],
+    ),
     (
         "silu_mul_fused",
         "silu_mul_fused_post_clamp",
@@ -332,6 +363,11 @@ pub(super) const MISC: &[Entry] = &[
         "silu_mul_fused",
         "silu_mul_fused_q8_post_clamp",
         &["-DPOST_ACT_CLAMP", "-DQ8"],
+    ),
+    (
+        "silu_mul_fused",
+        "silu_mul_fused_q8_post_clamp_lo",
+        &["-DPOST_ACT_CLAMP", "-DQ8", "-DACT_LO"],
     ),
     (
         "silu_mul_fused",
@@ -349,15 +385,35 @@ pub(super) const MISC: &[Entry] = &[
         "swiglu_oai_mul_fused_q8",
         &["-DSWIGLU_OAI", "-DQ8"],
     ),
+    (
+        "silu_mul_fused",
+        "swiglu_oai_mul_fused_q8_lo",
+        &["-DSWIGLU_OAI", "-DQ8", "-DACT_LO"],
+    ),
     ("silu_mul_fused", "situ_mul_fused", &["-DSITU"]),
     ("silu_mul_fused", "situ_mul_fused_q8", &["-DSITU", "-DQ8"]),
+    (
+        "silu_mul_fused",
+        "situ_mul_fused_q8_lo",
+        &["-DSITU", "-DQ8", "-DACT_LO"],
+    ),
     ("silu_mul_fused", "gelu_mul_fused", &["-DGELU"]),
     ("silu_mul_fused", "gelu_mul_fused_q8", &["-DGELU", "-DQ8"]),
+    (
+        "silu_mul_fused",
+        "gelu_mul_fused_q8_lo",
+        &["-DGELU", "-DQ8", "-DACT_LO"],
+    ),
     ("silu_mul_fused", "gelu_erf_mul_fused", &["-DGELU_ERF"]),
     (
         "silu_mul_fused",
         "gelu_erf_mul_fused_q8",
         &["-DGELU_ERF", "-DQ8"],
+    ),
+    (
+        "silu_mul_fused",
+        "gelu_erf_mul_fused_q8_lo",
+        &["-DGELU_ERF", "-DQ8", "-DACT_LO"],
     ),
     ("silu_mul_fused", "relu2_mul_fused", &["-DRELU2"]),
     ("store_f16", "store_f16", &[]),

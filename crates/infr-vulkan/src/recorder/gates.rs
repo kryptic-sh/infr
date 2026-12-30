@@ -497,6 +497,120 @@ impl<'a> Recorder<'a> {
         beta: f32,
         linear_beta: f32,
     ) {
+        self.situ_mul_q8_inner(
+            gate,
+            up,
+            y,
+            qa,
+            dact,
+            sact,
+            None,
+            n,
+            row_width,
+            gate_stride,
+            gate_block_width,
+            beta,
+            linear_beta,
+        );
+    }
+
+    /// Situ + fused two-code `quant_q8_lo` over separate contiguous `gate`/`up` buffers
+    /// (`silu_mul.comp -DSITU -DQ8 -DACT_LO`). Caller guarantees `n % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn situ_mul_q8_lo(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        n: usize,
+        beta: f32,
+        linear_beta: f32,
+    ) {
+        self.situ_mul_q8_inner(
+            gate,
+            up,
+            y,
+            qa,
+            dact,
+            sact,
+            Some((qlo, slo)),
+            n,
+            0,
+            0,
+            0,
+            beta,
+            linear_beta,
+        );
+    }
+
+    /// Situ + fused two-code `quant_q8_lo` over separate `gate`/`up` buffers with optional per-row
+    /// `gate_stride` / `gate_block_width` (`silu_mul.comp -DSITU -DQ8 -DACT_LO`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn situ_mul_q8_strided_lo(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        n: usize,
+        row_width: usize,
+        gate_stride: usize,
+        gate_block_width: usize,
+        beta: f32,
+        linear_beta: f32,
+    ) {
+        self.situ_mul_q8_inner(
+            gate,
+            up,
+            y,
+            qa,
+            dact,
+            sact,
+            Some((qlo, slo)),
+            n,
+            row_width,
+            gate_stride,
+            gate_block_width,
+            beta,
+            linear_beta,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    fn situ_mul_q8_inner(
+        &self,
+        gate: &dyn Buffer,
+        up: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        lo: Option<(&dyn Buffer, &dyn Buffer)>,
+        n: usize,
+        row_width: usize,
+        gate_stride: usize,
+        gate_block_width: usize,
+        beta: f32,
+        linear_beta: f32,
+    ) {
         debug_assert!(
             n.is_multiple_of(32),
             "situ_mul_q8_strided requires n % 32 == 0"
@@ -504,13 +618,15 @@ impl<'a> Recorder<'a> {
         if n == 0 {
             return;
         }
-        let k = self.be.kernel_params(
-            "situ_mul_q8",
-            crate::kernels::situ_mul_q8_spv(),
-            6,
-            36,
-            self.wg64_q8_params(),
-        );
+        let (name, spv) = if lo.is_some() {
+            ("situ_mul_q8_lo", crate::kernels::situ_mul_q8_lo_spv())
+        } else {
+            ("situ_mul_q8", crate::kernels::situ_mul_q8_spv())
+        };
+        let n_lo = if lo.is_some() { 2 } else { 0 };
+        let k = self
+            .be
+            .kernel_params(name, spv, 6 + n_lo, 36, self.wg64_q8_params());
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(row_width as u32).to_ne_bytes());
@@ -519,21 +635,23 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(gate_block_width as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&beta.to_ne_bytes());
         push[32..36].copy_from_slice(&linear_beta.to_ne_bytes());
-        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
-        self.dispatch_wide(
-            k,
-            &[
-                Self::vkb(gate),
-                Self::vkb(up),
-                Self::vkb(y),
-                Self::vkb(qa),
-                Self::vkb(dact),
-                Self::vkb(sact),
-            ],
-            4,
-            &push,
-            (n as u32).div_ceil(64),
-        );
+        let mut binds = Vec::with_capacity(6 + n_lo);
+        binds.extend([
+            Self::vkb(gate),
+            Self::vkb(up),
+            Self::vkb(y),
+            Self::vkb(qa),
+            Self::vkb(dact),
+            Self::vkb(sact),
+        ]);
+        if let Some((qlo, slo)) = lo {
+            binds.extend([Self::vkb(qlo), Self::vkb(slo)]);
+            self.rounds_tail(Rounds::ActInt8(Q8_TWO_CODE), Outputs::RESULT_THEN_Q8_LO);
+            self.dispatch_wide(k, &binds, 6, &push, (n as u32).div_ceil(64));
+        } else {
+            self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
+            self.dispatch_wide(k, &binds, 4, &push, (n as u32).div_ceil(64));
+        }
     }
 
     /// Fused Situ over a combined `gu` `[rows, 2*nff]` -> `y` `[rows, nff]`
@@ -621,6 +739,65 @@ impl<'a> Recorder<'a> {
                 Self::vkb(sact),
             ],
             4,
+            &push,
+            (total as u32).div_ceil(64),
+        );
+    }
+
+    /// Fused Situ + two-code `quant_q8_lo` over a combined `gu` `[rows, 2*nff]` -> `y`
+    /// `[rows, nff]` (`silu_mul_fused.comp -DSITU -DQ8 -DACT_LO`). Caller guarantees
+    /// `nff % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn situ_mul_fused_q8_lo(
+        &self,
+        gu: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        rows: usize,
+        nff: usize,
+        beta: f32,
+        linear_beta: f32,
+    ) {
+        debug_assert!(
+            nff.is_multiple_of(32),
+            "situ_mul_fused_q8_lo requires nff % 32 == 0"
+        );
+        let total = rows * nff;
+        if total == 0 {
+            return;
+        }
+        let k = self.be.kernel_params(
+            "situ_mul_fused_q8_lo",
+            crate::kernels::situ_mul_fused_q8_lo_spv(),
+            7,
+            16,
+            self.wg64_q8_params(),
+        );
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(nff as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&beta.to_ne_bytes());
+        push[12..16].copy_from_slice(&linear_beta.to_ne_bytes());
+        self.rounds_tail(Rounds::ActInt8(Q8_TWO_CODE), Outputs::RESULT_THEN_Q8_LO);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(gu),
+                Self::vkb(y),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+                Self::vkb(qlo),
+                Self::vkb(slo),
+            ],
+            6,
             &push,
             (total as u32).div_ceil(64),
         );

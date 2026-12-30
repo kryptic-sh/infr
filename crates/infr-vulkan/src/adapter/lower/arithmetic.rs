@@ -122,6 +122,7 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         && graph.desc(dst).dtype == infr_core::DType::F32
         && let Some(consumer) =
             next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, dst, rows_n, n_n)
+                .filter(|c| c.lo_tags.is_none())
     {
         let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, n_n, consumer.tags)?;
         rec.hadamard_q8(
@@ -234,6 +235,7 @@ pub(in crate::adapter) fn gelu(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             && let Some(consumer) = next_linear_q8_consumer(
                 be_, bindings, graph, fused_add, op_idx, *dst, rows_n, dim_n,
             )
+            .filter(|c| c.lo_tags.is_none())
         {
             let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, dim_n, consumer.tags)?;
             rec.gelu_q8(
@@ -284,6 +286,7 @@ pub(in crate::adapter) fn gelu_erf(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             && let Some(consumer) = next_linear_q8_consumer(
                 be_, bindings, graph, fused_add, op_idx, *dst, rows_n, dim_n,
             )
+            .filter(|c| c.lo_tags.is_none())
         {
             let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, dim_n, consumer.tags)?;
             rec.gelu_erf_q8(
@@ -343,6 +346,7 @@ pub(in crate::adapter) fn xielu(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             && let Some(consumer) = next_linear_q8_consumer(
                 be_, bindings, graph, fused_add, op_idx, *dst, rows_n, dim_n,
             )
+            .filter(|c| c.lo_tags.is_none())
         {
             let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, dim_n, consumer.tags)?;
             rec.xielu_q8(

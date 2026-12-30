@@ -81,8 +81,17 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #endif
+#ifdef ACT_LO
+#if !defined(Q8) || defined(WIDE)
+#error "ACT_LO requires Q8 and is not built with WIDE"
+#endif
+#endif
 #if defined(Q8) || defined(ACT_QUANT)
 #include "exact_div.glsl"
+#endif
+#ifdef ACT_LO
+#include "quant_lo.glsl"
+#include "f16_ceil.glsl"
 #endif
 
 #define P_SG_DEFAULT 32
@@ -141,6 +150,10 @@ layout(binding = 3) buffer YB { float y[]; };
 layout(binding = 4) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 5) writeonly buffer DBuf { float16_t dact[]; };
 layout(binding = 6) writeonly buffer SBuf { int16_t sact[]; };
+#ifdef ACT_LO
+layout(binding = 7) writeonly buffer QLBuf { int8_t qlo[]; };
+layout(binding = 8) writeonly buffer SLBuf { float slo[]; };
+#endif
 #endif
 #elif defined(ADD)
 layout(binding = 2) buffer DB { float dst[]; };
@@ -151,6 +164,10 @@ layout(binding = 2) buffer YB { float y[]; };
 layout(binding = 3) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 4) writeonly buffer DBuf { float16_t dact[]; };
 layout(binding = 5) writeonly buffer SBuf { int16_t sact[]; };
+#ifdef ACT_LO
+layout(binding = 6) writeonly buffer QLBuf { int8_t qlo[]; };
+layout(binding = 7) writeonly buffer SLBuf { float slo[]; };
+#endif
 #elif defined(KV_WRITE)
 // The norm+KV-write build writes the cache by device address (`d_lo/d_hi`); in record-once decode
 // mode the params buffer follows the two read bindings and the cache stays bound inert after it
@@ -334,7 +351,13 @@ void main() {
         y[base + i] = v;
         float amax = (P_SG > 32u) ? subgroupClusteredMax(abs(v), 32u) : subgroupMax(abs(v));
         float d = exact_div(amax, 127.0);
+#ifdef ACT_LO
+        d = f16_read_ceil(d);
+        float dread = d;
+        float inv = (dread > 0.0) ? exact_div(1.0, dread) : 0.0;
+#else
         float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
+#endif
         int q = clamp(int(roundEven(v * inv)), -127, 127);
         qa[base + i] = int8_t(q);
         int s = (P_SG > 32u) ? subgroupClusteredAdd(q, 32u) : subgroupAdd(q);
@@ -343,6 +366,16 @@ void main() {
             dact[r * nblk + blk] = float16_t(d);
             sact[r * nblk + blk] = int16_t(s);
         }
+#ifdef ACT_LO
+        float rem = quant_lo_rem(v, q, dread);
+        int ql = clamp(int(roundEven(rem * inv * QUANT_Q8_LO_DIV)), -127, 127);
+        qlo[base + i] = int8_t(ql);
+        float sl = (P_SG > 32u) ? subgroupClusteredAdd(float(ql), 32u) : subgroupAdd(float(ql));
+        if ((t & 31u) == 0u) {
+            uint blk = i >> 5u;
+            slo[r * nblk + blk] = sl;
+        }
+#endif
     }
 #endif
 #elif defined(WIDE)

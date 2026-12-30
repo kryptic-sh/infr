@@ -15,6 +15,9 @@ pub(in crate::adapter) const Q8_TAGS_VERIFY: (&str, &str, &str) =
 /// The same for the int8 cooperative-matrix GEMMs, `Q8_0`'s and the K-quants'.
 pub(in crate::adapter) const Q8_TAGS_MMQ: (&str, &str, &str) = ("mmq_qa", "mmq_dact", "mmq_sact");
 
+/// Pool tags of the two-code activation second code `(qlo, slo)` for `gemm.mmq_lo`.
+pub(in crate::adapter) const Q8_LO_TAGS_MMQ: (&str, &str) = ("mmq_qlo", "mmq_slo");
+
 /// The pooled `quant_q8` outputs of one activation matrix, as pool keys.
 pub(in crate::adapter) struct Q8Act {
     pub(in crate::adapter) qa: ScratchKey,
@@ -37,6 +40,22 @@ pub(in crate::adapter) fn alloc_q8_pooled(
         dact: pooled(pool, be_, tags.1, m * nblk * 2)?,
         sact: pooled(pool, be_, tags.2, m * nblk * 2)?,
     })
+}
+
+/// Get-or-alloc the two `quant_q8_lo` second-code output buffers `(qlo, slo)` for `m` rows of
+/// `in_f` in `pool`, without recording a dispatch.
+pub(in crate::adapter) fn alloc_q8_lo_pooled(
+    pool: &mut ScratchPool,
+    be_: &VulkanBackend,
+    m: usize,
+    in_f: usize,
+    lo_tags: (&'static str, &'static str),
+) -> Result<(ScratchKey, ScratchKey)> {
+    let nblk = in_f / 32;
+    Ok((
+        pooled(pool, be_, lo_tags.0, m * in_f)?,
+        pooled(pool, be_, lo_tags.1, m * nblk * 4)?,
+    ))
 }
 
 /// Get-or-alloc the three `quant_q8` outputs for `m` rows of `in_f` and, unless `memo_check`

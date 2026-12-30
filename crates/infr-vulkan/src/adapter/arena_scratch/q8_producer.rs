@@ -314,6 +314,7 @@ pub(super) fn collect_q8_producer(
                     nff_n,
                     is_streamed_linear,
                 )
+                .filter(|c| !matches!(act, Activation::Sigmoid) || c.lo_tags.is_none())
             {
                 b.use_q8_consumer_memo(op_idx, *dst, rows_n, nff_n, consumer);
             }
@@ -405,6 +406,7 @@ pub(super) fn collect_q8_producer(
                     n_n,
                     is_streamed_linear,
                 )
+                .filter(|c| c.lo_tags.is_none())
             {
                 b.use_q8_consumer_memo(op_idx, *dst, rows_n, n_n, consumer);
             }
@@ -439,6 +441,7 @@ pub(super) fn collect_q8_producer(
                     dim,
                     is_streamed_linear,
                 )
+                .filter(|c| c.lo_tags.is_none())
             {
                 b.use_q8_consumer_memo(op_idx, *dst, rows_n, dim, consumer);
             }
@@ -473,6 +476,7 @@ pub(super) fn collect_q8_producer(
                     cc,
                     is_streamed_linear,
                 )
+                .filter(|c| c.lo_tags.is_none())
             {
                 b.use_q8_consumer_memo(op_idx, *dst, rows_n, cc, consumer);
             }
@@ -541,6 +545,7 @@ pub(super) fn collect_q8_producer(
                     dim,
                     is_streamed_linear,
                 )
+                .filter(|c| c.lo_tags.is_none())
             {
                 b.use_q8_consumer_memo(op_idx, *dst, rows_n, dim, consumer);
             }
@@ -565,6 +570,7 @@ pub(super) fn collect_q8_producer(
                         dim_n,
                         is_streamed_linear,
                     )
+                    .filter(|c| c.lo_tags.is_none())
                 {
                     b.use_q8_consumer_memo(op_idx, *dst, rows_n, dim_n, consumer);
                 }

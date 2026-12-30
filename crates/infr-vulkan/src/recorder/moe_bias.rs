@@ -121,6 +121,76 @@ impl<'a> Recorder<'a> {
         Ok(())
     }
 
+    /// [`Self::swiglu_oai_mul`] with fused two-code `quant_q8_lo` output (`-DSWIGLU_OAI -DQ8
+    /// -DACT_LO`). Caller guarantees `nff % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "gate/up, bias, outputs, and shape"
+    )]
+    pub fn swiglu_oai_mul_q8_lo(
+        &self,
+        gate_up: GateUp<'_>,
+        bias: ActBias<'_>,
+        y: &dyn Buffer,
+        q8: Q8Out<'_>,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        rows: usize,
+        nff: usize,
+    ) -> Result<()> {
+        let n = rows * nff;
+        let has = [bias.gate.is_some(), bias.up.is_some()];
+        let unused = self.be.unused_binding()?;
+        if (has[0] || has[1]) && bias.row_expert.is_none() {
+            return Err(be(
+                "vulkan recorder: swiglu_oai_mul_q8_lo has expert biases and no expert per row",
+            ));
+        }
+        let fused = matches!(gate_up, GateUp::Fused(_));
+        let count = if fused { rows } else { n };
+        let mut binds = Vec::with_capacity(11);
+        match gate_up {
+            GateUp::Split(gate, up) => binds.extend([Self::vkb(gate), Self::vkb(up)]),
+            GateUp::Fused(gu) => binds.push(Self::vkb(gu)),
+        }
+        binds.extend([
+            Self::vkb(bias.gate.unwrap_or(unused)),
+            Self::vkb(bias.up.unwrap_or(unused)),
+            Self::vkb(bias.row_expert.unwrap_or(unused)),
+            Self::vkb(y),
+            Self::vkb(q8.qa),
+            Self::vkb(q8.dact),
+            Self::vkb(q8.sact),
+            Self::vkb(qlo),
+            Self::vkb(slo),
+        ]);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(count as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(nff as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&u32::from(has[0]).to_ne_bytes());
+        push[12..16].copy_from_slice(&u32::from(has[1]).to_ne_bytes());
+        push[16..20].copy_from_slice(&SWIGLU_OAI_ALPHA.to_ne_bytes());
+        push[20..24].copy_from_slice(&SWIGLU_OAI_LIMIT.to_ne_bytes());
+        let groups = (n as u32).div_ceil(64);
+        let (name, spv) = if fused {
+            (
+                "swiglu_oai_mul_fused_q8_lo",
+                crate::kernels::swiglu_oai_mul_fused_q8_lo_spv(),
+            )
+        } else {
+            (
+                "swiglu_oai_mul_q8_lo",
+                crate::kernels::swiglu_oai_mul_q8_lo_spv(),
+            )
+        };
+        let k = self
+            .be
+            .kernel_params(name, spv, binds.len(), 24, self.wg64_q8_params());
+        self.rounds_tail(Rounds::ActInt8(Q8_TWO_CODE), Outputs::RESULT_THEN_Q8_LO);
+        self.dispatch_wide(k, &binds, 6, &push, groups);
+        Ok(())
+    }
+
     /// [`Self::moe_bucket_scatter`] without a down scale, also writing each packed row's expert
     /// into `bucket_ids` (`moe_bucket_scatter.comp`'s `-DBUCKET_IDS`).
     #[expect(

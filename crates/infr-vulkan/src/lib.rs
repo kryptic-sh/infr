@@ -115,9 +115,10 @@ pub use p2p::{P2pExport, P2pHandleType};
 pub use pacing::SegmentCuts;
 pub use pipeline::{PipelineBackend, PipelineBuffer};
 pub use recorder::{
-    DELTANET_CHUNKED_SHARED_BYTES, DELTANET_PREP_NC_SHARED_BYTES, DELTANET_SCAN_Q8_SHARED_BYTES,
-    DELTANET_SPLIT_SHARED_BYTES, EXL3_MROW_MAX, FlashStage, GEMV_MROW_M16_ROWS, RecordedCmd,
-    Recorder, check_bda_chunk_cap, flash_hd256_tile_shared_bytes,
+    ActBias, DELTANET_CHUNKED_SHARED_BYTES, DELTANET_PREP_NC_SHARED_BYTES,
+    DELTANET_SCAN_Q8_SHARED_BYTES, DELTANET_SPLIT_SHARED_BYTES, EXL3_MROW_MAX, FlashStage,
+    GEMV_MROW_M16_ROWS, GateUp, Q8Out, RecordedCmd, Recorder, check_bda_chunk_cap,
+    flash_hd256_tile_shared_bytes,
 };
 pub use staging::{
     WeightLoadCost, staging_ring_bytes, staging_ring_charge_from, staging_ring_price_from,

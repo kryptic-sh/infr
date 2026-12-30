@@ -84,6 +84,11 @@ impl Outputs {
         full: 1,
         rounded: 3,
     };
+    /// A fused producer's result, then the two-code int8 buffers `(qa, dact, sact, qlo, slo)`.
+    pub const RESULT_THEN_Q8_LO: Self = Self {
+        full: 1,
+        rounded: 5,
+    };
 }
 
 /// A bound buffer: its handle and the offset it is bound at.

@@ -1440,6 +1440,10 @@ fn marked_outputs(code: &str) -> Option<usize> {
         let o = Outputs::RESULT_THEN_Q8;
         return Some(o.full + o.rounded);
     }
+    if outputs == "Outputs::RESULT_THEN_Q8_LO" {
+        let o = Outputs::RESULT_THEN_Q8_LO;
+        return Some(o.full + o.rounded);
+    }
     let fields = outputs.strip_prefix("Outputs {")?.strip_suffix('}')?;
     let field = |f: &str, name: &str| f.strip_prefix(name)?.trim().parse::<usize>().ok();
     match *top_level_args(fields).as_slice() {

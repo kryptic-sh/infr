@@ -183,18 +183,45 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
             next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, *dst, rows_n, dim_n)
     {
         let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, dim_n, consumer.tags)?;
-        rec.rmsnorm_q8(
-            r(*x)?,
-            r(*weight)?,
-            r(*dst)?,
-            pool[&q8.qa].as_ref(),
-            pool[&q8.dact].as_ref(),
-            pool[&q8.sact].as_ref(),
-            rows_n,
-            dim_n,
-            *eps,
-        );
-        *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, dim_n, consumer.memo_tag, &q8));
+        if let Some(lo_tags) = consumer.lo_tags {
+            let (qlo, slo) = alloc_q8_lo_pooled(pool, be_, consumer.alloc_rows, dim_n, lo_tags)?;
+            rec.rmsnorm_q8_lo(
+                r(*x)?,
+                r(*weight)?,
+                r(*dst)?,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                pool[&qlo].as_ref(),
+                pool[&slo].as_ref(),
+                rows_n,
+                dim_n,
+                *eps,
+            );
+            *mmv_memo = Some(MmvMemo::mmq(
+                *dst,
+                rows_n,
+                dim_n,
+                consumer.memo_tag,
+                q8.qa,
+                q8.dact,
+                q8.sact,
+                Some((qlo, slo)),
+            ));
+        } else {
+            rec.rmsnorm_q8(
+                r(*x)?,
+                r(*weight)?,
+                r(*dst)?,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                rows_n,
+                dim_n,
+                *eps,
+            );
+            *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, dim_n, consumer.memo_tag, &q8));
+        }
         return Ok(());
     }
     rec.rmsnorm(r(*x)?, r(*weight)?, r(*dst)?, rows_n, dim_n, *eps);
@@ -294,20 +321,49 @@ pub(in crate::adapter) fn add_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
         )
     {
         let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, dim_n, consumer.tags)?;
-        rec.add_rmsnorm_q8(
-            r(*a)?,
-            r(*b)?,
-            r(*weight)?,
-            r(*residual)?,
-            r(*dst)?,
-            pool[&q8.qa].as_ref(),
-            pool[&q8.dact].as_ref(),
-            pool[&q8.sact].as_ref(),
-            rows_n,
-            dim_n,
-            *eps,
-        );
-        *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, dim_n, consumer.memo_tag, &q8));
+        if let Some(lo_tags) = consumer.lo_tags {
+            let (qlo, slo) = alloc_q8_lo_pooled(pool, be_, consumer.alloc_rows, dim_n, lo_tags)?;
+            rec.add_rmsnorm_q8_lo(
+                r(*a)?,
+                r(*b)?,
+                r(*weight)?,
+                r(*residual)?,
+                r(*dst)?,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                pool[&qlo].as_ref(),
+                pool[&slo].as_ref(),
+                rows_n,
+                dim_n,
+                *eps,
+            );
+            *mmv_memo = Some(MmvMemo::mmq(
+                *dst,
+                rows_n,
+                dim_n,
+                consumer.memo_tag,
+                q8.qa,
+                q8.dact,
+                q8.sact,
+                Some((qlo, slo)),
+            ));
+        } else {
+            rec.add_rmsnorm_q8(
+                r(*a)?,
+                r(*b)?,
+                r(*weight)?,
+                r(*residual)?,
+                r(*dst)?,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                rows_n,
+                dim_n,
+                *eps,
+            );
+            *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, dim_n, consumer.memo_tag, &q8));
+        }
         return Ok(());
     }
     rec.add_rmsnorm(
@@ -1605,19 +1661,47 @@ pub(in crate::adapter) fn gated_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result
         )
     {
         let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, flat_dim, consumer.tags)?;
-        rec.rmsnorm_gate_q8(
-            r(*x)?,
-            r(*weight)?,
-            r(*gate)?,
-            r(*dst)?,
-            pool[&q8.qa].as_ref(),
-            pool[&q8.dact].as_ref(),
-            pool[&q8.sact].as_ref(),
-            rows_n * n_head_n,
-            head_dim_n,
-            *eps,
-        );
-        *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, flat_dim, consumer.memo_tag, &q8));
+        if let Some(lo_tags) = consumer.lo_tags {
+            let (qlo, slo) = alloc_q8_lo_pooled(pool, be_, consumer.alloc_rows, flat_dim, lo_tags)?;
+            rec.rmsnorm_gate_q8_lo(
+                r(*x)?,
+                r(*weight)?,
+                r(*gate)?,
+                r(*dst)?,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                pool[&qlo].as_ref(),
+                pool[&slo].as_ref(),
+                rows_n * n_head_n,
+                head_dim_n,
+                *eps,
+            );
+            *mmv_memo = Some(MmvMemo::mmq(
+                *dst,
+                rows_n,
+                flat_dim,
+                consumer.memo_tag,
+                q8.qa,
+                q8.dact,
+                q8.sact,
+                Some((qlo, slo)),
+            ));
+        } else {
+            rec.rmsnorm_gate_q8(
+                r(*x)?,
+                r(*weight)?,
+                r(*gate)?,
+                r(*dst)?,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                rows_n * n_head_n,
+                head_dim_n,
+                *eps,
+            );
+            *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, flat_dim, consumer.memo_tag, &q8));
+        }
         return Ok(());
     }
     rec.rmsnorm_gate(

@@ -147,11 +147,22 @@ impl ScratchBuilder {
     ) {
         let nblk = in_f / 32;
         let r = consumer.alloc_rows;
-        let specs = [
-            (consumer.tags.0, r * in_f),
-            (consumer.tags.1, r * nblk * 2),
-            (consumer.tags.2, r * nblk * 2),
-        ];
-        self.use_memo(op_idx, None, (tid, m, in_f, consumer.memo_tag), &specs);
+        if let Some((qlo_tag, slo_tag)) = consumer.lo_tags {
+            let specs = [
+                (consumer.tags.0, r * in_f),
+                (consumer.tags.1, r * nblk * 2),
+                (consumer.tags.2, r * nblk * 2),
+                (qlo_tag, r * in_f),
+                (slo_tag, r * nblk * 4),
+            ];
+            self.use_memo(op_idx, None, (tid, m, in_f, consumer.memo_tag), &specs);
+        } else {
+            let specs = [
+                (consumer.tags.0, r * in_f),
+                (consumer.tags.1, r * nblk * 2),
+                (consumer.tags.2, r * nblk * 2),
+            ];
+            self.use_memo(op_idx, None, (tid, m, in_f, consumer.memo_tag), &specs);
+        }
     }
 }

@@ -364,19 +364,22 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for fused decode RMSNorm + Q8 activation quantize (`rmsnorm.comp`'s -DQ8 and
     // -DWIDE -DQ8 builds).
     profiled("rmsnorm_q8"),
+    profiled("rmsnorm_q8_lo"),
     profiled("rmsnorm_wide_q8"),
     // SPIR-V for the fused per-head RMSNorm + SiLU gate multiply (`rmsnorm.comp`'s -DGATE build,
     // `Op::GatedRmsNorm`) — the qwen35 DeltaNet z-gate, one dispatch instead of `rmsnorm`+`silu_mul`,
-    // and its fused decode Q8 activation quantize twin (`-DGATE -DQ8`).
+    // and its fused Q8 / two-code Q8 activation quantize twins (`-DGATE -DQ8`, `-DGATE -DQ8 -DACT_LO`).
     profiled("rmsnorm_gate"),
     profiled("rmsnorm_gate_q8"),
+    profiled("rmsnorm_gate_q8_lo"),
     // SPIR-V for fused RMSNorm + in-place add (`rmsnorm.comp`'s -DADD build, `Op::RmsNormAdd`).
     profiled("rmsnorm_add"),
     // SPIR-V for fused pre-norm residual add + RMSNorm (`add_rmsnorm.comp`): `res = a + b`,
-    // `y = rmsnorm(a + b) * w`; its decode `-DWIDE` twin and fused Q8 activation builds.
+    // `y = rmsnorm(a + b) * w`; its decode `-DWIDE` twin and fused Q8 / two-code Q8 builds.
     profiled("add_rmsnorm"),
     profiled("add_rmsnorm_wide"),
     profiled("add_rmsnorm_q8"),
+    profiled("add_rmsnorm_q8_lo"),
     profiled("add_rmsnorm_wide_q8"),
     // SPIR-V for f16-in/f16-out RMSNorm (`rmsnorm.comp`'s -DF16IO build) — llama4's post-rope
     // weightless Q/K L2-norm (`Op::QkNorm` on the f16 rope scratch).
@@ -661,20 +664,26 @@ const ACCESSORS: &[Accessor] = &[
     // twin (`silu_mul.comp`'s -DQ8 build), plus their post-activation clamp twins (`-DPOST_ACT_CLAMP`).
     profiled("silu_mul"),
     profiled("silu_mul_q8"),
+    profiled("silu_mul_q8_lo"),
     profiled("silu_mul_post_clamp"),
     profiled("silu_mul_q8_post_clamp"),
+    profiled("silu_mul_q8_post_clamp_lo"),
     // gpt-oss's `Activation::SwigluOai` with per-expert gate/up biases (`silu_mul.comp` and
     // `silu_mul_fused.comp`'s -DSWIGLU_OAI builds).
     profiled("swiglu_oai_mul"),
     profiled("swiglu_oai_mul_q8"),
+    profiled("swiglu_oai_mul_q8_lo"),
     profiled("swiglu_oai_mul_fused"),
     profiled("swiglu_oai_mul_fused_q8"),
+    profiled("swiglu_oai_mul_fused_q8_lo"),
     // Kimi-K3's `Activation::Situ { beta, linear_beta }` (`silu_mul.comp` and
-    // `silu_mul_fused.comp`'s -DSITU builds), plain and with fused Q8 quantize.
+    // `silu_mul_fused.comp`'s -DSITU builds), plain and with fused Q8 / two-code Q8 quantize.
     profiled("situ_mul"),
     profiled("situ_mul_q8"),
+    profiled("situ_mul_q8_lo"),
     profiled("situ_mul_fused"),
     profiled("situ_mul_fused_q8"),
+    profiled("situ_mul_fused_q8_lo"),
     // SPIR-V for llama4's weight-before-FFN folded into the SiLU activation (`silu_mul.comp`'s
     // -DWEIGHT_BEFORE builds): the per-row routing weight multiplies gate/up before activation.
     profiled("silu_mul_weight_before"),
@@ -792,24 +801,30 @@ const ACCESSORS: &[Accessor] = &[
     // per-layer-embd gate, and its fused Q8 twin (`silu_mul.comp`'s -DGELU -DQ8 build).
     profiled("gelu_mul"),
     profiled("gelu_mul_q8"),
+    profiled("gelu_mul_q8_lo"),
     profiled("gelu_erf_mul"),
     profiled("gelu_erf_mul_q8"),
-    // SPIR-V for the fused SwiGLU over a combined gate||up buffer, its fused Q8 twin
-    // (`silu_mul_fused.comp`'s -DQ8 build), and their post-activation clamp twins (`-DPOST_ACT_CLAMP`).
+    profiled("gelu_erf_mul_q8_lo"),
+    // SPIR-V for the fused SwiGLU over a combined gate||up buffer, its fused Q8 / two-code Q8
+    // twins (`silu_mul_fused.comp`'s -DQ8 / -DACT_LO builds), and their post-activation clamp twins.
     profiled("silu_mul_fused"),
     profiled("silu_mul_fused_q8"),
+    profiled("silu_mul_fused_q8_lo"),
     profiled("silu_mul_fused_post_clamp"),
     profiled("silu_mul_fused_q8_post_clamp"),
+    profiled("silu_mul_fused_q8_post_clamp_lo"),
     // SPIR-V for the weight-before-FFN folded into the fused SwiGLU (`silu_mul_fused.comp`'s
     // -DWEIGHT_BEFORE builds).
     profiled("silu_mul_fused_weight_before"),
     profiled("silu_mul_fused_q8_weight_before"),
     // SPIR-V for the fused GeGLU (GELU tanh-approx gate) over a combined gate||up buffer (gemma),
-    // and its fused Q8 twin (`silu_mul_fused.comp`'s -DGELU -DQ8 build).
+    // and its fused Q8 / two-code Q8 twins (`silu_mul_fused.comp`'s -DGELU -DQ8 / -DACT_LO builds).
     profiled("gelu_mul_fused"),
     profiled("gelu_mul_fused_q8"),
+    profiled("gelu_mul_fused_q8_lo"),
     profiled("gelu_erf_mul_fused"),
     profiled("gelu_erf_mul_fused_q8"),
+    profiled("gelu_erf_mul_fused_q8_lo"),
     // SPIR-V for the gated squared ReLU (`y=max(gate,0)^2*up`, BitNet b1.58), separate and fused.
     profiled("relu2_mul"),
     profiled("relu2_mul_fused"),

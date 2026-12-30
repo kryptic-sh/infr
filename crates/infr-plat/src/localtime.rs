@@ -114,7 +114,7 @@ use libc::strftime;
 // is the same nine `int`s whichever width `time_t` has.
 // SAFETY: the signature below is the UCRT's
 // `size_t strftime(char *, size_t, const char *, const struct tm *)`.
-#[cfg(all(windows, target_env = "msvc"))]
+#[cfg(all(windows, any(target_env = "msvc", target_env = "gnu")))]
 unsafe extern "C" {
     fn strftime(
         s: *mut libc::c_char,
@@ -126,7 +126,7 @@ unsafe extern "C" {
 
 // [`CONVERSIONS`] is the set the UCRT accepts; a MinGW build may link the older `msvcrt.dll`, which
 // accepts fewer, so that target is refused rather than given a format it could abort on.
-#[cfg(not(any(unix, all(windows, target_env = "msvc"))))]
+#[cfg(not(any(unix, all(windows, any(target_env = "msvc", target_env = "gnu")))))]
 compile_error!("infr-plat's strftime_local is implemented for Unix and for Windows with the UCRT");
 
 /// Calendar fields, as the C library's local or UTC conversion filled them. Only

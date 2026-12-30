@@ -393,6 +393,8 @@ pub fn listed_devices(raw: &[DeviceId]) -> Vec<usize> {
 pub struct DeviceInfo {
     pub index: usize,
     pub name: String,
+    /// `VkPhysicalDeviceIDProperties::deviceUUID`, or `None` for Vulkan 1.0 / all-zero UUIDs.
+    pub device_uuid: Option<[u8; 16]>,
     pub device_type: &'static str,
     pub integrated: bool,
     /// Sum of DEVICE_LOCAL heap sizes (a UMA part reports its GTT-backed heap here).
@@ -612,6 +614,7 @@ impl VulkanBackend {
             out.push(DeviceInfo {
                 index,
                 name,
+                device_uuid: ids[pos].uuid,
                 device_type: device_type_str(p.device_type),
                 integrated,
                 vram_bytes,

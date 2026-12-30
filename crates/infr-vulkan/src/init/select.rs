@@ -8,7 +8,12 @@ pub(super) fn select_physical_device(
     instance: &ash::Instance,
     explicit_index: Option<usize>,
     cfg: &Config,
-) -> Result<(vk::PhysicalDevice, vk::PhysicalDeviceProperties, usize)> {
+) -> Result<(
+    vk::PhysicalDevice,
+    vk::PhysicalDeviceProperties,
+    usize,
+    Option<[u8; vk::UUID_SIZE]>,
+)> {
     // ── physical device: `INFR_DEV` if set, else prefer discrete ──────────
     // `INFR_DEV=VulkanN` (set by the CLI's `--dev`) names the Nth GPU of the process's device
     // snapshot: its first listing, one entry per physical GPU and none for a CPU device (see
@@ -66,7 +71,7 @@ pub(super) fn select_physical_device(
         device_type_str(dev_props.device_type),
     );
 
-    Ok((physical_device, dev_props, picked))
+    Ok((physical_device, dev_props, picked, ids[pos].uuid))
 }
 
 /// The compute queue family `queue.family` picks and its properties, noted in the tuning report.

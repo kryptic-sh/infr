@@ -184,7 +184,7 @@ impl VulkanBackend {
             armed: true,
         };
 
-        let (physical_device, dev_props, device_index) =
+        let (physical_device, dev_props, device_index, device_uuid) =
             select_physical_device(instance, explicit_index, &cfg)?;
         // The probes below are Vulkan 1.1 calls, so an older device is refused before them.
         if dev_props.api_version < vk::API_VERSION_1_1 {
@@ -416,6 +416,7 @@ impl VulkanBackend {
                 instance,
                 physical_device,
                 device_index,
+                device_uuid,
                 submit_queue: crate::lease::Queue::new(queue),
                 cmd_pools: crate::lease::CmdPools::new(device.clone(), queue_family_index),
                 device,

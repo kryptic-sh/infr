@@ -428,6 +428,12 @@ impl VulkanBackend {
         self.shared.device_index
     }
 
+    /// `VkPhysicalDeviceIDProperties::deviceUUID` of the physical device this backend bound, or
+    /// `None` if the driver reported all zeros.
+    pub fn device_uuid(&self) -> Option<[u8; 16]> {
+        self.shared.device_uuid
+    }
+
     /// Deterministic summary of this device's resolved [`MemoryPlan`]: heaps, per-class pinned
     /// memory types, fallback types, mapping, upload mode, and special types.
     pub fn memory_plan_dump(&self) -> String {

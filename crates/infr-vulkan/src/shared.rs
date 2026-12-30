@@ -23,6 +23,8 @@ pub struct VulkanShared {
     pub(crate) physical_device: vk::PhysicalDevice,
     /// Snapshot `VulkanN` index this backend bound (`select_physical_device`).
     pub(crate) device_index: usize,
+    /// `VkPhysicalDeviceIDProperties::deviceUUID` of `physical_device`, if non-zero.
+    pub(crate) device_uuid: Option<[u8; vk::UUID_SIZE]>,
     pub(crate) device: ash::Device,
     pub(crate) queue: vk::Queue,
     pub(crate) submit_queue: crate::lease::Queue,
@@ -315,17 +317,40 @@ pub struct VulkanShared {
     pub(crate) gpu_wait: gpu_wait::GpuWait,
 }
 
-// SAFETY: Vulkan handles (`ash::Device`, `vk::Queue`, `vk::PipelineCache`, extension loaders) and
-// the process-wide `&'static ash::Instance` are safe to move between threads; every mutable field
-// is behind a `Mutex`, an atomic, or a `OnceLock` (with `pool` dropped before `destroy_device` in
-// `Drop`).
+// SAFETY: `VulkanShared` is safe to transfer across threads:
+// - `instance` (`&'static ash::Instance`) comes from `SharedVk`, which is `Send + Sync` and
+//   lives for the rest of the process (`vkDestroyInstance` is never called).
+// - `physical_device` (`vk::PhysicalDevice`) is an immutable handle owned by that never-destroyed
+//   instance.
+// - `device` (`ash::Device`), `queue`, `cmd_pool`, `pipeline_cache`, and the extension loaders
+//   (`push_descriptor`, `external_memory_fd`, `external_semaphore_fd`) belong solely to this
+//   device state; `vkDestroyDevice` and handle teardown run only in `Drop(&mut self)` after
+//   `wait_queue_idle` drains GPU work and `ManuallyDrop::drop(&mut self.pool)` frees the pool.
+// - Every other field is either immutable, `OnceLock`, atomic, or `Mutex`-guarded (`pool`,
+//   `cmd_pools`, `submit_queue`, `admissions`, `kernels`, `build_errors`, `base_pipelines`,
+//   `work`, `pcache`, `weight_pb`, `vram_checkpoints`, `decode_refusal`, `precision`,
+//   `staging_ring`, `gpu_wait`).
 unsafe impl Send for VulkanShared {}
 
-// SAFETY: Concurrent access goes through atomics, `OnceLock`, or `Mutex`-guarded state (`pool`,
-// `kernels`, `base_pipelines`, `staging_ring`, `submit_queue`, `cmd_pools`,
-// `gpu_wait`). `cmd_pool` and direct submits to `queue` (in `tp_sem.rs` and `staging.rs`, which
-// bypass `submit_queue`) are externally synchronised by callers serialising use of a backend
-// (e.g. `StepGate` under `infr serve`).
+// SAFETY: Concurrent access through `&VulkanShared` is sound:
+// - `instance` (`&'static ash::Instance` from `SharedVk`) is shared without a lock because
+//   `ash::Instance` is `Send + Sync`, `vkDestroyInstance` (the only instance operation requiring
+//   external host synchronization) is never called, and every instance/physical-device query and
+//   `vkCreateDevice` call made through it is read-only / host-synchronized per the Vulkan spec.
+// - `physical_device` is immutable and passed only to read-only physical-device queries and
+//   `vkCreateDevice` while `instance` stays alive for the process.
+// - `device` (`ash::Device`) and the extension loaders are `Send + Sync` dispatch tables whose
+//   device stays alive until `Drop(&mut self)`; `pipeline_cache` is passed only to
+//   `vkCreateComputePipelines` and `vkGetPipelineCacheData` (which require no external host
+//   synchronization in Vulkan) until `Drop(&mut self)` destroys it.
+// - Shared mutable fields synchronize via `OnceLock`, atomics (including `memory_plan` and
+//   `kv_spill`), or `Mutex` (`pool`, `cmd_pools`, `submit_queue`, `admissions`, `kernels`,
+//   `build_errors`, `base_pipelines`, `work`, `pcache`, `weight_pb`, `vram_checkpoints`,
+//   `decode_refusal`, `precision`, `staging_ring`, `gpu_wait`).
+// - `cmd_pool` (whose `Mutex` only guards copying the handle out, not allocate/free calls) and
+//   direct submits to `queue` that bypass `submit_queue` (in `staging.rs` and
+//   `tp_sem.rs::tp_submit_wait_free`) rely on callers serialising use of a backend across
+//   threads (e.g. `StepGate` under `infr serve`).
 unsafe impl Sync for VulkanShared {}
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

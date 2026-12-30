@@ -4,15 +4,9 @@
 
 **Kind:** review findings outside the shared-instance change; not fixed.
 
-- The comment on `unsafe impl Send/Sync for VulkanShared` says the handles are
-  safe "when accessed through our Mutexes"; the instance (`SharedVk`) is now
-  shared with no mutex, so the comment no longer says why the impls are sound.
 - With one instance for the process, whether a GPU that appears after it was
   created gets listed depends on the loader re-enumerating physical devices on
   that instance. Not checked on any driver.
-- `many_backends_keep_their_device`
-  (`crates/infr-vulkan/tests/many_backends.rs`) matches the device by name, not
-  UUID, so two identical GPUs would pass as one.
 - On RADV (Raphael iGPU, Mesa 25.3.5) the shared instance makes a small usage
   lag after a backend is dropped show up more often. RADV lagging this process's
   frees predates it ([`pooled-block-charge-left`](pooled-block-charge-left.md);

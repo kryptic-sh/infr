@@ -493,7 +493,8 @@ fn synthetic_kimi_linear_refuses_metal_and_ep_backends() {
         .expect_err("Metal must refuse kimi-linear")
         .to_string();
     assert!(
-        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
+        metal_err.contains("not yet implemented")
+            || metal_err.contains("the Metal backend is not available in this build"),
         "{metal_err}"
     );
     #[cfg(vulkan_backend)]

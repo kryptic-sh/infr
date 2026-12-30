@@ -873,7 +873,7 @@ impl SeamModel {
     }
 
     /// Unique per-process identifier for this loaded model instance. Assigned at construction and
-    /// reassigned whenever [`Self::plant`] mutates the model, so a resident cache never serves a
+    /// reassigned whenever `Self::plant` mutates the model, so a resident cache never serves a
     /// clean model's weights to a planted one (or vice versa).
     pub fn instance_id(&self) -> u64 {
         self.instance_id

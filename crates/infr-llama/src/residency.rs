@@ -1,4 +1,4 @@
-//! Keeping loaded models' backends and [`BoundWeights`] alive across runs in one process.
+//! Keeping loaded models' backends and `BoundWeights` alive across runs in one process.
 //!
 //! Each [`Residency`] maintains a per-device ledger of resident backends (keyed by model instance
 //! ID, backend target, and the construction-time subset of [`EngineConfig`]), bounded by a
@@ -7,7 +7,7 @@
 //! dispatch knobs on Vulkan via [`infr_vulkan::VulkanBackend::set_run_cfg`] for the duration of
 //! the lease.
 //!
-//! While a [`Lease`] is held on a resident, that resident is pinned against eviction. On a cache
+//! While a `Lease` is held on a resident, that resident is pinned against eviction. On a cache
 //! miss that would exceed the device's budget, unleased residents on that device are evicted in
 //! least-recently-used order and dropped outside the [`Residency`] mutex before the replacement
 //! backend is constructed; if leased residents leave insufficient room, the load is refused with
@@ -451,7 +451,7 @@ impl ResidencyState {
     }
 }
 
-/// Manages resident backends and their [`BoundWeights`] across runs in one process, enforcing
+/// Manages resident backends and their `BoundWeights` across runs in one process, enforcing
 /// per-device budgets and lease protection. Owned and dropped by the caller (never a process-wide
 /// static, so tests release VRAM as soon as they finish).
 pub struct Residency {

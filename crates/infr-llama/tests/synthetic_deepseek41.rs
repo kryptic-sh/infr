@@ -578,7 +578,8 @@ fn synthetic_deepseek41_refuses_metal_backend() {
         .expect_err("Metal must refuse deepseek41")
         .to_string();
     assert!(
-        err.contains("not yet implemented") || err.contains("macOS only"),
+        err.contains("not yet implemented")
+            || err.contains("the Metal backend is not available in this build"),
         "{err}"
     );
 }

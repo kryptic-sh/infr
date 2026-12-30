@@ -688,7 +688,7 @@ fn synthetic_bailingmoe3_refuses_metal_and_ep() {
         .to_string();
     assert!(
         metal_err.contains("arch=bailingmoe3 on the metal backend is not yet implemented")
-            || metal_err.contains("macOS only"),
+            || metal_err.contains("the Metal backend is not available in this build"),
         "{metal_err}"
     );
 

@@ -811,7 +811,8 @@ fn synthetic_qwen4exp_skips_inline_mtp_and_lifts_cpu_context_cap() {
         .expect_err("Metal must refuse qwen4exp")
         .to_string();
     assert!(
-        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
+        metal_err.contains("not yet implemented")
+            || metal_err.contains("the Metal backend is not available in this build"),
         "{metal_err}"
     );
 

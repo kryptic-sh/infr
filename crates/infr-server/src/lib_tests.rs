@@ -666,9 +666,19 @@ async fn slot_occupancy_counts_held_permits_across_models() {
         Arc::new(Config::default()),
     );
     assert_eq!(state.slot_occupancy(), (0, 4));
-    let held = state.models[0].slots.clone().acquire_owned().await.unwrap();
+    let held = state.manager.models()[0]
+        .slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
     assert_eq!(state.slot_occupancy(), (1, 4));
-    let held2 = state.models[1].slots.clone().acquire_owned().await.unwrap();
+    let held2 = state.manager.models()[1]
+        .slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
     assert_eq!(state.slot_occupancy(), (2, 4));
     drop(held);
     drop(held2);
@@ -1255,7 +1265,12 @@ async fn replica_routing_prefers_least_loaded_replica() {
     let req_body = r#"{"model":"qwen3","messages":[{"role":"user","content":"hi"}]}"#;
 
     // Hold a slot permit on replica 0: all incoming requests must go to replica 1.
-    let held0 = state.models[0].slots.clone().acquire_owned().await.unwrap();
+    let held0 = state.manager.models()[0]
+        .slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
     for _ in 0..3 {
         let resp = post_chat(router.clone(), req_body).await;
         assert_eq!(resp.status(), StatusCode::OK);
@@ -1265,7 +1280,12 @@ async fn replica_routing_prefers_least_loaded_replica() {
     drop(held0);
 
     // Hold a slot permit on replica 1: all incoming requests must go to replica 0.
-    let held1 = state.models[1].slots.clone().acquire_owned().await.unwrap();
+    let held1 = state.manager.models()[1]
+        .slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
     for _ in 0..3 {
         let resp = post_chat(router.clone(), req_body).await;
         assert_eq!(resp.status(), StatusCode::OK);
@@ -1282,12 +1302,22 @@ async fn replica_routing_prefers_least_loaded_replica() {
         ],
         Arc::new(Config::default()),
     );
-    let _p1 = het.models[0].slots.clone().acquire_owned().await.unwrap();
-    let _p2 = het.models[0].slots.clone().acquire_owned().await.unwrap();
+    let _p1 = het.manager.models()[0]
+        .slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
+    let _p2 = het.manager.models()[0]
+        .slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
     for _ in 0..3 {
         let picked = het.route("m");
         assert_eq!(
-            picked.engine.as_ref().unwrap().status().device.as_deref(),
+            picked.resident_engine().unwrap().status().device.as_deref(),
             Some("dev-small")
         );
     }
@@ -1300,13 +1330,26 @@ async fn replica_routing_prefers_least_loaded_replica() {
         ],
         Arc::new(Config::default()),
     );
-    let _s0 = sat.models[0].slots.clone().acquire_owned().await.unwrap();
-    let _s1 = sat.models[1].slots.clone().acquire_owned().await.unwrap();
-    sat.models[0].stats.queued.store(2, Ordering::Relaxed);
+    let _s0 = sat.manager.models()[0]
+        .slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
+    let _s1 = sat.manager.models()[1]
+        .slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
+    sat.manager.models()[0]
+        .stats
+        .queued
+        .store(2, Ordering::Relaxed);
     for _ in 0..3 {
         let picked = sat.route("m");
         assert_eq!(
-            picked.engine.as_ref().unwrap().status().device.as_deref(),
+            picked.resident_engine().unwrap().status().device.as_deref(),
             Some("dev-q1")
         );
     }
@@ -1360,12 +1403,17 @@ async fn replica_routing_deprioritises_poisoned_replica_even_when_healthy_is_bus
     );
     // Hold a slot permit on the healthy replica so it has fewer available permits than the
     // poisoned replica; routing must still select the healthy replica every time.
-    let _held = state.models[1].slots.clone().acquire_owned().await.unwrap();
+    let _held = state.manager.models()[1]
+        .slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
     for _ in 0..4 {
         let picked = state.route("qwen3");
         assert!(!picked.is_poisoned());
         assert_eq!(
-            picked.engine.as_ref().unwrap().status().device.as_deref(),
+            picked.resident_engine().unwrap().status().device.as_deref(),
             Some("dev-healthy")
         );
     }

@@ -183,7 +183,7 @@ async fn multi_model_metrics_and_status_track_concurrent_and_sequential_requests
     })
     .await;
 
-    let slots_alpha = &state.models[0].slots;
+    let slots_alpha = &state.manager.models()[0].slots;
     let handles = Arc::strong_count(slots_alpha) + 2;
     let req_alpha_2 = tokio::spawn(Reply::read(router.clone(), post(CHAT, alpha_body)));
     until("alpha 2 never queued for slot", || {

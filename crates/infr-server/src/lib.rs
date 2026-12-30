@@ -76,6 +76,7 @@ mod generator;
 mod host;
 mod limits;
 mod logprobs;
+mod manager;
 mod metrics;
 mod models;
 mod oai;
@@ -92,6 +93,9 @@ mod unsupported;
 
 pub use infr_chat::ToolChoice;
 pub use logprobs::{ChatLogprobs, ChatTokenLogprob, ChatTokenLogprobAlt, LogprobStops, TokenText};
+pub use manager::{
+    ManagedModel, ModelManager, ModelState, ModelStateSnapshot, ReplicaGroup, ResidentEngine,
+};
 pub use oai::{
     AssistantMessage, ChatCompletionChunk, ChatCompletionResponse, ChatMessageDto, ChunkChoice,
     CompletionChoice, CompletionTokensDetails, DeltaPayload, ModelCard, ModelsResponse,
@@ -336,8 +340,8 @@ async fn serve_state_listener(
     listener: tokio::net::TcpListener,
     stop: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
-    let n_models = state.groups.len();
-    let n_replicas = state.models.len();
+    let n_models = state.manager.groups().len();
+    let n_replicas = state.manager.models().len();
     // The bound address, not the requested one: with port 0 only the listener knows the port a
     // client's `Host` will name.
     let addr = listener.local_addr()?;
@@ -348,7 +352,7 @@ async fn serve_state_listener(
     // server ends, no task is left ticking.
     let reporter = stats_interval(&state.cfg)
         .map(|period| tokio::spawn(stats_reporter(state.clone(), period)));
-    let models = state.models.clone();
+    let models = state.manager.models_arc();
     let router = build_router(state);
     tracing::info!(%addr, %n_models, %n_replicas, "infr-server listening");
     let stop = async move {

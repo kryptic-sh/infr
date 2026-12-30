@@ -113,6 +113,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Server `ModelManager` and `ManagedModel` lifecycle split (Model Manager
+  Slice M1)** — split `ModelEntry` in `infr-server` into always-present
+  metadata/semaphores and a resident engine behind `ModelManager` /
+  `ManagedModel` (`ModelState::{Declared, Parked, Loading, Resident, Failed}`),
+  preserving exact-id routing, default fallback, and `ReplicaGroup`
+  load-balancing with zero behavior change.
 - **`infr doctor [--json]` diagnostics and multi-GPU P2P probe** — prints
   build/host/CPU/SIMD/RAM info, compiled backends, Vulkan/Metal GPU
   capabilities, a live 64 KiB `DmaBuf` P2P export→import matrix across GPU

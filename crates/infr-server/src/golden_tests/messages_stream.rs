@@ -330,7 +330,12 @@ async fn opened(state: AppState) -> ReplyBody {
 }
 
 async fn take_slot(state: &AppState) -> OwnedSemaphorePermit {
-    state.models[0].slots.clone().acquire_owned().await.unwrap()
+    state.manager.models()[0]
+        .slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap()
 }
 
 fn pinged(cfg: &mut Config) {
@@ -465,7 +470,7 @@ fn failed(events: &[(String, Value)], kind: &str, message: &str) {
 /// Nothing holds the model's slot, and the gauges are empty.
 async fn released(state: &AppState) {
     until("slot held", || {
-        state.models[0].slots.available_permits() == 1
+        state.manager.models()[0].slots.available_permits() == 1
     })
     .await;
     until("still active", || {
@@ -529,7 +534,7 @@ async fn a_request_refused_a_slot_is_told_in_its_stream() {
     released(&timed).await;
 
     let closed = server(Script::default(), |_| {});
-    closed.models[0].slots.close();
+    closed.manager.models()[0].slots.close();
     let events = streamed(build_router(closed), "").await;
     failed(&events, "overloaded_error", "server shutting down");
 }

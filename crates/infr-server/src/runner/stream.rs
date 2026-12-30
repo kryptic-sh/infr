@@ -258,7 +258,7 @@ fn start_job(
         )
     });
 
-    let engine = entry.engine.clone();
+    let engine = entry.resident_engine();
     let job = tokio::task::spawn_blocking(move || {
         // Held for exactly this generation; freed for the next queued request on return. The
         // `active` gauge is released by the same return (or unwind).

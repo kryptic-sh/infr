@@ -11,17 +11,17 @@ use axum::{
 };
 
 use crate::{
-    AppState, Failure, ModelCard, ModelsResponse, auth_gate, openai_response, state::ReplicaGroup,
+    AppState, Failure, ModelCard, ModelsResponse, auth_gate, manager::ReplicaGroup, openai_response,
 };
 
 fn card(state: &AppState, group: &ReplicaGroup) -> ModelCard {
+    let models = state.manager.models();
     let context_length = group
         .replicas
         .iter()
         .filter_map(|&idx| {
-            state.models[idx]
-                .engine
-                .as_ref()
+            models[idx]
+                .resident_engine()
                 .and_then(|e| e.context_length())
         })
         .min();
@@ -41,7 +41,12 @@ pub async fn list_handler(State(state): State<AppState>, headers: HeaderMap) -> 
     }
     Json(ModelsResponse {
         object: "list",
-        data: state.groups.iter().map(|g| card(&state, g)).collect(),
+        data: state
+            .manager
+            .groups()
+            .iter()
+            .map(|g| card(&state, g))
+            .collect(),
     })
     .into_response()
 }
@@ -58,7 +63,7 @@ pub async fn model_handler(
     }
     // A path that is not UTF-8 once decoded names no model either.
     let id = id.map_or_else(|_| String::new(), |Path(id)| id);
-    match state.groups.iter().find(|g| *g.id == *id) {
+    match state.manager.group(&id) {
         Some(group) => Json(card(&state, group)).into_response(),
         None => openai_response(&Failure::model_not_found(&id)),
     }

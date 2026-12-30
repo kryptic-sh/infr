@@ -105,8 +105,8 @@ async fn a_request_that_times_out_in_a_queue_answers_504() {
     let checks = cases.map(|(path, stream, stage)| async move {
         let state = hurried(Script::default());
         let queue = match stage {
-            "waiting for a slot" => state.models[0].slots.clone(),
-            _ => state.models[0].prepares.clone(),
+            "waiting for a slot" => state.manager.models()[0].slots.clone(),
+            _ => state.manager.models()[0].prepares.clone(),
         };
         let _held = queue.acquire_owned().await.unwrap();
         let request = post(path, body_for(path, stream_field(stream)));
@@ -128,7 +128,7 @@ async fn a_server_shutting_down_answers_503() {
                 1,
                 Arc::new(Config::default()),
             );
-            state.models[0].slots.close();
+            state.manager.models()[0].slots.close();
             let request = post(path, body_for(path, stream_field(stream)));
             let reply = Reply::read(build_router(state), request).await;
             let want = Reply::json(503, &server_error("server shutting down"));
@@ -192,9 +192,9 @@ async fn the_request_clock_starts_when_generation_does() {
             Arc::new(Config::default()),
         );
         let queue = if preparing {
-            state.models[0].prepares.clone()
+            state.manager.models()[0].prepares.clone()
         } else {
-            state.models[0].slots.clone()
+            state.manager.models()[0].slots.clone()
         };
         let held = queue.acquire_owned().await.unwrap();
         let router = build_router(state);

@@ -141,7 +141,8 @@ pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -
     if let Some(denied) = auth_gate(&state.cfg, &headers) {
         return openai_response(&denied);
     }
-    let multi = state.models.len() > 1;
+    let models = state.manager.models();
+    let multi = models.len() > 1;
     Json(StatusResponse {
         version: env!("CARGO_PKG_VERSION"),
         uptime_seconds: state.started.elapsed().as_secs_f64(),
@@ -149,17 +150,16 @@ pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -
             running: state.stats.active.load(Ordering::Relaxed),
             waiting: state.stats.queued.load(Ordering::Relaxed),
         },
-        models: state
-            .models
+        models: models
             .iter()
             .map(|m| ModelStatus {
                 id: m.id.to_string(),
                 slots: Slots {
-                    total: m.capacity,
+                    total: m.slot_capacity(),
                     busy: m.busy(),
                 },
                 stats: multi.then(|| ModelStats::from_serve_stats(&m.stats)),
-                generator: m.engine.as_ref().map(|e| e.status()),
+                generator: m.resident_engine().map(|e| e.status()),
             })
             .collect(),
     })
@@ -230,7 +230,12 @@ mod tests {
             vec![("alpha".into(), a, 2), ("beta".into(), b, 1)],
             Arc::new(Config::default()),
         );
-        let _held = state.models[1].slots.clone().acquire_owned().await.unwrap();
+        let _held = state.manager.models()[1]
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
 
         let (code, v) = get_status(state, None).await;
         assert_eq!(code, StatusCode::OK);
@@ -373,14 +378,14 @@ mod tests {
             "/v1/chat/completions",
             "alpha".into(),
             state.stats.clone(),
-            state.models[0].stats.clone(),
+            state.manager.models()[0].stats.clone(),
         );
         let count_b = crate::RequestCount::with_model(
             2,
             "/v1/completions",
             "beta".into(),
             state.stats.clone(),
-            state.models[1].stats.clone(),
+            state.manager.models()[1].stats.clone(),
         );
         let mut rec_a = crate::ReqTally::new().finish(
             crate::ChatOutcome {
@@ -402,7 +407,7 @@ mod tests {
             "/v1/chat/completions",
             "alpha".into(),
             state.stats.clone(),
-            state.models[0].stats.clone(),
+            state.manager.models()[0].stats.clone(),
         );
         assert!(count_a_fail.failed());
 

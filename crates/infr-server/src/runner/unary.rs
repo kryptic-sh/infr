@@ -16,7 +16,7 @@ pub async fn run_unary<T: Send + 'static>(
 ) -> Result<(T, bool), Failure> {
     let req_id = ctx.id;
     let slot = acquire_slot(entry, ctx).await?;
-    let engine_arc = entry.engine.clone();
+    let engine_arc = entry.resident_engine();
 
     // Per-request abort latch. It lives OUT here, not inside the closure, so the deadline below can
     // reach it: the generator polls it in its decode loop, and that poll is the only way to stop a

@@ -769,7 +769,12 @@ async fn an_over_long_prompt_is_refused_before_it_takes_a_slot() {
         ..Default::default()
     });
     let state = AppState::new(long.clone(), "m", 1, Arc::new(Config::default()));
-    let held = state.models[0].slots.clone().acquire_owned().await.unwrap();
+    let held = state.manager.models()[0]
+        .slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
     let router = build_router(state);
     for stream in [false, true] {
         let body = format!(
@@ -1082,7 +1087,7 @@ async fn completion_preparations_share_the_chat_bound() {
 async fn an_abandoned_wait_for_preparation_is_cancelled() {
     let g = Arc::new(SlowPrepare::default());
     let state = AppState::new(g.clone(), "m", 1, Arc::new(Config::default()));
-    let prepares = state.models[0].prepares.clone();
+    let prepares = state.manager.models()[0].prepares.clone();
     let held = prepares.clone().acquire_owned().await.unwrap();
     let waited = tokio::time::timeout(
         Duration::from_millis(200),

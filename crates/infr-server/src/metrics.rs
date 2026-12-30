@@ -340,7 +340,9 @@ fn render(state: &AppState) -> String {
     );
     sample(&mut out, "infr_requests_waiting", &[], load(&stats.queued));
 
-    if state.groups.len() > 1 {
+    let models = state.manager.models();
+    let groups = state.manager.groups();
+    if groups.len() > 1 {
         render_per_model_stats(&mut out, state);
     }
 
@@ -350,8 +352,8 @@ fn render(state: &AppState) -> String {
         "gauge",
         "Concurrent generation slots per model (--parallel).",
     );
-    for g in state.groups.iter() {
-        let capacity: usize = g.replicas.iter().map(|&i| state.models[i].capacity).sum();
+    for g in groups {
+        let capacity: usize = g.replicas.iter().map(|&i| models[i].slot_capacity()).sum();
         sample(&mut out, "infr_slots", &[("model", &g.id)], capacity);
     }
     family(
@@ -360,8 +362,8 @@ fn render(state: &AppState) -> String {
         "gauge",
         "Slots generating right now, per model.",
     );
-    for g in state.groups.iter() {
-        let busy: usize = g.replicas.iter().map(|&i| state.models[i].busy()).sum();
+    for g in groups {
+        let busy: usize = g.replicas.iter().map(|&i| models[i].busy()).sum();
         sample(&mut out, "infr_slots_busy", &[("model", &g.id)], busy);
     }
 
@@ -373,15 +375,14 @@ fn render(state: &AppState) -> String {
         memory_total_bytes: Option<u64>,
         memory_available_bytes: Option<u64>,
     }
-    let reported: Vec<(&str, GroupStatus)> = state
-        .groups
+    let reported: Vec<(&str, GroupStatus)> = groups
         .iter()
         .map(|g| {
             let mut ctx_per_slot: Option<u64> = None;
             let mut memory_total_bytes: Option<u64> = None;
             let mut memory_available_bytes: Option<u64> = None;
             for &idx in &g.replicas {
-                let Some(engine) = state.models[idx].engine.as_ref() else {
+                let Some(engine) = models[idx].resident_engine() else {
                     continue;
                 };
                 let s = engine.status();
@@ -438,13 +439,14 @@ fn render(state: &AppState) -> String {
 /// Per-model request, token and latency metrics for `infr multi`. Emitted under `infr_model_*`
 /// families so PromQL aggregations over either `infr_*` or `infr_model_*` never double-count.
 fn render_per_model_stats(out: &mut String, state: &AppState) {
-    let snapshots: Vec<_> = state
-        .groups
+    let models = state.manager.models();
+    let groups = state.manager.groups();
+    let snapshots: Vec<_> = groups
         .iter()
         .map(|g| {
             let mut sum = LifetimeSnapshot::default();
             for &idx in &g.replicas {
-                sum.add(state.models[idx].stats.lifetime.snapshot());
+                sum.add(models[idx].stats.lifetime.snapshot());
             }
             (&*g.id, sum)
         })
@@ -480,11 +482,11 @@ fn render_per_model_stats(out: &mut String, state: &AppState) {
 
     for (_, name, help, pick) in LIFETIME_HISTOGRAMS {
         family(out, name, "histogram", help);
-        for g in state.groups.iter() {
+        for g in groups {
             let histograms: Vec<&AtomicHistogram> = g
                 .replicas
                 .iter()
-                .map(|&idx| pick(&state.models[idx].stats.lifetime))
+                .map(|&idx| pick(&models[idx].stats.lifetime))
                 .collect();
             AtomicHistogram::render_combined_series(&histograms, out, name, &[("model", &g.id)]);
         }
@@ -496,11 +498,11 @@ fn render_per_model_stats(out: &mut String, state: &AppState) {
         "gauge",
         "Requests holding a slot and generating, per model.",
     );
-    for g in state.groups.iter() {
+    for g in groups {
         let running: u64 = g
             .replicas
             .iter()
-            .map(|&idx| state.models[idx].stats.active.load(Ordering::Relaxed))
+            .map(|&idx| models[idx].stats.active.load(Ordering::Relaxed))
             .sum();
         sample(
             out,
@@ -516,11 +518,11 @@ fn render_per_model_stats(out: &mut String, state: &AppState) {
         "gauge",
         "Requests waiting to be prepared or for a free slot, per model.",
     );
-    for g in state.groups.iter() {
+    for g in groups {
         let waiting: u64 = g
             .replicas
             .iter()
-            .map(|&idx| state.models[idx].stats.queued.load(Ordering::Relaxed))
+            .map(|&idx| models[idx].stats.queued.load(Ordering::Relaxed))
             .sum();
         sample(
             out,
@@ -621,7 +623,12 @@ mod tests {
         state.stats.fold_completion(&rec);
         state.stats.fold_completion(&rec);
         state.stats.fold_failure();
-        let _held = state.models[0].slots.clone().acquire_owned().await.unwrap();
+        let _held = state.manager.models()[0]
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
         let _active = crate::ActiveGuard::new(state.stats.clone());
 
         let body = render(&state);
@@ -1079,7 +1086,7 @@ mod tests {
             "/v1/chat/completions",
             "alpha".into(),
             state.stats.clone(),
-            state.models[0].stats.clone(),
+            state.manager.models()[0].stats.clone(),
         );
         let rec = ReqTally::new().finish(
             crate::ChatOutcome {
@@ -1124,7 +1131,7 @@ mod tests {
             "/v1/chat/completions",
             m1.into(),
             state.stats.clone(),
-            state.models[0].stats.clone(),
+            state.manager.models()[0].stats.clone(),
         );
         let mut r1 = ReqTally::new().finish(
             crate::ChatOutcome {
@@ -1146,7 +1153,7 @@ mod tests {
             "/v1/chat/completions",
             m1.into(),
             state.stats.clone(),
-            state.models[0].stats.clone(),
+            state.manager.models()[0].stats.clone(),
         );
         c1_cancel.cancelled();
 
@@ -1155,7 +1162,7 @@ mod tests {
             "/v1/completions",
             m2.into(),
             state.stats.clone(),
-            state.models[1].stats.clone(),
+            state.manager.models()[1].stats.clone(),
         );
         let mut r2 = ReqTally::new().finish(
             crate::ChatOutcome {
@@ -1177,7 +1184,7 @@ mod tests {
             "/v1/completions",
             m2.into(),
             state.stats.clone(),
-            state.models[1].stats.clone(),
+            state.manager.models()[1].stats.clone(),
         );
         assert!(c2_err.failed());
 
@@ -1374,9 +1381,24 @@ mod tests {
             ],
             Arc::new(Config::default()),
         );
-        let _h0 = state.models[0].slots.clone().acquire_owned().await.unwrap();
-        let _h1 = state.models[1].slots.clone().acquire_owned().await.unwrap();
-        let _h2 = state.models[1].slots.clone().acquire_owned().await.unwrap();
+        let _h0 = state.manager.models()[0]
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
+        let _h1 = state.manager.models()[1]
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
+        let _h2 = state.manager.models()[1]
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
 
         let make_rec = |prefill_ms: u64, total_ms: u64| {
             let mut rec = ReqTally::new().finish(
@@ -1394,10 +1416,14 @@ mod tests {
             rec
         };
         // Replica 0: 20 ms prefill (<= 0.025s), 80 ms total (<= 0.1s).
-        state.models[0].stats.fold_completion(&make_rec(20, 80));
+        state.manager.models()[0]
+            .stats
+            .fold_completion(&make_rec(20, 80));
         // Replica 1: 150 ms prefill (<= 0.25s), 400 ms total (<= 0.5s) + 1 answered.
-        state.models[1].stats.fold_completion(&make_rec(150, 400));
-        state.models[1].stats.fold_answered();
+        state.manager.models()[1]
+            .stats
+            .fold_completion(&make_rec(150, 400));
+        state.manager.models()[1].stats.fold_answered();
 
         let body = render(&state);
 

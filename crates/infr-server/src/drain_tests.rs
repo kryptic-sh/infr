@@ -120,7 +120,7 @@ impl Served {
             Some(g) => AppState::new(Arc::new(g), "m", 1, cfg),
             None => AppState::headless("m", cfg),
         };
-        let models = state.models.clone();
+        let models = state.manager.models_arc();
         let stats = state.stats.clone();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();

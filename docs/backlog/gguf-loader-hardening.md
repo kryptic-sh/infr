@@ -1,17 +1,8 @@
 # What a read of `infr-gguf` left open
 
-2026-12-21.
+2026-12-30.
 
-**Tag:** loader · hardening · **Blocked on:** nothing
-
-A review of `crates/infr-gguf` (2026-12-21, read only, nothing run) found no
-real bug; the parser bounds counts, offsets, alignment, layout and block sizes,
-and its block table matches ggml and the Prism fork. Left open:
-
-- **Not reviewed:** the middle of `dequant/affine.rs` (`factor_q2_k` to
-  `factor_q6_k`), `hf/config.rs` beyond `gguf_shape`, `hf/tokenizer.rs` beyond
-  `vocab`, and the `exl3/exl3_tests.rs`, `hf/hf_tests.rs` and `hf/exl3_tests.rs`
-  modules.
+**Tag:** loader · perf · **Blocked on:** nothing
 
 ## GGUF tensor lookup is O(n) per call (CR-N2, perf half)
 

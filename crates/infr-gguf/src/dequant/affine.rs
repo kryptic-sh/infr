@@ -72,10 +72,19 @@ pub fn dequant_factored(dtype: infr_core::DType, bytes: &[u8]) -> Result<Factore
     let (qpb, bpb) = block_layout(dtype);
     super::check_whole(dtype, bytes.len(), bpb, "blocks")?;
     let nblk = bytes.len() / bpb;
-    let numel = nblk * qpb;
+    let numel = nblk.checked_mul(qpb).ok_or_else(|| {
+        super::malformed(format_args!(
+            "dequant_factored: {nblk} blocks of {dtype:?} overflows usize elements"
+        ))
+    })?;
+    let scm_len = (numel / 16).checked_mul(2).ok_or_else(|| {
+        super::malformed(format_args!(
+            "dequant_factored: {nblk} blocks of {dtype:?} overflows usize scales"
+        ))
+    })?;
     let dblk = qpb; // every affine format's (d, dmin) covers exactly one quant block
     let mut codes = vec![0u8; numel];
-    let mut scm = vec![0i16; numel / 16 * 2];
+    let mut scm = vec![0i16; scm_len];
     let mut dd = vec![half::f16::ZERO; nblk * 2];
     let spb = qpb / 16 * 2; // `scm` entries per quant block
     for b in 0..nblk {

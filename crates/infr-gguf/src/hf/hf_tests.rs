@@ -1117,3 +1117,227 @@ fn an_f32_config_key_that_overflows_f32_is_refused() {
         );
     }
 }
+
+#[test]
+fn qwen_config_rejects_unsupported_or_malformed_activation_and_sliding_window() {
+    let err_for = |edit: &dyn Fn(&mut Value)| {
+        let mut cfg = config(false);
+        edit(&mut cfg);
+        config::metadata(config::Arch::Qwen3, &cfg)
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(err_for(&|c| c["hidden_act"] = json!("gelu")).contains("only silu is supported"));
+    assert!(err_for(&|c| c["hidden_act"] = json!(42)).contains("hidden_act = 42 is not a string"));
+    assert!(
+        err_for(&|c| c["use_sliding_window"] = json!(true))
+            .contains("use_sliding_window = true is not supported")
+    );
+    assert!(
+        err_for(&|c| c["use_sliding_window"] = json!("true"))
+            .contains("use_sliding_window = \"true\" is not a bool")
+    );
+    // Explicit null stays accepted.
+    let mut cfg = config(false);
+    cfg["hidden_act"] = Value::Null;
+    cfg["use_sliding_window"] = Value::Null;
+    assert!(config::metadata(config::Arch::Qwen3, &cfg).is_ok());
+}
+
+#[test]
+fn config_covers_tied_defaults_rope_variants_and_layer_name_checks() {
+    // Omitted tie_word_embeddings follows transformers' per-arch default.
+    let mut q3 = config(false);
+    q3.as_object_mut().unwrap().remove("tie_word_embeddings");
+    assert!(!config::Arch::Qwen3.tied_output(&q3).unwrap());
+    let mut l3 = lfm3_config();
+    l3.as_object_mut().unwrap().remove("tie_word_embeddings");
+    assert!(config::Arch::Lfm3.tied_output(&l3).unwrap());
+    q3["tie_word_embeddings"] = json!("yes");
+    assert!(
+        config::Arch::Qwen3
+            .tied_output(&q3)
+            .unwrap_err()
+            .to_string()
+            .contains("is not a bool")
+    );
+
+    // Linear and YaRN optional rope keys, plus YaRN/rope_scaling error paths.
+    let mut lin = config(false);
+    lin["rope_scaling"] = json!({"type": "linear", "factor": 2.0});
+    let md = config::metadata(config::Arch::Qwen3, &lin).unwrap();
+    assert_eq!(md.str("qwen3.rope.scaling.type"), Some("linear"));
+    assert_eq!(
+        md.get("qwen3.rope.scaling.factor"),
+        Some(&MetaValue::F64(2.0))
+    );
+
+    let mut yarn = config(false);
+    yarn["rope_scaling"] = json!({
+        "rope_type": "yarn",
+        "factor": 4.0,
+        "original_max_position_embeddings": 32,
+        "truncate": true,
+        "extrapolation_factor": 1.0,
+        "beta_fast": 32.0,
+        "beta_slow": 1.0,
+        "attention_factor": 0.5
+    });
+    let md = config::metadata(config::Arch::Qwen3, &yarn).unwrap();
+    assert_eq!(
+        md.get("qwen3.rope.scaling.yarn_truncate"),
+        Some(&MetaValue::Bool(true))
+    );
+    assert_eq!(
+        md.get("qwen3.rope.scaling.yarn_ext_factor"),
+        Some(&MetaValue::F64(1.0))
+    );
+    assert_eq!(
+        md.get("qwen3.rope.scaling.yarn_beta_fast"),
+        Some(&MetaValue::F64(32.0))
+    );
+    assert_eq!(
+        md.get("qwen3.rope.scaling.yarn_beta_slow"),
+        Some(&MetaValue::F64(1.0))
+    );
+    assert_eq!(
+        md.get("qwen3.rope.scaling.yarn_attn_factor"),
+        Some(&MetaValue::F64(0.5))
+    );
+
+    yarn["rope_scaling"] = json!({"rope_type": "yarn", "factor": 4.0});
+    assert!(
+        config::metadata(config::Arch::Qwen3, &yarn)
+            .unwrap_err()
+            .to_string()
+            .contains("needs original_max_position_embeddings")
+    );
+    yarn["rope_scaling"] = json!(["not", "an", "object"]);
+    assert!(
+        config::metadata(config::Arch::Qwen3, &yarn)
+            .unwrap_err()
+            .to_string()
+            .contains("is not an object")
+    );
+    yarn["rope_scaling"] = json!({"full_attention": {"rope_type": "default"}});
+    assert!(
+        config::metadata(config::Arch::Qwen3, &yarn)
+            .unwrap_err()
+            .to_string()
+            .contains("per-attention-type rope_parameters")
+    );
+
+    // Invalid layer spellings are refused rather than aliased.
+    for bad_name in [
+        "model.layers.01.self_attn.q_proj.weight",
+        "model.layers.-1.self_attn.q_proj.weight",
+        "model.layers.x.self_attn.q_proj.weight",
+    ] {
+        assert!(
+            config::Arch::Qwen3.tensor_name(bad_name).is_err(),
+            "{bad_name}"
+        );
+    }
+}
+
+#[test]
+fn tokenizer_validates_format_fallbacks_and_special_tokens() {
+    // Model / normalizer / decoder / post_processor refusals.
+    let err_with_tok = |edit: &dyn Fn(&mut Value)| {
+        let mut tok = tokenizer();
+        edit(&mut tok);
+        let d = dir_with_tokenizer(config(false), tok);
+        let all: Vec<&T> = TENSORS.iter().collect();
+        std::fs::write(d.path().join(SINGLE), st_bytes(&all)).unwrap();
+        open_err(&d)
+    };
+    assert!(err_with_tok(&|t| t["model"]["type"] = json!("WordLevel")).contains("byte-level BPE"));
+    assert!(
+        err_with_tok(&|t| t["model"]["byte_fallback"] = json!(true)).contains("byte-level BPE")
+    );
+    assert!(
+        err_with_tok(&|t| t["normalizer"] = json!({"type": "Lowercase"}))
+            .contains("unexpected normalizer")
+    );
+    assert!(
+        err_with_tok(&|t| t["decoder"] = json!({"type": "Sequence"}))
+            .contains("expects a ByteLevel decoder")
+    );
+    assert!(
+        err_with_tok(&|t| t["post_processor"] = json!({"type": "TemplateProcessing"}))
+            .contains("post_processor")
+    );
+    assert!(
+        err_with_tok(&|t| t["model"]["merges"] = json!([42]))
+            .contains("neither a string nor a pair")
+    );
+
+    // Null post_processor falls back to tokenizer_config.json flags; null normalizer omits
+    // normalizer.nfc; string merges and object-form special tokens work; out-of-vocab special
+    // token ids are skipped; `<pad>` without `special: true` is marked control (3).
+    let mut tok = tokenizer();
+    tok["normalizer"] = Value::Null;
+    tok["post_processor"] = Value::Null;
+    tok["model"]["merges"] = json!(["a b", "Ġ a"]);
+    tok["added_tokens"] = json!([
+        {"id": 5, "content": "<|endoftext|>", "special": true, "normalized": false},
+        {"id": 6, "content": "<|im_end|>", "special": true, "normalized": false},
+        {"id": 7, "content": "<pad>", "special": false, "normalized": false}
+    ]);
+    let mut cfg = config(false);
+    cfg["unk_token_id"] = json!(999);
+    let d = dir_with_tokenizer(cfg, tok);
+    std::fs::write(
+        d.path().join("tokenizer_config.json"),
+        json!({
+            "add_bos_token": true,
+            "add_eos_token": true,
+            "bos_token": {"content": "<|endoftext|>"},
+            "eos_token": "<|im_end|>",
+            "pad_token": "<pad>",
+            "clean_up_tokenization_spaces": true
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let all: Vec<&T> = TENSORS.iter().collect();
+    std::fs::write(d.path().join(SINGLE), st_bytes(&all)).unwrap();
+    let g = Gguf::open(d.path()).unwrap();
+    let md = g.metadata();
+    assert_eq!(
+        md.get("tokenizer.ggml.add_bos_token"),
+        Some(&MetaValue::Bool(true))
+    );
+    assert_eq!(
+        md.get("tokenizer.ggml.add_eos_token"),
+        Some(&MetaValue::Bool(true))
+    );
+    assert_eq!(
+        md.get("tokenizer.ggml.clean_spaces"),
+        Some(&MetaValue::Bool(true))
+    );
+    assert!(md.get("tokenizer.ggml.normalizer.nfc").is_none());
+    assert_eq!(md.u64("tokenizer.ggml.bos_token_id"), Some(5));
+    assert_eq!(md.u64("tokenizer.ggml.eos_token_id"), Some(6));
+    assert_eq!(md.u64("tokenizer.ggml.padding_token_id"), Some(7));
+    assert!(md.get("tokenizer.ggml.unknown_token_id").is_none());
+    let types = md
+        .get("tokenizer.ggml.token_type")
+        .and_then(MetaValue::as_arr)
+        .unwrap();
+    assert_eq!(types[7], MetaValue::I64(3));
+
+    // List or non-string chat_template is refused.
+    std::fs::write(
+        d.path().join("chat_template.json"),
+        json!({"chat_template": [{"name": "tools", "template": "x"}]}).to_string(),
+    )
+    .unwrap();
+    assert!(open_err(&d).contains("list of named chat templates"));
+    std::fs::write(
+        d.path().join("chat_template.json"),
+        json!({"chat_template": 123}).to_string(),
+    )
+    .unwrap();
+    assert!(open_err(&d).contains("neither a string nor a list"));
+}

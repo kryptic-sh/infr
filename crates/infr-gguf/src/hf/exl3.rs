@@ -506,8 +506,14 @@ fn linear<'a>(stem: &str, g: &'a Group, parts: &[ShardParts]) -> Result<Linear<'
              implemented (only the default 3inst codebook is read)"
         )));
     }
-    // Shapes.
+    // Shapes and dtypes.
     let (tt, st, vt) = (&trellis.1, &suh.1, &svh.1);
+    if tt.dtype != DType::Exl3 {
+        return Err(bad(format!(
+            "trellis '{}' has dtype {:?}, not I16",
+            tt.name, tt.dtype
+        )));
+    }
     let [tk, tn, words] = tt.shape[..] else {
         return Err(bad(format!(
             "trellis has shape {:?}, not [in / 16, out / 16, 16 * K]",

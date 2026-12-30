@@ -146,6 +146,48 @@ fn a_size_that_overflows_is_refused_not_wrapped() {
 }
 
 #[test]
+fn invalid_bits_dimensions_or_lengths_are_refused() {
+    for bits in [0, 9] {
+        let e = dequant_exl3_rotated(&[], 16, 16, bits)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("1..=8"), "{e}");
+        let e = dequant_exl3(&[], &[], &[], 128, 128, bits)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("1..=8"), "{e}");
+    }
+    for (inf, outf) in [(0, 16), (16, 0), (17, 16)] {
+        let e = dequant_exl3_rotated(&[], inf, outf, 3)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("multiple of 16"), "{e}");
+    }
+    for (inf, outf) in [(0, 128), (128, 0), (16, 128)] {
+        let e = dequant_exl3(&[], &[], &[], inf, outf, 3)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("multiple of 128"), "{e}");
+    }
+    let e = dequant_exl3_rotated(&[0; 10], 16, 16, 3)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("96 bytes, got 10"), "{e}");
+
+    let trellis = vec![0u8; (128 / 16) * (128 / 16) * tile_words(3) * 2];
+    let ok = vec![0u8; 128 * 2];
+    let bad = vec![0u8; 128 * 2 - 2];
+    let e = dequant_exl3(&trellis, &bad, &ok, 128, 128, 3)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("EXL3 suh must hold 128 fp16 values"), "{e}");
+    let e = dequant_exl3(&trellis, &ok, &bad, 128, 128, 3)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("EXL3 svh must hold 128 fp16 values"), "{e}");
+}
+
+#[test]
 fn the_3inst_codebook_matches_the_reference_values() {
     // fp16 bit patterns of `decode(idx, "3inst")` in trellis.py, run on ExLlamaV3 v1.7.1's
     // checkout.

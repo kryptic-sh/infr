@@ -577,3 +577,45 @@ fn q3_k_known_answer_with_distinct_scales() {
     let y = dequant_block(infr_core::DType::Q3K, &block).unwrap();
     assert_eq!(y[0], -2.5);
 }
+
+// `dequantize_row_q2_K`: block {u8 scales[16]; u8 qs[64]; half d; half dmin}.
+fn ref_q2_k(b: &[u8]) -> Vec<f32> {
+    let d = half::f16::from_le_bytes([b[80], b[81]]).to_f32();
+    let min = half::f16::from_le_bytes([b[82], b[83]]).to_f32();
+    let (scales, mut q) = (&b[0..16], &b[16..80]);
+    let mut y = Vec::with_capacity(256);
+    let mut is = 0;
+    for _ in (0..256).step_by(128) {
+        let mut shift = 0;
+        for _ in 0..4 {
+            for half in [0, 16] {
+                let sc = scales[is];
+                is += 1;
+                let dl = d * (sc & 0xF) as f32;
+                let ml = min * (sc >> 4) as f32;
+                for &x in &q[half..half + 16] {
+                    y.push(dl * ((x >> shift) & 3) as f32 - ml);
+                }
+            }
+            shift += 2;
+        }
+        q = &q[32..];
+    }
+    y
+}
+
+#[test]
+fn q2_k_known_answer_with_distinct_scales() {
+    let mut block = varied(84, 6);
+    put_f16(&mut block, 80, 0.5);
+    put_f16(&mut block, 82, 0.25);
+    assert_decodes_to(infr_core::DType::Q2K, &block, &ref_q2_k(&block));
+    // Hand-computed anchor in the second 128-element half, j=2 (shift=4), second 16-elem
+    // sub-block (is=13, element index 128 + 2*32 + 16 = 208): scales[13] = 0x35 (sc=5, m=3),
+    // qs[32 + 16] = 0b10_0000 ((q >> 4) & 3 = 2): y[208] = 0.5 * 5 * 2 - 0.25 * 3.
+    block[..80].fill(0);
+    block[13] = 0x35;
+    block[16 + 32 + 16] = 0b10_0000;
+    let y = dequant_block(infr_core::DType::Q2K, &block).unwrap();
+    assert_eq!(y[208], 0.5 * 5.0 * 2.0 - 0.25 * 3.0);
+}

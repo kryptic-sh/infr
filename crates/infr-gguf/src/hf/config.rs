@@ -234,17 +234,27 @@ pub(super) fn metadata(arch: Arch, cfg: &Value) -> Result<Metadata> {
         Arch::Qwen2 | Arch::Qwen3 => {
             // Settings the converter does not carry into the GGUF but that change the model's
             // math: a file that sets them would run as something else here.
-            if let Some(act) = cfg.get("hidden_act").and_then(Value::as_str)
-                && act != "silu"
-            {
-                return Err(Error::unsupported(format!(
-                    "config.json: {a} with hidden_act = {act:?} (only silu is supported)"
-                )));
+            if let Some(v) = cfg.get("hidden_act").filter(|v| !v.is_null()) {
+                let act = v.as_str().ok_or_else(|| {
+                    Error::malformed(format!("config.json: hidden_act = {v} is not a string"))
+                })?;
+                if act != "silu" {
+                    return Err(Error::unsupported(format!(
+                        "config.json: {a} with hidden_act = {act:?} (only silu is supported)"
+                    )));
+                }
             }
-            if cfg.get("use_sliding_window").and_then(Value::as_bool) == Some(true) {
-                return Err(Error::unsupported(format!(
-                    "config.json: {a} with use_sliding_window = true is not supported"
-                )));
+            if let Some(v) = cfg.get("use_sliding_window").filter(|v| !v.is_null()) {
+                let sw = v.as_bool().ok_or_else(|| {
+                    Error::malformed(format!(
+                        "config.json: use_sliding_window = {v} is not a bool"
+                    ))
+                })?;
+                if sw {
+                    return Err(Error::unsupported(format!(
+                        "config.json: {a} with use_sliding_window = true is not supported"
+                    )));
+                }
             }
         }
     }

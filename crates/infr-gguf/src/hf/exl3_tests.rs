@@ -368,6 +368,17 @@ fn widths_and_vectors_that_do_not_fit_the_trellis_are_refused() {
 }
 
 #[test]
+fn a_trellis_with_a_non_i16_dtype_is_refused() {
+    for dtype in ["F32", "F16", "BF16"] {
+        let mut t = vec![entry("model.embed_tokens.weight", "BF16", &[8, 4], 1)];
+        t.extend(linear(Q, 128, 128, 48));
+        t[1] = entry(&format!("{Q}.trellis"), dtype, &[8, 8, 48], 0);
+        let e = refusal(&t);
+        assert!(e.contains("not I16"), "{dtype}: {e}");
+    }
+}
+
+#[test]
 fn a_codebook_marker_is_validated_and_then_refused_naming_the_codebook() {
     let with = |m: E| {
         let mut t = base();

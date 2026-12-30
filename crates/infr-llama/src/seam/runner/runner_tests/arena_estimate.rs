@@ -1078,7 +1078,6 @@ fn gemma4_no_wv_spec() -> ModelSpec {
 }
 
 /// DeepSeek-V2-Lite's MLA attention, every layer with the dense FFN.
-#[cfg(not(target_os = "macos"))]
 fn deepseek2_lite_spec() -> ModelSpec {
     let n_layer = 27;
     ModelSpec {
@@ -1222,6 +1221,97 @@ fn a_temperature_reads_its_own_query(fuse_qkv: bool) {
             matches!(rope, Some(Op::Rope { bias: None, .. })),
             "the query rope adds a bias after the temperature: {rope:?}"
         );
+    }
+}
+
+/// Single-row MLA decode past `attn_temp_floor_scale` emits zero `Op::AttnTemp` ops and folds
+/// the scalar temperature factor into `Op::Mla::scale`; single-row decode before the floor keeps
+/// the base scale, and multi-row prefill straddling the floor still emits `Op::AttnTemp` with the
+/// unfolded base scale.
+#[test]
+fn mla_single_row_decode_folds_attention_temperature_into_scale() {
+    let base = deepseek2_lite_spec();
+    let n_layer = 2;
+    let floor_scale = 64u32;
+    let temp_scale = 0.1f32;
+    let spec = ModelSpec {
+        cfg: Config {
+            n_layer,
+            n_ff_layers: vec![base.cfg.n_ff; n_layer],
+            n_layer_kv_from_start: n_layer,
+            attn_temp_scale: temp_scale,
+            attn_temp_floor_scale: floor_scale,
+            ..base.cfg
+        },
+        ..base
+    };
+    let dims = super::super::mla::MlaDims {
+        key_len: (spec.cfg.head_k_mla + spec.cfg.qk_rope_dim) as u32,
+        qk_nope: spec.cfg.head_k_mla as u32,
+        qk_rope: spec.cfg.qk_rope_dim as u32,
+        q_head_dim: (spec.cfg.head_k_mla + spec.cfg.qk_rope_dim) as u32,
+        qrow: (spec.cfg.n_head * (spec.cfg.head_k_mla + spec.cfg.qk_rope_dim)) as u32,
+        kv_lora: spec.cfg.kv_lora_rank as u32,
+        v_hd: spec.cfg.v_head_dim as u32,
+    };
+    let base_scale = super::super::mla::mla_score_scale(&spec.cfg, &dims);
+
+    // Single-row decode past `floor_scale`: 0 AttnTemp ops, scale multiplied by factor at pos 128.
+    let decode_past = build_model_graph(&spec, 1, 128, 256);
+    assert_eq!(
+        decode_past
+            .ops
+            .iter()
+            .filter(|op| matches!(op, Op::AttnTemp { .. }))
+            .count(),
+        0,
+        "single-row MLA decode should fold temperature into Op::Mla::scale"
+    );
+    let expected_factor =
+        (f64::from(infr_core::math::ln(2.0 + 1.0)) * f64::from(temp_scale) + 1.0) as f32;
+    let mla_scales: Vec<f32> = decode_past
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Mla { scale, .. } => Some(*scale),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mla_scales.len(), n_layer);
+    for scale in mla_scales {
+        assert_eq!(scale, base_scale * expected_factor);
+    }
+
+    // Single-row decode before `floor_scale`: 0 AttnTemp ops, base scale unchanged.
+    let decode_before = build_model_graph(&spec, 1, 32, 256);
+    assert_eq!(
+        decode_before
+            .ops
+            .iter()
+            .filter(|op| matches!(op, Op::AttnTemp { .. }))
+            .count(),
+        0
+    );
+    for op in &decode_before.ops {
+        if let Op::Mla { scale, .. } = *op {
+            assert_eq!(scale, base_scale);
+        }
+    }
+
+    // Multi-row prefill straddling `floor_scale`: emits Op::AttnTemp and leaves Op::Mla::scale raw.
+    let prefill_straddle = build_model_graph(&spec, 4, 62, 256);
+    assert_eq!(
+        prefill_straddle
+            .ops
+            .iter()
+            .filter(|op| matches!(op, Op::AttnTemp { .. }))
+            .count(),
+        n_layer
+    );
+    for op in &prefill_straddle.ops {
+        if let Op::Mla { scale, .. } = *op {
+            assert_eq!(scale, base_scale);
+        }
     }
 }
 

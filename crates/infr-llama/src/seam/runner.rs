@@ -1192,6 +1192,25 @@ fn attn_temp_op(
         })
 }
 
+/// The scalar attention-temperature factor for a single-row (`batch == 1`) non-replay MLA step
+/// at or past `attn_temp_floor_scale`: every element of the single query row sees the same
+/// position `start_pos`, so multiplying `Op::Mla`'s score `scale` by this factor matches running
+/// `Op::AttnTemp` on the query without an extra dispatch. Returns `None` for multi-row batches,
+/// replay plans, models without a temperature, or positions before `attn_temp_floor_scale` (whose
+/// factor is `1.0`).
+fn attn_temp_scalar(c: &Config, start_pos: usize, batch: usize, replay_only: bool) -> Option<f32> {
+    if replay_only
+        || batch != 1
+        || c.attn_temp_scale == 0.0
+        || c.attn_temp_floor_scale == 0
+        || start_pos < c.attn_temp_floor_scale as usize
+    {
+        return None;
+    }
+    let k = (start_pos as u64 / u64::from(c.attn_temp_floor_scale)) as f32;
+    Some((f64::from(infr_core::math::ln(k + 1.0)) * f64::from(c.attn_temp_scale) + 1.0) as f32)
+}
+
 /// Test hook: lets `generate_dense_backend` build a replay plan its mirror gate would skip
 /// (`mirror_admits`), so a test can show the backend's own `decode_replay_ready` is what keeps a
 /// plan the backend will not replay off the decode loop. Always `false` outside this crate's

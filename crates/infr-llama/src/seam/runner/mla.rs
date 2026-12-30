@@ -153,14 +153,14 @@ struct KvRowScratch {
 
 /// The MLA head widths, in the types the ops take.
 #[derive(Clone, Copy)]
-struct MlaDims {
-    key_len: u32,
-    qk_nope: u32,
-    qk_rope: u32,
-    q_head_dim: u32,
-    qrow: u32,
-    kv_lora: u32,
-    v_hd: u32,
+pub(super) struct MlaDims {
+    pub(super) key_len: u32,
+    pub(super) qk_nope: u32,
+    pub(super) qk_rope: u32,
+    pub(super) q_head_dim: u32,
+    pub(super) qrow: u32,
+    pub(super) kv_lora: u32,
+    pub(super) v_hd: u32,
 }
 
 /// Emit a DeepSeek V2+ MLA layer's attention (`MixerW::Mla`), with deepseek32's / hy_v4's
@@ -942,7 +942,7 @@ fn emit_kv_row(
 
 /// The scale `Op::Mla` multiplies its scores by: `mscale²` over `√q_head_dim`, with `mscale`
 /// from [`crate::config::mla_score_mscale`], or plain `1 / √key_length_mla` on `mistral-large4`.
-fn mla_score_scale(c: &Config, dims: &MlaDims) -> f32 {
+pub(super) fn mla_score_scale(c: &Config, dims: &MlaDims) -> f32 {
     if c.mistral_large4 {
         return 1.0 / (c.key_length as f32).sqrt();
     }
@@ -1013,7 +1013,7 @@ fn emit_mla_attention(
     let kv_src = c.kv_src_layer(l);
     let nh = c.layer_n_head(l);
     // MLA attention (the kernel handles q_pe rope internally).
-    let mla_scale = mla_score_scale(c, dims);
+    let mut mla_scale = mla_score_scale(c, dims);
     // ggml's rope also scales q_pe and k_pe by the YaRN magnitude; that is the query
     // rotary gain here (`mla_q_rope_gain`). Rope is linear, so scaling before the
     // kernel ropes q_pe is exact. NoPE layers run no rope, so they skip the gain.
@@ -1032,8 +1032,13 @@ fn emit_mla_attention(
     // Mistral-Large-3's attention temperature (`Config::attn_temp_scale`). The
     // reference multiplies each row of the absorbed query `[q_nope·wk_b | rope(q_pe)]`
     // by its position's factor; absorption and rope are linear in the query, so
-    // scaling the query before the kernel does both gives the same scores.
-    if let Some(op) = super::attn_temp_op(c, mla_q, qrow, start_pos, batch, g.replay_only) {
+    // scaling the query before the kernel does both gives the same scores. For a
+    // single-row non-replay step (`batch == 1`), every element of the query shares
+    // one scalar factor and `mla_q` has no consumer after `Op::Mla`, so we fold
+    // that scalar directly into `Op::Mla::scale` instead of dispatching `Op::AttnTemp`.
+    if let Some(factor) = super::attn_temp_scalar(c, start_pos, batch, g.replay_only) {
+        mla_scale *= factor;
+    } else if let Some(op) = super::attn_temp_op(c, mla_q, qrow, start_pos, batch, g.replay_only) {
         g.push(op);
     }
     // Mistral-Large-4's per-head SSMax scale on the query before attention.

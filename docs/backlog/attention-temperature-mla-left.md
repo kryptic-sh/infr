@@ -26,10 +26,6 @@ were open" (item 6).
   emit. A `_dyn` build reading the position from the replay params, as
   `rope_f16_dyn` does, plus a plan that holds the op from position 0, would be
   needed once MLA (or llama4's f16 K write) could otherwise replay.
-- **Not done: fold the decode temperature into `Op::Mla`'s scale.** For a
-  single-row decode the factor is one scalar, so past the length it could
-  multiply the MLA score scale instead of running an `Op::AttnTemp` dispatch,
-  saving one dispatch per layer per token. Not measured.
 - **The expert-parallel and pipeline wrappers have not run `Op::AttnTemp`.**
   Both pass the op through unchanged (read); no test runs a Mistral-Large-3
   graph through `INFR_EXPERT_PARALLEL` or `INFR_PIPELINE`, though the expert-
@@ -38,8 +34,10 @@ were open" (item 6).
   oracle file's f32 expert banks have no batched MoE kernel, so every token
   there is a one-row graph. A chunk straddling the length is checked against
   that one-row path instead
-  (`synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time`, CPU
-  bit-exact; Vulkan at the default chunk too). The Q8_0 oracle trial is in
+  (`synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time`, within
+  float-rounding bounds `< ORACLE_MAX_ABS` on CPU and `< ML3_VULKAN_MAX_ABS` on
+  Vulkan, since the one-row path folds the scalar factor into `Op::Mla::scale`
+  instead of running `Op::AttnTemp`). The Q8_0 oracle trial is in
   `docs/models/deepseek.md`, "The attention temperature and the MLA magnitude:
   oracle findings".
 - **No real Mistral-Large-3 file has been run.** The temperature is checked

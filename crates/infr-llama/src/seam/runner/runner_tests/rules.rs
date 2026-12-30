@@ -31,6 +31,16 @@ fn a_temperature_emits_in_the_replay_plan_from_position_zero() {
     assert!(super::attn_temp_op(&temp, q, 64, 0, 1, false).is_none());
     assert!(super::attn_temp_op(&temp, q, 64, 0, 1, true).is_some());
     assert!(super::attn_temp_op(&temp, q, 64, 8192, 1, false).is_some());
+
+    assert!(super::attn_temp_scalar(&plain, 8192, 1, false).is_none());
+    assert!(super::attn_temp_scalar(&temp, 8191, 1, false).is_none());
+    assert!(super::attn_temp_scalar(&temp, 8192, 1, true).is_none());
+    assert!(super::attn_temp_scalar(&temp, 8192, 2, false).is_none());
+    let expected = (f64::from(infr_core::math::ln(2.0)) * f64::from(0.1f32) + 1.0) as f32;
+    assert_eq!(
+        super::attn_temp_scalar(&temp, 8192, 1, false),
+        Some(expected)
+    );
 }
 
 /// The runner cannot tell whether the backend replays its plan (sampler reads slot `pos & 63`) or

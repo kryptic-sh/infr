@@ -32,14 +32,13 @@
 //! A ring/tree schedule (`O(W)` bandwidth) is the >2-device throughput optimization, deferred.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use ash::vk;
-use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Plan};
+use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::error::{Error, Result};
-use infr_core::graph::{Graph, Op};
-use infr_core::tensor::{DType, TensorDesc, TensorId};
+use infr_core::tensor::DType;
 
 use crate::tp_sem::TpFence;
 use crate::{P2pExport, P2pHandleType, VulkanBackend, be};
@@ -72,11 +71,12 @@ pub(crate) fn dtype_bytes(dt: DType) -> usize {
 }
 
 /// Element count of a `bytes`-byte boundary in `dtype`, rejecting any boundary the reduce Add chain
-/// can't sum. The reduce is compiled over the f32 elementwise `add` shader (see
-/// [`build_reduce_graph`]), so an f16 (or any non-f32) boundary would have that f32 Add read raw
-/// halves as garbage — reject it CLEANLY at construction instead of mis-summing (or hard-erroring
-/// later in [`AllReduce::reduce`] via the `elems != bytes/4` mismatch). Carrying a true f16 Add chain
-/// is deferred until the reduce graph gains an f16 `add`; today f32 is the only correct boundary.
+/// can't sum. The reduce runs the f32 elementwise `add` shader (see
+/// [`VulkanBackend::tp_gather_and_reduce`]), so an f16 (or any non-f32) boundary would have that
+/// f32 Add read raw halves as garbage — reject it CLEANLY at construction instead of mis-summing
+/// (or hard-erroring later in [`AllReduce::reduce`] via the `elems != bytes/4` mismatch). Carrying
+/// a true f16 Add chain is deferred until the reduce gains an f16 `add`; today f32 is the only
+/// correct boundary.
 pub(crate) fn allreduce_elems(bytes: usize, dtype: DType) -> Result<usize> {
     if dtype != DType::F32 {
         return Err(be(format!(
@@ -94,11 +94,12 @@ pub(crate) fn allreduce_elems(bytes: usize, dtype: DType) -> Result<usize> {
     Ok(bytes / esize)
 }
 
-/// Require every boundary tensor to be the SAME byte size and return it. The transport compiles ONE
-/// reduce plan of a fixed `elems`, and [`AllReduce::reduce`] requires `elems == self.elems` exactly,
-/// so sizing to the `max` of differing boundaries would silently break a model whose row-parallel
-/// boundaries differ in width. Holds trivially today (every boundary is `[tokens, n_embd]`); this
-/// makes the assumption explicit and fails loudly if a future model violates it.
+/// Require every boundary tensor to be the SAME byte size and return it. The transport allocates
+/// fixed-size export/import/scratch buffers for `elems`, and [`AllReduce::reduce`] requires
+/// `elems == self.elems` exactly, so sizing to the `max` of differing boundaries would silently
+/// break a model whose row-parallel boundaries differ in width. Holds trivially today (every
+/// boundary is `[tokens, n_embd]`); this makes the assumption explicit and fails loudly if a
+/// future model violates it.
 pub(crate) fn uniform_boundary_bytes(sizes: &[usize]) -> Result<usize> {
     let mut it = sizes.iter().copied();
     let first = it.next().unwrap_or(0);
@@ -144,10 +145,10 @@ const ALLREDUCE_CACHE_CAPACITY: usize = 4;
 ///
 /// Multi-GPU TP/EP backends disable `decode_replay`, so the decode loop compiles a fresh plan
 /// per token. Caching the [`AllReduce`] transport on the backend itself ensures P2P export/import,
-/// fence creation, scratch allocation, and reduce-plan compilation happen once per boundary shape
-/// instead of once per token — and once a driver rejects P2P (falling back to
-/// [`AllReduceMode::Host`]), `p2p_enabled` latches `false` so later size transitions (e.g.
-/// prefill → decode) never re-probe the rejected path.
+/// fence creation, and scratch allocation happen once per boundary shape instead of once per token
+/// — and once a driver rejects P2P (falling back to [`AllReduceMode::Host`]), `p2p_enabled`
+/// latches `false` so later size transitions (e.g. prefill → decode) never re-probe the rejected
+/// path.
 pub(crate) struct AllReduceCache {
     inner: TransportCache<AllReduce>,
 }
@@ -223,27 +224,21 @@ pub struct AllReduce {
     bytes: usize,
     /// f32 element count of the boundary tensor (`bytes / 4`).
     elems: usize,
+    /// `imported[r][p]` — rank `r`'s import alias of rank `p`'s export (`p != r`; `None` at `p==r`).
+    /// Only populated in a P2P mode. Declared BEFORE `exports` so imported buffers drop before the
+    /// underlying exported memory and fds.
+    imported: Vec<Vec<Option<Box<dyn Buffer>>>>,
     /// Rank `p`'s exported publish buffer (`Some` in a P2P mode). Indexed by producer rank.
     exports: Vec<Option<P2pExport>>,
-    /// `imported[r][p]` — rank `r`'s import alias of rank `p`'s export (`p != r`; `None` at `p==r`).
-    /// Only populated in a P2P mode.
-    imported: Vec<Vec<Option<Box<dyn Buffer>>>>,
     /// `scratch[r][p]` — rank `r`'s local buffer holding peer `p`'s partial before the sum
     /// (`None` at `p==r`).
     scratch: Vec<Vec<Option<Box<dyn Buffer>>>>,
     /// Per-rank reusable publish fences (P2P mode). Indexed by rank.
     pub_fences: Vec<TpFence>,
-    /// Per-rank reusable gather fences (P2P mode). Indexed by rank.
-    gat_fences: Vec<TpFence>,
-    /// Per-rank compiled Add-chain plan (`own += Σ peers`).
-    reduce_plans: Vec<Box<dyn Plan>>,
-    /// The reduce graph's tensor handles: `sub` (own partial, in/out) + one scratch input per peer.
-    sub_tid: TensorId,
-    scratch_tids: Vec<TensorId>,
     /// Host-bounce scratch, ONE buffer per producer rank (Host mode only). Each producer is
-    /// downloaded ONCE into `host_bufs[p]` then uploaded to every peer's scratch, instead of
-    /// re-downloading the same producer `W-1` times (the dominant PCIe read otherwise multiplied).
-    host_bufs: std::sync::Mutex<Vec<Vec<u8>>>,
+    /// downloaded ONCE into `host_bufs[p]` in parallel across ranks, then uploaded concurrently to
+    /// every peer's scratch, instead of re-downloading the same producer `W-1` times.
+    host_bufs: Vec<RwLock<Vec<u8>>>,
     /// Serializes concurrent `reduce` calls when multiple `TpPlan` / `EpPlan` instances share this
     /// transport via `AllReduceCache`, protecting the reusable per-rank fences, export/import
     /// buffers, and scratch buffers from concurrent Vulkan access.
@@ -278,8 +273,8 @@ impl AllReduce {
 
     /// Build the all-reduce transport over `ranks` for a boundary of `bytes` bytes in `dtype`. Sets
     /// up the P2P export/import ring (when every rank supports dma-buf and `use_p2p`) + per-rank
-    /// scratches + the per-rank Add-chain reduce plan. `dtype` MUST be f32 (the reduce Add is f32);
-    /// any other boundary is rejected up front by `allreduce_elems`.
+    /// scratches for the direct recorder-based f32 Add reduction. `dtype` MUST be f32 (the reduce
+    /// Add is f32); any other boundary is rejected up front by `allreduce_elems`.
     pub fn new(ranks: &[VulkanBackend], bytes: usize, dtype: DType, use_p2p: bool) -> Result<Self> {
         let w = ranks.len();
         let elems = allreduce_elems(bytes, dtype)?;
@@ -330,20 +325,19 @@ impl AllReduce {
             }
         }
         if !p2p_ok {
-            exports = (0..w).map(|_| None).collect();
+            // Clear imported buffers before exports so imported aliases always drop before the
+            // underlying exported memory and fds.
             imported = (0..w).map(|_| (0..w).map(|_| None).collect()).collect();
+            exports = (0..w).map(|_| None).collect();
         }
 
-        // Reusable per-rank publish/gather fences for P2P mode (sliced host waits before gather so
+        // Reusable per-rank publish fences for P2P mode (sliced host waits before gather+reduce so
         // no cross-device wait is ever pending on a lost rank).
         let mut pub_fences = Vec::new();
-        let mut gat_fences = Vec::new();
         if p2p_ok && w > 1 {
             pub_fences.reserve(w);
-            gat_fences.reserve(w);
             for rank in ranks {
                 pub_fences.push(rank.tp_create_fence()?);
-                gat_fences.push(rank.tp_create_fence()?);
             }
         }
         let mode = if !p2p_ok {
@@ -383,26 +377,15 @@ impl AllReduce {
             scratch.push(row);
         }
 
-        // ── per-rank Add-chain reduce plan: sub += Σ scratch[peer] ─────────────────────────────
-        let (reduce_graph, sub_tid, scratch_tids) = build_reduce_graph(elems, w);
-        let mut reduce_plans = Vec::with_capacity(w);
-        for b in ranks {
-            reduce_plans.push(b.compile(&reduce_graph)?);
-        }
-
         Ok(Self {
             mode,
             bytes,
             elems,
-            exports,
             imported,
+            exports,
             scratch,
             pub_fences,
-            gat_fences,
-            reduce_plans,
-            sub_tid,
-            scratch_tids,
-            host_bufs: std::sync::Mutex::new((0..w).map(|_| vec![0u8; bytes]).collect()),
+            host_bufs: (0..w).map(|_| RwLock::new(vec![0u8; bytes])).collect(),
             reduce_lock: Mutex::new(()),
             poison: OnceLock::new(),
         })
@@ -425,7 +408,7 @@ impl AllReduce {
         if elems != self.elems {
             return Err(be(format!(
                 "tp all-reduce: live elems {elems} != transport elems {} (boundary size must match \
-                 the compiled reduce plan)",
+                 the transport's configured boundary)",
                 self.elems
             )));
         }
@@ -457,8 +440,10 @@ impl AllReduce {
     }
 
     /// P2P data path ordered by host-waited publish fences: submit every rank's publish copy with a
-    /// fence, wait for all publish fences on the host in slices up to the bound, and ONLY then
-    /// submit the gathers with their own fences (no cross-device semaphore wait is ever pending).
+    /// fence, wait for all publish fences on the host in slices up to the bound, and ONLY then run
+    /// every rank's fused gather+reduce (`QUEUE_FAMILY_EXTERNAL` acquire + peer copies +
+    /// `TRANSFER_WRITE -> COMPUTE_SHADER` barrier + ascending peer-order `add` chain) in parallel
+    /// with a single bounded fence wait per rank.
     fn reduce_p2p_fenced(&self, ranks: &[VulkanBackend], bufs: &[Box<dyn Buffer>]) -> Result<()> {
         if ranks.len() != self.pub_fences.len() {
             return Err(be(format!(
@@ -472,13 +457,12 @@ impl AllReduce {
             ranks,
             bufs,
         };
-        self.reduce_p2p_with(&world)?;
-        self.run_reduce_plans(ranks, bufs)
+        self.reduce_p2p_with(&world)
     }
 
-    /// Run the P2P publish -> sliced host wait -> gather -> sliced host wait state machine against
-    /// `world`, poisoning `self` and naming the offending rank on any submit/wait/reset failure or
-    /// timeout.
+    /// Run the P2P publish -> sliced host wait -> parallel fused gather+reduce state machine
+    /// against `world`, poisoning `self` and naming the offending rank on any submit/wait/reset or
+    /// gather+reduce failure or timeout.
     fn reduce_p2p_with<W: P2pWorld>(&self, world: &W) -> Result<()> {
         self.live()?;
         let w = world.world_size();
@@ -489,21 +473,28 @@ impl AllReduce {
                 );
             }
         }
-        self.run_phase(world, Phase::Publish)?;
-        self.run_phase(world, Phase::Gather)
+        self.run_publish_phase(world)?;
+        if let Err(msg) = crate::multi::run_ranks_parallel(w, |r| {
+            world
+                .gather_and_reduce(r)
+                .map_err(|e| format!("tp all-reduce (gather+reduce) on rank {r} failed: {e}"))
+        }) {
+            return Err(self.poison_with(msg));
+        }
+        Ok(())
     }
 
-    /// Submit one phase (`Publish` or `Gather`) across all ranks, wait on their fences in slices up
-    /// to `world.bound()`, free/reset only cleanly completed ranks, and poison on any failure or
+    /// Submit the publish phase across all ranks, wait on their fences in slices up to
+    /// `world.bound()`, free/reset only cleanly completed ranks, and poison on any failure or
     /// timeout.
-    fn run_phase<W: P2pWorld>(&self, world: &W, phase: Phase) -> Result<()> {
+    fn run_publish_phase<W: P2pWorld>(&self, world: &W) -> Result<()> {
         let w = world.world_size();
         let bound = world.bound();
         let mut cmds: Vec<Option<W::Cmd>> = (0..w).map(|_| None).collect();
         let mut submit_err: Option<(usize, Error)> = None;
 
         for (r, slot) in cmds.iter_mut().enumerate() {
-            match world.submit_phase(r, phase) {
+            match world.submit_publish(r) {
                 Ok(cmd) => *slot = Some(cmd),
                 Err(e) => {
                     submit_err = Some((r, e));
@@ -541,7 +532,7 @@ impl AllReduce {
                     }
                     None => WAIT_SLICE,
                 };
-                match world.wait_fence_slice(r, phase, slice) {
+                match world.wait_publish_slice(r, slice) {
                     Ok(true) => {
                         completed[r] = true;
                         polled_out[r] = true;
@@ -579,8 +570,8 @@ impl AllReduce {
                 continue;
             };
             if completed[r] {
-                world.free_cmd(r, cmd);
-                if let Err(e) = world.reset_fence(r, phase) {
+                world.free_publish_cmd(r, cmd);
+                if let Err(e) = world.reset_publish_fence(r) {
                     reset_err.get_or_insert((r, e));
                 }
             }
@@ -590,102 +581,93 @@ impl AllReduce {
         // failed/hung rank's backend drops/leaks cleanly without re-waiting on a dead GPU.
         let mut first_wait_err: Option<(usize, Error)> = None;
         for (r, result, err_waited) in wait_errs {
-            let err = world.poison_rank(r, phase, result, err_waited, bound);
+            let err = world.poison_publish_rank(r, result, err_waited, bound);
             first_wait_err.get_or_insert((r, err));
         }
         let mut first_timeout_err: Option<Error> = None;
         for r in timeout_ranks {
-            let err = world.poison_rank(r, phase, vk::Result::TIMEOUT, waited, bound);
+            let err = world.poison_publish_rank(r, vk::Result::TIMEOUT, waited, bound);
             first_timeout_err.get_or_insert(err);
         }
 
         if let Some((r, e)) = submit_err {
             return Err(self.poison_with(format!(
-                "tp all-reduce ({}) submit on rank {r} failed: {e}",
-                phase.label()
+                "tp all-reduce (publish) submit on rank {r} failed: {e}"
             )));
         }
         if let Some((r, err)) = first_wait_err {
             return Err(self.poison_with(format!(
-                "tp all-reduce ({}) wait on rank {r} failed: {err}",
-                phase.label()
+                "tp all-reduce (publish) wait on rank {r} failed: {err}"
             )));
         }
         if let Some(err) = first_timeout_err {
-            return Err(self.poison_with(format!(
-                "tp all-reduce ({}) timed out: {err}",
-                phase.label()
-            )));
+            return Err(self.poison_with(format!("tp all-reduce (publish) timed out: {err}")));
         }
         if let Some((r, e)) = reset_err {
             return Err(self.poison_with(format!(
-                "tp all-reduce ({}) fence reset on rank {r} failed: {e}",
-                phase.label()
+                "tp all-reduce (publish) fence reset on rank {r} failed: {e}"
             )));
         }
         Ok(())
     }
 
-    /// Host-bounce fallback: download each producer's partial through host RAM ONCE, then upload it
-    /// to every peer's scratch — instead of re-downloading each producer `W-1` times (the dominant
-    /// PCIe read). Same summed bytes, same order, so the reduced value is unchanged.
+    /// Host-bounce fallback: download each producer's partial through host RAM ONCE concurrently
+    /// across ranks, then upload each producer's bytes to every peer's scratch concurrently across
+    /// destination ranks, then run the ascending peer-order Add reduction concurrently. Same
+    /// summed bytes and exact ascending peer order, so the reduced value is unchanged.
     fn reduce_host(&self, ranks: &[VulkanBackend], bufs: &[Box<dyn Buffer>]) -> Result<()> {
         let w = ranks.len();
-        let mut host = self.host_bufs.lock().expect("tp host bufs poisoned");
-        // ── download each producer once ────────────────────────────────────────────────────────
-        for p in 0..w {
-            if let Err(e) = ranks[p].download(bufs[p].as_ref(), &mut host[p]) {
-                return Err(self.poison_with(format!(
-                    "tp all-reduce (host download) on rank {p} failed: {e}"
-                )));
-            }
+        // ── download each producer once (concurrently across ranks) ────────────────────────────
+        if let Err(msg) = crate::multi::run_ranks_parallel(w, |p| {
+            let mut dst = self.host_bufs[p].write().expect("tp host buf poisoned");
+            ranks[p]
+                .download(bufs[p].as_ref(), &mut dst)
+                .map_err(|e| format!("tp all-reduce (host download) on rank {p} failed: {e}"))
+        }) {
+            return Err(self.poison_with(msg));
         }
-        // ── fan each producer's bytes out to every other rank's scratch ────────────────────────
-        for r in 0..w {
-            for p in 0..w {
-                if p == r {
-                    continue;
-                }
+        // ── fan each producer's bytes out to every other rank's scratch (concurrently per rank) ─
+        let guards: Vec<_> = self
+            .host_bufs
+            .iter()
+            .map(|b| b.read().expect("tp host buf poisoned"))
+            .collect();
+        let upload_res = crate::multi::run_ranks_parallel(w, |r| {
+            for p in peer_ranks(r, w) {
                 let sc = self.scratch[r][p]
                     .as_ref()
                     .expect("every rank and peer has a scratch buffer");
-                if let Err(e) = ranks[r].upload(sc.as_ref(), &host[p]) {
-                    return Err(self.poison_with(format!(
-                        "tp all-reduce (host upload) on rank {r} failed: {e}"
-                    )));
-                }
+                ranks[r]
+                    .upload(sc.as_ref(), &guards[p])
+                    .map_err(|e| format!("tp all-reduce (host upload) on rank {r} failed: {e}"))?;
             }
+            Ok(())
+        });
+        drop(guards);
+        if let Err(msg) = upload_res {
+            return Err(self.poison_with(msg));
         }
-        drop(host);
-        self.run_reduce_plans(ranks, bufs)
+        self.run_reduce_scratches(ranks, bufs)
     }
 
-    /// Run each rank's compiled Add-chain concurrently: `bufs[r] += Σ scratch[r][peer]`.
-    fn run_reduce_plans(&self, ranks: &[VulkanBackend], bufs: &[Box<dyn Buffer>]) -> Result<()> {
+    /// Run each rank's ascending peer-order Add reduction concurrently: `bufs[r] += Σ scratch[r][p]`.
+    fn run_reduce_scratches(
+        &self,
+        ranks: &[VulkanBackend],
+        bufs: &[Box<dyn Buffer>],
+    ) -> Result<()> {
         let w = ranks.len();
         if let Err(msg) = crate::multi::run_ranks_parallel(w, |r| {
-            let mut b = Bindings::new();
-            b.bind(self.sub_tid, bufs[r].as_ref());
-            // scratch_tids are ordered by peer index skipping self; bind them to this rank's peers
-            // in the SAME (ascending peer) order so every rank sums the same addends deterministically.
-            let mut k = 0usize;
-            for p in 0..w {
-                if p == r {
-                    continue;
-                }
-                let sc = self.scratch[r][p]
-                    .as_ref()
-                    .expect("every rank and peer has a scratch buffer");
-                b.bind(self.scratch_tids[k], sc.as_ref());
-                k += 1;
-            }
+            let scratches: Vec<&dyn Buffer> = peer_ranks(r, w)
+                .map(|p| {
+                    self.scratch[r][p]
+                        .as_deref()
+                        .expect("every rank and peer has a scratch buffer")
+                })
+                .collect();
             ranks[r]
-                .execute(self.reduce_plans[r].as_ref(), &b)
-                .map_err(|e| format!("tp all-reduce (reduce execute) on rank {r} failed: {e}"))?;
-            ranks[r]
-                .sync()
-                .map_err(|e| format!("tp all-reduce (reduce sync) on rank {r} failed: {e}"))?;
-            Ok(())
+                .tp_reduce_scratches(&scratches, bufs[r].as_ref(), self.elems)
+                .map_err(|e| format!("tp all-reduce (reduce) on rank {r} failed: {e}"))
         }) {
             return Err(self.poison_with(msg));
         }
@@ -693,47 +675,38 @@ impl AllReduce {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
-    Publish,
-    Gather,
-}
-
-impl Phase {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Publish => "publish",
-            Self::Gather => "gather",
-        }
-    }
+/// Ascending peer rank indices for `rank` in a world of size `world` (every `p in 0..world`
+/// except `rank`). Used by gather, host-bounce upload, and the Add reduction so every rank sums
+/// `own + Σ_{p != rank} peer[p]` in the same deterministic ascending peer order.
+fn peer_ranks(rank: usize, world: usize) -> impl Iterator<Item = usize> {
+    (0..world).filter(move |&p| p != rank)
 }
 
 /// Rank-level operations for the sliced-fence P2P all-reduce coordinator (`AllReduce::reduce_p2p_with`).
-/// Split behind a trait so the production publish -> sliced-wait -> gather -> sliced-wait state
-/// machine, poisoning, command-buffer leak-on-failure, and non-hanging drop run in unit tests
-/// without needing two physical GPUs.
-trait P2pWorld {
+/// Split behind a trait so the production publish -> sliced-wait -> parallel fused gather+reduce
+/// state machine, poisoning, command-buffer leak-on-failure, and non-hanging drop run in unit
+/// tests without needing two physical GPUs.
+trait P2pWorld: Sync {
     type Cmd;
     fn world_size(&self) -> usize;
     fn bound(&self) -> Option<Duration>;
     fn check_rank_live(&self, rank: usize) -> Result<()>;
-    fn submit_phase(&self, rank: usize, phase: Phase) -> Result<Self::Cmd>;
-    fn wait_fence_slice(
+    fn submit_publish(&self, rank: usize) -> Result<Self::Cmd>;
+    fn wait_publish_slice(
         &self,
         rank: usize,
-        phase: Phase,
         slice: Duration,
     ) -> std::result::Result<bool, vk::Result>;
-    fn reset_fence(&self, rank: usize, phase: Phase) -> Result<()>;
-    fn free_cmd(&self, rank: usize, cmd: Self::Cmd);
-    fn poison_rank(
+    fn reset_publish_fence(&self, rank: usize) -> Result<()>;
+    fn free_publish_cmd(&self, rank: usize, cmd: Self::Cmd);
+    fn poison_publish_rank(
         &self,
         rank: usize,
-        phase: Phase,
         result: vk::Result,
         waited: Duration,
         bound: Option<Duration>,
     ) -> Error;
+    fn gather_and_reduce(&self, rank: usize) -> Result<()>;
 }
 
 /// Tightest finite GPU wait bound across `ranks`, or `None` when every rank is configured with `0`
@@ -770,103 +743,64 @@ impl P2pWorld for VulkanP2pWorld<'_> {
         self.ranks[rank].shared.live()
     }
 
-    fn submit_phase(&self, rank: usize, phase: Phase) -> Result<Self::Cmd> {
-        match phase {
-            Phase::Publish => {
-                let ex = self.ar.exports[rank]
-                    .as_ref()
-                    .expect("P2P mode exports every producer");
-                self.ranks[rank].tp_submit_publish_fenced(
-                    self.bufs[rank].as_ref(),
-                    ex.buffer(),
-                    self.ar.bytes,
-                    &self.ar.pub_fences[rank],
-                )
-            }
-            Phase::Gather => {
-                let w = self.ranks.len();
-                let mut copies: Vec<(&dyn Buffer, &dyn Buffer, usize)> = Vec::with_capacity(w - 1);
-                for p in 0..w {
-                    if p == rank {
-                        continue;
-                    }
-                    let imp = self.ar.imported[rank][p]
-                        .as_ref()
-                        .expect("P2P mode imports every peer");
-                    let sc = self.ar.scratch[rank][p]
-                        .as_ref()
-                        .expect("every rank and peer has a scratch buffer");
-                    copies.push((imp.as_ref(), sc.as_ref(), self.ar.bytes));
-                }
-                self.ranks[rank].tp_submit_gather_fenced(&copies, &self.ar.gat_fences[rank])
-            }
-        }
+    fn submit_publish(&self, rank: usize) -> Result<Self::Cmd> {
+        let ex = self.ar.exports[rank]
+            .as_ref()
+            .expect("P2P mode exports every producer");
+        self.ranks[rank].tp_submit_publish_fenced(
+            self.bufs[rank].as_ref(),
+            ex.buffer(),
+            self.ar.bytes,
+            &self.ar.pub_fences[rank],
+        )
     }
 
-    fn wait_fence_slice(
+    fn wait_publish_slice(
         &self,
         rank: usize,
-        phase: Phase,
         slice: Duration,
     ) -> std::result::Result<bool, vk::Result> {
-        let fence = match phase {
-            Phase::Publish => &self.ar.pub_fences[rank],
-            Phase::Gather => &self.ar.gat_fences[rank],
-        };
-        self.ranks[rank].tp_wait_fence_slice(fence, slice)
+        self.ranks[rank].tp_wait_fence_slice(&self.ar.pub_fences[rank], slice)
     }
 
-    fn reset_fence(&self, rank: usize, phase: Phase) -> Result<()> {
-        let fence = match phase {
-            Phase::Publish => &self.ar.pub_fences[rank],
-            Phase::Gather => &self.ar.gat_fences[rank],
-        };
-        let what = format!("tensor-parallel {} on rank {rank}", phase.label());
-        self.ranks[rank].tp_reset_fence(fence, &what)
+    fn reset_publish_fence(&self, rank: usize) -> Result<()> {
+        let what = format!("tensor-parallel publish on rank {rank}");
+        self.ranks[rank].tp_reset_fence(&self.ar.pub_fences[rank], &what)
     }
 
-    fn free_cmd(&self, rank: usize, cmd: Self::Cmd) {
+    fn free_publish_cmd(&self, rank: usize, cmd: Self::Cmd) {
         // SAFETY: `rank` recorded and submitted `cmd`, frees it only here, and its fence just
         // signalled (`completed[rank] == true`).
         unsafe { self.ranks[rank].tp_free_cmds(&[cmd]) };
     }
 
-    fn poison_rank(
+    fn poison_publish_rank(
         &self,
         rank: usize,
-        phase: Phase,
         result: vk::Result,
         waited: Duration,
         bound: Option<Duration>,
     ) -> Error {
-        let fence = match phase {
-            Phase::Publish => &self.ar.pub_fences[rank],
-            Phase::Gather => &self.ar.gat_fences[rank],
-        };
         let bound_ns = bound.map(|d| d.as_nanos().min(u64::MAX as u128) as u64);
-        let what = format!("tensor-parallel {} on rank {rank}", phase.label());
-        self.ranks[rank].tp_poison_wait(result, waited, bound_ns, fence, &what)
+        let what = format!("tensor-parallel publish on rank {rank}");
+        self.ranks[rank].tp_poison_wait(result, waited, bound_ns, &self.ar.pub_fences[rank], &what)
     }
-}
 
-/// Build the reduce graph: `sub` (own partial, `[elems]` f32, in/out) plus `world-1` scratch inputs,
-/// chained `sub = sub + scratch_k`. The Adds are sequential (each reads the running `sub`), which is
-/// a deterministic fixed-order sum.
-fn build_reduce_graph(elems: usize, world: usize) -> (Graph, TensorId, Vec<TensorId>) {
-    let mut g = Graph::new();
-    let sub = g.input(TensorDesc::new(vec![elems], DType::F32));
-    let scratch_tids: Vec<TensorId> = (0..world.saturating_sub(1))
-        .map(|_| g.input(TensorDesc::new(vec![elems], DType::F32)))
-        .collect();
-    for &s in &scratch_tids {
-        g.push(Op::Add {
-            a: sub,
-            b: s,
-            dst: sub,
-            n: elems as u32,
-        });
+    fn gather_and_reduce(&self, rank: usize) -> Result<()> {
+        let w = self.ranks.len();
+        let copies: Vec<(&dyn Buffer, &dyn Buffer, usize)> = peer_ranks(rank, w)
+            .map(|p| {
+                let imp = self.ar.imported[rank][p]
+                    .as_deref()
+                    .expect("P2P mode imports every peer");
+                let sc = self.ar.scratch[rank][p]
+                    .as_deref()
+                    .expect("every rank and peer has a scratch buffer");
+                (imp, sc, self.ar.bytes)
+            })
+            .collect();
+        self.ranks[rank].tp_gather_and_reduce(&copies, self.bufs[rank].as_ref(), self.ar.elems)
     }
-    (g, sub, scratch_tids)
 }
 
 #[cfg(test)]
@@ -915,15 +849,11 @@ mod tests {
                 mode: AllReduceMode::P2pHostFence,
                 bytes: 64,
                 elems: 16,
-                exports: Vec::new(),
                 imported: Vec::new(),
+                exports: Vec::new(),
                 scratch: Vec::new(),
                 pub_fences: Vec::new(),
-                gat_fences: Vec::new(),
-                reduce_plans: Vec::new(),
-                sub_tid: TensorId(0),
-                scratch_tids: Vec::new(),
-                host_bufs: std::sync::Mutex::new(Vec::new()),
+                host_bufs: Vec::new(),
                 reduce_lock: Mutex::new(()),
                 poison: OnceLock::new(),
             }
@@ -936,10 +866,12 @@ mod tests {
         Healthy { polls_until_ready: usize },
         /// Skips publish completion and reports `vk::Result::ERROR_DEVICE_LOST` on wait.
         SkipAndFakeDeviceLost,
-        /// Fails `submit_phase` directly with `ERROR_DEVICE_LOST`.
+        /// Fails `submit_publish` directly with `ERROR_DEVICE_LOST`.
         FailSubmitDeviceLost,
         /// Never signals its fence (triggers timeout past the bound).
         HangForever,
+        /// Publishes cleanly, then fails during the fused gather+reduce phase.
+        FailGatherReduce,
     }
 
     struct SimRank {
@@ -949,13 +881,13 @@ mod tests {
         pub_pending: bool,
         pub_freed: usize,
         pub_resets: usize,
-        gat_freed: usize,
-        gat_resets: usize,
+        gather_reduces: usize,
     }
 
     struct SimulatedWorld {
         ranks: std::sync::Mutex<Vec<SimRank>>,
         bound: Option<Duration>,
+        gather_barrier: Option<std::sync::Barrier>,
         submits: std::sync::atomic::AtomicUsize,
         gathers_submitted: std::sync::atomic::AtomicUsize,
         events: std::sync::Mutex<Vec<String>>,
@@ -972,17 +904,23 @@ mod tests {
                     pub_pending: false,
                     pub_freed: 0,
                     pub_resets: 0,
-                    gat_freed: 0,
-                    gat_resets: 0,
+                    gather_reduces: 0,
                 })
                 .collect();
             Self {
                 ranks: std::sync::Mutex::new(ranks),
                 bound,
+                gather_barrier: None,
                 submits: std::sync::atomic::AtomicUsize::new(0),
                 gathers_submitted: std::sync::atomic::AtomicUsize::new(0),
                 events: std::sync::Mutex::new(Vec::new()),
             }
+        }
+
+        fn with_gather_barrier(mut self) -> Self {
+            let w = self.ranks.lock().expect("ranks lock").len();
+            self.gather_barrier = Some(std::sync::Barrier::new(w));
+            self
         }
     }
 
@@ -1006,7 +944,7 @@ mod tests {
     }
 
     impl P2pWorld for SimulatedWorld {
-        type Cmd = (usize, Phase);
+        type Cmd = usize;
 
         fn world_size(&self) -> usize {
             self.ranks.lock().expect("ranks lock").len()
@@ -1023,53 +961,37 @@ mod tests {
             Ok(())
         }
 
-        fn submit_phase(&self, rank: usize, phase: Phase) -> Result<Self::Cmd> {
+        fn submit_publish(&self, rank: usize) -> Result<Self::Cmd> {
             self.submits
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if phase == Phase::Gather {
-                self.gathers_submitted
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
             let mut ranks = self.ranks.lock().expect("ranks lock");
             let r = &mut ranks[rank];
-            if matches!(phase, Phase::Publish)
-                && matches!(r.hook, RankPublishHook::FailSubmitDeviceLost)
-            {
+            if matches!(r.hook, RankPublishHook::FailSubmitDeviceLost) {
                 r.poisoned = true;
                 self.events
                     .lock()
                     .expect("events lock")
-                    .push(format!("submit_fail:{}:{rank}", phase.label()));
+                    .push(format!("submit_fail:publish:{rank}"));
                 return Err(be(format!(
                     "queue_submit: {:?}",
                     vk::Result::ERROR_DEVICE_LOST
                 )));
             }
-            if phase == Phase::Publish {
-                r.pub_pending = true;
-            }
+            r.pub_pending = true;
             self.events
                 .lock()
                 .expect("events lock")
-                .push(format!("submit:{}:{rank}", phase.label()));
-            Ok((rank, phase))
+                .push(format!("submit:publish:{rank}"));
+            Ok(rank)
         }
 
-        fn wait_fence_slice(
+        fn wait_publish_slice(
             &self,
             rank: usize,
-            phase: Phase,
             slice: Duration,
         ) -> std::result::Result<bool, vk::Result> {
             let mut ranks = self.ranks.lock().expect("ranks lock");
             let r = &mut ranks[rank];
-            if phase == Phase::Gather {
-                self.events
-                    .lock()
-                    .expect("events lock")
-                    .push(format!("ready:gather:{rank}"));
-                return Ok(true);
-            }
             r.polls += 1;
             match r.hook {
                 RankPublishHook::Healthy { polls_until_ready } => {
@@ -1088,6 +1010,14 @@ mod tests {
                         Ok(false)
                     }
                 }
+                RankPublishHook::FailGatherReduce => {
+                    r.pub_pending = false;
+                    self.events
+                        .lock()
+                        .expect("events lock")
+                        .push(format!("ready:publish:{rank}"));
+                    Ok(true)
+                }
                 RankPublishHook::SkipAndFakeDeviceLost => Err(vk::Result::ERROR_DEVICE_LOST),
                 RankPublishHook::FailSubmitDeviceLost => unreachable!("submit failed"),
                 RankPublishHook::HangForever => {
@@ -1100,37 +1030,52 @@ mod tests {
             }
         }
 
-        fn reset_fence(&self, rank: usize, phase: Phase) -> Result<()> {
-            let mut ranks = self.ranks.lock().expect("ranks lock");
-            match phase {
-                Phase::Publish => ranks[rank].pub_resets += 1,
-                Phase::Gather => ranks[rank].gat_resets += 1,
-            }
+        fn reset_publish_fence(&self, rank: usize) -> Result<()> {
+            self.ranks.lock().expect("ranks lock")[rank].pub_resets += 1;
             Ok(())
         }
 
-        fn free_cmd(&self, rank: usize, cmd: Self::Cmd) {
-            assert_eq!(cmd.0, rank);
-            let mut ranks = self.ranks.lock().expect("ranks lock");
-            match cmd.1 {
-                Phase::Publish => ranks[rank].pub_freed += 1,
-                Phase::Gather => ranks[rank].gat_freed += 1,
-            }
+        fn free_publish_cmd(&self, rank: usize, cmd: Self::Cmd) {
+            assert_eq!(cmd, rank);
+            self.ranks.lock().expect("ranks lock")[rank].pub_freed += 1;
         }
 
-        fn poison_rank(
+        fn poison_publish_rank(
             &self,
             rank: usize,
-            phase: Phase,
             result: vk::Result,
             waited: Duration,
             _bound: Option<Duration>,
         ) -> Error {
             self.ranks.lock().expect("ranks lock")[rank].poisoned = true;
             be(format!(
-                "rank {rank} {} failed after {waited:?}: {result:?}",
-                phase.label()
+                "rank {rank} publish failed after {waited:?}: {result:?}"
             ))
+        }
+
+        fn gather_and_reduce(&self, rank: usize) -> Result<()> {
+            self.submits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.gathers_submitted
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let Some(ref barrier) = self.gather_barrier {
+                barrier.wait();
+            }
+            let mut ranks = self.ranks.lock().expect("ranks lock");
+            let r = &mut ranks[rank];
+            self.events
+                .lock()
+                .expect("events lock")
+                .push(format!("submit:gather_reduce:{rank}"));
+            if matches!(r.hook, RankPublishHook::FailGatherReduce) {
+                r.poisoned = true;
+                return Err(be(format!(
+                    "rank {rank} gather+reduce: {:?}",
+                    vk::Result::ERROR_DEVICE_LOST
+                )));
+            }
+            r.gather_reduces += 1;
+            Ok(())
         }
     }
 
@@ -1311,11 +1256,11 @@ mod tests {
             .expect("publish ready events");
         let first_gat_submit = events
             .iter()
-            .position(|e| e.starts_with("submit:gather:"))
-            .expect("gather submit events");
+            .position(|e| e.starts_with("submit:gather_reduce:"))
+            .expect("gather+reduce submit events");
         assert!(
             last_pub_ready < first_gat_submit,
-            "all publish fences must complete before any gather submit: {events:?}"
+            "all publish fences must complete before any gather+reduce submit: {events:?}"
         );
 
         let ranks = world.ranks.lock().expect("ranks lock");
@@ -1323,9 +1268,90 @@ mod tests {
             assert!(!r.poisoned, "rank {i}");
             assert_eq!(r.pub_freed, 1, "rank {i}");
             assert_eq!(r.pub_resets, 1, "rank {i}");
-            assert_eq!(r.gat_freed, 1, "rank {i}");
-            assert_eq!(r.gat_resets, 1, "rank {i}");
+            assert_eq!(r.gather_reduces, 1, "rank {i}");
         }
+    }
+
+    #[test]
+    fn gather_and_reduce_runs_ranks_in_parallel_after_publish() {
+        let ar = AllReduce::new_for_test();
+        let world = SimulatedWorld::new(
+            vec![
+                RankPublishHook::Healthy {
+                    polls_until_ready: 1,
+                };
+                4
+            ],
+            Some(Duration::from_secs(1)),
+        )
+        .with_gather_barrier();
+
+        ar.reduce_p2p_with(&world)
+            .expect("parallel fused gather+reduce succeeds across barrier");
+        assert!(!ar.poisoned());
+        let ranks = world.ranks.lock().expect("ranks lock");
+        for (i, r) in ranks.iter().enumerate() {
+            assert_eq!(r.pub_freed, 1, "rank {i}");
+            assert_eq!(r.gather_reduces, 1, "rank {i}");
+        }
+    }
+
+    #[test]
+    fn gather_and_reduce_failure_poisons_world_and_subsequent_calls_fail_fast() {
+        let ar = AllReduce::new_for_test();
+        let world = SimulatedWorld::new(
+            vec![
+                RankPublishHook::Healthy {
+                    polls_until_ready: 1,
+                },
+                RankPublishHook::FailGatherReduce,
+                RankPublishHook::Healthy {
+                    polls_until_ready: 1,
+                },
+            ],
+            Some(Duration::from_secs(1)),
+        );
+
+        let err = ar
+            .reduce_p2p_with(&world)
+            .expect_err("gather+reduce failure must poison world")
+            .to_string();
+        assert!(err.contains("rank 1"), "{err}");
+        assert!(err.contains("gather+reduce"), "{err}");
+        assert!(ar.poisoned());
+
+        {
+            let ranks = world.ranks.lock().expect("ranks lock");
+            for (i, r) in ranks.iter().enumerate() {
+                assert_eq!(r.pub_freed, 1, "rank {i} publish cmd freed");
+                assert_eq!(r.pub_resets, 1, "rank {i} publish fence reset");
+            }
+            assert!(!ranks[0].poisoned);
+            assert!(ranks[1].poisoned);
+            assert!(!ranks[2].poisoned);
+        }
+
+        let submits_before = world.submits.load(std::sync::atomic::Ordering::Relaxed);
+        let again = ar
+            .reduce_p2p_with(&world)
+            .expect_err("poisoned world fails fast")
+            .to_string();
+        assert_eq!(again, err);
+        assert_eq!(
+            world.submits.load(std::sync::atomic::Ordering::Relaxed),
+            submits_before
+        );
+    }
+
+    #[test]
+    fn peer_ranks_returns_ascending_peers_excluding_self() {
+        assert_eq!(peer_ranks(0, 1).collect::<Vec<_>>(), Vec::<usize>::new());
+        assert_eq!(peer_ranks(0, 2).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(peer_ranks(1, 2).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(peer_ranks(0, 4).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(peer_ranks(1, 4).collect::<Vec<_>>(), vec![0, 2, 3]);
+        assert_eq!(peer_ranks(2, 4).collect::<Vec<_>>(), vec![0, 1, 3]);
+        assert_eq!(peer_ranks(3, 4).collect::<Vec<_>>(), vec![0, 1, 2]);
     }
 
     #[test]

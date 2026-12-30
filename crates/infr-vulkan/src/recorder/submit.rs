@@ -80,6 +80,46 @@ impl<'a> Recorder<'a> {
         self.be.note_arena_barrier();
     }
 
+    /// Acquire each external-memory buffer in `buffers` from `VK_QUEUE_FAMILY_EXTERNAL` into this
+    /// backend's queue family before a transfer read (`TOP_OF_PIPE -> TRANSFER`, `TRANSFER_READ`).
+    /// Used by the P2P all-reduce gather+reduce path so ownership acquire, gather copies, and the
+    /// ascending peer-order Add reduction all record into one command buffer.
+    pub(crate) fn acquire_external_buffers(&self, buffers: &[&dyn Buffer]) -> Result<()> {
+        if buffers.is_empty() {
+            return Ok(());
+        }
+        let qf = self.be.shared.queue_family_index;
+        let barriers: Vec<vk::BufferMemoryBarrier> = buffers
+            .iter()
+            .map(|b| {
+                Ok(vk::BufferMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::empty())
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+                    .dst_queue_family_index(qf)
+                    .buffer(crate::as_own_vk_buf(&self.be.shared, *b)?.buffer)
+                    .offset(0)
+                    .size(vk::WHOLE_SIZE))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // SAFETY: `self.cmd` is this recorder's open command buffer on `self.be.shared.device`,
+        // every buffer was verified to belong to this backend via `as_own_vk_buf`, and `barriers`
+        // is a local slice valid for this call.
+        unsafe {
+            self.be.shared.device.cmd_pipeline_barrier(
+                self.cmd.get(),
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &barriers,
+                &[],
+            );
+        }
+        *self.barriers.borrow_mut() += 1;
+        Ok(())
+    }
+
     fn lease(&self) -> std::cell::Ref<'_, CmdLease> {
         std::cell::Ref::map(self.lease.borrow(), |l| {
             l.as_ref().expect("recorder still owns its command lease")

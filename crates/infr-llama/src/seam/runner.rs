@@ -741,23 +741,23 @@ pub fn generate_dense_backend_bound(
         engram_valid_buf,
         logits: host_logits,
         max_ctx,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
             kv_committed: _,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
             room_after_weights: _,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
             reclaimable_after_weights: _,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
             staging_ring: _,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
             room_after_load: _,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
             reclaimable_after_load: _,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
             heaps_after_load: _,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
             heaps_before_kv: _,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
             heaps_after_kv: _,
         cached,
         written_end,

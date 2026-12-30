@@ -1,8 +1,8 @@
 //! A qwen35 file with its DeltaNet weights merged against the same file keeping them apart.
 
 #[cfg(not(target_os = "macos"))]
-use super::harness::with_vulkan_run;
-use super::harness::{Q35_FIRST, Q35_NE, bits, fresh_logits, open_synthetic, qwen35_gguf};
+use super::harness::{Q35_FIRST, with_vulkan_run};
+use super::harness::{Q35_NE, bits, fresh_logits, open_synthetic, qwen35_gguf};
 use super::{Config, EngineConfig, Gguf};
 #[cfg(not(target_os = "macos"))]
 use crate::seam::stream_fit::{dense_stream_groups, dense_stream_pools, weight_upload_units};

@@ -554,14 +554,17 @@ fn synthetic_qwen3next_skips_inline_mtp_ties_output_and_refuses_metal_and_ep() {
             "qwen3next should allow {be}"
         );
     }
-    let ep_err = seam
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse qwen3next")
-        .to_string();
-    assert!(
-        ep_err.contains("qwen3next") && ep_err.contains("not yet implemented"),
-        "{ep_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_err = seam
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse qwen3next")
+            .to_string();
+        assert!(
+            ep_err.contains("qwen3next") && ep_err.contains("not yet implemented"),
+            "{ep_err}"
+        );
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -1,6 +1,8 @@
 //! The `mistral4` (Mistral Small 4) cases: the `deepseek2` graph under another arch prefix.
 
+#[cfg(not(target_os = "macos"))]
 use super::llama_cpp_oracle::load_kv;
+#[cfg(not(target_os = "macos"))]
 use super::vulkan::{Q8_EXPERTS_MAX_PROMPT, Q8_EXPERTS_MAX_REL};
 use super::*;
 

@@ -612,14 +612,17 @@ fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_metal_and_ep() {
             "minicpm5_moe should allow {be}"
         );
     }
-    let ep_mc_err = mc
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse minicpm5_moe")
-        .to_string();
-    assert!(
-        ep_mc_err.contains("minicpm5_moe") && ep_mc_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_mc_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_mc_err = mc
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse minicpm5_moe")
+            .to_string();
+        assert!(
+            ep_mc_err.contains("minicpm5_moe") && ep_mc_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_mc_err}"
+        );
+    }
 
     let af_tmp = TempGguf::write("afmoe-refuse", &afmoe_model(AfmoeOpts::default()));
     let af = load_with_kv(&af_tmp, ORACLE_KV).expect("afmoe loads");
@@ -639,14 +642,17 @@ fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_metal_and_ep() {
             "afmoe should allow {be}"
         );
     }
-    let ep_af_err = af
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse afmoe")
-        .to_string();
-    assert!(
-        ep_af_err.contains("afmoe") && ep_af_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_af_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_af_err = af
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse afmoe")
+            .to_string();
+        assert!(
+            ep_af_err.contains("afmoe") && ep_af_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_af_err}"
+        );
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

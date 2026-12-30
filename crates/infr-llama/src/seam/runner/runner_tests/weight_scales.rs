@@ -1,14 +1,15 @@
 //! End-to-end synthetic tests for per-tensor `.scale` weight application (dense, MoE, and
 //! 1.0 no-op omission) and dual-FFN Expert Parallelism (`gemma4_moe`).
 
-use super::harness::{
-    Q35_NE, Q35_VOCAB, bits, fresh_logits, open_synthetic, q35_values, with_tokenizer,
-    with_vulkan_run,
-};
+use super::harness::{Q35_NE, Q35_VOCAB, bits, fresh_logits, open_synthetic, q35_values};
+#[cfg(not(target_os = "macos"))]
+use super::harness::{with_tokenizer, with_vulkan_run};
 use super::{Config, EngineConfig, Gguf};
 use infr_core::DType;
 use infr_core::graph::Op;
-use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+#[cfg(not(target_os = "macos"))]
+use infr_testkit::gguf::TempGguf;
+use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
 
 const NFF: usize = 32;
 const HD: usize = Q35_NE / 2;
@@ -677,6 +678,7 @@ fn moe_weight_scales_vulkan_matches_cpu() {
 
 /// Synthetic dual-FFN `gemma4_moe` GGUF (`2` layers: SWA + full, `4` experts, `2` used, with both
 /// `ffn_down_exps.scale` and `ffn_gate_up_exps.scale`).
+#[cfg(not(target_os = "macos"))]
 fn gemma4_moe_ep_model() -> SyntheticModel {
     let ne = 32usize;
     let nff = 32usize;

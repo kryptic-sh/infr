@@ -2,10 +2,11 @@
 #[cfg(not(target_os = "macos"))]
 use super::REPLAY_MIRROR_BYPASS;
 #[cfg(not(target_os = "macos"))]
-use super::harness::{Hooked, VkHooks, with_vulkan_run};
-use super::harness::{Q35_FIRST, Q35_VOCAB, fresh_logits, llama_gguf, open_synthetic, qwen35_gguf};
+use super::harness::{Hooked, Q35_FIRST, VkHooks, fresh_logits, qwen35_gguf, with_vulkan_run};
+use super::harness::{Q35_VOCAB, llama_gguf, open_synthetic};
 use super::{Config, EngineConfig, Gguf, SeamKv};
 use crate::seam::TokenEmbd;
+#[cfg(not(target_os = "macos"))]
 use infr_core::backend::Backend as _;
 use infr_testkit::gguf::Fill;
 
@@ -511,6 +512,7 @@ fn min_p_reaches_a_device_sampled_decode() {
 
 /// How far the Vulkan logits may sit from the CPU's, as a fraction of the CPU logits' largest
 /// magnitude, for the synthetic llama below.
+#[cfg(not(target_os = "macos"))]
 const REPLAY_PARITY_TOL: f32 = 1e-2;
 
 /// Tokens the synthetic Vulkan run decodes: several, so one recording for the whole decode

@@ -399,7 +399,7 @@ fn moshi_and_pockettts_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
                 "{tag} on {be}"
             );
         }
-        let loaded = load_cpu(&tmp).expect("load model for backend refusal");
+        let _loaded = load_cpu(&tmp).expect("load model for backend refusal");
         let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
             .expect_err("EP backend must refuse")
             .to_string();
@@ -407,14 +407,17 @@ fn moshi_and_pockettts_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
             err.contains(expected_arch) && err.contains("expert_parallel"),
             "{tag} on expert_parallel: {err}"
         );
-        let ep_err = loaded
-            .generate_ep_ids(&[0], &PROMPT[..4], 1, |_| {})
-            .expect_err("live EP must refuse")
-            .to_string();
-        assert!(
-            ep_err.contains(expected_arch) && ep_err.contains("not yet implemented"),
-            "{tag}: unexpected EP refusal: {ep_err}"
-        );
+        #[cfg(not(target_os = "macos"))]
+        {
+            let ep_err = _loaded
+                .generate_ep_ids(&[0], &PROMPT[..4], 1, |_| {})
+                .expect_err("live EP must refuse")
+                .to_string();
+            assert!(
+                ep_err.contains(expected_arch) && ep_err.contains("not yet implemented"),
+                "{tag}: unexpected EP refusal: {ep_err}"
+            );
+        }
     }
 }
 

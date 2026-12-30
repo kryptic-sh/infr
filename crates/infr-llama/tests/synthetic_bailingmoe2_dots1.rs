@@ -636,14 +636,17 @@ fn synthetic_bailingmoe2_and_dots1_parse_and_refuse_metal_and_ep() {
             "bailingmoe2 should allow {be}"
         );
     }
-    let ep_err = bm
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse bailingmoe2")
-        .to_string();
-    assert!(
-        ep_err.contains("bailingmoe2") && ep_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_err = bm
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse bailingmoe2")
+            .to_string();
+        assert!(
+            ep_err.contains("bailingmoe2") && ep_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_err}"
+        );
+    }
 
     let d1_tmp = TempGguf::write("dots1-refuse", &dots1_model(Dots1Opts::default()));
     let d1 = load_with_kv(&d1_tmp, ORACLE_KV).expect("dots1 loads");
@@ -658,14 +661,17 @@ fn synthetic_bailingmoe2_and_dots1_parse_and_refuse_metal_and_ep() {
             "dots1 should allow {be}"
         );
     }
-    let ep_d1_err = d1
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse dots1")
-        .to_string();
-    assert!(
-        ep_d1_err.contains("dots1") && ep_d1_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_d1_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_d1_err = d1
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse dots1")
+            .to_string();
+        assert!(
+            ep_d1_err.contains("dots1") && ep_d1_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_d1_err}"
+        );
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -668,14 +668,17 @@ fn synthetic_hy_v4_flash_refuses_metal_and_ep_backends() {
         metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
         "{metal_err}"
     );
-    let ep_err = loaded
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse hy_v4_flash")
-        .to_string();
-    assert!(
-        ep_err.contains("hy_v4_flash") && ep_err.contains("not yet implemented"),
-        "{ep_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_err = loaded
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse hy_v4_flash")
+            .to_string();
+        assert!(
+            ep_err.contains("hy_v4_flash") && ep_err.contains("not yet implemented"),
+            "{ep_err}"
+        );
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

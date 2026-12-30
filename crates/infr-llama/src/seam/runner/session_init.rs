@@ -67,13 +67,13 @@ pub(super) fn init_session(
     let _gp = req.and_then(|r| r.gate_pass());
     let Loadout {
         fresh,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         staging_ring,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         heaps_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         room_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         reclaimable_after_load,
     } = load(cx)?;
     // ── re-decide the context against what the device says is LEFT ───────────────────────
@@ -111,13 +111,13 @@ pub(super) fn init_session(
         vbufs,
         cbufs,
         q4_ple_state,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         kv_committed,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         readings,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         heaps_before_kv,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         heaps_after_kv,
     } = alloc_kv(cx, &fresh, &live, want_ctx, k_fmt, v_fmt)?;
     // ── per-step IO buffers ────────────────────────────────────────────────────────
@@ -236,23 +236,23 @@ pub(super) fn init_session(
         engram_valid_buf,
         logits,
         max_ctx: want_ctx,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         kv_committed,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         room_after_weights: readings.map(|(room, _)| room),
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         reclaimable_after_weights: readings.map(|(_, reclaimable)| reclaimable),
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         staging_ring,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         room_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         reclaimable_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         heaps_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         heaps_before_kv,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         heaps_after_kv,
         kv_ring,
         ubatch,
@@ -278,13 +278,13 @@ pub(super) fn init_session(
 struct Loadout {
     /// `None` when `prebound` carries the weights.
     fresh: Option<Loaded>,
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     staging_ring: Option<(u64, u64)>,
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     heaps_after_load: Option<Vec<(u64, bool, u64, u64)>>,
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     room_after_load: Option<u64>,
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     reclaimable_after_load: Option<u64>,
 }
 
@@ -393,53 +393,37 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     };
     // The weight-upload staging ring's bytes on this session's device, for the test that
     // the fit reads the room with the ring freed.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     let ring_bytes = || -> Option<u64> {
-        #[cfg(not(target_os = "macos"))]
-        {
-            fresh
-                .as_ref()
-                .map(|f| &f.wbufs)
-                .or_else(|| prebound.map(|p| &p.weights.wbufs))
-                .and_then(|w| w.first())
-                .and_then(|b| infr_vulkan::staging_ring_bytes(b.as_ref()))
-        }
-        #[cfg(target_os = "macos")]
-        {
-            None
-        }
+        fresh
+            .as_ref()
+            .map(|f| &f.wbufs)
+            .or_else(|| prebound.map(|p| &p.weights.wbufs))
+            .and_then(|w| w.first())
+            .and_then(|b| infr_vulkan::staging_ring_bytes(b.as_ref()))
     };
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     let ring_at_load_end = ring_bytes();
     // Every weight is uploaded: end the load scope, which on Vulkan waits for the staging
     // ring's last copies and frees the ring. Nothing after it uploads through it (the KV cache
     // is filled on the device, and the step buffers are host-mapped), and a paged or streamed
     // model's pager has its own upload ring, which the weights already hold.
     drop(weight_pb);
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     let staging_ring = ring_at_load_end.zip(ring_bytes());
 
     // What the load left, read before anything gives memory back (the re-clamp's spill rung
     // and the KV placement both can), so the load's span, from the open to here, has no
     // release in it: the heap readings and the room beside the reclaimable estimate, for the
     // tests that compare the fit with what the load took.
-    #[cfg(test)]
-    let heaps_after_load = {
-        #[cfg(not(target_os = "macos"))]
-        {
-            fresh
-                .as_ref()
-                .map(|f| &f.wbufs)
-                .or_else(|| prebound.map(|p| &p.weights.wbufs))
-                .and_then(|w| w.first())
-                .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()))
-        }
-        #[cfg(target_os = "macos")]
-        {
-            None
-        }
-    };
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
+    let heaps_after_load = fresh
+        .as_ref()
+        .map(|f| &f.wbufs)
+        .or_else(|| prebound.map(|p| &p.weights.wbufs))
+        .and_then(|w| w.first())
+        .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
+    #[cfg(all(test, not(target_os = "macos")))]
     let (room_after_load, reclaimable_after_load) = (
         be.memory().map(|memory| memory.alloc_room()),
         be.memory().map(|memory| memory.reclaimable()),
@@ -447,13 +431,13 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
 
     Ok(Loadout {
         fresh,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         staging_ring,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         heaps_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         room_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         reclaimable_after_load,
     })
 }
@@ -465,13 +449,13 @@ struct KvAlloc {
     vbufs: Vec<Box<dyn Buffer>>,
     cbufs: Vec<Vec<Box<dyn Buffer>>>,
     q4_ple_state: Option<Box<dyn Buffer>>,
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     kv_committed: Option<u64>,
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     readings: Option<(u64, u64)>,
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     heaps_before_kv: Option<Vec<(u64, bool, u64, u64)>>,
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     heaps_after_kv: Option<Vec<(u64, bool, u64, u64)>>,
 }
 
@@ -537,22 +521,13 @@ fn alloc_kv(
     // readings `kv_committed` is taken over.
     let placement_room = readings.map(|(room, reclaimable)| room.saturating_add(reclaimable));
     // The heap readings beside `readings`, taken after the release, where the KV span starts.
-    #[cfg(test)]
-    let heaps_before_kv = {
-        #[cfg(not(target_os = "macos"))]
-        {
-            fresh
-                .as_ref()
-                .map(|f| &f.wbufs)
-                .or_else(|| prebound.map(|p| &p.weights.wbufs))
-                .and_then(|w| w.first())
-                .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()))
-        }
-        #[cfg(target_os = "macos")]
-        {
-            None
-        }
-    };
+    #[cfg(all(test, not(target_os = "macos")))]
+    let heaps_before_kv = fresh
+        .as_ref()
+        .map(|f| &f.wbufs)
+        .or_else(|| prebound.map(|p| &p.weights.wbufs))
+        .and_then(|w| w.first())
+        .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
     crate::seam::refuse_unallocatable_kv(
         ec,
         spill,
@@ -643,19 +618,10 @@ fn alloc_kv(
     drop(restore);
     // The heap readings behind the KV allocation, beside `heaps_before_kv`: the process's
     // own usage, which another process on the device cannot move.
-    #[cfg(test)]
-    let heaps_after_kv = {
-        #[cfg(not(target_os = "macos"))]
-        {
-            kbufs
-                .first()
-                .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()))
-        }
-        #[cfg(target_os = "macos")]
-        {
-            None
-        }
-    };
+    #[cfg(all(test, not(target_os = "macos")))]
+    let heaps_after_kv = kbufs
+        .first()
+        .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
     // What the allocations above took from the device's budget, as the device reports it: the
     // buffers themselves plus whatever the driver committed around them (on Vulkan each
     // buffer's own allocation, rounded up by the driver). A budget figure, so on a
@@ -704,13 +670,13 @@ fn alloc_kv(
         vbufs,
         cbufs,
         q4_ple_state,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         kv_committed,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         readings,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         heaps_before_kv,
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "macos")))]
         heaps_after_kv,
     })
 }

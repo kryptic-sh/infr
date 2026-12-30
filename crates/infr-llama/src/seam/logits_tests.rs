@@ -613,6 +613,7 @@ mod tests {
 
     /// `f` with no forced placement (the tuning decides), and the standalone and in-graph copies
     /// its reads made.
+    #[cfg(not(target_os = "macos"))]
     fn placed_by_tuning<T>(f: impl FnOnce() -> T) -> (T, CopyCounts) {
         FORCE_DIRECT.with(|d| d.set(None));
         COPIES.with(|c| c.set(0));

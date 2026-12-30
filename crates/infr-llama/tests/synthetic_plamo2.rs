@@ -329,14 +329,17 @@ fn synthetic_plamo2_parses_and_refuses_ep_backend() {
             "plamo2 on {be}"
         );
     }
-    let ep_err = loaded
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse plamo2")
-        .to_string();
-    assert!(
-        ep_err.contains("plamo2") && ep_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_err = loaded
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse plamo2")
+            .to_string();
+        assert!(
+            ep_err.contains("plamo2") && ep_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_err}"
+        );
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

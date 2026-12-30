@@ -799,14 +799,17 @@ fn synthetic_kimi_k3_and_k31_refuse_metal_and_ep_backends() {
             metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
             "{tag} metal: {metal_err}"
         );
-        let ep_err = seam
-            .generate_ep_ids(&[0, 1], SHORT_PROMPT, 1, |_| {})
-            .expect_err("expert_parallel must refuse kimi-k3/kimi-k31")
-            .to_string();
-        assert!(
-            ep_err.contains(tag) && ep_err.contains("not yet implemented"),
-            "{tag} ep: {ep_err}"
-        );
+        #[cfg(not(target_os = "macos"))]
+        {
+            let ep_err = seam
+                .generate_ep_ids(&[0, 1], SHORT_PROMPT, 1, |_| {})
+                .expect_err("expert_parallel must refuse kimi-k3/kimi-k31")
+                .to_string();
+            assert!(
+                ep_err.contains(tag) && ep_err.contains("not yet implemented"),
+                "{tag} ep: {ep_err}"
+            );
+        }
     }
 }
 

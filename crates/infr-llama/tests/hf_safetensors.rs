@@ -27,6 +27,7 @@ mod hf_dir;
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
 use hf_dir::{StTensor, synthetic_config, synthetic_dir, synthetic_qwen3_dir};
+#[cfg(not(target_os = "macos"))]
 use llama_fixture::max_abs_diff;
 
 /// Where a pair's GGUF comes from.

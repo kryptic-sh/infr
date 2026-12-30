@@ -699,14 +699,17 @@ fn synthetic_dots3note_refuses_metal_and_ep() {
         );
     }
 
-    let ep_err = seam
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse dots3note")
-        .to_string();
-    assert!(
-        ep_err.contains("dots3note") && ep_err.contains("not yet implemented"),
-        "{ep_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_err = seam
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse dots3note")
+            .to_string();
+        assert!(
+            ep_err.contains("dots3note") && ep_err.contains("not yet implemented"),
+            "{ep_err}"
+        );
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

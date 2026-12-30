@@ -247,14 +247,17 @@ fn qwen3vl_and_qwen3vlmoe_allow_cpu_vulkan_metal_and_refuse_ep_and_bad_tensor_sh
                 && err.contains("expert_parallel"),
             "{arch} on expert_parallel: {err}"
         );
-        let ep_err = seam
-            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-            .expect_err("EP must refuse")
-            .to_string();
-        assert!(
-            ep_err.contains(arch) && ep_err.contains("not yet implemented"),
-            "{arch} EP refusal: {ep_err}"
-        );
+        #[cfg(not(target_os = "macos"))]
+        {
+            let ep_err = seam
+                .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+                .expect_err("EP must refuse")
+                .to_string();
+            assert!(
+                ep_err.contains(arch) && ep_err.contains("not yet implemented"),
+                "{arch} EP refusal: {ep_err}"
+            );
+        }
 
         // Break a weight tensor shape and verify load refuses it.
         let mut bad = build_model(arch, true, Some(2));

@@ -445,14 +445,17 @@ fn synthetic_lfm2_and_lfm2moe_parse_and_refuse_metal_and_ep_backends() {
             "lfm2 should allow {be}"
         );
     }
-    let ep_err = lfm2
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse lfm2")
-        .to_string();
-    assert!(
-        ep_err.contains("lfm2") && ep_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_err = lfm2
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse lfm2")
+            .to_string();
+        assert!(
+            ep_err.contains("lfm2") && ep_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_err}"
+        );
+    }
 
     let lfm2moe_tmp = TempGguf::write("lfm2moe-refuse", &lfm2moe_model(NE, 1, false));
     let lfm2moe = load_with_kv(&lfm2moe_tmp, ORACLE_KV).expect("lfm2moe loads");
@@ -466,14 +469,17 @@ fn synthetic_lfm2_and_lfm2moe_parse_and_refuse_metal_and_ep_backends() {
             "lfm2moe should allow {be}"
         );
     }
-    let ep_moe_err = lfm2moe
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse lfm2moe")
-        .to_string();
-    assert!(
-        ep_moe_err.contains("lfm2moe") && ep_moe_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_moe_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_moe_err = lfm2moe
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse lfm2moe")
+            .to_string();
+        assert!(
+            ep_moe_err.contains("lfm2moe") && ep_moe_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_moe_err}"
+        );
+    }
 }
 
 fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {

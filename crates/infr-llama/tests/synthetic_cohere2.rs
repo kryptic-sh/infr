@@ -629,14 +629,17 @@ fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_metal_and_ep() {
             "cohere2 should allow {be}"
         );
     }
-    let ep_err = c2
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse cohere2")
-        .to_string();
-    assert!(
-        ep_err.contains("cohere2") && ep_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_err = c2
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse cohere2")
+            .to_string();
+        assert!(
+            ep_err.contains("cohere2") && ep_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_err}"
+        );
+    }
 
     let c2m_tmp = TempGguf::write(
         "cohere2moe-refuse",
@@ -660,14 +663,17 @@ fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_metal_and_ep() {
             "cohere2moe should allow {be}"
         );
     }
-    let ep_moe_err = c2m
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse cohere2moe")
-        .to_string();
-    assert!(
-        ep_moe_err.contains("cohere2moe") && ep_moe_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_moe_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_moe_err = c2m
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse cohere2moe")
+            .to_string();
+        assert!(
+            ep_moe_err.contains("cohere2moe") && ep_moe_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_moe_err}"
+        );
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

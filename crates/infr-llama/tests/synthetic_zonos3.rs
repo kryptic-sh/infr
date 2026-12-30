@@ -524,15 +524,18 @@ fn synthetic_zonos3_bad_tensor_shapes_and_ep_backend_are_refused() {
         "{err}"
     );
 
-    let seam = load_cpu(&tmp_good).expect("load zonos3");
-    let ep_err = seam
-        .generate_ep_ids(&[0, 1], SHORT_PROMPT, 1, |_| {})
-        .expect_err("expert_parallel must refuse zonos3")
-        .to_string();
-    assert!(
-        ep_err.contains("zonos3") && ep_err.contains("not yet implemented"),
-        "zonos3 ep: {ep_err}"
-    );
+    let _seam = load_cpu(&tmp_good).expect("load zonos3");
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_err = _seam
+            .generate_ep_ids(&[0, 1], SHORT_PROMPT, 1, |_| {})
+            .expect_err("expert_parallel must refuse zonos3")
+            .to_string();
+        assert!(
+            ep_err.contains("zonos3") && ep_err.contains("not yet implemented"),
+            "zonos3 ep: {ep_err}"
+        );
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

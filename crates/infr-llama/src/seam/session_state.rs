@@ -151,7 +151,7 @@ pub struct SeamKv {
     /// every other process's allocations; `heaps_after_kv` is the process's own. `None` on a
     /// backend that reports no room, and on a fork. Kept for the tests that read it; a run sees
     /// the same figure on the `KV cache allocated` debug line.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     pub(super) kv_committed: Option<u64>,
     /// `DeviceMemory::alloc_room` once the weights were resident, the re-clamp ran and the
     /// backend had given back what it holds (`DeviceMemory::release_reclaimable`, where the cache
@@ -159,45 +159,45 @@ pub struct SeamKv {
     /// (`room + reclaimable`) it is the first reading of `kv_committed`. `None` as for
     /// `kv_committed`. Kept for the tests that price the spill from it. The tests that compare the
     /// fit with what the load took read `room_after_load`, taken before the release.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     pub(super) room_after_weights: Option<u64>,
     /// `DeviceMemory::reclaimable` beside `room_after_weights`, so after the release: what the
     /// backend still holds that the placement may give back, zero where the release returned it
     /// all. `None` as for `room_after_weights`.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     pub(super) reclaimable_after_weights: Option<u64>,
     /// The bytes of the weight-upload staging ring alive on this slot's device after the cold
     /// init's last weight upload, and when its re-clamp read the room
     /// (`infr_vulkan::staging_ring_bytes`). `None` off single-device Vulkan, and on a fork. Kept
     /// for the test that the fit reads the room with the ring already freed.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     pub(super) staging_ring: Option<(u64, u64)>,
     /// `DeviceMemory::alloc_room` where the load ended, BEFORE the re-clamp (whose spill rung
     /// releases) and the runner's release that precede `room_after_weights`, with
     /// `reclaimable_after_load` beside it. The end of the load's span: a difference from the room
     /// read when the session opened (plus what it held then) has no release in it. `None` as for
     /// `kv_committed`.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     pub(super) room_after_load: Option<u64>,
     /// `DeviceMemory::reclaimable` beside `room_after_load`, before the release.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     pub(super) reclaimable_after_load: Option<u64>,
     /// Each heap's `(size, device-local, heapBudget, heapUsage)` where the load ended, before the
     /// re-clamp and the release (`infr_vulkan::heap_readings_of`): the end of the span whose usage
     /// delta from the readings at the open is what the load committed, which the load check and
     /// the weight overhead probe assert on. `None` off single-device Vulkan, and on a fork.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     pub(super) heaps_after_load: Option<Vec<(u64, bool, u64, u64)>>,
     /// The same readings after the release, beside `room_after_weights`: the start of the KV
     /// span. `None` as for `heaps_after_load`.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     pub(super) heaps_before_kv: Option<Vec<(u64, bool, u64, u64)>>,
     /// The same readings once the KV buffers are allocated, so the usage delta from
     /// `heaps_before_kv` is what this process's KV allocation committed, whatever other
     /// processes do to the device's budget meanwhile (on a unified-memory device the budget is
     /// system-wide, and `kv_committed` moves with it). Read through the first K buffer, so `None`
     /// where there is none or the backend is not single-device Vulkan, and on a fork.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     pub(super) heaps_after_kv: Option<Vec<(u64, bool, u64, u64)>>,
     /// Whether this session's SWA layers were allocated as window-sized RINGS (see
     /// `crate::seam::kv_rows_at`): fork must size its buffers identically, and seed must respect
@@ -613,23 +613,23 @@ impl SeamKv {
             engram_valid_buf,
             logits,
             max_ctx,
-            #[cfg(test)]
+            #[cfg(all(test, not(target_os = "macos")))]
             kv_committed: None,
-            #[cfg(test)]
+            #[cfg(all(test, not(target_os = "macos")))]
             room_after_weights: None,
-            #[cfg(test)]
+            #[cfg(all(test, not(target_os = "macos")))]
             reclaimable_after_weights: None,
-            #[cfg(test)]
+            #[cfg(all(test, not(target_os = "macos")))]
             staging_ring: None,
-            #[cfg(test)]
+            #[cfg(all(test, not(target_os = "macos")))]
             room_after_load: None,
-            #[cfg(test)]
+            #[cfg(all(test, not(target_os = "macos")))]
             reclaimable_after_load: None,
-            #[cfg(test)]
+            #[cfg(all(test, not(target_os = "macos")))]
             heaps_after_load: None,
-            #[cfg(test)]
+            #[cfg(all(test, not(target_os = "macos")))]
             heaps_before_kv: None,
-            #[cfg(test)]
+            #[cfg(all(test, not(target_os = "macos")))]
             heaps_after_kv: None,
             kv_ring: self.kv_ring,
             ubatch: self.ubatch,

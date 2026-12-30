@@ -16,16 +16,23 @@ use infr_core::backend::{
     Backend, Bindings, Buffer, BufferUsage, Capabilities, DeviceMemory, Plan,
 };
 use infr_core::graph::{Graph, Op};
+#[cfg(not(target_os = "macos"))]
+use infr_core::precision::Math;
 use infr_core::precision::{
-    Acc, Act, DispatchTag, GraphForwards, KvRead, Math, OpRole, Part, Phase, Precision,
-    PrecisionReport, Round, Weight, classify, graph_id,
+    Acc, Act, DispatchTag, GraphForwards, KvRead, OpRole, Part, Phase, Precision, PrecisionReport,
+    Round, Weight, classify, graph_id,
 };
 use infr_cpu::CpuBackend;
 use infr_cpu::emulation::Emulation;
+#[cfg(not(target_os = "macos"))]
 use infr_cpu::op_probe;
 use infr_testkit::gguf::{Fill, SyntheticModel};
+#[cfg(not(target_os = "macos"))]
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(not(target_os = "macos"))]
+use std::collections::BTreeSet;
+#[cfg(not(target_os = "macos"))]
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -50,6 +57,7 @@ fn batched_prefill_gguf() -> SyntheticModel {
 
 /// [`batched_prefill_gguf`] with every Linear of a canvas step quantized, so that a card sums
 /// them in integers: the self-conditioning MLP, the gated FFN and the attention projections.
+#[cfg(not(target_os = "macos"))]
 fn quantized_canvas_gguf() -> SyntheticModel {
     // By their whole names: the MLP's norm weight stays f32, as in a model file.
     let canvas = [

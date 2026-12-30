@@ -751,6 +751,10 @@ fn topk_mask_block_sparse_parity() {
             ),
             (k_cache, f16_bytes(&cache), BufferUsage::Activations),
         ];
+        #[cfg_attr(
+            target_os = "macos",
+            allow(unused_variables, reason = "only checked by Vulkan parity helper")
+        )]
         let c = exec_bytes(&cpu, &g, &binds, mask, rows * mask_kv_len);
         #[cfg(not(target_os = "macos"))]
         check_fused_topk_mask_vulkan(
@@ -916,6 +920,13 @@ fn lightning_indexer_cand_parity() {
             (o_src, o_cand, o_con)
         };
 
+        #[cfg_attr(
+            target_os = "macos",
+            allow(
+                unused_variables,
+                reason = "cs/cd are only checked by Vulkan parity helper"
+            )
+        )]
         let (cs, cc, cd) = run(&cpu);
         if name == "decode_ratio1_newest_pin" {
             let newest_blk = ((pos + 1) / ratio - 1) / cand_bs;
@@ -1168,6 +1179,10 @@ fn msa_indexer_and_attention_parity() {
             (idx_out, out)
         };
 
+        #[cfg_attr(
+            target_os = "macos",
+            allow(unused_variables, reason = "only checked by Vulkan parity helper")
+        )]
         let (c_idx, c_out) = run(&cpu);
         #[cfg(not(target_os = "macos"))]
         check_msa_vulkan(c.name, c.iq_f16, &c_idx, &c_out, run);

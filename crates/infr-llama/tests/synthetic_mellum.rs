@@ -349,14 +349,17 @@ fn synthetic_mellum_parses_and_refuses_metal_and_ep() {
             "mellum should allow {be}"
         );
     }
-    let ep_err = loaded
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse mellum")
-        .to_string();
-    assert!(
-        ep_err.contains("mellum") && ep_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_err = loaded
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse mellum")
+            .to_string();
+        assert!(
+            ep_err.contains("mellum") && ep_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_err}"
+        );
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

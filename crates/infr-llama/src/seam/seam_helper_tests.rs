@@ -122,6 +122,7 @@ fn gemma3_12b() -> Config {
 }
 
 /// `weights::weight_footprint` of that GGUF.
+#[cfg(not(target_os = "macos"))]
 const GEMMA3_12B_WEIGHTS: u64 = 7_292_694_912;
 
 /// A plain dense model with NO sliding window and head_dim 128 — the flash tier, so
@@ -175,6 +176,7 @@ struct Held {
 
 impl RoomOnly {
     /// A backend no KV-format pin applies to.
+    #[cfg(not(target_os = "macos"))]
     fn new(room: Option<u64>) -> Self {
         Self {
             room,
@@ -236,12 +238,14 @@ impl RoomOnly {
     }
 
     /// This backend with the spill armed or not.
+    #[cfg(not(target_os = "macos"))]
     fn armed(self, armed: bool) -> Self {
         Self { armed, ..self }
     }
 
     /// This backend reporting `reserve` as the device memory it commits after the KV cache
     /// (`DeviceMemory::post_kv_reserve`, `memory.post_kv_reserve_mib`).
+    #[cfg(not(target_os = "macos"))]
     fn reserved(self, reserve: u64) -> Self {
         Self {
             post_kv_reserve: Some(reserve),
@@ -263,6 +267,7 @@ impl RoomOnly {
     }
 
     /// [`RoomOnly::vulkan`] reporting its weights streamed.
+    #[cfg(not(target_os = "macos"))]
     fn streaming(room: u64) -> Self {
         Self {
             streamed: true,

@@ -345,10 +345,12 @@ fn gpu_synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time() {
 /// The bound on Vulkan's logits against the CPU's at the f16 KV cache Vulkan's MLA kernel reads,
 /// and against its own at another chunk height: the same arithmetic and the same cache roundings,
 /// so only reassociation separates them.
+#[cfg(not(target_os = "macos"))]
 const ML3_VULKAN_MAX_ABS: f32 = 2e-4;
 
 /// The bound on Vulkan's logits against llama.cpp's: Vulkan's MLA cache is f16 and the oracle's
 /// f32, so this is the f16 cache's rounding, recorded in the fixture header by the CPU at f16.
+#[cfg(not(target_os = "macos"))]
 const ML3_VULKAN_ORACLE_MAX_ABS: f32 = 1e-2;
 
 /// [`synthetic_mistral_large3_cpu_matches_llama_cpp`] on Vulkan, where `Op::AttnTemp` runs

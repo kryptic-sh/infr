@@ -35,6 +35,7 @@ const QUANT_ATTN_GAIN: f32 = 0.03;
 const QUANT_TEMP_SCALE: f32 = 4.0;
 
 /// The session context of the rewind check, past every prompt and reply there.
+#[cfg(not(target_os = "macos"))]
 const SESSION_CTX: usize = 256;
 
 /// How far a run may be from its reference.

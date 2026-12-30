@@ -87,6 +87,7 @@ impl infr_core::backend::Backend for ClassedCpu {
 /// class of whichever device the process opened first: a backend reporting an integrated
 /// device prefills a prompt longer than the integrated chunk in more steps than one reporting
 /// a discrete device, on the same model and prompt.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn multi_device_oneshot_chunks_by_the_backends_class() {
     let (g, cfg) = open_synthetic("llama-chunk-class", &llama_gguf("llama", None));

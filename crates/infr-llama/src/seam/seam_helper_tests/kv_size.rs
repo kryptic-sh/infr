@@ -38,6 +38,7 @@ fn kv_specified_beats_a_parsed_dtype() {
 /// side as the user set it, only an unset side falling to f16. A pinned `f32` pair
 /// priced as f16 is placed against half the cache the runner then allocates; a pinned `q8_0`
 /// pair priced as f16 is refused a tier it fits.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn dense_placement_prices_explicit_kv_formats() {
     let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
@@ -712,6 +713,7 @@ fn mla_kv_fmt_forces_f16_on_gpu_and_refuses_a_named_format() {
 
 /// Re-derive the accept predicate from the shared primitives and assert `fit` is EXACTLY its
 /// boundary: it fits, and one more token does not. Returns nothing — it panics with detail.
+#[cfg(not(target_os = "macos"))]
 fn assert_exact_boundary(
     cfg: &Config,
     ec: &EngineConfig,

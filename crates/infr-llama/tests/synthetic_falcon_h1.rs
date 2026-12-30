@@ -379,14 +379,17 @@ fn synthetic_falcon_h1_parses_and_refuses_ep_backend() {
             "falcon-h1 on {be}"
         );
     }
-    let ep_err = loaded
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse falcon-h1")
-        .to_string();
-    assert!(
-        ep_err.contains("falcon-h1") && ep_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_err = loaded
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse falcon-h1")
+            .to_string();
+        assert!(
+            ep_err.contains("falcon-h1") && ep_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_err}"
+        );
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

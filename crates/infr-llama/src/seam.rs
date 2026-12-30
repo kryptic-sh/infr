@@ -138,7 +138,7 @@ pub(crate) use kv_size::{
 pub(crate) use kv_size::{kv_fit_ctx_for, paged_fit_ctx};
 #[cfg(any(test, not(target_os = "macos")))]
 pub(crate) use kv_size::{kv_floor_alloc_bytes, kv_ring_wanted, moe_kv_estimate};
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 use kv_spill::reclamp_ctx_with_host;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use kv_spill::{
@@ -150,7 +150,7 @@ pub(crate) use kv_spill::{
 use kv_spill::{ForkSource, refuse_unhostable_forks_with_host};
 #[cfg(any(test, not(target_os = "macos")))]
 pub(crate) use kv_spill::{KvSplit, refuse_unhostable_kv, spill_split_held};
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 pub(crate) use kv_spill::{LiveCtx, refuse_unpriced_kv};
 pub(crate) use kv_spill::{kv_spill_reserve, reclamp_ctx_to_live_room};
 #[cfg(all(test, not(target_os = "macos")))]

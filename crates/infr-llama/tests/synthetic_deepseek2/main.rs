@@ -247,6 +247,7 @@ fn rms(v: &[f32]) -> f32 {
     (v.iter().map(|x| f64::from(*x) * f64::from(*x)).sum::<f64>() / v.len() as f64).sqrt() as f32
 }
 
+#[cfg(not(target_os = "macos"))]
 fn cosine(a: &[f32], b: &[f32]) -> f64 {
     let dot: f64 = a
         .iter()

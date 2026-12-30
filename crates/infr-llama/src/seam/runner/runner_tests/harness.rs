@@ -2,6 +2,7 @@
 //! module uses.
 use super::{Config, EngineConfig, Gguf, SeamKv};
 use crate::seam::TokenEmbd;
+#[cfg(not(target_os = "macos"))]
 use infr_core::backend::Backend as _;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 

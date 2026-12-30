@@ -2108,6 +2108,7 @@ fn assert_bits_eq(actual: &[f32], expected: &[f32], label: &str) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn assert_max_diff(actual: &[f32], expected: &[f32], tol: f32, label: &str) {
     assert_eq!(actual.len(), expected.len(), "{label}: length mismatch");
     let mut max_diff = 0.0f32;

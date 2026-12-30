@@ -496,14 +496,17 @@ fn synthetic_kimi_linear_refuses_metal_and_ep_backends() {
         metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
         "{metal_err}"
     );
-    let ep_err = seam
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse kimi-linear")
-        .to_string();
-    assert!(
-        ep_err.contains("kimi-linear") && ep_err.contains("not yet implemented"),
-        "{ep_err}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ep_err = seam
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse kimi-linear")
+            .to_string();
+        assert!(
+            ep_err.contains("kimi-linear") && ep_err.contains("not yet implemented"),
+            "{ep_err}"
+        );
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

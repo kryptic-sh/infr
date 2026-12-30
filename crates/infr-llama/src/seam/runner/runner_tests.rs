@@ -1,12 +1,14 @@
 //! The runner's tests, a module per part of the runner they exercise.
 
 // What the modules below reach through `super::`.
+#[cfg(not(target_os = "macos"))]
+use super::fuse_qkv_decision;
 use super::{
     BindWeight, Config, EngineConfig, ForwardJob, GatedPlan, Gguf, PrefillTap, SeamKv,
     attn_temp_op, attn_temp_scalar, check_decode_feed, effective_prefill_ubatch,
-    empty_step_outcome, fuse_gu_decision, fuse_qkv_decision, generate_dense_backend,
-    generate_dense_backend_bound, is_norm_weight, permute_neox_rows, refuse_rope_past_angle_limit,
-    reply_room, resident_after_gen, seed_step_uniform, shexp_wgu_decision, validate_token_ids,
+    empty_step_outcome, fuse_gu_decision, generate_dense_backend, generate_dense_backend_bound,
+    is_norm_weight, permute_neox_rows, refuse_rope_past_angle_limit, reply_room,
+    resident_after_gen, seed_step_uniform, shexp_wgu_decision, validate_token_ids,
 };
 
 // A file a `#[path]` loads looks for its modules beside itself, so each names its own.

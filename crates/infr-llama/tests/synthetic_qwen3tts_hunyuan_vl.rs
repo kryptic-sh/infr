@@ -423,14 +423,17 @@ fn qwen3tts_and_hunyuan_vl_allow_cpu_vulkan_metal_and_refuse_ep_and_invalid_mode
                 && err.contains("expert_parallel"),
             "{arch} on expert_parallel: {err}"
         );
-        let ep_err = seam
-            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-            .expect_err("EP must refuse")
-            .to_string();
-        assert!(
-            ep_err.contains(arch) && ep_err.contains("not yet implemented"),
-            "{arch} EP refusal: {ep_err}"
-        );
+        #[cfg(not(target_os = "macos"))]
+        {
+            let ep_err = seam
+                .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+                .expect_err("EP must refuse")
+                .to_string();
+            assert!(
+                ep_err.contains(arch) && ep_err.contains("not yet implemented"),
+                "{arch} EP refusal: {ep_err}"
+            );
+        }
 
         // Bad tensor shape refused.
         for t in &mut bad.tensors {

@@ -881,6 +881,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Migrated `infr-metal` from legacy `metal` (`0.33`) and `objc` (`0.2`) to
+  `objc2-metal`** — switched to minimal-feature `objc2` (`0.6.5`), `objc2-metal`
+  (`0.3.2`), and `objc2-foundation` (`0.3.2`) matching `crcbl-mtl`, eliminating
+  all raw `msg_send!` shims, dropping 7 net lockfile packages, removing the
+  `cargo-clippy` `unexpected_cfgs` workaround from `Cargo.toml`, and removing
+  `RUSTSEC-2024-0436` (`paste`) from `deny.toml`.
 - **Replaced `tokenizers` and `toktrie_hf_tokenizers` with `tknz`** — GGUF and
   HuggingFace `tokenizer.json` tokenization, streaming decode routing, and
   `llguidance` `TokTrie` construction now use `tknz` (`0.1`) directly without

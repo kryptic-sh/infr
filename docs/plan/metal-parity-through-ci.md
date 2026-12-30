@@ -432,10 +432,11 @@ makes a command buffer fail.
 
 ## Blocked on a Mac
 
-Listed, not sliced; each needs numbers or hardware a runner cannot give.
-[`metal-perf-sweep`](../backlog/metal-perf-sweep.md) first, since every other
-perf item needs its numbers, then
-[`metal-prefill-levers`](../backlog/metal-prefill-levers.md),
+Listed, not sliced; each needs numbers or hardware a runner cannot give. The
+M3 Pro standard sweep landed in
+[`apple-m3-pro-metal.md`](../perf/devices/apple-m3-pro-metal.md) (leaving
+[`metal-perf-sweep`](../backlog/metal-perf-sweep.md) for `Q2_K` and `Q3_K`
+`kernels.metal.kquant_native` on and off); next are
 [`metal-prefill-levers`](../backlog/metal-prefill-levers.md), Metal 4 tensor ops
 ([`metal-prefill-levers`](../backlog/metal-prefill-levers.md)), native mixed and
 quantized KV ([`metal-kv-quant-prepass`](../backlog/metal-kv-quant-prepass.md):
@@ -516,14 +517,14 @@ numbers against llama.cpp's Metal backend (including 16k and 32k depth), and
 works through the measured prefill and quantized-KV speed levers in priority
 order.
 
-| Area                   | Open gap                                                                              | Hardware / dependency                                  | Slice |
-| ---------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------ | ----- |
-| Segmented bench runner | Metal benches run on host clock without GPU-time segmentation or bypass guard         | None — CI-verifiable via `.github/workflows/metal.yml` | K0    |
-| Perf sweep & timeouts  | Only July 2026 M3 Pro table exists; no device page, no `results.md` row, no Mac probe | Real Apple Silicon Mac; **must precede K2–K5**         | K1    |
-| Prefill GEMM tile      | Prefill ran at 0.80–0.92× llama.cpp (~53% of f16 `simdgroup_matrix` peak)             | Depends on K1 + Xcode shader profiler                  | K2    |
-| Quantized KV prefill   | `Q4_1`, `Q5_0`, `Q5_1` take f16 prepass (~3× slower in decode; prefill unmeasured)    | Depends on K1; measure d16k/d32k first                 | K3    |
-| Int8 activation path   | `i8_dot: false`, `coopmat_i8: None`; all quantized GEMV/GEMM run float                | Depends on K1; audit hardware + llama.cpp first        | K4    |
-| Metal 4 tensor ops     | `has tensor = false` on M3; M5+ hardware capability path not wired                    | M5+ Apple Silicon hardware                             | K5    |
+| Area                   | Open gap                                                                                                             | Hardware / dependency                                  | Slice |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ----- |
+| Segmented bench runner | Metal benches run on host clock without GPU-time segmentation or bypass guard                                        | None — CI-verifiable via `.github/workflows/metal.yml` | K0    |
+| Perf sweep & timeouts  | M3 Pro `--standard` landed (`apple-m3-pro-metal.md`); `Q2_K`/`Q3_K` `kquant_native` A/B and Mac timeout probe remain | Real Apple Silicon Mac; **must precede K2–K5**         | K1    |
+| Prefill GEMM tile      | Prefill ran at 0.80–0.92× llama.cpp (~53% of f16 `simdgroup_matrix` peak)                                            | Depends on K1 + Xcode shader profiler                  | K2    |
+| Quantized KV prefill   | `Q4_1`, `Q5_0`, `Q5_1` take f16 prepass (~3× slower in decode; prefill unmeasured)                                   | Depends on K1; measure d16k/d32k first                 | K3    |
+| Int8 activation path   | `i8_dot: false`, `coopmat_i8: None`; all quantized GEMV/GEMM run float                                               | Depends on K1; audit hardware + llama.cpp first        | K4    |
+| Metal 4 tensor ops     | `has tensor = false` on M3; M5+ hardware capability path not wired                                                   | M5+ Apple Silicon hardware                             | K5    |
 
 ### K0 — Pre-Mac bench-runner prep (CI-verifiable)
 
@@ -544,19 +545,18 @@ Vulkan, verifiable on CI before a Mac is available.
 
 ### K1 — Fresh Apple Silicon perf sweep & timeout calibration
 
-Establish an authoritative, reproducible Apple Silicon baseline and measure real
-macOS compute timeout limits before tuning any Metal kernel. **Must precede
-K2–K5.**
+The M3 Pro `--standard` baseline has landed in
+[`apple-m3-pro-metal.md`](../perf/devices/apple-m3-pro-metal.md) and
+`docs/perf/results.md` (replacing the July 2026 `docs/backends/metal.md` table);
+measuring `Q2_K`/`Q3_K` `kquant_native` on/off and real macOS compute timeout
+limits remain before tuning Metal kernels. **Must precede K2–K5.**
 
-- **Targets:** new device page `docs/perf/devices/<mac>.md` (following
-  `docs/perf/README.md` provenance rules and
-  [benchmark-standard](benchmark-standard.md)), `docs/perf/results.md` Metal
-  rows, drop the stale 2026-07-05 table in `docs/backends/metal.md`, and a Metal
-  equivalent of `crates/infr-vulkan/tests/dispatch_budget_probe.rs`.
-- **Verification:** `infr compare --sweep --dev MTL0` plus the
-  [benchmark-standard](benchmark-standard.md) standard set against llama.cpp
-  Metal (following `docs/perf/benchmarking.md`), including 16k and 32k depth
-  cells.
+- **Targets:** add `Q2_K`/`Q3_K` `kernels.metal.kquant_native` on/off rows to
+  [`apple-m3-pro-metal.md`](../perf/devices/apple-m3-pro-metal.md) and add a
+  Metal equivalent of `crates/infr-vulkan/tests/dispatch_budget_probe.rs`.
+- **Verification:** `infr compare --standard --dev MTL0` on `Q2_K` and `Q3_K`
+  files against llama.cpp Metal (following `docs/perf/benchmarking.md`), plus
+  the Mac dispatch budget probe.
 - **Tracks:** [`metal-perf-sweep`](../backlog/metal-perf-sweep.md),
   [`dispatch-seam-unknowns`](../backlog/dispatch-seam-unknowns.md).
 

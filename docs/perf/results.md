@@ -258,10 +258,10 @@ llama.cpp `ggml-org/llama.cpp` 1.2.0 build 13368 `7b923e60a` packaged by
 Homebrew as `llama-bench` `Release`): `infr` records `infr/llama >= 1.0` on 27
 of 154 compared cells (8 shallow at `@d0` and 19 at depth, where #199 applies
 because llama-bench restores state with no shader work while infr did not pause)
-and below 1.0 on 127. By model: Qwen3-0.6B 9 of 27, Qwen3-1.7B 9 of 27,
-Qwen3.5-0.8B 8 of 27 and Llama-3.2-1B-Instruct `Q4_K_M` 1 of 27 (`pp2@d0`,
-1.260x); gemma-3-1b-it `Q4_K_M` and Llama-3.2-1B-Instruct `Q8_0` record none >=
-1.0. `pp512@d0` ratios: 0.958, 0.961, 0.908, 0.975, 0.919 and 0.883. At depth
+and below 1.0 on 127. By model (Runs 1–6): Qwen3-0.6B 9 of 27, Qwen3-1.7B 9 of
+27, gemma-3-1b-it `Q4_K_M` 0 of 19, Qwen3.5-0.8B 8 of 27, Llama-3.2-1B-Instruct
+`Q4_K_M` 1 of 27 (`pp2@d0`, 1.260x) and Llama-3.2-1B-Instruct `Q8_0` 0 of 27.
+`pp512@d0` ratios (Runs 1–6): 0.958, 0.961, 0.908, 0.975, 0.919 and 0.883. At depth
 the long cells record ratios above 1.0 on the Qwen3 0.6B/1.7B files
 (`pp512`/`pp4k@d32k` 1.034/1.063 and 1.009/1.056; `tg256@d16k` 1.200/1.160;
 subject to the #199 depth caveat, where llama-bench restores state with no

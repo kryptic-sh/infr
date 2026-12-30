@@ -182,7 +182,7 @@ How to reproduce a sweep, and the methodology a comparison has to respect, is
 
 - **Run 1 — 2026-12-30 04:11:25–05:19:43 UTC, `standard`, Qwen3-0.6B `Q4_K_M`.**
   - infr: `50733b6b-dirty` (v0.12.0); the `-dirty` is `git status --porcelain`
-    showing 1 untracked unrelated file (`docs/code-review.md`), with no tracked
+    showing 1 untracked unrelated file, with no tracked
     modifications relative to `50733b6bc`; release binary sha256
     `7c97b923cf2bbd93bd14db84ef4541a68ecb5cc8b62d39e0f7c2335616c95af8`; ubatch
     not recorded, KV not recorded.
@@ -219,7 +219,7 @@ How to reproduce a sweep, and the methodology a comparison has to respect, is
 
 - **Run 2 — 2026-12-30 05:19:43–06:47:56 UTC, `standard`, Qwen3-1.7B `Q4_K_M`.**
   - infr: `50733b6b-dirty` (v0.12.0); the `-dirty` is `git status --porcelain`
-    showing 1 untracked unrelated file (`docs/code-review.md`), with no tracked
+    showing 1 untracked unrelated file, with no tracked
     modifications relative to `50733b6bc`; release binary sha256
     `7c97b923cf2bbd93bd14db84ef4541a68ecb5cc8b62d39e0f7c2335616c95af8`; ubatch
     not recorded, KV not recorded.
@@ -253,7 +253,7 @@ How to reproduce a sweep, and the methodology a comparison has to respect, is
 - **Run 3 — 2026-12-30 06:47:56–07:07:35 UTC, `standard`, gemma-3-1b-it
   `Q4_K_M`.**
   - infr: `50733b6b-dirty` (v0.12.0); the `-dirty` is `git status --porcelain`
-    showing 1 untracked unrelated file (`docs/code-review.md`), with no tracked
+    showing 1 untracked unrelated file, with no tracked
     modifications relative to `50733b6bc`; release binary sha256
     `7c97b923cf2bbd93bd14db84ef4541a68ecb5cc8b62d39e0f7c2335616c95af8`; ubatch
     not recorded, KV not recorded.
@@ -290,7 +290,7 @@ How to reproduce a sweep, and the methodology a comparison has to respect, is
 - **Run 4 — 2026-12-30 07:07:35–07:55:24 UTC, `standard`, Qwen3.5-0.8B
   `Q4_K_M`.**
   - infr: `50733b6b-dirty` (v0.12.0); the `-dirty` is `git status --porcelain`
-    showing 1 untracked unrelated file (`docs/code-review.md`), with no tracked
+    showing 1 untracked unrelated file, with no tracked
     modifications relative to `50733b6bc`; release binary sha256
     `7c97b923cf2bbd93bd14db84ef4541a68ecb5cc8b62d39e0f7c2335616c95af8`; ubatch
     not recorded, KV not recorded.
@@ -324,7 +324,7 @@ How to reproduce a sweep, and the methodology a comparison has to respect, is
 - **Run 5 — 2026-12-30 07:55:24–08:49:50 UTC, `standard`, Llama-3.2-1B-Instruct
   `Q4_K_M`.**
   - infr: `50733b6b-dirty` (v0.12.0); the `-dirty` is `git status --porcelain`
-    showing 1 untracked unrelated file (`docs/code-review.md`), with no tracked
+    showing 1 untracked unrelated file, with no tracked
     modifications relative to `50733b6bc`; release binary sha256
     `7c97b923cf2bbd93bd14db84ef4541a68ecb5cc8b62d39e0f7c2335616c95af8`; ubatch
     not recorded, KV not recorded.
@@ -359,7 +359,7 @@ How to reproduce a sweep, and the methodology a comparison has to respect, is
 - **Run 6 — 2026-12-30 08:49:50–09:44:56 UTC, `standard`, Llama-3.2-1B-Instruct
   `Q8_0`.**
   - infr: `50733b6b-dirty` (v0.12.0); the `-dirty` is `git status --porcelain`
-    showing 1 untracked unrelated file (`docs/code-review.md`), with no tracked
+    showing 1 untracked unrelated file, with no tracked
     modifications relative to `50733b6bc`; release binary sha256
     `7c97b923cf2bbd93bd14db84ef4541a68ecb5cc8b62d39e0f7c2335616c95af8`; ubatch
     not recorded, KV not recorded.

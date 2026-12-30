@@ -908,8 +908,8 @@ with depth**. Taking the SWA cost as equal in both legs (18.4 / 18.4 / 18.5 /
 **Crossover is between d16384 and d32768**, and end-to-end tg128 agrees: 1.008×
 at d16384, 0.985× at d32768.
 
-The `d_split` sweep behind the same change is in [`playbook.md`](playbook.md),
-"Attention at decode depth".
+The `d_split` sweep behind the same change is in
+[`vulkan-decode.md`](vulkan-decode.md), "Attention at decode depth".
 
 ### The Q8_0 KV dequant prepass at depth
 
@@ -985,6 +985,21 @@ alternated (`INFR_NO_MLA_SG` toggled between reps):
 | pp2048      | 671.3 [670.6–672.0]   | 851.1 [847.2–855.4]    | +27% | 4001.94 ± 13.56  |          -79% |
 | tg64        | 111.6 [111.5–111.8]   | 128.7 [127.9–129.4]    | +15% | 225.73 ± 7.17    |          -43% |
 | tg64 @ 2048 | 6.3 [6.3–6.3]         | 11.9 [11.9–11.9]       | +89% | 216.52 ± 2.95    |          -95% |
+
+### The held-K MLA variant
+
+Entry dated 2026-08-11, re-measured 2026-08-12. DeepSeek-V2-Lite-Chat Q4_K_M on
+the RX 7900 XTX under RADV; holding the fetched K across the barrier at
+`MLA_SG_KB` = 8, against the shipped re-reading form:
+
+| Metric    | Held-K | Change against shipped |
+| --------- | ------ | ---------------------- |
+| pp512     | 857.2  | −18%                   |
+| pp2048    | 955.3  | +12%                   |
+| tg64      | 130.9  | —                      |
+| tg64@2048 | 13.8   | +17%                   |
+
+The shipped form regresses nothing; the trade was not taken.
 
 ## Deep context, 16k and 32k — the three fixes (2026-12-03)
 
@@ -1478,3 +1493,45 @@ Per-op profile of the timed pp512:
   21 minutes from the per-dispatch costs above over the fill's 256 chunks of 128
   rows. Explained since: the bench refills the depth on every rep, the discarded
   warm rep included, so `-r 1` ran two fills .
+
+## Multi-vendor Vulkan routing and prefill gaps
+
+What remains from the 2026-07-31 multi-vendor review of per-vendor kernel
+routing in `crates/infr-vulkan/` (condensed 2026-12-08; tracked in
+[`vulkan-vendor-routing-questions`](../backlog/vulkan-vendor-routing-questions.md)).
+The review's main finding — replace vendor detection with capability detection —
+was carried out: `vendor_intel` no longer exists, `Capabilities` has no vendor
+field, and the decode tier takes the same `rows == 1` kernel on every vendor.
+The 2026-08-11 hardware-capability audit added `caps::coopmat_trust`
+([`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md), `gemm.cm8`) so drivers
+that misreport cooperative-matrix support are not trusted blindly; what stays
+unchecked on non-RADV hardware is in
+[`coopmat-vendor-rules-unrun`](../backlog/coopmat-vendor-rules-unrun.md).
+
+- **Intel Arc `gemm.cm8` has never been measured.** Intel Arc (Mesa ANV,
+  Alchemist) enumerates f16 cooperative matrix only at the 8×8×16 shape.
+  `gemm.cm8` (default `false`) switches on the `native_gemm_warp` `_cm8` prefill
+  GEMM; without it every prefill GEMM goes through the non-coopmat tier
+  (`nc_mmq` dp4a for quantized weights, `nc_fma` for f16/bf16/f32). The default
+  follows llama.cpp's documented regression on Intel pre-Xe2, which has never
+  been measured in infr and may be stale on current Mesa. Needs an Arc
+  A770-class card; the Xe1 iGPU ([`devices/xe1-anv.md`](devices/xe1-anv.md)) is
+  not it.
+- **`attn_nc_fa` has no `bm=64` build.** `attn_nc_fa_spv` (`kernels/attn.rs`)
+  builds `bm=32` for `hd<=256` and `bm=16` for `hd<=512` only, while the coopmat
+  flash-warp kernel (16×16×16 only) has `bm=64`. If `gemm.cm8` stays opt-in on
+  Arc, a `bm=64` `nc_fa` build gated on shared memory (as `flash_bm` does for
+  coopmat) is the lever for Arc prefill attention, pending an Intel measurement.
+- **NVIDIA flash attention tile size.** NVIDIA exposes 48 KB of shared memory
+  (RADV: 64 KB), so `flash_bm` picks `bm=32` where `bm=64` needs ~61 KB, and
+  `flash_reg_br` picks `BR=64` where `BR=128` needs ~62 KB — twice the
+  workgroups for the same rows. Unmeasured: profile `pp512` with
+  `INFR_PROF_OPS=1` on an NVIDIA coopmat GPU (under ~20% attention share the
+  tile is not the lever; over ~40%, a register-heavy redesign is class 6 in
+  [`playbook.md`](playbook.md); [`devices/mx550.md`](devices/mx550.md) covers
+  only the non-coopmat `nc_fa` path).
+- **Not traced by that review:** MoE dispatch overhead (the batched-MoE
+  dispatch-collapse win is in [`playbook.md`](playbook.md), "Where the time
+  went"), dense layer streaming (`paging.cache` / `paging.dram`), the
+  `AttnMask::Canvas` DiffusionGemma path (`dg-step`), and Metal parity (verified
+  on macOS CI only).

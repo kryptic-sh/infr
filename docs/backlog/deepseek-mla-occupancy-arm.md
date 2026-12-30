@@ -23,10 +23,10 @@ of it.
 **Measured and NOT shipped: holding the fetched K across the barrier.** Holding
 the leading `kv_lora_rank` V columns in registers
 (`kk[MLA_SG_KB][MLA_SG_VSLOTS]`) was benched at `MLA_SG_KB` = 8
-(`perf/playbook.md`) and regressed on short prompts, even though
-`RADV_DEBUG=shaderstats` reported 96 VGPRs and 0 scratch for both forms (18548
-held vs 14692 re-reading). Whoever picks this up: diagnose the mechanism first
-before adding a `rows`/`kv_len` selection.
+(`perf/vulkan-long-context.md`, "The held-K MLA variant") and regressed on short
+prompts, even though `RADV_DEBUG=shaderstats` reported 96 VGPRs and 0 scratch
+for both forms (18548 held vs 14692 re-reading). Whoever picks this up: diagnose
+the mechanism first before adding a `rows`/`kv_len` selection.
 
 **Landed, awaiting hardware perf measurement:** `kread` was replaced with
 `kread2`, which loads one u32-packed f16 pair (`unpackHalf2x16`) per stride-128

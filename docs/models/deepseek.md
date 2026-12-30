@@ -638,8 +638,8 @@ while the doubled residual was still in the tree:
 
 **1. Taking every activation off int8 did not fix the output, and barely moved
 the agreement.** Whole-vocab CPU-vs-Vulkan logits cosine on llama.cpp's own 56
-token ids for the sky-scattering paragraph, one model load per row. The rows,
-the cosines and their pp512/tg64 prices are in `perf/playbook.md`.
+token ids for the sky-scattering paragraph, one model load per row (table under
+"The activation-route ladder" below).
 
 All three still degenerated end to end. The perf column there is the honest
 price of each, and the f32 row is the all-f32-activation route the reverted
@@ -709,11 +709,11 @@ shown to go red before being trusted.
 
 #### Coverage gaps, stated plainly
 
-- The f32-activation row (`docs/perf/playbook.md`, "The activation-route
-  ladder") also drops coopmat from the ATTENTION kernels (`INFR_COOPMAT=0`
-  disables the device feature wholesale), so it is not a pure
-  activation-precision A/B. Its pp512 matching the earlier `exact_linear_acts`
-  measurement to within a point is what makes it trustworthy as one anyway.
+- The f32-activation row ("The activation-route ladder" below) also drops
+  coopmat from the ATTENTION kernels (`INFR_COOPMAT=0` disables the device
+  feature wholesale), so it is not a pure activation-precision A/B. Its pp512
+  matching the earlier `exact_linear_acts` measurement to within a point is what
+  makes it trustworthy as one anyway.
 - The Metal MLA path was not looked at at all, and the residual fix was verified
   on CPU and Vulkan only. Metal shares the same `seam/runner/mla.rs` emit, so it
   gets the fix by construction, but nothing was RUN there.
@@ -726,13 +726,28 @@ shown to go red before being trusted.
 
 #### Considered and declined
 
-**Landing the f16 activation route for `cfg.deepseek2`.** It is nearly free (the
-pp512 prices are in `perf/playbook.md`) and its matmul really is more accurate
-than int8. Declined: it did not fix the reported bug (the residual did), its
-CPU-agreement gain was not even monotone across prompt lengths (worse than int8
-at len 16 and 32, better at 56), and upstream ships int8 on this exact path. The
-lever already exists as `INFR_TUNE=gemm.mmq=false` if a later slice wants to A/B
-it again — nothing needs to be built.
+**Landing the f16 activation route for `cfg.deepseek2`.** It is nearly free (see
+the pp512 prices below) and its matmul really is more accurate than int8.
+Declined: it did not fix the reported bug (the residual did), its CPU-agreement
+gain was not even monotone across prompt lengths (worse than int8 at len 16 and
+32, better at 56), and upstream ships int8 on this exact path. The lever already
+exists as `INFR_TUNE=gemm.mmq=false` if a later slice wants to A/B it again —
+nothing needs to be built.
+
+##### The activation-route ladder
+
+Entry dated 2026-08-11, closed 2026-08-12. DeepSeek-V2-Lite-Chat Q4_K_M on
+Vulkan under RADV (driver version not stated in the source), whole-vocab
+CPU-vs-Vulkan logits cosine on llama.cpp's 56-token sky-scattering ids:
+
+| activation route                                                                                     | cos(cpu, vk) | pp512     | tg64  |
+| ---------------------------------------------------------------------------------------------------- | -----------: | --------- | ----- |
+| int8 `quant_q8` + dp4a mmq (shipping default)                                                        |       0.9385 | 977.6 t/s | 111.5 |
+| f16 (`INFR_NO_MMQ=1` → coopmat GEMM, f16 A staging; since removed, today `INFR_TUNE=gemm.mmq=false`) |       0.9503 | 968.0 t/s | 111.6 |
+| f32 (`INFR_NO_COOPMAT=1 INFR_NO_MMQ_FALLBACK=1 INFR_MOE_SMALL_M=64`)                                 |       0.9625 | 708.6 t/s | 111.2 |
+
+f16 costs 1.0% of pp512 and f32 costs 27.5%; all three still degenerated end to
+end.
 
 ## Stage 3 — `deepseek32` (V3.2)
 

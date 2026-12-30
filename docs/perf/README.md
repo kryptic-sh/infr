@@ -23,19 +23,18 @@ headline.
   code → write a batch plan → land slices with light gates → run the full
   workspace gate, GPU parity, ABBA benchmarks, and per-device doc refresh →
   repeat.
-- **[vulkan-decode-attn-chunk.md](vulkan-decode-attn-chunk.md)** — the decode
-  attention split-K chunk floor: why 64 keys per chunk was the wrong floor at
-  rows==1, and what it cost at shallow depths.
 - **[vulkan-long-context.md](vulkan-long-context.md)** — prefill at depth (d8192
   to d65536) against llama.cpp on an RX 9060 XT under RADV, with per-op profiles
-  at d32768: what grows with depth, the flash prefill's limits, and the three
-  fixes of 2026-12-03, and the AMD Windows driver at depth on the RX 9060 XT and
-  the Ryzen 5 7600 iGPU (short-turn attention kernels at 32k, the bring-up
-  profiles).
+  at d32768: what grows with depth, the flash prefill's limits, the three fixes
+  of 2026-12-03, the AMD Windows driver at depth on the RX 9060 XT and the Ryzen
+  5 7600 iGPU (short-turn attention kernels at 32k, the bring-up profiles), and
+  the open multi-vendor routing and prefill-tile gaps (Intel Arc, NVIDIA).
 - **[vulkan-decode.md](vulkan-decode.md)** — the decode half: grouped decode
-  attention across the four GPUs, and the cache-aware ladder that picks when to
-  group, and the AMD Windows bring-up microbenchmarks (2026-11-28/29) on the RX
-  9060 XT and the Ryzen 5 7600 iGPU.
+  attention across the four GPUs, the cache-aware ladder that picks when to
+  group, the split-K decode attention chunk floor
+  (`attn_split.decode_min_chunk`), declined decode-attention probes, and the AMD
+  Windows bring-up microbenchmarks (2026-11-28/29) on the RX 9060 XT and the
+  Ryzen 5 7600 iGPU.
 - **[kernels.md](kernels.md)** — cross-backend fast-kernel coverage: which
   weight-quant formats have a native kernel on CPU / Vulkan / Metal, and each
   backend's decode strategy.
@@ -60,9 +59,6 @@ headline.
   (decode DRAM-bound, prefill cache-bound) and the native int8-quant landing
   history. Open CPU items are under
   [CPU in the backlog](../backlog/README.md#cpu).
-- **[vulkan-review.md](vulkan-review.md)** — multi-vendor review of the Vulkan
-  backend: what is RDNA3-tuned versus genuinely portable, and the per-vendor
-  gaps (Intel Arc, NVIDIA) that follow from it.
 
 ## Device pages
 

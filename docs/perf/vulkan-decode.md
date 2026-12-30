@@ -782,8 +782,8 @@ Which kernel each Q4_K decode site takes: `small_m_bench` lists the kernels a
 backend has dispatched so far, and the list accumulates over the shapes it runs.
 So only its first shape is attributable: `qkv` m=1 GEMV took
 `native_q4k_rm2_reg` (on both devices of that session). The later sites (`o`,
-`gate+up`, `down`) need a decode profile with `INFR_SEAM_NO_REPLAY=1`, which was
-not run.
+`gate+up`, `down`) need a decode profile with `INFR_SEAM_REPLAY=0`
+(`INFR_SEAM_NO_REPLAY=1` on that build), which was not run.
 
 The mid-size Q4_K decode GEMVs reach 30–45% of the measured DRAM peak, while the
 large Q6_K head reaches it. This is the biggest gap the list shows on this card
@@ -812,7 +812,7 @@ Copied from the bring-up record of the `windows-9060xt-infr` session. The RX
   installed here on 2026-12-07, from the owner's dotfiles via krypt); the owner
   allowed running without it because only this session used the machine. No
   other agent job ran during any measurement; desktop load was not recorded.
-  These figures are owed a re-measurement under `agent-lock perf` on the current
+  These figures are owed a re-measurement under `gatr perf` on the current
   build.
 - No oracle: no llama.cpp figure was taken.
 
@@ -1049,3 +1049,185 @@ that skip to decode replay via `dispatch_indirect(0)` was declined:
 - Writing final output directly from `attn_decode` risks pushing it past its
   96-VGPR 16-wave occupancy ceiling and conflicts with `attn_combine_live_q8`
   fusing the following `quant_q8`.
+
+## Decode attention split-K chunk floor
+
+> **Since this was written** the floor is the tuning parameter
+> `attn_split.decode_min_chunk` (`infr tune show`): 16 on a discrete device in
+> the slow class, which is the card measured below, and 64 on every other
+> device. The floor decides the chunk of every span under 32 times its value, so
+> 16 changes decode up to 2047 keys of context (not 511). What 16 does on an RX
+> 7900 XTX and on a Ryzen integrated GPU is in
+> [`kernel-tuning/gemv.md`](../kernel-tuning/gemv.md#gemvkq_fma) and
+> `docs/perf/devices/rx7900xtx-amdwin.md` and
+> `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`; the open decision on the
+> XTX's floor is
+> [`rx580-pr-parameters-open`](../backlog/rx580-pr-parameters-open.md).
+
+Decode attention is split-K: each `(row, head)`'s key range is cut into chunks,
+one workgroup per chunk, then `attn_combine` merges the partials. The chunk is
+`max(span/32, floor)`, where the floor is the policy's `min_chunk` — and the
+glue that lets a record-once tape serve every depth: the chunk is baked from the
+cache _capacity_, and each token re-derives it from the live `kv_len`.
+
+That floor was 64 keys for every row count. At `rows == 1` it is wrong: kv below
+512 is a couple of chunks, so the split pass launched `nh * 2` workgroups — 16
+on an 8-head model — and each one walked a 64-key serial chain. On Polaris a
+decode attention dispatch then cost ~45 us at kv 81 _and_ at kv 529, i.e. the
+cost was independent of how much work it had.
+
+Decode rows use a floor of 16 (`crate::attn_chunk::static_chunk`) instead of
+`ATTN_SPLIT`'s 64: 110-ish keys is now ~7 chunks/head instead of 2. `span/32`
+takes over at 512 keys where it used to at 2048, so decode is byte-identical
+only from 2048 keys up; between 512 and 2047 the chunk is `span/32`, 16 to 63
+keys, where it was 64. The combine's shared `wexp[1024]` cap still bounds the
+count.
+
+The floor moved out of the shaders too: `attn_live.comp`, `attn_decode.comp` and
+`attn_partial.comp`'s `SELF_CHUNK` arms now take it from the baked push constant
+(`max(pc.chunk, min(max(span/32, 1u), 512u))`) instead of a literal `64u`. The
+outer `max` has to stay: past `512 * ATTN_MAX_CHUNKS` rows the baked chunk
+exceeds 512, and the scratch is sized from it, so clamping the chunk to 512
+there would dispatch more chunks than `n_chunks` allows for.
+
+**Measured (PR 105, RX 580, RADV POLARIS10):** `gemma-4-E4B-it-qat-UD-Q4_K_XL`,
+decode 24 tokens at depth, ctx 8192, three processes each, empty config
+(`infr bench "$M" -p 0 -n 24 -d $d -r 1 --ctx 8192 --dev Vulkan0 --config <empty.toml> --json`):
+
+| depth | before (tok/s) | after (tok/s) |
+| ----: | -------------: | ------------: |
+|    16 |          39.24 |         45.74 |
+|    64 |          44.18 |         45.28 |
+|   128 |          43.90 |         44.83 |
+|   512 |          43.09 |         43.50 |
+|  2048 |          40.73 |         41.45 |
+
+Per-op, static path (`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`), attention only:
+
+| depth |                            before |                                    after |
+| ----: | --------------------------------: | ---------------------------------------: |
+|    16 | scalar `attn_kv_bda`, 112 us x 42 | 12.8 us x 35 + 15.2 us x 7 + 5.4 us x 42 |
+|    64 |        42.9 us x 35 + 51.8 us x 7 |               14.5 us x 35 + 16.9 us x 7 |
+|   128 |        43.5 us x 35 + 52.6 us x 7 |               14.6 us x 35 + 17.7 us x 7 |
+|   512 |        42.0 us x 35 + 52.9 us x 7 |               17.3 us x 35 + 23.3 us x 7 |
+
+The static path's attention drops ~3x, and at depth 16 it also stops falling
+back to the scalar kernel (+16.6% decode). From 2048 keys up nothing changes.
+`attn_decode_parity` (since replaced by
+`attn_decode_builds_match_their_emulation`) passed bitwise (`f32::to_bits`) on
+both legs (static push-constant and record-once replay).
+
+**What this did not fix:** per dispatch, decode attention is still ~14 us for kv
+< 200 — far more than the bytes justify. The kernel's cost is flat in `kv` up to
+~512 and only then starts to track work, so the next lever there is per-dispatch
+fixed cost, not parallelism. Workgroup count (16 vs 80), chunk size alone
+(tested at 64), and the combine (5–10 us) all looked fine and were ruled out.
+
+## Attention at decode depth
+
+Measured 2026-08-02 on Qwen3-30B-A3B Q4_K_M, RX 7900 XTX; driver not stated in
+the source.
+
+- **GQA head-grouping**, one workgroup per (KV-head, chunk) covering all
+  `g = nh/nkv` query heads: 329 µs against 177 µs, 1.87× slower. At matched
+  parallelism 359 µs, with `attn_combine` 24.5 → 146 µs on the 8× larger `pacc`;
+  chunk 256 on the ungrouped kernel took 314 µs.
+- **The LDS-staged K-tile**: 382 µs against the shipped 184 µs at d32768, 2.7×
+  slower. Time is monotone in LDS budget: 34 KB → 687 µs, 17 KB → 494 µs, 9 KB →
+  382 µs.
+- **`INFR_ATTN_HD_SPEC=0`** is a diagnostic, not a bitwise A/B: −4.2% at d4096
+  and −11.7% at d32768. It deletes the specialized arm for the general
+  runtime-`hd4` loop — a different summation order — and on Qwen3.5-9B the
+  output stays coherent and correct while splitting from the shipped text at
+  generated byte 302 of 396, where shipped and `INFR_NO_ATTN_DECODE` are
+  byte-equal. Verified BY KERNEL NAME that both the static and replay gates
+  honour it.
+
+Recorded 2026-08-02, with the timings above: why both designs were declined, and
+what llama.cpp's decode attention does instead.
+
+**Two designs are DECLINED — do not re-try either as written.** Both reached
+agreement with the reference (GQA bit-identically, the k-tile to 9.6e-7), so
+they were correct, just slower:
+
+- **GQA head-grouping**, one workgroup per (KV-head, chunk) covering all
+  `g = nh/nkv` query heads: cuts K/V traffic 8× (537 → 67 MB per layer-token)
+  and measures 1.87× slower (the timings are above). Grouping serializes 8
+  cross-lane reductions into one wave that previously ran on 8 CUs; the re-read
+  it eliminates was nearly free out of Infinity Cache. Not starvation either:
+  the matched-parallelism re-run and the smaller-chunk comparison are above,
+  with `attn_combine` going 24.5 → 146 µs on the 8× larger `pacc`. So neither
+  traffic nor occupancy is the lever. Reverted; the tree is unchanged. **That
+  verdict holds only while a layer's K/V fits the last-level cache** (67 MB a
+  layer there, against 96 MB of Infinity Cache). Past it the repeated loads
+  reach memory: Qwen3-8B (134 MB a layer at d32768) gained 24% from grouping on
+  the same card, with each head's arithmetic kept so the output is
+  bit-identical; it is the tuning parameter `attn_split.decode_gqa_heads`
+  ([`decode-gqa-left`](../backlog/decode-gqa-left.md),
+  [`vulkan-long-context.md`](vulkan-long-context.md), and "Decode attention with
+  GQA groups" above).
+- **The LDS-staged K-tile** — the design the recorder's `attn_kv_split_impl`
+  comment names ("per-thread full dots, no cross-lane reductions, which is how
+  llama.cpp wins that cell"). Best of four configs is slower than the shipped
+  kernel; the timings and the LDS-budget ladder are above. Not an implementation
+  miss: the ISA shows **0 cross-lane ops** against `attn_partial_bda`'s 54, so
+  the reduction really is gone — the LDS transpose that buys its removal costs
+  more than the reduction saved, because the K tile has ZERO data reuse (every
+  byte written once, read once) and time is monotone in LDS budget. Survives
+  unwired as `tests/attn_ktile_probe.rs` + `shaders/attn_ktile.comp` because it
+  is the measurement rig for the next attempt.
+
+**What the oracle actually does**, read rather than guessed (`ggml-vulkan.cpp`,
+`get_fa_tuning_params_scalar`, our shape on RDNA3): `path = FA_SCALAR` — coopmat
+is **deliberately avoided at decode** ("scalar is faster than coopmat when
+N==1"), which kills the matrix-core / `gqa_ratio` idea the backlog's
+[`decode-at-depth-workgroup-width`](../backlog/decode-at-depth-workgroup-width.md)
+once proposed; `shmem_staging = 0` on AMD, independently corroborating the
+k-tile negative; `block_rows = 1`, `block_cols = 64`, `workgroup_size = 128`;
+and **`d_split = 8`** — the width of the group that cooperates on one key's dot,
+the one parameter none of the experiments varied.
+
+Measured 2026-08-02 on the RX 7900 XTX under RADV (the source cites
+`RADV_DEBUG=shaderstats`):
+
+**The `d_split` sweep** (`shaders/attn_partial_dsplit.comp`,
+`tests/attn_dsplit_probe.rs`) produced two SEPARABLE findings, and the `w=32`
+control is what separates them:
+
+1. **Specialization is free 6–9% at every depth with no algorithmic change** —
+   `w=32` reproduces the shipped mapping exactly yet beats it, because a
+   decode-only copy allocates **96 VGPRs against 120** with zero spills either
+   way, so more waves fit per SIMD. This is what slices 3a/3b shipped.
+2. **Narrow width wins only where workgroup parallelism is short**, monotone in
+   workgroup COUNT rather than depth: 512 wg → best 2.01×, 1024 wg → 1.46×, 2048
+   wg → every width loses. At depth the kernel is already at ~3.0 TB/s
+   (Infinity-Cache rate) and splitting a wave's contiguous 512-byte K read into
+   `32/w` segments costs more than the shallower reduction saves. So llama.cpp's
+   `d_split = 8` is right for ITS configuration, not universally, and **the
+   original
+   [`decode-at-depth-workgroup-width`](../backlog/decode-at-depth-workgroup-width.md)
+   target (d32768) remains a negative**.
+
+Why the `attn_decode` gains differ by model is in
+[`vulkan-long-context.md`](vulkan-long-context.md), "Why the `attn_decode` gains
+are model-shaped".
+
+## Reverted `Q2_0`/`PQ2_0` decode and small-m prefill experiments (2026-12-18)
+
+Measured on `5d113811` under `gatr perf` (ABBA, `-r 3`, `Ternary-Bonsai-1.7B`
+`Q2_0_g64`) on NVIDIA MX550 (`Vulkan1`) and Intel Xe1 (`Vulkan0`, Mesa ANV
+26.3.1-arch1.3) and reverted:
+
+- **`native_mmv_q2_warp.comp` conditional BDA load (`(!odd && sub_off != 0u)`)
+  and `-DNO_SHARED`:** flat on MX550 (`tg128` `127.80 -> 127.30` `-0.4%`,
+  `tg64@2k` `95.82 -> 96.09` `+0.3%`, `tg256@2k` `93.71 -> 93.81` `+0.1%`) and
+  regressed Intel Xe1 (`tg128` `39.51 -> 38.53` `-2.5%`, `tg64@4k`
+  `21.64 -> 21.27` `-1.7%`).
+- **`mmv_mrow.q2_warp_max_m` (routing ordinary `m = 2..16` `Q2_0`/`PQ2_0`
+  prefills to `native_mmv_q2_warp_mrow`):** lost on every MX550 cell (`pp2@d0`
+  `242.36 -> 198.34` `-18.2%`, `pp4@d0` `334.25 -> 262.23` `-21.5%`, `pp8@d0`
+  `370.11 -> 283.00` `-23.5%`, `pp16@d0` `314.08 -> 298.49` `-5.0%`,
+  `pp4/8/16@d2048` `-16.1% / -16.2% / -3.8%`) and on Xe1 for `m >= 4` (`pp4@d0`
+  `66.03 -> 65.62` `-0.6%`, `pp8@d0` `100.09 -> 94.08` `-6.0%`, `pp16@d0`
+  `181.42 -> 100.31` `-44.7%`, `pp4@d4096` `43.01 -> 42.50` `-1.2%`, `pp8@d8192`
+  `43.82 -> 42.84` `-2.2%`; only `pp2@d0` `54.14 -> 55.38` `+2.3%`).

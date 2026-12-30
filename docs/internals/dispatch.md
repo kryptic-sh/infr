@@ -190,197 +190,53 @@ never-raised prior on a cap-0 device),
 Recorded when the low-capability Vulkan plan (last present at `90540239`) was
 closed. It brought the GCN-class fixes of issue 94 over from the KessokuNet/infr
 fork, and on the way measured what a driver's watchdog resets and built the work
-bound this page describes. Its diagnoses (sections 0b to 0e) and the as-built
-record of S1 (the first-forward dispatch cap) and S2 (the work bound), with
-their fix rounds and A/B tables, follow as the plan wrote them; "section 0x" and
-"S1" to "S7" name that plan's sections and slices. The tuning parameters its
-other slices became are in `docs/kernel-tuning.md`; what the work bound leaves
-out is [`work-bound-gaps`](../backlog/work-bound-gaps.md).
+bound this page describes. Its diagnoses (sections 0b to 0e) and a summary of
+the as-built invariants and measurements for S1 (the first-forward dispatch cap)
+and S2 (the work bound) follow; "section 0x" and "S1" to "S7" name that plan's
+sections and slices. The tuning parameters its other slices became are in
+`docs/kernel-tuning.md`; what the work bound leaves out is
+[`work-bound-gaps`](../backlog/work-bound-gaps.md).
 
 ### 0b. Reproduced locally (2026-11-18)
 
-A first forward that stalls or loses the device reproduces on this box's
-integrated GPU (`Vulkan1`, RDNA2, 2 CUs, AMD proprietary driver, initial cap
-128), not through GCN's emulated dot but through a submit containing the GPU
-tolerance harness's prefill head (a vocabulary-wide float GEMM over every
-prefill-chunk row) with every int8 kernel off **[ran]**. Qwen3.5-0.8B Q4_K_M,
-its 180-token prompt (`infr_llama::tolerance::gate::PROMPTS[2]`), configuration
-`gpu-float`:
-
-| Variant (one change each)             | Result (runs)                                                 |
-| ------------------------------------- | ------------------------------------------------------------- |
-| as is (cap 128)                       | stalled, one CPU core busy, killed (3/3)                      |
-| `device.submit_dispatches` 16         | stalled, killed (1/1)                                         |
-| `device.submit_dispatches` 8          | device lost (1/1)                                             |
-| `device.submit_dispatches` 4          | completed, 16 s (4/7); stalled (3/7, the last three in a row) |
-| prefill head on each chunk's last row | completed, 9 s (1/1)                                          |
-| no prefill head (production graph)    | completed, 9 s (1/1)                                          |
-| chunk height 32 or 64 rows            | completed, 16-17 s (2/2, 1/1)                                 |
-
-Qwen3-0.6B completed in every variant this time, though one earlier gate run
-lost the device on the same kind of run. To reproduce:
-
-```text
-INFR_DEV=Vulkan1 INFR_TOL_MODELS=qwen35-0.8b INFR_TOL_ONLY=gpu-float INFR_TOL_PROMPTS=2 \
-  cargo test -p infr-llama --release --test gpu_tolerance measure_gpu_tolerance \
-  -- --ignored --nocapture
-```
-
-(`INFR_TOL_SUBMIT`, `INFR_TOL_HEAD` and `INFR_TOL_UBATCH` are the knobs above.)
-In the full matrix at cap 4, gemma-3-1b (and Qwen3.5 on another prompt) still
-stalled; gemma completed with the head on each chunk's last row.
-
-What is observed, and no more: on the integrated GPU a submit containing the
-vocabulary-wide head stalled or lost the device at the default cap; reducing
-dispatches per submit to 4 (four runs of seven), or dropping the head, made
-Qwen3.5 complete; gemma still stalled at cap 4. Neither the limit nor the
-mechanism is established. Qwen3.5 completing at cap 4 WITH the full head says
-its head dispatch alone outlasts nothing, which fits a limit on a submit's total
-work; gemma stalling at cap 4 fits a single dispatch, which neither a smaller
-count nor a work budget per submit (S2) can split. A stall of minutes with one
-CPU core busy is not what a driver watchdog reset looks like (that is a lost
-device), and cap 8 losing the device while 16 and 128 stalled is not monotone,
-so a host-side wait is not ruled out.
-
-A second look, sampling the process's GPU-engine utilisation (`typeperf`, one
-sample a second) and its CPU time **[ran]**, with the measure binary of the runs
-above:
-
-| Run (prompt 2, `gpu-float`)                    | Result                                                                                                                                            |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Qwen3.5, full head, cap 4 (3 runs)             | stalled every time: the 3D engine busy at 97-99% for 3-4 s, then idle (one blip) for the rest; CPU time +17 s in 20 s (one core spinning)         |
-| Qwen3.5, full head, cap 128 (2 runs)           | the 3D engine busy for 3-4 s, then idle; once stalled to the 240 s kill, once the next `queue_submit` reported a lost device 55 s after the start |
-| gemma-3-1b, full head, cap 4                   | stalled (killed at 240 s)                                                                                                                         |
-| gemma-3-1b, head on last row, cap 128 (2 runs) | completed, GPU part 15.7 and 14.8 s; the 3D engine busy throughout, 12 s without a gap                                                            |
-| gemma-3-1b, head on last row, cap 4            | completed, GPU part 70.6 s                                                                                                                        |
-
-So the stall is not the host waiting correctly on a long-running dispatch: the
-GPU stops working after 3-4 s, and the host then waits on a fence nothing
-signals (`PendingSegment::drain` waits with no timeout), spinning a core, or
-meets the lost device at its next submit. The stall and the lost device look
-like two outcomes of one event, the GPU's work being cut off. A watchdog reset
-would do that, but it is not confirmed **[I]**: the System event log shows no
-display-driver recovery event (ID 4101) in its recent history, and a completing
-run kept the engine busy for 12 s without a gap, so it is not simply the engine
-being busy too long; a fault in the head's own dispatch (its output is
-vocabulary times chunk rows) fits as well. Two of the cap-4 Qwen3.5 runs, one
-cap-128 Qwen3.5 run and one gemma head-last run were in a quiet window; the
-others overlapped another session's GPU tests, which may have run on this GPU
-too. Both the stall and the loss track the full head: gemma's head on each
-chunk's last row completed at the default cap, and cap 4 with the full head
-stalled Qwen3.5 once in five runs. What is established: a submit containing the
-full head can stop the integrated GPU after a few seconds; the head on each
-chunk's last row has not done so in any run. Not established: whether one
-dispatch or a submit's total is what crosses the limit. And whatever the limit,
-a host wait without a timeout turns the loss into a hang that only a watchdog
-outside the process ends; a bounded fence wait reporting a lost device would be
-a fix of its own. _(Superseded by section 0c: the "no 4101 event" reading looked
-in the wrong log, an engine reset (0x141) is recorded for these runs, and the
-spinning core was a timestamp read after the reset had signalled the fence.)_
-
-For this phase: S1's initial cap alone would not have prevented this case, which
-already had one, and whether S2 would is open until the limit is known. The
-tolerance tests work around it on an integrated GPU, for configurations with
-every int8 knob off, with both the head on each chunk's last row and a cap of 4
-([`tolerance-gate-blind-spots`](../backlog/tolerance-gate-blind-spots.md)); with
-that the whole `gpu_seam_tolerance_*` set passed on `Vulkan1` in 637 s.
-Production never runs that head. _(Superseded by section 0c: the reset and the
-hang are now explained, and a production path without the harness hits the same
-reset with a large `-u`.)_
+A first forward that stalls or loses the device reproduced on `Vulkan1` (RDNA2,
+2 CUs, AMD proprietary driver, initial cap 128) through a submit containing the
+GPU tolerance harness's vocabulary-wide float prefill head on Qwen3.5-0.8B
+`Q4_K_M` (`gpu-float`). The GPU stopped working after 3–4 s; an unbounded
+`PendingSegment::drain` wait then spun on a closing timestamp read with `WAIT`
+after the reset had already signalled the fence (superseded and diagnosed in
+section 0c). On the integrated GPU, tolerance runs with every int8 knob off
+still keep the head on each chunk's last row at cap 4
+([`tolerance-gate-blind-spots`](../backlog/tolerance-gate-blind-spots.md)).
 
 ### 0c. What cuts the work off on the integrated GPU (2026-11-18, later)
 
 Known issue:
 [A watchdog reset signals the fence and drops the work](../known-issues.md#a-watchdog-reset-signals-the-fence-and-drops-the-work).
 
-With bounded waits in place (`device.gpu_wait_timeout_ms`, see `gpu_wait.rs`)
-the reproduction of section 0b ends in an error instead of a hang, which made
-more of it measurable. All runs on `Vulkan1`; the harness runs are Qwen3.5-0.8B,
-prompt 2, `gpu-float`; each is listed with its run count.
+With bounded waits in place (`device.gpu_wait_timeout_ms`, see `gpu_wait.rs`),
+the reproduction on `Vulkan1` ends in an error instead of a hang:
 
-**Established [ran]:**
+- **An engine reset happens.** The Windows Application log records
+  `LiveKernelEvent` entries (`LKD_0x141_Tdr:6_IMAGE_amdkmdag.sys`, Windows
+  default 2 s `TdrDelay`) on failing runs.
+- **After the reset the fence reports signalled and the work is dropped.** The
+  segment timestamps are read without waiting (`WAIT` spun forever); a reset
+  then ends with `VK_ERROR_DEVICE_LOST` at the next submit or with the
+  missing-closing-timestamp error
+  (`the GPU signalled a forward segment ... complete but never wrote its closing timestamp`).
+- **Harness sweep** (`INFR_TOL_SUBMIT=1`, Qwen3.5-0.8B prompt 2 `gpu-float`, one
+  dispatch per submit): chunk rows 32 (0.82–0.83 s) and 64 (1.63 s) completed;
+  96 (2.44 s) and 128 (3.26 s) lost the device at the next submit; 128 with the
+  head on the last row (<0.064 s) completed.
+- **Production path without the harness:** `infr bench` SmolLM3-3B `Q4_K_M` on
+  `Vulkan1` with `INFR_NO_I8DOT=1` at `-u 512` met the reset 3/3 times (10–15 s,
+  missing-timestamp error on 107–108 dispatch segments); `-u 2048` with default
+  int8 kernels completed 3/3 on a quiet machine (71.8–75.3 t/s) and reset on a
+  busy one.
 
-- **An engine reset happens.** The Application log has `LiveKernelEvent` Windows
-  Error Reporting entries within seconds of each failing run whose time was
-  compared (the first, at 21:42, and every one from 21:53 to 22:22 local time)
-  and none near the five that completed; the seven of those 21:53-22:22 entries
-  that carry a bucket so far are all `LKD_0x141_Tdr:6_IMAGE_amdkmdag.sys`
-  (0x141: a GPU engine timed out and was reset; the rest had not been bucketed
-  when read). The same entries run through the afternoon of section 0b's
-  experiments: 0b looked for event 4101 in the System log, which an engine reset
-  does not write. No `TdrDelay`, `TdrDdiDelay` or `TdrLevel` is set under
-  `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers` (read only), so
-  Windows' defaults apply: a 2 s `TdrDelay`.
-- **After the reset the fence reports signalled and the work is dropped.** With
-  a trace of every wait (2 runs at the default cap): the wait on the forward
-  holding the head returned success after 6.2 and 5.8 s, and the read of that
-  segment's timestamps with `WAIT` then never returned: that read is the core
-  spinning forever. A third traced run completed. With the timestamps read
-  without waiting, every harness run that met the reset since (3 of 3 at the
-  default cap, 2 of 2 at one dispatch per submit) ended in under 30 s with
-  `the GPU device was lost: submitting a one-shot command buffer failed; VK_EXT_device_fault: "No fault detected"`,
-  the process exited, and `infr devices` listed both GPUs afterwards.
-- **It happens only with a long dispatch in flight.** The harness head is one
-  `native_q6k` dispatch (a scalar-dequant float GEMM, vocabulary-wide) of about
-  25 ms per chunk row. One dispatch per submit (`INFR_TOL_SUBMIT=1`), each
-  dispatch timed by its own segment timestamps:
-
-  | Chunk rows (`INFR_TOL_UBATCH`) | Runs | Head dispatch | Result                         |
-  | ------------------------------ | ---- | ------------- | ------------------------------ |
-  | 32                             | 1    | 0.82-0.83 s   | completed                      |
-  | 64                             | 1    | 1.63 s        | completed                      |
-  | 96                             | 1    | 2.44 s        | device lost at the next submit |
-  | 128 (default)                  | 1    | 3.26 s        | device lost at the next submit |
-  | 128, head on the last row      | 1    | under 0.064 s | completed                      |
-
-  The head on each chunk's last row has never been reset in any run (sections 0b
-  and 0c together).
-
-- **A production path without the harness hits it.** `infr bench` of SmolLM3-3B
-  Q4_K_M on `Vulkan1`, one run each: `-u 512` with the default int8 kernels
-  completed (99.1 t/s, segments of about 0.97 s); `-u 512` with
-  `INFR_NO_I8DOT=1`, and `-u 2048` with and without it, met the reset (each with
-  `LiveKernelEvent` entries at its time). The `-u 2048` int8 run had submitted
-  128-dispatch segments that ran 4.9 and 5.2 s. All three now end with the
-  missing-timestamp error, for example
-  `the GPU signalled a forward segment of 129 dispatches (first rope_f16_bda, last native_gemm_dp4a_q4k) complete but never wrote its closing timestamp`:
-  the check fired on real hardware there, three times. In the harness runs it
-  never did; there the next submit reported the lost device first. The default
-  integrated chunk (`integrated_ubatch_rows`, 128 rows) with the int8 kernels on
-  has not met it. Re-run on 2026-11-19 with the branch build and no other
-  session on the machine, three runs each: `-u 512` with `INFR_NO_I8DOT=1` met
-  the reset every time and ended in 10 to 15 s with the same error (segments of
-  107 and 108 dispatches, first `embed_gather_q6k`), the process exiting and
-  `infr devices` listing both GPUs after each; `-u 2048 -p 2048` with the
-  default kernels COMPLETED all three times (71.8, 75.3 and 73.3 t/s), where it
-  had been reset on 2026-11-18 while another session was using the machine.
-
-**Not established [I]: the rule.** Two models fit parts of the data:
-
-- **A fixed limit on how long one dispatch may run (about 2 s).** Explains the
-  sweep above (completed at 1.63 s, reset at 2.44 and 3.26 s) and the production
-  runs. Does not explain the completions: in section 0b the same 3.26 s head
-  completed at cap 4 in four runs of seven, a third traced run here completed
-  with it at the default cap, a gemma-3 run kept the engine busy 12 s without a
-  gap, and cap 8 lost the device while caps 16 and 128 stalled.
-- **A preemption timeout.** Windows asks the engine to preempt when another
-  context needs it (on this box the desktop shares the integrated GPU), and
-  resets it when the running work does not yield within `TdrDelay`; if this
-  engine preempts only between dispatches, a long dispatch is reset only when a
-  preemption request lands during it. Explains the nondeterminism and the
-  completions, and fits the `-u 2048` runs completing on a quiet machine and
-  being reset on a busy one (one busy run, three quiet). Not tested: nothing
-  here controlled or observed the preemption requests, and the
-  dispatch-versus-command-buffer granularity is not known
-  (`infr_core::SUBMIT_BUDGET_NS`'s comment records a 2-CU submit reset at 2.06
-  s; in the GPU gate a single 126-dispatch LFM3 forward waited 2.75 s and
-  completed).
-
-Either way, keeping every dispatch well under 2 s on this GPU avoids it, and no
-submit boundary shortens a dispatch. The RX 580's limit under Linux is amdgpu's
-per-job `lockup_timeout`, a different watchdog: what it counts is the reporter's
-to measure (S0). _(Both measured since: sections 0d and 0e. It is a submit that
-is counted, at about 2 s, on both.)_
+Sections 0d and 0e establish that both Windows TDR and Linux `amdgpu` count a
+**submit** at about 2 s.
 
 ### 0d. Which work is reset: a submit, at about 2 s (2026-11-19 and 2026-11-22)
 
@@ -505,386 +361,65 @@ measure on Linux).
 
 ### S1 and S2, as built and measured (2026-11-19 to 2026-11-22)
 
-**Status (branch `fix/vulkan-submit-bounds`, 2026-11-19).** Done beside the
-slices: every host wait is bounded and a failure poisons the backend with an
-error naming the submit (`device.gpu_wait_timeout_ms`). A fence signalled for
-dropped work is caught ONLY on a forward segment from a non-persistent recorder
-on a queue that writes timestamps, by its missing closing timestamp (section
-0c); decode replays, chained decode, one-shot copies, staging copies and any
-queue without timestamps are not checked, so a reset during a decode replay can
-still hand back wrong logits until the next submit reports the lost device
+**Bounded waits (`device.gpu_wait_timeout_ms`, `gpu_wait.rs`):** every host wait
+is bounded, and a failure poisons the backend with an error naming the submit. A
+fence signalled for dropped work is caught only on a forward segment from a
+non-persistent recorder on a queue that writes timestamps, via its missing
+closing timestamp (section 0c); decode replays, chained decode, one-shot copies,
+staging copies and queues without timestamps are not checked
 ([`bounded-gpu-waits-unverified`](../backlog/bounded-gpu-waits-unverified.md)).
-**S1 done:** the fork's `a35dac2f` is cherry-picked with its message as written;
-on top of it the tuning `DeviceFacts` carry `matrix_units` and
-`dot_accelerated`, `DeviceFacts::slow_class` is the fork's rule, and the initial
-cap is the tuning parameter `submit.initial_dispatches` (`infr tune show`: 64 on
-the `rx580-gcn-radv` and `unknown` fixtures, 128 integrated, 0 elsewhere). The
-brief expected only the GCN snapshot to change; adding a parameter changes all
-seven (each gains that one line and a new hash, so the banner hash changes on
-every device), and no other value moves in any of them; `infr tune show` on both
-real GPUs against a `main` build differs only by that line (0 on the RX 7900
-XTX, 128 on the integrated GPU) and the hash. Verified:
-`initial_submit_cap_follows_the_device_facts` failed with the slow class removed
-from the default (`left: 0, right: 64` for the GCN fixture, 2026-11-18) and
-passes with it; `first_forward_split` (re-run 2026-11-19 on the final branch) on
-the RX 7900 XTX cut the first prefill forward twice with `INFR_FORCE_WAVE64`
-(cap 64), bit-identical to the unsplit forced run, left a single-token forward
-whole, and cut nothing natively; on the integrated GPU, whose own cap of 128
-applies either way, it cut once forced and once native. The GPU gate on the
-branch (2026-11-19, the filter of `docs/testing/gpu-tolerance.md` plus
-`mtp_head_cpu_vulkan_parity`): 652 passed on the RX 7900 XTX and 591 on the
-integrated GPU (`main` at `086ebff0`: 643 and 582); with `INFR_FORCE_WAVE64=1`
-on the XTX 590 passed and 1 failed, the native-device half of
-`first_forward_split`, which forcing makes slow-class and which now skips under
-it (re-run: both pass). The RX 580's reporter has since confirmed S1 on the card
-(section 0e).
 
-**S2 done (branch `fix/vulkan-work-budget`, 2026-11-22).** `crate::work`: the
-tagged prefill GEMMs and multi-row GEMVs
-([`work-bound-gaps`](../backlog/work-bound-gaps.md) names the GEMMs that are not
-tagged), and the non-coopmat flash prefill attention, estimate their GPU time
-before they are recorded (FLOPs over the throughput measured for that kernel in
-the process, else the prior `submit.prior_gflops`, 8 GFLOP/s per compute unit,
-times 8 for an accelerated int8 dot and 16 for matrix units); a dispatch
-estimated past `submit.budget_ms` is cut into ranges of its workgroup grid
-through a `DISPATCH_BASE` twin of its pipeline, each range in a submit of its
-own; and `segment_cut` closes a submit at the next op boundary once its
-estimated work reaches the budget, after the dispatch cap and before the paged
-cadence. The budget is a time because the limit is (sections 0d and 0e): 250 ms,
-an eighth of the 2 s, on an integrated or slow-class device, and 1000 ms (500
-since the second fix round) elsewhere. Decisions are made when a forward is
-recorded; a decode replay tape and a single-row forward are never cut or timed.
+**Initial dispatch cap (S1):** `DeviceFacts` carries `matrix_units` and
+`dot_accelerated`; `DeviceFacts::slow_class` sets `submit.initial_dispatches`
+(64 on slow-class discrete GPUs, 128 integrated, 0 elsewhere). Verified by
+`initial_submit_cap_follows_the_device_facts`, `first_forward_split`, and the RX
+580 reporter's confirmation (section 0e).
 
-What ran, all on 2026-11-22 with the final binary unless said:
+**Work bound (S2, `crate::work`):**
 
-- **The production reproduction completes** on `Vulkan1` at default settings,
-  `infr bench` SmolLM3-3B Q4_K_M, one run per process: `-u 512` with
-  `INFR_NO_I8DOT=1` five of five (5.1 t/s each; 144 dispatches cut into ranges
-  and 869 to 1041 work cuts in a run), `-u 2048 -p 2048` five of five (91.3 to
-  91.9 t/s; 143 dispatches cut, 364 or 365 work cuts), and `-u 2048` with
-  `INFR_NO_I8DOT=1`, whose gate/up GEMV is about 6 s whole, once (5.1 t/s, 811
-  s; 361 dispatches cut, 3675 work cuts). No `LiveKernelEvent` entry of any code
-  was logged during the three batches, and `infr devices` listed both GPUs after
-  every run. An earlier build of the branch, before the last changes, had done
-  the first two batches five of five as well. On `main` the first was reset in
-  every run (section 0c).
-- **Bit-identity under a forced budget of 1 ms** (`tests/work_split_parity.rs`
-  and `attention_prefill_nc_fa_cut_is_bit_identical`), each case against the
-  same graph with the bound off, on both GPUs, natively and with
-  `INFR_FORCE_WAVE64=1`: the per-row GEMV on a two-dimensional and on a one-row
-  grid, the dp4a K-quant and the mmq int8 GEMMs, each device's default tier
-  (`native_gemm_i8cm_q4k_m`, `native_gemm_warp_q8_0_sk_ag` and
-  `native_gemm_warp_f16_sk` on the RX 7900 XTX; `native_gemm_dp4a_q4k`,
-  `native_gemm_mmq_q8_0` and `native_gemm_fma_f16` on the integrated GPU and
-  under forced wave64) and the flash prefill attention. Running the second range
-  over the first one's workgroups failed five of the six parity tests on the RX
-  7900 XTX, and shortening the first range failed four.
-- **Issue 94's class, simulated**
-  (`..._slow_class_forward_under_the_default_budget`: wave64, no matrix kernels,
-  no int8 dot, the RX 580's own prior of 288 GFLOP/s, the default budget): a
-  1024-row forward over SmolLM3's feed-forward shapes on the RX 7900 XTX had two
-  dispatches cut into ranges and three submits opened by the work bound in its
-  first forward, bit-identical to the same forward in one submit. The GEMV there
-  measured about 410 GFLOP/s, so that prior is pessimistic for the XTX; what it
-  is on GCN is the reporter's to measure.
-- **The prior's margin is thin for one shape.** `submit.prior_gflops` is 16 on
-  the 2-CU integrated GPU; its per-row GEMV measured 29.9 GFLOP/s on a 2048 x
-  22016 weight and 18.8 on 22016 x 2048 (the slow-class test's shapes). The
-  budget's eighth of 2 s is what absorbs a prior that is wrong.
-- **Overlapping dispatches, probed on the integrated GPU.** A timed dispatch is
-  bracketed by two timestamps with no barrier before the first, so one that
-  started while earlier work was still running can read short; eight independent
-  GEMV dispatches in one submit read the same throughput as one alone (29.2 to
-  29.9 GFLOP/s over the four probe points). A barrier before the opening stamp
-  would make the reading exact at the cost of serialising those dispatches; not
-  done, since it would change what a slow device runs.
-- **Defaults on the fast path.** `infr tune show` against `main` differs on both
-  GPUs only by the two new lines and the hash (`submit.budget_ms` 1000 and
-  `submit.prior_gflops` 768 on the RX 7900 XTX, 250 and 16 on the integrated
-  GPU). Qwen3-1.7B Q4_K_M at default settings on the RX 7900 XTX: no cut and no
-  timed dispatch in any forward. On the integrated GPU: the dispatch cap's cuts
-  as before, plus three work cuts in the first prefill forward and none after.
-- **No measurable change at default settings.** `infr bench` Qwen3-1.7B Q4_K_M
-  against `main` (`86f90c95`), interleaved, two file copies of each binary, the
-  first copy rotating each round, nothing else running. RX 7900 XTX, twelve
-  rounds: pp512 11538.68 against 11542.07 t/s (-0.03%; the two copies of one
-  binary differ by 0.12% and 0.19%), tg128 469.18 against 469.28 (-0.02%; copies
-  0.01% and 0.00%). A first set of six rounds read -0.21% and -0.06% with copies
-  up to 0.27% and 0.10% apart. Integrated GPU, six rounds: pp512 231.03 against
-  231.06 (-0.01%; copies 0.02% and 0.04%), tg128 27.02 against 27.02 (copies
-  0.06% and 0.19%).
-- **The unit tests fail on the old rule**: with the work arm removed from
-  `segment_cut`, `the_work_cut_closes_a_heavy_segment_of_few_dispatches` fails;
-  with a dispatch never cut, three of `work::tests` fail; with a prior ten times
-  faster, three; with a measurement allowed to lower an estimate twice, one.
-- **Gates.** The GPU gate (its filter is now written out in
-  `docs/testing/gpu-tolerance.md`): 616 passed on the integrated GPU, the
-  tolerance tests among them with the harness workaround removed and no table
-  row changed; on the RX 7900 XTX 676 passed and 1 failed,
-  `gpu_seam_golden_qwen3`. It fails with the same hash on `main` at `86f90c95`
-  (the three fork PRs merged), which the gate of 2026-11-19, before them, did
-  not report, so one of those PRs moved that golden on native lanes (the
-  decode-attention change is the likely one [I]), not this slice; left for the
-  slice that reviews those PRs. With `INFR_FORCE_WAVE64=1` on the RX 7900 XTX
-  616 passed.
+- **Estimation and cutting:** tagged prefill GEMMs/multi-row GEMVs and
+  non-coopmat flash prefill attention estimate GPU time from FLOPs over the
+  process-measured rate (else `submit.prior_gflops`: 8 GFLOP/s per CU, × 8 for
+  `dot_accelerated`, × 16 for `matrix_units`). A dispatch estimated past
+  `submit.budget_ms` (250 ms on integrated/slow-class devices, 500 ms elsewhere)
+  is range-cut via its `DISPATCH_BASE` twin (`rollover`); `segment_cut` closes
+  at the next op boundary once estimated work reaches the budget (so a submit
+  holds up to ~2× budget, at most 1 s or 500 ms on reset-prone devices). Kernels
+  that cannot range-cut are recorded whole (`Split::No` was removed). Decode
+  replays and single-row non-MLA forwards are never cut or timed.
+- **Calibration and sampling invariants:** `WorkModel::calibrate` lowers only
+  untimed kernels within `MAX_PRIOR_GAIN` (sized so two budgets at the floor
+  stay under 2 s, 1.5 s on reset-prone devices: 3 at 250 ms, 2 at 500 ms) and
+  never below measured segment GPU time. Zero-time readings are dropped,
+  intervals are masked by `timestampValidBits`, samples are clamped on the slow
+  side (64× prior), and `WorkModel::record` uses the slowest of the last
+  `TIMED_WINDOW` (4) samples, filling missing slots with the prior so a single
+  fast first sample cannot drop an estimate below the timing threshold. Timed
+  dispatches have no barrier before their opening timestamp (overlapped
+  dispatches in the iGPU probe still read 29.2–29.9 GFLOP/s; left without a
+  barrier to avoid serializing slow devices). Cut recorders wait for submitted
+  buffers before freeing the profiling pool and report all dispatches
+  (`Recorder::total_dispatches`), with `INFR_PROF_OPS` counting a cut dispatch
+  once across its ranges.
+- **Measured verification (2026-11-22):**
+  - Production reproduction on `Vulkan1`: SmolLM3-3B `Q4_K_M` `-u 512` with
+    `INFR_NO_I8DOT=1` completed (5.1 t/s; 72 dispatches cut, 432–434 work cuts),
+    `-u 2048` with `INFR_NO_I8DOT=1` completed (5.1 t/s, 811 s; 361 dispatches
+    cut, 3675 work cuts), and `-u 2048 -p 2048` completed in two observed states
+    (~72–79 and ~87–92 t/s; 72 dispatches cut, 216 work cuts, 802 dispatches
+    reported; cause of the two states open in
+    [`work-bound-gaps`](../backlog/work-bound-gaps.md)).
+  - Bit-identity at forced 1 ms budget (`tests/work_split_parity.rs` and
+    `attention_prefill_nc_fa_cut_is_bit_identical`) passed natively and under
+    `INFR_FORCE_WAVE64=1` on both GPUs.
+  - Default-path overhead vs `main` (`7488e8fc`, two copies per binary, `-r 3`,
+    6–8 rounds): RX 7900 XTX SmolLM3-3B `pp4096 -u 4096` 4556.24 → 4557.78 t/s
+    (+0.03%) and Qwen3-1.7B `pp512` 11662.84 → 11669.40 (+0.06%); Integrated
+    Qwen3-1.7B `pp512` 231.09 → 230.98 (−0.05%).
+  - Untagged MoE bound example: Qwen3-30B-A3B `-u 1024` on the XTX estimates 151
+    ms against 270–288 ms GPU time.
 
-**S2 fix round (2026-11-22, after review).** Six findings, all on the branch:
-
-- **A fast card kept paying for its prior.** No 14B-class dense model is in the
-  cache (Qwen3-14B is not, and is past the download allowance), so SmolLM3-3B at
-  `-u 4096 -p 4096` stood in on the RX 7900 XTX: about the FLOPs a forward of a
-  14B model at 1024 rows has, 1875 ms of estimated work by the prior against 845
-  to 877 ms of GPU time, every GEMM under the timing threshold. Before the fix
-  it took one work cut in EVERY forward and learned nothing (`measured []`). Now
-  a completed segment's GPU time is set against its estimate
-  (`WorkModel::calibrate`): the first forward takes the one cut, its kernels
-  come out at about 27100 GFLOP/s (prior 12288), and every later forward is
-  estimated at about 850 ms and takes none. The correction only lowers, only
-  kernels without a timed dispatch, never past `MAX_PRIOR_GAIN` from the prior,
-  and never takes a segment's estimate under what it measured; a slow device's
-  first forward still runs on the prior. A later, faster segment lowers again,
-  because a short first forward reads close to the prior (a 64-row forward on
-  the XTX: 12798 GFLOP/s) and would otherwise have fixed the estimate.
-- **A bad sample latched.** A timed dispatch that read zero or short set the
-  kernel's estimate to nothing for the process. Zero-time readings are dropped
-  and every reading is bounded by `MAX_PRIOR_GAIN` (8: the watchdog's limit over
-  the reset-prone budget).
-- **The wording overpromised**: the budget is where cutting starts. A submit is
-  closed at the next op boundary, so it can hold about twice the budget, and a
-  dispatch has at most one range per workgroup along the cut dimension. The
-  tuning parameter's description, the changelog and
-  `docs/kernel-tuning/device-memory-submit.md` say so. Not every prefill GEMM is
-  tagged either ([`work-bound-gaps`](../backlog/work-bound-gaps.md) names the
-  ones that are not), and a batched MoE layer is one op whose expert GEMMs carry
-  no estimate: Qwen3-30B-A3B at `-u 1024` on the XTX is estimated at 151 ms a
-  forward and runs 270 to 288 ms. No op records several tagged dispatches
-  (`quant_linear`, `float_linear` and `nc_prefill_gemm` each record one GEMM per
-  `Op::Linear`, read 2026-11-22), so no op can push a submit far past the budget
-  by estimate.
-- **Tests outside the gate, and a silent skip.** The gate's filter was not
-  written down anywhere; it is in `docs/testing/gpu-tolerance.md` now and
-  selects the two ignored lib tests and `work_split_parity` (682 tests listed on
-  2026-11-22). `work_split_parity` skipped, and passed, whenever a backend did
-  not open, a rejected tuning key included; it now skips only with no Vulkan
-  device and no `INFR_DEV`.
-- **The refusal path could not be reached** and is gone, with `Split::No`. A
-  kernel that cannot be cut the way its tag says (a `Flat` tag on a shader that
-  reads `gl_NumWorkGroups`, a `WideGrid` kernel on a three-dimensional grid) is
-  recorded whole.
-- **Recorder**: a cut recorder waits for its submitted buffers before freeing
-  the profiling pool they write to, and reports all of its dispatches (766 a
-  forward where it said 397, SmolLM3-3B `-u 2048` on the integrated GPU); the
-  cut machinery moved to `recorder/work_cut.rs` (a move, visibility aside).
-
-What ran with the final binary, 2026-11-22. Throughput is `infr bench` against
-local `main` (`7488e8fc`), interleaved, two file copies of each binary, the
-first copy rotating every round, `-r 3`; "copies" is how far apart the two
-copies of one binary read, `main` then branch; "load" is the busy cores of 32
-sampled before each round, lowest and highest:
-
-| Device, model, bench                      | Rounds | `main` t/s | Branch t/s | Difference | Copies       | Load         |
-| ----------------------------------------- | ------ | ---------- | ---------- | ---------- | ------------ | ------------ |
-| RX 7900 XTX, Qwen3-1.7B, pp512            | 12     | 11706.98   | 11701.77   | -0.04%     | 0.15%, 0.05% | 0.09 to 0.79 |
-| RX 7900 XTX, Qwen3-1.7B, tg128            | 12     | 469.24     | 469.33     | +0.02%     | 0.01%, 0.02% | 0.13 to 0.50 |
-| RX 7900 XTX, Qwen3-30B-A3B, pp1024        | 6      | 3563.74    | 3565.74    | +0.06%     | 0.02%, 0.31% | 0.17 to 0.50 |
-| RX 7900 XTX, SmolLM3-3B, pp4096 `-u 4096` | 6      | 4562.16    | 4562.15    | -0.00%     | 0.10%, 0.19% | 0.15 to 0.38 |
-| Integrated, Qwen3-1.7B, pp512             | 6      | 231.07     | 231.03     | -0.02%     | 0.01%, 0.04% | 0.22 to 0.94 |
-| Integrated, Qwen3-1.7B, tg128             | 6      | 27.06      | 27.04      | -0.06%     | 0.18%, 0.31% | 0.10 to 0.51 |
-
-- No difference in the table is larger than the spread between two copies of one
-  binary. The SmolLM3 row had a third arm, the branch before this round (one
-  work cut in every forward): 4566.56 t/s, +0.10% against `main`, its copies
-  0.20% apart. So the cut the fix removes was not costing a measurable amount
-  there; what the fix buys is that the cut count no longer depends on a prior
-  nothing corrects. The integrated tg128 figures are printed to one decimal by
-  the bench.
-- **Cuts per forward** (`RUST_LOG=infr_vulkan=debug`): RX 7900 XTX, Qwen3-1.7B
-  pp512 none (estimated 117 ms in the first prefill forward, 41 ms after,
-  against 41 to 43 ms of GPU time) and Qwen3-30B-A3B none; SmolLM3-3B `-u 4096`
-  one in the first forward and none after, where the branch before took one in
-  each. Integrated GPU, Qwen3-1.7B pp512: three work cuts in the first prefill
-  forward and none after, before and after the round.
-- **The integrated GPU's reproduction** completes: SmolLM3-3B `-u 2048 -p 2048`
-  three of three (72.3, 72.5 and 71.7 t/s; 72 dispatches cut and 180 work cuts a
-  forward; both GPUs listed after each run), and `-u 512` with `INFR_NO_I8DOT=1`
-  once (5.1 t/s; 72 dispatches cut and 432 or 434 work cuts a forward). The
-  `-u 2048` throughput is not the 91 t/s recorded above: the same day it read
-  between 72 and 90 with either binary (the next bullet).
-- **The `-u 2048 -p 2048` run reads in two states, about 76 and about 89 t/s.**
-  The first S2 run recorded 91.3 to 91.9 t/s; on 2026-11-22, later, the final
-  binary read the low state (the three runs above) and so did the binary from
-  before the fix round (73.6 t/s), with the same cuts per forward as the first
-  run (72 dispatches cut, 180 work cuts), so the same work took longer on the
-  GPU (about 28 s a forward). An interleaved A/B of the two binaries then (six
-  rounds, one run each of two copies per round, `-r 1`) read 72.6 to 81.0 t/s in
-  its first three rounds and mostly 87.0 to 90.3 from the fourth on, with single
-  runs of either binary in the other state among them (one binary 76.7 then the
-  other 87.0 in consecutive runs; three runs at 89 to 90 then one at 76.5).
-  Means: 81.22 t/s after the fix round against 82.06 before, with the two copies
-  of one binary 3.3% and 1.4% apart, so that set does not compare the binaries.
-  Under one busy core of 32 throughout but for one round at 1.07 (Windows'
-  `CompatTelRunner`). The second fix round's three runs read 73.8, 73.8 and 79.2
-  t/s (its reproductions bullet below), the third with forwards of 23.2 to 26.9
-  s where the other two took 27.4 to 28.4. Qwen3-1.7B `pp512` on the same GPU is
-  steady (231.03 against 231.07 t/s over six rounds).
-- **The GPU tests of this round** (`binary(work_split_parity)`, the two ignored
-  lib tests, `test(gpu_seam_tolerance)`, `binary(first_forward_split)`): 20 of
-  20 on the RX 7900 XTX (354 s) and 20 of 20 on the integrated GPU (671 s),
-  native lanes; with `INFR_FORCE_WAVE64=1` the ten of them outside the tolerance
-  tests passed on both. The full gate was not run in this round.
-- **The unit tests fail without what they guard** (`work::tests`, each change
-  made and undone): with `calibrate` doing nothing, five fail; keeping a
-  zero-time sample, one; without the gain bound on a timed sample, one, and on a
-  segment, one; a segment allowed to raise an estimate, one; a segment
-  correcting a kernel that has a timed dispatch, two; a segment correcting a
-  kernel only once, two; a timed dispatch not replacing what segments learned,
-  one; a zero-time segment kept, one; the bound doubled, two.
-  `work_split_parity` with a misspelt tuning key fails on the RX 7900 XTX where
-  the old file passed, and fails without a device when `INFR_DEV` is set.
-
-**S2 second fix round (2026-11-22, after a second review).** It supersedes parts
-of the block above: the default budget off reset-prone devices is 500 ms, not
-1000; the gain bound is derived from the budget, not a constant 8; and the
-figures of the first round's table for the SmolLM3 row and the two `pp512` rows
-are replaced below (its `tg128` and MoE rows were not re-run: decode is never
-cut, and the MoE forward is estimated at 151 ms under either budget).
-
-- **The last recorder of a forward was still counted short.** The first round
-  fixed `PendingSegment::dispatches`; the recorder a forward ends with is
-  finished by a blocking `Recorder::finish`, and `execute_static` took its open
-  buffer's count. `Recorder::total_dispatches` is the whole count, and
-  `work_split_parity` asserts what a forward reports: with the old line four of
-  its six tests fail on the RX 7900 XTX (99 dispatches reported for 5 uncut and
-  2 cut into 101 ranges, which is 104).
-- **A segment's time could push an untimed kernel to the floor with no
-  evidence.** `calibrate` set the measured time against the whole estimate, so a
-  timed kernel latched on one slow sample made every later segment read fast and
-  the correction landed on the untimed kernels. They are now corrected as if
-  they had taken the whole segment, which can only err slow. Subtracting the
-  timed kernels' estimate from the measured time, as review suggested, was not
-  done: their rate is the slowest of a few samples, so it overstates them, and
-  the overstatement would be handed to the untimed kernels as speed (a timed
-  kernel estimated at 100 ms that really took 50, beside an untimed one whose
-  200 ms prior is exact: measured 250 less 100 leaves 150, and the untimed
-  kernel would be scaled to three quarters of its true time). Two costs. Within
-  the group one factor is shared, so a kernel much slower against its prior than
-  its neighbours still comes out too fast, by at most the gain bound, and only a
-  timed dispatch raises it; nothing was built to provoke that on a GPU. And
-  where a timed kernel carries most of a segment, the untimed ones stay on their
-  priors (the SmolLM3-3B `-u 4096` forward below is estimated at 1098 ms against
-  about 850 ms of GPU time).
-- **The gain bound did not hold what its comment claimed.** A submit holds about
-  two budgets, so a constant 8 let a full submit at the floor run 4 s on a
-  reset-prone device, and it ignored the budget in use. It is now what keeps two
-  budgets of floor-estimated work within the 2 s limit if the prior was exact,
-  1.5 s on a reset-prone device: 3 at 250 ms, 2 at 500 ms, none above 750 or
-  1000 ms. The test that re-derived the constant is replaced by one that builds
-  such a submit and checks its real time, for the defaults and for budgets a
-  user sets.
-- **The gain bound's effect on the estimates.** On the integrated GPU the int8
-  GEMMs were timed at 502 to 770 GFLOP/s before the bound and the flash prefill
-  attention at 170, and the estimates now read about twice the GPU time:
-  Qwen3-1.7B `pp512` 1018 to 1253 ms a forward against 510 to 594, SmolLM3-3B
-  `-u 2048` 55.8 s against 27.4 to 27.6. More cuts by work, no failure and no
-  throughput seen lost: SmolLM3 takes 216 work cuts a forward where it took 180,
-  and Qwen3-1.7B pp512 still runs at 231.0 t/s. On the RX 7900 XTX the timed
-  matrix GEMM is held at 24576 GFLOP/s (27100 to 34952 measured before the
-  bound). Raising the int8 and attention priors toward what was measured would
-  remove the clamp on the integrated GPU, at the price of a less pessimistic
-  first forward on devices nobody measured; not done.
-- **A sample was bounded on the fast side only.** An interval is now taken under
-  the queue's `timestampValidBits` (across a wrap of a narrower counter it read
-  as nearly 2^64 ticks), a sample is held within 64 times its prior on the slow
-  side, and a timed rate is the slowest of the kernel's last four samples
-  instead of the slowest ever, so one outlier is forgotten.
-- **The 1000 ms budget relied on pessimism the calibration removes.** With
-  estimates at real time, twice the budget was 2 s of real work. No reset of the
-  RX 7900 XTX at 2 s was measured, but Windows' `TdrDelay` is not per adapter
-  and the dispatch-count splitter already calls a 1 s forward dangerous on any
-  device, so the default is 500 ms: a full submit of true estimates is 1 s. The
-  four fixture snapshots of devices outside the reset-prone class change by that
-  line and the hash (the RX 7900 XTX's two, the Arc A770's and the RTX 2080
-  Ti's).
-- **The dispatch-cap entry of
-  [`work-bound-gaps`](../backlog/work-bound-gaps.md)** is rewritten against the
-  corrected counts.
-
-What ran with the final binary of this round, 2026-11-22. Same protocol as the
-table above (`main` at `7488e8fc`, two copies of each binary, `-r 3`):
-
-| Device, model, bench                      | Rounds | `main` t/s | Branch t/s | Difference | Copies       | Load         |
-| ----------------------------------------- | ------ | ---------- | ---------- | ---------- | ------------ | ------------ |
-| RX 7900 XTX, SmolLM3-3B, pp4096 `-u 4096` | 6      | 4556.24    | 4557.78    | +0.03%     | 0.03%, 0.15% | 0.21 to 0.77 |
-| RX 7900 XTX, Qwen3-1.7B, pp512            | 8      | 11662.84   | 11669.40   | +0.06%     | 0.28%, 0.32% | 0.17 to 0.65 |
-| Integrated, Qwen3-1.7B, pp512             | 6      | 231.09     | 230.98     | -0.05%     | 0.01%, 0.01% | 0.17 to 2.07 |
-
-- The integrated row's difference is larger than its copies' spread, and is one
-  step of what the bench prints (a tenth of a t/s); its first round was sampled
-  with a browser process at 1.7 cores. Taken as it reads, the branch is 0.05%
-  slower there.
-- **Cuts per forward on the RX 7900 XTX** (`RUST_LOG=infr_vulkan=debug`).
-  SmolLM3-3B `-u 4096`: three work cuts in the first prefill forward (estimated
-  1760 ms), two in every later one (estimated 1098 ms against 846 to 849 ms of
-  GPU time). The 1760 ms is the same forward as the 1875 ms "by the prior" of
-  the first round: 1875 is every dispatch at its prior, and here the forward's
-  later submits were recorded after its first had completed and taught the model
-  its heaviest kernel, so part of it was already estimated lower [I: from the
-  order of events, not traced]. The forward really runs longer than the budget,
-  so one cut is owed; the second comes from the estimate standing above the real
-  time: only the heaviest kernel is timed, at the bound (24576 GFLOP/s), and the
-  others stay on the prior because a segment mostly made of timed work corrects
-  nothing. It costs nothing measurable (the first row). Qwen3-1.7B `pp512`: none
-  (estimated 117 ms, then 59 ms against 41 to 43). Qwen3-30B-A3B `-u 1024`:
-  none.
-- **Cuts per forward on the integrated GPU.** Qwen3-1.7B `pp512`: three by work
-  in the first prefill forward, then four a forward by work or by the dispatch
-  cap, where the cap alone made four before; estimates read about twice the GPU
-  time (the bound of 3 holds the int8 GEMMs at 384 GFLOP/s and the attention at
-  48). SmolLM3-3B `-u 2048`: 72 dispatches cut and 216 work cuts a forward, 802
-  dispatches reported.
-- **The integrated GPU's reproductions** complete: SmolLM3-3B `-u 2048 -p 2048`
-  three of three (73.8, 73.8 and 79.2 t/s), `-u 512` with `INFR_NO_I8DOT=1` one
-  of one (5.1 t/s; 72 dispatches cut and 432 or 434 work cuts a forward), both
-  GPUs listed after each.
-- **`INFR_PROF_OPS` across cut dispatches**, checked by one profiled run of the
-  `-u 2048` reproduction: the per-op tables of the measured forward sum to
-  27311.6 ms against 27266.0 ms of GPU time, with no stamp dropped. A cut
-  dispatch is counted once, with all its ranges under its one label (the tables
-  count 694 dispatches where the forward reports 802; the difference fits the
-  extra ranges, which were not counted separately). The warm-up forwards are not
-  profiled.
-- **The targeted GPU tests**: 20 of 20 on the RX 7900 XTX (369 s) and on the
-  integrated GPU (652 s), native lanes; the ten outside the tolerance tests also
-  with `INFR_FORCE_WAVE64=1`, on both. The full gate was not run by this round.
-- **The unit tests fail without what they guard** (`work::tests`, 20 tests, each
-  change made and undone): `calibrate` doing nothing, six fail; the measured
-  time set against timed kernels' estimates too, two; a timed kernel corrected
-  by a segment, one; no gain bound on a segment, two, or on a timed sample, two;
-  a segment allowed to raise, three; a zero-time segment or sample kept, one
-  each; the gain fixed at 8, one; the bound sized for one budget, one; no margin
-  on a reset-prone device, one; no slow-side bound, one; the slowest sample
-  ever, one; the latest sample only, two; an unmasked interval, one; the default
-  budget back at 1000 ms, five.
-
-**After the third review (2026-11-22), one change of behaviour, not run on a
-GPU.** The comments said that lowering a timed rate takes a window of fast
-readings in a row; it took one, for a kernel's first sample. The prior now
-stands in for the samples a kernel does not have yet (`WorkModel::record`), so
-the claim holds from the first sample, and a first reading can no longer drop an
-estimate under the timing threshold for good. A kernel's first timed sample also
-puts it back at its prior until the window is full, whatever segments had made
-of it. The figures above are from the binary before this: the cut counts of a
-first forward may differ by the few dispatches it takes to fill a window. Host
-tests only (`a_first_fast_sample_does_not_lower_an_estimate_on_its_own` fails
-without it); the GPU tests and the A/B were not repeated.
-
-What it leaves out is in the backlog
-([`work-bound-gaps`](../backlog/work-bound-gaps.md)), among them: the kernels
-without an estimate (some prefill GEMMs and the batched MoE expert GEMM),
-recordings that cannot open submits, the overlap of timed dispatches, the
-dispatch-cap loop judging a forward the work bound already cut, the two states
-of the integrated GPU's SmolLM3 run, the RX 580's limit on the compute ring, and
-the checks that have no test.
+What it leaves out is in [`work-bound-gaps`](../backlog/work-bound-gaps.md).
 
 ### What the bounded waits cost decode (2026-11-19)
 

@@ -27,7 +27,7 @@ use infr_core::tier::{self, AttnSplitCfg};
 use crate::adapter::{ATTN_MAX_CHUNKS, ATTN_SPLIT};
 
 /// The default of `attn_split.decode_min_chunk` on a discrete device in the slow class, the class
-/// PR 105 measured it on (`docs/perf/vulkan-decode-attn-chunk.md`).
+/// PR 105 measured it on (`docs/perf/vulkan-decode.md`, "Decode attention split-K chunk floor").
 pub const SLOW_CLASS_DECODE_MIN_CHUNK: usize = 16;
 
 /// The default of `attn_split.decode_min_chunk` everywhere else: the floor of the prefill rows'

@@ -27,7 +27,7 @@ verification and what phases 0-3 delivered. What is left:
   (`HostPager::pin` reads synchronously, and on Vulkan under the dense/MoE
   session mutex). The tier is I/O-bound by orders of magnitude, so hiding a read
   behind compute has nearly nothing to hide it behind
-  (`docs/perf/vulkan-uma-memory.md`, "What is left is reading fewer bytes, not
+  (`docs/internals/disk-streaming.md`, "What is left is reading fewer bytes, not
   overlapping the reads"). Prefetch only becomes interesting once the arena is
   big enough that the tier stops being I/O-bound. Do not build it before then.
 - **The reader's concurrency, by platform.** `FileBlockIo` splits a block across
@@ -60,10 +60,10 @@ rediscovered:
 - **The per-read file check (2026-11-25): what it leaves.**
   `FileBlockIo::read_block` re-stats every shard a block touched, after the
   read, and fails it by name on a changed length or mtime. Its measured cost is
-  in `docs/perf/playbook.md`, "The per-read file check"; the blocks that matter
-  are experts, a few hundred KiB each. A cheaper form (stat once per request or
-  per forward pass) was not built; it would give up catching a change between
-  two reads of the same request. Windows' `metadata()`
+  in `docs/internals/disk-streaming.md`, "The per-read file check"; the blocks
+  that matter are experts, a few hundred KiB each. A cheaper form (stat once per
+  request or per forward pass) was not built; it would give up catching a change
+  between two reads of the same request. Windows' `metadata()`
   (`GetFileInformationByHandle`) was not measured. What it leaves: a block
   already resident in the DRAM arena before the change keeps being served (it
   holds the bytes the model loaded, so it is consistent, not wrong); nothing

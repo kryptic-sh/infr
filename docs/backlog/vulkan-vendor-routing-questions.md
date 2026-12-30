@@ -5,9 +5,9 @@
 **Tag:** vulkan · perf · **Blocked on:** an Intel Arc Alchemist card (the Arc
 items) and an NVIDIA GPU with cooperative matrix (the NVIDIA item)
 
-What is left of the 2026-07-31 multi-vendor review (`docs/perf/vulkan-review.md`
-has the detail). Each was read off the tree on 2026-12-08 and none has been
-measured.
+What is left of the 2026-07-31 multi-vendor review
+(`docs/perf/vulkan-long-context.md`, "Multi-vendor Vulkan routing and prefill
+gaps"). Each was read off the tree on 2026-12-08 and none has been measured.
 
 - **`gemm.cm8` on Arc.** Default `false` (`gemm.cm8` in
   `crates/infr-vulkan/src/tuning/families/gemm.rs`), because llama.cpp documents

@@ -13,10 +13,10 @@
   the model cache, so only on a cache miss. Look for its `warn!` in such a log.
 - **`bandwidth_probe` is unsafe on a small integrated GPU** and needs a small
   workload of its own. `interconnect_probe` waits on cross-process sharing.
-- **The bounded benches cover little** (docs/setup.md, "Bounded iGPU
-  benchmarks"): no discrete profile, cooperative matrix, or K-tile and DeltaNet
-  variant that needs more shared memory. One cold expert-GEMM sample ran past
-  its budget and has no figure.
+- **The bounded benches cover little** (`docs/perf/benchmarking.md`, "Bounded
+  iGPU benchmarks"): no discrete profile, cooperative matrix, or K-tile and
+  DeltaNet variant that needs more shared memory. One cold expert-GEMM sample
+  ran past its budget and has no figure.
 - **`cargo nextest` at default parallelism runs out of commit**
   (`os error 1455`); the workspace passes with `--test-threads=1`. Limit the
   heavy tests with a nextest group.

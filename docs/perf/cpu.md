@@ -974,11 +974,10 @@ The DeltaNet arm clones `q/k/v` to split borrows; measured ~216 MB of memcpy per
 and nothing to clone at decode. Revisit only if a profile flags DeltaNet
 allocation.
 
-## Measurements moved from the backlog and side docs
+## DeepSeek V4 on the CPU
 
 Each entry keeps the model or shape, the raw number, and the date and hardware
-the source recorded. A CPU-only run has no device driver, so those entries name
-the CPU and leave the driver out.
+the source recorded.
 
 ### DeepSeek V4 compressed layers
 
@@ -1011,16 +1010,16 @@ output digests; no V3.2 model was run), before and after `f2508d21`:
 | 32 x 16384  | 134–143     | 9.5        |
 | 1 x 16384   | 61          | 0.37       |
 
-### DeepSeek V4 CSA layer on the CPU (`models/deepseek-v4.md`, "Compressed layers on the CPU")
+### DeepSeek V4 CSA layer on the CPU
 
 Entry dated 2026-11-16. The CPU's compressed layers skip masked keys and score
 the indexer in parallel (the mechanism, and why the output bits do not change,
-are in the model doc). Measured with `crates/infr-llama/tests/dsv4_cpu_bench.rs`
-(one decode row of one layer at V4-Flash's geometry — 64 heads of 512, raw
-window 128, indexer 64 heads × 128, `top_k` 512 — over random f16 caches; median
-ms; 32 threads on a Ryzen 9 9950X3D, total CPU load 0-3% before and after, no
-other build or bench running). Synthetic and op-level; the real file's per-token
-cost is disk-bound
+are in [`deepseek-v4.md`](../models/deepseek-v4.md)). Measured with
+`crates/infr-llama/tests/dsv4_cpu_bench.rs` (one decode row of one layer at
+V4-Flash's geometry — 64 heads of 512, raw window 128, indexer 64 heads × 128,
+`top_k` 512 — over random f16 caches; median ms; 32 threads on a Ryzen 9
+9950X3D, total CPU load 0-3% before and after, no other build or bench running).
+Synthetic and op-level; the real file's per-token cost is disk-bound
 ([`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)) and was not
 broken down by op. Two interleaved rounds, the commit before (`0be008dd`) then
 `f2508d21` ("pay only for kept V4 compressed blocks"):
@@ -1046,9 +1045,10 @@ and 1683 / 1702 ms after. Its indexer took 16.4 ms of the run before and 0.8 ms
 after (`INFR_PROF_OPS=1`); a first cut split its tiny keys over the pool and
 took 223 ms, which is why a scoring task has a minimum amount of work.
 
-### DeepSeek V4 prefill on the CPU (`models/deepseek-v4-prefill.md`)
+### DeepSeek V4 prefill on the CPU
 
-Entries dated 2026-11-16 (batched) and 2026-11-17 (layer-major).
+Entries dated 2026-11-16 (batched) and 2026-11-17 (layer-major); design and
+residency hints in [`deepseek-v4-prefill.md`](../models/deepseek-v4-prefill.md).
 
 #### Batched prefill
 
@@ -1224,6 +1224,8 @@ disk-bound estimate — the per-token expert bytes at the drive's measured four
 concurrent-read rate (a standalone positioned-read bench) — is 0.77 s, plus
 compute 1.08 s against 1.15 s measured.
 
+## Kernel and model baselines
+
 ### Qwen3-1.7B pp512 and decode
 
 Entry dated 2026-11-14, re-measured 2026-11-15; Windows CPU, 16 threads,
@@ -1354,10 +1356,11 @@ dense model of the same width, trails by about the same ratio on the CPU (pp512
 | Qwen3-1.7B pp512 | 1078.38–1111.61 and 1026.68–1143.06 | 1128.14–1141.88 and 1120.53–1151.13 |
 | Qwen3-1.7B tg128 | 56.83 and 56.72                     | 59.88–60.24                         |
 
-### aarch64 `dotprod` against scalar (`docs/internals/math.md`)
+### aarch64 `dotprod` against scalar
 
 2026-11-19, GitHub-hosted `macos-15` (Apple Silicon) runners, release; CPU
-backend, so no device driver. `kernel_speed_by_tier`, `ns/row`, two runs:
+backend, so no device driver (see [`math.md`](../internals/math.md)).
+`kernel_speed_by_tier`, `ns/row`, two runs:
 
 | Kernel     | run 1 scalar | run 1 `dotprod` | run 1 speed | run 2 scalar | run 2 `dotprod` | run 2 speed |
 | ---------- | -----------: | --------------: | ----------: | -----------: | --------------: | ----------: |
@@ -1380,10 +1383,10 @@ So Qwen3-0.6B Q4_K_M decodes about 8.5× faster than scalar and prefills only
 about 1.9×; pp512 is about 100 t/s on those runners
 ([`aarch64-cpu-kernels`](../backlog/aarch64-cpu-kernels.md)).
 
-### Paired A/B deltas (`docs/internals/math.md`)
+### Paired A/B deltas
 
-2026-11-17, Windows, native builds, eight rounds of three reps, three binaries
-interleaved per round:
+2026-11-17, Windows, native builds (`docs/internals/math.md`), eight rounds of
+three reps, three binaries interleaved per round:
 
 - `head` against `main`, gemma-3-1b pp512: −12.1 t/s (−2.1%), below in 7 of 8
   rounds.
@@ -1392,10 +1395,10 @@ interleaved per round:
 - Baseline builds: gemma-3-1b pp512 −4.0 t/s (−1.1%), below in 5 of 8;
   Qwen3-1.7B pp512 −1.5 t/s (−0.4%), below in 6 of 8.
 
-### Baseline-build op times and whole-model gains (`docs/internals/math.md`)
+### Baseline-build op times and whole-model gains
 
 Qwen3-1.7B Q4_K_M pp512 per-op profile (`INFR_PROF_OPS=1`, the last of two reps,
-16 threads, three alternations):
+16 threads, three alternations; [`math.md`](../internals/math.md)):
 
 - `Attention` per call: baseline build 39.0–40.3 ms before and 3.09–3.19 ms
   after; native 2.90–3.10 (`origin/main`) and 2.93–3.14 (this branch).
@@ -1406,10 +1409,11 @@ Whole-model, median paired gain of the baseline build: Qwen3-1.7B prefill
 +207.9% (3.1×), gemma-3-1b prefill +54.9% (1.55×), reference-mode decode +90.5%
 (1.9×).
 
-### Activation split (`docs/internals/cpu-activations.md`, "Speed with the exact sparse dot")
+### Activation split
 
-2026-11-19. Medians −0.69% to +1.43% against `1b16e66b`, against an A-against-A
-noise of up to 1.22%.
+2026-11-19 ([`cpu-activations.md`](../internals/cpu-activations.md), "Speed with
+the exact sparse dot"). Medians −0.69% to +1.43% against `1b16e66b`, against an
+A-against-A noise of up to 1.22%.
 
 ### Ternary-Bonsai-1.7B Q2_0 against llama.cpp
 
@@ -1440,10 +1444,10 @@ The `tg64@d32768` run was stopped after 44 minutes in infr's first rep (the old
 tg arm prefilled the depth as its timed prompt; it now warms the depth untimed,
 once per rep).
 
-### `target-cpu=native` (`setup.md`)
+### `target-cpu=native`
 
-Ryzen 9 9950X3D; date not stated in the source. Qwen3-0.6B on `--dev cpu`: ~380
-→ ~580 tok/s prefill and ~48 → ~61 tok/s decode.
+Ryzen 9 9950X3D; date not stated in the source (`setup.md`). Qwen3-0.6B on
+`--dev cpu`: ~380 → ~580 tok/s prefill and ~48 → ~61 tok/s decode.
 
 ## A spin pool kept across requests
 

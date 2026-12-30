@@ -12,15 +12,15 @@ while `pp512` holds parity; the depth rows are in `perf/vulkan-long-context.md`,
 **59% of decode GPU time** at d32768 and scales exactly linearly with KV.
 
 The two declined designs, and what the oracle does instead: recorded in
-`docs/perf/playbook.md`, "Attention at decode depth".
+`docs/perf/vulkan-decode.md`, "Attention at decode depth".
 
 **Still open — (b) width by workgroup count.** Choose `w` from `nh * n_chunks`
 against the device CU count rather than from depth. The sweep behind it is in
-`docs/perf/playbook.md`, "Attention at decode depth"; its per-width table is in
-`9df7fbb3^:docs/backlog.md`. Needs shapes the probe never covered — it only
-tested `nh=32 nkv=4 hd=128` — and its per-width numbers were measured against
-the OLD reference, so the ratios overstate the remaining headroom by the 4–8%
-slice 3a already took. Treat it as a mid-depth lever: it does NOT close the
+`docs/perf/vulkan-decode.md`, "Attention at decode depth"; its per-width table
+is in `9df7fbb3^:docs/backlog.md`. Needs shapes the probe never covered — it
+only tested `nh=32 nkv=4 hd=128` — and its per-width numbers were measured
+against the OLD reference, so the ratios overstate the remaining headroom by the
+4–8% slice 3a already took. Treat it as a mid-depth lever: it does NOT close the
 headline gap, where the model is still ~0.64× at d32768. Before leaning on that
 probe again, spend ten minutes on **the unexplained 9.6e-7 drift at w=32** —
 `attn_decode` itself matched `attn_partial` bit for bit when this was looked at,

@@ -57,10 +57,11 @@ through the other sessions.
   - **Slice B (`Q2_0`/`PQ2_0` short turns + 1-warp decode cleanup):** remaining
     open items after reverting the conditional BDA load / `-DNO_SHARED` and
     `mmv_mrow.q2_warp_max_m` experiments (measurements in
-    `docs/perf/playbook.md`, "Reverted `Q2_0`/`PQ2_0` decode and small-m prefill
-    experiments"): per-dtype `m16_wide_out_f_max` (for MX550 `+9%`), and a full
-    1-lane-per-64-elem block refactor of `native_mmv_q2_warp.comp` only if it
-    avoids conditional loads (plus optional precomputed `sum_a` for `NR >= 2`).
+    `docs/perf/vulkan-decode.md`, "Reverted `Q2_0`/`PQ2_0` decode and small-m
+    prefill experiments"): per-dtype `m16_wide_out_f_max` (for MX550 `+9%`), and
+    a full 1-lane-per-64-elem block refactor of `native_mmv_q2_warp.comp` only
+    if it avoids conditional loads (plus optional precomputed `sum_a` for
+    `NR >= 2`).
   - **Slice C (64×64 `mmq_q2_0` SWAR):** vectorize 64×64
     `native_gemm_mmq_q2_0.comp` for `m = 17..64` (SWAR unpack replacing
     byte-at-a-time `rb()`).

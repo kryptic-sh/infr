@@ -10,8 +10,7 @@
 //! and no lock (on Windows each file is open several times over — see [`HANDLES_PER_FILE`]). This
 //! is the deliberate alternative to reaching through the GGUF mmap — the page cache evicts by
 //! recency, which is the pathological policy for the cyclic sweep a forward pass
-//! performs (measured: `docs/perf/vulkan-uma-memory.md`, "Weights that do not fit
-//! memory").
+//! performs (measured: `docs/internals/disk-streaming.md` §10).
 //!
 //! A `gguf-split` model is several files rather than one, and they are addressed end to end in
 //! shard order ([`FileBlockIo::from_handles`]) so a [`BlockExtent`] stays one number. A single-file
@@ -335,7 +334,7 @@ impl BlockIo for FileBlockIo {
         // first as a short read and the change is what explains it. The cost is one `fstat` per
         // shard touched (pieces come in extent order, so skipping a repeat of the previous shard
         // checks each once in the usual case): noise beside a weight block of a megabyte or
-        // more, but not beside a block of a few KiB (`docs/perf/playbook.md`, "The per-read file
+        // more, but not beside a block of a few KiB (`docs/internals/disk-streaming.md`, "The per-read file
         // check", has the measurement).
         let also = || {
             read.as_ref()
@@ -393,7 +392,7 @@ fn named(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
 /// loses to the mapping it replaces, whose faults the kernel issues in parallel for free.
 ///
 /// Those figures are from Linux on NVMe, which is also where the end-to-end gain was measured
-/// (`docs/perf/vulkan-uma-memory.md`). On Windows the same holds only with a handle per concurrent
+/// (`docs/internals/disk-streaming.md` §10). On Windows the same holds only with a handle per concurrent
 /// read: `seek_read` issues `ReadFile` on a handle opened for synchronous I/O, and Windows runs
 /// such a handle's requests one at a time. Measured on the Windows box's NVMe with random 2.75 MB
 /// reads of a 98 GB file: sixteen threads sharing one handle read at the speed of one (0.65 GB/s),

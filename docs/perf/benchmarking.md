@@ -432,6 +432,44 @@ is in `crates/infr-vulkan/src/segmenter.rs`: the bounds and the cut decision
 (`SegmentLimits`) and the window of unwaited segments (`InFlight`). The
 estimate, the ratchet and per-segment GPU time stay where they were.
 
+### Bounded iGPU benchmarks (2026-10-09)
+
+The following synthetic `bench_support` runs were made headlessly and serially
+on native Windows with `Vulkan1` (AMD Radeon(TM) Graphics, integrated RDNA2).
+Confirm the integrated index with `infr devices` on your machine before setting
+`INFR_DEV`. No model download is needed. Run from a headless terminal; process
+launchers should use no-window process creation and drain both output streams.
+
+```powershell
+$env:INFR_DEV = "Vulkan1"
+$env:INFR_MEASURE = "1"
+cargo test --release --locked --offline -p infr-vulkan --test small_m_bench --test attn_dsplit_probe --test attn_ktile_probe --test gemm_bench --test moe_id_gemv_real_dims -- --include-ignored --nocapture --test-threads=1
+```
+
+These binaries select small integrated shapes before allocating test buffers.
+Their shared `bench_support` helper reports the selected device, capabilities,
+built kernels, logical-operation and actual-dispatch counts, and
+record/submit/wait wall time. Integrated submissions contain one logical
+operation; the dispatch cap is checked before submission. The completed-batch
+budget stops further batches, **not a dispatch already running**. Cold timings
+are separate, and stopped or insufficient samples produce no throughput result.
+One cold expert-GEMM sample stopped in the combined validation run; this is not
+complete timing coverage of every case. TDR settings and production submission
+policies are unchanged.
+
+Attention retains finite/nonzero reference checks and its numerical tolerance.
+MoE checks all grid formats, both projection orientations and every bank after
+execution; integrated coverage is scaled parity, not real-dimension performance.
+The original discrete timing budgets still fail on incomplete required samples.
+`gemm_bench` uses zero inputs for performance only and does not establish
+parity.
+
+Unsupported cooperative-matrix and shared-memory-heavy variants are reported
+before recording, not replaced with another kernel under the same label. On this
+device that excludes direct cooperative-matrix GEMMs, non-FA attention, DeltaNet
+variants and the `w128` K-tile. Those paths, discrete-device execution and other
+vendors remain unverified by this Windows run.
+
 ## Validating Vulkan work
 
 Any change touching `infr-vulkan` (kernels, recorder, adapter, pager) must run

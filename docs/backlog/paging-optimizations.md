@@ -14,9 +14,9 @@ counters `INFR_PAGER_STATS` reports. What follows is what it left open.
   §4.1. The macOS and Windows arms are only checked for plausible figures (the
   `*_live_probe_is_plausible` tests, which pass on CI's macOS and Windows legs);
   neither has been benchmarked against a cap. The Linux 7.44 GB / 0.38 t/s
-  figure (`docs/perf/vulkan-uma-memory.md`) was taken under the old rule and was
-  not re-measured; under an 8 GB cap the new rule takes about half as much, for
-  the Vulkan tiers too.
+  figure (`docs/internals/disk-streaming.md`, §10) was taken under the old rule
+  and was not re-measured; under an 8 GB cap the new rule takes about half as
+  much, for the Vulkan tiers too.
 - **The unified-memory path's sizing is unverified.** An iGPU/APU streams
   `DISK → GPU-accessible RAM` with no host cache (`HostPager::stream_only`,
   selected by `DeviceCaps::unified_memory`). The mechanism, its coverage on a

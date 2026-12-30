@@ -295,6 +295,13 @@ bench runner) but takes minutes there on its cache-busting weight sets.
 ([`vulkan-sharing-on-windows`](backlog/vulkan-sharing-on-windows.md)). Name the
 binaries to run instead.
 
+On Windows, for memory-constrained local workspace checks, use
+`cargo nextest run --workspace --locked --offline --test-threads=1` and
+`cargo test --workspace --locked --offline -- --test-threads=1`.
+Default-parallel nextest exhausted Windows commit capacity during validation;
+serial runs passed the whole workspace without changing assertions or the page
+file.
+
 ### Windows memory accounting
 
 On a discrete GPU the mapped pages a resident upload read are released from the
@@ -324,51 +331,6 @@ available memory falls 0.33 GB instead of 3.6 GB for the F16 file. Re-run on
 ERNIE-4.5-21B-A3B tests among them, and available memory sampled every 2 s over
 the whole run never fell below 24821 MiB. Only the minimum over the run was
 recorded, not a figure per test.
-
-### Bounded iGPU benchmarks (2026-10-09)
-
-The following synthetic benchmarks were run headlessly and serially on native
-Windows with `Vulkan1` (AMD Radeon(TM) Graphics, integrated RDNA2). Confirm the
-integrated index with `infr devices` on your machine before setting `INFR_DEV`.
-No model download is needed. Run from a headless terminal; process launchers
-should use no-window process creation and drain both output streams.
-
-```powershell
-$env:INFR_DEV = "Vulkan1"
-$env:INFR_MEASURE = "1"
-cargo test --release --locked --offline -p infr-vulkan --test small_m_bench --test attn_dsplit_probe --test attn_ktile_probe --test gemm_bench --test moe_id_gemv_real_dims -- --include-ignored --nocapture --test-threads=1
-```
-
-These binaries select small integrated shapes before allocating test buffers.
-Their shared `bench_support` helper reports the selected device, capabilities,
-built kernels, logical-operation and actual-dispatch counts, and
-record/submit/wait wall time. Integrated submissions contain one logical
-operation; the dispatch cap is checked before submission. The completed-batch
-budget stops further batches, **not a dispatch already running**. Cold timings
-are separate, and stopped or insufficient samples produce no throughput result.
-One cold expert-GEMM sample stopped in the combined validation run; this is not
-complete timing coverage of every case. TDR settings and production submission
-policies are unchanged.
-
-Attention retains finite/nonzero reference checks and its numerical tolerance.
-MoE checks all grid formats, both projection orientations and every bank after
-execution; integrated coverage is scaled parity, not real-dimension performance.
-The original discrete timing budgets still fail on incomplete required samples.
-`gemm_bench` uses zero inputs for performance only and does not establish
-parity.
-
-Unsupported cooperative-matrix and shared-memory-heavy variants are reported
-before recording, not replaced with another kernel under the same label. On this
-device that excludes direct cooperative-matrix GEMMs, non-FA attention, DeltaNet
-variants and the `w128` K-tile. Those paths, discrete-device execution and other
-vendors remain unverified by this Windows run.
-
-On Windows, for memory-constrained local workspace checks, use
-`cargo nextest run --workspace --locked --offline --test-threads=1` and
-`cargo test --workspace --locked --offline -- --test-threads=1`.
-Default-parallel nextest exhausted Windows commit capacity during validation;
-serial runs passed the whole workspace without changing assertions or the page
-file.
 
 ## Where the platforms differ
 

@@ -591,34 +591,6 @@ pub fn prefill_logits_metal_session(
     Ok((logits, stats))
 }
 
-/// Speculative VERIFY on the Metal seam: one batched forward of `tokens`' un-cached suffix with
-/// the LM head on every suffix row. Returns the [m, vocab] logits plus the graph-execute
-/// seconds, and leaves the session's KV + `cached` covering all of `tokens` — the caller
-/// commits the accepted prefix and the next call's prefix diff overwrites whatever was
-/// speculatively written past it.
-#[cfg(target_os = "macos")]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a separate input of the run"
-)]
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn verify_dense_metal2(
-    mtl: &infr_metal::MetalBackend,
-    g: &Gguf,
-    cfg: &Config,
-    ec: &EngineConfig,
-    token_embd: TokenEmbd<'_>,
-    ple: Option<&PerLayerEmbd>,
-    tokens: &[u32],
-    state: &mut Option<SeamKv>,
-    want_ctx: usize,
-) -> AResult<(Vec<f32>, f64)> {
-    let out = verify_dense_metal_session(
-        mtl, g, cfg, ec, token_embd, ple, tokens, state, want_ctx, false, None,
-    )?;
-    Ok((out.logits, out.exec_secs))
-}
-
 /// DiffusionGemma validation: a causal prefill of `tokens` (a fresh one-shot forward, no
 /// session) through the CPU reference backend, returning the LAST token's raw (pre-softmax, post-
 /// softcap) logits. Rides the ordinary per-token decode loop (`max_new = 1`, the one generated

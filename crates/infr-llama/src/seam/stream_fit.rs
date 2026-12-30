@@ -12,16 +12,6 @@ use super::*;
 // `budgets_agree_with_the_allocator_ceiling` and `fit_math_and_placement_pick_the_same_rung`
 // guard the drift.
 
-/// Will the KV cache a placement/fit decision is pricing actually RING (SWA rows capped at
-/// `window + chunk`)? The config/env gate AND f16/q8 on BOTH sides — the same pair of conditions
-/// the runner applies. A low-bit side keeps full-context caches, so pricing it as a ring would
-/// hand out a context the allocation cannot honor.
-pub fn placement_ring(cfg: &Config, ec: &EngineConfig, k_fmt: DType, v_fmt: DType) -> bool {
-    kv_ring_wanted(cfg, ec)
-        && matches!(k_fmt, DType::F16 | DType::Q8_0)
-        && matches!(kv_v_fmt(cfg, k_fmt, v_fmt), DType::F16 | DType::Q8_0)
-}
-
 /// Bytes a FULLY-RESIDENT dense session needs at one EXPLICIT prefill chunk height and KV format
 /// pair: weights + the exact KV allocation ([`kv_bytes_estimate_fmt`]) + the activation reserve
 /// ([`dense_act_reserve_with_kv`]). The arithmetic both the fit math and the placement sweep compare

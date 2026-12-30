@@ -417,6 +417,7 @@ pub(super) fn vulkan_host_tier(
 
 /// A KV cache placement put wholly or partly in system RAM beside streamed weights: the window,
 /// how it divides ([`kv_spill_split`]) and its formats.
+#[cfg(any(test, not(target_os = "macos")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StreamedSpill {
     pub(super) ctx: usize,
@@ -426,6 +427,7 @@ pub(super) struct StreamedSpill {
 }
 
 /// The weights' host tier as priced before it is built ([`price_host_tier`]).
+#[cfg(any(test, not(target_os = "macos")))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct HostTierPlan {
     /// What the user asked (`paging.dram`, `paging.dram_bypass`).
@@ -453,6 +455,7 @@ pub(super) struct HostTierPlan {
 /// its size, and a spill that does not fit beside it is refused naming both. Under
 /// `system_placement`, the host tier is always disabled (weights are already in GPU-accessible
 /// system memory).
+#[cfg(any(test, not(target_os = "macos")))]
 pub(super) fn price_host_tier(
     ec: &EngineConfig,
     available: Option<u64>,

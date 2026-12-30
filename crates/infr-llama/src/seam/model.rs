@@ -230,9 +230,16 @@ pub(crate) struct SlotPool {
     pub(crate) slots: Vec<Option<crate::seam::SeamKv>>,
     last_used: Vec<u64>,
     /// Per slot, the tenant whose request last wrote its cached tokens
-    /// ([`crate::parallel::visible_score`]); `None` is the shared, untenanted cache.
+    /// ([`visible_score`]); `None` is the shared, untenanted cache.
     tenants: Vec<Option<u32>>,
     tick: u64,
+}
+
+/// A slot's prefix score as the request of `tenant` may use it: the slot's cached tokens are
+/// visible only to the tenant they were written under (`None` is the one shared, untenanted cache),
+/// so another tenant's slot offers nothing to continue or to seed from.
+pub(crate) fn visible_score(slot_tenant: Option<u32>, tenant: Option<u32>, score: usize) -> usize {
+    if slot_tenant == tenant { score } else { 0 }
 }
 
 /// Pure continuation-slot selection (the "this conversation continuing" arm of [`SlotPool::pick`],
@@ -315,6 +322,10 @@ pub struct DenseSession<B, X = ()> {
     /// cloned per token (R6).
     pub(crate) cfg: std::sync::Arc<crate::EngineConfig>,
     /// Backend-specific extension state (see the struct doc); `()` for the backends with none.
+    #[cfg_attr(
+        target_os = "macos",
+        expect(dead_code, reason = "only read by Vulkan session pins")
+    )]
     pub(crate) ext: X,
 }
 
@@ -439,7 +450,7 @@ impl SlotPool {
             prompt: &[u32],
             tenant: Option<u32>,
         ) -> usize {
-            crate::parallel::visible_score(
+            visible_score(
                 tenants[i],
                 tenant,
                 slots[i].as_ref().map_or(0, |s| s.prefix_score(prompt)),
@@ -684,6 +695,7 @@ impl SeamModel {
 
     /// gemma4-E2B per-layer embedding tensors — threaded into the seam runners by callers that
     /// drive `generate_dense_vulkan_session` directly (`crate::parallel::ParallelSeam`).
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(crate) fn per_layer_embd(&self) -> Option<&PerLayerEmbd> {
         self.per_layer_embd.as_ref()
     }

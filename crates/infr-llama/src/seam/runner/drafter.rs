@@ -126,7 +126,7 @@ impl DrafterCore {
         let binder = crate::seam::binders::metal_upload_bind(mtl.as_ref());
         Self::open_with(
             mtl.clone(),
-            Some(mtl),
+            Some(mtl.clone()),
             &*binder,
             g,
             cfg,

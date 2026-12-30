@@ -92,13 +92,7 @@ fn pick_recycle(
         .map(|(idx, _, _, _)| idx)
 }
 
-/// A slot's prefix score as the request of `tenant` may use it: the slot's cached tokens are
-/// visible only to the tenant they were written under (`None` is the one shared, untenanted cache),
-/// so another tenant's slot offers nothing to continue or to seed from. Twin of the pick in
-/// `seam::model::SlotPool`, which applies the same rule.
-pub(crate) fn visible_score(slot_tenant: Option<u32>, tenant: Option<u32>, score: usize) -> usize {
-    if slot_tenant == tenant { score } else { 0 }
-}
+use crate::seam::model::visible_score;
 
 /// One KV slot: its cache (moved OUT while a request holds it, so the generation gets the
 /// `&mut Option<SeamKv>` the runner wants without holding the pool lock), plus the bookkeeping the

@@ -6,19 +6,25 @@ use infr_core::tier::{ATTN_MROWS_CHUNK, ATTN_SPLIT, SPLIT_K_END_ROWS};
 mod room;
 #[cfg(test)]
 pub use room::POST_KV_DEVICE_RESERVE;
+#[cfg(any(test, not(target_os = "macos")))]
+pub use room::staging_past_reserve;
 #[cfg(all(test, not(target_os = "macos")))]
 pub use room::vram_settle_reads;
 #[cfg(not(target_os = "macos"))]
 pub use room::{VRAM_SETTLE_STEP, settle_vram_reading};
-pub use room::{placement_room, room_with_reclaimable, staging_past_reserve};
+pub use room::{placement_room, room_with_reclaimable};
 
 mod layer_major;
 #[cfg(test)]
 pub use layer_major::HOST_LAYER_MAJOR_MIN_ROWS;
+#[cfg(any(test, not(target_os = "macos")))]
+pub use layer_major::forced_layer_major_bytes;
+#[cfg(not(target_os = "macos"))]
+pub use layer_major::stream_layer_major_bytes;
 pub use layer_major::{
-    forced_layer_major_bytes, host_layer_major, layer_major_act_bytes, layer_major_prefill,
-    layer_major_row_bytes, layer_major_segment_rows, layer_major_segments, layer_major_this_prompt,
-    session_layer_major_bytes, stream_layer_major_bytes,
+    host_layer_major, layer_major_act_bytes, layer_major_prefill, layer_major_row_bytes,
+    layer_major_segment_rows, layer_major_segments, layer_major_this_prompt,
+    session_layer_major_bytes,
 };
 
 /// Honest activation/scratch reservation for a DENSE model's placement decision: the transient
@@ -969,6 +975,7 @@ pub struct PlacementPins {
     /// dense streaming tier rather than letting `dense_resident_fits` (which deliberately omits
     /// the post-KV reserve to keep resident-admitted sessions from flapping on small room
     /// jitter) override the streamed fit back to resident.
+    #[cfg(not(target_os = "macos"))]
     pub(super) dense_stream_fit: std::sync::OnceLock<()>,
     /// Set when the session's available VRAM cannot fit `per_layer_token_embd.weight` on device
     /// (Gemma 3n / E2B), so placement and the runner fall back to host-gathering it
@@ -1025,6 +1032,7 @@ impl PlacementPins {
             ubatch: Default::default(),
             moe_chunk_cap: Default::default(),
             default_ubatch: default_ubatch_rows(caps),
+            #[cfg(not(target_os = "macos"))]
             dense_stream_fit: Default::default(),
             host_ple: Default::default(),
             act_over_reserve_reported: Default::default(),
@@ -1039,6 +1047,7 @@ impl PlacementPins {
 
     /// These pins for a session on `vk`, whose `logits.decode_row` says whether its decode logits
     /// row takes device bytes ([`logits_row_bytes`]).
+    #[cfg(not(target_os = "macos"))]
     pub(crate) fn with_decode_logits_of(mut self, vk: &infr_vulkan::VulkanBackend) -> Self {
         self.logits_direct = infr_vulkan::decode_logits_direct(vk);
         self
@@ -1046,6 +1055,7 @@ impl PlacementPins {
 
     /// Set whether the session's backend executes through the planned activation arena
     /// ([`Backend::act_arena`]).
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(crate) fn with_act_arena(mut self, active: bool) -> Self {
         self.act_arena = active;
         self
@@ -1053,6 +1063,7 @@ impl PlacementPins {
 
     /// Set whether the session's backend can use the room of the non-flash score tile
     /// ([`Backend::attn_score_tile`]).
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(crate) fn with_score_tile(mut self, priced: bool) -> Self {
         self.score_tile = priced;
         self
@@ -1060,6 +1071,7 @@ impl PlacementPins {
 
     /// Set whether the session's backend routes `head_dim == 256` causal non-SWA prefill through
     /// FlashAttention-2 ([`Backend::attn_flash_hd256`]).
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(crate) fn with_flash_hd256(mut self, active: bool) -> Self {
         self.flash_hd256 = active;
         self
@@ -1068,6 +1080,7 @@ impl PlacementPins {
     /// [`for_caps`](Self::for_caps) for a Vulkan session of the model `cfg` on a backend whose
     /// `moe.int8_experts` fact is `moe_experts_int8` ([`moe_experts_run_int8`]): its prefill chunk
     /// is capped as that model needs ([`moe_small_m_chunk_cap`]).
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(crate) fn for_model(
         caps: &infr_core::backend::Capabilities,
         cfg: &Config,
@@ -1090,6 +1103,7 @@ impl PlacementPins {
     }
 
     /// Whether `SeamModel::clamp_default_ctx` admitted this session via `streamed_preload_fit`.
+    #[cfg(not(target_os = "macos"))]
     pub(crate) fn is_dense_stream_fit(&self) -> bool {
         self.dense_stream_fit.get().is_some()
     }
@@ -1138,6 +1152,7 @@ fn with_placement_pins<R>(f: impl FnOnce(&PlacementPins) -> R) -> R {
 }
 
 /// Whether this thread is inside a [`PlacementScope`].
+#[cfg(any(test, not(target_os = "macos")))]
 fn in_placement_scope() -> bool {
     CURRENT_PINS.with(|c| c.borrow().is_some())
 }
@@ -1186,6 +1201,7 @@ pub fn debug_assert_pins_for(be: &dyn Backend) {
 
 /// [`debug_assert_pins_for`], and that a [`PlacementScope`] is active at all: the check for the
 /// Vulkan-only paths (placement, a session's generation), which never run on the fallback pins.
+#[cfg(not(target_os = "macos"))]
 pub fn debug_assert_scope_for(be: &dyn Backend) {
     debug_assert!(
         in_placement_scope(),
@@ -1199,6 +1215,7 @@ pub fn debug_assert_scope_for(be: &dyn Backend) {
 /// session's, or a test that pinned a chunk), checked to be for `be`'s class, else a fresh one
 /// made for `be` ([`PlacementPins::for_caps`]), held for the whole call so every runner step and
 /// the placement before it read the same pins.
+#[cfg(any(test, not(target_os = "macos")))]
 pub fn enter_backend_scope(be: &dyn Backend) -> Option<PlacementScope> {
     if in_placement_scope() {
         debug_assert_pins_for(be);
@@ -1216,6 +1233,7 @@ pub fn enter_backend_scope(be: &dyn Backend) -> Option<PlacementScope> {
 /// [`enter_backend_scope`] for a Vulkan run of the model `cfg`: the scope in force (the caller's,
 /// or a fresh one for `be`) gets that model's prefill chunk cap ([`moe_small_m_chunk_cap`]) before
 /// anything reads a chunk height. A scope serves one model; the cap only ever lowers it.
+#[cfg(any(test, not(target_os = "macos")))]
 pub fn enter_model_scope(be: &dyn Backend, cfg: &Config) -> Option<PlacementScope> {
     let scope = enter_backend_scope(be);
     pin_model_chunk_cap(cfg, be);
@@ -1232,6 +1250,7 @@ pub struct PlacementScope {
 }
 
 impl PlacementScope {
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(crate) fn enter(pins: std::sync::Arc<PlacementPins>) -> Self {
         let prev = CURRENT_PINS.with(|c| c.borrow_mut().replace(pins));
         Self { prev }
@@ -1248,6 +1267,7 @@ impl Drop for PlacementScope {
 /// yet — the placement sweeps' spelling, which keeps the first decision (a racing second sweep
 /// must not move a height an earlier one already priced buffers against). A sweep that must be
 /// able to LOWER a height another decision pinned uses [`repin_ubatch_lower`] instead.
+#[cfg(any(test, not(target_os = "macos")))]
 pub(super) fn pin_ubatch(rows: usize) {
     with_placement_pins(|p| {
         let _ = p.ubatch.compare_exchange(
@@ -1334,6 +1354,7 @@ pub fn host_ple_pinned() -> bool {
 /// Pin the current session scope to host-gathered `per_layer_token_embd.weight` (`gpu_ple = false`).
 /// Idempotent (`OnceLock`). Must only be called inside an active session `PlacementScope` so the
 /// process-wide fallback pins are never mutated.
+#[cfg(not(target_os = "macos"))]
 pub fn pin_host_ple() {
     debug_assert!(
         in_placement_scope(),

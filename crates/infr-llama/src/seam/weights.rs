@@ -630,3 +630,22 @@ impl BoundWeights {
         std::sync::Arc::as_ptr(&self.weights)
     }
 }
+
+/// The layer index of a `blk.{l}.…_exps…` tensor name.
+pub(super) fn exps_layer(name: &str) -> Option<usize> {
+    if !name.contains("_exps") {
+        return None;
+    }
+    name.strip_prefix("blk.")
+        .and_then(|r| r.split('.').next())
+        .and_then(|l| l.parse::<usize>().ok())
+}
+
+/// Whether `name` is a stacked expert-bank weight (`ffn_{gate,up,down}_exps` or fused
+/// `ffn_gate_up_exps`) — the ONLY tensors Expert Parallelism shards; everything else is replicated.
+pub(super) fn is_expert_bank(name: &str) -> bool {
+    name.ends_with("ffn_gate_exps.weight")
+        || name.ends_with("ffn_up_exps.weight")
+        || name.ends_with("ffn_down_exps.weight")
+        || name.ends_with("ffn_gate_up_exps.weight")
+}

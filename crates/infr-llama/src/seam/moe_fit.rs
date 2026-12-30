@@ -2,16 +2,6 @@
 
 use super::*;
 
-/// The layer index of a `blk.{l}.…_exps…` tensor name.
-pub(super) fn exps_layer(name: &str) -> Option<usize> {
-    if !name.contains("_exps") {
-        return None;
-    }
-    name.strip_prefix("blk.")
-        .and_then(|r| r.split('.').next())
-        .and_then(|l| l.parse::<usize>().ok())
-}
-
 /// The model's layers whose expert banks all stay resident: one of them is rewritten on the host
 /// at load ([`crate::weights::rewritten_at_load`]), so it has no mapped bytes to page, and a
 /// layer's banks are paged all together or not at all.
@@ -488,13 +478,4 @@ pub fn paged_load_held(
         )),
         staging,
     ))
-}
-
-/// Whether `name` is a stacked expert-bank weight (`ffn_{gate,up,down}_exps` or fused
-/// `ffn_gate_up_exps`) — the ONLY tensors Expert Parallelism shards; everything else is replicated.
-pub(super) fn is_expert_bank(name: &str) -> bool {
-    name.ends_with("ffn_gate_exps.weight")
-        || name.ends_with("ffn_up_exps.weight")
-        || name.ends_with("ffn_down_exps.weight")
-        || name.ends_with("ffn_gate_up_exps.weight")
 }

@@ -64,6 +64,7 @@ use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
 pub use refusals::{refuse_unimplemented_arch, refuse_unimplemented_arch_on};
 use session_init::{InitCtx, init_session, session_stable};
 use setup::{HostFeed, ModelDims, Sampling, host_feed, model_dims, reply_room, settle_sampling};
+#[cfg(not(target_os = "macos"))]
 pub(super) use setup::{
     gpu_embed_active, gpu_embed_active_tensors, gpu_ple_active, gpu_ple_active_tensors,
 };

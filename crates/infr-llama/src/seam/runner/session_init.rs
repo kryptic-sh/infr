@@ -478,6 +478,13 @@ struct KvAlloc {
 /// Size the KV cache for `want_ctx`, refuse one that cannot be allocated, and allocate it.
 fn alloc_kv(
     cx: &InitCtx<'_>,
+    #[cfg_attr(
+        target_os = "macos",
+        expect(
+            unused_variables,
+            reason = "only inspected by Vulkan heap/VRAM diagnostics"
+        )
+    )]
     fresh: &Option<Loaded>,
     live: &crate::seam::kv_spill::LiveCtx,
     want_ctx: usize,
@@ -488,6 +495,7 @@ fn alloc_kv(
         be,
         c,
         ec,
+        #[cfg(not(target_os = "macos"))]
         prebound,
         kv_ring,
         ..

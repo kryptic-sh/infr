@@ -20,22 +20,22 @@ enum SpecDraftMode {
 
 enum SpecBackend {
     Cpu {
-        target_session: CpuSession,
-        draft_session: Option<CpuSession>,
-        specialized_drafter: Option<SpecializedDrafter>,
+        target_session: Box<CpuSession>,
+        draft_session: Option<Box<CpuSession>>,
+        specialized_drafter: Option<Box<SpecializedDrafter>>,
     },
     #[cfg(not(target_os = "macos"))]
     Vulkan {
         dev: Option<usize>,
         target_session: Option<Box<DenseVulkanSession>>,
         draft_session: Option<Box<DenseVulkanSession>>,
-        specialized_drafter: Option<SpecializedDrafter>,
+        specialized_drafter: Option<Box<SpecializedDrafter>>,
     },
     #[cfg(target_os = "macos")]
     Metal {
         target_session: Option<Box<crate::seam::model::DenseMetalSession>>,
         draft_session: Option<Box<crate::seam::model::DenseMetalSession>>,
-        specialized_drafter: Option<SpecializedDrafter>,
+        specialized_drafter: Option<Box<SpecializedDrafter>>,
     },
 }
 
@@ -68,8 +68,8 @@ impl SpecChat {
             },
             k,
             backend: SpecBackend::Cpu {
-                target_session: CpuSession::default(),
-                draft_session: (!is_specialized).then(CpuSession::default),
+                target_session: Box::new(CpuSession::default()),
+                draft_session: (!is_specialized).then(|| Box::new(CpuSession::default())),
                 specialized_drafter: None,
             },
             owner: Default::default(),
@@ -87,7 +87,7 @@ impl SpecChat {
             },
             k,
             backend: SpecBackend::Cpu {
-                target_session: CpuSession::default(),
+                target_session: Box::new(CpuSession::default()),
                 draft_session: None,
                 specialized_drafter: None,
             },
@@ -248,11 +248,11 @@ impl SpecChat {
                     let target_ctx =
                         crate::seam::one_shot_ctx(self.target.config(), self.target.engine_cfg());
                     let draft_ctx = target_ctx.min(draft.config().n_ctx_train);
-                    *specialized_drafter = Some(SpecializedDrafter::open_cpu(
+                    *specialized_drafter = Some(Box::new(SpecializedDrafter::open_cpu(
                         &self.target,
                         draft,
                         draft_ctx,
-                    )?);
+                    )?));
                 }
                 Ok(())
             }
@@ -286,11 +286,11 @@ impl SpecChat {
                         }
                         SpecDraftMode::Specialized(draft) => {
                             let draft_ctx = ts.max_ctx.min(draft.config().n_ctx_train);
-                            *specialized_drafter = Some(SpecializedDrafter::open_vulkan(
+                            *specialized_drafter = Some(Box::new(SpecializedDrafter::open_vulkan(
                                 &self.target,
                                 draft,
                                 draft_ctx,
-                            )?);
+                            )?));
                         }
                         SpecDraftMode::Ngram { .. } => {}
                     }
@@ -317,11 +317,11 @@ impl SpecChat {
                         }
                         SpecDraftMode::Specialized(draft) => {
                             let draft_ctx = ts.max_ctx.min(draft.config().n_ctx_train);
-                            *specialized_drafter = Some(SpecializedDrafter::open_metal(
+                            *specialized_drafter = Some(Box::new(SpecializedDrafter::open_metal(
                                 &self.target,
                                 draft,
                                 draft_ctx,
-                            )?);
+                            )?));
                         }
                         SpecDraftMode::Ngram { .. } => {}
                     }
@@ -411,7 +411,9 @@ impl SpecChat {
             ) => self.target.generate_spec_cpu_tokens(
                 target_session,
                 draft,
-                draft_session.as_mut().expect("cpu draft session opened"),
+                draft_session
+                    .as_deref_mut()
+                    .expect("cpu draft session opened"),
                 prompt_tokens,
                 max_new,
                 self.k,
@@ -427,7 +429,7 @@ impl SpecChat {
                 SpecDraftMode::Specialized(_),
             ) => {
                 let drafter = specialized_drafter
-                    .as_mut()
+                    .as_deref_mut()
                     .expect("ensure_sessions opened specialized drafter");
                 self.target.generate_spec_with_cpu_tokens(
                     target_session,
@@ -484,7 +486,7 @@ impl SpecChat {
             ) => {
                 let ts = target_session.as_mut().expect("ensure_sessions opened it");
                 let drafter = specialized_drafter
-                    .as_mut()
+                    .as_deref_mut()
                     .expect("ensure_sessions opened specialized drafter");
                 self.target.generate_spec_with_vulkan_tokens(
                     ts,
@@ -543,7 +545,7 @@ impl SpecChat {
             ) => {
                 let ts = target_session.as_mut().expect("ensure_sessions opened it");
                 let drafter = specialized_drafter
-                    .as_mut()
+                    .as_deref_mut()
                     .expect("ensure_sessions opened specialized drafter");
                 self.target.generate_spec_with_metal_tokens(
                     ts,

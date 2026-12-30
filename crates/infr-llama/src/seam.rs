@@ -68,18 +68,20 @@ pub(crate) use weights::{BoundWeights, SeamKv};
 #[cfg(all(test, not(target_os = "macos")))]
 use binders::DenseStreamParams;
 pub(crate) use binders::cpu_bind_with;
+use binders::cpu_upload_bind;
 #[cfg(all(test, not(target_os = "macos")))]
 use binders::decide_dense_residency;
 #[cfg(all(test, not(target_os = "macos")))]
 use binders::decide_dense_stream_budget;
 #[cfg(target_os = "macos")]
 use binders::metal_upload_bind;
+#[cfg(not(target_os = "macos"))]
+use binders::warm_binder;
 #[cfg(all(test, not(target_os = "macos")))]
 use binders::{
     BDA_ELEMENT_UNIT_MAX, check_bda_dense_chunk_cap, check_bda_element_cap,
     chunk_covered_dense_tensor, dense_multi_gpu_guard, dense_shape_dims, run_dense_oneshot,
 };
-use binders::{cpu_upload_bind, warm_binder};
 #[cfg(not(target_os = "macos"))]
 pub use binders::{expert_parallel_devices, pipeline_devices, tensor_parallel_devices};
 #[cfg(all(test, not(target_os = "macos")))]
@@ -102,22 +104,25 @@ pub use forced::{
 };
 #[cfg(not(target_os = "macos"))]
 pub(crate) use forced::{forced_ctx_vulkan, forced_run_vulkan, greedy_tail_vulkan};
+use host_tier::cpu_paged_store;
 pub(crate) use host_tier::report_host_paging;
-use host_tier::{StreamedSpill, cpu_paged_store, price_host_tier};
+#[cfg(any(test, not(target_os = "macos")))]
+use host_tier::{StreamedSpill, price_host_tier};
 #[cfg(test)]
 use host_tier::{cpu_kv_bytes, cpu_repack_reserve};
 #[cfg(not(target_os = "macos"))]
 use host_tier::{host_arena_bytes, vulkan_host_tier};
+#[cfg(not(target_os = "macos"))]
 use kv_size::largest_fitting_ctx;
 #[cfg(all(test, not(target_os = "macos")))]
 pub(crate) use kv_size::paged_fit_candidates;
 pub use kv_size::window_ring_rows;
 pub(crate) use kv_size::{
     DSV4_TIER_BUFS, Dsv4CompBuf, KvAlign, MIN_SESSION_CTX, dsv4_comp_bufs, kv_bytes_estimate_fmt,
-    kv_fit_ctx_in_budget_for, kv_fit_fmts, kv_floor_alloc_bytes, kv_init_allocs, kv_init_bytes,
-    kv_ladder_fmts, kv_layer_alloc_bytes, kv_recurrent_alloc_bytes, kv_ring_for, kv_ring_wanted,
-    kv_row_elems, kv_rows_at, kv_session_fmts, kv_side_elems, kv_slot_allocs, kv_v_fmt,
-    moe_kv_estimate, q4_ple_state_bytes, q4_ple_state_elems, refuse_unallocatable_kv,
+    kv_fit_ctx_in_budget_for, kv_fit_fmts, kv_init_allocs, kv_init_bytes, kv_ladder_fmts,
+    kv_layer_alloc_bytes, kv_recurrent_alloc_bytes, kv_ring_for, kv_row_elems, kv_rows_at,
+    kv_session_fmts, kv_side_elems, kv_slot_allocs, kv_v_fmt, placement_ring, q4_ple_state_bytes,
+    q4_ple_state_elems, refuse_unallocatable_kv,
 };
 #[cfg(test)]
 pub(crate) use kv_size::{
@@ -126,23 +131,25 @@ pub(crate) use kv_size::{
 };
 #[cfg(not(target_os = "macos"))]
 pub(crate) use kv_size::{kv_fit_ctx_for, paged_fit_ctx};
-pub(crate) use kv_spill::{
-    CtxRung, KvSplit, adopt_retake, kv_spill_cap, kv_spill_reserve, kv_spill_reserve_terms,
-    kv_spill_split, post_load_ctx, reclamp_ctx_to_live_room, refuse_spill_short_of_reserve,
-    refuse_unhostable_forks, refuse_unhostable_kv, retake_needed, spill_room_held,
-    spill_split_held, spill_ubatch,
-};
+#[cfg(any(test, not(target_os = "macos")))]
+pub(crate) use kv_size::{kv_floor_alloc_bytes, kv_ring_wanted, moe_kv_estimate};
 #[cfg(test)]
-use kv_spill::{ForkSource, reclamp_ctx_with_host, refuse_unhostable_forks_with_host};
+use kv_spill::reclamp_ctx_with_host;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use kv_spill::{
+    CtxRung, adopt_retake, kv_spill_cap, kv_spill_reserve_terms, kv_spill_split, post_load_ctx,
+    refuse_spill_short_of_reserve, refuse_unhostable_forks, retake_needed, spill_room_held,
+    spill_ubatch,
+};
+#[cfg(all(test, not(target_os = "macos")))]
+use kv_spill::{ForkSource, refuse_unhostable_forks_with_host};
+#[cfg(any(test, not(target_os = "macos")))]
+pub(crate) use kv_spill::{KvSplit, refuse_unhostable_kv, spill_split_held};
 #[cfg(test)]
 pub(crate) use kv_spill::{LiveCtx, refuse_unpriced_kv};
+pub(crate) use kv_spill::{kv_spill_reserve, reclamp_ctx_to_live_room};
 #[cfg(all(test, not(target_os = "macos")))]
 use moe_fit::moe_resident_load_held_for;
-#[cfg(not(target_os = "macos"))]
-use moe_fit::{
-    exps_layer, is_expert_bank, moe_pool_blocks, moe_pool_slots, moe_resident_load_held,
-    moe_role_of, paged_bank, staging_ring_vram_charge, unpaged_expert_bytes, unpaged_expert_layers,
-};
 #[cfg(all(test, not(target_os = "macos")))]
 pub(crate) use moe_fit::{moe_bank_pages, moe_max_slot, moe_page_floor, pager_ring_over};
 #[cfg(not(target_os = "macos"))]
@@ -150,11 +157,19 @@ pub(crate) use moe_fit::{
     moe_expert_budget, moe_expert_layers, moe_kv_and_act_at, moe_resident_rung, paged_load_held,
     pager_ring_bytes, pager_ring_vram_bytes, pager_ring_vram_over, paging_cache_budget,
 };
+#[cfg(not(target_os = "macos"))]
+use moe_fit::{
+    moe_pool_blocks, moe_pool_slots, moe_resident_load_held, moe_role_of, paged_bank,
+    staging_ring_vram_charge, unpaged_expert_bytes, unpaged_expert_layers,
+};
 #[cfg(test)]
 pub(crate) use moe_promote::next_promotable;
 #[cfg(test)]
 use moe_promote::{MOE_PROMOTE_RETRY, confirm_promotion, plan_promotion};
 pub(crate) use moe_promote::{MoePromotion, promote_moe_expert_layer};
+#[cfg(any(test, not(target_os = "macos")))]
+use placement::pin_ubatch;
+use placement::repin_ubatch_lower;
 #[cfg(all(test, not(target_os = "macos")))]
 use placement::vram_settle_reads;
 #[cfg(test)]
@@ -165,26 +180,25 @@ pub(crate) use placement::{
     POST_KV_DEVICE_RESERVE, dense_act_reserve_at, dense_act_reserve_for, dense_act_reserve_for_kv,
     moe_experts_run_int8, moe_small_m_chunk_cap,
 };
+#[cfg(any(test, not(target_os = "macos")))]
 pub(crate) use placement::{
-    PlacementPins, PlacementScope, claim_act_over_reserve_report, debug_assert_pins_for,
-    debug_assert_scope_for, dense_act_reserve_with_kv, enter_backend_scope, enter_model_scope,
-    extra_slot_logits_rows, forced_layer_major_bytes, host_layer_major, host_ple_pinned,
+    PlacementPins, enter_backend_scope, enter_model_scope, forced_layer_major_bytes,
+    logits_row_bytes, staging_past_reserve,
+};
+pub(crate) use placement::{
+    PlacementScope, claim_act_over_reserve_report, debug_assert_pins_for,
+    dense_act_reserve_with_kv, extra_slot_logits_rows, host_layer_major, host_ple_pinned,
     host_tier_bytes, kv_spill_priced, layer_major_act_bytes, layer_major_prefill,
     layer_major_row_bytes, layer_major_segment_rows, layer_major_segments, layer_major_this_prompt,
-    logits_row_bytes, pin_model_chunk_cap, placement_room, room_with_reclaimable,
-    session_layer_major_bytes, staging_past_reserve, stream_layer_major_bytes, ubatch_candidates,
-    ubatch_rows, ubatch_rows_parallel, user_pinned_ubatch,
+    pin_model_chunk_cap, placement_room, room_with_reclaimable, session_layer_major_bytes,
+    ubatch_candidates, ubatch_rows, ubatch_rows_parallel, user_pinned_ubatch,
 };
 #[cfg(not(target_os = "macos"))]
-use placement::{
-    VRAM_SETTLE_STEP, backend_chunk_scope, pin_host_tier, pin_ubatch, repin_ubatch_lower,
-    settle_vram_reading,
-};
+use placement::{VRAM_SETTLE_STEP, backend_chunk_scope, pin_host_tier, settle_vram_reading};
+#[cfg(not(target_os = "macos"))]
+pub(crate) use placement::{debug_assert_scope_for, stream_layer_major_bytes};
 #[cfg(not(target_os = "macos"))]
 pub(crate) use placement::{dense_stream_fit_pinned, pin_dense_stream_fit, pin_host_ple};
-#[cfg(target_os = "macos")]
-#[cfg(test)]
-use placement::{pin_ubatch, repin_ubatch_lower};
 pub(crate) use runner::{apply_weight_scales, read_scalar_weight_scale};
 #[cfg(not(target_os = "macos"))]
 use stream_fit::dense_stream_resident_held;
@@ -194,7 +208,7 @@ pub(crate) use stream_fit::{
     dense_stream_budget_at, dense_stream_fit_ctx, dense_stream_floor, dense_stream_groups,
     dense_stream_load_held, dense_stream_max_slot, dense_stream_plan, dense_stream_pool_slots,
     dense_stream_pools, dense_stream_spill_budget_at, fit_dense_default_with_ple,
-    log_host_ple_fallback, net_of_preload_weight_overhead, pin_streamed_fit_rung, placement_ring,
+    log_host_ple_fallback, net_of_preload_weight_overhead, pin_streamed_fit_rung,
     resident_load_held, should_fallback_host_ple_for_placement, weight_arena_floor,
     weight_upload_units_for, with_preload_weight_overhead,
 };
@@ -216,13 +230,14 @@ pub(crate) use verify::{
 #[cfg(target_os = "macos")]
 pub(crate) use verify::{
     prefill_logits_metal_session, verify_dense_metal_session, verify_dense_metal_session_with_taps,
-    verify_dense_metal2, verify_rows_metal,
+    verify_rows_metal,
 };
 #[cfg(not(target_os = "macos"))]
 pub(crate) use verify::{
     prefill_logits_vulkan_session, verify_dense_vulkan, verify_dense_vulkan_session,
     verify_dense_vulkan_session_with_taps, verify_rows_vulkan,
 };
+use weights::{exps_layer, is_expert_bank};
 
 /// A LAZILY-dequantized host f32 token-embedding table, threaded through the seam runners in place
 /// of a `&[f32]`.

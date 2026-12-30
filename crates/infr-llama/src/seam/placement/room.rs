@@ -102,6 +102,7 @@ pub fn placement_room(memory: &dyn DeviceMemory, spill: bool) -> (u64, u64) {
 /// is allocated, so the ring and those bytes are never held together: a load that leaves room for
 /// the reserve beside the weights had room for the ring while it uploaded them. Every budget that
 /// holds this back holds the reserve too, directly or inside [`kv_spill_reserve`].
+#[cfg(any(test, not(target_os = "macos")))]
 pub fn staging_past_reserve(staging: u64, reserve: u64) -> u64 {
     staging.saturating_sub(reserve)
 }

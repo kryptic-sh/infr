@@ -65,6 +65,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("attn_temp", C5a),
     ("bw_check", C5a),
     ("bw_scan", C5a),
+    ("cast_half", C5a),
     ("compress_pool", C5a),
     ("conv1d_shift", C5a),
     ("conv1d_silu", C1),

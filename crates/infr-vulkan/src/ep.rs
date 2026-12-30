@@ -47,10 +47,9 @@
 //! One MoE arch (qwen3moe: split gate/up, softmax gating, `norm_w`, no shared expert), `W`-general as
 //! long as `W | n_expert`, experts RESIDENT (no pager) on each rank. Deferred: shared-expert
 //! placement (qwen35moe / llama4 `MoeSharedExpertAdd`), the paged expert path, DeltaNet-MoE /
-//! gemma4-MoE / Scout, and compute/comms overlap. The GPU-resident decode-replay / embed-gather /
-//! gpu-sample fast paths are turned OFF via [`infr_core::backend::Backend::capabilities`] so the runner takes the static
-//! host-embed + host-sample per-token `execute` path (keeps the residual `hidden` a bound Input the
-//! segment executor hands through) — the same lever pipeline/TP use.
+//! gemma4-MoE / Scout, and compute/comms overlap. The GPU-resident decode fast paths (decode
+//! replay, embed-gather, GPU sampling, argmax) stay ON; only `gpu_penalties` stays OFF because
+//! the LM-head tail segment sits after the last `Op::MoeFfn` cut without RoPE/Attention.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -136,6 +135,9 @@ struct Segment {
     needed: Vec<TensorId>,
     /// The MoE `dst` partial produced at the end of this segment (all-reduced), or `None` for the last.
     reduce: Option<TensorId>,
+    /// Whether this segment contains any position-dependent op (so a `replay_only` decode plan
+    /// requires every rank's sub-plan here to be `decode_replay_ready`).
+    pos_dep: bool,
 }
 
 /// The lowered + partitioned form of a graph, built once per plan on first execute.
@@ -420,6 +422,9 @@ impl ExpertParallelBackend {
                 needed.extend(rd);
                 needed.extend(wr);
             }
+            let pos_dep = lowered.ops[lo..hi]
+                .iter()
+                .any(crate::multi::op_is_position_dependent);
             // One compiled plan per rank: clone the segment, set the rank's ep_band on its MoeFfn.
             let mut plans = Vec::with_capacity(w);
             for (r, rank) in self.ranks.iter().enumerate() {
@@ -435,6 +440,7 @@ impl ExpertParallelBackend {
                 plans,
                 needed: needed.into_iter().collect(),
                 reduce,
+                pos_dep,
             });
             lo = hi;
         }
@@ -472,19 +478,14 @@ impl Backend for ExpertParallelBackend {
 
     fn capabilities(&self) -> Capabilities {
         // The ranks' most conservative caps (see `crate::multi::conservative_capabilities`) with
-        // the GPU-resident fast paths the EP segment executor does not model turned OFF: the
-        // runner then takes the classic host-embed + host-sample static per-token `execute` path
-        // (keeps the residual `hidden` a bound Input the executor hands through). The attention
+        // the GPU-resident decode fast paths (decode_replay, embed_gather, gpu_sample,
+        // gpu_sample_full_vocab, argmax_rows, argmax_prob) LEFT ON. `gpu_penalties` stays OFF
+        // because the LM-head tail segment sits after the last `Op::MoeFfn` cut with no
+        // RoPE/Attention to drive `penalties_dyn` + `hist_log` under decode replay. The attention
         // qkv/dense fuses are LEFT ON — attention is replicated (not sharded) under EP, so fused
         // projections run identically on every rank.
         let mut c = crate::multi::conservative_capabilities(&self.ranks);
-        c.decode_replay = false;
-        c.embed_gather = false;
-        c.gpu_sample = false;
-        c.gpu_sample_full_vocab = false;
         c.gpu_penalties = false;
-        c.argmax_rows = false;
-        c.argmax_prob = false;
         // The segment executor hands `hidden` between ranks through its own buffers; the caller's
         // is only read at the start of a step.
         c.graph_input_inplace = false;
@@ -624,6 +625,37 @@ impl Backend for ExpertParallelBackend {
             }
         }
         Ok(())
+    }
+
+    fn max_decode_chain(&self) -> usize {
+        // Multi-GPU synchronizes across ranks between segments on every token, so decode steps do
+        // not chain into a single cross-token submission.
+        1
+    }
+
+    fn decode_replay_ready(&self, plan: &dyn Plan, _bindings: &Bindings) -> bool {
+        let Some(ep) = plan.as_any().downcast_ref::<EpPlan>() else {
+            return false;
+        };
+        if ep.graph.no_decode_replay {
+            return false;
+        }
+        let mut guard = ep.prepared.lock().expect("ep plan poisoned");
+        if guard.is_none() {
+            match self.prepare(&ep.graph) {
+                Ok(prep) => *guard = Some(prep),
+                Err(_) => return false,
+            }
+        }
+        let prep = guard.as_ref().expect("prepared just set");
+        let empty = Bindings::new();
+        prep.segments.iter().any(|s| s.pos_dep)
+            && prep.segments.iter().filter(|s| s.pos_dep).all(|s| {
+                s.plans
+                    .iter()
+                    .enumerate()
+                    .all(|(r, p)| self.ranks[r].decode_replay_ready(p.as_ref(), &empty))
+            })
     }
 
     fn sync(&self) -> Result<()> {
@@ -824,5 +856,114 @@ mod tests {
             err.to_string().contains("differ in dtype"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn ep_lowering_accepts_embed_gather_before_moe_and_sample_argmax_after() {
+        let (ne, n_expert, nff, vocab) = (32usize, 4usize, 32usize, 64usize);
+        let mut g = Graph::new();
+        let tok_ids = g.input(TensorDesc::new(vec![1], DType::I32));
+        let w_embd = g.weight(TensorDesc::new(vec![vocab, ne], DType::Q8_0));
+        let hidden = g.internal(TensorDesc::new(vec![1, ne], DType::F32));
+        let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+        let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+        let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+        let w_lm = g.weight(TensorDesc::new(vec![vocab, ne], DType::F32));
+        let moe = g.internal(TensorDesc::new(vec![1, ne], DType::F32));
+        let logits = g.output(TensorDesc::new(vec![1, vocab], DType::F32));
+        let u_in = g.input(TensorDesc::new(vec![1], DType::F32));
+        let argmax_id = g.output(TensorDesc::new(vec![1], DType::F32));
+        let sample_id = g.output(TensorDesc::new(vec![1], DType::F32));
+
+        // Segment 0: EmbedGather -> MoeFfn (cut after op 1)
+        g.push(Op::EmbedGather {
+            ids: tok_ids,
+            table: w_embd,
+            dst: hidden,
+            rows: 1,
+            ne: ne as u32,
+            scale: 1.0,
+        });
+        g.push(Op::MoeFfn {
+            x: hidden,
+            router_x: hidden,
+            router,
+            gate_exps: gate,
+            up_exps: gate,
+            down_exps: down,
+            in_scale: None,
+            down_scale: None,
+            fused_gate_up: false,
+            dst: moe,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: 1,
+            n_ff_exp: nff as u32,
+            scale: 1.0,
+            act: Activation::Silu,
+            gating: MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            router_b: None,
+            gate_exps_b: None,
+            up_exps_b: None,
+            down_exps_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+            ungated: false,
+            router_ne: 0,
+        });
+        // Segment 1: residual Add -> LM head -> Argmax + Sample
+        g.push(Op::Add {
+            a: hidden,
+            b: moe,
+            dst: hidden,
+            n: ne as u32,
+        });
+        g.push(Op::Linear {
+            x: hidden,
+            weight: w_lm,
+            dst: logits,
+            m: 1,
+            in_f: ne as u32,
+            out_f: vocab as u32,
+            w_off: 0,
+        });
+        g.push(Op::Argmax {
+            x: logits,
+            dst: argmax_id,
+            n: vocab as u32,
+            rows: 1,
+        });
+        g.push(Op::Sample {
+            x: logits,
+            u: u_in,
+            dst: sample_id,
+            n: vocab as u32,
+            top_k: 4,
+            temp: 0.8,
+            top_p: 0.9,
+            min_p: 0.05,
+        });
+
+        let lowered = lower_ep_graph(&g, 2, n_expert)
+            .expect("EP lowering must accept EmbedGather before MoeFfn and Argmax/Sample after");
+        assert_eq!(lowered.segments, vec![(2, Some(moe)), (6, None)]);
+        assert_eq!(
+            lowered.lowered.tensors[hidden.0 as usize].kind,
+            TensorKind::Input
+        );
+        assert_eq!(
+            lowered.lowered.tensors[moe.0 as usize].kind,
+            TensorKind::Input
+        );
+        assert!(lowered.boundary.contains(&hidden));
+        assert!(lowered.boundary.contains(&moe));
+        assert_eq!(lowered.reduce_bytes, ne * 4);
+        assert_eq!(lowered.reduce_dtype, DType::F32);
     }
 }

@@ -448,3 +448,124 @@ fn attn_temp_rejects_sharded_width_not_divisible_by_world() {
         "unexpected error: {msg}"
     );
 }
+
+#[test]
+fn tp_lowering_accepts_embed_gather_penalties_argmax_and_sample() {
+    let ne = 8usize;
+    let vocab = 16usize;
+    let mut g = Graph::new();
+    let tok_ids = g.input(TensorDesc::new(vec![1], DType::I32));
+    let w_embd = g.weight(TensorDesc::new(vec![vocab, ne], DType::Q8_0));
+    let hidden = g.internal(TensorDesc::new(vec![1, ne], DType::F32));
+    let w_col = g.weight(TensorDesc::new(vec![16, ne], DType::F32));
+    let w_row = g.weight(TensorDesc::new(vec![ne, 16], DType::F32));
+    let w_lm = g.weight(TensorDesc::new(vec![vocab, ne], DType::F32));
+    let h = g.internal(TensorDesc::new(vec![1, 16], DType::F32));
+    let sub = g.internal(TensorDesc::new(vec![1, ne], DType::F32));
+    let logits = g.output(TensorDesc::new(vec![1, vocab], DType::F32));
+    let hist = g.input(TensorDesc::new(vec![8], DType::U32));
+    let state = g.input(TensorDesc::new(vec![vocab], DType::U32));
+    let u_in = g.input(TensorDesc::new(vec![1], DType::F32));
+    let argmax_id = g.output(TensorDesc::new(vec![1], DType::F32));
+    let sample_id = g.output(TensorDesc::new(vec![1], DType::F32));
+
+    // Segment 0: EmbedGather -> col Linear -> row Linear (cut after op 2)
+    g.push(Op::EmbedGather {
+        ids: tok_ids,
+        table: w_embd,
+        dst: hidden,
+        rows: 1,
+        ne: ne as u32,
+        scale: 1.0,
+    });
+    g.push(Op::Linear {
+        x: hidden,
+        weight: w_col,
+        dst: h,
+        m: 1,
+        in_f: ne as u32,
+        out_f: 16,
+        w_off: 0,
+    });
+    g.push(Op::Linear {
+        x: h,
+        weight: w_row,
+        dst: sub,
+        m: 1,
+        in_f: 16,
+        out_f: ne as u32,
+        w_off: 0,
+    });
+    // Segment 1: residual Add reads cross-cut `hidden` + `sub` -> LM head -> Penalties -> Argmax + Sample
+    g.push(Op::Add {
+        a: hidden,
+        b: sub,
+        dst: hidden,
+        n: ne as u32,
+    });
+    g.push(Op::Linear {
+        x: hidden,
+        weight: w_lm,
+        dst: logits,
+        m: 1,
+        in_f: ne as u32,
+        out_f: vocab as u32,
+        w_off: 0,
+    });
+    g.push(Op::Penalties {
+        x: logits,
+        hist,
+        state,
+        n: vocab as u32,
+        prompt_len: 1,
+        seed_len: 1,
+        last_n: 8,
+        repeat: 1.1,
+        presence: 0.0,
+        frequency: 0.0,
+        pos: 0,
+    });
+    g.push(Op::Argmax {
+        x: logits,
+        dst: argmax_id,
+        n: vocab as u32,
+        rows: 1,
+    });
+    g.push(Op::Sample {
+        x: logits,
+        u: u_in,
+        dst: sample_id,
+        n: vocab as u32,
+        top_k: 4,
+        temp: 0.8,
+        top_p: 0.9,
+        min_p: 0.05,
+    });
+
+    let role = |tid| {
+        if tid == w_col {
+            TpRole::Column
+        } else if tid == w_row {
+            TpRole::Row
+        } else {
+            TpRole::Replicated
+        }
+    };
+    let lowered = lower_tp_graph(&g, 2, role, |_| false)
+        .expect("TP lowering must accept EmbedGather, Penalties, Argmax, and Sample");
+    assert_eq!(lowered.segments, vec![(3, Some(sub)), (8, None)]);
+    // Both `sub` (all-reduced boundary) and `hidden` (cross-cut replicated scratch) are promoted
+    // to Input so persistent per-rank buffers carry them across the cut.
+    assert_eq!(
+        lowered.lowered.tensors[hidden.0 as usize].kind,
+        TensorKind::Input
+    );
+    assert_eq!(
+        lowered.lowered.tensors[sub.0 as usize].kind,
+        TensorKind::Input
+    );
+    assert!(lowered.promoted_boundary.contains(&hidden));
+    assert!(lowered.promoted_boundary.contains(&sub));
+    // Only `sub` is all-reduced.
+    assert_eq!(lowered.reduce_spec, Some((ne * 4, DType::F32)));
+}

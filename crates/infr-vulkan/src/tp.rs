@@ -45,13 +45,13 @@
 //! # Scope (v1, correctness-first)
 //!
 //! Dense attention models only (Qwen3/Llama/Gemma-dense); MoE / qwen35 DeltaNet / gemma-E2B /
-//! diffusion-gemma are rejected up front (they need per-op sharding beyond this slice). The
-//! GPU-resident fast paths (decode replay / embed-gather / gpu-sample / argmax) AND the fused
-//! qkv / gate-up weight concatenations are turned OFF via [`infr_core::backend::Backend::capabilities`], so the runner takes the
-//! classic host-embed + host-sample static path over SEPARATE q/k/v/gate/up projections — each a
-//! cleanly sliceable weight + op. Generalizes to any world size `W` that divides `n_head`, `n_kv`
-//! and `n_ff`; the all-reduce data path is `W`-general, only its ring/tree schedule optimization is
-//! deferred (v1 does an all-to-all-ish exchange).
+//! diffusion-gemma are rejected up front (they need per-op sharding beyond this slice). The fused
+//! qkv / gate-up weight concatenations are turned OFF via [`infr_core::backend::Backend::capabilities`]
+//! so each projection is a cleanly sliceable weight + op, while the GPU-resident decode fast paths
+//! (decode replay, embed-gather, GPU sampling, argmax) stay ON (except `gpu_penalties`, whose
+//! tail segment has no RoPE/attention for `penalties_dyn` + `hist_log`). Generalizes to any world
+//! size `W` that divides `n_head`, `n_kv` and `n_ff`; the all-reduce data path is `W`-general,
+//! only its ring/tree schedule optimization is deferred (v1 does an all-to-all-ish exchange).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -82,6 +82,9 @@ struct Segment {
     /// (including on the last segment when the graph ends in a row-parallel `Op::Linear`), or
     /// `None` when the segment has no trailing row-parallel cut.
     reduce: Option<TensorId>,
+    /// Whether this segment contains any position-dependent op (so a `replay_only` decode plan
+    /// requires every rank's sub-plan here to be `decode_replay_ready`).
+    pos_dep: bool,
 }
 
 /// The lowered + partitioned form of a graph, built once per plan on first execute.
@@ -239,6 +242,7 @@ impl TensorParallelBackend {
         let mut lo = 0usize;
         for (hi, reduce) in seg_specs {
             let sub = crate::multi::segment(&lowered, lo..hi);
+            let pos_dep = sub.ops.iter().any(crate::multi::op_is_position_dependent);
             let mut plans = Vec::with_capacity(w);
             for rank in &self.ranks {
                 plans.push(rank.compile(&sub)?);
@@ -254,6 +258,7 @@ impl TensorParallelBackend {
                 plans,
                 needed: needed.into_iter().collect(),
                 reduce,
+                pos_dep,
             });
             lo = hi;
         }
@@ -295,18 +300,13 @@ impl Backend for TensorParallelBackend {
 
     fn capabilities(&self) -> Capabilities {
         // The ranks' most conservative caps (see `crate::multi::conservative_capabilities`) with
-        // every fast path the TP lowering does not model turned OFF: the runner then takes the
-        // classic host-embed + host-sample static path over SEPARATE q/k/v/gate/up projections
-        // (combined_gu=false forces fuse_qkv AND fuse_gu off — each projection is a cleanly
-        // sliceable weight + op), which is the only shape TP shards.
+        // the GPU-resident decode fast paths (decode_replay, embed_gather, gpu_sample,
+        // gpu_sample_full_vocab, argmax_rows, argmax_prob) LEFT ON. `combined_gu=false` forces
+        // fuse_qkv AND fuse_gu off so each projection is a cleanly sliceable weight + op;
+        // `gpu_penalties` stays OFF because the LM-head tail segment sits after the last FFN cut
+        // with no RoPE/Attention to drive `penalties_dyn` + `hist_log` under decode replay.
         let mut c = crate::multi::conservative_capabilities(&self.ranks);
-        c.decode_replay = false;
-        c.embed_gather = false;
-        c.gpu_sample = false;
-        c.gpu_sample_full_vocab = false;
         c.gpu_penalties = false;
-        c.argmax_rows = false;
-        c.argmax_prob = false;
         c.combined_gu = false;
         c.gated_rmsnorm = false;
         // The lowering rewrites the graph per rank and gathers the sharded results, so a caller
@@ -551,6 +551,37 @@ impl Backend for TensorParallelBackend {
             }
         }
         Ok(())
+    }
+
+    fn max_decode_chain(&self) -> usize {
+        // Multi-GPU synchronizes across ranks between segments on every token, so decode steps do
+        // not chain into a single cross-token submission.
+        1
+    }
+
+    fn decode_replay_ready(&self, plan: &dyn Plan, bindings: &Bindings) -> bool {
+        let Some(tp) = plan.as_any().downcast_ref::<TpPlan>() else {
+            return false;
+        };
+        if tp.graph.no_decode_replay {
+            return false;
+        }
+        let mut guard = tp.prepared.lock().expect("tp plan poisoned");
+        if guard.is_none() {
+            match self.prepare(&tp.graph, bindings) {
+                Ok(prep) => *guard = Some(prep),
+                Err(_) => return false,
+            }
+        }
+        let prep = guard.as_ref().expect("prepared just set");
+        let empty = Bindings::new();
+        prep.segments.iter().any(|s| s.pos_dep)
+            && prep.segments.iter().filter(|s| s.pos_dep).all(|s| {
+                s.plans
+                    .iter()
+                    .enumerate()
+                    .all(|(r, p)| self.ranks[r].decode_replay_ready(p.as_ref(), &empty))
+            })
     }
 
     fn sync(&self) -> Result<()> {

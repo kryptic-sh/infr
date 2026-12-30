@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use infr_core::backend::{Backend, Capabilities};
 use infr_core::error::Result;
-use infr_core::graph::{Graph, TensorKind};
+use infr_core::graph::{Graph, Op, TensorKind};
 use infr_core::tensor::TensorId;
 
 use crate::{VulkanBackend, be};
@@ -57,10 +57,38 @@ pub fn refuse_scratch_across_cuts(graph: &Graph, ends: &[usize], who: &str) -> R
     Ok(())
 }
 
+/// Whether `op` depends on the step's sequence position or KV length (so it cannot execute on a
+/// `replay_only` graph's static path without reading baked `pos = 0` / `kv_len = 1`).
+pub fn op_is_position_dependent(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Rope { .. }
+            | Op::QkNormRope { .. }
+            | Op::WriteKv { .. }
+            | Op::Attention { .. }
+            | Op::MsaIndexer { .. }
+            | Op::MsaAttention { .. }
+            | Op::Mla { .. }
+            | Op::TopkMask { .. }
+            | Op::IndexPoolSelect { .. }
+            | Op::LightningIndexer { .. }
+            | Op::LightningIndexerCand { .. }
+            | Op::AttnTemp { .. }
+            | Op::Ssmax { .. }
+            | Op::Penalties { .. }
+    )
+}
+
 /// The plan of one segment, `ops` of `graph`: the same tensor declarations (so handles match the
-/// bindings), those ops, only the outputs they write, on the static per-execute path, and marked
-/// a part of a routed forward when `graph` runs routed experts (`Graph::part_of_routed`), so a
-/// segment without an expert layer makes the model's per-model choices as the others do.
+/// bindings), those ops, only the outputs they write, and marked a part of a routed forward when
+/// `graph` runs routed experts (`Graph::part_of_routed`), so a segment without an expert layer
+/// makes the model's per-model choices as the others do.
+///
+/// For a non-replay graph (`!graph.replay_only`) the segment stays on the static per-execute path.
+/// For a `replay_only` decode graph, segments with position-dependent ops keep `graph`'s replay
+/// flags so each rank/stage compiles and replays a persistent `DecodeReplay` tape, while purely
+/// position-independent segments (e.g. a TP FFN segment or a TP/EP LM-head tail without
+/// `Op::Penalties`) run statically with `replay_only = false`.
 pub fn segment(graph: &Graph, ops: std::ops::Range<usize>) -> Graph {
     let mut sub = graph.clone();
     sub.ops = graph.ops[ops].to_vec();
@@ -72,7 +100,14 @@ pub fn segment(graph: &Graph, ops: std::ops::Range<usize>) -> Graph {
         .copied()
         .filter(|t| written.contains(t))
         .collect();
-    sub.no_decode_replay = true;
+    if !graph.replay_only {
+        sub.no_decode_replay = true;
+    } else if !sub.ops.iter().any(op_is_position_dependent) {
+        sub.no_decode_replay = true;
+        sub.replay_only = false;
+    } else {
+        sub.no_decode_replay = graph.no_decode_replay;
+    }
     sub.part_of_routed = graph.has_routed_experts();
     sub
 }
@@ -165,6 +200,14 @@ fn merge_conservative(mut caps: impl Iterator<Item = Capabilities>) -> Capabilit
         // Without the dot, MoE prefill takes the small-batch expert path, whose chunk the runner
         // caps; one rank without it must cap the world's chunk.
         c.i8_dot &= o.i8_dot;
+        // GPU-resident fast paths require every rank to support them.
+        c.decode_replay &= o.decode_replay;
+        c.embed_gather &= o.embed_gather;
+        c.gpu_sample &= o.gpu_sample;
+        c.gpu_sample_full_vocab &= o.gpu_sample_full_vocab;
+        c.gpu_penalties &= o.gpu_penalties;
+        c.argmax_rows &= o.argmax_rows;
+        c.argmax_prob &= o.argmax_prob;
     }
     c.default_ubatch = any_explicit.then_some(min_ubatch);
     // Rank 0's dense EXL3 mode is for one device: sharding a dense EXL3 weight across ranks is
@@ -341,6 +384,45 @@ mod tests {
         let mut routed = g.clone();
         routed.part_of_routed = true;
         assert!(segment(&routed, 0..1).has_routed_experts());
+    }
+
+    #[test]
+    fn segment_preserves_replay_only_on_pos_dependent_segments_and_clears_it_on_pos_independent() {
+        let mut g = Graph::new();
+        g.replay_only = true;
+        let x = g.input(TensorDesc::new(vec![1, 8], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let y = g.output(TensorDesc::new(vec![1, 8], DType::F32));
+        g.push(Op::Rope {
+            x,
+            positions: pos,
+            freq_factors: None,
+            dst: y,
+            rows: 1,
+            n_head: 1,
+            head_dim: 8,
+            rope_dim: 8,
+            theta: 10000.0,
+            neox: false,
+            backward: false,
+            x_off: 0,
+            x_stride: 0,
+            bias: None,
+        });
+        g.push(Op::Scale {
+            x: y,
+            dst: y,
+            s: 2.0,
+            n: 8,
+        });
+
+        let pos_seg = segment(&g, 0..1);
+        assert!(pos_seg.replay_only);
+        assert!(!pos_seg.no_decode_replay);
+
+        let indep_seg = segment(&g, 1..2);
+        assert!(!indep_seg.replay_only);
+        assert!(indep_seg.no_decode_replay);
     }
 
     /// `x → [a = scale(x)] | cut | y = a + x`: `a` is scratch written before the cut and read after

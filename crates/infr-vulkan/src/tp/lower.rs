@@ -251,8 +251,19 @@ pub(super) fn lower_tp_graph(
                 state.insert(dst_id, Shard::Rep);
                 state.insert(dst_prob, Shard::Rep);
             }
-            Op::EmbedGather { dst, .. } => {
-                // embed_gather is disabled via caps; a replicated gather if it ever appears.
+            Op::EmbedGather {
+                ids, table, dst, ..
+            } => {
+                require(
+                    shard_of(&state, ids) == Shard::Rep,
+                    i,
+                    "EmbedGather ids must be replicated under TP",
+                )?;
+                require(
+                    weight_role(table) == TpRole::Replicated,
+                    i,
+                    "EmbedGather table must be replicated under TP",
+                )?;
                 state.insert(dst, Shard::Rep);
             }
             other => {
@@ -265,9 +276,20 @@ pub(super) fn lower_tp_graph(
         }
     }
 
-    let promoted_boundary =
-        resize_sharded_decls(&mut lowered, &state, &boundary_set, w, &weight_role, &is_kv)?;
-    let segments = segment_specs(&lowered, &cuts, n_ops)?;
+    let segments = segment_specs(&lowered, &cuts, n_ops);
+    let promoted_replicated =
+        collect_cross_cut_replicated_scratch(&lowered, &state, &boundary_set, &segments);
+    let promoted_boundary = resize_sharded_decls(
+        &mut lowered,
+        &state,
+        &boundary_set,
+        &promoted_replicated,
+        w,
+        &weight_role,
+        &is_kv,
+    )?;
+    let bounds: Vec<usize> = segments.iter().map(|&(hi, _)| hi).collect();
+    crate::multi::refuse_scratch_across_cuts(&lowered, &bounds, "INFR_TENSOR_PARALLEL")?;
     let reduce_spec = boundary_reduce_spec(&lowered, &boundary_order)?;
 
     Ok(LoweredTp {
@@ -278,12 +300,49 @@ pub(super) fn lower_tp_graph(
     })
 }
 
+/// Collect any replicated `Internal` tensor written before a segment cut and read after it before
+/// being overwritten (e.g. `hidden` when `Op::EmbedGather` materializes it as `Internal`). These
+/// are promoted to persistent per-rank `Input` buffers alongside the all-reduced boundaries, but
+/// need no all-reduce because every rank holds the identical value. Sharded `Internal` tensors are
+/// intentionally left unpromoted so `refuse_scratch_across_cuts` still rejects them.
+fn collect_cross_cut_replicated_scratch(
+    lowered: &Graph,
+    state: &HashMap<TensorId, Shard>,
+    boundary_set: &HashSet<TensorId>,
+    segments: &[(usize, Option<TensorId>)],
+) -> HashSet<TensorId> {
+    let mut earlier: HashSet<TensorId> = HashSet::new();
+    let mut promoted: HashSet<TensorId> = HashSet::new();
+    let mut lo = 0usize;
+    for &(hi, _) in segments {
+        let mut here: HashSet<TensorId> = HashSet::new();
+        for op in &lowered.ops[lo..hi] {
+            let (reads, writes) = op.io();
+            for t in reads {
+                if lowered.tensors[t.0 as usize].kind == TensorKind::Internal
+                    && !here.contains(&t)
+                    && earlier.contains(&t)
+                    && !boundary_set.contains(&t)
+                    && shard_of(state, t) == Shard::Rep
+                {
+                    promoted.insert(t);
+                }
+            }
+            here.extend(writes);
+        }
+        earlier.extend(here);
+        lo = hi;
+    }
+    promoted
+}
+
 /// Shrink the decls of the sharded scratch, weight and KV tensors to one rank's share, and promote
-/// each internal boundary to `Input`; returns the promoted ones.
+/// each internal boundary (and cross-cut replicated scratch) to `Input`; returns the promoted ones.
 fn resize_sharded_decls(
     lowered: &mut Graph,
     state: &HashMap<TensorId, Shard>,
     boundary_set: &HashSet<TensorId>,
+    promoted_replicated: &HashSet<TensorId>,
     w: usize,
     weight_role: &impl Fn(TensorId) -> TpRole,
     is_kv: &impl Fn(TensorId) -> bool,
@@ -320,6 +379,11 @@ fn resize_sharded_decls(
             }
             continue;
         }
+        if promoted_replicated.contains(&tid) {
+            decl.kind = TensorKind::Input;
+            promoted_boundary.push(tid);
+            continue;
+        }
         let sharded_weight = decl.kind == TensorKind::Weight
             && matches!(weight_role(tid), TpRole::Column | TpRole::Row);
         let sharded_scratch =
@@ -341,11 +405,7 @@ fn resize_sharded_decls(
 
 /// Each segment's end index and the boundary to all-reduce after it, with a cut after every op
 /// in `cuts`.
-fn segment_specs(
-    lowered: &Graph,
-    cuts: &[usize],
-    n_ops: usize,
-) -> Result<Vec<(usize, Option<TensorId>)>> {
+fn segment_specs(lowered: &Graph, cuts: &[usize], n_ops: usize) -> Vec<(usize, Option<TensorId>)> {
     // ── build segments (cut AFTER every row-parallel Linear, including a trailing one) ───────
     let mut segments: Vec<(usize, Option<TensorId>)> = Vec::with_capacity(cuts.len() + 1);
     for &c in cuts {
@@ -358,9 +418,7 @@ fn segment_specs(
     if segments.last().map(|&(hi, _)| hi) != Some(n_ops) {
         segments.push((n_ops, None));
     }
-    let bounds: Vec<usize> = segments.iter().map(|&(hi, _)| hi).collect();
-    crate::multi::refuse_scratch_across_cuts(lowered, &bounds, "INFR_TENSOR_PARALLEL")?;
-    Ok(segments)
+    segments
 }
 
 /// The one `(bytes, dtype)` every boundary in `boundary_order` shares, or `None` without one.

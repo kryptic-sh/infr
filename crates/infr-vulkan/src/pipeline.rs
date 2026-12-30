@@ -37,11 +37,12 @@
 //!
 //! # Scope (v1, correctness-first)
 //!
-//! `capabilities()` reports the fancy GPU-resident features OFF (`embed_gather`/`decode_replay`/
-//! `gpu_sample`/argmax), so the runner takes the classic host-embed + host-sample + static
-//! per-token `execute` path — which keeps `hidden` a bound Input (handoff-able) and every step a
-//! plain `execute`. Dense attention models only; MoE-paged / dense-streaming are disabled. The
-//! split output is BIT-IDENTICAL to the same model run single-device: identical ops, identical
+//! `capabilities()` keeps GPU-resident decode replay, GPU sampling, penalties, and argmax ON
+//! (stage-local replay per device; logits and sampled ids live on the last stage). Only
+//! `embed_gather` stays OFF because `device_for_weight` places `token_embd*` on the last device
+//! for tied LM heads and `use_ids` turns `hidden` into an `Internal` tensor (requiring a separate
+//! binder/handoff slice). Dense attention models only; MoE-paged / dense-streaming are disabled.
+//! The split output is BIT-IDENTICAL to the same model run single-device: identical ops, identical
 //! per-device kernels (the same [`VulkanBackend`] code on each device), only the boundary residual
 //! crosses via a value-preserving copy.
 
@@ -176,6 +177,9 @@ struct Segment {
     /// handoff)`. `producer_device` is the device that LAST wrote the tensor (its true source), not
     /// necessarily the immediately-previous segment's device.
     cut: Vec<(TensorId, usize, Handoff)>,
+    /// Whether this segment contains any position-dependent op (so a `replay_only` decode plan
+    /// requires this stage's sub-plan to be `decode_replay_ready`).
+    pos_dep: bool,
 }
 
 /// The compiled + partitioned form of a graph, cached in the plan on first execute (bindings — and
@@ -228,6 +232,59 @@ fn validate_pipeline_layout(n_backends: usize, layer_device: &[usize]) -> Result
         ));
     }
     Ok(())
+}
+
+/// Pure (device-free) op-to-device partitioning for a pipeline graph: each op runs on the device
+/// of its single-device (weight/KV/readback) operands, or inherits the previous op's device when
+/// it touches only replicated/internal tensors (starting at device 0). Rejects cross-device
+/// operands within one op, non-monotonic device order, and `Internal` scratch crossing a stage
+/// cut. Returns `(op_dev, segment_ends)`.
+fn partition_pipeline_ops(
+    graph: &Graph,
+    tensor_device: impl Fn(TensorId) -> Result<Option<usize>>,
+) -> Result<(Vec<usize>, Vec<usize>)> {
+    let n_ops = graph.ops.len();
+    let mut op_dev = vec![0usize; n_ops];
+    let mut cur = 0usize;
+    let mut reads: Vec<TensorId> = Vec::new();
+    let mut writes: Vec<TensorId> = Vec::new();
+    for (i, op) in graph.ops.iter().enumerate() {
+        reads.clear();
+        writes.clear();
+        op.visit_io(|t| reads.push(t), |t| writes.push(t));
+        let mut pinned: Option<usize> = None;
+        for t in reads.iter().chain(&writes) {
+            if let Some(d) = tensor_device(*t)? {
+                match pinned {
+                    None => pinned = Some(d),
+                    Some(p) if p != d => {
+                        return Err(be(format!(
+                            "pipeline: op {} ({}) reads operands on two devices ({p} and \
+                                 {d}) — a weight/KV tensor is misplaced for a layer split",
+                            i,
+                            op.kind()
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(d) = pinned {
+            cur = d;
+        }
+        op_dev[i] = cur;
+    }
+    if op_dev.windows(2).any(|w| w[1] < w[0]) {
+        return Err(be(
+            "pipeline: op device assignment is not monotonic — the graph is not a clean \
+             forward layer-split (an op on a later device feeds one on an earlier device)",
+        ));
+    }
+    let ends: Vec<usize> = (1..=n_ops)
+        .filter(|&i| i == n_ops || op_dev[i] != op_dev[i - 1])
+        .collect();
+    crate::multi::refuse_scratch_across_cuts(graph, &ends, "INFR_PIPELINE")?;
+    Ok((op_dev, ends))
 }
 
 impl PipelineBackend {
@@ -335,51 +392,12 @@ impl PipelineBackend {
     /// Build the per-device partition of `graph` under `bindings` (called once per plan).
     fn prepare(&self, graph: &Graph, bindings: &Bindings) -> Result<Prepared> {
         let n_ops = graph.ops.len();
-        // ── op → device inference ────────────────────────────────────────────────────────────
-        // An op runs on the device its single-device (weight/KV) operand lives on; a pure
-        // activation op with no such operand inherits the previous op's device.
-        let mut op_dev = vec![0usize; n_ops];
-        let mut cur = 0usize;
+        let (op_dev, _) = partition_pipeline_ops(graph, |t| match bindings.get(t) {
+            Some(buf) => Ok(as_pipe(buf)?.single_device()),
+            None => Ok(None),
+        })?;
         let mut reads: Vec<TensorId> = Vec::new();
         let mut writes: Vec<TensorId> = Vec::new();
-        for (i, op) in graph.ops.iter().enumerate() {
-            reads.clear();
-            writes.clear();
-            op.visit_io(|t| reads.push(t), |t| writes.push(t));
-            let mut pinned: Option<usize> = None;
-            for t in reads.iter().chain(&writes) {
-                if let Some(buf) = bindings.get(*t)
-                    && let Some(d) = as_pipe(buf)?.single_device()
-                {
-                    match pinned {
-                        None => pinned = Some(d),
-                        Some(p) if p != d => {
-                            return Err(be(format!(
-                                "pipeline: op {} ({}) reads operands on two devices ({p} and \
-                                     {d}) — a weight/KV tensor is misplaced for a layer split",
-                                i,
-                                op.kind()
-                            )));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if let Some(d) = pinned {
-                cur = d;
-            }
-            op_dev[i] = cur;
-        }
-        if op_dev.windows(2).any(|w| w[1] < w[0]) {
-            return Err(be(
-                "pipeline: op device assignment is not monotonic — the graph is not a clean \
-                 forward layer-split (an op on a later device feeds one on an earlier device)",
-            ));
-        }
-        let ends: Vec<usize> = (1..=n_ops)
-            .filter(|&i| i == n_ops || op_dev[i] != op_dev[i - 1])
-            .collect();
-        crate::multi::refuse_scratch_across_cuts(graph, &ends, "INFR_PIPELINE")?;
 
         // ── contiguous segments ──────────────────────────────────────────────────────────────
         let mut segments: Vec<Segment> = Vec::new();
@@ -390,9 +408,8 @@ impl PipelineBackend {
             while end < n_ops && op_dev[end] == d {
                 end += 1;
             }
-            // Sub-graph for this segment, on the static per-execute path (no record-once replay)
-            // — pipeline forces it via caps.
             let sub = crate::multi::segment(graph, start..end);
+            let pos_dep = sub.ops.iter().any(crate::multi::op_is_position_dependent);
             let plan = self.backends[d].compile(&sub)?;
 
             // Every tensor this segment's ops read or write, deduplicated once here so each
@@ -463,6 +480,7 @@ impl PipelineBackend {
                 plan,
                 needed,
                 cut,
+                pos_dep,
             });
             start = end;
         }
@@ -545,19 +563,15 @@ impl Backend for PipelineBackend {
     }
 
     fn capabilities(&self) -> Capabilities {
-        // The devices' most conservative caps (see `crate::multi::conservative_capabilities`), with
-        // the GPU-resident fast paths turned OFF so the runner takes the classic host-embed +
-        // host-sample + static per-token execute path — the one the pipeline supports (keeps
-        // `hidden` a bound Input, every step a plain `execute`). This is the sole lever that keeps
-        // `generate_dense_backend` unmodified.
+        // The devices' most conservative caps (see `crate::multi::conservative_capabilities`)
+        // with GPU-resident decode replay, GPU sampling, penalties, and argmax LEFT ON: each stage
+        // replays its own segment, and logits/Readback/penalties/sampling all live on the last
+        // device. `embed_gather` stays OFF because `device_for_weight` places `token_embd*` on
+        // `last_device()` for tied LM heads (which would violate monotonic stage order if read at
+        // op 0) and `use_ids` makes `hidden` an `Internal` tensor rather than a replicated handoff
+        // `Input` — enabling it requires a separate binder/handoff change.
         let mut c = crate::multi::conservative_capabilities(&self.backends);
-        c.decode_replay = false;
         c.embed_gather = false;
-        c.gpu_sample = false;
-        c.gpu_sample_full_vocab = false;
-        c.gpu_penalties = false;
-        c.argmax_rows = false;
-        c.argmax_prob = false;
         // The residual stream crosses devices between stages, so the caller's buffer is not what
         // the later layers wrote.
         c.graph_input_inplace = false;
@@ -744,6 +758,36 @@ impl Backend for PipelineBackend {
         Ok(())
     }
 
+    fn max_decode_chain(&self) -> usize {
+        // Multi-GPU hands off the residual between stages on every token, so decode steps do not
+        // chain into a single cross-token submission.
+        1
+    }
+
+    fn decode_replay_ready(&self, plan: &dyn Plan, bindings: &Bindings) -> bool {
+        let Some(pp) = plan.as_any().downcast_ref::<PipelinePlan>() else {
+            return false;
+        };
+        if pp.graph.no_decode_replay {
+            return false;
+        }
+        let mut guard = pp.prepared.lock().expect("pipeline plan poisoned");
+        if guard.is_none() {
+            match self.prepare(&pp.graph, bindings) {
+                Ok(prep) => *guard = Some(prep),
+                Err(_) => return false,
+            }
+        }
+        let prep = guard.as_ref().expect("prepared just set");
+        let empty = Bindings::new();
+        prep.segments.iter().any(|s| s.pos_dep)
+            && prep
+                .segments
+                .iter()
+                .filter(|s| s.pos_dep)
+                .all(|s| self.backends[s.device].decode_replay_ready(s.plan.as_ref(), &empty))
+    }
+
     fn sync(&self) -> Result<()> {
         for b in &self.backends {
             b.sync()?;
@@ -858,5 +902,102 @@ mod tests {
         assert!(validate_pipeline_layout(2, &[0, 2]).is_err());
         assert!(validate_pipeline_layout(2, &[1, 0]).is_err());
         assert!(validate_pipeline_layout(2, &[0, 0, 1, 1]).is_ok());
+    }
+
+    #[test]
+    fn pipeline_partition_places_embed_gather_on_stage_0_and_sample_argmax_on_last_stage() {
+        use infr_core::graph::Op;
+        use infr_core::tensor::TensorDesc;
+
+        let ne = 8usize;
+        let vocab = 16usize;
+        let mut g = Graph::new();
+        let tok_ids = g.input(TensorDesc::new(vec![1], DType::I32));
+        let w_embd = g.weight(TensorDesc::new(vec![vocab, ne], DType::Q8_0));
+        // Bound Input so `hidden` is handed off across stages (not Internal).
+        let hidden = g.input(TensorDesc::new(vec![1, ne], DType::F32));
+        let w_s0 = g.weight(TensorDesc::new(vec![ne, ne], DType::F32));
+        let w_s1 = g.weight(TensorDesc::new(vec![ne, ne], DType::F32));
+        let w_lm = g.weight(TensorDesc::new(vec![vocab, ne], DType::F32));
+        let logits = g.output(TensorDesc::new(vec![1, vocab], DType::F32));
+        let u_in = g.input(TensorDesc::new(vec![1], DType::F32));
+        let argmax_id = g.output(TensorDesc::new(vec![1], DType::F32));
+        let sample_id = g.output(TensorDesc::new(vec![1], DType::F32));
+
+        // Op 0: EmbedGather (stage 0)
+        g.push(Op::EmbedGather {
+            ids: tok_ids,
+            table: w_embd,
+            dst: hidden,
+            rows: 1,
+            ne: ne as u32,
+            scale: 1.0,
+        });
+        // Op 1: stage-0 layer projection
+        g.push(Op::Linear {
+            x: hidden,
+            weight: w_s0,
+            dst: hidden,
+            m: 1,
+            in_f: ne as u32,
+            out_f: ne as u32,
+            w_off: 0,
+        });
+        // Op 2: stage-1 (last stage) layer projection
+        g.push(Op::Linear {
+            x: hidden,
+            weight: w_s1,
+            dst: hidden,
+            m: 1,
+            in_f: ne as u32,
+            out_f: ne as u32,
+            w_off: 0,
+        });
+        // Op 3: LM head on last stage
+        g.push(Op::Linear {
+            x: hidden,
+            weight: w_lm,
+            dst: logits,
+            m: 1,
+            in_f: ne as u32,
+            out_f: vocab as u32,
+            w_off: 0,
+        });
+        // Op 4 & 5: Argmax and Sample on last stage
+        g.push(Op::Argmax {
+            x: logits,
+            dst: argmax_id,
+            n: vocab as u32,
+            rows: 1,
+        });
+        g.push(Op::Sample {
+            x: logits,
+            u: u_in,
+            dst: sample_id,
+            n: vocab as u32,
+            top_k: 4,
+            temp: 0.8,
+            top_p: 0.9,
+            min_p: 0.05,
+        });
+
+        let (op_dev, ends) = partition_pipeline_ops(&g, |tid| {
+            Ok(if tid == w_embd || tid == w_s0 {
+                Some(0)
+            } else if tid == w_s1
+                || tid == w_lm
+                || tid == logits
+                || tid == argmax_id
+                || tid == sample_id
+            {
+                Some(1)
+            } else {
+                None
+            })
+        })
+        .expect("stage 0 EmbedGather + last-stage Argmax/Sample partitions cleanly");
+
+        assert_eq!(op_dev, vec![0, 0, 1, 1, 1, 1]);
+        assert_eq!(ends, vec![2, 6]);
     }
 }

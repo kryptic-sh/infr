@@ -46,8 +46,6 @@ through the other sessions.
     new `mmq_wide` formats).
   - **`Q2_0` and `PQ2_0` also** lag in long replies at 16k and 32k, `tg128@d0`
     and `tg64@d4k`, and in `pp2` to `pp8` at d0 (run 6).
-- **`infr compare` prints no quant for `PTQ1_0` and `PQ2_0`:** the model name
-  keeps the suffix and the `Quant` column reads `-`.
 - **New formats:** each new format's first Vulkan / Metal kernel lands correct
   first (tolerance rows), then is tuned against the fork's Vulkan build, with
   any new shape or threshold exposed through `crates/infr-vulkan/src/tuning/`.
@@ -62,9 +60,6 @@ through the other sessions.
     a full 1-lane-per-64-elem block refactor of `native_mmv_q2_warp.comp` only
     if it avoids conditional loads (plus optional precomputed `sum_a` for
     `NR >= 2`).
-  - **Slice C (64×64 `mmq_q2_0` SWAR):** vectorize 64×64
-    `native_gemm_mmq_q2_0.comp` for `m = 17..64` (SWAR unpack replacing
-    byte-at-a-time `rb()`).
   - **The `Q1_0` / `PQ1_0` / `TQ1_0` / `PTQ1_0` int8 tiers** are built; `Int8`
     tolerance rows are not measured for them.
 - Measure shallow and deep cells (16k and 32k) on Raphael under RADV, raw `t/s`

@@ -217,20 +217,36 @@ fn strip_shard_suffix(stem: &str) -> &str {
         .map_or(stem, |(rest, _)| rest)
 }
 
+fn is_quant_tag(tag: &str) -> bool {
+    let q = tag.to_ascii_lowercase();
+    matches!(q.as_str(), "f16" | "f32" | "bf16")
+        || ["q", "iq", "mxfp", "tq", "pq", "ptq"].iter().any(|p| {
+            q.strip_prefix(p)
+                .is_some_and(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit))
+        })
+}
+
 /// The model and quant parts of a GGUF file name: `Qwen3-0.6B-Q4_K_M.gguf` is
-/// (`Qwen3-0.6B`, `Q4_K_M`), and so is its split shard `Qwen3-0.6B-Q4_K_M-00001-of-00002.gguf`. A
-/// name whose last `-` part is not a quant is returned whole with `-` for the quant.
+/// (`Qwen3-0.6B`, `Q4_K_M`), and so is its split shard `Qwen3-0.6B-Q4_K_M-00001-of-00002.gguf` or
+/// a repack with a trailing `-GGUF` tag (`Ternary-Bonsai-4B-PTQ1_0-GGUF.gguf`). A name whose
+/// trailing `-` part is not a quant (or has no non-empty model prefix) is returned whole with `-`
+/// for the quant.
 pub fn split_model_name(file_name: &str) -> (String, String) {
-    let stem = file_name.strip_suffix(".gguf").unwrap_or(file_name);
+    let stem = file_name
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("gguf"))
+        .map_or(file_name, |(base, _)| base);
     let stem = strip_shard_suffix(stem);
     if let Some((model, quant)) = stem.rsplit_once('-') {
-        let q = quant.to_ascii_lowercase();
-        let quantish = ["q", "iq", "f16", "f32", "bf16", "mxfp", "tq"]
-            .iter()
-            .any(|p| q.starts_with(p))
-            && q.bytes().any(|b| b.is_ascii_digit());
-        if quantish {
+        if !model.is_empty() && is_quant_tag(quant) {
             return (model.to_string(), quant.to_string());
+        }
+        if quant.eq_ignore_ascii_case("gguf")
+            && let Some((base_model, inner_quant)) = model.rsplit_once('-')
+            && !base_model.is_empty()
+            && is_quant_tag(inner_quant)
+        {
+            return (base_model.to_string(), inner_quant.to_string());
         }
     }
     (stem.to_string(), "-".to_string())
@@ -411,6 +427,76 @@ mod tests {
             split("gemma-3-1b-it.gguf"),
             ("gemma-3-1b-it".into(), "-".into())
         );
+    }
+
+    #[test]
+    fn bonsai_quant_tags_split_into_model_and_quant() {
+        let split = |n: &str| split_model_name(n);
+        for (file, model, quant) in [
+            (
+                "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
+                "Ternary-Bonsai-2-2B",
+                "PTQ1_0",
+            ),
+            (
+                "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+                "Ternary-Bonsai-2-2B",
+                "PQ2_0",
+            ),
+            ("Bonsai-1.7B-PQ1_0.gguf", "Bonsai-1.7B", "PQ1_0"),
+            ("Ternary-Bonsai-4B-TQ1_0.gguf", "Ternary-Bonsai-4B", "TQ1_0"),
+            ("Ternary-Bonsai-4B-TQ2_0.gguf", "Ternary-Bonsai-4B", "TQ2_0"),
+            ("Bonsai-1.7B-Q1_0.gguf", "Bonsai-1.7B", "Q1_0"),
+            (
+                "Ternary-Bonsai-2-2B-Q2_0.gguf",
+                "Ternary-Bonsai-2-2B",
+                "Q2_0",
+            ),
+            (
+                "Ternary-Bonsai-1.7B-Q2_0_g64.gguf",
+                "Ternary-Bonsai-1.7B",
+                "Q2_0_g64",
+            ),
+            (
+                "Ternary-Bonsai-2-2B-PTQ1_0_g64.gguf",
+                "Ternary-Bonsai-2-2B",
+                "PTQ1_0_g64",
+            ),
+            (
+                "Ternary-Bonsai-2.5-27B-GGUF-PQ2_0.gguf",
+                "Ternary-Bonsai-2.5-27B-GGUF",
+                "PQ2_0",
+            ),
+            (
+                "Ternary-Bonsai-4B-PTQ1_0-GGUF.gguf",
+                "Ternary-Bonsai-4B",
+                "PTQ1_0",
+            ),
+            (
+                "Ternary-Bonsai-4B-PTQ1_0.GGUF",
+                "Ternary-Bonsai-4B",
+                "PTQ1_0",
+            ),
+            (
+                "Ternary-Bonsai-2.5-27B-PTQ1_0-00001-of-00002.gguf",
+                "Ternary-Bonsai-2.5-27B",
+                "PTQ1_0",
+            ),
+            (
+                "Ternary-Bonsai-2.5-27B-GGUF",
+                "Ternary-Bonsai-2.5-27B-GGUF",
+                "-",
+            ),
+            ("Foo-Qwen3-GGUF", "Foo-Qwen3-GGUF", "-"),
+            ("Model-pq_v1.gguf", "Model-pq_v1", "-"),
+            ("Model-ptq_v2.gguf", "Model-ptq_v2", "-"),
+            ("-Q4_K_M.gguf", "-Q4_K_M", "-"),
+            ("-PTQ1_0-GGUF.gguf", "-PTQ1_0-GGUF", "-"),
+            ("ERNIE-4.5-0.3B-PT.gguf", "ERNIE-4.5-0.3B-PT", "-"),
+            ("Model-v2-part1.gguf", "Model-v2-part1", "-"),
+        ] {
+            assert_eq!(split(file), (model.into(), quant.into()), "{file}");
+        }
     }
 
     #[test]

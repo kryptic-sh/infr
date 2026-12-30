@@ -55,7 +55,7 @@ impl MultiGpuBackend {
 }
 
 /// Persistent multi-GPU Vulkan seam session (`Pipeline`, `TensorParallel`, or `ExpertParallel`):
-/// owns the opened multi-GPU backend and one persistent [`crate::seam::SeamKv`] so weights upload
+/// owns the opened multi-GPU backend and one persistent `SeamKv` so weights upload
 /// once on cold init and subsequent turns reuse both the bound weights and the KV cache prefix.
 pub struct MultiGpuVulkanSession {
     /// Declared BEFORE `be` so all GPU weight/KV buffers drop before the `VkDevice`s are destroyed.
@@ -119,7 +119,7 @@ impl SeamModel {
 
     /// Generate a completion on a persistent [`MultiGpuVulkanSession`], streaming decoded text
     /// through `on_piece`. Uploads weights once on cold init (`session.state.is_none()`) and uses
-    /// [`crate::seam::warm_binder`] on every subsequent turn.
+    /// `warm_binder` on every subsequent turn.
     pub fn generate_vulkan_multi_session_tokens(
         &self,
         session: &mut MultiGpuVulkanSession,
@@ -327,7 +327,7 @@ impl SeamModel {
     /// [`PipelineBackend`](infr_vulkan::PipelineBackend),
     /// [`TensorParallelBackend`](infr_vulkan::TensorParallelBackend), or
     /// [`ExpertParallelBackend`](infr_vulkan::ExpertParallelBackend) for `multi`, uploads weights
-    /// ONCE into a persistent [`crate::seam::SeamKv`] during the untimed warmup, and runs the
+    /// ONCE into a persistent `SeamKv` during the untimed warmup, and runs the
     /// shared pp/tg/pg + depth bench loop across `reps`.
     #[expect(clippy::too_many_arguments, reason = "the shape of one bench")]
     pub fn bench_vulkan_multi(

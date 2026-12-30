@@ -8,7 +8,7 @@ use anyhow::Result;
 /// Multi-GPU Vulkan [`ChatModel`] (`pipeline`, `tensor_parallel`, or `expert_parallel`) with a
 /// persistent multi-GPU backend and KV session: weights upload once on the first turn/warmup,
 /// subsequent turns reuse both the bound weights and the KV cache prefix, and tenant switches
-/// clear the single KV cache via [`super::CacheOwner`].
+/// clear the single KV cache via `CacheOwner`.
 pub struct MultiGpuVulkanChat {
     model: SeamModel,
     multi: BenchMulti,

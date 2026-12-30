@@ -99,7 +99,7 @@ fn model_id_of(arg: &str, resolved: &std::path::Path) -> String {
         .to_string()
 }
 
-/// Whether `prepare_server` should take the single-GPU concurrent Vulkan [`ParallelSeam`] path.
+/// Whether `prepare_server` should take the single-GPU concurrent Vulkan `ParallelSeam` path.
 /// Returns `false` for diffusion models, speculative decoding, multi-GPU `[multi]` splits, and
 /// non-Vulkan backends (all of which route through `build_chat_model` -> `SeamGenerator`).
 #[cfg(any(test, not(target_os = "macos")))]

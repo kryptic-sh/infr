@@ -1032,6 +1032,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Vulkan `kvdeq_k`/`kvdeq_v` activation reserve pricing** — priced Vulkan
+  prefill dequantization scratch for non-f16 KV sides across context fit, spill,
+  MoE fit, and decode reserve checks (bounded by SWA ring capacity where ringed,
+  leaving f16 KV reserves unchanged).
 - **Binary64 logprobs normalizer (`infr_core::math::ln_f64`)** — added
   deterministic pure-Rust double-double `ln_f64` (and `NAN_F64`) and switched
   `token_logprob` from binary32 `math::ln` to `math::ln_f64`, removing ~`1e-7`

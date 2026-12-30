@@ -416,12 +416,12 @@ them is cacheable:
 - **front end**, MSL → AIR: `newLibraryWithSource:` over the ~340 KB
   `msl_source()` assembles (the `.metal` files plus the IQ2/IQ3 grids emitted
   from `infr_core::iquant_grids`), compiled with `infr_metal::compile_options()`
-  (`set_fast_math_enabled(false)` for CPU numeric parity and explicit
-  `MTLLanguageVersion::V3_1`). Runs on **every launch** and there is no way
-  around it at runtime — `MTLLibrary` cannot serialize the AIR back out, and the
-  only supported way to persist a `.metallib` is `xcrun metal` ahead of time,
-  which would make Xcode CLT a runtime dependency. If this turns out to dominate
-  startup, the fix is a build-time `.metallib` in the release artifact.
+  (`setFastMathEnabled(false)` for CPU numeric parity and explicit
+  `MTLLanguageVersion::Version3_1`). Runs on **every launch** and there is no
+  way around it at runtime — `MTLLibrary` cannot serialize the AIR back out, and
+  the only supported way to persist a `.metallib` is `xcrun metal` ahead of
+  time, which would make Xcode CLT a runtime dependency. If this turns out to
+  dominate startup, the fix is a build-time `.metallib` in the release artifact.
 - **back end**, AIR → GPU ISA: one run per `MTLComputePipelineState`, created
   lazily by `Pipelines::get` on a kernel's first use. **This is cached**
   (`src/pcache.rs`): an `MTLBinaryArchive` is seeded at backend init from
@@ -485,8 +485,8 @@ written and awaits macOS CI). `--set prof.metal_device_time=counters` is the
 honest mode: `MTLCounterSampleBuffer` stage-boundary timestamps, one encoder per
 op inside ONE command buffer — true in-context per-op GPU time, with the tape
 disabled so every token attributes. (Apple silicon samples at stage boundaries
-only, not dispatch boundaries; metal-rs 0.33's `resolve_counter_range` returns
-uninitialized memory, so the resolve reads the NSData directly.)
+only, not dispatch boundaries; resolved via `objc2-metal`'s
+`resolveCounterRange`.)
 
 ## Tests
 

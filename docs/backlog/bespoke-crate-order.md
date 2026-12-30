@@ -4,12 +4,13 @@
 
 **Waiting on the owner.** Proposed order when this was raised: tokenizer, the
 allocator, `llguidance`, the Metal bindings. The allocator (`heapr`,
-`docs/internals/vulkan-memory.md`) and tokenizer (`tknz`) are since done. Left
-to decide: whether to replace `llguidance` and the Metal bindings at all, and in
-which order.
+`docs/internals/vulkan-memory.md`) and tokenizer (`tknz`) are since done, and
+the Metal bindings migrated off legacy `metal`/`objc` onto minimal-feature
+`objc2` + `objc2-metal` + `objc2-foundation` (matching `kryptic-sh/crcbl`'s
+`crcbl-mtl` pattern, so bespoke Metal bindings are no longer needed). Left to
+decide: whether to replace `llguidance` at all.
 
-Options: (a) `llguidance`, then the Metal bindings; (b) the Metal bindings, then
-`llguidance`; (c) neither for now.
+Options: (a) replace `llguidance`; (b) keep `llguidance` for now.
 
-Recommendation (not an answer): the original proposal was the order in (a); no
-reason for it is on record.
+Recommendation (not an answer): keep `llguidance` until a concrete limitation
+justifies maintaining a bespoke grammar engine.

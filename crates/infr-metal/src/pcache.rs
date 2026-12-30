@@ -61,13 +61,15 @@
 use crate::pcache_blob;
 use infr_core::config::Config;
 use infr_core::kernel_cache::{KernelCache, fnv1a};
-use metal::foreign_types::ForeignType;
-use metal::{BinaryArchive, BinaryArchiveDescriptor, ComputePipelineDescriptor};
-use metal::{ComputePipelineDescriptorRef, ComputePipelineState, Device, FunctionRef};
-use objc::runtime::Object;
-use objc::{class, msg_send, sel, sel_impl};
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::ProtocolObject;
+use objc2::sel;
+use objc2_foundation::{NSArray, NSObjectProtocol, NSProcessInfo, NSString, NSURL};
+use objc2_metal::{
+    MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLComputePipelineDescriptor,
+    MTLComputePipelineState, MTLDevice, MTLFunction, MTLPipelineOption,
+};
 use std::collections::BTreeSet;
-use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -127,7 +129,7 @@ struct State {
 /// and the bookkeeping that keeps the two in step.
 pub struct ArchiveCache {
     disk: KernelCache,
-    archive: BinaryArchive,
+    archive: Retained<ProtocolObject<dyn MTLBinaryArchive>>,
     /// The blob path, for deriving temp paths. (`disk.path()` is `Some` whenever we exist — a
     /// disabled cache never gets this far — but keeping our own copy avoids re-unwrapping it.)
     blob: PathBuf,
@@ -141,6 +143,13 @@ pub struct ArchiveCache {
     state: Mutex<State>,
 }
 
+// SAFETY: Objective-C retain/release is atomic, all accesses to `self.archive` are serialized
+// through `self.state`'s `Mutex`, and `serializeToURL:` is additionally serialized process-wide
+// through `SERIALIZE`.
+unsafe impl Send for ArchiveCache {}
+// SAFETY: as above.
+unsafe impl Sync for ArchiveCache {}
+
 impl ArchiveCache {
     /// Open this device's archive: seeded from `~/.cache/infr/metal-pipelines-<device>.bin` when a
     /// valid blob is there, otherwise empty.
@@ -148,7 +157,11 @@ impl ArchiveCache {
     /// `None` — meaning "run without a pipeline cache", never an error — when the config disables
     /// it, the device has no binary-archive support, there is no durable cache directory, the
     /// device has no usable name, or Metal will not give us an archive object at all.
-    pub(crate) fn open(device: &Device, src: &str, cfg: &Config) -> Option<Self> {
+    pub(crate) fn open(
+        device: &ProtocolObject<dyn MTLDevice>,
+        src: &str,
+        cfg: &Config,
+    ) -> Option<Self> {
         if !cfg.kernels.metal.pipeline_cache {
             return None;
         }
@@ -158,16 +171,17 @@ impl ArchiveCache {
         // Like Vulkan, this file is REWRITTEN throughout the run, so a temp-dir
         // fallback is not worth it: report "no persistence available" instead.
         infr_core::kernel_cache::cache_dir()?;
-        let token = pcache_blob::device_token(device.name());
+        let device_name = device.name().to_string();
+        let token = pcache_blob::device_token(&device_name);
         if token.is_empty() {
             return None;
         }
 
-        objc::rc::autoreleasepool(|| {
+        autoreleasepool(|_| {
             let key = pcache_blob::KeyInputs {
                 src_hash: fnv1a(src.as_bytes()),
                 src_len: src.len() as u64,
-                device: device.name(),
+                device: &device_name,
                 architecture: &architecture_name(device),
                 os: &os_version(),
                 // `Pipelines::build` pins this OFF for CPU numeric parity; see its doc.
@@ -246,28 +260,34 @@ impl ArchiveCache {
     /// is exactly what we want; the manifest, not an error code, tells us whether it was a hit.
     pub(crate) fn pipeline(
         &self,
-        device: &Device,
+        device: &ProtocolObject<dyn MTLDevice>,
         name: &str,
-        func: &FunctionRef,
-    ) -> (Option<ComputePipelineState>, bool) {
-        objc::rc::autoreleasepool(|| {
+        func: &ProtocolObject<dyn MTLFunction>,
+    ) -> (
+        Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
+        bool,
+    ) {
+        autoreleasepool(|_| {
             let mut st = self.state.lock().unwrap();
             let (pso, hit) = st.resolve_pipeline(
                 name,
                 || {
-                    let desc = ComputePipelineDescriptor::new();
-                    desc.set_compute_function(Some(func));
-                    desc.set_binary_archives(&[&self.archive]);
+                    let desc = MTLComputePipelineDescriptor::new();
+                    desc.setComputeFunction(Some(func));
+                    let archives = NSArray::from_slice(&[&*self.archive]);
+                    desc.setBinaryArchives(Some(&archives));
                     pipeline_from_descriptor(device, &desc)
                 },
                 || {
                     // A SEPARATE descriptor: `addComputePipelineFunctionsWithDescriptor:` populates
                     // an archive, and handing it one that already points at that same archive is
                     // not a combination Apple documents.
-                    let add = ComputePipelineDescriptor::new();
-                    add.set_compute_function(Some(func));
+                    let add = MTLComputePipelineDescriptor::new();
+                    add.setComputeFunction(Some(func));
                     self.archive
-                        .add_compute_pipeline_functions_with_descriptor(&add)
+                        .addComputePipelineFunctionsWithDescriptor_error(&add)
+                        .map(|()| true)
+                        .map_err(|e| e.localizedDescription().to_string())
                 },
             );
             let should_save = pso.is_some() && !st.broken;
@@ -457,23 +477,23 @@ impl Drop for ArchiveCache {
 /// RETURNED, not removed: the caller holds it for the archive's lifetime (see
 /// [`ArchiveCache::seed_temp`]).
 fn seed_archive(
-    device: &Device,
+    device: &ProtocolObject<dyn MTLDevice>,
     blob: &Path,
     bytes: &[u8],
-) -> std::result::Result<(BinaryArchive, PathBuf), String> {
+) -> std::result::Result<(Retained<ProtocolObject<dyn MTLBinaryArchive>>, PathBuf), String> {
     let tmp = temp_path(blob, "archive-in");
     std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     let Some(url) = file_url(&tmp) else {
         let _ = std::fs::remove_file(&tmp);
         return Err("cache path is not valid UTF-8".to_string());
     };
-    let desc = BinaryArchiveDescriptor::new();
-    desc.set_url(&url);
-    match device.new_binary_archive_with_descriptor(&desc) {
+    let desc = MTLBinaryArchiveDescriptor::new();
+    desc.setUrl(Some(&url));
+    match device.newBinaryArchiveWithDescriptor_error(&desc) {
         Ok(a) => Ok((a, tmp)),
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
-            Err(e)
+            Err(e.localizedDescription().to_string())
         }
     }
 }
@@ -482,61 +502,44 @@ fn seed_archive(
 /// `MTLDevice` entry point that takes a descriptor, and therefore the only way to pass
 /// `binaryArchives`.
 ///
-/// Hand-rolled rather than metal-rs's `Device::new_compute_pipeline_state`, which messages
-/// `newComputePipelineStateWithDescriptor:error:` — a selector `MTLDevice` does not declare (the
-/// descriptor form has always carried `options:reflection:`). An unrecognized selector raises an
-/// Objective-C exception, i.e. an abort on every Mac, and nothing off a Mac can catch that:
-/// metal-rs 0.33 is deprecated and its untested bindings are exactly this kind of trap. The other
-/// descriptor-taking wrapper, `new_compute_pipeline_state_with_reflection`, sends the right
-/// message but then `retain`s and wraps the reflection out-param unconditionally — with
-/// [`MTLPipelineOption::None`](metal::MTLPipelineOption::None) that pointer is nil, and
-/// `foreign_types` wraps pointers in a `NonNull`. So: the raw call, `options = None`,
-/// `reflection = NULL`.
-///
 /// **`FailOnBinaryArchiveMiss` is deliberately not among the options** — a miss must recompile.
 fn pipeline_from_descriptor(
-    device: &Device,
-    desc: &ComputePipelineDescriptorRef,
-) -> std::result::Result<ComputePipelineState, String> {
-    let dev: &metal::DeviceRef = device;
-    // SAFETY: the selector is `MTLDevice`'s and the arguments match it; a nil reflection is
-    // allowed with no reflection option. The callers hold an autorelease pool for `err`.
-    unsafe {
-        let mut err: *mut Object = std::ptr::null_mut();
-        // `new…` ⇒ the returned object is +1 and owned by us; `ComputePipelineState`'s Drop
-        // releases it.
-        let pso: *mut Object = msg_send![dev,
-            newComputePipelineStateWithDescriptor: desc
-            options: metal::MTLPipelineOption::None.bits()
-            reflection: std::ptr::null_mut::<*mut Object>()
-            error: &mut err];
-        if pso.is_null() {
-            let why = if err.is_null() {
-                "no pipeline and no error".to_string()
-            } else {
-                let d: *mut Object = msg_send![err, localizedDescription];
-                nsstring_to_string(d)
-            };
-            return Err(why);
-        }
-        Ok(ComputePipelineState::from_ptr(pso.cast()))
-    }
+    device: &ProtocolObject<dyn MTLDevice>,
+    desc: &MTLComputePipelineDescriptor,
+) -> std::result::Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, String> {
+    device
+        .newComputePipelineStateWithDescriptor_options_reflection_error(
+            desc,
+            MTLPipelineOption::None,
+            None,
+        )
+        .map_err(|e| e.localizedDescription().to_string())
 }
 
 /// `serializeToURL:`, one archive at a time in this process (see [`SERIALIZE`]). A poisoned lock is
 /// taken all the same: it guards no data, and a backend being dropped must still save.
-fn serialize(archive: &BinaryArchive, url: &metal::URL) -> std::result::Result<bool, String> {
+fn serialize(
+    archive: &ProtocolObject<dyn MTLBinaryArchive>,
+    url: &NSURL,
+) -> std::result::Result<bool, String> {
     let _one_at_a_time = SERIALIZE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    objc::rc::autoreleasepool(|| archive.serialize_to_url(url))
+    autoreleasepool(|_| {
+        archive
+            .serializeToURL_error(url)
+            .map(|()| true)
+            .map_err(|e| e.localizedDescription().to_string())
+    })
 }
 
 /// A fresh, empty archive (a descriptor with no URL). `None` if this device will not make one,
 /// which is simply "no pipeline cache this run".
-fn empty_archive(device: &Device) -> Option<BinaryArchive> {
-    let desc = BinaryArchiveDescriptor::new();
-    device.new_binary_archive_with_descriptor(&desc).ok()
+fn empty_archive(
+    device: &ProtocolObject<dyn MTLDevice>,
+) -> Option<Retained<ProtocolObject<dyn MTLBinaryArchive>>> {
+    let desc = MTLBinaryArchiveDescriptor::new();
+    device.newBinaryArchiveWithDescriptor_error(&desc).ok()
 }
 
 /// `<cache dir>/<blob stem>.<kind>.<pid>.<seq>` — deliberately NOT of the shape
@@ -600,128 +603,43 @@ fn is_uuid_metallib(name: &str) -> bool {
 
 /// A `file://` NSURL for a local path.
 ///
-/// `NSURL fileURLWithPath:` rather than metal-rs's `URL::new_with_string` because the latter goes
-/// through `URLWithString:`, which needs an already-percent-encoded absolute URL — a cache dir
-/// under a `$HOME` with a space in it would silently produce a nil/relative URL. The result is
-/// autoreleased, so it is retained before being wrapped in an owning `metal::URL` (whose `Drop`
-/// releases it).
-///
-/// Carries its OWN autorelease pool: this is reached from `Drop` (the final save) as well as from
-/// `pipeline()`, and both the `NSString` and the `NSURL` are autoreleased. The explicit `retain`
-/// is what lets the URL outlive the drain.
-fn file_url(path: &Path) -> Option<metal::URL> {
+/// `NSURL::fileURLWithPath` handles arbitrary local paths (including spaces under `$HOME`) without
+/// requiring pre-percent-encoded URLs.
+fn file_url(path: &Path) -> Option<Retained<NSURL>> {
     let s = path.to_str()?;
-    // SAFETY: inside a pool, as `nsstring` asks. `fileURLWithPath:` returns nil or an
-    // autoreleased `NSURL`, retained here so that the `metal::URL` owns it.
-    objc::rc::autoreleasepool(|| unsafe {
-        let ns = nsstring(s);
-        let url: *mut Object = msg_send![class!(NSURL), fileURLWithPath: ns];
-        if url.is_null() {
-            return None;
-        }
-        let url: *mut Object = msg_send![url, retain];
-        Some(metal::URL::from_ptr(url.cast()))
-    })
+    let ns = NSString::from_str(s);
+    Some(NSURL::fileURLWithPath(&ns))
 }
 
 /// Does this `MTLDevice` do binary archives at all?
 ///
-/// metal-rs 0.33 puts `supports_binary_archive` on `MTLFeatureSet`, not on the device, and the
-/// feature-set tables are the legacy (deprecated, iOS-shaped) capability model — so ask the runtime
-/// directly. `newBinaryArchiveWithDescriptor:error:` is macOS 11 / iOS 14; on anything older the
-/// selector is absent and messaging it would raise an Objective-C exception rather than return an
-/// error, which is precisely what `respondsToSelector:` is for.
-fn supports_binary_archives(device: &Device) -> bool {
-    responds_to(device, sel!(newBinaryArchiveWithDescriptor:error:))
-}
-
-/// `-[NSObject respondsToSelector:]`, with the `BOOL` marshalling done properly: `objc`'s `BOOL` is
-/// `c_schar` on x86_64 and `bool` on aarch64, so it must be compared against `NO` rather than
-/// transmuted into a Rust `bool` (which has exactly two valid bit patterns).
-fn responds_to(device: &Device, sel: objc::runtime::Sel) -> bool {
-    let dev: &metal::DeviceRef = device;
-    // SAFETY: `respondsToSelector:` is on every `NSObject` and returns a `BOOL`.
-    let answer: objc::runtime::BOOL = unsafe { msg_send![dev, respondsToSelector: sel] };
-    answer != objc::runtime::NO
+/// `newBinaryArchiveWithDescriptor:error:` is macOS 11 / iOS 14; on anything older the selector is
+/// absent and messaging it would raise an Objective-C exception rather than return an error, which
+/// is precisely what `respondsToSelector:` is for.
+fn supports_binary_archives(device: &ProtocolObject<dyn MTLDevice>) -> bool {
+    device.respondsToSelector(sel!(newBinaryArchiveWithDescriptor:error:))
 }
 
 /// `MTLDevice.architecture.name` — the actual codegen target ("applegpu_g14p"), which separates two
 /// GPUs that share a marketing name. macOS 14+; an older OS does not answer the selector and gets
 /// an empty string, which simply contributes nothing to the key (the OS version, also in the key,
 /// covers the upgrade that would introduce it).
-fn architecture_name(device: &Device) -> String {
-    if !responds_to(device, sel!(architecture)) {
+fn architecture_name(device: &ProtocolObject<dyn MTLDevice>) -> String {
+    if !device.respondsToSelector(sel!(architecture)) {
         return String::new();
     }
-    let dev: &metal::DeviceRef = device;
-    // Self-contained pool: the result is an OWNED String, so nothing here outlives the drain.
-    // SAFETY: `architecture` is sent only to a device that answers it, and returns nil or an
-    // `MTLArchitecture`, whose `name` is an `NSString`.
-    objc::rc::autoreleasepool(|| unsafe {
-        let arch: *mut Object = msg_send![dev, architecture];
-        if arch.is_null() {
-            return String::new();
-        }
-        let name: *mut Object = msg_send![arch, name];
-        nsstring_to_string(name)
-    })
+    autoreleasepool(|_| device.architecture().name().to_string())
 }
 
 /// `NSProcessInfo.operatingSystemVersionString`. Apple documents this as human-readable and not for
 /// parsing — which is exactly right here: it is hashed verbatim, never interpreted, and only has to
 /// CHANGE when the OS (and with it Metal's compiler) does.
 fn os_version() -> String {
-    // SAFETY: `processInfo` and `operatingSystemVersionString` are plain `NSProcessInfo`
-    // getters; nil is checked, and `nsstring_to_string` takes it.
-    objc::rc::autoreleasepool(|| unsafe {
-        let info: *mut Object = msg_send![class!(NSProcessInfo), processInfo];
-        if info.is_null() {
-            return String::new();
-        }
-        let s: *mut Object = msg_send![info, operatingSystemVersionString];
-        nsstring_to_string(s)
+    autoreleasepool(|_| {
+        NSProcessInfo::processInfo()
+            .operatingSystemVersionString()
+            .to_string()
     })
-}
-
-/// An autoreleased `NSString` from a Rust `&str` (metal-rs keeps its own copy private).
-///
-/// # Safety
-/// Caller must be inside an autorelease pool; the returned object is valid until it drains.
-unsafe fn nsstring(s: &str) -> *mut Object {
-    /// `NSUTF8StringEncoding`.
-    const UTF8: usize = 4;
-    // SAFETY: `NSString` responds to `alloc`, `initWithBytes:length:encoding:`, and `autorelease`,
-    // `s` is valid UTF-8 for `s.len()` bytes, and the caller is inside an autorelease pool.
-    unsafe {
-        let obj: *mut Object = msg_send![class!(NSString), alloc];
-        let obj: *mut Object = msg_send![
-            obj,
-            initWithBytes: s.as_ptr() as *const c_void
-            length: s.len()
-            encoding: UTF8
-        ];
-        let _: *mut c_void = msg_send![obj, autorelease];
-        obj
-    }
-}
-
-/// Copy an `NSString`'s UTF-8 out into an owned `String` (empty for nil).
-///
-/// # Safety
-/// `s` must be nil or a valid `NSString`.
-unsafe fn nsstring_to_string(s: *mut Object) -> String {
-    if s.is_null() {
-        return String::new();
-    }
-    // SAFETY: `s` is a non-nil valid `NSString` by the caller's contract, and `UTF8String` returns
-    // either null or a NUL-terminated UTF-8 C string valid for the current autorelease scope.
-    unsafe {
-        let bytes: *const c_char = msg_send![s, UTF8String];
-        if bytes.is_null() {
-            return String::new();
-        }
-        CStr::from_ptr(bytes).to_string_lossy().into_owned()
-    }
 }
 
 #[cfg(test)]
@@ -973,39 +891,52 @@ mod tests {
         const THREADS: usize = 8;
         const SAVES: usize = 10;
 
-        let device = Device::system_default().expect("a Metal device");
+        use objc2_metal::{MTLCreateSystemDefaultDevice, MTLLibrary};
+
+        let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
         if !supports_binary_archives(&device) {
             infr_testkit::not_exercised(TEST, "no binary archives on this device");
             return;
         }
         // The options of `Pipelines::build`.
         let options = crate::shaders::compile_options();
+        let src = NSString::from_str(&crate::msl_source());
         let library = device
-            .new_library_with_source(&crate::msl_source(), &options)
+            .newLibraryWithSource_options_error(&src, Some(&options))
             .expect("the kernels compile");
         let functions: Vec<_> = library
-            .function_names()
-            .iter()
-            .filter_map(|name| library.get_function(name, None).ok())
+            .functionNames()
+            .into_iter()
+            .filter_map(|name| library.newFunctionWithName(&name))
             .take(SAVES)
             .collect();
         assert_eq!(functions.len(), SAVES);
+
+        struct SyncDevice(Retained<ProtocolObject<dyn MTLDevice>>);
+        // SAFETY: `MTLDevice` is thread-safe for concurrent archive creation.
+        unsafe impl Sync for SyncDevice {}
+        struct SyncFunctions(Vec<Retained<ProtocolObject<dyn MTLFunction>>>);
+        // SAFETY: `MTLFunction` is immutable and thread-safe for concurrent descriptor use.
+        unsafe impl Sync for SyncFunctions {}
+
+        let sync_device = SyncDevice(device);
+        let sync_functions = SyncFunctions(functions);
 
         let dir = infr_testkit::unique_path(&std::env::temp_dir(), "infr-metal-serialize", "");
         std::fs::create_dir_all(&dir).unwrap();
         let _cleanup = RemoveOnDrop(dir.clone());
         std::thread::scope(|s| {
             for t in 0..THREADS {
-                let (device, functions, dir) = (&device, &functions, &dir);
+                let (device, functions, dir) = (&sync_device, &sync_functions, &dir);
                 s.spawn(move || {
-                    let archive = empty_archive(device).expect("an empty archive");
-                    for (i, function) in functions.iter().enumerate() {
+                    let archive = empty_archive(&device.0).expect("an empty archive");
+                    for (i, function) in functions.0.iter().enumerate() {
                         // Metal writes no file for an archive that has not changed since its last
                         // save, so each save adds a kernel, as a backend's do.
-                        let desc = ComputePipelineDescriptor::new();
-                        desc.set_compute_function(Some(function));
+                        let desc = MTLComputePipelineDescriptor::new();
+                        desc.setComputeFunction(Some(function));
                         archive
-                            .add_compute_pipeline_functions_with_descriptor(&desc)
+                            .addComputePipelineFunctionsWithDescriptor_error(&desc)
                             .expect("a kernel is added");
                         let out = dir.join(format!("{t}-{i}.bin"));
                         let url = file_url(&out).expect("a file URL");

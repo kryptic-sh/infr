@@ -5,36 +5,15 @@ use super::*;
 /// Wait for a committed command buffer, then fail if Metal finished it in the error state.
 /// `waitUntilCompleted` returns for a failed buffer as it does for a good one, so without this
 /// check a faulted GPU run hands back whatever the buffer happened to leave in memory.
-pub(super) fn wait_checked(cb: &CommandBufferRef) -> Result<()> {
-    cb.wait_until_completed();
+pub(super) fn wait_checked(cb: &ProtocolObject<dyn MTLCommandBuffer>) -> Result<()> {
+    cb.waitUntilCompleted();
     if cb.status() != MTLCommandBufferStatus::Error {
         return Ok(());
     }
-    use objc::runtime::Object;
-    use objc::{msg_send, sel, sel_impl};
-    // SAFETY: `error` and `localizedDescription` are plain getters on a finished buffer; both
-    // results are checked for null before use, and `UTF8String` is copied out before the
-    // autorelease pool the callers hold can drain.
-    let why = unsafe {
-        let err: *mut Object = msg_send![cb, error];
-        if err.is_null() {
-            "no error object".to_string()
-        } else {
-            let desc: *mut Object = msg_send![err, localizedDescription];
-            let utf8: *const std::os::raw::c_char = if desc.is_null() {
-                std::ptr::null()
-            } else {
-                msg_send![desc, UTF8String]
-            };
-            if utf8.is_null() {
-                "no description".to_string()
-            } else {
-                std::ffi::CStr::from_ptr(utf8)
-                    .to_string_lossy()
-                    .into_owned()
-            }
-        }
-    };
+    let why = cb.error().map_or_else(
+        || "no error object".to_string(),
+        |e| e.localizedDescription().to_string(),
+    );
     Err(Error::Backend(format!(
         "metal: command buffer failed: {why}"
     )))
@@ -54,27 +33,44 @@ impl MetalBackend {
         if threads == 0 {
             return Ok(());
         }
-        objc::rc::autoreleasepool(|| {
-            let cb = self.queue.new_command_buffer();
-            let enc = cb.new_compute_command_encoder();
+        autoreleasepool(|_| {
+            let cb = self
+                .queue
+                .commandBuffer()
+                .ok_or_else(|| Error::Backend("metal: could not create command buffer".into()))?;
+            let enc = cb.computeCommandEncoder().ok_or_else(|| {
+                Error::Backend("metal: could not create compute command encoder".into())
+            })?;
             self.note_dispatch(pso, DispatchVia::Encode);
-            enc.set_compute_pipeline_state(pso);
+            enc.setComputePipelineState(pso.as_metal());
             for (i, b) in data_bufs.iter().enumerate() {
-                enc.set_buffer(i as u64, Some(b), 0);
+                // SAFETY: `b` is a valid buffer owned by the caller for the duration of the
+                // command buffer, offset 0 is in bounds, and `i` is the kernel's buffer slot.
+                unsafe { enc.setBuffer_offset_atIndex(Some(b.as_metal()), 0, i) };
             }
             if !params.is_empty() {
-                enc.set_bytes(
-                    data_bufs.len() as u64,
-                    params.len() as u64,
-                    params.as_ptr() as *const c_void,
-                );
+                let ptr = NonNull::new(params.as_ptr().cast_mut().cast::<c_void>())
+                    .expect("slice pointer is non-null");
+                // SAFETY: `params` is valid for `params.len()` bytes; Metal copies inline bytes.
+                unsafe { enc.setBytes_length_atIndex(ptr, params.len(), data_bufs.len()) };
             }
-            let tg = (pso.max_total_threads_per_threadgroup() as usize).min(threads.max(1)) as u64;
-            enc.dispatch_threads(MTLSize::new(threads as u64, 1, 1), MTLSize::new(tg, 1, 1));
-            enc.end_encoding();
+            let tg = (pso.max_total_threads_per_threadgroup() as usize).min(threads.max(1));
+            enc.dispatchThreads_threadsPerThreadgroup(
+                MTLSize {
+                    width: threads,
+                    height: 1,
+                    depth: 1,
+                },
+                MTLSize {
+                    width: tg,
+                    height: 1,
+                    depth: 1,
+                },
+            );
+            enc.endEncoding();
             let t0 = self.profiling_enabled().then(std::time::Instant::now);
             cb.commit();
-            let waited = wait_checked(cb);
+            let waited = wait_checked(&cb);
             if let Some(t0) = t0 {
                 // Wall time of one op's commit + GPU schedule + wait barrier.
                 self.prof.lock().unwrap().add_dispatch(t0.elapsed());
@@ -170,7 +166,11 @@ impl MetalBackend {
         }
         if r.enc.is_none() {
             if r.cb.is_none() {
-                r.cb = Some(self.queue.new_command_buffer().to_owned());
+                r.cb = Some(
+                    self.queue
+                        .commandBuffer()
+                        .expect("metal: could not create command buffer"),
+                );
             }
             let cb = r.cb.as_ref().expect("opened just above");
             // Counter profiling: every encoder carries a stage-boundary timestamp pair, so each
@@ -179,51 +179,71 @@ impl MetalBackend {
             r.enc = Some(if let Some(set) = self.active_counter_set() {
                 const CSB_CAPACITY: u64 = 4096;
                 if r.csb.is_none() {
-                    let d = metal::CounterSampleBufferDescriptor::new();
-                    d.set_counter_set(set);
-                    d.set_sample_count(CSB_CAPACITY);
-                    d.set_storage_mode(metal::MTLStorageMode::Shared);
+                    let d = MTLCounterSampleBufferDescriptor::new();
+                    d.setCounterSet(Some(set));
+                    // SAFETY: `CSB_CAPACITY` (4096) is a valid positive sample count.
+                    unsafe { d.setSampleCount(CSB_CAPACITY as usize) };
+                    d.setStorageMode(MTLStorageMode::Shared);
                     r.csb = self
                         .device
-                        .new_counter_sample_buffer_with_descriptor(&d)
+                        .newCounterSampleBufferWithDescriptor_error(&d)
                         .ok();
                 }
                 match r.csb.as_ref() {
                     Some(csb) if r.csb_idx + 2 <= CSB_CAPACITY => {
-                        let desc = metal::ComputePassDescriptor::new();
-                        let att = desc
-                            .sample_buffer_attachments()
-                            .object_at(0)
-                            .expect("a pass descriptor has a fixed array of attachments");
-                        att.set_sample_buffer(csb);
-                        att.set_start_of_encoder_sample_index(r.csb_idx);
-                        att.set_end_of_encoder_sample_index(r.csb_idx + 1);
+                        let desc = MTLComputePassDescriptor::new();
+                        // SAFETY: attachment index 0 is always valid on `MTLComputePassDescriptor`.
+                        let att =
+                            unsafe { desc.sampleBufferAttachments().objectAtIndexedSubscript(0) };
+                        att.setSampleBuffer(Some(csb));
+                        // SAFETY: `r.csb_idx + 2 <= CSB_CAPACITY` (checked in the match guard), so
+                        // both sample indices are in bounds of `csb`.
+                        unsafe {
+                            att.setStartOfEncoderSampleIndex(r.csb_idx as usize);
+                            att.setEndOfEncoderSampleIndex((r.csb_idx + 1) as usize);
+                        }
                         r.op_samples.push((r.cur_op, r.csb_idx));
                         r.csb_idx += 2;
-                        cb.compute_command_encoder_with_descriptor(desc).to_owned()
+                        cb.computeCommandEncoderWithDescriptor(&desc)
+                            .expect("metal: could not create sampled compute command encoder")
                     }
-                    _ => cb.new_compute_command_encoder().to_owned(),
+                    _ => cb
+                        .computeCommandEncoder()
+                        .expect("metal: could not create compute command encoder"),
                 }
             } else {
-                cb.new_compute_command_encoder().to_owned()
+                cb.computeCommandEncoder()
+                    .expect("metal: could not create compute command encoder")
             });
         }
         let enc = r.enc.as_ref().expect("opened just above");
         self.note_dispatch(pso, DispatchVia::Encode);
-        enc.set_compute_pipeline_state(pso);
+        enc.setComputePipelineState(pso.as_metal());
         for (i, (b, off)) in bufs.iter().enumerate() {
-            enc.set_buffer(i as u64, Some(b), *off);
+            // SAFETY: `b` stays alive in `Resident` / bound buffers until `flush`, `*off` is in
+            // bounds, and `i` is the kernel's buffer slot.
+            unsafe { enc.setBuffer_offset_atIndex(Some(b.as_metal()), *off as usize, i) };
         }
         if !params.is_empty() {
-            enc.set_bytes(
-                bufs.len() as u64,
-                params.len() as u64,
-                params.as_ptr() as *const c_void,
-            );
+            let ptr = NonNull::new(params.as_ptr().cast_mut().cast::<c_void>())
+                .expect("slice pointer is non-null");
+            // SAFETY: `params` is valid for `params.len()` bytes; Metal copies inline bytes.
+            unsafe { enc.setBytes_length_atIndex(ptr, params.len(), bufs.len()) };
         }
         let cap = pso.max_total_threads_per_threadgroup() as usize;
-        let tgw = if tg == 0 { cap } else { tg.min(cap) }.min(threads.max(1)) as u64;
-        enc.dispatch_threads(MTLSize::new(threads as u64, 1, 1), MTLSize::new(tgw, 1, 1));
+        let tgw = if tg == 0 { cap } else { tg.min(cap) }.min(threads.max(1));
+        enc.dispatchThreads_threadsPerThreadgroup(
+            MTLSize {
+                width: threads,
+                height: 1,
+                depth: 1,
+            },
+            MTLSize {
+                width: tgw,
+                height: 1,
+                depth: 1,
+            },
+        );
         if let Some(tape) = r.tape.as_mut() {
             tape.push(TapeEntry {
                 pso: pso.clone(),
@@ -240,7 +260,7 @@ impl MetalBackend {
     /// Close the open batch: end encoding, commit, and wait. A no-op if nothing is buffered.
     pub(super) fn flush(&self, r: &mut Resident) -> Result<()> {
         if let Some(enc) = r.enc.take() {
-            enc.end_encoding();
+            enc.endEncoding();
         }
         if let Some(cb) = r.cb.take() {
             let t0 = self.profiling_enabled().then(std::time::Instant::now);
@@ -259,7 +279,13 @@ impl MetalBackend {
             if r.csb_idx > 0 {
                 if let Some(csb) = r.csb.as_ref().filter(|_| waited.is_ok()) {
                     let (mut cpu1, mut gpu1) = (0u64, 0u64);
-                    self.device.sample_timestamps(&mut cpu1, &mut gpu1);
+                    // SAFETY: both pointers point to valid, aligned, writable `u64` stack locals.
+                    unsafe {
+                        self.device.sampleTimestamps_gpuTimestamp(
+                            NonNull::from(&mut cpu1),
+                            NonNull::from(&mut gpu1),
+                        );
+                    }
                     let ns_per_tick = {
                         // one correlation before this resolve and the one cached from init
                         let (c0, g0) = self.ts_base;
@@ -296,33 +322,26 @@ impl MetalBackend {
         Ok(())
     }
 
-    /// Resolve a counter-sample range to raw u64 timestamps. metal-rs 0.33's
-    /// `resolve_counter_range` computes its copy size from an EMPTY vec (0 bytes) and then
-    /// `set_len`s over uninitialized memory — this reads the returned NSData directly.
-    fn resolve_counters(csb: &metal::CounterSampleBufferRef, len: u64) -> Vec<u64> {
-        use objc::{msg_send, sel, sel_impl};
-        // SAFETY: `resolveCounterRange:` takes an `NSRange` and returns nil or an `NSData`,
-        // whose `bytes` are valid for `length`; the copy is bounded by it and by `out`. The
-        // caller passes no more than the sample buffer holds.
-        unsafe {
-            let range = metal::NSRange {
-                location: 0,
-                length: len,
-            };
-            let data: *mut objc::runtime::Object = msg_send![csb, resolveCounterRange: range];
-            if data.is_null() {
-                return Vec::new();
-            }
-            let bytes: *const u8 = msg_send![data, bytes];
-            let nbytes: usize = msg_send![data, length];
-            let n = (nbytes / 8).min(len as usize);
-            if n == 0 || bytes.is_null() {
-                return Vec::new();
-            }
-            let mut out = vec![0u64; n];
-            std::ptr::copy_nonoverlapping(bytes, out.as_mut_ptr() as *mut u8, n * 8);
-            out
-        }
+    /// Resolve a counter-sample range to raw u64 timestamps.
+    fn resolve_counters(csb: &ProtocolObject<dyn MTLCounterSampleBuffer>, len: u64) -> Vec<u64> {
+        let range = NSRange {
+            location: 0,
+            length: len as usize,
+        };
+        // SAFETY: `range` starts at 0 and fits within the sample buffer's capacity.
+        let Some(data) = (unsafe { csb.resolveCounterRange(range) }) else {
+            return Vec::new();
+        };
+        // SAFETY: `data` is an immutable `NSData` returned by `resolveCounterRange:` and is not
+        // mutated while `bytes` is borrowed.
+        let bytes = unsafe { data.as_bytes_unchecked() };
+        let n = (bytes.len() / 8).min(len as usize);
+        bytes[..n * 8]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|&c| u64::from_ne_bytes(c))
+            .collect()
     }
 
     /// Single-row matmul on the GPU: `out[out_f] = x[in_f] · Wᵀ`, W row-major [out_f, in_f] f32.

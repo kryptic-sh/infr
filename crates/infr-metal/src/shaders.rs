@@ -15,7 +15,12 @@ use crate::be;
 use crate::pcache::ArchiveCache;
 use infr_core::config::Config;
 use infr_core::error::Result;
-use metal::{ComputePipelineState, Device, Library};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_foundation::NSString;
+use objc2_metal::{
+    MTLCompileOptions, MTLComputePipelineState, MTLDevice, MTLLanguageVersion, MTLLibrary,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -23,35 +28,41 @@ use std::time::{Duration, Instant};
 
 /// A compiled compute pipeline together with the name of the kernel it was made from.
 ///
-/// The dispatch sites take this, never a bare `ComputePipelineState`, so a kernel cannot be
+/// The dispatch sites take this, never a bare `MTLComputePipelineState`, so a kernel cannot be
 /// encoded without its name reaching
 /// [`MetalBackend::dispatched_kernel_names`](crate::MetalBackend::dispatched_kernel_names).
-/// Dereferences to the pipeline for the cap reads.
 #[derive(Clone)]
 pub struct Pso {
     name: &'static str,
-    state: ComputePipelineState,
+    state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
 }
+
+// SAFETY: `MTLComputePipelineState` is immutable once created, Apple documents it as thread-safe,
+// and Objective-C retain/release is atomic.
+unsafe impl Send for Pso {}
+// SAFETY: as above.
+unsafe impl Sync for Pso {}
 
 impl Pso {
     /// The MSL function name this pipeline was created from.
     pub fn name(&self) -> &'static str {
         self.name
     }
-}
 
-impl std::ops::Deref for Pso {
-    type Target = ComputePipelineState;
+    /// The pipeline's `maxTotalThreadsPerThreadgroup` cap.
+    pub fn max_total_threads_per_threadgroup(&self) -> u64 {
+        self.state.maxTotalThreadsPerThreadgroup() as u64
+    }
 
-    fn deref(&self) -> &ComputePipelineState {
+    pub(crate) fn as_metal(&self) -> &ProtocolObject<dyn MTLComputePipelineState> {
         &self.state
     }
 }
 
 pub struct Pipelines {
-    device: Device,
-    library: Library,
-    cache: Mutex<HashMap<&'static str, ComputePipelineState>>,
+    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    library: Retained<ProtocolObject<dyn MTLLibrary>>,
+    cache: Mutex<HashMap<&'static str, Retained<ProtocolObject<dyn MTLComputePipelineState>>>>,
     /// The persisted `MTLBinaryArchive` this backend seeds pipeline creation from, or `None` when
     /// there is no cache this run (`kernels.metal.pipeline_cache = false`, a device without binary
     /// archive support, no writable cache dir). `None` creates every pipeline directly.
@@ -60,6 +71,13 @@ pub struct Pipelines {
     prof: bool,
     stats: Mutex<PipelineCacheStats>,
 }
+
+// SAFETY: `MTLDevice`, `MTLLibrary`, and `MTLComputePipelineState` are documented by Apple as
+// thread-safe for concurrent use, Objective-C retain/release is atomic, and mutable Rust state
+// (`cache`, `stats`, and `ArchiveCache::state`) is synchronized by `Mutex`.
+unsafe impl Send for Pipelines {}
+// SAFETY: as above.
+unsafe impl Sync for Pipelines {}
 
 /// What the compile + pipeline-cache path did this run.
 ///
@@ -149,15 +167,19 @@ fn iquant_grids_msl() -> String {
 
 /// The `MTLCompileOptions` every Metal library compile uses: fast-math disabled for CPU numeric
 /// parity and MSL 3.1 (`bfloat` / `simdgroup_bfloat8x8` in `moe.metal` require macOS 14+).
-pub fn compile_options() -> metal::CompileOptions {
-    let opts = metal::CompileOptions::new();
+pub fn compile_options() -> Retained<MTLCompileOptions> {
+    let opts = MTLCompileOptions::new();
     // Reference backend: prefer accurate transcendentals (sin/cos/tanh) over fast intrinsics so
     // results stay in tight numeric parity with the CPU interpreter. This is load-bearing for
     // parity AND is folded into the pipeline cache's key — an archive built with fast-math
     // on must never be reloaded here.
-    opts.set_fast_math_enabled(false);
+    #[expect(
+        deprecated,
+        reason = "mathMode requires macOS 15+; fastMathEnabled works on macOS 14+"
+    )]
+    opts.setFastMathEnabled(false);
     // Pin the MSL language version explicitly rather than leaving Metal on the OS default.
-    opts.set_language_version(metal::MTLLanguageVersion::V3_1);
+    opts.setLanguageVersion(MTLLanguageVersion::Version3_1);
     opts
 }
 
@@ -167,13 +189,14 @@ impl Pipelines {
     /// `cfg` is the backend's [`Config`] (`kernels.metal.pipeline_cache` gates the archive,
     /// `prof.stages` the timing line) — handed in rather than read from the environment, like every
     /// other knob this backend takes.
-    pub fn build(device: &Device, cfg: &Config) -> Result<Self> {
+    pub fn build(device: &Retained<ProtocolObject<dyn MTLDevice>>, cfg: &Config) -> Result<Self> {
         let opts = compile_options();
         let src = msl_source();
+        let ns_src = NSString::from_str(&src);
         let t0 = Instant::now();
         let library = device
-            .new_library_with_source(&src, &opts)
-            .map_err(|e| be(format!("compile MSL library: {e}")))?;
+            .newLibraryWithSource_options_error(&ns_src, Some(&opts))
+            .map_err(|e| be(format!("compile MSL library: {}", e.localizedDescription())))?;
         let lib_wall = t0.elapsed();
 
         let archive = ArchiveCache::open(device, &src, cfg);
@@ -239,8 +262,8 @@ impl Pipelines {
         }
         let func = self
             .library
-            .get_function(name, None)
-            .map_err(|e| be(format!("get MSL function {name}: {e}")))?;
+            .newFunctionWithName(&NSString::from_str(name))
+            .ok_or_else(|| be(format!("get MSL function {name}: not found in library")))?;
         let t0 = Instant::now();
         let (cached, hit) = match self.archive.as_ref() {
             Some(a) => a.pipeline(&self.device, name, &func),
@@ -251,8 +274,8 @@ impl Pipelines {
             Some(p) => p,
             None => self
                 .device
-                .new_compute_pipeline_state_with_function(&func)
-                .map_err(|e| be(format!("pipeline for {name}: {e}")))?,
+                .newComputePipelineStateWithFunction_error(&func)
+                .map_err(|e| be(format!("pipeline for {name}: {}", e.localizedDescription())))?,
         };
         {
             let mut s = self.stats.lock().unwrap();

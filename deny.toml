@@ -21,15 +21,11 @@ yanked = "deny"
 # Keeps transitive `unmaintained` crates gated, as the header promises: since
 # cargo-deny 0.22 the default only covers direct dependencies of the workspace.
 unmaintained = "all"
-# Each entry is a advisory with NO safe upgrade available — both are
-# `unmaintained`, not vulnerabilities, and both arrive through a dependency we
-# do not choose. Anything else, including a new advisory against either crate,
-# fails the job. Re-derive with `cargo deny check advisories`.
+# Each entry is an advisory with NO safe upgrade available — `unmaintained`, not
+# a vulnerability, arriving through a dependency we do not choose. Anything
+# else, including a new advisory against this crate, fails the job. Re-derive
+# with `cargo deny check advisories`.
 ignore = [
-  # `paste`, archived by its author with no successor selected. Reaches us
-  # through `metal`; the suggested replacements are other people's crates to
-  # adopt, not ours.
-  "RUSTSEC-2024-0436",
   # `number_prefix`, unmaintained. A transitive dependency of `indicatif`, the
   # progress-bar crate the weight loader draws with.
   "RUSTSEC-2025-0119",

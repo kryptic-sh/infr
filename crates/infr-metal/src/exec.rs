@@ -3,7 +3,7 @@
 
 use crate::route::DispatchVia;
 use crate::shaders::Pso;
-use crate::{MetalBackend, metal_buf, new_shared_buffer, policy};
+use crate::{MetalBackend, MtlBuffer, metal_buf, new_shared_buffer, policy};
 use infr_core::Result;
 use infr_core::backend::{Bindings, Plan};
 use infr_core::config::MetalCfg;
@@ -13,12 +13,17 @@ use infr_core::graph::{Op, TensorKind};
 use infr_core::math;
 use infr_core::tensor::{DType, TensorId};
 use infr_gguf::dequant::dequant_block;
-use metal::foreign_types::ForeignType;
-use metal::{
-    Buffer as MtlBuffer, CommandBuffer, CommandBufferRef, ComputeCommandEncoder,
-    MTLCommandBufferStatus, MTLSize,
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::ProtocolObject;
+use objc2_foundation::NSRange;
+use objc2_metal::{
+    MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLComputeCommandEncoder, MTLComputePassDescriptor, MTLCounterSampleBuffer,
+    MTLCounterSampleBufferDescriptor, MTLDevice, MTLDispatchType, MTLResource, MTLSize,
+    MTLStorageMode,
 };
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::Arc;
 
 mod arithmetic;
@@ -142,7 +147,7 @@ impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PRO
             if self.be.active_counter_set().is_some()
                 && let Some(e) = self.r.enc.take()
             {
-                e.end_encoding();
+                e.endEncoding();
             }
             let enc = t0.expect("PROF ⇒ t0 taken").elapsed();
             // Per-op mode: flush now so this op's GPU wall is isolable (breaks batching).
@@ -394,7 +399,7 @@ impl MetalBackend {
                 self.replay_tape(tape)?;
                 return Ok(());
             }
-            let entries = objc::rc::autoreleasepool(|| self.run_graph(g, bindings, true))?;
+            let entries = autoreleasepool(|_| self.run_graph(g, bindings, true))?;
             if let Some(entries) = entries {
                 *self.replay.lock().unwrap() = Some(Tape { fp, entries });
             }
@@ -404,7 +409,7 @@ impl MetalBackend {
 
         // Wrap the whole forward in one autorelease pool: the batched command buffers/encoders are
         // retained owned handles, so we drain the pool once per forward instead of once per op.
-        objc::rc::autoreleasepool(|| self.run_graph(g, bindings, false).map(|_| ()))
+        autoreleasepool(|_| self.run_graph(g, bindings, false).map(|_| ()))
     }
 
     fn run_graph(

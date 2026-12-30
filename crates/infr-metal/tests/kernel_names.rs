@@ -473,13 +473,21 @@ fn every_kernel_of_the_library_is_named_by_the_executor() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn the_compiled_library_holds_the_kernels_read_from_the_sources() {
-    let dev = metal::Device::system_default().expect("no Metal device");
+    use objc2_foundation::NSString;
+    use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary};
+
+    let dev = MTLCreateSystemDefaultDevice().expect("no Metal device");
     // EXACTLY the source and options the runtime compiles (`infr_metal::msl_source` and
     // `infr_metal::compile_options` — fast-math disabled and explicit MSL 3.1).
     let opts = infr_metal::compile_options();
+    let src = NSString::from_str(&infr_metal::msl_source());
     let lib = dev
-        .new_library_with_source(&infr_metal::msl_source(), &opts)
+        .newLibraryWithSource_options_error(&src, Some(&opts))
         .expect("MSL library compile");
-    let have: BTreeSet<String> = lib.function_names().into_iter().collect();
+    let have: BTreeSet<String> = lib
+        .functionNames()
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect();
     assert_eq!(have, library_kernels());
 }

@@ -568,55 +568,85 @@ kernel void rope_angle_test(device const float* x [[buffer(0)]],
     }
 }
 "#;
-    let dev = metal::Device::system_default().expect("no Metal device");
-    let queue = dev.new_command_queue();
+    use objc2_foundation::NSString;
+    use objc2_metal::{
+        MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
+        MTLComputeCommandEncoder, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDevice,
+        MTLLibrary, MTLResourceOptions, MTLSize,
+    };
+    use std::ptr::NonNull;
+
+    let dev = MTLCreateSystemDefaultDevice().expect("no Metal device");
+    let queue = dev.newCommandQueue().expect("command queue");
     let mut src = infr_metal::msl_source();
     src.push_str(TEST_KERNEL);
     let lib = dev
-        .new_library_with_source(&src, &infr_metal::compile_options())
+        .newLibraryWithSource_options_error(
+            &NSString::from_str(&src),
+            Some(&infr_metal::compile_options()),
+        )
         .expect("compile MSL with rope_angle_test");
     let func = lib
-        .get_function("rope_angle_test", None)
+        .newFunctionWithName(&NSString::from_str("rope_angle_test"))
         .expect("get rope_angle_test");
     let pso = dev
-        .new_compute_pipeline_state_with_function(&func)
+        .newComputePipelineStateWithFunction_error(&func)
         .expect("rope_angle_test pipeline");
 
     let run_test = |mode: u32, n: usize, x: &[f32]| -> Vec<f32> {
         let out_len = if mode == 0 { 2 * n } else { n };
-        let xb = dev.new_buffer_with_data(
-            x.as_ptr() as *const std::ffi::c_void,
-            std::mem::size_of_val(x) as u64,
-            metal::MTLResourceOptions::StorageModeShared,
-        );
-        let yb = dev.new_buffer(
-            (out_len * 4) as u64,
-            metal::MTLResourceOptions::StorageModeShared,
-        );
+        let xb_ptr = NonNull::new(x.as_ptr().cast_mut().cast()).expect("slice pointer is non-null");
+        // SAFETY: `x` is valid for `size_of_val(x)` bytes; Metal copies into the new buffer.
+        let xb = unsafe {
+            dev.newBufferWithBytes_length_options(
+                xb_ptr,
+                std::mem::size_of_val(x),
+                MTLResourceOptions::StorageModeShared,
+            )
+        }
+        .expect("allocate xb");
+        let yb = dev
+            .newBufferWithLength_options(out_len * 4, MTLResourceOptions::StorageModeShared)
+            .expect("allocate yb");
         let mut params = [0u8; 8];
         params[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         params[4..8].copy_from_slice(&mode.to_ne_bytes());
-        let cb = queue.new_command_buffer();
-        let enc = cb.new_compute_command_encoder();
-        enc.set_compute_pipeline_state(&pso);
-        enc.set_buffer(0, Some(&xb), 0);
-        enc.set_buffer(1, Some(&yb), 0);
-        enc.set_bytes(2, params.len() as u64, params.as_ptr() as *const _);
-        let tgw = 64u64.min(pso.max_total_threads_per_threadgroup());
-        enc.dispatch_threads(
-            metal::MTLSize::new(n as u64, 1, 1),
-            metal::MTLSize::new(tgw, 1, 1),
+        let cb = queue.commandBuffer().expect("command buffer");
+        let enc = cb.computeCommandEncoder().expect("compute encoder");
+        enc.setComputePipelineState(&pso);
+        let params_ptr =
+            NonNull::new(params.as_ptr().cast_mut().cast()).expect("array pointer is non-null");
+        // SAFETY: `xb`/`yb` stay alive for the command buffer's lifetime at offset 0 and `params`
+        // is valid for `params.len()` bytes (copied inline by Metal).
+        unsafe {
+            enc.setBuffer_offset_atIndex(Some(&*xb), 0, 0);
+            enc.setBuffer_offset_atIndex(Some(&*yb), 0, 1);
+            enc.setBytes_length_atIndex(params_ptr, params.len(), 2);
+        }
+        let tgw = 64usize.min(pso.maxTotalThreadsPerThreadgroup());
+        enc.dispatchThreads_threadsPerThreadgroup(
+            MTLSize {
+                width: n,
+                height: 1,
+                depth: 1,
+            },
+            MTLSize {
+                width: tgw,
+                height: 1,
+                depth: 1,
+            },
         );
-        enc.end_encoding();
+        enc.endEncoding();
         cb.commit();
-        cb.wait_until_completed();
+        cb.waitUntilCompleted();
         assert_eq!(
             cb.status(),
-            metal::MTLCommandBufferStatus::Completed,
+            MTLCommandBufferStatus::Completed,
             "rope_angle_test command buffer failed"
         );
         // SAFETY: `yb` is shared-storage, `out_len` f32s long, and GPU work has completed.
-        let slice = unsafe { std::slice::from_raw_parts(yb.contents() as *const f32, out_len) };
+        let slice =
+            unsafe { std::slice::from_raw_parts(yb.contents().as_ptr() as *const f32, out_len) };
         slice.to_vec()
     };
 

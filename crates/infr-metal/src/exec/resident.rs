@@ -149,8 +149,8 @@ pub(super) struct Resident {
     pub(super) vals: Vec<Vec<f32>>,
     pub(super) dev: Vec<Option<Arc<MtlBuffer>>>,
     pub(super) loc: Vec<Loc>,
-    pub(super) cb: Option<CommandBuffer>,
-    pub(super) enc: Option<ComputeCommandEncoder>,
+    pub(super) cb: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    pub(super) enc: Option<Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>>,
     pub(super) tape: Option<Vec<TapeEntry>>,
     pub(super) posbuf: Option<MtlBuffer>,
     /// Linear→Add residual fusion (see [`fusion_cfg`]): Linear op index → (residual tensor, final
@@ -161,7 +161,7 @@ pub(super) struct Resident {
     /// GPU-counter sampling state (`prof.metal_device_time=counters`): the timestamp sample buffer,
     /// the next free sample slot, the (op name, start-sample) log for this batch, and the op the
     /// walk is currently encoding (sub-dispatches attribute to their parent op).
-    pub(super) csb: Option<metal::CounterSampleBuffer>,
+    pub(super) csb: Option<Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>>,
     pub(super) csb_idx: u64,
     pub(super) op_samples: Vec<(&'static str, u64)>,
     pub(super) cur_op: &'static str,
@@ -262,7 +262,7 @@ impl MetalBackend {
     pub(super) fn scratch_buf(&self, n: usize, tag: u8) -> Result<Arc<MtlBuffer>> {
         let mut pool = self.scratch.lock().unwrap();
         let have = pool.get(&tag).map(|(cap, _)| *cap);
-        let max = self.device.max_buffer_length() as usize / 4;
+        let max = self.device.maxBufferLength() / 4;
         if let Some(cap) = policy::scratch_capacity(have, n, max) {
             pool.insert(tag, (cap, Arc::new(self.zeros_buf(cap)?)));
         }
@@ -419,8 +419,8 @@ impl MetalBackend {
         }
         let dt = g.desc(id).dtype;
         let want = (g.desc(id).numel() * 4) as u64;
-        let used = self.device.current_allocated_size();
-        let budget = self.device.recommended_max_working_set_size();
+        let used = self.device.currentAllocatedSize() as u64;
+        let budget = self.device.recommendedMaxWorkingSetSize();
         if budget > 0 && used + want > budget {
             let cause = f32_cache_cause(dt, usage, self.metal());
             return Err(Error::Backend(format!(

@@ -459,69 +459,92 @@ pub(super) fn dyn_attnvec_kern(dt: DType, hd: usize) -> &'static str {
 }
 
 impl MetalBackend {
-    fn encode_tape(&self, cb: &metal::CommandBufferRef, tape: &Tape) {
+    fn encode_tape(&self, cb: &ProtocolObject<dyn MTLCommandBuffer>, tape: &Tape) {
         // CONCURRENT dispatch: with the serial type every dispatch implicitly orders after the
         // previous one. Explicit barriers below preserve only the actual RAW/WAW/WAR hazards.
-        let enc = cb.compute_command_encoder_with_dispatch_type(metal::MTLDispatchType::Concurrent);
+        let enc = cb
+            .computeCommandEncoderWithDispatchType(MTLDispatchType::Concurrent)
+            .expect("metal: could not create concurrent compute command encoder");
         let mut written: Vec<*const c_void> = Vec::with_capacity(8);
         let mut read: Vec<*const c_void> = Vec::with_capacity(24);
         let mut touched: Vec<&MtlBuffer> = Vec::with_capacity(32);
         for e in &tape.entries {
             let is_w = |i: usize| e.wmask & (1u32 << i.min(31)) != 0;
             let hazard = e.bufs.iter().enumerate().any(|(i, b)| {
-                let p = b.as_ptr() as *const c_void;
+                let p = b.as_ptr();
                 written.contains(&p) || (is_w(i) && read.contains(&p))
             });
             if hazard {
-                let refs: Vec<&metal::ResourceRef> = touched
+                let refs: Vec<NonNull<ProtocolObject<dyn MTLResource>>> = touched
                     .iter()
-                    .map(|b| b.as_ref() as &metal::ResourceRef)
+                    .map(|b| NonNull::from(b.as_resource()))
                     .collect();
-                enc.memory_barrier_with_resources(&refs);
+                if !refs.is_empty() {
+                    let ptr = NonNull::new(refs.as_ptr().cast_mut())
+                        .expect("non-empty Vec pointer is non-null");
+                    // SAFETY: `refs` holds `refs.len()` valid `MTLResource` pointers for the
+                    // duration of this barrier call.
+                    unsafe { enc.memoryBarrierWithResources_count(ptr, refs.len()) };
+                }
                 written.clear();
                 read.clear();
                 touched.clear();
             }
             for (i, b) in e.bufs.iter().enumerate() {
-                let p = b.as_ptr() as *const c_void;
+                let p = b.as_ptr();
                 if is_w(i) {
                     written.push(p);
                 } else {
                     read.push(p);
                 }
-                if !touched.iter().any(|t| t.as_ptr() as *const c_void == p) {
+                if !touched.iter().any(|t| t.as_ptr() == p) {
                     touched.push(b);
                 }
             }
             self.note_dispatch(&e.pso, DispatchVia::Replay);
-            enc.set_compute_pipeline_state(&e.pso);
+            enc.setComputePipelineState(e.pso.as_metal());
             for (i, b) in e.bufs.iter().enumerate() {
-                enc.set_buffer(i as u64, Some(b), e.offs[i]);
+                // SAFETY: `b` is retained by `tape` for the command buffer's lifetime, `e.offs[i]`
+                // is in bounds, and `i` is the kernel's buffer slot.
+                unsafe { enc.setBuffer_offset_atIndex(Some(b.as_metal()), e.offs[i] as usize, i) };
             }
             if !e.params.is_empty() {
-                enc.set_bytes(
-                    e.bufs.len() as u64,
-                    e.params.len() as u64,
-                    e.params.as_ptr() as *const c_void,
-                );
+                let ptr = NonNull::new(e.params.as_ptr().cast_mut().cast::<c_void>())
+                    .expect("slice pointer is non-null");
+                // SAFETY: `e.params` is valid for `e.params.len()` bytes; Metal copies inline bytes.
+                unsafe { enc.setBytes_length_atIndex(ptr, e.params.len(), e.bufs.len()) };
             }
             let cap = e.pso.max_total_threads_per_threadgroup() as usize;
-            let tg = if e.tg == 0 { cap } else { e.tg.min(cap) }.min(e.threads.max(1)) as u64;
-            enc.dispatch_threads(MTLSize::new(e.threads as u64, 1, 1), MTLSize::new(tg, 1, 1));
+            let tg = if e.tg == 0 { cap } else { e.tg.min(cap) }.min(e.threads.max(1));
+            enc.dispatchThreads_threadsPerThreadgroup(
+                MTLSize {
+                    width: e.threads,
+                    height: 1,
+                    depth: 1,
+                },
+                MTLSize {
+                    width: tg,
+                    height: 1,
+                    depth: 1,
+                },
+            );
         }
-        enc.end_encoding();
+        enc.endEncoding();
     }
 
     /// Re-encode a recorded tape: one command buffer, the flat dispatch list, commit + wait.
     /// This IS the per-token decode cost on the replay path — no graph walk, no host mirror,
     /// no allocation.
     pub(super) fn replay_tape(&self, tape: &Tape) -> Result<()> {
-        objc::rc::autoreleasepool(|| {
-            let cb = self.queue.new_command_buffer();
-            self.encode_tape(cb, tape);
+        autoreleasepool(|_| {
+            let cb = self
+                .queue
+                .commandBuffer()
+                .ok_or_else(|| Error::Backend("metal: could not create command buffer".into()))?;
+            self.encode_tape(&cb, tape);
             let t0 = self.profiling_enabled().then(std::time::Instant::now);
             cb.commit();
-            let waited = wait_checked(cb);
+            let waited = wait_checked(&cb);
             if let Some(t0) = t0 {
                 let mut pr = self.prof.lock().unwrap();
                 pr.add_dispatch(t0.elapsed());
@@ -790,40 +813,89 @@ impl MetalBackend {
             // A decline is only free before a step has run (see above).
             return Ok((!ids.is_empty()).then_some(ids));
         };
-        objc::rc::autoreleasepool(|| {
-            let cb = self.queue.new_command_buffer();
+        autoreleasepool(|_| {
+            let cb = self
+                .queue
+                .commandBuffer()
+                .ok_or_else(|| Error::Backend("metal: could not create command buffer".into()))?;
             for i in 0..remaining {
                 if !ids.is_empty() || i > 0 {
-                    let enc = cb.new_compute_command_encoder();
+                    let enc = cb.computeCommandEncoder().ok_or_else(|| {
+                        Error::Backend("metal: could not create compute command encoder".into())
+                    })?;
                     self.note_dispatch(&advance, DispatchVia::Encode);
-                    enc.set_compute_pipeline_state(&advance);
-                    enc.set_buffer(0, Some(&pos_buf.raw), 0);
-                    enc.dispatch_threads(MTLSize::new(1, 1, 1), MTLSize::new(1, 1, 1));
-                    enc.end_encoding();
+                    enc.setComputePipelineState(advance.as_metal());
+                    // SAFETY: `pos_buf` is bound for the command buffer's lifetime, offset 0 is in
+                    // bounds, and slot 0 is `advance_position_i32`'s argument.
+                    unsafe { enc.setBuffer_offset_atIndex(Some(pos_buf.raw.as_metal()), 0, 0) };
+                    enc.dispatchThreads_threadsPerThreadgroup(
+                        MTLSize {
+                            width: 1,
+                            height: 1,
+                            depth: 1,
+                        },
+                        MTLSize {
+                            width: 1,
+                            height: 1,
+                            depth: 1,
+                        },
+                    );
+                    enc.endEncoding();
                 }
-                self.encode_tape(cb, tape);
+                self.encode_tape(&cb, tape);
                 if let Some((ref hl_pso, hb, prompt_len, seed_len, hist_len)) = hist_log {
                     let mut hp = Vec::with_capacity(12);
                     hp.extend_from_slice(&prompt_len.to_ne_bytes());
                     hp.extend_from_slice(&seed_len.to_ne_bytes());
                     hp.extend_from_slice(&hist_len.to_ne_bytes());
-                    let enc = cb.new_compute_command_encoder();
+                    let enc = cb.computeCommandEncoder().ok_or_else(|| {
+                        Error::Backend("metal: could not create compute command encoder".into())
+                    })?;
                     self.note_dispatch(hl_pso, DispatchVia::Encode);
-                    enc.set_compute_pipeline_state(hl_pso);
-                    enc.set_buffer(0, Some(&pos_buf.raw), 0);
-                    enc.set_buffer(1, Some(&sampled_buf.raw), 0);
-                    enc.set_buffer(2, Some(&hb.raw), 0);
-                    enc.set_bytes(3, hp.len() as u64, hp.as_ptr() as *const c_void);
-                    enc.dispatch_threads(MTLSize::new(1, 1, 1), MTLSize::new(1, 1, 1));
-                    enc.end_encoding();
+                    enc.setComputePipelineState(hl_pso.as_metal());
+                    let ptr = NonNull::new(hp.as_ptr().cast_mut().cast::<c_void>())
+                        .expect("slice pointer is non-null");
+                    // SAFETY: buffers stay alive for the command buffer's lifetime at offset 0 and
+                    // `hp` is valid for `hp.len()` bytes (copied inline by Metal).
+                    unsafe {
+                        enc.setBuffer_offset_atIndex(Some(pos_buf.raw.as_metal()), 0, 0);
+                        enc.setBuffer_offset_atIndex(Some(sampled_buf.raw.as_metal()), 0, 1);
+                        enc.setBuffer_offset_atIndex(Some(hb.raw.as_metal()), 0, 2);
+                        enc.setBytes_length_atIndex(ptr, hp.len(), 3);
+                    }
+                    enc.dispatchThreads_threadsPerThreadgroup(
+                        MTLSize {
+                            width: 1,
+                            height: 1,
+                            depth: 1,
+                        },
+                        MTLSize {
+                            width: 1,
+                            height: 1,
+                            depth: 1,
+                        },
+                    );
+                    enc.endEncoding();
                 }
-                let blit = cb.new_blit_command_encoder();
-                blit.copy_from_buffer(&sampled_buf.raw, 0, &result, (i * 4) as u64, 4);
-                blit.end_encoding();
+                let blit = cb.blitCommandEncoder().ok_or_else(|| {
+                    Error::Backend("metal: could not create blit command encoder".into())
+                })?;
+                // SAFETY: `sampled_buf` holds at least 4 bytes and `result` holds `n * 4` bytes
+                // with `i < remaining <= n`.
+                unsafe {
+                    blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                        sampled_buf.raw.as_metal(),
+                        0,
+                        result.as_metal(),
+                        i * 4,
+                        4,
+                    );
+                }
+                blit.endEncoding();
             }
             let t0 = self.profiling_enabled().then(std::time::Instant::now);
             cb.commit();
-            let waited = wait_checked(cb);
+            let waited = wait_checked(&cb);
             if let Some(t0) = t0 {
                 let mut pr = self.prof.lock().unwrap();
                 pr.add_dispatch(t0.elapsed());

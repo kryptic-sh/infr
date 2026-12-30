@@ -9,7 +9,7 @@ repository.workspace = true
 authors.workspace = true
 homepage.workspace = true
 
-# Apple-only: `metal`/`objc` link the Objective-C runtime and don't build off macOS. The crate is
+# Apple-only: `objc2`/`objc2-metal` link the Objective-C runtime and don't build off macOS. The crate is
 # `#![cfg(target_os = "macos")]`, so on other targets it compiles to an empty lib with no deps, and
 # every dependency lives here: an ungated one is unused off macOS, which cargo's `unused_dependencies`
 # lint reports (and `build.warnings=deny` in CI turns into a failure).
@@ -20,8 +20,9 @@ infr-gguf.workspace = true
 half.workspace = true
 bytemuck.workspace = true
 tracing.workspace = true
-metal.workspace = true
-objc.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-metal.workspace = true
 
 [lints]
 workspace = true

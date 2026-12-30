@@ -1,6 +1,6 @@
-// Apple-only: the `metal`/`objc` crates link the Objective-C runtime and don't build off macOS.
-// The whole crate compiles to nothing elsewhere (its consumers gate their use to macOS too), so the
-// Linux-only CI still builds the workspace.
+// Apple-only: the `objc2`/`objc2-metal` crates link the Objective-C runtime and don't build off
+// macOS. The whole crate compiles to nothing elsewhere (its consumers gate their use to macOS too),
+// so the Linux-only CI still builds the workspace.
 #![cfg(target_os = "macos")]
 //! Reference Metal compute backend — a correctness-first implementation of the [`Backend`] seam
 //! (the same one `infr-cpu` and `infr-vulkan` implement) on Apple's Metal API.
@@ -27,6 +27,7 @@
 //! integer dots — so this backend is actually the slightly more accurate of the two. Faster matvec
 //! kernels (GEMV occupancy / fusion) are future work.
 
+use std::ptr::NonNull;
 use std::sync::Arc;
 
 use infr_core::backend::{Backend, Bindings, BufferUsage, Capabilities, GraphPlan, Plan};
@@ -34,7 +35,12 @@ use infr_core::config::{Config, MetalCfg};
 use infr_core::error::Result;
 use infr_core::graph::Graph;
 use infr_core::tensor::TensorId;
-use metal::{Buffer as MtlBuffer, CommandQueue, Device};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_metal::{
+    MTLBuffer, MTLCommandQueue, MTLCounterSamplingPoint, MTLCounterSet,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLResource, MTLResourceOptions,
+};
 
 mod exec;
 mod idcache;
@@ -63,15 +69,48 @@ pub struct WorkingSet {
     pub unified: bool,
 }
 
+/// Owned `MTLBuffer` wrapper with `Send + Sync`.
+#[derive(Clone)]
+pub(crate) struct MtlBuffer(Retained<ProtocolObject<dyn MTLBuffer>>);
+
+// SAFETY: Objective-C retain/release is atomic, Apple documents `MTLBuffer` as thread-safe for
+// concurrent use, and `infr-metal` serializes all host reads/writes and GPU submits touching a
+// buffer's contents under `MetalBackend::access`.
+unsafe impl Send for MtlBuffer {}
+// SAFETY: as above.
+unsafe impl Sync for MtlBuffer {}
+
+impl MtlBuffer {
+    pub(crate) fn contents(&self) -> *mut std::ffi::c_void {
+        self.0.contents().as_ptr()
+    }
+
+    pub(crate) fn length(&self) -> u64 {
+        self.0.length() as u64
+    }
+
+    pub(crate) fn as_ptr(&self) -> *const std::ffi::c_void {
+        Retained::as_ptr(&self.0).cast()
+    }
+
+    pub(crate) fn as_metal(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.0
+    }
+
+    pub(crate) fn as_resource(&self) -> &ProtocolObject<dyn MTLResource> {
+        ProtocolObject::from_ref(&*self.0)
+    }
+}
+
 /// Read the default device's [`WorkingSet`], without a backend and without its command queue.
 /// `None` with no Metal device, or one that names no budget.
 pub fn working_set() -> Option<WorkingSet> {
-    let device = Device::system_default()?;
-    let budget_bytes = device.recommended_max_working_set_size();
+    let device = MTLCreateSystemDefaultDevice()?;
+    let budget_bytes = device.recommendedMaxWorkingSetSize();
     (budget_bytes > 0).then(|| WorkingSet {
         budget_bytes,
-        allocated_bytes: device.current_allocated_size(),
-        unified: device.has_unified_memory(),
+        allocated_bytes: device.currentAllocatedSize() as u64,
+        unified: device.hasUnifiedMemory(),
     })
 }
 
@@ -158,8 +197,8 @@ pub struct MetalBackend {
     /// submitted has been waited for, so no two of them run at once. Taken only there, never
     /// below them, and before any other lock of this backend.
     access: std::sync::Mutex<()>,
-    device: Device,
-    queue: CommandQueue,
+    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     pipelines: shaders::Pipelines,
     /// Dequantized-weight cache: bound weight buffer → device f32 buffer. Weights are bound the
     /// same every step, so a quantized weight is dequantized once and reused.
@@ -187,7 +226,7 @@ pub struct MetalBackend {
     /// stage-boundary timestamp samples — one encoder per op inside ONE command buffer, so the
     /// numbers are in-context (no per-op flush distortion). `None` when the device lacks
     /// stage-boundary sampling or the timestamp counter set.
-    pub(crate) counter_set: Option<metal::CounterSet>,
+    pub(crate) counter_set: Option<Retained<ProtocolObject<dyn MTLCounterSet>>>,
     profile_gate: ProfileGate,
     /// One (cpu_ns, gpu_ticks) correlation taken at init — with a second one at resolve time,
     /// the ratio converts GPU-clock ticks to nanoseconds (the domains drift only with clock
@@ -206,7 +245,7 @@ pub struct MetalBackend {
     /// never shrunk. Reuse across layers is safe: the batch's hazard tracking orders each layer's
     /// writes after the previous layer's reads.
     pub(crate) scratch:
-        std::sync::Mutex<std::collections::HashMap<u8, (usize, std::sync::Arc<metal::Buffer>)>>,
+        std::sync::Mutex<std::collections::HashMap<u8, (usize, std::sync::Arc<MtlBuffer>)>>,
     /// Cached host [`infr_core::math::rope_freqs`] tables in device buffers, keyed by
     /// `(theta.to_bits(), rope_dim)`. Kept for the backend's life so recorded decode-replay
     /// tapes that bind one never outlive it.
@@ -219,6 +258,14 @@ pub struct MetalBackend {
     /// `INFR_METAL_MOE` and the two profiler keys all come off it.
     cfg: Arc<Config>,
 }
+
+// SAFETY: Apple documents `MTLDevice`, `MTLCommandQueue`, and `MTLCounterSet` as thread-safe for
+// concurrent use, Objective-C retain/release is atomic, all `Backend` entry points touching buffer
+// contents or submitting GPU work serialize under `self.access`, and every other mutable field is
+// behind a `Mutex` or atomic.
+unsafe impl Send for MetalBackend {}
+// SAFETY: as above.
+unsafe impl Sync for MetalBackend {}
 
 impl MetalBackend {
     /// Borrowed engine configuration — a REFERENCE, never a clone.
@@ -257,24 +304,22 @@ impl MetalBackend {
     /// kernel kill-switches, the DeltaNet/MoE escape hatches, the lm_head mrv ceiling — from the
     /// `cfg` the caller hands in rather than the process environment.
     pub fn new_with(cfg: Arc<Config>) -> Result<Self> {
-        let device = Device::system_default().ok_or_else(|| be("no Metal device found"))?;
+        let device = MTLCreateSystemDefaultDevice().ok_or_else(|| be("no Metal device found"))?;
         let counter_set = cfg
             .prof
             .metal_counters()
             .then(|| {
-                if !device
-                    .supports_counter_sampling(metal::MTLCounterSamplingPoint::AtStageBoundary)
-                {
+                if !device.supportsCounterSampling(MTLCounterSamplingPoint::AtStageBoundary) {
                     tracing::warn!(
                         "[infr-metal] prof.metal_device_time=counters: no stage-boundary counter \
                          sampling on this device — falling back to encode-only profiling"
                     );
                     return None;
                 }
-                let set = device
-                    .counter_sets()
-                    .into_iter()
-                    .find(|cs| cs.name() == "timestamp");
+                let set = device.counterSets().and_then(|sets| {
+                    sets.into_iter()
+                        .find(|cs| cs.name().to_string() == "timestamp")
+                });
                 if set.is_none() {
                     tracing::warn!(
                         "[infr-metal] prof.metal_device_time=counters: no timestamp counter set \
@@ -286,10 +331,15 @@ impl MetalBackend {
             .flatten();
         let ts_base = {
             let (mut c, mut g) = (0u64, 0u64);
-            device.sample_timestamps(&mut c, &mut g);
+            // SAFETY: both pointers point to valid, aligned, writable `u64` stack locals.
+            unsafe {
+                device.sampleTimestamps_gpuTimestamp(NonNull::from(&mut c), NonNull::from(&mut g));
+            }
             (c, g)
         };
-        let queue = device.new_command_queue();
+        let queue = device
+            .newCommandQueue()
+            .ok_or_else(|| be("Metal could not create a command queue"))?;
         let pipelines = shaders::Pipelines::build(&device, &cfg)?;
         Ok(Self {
             id: BackendId::fresh(),
@@ -359,7 +409,7 @@ impl MetalBackend {
         self.profile_gate.enabled(self.profiling)
     }
 
-    pub(crate) fn active_counter_set(&self) -> Option<&metal::CounterSetRef> {
+    pub(crate) fn active_counter_set(&self) -> Option<&ProtocolObject<dyn MTLCounterSet>> {
         if self.profiling_enabled() {
             self.counter_set.as_deref()
         } else {
@@ -447,8 +497,8 @@ impl Backend for MetalBackend {
             // Metal's per-threadgroup memory limit (MTLDevice.maxThreadgroupMemoryLength) — the
             // analogue of Vulkan's maxComputeSharedMemorySize (typically 32 KB, 64 KB on Apple
             // GPUs).
-            max_shared_memory_bytes: self.device.max_threadgroup_memory_length() as u32,
-            unified_memory: self.device.has_unified_memory(),
+            max_shared_memory_bytes: self.device.maxThreadgroupMemoryLength() as u32,
+            unified_memory: self.device.hasUnifiedMemory(),
             // Eligible decode graphs are recorded once as a flat dispatch tape and re-encoded
             // per token, with position-dependent ops on dynamic-pos kernels that read the bound
             // positions buffer (see `exec::Tape`). The engine may compile the decode graph once
@@ -630,29 +680,22 @@ impl Backend for MetalBackend {
 /// A new shared-storage buffer of `len` bytes, or an error naming the size.
 ///
 /// Metal answers a request it cannot meet (longer than the device's maximum buffer length, or out
-/// of memory) with nil rather than an error, and `metal::Buffer` wraps a non-null pointer, so the
-/// nil has to be caught on the raw return before anything wraps or writes through it.
-fn new_shared_buffer(device: &metal::DeviceRef, len: usize) -> Result<MtlBuffer> {
-    use metal::foreign_types::ForeignType;
-    use objc::{msg_send, sel, sel_impl};
-    let max = device.max_buffer_length();
+/// of memory) with `None` rather than an error.
+fn new_shared_buffer(device: &ProtocolObject<dyn MTLDevice>, len: usize) -> Result<MtlBuffer> {
+    let max = device.maxBufferLength() as u64;
     if len as u64 > max {
         return Err(be(format!(
             "Metal buffer of {len} bytes exceeds this device's maximum buffer length ({max} bytes)"
         )));
     }
-    let options = metal::MTLResourceOptions::StorageModeShared.bits();
-    // `new…` returns a +1 object, owned by the `MtlBuffer` that releases it on drop.
-    // SAFETY: the selector is `MTLDevice`'s, with `NSUInteger` length and options.
-    let raw: *mut metal::MTLBuffer =
-        unsafe { msg_send![device, newBufferWithLength: len as u64 options: options] };
-    if raw.is_null() {
-        return Err(be(format!(
-            "Metal could not allocate a {len}-byte buffer (device memory exhausted)"
-        )));
-    }
-    // SAFETY: `raw` is a non-null `MTLBuffer` that this call owns.
-    Ok(unsafe { MtlBuffer::from_ptr(raw) })
+    let raw = device
+        .newBufferWithLength_options(len, MTLResourceOptions::StorageModeShared)
+        .ok_or_else(|| {
+            be(format!(
+                "Metal could not allocate a {len}-byte buffer (device memory exhausted)"
+            ))
+        })?;
+    Ok(MtlBuffer(raw))
 }
 
 /// A bound buffer as the executor reads it; `MetalBackend::check_bindings` has refused any other

@@ -3,7 +3,14 @@
 //! work — run with `cargo test -p infr-metal --test dispatch_overhead -- --ignored --nocapture`.
 #![cfg(target_os = "macos")]
 
-use metal::{Device, MTLResourceOptions, MTLSize};
+use objc2::runtime::ProtocolObject;
+use objc2_foundation::NSString;
+use objc2_metal::{
+    MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCompileOptions,
+    MTLComputeCommandEncoder, MTLCreateSystemDefaultDevice, MTLDevice, MTLDispatchType, MTLLibrary,
+    MTLResource, MTLResourceOptions, MTLSize,
+};
+use std::ptr::NonNull;
 
 const MSL: &str = r#"
 #include <metal_stdlib>
@@ -16,17 +23,25 @@ kernel void tick(device float* buf [[buffer(0)]], uint gid [[thread_position_in_
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn dispatch_overhead() {
-    let dev = Device::system_default().unwrap();
-    let queue = dev.new_command_queue();
+    let dev = MTLCreateSystemDefaultDevice().unwrap();
+    let queue = dev.newCommandQueue().unwrap();
     let lib = dev
-        .new_library_with_source(MSL, &metal::CompileOptions::new())
+        .newLibraryWithSource_options_error(
+            &NSString::from_str(MSL),
+            Some(&MTLCompileOptions::new()),
+        )
         .unwrap();
-    let f = lib.get_function("tick", None).unwrap();
-    let pso = dev.new_compute_pipeline_state_with_function(&f).unwrap();
+    let f = lib
+        .newFunctionWithName(&NSString::from_str("tick"))
+        .unwrap();
+    let pso = dev.newComputePipelineStateWithFunction_error(&f).unwrap();
 
     let n = 10_000usize;
     let bufs: Vec<_> = (0..64)
-        .map(|_| dev.new_buffer(4096, MTLResourceOptions::StorageModeShared))
+        .map(|_| {
+            dev.newBufferWithLength_options(4096, MTLResourceOptions::StorageModeShared)
+                .unwrap()
+        })
         .collect();
 
     for (label, nbuf) in [
@@ -35,17 +50,29 @@ fn dispatch_overhead() {
     ] {
         // warmup + 3 reps
         for rep in 0..4 {
-            let cb = queue.new_command_buffer();
-            let enc = cb.new_compute_command_encoder();
-            enc.set_compute_pipeline_state(&pso);
+            let cb = queue.commandBuffer().unwrap();
+            let enc = cb.computeCommandEncoder().unwrap();
+            enc.setComputePipelineState(&pso);
             for i in 0..n {
-                enc.set_buffer(0, Some(&bufs[i % nbuf]), 0);
-                enc.dispatch_threads(MTLSize::new(32, 1, 1), MTLSize::new(32, 1, 1));
+                // SAFETY: `bufs` stays alive for the command buffer's lifetime at offset 0.
+                unsafe { enc.setBuffer_offset_atIndex(Some(&*bufs[i % nbuf]), 0, 0) };
+                enc.dispatchThreads_threadsPerThreadgroup(
+                    MTLSize {
+                        width: 32,
+                        height: 1,
+                        depth: 1,
+                    },
+                    MTLSize {
+                        width: 32,
+                        height: 1,
+                        depth: 1,
+                    },
+                );
             }
-            enc.end_encoding();
+            enc.endEncoding();
             let t0 = std::time::Instant::now();
             cb.commit();
-            cb.wait_until_completed();
+            cb.waitUntilCompleted();
             let dt = t0.elapsed();
             if rep > 0 {
                 println!(
@@ -66,18 +93,25 @@ fn dispatch_overhead() {
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn dispatch_concurrency() {
-    use metal::MTLDispatchType;
-    let dev = Device::system_default().unwrap();
-    let queue = dev.new_command_queue();
+    let dev = MTLCreateSystemDefaultDevice().unwrap();
+    let queue = dev.newCommandQueue().unwrap();
     let lib = dev
-        .new_library_with_source(MSL, &metal::CompileOptions::new())
+        .newLibraryWithSource_options_error(
+            &NSString::from_str(MSL),
+            Some(&MTLCompileOptions::new()),
+        )
         .unwrap();
-    let f = lib.get_function("tick", None).unwrap();
-    let pso = dev.new_compute_pipeline_state_with_function(&f).unwrap();
+    let f = lib
+        .newFunctionWithName(&NSString::from_str("tick"))
+        .unwrap();
+    let pso = dev.newComputePipelineStateWithFunction_error(&f).unwrap();
 
     let n = 4096usize; // ~decode-token dispatch count x 10 for signal
     let bufs: Vec<_> = (0..8)
-        .map(|_| dev.new_buffer(4096, MTLResourceOptions::StorageModeShared))
+        .map(|_| {
+            dev.newBufferWithLength_options(4096, MTLResourceOptions::StorageModeShared)
+                .unwrap()
+        })
         .collect();
 
     // group = how many round-robin dispatches run between barriers (1 = fully serialized).
@@ -88,29 +122,46 @@ fn dispatch_concurrency() {
         ("concurrent, no barriers", n),
     ] {
         for rep in 0..4 {
-            let cb = queue.new_command_buffer();
+            let cb = queue.commandBuffer().unwrap();
             let enc = if group == 0 {
-                cb.new_compute_command_encoder().to_owned()
+                cb.computeCommandEncoder().unwrap()
             } else {
-                cb.compute_command_encoder_with_dispatch_type(MTLDispatchType::Concurrent)
-                    .to_owned()
+                cb.computeCommandEncoderWithDispatchType(MTLDispatchType::Concurrent)
+                    .unwrap()
             };
-            enc.set_compute_pipeline_state(&pso);
+            enc.setComputePipelineState(&pso);
             for i in 0..n {
-                enc.set_buffer(0, Some(&bufs[i % 8]), 0);
-                enc.dispatch_threads(MTLSize::new(32, 1, 1), MTLSize::new(32, 1, 1));
+                // SAFETY: `bufs` stays alive for the command buffer's lifetime at offset 0.
+                unsafe { enc.setBuffer_offset_atIndex(Some(&*bufs[i % 8]), 0, 0) };
+                enc.dispatchThreads_threadsPerThreadgroup(
+                    MTLSize {
+                        width: 32,
+                        height: 1,
+                        depth: 1,
+                    },
+                    MTLSize {
+                        width: 32,
+                        height: 1,
+                        depth: 1,
+                    },
+                );
                 if group > 0 && group < n && (i + 1) % group == 0 {
-                    let refs: Vec<&metal::ResourceRef> = bufs
+                    let refs: Vec<NonNull<ProtocolObject<dyn MTLResource>>> = bufs
                         .iter()
-                        .map(|b| b.as_ref() as &metal::ResourceRef)
+                        .map(|b| NonNull::from(ProtocolObject::from_ref(&**b)))
                         .collect();
-                    enc.memory_barrier_with_resources(&refs);
+                    if !refs.is_empty() {
+                        let ptr = NonNull::new(refs.as_ptr().cast_mut())
+                            .expect("non-empty Vec pointer is non-null");
+                        // SAFETY: `refs` holds `refs.len()` valid `MTLResource` pointers.
+                        unsafe { enc.memoryBarrierWithResources_count(ptr, refs.len()) };
+                    }
                 }
             }
-            enc.end_encoding();
+            enc.endEncoding();
             let t0 = std::time::Instant::now();
             cb.commit();
-            cb.wait_until_completed();
+            cb.waitUntilCompleted();
             let dt = t0.elapsed();
             if rep > 0 {
                 println!(
@@ -141,33 +192,61 @@ kernel void sumr(device const uint4* src [[buffer(0)]],
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn read_bandwidth_ceiling() {
-    let dev = Device::system_default().unwrap();
-    let queue = dev.new_command_queue();
+    let dev = MTLCreateSystemDefaultDevice().unwrap();
+    let queue = dev.newCommandQueue().unwrap();
     let lib = dev
-        .new_library_with_source(MSL_BW, &metal::CompileOptions::new())
+        .newLibraryWithSource_options_error(
+            &NSString::from_str(MSL_BW),
+            Some(&MTLCompileOptions::new()),
+        )
         .unwrap();
-    let f = lib.get_function("sumr", None).unwrap();
-    let pso = dev.new_compute_pipeline_state_with_function(&f).unwrap();
+    let f = lib
+        .newFunctionWithName(&NSString::from_str("sumr"))
+        .unwrap();
+    let pso = dev.newComputePipelineStateWithFunction_error(&f).unwrap();
 
     let mb = 512usize;
     let bytes = mb * 1024 * 1024;
-    let src = dev.new_buffer(bytes as u64, MTLResourceOptions::StorageModeShared);
-    let out = dev.new_buffer(4096, MTLResourceOptions::StorageModeShared);
+    let src = dev
+        .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
+        .unwrap();
+    let out = dev
+        .newBufferWithLength_options(4096, MTLResourceOptions::StorageModeShared)
+        .unwrap();
     let n4 = (bytes / 16) as u32;
 
-    for threads in [32768u64, 131072, 524288] {
+    for threads in [32768usize, 131072, 524288] {
         for rep in 0..3 {
-            let cb = queue.new_command_buffer();
-            let enc = cb.new_compute_command_encoder();
-            enc.set_compute_pipeline_state(&pso);
-            enc.set_buffer(0, Some(&src), 0);
-            enc.set_buffer(1, Some(&out), 0);
-            enc.set_bytes(2, 4, &n4 as *const u32 as *const std::ffi::c_void);
-            enc.dispatch_threads(MTLSize::new(threads, 1, 1), MTLSize::new(256, 1, 1));
-            enc.end_encoding();
+            let cb = queue.commandBuffer().unwrap();
+            let enc = cb.computeCommandEncoder().unwrap();
+            enc.setComputePipelineState(&pso);
+            // SAFETY: buffers stay alive for the command buffer's lifetime and `n4` is valid for
+            // 4 bytes.
+            unsafe {
+                enc.setBuffer_offset_atIndex(Some(&*src), 0, 0);
+                enc.setBuffer_offset_atIndex(Some(&*out), 0, 1);
+                enc.setBytes_length_atIndex(
+                    NonNull::from(&n4).cast(),
+                    std::mem::size_of::<u32>(),
+                    2,
+                );
+            }
+            enc.dispatchThreads_threadsPerThreadgroup(
+                MTLSize {
+                    width: threads,
+                    height: 1,
+                    depth: 1,
+                },
+                MTLSize {
+                    width: 256,
+                    height: 1,
+                    depth: 1,
+                },
+            );
+            enc.endEncoding();
             let t0 = std::time::Instant::now();
             cb.commit();
-            cb.wait_until_completed();
+            cb.waitUntilCompleted();
             let dt = t0.elapsed().as_secs_f64();
             if rep > 0 {
                 println!(

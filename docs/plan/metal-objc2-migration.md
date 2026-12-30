@@ -1,8 +1,9 @@
 # Migrate `infr-metal` to `objc2` + `objc2-metal`
 
-**Status:** approved by the owner (2026-12-30); runs ahead of any further Metal
-kernel or architecture work. Matches the `objc2` + `objc2-metal` minimal-feature
-pattern used in `kryptic-sh/crcbl` (`crcbl-mtl`).
+**Status:** implemented (2026-12-30), Linux `aarch64-apple-darwin` cross-lint
+and workspace checks green; `macos-15` CI verification pending. Matches the
+`objc2` + `objc2-metal` minimal-feature pattern used in `kryptic-sh/crcbl`
+(`crcbl-mtl`).
 
 ## Goal
 
@@ -30,8 +31,8 @@ In root `Cargo.toml` and `[target.'cfg(target_os = "macos")'.dependencies]` of
 `crates/infr-metal/Cargo.toml`:
 
 - `objc2 = "0.6.5"`
-- `objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSError", "NSObject", "NSProcessInfo", "NSRange", "NSString", "NSURL"] }`
-- `objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLAllocation", "MTLBinaryArchive", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePass", "MTLComputePipeline", "MTLCounters", "MTLDevice", "MTLLibrary", "MTLResource", "MTLTypes"] }`
+- `objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSError", "NSObject", "NSProcessInfo", "NSRange", "NSString", "NSURL"] }`
+- `objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLAllocation", "MTLBinaryArchive", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePass", "MTLComputePipeline", "MTLCounters", "MTLDevice", "MTLLibrary", "MTLResource", "MTLTypes"] }`
 
 Trim the feature list to the exact protocols and classes `infr-metal` imports;
 no `objc2-quartz-core`, `objc2-core-foundation`, or `block2` is needed because

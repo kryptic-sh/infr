@@ -181,7 +181,7 @@ fn every_pipeline_binding_site_records_its_kernel_name() {
     for (file, text) in exec_files() {
         let lines: Vec<&str> = text.lines().collect();
         for i in 0..lines.len() {
-            if !lines[i].contains(".set_compute_pipeline_state(") {
+            if !lines[i].contains(".setComputePipelineState(") {
                 continue;
             }
             sites += 1;
@@ -205,12 +205,16 @@ fn every_pipeline_binding_site_records_its_kernel_name() {
 #[cfg(target_os = "macos")]
 mod device {
     use super::cap_checked_kernels;
-    use metal::{Device, MTLCounterSamplingPoint, MTLGPUFamily};
+    use objc2_foundation::NSString;
+    use objc2_metal::{
+        MTLComputePipelineState, MTLCounterSamplingPoint, MTLCreateSystemDefaultDevice, MTLDevice,
+        MTLGPUFamily, MTLLibrary,
+    };
 
     #[test]
     #[ignore = "requires a Metal GPU"]
     fn the_device_facts_and_every_pipeline_cap_are_read() {
-        let dev = Device::system_default().expect("no Metal device");
+        let dev = MTLCreateSystemDefaultDevice().expect("no Metal device");
 
         let mut facts: Vec<(&str, String)> = vec![("device", dev.name().to_string())];
         for (name, family) in [
@@ -220,23 +224,23 @@ mod device {
             ("supports_family.Mac2", MTLGPUFamily::Mac2),
             ("supports_family.Metal3", MTLGPUFamily::Metal3),
         ] {
-            facts.push((name, dev.supports_family(family).to_string()));
+            facts.push((name, dev.supportsFamily(family).to_string()));
         }
         facts.push((
             "recommended_max_working_set_size_bytes",
-            dev.recommended_max_working_set_size().to_string(),
+            dev.recommendedMaxWorkingSetSize().to_string(),
         ));
         facts.push((
             "current_allocated_size_bytes",
-            dev.current_allocated_size().to_string(),
+            dev.currentAllocatedSize().to_string(),
         ));
         facts.push((
             "max_threadgroup_memory_length_bytes",
-            dev.max_threadgroup_memory_length().to_string(),
+            dev.maxThreadgroupMemoryLength().to_string(),
         ));
         facts.push((
             "supports_counter_sampling.AtStageBoundary",
-            dev.supports_counter_sampling(MTLCounterSamplingPoint::AtStageBoundary)
+            dev.supportsCounterSampling(MTLCounterSamplingPoint::AtStageBoundary)
                 .to_string(),
         ));
         for (name, value) in &facts {
@@ -247,8 +251,9 @@ mod device {
         // cap is a property of the compiled pipeline, so the same source and options give the
         // same cap.
         let opts = infr_metal::compile_options();
+        let src = NSString::from_str(&infr_metal::msl_source());
         let lib = dev
-            .new_library_with_source(&infr_metal::msl_source(), &opts)
+            .newLibraryWithSource_options_error(&src, Some(&opts))
             .expect("MSL library compile");
 
         let kernels = cap_checked_kernels();
@@ -258,11 +263,15 @@ mod device {
         let mut zero_cap: Vec<String> = Vec::new();
         for (name, need) in &kernels {
             let pso = lib
-                .get_function(name, None)
-                .and_then(|func| dev.new_compute_pipeline_state_with_function(&func));
+                .newFunctionWithName(&NSString::from_str(name))
+                .ok_or_else(|| "function not found".to_string())
+                .and_then(|func| {
+                    dev.newComputePipelineStateWithFunction_error(&func)
+                        .map_err(|e| e.localizedDescription().to_string())
+                });
             match pso {
                 Ok(pso) => {
-                    let cap = pso.max_total_threads_per_threadgroup();
+                    let cap = pso.maxTotalThreadsPerThreadgroup() as u64;
                     if cap == 0 {
                         zero_cap.push(name.clone());
                     }
@@ -287,13 +296,13 @@ mod device {
             zero_cap.is_empty(),
             "a pipeline reported a zero thread cap: {zero_cap:?}"
         );
-        assert!(!dev.name().is_empty(), "the device has no name");
+        assert!(!dev.name().to_string().is_empty(), "the device has no name");
         assert!(
-            dev.recommended_max_working_set_size() > 0,
+            dev.recommendedMaxWorkingSetSize() > 0,
             "recommendedMaxWorkingSetSize is zero"
         );
         assert!(
-            dev.max_threadgroup_memory_length() > 0,
+            dev.maxThreadgroupMemoryLength() > 0,
             "maxThreadgroupMemoryLength is zero"
         );
     }

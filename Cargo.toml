@@ -109,8 +109,36 @@ ash = "0.38"
 # plug into.
 heapr-vulkan = "0.2"
 heapr = "0.2"
-metal = "0.33"
-objc = "0.2"
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSData",
+    "NSError",
+    "NSObject",
+    "NSProcessInfo",
+    "NSRange",
+    "NSString",
+    "NSURL",
+] }
+objc2-metal = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "MTLAllocation",
+    "MTLBinaryArchive",
+    "MTLBlitCommandEncoder",
+    "MTLBuffer",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLComputeCommandEncoder",
+    "MTLComputePass",
+    "MTLComputePipeline",
+    "MTLCounters",
+    "MTLDevice",
+    "MTLLibrary",
+    "MTLResource",
+    "MTLTypes",
+] }
 reqwest = { version = "0.12", default-features = false, features = [
     "blocking",
     "rustls-tls",
@@ -134,10 +162,6 @@ manual_let_else = "warn"
 map_unwrap_or = "warn"
 use_self = "warn"
 redundant_pub_crate = "warn"
-
-# objc's `sel_impl!` (inside `msg_send!`) expands a `cfg(feature = "cargo-clippy")` no crate declares.
-[workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }
 
 # Line tables only for our own crates, and no debug info for dependencies, in dev and in the test
 # profile that inherits it: every test program links its whole dependency tree again, debug info is

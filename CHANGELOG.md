@@ -881,6 +881,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan small-M `Q5_K` MoE experts on `native_mmv_idm_q5k`** — enabled
+  `DType::Q5K` in `small_m_int8_dtype_ok` so `rows > 1` resident and paged
+  `Q5_K` routed experts run on the multi-row int8 `dp4a` id-GEMV
+  (`native_mmv_idm_q5k` / `native_mmv_idm_q5k_paged`) instead of float
+  `native_idm_q5k_sg2`. On RX 7900 XTX (`Qwen3.6-35B-A3B`), `Q5_K` expert
+  dispatch drops `2.13×` (`72.0` to `33.8 us/ea`) and `pp2`/`pp4`/`pp8` rise
+  `+2.3%` to `+4.7%`.
 - **Cross-block vector accumulators and 4-token L1 tiling for Bonsai CPU
   kernels** — unified x86_64 `Q2_0`, `PQ2_0`, `PTQ1_0`, `Q1_0`, and `PQ1_0` onto
   cross-block `f32` vector accumulators (`__m256` on AVX2/AVX-VNNI, `__m512` on

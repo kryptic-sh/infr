@@ -2337,7 +2337,8 @@ fn moe_quant_resident_parity(vk: &infr_vulkan::VulkanBackend, dt: DType, rows: u
 }
 
 /// Small-M (`rows = 4`, within `moe.small_m = 8`) resident `Op::MoeFfn` parity across every
-/// format enabled by `small_m_int8_dtype_ok` (`Q4_K`, `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`, `IQ4_NL`).
+/// format enabled by `small_m_int8_dtype_ok` (`Q4_K`, `Q5_K`, `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`,
+/// `IQ4_NL`).
 #[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
@@ -2347,6 +2348,7 @@ fn moe_small_m_int8_formats_parity() {
     };
     for dt in [
         DType::Q4K,
+        DType::Q5K,
         DType::Mxfp4,
         DType::Q6K,
         DType::Q8_0,

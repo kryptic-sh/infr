@@ -634,6 +634,7 @@ fn id_mmv_multi_rows_match_host() {
         (DType::Q4K, 256usize),
         (DType::Q4K, 257usize),
         (DType::Q5K, 256usize),
+        (DType::Q5K, 257usize),
         (DType::Q6K, 256usize),
         (DType::Q8_0, 256usize),
         (DType::Q4_0, 256usize),

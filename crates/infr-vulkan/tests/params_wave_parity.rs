@@ -1638,8 +1638,14 @@ fn gemv_and_exl3_kernels_match_between_wave32_and_native_wave64() {
         }
     }
 
-    // 5. native_mmv_id_multi (Q4K, Q6K, IQ4NL, MXFP4; shared and per-slot activations)
-    for dtype in [DType::Q4K, DType::Q6K, DType::Iq4Nl, DType::Mxfp4] {
+    // 5. native_mmv_id_multi (Q4K, Q5K, Q6K, IQ4NL, MXFP4; shared and per-slot activations)
+    for dtype in [
+        DType::Q4K,
+        DType::Q5K,
+        DType::Q6K,
+        DType::Iq4Nl,
+        DType::Mxfp4,
+    ] {
         let (n_experts, rows, n_used, in_f, out_f) = (4usize, 2usize, 2usize, 512usize, 37usize);
         let stride = out_f * in_f;
         let w_bytes = infr_testkit::synth_weight(dtype, n_experts * stride, 2501);

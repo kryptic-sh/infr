@@ -44,13 +44,15 @@ impl SmB {
 /// Whether a small-m MoE expert role of `dtype` runs the multi-row int8 `dp4a` id-GEMV
 /// (`native_mmv_id_multi.comp`) at `rows > 1` when `caps.i8_dot && moe.int8_experts`.
 ///
-/// Covers `Q4_K`, `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`, and `IQ4_NL`; other dtypes stay on their
-/// wave32 f32 subgroup id-GEMV (`native_gemv_id_multi_sg.comp`, where `native_id_sg_choice`
-/// admits them) and the tree id-GEMV otherwise.
+/// Covers `Q4_K`, `Q5_K`, `MXFP4`, `NVFP4`, `Q6_K`, `Q8_0`, `Q4_0`, `IQ4_NL`, `Q2_0`, `PQ2_0`,
+/// `Q1_0`, `PQ1_0`, `TQ1_0`, `PTQ1_0`, and `TQ2_0`; other dtypes stay on their wave32 f32
+/// subgroup id-GEMV (`native_gemv_id_multi_sg.comp`, where `native_id_sg_choice` admits them) and
+/// the tree id-GEMV otherwise.
 pub(in crate::adapter) fn small_m_int8_dtype_ok(dt: infr_core::DType) -> bool {
     matches!(
         dt,
         infr_core::DType::Q4K
+            | infr_core::DType::Q5K
             | infr_core::DType::Mxfp4
             | infr_core::DType::Nvfp4
             | infr_core::DType::Q6K

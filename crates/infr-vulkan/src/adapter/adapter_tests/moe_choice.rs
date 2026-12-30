@@ -3,8 +3,8 @@
 use super::*;
 
 /// `small_m_int8_roles`: only `rows > 1` roles in the covered int8 id-GEMV formats (`Q4_K`,
-/// `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`, `IQ4_NL`) run the int8 id-GEMV, while SiLU and GELU
-/// (split or fused) fuse activation Q8 into `down_q8`.
+/// `Q5_K`, `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`, `IQ4_NL`, ...) run the int8 id-GEMV, while SiLU and
+/// GELU (split or fused) fuse activation Q8 into `down_q8`.
 #[test]
 fn small_m_int8_roles_cover_enabled_formats_above_one_row() {
     use crate::adapter::lower::moe::small_m_int8_roles;
@@ -14,7 +14,13 @@ fn small_m_int8_roles_cover_enabled_formats_above_one_row() {
     let covered = |dt| {
         matches!(
             dt,
-            DType::Q4K | DType::Mxfp4 | DType::Q6K | DType::Q8_0 | DType::Q4_0 | DType::Iq4Nl
+            DType::Q4K
+                | DType::Q5K
+                | DType::Mxfp4
+                | DType::Q6K
+                | DType::Q8_0
+                | DType::Q4_0
+                | DType::Iq4Nl
         )
     };
     let tuning_for = |experts: bool| crate::tuning::Tuning {
@@ -23,13 +29,16 @@ fn small_m_int8_roles_cover_enabled_formats_above_one_row() {
     };
     for (rows, fused, gdt, udt, ddt, experts) in [
         (1, false, DType::Q4K, DType::Q4K, DType::Q4K, true),
+        (1, false, DType::Q5K, DType::Q5K, DType::Q5K, true),
         (2, false, DType::Q4K, DType::Q4K, DType::Q4K, true),
         (2, true, DType::Q4K, DType::Q4K, DType::Q4K, true),
+        (4, false, DType::Q5K, DType::Q5K, DType::Q5K, true),
+        (4, true, DType::Q5K, DType::Q5K, DType::Q5K, true),
         (4, true, DType::Mxfp4, DType::Mxfp4, DType::Mxfp4, true),
         (4, false, DType::Q6K, DType::Q6K, DType::Q6K, true),
         (4, false, DType::Q8_0, DType::Q4_0, DType::Iq4Nl, true),
-        (4, false, DType::Q5K, DType::Q4K, DType::Q5K, true),
-        (4, true, DType::Q5K, DType::Q4K, DType::F16, true),
+        (4, false, DType::Q3K, DType::Q4K, DType::Q3K, true),
+        (4, true, DType::Q3K, DType::Q4K, DType::F16, true),
         (4, false, DType::Q4K, DType::Q4K, DType::Q4K, false),
     ] {
         let tuning = tuning_for(experts);

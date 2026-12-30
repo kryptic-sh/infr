@@ -96,10 +96,24 @@ with `INFR_PROF_OPS=1 INFR_PROF_VRAM=1`:
     `native_idm_q5k_sg2` (`114.8 ms`, `6.35%`), `deltanet_decode` (`111.9 ms`,
     `6.19%`), `moe_topk` (`80.4 ms`, `4.45%`)
 
-**Remaining open work:** `pp2@d0` (1.100x), `pp512@d0` (1.078x), and `tg128@d0`
-(1.001x) are at or ahead of llama.cpp, and `tg256@d32768` is within ~3%
-(0.969x). Close the remaining short-turn gap (`pp4@d0` 0.831x, `pp8@d0` 0.743x,
-`pp16@d0` 0.913x — led by `native_idm_q5k_sg2` vs `native_mmv_idm_q4k` and
-`native_mmv_mrow_q8_0_m4`), finish closing `tg256@d32768` (`native_q8_0` and
+- **Small-M `Q5_K` int8 id-GEMV enabled (2026-12-30):** adding `Q5_K` to
+  `small_m_int8_dtype_ok` switches `rows > 1` small-M `Q5_K` expert banks from
+  `native_idm_q5k_sg2` (`72.0 us/ea`) to `native_mmv_idm_q5k` (`33.8 us/ea`,
+  2.13x faster per dispatch; `3.7 ms` / `13.20%` of `28.4 ms` total GPU device
+  time over 3 `pp4@d0` reps). Clean ABBA on `Vulkan0` (`--config /dev/null`,
+  `-r 3`, `ubatch 1024`, `kv f16`, `0/40` paged) vs `26cd61f7a` under
+  `gatr perf`:
+  - `pp2@d0`: `195.23 -> 199.70 t/s` (`+2.29%`)
+  - `pp4@d0`: `316.84 -> 326.36 t/s` (`+3.00%`)
+  - `pp8@d0`: `460.77 -> 482.50 t/s` (`+4.72%`, `0.862x` of llama.cpp `560`)
+  - `pp16@d0`: `527.53 -> 520.89 t/s` (batched MMQ, unchanged path; `1.031x` of
+    llama.cpp `505`)
+  - `tg128@d0`: `180.26 -> 180.01 t/s` (decode `rows == 1`, unchanged path)
+
+**Remaining open work:** `pp2@d0`, `pp16@d0`, `pp512@d0`, and `tg128@d0` are at
+or near llama.cpp, and `tg256@d32768` is within ~3% (0.969x). Close the
+remaining short-turn gap (`pp4@d0` 0.843x, `pp8@d0` 0.862x — led by
+`native_mmv_mrow_q8_0_m4`, `native_mmv_idm_q4k`/`q5k`, and host dispatch
+overhead), finish closing `tg256@d32768` (`native_q8_0` and
 `attn_decode_hd256_dynac`), and re-sweep the remaining Run 14 `pp8k..pp32k@d0`,
 `@d16k`, and `@d32k` cells in `rx7900xtx-radv.md`.

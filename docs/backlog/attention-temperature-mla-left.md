@@ -30,13 +30,6 @@ were open" (item 6).
   single-row decode the factor is one scalar, so past the length it could
   multiply the MLA score scale instead of running an `Op::AttnTemp` dispatch,
   saving one dispatch per layer per token. Not measured.
-- **Tensor parallelism refuses `Op::AttnTemp`** through the catch-all arm of
-  `TensorParallelBackend`'s lowering in `infr-vulkan/src/tp/lower.rs`. The op is
-  a per-row scale, so a sharded input only needs its `n` divided by the world. A
-  Mistral-Large-3 run under `INFR_TENSOR_PARALLEL` is refused before any
-  lowering, as it was before this slice, by `dense_multi_gpu_guard` (it is MoE);
-  a dense `deepseek2` file with a temperature (none is known) would now be
-  refused at the `AttnTemp` op where it was refused at `Op::Mla`.
 - **The expert-parallel and pipeline wrappers have not run `Op::AttnTemp`.**
   Both pass the op through unchanged (read); no test runs a Mistral-Large-3
   graph through `INFR_EXPERT_PARALLEL` or `INFR_PIPELINE`, though the expert-

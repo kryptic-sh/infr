@@ -46,16 +46,7 @@ pub fn tp_weight_role(name: &str, cfg: &Config) -> Option<(infr_vulkan::TpRole, 
 /// - q/k/v projection biases. Each rank computes only its band of the column-sharded projection,
 ///   and there is no sharded `Op::AddBias` to add the matching band of a replicated bias (the
 ///   lowering refuses an elementwise op on a sharded tensor).
-/// - An attention temperature. The lowering has no arm for `Op::AttnTemp`, which the graph holds
-///   only past the temperature's floor scale, so a run would otherwise fail partway.
 pub fn tp_guard(cfg: &Config) -> AResult<()> {
-    if cfg.attn_temp_scale != 0.0 {
-        return Err(anyhow!(
-            "INFR_TENSOR_PARALLEL does not support an attention temperature \
-             (attention.temperature_scale, e.g. Ministral 3): its lowering has no sharded \
-             attention temperature — run this model on one device"
-        ));
-    }
     if cfg.qkv_bias {
         return Err(anyhow!(
             "INFR_TENSOR_PARALLEL does not support attention q/k/v projection biases \

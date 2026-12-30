@@ -217,24 +217,18 @@ fn tp_shards_projection_weights_and_refuses_qkv_biases() {
     .expect("a bias-free model is not refused");
 }
 
-/// A dense model with an attention temperature (Ministral 3) is refused under tensor parallelism
-/// before a device opens: the lowering would fail only once a position passes the floor scale.
-/// Pipeline mode passes the op through, so the shared dense guard lets it in.
+/// A dense model with an attention temperature (Ministral 3) is allowed under tensor parallelism
+/// and pipeline mode once `Op::AttnTemp` lowers over sharded queries.
 #[test]
-fn tensor_parallel_refuses_an_attention_temperature_by_name() {
+fn tensor_parallel_allows_an_attention_temperature() {
     let cfg = Config {
         attn_temp_scale: 0.1,
         attn_temp_floor_scale: 16_384,
         ..Default::default()
     };
     dense_multi_gpu_guard(&cfg, "INFR_PIPELINE").expect("pipeline mode is not refused");
-    let err = tp_guard(&cfg)
-        .expect_err("a temperature must be refused under TP")
-        .to_string();
-    assert!(
-        err.starts_with("INFR_TENSOR_PARALLEL does not support an attention temperature"),
-        "{err}"
-    );
+    dense_multi_gpu_guard(&cfg, "INFR_TENSOR_PARALLEL").expect("TP dense guard lets it in");
+    tp_guard(&cfg).expect("a temperature is supported under TP");
 }
 
 /// gpt-oss's biases are not split with the experts or banded with the projections, so expert,

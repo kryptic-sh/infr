@@ -170,6 +170,15 @@ pub(super) fn lower_tp_graph(
                 }
                 state.insert(dst, sg);
             }
+            Op::AttnTemp { x, dst, .. } => {
+                let sx = shard_of(&state, x);
+                if sx == Shard::Sharded
+                    && let Op::AttnTemp { n, .. } = &mut *op
+                {
+                    *n = shard_dim(*n, wu, i, "AttnTemp n")?;
+                }
+                state.insert(dst, sx);
+            }
             Op::Add { a, b, dst, .. } => {
                 require(
                     shard_of(&state, a) == Shard::Rep && shard_of(&state, b) == Shard::Rep,

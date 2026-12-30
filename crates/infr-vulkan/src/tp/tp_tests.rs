@@ -289,3 +289,162 @@ fn mismatched_boundary_dtypes_are_rejected_deterministically() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn attn_temp_lowers_cleanly_for_replicated_and_sharded_inputs() {
+    // Replicated input: `n` is unchanged and `dst` stays replicated (accepted by `Op::Add`).
+    let mut g_rep = Graph::new();
+    let x_rep = g_rep.input(TensorDesc::new(vec![2, 8], DType::F32));
+    let h_rep = g_rep.internal(TensorDesc::new(vec![2, 8], DType::F32));
+    let y_rep = g_rep.output(TensorDesc::new(vec![2, 8], DType::F32));
+    g_rep.push(Op::AttnTemp {
+        x: x_rep,
+        dst: h_rep,
+        rows: 2,
+        n: 8,
+        pos: 64,
+        floor_scale: 32,
+        scale: 0.1,
+        offset: 0,
+    });
+    g_rep.push(Op::Add {
+        a: x_rep,
+        b: h_rep,
+        dst: y_rep,
+        n: 16,
+    });
+
+    let lowered_rep = lower_tp_graph(&g_rep, 2, |_| TpRole::Replicated, |_| false)
+        .expect("replicated AttnTemp lowers cleanly");
+    match &lowered_rep.lowered.ops[0] {
+        Op::AttnTemp { n, rows, .. } => {
+            assert_eq!(*rows, 2);
+            assert_eq!(*n, 8, "replicated AttnTemp must keep full row width");
+        }
+        other => panic!("expected Op::AttnTemp, got {other:?}"),
+    }
+    assert_eq!(lowered_rep.lowered.desc(h_rep).numel(), 16);
+    assert!(lowered_rep.reduce_spec.is_none());
+
+    // Sharded input: both in-place and out-of-place `Op::AttnTemp` divide `n` by world `w`,
+    // shrink sharded scratch decls to `numel / w`, and preserve `Shard::Sharded` into the
+    // following row-parallel projection.
+    let mut g_sharded = Graph::new();
+    let x = g_sharded.input(TensorDesc::new(vec![2, 8], DType::F32));
+    let w_col = g_sharded.weight(TensorDesc::new(vec![16, 8], DType::F32));
+    let w_row = g_sharded.weight(TensorDesc::new(vec![8, 16], DType::F32));
+    let q = g_sharded.internal(TensorDesc::new(vec![2, 16], DType::F32));
+    let q_scaled = g_sharded.internal(TensorDesc::new(vec![2, 16], DType::F32));
+    let y = g_sharded.output(TensorDesc::new(vec![2, 8], DType::F32));
+    g_sharded.push(Op::Linear {
+        x,
+        weight: w_col,
+        dst: q,
+        m: 2,
+        in_f: 8,
+        out_f: 16,
+        w_off: 0,
+    });
+    g_sharded.push(Op::AttnTemp {
+        x: q,
+        dst: q,
+        rows: 2,
+        n: 16,
+        pos: 64,
+        floor_scale: 32,
+        scale: 0.1,
+        offset: 0,
+    });
+    g_sharded.push(Op::AttnTemp {
+        x: q,
+        dst: q_scaled,
+        rows: 2,
+        n: 16,
+        pos: 64,
+        floor_scale: 32,
+        scale: 0.1,
+        offset: 0,
+    });
+    g_sharded.push(Op::Linear {
+        x: q_scaled,
+        weight: w_row,
+        dst: y,
+        m: 2,
+        in_f: 16,
+        out_f: 8,
+        w_off: 0,
+    });
+
+    let role = |tid| {
+        if tid == w_col {
+            TpRole::Column
+        } else if tid == w_row {
+            TpRole::Row
+        } else {
+            TpRole::Replicated
+        }
+    };
+    let lowered_sharded =
+        lower_tp_graph(&g_sharded, 2, role, |_| false).expect("sharded AttnTemp lowers cleanly");
+    for idx in [1usize, 2] {
+        match &lowered_sharded.lowered.ops[idx] {
+            Op::AttnTemp { n, rows, .. } => {
+                assert_eq!(*rows, 2);
+                assert_eq!(*n, 8, "sharded AttnTemp op {idx} must halve row width");
+            }
+            other => panic!("expected Op::AttnTemp at {idx}, got {other:?}"),
+        }
+    }
+    assert_eq!(lowered_sharded.lowered.desc(q).numel(), 16);
+    assert_eq!(lowered_sharded.lowered.desc(q_scaled).numel(), 16);
+    assert_eq!(lowered_sharded.segments, vec![(4, Some(y))]);
+    assert_eq!(lowered_sharded.reduce_spec, Some((16 * 4, DType::F32)));
+}
+
+#[test]
+fn attn_temp_rejects_sharded_width_not_divisible_by_world() {
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![1, 8], DType::F32));
+    let w_col = g.weight(TensorDesc::new(vec![16, 8], DType::F32));
+    let q = g.internal(TensorDesc::new(vec![1, 16], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w_col,
+        dst: q,
+        m: 1,
+        in_f: 8,
+        out_f: 16,
+        w_off: 0,
+    });
+    g.push(Op::AttnTemp {
+        x: q,
+        dst: q,
+        rows: 1,
+        n: 15,
+        pos: 64,
+        floor_scale: 32,
+        scale: 0.1,
+        offset: 0,
+    });
+
+    let err = lower_tp_graph(
+        &g,
+        2,
+        |tid| {
+            if tid == w_col {
+                TpRole::Column
+            } else {
+                TpRole::Replicated
+            }
+        },
+        |_| false,
+    )
+    .err()
+    .expect("sharded AttnTemp with n=15 must fail for world=2");
+    let msg = err.to_string();
+    assert!(msg.contains("AttnTemp n=15"), "unexpected error: {msg}");
+    assert!(
+        msg.contains("not divisible by world 2"),
+        "unexpected error: {msg}"
+    );
+}

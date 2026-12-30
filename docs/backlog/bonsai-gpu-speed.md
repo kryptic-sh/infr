@@ -44,22 +44,28 @@ through the other sessions.
     cross-hardware tolerance and `infr compare` ABBA sweeps for
     `Ternary-Bonsai-2.5-27B-GGUF` (plus `Xe1` / `MX550` ABBA benchmarks for the
     new `mmq_wide` formats).
-  - **`Q2_0` and `PQ2_0` also** lag in long replies at 16k and 32k, `tg128@d0`
-    and `tg64@d4k`, and in `pp2` to `pp8` at d0 (run 6).
+  - **`Q2_0` and `PQ2_0` also** lag in long replies at 16k and 32k and in `pp2`
+    to `pp8` at d0 (run 6); `tg128@d0` and `tg64@d4k` were lifted `+4.9%` to
+    `+16.5%` across `Q2_0`/`PQ2_0`/`PTQ1_0`/`Q1_0` by `radv-rdna3-mmv-q2-warp`
+    (`mmv_mw.q2_warp = "nr2"`) plus the `sum_a` unsigned-unpack and `-DK16`
+    64-elem/lane `native_mmv_q2_warp` optimizations (2026-12-30, figures in
+    `docs/perf/vulkan-decode.md`).
 - **New formats:** each new format's first Vulkan / Metal kernel lands correct
   first (tolerance rows), then is tuned against the fork's Vulkan build, with
   any new shape or threshold exposed through `crates/infr-vulkan/src/tuning/`.
-- **`PQ2_0` on an int8 cooperative-matrix GPU:** measure
-  `native_gemm_i8cm_pq2_0_{l,m}` (RX 7900 XTX / RX 9060 XT).
+- **`PQ2_0` on an int8 cooperative-matrix GPU:** measured on RX 7900 XTX RADV
+  (2026-12-30, ABBA `-p 512 -n 0 -r 3`): `native_gemm_i8cm_pq2_0_{l,m}` loses to
+  `native_gemm_warp_pq2_0` on both `Ternary-Bonsai-2-2B-PQ2_0` (`14,628.7` vs
+  `13,409.6 t/s`, `−8.3%`) and `Ternary-Bonsai-2.5-27B-PQ2_0` (`1,150.4` vs
+  `1,000.4 t/s`, `−13.0%`), so `gemm_i8cm_kq.enabled` stays off on RDNA3 RADV;
+  RX 9060 XT remains unmeasured.
 - **Prioritized remaining GPU slices (audited 2026-12-10):**
   - **Slice B (`Q2_0`/`PQ2_0` short turns + 1-warp decode cleanup):** remaining
-    open items after reverting the conditional BDA load / `-DNO_SHARED` and
-    `mmv_mrow.q2_warp_max_m` experiments (measurements in
-    `docs/perf/vulkan-decode.md`, "Reverted `Q2_0`/`PQ2_0` decode and small-m
-    prefill experiments"): per-dtype `m16_wide_out_f_max` (for MX550 `+9%`), and
-    a full 1-lane-per-64-elem block refactor of `native_mmv_q2_warp.comp` only
-    if it avoids conditional loads (plus optional precomputed `sum_a` for
-    `NR >= 2`).
+    open item after landing `sum_a` unsigned unpack (`nr2`, `+0.8%` to `+1.5%`)
+    and 1-lane-per-64-elem `NW4` under `-DK16` (`k16_nr1`, `+1.9%` to `+3.1%`;
+    full 64-elem under `nr2` regressed `−6.5%` on `2-2B-Q2_0` from VGPR
+    pressure, recorded in `docs/perf/vulkan-decode.md`): per-dtype
+    `m16_wide_out_f_max` (for MX550 `+9%`).
   - **The `Q1_0` / `PQ1_0` / `TQ1_0` / `PTQ1_0` int8 tiers** are built; `Int8`
     tolerance rows are not measured for them.
 - Measure shallow and deep cells (16k and 32k) on Raphael under RADV, raw `t/s`

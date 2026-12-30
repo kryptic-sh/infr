@@ -1277,3 +1277,44 @@ Measured on `5d113811` under `gatr perf` (ABBA, `-r 3`, `Ternary-Bonsai-1.7B`
   `66.03 -> 65.62` `-0.6%`, `pp8@d0` `100.09 -> 94.08` `-6.0%`, `pp16@d0`
   `181.42 -> 100.31` `-44.7%`, `pp4@d4096` `43.01 -> 42.50` `-1.2%`, `pp8@d8192`
   `43.82 -> 42.84` `-2.2%`; only `pp2@d0` `54.14 -> 55.38` `+2.3%`).
+
+## `native_mmv_q2_warp` `sum_a` / `-DK16` 64-elem and `radv-rdna3-mmv-q2-warp` (2026-12-30)
+
+Measured on RX 7900 XTX (`Vulkan0`, RADV Mesa `26.3.3-arch1.1`), release build,
+under `gatr perf` (ABBA, `-r 5` on 2B/1.7B d0 and `-r 3` on 27B / d4k):
+
+- **1-lane-per-64-elem across `nr2` (32 K-lanes × 64 elems) regressed** due to
+  VGPR pressure (`NR = 2` holding four `uvec4` activations plus two `uvec4`
+  weight fetches live) and halving K-loop iterations on `in_f = 2048`:
+  `Ternary-Bonsai-2-2B-Q2_0` `tg128@d0` `632.93 -> 591.81 t/s` (`−6.5%`),
+  `tg64@d4k` `585.64 -> 551.77 t/s` (`−5.8%`), `2-2B-PQ2_0` `tg128@d0`
+  `634.20 -> 599.03 t/s` (`−5.5%`).
+- **Keeping `nr2` at 1-lane-per-32-elem with precomputed `sum_a`
+  (`mmv_unpack_q2_u` omitting the per-byte `(q - 1)` bias ops) and moving only
+  `-DK16` (16 K-lanes × 64 elems = 1024 elems/step) to branchless `NW4` + `NW`
+  loads + `sum_a`** won every cell:
+  - `nr2` before -> after (`sum_a`): `2-2B-Q2_0` `tg128@d0` `632.66 -> 641.41`
+    (`+1.4%`), `tg64@d4k` `584.05 -> 588.94` (`+0.8%`); `2-2B-PQ2_0` `tg128@d0`
+    `632.73 -> 642.19` (`+1.5%`); `27B-PQ2_0` `tg128@d0` `80.21 -> 81.27`
+    (`+1.3%`), `tg64@d4k` `76.99 -> 78.12` (`+1.5%`).
+  - `k16_nr1` before -> after (64-elem `NW4` + `sum_a`): `2-2B-Q2_0` `tg128@d0`
+    `624.15 -> 635.71` (`+1.9%`), `27B-PQ2_0` `tg128@d0` `78.71 -> 81.16`
+    (`+3.1%`).
+- **Enabling `mmv_mw.q2_warp = "nr2"` on discrete RDNA3 RADV
+  (`radv-rdna3-mmv-q2-warp`), ABBA `off` -> `nr2`:**
+
+  | Model                      | Shape    | `off` t/s | `nr2` t/s | Change |
+  | -------------------------- | -------- | --------: | --------: | -----: |
+  | Ternary-Bonsai-2-2B Q2_0   | tg128@d0 |    584.62 |    643.13 | +10.0% |
+  | Ternary-Bonsai-2-2B Q2_0   | tg64@d4k |    541.97 |    588.55 |  +8.6% |
+  | Ternary-Bonsai-2-2B PQ2_0  | tg128@d0 |    593.09 |    641.52 |  +8.2% |
+  | Ternary-Bonsai-2.5-27B PQ2 | tg128@d0 |     75.98 |     80.68 |  +6.2% |
+  | Ternary-Bonsai-2.5-27B PQ2 | tg64@d4k |     73.50 |     77.69 |  +5.7% |
+  | Ternary-Bonsai-2-2B PTQ1_0 | tg128@d0 |    545.23 |    572.14 |  +4.9% |
+  | Bonsai-1.7B Q1_0           | tg128@d0 |    704.85 |    820.97 | +16.5% |
+
+- **`native_gemm_i8cm_pq2_0_{l,m}` on RDNA3 RADV (declined):** ABBA `pp512@d0`
+  (`-r 3`) comparing `native_gemm_warp_pq2_0` (`gemm_i8cm_kq.enabled=false`) vs
+  `native_gemm_i8cm_pq2_0_{l,m}` (`true`, confirmed via `INFR_PROF_OPS=1`):
+  `Ternary-Bonsai-2-2B-PQ2_0` `14,628.69 -> 13,409.57 t/s` (`−8.3%`),
+  `Ternary-Bonsai-2.5-27B-PQ2_0` `1,150.40 -> 1,000.44 t/s` (`−13.0%`).

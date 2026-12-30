@@ -192,6 +192,20 @@ command = "INFR_TUNE=gemm.q2_warp=false|true infr bench <model> --dev Vulkan0 -p
 evidence = "ABBA pp512@d0 means (off -> on): Ternary-Bonsai-2-2B-Q2_0 6158.7/6153.1 (6155.9) -> 14181.1/14141.1 (14161.1 t/s, 2.30x, +130.0%); Ternary-Bonsai-2-2B-PQ2_0 6137.1/6135.7 (6136.4) -> 13897.3/13958.5 (13927.9 t/s, 2.27x, +127.0%); Ternary-Bonsai-8B-Q2_0_g64 1619.8/1614.1 (1617.0) -> 4182.6/4150.6 (4166.6 t/s, 2.58x, +157.7%). q2_gemm_coopmat_matches_its_emulation PASS across all 48 cases (1.00x floor); bonsai_warp_prefill_plain_and_fused_res_match_cpu PASS; gpu_seam_tolerance_bonsai2 and gpu_seam_tolerance_bonsai2_pq2_0 PASS on Vulkan0"
 
 [[row]]
+id = "radv-rdna3-mmv-q2-warp"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
+verified = "maintainer"
+params = { "mmv_mw.q2_warp" = "nr2" }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (RADV NAVI31, 96 CUs)"
+driver = "Mesa 26.3.3-arch1.1 RADV (MESA_RADV)"
+date = "2026-12-30"
+command = "INFR_TUNE=mmv_mw.q2_warp=off|nr2 infr --config /dev/null bench --dev Vulkan0 <model> -p 0 -n N [-d D --ctx 5120] -r R --json (ABBA under gatr perf) on Ternary-Bonsai-2-2B-{Q2_0,PQ2_0,PTQ1_0}, Ternary-Bonsai-2.5-27B-PQ2_0, and Bonsai-1.7B-Q1_0; INFR_DEV=Vulkan0 cargo test --release -p infr-vulkan --locked --test mmv_mrow_legacy_formats mmv_q2_warp_and_mrow_parity -- --ignored; INFR_DEV=Vulkan0 INFR_TOL_REFCACHE=on cargo test --release -p infr-llama --test gpu_tolerance --locked -- --ignored --test-threads=1 gpu_seam_tolerance_bonsai2 gpu_seam_tolerance_bonsai2_pq2_0"
+evidence = "ABBA means (off -> nr2, with sum_a unsigned Q2 unpack): Ternary-Bonsai-2-2B-Q2_0 tg128@d0 584.31/584.92 (584.62) -> 644.72/641.54 (643.13 t/s, +10.0%), tg64@d4k 541.26/542.68 (541.97) -> 587.88/589.22 (588.55 t/s, +8.6%); Ternary-Bonsai-2-2B-PQ2_0 tg128@d0 592.45/593.72 (593.09) -> 642.04/640.99 (641.52 t/s, +8.2%); Ternary-Bonsai-2.5-27B-PQ2_0 tg128@d0 76.02/75.94 (75.98) -> 80.84/80.51 (80.68 t/s, +6.2%), tg64@d4k 73.26/73.73 (73.50) -> 77.71/77.66 (77.69 t/s, +5.7%); Ternary-Bonsai-2-2B-PTQ1_0 tg128@d0 545.05/545.40 (545.23) -> 572.73/571.54 (572.14 t/s, +4.9%); Bonsai-1.7B-Q1_0 tg128@d0 704.86/704.83 (704.85) -> 820.78/821.16 (820.97 t/s, +16.5%). mmv_q2_warp_and_mrow_parity PASS (0.00e0-4.85e-8 vs host f64, 100% decode/verify bit-exact), params_wave_parity PASS, and gpu_seam_tolerance_bonsai2 / gpu_seam_tolerance_bonsai2_pq2_0 PASS on Vulkan0; docs/perf/vulkan-decode.md"
+
+[[row]]
 id = "radv-rdna3-mrows-gqa4"
 match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
 verified = "maintainer"

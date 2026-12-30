@@ -5,13 +5,17 @@
 // on pre-quantized int8 activations (qa/dact from quant_q8; all six formats are symmetric, so
 // sact is unused).
 //
-// Two K-reduction geometries sharing the exact same branchless aligned NW/NW2/NW4 weight-load and
-// on-the-fly unpack + dp4a inner loop (1 lane per 32-element sub-block):
-//   - Default (32 K-lanes/output): all 32 lanes cooperate on NR output rows (1024 elems/step),
-//     reduced via subgroupAdd (+ shared combine when gl_NumSubgroups > 1).
+// Two K-reduction geometries with branchless aligned NW/NW2/NW4 weight loads and on-the-fly
+// unpack + dp4a inner loops:
+//   - Default (32 K-lanes/output): all 32 lanes cooperate on NR output rows (1 lane per 32-element
+//     sub-block, 1024 elems/step; Q2_0/PQ2_0 use precomputed activation sub-block sums with
+//     unsigned `mmv_unpack_q2_u`), reduced via subgroupAdd (+ shared combine when
+//     gl_NumSubgroups > 1).
 //   - -DK16 (2×16 K-lanes/output): two independent 16-lane clusters each handle NR output rows
-//     (2*NR outputs/WG, 512 elems/step per cluster), reduced via subgroupClusteredAdd(..., 16u)
-//     with zero barrier when gl_SubgroupSize >= 16 (SIMD8 fallback uses shared memory + 1 barrier).
+//     (2*NR outputs/WG): Q2_0/PQ2_0 run 1 lane per 64 elements (1024 elems/step per cluster) with
+//     NW4 + NW loads and `sum_a` unsigned unpack, while Q1_0/PQ1_0/TQ1_0/PTQ1_0 stay 1 lane per
+//     32 elements (512 elems/step per cluster). Reduced via subgroupClusteredAdd(..., 16u) with
+//     zero barrier when gl_SubgroupSize >= 16 (SIMD8 fallback uses shared memory + 1 barrier).
 // -DNR=1 | -DNR=2 (default), default Q2_0 (-DQ2_0_QK=64u | 128u for PQ2_0), -DFMT_Q1_0
 // (-DQ1_0_QK=128u default for Q1_0 | 64u for PQ1_0), or -DFMT_TQ1_0 (-DTQ1_0_QK=256 default for
 // TQ1_0 | 128 for PTQ1_0), optional -DK16, optional -DUSE_RES.
@@ -120,6 +124,109 @@ void main() {
         acc[r] = 0.0;
     }
 
+#if defined(K16) && !defined(FMT_Q1_0) && !defined(FMT_TQ1_0)
+    // Q2_0 (64-elem / 18 B) and PQ2_0 (128-elem / 34 B) under -DK16 (16 K-lanes/cluster):
+    // 1 lane per 64 elements (1024 elems/step per cluster), branchless NW4 + NW loads (2 loads/row
+    // for Q2_0, 3 for PQ2_0) and precomputed activation sub-block sums so unsigned 2-bit unpack
+    // omits the (q - 1) bias ops.
+    uint n64 = pc.in_f / 64u;
+    for (uint s64 = sl; s64 < n64; s64 += 16u) {
+        uvec4 a0 = qa4[s64 * 4u];
+        uvec4 a1 = qa4[s64 * 4u + 1u];
+        uvec4 a2 = qa4[s64 * 4u + 2u];
+        uvec4 a3 = qa4[s64 * 4u + 3u];
+        float da0 = float(dact[s64 * 2u]);
+        float da1 = float(dact[s64 * 2u + 1u]);
+
+        int sa0 = 0;
+        sa0 += dotPacked4x8EXT(0x01010101, int(a0.x));
+        sa0 += dotPacked4x8EXT(0x01010101, int(a0.y));
+        sa0 += dotPacked4x8EXT(0x01010101, int(a0.z));
+        sa0 += dotPacked4x8EXT(0x01010101, int(a0.w));
+        sa0 += dotPacked4x8EXT(0x01010101, int(a1.x));
+        sa0 += dotPacked4x8EXT(0x01010101, int(a1.y));
+        sa0 += dotPacked4x8EXT(0x01010101, int(a1.z));
+        sa0 += dotPacked4x8EXT(0x01010101, int(a1.w));
+
+        int sa1 = 0;
+        sa1 += dotPacked4x8EXT(0x01010101, int(a2.x));
+        sa1 += dotPacked4x8EXT(0x01010101, int(a2.y));
+        sa1 += dotPacked4x8EXT(0x01010101, int(a2.z));
+        sa1 += dotPacked4x8EXT(0x01010101, int(a2.w));
+        sa1 += dotPacked4x8EXT(0x01010101, int(a3.x));
+        sa1 += dotPacked4x8EXT(0x01010101, int(a3.y));
+        sa1 += dotPacked4x8EXT(0x01010101, int(a3.z));
+        sa1 += dotPacked4x8EXT(0x01010101, int(a3.w));
+
+        uint dws[NR];
+        uvec4 qvs[NR];
+        uint qts[NR];
+        uint blk = (Q2_0_QK == 64u) ? s64 : (s64 >> 1u);
+        uint sbb = blk * W_BPB;
+        uint half_off = (Q2_0_QK == 64u) ? 0u : ((s64 & 1u) << 4u);
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            uint bd = rb[r] + sbb;
+            if (Q2_0_QK == 64u) {
+                uint wb = bd >> 2u;
+                qvs[r] = NW4(wb);
+                qts[r] = NW(wb + 4u);
+                dws[r] = qvs[r].x;
+            } else {
+                bool odd = (bd & 2u) != 0u;
+                uint qwb = (bd + 2u + half_off) >> 2u;
+                dws[r] = NW(bd >> 2u);
+                qvs[r] = NW4(qwb);
+                qts[r] = NW(odd ? qwb : (qwb + 4u));
+            }
+        }
+
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            bool odd = ((rb[r] + sbb) & 2u) != 0u;
+            float d = unpackHalf2x16(odd ? (dws[r] >> 16u) : dws[r]).x;
+            uvec4 qv = qvs[r];
+            uint qt = qts[r];
+            uint w0, w1, w2, w3;
+            if (Q2_0_QK == 64u) {
+                w0 = odd ? qv.y : ((qv.x >> 16u) | (qv.y << 16u));
+                w1 = odd ? qv.z : ((qv.y >> 16u) | (qv.z << 16u));
+                w2 = odd ? qv.w : ((qv.z >> 16u) | (qv.w << 16u));
+                w3 = odd ? qt : ((qv.w >> 16u) | (qt << 16u));
+            } else {
+                w0 = odd ? qv.x : ((qv.x >> 16u) | (qv.y << 16u));
+                w1 = odd ? qv.y : ((qv.y >> 16u) | (qv.z << 16u));
+                w2 = odd ? qv.z : ((qv.z >> 16u) | (qv.w << 16u));
+                w3 = odd ? qv.w : ((qv.w >> 16u) | (qt << 16u));
+            }
+
+            int dp0 = -sa0;
+            dp0 += dotPacked4x8EXT(mmv_unpack_q2_u(w0), int(a0.x));
+            dp0 += dotPacked4x8EXT(mmv_unpack_q2_u(w0 >> 8u), int(a0.y));
+            dp0 += dotPacked4x8EXT(mmv_unpack_q2_u(w0 >> 16u), int(a0.z));
+            dp0 += dotPacked4x8EXT(mmv_unpack_q2_u(w0 >> 24u), int(a0.w));
+            dp0 += dotPacked4x8EXT(mmv_unpack_q2_u(w1), int(a1.x));
+            dp0 += dotPacked4x8EXT(mmv_unpack_q2_u(w1 >> 8u), int(a1.y));
+            dp0 += dotPacked4x8EXT(mmv_unpack_q2_u(w1 >> 16u), int(a1.z));
+            dp0 += dotPacked4x8EXT(mmv_unpack_q2_u(w1 >> 24u), int(a1.w));
+
+            int dp1 = -sa1;
+            dp1 += dotPacked4x8EXT(mmv_unpack_q2_u(w2), int(a2.x));
+            dp1 += dotPacked4x8EXT(mmv_unpack_q2_u(w2 >> 8u), int(a2.y));
+            dp1 += dotPacked4x8EXT(mmv_unpack_q2_u(w2 >> 16u), int(a2.z));
+            dp1 += dotPacked4x8EXT(mmv_unpack_q2_u(w2 >> 24u), int(a2.w));
+            dp1 += dotPacked4x8EXT(mmv_unpack_q2_u(w3), int(a3.x));
+            dp1 += dotPacked4x8EXT(mmv_unpack_q2_u(w3 >> 8u), int(a3.y));
+            dp1 += dotPacked4x8EXT(mmv_unpack_q2_u(w3 >> 16u), int(a3.z));
+            dp1 += dotPacked4x8EXT(mmv_unpack_q2_u(w3 >> 24u), int(a3.w));
+
+            precise float scale0 = d * da0;
+            precise float term0 = scale0 * float(dp0);
+            acc[r] += term0;
+            precise float scale1 = d * da1;
+            precise float term1 = scale1 * float(dp1);
+            acc[r] += term1;
+        }
+    }
+#else
 #ifdef K16
     for (uint s = sl; s < nsub; s += 16u) {
 #else
@@ -261,6 +368,16 @@ void main() {
         }
 #endif
 #else
+        int sa = 0;
+        sa += dotPacked4x8EXT(0x01010101, int(a0.x));
+        sa += dotPacked4x8EXT(0x01010101, int(a0.y));
+        sa += dotPacked4x8EXT(0x01010101, int(a0.z));
+        sa += dotPacked4x8EXT(0x01010101, int(a0.w));
+        sa += dotPacked4x8EXT(0x01010101, int(a1.x));
+        sa += dotPacked4x8EXT(0x01010101, int(a1.y));
+        sa += dotPacked4x8EXT(0x01010101, int(a1.z));
+        sa += dotPacked4x8EXT(0x01010101, int(a1.w));
+
         uint dws[NR];
         uvec2 qvs[NR];
         uint qts[NR];
@@ -281,15 +398,15 @@ void main() {
             uint qt = qts[r];
             uint w0 = odd ? qv.x : ((qv.x >> 16u) | (qv.y << 16u));
             uint w1 = odd ? qv.y : ((qv.y >> 16u) | (qt << 16u));
-            int dp = 0;
-            dp += dotPacked4x8EXT(mmv_unpack_q2(w0), int(a0.x));
-            dp += dotPacked4x8EXT(mmv_unpack_q2(w0 >> 8u), int(a0.y));
-            dp += dotPacked4x8EXT(mmv_unpack_q2(w0 >> 16u), int(a0.z));
-            dp += dotPacked4x8EXT(mmv_unpack_q2(w0 >> 24u), int(a0.w));
-            dp += dotPacked4x8EXT(mmv_unpack_q2(w1), int(a1.x));
-            dp += dotPacked4x8EXT(mmv_unpack_q2(w1 >> 8u), int(a1.y));
-            dp += dotPacked4x8EXT(mmv_unpack_q2(w1 >> 16u), int(a1.z));
-            dp += dotPacked4x8EXT(mmv_unpack_q2(w1 >> 24u), int(a1.w));
+            int dp = -sa;
+            dp += dotPacked4x8EXT(mmv_unpack_q2_u(w0), int(a0.x));
+            dp += dotPacked4x8EXT(mmv_unpack_q2_u(w0 >> 8u), int(a0.y));
+            dp += dotPacked4x8EXT(mmv_unpack_q2_u(w0 >> 16u), int(a0.z));
+            dp += dotPacked4x8EXT(mmv_unpack_q2_u(w0 >> 24u), int(a0.w));
+            dp += dotPacked4x8EXT(mmv_unpack_q2_u(w1), int(a1.x));
+            dp += dotPacked4x8EXT(mmv_unpack_q2_u(w1 >> 8u), int(a1.y));
+            dp += dotPacked4x8EXT(mmv_unpack_q2_u(w1 >> 16u), int(a1.z));
+            dp += dotPacked4x8EXT(mmv_unpack_q2_u(w1 >> 24u), int(a1.w));
 
             precise float scale = d * da;
             precise float term = scale * float(dp);
@@ -297,6 +414,7 @@ void main() {
         }
 #endif
     }
+#endif
 
 #ifdef K16
     if (P_SG >= 16u) {

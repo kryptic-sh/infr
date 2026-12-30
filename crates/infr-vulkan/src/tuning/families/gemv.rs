@@ -456,9 +456,9 @@ pub(super) const PARAMS: &[Param] = &[
               (native_mmv_q2_warp) and its bit-identical multi-row MTP-verify twin \
               (native_mmv_q2_warp_mrow): nr2 (32 K-lanes, 2 outputs/WG), k16_nr1 (2x16 K-lanes, \
               2 outputs/WG), or k16_nr2 (2x16 K-lanes, 4 outputs/WG); off keeps native_mmv_mrow",
-        rule: "off (rows set nr2 on integrated Intel Xe1 under Mesa ANV via \
-               intel-xe-lp-anv-integrated-mmv-q2-warp and k16_nr1 on the NVIDIA MX550 via \
-               nvidia-mx550-mmv-q2-warp)",
+        rule: "off (rows set nr2 on discrete RDNA3 under Mesa RADV via radv-rdna3-mmv-q2-warp and \
+               integrated Intel Xe1 under Mesa ANV via intel-xe-lp-anv-integrated-mmv-q2-warp, \
+               and k16_nr1 on the NVIDIA MX550 via nvidia-mx550-mmv-q2-warp)",
         default: |_, _| Value::Text(crate::kernels::Q2WarpMode::Off.name().to_string()),
         get: |t, _| Value::Text(t.mmv_q2_warp.name().to_string()),
         set: |t, _, v| {

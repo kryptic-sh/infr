@@ -28,3 +28,5 @@ llama.cpp in 2026-12, not checked against their releases:
 
 The owed two-GPU run of tensor parallel is
 [`tensor-parallel-two-gpus`](tensor-parallel-two-gpus.md).
+
+Optimization plan: [`multi-gpu-perf`](../plan/multi-gpu-perf.md).

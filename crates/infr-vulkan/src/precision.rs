@@ -394,8 +394,8 @@ impl PrecisionLog {
         }
     }
 
-    /// Forget everything filed, so that a harness reusing one backend reads one run at a time.
-    #[cfg(test)]
+    /// Forget everything filed, so that a harness or resident reusing one backend reads one run at
+    /// a time.
     pub(crate) fn reset(&self) {
         *self.state() = State::default();
     }

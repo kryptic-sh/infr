@@ -538,6 +538,10 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "tolerance gate: the CPU-reference cache mode, `on`, `off`, `verify`, `refresh` or `clear` (infr-llama/tests/support/forced.rs).",
     ),
     (
+        "INFR_TOL_RESIDENT",
+        "tolerance gate: model residency mode across runs, `off`, `on` or `verify` (infr-llama/tests/support/forced.rs).",
+    ),
+    (
         "INFR_TOL_STEP",
         "tolerance gate: the step of a gate split in three, `prepare`, `run` or `score`, unset for one step; read by the test harness before any configuration exists (infr-llama/tests/support/step.rs).",
     ),

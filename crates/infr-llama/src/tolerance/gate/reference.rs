@@ -72,10 +72,28 @@ pub fn forced_along_with_denoise(
     route: Option<&Routing>,
     denoise: &[DenoiseStep],
 ) -> Result<ForcedLogits> {
+    forced_along_with_denoise_and_residency(model, on, edit, head, reference, route, denoise, None)
+}
+
+/// [`forced_along_with_denoise`] reusing a resident backend from `residency` when provided.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn forced_along_with_denoise_and_residency(
+    model: &SeamModel,
+    on: ForcedOn,
+    edit: impl FnOnce(&mut EngineConfig),
+    head: PrefillHead,
+    reference: &ForcedLogits,
+    route: Option<&Routing>,
+    denoise: &[DenoiseStep],
+    residency: Option<&crate::residency::Residency>,
+) -> Result<ForcedLogits> {
     let steps = reference.decode_rows();
     let p = reference.seq.len() - steps;
     let got = model
-        .forced_logits_with_denoise(
+        .forced_logits_with_denoise_and_residency(
             on,
             edit,
             &reference.seq[..p],
@@ -84,6 +102,7 @@ pub fn forced_along_with_denoise(
             route,
             denoise,
             reference.denoise_logits(),
+            residency,
             |s, _| reference.seq[p + s],
         )
         .with_context(|| format!("forced run on {on:?}"))?;

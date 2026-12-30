@@ -365,7 +365,32 @@ pub fn evaluate_with(
     seen: impl FnMut(usize, &str, &ForcedLogits, Option<&Scored>),
     log: Log,
 ) -> Result<Evaluation> {
-    evaluate_with_emulation(cmp, runs, seen, |_, _, _| {}, Emulation::from_report, log)
+    evaluate_with_residency(cmp, runs, None, seen, log)
+}
+
+/// [`evaluate_with`] reusing a resident backend from `residency` across consecutive prompts of
+/// each configuration.
+pub fn evaluate_with_residency(
+    cmp: &Comparison,
+    runs: &[(&str, PathClass)],
+    residency: Option<&crate::residency::Residency>,
+    seen: impl FnMut(usize, &str, &ForcedLogits, Option<&Scored>),
+    log: Log,
+) -> Result<Evaluation> {
+    let live = Live {
+        model: &cmp.test.model,
+        on: cmp.on,
+        residency,
+    };
+    evaluate_on(
+        cmp,
+        &live,
+        runs,
+        seen,
+        |_, _, _| {},
+        Emulation::from_report,
+        log,
+    )
 }
 
 /// [`evaluate_with`] with hooks to adjust each forced run (e.g., attaching a synthetic
@@ -383,6 +408,7 @@ pub fn evaluate_with_emulation(
     let live = Live {
         model: &cmp.test.model,
         on: cmp.on,
+        residency: None,
     };
     evaluate_on(cmp, &live, runs, seen, adjust_run, table_builder, log)
 }
@@ -409,15 +435,17 @@ pub(super) fn evaluate_on(
         table_builder: &mut table_builder,
         log,
     };
-    for (pi, (ids, r)) in cmp
-        .reference
-        .case
-        .prompts
-        .iter()
-        .zip(&cmp.reference.runs)
-        .enumerate()
-    {
-        for ((&(name, class), outcome), state) in runs.iter().zip(&mut outcomes).zip(&mut states) {
+    // Configurations outside, prompts inside so consecutive prompts of one configuration share
+    // the same resident backend without evicting between prompts.
+    for ((&(name, class), outcome), state) in runs.iter().zip(&mut outcomes).zip(&mut states) {
+        for (pi, (ids, r)) in cmp
+            .reference
+            .case
+            .prompts
+            .iter()
+            .zip(&cmp.reference.runs)
+            .enumerate()
+        {
             let label = format!(
                 "{} {name} ({class:?}) prompt {pi} ({} tokens)",
                 cmp.key,

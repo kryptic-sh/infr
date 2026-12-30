@@ -147,13 +147,15 @@ fn tail_line(config: &str, steps: usize, chain: Option<usize>, ignore_eos: bool)
 const RUNS: [&str; 2] = ["gpu", "gpu-float"];
 
 /// Everything the gate asks a device for on a case of `prompts` prompts and no chat prompt, in
-/// order: the forced runs prompt by prompt, each in every configuration, then the greedy check
-/// configuration by configuration, with each prompt's replayed generation, chained one and
-/// driver.
+/// order: the forced runs configuration by configuration, each across every prompt, then the
+/// greedy check configuration by configuration, with each prompt's replayed generation, chained
+/// one and driver.
 fn expected(prompts: usize) -> Vec<String> {
     let mut all = Vec::new();
-    for _ in 0..prompts {
-        all.extend(RUNS.map(|c| forced_line(c, PrefillHead::All)));
+    for config in RUNS {
+        for _ in 0..prompts {
+            all.push(forced_line(config, PrefillHead::All));
+        }
     }
     for config in RUNS {
         for _ in 0..prompts {

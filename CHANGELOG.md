@@ -113,6 +113,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Model residency core (`infr_llama::residency`, Model Manager Slice T1)** —
+  keeps a loaded backend and `BoundWeights` alive across prompts and greedy runs
+  of the same model instance and configuration
+  (`ResidencyMode::{Off, On, Verify}`, `INFR_TOL_RESIDENT`), resets per-run
+  Vulkan state (`used_kernels`, `kv_spill`, `precision`, decode replay,
+  telemetry) between runs, and inverts the tolerance gate loop (configurations
+  outside, prompts inside) with bit-for-bit verification.
 - **Multi-GPU Vulkan EP, TP, and pipeline support for `gpt-oss` gated biases and
   attention sinks** — band-sharded `ffn_{gate,up,down}_exps.bias` alongside
   expert weights in `ExpertParallelBackend` while keeping `ffn_gate_inp.bias`

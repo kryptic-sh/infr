@@ -45,6 +45,7 @@ pub mod mutation;
 /// N-slot concurrent generation (`infr serve --parallel N`) — see [`parallel::ParallelSeam`].
 #[cfg(vulkan_backend)]
 pub mod parallel;
+pub mod residency;
 pub mod sampling;
 pub mod tolerance;
 pub use config::{Config, MoeConfig, PoolingType, trained_context};

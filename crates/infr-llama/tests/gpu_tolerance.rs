@@ -1203,6 +1203,7 @@ fn an_emulated_gate_refuses_a_case_that_leaves_prompts_out() {
     let live = gate::Live {
         model: &yarn.model,
         on: infr_llama::seam::ForcedOn::CpuReference,
+        residency: None,
     };
     let refused = gate::ask_on(&live, "synthetic-f32", &reference, &yarn, &runs)
         .expect_err("the device was asked for a case that leaves prompts out under YaRN");

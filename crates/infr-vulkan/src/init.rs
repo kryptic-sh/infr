@@ -458,6 +458,7 @@ impl VulkanBackend {
                     .then_some(device_probe.driver_id),
                 external_semaphore_fd,
                 kernels: Mutex::new(HashMap::new()),
+                used_kernels: Mutex::new(std::collections::HashSet::new()),
                 build_errors: Mutex::new(HashMap::new()),
                 base_pipelines: Mutex::new(HashMap::new()),
                 work,

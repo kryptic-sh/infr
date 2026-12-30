@@ -349,9 +349,11 @@ impl<'a> Subject<'a> {
         }
         forced::report_rope_plan(key, &plan);
         let t0 = Instant::now();
+        let residency = forced::env_residency();
         let live = gate::Live {
             model: &case.model,
             on: ForcedOn::Vulkan,
+            residency: Some(&residency),
         };
         let skipped = save(
             &store,

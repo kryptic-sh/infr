@@ -406,6 +406,29 @@ fn the_cache_mode_is_read_from_ci_and_the_variable() {
     assert!(e.contains("bogus"), "{e}");
 }
 
+/// `INFR_TOL_RESIDENT` defaults to `verify` under `CI` and `on` locally; an explicit setting
+/// overrides either default, and an unknown value is an error naming the variable and value.
+#[test]
+fn the_residency_mode_is_read_from_ci_and_the_variable() {
+    use forced::resident_mode;
+    use infr_llama::residency::ResidencyMode;
+    assert_eq!(resident_mode(false, None), Ok(ResidencyMode::On));
+    assert_eq!(resident_mode(true, None), Ok(ResidencyMode::Verify));
+    assert_eq!(resident_mode(false, Some("off")), Ok(ResidencyMode::Off));
+    assert_eq!(resident_mode(true, Some("off")), Ok(ResidencyMode::Off));
+    assert_eq!(resident_mode(false, Some("on")), Ok(ResidencyMode::On));
+    assert_eq!(resident_mode(true, Some("on")), Ok(ResidencyMode::On));
+    assert_eq!(
+        resident_mode(false, Some("verify")),
+        Ok(ResidencyMode::Verify)
+    );
+    let e = resident_mode(false, Some("bogus")).unwrap_err();
+    assert!(
+        e.contains("INFR_TOL_RESIDENT") && e.contains("bogus"),
+        "{e}"
+    );
+}
+
 /// A cache that did not open fails the run only for a build without a fingerprint whose mode was
 /// asked for by name; every other failure runs the gate without the cache.
 #[test]

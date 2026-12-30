@@ -379,6 +379,15 @@ impl BenchDevice {
     }
 }
 
+/// Monotonic per-process identifier for each loaded or mutated [`SeamModel`] instance, so a
+/// [`crate::residency::Residency`] resident never confuses two distinct model instances or a
+/// clean model with one that had a defect planted into it via [`SeamModel::plant`].
+static NEXT_MODEL_INSTANCE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_model_instance_id() -> u64 {
+    NEXT_MODEL_INSTANCE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A **GPU-free** model for the CPU reference backend. Holds only what the agnostic CPU compute
 /// graph needs — the parsed [`Config`], the host f32 token embeddings (for the gather + tied lm
 /// head), the tokenizer, and the gemma4 E2B per-layer-embd tensors. No `VulkanBackend`, no VRAM,
@@ -386,6 +395,7 @@ impl BenchDevice {
 /// forward time. Dense Qwen3/Llama, Gemma 3, Gemma 4 (dense + E2B), qwen3moe, and qwen35
 /// (`MixerW::DeltaNet`) all drive this same struct.
 pub struct SeamModel {
+    instance_id: u64,
     gguf: Gguf,
     cfg: Config,
     /// The ENGINE configuration every seam path this model drives reads its knobs from —
@@ -827,6 +837,7 @@ impl SeamModel {
         let per_layer_embd = build_per_layer_embd(&g, &cfg)?;
         warn_ctx_cap(&cfg, &ecfg);
         Ok(Self {
+            instance_id: next_model_instance_id(),
             gguf: g,
             cfg,
             ecfg,
@@ -859,6 +870,13 @@ impl SeamModel {
     /// opens shares.
     pub fn engine_config(&self) -> &std::sync::Arc<crate::EngineConfig> {
         &self.ecfg
+    }
+
+    /// Unique per-process identifier for this loaded model instance. Assigned at construction and
+    /// reassigned whenever [`Self::plant`] mutates the model, so a resident cache never serves a
+    /// clean model's weights to a planted one (or vice versa).
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
     }
 
     pub fn config(&self) -> &Config {
@@ -947,6 +965,7 @@ impl SeamModel {
     #[cfg(feature = "mutations")]
     pub fn plant(&mut self, bug: crate::mutation::Planted) {
         crate::mutation::plant(&mut self.cfg, bug);
+        self.instance_id = next_model_instance_id();
     }
 
     /// The `n` token ids [`BenchWorkload::LlamaBench`] feeds as a prompt: drawn uniformly from

@@ -156,6 +156,11 @@ pub struct VulkanShared {
     pub(crate) external_semaphore_fd: Option<ash::khr::external_semaphore_fd::Device>,
     /// Generic cache of compute kernels by name and parameters (see `cached_kernels.rs`).
     pub(crate) kernels: Mutex<KernelCache>,
+    /// Compute kernel names requested through `kernel_inner` since creation or the last
+    /// [`VulkanBackend::reset_run_state`]. Used by [`VulkanBackend::used_kernel_names`] so a
+    /// reused resident backend reports only the current run's kernels rather than every pipeline
+    /// cached by earlier runs.
+    pub(crate) used_kernels: Mutex<std::collections::HashSet<&'static str>>,
     /// For [`VulkanBackend::build_error`].
     pub(crate) build_errors: Mutex<BuildErrors>,
     /// `DISPATCH_BASE` twins of kernels whose dispatches the work bound cut into ranges, by

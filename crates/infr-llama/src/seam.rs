@@ -96,9 +96,6 @@ pub(crate) use binders::{
     generate_dense_vulkan_pipeline, generate_dense_vulkan_tp, generate_moe_vulkan_ep,
     vulkan_moe_binder, vulkan_upload_bind,
 };
-pub(crate) use forced::forced_run_cpu;
-#[cfg(metal_backend)]
-pub(crate) use forced::forced_run_metal;
 #[cfg(test)]
 pub(crate) use forced::relabel_refusal;
 #[cfg(test)]
@@ -108,7 +105,13 @@ pub use forced::{
     forced_want_ctx,
 };
 #[cfg(vulkan_backend)]
-pub(crate) use forced::{forced_ctx_vulkan, forced_run_vulkan, greedy_tail_vulkan};
+pub(crate) use forced::{
+    forced_ctx_vulkan, forced_run_vulkan, forced_run_vulkan_on, greedy_tail_vulkan,
+    greedy_tail_vulkan_on, settle_vram,
+};
+pub(crate) use forced::{forced_run_cpu, forced_run_cpu_on};
+#[cfg(metal_backend)]
+pub(crate) use forced::{forced_run_metal, forced_run_metal_on};
 use host_tier::cpu_paged_store;
 pub(crate) use host_tier::report_host_paging;
 #[cfg(any(test, vulkan_backend))]
@@ -751,6 +754,37 @@ pub(crate) fn generate_dense_vulkan_session(
     constraint: Option<&mut crate::grammar::Constraint>,
     req: Option<&crate::sampling::RequestCtx>,
 ) -> AResult<(Vec<u32>, GenStats)> {
+    generate_dense_vulkan_session_bound(
+        vk, &mut None, g, cfg, ec, token_embd, ple, prompt, max_new, on_token, state, want_ctx,
+        constraint, req,
+    )
+}
+
+/// [`generate_dense_vulkan_session`] with optional pre-bound weights (`bound`): when `bound` is
+/// `Some`, skips placement/upload and reuses its weights; when `None`, binds via
+/// `vulkan_moe_binder` and captures the resulting [`weights::BoundWeights`] into `bound`.
+#[cfg(vulkan_backend)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn generate_dense_vulkan_session_bound(
+    vk: &infr_vulkan::VulkanBackend,
+    bound: &mut Option<weights::BoundWeights>,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    max_new: usize,
+    on_token: impl FnMut(u32),
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+    constraint: Option<&mut crate::grammar::Constraint>,
+    req: Option<&crate::sampling::RequestCtx>,
+) -> AResult<(Vec<u32>, GenStats)> {
     // A caller-held `state` was sized against the pins of the scope it was made in, so the caller
     // must hold that scope across calls: a fresh one here would forget a chunk placement pinned.
     debug_assert_scope_for(vk);
@@ -761,18 +795,18 @@ pub(crate) fn generate_dense_vulkan_session(
     // Vulkan command pool — so it takes a turn on the baton like any other GPU region. Scoped: the
     // baton is released before the runner starts stepping. See `StepGate`.
     //
-    // A WARM call (`state.is_some()`) has every weight already resident, and the runner never calls
-    // `bind_weight` again (see the `state.is_none()` init block in `generate_dense_backend`), so
-    // building the full `vulkan_moe_binder` — which re-resolves the placement tiers and allocs a
-    // Box — is pure per-turn waste. Skip it: a no-op binder that errors loudly if the invariant
-    // ever breaks.
-    let bind = if state.is_some() {
+    // A WARM call (`state.is_some()` or `bound.is_some()`) has every weight already resident, and
+    // the runner never calls `bind_weight` again (see the `state.is_none()` init block in
+    // `generate_dense_backend`), so building the full `vulkan_moe_binder` — which re-resolves the
+    // placement tiers and allocs a Box — is pure per-turn waste. Skip it: a no-op binder that
+    // errors loudly if the invariant ever breaks.
+    let bind = if state.is_some() || bound.is_some() {
         warm_binder()
     } else {
         let _gp = req.and_then(|r| r.gate_pass());
         vulkan_moe_binder(vk, g, cfg, ec, true, want_ctx)?
     };
-    let out = generate_dense_backend(
+    let out = runner::generate_dense_backend_bound(
         vk,
         &*bind,
         g,
@@ -786,11 +820,15 @@ pub(crate) fn generate_dense_vulkan_session(
         state,
         want_ctx,
         ForwardJob {
+            prebound: bound.as_ref(),
             constraint,
             req,
             ..Default::default()
         },
     )?;
+    if bound.is_none() {
+        *bound = state.as_ref().map(SeamKv::bound);
+    }
     // INFR_PAGER_STATS=1: cumulative hit/miss/eviction counters since this pager was installed
     // (persists across calls on the same session — see `MoePagerSession`). A no-op when no paged
     // model is loaded. Printed every call rather than gated to "last call only" since neither the

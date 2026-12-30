@@ -101,7 +101,7 @@ The standing goal: any model size on any hardware, disk to DRAM to VRAM.
 | Streaming for any model on any hardware                       | done in part, plan closed 2026-12-24: `docs/internals/disk-streaming.md`; what is open is in the backlog                                                       |
 | Pager eviction: cost and policy                               | done (steps 1, 2 and most of 5), plan closed 2026-12-24: `docs/internals/disk-streaming.md` §1.5 and §9; the policy and the per-layer drain are in the backlog |
 | A streamed model that fits runs at resident speed             | done 2026-11-15 (steps 0 to 4 and 6), plan closed 2026-12-15: `docs/internals/disk-streaming.md` §9; steps 5 and 7 are in the backlog                          |
-| [A model manager for serve and tests](serve-model-manager.md) | not started                                                                                                                                                    |
+| [A model manager for serve and tests](serve-model-manager.md) | in progress (2026-12-30): T1 (`infr_llama::residency`, per-run Vulkan reset, `INFR_TOL_RESIDENT`, gate loop inversion) landed; next T2/T3                      |
 
 ## Numerics
 

@@ -29,6 +29,7 @@ fn with_checker(
     let live = Live {
         model: &test.model,
         on: ForcedOn::Vulkan,
+        residency: None,
     };
     let mut checker = Checker {
         device: &live,

@@ -231,6 +231,51 @@ pub fn forced_run(
     route_scores: bool,
     denoise: &[DenoiseStep],
     denoise_sc: Option<&[f32]>,
+    next: impl FnMut(usize, &[f32]) -> u32,
+) -> AResult<ForcedLogits> {
+    forced_run_bound(
+        be,
+        bind_weight,
+        &mut None,
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        prompt,
+        n_steps,
+        head,
+        route,
+        route_scores,
+        denoise,
+        denoise_sc,
+        next,
+    )
+}
+
+/// [`forced_run`] with optional pre-bound weights (`bound`): reuses `bound` when `Some`, or
+/// captures the newly bound weights into `bound` after cold init so a resident backend can reuse
+/// them across runs.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn forced_run_bound(
+    be: &dyn Backend,
+    bind_weight: &BindWeight,
+    bound: &mut Option<weights::BoundWeights>,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    n_steps: usize,
+    head: PrefillHead,
+    route: Option<&Routing>,
+    route_scores: bool,
+    denoise: &[DenoiseStep],
+    denoise_sc: Option<&[f32]>,
     mut next: impl FnMut(usize, &[f32]) -> u32,
 ) -> AResult<ForcedLogits> {
     let routed = !routing::router_selected_layers(cfg).is_empty();
@@ -279,11 +324,15 @@ pub fn forced_run(
         &mut state,
         want_ctx,
         ForwardJob {
+            prebound: bound.as_ref(),
             prefill_logits: (head != PrefillHead::Off).then_some(&mut tap),
             route: route_tap.as_mut(),
             ..Default::default()
         },
     )?;
+    if bound.is_none() {
+        *bound = state.as_ref().map(SeamKv::bound);
+    }
     let vocab = cfg.vocab;
     let prefill_rows = tap.positions.len();
     if tap.logits.len() != prefill_rows * vocab {
@@ -479,6 +528,40 @@ pub fn forced_run(
     })
 }
 
+/// [`forced_run_bound`] on an existing `CpuBackend` and its optional [`weights::BoundWeights`],
+/// releasing the CPU spin pool before returning so a resident backend leaves no idle workers
+/// behind.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn forced_run_cpu_on(
+    be: &mut CpuBackend,
+    bound: &mut Option<weights::BoundWeights>,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    n_steps: usize,
+    head: PrefillHead,
+    route: Option<&Routing>,
+    denoise: &[DenoiseStep],
+    denoise_sc: Option<&[f32]>,
+    next: impl FnMut(usize, &[f32]) -> u32,
+) -> AResult<ForcedLogits> {
+    let out = {
+        let bind = cpu_upload_bind(be);
+        forced_run_bound(
+            be, &bind, bound, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, true,
+            denoise, denoise_sc, next,
+        )
+    };
+    be.release_pool();
+    out
+}
+
 /// [`forced_run`] on a fresh CPU backend (`reference` picks `kernels.cpu.reference`). With
 /// `emulated`, the backend is an emulated reference ([`CpuBackend::reference_emulating`]) that
 /// makes the GPU run's graph choices and runs at its prefill chunk height
@@ -505,14 +588,13 @@ pub fn forced_run_cpu(
     next: impl FnMut(usize, &[f32]) -> u32,
 ) -> AResult<ForcedLogits> {
     let Some((emulation, shape)) = emulated else {
-        let be = if reference {
+        let mut be = if reference {
             CpuBackend::reference_with(ec.clone())
         } else {
             CpuBackend::new_with(ec.clone())
         };
-        let bind = cpu_upload_bind(&be);
-        return forced_run(
-            &be, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, true, denoise,
+        return forced_run_cpu_on(
+            &mut be, &mut None, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, denoise,
             denoise_sc, next,
         );
     };
@@ -558,7 +640,7 @@ impl std::error::Error for EmulationRefused {}
 /// Wait for driver-reported VRAM usage on `vk` to settle before placement reads `vram()`, so
 /// async BO frees from an earlier forced/greedy run or probe backend finish first.
 #[cfg(vulkan_backend)]
-fn settle_vram(vk: &infr_vulkan::VulkanBackend) {
+pub fn settle_vram(vk: &infr_vulkan::VulkanBackend) {
     const PERIOD: std::time::Duration = std::time::Duration::from_millis(100);
     const STEADY: usize = 4;
     const SLACK_BYTES: u64 = 1 << 20;
@@ -603,6 +685,66 @@ fn settle_vram(vk: &infr_vulkan::VulkanBackend) {
     }
 }
 
+/// [`forced_run_bound`] on an existing Vulkan backend and its optional [`weights::BoundWeights`].
+/// Resets per-run backend state before starting and reports only kernels requested during this
+/// run via `used_kernel_names`.
+#[cfg(vulkan_backend)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn forced_run_vulkan_on(
+    vk: &infr_vulkan::VulkanBackend,
+    bound: &mut Option<weights::BoundWeights>,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    n_steps: usize,
+    head: PrefillHead,
+    route: Option<&Routing>,
+    denoise: &[DenoiseStep],
+    denoise_sc: Option<&[f32]>,
+    next: impl FnMut(usize, &[f32]) -> u32,
+) -> AResult<ForcedLogits> {
+    vk.reset_run_state();
+    vk.record_precision();
+    let _scope = enter_model_scope(vk, cfg);
+    let bind: Box<BindWeight<'_>> = if bound.is_some() {
+        warm_binder()
+    } else {
+        Box::new(vulkan_upload_bind(vk, g, cfg))
+    };
+    // `moe_topk` writes a selection, not the scores it ranked by (`Op::MoeRoute::dst_scores`).
+    let mut out = forced_run_bound(
+        vk, &*bind, bound, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false,
+        denoise, denoise_sc, next,
+    )?;
+    out.kernels = vk.used_kernel_names();
+    out.i8_dot = vk.capabilities().i8_dot;
+    out.f16_coopmat = vk.capabilities().f16_coopmat();
+    let tuned_flag = |key: &str| -> AResult<bool> {
+        vk.tuning_report()
+            .params
+            .iter()
+            .find(|p| p.key == key)
+            .ok_or_else(|| anyhow!("the tuning report lists no {key}"))
+            .and_then(|p| infr_vulkan::tuning::parse_bool(&p.value).map_err(|e| anyhow!(e)))
+    };
+    out.float_coopmat = tuned_flag("gemm.float_coopmat")?;
+    out.quant_coopmat = tuned_flag("gemm.quant_coopmat")?;
+    out.coopmat_fresh_acc = tuned_flag("gemm.coopmat_fresh_acc")?;
+    out.device_arch = Some(vk.tuning_report().device.arch);
+    out.device_driver
+        .clone_from(&vk.tuning_report().device.driver);
+    out.device_integrated = Some(vk.tuning_report().device.integrated);
+    out.device_id = Some(vk.tuning_report().device.device_id);
+    out.precision = Some(vk.precision());
+    Ok(out)
+}
+
 /// [`forced_run`] on a fresh Vulkan backend for `ec`'s device.
 #[cfg(vulkan_backend)]
 #[expect(
@@ -627,34 +769,41 @@ pub fn forced_run_vulkan(
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
     settle_vram(&vk);
-    vk.record_precision();
-    let _scope = enter_model_scope(&vk, cfg);
-    let bind = vulkan_upload_bind(&vk, g, cfg);
-    // `moe_topk` writes a selection, not the scores it ranked by (`Op::MoeRoute::dst_scores`).
-    let mut out = forced_run(
-        &vk, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false, denoise,
+    forced_run_vulkan_on(
+        &vk, &mut None, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, denoise,
         denoise_sc, next,
+    )
+}
+
+/// [`forced_run_bound`] on an existing Metal backend and its optional [`weights::BoundWeights`].
+#[cfg(metal_backend)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn forced_run_metal_on(
+    be: &infr_metal::MetalBackend,
+    bound: &mut Option<weights::BoundWeights>,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    n_steps: usize,
+    head: PrefillHead,
+    route: Option<&Routing>,
+    denoise: &[DenoiseStep],
+    denoise_sc: Option<&[f32]>,
+    next: impl FnMut(usize, &[f32]) -> u32,
+) -> AResult<ForcedLogits> {
+    let bind = metal_upload_bind(be);
+    be.observe_dispatches(true);
+    let mut out = forced_run_bound(
+        be, &bind, bound, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false,
+        denoise, denoise_sc, next,
     )?;
-    out.kernels = vk.built_kernel_names();
-    out.i8_dot = vk.capabilities().i8_dot;
-    out.f16_coopmat = vk.capabilities().f16_coopmat();
-    let tuned_flag = |key: &str| -> AResult<bool> {
-        vk.tuning_report()
-            .params
-            .iter()
-            .find(|p| p.key == key)
-            .ok_or_else(|| anyhow!("the tuning report lists no {key}"))
-            .and_then(|p| infr_vulkan::tuning::parse_bool(&p.value).map_err(|e| anyhow!(e)))
-    };
-    out.float_coopmat = tuned_flag("gemm.float_coopmat")?;
-    out.quant_coopmat = tuned_flag("gemm.quant_coopmat")?;
-    out.coopmat_fresh_acc = tuned_flag("gemm.coopmat_fresh_acc")?;
-    out.device_arch = Some(vk.tuning_report().device.arch);
-    out.device_driver
-        .clone_from(&vk.tuning_report().device.driver);
-    out.device_integrated = Some(vk.tuning_report().device.integrated);
-    out.device_id = Some(vk.tuning_report().device.device_id);
-    out.precision = Some(vk.precision());
+    out.kernels = be.dispatched_kernel_names();
     Ok(out)
 }
 
@@ -682,14 +831,10 @@ pub fn forced_run_metal(
     crate::seam::runner::refuse_unimplemented_arch_on(cfg, "metal")?;
     let be =
         infr_metal::MetalBackend::new_with(ec.clone()).map_err(|e| anyhow!("metal init: {e}"))?;
-    let bind = metal_upload_bind(&be);
-    be.observe_dispatches(true);
-    let mut out = forced_run(
-        &be, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false, denoise,
+    forced_run_metal_on(
+        &be, &mut None, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, denoise,
         denoise_sc, next,
-    )?;
-    out.kernels = be.dispatched_kernel_names();
-    Ok(out)
+    )
 }
 
 /// The KV context a forced run of a `prompt_len`-token prompt and `n_steps` forced steps asks its
@@ -805,36 +950,34 @@ pub(super) fn resumed_at_boundary(
         && (step.n_cached, step.n_prompt) == (boundary, seq_len - boundary)
 }
 
-/// Generate `n` greedy tokens after `prompt` on a fresh Vulkan backend for `ec`'s device through
-/// [`generate_dense_vulkan_session`], the function [`generate_dense_vulkan`] is (the production
-/// placement, prefill and decode: chained where `spec.decode_chain` and the device allow, else
-/// one replay of a single recording per token, else the static per-token path), then run one more
-/// per-token step on the same session and return its logits. That row is how a caller sees what
-/// the generation left in the KV cache, which the chain itself never reads back.
-///
-/// One thing differs from [`generate_dense_vulkan`]: the session is opened with room for that
-/// extra step, a context one row longer than the one-shot call asks for.
+/// [`greedy_tail_vulkan`] on an existing Vulkan backend and its optional
+/// [`weights::BoundWeights`]. Resets per-run backend state before starting so counters and
+/// precision logs reflect only this generation.
 #[cfg(vulkan_backend)]
-pub fn greedy_tail_vulkan(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn greedy_tail_vulkan_on(
+    vk: &infr_vulkan::VulkanBackend,
+    bound: &mut Option<weights::BoundWeights>,
     g: &Gguf,
     cfg: &Config,
-    ec: &std::sync::Arc<EngineConfig>,
+    ec: &EngineConfig,
     token_embd: TokenEmbd<'_>,
     ple: Option<&PerLayerEmbd>,
     prompt: &[u32],
     n: usize,
 ) -> AResult<GreedyTail> {
-    crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
-    let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
-        .map_err(|e| anyhow!("vulkan init: {e}"))?;
-    settle_vram(&vk);
+    vk.reset_run_state();
     vk.record_precision();
     // One scope over the generation and the step after it, which reuses its session.
-    let _scope = enter_model_scope(&vk, cfg);
+    let _scope = enter_model_scope(vk, cfg);
     let want_ctx = prompt.len() + n + 2;
     let mut state = None;
-    let (ids, stats) = generate_dense_vulkan_session(
-        &vk,
+    let (ids, stats) = generate_dense_vulkan_session_bound(
+        vk,
+        bound,
         g,
         cfg,
         ec,
@@ -855,7 +998,7 @@ pub fn greedy_tail_vulkan(
     let seq: Vec<u32> = prompt.iter().chain(&ids).copied().collect();
     let mut row = Vec::new();
     let (_, tail) = runner::generate_dense_backend(
-        &vk,
+        vk,
         &*warm_binder(),
         g,
         cfg,
@@ -910,4 +1053,30 @@ pub fn greedy_tail_vulkan(
         resumed_at_boundary,
         precision: vk.precision(),
     })
+}
+
+/// Generate `n` greedy tokens after `prompt` on a fresh Vulkan backend for `ec`'s device through
+/// [`generate_dense_vulkan_session`], the function [`generate_dense_vulkan`] is (the production
+/// placement, prefill and decode: chained where `spec.decode_chain` and the device allow, else
+/// one replay of a single recording per token, else the static per-token path), then run one more
+/// per-token step on the same session and return its logits. That row is how a caller sees what
+/// the generation left in the KV cache, which the chain itself never reads back.
+///
+/// One thing differs from [`generate_dense_vulkan`]: the session is opened with room for that
+/// extra step, a context one row longer than the one-shot call asks for.
+#[cfg(vulkan_backend)]
+pub fn greedy_tail_vulkan(
+    g: &Gguf,
+    cfg: &Config,
+    ec: &std::sync::Arc<EngineConfig>,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    n: usize,
+) -> AResult<GreedyTail> {
+    crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
+    let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
+        .map_err(|e| anyhow!("vulkan init: {e}"))?;
+    settle_vram(&vk);
+    greedy_tail_vulkan_on(&vk, &mut None, g, cfg, ec, token_embd, ple, prompt, n)
 }

@@ -4,6 +4,7 @@
 //! the one `infr tune check` runs too; the functions of the same names here call it, print what
 //! it logs, and panic where it returns an error.
 
+use infr_llama::residency::{Residency, ResidencyMode};
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
 use infr_llama::tolerance::gate;
 pub use infr_llama::tolerance::gate::{
@@ -1298,17 +1299,35 @@ pub fn gate(key: &str) {
     };
     let reference = reference_case(&case);
     let cache = ref_cache();
+    let residency = env_residency();
     let t_case = std::time::Instant::now();
     let table = table_name(key);
     let runs = runs_for_key(key);
     let plan = gate::runs_under_rope(&runs, &env_rope());
     report_rope_plan(key, &plan);
-    let verdict = gate::check_cached(key, table, &reference, &case, &plan.runs, cache, &mut |e| {
-        println!("{e}")
-    })
+    let verdict = gate::check_with_residency(
+        key,
+        table,
+        &reference,
+        &case,
+        &plan.runs,
+        cache,
+        Some(&residency),
+        &mut |e| println!("{e}"),
+    )
     .unwrap_or_else(|e| panic!("{e:#}"));
+    let stats = residency.stats();
     let time = t_case.elapsed().as_secs_f64();
-    report_check(&verdict, &format!("time {key}: {time:.1}s on {device}"));
+    report_check(
+        &verdict,
+        &format!(
+            "time {key}: {time:.1}s on {device} (residency {}: loads={} reuses={} evictions={})",
+            residency.mode(),
+            stats.loads,
+            stats.reuses,
+            stats.evictions
+        ),
+    );
     settle(key, &verdict);
 }
 
@@ -1543,25 +1562,36 @@ pub fn gate_deep(key: &str) {
     let live = gate::Live {
         model: &case.model,
         on: ForcedOn::Vulkan,
+        residency: None,
     };
     if let Some(why) = short_context(&live, key, &context_calls(&case, &plan.runs)) {
         infr_testkit::note_skip(&format_args!("{key} {why}, on {device}"));
         return;
     }
     report_rope_plan(key, &plan);
+    let residency = env_residency();
     let t_case = std::time::Instant::now();
-    let verdict = gate::check_cached(
+    let verdict = gate::check_with_residency(
         key,
         table,
         &reference,
         &case,
         &plan.runs,
         ref_cache(),
+        Some(&residency),
         &mut |e| println!("{e}"),
     )
     .unwrap_or_else(|e| panic!("{e:#}"));
+    let stats = residency.stats();
     let time = t_case.elapsed().as_secs_f64();
-    let time = format!("time {key} deep (d{depth}): {time:.1}s on {device}");
+    let time = format!(
+        "time {key} deep (d{depth}): {time:.1}s on {device} (residency {}: loads={} reuses={} \
+         evictions={})",
+        residency.mode(),
+        stats.loads,
+        stats.reuses,
+        stats.evictions
+    );
     report_check(&verdict, &time);
     settle(&format!("{key} at depth {depth}"), &verdict);
 }
@@ -1677,6 +1707,37 @@ pub fn reference_case(case: &Case) -> gate::Case {
         denoise: case.denoise.clone(),
         emulated_only: case.emulated_only,
     }
+}
+
+/// [`ResidencyMode`] for `CI` being set (`ci`) and `INFR_TOL_RESIDENT`'s value (`setting`):
+/// `verify` when `CI` is set and unset, `on` locally when unset, else the named mode (`off`,
+/// `on`, `verify`); an error naming the value for one it does not know.
+pub fn resident_mode(ci: bool, setting: Option<&str>) -> Result<ResidencyMode, String> {
+    match setting {
+        None => Ok(if ci {
+            ResidencyMode::Verify
+        } else {
+            ResidencyMode::On
+        }),
+        Some(raw) => raw
+            .parse::<ResidencyMode>()
+            .map_err(|_| format!("INFR_TOL_RESIDENT={raw:?}: expected off, on or verify")),
+    }
+}
+
+/// [`resident_mode`] of the environment, a malformed setting a panic, returning an owned
+/// [`Residency`] (never a process-wide static, so each test drops its residents at its end).
+pub fn env_residency() -> Residency {
+    let setting = match std::env::var("INFR_TOL_RESIDENT") {
+        Ok(v) => Some(v),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(v)) => {
+            panic!("INFR_TOL_RESIDENT={v:?}: not valid UTF-8")
+        }
+    };
+    let mode = resident_mode(std::env::var_os("CI").is_some(), setting.as_deref())
+        .unwrap_or_else(|e| panic!("{e}"));
+    Residency::new(mode)
 }
 
 /// What the gate does with the reference cache, decided from `CI` and `INFR_TOL_REFCACHE` alone

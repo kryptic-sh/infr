@@ -175,6 +175,7 @@ pub fn greedy(
     let live = Live {
         model: &test.model,
         on: ForcedOn::Vulkan,
+        residency: None,
     };
     greedy_on(&live, key, table, reference, test, runs, log)
 }

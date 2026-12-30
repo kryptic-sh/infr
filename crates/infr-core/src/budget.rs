@@ -218,6 +218,15 @@ impl SpillTally {
         }
     }
 
+    /// Zero all four counters so a reused resident backend starts its next run with a clean
+    /// cumulative tally.
+    pub fn reset(&self) {
+        self.vram_bufs.store(0, Ordering::Relaxed);
+        self.vram_bytes.store(0, Ordering::Relaxed);
+        self.host_bufs.store(0, Ordering::Relaxed);
+        self.host_bytes.store(0, Ordering::Relaxed);
+    }
+
     /// The diagnostic CUMULATIVE-cap gate: may `bytes` more still be placed in VRAM?
     ///
     /// `cap` is `None` for the normal case (no cap — spill only when VRAM is genuinely full);
@@ -683,5 +692,26 @@ mod tests {
              device address (PCIe-bound on the spilled layers). Spilled KV bytes are exempt from \
              the VRAM budget guard."
         );
+    }
+
+    #[test]
+    fn spill_tally_reset_zeroes_all_counters_and_restores_cap_admission() {
+        let tally = SpillTally::default();
+        tally.record_vram(1024);
+        tally.record_host(2048);
+        assert!(!tally.admits(Some(1024), 1));
+        assert_eq!(
+            tally.counts(),
+            SpillCounts {
+                vram_bufs: 1,
+                vram_bytes: 1024,
+                host_bufs: 1,
+                host_bytes: 2048,
+            }
+        );
+
+        tally.reset();
+        assert_eq!(tally.counts(), SpillCounts::default());
+        assert!(tally.admits(Some(1024), 1024));
     }
 }

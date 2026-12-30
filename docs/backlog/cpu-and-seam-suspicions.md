@@ -7,8 +7,5 @@ None reproduced.
 - In `vulkan_moe_binder`, an expert bank of a paged layer that does not arrive
   as `WBytes::Mmap` is uploaded whole, after the pager has budgeted for it. Find
   out whether any architecture hands over such a bank; if not, make it an error.
-- `turbo.rs`: `quantize_block` stores `grp_norm / recon_norm` as f16, which
-  overflows to infinity for a very large group. `dequant_prefix_orig` leaves
-  zeros when the length is not a multiple of its group.
 - `turbo.rs` has not been compared with a reference; llama.cpp has no
   counterpart.

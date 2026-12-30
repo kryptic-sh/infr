@@ -57,5 +57,6 @@ void main() {
     }
     float recon_norm = sqrt(recon_sq);
     float corrected = recon_norm > 1e-10 ? exact_div(grp_norm, recon_norm) : grp_norm;
+    if (corrected > 65504.0) corrected = 65504.0;
     wf16(bo, corrected);
 }

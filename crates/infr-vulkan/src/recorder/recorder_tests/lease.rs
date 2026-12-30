@@ -222,6 +222,19 @@ fn a_recording_after_warm_up_creates_no_command_pool() {
 
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
+fn a_recording_after_warm_up_creates_no_stamp_query_pool() {
+    let be = backend();
+    let buf = buffer(&be);
+    run_every_path(&be, buf.as_ref());
+    let made = be.shared.stamp_query_pools.created();
+    for _ in 0..50 {
+        run_every_path(&be, buf.as_ref());
+    }
+    assert_eq!(be.shared.stamp_query_pools.created(), made);
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
 fn a_recorder_dropped_without_finishing_gives_its_buffer_back() {
     let be = backend();
     let buf = buffer(&be);

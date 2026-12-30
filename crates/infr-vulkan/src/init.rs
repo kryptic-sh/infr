@@ -504,6 +504,7 @@ impl VulkanBackend {
                 ring_placement: OnceLock::new(),
                 gpu_wait,
                 leaked_transients: Mutex::new(shared::LeakedTransients::default()),
+                stamp_query_pools: shared::StampQueryPools::default(),
             }),
         };
 

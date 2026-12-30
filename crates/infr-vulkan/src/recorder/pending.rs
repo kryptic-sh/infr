@@ -14,8 +14,9 @@ pub struct PendingSegment {
     /// `None` = already drained (the profiling degrade path in `finish_nowait`, or after `wait`).
     pub(super) lease: Option<CmdLease>,
     pub(super) pools: Vec<vk::DescriptorPool>,
-    /// The recorder's `seg_query_pool`, read and destroyed once the fence signals.
-    pub(super) seg_query_pool: vk::QueryPool,
+    /// The recorder's `seg_query_pool`, read and returned to [`VulkanShared::stamp_query_pools`]
+    /// once the fence signals.
+    pub(super) seg_query_pool: crate::shared::StampQueryPool,
     /// The recorder's timed dispatches, read into the work estimate once the fence signals.
     pub(super) watch: WatchStamps,
     /// The estimated work recorded into this command buffer, set against its GPU time once the
@@ -68,17 +69,19 @@ impl PendingSegment {
         // Only reached once the segment completed: a failed wait (above, or a backend already
         // poisoned) returns first and leaks the command buffer and pools the GPU may still be
         // using (see `gpu_wait`).
-        let gpu_ns = account_segment(&self.shared, self.seg_query_pool, desc, self.recent)?;
+        let gpu_ns = account_segment(&self.shared, self.seg_query_pool.pool, desc, self.recent)?;
         account_work(&self.shared, &mut self.watch, &self.work, gpu_ns);
         let device = &self.shared.device;
         // SAFETY: all earlier segments and this segment's lease finished waiting above (a failed
         // wait returned early and leaked these handles). `seg_query_pool` and `pools` were created
-        // on `device` and are cleared/drained here so `Drop` cannot destroy them a second time.
+        // on `device` and are cleared/drained here so `Drop` cannot release or destroy them a
+        // second time.
         unsafe {
-            if self.seg_query_pool != vk::QueryPool::null() {
-                device.destroy_query_pool(self.seg_query_pool, None);
-                self.seg_query_pool = vk::QueryPool::null();
-            }
+            let sqp = std::mem::replace(
+                &mut self.seg_query_pool,
+                crate::shared::StampQueryPool::NULL,
+            );
+            self.shared.release_stamp_query_pool(sqp);
             for p in self.pools.drain(..) {
                 device.destroy_descriptor_pool(p, None);
             }
@@ -90,7 +93,11 @@ impl PendingSegment {
     /// after a refused wait under a `QueueHold`), so device teardown destroys them after draining
     /// the queue.
     fn park_leaked(&mut self) {
-        let qp = std::mem::replace(&mut self.seg_query_pool, vk::QueryPool::null());
+        let qp = std::mem::replace(
+            &mut self.seg_query_pool,
+            crate::shared::StampQueryPool::NULL,
+        )
+        .pool;
         let watch_qp = self.watch.take_pool().unwrap_or(vk::QueryPool::null());
         let desc_pools = std::mem::take(&mut self.pools);
         if qp == vk::QueryPool::null() && watch_qp == vk::QueryPool::null() && desc_pools.is_empty()

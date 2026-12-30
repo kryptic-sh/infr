@@ -222,11 +222,11 @@ impl<'a> Recorder<'a> {
             if qp != vk::QueryPool::null() {
                 device.destroy_query_pool(qp, None);
             }
-            let sqp = self.seg_query_pool.replace(vk::QueryPool::null());
-            if sqp != vk::QueryPool::null() {
-                device.destroy_query_pool(sqp, None);
-            }
-            self.watch.borrow_mut().destroy(device);
+            let sqp = self
+                .seg_query_pool
+                .replace(crate::shared::StampQueryPool::NULL);
+            self.be.shared.release_stamp_query_pool(sqp);
+            self.watch.borrow_mut().release(&self.be.shared);
             for p in self.pools.borrow_mut().drain(..) {
                 device.destroy_descriptor_pool(p, None);
             }
@@ -287,7 +287,12 @@ impl<'a> Recorder<'a> {
         let recent = self.be.shared.note_segment_submitted_at(desc, submitted);
         // A missing closing stamp poisons the backend (see `account_segment`); what the reset
         // discarded is leaked like any other failed wait.
-        let gpu_ns = account_segment(&self.be.shared, self.seg_query_pool.get(), desc, recent)?;
+        let gpu_ns = account_segment(
+            &self.be.shared,
+            self.seg_query_pool.get().pool,
+            desc,
+            recent,
+        )?;
         account_work(
             &self.be.shared,
             &mut self.watch.borrow_mut(),
@@ -354,7 +359,7 @@ impl<'a> Recorder<'a> {
                 shared,
                 lease: None,
                 pools: Vec::new(),
-                seg_query_pool: vk::QueryPool::null(),
+                seg_query_pool: crate::shared::StampQueryPool::NULL,
                 watch: WatchStamps::default(),
                 work: crate::work::SegmentWork::default(),
                 earlier: Vec::new(),
@@ -381,7 +386,9 @@ impl<'a> Recorder<'a> {
             drained_gpu_ns: None,
             shared: std::sync::Arc::clone(&self.be.shared),
             pools: std::mem::take(&mut *self.pools.borrow_mut()),
-            seg_query_pool: self.seg_query_pool.replace(vk::QueryPool::null()),
+            seg_query_pool: self
+                .seg_query_pool
+                .replace(crate::shared::StampQueryPool::NULL),
             watch: std::mem::take(&mut *self.watch.borrow_mut()),
             work: std::mem::take(&mut *self.seg_work.borrow_mut()),
             earlier: std::mem::take(&mut *self.flushed.borrow_mut())
@@ -397,15 +404,16 @@ impl<'a> Recorder<'a> {
     /// Write the segment's closing GPU timestamp (index 1 of `seg_query_pool`), the last command
     /// before the command buffer ends. No-op on an untimed recorder.
     pub(super) fn stamp_segment_end(&self) {
-        if self.seg_query_pool.get() != vk::QueryPool::null() {
+        let sqp = self.seg_query_pool.get();
+        if !sqp.is_null() {
             // SAFETY: `self.cmd` is this recorder's open command buffer on `self.be.shared.device`,
-            // and non-null `seg_query_pool` was created by `open_segment_stamps` with 2 reset
-            // queries (index 1 is in bounds).
+            // and non-null `seg_query_pool` was acquired by `open_segment_stamps` with at least 2
+            // reset queries (index 1 is in bounds).
             unsafe {
                 self.be.shared.device.cmd_write_timestamp(
                     self.cmd.get(),
                     vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                    self.seg_query_pool.get(),
+                    sqp.pool,
                     1,
                 );
             }

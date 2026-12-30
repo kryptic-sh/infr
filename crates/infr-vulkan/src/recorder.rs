@@ -305,7 +305,7 @@ pub struct Recorder<'a> {
     /// index 1 by `finish`/`finish_nowait`), for the submit splitter's GPU-time measurement
     /// (`crate::ForwardClock`). Null on a persistent recorder or when the queue writes no
     /// timestamps; the completed segment then counts as untimed.
-    seg_query_pool: std::cell::Cell<vk::QueryPool>,
+    seg_query_pool: std::cell::Cell<crate::shared::StampQueryPool>,
     ts_labels: RefCell<Vec<&'static str>>,
     /// Dispatches past the query-pool capacity: counted (and reported) instead of stamped.
     ts_dropped: std::cell::Cell<usize>,

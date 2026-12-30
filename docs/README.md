@@ -25,7 +25,7 @@ the deeper reference.
 - **Moves are kept apart from content edits.** A move-only commit changes no
   wording; links and indexes are updated in the same commit.
 
-Where things live: `agents/` (project-specific commands, workflow, engineering
+Where things live: `contributing/` (project-wide commands, workflow, engineering
 rules, and lessons learned linked from `AGENTS.md`), `models/` (one doc per
 model family and the recipe for a new one), `backends/` (the Metal and
 integrated-GPU pages), `perf/` (measurements, benchmarking and the per-device
@@ -162,19 +162,23 @@ the top level, `setup.md`, `architecture.md`, `config.md`, `kernel-tuning.md`
 - [backlog/](backlog/README.md): open work only, one file per item: what was
   raised and not done, with the reason, plus decisions waiting on the owner.
 
-## Agents
+## Contributing
 
-- [agents/commands-and-tests.md](agents/commands-and-tests.md): `infr` command
-  reference, profiling (`INFR_PROF_*`), `infr compare` modes, tolerance gate,
-  and shell/local GPU test rules.
-- [agents/workflow-and-delivery.md](agents/workflow-and-delivery.md): branch and
-  `CHANGELOG.md` rules, light/full gates, cross-machine orchestration, memory
-  placement, pull request rules, and performance-claim reporting.
-- [agents/engineering-rules.md](agents/engineering-rules.md): work priorities,
-  accuracy/performance/kernel rules, `ref/` oracle references, naming (`INFR_*`,
-  shaders, `exp_`), file size, and splitting/moving code.
-- [agents/lessons-learned.md](agents/lessons-learned.md): hard-won lessons on
-  correctness verification, builds/scripts, CI, the tolerance gate, and timings.
+Guides for everyone working on `infr` (people and agents alike):
+
+- [contributing/commands-and-tests.md](contributing/commands-and-tests.md):
+  `infr` command reference, profiling (`INFR_PROF_*`), `infr compare` modes,
+  tolerance gate, and shell/local GPU test rules.
+- [contributing/workflow-and-delivery.md](contributing/workflow-and-delivery.md):
+  branch and `CHANGELOG.md` rules, light/full gates, cross-machine
+  orchestration, memory placement, pull request rules, and performance-claim
+  reporting.
+- [contributing/engineering-rules.md](contributing/engineering-rules.md): work
+  priorities, accuracy/performance/kernel rules, `ref/` oracle references,
+  naming (`INFR_*`, shaders, `exp_`), file size, and splitting/moving code.
+- [contributing/lessons-learned.md](contributing/lessons-learned.md): hard-won
+  lessons on correctness verification, builds/scripts, CI, the tolerance gate,
+  and timings.
 
 ## Sponsoring
 

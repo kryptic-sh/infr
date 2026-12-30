@@ -466,17 +466,18 @@ files.
   using or recreating `ref/` oracle checkouts and `ref/.venv`.
 - [`docs/backlog/work-queue.md`](docs/backlog/work-queue.md): live host queues,
   open batches, and last commit with a green full gate.
-- [`docs/agents/commands-and-tests.md`](docs/agents/commands-and-tests.md):
+- [`docs/contributing/commands-and-tests.md`](docs/contributing/commands-and-tests.md):
   `infr` CLI reference, `INFR_PROF_*`, `infr compare`, tolerance commands,
   Windows/GPU test rules.
-- [`docs/agents/workflow-and-delivery.md`](docs/agents/workflow-and-delivery.md):
+- [`docs/contributing/workflow-and-delivery.md`](docs/contributing/workflow-and-delivery.md):
   branches, `CHANGELOG.md`, light/full gates, CI polling, releases, disk
   hygiene, PR & perf reporting.
-- [`docs/agents/engineering-rules.md`](docs/agents/engineering-rules.md):
+- [`docs/contributing/engineering-rules.md`](docs/contributing/engineering-rules.md):
   priorities, accuracy/perf/kernel policy, `ref/` repos, naming (`INFR_*`), file
   size, code moves.
-- [`docs/agents/lessons-learned.md`](docs/agents/lessons-learned.md): hard-won
-  traps in math verification, builds/scripts, CI, tolerance gate, and timings.
+- [`docs/contributing/lessons-learned.md`](docs/contributing/lessons-learned.md):
+  hard-won traps in math verification, builds/scripts, CI, tolerance gate, and
+  timings.
 
 ## Always-on invariants
 
@@ -510,11 +511,11 @@ files.
   load models only from reputable sources (`ggml-org`, `unsloth`,
   `lmstudio-community`, `mlx-community`, publisher, or `turboderp` for EXL3;
   never pickle files). Details:
-  [`commands-and-tests.md`](docs/agents/commands-and-tests.md).
+  [`commands-and-tests.md`](docs/contributing/commands-and-tests.md).
 - **Agent Orchestration and Workload:** orchestrator balances work by compute
   and hardware match and keeps queues filled; every session saturates local
   compute without thrashing `gatr` or `/proc/pressure/{io,memory}`. Details:
-  [`workflow-and-delivery.md`](docs/agents/workflow-and-delivery.md).
+  [`workflow-and-delivery.md`](docs/contributing/workflow-and-delivery.md).
 
 ### What to work on
 
@@ -531,7 +532,8 @@ files.
   must include `params.glsl` and specialize via `kernel_params`.
 - **No backward compatibility before 1.0:** remove or rename keys, flags, env
   vars, tuning params, and public APIs outright with a `Breaking` changelog
-  entry. Details: [`engineering-rules.md`](docs/agents/engineering-rules.md).
+  entry. Details:
+  [`engineering-rules.md`](docs/contributing/engineering-rules.md).
 
 ### Naming and File size
 
@@ -552,4 +554,4 @@ files.
   output, and report raw `t/s` at both shallow (`pp512`/`tg128`) and deep
   (`pp512@d16384`, `pp512@d32768`) cells — updating the card's
   `docs/perf/devices/` page after each perf-affecting slice. Details:
-  [`workflow-and-delivery.md`](docs/agents/workflow-and-delivery.md#before-opening-a-pull-request).
+  [`workflow-and-delivery.md`](docs/contributing/workflow-and-delivery.md#before-opening-a-pull-request).

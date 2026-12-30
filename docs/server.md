@@ -66,9 +66,12 @@ where the template writes one). A tool with an empty name or one holding a
 reserved noncharacter (U+FDD0 to U+FDD4), or parameters that admit no object,
 answers `400` naming `tools`. `tool_choice: "auto"` without `response_format`
 builds no grammar, so it refuses nothing for `parameters`. A `response_format`
-reply that calls tools opens each call with `[TOOL_CALLS]`. The history's
-`reasoning_content` becomes a `thinking` content block for a template that
-renders those.
+reply that calls tools opens each call with `[TOOL_CALLS]`. Replayed tool-call
+IDs that are not nine ASCII alphanumerics are normalized deterministically
+1-to-1 to nine ASCII alphanumerics when rendering a Mistral template that
+requires them, leaving valid IDs and non-Mistral templates unchanged. The
+history's `reasoning_content` becomes a `thinking` content block for a template
+that renders those.
 
 ### Harmony format
 

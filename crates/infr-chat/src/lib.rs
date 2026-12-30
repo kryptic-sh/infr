@@ -17,6 +17,7 @@ mod generation;
 mod harmony;
 mod logprob;
 mod markers;
+mod mistral;
 mod probe;
 mod pyformat;
 mod pynum;

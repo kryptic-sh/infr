@@ -5,10 +5,6 @@
 `infr-cli`, `infr-hub`, `infr-chat` (outside `stream.rs` / `tools.rs`) and
 `infr-plat` were read in full (production code; not their tests). Left:
 
-- **Client-minted tool-call ids are passed through unchanged.** infr now mints
-  nine-character alphanumeric ids (the only shape Mistral's template accepts),
-  but an id a client made itself (`call_…` from another provider) still fails
-  that template; vLLM normalises those and infr does not.
 - **A copy is recognised as a blob only by size.** On a filesystem with neither
   symlinks nor hard links the snapshot holds copies, which doubles disk use per
   model (logged once) and means an up-to-date pull whose HEAD cannot be answered

@@ -1102,6 +1102,7 @@ pub fn render_template_vars(
 ) -> Result<String, RenderError> {
     map_developer_role(template, &mut msgs);
     crate::reasoning::replay_thinking_blocks(template, &mut msgs);
+    crate::mistral::adapt_messages(template, &mut msgs);
     crate::harmony::adapt_messages(template, &mut msgs);
     crate::harmony::adapt_tools(template, &mut tools);
     let job = RenderJob {

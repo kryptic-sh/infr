@@ -20,6 +20,40 @@ pub fn forced_layer_major_bytes(
     }
 }
 
+/// What a streamed session's layer-major prefill holds beside the arenas. A streamed session
+/// prefills LAYER-MAJOR by default, which holds every chunk's residual stream at once — those
+/// bytes come out of the same VRAM the arenas want, and they are allocated later, so the arena has
+/// to leave room for them (see [`layer_major_act_bytes`]).
+pub fn stream_layer_major_bytes(
+    cfg: &Config,
+    ec: &EngineConfig,
+    want_ctx: usize,
+    ubatch: usize,
+) -> u64 {
+    if ec.paging.layer_major == Some(false) {
+        0
+    } else {
+        layer_major_act_bytes(cfg, want_ctx, ubatch)
+    }
+}
+
+/// What a session's layer-major prefill holds on top of the activation reserve:
+/// [`stream_layer_major_bytes`] when its weights stream (`streamed`), else
+/// [`forced_layer_major_bytes`].
+pub fn session_layer_major_bytes(
+    cfg: &Config,
+    ec: &EngineConfig,
+    want_ctx: usize,
+    ubatch: usize,
+    streamed: bool,
+) -> u64 {
+    if streamed {
+        stream_layer_major_bytes(cfg, ec, want_ctx, ubatch)
+    } else {
+        forced_layer_major_bytes(cfg, ec, want_ctx, ubatch)
+    }
+}
+
 /// Activation bytes LAYER-MAJOR prefill holds ON TOP of [`dense_act_reserve_with_kv`]: the residual
 /// stream for the WHOLE prompt at once — one `[ubatch, n_embd]` f32 buffer per chunk, all live
 /// across the layer boundary — where chunk-major keeps only the chunk it is running.

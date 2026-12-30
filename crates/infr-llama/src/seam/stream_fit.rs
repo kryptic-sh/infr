@@ -174,23 +174,6 @@ pub fn dense_stream_budget_at(
     net_of_preload_weight_overhead(raw, vram.weight_overhead_bp)
 }
 
-/// What a streamed session's layer-major prefill holds beside the arenas. A streamed session
-/// prefills LAYER-MAJOR by default, which holds every chunk's residual stream at once — those
-/// bytes come out of the same VRAM the arenas want, and they are allocated later, so the arena has
-/// to leave room for them (see `layer_major_act_bytes`).
-pub fn stream_layer_major_bytes(
-    cfg: &Config,
-    ec: &EngineConfig,
-    want_ctx: usize,
-    ubatch: usize,
-) -> u64 {
-    if ec.paging.layer_major == Some(false) {
-        0
-    } else {
-        layer_major_act_bytes(cfg, want_ctx, ubatch)
-    }
-}
-
 /// The EXACT largest context a session whose dense weights STREAM fits: the bytes the fit holds
 /// back (`held_weights`: what [`dense_stream_load_held`] prices as weights, plus the upload staging
 /// past the reserve ([`staging_past_reserve`]) and the snapshot's `post_kv_reserve`), the

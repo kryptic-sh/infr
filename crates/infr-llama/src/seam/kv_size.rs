@@ -723,6 +723,10 @@ pub(super) fn largest_fitting_ctx(fits: impl Fn(usize) -> bool) -> usize {
 /// budget with the real tails and the driver's own memory already netted out, because they have
 /// been allocated, and the upload staging already freed. Same arithmetic either way; only the
 /// confidence in the input differs.
+///
+/// [`kv_fit_ctx_in_budget_for`] for a non-streamed session (`streamed = false`), where the
+/// layer-major residual stream is priced only when `paging.layer_major = true`.
+#[cfg(any(test, not(target_os = "macos")))]
 pub fn kv_fit_ctx_in_budget(
     cfg: &Config,
     ec: &EngineConfig,
@@ -731,6 +735,27 @@ pub fn kv_fit_ctx_in_budget(
     align: KvAlign,
     k_fmt: DType,
     v_fmt: DType,
+) -> Option<usize> {
+    kv_fit_ctx_in_budget_for(cfg, ec, budget, cands, align, k_fmt, v_fmt, false)
+}
+
+/// [`kv_fit_ctx_in_budget`] parameterized by whether the session streams its dense weights
+/// (`streamed`, `Backend::dense_paged`): a streamed session charges [`stream_layer_major_bytes`]
+/// (on unless `paging.layer_major = false`), while a resident session charges only
+/// [`forced_layer_major_bytes`] (`paging.layer_major = true`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
+pub fn kv_fit_ctx_in_budget_for(
+    cfg: &Config,
+    ec: &EngineConfig,
+    budget: u64,
+    cands: &[usize],
+    align: KvAlign,
+    k_fmt: DType,
+    v_fmt: DType,
+    streamed: bool,
 ) -> Option<usize> {
     if (0..cfg.n_layer).all(|l| kv_row_elems(cfg, l) == (0, 0)) {
         return None;
@@ -741,7 +766,7 @@ pub fn kv_fit_ctx_in_budget(
         cands.iter().any(|&ubatch| {
             let kv = kv_bytes_estimate_fmt(cfg, ctx, ring, ubatch, align, k_fmt, v_fmt);
             let reserve = dense_act_reserve_with_kv(cfg, ctx, ubatch, ring, k_fmt, v_fmt)
-                .saturating_add(forced_layer_major_bytes(cfg, ec, ctx, ubatch));
+                .saturating_add(session_layer_major_bytes(cfg, ec, ctx, ubatch, streamed));
             kv.saturating_add(reserve) <= budget
         })
     };

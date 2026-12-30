@@ -556,7 +556,7 @@ fn alloc_kv(
         "after the weights",
         || {
             let budget = placement_room?.saturating_sub(memory?.post_kv_reserve());
-            crate::seam::kv_fit_ctx_in_budget(
+            crate::seam::kv_fit_ctx_in_budget_for(
                 c,
                 ec,
                 budget,
@@ -564,6 +564,7 @@ fn alloc_kv(
                 crate::seam::KvAlign::of(be),
                 k_fmt,
                 v_fmt,
+                be.dense_paged(),
             )
         },
     )?;

@@ -114,14 +114,15 @@ pub(crate) use kv_size::paged_fit_candidates;
 pub use kv_size::window_ring_rows;
 pub(crate) use kv_size::{
     DSV4_TIER_BUFS, Dsv4CompBuf, KvAlign, MIN_SESSION_CTX, dsv4_comp_bufs, kv_bytes_estimate_fmt,
-    kv_fit_ctx_in_budget, kv_fit_fmts, kv_floor_alloc_bytes, kv_init_allocs, kv_init_bytes,
+    kv_fit_ctx_in_budget_for, kv_fit_fmts, kv_floor_alloc_bytes, kv_init_allocs, kv_init_bytes,
     kv_ladder_fmts, kv_layer_alloc_bytes, kv_recurrent_alloc_bytes, kv_ring_for, kv_ring_wanted,
     kv_row_elems, kv_rows_at, kv_session_fmts, kv_side_elems, kv_slot_allocs, kv_v_fmt,
     moe_kv_estimate, q4_ple_state_bytes, q4_ple_state_elems, refuse_unallocatable_kv,
 };
 #[cfg(test)]
 pub(crate) use kv_size::{
-    KV_PLACEHOLDER_ELEMS, kv_row_align_ok, kv_side_bytes, kv_turbo_align_ok, mla_kv_fmt,
+    KV_PLACEHOLDER_ELEMS, kv_fit_ctx_in_budget, kv_row_align_ok, kv_side_bytes, kv_turbo_align_ok,
+    mla_kv_fmt,
 };
 #[cfg(not(target_os = "macos"))]
 pub(crate) use kv_size::{kv_fit_ctx_for, paged_fit_ctx};
@@ -171,7 +172,8 @@ pub(crate) use placement::{
     host_tier_bytes, kv_spill_priced, layer_major_act_bytes, layer_major_prefill,
     layer_major_row_bytes, layer_major_segment_rows, layer_major_segments, layer_major_this_prompt,
     logits_row_bytes, pin_model_chunk_cap, placement_room, room_with_reclaimable,
-    staging_past_reserve, ubatch_candidates, ubatch_rows, ubatch_rows_parallel, user_pinned_ubatch,
+    session_layer_major_bytes, staging_past_reserve, stream_layer_major_bytes, ubatch_candidates,
+    ubatch_rows, ubatch_rows_parallel, user_pinned_ubatch,
 };
 #[cfg(not(target_os = "macos"))]
 use placement::{
@@ -193,8 +195,8 @@ pub(crate) use stream_fit::{
     dense_stream_load_held, dense_stream_max_slot, dense_stream_plan, dense_stream_pool_slots,
     dense_stream_pools, dense_stream_spill_budget_at, fit_dense_default_with_ple,
     log_host_ple_fallback, net_of_preload_weight_overhead, pin_streamed_fit_rung, placement_ring,
-    resident_load_held, should_fallback_host_ple_for_placement, stream_layer_major_bytes,
-    weight_arena_floor, weight_upload_units_for, with_preload_weight_overhead,
+    resident_load_held, should_fallback_host_ple_for_placement, weight_arena_floor,
+    weight_upload_units_for, with_preload_weight_overhead,
 };
 #[cfg(all(test, not(target_os = "macos")))]
 pub(crate) use stream_fit::{

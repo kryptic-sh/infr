@@ -2243,7 +2243,13 @@ fn lowered_chunk_warning_fires_only_for_resident_dense_sessions() {
     {
         let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
         super::pin_ubatch(512);
-        let be = RoomOnly::streaming(room_256).armed(true);
+        let streamed_room_256 = room_256 + super::stream_layer_major_bytes(&dense, &ec, want, 256);
+        assert!(
+            streamed_room_256
+                < post_load_room_for(&dense, &ec, want, 512, k, v)
+                    + super::stream_layer_major_bytes(&dense, &ec, want, 512)
+        );
+        let be = RoomOnly::streaming(streamed_room_256).armed(true);
         let (live, warns) = capture_warns(|| {
             super::reclamp_ctx_with_host(&be, &dense, &ec, want, k, v, ROOMY_HOST).expect("reclamp")
         });
@@ -2463,4 +2469,277 @@ fn non_live_budget_pins_preload_chunk_when_post_load_room_keeps_whole_heap() {
         post_warns.is_empty(),
         "reclamp must not emit a duplicate lowered-chunk WARN: {post_warns:?}"
     );
+}
+
+/// A streamed session (`be.dense_paged()`) prefills layer-major by default (`paging.layer_major =
+/// None`), so the post-load re-clamp must charge its layer-major residual stream (`stream_layer_major_bytes`)
+/// even though `forced_layer_major_bytes` is 0, and must NOT double-charge it when
+/// `paging.layer_major = Some(true)` (`forced_layer_major_bytes > 0`). Covers context clamping,
+/// chunk lowering, explicit `layer_major = Some(false)`, and pure recurrent-state architectures.
+///
+/// Goes red if `reclamp_ctx_with_host` passes `streamed = false` to `kv_fit_ctx_in_budget`,
+/// omits `session_layer_major_bytes` from pure-recurrent `need_at`, or adds `forced_layer_major_bytes`
+/// on top of `stream_layer_major_bytes`.
+#[test]
+fn streamed_reclamp_charges_layer_major_stream_without_double_charging() {
+    let cfg = qwen3_8b();
+    let align = super::KvAlign::NONE;
+    let (k, v) = (DType::F16, DType::F16);
+    let want = 4096usize;
+    let ub = 512usize;
+
+    let mut ec_default = EngineConfig::default();
+    ec_default.device.ubatch = Some(ub);
+    ec_default.device.ubatch_specified = true;
+    ec_default.kv.overflow = false;
+    assert_eq!(ec_default.paging.layer_major, None);
+
+    let lm = super::layer_major_act_bytes(&cfg, want, ub);
+    assert!(lm > 0, "layer-major residual must be nonzero");
+    assert_eq!(
+        super::forced_layer_major_bytes(&cfg, &ec_default, want, ub),
+        0,
+        "forced_layer_major_bytes must be 0 when paging.layer_major is unset"
+    );
+    assert_eq!(
+        super::stream_layer_major_bytes(&cfg, &ec_default, want, ub),
+        lm
+    );
+
+    let base_room = post_load_room_for(&cfg, &ec_default, want, ub, k, v);
+    let room_without_lm = base_room + (1 << 20);
+    assert!(
+        room_without_lm < base_room + lm,
+        "room_without_lm ({room_without_lm}) must fit without lm ({base_room}) and reject with lm ({})",
+        base_room + lm
+    );
+
+    // 1. Resident (`dense_paged = false`) at `room_without_lm` serves `want` whole.
+    {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let live = super::reclamp_ctx_with_host(
+            &RoomOnly::vulkan(room_without_lm),
+            &cfg,
+            &ec_default,
+            want,
+            k,
+            v,
+            ROOMY_HOST,
+        )
+        .expect("resident reclamp");
+        assert_eq!(
+            live,
+            super::LiveCtx {
+                ctx: want,
+                k_fmt: k,
+                v_fmt: v,
+                spilled: false,
+            }
+        );
+    }
+
+    // 2. Streamed (`dense_paged = true`) with `forced_layer_major_bytes == 0` at `room_without_lm`
+    //    must charge `stream_layer_major_bytes` and clamp `ctx` below `want`.
+    {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let live = super::reclamp_ctx_with_host(
+            &RoomOnly::streaming(room_without_lm),
+            &cfg,
+            &ec_default,
+            want,
+            k,
+            v,
+            ROOMY_HOST,
+        )
+        .expect("streamed reclamp");
+        let expected_fit = super::kv_fit_ctx_in_budget_for(
+            &cfg,
+            &ec_default,
+            room_without_lm - super::POST_KV_DEVICE_RESERVE,
+            &[ub],
+            align,
+            k,
+            v,
+            true,
+        )
+        .expect("attention model");
+        assert!(
+            live.ctx < want,
+            "streamed reclamp must charge layer-major stream and clamp below {want}, got {}",
+            live.ctx
+        );
+        assert_eq!(live.ctx, expected_fit);
+        assert!(!live.spilled);
+    }
+
+    // 3. Streamed with `paging.layer_major = Some(true)` (`forced_layer_major_bytes > 0`) at a room
+    //    holding exactly ONE `lm` must serve `want` whole (never double-charged to `2 * lm`).
+    {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let mut ec_forced = ec_default.clone();
+        ec_forced.paging.layer_major = Some(true);
+        assert_eq!(
+            super::forced_layer_major_bytes(&cfg, &ec_forced, want, ub),
+            lm
+        );
+        let room_one_lm = base_room + lm;
+        assert!(room_one_lm < base_room + 2 * lm);
+        let live = super::reclamp_ctx_with_host(
+            &RoomOnly::streaming(room_one_lm),
+            &cfg,
+            &ec_forced,
+            want,
+            k,
+            v,
+            ROOMY_HOST,
+        )
+        .expect("forced streamed reclamp");
+        assert_eq!(
+            live.ctx, want,
+            "streamed reclamp with forced_layer_major_bytes > 0 must not double-charge"
+        );
+        assert!(!live.spilled);
+    }
+
+    // 4. Streamed with `paging.layer_major = Some(false)` skips layer-major and serves `want` whole.
+    {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let mut ec_off = ec_default.clone();
+        ec_off.paging.layer_major = Some(false);
+        assert_eq!(super::stream_layer_major_bytes(&cfg, &ec_off, want, ub), 0);
+        let live = super::reclamp_ctx_with_host(
+            &RoomOnly::streaming(room_without_lm),
+            &cfg,
+            &ec_off,
+            want,
+            k,
+            v,
+            ROOMY_HOST,
+        )
+        .expect("streamed chunk-major reclamp");
+        assert_eq!(live.ctx, want);
+        assert!(!live.spilled);
+    }
+
+    // 5. Chunk lowering on a streamed session with an unpinned chunk: room fits 512 without `lm`,
+    //    rejects 512 with `lm`, and fits 256 with `lm` -> lowers to 256 under `layer_major = None`,
+    //    and keeps 512 when `room` has one `lm` and `layer_major = Some(true)`.
+    {
+        let mut ec_ladder = EngineConfig::default();
+        ec_ladder.device.ctx = Some(infr_core::SizeSpec::Bytes(want as u64));
+        ec_ladder.kv.overflow = false;
+        let lm_256 = super::layer_major_act_bytes(&cfg, want, 256);
+        let lm_512 = super::layer_major_act_bytes(&cfg, want, 512);
+        let need_256_lm = post_load_room_for(&cfg, &ec_ladder, want, 256, k, v) + lm_256;
+        let need_512_no_lm = post_load_room_for(&cfg, &ec_ladder, want, 512, k, v);
+        let need_512_lm = need_512_no_lm + lm_512;
+        assert!(
+            need_256_lm <= need_512_no_lm && need_512_no_lm + (1 << 20) < need_512_lm,
+            "need_256_lm={need_256_lm}, need_512_no_lm={need_512_no_lm}, need_512_lm={need_512_lm}"
+        );
+
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let live = super::reclamp_ctx_with_host(
+            &RoomOnly::streaming(need_512_no_lm + (1 << 20)),
+            &cfg,
+            &ec_ladder,
+            want,
+            k,
+            v,
+            ROOMY_HOST,
+        )
+        .expect("streamed chunk lowering");
+        assert_eq!(live.ctx, want);
+        assert_eq!(
+            super::ubatch_rows(&ec_ladder),
+            256,
+            "streamed reclamp must lower 512 -> 256 when layer-major stream pushes 512 over budget"
+        );
+
+        let _scope2 = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let mut ec_ladder_forced = ec_ladder.clone();
+        ec_ladder_forced.paging.layer_major = Some(true);
+        let live_forced = super::reclamp_ctx_with_host(
+            &RoomOnly::streaming(need_512_lm),
+            &cfg,
+            &ec_ladder_forced,
+            want,
+            k,
+            v,
+            ROOMY_HOST,
+        )
+        .expect("forced streamed chunk keeping");
+        assert_eq!(live_forced.ctx, want);
+        assert_eq!(
+            super::ubatch_rows(&ec_ladder_forced),
+            512,
+            "streamed reclamp with layer_major = Some(true) must not double-charge down to 256"
+        );
+    }
+
+    // 6. Pure recurrent-state arch with `dense_paged = true` and `layer_major = None` charges
+    //    `stream_layer_major_bytes` in `need_at`, and does not double-charge when `Some(true)`.
+    {
+        let recurrent = Config {
+            n_layer: 72,
+            n_embd: 4096,
+            n_ff: 12288,
+            vocab: 151_936,
+            n_ctx_train: 32_768,
+            qwen35: true,
+            full_attn_interval: 0,
+            ssm_d_conv: 4,
+            ssm_d_inner: 4096,
+            ssm_d_state: 128,
+            ssm_n_group: 16,
+            ssm_dt_rank: 32,
+            ..Default::default()
+        };
+        let r_want = 4096usize;
+        let ec_rec = EngineConfig::default();
+        let lm_256 = super::layer_major_act_bytes(&recurrent, r_want, 256);
+        let lm_512 = super::layer_major_act_bytes(&recurrent, r_want, 512);
+        let need_256_lm = post_load_room_for(&recurrent, &ec_rec, r_want, 256, k, v) + lm_256;
+        let need_512_no_lm = post_load_room_for(&recurrent, &ec_rec, r_want, 512, k, v);
+        let need_512_lm = need_512_no_lm + lm_512;
+        assert!(need_256_lm <= need_512_no_lm && need_512_no_lm + (1 << 20) < need_512_lm);
+
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let live = super::reclamp_ctx_with_host(
+            &RoomOnly::streaming(need_512_no_lm + (1 << 20)).armed(true),
+            &recurrent,
+            &ec_rec,
+            r_want,
+            k,
+            v,
+            ROOMY_HOST,
+        )
+        .expect("streamed recurrent reclamp");
+        assert!(!live.spilled);
+        assert_eq!(
+            super::ubatch_rows(&ec_rec),
+            256,
+            "streamed pure-recurrent reclamp must charge layer-major residual and pick 256"
+        );
+
+        let _scope2 = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let mut ec_rec_forced = ec_rec.clone();
+        ec_rec_forced.paging.layer_major = Some(true);
+        let live_forced = super::reclamp_ctx_with_host(
+            &RoomOnly::streaming(need_512_lm).armed(true),
+            &recurrent,
+            &ec_rec_forced,
+            r_want,
+            k,
+            v,
+            ROOMY_HOST,
+        )
+        .expect("forced streamed recurrent reclamp");
+        assert!(!live_forced.spilled);
+        assert_eq!(
+            super::ubatch_rows(&ec_rec_forced),
+            512,
+            "forced streamed pure-recurrent reclamp must not double-charge down to 256"
+        );
+    }
 }

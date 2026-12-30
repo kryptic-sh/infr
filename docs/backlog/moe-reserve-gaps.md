@@ -28,14 +28,6 @@ instead of a fixed 2 GiB.
 - **A paged session stays at the session's chunk.** When no rung keeps the
   experts resident, a shorter chunk would still leave the pager more room, the
   trade the dense streaming sweep's pick makes. Not tried.
-- **The re-clamp of a streamed session does not charge its layer-major stream.**
-  Unverified, read in code. The post-load re-clamp also runs for a session that
-  streams its dense layers (`be.dense_paged()`), where layer-major prefill is
-  the default and the streaming budget held room for its residual stream. The
-  re-clamp's walk charges that stream only when it is forced
-  (`forced_layer_major_bytes`), so the cache could take its room. That is rare,
-  since the re-clamp only shrinks, but it could bite with an explicit `--ctx`.
-  Older than this change.
 - **Not re-run on hardware:** Llama 4 Scout's pager placement on a 24 GB card,
   and ERNIE-4.5-21B-A3B Q4_K_M at a 32K context on the RX 9060 XT (16 GB), which
   paged every expert layer before the change; the Linux session was asked to
